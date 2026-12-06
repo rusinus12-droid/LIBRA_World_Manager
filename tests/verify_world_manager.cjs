@@ -599,6 +599,57 @@ const test = async (name, fn) => {
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('20. Continuity state keeps packet values (E/W/N/P text), not their keys', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const r = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(r.ok, true, JSON.stringify(r));
+        assert.ok(r.summarizedL0 >= 1, 'the turn is summarized into an L0 packet');
+        const { store, rawScopeId } = await L.DbMemoryEngine.resolveStoreForOptions({});
+        const state = plain(L.DbMemoryEngine.projectLiveStateForResponse(store, { scopeId: rawScopeId }));
+        const eris = state.characters.find(c => c.name === '에리스');
+        assert.strictEqual(eris?.state?.['태도'], '결연함, 촛불을 들고 안내', `E value, got ${JSON.stringify(eris?.state)}`);
+        assert.strictEqual(state.world.find(w => w.name === '종탑')?.state?.condition, '야간 시정 불량', `W value, got ${JSON.stringify(state.world)}`);
+        assert.ok(state.narrative.recentEvents.includes('광장 만남: 자정 기한 공유'), `N value, got ${JSON.stringify(state.narrative.recentEvents)}`);
+        assert.strictEqual(state.narrative.openThreads.find(t => t.key === '종탑 문 개방')?.text, '자정 전까지 종탑 문을 열어야 함', 'P value');
+        // The same state reaches the model in the Live Context.
+        const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
+        const live = String(out.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
+        assert.ok(live.includes('태도=결연함, 촛불을 들고 안내') && live.includes('[World] 종탑: condition=야간 시정 불량'), live.slice(0, 600));
+        assert.ok(!live.includes('태도=에리스.태도'), 'keys must not leak into state values');
+    });
+
+    await test('21. A background extension AI call does not suppress injection for concurrent user requests', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(TEMPLATE);
+        host.load(probeScript({ caps: ['llm:aux'] }), { quiet: true });
+        await waitFor(() => linkedIds(host).length === 2, 5000, 'template + probe linked');
+        const probe = host.sandboxOf('libra_story_author_core').__probe;
+        let release = null;
+        host.llmGate = new Promise((resolve) => { release = resolve; });
+        const pending = probe.sdk.llm.call('EXT_SLOW background analysis system', 'EXT_SLOW background analysis input');
+        await waitFor(() => host.nativeFetchCalls.some(c => String(c.init?.body || '').includes('EXT_SLOW background analysis input')), 3000, 'extension AI call in flight');
+        try {
+            // A real chat request while the extension call is pending still gets memory and extension blocks.
+            const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
+            const staticBlock = String(out.find(m => String(m.content).startsWith('[LIBRA Static Context'))?.content || '');
+            assert.ok(staticBlock.includes('[Extension Template Rules]'), 'extension contributions survive a concurrent extension AI call');
+            assert.ok(L._internal.MemoryState.lastInjection.extensions.some(e => e.ext === 'libra.ext.template'));
+            // The extension's own request, if it is routed through RisuAI, is still left untouched.
+            const own = [{ role: 'system', content: 'EXT_SLOW background analysis system' }, { role: 'user', content: 'EXT_SLOW background analysis input' }];
+            const ownOut = await host.runBeforeRequest(own, 'model');
+            assert.ok(!ownOut.some(m => String(m.content).startsWith('[LIBRA ')), 'no LIBRA injection into the extension\'s own AI call');
+        } finally {
+            release();
+            host.llmGate = null;
+        }
+        const res = await pending;
+        assert.strictEqual(String(res?.content || '').trim(), 'OK');
+        const after = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '다시' }], 'model');
+        assert.ok(after.some(m => String(m.content).includes('[Extension Template Rules]')));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

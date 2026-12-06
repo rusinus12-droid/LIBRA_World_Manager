@@ -146,6 +146,7 @@ function createRisuHost(options = {}) {
         permissions: { dbWrite: true },
         confirmPlugin: () => true,
         fileOverrides: new Map(),    // repo path -> content (for GitHub raw)
+        llmGate: null,               // promise that holds back AI calls whose system prompt contains EXT_SLOW
         autoReload: options.autoReload !== false,
         errors: []
     };
@@ -193,6 +194,7 @@ function createRisuHost(options = {}) {
         }
         if (String(url).includes('/models')) return jsonResponse({ data: [{ id: 'gpt-4o-mini' }, { id: 'gpt-4.1' }] });
         const sys = String(body?.messages?.[0]?.content || '');
+        if (sys.includes('EXT_SLOW') && host.llmGate) await host.llmGate;
         let content = 'OK';
         if (sys.includes('macro narrative archivist')) {
             content = ['S: 에리스와 서지훈이 종탑 광장에서 만나 자정 전 개방을 다짐했다.', 'LOC: 종탑 광장 | TIME: 밤 11:30 | CAST: 에리스, 서지훈', 'E: 에리스.목표 | 자정 전 종탑 문 개방 추진', 'W: 종탑 광장 | 야간 바람과 출입 제한 유지', 'N: 광장 조우 | 두 인물이 종탑 앞에서 합류함', 'P: 종탑 열쇠 | 자정 전 종탑 문 열기'].join('\n');

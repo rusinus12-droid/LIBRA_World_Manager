@@ -6546,7 +6546,8 @@
                 throw new Error(String(rawItem.reason || 'malformed_claim'));
             }
             const k = normalizeStateText(typeof rawItem === 'string' ? rawItem : (rawItem?.k || rawItem?.key || ''));
-            const v = normalizeStateText(typeof rawItem === 'object' && rawItem ? (rawItem.v ?? rawItem.val ?? '') : '');
+            // parseFlatPacket emits {key, text}; {k, v} / {val} remain accepted for older stores and imports.
+            const v = normalizeStateText(typeof rawItem === 'object' && rawItem ? (rawItem.text ?? rawItem.v ?? rawItem.val ?? '') : '');
             const evidence = { turnIdx, turnId, axis, source: claim?.source || 'packet' };
             let mutated = false;
 
@@ -7886,7 +7887,35 @@
         const changeListeners = new Set();
         let seqCounter = 0;
         let lifecycleLock = Promise.resolve();
-        let hookDepth = 0;
+        // In-flight extension AI calls (sdk.llm.call), keyed by their normalized prompt text. Only a request
+        // that carries one of these prompts is an extension's own call (when a provider routes it through
+        // RisuAI's request hooks) and must stay untouched. Every other request, such as the user's chat
+        // arriving while an extension's background AI pass is running, is processed normally.
+        const extensionCallPrompts = new Map();
+        const promptKeyOf = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+        const trackExtensionCall = (systemPrompt, userContent) => {
+            const key = promptKeyOf(userContent) || promptKeyOf(systemPrompt);
+            if (!key) return () => {};
+            extensionCallPrompts.set(key, (extensionCallPrompts.get(key) || 0) + 1);
+            return () => {
+                const left = (extensionCallPrompts.get(key) || 0) - 1;
+                if (left > 0) extensionCallPrompts.set(key, left);
+                else extensionCallPrompts.delete(key);
+            };
+        };
+        const requestMessageText = (msg) => {
+            const content = msg?.content ?? msg?.text ?? msg?.data ?? '';
+            if (typeof content === 'string') return content;
+            if (Array.isArray(content)) return content.map(p => (typeof p === 'string' ? p : String(p?.text ?? p?.content ?? p?.value ?? ''))).join('\n');
+            return String(content || '');
+        };
+        const isExtensionCallRequest = (messages = []) => {
+            if (!extensionCallPrompts.size) return false;
+            const list = Array.isArray(messages) ? messages : [];
+            // The prompt sits at the tail; hosts may append a post-history instruction after it.
+            return list.slice(-4).some(msg => extensionCallPrompts.has(promptKeyOf(requestMessageText(msg))));
+        };
+        const inFlightExtensionCalls = () => Array.from(extensionCallPrompts.values()).reduce((n, c) => n + c, 0);
 
         const notifyChange = (reason = 'change', extId = '') => {
             changeListeners.forEach((fn) => { try { fn({ reason, extId }); } catch (_) {} });
@@ -8215,7 +8244,7 @@
             const llm = {
                 call: async (systemPrompt, userContent, options = {}) => {
                     requireCap('llm:aux');
-                    hookDepth += 1;
+                    const untrack = trackExtensionCall(systemPrompt, userContent);
                     try {
                         const opts = options && typeof options === 'object' ? options : {};
                         const effectiveConfig = opts.configOverride && typeof opts.configOverride === 'object'
@@ -8231,7 +8260,7 @@
                         ActivityLog.recordLLM({ label: `${manifest.name} · AI 호출`, extId });
                         return res;
                     } finally {
-                        hookDepth = Math.max(0, hookDepth - 1);
+                        untrack();
                     }
                 },
                 getStatus: async () => {
@@ -8566,8 +8595,8 @@
                 text
             };
         };
+        // Called only from the request pipeline, which already skips an extension's own AI call per request.
         const collectPromptContributions = async (turnContext = {}) => {
-            if (hookDepth > 0) return [];
             const targets = activeRecords().filter(rec => hasHook(rec, 'contributePrompt'));
             const settled = await Promise.all(targets.map(async (rec) => {
                 const startedAt = Date.now();
@@ -8953,7 +8982,8 @@
             getService,
             hasService,
             listServices: () => Array.from(services.keys()),
-            getHookDepth: () => hookDepth,
+            getHookDepth: inFlightExtensionCalls,
+            isExtensionCallRequest,
             collectPromptContributions,
             dispatchTurnsAnalyzed,
             broadcastLifecycle,
@@ -9599,7 +9629,7 @@
         if (Utils.isAuxiliaryPromptRequest(safeMessages)) return 'auxiliary';
         try { if (Utils.isGigaTransTranslationRequest(safeMessages)) return 'gigatrans'; } catch (_) {}
         try { if (Utils.isLightBoardModuleRequestMessages(safeMessages)) return 'lightboard'; } catch (_) {}
-        if (ExtensionKernel.getHookDepth() > 0) return 'extension-call';
+        if (ExtensionKernel.isExtensionCallRequest(safeMessages)) return 'extension-call';
         return '';
     };
 
@@ -9702,7 +9732,9 @@
 
         const afterRequest = async (content, type) => {
             try {
-                if (!libraMainUnloaded && CORE_CONFIG.masterEnabled && CORE_CONFIG.memory.enabled && Utils.isNarrativeRequestType(type) && ExtensionKernel.getHookDepth() === 0) {
+                // No in-flight-extension gate here: an extension's own AI call is not a narrative request type,
+                // and the scheduled sync is debounced and idempotent, so a concurrent user turn must not be missed.
+                if (!libraMainUnloaded && CORE_CONFIG.masterEnabled && CORE_CONFIG.memory.enabled && Utils.isNarrativeRequestType(type)) {
                     MemorySync.schedule({ reason: 'afterRequest' }, 600);
                 }
             } catch (_) {}
