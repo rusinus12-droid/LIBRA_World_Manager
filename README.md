@@ -31,6 +31,7 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 | `sdk/libra-link.js` | LibraLink SDK 원본 (확장 파일에 그대로 내장됨) |
 | `tools/sync-sdk.cjs` | SDK를 확장 파일들에 동기화하는 도구 |
 | `tests/` | 격리 실행 하네스와 검증 스위트 |
+| `LICENSE.txt` | LIBRA 라이선스 1.0 (적용 고지와 전문) |
 
 ## 설치
 
@@ -84,7 +85,11 @@ AI 연결은 다음처럼 씁니다.
 
 ## 확장 만들기
 
-[`sdk/libra-link.js`](sdk/libra-link.js)를 내장하고 [`extensions/libra_world_core.js`](extensions/libra_world_core.js) 구조를 참고하여 새 확장을 작성할 수 있습니다.
+[`sdk/libra-link.js`](sdk/libra-link.js)를 수정하지 않은 그대로 내장하여 새 확장을 작성할 수 있습니다 ([LICENSE.txt](LICENSE.txt)의 추가 허가).
+이 절과 SDK에 공개된 인터페이스만 씁니다. 본체나 다른 확장의 코드를 분석하거나 고치려면 원작자의 허가가 필요합니다.
+
+직접 만든 확장은 만든 사람의 저작물이며 LIBRA 라이선스가 적용되지 않습니다. 저작권은 온전히 제작자에게 있고, 이용 조건도 제작자가 정합니다.
+다만 확장에 넣은 SDK는 LIBRA 원작자의 것이므로 SDK의 저작권 표시와 고지는 지우지 마세요.
 
 ### 1. 헤더
 
@@ -214,3 +219,16 @@ IPC 허용 목록 검사, 플러그인 DB 쓰기, GitHub 원본 파일 제공을
 - LibraLink 등록, 권한, 설정 왕복, 채팅 분기 저장소, 재연결
 - GitHub 설치 관리자, 처음 시작하기 전체 흐름, 허브 화면
 - 이식한 세 코어(Story Author · Entity Core · World Core)의 IPC 연결, 턴 추적, AI 연결 경로, 프롬프트 블록 주입, 전용 화면
+
+## 라이선스
+
+[LIBRA 라이선스 1.0](LICENSE.txt)을 따릅니다. 오픈소스 라이선스가 아닙니다.
+공식 원문은 [LIBRA-License](https://github.com/rusinus12-droid/LIBRA-License) 저장소에 있습니다.
+
+- 누구나 무료로 설치하고 이용할 수 있습니다.
+- 원작자의 명시적 허가 없이 리버스 엔지니어링, 분석, 개조, 재배포를 할 수 없습니다. 숨긴 지시문을 드러내거나 AI에 넣어 분석시키는 것도 포함됩니다.
+- 허가를 받은 사람은 허가 증거를 보관하고, 요구가 있으면 제시해야 합니다. 허가받은 결과물을 공개할 때에도 허가 사실과 그 증거를 밝혀야 합니다.
+- 추가 허가: LibraLink SDK에 공개된 인터페이스로 독립 확장을 만들고, 그 확장에 SDK를 수정하지 않은 그대로 넣어 배포할 수 있습니다.
+- 다른 사람이 만든 LIBRA용 서브 플러그인과 확장은 그 제작자의 저작물이며 이 라이선스가 적용되지 않습니다. 그 안에 그대로 들어 있는 SDK만 원작자의 것입니다.
+- 허가는 [LIBRA-License 저장소의 이슈](https://github.com/rusinus12-droid/LIBRA-License/issues)로 요청합니다.
+- 이 라이선스를 게시하기 전에 AGPL-3.0으로 배포된 버전의 사본은, 그 사본을 받은 사람에게 계속 AGPL-3.0이 적용됩니다.
