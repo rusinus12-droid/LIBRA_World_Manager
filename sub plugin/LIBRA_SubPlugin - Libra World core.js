@@ -309,54 +309,6 @@
     if (entity?.timeProjection && typeof entity.timeProjection === 'object') return entity.timeProjection;
     return entity?.timeTracking && typeof entity.timeTracking === 'object' ? entity.timeTracking : {};
   };
-  const getTimeEngineState = () => {
-    try {
-      if (typeof globalThis !== 'undefined' && globalThis?.LIBRA_TimeEngine?.getState) {
-        const state = globalThis.LIBRA_TimeEngine.getState();
-        return (state && typeof state === 'object') ? state : {};
-      }
-    } catch (_) {}
-    return {};
-  };
-  const getTimeEngineAnchor = (engineState = {}, entityName = '') => {
-    const anchors = engineState?.entityAnchors;
-    if (!anchors || typeof anchors !== 'object') return null;
-    const normalized = normalizeName(entityName);
-    if (!normalized) return null;
-    const lowered = normalized.toLowerCase();
-    const candidates = [
-      normalized,
-      lowered,
-      lowered.replace(/\s+/g, '_'),
-      lowered.replace(/\s+/g, '')
-    ];
-    for (const key of candidates) {
-      const anchor = anchors?.[key];
-      if (anchor && typeof anchor === 'object') return anchor;
-    }
-    for (const [key, anchor] of Object.entries(anchors)) {
-      if (!anchor || typeof anchor !== 'object') continue;
-      if (String(key || '').toLowerCase() === lowered) return anchor;
-      const alias = String(anchor?.name || anchor?.entity || anchor?.entityName || '').trim().toLowerCase();
-      if (alias && alias === lowered) return anchor;
-    }
-    return null;
-  };
-  const getLatestDateText = (...values) => {
-    let latest = null;
-    let latestText = '';
-    values.flat().forEach((value) => {
-      const text = String(value ?? '').trim();
-      if (!text) return;
-      const parsed = parseDateLike(text);
-      if (!parsed) return;
-      if (!latest || parsed.getTime() > latest.getTime()) {
-        latest = parsed;
-        latestText = formatDateKST(parsed);
-      }
-    });
-    return latestText;
-  };
   const getEntityCoreXBridge = (entity = {}) => {
     const direct = entity?.entityCoreX && typeof entity.entityCoreX === 'object'
       ? entity.entityCoreX
@@ -579,12 +531,6 @@
     } catch (_) {
       return empty;
     }
-  };
-  const diffDaysBetween = (fromDateText, toDateText) => {
-    const from = parseDateLike(fromDateText);
-    const to = parseDateLike(toDateText);
-    if (!from || !to) return null;
-    return Math.max(0, Math.floor((to.getTime() - from.getTime()) / (24 * 60 * 60 * 1000)));
   };
   const safeJsonParse = (value, fallback) => {
     try {
@@ -2842,37 +2788,6 @@
     };
   };
 
-  const buildPsychologySummary = (entity = {}) => {
-    const psychology = extractPsychologyModule(entity);
-    return compactText(
-      [
-        psychology.mainPsychology ? `주요 ${psychology.mainPsychology}` : '',
-        psychology.counterPsychology ? `대항 ${psychology.counterPsychology}` : '',
-        psychology.desires ? `욕구 ${psychology.desires}` : '',
-        psychology.mode ? `모드 ${psychology.mode}` : '',
-        psychology.speechBias ? `말투 ${psychology.speechBias}` : '',
-        psychology.emotionSummary ? psychology.emotionSummary : ''
-      ].filter(Boolean).join(' | '),
-      220
-    );
-  };
-
-  const buildPsychologyModuleSummary = (entity = {}) => {
-    const psychology = extractPsychologyModule(entity);
-    return compactText(
-      [
-        psychology.mainPsychology ? `주요 ${psychology.mainPsychology}` : '',
-        psychology.counterPsychology ? `대항 ${psychology.counterPsychology}` : '',
-        psychology.desires ? `욕구 ${psychology.desires}` : '',
-        psychology.aspirations ? `지향 ${psychology.aspirations}` : '',
-        psychology.mode ? `모드 ${psychology.mode}` : ''
-      ].filter(Boolean).join(' | '),
-      220
-    );
-  };
-
-  const buildEmotionSyncSummary = (entity = {}) => extractPsychologyModule(entity).emotionSummary || '';
-
   const renderPsychologyBlockHtml = (entity = {}) => {
     const psychology = extractPsychologyModule(entity);
     const rows = [
@@ -2927,40 +2842,6 @@
     if (Array.isArray(background.milestones) && background.milestones[0]) parts.push(`이력 ${background.milestones[0]}`);
 
     return compactText(parts.filter(Boolean).join(' | '), 260);
-  };
-
-  const summarizeEntityFields = (entity = {}) => {
-    const fields = [];
-    const corex = getEntityCoreXBridge(entity);
-    const identity = entity?.identity && typeof entity.identity === 'object' ? entity.identity : {};
-    const status = entity?.status && typeof entity.status === 'object' ? entity.status : {};
-    const personality = entity?.personality && typeof entity.personality === 'object' ? entity.personality : {};
-    const background = entity?.background && typeof entity.background === 'object' ? entity.background : {};
-    const psychology = extractPsychologyModule(entity);
-    const type = compactText(entity?.type || '', 40);
-    const intent = compactText(entity?.intent || '', 100);
-    const action = compactText(entity?.action || '', 100);
-    const belongsTo = compactText(entity?.belongsTo || '', 100);
-    const assets = compactText(entity?.assets || '', 120);
-    const groupTraits = compactText(entity?.groupTraits || '', 120);
-
-    if (type) fields.push({ label: 'Type', value: type });
-    if (identity.role) fields.push({ label: 'Role', value: identity.role });
-    if (entity.gender) fields.push({ label: 'Gender', value: entity.gender });
-    if (intent) fields.push({ label: 'Intent', value: intent });
-    if (action) fields.push({ label: 'Action', value: action });
-    if (belongsTo) fields.push({ label: 'Belongs', value: belongsTo });
-    if (groupTraits) fields.push({ label: 'Group', value: groupTraits });
-    if (assets) fields.push({ label: 'Assets', value: assets });
-    if (status.location) fields.push({ label: 'Location', value: status.location });
-    if (corex?.mind?.coreMind) fields.push({ label: 'Core Mind', value: compactText(corex.mind.coreMind, 120) });
-    if (psychology.mainPsychology) fields.push({ label: 'Psychology', value: psychology.mainPsychology });
-    else if (Array.isArray(personality.mainPsychology) && personality.mainPsychology[0]) fields.push({ label: 'Psychology', value: personality.mainPsychology[0] });
-    if (psychology.emotionSummary) fields.push({ label: 'Emotion', value: psychology.emotionSummary });
-    if (Array.isArray(personality.likes) && personality.likes[0]) fields.push({ label: 'Likes', value: personality.likes.slice(0, 3).join(', ') });
-    if (Array.isArray(personality.dislikes) && personality.dislikes[0]) fields.push({ label: 'Dislikes', value: personality.dislikes.slice(0, 3).join(', ') });
-    if (Array.isArray(background.milestones) && background.milestones[0]) fields.push({ label: 'Milestone', value: background.milestones[0] });
-    return fields.slice(0, 6);
   };
 
   const compactList = (value, maxItems = 4) => {
@@ -6823,15 +6704,6 @@
     return rows || `<div class="scope-section-note">${escHtml(emptyText)}</div>`;
   };
 
-  const collectEntityGroups = (bucket, entityName, limit = 4) => {
-    const normalized = normalizeName(entityName);
-    if (!normalized) return [];
-    return Object.values(bucket?.groups || {})
-      .filter(entry => Array.isArray(entry?.members) && entry.members.some(member => normalizeName(member) === normalized))
-      .sort((left, right) => Number(right.lastSeenTurn || 0) - Number(left.lastSeenTurn || 0))
-      .slice(0, limit);
-  };
-
   const buildRecentHistoryRows = (bucket, limit = Number(getSettings().maxRecentHistory || DEFAULT_SETTINGS.maxRecentHistory)) => {
     const merged = [];
     Object.values(bucket?.entities || {}).forEach(entry => {
@@ -6941,87 +6813,6 @@
     if (promotion.turnGap <= 1) return 2;
     if (promotion.turnGap <= 2) return 1;
     return 0;
-  };
-
-  const entityCardSection = (context = {}) => {
-    const entity = context?.entity || null;
-    if (!entity) return null;
-    const chatId = String(context?.chat?.id || 'global');
-    const chatBucket = persistedState?.chats?.[chatId] || {};
-    const bucket = chatBucket?.entities || {};
-    const currentTurn = Number(context?.chat?.turn || 0);
-    const normalizedName = normalizeName(entity?.name);
-    const entry = bucket[normalizedName] || {
-      name: normalizedName || compactText(entity?.name || 'Entity', 80),
-      charNum: 0,
-      firstSeenTurn: 0,
-      lastSeenTurn: 0,
-      currentSummary: summarizeEntity(entity),
-      psychologySummary: buildPsychologyModuleSummary(entity),
-      emotionSummary: buildEmotionSyncSummary(entity),
-      sexualSummary: extractSexualStats(entity).summary,
-      lastDate: getEntityLiveDate(entity),
-      entitySnapshot: buildEntitySnapshot(entity),
-      history: []
-    };
-
-    const gender = getEntityGender(entity) || entry?.entitySnapshot?.gender || '';
-    const bgPromotion = getRecentBgPromotionInfo(chatBucket, entity?.name || entry?.name, currentTurn || entry?.lastSeenTurn || 0);
-    const bgPromotionBadgeItems = bgPromotion ? [
-      bgPromotion.recent ? 'BG 승격 · 최근 장면 유입' : `BG 승격 · turn ${bgPromotion.turn || 0}`,
-      Number.isFinite(bgPromotion.turnGap) ? `${bgPromotion.turnGap}턴 전` : '',
-      bgPromotion.date ? bgPromotion.date : ''
-    ].filter(Boolean) : [];
-    const bgPromotionPills = buildBgPromotionPillRow(bgPromotion);
-    const bgPromotionNote = bgPromotion
-      ? `<div class="scope-section-note" style="margin-top:6px;color:#8f6234"><strong>BG 승격 기록</strong> · ${escHtml(bgPromotion.text || 'BG 후보에서 메인 추적으로 전환됨')}</div>`
-      : '';
-    const fieldItems = summarizeEntityFields({
-      ...entity,
-      gender
-    }).map(field => `${field.label}: ${compactText(field.value, 90)}`);
-    const fields = renderDylistPillRow(fieldItems);
-    const groupRows = collectEntityGroups(chatBucket, entity?.name).map(item => renderDylistSubCard(
-      `G${item.groupNum} · ${item.name}`,
-      `<div style="margin-top:6px;line-height:1.5">${escHtml(item.currentSummary || '그룹 요약 없음')}</div>`,
-      { marginTop: 6, tone: '#74d0a7' }
-    )).join('');
-    const psychologyHtml = renderPsychologyBlockHtml(entity);
-    const popupBody = `
-      ${renderDylistSubCard('개요', `
-        <div class="scope-section-note" style="margin-top:6px">C${escHtml(entry.charNum)} · first turn ${escHtml(entry.firstSeenTurn || 0)} · last turn ${escHtml(entry.lastSeenTurn || 0)}</div>
-        ${bgPromotionNote}
-        <div style="margin-top:6px;line-height:1.55">${escHtml(entry.currentSummary || '요약 없음')}</div>
-        ${gender ? renderDylistPillRow([`Gender ${gender}`], { marginTop: 6 }) : ''}
-        ${bgPromotionPills}
-        ${fields}
-      `, { tone: '#6aa8ff', marginTop: 0 })}
-      ${renderDylistSubCard('Psychology', psychologyHtml || '<div class="scope-section-note" style="margin-top:6px">심리 정보가 없습니다.</div>', { tone: '#b388ff' })}
-      ${renderDylistSubCard('GroupList', groupRows || '<div class="scope-section-note" style="margin-top:6px">연결된 그룹이 없습니다.</div>', { tone: '#74d0a7' })}
-      ${renderDylistSubCard('Recent History', buildHistoryHtml(entry.history), { tone: '#ffd36a' })}
-    `;
-
-    return {
-      key: 'dylist.entity.card',
-      name: 'World Core X',
-      order: 32,
-      html: `
-        <div class="scope-section-card">
-          <div class="insp-section-title">🎭 DyList Character</div>
-          <div class="scope-section-note" style="margin-top:6px">카드 상세는 팝오버에서 확인할 수 있습니다.</div>
-          ${bgPromotionPills}
-          ${renderLauncherPopover({
-            popupId: `dylist-entity-card-${chatId}-${entry.charNum}`,
-            buttonLabel: 'DyList 보기',
-            title: 'CharacterList Snapshot',
-            subtitle: `${entry.name || entity?.name || 'Entity'} · C${entry.charNum}${gender ? ` · ${gender}` : ''}`,
-            summary: '그룹/히스토리 확인',
-            bodyHtml: popupBody,
-            accent: '🎭'
-          })}
-        </div>
-      `
-    };
   };
 
   const buildGroupSummaryFields = (entry = {}) => {

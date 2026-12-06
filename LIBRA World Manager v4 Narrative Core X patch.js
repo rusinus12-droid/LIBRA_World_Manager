@@ -366,7 +366,6 @@
         const active = config || MemoryEngine?.CONFIG || {};
         return normalizeNsfwMode(active?.nsfwMode || (active?.nsfwEnabled ? 'direct' : 'off'));
     };
-    const isNsfwGuidanceEnabled = (config = null) => getNsfwMode(config) !== 'off';
     const DEFAULT_INJECTION_BUDGET_MIN_TOKENS = 2200;
     const DEFAULT_INJECTION_BUDGET_MAX_TOKENS = 12000;
     const CUSTOM_INJECTION_BUDGET_MAX_TOKENS = 20000;
@@ -455,10 +454,6 @@
         return 'soft';
     };
     const LIBRA_MASTER_ENABLED_STORAGE_PREFIX = 'LMAI_MasterEnabled_V1::';
-    const isLibraPowerEnabled = (config = null) => {
-        const active = config || MemoryEngine?.CONFIG || {};
-        return active?.masterEnabled !== false;
-    };
     const getLibraPowerScopeId = (chatLike = null) => {
         const directChatId = String(chatLike?.id || chatLike?.chatId || '').trim();
         if (directChatId) return directChatId;
@@ -848,148 +843,6 @@
         if (normalized === 'english') return 'English';
         if (normalized === 'japanese') return 'Japanese';
         return '';
-    };
-    const detectLatestUserLanguageTarget = (userText = '') => {
-        const source = String(userText || '');
-        if (/[가-힣]/.test(source)) return 'Korean';
-        if (/[\u3040-\u30ff]/.test(source)) return 'Japanese';
-        if (/[\u4e00-\u9faf]/.test(source)) return 'Chinese';
-        return 'the same language as the latest user message';
-    };
-    const normalizeLanguageNameFromCode = (value = '') => {
-        const raw = String(value || '').trim();
-        if (!raw) return '';
-        const key = raw.toLowerCase().replace(/_/g, '-');
-        const map = {
-            en: 'English',
-            eng: 'English',
-            english: 'English',
-            ko: 'Korean',
-            kr: 'Korean',
-            kor: 'Korean',
-            korean: 'Korean',
-            ja: 'Japanese',
-            jp: 'Japanese',
-            jpn: 'Japanese',
-            japanese: 'Japanese',
-            zh: 'Chinese',
-            cn: 'Chinese',
-            chinese: 'Chinese',
-            'zh-cn': 'Simplified Chinese',
-            'zh-hans': 'Simplified Chinese',
-            'zh-tw': 'Traditional Chinese',
-            'zh-hant': 'Traditional Chinese',
-            de: 'German',
-            german: 'German',
-            es: 'Spanish',
-            spanish: 'Spanish',
-            fr: 'French',
-            french: 'French',
-            ru: 'Russian',
-            russian: 'Russian',
-            vi: 'Vietnamese',
-            vietnamese: 'Vietnamese',
-            th: 'Thai',
-            thai: 'Thai',
-            id: 'Indonesian',
-            indonesian: 'Indonesian',
-            pt: 'Portuguese',
-            portuguese: 'Portuguese',
-            it: 'Italian',
-            italian: 'Italian'
-        };
-        return map[key] || '';
-    };
-    const detectLanguageTargetFromPresetText = (text = '') => {
-        const source = String(text || '');
-        if (!source.trim()) return '';
-        const exact = normalizeLanguageNameFromCode(source);
-        if (exact && source.trim().length <= 40) return exact;
-        const compact = source.trim().replace(/\s+/g, ' ');
-        if (/^(?:영어|영문|english)$/i.test(compact)) return 'English';
-        if (/^(?:한국어|한글|korean)$/i.test(compact)) return 'Korean';
-        if (/^(?:일본어|japanese)$/i.test(compact)) return 'Japanese';
-        if (/^(?:중국어|chinese)$/i.test(compact)) return 'Chinese';
-        const checks = [
-            { target: 'English', regex: /\b(?:response|reply|output|answer|language|locale)\b\s*[:=\-]\s*english\b|\b(?:respond|reply|write|output|answer|speak|use)\b[\s\S]{0,80}\b(?:in\s+)?english\b|\benglish\b[\s\S]{0,80}\b(?:response|reply|output|answer|language)\b|영어로|영문으로|영어\s*(?:응답|답변|출력|작성)/i },
-            { target: 'Korean', regex: /\b(?:response|reply|output|answer|language|locale)\b\s*[:=\-]\s*korean\b|\b(?:respond|reply|write|output|answer|speak|use)\b[\s\S]{0,80}\b(?:in\s+)?korean\b|\bkorean\b[\s\S]{0,80}\b(?:response|reply|output|answer|language)\b|한국어로|한글로|한국어\s*(?:응답|답변|출력|작성)/i },
-            { target: 'Japanese', regex: /\b(?:response|reply|output|answer|language|locale)\b\s*[:=\-]\s*japanese\b|\b(?:respond|reply|write|output|answer|speak|use)\b[\s\S]{0,80}\b(?:in\s+)?japanese\b|\bjapanese\b[\s\S]{0,80}\b(?:response|reply|output|answer|language)\b|日本語で|일본어로/i },
-            { target: 'Chinese', regex: /\b(?:response|reply|output|answer|language|locale)\b\s*[:=\-]\s*chinese\b|\b(?:respond|reply|write|output|answer|speak|use)\b[\s\S]{0,80}\b(?:in\s+)?chinese\b|\bchinese\b[\s\S]{0,80}\b(?:response|reply|output|answer|language)\b|中文|중국어로/i },
-            { target: 'German', regex: /\b(?:response|reply|output|answer|language|locale)\b\s*[:=\-]\s*german\b|\b(?:respond|reply|write|output|answer|speak|use)\b[\s\S]{0,80}\b(?:in\s+)?german\b|\bgerman\b[\s\S]{0,80}\b(?:response|reply|output|answer|language)\b/i },
-            { target: 'Spanish', regex: /\b(?:response|reply|output|answer|language|locale)\b\s*[:=\-]\s*spanish\b|\b(?:respond|reply|write|output|answer|speak|use)\b[\s\S]{0,80}\b(?:in\s+)?spanish\b|\bspanish\b[\s\S]{0,80}\b(?:response|reply|output|answer|language)\b/i },
-            { target: 'French', regex: /\b(?:response|reply|output|answer|language|locale)\b\s*[:=\-]\s*french\b|\b(?:respond|reply|write|output|answer|speak|use)\b[\s\S]{0,80}\b(?:in\s+)?french\b|\bfrench\b[\s\S]{0,80}\b(?:response|reply|output|answer|language)\b/i },
-            { target: 'Russian', regex: /\b(?:response|reply|output|answer|language|locale)\b\s*[:=\-]\s*russian\b|\b(?:respond|reply|write|output|answer|speak|use)\b[\s\S]{0,80}\b(?:in\s+)?russian\b|\brussian\b[\s\S]{0,80}\b(?:response|reply|output|answer|language)\b/i },
-            { target: 'Vietnamese', regex: /\b(?:response|reply|output|answer|language|locale)\b\s*[:=\-]\s*vietnamese\b|\b(?:respond|reply|write|output|answer|speak|use)\b[\s\S]{0,80}\b(?:in\s+)?vietnamese\b|\bvietnamese\b[\s\S]{0,80}\b(?:response|reply|output|answer|language)\b/i }
-        ];
-        for (const check of checks) {
-            if (check.regex.test(source)) return check.target;
-        }
-        return '';
-    };
-    const collectLikelyPresetLanguageTexts = (db = null) => {
-        const texts = [];
-        const push = (value) => {
-            const text = String(value || '').trim();
-            if (text) texts.push(text);
-        };
-        const pushPreset = (preset) => {
-            if (!preset || typeof preset !== 'object') return;
-            [
-                'name', 'description', 'prompt', 'promptTemplate', 'systemPrompt', 'jailbreak',
-                'postEverything', 'prefill', 'mainPrompt', 'globalNote', 'note', 'language'
-            ].forEach((key) => push(preset[key]));
-        };
-        if (!db || typeof db !== 'object') return texts;
-        ['promptTemplate', 'systemPrompt', 'mainPrompt', 'jailbreak', 'globalNote', 'postEverything'].forEach((key) => push(db[key]));
-        ['botPreset', 'currentPreset', 'selectedPreset', 'preset'].forEach((key) => pushPreset(db[key]));
-        const presets = Array.isArray(db.botPresets) ? db.botPresets : (Array.isArray(db.presets) ? db.presets : []);
-        if (presets.length) {
-            const selectedIds = [
-                db.botPresetsId, db.botPresetId, db.presetId, db.currentPresetId, db.selectedPresetId
-            ].map((v) => String(v ?? '').trim()).filter(Boolean);
-            const selected = presets.find((preset, index) => {
-                const idSet = [preset?.id, preset?._id, preset?.key, preset?.name, index].map((v) => String(v ?? '').trim());
-                return selectedIds.some((id) => idSet.includes(id));
-            });
-            pushPreset(selected || presets[0]);
-        }
-        return texts;
-    };
-    const resolveRisuPresetLanguageTargetFromDb = (db = null) => {
-        if (!db || typeof db !== 'object') return '';
-        for (const text of collectLikelyPresetLanguageTexts(db)) {
-            const detected = detectLanguageTargetFromPresetText(text);
-            if (detected) return detected;
-        }
-        const translatedOutputEnabled = db.autoTranslate === true || db.useAutoTranslate === true || db.useAutoTranslateOutput === true;
-        const translatorTarget = normalizeLanguageNameFromCode(
-            db.translatorOutputLanguage || db.translatorLanguage || db.translator
-        );
-        if (translatedOutputEnabled && translatorTarget) return translatorTarget;
-        return normalizeLanguageNameFromCode(db.responseLanguage || db.outputLanguage || db.language);
-    };
-    const resolveRisuPresetLanguageTargetFromMessages = (messages = []) => {
-        const list = Array.isArray(messages) ? messages : [];
-        const controlMessages = list.filter((msg) => {
-            const role = String(msg?.role || '').trim().toLowerCase();
-            return role === 'system' || role === 'developer';
-        });
-        for (const msg of controlMessages) {
-            const content = Array.isArray(msg?.content)
-                ? msg.content.map(part => typeof part === 'string' ? part : String(part?.text || part?.content || '')).join('\n')
-                : String(msg?.content || msg?.text || msg?.message || '');
-            const detected = detectLanguageTargetFromPresetText(content);
-            if (detected) return detected;
-        }
-        return '';
-    };
-    const getRisuPresetLanguageTarget = async () => {
-        try {
-            const db = typeof risuai?.getDatabase === 'function' ? await risuai.getDatabase() : null;
-            return resolveRisuPresetLanguageTargetFromDb(db);
-        } catch {
-            return '';
-        }
     };
     const buildMainResponseLanguageGuardPrompt = async (config = null, userText = '', requestMessages = [], db = null) => {
         const active = config || MemoryEngine?.CONFIG || {};
@@ -1682,9 +1535,6 @@
             budgetExceeded: usedTokens > tokenBudget
         };
     };
-    const clampInjectedContextByBudget = (parts = [], budgetTokens = DEFAULT_INJECTION_BUDGET_MAX_TOKENS) => {
-        return selectInjectedContextByBudget(parts, budgetTokens).parts;
-    };
     const getCoreExtensionApi = (serviceName) => {
         try {
             const kernel = typeof LIBRA_ExtensionKernel !== 'undefined'
@@ -2006,16 +1856,6 @@
             if (recentEvents.length) lines.push(`- Recent: ${recentEvents.join(' -> ')}`);
         });
         return lines.join('\n').trim();
-    };
-    const buildFullSystemPrompt = (config = null, ...parts) => {
-        return [
-            buildNovelJailbreakBlock('In-Scene Performance Guidance', config),
-            buildNsfwGuidanceBlock('NSFW Guidance', config),
-            ...parts.filter(Boolean),
-            '---',
-            'The main instruction will follow.',
-            buildPrefillBlock(config)
-        ].filter(Boolean).join('\n\n');
     };
     const buildMainResponseActorPerformerPrompt = (config = {}) => {
         if (config?.actorPerformerPromptEnabled === false) return '';
@@ -2419,7 +2259,6 @@
     };
 
     const LIBRA_LEGACY_MEMORY_COMMENT = 'lmai_memory';
-    const LIBRA_ARCHIVED_MEMORY_COMMENT = 'lmai_old_memory';
     const LIBRA_EXTERNAL_PRESERVE_COMMENTS = new Set([
         'lmai_omni_memory_graph',
         'lmai_canon_lore_qa'
@@ -2431,10 +2270,6 @@
     const isManagedMemoryComment = (comment = '') => {
         const normalized = String(comment || '').trim();
         return normalized === LIBRA_LEGACY_MEMORY_COMMENT;
-    };
-    const isArchivedMemoryComment = (comment = '') => {
-        const normalized = String(comment || '').trim();
-        return normalized === LIBRA_ARCHIVED_MEMORY_COMMENT;
     };
     const isManagedMemoryEntry = (entry = {}) => isManagedMemoryComment(entry?.comment);
     const isLibraManagedEntry = (entry) => {
@@ -2733,8 +2568,6 @@
         MemoryState.refreshDeleteBlockUntil = Math.max(MemoryState.refreshDeleteBlockUntil || 0, now + REFRESH_DELETE_BLOCK_MS);
         MemoryState.transientMissing.clear();
     };
-    const isRefreshStabilizing = () => Date.now() < (MemoryState.refreshStabilizeUntil || 0);
-    const isRefreshDeleteBlocked = () => Date.now() < (MemoryState.refreshDeleteBlockUntil || 0);
     const getChatMemoryScopeKey = (chat) => String(chat?.id || '__global__');
     const getChatRuntimeScopeKey = (chat, char = null) => {
         const chatScope = getChatMemoryScopeKey(chat);
@@ -2940,15 +2773,8 @@
     const PENDING_FINALIZE_GUARDED_EXTRA_MATCHES = 1;
     const PENDING_FINALIZE_GUARDED_SETTLE_MS = 1800;
     const PENDING_STALE_MS = 180000;
-    const BEFORE_REQUEST_SYNC_TIMEOUT_MS = 5000;
-    const BEFORE_REQUEST_RECOVERY_TIMEOUT_MS = 8000;
     const AFTER_REQUEST_ORIGIN_TTL_MS = 600000;
-    const MAIN_RESPONSE_TRANSPORT_HINT_TTL_MS = 120000;
     const MAIN_RESPONSE_OUTPUT_CAPTURE_TTL_MS = 45000;
-    const STREAM_OUTPUT_RECOVERY_DEBOUNCE_MS = 2500;
-    const LIGHTBOARD_FINAL_CAPTURE_DELAY_MAX_MS = 12000;
-    const LIGHTBOARD_FINAL_CAPTURE_POLL_MS = 250;
-    const LIGHTBOARD_FINAL_CAPTURE_TRANSPORT_SETTLE_MS = 2200;
     const FIRST_TURN_BOOTSTRAP_DEFER_MS = 4000;
     const BOOTSTRAP_PROJECTION_RETRY_LOCK_MS = 8000;
     const SESSION_CACHE_LIMIT = 16;
@@ -3268,110 +3094,10 @@
             bodyStreamFlag
         };
     };
-    const tryParseBodyInterceptorPayload = (body = null) => {
-        if (!body) return null;
-        if (typeof body === 'object') return body;
-        if (typeof body !== 'string') return null;
-        const trimmed = String(body || '').trim();
-        if (!trimmed || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) return null;
-        try {
-            return JSON.parse(trimmed);
-        } catch {
-            return null;
-        }
-    };
-    const classifyMainResponseTransportFromInterceptor = (interceptorType = '', body = null) => {
-        const normalizedType = String(interceptorType || '').trim().toLowerCase();
-        const parsedBody = tryParseBodyInterceptorPayload(body);
-        const bodyStreamFlag =
-            typeof parsedBody?.stream === 'boolean'
-                ? parsedBody.stream
-                : (typeof parsedBody?.streaming === 'boolean' ? parsedBody.streaming : null);
-        if (bodyStreamFlag === true) {
-            return {
-                mode: 'stream',
-                source: 'body-stream-flag',
-                reliable: true,
-                interceptorType: normalizedType,
-                bodyStreamFlag: true
-            };
-        }
-        if (bodyStreamFlag === false) {
-            return {
-                mode: 'nonstream',
-                source: 'body-stream-flag',
-                reliable: true,
-                interceptorType: normalizedType,
-                bodyStreamFlag: false
-            };
-        }
-        if (normalizedType.includes('stream')) {
-            return {
-                mode: 'stream',
-                source: 'interceptor-type',
-                reliable: true,
-                interceptorType: normalizedType,
-                bodyStreamFlag: null
-            };
-        }
-        if (
-            normalizedType.endsWith('_basic')
-            || normalizedType.endsWith('_http')
-            || normalizedType === 'gemini_base'
-            || normalizedType === 'mistral'
-            || normalizedType === 'openai_response_api'
-            || normalizedType === 'anthropic_bedrock'
-            || normalizedType === 'anthropic_batching'
-        ) {
-            return {
-                mode: 'nonstream',
-                source: 'interceptor-type',
-                reliable: true,
-                interceptorType: normalizedType,
-                bodyStreamFlag: null
-            };
-        }
-        return {
-            mode: 'unknown',
-            source: '',
-            reliable: false,
-            interceptorType: normalizedType,
-            bodyStreamFlag
-        };
-    };
     const isRecoveryManagedAfterRequestType = (requestType = '') => {
         const typeKey = normalizeAfterRequestTypeKey(requestType);
         return typeKey === 'model' || typeKey === 'submodel';
     };
-    const pruneRecentMainResponseTransportHint = (chatId = '') => {
-        const normalizedChatId = String(chatId || '').trim();
-        if (!normalizedChatId) return null;
-        const current = MemoryState.recentMainResponseTransportByChatId.get(normalizedChatId);
-        if (!current) return null;
-        const observedAt = Number(current?.observedAt || 0);
-        if (!observedAt || (Date.now() - observedAt) > MAIN_RESPONSE_TRANSPORT_HINT_TTL_MS) {
-            MemoryState.recentMainResponseTransportByChatId.delete(normalizedChatId);
-            return null;
-        }
-        return { ...current };
-    };
-    const rememberRecentMainResponseTransportHint = (chat, payload = {}) => {
-        const chatId = String(chat?.id || '').trim();
-        const normalized = normalizeMainResponseTransportPayload(payload);
-        if (!chatId || !normalized || normalized.mode === 'unknown') return null;
-        const snapshot = {
-            mode: normalized.mode,
-            source: String(normalized.source || '').trim(),
-            reliable: normalized.reliable === true,
-            interceptorType: String(normalized.interceptorType || '').trim().toLowerCase(),
-            observedAt: Number(normalized.observedAt || Date.now() || 0),
-            bodyStreamFlag: typeof normalized.bodyStreamFlag === 'boolean' ? normalized.bodyStreamFlag : null
-        };
-        MemoryState.recentMainResponseTransportByChatId.set(chatId, snapshot);
-        return { ...snapshot };
-    };
-    const getRecentMainResponseTransportHint = (chat) =>
-        pruneRecentMainResponseTransportHint(String(chat?.id || '').trim());
     const clearStreamOutputRecoveryTimer = (chatOrId = null) => {
         const chatId = String(
             typeof chatOrId === 'string'
@@ -3384,44 +3110,6 @@
         try { clearTimeout(current?.timer); } catch {}
         MemoryState.streamOutputRecoveryTimersByChatId.delete(chatId);
         return true;
-    };
-    const normalizeMainResponseOutputCapturePayload = (payload = {}) => {
-        const displayContent = Utils.sanitizeForLibra(String(
-            payload?.displayContent
-            || payload?.memorySourceText
-            || payload?.content
-            || ''
-        ), { preserveDisplayTags: true });
-        const memorySourceText = String(
-            payload?.memorySourceText
-            || payload?.displayContent
-            || payload?.content
-            || ''
-        ).trim();
-        const comparable = String(
-            payload?.comparable
-            || Utils.getNarrativeComparableText(memorySourceText || displayContent, 'ai')
-            || Utils.getMemorySourceText(memorySourceText || displayContent)
-            || memorySourceText
-            || displayContent
-            || ''
-        ).trim();
-        if (!displayContent && !memorySourceText && !comparable) return null;
-        return {
-            displayContent,
-            memorySourceText,
-            comparable,
-            comparableHash: comparable ? String(TokenizerEngine.simpleHash(comparable) || '').trim() : '',
-            messageCount: Math.max(0, Number(payload?.messageCount || 0)),
-            latestMessageId: String(payload?.latestMessageId || '').trim(),
-            latestMessageSignature: String(payload?.latestMessageSignature || '').trim(),
-            observedAt: Number(payload?.observedAt || Date.now() || 0),
-            transportMode: normalizeMainResponseTransportMode(payload?.transportMode || 'stream'),
-            source: String(payload?.source || 'output-handler').trim().toLowerCase(),
-            requestSequence: Math.max(0, Number(payload?.requestSequence || 0)),
-            requestQueuedAt: Math.max(0, Number(payload?.requestQueuedAt || 0)),
-            requestType: normalizeAfterRequestTypeKey(payload?.requestType || 'model')
-        };
     };
     const pruneRecentMainResponseOutputCapture = (chatId = '') => {
         const normalizedChatId = String(chatId || '').trim();
@@ -3451,114 +3139,8 @@
         MemoryState.recentMainResponseOutputCaptureByChatId.delete(chatId);
         return true;
     };
-    const rememberRecentMainResponseOutputCapture = (chat, payload = {}) => {
-        const chatId = String(chat?.id || '').trim();
-        const normalized = normalizeMainResponseOutputCapturePayload(payload);
-        if (!chatId || !normalized) return null;
-        const previous = pruneRecentMainResponseOutputCapture(chatId);
-        if (
-            previous
-            && previous.comparableHash
-            && normalized.comparableHash
-            && previous.comparableHash === normalized.comparableHash
-            && Number(previous.messageCount || 0) === Number(normalized.messageCount || 0)
-            && Number(previous.requestSequence || 0) === Number(normalized.requestSequence || 0)
-        ) {
-            const merged = {
-                ...previous,
-                observedAt: Number(normalized.observedAt || Date.now() || 0),
-                displayContent: normalized.displayContent || previous.displayContent || '',
-                memorySourceText: normalized.memorySourceText || previous.memorySourceText || '',
-                latestMessageId: normalized.latestMessageId || previous.latestMessageId || '',
-                latestMessageSignature: normalized.latestMessageSignature || previous.latestMessageSignature || '',
-                source: normalized.source || previous.source || 'output-handler',
-                requestQueuedAt: Math.max(
-                    0,
-                    Number(normalized.requestQueuedAt || previous.requestQueuedAt || 0)
-                )
-            };
-            MemoryState.recentMainResponseOutputCaptureByChatId.set(chatId, merged);
-            return { ...merged };
-        }
-        MemoryState.recentMainResponseOutputCaptureByChatId.set(chatId, normalized);
-        return { ...normalized };
-    };
     const getRecentMainResponseOutputCapture = (chat) =>
         pruneRecentMainResponseOutputCapture(String(chat?.id || '').trim());
-    const resolveMainResponseMemoryCapturePayload = ({
-        chat = null,
-        requestOrigin = null,
-        responseTransport = null,
-        responsePayload = '',
-        displayContent = ''
-    } = {}) => {
-        const transportMode = normalizeMainResponseTransportMode(responseTransport?.mode || '');
-        const fallbackDisplay = Utils.sanitizeForLibra(String(displayContent || responsePayload || ''), { preserveDisplayTags: true });
-        const fallbackMemorySourceText = String(responsePayload || displayContent || '').trim();
-        const finalAfterRequestComparable = String(
-            Utils.getNarrativeComparableText(fallbackMemorySourceText || fallbackDisplay, 'ai')
-            || Utils.getMemorySourceText(fallbackMemorySourceText || fallbackDisplay)
-            || ''
-        ).trim();
-        const finalAfterRequestUsable = !!(
-            finalAfterRequestComparable
-            && !Utils.isNarrativePlaceholderResponse(fallbackMemorySourceText || fallbackDisplay)
-            && !Utils.isNarrativePlaceholderResponse(finalAfterRequestComparable)
-            && !Utils.isNarrativeMetaPlanningResponse(fallbackMemorySourceText || fallbackDisplay)
-            && !Utils.isNarrativeMetaPlanningResponse(finalAfterRequestComparable)
-        );
-        const requestSequence = Math.max(0, Number(requestOrigin?.requestSequence || 0));
-        const requestQueuedAt = Math.max(0, Number(requestOrigin?.queuedAt || 0));
-        const streamCapture = transportMode === 'stream'
-            ? getRecentMainResponseOutputCapture(chat)
-            : null;
-        const streamCaptureMatchesRequest = !!(
-            streamCapture
-            && (
-                (requestSequence > 0 && Number(streamCapture?.requestSequence || 0) === requestSequence)
-                || (
-                    requestSequence <= 0
-                    && requestQueuedAt > 0
-                    && Number(streamCapture?.observedAt || 0) >= Math.max(0, requestQueuedAt - 250)
-                )
-            )
-        );
-        if (transportMode === 'stream' && finalAfterRequestUsable) {
-            return {
-                strategy: 'stream-afterRequest-final',
-                source: 'afterRequest-stream-final',
-                responsePayload: String(fallbackMemorySourceText || fallbackDisplay || '').trim(),
-                displayContent: fallbackDisplay,
-                memorySourceText: String(fallbackMemorySourceText || fallbackDisplay || '').trim(),
-                streamCapture,
-                requestMatched: streamCaptureMatchesRequest
-            };
-        }
-        if (
-            streamCapture
-            && streamCaptureMatchesRequest
-            && String(streamCapture?.comparable || '').trim()
-        ) {
-            return {
-                strategy: 'stream-output-fallback',
-                source: String(streamCapture.source || 'output-handler').trim().toLowerCase() || 'output-handler',
-                responsePayload: String(streamCapture.memorySourceText || streamCapture.displayContent || fallbackMemorySourceText || '').trim(),
-                displayContent: fallbackDisplay,
-                memorySourceText: String(streamCapture.memorySourceText || streamCapture.displayContent || fallbackMemorySourceText || '').trim(),
-                streamCapture,
-                requestMatched: true
-            };
-        }
-        return {
-            strategy: transportMode === 'nonstream' ? 'afterRequest-nonstream' : 'afterRequest',
-            source: 'afterRequest',
-            responsePayload: String(responsePayload || displayContent || '').trim(),
-            displayContent: fallbackDisplay,
-            memorySourceText: String(responsePayload || displayContent || '').trim(),
-            streamCapture: null,
-            requestMatched: false
-        };
-    };
     const pruneAfterRequestOriginQueue = (requestType = '') => {
         const typeKey = normalizeAfterRequestTypeKey(requestType);
         const now = Date.now();
@@ -3688,21 +3270,6 @@
             phase: 'beforeRequest',
             messageOptions: { includeStableId: false }
         });
-    const buildAfterRequestPhaseSnapshot = async (options = {}) => {
-        const snapshot = await buildPhaseRuntimeSnapshot({
-            ...options,
-            phase: 'afterRequest',
-            messageOptions: { includeStableId: true }
-        });
-        if (snapshot.chat) {
-            snapshot.responseTransport = resolveMainResponseTransportState({
-                chat: snapshot.chat,
-                requestOrigin: options?.requestOrigin || null,
-                responseText: options?.responseText || options?.responsePayload || options?.displayContent || ''
-            });
-        }
-        return snapshot;
-    };
     const buildRecoveryPhaseSnapshot = async (options = {}) =>
         buildPhaseRuntimeSnapshot({
             ...options,
@@ -3767,103 +3334,6 @@
         MemoryState.afterRequestOriginsByType.set(typeKey, queue);
         return queue[queue.length - 1] || null;
     };
-    const annotateLatestAfterRequestOriginTransport = (chat, payload = {}) => {
-        const chatId = String(chat?.id || '').trim();
-        const normalized = normalizeMainResponseTransportPayload(payload);
-        if (!chatId || !normalized || normalized.mode === 'unknown') return null;
-        let chosen = null;
-        for (const typeKey of Array.from(MemoryState.afterRequestOriginsByType.keys())) {
-            if (!Utils.isNarrativeRequestType(typeKey)) continue;
-            const queue = pruneAfterRequestOriginQueue(typeKey).slice();
-            for (let i = queue.length - 1; i >= 0; i--) {
-                const entry = queue[i];
-                if (String(entry?.chatId || '').trim() !== chatId) continue;
-                if (!chosen || Number(entry?.queuedAt || 0) > Number(chosen.entry?.queuedAt || 0)) {
-                    chosen = { typeKey, queue, index: i, entry };
-                }
-                break;
-            }
-        }
-        if (!chosen) return null;
-        const nextQueue = chosen.queue.slice();
-        nextQueue[chosen.index] = {
-            ...(chosen.entry || {}),
-            responseTransportMode: normalized.mode,
-            responseTransportSource: String(normalized.source || '').trim(),
-            responseTransportReliable: normalized.reliable === true,
-            responseTransportInterceptor: String(normalized.interceptorType || '').trim().toLowerCase(),
-            responseTransportObservedAt: Number(normalized.observedAt || Date.now() || 0)
-        };
-        MemoryState.afterRequestOriginsByType.set(chosen.typeKey, nextQueue);
-        rememberRecentMainResponseTransportHint(chat, normalized);
-        return { ...(nextQueue[chosen.index] || {}) };
-    };
-    const resolveAfterRequestOriginCandidate = async (requestType = '', responseText = '', options = {}) => {
-        const typeKey = normalizeAfterRequestTypeKey(requestType);
-        const queue = pruneAfterRequestOriginQueue(typeKey).slice();
-        if (queue.length === 0) return null;
-
-        const incomingComparable = String(
-            Utils.getNarrativeComparableText(responseText, 'ai')
-            || Utils.getMemorySourceText(responseText)
-            || responseText
-            || ''
-        ).trim();
-        const incomingHash = incomingComparable ? TokenizerEngine.simpleHash(incomingComparable) : '';
-
-        let chosenIndex = -1;
-        let chosenEntry = null;
-        let chosenContext = null;
-        let matchStrategy = 'oldest-unresolved';
-        for (let i = 0; i < queue.length; i++) {
-            const candidate = queue[i];
-            if (!chosenEntry) {
-                chosenEntry = candidate;
-                chosenIndex = i;
-            }
-            const resolvedContext = candidate?.chatId
-                ? await resolveActiveChatContext({ id: candidate.chatId })
-                : null;
-            if (resolvedContext?.chat && !chosenContext) {
-                chosenEntry = candidate;
-                chosenIndex = i;
-                chosenContext = resolvedContext;
-                matchStrategy = 'oldest-resolved';
-            }
-            if (!incomingHash || !resolvedContext?.chat) continue;
-            const latestAssistant = buildLatestAssistantSnapshot(resolvedContext.chat);
-            if (latestAssistant.latestHash && latestAssistant.latestHash === incomingHash) {
-                chosenEntry = candidate;
-                chosenIndex = i;
-                chosenContext = resolvedContext;
-                matchStrategy = 'latest-assistant-hash';
-                break;
-            }
-        }
-        if (chosenIndex < 0) {
-            chosenIndex = 0;
-            chosenEntry = queue[0] || null;
-        }
-        if (!chosenContext && chosenEntry?.chatId) {
-            chosenContext = await resolveActiveChatContext({ id: chosenEntry.chatId });
-        }
-
-        if (options?.consume !== false) {
-            queue.splice(chosenIndex, 1);
-            if (queue.length > 0) MemoryState.afterRequestOriginsByType.set(typeKey, queue);
-            else MemoryState.afterRequestOriginsByType.delete(typeKey);
-        }
-
-        return chosenEntry
-            ? {
-                ...chosenEntry,
-                matchStrategy,
-                resolvedContext: chosenContext || null
-            }
-            : null;
-    };
-    const consumeAfterRequestOrigin = async (requestType = '', responseText = '') =>
-        resolveAfterRequestOriginCandidate(requestType, responseText, { consume: true });
     const selectAfterRequestOriginForChat = (chat, requestType = '', consume = true, predicate = null) => {
         const chatId = String(chat?.id || '').trim();
         if (!chatId) return null;
@@ -3903,13 +3373,6 @@
         selectAfterRequestOriginForChat(chat, requestType, true);
     const previewAfterRequestOriginForChat = (chat, requestType = '') =>
         selectAfterRequestOriginForChat(chat, requestType, false);
-    const previewLatestNarrativeAfterRequestOriginForChat = (chat) =>
-        selectAfterRequestOriginForChat(
-            chat,
-            '',
-            false,
-            (entry, typeKey) => Utils.isNarrativeRequestType(typeKey || entry?.requestType)
-        );
     const previewRecoveryManagedAfterRequestOriginForChat = (chat) =>
         selectAfterRequestOriginForChat(
             chat,
@@ -3917,198 +3380,6 @@
             false,
             (entry, typeKey) => isRecoveryManagedAfterRequestType(typeKey || entry?.requestType)
         );
-    const inferMainResponseTransportFromChatState = (chat, requestOrigin = null, responseText = '') => {
-        if (!chat || !requestOrigin || requestOrigin?.autoContinue === true) return null;
-        const originMessageCount = Math.max(0, Number(requestOrigin?.messageCount || 0));
-        const currentMessages = getChatMessages(chat);
-        const currentMessageCount = Array.isArray(currentMessages) ? currentMessages.length : 0;
-        const latestAiMsg = findLatestAssistantMessage(chat);
-        const latestCapture = buildAssistantResponseCapture(latestAiMsg);
-        const incomingCapture = buildAssistantResponseCapture(null, {
-            comparable: String(responseText || '').trim(),
-            raw: String(responseText || '').trim()
-        });
-        if (
-            currentMessageCount > originMessageCount
-            && latestCapture?.comparableHash
-            && incomingCapture?.comparableHash
-            && latestCapture.comparableHash === incomingCapture.comparableHash
-        ) {
-            return {
-                mode: 'stream',
-                source: 'chat-attachment',
-                reliable: true,
-                interceptorType: '',
-                observedAt: Date.now()
-            };
-        }
-        if (currentMessageCount <= originMessageCount) {
-            return {
-                mode: 'nonstream',
-                source: 'preinsert-inference',
-                reliable: false,
-                interceptorType: '',
-                observedAt: Date.now()
-            };
-        }
-        return null;
-    };
-    const resolveMainResponseTransportState = ({ chat = null, requestOrigin = null, responseText = '' } = {}) => {
-        const fromOrigin = normalizeMainResponseTransportPayload(requestOrigin);
-        if (fromOrigin && fromOrigin.mode !== 'unknown') {
-            return rememberRecentMainResponseTransportHint(chat, fromOrigin) || fromOrigin;
-        }
-        const recent = getRecentMainResponseTransportHint(chat);
-        if (recent && recent.mode !== 'unknown') {
-            return recent;
-        }
-        const inferred = inferMainResponseTransportFromChatState(chat, requestOrigin, responseText);
-        if (inferred && inferred.mode !== 'unknown') {
-            return rememberRecentMainResponseTransportHint(chat, inferred) || inferred;
-        }
-        return {
-            mode: 'unknown',
-            source: '',
-            reliable: false,
-            interceptorType: '',
-            observedAt: 0,
-            bodyStreamFlag: null
-        };
-    };
-    const scheduleStreamOutputRecoveryCheck = (chat, payload = {}) => {
-        const chatId = String(chat?.id || '').trim();
-        if (!chatId || typeof setTimeout !== 'function') return null;
-        const requestSequence = Math.max(0, Number(payload?.requestSequence || 0));
-        const requestQueuedAt = Math.max(0, Number(payload?.requestQueuedAt || 0));
-        clearStreamOutputRecoveryTimer(chatId);
-        const timer = setTimeout(async () => {
-            clearStreamOutputRecoveryTimer(chatId);
-            try {
-                const resolvedContext = await resolveActiveChatContext({ id: chatId });
-                const activeChat = resolvedContext?.chat || chat || null;
-                const activeChar = resolvedContext?.char || null;
-                if (!activeChat || activeChat?.isStreaming === true) return;
-                const currentCapture = getRecentMainResponseOutputCapture(activeChat);
-                if (!currentCapture) return;
-                if (requestSequence > 0 && Number(currentCapture?.requestSequence || 0) !== requestSequence) return;
-                if (requestQueuedAt > 0 && Number(currentCapture?.observedAt || 0) < Math.max(0, requestQueuedAt - 250)) return;
-                if (PendingTurnManager.getPending?.(activeChat)) return;
-                const synthesized = await synthesizePendingFromAfterRequestOrigin(activeChat, 'stream-output-fallback');
-                if (!synthesized || synthesized.status !== 'registered') return;
-                if (!activeChar) return;
-                const pending = PendingTurnManager.getPending?.(activeChat);
-                if (!pending) return;
-                const commitResult = await PendingTurnManager.commitPendingNow(activeChar, activeChat, 'stream-output-fallback', {
-                    pending,
-                    capturePhase: 'stream-output-fallback',
-                    refreshReason: 'stream-output-fallback'
-                });
-                if (commitResult?.status === 'finalized' || commitResult?.status === 'already-committed') {
-                    forgetRecentMainResponseOutputCapture(activeChat, { requestSequence });
-                }
-                if (MemoryEngine.CONFIG?.debug) {
-                    console.log('[LIBRA] Stream output fallback recovery completed', {
-                        chatId,
-                        requestSequence,
-                        synthStatus: synthesized?.status || 'none',
-                        commitStatus: commitResult?.status || 'none'
-                    });
-                }
-            } catch (error) {
-                if (MemoryEngine.CONFIG?.debug) {
-                    console.warn('[LIBRA] Stream output fallback recovery failed:', error?.message || error);
-                }
-            }
-        }, STREAM_OUTPUT_RECOVERY_DEBOUNCE_MS);
-        MemoryState.streamOutputRecoveryTimersByChatId.set(chatId, {
-            timer,
-            requestSequence,
-            requestQueuedAt,
-            scheduledAt: Date.now()
-        });
-        return timer;
-    };
-    const resolveAfterRequestOriginFromActiveChatFallback = async (requestType = '', responseText = '') => {
-        try {
-            const resolvedContext = await resolveActiveChatContext();
-            const char = resolvedContext?.char || null;
-            const chat = resolvedContext?.chat || null;
-            if (!char || !chat) return null;
-            const latestAssistant = buildLatestAssistantSnapshot(chat);
-            const latestAiMsg = latestAssistant.latestAiMsg;
-            if (!latestAiMsg) return null;
-
-            const incomingComparable = String(
-                Utils.getNarrativeComparableText(responseText, 'ai')
-                || Utils.getMemorySourceText(responseText)
-                || responseText
-                || ''
-            ).trim();
-            if (Utils.isNarrativePlaceholderResponse(incomingComparable)) return null;
-            const latestComparable = String(
-                latestAssistant.latestComparable
-                || Utils.getMessageText(latestAiMsg)
-                || ''
-            ).trim();
-            if (Utils.isNarrativePlaceholderResponse(latestComparable)) return null;
-            const latestAiHash = latestAssistant.latestHash || '';
-            if (!latestAiHash) return null;
-
-            if (incomingComparable) {
-                const incomingHash = TokenizerEngine.simpleHash(incomingComparable);
-                if (!incomingHash || incomingHash !== latestAiHash) return null;
-            }
-
-            const msgs = getChatMessages(chat);
-            const canonicalUser = resolveCanonicalUserPayload(msgs.slice(0, Math.max(0, msgs.length - 1)));
-            const logicalUserTurnKey = buildLogicalUserTurnKey(
-                canonicalUser?.strict || '',
-                canonicalUser?.raw || canonicalUser?.strict || '',
-                !canonicalUser?.strict && !canonicalUser?.raw
-            );
-            const finalizedMeta = PendingTurnManager.getFinalizedTurnMeta(chat);
-            const finalizedHash = String(finalizedMeta?.aiHash || '').trim();
-            const finalizedMessageId = normalizeCanonicalMessageIds(finalizedMeta?.liveMessageIds || finalizedMeta?.messageId);
-            const latestMessageId = latestAssistant.latestLiveId || '';
-            const latestMessageSignature = latestAssistant.latestMessageSignature || '';
-            const messageCount = latestAssistant.currentMessageCount;
-            const sameMessageId = hasCanonicalMessageIdOverlap(finalizedMessageId, latestMessageId);
-            const sameSignatureLikelySameTurn =
-                !!latestMessageSignature
-                && !!finalizedMeta?.messageSignature
-                && String(finalizedMeta.messageSignature).trim() === latestMessageSignature
-                && Math.abs(Number(finalizedMeta?.messageCount || 0) - messageCount) <= 1;
-            const sameHashLikelySameTurn =
-                finalizedHash
-                && latestAiHash
-                && finalizedHash === latestAiHash
-                && Math.abs(Number(finalizedMeta?.messageCount || 0) - messageCount) <= 1;
-            const sameAutoContinueTurnLikelySameTurn =
-                logicalUserTurnKey === '[auto-continue]'
-                && String(finalizedMeta?.userTurnKey || '').trim() === '[auto-continue]'
-                && Math.abs(Number(finalizedMeta?.messageCount || 0) - messageCount) <= 1;
-            if (sameMessageId || sameSignatureLikelySameTurn || sameHashLikelySameTurn || sameAutoContinueTurnLikelySameTurn) return null;
-            return {
-                chatId: String(chat?.id || '').trim(),
-                scopeKey: getChatMemoryScopeKey(chat),
-                requestType: normalizeAfterRequestTypeKey(requestType),
-                messageCount,
-                latestAiId: getLiveMessageId(latestAiMsg) || null,
-                latestAiHash: latestAiHash || null,
-                latestAiSignature: getMessageSignature(latestAiMsg) || null,
-                canonicalUser: {
-                    strict: String(canonicalUser?.strict || '').trim(),
-                    raw: String(canonicalUser?.raw || canonicalUser?.strict || '').trim()
-                },
-                queuedAt: Date.now(),
-                expiresAt: Date.now() + AFTER_REQUEST_ORIGIN_TTL_MS,
-                matchStrategy: `active-chat-fallback:${normalizeAfterRequestTypeKey(requestType)}`,
-                resolvedContext
-            };
-        } catch {
-            return null;
-        }
-    };
     const getInteropBypassOriginReason = (origin = null) => {
         const reason = String(origin?.interopBypassReason || '').trim().toLowerCase();
         if (reason) return reason;
@@ -4116,24 +3387,6 @@
         if (kind.startsWith('interop-')) return kind;
         return '';
     };
-    const isNarrativePassEligibleInteropReason = (reason = '', kind = '') => {
-        const reasonKey = String(reason || '').trim().toLowerCase();
-        const kindKey = String(kind || '').trim().toLowerCase();
-        if (!reasonKey && !kindKey) return false;
-        const lightboardFamily =
-            reasonKey.includes('lightboard')
-            || reasonKey.includes('illustration')
-            || kindKey.includes('lightboard')
-            || kindKey.includes('illustration');
-        const translationFamily =
-            reasonKey.includes('gigatrans')
-            || reasonKey.includes('translation')
-            || kindKey.includes('gigatrans')
-            || kindKey.includes('translation');
-        return lightboardFamily && !translationFamily;
-    };
-    const isNarrativePassEligibleInteropOrigin = (origin = null) =>
-        isNarrativePassEligibleInteropReason(origin?.interopBypassReason, origin?.interopBypassKind);
     const isInteropBypassOrigin = (origin = null) => !!getInteropBypassOriginReason(origin);
     const requireLoadedCharacter = async () => {
         const char = await risuai.getCharacter();
@@ -8460,16 +7713,6 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
     // ══════════════════════════════════════════════════════════════
     // [ENGINE] Sync Engine (Rollback Removed)
     // ══════════════════════════════════════════════════════════════
-    const SyncEngine = (() => {
-        // Rollback feature removed: keep the function for compatibility with existing call sites.
-        const syncMemory = async () => {
-            if (MemoryState.rollbackTracker.size > 0) MemoryState.rollbackTracker.clear();
-            if (MemoryState.transientMissing.size > 0) MemoryState.transientMissing.clear();
-            return false;
-        };
-
-        return { syncMemory };
-    })();
 
     // ══════════════════════════════════════════════════════════════
     // [ENGINE] Missed Turn Recovery
@@ -11264,80 +10507,6 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
             rememberRecoveredTurnMeta
         };
     })();
-
-    const shouldDelayInteropForFinalCapture = (mode = {}) => {
-        const kind = String(mode?.kind || '').trim().toLowerCase();
-        const reason = String(mode?.skipReason || mode?.afterRequestGuard || mode?.reason || '').trim().toLowerCase();
-        return (
-            kind.includes('illustration')
-            || kind.includes('lightboard')
-            || reason.includes('illustration')
-            || reason.includes('lightboard')
-        );
-    };
-
-    const getFinalCaptureDelayBlockers = (chat = null) => {
-        const blockers = [];
-        if (!chat) return blockers;
-        const pending = PendingTurnManager.getPending?.(chat);
-        if (pending) blockers.push('pending-final-capture');
-        const capture = getRecentMainResponseOutputCapture(chat);
-        if (capture) blockers.push('recent-output-capture');
-        const chatId = String(chat?.id || '').trim();
-        if (chatId && MemoryState.streamOutputRecoveryTimersByChatId.has(chatId)) {
-            blockers.push('stream-output-recovery');
-        }
-        const origin = previewLatestNarrativeAfterRequestOriginForChat(chat);
-        const finalized = PendingTurnManager.getFinalizedTurnMeta?.(chat);
-        const originQueuedAt = Number(origin?.queuedAt || 0);
-        const finalizedAt = Number(finalized?.finalizedAt || 0);
-        if (
-            origin
-            && originQueuedAt > 0
-            && (Date.now() - originQueuedAt) < LIGHTBOARD_FINAL_CAPTURE_DELAY_MAX_MS
-            && finalizedAt < originQueuedAt
-        ) {
-            blockers.push('pending-afterrequest-origin');
-        }
-        const transport = getRecentMainResponseTransportHint(chat);
-        const transportAge = transport?.observedAt ? Date.now() - Number(transport.observedAt || 0) : Infinity;
-        if (transport && transportAge >= 0 && transportAge < LIGHTBOARD_FINAL_CAPTURE_TRANSPORT_SETTLE_MS) {
-            blockers.push('recent-main-transport');
-        }
-        return blockers;
-    };
-
-    const waitForMainFinalCaptureBeforeInterop = async (chat = null, mode = {}, dashboard = null) => {
-        if (!chat || !shouldDelayInteropForFinalCapture(mode)) return { delayed: false, blockers: [] };
-        const startedAt = Date.now();
-        let blockers = getFinalCaptureDelayBlockers(chat);
-        if (blockers.length === 0) return { delayed: false, blockers: [] };
-        try {
-            dashboard?.setStage?.('삽화 모듈 대기 중', 70, {
-                status: 'postprocess-pending',
-                activeTask: '메모리 최종 캡쳐 완료 후 LightBoard 삽화 요청을 넘기는 중',
-                postprocessPhase: 'lightboard-delay',
-                postprocessDetail: blockers.join(', ')
-            });
-        } catch {}
-        while (blockers.length > 0 && (Date.now() - startedAt) < LIGHTBOARD_FINAL_CAPTURE_DELAY_MAX_MS) {
-            await sleep(LIGHTBOARD_FINAL_CAPTURE_POLL_MS);
-            blockers = getFinalCaptureDelayBlockers(chat);
-        }
-        if (MemoryEngine.CONFIG?.debug) {
-            console.log('[LIBRA] LightBoard/illustration request delayed for final memory capture', {
-                chatId: chat?.id || null,
-                delayedMs: Date.now() - startedAt,
-                completed: blockers.length === 0,
-                remainingBlockers: blockers
-            });
-        }
-        return {
-            delayed: true,
-            delayedMs: Date.now() - startedAt,
-            blockers
-        };
-    };
 
     const processNarrativeTurnState = async (char, chat, lore, userMsg, aiResponse, m_id = null, options = {}) => {
         const config = MemoryEngine.CONFIG;
@@ -15434,14 +14603,6 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
             }
         }
         return 'custom';
-    };
-
-    const inferColdStartScopePreset = (limit) => {
-        const normalizedLimit = Math.max(0, Number(limit) || 0);
-        for (const [key, value] of Object.entries(COLD_START_SCOPE_PRESETS)) {
-            if (normalizedLimit === value) return key;
-        }
-        return normalizedLimit === 0 ? 'all' : (normalizedLimit <= 100 ? 'partial_100' : 'partial_300');
     };
 
     // ══════════════════════════════════════════════════════════════
@@ -30875,508 +30036,6 @@ if (typeof risuai !== 'undefined') {
         }
     };
     risuai.addRisuReplacer('beforeRequest', beforeRequestReplacer);
-
-    const classifyAfterRequestSpecialBypass = async ({
-        type = '',
-        responsePayload = '',
-        displayContent = '',
-        requestOrigin = null,
-        char = null,
-        chat = null,
-        config = null
-    } = {}) => {
-        let nextDisplayContent = String(displayContent || '');
-        const base = {
-            kind: 'narrative',
-            reliability: 'normal',
-            shouldSkip: false,
-            reason: '',
-            displayContent: nextDisplayContent,
-            pendingRegistrationBypassed: false,
-            allowExtensionHooks: true,
-            interopBypassReason: '',
-            interopBypassKind: '',
-            preserveDisplayContent: false
-        };
-        const interopOriginReason = String(requestOrigin?.interopBypassReason || '').trim().toLowerCase();
-        const interopOriginKind = String(requestOrigin?.interopBypassKind || '').trim().toLowerCase();
-        if (interopOriginReason || interopOriginKind.startsWith('interop-')) {
-            const gigaInterop =
-                interopOriginReason.includes('gigatrans')
-                || interopOriginKind.includes('translation')
-                || interopOriginKind.includes('gigatrans');
-            const lightboardInterop =
-                interopOriginReason.includes('lightboard')
-                || interopOriginReason.includes('illustration')
-                || interopOriginKind.includes('lightboard')
-                || interopOriginKind.includes('illustration')
-                || interopOriginKind.includes('structured-module');
-            if (gigaInterop) {
-                InteropModules.noteGigaTransActivity();
-            }
-            if (lightboardInterop) {
-                InteropModules.noteLightBoardActivity();
-            }
-            const sanitizedInteropDisplay = sanitizeAfterRequestInteropDisplay(nextDisplayContent, {
-                useGigaTransCleanup: gigaInterop,
-                useLightBoardCleanup: lightboardInterop
-            });
-            return {
-                kind: 'interop-origin',
-                reliability: 'guarded',
-                shouldSkip: false,
-                reason: interopOriginReason || interopOriginKind || 'interop-origin',
-                displayContent: (gigaInterop || lightboardInterop) ? String(displayContent || '') : sanitizedInteropDisplay,
-                pendingRegistrationBypassed: true,
-                allowExtensionHooks: false,
-                interopBypassReason: interopOriginReason || interopOriginKind || 'interop-origin',
-                interopBypassKind: interopOriginKind || 'interop-origin',
-                preserveDisplayContent: gigaInterop || lightboardInterop
-            };
-        }
-        const isOriginlessAfterRequest = !requestOrigin || !String(requestOrigin?.matchStrategy || '').trim();
-        if (isOriginlessAfterRequest) {
-            const originlessRisk = InteropModules.classifyOriginlessAfterRequestRisk(
-                type,
-                responsePayload,
-                nextDisplayContent,
-                config
-            );
-            if (originlessRisk?.shouldSkip) {
-                if (originlessRisk.noteGigaTrans) {
-                    InteropModules.noteGigaTransActivity();
-                }
-                if (originlessRisk.noteLightBoard) {
-                    InteropModules.noteLightBoardActivity();
-                }
-                const sanitizedInteropDisplay = sanitizeAfterRequestInteropDisplay(nextDisplayContent, {
-                    useGigaTransCleanup: !!originlessRisk.noteGigaTrans,
-                    useLightBoardCleanup: !!originlessRisk.noteLightBoard
-                });
-                return {
-                    kind: 'interop-originless',
-                    reliability: 'guarded',
-                    shouldSkip: false,
-                    reason: String(originlessRisk.reason || 'originless-risk').trim() || 'originless-risk',
-                    displayContent: (originlessRisk.noteGigaTrans || originlessRisk.noteLightBoard) ? String(displayContent || '') : sanitizedInteropDisplay,
-                    pendingRegistrationBypassed: true,
-                    allowExtensionHooks: false,
-                    interopBypassReason: String(originlessRisk.reason || 'originless-risk').trim() || 'originless-risk',
-                    interopBypassKind: 'interop-originless',
-                    preserveDisplayContent: !!(originlessRisk.noteGigaTrans || originlessRisk.noteLightBoard)
-                };
-            }
-        }
-        const interopSkip = InteropModules.consumeSkipNextAfterRequest(chat, char, type);
-        if (interopSkip) {
-            const reason = String(interopSkip?.reason || '').trim();
-            const gigaInterop = reason.includes('gigatrans') || reason.includes('translation');
-            const lightboardInterop =
-                reason.includes('lightboard')
-                || reason.includes('illustration')
-                || reason.includes('structured-module');
-            if (reason.includes('gigatrans')) {
-                InteropModules.noteGigaTransActivity();
-            }
-            if (lightboardInterop) {
-                InteropModules.noteLightBoardActivity();
-            }
-            const sanitizedInteropDisplay = sanitizeAfterRequestInteropDisplay(nextDisplayContent, {
-                useGigaTransCleanup: gigaInterop,
-                useLightBoardCleanup: lightboardInterop
-            });
-            return {
-                kind: 'interop-guard',
-                reliability: 'guarded',
-                shouldSkip: false,
-                reason: reason || 'interop-guard',
-                displayContent: (gigaInterop || lightboardInterop) ? String(displayContent || '') : sanitizedInteropDisplay,
-                pendingRegistrationBypassed: true,
-                allowExtensionHooks: false,
-                interopBypassReason: reason || 'interop-guard',
-                interopBypassKind: 'interop-guard',
-                preserveDisplayContent: gigaInterop || lightboardInterop
-            };
-        }
-        if (
-            String(type || '').trim().toLowerCase() === 'otherax'
-            && (
-                Utils.isStructuredModuleResponseOutput(responsePayload)
-                || Utils.isStructuredModuleResponseOutput(nextDisplayContent)
-            )
-        ) {
-            InteropModules.noteLightBoardActivity();
-            return {
-                kind: 'structured-module-output',
-                reliability: 'guarded',
-                shouldSkip: false,
-                reason: 'structured-module-output',
-                displayContent: String(displayContent || ''),
-                pendingRegistrationBypassed: true,
-                allowExtensionHooks: false,
-                interopBypassReason: 'structured-module-output',
-                interopBypassKind: 'interop-structured-module-output',
-                preserveDisplayContent: true
-            };
-        }
-        const lightboardInteropEnabled = InteropModules.isLightBoardCompatEnabled(config);
-        const recentLightBoardRequest = lightboardInteropEnabled && InteropModules.isRecentLightBoardActivity();
-        const activeLightBoardNow = lightboardInteropEnabled ? await InteropModules.isLightBoardActive(chat) : false;
-        const hasDirectLightBoardPayload =
-            InteropModules.shouldSkipForIllustrationInterop(responsePayload)
-            || InteropModules.shouldSkipForIllustrationInterop(nextDisplayContent);
-        const sanitizedLightBoardResponse = sanitizeAfterRequestInteropDisplay(responsePayload, {
-            useLightBoardCleanup: true
-        });
-        const sanitizedLightBoardDisplay = sanitizeAfterRequestInteropDisplay(nextDisplayContent, {
-            useLightBoardCleanup: true
-        });
-        const hasNarrativePayloadAfterInteropStrip =
-            Utils.hasSubstantialNarrativePayload(sanitizedLightBoardResponse, 'ai')
-            || Utils.hasSubstantialNarrativePayload(sanitizedLightBoardDisplay, 'ai');
-        if (
-            lightboardInteropEnabled
-            && (
-                hasDirectLightBoardPayload
-                || recentLightBoardRequest
-                || activeLightBoardNow
-            )
-        ) {
-            if (hasDirectLightBoardPayload || activeLightBoardNow) {
-                InteropModules.noteLightBoardActivity();
-            }
-            if (hasNarrativePayloadAfterInteropStrip) {
-                return {
-                    kind: 'lightboard-narrative-pass',
-                    reliability: (recentLightBoardRequest || activeLightBoardNow) ? 'guarded' : 'normal',
-                    shouldSkip: false,
-                    reason: '',
-                    displayContent: String(displayContent || ''),
-                    preserveDisplayContent: true,
-                    details: {
-                        recentLightBoardRequest,
-                        activeLightBoardNow,
-                        hasDirectLightBoardPayload,
-                        sanitizedDisplayContent: sanitizedLightBoardDisplay
-                    }
-                };
-            }
-            return {
-                kind: 'lightboard-interop',
-                reliability: 'guarded',
-                shouldSkip: false,
-                reason: 'lightboard-xnai-interop',
-                displayContent: String(displayContent || ''),
-                pendingRegistrationBypassed: true,
-                allowExtensionHooks: false,
-                interopBypassReason: 'lightboard-xnai-interop',
-                interopBypassKind: 'interop-lightboard',
-                preserveDisplayContent: true,
-                details: {
-                    recentLightBoardRequest,
-                    activeLightBoardNow
-                }
-            };
-        }
-        return base;
-    };
-
-    const stripLeadingDialogueShadow = (responseText = '', userText = '') => {
-        const raw = String(responseText || '');
-        const user = String(userText || '').trim();
-        if (!raw || !user || user.length < 4) {
-            return { text: raw, removedChars: 0, removedLines: 0 };
-        }
-        const normalizeLine = (value = '') => String(value || '')
-            .replace(/^[>\-\s"'`]+|[>\-\s"'`]+$/g, '')
-            .replace(/^(?:user|you|human|사용자|유저|나)\s*[:：]\s*/i, '')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .toLowerCase();
-        const userNorm = normalizeLine(user);
-        if (!userNorm) {
-            return { text: raw, removedChars: 0, removedLines: 0 };
-        }
-        const lines = raw.split(/\r?\n/);
-        let removedLines = 0;
-        while (lines.length > 0 && removedLines < 3) {
-            const candidate = String(lines[0] || '').trim();
-            if (!candidate) {
-                lines.shift();
-                removedLines += 1;
-                continue;
-            }
-            if (normalizeLine(candidate) === userNorm) {
-                lines.shift();
-                removedLines += 1;
-                continue;
-            }
-            break;
-        }
-        const nextText = lines.join('\n').trim();
-        return {
-            text: nextText || raw,
-            removedChars: Math.max(0, raw.length - String(nextText || raw).length),
-            removedLines
-        };
-    };
-
-    const normalizeAfterRequestCounterSpacing = (text = '') => String(text || '')
-        .replace(/(\d+)\s+(번째|번(?:째)?|회차|차례|회|개|명|시|분)\b/gu, '$1$2')
-        .replace(/\b제\s+(\d+)\s+(화|장|권|막)\b/gu, '제$1$2');
-
-    const finalizeAfterRequestInteropBypass = ({
-        char = null,
-        chat = null,
-        type = '',
-        requestOrigin = null,
-        responsePayload = '',
-        displayContent = '',
-        afterRuntimeMode = null
-    } = {}) => {
-        if (!chat) {
-            return {
-                displayContent: String(displayContent || ''),
-                fingerprintHash: '',
-                finalized: false
-            };
-        }
-        const reasonKey = String(
-            afterRuntimeMode?.interopBypassReason
-            || afterRuntimeMode?.reason
-            || requestOrigin?.interopBypassReason
-            || ''
-        ).trim().toLowerCase();
-        const kindKey = String(
-            afterRuntimeMode?.interopBypassKind
-            || afterRuntimeMode?.kind
-            || requestOrigin?.interopBypassKind
-            || 'interop'
-        ).trim().toLowerCase();
-        const gigaInterop =
-            reasonKey.includes('gigatrans')
-            || reasonKey.includes('translation')
-            || kindKey.includes('gigatrans')
-            || kindKey.includes('translation');
-        const lightboardInterop =
-            reasonKey.includes('lightboard')
-            || reasonKey.includes('illustration')
-            || kindKey.includes('lightboard')
-            || kindKey.includes('illustration')
-            || kindKey.includes('structured-module');
-        const normalizedDisplay = sanitizeAfterRequestInteropDisplay(displayContent, {
-            useGigaTransCleanup: gigaInterop,
-            useLightBoardCleanup: lightboardInterop
-        });
-        const hiddenSource = gigaInterop
-            ? String(Utils.extractHiddenGigaTransSource(responsePayload) || '').trim()
-            : '';
-        const comparableDisplay = String(
-            Utils.getNarrativeComparableText(normalizedDisplay, 'ai')
-            || Utils.getMemorySourceText(normalizedDisplay)
-            || ''
-        ).trim();
-        const fingerprintSeed = [
-            comparableDisplay,
-            hiddenSource,
-            String(type || '').trim(),
-            reasonKey,
-            kindKey
-        ].filter(Boolean).join('\n');
-        const fingerprintHash = String(
-            (fingerprintSeed ? TokenizerEngine.simpleHash(fingerprintSeed) : '') || ''
-        ).trim();
-        if (fingerprintHash && typeof PendingTurnManager?.setFinalizedTurnMeta === 'function') {
-            PendingTurnManager.setFinalizedTurnMeta(chat, {
-                turn: Number(MemoryEngine.getCurrentTurn?.() || 0),
-                aiHash: fingerprintHash,
-                userTurnKey: '',
-                messageId: null,
-                liveMessageIds: [],
-                sourceHash: fingerprintHash,
-                messageSignature: '',
-                messageCount: Array.isArray(getChatMessages(chat)) ? getChatMessages(chat).length : 0,
-                finalizedAt: Date.now(),
-                reason: `afterrequest-interop:${reasonKey || kindKey || 'interop'}`,
-                runtimeMode: kindKey || 'interop',
-                runtimeReliability: 'guarded'
-            });
-        }
-        if (chat) {
-            clearBootstrapProjectionRetryLock(chat);
-        }
-        try {
-            const dashboard = getActivityDashboardAPI();
-            const stageLabel = gigaInterop
-                ? 'GigaTrans 인터롭 후처리 완료'
-                : lightboardInterop
-                ? 'LightBoard 인터롭 후처리 완료'
-                : '인터롭 후처리 완료';
-            dashboard?.complete?.(stageLabel);
-        } catch {}
-        return {
-            displayContent: normalizedDisplay,
-            fingerprintHash,
-            hiddenSourceChars: hiddenSource.length,
-            finalized: !!fingerprintHash,
-            gigaInterop,
-            lightboardInterop
-        };
-    };
-
-    const classifyAfterRequestTurnRuntimeMode = ({
-        normalizedTurn = null,
-        requestOrigin = null
-    } = {}) => {
-        const base = {
-            kind: 'narrative',
-            reliability: 'normal',
-            shouldSkip: false,
-            reason: '',
-            allowExtensionHooks: true,
-            allowPendingRegistration: true
-        };
-        if (!normalizedTurn || normalizedTurn.skip) {
-            return {
-                ...base,
-                kind: 'invalid-turn',
-                reliability: 'skip',
-                shouldSkip: true,
-                reason: String(normalizedTurn?.skipReason || 'invalid-turn').trim() || 'invalid-turn',
-                allowExtensionHooks: false,
-                allowPendingRegistration: false
-            };
-        }
-        if (!normalizedTurn.allowNarrativeProcessing && !normalizedTurn.allowMemoryCapture) {
-            return {
-                ...base,
-                kind: 'meta-tool',
-                reliability: 'skip',
-                shouldSkip: true,
-                reason: 'meta-or-tool-style-turn',
-                allowExtensionHooks: false,
-                allowPendingRegistration: false
-            };
-        }
-    if (normalizedTurn.isAutoContinueTurn) {
-        return {
-            ...base,
-            kind: 'narrative-auto-continue',
-            reliability: 'guarded',
-            allowExtensionHooks: false
-        };
-    }
-    const interopOriginReason = getInteropBypassOriginReason(requestOrigin);
-    if (interopOriginReason) {
-        return {
-            ...base,
-            kind: 'interop-origin',
-            reliability: 'skip',
-            shouldSkip: true,
-            reason: interopOriginReason,
-            allowExtensionHooks: false,
-            allowPendingRegistration: false
-        };
-    }
-    if (!String(requestOrigin?.matchStrategy || '').trim()) {
-        return {
-            ...base,
-            kind: 'narrative-origin-fallback',
-            reliability: 'guarded',
-                allowExtensionHooks: false
-            };
-        }
-        if (!String(normalizedTurn.userMsgForNarrative || normalizedTurn.userMsgForMemory || '').trim()) {
-            return {
-                ...base,
-                kind: 'narrative-weak-signal',
-                reliability: 'guarded',
-                allowExtensionHooks: false
-            };
-        }
-        return base;
-    };
-
-    const normalizeAfterRequestTurnPayload = ({
-        requestOrigin = null,
-        msgsAll = [],
-        responsePayload = '',
-        aiMsg = null,
-        type = ''
-    } = {}) => {
-        const priorMsgs = msgsAll.slice(0, Math.max(0, msgsAll.length - 1));
-        const canonicalUser = resolveCanonicalUserPayload(priorMsgs);
-        const originCanonicalUser = requestOrigin?.canonicalUser && typeof requestOrigin.canonicalUser === 'object'
-            ? requestOrigin.canonicalUser
-            : {};
-        const userMsgForNarrative = String(canonicalUser.strict || originCanonicalUser.strict || '').trim();
-        const userMsgForMemory = String(
-            canonicalUser.raw
-            || canonicalUser.strict
-            || originCanonicalUser.raw
-            || originCanonicalUser.strict
-            || ''
-        ).trim();
-        const originalAiResponseRaw = String(responsePayload || Utils.getMessageText(aiMsg) || '');
-        const shadowSanitized = stripLeadingDialogueShadow(originalAiResponseRaw, userMsgForNarrative || userMsgForMemory);
-        const aiResponseRaw = normalizeAfterRequestCounterSpacing(
-            Utils.sanitizeForLibra(shadowSanitized.text || originalAiResponseRaw)
-        );
-        let aiResponse = Utils.getNarrativeComparableText(aiResponseRaw, 'ai');
-        if (Utils.isBrokenRawPlaceholderOnly(aiResponse)) {
-            aiResponse = '';
-        }
-        if (!aiResponse && aiMsg) {
-            const latestAiText = Utils.sanitizeForLibra(Utils.getMessageText(aiMsg) || '');
-            aiResponse = Utils.getNarrativeComparableText(latestAiText, 'ai');
-        }
-        aiResponse = normalizeAfterRequestCounterSpacing(aiResponse);
-        if (Utils.isNarrativePlaceholderResponse(aiResponseRaw) || Utils.isNarrativePlaceholderResponse(aiResponse)) {
-            return {
-                skip: true,
-                skipReason: 'placeholder-like-ai-response',
-                userMsgForNarrative,
-                userMsgForMemory,
-                aiResponseRaw,
-                aiResponse: ''
-            };
-        }
-        if (Utils.isNarrativeMetaPlanningResponse(aiResponseRaw) || Utils.isNarrativeMetaPlanningResponse(aiResponse)) {
-            return {
-                skip: true,
-                skipReason: 'meta-planning-ai-response',
-                userMsgForNarrative,
-                userMsgForMemory,
-                aiResponseRaw,
-                aiResponse: ''
-            };
-        }
-        const requestTypeKey = String(type || '').trim().toLowerCase();
-        const isNarrativeType = Utils.isNarrativeRequestType(requestTypeKey);
-        const isAutoContinueTurn = !userMsgForNarrative && !userMsgForMemory && !!aiResponse;
-        const logicalUserTurnKey = buildLogicalUserTurnKey(userMsgForNarrative, userMsgForMemory, isAutoContinueTurn);
-        const allowNarrativeProcessing = (!!aiResponse && !Utils.shouldBypassNarrativeSystems(userMsgForNarrative, aiResponse)) || isAutoContinueTurn;
-        const allowMemoryCapture = !!aiResponse && (isAutoContinueTurn || !!userMsgForMemory || !!userMsgForNarrative || isNarrativeType);
-        return {
-            skip: false,
-            userMsgForNarrative,
-            userMsgForMemory,
-            aiResponseRaw,
-            aiResponse,
-            requestTypeKey,
-            isNarrativeType,
-            isAutoContinueTurn,
-            logicalUserTurnKey,
-            allowNarrativeProcessing,
-            allowMemoryCapture,
-            aiHash: aiResponse ? TokenizerEngine.simpleHash(aiResponse) : null,
-            normalization: {
-                shadowRemovedChars: Number(shadowSanitized.removedChars || 0),
-                shadowRemovedLines: Number(shadowSanitized.removedLines || 0),
-                counterSpacingNormalized: aiResponseRaw !== originalAiResponseRaw
-            }
-        };
-    };
 
     // afterRequest: 무캡처 트리거 (백그라운드 DB 동기화/요약 스케줄링만 수행)
     afterRequestReplacer = async (content, type) => {
