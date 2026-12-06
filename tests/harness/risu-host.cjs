@@ -123,6 +123,8 @@ function createMockDocument() {
         querySelectorAll: () => [],
         addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, new Set()); listeners.get(t).add(fn); },
         removeEventListener: (t, fn) => listeners.get(t)?.delete(fn),
+        dispatch: async (t, ev) => { for (const fn of [...(listeners.get(t) || [])]) await fn(ev); },
+        listenerCount: (t) => (listeners.get(t)?.size || 0),
         dispatchKey: async (key) => { for (const fn of [...(listeners.get('keydown') || [])]) await fn({ key }); },
         defaultView: null
     };
@@ -178,6 +180,7 @@ function createRisuHost(options = {}) {
         runLlmResponder: null,
         offline: false,
         permissions: { dbWrite: true },
+        permissionRequests: [],
         sentChats: [],               // risuai.sendChat calls: { by, text }
         confirmPlugin: () => true,
         fileOverrides: new Map(),    // repo path -> content (for GitHub raw)
@@ -319,7 +322,12 @@ function createRisuHost(options = {}) {
                 }
                 return true;
             },
-            requestPluginPermission: async (perm) => host.permissions[perm] !== false,
+            requestPluginPermission: async (perm) => {
+                const p = String(perm || '');
+                const granted = host.permissions[p] !== false;
+                host.permissionRequests.push({ by: pluginName, permission: p, granted });
+                return granted;
+            },
             sendChat: async (text) => { host.sentChats.push({ by: pluginName, text: String(text ?? '') }); return true; },
             loadPlugins: async () => {
                 host.loadPluginsCalls += 1;

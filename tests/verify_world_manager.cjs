@@ -2370,17 +2370,75 @@ const test = async (name, fn) => {
             return rootEl && coreDoc.getElementById('libra-book-dock-style') && rootEl.children.some(c => c.getAttribute('data-dock-ext') === 'libra.voice.director');
         }, 3000, 'book dock bar mounted with Voice button');
         const barEl = coreDoc.getElementById('libra-book-dock-root');
+        const styleEl = coreDoc.getElementById('libra-book-dock-style');
         assert.strictEqual(barEl.getAttribute('x-libra-book-dock'), 'root');
-        assert.ok(String(barEl.getAttribute('style')).includes('position:fixed') && String(barEl.getAttribute('style')).includes('z-index:9940'), 'inline style applied for SafeElement');
+        const barStyle = String(barEl.getAttribute('style'));
+        assert.ok(barStyle.includes('position:fixed') && barStyle.includes('z-index:9940'), 'inline style applied for SafeElement');
+        assert.ok(barStyle.includes('contain:layout style paint') && !barStyle.includes('backdrop-filter'), 'floating bar uses paint containment without backdrop-filter blur');
+        assert.ok(!String(styleEl.textContent || '').includes('backdrop-filter'), 'host stylesheet avoids backdrop-filter');
+        assert.strictEqual(coreDoc.listenerCount('pointermove'), 0, 'no idle host pointermove IPC listener');
+        assert.strictEqual(coreDoc.listenerCount('pointerup'), 0, 'no idle host pointerup listener');
         assert.strictEqual(L.BookDock.getState().mounted, true);
         const btnTexts = barEl.children.map(c => c.textContent);
         assert.ok(btnTexts.some(t => t.includes('📖 책장')), JSON.stringify(btnTexts));
         assert.ok(btnTexts.some(t => t.includes('읽기')), 'Voice Director read-latest button sits on Unified Floating Bar');
 
-        // 2) Move floating bar (API + drag grip) and verify persistence
+        // 2) Move floating bar in-place (API + no-op refresh + drag grip lazy listeners & coalescing) and verify persistence
         await L.BookDock.setPosition(140, 90);
         assert.deepStrictEqual(plain(L.BookDock.getState().pos), { x: 140, y: 90 });
-        assert.ok(String(coreDoc.getElementById('libra-book-dock-root').getAttribute('style')).includes('translate3d(140px,90px,0)'));
+        assert.strictEqual(coreDoc.getElementById('libra-book-dock-root'), barEl, 'setPosition updates bar in-place without DOM teardown');
+        assert.ok(String(barEl.getAttribute('style')).includes('translate3d(140px,90px,0)'));
+        await L.BookDock.refresh();
+        assert.strictEqual(coreDoc.getElementById('libra-book-dock-root'), barEl, 'unchanged refresh skips DOM rebuild');
+
+        const gripEl = barEl.children[0];
+        assert.ok(gripEl && gripEl.getAttribute('class') === 'lb-dock-grip', 'drag grip present');
+        await gripEl.dispatch('pointerdown', { clientX: 100, clientY: 100 });
+        assert.strictEqual(coreDoc.listenerCount('pointermove'), 1, 'drag attaches pointermove lazily');
+        assert.strictEqual(coreDoc.listenerCount('pointerup'), 1, 'drag attaches pointerup lazily');
+        await coreDoc.dispatch('pointermove', { clientX: 185, clientY: 155 });
+        await new Promise(r => setTimeout(r, 15));
+        const activeDragStyle = String(barEl.getAttribute('style'));
+        assert.ok(activeDragStyle.includes('transition:transform 48ms linear') && activeDragStyle.includes('will-change:transform'), 'active drag enables compositor transform interpolation');
+        await coreDoc.dispatch('pointerup', { clientX: 185, clientY: 155 });
+        assert.strictEqual(coreDoc.listenerCount('pointermove'), 0, 'drag detaches pointermove on release');
+        assert.strictEqual(coreDoc.listenerCount('pointerup'), 0, 'drag detaches pointerup on release');
+        assert.deepStrictEqual(plain(L.BookDock.getState().pos), { x: 225, y: 145 }, 'drag persists coalesced final coordinates');
+        const postDragStyle = String(barEl.getAttribute('style'));
+        assert.ok(postDragStyle.includes('translate3d(225px,145px,0)') && !postDragStyle.includes('will-change:transform') && !postDragStyle.includes('transition:transform'), 'final dragged transform persisted without idle will-change/transition');
+
+        // 2b) Minimize into single tiny circular icon (32x32), drag while minimized (suppressing click), then click to expand back
+        const minBtn = barEl.children.find(c => c.getAttribute('class') === 'lb-dock-fold');
+        assert.ok(minBtn, 'minimize fold button present');
+        await minBtn.dispatch('click', {});
+        await waitFor(() => {
+            const el = coreDoc.getElementById('libra-book-dock-root');
+            return L.BookDock.getState().minimized === true && el && el.children.length === 1 && el.children[0].getAttribute('class') === 'lb-dock-mini';
+        }, 2000, 'book dock enters single-icon minimized state');
+        const miniBar = coreDoc.getElementById('libra-book-dock-root');
+        assert.ok(miniBar && miniBar.children.length === 1, 'minimized dock renders only one tiny icon');
+        const miniBtn = miniBar.children[0];
+        assert.strictEqual(miniBtn.getAttribute('class'), 'lb-dock-mini');
+        assert.strictEqual(miniBtn.textContent, '📖');
+        const miniStyle = String(miniBar.getAttribute('style'));
+        assert.ok(miniStyle.includes('width:32px;height:32px') && miniStyle.includes('border-radius:999px'), 'minimized dock uses 32x32 pill dimensions');
+
+        await miniBtn.dispatch('pointerdown', { clientX: 200, clientY: 200 });
+        await coreDoc.dispatch('pointermove', { clientX: 240, clientY: 230 });
+        await new Promise(r => setTimeout(r, 15));
+        await coreDoc.dispatch('pointerup', { clientX: 240, clientY: 230 });
+        await miniBtn.dispatch('click', {});
+        await waitFor(() => L.BookDock.getState().pos?.x === 265 && L.BookDock.getState().pos?.y === 175, 2000, 'minimized icon drags cleanly');
+        assert.strictEqual(L.BookDock.getState().minimized, true, 'post-drag click suppressed so minimized state stays');
+
+        await new Promise(r => setTimeout(r, 270));
+        await miniBtn.dispatch('click', {});
+        await waitFor(() => {
+            const el = coreDoc.getElementById('libra-book-dock-root');
+            return L.BookDock.getState().minimized === false && el && el.children.some(c => c.textContent.includes('📖 책장'));
+        }, 2000, 'clicking tiny minimized icon expands bar back');
+        const restoredBar = coreDoc.getElementById('libra-book-dock-root');
+        assert.ok(restoredBar.children.some(c => c.textContent.includes('📖 책장')), 'expanded floating bar restored');
 
         // 3) Trigger Voice Director 1-click read right from the Unified Floating Bar button via IPC!
         const ttsCallsBefore = host.nativeFetchCalls.filter(c => String(c.url).includes('/v1/tts')).length;
@@ -2401,6 +2459,7 @@ const test = async (name, fn) => {
         assert.ok(lpOpen.totalSpreads >= 2, 'multi-spread book generated for many sub-plugin buttons');
         const lpEl = coreDoc.getElementById('libra-book-launchpad');
         assert.ok(lpEl, 'book launchpad overlay mounted');
+        assert.ok(!lpEl.innerHTML.includes('backdrop-filter'), 'launchpad avoids backdrop-filter blur behind 3D flip');
         assert.ok(lpEl.innerHTML.includes('LIBRA 서재') && lpEl.innerHTML.includes('3대 확장 코어') && lpEl.innerHTML.includes('lbBookOpen'), 'book cover & left spread rendered');
         assert.ok(lpEl.innerHTML.includes('스텔스 모드 전환') && lpEl.innerHTML.includes('data-book-pin="libra.theme.studio:toggle-stealth"'), 'Theme Studio dock button & pin rendered');
 
@@ -2661,6 +2720,53 @@ const test = async (name, fn) => {
             assert.ok(root.innerHTML.includes(token), `Hub memory settings missing ${token}`);
         }
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('46. Startup permissions: core requests all required permissions at registration time, skips recently-denied on reload, and supports forced re-request & Hub UI', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+
+        // 1) Registration time requests all required permissions upfront
+        const bootReqs = host.permissionRequests.filter(r => r.by === CORE_NAME).map(r => r.permission);
+        assert.deepStrictEqual(bootReqs.slice(0, 4), ['db', 'dbWrite', 'mainDom', 'replacer']);
+        const st1 = plain(L.Permissions.getState());
+        assert.strictEqual(st1.allGranted, true);
+        assert.strictEqual(st1.localStorageReady, true);
+        assert.deepStrictEqual(st1.denied, []);
+        const sc = plain(await L.SelfCheck());
+        assert.strictEqual(sc.permissions.allGranted, true);
+
+        // 2) Denied permission is persisted and skipped on routine reload within TTL, without blocking boot
+        const host2 = configuredHost();
+        host2.permissions.dbWrite = false;
+        const L2 = await bootCore(host2);
+        const st2 = plain(L2.Permissions.getState());
+        assert.strictEqual(st2.results.dbWrite, false);
+        assert.strictEqual(st2.allGranted, false);
+        assert.deepStrictEqual(st2.denied, ['dbWrite']);
+        assert.ok(host2.replacers.some(r => r.plugin === CORE_NAME && r.type === 'beforeRequest'), 'replacers still registered when dbWrite denied');
+
+        host2.permissionRequests.length = 0;
+        host2.unload(CORE_NAME);
+        host2.loadFile(CORE, { quiet: true });
+        await waitFor(() => host2.sandboxOf(CORE_NAME)?.LIBRA?.Permissions?.getState?.().requestedAt > 0, 4000, 'reloaded core completes permission pass');
+        const reloadReqs = host2.permissionRequests.filter(r => r.by === CORE_NAME).map(r => r.permission);
+        assert.ok(!reloadReqs.includes('dbWrite'), `recently denied dbWrite skipped on routine reload: ${JSON.stringify(reloadReqs)}`);
+        assert.deepStrictEqual(reloadReqs.slice(0, 3), ['db', 'mainDom', 'replacer']);
+
+        // 3) Hub UI shows permission card & forced re-request prompts denied permissions again
+        host2.permissions.dbWrite = true;
+        host2.permissionRequests.length = 0;
+        const L2Reloaded = host2.sandboxOf(CORE_NAME).LIBRA;
+        await L2Reloaded.GUI.open('home');
+        const root = L2Reloaded._internal.LibraGUI._root();
+        assert.ok(root.innerHTML.includes('플러그인 권한') && root.innerHTML.includes('data-action="perms-request-all"'), 'Hub home renders plugin permissions card');
+        await L2Reloaded._internal.LibraGUI._act('perms-request-all');
+        const forcedReqs = host2.permissionRequests.filter(r => r.by === CORE_NAME).map(r => r.permission);
+        assert.deepStrictEqual(forcedReqs, ['db', 'dbWrite', 'mainDom', 'replacer']);
+        assert.strictEqual(L2Reloaded.Permissions.getState().allGranted, true);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+        assert.strictEqual(host2.errors.length, 0, JSON.stringify(host2.errors.slice(0, 3)));
     });
 
     const failed = results.filter(r => !r.ok);

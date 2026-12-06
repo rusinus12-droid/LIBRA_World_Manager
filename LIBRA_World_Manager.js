@@ -12772,6 +12772,118 @@
         return Object.freeze({ beforeRequest, afterRequest, injectTwoTierBlocks, selectExtensionContributions });
     })();
 
+    // ══════════════════════════════════════════════════════════════
+    // [PERMISSIONS] Upfront RisuAI v3 permission registration & audit
+    // ══════════════════════════════════════════════════════════════
+    const LIBRA_PERMS_STORAGE_KEY = 'libra:core:startup-perms:v1';
+    const LIBRA_PERM_DENY_TTL_MS = Math.floor(2.9 * 24 * 60 * 60 * 1000);
+    const LIBRA_CORE_REQUIRED_PERMISSIONS = Object.freeze([
+        Object.freeze({ id: 'db', label: 'DB 읽기', reason: '채팅·캐릭터·모듈 정규식·플러그인 목록 조회' }),
+        Object.freeze({ id: 'dbWrite', label: 'DB 쓰기', reason: '확장 플러그인 설치·제거 및 외부 IPC 허용 동기화' }),
+        Object.freeze({ id: 'mainDom', label: '호스트 화면(DOM)', reason: '통합 책장 플로팅바 표시 및 이동' }),
+        Object.freeze({ id: 'replacer', label: '요청/응답 훅', reason: '장기기억 주입·컨텍스트 커터·인라인 패킷 처리' })
+    ]);
+
+    const LibraPermissions = (() => {
+        const permSig = LIBRA_CORE_REQUIRED_PERMISSIONS.map(p => p.id).join(',');
+        const results = Object.create(null);
+        let requestedAt = 0;
+        let localStorageReady = false;
+        let inFlight = null;
+
+        const requestOne = async (permId) => {
+            const id = String(permId || '').trim();
+            if (!id) return false;
+            const api = getLibraApiBridge();
+            let granted = false;
+            try {
+                if (typeof api?.requestPluginPermission === 'function') {
+                    granted = Boolean(await Promise.resolve(api.requestPluginPermission(id)));
+                }
+            } catch (_) {
+                granted = false;
+            }
+            results[id] = granted;
+            return granted;
+        };
+
+        const getState = () => ({
+            required: LIBRA_CORE_REQUIRED_PERMISSIONS.map(p => ({ ...p, granted: Object.prototype.hasOwnProperty.call(results, p.id) ? results[p.id] : null })),
+            results: Object.fromEntries(LIBRA_CORE_REQUIRED_PERMISSIONS.map(p => [p.id, Object.prototype.hasOwnProperty.call(results, p.id) ? results[p.id] : null])),
+            allGranted: LIBRA_CORE_REQUIRED_PERMISSIONS.every(p => results[p.id] === true),
+            denied: LIBRA_CORE_REQUIRED_PERMISSIONS.filter(p => results[p.id] === false).map(p => p.id),
+            localStorageReady,
+            requestedAt
+        });
+
+        const requestAll = async (options = {}) => {
+            const force = Boolean(options?.force);
+            if (inFlight && !force) return inFlight;
+            if (inFlight && force) {
+                await inFlight.catch(() => undefined);
+            }
+            const run = (async () => {
+                const api = getLibraApiBridge();
+                const saved = !force ? await readStorageJson(LIBRA_PERMS_STORAGE_KEY).catch(() => null) : null;
+                const canSkipDenied = Boolean(
+                    !force
+                    && saved
+                    && saved.version === LIBRA_CORE_VERSION
+                    && saved.sig === permSig
+                    && Number.isFinite(Number(saved.ts))
+                    && (Date.now() - Number(saved.ts)) < LIBRA_PERM_DENY_TTL_MS
+                );
+
+                for (const item of LIBRA_CORE_REQUIRED_PERMISSIONS) {
+                    if (libraMainUnloaded) break;
+                    if (canSkipDenied && saved.results?.[item.id] === false) {
+                        results[item.id] = false;
+                        continue;
+                    }
+                    if (typeof api?.requestPluginPermission === 'function') {
+                        await requestOne(item.id);
+                    } else if (item.id === 'db') {
+                        results.db = await Promise.resolve(api?.getDatabase?.(['enabledModules'])).then(Boolean).catch(() => false);
+                    } else if (item.id === 'mainDom') {
+                        results.mainDom = await Promise.resolve(api?.getRootDocument?.()).then(Boolean).catch(() => false);
+                    } else {
+                        results[item.id] = null;
+                    }
+                }
+
+                if (!libraMainUnloaded && typeof api?.getLocalPluginStorage === 'function') {
+                    await Promise.resolve(api.getLocalPluginStorage())
+                        .then((st) => { localStorageReady = Boolean(st); })
+                        .catch(() => { localStorageReady = false; });
+                }
+
+                requestedAt = Date.now();
+                await writeStorageJson(LIBRA_PERMS_STORAGE_KEY, {
+                    version: LIBRA_CORE_VERSION,
+                    sig: permSig,
+                    ts: requestedAt,
+                    results: getState().results,
+                    localStorageReady
+                }).catch(() => false);
+                return getState();
+            })();
+
+            inFlight = run;
+            try {
+                return await run;
+            } finally {
+                if (inFlight === run) inFlight = null;
+            }
+        };
+
+        return Object.freeze({
+            list: () => LIBRA_CORE_REQUIRED_PERMISSIONS,
+            getState,
+            requestOne,
+            requestAll
+        });
+    })();
+
 
     // ══════════════════════════════════════════════════════════════
     // [GUI] Design tokens & styles (LIBRA v4 GUI — full redesign)
@@ -13348,7 +13460,6 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                     <div class="lb-side-foot">
                         <button type="button" class="lb-btn sm ghost" data-action="open-wizard">처음 시작하기 다시 열기</button>
                         <span>코어 ${escapeHtml(LIBRA_CORE_VERSION)} · LibraLink v${LIBRA_LINK_PROTOCOL}</span>
-                        <a href="${escapeHtml(LIBRA_REPO_URL)}" target="_blank" rel="noopener">GitHub 저장소 ↗</a>
                     </div>
                 </nav>`;
         };
@@ -13414,7 +13525,20 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                     </div>
                     <p class="lb-sub">본체와 모든 확장의 빠른 버튼을 한곳에 모으는 이동식 플로팅바입니다. <code>⋮⋮</code> 손잡이를 끌어 원하는 위치로 옮기고, <b>📖 책장</b>을 누르면 책장을 펼치며 런치패드가 열립니다.</p>
                     <label class="lb-switch" style="margin-top:8px"><span><b>통합 책장 플로팅바 표시</b><small>끄면 화면의 플로팅바만 숨기며, 허브에서 책장은 계속 열 수 있습니다</small></span><input type="checkbox" data-action-change="toggle-book-dock"${LibraBookDock.getState().enabled ? ' checked' : ''}><span class="lb-track"></span></label>
+                </div>
+                ${(() => {
+                    const ps = LibraPermissions.getState();
+                    const permBadges = ps.required.map(p => pill(`${p.label}: ${p.granted === true ? '허용' : (p.granted === false ? '거부' : '대기')}`, p.granted === true ? 'ok' : (p.granted === false ? 'bad' : ''))).join(' ');
+                    return `
+                <div class="lb-card" style="margin-top:14px">
+                    <div class="lb-card-head">
+                        <h3>🔐 플러그인 권한 ${ps.allGranted ? pill('모두 허용됨', 'ok') : pill(`미허용 ${ps.denied.length}건`, 'warn')}</h3>
+                        <div class="lb-actions">${btn('권한 일괄 요청', 'perms-request-all', {}, 'sm primary')}</div>
+                    </div>
+                    <p class="lb-sub">LIBRA 본체가 플러그인 등록 시점에 필요한 RisuAI 권한(DB 읽기/쓰기, 호스트 화면, 요청/응답 훅)을 한 번에 요청합니다.</p>
+                    <div class="lb-actions" style="margin-top:8px;flex-wrap:wrap;gap:6px">${permBadges}</div>
                 </div>`;
+                })()}`;
         };
 
         const AXIS_LABELS = Object.freeze({ E: '인물', W: '세계', N: '사건', P: '목표' });
@@ -13986,7 +14110,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             <div class="lb-banner info" style="margin-top:14px;display:block">
                 <b>RisuAI가 데이터베이스 쓰기를 허용하지 않아 자동 설치를 마치지 못했습니다.</b>
                 <div class="lb-sub" style="margin:6px 0 10px">파일을 받은 뒤 RisuAI → 설정 → 플러그인 → 가져오기로 추가하세요.</div>
-                <div class="lb-actions">${(report.downloads || []).map(d => `${btn(`${escapeHtml(d.name)} 받기`, 'ext-download', { plugin: d.fileName.replace(/\.js$/, '') }, 'sm')}<a class="lb-mono" href="${escapeHtml(d.url)}" target="_blank" rel="noopener">원본 링크 ↗</a>`).join('')}</div>
+                <div class="lb-actions">${(report.downloads || []).map(d => btn(`${escapeHtml(d.name)} 받기`, 'ext-download', { plugin: d.fileName.replace(/\.js$/, '') }, 'sm')).join('')}</div>
             </div>`;
 
         const renderAi = () => {
@@ -14661,7 +14785,14 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 toast(ok ? '책장 플로팅바를 다시 표시했습니다' : '호스트 화면(getRootDocument)에 연결할 수 없습니다', ok ? 'ok' : 'warn');
             },
             'dock-open-launchpad': async () => { LibraGUI.close({ keepContainer: true }); await LibraBookDock.openLaunchpad(); },
-            'dock-reset-pos': async () => { await LibraBookDock.resetPosition(); toast('플로팅바 위치를 기본값으로 되돌렸습니다', 'ok'); }
+            'dock-reset-pos': async () => { await LibraBookDock.resetPosition(); toast('플로팅바 위치를 기본값으로 되돌렸습니다', 'ok'); },
+            'perms-request-all': async () => withBusy('perms-request-all:', async () => {
+                const res = await LibraPermissions.requestAll({ force: true });
+                if (res.results.mainDom && LibraBookDock.getState().enabled && !LibraBookDock.getState().mounted) {
+                    await LibraBookDock.refresh({ force: true }).catch(() => false);
+                }
+                toast(res.allGranted ? '필요한 권한이 모두 허용되었습니다' : `일부 권한이 거부되었습니다 (${res.denied.join(', ')})`, res.allGranted ? 'ok' : 'warn');
+            })
         };
         const persistWizardStep = async () => {
             await ConfigStore.update({ setup: { step: WIZARD_STEPS[state.step]?.id || '', selected: [...(state.picks || [])] } }).catch(() => undefined);
@@ -15005,7 +15136,9 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         const BAR_ATTR = 'x-libra-book-dock';
         const BAR_STYLE_ID = 'libra-book-dock-style';
         const LAUNCHPAD_ID = 'libra-book-launchpad';
-        const BAR_BASE_STYLE = "position:fixed;z-index:9940;display:flex;align-items:center;gap:4px;padding:4px 7px;border-radius:14px;background:linear-gradient(145deg,#211813,#15100d);border:1px solid rgba(217,178,106,.48);box-shadow:0 12px 30px rgba(0,0,0,.46),inset 0 1px 0 rgba(242,213,152,.14),inset 2px 0 0 rgba(164,58,52,.42);color:#f3eadb;font:12.5px/1.2 'Pretendard','Noto Serif KR','Noto Sans KR',system-ui,sans-serif;user-select:none;backdrop-filter:blur(8px);max-width:calc(100vw - 16px);box-sizing:border-box;will-change:transform;";
+        const BAR_BASE_STYLE = "position:fixed;z-index:9940;display:flex;align-items:center;gap:4px;padding:4px 7px;border-radius:14px;background:#1c1410;border:1px solid rgba(217,178,106,.48);border-left:2px solid rgba(164,58,52,.78);box-shadow:0 4px 12px rgba(0,0,0,.38);color:#f3eadb;font:12.5px/1.2 'Pretendard','Noto Serif KR','Noto Sans KR',system-ui,sans-serif;user-select:none;max-width:calc(100vw - 16px);box-sizing:border-box;contain:layout style paint;";
+        const BAR_MINI_STYLE = "position:fixed;z-index:9940;display:flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border-radius:999px;background:#1c1410;border:1px solid rgba(217,178,106,.58);box-shadow:0 4px 12px rgba(0,0,0,.42);color:#f3eadb;font:15px/1 'Pretendard','Noto Sans KR',system-ui,sans-serif;user-select:none;box-sizing:border-box;contain:layout style paint;";
+        const MINI_BTN_STYLE = 'appearance:none;width:100%;height:100%;padding:0;margin:0;border:0;border-radius:999px;background:transparent;color:#f3eadb;display:flex;align-items:center;justify-content:center;font-size:15px;line-height:1;cursor:pointer;touch-action:none;user-select:none;';
         const GRIP_STYLE = 'cursor:grab;padding:4px 5px;color:#b89e72;font-size:12px;letter-spacing:-1px;border-radius:8px;touch-action:none;user-select:none;display:inline-flex;align-items:center;';
         const SPINE_STYLE = 'width:1px;height:18px;background:rgba(217,178,106,.24);margin:0 1px;flex:none;';
         const BTN_BASE_STYLE = 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:9px;border:1px solid rgba(217,178,106,.26);background:rgba(255,244,224,.06);color:#f3eadb;font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1.2;';
@@ -15017,8 +15150,10 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 #${BAR_ID} *,[${BAR_ATTR}="root"] *{box-sizing:border-box}
 #${BAR_ID} .lb-dock-grip,[${BAR_ATTR}="root"] .lb-dock-grip{${GRIP_STYLE}}
 #${BAR_ID} .lb-dock-grip:hover,[${BAR_ATTR}="root"] .lb-dock-grip:hover{background:rgba(217,178,106,.12);color:#e8cf9d}
+#${BAR_ID} .lb-dock-mini,[${BAR_ATTR}="root"] .lb-dock-mini{${MINI_BTN_STYLE}}
+#${BAR_ID} .lb-dock-mini:hover,[${BAR_ATTR}="root"] .lb-dock-mini:hover{background:rgba(217,178,106,.16)}
 #${BAR_ID} .lb-dock-spine,[${BAR_ATTR}="root"] .lb-dock-spine{${SPINE_STYLE}}
-#${BAR_ID} .lb-dock-btn,[${BAR_ATTR}="root"] .lb-dock-btn{${BTN_BASE_STYLE}transition:background .15s,border-color .15s,transform .12s}
+#${BAR_ID} .lb-dock-btn,[${BAR_ATTR}="root"] .lb-dock-btn{${BTN_BASE_STYLE}transition:background .12s,border-color .12s}
 #${BAR_ID} .lb-dock-btn:hover,[${BAR_ATTR}="root"] .lb-dock-btn:hover{background:rgba(217,178,106,.18);border-color:rgba(217,178,106,.56)}
 #${BAR_ID} .lb-dock-btn.is-primary,[${BAR_ATTR}="root"] .lb-dock-btn.is-primary{${BTN_PRIMARY_STYLE}}
 #${BAR_ID} .lb-dock-btn.is-active,[${BAR_ATTR}="root"] .lb-dock-btn.is-active{${BTN_ACTIVE_STYLE}}
@@ -15028,9 +15163,9 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 @media (prefers-reduced-motion:reduce){#${BAR_ID} .lb-dock-btn,[${BAR_ATTR}="root"] .lb-dock-btn{transition:none}}
 `;
         const LAUNCHPAD_CSS = `
-#${LAUNCHPAD_ID}{position:fixed;inset:0;z-index:10035;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(10,8,6,.74);backdrop-filter:blur(7px);perspective:1800px;font:13.5px/1.5 'Pretendard','Noto Sans KR',system-ui,sans-serif}
+#${LAUNCHPAD_ID}{position:fixed;inset:0;z-index:10035;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(10,8,6,.84);perspective:1800px;font:13.5px/1.5 'Pretendard','Noto Sans KR',system-ui,sans-serif}
 #${LAUNCHPAD_ID} *{box-sizing:border-box}
-#${LAUNCHPAD_ID} .lb-book-cover{position:relative;width:min(960px,100%);max-height:90vh;padding:12px 14px 14px;border-radius:20px;background:linear-gradient(145deg,#352419,#1e140e);border:2px solid #8c6b39;box-shadow:0 32px 84px rgba(0,0,0,.68),inset 0 0 0 1px rgba(243,210,142,.22);transform-origin:center center;animation:lbBookOpen .34s cubic-bezier(.22,.9,.3,1)}
+#${LAUNCHPAD_ID} .lb-book-cover{position:relative;width:min(960px,100%);max-height:90vh;padding:12px 14px 14px;border-radius:20px;background:linear-gradient(145deg,#352419,#1e140e);border:2px solid #8c6b39;box-shadow:0 14px 34px rgba(0,0,0,.55),inset 0 0 0 1px rgba(243,210,142,.22);transform-origin:center center;backface-visibility:hidden;animation:lbBookOpen .34s cubic-bezier(.22,.9,.3,1)}
 #${LAUNCHPAD_ID} .lb-book-ribbon{position:absolute;top:-4px;right:46px;width:20px;height:44px;background:linear-gradient(180deg,#a82b33,#791920);clip-path:polygon(0 0,100% 0,100% 100%,50% 78%,0 100%);box-shadow:0 4px 10px rgba(0,0,0,.4)}
 #${LAUNCHPAD_ID} .lb-book-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 6px 10px;color:#f4e6cb}
 #${LAUNCHPAD_ID} .lb-book-title{font-family:'Noto Serif KR',Georgia,serif;font-size:16px;font-weight:700;letter-spacing:.2px;display:flex;align-items:center;gap:8px}
@@ -15039,7 +15174,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 #${LAUNCHPAD_ID} .lb-book-page{position:relative;padding:18px 20px;min-height:380px;max-height:62vh;overflow:auto;display:flex;flex-direction:column;gap:10px}
 #${LAUNCHPAD_ID} .lb-book-page.is-left{box-shadow:inset -16px 0 26px -18px rgba(48,32,14,.32)}
 #${LAUNCHPAD_ID} .lb-book-page.is-right{box-shadow:inset 16px 0 26px -18px rgba(48,32,14,.32)}
-#${LAUNCHPAD_ID} .lb-book-leaf{pointer-events:none;position:absolute;top:0;bottom:0;left:50%;width:50%;transform-origin:left center;background:linear-gradient(90deg,rgba(218,200,164,.96),#f5eedc 60%);box-shadow:-10px 0 24px rgba(0,0,0,.22);z-index:5}
+#${LAUNCHPAD_ID} .lb-book-leaf{pointer-events:none;position:absolute;top:0;bottom:0;left:50%;width:50%;transform-origin:left center;background:linear-gradient(90deg,rgba(218,200,164,.96),#f5eedc 60%);box-shadow:-6px 0 16px rgba(0,0,0,.2);backface-visibility:hidden;will-change:transform,opacity;z-index:5}
 #${LAUNCHPAD_ID} .lb-book-leaf.is-next{animation:lbBookFlipNext .42s cubic-bezier(.42,.08,.22,1) forwards}
 #${LAUNCHPAD_ID} .lb-book-leaf.is-prev{animation:lbBookFlipPrev .42s cubic-bezier(.42,.08,.22,1) forwards}
 #${LAUNCHPAD_ID} .lb-book-folio{display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#7a6242;border-bottom:1px solid rgba(139,109,68,.28);padding-bottom:6px;margin-bottom:4px}
@@ -15069,8 +15204,9 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         let rootDoc = null;
         let styleElRef = null;
         let barEl = null;
-        let barMoveId = null;
-        let barUpId = null;
+        let activeDragListeners = [];
+        let lastBarSig = '';
+        let lastDragEndAt = 0;
         let dragState = null;
         let launchpadEl = null;
         let launchpadKeyHandler = null;
@@ -15177,7 +15313,185 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             }
         };
 
+        const computeBarSignature = (barButtons) => JSON.stringify({
+            enabled: prefs.enabled,
+            minimized: prefs.minimized,
+            pos: prefs.pos ? `${prefs.pos.x},${prefs.pos.y}` : 'default',
+            btns: (barButtons || []).map(b => [
+                b.key,
+                b.icon || '',
+                b.shortLabel || b.label || '',
+                b.badge || '',
+                b.active ? 1 : 0,
+                b.title || ''
+            ])
+        });
+
+        const buildBarStyleString = (pos, dragPrimed = false, minimized = prefs.minimized) => {
+            const base = minimized ? BAR_MINI_STYLE : BAR_BASE_STYLE;
+            const posCss = pos
+                ? `left:0;top:0;right:auto;bottom:auto;transform:translate3d(${pos.x}px,${pos.y}px,0);`
+                : 'right:18px;bottom:86px;';
+            const hint = dragPrimed ? 'will-change:transform;transition:transform 48ms linear;' : '';
+            return `${base}${hint}${posCss}`;
+        };
+
+        const scheduleDragFrame = (cb) => {
+            if (typeof requestAnimationFrame === 'function') return { kind: 'raf', id: requestAnimationFrame(cb) };
+            return { kind: 'to', id: setTimeout(cb, 0) };
+        };
+        const cancelDragFrame = (handle) => {
+            if (!handle) return;
+            if (handle.kind === 'raf' && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle.id);
+            else clearTimeout(handle.id);
+        };
+
+        const detachDragListeners = async () => {
+            const list = activeDragListeners.splice(0);
+            for (const entry of list) {
+                const { doc, type, fn, token } = entry;
+                if (typeof doc?.removeEventListener !== 'function') continue;
+                try { await Promise.resolve(doc.removeEventListener(type, token ?? fn)); } catch (_) {}
+            }
+        };
+
+        const queueDragFrame = (st) => {
+            if (!st || !st.ready || st.sending || st.frameHandle) return;
+            st.frameHandle = scheduleDragFrame(() => { void pumpDragFrame(st); });
+        };
+
+        const pumpDragFrame = async (st) => {
+            if (!st) return;
+            st.frameHandle = null;
+            if (dragState !== st || !st.ready || st.sending || st.pendingX === null || st.pendingY === null) return;
+            const tx = st.pendingX;
+            const ty = st.pendingY;
+            st.pendingX = null;
+            st.pendingY = null;
+            if (st.primed && tx === st.sentX && ty === st.sentY) return;
+            st.sending = true;
+            st.sentX = tx;
+            st.sentY = ty;
+            try {
+                if (!st.primed) {
+                    st.primed = true;
+                    await setStyleAttr(st.el, buildBarStyleString({ x: tx, y: ty }, true, prefs.minimized));
+                } else {
+                    await setStyleProp(st.el, 'transform', `translate3d(${tx}px,${ty}px,0)`);
+                }
+            } finally {
+                st.sending = false;
+                if (dragState === st && st.pendingX !== null && st.pendingY !== null) {
+                    queueDragFrame(st);
+                }
+            }
+        };
+
+        const applyDragPoint = (st, cx, cy) => {
+            const dx = cx - st.startX;
+            const dy = cy - st.startY;
+            if (!st.moved && Math.hypot(dx, dy) > 4) st.moved = true;
+            if (!st.moved) return;
+            const nx = Math.max(8, Math.round(st.origX + dx));
+            const ny = Math.max(8, Math.round(st.origY + dy));
+            st.lastX = nx;
+            st.lastY = ny;
+            st.pendingX = nx;
+            st.pendingY = ny;
+            queueDragFrame(st);
+        };
+
+        const attachDragListeners = async (doc) => {
+            await detachDragListeners();
+            if (!doc || typeof doc.addEventListener !== 'function') return;
+            const onMove = (ev) => {
+                const st = dragState;
+                if (!st || !st.el) return;
+                const cx = Number(ev?.clientX || 0);
+                const cy = Number(ev?.clientY || 0);
+                if (!st.ready) {
+                    st.pendingClientX = cx;
+                    st.pendingClientY = cy;
+                    return;
+                }
+                applyDragPoint(st, cx, cy);
+            };
+            const finishDrag = async () => {
+                const st = dragState;
+                dragState = null;
+                if (st?.frameHandle) {
+                    cancelDragFrame(st.frameHandle);
+                    st.frameHandle = null;
+                }
+                await detachDragListeners();
+                if (!st) return;
+                if (st.moved && typeof st.lastX === 'number' && typeof st.lastY === 'number') {
+                    lastDragEndAt = Date.now();
+                    await setStyleAttr(st.el, buildBarStyleString({ x: st.lastX, y: st.lastY }, false, prefs.minimized));
+                    prefs.pos = { x: st.lastX, y: st.lastY };
+                    lastBarSig = computeBarSignature(prefs.minimized ? [] : resolveBarActions());
+                    await savePrefs();
+                } else if (st.primed && st.el) {
+                    await setStyleAttr(st.el, buildBarStyleString(prefs.pos, false, prefs.minimized));
+                }
+            };
+            await Promise.all([
+                ['pointermove', onMove],
+                ['pointerup', finishDrag],
+                ['pointercancel', finishDrag]
+            ].map(async ([type, fn]) => {
+                try {
+                    const token = await Promise.resolve(doc.addEventListener(type, fn));
+                    activeDragListeners.push({ doc, type, fn, token });
+                } catch (_) {}
+            }));
+        };
+
+        const startBarDrag = async (doc, bar, ev) => {
+            const hasSavedPos = Boolean(prefs.pos);
+            const st = {
+                el: bar,
+                startX: Number(ev?.clientX || 0),
+                startY: Number(ev?.clientY || 0),
+                origX: hasSavedPos ? Number(prefs.pos.x) : 18,
+                origY: hasSavedPos ? Number(prefs.pos.y) : 14,
+                ready: hasSavedPos,
+                moved: false,
+                primed: false,
+                sending: false,
+                frameHandle: null,
+                sentX: null,
+                sentY: null,
+                pendingX: null,
+                pendingY: null,
+                pendingClientX: null,
+                pendingClientY: null,
+                lastX: null,
+                lastY: null
+            };
+            dragState = st;
+            if (hasSavedPos) {
+                await attachDragListeners(doc);
+                return;
+            }
+            const [, rect] = await Promise.all([attachDragListeners(doc), getRect(bar)]);
+            if (dragState !== st) return;
+            st.origX = Number(rect.left || 18);
+            st.origY = Number(rect.top || 14);
+            st.ready = true;
+            if (st.pendingClientX !== null && st.pendingClientY !== null) {
+                const px = st.pendingClientX;
+                const py = st.pendingClientY;
+                st.pendingClientX = null;
+                st.pendingClientY = null;
+                applyDragPoint(st, px, py);
+            }
+        };
+
         const removeHostStyleAndBar = async () => {
+            dragState = null;
+            await detachDragListeners();
+            lastBarSig = '';
             const doc = rootDoc || await ensureHostDoc().catch(() => null);
             if (!doc) { barEl = null; styleElRef = null; return; }
             try {
@@ -15188,60 +15502,11 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 const oldSt = (await safeQuery(doc, `style[${BAR_ATTR}="css"]`)) || (await safeGetById(doc, BAR_STYLE_ID)) || styleElRef;
                 if (oldSt) await Promise.resolve(oldSt.remove?.()).catch(() => {});
             } catch (_) {}
-            if (barMoveId && typeof doc.removeEventListener === 'function') {
-                try { await Promise.resolve(doc.removeEventListener('pointermove', barMoveId)); } catch (_) {}
-                barMoveId = null;
-            }
-            if (barUpId && typeof doc.removeEventListener === 'function') {
-                try { await Promise.resolve(doc.removeEventListener('pointerup', barUpId)); } catch (_) {}
-                barUpId = null;
-            }
             barEl = null;
             styleElRef = null;
         };
 
-        const ensureHostDragListeners = async (doc) => {
-            if (!doc || typeof doc.addEventListener !== 'function' || barMoveId) return;
-            try {
-                barMoveId = await Promise.resolve(doc.addEventListener('pointermove', async (ev) => {
-                    const st = dragState;
-                    if (!st || !st.el) return;
-                    const dx = Number(ev?.clientX || 0) - st.startX;
-                    const dy = Number(ev?.clientY || 0) - st.startY;
-                    if (!st.moved && Math.hypot(dx, dy) > 4) st.moved = true;
-                    if (!st.moved) return;
-                    const nx = Math.max(8, Math.round(st.origX + dx));
-                    const ny = Math.max(8, Math.round(st.origY + dy));
-                    st.lastX = nx;
-                    st.lastY = ny;
-                    const now = Date.now();
-                    if (st.updating || (st.lastMoveAt && now - st.lastMoveAt < 16)) return;
-                    st.lastMoveAt = now;
-                    st.updating = true;
-                    try {
-                        if (!st.primed) {
-                            st.primed = true;
-                            await setStyleAttr(st.el, `${BAR_BASE_STYLE}left:0;top:0;transform:translate3d(${nx}px,${ny}px,0);`);
-                        } else {
-                            await setStyleProp(st.el, 'transform', `translate3d(${nx}px,${ny}px,0)`);
-                        }
-                    } finally {
-                        st.updating = false;
-                    }
-                }));
-                barUpId = await Promise.resolve(doc.addEventListener('pointerup', async () => {
-                    const st = dragState;
-                    if (!st) return;
-                    dragState = null;
-                    if (st.moved && typeof st.lastX === 'number') {
-                        prefs.pos = { x: st.lastX, y: st.lastY };
-                        await savePrefs();
-                    }
-                }));
-            } catch (_) {}
-        };
-
-        const syncBar = async () => {
+        const syncBar = async (options = {}) => {
             const mySeq = ++syncSeq;
             if (destroyed || libraMainUnloaded) return false;
             await loadPrefs();
@@ -15252,13 +15517,22 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 await removeHostStyleAndBar();
                 return false;
             }
+            const barButtons = prefs.minimized ? [] : resolveBarActions();
+            const sig = computeBarSignature(barButtons);
+            if (!options?.force && barEl && lastBarSig === sig) {
+                const alive = barEl.isConnected === true || Boolean(await safeQuery(doc, `[${BAR_ATTR}="root"]`));
+                if (alive) return true;
+            }
+
             let styleEl = (await safeQuery(doc, `style[${BAR_ATTR}="css"]`)) || (await safeGetById(doc, BAR_STYLE_ID)) || styleElRef;
             if (!styleEl) {
                 styleEl = await Promise.resolve(doc.createElement('style')).catch(() => null);
                 if (styleEl) {
-                    await safeSetAttr(styleEl, BAR_ATTR, 'css');
-                    await safeSetAttr(styleEl, 'id', BAR_STYLE_ID);
-                    await setText(styleEl, BAR_HOST_CSS);
+                    await Promise.all([
+                        safeSetAttr(styleEl, BAR_ATTR, 'css'),
+                        safeSetAttr(styleEl, 'id', BAR_STYLE_ID),
+                        setText(styleEl, BAR_HOST_CSS)
+                    ]);
                     const head = (await safeQuery(doc, 'head')) || doc.head || (await safeQuery(doc, 'body')) || doc.body || doc;
                     if (head?.appendChild) await Promise.resolve(head.appendChild(styleEl)).catch(() => {});
                     styleElRef = styleEl;
@@ -15270,84 +15544,105 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 
             const bar = await Promise.resolve(doc.createElement('div')).catch(() => null);
             if (!bar) return false;
-            await safeSetAttr(bar, BAR_ATTR, 'root');
-            await safeSetAttr(bar, 'id', BAR_ID);
-            const posCss = prefs.pos
-                ? `left:0;top:0;transform:translate3d(${prefs.pos.x}px,${prefs.pos.y}px,0);`
-                : 'right:18px;bottom:86px;';
-            await setStyleAttr(bar, `${BAR_BASE_STYLE}${posCss}`);
+            await Promise.all([
+                safeSetAttr(bar, BAR_ATTR, 'root'),
+                safeSetAttr(bar, 'id', BAR_ID),
+                setStyleAttr(bar, buildBarStyleString(prefs.pos, false, prefs.minimized))
+            ]);
 
-            const mkBtn = async (labelHtml, cls, inlineCss, title, onClick) => {
+            const mkBtn = async (labelHtml, cls, inlineCss, title, onClick, extraAttrs) => {
                 const b = await Promise.resolve(doc.createElement('button')).catch(() => null);
                 if (!b) return null;
-                await safeSetAttr(b, 'type', 'button');
-                await safeSetAttr(b, 'class', cls);
-                if (title) await safeSetAttr(b, 'title', title);
-                await setStyleAttr(b, inlineCss || BTN_BASE_STYLE);
-                await setText(b, labelHtml);
-                if (typeof b.addEventListener === 'function') {
-                    await Promise.resolve(b.addEventListener('click', () => { void onClick(); })).catch(() => {});
+                const ops = [
+                    safeSetAttr(b, 'type', 'button'),
+                    safeSetAttr(b, 'class', cls),
+                    setStyleAttr(b, inlineCss || BTN_BASE_STYLE),
+                    setText(b, labelHtml)
+                ];
+                if (title) ops.push(safeSetAttr(b, 'title', title));
+                if (Array.isArray(extraAttrs)) {
+                    for (const [ak, av] of extraAttrs) ops.push(safeSetAttr(b, ak, av));
                 }
+                if (typeof b.addEventListener === 'function') {
+                    ops.push(Promise.resolve(b.addEventListener('click', () => { void onClick(); })).catch(() => {}));
+                }
+                await Promise.all(ops);
                 await Promise.resolve(bar.appendChild?.(b)).catch(() => {});
                 return b;
             };
 
-            const grip = await Promise.resolve(doc.createElement('span')).catch(() => null);
-            if (grip) {
-                await safeSetAttr(grip, 'class', 'lb-dock-grip');
-                await safeSetAttr(grip, 'title', '끌어서 플로팅바 이동');
-                await setStyleAttr(grip, GRIP_STYLE);
-                await setText(grip, '⋮⋮');
-                if (typeof grip.addEventListener === 'function') {
-                    await Promise.resolve(grip.addEventListener('pointerdown', async (ev) => {
-                        const rect = await getRect(bar);
-                        dragState = {
-                            el: bar,
-                            startX: Number(ev?.clientX || 0),
-                            startY: Number(ev?.clientY || 0),
-                            origX: Number(rect.left || (prefs.pos ? prefs.pos.x : 18)),
-                            origY: Number(rect.top || (prefs.pos ? prefs.pos.y : 14)),
-                            moved: false,
-                            primed: false,
-                            updating: false,
-                            lastMoveAt: 0
-                        };
+            if (prefs.minimized) {
+                const mini = await mkBtn(
+                    '📖',
+                    'lb-dock-mini',
+                    MINI_BTN_STYLE,
+                    'LIBRA 플로팅바 펼치기 (끌어서 이동)',
+                    async () => {
+                        if (Date.now() - lastDragEndAt < 250) return;
+                        prefs.minimized = false;
+                        await Promise.all([syncBar(), savePrefs()]);
+                    },
+                    [[BAR_ATTR, 'mini']]
+                );
+                if (mini && typeof mini.addEventListener === 'function') {
+                    await Promise.resolve(mini.addEventListener('pointerdown', (ev) => {
+                        void startBarDrag(doc, bar, ev);
                     })).catch(() => {});
                 }
-                await Promise.resolve(bar.appendChild?.(grip)).catch(() => {});
-            }
+            } else {
+                const grip = await Promise.resolve(doc.createElement('span')).catch(() => null);
+                if (grip) {
+                    const gripOps = [
+                        safeSetAttr(grip, 'class', 'lb-dock-grip'),
+                        safeSetAttr(grip, 'title', '끌어서 플로팅바 이동'),
+                        setStyleAttr(grip, GRIP_STYLE),
+                        setText(grip, '⋮⋮')
+                    ];
+                    if (typeof grip.addEventListener === 'function') {
+                        gripOps.push(Promise.resolve(grip.addEventListener('pointerdown', (ev) => {
+                            void startBarDrag(doc, bar, ev);
+                        })).catch(() => {}));
+                    }
+                    await Promise.all(gripOps);
+                    await Promise.resolve(bar.appendChild?.(grip)).catch(() => {});
+                }
 
-            await mkBtn('📖 책장', 'lb-dock-btn is-primary', BTN_PRIMARY_STYLE, '책장 런치패드 펼치기', () => openLaunchpad());
+                await mkBtn('📖 책장', 'lb-dock-btn is-primary', BTN_PRIMARY_STYLE, '책장 런치패드 펼치기', () => openLaunchpad());
 
-            if (!prefs.minimized) {
                 const spine = await Promise.resolve(doc.createElement('span')).catch(() => null);
                 if (spine) {
-                    await safeSetAttr(spine, 'class', 'lb-dock-spine');
-                    await setStyleAttr(spine, SPINE_STYLE);
+                    await Promise.all([
+                        safeSetAttr(spine, 'class', 'lb-dock-spine'),
+                        setStyleAttr(spine, SPINE_STYLE)
+                    ]);
                     await Promise.resolve(bar.appendChild?.(spine)).catch(() => {});
                 }
 
                 await mkBtn('⚖️', 'lb-dock-btn', BTN_BASE_STYLE, 'LIBRA 허브 열기', () => LibraGUI.open({}));
 
-                const barButtons = resolveBarActions();
                 for (const item of barButtons) {
                     const text = `${item.icon || '🧩'} ${item.shortLabel || item.label}${item.badge ? ` (${item.badge})` : ''}`;
                     const cls = `lb-dock-btn${item.active ? ' is-active' : ''}`;
-                    const b = await mkBtn(text, cls, item.active ? BTN_ACTIVE_STYLE : BTN_BASE_STYLE, `${item.extName}: ${item.title || item.label}`, () => runDockItem(item.extId, item.id));
-                    if (b) {
-                        await safeSetAttr(b, 'x-dock-ext', item.extId);
-                        await safeSetAttr(b, 'x-dock-id', item.id);
-                        await safeSetAttr(b, 'data-dock-ext', item.extId);
-                        await safeSetAttr(b, 'data-dock-id', item.id);
-                    }
+                    await mkBtn(
+                        text,
+                        cls,
+                        item.active ? BTN_ACTIVE_STYLE : BTN_BASE_STYLE,
+                        `${item.extName}: ${item.title || item.label}`,
+                        () => runDockItem(item.extId, item.id),
+                        [
+                            ['x-dock-ext', item.extId],
+                            ['x-dock-id', item.id],
+                            ['data-dock-ext', item.extId],
+                            ['data-dock-id', item.id]
+                        ]
+                    );
                 }
-            }
 
-            await mkBtn(prefs.minimized ? '›' : '‹', 'lb-dock-fold', FOLD_STYLE, prefs.minimized ? '플로팅바 펼치기' : '플로팅바 접기', async () => {
-                prefs.minimized = !prefs.minimized;
-                await savePrefs();
-                await syncBar();
-            });
+                await mkBtn('−', 'lb-dock-fold', FOLD_STYLE, '최소화 (작은 아이콘으로 접기)', async () => {
+                    prefs.minimized = true;
+                    await Promise.all([syncBar(), savePrefs()]);
+                });
+            }
 
             if (mySeq !== syncSeq || destroyed || libraMainUnloaded) {
                 await Promise.resolve(bar.remove?.()).catch(() => {});
@@ -15357,7 +15652,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             if (!body?.appendChild) return false;
             await Promise.resolve(body.appendChild(bar)).catch(() => {});
             barEl = bar;
-            await ensureHostDragListeners(doc);
+            lastBarSig = sig;
             return true;
         };
 
@@ -15602,6 +15897,17 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             await loadPrefs();
             prefs.pos = { x: Math.max(8, Math.round(Number(x || 18))), y: Math.max(8, Math.round(Number(y || 14))) };
             await savePrefs();
+            if (prefs.enabled && barEl) {
+                const doc = rootDoc || await ensureHostDoc().catch(() => null);
+                const alive = barEl.isConnected === true || (doc ? Boolean(await safeQuery(doc, `[${BAR_ATTR}="root"]`)) : false);
+                if (alive) {
+                    await setStyleAttr(barEl, buildBarStyleString(prefs.pos, false, prefs.minimized));
+                    lastBarSig = computeBarSignature(prefs.minimized ? [] : resolveBarActions());
+                    return { ...prefs.pos };
+                }
+                await syncBar({ force: true });
+                return { ...prefs.pos };
+            }
             await syncBar();
             return { ...prefs.pos };
         };
@@ -15623,6 +15929,14 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             return prefs.enabled;
         };
 
+        const setMinimized = async (on) => {
+            await loadPrefs();
+            prefs.minimized = Boolean(on);
+            await savePrefs();
+            await syncBar();
+            return prefs.minimized;
+        };
+
         const scheduleRefresh = () => {
             if (destroyed || libraMainUnloaded) return;
             if (refreshTimer) clearTimeout(refreshTimer);
@@ -15630,7 +15944,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 refreshTimer = null;
                 void syncBar();
                 if (launchpadEl) renderLaunchpad();
-            }, 40);
+            }, 120);
         };
 
         const scheduleBootRetry = () => {
@@ -15668,13 +15982,14 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         return Object.freeze({
             mount,
             destroy,
-            refresh: () => syncBar(),
+            refresh: (opts) => syncBar(opts),
             openLaunchpad,
             closeLaunchpad,
             flipSpread,
             setPosition,
             resetPosition,
             setEnabled,
+            setMinimized,
             invoke: runDockItem,
             listButtons: () => ExtensionKernel.listDockButtons(),
             getState: () => ({
@@ -15706,6 +16021,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             link: { running: LinkBridge.isRunning(), pending: LinkBridge.pendingCount() },
             ai: AIConnection.getStatus(),
             embedding: { configured: isEmbeddingConfigured(CORE_CONFIG) },
+            permissions: LibraPermissions.getState(),
             db,
             extensions
         };
@@ -15843,11 +16159,16 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             Extensions: ExtensionKernelPublic,
             Installer,
             BookDock: LibraBookDock,
+            Permissions: LibraPermissions,
             GUI: Object.freeze({ open: (page) => LibraGUI.open({ page }), close: () => LibraGUI.close(), isOpen: () => LibraGUI.isOpen() }),
             Activity: Object.freeze({ list: (n) => ActivityLog.list(n) }),
             SelfCheck: runSelfCheck,
             DbMemoryEngine: LibraDbMemoryEngine,
-            _internal: Object.freeze({ ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, LibraGUI, LibraBookDock, CORE_CONFIG, MemoryState })
+            _internal: Object.freeze({ ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
+        });
+
+        await LibraPermissions.requestAll({ force: false }).catch((err) => {
+            console.warn('[LIBRA] Startup permission request failed:', err?.message || err);
         });
 
         beforeRequestReplacer = RequestPipeline.beforeRequest;
