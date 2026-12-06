@@ -10100,6 +10100,9 @@
       async runAudit(context = {}) {
         return cloneValue(await buildEntityAuditReport(context), null);
       },
+      async openGui(context = {}) {
+        return await (globalThis?.LIBRA_ExtensionKernel || globalThis?.LIBRA?.Extensions)?.openUiApp?.(SERVICE_PLUGIN_ID, context);
+      },
       async selfCheck() {
         const scopeId = normalizeText(runtimeState.activeScopeId || 'global') || 'global';
         return {
@@ -10202,6 +10205,107 @@
       if (mods && sdk?.services?.provide) {
         sdk.services.provide('entityCore', { ...mods, api: boundEntityCoreXApi || null });
       }
+      sdk?.ui?.registerSlot?.({
+        slot: 'quick-control',
+        id: 'entity-core-status',
+        title: 'Entity Core X',
+        render: async (ctx = {}) => {
+          const snap = await boundEntityCoreXApi?.getScopeDebugSnapshot?.(ctx).catch(() => null);
+          const list = Array.isArray(snap?.entities) ? snap.entities : [];
+          return `<div class="entity-core-slot">추적 인물 <b>${list.length}명</b>${list.length ? ` · ${list.slice(0, 4).map(e => escHtml(e.name)).join(', ')}` : ''}</div>`;
+        }
+      });
+      sdk?.ui?.registerApp?.({
+        id: 'libra.entity.core:app',
+        title: 'Libra Entity Core',
+        subtitle: '인물 마인드 · 심리 그래프 · 관계망 · Character State',
+        icon: '👤',
+        domain: 'entity',
+        accent: '#0f766e',
+        order: 20,
+        getBadge: async (ctx = {}) => {
+          const snap = await boundEntityCoreXApi?.getScopeDebugSnapshot?.(ctx).catch(() => null);
+          return `인물 ${Array.isArray(snap?.entities) ? snap.entities.length : 0}명`;
+        },
+        render: async (ctx = {}) => {
+          const snap = await boundEntityCoreXApi?.getScopeDebugSnapshot?.(ctx).catch(() => ({ entities: [] })) || { entities: [] };
+          const entities = Array.isArray(snap.entities) ? snap.entities : [];
+          const charStates = entityDomainModules?.CharacterStateTracker?.getAllStates?.() || {};
+          const stateKeys = Object.keys(charStates || {});
+
+          const entitiesHtml = `
+            <div class="ext-app-kpis">
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">활성 인물</div><div class="ext-app-kpi-val">${entities.length}</div></div>
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">Character State</div><div class="ext-app-kpi-val">${stateKeys.length}</div></div>
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">총 Recall 노드</div><div class="ext-app-kpi-val">${entities.reduce((s, e) => s + Number(e.recallNodes || 0), 0)}</div></div>
+            </div>
+            <div class="ext-app-card">
+              <h4>🧠 인물별 핵심 마인드 · 현재 목표</h4>
+              ${entities.length === 0
+                ? '<div class="ext-app-sub">아직 추적 중인 인물이 없습니다.</div>'
+                : entities.map(e => `
+                    <div class="ext-app-row" style="align-items:flex-start;flex-direction:column;gap:4px">
+                      <div style="display:flex;width:100%;justify-content:space-between;gap:8px">
+                        <strong>${escHtml(e.name || 'Unknown')}</strong>
+                        <span>${escHtml(e.activeMode || 'standard')} · 노드 ${Number(e.recallNodes || 0)}</span>
+                      </div>
+                      ${e.coreMind ? `<div class="ext-app-sub">Core: ${escHtml(e.coreMind)}</div>` : ''}
+                      ${e.currentGoal ? `<div class="ext-app-sub">Goal: ${escHtml(e.currentGoal)}</div>` : ''}
+                    </div>
+                  `).join('')}
+            </div>
+          `;
+
+          const relationsHtml = `
+            <div class="ext-app-card">
+              <h4>🤝 관계 포커스 · Recall 분포</h4>
+              ${entities.length === 0
+                ? '<div class="ext-app-sub">표시할 관계 포커스가 없습니다.</div>'
+                : entities.map(e => `<div class="ext-app-row"><span><strong>${escHtml(e.name)}</strong> → ${escHtml(e.relationFocus || '미지정')}</span><span>회상 노드 ${Number(e.recallNodes || 0)}</span></div>`).join('')}
+            </div>
+          `;
+
+          const auditHtml = `
+            <div class="ext-app-card">
+              <h4>🔍 Entity Core 감사 · 재구축</h4>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+                <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="run-audit">🔍 인물 일관성 감사</button>
+                <button type="button" class="ext-app-btn" data-ext-action="rebuild">🔄 DB 기반 재구축</button>
+                <button type="button" class="ext-app-btn" data-ext-action="self-check">✅ 자가 진단</button>
+              </div>
+              <div class="ext-app-sub" style="margin-top:8px">스코프: ${escHtml(snap.scopeId || runtimeState.activeScopeId || 'global')} · Evidence: db-sync</div>
+            </div>
+          `;
+
+          return {
+            headerBadges: [
+              `스코프 ${snap.scopeId || 'global'}`,
+              `인물 ${entities.length}`,
+              `State ${stateKeys.length}`
+            ],
+            tabs: [
+              { id: 'entities', label: '🧠 인물 마인드 · 상태', html: entitiesHtml },
+              { id: 'relations', label: '🤝 관계 · 회상 그래프', html: relationsHtml },
+              { id: 'audit', label: '🔍 감사 · 제어', html: auditHtml }
+            ]
+          };
+        },
+        onAction: async (action, payload = {}, ctx = {}) => {
+          if (action === 'run-audit') {
+            const report = await boundEntityCoreXApi?.runAudit?.(ctx);
+            return { ok: true, data: report, toast: `🔍 인물 감사 완료 (엔티티 ${Number(report?.entityCount || report?.entities?.length || 0)}건)` };
+          }
+          if (action === 'rebuild') {
+            await extension?.rebuildExtensionState?.(ctx);
+            return { ok: true, toast: '🔄 Entity Core 상태 재구축 완료' };
+          }
+          if (action === 'self-check') {
+            const sc = await boundEntityCoreXApi?.selfCheck?.();
+            return { ok: sc?.ok !== false, refresh: false, data: sc, toast: sc?.ok !== false ? '✅ Entity Core 정상' : '⚠️ Entity Core 진단 이상' };
+          }
+          return { ok: false, toast: `알 수 없는 동작: ${action}` };
+        }
+      });
       sdk?.onUnload?.(() => { activeExtensionSdk = null; });
       return {
         contributePrompt: (turnContext = {}) => buildV2PromptContributionsForScope(turnContext),

@@ -1045,6 +1045,9 @@
         await sdk.storage.setItem('state', DEFAULT_STATE(), s, { immediate: true });
         return true;
       },
+      async openGui(ctx = {}) {
+        return await sdk.ui.openApp(PLUGIN_ID, ctx);
+      },
       async selfCheck() {
         return {
           ok: true,
@@ -1094,6 +1097,145 @@
             ${topLines ? `<ul>${topLines}</ul>` : '<div>아직 이번 턴 판독이 없습니다.</div>'}
           </div>
         `.trim();
+      }
+    });
+
+    sdk.ui.registerApp({
+      id: `${PLUGIN_ID}:app`,
+      title: 'Libra Gradia Reader',
+      subtitle: '이 채팅 판독 · 6대 도메인 · 상태 게이지 · 카드',
+      icon: '📖',
+      domain: 'reader',
+      accent: '#db2777',
+      order: 40,
+      getBadge: async (ctx = {}) => {
+        const s = resolveScopeKey(ctx);
+        const state = await loadState(s);
+        const r = state.readings || DEFAULT_STATE().readings;
+        const total = ['previous', 'state', 'world', 'intimacy', 'relsim', 'dialogue']
+          .reduce((acc, k) => acc + ((r[k] || []).length), 0);
+        return `T${state.lastTurnIdx} · 판독 ${total}건`;
+      },
+      render: async (ctx = {}) => {
+        const s = resolveScopeKey(ctx);
+        const [cards, state] = await Promise.all([loadCards(s), loadState(s)]);
+        const r = state.readings || DEFAULT_STATE().readings;
+        const sections = [
+          ['previous', '🕰 기억 · 장면 변수', r.previous || []],
+          ['state', '🩺 몸 · 컨디션 · 수면', r.state || []],
+          ['world', '🌐 세계 오프신 동태', r.world || []],
+          ['intimacy', '💕 친밀 · 정사', r.intimacy || []],
+          ['relsim', '💞 연애 · 호감 판정', r.relsim || []],
+          ['dialogue', '💬 대사 · 종결어미', r.dialogue || []]
+        ];
+        const totalReadings = sections.reduce((acc, [, , list]) => acc + list.length, 0);
+        const enabled = sdk.args.get('enabled') !== false;
+
+        const readingsHtml = `
+          <div class="ext-app-kpis">
+            <div class="ext-app-kpi"><div class="ext-app-kpi-label">마지막 판독 턴</div><div class="ext-app-kpi-val">T${state.lastTurnIdx}</div></div>
+            <div class="ext-app-kpi"><div class="ext-app-kpi-label">총 판독 항목</div><div class="ext-app-kpi-val">${totalReadings}</div></div>
+            <div class="ext-app-kpi"><div class="ext-app-kpi-label">수면 깊이</div><div class="ext-app-kpi-val">${Number(state.sleepDepth || 0)}</div></div>
+            <div class="ext-app-kpi"><div class="ext-app-kpi-label">누적 분석</div><div class="ext-app-kpi-val">${Number(state.turnsAnalyzed || 0)}회</div></div>
+          </div>
+          ${sections.map(([, label, list]) => `
+            <div class="ext-app-card">
+              <h4>${escHtml(label)} (${list.length})</h4>
+              ${list.length === 0
+                ? '<div class="ext-app-sub">판독 항목 없음</div>'
+                : list.map(it => `<div class="ext-app-row"><span><strong>${escHtml(it.title || '')}</strong></span><span>${escHtml(it.body || '')}</span></div>`).join('')}
+            </div>
+          `).join('')}
+        `;
+
+        const gaugesObj = state.gauges || {};
+        const gaugeKeys = Object.keys(gaugesObj);
+        const cardsCount = (cards.bodyCards?.length || 0) + (cards.bondCards?.length || 0) + (cards.intimacyCards?.length || 0);
+        const gaugesHtml = `
+          <div class="ext-app-card">
+            <h4>📊 상태 · 정사 · 관계 게이지</h4>
+            ${gaugeKeys.length === 0
+              ? '<div class="ext-app-sub">아직 기록된 게이지가 없습니다.</div>'
+              : gaugeKeys.map(k => `<div class="ext-app-row"><span><strong>${escHtml(k)}</strong></span><span>${escHtml(JSON.stringify(gaugesObj[k]))}</span></div>`).join('')}
+          </div>
+          <div class="ext-app-card">
+            <h4>🗂 등록된 카드 (${cardsCount}장)</h4>
+            ${['bodyCards', 'bondCards', 'intimacyCards'].map(cat => (cards[cat] || []).map(c =>
+              `<div class="ext-app-row"><span><strong>[${escHtml(cat)}]</strong> ${escHtml(c.name || c.to || '')}</span><span>${escHtml(c.baselineNotes || c.notes || c.boundaries || '')}</span></div>`
+            ).join('')).join('') || '<div class="ext-app-sub">등록된 카드가 없습니다.</div>'}
+          </div>
+          <div class="ext-app-card" data-ext-form="card">
+            <h4>➕ 빠른 카드 추가</h4>
+            <div style="display:grid;grid-template-columns:130px 1fr 1fr auto;gap:6px;align-items:center">
+              <select class="ext-app-select" name="category">
+                <option value="bodyCards">Body Card</option>
+                <option value="bondCards">Bond Card</option>
+                <option value="intimacyCards">Intimacy Card</option>
+              </select>
+              <input class="ext-app-input" name="name" placeholder="대상 이름 (예: 에리스)">
+              <input class="ext-app-input" name="summary" placeholder="특징 / 메모">
+              <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="add-card">추가</button>
+            </div>
+          </div>
+        `;
+
+        const controlsHtml = `
+          <div class="ext-app-card">
+            <h4>⚙ Gradia Reader 제어</h4>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+              <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="toggle-enabled">${enabled ? '⏸ 판독 비활성화' : '▶ 판독 활성화'}</button>
+              <button type="button" class="ext-app-btn" data-ext-action="reset-scope">🗑 현재 채팅 판독/카드 초기화</button>
+              <button type="button" class="ext-app-btn" data-ext-action="self-check">✅ 자가 진단</button>
+            </div>
+            <div class="ext-app-sub" style="margin-top:8px">스코프: ${escHtml(s)}</div>
+          </div>
+        `;
+
+        return {
+          headerBadges: [
+            `스코프 ${s}`,
+            `T${state.lastTurnIdx}`,
+            `판독 ${totalReadings}건`,
+            enabled ? '판독 ON' : '판독 OFF'
+          ],
+          tabs: [
+            { id: 'readings', label: '🔎 6대 도메인 판독', html: readingsHtml },
+            { id: 'gauges', label: '📊 게이지 · 카드', html: gaugesHtml },
+            { id: 'controls', label: '⚙ 제어', html: controlsHtml }
+          ]
+        };
+      },
+      onAction: async (action, payload = {}, ctx = {}) => {
+        const s = resolveScopeKey(ctx);
+        if (action === 'toggle-enabled') {
+          const next = !(sdk.args.get('enabled') !== false);
+          if (sdk.args.set) await sdk.args.set('enabled', next, 'chat', s);
+          else if (sdk.args.setOverride) sdk.args.setOverride('enabled', next);
+          return { ok: true, enabled: next, toast: `📖 Gradia 판독 ${next ? '켜짐' : '꺼짐'}` };
+        }
+        if (action === 'add-card') {
+          const cat = ['bodyCards', 'bondCards', 'intimacyCards'].includes(payload.category) ? payload.category : 'bodyCards';
+          const name = String(payload.name || '').trim();
+          const summary = String(payload.summary || '').trim();
+          if (!name) return { ok: false, refresh: false, toast: '⚠️ 대상 이름을 입력하세요.' };
+          const current = await loadCards(s);
+          const list = Array.isArray(current[cat]) ? current[cat].slice() : [];
+          if (cat === 'bodyCards') list.push({ name, baselineNotes: summary });
+          else if (cat === 'bondCards') list.push({ from: '@persona', to: name, stage: 'aware', notes: summary });
+          else list.push({ name, boundaries: summary });
+          await api.setCards({ [cat]: list }, s);
+          return { ok: true, toast: `🗂 ${cat} 카드 추가됨: ${name}` };
+        }
+        if (action === 'reset-scope') {
+          await api.resetScope(s);
+          await sdk.storage.setItem('cards', DEFAULT_CARDS(), s, { immediate: true });
+          return { ok: true, toast: '🗑 현재 채팅 Gradia 데이터 초기화됨' };
+        }
+        if (action === 'self-check') {
+          const sc = await api.selfCheck();
+          return { ok: sc?.ok !== false, refresh: false, data: sc, toast: '✅ Libra Gradia Reader 정상' };
+        }
+        return { ok: false, toast: `알 수 없는 동작: ${action}` };
       }
     });
 

@@ -9246,6 +9246,9 @@ const WorldAdjustmentManager = (() => {
             const snapshot = hasStoredWorld ? stored : buildWorldSignalSnapshot(context, getSettings());
             return safeJsonParse(JSON.stringify(snapshot), snapshot);
           },
+          openGui: async (context = {}) => {
+            return await (globalScope?.LIBRA_ExtensionKernel || globalScope?.LIBRA?.Extensions)?.openUiApp?.(SERVICE_PLUGIN_ID, context);
+          },
           peekPromptSnapshot: (context = {}) => {
             const bucket = worldCoreXApi.peekChatBucket(context);
             const section = buildWorldPromptSection(context, bucket, getSettings());
@@ -9464,6 +9467,102 @@ const WorldAdjustmentManager = (() => {
       if (mods && sdk?.services?.provide) {
         sdk.services.provide('worldCore', { ...mods, api: activeWorldCoreApi || null });
       }
+      sdk?.ui?.registerSlot?.({
+        slot: 'quick-control',
+        id: 'world-core-status',
+        title: 'World Core X',
+        render: async (ctx = {}) => {
+          const settings = getSettings();
+          const snap = buildDylistRuntimeSnapshot(settings, ctx);
+          const count = Number(snap?.nodeCount || snap?.regionCount || 0);
+          return `<div class="world-core-slot">World Core <b>${settings.enabled !== false ? 'ON' : 'OFF'}</b> · 노드 ${count}</div>`;
+        }
+      });
+      sdk?.ui?.registerApp?.({
+        id: 'libra.world.core:app',
+        title: 'Libra World Core',
+        subtitle: '계층 세계관 · 세력 · 법칙 · World Core X',
+        icon: '🌍',
+        domain: 'world',
+        accent: '#2563eb',
+        order: 30,
+        getBadge: async () => `모드 ${getSettings().enabled !== false ? 'ON' : 'OFF'}`,
+        render: async (ctx = {}) => {
+          const settings = getSettings();
+          const snapshot = buildDylistRuntimeSnapshot(settings, ctx);
+          const bucket = activeWorldCoreApi?.peekChatBucket?.(ctx) || {};
+          const rules = Array.isArray(bucket?.worldLimits) ? bucket.worldLimits : (Array.isArray(bucket?.rules) ? bucket.rules : []);
+          const factions = Array.isArray(bucket?.factions) ? bucket.factions : [];
+          const regions = Array.isArray(bucket?.regions) ? bucket.regions : [];
+          const worldState = worldDomainModules?.WorldStateTracker?.getState?.() || {};
+
+          const mapHtml = `
+            <div class="ext-app-kpis">
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">동작 상태</div><div class="ext-app-kpi-val">${settings.enabled !== false ? 'ONLINE' : 'PAUSED'}</div></div>
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">지역/장소</div><div class="ext-app-kpi-val">${regions.length}</div></div>
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">세력/단체</div><div class="ext-app-kpi-val">${factions.length}</div></div>
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">법칙/제약</div><div class="ext-app-kpi-val">${rules.length}</div></div>
+            </div>
+            <div class="ext-app-card">
+              <h4>🗺 World Core X 시그널 · 맵</h4>
+              ${typeof renderWorldCoreXVisualMapHtml === 'function' ? renderWorldCoreXVisualMapHtml(settings, snapshot) : ''}
+            </div>
+          `;
+
+          const rulesHtml = `
+            <div class="ext-app-card">
+              <h4>🏛 세력 · 세계 법칙</h4>
+              ${[...factions.slice(0, 6), ...rules.slice(0, 8)].length === 0
+                ? `<div class="ext-app-sub">저장된 세력/법칙 항목이 없습니다. (${escHtml(worldState?.summary || '대기 중')})</div>`
+                : [
+                    ...factions.slice(0, 6).map(f => `<div class="ext-app-row"><span><strong>[세력]</strong> ${escHtml(typeof f === 'string' ? f : (f?.name || f?.label || JSON.stringify(f)))}</span><span>활성</span></div>`),
+                    ...rules.slice(0, 8).map(r => `<div class="ext-app-row"><span><strong>[법칙]</strong> ${escHtml(typeof r === 'string' ? r : (r?.text || r?.rule || JSON.stringify(r)))}</span><span>고정</span></div>`)
+                  ].join('')}
+            </div>
+          `;
+
+          const controlsHtml = `
+            <div class="ext-app-card">
+              <h4>⚙ World Core 제어 · 진단</h4>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+                <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="toggle-enabled">${settings.enabled !== false ? '⏸ 일시 중지 (OFF)' : '▶ 활성화 (ON)'}</button>
+                <button type="button" class="ext-app-btn" data-ext-action="rebuild">🔄 DB 기반 월드 재구축</button>
+                <button type="button" class="ext-app-btn" data-ext-action="self-check">✅ 자가 진단</button>
+              </div>
+            </div>
+          `;
+
+          return {
+            headerBadges: [
+              `모드 ${settings.enabled !== false ? 'ON' : 'OFF'}`,
+              `지역 ${regions.length}`,
+              `세력 ${factions.length}`,
+              `법칙 ${rules.length}`
+            ],
+            tabs: [
+              { id: 'map', label: '🗺 세계관 맵 · 상태', html: mapHtml },
+              { id: 'rules', label: '🏛 세력 · 법칙 · 탐지', html: rulesHtml },
+              { id: 'controls', label: '⚙ 설정 · 제어', html: controlsHtml }
+            ]
+          };
+        },
+        onAction: async (action, payload = {}, ctx = {}) => {
+          if (action === 'toggle-enabled') {
+            const next = !(getSettings().enabled !== false);
+            await saveSettingsPatch({ enabled: next });
+            return { ok: true, enabled: next, toast: `🌍 World Core ${next ? '활성화됨' : '비활성화됨'}` };
+          }
+          if (action === 'rebuild') {
+            await rebuildExtensionState(withPhaseContext(ctx, 'manual'));
+            return { ok: true, toast: '🔄 World Core 상태 재구축 완료' };
+          }
+          if (action === 'self-check') {
+            const sc = await activeWorldCoreApi?.selfCheck?.();
+            return { ok: sc?.ok !== false, refresh: false, data: sc, toast: sc?.ok !== false ? '✅ World Core 정상' : '⚠️ World Core 진단 이상' };
+          }
+          return { ok: false, toast: `알 수 없는 동작: ${action}` };
+        }
+      });
       sdk?.onUnload?.(() => { activeExtensionSdk = null; });
       return {
         contributePrompt: (turnContext = {}) => buildV2WorldPromptContributions(turnContext),

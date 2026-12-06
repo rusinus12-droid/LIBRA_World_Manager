@@ -1241,6 +1241,7 @@
     rebuild,
     clearScope,
     getRuntimeStatus,
+    openGui: (context = {}) => (globalThis?.LIBRA_ExtensionKernel || globalThis?.LIBRA?.Extensions)?.openUiApp?.(SERVICE_PLUGIN_ID, context),
     selfCheck,
     cleanup: async (context = {}) => runtime.cleanup(context)
   };
@@ -4337,14 +4338,130 @@
       version: PLUGIN_VERSION,
       apiVersion: '2.0',
       order: { bucket: 'normal', priority: 30 },
-      capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'storage:scoped', 'ipc:send', 'ipc:receive'],
+      capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot'],
       storage: { scopeMode: 'per-chat', copyStrategy: 'auto-clone', maxChats: 24 }
     };
+    const escGui = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const serviceFactory = (sdk) => {
       const mods = activateStoryAuthorCoreService(globalThis?.LIBRA);
       if (mods && sdk?.services?.provide) {
         sdk.services.provide('storyAuthorCore', { ...mods, api });
       }
+      sdk?.ui?.registerSlot?.({
+        slot: 'quick-control',
+        id: 'story-author-status',
+        title: 'Story Author Core',
+        render: async (ctx = {}) => {
+          const st = await getState(ctx).catch(() => null);
+          const cons = Array.isArray(st?.consequenceLedger) ? st.consequenceLedger.length : 0;
+          const pays = Array.isArray(st?.payoffTracker) ? st.payoffTracker.length : 0;
+          const conf = Array.isArray(st?.conflictTraces) ? st.conflictTraces.length : 0;
+          return `<div class="story-author-slot">갈등 <b>${conf}</b> · 인과원장 <b>${cons}</b> · 페이오프 <b>${pays}</b></div>`;
+        }
+      });
+      sdk?.ui?.registerApp?.({
+        id: 'libra.story.author.core:app',
+        title: 'Libra Story Author Core',
+        subtitle: '내러티브 트래커 · 스토리 작가 · 감독 · Story Ledger X',
+        icon: '🧵',
+        domain: 'narrative',
+        accent: '#7c3aed',
+        order: 10,
+        getBadge: async (ctx = {}) => {
+          const st = await getState(ctx).catch(() => null);
+          const count = (Array.isArray(st?.consequenceLedger) ? st.consequenceLedger.length : 0)
+            + (Array.isArray(st?.payoffTracker) ? st.payoffTracker.length : 0);
+          return `원장 ${count}건`;
+        },
+        render: async (ctx = {}) => {
+          const st = await getState(ctx).catch(() => ({})) || {};
+          const bundle = await getPromptBundle(ctx).catch(() => null);
+          const conflicts = Array.isArray(st.conflictTraces) ? st.conflictTraces : [];
+          const consequences = Array.isArray(st.consequenceLedger) ? st.consequenceLedger : [];
+          const payoffs = Array.isArray(st.payoffTracker) ? st.payoffTracker : [];
+          const deltas = Array.isArray(st.sceneDeltas) ? st.sceneDeltas : [];
+          const narState = storyAuthorDomainModules?.NarrativeTracker?.getState?.() || {};
+          const storylines = Array.isArray(narState?.storylines) ? narState.storylines : [];
+          const authorState = storyAuthorDomainModules?.StoryAuthor?.getState?.() || null;
+          const directorState = storyAuthorDomainModules?.Director?.getState?.() || null;
+          const plannerState = storyAuthorDomainModules?.PlannerPromptMemo?.getState?.() || null;
+
+          const ledgerHtml = `
+            <div class="ext-app-kpis">
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">갈등 추적</div><div class="ext-app-kpi-val">${conflicts.length}</div></div>
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">인과 원장</div><div class="ext-app-kpi-val">${consequences.length}</div></div>
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">페이오프 후보</div><div class="ext-app-kpi-val">${payoffs.length}</div></div>
+              <div class="ext-app-kpi"><div class="ext-app-kpi-label">장면 델타</div><div class="ext-app-kpi-val">${deltas.length}</div></div>
+            </div>
+            <div class="ext-app-card">
+              <h4>📜 인과 원장 · 갈등 · 페이오프</h4>
+              ${[...conflicts.slice(0, 6), ...consequences.slice(0, 6), ...payoffs.slice(0, 6)].length === 0
+                ? '<div class="ext-app-sub">아직 기록된 원장 항목이 없습니다.</div>'
+                : [
+                    ...conflicts.slice(0, 6).map(it => `<div class="ext-app-row"><span><strong>[갈등]</strong> ${escGui(it.label || it.summary || JSON.stringify(it))}</span><span>P:${Number(it.pressure ?? it.weight ?? 0).toFixed(2)}</span></div>`),
+                    ...consequences.slice(0, 6).map(it => `<div class="ext-app-row"><span><strong>[인과]</strong> ${escGui(it.label || it.effect || it.summary || '')}</span><span>T${Number(it.turnIndex || 0)}</span></div>`),
+                    ...payoffs.slice(0, 6).map(it => `<div class="ext-app-row"><span><strong>[페이오프]</strong> ${escGui(it.label || it.summary || '')}</span><span>${escGui(it.status || 'open')}</span></div>`)
+                  ].join('')}
+            </div>
+            ${bundle?.text ? `<div class="ext-app-card"><h4>📎 현재 프롬프트 주입 미리보기</h4><pre style="white-space:pre-wrap;font-size:11.5px;margin:0;color:#334155">${escGui(bundle.text)}</pre></div>` : ''}
+          `;
+
+          const studioHtml = `
+            <div class="ext-app-card">
+              <h4>🧵 스토리라인 (${storylines.length}개)</h4>
+              ${storylines.length === 0
+                ? '<div class="ext-app-sub">활성 스토리라인이 없습니다.</div>'
+                : storylines.slice(0, 8).map(sl => `<div class="ext-app-row"><span><strong>${escGui(sl.name || 'Storyline')}</strong></span><span>${escGui(sl.currentContext || sl.summary || '')}</span></div>`).join('')}
+            </div>
+            <div class="ext-app-card">
+              <h4>🎬 작가 · 감독 · 플래너 런타임</h4>
+              <div class="ext-app-row"><span>StoryAuthor 상태</span><span>${escGui(authorState ? (authorState.primaryTension || '활성') : '대기')}</span></div>
+              <div class="ext-app-row"><span>Director 연출</span><span>${escGui(directorState ? (directorState.pacing || directorState.mode || '활성') : '대기')}</span></div>
+              <div class="ext-app-row"><span>Planner 메모</span><span>${escGui(plannerState ? '기록됨' : '비어 있음')}</span></div>
+            </div>
+          `;
+
+          const controlsHtml = `
+            <div class="ext-app-card">
+              <h4>⚙ Story Author Core 제어 · 진단</h4>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+                <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="rebuild">🔄 DB 기반 원장 재구축</button>
+                <button type="button" class="ext-app-btn" data-ext-action="self-check">🔍 자가 진단</button>
+                <button type="button" class="ext-app-btn" data-ext-action="clear-scope">🗑 현재 스코프 원장 초기화</button>
+              </div>
+              <div class="ext-app-sub" style="margin-top:8px">현재 스코프: ${escGui(runtimeState.activeScopeId || 'global')} · 마지막 상태: ${escGui(runtimeState.lastStatus || 'idle')}</div>
+            </div>
+          `;
+
+          return {
+            headerBadges: [
+              `스코프 ${runtimeState.activeScopeId || 'global'}`,
+              `스토리라인 ${storylines.length}`,
+              `원장 ${conflicts.length + consequences.length + payoffs.length}`
+            ],
+            tabs: [
+              { id: 'ledger', label: '📜 서사 원장', html: ledgerHtml },
+              { id: 'studio', label: '🎬 작가 · 감독', html: studioHtml },
+              { id: 'controls', label: '⚙ 제어 · 진단', html: controlsHtml }
+            ]
+          };
+        },
+        onAction: async (action, payload = {}, ctx = {}) => {
+          if (action === 'rebuild') {
+            const res = await rebuild(ctx);
+            return { ok: true, toast: `🔄 Story Author 원장 재구축 완료 (${Number(res?.turns || 0)}턴)` };
+          }
+          if (action === 'clear-scope') {
+            await clearScope(ctx);
+            return { ok: true, toast: '🗑 현재 스코프 Story Ledger 초기화 완료' };
+          }
+          if (action === 'self-check') {
+            const sc = await selfCheck();
+            return { ok: sc?.ok !== false, refresh: false, data: sc, toast: sc?.ok !== false ? '✅ Story Author Core 정상' : '⚠️ 진단 이상 감지' };
+          }
+          return { ok: false, toast: `알 수 없는 동작: ${action}` };
+        }
+      });
       return {
         async contributePrompt(turnContext = {}) {
           const bundle = await getPromptBundle(turnContext);

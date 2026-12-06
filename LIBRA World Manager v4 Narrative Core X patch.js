@@ -25933,6 +25933,8 @@ const LIBRA_ExtensionKernel = (() => {
     const ledgerById = new Map();
     const ipcListenersByExt = new Map();
     const uiSlotsByExt = new Map();
+    const uiAppsByExt = new Map();
+    const activeUiAppOverlays = new Map();
     const pendingStorageWrites = new Map();
     const inFlightStorageReads = new Map();
     const trackedStorageKeys = new Map();
@@ -26342,7 +26344,33 @@ const LIBRA_ExtensionKernel = (() => {
                     };
                     trackedUnloads.push(removeSlot);
                     return removeSlot;
-                }
+                },
+                registerApp: (appSpec = {}) => {
+                    requireCap('ui:slot');
+                    const entry = {
+                        extensionId: extId,
+                        id: String(appSpec?.id || `${extId}:app`).trim(),
+                        title: String(appSpec?.title || manifest.name || extId).trim(),
+                        subtitle: String(appSpec?.subtitle || '').trim(),
+                        icon: String(appSpec?.icon || '🧩').trim(),
+                        domain: String(appSpec?.domain || 'custom').trim(),
+                        accent: String(appSpec?.accent || '#0f766e').trim(),
+                        order: Number.isFinite(Number(appSpec?.order)) ? Number(appSpec.order) : 50,
+                        getBadge: typeof appSpec?.getBadge === 'function' ? appSpec.getBadge : null,
+                        open: typeof appSpec?.open === 'function' ? appSpec.open : null,
+                        render: typeof appSpec?.render === 'function' ? appSpec.render : null,
+                        onAction: typeof appSpec?.onAction === 'function' ? appSpec.onAction : null
+                    };
+                    uiAppsByExt.set(extId, entry);
+                    const removeApp = () => {
+                        closeUiApp(entry.id);
+                        if (uiAppsByExt.get(extId) === entry) uiAppsByExt.delete(extId);
+                    };
+                    trackedUnloads.push(removeApp);
+                    return removeApp;
+                },
+                openApp: (target, ctx = {}) => openUiApp(target || extId, ctx),
+                closeApp: (target) => closeUiApp(target || extId)
             },
             onUnload: (fn) => {
                 if (typeof fn === 'function') trackedUnloads.push(fn);
@@ -26378,8 +26406,11 @@ const LIBRA_ExtensionKernel = (() => {
             try { await fn({ reason }); } catch (_) {}
         }
         try { await rec._scopedStorage?.flush?.(); } catch (_) {}
+        const appEntry = uiAppsByExt.get(rec.manifest.id);
+        if (appEntry) closeUiApp(appEntry.id);
         ipcListenersByExt.delete(rec.manifest.id);
         uiSlotsByExt.delete(rec.manifest.id);
+        uiAppsByExt.delete(rec.manifest.id);
     };
 
     const define = async (rawManifest = {}, factory = null) => {
@@ -26595,13 +26626,331 @@ const LIBRA_ExtensionKernel = (() => {
         return out;
     };
 
+    const resolveUiAppEntry = (target = '') => {
+        const key = String(target || '').trim();
+        if (!key) return null;
+        if (uiAppsByExt.has(key)) return uiAppsByExt.get(key);
+        for (const entry of uiAppsByExt.values()) {
+            if (entry.id === key || entry.extensionId === key || entry.domain === key) {
+                return entry;
+            }
+        }
+        return null;
+    };
+
+    const listUiApps = async (context = {}) => {
+        const out = [];
+        for (const rec of sortActiveExtensions()) {
+            const entry = uiAppsByExt.get(rec.manifest.id);
+            if (!entry) continue;
+            let badge = '';
+            if (typeof entry.getBadge === 'function') {
+                try {
+                    badge = String(await entry.getBadge(context) || '').trim();
+                } catch (_) {}
+            }
+            out.push({
+                id: entry.id,
+                extensionId: entry.extensionId,
+                name: rec.manifest.name,
+                version: rec.manifest.version,
+                title: entry.title,
+                subtitle: entry.subtitle,
+                icon: entry.icon,
+                domain: entry.domain,
+                accent: entry.accent,
+                order: entry.order,
+                capabilities: [...(rec.manifest.capabilities || [])],
+                badge,
+                isOpen: activeUiAppOverlays.has(entry.id)
+            });
+        }
+        return out.sort((a, b) => (a.order - b.order) || String(a.title).localeCompare(String(b.title)));
+    };
+
+    const closeUiApp = (target = '') => {
+        const doc = getRootDoc();
+        const closeOne = (appId) => {
+            const active = activeUiAppOverlays.get(appId);
+            if (!active) return false;
+            try {
+                if (active.escHandler && doc?.removeEventListener) {
+                    doc.removeEventListener('keydown', active.escHandler, true);
+                }
+            } catch (_) {}
+            try { active.overlay?.remove?.(); } catch (_) {}
+            activeUiAppOverlays.delete(appId);
+            return true;
+        };
+        const key = String(target || '').trim();
+        let closed = 0;
+        if (!key) {
+            for (const appId of [...activeUiAppOverlays.keys()]) {
+                if (closeOne(appId)) closed += 1;
+            }
+        } else {
+            const resolved = resolveUiAppEntry(key);
+            const appId = resolved?.id || key;
+            if (closeOne(appId)) closed += 1;
+        }
+        try {
+            if (activeUiAppOverlays.size === 0 && !doc?.getElementById?.('lmai-overlay')) {
+                void getLibraApiBridge()?.hideContainer?.();
+            }
+        } catch (_) {}
+        return closed;
+    };
+
+    const dispatchUiAction = async (target, action, payload = {}, context = {}) => {
+        const entry = resolveUiAppEntry(target);
+        if (!entry) return { ok: false, reason: 'ui_app_not_found', target: String(target || '') };
+        if (typeof entry.onAction !== 'function') return { ok: false, reason: 'no_action_handler', id: entry.id };
+        const result = await entry.onAction(String(action || '').trim(), payload || {}, context || {});
+        if (result && typeof result === 'object') {
+            return { ok: result.ok !== false, ...result };
+        }
+        return { ok: true, result };
+    };
+
+    const buildUiAppOverlayCss = (accent = '#0f766e') => `
+.libra-ext-app-overlay, .libra-ext-app-overlay *{box-sizing:border-box}
+.libra-ext-app-overlay{
+  --ext-accent:${accent};
+  position:fixed;inset:0;padding:20px;z-index:10050;display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(circle at 14% 16%, rgba(15,118,110,.18), transparent 36%), rgba(10,22,41,.52);
+  backdrop-filter:blur(3px);font-family:'SUIT','Pretendard','Noto Sans KR',sans-serif;color:#13283f;
+}
+.ext-app-win{
+  width:min(100%, 880px);max-height:calc(100vh - 40px);height:min(88vh, 840px);
+  background:linear-gradient(180deg,#ffffff 0%,#f4f7fc 100%);border-radius:16px;border:1px solid rgba(255,255,255,.78);
+  box-shadow:0 24px 60px rgba(10,22,41,.28);display:flex;flex-direction:column;overflow:hidden;
+}
+.ext-app-hdr{
+  padding:14px 18px;border-bottom:1px solid #d9e3f0;border-top:4px solid var(--ext-accent);
+  background:linear-gradient(125deg,#f8fbff 0%,#eef5ff 65%,#eef8f6 100%);
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+}
+.ext-app-titlewrap{display:flex;align-items:center;gap:10px;min-width:0}
+.ext-app-icon{width:36px;height:36px;border-radius:10px;background:#fff;border:1px solid #d5e1ef;display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0}
+.ext-app-title{font-size:16px;font-weight:800;color:#10253b;margin:0}
+.ext-app-sub{font-size:12px;color:#5b7188;margin-top:2px}
+.ext-app-hdr-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ext-app-btn{
+  border:1px solid #cfdceb;background:#fff;color:#17324d;border-radius:8px;padding:6px 10px;
+  font-size:12px;font-weight:700;cursor:pointer;line-height:1.2;
+}
+.ext-app-btn:hover{background:#eff6ff;border-color:#93c5fd}
+.ext-app-btn-primary{background:var(--ext-accent);border-color:var(--ext-accent);color:#fff}
+.ext-app-btn-primary:hover{opacity:.92;background:var(--ext-accent)}
+.ext-app-badges{display:flex;gap:6px;flex-wrap:wrap;padding:8px 18px;background:#f8fbff;border-bottom:1px solid #e2ebf5}
+.ext-app-badge{font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;background:#e6f4f1;color:#0f5132;border:1px solid #b7dfd5}
+.ext-app-tabs{display:flex;gap:6px;padding:10px 18px 0;background:#f4f7fc;border-bottom:1px solid #dce6f2;flex-wrap:wrap}
+.ext-app-tab{
+  border:1px solid transparent;border-bottom:none;background:transparent;color:#556b82;
+  padding:8px 14px;border-radius:10px 10px 0 0;font-size:12.5px;font-weight:700;cursor:pointer;
+}
+.ext-app-tab.is-active{background:#fff;color:var(--ext-accent);border-color:#dce6f2}
+.ext-app-body{flex:1 1 auto;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+.ext-app-card{background:#fff;border:1px solid #dce6f2;border-radius:12px;padding:12px 14px;box-shadow:0 2px 6px rgba(15,23,42,.04)}
+.ext-app-card h4{margin:0 0 8px;font-size:13.5px;font-weight:800;color:#122940}
+.ext-app-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.ext-app-kpi{background:#f7fafe;border:1px solid #e1ebf5;border-radius:10px;padding:8px 10px}
+.ext-app-kpi-label{font-size:11px;color:#60748d}
+.ext-app-kpi-val{font-size:15px;font-weight:800;color:#11283e;margin-top:2px}
+.ext-app-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px dashed #e5edf6;font-size:12.5px}
+.ext-app-row:last-child{border-bottom:none}
+.ext-app-input,.ext-app-select,.ext-app-textarea{
+  width:100%;border:1px solid #cfdceb;border-radius:8px;padding:7px 10px;font-size:12.5px;background:#fff;color:#13283f;
+}
+.ext-app-toast{
+  display:none;position:sticky;bottom:10px;align-self:center;background:#10253b;color:#fff;
+  padding:7px 14px;border-radius:999px;font-size:12px;font-weight:700;box-shadow:0 6px 18px rgba(0,0,0,.22);
+}
+.ext-app-toast.is-on{display:inline-flex}
+    `;
+
+    const openUiApp = async (target, context = {}) => {
+        const entry = resolveUiAppEntry(target);
+        if (!entry) return { ok: false, reason: 'ui_app_not_found', target: String(target || '') };
+        if (typeof entry.open === 'function') {
+            return await entry.open(context);
+        }
+
+        const doc = getRootDoc();
+        let resolvedScope = null;
+        if (!context?.scopeId && !context?.chat && typeof LibraDbMemoryEngine?.resolveCurrentChatScope === 'function') {
+            resolvedScope = await LibraDbMemoryEngine.resolveCurrentChatScope(false).catch(() => null);
+        }
+        const liveCtx = {
+            ...(resolvedScope ? { char: resolvedScope.char, chat: resolvedScope.chat, scopeId: resolvedScope.rawScopeId || resolvedScope.chatKey } : {}),
+            ...(context && typeof context === 'object' ? context : {}),
+            extensionId: entry.extensionId,
+            appId: entry.id
+        };
+
+        const renderAppContents = async (overlayEl, preferredTabId = '') => {
+            const view = entry.render ? (await entry.render(liveCtx) || {}) : {};
+            const tabs = Array.isArray(view.tabs) ? view.tabs.filter(t => t && t.id) : [];
+            const badges = Array.isArray(view.headerBadges) ? view.headerBadges.filter(Boolean) : [];
+            const activeTabId = (tabs.find(t => t.id === preferredTabId)?.id) || tabs[0]?.id || '';
+            const safeDomId = `libra-ext-app-${entry.id.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+            const escFn = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            const bodyContent = tabs.length > 0
+                ? String(tabs.find(t => t.id === activeTabId)?.html || '')
+                : String(view.bodyHtml || '<div class="ext-app-card">표시할 데이터가 없습니다.</div>');
+
+            overlayEl.id = safeDomId;
+            overlayEl.className = 'libra-ext-app-overlay';
+            overlayEl.innerHTML = `
+                <style>${buildUiAppOverlayCss(entry.accent)}</style>
+                <div class="ext-app-win" data-ext-app-win="${escFn(entry.id)}">
+                    <div class="ext-app-hdr">
+                        <div class="ext-app-titlewrap">
+                            <div class="ext-app-icon">${escFn(entry.icon)}</div>
+                            <div>
+                                <div class="ext-app-title">${escFn(view.title || entry.title)}</div>
+                                ${entry.subtitle ? `<div class="ext-app-sub">${escFn(entry.subtitle)}</div>` : ''}
+                            </div>
+                        </div>
+                        <div class="ext-app-hdr-actions">
+                            <button type="button" class="ext-app-btn" data-ext-win-action="refresh">🔄 새로고침</button>
+                            <button type="button" class="ext-app-btn" data-ext-win-action="open-main">← LIBRA 본체</button>
+                            <button type="button" class="ext-app-btn" data-ext-win-action="close">✕</button>
+                        </div>
+                    </div>
+                    ${badges.length ? `<div class="ext-app-badges">${badges.map(b => `<span class="ext-app-badge">${escFn(b)}</span>`).join('')}</div>` : ''}
+                    ${tabs.length ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === activeTabId ? ' is-active' : ''}" data-ext-tab="${escFn(t.id)}">${escFn(t.label)}</button>`).join('')}</div>` : ''}
+                    <div class="ext-app-body">${bodyContent}</div>
+                    ${view.footerHtml ? `<div class="ext-app-badges" style="border-top:1px solid #dce6f2;border-bottom:none">${view.footerHtml}</div>` : ''}
+                    <div class="ext-app-toast" data-ext-toast="1"></div>
+                </div>
+            `;
+            const stateRef = activeUiAppOverlays.get(entry.id);
+            if (stateRef) stateRef.activeTabId = activeTabId;
+            return { view, tabs, badges, safeDomId, activeTabId };
+        };
+
+        if (!doc || typeof doc.createElement !== 'function' || !doc.body) {
+            const view = entry.render ? (await entry.render(liveCtx) || {}) : {};
+            const tabs = Array.isArray(view.tabs) ? view.tabs.filter(t => t && t.id) : [];
+            return {
+                ok: true,
+                headless: true,
+                id: entry.id,
+                extensionId: entry.extensionId,
+                title: view.title || entry.title,
+                tabs: tabs.map(t => ({ id: t.id, label: t.label })),
+                headerBadges: Array.isArray(view.headerBadges) ? view.headerBadges : [],
+                bodyHtml: tabs[0]?.html || view.bodyHtml || ''
+            };
+        }
+
+        closeUiApp(entry.id);
+        const safeDomId = `libra-ext-app-${entry.id.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+        const overlayEl = doc.createElement('div');
+        overlayEl.id = safeDomId;
+        overlayEl.className = 'libra-ext-app-overlay';
+        const escHandler = (ev) => {
+            if (ev?.key === 'Escape') closeUiApp(entry.id);
+        };
+        try { doc.addEventListener?.('keydown', escHandler, true); } catch (_) {}
+        activeUiAppOverlays.set(entry.id, { overlay: overlayEl, escHandler, entry, ctx: liveCtx, activeTabId: '' });
+
+        const showToastMsg = (msg) => {
+            const toastNode = overlayEl.querySelector?.('[data-ext-toast="1"]');
+            if (toastNode) {
+                toastNode.textContent = String(msg || '');
+                toastNode.classList?.add?.('is-on');
+            }
+        };
+
+        overlayEl.addEventListener?.('click', async (event) => {
+            const targetEl = event?.target;
+            if (targetEl === overlayEl) {
+                closeUiApp(entry.id);
+                return;
+            }
+            const winActionNode = targetEl?.closest?.('[data-ext-win-action]');
+            const winAction = winActionNode?.getAttribute?.('data-ext-win-action') || targetEl?.getAttribute?.('data-ext-win-action') || '';
+            if (winAction) {
+                if (winAction === 'close') { closeUiApp(entry.id); return; }
+                if (winAction === 'refresh') {
+                    await renderAppContents(overlayEl, activeUiAppOverlays.get(entry.id)?.activeTabId || '');
+                    return;
+                }
+                if (winAction === 'open-main') {
+                    closeUiApp(entry.id);
+                    if (!doc.getElementById?.('lmai-overlay')) {
+                        await LMAI_GUI?.show?.();
+                    }
+                    return;
+                }
+            }
+            const tabNode = targetEl?.closest?.('[data-ext-tab]');
+            const nextTab = tabNode?.getAttribute?.('data-ext-tab') || targetEl?.getAttribute?.('data-ext-tab') || '';
+            if (nextTab) {
+                await renderAppContents(overlayEl, nextTab);
+                return;
+            }
+            const actionNode = targetEl?.closest?.('[data-ext-action]') || (targetEl?.getAttribute?.('data-ext-action') ? targetEl : null);
+            const actionName = actionNode?.getAttribute?.('data-ext-action') || '';
+            if (actionName) {
+                const payload = {};
+                const ds = actionNode?.dataset || {};
+                for (const [k, v] of Object.entries(ds)) {
+                    if (k !== 'extAction') payload[k] = v;
+                }
+                const formScope = actionNode?.closest?.('[data-ext-form]') || overlayEl;
+                try {
+                    const fields = formScope?.querySelectorAll?.('input[name], select[name], textarea[name]') || [];
+                    fields.forEach((f) => {
+                        const fname = f?.getAttribute?.('name') || f?.name || '';
+                        if (!fname) return;
+                        payload[fname] = f.type === 'checkbox' ? Boolean(f.checked) : f.value;
+                    });
+                } catch (_) {}
+                try {
+                    const res = await dispatchUiAction(entry.id, actionName, payload, liveCtx);
+                    if (res?.refresh !== false) {
+                        await renderAppContents(overlayEl, activeUiAppOverlays.get(entry.id)?.activeTabId || '');
+                    }
+                    if (res?.toast) showToastMsg(res.toast);
+                } catch (err) {
+                    showToastMsg(`오류: ${err?.message || err}`);
+                }
+            }
+        });
+
+        doc.body.appendChild(overlayEl);
+        const rendered = await renderAppContents(overlayEl, context?.tab || '');
+        try {
+            if (!doc.getElementById?.('lmai-overlay')) {
+                await getLibraApiBridge()?.showContainer?.('fullscreen');
+            }
+        } catch (_) {}
+
+        return {
+            ok: true,
+            id: entry.id,
+            extensionId: entry.extensionId,
+            overlayId: rendered.safeDomId,
+            title: rendered.view?.title || entry.title,
+            tabs: rendered.tabs.map(t => ({ id: t.id, label: t.label })),
+            headerBadges: rendered.badges,
+            html: overlayEl.innerHTML
+        };
+    };
+
     const cleanupAll = async (options = {}) => {
+        closeUiApp('');
         const ids = sortActiveExtensions().map(r => r.manifest.id).reverse();
         for (const id of ids) {
             await unregister(id, options?.reason || 'kernel-cleanup');
         }
         await flushExtensionStorage(null);
         services.clear();
+        uiAppsByExt.clear();
+        uiSlotsByExt.clear();
         memoryTagCache.clear();
         runtimeArgOverrides.clear();
         ledgerById.clear();
@@ -26623,6 +26972,10 @@ const LIBRA_ExtensionKernel = (() => {
         dispatchTurnsAnalyzed,
         broadcastLifecycle,
         collectUiSlots,
+        listUiApps,
+        openUiApp,
+        closeUiApp,
+        dispatchUiAction,
         getLedger: (extId = '') => extId ? (ledgerById.get(extId) || []).slice() : Object.fromEntries([...ledgerById.entries()].map(([k, v]) => [k, v.slice()])),
         list: () => sortActiveExtensions().map(r => ({ ...r.manifest })),
         cleanupAll
@@ -33047,6 +33400,36 @@ input:focus,select:focus,textarea:focus{
   .acts{justify-content:stretch}
   .acts .btn{flex:1 1 100%}
 }
+.libra-arch-strip{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 16px;
+  background:linear-gradient(90deg,#f1f7fd 0%,#eef6f4 100%);
+  border-bottom:1px solid #d9e3f0;flex-shrink:0;
+}
+.libra-launch-chip{
+  display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;
+  border:1px solid #cddbe9;background:#fff;color:#15304b;font-size:12px;font-weight:700;cursor:pointer;
+}
+.libra-launch-chip:hover{background:#eff6ff;border-color:#93c5fd}
+.libra-launch-chip-badge{
+  font-size:10.5px;padding:1px 6px;border-radius:999px;background:#e6f4f1;color:#0f5132;
+}
+.core-plugin-dock{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:10px 14px;margin-bottom:12px;border-radius:12px;
+  background:linear-gradient(120deg,#f5f9ff 0%,#edf7f5 100%);border:1px solid #d4e3f2;
+}
+.core-plugin-dock-meta{font-size:12px;color:#4f657d;margin-top:2px}
+.ext-studio-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px;margin-bottom:14px}
+.ext-studio-card{
+  background:#fff;border:1px solid #d9e4f0;border-radius:12px;padding:14px;
+  display:flex;flex-direction:column;gap:10px;box-shadow:0 3px 10px rgba(15,23,42,.04);
+}
+.ext-studio-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.ext-studio-title{font-size:14px;font-weight:800;color:#10253b}
+.ext-studio-sub{font-size:11.5px;color:#5a7087;margin-top:2px}
+.ext-studio-caps{display:flex;gap:5px;flex-wrap:wrap}
+.ext-studio-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto}
+.ext-service-matrix{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px}
     `;
 
     const GUI_BODY = `
@@ -33056,7 +33439,7 @@ input:focus,select:focus,textarea:focus{
     <div class="hdr-title">
     <h1>LIBRA World Manager</h1>
     <div class="title-meta">
-      <div class="title-sub">V4 Narrative Core X</div>
+      <div class="title-sub">V4 Modular Core · DB-Direct Sync</div>
       <button class="libra-power-btn is-on" id="libra-power-toggle" type="button" aria-pressed="true">
         <span class="libra-power-copy">
           <span class="libra-power-label">LIBRA</span>
@@ -33072,12 +33455,14 @@ input:focus,select:focus,textarea:focus{
         <button class="tb" data-tab="entity">👤 엔티티</button>
         <button class="tb" data-tab="narrative">🧵 내러티브</button>
         <button class="tb" data-tab="world">🌍 세계관</button>
+        <button class="tb" data-tab="extensions">🧩 확장 스튜디오</button>
         <button class="tb" data-tab="settings">⚙ 설정</button>
       </div>
       <button class="xbtn" id="xbtn">✕</button>
     </div>
   </div>
 </div>
+<div id="libra-ext-launchbar" class="libra-arch-strip"></div>
 <div class="content">
   <div id="tab-memory" class="panel on">
     <div class="toolbar">
@@ -33110,6 +33495,7 @@ input:focus,select:focus,textarea:focus{
     <div id="ml" class="list"></div>
   </div>
   <div id="tab-entity" class="panel">
+    <div id="entity-core-gui-dock" class="core-plugin-dock"></div>
     <div class="toolbar">
       <button class="btn bs" id="btn-toggle-add-ent">➕ 인물 추가</button>
       <button class="btn bs" id="btn-toggle-add-rel">➕ 관계 추가</button>
@@ -33165,6 +33551,7 @@ input:focus,select:focus,textarea:focus{
     <div id="rl" class="list"></div>
   </div>
   <div id="tab-narrative" class="panel">
+    <div id="narrative-core-gui-dock" class="core-plugin-dock"></div>
     <div class="toolbar">
       <span class="stat">총 <strong id="nc">0</strong>개 스토리라인</span>
       <button class="btn bs" id="btn-add-narrative">➕ 스토리라인 추가</button>
@@ -33173,6 +33560,7 @@ input:focus,select:focus,textarea:focus{
     <div id="narrative-list" class="list"></div>
   </div>
   <div id="tab-world" class="panel">
+    <div id="world-core-gui-dock" class="core-plugin-dock"></div>
     <div class="codex-header">
       <div class="codex-title">🌐 세계관 코덱스</div>
       <div id="world-runtime-summary" class="codex-summary"></div>
@@ -33225,13 +33613,23 @@ input:focus,select:focus,textarea:focus{
       </div>
     </div>
   </div>
+  <div id="tab-extensions" class="panel">
+    <div class="toolbar">
+      <span class="stat">등록된 확장 UI <strong id="ext-app-count">0</strong>개</span>
+      <button class="btn bs" id="btn-refresh-ext-studio">🔄 확장 스튜디오 새로고침</button>
+    </div>
+    <div class="sec">🎨 서브 플러그인 전용 GUI 런처</div>
+    <div id="ext-studio-apps" class="ext-studio-grid"></div>
+    <div class="sec">🔌 코어 서비스 · 커널 연결 상태</div>
+    <div id="ext-service-matrix" class="ext-service-matrix"></div>
+  </div>
   <div id="tab-settings" class="panel">
     <div class="settings-workspace">
       <div class="settings-hero settings-workspace-hero">
         <div>
-          <h3>LIBRA Runtime Workspace</h3>
-          <p>LIBRA World Manager — V4 Narrative Core X는 현재 유저 입력을 최우선으로 두고 DMA, Entity Core X, World Core X의 보조 신호를 통합합니다. 화면은 기존 구조를 유지하면서 캐시 재사용, LLM 호출 억제, 데이터 승계, 인터롭 방어 상태가 먼저 보이도록 정리했습니다.</p>
-          <div class="settings-help">개요에서는 V4 오케스트레이션과 성능 상태를 보고, 모델/파이프라인/메모리/확장 탭에서 세부 제어를 이어서 다듬을 수 있습니다.</div>
+          <h3>LIBRA Modular Core Studio</h3>
+          <p>LIBRA World Manager v4는 DB-Direct Sync(ARAYA 저장소 인계 호환)와 ContinuityState v2를 코어 메모리 엔진으로 삼고, Story Author · Entity · World 코어 및 확장 서브 플러그인(Gradia Reader 등)을 SDK v2 커널로 통합 제어합니다.</p>
+          <div class="settings-help">상단 런처 바나 확장 스튜디오 탭에서 각 서브 플러그인의 전용 GUI를 바로 열거나 독립 창으로 실행할 수 있습니다.</div>
         </div>
         <div id="settings-runtime-summary" class="settings-runtime-summary"></div>
       </div>
@@ -33251,7 +33649,7 @@ input:focus,select:focus,textarea:focus{
           </button>
           <button class="settings-nav-btn" type="button" data-settings-pane-target="memory">
             <span class="settings-nav-label">메모리</span>
-            <span class="settings-nav-meta">Legacy + DMA, 콜드스타트, 승계</span>
+            <span class="settings-nav-meta">DB-Direct Sync, ARAYA 인계, ContinuityState</span>
           </button>
           <button class="settings-nav-btn" type="button" data-settings-pane-target="extensions">
             <span class="settings-nav-label">확장</span>
@@ -33739,8 +34137,8 @@ input:focus,select:focus,textarea:focus{
         } catch {}
 
         // 유틸리티 함수
-        const esc = (s) => { const d = document.createElement("div"); d.appendChild(document.createTextNode(s||"")); return d.innerHTML; };
-        const escAttr = (s) => esc(s).replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+        const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const escAttr = (s) => esc(s).replace(/'/g, '&#39;');
         let toastTimer = null;
         const toast = (m, d) => {
             const t = overlay.querySelector("#toast");
@@ -34244,6 +34642,7 @@ input:focus,select:focus,textarea:focus{
                             <button class="btn act-subplugin-power ${entry.enabled ? 'is-on' : 'is-off'}" data-idx="${index}">${entry.enabled ? '전원 ON' : '전원 OFF'}</button>
                             <button class="btn act-subplugin-edit" data-idx="${index}">편집</button>
                             <button class="btn act-subplugin-apply" data-idx="${index}">적용</button>
+                            <button class="btn bp act-subplugin-gui" data-idx="${index}">🎨 전용 GUI</button>
                             <button class="btn act-subplugin-quick" data-idx="${index}">퀵패널</button>
                             <button class="btn act-subplugin-data" data-idx="${index}">데이터 보기</button>
                             <button class="btn act-subplugin-del" data-idx="${index}">삭제</button>
@@ -34317,6 +34716,20 @@ input:focus,select:focus,textarea:focus{
                     } catch (error) {
                         toast(`⚠️ 적용 실패: ${error?.message || error}`);
                     }
+                };
+            });
+            container.querySelectorAll('.act-subplugin-gui').forEach(btn => {
+                btn.onclick = async () => {
+                    const idx = Number(btn.dataset.idx || -1);
+                    const entry = _SUBPLUGIN_REGISTRY[idx];
+                    if (!entry) return;
+                    const inferred = inferSubPluginInfoFromCode(String(entry.code || ''));
+                    const targets = [entry.id, inferred?.id, inferred?.name].filter(Boolean);
+                    for (const t of targets) {
+                        const opened = await LIBRA_ExtensionKernel.openUiApp(t, { char, chat, scopeId: getChatRuntimeScopeKey(chat, char) });
+                        if (opened?.ok) return;
+                    }
+                    toast('ℹ️ 이 서브 플러그인에는 전용 GUI가 아직 등록되어 있지 않습니다. 퀵패널을 이용해 보세요.');
                 };
             });
             container.querySelectorAll('.act-subplugin-quick').forEach(btn => {
@@ -35862,10 +36275,130 @@ input:focus,select:focus,textarea:focus{
                 b.classList.remove("on");
                 if (b.dataset.tab === n) b.classList.add("on");
             });
-            overlay.querySelector("#tab-" + n).classList.add("on");
+            overlay.querySelector("#tab-" + n)?.classList?.add?.("on");
             if (n === 'settings') {
                 applySettingsWorkspaceLayout();
                 refreshSettingsWorkspacePanels();
+            } else if (n === 'extensions') {
+                void renderExtensionStudioAndDocks();
+            }
+        };
+
+        const renderExtensionStudioAndDocks = async () => {
+            const scopeCtx = { char, chat, scopeId: getChatRuntimeScopeKey(chat, char) };
+            const apps = await LIBRA_ExtensionKernel.listUiApps(scopeCtx).catch(() => []);
+            const servicesList = LIBRA_ExtensionKernel.listServices ? LIBRA_ExtensionKernel.listServices() : [];
+            const launchbar = overlay.querySelector('#libra-ext-launchbar');
+            if (launchbar) {
+                const memBadge = _DB_SYNC_STATUS
+                    ? `턴 ${_DB_SYNC_STATUS.totalTurns || 0} · EP ${_DB_SYNC_STATUS.episodes || 0}`
+                    : 'DB-Sync Core';
+                launchbar.innerHTML = [
+                    `<span class="bdg bt">📚 DB 코어 (${esc(memBadge)})</span>`,
+                    ...apps.map(app => `<button type="button" class="libra-launch-chip" data-open-ext-app="${esc(app.id)}"><span>${esc(app.icon)}</span><span>${esc(app.title)}</span>${app.badge ? `<span class="libra-launch-chip-badge">${esc(app.badge)}</span>` : ''}</button>`),
+                    apps.length ? '' : '<span class="hint">등록된 서브 플러그인 UI가 없습니다</span>'
+                ].filter(Boolean).join('');
+                launchbar.querySelectorAll('[data-open-ext-app]').forEach(btn => {
+                    btn.onclick = async () => {
+                        const res = await LIBRA_ExtensionKernel.openUiApp(btn.dataset.openExtApp, scopeCtx);
+                        if (!res?.ok) toast(`⚠️ GUI 오픈 실패: ${res?.reason || 'unknown'}`);
+                    };
+                });
+            }
+
+            const renderCoreDock = (selector, domain, fallbackName, serviceName) => {
+                const dockEl = overlay.querySelector(selector);
+                if (!dockEl) return;
+                const app = apps.find(a => a.domain === domain);
+                const svc = servicesList.find(s => s.name === serviceName);
+                const statusBadge = app
+                    ? `<span class="bdg bh">연결됨${app.badge ? ` · ${esc(app.badge)}` : ''}</span>`
+                    : (svc ? '<span class="bdg bh">서비스 활성</span>' : '<span class="bdg bl">코어 플러그인 미로드</span>');
+                dockEl.innerHTML = `
+                    <div>
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                            <strong>${esc(app?.icon || '🧩')} ${esc(app?.title || fallbackName)}</strong>
+                            ${statusBadge}
+                        </div>
+                        <div class="core-plugin-dock-meta">${esc(app?.subtitle || '이 도메인은 별도 코어 서브 플러그인으로 모듈화되어 동작합니다.')}</div>
+                    </div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap">
+                        ${app ? `<button type="button" class="btn bp" data-dock-open-app="${esc(app.id)}">🎨 전용 GUI 열기</button>` : '<button type="button" class="btn bs" data-dock-goto-studio="1">🧩 확장 스튜디오</button>'}
+                    </div>
+                `;
+                dockEl.querySelectorAll('[data-dock-open-app]').forEach(btn => {
+                    btn.onclick = async () => {
+                        const res = await LIBRA_ExtensionKernel.openUiApp(btn.dataset.dockOpenApp, scopeCtx);
+                        if (!res?.ok) toast(`⚠️ GUI 오픈 실패: ${res?.reason || 'unknown'}`);
+                    };
+                });
+                dockEl.querySelectorAll('[data-dock-goto-studio]').forEach(btn => {
+                    btn.onclick = () => switchTab('extensions');
+                });
+            };
+            renderCoreDock('#entity-core-gui-dock', 'entity', 'Libra Entity Core', 'entityCore');
+            renderCoreDock('#narrative-core-gui-dock', 'narrative', 'Libra Story Author Core', 'storyAuthorCore');
+            renderCoreDock('#world-core-gui-dock', 'world', 'Libra World Core', 'worldCore');
+
+            const countEl = overlay.querySelector('#ext-app-count');
+            if (countEl) countEl.textContent = String(apps.length);
+            const grid = overlay.querySelector('#ext-studio-apps');
+            if (grid) {
+                if (!apps.length) {
+                    grid.innerHTML = '<div class="empty">등록된 확장 서브 플러그인 GUI가 없습니다. 코어 플러그인 또는 확장 템플릿을 로드하세요.</div>';
+                } else {
+                    grid.innerHTML = apps.map(app => `
+                        <div class="ext-studio-card" style="border-top:3px solid ${esc(app.accent || '#0f766e')}">
+                            <div class="ext-studio-head">
+                                <div>
+                                    <div class="ext-studio-title">${esc(app.icon)} ${esc(app.title)} <span class="bdg bt">v${esc(app.version || '1.0')}</span></div>
+                                    <div class="ext-studio-sub">${esc(app.subtitle || app.extensionId)}</div>
+                                </div>
+                                ${app.badge ? `<span class="bdg bh">${esc(app.badge)}</span>` : ''}
+                            </div>
+                            <div class="ext-studio-caps">${(app.capabilities || []).slice(0, 6).map(cap => `<span class="bdg bl">${esc(cap)}</span>`).join('')}</div>
+                            <div class="ext-studio-actions">
+                                <button type="button" class="btn bp" data-studio-open="${esc(app.id)}">🎨 전용 GUI 열기</button>
+                                <button type="button" class="btn bs" data-studio-check="${esc(app.id)}">🔍 진단</button>
+                            </div>
+                        </div>
+                    `).join('');
+                    grid.querySelectorAll('[data-studio-open]').forEach(btn => {
+                        btn.onclick = async () => {
+                            const res = await LIBRA_ExtensionKernel.openUiApp(btn.dataset.studioOpen, scopeCtx);
+                            if (!res?.ok) toast(`⚠️ GUI 오픈 실패: ${res?.reason || 'unknown'}`);
+                        };
+                    });
+                    grid.querySelectorAll('[data-studio-check]').forEach(btn => {
+                        btn.onclick = async () => {
+                            const res = await LIBRA_ExtensionKernel.dispatchUiAction(btn.dataset.studioCheck, 'self-check', {}, scopeCtx);
+                            toast(res?.ok ? `✅ ${btn.dataset.studioCheck} 진단 정상` : `⚠️ 진단 응답: ${res?.reason || 'error'}`);
+                        };
+                    });
+                }
+            }
+
+            const matrix = overlay.querySelector('#ext-service-matrix');
+            if (matrix) {
+                const expectedServices = ['storyAuthorCore', 'entityCore', 'worldCore', 'gradiaReader'];
+                const allNames = [...new Set([...expectedServices, ...servicesList.map(s => s.name)])];
+                matrix.innerHTML = allNames.map(name => {
+                    const hit = servicesList.find(s => s.name === name);
+                    return `<div class="ext-studio-card" style="padding:10px 12px">
+                        <div class="ext-studio-head">
+                            <strong>${esc(name)}</strong>
+                            <span class="bdg ${hit ? 'bh' : 'bl'}">${hit ? '바인딩됨' : '미등록'}</span>
+                        </div>
+                        <div class="ext-studio-sub">${hit ? `Provider: ${esc(hit.owner || 'extension')}` : '해당 서브 플러그인 미로드'}</div>
+                    </div>`;
+                }).join('');
+            }
+            const refreshBtn = overlay.querySelector('#btn-refresh-ext-studio');
+            if (refreshBtn) {
+                refreshBtn.onclick = async () => {
+                    await renderExtensionStudioAndDocks();
+                    toast('🔄 확장 스튜디오 상태 갱신됨');
+                };
             }
         };
 
@@ -35896,7 +36429,7 @@ input:focus,select:focus,textarea:focus{
                 _ARAYA_STATUS?.pendingCount > 0 ? `<span class="bdg bt">ARAYA 미인계 ${_ARAYA_STATUS.pendingCount}채팅</span>` : ''
             ].filter(Boolean).join('');
             const dbStatusBanner = _DB_SYNC_STATUS
-                ? `<div class="card" style="background:var(--bg2);border-style:dashed"><div class="card-hdr"><div class="card-meta"><span class="bdg bt">DB-Sync Core</span><span class="bdg bt">활성 턴 ${_DB_SYNC_STATUS.totalTurns || 0}</span><span class="bdg bt">L0 요약 ${_DB_SYNC_STATUS.summarizedTurns || 0}</span><span class="bdg bt">에피소드 ${_DB_SYNC_STATUS.episodes || 0}</span><span class="bdg bt">벡터 ${_DB_SYNC_STATUS.vectors || 0}</span>${arayaBadges}</div></div></div>`
+                ? `<div class="card" style="background:var(--bg2);border-style:dashed"><div class="card-hdr"><div class="card-meta"><span class="bdg bt">DB-Sync Core</span><span class="bdg bt">활성 턴 ${_DB_SYNC_STATUS.totalTurns || 0}</span><span class="bdg bt">L0 요약 ${_DB_SYNC_STATUS.summarizedTurns || 0}</span><span class="bdg bt">에피소드 ${_DB_SYNC_STATUS.episodes || 0}</span><span class="bdg bt">벡터 ${_DB_SYNC_STATUS.vectors || 0}</span><span class="bdg bt">Continuity ${esc(_DB_SYNC_STATUS.continuityStatus || 'empty')} (T${Number(_DB_SYNC_STATUS.continuityReviewedTurn || 0)})</span>${arayaBadges}</div></div></div>`
                 : '';
             const totalCount = list.length + (list.length === 0 ? _DB_MEM_PREVIEW.length : 0);
             overlay.querySelector("#mc").textContent = String(_DB_SYNC_STATUS?.totalTurns ?? totalCount);
@@ -39053,6 +39586,7 @@ ${(timeLabel || interactionLabel) ? `<div class="hint">🕒 현재 작중 시각
         // 초기 화면 렌더링
         await loadStoredSubPluginRegistry();
         await refreshDbMemoryGuiSnapshot();
+        await renderExtensionStudioAndDocks();
         renderSubPluginRegistry();
         fillSubPluginForm(null);
         filterMems();
@@ -39089,6 +39623,7 @@ ${(timeLabel || interactionLabel) ? `<div class="hint">🕒 현재 작중 시각
             clearTimeout(guiToastTimer);
             guiToastTimer = null;
         }
+        try { LIBRA_ExtensionKernel?.closeUiApp?.(''); } catch (_) {}
         try {
             getRootDoc()?.getElementById?.('lmai-overlay')?.remove?.();
         } catch (_) {}
@@ -39671,6 +40206,7 @@ if (typeof globalThis !== 'undefined') {
         LoreConsolidator: LibraLoreConsolidator,
         MemoryState,
         Dashboard: LIBRAActivityDashboard,
+        GUI: LMAI_GUI,
         PluginCoordinator: LIBRA_SubPluginCoordinator,
         ExtensionHost: LIBRA_ExtensionHost,
         Extensions: LIBRA_ExtensionKernel,

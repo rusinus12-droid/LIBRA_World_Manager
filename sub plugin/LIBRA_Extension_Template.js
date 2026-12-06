@@ -88,6 +88,12 @@
         const st = await loadChatState(scopeId);
         if (!st.tags.includes(clean)) st.tags.push(clean);
         return sdk.storage.setItem('state', normalizeState(st), scopeId, { immediate: true });
+      },
+      async openGui(ctx = {}) {
+        return sdk.ui.openApp(PLUGIN_ID, ctx);
+      },
+      async selfCheck() {
+        return { ok: true, id: PLUGIN_ID, version: PLUGIN_VERSION };
       }
     };
 
@@ -96,6 +102,7 @@
       globalThis.LIBRA_ExtensionTemplateAPI = api;
     }
 
+    const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     let cachedRenderHtml = '<div data-template-slot="idle">Template Idle (turns: 0)</div>';
     const refreshSlotCache = async (scopeId = null) => {
       const st = await loadChatState(scopeId);
@@ -110,6 +117,57 @@
       render: async (ctx = {}) => {
         const scopeId = ctx?.scopeId || ctx?.chat?.id || null;
         return refreshSlotCache(scopeId);
+      }
+    });
+
+    sdk.ui.registerApp({
+      id: `${PLUGIN_ID}:app`,
+      title: 'LIBRA Extension Template',
+      subtitle: 'v2 확장 SDK 레퍼런스 전용 GUI',
+      icon: '🧪',
+      domain: 'template',
+      accent: '#6366f1',
+      order: 90,
+      getBadge: async (ctx = {}) => {
+        const st = await loadChatState(ctx?.scopeId || ctx?.chat?.id || null);
+        return `T${st.lastTurnIdx} · 태그 ${st.tags.length}`;
+      },
+      render: async (ctx = {}) => {
+        const scopeId = ctx?.scopeId || ctx?.chat?.id || null;
+        const st = await loadChatState(scopeId);
+        const overviewHtml = `
+          <div class="ext-app-kpis">
+            <div class="ext-app-kpi"><div class="ext-app-kpi-label">관측 턴</div><div class="ext-app-kpi-val">${st.turnsObserved}</div></div>
+            <div class="ext-app-kpi"><div class="ext-app-kpi-label">마지막 턴</div><div class="ext-app-kpi-val">T${st.lastTurnIdx}</div></div>
+            <div class="ext-app-kpi"><div class="ext-app-kpi-label">에피소드</div><div class="ext-app-kpi-val">${st.episodesSeen}</div></div>
+          </div>
+          <div class="ext-app-card" data-ext-form="tag">
+            <h4>🏷 태그 목록 (${st.tags.length})</h4>
+            <div class="ext-app-sub" style="margin-bottom:8px">${st.tags.length ? st.tags.map(t => esc(t)).join(', ') : '등록된 태그가 없습니다.'}</div>
+            <div style="display:flex;gap:6px">
+              <input class="ext-app-input" name="tag" placeholder="새 태그 입력...">
+              <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="add-tag">추가</button>
+              <button type="button" class="ext-app-btn" data-ext-action="self-check">✅ 진단</button>
+            </div>
+          </div>
+        `;
+        return {
+          headerBadges: [`턴 ${st.turnsObserved}`, `태그 ${st.tags.length}`],
+          tabs: [{ id: 'overview', label: '🧪 템플릿 상태', html: overviewHtml }]
+        };
+      },
+      onAction: async (action, payload = {}, ctx = {}) => {
+        const scopeId = ctx?.scopeId || ctx?.chat?.id || null;
+        if (action === 'add-tag') {
+          const tag = String(payload.tag || '').trim();
+          if (!tag) return { ok: false, refresh: false, toast: '⚠️ 태그를 입력하세요.' };
+          await api.setTag(tag, scopeId);
+          return { ok: true, toast: `🏷 태그 추가됨: ${tag}` };
+        }
+        if (action === 'self-check') {
+          return { ok: true, refresh: false, data: await api.selfCheck(), toast: '✅ Extension Template 정상' };
+        }
+        return { ok: false, toast: `알 수 없는 동작: ${action}` };
       }
     });
 

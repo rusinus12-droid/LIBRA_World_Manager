@@ -26,6 +26,32 @@ function createMockElement(tagName = 'div', ownerDoc = null) {
     const classes = new Set();
     const children = [];
     const listeners = new Map();
+    const virtualById = new Map();
+    const collectSubtreeHtml = (node) => [
+        String(node._innerHTML || ''),
+        ...(node.children || []).map(collectSubtreeHtml)
+    ].join('\n');
+    const getOrCreateVirtualById = (id) => {
+        const cleanId = String(id || '').replace(/^#/, '');
+        if (!cleanId) return null;
+        if (virtualById.has(cleanId)) return virtualById.get(cleanId);
+        const combined = collectSubtreeHtml(el);
+        if (cleanId === 'toast' || combined.includes(`id="${cleanId}"`) || combined.includes(`id='${cleanId}'`)) {
+            const v = createMockElement('div', ownerDoc);
+            v.id = cleanId;
+            virtualById.set(cleanId, v);
+            return v;
+        }
+        return null;
+    };
+    const findChildById = (node, cleanId) => {
+        for (const ch of (node.children || [])) {
+            if (ch.id === cleanId || ch.getAttribute?.('id') === cleanId) return ch;
+            const nested = findChildById(ch, cleanId);
+            if (nested) return nested;
+        }
+        return null;
+    };
     const el = {
         nodeType: 1,
         tagName: String(tagName || 'div').toUpperCase(),
@@ -102,15 +128,31 @@ function createMockElement(tagName = 'div', ownerDoc = null) {
             listeners.get(type)?.delete(fn);
         },
         querySelector: (selector) => {
-            if (selector === '#toast') return el._toastNode || (el._toastNode = createMockElement('div', ownerDoc));
+            const sel = String(selector || '').trim();
+            if (sel === '#toast') return el._toastNode || (el._toastNode = createMockElement('div', ownerDoc));
+            if (sel.startsWith('#') && !/[\s>+~]/.test(sel)) {
+                const cid = sel.slice(1);
+                return findChildById(el, cid) || getOrCreateVirtualById(cid);
+            }
             return null;
         },
         querySelectorAll: () => [],
         get isConnected() { return !!el.parentNode; },
         get textContent() { return el._textContent; },
         set textContent(v) { el._textContent = String(v ?? ''); },
-        get innerHTML() { return el._innerHTML; },
-        set innerHTML(v) { el._innerHTML = String(v ?? ''); }
+        get innerHTML() {
+            if (el._innerHTML) return el._innerHTML;
+            return children.map((c) => {
+                if (c.nodeType === 3) {
+                    return String(c.textContent ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                }
+                return String(c.innerHTML || '');
+            }).join('');
+        },
+        set innerHTML(v) {
+            el._innerHTML = String(v ?? '');
+            virtualById.clear();
+        }
     };
     return el;
 }
@@ -124,7 +166,22 @@ function createMockDocument() {
         body: null,
         createElement: (tag) => createMockElement(tag, doc),
         createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt ?? '') }),
-        getElementById: (id) => doc._byId.get(String(id)) || null,
+        getElementById: (id) => {
+            const targetId = String(id);
+            if (doc._byId.has(targetId)) {
+                const hit = doc._byId.get(targetId);
+                if (hit && hit.isConnected) return hit;
+            }
+            const walk = (node) => {
+                for (const ch of (node?.children || [])) {
+                    if (ch.id === targetId || ch.getAttribute?.('id') === targetId) return ch;
+                    const sub = walk(ch);
+                    if (sub) return sub;
+                }
+                return null;
+            };
+            return walk(doc.body);
+        },
         querySelector: () => null,
         querySelectorAll: () => [],
         addEventListener: (type, fn) => {
@@ -1933,7 +1990,114 @@ async function runTests() {
         }
     });
 
-    await test('23. onUnload callbacks clean up replacers, catchup scheduler, ExtensionKernel/Host, globals, overlays, and intervals', async () => {
+    await test('23. Redesigned Modular Main GUI & Individual Sub-Plugin GUIs (registerApp, openUiApp, Main Hub/Docks, Core/Gradia/Template GUIs)', async () => {
+        const extKernel = h.sandbox.LIBRA_ExtensionKernel;
+        const registeredApps = await extKernel.listUiApps({ scopeId: 'chat-main-01' });
+        const appIds = new Set(registeredApps.map((a) => a.id));
+        assert.ok(appIds.has('libra.story.author.core:app'), 'Story Author Core must register dedicated UI app');
+        assert.ok(appIds.has('libra.entity.core:app'), 'Entity Core must register dedicated UI app');
+        assert.ok(appIds.has('libra.world.core:app'), 'World Core must register dedicated UI app');
+
+        // 1) Open redesigned Main GUI Hub and inspect studio/docks/launchbar
+        await h.sandbox.LIBRA.GUI.show();
+        const mainOverlay = h.rootDoc.getElementById('lmai-overlay');
+        assert.ok(mainOverlay, 'LIBRA.GUI.show() must mount #lmai-overlay');
+        const bodyWrap = mainOverlay.children.find((c) => String(c.innerHTML || '').includes('id="tab-extensions"'));
+        assert.ok(bodyWrap, 'Main GUI must contain redesigned #tab-extensions studio panel');
+        assert.ok(bodyWrap.innerHTML.includes('id="libra-ext-launchbar"'), 'Main GUI must include top quick-launch strip');
+        assert.ok(bodyWrap.innerHTML.includes('id="entity-core-gui-dock"'), 'Entity tab must contain Entity Core GUI dock');
+        assert.ok(bodyWrap.innerHTML.includes('id="narrative-core-gui-dock"'), 'Narrative tab must contain Story Author Core GUI dock');
+        assert.ok(bodyWrap.innerHTML.includes('id="world-core-gui-dock"'), 'World tab must contain World Core GUI dock');
+        assert.ok(!bodyWrap.innerHTML.includes('Legacy + DMA'), 'Main GUI must not contain outdated Legacy + DMA copy');
+
+        const launchbarHtml = mainOverlay.querySelector('#libra-ext-launchbar')?.innerHTML || '';
+        const studioAppsHtml = mainOverlay.querySelector('#ext-studio-apps')?.innerHTML || '';
+        const serviceMatrixHtml = mainOverlay.querySelector('#ext-service-matrix')?.innerHTML || '';
+        const entityDockHtml = mainOverlay.querySelector('#entity-core-gui-dock')?.innerHTML || '';
+        const narrativeDockHtml = mainOverlay.querySelector('#narrative-core-gui-dock')?.innerHTML || '';
+        const worldDockHtml = mainOverlay.querySelector('#world-core-gui-dock')?.innerHTML || '';
+        assert.ok(launchbarHtml.includes('libra.entity.core:app') && launchbarHtml.includes('libra.world.core:app'), 'Launchbar must render sub-plugin launcher chips');
+        assert.ok(studioAppsHtml.includes('Libra Story Author Core') && studioAppsHtml.includes('Libra Entity Core') && studioAppsHtml.includes('Libra World Core'), 'Extension studio must render cards for all core sub-plugins');
+        assert.ok(serviceMatrixHtml.includes('storyAuthorCore') && serviceMatrixHtml.includes('entityCore') && serviceMatrixHtml.includes('worldCore'), 'Service matrix must display bound core services');
+        assert.ok(entityDockHtml.includes('전용 GUI 열기') && narrativeDockHtml.includes('전용 GUI 열기') && worldDockHtml.includes('전용 GUI 열기'), 'All 3 domain tabs must show dedicated GUI dock buttons');
+
+        // 2) Open each Core sub-plugin dedicated GUI directly via its own openGui() API + test actions
+        const storyOpen = await h.sandbox.LIBRA_StoryAuthorCoreAPI.openGui({ scopeId: 'chat-main-01' });
+        assert.strictEqual(storyOpen.ok, true, 'Story Author openGui() must succeed');
+        assert.strictEqual(storyOpen.tabs.length, 3, 'Story Author GUI must render 3 tabs');
+        assert.ok(h.rootDoc.getElementById(storyOpen.overlayId), 'Story Author floating overlay must mount on rootDoc');
+        const storyCheck = await extKernel.dispatchUiAction('libra.story.author.core:app', 'self-check', {}, {});
+        assert.strictEqual(storyCheck.ok, true);
+        assert.strictEqual(extKernel.closeUiApp('libra.story.author.core:app'), 1);
+        assert.strictEqual(h.rootDoc.getElementById(storyOpen.overlayId), null);
+
+        const entityOpen = await h.sandbox.LIBRA_EntityCoreAPI.openGui({ scopeId: 'chat-main-01' });
+        assert.strictEqual(entityOpen.ok, true, 'Entity Core openGui() must succeed');
+        assert.strictEqual(entityOpen.tabs.length, 3, 'Entity Core GUI must render 3 tabs');
+        assert.ok(h.rootDoc.getElementById(entityOpen.overlayId));
+        const entityCheck = await extKernel.dispatchUiAction('libra.entity.core:app', 'self-check', {}, {});
+        assert.strictEqual(entityCheck.ok, true);
+        assert.strictEqual(extKernel.closeUiApp('libra.entity.core:app'), 1);
+
+        const worldOpen = await h.sandbox.LIBRA_WorldCoreAPI.openGui({ scopeId: 'chat-main-01' });
+        assert.strictEqual(worldOpen.ok, true, 'World Core openGui() must succeed');
+        assert.strictEqual(worldOpen.tabs.length, 3, 'World Core GUI must render 3 tabs');
+        assert.ok(h.rootDoc.getElementById(worldOpen.overlayId));
+        const worldCheck = await extKernel.dispatchUiAction('libra.world.core:app', 'self-check', {}, {});
+        assert.strictEqual(worldCheck.ok, true);
+        assert.strictEqual(extKernel.closeUiApp('libra.world.core:app'), 1);
+
+        h.sandbox.LIBRA.GUI.cleanup();
+        assert.strictEqual(h.rootDoc.getElementById('lmai-overlay'), null, 'Main GUI cleanup must unmount #lmai-overlay');
+
+        // 3) Verify Gradia Reader & Extension Template dedicated GUIs in isolated harness
+        const uiH = createHarness();
+        uiH.loadScript(PLUGIN_PATHS.main);
+        uiH.loadScript(PLUGIN_PATHS.gradiaReader);
+        uiH.loadScript(PLUGIN_PATHS.template);
+        await flushMicrotasks(12);
+
+        const uiKernel = uiH.sandbox.LIBRA_ExtensionKernel;
+        const uiApps = await uiKernel.listUiApps({ scopeId: 'chat-ui-1' });
+        assert.ok(uiApps.some((a) => a.id === 'libra.gradia.reader:app'), 'Gradia Reader must register its dedicated UI app');
+        assert.ok(uiApps.some((a) => a.id === 'libra.ext.template:app'), 'Extension Template must register its dedicated UI app');
+
+        const grApi = uiH.sandbox.LIBRA_GradiaReaderAPI;
+        await grApi.analyzeTurnNow({
+            scope: { chatId: 'chat-ui-1' },
+            turn: { id: 'ui-t1', turnIdx: 1, userText: '에리스가 피곤해하며 하품했다.', assistantText: '그녀의 손에 반지가 반짝였다.' }
+        });
+        const grOpen = await grApi.openGui({ scopeId: 'chat-ui-1' });
+        assert.strictEqual(grOpen.ok, true, 'Gradia Reader openGui() must work standalone even without Main GUI open');
+        assert.strictEqual(grOpen.tabs.length, 3, 'Gradia Reader GUI must have 3 tabs');
+        assert.ok(uiH.rootDoc.getElementById(grOpen.overlayId), 'Gradia Reader overlay must mount independently');
+
+        const addCardRes = await uiKernel.dispatchUiAction(
+            'libra.gradia.reader',
+            'add-card',
+            { category: 'bodyCards', name: '에리스', summary: '손목 붕대' },
+            { scopeId: 'chat-ui-1' }
+        );
+        assert.strictEqual(addCardRes.ok, true);
+        const cardsAfterAdd = await grApi.getCards('chat-ui-1');
+        assert.strictEqual(cardsAfterAdd.bodyCards.length, 1, 'Gradia GUI add-card action must persist card in scoped storage');
+
+        const tplOpen = await uiH.sandbox.LIBRA_ExtensionTemplateAPI.openGui({ scopeId: 'chat-ui-1' });
+        assert.strictEqual(tplOpen.ok, true, 'Template openGui() must open cleanly');
+        const addTagRes = await uiKernel.dispatchUiAction('libra.ext.template', 'add-tag', { tag: 'gui-ok' }, { scopeId: 'chat-ui-1' });
+        assert.strictEqual(addTagRes.ok, true);
+        const tplState = await uiH.sandbox.LIBRA_ExtensionTemplateAPI.getState('chat-ui-1');
+        assert.ok(tplState.tags.includes('gui-ok'), 'Template GUI add-tag action must persist tag');
+
+        for (const fn of uiH.unloadCallbacks.slice()) {
+            await fn();
+        }
+        await flushMicrotasks(12);
+        assert.strictEqual(uiH.rootDoc.getElementById(grOpen.overlayId), null, 'Unload must close Gradia Reader overlay');
+        assert.strictEqual(uiH.rootDoc.getElementById(tplOpen.overlayId), null, 'Unload must close Template overlay');
+    });
+
+    await test('24. onUnload callbacks clean up replacers, catchup scheduler, ExtensionKernel/Host, globals, overlays, and intervals', async () => {
         for (const fn of h.unloadCallbacks.slice()) {
             await fn();
         }
