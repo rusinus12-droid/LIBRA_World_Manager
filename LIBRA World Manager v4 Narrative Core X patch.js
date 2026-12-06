@@ -20313,6 +20313,10 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
     const LibraDbMemoryEngine = (() => {
         const PREFIX = 'libra:mem:v1:';
         const CHATS_KEY = `${PREFIX}chats`;
+        const ARAYA_PREFIX = 'araya:v1:';
+        const ARAYA_CFG_KEY = `${ARAYA_PREFIX}cfg`;
+        const ARAYA_CHATS_KEY = `${ARAYA_PREFIX}chats`;
+        const arayaCheckedKeys = new Set();
         const CHUNK_SIZE = 25;
         const MAX_DORMANT_RECORDS = 200;
         const AXES = ['E', 'W', 'N', 'P'];
@@ -20405,6 +20409,12 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
         const epVecKey = (chatKey) => `${PREFIX}c:${chatKey}:epvec`;
         const stateKey = (chatKey) => `${PREFIX}c:${chatKey}:state`;
         const correctionsKey = (chatKey) => `${PREFIX}c:${chatKey}:corrections`;
+        const arayaChatCfgKey = (chatKey) => `${ARAYA_PREFIX}c:${chatKey}:cfg`;
+        const arayaManifestKey = (chatKey) => `${ARAYA_PREFIX}c:${chatKey}:manifest`;
+        const arayaChunkKey = (chatKey, cid) => `${ARAYA_PREFIX}c:${chatKey}:chunk:${cid}`;
+        const arayaVecKey = (chatKey, cid) => `${ARAYA_PREFIX}c:${chatKey}:vec:${cid}`;
+        const arayaEpisodesKey = (chatKey) => `${ARAYA_PREFIX}c:${chatKey}:episodes`;
+        const arayaEpVecKey = (chatKey) => `${ARAYA_PREFIX}c:${chatKey}:epvec`;
 
         const msgIdOf = (m, i) => (m?.chatId ? String(m.chatId) : `__idx_${i}`);
         const extractMessageRole = (msg) => {
@@ -20697,6 +20707,56 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
             const emb = cfg?.embed || {};
             if (!String(emb.key || '').trim() && String(emb.provider || '').toLowerCase() !== 'ollama') return '';
             return fnv1a64(`${String(emb.provider || 'openai').toLowerCase()}|${String(emb.url || '')}|${String(emb.model || '')}`).slice(0, 12);
+        };
+
+        const arayaEmbeddingProfileKeysForCfg = (cfg = MemoryEngine.CONFIG, dimsHint = 0) => {
+            const emb = cfg?.embed || {};
+            const provider = String(emb.provider || 'openai').trim().toLowerCase() || 'openai';
+            const model = String(emb.model || '').trim() || (provider === 'voyage' ? 'voyage-3.5' : (provider === 'voyage-context' ? 'voyage-context-4' : 'text-embedding-3-small'));
+            const rawUrl = String(emb.url || '').trim().replace(/\/+$/, '');
+            const urlCandidates = new Set();
+            if (rawUrl) urlCandidates.add(rawUrl);
+            if (provider === 'openai') {
+                if (!rawUrl || /\/v\d+$/i.test(rawUrl)) {
+                    urlCandidates.add(rawUrl ? `${rawUrl}/embeddings` : 'https://api.openai.com/v1/embeddings');
+                } else if (!/\/embeddings$/i.test(rawUrl)) {
+                    urlCandidates.add(`${rawUrl}/embeddings`);
+                }
+            } else if (provider === 'voyage') {
+                urlCandidates.add('https://api.voyageai.com/v1/embeddings');
+                if (rawUrl && !/\/embeddings$/i.test(rawUrl)) urlCandidates.add(`${rawUrl}/embeddings`);
+            } else if (provider === 'voyage-context') {
+                urlCandidates.add('https://api.voyageai.com/v1/contextualizedembeddings');
+            }
+            const dimsList = [0];
+            if (Number(dimsHint) > 0) dimsList.push(Number(dimsHint));
+            const out = new Set();
+            for (const u of urlCandidates) {
+                for (const d of dimsList) {
+                    out.add(fnv1a64(`${provider}|${u}|${model}|${d}`));
+                }
+            }
+            return out;
+        };
+
+        const isVectorProfileMatch = (ve, prof, cfg = MemoryEngine.CONFIG, expectedDim = 0) => {
+            if (!ve || !ve.q8 || !Number(ve.dim)) return false;
+            if (expectedDim > 0 && Number(ve.dim) !== Number(expectedDim)) return false;
+            if (prof && ve.profileKey === prof) return true;
+            const arayaKeys = arayaEmbeddingProfileKeysForCfg(cfg, ve.dim);
+            if (ve.profileKey && arayaKeys.has(ve.profileKey)) return true;
+            if (ve.arayaSource === true) {
+                const emb = cfg?.embed || {};
+                const curProvider = String(emb.provider || 'openai').trim().toLowerCase();
+                const curModel = String(emb.model || '').trim().toLowerCase();
+                const vecProvider = String(ve.arayaProvider || '').trim().toLowerCase();
+                const vecModel = String(ve.arayaModel || '').trim().toLowerCase();
+                if (vecProvider && vecModel) {
+                    return vecProvider === curProvider && (!curModel || vecModel === curModel);
+                }
+                if (expectedDim > 0 && Number(ve.dim) === Number(expectedDim)) return true;
+            }
+            return false;
         };
 
         // ── 4-Axis Packet Schema & Parser ──
@@ -21191,9 +21251,15 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
                 storyClock: null,
                 storyClockSeed: null,
                 aliases: {},
+                chatRegex: [],
+                regexOff: [],
+                cutter: { cutIndex: -1, removedIds: [], omittedCount: 0 },
                 branchProbe: 'pending',
                 legacyLoreMigrated: false,
-                charName: ''
+                charName: '',
+                personaName: '',
+                arayaInherited: null,
+                arayaChatCfg: null
             },
             recordsById: new Map(),
             vectorsById: new Map(),
@@ -21231,16 +21297,240 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
             store.manifestDirty = true;
         };
 
-        const loadChatStore = async (chatKey, rawScopeId = '') => {
+        const normalizePacketFromExternal = (rawPkt) => {
+            const src = rawPkt && typeof rawPkt === 'object' ? rawPkt : {};
+            const base = emptyPacket(src.source || 'none');
+            return {
+                ...base,
+                ...src,
+                cast: Array.isArray(src.cast) ? src.cast.slice() : [],
+                resolved: Array.isArray(src.resolved) ? src.resolved.slice() : [],
+                axes: {
+                    E: Array.isArray(src.axes?.E) ? src.axes.E.slice() : [],
+                    W: Array.isArray(src.axes?.W) ? src.axes.W.slice() : [],
+                    N: Array.isArray(src.axes?.N) ? src.axes.N.slice() : [],
+                    P: Array.isArray(src.axes?.P) ? src.axes.P.slice() : []
+                }
+            };
+        };
+
+        const readArayaChatStore = async (arayaChatKey) => {
+            const key = String(arayaChatKey || '').trim();
+            const st = storage();
+            if (!st || !key) return null;
+            const vecSt = await localVecStorage();
+            const arayaManifest = await readJson(st, arayaManifestKey(key));
+            if (!arayaManifest || typeof arayaManifest !== 'object') return null;
+
+            const cids = Array.isArray(arayaManifest.chunkIds) ? arayaManifest.chunkIds : [];
+            const [chunkPairs, epDoc, epVecDoc, chatCfg, globalCfg, arayaReg] = await Promise.all([
+                Promise.all(cids.map(async (cid) => [
+                    await readJson(st, arayaChunkKey(key, cid)),
+                    await readJson(vecSt, arayaVecKey(key, cid)) || (vecSt !== st ? await readJson(st, arayaVecKey(key, cid)) : null)
+                ])),
+                readJson(st, arayaEpisodesKey(key)),
+                readJson(vecSt, arayaEpVecKey(key)) || (vecSt !== st ? await readJson(st, arayaEpVecKey(key)) : null),
+                readJson(st, arayaChatCfgKey(key)),
+                readJson(st, ARAYA_CFG_KEY),
+                readJson(st, ARAYA_CHATS_KEY)
+            ]);
+
+            const recordsById = new Map();
+            const vectorsById = new Map();
+            const episodesById = new Map();
+            const episodeVectorsById = new Map();
+
+            const effArayaCfg = {
+                ...(globalCfg && typeof globalCfg === 'object' ? globalCfg : {}),
+                ...(chatCfg && typeof chatCfg === 'object' ? chatCfg : {})
+            };
+            const arayaProvider = String(effArayaCfg.embeddingProvider || '').trim().toLowerCase();
+            const arayaModel = String(effArayaCfg.embeddingModel || '').trim();
+            const embMeta = {
+                arayaSource: true,
+                ...(arayaProvider ? { arayaProvider } : {}),
+                ...(arayaModel ? { arayaModel } : {})
+            };
+
+            for (const [ch, vDoc] of chunkPairs) {
+                for (const rec of (Array.isArray(ch?.records) ? ch.records : [])) {
+                    if (!rec?.id) continue;
+                    const cloned = safeClone(rec);
+                    cloned.packet = normalizePacketFromExternal(cloned.packet);
+                    recordsById.set(cloned.id, cloned);
+                }
+                if (vDoc?.entries && typeof vDoc.entries === 'object') {
+                    for (const [vid, v] of Object.entries(vDoc.entries)) {
+                        if (v && v.q8 && Number(v.dim) > 0) {
+                            vectorsById.set(vid, { ...safeClone(v), ...embMeta });
+                        }
+                    }
+                }
+            }
+
+            for (const ep of (Array.isArray(epDoc?.episodes) ? epDoc.episodes : [])) {
+                if (!ep?.id) continue;
+                const clonedEp = safeClone(ep);
+                clonedEp.packet = normalizePacketFromExternal(clonedEp.packet);
+                episodesById.set(clonedEp.id, clonedEp);
+            }
+            if (epVecDoc?.entries && typeof epVecDoc.entries === 'object') {
+                for (const [vid, v] of Object.entries(epVecDoc.entries)) {
+                    if (v && v.q8 && Number(v.dim) > 0) {
+                        episodeVectorsById.set(vid, { ...safeClone(v), ...embMeta });
+                    }
+                }
+            }
+
+            const clonedManifest = safeClone(arayaManifest);
+            const liveRecs = [...recordsById.values()].filter(r => r && r.origin !== 'inherited' && Number.isFinite(Number(r.turnIdx)));
+            const needsShift = liveRecs.length > 0 && Math.min(...liveRecs.map(r => Number(r.turnIdx))) === 0;
+            if (needsShift) {
+                for (const rec of liveRecs) {
+                    rec.turnIdx = Number(rec.turnIdx) + 1;
+                }
+                for (const ep of episodesById.values()) {
+                    if (!ep || ep.origin === 'inherited') continue;
+                    if (Number.isFinite(Number(ep.startTurnIdx))) ep.startTurnIdx = Number(ep.startTurnIdx) + 1;
+                    if (Number.isFinite(Number(ep.endTurnIdx))) ep.endTurnIdx = Number(ep.endTurnIdx) + 1;
+                }
+                if (clonedManifest.lastSceneHead && Number.isFinite(Number(clonedManifest.lastSceneHead.turnIdx))) {
+                    clonedManifest.lastSceneHead.turnIdx = Number(clonedManifest.lastSceneHead.turnIdx) + 1;
+                }
+            }
+
+            return {
+                chatKey: key,
+                label: String(arayaReg?.[key]?.label || clonedManifest.charName || key),
+                manifest: clonedManifest,
+                recordsById,
+                vectorsById,
+                episodesById,
+                episodeVectorsById,
+                chatCfg: chatCfg && typeof chatCfg === 'object' ? safeClone(chatCfg) : null,
+                globalCfg: globalCfg && typeof globalCfg === 'object' ? safeClone(globalCfg) : null,
+                zeroBasedShifted: needsShift
+            };
+        };
+
+        const applyArayaDataToStore = (store, arayaData, options = {}) => {
+            if (!store || !arayaData) return { imported: 0, episodes: 0, vectors: 0 };
+            const m = store.manifest;
+            const am = arayaData.manifest || {};
+            const overwrite = options?.overwrite === true;
+
+            if (overwrite) {
+                store.recordsById.clear();
+                store.vectorsById.clear();
+                store.episodesById.clear();
+                store.episodeVectorsById.clear();
+                m.chunkIds = [];
+                m.recordToChunk = {};
+                m.activeChain = [];
+                m.inheritedIds = [];
+                m.orchestratedTurnIds = [];
+            }
+
+            let imported = 0;
+            for (const [id, rec] of arayaData.recordsById.entries()) {
+                const prev = store.recordsById.get(id);
+                const vec = arayaData.vectorsById.get(id) || null;
+                if (overwrite || !prev || !hasValidPacket(prev.packet)) {
+                    store.recordsById.set(id, safeClone(rec));
+                    if (vec && (overwrite || !store.vectorsById.has(id))) {
+                        store.vectorsById.set(id, safeClone(vec));
+                    }
+                    markRecordDirty(store, id, Boolean(vec && store.vectorsById.has(id)));
+                    imported += 1;
+                } else if (vec && !store.vectorsById.has(id)) {
+                    store.vectorsById.set(id, safeClone(vec));
+                    markRecordDirty(store, id, true);
+                }
+            }
+
+            let epCount = 0;
+            for (const [eid, ep] of arayaData.episodesById.entries()) {
+                if (overwrite || !store.episodesById.has(eid)) {
+                    store.episodesById.set(eid, safeClone(ep));
+                    store.episodesDirty = true;
+                    epCount += 1;
+                }
+            }
+            for (const [eid, epv] of arayaData.episodeVectorsById.entries()) {
+                if (overwrite || !store.episodeVectorsById.has(eid)) {
+                    store.episodeVectorsById.set(eid, safeClone(epv));
+                    store.epVecDirty = true;
+                }
+            }
+
+            const amActive = Array.isArray(am.activeChain) ? am.activeChain.filter(id => store.recordsById.has(id)) : [];
+            if (overwrite || !m.activeChain.length) {
+                m.activeChain = amActive;
+            }
+            const amInherited = Array.isArray(am.inheritedIds) ? am.inheritedIds : [];
+            m.inheritedIds = [...new Set([...(overwrite ? [] : (m.inheritedIds || [])), ...amInherited])]
+                .filter(id => store.recordsById.has(id));
+
+            const activeSet = new Set([...m.inheritedIds, ...m.activeChain]);
+            m.dormantCount = [...store.recordsById.keys()].filter(id => !activeSet.has(id)).length;
+            if (overwrite || (!m.lastSceneHead && am.lastSceneHead)) {
+                m.lastSceneHead = am.lastSceneHead ? safeClone(am.lastSceneHead) : null;
+            }
+            m.nextEpisodeSeq = Math.max(Number(m.nextEpisodeSeq || 1), Number(am.nextEpisodeSeq || 1));
+            if (am.storyClock && (overwrite || !m.storyClock)) m.storyClock = safeClone(am.storyClock);
+            if (am.storyClockSeed && (overwrite || !m.storyClockSeed)) m.storyClockSeed = safeClone(am.storyClockSeed);
+            if (am.aliases && typeof am.aliases === 'object') m.aliases = { ...safeClone(am.aliases), ...(m.aliases || {}) };
+            if (Array.isArray(am.chatRegex) && (overwrite || !m.chatRegex?.length)) m.chatRegex = safeClone(am.chatRegex);
+            if (Array.isArray(am.regexOff) && (overwrite || !m.regexOff?.length)) m.regexOff = safeClone(am.regexOff);
+            if (am.cutter && typeof am.cutter === 'object' && (overwrite || !m.cutter || Number(m.cutter.cutIndex) < 0)) {
+                m.cutter = safeClone(am.cutter);
+            }
+            if (am.branchedFrom && !m.branchedFrom) m.branchedFrom = safeClone(am.branchedFrom);
+            if (am.charName && !m.charName) m.charName = String(am.charName);
+            if (am.personaName && !m.personaName) m.personaName = String(am.personaName);
+            if (arayaData.chatCfg) m.arayaChatCfg = safeClone(arayaData.chatCfg);
+            m.branchProbe = 'done';
+
+            const summarizedLiveIds = [...store.recordsById.values()]
+                .filter(r => r && r.origin !== 'inherited' && hasValidPacket(r.packet))
+                .map(r => r.id);
+            m.orchestratedTurnIds = [...new Set([
+                ...(Array.isArray(m.orchestratedTurnIds) ? m.orchestratedTurnIds : []),
+                ...summarizedLiveIds
+            ])].slice(-600);
+
+            m.arayaInherited = {
+                sourcePrefix: ARAYA_PREFIX,
+                sourceChatKey: arayaData.chatKey,
+                inheritedAt: Date.now(),
+                turns: store.recordsById.size,
+                episodes: store.episodesById.size,
+                vectors: store.vectorsById.size,
+                episodeVectors: store.episodeVectorsById.size,
+                zeroBasedShifted: Boolean(arayaData.zeroBasedShifted)
+            };
+            store.manifestDirty = true;
+            reduceContinuityState(store, { scopeId: store.rawScopeId || store.chatKey, force: true });
+            return {
+                imported,
+                episodes: epCount,
+                vectors: store.vectorsById.size,
+                episodeVectors: store.episodeVectorsById.size
+            };
+        };
+
+        const loadChatStore = async (chatKey, rawScopeId = '', options = {}) => {
             if (chatsCache.has(chatKey)) return chatsCache.get(chatKey);
             if (storeLoadPromises.has(chatKey)) return storeLoadPromises.get(chatKey);
             const p = (async () => {
                 const store = emptyChatStore(chatKey, rawScopeId);
                 const st = storage();
                 const vecSt = await localVecStorage();
+                let hasLibraManifest = false;
                 if (st) {
                     const manifest = await readJson(st, manifestKey(chatKey));
-                    if (manifest && Array.isArray(manifest.chunkIds)) {
+                    hasLibraManifest = Boolean(manifest && Array.isArray(manifest.chunkIds));
+                    if (hasLibraManifest) {
                         store.manifest = {
                             ...store.manifest,
                             ...manifest,
@@ -21282,6 +21572,19 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
                     }
                     if (Array.isArray(corrDoc?.corrections)) {
                         store.stateCorrections = corrDoc.corrections;
+                    }
+
+                    const hasLibraValidData = hasLibraManifest && (
+                        store.episodesById.size > 0 ||
+                        [...store.recordsById.values()].some(r => hasValidPacket(r.packet))
+                    );
+                    if (!options?.skipArayaAutoTakeover && !store.manifest.arayaInherited && !arayaCheckedKeys.has(chatKey) && (!hasLibraManifest || !hasLibraValidData)) {
+                        arayaCheckedKeys.add(chatKey);
+                        const arayaData = await readArayaChatStore(chatKey).catch(() => null);
+                        if (arayaData && (arayaData.recordsById.size > 0 || arayaData.episodesById.size > 0)) {
+                            applyArayaDataToStore(store, arayaData, { overwrite: !hasLibraManifest });
+                            await saveChatStore(store, arayaData.label || rawScopeId || chatKey);
+                        }
                     }
                 }
                 chatsCache.set(chatKey, store);
@@ -21369,7 +21672,10 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
             store.manifestDirty = true;
             if (!st || !liveTurns.length) return 0;
             const ids = liveTurns.map(t => t.chainHash);
-            const reg = (await readJson(st, CHATS_KEY)) || {};
+            const [reg, arayaReg] = await Promise.all([
+                readJson(st, CHATS_KEY).then(r => r || {}),
+                readJson(st, ARAYA_CHATS_KEY).then(r => r || {})
+            ]);
             let best = null;
             let bestLen = 0;
             for (const key of Object.keys(reg)) {
@@ -21380,20 +21686,35 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
                 while (n < ids.length && known[ids[n]] !== undefined) n += 1;
                 const at = Number(reg[key]?.updatedAt || 0);
                 if (n > bestLen || (n === bestLen && best && at > best.at)) {
-                    best = { key, at };
+                    best = { key, at, source: 'libra' };
+                    bestLen = n;
+                }
+            }
+            for (const key of Object.keys(arayaReg)) {
+                if (key === store.chatKey) continue;
+                const known = (await readJson(st, arayaManifestKey(key)))?.recordToChunk;
+                if (!known) continue;
+                let n = 0;
+                while (n < ids.length && known[ids[n]] !== undefined) n += 1;
+                const at = Number(arayaReg[key]?.updatedAt || 0);
+                if (n > bestLen || (n === bestLen && best && at > best.at)) {
+                    best = { key, at, source: 'araya' };
                     bestLen = n;
                 }
             }
             if (!best) return 0;
-            const src = await loadChatStore(best.key);
-            const sm = src.manifest;
+            const src = best.source === 'araya'
+                ? await readArayaChatStore(best.key)
+                : await loadChatStore(best.key);
+            if (!src) return 0;
+            const sm = src.manifest || {};
             const cl = o => JSON.parse(JSON.stringify(o));
             const copy = (id) => {
                 const r = src.recordsById.get(id);
                 if (!r) return false;
                 const v = src.vectorsById.get(id);
                 store.recordsById.set(id, cl(r));
-                if (v) store.vectorsById.set(id, v);
+                if (v) store.vectorsById.set(id, cl(v));
                 markRecordDirty(store, id, Boolean(v));
                 return true;
             };
@@ -21405,7 +21726,7 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
                 store.episodesDirty = true;
                 const v = src.episodeVectorsById.get(ep.id);
                 if (v) {
-                    store.episodeVectorsById.set(ep.id, v);
+                    store.episodeVectorsById.set(ep.id, cl(v));
                     store.epVecDirty = true;
                 }
             }
@@ -21413,10 +21734,22 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
             if (!m.storyClockSeed && (sm.storyClockSeed || sm.storyClock)) {
                 m.storyClockSeed = cl(sm.storyClockSeed || sm.storyClock);
             }
+            if (Array.isArray(sm.chatRegex) && sm.chatRegex.length && !m.chatRegex?.length) {
+                m.chatRegex = cl(sm.chatRegex);
+            }
+            if (Array.isArray(sm.regexOff) && sm.regexOff.length && !m.regexOff?.length) {
+                m.regexOff = [...sm.regexOff];
+            }
+            if (src.chatCfg && !m.arayaChatCfg) {
+                m.arayaChatCfg = cl(src.chatCfg);
+            }
             if (Array.isArray(sm.orchestratedTurnIds) && sm.orchestratedTurnIds.length) {
                 m.orchestratedTurnIds = [...new Set([...(m.orchestratedTurnIds || []), ...sm.orchestratedTurnIds.filter(id => prefix.has(id))])];
+            } else if (best.source === 'araya') {
+                const validCopied = [...prefix].filter(id => hasValidPacket(store.recordsById.get(id)?.packet));
+                m.orchestratedTurnIds = [...new Set([...(m.orchestratedTurnIds || []), ...validCopied])].slice(-600);
             }
-            m.branchedFrom = { chatKey: best.key, turns: prefix.size, at: Date.now() };
+            m.branchedFrom = { chatKey: best.key, source: best.source, turns: prefix.size, at: Date.now() };
             return prefix.size;
         };
 
@@ -21553,6 +21886,18 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
                         const ov = store.vectorsById.get(matched.id);
                         if (ov) store.vectorsById.set(rec.id, ov);
                         markRecordDirty(store, rec.id, Boolean(ov));
+                        if (matched.id !== rec.id) {
+                            for (const ep of store.episodesById.values()) {
+                                if (Array.isArray(ep?.turnIds) && ep.turnIds.includes(matched.id)) {
+                                    ep.turnIds = ep.turnIds.map(eid => (eid === matched.id ? rec.id : eid));
+                                    store.episodesDirty = true;
+                                }
+                            }
+                            if (Array.isArray(m.orchestratedTurnIds) && m.orchestratedTurnIds.includes(matched.id)) {
+                                m.orchestratedTurnIds = [...new Set(m.orchestratedTurnIds.map(oid => (oid === matched.id ? rec.id : oid)))];
+                                store.manifestDirty = true;
+                            }
+                        }
                     }
                 }
                 if (!rec) {
@@ -21578,6 +21923,10 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
                     markRecordDirty(store, rec.id, false);
                 } else {
                     let chg = false;
+                    if (rec.turnIdx !== t.turnIdx) {
+                        rec.turnIdx = t.turnIdx;
+                        chg = true;
+                    }
                     if (rec.cleanU !== t.cleanU || rec.cleanA !== t.cleanA) {
                         rec.cleanU = t.cleanU;
                         rec.cleanA = t.cleanA;
@@ -22352,7 +22701,7 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
             const semScores = docEntries.map((d) => {
                 if (!qVec) return 0;
                 const ve = store.vectorsById.get(d.rec.id);
-                if (!ve || ve.profileKey !== prof) return 0;
+                if (!isVectorProfileMatch(ve, prof, cfg, qVec.length)) return 0;
                 const rv = decodeCachedVector(store.chatKey, d.rec.id, ve);
                 return rv ? cosineSimilarity(qVec, rv) : 0;
             });
@@ -22665,9 +23014,165 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
             return { ok: true, imported, mode, chatKey: store.chatKey };
         };
 
+        const listArayaChats = async () => {
+            const st = storage();
+            if (!st) return { ok: false, detected: false, chats: [], totalCount: 0, inheritedCount: 0, pendingCount: 0, hasArayaCfg: false };
+            const [arayaReg, libraReg, arayaCfg] = await Promise.all([
+                readJson(st, ARAYA_CHATS_KEY).then(r => (r && typeof r === 'object' ? r : {})),
+                readJson(st, CHATS_KEY).then(r => (r && typeof r === 'object' ? r : {})),
+                readJson(st, ARAYA_CFG_KEY)
+            ]);
+            const keys = Object.keys(arayaReg);
+            const chats = await Promise.all(keys.map(async (key) => {
+                const meta = arayaReg[key] || {};
+                const libraMan = await readJson(st, manifestKey(key));
+                const inheritedMeta = libraMan?.arayaInherited || null;
+                const hasLibraEntry = Boolean(libraReg[key] || (libraMan && Array.isArray(libraMan.chunkIds) && (libraMan.totalRecords || 0) > 0));
+                return {
+                    chatKey: key,
+                    label: String(meta.label || key),
+                    updatedAt: Number(meta.updatedAt || 0),
+                    activeCount: Number(meta.activeCount || 0),
+                    dormantCount: Number(meta.dormantCount || 0),
+                    inherited: Boolean(inheritedMeta),
+                    inheritedAt: Number(inheritedMeta?.inheritedAt || 0),
+                    hasLibraEntry
+                };
+            }));
+            const inheritedCount = chats.filter(c => c.inherited).length;
+            return {
+                ok: true,
+                detected: chats.length > 0,
+                chats,
+                totalCount: chats.length,
+                inheritedCount,
+                pendingCount: chats.length - inheritedCount,
+                hasArayaCfg: Boolean(arayaCfg && typeof arayaCfg === 'object')
+            };
+        };
+
+        const takeoverArayaChat = async (arayaChatKey, options = {}) => {
+            const sourceKey = String(arayaChatKey || '').trim();
+            if (!sourceKey) return { ok: false, reason: 'missing_araya_chat_key' };
+            const targetKey = String(options?.targetChatKey || sourceKey).trim() || sourceKey;
+            const rawScopeId = String(options?.rawScopeId || targetKey).trim() || targetKey;
+            const arayaData = await readArayaChatStore(sourceKey);
+            if (!arayaData) return { ok: false, reason: 'araya_chat_not_found', arayaChatKey: sourceKey };
+
+            const store = await loadChatStore(targetKey, rawScopeId, { skipArayaAutoTakeover: true });
+            const overwrite = options?.overwrite === true;
+            if (!overwrite && store.manifest.arayaInherited?.sourceChatKey === sourceKey && store.recordsById.size > 0) {
+                return {
+                    ok: true,
+                    skipped: true,
+                    reason: 'already_inherited',
+                    chatKey: targetKey,
+                    sourceChatKey: sourceKey,
+                    turns: store.recordsById.size,
+                    episodes: store.episodesById.size,
+                    vectors: store.vectorsById.size
+                };
+            }
+
+            applyArayaDataToStore(store, arayaData, { overwrite });
+            await saveChatStore(store, options?.label || arayaData.label || targetKey);
+            return {
+                ok: true,
+                skipped: false,
+                chatKey: targetKey,
+                sourceChatKey: sourceKey,
+                turns: store.recordsById.size,
+                episodes: store.episodesById.size,
+                vectors: store.vectorsById.size,
+                episodeVectors: store.episodeVectorsById.size,
+                continuityStatus: store.continuityState?.status || 'empty'
+            };
+        };
+
+        const importArayaEmbeddingConfig = async (options = {}) => {
+            const onlyIfEmpty = options?.onlyIfEmpty !== false;
+            const st = storage();
+            if (!st) return { ok: false, imported: false, reason: 'storage_unavailable' };
+            const arayaCfg = await readJson(st, ARAYA_CFG_KEY);
+            if (!arayaCfg || !arayaCfg.embeddingEnabled || !String(arayaCfg.embeddingKey || '').trim()) {
+                return { ok: false, imported: false, reason: 'no_araya_embed_cfg' };
+            }
+            MemoryEngine.CONFIG.embed = MemoryEngine.CONFIG.embed || { provider: 'openai', url: '', key: '', model: 'text-embedding-3-small', timeout: 30000 };
+            if (onlyIfEmpty && String(MemoryEngine.CONFIG.embed.key || '').trim()) {
+                return { ok: true, imported: false, reason: 'libra_embed_already_configured' };
+            }
+            MemoryEngine.CONFIG.embed.provider = String(arayaCfg.embeddingProvider || 'openai').trim() || 'openai';
+            MemoryEngine.CONFIG.embed.url = String(arayaCfg.embeddingUrl || '').trim();
+            MemoryEngine.CONFIG.embed.key = String(arayaCfg.embeddingKey || '').trim();
+            MemoryEngine.CONFIG.embed.model = String(arayaCfg.embeddingModel || 'text-embedding-3-small').trim();
+            MemoryEngine.CONFIG.embed.timeout = Math.max(1000, Number(arayaCfg.embeddingTimeoutMs || 30000));
+            return {
+                ok: true,
+                imported: true,
+                provider: MemoryEngine.CONFIG.embed.provider,
+                model: MemoryEngine.CONFIG.embed.model
+            };
+        };
+
+        const takeoverAllArayaChats = async (options = {}) => {
+            const st = storage();
+            if (!st) return { ok: false, totalChats: 0, inheritedChats: 0, skippedChats: 0, failedChats: 0, totalTurns: 0, totalEpisodes: 0, totalVectors: 0, results: [] };
+            const arayaReg = (await readJson(st, ARAYA_CHATS_KEY)) || {};
+            const keys = Object.keys(arayaReg);
+            const results = [];
+            let inheritedChats = 0;
+            let skippedChats = 0;
+            let failedChats = 0;
+            let totalTurns = 0;
+            let totalEpisodes = 0;
+            let totalVectors = 0;
+            for (const key of keys) {
+                const res = await takeoverArayaChat(key, { overwrite: options?.overwrite === true }).catch(err => ({ ok: false, arayaChatKey: key, error: String(err?.message || err) }));
+                results.push(res);
+                if (!res?.ok) {
+                    failedChats += 1;
+                    continue;
+                }
+                if (res.skipped) skippedChats += 1;
+                else inheritedChats += 1;
+                totalTurns += Number(res.turns || 0);
+                totalEpisodes += Number(res.episodes || 0);
+                totalVectors += Number(res.vectors || 0);
+            }
+            let embedImport = null;
+            if (options?.importEmbeddingConfigIfEmpty === true) {
+                embedImport = await importArayaEmbeddingConfig({ onlyIfEmpty: true }).catch(() => null);
+            }
+            return {
+                ok: failedChats === 0,
+                totalChats: keys.length,
+                inheritedChats,
+                skippedChats,
+                failedChats,
+                totalTurns,
+                totalEpisodes,
+                totalVectors,
+                embedImport,
+                results
+            };
+        };
+
+        const getArayaTakeoverStatus = async (options = {}) => {
+            const list = await listArayaChats();
+            let current = null;
+            if (options?.chat || options?.scopeId || options?.chatId) {
+                const resolved = await resolveStoreForOptions(options).catch(() => null);
+                if (resolved?.store) {
+                    current = resolved.store.manifest?.arayaInherited || null;
+                }
+            }
+            return { ...list, current };
+        };
+
         const cleanup = () => {
             chatsCache.clear();
             storeLoadPromises.clear();
+            arayaCheckedKeys.clear();
             charCache.clear();
             chatOwner.clear();
             vectorMemo.clear();
@@ -22756,11 +23261,19 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
                     episodes: eps.length,
                     vectors: store.vectorsById.size,
                     orchestratedTurns: (store.manifest.orchestratedTurnIds || []).length,
+                    arayaInherited: Boolean(store.manifest.arayaInherited),
+                    arayaSourceKey: store.manifest.arayaInherited?.sourceChatKey || '',
                     continuityStatus: continuity?.status || 'empty',
                     continuityReviewedTurn: Number(continuity?.reviewedThroughTurn || 0),
                     continuityChangedTurn: Number(continuity?.changedThroughTurn || 0)
                 };
             },
+            isVectorProfileMatch,
+            listArayaChats,
+            takeoverArayaChat,
+            takeoverAllArayaChats,
+            importArayaEmbeddingConfig,
+            getArayaTakeoverStatus,
             reduceContinuityState,
             projectLiveStateForResponse,
             addStateCorrection,
@@ -22860,7 +23373,7 @@ entities의 personality에 다음을 반드시 포함하여 기술하십시오:
                     const missVecs = LibraDbMemoryEngine.getActiveRecords(store)
                         .filter(r => {
                             const v = store.vectorsById.get(r.id);
-                            return !v || v.profileKey !== prof;
+                            return !LibraDbMemoryEngine.isVectorProfileMatch(v, prof, cfg);
                         })
                         .slice(-16);
                     if (missVecs.length) {
@@ -32578,6 +33091,7 @@ input:focus,select:focus,textarea:focus{
       <span class="stat">총 <strong id="mc">0</strong>개</span>
       <button class="btn bs" id="btn-db-sync-all">🔄 DB 전체 동기화</button>
       <button class="btn bs" id="btn-db-reanalyze-recent">🔁 최근 재분석</button>
+      <button class="btn bs" id="btn-araya-takeover">📥 ARAYA 저장소 인계</button>
       <button class="btn bs" id="btn-toggle-add-mem">➕ 추가</button>
       <button class="btn bs" id="btn-add-user-lorebook">📡 강제 관찰 주입 (Manual Fact Injection)</button>
       <button class="btn bp" id="btn-save-all-mem">💾 저장</button>
@@ -35357,22 +35871,32 @@ input:focus,select:focus,textarea:focus{
 
         let _DB_MEM_PREVIEW = [];
         let _DB_SYNC_STATUS = null;
+        let _ARAYA_STATUS = null;
         const refreshDbMemoryGuiSnapshot = async () => {
             try {
-                const status = await LibraDbMemoryEngine.getSyncStatus({ chat });
-                const entries = await LibraDbMemoryEngine.getDirectEntries({ chat, limit: 60 });
+                const [status, entries, arayaStat] = await Promise.all([
+                    LibraDbMemoryEngine.getSyncStatus({ chat }),
+                    LibraDbMemoryEngine.getDirectEntries({ chat, limit: 60 }),
+                    LibraDbMemoryEngine.listArayaChats().catch(() => null)
+                ]);
                 _DB_SYNC_STATUS = status || null;
                 _DB_MEM_PREVIEW = Array.isArray(entries) ? entries.slice().reverse() : [];
+                _ARAYA_STATUS = arayaStat || null;
             } catch (_) {
                 _DB_MEM_PREVIEW = [];
                 _DB_SYNC_STATUS = null;
+                _ARAYA_STATUS = null;
             }
         };
 
         const renderMems = (list) => {
             const c = overlay.querySelector("#ml");
+            const arayaBadges = [
+                _DB_SYNC_STATUS?.arayaInherited ? '<span class="bdg bt">ARAYA 인계됨</span>' : '',
+                _ARAYA_STATUS?.pendingCount > 0 ? `<span class="bdg bt">ARAYA 미인계 ${_ARAYA_STATUS.pendingCount}채팅</span>` : ''
+            ].filter(Boolean).join('');
             const dbStatusBanner = _DB_SYNC_STATUS
-                ? `<div class="card" style="background:var(--bg2);border-style:dashed"><div class="card-hdr"><div class="card-meta"><span class="bdg bt">DB-Sync Core</span><span class="bdg bt">활성 턴 ${_DB_SYNC_STATUS.totalTurns || 0}</span><span class="bdg bt">L0 요약 ${_DB_SYNC_STATUS.summarizedTurns || 0}</span><span class="bdg bt">에피소드 ${_DB_SYNC_STATUS.episodes || 0}</span><span class="bdg bt">벡터 ${_DB_SYNC_STATUS.vectors || 0}</span></div></div></div>`
+                ? `<div class="card" style="background:var(--bg2);border-style:dashed"><div class="card-hdr"><div class="card-meta"><span class="bdg bt">DB-Sync Core</span><span class="bdg bt">활성 턴 ${_DB_SYNC_STATUS.totalTurns || 0}</span><span class="bdg bt">L0 요약 ${_DB_SYNC_STATUS.summarizedTurns || 0}</span><span class="bdg bt">에피소드 ${_DB_SYNC_STATUS.episodes || 0}</span><span class="bdg bt">벡터 ${_DB_SYNC_STATUS.vectors || 0}</span>${arayaBadges}</div></div></div>`
                 : '';
             const totalCount = list.length + (list.length === 0 ? _DB_MEM_PREVIEW.length : 0);
             overlay.querySelector("#mc").textContent = String(_DB_SYNC_STATUS?.totalTurns ?? totalCount);
@@ -37734,6 +38258,22 @@ ${(timeLabel || interactionLabel) ? `<div class="hint">🕒 현재 작중 시각
                 toast(`✅ 최근 DB 재분석 완료 (L0 ${Number(res?.summarizedL0 || 0)})`);
             } catch (e) {
                 toast(`❌ 최근 재분석 실패: ${e?.message || e}`);
+            }
+        };
+
+        overlay.querySelector('#btn-araya-takeover').onclick = async () => {
+            toast("📥 기존 ARAYA 저장소 인계 확인 중...");
+            try {
+                const res = await LibraDbMemoryEngine.takeoverAllArayaChats({ overwrite: false, importEmbeddingConfigIfEmpty: true });
+                await refreshDbMemoryGuiSnapshot();
+                filterMems();
+                if (!res?.totalChats) {
+                    toast("ℹ️ 기존 ARAYA 저장소가 감지되지 않았습니다.");
+                } else {
+                    toast(`✅ ARAYA 인계 완료 (신규 ${res.inheritedChats}/${res.totalChats}채팅 · 턴 ${res.totalTurns} · EP ${res.totalEpisodes} · 벡터 ${res.totalVectors})`);
+                }
+            } catch (e) {
+                toast(`❌ ARAYA 인계 실패: ${e?.message || e}`);
             }
         };
 
