@@ -275,12 +275,19 @@
     if (typeof globalThis === 'undefined') return null;
     return globalThis.Risuai || globalThis.risuai || globalThis.RisuAI || null;
   };
+  const isSyncDomDocument = (d) => Boolean(
+    d && typeof d === 'object' && typeof d.then !== 'function' && typeof d.createElement === 'function' && d.body
+  );
   const getRootDoc = () => {
+    if (typeof document !== 'undefined' && document && document.nodeType === 9 && isSyncDomDocument(document)) {
+      return document;
+    }
     try {
       const rootDoc = getRisuApi()?.getRootDocument?.();
-      if (rootDoc) return rootDoc;
+      if (isSyncDomDocument(rootDoc)) return rootDoc;
+      if (rootDoc && typeof rootDoc.catch === 'function') rootDoc.catch(() => {});
     } catch (_) {}
-    return typeof document !== 'undefined' ? document : null;
+    return (typeof document !== 'undefined' && isSyncDomDocument(document)) ? document : null;
   };
   const waitForPluginStorage = async (timeoutMs = 2600, intervalMs = 120) => {
     const immediate = getRisuApi()?.pluginStorage;

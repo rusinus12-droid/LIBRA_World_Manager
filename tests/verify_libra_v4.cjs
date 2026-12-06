@@ -2095,6 +2095,31 @@ async function runTests() {
         await flushMicrotasks(12);
         assert.strictEqual(uiH.rootDoc.getElementById(grOpen.overlayId), null, 'Unload must close Gradia Reader overlay');
         assert.strictEqual(uiH.rootDoc.getElementById(tplOpen.overlayId), null, 'Unload must close Template overlay');
+
+        // 4) Real RisuAI @api 3.0 async getRootDocument() + char=null regression check
+        const api3H = createHarness();
+        api3H.doc.nodeType = 9;
+        let api3ContainerMode = null;
+        api3H.api.showContainer = async (mode) => { api3ContainerMode = mode; return true; };
+        api3H.api.getRootDocument = async () => ({ __safeDocAsyncPromise: true });
+        api3H.api.getCharacter = async () => null;
+        api3H.loadScript(PLUGIN_PATHS.main);
+        api3H.loadScript(PLUGIN_PATHS.gradiaReader);
+        await flushMicrotasks(12);
+        assert.ok(api3H.registeredSettings.length >= 1, 'LIBRA must register settings entrypoint');
+        await api3H.registeredSettings[0].cb();
+        assert.strictEqual(api3ContainerMode, 'fullscreen', 'Settings click must call showContainer(fullscreen)');
+        assert.ok(api3H.doc.getElementById('lmai-overlay'), 'Main GUI must mount on iframe document even when Risuai.getRootDocument() is async and char is null');
+        const grApi3Res = await api3H.sandbox.LIBRA_ExtensionKernel.openUiApp('libra.gradia.reader', { scopeId: 'chat-api3' });
+        assert.strictEqual(grApi3Res.ok, true);
+        assert.ok(!grApi3Res.headless, 'Sub-plugin GUI must mount DOM rather than falling back to headless mode');
+        assert.ok(api3H.doc.getElementById(grApi3Res.overlayId), 'Sub-plugin GUI overlay must mount on iframe document');
+        for (const fn of api3H.unloadCallbacks.slice()) {
+            await fn();
+        }
+        await flushMicrotasks(12);
+        assert.strictEqual(api3H.doc.getElementById('lmai-overlay'), null);
+        assert.strictEqual(api3H.doc.getElementById(grApi3Res.overlayId), null);
     });
 
     await test('24. onUnload callbacks clean up replacers, catchup scheduler, ExtensionKernel/Host, globals, overlays, and intervals', async () => {

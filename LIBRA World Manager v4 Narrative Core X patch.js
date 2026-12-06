@@ -106,12 +106,19 @@
             ? Risuai
             : ((typeof risuai !== 'undefined') ? risuai : (typeof globalThis !== 'undefined' ? (globalThis.Risuai || globalThis.risuai || globalThis.RisuAI) : null))
     );
+    const isSyncDomDocument = (d) => Boolean(
+        d && typeof d === 'object' && typeof d.then !== 'function' && typeof d.createElement === 'function' && d.body
+    );
     const getRootDoc = () => {
+        if (typeof document !== 'undefined' && document && document.nodeType === 9 && isSyncDomDocument(document)) {
+            return document;
+        }
         try {
             const doc = getLibraApiBridge()?.getRootDocument?.();
-            if (doc) return doc;
+            if (isSyncDomDocument(doc)) return doc;
+            if (doc && typeof doc.catch === 'function') doc.catch(() => {});
         } catch (_) {}
-        return typeof document !== 'undefined' ? document : null;
+        return (typeof document !== 'undefined' && isSyncDomDocument(document)) ? document : null;
     };
     let libraMainUnloaded = false;
     let guiBootstrapTimer = null;
@@ -125,15 +132,20 @@
     };
     const registerLibraGuiEntrypoints = async (preferredHandler = null) => {
         const R = getLibraApiBridge();
-        if (!R || typeof R.registerSetting !== 'function' || typeof R.registerButton !== 'function') {
+        if (!R || (typeof R.registerSetting !== 'function' && typeof R.registerButton !== 'function')) {
             return false;
         }
         const handler = (typeof preferredHandler === 'function') ? preferredHandler : null;
         if (!handler) return false;
+        const safeHandler = () => Promise.resolve()
+            .then(() => handler())
+            .catch((err) => {
+                console.error('[LIBRA] GUI open failed:', err?.stack || err?.message || err);
+            });
 
-        if (!LIBRA_GUI_BOOT_STATE.setting) {
+        if (!LIBRA_GUI_BOOT_STATE.setting && typeof R.registerSetting === 'function') {
             try {
-                await R.registerSetting('LIBRA World Manager', handler, '📚', 'html', 'lmai-settings');
+                await R.registerSetting('LIBRA World Manager', safeHandler, '📚', 'html', 'lmai-settings');
                 LIBRA_GUI_BOOT_STATE.setting = true;
             } catch (error) {
                 if (isLibraGuiDuplicateError(error)) LIBRA_GUI_BOOT_STATE.setting = true;
@@ -141,7 +153,7 @@
             }
         }
 
-        if (!LIBRA_GUI_BOOT_STATE.chat) {
+        if (!LIBRA_GUI_BOOT_STATE.chat && typeof R.registerButton === 'function') {
             try {
                 await R.registerButton({
                     name: 'LIBRA',
@@ -149,7 +161,7 @@
                     iconType: 'html',
                     location: 'chat',
                     id: LIBRA_LAUNCHER_BUTTON_ID
-                }, handler);
+                }, safeHandler);
                 LIBRA_GUI_BOOT_STATE.chat = true;
             } catch (error) {
                 if (isLibraGuiDuplicateError(error)) LIBRA_GUI_BOOT_STATE.chat = true;
@@ -157,7 +169,7 @@
             }
         }
 
-        if (!LIBRA_GUI_BOOT_STATE.hamburger) {
+        if (!LIBRA_GUI_BOOT_STATE.hamburger && typeof R.registerButton === 'function') {
             try {
                 await R.registerButton({
                     name: 'LIBRA',
@@ -165,7 +177,7 @@
                     iconType: 'html',
                     location: 'hamburger',
                     id: `${LIBRA_LAUNCHER_BUTTON_ID}-hamburger`
-                }, handler);
+                }, safeHandler);
                 LIBRA_GUI_BOOT_STATE.hamburger = true;
             } catch (error) {
                 if (isLibraGuiDuplicateError(error)) LIBRA_GUI_BOOT_STATE.hamburger = true;
@@ -173,7 +185,7 @@
             }
         }
 
-        return LIBRA_GUI_BOOT_STATE.setting && (LIBRA_GUI_BOOT_STATE.chat || LIBRA_GUI_BOOT_STATE.hamburger);
+        return LIBRA_GUI_BOOT_STATE.setting || LIBRA_GUI_BOOT_STATE.chat || LIBRA_GUI_BOOT_STATE.hamburger;
     };
     const scheduleLibraGuiBootstrap = (handler) => {
         let attempts = 0;
@@ -3656,15 +3668,7 @@
             }
             return null;
         },
-        getRootDocument: () => {
-            const api = getLibraApiBridge();
-            if (typeof api?.getRootDocument === 'function') {
-                try {
-                    return api.getRootDocument() || (typeof document !== 'undefined' ? document : null);
-                } catch {}
-            }
-            return typeof document !== 'undefined' ? document : null;
-        },
+        getRootDocument: () => getRootDoc(),
         showContainer: async (mode = 'fullscreen') => {
             const api = getRisuRuntimeApi();
             if (typeof api?.showContainer === 'function') {
@@ -33978,9 +33982,18 @@ input:focus,select:focus,textarea:focus{
         overlay.appendChild(bodyWrap);
 
         doc.body.appendChild(overlay);
+        try {
+            if (typeof R.showContainer === 'function') {
+                await R.showContainer('fullscreen');
+            }
+        } catch (showErr) {
+            console.warn('[LIBRA] showContainer(fullscreen) failed:', showErr?.message || showErr);
+        }
 
         // 2. 데이터 준비
-        const char = await R.getCharacter();
+        const char = typeof R.getCharacter === 'function'
+            ? await Promise.resolve(R.getCharacter()).catch(() => null)
+            : null;
         const chat = char?.chats?.[char.chatPage];
         let lore = char ? (MemoryEngine.getLorebook(char, chat) || []) : [];
         const GUI_MANAGED_COMMENTS = new Set(['lmai_memory', 'lmai_entity', 'lmai_relation', 'lmai_entity_relations', 'lmai_world_graph', 'lmai_world_node', 'lmai_narrative', 'lmai_story_author', 'lmai_director']);
@@ -39584,18 +39597,29 @@ ${(timeLabel || interactionLabel) ? `<div class="hint">🕒 현재 작중 시각
         };
 
         // 초기 화면 렌더링
-        await loadStoredSubPluginRegistry();
-        await refreshDbMemoryGuiSnapshot();
-        await renderExtensionStudioAndDocks();
-        renderSubPluginRegistry();
-        fillSubPluginForm(null);
-        filterMems();
-        renderEnts();
-        renderNarrative();
-        renderWorld();
-        loadSettings();
+        const runSafeRender = async (stepName, fn) => {
+            try {
+                await fn();
+            } catch (stepErr) {
+                console.warn(`[LIBRA] GUI render step failed (${stepName}):`, stepErr?.message || stepErr);
+            }
+        };
+        await runSafeRender('subplugin-registry-load', () => loadStoredSubPluginRegistry());
+        await runSafeRender('db-memory-snapshot', () => refreshDbMemoryGuiSnapshot());
+        await runSafeRender('extension-studio', () => renderExtensionStudioAndDocks());
+        await runSafeRender('subplugin-registry', () => renderSubPluginRegistry());
+        await runSafeRender('subplugin-form', () => fillSubPluginForm(null));
+        await runSafeRender('memories', () => filterMems());
+        await runSafeRender('entities', () => renderEnts());
+        await runSafeRender('narrative', () => renderNarrative());
+        await runSafeRender('world', () => renderWorld());
+        await runSafeRender('settings', () => loadSettings());
 
-        await R.showContainer('fullscreen');
+        try {
+            if (typeof R.showContainer === 'function') {
+                await R.showContainer('fullscreen');
+            }
+        } catch (_) {}
     };
 
     let guiToastTimer = null;
