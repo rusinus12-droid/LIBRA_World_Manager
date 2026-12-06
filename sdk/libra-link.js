@@ -1,4 +1,4 @@
-// <libra-link-sdk version="1.0.0">
+// <libra-link-sdk version="1.2.0">
 // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
 // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
 //
@@ -24,15 +24,17 @@ const LibraLink = (() => {
 .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
 .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
 .ext-app-title{font-weight:700;font-size:15.5px}.ext-app-sub{font-size:12px;color:#9aa2b3}
-.ext-app-hdr-actions{display:flex;gap:6px}
+.ext-app-hdr-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .ext-app-btn{appearance:none;padding:6px 11px;border-radius:9px;border:1px solid #2e3545;background:#161a23;color:#e8eaf0;font:inherit;font-size:12.5px;cursor:pointer}
 .ext-app-btn:hover{background:#1b202b}.ext-app-btn.primary{background:var(--ext-accent);border-color:transparent;color:#151008;font-weight:700}
+.ext-app-btn.is-active{border-color:var(--ext-accent);color:var(--ext-accent);background:color-mix(in srgb,var(--ext-accent) 12%,#161a23)}
 .ext-app-badges{display:flex;flex-wrap:wrap;gap:6px;padding:10px 18px 0}
 .ext-app-badge{padding:2px 9px;border-radius:999px;font-size:11.5px;border:1px solid #2e3545;color:#9aa2b3}
 .ext-app-tabs{display:flex;gap:4px;padding:10px 14px 0;border-bottom:1px solid #232836;overflow-x:auto}
 .ext-app-tab{appearance:none;padding:8px 13px;border:0;border-radius:9px 9px 0 0;background:transparent;color:#9aa2b3;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
 .ext-app-tab.is-active{color:#e8eaf0;box-shadow:inset 0 -2px 0 var(--ext-accent)}
-.ext-app-body{flex:1;overflow:auto;padding:18px}
+.ext-app-body{flex:1;overflow:auto;padding:18px;min-height:0}
+.ext-app-body.is-flush{padding:0;overflow:hidden;display:flex}
 .ext-app-footer{padding:10px 18px;border-top:1px solid #232836;font-size:12px;color:#9aa2b3}
 .ext-app-card{background:#161a23;border:1px solid #232836;border-radius:13px;padding:14px;margin-bottom:12px}
 .ext-app-card h4{margin:0 0 10px;font-size:14px;font-weight:650}
@@ -44,6 +46,45 @@ const LibraLink = (() => {
 .ext-app-input:focus,.ext-app-select:focus{border-color:var(--ext-accent)}
 .ext-app-btn-primary{background:var(--ext-accent);border-color:transparent;color:#151008;font-weight:700}
 .ext-app-body .ext-app-sub{font-size:12.5px;color:#9aa2b3}
+.ext-gauge{--pct:0%;--tone:var(--ext-accent);margin:10px 0}
+.ext-gauge-top{display:flex;align-items:center;gap:7px;margin-bottom:6px;font-size:12.5px;min-height:20px}
+.ext-gauge-name{color:#aab2c3;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ext-gauge-spacer{flex:1}
+.ext-gauge-state{flex:none;padding:1px 8px;border-radius:999px;font-weight:700;font-size:11.5px;color:var(--tone);background:color-mix(in srgb,var(--tone) 15%,transparent);border:1px solid color-mix(in srgb,var(--tone) 42%,transparent)}
+.ext-gauge-num{flex:none;font-variant-numeric:tabular-nums;font-weight:650;color:#e8eaf0;min-width:34px;text-align:right}
+.ext-gauge-track{position:relative;height:9px;border-radius:999px;background:#0b0e14;border:1px solid #262c3a}
+.ext-gauge-fill{position:absolute;top:0;bottom:0;left:0;width:var(--pct);border-radius:999px;background:var(--tone);transition:width .1s,left .1s,background .15s}
+.ext-gauge.is-bipolar .ext-gauge-fill{left:min(50%,var(--pct));width:calc(max(50%,var(--pct)) - min(50%,var(--pct)))}
+.ext-gauge.is-bipolar .ext-gauge-track::after{content:"";position:absolute;left:50%;top:-4px;bottom:-4px;width:1px;background:#3b4357}
+.ext-gauge-track input[type=range]{-webkit-appearance:none;appearance:none;position:absolute;left:-7px;top:50%;width:calc(100% + 14px);height:24px;margin:-12px 0 0;padding:0;background:transparent;cursor:pointer}
+.ext-gauge-track input[type=range]::-webkit-slider-runnable-track{height:24px;background:transparent}
+.ext-gauge-track input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:5px;border-radius:50%;background:#f1f3f8;border:2px solid var(--tone);box-shadow:0 1px 5px rgba(0,0,0,.5)}
+.ext-gauge-track input[type=range]::-moz-range-track{background:transparent}
+.ext-gauge-track input[type=range]::-moz-range-thumb{width:11px;height:11px;border-radius:50%;background:#f1f3f8;border:2px solid var(--tone)}
+.ext-gauge-track input[type=range]:focus-visible{outline:none}
+.ext-gauge-track input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px color-mix(in srgb,var(--tone) 40%,transparent)}
+.ext-gauge-ends{display:flex;justify-content:space-between;margin-top:4px;font-size:10.5px;color:#5f677a}
+.ext-gauge-sub{margin-top:4px;font-size:11.5px;color:#7d8597}
+.ext-app-live{margin:10px 18px 0;padding:9px 12px 10px;border:1px solid #2a3142;border-radius:12px;background:#0e1219;font-size:12.5px}
+.ext-app-live:empty{display:none}
+.ext-app-live.is-run{border-color:color-mix(in srgb,var(--ext-accent) 55%,#2a3142);background:color-mix(in srgb,var(--ext-accent) 7%,#0e1219)}
+.ext-live-hd{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.ext-live-label{font-weight:700;color:#d5dae4}
+.ext-live-count{padding:0 8px;border-radius:999px;font-size:11px;color:#9aa2b3;border:1px solid #2e3545}
+.ext-live-count.is-run{color:var(--ext-accent);border-color:color-mix(in srgb,var(--ext-accent) 55%,transparent)}
+.ext-live-apply{margin-left:auto;padding:3px 10px;font-size:11.5px}
+.ext-live-row{display:grid;grid-template-columns:16px minmax(0,auto) minmax(0,1fr) auto;align-items:center;gap:8px;padding:3px 0}
+.ext-live-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ext-live-state{color:#8a93a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ext-live-time{color:#8a93a6;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ext-live-row.is-ok .ext-live-ico{color:#4ade80}.ext-live-row.is-err .ext-live-ico{color:#f87171}.ext-live-row.is-err .ext-live-state{color:#fca5a5}
+.ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
+.ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
+.ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
+.ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+@keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
+@keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
+@media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
 .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
 .ext-app-toast.is-on{opacity:1}
 @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}}
@@ -233,13 +274,147 @@ const LibraLink = (() => {
             return Object.freeze({ getItem, setItem, removeItem, cloneScope, flush: async () => true });
         })();
 
+        // ── Live AI activity: every llm.call is tracked so the app can show what is being analysed ──
+        //   opts.title names the analysis (e.g. '인물 프로필 분석'); it falls back to opts.label.
+        const createAiActivity = () => {
+            const active = new Map();
+            const recent = [];
+            const listeners = new Set();
+            let seq = 0;
+            let stale = false;
+            const emit = () => listeners.forEach((fn) => { try { fn(); } catch (_) {} });
+            const start = (o = {}) => {
+                const id = ++seq;
+                const title = String(o?.title || o?.label || 'AI 분석').slice(0, 80);
+                active.set(id, { id, title, startedAt: Date.now() });
+                emit();
+                return (ok, err) => {
+                    const it = active.get(id);
+                    if (!it) return;
+                    active.delete(id);
+                    recent.unshift({ ...it, ok: Boolean(ok), ms: Date.now() - it.startedAt, endedAt: Date.now(), error: ok ? '' : String(err?.message || err || '실패').slice(0, 140) });
+                    if (recent.length > 6) recent.length = 6;
+                    stale = true;
+                    emit();
+                };
+            };
+            const track = async (o, run) => {
+                const end = start(o);
+                try {
+                    const res = await run();
+                    end(true);
+                    return res;
+                } catch (err) {
+                    end(false, err);
+                    throw err;
+                }
+            };
+            return {
+                track,
+                busy: () => active.size > 0,
+                snapshot: () => ({ active: [...active.values()], recent: recent.slice(), stale }),
+                clearStale: () => { stale = false; },
+                subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); }
+            };
+        };
+        // The panel under the app header: running analyses with a timer, then the last results.
+        const aiLiveHtml = (snap, esc) => {
+            const t = Date.now();
+            const secs = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}초`;
+            const ago = (ms) => (ms < 60000 ? '방금' : (ms < 3600000 ? `${Math.floor(ms / 60000)}분 전` : `${Math.floor(ms / 3600000)}시간 전`));
+            const act = snap?.active || [];
+            const rec = (snap?.recent || []).filter(r => t - r.endedAt < 30 * 60000).slice(0, act.length ? 2 : 3);
+            if (!act.length && !rec.length) return '';
+            const running = act.map(a => `<div class="ext-live-row is-run"><span class="ext-live-dot"></span><span class="ext-live-title">${esc(a.title)}</span><span class="ext-live-state">AI 응답 기다리는 중</span><span class="ext-live-time">${secs(t - a.startedAt)}</span></div><div class="ext-live-bar"><i></i></div>`).join('');
+            const done = rec.map(r => `<div class="ext-live-row ${r.ok ? 'is-ok' : 'is-err'}"><span class="ext-live-ico">${r.ok ? '✓' : '✕'}</span><span class="ext-live-title">${esc(r.title)}</span><span class="ext-live-state">${r.ok ? '완료' : esc(r.error)}</span><span class="ext-live-time">${secs(r.ms)} · ${ago(t - r.endedAt)}</span></div>`).join('');
+            const apply = !act.length && snap?.stale ? '<button type="button" class="ext-app-btn ext-live-apply" data-ext-win-action="refresh">↻ 결과 반영</button>' : '';
+            return `<div class="ext-live-hd"><span class="ext-live-label">🧠 AI 분석</span><span class="ext-live-count${act.length ? ' is-run' : ''}">${act.length ? `진행 중 ${act.length}건` : '대기 중'}</span>${apply}</div>${running}${done}`;
+        };
+        // Repaints only the panel, once a second while something runs; the rest of the app is left alone.
+        const bindAiLive = (activity, getRoot, esc) => {
+            let timer = null;
+            const paint = () => {
+                const node = getRoot()?.querySelector?.('[data-ext-live="ai"]');
+                if (node) {
+                    const snap = activity.snapshot();
+                    node.innerHTML = aiLiveHtml(snap, esc);
+                    node.className = `ext-app-live${snap.active.length ? ' is-run' : ''}`;
+                }
+                if (activity.busy() && !timer) timer = setInterval(paint, 1000);
+                if (!activity.busy() && timer) { clearInterval(timer); timer = null; }
+            };
+            const unsub = activity.subscribe(paint);
+            paint();
+            return () => { unsub(); if (timer) clearInterval(timer); timer = null; };
+        };
+        const aiActivity = createAiActivity();
+
         // ── App shell rendered inside this plugin's own container ──
         const appShell = (() => {
             const OVERLAY_ID = `libra-link-app-${extId.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+            // Shell features (same as the core's in-realm overlay):
+            //   view.headerActions: [{ action, label, active, primary, title, data }] → buttons in the top bar
+            //   view.flush: body without padding (the app lays out its own scrolling panes)
+            //   data-ext-scroll="key": scroll position kept across re-renders while the key stays the same
+            //   data-ext-change="action": dispatch on change with { ...dataset, value }
+            //   .ext-gauge[data-ext-gauge-box] + input[type=range]: live repaint (data-ext-scale, data-ext-gauge-fmt)
+            //   [data-ext-live="ai"]: live AI analysis panel, repainted in place while sdk.llm.call runs
+            const headerActionsHtml = (view) => (Array.isArray(view?.headerActions) ? view.headerActions.filter(a => a && a.action) : []).map((a) => {
+                const data = Object.entries(a.data && typeof a.data === 'object' ? a.data : {})
+                    .map(([k, v]) => ` data-${esc(String(k).replace(/[^a-z0-9-]/gi, '').toLowerCase())}="${esc(v)}"`).join('');
+                return `<button type="button" class="ext-app-btn${a.active ? ' is-active' : ''}${a.primary ? ' primary' : ''}" data-ext-action="${esc(a.action)}"${data}${a.title ? ` title="${esc(a.title)}"` : ''}>${esc(a.label || a.action)}</button>`;
+            }).join('');
+            const collectPayload = (node, scopeEl) => {
+                const payload = {};
+                for (const [k, v] of Object.entries(node?.dataset || {})) if (k !== 'extAction' && k !== 'extChange') payload[k] = v;
+                try {
+                    (scopeEl?.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
+                        const name = f.getAttribute('name');
+                        if (name) payload[name] = f.type === 'checkbox' ? Boolean(f.checked) : f.value;
+                    });
+                } catch (_) {}
+                return payload;
+            };
+            const memoScroll = (root) => {
+                const memo = {};
+                try { (root?.querySelectorAll?.('[data-ext-scroll]') || []).forEach((n) => { memo[n.getAttribute('data-ext-scroll')] = Number(n.scrollTop || 0); }); } catch (_) {}
+                return memo;
+            };
+            const restoreScroll = (root, memo = {}) => {
+                try {
+                    (root?.querySelectorAll?.('[data-ext-scroll]') || []).forEach((n) => {
+                        const top = memo[n.getAttribute('data-ext-scroll')];
+                        if (top) n.scrollTop = top;
+                    });
+                } catch (_) {}
+            };
+            const paintFromInput = (input) => {
+                if (!input || String(input.type || '') !== 'range') return;
+                const box = input.closest?.('[data-ext-gauge-box]');
+                if (!box) return;
+                const min = Number(input.min || 0);
+                const max = Number(input.max || 100);
+                const v = Number(input.value);
+                const pct = max > min ? Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100)) : 0;
+                box.style?.setProperty?.('--pct', `${pct}%`);
+                const fmt = box.getAttribute?.('data-ext-gauge-fmt') || '';
+                const num = box.querySelector?.('[data-ext-gauge-num]');
+                if (num) num.textContent = fmt === 'signed' ? `${v > 0 ? '+' : ''}${v}` : (fmt === 'of' ? `${v}/${max}` : (fmt === 'pct' ? `${v}%` : String(v)));
+                let scale = null;
+                try { scale = JSON.parse(box.getAttribute?.('data-ext-scale') || 'null'); } catch (_) {}
+                if (Array.isArray(scale) && scale.length) {
+                    let hit = scale[0];
+                    for (const sc of scale) if (Number(sc?.[0]) <= v) hit = sc;
+                    const label = box.querySelector?.('[data-ext-gauge-label]');
+                    if (label) label.textContent = String(hit?.[1] ?? '');
+                    if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
+                }
+            };
             const close = async () => {
                 const doc = getDoc();
                 doc?.getElementById?.(OVERLAY_ID)?.remove?.();
                 if (appState?.escHandler) { try { doc?.removeEventListener?.('keydown', appState.escHandler, true); } catch (_) {} }
+                try { appState?.unbindLive?.(); } catch (_) {}
                 appState = null;
                 try { await api()?.hideContainer?.(); } catch (_) {}
                 return true;
@@ -253,12 +428,16 @@ const LibraLink = (() => {
                 const active = tabs.find(t => t.id === preferredTab)?.id || tabs[0]?.id || '';
                 appState.activeTab = active;
                 const body = tabs.length ? String(tabs.find(t => t.id === active)?.html || '') : String(view.bodyHtml || '<div class="ext-app-card">표시할 데이터가 없습니다.</div>');
+                const scrollMemo = memoScroll(el);
+                const liveSnap = aiActivity.snapshot();
+                aiActivity.clearStale();
                 el.innerHTML = `<style>${APP_SHELL_CSS}</style>
                     <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                         <div class="ext-app-hdr">
                             <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
                                 <div><div class="ext-app-title">${esc(view.title || appSpec.title || manifest.name || extId)}</div>${appSpec.subtitle ? `<div class="ext-app-sub">${esc(appSpec.subtitle)}</div>` : ''}</div></div>
                             <div class="ext-app-hdr-actions">
+                                ${headerActionsHtml(view)}
                                 <button type="button" class="ext-app-btn" data-ext-win-action="refresh">새로고침</button>
                                 <button type="button" class="ext-app-btn" data-ext-win-action="open-main">← LIBRA</button>
                                 <button type="button" class="ext-app-btn" data-ext-win-action="close" aria-label="닫기">✕</button>
@@ -266,11 +445,13 @@ const LibraLink = (() => {
                         </div>
                         ${connected ? '' : '<div class="ext-app-badges"><span class="ext-app-badge">LIBRA 본체와 연결되지 않음 · 저장된 데이터만 표시</span></div>'}
                         ${badges.length ? `<div class="ext-app-badges">${badges.map(b => `<span class="ext-app-badge">${esc(b)}</span>`).join('')}</div>` : ''}
+                        <div class="ext-app-live${liveSnap.active.length ? ' is-run' : ''}" data-ext-live="ai">${aiLiveHtml(liveSnap, esc)}</div>
                         ${tabs.length ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === active ? ' is-active' : ''}" data-ext-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>` : ''}
-                        <div class="ext-app-body">${body}</div>
+                        <div class="ext-app-body${view.flush ? ' is-flush' : ''}" data-ext-scroll="@body:${esc(active)}">${body}</div>
                         ${view.footerHtml ? `<div class="ext-app-footer">${view.footerHtml}</div>` : ''}
                         <div class="ext-app-toast" data-ext-toast="1"></div>
                     </div>`;
+                restoreScroll(el, scrollMemo);
                 return { view, tabs, badges, active };
             };
             const toast = (msg) => {
@@ -297,21 +478,28 @@ const LibraLink = (() => {
                 const node = t?.closest?.('[data-ext-action]');
                 const action = node?.getAttribute?.('data-ext-action') || '';
                 if (!action || typeof appSpec?.onAction !== 'function') return;
-                const payload = {};
-                for (const [k, v] of Object.entries(node.dataset || {})) if (k !== 'extAction') payload[k] = v;
-                const scopeEl = node.closest?.('[data-ext-form]') || appState.el;
-                (scopeEl.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
-                    const name = f.getAttribute('name');
-                    if (name) payload[name] = f.type === 'checkbox' ? Boolean(f.checked) : f.value;
-                });
+                await runAction(action, collectPayload(node, node.closest?.('[data-ext-form]') || appState.el));
+            };
+            const runAction = async (action, payload) => {
                 try {
                     const res = await appSpec.onAction(action, payload, appState.ctx);
-                    if (res?.refresh !== false) await render(appState?.activeTab || '');
+                    if (res?.refresh !== false && appState) await render(appState.activeTab || '');
                     if (res?.toast) toast(res.toast);
                 } catch (err) {
                     toast(`오류: ${err?.message || err}`);
                 }
             };
+            const onChange = async (event) => {
+                if (!appState || typeof appSpec?.onAction !== 'function') return;
+                const t = event?.target;
+                const node = t?.closest?.('[data-ext-change]');
+                const action = node?.getAttribute?.('data-ext-change') || '';
+                if (!action) return;
+                const payload = collectPayload(node, node.closest?.('[data-ext-form]') || null);
+                payload.value = t?.type === 'checkbox' ? Boolean(t.checked) : t?.value;
+                await runAction(action, payload);
+            };
+            const onInput = (event) => paintFromInput(event?.target);
             const open = async (ctx = {}) => {
                 if (!appSpec) return { ok: false, reason: 'no_app' };
                 const doc = getDoc();
@@ -324,11 +512,14 @@ const LibraLink = (() => {
                 el.id = OVERLAY_ID;
                 el.className = 'libra-ext-app-overlay';
                 el.addEventListener('click', onClick);
+                el.addEventListener('change', onChange);
+                el.addEventListener('input', onInput);
                 const escHandler = (ev) => { if (ev?.key === 'Escape') void close(); };
                 try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
                 appState = { el, ctx: { ...ctx }, activeTab: '', escHandler };
                 doc.body.appendChild(el);
                 const rendered = await render(ctx?.tab || '');
+                if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
                 try { await api()?.showContainer?.('fullscreen'); } catch (_) {}
                 return { ok: true, title: rendered?.view?.title || appSpec.title, tabs: (rendered?.tabs || []).map(t => ({ id: t.id, label: t.label })) };
             };
@@ -392,7 +583,9 @@ const LibraLink = (() => {
                 getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o])
             }),
             llm: Object.freeze({
-                call: (system, user, o = {}) => request('llm.call', [system, user, o], Math.max(30000, Number(o?.timeoutMs || 0) + 5000, 180000)),
+                call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(30000, Number(o?.timeoutMs || 0) + 5000, 180000))),
+                // { active: [{ title, startedAt }], recent: [{ title, ok, ms, endedAt, error }] } for this plugin's AI calls
+                activity: () => aiActivity.snapshot(),
                 getStatus: () => request('llm.getStatus', [])
             }),
             embedding: Object.freeze({

@@ -2,14 +2,14 @@
 //@display-name LIBRA World Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.0.0
+//@version 2.1.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_world_core.js
 //@allowed-ipc libra_world_manager
 
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.0.0">
+  // <libra-link-sdk version="1.2.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   //
@@ -35,15 +35,17 @@
   .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
   .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
   .ext-app-title{font-weight:700;font-size:15.5px}.ext-app-sub{font-size:12px;color:#9aa2b3}
-  .ext-app-hdr-actions{display:flex;gap:6px}
+  .ext-app-hdr-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
   .ext-app-btn{appearance:none;padding:6px 11px;border-radius:9px;border:1px solid #2e3545;background:#161a23;color:#e8eaf0;font:inherit;font-size:12.5px;cursor:pointer}
   .ext-app-btn:hover{background:#1b202b}.ext-app-btn.primary{background:var(--ext-accent);border-color:transparent;color:#151008;font-weight:700}
+  .ext-app-btn.is-active{border-color:var(--ext-accent);color:var(--ext-accent);background:color-mix(in srgb,var(--ext-accent) 12%,#161a23)}
   .ext-app-badges{display:flex;flex-wrap:wrap;gap:6px;padding:10px 18px 0}
   .ext-app-badge{padding:2px 9px;border-radius:999px;font-size:11.5px;border:1px solid #2e3545;color:#9aa2b3}
   .ext-app-tabs{display:flex;gap:4px;padding:10px 14px 0;border-bottom:1px solid #232836;overflow-x:auto}
   .ext-app-tab{appearance:none;padding:8px 13px;border:0;border-radius:9px 9px 0 0;background:transparent;color:#9aa2b3;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
   .ext-app-tab.is-active{color:#e8eaf0;box-shadow:inset 0 -2px 0 var(--ext-accent)}
-  .ext-app-body{flex:1;overflow:auto;padding:18px}
+  .ext-app-body{flex:1;overflow:auto;padding:18px;min-height:0}
+  .ext-app-body.is-flush{padding:0;overflow:hidden;display:flex}
   .ext-app-footer{padding:10px 18px;border-top:1px solid #232836;font-size:12px;color:#9aa2b3}
   .ext-app-card{background:#161a23;border:1px solid #232836;border-radius:13px;padding:14px;margin-bottom:12px}
   .ext-app-card h4{margin:0 0 10px;font-size:14px;font-weight:650}
@@ -55,6 +57,45 @@
   .ext-app-input:focus,.ext-app-select:focus{border-color:var(--ext-accent)}
   .ext-app-btn-primary{background:var(--ext-accent);border-color:transparent;color:#151008;font-weight:700}
   .ext-app-body .ext-app-sub{font-size:12.5px;color:#9aa2b3}
+  .ext-gauge{--pct:0%;--tone:var(--ext-accent);margin:10px 0}
+  .ext-gauge-top{display:flex;align-items:center;gap:7px;margin-bottom:6px;font-size:12.5px;min-height:20px}
+  .ext-gauge-name{color:#aab2c3;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ext-gauge-spacer{flex:1}
+  .ext-gauge-state{flex:none;padding:1px 8px;border-radius:999px;font-weight:700;font-size:11.5px;color:var(--tone);background:color-mix(in srgb,var(--tone) 15%,transparent);border:1px solid color-mix(in srgb,var(--tone) 42%,transparent)}
+  .ext-gauge-num{flex:none;font-variant-numeric:tabular-nums;font-weight:650;color:#e8eaf0;min-width:34px;text-align:right}
+  .ext-gauge-track{position:relative;height:9px;border-radius:999px;background:#0b0e14;border:1px solid #262c3a}
+  .ext-gauge-fill{position:absolute;top:0;bottom:0;left:0;width:var(--pct);border-radius:999px;background:var(--tone);transition:width .1s,left .1s,background .15s}
+  .ext-gauge.is-bipolar .ext-gauge-fill{left:min(50%,var(--pct));width:calc(max(50%,var(--pct)) - min(50%,var(--pct)))}
+  .ext-gauge.is-bipolar .ext-gauge-track::after{content:"";position:absolute;left:50%;top:-4px;bottom:-4px;width:1px;background:#3b4357}
+  .ext-gauge-track input[type=range]{-webkit-appearance:none;appearance:none;position:absolute;left:-7px;top:50%;width:calc(100% + 14px);height:24px;margin:-12px 0 0;padding:0;background:transparent;cursor:pointer}
+  .ext-gauge-track input[type=range]::-webkit-slider-runnable-track{height:24px;background:transparent}
+  .ext-gauge-track input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:5px;border-radius:50%;background:#f1f3f8;border:2px solid var(--tone);box-shadow:0 1px 5px rgba(0,0,0,.5)}
+  .ext-gauge-track input[type=range]::-moz-range-track{background:transparent}
+  .ext-gauge-track input[type=range]::-moz-range-thumb{width:11px;height:11px;border-radius:50%;background:#f1f3f8;border:2px solid var(--tone)}
+  .ext-gauge-track input[type=range]:focus-visible{outline:none}
+  .ext-gauge-track input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px color-mix(in srgb,var(--tone) 40%,transparent)}
+  .ext-gauge-ends{display:flex;justify-content:space-between;margin-top:4px;font-size:10.5px;color:#5f677a}
+  .ext-gauge-sub{margin-top:4px;font-size:11.5px;color:#7d8597}
+  .ext-app-live{margin:10px 18px 0;padding:9px 12px 10px;border:1px solid #2a3142;border-radius:12px;background:#0e1219;font-size:12.5px}
+  .ext-app-live:empty{display:none}
+  .ext-app-live.is-run{border-color:color-mix(in srgb,var(--ext-accent) 55%,#2a3142);background:color-mix(in srgb,var(--ext-accent) 7%,#0e1219)}
+  .ext-live-hd{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+  .ext-live-label{font-weight:700;color:#d5dae4}
+  .ext-live-count{padding:0 8px;border-radius:999px;font-size:11px;color:#9aa2b3;border:1px solid #2e3545}
+  .ext-live-count.is-run{color:var(--ext-accent);border-color:color-mix(in srgb,var(--ext-accent) 55%,transparent)}
+  .ext-live-apply{margin-left:auto;padding:3px 10px;font-size:11.5px}
+  .ext-live-row{display:grid;grid-template-columns:16px minmax(0,auto) minmax(0,1fr) auto;align-items:center;gap:8px;padding:3px 0}
+  .ext-live-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ext-live-state{color:#8a93a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ext-live-time{color:#8a93a6;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .ext-live-row.is-ok .ext-live-ico{color:#4ade80}.ext-live-row.is-err .ext-live-ico{color:#f87171}.ext-live-row.is-err .ext-live-state{color:#fca5a5}
+  .ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
+  .ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
+  .ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
+  .ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+  @keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
+  @keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
+  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
   .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
   .ext-app-toast.is-on{opacity:1}
   @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}}
@@ -244,13 +285,147 @@
               return Object.freeze({ getItem, setItem, removeItem, cloneScope, flush: async () => true });
           })();
 
+          // ── Live AI activity: every llm.call is tracked so the app can show what is being analysed ──
+          //   opts.title names the analysis (e.g. '인물 프로필 분석'); it falls back to opts.label.
+          const createAiActivity = () => {
+              const active = new Map();
+              const recent = [];
+              const listeners = new Set();
+              let seq = 0;
+              let stale = false;
+              const emit = () => listeners.forEach((fn) => { try { fn(); } catch (_) {} });
+              const start = (o = {}) => {
+                  const id = ++seq;
+                  const title = String(o?.title || o?.label || 'AI 분석').slice(0, 80);
+                  active.set(id, { id, title, startedAt: Date.now() });
+                  emit();
+                  return (ok, err) => {
+                      const it = active.get(id);
+                      if (!it) return;
+                      active.delete(id);
+                      recent.unshift({ ...it, ok: Boolean(ok), ms: Date.now() - it.startedAt, endedAt: Date.now(), error: ok ? '' : String(err?.message || err || '실패').slice(0, 140) });
+                      if (recent.length > 6) recent.length = 6;
+                      stale = true;
+                      emit();
+                  };
+              };
+              const track = async (o, run) => {
+                  const end = start(o);
+                  try {
+                      const res = await run();
+                      end(true);
+                      return res;
+                  } catch (err) {
+                      end(false, err);
+                      throw err;
+                  }
+              };
+              return {
+                  track,
+                  busy: () => active.size > 0,
+                  snapshot: () => ({ active: [...active.values()], recent: recent.slice(), stale }),
+                  clearStale: () => { stale = false; },
+                  subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); }
+              };
+          };
+          // The panel under the app header: running analyses with a timer, then the last results.
+          const aiLiveHtml = (snap, esc) => {
+              const t = Date.now();
+              const secs = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}초`;
+              const ago = (ms) => (ms < 60000 ? '방금' : (ms < 3600000 ? `${Math.floor(ms / 60000)}분 전` : `${Math.floor(ms / 3600000)}시간 전`));
+              const act = snap?.active || [];
+              const rec = (snap?.recent || []).filter(r => t - r.endedAt < 30 * 60000).slice(0, act.length ? 2 : 3);
+              if (!act.length && !rec.length) return '';
+              const running = act.map(a => `<div class="ext-live-row is-run"><span class="ext-live-dot"></span><span class="ext-live-title">${esc(a.title)}</span><span class="ext-live-state">AI 응답 기다리는 중</span><span class="ext-live-time">${secs(t - a.startedAt)}</span></div><div class="ext-live-bar"><i></i></div>`).join('');
+              const done = rec.map(r => `<div class="ext-live-row ${r.ok ? 'is-ok' : 'is-err'}"><span class="ext-live-ico">${r.ok ? '✓' : '✕'}</span><span class="ext-live-title">${esc(r.title)}</span><span class="ext-live-state">${r.ok ? '완료' : esc(r.error)}</span><span class="ext-live-time">${secs(r.ms)} · ${ago(t - r.endedAt)}</span></div>`).join('');
+              const apply = !act.length && snap?.stale ? '<button type="button" class="ext-app-btn ext-live-apply" data-ext-win-action="refresh">↻ 결과 반영</button>' : '';
+              return `<div class="ext-live-hd"><span class="ext-live-label">🧠 AI 분석</span><span class="ext-live-count${act.length ? ' is-run' : ''}">${act.length ? `진행 중 ${act.length}건` : '대기 중'}</span>${apply}</div>${running}${done}`;
+          };
+          // Repaints only the panel, once a second while something runs; the rest of the app is left alone.
+          const bindAiLive = (activity, getRoot, esc) => {
+              let timer = null;
+              const paint = () => {
+                  const node = getRoot()?.querySelector?.('[data-ext-live="ai"]');
+                  if (node) {
+                      const snap = activity.snapshot();
+                      node.innerHTML = aiLiveHtml(snap, esc);
+                      node.className = `ext-app-live${snap.active.length ? ' is-run' : ''}`;
+                  }
+                  if (activity.busy() && !timer) timer = setInterval(paint, 1000);
+                  if (!activity.busy() && timer) { clearInterval(timer); timer = null; }
+              };
+              const unsub = activity.subscribe(paint);
+              paint();
+              return () => { unsub(); if (timer) clearInterval(timer); timer = null; };
+          };
+          const aiActivity = createAiActivity();
+
           // ── App shell rendered inside this plugin's own container ──
           const appShell = (() => {
               const OVERLAY_ID = `libra-link-app-${extId.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+              // Shell features (same as the core's in-realm overlay):
+              //   view.headerActions: [{ action, label, active, primary, title, data }] → buttons in the top bar
+              //   view.flush: body without padding (the app lays out its own scrolling panes)
+              //   data-ext-scroll="key": scroll position kept across re-renders while the key stays the same
+              //   data-ext-change="action": dispatch on change with { ...dataset, value }
+              //   .ext-gauge[data-ext-gauge-box] + input[type=range]: live repaint (data-ext-scale, data-ext-gauge-fmt)
+              //   [data-ext-live="ai"]: live AI analysis panel, repainted in place while sdk.llm.call runs
+              const headerActionsHtml = (view) => (Array.isArray(view?.headerActions) ? view.headerActions.filter(a => a && a.action) : []).map((a) => {
+                  const data = Object.entries(a.data && typeof a.data === 'object' ? a.data : {})
+                      .map(([k, v]) => ` data-${esc(String(k).replace(/[^a-z0-9-]/gi, '').toLowerCase())}="${esc(v)}"`).join('');
+                  return `<button type="button" class="ext-app-btn${a.active ? ' is-active' : ''}${a.primary ? ' primary' : ''}" data-ext-action="${esc(a.action)}"${data}${a.title ? ` title="${esc(a.title)}"` : ''}>${esc(a.label || a.action)}</button>`;
+              }).join('');
+              const collectPayload = (node, scopeEl) => {
+                  const payload = {};
+                  for (const [k, v] of Object.entries(node?.dataset || {})) if (k !== 'extAction' && k !== 'extChange') payload[k] = v;
+                  try {
+                      (scopeEl?.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
+                          const name = f.getAttribute('name');
+                          if (name) payload[name] = f.type === 'checkbox' ? Boolean(f.checked) : f.value;
+                      });
+                  } catch (_) {}
+                  return payload;
+              };
+              const memoScroll = (root) => {
+                  const memo = {};
+                  try { (root?.querySelectorAll?.('[data-ext-scroll]') || []).forEach((n) => { memo[n.getAttribute('data-ext-scroll')] = Number(n.scrollTop || 0); }); } catch (_) {}
+                  return memo;
+              };
+              const restoreScroll = (root, memo = {}) => {
+                  try {
+                      (root?.querySelectorAll?.('[data-ext-scroll]') || []).forEach((n) => {
+                          const top = memo[n.getAttribute('data-ext-scroll')];
+                          if (top) n.scrollTop = top;
+                      });
+                  } catch (_) {}
+              };
+              const paintFromInput = (input) => {
+                  if (!input || String(input.type || '') !== 'range') return;
+                  const box = input.closest?.('[data-ext-gauge-box]');
+                  if (!box) return;
+                  const min = Number(input.min || 0);
+                  const max = Number(input.max || 100);
+                  const v = Number(input.value);
+                  const pct = max > min ? Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100)) : 0;
+                  box.style?.setProperty?.('--pct', `${pct}%`);
+                  const fmt = box.getAttribute?.('data-ext-gauge-fmt') || '';
+                  const num = box.querySelector?.('[data-ext-gauge-num]');
+                  if (num) num.textContent = fmt === 'signed' ? `${v > 0 ? '+' : ''}${v}` : (fmt === 'of' ? `${v}/${max}` : (fmt === 'pct' ? `${v}%` : String(v)));
+                  let scale = null;
+                  try { scale = JSON.parse(box.getAttribute?.('data-ext-scale') || 'null'); } catch (_) {}
+                  if (Array.isArray(scale) && scale.length) {
+                      let hit = scale[0];
+                      for (const sc of scale) if (Number(sc?.[0]) <= v) hit = sc;
+                      const label = box.querySelector?.('[data-ext-gauge-label]');
+                      if (label) label.textContent = String(hit?.[1] ?? '');
+                      if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
+                  }
+              };
               const close = async () => {
                   const doc = getDoc();
                   doc?.getElementById?.(OVERLAY_ID)?.remove?.();
                   if (appState?.escHandler) { try { doc?.removeEventListener?.('keydown', appState.escHandler, true); } catch (_) {} }
+                  try { appState?.unbindLive?.(); } catch (_) {}
                   appState = null;
                   try { await api()?.hideContainer?.(); } catch (_) {}
                   return true;
@@ -264,12 +439,16 @@
                   const active = tabs.find(t => t.id === preferredTab)?.id || tabs[0]?.id || '';
                   appState.activeTab = active;
                   const body = tabs.length ? String(tabs.find(t => t.id === active)?.html || '') : String(view.bodyHtml || '<div class="ext-app-card">표시할 데이터가 없습니다.</div>');
+                  const scrollMemo = memoScroll(el);
+                  const liveSnap = aiActivity.snapshot();
+                  aiActivity.clearStale();
                   el.innerHTML = `<style>${APP_SHELL_CSS}</style>
                       <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                           <div class="ext-app-hdr">
                               <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
                                   <div><div class="ext-app-title">${esc(view.title || appSpec.title || manifest.name || extId)}</div>${appSpec.subtitle ? `<div class="ext-app-sub">${esc(appSpec.subtitle)}</div>` : ''}</div></div>
                               <div class="ext-app-hdr-actions">
+                                  ${headerActionsHtml(view)}
                                   <button type="button" class="ext-app-btn" data-ext-win-action="refresh">새로고침</button>
                                   <button type="button" class="ext-app-btn" data-ext-win-action="open-main">← LIBRA</button>
                                   <button type="button" class="ext-app-btn" data-ext-win-action="close" aria-label="닫기">✕</button>
@@ -277,11 +456,13 @@
                           </div>
                           ${connected ? '' : '<div class="ext-app-badges"><span class="ext-app-badge">LIBRA 본체와 연결되지 않음 · 저장된 데이터만 표시</span></div>'}
                           ${badges.length ? `<div class="ext-app-badges">${badges.map(b => `<span class="ext-app-badge">${esc(b)}</span>`).join('')}</div>` : ''}
+                          <div class="ext-app-live${liveSnap.active.length ? ' is-run' : ''}" data-ext-live="ai">${aiLiveHtml(liveSnap, esc)}</div>
                           ${tabs.length ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === active ? ' is-active' : ''}" data-ext-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>` : ''}
-                          <div class="ext-app-body">${body}</div>
+                          <div class="ext-app-body${view.flush ? ' is-flush' : ''}" data-ext-scroll="@body:${esc(active)}">${body}</div>
                           ${view.footerHtml ? `<div class="ext-app-footer">${view.footerHtml}</div>` : ''}
                           <div class="ext-app-toast" data-ext-toast="1"></div>
                       </div>`;
+                  restoreScroll(el, scrollMemo);
                   return { view, tabs, badges, active };
               };
               const toast = (msg) => {
@@ -308,21 +489,28 @@
                   const node = t?.closest?.('[data-ext-action]');
                   const action = node?.getAttribute?.('data-ext-action') || '';
                   if (!action || typeof appSpec?.onAction !== 'function') return;
-                  const payload = {};
-                  for (const [k, v] of Object.entries(node.dataset || {})) if (k !== 'extAction') payload[k] = v;
-                  const scopeEl = node.closest?.('[data-ext-form]') || appState.el;
-                  (scopeEl.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
-                      const name = f.getAttribute('name');
-                      if (name) payload[name] = f.type === 'checkbox' ? Boolean(f.checked) : f.value;
-                  });
+                  await runAction(action, collectPayload(node, node.closest?.('[data-ext-form]') || appState.el));
+              };
+              const runAction = async (action, payload) => {
                   try {
                       const res = await appSpec.onAction(action, payload, appState.ctx);
-                      if (res?.refresh !== false) await render(appState?.activeTab || '');
+                      if (res?.refresh !== false && appState) await render(appState.activeTab || '');
                       if (res?.toast) toast(res.toast);
                   } catch (err) {
                       toast(`오류: ${err?.message || err}`);
                   }
               };
+              const onChange = async (event) => {
+                  if (!appState || typeof appSpec?.onAction !== 'function') return;
+                  const t = event?.target;
+                  const node = t?.closest?.('[data-ext-change]');
+                  const action = node?.getAttribute?.('data-ext-change') || '';
+                  if (!action) return;
+                  const payload = collectPayload(node, node.closest?.('[data-ext-form]') || null);
+                  payload.value = t?.type === 'checkbox' ? Boolean(t.checked) : t?.value;
+                  await runAction(action, payload);
+              };
+              const onInput = (event) => paintFromInput(event?.target);
               const open = async (ctx = {}) => {
                   if (!appSpec) return { ok: false, reason: 'no_app' };
                   const doc = getDoc();
@@ -335,11 +523,14 @@
                   el.id = OVERLAY_ID;
                   el.className = 'libra-ext-app-overlay';
                   el.addEventListener('click', onClick);
+                  el.addEventListener('change', onChange);
+                  el.addEventListener('input', onInput);
                   const escHandler = (ev) => { if (ev?.key === 'Escape') void close(); };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
                   appState = { el, ctx: { ...ctx }, activeTab: '', escHandler };
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
+                  if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
                   try { await api()?.showContainer?.('fullscreen'); } catch (_) {}
                   return { ok: true, title: rendered?.view?.title || appSpec.title, tabs: (rendered?.tabs || []).map(t => ({ id: t.id, label: t.label })) };
               };
@@ -403,7 +594,9 @@
                   getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o])
               }),
               llm: Object.freeze({
-                  call: (system, user, o = {}) => request('llm.call', [system, user, o], Math.max(30000, Number(o?.timeoutMs || 0) + 5000, 180000)),
+                  call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(30000, Number(o?.timeoutMs || 0) + 5000, 180000))),
+                  // { active: [{ title, startedAt }], recent: [{ title, ok, ms, endedAt, error }] } for this plugin's AI calls
+                  activity: () => aiActivity.snapshot(),
                   getStatus: () => request('llm.getStatus', [])
               }),
               embedding: Object.freeze({
@@ -643,29 +836,28 @@
    *   3) Factions          organisation names detected by institutional suffixes.
    *   4) Pressure clocks   P-axis hooks with deadline language, closed by RESOLVED keys.
    *   5) Timeline          in-story time marks from TIME / computed story clock.
-   *   6) Off-screen cast   characters who just left the scene (v3 BG "recently exited").
-   *   7) Genre weights     decayed keyword scores over summaries and world facts.
-   *   8) AI codex          optional pass through the core's AI connection (sdk.llm, llm:aux):
+   *   6) Genre weights     decayed keyword scores over summaries and world facts.
+   *   7) AI codex          optional pass through the core's AI connection (sdk.llm, llm:aux):
    *                        laws, institutions, faction goals, forecast and warnings.
    *
    * Prompt routing: the stable codex (rules, factions, regions, genre) goes to the archive
-   * tier, current world pressure (conditions, clocks, off-screen, forecast) to the live tier.
+   * tier, current world pressure (conditions, clocks, forecast) to the live tier.
    * All settings live in this manifest. State is per chat (sdk.storage, auto-cloned on copy).
    */
 
   const PLUGIN_ID = 'libra.world.core';
   const PLUGIN_NAME = 'LIBRA World Core';
-  const PLUGIN_VERSION = '2.0.0';
+  const PLUGIN_VERSION = '2.1.0';
   const STATE_KEY = 'state';
   const TURN_ID_MEMORY = 240;
-  const LIMITS = Object.freeze({ regions: 40, rules: 48, factions: 24, clocks: 24, marks: 16, offscreen: 10, conditions: 4, notes: 4, events: 16 });
+  const LIMITS = Object.freeze({ regions: 40, rules: 48, factions: 24, clocks: 24, marks: 16, conditions: 4, notes: 4, events: 16 });
 
   const manifest = Object.freeze({
     id: PLUGIN_ID,
     name: PLUGIN_NAME,
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
-    description: '세계관 연속성 계층. 턴 패킷으로 지역·세계 규칙·세력·기한 압력·장면 밖 인물을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
+    description: '세계관 연속성 계층. 턴 패킷으로 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
     author: 'rusinus12-droid',
     homepage: 'https://github.com/rusinus12-droid/LIBRA_World_Manager',
     order: { bucket: 'normal', priority: 40 },
@@ -677,8 +869,6 @@
       { key: 'promptBudgetChars', type: 'number', defaultValue: 1400, min: 300, max: 4000, step: 50, label: '주입 최대 글자 수', section: '프롬프트' },
       { key: 'trackFactions', type: 'boolean', defaultValue: true, label: '세력 추적', section: '추적' },
       { key: 'trackGenre', type: 'boolean', defaultValue: true, label: '장르·톤 가중치 추적', section: '추적' },
-      { key: 'offscreenMode', type: 'select', defaultValue: 'recently_exited', options: [{ value: 'off', label: '끄기' }, { value: 'recently_exited', label: '직전 장면 퇴장 (기본)' }, { value: 'all', label: '장면 밖 전원' }], label: '장면 밖 인물 추적', section: '추적' },
-      { key: 'ignoreNames', type: 'string', defaultValue: '', label: '장면 밖 추적에서 뺄 이름', description: '쉼표로 구분합니다. 유저 페르소나 이름을 넣으세요.', section: '추적' },
       { key: 'aiAnalysis', type: 'boolean', defaultValue: false, label: 'AI 연결로 세계 코덱스 정리', description: '본체의 AI 연결(보조 모델 우선)로 법칙·기관·세력 목표·전망을 정리합니다.', section: 'AI 분석' },
       { key: 'aiInterval', type: 'number', defaultValue: 6, min: 1, max: 40, step: 1, label: '분석 간격 (턴)', section: 'AI 분석' }
     ],
@@ -689,7 +879,6 @@
   const FACTION_SUFFIX_RE = /(기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|경찰|군단|조직|교회|학회|상회|결사|위원회|평의회|의회|수도회|guild|order|clan|house|church|empire|kingdom|council|army|company|syndicate|cult|faction|corporation|corp)$/i;
   const FACTION_SCAN_RE = /([\p{L}\p{N}]{1,12}(?:기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|군단|교회|학회|상회|결사|위원회|평의회|의회|수도회))/gu;
   const DEADLINE_RE = /(자정|새벽|해질|해뜨|동틀|기한|마감|전까지|까지|이내|남았|남은 시간|카운트|deadline|before|until|by (?:dawn|dusk|midnight|noon|nightfall)|within|\d+\s*(?:일|시간|분|초|days?|hours?|minutes?))/i;
-  const OFFSCREEN_KEEP_TURNS = 8;
   const GENRE_KEYWORDS = Object.freeze({
     fantasy: ['마법', '마나', '마력', '용', '엘프', '왕국', '기사', '마왕', '정령', '검술', 'magic', 'dragon', 'elf', 'kingdom', 'knight', 'spell'],
     scifi: ['우주', '함선', '안드로이드', '사이버', '행성', '레이저', '로봇', '임플란트', 'spaceship', 'android', 'cyber', 'planet', 'robot', 'starship'],
@@ -701,7 +890,6 @@
     political: ['왕좌', '의회', '정치', '음모', '반역', '협상', '외교', '세력', 'throne', 'parliament', 'politics', 'conspiracy', 'treason', 'diplomacy']
   });
   const GENRE_DECAY = 0.9;
-  const DEFAULT_IGNORED = Object.freeze(['user', 'users', '유저', '사용자', 'system', 'narrator', '내레이터', '나레이터', '모두', '전원', 'everyone', 'all', 'npc']);
   const MODE_LIMITS = Object.freeze({ light: 2, balanced: 3, heavy: 4 });
 
   const WORLD_ANALYSIS_SYSTEM = [
@@ -798,18 +986,19 @@
     clocks: [],
     events: [],
     timeline: { current: '', calendar: '', marks: [] },
-    offscreen: {},
     genre: { weights: {}, updatedTurn: 0 },
     codex: null,
-    meta: { lastTurnIdx: 0, turnIds: {}, lastCast: [], lastLoc: '', aiRuns: 0, lastAiTurn: 0, lastAiAt: 0, lastError: '' }
+    meta: { lastTurnIdx: 0, turnIds: {}, lastLoc: '', aiRuns: 0, lastAiTurn: 0, lastAiAt: 0, lastError: '' }
   });
   const normalizeState = (raw = {}, scopeId = 'global') => {
     const base = emptyState(scopeId);
     const src = raw && typeof raw === 'object' ? raw : {};
+    const { offscreen: _dropOffscreen, ...rest } = src;
     const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+    const { lastCast: _dropLastCast, ...metaRest } = obj(src.meta);
     return {
       ...base,
-      ...src,
+      ...rest,
       scopeId,
       regions: obj(src.regions),
       rules: ensureArray(src.rules),
@@ -817,17 +1006,12 @@
       clocks: ensureArray(src.clocks),
       events: ensureArray(src.events),
       timeline: { ...base.timeline, ...obj(src.timeline), marks: ensureArray(src.timeline?.marks) },
-      offscreen: obj(src.offscreen),
       genre: { weights: obj(src.genre?.weights), updatedTurn: Number(src.genre?.updatedTurn || 0) },
       codex: src.codex && typeof src.codex === 'object' ? src.codex : null,
-      meta: { ...base.meta, ...obj(src.meta), turnIds: { ...obj(src.meta?.turnIds) }, lastCast: ensureArray(src.meta?.lastCast) }
+      meta: { ...base.meta, ...metaRest, turnIds: { ...obj(src.meta?.turnIds) } }
     };
   };
 
-  const ignoredSetOf = (cfg = {}) => new Set([
-    ...DEFAULT_IGNORED,
-    ...String(cfg.ignoreNames || '').split(/[,\n]/).map(s => normalizeKey(s)).filter(Boolean)
-  ]);
   // "종탑 광장 > 동쪽 계단" or "왕도/성문" → leaf "동쪽 계단", parent "종탑 광장".
   const splitLocation = (loc = '') => {
     const parts = String(loc || '').split(/\s*(?:>|\/|›|»|,|·)\s*/).map(textOf).filter(Boolean);
@@ -910,7 +1094,6 @@
   const ingestTurn = (state, turn, cfg = {}) => {
     const t = turn.turnIdx;
     const p = turn.packet;
-    const ignored = ignoredSetOf(cfg);
 
     // Region map
     const { name: locName, parent } = splitLocation(p.loc);
@@ -995,22 +1178,10 @@
       state.timeline.marks = [...state.timeline.marks.filter(m => m.turnIdx !== t), { turnIdx: t, time: compactText(time, 60), loc: locName }].slice(-LIMITS.marks);
     }
 
-    // Off-screen cast (v3 BG list: recently exited)
-    const castKeys = new Set(p.cast.map(normalizeKey));
-    if (cfg.offscreenMode !== 'off') {
-      ensureArray(state.meta.lastCast).forEach((name) => {
-        const key = normalizeKey(name);
-        if (!key || castKeys.has(key) || ignored.has(key)) return;
-        state.offscreen[key] = { name, lastLoc: state.meta.lastLoc || '', exitedAt: t, lastSeen: Math.max(0, t - 1) };
-      });
-    }
-    castKeys.forEach((key) => { delete state.offscreen[key]; });
-
     if (cfg.trackGenre !== false) scoreGenre(state, [p.s, ...p.W.map(i => i.text), ...p.N.map(i => i.text)].join(' '), t);
 
     trimState(state, cfg);
     state.meta.lastTurnIdx = Math.max(Number(state.meta.lastTurnIdx || 0), t);
-    if (p.cast.length) state.meta.lastCast = p.cast.slice(0, 10);
     if (locName) state.meta.lastLoc = locName;
     rememberTurnId(state.meta, t, turn.id);
   };
@@ -1047,11 +1218,6 @@
     if (state.clocks.length > LIMITS.clocks) {
       state.clocks = state.clocks.sort((a, b) => (a.status === b.status ? b.lastSeen - a.lastSeen : (a.status === 'open' ? -1 : 1))).slice(0, LIMITS.clocks);
     }
-    const last = Number(state.meta.lastTurnIdx || 0);
-    const keepTurns = cfg.offscreenMode === 'all' ? Infinity : OFFSCREEN_KEEP_TURNS;
-    const off = Object.entries(state.offscreen).filter(([, o]) => last - Number(o.exitedAt || 0) <= keepTurns)
-      .sort((a, b) => Number(b[1].exitedAt || 0) - Number(a[1].exitedAt || 0)).slice(0, LIMITS.offscreen);
-    state.offscreen = Object.fromEntries(off);
   };
   const rememberTurnId = (meta, turnIdx, id) => {
     if (!id) return;
@@ -1124,15 +1290,12 @@
     }).slice(0, n).map(c => `- Condition: ${compactText(c.text, 150)}${c.subject && normalizeKey(c.subject) !== normalizeKey(state.meta.lastLoc) ? ` (${c.subject})` : ''}`);
     const clockLines = state.clocks.filter(c => c.status === 'open').sort((a, b) => b.lastSeen - a.lastSeen).slice(0, n)
       .map(c => `- Pressure Clock: ${c.label}${c.text ? ` — ${compactText(c.text, 120)}` : ''} (open since T${c.openedAt}${c.ticks > 1 ? `, raised ${c.ticks}×` : ''})`);
-    const offLines = Object.values(state.offscreen).sort((a, b) => b.exitedAt - a.exitedAt).slice(0, Math.max(1, n - 1))
-      .map(o => `- Off-screen: ${o.name} left${o.lastLoc ? ` ${o.lastLoc}` : ' the scene'} at T${o.exitedAt}; their thread continues out of view`);
     const eventLines = state.events.filter(e => last - e.turnIdx <= 6).slice(-Math.max(1, n - 1)).reverse().map(e => `- World Event: ${e.subject} — ${e.text} (T${e.turnIdx})`);
     const liveLines = [
       state.meta.lastLoc || sceneTime ? `- Scene: ${[state.meta.lastLoc, sceneTime, state.timeline.calendar].filter(Boolean).join(' | ')} (T${last})` : '',
       ...conditions,
       ...clockLines,
       ...eventLines,
-      ...offLines,
       codex.forecast ? `- World Motion: ${compactText(codex.forecast, 160)}` : '',
       ...ensureArray(codex.warnings).slice(0, 2).map(w => `- Watch: ${compactText(w, 140)}`)
     ].filter(Boolean);
@@ -1181,6 +1344,118 @@
   // ══════════════════════════════════════════════════════════════════════════
   // Extension factory
   // ══════════════════════════════════════════════════════════════════════════
+  // ══════════════════════════════════════════════════════════════════════════
+  // App look: a status window, region cards and a one-screen world dashboard
+  // ══════════════════════════════════════════════════════════════════════════
+  const WC_CSS = `
+.wc{display:flex;flex-direction:column;gap:12px}
+.wc>.ext-app-card{margin:0}
+.wc-k{display:block;font-size:11px;color:#7d8597;margin-bottom:3px}
+.wc-hud{border:1px solid #2a3142;border-radius:14px;padding:14px 16px;background:linear-gradient(135deg,color-mix(in srgb,var(--ext-accent) 12%,#11151d),#11151d 62%)}
+.wc-hud-top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.wc-place{font-size:19px;font-weight:750;line-height:1.3}
+.wc-path{font-size:12px;color:#8a93a6;margin-top:2px}
+.wc-clock{text-align:right}
+.wc-time{font-size:17px;font-weight:700}
+.wc-cal{font-size:12px;color:#8a93a6;margin-top:2px}
+.wc-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}
+.wc-stat{background:rgba(13,16,22,.55);border:1px solid #232836;border-radius:10px;padding:9px 11px;min-width:0}
+.wc-stat-v{font-size:13px;line-height:1.5;color:#e2e6ee;overflow-wrap:anywhere}
+.wc-stat-v.is-empty{color:#5f677a}
+.wc-stat-sub{font-size:11px;color:#7d8597;margin-top:3px}
+.wc-lines{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin-top:12px;font-size:12.5px;line-height:1.55}
+.wc-lines>span:nth-child(odd){color:#7d8597;white-space:nowrap}
+.wc-trail{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:12px;font-size:11.5px;color:#8a93a6}
+.wc-trail .wc-k{display:inline;margin:0 6px 0 0}
+.wc-step{padding:2px 8px;border-radius:999px;background:#151a24;border:1px solid #262c3a;white-space:nowrap}
+.wc-step b{font-weight:650;color:#a9b1c2;margin-right:4px}
+.wc-step.is-now{border-color:color-mix(in srgb,var(--ext-accent) 60%,transparent);color:#e8eaf0}
+.wc-arrow{color:#4b5263}
+.wc-chip{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid #2e3545;color:#9aa2b3;background:#121620;white-space:nowrap;margin:0 3px 3px 0}
+.wc-chip.is-now{color:#0d1016;background:var(--ext-accent);border-color:transparent;font-weight:700}
+.wc-chip.is-ai{color:#a78bfa;border-color:rgba(167,139,250,.45)}
+.wc-chip.is-hot{color:#fdba74;border-color:rgba(251,146,60,.45)}
+.wc-h{display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:14px;font-weight:700}
+.wc-h small{font-weight:400;font-size:11.5px;color:#7d8597}
+.wc-h .wc-act{margin-left:auto;display:flex;gap:6px;align-items:center}
+.wc-regions{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.wc-region{display:flex;flex-direction:column;gap:6px;padding:12px 13px;border:1px solid #232836;border-radius:12px;background:#141821;min-width:0}
+.wc-region.is-now{border-color:color-mix(in srgb,var(--ext-accent) 65%,transparent);background:linear-gradient(160deg,color-mix(in srgb,var(--ext-accent) 10%,#141821),#141821 70%)}
+.wc-region-top{display:flex;align-items:flex-start;gap:6px}
+.wc-region-name{flex:1;min-width:0;font-size:14px;font-weight:700;line-height:1.35;overflow-wrap:anywhere}
+.wc-region-parent{font-size:11.5px;color:#7d8597;margin-top:-3px}
+.wc-region-desc{font-size:12.5px;color:#c9cfdb;line-height:1.5;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.wc-region-cond{font-size:12px;color:#a5b4fc;line-height:1.5}
+.wc-region-foot{margin-top:auto;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#6b7386;padding-top:7px;border-top:1px dashed #232836}
+.wc-pips{display:flex;gap:2px}.wc-pips i{width:5px;height:10px;border-radius:2px;background:#1f2431}.wc-pips i.is-on{background:var(--ext-accent)}
+.wc-genre{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:16px;align-items:center}
+.wc-genre .wc-h{margin:0}
+.wc-genre-bar{display:flex;height:10px;border-radius:6px;overflow:hidden;background:#1d2230}
+.wc-genre-bar i{display:block;height:100%}
+.wc-legend{display:flex;flex-wrap:wrap;gap:3px 12px;margin-top:6px;font-size:11.5px;color:#a9b1c2}
+.wc-legend span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;background:var(--c);margin-right:5px}
+.wc-tone{font-size:12.5px;color:#c9cfdb;text-align:right;max-width:280px;line-height:1.5}
+.wc-dash{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}
+.wc-dash>.ext-app-card{margin:0}
+.wc-row{display:flex;align-items:flex-start;gap:8px;padding:6px 0;border-top:1px dashed #232836;font-size:13px;line-height:1.5}
+.wc-row:first-of-type{border-top:0;padding-top:0}
+.wc-row-main{flex:1;min-width:0;overflow-wrap:anywhere}
+.wc-row-meta{flex:none;font-size:11px;color:#6b7386;padding-top:2px;white-space:nowrap}
+.wc-subj{display:inline-block;font-size:11px;color:#9aa2b3;background:#1a1f2b;border:1px solid #262c3a;border-radius:6px;padding:0 6px;margin-right:6px;vertical-align:1px}
+.wc-ck{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-top:1px dashed #232836}
+.wc-ck:first-of-type{border-top:0;padding-top:0}
+.wc-dial{flex:none;width:30px;height:30px;border-radius:50%;background:conic-gradient(var(--tone) calc(var(--pct) * 1%),#1f2431 0);display:grid;place-items:center}
+.wc-dial::after{content:"";width:18px;height:18px;border-radius:50%;background:#161a23}
+.wc-ck-label{font-size:13px;font-weight:650;line-height:1.45}
+.wc-ck-text{font-size:12px;color:#a9b1c2;line-height:1.45;margin-top:1px}
+.wc-ck-meta{font-size:11px;color:#7d8597;margin-top:3px}
+.wc-facs{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.wc-fac{padding:11px 12px;border:1px solid #232836;border-radius:11px;background:#141821;display:flex;flex-direction:column;gap:5px;min-width:0}
+.wc-fac-top{display:flex;align-items:center;gap:6px}
+.wc-fac-name{flex:1;min-width:0;font-size:13.5px;font-weight:700;overflow-wrap:anywhere}
+.wc-fac-line{font-size:12px;color:#c9cfdb;line-height:1.5;overflow-wrap:anywhere}
+.wc-fac-line em{font-style:normal;color:#7d8597;margin-right:4px}
+.wc-meter{height:4px;border-radius:3px;background:#1d2230;overflow:hidden}
+.wc-meter i{display:block;height:100%;width:var(--pct);background:var(--ext-accent)}
+details.wc-more{margin-top:8px;border-top:1px dashed #232836;padding-top:6px}
+details.wc-more summary{cursor:pointer;font-size:12px;color:#8a93a6;list-style:none}
+details.wc-more summary::-webkit-details-marker{display:none}
+details.wc-more summary::before{content:"▸ ";color:#5f677a}
+details.wc-more[open] summary::before{content:"▾ "}
+details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px}
+.wc-empty{padding:14px 4px;text-align:center;color:#7d8597;font-size:12.5px;line-height:1.6}
+.wc-muted{font-size:12px;color:#6b7386}
+.wc-settings{max-width:820px;margin:0 auto}
+.wc-settings>.ext-app-card{margin-bottom:12px}
+.wc-set-row{display:grid;grid-template-columns:minmax(0,1fr) 210px;gap:14px;align-items:center;padding:9px 0;border-top:1px dashed #232836}
+.wc-set-row:first-of-type{border-top:0}
+.wc-set-label{font-size:13px}.wc-set-desc{font-size:11.5px;color:#6b7386;margin-top:2px}
+.wc-switch{display:flex;justify-content:flex-end}
+.wc-switch input{appearance:none;-webkit-appearance:none;width:38px;height:22px;border-radius:999px;background:#2a3040;position:relative;cursor:pointer;transition:background .15s;margin:0}
+.wc-switch input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#e8eaf0;transition:left .15s}
+.wc-switch input:checked{background:var(--ext-accent)}.wc-switch input:checked::after{left:19px}
+.wc-pre{white-space:pre-wrap;font-size:11.5px;line-height:1.5;margin:0;color:#c9cfdb;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.wc-pre-h{font-size:11.5px;font-weight:650;color:#9aa2b3;margin:10px 0 4px}
+.wc-pre-h:first-of-type{margin-top:0}
+.wc-danger{border-color:rgba(239,68,68,.5)!important;color:#fca5a5!important}
+@media (max-width:900px){.wc-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.wc-dash{grid-template-columns:1fr}.wc-genre{grid-template-columns:1fr;gap:8px}.wc-tone{text-align:left;max-width:none}.wc-set-row{grid-template-columns:1fr}}
+`;
+  const WC_GENRES = Object.freeze({
+    fantasy: ['판타지', '#a78bfa'], scifi: ['SF', '#38bdf8'], horror: ['호러', '#f87171'], mystery: ['미스터리', '#fbbf24'],
+    romance: ['로맨스', '#f472b6'], action: ['액션', '#fb923c'], slice_of_life: ['일상', '#4ade80'], political: ['정치', '#94a3b8']
+  });
+  const WC_MODE_KO = Object.freeze({ light: '가볍게', balanced: '균형', heavy: '강하게' });
+  // Genre weights as shares of 100, strongest first.
+  const genreShares = (state) => {
+    const entries = Object.entries(state?.genre?.weights || {}).filter(([, w]) => Number(w) > 0).sort((a, b) => b[1] - a[1]);
+    const total = entries.reduce((n, [, w]) => n + Number(w), 0);
+    if (!total) return [];
+    return entries.map(([g, w]) => {
+      const [label, color] = WC_GENRES[g] || [g.replace(/_/g, ' '), '#64748b'];
+      return { id: g, label, color, pct: Math.round((Number(w) / total) * 100) };
+    });
+  };
+
   const factory = async (sdk) => {
     const settings = () => sdk.settings.getAll();
     const cache = new Map();
@@ -1242,7 +1517,7 @@
       if (!before.rules.length && !Object.keys(before.regions).length) return { ok: true, skipped: 'no-evidence' };
       const turns = (await sdk.memory.getTurns({ scopeId, limit: 12 }).catch(() => [])).map(turnViewOf).filter(t => t.summary).map(t => `T${t.turnIdx}${t.packet.loc ? ` @ ${t.packet.loc}` : ''}: ${compactText(t.summary, 160)}`);
       const episodes = (await sdk.memory.getEpisodes({ scopeId, limit: 6 }).catch(() => [])).map(e => compactText(e?.packet?.s || e?.summary || '', 160)).filter(Boolean);
-      const res = await sdk.llm.call(WORLD_ANALYSIS_SYSTEM, evidenceText(before, turns, episodes), { maxTokens: 1200, label: 'world-core:codex', domain: 'worldCore' });
+      const res = await sdk.llm.call(WORLD_ANALYSIS_SYSTEM, evidenceText(before, turns, episodes), { maxTokens: 1200, label: 'world-core:codex', domain: 'worldCore', title: '세계 코덱스 정리' });
       const parsed = parseLooseJson(res?.content ?? res?.text ?? res);
       if (!parsed) throw new Error('codex: model did not return JSON');
       return mutate(scopeId, (st) => {
@@ -1310,7 +1585,7 @@
 
     const selfCheck = async () => {
       const probe = emptyState('__selfcheck__');
-      const cfg = { ...settings(), offscreenMode: 'recently_exited' };
+      const cfg = settings();
       ingestTurn(probe, turnViewOf({ id: 'p1', turnIdx: 1, packet: { s: 'The guild sealed the gate.', loc: 'Old Town > Bell Square', cast: ['Eris', 'Jihun'], axes: { W: [{ key: 'Bell Square', text: 'curfew after midnight' }], P: [{ key: 'Open the gate', text: 'before midnight' }] } } }), cfg);
       ingestTurn(probe, turnViewOf({ id: 'p2', turnIdx: 2, packet: { s: 'Eris climbs alone.', loc: 'Old Town > Bell Tower', cast: ['Eris'], axes: { W: [{ key: 'Bell Tower', text: 'thick fog' }] } } }), cfg);
       const blocks = buildPromptBlocks(probe, { promptMode: 'balanced', promptBudgetChars: 1400 }, {});
@@ -1318,7 +1593,6 @@
         regions: Boolean(probe.regions['bell square']) && probe.regions['bell square'].parent === 'Old Town',
         rules: probe.rules.some(r => r.kind === 'rule') && probe.rules.some(r => r.kind === 'condition'),
         clocks: probe.clocks.length === 1 && probe.clocks[0].status === 'open',
-        offscreen: Boolean(probe.offscreen.jihun),
         prompt: blocks.live.includes('[World Core Live]'),
         connected: sdk.transport === 'link' ? sdk.isConnected() === true : true
       };
@@ -1341,99 +1615,307 @@
     sdk.services.provide('worldCore', api);
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_WorldCoreAPI = api;
 
-    // ── App (rendered in this plugin's own container) ──
+    // ══════════════════════════════════════════════════════════════════════
+    // App (rendered in this plugin's own container)
+    // ══════════════════════════════════════════════════════════════════════
+    const ui = { view: 'main', confirm: '', lastCheck: null };
     const resolveAppScope = async (ctx = {}) => {
       if (ctx?.scopeId) return String(ctx.scopeId);
       const scope = await sdk.memory.getScope().catch(() => null);
       return textOf(scope?.scopeId || '') || 'global';
     };
-    const row = (left, right = '') => `<div class="ext-app-row"><span>${left}</span><span>${right}</span></div>`;
-    const card = (title, items, render, empty) => `<div class="ext-app-card"><h4>${title}</h4>${items.length ? items.map(render).join('') : `<div class="ext-app-sub">${empty}</div>`}</div>`;
+    const applyOpenCtx = (ctx) => {
+      if (!ctx || typeof ctx !== 'object' || ctx.__wcApplied) return;
+      ctx.__wcApplied = true;
+      if (!ctx.tab) return;
+      ui.view = ['settings', 'controls'].includes(String(ctx.tab)) ? 'settings' : 'main';
+      ui.confirm = '';
+    };
+    const openClocksOf = (st) => st.clocks.filter(c => c.status === 'open')
+      .sort((a, b) => (b.lastSeen - a.lastSeen) || (b.ticks - a.ticks) || (a.openedAt - b.openedAt));
+    const currentRegionOf = (st) => st.regions[normalizeKey(st.meta.lastLoc)] || null;
+    const codexRegionsOf = (st) => new Map(ensureArray(st.codex?.regions).filter(r => r?.name).map(r => [normalizeKey(r.name), r]));
+    const empty = (text) => `<div class="wc-empty">${text}</div>`;
+    const more = (items, render, label, wrap = '') => (items.length
+      ? `<details class="wc-more"><summary>${label}</summary>${wrap ? `<div class="${wrap}">` : ''}${items.map(render).join('')}${wrap ? '</div>' : ''}</details>`
+      : '');
+
+    // ── 현황: the scene right now, as a status window ──
+    const hudHtml = (st) => {
+      const last = Number(st.meta.lastTurnIdx || 0);
+      const here = currentRegionOf(st);
+      const codex = st.codex || {};
+      const clocks = openClocksOf(st);
+      // Conditions of the current place first, then recent ones nearby (named).
+      const seen = new Set();
+      const condList = [
+        ...ensureArray(here?.conditions).slice().reverse().map(c => ({ text: c.text, where: '' })),
+        ...st.rules.filter(r => r.kind === 'condition' && last - r.turnIdx <= 3).sort((a, b) => b.turnIdx - a.turnIdx)
+          .map(r => ({ text: r.text, where: here && regionFor(st, r.subject)?.key === here.key ? '' : r.subject }))
+      ].filter(c => normalizeKey(c.text) && !seen.has(normalizeKey(c.text)) && seen.add(normalizeKey(c.text))).slice(0, 2);
+      const shares = genreShares(st);
+      const tone = textOf(codex.tone || '') || shares.slice(0, 2).map(g => g.label).join(' · ');
+      const stat = (label, value, sub = '') => `<div class="wc-stat"><span class="wc-k">${label}</span><div class="wc-stat-v${value ? '' : ' is-empty'}">${value || '—'}</div>${sub ? `<div class="wc-stat-sub">${sub}</div>` : ''}</div>`;
+      const top = clocks[0];
+      const lines = [
+        codex.summary ? ['🧭 세계 초점', escHtml(codex.summary)] : null,
+        ...st.events.filter(e => last - e.turnIdx <= 6).slice(-2).reverse().map(e => ['🌐 세계 사건', `${escHtml(e.subject)} — ${escHtml(e.text)} <span class="wc-muted">T${e.turnIdx}</span>`]),
+        codex.forecast ? ['🔮 전망', escHtml(codex.forecast)] : null,
+        ensureArray(codex.warnings).length ? ['⚠ 주의', escHtml(codex.warnings.slice(0, 2).join(' · '))] : null
+      ].filter(Boolean);
+      const marks = st.timeline.marks.slice(-5);
+      const trail = marks.length > 1
+        ? `<div class="wc-trail"><span class="wc-k">최근 흐름</span>${marks.map((m, i) => `<span class="wc-step${i === marks.length - 1 ? ' is-now' : ''}"><b>T${m.turnIdx}</b>${escHtml([m.time, m.loc].filter(Boolean).join(' · ') || '—')}</span>`).join('<span class="wc-arrow">→</span>')}</div>`
+        : '';
+      return `<div class="wc-hud">
+        <div class="wc-hud-top">
+          <div><span class="wc-k">📍 지금 있는 곳</span><div class="wc-place">${escHtml(st.meta.lastLoc || '아직 기록된 장소가 없습니다')}</div>${here?.parent ? `<div class="wc-path">${escHtml(here.parent)} › ${escHtml(here.name)}</div>` : ''}</div>
+          <div class="wc-clock"><span class="wc-k">🕰 장면 시간 · T${last}</span><div class="wc-time">${escHtml(st.timeline.current || '—')}</div>${st.timeline.calendar ? `<div class="wc-cal">📅 ${escHtml(st.timeline.calendar)}</div>` : ''}</div>
+        </div>
+        <div class="wc-stats">
+          ${stat('👥 함께 있는 인물', ensureArray(here?.cast).length ? here.cast.slice(0, 6).map(n => `<span class="wc-chip">${escHtml(n)}</span>`).join('') : '')}
+          ${stat('🌫 지금 환경', condList.map(c => `${escHtml(c.text)}${c.where && normalizeKey(c.where) !== 'world' ? ` <span class="wc-muted">· ${escHtml(c.where)}</span>` : ''}`).join('<br>'))}
+          ${stat('⏳ 가장 급한 기한', top ? escHtml(top.label) : '', top ? `${top.lastSeen === last ? '<span class="wc-chip is-hot">이번 턴 압박</span>' : ''}T${top.openedAt}부터${clocks.length > 1 ? ` · 외 ${clocks.length - 1}개 진행 중` : ''}` : '')}
+          ${stat('🎭 장르 · 톤', escHtml(tone), shares.length ? shares.slice(0, 3).map(g => `${escHtml(g.label)} ${g.pct}%`).join(' · ') : '')}
+        </div>
+        ${lines.length ? `<div class="wc-lines">${lines.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('')}</div>` : ''}
+        ${trail}
+      </div>`;
+    };
+
+    // ── 지역: one card per place ──
+    const regionCard = (st, r, codexRegions) => {
+      const isNow = normalizeKey(st.meta.lastLoc) === r.key;
+      const c = codexRegions.get(r.key);
+      const cond = r.conditions[r.conditions.length - 1];
+      const children = Object.values(st.regions).filter(x => normalizeKey(x.parent) === r.key).map(x => x.name);
+      const visits = Math.max(0, Number(r.visits || 0));
+      return `<div class="wc-region${isNow ? ' is-now' : ''}">
+        <div class="wc-region-top"><span class="wc-region-name">${escHtml(r.name)}</span>${isNow ? '<span class="wc-chip is-now">📍 지금</span>' : ''}</div>
+        ${r.parent ? `<div class="wc-region-parent">› ${escHtml(r.parent)}</div>` : ''}
+        ${c?.summary ? `<div class="wc-region-desc">${escHtml(c.summary)}</div>` : ''}
+        ${cond ? `<div class="wc-region-cond">🌫 ${escHtml(cond.text)}</div>` : ''}
+        ${children.length ? `<div>${children.slice(0, 4).map(n => `<span class="wc-chip">${escHtml(n)}</span>`).join('')}${children.length > 4 ? `<span class="wc-chip">+${children.length - 4}</span>` : ''}</div>` : ''}
+        ${!isNow && ensureArray(r.cast).length ? `<div class="wc-muted">👥 ${escHtml(r.cast.slice(0, 4).join(', '))}</div>` : ''}
+        <div class="wc-region-foot"><span>${visits ? `방문 ${visits}회` : '언급만 됨'} · T${r.firstSeen}${r.lastSeen !== r.firstSeen ? `–T${r.lastSeen}` : ''}</span><span class="wc-pips" title="방문 ${visits}회">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= visits ? 'is-on' : ''}"></i>`).join('')}</span></div>
+      </div>`;
+    };
+    const regionsHtml = (st) => {
+      const codexRegions = codexRegionsOf(st);
+      const here = normalizeKey(st.meta.lastLoc);
+      const list = Object.values(st.regions).sort((a, b) => ((b.key === here) - (a.key === here)) || (b.lastSeen - a.lastSeen) || (b.visits - a.visits));
+      const card = r => regionCard(st, r, codexRegions);
+      return `<section class="ext-app-card">
+        <div class="wc-h">🗺 지역 <small>최근에 머문 곳부터</small><span class="wc-act"><span class="wc-chip">${list.length}곳</span></span></div>
+        ${list.length ? `<div class="wc-regions">${list.slice(0, 12).map(card).join('')}</div>${more(list.slice(12), card, `${list.length - 12}곳 더`, 'wc-regions')}` : empty('아직 기록된 장소가 없습니다. 턴에 장소(LOC)가 나오면 카드가 생깁니다.')}
+      </section>`;
+    };
+
+    // ── 세계 질서: genre strip, three tiles, faction cards ──
+    const genreHtml = (st, cfg) => {
+      const shares = genreShares(st);
+      const tone = textOf(st.codex?.tone || '');
+      if (cfg.trackGenre === false && !tone) return '';
+      return `<section class="ext-app-card wc-genre">
+        <div class="wc-h">🎭 장르 · 톤</div>
+        <div>${shares.length ? `<div class="wc-genre-bar">${shares.map(g => `<i style="width:${g.pct}%;background:${g.color}" title="${escHtml(g.label)} ${g.pct}%"></i>`).join('')}</div><div class="wc-legend">${shares.slice(0, 5).map(g => `<span style="--c:${g.color}">${escHtml(g.label)} ${g.pct}%</span>`).join('')}</div>` : `<span class="wc-muted">${cfg.trackGenre === false ? '장르 추적이 꺼져 있습니다.' : '아직 장르 신호가 없습니다.'}</span>`}</div>
+        <div class="wc-tone">${tone ? `<span class="wc-chip is-ai">AI</span>${escHtml(tone)}` : ''}</div>
+      </section>`;
+    };
+    const clocksHtml = (st) => {
+      const last = Number(st.meta.lastTurnIdx || 0);
+      const open = openClocksOf(st);
+      const done = st.clocks.filter(c => c.status !== 'open').sort((a, b) => b.resolvedAt - a.resolvedAt);
+      const item = (c) => {
+        const gap = last - Number(c.lastSeen || 0);
+        const tone = gap <= 0 ? '#fb923c' : (gap <= 2 ? '#facc15' : '#64748b');
+        const pct = Math.round((Math.min(4, Math.max(1, Number(c.ticks || 1))) / 4) * 100);
+        return `<div class="wc-ck"><span class="wc-dial" style="--tone:${tone};--pct:${pct}" title="압박 ${c.ticks}회"></span><div style="flex:1;min-width:0">
+          <div class="wc-ck-label">${escHtml(c.label)}</div>${c.text ? `<div class="wc-ck-text">${escHtml(c.text)}</div>` : ''}
+          <div class="wc-ck-meta">${gap <= 0 ? '<span class="wc-chip is-hot">이번 턴</span>' : ''}T${c.openedAt}부터 · 압박 ${c.ticks}회${c.region ? ` · ${escHtml(c.region)}` : ''}</div></div></div>`;
+      };
+      return `<section class="ext-app-card">
+        <div class="wc-h">⏳ 기한 압력 <small>시간이 걸린 일</small><span class="wc-act"><span class="wc-chip">진행 ${open.length}</span></span></div>
+        ${open.length ? open.slice(0, 4).map(item).join('') : empty('지금 걸린 기한이 없습니다.')}
+        ${more(open.slice(4), item, `진행 중 ${open.length - 4}개 더`)}
+        ${more(done, c => `<div class="wc-row"><span class="wc-row-main">${escHtml(c.label)}</span><span class="wc-row-meta">해결 T${c.resolvedAt}</span></div>`, `해결됨 ${done.length}`)}
+      </section>`;
+    };
+    const rulesHtml = (st) => {
+      const laws = ensureArray(st.codex?.laws).map(text => ({ ai: true, text }));
+      const lawKeys = new Set(laws.map(l => normalizeKey(l.text)));
+      const tracked = st.rules.filter(r => r.kind === 'rule' && !lawKeys.has(normalizeKey(r.text))).sort((a, b) => (b.hits - a.hits) || (b.turnIdx - a.turnIdx));
+      const rows = [...laws, ...tracked];
+      const row = r => (r.ai
+        ? `<div class="wc-row"><span class="wc-row-main"><span class="wc-chip is-ai">AI</span>${escHtml(r.text)}</span></div>`
+        : `<div class="wc-row"><span class="wc-row-main">${normalizeKey(r.subject) && normalizeKey(r.subject) !== 'world' && !normalizeKey(r.text).includes(normalizeKey(r.subject)) ? `<span class="wc-subj">${escHtml(r.subject)}</span>` : ''}${escHtml(r.text)}</span><span class="wc-row-meta">${r.hits > 1 ? `×${r.hits} · ` : ''}T${r.turnIdx}</span></div>`);
+      return `<section class="ext-app-card">
+        <div class="wc-h">📜 세계 규칙 <small>바뀌지 않는 것</small><span class="wc-act"><span class="wc-chip">${rows.length}</span></span></div>
+        ${rows.length ? rows.slice(0, 6).map(row).join('') : empty('기록된 규칙이 없습니다.')}
+        ${more(rows.slice(6), row, `${rows.length - 6}개 더`)}
+      </section>`;
+    };
+    const conditionsHtml = (st) => {
+      const last = Number(st.meta.lastTurnIdx || 0);
+      const here = normalizeKey(st.meta.lastLoc);
+      const conds = st.rules.filter(r => r.kind === 'condition').sort((a, b) => b.turnIdx - a.turnIdx);
+      const row = (r) => {
+        const isHere = here && (normalizeKey(r.subject) === here || regionFor(st, r.subject)?.key === here);
+        return `<div class="wc-row"><span class="wc-row-main">${normalizeKey(r.subject) && normalizeKey(r.subject) !== 'world' ? `<span class="wc-subj">${escHtml(r.subject)}</span>` : ''}${escHtml(r.text)}</span><span class="wc-row-meta">${isHere ? '<span class="wc-chip is-now">지금 여기</span>' : (last - r.turnIdx <= 0 ? '이번 턴' : `T${r.turnIdx}`)}</span></div>`;
+      };
+      return `<section class="ext-app-card">
+        <div class="wc-h">🌫 환경 상태 <small>지금 변하는 것</small><span class="wc-act"><span class="wc-chip">${conds.length}</span></span></div>
+        ${conds.length ? conds.slice(0, 6).map(row).join('') : empty('기록된 환경 상태가 없습니다.')}
+        ${more(conds.slice(6), row, `${conds.length - 6}개 더`)}
+      </section>`;
+    };
+    const factionsHtml = (st, cfg) => {
+      const codexFactions = new Map(ensureArray(st.codex?.factions).filter(f => f?.name).map(f => [normalizeKey(f.name), f]));
+      const tracked = Object.values(st.factions).sort((a, b) => (b.mentions - a.mentions) || (b.lastSeen - a.lastSeen));
+      const trackedKeys = new Set(tracked.map(f => f.key));
+      const aiOnly = [...codexFactions.values()].filter(f => !trackedKeys.has(normalizeKey(f.name)));
+      const institutions = ensureArray(st.codex?.institutions).filter(i => i?.name && !trackedKeys.has(normalizeKey(i.name)));
+      const top = Math.max(1, ...tracked.map(f => Number(f.mentions || 0)));
+      const line = (k, v) => (v ? `<div class="wc-fac-line"><em>${k}</em>${escHtml(v)}</div>` : '');
+      const facCard = (f) => {
+        const c = codexFactions.get(f.key) || {};
+        const note = f.notes[f.notes.length - 1];
+        return `<div class="wc-fac"><div class="wc-fac-top"><span class="wc-fac-name">${escHtml(f.name)}</span><span class="wc-chip">${f.mentions}회</span></div>
+          <div class="wc-meter" style="--pct:${Math.round((Number(f.mentions || 0) / top) * 100)}%"><i></i></div>
+          ${line('목표', c.goal)}${line('입장', c.stance)}${note ? line('최근', note.text) : ''}
+          ${f.regions.length ? `<div>${f.regions.slice(-3).map(n => `<span class="wc-chip">${escHtml(n)}</span>`).join('')}</div>` : ''}
+          <div class="wc-muted">T${f.firstSeen}${f.lastSeen !== f.firstSeen ? `–T${f.lastSeen}` : ''}</div></div>`;
+      };
+      const aiCard = (f, kind) => `<div class="wc-fac"><div class="wc-fac-top"><span class="wc-fac-name">${escHtml(f.name)}</span><span class="wc-chip is-ai">${kind}</span></div>${kind === '기관' ? line('', f.summary) : `${line('목표', f.goal)}${line('입장', f.stance)}`}</div>`;
+      const cards = [...tracked.map(facCard), ...aiOnly.map(f => aiCard(f, 'AI 세력')), ...institutions.map(i => aiCard(i, '기관'))];
+      return `<section class="ext-app-card">
+        <div class="wc-h">🏛 세력 · 기관 <small>누가 세계를 움직이나</small><span class="wc-act"><span class="wc-chip">${cards.length}</span></span></div>
+        ${cards.length ? `<div class="wc-facs">${cards.slice(0, 8).join('')}</div>${more(cards.slice(8), x => x, `${cards.length - 8}개 더`, 'wc-facs')}` : empty(cfg.trackFactions === false ? '세력 추적이 꺼져 있습니다 (설정).' : '감지된 세력이 없습니다.')}
+      </section>`;
+    };
+
+    // ── 설정 ──
+    const settingControlHtml = (f, value) => {
+      const data = `data-ext-change="wc-setting" data-key="${escHtml(f.key)}"`;
+      if (f.type === 'boolean') return `<span class="wc-switch"><input type="checkbox" ${data}${value !== false ? ' checked' : ''} aria-label="${escHtml(f.label)}"></span>`;
+      if (f.type === 'select') return `<select class="ext-app-select" ${data}>${ensureArray(f.options).map(o => `<option value="${escHtml(o.value)}"${String(value) === String(o.value) ? ' selected' : ''}>${escHtml(o.label)}</option>`).join('')}</select>`;
+      if (f.type === 'number') return `<input class="ext-app-input" type="number" ${data} value="${escHtml(value)}"${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''}${f.step != null ? ` step="${f.step}"` : ''}>`;
+      return `<input class="ext-app-input" type="text" ${data} value="${escHtml(value ?? '')}">`;
+    };
+    const settingFromPayload = (payload) => {
+      const f = ensureArray(manifest.settings).find(x => x.key === payload.key);
+      if (!f) return { ok: false };
+      let v = payload.value;
+      if (f.type === 'boolean') v = v === true || v === 'true';
+      else if (f.type === 'number') {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return { ok: false, field: f };
+        v = Math.min(f.max ?? Infinity, Math.max(f.min ?? -Infinity, n));
+      } else if (f.type === 'select') {
+        if (!ensureArray(f.options).some(o => String(o.value) === String(v))) return { ok: false, field: f };
+      } else v = String(v ?? '');
+      return { ok: true, field: f, value: v };
+    };
+    const settingsHtml = (scopeId, st, cfg) => {
+      const sections = [];
+      ensureArray(manifest.settings).forEach((f) => {
+        const name = f.section || '일반';
+        let sec = sections.find(s => s.name === name);
+        if (!sec) { sec = { name, fields: [] }; sections.push(sec); }
+        sec.fields.push(f);
+      });
+      const preview = buildPromptBlocks(st, cfg, {});
+      const sc = ui.lastCheck;
+      const confirm = ui.confirm === 'clear'
+        ? '<button type="button" class="ext-app-btn wc-danger" data-ext-action="clear-scope">정말 초기화</button><button type="button" class="ext-app-btn" data-ext-action="wc-cancel">취소</button>'
+        : '<button type="button" class="ext-app-btn" data-ext-action="wc-confirm" data-target="clear">🗑 이 채팅 세계 기록 초기화</button>';
+      return `<div class="wc-settings">
+        <div class="ext-app-card"><div class="wc-h">🛠 동작<span class="wc-act"><button type="button" class="ext-app-btn" data-ext-action="wc-view" data-view="main">← 세계로 돌아가기</button></span></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="analyze">🤖 지금 AI 코덱스 정리</button>
+            <button type="button" class="ext-app-btn" data-ext-action="rebuild">🔄 장기기억으로 재구축</button>
+            <button type="button" class="ext-app-btn" data-ext-action="self-check">🔍 자가 진단</button>
+            ${confirm}
+          </div>
+          <div class="wc-muted" style="margin-top:8px">채팅 ${escHtml(scopeId)} · 마지막 턴 T${st.meta.lastTurnIdx} · AI 정리 ${st.meta.aiRuns}회${st.meta.lastAiTurn ? ` (마지막 T${st.meta.lastAiTurn})` : ''}</div>
+          <div class="wc-muted" style="margin-top:4px">재구축은 장기기억의 턴으로 지역·규칙·기한을 다시 만들고, AI 코덱스는 그대로 둡니다. AI 정리는 본체의 AI 연결(보조 모델 우선)을 씁니다.</div>
+          ${st.meta.lastError ? `<div class="wc-muted" style="margin-top:4px;color:#fca5a5">최근 오류: ${escHtml(st.meta.lastError)}</div>` : ''}
+          ${sc ? `<div style="margin-top:8px">${[sc.ok ? '✅ 정상' : '⚠️ 이상', ...Object.entries(sc.checks || {}).map(([k, v]) => `${v ? '✓' : '✕'} ${k}`)].map(x => `<span class="wc-chip">${escHtml(x)}</span>`).join('')}</div>` : ''}
+        </div>
+        ${sections.map(sec => `<div class="ext-app-card"><div class="wc-h">⚙ ${escHtml(sec.name)}</div>${sec.fields.map(f => `<div class="wc-set-row"><div><div class="wc-set-label">${escHtml(f.label || f.key)}</div>${f.description ? `<div class="wc-set-desc">${escHtml(f.description)}</div>` : ''}</div><div>${settingControlHtml(f, cfg[f.key])}</div></div>`).join('')}</div>`).join('')}
+        <div class="ext-app-card"><div class="wc-h">📎 주입 미리보기 <small>다음 응답에 들어갈 세계 블록</small></div>
+          ${preview.archive || preview.live
+            ? `${preview.archive ? `<div class="wc-pre-h">보관 · 세계 정전</div><pre class="wc-pre">${escHtml(preview.archive)}</pre>` : ''}${preview.live ? `<div class="wc-pre-h">실시간 · 장면 주변 압력</div><pre class="wc-pre">${escHtml(preview.live)}</pre>` : ''}`
+            : '<div class="wc-muted">지금 주입할 내용이 없습니다.</div>'}
+        </div>
+      </div>`;
+    };
+
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA World Core',
-      subtitle: '지역 · 세계 규칙 · 세력 · 기한 압력',
+      subtitle: '현황 · 지역 · 세계 질서',
       icon: '🌍',
       accent: '#34d399',
       order: 30,
       getBadge: async (ctx = {}) => {
         const st = await load(await resolveAppScope(ctx));
-        const open = st.clocks.filter(c => c.status === 'open').length;
-        return `지역 ${Object.keys(st.regions).length} · 규칙 ${st.rules.filter(r => r.kind === 'rule').length} · 기한 ${open}`;
+        return `지역 ${Object.keys(st.regions).length} · 규칙 ${st.rules.filter(r => r.kind === 'rule').length} · 기한 ${openClocksOf(st).length}`;
       },
       render: async (ctx = {}) => {
+        applyOpenCtx(ctx);
         const scopeId = await resolveAppScope(ctx);
         const st = await load(scopeId);
         const cfg = settings();
-        const regions = Object.values(st.regions).sort((a, b) => b.lastSeen - a.lastSeen);
-        const off = Object.values(st.offscreen).sort((a, b) => b.exitedAt - a.exitedAt);
-        const mapHtml = `
-          <div class="ext-app-kpis">
-            <div class="ext-app-kpi"><div class="ext-app-kpi-label">현재 장소</div><div class="ext-app-kpi-val" style="font-size:14px">${escHtml(st.meta.lastLoc || '-')}</div></div>
-            <div class="ext-app-kpi"><div class="ext-app-kpi-label">장면 시간</div><div class="ext-app-kpi-val" style="font-size:14px">${escHtml(st.timeline.current || '-')}</div></div>
-            <div class="ext-app-kpi"><div class="ext-app-kpi-label">지역</div><div class="ext-app-kpi-val">${regions.length}</div></div>
-          </div>
-          ${card('🗺 지역', regions.slice(0, 14), r => row(`<strong>${escHtml(r.name)}</strong>${r.parent ? ` <span class="ext-app-sub">(${escHtml(r.parent)})</span>` : ''}`, `${r.visits}회 방문 · T${r.lastSeen}${r.conditions.length ? ` · ${escHtml(r.conditions[r.conditions.length - 1].text)}` : ''}`), '아직 기록된 장소가 없습니다.')}
-          ${card('🕰 타임라인', st.timeline.marks.slice().reverse().slice(0, 10), m => row(`T${m.turnIdx}`, escHtml([m.time, m.loc].filter(Boolean).join(' @ '))), '시간 표시가 없습니다.')}
-          ${card('🚪 장면 밖 인물', off, o => row(escHtml(o.name), `T${o.exitedAt} 퇴장${o.lastLoc ? ` · ${escHtml(o.lastLoc)}` : ''}`), cfg.offscreenMode === 'off' ? '장면 밖 추적이 꺼져 있습니다.' : '최근 퇴장한 인물이 없습니다.')}`;
-        const rules = st.rules.filter(r => r.kind === 'rule').sort((a, b) => b.turnIdx - a.turnIdx);
-        const conds = st.rules.filter(r => r.kind === 'condition').sort((a, b) => b.turnIdx - a.turnIdx);
-        const facs = Object.values(st.factions).sort((a, b) => b.mentions - a.mentions);
-        const preview = buildPromptBlocks(st, cfg, {});
-        const rulesHtml = `
-          ${card('📜 세계 규칙', rules.slice(0, 12), r => row(`<strong>${escHtml(r.subject)}</strong> ${escHtml(r.text)}`, `T${r.turnIdx} · ×${r.hits}`), '기록된 규칙이 없습니다.')}
-          ${card('🌫 환경 상태', conds.slice(0, 10), r => row(`<strong>${escHtml(r.subject)}</strong> ${escHtml(r.text)}`, `T${r.turnIdx}`), '기록된 환경 상태가 없습니다.')}
-          ${card('⏳ 기한 압력', st.clocks, c => row(`${escHtml(c.label)}${c.text ? ` — ${escHtml(c.text)}` : ''}`, c.status === 'open' ? `진행 중 · T${c.openedAt}부터` : `해결 T${c.resolvedAt}`), '기한이 걸린 떡밥이 없습니다.')}
-          ${card('🏛 세력', facs.slice(0, 10), f => row(`<strong>${escHtml(f.name)}</strong>${f.notes.length ? ` ${escHtml(f.notes[f.notes.length - 1].text)}` : ''}`, `${f.mentions}회 · T${f.lastSeen}`), cfg.trackFactions === false ? '세력 추적이 꺼져 있습니다.' : '감지된 세력이 없습니다.')}
-          ${genreLineOf(st) ? `<div class="ext-app-card"><h4>🎭 장르 · 톤</h4><div class="ext-app-sub">${escHtml(genreLineOf(st, 5))}</div></div>` : ''}
-          ${st.codex ? `<div class="ext-app-card"><h4>🤖 AI 세계 코덱스 (T${st.codex.turnIdx})</h4>${[st.codex.summary ? row('요약', escHtml(st.codex.summary)) : '', st.codex.laws.length ? row('법칙', escHtml(st.codex.laws.join(' / '))) : '', st.codex.forecast ? row('전망', escHtml(st.codex.forecast)) : '', st.codex.warnings.length ? row('주의', escHtml(st.codex.warnings.join(' / '))) : ''].join('')}</div>` : ''}
-          ${preview.archive || preview.live ? `<div class="ext-app-card"><h4>📎 주입 미리보기</h4><pre style="white-space:pre-wrap;font-size:11.5px;margin:0">${escHtml([preview.archive, preview.live].filter(Boolean).join('\n\n'))}</pre></div>` : ''}`;
-        const controlsHtml = `
-          <div class="ext-app-card">
-            <h4>⚙ 제어 · 진단</h4>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
-              <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="analyze">🤖 지금 AI 코덱스 정리</button>
-              <button type="button" class="ext-app-btn" data-ext-action="rebuild">🔄 장기기억으로 재구축</button>
-              <button type="button" class="ext-app-btn" data-ext-action="self-check">🔍 자가 진단</button>
-              <button type="button" class="ext-app-btn" data-ext-action="clear-scope">🗑 이 채팅 세계 기록 초기화</button>
-            </div>
-            <div class="ext-app-sub" style="margin-top:8px">채팅 범위: ${escHtml(scopeId)} · 마지막 턴 T${st.meta.lastTurnIdx} · AI 정리 ${st.meta.aiRuns}회${st.meta.lastAiTurn ? ` (마지막 T${st.meta.lastAiTurn})` : ''}</div>
-            ${st.meta.lastError ? `<div class="ext-app-sub" style="margin-top:6px">최근 오류: ${escHtml(st.meta.lastError)}</div>` : ''}
-            <div class="ext-app-sub" style="margin-top:6px">설정은 LIBRA 허브의 확장 화면에서 바꿉니다. AI 정리는 본체의 AI 연결(보조 모델 우선)을 사용하며 기본으로 꺼져 있습니다.</div>
-          </div>`;
+        const headerBadges = [`채팅 ${scopeId}`, `T${st.meta.lastTurnIdx}`, `지역 ${Object.keys(st.regions).length}`, `진행 중 기한 ${openClocksOf(st).length}`, `주입 ${WC_MODE_KO[cfg.promptMode] || WC_MODE_KO.balanced}`, cfg.aiAnalysis === true ? 'AI 코덱스' : '자동 추적'];
+        const headerActions = [{ action: 'wc-view', label: '⚙ 설정', active: ui.view === 'settings', data: { view: ui.view === 'settings' ? 'main' : 'settings' }, title: '설정 · 동작 · 주입 미리보기' }];
+        if (ui.view === 'settings') return { headerBadges, headerActions, bodyHtml: `<style>${WC_CSS}</style>${settingsHtml(scopeId, st, cfg)}` };
         return {
-          headerBadges: [`채팅 ${scopeId}`, `T${st.meta.lastTurnIdx}`, `압력 ${cfg.promptMode || 'balanced'}`],
+          headerBadges,
+          headerActions,
           tabs: [
-            { id: 'map', label: '🗺 지도 · 타임라인', html: mapHtml },
-            { id: 'rules', label: '📜 규칙 · 세력 · 기한', html: rulesHtml },
-            { id: 'controls', label: '⚙ 제어 · 진단', html: controlsHtml }
+            { id: 'map', label: '🧭 현황 · 지역', html: `<style>${WC_CSS}</style><div class="wc">${hudHtml(st)}${regionsHtml(st)}</div>` },
+            { id: 'rules', label: '📜 세계 질서', html: `<style>${WC_CSS}</style><div class="wc">${genreHtml(st, cfg)}<div class="wc-dash">${clocksHtml(st)}${rulesHtml(st)}${conditionsHtml(st)}</div>${factionsHtml(st, cfg)}</div>` }
           ]
         };
       },
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await resolveAppScope(ctx);
-        if (action === 'analyze') {
-          try {
-            const res = await runAnalysis(scopeId, { force: true });
-            return { ok: res?.ok !== false, toast: res?.skipped ? `정리 건너뜀: ${res.skipped}` : `🤖 코덱스 정리 (법칙 ${Number(res?.laws || 0)} · 세력 ${Number(res?.factions || 0)})` };
-          } catch (err) {
-            await mutate(scopeId, (st) => { st.meta.lastError = String(err?.message || err); }).catch(() => undefined);
-            return { ok: false, toast: `정리 실패: ${String(err?.message || err)}` };
+        switch (action) {
+          case 'wc-view': ui.view = payload.view === 'settings' ? 'settings' : 'main'; ui.confirm = ''; return { ok: true };
+          case 'wc-confirm': ui.confirm = String(payload.target || ''); return { ok: true };
+          case 'wc-cancel': ui.confirm = ''; return { ok: true };
+          case 'wc-setting': {
+            const res = settingFromPayload(payload);
+            if (!res.ok) return { ok: false, toast: `⚠️ ${res.field?.label || '설정'} 값을 확인하세요.` };
+            await sdk.settings.set(res.field.key, res.value);
+            return { ok: true, toast: `⚙ ${res.field.label}: 저장됨` };
           }
+          case 'analyze': {
+            try {
+              const res = await runAnalysis(scopeId, { force: true });
+              return { ok: res?.ok !== false, toast: res?.skipped ? `정리 건너뜀: ${res.skipped === 'no-evidence' ? '아직 세계 기록이 없습니다' : res.skipped}` : `🤖 코덱스 정리 (법칙 ${Number(res?.laws || 0)} · 세력 ${Number(res?.factions || 0)})` };
+            } catch (err) {
+              await mutate(scopeId, (st) => { st.meta.lastError = String(err?.message || err); }).catch(() => undefined);
+              return { ok: false, toast: `정리 실패: ${String(err?.message || err)}` };
+            }
+          }
+          case 'rebuild': {
+            const res = await rebuild(scopeId);
+            return { ok: true, toast: `🔄 재구축 완료 (${Number(res?.turns || 0)}턴 · 지역 ${Number(res?.regions || 0)})` };
+          }
+          case 'clear-scope': {
+            await clearScope(scopeId);
+            ui.confirm = '';
+            return { ok: true, toast: '🗑 이 채팅의 World Core 기록을 지웠습니다.' };
+          }
+          case 'self-check': {
+            ui.lastCheck = await selfCheck();
+            return { ok: ui.lastCheck.ok, toast: ui.lastCheck.ok ? '✅ World Core 정상' : '⚠️ 진단 이상 감지' };
+          }
+          default:
+            return { ok: false, refresh: false, toast: `알 수 없는 동작: ${action}` };
         }
-        if (action === 'rebuild') {
-          const res = await rebuild(scopeId);
-          return { ok: true, toast: `🔄 재구축 완료 (${Number(res?.turns || 0)}턴 · 지역 ${Number(res?.regions || 0)})` };
-        }
-        if (action === 'clear-scope') {
-          await clearScope(scopeId);
-          return { ok: true, toast: '🗑 이 채팅의 World Core 기록을 지웠습니다.' };
-        }
-        if (action === 'self-check') {
-          const sc = await selfCheck();
-          return { ok: sc.ok, refresh: false, toast: sc.ok ? '✅ World Core 정상' : '⚠️ 진단 이상 감지' };
-        }
-        return { ok: false, refresh: false, toast: `알 수 없는 동작: ${action}` };
       }
     });
 

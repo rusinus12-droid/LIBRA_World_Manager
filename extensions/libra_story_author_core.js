@@ -2,14 +2,14 @@
 //@display-name LIBRA Story Author
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.0.0
+//@version 2.1.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_story_author_core.js
 //@allowed-ipc libra_world_manager
 
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.0.0">
+  // <libra-link-sdk version="1.2.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   //
@@ -35,15 +35,17 @@
   .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
   .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
   .ext-app-title{font-weight:700;font-size:15.5px}.ext-app-sub{font-size:12px;color:#9aa2b3}
-  .ext-app-hdr-actions{display:flex;gap:6px}
+  .ext-app-hdr-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
   .ext-app-btn{appearance:none;padding:6px 11px;border-radius:9px;border:1px solid #2e3545;background:#161a23;color:#e8eaf0;font:inherit;font-size:12.5px;cursor:pointer}
   .ext-app-btn:hover{background:#1b202b}.ext-app-btn.primary{background:var(--ext-accent);border-color:transparent;color:#151008;font-weight:700}
+  .ext-app-btn.is-active{border-color:var(--ext-accent);color:var(--ext-accent);background:color-mix(in srgb,var(--ext-accent) 12%,#161a23)}
   .ext-app-badges{display:flex;flex-wrap:wrap;gap:6px;padding:10px 18px 0}
   .ext-app-badge{padding:2px 9px;border-radius:999px;font-size:11.5px;border:1px solid #2e3545;color:#9aa2b3}
   .ext-app-tabs{display:flex;gap:4px;padding:10px 14px 0;border-bottom:1px solid #232836;overflow-x:auto}
   .ext-app-tab{appearance:none;padding:8px 13px;border:0;border-radius:9px 9px 0 0;background:transparent;color:#9aa2b3;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
   .ext-app-tab.is-active{color:#e8eaf0;box-shadow:inset 0 -2px 0 var(--ext-accent)}
-  .ext-app-body{flex:1;overflow:auto;padding:18px}
+  .ext-app-body{flex:1;overflow:auto;padding:18px;min-height:0}
+  .ext-app-body.is-flush{padding:0;overflow:hidden;display:flex}
   .ext-app-footer{padding:10px 18px;border-top:1px solid #232836;font-size:12px;color:#9aa2b3}
   .ext-app-card{background:#161a23;border:1px solid #232836;border-radius:13px;padding:14px;margin-bottom:12px}
   .ext-app-card h4{margin:0 0 10px;font-size:14px;font-weight:650}
@@ -55,6 +57,45 @@
   .ext-app-input:focus,.ext-app-select:focus{border-color:var(--ext-accent)}
   .ext-app-btn-primary{background:var(--ext-accent);border-color:transparent;color:#151008;font-weight:700}
   .ext-app-body .ext-app-sub{font-size:12.5px;color:#9aa2b3}
+  .ext-gauge{--pct:0%;--tone:var(--ext-accent);margin:10px 0}
+  .ext-gauge-top{display:flex;align-items:center;gap:7px;margin-bottom:6px;font-size:12.5px;min-height:20px}
+  .ext-gauge-name{color:#aab2c3;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ext-gauge-spacer{flex:1}
+  .ext-gauge-state{flex:none;padding:1px 8px;border-radius:999px;font-weight:700;font-size:11.5px;color:var(--tone);background:color-mix(in srgb,var(--tone) 15%,transparent);border:1px solid color-mix(in srgb,var(--tone) 42%,transparent)}
+  .ext-gauge-num{flex:none;font-variant-numeric:tabular-nums;font-weight:650;color:#e8eaf0;min-width:34px;text-align:right}
+  .ext-gauge-track{position:relative;height:9px;border-radius:999px;background:#0b0e14;border:1px solid #262c3a}
+  .ext-gauge-fill{position:absolute;top:0;bottom:0;left:0;width:var(--pct);border-radius:999px;background:var(--tone);transition:width .1s,left .1s,background .15s}
+  .ext-gauge.is-bipolar .ext-gauge-fill{left:min(50%,var(--pct));width:calc(max(50%,var(--pct)) - min(50%,var(--pct)))}
+  .ext-gauge.is-bipolar .ext-gauge-track::after{content:"";position:absolute;left:50%;top:-4px;bottom:-4px;width:1px;background:#3b4357}
+  .ext-gauge-track input[type=range]{-webkit-appearance:none;appearance:none;position:absolute;left:-7px;top:50%;width:calc(100% + 14px);height:24px;margin:-12px 0 0;padding:0;background:transparent;cursor:pointer}
+  .ext-gauge-track input[type=range]::-webkit-slider-runnable-track{height:24px;background:transparent}
+  .ext-gauge-track input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:5px;border-radius:50%;background:#f1f3f8;border:2px solid var(--tone);box-shadow:0 1px 5px rgba(0,0,0,.5)}
+  .ext-gauge-track input[type=range]::-moz-range-track{background:transparent}
+  .ext-gauge-track input[type=range]::-moz-range-thumb{width:11px;height:11px;border-radius:50%;background:#f1f3f8;border:2px solid var(--tone)}
+  .ext-gauge-track input[type=range]:focus-visible{outline:none}
+  .ext-gauge-track input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px color-mix(in srgb,var(--tone) 40%,transparent)}
+  .ext-gauge-ends{display:flex;justify-content:space-between;margin-top:4px;font-size:10.5px;color:#5f677a}
+  .ext-gauge-sub{margin-top:4px;font-size:11.5px;color:#7d8597}
+  .ext-app-live{margin:10px 18px 0;padding:9px 12px 10px;border:1px solid #2a3142;border-radius:12px;background:#0e1219;font-size:12.5px}
+  .ext-app-live:empty{display:none}
+  .ext-app-live.is-run{border-color:color-mix(in srgb,var(--ext-accent) 55%,#2a3142);background:color-mix(in srgb,var(--ext-accent) 7%,#0e1219)}
+  .ext-live-hd{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+  .ext-live-label{font-weight:700;color:#d5dae4}
+  .ext-live-count{padding:0 8px;border-radius:999px;font-size:11px;color:#9aa2b3;border:1px solid #2e3545}
+  .ext-live-count.is-run{color:var(--ext-accent);border-color:color-mix(in srgb,var(--ext-accent) 55%,transparent)}
+  .ext-live-apply{margin-left:auto;padding:3px 10px;font-size:11.5px}
+  .ext-live-row{display:grid;grid-template-columns:16px minmax(0,auto) minmax(0,1fr) auto;align-items:center;gap:8px;padding:3px 0}
+  .ext-live-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ext-live-state{color:#8a93a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ext-live-time{color:#8a93a6;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .ext-live-row.is-ok .ext-live-ico{color:#4ade80}.ext-live-row.is-err .ext-live-ico{color:#f87171}.ext-live-row.is-err .ext-live-state{color:#fca5a5}
+  .ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
+  .ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
+  .ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
+  .ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+  @keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
+  @keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
+  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
   .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
   .ext-app-toast.is-on{opacity:1}
   @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}}
@@ -244,13 +285,147 @@
               return Object.freeze({ getItem, setItem, removeItem, cloneScope, flush: async () => true });
           })();
 
+          // ── Live AI activity: every llm.call is tracked so the app can show what is being analysed ──
+          //   opts.title names the analysis (e.g. '인물 프로필 분석'); it falls back to opts.label.
+          const createAiActivity = () => {
+              const active = new Map();
+              const recent = [];
+              const listeners = new Set();
+              let seq = 0;
+              let stale = false;
+              const emit = () => listeners.forEach((fn) => { try { fn(); } catch (_) {} });
+              const start = (o = {}) => {
+                  const id = ++seq;
+                  const title = String(o?.title || o?.label || 'AI 분석').slice(0, 80);
+                  active.set(id, { id, title, startedAt: Date.now() });
+                  emit();
+                  return (ok, err) => {
+                      const it = active.get(id);
+                      if (!it) return;
+                      active.delete(id);
+                      recent.unshift({ ...it, ok: Boolean(ok), ms: Date.now() - it.startedAt, endedAt: Date.now(), error: ok ? '' : String(err?.message || err || '실패').slice(0, 140) });
+                      if (recent.length > 6) recent.length = 6;
+                      stale = true;
+                      emit();
+                  };
+              };
+              const track = async (o, run) => {
+                  const end = start(o);
+                  try {
+                      const res = await run();
+                      end(true);
+                      return res;
+                  } catch (err) {
+                      end(false, err);
+                      throw err;
+                  }
+              };
+              return {
+                  track,
+                  busy: () => active.size > 0,
+                  snapshot: () => ({ active: [...active.values()], recent: recent.slice(), stale }),
+                  clearStale: () => { stale = false; },
+                  subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); }
+              };
+          };
+          // The panel under the app header: running analyses with a timer, then the last results.
+          const aiLiveHtml = (snap, esc) => {
+              const t = Date.now();
+              const secs = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}초`;
+              const ago = (ms) => (ms < 60000 ? '방금' : (ms < 3600000 ? `${Math.floor(ms / 60000)}분 전` : `${Math.floor(ms / 3600000)}시간 전`));
+              const act = snap?.active || [];
+              const rec = (snap?.recent || []).filter(r => t - r.endedAt < 30 * 60000).slice(0, act.length ? 2 : 3);
+              if (!act.length && !rec.length) return '';
+              const running = act.map(a => `<div class="ext-live-row is-run"><span class="ext-live-dot"></span><span class="ext-live-title">${esc(a.title)}</span><span class="ext-live-state">AI 응답 기다리는 중</span><span class="ext-live-time">${secs(t - a.startedAt)}</span></div><div class="ext-live-bar"><i></i></div>`).join('');
+              const done = rec.map(r => `<div class="ext-live-row ${r.ok ? 'is-ok' : 'is-err'}"><span class="ext-live-ico">${r.ok ? '✓' : '✕'}</span><span class="ext-live-title">${esc(r.title)}</span><span class="ext-live-state">${r.ok ? '완료' : esc(r.error)}</span><span class="ext-live-time">${secs(r.ms)} · ${ago(t - r.endedAt)}</span></div>`).join('');
+              const apply = !act.length && snap?.stale ? '<button type="button" class="ext-app-btn ext-live-apply" data-ext-win-action="refresh">↻ 결과 반영</button>' : '';
+              return `<div class="ext-live-hd"><span class="ext-live-label">🧠 AI 분석</span><span class="ext-live-count${act.length ? ' is-run' : ''}">${act.length ? `진행 중 ${act.length}건` : '대기 중'}</span>${apply}</div>${running}${done}`;
+          };
+          // Repaints only the panel, once a second while something runs; the rest of the app is left alone.
+          const bindAiLive = (activity, getRoot, esc) => {
+              let timer = null;
+              const paint = () => {
+                  const node = getRoot()?.querySelector?.('[data-ext-live="ai"]');
+                  if (node) {
+                      const snap = activity.snapshot();
+                      node.innerHTML = aiLiveHtml(snap, esc);
+                      node.className = `ext-app-live${snap.active.length ? ' is-run' : ''}`;
+                  }
+                  if (activity.busy() && !timer) timer = setInterval(paint, 1000);
+                  if (!activity.busy() && timer) { clearInterval(timer); timer = null; }
+              };
+              const unsub = activity.subscribe(paint);
+              paint();
+              return () => { unsub(); if (timer) clearInterval(timer); timer = null; };
+          };
+          const aiActivity = createAiActivity();
+
           // ── App shell rendered inside this plugin's own container ──
           const appShell = (() => {
               const OVERLAY_ID = `libra-link-app-${extId.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+              // Shell features (same as the core's in-realm overlay):
+              //   view.headerActions: [{ action, label, active, primary, title, data }] → buttons in the top bar
+              //   view.flush: body without padding (the app lays out its own scrolling panes)
+              //   data-ext-scroll="key": scroll position kept across re-renders while the key stays the same
+              //   data-ext-change="action": dispatch on change with { ...dataset, value }
+              //   .ext-gauge[data-ext-gauge-box] + input[type=range]: live repaint (data-ext-scale, data-ext-gauge-fmt)
+              //   [data-ext-live="ai"]: live AI analysis panel, repainted in place while sdk.llm.call runs
+              const headerActionsHtml = (view) => (Array.isArray(view?.headerActions) ? view.headerActions.filter(a => a && a.action) : []).map((a) => {
+                  const data = Object.entries(a.data && typeof a.data === 'object' ? a.data : {})
+                      .map(([k, v]) => ` data-${esc(String(k).replace(/[^a-z0-9-]/gi, '').toLowerCase())}="${esc(v)}"`).join('');
+                  return `<button type="button" class="ext-app-btn${a.active ? ' is-active' : ''}${a.primary ? ' primary' : ''}" data-ext-action="${esc(a.action)}"${data}${a.title ? ` title="${esc(a.title)}"` : ''}>${esc(a.label || a.action)}</button>`;
+              }).join('');
+              const collectPayload = (node, scopeEl) => {
+                  const payload = {};
+                  for (const [k, v] of Object.entries(node?.dataset || {})) if (k !== 'extAction' && k !== 'extChange') payload[k] = v;
+                  try {
+                      (scopeEl?.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
+                          const name = f.getAttribute('name');
+                          if (name) payload[name] = f.type === 'checkbox' ? Boolean(f.checked) : f.value;
+                      });
+                  } catch (_) {}
+                  return payload;
+              };
+              const memoScroll = (root) => {
+                  const memo = {};
+                  try { (root?.querySelectorAll?.('[data-ext-scroll]') || []).forEach((n) => { memo[n.getAttribute('data-ext-scroll')] = Number(n.scrollTop || 0); }); } catch (_) {}
+                  return memo;
+              };
+              const restoreScroll = (root, memo = {}) => {
+                  try {
+                      (root?.querySelectorAll?.('[data-ext-scroll]') || []).forEach((n) => {
+                          const top = memo[n.getAttribute('data-ext-scroll')];
+                          if (top) n.scrollTop = top;
+                      });
+                  } catch (_) {}
+              };
+              const paintFromInput = (input) => {
+                  if (!input || String(input.type || '') !== 'range') return;
+                  const box = input.closest?.('[data-ext-gauge-box]');
+                  if (!box) return;
+                  const min = Number(input.min || 0);
+                  const max = Number(input.max || 100);
+                  const v = Number(input.value);
+                  const pct = max > min ? Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100)) : 0;
+                  box.style?.setProperty?.('--pct', `${pct}%`);
+                  const fmt = box.getAttribute?.('data-ext-gauge-fmt') || '';
+                  const num = box.querySelector?.('[data-ext-gauge-num]');
+                  if (num) num.textContent = fmt === 'signed' ? `${v > 0 ? '+' : ''}${v}` : (fmt === 'of' ? `${v}/${max}` : (fmt === 'pct' ? `${v}%` : String(v)));
+                  let scale = null;
+                  try { scale = JSON.parse(box.getAttribute?.('data-ext-scale') || 'null'); } catch (_) {}
+                  if (Array.isArray(scale) && scale.length) {
+                      let hit = scale[0];
+                      for (const sc of scale) if (Number(sc?.[0]) <= v) hit = sc;
+                      const label = box.querySelector?.('[data-ext-gauge-label]');
+                      if (label) label.textContent = String(hit?.[1] ?? '');
+                      if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
+                  }
+              };
               const close = async () => {
                   const doc = getDoc();
                   doc?.getElementById?.(OVERLAY_ID)?.remove?.();
                   if (appState?.escHandler) { try { doc?.removeEventListener?.('keydown', appState.escHandler, true); } catch (_) {} }
+                  try { appState?.unbindLive?.(); } catch (_) {}
                   appState = null;
                   try { await api()?.hideContainer?.(); } catch (_) {}
                   return true;
@@ -264,12 +439,16 @@
                   const active = tabs.find(t => t.id === preferredTab)?.id || tabs[0]?.id || '';
                   appState.activeTab = active;
                   const body = tabs.length ? String(tabs.find(t => t.id === active)?.html || '') : String(view.bodyHtml || '<div class="ext-app-card">표시할 데이터가 없습니다.</div>');
+                  const scrollMemo = memoScroll(el);
+                  const liveSnap = aiActivity.snapshot();
+                  aiActivity.clearStale();
                   el.innerHTML = `<style>${APP_SHELL_CSS}</style>
                       <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                           <div class="ext-app-hdr">
                               <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
                                   <div><div class="ext-app-title">${esc(view.title || appSpec.title || manifest.name || extId)}</div>${appSpec.subtitle ? `<div class="ext-app-sub">${esc(appSpec.subtitle)}</div>` : ''}</div></div>
                               <div class="ext-app-hdr-actions">
+                                  ${headerActionsHtml(view)}
                                   <button type="button" class="ext-app-btn" data-ext-win-action="refresh">새로고침</button>
                                   <button type="button" class="ext-app-btn" data-ext-win-action="open-main">← LIBRA</button>
                                   <button type="button" class="ext-app-btn" data-ext-win-action="close" aria-label="닫기">✕</button>
@@ -277,11 +456,13 @@
                           </div>
                           ${connected ? '' : '<div class="ext-app-badges"><span class="ext-app-badge">LIBRA 본체와 연결되지 않음 · 저장된 데이터만 표시</span></div>'}
                           ${badges.length ? `<div class="ext-app-badges">${badges.map(b => `<span class="ext-app-badge">${esc(b)}</span>`).join('')}</div>` : ''}
+                          <div class="ext-app-live${liveSnap.active.length ? ' is-run' : ''}" data-ext-live="ai">${aiLiveHtml(liveSnap, esc)}</div>
                           ${tabs.length ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === active ? ' is-active' : ''}" data-ext-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>` : ''}
-                          <div class="ext-app-body">${body}</div>
+                          <div class="ext-app-body${view.flush ? ' is-flush' : ''}" data-ext-scroll="@body:${esc(active)}">${body}</div>
                           ${view.footerHtml ? `<div class="ext-app-footer">${view.footerHtml}</div>` : ''}
                           <div class="ext-app-toast" data-ext-toast="1"></div>
                       </div>`;
+                  restoreScroll(el, scrollMemo);
                   return { view, tabs, badges, active };
               };
               const toast = (msg) => {
@@ -308,21 +489,28 @@
                   const node = t?.closest?.('[data-ext-action]');
                   const action = node?.getAttribute?.('data-ext-action') || '';
                   if (!action || typeof appSpec?.onAction !== 'function') return;
-                  const payload = {};
-                  for (const [k, v] of Object.entries(node.dataset || {})) if (k !== 'extAction') payload[k] = v;
-                  const scopeEl = node.closest?.('[data-ext-form]') || appState.el;
-                  (scopeEl.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
-                      const name = f.getAttribute('name');
-                      if (name) payload[name] = f.type === 'checkbox' ? Boolean(f.checked) : f.value;
-                  });
+                  await runAction(action, collectPayload(node, node.closest?.('[data-ext-form]') || appState.el));
+              };
+              const runAction = async (action, payload) => {
                   try {
                       const res = await appSpec.onAction(action, payload, appState.ctx);
-                      if (res?.refresh !== false) await render(appState?.activeTab || '');
+                      if (res?.refresh !== false && appState) await render(appState.activeTab || '');
                       if (res?.toast) toast(res.toast);
                   } catch (err) {
                       toast(`오류: ${err?.message || err}`);
                   }
               };
+              const onChange = async (event) => {
+                  if (!appState || typeof appSpec?.onAction !== 'function') return;
+                  const t = event?.target;
+                  const node = t?.closest?.('[data-ext-change]');
+                  const action = node?.getAttribute?.('data-ext-change') || '';
+                  if (!action) return;
+                  const payload = collectPayload(node, node.closest?.('[data-ext-form]') || null);
+                  payload.value = t?.type === 'checkbox' ? Boolean(t.checked) : t?.value;
+                  await runAction(action, payload);
+              };
+              const onInput = (event) => paintFromInput(event?.target);
               const open = async (ctx = {}) => {
                   if (!appSpec) return { ok: false, reason: 'no_app' };
                   const doc = getDoc();
@@ -335,11 +523,14 @@
                   el.id = OVERLAY_ID;
                   el.className = 'libra-ext-app-overlay';
                   el.addEventListener('click', onClick);
+                  el.addEventListener('change', onChange);
+                  el.addEventListener('input', onInput);
                   const escHandler = (ev) => { if (ev?.key === 'Escape') void close(); };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
                   appState = { el, ctx: { ...ctx }, activeTab: '', escHandler };
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
+                  if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
                   try { await api()?.showContainer?.('fullscreen'); } catch (_) {}
                   return { ok: true, title: rendered?.view?.title || appSpec.title, tabs: (rendered?.tabs || []).map(t => ({ id: t.id, label: t.label })) };
               };
@@ -403,7 +594,9 @@
                   getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o])
               }),
               llm: Object.freeze({
-                  call: (system, user, o = {}) => request('llm.call', [system, user, o], Math.max(30000, Number(o?.timeoutMs || 0) + 5000, 180000)),
+                  call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(30000, Number(o?.timeoutMs || 0) + 5000, 180000))),
+                  // { active: [{ title, startedAt }], recent: [{ title, ok, ms, endedAt, error }] } for this plugin's AI calls
+                  activity: () => aiActivity.snapshot(),
                   getStatus: () => request('llm.getStatus', [])
               }),
               embedding: Object.freeze({
@@ -655,7 +848,7 @@
 
   const PLUGIN_ID = 'libra.story.author';
   const PLUGIN_NAME = 'LIBRA Story Author';
-  const PLUGIN_VERSION = '2.0.0';
+  const PLUGIN_VERSION = '2.1.0';
   const STATE_KEY = 'state';
   const LEGACY_STATE_PREFIX = 'LIBRA_STORY_LEDGER_X_V1::';
   const LEDGER_LIMITS = Object.freeze({ conflicts: 32, consequences: 48, payoffs: 48, sceneDeltas: 24, themes: 16 });
@@ -701,6 +894,7 @@
     'You do not execute the scene yourself; you prepare the story plan, open tensions, continuity locks and next beats that the Director will execute.',
     'Do not finalize canon changes, retcons, user persona feelings, user persona consent or hard scene outcomes. Mark risky changes as guardrails or open questions.',
     'If the user input is empty, do not wait passively. Continue the current scene and force one meaningful narrative beat using existing context.',
+    'Write every value in the language of the story data (user input, turn summaries, memory). The user message names that language; never default to English.',
     'Respond only as JSON: {"currentArc":"","narrativeGoal":"","scenePhase":"setup|development|escalation|turning_point|aftermath|transition","activeTensions":[""],"primaryTension":"","openQuestions":[""],"payoffCandidates":[""],"recommendedBeatType":"dialogue|decision|reveal|confrontation|intimacy|interruption|consequence|transition","nextBeats":[""],"beatReason":"","escalationDelta":0,"guardrails":[""],"doNotResolveYet":[""],"relationStateSignals":[""],"environmentPressures":[""],"focusCharacters":[""],"recentDecisions":[""],"userIntentAlignment":""}'
   ].join('\n');
 
@@ -711,6 +905,7 @@
     'Do not create required outcomes that ignore, override or pre-decide the current user input. Preserve user persona agency, consent, feelings and decisions.',
     'Focus on directorial control: pacing, mandatory beats, forbidden moves, pressure and concrete execution.',
     'Do not write prose. Do not summarize vaguely. Create forceful, actionable supervision.',
+    'Write every value in the same language as the Story Author plan and the story data. The user message names that language; never translate into English.',
     'Respond only as JSON: {"sceneMandate":"","executionMode":"subtle|balanced|forceful|absolute","beatTypeToExecute":"","requiredOutcomes":[""],"forbiddenMoves":[""],"emphasis":[""],"stagingInstructions":[""],"dialogueInstructions":[""],"pacingInstructions":[""],"continuityLocks":[""],"authorPlanInputs":[""],"targetPacing":"","pressureLevel":"","focusCharacters":[""],"endingRequirement":""}'
   ].join('\n');
 
@@ -1164,8 +1359,7 @@
       ...ensureArray(story?.openQuestions).map(label => ({ label, kind: 'openQuestion', source: 'storyAuthor' })),
       ...ensureArray(story?.payoffCandidates).map(label => ({ label, kind: 'payoffCandidate', source: 'storyAuthor' })),
       ...ensureArray(story?.doNotResolveYet).map(label => ({ label, kind: 'doNotResolveYet', source: 'storyAuthor' })),
-      ...ensureArray(director?.continuityLocks).map(label => ({ label, kind: 'continuityLock', source: 'director' })),
-      ...ensureArray(director?.forbiddenMoves).map(label => ({ label, kind: 'doNotResolveYet', source: 'director' }))
+      ...ensureArray(director?.continuityLocks).map(label => ({ label, kind: 'continuityLock', source: 'director' }))
     ].map(item => normalizePayoff({ ...item, priority: scorePayoff(item.kind), turnIndex, sourceMessageIds })).filter(item => item.label);
     const deltaSummary = compactText([
       story?.scenePhase ? `Scene phase: ${story.scenePhase}` : '',
@@ -1388,33 +1582,150 @@
     };
   };
 
-  const buildHeuristicPlan = (payload, prev, mode) => {
-    const nextBeats = [];
-    if (payload.focusCharacters.length > 0) nextBeats.push(`${payload.focusCharacters[0]} should take a concrete action that changes the scene.`);
-    if (payload.relationLines.length > 0) nextBeats.push('Let relationship tension shift through dialogue or a small decision, not exposition.');
-    if (payload.worldLines.length > 0) nextBeats.push('Use the current world state as an active pressure on the scene.');
-    if (payload.isEmptyInput) {
-      nextBeats.push('The user gave no new input, so continue from the current scene and move it forward by one clear beat.');
-      nextBeats.push('Do not stall in static atmosphere; make someone act, decide, reveal, interrupt, or shift the relationship.');
+  // ── Story language ──
+  // Plans and directions are written in the story's own language (the turn data), never forced into English.
+  const STORY_LANGS = Object.freeze({ ko: 'Korean (한국어)', ja: 'Japanese (日本語)', zh: 'Chinese (中文)', en: 'English' });
+  const detectStoryLang = (texts = []) => {
+    const s = ensureArray(texts).map(t => String(t || '')).join(' ');
+    const count = re => (s.match(re) || []).length;
+    const hangul = count(/[가-힣]/g);
+    const kana = count(/[぀-ヿ]/g);
+    const han = count(/[一-鿿]/g);
+    const latin = count(/[A-Za-z]/g);
+    if (hangul >= 4 && hangul * 3 >= latin * 0.5) return 'ko';
+    if (kana >= 4) return 'ja';
+    if (han >= 4 && han * 2 >= latin * 0.5) return 'zh';
+    return 'en';
+  };
+  const languageRule = (lang) => `Language: write every JSON value in ${STORY_LANGS[lang] || STORY_LANGS.en}, the language of the story data. Do not translate it into English. Keep the JSON keys and the enum codes (scenePhase, recommendedBeatType, executionMode) in English.`;
+
+  // Fallback (non-AI) plan and direction text, per story language. Chinese stories fall back to English text.
+  const HEURISTIC_TEXT = Object.freeze({
+    ko: {
+      beatFocus: n => `${n}에게 장면을 바꾸는 구체적인 행동을 맡긴다.`,
+      beatRelation: '관계의 긴장을 설명이 아니라 대사나 작은 결정으로 움직인다.',
+      beatWorld: '지금의 세계 상태를 장면을 누르는 압력으로 쓴다.',
+      beatEmpty1: '새 입력이 없으니 현재 장면에서 이어 분명한 비트 하나를 진행한다.',
+      beatEmpty2: '정적인 분위기에 머물지 말고 누군가 행동하거나, 결정하거나, 드러내거나, 끼어들게 한다.',
+      beatAggressive: '장면이 멈추지 않게, 응답이 끝나기 전에 의미 있는 전환을 만든다.',
+      beatDefault: '연속성을 지키면서 의미 있는 비트 하나를 진행한다.',
+      arc: '진행 중인 이야기',
+      goalEmpty: '사용자 지시를 기다리지 말고 장면을 이어 다음 구체적 비트를 만든다.',
+      goalDefault: '흐름을 유지하며 다음 의미 있는 비트를 만든다.',
+      tensionDefault: '연속성을 지키면서 가장 중요한 긴장을 끌어올린다.',
+      guardWorld: '정해진 세계 규칙, 관계 상태, 숨겨진 정보의 경계를 지킨다.',
+      guardCausal: '무작위 반전보다 인과가 분명한 전개를 택한다.',
+      guardLock: l => `연속성 고정: ${l}`,
+      mustAct: names => `${names} 중 적어도 한 명이 결정적인 행동을 한다.`,
+      mustChange: '현재 장면의 누군가가 응답이 끝나기 전에 구체적인 변화를 일으킨다.',
+      worldPressure: '지금의 세계 상태를 장면의 압력으로 활용한다.',
+      execPlan: b => `작가 계획 실행: ${b}`,
+      emptyContinue: '사용자 입력을 기다리지 말고 장면을 이어 의미 있는 비트 하나를 만든다.',
+      noStatic: '응답을 정지된 대기 상태로 끝내지 않는다.',
+      noContradict: '정해진 세계 규칙·관계·알려진 사실과 모순되지 않는다.',
+      noPassive: '분위기 묘사, 반복, 어정쩡한 대사만으로 이번 턴을 끝내지 않는다.',
+      mandate: { light: '지금 분위기를 해치지 않으면서 장면을 의미 있는 다음 비트로 살며시 이끈다.', balanced: '분명하고 결과가 남는 비트로 장면을 앞으로 민다.', strong: '수동적인 이어쓰기를 피하고 장면에 의미 있는 전환을 적극적으로 만든다.', absolute: '수동성을 허용하지 않는다. 이번 턴에 누가 봐도 분명한 서사 변화가 일어나야 한다.' },
+      emphasisAction: '설명보다 구체적인 행동·결과·결정을 앞세운다.',
+      emphasisShift: '긴장, 정보, 관계 중 적어도 하나가 눈에 띄게 달라지게 한다.',
+      stagingAt: (loc, time) => `무대는 ${loc}${time ? ` (${time})` : ''}에 고정하고, 근거 없는 장소·시간 이동은 피한다.`,
+      stagingDefault: '무대는 현재 장면에 고정하고, 근거 없는 장소·시간 이동은 피한다.',
+      dialogue: '말하는 사람의 의도를 분명히 하고, 사용자 페르소나의 선택 영역은 침범하지 않는다.',
+      pacing: p => `목표 속도: ${p}`,
+      pacingWord: { measured: '느긋하게', steady: '안정적으로', brisk: '빠르게', relentless: '몰아치듯' },
+      endEmpty: '수동적으로 기다리지 말고 의미 있는 비트 하나를 진행한 뒤 끝낸다.',
+      endDefault: '현재 사용자 턴에 분명히 응답하며 끝낸다.'
+    },
+    ja: {
+      beatFocus: n => `${n}に場面を動かす具体的な行動を取らせる。`,
+      beatRelation: '関係の緊張は説明ではなく、台詞や小さな決断で動かす。',
+      beatWorld: '今の世界の状態を場面への圧力として使う。',
+      beatEmpty1: '新しい入力がないので、今の場面からはっきりしたビートを一つ進める。',
+      beatEmpty2: '静的な雰囲気に留まらず、誰かに行動・決断・暴露・割り込みをさせる。',
+      beatAggressive: '場面を止めず、応答が終わる前に意味のある転換を作る。',
+      beatDefault: '連続性を守りながら、意味のあるビートを一つ進める。',
+      arc: '進行中の物語',
+      goalEmpty: 'ユーザーの指示を待たずに場面を続け、次の具体的なビートを作る。',
+      goalDefault: '流れを保ちながら、次の意味のあるビートを作る。',
+      tensionDefault: '連続性を守りつつ、最も重要な緊張を高める。',
+      guardWorld: '確立した世界のルール、関係、隠された情報の境界を守る。',
+      guardCausal: '無作為などんでん返しより、因果のはっきりした展開を選ぶ。',
+      guardLock: l => `連続性の固定: ${l}`,
+      mustAct: names => `${names}のうち少なくとも一人が決定的な行動を取る。`,
+      mustChange: '今の場面の誰かが、応答が終わる前に具体的な変化を起こす。',
+      worldPressure: '今の世界の状態を場面への圧力として活用する。',
+      execPlan: b => `作家の計画を実行: ${b}`,
+      emptyContinue: 'ユーザーの入力を待たずに場面を続け、意味のあるビートを一つ作る。',
+      noStatic: '応答を止まったままの待機状態で終えない。',
+      noContradict: '確立した世界のルール・関係・既知の事実と矛盾しない。',
+      noPassive: '雰囲気描写や繰り返し、曖昧な台詞だけでこのターンを終えない。',
+      mandate: { light: '今の雰囲気を壊さずに、場面を意味のある次のビートへそっと導く。', balanced: 'はっきりと結果の残るビートで場面を前に進める。', strong: '受け身の続き書きを避け、場面に意味のある転換を積極的に作る。', absolute: '受け身を許さない。このターンで誰の目にも明らかな物語の変化を起こす。' },
+      emphasisAction: '説明より具体的な行動・結果・決断を優先する。',
+      emphasisShift: '緊張、情報、関係のうち少なくとも一つを目に見えて変える。',
+      stagingAt: (loc, time) => `舞台は${loc}${time ? `（${time}）` : ''}に固定し、根拠のない場所・時間の移動は避ける。`,
+      stagingDefault: '舞台は今の場面に固定し、根拠のない場所・時間の移動は避ける。',
+      dialogue: '話し手の意図をはっきりさせ、ユーザーペルソナの選択には踏み込まない。',
+      pacing: p => `目標のテンポ: ${p}`,
+      pacingWord: { measured: 'ゆったり', steady: '安定して', brisk: '速く', relentless: '畳みかけるように' },
+      endEmpty: '受け身で待たず、意味のあるビートを一つ進めてから終える。',
+      endDefault: '今のユーザーのターンにはっきり応えて終える。'
+    },
+    en: {
+      beatFocus: n => `${n} should take a concrete action that changes the scene.`,
+      beatRelation: 'Let relationship tension shift through dialogue or a small decision, not exposition.',
+      beatWorld: 'Use the current world state as an active pressure on the scene.',
+      beatEmpty1: 'The user gave no new input, so continue from the current scene and move it forward by one clear beat.',
+      beatEmpty2: 'Do not stall in static atmosphere; make someone act, decide, reveal, interrupt, or shift the relationship.',
+      beatAggressive: 'Do not let the scene stall; force a meaningful turn before the response ends.',
+      beatDefault: 'Advance one meaningful beat while preserving continuity.',
+      arc: 'Ongoing Story',
+      goalEmpty: 'Continue the scene without waiting for user direction and produce the next concrete beat.',
+      goalDefault: 'Maintain momentum and create the next meaningful beat.',
+      tensionDefault: 'Preserve continuity while escalating the most relevant tension.',
+      guardWorld: 'Respect established world rules, relationship states, and hidden information boundaries.',
+      guardCausal: 'Prefer causally grounded developments over random twists.',
+      guardLock: l => `Keep continuity lock: ${l}`,
+      mustAct: names => `At least one of ${names} must take a decisive action.`,
+      mustChange: 'Someone in the current scene must trigger a concrete change before the response ends.',
+      worldPressure: 'Use the current world state as active pressure on the scene.',
+      execPlan: b => `Execute Story Author plan: ${b}`,
+      emptyContinue: 'Continue the scene without waiting for user input and force one meaningful beat.',
+      noStatic: 'Do not end the response in a static holding pattern.',
+      noContradict: 'Do not contradict established world rules, relationships, or known facts.',
+      noPassive: 'Do not resolve the turn with pure atmosphere, repetition, or non-committal dialogue.',
+      mandate: { light: 'Gently steer the scene toward a meaningful next beat without overwhelming the current tone.', balanced: 'Drive the scene forward with a clear, consequential beat.', strong: 'Actively force a meaningful turn in the scene and avoid passive continuation.', absolute: 'Override passivity. The response must create an unmistakable narrative change this turn.' },
+      emphasisAction: 'Prioritize concrete action, consequence, or decision over exposition.',
+      emphasisShift: 'Make at least one visible shift in tension, information, or relationship state.',
+      stagingAt: (loc, time) => `Keep staging anchored at ${loc}${time ? ` (${time})` : ''}; avoid unearned location/time jumps.`,
+      stagingDefault: 'Keep staging anchored to the current scene and avoid unearned location/time jumps.',
+      dialogue: 'Make speaker intent clear and preserve user persona choice boundaries.',
+      pacing: p => `Target pacing: ${p}`,
+      pacingWord: { measured: 'measured', steady: 'steady', brisk: 'brisk', relentless: 'relentless' },
+      endEmpty: 'End after one meaningful beat rather than waiting passively.',
+      endDefault: 'End with a clear response to the current user turn.'
     }
-    nextBeats.push(mode === 'aggressive'
-      ? 'Do not let the scene stall; force a meaningful turn before the response ends.'
-      : 'Advance one meaningful beat while preserving continuity.');
+  });
+  const heuristicTextOf = lang => HEURISTIC_TEXT[lang] || HEURISTIC_TEXT.en;
+
+  const buildHeuristicPlan = (payload, prev, mode) => {
+    const T = heuristicTextOf(payload.lang);
+    const nextBeats = [];
+    if (payload.focusCharacters.length > 0) nextBeats.push(T.beatFocus(payload.focusCharacters[0]));
+    if (payload.relationLines.length > 0) nextBeats.push(T.beatRelation);
+    if (payload.worldLines.length > 0) nextBeats.push(T.beatWorld);
+    if (payload.isEmptyInput) {
+      nextBeats.push(T.beatEmpty1);
+      nextBeats.push(T.beatEmpty2);
+    }
+    nextBeats.push(mode === 'aggressive' ? T.beatAggressive : T.beatDefault);
     const tensions = dedupeContained([...payload.openThreads, ...payload.ledgerTensions], 4);
     return {
-      currentArc: prev.currentArc || payload.arcHint || 'Ongoing Story',
-      narrativeGoal: prev.narrativeGoal || (payload.isEmptyInput
-        ? 'Continue the scene without waiting for user direction and produce the next concrete beat.'
-        : 'Maintain momentum and create the next meaningful beat.'),
-      activeTensions: tensions.length ? tensions : (prev.activeTensions.length ? prev.activeTensions : ['Preserve continuity while escalating the most relevant tension.']),
+      currentArc: prev.currentArc || payload.arcHint || T.arc,
+      narrativeGoal: prev.narrativeGoal || (payload.isEmptyInput ? T.goalEmpty : T.goalDefault),
+      activeTensions: tensions.length ? tensions : (prev.activeTensions.length ? prev.activeTensions : [T.tensionDefault]),
       primaryTension: tensions[0] || prev.primaryTension || '',
       scenePhase: prev.scenePhase || 'development',
       nextBeats,
-      guardrails: [
-        'Respect established world rules, relationship states, and hidden information boundaries.',
-        'Prefer causally grounded developments over random twists.',
-        ...payload.continuityLocks.slice(0, 2).map(lock => `Keep continuity lock: ${lock}`)
-      ],
+      guardrails: [T.guardWorld, T.guardCausal, ...payload.continuityLocks.slice(0, 2).map(T.guardLock)],
       doNotResolveYet: prev.doNotResolveYet,
       payoffCandidates: uniqueTexts([...payload.openThreads.slice(0, 3), ...prev.payoffCandidates], 6),
       relationStateSignals: payload.relationLines.slice(0, 4),
@@ -1425,48 +1736,38 @@
     };
   };
   const buildHeuristicDirective = (payload, plan, mode) => {
+    const T = heuristicTextOf(payload.lang);
     const focus = (plan.focusCharacters || payload.focusCharacters || []).slice(0, 4);
-    const requiredOutcomes = [focus.length
-      ? `At least one of ${focus.join(', ')} must take a decisive action.`
-      : 'Someone in the current scene must trigger a concrete change before the response ends.'];
-    if (payload.worldLines.length) requiredOutcomes.push('Use the current world state as active pressure on the scene.');
-    ensureArray(plan.nextBeats).slice(0, 2).forEach(beat => requiredOutcomes.push(`Execute Story Author plan: ${beat}`));
-    if (payload.isEmptyInput) requiredOutcomes.push('Continue the scene without waiting for user input and force one meaningful beat.');
-    const forbiddenMoves = [
-      'Do not end the response in a static holding pattern.',
-      'Do not contradict established world rules, relationships, or known facts.'
-    ];
+    const requiredOutcomes = [focus.length ? T.mustAct(focus.join(', ')) : T.mustChange];
+    if (payload.worldLines.length) requiredOutcomes.push(T.worldPressure);
+    ensureArray(plan.nextBeats).slice(0, 2).forEach(beat => requiredOutcomes.push(T.execPlan(beat)));
+    if (payload.isEmptyInput) requiredOutcomes.push(T.emptyContinue);
+    const forbiddenMoves = [T.noStatic, T.noContradict];
     const presets = {
-      light: { pacing: 'measured', pressure: 'light', exec: 'subtle', mandate: 'Gently steer the scene toward a meaningful next beat without overwhelming the current tone.' },
-      balanced: { pacing: 'steady', pressure: 'standard', exec: 'balanced', mandate: 'Drive the scene forward with a clear, consequential beat.' },
-      strong: { pacing: 'brisk', pressure: 'strong', exec: 'forceful', mandate: 'Actively force a meaningful turn in the scene and avoid passive continuation.' },
-      absolute: { pacing: 'relentless', pressure: 'absolute', exec: 'absolute', mandate: 'Override passivity. The response must create an unmistakable narrative change this turn.' }
+      light: { pacing: 'measured', pressure: 'light', exec: 'subtle' },
+      balanced: { pacing: 'steady', pressure: 'standard', exec: 'balanced' },
+      strong: { pacing: 'brisk', pressure: 'strong', exec: 'forceful' },
+      absolute: { pacing: 'relentless', pressure: 'absolute', exec: 'absolute' }
     };
-    const p = presets[mode] || presets.strong;
-    if (mode === 'absolute') forbiddenMoves.push('Do not resolve the turn with pure atmosphere, repetition, or non-committal dialogue.');
+    const key = presets[mode] ? mode : 'strong';
+    const p = presets[key];
+    if (key === 'absolute') forbiddenMoves.push(T.noPassive);
     return {
-      sceneMandate: p.mandate,
+      sceneMandate: T.mandate[key],
       executionMode: p.exec,
       beatTypeToExecute: plan.recommendedBeatType || (payload.isEmptyInput ? 'decision' : 'consequence'),
       requiredOutcomes,
       forbiddenMoves,
-      emphasis: [
-        'Prioritize concrete action, consequence, or decision over exposition.',
-        'Make at least one visible shift in tension, information, or relationship state.'
-      ],
-      stagingInstructions: [payload.location
-        ? `Keep staging anchored at ${payload.location}${payload.sceneTime ? ` (${payload.sceneTime})` : ''}; avoid unearned location/time jumps.`
-        : 'Keep staging anchored to the current scene and avoid unearned location/time jumps.'],
-      dialogueInstructions: ['Make speaker intent clear and preserve user persona choice boundaries.'],
-      pacingInstructions: [`Target pacing: ${p.pacing}`],
+      emphasis: [T.emphasisAction, T.emphasisShift],
+      stagingInstructions: [payload.location ? T.stagingAt(payload.location, payload.sceneTime) : T.stagingDefault],
+      dialogueInstructions: [T.dialogue],
+      pacingInstructions: [T.pacing(T.pacingWord[p.pacing] || p.pacing)],
       continuityLocks: payload.continuityLocks.slice(0, 6),
       authorPlanInputs: ensureArray(plan.nextBeats).slice(0, 4),
       targetPacing: p.pacing,
       pressureLevel: p.pressure,
       focusCharacters: focus,
-      endingRequirement: payload.isEmptyInput
-        ? 'End after one meaningful beat rather than waiting passively.'
-        : 'End with a clear response to the current user turn.'
+      endingRequirement: payload.isEmptyInput ? T.endEmpty : T.endDefault
     };
   };
 
@@ -1527,7 +1828,8 @@
     ledger: buildEmptyLedger(scopeId),
     author: defaultAuthorState(),
     director: defaultDirectorState(),
-    meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false }
+    marks: {},
+    meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false, lang: '' }
   });
   const normalizeState = (raw = {}, scopeId = 'global') => {
     const s = raw && typeof raw === 'object' ? raw : {};
@@ -1539,6 +1841,7 @@
       ledger: normalizeLedger(s.ledger, scopeId),
       author: normalizeAuthorState(s.author),
       director: normalizeDirectorState(s.director),
+      marks: normalizeMarks(s.marks),
       meta: {
         lastTurnIdx: Math.max(0, Number(meta.lastTurnIdx || 0)),
         turnIds: meta.turnIds && typeof meta.turnIds === 'object' ? { ...meta.turnIds } : {},
@@ -1547,7 +1850,8 @@
         lastPlanSource: textOf(meta.lastPlanSource || ''),
         lastPlanAt: Number(meta.lastPlanAt || 0),
         lastError: compactText(meta.lastError || '', 240),
-        legacyImported: meta.legacyImported === true
+        legacyImported: meta.legacyImported === true,
+        lang: STORY_LANGS[meta.lang] ? meta.lang : ''
       }
     };
   };
@@ -1556,6 +1860,151 @@
     meta.turnIds[String(turnIdx)] = id;
     const keys = Object.keys(meta.turnIds).map(Number).sort((a, b) => a - b);
     if (keys.length > TURN_ID_MEMORY) keys.slice(0, keys.length - TURN_ID_MEMORY).forEach(k => { delete meta.turnIds[String(k)]; });
+  };
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // App look: one board — the author and the director first, then conflicts and hooks
+  // ══════════════════════════════════════════════════════════════════════════
+  const SA_CSS = `
+.sa{display:flex;flex-direction:column;gap:12px}
+.sa-now{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 18px;align-items:center;padding:14px 16px;border:1px solid #2a3142;border-radius:14px;background:linear-gradient(135deg,color-mix(in srgb,var(--ext-accent) 10%,#11151d),#11151d 60%)}
+.sa-k{display:block;font-size:11px;color:#7d8597;margin-bottom:2px}
+.sa-arc{font-size:17px;font-weight:750;line-height:1.35}
+.sa-tension{grid-column:1/-1;font-size:13px;color:#c9cfdb;line-height:1.5}
+.sa-tension b{color:#fbbf24;font-weight:650;margin-right:6px}
+.sa-phase{display:flex;align-items:center;gap:3px}
+.sa-phase span{padding:3px 9px;border-radius:999px;font-size:11.5px;color:#6b7386;border:1px solid #232836;white-space:nowrap}
+.sa-phase span.is-past{color:#a9b1c2;border-color:#323a4c}
+.sa-phase span.is-on{color:#0d1016;background:var(--ext-accent);border-color:transparent;font-weight:700}
+.sa-phase i{width:8px;height:1px;background:#2a3142}
+.sa-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.sa-grid>.ext-app-card{margin:0}
+.sa-h{display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:14px;font-weight:700}
+.sa-h small{font-weight:400;font-size:11.5px;color:#7d8597}
+.sa-h .sa-act{margin-left:auto;display:flex;gap:6px;align-items:center}
+.sa-chip{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid #2e3545;color:#9aa2b3;background:#121620;white-space:nowrap}
+.sa-chip.is-ai{color:#a78bfa;border-color:rgba(167,139,250,.45)}.sa-chip.is-auto{color:#94a3b8}
+.sa-lead{font-size:14.5px;font-weight:650;line-height:1.55;margin-bottom:10px}
+.sa-lead.is-empty{font-weight:400;color:#7d8597;font-size:13px}
+.sa-beats{list-style:none;margin:0;padding:0;counter-reset:beat}
+.sa-beats li{position:relative;padding:6px 0 6px 30px;font-size:13px;line-height:1.55;border-top:1px dashed #232836}
+.sa-beats li:first-child{border-top:0}
+.sa-beats li::before{counter-increment:beat;content:counter(beat);position:absolute;left:0;top:6px;width:20px;height:20px;border-radius:7px;display:grid;place-items:center;font-size:11px;font-weight:750;color:#0d1016;background:var(--ext-accent)}
+.sa-why{font-size:12px;color:#8a93a6;margin-top:6px;line-height:1.5}
+.sa-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px}
+.sa-row .sa-k{display:inline;margin:0 2px 0 0}
+.sa-tag{padding:2px 9px;border-radius:8px;font-size:12px;background:#1a1f2b;border:1px solid #262c3a;color:#d5dae4}
+.sa-tag.is-hold{border-color:rgba(251,191,36,.35);color:#fde68a}
+.sa-meter{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;margin-bottom:10px;font-size:12px;color:#9aa2b3}
+.sa-segs{display:grid;grid-template-columns:repeat(4,1fr);gap:3px}
+.sa-segs i{height:7px;border-radius:3px;background:#1d2230}
+.sa-segs i.is-on{background:var(--tone,#f97316)}
+.sa-list{list-style:none;margin:0;padding:0}
+.sa-list li{display:flex;gap:8px;padding:4px 0;font-size:13px;line-height:1.5}
+.sa-list li>b{flex:none;width:16px;text-align:center}
+.sa-list.is-must li>b{color:#4ade80}.sa-list.is-no li>b{color:#f87171}
+.sa-sub{display:flex;align-items:center;gap:6px;margin:12px 0 4px;font-size:12px;font-weight:650;color:#9aa2b3}
+details.sa-more{margin-top:10px;border-top:1px dashed #232836;padding-top:8px}
+details.sa-more summary{cursor:pointer;font-size:12px;color:#8a93a6;list-style:none}
+details.sa-more summary::-webkit-details-marker{display:none}
+details.sa-more summary::before{content:"▸ ";color:#5f677a}
+details.sa-more[open] summary::before{content:"▾ "}
+.sa-notes{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin-top:8px;font-size:12.5px;line-height:1.5}
+.sa-notes>span:nth-child(odd){color:#7d8597;white-space:nowrap}
+.sa-item{padding:8px 0;border-top:1px dashed #232836}
+.sa-item:first-of-type{border-top:0;padding-top:2px}
+.sa-item-top{display:flex;align-items:flex-start;gap:8px}
+.sa-item-label{flex:1;min-width:0;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.sa-state{flex:none;padding:0 8px;border-radius:999px;font-size:11px;font-weight:650;color:#0d1016;background:var(--tone,#94a3b8)}
+.sa-bar{display:flex;align-items:center;gap:8px;margin-top:5px;font-size:11px;color:#7d8597}
+.sa-bar>div{flex:1;height:5px;border-radius:3px;background:#1d2230;overflow:hidden}
+.sa-bar>div>i{display:block;height:100%;width:var(--pct,0%);background:var(--tone,#f97316);border-radius:3px}
+.sa-cause{margin:5px 0 0 4px;padding-left:10px;border-left:2px solid #2a3142;font-size:12px;color:#a9b1c2;line-height:1.55}
+.sa-cause em{font-style:normal;color:#7d8597}
+.sa-x{flex:none;appearance:none;border:0;background:transparent;color:#5f677a;cursor:pointer;font:inherit;font-size:12px;padding:0 4px;border-radius:5px;line-height:1.6}
+.sa-x:hover{color:#e8eaf0;background:#1d2230}
+.sa-x.is-ok:hover{color:#4ade80}
+.sa-group{margin-top:10px}
+.sa-group:first-of-type{margin-top:0}
+.sa-group-h{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#c9cfdb;margin-bottom:2px}
+.sa-group-h small{font-weight:400;color:#7d8597}
+.sa-pay{display:flex;align-items:flex-start;gap:6px;padding:4px 0;font-size:13px;line-height:1.5}
+.sa-pay .sa-item-label{font-size:13px}
+.sa-pay .sa-age{flex:none;font-size:11px;color:#5f677a;padding-top:2px}
+.sa-empty{padding:14px 4px;text-align:center;color:#7d8597;font-size:12.5px;line-height:1.6}
+.sa-muted{font-size:12px;color:#6b7386}
+.sa-settings{max-width:820px;margin:0 auto}
+.sa-set-row{display:grid;grid-template-columns:minmax(0,1fr) 210px;gap:14px;align-items:center;padding:9px 0;border-top:1px dashed #232836}
+.sa-set-row:first-of-type{border-top:0}
+.sa-set-label{font-size:13px}.sa-set-desc{font-size:11.5px;color:#6b7386;margin-top:2px}
+.sa-switch{display:flex;justify-content:flex-end}
+.sa-switch input{appearance:none;-webkit-appearance:none;width:38px;height:22px;border-radius:999px;background:#2a3040;position:relative;cursor:pointer;transition:background .15s;margin:0}
+.sa-switch input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#e8eaf0;transition:left .15s}
+.sa-switch input:checked{background:var(--ext-accent)}.sa-switch input:checked::after{left:19px}
+.sa-pre{white-space:pre-wrap;font-size:11.5px;line-height:1.5;margin:0;color:#c9cfdb;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.sa-danger{border-color:rgba(239,68,68,.5)!important;color:#fca5a5!important}
+@media (max-width:820px){.sa-grid{grid-template-columns:1fr}.sa-now{grid-template-columns:1fr}.sa-phase{flex-wrap:wrap}.sa-set-row{grid-template-columns:1fr}}
+`;
+  const SA_PHASES = Object.freeze([['setup', '도입'], ['development', '전개'], ['escalation', '고조'], ['turning_point', '전환점'], ['aftermath', '여파'], ['transition', '이행']]);
+  const SA_BEATS = Object.freeze({ dialogue: '대화', decision: '결정', reveal: '폭로', confrontation: '대결', intimacy: '친밀', interruption: '개입', consequence: '결과', transition: '전환' });
+  const SA_EXEC = Object.freeze({ subtle: '은근히', balanced: '균형 있게', forceful: '강하게', absolute: '절대' });
+  const SA_PRESSURE = Object.freeze({ light: 1, standard: 2, balanced: 2, medium: 2, strong: 3, high: 3, forceful: 3, absolute: 4, max: 4 });
+  const SA_PRESSURE_KO = Object.freeze(['', '가볍게', '보통', '강하게', '절대']);
+  const SA_PACING = Object.freeze({ measured: '느긋하게', slow: '느리게', steady: '안정적으로', brisk: '빠르게', fast: '빠르게', relentless: '몰아치듯' });
+  const SA_CONFLICT_STATUS = Object.freeze({ escalating: ['고조', '#fb923c'], active: ['진행', '#facc15'], latent: ['잠복', '#94a3b8'], aftermath: ['여파', '#a78bfa'], dormant: ['휴면', '#64748b'], resolved: ['해결', '#4ade80'] });
+  const SA_CONFLICT_TYPE = Object.freeze({ deadline: '⏳', relationship: '💞', world: '🌍', secret: '🤫', internal: '🧠', unknown: '⚔️' });
+  const SA_CONFLICT_TYPE_KO = Object.freeze({ deadline: '기한', relationship: '관계', world: '세계', secret: '비밀', internal: '내면', unknown: '갈등' });
+  const SA_PAYOFF_STATUS = Object.freeze({ open: '열림', seeded: '심어둠', ready: '회수 준비', paid: '회수됨', dormant: '휴면' });
+  const SA_CONSEQ_STATUS = Object.freeze({ pending: '대기', active: '진행', paid: '정산', expired: '만료' });
+
+  // Consequences belong to the conflict whose words they share most (인과 sits inside 갈등).
+  const wordsOf = (t) => normalizeKey(t).split(' ').filter(w => w.length >= 2);
+  const linkConsequences = (conflicts, consequences) => {
+    const keyed = conflicts.map(c => ({ c, words: new Set(wordsOf(c.label)) }));
+    const linked = new Map(conflicts.map(c => [c.id, []]));
+    const loose = [];
+    consequences.forEach((q) => {
+      const qw = wordsOf(`${q.decision} ${q.immediateResult} ${q.cost} ${q.delayedEffect}`);
+      let best = null;
+      let bestN = 0;
+      keyed.forEach(({ c, words }) => {
+        const n = qw.filter(w => words.has(w) || [...words].some(x => x.length >= 2 && (w.startsWith(x) || x.startsWith(w)))).length;
+        if (n > bestN) { best = c; bestN = n; }
+      });
+      if (best) linked.get(best.id).push(q);
+      else loose.push(q);
+    });
+    return { linked, loose };
+  };
+
+  // User marks on ledger items survive rebuilds: c:/p:/q: + normalized label → resolved | paid | hidden | open.
+  const markKeyOf = (kind, item) => `${kind}:${normalizeKey(kind === 'q' ? (item.decision || item.immediateResult) : item.label)}`;
+  const applyMarks = (ledger, marks = {}) => {
+    if (!marks || !Object.keys(marks).length) return ledger;
+    const markOf = (kind, item) => marks[markKeyOf(kind, item)]?.status || '';
+    ledger.conflictTraces = ledger.conflictTraces.filter(c => markOf('c', c) !== 'hidden');
+    ledger.conflictTraces.forEach((c) => {
+      const m = markOf('c', c);
+      if (m === 'resolved') c.status = 'resolved';
+      else if (m === 'open' && ['resolved', 'dormant'].includes(c.status)) { c.status = 'active'; c.decay = 0; }
+    });
+    ledger.payoffTracker = ledger.payoffTracker.filter(p => markOf('p', p) !== 'hidden');
+    ledger.payoffTracker.forEach((p) => {
+      const m = markOf('p', p);
+      if (m === 'paid') p.status = 'paid';
+      else if (m === 'open' && ['paid', 'dormant'].includes(p.status)) p.status = 'open';
+    });
+    ledger.consequenceLedger = ledger.consequenceLedger.filter(q => markOf('q', q) !== 'hidden');
+    ledger.consequenceLedger.forEach((q) => { if (markOf('q', q) === 'paid') q.status = 'paid'; });
+    return ledger;
+  };
+  const normalizeMarks = (raw) => {
+    const out = {};
+    Object.entries(raw && typeof raw === 'object' ? raw : {}).forEach(([k, v]) => {
+      if (!/^[cpq]:/.test(k) || !v || !['resolved', 'paid', 'hidden', 'open'].includes(v.status)) return;
+      out[k] = { status: v.status, label: compactText(v.label || '', 160), at: Number(v.at || 0) };
+    });
+    return out;
   };
 
   const factory = async (sdk) => {
@@ -1619,6 +2068,7 @@
       state.ledger.stats.lastSourceMessageIds = mergeSourceIds(state.ledger.stats.lastSourceMessageIds, turn.messageIds);
       applyDecay(state.ledger, turn.turnIdx, cfg);
       trimLedger(state.ledger);
+      applyMarks(state.ledger, state.marks);
       state.meta.lastTurnIdx = Math.max(state.meta.lastTurnIdx, turn.turnIdx);
       rememberTurnId(state.meta, turn.turnIdx, turn.id);
       return items;
@@ -1636,6 +2086,7 @@
         state.meta.lastTurnIdx = 0;
         ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx).forEach(t => ingestTurn(state, t, cfg));
         extractAndApplyPlanner(state, cfg);
+        applyMarks(state.ledger, state.marks);
         return { ok: true, scopeId, turns: ensureArray(turns).length };
       });
     };
@@ -1654,6 +2105,7 @@
       }));
       applyDecay(state.ledger, state.meta.lastTurnIdx, cfg);
       trimLedger(state.ledger);
+      applyMarks(state.ledger, state.marks);
     };
 
     // ── Planner input from the core's long-term memory ──
@@ -1684,7 +2136,9 @@
         ...turns.slice(-4).flatMap(t => t.packet.P.map(p => (p.text !== p.key ? `${p.key} — ${p.text}` : p.key)))
       ], 6);
       const ledgerGroups = buildGuidanceItems(state.ledger, { ...settings(), minPriorityForPrompt: 0 });
+      const lang = detectStoryLang([latest?.userText, latest?.assistantText, ...turns.slice(-4).map(t => t.packet.s || t.summary || t.assistantText), ...ensureArray(snapshot?.episodes).slice(-2).map(ep => ep?.packet?.s || ep?.summary)]);
       return {
+        lang,
         turnIdx: latest?.turnIdx || state.meta.lastTurnIdx,
         latestTurnId: latest?.id || '',
         userText: latest?.userText || '',
@@ -1706,6 +2160,7 @@
       };
     };
     const buildAuthorUser = (payload, prev, cfg) => [
+      languageRule(payload.lang),
       `Mode: ${cfg.authorMode || 'proactive'}`,
       `Turn: ${payload.turnIdx}`,
       `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
@@ -1723,6 +2178,7 @@
       prev.nextBeats.length ? `Previous Plan (T${prev.lastPlanTurn}):\n- Arc: ${prev.currentArc}\n- Next Beats: ${prev.nextBeats.join('; ')}` : ''
     ].filter(Boolean).join('\n\n');
     const buildDirectorUser = (payload, plan, cfg) => [
+      languageRule(payload.lang),
       `Mode: ${cfg.directorMode || 'strong'}`,
       `Turn: ${payload.turnIdx}`,
       `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
@@ -1737,8 +2193,8 @@
       payload.continuityLocks.length ? `Continuity Locks:\n- ${payload.continuityLocks.join('\n- ')}` : ''
     ].filter(Boolean).join('\n\n');
 
-    const callJson = async (system, user, label, maxTokens) => {
-      const res = await sdk.llm.call(system, user, { maxTokens, label: `story-author:${label}`, domain: 'storyAuthor' });
+    const callJson = async (system, user, label, maxTokens, title = '') => {
+      const res = await sdk.llm.call(system, user, { maxTokens, label: `story-author:${label}`, domain: 'storyAuthor', title });
       const parsed = parseLooseJson(res?.content ?? res?.text ?? res);
       if (!parsed) throw new Error(`${label}: model did not return JSON`);
       return parsed;
@@ -1760,7 +2216,7 @@
       if (cfg.authorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            plan = await callJson(STORY_AUTHOR_SYSTEM, buildAuthorUser(payload, before.author, cfg), 'author', 700);
+            plan = await callJson(STORY_AUTHOR_SYSTEM, buildAuthorUser(payload, before.author, cfg), 'author', 700, '스토리 작가 계획');
             planSource = 'ai';
           } catch (err) {
             errors.push(String(err?.message || err));
@@ -1778,7 +2234,7 @@
       if (cfg.directorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            directive = await callJson(DIRECTOR_SYSTEM, buildDirectorUser(payload, plan, cfg), 'director', 600);
+            directive = await callJson(DIRECTOR_SYSTEM, buildDirectorUser(payload, plan, cfg), 'director', 600, '감독 지시');
             directiveSource = 'ai';
           } catch (err) {
             errors.push(String(err?.message || err));
@@ -1818,6 +2274,7 @@
         state.meta.lastPlanSource = plan?.keep ? 'kept' : planSource;
         state.meta.lastPlanAt = now();
         state.meta.lastError = errors.join(' · ');
+        state.meta.lang = payload.lang;
         return { ok: true, scopeId, planSource: state.meta.lastPlanSource, directiveSource, errors };
       });
     };
@@ -1882,6 +2339,8 @@
         stateSchema: Array.isArray(probe.ledger.conflictTraces) && Array.isArray(probe.author.nextBeats),
         guidance: typeof buildLedgerPromptText(buildGuidanceItems(probe.ledger, cfg), cfg) === 'string',
         heuristicPlan: buildHeuristicPlan({ focusCharacters: ['A'], relationLines: [], worldLines: [], isEmptyInput: true, openThreads: [], ledgerTensions: [], continuityLocks: [], arcHint: '' }, probe.author, 'proactive').nextBeats.length > 0,
+        language: detectStoryLang(['에리스가 촛불을 들어 보였다']) === 'ko' && detectStoryLang(['The bell tolls at midnight']) === 'en'
+          && /[\uAC00-\uD7A3]/.test(buildHeuristicDirective({ lang: 'ko', focusCharacters: ['에리스'], worldLines: [], isEmptyInput: false, location: '', sceneTime: '', continuityLocks: [] }, { nextBeats: [] }, 'strong').sceneMandate),
         connected: sdk.transport === 'link' ? sdk.isConnected() === true : true
       };
       let llm = null;
@@ -1894,6 +2353,17 @@
       version: PLUGIN_VERSION,
       getState: async (scopeId = 'global') => cloneValue(await load(scopeId), null),
       replan: (scopeId = 'global') => runPlanner(scopeId, { force: true }),
+      // kind 'conflict' | 'payoff' | 'consequence'; status resolved | paid | hidden | open, or '' to clear the mark.
+      mark: (scopeId = 'global', kind = 'conflict', label = '', status = 'resolved') => mutate(scopeId, (st) => {
+        const k = { conflict: 'c', payoff: 'p', consequence: 'q' }[kind];
+        if (!k || !normalizeKey(label)) return { ok: false };
+        const key = `${k}:${normalizeKey(label)}`;
+        if (status) st.marks[key] = { status: String(status), label: compactText(label, 160), at: now() };
+        else delete st.marks[key];
+        st.marks = normalizeMarks(st.marks);
+        applyMarks(st.ledger, st.marks);
+        return { ok: true, key };
+      }),
       rebuild: (scopeId = 'global') => rebuild(scopeId),
       clearScope: (scopeId = 'global') => clearScope(scopeId),
       whenIdle: (timeoutMs) => planQueue.whenIdle(timeoutMs),
@@ -1902,107 +2372,258 @@
     sdk.services.provide('storyAuthor', api);
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_StoryAuthorAPI = api;
 
-    // ── App (rendered in this plugin's own container) ──
+    // ══════════════════════════════════════════════════════════════════════
+    // App (rendered in this plugin's own container)
+    // ══════════════════════════════════════════════════════════════════════
+    const ui = { view: 'main', confirm: '', lastCheck: null };
     const resolveAppScope = async (ctx = {}) => {
       if (ctx?.scopeId) return String(ctx.scopeId);
       const scope = await sdk.memory.getScope().catch(() => null);
       return textOf(scope?.scopeId || '') || 'global';
     };
-    const row = (left, right = '') => `<div class="ext-app-row"><span>${left}</span><span>${right}</span></div>`;
-    const listCard = (title, items, render, empty) => `<div class="ext-app-card"><h4>${title}</h4>${items.length ? items.map(render).join('') : `<div class="ext-app-sub">${empty}</div>`}</div>`;
+    const applyOpenCtx = (ctx) => {
+      if (!ctx || typeof ctx !== 'object' || ctx.__saApplied) return;
+      ctx.__saApplied = true;
+      if (!ctx.tab) return;
+      ui.view = ['settings', 'controls'].includes(String(ctx.tab)) ? 'settings' : 'main';
+      ui.confirm = '';
+    };
+    const isOpenConflict = c => !['resolved', 'dormant'].includes(c.status);
+    const isOpenPayoff = p => ['open', 'seeded', 'ready'].includes(p.status);
+    const storyPayoffs = L => L.payoffTracker.filter(p => p.source !== 'director');
+    const storyConsequences = L => L.consequenceLedger.filter(q => !String(q.source || '').startsWith('director.'));
+    const payoffGroupOf = p => (p.kind === 'doNotResolveYet' || p.kind === 'continuityLock' ? 'hold' : (p.status === 'ready' || p.kind === 'payoffCandidate' ? 'due' : 'open'));
+    const countsOf = (L) => {
+      const pays = storyPayoffs(L).filter(isOpenPayoff);
+      return {
+        conflicts: L.conflictTraces.filter(isOpenConflict).length,
+        due: pays.filter(p => payoffGroupOf(p) === 'due').length,
+        open: pays.filter(p => payoffGroupOf(p) === 'open').length,
+        hold: pays.filter(p => payoffGroupOf(p) === 'hold').length
+      };
+    };
+    const sourceChip = (source, turn) => (source
+      ? `<span class="sa-chip ${source === 'ai' ? 'is-ai' : 'is-auto'}">T${turn} · ${source === 'ai' ? 'AI' : (source === 'kept' ? '유지' : '자동')}</span>`
+      : '<span class="sa-chip">아직 없음</span>');
+    const markBtn = (kind, item, status, label, title, cls = '') => `<button type="button" class="sa-x${cls ? ` ${cls}` : ''}" title="${escHtml(title)}" data-ext-action="sa-mark" data-key="${escHtml(markKeyOf(kind, item))}" data-status="${status}" data-label="${escHtml(kind === 'q' ? (item.decision || item.immediateResult) : item.label)}">${label}</button>`;
+
+    const nowHtml = (A) => {
+      const cur = SA_PHASES.findIndex(([id]) => id === A.scenePhase);
+      const phase = SA_PHASES.map(([id, ko], i) => `<span class="${i === cur ? 'is-on' : (cur >= 0 && i < cur ? 'is-past' : '')}" title="${id}">${ko}</span>`).join('<i></i>');
+      return `<div class="sa-now">
+        <div><span class="sa-k">지금 이야기</span><div class="sa-arc">${escHtml(A.currentArc || '아직 정해진 아크가 없습니다')}</div></div>
+        <div><span class="sa-k">장면 단계${cur < 0 && A.scenePhase ? ` · ${escHtml(A.scenePhase)}` : ''}</span><div class="sa-phase">${phase}</div></div>
+        ${A.primaryTension ? `<div class="sa-tension"><b>핵심 긴장</b>${escHtml(A.primaryTension)}</div>` : ''}
+      </div>`;
+    };
+    const authorHtml = (A, cfg) => {
+      const has = Boolean(A.lastUpdated);
+      const beat = SA_BEATS[A.recommendedBeatType] || A.recommendedBeatType;
+      return `<section class="ext-app-card">
+        <div class="sa-h">✍️ 작가 <small>다음에 일어날 일</small><span class="sa-act">${sourceChip(A.source, A.lastPlanTurn)}<button type="button" class="ext-app-btn" data-ext-action="replan" title="작가와 감독을 지금 다시 돌립니다">✍️ 다시 계획</button></span></div>
+        ${cfg.authorEnabled === false ? '<div class="sa-muted" style="margin-bottom:8px">스토리 작가가 꺼져 있습니다 (설정).</div>' : ''}
+        <div class="sa-lead${A.narrativeGoal ? '' : ' is-empty'}">${escHtml(A.narrativeGoal || (has ? '서사 목표가 비어 있습니다.' : '아직 계획이 없습니다. 턴이 쌓이면 자동으로 세우고, ✍️ 다시 계획으로 바로 세울 수도 있습니다.'))}</div>
+        ${A.nextBeats.length ? `<div class="sa-sub">다음 비트${beat ? ` <span class="sa-chip">추천: ${escHtml(beat)}</span>` : ''}</div><ol class="sa-beats">${A.nextBeats.slice(0, 4).map(b => `<li>${escHtml(b)}</li>`).join('')}</ol>` : ''}
+        ${A.beatReason ? `<div class="sa-why">이유 · ${escHtml(A.beatReason)}</div>` : ''}
+        ${A.doNotResolveYet.length ? `<div class="sa-row"><span class="sa-k">🔒 아직 풀지 말 것</span>${A.doNotResolveYet.slice(0, 4).map(x => `<span class="sa-tag is-hold">${escHtml(x)}</span>`).join('')}</div>` : ''}
+        ${A.focusCharacters.length ? `<div class="sa-row"><span class="sa-k">👥 중심 인물</span>${A.focusCharacters.slice(0, 5).map(x => `<span class="sa-tag">${escHtml(x)}</span>`).join('')}</div>` : ''}
+        ${A.guardrails.length || A.openQuestions.length ? `<details class="sa-more"><summary>가드레일 ${A.guardrails.length} · 열린 질문 ${A.openQuestions.length}</summary><div class="sa-notes">${A.guardrails.map(g => `<span>가드레일</span><span>${escHtml(g)}</span>`).join('')}${A.openQuestions.map(q => `<span>질문</span><span>${escHtml(q)}</span>`).join('')}</div></details>` : ''}
+      </section>`;
+    };
+    const directorHtml = (D, cfg) => {
+      const lvl = SA_PRESSURE[String(D.pressureLevel || '').toLowerCase()] || 0;
+      const tone = ['#94a3b8', '#38bdf8', '#facc15', '#fb923c', '#ef4444'][lvl];
+      const pace = SA_PACING[String(D.targetPacing || '').toLowerCase()] || D.targetPacing;
+      const exec = SA_EXEC[String(D.executionMode || '').toLowerCase()] || D.executionMode;
+      const beat = SA_BEATS[D.beatTypeToExecute] || D.beatTypeToExecute;
+      const notes = [
+        ...D.stagingInstructions.map(x => ['무대', x]), ...D.dialogueInstructions.map(x => ['대사', x]),
+        ...D.pacingInstructions.map(x => ['속도', x]), ...D.emphasis.map(x => ['강조', x]),
+        ...D.continuityLocks.map(x => ['고정', x]), ...(D.endingRequirement ? [['마무리', D.endingRequirement]] : [])
+      ];
+      return `<section class="ext-app-card">
+        <div class="sa-h">🎬 감독 <small>이번 응답에서</small><span class="sa-act">${sourceChip(D.source, D.lastTurn)}</span></div>
+        ${cfg.directorEnabled === false ? '<div class="sa-muted" style="margin-bottom:8px">감독이 꺼져 있습니다 (설정).</div>' : ''}
+        <div class="sa-lead${D.sceneMandate ? '' : ' is-empty'}">${escHtml(D.sceneMandate || '아직 감독 지시가 없습니다.')}</div>
+        ${D.lastUpdated ? `<div class="sa-meter"><span>강도</span><div class="sa-segs" style="--tone:${tone}">${[1, 2, 3, 4].map(i => `<i class="${i <= lvl ? 'is-on' : ''}"></i>`).join('')}</div><span>${escHtml(SA_PRESSURE_KO[lvl] || D.pressureLevel || '—')}</span></div>
+        <div class="sa-row" style="margin:-2px 0 8px">${pace ? `<span class="sa-chip">속도 · ${escHtml(pace)}</span>` : ''}${exec ? `<span class="sa-chip">실행 · ${escHtml(exec)}</span>` : ''}${beat ? `<span class="sa-chip">비트 · ${escHtml(beat)}</span>` : ''}${D.focusCharacters.length ? `<span class="sa-chip">👥 ${escHtml(D.focusCharacters.slice(0, 3).join(', '))}</span>` : ''}</div>` : ''}
+        ${D.requiredOutcomes.length ? `<div class="sa-sub">반드시</div><ul class="sa-list is-must">${D.requiredOutcomes.slice(0, 4).map(x => `<li><b>✓</b><span>${escHtml(x)}</span></li>`).join('')}</ul>` : ''}
+        ${D.forbiddenMoves.length ? `<div class="sa-sub">하지 말 것</div><ul class="sa-list is-no">${D.forbiddenMoves.slice(0, 4).map(x => `<li><b>✕</b><span>${escHtml(x)}</span></li>`).join('')}</ul>` : ''}
+        ${notes.length ? `<details class="sa-more"><summary>연출 메모 ${notes.length}</summary><div class="sa-notes">${notes.map(([k, v]) => `<span>${k}</span><span>${escHtml(v)}</span>`).join('')}</div></details>` : ''}
+      </section>`;
+    };
+    const conflictsHtml = (L) => {
+      const all = L.conflictTraces.slice().sort((a, b) => Number(b.pressure || 0) - Number(a.pressure || 0) || Number(b.lastTurnIndex || 0) - Number(a.lastTurnIndex || 0));
+      const open = all.filter(isOpenConflict);
+      const closed = all.filter(c => !isOpenConflict(c));
+      const causes = storyConsequences(L).filter(q => ['pending', 'active'].includes(q.status)).sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0));
+      const { linked, loose } = linkConsequences(open, causes);
+      const causeLine = q => `<div class="sa-cause">${escHtml(q.decision)}${q.immediateResult && q.immediateResult !== q.decision ? ` <em>→</em> ${escHtml(q.immediateResult)}` : ''}${q.cost ? ` <em>· 대가</em> ${escHtml(q.cost)}` : ''}${q.delayedEffect ? ` <em>· 나중에</em> ${escHtml(q.delayedEffect)}` : ''} <em>· ${SA_CONSEQ_STATUS[q.status] || q.status} T${q.turnIndex}</em></div>`;
+      const item = (c) => {
+        const [ko, tone] = SA_CONFLICT_STATUS[c.status] || [c.status, '#94a3b8'];
+        const pct = Math.round(clamp(c.pressure, 0, 1) * 100);
+        const mine = linked.get(c.id) || [];
+        return `<div class="sa-item"><div class="sa-item-top"><span title="${SA_CONFLICT_TYPE_KO[c.type] || ''}">${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}</span><span class="sa-state" style="--tone:${tone}">${ko}</span>${markBtn('c', c, 'resolved', '✓', '해결로 표시', 'is-ok')}${markBtn('c', c, 'hidden', '✕', '원장에서 빼기')}</div>
+          <div class="sa-bar" style="--tone:${tone};--pct:${pct}%"><span>압력</span><div><i></i></div><span>${pct}% · T${c.lastTurnIndex}${c.seenCount > 1 ? ` · ${c.seenCount}회` : ''}</span></div>
+          ${mine.slice(0, 2).map(causeLine).join('')}${mine.length > 2 ? `<div class="sa-cause"><em>… 인과 ${mine.length - 2}건 더</em></div>` : ''}</div>`;
+      };
+      return `<section class="ext-app-card">
+        <div class="sa-h">⚔️ 갈등 <small>무엇이 미결인가 · 인과 포함</small><span class="sa-act"><span class="sa-chip">미결 ${open.length}</span></span></div>
+        ${open.length ? open.slice(0, 6).map(item).join('') : '<div class="sa-empty">지금 미결인 갈등이 없습니다.</div>'}
+        ${open.length > 6 ? `<details class="sa-more"><summary>미결 ${open.length - 6}건 더</summary>${open.slice(6).map(item).join('')}</details>` : ''}
+        ${loose.length ? `<details class="sa-more"><summary>갈등에 묶이지 않은 인과 ${loose.length}</summary>${loose.slice(0, 6).map(q => `<div class="sa-pay"><span class="sa-item-label">${escHtml(q.decision)}${q.immediateResult && q.immediateResult !== q.decision ? ` → ${escHtml(q.immediateResult)}` : ''}</span><span class="sa-age">T${q.turnIndex}</span>${markBtn('q', q, 'paid', '✓', '정산됨으로 표시', 'is-ok')}${markBtn('q', q, 'hidden', '✕', '원장에서 빼기')}</div>`).join('')}</details>` : ''}
+        ${closed.length ? `<details class="sa-more"><summary>해결 · 휴면 ${closed.length}</summary>${closed.slice(0, 8).map(c => `<div class="sa-pay"><span>${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}</span><span class="sa-state" style="--tone:${(SA_CONFLICT_STATUS[c.status] || [])[1] || '#64748b'}">${(SA_CONFLICT_STATUS[c.status] || [c.status])[0]}</span>${markBtn('c', c, 'open', '↺', '다시 미결로')}</div>`).join('')}</details>` : ''}
+      </section>`;
+    };
+    const payoffsHtml = (L) => {
+      const pays = storyPayoffs(L).slice().sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0) || Number(b.turnIndex || 0) - Number(a.turnIndex || 0));
+      const open = pays.filter(isOpenPayoff);
+      const paid = pays.filter(p => !isOpenPayoff(p));
+      const row = p => `<div class="sa-pay"><span class="sa-item-label">${escHtml(p.label)}</span><span class="sa-age">${p.status === 'ready' ? '회수 준비 · ' : ''}T${p.turnIndex}</span>${markBtn('p', p, 'paid', '✓', '회수됨으로 표시', 'is-ok')}${markBtn('p', p, 'hidden', '✕', '원장에서 빼기')}</div>`;
+      const group = (key, icon, title, hint) => {
+        const list = open.filter(p => payoffGroupOf(p) === key);
+        return list.length ? `<div class="sa-group"><div class="sa-group-h">${icon} ${title} <small>${list.length} · ${hint}</small></div>${list.slice(0, 5).map(row).join('')}${list.length > 5 ? `<details class="sa-more"><summary>${list.length - 5}건 더</summary>${list.slice(5).map(row).join('')}</details>` : ''}</div>` : '';
+      };
+      const body = group('due', '🎁', '풀 차례', '회수할 만한 떡밥') + group('open', '❓', '미결 질문', '아직 답이 없는 것') + group('hold', '🔒', '보류 · 고정', '지금은 풀지 않는 것');
+      return `<section class="ext-app-card">
+        <div class="sa-h">🎯 떡밥 <small>무엇을 풀어야 하나</small><span class="sa-act"><span class="sa-chip">열림 ${open.length}</span></span></div>
+        ${body || '<div class="sa-empty">열린 떡밥이 없습니다.</div>'}
+        ${paid.length ? `<details class="sa-more"><summary>회수됨 · 휴면 ${paid.length}</summary>${paid.slice(0, 8).map(p => `<div class="sa-pay"><span class="sa-item-label">${escHtml(p.label)}</span><span class="sa-age">${SA_PAYOFF_STATUS[p.status] || p.status}</span>${markBtn('p', p, 'open', '↺', '다시 열기')}</div>`).join('')}</details>` : ''}
+      </section>`;
+    };
+
+    const settingControlHtml = (f, value) => {
+      const data = `data-ext-change="sa-setting" data-key="${escHtml(f.key)}"`;
+      if (f.type === 'boolean') return `<span class="sa-switch"><input type="checkbox" ${data}${value !== false ? ' checked' : ''} aria-label="${escHtml(f.label)}"></span>`;
+      if (f.type === 'select') return `<select class="ext-app-select" ${data}>${ensureArray(f.options).map(o => `<option value="${escHtml(o.value)}"${String(value) === String(o.value) ? ' selected' : ''}>${escHtml(o.label)}</option>`).join('')}</select>`;
+      if (f.type === 'number') return `<input class="ext-app-input" type="number" ${data} value="${escHtml(value)}"${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''}${f.step != null ? ` step="${f.step}"` : ''}>`;
+      return `<input class="ext-app-input" type="text" ${data} value="${escHtml(value ?? '')}">`;
+    };
+    const settingsHtml = (scopeId, st, cfg) => {
+      const sections = [];
+      ensureArray(manifest.settings).forEach((f) => {
+        const name = f.section || '일반';
+        let sec = sections.find(s => s.name === name);
+        if (!sec) { sec = { name, fields: [] }; sections.push(sec); }
+        sec.fields.push(f);
+      });
+      const preview = [
+        st.author.lastUpdated ? formatPlanForPrompt(st.author, cfg, '') : '',
+        st.director.lastUpdated ? formatDirectorForPrompt(st.director, cfg) : '',
+        buildLedgerPromptText(buildGuidanceItems(st.ledger, cfg), cfg)
+      ].filter(Boolean).join('\n\n');
+      const marks = Object.entries(st.marks || {});
+      const markKo = { resolved: '해결', paid: '회수·정산', hidden: '뺌', open: '다시 엶' };
+      const sc = ui.lastCheck;
+      const confirm = ui.confirm === 'clear'
+        ? '<button type="button" class="ext-app-btn sa-danger" data-ext-action="clear-scope">정말 초기화</button><button type="button" class="ext-app-btn" data-ext-action="sa-cancel">취소</button>'
+        : '<button type="button" class="ext-app-btn" data-ext-action="sa-confirm" data-target="clear">🗑 이 채팅 원장 초기화</button>';
+      return `<div class="sa-settings">
+        <div class="ext-app-card"><div class="sa-h">🛠 동작<span class="sa-act"><button type="button" class="ext-app-btn" data-ext-action="sa-view" data-view="main">← 보드로 돌아가기</button></span></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="replan">✍️ 지금 계획</button>
+            <button type="button" class="ext-app-btn" data-ext-action="rebuild">🔄 장기기억으로 원장 재구축</button>
+            <button type="button" class="ext-app-btn" data-ext-action="self-check">🔍 자가 진단</button>
+            ${confirm}
+          </div>
+          <div class="sa-muted" style="margin-top:8px">채팅 ${escHtml(scopeId)} · 마지막 턴 T${st.meta.lastTurnIdx} · 계획 ${st.meta.planCount}회 (AI ${st.meta.aiPlans}) · 이야기 언어 ${escHtml(STORY_LANGS[st.meta.lang] || '—')}${st.meta.legacyImported ? ' · v3 원장 가져옴' : ''}</div>
+          <div class="sa-muted" style="margin-top:4px">재구축은 장기기억의 턴으로 원장을 다시 만듭니다. 직접 표시한 해결·회수·뺌은 그대로 남습니다.</div>
+          ${st.meta.lastError ? `<div class="sa-muted" style="margin-top:4px;color:#fca5a5">최근 오류: ${escHtml(st.meta.lastError)}</div>` : ''}
+          ${sc ? `<div class="sa-row">${[sc.ok ? '✅ 정상' : '⚠️ 이상', ...Object.entries(sc.checks || {}).map(([k, v]) => `${v ? '✓' : '✕'} ${k}`)].map(x => `<span class="sa-tag">${escHtml(x)}</span>`).join('')}</div>` : ''}
+        </div>
+        ${sections.map(sec => `<div class="ext-app-card"><div class="sa-h">⚙ ${escHtml(sec.name)}</div>${sec.fields.map(f => `<div class="sa-set-row"><div><div class="sa-set-label">${escHtml(f.label || f.key)}</div>${f.description ? `<div class="sa-set-desc">${escHtml(f.description)}</div>` : ''}</div><div>${settingControlHtml(f, cfg[f.key])}</div></div>`).join('')}</div>`).join('')}
+        <div class="ext-app-card"><div class="sa-h">✋ 직접 표시한 항목</div>${marks.length ? marks.map(([k, m]) => `<div class="sa-pay"><span class="sa-chip">${escHtml(markKo[m.status] || m.status)}</span><span class="sa-item-label">${escHtml(m.label || k)}</span><button type="button" class="sa-x" data-ext-action="sa-unmark" data-key="${escHtml(k)}" title="표시 지우기">↺</button></div>`).join('') : '<div class="sa-muted">없습니다. 보드의 ✓ · ✕ · ↺로 갈등과 떡밥을 직접 정리할 수 있습니다.</div>'}</div>
+        <div class="ext-app-card"><div class="sa-h">📎 주입 미리보기</div>${preview ? `<pre class="sa-pre">${escHtml(preview)}</pre>` : '<div class="sa-muted">지금 주입할 내용이 없습니다.</div>'}</div>
+      </div>`;
+    };
+
+    const settingFromPayload = (payload) => {
+      const f = ensureArray(manifest.settings).find(x => x.key === payload.key);
+      if (!f) return { ok: false };
+      let v = payload.value;
+      if (f.type === 'boolean') v = v === true || v === 'true';
+      else if (f.type === 'number') {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return { ok: false, field: f };
+        v = Math.min(f.max ?? Infinity, Math.max(f.min ?? -Infinity, n));
+      } else if (f.type === 'select') {
+        if (!ensureArray(f.options).some(o => String(o.value) === String(v))) return { ok: false, field: f };
+      } else v = String(v ?? '');
+      return { ok: true, field: f, value: v };
+    };
+
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA Story Author',
-      subtitle: '서사 원장 · 스토리 작가 · 감독',
+      subtitle: '작가 · 감독 · 갈등 · 떡밥',
       icon: '✍️',
       accent: '#a78bfa',
       order: 10,
       getBadge: async (ctx = {}) => {
         const st = await load(await resolveAppScope(ctx));
-        const open = st.ledger.payoffTracker.filter(p => ['open', 'seeded', 'ready'].includes(p.status)).length;
-        return `원장 ${st.ledger.consequenceLedger.length + st.ledger.payoffTracker.length}건 · 열린 떡밥 ${open}`;
+        const n = countsOf(st.ledger);
+        return `미결 갈등 ${n.conflicts} · 풀 차례 ${n.due} · 열린 떡밥 ${n.due + n.open + n.hold}`;
       },
       render: async (ctx = {}) => {
+        applyOpenCtx(ctx);
         const scopeId = await resolveAppScope(ctx);
         const st = await load(scopeId);
         const cfg = settings();
-        const L = st.ledger;
-        const ledgerText = buildLedgerPromptText(buildGuidanceItems(L, cfg), cfg);
-        const ledgerHtml = `
-          <div class="ext-app-kpis">
-            <div class="ext-app-kpi"><div class="ext-app-kpi-label">갈등 추적</div><div class="ext-app-kpi-val">${L.conflictTraces.length}</div></div>
-            <div class="ext-app-kpi"><div class="ext-app-kpi-label">인과 원장</div><div class="ext-app-kpi-val">${L.consequenceLedger.length}</div></div>
-            <div class="ext-app-kpi"><div class="ext-app-kpi-label">페이오프 후보</div><div class="ext-app-kpi-val">${L.payoffTracker.length}</div></div>
-            <div class="ext-app-kpi"><div class="ext-app-kpi-label">장면 델타</div><div class="ext-app-kpi-val">${L.sceneDeltaLog.length}</div></div>
-          </div>
-          ${listCard('⚔️ 갈등', L.conflictTraces.slice(0, 8), c => row(`<strong>[${escHtml(c.type)}]</strong> ${escHtml(c.label)}`, `${escHtml(c.status)} · P ${Number(c.pressure).toFixed(2)}`), '기록된 갈등이 없습니다.')}
-          ${listCard('📜 인과 원장', L.consequenceLedger.slice(0, 8), c => row(escHtml(c.decision || c.immediateResult), `${escHtml(c.status)} · T${c.turnIndex}`), '기록된 인과가 없습니다.')}
-          ${listCard('🎯 페이오프 · 떡밥', L.payoffTracker.slice(0, 8), p => row(escHtml(p.label), `${escHtml(p.kind)} · ${escHtml(p.status)}`), '열린 떡밥이 없습니다.')}
-          ${ledgerText ? `<div class="ext-app-card"><h4>📎 원장 힌트 미리보기</h4><pre style="white-space:pre-wrap;font-size:11.5px;margin:0">${escHtml(ledgerText)}</pre></div>` : ''}`;
-        const A = st.author;
-        const D = st.director;
-        const studioHtml = `
-          <div class="ext-app-card">
-            <h4>✍️ 스토리 작가 계획 (T${A.lastPlanTurn} · ${escHtml(A.source || '없음')})</h4>
-            ${A.lastUpdated ? [
-              row('현재 아크', escHtml(A.currentArc || '-')),
-              row('서사 목표', escHtml(A.narrativeGoal || '-')),
-              row('장면 단계', escHtml(A.scenePhase || '-')),
-              row('핵심 긴장', escHtml(A.primaryTension || '-')),
-              row('다음 비트', escHtml(A.nextBeats.join(' / ') || '-')),
-              row('가드레일', escHtml(A.guardrails.join(' / ') || '-'))
-            ].join('') : '<div class="ext-app-sub">아직 계획이 없습니다. 턴이 쌓이거나 “지금 계획”을 누르면 생성됩니다.</div>'}
-          </div>
-          <div class="ext-app-card">
-            <h4>🎬 감독 지시 (T${D.lastTurn} · ${escHtml(D.source || '없음')})</h4>
-            ${D.lastUpdated ? [
-              row('장면 지시', escHtml(D.sceneMandate || '-')),
-              row('실행 모드', `${escHtml(D.executionMode)} · ${escHtml(D.targetPacing)} · ${escHtml(D.pressureLevel)}`),
-              row('필수 결과', escHtml(D.requiredOutcomes.join(' / ') || '-')),
-              row('금지 수', escHtml(D.forbiddenMoves.join(' / ') || '-'))
-            ].join('') : '<div class="ext-app-sub">아직 감독 지시가 없습니다.</div>'}
-          </div>`;
-        const controlsHtml = `
-          <div class="ext-app-card">
-            <h4>⚙ 제어 · 진단</h4>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
-              <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="replan">✍️ 지금 계획</button>
-              <button type="button" class="ext-app-btn" data-ext-action="rebuild">🔄 장기기억으로 원장 재구축</button>
-              <button type="button" class="ext-app-btn" data-ext-action="self-check">🔍 자가 진단</button>
-              <button type="button" class="ext-app-btn" data-ext-action="clear-scope">🗑 이 채팅 원장 초기화</button>
-            </div>
-            <div class="ext-app-sub" style="margin-top:8px">채팅 범위: ${escHtml(scopeId)} · 마지막 턴 T${st.meta.lastTurnIdx} · 계획 ${st.meta.planCount}회 (AI ${st.meta.aiPlans})${st.meta.legacyImported ? ' · v3 원장 가져옴' : ''}</div>
-            ${st.meta.lastError ? `<div class="ext-app-sub" style="margin-top:6px">최근 오류: ${escHtml(st.meta.lastError)}</div>` : ''}
-            <div class="ext-app-sub" style="margin-top:6px">설정은 LIBRA 허브의 확장 화면에서 바꿉니다. AI 호출은 본체의 AI 연결(보조 모델 우선)을 사용합니다.</div>
-          </div>`;
-        return {
-          headerBadges: [`채팅 ${scopeId}`, `T${st.meta.lastTurnIdx}`, cfg.useAI !== false ? 'AI 계획' : '휴리스틱'],
-          tabs: [
-            { id: 'ledger', label: '📜 서사 원장', html: ledgerHtml },
-            { id: 'studio', label: '🎬 작가 · 감독', html: studioHtml },
-            { id: 'controls', label: '⚙ 제어 · 진단', html: controlsHtml }
-          ]
-        };
+        const n = countsOf(st.ledger);
+        const headerBadges = [`채팅 ${scopeId}`, `T${st.meta.lastTurnIdx}`, `미결 갈등 ${n.conflicts}`, `풀 차례 ${n.due}`, `보류 ${n.hold}`, cfg.useAI !== false ? 'AI 계획' : '휴리스틱'];
+        const headerActions = [{ action: 'sa-view', label: '⚙ 설정', active: ui.view === 'settings', data: { view: ui.view === 'settings' ? 'main' : 'settings' }, title: '설정 · 동작 · 주입 미리보기' }];
+        const body = ui.view === 'settings'
+          ? settingsHtml(scopeId, st, cfg)
+          : `<div class="sa">${nowHtml(st.author)}<div class="sa-grid">${authorHtml(st.author, cfg)}${directorHtml(st.director, cfg)}${conflictsHtml(st.ledger)}${payoffsHtml(st.ledger)}</div></div>`;
+        return { headerBadges, headerActions, bodyHtml: `<style>${SA_CSS}</style>${body}` };
       },
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await resolveAppScope(ctx);
-        if (action === 'replan') {
-          const res = await runPlanner(scopeId, { force: true });
-          return { ok: res?.ok !== false, toast: res?.ok === false ? `계획 건너뜀: ${res?.reason || ''}` : `✍️ 계획 갱신 (${res?.planSource || '-'})` };
+        switch (action) {
+          case 'sa-view': ui.view = payload.view === 'settings' ? 'settings' : 'main'; ui.confirm = ''; return { ok: true };
+          case 'sa-confirm': ui.confirm = String(payload.target || ''); return { ok: true };
+          case 'sa-cancel': ui.confirm = ''; return { ok: true };
+          case 'sa-mark': case 'sa-unmark': {
+            const key = String(payload.key || '');
+            if (!/^[cpq]:./.test(key)) return { ok: false, refresh: false };
+            const status = action === 'sa-unmark' ? '' : String(payload.status || '');
+            if (status && !['resolved', 'paid', 'hidden', 'open'].includes(status)) return { ok: false, refresh: false };
+            await mutate(scopeId, (st) => {
+              if (status) st.marks[key] = { status, label: compactText(payload.label || st.marks[key]?.label || '', 160), at: now() };
+              else delete st.marks[key];
+              applyMarks(st.ledger, st.marks);
+            });
+            // Clearing a mark only restores what the next rebuild derives; rebuild so it shows now.
+            if (!status) await rebuild(scopeId);
+            const ko = { resolved: '✓ 해결로 표시', paid: '✓ 회수됨으로 표시', hidden: '✕ 원장에서 뺐습니다', open: '↺ 다시 열었습니다' };
+            return { ok: true, toast: status ? ko[status] : '↺ 표시를 지웠습니다' };
+          }
+          case 'sa-setting': {
+            const res = settingFromPayload(payload);
+            if (!res.ok) return { ok: false, toast: `⚠️ ${res.field?.label || '설정'} 값을 확인하세요.` };
+            await sdk.settings.set(res.field.key, res.value);
+            return { ok: true, toast: `⚙ ${res.field.label}: 저장됨` };
+          }
+          case 'replan': {
+            const res = await runPlanner(scopeId, { force: true });
+            return { ok: res?.ok !== false, toast: res?.ok === false ? `계획 건너뜀: ${res?.reason || ''}` : `✍️ 계획 갱신 (${res?.planSource === 'ai' ? 'AI' : (res?.planSource || '-')})${res?.errors?.length ? ' · 일부 실패' : ''}` };
+          }
+          case 'rebuild': {
+            const res = await rebuild(scopeId);
+            return { ok: true, toast: `🔄 원장 재구축 완료 (${Number(res?.turns || 0)}턴)` };
+          }
+          case 'clear-scope': {
+            await clearScope(scopeId);
+            ui.confirm = '';
+            return { ok: true, toast: '🗑 이 채팅의 Story Author 상태를 지웠습니다.' };
+          }
+          case 'self-check': {
+            ui.lastCheck = await selfCheck();
+            return { ok: ui.lastCheck.ok, toast: ui.lastCheck.ok ? '✅ Story Author 정상' : '⚠️ 진단 이상 감지' };
+          }
+          default:
+            return { ok: false, refresh: false, toast: `알 수 없는 동작: ${action}` };
         }
-        if (action === 'rebuild') {
-          const res = await rebuild(scopeId);
-          return { ok: true, toast: `🔄 원장 재구축 완료 (${Number(res?.turns || 0)}턴)` };
-        }
-        if (action === 'clear-scope') {
-          await clearScope(scopeId);
-          return { ok: true, toast: '🗑 이 채팅의 Story Author 상태를 지웠습니다.' };
-        }
-        if (action === 'self-check') {
-          const sc = await selfCheck();
-          return { ok: sc.ok, refresh: false, toast: sc.ok ? '✅ Story Author 정상' : '⚠️ 진단 이상 감지' };
-        }
-        return { ok: false, refresh: false, toast: `알 수 없는 동작: ${action}` };
       }
     });
 

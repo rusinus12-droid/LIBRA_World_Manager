@@ -9,8 +9,9 @@ const { createRisuHost, parseHeader, waitFor, tick, ROOT } = require('./harness/
 const verifyArayaTakeover = require('./araya_takeover.cjs');
 
 const CORE = 'LIBRA_World_Manager.js';
-const GRADIA = 'extensions/libra_gradia_reader.js';
-const TEMPLATE = 'extensions/libra_extension_template.js';
+const ENTITY = 'extensions/libra_entity_core.js';
+const WORLD = 'extensions/libra_world_core.js';
+const STORY = 'extensions/libra_story_author_core.js';
 const CORE_NAME = 'libra_world_manager';
 const SDK_SOURCE = fs.readFileSync(path.join(ROOT, 'sdk', 'libra-link.js'), 'utf8');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -230,50 +231,50 @@ const test = async (name, fn) => {
 
     const net = configuredHost();
     const NET = await bootCore(net);
-    net.install(GRADIA);
-    net.install(TEMPLATE);
+    net.install(ENTITY);
+    net.install(WORLD);
 
     await test('8. LibraLink: independent plugins register with the core over IPC', async () => {
         await waitFor(() => linkedIds(net).length === 2, 5000, 'two linked extensions');
-        assert.deepStrictEqual(linkedIds(net), ['libra.ext.template', 'libra.gradia.reader']);
+        assert.deepStrictEqual(linkedIds(net), ['libra.entity.core', 'libra.world.core']);
         assert.strictEqual(net.ipcDenied.length, 0, JSON.stringify(net.ipcDenied));
-        const g = kernelOf(net).get('libra.gradia.reader');
-        assert.strictEqual(g.pluginName, 'libra_gradia_reader');
+        const g = kernelOf(net).get('libra.entity.core');
+        assert.strictEqual(g.pluginName, 'libra_entity_core');
         assert.strictEqual(g.hasApp, true);
         assert.ok(g.settingsSchema.some(f => f.key === 'sceneVariance'));
         // Extension apps get their own RisuAI settings entry.
-        await waitFor(() => net.settings.some(s => s.plugin === 'libra_gradia_reader'), 2000, 'gradia launcher');
+        await waitFor(() => net.settings.some(s => s.plugin === 'libra_entity_core'), 2000, 'entity core launcher');
     });
 
     await test('9. IPC is refused unless both plugins allow each other', async () => {
         net.load(probeScript({ name: 'libra_unknown_ext', id: 'test.rogue', caps: ['memory:read'] }), { quiet: true });
-        net.load(probeScript({ name: 'libra_world_core', id: 'test.noallow', caps: ['memory:read'], allowIpc: false }), { quiet: true });
+        net.load(probeScript({ name: 'libra_story_author_core', id: 'test.noallow', caps: ['memory:read'], allowIpc: false }), { quiet: true });
         await sleep(400);
         assert.ok(net.ipcDenied.some(d => d.from === 'libra_unknown_ext'), 'core does not list libra_unknown_ext');
-        assert.ok(net.ipcDenied.some(d => d.from === 'libra_world_core'), 'plugin without //@allowed-ipc cannot reach the core');
+        assert.ok(net.ipcDenied.some(d => d.from === 'libra_story_author_core'), 'plugin without //@allowed-ipc cannot reach the core');
         assert.ok(!linkedIds(net).includes('test.rogue') && !linkedIds(net).includes('test.noallow'));
         net.unload('libra_unknown_ext');
-        net.unload('libra_world_core');
+        net.unload('libra_story_author_core');
     });
 
     await test('10. Extension prompt contributions and turn dispatch run across the IPC boundary', async () => {
-        const out = await net.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
-        const staticBlock = out.find(m => String(m.content).startsWith('[LIBRA Static Context'));
-        assert.ok(staticBlock && staticBlock.content.includes('[Extension Template Rules]'), 'template archive contribution must be injected');
-        const inj = NET._internal.MemoryState.lastInjection;
-        assert.ok(inj.extensions.some(e => e.ext === 'libra.ext.template' && e.tier === 'archive'));
         const r1 = await NET.Memory.syncNow();
         assert.ok(r1.dispatched >= 1, `turns must reach extensions, got ${r1.dispatched}`);
-        const stateKey = 'libra:ext:v2:libra.ext.template:chat-main-01:state';
-        await waitFor(() => net.storageMap.has(stateKey), 3000, 'template state write');
-        assert.ok(JSON.parse(net.storageMap.get(stateKey)).turnsObserved >= 1);
+        const stateKey = 'libra:ext:v2:libra.world.core:chat-main-01:state';
+        await waitFor(() => net.storageMap.has(stateKey), 3000, 'world core state write');
+        assert.ok(JSON.parse(net.storageMap.get(stateKey)).meta.lastTurnIdx >= 1);
         const r2 = await NET.Memory.syncNow();
         assert.strictEqual(r2.dispatched, 0, 'watermarks keep onTurnAnalyzed idempotent');
+        const out = await net.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
+        const liveBlock = out.find(m => String(m.content).startsWith('[LIBRA Live Context'));
+        assert.ok(liveBlock && liveBlock.content.includes('[World Core Live]'), 'world core live contribution must be injected');
+        const inj = NET._internal.MemoryState.lastInjection;
+        assert.ok(inj.extensions.some(e => e.ext === 'libra.world.core' && e.tier === 'live'));
         await NET.Config.update({});
-        await kernelOf(net).setEnabled('libra.ext.template', false);
+        await kernelOf(net).setEnabled('libra.world.core', false);
         const off = await net.runBeforeRequest([{ role: 'user', content: '다시' }], 'model');
-        assert.ok(!off.some(m => String(m.content).includes('[Extension Template Rules]')), 'disabled extension contributes nothing');
-        await kernelOf(net).setEnabled('libra.ext.template', true);
+        assert.ok(!off.some(m => String(m.content).includes('[World Core Live]')), 'disabled extension contributes nothing');
+        await kernelOf(net).setEnabled('libra.world.core', true);
     });
 
     await test('11. SDK surface: capability checks, AI/embedding/memory borrowing, settings and lifecycle', async () => {
@@ -302,7 +303,7 @@ const test = async (name, fn) => {
         assert.deepStrictEqual(JSON.parse(net.storageMap.get('libra:ext:v2:test.probe:chat-fork-9:note')), { v: 1 });
         const check = await NET.SelfCheck();
         assert.strictEqual(check.extensions['test.probe'].probe, true);
-        assert.strictEqual(check.extensions['libra.gradia.reader'].ok, true);
+        assert.strictEqual(check.extensions['libra.entity.core'].ok, true);
         // An aux-capable plugin may call the shared AI connection.
         net.unload('libra_story_author_core');
         await waitFor(() => !linkedIds(net).includes('test.probe'), 3000, 'goodbye unregisters');
@@ -316,15 +317,15 @@ const test = async (name, fn) => {
 
     await test('12. Extension apps render in their own container and badges come from the plugin', async () => {
         const apps = await kernelOf(net).listUiApps({ scopeId: 'chat-main-01' });
-        const g = apps.find(a => a.extensionId === 'libra.gradia.reader');
-        assert.ok(g && /판독/.test(g.badge), `badge expected, got ${g?.badge}`);
+        const g = apps.find(a => a.extensionId === 'libra.entity.core');
+        assert.ok(g && /인물.*판독/.test(g.badge), `badge expected, got ${g?.badge}`);
         await NET.GUI.open('extensions');
         assert.strictEqual(net.containers.get(CORE_NAME), 'fullscreen');
-        const res = await kernelOf(net).openUiApp('libra.gradia.reader', {});
+        const res = await kernelOf(net).openUiApp('libra.entity.core', {});
         assert.strictEqual(res.ok, true, JSON.stringify(res));
         assert.strictEqual(net.containers.get(CORE_NAME), null, 'hub hands the screen over');
-        assert.strictEqual(net.containers.get('libra_gradia_reader'), 'fullscreen');
-        const doc = net.plugins.get('libra_gradia_reader').doc;
+        assert.strictEqual(net.containers.get('libra_entity_core'), 'fullscreen');
+        const doc = net.plugins.get('libra_entity_core').doc;
         const overlay = doc.body.children.find(c => c.className === 'libra-ext-app-overlay');
         assert.ok(overlay && overlay.innerHTML.includes('6대 도메인') && overlay.innerHTML.includes('ext-app-kpi'));
     });
@@ -334,10 +335,10 @@ const test = async (name, fn) => {
         net.load(coreSource, { quiet: true });
         await waitFor(() => linkedIds(net).length === 2, 6000, 'relink after core reload');
         const host = configuredHost();
-        host.install(GRADIA);
+        host.install(ENTITY);
         await sleep(300);
         await bootCore(host);
-        await waitFor(() => linkedIds(host).includes('libra.gradia.reader'), 6000, 'late core');
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'late core');
     });
 
     await test('14. Installer: GitHub registry, plugin record, reload, fallbacks and refusals', async () => {
@@ -352,55 +353,55 @@ const test = async (name, fn) => {
         for (const name of PORTED_CORES.map(c => c.name)) {
             assert.strictEqual(cat.items.find(i => i.pluginName === name).installable, true, `${name} is installable`);
         }
-        const r = await L.Installer.install(['libra_gradia_reader'], { reloadDelayMs: 50 });
+        const r = await L.Installer.install(['libra_entity_core'], { reloadDelayMs: 50 });
         assert.strictEqual(r.ok, true, JSON.stringify(r));
-        const rec = host.db.plugins.find(p => p.name === 'libra_gradia_reader');
+        const rec = host.db.plugins.find(p => p.name === 'libra_entity_core');
         assert.ok(rec, 'record written through setDatabase');
         assert.strictEqual(rec.version, '3.0');
-        assert.strictEqual(rec.versionOfPlugin, '2.0.0');
+        assert.strictEqual(rec.versionOfPlugin, registry.extensions.find(e => e.pluginName === 'libra_entity_core').version);
         assert.deepStrictEqual(rec.allowedIPC, [CORE_NAME]);
         assert.strictEqual(rec.enabled, true);
-        assert.ok(rec.updateURL.endsWith('extensions/libra_gradia_reader.js'));
+        assert.ok(rec.updateURL.endsWith('extensions/libra_entity_core.js'));
         for (const k of ['displayName', 'script', 'arguments', 'realArg', 'argMeta', 'customLink']) assert.ok(k in rec, `record field ${k}`);
         assert.ok(host.db.plugins.some(p => p.name === CORE_NAME), 'existing plugins are preserved');
         await waitFor(() => host.loadPluginsCalls === 1 && libraOf(host) && libraOf(host) !== L, 3000, 'plugin reload');
         L = libraOf(host);
-        await waitFor(() => linkedIds(host).includes('libra.gradia.reader'), 6000, 'installed plugin connects');
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'installed plugin connects');
         // Migrating entries are not installable; ported cores install from GitHub like any extension.
         assert.strictEqual((await L.Installer.install([MIGRATING_ENTRY.pluginName], { reload: false })).results[0].reason, 'migrating');
         const wc = await L.Installer.install(['libra_world_core'], { reload: false });
         assert.strictEqual(wc.ok, true, JSON.stringify(wc));
         const wcRec = host.db.plugins.find(p => p.name === 'libra_world_core');
-        assert.strictEqual(wcRec.versionOfPlugin, '2.0.0');
+        assert.strictEqual(wcRec.versionOfPlugin, registry.extensions.find(e => e.pluginName === 'libra_world_core').version);
         assert.deepStrictEqual(wcRec.allowedIPC, [CORE_NAME]);
         // File whose header does not match the registry entry is refused.
-        host.fileOverrides.set('extensions/libra_extension_template.js', fs.readFileSync(path.join(ROOT, TEMPLATE), 'utf8').replace('//@name libra_extension_template', '//@name evil_plugin'));
-        assert.match((await L.Installer.install(['libra_extension_template'], { reload: false })).results[0].reason, /불일치/);
+        host.fileOverrides.set('extensions/libra_story_author_core.js', fs.readFileSync(path.join(ROOT, STORY), 'utf8').replace('//@name libra_story_author_core', '//@name evil_plugin'));
+        assert.match((await L.Installer.install(['libra_story_author_core'], { reload: false })).results[0].reason, /불일치/);
         host.fileOverrides.clear();
         // The user declines the host confirmation.
         host.confirmPlugin = () => false;
-        assert.strictEqual((await L.Installer.install(['libra_extension_template'], { reload: false })).results[0].reason, 'declined');
+        assert.strictEqual((await L.Installer.install(['libra_story_author_core'], { reload: false })).results[0].reason, 'declined');
         host.confirmPlugin = () => true;
         // Host refuses dbWrite → manual install fallback.
         host.permissions.dbWrite = false;
-        const manual = await L.Installer.install(['libra_extension_template'], { reload: false });
+        const manual = await L.Installer.install(['libra_story_author_core'], { reload: false });
         assert.strictEqual(manual.manual, true);
-        assert.ok(manual.downloads[0].script.startsWith('//@name libra_extension_template'));
+        assert.ok(manual.downloads[0].script.startsWith('//@name libra_story_author_core'));
         host.permissions.dbWrite = true;
         // Update detection and offline fallbacks.
-        host.db.plugins.find(p => p.name === 'libra_gradia_reader').versionOfPlugin = '1.0.0';
-        assert.strictEqual((await L.Installer.listCatalog({ refresh: true })).items.find(i => i.pluginName === 'libra_gradia_reader').updateAvailable, true);
+        host.db.plugins.find(p => p.name === 'libra_entity_core').versionOfPlugin = '1.0.0';
+        assert.strictEqual((await L.Installer.listCatalog({ refresh: true })).items.find(i => i.pluginName === 'libra_entity_core').updateAvailable, true);
         host.offline = true;
         assert.strictEqual((await L.Installer.getRegistry({ refresh: true })).source, 'cache');
         host.storageMap.delete('libra:core:registry-cache:v1');
         const builtin = await L.Installer.getRegistry({ refresh: true });
         assert.strictEqual(builtin.source, 'builtin');
-        assert.deepStrictEqual(plain(builtin.registry.extensions.map(e => [e.id, e.pluginName, e.path, e.status])), registry.extensions.map(e => [e.id, e.pluginName, e.path, e.status]), 'builtin registry must mirror registry.json');
+        assert.deepStrictEqual(plain(builtin.registry.extensions.map(e => [e.id, e.pluginName, e.path, e.status, e.version])), registry.extensions.map(e => [e.id, e.pluginName, e.path, e.status, e.version]), 'builtin registry must mirror registry.json');
         // Uninstall removes the plugin record and the link.
         host.offline = false;
-        const un = await L.Installer.uninstall('libra_gradia_reader');
+        const un = await L.Installer.uninstall('libra_entity_core');
         assert.strictEqual(un.ok, true);
-        assert.ok(!host.db.plugins.some(p => p.name === 'libra_gradia_reader'));
+        assert.ok(!host.db.plugins.some(p => p.name === 'libra_entity_core'));
         assert.strictEqual((await L.Installer.uninstall(CORE_NAME)).ok, false, 'the core protects itself');
     });
 
@@ -428,10 +429,10 @@ const test = async (name, fn) => {
         await gui._act('test-embed', { profile: 'embed' });
         assert.ok(root.innerHTML.includes('4차원'));
         await gui._act('wiz-next');
-        await waitFor(() => root.innerHTML.includes('Gradia Reader'), 3000, 'catalog from GitHub');
+        await waitFor(() => root.innerHTML.includes('Entity Core'), 3000, 'catalog from GitHub');
         assert.ok(root.innerHTML.includes('이식 중'), 'migrating extensions are shown but locked');
         for (const label of ['Story Author', 'Entity Core', 'World Core']) assert.ok(root.innerHTML.includes(label), `${label} is offered`);
-        await gui._act('wiz-pick', { plugin: 'libra_extension_template' });
+        await gui._act('wiz-pick', { plugin: 'libra_world_core' });
         await gui._act('wiz-next');
         assert.ok(root.innerHTML.includes('설치하고 시작하기'));
         await gui._act('wiz-finish', { profile: 'wizard' });
@@ -440,7 +441,7 @@ const test = async (name, fn) => {
         assert.strictEqual(cfg.llm.key, 'sk-wizard');
         assert.strictEqual(cfg.embed.key, 'sk-embed');
         assert.strictEqual(cfg.setup.completed, true);
-        assert.ok(host.db.plugins.some(p => p.name === 'libra_gradia_reader') && host.db.plugins.some(p => p.name === 'libra_extension_template'));
+        assert.ok(host.db.plugins.some(p => p.name === 'libra_entity_core') && host.db.plugins.some(p => p.name === 'libra_world_core'));
         await waitFor(() => host.loadPluginsCalls === 1 && libraOf(host) !== L, 4000, 'reload after install');
         L = libraOf(host);
         await waitFor(() => linkedIds(host).length === 2, 6000, 'both extensions connected after reload');
@@ -458,7 +459,7 @@ const test = async (name, fn) => {
             const el = { getAttribute: (k) => (k === 'data-bind' ? bind : null), value, type, parentNode: root };
             await root.dispatch('input', { target: el });
         };
-        const expect = { home: '최근 컨텍스트 주입', memory: '기억 설정', extensions: '연결된 확장', ai: '주 모델', embed: '임베딩 모델' };
+        const expect = { home: '최근 컨텍스트 주입', memory: '기억 뷰어', extensions: '연결된 확장', ai: '주 모델', embed: '임베딩 모델' };
         for (const [page, marker] of Object.entries(expect)) {
             await gui._act('nav', { page });
             await tick(40);
@@ -466,8 +467,14 @@ const test = async (name, fn) => {
         }
         await gui._act('nav', { page: 'extensions' });
         await waitFor(() => root.innerHTML.includes('GitHub 카탈로그'), 3000, 'catalog');
-        assert.ok(root.innerHTML.includes('Gradia Reader') && root.innerHTML.includes('독립 플러그인'));
+        assert.ok(root.innerHTML.includes('Entity Core') && root.innerHTML.includes('독립 플러그인'));
         await gui._act('nav', { page: 'memory' });
+        const settingsIdx = root.innerHTML.indexOf('data-action="mem-settings-toggle"');
+        const closeIdx = root.innerHTML.indexOf('data-action="close"');
+        assert.ok(settingsIdx > 0 && closeIdx > settingsIdx && root.innerHTML.includes('>⚙ 설정<'), '설정 button sits immediately to the left of X button');
+        assert.ok(!root.innerHTML.includes('memory.recallBudgetChars'), '기억 설정 is separated from the main memory viewer page');
+        await gui._act('mem-settings-toggle');
+        assert.ok(root.innerHTML.includes('기억 설정') && root.innerHTML.includes('memory.recallBudgetChars'), 'clicking 설정 opens dedicated 기억 설정 view');
         await typeInto('memory.recallBudgetChars', 5200, 'number');
         gui.refresh();
         await tick(5);
@@ -475,13 +482,15 @@ const test = async (name, fn) => {
         await gui._act('save', { section: 'memory' });
         assert.strictEqual(L._internal.CORE_CONFIG.memory.recallBudgetChars, 5200);
         assert.strictEqual(JSON.parse(net.storageMap.get('LIBRA_Core_Config_v4')).memory.recallBudgetChars, 5200);
+        await gui._act('mem-settings-close');
+        assert.ok(root.innerHTML.includes('기억 뷰어') && !root.innerHTML.includes('memory.recallBudgetChars'), 'closing memory settings returns to viewer');
         await gui._act('nav', { page: 'extensions' });
-        await gui._act('ext-expand', { ext: 'libra.gradia.reader' });
+        await gui._act('ext-expand', { ext: 'libra.entity.core' });
         assert.ok(root.innerHTML.includes('장면 변수 강도'));
-        const extEl = { getAttribute: (k) => ({ 'data-ext-bind': 'libra.gradia.reader', 'data-key': 'sceneVariance' }[k] ?? null), value: 'high', type: 'text', parentNode: root };
+        const extEl = { getAttribute: (k) => ({ 'data-ext-bind': 'libra.entity.core', 'data-key': 'sceneVariance' }[k] ?? null), value: 'high', type: 'text', parentNode: root };
         await root.dispatch('input', { target: extEl });
-        await gui._act('ext-save', { ext: 'libra.gradia.reader' });
-        assert.strictEqual(kernelOf(net).getSettings('libra.gradia.reader').sceneVariance, 'high');
+        await gui._act('ext-save', { ext: 'libra.entity.core' });
+        assert.strictEqual(kernelOf(net).getSettings('libra.entity.core').sceneVariance, 'high');
         await net.plugins.get(CORE_NAME).doc.dispatchKey('Escape');
         assert.strictEqual(gui.isOpen(), false);
         assert.strictEqual(net.containers.get(CORE_NAME), null);
@@ -491,17 +500,18 @@ const test = async (name, fn) => {
         const host = configuredHost();
         await bootCore(host);
         const ctx = host.sandboxOf(CORE_NAME);
-        new vm.Script(fs.readFileSync(path.join(ROOT, TEMPLATE), 'utf8')).runInContext(ctx);
-        await waitFor(() => kernelOf(host).get('libra.ext.template'), 2000, 'local define');
-        assert.strictEqual(kernelOf(host).get('libra.ext.template').transport, 'local');
+        new vm.Script(fs.readFileSync(path.join(ROOT, WORLD), 'utf8')).runInContext(ctx);
+        await waitFor(() => kernelOf(host).get('libra.world.core'), 2000, 'local define');
+        assert.strictEqual(kernelOf(host).get('libra.world.core').transport, 'local');
+        await libraOf(host).Memory.syncNow();
         const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: 'u' }], 'model');
-        assert.ok(out.some(m => String(m.content).includes('[Extension Template Rules]')));
+        assert.ok(out.some(m => String(m.content).includes('[World Core Live]')));
     });
 
     await test('18. Unload cleans up globals, link bridge and pending work', async () => {
         const host = configuredHost();
         const L = await bootCore(host);
-        host.install(GRADIA);
+        host.install(ENTITY);
         await waitFor(() => linkedIds(host).length === 1, 5000, 'link');
         const bridge = L._internal.LinkBridge;
         host.unload(CORE_NAME);
@@ -553,16 +563,20 @@ const test = async (name, fn) => {
         assert.ok(world.clocks.some(c => c.status === 'open'), 'deadline hooks become pressure clocks');
         assert.ok(world.rules.some(r => r.kind === 'rule'), 'episode W facts become world rules');
         assert.strictEqual(world.codex?.source, 'ai', 'world codex from the AI pass');
+        assert.strictEqual(world.offscreen, undefined, 'World Core no longer tracks off-screen actors');
+        const wcSchemaKeys = kernelOf(host).get('libra.world.core').settingsSchema.map(f => f.key);
+        assert.ok(!wcSchemaKeys.includes('offscreenMode') && !wcSchemaKeys.includes('ignoreNames'), 'off-screen settings removed from World Core');
 
         // Prompt contributions cross the IPC boundary: archive → Static Context, live → Live Context.
         const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
         const staticBlock = String(out.find(m => String(m.content).startsWith('[LIBRA Static Context'))?.content || '');
         const liveBlock = String(out.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
         for (const marker of ['[Story Author Plan]', '[Entity Core Archive]', '[World Core Codex]']) assert.ok(staticBlock.includes(marker), `${marker} in Static Context`);
-        for (const marker of ['[Director]', '[Story Ledger Hints]', '[Entity Core Live]', '[World Core Live]']) assert.ok(liveBlock.includes(marker), `${marker} in Live Context`);
+        for (const marker of ['[Director]', '[Story Ledger Hints]', '[Entity Core Live]', '[Entity Core Readings', '[World Core Live]']) assert.ok(liveBlock.includes(marker), `${marker} in Live Context`);
         assert.ok(staticBlock.includes('Core Mind: 약속한 기한을 지켜 종탑을 연다'), 'entity AI profile is injected');
         assert.ok(staticBlock.includes('Law: 종탑 광장은 야간 출입이 제한된다'), 'world AI codex is injected');
         assert.ok(liveBlock.includes('Pressure Clock: 종탑 문 개방'), 'pressure clock is injected');
+        assert.ok(!liveBlock.includes('Off-screen:'), 'World Core no longer injects off-screen actor lines');
         const inj = L._internal.MemoryState.lastInjection;
         for (const c of PORTED_CORES) {
             assert.ok(inj.extensions.some(e => e.ext === c.id && e.tier === 'archive'), `${c.id} archive block injected`);
@@ -573,17 +587,30 @@ const test = async (name, fn) => {
         // Every tab of each core's own app renders in that plugin's container; badges come from the plugin.
         const appRows = plain(await kernelOf(host).listUiApps({ scopeId: 'chat-main-01' }));
         const TAB_TEXT = {
-            'libra.story.author': { ledger: '갈등 추적', studio: '스토리 작가 계획', controls: '자가 진단' },
-            'libra.entity.core': { entities: '핵심 심리', relations: '함께 등장', controls: '자가 진단' },
-            'libra.world.core': { map: '종탑 광장', rules: '기한 압력', controls: '자가 진단' }
+            // Story Author: one board (author · director · conflicts · hooks) and a settings view.
+            'libra.story.author': { main: '종소리의 여파를 구체적 사건으로 보여준다', settings: '📎 주입 미리보기' },
+            // Entity Core: one character at a time (tab = section), plus the scene page, the add form and settings.
+            'libra.entity.core': { profile: '약속한 기한을 지켜 종탑을 연다', relations: 'data-ext-change="ec-rel-set"', domains: '대사 · 종결어미', gauges: '수면 깊이', cards: '어깨 상처 흔적', scene: '세계 오프신 동태', add: 'data-ext-action="ec-add-entity"', settings: '📎 주입 미리보기' },
+            // World Core: a status window with region cards, a one-screen world dashboard, and settings (with the prompt preview).
+            'libra.world.core': { map: '📍 지금 있는 곳', rules: '기한 압력', settings: '📎 주입 미리보기' }
         };
+        assert.ok(apis['libra.entity.core'] && typeof apis['libra.entity.core'].getReadings === 'function', 'Entity Core exposes merged reader API');
+        const readings = plain(await apis['libra.entity.core'].getReadings('chat-main-01'));
+        assert.ok(readings && Array.isArray(readings.state), 'Entity Core reader state populated from turns');
+        await apis['libra.entity.core'].setCards({ bodyCards: [{ name: '에리스', constitution: '민감', baselineNotes: '어깨 상처 흔적' }] }, 'chat-main-01');
+        const outCards = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
+        const staticWithCards = String(outCards.find(m => String(m.content).startsWith('[LIBRA Static Context'))?.content || '');
+        assert.ok(staticWithCards.includes('[Entity Core Cards]') && staticWithCards.includes('어깨 상처 흔적'), 'Entity Core Cards injected into static context');
         for (const c of PORTED_CORES) {
             assert.ok(appRows.some(a => a.extensionId === c.id && a.badge), `${c.id} badge`);
             for (const [tab, text] of Object.entries(TAB_TEXT[c.id])) {
-                const res = await kernelOf(host).openUiApp(c.id, { scopeId: 'chat-main-01', tab });
+                const res = await kernelOf(host).openUiApp(c.id, { scopeId: 'chat-main-01', tab, entity: '에리스' });
                 assert.strictEqual(res.ok, true, JSON.stringify(res));
                 const overlay = host.plugins.get(c.name).doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
                 assert.ok(overlay && overlay.innerHTML.includes(text), `${c.id} tab "${tab}" renders "${text}"`);
+                if (c.id === 'libra.world.core' && tab === 'map') {
+                    assert.ok(!overlay.innerHTML.includes('장면 밖 인물'), 'World Core map tab omits off-screen actor card');
+                }
             }
         }
 
@@ -622,9 +649,10 @@ const test = async (name, fn) => {
     await test('21. A background extension AI call does not suppress injection for concurrent user requests', async () => {
         const host = configuredHost();
         const L = await bootCore(host);
-        host.install(TEMPLATE);
+        host.install(WORLD);
         host.load(probeScript({ caps: ['llm:aux'] }), { quiet: true });
-        await waitFor(() => linkedIds(host).length === 2, 5000, 'template + probe linked');
+        await waitFor(() => linkedIds(host).length === 2, 5000, 'world core + probe linked');
+        await L.Memory.syncNow();
         const probe = host.sandboxOf('libra_story_author_core').__probe;
         let release = null;
         host.llmGate = new Promise((resolve) => { release = resolve; });
@@ -633,9 +661,9 @@ const test = async (name, fn) => {
         try {
             // A real chat request while the extension call is pending still gets memory and extension blocks.
             const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
-            const staticBlock = String(out.find(m => String(m.content).startsWith('[LIBRA Static Context'))?.content || '');
-            assert.ok(staticBlock.includes('[Extension Template Rules]'), 'extension contributions survive a concurrent extension AI call');
-            assert.ok(L._internal.MemoryState.lastInjection.extensions.some(e => e.ext === 'libra.ext.template'));
+            const liveBlock = String(out.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
+            assert.ok(liveBlock.includes('[World Core Live]'), 'extension contributions survive a concurrent extension AI call');
+            assert.ok(L._internal.MemoryState.lastInjection.extensions.some(e => e.ext === 'libra.world.core'));
             // The extension's own request, if it is routed through RisuAI, is still left untouched.
             const own = [{ role: 'system', content: 'EXT_SLOW background analysis system' }, { role: 'user', content: 'EXT_SLOW background analysis input' }];
             const ownOut = await host.runBeforeRequest(own, 'model');
@@ -647,7 +675,729 @@ const test = async (name, fn) => {
         const res = await pending;
         assert.strictEqual(String(res?.content || '').trim(), 'OK');
         const after = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '다시' }], 'model');
-        assert.ok(after.some(m => String(m.content).includes('[Extension Template Rules]')));
+        assert.ok(after.some(m => String(m.content).includes('[World Core Live]')));
+    });
+
+    await test('22. RisuAI auxiliary model (ARAYA-style runLLMModel): modes, staticModel, allowPlugins, stream/think extraction, fail, timeout, self-call guard, memory sync & extension llm:aux', async () => {
+        const host = createRisuHost();
+        const L = await bootCore(host);
+        await L.Config.update({ setup: { completed: true, step: 'done' } });
+        host.install(WORLD);
+        await waitFor(() => linkedIds(host).length === 1, 5000, 'world core linked');
+        const wcSandbox = host.sandboxOf(WORLD.replace(/^extensions\/|\.js$/g, ''));
+
+        // 1) One-click GUI switch and dynamic RisuAI mode controls
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'ai' });
+        const root = gui._root();
+        assert.ok(root.innerHTML.includes('RisuAI 보조 모델 바로 쓰기'), 'quick switch button shown when runLLMModel exists');
+        await gui._act('use-risu-aux', { profile: 'primary', base: 'llm' });
+        assert.ok(root.innerHTML.includes('RisuAI 요청 모드') && root.innerHTML.includes('staticModel') && root.innerHTML.includes('allowPlugins'));
+        assert.ok(!root.innerHTML.includes('data-bind="llm.key"'), 'API key field hidden for risuai_aux');
+
+        const bindSet = async (bind, value, type = 'text') => {
+            const el = { getAttribute: (k) => (k === 'data-bind' ? bind : (k === 'data-rerender' ? '1' : null)), value, checked: Boolean(value), type, parentNode: root };
+            await root.dispatch('change', { target: el });
+        };
+        await bindSet('llm.risuMode', 'custom');
+        await tick(5);
+        assert.ok(root.innerHTML.includes('사용자 지정 모드 이름'), 'custom mode input renders when risuMode is custom');
+        await bindSet('llm.risuMode', 'translate');
+        await bindSet('llm.risuStaticModel', 'gemini-flash');
+        await bindSet('llm.allowPlugins', true, 'checkbox');
+        await bindSet('llm.timeout', 45000, 'number');
+        await gui._act('save', { section: 'ai' });
+        gui.close();
+
+        const pub = L.Config.get();
+        assert.strictEqual(pub.llm.provider, 'risuai_aux');
+        assert.strictEqual(pub.llm.risuMode, 'translate');
+        assert.strictEqual(pub.llm.risuStaticModel, 'gemini-flash');
+        assert.strictEqual(pub.llm.allowPlugins, true);
+        assert.strictEqual(L.AI.getStatus().primary.ready, true);
+        assert.strictEqual(L.AI.getStatus().primary.model, 'translate · gemini-flash');
+
+        // 2) Connection test, L0 memory sync, and extension llm:aux with ZERO API key
+        host.runLlmResponder = async (payload) => {
+            const sys = String(payload?.messages?.[0]?.content || '');
+            if (sys.includes('4-axis packet') || sys.includes('narrative memory archivist')) {
+                return {
+                    type: 'success',
+                    result: '<think>내부 추론</think>\nS: 종탑 앞에서 촛불을 켰다.\nLOC: 종탑 광장 | TIME: 밤 | CAST: 에리스, 서지훈\nE: 에리스.상태 | 집중\nW: 종탑 | 어둠\nN: 점화 | 에리스가 촛불을 켬\nP: 종탑 문 | 자정 전 개방'
+                };
+            }
+            return { type: 'success', result: '<think>reasoning</think>\nOK_TRANSLATE' };
+        };
+        const probe = await L.AI.test('primary');
+        assert.strictEqual(probe.ok, true);
+        assert.strictEqual(probe.content, 'OK_TRANSLATE');
+        assert.strictEqual(host.runLlmCalls[0].mode, 'translate');
+        assert.strictEqual(host.runLlmCalls[0].staticModel, 'gemini-flash');
+        assert.strictEqual(host.runLlmCalls[0].allowPlugins, true);
+
+        const syncRes = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(syncRes.ok, true, JSON.stringify(syncRes));
+        assert.strictEqual(syncRes.summarizedL0, 1);
+
+        const extRes = await L._internal.LinkBridge.request('libra_world_core', 'selfCheck', [], 5000);
+        assert.strictEqual(extRes.ok, true);
+        const wcApi = wcSandbox.LIBRA_WorldCoreAPI;
+        assert.ok(wcApi);
+        const extLlm = await L._internal.ExtensionKernel.handleLinkCall('libra_world_core', 'llm.call', ['EXT_SYS', 'EXT_USER']);
+        assert.strictEqual(extLlm.content, 'OK_TRANSLATE');
+
+        // 3) Custom mode resolution & omitted staticModel when blank
+        await L.Config.update({ llm: { risuMode: 'custom', risuCustomMode: 'emotion', risuStaticModel: '', allowPlugins: false } });
+        const customCall = await L.AI.call('SYS', 'USER_CUSTOM');
+        assert.strictEqual(customCall.content, 'OK_TRANSLATE');
+        const lastCall = host.runLlmCalls[host.runLlmCalls.length - 1];
+        assert.strictEqual(lastCall.mode, 'emotion');
+        assert.strictEqual(lastCall.allowPlugins, false);
+        assert.strictEqual(Object.prototype.hasOwnProperty.call(lastCall, 'staticModel'), false, 'empty staticModel must not be attached');
+
+        // 4) ReadableStream chunked UTF-8 draining + OpenAI/Gemini response shapes
+        await L.Config.update({ llm: { risuMode: 'otherAx', risuCustomMode: '' } });
+        host.runLlmResponder = async () => {
+            const chunks = [Buffer.from('<think>생각중</think>\n', 'utf8'), Buffer.from('안녕', 'utf8'), Buffer.from(' 리브라', 'utf8')];
+            return new ReadableStream({
+                start(controller) {
+                    chunks.forEach(c => controller.enqueue(new Uint8Array(c)));
+                    controller.close();
+                }
+            });
+        };
+        assert.strictEqual((await L.AI.call('S', 'U_STREAM')).content, '안녕 리브라');
+
+        host.runLlmResponder = async () => ({ choices: [{ message: { content: 'OPENAI_SHAPE' } }] });
+        assert.strictEqual((await L.AI.call('S', 'U_OAI')).content, 'OPENAI_SHAPE');
+
+        host.runLlmResponder = async () => ({ candidates: [{ content: { parts: [{ thought: true, text: 'skip' }, { text: 'GEMINI_SHAPE' }] } }] });
+        assert.strictEqual((await L.AI.call('S', 'U_GEM')).content, 'GEMINI_SHAPE');
+
+        // 5) Error propagation and timeout enforcement
+        host.runLlmResponder = async () => ({ type: 'fail', result: 'quota exceeded' });
+        await assert.rejects(() => L.AI.call('S', 'U_FAIL'), /quota exceeded/);
+
+        host.runLlmResponder = () => new Promise((resolve) => setTimeout(() => resolve('LATE'), 300));
+        await assert.rejects(() => L.AI.call('S', 'U_TIMEOUT', { timeoutMs: 30 }), /시간 초과|TIMEOUT/);
+
+        // 6) Self-call guard blocks re-entrant beforeRequest while allowing concurrent user chat injection
+        let releaseSlow = null;
+        host.runLlmResponder = () => new Promise((resolve) => { releaseSlow = resolve; });
+        const pendingAux = L.AI.call('RISU_SELF_SYS', 'RISU_SELF_INPUT');
+        await waitFor(() => host.runLlmCalls.some(c => JSON.stringify(c.messages).includes('RISU_SELF_INPUT')), 2000, 'runLLMModel in-flight');
+        try {
+            const selfOut = await host.runBeforeRequest([{ role: 'system', content: 'RISU_SELF_SYS' }, { role: 'user', content: 'RISU_SELF_INPUT' }], 'model');
+            assert.ok(!selfOut.some(m => String(m.content).startsWith('[LIBRA ')), 're-entrant runLLMModel request must pass through untouched');
+
+            const userOut = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑?' }], 'model');
+            assert.ok(userOut.some(m => String(m.content).includes('[World Core Live]')), 'concurrent user request still gets LIBRA injection');
+        } finally {
+            releaseSlow('DONE');
+        }
+        assert.strictEqual((await pendingAux).content, 'DONE');
+    });
+
+    await test('23. Long-term memory viewer (ARAYA-style): turns, episodes, search, filter, expand, inline edit/lock, favorite, mute, reanalyze, resummarize & delete inherited', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'msg-u-2', data: '종탑 계단을 올라가자 녹슨 톱니바퀴가 보인다.' },
+            { role: 'char', chatId: 'msg-a-2', data: '서지훈이 톱니바퀴를 점검하며 열쇠 홈을 찾았다.' },
+            { role: 'user', chatId: 'msg-u-3', data: '자정이 다 되어가는데 시계추 소리가 커진다.' },
+            { role: 'char', chatId: 'msg-a-3', data: '에리스가 열쇠를 꽂자 육중한 종소리가 울려 퍼졌다.' }
+        );
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        const syncRes = await L.Memory.syncNow({ episodeIntervalTurns: 2, excludeRecentTurns: 1 });
+        assert.strictEqual(syncRes.ok, true);
+        assert.strictEqual(syncRes.summarizedL0, 3);
+        assert.strictEqual(syncRes.consolidatedEps, 1);
+
+        // Populate scoresById via beforeRequest
+        await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑 열쇠는?' }], 'model');
+
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'memory' });
+        const root = gui._root();
+        await waitFor(() => root.innerHTML.includes('기억 뷰어') && root.innerHTML.includes('T3'), 3000, 'memory viewer loaded');
+
+        assert.ok(root.innerHTML.includes('T1') && root.innerHTML.includes('T2') && root.innerHTML.includes('T3'));
+        assert.ok(root.innerHTML.includes('턴 (3)') && root.innerHTML.includes('에피소드 (1)') && root.innerHTML.includes('미기억 (0)'));
+        assert.ok(root.innerHTML.includes('주입 '), 'recall injection badge shown for selected turns');
+
+        // Scrollable viewer shell, CSS constraints, top/bottom jump controls, and scroll event handling
+        assert.ok(
+            root.innerHTML.includes('lb-mv-box') &&
+            root.innerHTML.includes('lb-mv-scroll') &&
+            root.innerHTML.includes('data-mem-scroll="1"') &&
+            root.innerHTML.includes('data-mem-count="1"') &&
+            root.innerHTML.includes('mem-scroll-top') &&
+            root.innerHTML.includes('mem-scroll-bottom') &&
+            root.innerHTML.includes('표시 3 / 전체 3'),
+            'memory viewer renders dedicated scroll container and count footer'
+        );
+        const coreStyle = host.plugins.get(CORE_NAME).doc.getElementById('libra-root-style')?.textContent || '';
+        assert.ok(coreStyle.includes('.lb-main{') && coreStyle.includes('min-height:0'), 'Hub main container constrains height for scrolling');
+        assert.ok(coreStyle.includes('.lb-mv-scroll{') && coreStyle.includes('overflow-y:auto'), 'Memory viewer scroll pane enables vertical scrolling');
+        await gui._act('mem-scroll-bottom');
+        await gui._act('mem-scroll-top');
+        const mockScroller = { getAttribute: (k) => (k === 'data-mem-scroll' ? '1' : null), scrollTop: 420, clientHeight: 400, scrollHeight: 820 };
+        await root.dispatch('scroll', { target: mockScroller });
+
+        const vData = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        const t1 = vData.records.find(r => r.turnIdx === 1);
+        const ep1 = vData.episodes[0];
+        assert.ok(t1 && ep1);
+
+        // Expand T1 & inspect 4-axis grid and raw transcript
+        await gui._act('mem-toggle', { id: t1.id });
+        assert.ok(root.innerHTML.includes('인물') && root.innerHTML.includes('세계') && root.innerHTML.includes('원문 보기'));
+
+        // Search filter
+        const dispatchSearch = async (value) => {
+            const el = { getAttribute: (k) => (k === 'data-mem-search' ? '1' : null), value, type: 'text', parentNode: root };
+            await root.dispatch('input', { target: el });
+            await tick(5);
+        };
+        await dispatchSearch('에리스');
+        assert.ok(root.innerHTML.includes('T1'));
+        await dispatchSearch('존재하지않는검색어XYZ');
+        assert.ok(root.innerHTML.includes('일치하는 기억이 없습니다'));
+        await dispatchSearch('');
+        assert.ok(root.innerHTML.includes('T3'));
+
+        // Inline edit & lock
+        await gui._act('mem-edit', { id: t1.id, ep: '0' });
+        assert.ok(root.innerHTML.includes('저장 · 잠금'));
+        const editInputEl = {
+            getAttribute: (k) => (k === 'data-mem-edit-input' ? '1' : null),
+            value: 'S: 수정된 T1 요약\nLOC: 수정 광장 | CAST: 에리스\nE: 에리스.상태 | 경계함',
+            type: 'textarea',
+            parentNode: root
+        };
+        await root.dispatch('input', { target: editInputEl });
+        await gui._act('mem-save-pkt', { id: t1.id, ep: '0' });
+        assert.ok(root.innerHTML.includes('수정된 T1 요약') && root.innerHTML.includes('잠금'));
+
+        // Toggle lock off, reanalyze, favorite + favOnly filter, mute/unmute
+        await gui._act('mem-lock', { id: t1.id, ep: '0' });
+        let afterUnlock = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        assert.strictEqual(afterUnlock.records.find(r => r.id === t1.id).locked, false);
+
+        await gui._act('mem-reanalyze', { id: t1.id });
+        let afterReanalyze = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        assert.ok(afterReanalyze.records.find(r => r.id === t1.id).packet.s.includes('에리스'));
+
+        await gui._act('mem-fav', { id: t1.id, ep: '0' });
+        await gui._act('mem-fav-only');
+        assert.ok(root.innerHTML.includes('T1') && !root.innerHTML.includes('>T2<'));
+        await gui._act('mem-fav-only');
+
+        await gui._act('mem-mute', { id: t1.id, ep: '0' });
+        assert.ok(root.innerHTML.includes('제외됨') && root.innerHTML.includes('다시 기억하기'));
+        await gui._act('mem-mute', { id: t1.id, ep: '0' });
+        assert.ok(!root.innerHTML.includes('제외됨'));
+
+        // Episodes tab: expand, inline edit & lock, unlock, resummarize
+        await gui._act('mem-filter', { val: 'episodes' });
+        assert.ok(root.innerHTML.includes('EP1'));
+        await gui._act('mem-toggle', { id: ep1.id });
+        await gui._act('mem-edit', { id: ep1.id, ep: '1' });
+        await root.dispatch('input', { target: { ...editInputEl, value: 'S: 수정된 에피소드 1\nLOC: 종탑\nN: 사건 | 수정됨' } });
+        await gui._act('mem-save-pkt', { id: ep1.id, ep: '1' });
+        assert.ok(root.innerHTML.includes('수정된 에피소드 1'));
+        await gui._act('mem-lock', { id: ep1.id, ep: '1' });
+        await gui._act('mem-resum', { id: ep1.id });
+        const afterResum = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        assert.ok(afterResum.episodes[0].packet.s.includes('종탑 광장'));
+
+        // Missing turns tab
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'msg-u-4', data: '4번째 유저 메시지' },
+            { role: 'char', chatId: 'msg-a-4', data: '4번째 응답 메시지' }
+        );
+        await gui._act('mem-refresh');
+        await gui._act('mem-filter', { val: 'missing' });
+        assert.ok(root.innerHTML.includes('T4') && root.innerHTML.includes('미기억'));
+
+        // Inherited record deletion via importBackup + deleteItem
+        const backup = plain(await L.Memory.exportBackup({}));
+        backup.records = [{
+            id: 'inh_test_1',
+            turnIdx: 0,
+            origin: 'inherited',
+            cleanU: '이어받은 질문',
+            cleanA: '이어받은 답',
+            packet: { source: 'llm', s: '이어받은 기억 요약', loc: '성문', time: '', cal: '', cast: [], resolved: [], axes: { E: [], W: [], N: [], P: [] } }
+        }];
+        backup.episodes = [];
+        await L.Memory.importBackup(backup, 'migrate', {});
+        const withInh = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        assert.ok(withInh.records.some(r => r.id === 'inh_test_1'));
+        await L.Memory.deleteItem(withInh.chatKey, 'inh_test_1', false, withInh.label);
+        const afterDel = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        assert.ok(!afterDel.records.some(r => r.id === 'inh_test_1'));
+        gui.close();
+    });
+
+    await test('24. Entity Core: character app, user edits (pins, timeline, relation gauges) reach the prompt and survive rebuild', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked');
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'msg-u-2', data: '종탑 계단을 올라가자 녹슨 톱니바퀴가 보인다.' },
+            { role: 'char', chatId: 'msg-a-2', data: '서지훈이 톱니바퀴를 점검하며 열쇠 홈을 찾았다.' }
+        );
+        const sync = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(sync.ok, true, JSON.stringify(sync));
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await api.whenIdle(5000);
+        const S = 'chat-main-01';
+        const live = async () => {
+            const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
+            return {
+                stat: String(out.find(m => String(m.content).startsWith('[LIBRA Static Context'))?.content || ''),
+                live: String(out.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '')
+            };
+        };
+
+        // API edits: a pinned identity field, a state fix that follows the story, a hand-set relation gauge.
+        const ed = plain(await api.editEntity(S, '에리스', { coreMind: '종탑을 반드시 연다', mood: '초조함', custom: { 무기: '은 단검' } }));
+        assert.strictEqual(ed.ok, true, JSON.stringify(ed));
+        let st = plain(await api.getState(S));
+        assert.strictEqual(st.entities['에리스'].profile.coreMind, '종탑을 반드시 연다');
+        assert.strictEqual(st.entities['에리스'].mood, '초조함');
+        assert.deepStrictEqual(st.entities['에리스'].custom, { 무기: '은 단검' });
+        assert.notStrictEqual(plain(await api.getRawState(S)).entities['에리스'].profile?.coreMind, '종탑을 반드시 연다', 'pins are an overlay, not written into the tracked state');
+        const rel = plain(await api.setRelation(S, '에리스', '서지훈', { score: -80, trust: 15 }));
+        assert.strictEqual(rel.ok, true);
+        assert.strictEqual(rel.gauge.score, -80);
+        assert.strictEqual(rel.gauge.label, '증오');
+        assert.strictEqual(rel.gauge.trust, 15);
+        let blocks = await live();
+        assert.ok(blocks.stat.includes('Core Mind: 종탑을 반드시 연다') && blocks.stat.includes('무기=은 단검'), blocks.stat.slice(0, 800));
+        assert.ok(blocks.live.includes('mood=초조함') && blocks.live.includes('에리스 -> 서지훈: 증오 (-80)'), blocks.live.slice(0, 900));
+
+        // A hand-made character; hiding takes a character out of the list and the prompt.
+        const add = plain(await api.addEntity(S, { name: '카일', mood: '경계', coreMind: '복수를 꿈꾼다' }));
+        assert.strictEqual(add.ok, true, JSON.stringify(add));
+        assert.strictEqual(plain(await api.addEntity(S, { name: '카일' })).reason, 'exists');
+        await api.hideEntity(S, '서지훈', true);
+        st = plain(await api.getState(S));
+        assert.ok(st.entities['카일']?.manual && st.entities['카일'].profile.coreMind === '복수를 꿈꾼다' && st.entities['카일'].mood === '경계');
+        assert.ok(!st.entities['서지훈'], 'hidden character leaves the effective state');
+        await api.hideEntity(S, '서지훈', false);
+
+        // Rebuild re-reads the turns and replays the edits at their turn.
+        const rb = plain(await api.rebuild(S));
+        assert.ok(rb.replayedEdits >= 2, JSON.stringify(rb));
+        st = plain(await api.getState(S));
+        assert.strictEqual(st.entities['에리스'].mood, '초조함', 'state edit survives rebuild');
+        assert.strictEqual(st.entities['에리스'].profile.coreMind, '종탑을 반드시 연다');
+        assert.ok(st.entities['카일'] && st.entities['서지훈']);
+        assert.strictEqual(plain(await api.getRelation(S, '에리스', '서지훈')).score, -80);
+
+        // The app: per-character page; gauges are dragged (change) and forms post their f_ fields (click).
+        const res = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'relations', entity: '에리스' });
+        assert.strictEqual(res.ok, true, JSON.stringify(res));
+        const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        assert.ok(html().includes('class="ec-side"') && html().includes('＋ 추가') && html().includes('⚙ 설정'), 'list on the left, add button, settings in the top bar');
+        assert.ok(html().includes('에리스 → 서지훈') && html().includes('data-ext-gauge-label>증오<'), 'relation gauge with its label');
+        const fake = (attr, action, data = {}, fields = null) => {
+            const form = fields ? { querySelectorAll: () => Object.entries(fields).map(([name, value]) => ({ type: typeof value === 'boolean' ? 'checkbox' : 'text', value, checked: value === true, getAttribute: k => (k === 'name' ? name : null) })) } : null;
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: sel => (sel === '[data-ext-form]' ? form : null) };
+            return { type: 'button', value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data, fields) => overlay.dispatch('click', { target: fake('data-ext-action', action, data, fields) });
+        const drag = async (action, data, value) => { const t = fake('data-ext-change', action, data); t.type = 'range'; t.value = String(value); await overlay.dispatch('change', { target: t }); };
+
+        await drag('ec-rel-set', { from: '에리스', to: '서지훈', metric: 'score' }, 55);
+        assert.strictEqual(plain(await api.getRelation(S, '에리스', '서지훈')).label, '친밀');
+        assert.ok(html().includes('data-ext-gauge-label>친밀<'));
+        await drag('ec-rel-set', { from: '@persona', to: '에리스', metric: 'score' }, 90);
+        const pr = plain(await api.getRelation(S, '@persona', '에리스'));
+        assert.strictEqual(pr.label, '애정');
+        assert.strictEqual(pr.source, 'relsim', 'the protagonist relation is the relsim pair');
+
+        await click('ec-section', { section: 'gauges' });
+        assert.ok(html().includes('수면 깊이') && html().includes('ec-gauge-set'));
+        await drag('ec-gauge-set', { kind: 'sleep', key: '에리스', field: 'depth' }, 130);
+        assert.strictEqual(plain(await api.getState(S)).reader.gauges.sleep['에리스']?.tier, '깊은 수면');
+
+        await click('ec-section', { section: 'profile' });
+        await click('ec-edit', { target: 'profile:에리스' });
+        assert.ok(html().includes('data-ext-form="profile"') && html().includes('name="f_coreMind"'));
+        await click('ec-save-profile', { key: '에리스' }, { f_location: '종탑 계단', f_mood: '초조함', f_health: '', f_goals: '열쇠를 돌린다', f_coreMind: '종탑을 반드시 연다', f_fk_0: '무기', f_fv_0: '', f_fo_0: '무기' });
+        st = plain(await api.getState(S));
+        assert.strictEqual(st.entities['에리스'].location, '종탑 계단');
+        assert.deepStrictEqual(st.entities['에리스'].goals.map(g => g.text), ['열쇠를 돌린다']);
+        assert.ok(!st.entities['에리스'].custom?.무기, 'emptying a field value removes it');
+        await click('ec-reset-field', { key: '에리스', field: 'coreMind' });
+        assert.strictEqual(plain(await api.getState(S)).entities['에리스'].profile?.coreMind, plain(await api.getRawState(S)).entities['에리스'].profile?.coreMind, 'reset returns to the tracked value');
+
+        await click('ec-view', { view: 'add' });
+        assert.ok(html().includes('data-ext-form="add"'));
+        await click('ec-add-entity', {}, { f_name: '리나', f_mood: '침착함', f_coreMind: '진실을 기록한다', f_goals: '', f_locks: '', f_rel_persona: '45', f_stage: 'aware', f_body_notes: '왼손잡이', f_boundaries: '' });
+        st = plain(await api.getState(S));
+        assert.ok(st.entities['리나']?.manual && st.entities['리나'].profile.coreMind === '진실을 기록한다');
+        assert.strictEqual(plain(await api.getRelation(S, '@persona', '리나')).stage, 'aware');
+        assert.ok(plain(await api.getCards(S)).bodyCards.some(c => c.name === '리나' && c.baselineNotes === '왼손잡이'));
+        assert.ok(html().includes('ec-hero-name">리나<'), 'the new character is selected');
+
+        await click('ec-section', { section: 'cards' });
+        assert.ok(html().includes('왼손잡이') && html().includes('＋ 유대 카드'));
+        await click('ec-card-new', { cat: 'bondCards', key: '리나' });
+        assert.ok(html().includes('data-ext-form="card"'));
+
+        await click('ec-view', { view: 'settings' });
+        assert.ok(html().includes('주입 미리보기') && html().includes('data-ext-change="ec-setting"') && !html().includes('class="ec-side"'));
+        await drag('ec-setting', { key: 'aiAnalysis' }, 'true');
+        await waitFor(() => kernelOf(host).getSettings('libra.entity.core').aiAnalysis === true, 3000, 'setting saved through the core');
+        const sc = plain(await api.selfCheck());
+        assert.strictEqual(sc.checks.edits, true, JSON.stringify(sc.checks));
+
+        // Live AI panel: an analysis is listed by name while it runs and after it finishes.
+        assert.ok(!html().includes('class="ext-live-row'), 'no panel rows before any AI call');
+        let release = null;
+        host.llmGate = new Promise((resolve) => { release = resolve; });
+        host.llmGateMatch = /Characters to profile/;
+        const pending = api.analyze(S);
+        try {
+            await waitFor(() => host.nativeFetchCalls.some(c => String(c.init?.body || '').includes('Characters to profile')), 3000, 'profile analysis in flight');
+            await click('ec-section', { section: 'profile' });
+            assert.ok(html().includes('ext-live-row is-run') && html().includes('인물 프로필 분석') && html().includes('진행 중 1건'), 'running analysis is named in the panel');
+        } finally {
+            release();
+            host.llmGate = null;
+            host.llmGateMatch = null;
+        }
+        await pending;
+        await click('ec-view', { view: 'main' });
+        assert.ok(html().includes('ext-live-row is-ok') && html().includes('인물 프로필 분석'), 'finished analysis stays listed');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('25. Source tag filter principle: adding/editing/removing ignore tags preserves existing L0/vector/episode; real edits & rerolls still detected', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'tag-u-1', data: '에리스가 종탑 계단을 오른다.' },
+            { role: 'char', chatId: 'tag-a-1', data: '에리스는 촛불을 들었다.<lb-xnai id="s1">{{inlay::scene-1}}</lb-xnai>\n<status>HP: 100</status>\n<status-extra>유지됨</status-extra>\n<status>미닫힘' },
+            { role: 'user', chatId: 'tag-u-2', data: '카엘이 문을 잠근다.' },
+            { role: 'char', chatId: 'tag-a-2', data: '카엘이 철문을 닫았다.' }
+        ];
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        const initSync = await L.Memory.syncNow({ episodeIntervalTurns: 2, excludeRecentTurns: 0 });
+        assert.strictEqual(initSync.ok, true);
+        assert.strictEqual(initSync.summarizedL0, 2);
+        assert.strictEqual(initSync.consolidatedEps, 1);
+
+        let v1 = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        const origT1 = v1.records.find(r => r.turnIdx === 1);
+        const origEp1 = v1.episodes[0];
+        assert.ok(origT1 && origEp1);
+        assert.ok(!origT1.cleanA.includes('<lb-xnai'), 'default lb-xnai illustration block stripped');
+        assert.ok(origT1.cleanA.includes('<status>HP: 100</status>'), 'unregistered tag kept initially');
+        assert.ok(origT1.cleanA.includes('<status-extra>유지됨</status-extra>') && origT1.cleanA.includes('<status>미닫힘'));
+
+        // 1) Adding a custom ignore tag ('status') must NOT invalidate or re-summarize existing records/vectors/episodes.
+        await L.SourceFilter.setTags(['lb-xnai', 'status']);
+        const afterAddTag = await L.Memory.syncNow({ episodeIntervalTurns: 2, excludeRecentTurns: 0 });
+        assert.strictEqual(afterAddTag.summarizedL0, 0, 'adding ignore tag triggers zero re-analysis');
+        let v2 = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        const keptT1 = v2.records.find(r => r.turnIdx === 1);
+        assert.strictEqual(keptT1.id, origT1.id, 'existing record ID preserved');
+        assert.strictEqual(keptT1.packet.s, origT1.packet.s, 'existing L0 summary preserved');
+        assert.ok(!keptT1.cleanA.includes('<status>HP: 100</status>'), 'new ignore tag is stripped on projection');
+        assert.ok(keptT1.cleanA.includes('<status-extra>유지됨</status-extra>'), 'prefix-similar tag name not stripped');
+        assert.ok(keptT1.cleanA.includes('<status>미닫힘'), 'unclosed tag preserved');
+        assert.strictEqual(v2.episodes[0].id, origEp1.id, 'episode preserved');
+
+        // 2) Mutating ONLY ignored blocks in raw text (same native chatId) -> still same turn, 0 re-analysis.
+        host.mockChar.chats[0].message[1].data = '에리스는 촛불을 들었다.<lb-xnai id="s1">{{inlay::scene-2}}</lb-xnai>\n<status>HP: 80</status>\n<status-extra>유지됨</status-extra>\n<status>미닫힘<img cmd="bg"/>';
+        const afterIgnoredEdit = await L.Memory.syncNow({ episodeIntervalTurns: 2, excludeRecentTurns: 0 });
+        assert.strictEqual(afterIgnoredEdit.summarizedL0, 0, 'editing only ignored blocks triggers zero re-analysis');
+        assert.strictEqual(plain(await L.Memory.getViewerData({ fresh: false, syncLive: false })).records.find(r => r.turnIdx === 1).id, origT1.id);
+
+        // 3) Removing the custom ignore tag -> rawHash match keeps existing record without re-analysis.
+        host.mockChar.chats[0].message[1].data = '에리스는 촛불을 들었다.<lb-xnai id="s1">{{inlay::scene-1}}</lb-xnai>\n<status>HP: 100</status>\n<status-extra>유지됨</status-extra>\n<status>미닫힘';
+        await L.SourceFilter.setTags(['lb-xnai']);
+        const afterRestoreTag = await L.Memory.syncNow({ episodeIntervalTurns: 2, excludeRecentTurns: 0 });
+        assert.strictEqual(afterRestoreTag.summarizedL0, 0);
+        await L.SourceFilter.setTags(['lb-xnai', 'status']);
+
+        // 4) Real visible edit with SAME chatId (cached reroll) -> MUST detect change and re-analyze.
+        host.mockChar.chats[0].message[1].data = '에리스는 은빛 단검을 꺼내 들었다.<status>HP: 80</status>';
+        const afterRealEdit = await L.Memory.syncNow({ episodeIntervalTurns: 2, excludeRecentTurns: 0 });
+        assert.strictEqual(afterRealEdit.summarizedL0, 1, 'real body edit triggers re-analysis even with same chatId');
+
+        // 5) New chatId reroll -> MUST detect change and create new record.
+        host.mockChar.chats[0].message[1] = { role: 'char', chatId: 'tag-a-1-reroll', data: '에리스는 등불을 밝혔다.<status>HP: 80</status>' };
+        const afterNewId = await L.Memory.syncNow({ episodeIntervalTurns: 2, excludeRecentTurns: 0 });
+        assert.strictEqual(afterNewId.summarizedL0, 1, 'new chatId reroll detected');
+    });
+
+    await test('26. OOC auto-silence & @기억 read-only OOC answer mode (core foundation)', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'rp-u-1', data: '에리스가 종탑 계단 밑에서 황금 열쇠를 주웠다.' },
+            { role: 'char', chatId: 'rp-a-1', data: '황금 열쇠는 비밀 서고 문을 여는 열쇠였다.' }
+        ];
+        const L = await bootCore(host);
+        host.install(WORLD);
+        await waitFor(() => linkedIds(host).includes('libra.world.core'), 5000, 'world core linked');
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        const initSync = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(initSync.summarizedL0, 1);
+
+        // 1) Active OOC marker silences both core recall & extension prompt contributions + afterRequest sync.
+        const silentOut = await host.runBeforeRequest([
+            { role: 'system', content: 'S\n[LIBRARIAN_OOC_MODE:ACTIVE]' },
+            { role: 'user', content: '지금까지 전개 어때?' }
+        ], 'model');
+        assert.ok(!silentOut.some(m => String(m.content).startsWith('[LIBRA ')), 'silent OOC injects nothing');
+        assert.strictEqual(L._internal.MemoryState.lastInjection.skipReason, 'ooc_mode_silent');
+        assert.strictEqual(L._internal.MemoryState.lastInjection.extensions.length, 0);
+        const afterRet = await L._internal.RequestPipeline.afterRequest('<ooc>좋아요</ooc>', 'model');
+        assert.strictEqual(afterRet, '<ooc>좋아요</ooc>');
+
+        // 2) Manual OOC mode toggle & inline (OOC: ...) also silence automatically.
+        await L.OOC.setMode(true);
+        const manualOut = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '잠깐 쉬자' }], 'model');
+        assert.ok(!manualOut.some(m => String(m.content).startsWith('[LIBRA ')));
+        assert.strictEqual(L._internal.MemoryState.lastInjection.oocMode, 'silent');
+        await L.OOC.setMode(false);
+
+        const inlineOut = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '(OOC: 캐릭터 톤만 조금 부드럽게)' }], 'model');
+        assert.strictEqual(L._internal.MemoryState.lastInjection.skipReason, 'ooc_mode_silent');
+        assert.ok(!inlineOut.some(m => String(m.content).startsWith('[LIBRA ')));
+
+        // 3) @기억 during OOC triggers read-only OOC Answer Mode with memory evidence & zero persistence pollution.
+        const queryOut = await host.runBeforeRequest([
+            { role: 'system', content: 'S\n[LIBRARIAN_OOC_MODE:ACTIVE]' },
+            { role: 'user', content: '@기억 종탑 열쇠가 어디 있었지?' }
+        ], 'model');
+        const qMsg = queryOut.find(m => String(m.content).includes('[LIBRA OOC Memory Query | role="readonly"]'));
+        assert.ok(qMsg, '@기억 injects readonly OOC query block');
+        assert.ok(qMsg.content.includes('OOC Answer Mode:') && qMsg.content.includes('Question: 종탑 열쇠가 어디 있었지?'));
+        assert.ok(qMsg.content.includes('황금 열쇠') || qMsg.content.includes('종탑'), 'retrieved memory evidence included');
+        assert.strictEqual(L._internal.MemoryState.lastInjection.oocMode, 'query');
+        assert.strictEqual(L._internal.MemoryState.lastInjection.readOnly, true);
+
+        // Append OOC Q&A turn to chat and verify syncNow excludes OOC turns from long-term memory.
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'ooc-u-2', data: '@기억 종탑 열쇠가 어디 있었지?' },
+            { role: 'char', chatId: 'ooc-a-2', data: '<ooc>에리스가 종탑 계단 밑에서 주웠습니다.</ooc>' }
+        );
+        const afterOocSync = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(afterOocSync.summarizedL0, 0, 'OOC Q&A turn is excluded from long-term memory');
+        assert.strictEqual((await L.Memory.getStatus()).totalTurns, 1, 'totalTurns remains 1');
+
+        // 4) Memory Settings GUI renders sourceIgnoreTags and OOC controls cleanly.
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'memory', memSettings: true });
+        const root = gui._root();
+        assert.ok(root.innerHTML.includes('원문 태그 필터 · OOC') && root.innerHTML.includes('data-bind="memory.sourceIgnoreTags"'));
+        assert.ok(root.innerHTML.includes('data-bind="memory.oocAutoSilence"') && root.innerHTML.includes('data-bind="memory.oocMode"'));
+        gui.close();
+    });
+
+    await test('27. Story Author: plans and directions follow the story language; board marks survive rebuild', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.story.author'), 6000, 'story author linked');
+        const sync = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(sync.ok, true, JSON.stringify(sync));
+        const api = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        await api.whenIdle(20000);
+        const S = 'chat-main-01';
+        // The AI prompts name the story language (Korean here), for the author and the director.
+        const bodies = host.nativeFetchCalls.map(c => String(c.init?.body || ''));
+        const authorCall = bodies.find(b => b.includes('LIBRA Story Author'));
+        const directorCall = bodies.find(b => b.includes('LIBRA Director'));
+        assert.ok(authorCall && authorCall.includes('Korean (한국어)'), 'author prompt names the story language');
+        assert.ok(directorCall && directorCall.includes('Korean (한국어)') && directorCall.includes('never translate into English'), 'director prompt names the story language');
+        let st = plain(await api.getState(S));
+        assert.strictEqual(st.meta.lang, 'ko');
+        // Without AI the fallback direction is written in Korean too.
+        await kernelOf(host).updateSettings('libra.story.author', { useAI: false });
+        const re = plain(await api.replan(S));
+        assert.strictEqual(re.directiveSource, 'heuristic');
+        st = plain(await api.getState(S));
+        assert.ok(/[가-힣]/.test(st.director.sceneMandate) && st.director.requiredOutcomes.every(x => /[가-힣]/.test(x)), JSON.stringify(st.director.requiredOutcomes));
+        assert.ok(!/Execute Story Author plan|must take a decisive action/.test(JSON.stringify(st.director)), 'no English fallback text in a Korean story');
+
+        // Board: one page with the author, the director, conflicts (with their causes) and hooks; settings in the top bar.
+        const res = await kernelOf(host).openUiApp('libra.story.author', { scopeId: S });
+        assert.strictEqual(res.ok, true, JSON.stringify(res));
+        const overlay = host.plugins.get('libra_story_author_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        for (const text of ['✍️ 작가', '🎬 감독', '⚔️ 갈등', '🎯 떡밥', '다음 비트', '반드시', '⚙ 설정']) assert.ok(html().includes(text), `board shows ${text}`);
+        assert.ok(!html().includes('인과 원장') && !html().includes('class="ext-app-tabs"'), 'no separate causality ledger tab');
+        const conflict = st.ledger.conflictTraces.find(c => c.status !== 'resolved');
+        assert.ok(conflict, 'a conflict to mark');
+        const fake = (action, data) => {
+            const node = { dataset: { ...data }, getAttribute: k => (k === 'data-ext-action' ? action : null), closest: () => null };
+            return { type: 'button', closest: sel => (sel === '[data-ext-action]' ? node : null) };
+        };
+        const click = (action, data) => overlay.dispatch('click', { target: fake(action, data) });
+        const key = html().match(/data-ext-action="sa-mark" data-key="(c:[^"]+)" data-status="resolved" data-label="([^"]+)"/);
+        assert.ok(key, 'conflicts carry a resolve button');
+        await click('sa-mark', { key: key[1], status: 'resolved', label: key[2] });
+        st = plain(await api.getState(S));
+        assert.ok(st.ledger.conflictTraces.some(c => c.status === 'resolved') && html().includes('해결 · 휴면'), 'marked conflict is resolved');
+        // A conflict read from the turn packets is derived again on rebuild; its mark is applied again.
+        const fromTurns = st.ledger.conflictTraces.find(c => c.source === 'packet' && c.status !== 'resolved');
+        assert.ok(fromTurns, 'a packet conflict to mark');
+        assert.strictEqual(plain(await api.mark(S, 'conflict', fromTurns.label, 'resolved')).ok, true);
+        await api.rebuild(S);
+        st = plain(await api.getState(S));
+        assert.ok(Object.keys(st.marks).includes(key[1]), 'mark is kept');
+        assert.strictEqual(st.ledger.conflictTraces.find(c => c.label === fromTurns.label)?.status, 'resolved', 'mark is re-applied after rebuild');
+        await click('sa-view', { view: 'settings' });
+        assert.ok(html().includes('주입 미리보기') && html().includes('직접 표시한 항목') && html().includes('Korean (한국어)'));
+        await click('sa-unmark', { key: key[1] });
+        assert.ok(!Object.keys(plain(await api.getState(S)).marks).includes(key[1]), 'mark cleared from settings');
+        const sc = plain(await api.selfCheck());
+        assert.strictEqual(sc.checks.language, true, JSON.stringify(sc.checks));
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('28. World Core: status window, region cards, one-screen world dashboard; settings hold the prompt preview', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(WORLD);
+        await waitFor(() => linkedIds(host).includes('libra.world.core'), 6000, 'world core linked');
+        await kernelOf(host).updateSettings('libra.world.core', { aiAnalysis: true, aiInterval: 1 });
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'msg-u-2', data: '종탑 계단을 올라가자 녹슨 톱니바퀴가 보인다.' },
+            { role: 'char', chatId: 'msg-a-2', data: '서지훈이 톱니바퀴를 점검하며 열쇠 홈을 찾았다.' }
+        );
+        const sync = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(sync.ok, true, JSON.stringify(sync));
+        const api = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        await api.whenIdle(20000);
+        const S = 'chat-main-01';
+        assert.strictEqual(plain(await api.getState(S)).codex?.source, 'ai', 'codex from the AI pass');
+
+        const res = await kernelOf(host).openUiApp('libra.world.core', { scopeId: S, tab: 'map' });
+        assert.strictEqual(res.ok, true, JSON.stringify(res));
+        const overlay = host.plugins.get('libra_world_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        const fake = (attr, action, data = {}) => {
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: () => null };
+            return { type: 'button', value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data) => overlay.dispatch('click', { target: fake('data-ext-action', action, data) });
+        const tab = id => overlay.dispatch('click', { target: fake('data-ext-tab', id) });
+        const change = async (action, data, value) => { const t = fake('data-ext-change', action, data); t.value = value; await overlay.dispatch('change', { target: t }); };
+
+        // 현황 · 지역: the scene as a status window, places as cards; no timeline list, no prompt preview.
+        for (const text of ['🧭 현황 · 지역', '📜 세계 질서', '⚙ 설정', '📍 지금 있는 곳', '👥 함께 있는 인물', '⏳ 가장 급한 기한', 'class="wc-region is-now"', '종탑 앞 광장, 밤에는 시정이 나쁘다', '🧭 세계 초점', '🔮 전망']) {
+            assert.ok(html().includes(text), `status/regions show ${text}`);
+        }
+        assert.ok(!html().includes('🕰 타임라인') && !html().includes('📎 주입 미리보기') && !html().includes('제어 · 진단'), 'timeline list and preview are gone from the main view');
+        assert.ok(html().includes('세계 코덱스 정리'), 'the live AI panel names the codex pass');
+
+        // 세계 질서: genre strip, three tiles side by side, faction/institution cards.
+        await tab('rules');
+        for (const text of ['🎭 장르 · 톤', 'mystery, low fantasy', 'class="wc-dash"', '⏳ 기한 압력', '종탑 문 개방', '📜 세계 규칙', '종탑 광장은 야간 출입이 제한된다', '🌫 환경 상태', '야간 시정 불량', '🏛 세력 · 기관', '종지기 조합', '>기관<']) {
+            assert.ok(html().includes(text), `world dashboard shows ${text}`);
+        }
+        assert.ok(!html().includes('📎 주입 미리보기'), 'no prompt preview on the dashboard');
+
+        // 설정: actions, manifest settings and the prompt preview.
+        await click('wc-view', { view: 'settings' });
+        assert.ok(!html().includes('class="ext-app-tabs"') && html().includes('📎 주입 미리보기') && html().includes('[World Core Codex]') && html().includes('[World Core Live]'), 'settings view holds the preview');
+        assert.ok(html().includes('data-ext-change="wc-setting"') && html().includes('세계 압력 주입 강도'));
+        await change('wc-setting', { key: 'promptMode' }, 'heavy');
+        await waitFor(() => kernelOf(host).getSettings('libra.world.core').promptMode === 'heavy', 3000, 'setting saved through the core');
+        assert.ok(html().includes('주입 강하게'), 'header badge follows the setting');
+        await click('wc-confirm', { target: 'clear' });
+        assert.ok(html().includes('정말 초기화'));
+        await click('wc-cancel', {});
+        assert.ok(!html().includes('정말 초기화') && Object.keys(plain(await api.getState(S)).regions).length > 0, 'cancel keeps the world');
+        await click('self-check', {});
+        assert.ok(html().includes('✅ 정상'), 'self check result is shown');
+        await click('wc-view', { view: 'main' });
+        assert.ok(html().includes('class="ext-app-tabs"') && html().includes('📍 지금 있는 곳'), 'back to the world');
+
+        // Live AI panel while the codex pass runs.
+        let release = null;
+        host.llmGate = new Promise((resolve) => { release = resolve; });
+        host.llmGateMatch = /You are LIBRA World Core/;
+        const codexCalls = () => host.nativeFetchCalls.filter(c => String(c.init?.body || '').includes('You are LIBRA World Core')).length;
+        const callsBefore = codexCalls();
+        const pending = api.analyze(S);
+        try {
+            await waitFor(() => codexCalls() > callsBefore, 3000, 'codex pass in flight');
+            await tab('map');
+            assert.ok(html().includes('ext-live-row is-run') && html().includes('세계 코덱스 정리'), 'running codex pass is named in the panel');
+        } finally {
+            release();
+            host.llmGate = null;
+            host.llmGateMatch = null;
+        }
+        await pending;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('29. Leave r2 compatibility: default statusdata filter, secret markup sanitization, and ARAYA-aligned memory rules & active cast', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'leave-u-1', data: '에리스와 종탑 창가를 살핀다.' },
+            {
+                role: 'char',
+                chatId: 'leave-a-1',
+                data: '에리스가 창밖을 바라보았다.\n[[비밀 유저만 암]]몰래 숨긴 암호[[/비밀]]\n[[secret]]hidden note[[/secret]]\n[[공개 단서]][[reveal clue]]\n<statusdata>현장: 종탑 / 국면: 긴장</statusdata>'
+            }
+        ];
+        const L = await bootCore(host);
+        assert.ok(L.SourceFilter.getTags().includes('lb-xnai') && L.SourceFilter.getTags().includes('statusdata'), 'default sourceIgnoreTags includes lb-xnai and statusdata');
+
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        const sync1 = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(sync1.summarizedL0, 1);
+
+        const view1 = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        const t1 = view1.records.find(r => r.turnIdx === 1);
+        assert.ok(t1 && t1.cleanA.includes('에리스가 창밖을 바라보았다.'), 'visible prose preserved');
+        for (const leaked of ['statusdata', '국면: 긴장', '몰래 숨긴 암호', 'hidden note', '[[비밀', '[[공개', '[[reveal']) {
+            assert.ok(!t1.cleanA.includes(leaked), `cleanA must strip ${leaked}`);
+        }
+
+        // Mutating ONLY <statusdata> HUD with the same chatId must NOT re-summarize.
+        host.mockChar.chats[0].message[1].data = '에리스가 창밖을 바라보았다.\n[[비밀 유저만 암]]몰래 숨긴 암호[[/비밀]]\n[[secret]]hidden note[[/secret]]\n[[공개 단서]][[reveal clue]]\n<statusdata>현장: 종탑 / 국면: 위기</statusdata>';
+        const hudOnlySync = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(hudOnlySync.summarizedL0, 0, 'statusdata-only edit triggers zero re-summarization');
+
+        const reqOut = await host.runBeforeRequest([
+            { role: 'system', content: 'S' },
+            { role: 'user', content: '종탑에서 무슨 일이 있었지?' }
+        ], 'model');
+        const staticMsg = reqOut.find(m => String(m.content).includes('[LIBRA Static Context | role="archive"]'));
+        const liveMsg = reqOut.find(m => String(m.content).includes('[LIBRA Live Context | role="live"]'));
+        assert.ok(staticMsg && liveMsg, 'two-tier context blocks injected');
+        assert.ok(
+            staticMsg.content.includes('[MEMORY RULES]')
+            && staticMsg.content.includes('relative timestamps')
+            && staticMsg.content.includes('strictly isolated')
+            && staticMsg.content.includes('passive background reminders'),
+            'static block includes Leave r2 ARAYA memory rules'
+        );
+        assert.ok(
+            liveMsg.content.includes('[ACTIVE CAST]')
+            && liveMsg.content.includes('에리스')
+            && liveMsg.content.includes('[CHARACTER ISOLATION]'),
+            'live block includes [ACTIVE CAST] and [CHARACTER ISOLATION]'
+        );
+        const joined = `${staticMsg.content}\n${liveMsg.content}`;
+        for (const leaked of ['국면: 긴장', '국면: 위기', '몰래 숨긴 암호', 'hidden note']) {
+            assert.ok(!joined.includes(leaked), `injected prompt must not leak ${leaked}`);
+        }
     });
 
     const failed = results.filter(r => !r.ok);

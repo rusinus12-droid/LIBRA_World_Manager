@@ -4,7 +4,6 @@
 //@api 3.0
 //@version 4.0.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
-//@allowed-ipc libra_gradia_reader libra_extension_template
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core
 
 (async () => {
@@ -34,8 +33,6 @@
     // Must mirror the //@allowed-ipc header lines: RisuAI only delivers IPC between
     // plugins that list each other by exact name (no wildcard support).
     const LIBRA_IPC_ALLOWED_PLUGINS = Object.freeze([
-        'libra_gradia_reader',
-        'libra_extension_template',
         'libra_story_author_core',
         'libra_entity_core',
         'libra_world_core'
@@ -127,6 +124,13 @@
         return `${charScope}::${chatScope}`;
     };
     const sleep = (ms) => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
+    const withTimeout = (promise, ms, label = 'timeout') => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new LIBRAError(label, 'TIMEOUT')), Math.max(1, Number(ms) || 1));
+        Promise.resolve(promise).then(
+            (v) => { clearTimeout(timer); resolve(v); },
+            (e) => { clearTimeout(timer); reject(e); }
+        );
+    });
     const isLibraDebugEnabled = () => {
         try {
             return typeof MemoryEngine !== 'undefined' && !!MemoryEngine.CONFIG?.debug;
@@ -259,8 +263,32 @@
         moonshot: 'kimi',
         'moonshot-ai': 'kimi',
         'z.ai': 'z-ai',
-        zai: 'z-ai'
+        zai: 'z-ai',
+        'risuai-aux': 'risuai_aux',
+        risu_aux: 'risuai_aux',
+        risuai: 'risuai_aux'
     });
+    const RISU_LLM_MODES = Object.freeze(['otherAx', 'translate', 'memory', 'emotion', 'model', 'custom']);
+    const RISU_LLM_MODE_LABELS = Object.freeze({
+        otherAx: 'otherAx (RisuAI 보조 모델 · 기본)',
+        translate: 'translate (번역 모델)',
+        memory: 'memory (기억/요약 모델)',
+        emotion: 'emotion (감정 모델)',
+        model: 'model (메인 모델)',
+        custom: 'custom (사용자 지정)'
+    });
+    const resolveRisuLlmMode = (llmCfg = {}, options = {}) => {
+        const rawMode = String(options?.mode ?? llmCfg?.risuMode ?? 'otherAx').trim() || 'otherAx';
+        if (rawMode === 'custom') {
+            return String(options?.customMode ?? llmCfg?.risuCustomMode ?? '').trim() || 'otherAx';
+        }
+        return rawMode;
+    };
+    const describeRisuLlmTarget = (llmCfg = {}) => {
+        const mode = resolveRisuLlmMode(llmCfg);
+        const staticModel = String(llmCfg?.risuStaticModel || '').trim();
+        return staticModel ? `${mode} · ${staticModel}` : mode;
+    };
     const DIRECT_LLM_PROVIDER_REGISTRY = Object.freeze({
         deepseek: Object.freeze({ label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', chatPath: '/chat/completions', modelsPath: '/models', responsesPath: '' }),
         together: Object.freeze({ label: 'Together AI', baseUrl: 'https://api.together.xyz/v1', chatPath: '/chat/completions', modelsPath: '/models', responsesPath: '' }),
@@ -348,8 +376,17 @@
 
     const buildLLMRouteFingerprint = (llmConfig = null) => {
         const source = llmConfig && typeof llmConfig === 'object' ? llmConfig : {};
+        const provider = canonicalProvider(source.provider || 'openai');
+        if (provider === 'risuai_aux') {
+            return JSON.stringify({
+                provider,
+                risuMode: resolveRisuLlmMode(source),
+                risuStaticModel: String(source.risuStaticModel || '').trim(),
+                allowPlugins: Boolean(source.allowPlugins)
+            });
+        }
         return JSON.stringify({
-            provider: canonicalProvider(source.provider || 'openai'),
+            provider,
             url: String(source.url || '').trim().replace(/\/+$/, ''),
             key: String(source.key || '').trim(),
             model: String(source.model || '').trim()
@@ -1280,7 +1317,8 @@
         _activeScopeKey: null,
         _activeChatId: null,
         lastInjection: null,
-        lastSync: null
+        lastSync: null,
+        lastRequestOoc: null
     };
     const resolveActiveCacheScopeKey = () => String(MemoryState._activeScopeKey || MemoryState._activeChatId || 'global');
     // Narrative-era execution context tracking no longer exists in the core; extensions own their phases.
@@ -1292,10 +1330,31 @@
     const LINKED_PLUGINS_STORAGE_KEY = 'libra:core:linked-plugins:v1';
     const REGISTRY_CACHE_STORAGE_KEY = 'libra:core:registry-cache:v1';
 
+    const DEFAULT_SOURCE_IGNORE_TAGS = Object.freeze(['lb-xnai', 'statusdata']);
+    const SOURCE_IGNORE_TAG_NAME_RE = /^[a-z][a-z0-9_:-]{0,63}$/i;
+    const normalizeSourceIgnoreTags = (raw) => {
+        if (raw === undefined || raw === null) return [...DEFAULT_SOURCE_IGNORE_TAGS];
+        const parts = Array.isArray(raw) ? raw : String(raw).split(/[\r\n,]+/);
+        const out = [];
+        const seen = new Set();
+        for (const entry of parts) {
+            const cleaned = String(entry ?? '')
+                .trim()
+                .replace(/^[<\s/]+|[>\s/]+$/g, '')
+                .toLowerCase();
+            if (!cleaned || !SOURCE_IGNORE_TAG_NAME_RE.test(cleaned) || seen.has(cleaned)) continue;
+            seen.add(cleaned);
+            out.push(cleaned);
+            if (out.length >= 32) break;
+        }
+        return out;
+    };
+
     const DEFAULT_LLM_PROFILE = () => ({
         provider: 'openai', url: '', key: '', model: 'gpt-4o-mini', temp: 0.3, timeout: 30000,
         reasoningPreset: 'auto', reasoningEffort: 'none', reasoningBudgetTokens: 0,
-        maxCompletionTokens: 16000, glmThinkingType: 'enabled'
+        maxCompletionTokens: 16000, glmThinkingType: 'enabled',
+        risuMode: 'otherAx', risuCustomMode: '', risuStaticModel: '', allowPlugins: false
     });
     const DEFAULT_CORE_CONFIG = () => ({
         masterEnabled: true,
@@ -1312,10 +1371,13 @@
             maxTurnsPerSync: 3,
             episodeIntervalTurns: 16,
             episodeExcludeRecent: 4,
-            autoEmbed: true
+            autoEmbed: true,
+            sourceIgnoreTags: [...DEFAULT_SOURCE_IGNORE_TAGS],
+            oocAutoSilence: true,
+            oocMode: false
         },
         extensions: {
-            promptBudgetTokens: 3000,
+            promptBudgetTokens: 4500,
             hookTimeoutMs: 1500,
             disabled: {}
         },
@@ -1333,19 +1395,28 @@
         if (!Number.isFinite(n)) return fallback;
         return Math.min(max, Math.max(min, n));
     };
-    const normalizeLlmProfile = (raw = {}, base = DEFAULT_LLM_PROFILE()) => ({
-        provider: String(raw?.provider ?? base.provider ?? 'openai').trim() || 'openai',
-        url: String(raw?.url ?? base.url ?? '').trim(),
-        key: String(raw?.key ?? base.key ?? '').trim(),
-        model: String(raw?.model ?? base.model ?? '').trim(),
-        temp: clampNumber(raw?.temp, 0, 2, base.temp),
-        timeout: clampNumber(raw?.timeout, 1000, 600000, base.timeout),
-        reasoningPreset: String(raw?.reasoningPreset ?? base.reasoningPreset ?? 'auto').trim() || 'auto',
-        reasoningEffort: String(raw?.reasoningEffort ?? base.reasoningEffort ?? 'none').trim() || 'none',
-        reasoningBudgetTokens: clampNumber(raw?.reasoningBudgetTokens, 0, 200000, base.reasoningBudgetTokens),
-        maxCompletionTokens: clampNumber(raw?.maxCompletionTokens, 16, 1000000, base.maxCompletionTokens),
-        glmThinkingType: String(raw?.glmThinkingType ?? base.glmThinkingType ?? 'enabled').trim() || 'enabled'
-    });
+    const normalizeLlmProfile = (raw = {}, base = DEFAULT_LLM_PROFILE()) => {
+        const rawRisuMode = String(raw?.risuMode ?? base.risuMode ?? 'otherAx').trim() || 'otherAx';
+        return {
+            provider: String(raw?.provider ?? base.provider ?? 'openai').trim() || 'openai',
+            url: String(raw?.url ?? base.url ?? '').trim(),
+            key: String(raw?.key ?? base.key ?? '').trim(),
+            model: String(raw?.model ?? base.model ?? '').trim(),
+            temp: clampNumber(raw?.temp, 0, 2, base.temp),
+            timeout: clampNumber(raw?.timeout, 1000, 600000, base.timeout),
+            reasoningPreset: String(raw?.reasoningPreset ?? base.reasoningPreset ?? 'auto').trim() || 'auto',
+            reasoningEffort: String(raw?.reasoningEffort ?? base.reasoningEffort ?? 'none').trim() || 'none',
+            reasoningBudgetTokens: clampNumber(raw?.reasoningBudgetTokens, 0, 200000, base.reasoningBudgetTokens),
+            maxCompletionTokens: clampNumber(raw?.maxCompletionTokens, 16, 1000000, base.maxCompletionTokens),
+            glmThinkingType: String(raw?.glmThinkingType ?? base.glmThinkingType ?? 'enabled').trim() || 'enabled',
+            risuMode: RISU_LLM_MODES.includes(rawRisuMode) ? rawRisuMode : 'otherAx',
+            risuCustomMode: String(raw?.risuCustomMode ?? base.risuCustomMode ?? '').trim(),
+            risuStaticModel: String(raw?.risuStaticModel ?? base.risuStaticModel ?? '').trim(),
+            allowPlugins: raw?.allowPlugins === undefined
+                ? Boolean(base.allowPlugins)
+                : (raw?.allowPlugins === true || raw?.allowPlugins === 1 || raw?.allowPlugins === '1' || raw?.allowPlugins === 'true')
+        };
+    };
     const normalizeCoreConfig = (raw = {}) => {
         const base = DEFAULT_CORE_CONFIG();
         const src = raw && typeof raw === 'object' ? raw : {};
@@ -1377,7 +1448,10 @@
                 maxTurnsPerSync: clampNumber(memory.maxTurnsPerSync, 1, 20, base.memory.maxTurnsPerSync),
                 episodeIntervalTurns: clampNumber(memory.episodeIntervalTurns, 2, 120, base.memory.episodeIntervalTurns),
                 episodeExcludeRecent: clampNumber(memory.episodeExcludeRecent, 0, 40, base.memory.episodeExcludeRecent),
-                autoEmbed: memory.autoEmbed !== false
+                autoEmbed: memory.autoEmbed !== false,
+                sourceIgnoreTags: normalizeSourceIgnoreTags(src.memory?.sourceIgnoreTags),
+                oocAutoSilence: memory.oocAutoSilence !== false,
+                oocMode: memory.oocMode === true
             },
             extensions: {
                 promptBudgetTokens: clampNumber(extensions.promptBudgetTokens, 0, 40000, base.extensions.promptBudgetTokens),
@@ -1525,11 +1599,21 @@
         // Public snapshot without secrets (safe to show in UI or hand to extensions).
         describe() {
             const mask = (key) => (String(key || '').trim() ? '••••' + String(key).trim().slice(-4) : '');
+            const pubLlm = (p) => ({
+                provider: p.provider,
+                model: p.model,
+                url: p.url,
+                key: mask(p.key),
+                risuMode: p.risuMode,
+                risuCustomMode: p.risuCustomMode,
+                risuStaticModel: p.risuStaticModel,
+                allowPlugins: p.allowPlugins
+            });
             return {
                 masterEnabled: CORE_CONFIG.masterEnabled,
                 debug: CORE_CONFIG.debug,
-                llm: { provider: CORE_CONFIG.llm.provider, model: CORE_CONFIG.llm.model, url: CORE_CONFIG.llm.url, key: mask(CORE_CONFIG.llm.key) },
-                auxLlm: { enabled: CORE_CONFIG.auxLlm.enabled, provider: CORE_CONFIG.auxLlm.provider, model: CORE_CONFIG.auxLlm.model, url: CORE_CONFIG.auxLlm.url, key: mask(CORE_CONFIG.auxLlm.key) },
+                llm: pubLlm(CORE_CONFIG.llm),
+                auxLlm: { enabled: CORE_CONFIG.auxLlm.enabled, ...pubLlm(CORE_CONFIG.auxLlm) },
                 embed: { provider: CORE_CONFIG.embed.provider, model: CORE_CONFIG.embed.model, url: CORE_CONFIG.embed.url, key: mask(CORE_CONFIG.embed.key) },
                 memory: { ...CORE_CONFIG.memory },
                 extensions: { ...CORE_CONFIG.extensions, disabled: { ...CORE_CONFIG.extensions.disabled } },
@@ -1753,6 +1837,7 @@
             globalThis?.Risuai,
             globalThis?.RisuAI,
             globalThis?.risuApi,
+            globalThis?.risuAPI,
             globalThis?.__pluginApis__
         ];
         for (const c of candidates) {
@@ -1765,6 +1850,80 @@
         const run = risuAuxiliaryCallQueue.catch(() => undefined).then(task);
         risuAuxiliaryCallQueue = run.catch(() => undefined);
         return run;
+    };
+    const inFlightRisuAuxPrompts = new Map();
+    const risuAuxPromptKeyOf = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+    const risuAuxRequestMsgText = (msg) => {
+        const content = msg?.content ?? msg?.text ?? msg?.data ?? '';
+        if (typeof content === 'string') return content;
+        if (Array.isArray(content)) return content.map(p => (typeof p === 'string' ? p : String(p?.text ?? p?.content ?? p?.value ?? ''))).join('\n');
+        return String(content || '');
+    };
+    const trackRisuAuxCall = (systemPrompt, userContent) => {
+        const key = risuAuxPromptKeyOf(userContent) || risuAuxPromptKeyOf(systemPrompt);
+        if (!key) return () => {};
+        inFlightRisuAuxPrompts.set(key, (inFlightRisuAuxPrompts.get(key) || 0) + 1);
+        return () => {
+            const left = (inFlightRisuAuxPrompts.get(key) || 0) - 1;
+            if (left > 0) inFlightRisuAuxPrompts.set(key, left);
+            else inFlightRisuAuxPrompts.delete(key);
+        };
+    };
+    const isInFlightRisuAuxRequest = (messages = []) => {
+        if (!inFlightRisuAuxPrompts.size) return false;
+        const list = Array.isArray(messages) ? messages : [];
+        return list.slice(-4).some(msg => inFlightRisuAuxPrompts.has(risuAuxPromptKeyOf(risuAuxRequestMsgText(msg))));
+    };
+    const drainRisuStreamText = async (stream) => {
+        const reader = stream.getReader();
+        const decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
+        let text = '';
+        while (true) {
+            const step = await reader.read();
+            if (step?.done) break;
+            if (typeof step?.value === 'string') text += step.value;
+            else if (step?.value && decoder) text += decoder.decode(step.value, { stream: true });
+        }
+        if (decoder) text += decoder.decode();
+        return text;
+    };
+    const extractRisuLlmText = async (response) => {
+        if (!response) return '';
+        if (typeof response === 'string') return Utils.stripLLMThinkingTags(response).trim();
+        if (typeof response?.getReader === 'function') {
+            return Utils.stripLLMThinkingTags(await drainRisuStreamText(response)).trim();
+        }
+        if (response.type === 'fail') {
+            throw new LIBRAError(
+                `RisuAI 보조 모델 호출 실패: ${String(response.result ?? response.error ?? 'host_llm_failed')}`,
+                'RISUAI_RUNLLM_FAILED',
+                response
+            );
+        }
+        const candidates = [
+            response.result,
+            response.content,
+            response.text,
+            response.message?.content,
+            response.choices?.[0]?.message?.content,
+            Array.isArray(response.candidates?.[0]?.content?.parts)
+                ? response.candidates[0].content.parts
+                    .filter(p => p && p.thought !== true && typeof p.text === 'string')
+                    .map(p => p.text)
+                    .filter(Boolean)
+                    .join('\n')
+                : ''
+        ];
+        for (const val of candidates) {
+            if (typeof val === 'string' && val.trim()) {
+                return Utils.stripLLMThinkingTags(val).trim();
+            }
+            if (typeof val?.getReader === 'function') {
+                const drained = Utils.stripLLMThinkingTags(await drainRisuStreamText(val)).trim();
+                if (drained) return drained;
+            }
+        }
+        return '';
     };
 
     class BaseProvider {
@@ -3437,28 +3596,41 @@
         async callLLM(config, systemPrompt, userContent, options = {}) {
             const api = resolveRisuRunLlmApi();
             if (!api || typeof api.runLLMModel !== 'function') {
-                throw new LIBRAError('risuai.runLLMModel is unavailable in this host environment.', 'RISUAI_RUNLLM_UNAVAILABLE');
+                throw new LIBRAError('현재 호스트 환경에서 risuai.runLLMModel을 사용할 수 없습니다.', 'RISUAI_RUNLLM_UNAVAILABLE');
             }
-            const allowPlugins = Boolean(options?.allowPlugins || config?.llm?.allowPlugins);
+            const llmCfg = config?.llm || {};
+            const mode = resolveRisuLlmMode(llmCfg, options);
+            const staticModel = String(options?.staticModel ?? llmCfg.risuStaticModel ?? '').trim();
+            const allowPlugins = options?.allowPlugins !== undefined ? Boolean(options.allowPlugins) : Boolean(llmCfg.allowPlugins);
+            const baseTimeoutMs = clampNumber(llmCfg.timeout, 5000, 300000, 60000);
+            const timeoutMs = options?.timeoutMs !== undefined
+                ? clampNumber(options.timeoutMs, 10, 300000, baseTimeoutMs)
+                : baseTimeoutMs;
             return enqueueRisuAuxiliaryCall(async () => {
                 const messages = [];
                 if (String(systemPrompt || '').trim()) {
                     messages.push({ role: 'system', content: String(systemPrompt) });
                 }
                 messages.push({ role: 'user', content: String(userContent || '') });
-                const res = await api.runLLMModel({ messages, mode: 'otherAx', allowPlugins });
-                if (res && typeof res === 'object' && res.type === 'fail') {
-                    throw new LIBRAError(`RisuAI Auxiliary failed: ${String(res.result ?? 'unknown')}`, 'RISUAI_RUNLLM_FAILED', res);
+                const payload = { messages, mode, allowPlugins };
+                if (staticModel) payload.staticModel = staticModel;
+                const untrack = trackRisuAuxCall(systemPrompt, userContent);
+                try {
+                    const res = await withTimeout(
+                        Promise.resolve().then(() => api.runLLMModel(payload)),
+                        timeoutMs,
+                        'RisuAI 보조 모델 호출 시간 초과'
+                    );
+                    const content = await extractRisuLlmText(res);
+                    const verifiedContent = this._ensureNonEmptyText(content, res, 'RisuAI 보조 모델');
+                    return {
+                        content: verifiedContent,
+                        usage: res?.usage || {},
+                        streamMeta: this._buildDirectResponseMeta('risuai_aux', `risuai-${mode}`)
+                    };
+                } finally {
+                    untrack();
                 }
-                const content = typeof res === 'string'
-                    ? res.trim()
-                    : String(res?.result ?? res?.content ?? res?.text ?? '').trim();
-                const verifiedContent = this._ensureNonEmptyText(content, res, 'RisuAI Auxiliary');
-                return {
-                    content: verifiedContent,
-                    usage: res?.usage || {},
-                    streamMeta: this._buildDirectResponseMeta('risuai_aux', 'risuai-otherAx')
-                };
             });
         }
     }
@@ -4296,6 +4468,7 @@
     // ══════════════════════════════════════════════════════════════
     const PROVIDER_CATALOG = Object.freeze([
         { id: 'openai', label: 'OpenAI', llm: true, embed: true, placeholder: 'https://api.openai.com/v1' },
+        { id: 'risuai_aux', label: 'RisuAI 보조 모델 (키 불필요)', llm: true, embed: false, keyless: true, placeholder: '' },
         { id: 'claude', label: 'Anthropic Claude', llm: true, embed: false, placeholder: 'https://api.anthropic.com/v1' },
         { id: 'gemini', label: 'Google Gemini', llm: true, embed: true, placeholder: 'https://generativelanguage.googleapis.com/v1beta' },
         { id: 'openrouter', label: 'OpenRouter', llm: true, embed: false, placeholder: 'https://openrouter.ai/api/v1' },
@@ -4312,7 +4485,6 @@
         { id: 'ollama', label: 'Ollama (로컬)', llm: true, embed: true, keyless: true, placeholder: 'http://localhost:11434' },
         { id: 'ollama_cloud', label: 'Ollama Cloud', llm: true, embed: false, placeholder: 'https://ollama.com' },
         { id: 'lmstudio', label: 'LM Studio (로컬)', llm: true, embed: true, keyless: true, placeholder: 'http://localhost:1234/v1' },
-        { id: 'risuai_aux', label: 'RisuAI 보조 모델', llm: true, embed: false, keyless: true, placeholder: '' },
         { id: 'voyageai', label: 'Voyage AI', llm: false, embed: true, placeholder: 'https://api.voyageai.com/v1' },
         { id: 'cohere', label: 'Cohere', llm: false, embed: true, placeholder: 'https://api.cohere.com/v2' },
         { id: 'jina', label: 'Jina AI', llm: false, embed: true, placeholder: 'https://api.jina.ai/v1' },
@@ -4329,22 +4501,33 @@
         return { ...CORE_CONFIG.llm };
     };
     const describeProfile = (profile = 'primary') => {
+        const preset = resolveProfilePreset(profile);
+        const isRisuAux = profile !== 'embed' && canonicalProvider(preset.provider) === 'risuai_aux';
+        const hostApiAvailable = Boolean(resolveRisuRunLlmApi());
         const ready = profile === 'embed'
             ? isEmbeddingConfigured(CORE_CONFIG)
-            : LLMProvider.isConfigured(CORE_CONFIG, profile);
-        const preset = resolveProfilePreset(profile);
-        return {
+            : (isRisuAux ? (CORE_CONFIG.useLLM !== false && hostApiAvailable) : LLMProvider.isConfigured(CORE_CONFIG, profile));
+        const base = {
             profile,
             ready,
             provider: String(preset.provider || ''),
-            model: String(preset.model || ''),
+            model: isRisuAux ? describeRisuLlmTarget(preset) : String(preset.model || ''),
             enabled: profile === 'aux' ? CORE_CONFIG.auxLlm.enabled === true : true
         };
+        if (isRisuAux) {
+            base.risuMode = resolveRisuLlmMode(preset);
+            base.risuStaticModel = String(preset.risuStaticModel || '').trim();
+            base.allowPlugins = Boolean(preset.allowPlugins);
+            base.hostApiAvailable = hostApiAvailable;
+        }
+        return base;
     };
 
     const AIConnection = Object.freeze({
         catalog: (kind = 'llm') => PROVIDER_CATALOG.filter(p => (kind === 'embed' ? p.embed : p.llm)).map(p => ({ ...p })),
         isConfigured: (profile = 'primary') => LLMProvider.isConfigured(CORE_CONFIG, profile),
+        isRisuAuxAvailable: () => Boolean(resolveRisuRunLlmApi()),
+        risuModes: () => RISU_LLM_MODES.map(id => ({ id, label: RISU_LLM_MODE_LABELS[id] || id })),
         call: (systemPrompt, userContent, options = {}) => LLMProvider.call(CORE_CONFIG, systemPrompt, userContent, options),
         test: (profile = 'primary') => LLMProvider.testConnection(CORE_CONFIG, profile),
         listModels: (profile = 'primary', options = {}) => LLMProvider.listModels(resolveProfilePreset(profile), options),
@@ -4575,8 +4758,14 @@
         const DEFAULT_YEAR = 2000;
         const STALE_PKT_RE = /```(?:[a-z0-9_-]+)?\s*\r?\n?\s*<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)\s*\r?\n?```|<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)/gi;
         const STALE_MEM_RE = /<(?:ARAYA_MEMORY|LIBRA_MEMORY)(?:\s[^>]*)?>[\s\S]*?<\/(?:ARAYA_MEMORY|LIBRA_MEMORY)>/gi;
-        const OOC_RE = /(?:^|\n)\s*(?:\[?\s*ooc\s*[:\]]|\(ooc\b|<ooc>[\s\S]*?<\/ooc>\s*$)/i;
-        const MEM_QUERY_RE = /^(?:@(?:기억|memory|libra|araya)|\/(?:기억|memory))(?=$|[\s:：-])/i;
+        const LIBRA_OOC_MODE_MARKERS = ['[LIBRARIAN_OOC_MODE:ACTIVE]', '[LIBRA_OOC_MODE:ACTIVE]'];
+        const OOC_RESPONSE_TAG_RE = /^\s*(?:<(?:thinking|thoughts?|think)\b[^>]*>[\s\S]*?<\/(?:thinking|thoughts?|think)>\s*)*<ooc\b[^>]*>[\s\S]*<\/ooc>\s*$/i;
+        const OOC_RE = /(?:^|\n)\s*(?:\[?\s*ooc\s*[:\]]|\(ooc\b|\(\([\s\S]+\)\)\s*$|<ooc>[\s\S]*?<\/ooc>\s*$)/i;
+        const MEM_QUERY_RE = /^(?:@(?:기억|memory|전체|all|lib|리브라|libra|하야쿠|hayaku|플래시백|flashback|fb|인물|엔티티|entity|세계|월드|world|스토리|story|작가)|\/(?:기억|memory))(?=$|[\s,:：-])/i;
+        const ILLUSTRATION_MACRO_RE = /\{\{(?:inlay|img)::[^}]*\}\}/gi;
+        const ILLUSTRATION_IMG_RE = /<img\b[^>]*\/?>/gi;
+        const SECRET_BLOCK_RE = /\[\[(?:비밀|secret)(?:[^\]]*)\]\][\s\S]*?\[\[\/\s*(?:비밀|secret)\s*\]\]/gi;
+        const REVEAL_TAG_RE = /[ \t]*\[\[(?:공개|reveal)(?:\s+[^\]]*)?\]\][ \t]*/gi;
         const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
         const B64_LUT = (() => {
             const lut = new Uint8Array(128).fill(255);
@@ -4684,24 +4873,116 @@
             return String(msg.text || '');
         };
 
-        const cleanSourceText = (raw) => {
-            return String(raw || '')
+        const escapeTagRegex = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const stripUserIgnoreTags = (raw, ignoreTags = CORE_CONFIG.memory.sourceIgnoreTags) => {
+            const tags = normalizeSourceIgnoreTags(ignoreTags);
+            let out = String(raw || '');
+            if (!out || !tags.length) return out;
+            for (let pass = 0; pass < 4; pass += 1) {
+                const before = out;
+                for (const tag of tags) {
+                    const esc = escapeTagRegex(tag);
+                    const selfCloseRe = new RegExp(`<${esc}(?![a-z0-9_:-])(?:\\s[^>]*?)?\\/\\s*>`, 'gi');
+                    const pairRe = new RegExp(`<${esc}(?![a-z0-9_:-])(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${esc}\\s*>`, 'gi');
+                    out = out.replace(selfCloseRe, '');
+                    out = out.replace(pairRe, (full, inner) => {
+                        if (tag === 'lb-xnai') {
+                            const remaining = String(inner || '').replace(ILLUSTRATION_MACRO_RE, '').replace(ILLUSTRATION_IMG_RE, '').trim();
+                            if (remaining) return inner;
+                        }
+                        return '';
+                    });
+                }
+                if (out === before) break;
+            }
+            return out;
+        };
+
+        const cleanSourceText = (raw, ignoreTags = CORE_CONFIG.memory.sourceIgnoreTags) => {
+            const base = String(raw || '')
                 .replace(/<thoughts?>[\s\S]*?<\/thoughts?>|<thinking>[\s\S]*?<\/thinking>|<reasoning>[\s\S]*?<\/reasoning>/gi, '')
                 .replace(STALE_PKT_RE, '')
-                .replace(STALE_MEM_RE, '')
+                .replace(STALE_MEM_RE, '');
+            const tagCleaned = stripUserIgnoreTags(base, ignoreTags)
+                .replace(SECRET_BLOCK_RE, '')
+                .replace(REVEAL_TAG_RE, '')
+                .replace(ILLUSTRATION_IMG_RE, '')
+                .replace(ILLUSTRATION_MACRO_RE, '');
+            return tagCleaned
                 .replace(/\r\n?/g, '\n')
                 .replace(/[ \t]+\n/g, '\n')
                 .replace(/\n{3,}/g, '\n\n')
                 .trim();
         };
 
+        const isOocResponseContent = (value = '') => OOC_RESPONSE_TAG_RE.test(String(value ?? ''));
+        const stripOocInputWrapper = (text) => {
+            let s = String(text || '').trim();
+            const unwrappedTag = /^<ooc\b[^>]*>([\s\S]*)<\/ooc>$/i.exec(s);
+            if (unwrappedTag) s = unwrappedTag[1].trim();
+            const unwrappedParen = /^\(\(([\s\S]*)\)\)$/.exec(s);
+            if (unwrappedParen) s = unwrappedParen[1].trim();
+            s = s.replace(/^(?:\[\s*ooc\s*[:\]]\s*|\(\s*ooc\s*[:)]\s*|ooc\s*[:：]\s*)/i, '').trim();
+            return s;
+        };
         const isOocMessage = (text) => {
             const s = String(text || '').trim();
             if (!s) return false;
-            if (MEM_QUERY_RE.test(s)) return true;
-            if (OOC_RE.test(s) && s.length < 360) return true;
-            if (/^<ooc>[\s\S]*<\/ooc>$/i.test(s)) return true;
+            if (MEM_QUERY_RE.test(stripOocInputWrapper(s))) return true;
+            if (OOC_RE.test(s) && s.length < 500) return true;
+            if (/^<ooc\b[^>]*>[\s\S]*<\/ooc>$/i.test(s)) return true;
             return false;
+        };
+        const parseOocRequest = (messages = [], options = {}) => {
+            const list = Array.isArray(messages) ? messages : [];
+            let markerActive = false;
+            let lastUserRaw = '';
+            for (const msg of list) {
+                if (!msg || typeof msg !== 'object') continue;
+                const body = extractMessageText(msg);
+                if (!body) continue;
+                const role = String(msg.role || (msg.isUser ? 'user' : '') || '').trim().toLowerCase();
+                if ((role === 'system' || role === 'developer') && LIBRA_OOC_MODE_MARKERS.some(m => body.toUpperCase().includes(m))) {
+                    markerActive = true;
+                }
+                if (role === 'user' || role === 'human') lastUserRaw = body;
+            }
+            const rawUserText = String(options?.userText ?? lastUserRaw ?? '').trim();
+            const unwrapped = stripOocInputWrapper(rawUserText);
+            let rest = unwrapped;
+            let queryTriggered = false;
+            const targets = { memory: false, all: false, extensions: [] };
+            const addExt = (id) => { if (!targets.extensions.includes(id)) targets.extensions.push(id); };
+            while (rest) {
+                const m = /^(@(?:기억|memory|전체|all|lib|리브라|libra|하야쿠|hayaku|플래시백|flashback|fb|인물|엔티티|entity|세계|월드|world|스토리|story|작가)|\/(?:기억|memory))(?=$|[\s,:：-])[\s,:：-]*/i.exec(rest);
+                if (!m) break;
+                queryTriggered = true;
+                const tok = m[1].toLowerCase().replace(/^[@/]/, '');
+                if (['기억', 'memory', '전체', 'all', 'lib'].includes(tok)) {
+                    targets.memory = true;
+                    targets.all = true;
+                } else if (tok === '리브라' || tok === 'libra' || tok === '하야쿠' || tok === 'hayaku' || tok === '플래시백' || tok === 'flashback' || tok === 'fb') {
+                    targets.memory = true;
+                } else if (['인물', '엔티티', 'entity'].includes(tok)) {
+                    addExt('libra.entity.core');
+                } else if (['세계', '월드', 'world'].includes(tok)) {
+                    addExt('libra.world.core');
+                } else if (['스토리', 'story', '작가'].includes(tok)) {
+                    addExt('libra.story.author');
+                }
+                rest = rest.slice(m[0].length).trim();
+            }
+            const manualMode = options?.oocMode === true;
+            const textIsOoc = isOocMessage(rawUserText);
+            const active = Boolean(markerActive || manualMode || textIsOoc || queryTriggered);
+            return {
+                active,
+                queryTriggered,
+                queryText: rest,
+                rawUserText,
+                source: markerActive ? 'marker' : (manualMode ? 'manual' : (queryTriggered ? 'prefix' : (textIsOoc ? 'inline' : ''))),
+                targets
+            };
         };
 
         const isSyntheticUserMeta = (msg) => {
@@ -4741,7 +5022,8 @@
             return chat;
         };
 
-        const extractLiveTurns = (chat) => {
+        const extractLiveTurns = (chat, ignoreTags = CORE_CONFIG.memory.sourceIgnoreTags) => {
+            const activeIgnoreTags = normalizeSourceIgnoreTags(ignoreTags);
             const msgs = Array.isArray(chat?.message) ? chat.message : [];
             const turns = [];
             let pendingU = [];
@@ -4753,14 +5035,15 @@
                 if (!pendingA.length) return;
                 const rawU = pendingU.join('\n').trim();
                 const rawA = pendingA.join('\n').trim();
-                const cleanU = cleanSourceText(rawU);
-                const cleanA = cleanSourceText(rawA);
-                if ((!cleanU && !cleanA) || (isOocMessage(cleanU) && !cleanA)) {
+                const cleanU = cleanSourceText(rawU, activeIgnoreTags);
+                const cleanA = cleanSourceText(rawA, activeIgnoreTags);
+                if ((!cleanU && !cleanA) || isOocMessage(rawU) || isOocResponseContent(rawA) || (isOocMessage(cleanU) && !cleanA)) {
                     pendingU = [];
                     pendingA = [];
                     pendingIds = [];
                     return;
                 }
+                const rawHash = fnv1a64(`${rawU}\u0000${rawA}`);
                 const contentHash = fnv1a64(`${cleanU}\u0000${cleanA}`);
                 const chainHash = fnv1a64(`${prevChain}\u0001${contentHash}`);
                 prevChain = chainHash;
@@ -4769,6 +5052,7 @@
                     msgChatIds: pendingIds.slice(),
                     rawU,
                     rawA,
+                    rawHash,
                     cleanU,
                     cleanA,
                     contentHash,
@@ -6102,10 +6386,33 @@
             return out.sort((a, b) => (Number(a.seq || 0) - Number(b.seq || 0)) || (Number(a.startTurnIdx || 0) - Number(b.startTurnIdx || 0)));
         };
 
+        const nativeMsgIdsOf = (ids = []) => (Array.isArray(ids) ? ids.map(String).filter(id => id && !id.startsWith('__idx_')) : []);
+        const sameNativeMsgIds = (aIds = [], bIds = []) => {
+            const a = nativeMsgIdsOf(aIds);
+            const b = nativeMsgIdsOf(bIds);
+            if (!a.length || !b.length) return true;
+            if (a.length !== b.length) return false;
+            return a.every((id, i) => id === b[i]);
+        };
+        const sameTurnUnderCurrentFilter = (stored, current, ignoreTags = CORE_CONFIG.memory.sourceIgnoreTags) => {
+            if (!stored || !current || stored.origin === 'inherited') return false;
+            if (!sameNativeMsgIds(stored.msgChatIds, current.msgChatIds)) return false;
+            const storedRawHash = stored.rawHash || ((stored.rawU || stored.rawA) ? fnv1a64(`${stored.rawU || ''}\u0000${stored.rawA || ''}`) : '');
+            const currentRawHash = current.rawHash || fnv1a64(`${current.rawU || ''}\u0000${current.rawA || ''}`);
+            if (storedRawHash && currentRawHash && storedRawHash === currentRawHash) return true;
+            const tags = normalizeSourceIgnoreTags(ignoreTags);
+            const projU = cleanSourceText(stored.rawU !== undefined ? stored.rawU : stored.cleanU, tags);
+            const projA = cleanSourceText(stored.rawA !== undefined ? stored.rawA : stored.cleanA, tags);
+            const curU = current.cleanU !== undefined ? current.cleanU : cleanSourceText(current.rawU, tags);
+            const curA = current.cleanA !== undefined ? current.cleanA : cleanSourceText(current.rawA, tags);
+            return projU === curU && projA === curA;
+        };
+
         const syncLiveChat = async (store, chat, label = '', options = {}) => {
             if (!store) return { store: null, liveTurns: [] };
             if (options?.lore) migrateLegacyLoreMemoriesOnce(store, options.lore);
-            const liveTurns = chat ? extractLiveTurns(chat) : [];
+            const activeIgnoreTags = normalizeSourceIgnoreTags(options?.ignoreTags ?? CORE_CONFIG.memory.sourceIgnoreTags);
+            const liveTurns = chat ? extractLiveTurns(chat, activeIgnoreTags) : [];
             const m = store.manifest;
             if (m.branchProbe === 'pending' && liveTurns.length) {
                 await inheritBranchMemory(store, liveTurns).catch(() => 0);
@@ -6120,34 +6427,22 @@
             const now = Date.now();
             for (const t of liveTurns) {
                 let rec = store.recordsById.get(t.chainHash);
+                if (rec && (rec.origin === 'inherited' || !sameNativeMsgIds(rec.msgChatIds, t.msgChatIds))) {
+                    rec = null;
+                }
                 if (!rec) {
-                    let matched = (byTurnIdx.get(t.turnIdx) || []).find(c => (c.rawU === t.rawU && c.rawA === t.rawA) || (c.contentHash === t.contentHash));
+                    let matched = (byTurnIdx.get(t.turnIdx) || []).find(c => sameTurnUnderCurrentFilter(c, t, activeIgnoreTags));
                     if (!matched) {
                         for (const c of store.recordsById.values()) {
-                            if (c.origin !== 'inherited' && c.contentHash === t.contentHash && c.turnIdx === t.turnIdx) {
+                            if (c.origin !== 'inherited' && c.turnIdx === t.turnIdx && sameTurnUnderCurrentFilter(c, t, activeIgnoreTags)) {
                                 matched = c;
                                 break;
                             }
                         }
                     }
                     if (matched) {
-                        rec = { ...matched, id: t.chainHash, msgChatIds: t.msgChatIds, rawU: t.rawU, rawA: t.rawA, cleanU: t.cleanU, cleanA: t.cleanA, contentHash: t.contentHash, updatedAt: now };
-                        store.recordsById.set(rec.id, rec);
-                        const ov = store.vectorsById.get(matched.id);
-                        if (ov) store.vectorsById.set(rec.id, ov);
-                        markRecordDirty(store, rec.id, Boolean(ov));
-                        if (matched.id !== rec.id) {
-                            for (const ep of store.episodesById.values()) {
-                                if (Array.isArray(ep?.turnIds) && ep.turnIds.includes(matched.id)) {
-                                    ep.turnIds = ep.turnIds.map(eid => (eid === matched.id ? rec.id : eid));
-                                    store.episodesDirty = true;
-                                }
-                            }
-                            if (Array.isArray(m.orchestratedTurnIds) && m.orchestratedTurnIds.includes(matched.id)) {
-                                m.orchestratedTurnIds = [...new Set(m.orchestratedTurnIds.map(oid => (oid === matched.id ? rec.id : oid)))];
-                                store.manifestDirty = true;
-                            }
-                        }
+                        // Source tag filter principle: keep the existing record ID, packet, vector and episodes intact.
+                        rec = matched;
                     }
                 }
                 if (!rec) {
@@ -6160,6 +6455,7 @@
                         favorite: false,
                         rawU: t.rawU,
                         rawA: t.rawA,
+                        rawHash: t.rawHash,
                         cleanU: t.cleanU,
                         cleanA: t.cleanA,
                         contentHash: t.contentHash,
@@ -6177,9 +6473,16 @@
                         rec.turnIdx = t.turnIdx;
                         chg = true;
                     }
-                    if (rec.cleanU !== t.cleanU || rec.cleanA !== t.cleanA) {
+                    if (rec.rawU !== t.rawU || rec.rawA !== t.rawA || rec.rawHash !== t.rawHash) {
+                        rec.rawU = t.rawU;
+                        rec.rawA = t.rawA;
+                        rec.rawHash = t.rawHash;
+                        chg = true;
+                    }
+                    if (rec.cleanU !== t.cleanU || rec.cleanA !== t.cleanA || rec.contentHash !== t.contentHash) {
                         rec.cleanU = t.cleanU;
                         rec.cleanA = t.cleanA;
+                        rec.contentHash = t.contentHash;
                         const em = analyzeEmotionLite(`${rec.cleanU}\n${rec.cleanA}`);
                         rec.emo = Number(em.intensity.toFixed(2));
                         rec.emoDom = em.dominant === 'neutral' ? '' : em.dominant;
@@ -6285,10 +6588,16 @@
             return { sys, user };
         };
 
+        const resolveSyncLlmProfile = (cfg = MemoryEngine.CONFIG) => {
+            if (cfg?.auxLlm?.enabled && isLLMProfileConfigured(cfg, 'aux')) return 'aux';
+            if (isLLMProfileConfigured(cfg, 'primary')) return 'primary';
+            return '';
+        };
+
         const analyzeTurnWithLlm = async (scope, store, rec, prevRec, cfg = MemoryEngine.CONFIG) => {
             if (!rec || rec.locked) return rec;
-            const profile = (cfg?.auxLlm?.enabled && String(cfg?.auxLlm?.key || cfg?.llm?.key || '').trim()) ? 'aux' : 'primary';
-            if (!String(cfg?.llm?.key || '').trim() && !String(cfg?.auxLlm?.key || '').trim()) {
+            const profile = resolveSyncLlmProfile(cfg);
+            if (!profile) {
                 return rec;
             }
             let anchor = '';
@@ -6330,8 +6639,8 @@
 
         const generateEpisodeForTurns = async (store, batch = [], prevEps = [], cfg = MemoryEngine.CONFIG, scopeLabel = '') => {
             if (!batch.length) return null;
-            const profile = (cfg?.auxLlm?.enabled && String(cfg?.auxLlm?.key || cfg?.llm?.key || '').trim()) ? 'aux' : 'primary';
-            if (!String(cfg?.llm?.key || '').trim() && !String(cfg?.auxLlm?.key || '').trim()) return null;
+            const profile = resolveSyncLlmProfile(cfg);
+            if (!profile) return null;
             const { sys, user } = buildEpisodeResumMessages(batch, prevEps);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
@@ -6976,7 +7285,12 @@
 
             // Static sections (cache-stable)
             const sParts = [];
-            sParts.push('[MEMORY RULES]\nTreat recalled DB memories strictly as established past canon unless overridden by the latest user turn.');
+            sParts.push([
+                '[MEMORY RULES]',
+                '- Treat recalled DB memories strictly as established past canon unless overridden by the latest user turn; follow visible recent dialogue/HUD clock over delayed relative timestamps in memory.',
+                '- Keep each character\'s memories, traits, and history strictly isolated to that entity; never project {{char}} or past-actor traits onto other/new NPCs, and preserve actor/target roles.',
+                '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.'
+            ].join('\n'));
             const pickedEps = splitMode
                 ? [...activeEps.filter(e => e.favorite), ...activeEps.filter(e => !e.favorite).slice(-2)].slice(-4)
                 : activeEps.slice(-3);
@@ -6995,6 +7309,12 @@
             const head = store.manifest.lastSceneHead;
             if (head && (head.s || head.loc)) {
                 dParts.push(`[ACTIVE SCENE]\n[T${head.turnIdx}${head.time ? ` · ${head.time}` : ''}${head.loc ? ` @ ${head.loc}` : ''}] ${head.s || ''}`);
+            }
+            const activeCast = Array.isArray(head?.cast)
+                ? head.cast.map(c => String(c || '').trim()).filter(Boolean).slice(0, 10)
+                : [];
+            if (activeCast.length) {
+                dParts.push(`[ACTIVE CAST]\n${activeCast.join(', ')}\n[CHARACTER ISOLATION] Keep memories, speech habits, and history strictly bound to each named character above; do not transfer them to new or unnamed NPCs.`);
             }
 
             const topTurns = scoredTurns.slice(0, 6);
@@ -7034,6 +7354,10 @@
                 const maxDyn = Math.max(400, totalBudget - Math.min(staticBlock.length, Math.floor(totalBudget * 0.45)));
                 if (dynamicBlock.length > maxDyn) dynamicBlock = `${dynamicBlock.slice(0, maxDyn)}\n...[trimmed]`;
             }
+            const topIds = new Set(topTurns.map(t => t.rec.id));
+            const scoresById = Object.fromEntries(
+                scoredTurns.slice(0, 24).map(t => [t.rec.id, { score: Number(t.score || 0), selected: topIds.has(t.rec.id) }])
+            );
             return {
                 staticBlock,
                 dynamicBlock,
@@ -7043,7 +7367,8 @@
                 stats: {
                     matchedTurns: topTurns.length,
                     matchedEpisodes: pickedEps.length,
-                    mode: semOrder.length > 0 ? 'semantic_hybrid' : 'bm25_lexical'
+                    mode: semOrder.length > 0 ? 'semantic_hybrid' : 'bm25_lexical',
+                    scoresById
                 }
             };
         };
@@ -7198,6 +7523,174 @@
             }
             await saveChatStore(store, label);
             return target;
+        };
+
+        const getViewerSnapshot = async (options = {}) => {
+            const scope = await resolveCurrentChatScope(options?.fresh !== false);
+            if (!scope?.chat) {
+                return {
+                    ok: true,
+                    hasChat: false,
+                    chatKey: '',
+                    rawScopeId: '',
+                    label: '',
+                    records: [],
+                    episodes: [],
+                    storyClock: '',
+                    dormantCount: 0,
+                    missingL0: 0,
+                    missingVec: 0
+                };
+            }
+            const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
+            if (options?.syncLive !== false) {
+                const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
+                await syncLiveChat(store, scope.chat, scope.label, { lore });
+                if (store.manifestDirty) await saveChatStore(store, scope.label).catch(() => undefined);
+            }
+            const activeRecs = getActiveRecords(store);
+            const activeEps = getActiveEpisodes(store);
+            const prof = embeddingProfileKey(CORE_CONFIG);
+            const records = activeRecs.map((r) => ({
+                id: String(r.id || ''),
+                origin: r.origin || 'live',
+                turnIdx: Number(r.turnIdx || 0),
+                cleanU: String(r.cleanU || ''),
+                cleanA: String(r.cleanA || ''),
+                packet: safeClone(r.packet || emptyPacket('none')),
+                computedTime: safeClone(r.computedTime || null),
+                favorite: Boolean(r.favorite),
+                muted: Boolean(r.muted),
+                locked: Boolean(r.locked),
+                updatedAt: Number(r.updatedAt || 0),
+                hasVector: Boolean(prof ? isVectorProfileMatch(store.vectorsById.get(r.id), prof, CORE_CONFIG) : store.vectorsById.has(r.id))
+            }));
+            const episodes = activeEps.map((ep) => ({
+                id: String(ep.id || ''),
+                seq: Number(ep.seq || 0),
+                origin: ep.origin || 'live',
+                turnIds: Array.isArray(ep.turnIds) ? ep.turnIds.slice() : [],
+                startTurnIdx: Number(ep.startTurnIdx || 0),
+                endTurnIdx: Number(ep.endTurnIdx || 0),
+                timeRange: String(ep.timeRange || ''),
+                packet: safeClone(ep.packet || emptyPacket('llm')),
+                favorite: Boolean(ep.favorite),
+                muted: Boolean(ep.muted),
+                locked: Boolean(ep.locked),
+                updatedAt: Number(ep.updatedAt || 0)
+            }));
+            const missingL0 = activeRecs.filter(r => r.origin === 'live' && !r.muted && !r.locked && (!hasValidPacket(r.packet) || Boolean(r.packet?.partial))).length;
+            const missingVec = prof ? activeRecs.filter(r => !r.muted && !isVectorProfileMatch(store.vectorsById.get(r.id), prof, CORE_CONFIG)).length : 0;
+            const clockObj = store.manifest.storyClock;
+            const storyClock = clockObj?.display && clockObj.display !== '불명'
+                ? `${clockObj.display}${clockObj.weekday ? ` (${clockObj.weekday})` : ''}`
+                : '';
+            return {
+                ok: true,
+                hasChat: true,
+                chatKey: store.chatKey,
+                rawScopeId: scope.rawScopeId,
+                label: scope.label || '',
+                records,
+                episodes,
+                storyClock,
+                dormantCount: Number(store.manifest.dormantCount || 0),
+                missingL0,
+                missingVec
+            };
+        };
+
+        const toggleRecordFlag = async (chatKey, targetId, flag, isEp = false, label = '') => {
+            if (!['favorite', 'muted', 'locked'].includes(flag)) throw new Error(`Invalid flag: ${flag}`);
+            const store = await loadChatStore(chatKey);
+            const target = (isEp ? store.episodesById : store.recordsById).get(targetId);
+            if (!target) throw new Error('대상 기억을 찾을 수 없습니다.');
+            target[flag] = !target[flag];
+            target.updatedAt = Date.now();
+            if (isEp) store.episodesDirty = true;
+            else markRecordDirty(store, target.id, false);
+            await saveChatStore(store, label);
+            return { ok: true, id: target.id, flag, value: Boolean(target[flag]) };
+        };
+
+        const deleteMemoryItem = async (chatKey, targetId, isEp = false, label = '') => {
+            const store = await loadChatStore(chatKey);
+            if (isEp) {
+                const ep = store.episodesById.get(targetId);
+                if (!ep) throw new Error('대상 에피소드를 찾을 수 없습니다.');
+                store.episodesById.delete(targetId);
+                if (store.episodeVectorsById.delete(targetId)) store.epVecDirty = true;
+                store.episodesDirty = true;
+                await saveChatStore(store, label);
+                return { ok: true, id: targetId, isEp: true };
+            }
+            const rec = store.recordsById.get(targetId);
+            if (!rec) throw new Error('대상 기억을 찾을 수 없습니다.');
+            const m = store.manifest;
+            const cid = m.recordToChunk?.[targetId];
+            if (cid !== undefined) {
+                store.dirtyChunks.add(cid);
+                if (store.vectorsById.has(targetId)) store.dirtyVecChunks.add(cid);
+            }
+            if (m.recordToChunk) delete m.recordToChunk[targetId];
+            store.recordsById.delete(targetId);
+            store.vectorsById.delete(targetId);
+            m.inheritedIds = (m.inheritedIds || []).filter(id => id !== targetId);
+            m.activeChain = (m.activeChain || []).filter(id => id !== targetId);
+            m.orchestratedTurnIds = (m.orchestratedTurnIds || []).filter(id => id !== targetId);
+            store.manifestDirty = true;
+            mClockRefresh(store);
+            await saveChatStore(store, label);
+            return { ok: true, id: targetId, isEp: false };
+        };
+
+        const reanalyzeSingleTurn = async (chatKey, targetId, cfg = MemoryEngine.CONFIG, label = '') => {
+            const store = await loadChatStore(chatKey);
+            const scope = await resolveCurrentChatScope(false);
+            const rec = store.recordsById.get(targetId);
+            if (!rec) throw new Error('대상 턴을 찾을 수 없습니다.');
+            if (rec.locked) throw new Error('잠긴 기억은 다시 분석할 수 없습니다. 먼저 잠금을 해제하세요.');
+            const active = getActiveRecords(store);
+            const idx = active.indexOf(rec);
+            const prevRec = idx > 0 ? active[idx - 1] : null;
+            await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg);
+            if (!hasValidPacket(rec.packet)) throw new Error('AI 연결 설정이 없거나 요약에 실패했습니다.');
+            if (cfg?.memory?.autoEmbed && embeddingProfileKey(cfg)) {
+                await embedRecords(store, [rec], cfg).catch(() => 0);
+            }
+            await saveChatStore(store, label || scope?.label || '');
+            return { ok: true, id: rec.id, packet: safeClone(rec.packet) };
+        };
+
+        const resummarizeSingleEpisode = async (chatKey, episodeId, cfg = MemoryEngine.CONFIG, label = '') => {
+            const store = await loadChatStore(chatKey);
+            const ep = store.episodesById.get(episodeId);
+            if (!ep) throw new Error('대상 에피소드를 찾을 수 없습니다.');
+            if (ep.locked) throw new Error('잠긴 에피소드는 다시 묶을 수 없습니다. 먼저 잠금을 해제하세요.');
+            const batch = (ep.turnIds || []).map(id => store.recordsById.get(id)).filter(Boolean);
+            if (!batch.length) throw new Error('에피소드 원본 턴을 찾을 수 없습니다.');
+            const profile = resolveSyncLlmProfile(cfg);
+            if (!profile) throw new Error('AI 연결이 설정되지 않았습니다.');
+            const prevEps = getActiveEpisodes(store).filter(e => e.id !== ep.id && Number(e.seq || 0) < Number(ep.seq || 0));
+            const { sys, user } = buildEpisodeResumMessages(batch, prevEps);
+            const out = await LLMProvider.call(cfg, sys, user, {
+                profile,
+                forceNonStreaming: true,
+                maxTokens: 900,
+                domain: 'db_sync',
+                governorApproved: true,
+                reason: 'db-sync-l1-resum',
+                label: 'DB-Sync L1 Resummarize'
+            });
+            if (out?.skipped) throw new Error(`요약 건너뜀: ${out.reason || 'skipped'}`);
+            const parsed = parseFlatPacket(out?.content || '', { source: 'llm', allowBare: true });
+            if (!hasValidPacket(parsed)) throw new Error('Episode packet parse failed');
+            ep.packet = parsed;
+            ep.timeRange = computeEpisodeTimeRange(batch);
+            ep.updatedAt = Date.now();
+            store.episodesDirty = true;
+            await saveChatStore(store, label);
+            return { ok: true, id: ep.id, packet: safeClone(ep.packet) };
         };
 
         const exportChatBackup = async (options = {}) => {
@@ -7453,7 +7946,10 @@
             extractMessageRole,
             extractMessageText,
             cleanSourceText,
+            sameTurnUnderCurrentFilter,
             isOocMessage,
+            isOocResponseContent,
+            parseOocRequest,
             trimChatForInFlightReroll,
             extractLiveTurns,
             makeChatKey,
@@ -7497,6 +7993,11 @@
             getDirectEntries: async (options = {}) => (await getEvidenceBundle(options)).directEntries,
             getPreviousEntries: async (options = {}) => (await getEvidenceBundle(options)).previousEntries,
             saveManualPacket,
+            getViewerSnapshot,
+            toggleRecordFlag,
+            deleteMemoryItem,
+            reanalyzeSingleTurn,
+            resummarizeSingleEpisode,
             exportChatBackup,
             importChatBackup,
             getSyncStatus: async (options = {}) => {
@@ -7804,6 +8305,19 @@
             }
         },
         syncNow: (options = {}) => MemorySync.run({ reason: 'manual-sync', forceAll: true, ...options }),
+        getViewerData: (options = {}) => LibraDbMemoryEngine.getViewerSnapshot(options),
+        formatPacket: (pkt) => LibraDbMemoryEngine.formatFlatPacket(pkt),
+        saveManualPacket: (chatKey, targetId, rawText, isEp = false, label = '') => LibraDbMemoryEngine.saveManualPacket(chatKey, targetId, rawText, isEp, label),
+        toggleFlag: (chatKey, targetId, flag, isEp = false, label = '') => LibraDbMemoryEngine.toggleRecordFlag(chatKey, targetId, flag, isEp, label),
+        deleteItem: (chatKey, targetId, isEp = false, label = '') => LibraDbMemoryEngine.deleteMemoryItem(chatKey, targetId, isEp, label),
+        reanalyzeTurn: (chatKey, targetId, label = '') => LibraDbMemoryEngine.reanalyzeSingleTurn(chatKey, targetId, CORE_CONFIG, label),
+        resummarizeEpisode: (chatKey, targetId, label = '') => LibraDbMemoryEngine.resummarizeSingleEpisode(chatKey, targetId, CORE_CONFIG, label),
+        pruneDormant: async () => {
+            const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(false);
+            if (!scope?.chat) return 0;
+            const store = await LibraDbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+            return LibraDbMemoryEngine.pruneDormantInStore(store, 0);
+        },
         exportBackup: (options = {}) => LibraDbMemoryEngine.exportChatBackup(options),
         importBackup: (backup, mode = 'migrate', options = {}) => LibraDbMemoryEngine.importChatBackup(backup, mode, options),
         getArayaStatus: (options = {}) => LibraDbMemoryEngine.getArayaTakeoverStatus?.(options),
@@ -7831,13 +8345,6 @@
             return null;
         }
     };
-    const withTimeout = (promise, ms, label = 'timeout') => new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new LIBRAError(label, 'TIMEOUT')), Math.max(1, Number(ms) || 1));
-        Promise.resolve(promise).then(
-            (v) => { clearTimeout(timer); resolve(v); },
-            (e) => { clearTimeout(timer); reject(e); }
-        );
-    });
     const escapeHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
     const ExtensionKernel = (() => {
@@ -8244,21 +8751,25 @@
             const llm = {
                 call: async (systemPrompt, userContent, options = {}) => {
                     requireCap('llm:aux');
+                    const opts = options && typeof options === 'object' ? options : {};
                     const untrack = trackExtensionCall(systemPrompt, userContent);
                     try {
-                        const opts = options && typeof options === 'object' ? options : {};
-                        const effectiveConfig = opts.configOverride && typeof opts.configOverride === 'object'
-                            ? { ...CORE_CONFIG, ...opts.configOverride }
-                            : CORE_CONFIG;
-                        const res = await LLMProvider.call(effectiveConfig, systemPrompt, userContent, {
-                            ...opts,
-                            configOverride: undefined,
-                            profile: opts.profile === 'primary' ? 'primary' : 'aux',
-                            domain: opts.domain || `ext:${extId}`,
-                            label: opts.label || `ext:${extId}`
+                        // Tracked for the live analysis panel of this extension's app (in-realm overlay).
+                        return await aiActivityOf(extId).track(opts, async () => {
+                            const effectiveConfig = opts.configOverride && typeof opts.configOverride === 'object'
+                                ? { ...CORE_CONFIG, ...opts.configOverride }
+                                : CORE_CONFIG;
+                            const res = await LLMProvider.call(effectiveConfig, systemPrompt, userContent, {
+                                ...opts,
+                                configOverride: undefined,
+                                title: undefined,
+                                profile: opts.profile === 'primary' ? 'primary' : 'aux',
+                                domain: opts.domain || `ext:${extId}`,
+                                label: opts.label || `ext:${extId}`
+                            });
+                            ActivityLog.recordLLM({ label: `${manifest.name} · ${opts.title ? String(opts.title).slice(0, 60) : 'AI 호출'}`, extId });
+                            return res;
                         });
-                        ActivityLog.recordLLM({ label: `${manifest.name} · AI 호출`, extId });
-                        return res;
                     } finally {
                         untrack();
                     }
@@ -8267,7 +8778,8 @@
                     requireCap('llm:aux');
                     const s = AIConnection.getStatus();
                     return { primary: s.primary, aux: s.aux, topology: s.topology };
-                }
+                },
+                activity: () => aiActivityOf(extId).snapshot()
             };
             const embedding = {
                 embed: async (text) => { requireCap('embedding'); return EmbeddingConnection.embed(text); },
@@ -8763,6 +9275,7 @@
                 const active = activeAppOverlays.get(extId);
                 if (!active) return false;
                 try { doc?.removeEventListener?.('keydown', active.escHandler, true); } catch (_) {}
+                try { active.unbindLive?.(); } catch (_) {}
                 try { active.overlay?.remove?.(); } catch (_) {}
                 activeAppOverlays.delete(extId);
                 return true;
@@ -8808,7 +9321,150 @@
             return AppOverlay.open(rec, ctx);
         };
 
+        // Shell helpers shared by the in-realm overlay; sdk/libra-link.js carries the same behaviour.
+        //   view.headerActions: [{ action, label, active, primary, title, data }] → buttons in the top bar
+        //   view.flush: body without padding (the app lays out its own scrolling panes)
+        //   data-ext-scroll="key": scroll position kept across re-renders while the key stays the same
+        //   data-ext-change="action": dispatch on change with { ...dataset, value }
+        //   .ext-gauge[data-ext-gauge-box] + input[type=range]: live repaint (data-ext-scale, data-ext-gauge-fmt)
+        const AppShellKit = {
+            headerActionsHtml(view, esc) {
+                const list = Array.isArray(view?.headerActions) ? view.headerActions.filter(a => a && a.action) : [];
+                return list.map((a) => {
+                    const data = Object.entries(a.data && typeof a.data === 'object' ? a.data : {})
+                        .map(([k, v]) => ` data-${esc(String(k).replace(/[^a-z0-9-]/gi, '').toLowerCase())}="${esc(v)}"`).join('');
+                    return `<button type="button" class="ext-app-btn${a.active ? ' is-active' : ''}${a.primary ? ' primary' : ''}" data-ext-action="${esc(a.action)}"${data}${a.title ? ` title="${esc(a.title)}"` : ''}>${esc(a.label || a.action)}</button>`;
+                }).join('');
+            },
+            collectPayload(node, scopeEl) {
+                const payload = {};
+                for (const [k, v] of Object.entries(node?.dataset || {})) if (k !== 'extAction' && k !== 'extChange') payload[k] = v;
+                try {
+                    (scopeEl?.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
+                        const name = f?.getAttribute?.('name') || f?.name || '';
+                        if (name) payload[name] = f.type === 'checkbox' ? Boolean(f.checked) : f.value;
+                    });
+                } catch (_) {}
+                return payload;
+            },
+            memoScroll(root) {
+                const memo = {};
+                try { (root?.querySelectorAll?.('[data-ext-scroll]') || []).forEach((n) => { memo[n.getAttribute('data-ext-scroll')] = Number(n.scrollTop || 0); }); } catch (_) {}
+                return memo;
+            },
+            restoreScroll(root, memo = {}) {
+                try {
+                    (root?.querySelectorAll?.('[data-ext-scroll]') || []).forEach((n) => {
+                        const top = memo[n.getAttribute('data-ext-scroll')];
+                        if (top) n.scrollTop = top;
+                    });
+                } catch (_) {}
+            },
+            paintFromInput(input) {
+                if (!input || String(input.type || '') !== 'range') return;
+                const box = input.closest?.('[data-ext-gauge-box]');
+                if (!box) return;
+                const min = Number(input.min || 0);
+                const max = Number(input.max || 100);
+                const v = Number(input.value);
+                const pct = max > min ? Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100)) : 0;
+                box.style?.setProperty?.('--pct', `${pct}%`);
+                const fmt = box.getAttribute?.('data-ext-gauge-fmt') || '';
+                const num = box.querySelector?.('[data-ext-gauge-num]');
+                if (num) num.textContent = fmt === 'signed' ? `${v > 0 ? '+' : ''}${v}` : (fmt === 'of' ? `${v}/${max}` : (fmt === 'pct' ? `${v}%` : String(v)));
+                let scale = null;
+                try { scale = JSON.parse(box.getAttribute?.('data-ext-scale') || 'null'); } catch (_) {}
+                if (Array.isArray(scale) && scale.length) {
+                    let hit = scale[0];
+                    for (const s of scale) if (Number(s?.[0]) <= v) hit = s;
+                    const label = box.querySelector?.('[data-ext-gauge-label]');
+                    if (label) label.textContent = String(hit?.[1] ?? '');
+                    if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
+                }
+            }
+        };
+
         // In-realm app overlay (LibraLink extensions draw the same shell inside their own iframe).
+        // ── Live AI activity: every llm.call is tracked so the app can show what is being analysed ──
+        //   opts.title names the analysis (e.g. '인물 프로필 분석'); it falls back to opts.label.
+        const createAiActivity = () => {
+            const active = new Map();
+            const recent = [];
+            const listeners = new Set();
+            let seq = 0;
+            let stale = false;
+            const emit = () => listeners.forEach((fn) => { try { fn(); } catch (_) {} });
+            const start = (o = {}) => {
+                const id = ++seq;
+                const title = String(o?.title || o?.label || 'AI 분석').slice(0, 80);
+                active.set(id, { id, title, startedAt: Date.now() });
+                emit();
+                return (ok, err) => {
+                    const it = active.get(id);
+                    if (!it) return;
+                    active.delete(id);
+                    recent.unshift({ ...it, ok: Boolean(ok), ms: Date.now() - it.startedAt, endedAt: Date.now(), error: ok ? '' : String(err?.message || err || '실패').slice(0, 140) });
+                    if (recent.length > 6) recent.length = 6;
+                    stale = true;
+                    emit();
+                };
+            };
+            const track = async (o, run) => {
+                const end = start(o);
+                try {
+                    const res = await run();
+                    end(true);
+                    return res;
+                } catch (err) {
+                    end(false, err);
+                    throw err;
+                }
+            };
+            return {
+                track,
+                busy: () => active.size > 0,
+                snapshot: () => ({ active: [...active.values()], recent: recent.slice(), stale }),
+                clearStale: () => { stale = false; },
+                subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); }
+            };
+        };
+        // The panel under the app header: running analyses with a timer, then the last results.
+        const aiLiveHtml = (snap, esc) => {
+            const t = Date.now();
+            const secs = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}초`;
+            const ago = (ms) => (ms < 60000 ? '방금' : (ms < 3600000 ? `${Math.floor(ms / 60000)}분 전` : `${Math.floor(ms / 3600000)}시간 전`));
+            const act = snap?.active || [];
+            const rec = (snap?.recent || []).filter(r => t - r.endedAt < 30 * 60000).slice(0, act.length ? 2 : 3);
+            if (!act.length && !rec.length) return '';
+            const running = act.map(a => `<div class="ext-live-row is-run"><span class="ext-live-dot"></span><span class="ext-live-title">${esc(a.title)}</span><span class="ext-live-state">AI 응답 기다리는 중</span><span class="ext-live-time">${secs(t - a.startedAt)}</span></div><div class="ext-live-bar"><i></i></div>`).join('');
+            const done = rec.map(r => `<div class="ext-live-row ${r.ok ? 'is-ok' : 'is-err'}"><span class="ext-live-ico">${r.ok ? '✓' : '✕'}</span><span class="ext-live-title">${esc(r.title)}</span><span class="ext-live-state">${r.ok ? '완료' : esc(r.error)}</span><span class="ext-live-time">${secs(r.ms)} · ${ago(t - r.endedAt)}</span></div>`).join('');
+            const apply = !act.length && snap?.stale ? '<button type="button" class="ext-app-btn ext-live-apply" data-ext-win-action="refresh">↻ 결과 반영</button>' : '';
+            return `<div class="ext-live-hd"><span class="ext-live-label">🧠 AI 분석</span><span class="ext-live-count${act.length ? ' is-run' : ''}">${act.length ? `진행 중 ${act.length}건` : '대기 중'}</span>${apply}</div>${running}${done}`;
+        };
+        // Repaints only the panel, once a second while something runs; the rest of the app is left alone.
+        const bindAiLive = (activity, getRoot, esc) => {
+            let timer = null;
+            const paint = () => {
+                const node = getRoot()?.querySelector?.('[data-ext-live="ai"]');
+                if (node) {
+                    const snap = activity.snapshot();
+                    node.innerHTML = aiLiveHtml(snap, esc);
+                    node.className = `ext-app-live${snap.active.length ? ' is-run' : ''}`;
+                }
+                if (activity.busy() && !timer) timer = setInterval(paint, 1000);
+                if (!activity.busy() && timer) { clearInterval(timer); timer = null; }
+            };
+            const unsub = activity.subscribe(paint);
+            paint();
+            return () => { unsub(); if (timer) clearInterval(timer); timer = null; };
+        };
+        const aiActivityByExt = new Map();
+        const aiActivityOf = (extId) => {
+            const k = String(extId || '');
+            if (!aiActivityByExt.has(k)) aiActivityByExt.set(k, createAiActivity());
+            return aiActivityByExt.get(k);
+        };
+
         const AppOverlay = {
             async render(rec, overlayEl, ctx, preferredTab = '') {
                 const app = rec.app;
@@ -8819,6 +9475,10 @@
                 const body = tabs.length
                     ? String(tabs.find(t => t.id === activeTabId)?.html || '')
                     : String(view.bodyHtml || '<div class="ext-app-card">표시할 데이터가 없습니다.</div>');
+                const scrollMemo = AppShellKit.memoScroll(overlayEl);
+                const liveActivity = aiActivityOf(rec.manifest.id);
+                const liveSnap = liveActivity.snapshot();
+                liveActivity.clearStale();
                 overlayEl.innerHTML = `
                     <style>${LIBRA_APP_SHELL_CSS}</style>
                     <div class="ext-app-win" style="--ext-accent:${escapeHtml(app.accent)}" data-ext-app-win="${escapeHtml(app.id)}">
@@ -8828,17 +9488,20 @@
                                 <div><div class="ext-app-title">${escapeHtml(view.title || app.title)}</div>${app.subtitle ? `<div class="ext-app-sub">${escapeHtml(app.subtitle)}</div>` : ''}</div>
                             </div>
                             <div class="ext-app-hdr-actions">
+                                ${AppShellKit.headerActionsHtml(view, escapeHtml)}
                                 <button type="button" class="ext-app-btn" data-ext-win-action="refresh">새로고침</button>
                                 <button type="button" class="ext-app-btn" data-ext-win-action="open-main">← LIBRA</button>
                                 <button type="button" class="ext-app-btn" data-ext-win-action="close" aria-label="닫기">✕</button>
                             </div>
                         </div>
                         ${badges.length ? `<div class="ext-app-badges">${badges.map(b => `<span class="ext-app-badge">${escapeHtml(b)}</span>`).join('')}</div>` : ''}
+                        <div class="ext-app-live${liveSnap.active.length ? ' is-run' : ''}" data-ext-live="ai">${aiLiveHtml(liveSnap, escapeHtml)}</div>
                         ${tabs.length ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === activeTabId ? ' is-active' : ''}" data-ext-tab="${escapeHtml(t.id)}">${escapeHtml(t.label)}</button>`).join('')}</div>` : ''}
-                        <div class="ext-app-body">${body}</div>
+                        <div class="ext-app-body${view.flush ? ' is-flush' : ''}" data-ext-scroll="@body:${escapeHtml(activeTabId)}">${body}</div>
                         ${view.footerHtml ? `<div class="ext-app-footer">${view.footerHtml}</div>` : ''}
                         <div class="ext-app-toast" data-ext-toast="1"></div>
                     </div>`;
+                AppShellKit.restoreScroll(overlayEl, scrollMemo);
                 const state = activeAppOverlays.get(rec.manifest.id);
                 if (state) state.activeTabId = activeTabId;
                 return { view, tabs, badges, activeTabId };
@@ -8857,7 +9520,7 @@
                 overlayEl.className = 'libra-ext-app-overlay';
                 const escHandler = (ev) => { if (ev?.key === 'Escape') closeUiApp(rec.manifest.id); };
                 try { doc.addEventListener?.('keydown', escHandler, true); } catch (_) {}
-                activeAppOverlays.set(rec.manifest.id, { overlay: overlayEl, escHandler, ctx, activeTabId: '' });
+                activeAppOverlays.set(rec.manifest.id, { overlay: overlayEl, escHandler, ctx, activeTabId: '', unbindLive: bindAiLive(aiActivityOf(rec.manifest.id), () => overlayEl, escapeHtml) });
                 const toast = (msg) => {
                     const node = overlayEl.querySelector?.('[data-ext-toast="1"]');
                     if (node) { node.textContent = String(msg || ''); node.classList?.add?.('is-on'); }
@@ -8874,15 +9537,10 @@
                     const actionNode = t?.closest?.('[data-ext-action]') || (t?.getAttribute?.('data-ext-action') ? t : null);
                     const actionName = actionNode?.getAttribute?.('data-ext-action') || '';
                     if (!actionName) return;
-                    const payload = {};
-                    for (const [k, v] of Object.entries(actionNode?.dataset || {})) if (k !== 'extAction') payload[k] = v;
-                    const formScope = actionNode?.closest?.('[data-ext-form]') || overlayEl;
-                    try {
-                        (formScope?.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
-                            const name = f?.getAttribute?.('name') || f?.name || '';
-                            if (name) payload[name] = f.type === 'checkbox' ? Boolean(f.checked) : f.value;
-                        });
-                    } catch (_) {}
+                    const payload = AppShellKit.collectPayload(actionNode, actionNode?.closest?.('[data-ext-form]') || overlayEl);
+                    await runAction(actionName, payload);
+                });
+                const runAction = async (actionName, payload) => {
                     try {
                         const res = await dispatchUiAction(rec.manifest.id, actionName, payload, ctx);
                         if (res?.refresh !== false) await AppOverlay.render(rec, overlayEl, ctx, activeAppOverlays.get(rec.manifest.id)?.activeTabId || '');
@@ -8890,7 +9548,19 @@
                     } catch (err) {
                         toast(`오류: ${err?.message || err}`);
                     }
+                };
+                // Controls marked data-ext-change="action" commit on change (sliders, selects, switches).
+                overlayEl.addEventListener?.('change', async (event) => {
+                    const t = event?.target;
+                    const node = t?.closest?.('[data-ext-change]');
+                    const actionName = node?.getAttribute?.('data-ext-change') || '';
+                    if (!actionName) return;
+                    const payload = AppShellKit.collectPayload(node, node?.closest?.('[data-ext-form]') || null);
+                    payload.value = t?.type === 'checkbox' ? Boolean(t.checked) : t?.value;
+                    await runAction(actionName, payload);
                 });
+                // Range inputs inside a gauge repaint the bar, number and state label while dragging.
+                overlayEl.addEventListener?.('input', (event) => AppShellKit.paintFromInput(event?.target));
                 doc.body.appendChild(overlayEl);
                 const rendered = await AppOverlay.render(rec, overlayEl, ctx, ctx?.tab || '');
                 try { await getLibraApiBridge()?.showContainer?.('fullscreen'); } catch (_) {}
@@ -9192,33 +9862,21 @@
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.gradia.reader', pluginName: 'libra_gradia_reader', name: 'Gradia Reader', version: '2.0.0',
-                path: 'extensions/libra_gradia_reader.js', icon: '📖', category: 'reader', status: 'stable', recommended: true,
-                description: '장기기억을 6대 도메인(기억·몸·세계·친밀·연애·화술)으로 판독하는 결정론적 채팅 판독기. AI 호출 없음.',
-                capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
-            },
-            {
-                id: 'libra.ext.template', pluginName: 'libra_extension_template', name: 'Extension Template', version: '2.0.0',
-                path: 'extensions/libra_extension_template.js', icon: '🧩', category: 'developer', status: 'stable', recommended: false,
-                description: 'LibraLink SDK로 확장 플러그인을 만드는 개발자용 예제.',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.2.0',
+                path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', recommended: true,
+                description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.0.0',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.1.0',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', recommended: false,
                 description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.0.0',
-                path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', recommended: false,
-                description: '인물 연속성 계층. 턴 패킷으로 인물의 상태·동기·말투·관계를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
-                capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
-            },
-            {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.0.0',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.1.0',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', recommended: false,
-                description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력·장면 밖 인물을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
+                description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             }
         ]
@@ -9566,7 +10224,7 @@
     };
 
     // Rank extension contributions and fit them into the extension token budget.
-    const selectExtensionContributions = (items = [], budgetTokens = 3000) => {
+    const selectExtensionContributions = (items = [], budgetTokens = 4500) => {
         const PRIORITY_RANK = { required: 0, conditional: 1, optional: 2 };
         const ranked = items.slice().sort((a, b) => {
             if (a.mustInclude !== b.mustInclude) return a.mustInclude ? -1 : 1;
@@ -9630,6 +10288,7 @@
         try { if (Utils.isGigaTransTranslationRequest(safeMessages)) return 'gigatrans'; } catch (_) {}
         try { if (Utils.isLightBoardModuleRequestMessages(safeMessages)) return 'lightboard'; } catch (_) {}
         if (ExtensionKernel.isExtensionCallRequest(safeMessages)) return 'extension-call';
+        if (isInFlightRisuAuxRequest(safeMessages)) return 'risuai-aux-self';
         return '';
     };
 
@@ -9648,6 +10307,120 @@
             MemoryState._activeScopeKey = scope.rawScopeId || scope.chatKey;
             MemoryState._activeChatId = scope.chat?.id || null;
 
+            const lastUserForOoc = safeMessages.filter(m => m.role === 'user').slice(-1)[0];
+            const rawUserForOoc = Utils.getMessageText ? Utils.getMessageText(lastUserForOoc) : String(lastUserForOoc?.content || '');
+            const ooc = CORE_CONFIG.memory.oocAutoSilence !== false
+                ? LibraDbMemoryEngine.parseOocRequest(safeMessages, { userText: rawUserForOoc, oocMode: CORE_CONFIG.memory.oocMode })
+                : { active: false, queryTriggered: false, queryText: '', rawUserText: rawUserForOoc, source: '', targets: { memory: false, all: false, extensions: [] } };
+
+            if (ooc.active && !ooc.queryTriggered) {
+                MemoryState.lastRequestOoc = { at: Date.now(), chatKey: scope.chatKey, active: true, mode: 'silent', source: ooc.source };
+                MemoryState.lastInjection = {
+                    at: Date.now(),
+                    durationMs: Date.now() - startedAt,
+                    chatKey: scope.chatKey,
+                    memoryChars: 0,
+                    memoryStats: null,
+                    extensions: [],
+                    skipped: [],
+                    extensionTokens: 0,
+                    staticChars: 0,
+                    liveChars: 0,
+                    ooc: true,
+                    oocMode: 'silent',
+                    skipReason: 'ooc_mode_silent'
+                };
+                if (CORE_CONFIG.debug) console.log(`[LIBRA] OOC auto-silence (${ooc.source || 'auto'})`);
+                return messages;
+            }
+
+            if (ooc.queryTriggered) {
+                MemoryState.lastRequestOoc = { at: Date.now(), chatKey: scope.chatKey, active: true, mode: 'query', queryText: ooc.queryText };
+                if (!ooc.queryText) {
+                    MemoryState.lastInjection = {
+                        at: Date.now(),
+                        durationMs: Date.now() - startedAt,
+                        chatKey: scope.chatKey,
+                        memoryChars: 0,
+                        memoryStats: null,
+                        extensions: [],
+                        skipped: [],
+                        extensionTokens: 0,
+                        staticChars: 0,
+                        liveChars: 0,
+                        ooc: true,
+                        oocMode: 'query',
+                        readOnly: true,
+                        skipReason: 'ooc_empty_query'
+                    };
+                    return messages;
+                }
+                const store = await LibraDbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+                let recall = null;
+                if (CORE_CONFIG.memory.enabled && ooc.targets.memory) {
+                    recall = await LibraDbMemoryEngine.buildRecallContext(store, safeMessages, {
+                        cfg: CORE_CONFIG,
+                        queryText: ooc.queryText,
+                        focusText: ooc.queryText,
+                        excludeRecentTurns: 0,
+                        totalBudgetChars: CORE_CONFIG.memory.recallBudgetChars
+                    });
+                }
+                const turnContext = {
+                    type: String(type || ''),
+                    scopeId: scope.rawScopeId,
+                    chatId: scope.chat?.id || '',
+                    scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '' },
+                    userText: ooc.queryText.slice(0, 6000),
+                    turn: Math.max(MemoryEngine.getCurrentTurn(), LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length),
+                    memory: recall ? {
+                        staticBlock: String(recall.staticBlock || ''),
+                        dynamicBlock: String(recall.dynamicBlock || ''),
+                        stats: recall.stats || {}
+                    } : null,
+                    continuityState: recall?.continuityState || null,
+                    ooc: { active: true, mode: 'query', queryText: ooc.queryText, targets: ooc.targets, readOnly: true }
+                };
+                const rawContributions = (ooc.targets.all || ooc.targets.extensions.length)
+                    ? await ExtensionKernel.collectPromptContributions(turnContext).catch(() => [])
+                    : [];
+                const filteredContributions = rawContributions.filter(item => ooc.targets.all || ooc.targets.extensions.includes(item.extensionId));
+                const picked = selectExtensionContributions(filteredContributions, CORE_CONFIG.extensions.promptBudgetTokens);
+                const memStatic = String(recall?.split ? recall.staticBlock : '').trim();
+                const memDynamic = String(recall?.split ? recall.dynamicBlock : (recall?.block || '')).trim();
+                const evidenceParts = [];
+                if (memStatic) evidenceParts.push(memStatic);
+                if (memDynamic) evidenceParts.push(memDynamic);
+                for (const item of picked.selected) evidenceParts.push(item.text);
+                const oocBlockLines = [
+                    '[LIBRA OOC Memory Query | role="readonly"]',
+                    'OOC Answer Mode: Respond strictly Out-Of-Character (OOC) to answer the user\'s memory question using ONLY the verified memory evidence below. Do not advance the RP scene or act in-character. Wrap your reply in <ooc>...</ooc> if appropriate, and clearly state if a detail is not found in memory.',
+                    `Question: ${ooc.queryText}`,
+                    evidenceParts.length ? evidenceParts.join('\n\n') : '(No matching verified memory records were found for this query.)'
+                ];
+                const oocBlock = oocBlockLines.join('\n\n');
+                MemoryState.lastInjection = {
+                    at: Date.now(),
+                    durationMs: Date.now() - startedAt,
+                    chatKey: scope.chatKey,
+                    memoryChars: memStatic.length + memDynamic.length,
+                    memoryStats: recall?.stats || null,
+                    extensions: picked.selected.map(i => ({ ext: i.extensionId, key: i.key, tier: i.tier, chars: i.text.length })),
+                    skipped: picked.skipped,
+                    extensionTokens: picked.usedTokens,
+                    staticChars: 0,
+                    liveChars: oocBlock.length,
+                    ooc: true,
+                    oocMode: 'query',
+                    oocQuery: ooc.queryText,
+                    readOnly: true
+                };
+                const next = injectTwoTierBlocks(safeMessages, '', oocBlock);
+                ActivityLog.push('inject', `OOC @기억 조회 (읽기 전용) · ${ooc.queryText.slice(0, 32)}`);
+                return rebuildRequestPayload(container, next);
+            }
+
+            MemoryState.lastRequestOoc = null;
             let store = null;
             let recall = null;
             if (CORE_CONFIG.memory.enabled) {
@@ -9732,6 +10505,13 @@
 
         const afterRequest = async (content, type) => {
             try {
+                if (CORE_CONFIG.memory.oocAutoSilence !== false) {
+                    const recentOoc = MemoryState.lastRequestOoc?.active === true
+                        && (Date.now() - Number(MemoryState.lastRequestOoc.at || 0)) <= 120000;
+                    if (recentOoc || LibraDbMemoryEngine.isOocResponseContent(content)) {
+                        return content;
+                    }
+                }
                 // No in-flight-extension gate here: an extension's own AI call is not a narrative request type,
                 // and the scheduled sync is debounced and idempotent, so a concurrent user turn must not be missed.
                 if (!libraMainUnloaded && CORE_CONFIG.masterEnabled && CORE_CONFIG.memory.enabled && Utils.isNarrativeRequestType(type)) {
@@ -9750,13 +10530,13 @@
     // ══════════════════════════════════════════════════════════════
     const LIBRA_GUI_CSS = `
 #libra-root{--lb-bg:#0a0c11;--lb-panel:#11141b;--lb-panel2:#161a23;--lb-raise:#1b202b;--lb-line:#232836;--lb-line2:#2e3545;--lb-text:#e8eaf0;--lb-muted:#9aa2b3;--lb-dim:#6b7386;--lb-gold:#d9b26a;--lb-gold2:#c3974a;--lb-ink:#1b1408;--lb-blue:#86a3ff;--lb-ok:#49d29b;--lb-warn:#f1c25b;--lb-bad:#f37c7c;--lb-r:14px;
-position:fixed;inset:0;z-index:10000;display:flex;justify-content:center;color:var(--lb-text);font:14px/1.55 'Pretendard','Noto Sans KR','Apple SD Gothic Neo',system-ui,-apple-system,'Segoe UI',sans-serif;
+position:fixed;inset:0;z-index:10000;display:flex;justify-content:center;overflow:hidden;color:var(--lb-text);font:14px/1.55 'Pretendard','Noto Sans KR','Apple SD Gothic Neo',system-ui,-apple-system,'Segoe UI',sans-serif;
 background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transparent 60%),radial-gradient(900px 520px at 108% 112%,rgba(134,163,255,.10),transparent 60%),var(--lb-bg);-webkit-font-smoothing:antialiased}
 #libra-root *{box-sizing:border-box}
 #libra-root ::-webkit-scrollbar{width:10px;height:10px}#libra-root ::-webkit-scrollbar-thumb{background:#262c3a;border-radius:10px;border:2px solid transparent;background-clip:padding-box}
 #libra-root button{font:inherit;color:inherit}
 #libra-root a{color:var(--lb-blue);text-decoration:none}
-.lb-shell{display:grid;grid-template-columns:236px minmax(0,1fr);width:100%;max-width:1320px;height:100%}
+.lb-shell{display:grid;grid-template-columns:236px minmax(0,1fr);grid-template-rows:minmax(0,1fr);width:100%;max-width:1320px;height:100%;min-height:0;overflow:hidden}
 .lb-side{display:flex;flex-direction:column;gap:4px;padding:22px 14px;border-right:1px solid var(--lb-line);background:rgba(13,16,22,.72)}
 .lb-brand{display:flex;align-items:center;gap:11px;padding:2px 8px 20px}
 .lb-mark{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;font-size:19px;color:var(--lb-ink);background:linear-gradient(145deg,#f0d397,#c3974a);box-shadow:0 6px 18px rgba(217,178,106,.25)}
@@ -9767,10 +10547,11 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-nav i{font-style:normal;width:20px;text-align:center}.lb-nav span{flex:1}
 .lb-dot{width:7px;height:7px;border-radius:50%;background:var(--lb-dim)}.lb-dot.ok{background:var(--lb-ok)}.lb-dot.warn{background:var(--lb-warn)}.lb-dot.bad{background:var(--lb-bad)}
 .lb-side-foot{margin-top:auto;display:grid;gap:8px;padding:14px 8px 0;border-top:1px solid var(--lb-line);color:var(--lb-dim);font-size:12px}
-.lb-main{display:flex;flex-direction:column;min-width:0;height:100%}
-.lb-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 30px;border-bottom:1px solid var(--lb-line)}
+.lb-main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:hidden}
+.lb-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 30px;border-bottom:1px solid var(--lb-line);flex:none}
 .lb-top h1{margin:0;font-size:20px;font-weight:700;letter-spacing:-.015em}.lb-top p{margin:2px 0 0;color:var(--lb-muted);font-size:13px}
-.lb-content{flex:1;overflow:auto;padding:24px 30px 96px}
+.lb-top-right{display:flex;align-items:center;gap:8px;flex:none}
+.lb-content{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:24px 30px 96px}
 .lb-grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
 .lb-grid.two{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
 .lb-card{background:var(--lb-panel);border:1px solid var(--lb-line);border-radius:var(--lb-r);padding:18px}
@@ -9845,11 +10626,34 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-pick.is-on .lb-check{background:var(--lb-gold);border-color:var(--lb-gold)}
 .lb-wiz-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:16px;border-top:1px solid var(--lb-line);margin-top:auto}
 .lb-sum{display:grid;gap:10px}.lb-sum-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:12px;background:var(--lb-panel);border:1px solid var(--lb-line)}
+.lb-mv-box{background:var(--lb-panel);border:1px solid var(--lb-line);border-radius:var(--lb-r);display:flex;flex-direction:column;overflow:hidden}
+.lb-mv-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--lb-line);background:rgba(17,20,27,.92);flex:none}.lb-mv-bar .lb-input{flex:1;min-width:180px}
+.lb-seg{display:inline-flex;border:1px solid var(--lb-line2);border-radius:10px;background:var(--lb-panel2);padding:2px;gap:2px}
+.lb-seg-btn{appearance:none;border:0;background:transparent;color:var(--lb-muted);padding:6px 11px;border-radius:8px;font-size:12.5px;font-weight:550;cursor:pointer;white-space:nowrap}
+.lb-seg-btn.is-on{background:var(--lb-gold);color:var(--lb-ink);font-weight:700}
+.lb-mv-scroll{max-height:clamp(320px,56vh,620px);overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scrollbar-gutter:stable;padding:12px 14px;background:rgba(10,12,17,.35)}
+.lb-mv-list{display:flex;flex-direction:column;gap:8px}
+.lb-mv-item{flex:none;background:var(--lb-panel);border:1px solid var(--lb-line);border-radius:12px;overflow:hidden}
+.lb-mv-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 14px;border-top:1px solid var(--lb-line);background:rgba(13,16,22,.6);font-size:12px;color:var(--lb-dim);flex:none}
+.lb-mv-item.is-open{border-color:rgba(217,178,106,.45)}
+.lb-mv-head{display:flex;align-items:center;gap:10px;padding:11px 14px;cursor:pointer;font-size:13px}
+.lb-mv-head:hover{background:rgba(255,255,255,.02)}
+.lb-mv-meta{color:var(--lb-dim);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+.lb-mv-sum{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb-mv-star{color:var(--lb-gold);margin-right:4px}
+.lb-mv-body{padding:12px 14px 14px;border-top:1px solid var(--lb-line);display:grid;gap:10px;background:rgba(12,15,21,.45)}
+.lb-mv-grid{display:grid;grid-template-columns:64px minmax(0,1fr);gap:6px 10px;font-size:12.5px;align-items:baseline}
+.lb-mv-grid>span{color:var(--lb-dim);font-size:11.5px;font-weight:600}
+.lb-mv-grid>div{min-width:0;word-break:break-word}
+.lb-mv-raw{font-size:12px;color:var(--lb-muted)}
+.lb-mv-raw>summary{cursor:pointer;color:var(--lb-dim);user-select:none}
+.lb-mv-raw pre{margin:8px 0 0;padding:10px 12px;border-radius:9px;background:#0c0f15;border:1px solid var(--lb-line);white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--lb-text)}
 @media (max-width:820px){
-.lb-shell{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}
+.lb-shell{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);min-height:0;overflow:hidden}
 .lb-side{flex-direction:row;align-items:center;overflow-x:auto;padding:8px 10px;border-right:0;border-bottom:1px solid var(--lb-line)}
 .lb-brand,.lb-side-foot{display:none}.lb-nav{width:auto;white-space:nowrap;padding:8px 11px}.lb-nav.is-active{box-shadow:inset 0 -2px 0 var(--lb-gold)}
 .lb-top{padding:12px 16px}.lb-top p{display:none}.lb-content{padding:16px 14px 90px}.lb-hero{flex-direction:column;align-items:flex-start}
+.lb-mv-scroll{max-height:52vh;padding:10px}
 .lb-steps span{display:none}.lb-wiz{padding:20px 14px 28px}.lb-wiz h1{font-size:22px}.lb-ext{grid-template-columns:40px minmax(0,1fr)}.lb-ext>.lb-actions{grid-column:1/-1}}
 `;
 
@@ -9862,15 +10666,17 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
 .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
 .ext-app-title{font-weight:700;font-size:15.5px}.ext-app-sub{font-size:12px;color:#9aa2b3}
-.ext-app-hdr-actions{display:flex;gap:6px}
+.ext-app-hdr-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .ext-app-btn{appearance:none;padding:6px 11px;border-radius:9px;border:1px solid #2e3545;background:#161a23;color:#e8eaf0;font:inherit;font-size:12.5px;cursor:pointer}
 .ext-app-btn:hover{background:#1b202b}.ext-app-btn.primary{background:var(--ext-accent);border-color:transparent;color:#151008;font-weight:700}
+.ext-app-btn.is-active{border-color:var(--ext-accent);color:var(--ext-accent);background:color-mix(in srgb,var(--ext-accent) 12%,#161a23)}
 .ext-app-badges{display:flex;flex-wrap:wrap;gap:6px;padding:10px 18px 0}
 .ext-app-badge{padding:2px 9px;border-radius:999px;font-size:11.5px;border:1px solid #2e3545;color:#9aa2b3}
 .ext-app-tabs{display:flex;gap:4px;padding:10px 14px 0;border-bottom:1px solid #232836;overflow-x:auto}
 .ext-app-tab{appearance:none;padding:8px 13px;border:0;border-radius:9px 9px 0 0;background:transparent;color:#9aa2b3;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
 .ext-app-tab.is-active{color:#e8eaf0;box-shadow:inset 0 -2px 0 var(--ext-accent)}
-.ext-app-body{flex:1;overflow:auto;padding:18px}
+.ext-app-body{flex:1;overflow:auto;padding:18px;min-height:0}
+.ext-app-body.is-flush{padding:0;overflow:hidden;display:flex}
 .ext-app-footer{padding:10px 18px;border-top:1px solid #232836;font-size:12px;color:#9aa2b3}
 .ext-app-card{background:#161a23;border:1px solid #232836;border-radius:13px;padding:14px;margin-bottom:12px}
 .ext-app-card h4{margin:0 0 10px;font-size:14px;font-weight:650}
@@ -9882,6 +10688,45 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .ext-app-input:focus,.ext-app-select:focus{border-color:var(--ext-accent)}
 .ext-app-btn-primary{background:var(--ext-accent);border-color:transparent;color:#151008;font-weight:700}
 .ext-app-body .ext-app-sub{font-size:12.5px;color:#9aa2b3}
+.ext-gauge{--pct:0%;--tone:var(--ext-accent);margin:10px 0}
+.ext-gauge-top{display:flex;align-items:center;gap:7px;margin-bottom:6px;font-size:12.5px;min-height:20px}
+.ext-gauge-name{color:#aab2c3;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ext-gauge-spacer{flex:1}
+.ext-gauge-state{flex:none;padding:1px 8px;border-radius:999px;font-weight:700;font-size:11.5px;color:var(--tone);background:color-mix(in srgb,var(--tone) 15%,transparent);border:1px solid color-mix(in srgb,var(--tone) 42%,transparent)}
+.ext-gauge-num{flex:none;font-variant-numeric:tabular-nums;font-weight:650;color:#e8eaf0;min-width:34px;text-align:right}
+.ext-gauge-track{position:relative;height:9px;border-radius:999px;background:#0b0e14;border:1px solid #262c3a}
+.ext-gauge-fill{position:absolute;top:0;bottom:0;left:0;width:var(--pct);border-radius:999px;background:var(--tone);transition:width .1s,left .1s,background .15s}
+.ext-gauge.is-bipolar .ext-gauge-fill{left:min(50%,var(--pct));width:calc(max(50%,var(--pct)) - min(50%,var(--pct)))}
+.ext-gauge.is-bipolar .ext-gauge-track::after{content:"";position:absolute;left:50%;top:-4px;bottom:-4px;width:1px;background:#3b4357}
+.ext-gauge-track input[type=range]{-webkit-appearance:none;appearance:none;position:absolute;left:-7px;top:50%;width:calc(100% + 14px);height:24px;margin:-12px 0 0;padding:0;background:transparent;cursor:pointer}
+.ext-gauge-track input[type=range]::-webkit-slider-runnable-track{height:24px;background:transparent}
+.ext-gauge-track input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:5px;border-radius:50%;background:#f1f3f8;border:2px solid var(--tone);box-shadow:0 1px 5px rgba(0,0,0,.5)}
+.ext-gauge-track input[type=range]::-moz-range-track{background:transparent}
+.ext-gauge-track input[type=range]::-moz-range-thumb{width:11px;height:11px;border-radius:50%;background:#f1f3f8;border:2px solid var(--tone)}
+.ext-gauge-track input[type=range]:focus-visible{outline:none}
+.ext-gauge-track input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px color-mix(in srgb,var(--tone) 40%,transparent)}
+.ext-gauge-ends{display:flex;justify-content:space-between;margin-top:4px;font-size:10.5px;color:#5f677a}
+.ext-gauge-sub{margin-top:4px;font-size:11.5px;color:#7d8597}
+.ext-app-live{margin:10px 18px 0;padding:9px 12px 10px;border:1px solid #2a3142;border-radius:12px;background:#0e1219;font-size:12.5px}
+.ext-app-live:empty{display:none}
+.ext-app-live.is-run{border-color:color-mix(in srgb,var(--ext-accent) 55%,#2a3142);background:color-mix(in srgb,var(--ext-accent) 7%,#0e1219)}
+.ext-live-hd{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.ext-live-label{font-weight:700;color:#d5dae4}
+.ext-live-count{padding:0 8px;border-radius:999px;font-size:11px;color:#9aa2b3;border:1px solid #2e3545}
+.ext-live-count.is-run{color:var(--ext-accent);border-color:color-mix(in srgb,var(--ext-accent) 55%,transparent)}
+.ext-live-apply{margin-left:auto;padding:3px 10px;font-size:11.5px}
+.ext-live-row{display:grid;grid-template-columns:16px minmax(0,auto) minmax(0,1fr) auto;align-items:center;gap:8px;padding:3px 0}
+.ext-live-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ext-live-state{color:#8a93a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ext-live-time{color:#8a93a6;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ext-live-row.is-ok .ext-live-ico{color:#4ade80}.ext-live-row.is-err .ext-live-ico{color:#f87171}.ext-live-row.is-err .ext-live-state{color:#fca5a5}
+.ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
+.ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
+.ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
+.ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+@keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
+@keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
+@media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
 .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
 .ext-app-toast.is-on{opacity:1}
 @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}}
@@ -9968,6 +10813,9 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             catalogLoading: false,
             memStatus: null,
             memLoading: false,
+            viewer: null,
+            memSettingsOpen: false,
+            memView: { filter: 'turns', search: '', favOnly: false, expandedId: '', editingId: '', editDraft: '', limit: 60, resetScroll: false, scrollToBottom: false },
             araya: null,
             busy: {},
             results: {},
@@ -9993,14 +10841,18 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             });
             cur[keys[keys.length - 1]] = value;
         };
-        const freshForm = () => clone({
-            masterEnabled: CORE_CONFIG.masterEnabled,
-            llm: CORE_CONFIG.llm,
-            auxLlm: CORE_CONFIG.auxLlm,
-            embed: CORE_CONFIG.embed,
-            memory: CORE_CONFIG.memory,
-            extensions: { promptBudgetTokens: CORE_CONFIG.extensions.promptBudgetTokens, hookTimeoutMs: CORE_CONFIG.extensions.hookTimeoutMs }
-        });
+        const freshForm = () => {
+            const f = clone({
+                masterEnabled: CORE_CONFIG.masterEnabled,
+                llm: CORE_CONFIG.llm,
+                auxLlm: CORE_CONFIG.auxLlm,
+                embed: CORE_CONFIG.embed,
+                memory: CORE_CONFIG.memory,
+                extensions: { promptBudgetTokens: CORE_CONFIG.extensions.promptBudgetTokens, hookTimeoutMs: CORE_CONFIG.extensions.hookTimeoutMs }
+            });
+            f.memory.sourceIgnoreTags = (CORE_CONFIG.memory.sourceIgnoreTags || []).join('\n');
+            return f;
+        };
         const SECTIONS = {
             ai: ['llm', 'auxLlm'],
             embed: ['embed'],
@@ -10018,7 +10870,11 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             const out = {};
             Object.keys(obj).sort().forEach((k) => {
                 const v = obj[k];
-                out[k] = (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v)) && /^-?\d+(\.\d+)?$/.test(v.trim()))) ? Number(v) : v;
+                if (k === 'sourceIgnoreTags') {
+                    out[k] = normalizeSourceIgnoreTags(v);
+                } else {
+                    out[k] = (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v)) && /^-?\d+(\.\d+)?$/.test(v.trim()))) ? Number(v) : v;
+                }
             });
             return out;
         };
@@ -10077,18 +10933,30 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             const info = providerInfo(prof.provider);
             const keyless = Boolean(info?.keyless) || providerAllowsEmptyKey(canonicalProvider(prof.provider));
             const isRisuAux = canonicalProvider(prof.provider) === 'risuai_aux';
+            const risuAuxAvailable = AIConnection.isRisuAuxAvailable();
             const models = state.models[profileKey] || [];
             return `
                 <div class="lb-form">
                     <div class="lb-row">
                         ${fieldSelect(`${base}.provider`, '제공자', AIConnection.catalog('llm').map(p => ({ value: p.id, label: p.label })))}
-                        ${isRisuAux ? '' : fieldText(`${base}.model`, '모델', {
-                            placeholder: 'gpt-4o-mini',
-                            datalist: models,
-                            after: btn('목록', 'list-models', { profile: profileKey }, 'sm ghost')
-                        })}
+                        ${isRisuAux
+                            ? fieldSelect(`${base}.risuMode`, 'RisuAI 요청 모드 (LLM mode)', RISU_LLM_MODES.map(m => ({ value: m, label: RISU_LLM_MODE_LABELS[m] || m })))
+                            : fieldText(`${base}.model`, '모델', {
+                                placeholder: 'gpt-4o-mini',
+                                datalist: models,
+                                after: btn('목록', 'list-models', { profile: profileKey }, 'sm ghost')
+                            })}
                     </div>
-                    ${isRisuAux ? '<div class="lb-help">RisuAI 설정의 보조 모델을 그대로 사용합니다. 별도 키가 필요 없습니다.</div>' : `
+                    ${isRisuAux ? `
+                    ${risuAuxAvailable
+                        ? '<div class="lb-help">RisuAI 설정의 보조 모델(<code>runLLMModel</code>)을 그대로 사용합니다. 별도 API 키가 필요 없습니다.</div>'
+                        : '<div class="lb-result bad">현재 호스트에서 risuai.runLLMModel API를 사용할 수 없습니다. RisuAI @api 3.0 환경인지 확인하세요.</div>'}
+                    ${prof.risuMode === 'custom' ? fieldText(`${base}.risuCustomMode`, '사용자 지정 모드 이름', { placeholder: 'otherAx' }) : ''}
+                    <div class="lb-row">
+                        ${fieldText(`${base}.risuStaticModel`, '고정 모델 지정 (staticModel · 선택)', { placeholder: '비워두면 RisuAI 설정 모델 사용' })}
+                        ${fieldText(`${base}.timeout`, '타임아웃 (ms)', { type: 'number', min: 5000, max: 300000, step: 1000 })}
+                    </div>
+                    ${fieldSwitch(`${base}.allowPlugins`, '플러그인 훅 허용 (allowPlugins)', '보통 꺼두세요. RisuAI 플러그인 처리가 필요할 때만 켭니다.')}` : `
                     ${fieldText(`${base}.url`, '엔드포인트 URL', { placeholder: info?.placeholder || '비워두면 기본 주소', help: '비워두면 제공자 기본 주소를 사용합니다.' })}
                     ${keyless ? '' : fieldText(`${base}.key`, 'API 키', { secret: true, placeholder: 'sk-…' })}
                     <div class="lb-row">
@@ -10097,7 +10965,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                         ${fieldText(`${base}.timeout`, '타임아웃 (ms)', { type: 'number', min: 1000, step: 1000 })}
                         ${fieldSelect(`${base}.reasoningEffort`, '추론 강도', REASONING_EFFORTS.map(v => ({ value: v, label: v === 'none' ? '사용 안 함' : v })))}
                     </div>`}
-                    <div class="lb-actions">${btn('연결 테스트', 'test-llm', { profile: profileKey })}</div>
+                    <div class="lb-actions">${btn('연결 테스트', 'test-llm', { profile: profileKey })}${!isRisuAux && risuAuxAvailable ? btn('RisuAI 보조 모델 바로 쓰기', 'use-risu-aux', { profile: profileKey, base }, 'ghost') : ''}</div>
                     ${resultBox(`llm:${profileKey}`)}
                 </div>`;
         };
@@ -10126,14 +10994,16 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 
         // ── Data loaders ──
         const loadMemStatus = async (force = false) => {
-            if (state.memLoading || (state.memStatus && !force)) return;
+            if (state.memLoading || (state.memStatus && state.viewer && !force)) return;
             state.memLoading = true;
             try {
-                const [status, scope] = await Promise.all([
+                const [status, scope, viewer] = await Promise.all([
                     LongTermMemory.getStatus(),
-                    LongTermMemory.resolveScope(false).catch(() => null)
+                    LongTermMemory.resolveScope(false).catch(() => null),
+                    LongTermMemory.getViewerData({ fresh: force, syncLive: true }).catch(() => null)
                 ]);
                 state.memStatus = { ...status, label: scope?.label || '', hasChat: Boolean(scope?.chat), at: Date.now() };
+                if (viewer) state.viewer = viewer;
             } catch (err) {
                 state.memStatus = { ok: false, error: String(err?.message || err) };
             } finally {
@@ -10242,11 +11112,191 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 </div>`;
         };
 
+        const AXIS_LABELS = Object.freeze({ E: '인물', W: '세계', N: '사건', P: '목표' });
+        const isMissingTurn = (r) => Boolean(
+            r && !r.muted && !r.locked && (
+                !r.packet
+                || r.packet.source === 'none'
+                || (!r.packet.s && !['E', 'W', 'N', 'P'].some(a => (r.packet.axes?.[a] || []).length > 0))
+                || Boolean(r.packet.partial)
+            )
+        );
+        const renderAxisGrid = (pairs = [], pkt = null) => {
+            const rows = [];
+            for (const [label, val] of pairs) {
+                if (val) rows.push(`<span>${escapeHtml(label)}</span><div>${escapeHtml(val)}</div>`);
+            }
+            for (const ax of ['E', 'W', 'N', 'P']) {
+                for (const it of (pkt?.axes?.[ax] || [])) {
+                    const key = typeof it === 'string' ? '' : String(it?.key || '').trim();
+                    const text = typeof it === 'string' ? it : String(it?.text || '').trim();
+                    rows.push(`<span>${escapeHtml(AXIS_LABELS[ax])}</span><div>${key ? `<b>${escapeHtml(key)}</b> ` : ''}${escapeHtml(text)}</div>`);
+                }
+            }
+            return rows.length
+                ? `<div class="lb-mv-grid">${rows.join('')}</div>`
+                : '<div class="lb-sub">아직 분석된 4축 기억이 없습니다.</div>';
+        };
+        const renderPacketEditor = (id, isEp) => `
+            <div class="lb-form">
+                <textarea class="lb-textarea lb-mono" data-mem-edit-input="1" placeholder="S: 요약&#10;LOC: 장소 | TIME: 시각 | CAST: 인물&#10;E: 인물.속성 | 상태">${escapeHtml(state.memView.editDraft)}</textarea>
+                <div class="lb-actions">
+                    ${btn('저장 · 잠금', 'mem-save-pkt', { id, ep: isEp ? '1' : '0' }, 'primary sm')}
+                    ${btn('취소', 'mem-cancel-edit', { id }, 'ghost sm')}
+                </div>
+            </div>`;
+        const renderTurnRow = (r, scoresById = {}) => {
+            const pkt = r.packet || { source: 'none', s: '', loc: '', time: '', cast: [], resolved: [], axes: { E: [], W: [], N: [], P: [] } };
+            const mv = state.memView;
+            const open = mv.expandedId === r.id;
+            const editing = open && mv.editingId === r.id;
+            const sc = scoresById[r.id];
+            const tRaw = r.computedTime?.display || pkt.time || '';
+            const t = tRaw === '불명' ? '' : tRaw;
+            const meta = `${r.origin === 'inherited' ? '이어받음' : `T${Number(r.turnIdx || 0)}`}${t ? ` · ${escapeHtml(t)}` : ''}`;
+            const summary = pkt.s || String(r.cleanU || r.cleanA || '').replace(/\s+/g, ' ').trim().slice(0, 90) || '(요약 없음)';
+            const tags = [
+                r.locked ? pill('잠금', 'ok') : '',
+                r.muted ? pill('제외됨') : '',
+                !r.muted && sc?.selected ? pill(`주입 ${Number(sc.score || 0).toFixed(2)}`, 'ok') : '',
+                !r.muted && r.hasVector ? pill('벡터', 'blue') : '',
+                !r.muted && pkt.source === 'none' ? pill('미기억', 'warn') : (!r.muted && pkt.partial ? pill('일부만', 'warn') : '')
+            ].filter(Boolean).join('');
+            const body = open ? (editing
+                ? renderPacketEditor(r.id, false)
+                : `${renderAxisGrid([['시각', t], ['장소', pkt.loc], ['등장', (pkt.cast || []).join(', ')], ['해결됨', (pkt.resolved || []).join(', ')]], pkt)}
+                    <details class="lb-mv-raw"><summary>원문 보기</summary><pre>${escapeHtml(`U: ${r.cleanU || ''}\n\nA: ${r.cleanA || ''}`)}</pre></details>
+                    <div class="lb-actions">
+                        ${btn(r.favorite ? '★ 고정 해제' : '☆ 고정', 'mem-fav', { id: r.id, ep: '0' }, 'sm')}
+                        ${btn('편집', 'mem-edit', { id: r.id, ep: '0' }, 'sm')}
+                        ${r.locked
+                            ? btn('잠금 해제', 'mem-lock', { id: r.id, ep: '0' }, 'sm')
+                            : btn('다시 분석', 'mem-reanalyze', { id: r.id }, 'sm')}
+                        ${r.origin === 'inherited'
+                            ? btn('삭제', 'mem-del', { id: r.id, ep: '0' }, 'sm danger ghost')
+                            : btn(r.muted ? '다시 기억하기' : '기억에서 빼기', 'mem-mute', { id: r.id, ep: '0' }, r.muted ? 'sm' : 'sm danger ghost')}
+                    </div>`) : '';
+            return `
+                <div class="lb-mv-item${open ? ' is-open' : ''}">
+                    <div class="lb-mv-head" data-action="mem-toggle" data-id="${escapeHtml(r.id)}">
+                        <span class="lb-mv-meta">${meta}</span>
+                        <span class="lb-mv-sum">${r.favorite ? '<span class="lb-mv-star">★</span>' : ''}${escapeHtml(summary)}</span>
+                        ${tags}
+                    </div>
+                    ${open ? `<div class="lb-mv-body">${body}</div>` : ''}
+                </div>`;
+        };
+        const renderEpisodeRow = (ep) => {
+            const pkt = ep.packet || { source: 'llm', s: '', loc: '', time: '', cast: [], resolved: [], axes: { E: [], W: [], N: [], P: [] } };
+            const mv = state.memView;
+            const open = mv.expandedId === ep.id;
+            const editing = open && mv.editingId === ep.id;
+            const meta = `EP${Number(ep.seq || 0)} · T${Number(ep.startTurnIdx || 0)}~${Number(ep.endTurnIdx || 0)}`;
+            const tags = [
+                ep.locked ? pill('잠금', 'ok') : '',
+                ep.muted ? pill('제외됨') : '',
+                ep.origin === 'inherited' ? pill('이어받음') : ''
+            ].filter(Boolean).join('');
+            const body = open ? (editing
+                ? renderPacketEditor(ep.id, true)
+                : `${renderAxisGrid([['기간', ep.timeRange], ['장소', pkt.loc], ['등장', (pkt.cast || []).join(', ')], ['해결됨', (pkt.resolved || []).join(', ')]], pkt)}
+                    <div class="lb-actions">
+                        ${btn(ep.favorite ? '★ 고정 해제' : '☆ 고정', 'mem-fav', { id: ep.id, ep: '1' }, 'sm')}
+                        ${btn('편집', 'mem-edit', { id: ep.id, ep: '1' }, 'sm')}
+                        ${ep.locked
+                            ? btn('잠금 해제', 'mem-lock', { id: ep.id, ep: '1' }, 'sm')
+                            : btn('다시 묶기', 'mem-resum', { id: ep.id }, 'sm')}
+                        ${ep.origin === 'inherited'
+                            ? btn('삭제', 'mem-del', { id: ep.id, ep: '1' }, 'sm danger ghost')
+                            : btn(ep.muted ? '다시 기억하기' : '기억에서 빼기', 'mem-mute', { id: ep.id, ep: '1' }, ep.muted ? 'sm' : 'sm danger ghost')}
+                    </div>`) : '';
+            return `
+                <div class="lb-mv-item${open ? ' is-open' : ''}">
+                    <div class="lb-mv-head" data-action="mem-toggle" data-id="${escapeHtml(ep.id)}">
+                        <span class="lb-mv-meta">${escapeHtml(meta)}</span>
+                        <span class="lb-mv-sum">${ep.favorite ? '<span class="lb-mv-star">★</span>' : ''}${escapeHtml(pkt.s || '(요약 없음)')}</span>
+                        ${tags}
+                    </div>
+                    ${open ? `<div class="lb-mv-body">${body}</div>` : ''}
+                </div>`;
+        };
+        const getFilteredViewerItems = () => {
+            const v = state.viewer;
+            const mv = state.memView;
+            const lim = Math.max(20, Number(mv.limit || 60));
+            if (!v || !v.hasChat) return { v, items: [], shown: 0, total: 0, lim, scoresById: {}, emptyText: '' };
+            const q = String(mv.search || '').trim().toLowerCase();
+            const has = (hay) => !q || String(hay || '').toLowerCase().includes(q);
+            const packetSearchText = (p) => {
+                if (!p) return '';
+                const axesText = ['E', 'W', 'N', 'P'].flatMap(ax => (p.axes?.[ax] || []).map(it => `${it?.key || ''} ${it?.text || ''}`)).join('\n');
+                return `${p.s || ''}\n${p.loc || ''}\n${p.time || ''}\n${(p.cast || []).join(' ')}\n${axesText}`;
+            };
+            const inj = MemoryState.lastInjection;
+            const scoresById = (inj?.chatKey && inj.chatKey === v.chatKey && inj?.memoryStats?.scoresById) ? inj.memoryStats.scoresById : {};
+            const items = mv.filter === 'episodes'
+                ? [...(v.episodes || [])].reverse().filter((ep) => (!mv.favOnly || ep.favorite) && has(`${ep.timeRange || ''}\n${packetSearchText(ep.packet)}`))
+                : (v.records || [])
+                    .filter((r) => (!mv.favOnly || r.favorite) && (mv.filter !== 'missing' || isMissingTurn(r)) && has(`${r.cleanU || ''}\n${r.cleanA || ''}\n${r.computedTime?.display || ''}\n${packetSearchText(r.packet)}`))
+                    .sort((a, b) => (b.turnIdx - a.turnIdx) || (b.updatedAt - a.updatedAt));
+            const emptyText = items.length ? '' : (q
+                ? `‘${mv.search.trim()}’와 일치하는 기억이 없습니다.`
+                : mv.favOnly
+                    ? '고정(★)한 기억이 없습니다.'
+                    : mv.filter === 'episodes'
+                        ? '아직 묶인 에피소드가 없습니다.'
+                        : mv.filter === 'missing'
+                            ? '요약되지 않은 턴이 없습니다.'
+                            : '아직 기록된 기억이 없습니다.');
+            return { v, items, shown: Math.min(items.length, lim), total: items.length, lim, scoresById, emptyText };
+        };
+        const formatViewerCount = (info) => {
+            if (!info?.v) return '불러오는 중…';
+            if (!info.v.hasChat) return '열린 채팅 없음';
+            return `표시 ${info.shown} / 전체 ${info.total}`;
+        };
+        const renderMemoryViewerList = (info = getFilteredViewerItems()) => {
+            const v = info.v;
+            if (!v) return '<div class="lb-empty"><span class="lb-spin"></span> 기억 목록을 불러오는 중…</div>';
+            if (!v.hasChat) return '<div class="lb-empty">채팅을 열면 해당 채팅의 장기기억 기록이 여기에 표시됩니다.</div>';
+            if (!info.items.length) return `<div class="lb-empty">${escapeHtml(info.emptyText)}</div>`;
+            const mv = state.memView;
+            const rows = info.items.slice(0, info.lim).map(it => (mv.filter === 'episodes' ? renderEpisodeRow(it) : renderTurnRow(it, info.scoresById))).join('');
+            return `${rows}${info.items.length > info.lim ? `<div style="margin-top:6px">${btn(`${info.items.length - info.lim}개 더 보기`, 'mem-more', {}, 'ghost sm')}</div>` : ''}`;
+        };
+        const renderMemoryViewer = () => {
+            const info = getFilteredViewerItems();
+            const v = info.v;
+            const mv = state.memView;
+            const totalTurns = v?.records?.length || 0;
+            const totalEps = v?.episodes?.length || 0;
+            const missingCnt = v?.records ? v.records.filter(isMissingTurn).length : 0;
+            return `
+                <div class="lb-sec">
+                    <div><h2>기억 뷰어</h2><p>저장된 턴 요약·4축 기억·에피소드를 확인하고 직접 편집·고정·제외할 수 있습니다</p></div>
+                    <div class="lb-actions">${v?.storyClock ? pill(`시계 · ${v.storyClock}`, 'gold') : ''}${mv.filter === 'missing' ? pill('미기억 턴만 보는 중', 'warn') : ''}</div>
+                </div>
+                <div class="lb-mv-box">
+                    <div class="lb-mv-bar">
+                        <input class="lb-input" type="text" data-mem-search="1" value="${escapeHtml(mv.search)}" placeholder="기억 검색 (내용 · 장소 · 인물 · 4축)">
+                        <div class="lb-seg">
+                            <button type="button" class="lb-seg-btn${mv.filter === 'turns' ? ' is-on' : ''}" data-action="mem-filter" data-val="turns">턴 (${totalTurns})</button>
+                            <button type="button" class="lb-seg-btn${mv.filter === 'episodes' ? ' is-on' : ''}" data-action="mem-filter" data-val="episodes">에피소드 (${totalEps})</button>
+                            <button type="button" class="lb-seg-btn${mv.filter === 'missing' ? ' is-on' : ''}" data-action="mem-filter" data-val="missing">미기억 (${missingCnt})</button>
+                        </div>
+                        ${btn(mv.favOnly ? '★ 고정만' : '☆ 고정만', 'mem-fav-only', {}, mv.favOnly ? 'primary sm' : 'sm')}
+                    </div>
+                    <div class="lb-mv-scroll" data-mem-scroll="1"><div class="lb-mv-list" data-mem-list="1">${renderMemoryViewerList(info)}</div></div>
+                    <div class="lb-mv-foot">
+                        <span data-mem-count="1">${escapeHtml(formatViewerCount(info))}</span>
+                        <div class="lb-actions">${btn('↑ 맨 위로', 'mem-scroll-top', {}, 'ghost sm')}${btn('↓ 맨 아래로', 'mem-scroll-bottom', {}, 'ghost sm')}</div>
+                    </div>
+                </div>`;
+        };
+
         const renderMemory = () => {
             const ms = state.memStatus;
-            if (!ms) void loadMemStatus();
-            if (state.araya === null) { state.araya = false; void loadAraya(); }
-            const ar = state.araya || null;
+            if (!ms || !state.viewer) void loadMemStatus();
             const backoff = ms?.chatKey ? MemorySync.getBackoffState(ms.chatKey) : null;
             const last = MemoryState.lastSync;
             const pct = ms?.ok && ms.totalTurns ? Math.round((Math.min(ms.summarizedTurns, ms.totalTurns) / ms.totalTurns) * 100) : 0;
@@ -10263,7 +11313,17 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 ${backoff?.pausedUntil > Date.now() ? `<div class="lb-banner info" style="margin-top:14px"><span>요약이 연속으로 실패해 ${fmtTime(backoff.pausedUntil)}까지 잠시 멈췄습니다 · ${escapeHtml(backoff.lastError)}</span>${btn('지금 다시 시도', 'mem-sync', {}, 'sm')}</div>` : ''}
                 ${last ? `<div class="lb-sub" style="margin-top:10px">마지막 동기화 ${fmtAgo(last.at)} · 요약 ${last.summarizedL0 || 0} · 에피소드 ${last.consolidatedEps || 0} · 벡터 ${last.embeddedCount || 0} · 확장 전달 ${last.dispatched || 0}</div>` : ''}
 
-                <div class="lb-sec"><div><h2>기억 설정</h2><p>요약과 회상 방식을 조절합니다</p></div></div>
+                ${renderMemoryViewer()}`;
+        };
+
+        const renderMemorySettings = () => {
+            if (state.araya === null) { state.araya = false; void loadAraya(); }
+            const ar = state.araya || null;
+            return `
+                <div class="lb-sec">
+                    <div><h2>기억 설정</h2><p>요약과 회상 방식을 조절합니다</p></div>
+                    <div class="lb-actions">${btn('← 기억 뷰어로', 'mem-settings-close', {}, 'ghost sm')}</div>
+                </div>
                 <div class="lb-grid two">
                     <div class="lb-card">
                         ${fieldSwitch('memory.enabled', '장기기억 사용', '끄면 기억 회상과 자동 요약을 모두 멈춥니다')}
@@ -10283,12 +11343,27 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                     </div>
                 </div>
 
+                <div class="lb-sec"><div><h2>원문 태그 필터 · OOC</h2><p>필터 변경 시에도 기존 기억을 유지하고, OOC 대화는 기억을 오염시키지 않습니다</p></div></div>
+                <div class="lb-grid two">
+                    <div class="lb-card">
+                        ${fieldSwitch('memory.oocAutoSilence', 'OOC 자동 침묵 · @기억 질의', 'OOC 대화에서는 기억 주입·저장을 멈추고, @기억 질문만 읽기 전용 OOC 답변 모드로 응답합니다')}
+                        ${fieldSwitch('memory.oocMode', 'OOC 모드 켜기 (수동)', '켜 두면 모든 일반 입력을 OOC로 간주해 자동 침묵합니다 (@기억 질문만 조회)')}
+                    </div>
+                    <div class="lb-card lb-form">
+                        <div class="lb-field">
+                            <label>원문 제외 태그 (줄바꿈·쉼표 구분)</label>
+                            <textarea class="lb-textarea" data-bind="memory.sourceIgnoreTags" placeholder="lb-xnai&#10;statusdata">${escapeHtml(getPath(state.form, 'memory.sourceIgnoreTags') ?? '')}</textarea>
+                            <div class="lb-help">예: lb-xnai, statusdata, status — 필터를 추가·제거해도 기존 기억과 요약은 무효화되지 않습니다.</div>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="lb-sec"><div><h2>백업 · 이전</h2><p>현재 채팅의 기억을 파일로 보관하거나 다른 채팅에 이식합니다</p></div></div>
                 <div class="lb-grid two">
                     <div class="lb-card">
                         <h3>기억 백업</h3>
                         <p class="lb-sub">턴 요약, 에피소드, 벡터를 JSON 파일로 저장하거나 불러옵니다.</p>
-                        <div class="lb-actions">${btn('내보내기', 'mem-export')}${btn('가져오기', 'mem-import')}<input type="file" accept="application/json,.json" data-file="mem-import" style="display:none"></div>
+                        <div class="lb-actions">${btn('내보내기', 'mem-export')}${btn('가져오기', 'mem-import')}${state.viewer?.dormantCount ? btn(`갈라진 기록 정리 (${state.viewer.dormantCount})`, 'mem-prune-dormant', {}, 'danger ghost') : ''}<input type="file" accept="application/json,.json" data-file="mem-import" style="display:none"></div>
                         ${resultBox('backup')}
                     </div>
                     <div class="lb-card">
@@ -10486,7 +11561,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 const inst = state.install;
                 body = `<div><h1>${inst?.done ? '준비가 끝났습니다' : '설정을 확인하세요'}</h1><p>${inst?.done ? (inst.reloading ? 'RisuAI가 플러그인을 다시 불러옵니다. 잠시 뒤 확장들이 자동으로 LIBRA에 연결됩니다.' : '이제 대화를 시작하면 LIBRA가 기억을 쌓기 시작합니다.') : '설치를 누르면 설정을 저장하고 선택한 확장을 설치합니다. RisuAI가 플러그인 추가 허용을 물으면 승인해 주세요.'}</p></div>
                     <div class="lb-sum">
-                        <div class="lb-sum-row"><span>✦ AI 연결 · ${escapeHtml(providerInfo(f.llm.provider)?.label || f.llm.provider)} ${escapeHtml(f.llm.model || '')}</span>${llmReady ? pill('준비됨', 'ok') : pill('나중에 설정', 'warn')}</div>
+                        <div class="lb-sum-row"><span>✦ AI 연결 · ${escapeHtml(providerInfo(f.llm.provider)?.label || f.llm.provider)} ${escapeHtml(canonicalProvider(f.llm.provider) === 'risuai_aux' ? describeRisuLlmTarget(f.llm) : (f.llm.model || ''))}</span>${llmReady ? pill('준비됨', 'ok') : pill('나중에 설정', 'warn')}</div>
                         <div class="lb-sum-row"><span>⌬ 임베딩 · ${embReady ? `${escapeHtml(providerInfo(f.embed.provider)?.label || f.embed.provider)} ${escapeHtml(f.embed.model || '')}` : '사용 안 함'}</span>${embReady ? pill('준비됨', 'ok') : pill('키워드 회상', 'warn')}</div>
                         ${items.length ? items.map(i => {
                             const r = inst?.results?.find(x => x.pluginName === i.pluginName);
@@ -10506,10 +11581,18 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         // ── Render ──
         const renderHub = () => {
             const page = PAGES.find(p => p.id === state.page) || PAGES[0];
-            const body = { home: renderHome, memory: renderMemory, extensions: renderExtensions, ai: renderAi, embed: renderEmbed }[page.id]();
+            const inMemSettings = page.id === 'memory' && state.memSettingsOpen;
+            const topTitle = inMemSettings ? '기억 설정' : page.title;
+            const topDesc = inMemSettings ? '장기기억 요약, 회상, 백업 및 이전 설정을 관리합니다' : page.desc;
+            const body = inMemSettings
+                ? renderMemorySettings()
+                : { home: renderHome, memory: renderMemory, extensions: renderExtensions, ai: renderAi, embed: renderEmbed }[page.id]();
+            const memSettingsBtn = page.id === 'memory'
+                ? btn(isDirty('memory') ? '⚙ 설정 •' : '⚙ 설정', 'mem-settings-toggle', {}, inMemSettings ? 'primary sm' : 'sm')
+                : '';
             return `<div class="lb-shell">${renderSidebar()}<main class="lb-main">
-                <header class="lb-top"><div><h1>${escapeHtml(page.title)}</h1><p>${escapeHtml(page.desc)}</p></div>
-                <button type="button" class="lb-icon-btn" data-action="close" title="닫기 (Esc)">✕</button></header>
+                <header class="lb-top"><div><h1>${escapeHtml(topTitle)}</h1><p>${escapeHtml(topDesc)}</p></div>
+                <div class="lb-top-right">${memSettingsBtn}<button type="button" class="lb-icon-btn" data-action="close" title="닫기 (Esc)">✕</button></div></header>
                 <div class="lb-content" data-scroll="1">${body}</div></main></div>`;
         };
         const render = () => {
@@ -10517,12 +11600,23 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             if (!state.open || !root) return;
             const scroller = root.querySelector('[data-scroll="1"], .lb-wiz');
             const scrollTop = scroller ? scroller.scrollTop : 0;
-            const focusPath = root.querySelector(':focus')?.getAttribute?.('data-bind') || '';
+            const memScroller = root.querySelector('[data-mem-scroll="1"]');
+            const memScrollTop = state.memView.resetScroll ? 0 : (memScroller ? memScroller.scrollTop : 0);
+            const goBottom = Boolean(state.memView.scrollToBottom);
+            state.memView.resetScroll = false;
+            state.memView.scrollToBottom = false;
+            const focusEl = root.querySelector(':focus');
+            const focusPath = focusEl?.getAttribute?.('data-bind') || '';
+            const focusMemSearch = focusEl?.getAttribute?.('data-mem-search') === '1';
             root.innerHTML = `${state.mode === 'wizard' ? renderWizard() : renderHub()}<div class="lb-toast" data-toast="1"></div>`;
             const nextScroller = root.querySelector('[data-scroll="1"], .lb-wiz');
             if (nextScroller) nextScroller.scrollTop = scrollTop;
+            const nextMemScroller = root.querySelector('[data-mem-scroll="1"]');
+            if (nextMemScroller) nextMemScroller.scrollTop = goBottom ? (nextMemScroller.scrollHeight || 0) : memScrollTop;
             if (focusPath) {
                 try { root.querySelector(`[data-bind="${focusPath}"]`)?.focus?.(); } catch (_) {}
+            } else if (focusMemSearch) {
+                try { root.querySelector('[data-mem-search="1"]')?.focus?.(); } catch (_) {}
             }
         };
         const requestRender = () => {
@@ -10553,7 +11647,11 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         };
         const coerceForm = (section) => {
             const src = state.form[section];
-            return src && typeof src === 'object' ? clone(src) : src;
+            const out = src && typeof src === 'object' ? clone(src) : src;
+            if (section === 'memory' && out && typeof out === 'object') {
+                out.sourceIgnoreTags = normalizeSourceIgnoreTags(out.sourceIgnoreTags);
+            }
+            return out;
         };
         const saveSection = async (sectionKey) => {
             const patch = {};
@@ -10580,7 +11678,9 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         };
 
         const ACTIONS = {
-            nav: async (el) => { state.page = el.dataset.page || 'home'; state.mode = 'hub'; if (state.page === 'memory' || state.page === 'home') void loadMemStatus(true); },
+            nav: async (el) => { state.page = el.dataset.page || 'home'; state.mode = 'hub'; state.memSettingsOpen = false; if (state.page === 'memory' || state.page === 'home') void loadMemStatus(true); },
+            'mem-settings-toggle': async () => { state.memSettingsOpen = !state.memSettingsOpen; if (state.memSettingsOpen && state.araya === null) { state.araya = false; void loadAraya(); } },
+            'mem-settings-close': async () => { state.memSettingsOpen = false; },
             close: async () => close(),
             noop: async () => undefined,
             reveal: async (el) => { const p = el.dataset.path; state.reveal[p] = !state.reveal[p]; },
@@ -10589,6 +11689,19 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             revert: async (el) => {
                 const fresh = freshForm();
                 (SECTIONS[el.dataset.section] || []).forEach((k) => { state.form[k] = fresh[k]; });
+            },
+            'use-risu-aux': async (el) => {
+                const base = el.dataset.base === 'auxLlm' ? 'auxLlm' : 'llm';
+                const profile = el.dataset.profile === 'aux' ? 'aux' : 'primary';
+                const prev = state.form[base] || {};
+                state.form[base] = {
+                    ...prev,
+                    ...(base === 'auxLlm' ? { enabled: true } : {}),
+                    provider: 'risuai_aux',
+                    risuMode: prev.risuMode || 'otherAx',
+                    timeout: Math.max(5000, Number(prev.timeout || 60000))
+                };
+                delete state.results[`llm:${profile}`];
             },
             'test-llm': async (el) => {
                 const profile = el.dataset.profile === 'aux' ? 'aux' : 'primary';
@@ -10626,15 +11739,138 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                     state.results.embed = { ok: false, text: `연결 실패 · ${err?.message || err}` };
                 }
             }),
-            'mem-refresh': async () => { state.memStatus = null; state.araya = null; await loadMemStatus(true); },
+            'mem-refresh': async () => { state.memStatus = null; state.viewer = null; state.araya = null; await loadMemStatus(true); },
             'mem-sync': async () => withBusy('mem-sync:', async () => {
                 const r = await LongTermMemory.syncNow().catch(err => ({ ok: false, error: String(err?.message || err) }));
                 if (r?.ok === false) toast(`동기화 실패 · ${r.error || r.reason}`, 'bad');
                 else if (r?.skipped) toast(r.reason === 'no_active_chat' ? '열린 채팅이 없습니다' : `건너뜀 · ${r.reason}`);
                 else toast(`동기화 완료 · 요약 ${r?.summarizedL0 || 0} · 에피소드 ${r?.consolidatedEps || 0}`, 'ok');
                 state.memStatus = null;
+                state.viewer = null;
                 await loadMemStatus(true);
             }),
+            'mem-filter': async (el) => {
+                state.memView.filter = el.dataset.val || 'turns';
+                state.memView.expandedId = '';
+                state.memView.editingId = '';
+                state.memView.editDraft = '';
+                state.memView.limit = 60;
+                state.memView.resetScroll = true;
+            },
+            'mem-fav-only': async () => {
+                state.memView.favOnly = !state.memView.favOnly;
+                state.memView.limit = 60;
+                state.memView.resetScroll = true;
+            },
+            'mem-more': async () => {
+                state.memView.limit = (state.memView.limit || 60) + 60;
+            },
+            'mem-scroll-top': async () => {
+                state.memView.resetScroll = true;
+                state.memView.scrollToBottom = false;
+            },
+            'mem-scroll-bottom': async () => {
+                state.memView.scrollToBottom = true;
+                state.memView.resetScroll = false;
+            },
+            'mem-toggle': async (el) => {
+                const id = el.dataset.id || '';
+                state.memView.expandedId = state.memView.expandedId === id ? '' : id;
+                state.memView.editingId = '';
+                state.memView.editDraft = '';
+            },
+            'mem-edit': async (el) => {
+                const id = el.dataset.id || '';
+                const isEp = el.dataset.ep === '1';
+                const pool = isEp ? (state.viewer?.episodes || []) : (state.viewer?.records || []);
+                const item = pool.find(x => x.id === id);
+                state.memView.expandedId = id;
+                state.memView.editingId = id;
+                state.memView.editDraft = item ? (LongTermMemory.formatPacket(item.packet) || '') : '';
+            },
+            'mem-cancel-edit': async () => {
+                state.memView.editingId = '';
+                state.memView.editDraft = '';
+            },
+            'mem-save-pkt': async (el) => {
+                const id = el.dataset.id || '';
+                const isEp = el.dataset.ep === '1';
+                const chatKey = state.viewer?.chatKey || '';
+                if (!chatKey) throw new Error('열린 채팅을 찾을 수 없습니다.');
+                await LongTermMemory.saveManualPacket(chatKey, id, state.memView.editDraft || '', isEp, state.viewer?.label || '');
+                state.memView.editingId = '';
+                state.memView.editDraft = '';
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
+                toast('편집 내용을 저장하고 잠갔습니다', 'ok');
+            },
+            'mem-fav': async (el) => {
+                const chatKey = state.viewer?.chatKey || '';
+                if (!chatKey) return;
+                await LongTermMemory.toggleFlag(chatKey, el.dataset.id || '', 'favorite', el.dataset.ep === '1', state.viewer?.label || '');
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
+            },
+            'mem-mute': async (el) => {
+                const chatKey = state.viewer?.chatKey || '';
+                if (!chatKey) return;
+                const res = await LongTermMemory.toggleFlag(chatKey, el.dataset.id || '', 'muted', el.dataset.ep === '1', state.viewer?.label || '');
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
+                toast(res.value ? '기억에서 제외했습니다' : '다시 기억에 포함했습니다', 'ok');
+            },
+            'mem-lock': async (el) => {
+                const chatKey = state.viewer?.chatKey || '';
+                if (!chatKey) return;
+                const res = await LongTermMemory.toggleFlag(chatKey, el.dataset.id || '', 'locked', el.dataset.ep === '1', state.viewer?.label || '');
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
+                toast(res.value ? '기억을 잠갔습니다' : '잠금을 해제했습니다', 'ok');
+            },
+            'mem-del': async (el) => {
+                const id = el.dataset.id || '';
+                const isEp = el.dataset.ep === '1';
+                const chatKey = state.viewer?.chatKey || '';
+                if (!chatKey) return;
+                if (!(await showLibraDialogModal({ kind: 'confirm', message: '이 기억 기록을 삭제할까요?', confirmLabel: '삭제' }))) return;
+                await LongTermMemory.deleteItem(chatKey, id, isEp, state.viewer?.label || '');
+                if (state.memView.expandedId === id) state.memView.expandedId = '';
+                state.memView.editingId = '';
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
+                toast('기억을 삭제했습니다', 'ok');
+            },
+            'mem-reanalyze': async (el) => withBusy(`mem-reanalyze:${el.dataset.id || ''}`, async () => {
+                const chatKey = state.viewer?.chatKey || '';
+                if (!chatKey) return;
+                await LongTermMemory.reanalyzeTurn(chatKey, el.dataset.id || '', state.viewer?.label || '');
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
+                toast('턴을 다시 분석했습니다', 'ok');
+            }),
+            'mem-resum': async (el) => withBusy(`mem-resum:${el.dataset.id || ''}`, async () => {
+                const chatKey = state.viewer?.chatKey || '';
+                if (!chatKey) return;
+                await LongTermMemory.resummarizeEpisode(chatKey, el.dataset.id || '', state.viewer?.label || '');
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
+                toast('에피소드를 다시 묶었습니다', 'ok');
+            }),
+            'mem-prune-dormant': async () => {
+                if (!(await showLibraDialogModal({ kind: 'confirm', message: '리롤이나 분기로 버려진 비활성 기록을 정리할까요?', confirmLabel: '정리' }))) return;
+                const dropped = await LongTermMemory.pruneDormant();
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
+                toast(`비활성 기록 ${Number(dropped || 0)}건을 정리했습니다`, 'ok');
+            },
             'mem-export': async () => withBusy('mem-export:', async () => {
                 try {
                     const data = await LongTermMemory.exportBackup({});
@@ -10654,6 +11890,9 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                     state.results.araya = { ok: false, text: String(err?.message || err) };
                 }
                 await loadAraya();
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
             }),
             'ext-expand': async (el) => { const id = el.dataset.ext; state.expanded = state.expanded === id ? '' : id; delete state.extForms[id]; },
             'ext-open': async (el) => {
@@ -10770,6 +12009,23 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 setPath(state.form, path, readInputValue(el));
                 return;
             }
+            if (el.getAttribute?.('data-mem-search') === '1') {
+                state.memView.search = el.value || '';
+                state.memView.limit = 60;
+                const info = getFilteredViewerItems();
+                const listEl = root.querySelector?.('[data-mem-list="1"]');
+                const scrollEl = root.querySelector?.('[data-mem-scroll="1"]');
+                const countEl = root.querySelector?.('[data-mem-count="1"]');
+                if (scrollEl) scrollEl.scrollTop = 0;
+                if (countEl) countEl.textContent = formatViewerCount(info);
+                if (listEl) listEl.innerHTML = renderMemoryViewerList(info);
+                else requestRender();
+                return;
+            }
+            if (el.getAttribute?.('data-mem-edit-input') === '1') {
+                state.memView.editDraft = el.value || '';
+                return;
+            }
             const extId = el.getAttribute?.('data-ext-bind');
             if (extId) {
                 if (!state.extForms[extId]) state.extForms[extId] = {};
@@ -10787,6 +12043,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                     const r = await LongTermMemory.importBackup(text, 'migrate', {});
                     state.results.backup = { ok: true, text: `가져오기 완료 · ${typeof r === 'object' ? `턴 ${r?.importedRecords ?? r?.records ?? '?'}개` : ''}` };
                     state.memStatus = null;
+                    state.viewer = null;
                     void loadMemStatus(true);
                 } catch (err) {
                     state.results.backup = { ok: false, text: `가져오기 실패 · ${err?.message || err}` };
@@ -10809,6 +12066,21 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             }
             onInput(ev);
             if (el.getAttribute?.('data-rerender') === '1') requestRender();
+        };
+        const onScroll = (ev) => {
+            const el = ev.target;
+            if (!el || el.getAttribute?.('data-mem-scroll') !== '1') return;
+            if (!(el.scrollHeight > 0)) return;
+            if (el.scrollTop + el.clientHeight < el.scrollHeight - 80) return;
+            const info = getFilteredViewerItems();
+            if (info.items.length <= info.lim) return;
+            state.memView.limit = info.lim + 60;
+            const nextInfo = getFilteredViewerItems();
+            const listEl = root?.querySelector?.('[data-mem-list="1"]');
+            const countEl = root?.querySelector?.('[data-mem-count="1"]');
+            if (countEl) countEl.textContent = formatViewerCount(nextInfo);
+            if (listEl) listEl.innerHTML = renderMemoryViewerList(nextInfo);
+            else requestRender();
         };
         const onKey = (ev) => {
             if (ev.key === 'Escape' && state.open && !doc()?.getElementById?.('libra-dialog')) close();
@@ -10833,6 +12105,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 root.addEventListener('click', onClick);
                 root.addEventListener('input', onInput);
                 root.addEventListener('change', onChange);
+                root.addEventListener('scroll', onScroll, true);
                 d.addEventListener('keydown', onKey, true);
             }
             return true;
@@ -10859,6 +12132,8 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             if (!unsubKernel) unsubKernel = ExtensionKernel.subscribe(() => requestRender());
             if (!unsubLog) unsubLog = ActivityLog.subscribe(() => { if (state.page === 'home' && state.mode === 'hub') requestRender(); });
             state.memStatus = null;
+            state.viewer = null;
+            state.memSettingsOpen = Boolean(options?.memSettings);
             render();
             void loadMemStatus(true);
             try { await getLibraApiBridge()?.showContainer?.('fullscreen'); } catch (_) {}
@@ -10872,7 +12147,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             unsubLog = null;
             const d = doc();
             if (root) {
-                try { root.removeEventListener('click', onClick); root.removeEventListener('input', onInput); root.removeEventListener('change', onChange); } catch (_) {}
+                try { root.removeEventListener('click', onClick); root.removeEventListener('input', onInput); root.removeEventListener('change', onChange); root.removeEventListener('scroll', onScroll, true); } catch (_) {}
                 try { root.remove(); } catch (_) {}
                 root = null;
             }
@@ -10891,7 +12166,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             close,
             isOpen: () => state.open,
             refresh: () => requestRender(),
-            getState: () => ({ open: state.open, mode: state.mode, page: state.page, step: state.step }),
+            getState: () => ({ open: state.open, mode: state.mode, page: state.page, step: state.step, memSettingsOpen: state.memSettingsOpen }),
             _act: async (action, data = {}) => {
                 const fn = ACTIONS[action];
                 if (!fn) throw new Error(`unknown action ${action}`);
@@ -11014,6 +12289,18 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             repo: LIBRA_REPO_URL,
             Config: Object.freeze({ get: () => ConfigStore.describe(), update: (patch) => ConfigStore.update(patch) }),
             Memory: LongTermMemory,
+            OOC: Object.freeze({
+                getState: () => ({ autoSilence: CORE_CONFIG.memory.oocAutoSilence, manualMode: CORE_CONFIG.memory.oocMode, lastRequest: MemoryState.lastRequestOoc }),
+                setMode: (on) => ConfigStore.update({ memory: { oocMode: Boolean(on) } }),
+                parseRequest: LibraDbMemoryEngine.parseOocRequest,
+                isOocText: LibraDbMemoryEngine.isOocMessage
+            }),
+            SourceFilter: Object.freeze({
+                getTags: () => CORE_CONFIG.memory.sourceIgnoreTags.slice(),
+                setTags: (tags) => ConfigStore.update({ memory: { sourceIgnoreTags: normalizeSourceIgnoreTags(tags) } }),
+                cleanText: LibraDbMemoryEngine.cleanSourceText,
+                normalizeTags: normalizeSourceIgnoreTags
+            }),
             AI: AIConnection,
             Embedding: EmbeddingConnection,
             Extensions: ExtensionKernelPublic,

@@ -14,9 +14,9 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 │   ├─ 임베딩 연결    벡터 회상                                       │
 │   └─ 처음 시작하기 · 허브 GUI · GitHub 설치 관리자                  │
 │              ▲  LibraLink (libra-link 채널, 플러그인 IPC)            │
-│   ┌──────────┼──────────────┬─────────────────┐                     │
-│   Gradia Reader    Story Author · Entity Core · World Core    Template │
-│   독립 플러그인       독립 플러그인 (서사 · 인물 · 세계관 계층)          │
+│   ┌──────────┴──────────────┬─────────────────┐                     │
+│   Entity Core (인물·판독 통합)   Story Author · World Core          │
+│   독립 플러그인                   독립 플러그인 (서사 · 세계관 계층)      │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -37,6 +37,7 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 1. RisuAI의 플러그인 설정에서 [`LIBRA_World_Manager.js`](LIBRA_World_Manager.js)를 추가합니다.
 2. 처음 실행하면 **처음 시작하기** 화면이 한 번 자동으로 열립니다.
    1. **AI 연결**: 공급자, 키, 모델을 넣고 연결을 시험합니다. 보조 모델은 선택 사항입니다.
+      - 별도 API 키 없이 **RisuAI 보조 모델 (`risuai_aux`)**을 선택해 RisuAI 설정의 모델(`otherAx`, `translate`, `memory`, `emotion`, `model`, `custom`, `staticModel`, `allowPlugins`, 타임아웃)을 그대로 사용할 수도 있습니다.
    2. **임베딩 연결**: 벡터 회상용입니다. 건너뛸 수 있습니다.
    3. **확장 고르기**: GitHub의 `registry.json`에서 받은 목록 가운데 먼저 쓸 확장을 고릅니다.
    4. **설치하고 시작하기**: 고른 확장을 GitHub에서 내려받아 RisuAI 플러그인으로 등록합니다.
@@ -52,7 +53,7 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 
 - 기존 설정(`LMAI_Config`/플러그인 인자)은 새 설정(`LIBRA_Core_Config_v4`)으로 자동 이전됩니다. 이 경우 처음 시작하기는 열리지 않습니다.
 - 장기기억 데이터(DB-Direct 저장소)와 ARAYA 저장소 인계 기능은 그대로 유지됩니다.
-- 서사·인물·세계관 계층은 본체에서 빠지고 확장(Story Author · Entity Core · World Core 2.0)으로 다시 제공됩니다.
+- 서사·인물·세계관 계층은 본체에서 빠지고 확장(Story Author · Entity Core · World Core)으로 다시 제공됩니다.
   플러그인 이름(`//@name`)이 같으므로 기존 v3 서브 플러그인 자리에 새 파일을 덮어쓰면 됩니다.
   - **Story Author**: 처음 열 때 v3 스토리 원장(`LIBRA_STORY_LEDGER_X_V1::*`)을 한 번 가져옵니다.
   - **Entity Core · World Core**: v3 저장 형식을 가져오지 않습니다. 장기기억의 턴 요약으로 상태를 다시 만듭니다 (전용 화면의 "장기기억으로 재구축").
@@ -61,23 +62,29 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 
 ## 확장 목록
 
-| 확장 | 플러그인 이름 | 상태 |
-|---|---|---|
-| 📖 Gradia Reader | `libra_gradia_reader` | 사용 가능 (추천) |
-| 🧩 Extension Template | `libra_extension_template` | 사용 가능 (개발자용 예제) |
-| ✍️ Story Author | `libra_story_author_core` | 사용 가능. 서사 원장 · 스토리 작가 · 감독 |
-| 👥 Entity Core | `libra_entity_core` | 사용 가능. 인물 상태 · 동기 · 말투 · 관계 |
-| 🌍 World Core | `libra_world_core` | 사용 가능. 지역 · 세계 규칙 · 세력 · 기한 압력 · 장면 밖 인물 |
+| 확장 | 플러그인 이름 | 버전 | 상태 |
+|---|---|---|---|
+| 👥 Entity Core | `libra_entity_core` | 2.2.0 | 사용 가능 (추천). 인물 상태·동기·말투·관계 + 6대 도메인 채팅 판독·게이지·카드 통합 |
+| ✍️ Story Author | `libra_story_author_core` | 2.1.0 | 사용 가능. 스토리 작가 · 감독 · 갈등(인과 포함) · 떡밥 |
+| 🌍 World Core | `libra_world_core` | 2.1.0 | 사용 가능. 지역 · 세계 규칙 · 환경 · 세력 · 기한 압력 · 장르 |
 
 세 계층 확장은 본체의 턴 요약(L0 패킷)을 결정론적으로 읽어 상태를 만듭니다.
 AI 연결은 다음처럼 씁니다.
 - **Story Author**: 계획과 연출에 AI 연결을 씁니다 (기본 켜짐, 실패하면 휴리스틱으로 대체).
 - **Entity Core · World Core**: AI 분석이 선택 사항이며 기본으로 꺼져 있습니다.
 - AI 작업은 모두 턴 처리가 끝난 뒤 백그라운드에서 돌므로 장기기억 동기화를 막지 않습니다.
+- Story Author의 AI 계획과 감독 지시는 들어온 이야기의 언어(한국어 · 일본어 · 중국어 · 영어)로 작성됩니다. AI 없이 쓰는 기본 문구는 한국어 · 일본어 · 영어를 지원하고, 그 밖의 언어는 영어로 씁니다.
+
+각 확장의 전용 화면은 다음과 같습니다.
+- **Entity Core**: 왼쪽 인물 목록에서 인물을 고르면 프로필 · 관계 · 6대 도메인 · 게이지 · 카드를 인물별로 봅니다. 필드 값과 관계 게이지를 직접 고칠 수 있고, 목록 오른쪽 위 ＋ 추가로 인물을 직접 만듭니다. 고친 값은 재구축 뒤에도 남습니다.
+- **Story Author**: 한 화면 보드입니다. ✍️ 작가(다음 비트) · 🎬 감독(이번 응답 지시) · ⚔️ 갈등(인과 포함) · 🎯 떡밥을 나란히 보여 주고, 갈등과 떡밥은 ✓ 해결 · ✕ 빼기 · ↺ 다시 열기로 직접 정리합니다.
+- **World Core**: 🧭 현황 · 지역 탭은 지금 장면의 상태창(장소 · 시간 · 함께 있는 인물 · 환경 · 가장 급한 기한 · 톤 · 최근 흐름)과 지역 카드를, 📜 세계 질서 탭은 장르 · 톤 막대와 기한 압력 · 세계 규칙 · 환경 상태, 세력 · 기관 카드를 한 화면에 보여 줍니다.
+- 세 화면 모두 상단바 오른쪽 **⚙ 설정**에 동작(재구축 · 자가 진단 · 초기화), 확장 설정, 주입 미리보기를 모았습니다.
+- AI 분석이 도는 동안에는 화면 위쪽 **AI 분석** 패널이 무엇을 분석 중인지와 경과 시간을 실시간으로 보여 줍니다. 끝난 뒤 화면에 반영되지 않은 결과가 있으면 **↻ 결과 반영** 버튼이 나타납니다.
 
 ## 확장 만들기
 
-가장 빠른 방법은 [`extensions/libra_extension_template.js`](extensions/libra_extension_template.js)를 복사하는 것입니다.
+[`sdk/libra-link.js`](sdk/libra-link.js)를 내장하고 [`extensions/libra_world_core.js`](extensions/libra_world_core.js) 구조를 참고하여 새 확장을 작성할 수 있습니다.
 
 ### 1. 헤더
 
@@ -148,7 +155,7 @@ AI 연결은 다음처럼 씁니다.
 | 영역 | 기능 |
 |---|---|
 | `sdk.memory` | `getScope`, `getSnapshot`, `getTurns`, `getEpisodes`, `search`, `setTurnTag`, `getTurnTags` |
-| `sdk.llm` | `call(system, user, options)`, `getStatus` |
+| `sdk.llm` | `call(system, user, options)` (`options.title`은 실시간 AI 분석 패널과 활동 기록에 쓰는 이름), `getStatus`, `activity` |
 | `sdk.embedding` | `embed`, `embedMany`, `similarity`, `getStatus` |
 | `sdk.storage` | `getItem`, `setItem`, `removeItem` (채팅 범위별) |
 | `sdk.settings` / `sdk.args` | 허브에서 편집한 설정 읽기·쓰기 |
@@ -161,6 +168,10 @@ AI 연결은 다음처럼 씁니다.
 
 **전용 화면:** `sdk.ui.registerApp({ render, onAction, getBadge })`로 등록합니다.
 확장이 자기 플러그인 컨테이너에 직접 그리고, RisuAI 설정 메뉴에도 자기 항목을 따로 만듭니다.
+- `render`는 `{ headerBadges, headerActions, tabs | bodyHtml, flush }`를 돌려줍니다. `headerActions`(`{ action, label, active, data, title }`)는 상단바 오른쪽 버튼이 됩니다.
+- `data-ext-action`은 클릭, `data-ext-change`는 값 변경(`payload.value`)으로 `onAction`을 부릅니다. `data-ext-form` 안에서 `name`이 있는 입력값이 함께 전달됩니다 (data 속성과 겹치지 않게 `f_` 접두사를 권장).
+- `data-ext-gauge-box`가 붙은 슬라이더 게이지는 끄는 동안 수치와 단계 이름이 바로 바뀝니다.
+- `sdk.llm.call`이 도는 동안 화면 위 AI 분석 패널이 자동으로 갱신됩니다.
 
 **연결:** 확장이 본체보다 먼저 로드되거나 본체가 다시 로드되어도 `core.ready` 신호를 받아 자동으로 다시 연결합니다.
 
