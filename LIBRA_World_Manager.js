@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.0.1
+//@version 4.1.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_lore_reranker libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director
@@ -26,7 +26,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.0.1';
+    const LIBRA_CORE_VERSION = '4.1.0';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const PLUGIN_NAME = 'LIBRA World Manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
@@ -8511,7 +8511,10 @@
                         : [],
                     min: Number.isFinite(Number(field?.min)) ? Number(field.min) : null,
                     max: Number.isFinite(Number(field?.max)) ? Number(field.max) : null,
-                    step: Number.isFinite(Number(field?.step)) ? Number(field.step) : null
+                    step: Number.isFinite(Number(field?.step)) ? Number(field.step) : null,
+                    placeholder: String(field?.placeholder || '').trim(),
+                    wide: field?.wide === true,
+                    hidden: field?.hidden === true
                 });
             }
             return out;
@@ -8906,7 +8909,8 @@
                         getBadge: typeof spec?.getBadge === 'function' ? spec.getBadge : null,
                         open: typeof spec?.open === 'function' ? spec.open : null,
                         render: typeof spec?.render === 'function' ? spec.render : null,
-                        onAction: typeof spec?.onAction === 'function' ? spec.onAction : null
+                        onAction: typeof spec?.onAction === 'function' ? spec.onAction : null,
+                        settingsPage: Boolean(spec?.settingsPage)
                     };
                     const entry = rec.app;
                     const remove = () => {
@@ -9383,6 +9387,52 @@
                 const ds = Object.entries(node?.dataset || {}).filter(([k]) => !String(k).startsWith('ext')).map(([k, v]) => `${k}=${v}`).sort().join('&');
                 return `${action}|${ds}`;
             },
+            // Settings page for apps registered with settingsPage: true (built from the manifest schema).
+            settingsPageHtml: (schema, values, esc) => {
+                const fields = (Array.isArray(schema) ? schema : []).filter(f => f && f.key && !f.hidden);
+                if (!fields.length) return '<div class="ext-app-card">바꿀 수 있는 설정이 없습니다.</div>';
+                const sections = [];
+                for (const f of fields) {
+                    const name = String(f.section || '일반');
+                    let sec = sections.find(x => x.name === name);
+                    if (!sec) { sec = { name, fields: [] }; sections.push(sec); }
+                    sec.fields.push(f);
+                }
+                const has = v => v !== undefined && v !== null && v !== '';
+                const control = (f) => {
+                    const v = values && Object.prototype.hasOwnProperty.call(values, f.key) ? values[f.key] : f.defaultValue;
+                    const type = String(f.type || 'string').toLowerCase();
+                    const attr = `data-ext-setting="${esc(f.key)}" aria-label="${esc(f.label || f.key)}"`;
+                    if (type === 'boolean') return `<label class="ext-switch"><input type="checkbox" ${attr}${v === true || v === 'true' ? ' checked' : ''}><span></span></label>`;
+                    if (type === 'select') {
+                        return `<select class="ext-app-select" ${attr}>${(Array.isArray(f.options) ? f.options : []).map((o) => {
+                            const ov = o && typeof o === 'object' ? o.value : o;
+                            const ol = o && typeof o === 'object' ? (o.label ?? o.value) : o;
+                            return `<option value="${esc(ov)}"${String(ov) === String(v) ? ' selected' : ''}>${esc(ol)}</option>`;
+                        }).join('')}</select>`;
+                    }
+                    if (type === 'number') return `<input class="ext-app-input" type="number" ${attr} value="${esc(v)}"${has(f.min) ? ` min="${esc(f.min)}"` : ''}${has(f.max) ? ` max="${esc(f.max)}"` : ''}${has(f.step) ? ` step="${esc(f.step)}"` : ''}>`;
+                    if (type === 'textarea') return `<textarea class="ext-app-input" ${attr}${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>${esc(v)}</textarea>`;
+                    return `<input class="ext-app-input" type="text" ${attr} value="${esc(v)}"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>`;
+                };
+                const wide = f => ['textarea'].includes(String(f.type || '').toLowerCase()) || f.wide === true;
+                return `<div class="ext-set"><div class="ext-set-top"><strong>⚙ 설정</strong><button type="button" class="ext-app-btn" data-ext-win-action="settings">← 돌아가기</button></div>${sections.map(sec => `<div class="ext-app-card"><h4>${esc(sec.name)}</h4>${sec.fields.map(f => `<div class="ext-set-row${wide(f) ? ' is-wide' : ''}"><div class="ext-set-text"><div class="ext-set-label">${esc(f.label || f.key)}</div>${f.description ? `<div class="ext-set-desc">${esc(f.description)}</div>` : ''}</div><div class="ext-set-ctl">${control(f)}</div></div>`).join('')}</div>`).join('')}<p class="ext-app-sub ext-set-foot">바꾸면 바로 저장됩니다. LIBRA 허브의 확장 설정과 같은 값입니다.</p></div>`;
+            },
+            settingValueFrom: (field, t) => {
+                const type = String(field?.type || 'string').toLowerCase();
+                if (type === 'boolean') return { ok: true, value: Boolean(t?.checked) };
+                if (type === 'number') {
+                    const raw = String(t?.value ?? '').trim();
+                    const n = Number(raw);
+                    if (!raw || !Number.isFinite(n)) return { ok: false, error: '숫자를 입력하세요.' };
+                    const lim = v => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+                    const lo = lim(field.min);
+                    const hi = lim(field.max);
+                    return { ok: true, value: Math.min(hi ?? Infinity, Math.max(lo ?? -Infinity, n)) };
+                }
+                return { ok: true, value: String(t?.value ?? '') };
+            },
+            winButtonsHtml: (hasSettings, settingsOpen) => `${hasSettings ? `<button type="button" class="ext-app-btn${settingsOpen ? ' is-active' : ''}" data-ext-win-action="settings" title="설정" aria-label="설정"><span class="ext-win-ico" aria-hidden="true">⚙</span><span class="ext-win-txt">⚙ 설정</span></button>` : ''}<button type="button" class="ext-app-btn" data-ext-win-action="refresh" title="새로고침" aria-label="새로고침"><span class="ext-win-ico" aria-hidden="true">↻</span><span class="ext-win-txt">새로고침</span></button><button type="button" class="ext-app-btn" data-ext-win-action="open-main" title="LIBRA 허브로" aria-label="LIBRA 허브로"><span class="ext-win-ico" aria-hidden="true">←</span><span class="ext-win-txt">← LIBRA</span></button><button type="button" class="ext-app-btn" data-ext-win-action="close" title="닫기" aria-label="닫기">✕</button>`,
             markBusy(node, on) {
                 if (!node) return;
                 try {
@@ -9497,12 +9547,20 @@
             const secs = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}초`;
             const ago = (ms) => (ms < 60000 ? '방금' : (ms < 3600000 ? `${Math.floor(ms / 60000)}분 전` : `${Math.floor(ms / 3600000)}시간 전`));
             const act = snap?.active || [];
-            const rec = (snap?.recent || []).filter(r => t - r.endedAt < 30 * 60000).slice(0, act.length ? 2 : 3);
-            if (!act.length && !rec.length) return '';
-            const running = act.map(a => `<div class="ext-live-row is-run"><span class="ext-live-dot"></span><span class="ext-live-title">${esc(a.title)}</span><span class="ext-live-state">AI 응답 기다리는 중</span><span class="ext-live-time">${secs(t - a.startedAt)}</span></div><div class="ext-live-bar"><i></i></div>`).join('');
-            const done = rec.map(r => `<div class="ext-live-row ${r.ok ? 'is-ok' : 'is-err'}"><span class="ext-live-ico">${r.ok ? '✓' : '✕'}</span><span class="ext-live-title">${esc(r.title)}</span><span class="ext-live-state">${r.ok ? '완료' : esc(r.error)}</span><span class="ext-live-time">${secs(r.ms)} · ${ago(t - r.endedAt)}</span></div>`).join('');
-            const apply = !act.length && snap?.stale ? '<button type="button" class="ext-app-btn ext-live-apply" data-ext-win-action="refresh">↻ 결과 반영</button>' : '';
-            return `<div class="ext-live-hd"><span class="ext-live-label">🧠 AI 분석</span><span class="ext-live-count${act.length ? ' is-run' : ''}">${act.length ? `진행 중 ${act.length}건` : '대기 중'}</span>${apply}</div>${running}${done}`;
+            if (act.length) {
+                const running = act.map(a => `<div class="ext-live-row is-run"><span class="ext-live-dot"></span><span class="ext-live-title">${esc(a.title)}</span><span class="ext-live-state">AI 응답 기다리는 중</span><span class="ext-live-time">${secs(t - a.startedAt)}</span></div><div class="ext-live-bar"><i></i></div>`).join('');
+                return `<div class="ext-live-hd"><span class="ext-live-label">🧠 AI 분석</span><span class="ext-live-count is-run">진행 중 ${act.length}건</span></div>${running}`;
+            }
+            // Idle: one line for the latest result. A success fades after 2 minutes, a failure after 10;
+            // results the screen has not shown yet stay until "결과 반영".
+            const recent = snap?.recent || [];
+            const last = recent[0];
+            if (!last) return '';
+            const age = t - last.endedAt;
+            if (!snap?.stale && age > (last.ok ? 2 : 10) * 60000) return '';
+            const more = recent.filter(r => t - r.endedAt < 2 * 60000).length - 1;
+            const apply = snap?.stale ? '<button type="button" class="ext-app-btn ext-live-apply" data-ext-win-action="refresh">↻ 결과 반영</button>' : '';
+            return `<div class="ext-live-row ${last.ok ? 'is-ok' : 'is-err'} is-idle"><span class="ext-live-ico">${last.ok ? '✓' : '✕'}</span><span class="ext-live-title">🧠 ${esc(last.title)}</span><span class="ext-live-state">${last.ok ? '완료' : esc(last.error)}${more > 0 ? ` · 외 ${more}건` : ''}</span><span class="ext-live-time">${secs(last.ms)} · ${ago(age)}</span>${apply}</div>`;
         };
         // Repaints only the panel, once a second while something runs; the rest of the app is left alone.
         const bindAiLive = (activity, getRoot, esc) => {
@@ -9512,7 +9570,7 @@
                 if (node) {
                     const snap = activity.snapshot();
                     node.innerHTML = aiLiveHtml(snap, esc);
-                    node.className = `ext-app-live${snap.active.length ? ' is-run' : ''}`;
+                    node.className = `ext-app-live${snap.active.length ? ' is-run' : ' is-idle'}`;
                 }
                 if (activity.busy() && !timer) timer = setInterval(paint, 1000);
                 if (!activity.busy() && timer) { clearInterval(timer); timer = null; }
@@ -9543,6 +9601,9 @@
                 const liveSnap = liveActivity.snapshot();
                 liveActivity.clearStale();
                 const pendingConfirm = activeAppOverlays.get(rec.manifest.id)?.confirm || null;
+                const hasSettings = Boolean(app.settingsPage) && rec.manifest.settings.length > 0;
+                const settingsOpen = hasSettings && Boolean(activeAppOverlays.get(rec.manifest.id)?.settingsOpen);
+                const pageBody = settingsOpen ? AppShellKit.settingsPageHtml(rec.manifest.settings, resolveSettings(rec), escapeHtml) : body;
                 overlayEl.innerHTML = `
                     <style>${LIBRA_APP_SHELL_CSS}</style>
                     <div class="ext-app-win" style="--ext-accent:${escapeHtml(app.accent)}" data-ext-app-win="${escapeHtml(app.id)}">
@@ -9552,16 +9613,14 @@
                                 <div><div class="ext-app-title">${escapeHtml(view.title || app.title)}</div>${app.subtitle ? `<div class="ext-app-sub">${escapeHtml(app.subtitle)}</div>` : ''}</div>
                             </div>
                             <div class="ext-app-hdr-actions">
-                                ${AppShellKit.headerActionsHtml(view, escapeHtml)}
-                                <button type="button" class="ext-app-btn" data-ext-win-action="refresh">새로고침</button>
-                                <button type="button" class="ext-app-btn" data-ext-win-action="open-main">← LIBRA</button>
-                                <button type="button" class="ext-app-btn" data-ext-win-action="close" aria-label="닫기">✕</button>
+                                ${settingsOpen ? '' : AppShellKit.headerActionsHtml(view, escapeHtml)}
+                                ${AppShellKit.winButtonsHtml(hasSettings, settingsOpen)}
                             </div>
                         </div>
                         ${badges.length ? `<div class="ext-app-badges">${badges.map(b => `<span class="ext-app-badge">${escapeHtml(b)}</span>`).join('')}</div>` : ''}
-                        <div class="ext-app-live${liveSnap.active.length ? ' is-run' : ''}" data-ext-live="ai">${aiLiveHtml(liveSnap, escapeHtml)}</div>
-                        ${tabs.length ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === activeTabId ? ' is-active' : ''}" data-ext-tab="${escapeHtml(t.id)}">${escapeHtml(t.label)}</button>`).join('')}</div>` : ''}
-                        <div class="ext-app-body${view.flush ? ' is-flush' : ''}" data-ext-scroll="@body:${escapeHtml(activeTabId)}">${body}</div>
+                        <div class="ext-app-live${liveSnap.active.length ? ' is-run' : ' is-idle'}" data-ext-live="ai">${aiLiveHtml(liveSnap, escapeHtml)}</div>
+                        ${tabs.length && !settingsOpen ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === activeTabId ? ' is-active' : ''}" data-ext-tab="${escapeHtml(t.id)}">${escapeHtml(t.label)}</button>`).join('')}</div>` : ''}
+                        <div class="ext-app-body${view.flush && !settingsOpen ? ' is-flush' : ''}" data-ext-scroll="${settingsOpen ? '@settings' : `@body:${escapeHtml(activeTabId)}`}">${pageBody}</div>
                         ${view.footerHtml ? `<div class="ext-app-footer">${view.footerHtml}</div>` : ''}
                         <div class="ext-app-toast" data-ext-toast="1"></div>
                         <div class="ext-app-confirm${pendingConfirm ? ' is-on' : ''}" data-ext-confirm-box="1">${AppShellKit.confirmHtml(pendingConfirm, escapeHtml)}</div>
@@ -9607,7 +9666,7 @@
                     closeUiApp(rec.manifest.id);
                 };
                 try { doc.addEventListener?.('keydown', escHandler, true); } catch (_) {}
-                activeAppOverlays.set(rec.manifest.id, { overlay: overlayEl, escHandler, ctx, activeTabId: '', confirm: null, busy: new Set(), unbindLive: bindAiLive(aiActivityOf(rec.manifest.id), () => overlayEl, escapeHtml) });
+                activeAppOverlays.set(rec.manifest.id, { overlay: overlayEl, escHandler, ctx, activeTabId: '', confirm: null, busy: new Set(), settingsOpen: ctx?.tab === '@settings' && Boolean(rec.app?.settingsPage), unbindLive: bindAiLive(aiActivityOf(rec.manifest.id), () => overlayEl, escapeHtml) });
                 const runAction = async (actionName, payload) => {
                     try {
                         const res = await dispatchUiAction(rec.manifest.id, actionName, payload, ctx);
@@ -9645,6 +9704,11 @@
                     const win = t?.closest?.('[data-ext-win-action]')?.getAttribute?.('data-ext-win-action') || t?.getAttribute?.('data-ext-win-action') || '';
                     if (win === 'close') { closeUiApp(rec.manifest.id); return; }
                     if (win === 'refresh') { await AppOverlay.render(rec, overlayEl, ctx, st?.activeTabId || ''); return; }
+                    if (win === 'settings') {
+                        if (st) { st.settingsOpen = !st.settingsOpen; st.confirm = null; }
+                        await AppOverlay.render(rec, overlayEl, ctx, st?.activeTabId || '');
+                        return;
+                    }
                     if (win === 'open-main') { closeUiApp(rec.manifest.id); await LibraGUI.open({ page: 'extensions' }); return; }
                     const tab = t?.closest?.('[data-ext-tab]')?.getAttribute?.('data-ext-tab') || t?.getAttribute?.('data-ext-tab') || '';
                     if (tab) { await AppOverlay.render(rec, overlayEl, ctx, tab); return; }
@@ -9664,6 +9728,17 @@
                 // Controls marked data-ext-change="action" commit on change (sliders, selects, switches).
                 overlayEl.addEventListener?.('change', async (event) => {
                     const t = event?.target;
+                    // Controls on the built-in settings page save straight to the extension's settings.
+                    const setKey = t?.closest?.('[data-ext-setting]')?.getAttribute?.('data-ext-setting') || '';
+                    if (setKey) {
+                        const field = rec.manifest.settings.find(f => f.key === setKey);
+                        if (!field) return;
+                        const res = AppShellKit.settingValueFrom(field, t);
+                        if (res.ok) await updateSettings(rec.manifest.id, { [setKey]: res.value });
+                        if (overlayState()) await AppOverlay.render(rec, overlayEl, ctx, overlayState()?.activeTabId || '');
+                        toast(res.ok ? `⚙ ${field.label || field.key}: 저장했습니다.` : `⚠️ ${field.label || field.key}: ${res.error}`);
+                        return;
+                    }
                     const node = t?.closest?.('[data-ext-change]');
                     const actionName = node?.getAttribute?.('data-ext-change') || '';
                     if (!actionName) return;
@@ -9974,69 +10049,69 @@
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.2.1',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.2.2',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.1.1',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.1.2',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', recommended: false,
                 description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.1.1',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.1.2',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', recommended: false,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.0.1',
+                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.0.2',
                 path: 'extensions/libra_theme_studio.js', icon: '🎨', category: 'ui', status: 'stable', recommended: false,
                 description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 캡슐 입력창, 외출용 에셋 가리기, 플로팅 미니 바, 깜빡임 완화를 제공합니다.',
                 capabilities: ['ui:slot']
             },
             {
-                id: 'libra.lore.reranker', pluginName: 'libra_lore_reranker', name: 'Lore Reranker', version: '1.0.1',
+                id: 'libra.lore.reranker', pluginName: 'libra_lore_reranker', name: 'Lore Reranker', version: '1.1.0',
                 path: 'extensions/libra_lore_reranker.js', icon: '📚', category: 'utility', status: 'stable', recommended: false,
-                description: 'AI 호출 0회 초경량 BM25F 로어북 리랭커. 보조 태그를 제외하고 스캔하며 채팅별 로어 강제 ON/OFF 핀을 지원합니다.',
+                description: 'AI를 부르지 않고 최근 대화와 맞는 로어만 골라 넣습니다. 상태창·OOC 태그 속 글자는 검색에서 빼고, 채팅마다 항상 넣거나 뺄 로어를 정할 수 있습니다.',
                 capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.0.1',
+                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.1.0',
                 path: 'extensions/libra_ooc_assistant.js', icon: '💬', category: 'utility', status: 'stable', recommended: false,
-                description: '본 채팅창을 오염시키지 않는 OOC 사이드 스레드, @기억 장기기억 질의, 합의된 OOC 감독 지침 핀(Pin) 주입을 제공합니다.',
+                description: '본 채팅에 남기지 않고 OOC로 묻고 답합니다. @기억으로 장기기억을 찾아보고, 합의한 감독 지침을 고정해 다음 응답부터 AI에게 함께 보냅니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.0.1',
+                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.1.0',
                 path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
-                description: 'AI 호출 0회 결정론적 품질 가드. 반복 패턴 차단, 고유명사 받침 조사 교정, 외국어 혼입·진단형 번역투 감지, 대사 복창/비밀 마크업 정리를 수행합니다.',
+                description: 'AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 새어 나온 비밀 표시, 첫머리의 대사 되풀이를 고치고, 같은 표현이 반복되면 다음 응답 때 AI에게 알립니다. 외국어 섞임과 번역투는 기록만 합니다.',
                 capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.0.1',
+                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.1.0',
                 path: 'extensions/libra_input_writer.js', icon: '✏️', category: 'narrative', status: 'stable', recommended: false,
-                description: '짧은 행동·대사 메모를 현재 장면의 문체와 장기기억 맥락에 맞는 완성된 RP 유저 입력 초안으로 확장합니다.',
+                description: '짧은 행동·대사 메모를 지금 장면의 문체와 기억에 맞는 입력문으로 다듬고, 고친 그대로 채팅에 보냅니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.0.1',
+                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.1.0',
                 path: 'extensions/libra_persona_linker.js', icon: '🪪', category: 'world', status: 'stable', recommended: false,
-                description: '기존 로어북과 LIBRA 장기기억을 함께 바탕으로 {{user}} 페르소나를 생성·동기화하고 현재 채팅에 바인딩합니다.',
+                description: '로어북과 LIBRA 장기기억을 바탕으로 {{user}} 페르소나를 만들고, 기억에 맞춰 관계와 현재 상태를 갱신해 지금 채팅에 연결합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal', version: '1.0.1',
+                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal', version: '1.1.0',
                 path: 'extensions/libra_chat_journal.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
-                description: 'UTF-16 FNV-1a 메시지 다이제스트로 채팅 스냅샷을 보관하고, 저장 꼬임으로 말미 턴이 잘렸을 때 즉시 감지 및 원클릭 복구합니다.',
+                description: '채팅 스냅샷을 남겨 두었다가, 저장이 꼬여 채팅 끝부분이 잘리면 바로 알아채고 빠진 메시지를 되살립니다.',
                 capabilities: ['memory:read', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.0.1',
+                id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.1.0',
                 path: 'extensions/libra_voice_director.js', icon: '🎙️', category: 'media', status: 'stable', recommended: false,
-                description: 'AI 대본 디렉터 + 다인 TTS. 보조 블록을 제외하고 대사/속마음/서술을 분리한 뒤 화자·감정을 태깅해 턴별로 캐싱합니다.',
+                description: 'AI가 응답을 대사·속마음·서술로 나누고 화자와 감정을 정해, 인물마다 다른 목소리로 읽어 줍니다. 상태창 같은 보조 태그는 읽지 않습니다.',
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']
             }
         ]
@@ -11092,7 +11167,29 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .ext-app-confirm-card{width:min(400px,100%);background:#151922;border:1px solid #3b2e36;border-radius:14px;padding:18px;box-shadow:0 18px 44px rgba(0,0,0,.5)}
 .ext-app-confirm-msg{margin:0 0 16px;font-size:13.5px;line-height:1.6;white-space:pre-line}
 .ext-app-confirm-acts{display:flex;justify-content:flex-end;gap:8px}
-@media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}}
+.ext-win-ico{display:none}
+.ext-app-live.is-idle{padding:6px 12px}
+.ext-live-row.is-idle{display:flex;align-items:center;gap:8px;padding:0}
+.ext-live-row.is-idle .ext-live-title{flex:0 1 auto;min-width:0}
+.ext-live-row.is-idle .ext-live-state{flex:0 1 auto;min-width:0}
+.ext-live-row.is-idle .ext-live-apply{margin-left:auto;flex:none}
+.ext-set{max-width:760px;margin:0 auto}
+.ext-set-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px}.ext-set-top strong{font-size:14.5px}
+.ext-set-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,240px);gap:14px;align-items:center;padding:10px 0;border-top:1px dashed #232836}
+.ext-app-card h4+.ext-set-row{border-top:0;padding-top:2px}
+.ext-set-row.is-wide{grid-template-columns:1fr;gap:8px}
+.ext-set-label{font-size:13px;font-weight:600}.ext-set-desc{font-size:11.5px;color:#7d8597;margin-top:3px;line-height:1.5}
+.ext-set-ctl{display:flex;justify-content:flex-end;min-width:0}.ext-set-row.is-wide .ext-set-ctl{justify-content:stretch}
+.ext-set-ctl textarea.ext-app-input{min-height:64px;resize:vertical}
+.ext-switch{position:relative;display:inline-block;width:40px;height:22px;flex:none}
+.ext-switch input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.ext-switch span{position:absolute;inset:0;border-radius:999px;background:#2a3040;transition:background .15s;pointer-events:none}
+.ext-switch span::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#e8eaf0;transition:transform .15s}
+.ext-switch input:checked+span{background:var(--ext-accent)}.ext-switch input:checked+span::after{transform:translateX(18px)}
+.ext-switch input:focus-visible+span{box-shadow:0 0 0 3px color-mix(in srgb,var(--ext-accent) 45%,transparent)}
+.ext-set-foot{margin:4px 2px 0}
+@media (max-width:1000px){.ext-win-ico{display:inline}.ext-win-txt{display:none}}
+@media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}.ext-app-hdr{padding:9px 10px 9px 12px;gap:8px}.ext-app-icon{display:none}.ext-app-titlewrap{flex:1 1 80px;min-width:80px}.ext-app-titlewrap>div{min-width:0}.ext-app-title{font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ext-app-hdr .ext-app-sub{display:none}.ext-app-hdr-actions{flex:0 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.ext-app-hdr-actions::-webkit-scrollbar{display:none}.ext-app-hdr-actions .ext-app-btn{flex:none;white-space:nowrap;padding:6px 9px}.ext-win-ico{display:inline}.ext-win-txt{display:none}.ext-app-badges{padding:8px 12px 0}.ext-app-live{margin:8px 12px 0}.ext-app-tabs{padding:6px 8px 0}.ext-app-body{padding:12px}.ext-set-row{grid-template-columns:1fr;gap:8px}.ext-set-ctl{justify-content:flex-start}}
 `;
 
     // Promise-based dialog (Utils.confirmEx / alertEx / promptEx).

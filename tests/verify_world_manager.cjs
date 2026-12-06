@@ -1509,8 +1509,21 @@ const test = async (name, fn) => {
         const ui = await kernelOf(host).openUiApp('libra.lore.reranker', { scopeId: 'chat-main-01' });
         assert.strictEqual(ui.ok, true);
         const overlay = host.plugins.get('libra_lore_reranker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
-        assert.ok(overlay && overlay.innerHTML.includes('📚 로어 목록 · 핀') && overlay.innerHTML.includes('종탑 비밀'));
+        assert.ok(overlay && overlay.innerHTML.includes('📚 로어 목록') && overlay.innerHTML.includes('종탑 비밀'));
         assert.ok(overlay.innerHTML.includes('data-ext-change="lr-filter-q"') && overlay.innerHTML.includes('data-ext-action="lr-filter-mode"'), 'filter bar rendered');
+        // What goes in next, and why, is shown before the list.
+        assert.ok(overlay.innerHTML.includes('다음 응답에 넣을 로어') && overlay.innerHTML.includes('<b>종지기 조합</b><span class="lr-why is-pinned">📌 항상 넣기로 고정</span>'), 'picked lore listed with the reason');
+        assert.ok(overlay.innerHTML.includes('캐릭터 로어') && !overlay.innerHTML.includes('활성(hard'), 'plain source and status labels');
+        // One select per entry sets 자동 / 항상 넣기 / 빼기.
+        assert.ok(overlay.innerHTML.includes('data-ext-change="lr-pin-select" data-uid="l-guild"') && overlay.innerHTML.includes('<option value="force_on" selected>항상 넣기</option>'), 'pin select rendered');
+        await overlay.dispatch('change', { target: { type: 'select-one', value: 'force_off', closest: sel => (sel === '[data-ext-change]' ? { dataset: { uid: 'l-guild' }, getAttribute: k => (k === 'data-ext-change' ? 'lr-pin-select' : null), closest: () => null } : null) } });
+        assert.strictEqual(plain(await api.getPins({ scopeId: 'chat-main-01' }))['l-guild'], 'force_off', 'select changes the pin');
+        assert.ok(overlay.innerHTML.includes('<span class="lr-why is-out">빼 둠</span>'), 'excluded entry marked');
+        // The test tab ranks the picks instead of dumping the prompt.
+        await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'test', dataset: {} } : null) } });
+        const lrTestNode = { dataset: {}, getAttribute: k => (k === 'data-ext-action' ? 'lr-test' : null), closest: () => ({ querySelectorAll: () => [{ getAttribute: () => 'query', type: 'text', value: '종탑의 황금 열쇠' }] }) };
+        await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-action]' ? lrTestNode : null) } });
+        assert.ok(overlay.innerHTML.includes('결과: 넣을 로어') && overlay.innerHTML.includes('<ol class="lr-rank">') && overlay.innerHTML.includes('🔑 키워드 일치') && overlay.innerHTML.includes('AI에게 보내는 원문 보기'), 'test shows a ranked list');
         host.unload('libra_lore_reranker');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
@@ -1542,8 +1555,19 @@ const test = async (name, fn) => {
         assert.strictEqual(ui.ok, true);
         const overlay = host.plugins.get('libra_ooc_assistant').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
         assert.ok(overlay && overlay.innerHTML.includes('data-ext-action="ooc-quick"'), 'quick @기억 chips rendered');
+        assert.ok(overlay.innerHTML.includes('🔍 @기억 · 종탑 열쇠') && !overlay.innerHTML.includes('@기억 · @기억'), 'memory question shown once, without a doubled @기억');
         await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'pins', dataset: {} } : null) } });
-        assert.ok(overlay.innerHTML.includes('data-ext-action="ooc-edit-pin"') && overlay.innerHTML.includes('주입 미리보기'), 'inline pin editor & directive preview rendered');
+        assert.ok(overlay.innerHTML.includes('oa-pin-text') && overlay.innerHTML.includes('data-ext-action="ooc-edit-start"') && !overlay.innerHTML.includes('data-ext-action="ooc-edit-pin"'), 'pins read as text until 수정');
+        assert.ok(overlay.innerHTML.includes('주입 미리보기'), 'directive preview rendered');
+        const pinId = plain(await api.getState({ scopeId: 'chat-main-01' })).pins[0].id;
+        const pinBtn = action => {
+            const node = { dataset: { id: pinId }, getAttribute: k => ({ 'data-ext-action': action }[k] ?? null), closest: () => null };
+            return { type: 'button', closest: sel => (sel === '[data-ext-action]' ? node : null) };
+        };
+        await overlay.dispatch('click', { target: pinBtn('ooc-edit-start') });
+        assert.ok(overlay.innerHTML.includes('data-ext-action="ooc-edit-pin"') && overlay.innerHTML.includes('data-ext-action="ooc-edit-cancel"'), '수정 opens the editor');
+        await overlay.dispatch('click', { target: pinBtn('ooc-edit-cancel') });
+        assert.ok(!overlay.innerHTML.includes('data-ext-action="ooc-edit-pin"'), '취소 closes the editor');
         host.unload('libra_ooc_assistant');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
@@ -1582,9 +1606,19 @@ const test = async (name, fn) => {
         const ui = await kernelOf(host).openUiApp('libra.output.guard', { scopeId: 'chat-main-01' });
         assert.strictEqual(ui.ok, true);
         const overlay = host.plugins.get('libra_output_guard').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
-        assert.ok(overlay && overlay.innerHTML.includes('[Pattern Guard] 주입 미리보기') && overlay.innerHTML.includes('추적 고유명사'), 'pattern guard preview & entity chips rendered');
-        await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'settings', dataset: {} } : null) } });
-        assert.ok(overlay.innerHTML.includes('data-ext-action="og-save-entities"') && overlay.innerHTML.includes('name="extraEntityNames"'), 'extraEntityNames form rendered');
+        assert.ok(overlay && overlay.innerHTML.includes('🔁 반복 줄이기') && overlay.innerHTML.includes('[Pattern Guard]') && overlay.innerHTML.includes('조사를 고칠 이름'), 'pattern guard card & name chips rendered');
+        assert.ok(overlay.innerHTML.includes('og-kpi') && /반복도<\/span><b>\d+<small>\/10/.test(overlay.innerHTML), 'repetition score shown up top');
+        // The corrections made to the reply above are listed with what changed and when.
+        const ogLog = plain(await api.getAuditLog({ scopeId: 'chat-main-01' }));
+        const ogLast = ogLog[ogLog.length - 1];
+        assert.ok(ogLast && ogLast.at > 0 && ogLast.fixes.some(x => x.kind === 'particle' && x.changes.some(c => c.before === '에리스이' && c.after === '에리스가')), 'particle fix logged');
+        assert.ok(ogLast.fixes.some(x => x.kind === 'secret') && !JSON.stringify(ogLast).includes('비밀내용'), 'secret removal logged without its content');
+        assert.ok(overlay.innerHTML.includes('에리스이 → <b>에리스가</b>') && overlay.innerHTML.includes('오늘 '), 'log shows the change and its time');
+        // Rules live on the ⚙ 설정 page, built from the manifest.
+        await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-win-action]' ? { getAttribute: () => 'settings' } : null) } });
+        assert.ok(overlay.innerHTML.includes('data-ext-setting="extraEntityNames"') && overlay.innerHTML.includes('예: &quot;에리스이&quot; → &quot;에리스가&quot;'), 'settings page with descriptions');
+        await overlay.dispatch('change', { target: { type: 'text', value: '카엘, 아카데미', closest: sel => (sel === '[data-ext-setting]' ? { getAttribute: () => 'extraEntityNames' } : null) } });
+        assert.strictEqual(api.sanitize('카엘이 아카데미를 떠났다. 카엘가 웃었다.'), '카엘이 아카데미를 떠났다. 카엘이 웃었다.', 'names added on the settings page are used');
 
         host.unload('libra_output_guard');
         await waitFor(() => !host.replacers.some(r => r.plugin === 'libra_output_guard'), 2000, 'afterRequest replacer unregistered');
@@ -1608,6 +1642,27 @@ const test = async (name, fn) => {
         assert.strictEqual(ui.ok, true);
         const overlay = host.plugins.get('libra_input_writer').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
         assert.ok(overlay && overlay.innerHTML.includes('data-ext-action="iw-copy"') && overlay.innerHTML.includes('data-ext-action="iw-save-draft"') && overlay.innerHTML.includes('data-ext-action="iw-regen"'), 'copy/edit/regen controls rendered');
+        assert.ok(overlay.innerHTML.includes('data-ext-action="iw-send"') && overlay.innerHTML.includes('채팅으로 보내기'), 'send-to-chat button rendered');
+
+        // 채팅으로 보내기: the draft goes into the chat through risuai.sendChat and the app closes.
+        const doc = host.plugins.get('libra_input_writer').doc;
+        const appOverlay = () => doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const sendBtn = id => {
+            const node = { dataset: { id }, getAttribute: k => ({ 'data-ext-action': 'iw-send' }[k] ?? null), closest: () => null };
+            return { type: 'button', closest: sel => (sel === '[data-ext-action]' ? node : null) };
+        };
+        await overlay.dispatch('click', { target: sendBtn(res.id) });
+        await waitFor(() => host.sentChats.length === 1, 2000, 'draft sent to chat');
+        assert.strictEqual(host.sentChats[0].text, res.draft);
+        assert.strictEqual(host.sentChats[0].by, 'libra_input_writer');
+        assert.ok(!appOverlay(), 'app closes once the draft is sent');
+
+        // Permission refused: nothing is sent and the app comes back.
+        host.permissions.sendChat = false;
+        await kernelOf(host).openUiApp('libra.input.writer', { scopeId: 'chat-main-01' });
+        await appOverlay().dispatch('click', { target: sendBtn(res.id) });
+        await waitFor(() => Boolean(appOverlay()), 2000, 'app reopened after refusal');
+        assert.strictEqual(host.sentChats.length, 1, 'nothing sent without permission');
         host.unload('libra_input_writer');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
@@ -1633,7 +1688,23 @@ const test = async (name, fn) => {
         const ui = await kernelOf(host).openUiApp('libra.persona.linker', { scopeId: 'chat-main-01' });
         assert.strictEqual(ui.ok, true);
         const overlay = host.plugins.get('libra_persona_linker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
-        assert.ok(overlay && overlay.innerHTML.includes('name="appearance"') && overlay.innerHTML.includes('name="currentState"') && overlay.innerHTML.includes('주입 미리보기 ([Bound Persona])'), 'full edit fields & prompt preview rendered');
+        // The connected persona reads as a profile; the fields open only after ✏️ 편집.
+        assert.ok(overlay && overlay.innerHTML.includes('🪪 카엘') && overlay.innerHTML.includes('<dt>외모</dt>') && overlay.innerHTML.includes('data-ext-action="pl-edit-start"') && !overlay.innerHTML.includes('name="appearance"'), 'read-only profile rendered');
+        assert.ok(overlay.innerHTML.includes('주입 미리보기') && overlay.innerHTML.includes('[Bound Persona') && !overlay.innerHTML.includes('바인딩'), 'preview rendered, no "바인딩" wording');
+        const plBtn = (action, id = '', fields = []) => {
+            const node = { dataset: id ? { id } : {}, getAttribute: k => (k === 'data-ext-action' ? action : null), closest: () => (fields.length ? { querySelectorAll: () => fields } : null) };
+            return { type: 'button', closest: sel => (sel === '[data-ext-action]' ? node : null) };
+        };
+        await overlay.dispatch('click', { target: plBtn('pl-edit-start', p.id) });
+        assert.ok(overlay.innerHTML.includes('name="appearance"') && overlay.innerHTML.includes('name="currentState"') && overlay.innerHTML.includes('data-ext-action="pl-edit-cancel"'), 'full edit fields after 편집');
+        await overlay.dispatch('click', { target: plBtn('pl-edit-cancel') });
+        assert.ok(!overlay.innerHTML.includes('name="appearance"'), '취소 returns to the profile');
+        // Generating with the box unticked keeps the current connection.
+        const field = (name, value, type = 'text') => ({ getAttribute: () => name, type, value, checked: value === true });
+        await overlay.dispatch('click', { target: plBtn('pl-generate', '', [field('nameHint', '세린'), field('concept', '견습 마법사'), field('bindNow', false, 'checkbox')]) });
+        const plState = plain(await api.getState({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(plState.personas.length, 2, 'second persona made');
+        assert.strictEqual(plState.boundId, p.id, 'unticked box leaves the connection alone');
         await api.unbind({ scopeId: 'chat-main-01' });
         assert.strictEqual(plain(await api.getState({ scopeId: 'chat-main-01' })).boundId, '');
         host.unload('libra_persona_linker');
@@ -1670,6 +1741,7 @@ const test = async (name, fn) => {
         assert.ok(overlay && overlay.innerHTML.includes('유실된 메시지 미리보기') && overlay.innerHTML.includes('잃어버리면 안 되는 두 번째 응답') && overlay.innerHTML.includes('data-ext-action="cj-export"'), 'lost message preview & export rendered');
         const html = () => overlay.innerHTML;
         assert.ok(html().includes('data-ext-confirm="유실된 메시지 2건을'), 'restore asks first');
+        assert.ok(html().includes('⚠️ 유실 2건') && !html().includes('무결성 정상'), 'badge reports the loss');
         assert.ok(html().includes('data-ext-action="cj-clear"') && html().includes('data-ext-confirm="스냅샷 1건을 모두 지웁니다'), 'clearing the journal asks first');
 
         // Restore through the screen: the confirm card comes first; Escape and 취소 back out without touching the chat.
@@ -1695,6 +1767,7 @@ const test = async (name, fn) => {
         assert.strictEqual(chatLen(), 4);
         assert.strictEqual(host.mockChar.chats[0].message[3].data, '잃어버리면 안 되는 두 번째 응답');
         assert.ok(html().includes('채팅 끝부분 유실이 감지되지 않았습니다'), 'alert gone after restoring');
+        assert.ok(html().includes('끝부분 이상 없음'), 'badge clears once restored');
 
         // Nothing is missing any more: restoring again appends nothing.
         const again = plain(await api.restoreMissingTail({ scopeId: 'chat-main-01', snapshotId: snapId }));
@@ -1715,6 +1788,7 @@ const test = async (name, fn) => {
         assert.deepStrictEqual(plain(api.relationTo(rec1.snapshot.messages, host.mockChar.chats[0].message.slice(0, 1))), { status: 'missing', missingCount: 3, extraCount: 0 });
         await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'snaps', dataset: {} } : null) } });
         assert.ok(html().includes('지금 채팅과 내용이 달라 복구할 수 없음') && !html().includes('data-ext-action="cj-restore"'), 'a diverged snapshot offers no restore');
+        assert.ok(!html().includes('끝부분 이상 없음') && (html().includes('마지막 스냅샷 뒤로 내용이 바뀜') || html().includes('마지막 스냅샷보다')), 'badge does not call a diverged chat fine');
 
         host.unload('libra_chat_journal');
         await waitFor(() => !host.replacers.some(r => r.plugin === 'libra_chat_journal'), 2000, 'journal replacer unregistered');
@@ -1791,8 +1865,17 @@ const test = async (name, fn) => {
         await vdSelect(3);
         assert.ok(html().includes('최신 응답의 대본') && html().includes('따라와</div>'));
 
+        assert.ok(html().includes('data-ext-action="vd-play-seg"'), 'each line has its own play button');
+        assert.ok(!/<option[^>]*>[^<]*&lt;\/?i&gt;/.test(html()), 'turn previews show no <i> tags');
+        assert.ok(!/· (narration|dialogue|thought) ·/.test(html()), 'line kinds shown in Korean');
         await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'voices', dataset: {} } : null) } });
-        assert.ok(overlay.innerHTML.includes('name="pitch"') && overlay.innerHTML.includes('data-ext-action="vd-test-voice"') && overlay.innerHTML.includes('data-ext-action="vd-save-tts-cfg"'), 'pitch, voice test & TTS engine config rendered');
+        assert.ok(overlay.innerHTML.includes('name="pitch"') && overlay.innerHTML.includes('data-ext-action="vd-test-voice"') && overlay.innerHTML.includes('읽기 엔진: 브라우저 Web Speech'), 'pitch, voice test & engine info rendered');
+        const winBtn = which => ({ closest: sel => (sel === '[data-ext-win-action]' ? { getAttribute: () => which } : null) });
+        await overlay.dispatch('click', { target: winBtn('settings') });
+        assert.ok(html().includes('data-ext-setting="provider"') && html().includes('data-ext-setting="ttsEndpoint"') && !html().includes('name="pitch"'), '⚙ 설정 shows the settings page in place of the tabs');
+        await overlay.dispatch('change', { target: { type: 'select-one', value: 'openai', closest: sel => (sel === '[data-ext-setting]' ? { getAttribute: () => 'provider' } : null) } });
+        await overlay.dispatch('click', { target: winBtn('settings') });
+        assert.ok(html().includes('읽기 엔진: OpenAI 호환 TTS'), 'the setting took effect');
         host.unload('libra_voice_director');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
@@ -1944,6 +2027,47 @@ const test = async (name, fn) => {
 
         await doc.dispatchKey('Escape');
         await waitFor(() => !doc.body.children.includes(overlay), 2000, 'Escape closes the app');
+
+        // ⚙ 설정: a page built from the manifest settings takes the place of the tabs and saves on change.
+        let probeSdk = null;
+        await kernelOf(host).define({
+            id: 'test.shell.settings', name: 'Settings Probe', capabilities: ['ui:slot'],
+            settings: [
+                { key: 'mode', type: 'select', defaultValue: 'a', label: '모드', description: '모드 설명 문구', section: '기본', options: [{ value: 'a', label: '가' }, { value: 'b', label: '나' }] },
+                { key: 'limit', type: 'number', defaultValue: 3, min: 1, max: 9, label: '개수', section: '기본' },
+                { key: 'secret', type: 'boolean', defaultValue: false, label: '숨김 항목', hidden: true }
+            ]
+        }, (sdk) => {
+            probeSdk = sdk;
+            sdk.ui.registerApp({
+                settingsPage: true,
+                render: async () => ({ headerActions: [{ action: 'noop', label: '탭 동작' }], tabs: [{ id: 'main', label: '메인 탭', html: `<div>mode=${sdk.settings.getAll().mode}</div>` }] }),
+                onAction: async () => ({ ok: true })
+            });
+            return {};
+        });
+        await kernelOf(host).openUiApp('test.shell.settings', {});
+        const sOverlay = doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const sHtml = () => sOverlay.innerHTML;
+        assert.ok(sHtml().includes('data-ext-win-action="settings"') && sHtml().includes('mode=a') && sHtml().includes('탭 동작'), 'settings button next to the tabs');
+        const winBtn = which => ({ closest: sel => (sel === '[data-ext-win-action]' ? { getAttribute: () => which } : null) });
+        await sOverlay.dispatch('click', { target: winBtn('settings') });
+        assert.ok(sHtml().includes('data-ext-setting="mode"') && sHtml().includes('모드 설명 문구') && sHtml().includes('data-ext-setting="limit"') && sHtml().includes('max="9"'), 'settings page built from the manifest');
+        assert.ok(!sHtml().includes('data-ext-setting="secret"') && !sHtml().includes('탭 동작') && !sHtml().includes('mode=a'), 'hidden fields, tabs and tab actions stay out of the settings page');
+        const setChange = (key, value, type = 'select-one') => sOverlay.dispatch('change', { target: { type, value, closest: sel => (sel === '[data-ext-setting]' ? { getAttribute: () => key } : null) } });
+        await setChange('mode', 'b');
+        assert.strictEqual(probeSdk.settings.getAll().mode, 'b', 'select saved');
+        await setChange('limit', '42', 'number');
+        assert.strictEqual(Number(probeSdk.settings.getAll().limit), 9, 'out-of-range number kept within max');
+        await setChange('limit', 'abc', 'number');
+        assert.strictEqual(Number(probeSdk.settings.getAll().limit), 9, 'non-number refused');
+        await setChange('limit', '7', 'number');
+        assert.strictEqual(Number(probeSdk.settings.getAll().limit), 7, 'number saved');
+        await sOverlay.dispatch('click', { target: winBtn('settings') });
+        assert.ok(sHtml().includes('mode=b') && !sHtml().includes('data-ext-setting="mode"'), 'back to the tabs with the new value');
+        await kernelOf(host).openUiApp('test.shell.settings', { tab: '@settings' });
+        const sOverlay2 = doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(sOverlay2.innerHTML.includes('data-ext-setting="mode"'), "tab: '@settings' opens on the settings page");
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 

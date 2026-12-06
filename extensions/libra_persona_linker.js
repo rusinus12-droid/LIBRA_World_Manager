@@ -2,7 +2,7 @@
 //@display-name LIBRA Persona Linker
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.0.1
+//@version 1.1.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_persona_linker.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.3.0">
+  // <libra-link-sdk version="1.4.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -114,7 +114,29 @@
   .ext-app-confirm-card{width:min(400px,100%);background:#151922;border:1px solid #3b2e36;border-radius:14px;padding:18px;box-shadow:0 18px 44px rgba(0,0,0,.5)}
   .ext-app-confirm-msg{margin:0 0 16px;font-size:13.5px;line-height:1.6;white-space:pre-line}
   .ext-app-confirm-acts{display:flex;justify-content:flex-end;gap:8px}
-  @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}}
+  .ext-win-ico{display:none}
+  .ext-app-live.is-idle{padding:6px 12px}
+  .ext-live-row.is-idle{display:flex;align-items:center;gap:8px;padding:0}
+  .ext-live-row.is-idle .ext-live-title{flex:0 1 auto;min-width:0}
+  .ext-live-row.is-idle .ext-live-state{flex:0 1 auto;min-width:0}
+  .ext-live-row.is-idle .ext-live-apply{margin-left:auto;flex:none}
+  .ext-set{max-width:760px;margin:0 auto}
+  .ext-set-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px}.ext-set-top strong{font-size:14.5px}
+  .ext-set-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,240px);gap:14px;align-items:center;padding:10px 0;border-top:1px dashed #232836}
+  .ext-app-card h4+.ext-set-row{border-top:0;padding-top:2px}
+  .ext-set-row.is-wide{grid-template-columns:1fr;gap:8px}
+  .ext-set-label{font-size:13px;font-weight:600}.ext-set-desc{font-size:11.5px;color:#7d8597;margin-top:3px;line-height:1.5}
+  .ext-set-ctl{display:flex;justify-content:flex-end;min-width:0}.ext-set-row.is-wide .ext-set-ctl{justify-content:stretch}
+  .ext-set-ctl textarea.ext-app-input{min-height:64px;resize:vertical}
+  .ext-switch{position:relative;display:inline-block;width:40px;height:22px;flex:none}
+  .ext-switch input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+  .ext-switch span{position:absolute;inset:0;border-radius:999px;background:#2a3040;transition:background .15s;pointer-events:none}
+  .ext-switch span::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#e8eaf0;transition:transform .15s}
+  .ext-switch input:checked+span{background:var(--ext-accent)}.ext-switch input:checked+span::after{transform:translateX(18px)}
+  .ext-switch input:focus-visible+span{box-shadow:0 0 0 3px color-mix(in srgb,var(--ext-accent) 45%,transparent)}
+  .ext-set-foot{margin:4px 2px 0}
+  @media (max-width:1000px){.ext-win-ico{display:inline}.ext-win-txt{display:none}}
+  @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}.ext-app-hdr{padding:9px 10px 9px 12px;gap:8px}.ext-app-icon{display:none}.ext-app-titlewrap{flex:1 1 80px;min-width:80px}.ext-app-titlewrap>div{min-width:0}.ext-app-title{font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ext-app-hdr .ext-app-sub{display:none}.ext-app-hdr-actions{flex:0 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.ext-app-hdr-actions::-webkit-scrollbar{display:none}.ext-app-hdr-actions .ext-app-btn{flex:none;white-space:nowrap;padding:6px 9px}.ext-win-ico{display:inline}.ext-win-txt{display:none}.ext-app-badges{padding:8px 12px 0}.ext-app-live{margin:8px 12px 0}.ext-app-tabs{padding:6px 8px 0}.ext-app-body{padding:12px}.ext-set-row{grid-template-columns:1fr;gap:8px}.ext-set-ctl{justify-content:flex-start}}
   `;/*</app-shell-css>*/
 
       const api = () => {
@@ -350,12 +372,20 @@
               const secs = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}초`;
               const ago = (ms) => (ms < 60000 ? '방금' : (ms < 3600000 ? `${Math.floor(ms / 60000)}분 전` : `${Math.floor(ms / 3600000)}시간 전`));
               const act = snap?.active || [];
-              const rec = (snap?.recent || []).filter(r => t - r.endedAt < 30 * 60000).slice(0, act.length ? 2 : 3);
-              if (!act.length && !rec.length) return '';
-              const running = act.map(a => `<div class="ext-live-row is-run"><span class="ext-live-dot"></span><span class="ext-live-title">${esc(a.title)}</span><span class="ext-live-state">AI 응답 기다리는 중</span><span class="ext-live-time">${secs(t - a.startedAt)}</span></div><div class="ext-live-bar"><i></i></div>`).join('');
-              const done = rec.map(r => `<div class="ext-live-row ${r.ok ? 'is-ok' : 'is-err'}"><span class="ext-live-ico">${r.ok ? '✓' : '✕'}</span><span class="ext-live-title">${esc(r.title)}</span><span class="ext-live-state">${r.ok ? '완료' : esc(r.error)}</span><span class="ext-live-time">${secs(r.ms)} · ${ago(t - r.endedAt)}</span></div>`).join('');
-              const apply = !act.length && snap?.stale ? '<button type="button" class="ext-app-btn ext-live-apply" data-ext-win-action="refresh">↻ 결과 반영</button>' : '';
-              return `<div class="ext-live-hd"><span class="ext-live-label">🧠 AI 분석</span><span class="ext-live-count${act.length ? ' is-run' : ''}">${act.length ? `진행 중 ${act.length}건` : '대기 중'}</span>${apply}</div>${running}${done}`;
+              if (act.length) {
+                  const running = act.map(a => `<div class="ext-live-row is-run"><span class="ext-live-dot"></span><span class="ext-live-title">${esc(a.title)}</span><span class="ext-live-state">AI 응답 기다리는 중</span><span class="ext-live-time">${secs(t - a.startedAt)}</span></div><div class="ext-live-bar"><i></i></div>`).join('');
+                  return `<div class="ext-live-hd"><span class="ext-live-label">🧠 AI 분석</span><span class="ext-live-count is-run">진행 중 ${act.length}건</span></div>${running}`;
+              }
+              // Idle: one line for the latest result. A success fades after 2 minutes, a failure after 10;
+              // results the screen has not shown yet stay until "결과 반영".
+              const recent = snap?.recent || [];
+              const last = recent[0];
+              if (!last) return '';
+              const age = t - last.endedAt;
+              if (!snap?.stale && age > (last.ok ? 2 : 10) * 60000) return '';
+              const more = recent.filter(r => t - r.endedAt < 2 * 60000).length - 1;
+              const apply = snap?.stale ? '<button type="button" class="ext-app-btn ext-live-apply" data-ext-win-action="refresh">↻ 결과 반영</button>' : '';
+              return `<div class="ext-live-row ${last.ok ? 'is-ok' : 'is-err'} is-idle"><span class="ext-live-ico">${last.ok ? '✓' : '✕'}</span><span class="ext-live-title">🧠 ${esc(last.title)}</span><span class="ext-live-state">${last.ok ? '완료' : esc(last.error)}${more > 0 ? ` · 외 ${more}건` : ''}</span><span class="ext-live-time">${secs(last.ms)} · ${ago(age)}</span>${apply}</div>`;
           };
           // Repaints only the panel, once a second while something runs; the rest of the app is left alone.
           const bindAiLive = (activity, getRoot, esc) => {
@@ -365,7 +395,7 @@
                   if (node) {
                       const snap = activity.snapshot();
                       node.innerHTML = aiLiveHtml(snap, esc);
-                      node.className = `ext-app-live${snap.active.length ? ' is-run' : ''}`;
+                      node.className = `ext-app-live${snap.active.length ? ' is-run' : ' is-idle'}`;
                   }
                   if (activity.busy() && !timer) timer = setInterval(paint, 1000);
                   if (!activity.busy() && timer) { clearInterval(timer); timer = null; }
@@ -389,7 +419,56 @@
               //   data-ext-confirm="message" (+ data-ext-confirm-label): ask before running the action;
               //     header actions take { confirm, confirmLabel, danger }
               //   while an action runs, the same button (same action and data-*) is busy and ignores clicks
+              //   registerApp({ settingsPage: true }): "⚙ 설정" in the top bar opens a page built from manifest.settings
+              //     (label, description, section, type, options, min/max); controls carry data-ext-setting="key"
               const confirmHtml = (c) => (c ? `<div class="ext-app-confirm-card" role="alertdialog" aria-modal="true"><p class="ext-app-confirm-msg">${esc(c.message)}</p><div class="ext-app-confirm-acts"><button type="button" class="ext-app-btn" data-ext-confirm-cancel="1">취소</button><button type="button" class="ext-app-btn danger-solid" data-ext-confirm-ok="1">${esc(c.label || '확인')}</button></div></div>` : '');
+              const settingsPageHtml = (schema, values, esc) => {
+                  const fields = (Array.isArray(schema) ? schema : []).filter(f => f && f.key && !f.hidden);
+                  if (!fields.length) return '<div class="ext-app-card">바꿀 수 있는 설정이 없습니다.</div>';
+                  const sections = [];
+                  for (const f of fields) {
+                      const name = String(f.section || '일반');
+                      let sec = sections.find(x => x.name === name);
+                      if (!sec) { sec = { name, fields: [] }; sections.push(sec); }
+                      sec.fields.push(f);
+                  }
+                  const has = v => v !== undefined && v !== null && v !== '';
+                  const control = (f) => {
+                      const v = values && Object.prototype.hasOwnProperty.call(values, f.key) ? values[f.key] : f.defaultValue;
+                      const type = String(f.type || 'string').toLowerCase();
+                      const attr = `data-ext-setting="${esc(f.key)}" aria-label="${esc(f.label || f.key)}"`;
+                      if (type === 'boolean') return `<label class="ext-switch"><input type="checkbox" ${attr}${v === true || v === 'true' ? ' checked' : ''}><span></span></label>`;
+                      if (type === 'select') {
+                          return `<select class="ext-app-select" ${attr}>${(Array.isArray(f.options) ? f.options : []).map((o) => {
+                              const ov = o && typeof o === 'object' ? o.value : o;
+                              const ol = o && typeof o === 'object' ? (o.label ?? o.value) : o;
+                              return `<option value="${esc(ov)}"${String(ov) === String(v) ? ' selected' : ''}>${esc(ol)}</option>`;
+                          }).join('')}</select>`;
+                      }
+                      if (type === 'number') return `<input class="ext-app-input" type="number" ${attr} value="${esc(v)}"${has(f.min) ? ` min="${esc(f.min)}"` : ''}${has(f.max) ? ` max="${esc(f.max)}"` : ''}${has(f.step) ? ` step="${esc(f.step)}"` : ''}>`;
+                      if (type === 'textarea') return `<textarea class="ext-app-input" ${attr}${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>${esc(v)}</textarea>`;
+                      return `<input class="ext-app-input" type="text" ${attr} value="${esc(v)}"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>`;
+                  };
+                  const wide = f => ['textarea'].includes(String(f.type || '').toLowerCase()) || f.wide === true;
+                  return `<div class="ext-set"><div class="ext-set-top"><strong>⚙ 설정</strong><button type="button" class="ext-app-btn" data-ext-win-action="settings">← 돌아가기</button></div>${sections.map(sec => `<div class="ext-app-card"><h4>${esc(sec.name)}</h4>${sec.fields.map(f => `<div class="ext-set-row${wide(f) ? ' is-wide' : ''}"><div class="ext-set-text"><div class="ext-set-label">${esc(f.label || f.key)}</div>${f.description ? `<div class="ext-set-desc">${esc(f.description)}</div>` : ''}</div><div class="ext-set-ctl">${control(f)}</div></div>`).join('')}</div>`).join('')}<p class="ext-app-sub ext-set-foot">바꾸면 바로 저장됩니다. LIBRA 허브의 확장 설정과 같은 값입니다.</p></div>`;
+              };
+              const settingValueFrom = (field, t) => {
+                  const type = String(field?.type || 'string').toLowerCase();
+                  if (type === 'boolean') return { ok: true, value: Boolean(t?.checked) };
+                  if (type === 'number') {
+                      const raw = String(t?.value ?? '').trim();
+                      const n = Number(raw);
+                      if (!raw || !Number.isFinite(n)) return { ok: false, error: '숫자를 입력하세요.' };
+                      const lim = v => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+                      const lo = lim(field.min);
+                      const hi = lim(field.max);
+                      return { ok: true, value: Math.min(hi ?? Infinity, Math.max(lo ?? -Infinity, n)) };
+                  }
+                  return { ok: true, value: String(t?.value ?? '') };
+              };
+              const winButtonsHtml = (hasSettings, settingsOpen) => `${hasSettings ? `<button type="button" class="ext-app-btn${settingsOpen ? ' is-active' : ''}" data-ext-win-action="settings" title="설정" aria-label="설정"><span class="ext-win-ico" aria-hidden="true">⚙</span><span class="ext-win-txt">⚙ 설정</span></button>` : ''}<button type="button" class="ext-app-btn" data-ext-win-action="refresh" title="새로고침" aria-label="새로고침"><span class="ext-win-ico" aria-hidden="true">↻</span><span class="ext-win-txt">새로고침</span></button><button type="button" class="ext-app-btn" data-ext-win-action="open-main" title="LIBRA 허브로" aria-label="LIBRA 허브로"><span class="ext-win-ico" aria-hidden="true">←</span><span class="ext-win-txt">← LIBRA</span></button><button type="button" class="ext-app-btn" data-ext-win-action="close" title="닫기" aria-label="닫기">✕</button>`;
+              const settingsSchema = () => (Array.isArray(manifest.settings) ? manifest.settings : (Array.isArray(manifest.argsSchema) ? manifest.argsSchema : [])).filter(f => f && f.key);
+              const hasSettingsPage = () => Boolean(appSpec?.settingsPage) && settingsSchema().length > 0;
               const actionKey = (action, node) => `${action}|${Object.entries(node?.dataset || {}).filter(([k]) => !String(k).startsWith('ext')).map(([k, v]) => `${k}=${v}`).sort().join('&')}`;
               const markBusy = (node, on) => {
                   if (!node) return;
@@ -471,23 +550,24 @@
                   const scrollMemo = memoScroll(el);
                   const liveSnap = aiActivity.snapshot();
                   aiActivity.clearStale();
+                  const hasSettings = hasSettingsPage();
+                  const settingsOpen = hasSettings && Boolean(appState.settingsOpen);
+                  const pageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
                   el.innerHTML = `<style>${APP_SHELL_CSS}</style>
                       <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                           <div class="ext-app-hdr">
                               <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
                                   <div><div class="ext-app-title">${esc(view.title || appSpec.title || manifest.name || extId)}</div>${appSpec.subtitle ? `<div class="ext-app-sub">${esc(appSpec.subtitle)}</div>` : ''}</div></div>
                               <div class="ext-app-hdr-actions">
-                                  ${headerActionsHtml(view)}
-                                  <button type="button" class="ext-app-btn" data-ext-win-action="refresh">새로고침</button>
-                                  <button type="button" class="ext-app-btn" data-ext-win-action="open-main">← LIBRA</button>
-                                  <button type="button" class="ext-app-btn" data-ext-win-action="close" aria-label="닫기">✕</button>
+                                  ${settingsOpen ? '' : headerActionsHtml(view)}
+                                  ${winButtonsHtml(hasSettings, settingsOpen)}
                               </div>
                           </div>
                           ${connected ? '' : '<div class="ext-app-badges"><span class="ext-app-badge">LIBRA 본체와 연결되지 않음 · 저장된 데이터만 표시</span></div>'}
                           ${badges.length ? `<div class="ext-app-badges">${badges.map(b => `<span class="ext-app-badge">${esc(b)}</span>`).join('')}</div>` : ''}
-                          <div class="ext-app-live${liveSnap.active.length ? ' is-run' : ''}" data-ext-live="ai">${aiLiveHtml(liveSnap, esc)}</div>
-                          ${tabs.length ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === active ? ' is-active' : ''}" data-ext-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>` : ''}
-                          <div class="ext-app-body${view.flush ? ' is-flush' : ''}" data-ext-scroll="@body:${esc(active)}">${body}</div>
+                          <div class="ext-app-live${liveSnap.active.length ? ' is-run' : ' is-idle'}" data-ext-live="ai">${aiLiveHtml(liveSnap, esc)}</div>
+                          ${tabs.length && !settingsOpen ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === active ? ' is-active' : ''}" data-ext-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>` : ''}
+                          <div class="ext-app-body${view.flush && !settingsOpen ? ' is-flush' : ''}" data-ext-scroll="${settingsOpen ? '@settings' : `@body:${esc(active)}`}">${pageBody}</div>
                           ${view.footerHtml ? `<div class="ext-app-footer">${view.footerHtml}</div>` : ''}
                           <div class="ext-app-toast" data-ext-toast="1"></div>
                           <div class="ext-app-confirm${appState.confirm ? ' is-on' : ''}" data-ext-confirm-box="1">${confirmHtml(appState.confirm)}</div>
@@ -530,6 +610,12 @@
                   const win = t?.closest?.('[data-ext-win-action]')?.getAttribute?.('data-ext-win-action') || '';
                   if (win === 'close') { await close(); return; }
                   if (win === 'refresh') { await render(appState.activeTab); return; }
+                  if (win === 'settings') {
+                      appState.settingsOpen = !appState.settingsOpen;
+                      appState.confirm = null;
+                      await render(appState.activeTab);
+                      return;
+                  }
                   if (win === 'open-main') {
                       await close();
                       request('ui.openHub', ['extensions'], 4000).catch(() => {});
@@ -569,8 +655,20 @@
                   try { await runAction(action, payload); } finally { st.busy.delete(key); markBusy(node, false); }
               };
               const onChange = async (event) => {
-                  if (!appState || typeof appSpec?.onAction !== 'function') return;
+                  if (!appState) return;
                   const t = event?.target;
+                  // Controls on the built-in settings page save straight to this extension's settings.
+                  const setKey = t?.closest?.('[data-ext-setting]')?.getAttribute?.('data-ext-setting') || '';
+                  if (setKey) {
+                      const field = settingsSchema().find(f => f.key === setKey);
+                      if (!field) return;
+                      const res = settingValueFrom(field, t);
+                      if (res.ok) await settingsApi.set(setKey, res.value);
+                      if (appState) await render(appState.activeTab || '');
+                      toast(res.ok ? `⚙ ${field.label || field.key}: 저장했습니다.` : `⚠️ ${field.label || field.key}: ${res.error}`);
+                      return;
+                  }
+                  if (typeof appSpec?.onAction !== 'function') return;
                   const node = t?.closest?.('[data-ext-change]');
                   const action = node?.getAttribute?.('data-ext-change') || '';
                   if (!action) return;
@@ -599,7 +697,7 @@
                       void close();
                   };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
-                  appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set() };
+                  appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set(), settingsOpen: ctx?.tab === '@settings' && hasSettingsPage() };
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
@@ -894,7 +992,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.persona.linker';
-  const PLUGIN_VERSION = '1.0.1';
+  const PLUGIN_VERSION = '1.1.0';
   const PL_CSS = `
     .pl-wrap{display:flex;flex-direction:column;gap:12px}
     .pl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
@@ -903,7 +1001,23 @@
     .pl-item.is-bound{border-color:rgba(134,163,255,.55)}
     .pl-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
     .pl-pre{margin:0;background:#0c0f15;border:1px solid #232836;border-radius:10px;padding:10px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;color:#cfd5e3}
+    .pl-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+    .pl-name{font-size:17px;font-weight:800;color:#e8eaf0}
+    .pl-fields{display:grid;grid-template-columns:88px 1fr;gap:8px 12px;margin:0;font-size:13px;line-height:1.55}
+    .pl-fields dt{color:#9aa2b3;font-weight:700}
+    .pl-fields dd{margin:0;white-space:pre-wrap;color:#e8eaf0}
+    .pl-fields dd.is-empty{color:#6f7686}
+    .pl-check{display:flex;align-items:center;gap:8px;font-size:13px;margin-top:10px;cursor:pointer}
+    @media (max-width:520px){.pl-fields{grid-template-columns:1fr}.pl-fields dt{margin-top:4px}}
   `;
+  const FIELD_LABEL = { name: '이름', role: '역할', appearance: '외모', personality: '성격', background: '배경', relationships: '관계', currentState: '현재 상태' };
+  const fmtDate = (ts) => {
+    const n = Number(ts) || 0;
+    if (!n) return '';
+    const d = new Date(n);
+    const p = v => String(v).padStart(2, '0');
+    return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
 
   const getHostApi = () => (typeof risuai !== 'undefined' && risuai) || (typeof Risuai !== 'undefined' && Risuai) || null;
   const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -923,17 +1037,18 @@
     id: PLUGIN_ID,
     name: 'Persona Linker',
     version: PLUGIN_VERSION,
-    description: '기존 로어북과 LIBRA 장기기억을 함께 바탕으로 {{user}} 페르소나를 생성·동기화하고 현재 채팅에 바인딩합니다.',
+    description: '로어북과 LIBRA 장기기억을 바탕으로 {{user}} 페르소나를 만들고, 기억에 맞춰 관계와 현재 상태를 갱신해 지금 채팅에 연결합니다.',
     capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Persona Linker 사용', section: '일반' },
-      { key: 'injectBoundPersona', type: 'boolean', defaultValue: true, label: '바인딩된 페르소나를 읽기 전용 참고 블록으로 주입', section: '프롬프트' },
-      { key: 'useAI', type: 'boolean', defaultValue: true, label: 'AI 연결로 페르소나 자동 생성', section: '일반' },
+      { key: 'injectBoundPersona', type: 'boolean', defaultValue: true, label: '연결한 페르소나를 AI에게 참고로 보내기', description: 'AI가 {{user}}가 누구인지 참고만 하도록 보냅니다. {{user}}의 행동이나 대사를 대신 쓰지 말라는 말도 함께 보냅니다.', section: '일반' },
+      { key: 'useAI', type: 'boolean', defaultValue: true, label: 'AI로 페르소나 만들기', description: '끄면 AI를 부르지 않고 로어와 기억 내용을 그대로 모아 만듭니다.', section: '일반' },
     ],
   };
 
   const factory = (sdk) => {
     let stopped = false;
+    let editingId = '';
     const settings = () => sdk.settings.getAll();
     const resolveScope = async (ctx = {}) => {
       if (ctx?.scopeId) return String(ctx.scopeId);
@@ -1120,53 +1235,70 @@
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA Persona Linker',
-      subtitle: '로어북 + 장기기억 기반 페르소나 생성 및 바인딩',
+      subtitle: '로어와 기억으로 내 페르소나를 만들어 이 채팅에 연결합니다',
+      settingsPage: true,
       icon: '🪪',
       accent: '#a78bfa',
       order: 58,
       getBadge: async (ctx = {}) => {
         const st = await loadState(await resolveScope(ctx));
         const b = st.personas.find(p => p.id === st.boundId);
-        return b ? b.name : `보유 ${st.personas.length}`;
+        return b ? b.name : `페르소나 ${st.personas.length}`;
       },
       render: async (ctx = {}) => {
         const scopeId = await resolveScope(ctx);
         const st = await loadState(scopeId);
         const bound = st.personas.find(p => p.id === st.boundId) || null;
 
-        const boundHtml = `<div class="pl-wrap">
-          <div class="ext-app-card" data-ext-form="pl-gen">
-            <h4>✨ 로어북 + 장기기억으로 페르소나 생성</h4>
+        const fields = ['appearance', 'personality', 'background', 'relationships', 'currentState'];
+        const genHtml = `<div class="ext-app-card" data-ext-form="pl-gen">
+            <h4>✨ 로어와 기억으로 새 페르소나 만들기</h4>
             <div class="pl-grid">
-              <label>이름 힌트<input class="ext-app-input" name="nameHint" placeholder="예: 카엘"></label>
-              <label>역할 / 컨셉<input class="ext-app-input" name="concept" placeholder="예: 종탑의 비밀을 쫓는 기록관"></label>
+              <label>이름 <span class="ext-app-sub">비우면 AI가 정합니다</span><input class="ext-app-input" name="nameHint" placeholder="예: 카엘"></label>
+              <label>역할·컨셉<input class="ext-app-input" name="concept" placeholder="예: 종탑의 비밀을 쫓는 기록관"></label>
             </div>
+            <label class="pl-check"><input type="checkbox" name="bindNow" checked> 만든 뒤 바로 이 채팅에 연결</label>
             <div class="pl-row" style="margin-top:10px">
-              <button type="button" class="ext-app-btn primary" data-ext-action="pl-generate">🤖 생성 및 즉시 바인딩</button>
-              ${bound ? '<button type="button" class="ext-app-btn" data-ext-action="pl-sync">🔄 기억으로 상태 동기화</button>' : ''}
+              <button type="button" class="ext-app-btn primary" data-ext-action="pl-generate">🤖 만들기</button>
             </div>
-          </div>
-          ${bound ? `<div class="ext-app-card" data-ext-form="pl-edit">
-            <h4>🪪 현재 바인딩됨: ${escHtml(bound.name)}</h4>
+          </div>`;
+
+        const profileHtml = bound ? `<div class="ext-app-card">
+            <div class="pl-head">
+              <div><div class="pl-name">🪪 ${escHtml(bound.name)}</div><div class="ext-app-sub">${bound.role ? `${escHtml(bound.role)} · ` : ''}이 채팅에 연결됨${bound.updatedAt ? ` · ${escHtml(fmtDate(bound.updatedAt))} 갱신` : ''}</div></div>
+              <div class="pl-row">
+                <button type="button" class="ext-app-btn" data-ext-action="pl-edit-start" data-id="${escHtml(bound.id)}">✏️ 편집</button>
+                <button type="button" class="ext-app-btn" data-ext-action="pl-sync" title="장기기억을 보고 관계와 현재 상태를 다시 씁니다">🔄 기억으로 지금 상태 갱신</button>
+                <button type="button" class="ext-app-btn" data-ext-action="pl-unbind">연결 해제</button>
+              </div>
+            </div>
+            <dl class="pl-fields">${fields.map(k => `<dt>${FIELD_LABEL[k]}</dt><dd${bound[k] ? '' : ' class="is-empty"'}>${escHtml(bound[k] || '비어 있음')}</dd>`).join('')}</dl>
+          </div>` : '';
+
+        const editHtml = bound ? `<div class="ext-app-card" data-ext-form="pl-edit">
+            <h4>✏️ ${escHtml(bound.name)} 편집</h4>
             <input type="hidden" name="id" value="${escHtml(bound.id)}">
             <div class="pl-grid">
               <label>이름<input class="ext-app-input" name="name" value="${escHtml(bound.name)}"></label>
               <label>역할<input class="ext-app-input" name="role" value="${escHtml(bound.role)}"></label>
             </div>
-            <label style="display:block;margin-top:8px">외모 (appearance)<textarea class="pl-area" name="appearance">${escHtml(bound.appearance)}</textarea></label>
-            <label style="display:block;margin-top:8px">성격<textarea class="pl-area" name="personality">${escHtml(bound.personality)}</textarea></label>
-            <label style="display:block;margin-top:8px">배경<textarea class="pl-area" name="background">${escHtml(bound.background)}</textarea></label>
-            <label style="display:block;margin-top:8px">관계<textarea class="pl-area" name="relationships">${escHtml(bound.relationships)}</textarea></label>
-            <label style="display:block;margin-top:8px">현재 상태 (currentState)<textarea class="pl-area" name="currentState">${escHtml(bound.currentState)}</textarea></label>
+            ${fields.map(k => `<label style="display:block;margin-top:8px">${FIELD_LABEL[k]}<textarea class="pl-area" name="${k}">${escHtml(bound[k])}</textarea></label>`).join('')}
             <div class="pl-row" style="margin-top:10px">
               <button type="button" class="ext-app-btn primary" data-ext-action="pl-save" data-id="${escHtml(bound.id)}">저장</button>
-              <button type="button" class="ext-app-btn" data-ext-action="pl-unbind">바인딩 해제</button>
+              <button type="button" class="ext-app-btn" data-ext-action="pl-edit-cancel">취소</button>
             </div>
-          </div>
+          </div>` : '';
+
+        const boundHtml = `<div class="pl-wrap">
+          ${bound
+            ? `${editingId === bound.id ? editHtml : profileHtml}
           <div class="ext-app-card">
-            <h4>📎 주입 미리보기 ([Bound Persona])</h4>
+            <h4>📎 주입 미리보기 <span class="ext-app-sub">AI에게 참고용으로 보내는 내용</span></h4>
+            ${settings().injectBoundPersona === false ? '<div class="ext-app-sub" style="margin-bottom:6px">⚙ 설정에서 보내기를 꺼 두어 지금은 보내지 않습니다.</div>' : ''}
             <pre class="pl-pre">${escHtml(buildPromptBlock(bound))}</pre>
-          </div>` : '<div class="ext-app-card">현재 이 채팅에 바인딩된 페르소나가 없습니다.</div>'}
+          </div>`
+            : `<div class="ext-app-card">이 채팅에 연결한 페르소나가 없습니다. 아래에서 만들거나 "페르소나 목록"에서 연결하세요.</div>`}
+          ${genHtml}
         </div>`;
 
         const listHtml = `<div class="pl-wrap">
@@ -1174,18 +1306,18 @@
             <div class="pl-row" style="justify-content:space-between">
               <strong>${escHtml(p.name)}${p.role ? ` · ${escHtml(p.role)}` : ''}</strong>
               <div class="pl-row">
-                ${p.id === st.boundId ? '<span class="ext-app-badge">바인딩됨</span>' : `<button type="button" class="ext-app-btn primary" data-ext-action="pl-bind" data-id="${escHtml(p.id)}">바인딩</button>`}
-                <button type="button" class="ext-app-btn danger" data-ext-action="pl-delete" data-id="${escHtml(p.id)}" data-ext-confirm="페르소나 '${escHtml(p.name)}'을(를) 삭제합니다.${p.id === st.boundId ? ' 이 채팅의 바인딩도 풀립니다.' : ''} 되돌릴 수 없습니다." data-ext-confirm-label="삭제">삭제</button>
+                ${p.id === st.boundId ? '<span class="ext-app-badge">이 채팅에 연결됨</span>' : `<button type="button" class="ext-app-btn primary" data-ext-action="pl-bind" data-id="${escHtml(p.id)}">이 채팅에 연결</button>`}
+                <button type="button" class="ext-app-btn danger" data-ext-action="pl-delete" data-id="${escHtml(p.id)}" data-ext-confirm="페르소나 '${escHtml(p.name)}'을(를) 지웁니다.${p.id === st.boundId ? ' 이 채팅과의 연결도 풀립니다.' : ''} 되돌릴 수 없습니다." data-ext-confirm-label="지우기">삭제</button>
               </div>
             </div>
             <div class="ext-app-sub" style="margin-top:6px">${escHtml(p.background || p.personality || '')}</div>
-          </div>`).join('') : '<div class="ext-app-card">생성된 페르소나가 없습니다.</div>'}
+          </div>`).join('') : '<div class="ext-app-card">아직 만든 페르소나가 없습니다.</div>'}
         </div>`;
 
         return {
-          headerBadges: [bound ? `바인딩: ${bound.name}` : '미바인딩', `보유 ${st.personas.length}건`],
+          headerBadges: [bound ? `연결됨: ${bound.name}` : '연결 안 됨', `페르소나 ${st.personas.length}개`],
           tabs: [
-            { id: 'bound', label: '🪪 바인딩된 페르소나', html: `<style>${PL_CSS}</style>${boundHtml}` },
+            { id: 'bound', label: '🪪 이 채팅의 페르소나', html: `<style>${PL_CSS}</style>${boundHtml}` },
             { id: 'list', label: '📂 페르소나 목록', html: `<style>${PL_CSS}</style>${listHtml}` },
           ],
         };
@@ -1193,28 +1325,43 @@
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await resolveScope(ctx);
         if (action === 'pl-generate') {
-          const p = await generate({ scopeId, nameHint: payload.nameHint, concept: payload.concept, bindNow: true });
-          return { ok: true, toast: `🪪 페르소나 생성 · 바인딩: ${p.name}` };
+          // The checkbox is on unless the user turned it off.
+          const bindNow = payload.bindNow !== false && payload.bindNow !== 'false';
+          const p = await generate({ scopeId, nameHint: payload.nameHint, concept: payload.concept, bindNow });
+          editingId = '';
+          return { ok: true, toast: bindNow ? `🪪 '${p.name}'을(를) 만들어 이 채팅에 연결했습니다.` : `🪪 '${p.name}'을(를) 만들었습니다. 목록에서 연결할 수 있습니다.` };
         }
         if (action === 'pl-sync') {
           const p = await syncFromMemory({ scopeId });
-          return p ? { ok: true, toast: '🔄 장기기억 기준으로 페르소나 상태를 동기화했습니다.' } : { ok: false, toast: '바인딩된 페르소나가 없습니다.' };
+          return p ? { ok: true, toast: '🔄 기억을 보고 관계와 현재 상태를 갱신했습니다.' } : { ok: false, toast: '이 채팅에 연결한 페르소나가 없습니다.' };
+        }
+        if (action === 'pl-edit-start') {
+          editingId = String(payload.id || '');
+          return { ok: true };
+        }
+        if (action === 'pl-edit-cancel') {
+          editingId = '';
+          return { ok: true };
         }
         if (action === 'pl-save') {
-          await savePersona({ ...payload, id: payload.id || payload.id }, { scopeId });
+          await savePersona({ ...payload, id: payload.id }, { scopeId });
+          editingId = '';
           return { ok: true, toast: '💾 페르소나를 저장했습니다.' };
         }
         if (action === 'pl-bind') {
           await bind(payload.id, { scopeId });
-          return { ok: true, toast: '🪪 페르소나를 바인딩했습니다.' };
+          editingId = '';
+          return { ok: true, toast: '🪪 이 채팅에 연결했습니다.' };
         }
         if (action === 'pl-unbind') {
           await unbind({ scopeId });
-          return { ok: true, toast: '해제했습니다.' };
+          editingId = '';
+          return { ok: true, toast: '연결을 해제했습니다. 페르소나는 목록에 남아 있습니다.' };
         }
         if (action === 'pl-delete') {
           await deletePersona(payload.id, { scopeId });
-          return { ok: true, toast: '🗑 삭제했습니다.' };
+          if (editingId === payload.id) editingId = '';
+          return { ok: true, toast: '🗑 지웠습니다.' };
         }
         return { ok: false, refresh: false };
       },

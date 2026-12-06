@@ -2,7 +2,7 @@
 //@display-name LIBRA Theme Studio
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.0.1
+//@version 1.0.2
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_theme_studio.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.3.0">
+  // <libra-link-sdk version="1.4.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -114,7 +114,29 @@
   .ext-app-confirm-card{width:min(400px,100%);background:#151922;border:1px solid #3b2e36;border-radius:14px;padding:18px;box-shadow:0 18px 44px rgba(0,0,0,.5)}
   .ext-app-confirm-msg{margin:0 0 16px;font-size:13.5px;line-height:1.6;white-space:pre-line}
   .ext-app-confirm-acts{display:flex;justify-content:flex-end;gap:8px}
-  @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}}
+  .ext-win-ico{display:none}
+  .ext-app-live.is-idle{padding:6px 12px}
+  .ext-live-row.is-idle{display:flex;align-items:center;gap:8px;padding:0}
+  .ext-live-row.is-idle .ext-live-title{flex:0 1 auto;min-width:0}
+  .ext-live-row.is-idle .ext-live-state{flex:0 1 auto;min-width:0}
+  .ext-live-row.is-idle .ext-live-apply{margin-left:auto;flex:none}
+  .ext-set{max-width:760px;margin:0 auto}
+  .ext-set-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px}.ext-set-top strong{font-size:14.5px}
+  .ext-set-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,240px);gap:14px;align-items:center;padding:10px 0;border-top:1px dashed #232836}
+  .ext-app-card h4+.ext-set-row{border-top:0;padding-top:2px}
+  .ext-set-row.is-wide{grid-template-columns:1fr;gap:8px}
+  .ext-set-label{font-size:13px;font-weight:600}.ext-set-desc{font-size:11.5px;color:#7d8597;margin-top:3px;line-height:1.5}
+  .ext-set-ctl{display:flex;justify-content:flex-end;min-width:0}.ext-set-row.is-wide .ext-set-ctl{justify-content:stretch}
+  .ext-set-ctl textarea.ext-app-input{min-height:64px;resize:vertical}
+  .ext-switch{position:relative;display:inline-block;width:40px;height:22px;flex:none}
+  .ext-switch input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+  .ext-switch span{position:absolute;inset:0;border-radius:999px;background:#2a3040;transition:background .15s;pointer-events:none}
+  .ext-switch span::after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#e8eaf0;transition:transform .15s}
+  .ext-switch input:checked+span{background:var(--ext-accent)}.ext-switch input:checked+span::after{transform:translateX(18px)}
+  .ext-switch input:focus-visible+span{box-shadow:0 0 0 3px color-mix(in srgb,var(--ext-accent) 45%,transparent)}
+  .ext-set-foot{margin:4px 2px 0}
+  @media (max-width:1000px){.ext-win-ico{display:inline}.ext-win-txt{display:none}}
+  @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}.ext-app-hdr{padding:9px 10px 9px 12px;gap:8px}.ext-app-icon{display:none}.ext-app-titlewrap{flex:1 1 80px;min-width:80px}.ext-app-titlewrap>div{min-width:0}.ext-app-title{font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ext-app-hdr .ext-app-sub{display:none}.ext-app-hdr-actions{flex:0 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.ext-app-hdr-actions::-webkit-scrollbar{display:none}.ext-app-hdr-actions .ext-app-btn{flex:none;white-space:nowrap;padding:6px 9px}.ext-win-ico{display:inline}.ext-win-txt{display:none}.ext-app-badges{padding:8px 12px 0}.ext-app-live{margin:8px 12px 0}.ext-app-tabs{padding:6px 8px 0}.ext-app-body{padding:12px}.ext-set-row{grid-template-columns:1fr;gap:8px}.ext-set-ctl{justify-content:flex-start}}
   `;/*</app-shell-css>*/
 
       const api = () => {
@@ -350,12 +372,20 @@
               const secs = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}초`;
               const ago = (ms) => (ms < 60000 ? '방금' : (ms < 3600000 ? `${Math.floor(ms / 60000)}분 전` : `${Math.floor(ms / 3600000)}시간 전`));
               const act = snap?.active || [];
-              const rec = (snap?.recent || []).filter(r => t - r.endedAt < 30 * 60000).slice(0, act.length ? 2 : 3);
-              if (!act.length && !rec.length) return '';
-              const running = act.map(a => `<div class="ext-live-row is-run"><span class="ext-live-dot"></span><span class="ext-live-title">${esc(a.title)}</span><span class="ext-live-state">AI 응답 기다리는 중</span><span class="ext-live-time">${secs(t - a.startedAt)}</span></div><div class="ext-live-bar"><i></i></div>`).join('');
-              const done = rec.map(r => `<div class="ext-live-row ${r.ok ? 'is-ok' : 'is-err'}"><span class="ext-live-ico">${r.ok ? '✓' : '✕'}</span><span class="ext-live-title">${esc(r.title)}</span><span class="ext-live-state">${r.ok ? '완료' : esc(r.error)}</span><span class="ext-live-time">${secs(r.ms)} · ${ago(t - r.endedAt)}</span></div>`).join('');
-              const apply = !act.length && snap?.stale ? '<button type="button" class="ext-app-btn ext-live-apply" data-ext-win-action="refresh">↻ 결과 반영</button>' : '';
-              return `<div class="ext-live-hd"><span class="ext-live-label">🧠 AI 분석</span><span class="ext-live-count${act.length ? ' is-run' : ''}">${act.length ? `진행 중 ${act.length}건` : '대기 중'}</span>${apply}</div>${running}${done}`;
+              if (act.length) {
+                  const running = act.map(a => `<div class="ext-live-row is-run"><span class="ext-live-dot"></span><span class="ext-live-title">${esc(a.title)}</span><span class="ext-live-state">AI 응답 기다리는 중</span><span class="ext-live-time">${secs(t - a.startedAt)}</span></div><div class="ext-live-bar"><i></i></div>`).join('');
+                  return `<div class="ext-live-hd"><span class="ext-live-label">🧠 AI 분석</span><span class="ext-live-count is-run">진행 중 ${act.length}건</span></div>${running}`;
+              }
+              // Idle: one line for the latest result. A success fades after 2 minutes, a failure after 10;
+              // results the screen has not shown yet stay until "결과 반영".
+              const recent = snap?.recent || [];
+              const last = recent[0];
+              if (!last) return '';
+              const age = t - last.endedAt;
+              if (!snap?.stale && age > (last.ok ? 2 : 10) * 60000) return '';
+              const more = recent.filter(r => t - r.endedAt < 2 * 60000).length - 1;
+              const apply = snap?.stale ? '<button type="button" class="ext-app-btn ext-live-apply" data-ext-win-action="refresh">↻ 결과 반영</button>' : '';
+              return `<div class="ext-live-row ${last.ok ? 'is-ok' : 'is-err'} is-idle"><span class="ext-live-ico">${last.ok ? '✓' : '✕'}</span><span class="ext-live-title">🧠 ${esc(last.title)}</span><span class="ext-live-state">${last.ok ? '완료' : esc(last.error)}${more > 0 ? ` · 외 ${more}건` : ''}</span><span class="ext-live-time">${secs(last.ms)} · ${ago(age)}</span>${apply}</div>`;
           };
           // Repaints only the panel, once a second while something runs; the rest of the app is left alone.
           const bindAiLive = (activity, getRoot, esc) => {
@@ -365,7 +395,7 @@
                   if (node) {
                       const snap = activity.snapshot();
                       node.innerHTML = aiLiveHtml(snap, esc);
-                      node.className = `ext-app-live${snap.active.length ? ' is-run' : ''}`;
+                      node.className = `ext-app-live${snap.active.length ? ' is-run' : ' is-idle'}`;
                   }
                   if (activity.busy() && !timer) timer = setInterval(paint, 1000);
                   if (!activity.busy() && timer) { clearInterval(timer); timer = null; }
@@ -389,7 +419,56 @@
               //   data-ext-confirm="message" (+ data-ext-confirm-label): ask before running the action;
               //     header actions take { confirm, confirmLabel, danger }
               //   while an action runs, the same button (same action and data-*) is busy and ignores clicks
+              //   registerApp({ settingsPage: true }): "⚙ 설정" in the top bar opens a page built from manifest.settings
+              //     (label, description, section, type, options, min/max); controls carry data-ext-setting="key"
               const confirmHtml = (c) => (c ? `<div class="ext-app-confirm-card" role="alertdialog" aria-modal="true"><p class="ext-app-confirm-msg">${esc(c.message)}</p><div class="ext-app-confirm-acts"><button type="button" class="ext-app-btn" data-ext-confirm-cancel="1">취소</button><button type="button" class="ext-app-btn danger-solid" data-ext-confirm-ok="1">${esc(c.label || '확인')}</button></div></div>` : '');
+              const settingsPageHtml = (schema, values, esc) => {
+                  const fields = (Array.isArray(schema) ? schema : []).filter(f => f && f.key && !f.hidden);
+                  if (!fields.length) return '<div class="ext-app-card">바꿀 수 있는 설정이 없습니다.</div>';
+                  const sections = [];
+                  for (const f of fields) {
+                      const name = String(f.section || '일반');
+                      let sec = sections.find(x => x.name === name);
+                      if (!sec) { sec = { name, fields: [] }; sections.push(sec); }
+                      sec.fields.push(f);
+                  }
+                  const has = v => v !== undefined && v !== null && v !== '';
+                  const control = (f) => {
+                      const v = values && Object.prototype.hasOwnProperty.call(values, f.key) ? values[f.key] : f.defaultValue;
+                      const type = String(f.type || 'string').toLowerCase();
+                      const attr = `data-ext-setting="${esc(f.key)}" aria-label="${esc(f.label || f.key)}"`;
+                      if (type === 'boolean') return `<label class="ext-switch"><input type="checkbox" ${attr}${v === true || v === 'true' ? ' checked' : ''}><span></span></label>`;
+                      if (type === 'select') {
+                          return `<select class="ext-app-select" ${attr}>${(Array.isArray(f.options) ? f.options : []).map((o) => {
+                              const ov = o && typeof o === 'object' ? o.value : o;
+                              const ol = o && typeof o === 'object' ? (o.label ?? o.value) : o;
+                              return `<option value="${esc(ov)}"${String(ov) === String(v) ? ' selected' : ''}>${esc(ol)}</option>`;
+                          }).join('')}</select>`;
+                      }
+                      if (type === 'number') return `<input class="ext-app-input" type="number" ${attr} value="${esc(v)}"${has(f.min) ? ` min="${esc(f.min)}"` : ''}${has(f.max) ? ` max="${esc(f.max)}"` : ''}${has(f.step) ? ` step="${esc(f.step)}"` : ''}>`;
+                      if (type === 'textarea') return `<textarea class="ext-app-input" ${attr}${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>${esc(v)}</textarea>`;
+                      return `<input class="ext-app-input" type="text" ${attr} value="${esc(v)}"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>`;
+                  };
+                  const wide = f => ['textarea'].includes(String(f.type || '').toLowerCase()) || f.wide === true;
+                  return `<div class="ext-set"><div class="ext-set-top"><strong>⚙ 설정</strong><button type="button" class="ext-app-btn" data-ext-win-action="settings">← 돌아가기</button></div>${sections.map(sec => `<div class="ext-app-card"><h4>${esc(sec.name)}</h4>${sec.fields.map(f => `<div class="ext-set-row${wide(f) ? ' is-wide' : ''}"><div class="ext-set-text"><div class="ext-set-label">${esc(f.label || f.key)}</div>${f.description ? `<div class="ext-set-desc">${esc(f.description)}</div>` : ''}</div><div class="ext-set-ctl">${control(f)}</div></div>`).join('')}</div>`).join('')}<p class="ext-app-sub ext-set-foot">바꾸면 바로 저장됩니다. LIBRA 허브의 확장 설정과 같은 값입니다.</p></div>`;
+              };
+              const settingValueFrom = (field, t) => {
+                  const type = String(field?.type || 'string').toLowerCase();
+                  if (type === 'boolean') return { ok: true, value: Boolean(t?.checked) };
+                  if (type === 'number') {
+                      const raw = String(t?.value ?? '').trim();
+                      const n = Number(raw);
+                      if (!raw || !Number.isFinite(n)) return { ok: false, error: '숫자를 입력하세요.' };
+                      const lim = v => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+                      const lo = lim(field.min);
+                      const hi = lim(field.max);
+                      return { ok: true, value: Math.min(hi ?? Infinity, Math.max(lo ?? -Infinity, n)) };
+                  }
+                  return { ok: true, value: String(t?.value ?? '') };
+              };
+              const winButtonsHtml = (hasSettings, settingsOpen) => `${hasSettings ? `<button type="button" class="ext-app-btn${settingsOpen ? ' is-active' : ''}" data-ext-win-action="settings" title="설정" aria-label="설정"><span class="ext-win-ico" aria-hidden="true">⚙</span><span class="ext-win-txt">⚙ 설정</span></button>` : ''}<button type="button" class="ext-app-btn" data-ext-win-action="refresh" title="새로고침" aria-label="새로고침"><span class="ext-win-ico" aria-hidden="true">↻</span><span class="ext-win-txt">새로고침</span></button><button type="button" class="ext-app-btn" data-ext-win-action="open-main" title="LIBRA 허브로" aria-label="LIBRA 허브로"><span class="ext-win-ico" aria-hidden="true">←</span><span class="ext-win-txt">← LIBRA</span></button><button type="button" class="ext-app-btn" data-ext-win-action="close" title="닫기" aria-label="닫기">✕</button>`;
+              const settingsSchema = () => (Array.isArray(manifest.settings) ? manifest.settings : (Array.isArray(manifest.argsSchema) ? manifest.argsSchema : [])).filter(f => f && f.key);
+              const hasSettingsPage = () => Boolean(appSpec?.settingsPage) && settingsSchema().length > 0;
               const actionKey = (action, node) => `${action}|${Object.entries(node?.dataset || {}).filter(([k]) => !String(k).startsWith('ext')).map(([k, v]) => `${k}=${v}`).sort().join('&')}`;
               const markBusy = (node, on) => {
                   if (!node) return;
@@ -471,23 +550,24 @@
                   const scrollMemo = memoScroll(el);
                   const liveSnap = aiActivity.snapshot();
                   aiActivity.clearStale();
+                  const hasSettings = hasSettingsPage();
+                  const settingsOpen = hasSettings && Boolean(appState.settingsOpen);
+                  const pageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
                   el.innerHTML = `<style>${APP_SHELL_CSS}</style>
                       <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                           <div class="ext-app-hdr">
                               <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
                                   <div><div class="ext-app-title">${esc(view.title || appSpec.title || manifest.name || extId)}</div>${appSpec.subtitle ? `<div class="ext-app-sub">${esc(appSpec.subtitle)}</div>` : ''}</div></div>
                               <div class="ext-app-hdr-actions">
-                                  ${headerActionsHtml(view)}
-                                  <button type="button" class="ext-app-btn" data-ext-win-action="refresh">새로고침</button>
-                                  <button type="button" class="ext-app-btn" data-ext-win-action="open-main">← LIBRA</button>
-                                  <button type="button" class="ext-app-btn" data-ext-win-action="close" aria-label="닫기">✕</button>
+                                  ${settingsOpen ? '' : headerActionsHtml(view)}
+                                  ${winButtonsHtml(hasSettings, settingsOpen)}
                               </div>
                           </div>
                           ${connected ? '' : '<div class="ext-app-badges"><span class="ext-app-badge">LIBRA 본체와 연결되지 않음 · 저장된 데이터만 표시</span></div>'}
                           ${badges.length ? `<div class="ext-app-badges">${badges.map(b => `<span class="ext-app-badge">${esc(b)}</span>`).join('')}</div>` : ''}
-                          <div class="ext-app-live${liveSnap.active.length ? ' is-run' : ''}" data-ext-live="ai">${aiLiveHtml(liveSnap, esc)}</div>
-                          ${tabs.length ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === active ? ' is-active' : ''}" data-ext-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>` : ''}
-                          <div class="ext-app-body${view.flush ? ' is-flush' : ''}" data-ext-scroll="@body:${esc(active)}">${body}</div>
+                          <div class="ext-app-live${liveSnap.active.length ? ' is-run' : ' is-idle'}" data-ext-live="ai">${aiLiveHtml(liveSnap, esc)}</div>
+                          ${tabs.length && !settingsOpen ? `<div class="ext-app-tabs">${tabs.map(t => `<button type="button" class="ext-app-tab${t.id === active ? ' is-active' : ''}" data-ext-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('')}</div>` : ''}
+                          <div class="ext-app-body${view.flush && !settingsOpen ? ' is-flush' : ''}" data-ext-scroll="${settingsOpen ? '@settings' : `@body:${esc(active)}`}">${pageBody}</div>
                           ${view.footerHtml ? `<div class="ext-app-footer">${view.footerHtml}</div>` : ''}
                           <div class="ext-app-toast" data-ext-toast="1"></div>
                           <div class="ext-app-confirm${appState.confirm ? ' is-on' : ''}" data-ext-confirm-box="1">${confirmHtml(appState.confirm)}</div>
@@ -530,6 +610,12 @@
                   const win = t?.closest?.('[data-ext-win-action]')?.getAttribute?.('data-ext-win-action') || '';
                   if (win === 'close') { await close(); return; }
                   if (win === 'refresh') { await render(appState.activeTab); return; }
+                  if (win === 'settings') {
+                      appState.settingsOpen = !appState.settingsOpen;
+                      appState.confirm = null;
+                      await render(appState.activeTab);
+                      return;
+                  }
                   if (win === 'open-main') {
                       await close();
                       request('ui.openHub', ['extensions'], 4000).catch(() => {});
@@ -569,8 +655,20 @@
                   try { await runAction(action, payload); } finally { st.busy.delete(key); markBusy(node, false); }
               };
               const onChange = async (event) => {
-                  if (!appState || typeof appSpec?.onAction !== 'function') return;
+                  if (!appState) return;
                   const t = event?.target;
+                  // Controls on the built-in settings page save straight to this extension's settings.
+                  const setKey = t?.closest?.('[data-ext-setting]')?.getAttribute?.('data-ext-setting') || '';
+                  if (setKey) {
+                      const field = settingsSchema().find(f => f.key === setKey);
+                      if (!field) return;
+                      const res = settingValueFrom(field, t);
+                      if (res.ok) await settingsApi.set(setKey, res.value);
+                      if (appState) await render(appState.activeTab || '');
+                      toast(res.ok ? `⚙ ${field.label || field.key}: 저장했습니다.` : `⚠️ ${field.label || field.key}: ${res.error}`);
+                      return;
+                  }
+                  if (typeof appSpec?.onAction !== 'function') return;
                   const node = t?.closest?.('[data-ext-change]');
                   const action = node?.getAttribute?.('data-ext-change') || '';
                   if (!action) return;
@@ -599,7 +697,7 @@
                       void close();
                   };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
-                  appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set() };
+                  appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set(), settingsOpen: ctx?.tab === '@settings' && hasSettingsPage() };
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
@@ -894,7 +992,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.theme.studio';
-  const PLUGIN_VERSION = '1.0.1';
+  const PLUGIN_VERSION = '1.0.2';
   const STORAGE_KEY = 'libra_theme_studio_v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['risustand_v1', 'risu_ultra_custom_shell_v2']);
   const STYLE_ATTR = 'x-libra-theme-style';
@@ -1464,7 +1562,7 @@
       { key: 'stealthEnabled', type: 'boolean', defaultValue: true, label: '외출용 에셋 가리기 (스텔스)', section: '스텔스 · 편의' },
       { key: 'showFloatingTopBar', type: 'boolean', defaultValue: true, label: '상단 드래그·자동 최소화 미니 바', section: '스텔스 · 편의' },
       { key: 'zenMode', type: 'boolean', defaultValue: false, label: '젠(Zen) 집중 모드 (사이드바 숨김)', section: '레이아웃' },
-      { key: 'antiFlickerEnabled', type: 'boolean', defaultValue: true, label: '리로드 높이 잠금 (깜빡임 완화)', section: '스텔스 · 편의' },
+      { key: 'antiFlickerEnabled', type: 'boolean', defaultValue: true, label: '다시 그릴 때 높이 고정 (깜빡임 완화)', section: '스텔스 · 편의' },
     ],
   };
 
@@ -2530,8 +2628,8 @@
 
     const presetsTabHtml = () => {
       const permBanner = domPermissionGranted
-        ? '<div class="ts-banner ok">mainDom 권한 활성 · 스텔스·플로팅 미니 바·테마 CSS가 본 화면에 실시간 반영 중입니다.</div>'
-        : `<div class="ts-banner warn"><span>mainDom 권한 미승인 · 기본 색상만 적용됩니다. 아래 버튼으로 DOM 권한을 허용해 주세요.</span><button type="button" class="ext-app-btn" data-ext-action="ts-req-perm">mainDom 권한 요청</button></div>`;
+        ? '<div class="ts-banner ok">RisuAI 화면 접근이 허용되어 테마·스텔스·미니 바가 바로 적용되고 있습니다.</div>'
+        : `<div class="ts-banner warn"><span>RisuAI 화면 접근이 허용되지 않아 기본 색상만 적용됩니다. 버튼을 눌러 허용해 주세요.</span><button type="button" class="ext-app-btn" data-ext-action="ts-req-perm">화면 접근 허용</button></div>`;
       return `<div class="ts-wrap">
         ${permBanner}
         <div class="ext-app-card">
@@ -2582,7 +2680,7 @@
           ${switchRowHtml('젠(Zen) 집중 모드 — 사이드바 숨김', '사이드바를 감추고 본문에만 집중합니다.', 'ts-field', 'layout.zenMode', l.zenMode)}
           ${switchRowHtml('사이드바 좌↔우 반전 배치', '채팅 목록 사이드바를 오른쪽으로 옮깁니다.', 'ts-field', 'layout.sidebarRight', l.sidebarRight)}
           ${switchRowHtml('메시지 수정/삭제 버튼 호버 시에만 표시', '평소엔 버튼을 흐리게 숨겨 읽기 몰입감을 높입니다.', 'ts-field', 'layout.hoverActionsOnly', l.hoverActionsOnly)}
-          ${switchRowHtml('화자 이름 헤더 축소 (Compact)', '메시지 상단 이름 크기를 콤팩트하게 줄입니다.', 'ts-field', 'layout.compactHeaders', l.compactHeaders)}
+          ${switchRowHtml('화자 이름 작게', '메시지 위 이름을 작게 줄여 본문을 더 보여 줍니다.', 'ts-field', 'layout.compactHeaders', l.compactHeaders)}
         </div>
         <div class="ext-app-card" data-ext-form="css">
           <h4>✨ 추가 커스텀 CSS</h4>
@@ -2603,10 +2701,10 @@
           <h4>🕶️ 스텔스 · 플로팅 바 · 깜빡임 완화</h4>
           ${switchRowHtml('외출용 에셋 가리기 (스텔스)', '채팅 본문 이미지/비디오를 숨기고 아바타를 깔끔한 AI 원형 배지로 치환합니다.', 'ts-field', 'stealth.enabled', s.mode !== 'off')}
           ${switchRowHtml('상단 드래그·자동 최소화 미니 바 표시', '화면 상단에 빠른 스텔스/집중/테마 전환 미니 바를 띄웁니다.', 'ts-field', 'layout.showFloatingTopBar', l.showFloatingTopBar)}
-          ${switchRowHtml('리로드 높이 잠금(Anti-Flicker) 활성화', '재렌더링 시 메시지 높이를 일시 잠가 스크롤 튐과 깜빡임을 줄입니다.', 'ts-field', 'antiFlicker.enabled', a.enabled)}
+          ${switchRowHtml('다시 그릴 때 높이 고정', 'RisuAI가 메시지를 다시 그리는 동안 높이를 잠시 고정해 스크롤 튐과 깜빡임을 줄입니다.', 'ts-field', 'antiFlicker.enabled', a.enabled)}
           <div class="ts-grid" style="margin-top:12px">
             ${rangeGaugeHtml({ label: '미니 바 자동 최소화 대기 (초)', action: 'ts-field', path: 'layout.autoMinimizeSec', min: 2, max: 15, step: 1, value: l.autoMinimizeSec, unit: '초' })}
-            ${rangeGaugeHtml({ label: '리로드 높이 유지 시간 (ms)', action: 'ts-field', path: 'antiFlicker.lockMs', min: 350, max: 2400, step: 50, value: a.lockMs, unit: 'ms' })}
+            ${rangeGaugeHtml({ label: '높이 고정 시간 (밀리초)', action: 'ts-field', path: 'antiFlicker.lockMs', min: 350, max: 2400, step: 50, value: a.lockMs, unit: 'ms' })}
           </div>
         </div>
         <div class="ext-app-card">
@@ -2614,7 +2712,7 @@
           <div class="ts-actions" style="margin-top:0">
             <button type="button" class="ext-app-btn" data-ext-action="ts-reset-pos">상단 바 위치 초기화</button>
             <button type="button" class="ext-app-btn danger" data-ext-action="ts-reset" data-ext-confirm="테마 프리셋, 레이아웃·글꼴, 스텔스 설정을 모두 RisuAI 원본 상태로 되돌립니다. 지금 설정은 남지 않습니다." data-ext-confirm-label="원본으로 되돌리기">기본값(원본) 복원</button>
-            ${!domPermissionGranted ? '<button type="button" class="ext-app-btn primary" data-ext-action="ts-req-perm">mainDom 권한 요청</button>' : ''}
+            ${!domPermissionGranted ? '<button type="button" class="ext-app-btn primary" data-ext-action="ts-req-perm">화면 접근 허용</button>' : ''}
           </div>
         </div>
       </div>`;
@@ -2660,14 +2758,13 @@
       getBadge: () => PRESETS[config.theme.preset]?.label || 'Theme',
       render: async () => {
         const curPreset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
+        // Stealth state is shown once, on its toggle; the full reset sits in the 스텔스 · 편의 tab.
         const headerBadges = [
           curPreset.label,
-          config.stealth.mode !== 'off' ? '🕶️ 스텔스 ON' : '👁️ 스텔스 OFF',
-          config.layout.zenMode ? '🧘 집중 ON' : '',
+          config.layout.zenMode ? '🧘 집중 모드' : '',
         ].filter(Boolean);
         const headerActions = [
-          { action: 'ts-toggle-stealth', label: config.stealth.mode !== 'off' ? '🕶️ 스텔스 ON' : '👁️ 스텔스 OFF', active: config.stealth.mode !== 'off' },
-          { action: 'ts-reset', label: '기본값 복원', danger: true, confirm: '테마 프리셋, 레이아웃·글꼴, 스텔스 설정을 모두 RisuAI 원본 상태로 되돌립니다. 지금 설정은 남지 않습니다.', confirmLabel: '원본으로 되돌리기' },
+          { action: 'ts-toggle-stealth', label: config.stealth.mode !== 'off' ? '🕶️ 스텔스 켜짐' : '👁️ 스텔스 꺼짐', active: config.stealth.mode !== 'off', title: '외출용 에셋 가리기 켜기·끄기' },
         ];
         return {
           headerBadges,
@@ -2727,7 +2824,7 @@
           await setupDragDocumentListeners();
           await setupAntiFlickerEngine();
           await applyAll();
-          return { ok: true, toast: domPermissionGranted ? '✅ mainDom 권한을 확인했습니다.' : '⚠️ mainDom 권한이 거부되었습니다.' };
+          return { ok: true, toast: domPermissionGranted ? '✅ RisuAI 화면 접근이 허용되었습니다.' : '⚠️ RisuAI 화면 접근이 허용되지 않았습니다.' };
         }
         return { ok: false, refresh: false, toast: `알 수 없는 동작: ${action}` };
       },

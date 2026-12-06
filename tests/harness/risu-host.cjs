@@ -146,6 +146,7 @@ function createRisuHost(options = {}) {
         runLlmResponder: null,
         offline: false,
         permissions: { dbWrite: true },
+        sentChats: [],               // risuai.sendChat calls: { by, text }
         confirmPlugin: () => true,
         fileOverrides: new Map(),    // repo path -> content (for GitHub raw)
         llmGate: null,               // promise that holds back AI calls whose system prompt contains EXT_SLOW
@@ -277,6 +278,7 @@ function createRisuHost(options = {}) {
                 return true;
             },
             requestPluginPermission: async (perm) => host.permissions[perm] !== false,
+            sendChat: async (text) => { host.sentChats.push({ by: pluginName, text: String(text ?? '') }); return true; },
             loadPlugins: async () => {
                 host.loadPluginsCalls += 1;
                 if (host.autoReload) setTimeout(() => { void host.reloadAll(); }, 0);
