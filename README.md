@@ -66,17 +66,17 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 
 | 확장 | 플러그인 이름 | 버전 | 상태 |
 |---|---|---|---|
-| 👥 Entity Core | `libra_entity_core` | 2.2.0 | 사용 가능 (추천). 인물 상태·동기·말투·관계 + 6대 도메인 채팅 판독·게이지·카드 통합 |
-| ✍️ Story Author | `libra_story_author_core` | 2.1.0 | 사용 가능. 스토리 작가 · 감독 · 갈등(인과 포함) · 떡밥 |
-| 🌍 World Core | `libra_world_core` | 2.1.0 | 사용 가능. 지역 · 세계 규칙 · 환경 · 세력 · 기한 압력 · 장르 |
-| 🎨 Theme Studio | `libra_theme_studio` | 1.0.0 | 사용 가능. 테마 프리셋 10종 · 레이아웃 · 캡슐 입력창 · 에셋 가리기(스텔스) · 플로팅 미니 바 |
-| 📚 Lore Reranker | `libra_lore_reranker` | 1.0.0 | 사용 가능. AI 호출 없는 BM25F 로어북 재정렬 · 채팅별 로어 고정 켜기 · 끄기 |
-| 💬 OOC & @기억 도우미 | `libra_ooc_assistant` | 1.0.0 | 사용 가능. 본 채팅과 분리된 OOC 대화 · @기억 장기기억 질의 · 합의한 OOC 지침 고정 주입 |
-| 🛡️ Output Guard | `libra_output_guard` | 1.0.0 | 사용 가능. AI 호출 없는 응답 품질 검사 · 반복 패턴 차단 · 고유명사 조사 교정 · 외국어 혼입 · 번역투 감지 |
-| ✏️ Input Writer | `libra_input_writer` | 1.0.0 | 사용 가능. 짧은 행동 · 대사 메모를 장면 문체와 장기기억에 맞는 입력 초안으로 확장 |
-| 🪪 Persona Linker | `libra_persona_linker` | 1.0.0 | 사용 가능. 로어북과 장기기억으로 {{user}} 페르소나 생성 · 현재 채팅에 연결 · 동기화 |
-| 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.0.0 | 사용 가능. 채팅 스냅샷 보관 · 끝부분 턴이 잘리면 감지 · 한 번에 복구 |
-| 🎙️ Voice Director TTS | `libra_voice_director` | 1.0.0 | 사용 가능. 대사 · 속마음 · 서술 분리 · 화자 · 감정 태깅 · 여러 목소리 TTS · 턴별 캐시 |
+| 👥 Entity Core | `libra_entity_core` | 2.2.1 | 사용 가능 (추천). 인물 상태·동기·말투·관계 + 6대 도메인 채팅 판독·게이지·카드 통합 |
+| ✍️ Story Author | `libra_story_author_core` | 2.1.1 | 사용 가능. 스토리 작가 · 감독 · 갈등(인과 포함) · 떡밥 |
+| 🌍 World Core | `libra_world_core` | 2.1.1 | 사용 가능. 지역 · 세계 규칙 · 환경 · 세력 · 기한 압력 · 장르 |
+| 🎨 Theme Studio | `libra_theme_studio` | 1.0.1 | 사용 가능. 테마 프리셋 10종 · 레이아웃 · 캡슐 입력창 · 에셋 가리기(스텔스) · 플로팅 미니 바 |
+| 📚 Lore Reranker | `libra_lore_reranker` | 1.0.1 | 사용 가능. AI 호출 없는 BM25F 로어북 재정렬 · 채팅별 로어 고정 켜기 · 끄기 |
+| 💬 OOC & @기억 도우미 | `libra_ooc_assistant` | 1.0.1 | 사용 가능. 본 채팅과 분리된 OOC 대화 · @기억 장기기억 질의 · 합의한 OOC 지침 고정 주입 |
+| 🛡️ Output Guard | `libra_output_guard` | 1.0.1 | 사용 가능. AI 호출 없는 응답 품질 검사 · 반복 패턴 차단 · 고유명사 조사 교정 · 외국어 혼입 · 번역투 감지 |
+| ✏️ Input Writer | `libra_input_writer` | 1.0.1 | 사용 가능. 짧은 행동 · 대사 메모를 장면 문체와 장기기억에 맞는 입력 초안으로 확장 |
+| 🪪 Persona Linker | `libra_persona_linker` | 1.0.1 | 사용 가능. 로어북과 장기기억으로 {{user}} 페르소나 생성 · 현재 채팅에 연결 · 동기화 |
+| 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.0.1 | 사용 가능. 채팅 스냅샷 보관 · 끝부분 턴이 잘리면 감지 · 한 번에 복구 |
+| 🎙️ Voice Director TTS | `libra_voice_director` | 1.0.1 | 사용 가능. 대사 · 속마음 · 서술 분리 · 화자 · 감정 태깅 · 여러 목소리 TTS · 턴별 캐시 |
 
 세 계층 확장은 본체의 턴 요약(L0 패킷)을 결정론적으로 읽어 상태를 만듭니다.
 AI 연결은 다음처럼 씁니다.
@@ -186,8 +186,10 @@ AI 연결은 다음처럼 씁니다.
 
 **전용 화면:** `sdk.ui.registerApp({ render, onAction, getBadge })`로 등록합니다.
 확장이 자기 플러그인 컨테이너에 직접 그리고, RisuAI 설정 메뉴에도 자기 항목을 따로 만듭니다.
-- `render`는 `{ headerBadges, headerActions, tabs | bodyHtml, flush }`를 돌려줍니다. `headerActions`(`{ action, label, active, data, title }`)는 상단바 오른쪽 버튼이 됩니다.
+- `render`는 `{ headerBadges, headerActions, tabs | bodyHtml, flush }`를 돌려줍니다. `headerActions`(`{ action, label, active, primary, danger, confirm, confirmLabel, data, title }`)는 상단바 오른쪽 버튼이 됩니다.
 - `data-ext-action`은 클릭, `data-ext-change`는 값 변경(`payload.value`)으로 `onAction`을 부릅니다. `data-ext-form` 안에서 `name`이 있는 입력값이 함께 전달됩니다 (data 속성과 겹치지 않게 `f_` 접두사를 권장).
+- 지우기·되돌리기처럼 되돌릴 수 없는 동작에는 `data-ext-confirm="확인 문구"`를 붙입니다. 화면 안에 확인 카드가 뜨고, 사용자가 확인을 눌러야 `onAction`이 불립니다. 확인 버튼 이름은 `data-ext-confirm-label`로 바꿉니다. 상단바 버튼은 `confirm`·`confirmLabel`로 같은 일을 하고, `danger: true`(본문 버튼은 `class="ext-app-btn danger"`)이면 붉게 표시됩니다.
+- 같은 동작(같은 `action`과 `data-*` 값)이 처리 중이면 그 버튼은 잠기고, 다시 눌러도 한 번만 실행됩니다. AI 호출처럼 오래 걸리는 동작을 따로 막지 않아도 됩니다.
 - `data-ext-gauge-box`가 붙은 슬라이더 게이지는 끄는 동안 수치와 단계 이름이 바로 바뀝니다.
 - `sdk.llm.call`이 도는 동안 화면 위 AI 분석 패널이 자동으로 갱신됩니다.
 
@@ -242,6 +244,7 @@ IPC 허용 목록 검사, 플러그인 DB 쓰기, GitHub 원본 파일 제공을
 - 이식한 세 코어(Story Author · Entity Core · World Core)의 IPC 연결, 턴 추적, AI 연결 경로, 프롬프트 블록 주입, 전용 화면
 - 여덟 확장(Theme Studio · Lore Reranker · OOC 도우미 · Output Guard · Input Writer · Persona Linker · Chat Recovery Journal · Voice Director)의 동작
 - 외부 확장 연결 허용과 커스텀 레지스트리 설치
+- 확장 화면의 확인 단계(취소·Esc·확인)와 실행 중 중복 클릭 방지
 
 ## 라이선스
 

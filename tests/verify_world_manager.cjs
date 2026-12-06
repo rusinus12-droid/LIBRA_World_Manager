@@ -132,7 +132,7 @@ const test = async (name, fn) => {
     await test('2. Fresh install boots isolated and opens "처음 시작하기" once', async () => {
         const host = createRisuHost();
         const LIBRA = await bootCore(host);
-        assert.strictEqual(LIBRA.coreVersion, '4.0.0');
+        assert.strictEqual(LIBRA.coreVersion, registry.core.version);
         assert.strictEqual(host.replacers.filter(r => r.plugin === CORE_NAME && r.type === 'beforeRequest').length, 1);
         assert.strictEqual(host.replacers.filter(r => r.plugin === CORE_NAME && r.type === 'afterRequest').length, 1);
         await waitFor(() => host.settings.length === 1 && host.buttons.length === 2, 2000, 'gui entry points');
@@ -1668,12 +1668,53 @@ const test = async (name, fn) => {
         assert.strictEqual(ui.ok, true);
         const overlay = host.plugins.get('libra_chat_journal').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
         assert.ok(overlay && overlay.innerHTML.includes('유실된 메시지 미리보기') && overlay.innerHTML.includes('잃어버리면 안 되는 두 번째 응답') && overlay.innerHTML.includes('data-ext-action="cj-export"'), 'lost message preview & export rendered');
+        const html = () => overlay.innerHTML;
+        assert.ok(html().includes('data-ext-confirm="유실된 메시지 2건을'), 'restore asks first');
+        assert.ok(html().includes('data-ext-action="cj-clear"') && html().includes('data-ext-confirm="스냅샷 1건을 모두 지웁니다'), 'clearing the journal asks first');
 
-        const restored = plain(await api.restoreMissingTail({ scopeId: 'chat-main-01' }));
-        assert.strictEqual(restored.ok, true);
-        assert.strictEqual(restored.restoredCount, 2);
-        assert.strictEqual(host.mockChar.chats[0].message.length, 4);
+        // Restore through the screen: the confirm card comes first; Escape and 취소 back out without touching the chat.
+        const snapId = rec1.snapshot.id;
+        const restoreBtn = () => {
+            const node = { dataset: { id: snapId }, getAttribute: k => ({ 'data-ext-action': 'cj-restore', 'data-ext-confirm': '유실된 메시지 2건을 지금 채팅 끝에 다시 붙입니다.', 'data-ext-confirm-label': '2건 복구' }[k] ?? null), closest: () => null };
+            return { type: 'button', closest: sel => (sel === '[data-ext-action]' ? node : null) };
+        };
+        const confirmBtn = which => ({ closest: sel => (sel === `[data-ext-confirm-${which}]` ? {} : null) });
+        const chatLen = () => host.mockChar.chats[0].message.length;
+        await overlay.dispatch('click', { target: restoreBtn() });
+        assert.strictEqual(chatLen(), 2, 'nothing restored before confirming');
+        assert.ok(html().includes('data-ext-confirm-ok="1"') && html().includes('2건 복구'), 'confirm card shown');
+        await host.plugins.get('libra_chat_journal').doc.dispatchKey('Escape');
+        await waitFor(() => !html().includes('data-ext-confirm-ok="1"'), 2000, 'Escape cancels the confirm');
+        assert.ok(host.plugins.get('libra_chat_journal').doc.body.children.includes(overlay), 'Escape on a confirm keeps the app open');
+        await overlay.dispatch('click', { target: restoreBtn() });
+        await overlay.dispatch('click', { target: confirmBtn('cancel') });
+        assert.ok(!html().includes('data-ext-confirm-ok="1"'));
+        assert.strictEqual(chatLen(), 2, '취소 restores nothing');
+        await overlay.dispatch('click', { target: restoreBtn() });
+        await overlay.dispatch('click', { target: confirmBtn('ok') });
+        assert.strictEqual(chatLen(), 4);
         assert.strictEqual(host.mockChar.chats[0].message[3].data, '잃어버리면 안 되는 두 번째 응답');
+        assert.ok(html().includes('채팅 끝부분 유실이 감지되지 않았습니다'), 'alert gone after restoring');
+
+        // Nothing is missing any more: restoring again appends nothing.
+        const again = plain(await api.restoreMissingTail({ scopeId: 'chat-main-01', snapshotId: snapId }));
+        assert.strictEqual(again.ok, true);
+        assert.strictEqual(again.restoredCount, 0);
+        assert.strictEqual(chatLen(), 4);
+
+        // A chat that went another way is never mixed with the snapshot.
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'j1', data: '첫 번째 행동' },
+            { role: 'char', chatId: 'j2b', data: '다시 생성한 다른 응답' }
+        ];
+        const diverged = plain(await api.restoreMissingTail({ scopeId: 'chat-main-01', snapshotId: snapId }));
+        assert.strictEqual(diverged.ok, false);
+        assert.strictEqual(diverged.reason, 'diverged');
+        assert.strictEqual(chatLen(), 2);
+        assert.strictEqual(host.mockChar.chats[0].message[1].data, '다시 생성한 다른 응답');
+        assert.deepStrictEqual(plain(api.relationTo(rec1.snapshot.messages, host.mockChar.chats[0].message.slice(0, 1))), { status: 'missing', missingCount: 3, extraCount: 0 });
+        await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'snaps', dataset: {} } : null) } });
+        assert.ok(html().includes('지금 채팅과 내용이 달라 복구할 수 없음') && !html().includes('data-ext-action="cj-restore"'), 'a diverged snapshot offers no restore');
 
         host.unload('libra_chat_journal');
         await waitFor(() => !host.replacers.some(r => r.plugin === 'libra_chat_journal'), 2000, 'journal replacer unregistered');
@@ -1707,10 +1748,49 @@ const test = async (name, fn) => {
         const st = plain(await api.getState({ scopeId: 'chat-main-01' }));
         assert.strictEqual(st.voices['에리스'].rate, 1.15);
 
+        // The chat now has two AI turns: [1] msg-char-1 and [3] msg-char-2 (the latest).
+        host.mockChar.chats[0].message.push(
+            { role: 'user', name: 'User', chatId: 'msg-user-2', data: '서두르자.' },
+            { role: 'char', name: '에리스', chatId: 'msg-char-2', data: '에리스가 고개를 끄덕였다. "따라와"' }
+        );
         const ui = await kernelOf(host).openUiApp('libra.voice.director', { scopeId: 'chat-main-01' });
         assert.strictEqual(ui.ok, true);
         const overlay = host.plugins.get('libra_voice_director').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
-        assert.ok(overlay && overlay.innerHTML.includes('data-ext-change="vd-select-turn"') && overlay.innerHTML.includes('data-ext-action="vd-edit-seg"'), 'turn selector & segment editor rendered');
+        const html = () => overlay.innerHTML;
+        assert.ok(overlay && html().includes('data-ext-change="vd-select-turn"'), 'turn selector rendered');
+        // The script made through the API (t-1) belongs to no turn in this chat, so it is not shown under the selector.
+        assert.ok(html().includes('아직 분석하지 않은 응답입니다') && !html().includes('data-ext-action="vd-edit-seg"') && !html().includes('data-ext-action="vd-play"'), 'selected turn not analyzed yet');
+        const vdFake = (attr, action, extra = {}) => {
+            const node = { dataset: {}, getAttribute: k => (k === attr ? action : null), closest: () => null };
+            return { type: 'button', value: '', ...extra, closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const vdClick = action => overlay.dispatch('click', { target: vdFake('data-ext-action', action) });
+        const vdSelect = idx => overlay.dispatch('change', { target: vdFake('data-ext-change', 'vd-select-turn', { type: 'select-one', value: String(idx) }) });
+
+        await vdClick('vd-direct-latest');
+        assert.ok(html().includes('최신 응답의 대본') && html().includes('따라와</div>') && html().includes('data-ext-action="vd-edit-seg"') && html().includes('data-ext-action="vd-play"'), 'latest turn analyzed and shown');
+        await vdSelect(1);
+        assert.ok(html().includes('<option value="1" selected>'), 'selector follows the pick');
+        assert.ok(html().includes('아직 분석하지 않은 응답입니다') && !html().includes('따라와</div>') && !html().includes('data-ext-action="vd-play"'), 'another turn never shows the latest turn script');
+
+        // While the AI call for this turn runs, a second click does not start another call.
+        const vdCalls = () => host.nativeFetchCalls.filter(c => String(c.init?.body || '').includes('LIBRA Voice Director')).length;
+        const callsBefore = vdCalls();
+        let release;
+        host.llmGate = new Promise((r) => { release = r; });
+        host.llmGateMatch = /LIBRA Voice Director/;
+        const first = vdClick('vd-direct-latest');
+        await vdClick('vd-direct-latest');
+        await waitFor(() => vdCalls() === callsBefore + 1, 4000, 'first AI call held');
+        release();
+        await first;
+        host.llmGate = null;
+        host.llmGateMatch = null;
+        assert.strictEqual(vdCalls(), callsBefore + 1, 'double click made one AI call');
+        assert.ok(html().includes('응답 #2의 대본') && html().includes('자정 전까지 종탑 문을 열어야 해</div>') && !html().includes('따라와</div>'), 'selected turn script shown');
+        await vdSelect(3);
+        assert.ok(html().includes('최신 응답의 대본') && html().includes('따라와</div>'));
+
         await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'voices', dataset: {} } : null) } });
         assert.ok(overlay.innerHTML.includes('name="pitch"') && overlay.innerHTML.includes('data-ext-action="vd-test-voice"') && overlay.innerHTML.includes('data-ext-action="vd-save-tts-cfg"'), 'pitch, voice test & TTS engine config rendered');
         host.unload('libra_voice_director');
@@ -1805,6 +1885,66 @@ const test = async (name, fn) => {
         assert.strictEqual(revRes.ok, true);
         assert.ok(!revRes.allowed.includes('community_echo_ext'));
         assert.ok(!host.db.plugins.find(p => p.name === CORE_NAME).allowedIPC.includes('community_echo_ext'));
+    });
+
+    await test('39. App shell safety (in-realm overlay): destructive actions ask first, a running action is not started twice', async () => {
+        const host = configuredHost();
+        await bootCore(host);
+        const runs = { wipe: 0, slow: 0 };
+        let release;
+        const gate = new Promise((r) => { release = r; });
+        await kernelOf(host).define({ id: 'test.shell.safety', name: 'Shell Safety Probe', capabilities: ['ui:slot'] }, (sdk) => {
+            sdk.ui.registerApp({
+                render: async () => ({
+                    headerActions: [{ action: 'wipe', label: '비우기', danger: true, confirm: '기록 3건을 모두 지웁니다.', confirmLabel: '지우기' }],
+                    bodyHtml: `<div class="ext-app-card">wipe ${runs.wipe} · slow ${runs.slow}</div>`
+                }),
+                onAction: async (action) => {
+                    if (action === 'wipe') runs.wipe += 1;
+                    if (action === 'slow') { runs.slow += 1; await gate; }
+                    return { ok: true };
+                }
+            });
+            return {};
+        });
+        const opened = plain(await kernelOf(host).openUiApp('test.shell.safety', {}));
+        assert.strictEqual(opened.ok, true, JSON.stringify(opened));
+        const doc = host.plugins.get(CORE_NAME).doc;
+        const overlay = doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        assert.ok(html().includes('ext-app-btn danger') && html().includes('data-ext-confirm="기록 3건을 모두 지웁니다."') && html().includes('data-ext-confirm-label="지우기"'), 'header action marked');
+        const btn = (action, attrs = {}) => {
+            const node = { dataset: {}, getAttribute: k => ({ 'data-ext-action': action, ...attrs }[k] ?? null), closest: () => null };
+            return { type: 'button', closest: sel => (sel === '[data-ext-action]' ? node : null) };
+        };
+        const wipe = () => overlay.dispatch('click', { target: btn('wipe', { 'data-ext-confirm': '기록 3건을 모두 지웁니다.', 'data-ext-confirm-label': '지우기' }) });
+        const confirmBtn = which => ({ closest: sel => (sel === `[data-ext-confirm-${which}]` ? {} : null) });
+
+        await wipe();
+        assert.strictEqual(runs.wipe, 0, 'nothing runs before confirming');
+        assert.ok(html().includes('data-ext-confirm-ok="1"') && html().includes('>지우기</button>'), 'confirm card shown');
+        await overlay.dispatch('click', { target: confirmBtn('cancel') });
+        assert.ok(!html().includes('data-ext-confirm-ok="1"'));
+        await wipe();
+        await doc.dispatchKey('Escape');
+        await waitFor(() => !html().includes('data-ext-confirm-ok="1"'), 2000, 'Escape cancels the confirm');
+        assert.ok(doc.body.children.includes(overlay), 'Escape on a confirm keeps the app open');
+        assert.strictEqual(runs.wipe, 0);
+        await wipe();
+        await overlay.dispatch('click', { target: confirmBtn('ok') });
+        assert.strictEqual(runs.wipe, 1, 'runs once confirmed');
+
+        const first = overlay.dispatch('click', { target: btn('slow') });
+        await overlay.dispatch('click', { target: btn('slow') });
+        assert.strictEqual(runs.slow, 1, 'a second click while running is ignored');
+        release();
+        await first;
+        await overlay.dispatch('click', { target: btn('slow') });
+        assert.strictEqual(runs.slow, 2, 'runs again after the first run finished');
+
+        await doc.dispatchKey('Escape');
+        await waitFor(() => !doc.body.children.includes(overlay), 2000, 'Escape closes the app');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
     const failed = results.filter(r => !r.ok);

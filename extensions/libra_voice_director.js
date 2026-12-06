@@ -2,7 +2,7 @@
 //@display-name LIBRA Voice Director TTS
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.0.0
+//@version 1.0.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_voice_director.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.2.0">
+  // <libra-link-sdk version="1.3.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -106,6 +106,14 @@
   @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
   .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
   .ext-app-toast.is-on{opacity:1}
+  .ext-app-btn.danger{color:#f3a7a7;border-color:#5b2d35}.ext-app-btn.danger:hover{background:#26161b}
+  .ext-app-btn.danger-solid{background:#d4555b;border-color:transparent;color:#fff;font-weight:700}.ext-app-btn.danger-solid:hover{background:#c2474d}
+  .ext-app-btn.is-busy{opacity:.55;cursor:progress}.ext-app-btn:disabled{opacity:.55;cursor:not-allowed}
+  .ext-app-confirm{position:absolute;inset:0;z-index:4;display:none;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.62)}
+  .ext-app-confirm.is-on{display:flex}
+  .ext-app-confirm-card{width:min(400px,100%);background:#151922;border:1px solid #3b2e36;border-radius:14px;padding:18px;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+  .ext-app-confirm-msg{margin:0 0 16px;font-size:13.5px;line-height:1.6;white-space:pre-line}
+  .ext-app-confirm-acts{display:flex;justify-content:flex-end;gap:8px}
   @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}}
   `;/*</app-shell-css>*/
 
@@ -378,14 +386,27 @@
               //   data-ext-change="action": dispatch on change with { ...dataset, value }
               //   .ext-gauge[data-ext-gauge-box] + input[type=range]: live repaint (data-ext-scale, data-ext-gauge-fmt)
               //   [data-ext-live="ai"]: live AI analysis panel, repainted in place while sdk.llm.call runs
+              //   data-ext-confirm="message" (+ data-ext-confirm-label): ask before running the action;
+              //     header actions take { confirm, confirmLabel, danger }
+              //   while an action runs, the same button (same action and data-*) is busy and ignores clicks
+              const confirmHtml = (c) => (c ? `<div class="ext-app-confirm-card" role="alertdialog" aria-modal="true"><p class="ext-app-confirm-msg">${esc(c.message)}</p><div class="ext-app-confirm-acts"><button type="button" class="ext-app-btn" data-ext-confirm-cancel="1">취소</button><button type="button" class="ext-app-btn danger-solid" data-ext-confirm-ok="1">${esc(c.label || '확인')}</button></div></div>` : '');
+              const actionKey = (action, node) => `${action}|${Object.entries(node?.dataset || {}).filter(([k]) => !String(k).startsWith('ext')).map(([k, v]) => `${k}=${v}`).sort().join('&')}`;
+              const markBusy = (node, on) => {
+                  if (!node) return;
+                  try {
+                      node.disabled = Boolean(on);
+                      node.classList?.[on ? 'add' : 'remove']?.('is-busy');
+                      if (on) node.setAttribute?.('aria-busy', 'true'); else node.removeAttribute?.('aria-busy');
+                  } catch (_) {}
+              };
               const headerActionsHtml = (view) => (Array.isArray(view?.headerActions) ? view.headerActions.filter(a => a && a.action) : []).map((a) => {
                   const data = Object.entries(a.data && typeof a.data === 'object' ? a.data : {})
                       .map(([k, v]) => ` data-${esc(String(k).replace(/[^a-z0-9-]/gi, '').toLowerCase())}="${esc(v)}"`).join('');
-                  return `<button type="button" class="ext-app-btn${a.active ? ' is-active' : ''}${a.primary ? ' primary' : ''}" data-ext-action="${esc(a.action)}"${data}${a.title ? ` title="${esc(a.title)}"` : ''}>${esc(a.label || a.action)}</button>`;
+                  return `<button type="button" class="ext-app-btn${a.active ? ' is-active' : ''}${a.primary ? ' primary' : ''}${a.danger ? ' danger' : ''}" data-ext-action="${esc(a.action)}"${data}${a.confirm ? ` data-ext-confirm="${esc(a.confirm)}"` : ''}${a.confirmLabel ? ` data-ext-confirm-label="${esc(a.confirmLabel)}"` : ''}${a.title ? ` title="${esc(a.title)}"` : ''}>${esc(a.label || a.action)}</button>`;
               }).join('');
               const collectPayload = (node, scopeEl) => {
                   const payload = {};
-                  for (const [k, v] of Object.entries(node?.dataset || {})) if (k !== 'extAction' && k !== 'extChange') payload[k] = v;
+                  for (const [k, v] of Object.entries(node?.dataset || {})) if (k !== 'extAction' && k !== 'extChange' && !k.startsWith('extConfirm')) payload[k] = v;
                   try {
                       (scopeEl?.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
                           const name = f.getAttribute('name');
@@ -469,6 +490,7 @@
                           <div class="ext-app-body${view.flush ? ' is-flush' : ''}" data-ext-scroll="@body:${esc(active)}">${body}</div>
                           ${view.footerHtml ? `<div class="ext-app-footer">${view.footerHtml}</div>` : ''}
                           <div class="ext-app-toast" data-ext-toast="1"></div>
+                          <div class="ext-app-confirm${appState.confirm ? ' is-on' : ''}" data-ext-confirm-box="1">${confirmHtml(appState.confirm)}</div>
                       </div>`;
                   restoreScroll(el, scrollMemo);
                   return { view, tabs, badges, active };
@@ -480,10 +502,31 @@
                   node.classList.add('is-on');
                   setTimeout(() => node.classList.remove('is-on'), 2600);
               };
+              // The pending confirmation is painted into its box in place, so values typed into forms survive.
+              const paintConfirm = async () => {
+                  if (!appState) return;
+                  const box = appState.el?.querySelector?.('[data-ext-confirm-box="1"]');
+                  if (!box) { await render(appState.activeTab || ''); return; }
+                  box.innerHTML = confirmHtml(appState.confirm);
+                  box.classList?.toggle?.('is-on', Boolean(appState.confirm));
+                  if (appState.confirm) { try { box.querySelector?.('[data-ext-confirm-cancel]')?.focus?.(); } catch (_) {} }
+              };
               const onClick = async (event) => {
                   if (!appState) return;
                   const t = event?.target;
                   if (t === appState.el) { await close(); return; }
+                  if (t?.closest?.('[data-ext-confirm-ok]')) {
+                      const pending = appState.confirm;
+                      appState.confirm = null;
+                      await paintConfirm();
+                      if (pending) await runGuarded(pending.action, pending.payload, pending.key, null);
+                      return;
+                  }
+                  if (t?.closest?.('[data-ext-confirm-cancel]') || (appState.confirm && t?.closest?.('[data-ext-confirm-box]') && !t?.closest?.('.ext-app-confirm-card'))) {
+                      appState.confirm = null;
+                      await paintConfirm();
+                      return;
+                  }
                   const win = t?.closest?.('[data-ext-win-action]')?.getAttribute?.('data-ext-win-action') || '';
                   if (win === 'close') { await close(); return; }
                   if (win === 'refresh') { await render(appState.activeTab); return; }
@@ -497,7 +540,15 @@
                   const node = t?.closest?.('[data-ext-action]');
                   const action = node?.getAttribute?.('data-ext-action') || '';
                   if (!action || typeof appSpec?.onAction !== 'function') return;
-                  await runAction(action, collectPayload(node, node.closest?.('[data-ext-form]') || appState.el));
+                  const payload = collectPayload(node, node.closest?.('[data-ext-form]') || appState.el);
+                  const key = actionKey(action, node);
+                  const confirmMessage = node?.getAttribute?.('data-ext-confirm') || '';
+                  if (confirmMessage) {
+                      appState.confirm = { action, payload, key, message: confirmMessage, label: node?.getAttribute?.('data-ext-confirm-label') || '' };
+                      await paintConfirm();
+                      return;
+                  }
+                  await runGuarded(action, payload, key, node);
               };
               const runAction = async (action, payload) => {
                   try {
@@ -507,6 +558,15 @@
                   } catch (err) {
                       toast(`오류: ${err?.message || err}`);
                   }
+              };
+              // While an action runs, clicking the same button again does nothing (no second AI call).
+              const runGuarded = async (action, payload, key, node) => {
+                  const st = appState;
+                  if (!st) return;
+                  if (st.busy.has(key)) { toast('이미 처리 중입니다. 잠시만 기다려 주세요.'); return; }
+                  st.busy.add(key);
+                  markBusy(node, true);
+                  try { await runAction(action, payload); } finally { st.busy.delete(key); markBusy(node, false); }
               };
               const onChange = async (event) => {
                   if (!appState || typeof appSpec?.onAction !== 'function') return;
@@ -533,9 +593,13 @@
                   el.addEventListener('click', onClick);
                   el.addEventListener('change', onChange);
                   el.addEventListener('input', onInput);
-                  const escHandler = (ev) => { if (ev?.key === 'Escape') void close(); };
+                  const escHandler = (ev) => {
+                      if (ev?.key !== 'Escape') return;
+                      if (appState?.confirm) { appState.confirm = null; void paintConfirm(); return; }
+                      void close();
+                  };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
-                  appState = { el, ctx: { ...ctx }, activeTab: '', escHandler };
+                  appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set() };
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
@@ -830,7 +894,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.voice.director';
-  const PLUGIN_VERSION = '1.0.0';
+  const PLUGIN_VERSION = '1.0.1';
   const VD_CSS = `
     .vd-wrap{display:flex;flex-direction:column;gap:12px}
     .vd-seg{background:#0c0f15;border:1px solid #232836;border-radius:10px;padding:9px 11px;font-size:12.5px}
@@ -1124,6 +1188,21 @@
       return list[list.length - 1];
     };
 
+    // The script shown and played belongs to the turn picked in the selector, so the two never disagree.
+    // Only when the chat has no AI turns does it fall back to the most recent script (e.g. one made through the API).
+    const resolveShownScript = (st, turns) => {
+      if (!turns.length) {
+        const fallback = lastScript || (st.order.length ? st.scripts[st.order[st.order.length - 1]] : null);
+        return { turn: null, isLatest: false, script: fallback || null, stale: false };
+      }
+      const turn = (selectedTurnIdx >= 0 && turns.find(t => t.idx === selectedTurnIdx)) || turns[turns.length - 1];
+      const isLatest = turn === turns[turns.length - 1];
+      const cached = st.scripts[turn.turnKey] || null;
+      if (!cached) return { turn, isLatest, script: null, stale: false };
+      if (cached.textHash !== hashText(turn.text)) return { turn, isLatest, script: null, stale: true };
+      return { turn, isLatest, script: cached, stale: false };
+    };
+
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA Voice Director TTS',
@@ -1141,10 +1220,18 @@
         const st = await loadState(scopeId);
         const cast = await getCast({ scopeId });
         const recentTurns = await listRecentAssistantTurns();
-        const activeTurnIdx = selectedTurnIdx >= 0 && recentTurns.some(t => t.idx === selectedTurnIdx)
-          ? selectedTurnIdx
-          : (recentTurns[recentTurns.length - 1]?.idx ?? -1);
-        const script = lastScript || (st.order.length ? st.scripts[st.order[st.order.length - 1]] : null);
+        const shown = resolveShownScript(st, recentTurns);
+        const activeTurnIdx = shown.turn ? shown.turn.idx : -1;
+        const script = shown.script;
+        const turnName = shown.turn ? (shown.isLatest ? '최신 응답' : `응답 #${shown.turn.idx + 1}`) : '';
+        const scriptLabel = script
+          ? `<div class="ext-app-sub" style="margin:0 2px">${shown.turn ? `${escHtml(turnName)}의 대본` : '최근 분석한 대본'} · 세그먼트 ${script.segments.length}개 · ${script.directedBy === 'ai' ? 'AI가 화자 배정' : '규칙으로 화자 배정'}</div>`
+          : '';
+        const emptyHtml = !shown.turn
+          ? '<div class="ext-app-card">아직 분석된 대본이 없습니다. 채팅에 AI 응답이 생기면 여기서 골라 분석할 수 있습니다.</div>'
+          : shown.stale
+            ? `<div class="ext-app-card">분석한 뒤 내용이 바뀐 응답입니다. '선택 턴 분석'을 눌러 다시 분석하세요.</div>`
+            : `<div class="ext-app-card">아직 분석하지 않은 응답입니다. '선택 턴 분석'을 누르면 대사·속마음·서술로 나누고 화자와 감정을 붙입니다.</div>`;
 
         const scriptHtml = `<div class="vd-wrap">
           <div class="ext-app-card">
@@ -1161,6 +1248,7 @@
               </div>
             </div>
           </div>
+          ${scriptLabel}
           ${script ? script.segments.map(seg => `<div class="vd-seg is-${escHtml(seg.kind)}" data-ext-form="vd-seg-${seg.index}">
             <div class="vd-head">${escHtml(seg.speaker)} · ${escHtml(seg.kind)} · ${escHtml(seg.emotion)}</div>
             <div style="margin-bottom:6px">${escHtml(seg.text)}</div>
@@ -1169,7 +1257,7 @@
               <input class="ext-app-input" name="emotion" value="${escHtml(seg.emotion)}" placeholder="감정/톤" style="width:120px;padding:4px 8px;font-size:12px">
               <button type="button" class="ext-app-btn" data-ext-action="vd-edit-seg" data-turn-key="${escHtml(script.turnKey)}" data-index="${seg.index}">적용</button>
             </div>
-          </div>`).join('') : '<div class="ext-app-card">아직 분석된 대본이 없습니다. 위 버튼을 눌러 대본을 분절하세요.</div>'}
+          </div>`).join('') : emptyHtml}
         </div>`;
 
         const voicesHtml = `<div class="vd-wrap">
@@ -1219,7 +1307,8 @@
           const picked = await readSelectedAssistant();
           if (!picked || !picked.text) return { ok: false, refresh: false, toast: '분석할 AI 응답이 없습니다.' };
           const sc = await directTurn({ scopeId, turnKey: picked.turnKey, text: picked.text });
-          return { ok: true, toast: `🎙️ ${sc.segments.length}개 세그먼트 분석 완료 (${sc.directedBy})` };
+          if (sc.cached) return { ok: true, toast: '이미 분석한 대본을 불러왔습니다.' };
+          return { ok: true, toast: `🎙️ 세그먼트 ${sc.segments.length}개로 나눴습니다 (${sc.directedBy === 'ai' ? 'AI 배정' : '규칙 배정'})` };
         }
         if (action === 'vd-edit-seg') {
           const st = await loadState(scopeId);
@@ -1235,8 +1324,9 @@
           return { ok: true, toast: '🎭 세그먼트를 수정했습니다.' };
         }
         if (action === 'vd-play') {
-          if (!lastScript) return { ok: false, refresh: false, toast: '먼저 대본을 분석하세요.' };
-          const r = await speakScript(lastScript.segments, scopeId);
+          const shown = resolveShownScript(await loadState(scopeId), await listRecentAssistantTurns());
+          if (!shown.script) return { ok: false, refresh: false, toast: '먼저 선택한 턴을 분석하세요.' };
+          const r = await speakScript(shown.script.segments, scopeId);
           return r.ok ? { ok: true, toast: `▶ ${r.queued}개 재생 대기열 등록` } : { ok: false, refresh: false, toast: '현재 환경에서 브라우저 TTS를 사용할 수 없습니다.' };
         }
         if (action === 'vd-stop') {

@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.0.0
+//@version 4.0.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_lore_reranker libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director
@@ -26,7 +26,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.0.0';
+    const LIBRA_CORE_VERSION = '4.0.1';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const PLUGIN_NAME = 'LIBRA World Manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
@@ -9373,17 +9373,35 @@
         //   data-ext-change="action": dispatch on change with { ...dataset, value }
         //   .ext-gauge[data-ext-gauge-box] + input[type=range]: live repaint (data-ext-scale, data-ext-gauge-fmt)
         const AppShellKit = {
+            // Confirmation card for buttons marked data-ext-confirm="message" (label: data-ext-confirm-label).
+            confirmHtml(c, esc) {
+                if (!c) return '';
+                return `<div class="ext-app-confirm-card" role="alertdialog" aria-modal="true"><p class="ext-app-confirm-msg">${esc(c.message)}</p><div class="ext-app-confirm-acts"><button type="button" class="ext-app-btn" data-ext-confirm-cancel="1">취소</button><button type="button" class="ext-app-btn danger-solid" data-ext-confirm-ok="1">${esc(c.label || '확인')}</button></div></div>`;
+            },
+            // One run at a time per action and item: the key is the action plus the button's own data-* values.
+            actionKey(action, node) {
+                const ds = Object.entries(node?.dataset || {}).filter(([k]) => !String(k).startsWith('ext')).map(([k, v]) => `${k}=${v}`).sort().join('&');
+                return `${action}|${ds}`;
+            },
+            markBusy(node, on) {
+                if (!node) return;
+                try {
+                    node.disabled = Boolean(on);
+                    node.classList?.[on ? 'add' : 'remove']?.('is-busy');
+                    if (on) node.setAttribute?.('aria-busy', 'true'); else node.removeAttribute?.('aria-busy');
+                } catch (_) {}
+            },
             headerActionsHtml(view, esc) {
                 const list = Array.isArray(view?.headerActions) ? view.headerActions.filter(a => a && a.action) : [];
                 return list.map((a) => {
                     const data = Object.entries(a.data && typeof a.data === 'object' ? a.data : {})
                         .map(([k, v]) => ` data-${esc(String(k).replace(/[^a-z0-9-]/gi, '').toLowerCase())}="${esc(v)}"`).join('');
-                    return `<button type="button" class="ext-app-btn${a.active ? ' is-active' : ''}${a.primary ? ' primary' : ''}" data-ext-action="${esc(a.action)}"${data}${a.title ? ` title="${esc(a.title)}"` : ''}>${esc(a.label || a.action)}</button>`;
+                    return `<button type="button" class="ext-app-btn${a.active ? ' is-active' : ''}${a.primary ? ' primary' : ''}${a.danger ? ' danger' : ''}" data-ext-action="${esc(a.action)}"${data}${a.confirm ? ` data-ext-confirm="${esc(a.confirm)}"` : ''}${a.confirmLabel ? ` data-ext-confirm-label="${esc(a.confirmLabel)}"` : ''}${a.title ? ` title="${esc(a.title)}"` : ''}>${esc(a.label || a.action)}</button>`;
                 }).join('');
             },
             collectPayload(node, scopeEl) {
                 const payload = {};
-                for (const [k, v] of Object.entries(node?.dataset || {})) if (k !== 'extAction' && k !== 'extChange') payload[k] = v;
+                for (const [k, v] of Object.entries(node?.dataset || {})) if (k !== 'extAction' && k !== 'extChange' && !k.startsWith('extConfirm')) payload[k] = v;
                 try {
                     (scopeEl?.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
                         const name = f?.getAttribute?.('name') || f?.name || '';
@@ -9524,6 +9542,7 @@
                 const liveActivity = aiActivityOf(rec.manifest.id);
                 const liveSnap = liveActivity.snapshot();
                 liveActivity.clearStale();
+                const pendingConfirm = activeAppOverlays.get(rec.manifest.id)?.confirm || null;
                 overlayEl.innerHTML = `
                     <style>${LIBRA_APP_SHELL_CSS}</style>
                     <div class="ext-app-win" style="--ext-accent:${escapeHtml(app.accent)}" data-ext-app-win="${escapeHtml(app.id)}">
@@ -9545,6 +9564,7 @@
                         <div class="ext-app-body${view.flush ? ' is-flush' : ''}" data-ext-scroll="@body:${escapeHtml(activeTabId)}">${body}</div>
                         ${view.footerHtml ? `<div class="ext-app-footer">${view.footerHtml}</div>` : ''}
                         <div class="ext-app-toast" data-ext-toast="1"></div>
+                        <div class="ext-app-confirm${pendingConfirm ? ' is-on' : ''}" data-ext-confirm-box="1">${AppShellKit.confirmHtml(pendingConfirm, escapeHtml)}</div>
                     </div>`;
                 AppShellKit.restoreScroll(overlayEl, scrollMemo);
                 const state = activeAppOverlays.get(rec.manifest.id);
@@ -9563,19 +9583,68 @@
                 const overlayEl = doc.createElement('div');
                 overlayEl.id = `libra-ext-app-${rec.manifest.id.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
                 overlayEl.className = 'libra-ext-app-overlay';
-                const escHandler = (ev) => { if (ev?.key === 'Escape') closeUiApp(rec.manifest.id); };
-                try { doc.addEventListener?.('keydown', escHandler, true); } catch (_) {}
-                activeAppOverlays.set(rec.manifest.id, { overlay: overlayEl, escHandler, ctx, activeTabId: '', unbindLive: bindAiLive(aiActivityOf(rec.manifest.id), () => overlayEl, escapeHtml) });
+                const overlayState = () => activeAppOverlays.get(rec.manifest.id);
                 const toast = (msg) => {
                     const node = overlayEl.querySelector?.('[data-ext-toast="1"]');
-                    if (node) { node.textContent = String(msg || ''); node.classList?.add?.('is-on'); }
+                    if (!node) return;
+                    node.textContent = String(msg || '');
+                    node.classList?.add?.('is-on');
+                    setTimeout(() => node.classList?.remove?.('is-on'), 2600);
+                };
+                // The pending confirmation is painted into its box in place, so values typed into forms survive.
+                const paintConfirm = async () => {
+                    const st = overlayState();
+                    const box = overlayEl.querySelector?.('[data-ext-confirm-box="1"]');
+                    if (!box) { if (st) await AppOverlay.render(rec, overlayEl, ctx, st.activeTabId || ''); return; }
+                    box.innerHTML = AppShellKit.confirmHtml(st?.confirm, escapeHtml);
+                    box.classList?.toggle?.('is-on', Boolean(st?.confirm));
+                    if (st?.confirm) { try { box.querySelector?.('[data-ext-confirm-cancel]')?.focus?.(); } catch (_) {} }
+                };
+                const escHandler = (ev) => {
+                    if (ev?.key !== 'Escape') return;
+                    const st = overlayState();
+                    if (st?.confirm) { st.confirm = null; void paintConfirm(); return; }
+                    closeUiApp(rec.manifest.id);
+                };
+                try { doc.addEventListener?.('keydown', escHandler, true); } catch (_) {}
+                activeAppOverlays.set(rec.manifest.id, { overlay: overlayEl, escHandler, ctx, activeTabId: '', confirm: null, busy: new Set(), unbindLive: bindAiLive(aiActivityOf(rec.manifest.id), () => overlayEl, escapeHtml) });
+                const runAction = async (actionName, payload) => {
+                    try {
+                        const res = await dispatchUiAction(rec.manifest.id, actionName, payload, ctx);
+                        if (res?.refresh !== false && overlayState()) await AppOverlay.render(rec, overlayEl, ctx, overlayState()?.activeTabId || '');
+                        if (res?.toast) toast(res.toast);
+                    } catch (err) {
+                        toast(`오류: ${err?.message || err}`);
+                    }
+                };
+                // While an action runs, clicking the same button again does nothing (no second AI call).
+                const runGuarded = async (actionName, payload, key, node) => {
+                    const st = overlayState();
+                    if (!st) return;
+                    if (st.busy.has(key)) { toast('이미 처리 중입니다. 잠시만 기다려 주세요.'); return; }
+                    st.busy.add(key);
+                    AppShellKit.markBusy(node, true);
+                    try { await runAction(actionName, payload); } finally { st.busy.delete(key); AppShellKit.markBusy(node, false); }
                 };
                 overlayEl.addEventListener?.('click', async (event) => {
                     const t = event?.target;
                     if (t === overlayEl) { closeUiApp(rec.manifest.id); return; }
+                    const st = overlayState();
+                    if (t?.closest?.('[data-ext-confirm-ok]')) {
+                        const pending = st?.confirm || null;
+                        if (st) st.confirm = null;
+                        await paintConfirm();
+                        if (pending) await runGuarded(pending.action, pending.payload, pending.key, null);
+                        return;
+                    }
+                    if (t?.closest?.('[data-ext-confirm-cancel]') || (st?.confirm && t?.closest?.('[data-ext-confirm-box]') && !t?.closest?.('.ext-app-confirm-card'))) {
+                        if (st) st.confirm = null;
+                        await paintConfirm();
+                        return;
+                    }
                     const win = t?.closest?.('[data-ext-win-action]')?.getAttribute?.('data-ext-win-action') || t?.getAttribute?.('data-ext-win-action') || '';
                     if (win === 'close') { closeUiApp(rec.manifest.id); return; }
-                    if (win === 'refresh') { await AppOverlay.render(rec, overlayEl, ctx, activeAppOverlays.get(rec.manifest.id)?.activeTabId || ''); return; }
+                    if (win === 'refresh') { await AppOverlay.render(rec, overlayEl, ctx, st?.activeTabId || ''); return; }
                     if (win === 'open-main') { closeUiApp(rec.manifest.id); await LibraGUI.open({ page: 'extensions' }); return; }
                     const tab = t?.closest?.('[data-ext-tab]')?.getAttribute?.('data-ext-tab') || t?.getAttribute?.('data-ext-tab') || '';
                     if (tab) { await AppOverlay.render(rec, overlayEl, ctx, tab); return; }
@@ -9583,17 +9652,15 @@
                     const actionName = actionNode?.getAttribute?.('data-ext-action') || '';
                     if (!actionName) return;
                     const payload = AppShellKit.collectPayload(actionNode, actionNode?.closest?.('[data-ext-form]') || overlayEl);
-                    await runAction(actionName, payload);
-                });
-                const runAction = async (actionName, payload) => {
-                    try {
-                        const res = await dispatchUiAction(rec.manifest.id, actionName, payload, ctx);
-                        if (res?.refresh !== false) await AppOverlay.render(rec, overlayEl, ctx, activeAppOverlays.get(rec.manifest.id)?.activeTabId || '');
-                        if (res?.toast) toast(res.toast);
-                    } catch (err) {
-                        toast(`오류: ${err?.message || err}`);
+                    const key = AppShellKit.actionKey(actionName, actionNode);
+                    const confirmMessage = actionNode?.getAttribute?.('data-ext-confirm') || '';
+                    if (confirmMessage && st) {
+                        st.confirm = { action: actionName, payload, key, message: confirmMessage, label: actionNode?.getAttribute?.('data-ext-confirm-label') || '' };
+                        await paintConfirm();
+                        return;
                     }
-                };
+                    await runGuarded(actionName, payload, key, actionNode);
+                });
                 // Controls marked data-ext-change="action" commit on change (sliders, selects, switches).
                 overlayEl.addEventListener?.('change', async (event) => {
                     const t = event?.target;
@@ -9907,67 +9974,67 @@
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.2.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.2.1',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.1.0',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.1.1',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', recommended: false,
                 description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.1.0',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.1.1',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', recommended: false,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.0.0',
+                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.0.1',
                 path: 'extensions/libra_theme_studio.js', icon: '🎨', category: 'ui', status: 'stable', recommended: false,
                 description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 캡슐 입력창, 외출용 에셋 가리기, 플로팅 미니 바, 깜빡임 완화를 제공합니다.',
                 capabilities: ['ui:slot']
             },
             {
-                id: 'libra.lore.reranker', pluginName: 'libra_lore_reranker', name: 'Lore Reranker', version: '1.0.0',
+                id: 'libra.lore.reranker', pluginName: 'libra_lore_reranker', name: 'Lore Reranker', version: '1.0.1',
                 path: 'extensions/libra_lore_reranker.js', icon: '📚', category: 'utility', status: 'stable', recommended: false,
                 description: 'AI 호출 0회 초경량 BM25F 로어북 리랭커. 보조 태그를 제외하고 스캔하며 채팅별 로어 강제 ON/OFF 핀을 지원합니다.',
                 capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.0.0',
+                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.0.1',
                 path: 'extensions/libra_ooc_assistant.js', icon: '💬', category: 'utility', status: 'stable', recommended: false,
                 description: '본 채팅창을 오염시키지 않는 OOC 사이드 스레드, @기억 장기기억 질의, 합의된 OOC 감독 지침 핀(Pin) 주입을 제공합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.0.0',
+                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.0.1',
                 path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
                 description: 'AI 호출 0회 결정론적 품질 가드. 반복 패턴 차단, 고유명사 받침 조사 교정, 외국어 혼입·진단형 번역투 감지, 대사 복창/비밀 마크업 정리를 수행합니다.',
                 capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.0.0',
+                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.0.1',
                 path: 'extensions/libra_input_writer.js', icon: '✏️', category: 'narrative', status: 'stable', recommended: false,
                 description: '짧은 행동·대사 메모를 현재 장면의 문체와 장기기억 맥락에 맞는 완성된 RP 유저 입력 초안으로 확장합니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.0.0',
+                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.0.1',
                 path: 'extensions/libra_persona_linker.js', icon: '🪪', category: 'world', status: 'stable', recommended: false,
                 description: '기존 로어북과 LIBRA 장기기억을 함께 바탕으로 {{user}} 페르소나를 생성·동기화하고 현재 채팅에 바인딩합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal', version: '1.0.0',
+                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal', version: '1.0.1',
                 path: 'extensions/libra_chat_journal.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
                 description: 'UTF-16 FNV-1a 메시지 다이제스트로 채팅 스냅샷을 보관하고, 저장 꼬임으로 말미 턴이 잘렸을 때 즉시 감지 및 원클릭 복구합니다.',
                 capabilities: ['memory:read', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.0.0',
+                id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.0.1',
                 path: 'extensions/libra_voice_director.js', icon: '🎙️', category: 'media', status: 'stable', recommended: false,
                 description: 'AI 대본 디렉터 + 다인 TTS. 보조 블록을 제외하고 대사/속마음/서술을 분리한 뒤 화자·감정을 태깅해 턴별로 캐싱합니다.',
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']
@@ -11017,6 +11084,14 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
 .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
 .ext-app-toast.is-on{opacity:1}
+.ext-app-btn.danger{color:#f3a7a7;border-color:#5b2d35}.ext-app-btn.danger:hover{background:#26161b}
+.ext-app-btn.danger-solid{background:#d4555b;border-color:transparent;color:#fff;font-weight:700}.ext-app-btn.danger-solid:hover{background:#c2474d}
+.ext-app-btn.is-busy{opacity:.55;cursor:progress}.ext-app-btn:disabled{opacity:.55;cursor:not-allowed}
+.ext-app-confirm{position:absolute;inset:0;z-index:4;display:none;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.62)}
+.ext-app-confirm.is-on{display:flex}
+.ext-app-confirm-card{width:min(400px,100%);background:#151922;border:1px solid #3b2e36;border-radius:14px;padding:18px;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+.ext-app-confirm-msg{margin:0 0 16px;font-size:13.5px;line-height:1.6;white-space:pre-line}
+.ext-app-confirm-acts{display:flex;justify-content:flex-end;gap:8px}
 @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}}
 `;
 

@@ -2,7 +2,7 @@
 //@display-name LIBRA Theme Studio
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.0.0
+//@version 1.0.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_theme_studio.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.2.0">
+  // <libra-link-sdk version="1.3.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -106,6 +106,14 @@
   @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
   .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
   .ext-app-toast.is-on{opacity:1}
+  .ext-app-btn.danger{color:#f3a7a7;border-color:#5b2d35}.ext-app-btn.danger:hover{background:#26161b}
+  .ext-app-btn.danger-solid{background:#d4555b;border-color:transparent;color:#fff;font-weight:700}.ext-app-btn.danger-solid:hover{background:#c2474d}
+  .ext-app-btn.is-busy{opacity:.55;cursor:progress}.ext-app-btn:disabled{opacity:.55;cursor:not-allowed}
+  .ext-app-confirm{position:absolute;inset:0;z-index:4;display:none;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.62)}
+  .ext-app-confirm.is-on{display:flex}
+  .ext-app-confirm-card{width:min(400px,100%);background:#151922;border:1px solid #3b2e36;border-radius:14px;padding:18px;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+  .ext-app-confirm-msg{margin:0 0 16px;font-size:13.5px;line-height:1.6;white-space:pre-line}
+  .ext-app-confirm-acts{display:flex;justify-content:flex-end;gap:8px}
   @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}}
   `;/*</app-shell-css>*/
 
@@ -378,14 +386,27 @@
               //   data-ext-change="action": dispatch on change with { ...dataset, value }
               //   .ext-gauge[data-ext-gauge-box] + input[type=range]: live repaint (data-ext-scale, data-ext-gauge-fmt)
               //   [data-ext-live="ai"]: live AI analysis panel, repainted in place while sdk.llm.call runs
+              //   data-ext-confirm="message" (+ data-ext-confirm-label): ask before running the action;
+              //     header actions take { confirm, confirmLabel, danger }
+              //   while an action runs, the same button (same action and data-*) is busy and ignores clicks
+              const confirmHtml = (c) => (c ? `<div class="ext-app-confirm-card" role="alertdialog" aria-modal="true"><p class="ext-app-confirm-msg">${esc(c.message)}</p><div class="ext-app-confirm-acts"><button type="button" class="ext-app-btn" data-ext-confirm-cancel="1">취소</button><button type="button" class="ext-app-btn danger-solid" data-ext-confirm-ok="1">${esc(c.label || '확인')}</button></div></div>` : '');
+              const actionKey = (action, node) => `${action}|${Object.entries(node?.dataset || {}).filter(([k]) => !String(k).startsWith('ext')).map(([k, v]) => `${k}=${v}`).sort().join('&')}`;
+              const markBusy = (node, on) => {
+                  if (!node) return;
+                  try {
+                      node.disabled = Boolean(on);
+                      node.classList?.[on ? 'add' : 'remove']?.('is-busy');
+                      if (on) node.setAttribute?.('aria-busy', 'true'); else node.removeAttribute?.('aria-busy');
+                  } catch (_) {}
+              };
               const headerActionsHtml = (view) => (Array.isArray(view?.headerActions) ? view.headerActions.filter(a => a && a.action) : []).map((a) => {
                   const data = Object.entries(a.data && typeof a.data === 'object' ? a.data : {})
                       .map(([k, v]) => ` data-${esc(String(k).replace(/[^a-z0-9-]/gi, '').toLowerCase())}="${esc(v)}"`).join('');
-                  return `<button type="button" class="ext-app-btn${a.active ? ' is-active' : ''}${a.primary ? ' primary' : ''}" data-ext-action="${esc(a.action)}"${data}${a.title ? ` title="${esc(a.title)}"` : ''}>${esc(a.label || a.action)}</button>`;
+                  return `<button type="button" class="ext-app-btn${a.active ? ' is-active' : ''}${a.primary ? ' primary' : ''}${a.danger ? ' danger' : ''}" data-ext-action="${esc(a.action)}"${data}${a.confirm ? ` data-ext-confirm="${esc(a.confirm)}"` : ''}${a.confirmLabel ? ` data-ext-confirm-label="${esc(a.confirmLabel)}"` : ''}${a.title ? ` title="${esc(a.title)}"` : ''}>${esc(a.label || a.action)}</button>`;
               }).join('');
               const collectPayload = (node, scopeEl) => {
                   const payload = {};
-                  for (const [k, v] of Object.entries(node?.dataset || {})) if (k !== 'extAction' && k !== 'extChange') payload[k] = v;
+                  for (const [k, v] of Object.entries(node?.dataset || {})) if (k !== 'extAction' && k !== 'extChange' && !k.startsWith('extConfirm')) payload[k] = v;
                   try {
                       (scopeEl?.querySelectorAll?.('input[name], select[name], textarea[name]') || []).forEach((f) => {
                           const name = f.getAttribute('name');
@@ -469,6 +490,7 @@
                           <div class="ext-app-body${view.flush ? ' is-flush' : ''}" data-ext-scroll="@body:${esc(active)}">${body}</div>
                           ${view.footerHtml ? `<div class="ext-app-footer">${view.footerHtml}</div>` : ''}
                           <div class="ext-app-toast" data-ext-toast="1"></div>
+                          <div class="ext-app-confirm${appState.confirm ? ' is-on' : ''}" data-ext-confirm-box="1">${confirmHtml(appState.confirm)}</div>
                       </div>`;
                   restoreScroll(el, scrollMemo);
                   return { view, tabs, badges, active };
@@ -480,10 +502,31 @@
                   node.classList.add('is-on');
                   setTimeout(() => node.classList.remove('is-on'), 2600);
               };
+              // The pending confirmation is painted into its box in place, so values typed into forms survive.
+              const paintConfirm = async () => {
+                  if (!appState) return;
+                  const box = appState.el?.querySelector?.('[data-ext-confirm-box="1"]');
+                  if (!box) { await render(appState.activeTab || ''); return; }
+                  box.innerHTML = confirmHtml(appState.confirm);
+                  box.classList?.toggle?.('is-on', Boolean(appState.confirm));
+                  if (appState.confirm) { try { box.querySelector?.('[data-ext-confirm-cancel]')?.focus?.(); } catch (_) {} }
+              };
               const onClick = async (event) => {
                   if (!appState) return;
                   const t = event?.target;
                   if (t === appState.el) { await close(); return; }
+                  if (t?.closest?.('[data-ext-confirm-ok]')) {
+                      const pending = appState.confirm;
+                      appState.confirm = null;
+                      await paintConfirm();
+                      if (pending) await runGuarded(pending.action, pending.payload, pending.key, null);
+                      return;
+                  }
+                  if (t?.closest?.('[data-ext-confirm-cancel]') || (appState.confirm && t?.closest?.('[data-ext-confirm-box]') && !t?.closest?.('.ext-app-confirm-card'))) {
+                      appState.confirm = null;
+                      await paintConfirm();
+                      return;
+                  }
                   const win = t?.closest?.('[data-ext-win-action]')?.getAttribute?.('data-ext-win-action') || '';
                   if (win === 'close') { await close(); return; }
                   if (win === 'refresh') { await render(appState.activeTab); return; }
@@ -497,7 +540,15 @@
                   const node = t?.closest?.('[data-ext-action]');
                   const action = node?.getAttribute?.('data-ext-action') || '';
                   if (!action || typeof appSpec?.onAction !== 'function') return;
-                  await runAction(action, collectPayload(node, node.closest?.('[data-ext-form]') || appState.el));
+                  const payload = collectPayload(node, node.closest?.('[data-ext-form]') || appState.el);
+                  const key = actionKey(action, node);
+                  const confirmMessage = node?.getAttribute?.('data-ext-confirm') || '';
+                  if (confirmMessage) {
+                      appState.confirm = { action, payload, key, message: confirmMessage, label: node?.getAttribute?.('data-ext-confirm-label') || '' };
+                      await paintConfirm();
+                      return;
+                  }
+                  await runGuarded(action, payload, key, node);
               };
               const runAction = async (action, payload) => {
                   try {
@@ -507,6 +558,15 @@
                   } catch (err) {
                       toast(`오류: ${err?.message || err}`);
                   }
+              };
+              // While an action runs, clicking the same button again does nothing (no second AI call).
+              const runGuarded = async (action, payload, key, node) => {
+                  const st = appState;
+                  if (!st) return;
+                  if (st.busy.has(key)) { toast('이미 처리 중입니다. 잠시만 기다려 주세요.'); return; }
+                  st.busy.add(key);
+                  markBusy(node, true);
+                  try { await runAction(action, payload); } finally { st.busy.delete(key); markBusy(node, false); }
               };
               const onChange = async (event) => {
                   if (!appState || typeof appSpec?.onAction !== 'function') return;
@@ -533,9 +593,13 @@
                   el.addEventListener('click', onClick);
                   el.addEventListener('change', onChange);
                   el.addEventListener('input', onInput);
-                  const escHandler = (ev) => { if (ev?.key === 'Escape') void close(); };
+                  const escHandler = (ev) => {
+                      if (ev?.key !== 'Escape') return;
+                      if (appState?.confirm) { appState.confirm = null; void paintConfirm(); return; }
+                      void close();
+                  };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
-                  appState = { el, ctx: { ...ctx }, activeTab: '', escHandler };
+                  appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set() };
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
@@ -830,7 +894,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.theme.studio';
-  const PLUGIN_VERSION = '1.0.0';
+  const PLUGIN_VERSION = '1.0.1';
   const STORAGE_KEY = 'libra_theme_studio_v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['risustand_v1', 'risu_ultra_custom_shell_v2']);
   const STYLE_ATTR = 'x-libra-theme-style';
@@ -2549,7 +2613,7 @@
           <h4>🛠️ 초기화 및 권한</h4>
           <div class="ts-actions" style="margin-top:0">
             <button type="button" class="ext-app-btn" data-ext-action="ts-reset-pos">상단 바 위치 초기화</button>
-            <button type="button" class="ext-app-btn" data-ext-action="ts-reset">기본값(원본) 복원</button>
+            <button type="button" class="ext-app-btn danger" data-ext-action="ts-reset" data-ext-confirm="테마 프리셋, 레이아웃·글꼴, 스텔스 설정을 모두 RisuAI 원본 상태로 되돌립니다. 지금 설정은 남지 않습니다." data-ext-confirm-label="원본으로 되돌리기">기본값(원본) 복원</button>
             ${!domPermissionGranted ? '<button type="button" class="ext-app-btn primary" data-ext-action="ts-req-perm">mainDom 권한 요청</button>' : ''}
           </div>
         </div>
@@ -2603,7 +2667,7 @@
         ].filter(Boolean);
         const headerActions = [
           { action: 'ts-toggle-stealth', label: config.stealth.mode !== 'off' ? '🕶️ 스텔스 ON' : '👁️ 스텔스 OFF', active: config.stealth.mode !== 'off' },
-          { action: 'ts-reset', label: '기본값 복원' },
+          { action: 'ts-reset', label: '기본값 복원', danger: true, confirm: '테마 프리셋, 레이아웃·글꼴, 스텔스 설정을 모두 RisuAI 원본 상태로 되돌립니다. 지금 설정은 남지 않습니다.', confirmLabel: '원본으로 되돌리기' },
         ];
         return {
           headerBadges,
