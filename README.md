@@ -31,6 +31,7 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 | `sdk/libra-link.js` | LibraLink SDK 원본 (확장 파일에 그대로 내장됨) |
 | `tools/sync-sdk.cjs` | SDK를 확장 파일들에 동기화하는 도구 |
 | `tests/` | 격리 실행 하네스와 검증 스위트 |
+| `docs/EXTENSION_DEV_GUIDE.md` | 확장 개발 · 배포 가이드 |
 | `LICENSE.txt` | LIBRA 라이선스 1.0 (적용 고지와 전문) |
 
 ## 설치
@@ -68,6 +69,14 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 | 👥 Entity Core | `libra_entity_core` | 2.2.0 | 사용 가능 (추천). 인물 상태·동기·말투·관계 + 6대 도메인 채팅 판독·게이지·카드 통합 |
 | ✍️ Story Author | `libra_story_author_core` | 2.1.0 | 사용 가능. 스토리 작가 · 감독 · 갈등(인과 포함) · 떡밥 |
 | 🌍 World Core | `libra_world_core` | 2.1.0 | 사용 가능. 지역 · 세계 규칙 · 환경 · 세력 · 기한 압력 · 장르 |
+| 🎨 Theme Studio | `libra_theme_studio` | 1.0.0 | 사용 가능. 테마 프리셋 10종 · 레이아웃 · 캡슐 입력창 · 에셋 가리기(스텔스) · 플로팅 미니 바 |
+| 📚 Lore Reranker | `libra_lore_reranker` | 1.0.0 | 사용 가능. AI 호출 없는 BM25F 로어북 재정렬 · 채팅별 로어 고정 켜기 · 끄기 |
+| 💬 OOC & @기억 도우미 | `libra_ooc_assistant` | 1.0.0 | 사용 가능. 본 채팅과 분리된 OOC 대화 · @기억 장기기억 질의 · 합의한 OOC 지침 고정 주입 |
+| 🛡️ Output Guard | `libra_output_guard` | 1.0.0 | 사용 가능. AI 호출 없는 응답 품질 검사 · 반복 패턴 차단 · 고유명사 조사 교정 · 외국어 혼입 · 번역투 감지 |
+| ✏️ Input Writer | `libra_input_writer` | 1.0.0 | 사용 가능. 짧은 행동 · 대사 메모를 장면 문체와 장기기억에 맞는 입력 초안으로 확장 |
+| 🪪 Persona Linker | `libra_persona_linker` | 1.0.0 | 사용 가능. 로어북과 장기기억으로 {{user}} 페르소나 생성 · 현재 채팅에 연결 · 동기화 |
+| 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.0.0 | 사용 가능. 채팅 스냅샷 보관 · 끝부분 턴이 잘리면 감지 · 한 번에 복구 |
+| 🎙️ Voice Director TTS | `libra_voice_director` | 1.0.0 | 사용 가능. 대사 · 속마음 · 서술 분리 · 화자 · 감정 태깅 · 여러 목소리 TTS · 턴별 캐시 |
 
 세 계층 확장은 본체의 턴 요약(L0 패킷)을 결정론적으로 읽어 상태를 만듭니다.
 AI 연결은 다음처럼 씁니다.
@@ -82,6 +91,10 @@ AI 연결은 다음처럼 씁니다.
 - **World Core**: 🧭 현황 · 지역 탭은 지금 장면의 상태창(장소 · 시간 · 함께 있는 인물 · 환경 · 가장 급한 기한 · 톤 · 최근 흐름)과 지역 카드를, 📜 세계 질서 탭은 장르 · 톤 막대와 기한 압력 · 세계 규칙 · 환경 상태, 세력 · 기관 카드를 한 화면에 보여 줍니다.
 - 세 화면 모두 상단바 오른쪽 **⚙ 설정**에 동작(재구축 · 자가 진단 · 초기화), 확장 설정, 주입 미리보기를 모았습니다.
 - AI 분석이 도는 동안에는 화면 위쪽 **AI 분석** 패널이 무엇을 분석 중인지와 경과 시간을 실시간으로 보여 줍니다. 끝난 뒤 화면에 반영되지 않은 결과가 있으면 **↻ 결과 반영** 버튼이 나타납니다.
+
+나머지 여덟 확장도 모두 허브에서 여는 전용 화면이 있습니다.
+- **AI 연결을 쓰지 않음**: Theme Studio · Lore Reranker · Output Guard · Chat Recovery Journal. 모델을 부르지 않고 바로 동작합니다.
+- **AI 연결을 씀** (`llm:aux`): OOC & @기억 도우미 · Input Writer · Persona Linker · Voice Director TTS.
 
 ## 확장 만들기
 
@@ -193,9 +206,17 @@ node tools/sync-sdk.cjs
 
 ### 6. 카탈로그에 등록
 
+공식 카탈로그(이 저장소)에 넣을 때는 다음을 함께 고칩니다. 본체를 고치는 일이므로 원작자의 허가가 필요합니다.
+
 1. `registry.json`의 `extensions`에 항목을 추가합니다. 필드는 `id`, `pluginName`, `path`, `version`, `status`, `capabilities` 등입니다.
 2. 본체의 `BUILTIN_REGISTRY`와 `//@allowed-ipc`도 함께 갱신합니다.
 3. 검증 스위트가 세 곳이 서로 맞는지 확인합니다.
+
+다른 사람이 만든 확장은 본체를 고치지 않고 연결합니다.
+- **커스텀 레지스트리**: 허브 → 확장 → 커스텀 레지스트리에 확장의 `registry.json` 주소를 추가하고 설치합니다. 설치하면 본체의 IPC 허용 목록에 자동으로 들어갑니다.
+- **직접 설치한 확장 연결**: RisuAI에 `.js`를 직접 불러온 뒤 허브 → 확장 → 외부 확장 연결 (서드파티 IPC 허용)에서 연결을 허용합니다.
+
+배포용 `registry.json` 예시와 최소 템플릿은 [docs/EXTENSION_DEV_GUIDE.md](docs/EXTENSION_DEV_GUIDE.md)에 있습니다.
 
 ## 데이터와 보안
 
@@ -219,6 +240,8 @@ IPC 허용 목록 검사, 플러그인 DB 쓰기, GitHub 원본 파일 제공을
 - LibraLink 등록, 권한, 설정 왕복, 채팅 분기 저장소, 재연결
 - GitHub 설치 관리자, 처음 시작하기 전체 흐름, 허브 화면
 - 이식한 세 코어(Story Author · Entity Core · World Core)의 IPC 연결, 턴 추적, AI 연결 경로, 프롬프트 블록 주입, 전용 화면
+- 여덟 확장(Theme Studio · Lore Reranker · OOC 도우미 · Output Guard · Input Writer · Persona Linker · Chat Recovery Journal · Voice Director)의 동작
+- 외부 확장 연결 허용과 커스텀 레지스트리 설치
 
 ## 라이선스
 
