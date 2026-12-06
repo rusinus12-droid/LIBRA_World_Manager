@@ -183,6 +183,8 @@ const LibraLink = (() => {
         const localServices = new Map();
         const trackedKeys = new Map();
         const statusListeners = new Set();
+        const dockButtons = new Map();
+        let dockSeq = 0;
         let seq = 0;
         let connected = false;
         let registering = false;
@@ -305,7 +307,36 @@ const LibraLink = (() => {
                 }
                 return copied;
             };
-            return Object.freeze({ getItem, setItem, removeItem, cloneScope, flush: async () => true });
+            const exportScope = async (scope = null) => {
+                if (!caps.has('storage:scoped')) return {};
+                const s = scopeOf(scope);
+                const out = {};
+                for (const k of await listKeys(s)) {
+                    const v = await getItem(k, s);
+                    if (v !== null && v !== undefined) out[k] = v;
+                }
+                return out;
+            };
+            const importScope = async (scope = null, entries = {}, mode = 'restore') => {
+                if (!caps.has('storage:scoped')) return 0;
+                const s = scopeOf(scope);
+                const src = entries && typeof entries === 'object' && !Array.isArray(entries) ? entries : {};
+                if (mode === 'restore') {
+                    for (const existingKey of await listKeys(s)) {
+                        if (!Object.prototype.hasOwnProperty.call(src, existingKey)) {
+                            await removeItem(existingKey, s);
+                        }
+                    }
+                }
+                let written = 0;
+                for (const [k, v] of Object.entries(src)) {
+                    if (!k || v === undefined) continue;
+                    await setItem(k, v, s);
+                    written += 1;
+                }
+                return written;
+            };
+            return Object.freeze({ getItem, setItem, removeItem, cloneScope, exportScope, importScope, flush: async () => true });
         })();
 
         // ── Live AI activity: every llm.call is tracked so the app can show what is being analysed ──
@@ -727,6 +758,23 @@ const LibraLink = (() => {
             schema: () => (Array.isArray(manifest.settings) ? manifest.settings : (manifest.argsSchema || [])).map(f => ({ ...f }))
         });
 
+        const normalizeDockSpec = (spec = {}) => {
+            const id = String(spec.id || `dock_${++dockSeq}`).trim();
+            return {
+                id,
+                label: String(spec.label || id).trim(),
+                shortLabel: String(spec.shortLabel || spec.label || id).trim(),
+                icon: String(spec.icon || '🧩').trim(),
+                placement: spec.placement === 'bar' || spec.placement === 'both' ? spec.placement : 'launchpad',
+                category: String(spec.category || '').trim(),
+                order: Number.isFinite(Number(spec.order)) ? Number(spec.order) : 50,
+                badge: spec.badge !== undefined && spec.badge !== null ? String(spec.badge) : '',
+                active: spec.active === true,
+                title: String(spec.title || spec.label || '').trim()
+            };
+        };
+        const serializeDockButtons = () => [...dockButtons.values()].map(b => ({ ...b.spec }));
+
         const sdk = Object.freeze({
             apiVersion: '3.0',
             transport: 'link',
@@ -781,6 +829,26 @@ const LibraLink = (() => {
                     appSpec = { ...spec };
                     return () => { appSpec = null; };
                 },
+                registerDockButton: (spec = {}) => {
+                    if (!caps.has('ui:slot')) throw makeError(`Capability denied for ${extId}: ui:slot`, 'CAPABILITY_DENIED');
+                    const meta = normalizeDockSpec(spec);
+                    dockButtons.set(meta.id, { spec: meta, onClick: typeof spec.onClick === 'function' ? spec.onClick : null });
+                    if (connected) void request('dock.register', [meta], 4000).catch(() => {});
+                    return () => {
+                        dockButtons.delete(meta.id);
+                        if (connected) void request('dock.unregister', [meta.id], 4000).catch(() => {});
+                    };
+                },
+                updateDockButton: (id, patch = {}) => {
+                    const bid = String(id || '').trim();
+                    const cur = dockButtons.get(bid);
+                    if (!cur) return false;
+                    const merged = normalizeDockSpec({ ...cur.spec, ...patch, id: bid });
+                    cur.spec = merged;
+                    if (typeof patch.onClick === 'function') cur.onClick = patch.onClick;
+                    if (connected) void request('dock.update', [bid, merged], 4000).catch(() => {});
+                    return true;
+                },
                 openApp: async (_target, ctx = {}) => appShell.open(await resolveCtxScope(ctx)),
                 closeApp: () => appShell.close(),
                 openHub: (page = '') => request('ui.openHub', [page])
@@ -825,7 +893,7 @@ const LibraLink = (() => {
                 accent: appSpec.accent || '#d9b26a',
                 order: Number.isFinite(Number(appSpec.order)) ? Number(appSpec.order) : 50
             } : (manifest.app || null);
-            return toTransferable({ ...manifest, pluginName, hooks: hookList, app });
+            return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons() });
         };
         const applyRegistration = (res) => {
             coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL };
@@ -902,6 +970,29 @@ const LibraLink = (() => {
                 const results = [];
                 for (const fn of list) results.push(toTransferable(await fn({ from: msg?.from, channel: msg?.channel, payload: msg?.payload })));
                 return { delivered: list.length, results };
+            },
+            'storage.exportScope': async ([scopeId]) => ({
+                ok: true,
+                scopeId: String(scopeId || currentScope || 'global'),
+                entries: await storageApi.exportScope(scopeId)
+            }),
+            'storage.importScope': async ([scopeId, entries, mode]) => {
+                const targetScope = String(scopeId || currentScope || 'global');
+                const written = await storageApi.importScope(targetScope, entries || {}, mode || 'restore');
+                const h = await ensureHooks();
+                if (typeof h?.onChatCopied === 'function') {
+                    try { await h.onChatCopied({ scopeId: targetScope, sourceScopeId: '', reason: 'backup-restore' }); } catch (_) {}
+                }
+                return { ok: true, scopeId: targetScope, written };
+            },
+            'dock.invoke': async ([buttonId, ctx]) => {
+                const entry = dockButtons.get(String(buttonId || '').trim());
+                if (!entry) return { ok: false, reason: 'dock_button_not_found' };
+                if (typeof entry.onClick === 'function') {
+                    const res = await entry.onClick(ctx || {});
+                    return res === undefined ? { ok: true } : toTransferable(res);
+                }
+                return { ok: true };
             }
         };
         const onMessage = (message, meta = {}) => {
@@ -945,6 +1036,7 @@ const LibraLink = (() => {
             for (const fn of unloads.slice().reverse()) { try { await fn({ reason }); } catch (_) {} }
             try { await hooks?.cleanup?.(); } catch (_) {}
             try { await appShell.close(); } catch (_) {}
+            dockButtons.clear();
             try { await api()?.removePluginChannelListener?.(CHANNEL, listener); } catch (_) {}
         };
 

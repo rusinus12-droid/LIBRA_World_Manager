@@ -72,7 +72,7 @@ function createMockElement(tagName = 'div', ownerDoc = null) {
         dispatch: async (type, event) => { for (const fn of [...(listeners.get(type) || [])]) await fn(event); },
         querySelector: (sel) => {
             const s = String(sel || '').trim();
-            if (s.startsWith('#')) return findById(el, s.slice(1));
+            return s.startsWith('#') ? findById(el, s.slice(1)) : findBySelector(el, s);
             return null;
         },
         querySelectorAll: () => [],
@@ -81,6 +81,9 @@ function createMockElement(tagName = 'div', ownerDoc = null) {
         get isConnected() { let n = el; while (n.parentNode) n = n.parentNode; return n === ownerDoc?.body || n === ownerDoc?.head; },
         get textContent() { return el._textContent; },
         set textContent(v) { el._textContent = String(v ?? ''); },
+        setTextContent: async (v) => { el._textContent = String(v ?? ''); },
+        setStyleAttribute: async (v) => { attrs.set('style', String(v ?? '')); },
+        setStyle: async (k, v) => { el.style[k] = v; },
         get innerHTML() { return el._innerHTML; },
         set innerHTML(v) { el._innerHTML = String(v ?? ''); }
     };
@@ -94,6 +97,21 @@ function findById(node, id) {
     }
     return null;
 }
+function matchesSimpleSelector(node, sel) {
+    const m = /^([a-z0-9_-]*)\[([^=\]]+)="([^"]*)"\]$/i.exec(String(sel || '').trim());
+    if (!m) return false;
+    const [, tag, attr, val] = m;
+    if (tag && String(node.tagName || '').toLowerCase() !== tag.toLowerCase()) return false;
+    return node.getAttribute?.(attr) === val;
+}
+function findBySelector(node, sel) {
+    for (const ch of node.children || []) {
+        if (matchesSimpleSelector(ch, sel)) return ch;
+        const sub = findBySelector(ch, sel);
+        if (sub) return sub;
+    }
+    return null;
+}
 function createMockDocument() {
     const listeners = new Map();
     const doc = {
@@ -101,7 +119,7 @@ function createMockDocument() {
         hidden: false,
         createElement: (tag) => createMockElement(tag, doc),
         getElementById: (id) => findById(doc.body, String(id)) || findById(doc.head, String(id)),
-        querySelector: () => null,
+        querySelector: (sel) => { const s = String(sel || '').trim(); if (s === 'body') return doc.body; if (s === 'head') return doc.head; if (s.startsWith('#')) return findById(doc.body, s.slice(1)) || findById(doc.head, s.slice(1)); return findBySelector(doc.body, s) || findBySelector(doc.head, s); },
         querySelectorAll: () => [],
         addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, new Set()); listeners.get(t).add(fn); },
         removeEventListener: (t, fn) => listeners.get(t)?.delete(fn),
@@ -111,6 +129,20 @@ function createMockDocument() {
     doc.body = createMockElement('body', doc);
     doc.head = createMockElement('head', doc);
     return doc;
+}
+
+function binaryResponse(bytes, contentType = 'audio/mpeg', status = 200) {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+    const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+    return {
+        ok: status >= 200 && status < 300,
+        status,
+        statusText: status === 200 ? 'OK' : 'ERR',
+        headers: new Map([['content-type', contentType]]),
+        async arrayBuffer() { return ab.slice(0); },
+        async text() { return Buffer.from(u8).toString('utf8'); },
+        async json() { return JSON.parse(Buffer.from(u8).toString('utf8')); }
+    };
 }
 
 function jsonResponse(payload, status = 200) {
@@ -195,6 +227,16 @@ function createRisuHost(options = {}) {
         if (String(url).includes('/embeddings')) {
             const t = String(Array.isArray(body?.input) ? body.input[0] : body?.input || '');
             return jsonResponse({ data: [{ embedding: [t.includes('종탑') ? 0.92 : 0.35, t.includes('서지훈') ? 0.85 : 0.2, t.includes('자정') ? 0.65 : 0.15, 0.42] }] });
+        }
+        if (String(url).includes('/v1/health')) return jsonResponse({ status: 'ok' });
+        if (String(url).includes('/v1/tts/defaults')) return jsonResponse({ model_family: 's2-pro' });
+        if (String(url).includes('/v1/references/list')) return jsonResponse({ reference_ids: ['ref_eris_1', 'ref_narrator_2'] });
+        if (String(url).includes('/v1/audio/voices')) return jsonResponse({ voices: [{ id: 'Sohee' }, { id: 'Ryan' }] });
+        if (String(url).includes('api.fish.audio/model')) return jsonResponse({ items: [{ _id: 'fish-cloud-1', title: 'Eris Cloud' }] });
+        if (/\/v1\/tts\/?$|\/v1\/audio\/speech\/?$/.test(String(url).split('?')[0])) {
+            const fmt = String(body?.format || body?.response_format || 'mp3').toLowerCase();
+            if (fmt === 'wav') return binaryResponse(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0]), 'audio/wav');
+            return binaryResponse(new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x00, 0x01, 0x02, 0x03]), 'audio/mpeg');
         }
         if (String(url).includes('/models')) return jsonResponse({ data: [{ id: 'gpt-4o-mini' }, { id: 'gpt-4.1' }] });
         const sys = String(body?.messages?.[0]?.content || '');
@@ -292,7 +334,7 @@ function createRisuHost(options = {}) {
                 }
                 return { result: 'OK_AUX_MODEL' };
             },
-            getRootDocument: () => P()?.doc,
+            getRootDocument: async () => P()?.doc,
             showContainer: async (mode = 'fullscreen') => { host.containers.set(pluginName, mode); return true; },
             hideContainer: async () => { host.containers.set(pluginName, null); return true; },
             registerSetting: async (name, cb, icon, iconType, id) => { host.settings.push({ plugin: pluginName, name, cb, icon, id }); },

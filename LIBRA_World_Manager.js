@@ -1342,9 +1342,319 @@
     const EXT_SETTINGS_STORAGE_PREFIX = 'libra:core:ext-settings:v1:';
     const LINKED_PLUGINS_STORAGE_KEY = 'libra:core:linked-plugins:v1';
     const REGISTRY_CACHE_STORAGE_KEY = 'libra:core:registry-cache:v1';
+    const BOOK_DOCK_STORAGE_KEY = 'libra:core:book-dock:v1';
 
     const DEFAULT_SOURCE_IGNORE_TAGS = Object.freeze(['lb-xnai', 'statusdata']);
     const SOURCE_IGNORE_TAG_NAME_RE = /^[a-z][a-z0-9_:-]{0,63}$/i;
+    const TAG_NAME_RE = /^[a-z][a-z0-9:_-]{0,63}$/i;
+    const HTML_TAG_RE_SRC = '<!--[\\s\\S]*?(?:-->|$)|<(\\/?)([a-z][a-z0-9:_-]*)(?=[\\s/>])(?:"[^"]*"|\'[^\']*\'|[^\'">])*?>';
+    const SOURCE_CONTROL_FORMS = Object.freeze({
+        'html-comment': { open: '<!--', close: '-->', label: 'HTML 주석', re: /<!--([\s\S]*?)-->/g },
+        lbdata: { open: '[LBDATA START]', close: '[LBDATA END]', label: 'LBDATA 제어 블록', re: /\[LBDATA START\]([\s\S]*?)\[LBDATA END\]/gi },
+        inlay: { open: '{{inlay::', close: '}}', label: '삽화 호출', re: /\{\{inlay::([^{}\r\n]+)\}\}/gi }
+    });
+    const SOURCE_CONTROL_HINTS = Object.freeze({
+        img: '이미지',
+        image: '이미지',
+        'lb-xnai': 'LightBoard 삽화',
+        'lb-lazy': 'LightBoard 지연 표식',
+        'lb-stage': 'LightBoard 무대 표식',
+        'lb-stage-marker': 'LightBoard 무대 표식',
+        thoughts: '생각 블록',
+        statusdata: 'Leave 상태창',
+        'sot-memo': '메모 블록'
+    });
+    const escSourceRegex = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const defaultSourceRules = () => ({
+        version: 1,
+        ignoredTags: ['analysis', 'chainofthought', 'details', 'image', 'img', 'lb-lazy', 'lb-stage', 'lb-stage-marker', 'lb-xnai', 'ooc', 'reasoning', 'sot-memo', 'statusdata', 'think', 'thinking', 'thought', 'thoughts'],
+        unwrapTags: [],
+        sourceTags: [],
+        controls: ['html-comment', 'lbdata']
+    });
+    const inferSourceTag = (input) => {
+        const v = String(input ?? '').trim();
+        if (TAG_NAME_RE.test(v)) return v.toLowerCase();
+        const tag = /^<([a-z][a-z0-9:_-]{0,63})(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'">])*?>/i.exec(v);
+        if (tag) {
+            const rest = v.slice(tag[0].length);
+            if (!rest.trim() || new RegExp(`</${escSourceRegex(tag[1])}\\s*>$`, 'i').test(rest)) return tag[1].toLowerCase();
+        }
+        throw new Error('태그 이름 또는 짝이 맞는 XML 예시를 입력하세요. 태그가 아닌 표식은 ‘시작·끝 표식’을 켜 주세요.');
+    };
+    const normalizeSourceEntries = (input, key) => {
+        const items = typeof input === 'string' ? input.split(/\r?\n/) : (input ?? []);
+        if (!Array.isArray(items) || items.length > 128) throw new Error('SOURCE_RULES_INVALID: 규칙은 각 최대 128개입니다.');
+        const out = [];
+        for (const item of items) {
+            if (typeof item === 'string') {
+                const name = item.trim().replace(/^[<\s/]+|[>\s/]+$/g, '').toLowerCase();
+                if (!name) continue;
+                if (!TAG_NAME_RE.test(name)) throw new Error('SOURCE_IGNORE_TAGS_INVALID: 꺾쇠 없이 태그 이름만 입력하세요.');
+                out.push(name);
+                continue;
+            }
+            if (!item || typeof item.open !== 'string' || typeof item.close !== 'string') throw new Error('SOURCE_DELIMITER_INVALID');
+            const { open, close } = item;
+            if (!open.trim() || (close !== '' && !close.trim()) || open.length > 256 || close.length > 256 || open === close || (key === 'sourceTags' && !close.trim())) {
+                throw new Error('SOURCE_DELIMITER_INVALID: 여는 표식과 서로 다른 닫는 표식을 입력하세요. 단일 표식은 원문 선택에 사용할 수 없습니다.');
+            }
+            const tag = /^<([a-z][a-z0-9:_-]*)>$/i.exec(open);
+            if (tag && close.toLowerCase() === `</${tag[1].toLowerCase()}>`) out.push(tag[1].toLowerCase());
+            else out.push({ open, close });
+        }
+        return [...new Map(out.map(x => [JSON.stringify(x), x])).values()];
+    };
+    const normalizeSourceRules = (input) => {
+        if (!input || typeof input !== 'object' || Array.isArray(input) || (input.version != null && input.version !== 1) || (input.controls != null && !Array.isArray(input.controls))) {
+            throw new Error('SOURCE_RULES_INVALID');
+        }
+        const rawIgnored = typeof input.ignoredTags === 'string' ? input.ignoredTags.split(/\r?\n/) : (input.ignoredTags ?? []);
+        if (!Array.isArray(rawIgnored)) throw new Error('SOURCE_RULES_INVALID');
+        const special = rawIgnored.map(String).map(x => x.trim()).filter(x => x.startsWith('@')).map(x => x.slice(1));
+        const res = {
+            version: 1,
+            ignoredTags: normalizeSourceEntries(rawIgnored.filter(x => typeof x !== 'string' || !x.trim().startsWith('@')), 'ignoredTags'),
+            unwrapTags: normalizeSourceEntries(input.unwrapTags ?? [], 'unwrapTags'),
+            sourceTags: normalizeSourceEntries(input.sourceTags ?? [], 'sourceTags'),
+            controls: [...new Set([...(input.controls ?? []), ...special])].sort()
+        };
+        if (res.controls.some(x => !SOURCE_CONTROL_FORMS[x])) throw new Error('SOURCE_RULES_CONTROL_INVALID');
+        const all = [...res.ignoredTags, ...res.unwrapTags, ...res.sourceTags];
+        if (new Set(all.map(x => JSON.stringify(x))).size !== all.length) {
+            throw new Error('SOURCE_RULES_CONFLICT: 같은 태그를 여러 규칙에 지정할 수 없습니다.');
+        }
+        const markers = new Set();
+        for (const entry of all) {
+            const f = typeof entry === 'string' ? { open: `<${entry}>`, close: `</${entry}>` } : entry;
+            for (const mk of [f.open, f.close].filter(Boolean)) {
+                if (markers.has(mk)) throw new Error('SOURCE_RULES_CONFLICT: 같은 여는/닫는 표식을 여러 규칙에 사용할 수 없습니다.');
+                markers.add(mk);
+            }
+            if (typeof entry === 'object') {
+                for (const ctrl of res.controls) {
+                    const cf = SOURCE_CONTROL_FORMS[ctrl];
+                    if (entry.open === cf.open && entry.close === cf.close) throw new Error('SOURCE_RULES_CONFLICT: 같은 기본 규칙이 이미 등록되어 있습니다.');
+                }
+            }
+        }
+        return res;
+    };
+    const foldRangeTok = (stack, ranges, tok, key, isSelf) => {
+        if (tok.close) {
+            const open = stack.pop();
+            if (!open || open[key] !== tok[key]) { stack.length = 0; return true; }
+            if (!stack.length) ranges.push({ start: open.start, end: tok.end, innerStart: open.end, innerEnd: tok.start });
+        } else if (isSelf) {
+            if (!stack.length) ranges.push({ start: tok.start, end: tok.end, innerStart: tok.end, innerEnd: tok.end });
+        } else {
+            stack.push(tok);
+        }
+        return false;
+    };
+    const sourceTagRanges = (body, names) => {
+        const wanted = new Set(names);
+        const stack = [];
+        const ranges = [];
+        const tokens = [];
+        let invalid = false;
+        let m;
+        const re = new RegExp(HTML_TAG_RE_SRC, 'gi');
+        while ((m = re.exec(body))) {
+            const name = m[2]?.toLowerCase();
+            if (!name || !wanted.has(name)) continue;
+            const tok = { start: m.index, end: re.lastIndex, name, close: Boolean(m[1]), self: /\/\s*>$/.test(m[0]) };
+            tokens.push(tok);
+            if (foldRangeTok(stack, ranges, tok, 'name', tok.self || (name === 'img' && !/<\/img\s*>/i.test(body.slice(tok.end))))) invalid = true;
+        }
+        return { ranges, tokens, invalid: invalid || stack.length > 0 };
+    };
+    const literalRanges = (body, rules) => {
+        const types = rules.filter(x => x && typeof x === 'object');
+        const stack = [];
+        const ranges = [];
+        const tokens = [];
+        let pos = 0;
+        let invalid = false;
+        const markers = types.flatMap((r, id) => [{ text: r.open, id, close: false }, ...(r.close ? [{ text: r.close, id, close: true }] : [])]);
+        while (pos < body.length && markers.length) {
+            let next = null;
+            for (const mk of markers) {
+                const start = body.indexOf(mk.text, pos);
+                if (start < 0) continue;
+                if (!next || start < next.start || (start === next.start && mk.text.length > next.text.length)) {
+                    next = { ...mk, start, end: start + mk.text.length };
+                }
+            }
+            if (!next) break;
+            pos = next.end;
+            tokens.push(next);
+            if (foldRangeTok(stack, ranges, next, 'id', !types[next.id].close)) invalid = true;
+        }
+        return { ranges, tokens, invalid: invalid || stack.length > 0 };
+    };
+    const sourceRanges = (body, entries) => {
+        const tags = sourceTagRanges(body, entries.filter(x => typeof x === 'string'));
+        const lit = literalRanges(body, entries);
+        return {
+            ranges: [...tags.ranges, ...lit.ranges].sort((a, b) => a.start - b.start),
+            tokens: [...tags.tokens, ...lit.tokens],
+            invalid: tags.invalid || lit.invalid
+        };
+    };
+    const eraseSourceRanges = (body, ranges) => {
+        const sorted = [...ranges].sort((a, b) => a.start - b.start || b.end - a.end);
+        const parts = [];
+        let pos = 0;
+        for (const r of sorted) {
+            if (r.start > pos) parts.push(body.slice(pos, r.start));
+            pos = Math.max(pos, r.end);
+        }
+        parts.push(body.slice(pos));
+        return parts.join('');
+    };
+    const projectSourceRules = (value, rawRules) => {
+        const rules = normalizeSourceRules(rawRules || defaultSourceRules());
+        let body = String(value ?? '');
+        const warnings = [];
+        if (rules.sourceTags.length) {
+            const parsed = sourceRanges(body, rules.sourceTags);
+            if (parsed.tokens.length) {
+                const r = parsed.ranges[0];
+                if (parsed.invalid || parsed.ranges.length !== 1 || parsed.tokens.length !== 2 || !body.slice(r?.innerStart, r?.innerEnd).trim()) {
+                    return { text: String(value ?? ''), warnings: ['원문 영역이 비어 있거나 불완전·중복되어 전체 본문을 사용합니다.'] };
+                }
+                body = body.slice(r.innerStart, r.innerEnd);
+            }
+        }
+        const collect = (list, prop, allowPartialRanges = false) => {
+            let inv = false;
+            const out = [];
+            for (const entry of list) {
+                const part = sourceRanges(body, [entry]);
+                if (part.invalid) inv = true;
+                if (!part.invalid || allowPartialRanges) out.push(...part[prop]);
+            }
+            return [out, inv];
+        };
+        const [dropRanges, dropInvalid] = collect(rules.ignoredTags, 'ranges', true);
+        if (dropInvalid) warnings.push('닫히지 않거나 짝이 맞지 않는 제외 태그는 보존합니다.');
+        if (dropRanges.length) {
+            const keptSpans = [];
+            const filtered = dropRanges.filter((r) => {
+                const opening = body.slice(r.start, r.innerStart);
+                if (/^<lb-xnai\b/i.test(opening)) {
+                    const rest = body.slice(r.innerStart, r.innerEnd).replace(SOURCE_CONTROL_FORMS.inlay.re, '').trim();
+                    if (rest) {
+                        keptSpans.push({ start: r.start, end: r.end, text: rest });
+                        return false;
+                    }
+                }
+                return true;
+            });
+            if (keptSpans.length) {
+                // Replace non-empty <lb-xnai> with its non-illustration text while stripping empty ones.
+                const sorted = [...filtered.map(r => ({ ...r, text: '' })), ...keptSpans].sort((a, b) => a.start - b.start || b.end - a.end);
+                const parts = [];
+                let pos = 0;
+                for (const r of sorted) {
+                    if (r.start > pos) parts.push(body.slice(pos, r.start));
+                    if (r.text) parts.push(r.text);
+                    pos = Math.max(pos, r.end);
+                }
+                parts.push(body.slice(pos));
+                body = parts.join('');
+            } else {
+                body = eraseSourceRanges(body, filtered);
+            }
+        }
+        const [unwrapTokens, unwrapInvalid] = collect(rules.unwrapTags, 'tokens', false);
+        if (unwrapInvalid) warnings.push('닫히지 않거나 짝이 맞지 않는 제거 표식은 보존합니다.');
+        if (unwrapTokens.length) body = eraseSourceRanges(body, unwrapTokens);
+        for (const ctrl of rules.controls) {
+            if (SOURCE_CONTROL_FORMS[ctrl]) body = body.replace(SOURCE_CONTROL_FORMS[ctrl].re, '');
+        }
+        return { text: body, warnings };
+    };
+    const resolveEffectiveSourceRules = (input) => {
+        if (Array.isArray(input)) {
+            const cleaned = input.map(s => String(s ?? '').trim().replace(/^[<\s/]+|[>\s/]+$/g, '').toLowerCase()).filter(s => TAG_NAME_RE.test(s));
+            try { return normalizeSourceRules({ version: 1, ignoredTags: cleaned, unwrapTags: [], sourceTags: [], controls: ['html-comment', 'lbdata'] }); } catch (_) {}
+        }
+        if (input && typeof input === 'object' && !Array.isArray(input)) {
+            if (input.sourceRules && typeof input.sourceRules === 'object') {
+                try { return normalizeSourceRules(input.sourceRules); } catch (_) {}
+            }
+            if (input.version != null || Array.isArray(input.ignoredTags) || Array.isArray(input.unwrapTags) || Array.isArray(input.sourceTags)) {
+                try { return normalizeSourceRules(input); } catch (_) {}
+            }
+            const def = defaultSourceRules();
+            const custom = Array.isArray(input.sourceIgnoreTags) ? input.sourceIgnoreTags : [];
+            try { return normalizeSourceRules({ ...def, ignoredTags: [...def.ignoredTags, ...custom] }); } catch (_) {}
+        }
+        return defaultSourceRules();
+    };
+    const scanChatSourceTags = (texts = [], rules = null) => {
+        const r = normalizeSourceRules(rules || defaultSourceRules());
+        const found = new Map();
+        const clip = (v) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        const note = (name, kind, ex) => {
+            const row = found.get(name) || { name, kind, count: 0, messages: 0, example: '' };
+            row.count += 1;
+            if (!row.example && ex) row.example = ex;
+            found.set(name, row);
+        };
+        const stripPkt = (txt) => String(txt ?? '').replace(/```(?:[a-z0-9_-]+)?\s*\r?\n?\s*<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)\s*\r?\n?```|<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)/gi, '');
+        for (const raw of (Array.isArray(texts) ? texts : []).slice(0, 40)) {
+            const body = stripPkt(raw);
+            const seen = new Set();
+            const re = new RegExp(HTML_TAG_RE_SRC, 'gi');
+            let m;
+            while ((m = re.exec(body))) {
+                if (m[1] || !m[2]) continue;
+                const name = m[2].toLowerCase();
+                const cl = new RegExp(`</${escSourceRegex(name)}\\s*>`, 'i').exec(body.slice(re.lastIndex));
+                const inner = /\/\s*>$/.test(m[0]) || !cl ? '' : body.slice(re.lastIndex, re.lastIndex + cl.index);
+                note(name, 'tag', clip(inner) || clip(m[0]));
+                seen.add(name);
+            }
+            for (const [ctrl, cf] of Object.entries(SOURCE_CONTROL_FORMS)) {
+                for (const hit of body.matchAll(cf.re)) {
+                    note(`@${ctrl}`, 'control', clip(hit[1]) || clip(hit[0]));
+                    seen.add(`@${ctrl}`);
+                }
+            }
+            for (const k of seen) found.get(k).messages += 1;
+        }
+        const actionOf = (k, kind) => {
+            if (kind === 'control') return r.controls.includes(k.slice(1)) ? 'ignoredTags' : '';
+            for (const act of ['sourceTags', 'ignoredTags', 'unwrapTags']) {
+                if (r[act].includes(k)) return act;
+            }
+            return '';
+        };
+        return [...found.values()].map(x => ({
+            ...x,
+            action: actionOf(x.name, x.kind),
+            hint: SOURCE_CONTROL_HINTS[x.name] || SOURCE_CONTROL_FORMS[x.name.slice(1)]?.label || ''
+        })).sort((a, b) => b.messages - a.messages || b.count - a.count);
+    };
+    const draftToSourceRules = (rows = []) => {
+        const draft = { version: 1, ignoredTags: [], unwrapTags: [], sourceTags: [], controls: [] };
+        for (const r of (rows || [])) {
+            const empty = r.custom ? !String(r.open || '').trim() && !String(r.close || '').trim() : !String(r.value || '').trim();
+            if (empty) continue;
+            const key = r.action || 'ignoredTags';
+            if (r.custom) {
+                const cf = r.control && SOURCE_CONTROL_FORMS[r.control];
+                if (cf && key === 'ignoredTags' && r.open === cf.open && r.close === cf.close) draft.controls.push(r.control);
+                else draft[key].push({ open: r.open, close: r.close });
+            } else {
+                draft[key].push(inferSourceTag(r.value));
+            }
+        }
+        return normalizeSourceRules(draft);
+    };
     const EXT_PLUGIN_NAME_RE = /^[a-z0-9_.-]{2,80}$/i;
     const normalizeCustomIpcAllow = (raw) => {
         const list = Array.isArray(raw) ? raw : String(raw || '').split(/[\s,]+/);
@@ -1414,8 +1724,33 @@
             episodeExcludeRecent: 4,
             autoEmbed: true,
             sourceIgnoreTags: [...DEFAULT_SOURCE_IGNORE_TAGS],
+            sourceRules: null,
+            useCharRegex: true,
+            useModuleRegex: true,
+            packetMode: 'llm',
+            packetLang: 'source',
+            splitMemoryInjection: true,
+            maxItemsPerAxis: 3,
+            contextTurns: 4,
+            maxExcerptChars: 900,
+            resumEnabled: true,
+            resumMaxRecall: 2,
+            resumInputMode: 'packet',
+            cleanContextPackets: true,
+            cleanLegacyHayakuPackets: false,
+            postPruneStaleHooks: true,
+            postIsolateSceneEntities: true,
+            postReconcileFooter: true,
+            storyAnchorDate: '',
+            storyCalendar: '',
             oocAutoSilence: true,
-            oocMode: false
+            oocMode: false,
+            contextCutterEnabled: true,
+            contextCutterMaxTokens: 40000,
+            contextCutterTrimPercent: 30,
+            contextCutterPreserveMessages: 6,
+            contextCutterOnlyMemorized: true,
+            contextCutterCacheTtlSec: 300
         },
         extensions: {
             promptBudgetTokens: 4500,
@@ -1493,8 +1828,36 @@
                 episodeExcludeRecent: clampNumber(memory.episodeExcludeRecent, 0, 40, base.memory.episodeExcludeRecent),
                 autoEmbed: memory.autoEmbed !== false,
                 sourceIgnoreTags: normalizeSourceIgnoreTags(src.memory?.sourceIgnoreTags),
+                sourceRules: (() => {
+                    if (!memory.sourceRules || typeof memory.sourceRules !== 'object') return null;
+                    try { return normalizeSourceRules(memory.sourceRules); } catch (_) { return null; }
+                })(),
+                useCharRegex: memory.useCharRegex !== false,
+                useModuleRegex: memory.useModuleRegex !== false,
+                packetMode: ['llm', 'inline'].includes(String(memory.packetMode || '').trim()) ? String(memory.packetMode).trim() : base.memory.packetMode,
+                packetLang: ['source', 'ko', 'en', 'ja', 'zh'].includes(String(memory.packetLang || '').trim()) ? String(memory.packetLang).trim() : base.memory.packetLang,
+                splitMemoryInjection: memory.splitMemoryInjection !== false,
+                maxItemsPerAxis: clampNumber(memory.maxItemsPerAxis, 1, 12, base.memory.maxItemsPerAxis),
+                contextTurns: clampNumber(memory.contextTurns, 1, 12, base.memory.contextTurns),
+                maxExcerptChars: clampNumber(memory.maxExcerptChars, 240, 3000, base.memory.maxExcerptChars),
+                resumEnabled: memory.resumEnabled !== false,
+                resumMaxRecall: clampNumber(memory.resumMaxRecall, 1, 6, base.memory.resumMaxRecall),
+                resumInputMode: ['packet', 'raw'].includes(String(memory.resumInputMode || '').trim()) ? String(memory.resumInputMode).trim() : base.memory.resumInputMode,
+                cleanContextPackets: memory.cleanContextPackets !== false,
+                cleanLegacyHayakuPackets: memory.cleanLegacyHayakuPackets === true,
+                postPruneStaleHooks: memory.postPruneStaleHooks !== false,
+                postIsolateSceneEntities: memory.postIsolateSceneEntities !== false,
+                postReconcileFooter: memory.postReconcileFooter !== false,
+                storyAnchorDate: String(memory.storyAnchorDate || '').trim().slice(0, 32),
+                storyCalendar: String(memory.storyCalendar || '').trim().slice(0, 200),
                 oocAutoSilence: memory.oocAutoSilence !== false,
-                oocMode: memory.oocMode === true
+                oocMode: memory.oocMode === true,
+                contextCutterEnabled: memory.contextCutterEnabled !== false,
+                contextCutterMaxTokens: clampNumber(memory.contextCutterMaxTokens, 4000, 200000, base.memory.contextCutterMaxTokens),
+                contextCutterTrimPercent: clampNumber(memory.contextCutterTrimPercent, 5, 80, base.memory.contextCutterTrimPercent),
+                contextCutterPreserveMessages: clampNumber(memory.contextCutterPreserveMessages, 2, 50, base.memory.contextCutterPreserveMessages),
+                contextCutterOnlyMemorized: memory.contextCutterOnlyMemorized !== false,
+                contextCutterCacheTtlSec: clampNumber(memory.contextCutterCacheTtlSec, 0, 3600, base.memory.contextCutterCacheTtlSec)
             },
             extensions: {
                 promptBudgetTokens: clampNumber(extensions.promptBudgetTokens, 0, 40000, base.extensions.promptBudgetTokens),
@@ -4803,6 +5166,19 @@
         const DEFAULT_YEAR = 2000;
         const STALE_PKT_RE = /```(?:[a-z0-9_-]+)?\s*\r?\n?\s*<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)\s*\r?\n?```|<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)/gi;
         const STALE_MEM_RE = /<(?:ARAYA_MEMORY|LIBRA_MEMORY)(?:\s[^>]*)?>[\s\S]*?<\/(?:ARAYA_MEMORY|LIBRA_MEMORY)>/gi;
+        const STALE_GUIDE_RE = /\[(?:ARAYA|LIBRA)_PACKET_GUIDE\][\s\S]*?\[\/(?:ARAYA|LIBRA)_PACKET_GUIDE\]/gi;
+        const LEGACY_HAYAKU_FENCED_RE = /```(?:[a-z0-9_-]+)?\s*\r?\n?\s*(?:<!--\s*)?HAYAKU_STATE_PACKET_START(?:\s*-->)?[\s\S]*?(?:(?:<!--\s*)?HAYAKU_STATE_PACKET_END(?:\s*-->)?|$)\s*\r?\n?```/gi;
+        const LEGACY_HAYAKU_PKT_RE = /(?:<!--\s*)?HAYAKU_STATE_PACKET_START(?:\s*-->)?[\s\S]*?(?:(?:<!--\s*)?HAYAKU_STATE_PACKET_END(?:\s*-->)?|$)/gi;
+        const TRANSIENT_P_RE = /(?:답변|대답|응답|반응|결정|수락|거절|선택|기다림|대기|이동|도착|만남|확인|해명|설명|처리|진입|퇴장|귀가|출발|휴식|수면|식사|배웅|방문|연락|통화|답장)\s*(?:대기|기다림|예정|필요|해야\s*함|요구|촉구|받음)?|다음\s*(?:행동|말|턴|반응)|(?:wait(?:ing)?\s+for|await(?:ing)?)\s+(?:reply|response|answer|reaction|decision)/i;
+        const DURABLE_P_RE = /약속|계약|맹세|서약|비밀|정체|복수|암살|음모|누명|저주|병|부상|치료|해독|실종|납치|수색|구출|탈출|임무|의뢰|퀘스트|시험|결투|재판|심문|전쟁|반란|마감|기한|\b\d{1,2}\s*월\s*\d{1,2}\s*일|\d+\s*(?:일|주|달|개월|년)\s*(?:후|뒤|이내|남음|까지)|까지|자정|정오|새벽|밤|내일|모레|사흘|vow|oath|contract|quest|deadline|curse|rescue|mission|secret|identity/i;
+        const LANG_INSTRUCTIONS = Object.freeze({
+            source: 'Write summary and facts in the same language as the dialogue.',
+            ko: 'Write all packet values in natural Korean (한국어).',
+            en: 'Write all packet values in natural English.',
+            ja: 'Write all packet values in natural Japanese (日本語).',
+            zh: 'Write all packet values in natural Simplified Chinese (中文).'
+        });
+        const langInstruction = (lang) => LANG_INSTRUCTIONS[lang] || LANG_INSTRUCTIONS.source;
         const LIBRA_OOC_MODE_MARKERS = ['[LIBRARIAN_OOC_MODE:ACTIVE]', '[LIBRA_OOC_MODE:ACTIVE]'];
         const OOC_RESPONSE_TAG_RE = /^\s*(?:<(?:thinking|thoughts?|think)\b[^>]*>[\s\S]*?<\/(?:thinking|thoughts?|think)>\s*)*<ooc\b[^>]*>[\s\S]*<\/ooc>\s*$/i;
         const OOC_RE = /(?:^|\n)\s*(?:\[?\s*ooc\s*[:\]]|\(ooc\b|\(\([\s\S]+\)\)\s*$|<ooc>[\s\S]*?<\/ooc>\s*$)/i;
@@ -4823,6 +5199,8 @@
         const storeSaveQueues = new Map();
         const charCache = new Map();
         const chatOwner = new Map();
+        const cbsCache = new Map();
+        const moduleRegexCache = new Map();
         const vectorMemo = new Map();
         const MAX_VECTOR_MEMO = 2048;
         let cachedLocalVecStorage = null;
@@ -4918,37 +5296,17 @@
             return String(msg.text || '');
         };
 
-        const escapeTagRegex = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const stripUserIgnoreTags = (raw, ignoreTags = CORE_CONFIG.memory.sourceIgnoreTags) => {
-            const tags = normalizeSourceIgnoreTags(ignoreTags);
-            let out = String(raw || '');
-            if (!out || !tags.length) return out;
-            for (let pass = 0; pass < 4; pass += 1) {
-                const before = out;
-                for (const tag of tags) {
-                    const esc = escapeTagRegex(tag);
-                    const selfCloseRe = new RegExp(`<${esc}(?![a-z0-9_:-])(?:\\s[^>]*?)?\\/\\s*>`, 'gi');
-                    const pairRe = new RegExp(`<${esc}(?![a-z0-9_:-])(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${esc}\\s*>`, 'gi');
-                    out = out.replace(selfCloseRe, '');
-                    out = out.replace(pairRe, (full, inner) => {
-                        if (tag === 'lb-xnai') {
-                            const remaining = String(inner || '').replace(ILLUSTRATION_MACRO_RE, '').replace(ILLUSTRATION_IMG_RE, '').trim();
-                            if (remaining) return inner;
-                        }
-                        return '';
-                    });
-                }
-                if (out === before) break;
-            }
-            return out;
-        };
-
-        const cleanSourceText = (raw, ignoreTags = CORE_CONFIG.memory.sourceIgnoreTags) => {
+        const cleanSourceText = (raw, rulesOrTags = null) => {
+            const rulesInput = (rulesOrTags === null || rulesOrTags === undefined)
+                ? { sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags }
+                : rulesOrTags;
+            const rules = resolveEffectiveSourceRules(rulesInput);
             const base = String(raw || '')
-                .replace(/<thoughts?>[\s\S]*?<\/thoughts?>|<thinking>[\s\S]*?<\/thinking>|<reasoning>[\s\S]*?<\/reasoning>/gi, '')
+                .replace(/<(thoughts?|think|reasoning|analysis)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi, '')
                 .replace(STALE_PKT_RE, '')
                 .replace(STALE_MEM_RE, '');
-            const tagCleaned = stripUserIgnoreTags(base, ignoreTags)
+            const projected = projectSourceRules(base, rules).text;
+            const tagCleaned = projected
                 .replace(SECRET_BLOCK_RE, '')
                 .replace(REVEAL_TAG_RE, '')
                 .replace(ILLUSTRATION_IMG_RE, '')
@@ -4958,6 +5316,297 @@
                 .replace(/[ \t]+\n/g, '\n')
                 .replace(/\n{3,}/g, '\n\n')
                 .trim();
+        };
+
+        const stripArayaContextArtifacts = (text, opts = {}) => {
+            const { isSystem = false, stripAraya = true, stripLegacyHayaku = false } = opts;
+            let removedCount = 0;
+            let out = String(text ?? '');
+            const res = [
+                ...(stripAraya ? [...(!isSystem ? [STALE_PKT_RE] : []), STALE_MEM_RE, STALE_GUIDE_RE] : []),
+                ...(stripLegacyHayaku && !isSystem ? [LEGACY_HAYAKU_FENCED_RE, LEGACY_HAYAKU_PKT_RE] : [])
+            ];
+            for (const re of res) {
+                out = out.replace(re, () => {
+                    removedCount += 1;
+                    return '';
+                });
+            }
+            return { text: out.replace(/\n{3,}/g, '\n\n').trim(), removedCount };
+        };
+
+        const cleanMessageContent = (content, opts = {}) => {
+            const stripAraya = opts.stripArtifacts !== false;
+            const stripLegacy = opts.stripLegacyHayaku === true;
+            const isSystem = opts.isSystem === true;
+            let removed = 0;
+            const cleanStr = (s) => {
+                if (!stripAraya && !stripLegacy) return s;
+                const r = stripArayaContextArtifacts(s, { isSystem, stripAraya, stripLegacyHayaku: stripLegacy });
+                removed += r.removedCount;
+                return r.text;
+            };
+            if (typeof content === 'string') return { content: cleanStr(content), removed };
+            if (Array.isArray(content)) {
+                let changed = false;
+                const nextParts = [];
+                for (const part of content) {
+                    if (typeof part === 'string') {
+                        const c = cleanStr(part);
+                        if (c !== part) changed = true;
+                        if (c) nextParts.push(c);
+                    } else if (part && typeof part === 'object') {
+                        let nextPart = part;
+                        for (const key of ['text', 'content']) {
+                            if (typeof part[key] === 'string') {
+                                const c = cleanStr(part[key]);
+                                if (c !== part[key]) {
+                                    if (nextPart === part) nextPart = { ...part };
+                                    nextPart[key] = c;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if ((nextPart.type === 'text' || typeof nextPart.text === 'string') && !nextPart.text && !nextPart.content && Object.keys(nextPart).length <= 2) {
+                            changed = true;
+                            continue;
+                        }
+                        nextParts.push(nextPart);
+                    } else {
+                        nextParts.push(part);
+                    }
+                }
+                return { content: changed ? nextParts : content, removed };
+            }
+            return { content, removed: 0 };
+        };
+
+        const sanitizeOutgoingMessages = (messages = [], opts = { stripArtifacts: true, stripLegacyHayaku: false }) => {
+            if (!Array.isArray(messages) || !messages.length) return { messages: Array.isArray(messages) ? messages : [], strippedCount: 0 };
+            let strippedCount = 0;
+            const out = [];
+            for (const m of messages) {
+                if (!m) { out.push(m); continue; }
+                const role = String(m.role || '').trim().toLowerCase();
+                const res = cleanMessageContent(m.content, { ...opts, isSystem: role === 'system' || role === 'developer' });
+                strippedCount += res.removed;
+                const isEmptyStr = typeof res.content === 'string' && !res.content.trim();
+                const isEmptyArr = Array.isArray(res.content) && !res.content.length;
+                if ((role === 'system' || role === 'developer') && res.removed > 0 && (isEmptyStr || isEmptyArr)) continue;
+                out.push(res.content === m.content ? m : { ...m, content: res.content });
+            }
+            return { messages: out, strippedCount };
+        };
+
+        const evalLightCbs = (input, ctx = {}, depth = 0) => {
+            const str = String(input ?? '');
+            if (!str || depth > 16 || !str.includes('{{')) return str;
+            const chatVars = ctx.chatVars || (ctx.chatVars = {});
+            const globalVars = ctx.globalVars || {};
+            const evalSimple = (expr) => {
+                const inner = String(expr || '').trim();
+                const parts = inner.split('::');
+                const cmd = String(parts[0] || '').trim().toLowerCase();
+                if (cmd === 'user') return String(ctx.personaName || 'User');
+                if (cmd === 'char') return String(ctx.charName || 'Character');
+                if (cmd === 'chat_index') return String(ctx.chatIndex ?? 0);
+                if (cmd === 'getvar' || cmd === 'var') return String(chatVars[parts[1]] ?? 'null');
+                if (cmd === 'getglobalvar') return String(globalVars[parts[1]] ?? 'null');
+                if (cmd === 'setvar') { chatVars[parts[1]] = String(parts[2] ?? ''); return ''; }
+                if (cmd === 'equal') return String(evalLightCbs(parts[1] || '', ctx, depth + 1) === evalLightCbs(parts[2] || '', ctx, depth + 1));
+                if (cmd === 'greater_equal') return String(Number(evalLightCbs(parts[1] || '0', ctx, depth + 1)) >= Number(evalLightCbs(parts[2] || '0', ctx, depth + 1)));
+                if (cmd === 'or') return String(parts.slice(1).some(p => { const v = evalLightCbs(p, ctx, depth + 1); return v === 'true' || v === '1'; }));
+                return `{{${inner}}}`;
+            };
+            let out = '';
+            for (let i = 0; i < str.length;) {
+                const m = str.slice(i).match(/^\{\{#(if|when)(?:::|\s+)/i);
+                if (m) {
+                    let bd = 1;
+                    let p = i + 2;
+                    while (p < str.length && bd > 0) {
+                        if (str[p] === '{' && str[p + 1] === '{') { bd += 1; p += 2; }
+                        else if (str[p] === '}' && str[p + 1] === '}') { bd -= 1; if (bd === 0) break; p += 2; }
+                        else p += 1;
+                    }
+                    const closeTag = `{{/${m[1].toLowerCase()}}}`;
+                    const endIdx = bd === 0 ? str.toLowerCase().indexOf(closeTag, p + 2) : -1;
+                    if (bd === 0 && endIdx >= 0) {
+                        const cond = str.slice(i + m[0].length, p);
+                        const body = str.slice(p + 2, endIdx);
+                        const val = evalLightCbs(cond, ctx, depth + 1).trim().toLowerCase();
+                        if (val && val !== 'false' && val !== '0' && val !== 'null') out += evalLightCbs(body, ctx, depth + 1).replace(/^\r?\n|\r?\n$/g, '');
+                        i = endIdx + closeTag.length;
+                        continue;
+                    }
+                }
+                out += str[i];
+                i += 1;
+            }
+            for (let pass = 0; pass < 4 && out.includes('{{'); pass += 1) {
+                const next = out.replace(/\{\{([^{}]+)\}\}/g, (_, inner) => evalSimple(inner));
+                if (next === out) break;
+                out = next;
+            }
+            return out;
+        };
+
+        const parseCBS = async (chatKey, text, opts = {}, fallbackCtx = {}) => {
+            const src = String(text ?? '');
+            if (!src || !src.includes('{{')) return src;
+            const runVar = opts?.runVar === true;
+            const ck = runVar ? '' : `${chatKey}\u0000${opts?.messageIndex ?? -1}\u0000${opts?.role || ''}\u0000${fnv1a64(src)}`;
+            if (ck && cbsCache.has(ck)) return cbsCache.get(ck);
+            const api = getLibraApiBridge();
+            let res = '';
+            if (typeof api?.parseRisuChat === 'function') {
+                try {
+                    const out = await api.parseRisuChat(src, opts);
+                    res = typeof out === 'string' ? out : String(out ?? '');
+                } catch (_) {
+                    res = evalLightCbs(src, fallbackCtx);
+                }
+            } else {
+                res = evalLightCbs(src, fallbackCtx);
+            }
+            if (ck) {
+                cbsCache.set(ck, res);
+                if (cbsCache.size > 1024) {
+                    const first = cbsCache.keys().next().value;
+                    if (first !== undefined) cbsCache.delete(first);
+                }
+            }
+            return res;
+        };
+
+        const normalizeRegexEntry = (e) => {
+            if (!e || typeof e !== 'object') return null;
+            return {
+                comment: String(e.comment ?? ''),
+                in: String(e.in ?? ''),
+                out: String(e.out ?? ''),
+                type: String(e.type ?? ''),
+                ableFlag: Boolean(e.ableFlag),
+                flag: typeof e.flag === 'string' ? e.flag : ''
+            };
+        };
+        const editProcessOnly = (list) => (Array.isArray(list) ? list.map(normalizeRegexEntry).filter(e => e && e.type === 'editprocess' && e.in) : []);
+        const regexKey = (source, e) => `${source}:${fnv1a64(`${e.in}\u0000${e.out}\u0000${e.ableFlag ? e.flag || '' : 'g'}`).slice(0, 8)}`;
+        const runRegexScripts = (mode, text, scripts, cbsFn) => {
+            let cur = String(text ?? '').replace(/\r\n/g, '\n');
+            if (!Array.isArray(scripts) || !scripts.length) return cur;
+            const bucketOf = f => (f.includes('<move_top>') ? 0 : (f.includes('<move_bottom>') ? 2 : 1));
+            const orderOf = f => Number(/<order\s+(-?\d+)>/i.exec(f)?.[1] || 0);
+            const matching = [];
+            for (let i = 0; i < scripts.length; i += 1) {
+                const s = scripts[i];
+                if (!s || s.type !== mode || !s.in || String(s.out ?? '').startsWith('@@')) continue;
+                const flagText = s.ableFlag ? String(s.flag || 'g') : 'g';
+                matching.push({ s, flagText, bucket: bucketOf(flagText), order: orderOf(flagText), idx: i });
+            }
+            matching.sort((a, b) => (a.bucket - b.bucket) || (b.order - a.order) || (a.idx - b.idx));
+            for (const { s, flagText } of matching) {
+                try {
+                    const inPat = (s.ableFlag && flagText.includes('<cbs>') && typeof cbsFn === 'function') ? String(cbsFn(s.in)) : s.in;
+                    if (!inPat) continue;
+                    let meta = '';
+                    for (const [k, ch] of [['<ignore_case>', 'i'], ['<multiline>', 'm'], ['<dotall>', 's'], ['<global>', 'g']]) {
+                        if (flagText.includes(k)) meta += ch;
+                    }
+                    let flags = Array.from(new Set((flagText.replace(/<[^>]+>/g, '').replace(/[^dgimsuvy]/g, '') + meta).split(''))).join('');
+                    if (!flags.includes('g') && !flagText.includes('<no_g>')) flags += 'g';
+                    const re = new RegExp(inPat, flags);
+                    if (!re.test(cur)) continue;
+                    re.lastIndex = 0;
+                    let rawOut = String(s.out ?? '').replace(/\\n/g, '\n');
+                    if (flagText.includes('<no_end_nl>') && rawOut.endsWith('\n')) rawOut = rawOut.slice(0, -1);
+                    cur = cur.replace(re, (...args) => {
+                        const whole = args[0];
+                        const hasG = args.length >= 4 && typeof args[args.length - 1] === 'object' && args[args.length - 1] !== null && typeof args[args.length - 2] === 'string';
+                        const groups = hasG ? args[args.length - 1] : null;
+                        const inputStr = hasG ? args[args.length - 2] : args[args.length - 1];
+                        const offset = hasG ? args[args.length - 3] : args[args.length - 2];
+                        const caps = hasG ? args.slice(1, -3) : args.slice(1, -2);
+                        const sub = rawOut.replace(/\$(?:\$|&|`|'|<([^>]+)>|(\d{1,2}))/g, (tok, gn, ns) => {
+                            if (tok === '$$') return '$';
+                            if (tok === '$&') return whole;
+                            if (tok === '$`') return typeof inputStr === 'string' ? inputStr.slice(0, offset) : '';
+                            if (tok === "$'") return typeof inputStr === 'string' ? inputStr.slice(offset + whole.length) : '';
+                            if (gn !== undefined) return groups?.[gn] !== undefined ? String(groups[gn]) : '';
+                            const n = parseInt(ns, 10);
+                            return n === 0 ? whole : ((n >= 1 && n <= caps.length && caps[n - 1] !== undefined) ? String(caps[n - 1]) : '');
+                        });
+                        return (sub.includes('{{') && typeof cbsFn === 'function') ? String(cbsFn(sub)) : sub;
+                    });
+                } catch (_) {}
+            }
+            return cur;
+        };
+
+        const loadModuleRegex = async (chatKey, charObj, chatObj, force = false) => {
+            if (!force && moduleRegexCache.has(chatKey)) return moduleRegexCache.get(chatKey);
+            const out = [];
+            const api = getLibraApiBridge();
+            try {
+                if (typeof api?.getDatabase === 'function') {
+                    const db = await api.getDatabase(['modules', 'enabledModules']);
+                    if (Array.isArray(db?.modules)) {
+                        const enabled = new Set([
+                            ...(Array.isArray(db.enabledModules) ? db.enabledModules : []),
+                            ...(Array.isArray(chatObj?.modules) ? chatObj.modules : []),
+                            ...(Array.isArray(charObj?.modules) ? charObj.modules : [])
+                        ]);
+                        for (const mod of db.modules) {
+                            if (mod && enabled.has(mod.id)) out.push(...editProcessOnly(mod.regex || mod.customScripts));
+                        }
+                    }
+                }
+            } catch (_) {}
+            moduleRegexCache.set(chatKey, out);
+            return out;
+        };
+
+        const collectRegexEntries = async (scope, store, cfg, forceModRefresh = false) => {
+            const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
+            const chatUpload = Array.isArray(store?.manifest?.chatRegex) && store.manifest.chatRegex.length > 0;
+            const useChar = mem.useCharRegex !== false;
+            const useMod = mem.useModuleRegex !== false;
+            const charList = chatUpload
+                ? editProcessOnly(store.manifest.chatRegex)
+                : (useChar ? editProcessOnly(scope?.char?.customscript || scope?.char?.customScripts) : []);
+            const modList = useMod
+                ? await loadModuleRegex(store.chatKey, scope?.char, scope?.chat, forceModRefresh)
+                : [];
+            const off = new Set(store?.manifest?.regexOff || []);
+            const charSrc = chatUpload ? 'upload' : 'char';
+            const activeEntries = [
+                ...charList.filter(e => !off.has(regexKey(charSrc, e))),
+                ...modList.filter(e => !off.has(regexKey('module', e)))
+            ];
+            return { charList, modList, chatUpload, charSrc, activeEntries };
+        };
+
+        const prepareMessagesWithCbsRegex = async (scope, store, cfg, rawItems, sourceRulesInput = null) => {
+            const { activeEntries } = await collectRegexEntries(scope, store, cfg);
+            const fallbackCtx = { charName: scope?.char?.name || store?.manifest?.charName || 'Character', personaName: store?.manifest?.personaName || 'User' };
+            const cbsSync = s => evalLightCbs(s, fallbackCtx);
+            const preppedScripts = [];
+            for (const s of activeEntries) {
+                const inPat = (s.ableFlag && s.flag.includes('<cbs>') && s.in.includes('{{')) ? await parseCBS(store.chatKey, s.in, {}, fallbackCtx) : s.in;
+                const groupDep = /\$(\d|&|<|`|\')/.test(s.out) && s.out.includes('{{');
+                const outPat = (!groupDep && s.out.includes('{{')) ? await parseCBS(store.chatKey, s.out, {}, fallbackCtx) : s.out;
+                preppedScripts.push({ ...s, in: inPat, out: outPat, flag: s.flag.replace(/<cbs>/gi, '') });
+            }
+            const effectiveRules = resolveEffectiveSourceRules(sourceRulesInput ?? cfg?.memory ?? CORE_CONFIG.memory);
+            const out = [];
+            for (const item of rawItems) {
+                let t = String(item.text ?? '').replace(STALE_PKT_RE, '').trim();
+                if (t.includes('{{')) t = await parseCBS(store.chatKey, t, { messageIndex: item.index, role: item.role }, fallbackCtx);
+                const rxApplied = preppedScripts.length ? runRegexScripts('editprocess', t, preppedScripts, cbsSync) : t;
+                const clean = cleanSourceText(rxApplied, effectiveRules);
+                out.push({ ...item, clean });
+            }
+            return out;
         };
 
         const isOocResponseContent = (value = '') => OOC_RESPONSE_TAG_RE.test(String(value ?? ''));
@@ -5067,8 +5716,8 @@
             return chat;
         };
 
-        const extractLiveTurns = (chat, ignoreTags = CORE_CONFIG.memory.sourceIgnoreTags) => {
-            const activeIgnoreTags = normalizeSourceIgnoreTags(ignoreTags);
+        const extractLiveTurns = (chat, ignoreOrRules = null, cleanFn = null) => {
+            const effectiveRules = resolveEffectiveSourceRules(ignoreOrRules ?? { sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags });
             const msgs = Array.isArray(chat?.message) ? chat.message : [];
             const turns = [];
             let pendingU = [];
@@ -5076,18 +5725,21 @@
             let pendingIds = [];
             let prevChain = 'genesis';
 
+            const cleanOne = (raw, idx) => (typeof cleanFn === 'function' ? cleanFn(raw, idx) : cleanSourceText(raw, effectiveRules));
+
             const flush = () => {
                 if (!pendingA.length) return;
-                const rawU = pendingU.join('\n').trim();
-                const rawA = pendingA.join('\n').trim();
-                const cleanU = cleanSourceText(rawU, activeIgnoreTags);
-                const cleanA = cleanSourceText(rawA, activeIgnoreTags);
+                const rawU = pendingU.map(x => x.raw).join('\n').trim();
+                const rawA = pendingA.map(x => x.raw).join('\n').trim();
+                const cleanU = pendingU.map(x => x.clean).filter(Boolean).join('\n').trim();
+                const cleanA = pendingA.map(x => x.clean).filter(Boolean).join('\n').trim();
                 if ((!cleanU && !cleanA) || isOocMessage(rawU) || isOocResponseContent(rawA) || (isOocMessage(cleanU) && !cleanA)) {
                     pendingU = [];
                     pendingA = [];
                     pendingIds = [];
                     return;
                 }
+                const inlinePacket = parseFlatPacket(rawA, { source: 'inline', allowBare: false });
                 const rawHash = fnv1a64(`${rawU}\u0000${rawA}`);
                 const contentHash = fnv1a64(`${cleanU}\u0000${cleanA}`);
                 const chainHash = fnv1a64(`${prevChain}\u0001${contentHash}`);
@@ -5100,6 +5752,7 @@
                     rawHash,
                     cleanU,
                     cleanA,
+                    inlinePacket,
                     contentHash,
                     chainHash
                 });
@@ -5116,11 +5769,11 @@
                 const mid = msgIdOf(m, i);
                 if (role === 'user') {
                     if (pendingA.length > 0) flush();
-                    pendingU.push(raw);
+                    pendingU.push({ raw, clean: cleanOne(raw, i) });
                     pendingIds.push(mid);
                 } else {
                     if (!pendingU.length && i === 0) continue; // skip opening greeting
-                    pendingA.push(raw);
+                    pendingA.push({ raw, clean: cleanOne(raw, i) });
                     pendingIds.push(mid);
                 }
             }
@@ -5527,93 +6180,331 @@
             };
         };
 
-        // ── Story Time Engine ──
-        const STORY_CLOCK_HEADER_RE = /\d{4}[-./]\d{1,2}[-./]\d{1,2}[^\S\n]*(?:\([^)\n]{1,18}\))?[·|,\s]*(?:오전|오후|아침|점심|저녁|밤|새벽|AM|PM)?[^\S\n]*\d{1,2}:\d{2}|\b\d{1,2}\/\d{1,2}\|[^|\n]{1,12}\|[^\S\n]*(?:AM|PM)?[^\S\n]*\d{1,2}:\d{2}|(?:\d{1,2}\s*월[^\S\n]*\d{1,2}\s*일)/i;
+        // ── Story Clock & Custom Calendar Engine (ARAYA v0.4 port) ──
+        const STORY_CLOCK_HEADER_RE = /\d{4}[-./]\d{1,2}[-./]\d{1,2}[^\S\n]*(?:\([^)\n]{1,18}\))?[·|,\s]*(?:오전|오후|아침|점심|저녁|밤|새벽|AM|PM)?[^\S\n]*\d{1,2}:\d{2}(?:[^\S\n]*(?:AM|PM))?|\b\d{1,2}\/\d{1,2}\|[^|\n]{1,12}\|[^\S\n]*(?:AM|PM)?[^\S\n]*\d{1,2}:\d{2}|(?:(?:기원전|BCE?|음력|[가-힣A-Za-z]{1,8}(?:력|기원|연호|년호))\s*)?(?:\d{1,4}\s*년[^\S\n]*)?(?:\d{1,2}\s*월|[가-힣]{1,5}월)[^\S\n]*(?:\d{1,2}\s*일|초[가-힣]{1,2}|보름)[^\S\n]*(?:\([^)\n]{1,18}\))?(?:[·|,\s]*(?:오전|오후|아침|점심|저녁|밤|새벽)?[^\S\n]*\d{1,2}(?::\d{2}|시(?:[^\S\n]*\d{1,2}분)?)?)?/i;
         const PART_OF_DAY = [
-            [/한밤중|자정|midnight/i, 0, 119, '자정'],
+            [/한밤중|자정|midnight/i, 0, 119, '자정 무렵'],
             [/새벽|동틀|dawn/i, 0, 359, '새벽'],
             [/아침|morning/i, 360, 599, '아침'],
             [/오전|forenoon/i, 360, 719, '오전'],
-            [/점심|정오|한낮|noon|midday/i, 660, 839, '정오'],
+            [/점심|정오|한낮|noon|midday/i, 660, 839, '점심'],
             [/오후|afternoon/i, 720, 1079, '오후'],
             [/저녁|황혼|노을|dusk|sunset|evening/i, 1020, 1259, '저녁'],
             [/심야|늦은\s*밤|late\s*night/i, 1320, 1439, '심야'],
             [/밤|night/i, 1140, 1439, '밤'],
             [/낮|daytime/i, 600, 1019, '낮']
         ];
-
-        const parseTimeExpression = (raw, baseSt = null) => {
-            const txt = String(raw || '').trim();
-            if (!txt) return null;
-            const prevDayMin = baseSt ? Math.floor(baseSt.s / DAY_MIN) * DAY_MIN : 0;
-            let dayOffset = 0;
-            if (/다음\s*날|이튿날|next\s*day|tomorrow/i.test(txt)) dayOffset += DAY_MIN;
-            else if (/사흘\s*후|3일\s*후/i.test(txt)) dayOffset += 3 * DAY_MIN;
-            else if (/이틀\s*후|2일\s*후/i.test(txt)) dayOffset += 2 * DAY_MIN;
-
-            let minInDay = null;
-            let precision = 'unknown';
-            let display = txt.slice(0, 48);
-
-            const hm = txt.match(/(?:(오전|오후|am|pm)\s*)?(\d{1,2})\s*[:시]\s*(\d{1,2})?(?:\s*분)?(?:\s*(am|pm))?/i);
-            if (hm) {
-                let h = parseInt(hm[2], 10);
-                const min = hm[3] ? parseInt(hm[3], 10) : 0;
-                const ampm = String(hm[1] || hm[4] || '').toLowerCase();
-                if ((ampm === '오후' || ampm === 'pm') && h < 12) h += 12;
-                if ((ampm === '오전' || ampm === 'am') && h === 12) h = 0;
-                if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
-                    minInDay = h * 60 + min;
-                    precision = hm[3] ? 'minute' : 'hour';
+        const KOR_NUM = { 한: 1, 하루: 1, 두: 2, 이틀: 2, 세: 3, 사흘: 3, 네: 4, 나흘: 4, 다섯: 5, 닷새: 5, 여섯: 6, 엿새: 6, 일곱: 7, 이레: 7, 여덟: 8, 여드레: 8, 아홉: 9, 열: 10, 열흘: 10, 몇: 3, 며칠: 3, 수: 3 };
+        const GREG_WD = ['일', '월', '화', '수', '목', '금', '토'];
+        const WD_KO = '일월화수목금토';
+        const WD_JP = '日月火水木金土';
+        const LUNAR_D = { 초하루: 1, 초이틀: 2, 초사흘: 3, 초나흘: 4, 초닷새: 5, 초엿새: 6, 초이레: 7, 초여드레: 8, 초아흐레: 9, 초열흘: 10, 보름: 15 };
+        const NON_CMON = /^(?:정|동짓달|섣달|세|개|매|반|내|전|익|당|작|연|생|대|만|초|한|두|세|네|몇|수|이|그|저)월$/;
+        const eMod = (a, n) => ((a % n) + n) % n;
+        const spL = (v) => String(v ?? '').split(/[,/]+/).map(x => x.trim()).filter(Boolean);
+        const mkCal = (c) => {
+            const ms = Array.isArray(c.months) && c.months.length
+                ? c.months.map((m, i) => (typeof m === 'object' ? { name: String(m.name || '').trim() || `${i + 1}월`, days: Math.max(1, +m.days || 30) } : { name: c.monthNames?.[i] || `${i + 1}월`, days: Math.max(1, +m || 30) }))
+                : Array.from({ length: clampNumber(c.monthCount, 1, 60, 12) }, (_, i) => ({ name: c.monthNames?.[i] || `${i + 1}월`, days: clampNumber(c.daysPerMonth, 1, 200, 30) }));
+            const w = Array.isArray(c.weekdays) ? c.weekdays.map(x => String(x || '').trim()).filter(Boolean) : (typeof c.weekdays === 'string' ? spL(c.weekdays) : GREG_WD);
+            const e = c.epoch || {};
+            return {
+                name: String(c.name || '').trim() || '작중력',
+                era: c.era !== undefined ? String(c.era || '').trim() : (String(c.name || '').trim() || '작중력'),
+                yearDir: (c.yearDir < 0 || c.reverse) ? -1 : 1,
+                months: ms,
+                yearDays: ms.reduce((s, x) => s + x.days, 0),
+                weekdays: w,
+                epoch: { y: Number.isFinite(+e.y) ? +e.y : 1, m: clampNumber(e.m, 1, ms.length, 1), d: clampNumber(e.d, 1, 200, 1), wd: Math.max(0, +e.wd || 0) },
+                ...(c.inferred ? { inferred: true } : {})
+            };
+        };
+        const parseCalendarSpec = (sp) => {
+            if (!sp) return null;
+            if (typeof sp === 'object' && sp.months) return mkCal(sp);
+            const s = String(sp || '').trim();
+            if (!s || /^(gregorian|그레고리력?|서력|양력|default)$/i.test(s)) return null;
+            if (/^(음력|lunar)$/i.test(s)) return mkCal({ name: '음력', era: '음력', months: [30, 29, 30, 29, 30, 29, 30, 29, 30, 29, 30, 29] });
+            if (/^(기원전|bc|bce)$/i.test(s)) return mkCal({ name: '기원전', era: '기원전', yearDir: -1, months: [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] });
+            if (/^(360|fantasy|판타지)$/i.test(s)) return mkCal({ name: '판타지력', era: '' });
+            if (s[0] === '{') {
+                try { const o = JSON.parse(s); if (o && (o.months || o.weekdays || o.name)) return mkCal(o); } catch (_) {}
+            }
+            const o = { name: '', yearDir: 1, months: Array(12).fill(30), weekdays: GREG_WD, epoch: { y: 1, m: 1, d: 1, wd: 0 } };
+            for (const g of s.split('|').map(x => x.trim()).filter(Boolean)) {
+                let m; let x;
+                if (/^(?:역행|reverse|bc|bce)$/i.test(g)) o.yearDir = -1;
+                else if (/^(?:연호없음|무연호)$/i.test(g)) o.era = '';
+                else if ((m = g.match(/^(?:월|months?)\s*[:=]\s*(.+)$/i))) {
+                    const mv = String(m[1] || '').trim();
+                    o.months = (x = mv.match(/^(\d{1,3})\s*[x×*]\s*(\d{1,2})$/i))
+                        ? Array(clampNumber(x[2], 1, 60, 12)).fill(clampNumber(x[1], 1, 200, 30))
+                        : spL(mv).map(v => ((x = v.match(/^(.+?)\s*[:=]\s*(\d{1,3})$/)) ? { name: String(x[1]).trim(), days: clampNumber(x[2], 1, 200, 30) } : (/^\d+$/.test(v) ? +v : { name: v, days: 30 })));
+                } else if ((m = g.match(/^(?:요일|주기|weekdays?|cycles?)\s*[:=]\s*(.+)$/i))) {
+                    const wv = String(m[1] || '').trim();
+                    o.weekdays = /^(?:없음|none)$/i.test(wv) ? [] : wv;
+                } else if ((m = g.match(/^(?:기준|epoch)\s*[:=]\s*(-?\d+)[-.](\d+)[-.](\d+)(?:=(\d+))?$/i))) {
+                    o.epoch = { y: +m[1], m: +m[2], d: +m[3], wd: +(m[4] || 0) };
+                } else if (!o.name) o.name = g;
+            }
+            return mkCal(o);
+        };
+        const calOff = (c, m, d) => c.months.slice(0, m - 1).reduce((s, x) => s + x.days, d - 1);
+        const calToDayIdx = (c, y, m, d) => (c.yearDir < 0 ? c.epoch.y - y : y - c.epoch.y) * c.yearDays + calOff(c, m, d) - calOff(c, c.epoch.m, c.epoch.d);
+        const dayIdxToCal = (c, di) => {
+            const e = c.epoch;
+            const tot = di + calOff(c, e.m, e.d);
+            const yd = Math.floor(tot / c.yearDays);
+            let r = eMod(tot, c.yearDays);
+            let m = 1;
+            for (let i = 0; i < c.months.length; i += 1) {
+                if (r < c.months[i].days) { m = i + 1; break; }
+                r -= c.months[i].days;
+            }
+            return { y: c.yearDir < 0 ? e.y - yd : e.y + yd, m, d: r + 1, mName: c.months[m - 1]?.name || `${m}월` };
+        };
+        const extractWeekday = (s, c = null) => {
+            const t = String(s || '').trim();
+            if (!t) return null;
+            if (c?.weekdays?.length) {
+                const h = [...c.weekdays.entries()].filter(([, n]) => n).sort((a, b) => b[1].length - a[1].length)
+                    .find(([, n]) => new RegExp(`(?:^|[\\s·|((\\[/,])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:$|[\\s·|)\\]/,])`).test(t));
+                if (h) return { idx: h[0], names: c.weekdays };
+            }
+            let m;
+            if ((m = t.match(/([일월화수목금토])요일|([日月火水木金土])曜日|\(\s*([일월화수목금토日月火水木金土])\s*(?:요일|曜日)?(?:\s*[·|,/\s]\s*\d+\s*(?:일\s*차|日\s*目))?\s*\)/))) {
+                const ch = m[1] || m[2] || m[3];
+                const i = WD_KO.indexOf(ch);
+                return { idx: i >= 0 ? i : WD_JP.indexOf(ch), names: GREG_WD };
+            }
+            if ((m = t.match(/\b(sun|mon|tue|wed|thu|fri|sat)(?:day|sday|nesday|rsday|urday)?\b/i))) {
+                return { idx: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(m[1].toLowerCase()), names: GREG_WD };
+            }
+            return null;
+        };
+        const resolveWeekday = (st, c = null, wA = null) => {
+            if (!st) return '';
+            const d = Math.floor(st.s / DAY_MIN);
+            if (wA?.names?.length) return wA.names[eMod(d - wA.dayIdx + wA.wdIdx, wA.names.length)];
+            if (c) return c.weekdays?.length ? c.weekdays[eMod(d + (c.epoch?.wd || 0), c.weekdays.length)] : '';
+            return st.ax === 'abs' ? GREG_WD[new Date(d * DAY_MIN * 60000).getUTCDay()] : '';
+        };
+        const formatCalendarDate = (c, di, o = null) => {
+            const x = dayIdxToCal(c, di);
+            const rp = c.yearDir < 0 && x.y <= 0;
+            const b = o?.noYear ? `${x.mName} ${x.d}일` : `${rp ? '기원후 ' : (c.era ? `${c.era} ` : '')}${rp ? 1 - x.y : x.y}년 ${x.mName} ${x.d}일`;
+            const w = o?.withWeekday ? resolveWeekday({ ax: 'cal', s: di * DAY_MIN }, c, o.wdAnchor) : '';
+            return w ? `${b} (${w})` : b;
+        };
+        const inferCal = (raw, cur = null) => {
+            const s = String(raw || '').trim();
+            const eM = s.match(/^(기원전|BCE?|음력|[가-힣A-Za-z]{1,8}(?:력|기원|연호|년호))(?=\s)/i);
+            const nM = s.match(/(?:^|[\s년])([가-힣]{1,5}월)(?=\s*(?:\d{1,2}\s*일|초|보름))/);
+            const nm = nM && !NON_CMON.test(nM[1]) ? nM[1] : '';
+            const dm = s.match(/(?:(\d{1,2})\s*월|[가-힣]{1,5}월)\s*(\d{1,2})\s*일?/);
+            const mo = +(dm?.[1] || 0);
+            const d = +(dm?.[2] || 0);
+            if (!s || (!eM && !nm && mo <= 12 && d <= 31)) return null;
+            if (eM && /^음력$/i.test(eM[1])) return cur?.name === '음력' ? cur : parseCalendarSpec('음력');
+            if (eM && /^(기원전|BCE?)$/i.test(eM[1])) return cur?.name === '기원전' ? cur : parseCalendarSpec('기원전');
+            const era = eM ? String(eM[1]).trim() : (cur?.era || cur?.name || '작중력');
+            if (!cur) return mkCal({ name: era, era, months: nm ? [{ name: nm, days: Math.max(30, d) }] : Array(Math.max(12, mo)).fill(Math.max(30, d)), inferred: true });
+            if (!cur.inferred) return cur;
+            const ms = cur.months.map(x => ({ ...x }));
+            let ch = Boolean(eM && !cur.era);
+            if (nm && !ms.some(x => x.name === nm)) { ms.push({ name: nm, days: Math.max(30, d) }); ch = true; }
+            while (mo > ms.length) { ms.push({ name: `${ms.length + 1}월`, days: 30 }); ch = true; }
+            const ti = mo > 0 ? mo - 1 : ms.findIndex(x => x.name === nm);
+            if (ti >= 0 && d > ms[ti].days) { ms[ti].days = d; ch = true; }
+            return ch ? mkCal({ ...cur, era: cur.era || era, months: ms, inferred: true }) : cur;
+        };
+        const absMin = (y, mo, d, h = 0, mi = 0) => {
+            if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+            const dt = new Date(Date.UTC(2000, 0, 1));
+            dt.setUTCFullYear(y, mo - 1, d);
+            dt.setUTCHours(h, mi, 0, 0);
+            return (dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) ? null : Math.floor(dt.getTime() / 60000);
+        };
+        const relOffsetMinutes = (s, yD = 365) => {
+            if (/다음\s*날|이튿날|익일|next\s*day|following\s*day|tomorrow|내일/i.test(s)) return DAY_MIN;
+            if (/전날|전일|어제|previous\s*day|yesterday/i.test(s)) return -DAY_MIN;
+            if (/같은\s*날|당일|그날|same\s*day|유지|same/i.test(s)) return 0;
+            const kd = s.match(/(하루|이틀|사흘|나흘|닷새|엿새|이레|여드레|열흘|며칠)\s*(후|뒤|만에|지나|째|가\s*지나)/);
+            if (kd) return (KOR_NUM[kd[1]] ?? 1) * DAY_MIN;
+            const m = s.match(/(\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|몇|수)\s*(분|시간|일|주일?|달|개월|년|minutes?|hours?|days?|weeks?|months?|years?)\s*(후|뒤|만에|지나|later|after)/i);
+            if (m) {
+                const n = /^\d+$/.test(m[1]) ? +m[1] : (KOR_NUM[m[1]] ?? 1);
+                const u = m[2].toLowerCase();
+                const f = [['분', 1], ['minute', 1], ['시간', 60], ['hour', 60], ['일', DAY_MIN], ['day', DAY_MIN], ['주', 7 * DAY_MIN], ['week', 7 * DAY_MIN], ['달', 30 * DAY_MIN], ['개월', 30 * DAY_MIN], ['month', 30 * DAY_MIN]].find(([k]) => u.startsWith(k));
+                return n * (f ? f[1] : yD * DAY_MIN);
+            }
+            return /직후|잠시\s*(후|뒤)|얼마\s*(후|뒤)|곧이어|shortly|moments?\s*later/i.test(s) ? 30 : null;
+        };
+        const todMin = (m) => ((m % DAY_MIN) + DAY_MIN) % DAY_MIN;
+        const formatStoryTime = (t, cal = null, opts = null) => {
+            if (!t) return '불명';
+            const p2 = n => String(n).padStart(2, '0');
+            const ck = m => `${p2(Math.floor(todMin(m) / 60))}:${p2(todMin(m) % 60)}`;
+            const ds = m => (t.ax === 'rel'
+                ? `${Math.floor(m / DAY_MIN) + 1}일차`
+                : ((t.ax === 'cal' && cal)
+                    ? formatCalendarDate(cal, Math.floor(m / DAY_MIN), { noYear: Boolean(t.ny) })
+                    : (() => { const d = new Date(m * 60000); const md = `${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}`; return t.ny ? md : `${d.getUTCFullYear()}-${md}`; })()));
+            let out = ds(t.s);
+            if (t.p === 'minute') out = t.s === t.e ? `${out} ${ck(t.s)}` : `${out} ${ck(t.s)} → ${ck(t.e)}`;
+            else if (t.p === 'hour') out = `${out} ${Math.floor(todMin(t.s) / 60)}시경`;
+            else if (t.p === 'part') {
+                const h = PART_OF_DAY.find(([, a, b]) => a === todMin(t.s) && b === todMin(t.e));
+                out = `${out} ${h ? h[3] : `${ck(t.s)}~${ck(t.e)}`}`;
+            } else if (t.p === 'day' && t.e - t.s >= 2 * DAY_MIN) {
+                out = `${out} ~ ${ds(t.e)}`;
+            }
+            if (opts?.withWeekday) {
+                const wd = resolveWeekday(t, cal, opts.wdAnchor);
+                if (wd) out += ` (${wd})`;
+            }
+            return out;
+        };
+        const parseTimeExpression = (raw, base = null, cal = null) => {
+            const s = String(raw || '').trim();
+            if (!s || /^(불명|미상|알\s*수\s*없음|모름|없음|unknown|n\/?a|\?+|-+)$/i.test(s)) return null;
+            if (/^(유지|same|계속)$/i.test(s) && base) return { st: { ...base }, isRelative: true, isSame: true };
+            const ic = inferCal(s, cal);
+            const ec = ic || cal;
+            const wdHit = extractWeekday(s, ec);
+            let ny = false; let hr = null; let mn = 0; let cp = 0; let cm;
+            if ((cm = s.match(/(\d{1,2}):(\d{2})/))) { hr = +cm[1]; mn = +cm[2]; cp = 1; }
+            else if ((cm = s.match(/(\d{1,2})\s*시(?!간)(?:\s*(\d{1,2})\s*분|\s*(반))?/))) { hr = +cm[1]; mn = cm[2] ? +cm[2] : (cm[3] ? 30 : 0); cp = (cm[2] || cm[3]) ? 1 : 0; }
+            else if ((cm = s.match(/\b(\d{1,2})\s*(am|pm)\b/i))) hr = +cm[1];
+            if (hr !== null) {
+                const pm = /오후|저녁|밤|\bpm\b/i.test(s);
+                const am = /오전|새벽|아침|\bam\b/i.test(s);
+                if (hr === 12 && /밤|자정|midnight/i.test(s)) hr = 0;
+                else if (pm && hr < 12) hr += 12;
+                if ((am && hr === 12) || hr === 24) hr = 0;
+                if (hr > 23 || mn > 59) hr = null;
+            }
+            const pt = hr === null ? PART_OF_DAY.find(([re]) => re.test(s)) : null;
+            let ax = ec ? 'cal' : 'abs';
+            let ds = null;
+            let m;
+            let rel = false;
+            const bY = ec ? (base?.ax === 'cal' ? dayIdxToCal(ec, Math.floor(base.s / DAY_MIN)).y : ec.epoch.y) : (base?.ax === 'abs' ? new Date(base.s * 60000).getUTCFullYear() : DEFAULT_YEAR);
+            const toD = (y, mo, d) => (ec ? ((mo >= 1 && mo <= ec.months.length && d >= 1 && d <= ec.months[mo - 1].days) ? calToDayIdx(ec, y, mo, d) * DAY_MIN : null) : absMin(y, mo, d));
+            const nm = ec?.months.map((x, i) => ({ n: x.name, i: i + 1 })).sort((a, b) => b.n.length - a.n.length).find(x => s.includes(x.n));
+            const dw = Object.keys(LUNAR_D).find(k => s.includes(k));
+            const yM = s.match(/(-?\d{1,4})\s*년/);
+            if ((m = s.match(/(-?\d{1,4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?/))) ds = toD(+m[1], +m[2], +m[3]);
+            else if (nm) {
+                const dm = s.slice(s.indexOf(nm.n) + nm.n.length).match(/^\s*(\d{1,2})\s*일?/);
+                const d = dm ? +dm[1] : (dw ? LUNAR_D[dw] : null);
+                if (d !== null) { ny = !yM && (base?.ax !== ax || Boolean(base.ny)); ds = toD(yM ? +yM[1] : bY, nm.i, d); }
+            } else if ((m = s.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일?/)) || (m = s.match(/(?:^|[^\d:])(\d{1,2})[-/](\d{1,2})(?![\d:])/))) {
+                ny = !yM && (base?.ax !== ax || Boolean(base.ny));
+                ds = toD(yM ? +yM[1] : bY, +m[1], +m[2]);
+                if (!yM && ds !== null && base?.ax === ax && ds < base.s - Math.floor((ec?.yearDays || 365) * 0.5) * DAY_MIN) ds = toD(bY + (ec?.yearDir || 1), +m[1], +m[2]);
+            } else if (ec && dw && (m = s.match(/(\d{1,2})\s*월/))) {
+                ny = !yM && (base?.ax !== 'cal' || Boolean(base.ny));
+                ds = toD(yM ? +yM[1] : bY, +m[1], LUNAR_D[dw]);
+            }
+            if (ds === null && (m = s.match(/(\d+)\s*일\s*차|(?:day|D)\s*\+?\s*(\d+)/i))) { ax = 'rel'; ds = (Math.max(1, +(m[1] ?? m[2])) - 1) * DAY_MIN; }
+            const tag = t => (ny ? { ...t, ny: true } : t);
+            if (ds === null && base) {
+                const bD = base.e - todMin(base.e);
+                const off = relOffsetMinutes(s, ec?.yearDays || 365);
+                if (off !== null || hr !== null || pt) { rel = true; ny = Boolean(base.ny); }
+                if (off !== null && (Math.abs(off) >= DAY_MIN || !off)) {
+                    ax = base.ax;
+                    ds = bD + Math.round(off / DAY_MIN) * DAY_MIN;
+                    if (hr === null && !pt) return { st: tag({ ax, s: ds, e: ds + (Math.abs(off) >= 30 * DAY_MIN ? 7 * DAY_MIN : DAY_MIN) - 1, p: 'day' }), isRelative: rel, cal: ic, wdHit };
+                } else if (off !== null) {
+                    return { st: tag({ ax: base.ax, s: base.e + off, e: base.e + off + 59, p: 'hour' }), isRelative: rel, cal: ic, wdHit };
+                } else if (hr !== null || pt) {
+                    ax = base.ax;
+                    ds = bD + (hr !== null ? hr * 60 + mn : pt[1]) < base.s - 60 ? bD + DAY_MIN : bD;
+                }
+            } else if (ds === null && !base && (hr !== null || pt)) {
+                ax = 'rel';
+                ds = 0;
+                rel = true;
+            }
+            if (ds === null) return null;
+            return {
+                st: hr !== null
+                    ? tag({ ax, s: ds + hr * 60 + mn, e: ds + hr * 60 + mn + (cp ? 0 : 59), p: cp ? 'minute' : 'hour' })
+                    : (pt ? tag({ ax, s: ds + pt[1], e: ds + pt[2], p: 'part' }) : tag({ ax, s: ds, e: ds + DAY_MIN - 1, p: 'day' })),
+                isRelative: rel,
+                cal: ic,
+                wdHit
+            };
+        };
+        const computeStoryTimeline = (records = [], anchorDate = '', seed = null, calSpec = '') => {
+            const anc = String(anchorDate || seed?.anchorDate || '').trim();
+            const cs = String(calSpec || '').trim();
+            let cal = parseCalendarSpec(cs) || (seed?.calendar ? parseCalendarSpec(seed.calendar) : null);
+            let wdA = seed?.wdAnchor ? { ...seed.wdAnchor } : null;
+            let cur = seed?.st || seed?.lastSt ? { ...(seed.st || seed.lastSt) } : null;
+            if (cur && cal && cur.ax === 'abs') cur = null;
+            if (!cur && anc) {
+                const ap = (cal || /^\d{4}-\d{2}-\d{2}$/.test(anc)) ? parseTimeExpression(anc, null, cal) : null;
+                if (ap?.st) {
+                    cur = ap.st;
+                    if (ap.cal && !cs) cal = ap.cal;
                 }
             }
-            if (minInDay === null) {
-                for (const [re, sMin, eMin] of PART_OF_DAY) {
-                    if (re.test(txt)) {
-                        minInDay = Math.floor((sMin + eMin) / 2);
-                        precision = 'part';
-                        break;
+            let fRef = cur && cur.ax !== 'rel' && !cur.ny ? cur : null;
+            const res = [];
+            for (const rec of records) {
+                if (!cs && String(rec?.packet?.cal || '').trim()) cal = parseCalendarSpec(rec.packet.cal) || cal;
+                const pt = String(rec?.packet?.time || '').trim();
+                const fallbackMatch = !pt ? String(rec?.rawA || '').match(STORY_CLOCK_HEADER_RE) : null;
+                const raw = pt || (fallbackMatch ? fallbackMatch[0] : '');
+                let dc = false;
+                let pr = raw ? parseTimeExpression(raw, cur, cal) : null;
+                if (pr?.cal && !cs) cal = pr.cal;
+                if (pr?.st) {
+                    if (cur && cur.ax === pr.st.ax && !cur.ny && cur.ax !== 'rel' && !pr.st.ny && pr.st.s < cur.s - 60) {
+                        dc = true;
+                        pr = null;
+                    } else {
+                        cur = pr.st;
+                        if (!fRef && cur.ax !== 'rel' && !cur.ny) fRef = cur;
+                        if (pr.wdHit && !wdA) wdA = { dayIdx: Math.floor(cur.s / DAY_MIN), wdIdx: pr.wdHit.idx, names: pr.wdHit.names, ax: cur.ax };
+                    }
+                }
+                res.push({ rec, st: cur ? { ...cur } : null, inherited: !pr && Boolean(cur), dateConflict: dc, display: cur ? formatStoryTime(cur, cal) : (raw || '불명') });
+            }
+            if (fRef) {
+                const aAx = fRef.ax;
+                const aIdx = res.findIndex(e => e.st?.ax === aAx && !e.st.ny);
+                if (aIdx > 0) {
+                    const aDay = fRef.s - todMin(fRef.s);
+                    const pe = res[aIdx - 1];
+                    const aRel = (pe?.st?.ax === 'rel' ? Math.floor(pe.st.s / DAY_MIN) : 0) + (pe?.st?.ax === 'rel' && todMin(fRef.s) < todMin(pe.st.s) - 60 ? 1 : 0);
+                    if (wdA?.ax === 'rel') { wdA.dayIdx = Math.floor(aDay / DAY_MIN) + (wdA.dayIdx - aRel); wdA.ax = aAx; }
+                    for (let i = 0; i < aIdx; i += 1) {
+                        const e = res[i];
+                        if (e.st?.ax === 'rel') {
+                            const sh = aDay + (Math.floor(e.st.s / DAY_MIN) - aRel) * DAY_MIN;
+                            e.st = { ax: aAx, s: sh + todMin(e.st.s), e: sh + todMin(e.st.e), p: e.st.p };
+                            e.display = formatStoryTime(e.st, cal);
+                        }
                     }
                 }
             }
-
-            let absBaseMin = prevDayMin;
-            const ymd = txt.match(/(\d{4})[-./년]\s*(\d{1,2})[-./월]\s*(\d{1,2})/);
-            if (ymd) {
-                const dt = Date.UTC(parseInt(ymd[1], 10), parseInt(ymd[2], 10) - 1, parseInt(ymd[3], 10));
-                const epoch = Date.UTC(DEFAULT_YEAR, 0, 1);
-                absBaseMin = Math.round((dt - epoch) / 60000);
-                if (precision === 'unknown') precision = 'day';
+            const confMap = { minute: 1, hour: 0.95, part: 0.85, day: 0.75, unknown: 0.25 };
+            for (const e of res) {
+                e.rec.computedTime = {
+                    display: e.display,
+                    st: e.st,
+                    weekday: resolveWeekday(e.st, cal, wdA),
+                    inherited: e.inherited,
+                    dateConflict: e.dateConflict,
+                    confidence: e.st ? (confMap[e.st.p] || 0.35) : 0.15
+                };
             }
-
-            let s = absBaseMin + dayOffset + (minInDay !== null ? minInDay : (baseSt ? (baseSt.s % DAY_MIN) : 540));
-            if (baseSt && dayOffset === 0 && !ymd && minInDay !== null && s < baseSt.s - 60) {
-                s += DAY_MIN; // rollover overnight (night -> morning = +1 day)
-            }
-            return {
-                st: { ax: ymd ? 'abs' : 'rel', s, e: s, p: precision },
-                display
-            };
-        };
-
-        const computeStoryTimeline = (records = [], _anchor = '', seed = null) => {
-            let cur = seed?.lastSt || null;
-            for (const rec of records) {
-                const rawTime = String(rec?.packet?.time || '').trim();
-                const fallbackMatch = !rawTime ? String(rec?.rawA || '').match(STORY_CLOCK_HEADER_RE) : null;
-                const expr = rawTime || (fallbackMatch ? fallbackMatch[0] : '');
-                if (!expr) {
-                    rec.computedTime = cur ? { st: cur, display: rec?.computedTime?.display || '', confidence: 0.25 } : { st: null, display: '불명', confidence: 0.15 };
-                    continue;
-                }
-                const parsed = parseTimeExpression(expr, cur);
-                if (parsed) {
-                    const confMap = { minute: 1, hour: 0.95, part: 0.85, day: 0.75, unknown: 0.35 };
-                    rec.computedTime = { st: parsed.st, display: parsed.display, confidence: confMap[parsed.st.p] || 0.35 };
-                    cur = parsed.st;
-                }
-            }
-            return { lastSt: cur, updatedAt: Date.now() };
+            const lat = res[res.length - 1];
+            return lat ? { display: lat.display, st: lat.st, lastSt: lat.st, weekday: resolveWeekday(lat.st, cal, wdA), calendar: cal, wdAnchor: wdA, anchorDate: anc, updatedAt: Date.now() } : null;
         };
 
         const computeEpisodeTimeRange = (turnRecs = []) => {
@@ -5695,11 +6586,13 @@
             };
         };
 
-        // ── Lifecycle (Superseding + Open Hook Resolution) ──
-        const buildMemoryLifecycle = (records = [], episodes = []) => {
+        // ── Lifecycle (Superseding + Open Hook Resolution + Stale Pruning) ──
+        const buildMemoryLifecycle = (records = [], episodes = [], opts = {}) => {
             const latestAxisPos = new Map();
             const openHooks = [];
             const resolvedSet = new Set();
+            const pruneStale = opts?.pruneStaleHooks !== false;
+            const maxTurnIdx = records.reduce((mx, r) => Math.max(mx, Number(r?.turnIdx || 0)), 0);
 
             records.forEach((rec, idx) => {
                 for (const r of (rec?.packet?.resolved || [])) {
@@ -5732,6 +6625,10 @@
                     if (!res) continue;
                     if (nk && (nk.includes(res) || res.includes(nk))) return false;
                     if (nt && (nt.includes(res) || res.includes(nt))) return false;
+                }
+                if (pruneStale && (maxTurnIdx - Number(h.turnIdx || 0)) >= 3) {
+                    const combined = `${h.key} ${h.text}`;
+                    if (TRANSIENT_P_RE.test(combined) && !DURABLE_P_RE.test(combined)) return false;
                 }
                 return true;
             });
@@ -6439,25 +7336,42 @@
             if (a.length !== b.length) return false;
             return a.every((id, i) => id === b[i]);
         };
-        const sameTurnUnderCurrentFilter = (stored, current, ignoreTags = CORE_CONFIG.memory.sourceIgnoreTags) => {
+        const sameTurnUnderCurrentFilter = (stored, current, rulesOrTags = null) => {
             if (!stored || !current || stored.origin === 'inherited') return false;
             if (!sameNativeMsgIds(stored.msgChatIds, current.msgChatIds)) return false;
             const storedRawHash = stored.rawHash || ((stored.rawU || stored.rawA) ? fnv1a64(`${stored.rawU || ''}\u0000${stored.rawA || ''}`) : '');
             const currentRawHash = current.rawHash || fnv1a64(`${current.rawU || ''}\u0000${current.rawA || ''}`);
             if (storedRawHash && currentRawHash && storedRawHash === currentRawHash) return true;
-            const tags = normalizeSourceIgnoreTags(ignoreTags);
-            const projU = cleanSourceText(stored.rawU !== undefined ? stored.rawU : stored.cleanU, tags);
-            const projA = cleanSourceText(stored.rawA !== undefined ? stored.rawA : stored.cleanA, tags);
-            const curU = current.cleanU !== undefined ? current.cleanU : cleanSourceText(current.rawU, tags);
-            const curA = current.cleanA !== undefined ? current.cleanA : cleanSourceText(current.rawA, tags);
+            const effectiveRules = resolveEffectiveSourceRules(rulesOrTags ?? { sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags });
+            const projU = cleanSourceText(stored.rawU !== undefined ? stored.rawU : stored.cleanU, effectiveRules);
+            const projA = cleanSourceText(stored.rawA !== undefined ? stored.rawA : stored.cleanA, effectiveRules);
+            const curU = current.cleanU !== undefined ? current.cleanU : cleanSourceText(current.rawU, effectiveRules);
+            const curA = current.cleanA !== undefined ? current.cleanA : cleanSourceText(current.rawA, effectiveRules);
             return projU === curU && projA === curA;
         };
 
         const syncLiveChat = async (store, chat, label = '', options = {}) => {
             if (!store) return { store: null, liveTurns: [] };
             if (options?.lore) migrateLegacyLoreMemoriesOnce(store, options.lore);
-            const activeIgnoreTags = normalizeSourceIgnoreTags(options?.ignoreTags ?? CORE_CONFIG.memory.sourceIgnoreTags);
-            const liveTurns = chat ? extractLiveTurns(chat, activeIgnoreTags) : [];
+            const rulesInput = (options?.ignoreTags !== undefined || options?.sourceRules !== undefined)
+                ? { sourceRules: options.sourceRules ?? CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: options.ignoreTags ?? CORE_CONFIG.memory.sourceIgnoreTags }
+                : { sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags };
+            const effectiveRules = resolveEffectiveSourceRules(rulesInput);
+            let liveTurns = [];
+            if (chat) {
+                const msgs = Array.isArray(chat?.message) ? chat.message : [];
+                const scope = options?.scope || { chatKey: store.chatKey, chat, char: options?.char || null };
+                const { activeEntries } = await collectRegexEntries(scope, store, CORE_CONFIG);
+                const needsCbsOrRegex = activeEntries.length > 0 || msgs.some(x => extractMessageText(x).includes('{{'));
+                if (needsCbsOrRegex && msgs.length) {
+                    const rawItems = msgs.map((x, idx) => ({ index: idx, role: extractMessageRole(x), text: extractMessageText(x) }));
+                    const prepped = await prepareMessagesWithCbsRegex(scope, store, CORE_CONFIG, rawItems, effectiveRules);
+                    const cleanByIdx = new Map(prepped.map(p => [p.index, p.clean]));
+                    liveTurns = extractLiveTurns(chat, effectiveRules, (raw, idx) => cleanByIdx.get(idx) ?? cleanSourceText(raw, effectiveRules));
+                } else {
+                    liveTurns = extractLiveTurns(chat, effectiveRules);
+                }
+            }
             const m = store.manifest;
             if (m.branchProbe === 'pending' && liveTurns.length) {
                 await inheritBranchMemory(store, liveTurns).catch(() => 0);
@@ -6468,6 +7382,7 @@
                 if (!byTurnIdx.has(rec.turnIdx)) byTurnIdx.set(rec.turnIdx, []);
                 byTurnIdx.get(rec.turnIdx).push(rec);
             }
+            const prevChain = Array.isArray(m.activeChain) ? m.activeChain.slice() : [];
             const newChain = [];
             const now = Date.now();
             for (const t of liveTurns) {
@@ -6476,10 +7391,10 @@
                     rec = null;
                 }
                 if (!rec) {
-                    let matched = (byTurnIdx.get(t.turnIdx) || []).find(c => sameTurnUnderCurrentFilter(c, t, activeIgnoreTags));
+                    let matched = (byTurnIdx.get(t.turnIdx) || []).find(c => sameTurnUnderCurrentFilter(c, t, effectiveRules));
                     if (!matched) {
                         for (const c of store.recordsById.values()) {
-                            if (c.origin !== 'inherited' && c.turnIdx === t.turnIdx && sameTurnUnderCurrentFilter(c, t, activeIgnoreTags)) {
+                            if (c.origin !== 'inherited' && c.turnIdx === t.turnIdx && sameTurnUnderCurrentFilter(c, t, effectiveRules)) {
                                 matched = c;
                                 break;
                             }
@@ -6504,7 +7419,7 @@
                         cleanU: t.cleanU,
                         cleanA: t.cleanA,
                         contentHash: t.contentHash,
-                        packet: emptyPacket('none'),
+                        packet: hasValidPacket(t.inlinePacket) ? t.inlinePacket : emptyPacket('none'),
                         emo: Number(em.intensity.toFixed(2)),
                         emoDom: em.dominant === 'neutral' ? '' : em.dominant,
                         createdAt: now,
@@ -6514,6 +7429,10 @@
                     markRecordDirty(store, rec.id, false);
                 } else {
                     let chg = false;
+                    if (!rec.locked && hasValidPacket(t.inlinePacket) && (rec.packet?.source === 'none' || !hasValidPacket(rec.packet) || (rec.packet?.partial && !t.inlinePacket.partial))) {
+                        rec.packet = t.inlinePacket;
+                        chg = true;
+                    }
                     if (rec.turnIdx !== t.turnIdx) {
                         rec.turnIdx = t.turnIdx;
                         chg = true;
@@ -6548,6 +7467,9 @@
                 m.activeChain = newChain;
                 store.manifestDirty = true;
             }
+            const newSet = new Set(newChain);
+            const reverted = prevChain.length > 0 && (newChain.length < prevChain.length || prevChain.some((id, i) => newChain[i] !== id));
+            const revertedIds = reverted ? prevChain.filter(id => !newSet.has(id)) : [];
             const activeSet = new Set([...m.inheritedIds, ...newChain]);
             const dormantCount = [...store.recordsById.keys()].filter(id => !activeSet.has(id)).length;
             if (m.dormantCount !== dormantCount) {
@@ -6555,7 +7477,7 @@
                 store.manifestDirty = true;
             }
             const orderedActive = getActiveRecords(store);
-            m.storyClock = computeStoryTimeline(orderedActive, '', m.storyClockSeed);
+            m.storyClock = computeStoryTimeline(orderedActive, CORE_CONFIG.memory.storyAnchorDate, m.storyClockSeed, CORE_CONFIG.memory.storyCalendar);
             for (const ep of getActiveEpisodes(store)) {
                 if (ep.origin !== 'inherited' && Array.isArray(ep.turnIds)) {
                     const tr = computeEpisodeTimeRange(ep.turnIds.map(id => store.recordsById.get(id)).filter(Boolean));
@@ -6582,22 +7504,86 @@
             reduceContinuityState(store, { scopeId: store.rawScopeId || label || store.chatKey });
             await saveChatStore(store, label);
             if (dormantCount > MAX_DORMANT_RECORDS) await pruneDormantInStore(store, MAX_DORMANT_RECORDS);
-            return { store, liveTurns };
+            return { store, liveTurns, reverted, revertedIds, prevChainLength: prevChain.length, nextChainLength: newChain.length };
         };
 
-        // ── LLM Summarizers & Embedders ──
-        const buildLlmPacketMessages = (rec, prevAnchor, openHooks = []) => {
+        // ── LLM / Inline Archivist Prompt Builders ──
+        const packetSpecLines = (mode) => {
+            const inl = mode === 'inline';
+            const ep = mode === 'ep';
+            if (ep) {
+                return [
+                    'S: <3-5 sentence episode arc summary>',
+                    'LOC: <main locations> | TIME: <time range> | CAST: <key cast>',
+                    'E: <Key character shifts or relationship milestones>',
+                    'W: <Persistent world/setting shifts>',
+                    'N: <Major plot events completed>',
+                    'P: <Unresolved hooks carried forward>',
+                    'RESOLVED: <hook keys resolved in this episode>'
+                ];
+            }
+            return [
+                'S: <1-2 sentence grounded summary>',
+                `LOC: <scene location> | TIME: <in-story timestamp or shift${inl ? ' e.g. 밤, 14:30, 다음날 아침, 유지' : ''}> | CAST: <comma-separated present characters>`,
+                'CAL: <(optional; ONLY for non-Gregorian/custom calendar) name | 월:spec | 요일:list>',
+                `E: <Character.Aspect | state, emotion, or relationship fact${inl ? ' (0-3 lines)' : ''}>`,
+                `W: <World/Location | rule, environment, or faction change${inl ? ' (0-2 lines)' : ''}>`,
+                `N: <Narrative/Event | completed action or reveal in past tense${inl ? ' (0-2 lines)' : ''}>`,
+                `P: <OpenHook | durable unresolved goal, promise, or deadline${inl ? ' (0-2 lines)' : ''}>`,
+                'RESOLVED: <comma-separated resolved P hook keys if any>'
+            ];
+        };
+
+        const buildInlinePacketGuide = (cfg = CORE_CONFIG.memory, openHooks = []) => {
+            const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : (cfg || CORE_CONFIG.memory);
+            const lines = [
+                '[LIBRA_PACKET_GUIDE]',
+                `At the very end of your response, append a hidden memory packet in this exact flat format (${langInstruction(mem.packetLang)}):`,
+                '<!-- LIBRA_PKT',
+                ...packetSpecLines('inline')
+            ];
+            if (openHooks?.length) {
+                lines.push(`Open P keys (copy into RESOLVED if completed/cancelled): ${openHooks.slice(0, 8).map(h => h.key).join(', ')}`);
+            }
+            lines.push('-->', '[/LIBRA_PACKET_GUIDE]');
+            return lines.join('\n');
+        };
+
+        const reconcileFooterContractMessages = (messages = [], cfg = CORE_CONFIG.memory) => {
+            if (cfg?.postReconcileFooter === false || !Array.isArray(messages) || !messages.length) {
+                return Array.isArray(messages) ? messages : [];
+            }
+            const hasLeave = messages.some(m => typeof m?.content === 'string'
+                && /(?:\[LEAVE FINAL EXECUTION CHECK\b|<statusdata>)/i.test(m.content)
+                && /(?:STEP 3\s*—\s*CHARACTER-CARD STATUS LINE|LEAVE HUD)/i.test(m.content));
+            const hasPacketGuide = messages.some(m => typeof m?.content === 'string'
+                && /(?:HAYAKU|ARAYA_PKT|LIBRA_PKT|\[ARAYA_PACKET_GUIDE\]|\[LIBRA_PACKET_GUIDE\])/i.test(m.content));
+            if (!hasLeave || !hasPacketGuide) return messages;
+            const rep = 'Place the entire side-write memory packet at the very bottom AFTER </statusdata> and any character-card status line.';
+            const endRep = 'FINAL CONTENT MUST END WITH THE MEMORY PACKET AFTER </statusdata> AND ANY STATUS LINE';
+            return messages.map((m) => {
+                if (!m || m.role !== 'system' || m.cache_control || typeof m.content !== 'string'
+                    || !/<\/?statusdata>/i.test(m.content)) {
+                    return m;
+                }
+                const s1 = m.content
+                    .replace(/IMMEDIATELY BEFORE <\/statusdata>\.\s*FINAL CONTENT MUST END WITH:\s*<\/statusdata>/gi, rep)
+                    .replace(/(?:place|emit|output|put|append)\b[^.\n]*?\binside\s*<statusdata>[^.\n]*?<\/statusdata>/gi, rep);
+                const next = s1 === m.content
+                    ? m.content.replace(/FINAL CONTENT MUST END WITH:\s*<\/statusdata>/gi, endRep)
+                    : s1;
+                return next === m.content ? m : { ...m, content: next };
+            });
+        };
+
+        const buildLlmPacketMessages = (rec, prevAnchor, openHooks = [], cfg = CORE_CONFIG) => {
+            const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
             const sys = [
                 'You are a narrative memory archivist condensing ONE roleplay turn into a flat structured packet.',
+                `Extract ONLY facts directly grounded in the provided turn. ${langInstruction(mem.packetLang)}`,
                 'Output ONLY the 4-axis packet lines without prose preambles or markdown.',
                 'Format:',
-                'S: <1-2 sentence grounded summary>',
-                'LOC: <scene location> | TIME: <in-story timestamp or shift> | CAST: <comma-separated present characters>',
-                'E: <Character.Aspect | state, emotion, or relationship fact>',
-                'W: <World/Location | rule, environment, or faction change>',
-                'N: <Narrative/Event | completed action or reveal in past tense>',
-                'P: <OpenHook | durable unresolved goal, promise, or deadline>',
-                'RESOLVED: <comma-separated resolved P hook keys if any>',
+                ...packetSpecLines('llm'),
                 'Use exact character proper names. Omit empty axes except S and LOC.'
             ].join('\n');
             const user = [
@@ -6609,21 +7595,21 @@
             return { sys, user };
         };
 
-        const buildEpisodeResumMessages = (turnRecs = [], prevEps = []) => {
+        const buildEpisodeResumMessages = (turnRecs = [], prevEps = [], cfg = CORE_CONFIG) => {
+            const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
+            const useRaw = mem.resumInputMode === 'raw';
             const sys = [
                 'You are a macro narrative archivist consolidating multiple consecutive roleplay turns into ONE concise episode memory packet.',
+                `Merge routine actions into overarching plot arcs. ${langInstruction(mem.packetLang)}`,
                 'Format:',
-                'S: <3-5 sentence episode arc summary>',
-                'LOC: <main locations> | TIME: <time range> | CAST: <key cast>',
-                'E: <Key character shifts or relationship milestones>',
-                'W: <Persistent world/setting shifts>',
-                'N: <Major plot events completed>',
-                'P: <Unresolved hooks carried forward>',
-                'RESOLVED: <hook keys resolved in this episode>'
+                ...packetSpecLines('ep')
             ].join('\n');
             const log = turnRecs.map((r) => {
-                const s = hasValidPacket(r.packet) ? formatFlatPacket(r.packet) : `S: ${(r.cleanA || r.cleanU || '').slice(0, 260)}`;
-                return `[T${r.turnIdx}]\n${s}`;
+                if (!useRaw && hasValidPacket(r.packet)) {
+                    return `[T${r.turnIdx}]\n${formatFlatPacket(r.packet)}`;
+                }
+                const snip = `${r.cleanU ? `U: ${String(r.cleanU).slice(0, 180)}` : ''} / ${r.cleanA ? `A: ${String(r.cleanA).slice(0, 270)}` : ''}`.trim();
+                return `[T${r.turnIdx}]\nS: ${snip}`;
             }).join('\n---\n');
             const user = [
                 prevEps.length ? `[PREVIOUS ARCS]\n${prevEps.slice(-2).map(e => `EP${e.seq} (${e.timeRange || ''}): ${e.packet?.s || ''}`).join('\n')}` : '',
@@ -6652,8 +7638,8 @@
             const curActive = getActiveRecords(store);
             const idx = curActive.indexOf(rec);
             const priorActive = idx > 0 ? curActive.slice(0, idx) : [];
-            const openHooks = priorActive.length ? buildMemoryLifecycle(priorActive, getActiveEpisodes(store)).openHooks : [];
-            const { sys, user } = buildLlmPacketMessages(rec, anchor, openHooks);
+            const openHooks = priorActive.length ? buildMemoryLifecycle(priorActive, getActiveEpisodes(store), { pruneStaleHooks: cfg?.memory?.postPruneStaleHooks !== false }).openHooks : [];
+            const { sys, user } = buildLlmPacketMessages(rec, anchor, openHooks, cfg);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 forceNonStreaming: true,
@@ -6678,7 +7664,7 @@
         const mClockRefresh = (store) => {
             if (!store) return;
             const ordered = getActiveRecords(store);
-            store.manifest.storyClock = computeStoryTimeline(ordered, '', store.manifest.storyClockSeed);
+            store.manifest.storyClock = computeStoryTimeline(ordered, CORE_CONFIG.memory.storyAnchorDate, store.manifest.storyClockSeed, CORE_CONFIG.memory.storyCalendar);
             store.manifest.aliases = buildEntityAliasIndex(ordered, getActiveEpisodes(store), store.manifest.charName ? [store.manifest.charName] : []).toPlainObject();
         };
 
@@ -6686,7 +7672,7 @@
             if (!batch.length) return null;
             const profile = resolveSyncLlmProfile(cfg);
             if (!profile) return null;
-            const { sys, user } = buildEpisodeResumMessages(batch, prevEps);
+            const { sys, user } = buildEpisodeResumMessages(batch, prevEps, cfg);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 forceNonStreaming: true,
@@ -7243,29 +8229,222 @@
             return lines.length > 1 ? lines.join('\n') : '';
         };
 
+        // ── Context Cutter (ARAYA v0.4 port: token threshold trim + prompt cache TTL freeze) ──
+        const CUT_VAR = 'libra_cut';
+        const cutByChat = new Map();
+        const cutWritten = new Map();
+        let cutMode = null;
+
+        const msgMemo = (m) => {
+            if (!m || typeof m !== 'object') return '';
+            for (const k of ['memo', 'chatId', 'chat_id', 'messageId', 'message_id']) {
+                const v = typeof m[k] === 'string' ? m[k].trim() : '';
+                if (v) return v;
+            }
+            return '';
+        };
+        const estimateCutterTokens = (content) => {
+            const s = typeof content === 'string'
+                ? content
+                : (Array.isArray(content) ? extractMessageText({ content }) : extractMessageText(content));
+            if (!s) return 0;
+            let t = 0;
+            for (let i = 0; i < s.length; i += 1) {
+                const c = s.charCodeAt(i);
+                if (c >= 0xac00 && c <= 0xd7af) t += 0.8;
+                else if ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3040 && c <= 0x30ff)) t += 0.9;
+                else t += 0.25;
+            }
+            return Math.ceil(t);
+        };
+        const cbsSelfTest = async () => {
+            if (cutMode !== null) return cutMode;
+            const api = getLibraApiBridge();
+            if (typeof api?.parseRisuChat !== 'function') {
+                cutMode = 'literal';
+                return cutMode;
+            }
+            try {
+                await api.parseRisuChat(`{{setvar::${CUT_VAR}::null}}`, { runVar: true });
+                const probe = await api.parseRisuChat(`{{getvar::${CUT_VAR}}}`);
+                const t = async (expr) => (await api.parseRisuChat(`{{#if ${expr}}}\nY\n{{/if}}`)).includes('Y');
+                const ok = String(probe || '').trim() === 'null'
+                    && await t('{{or::{{equal::null::null}}::{{greater_equal::1::5}}}}')
+                    && !(await t('{{or::{{equal::3::null}}::{{greater_equal::1::5}}}}'))
+                    && await t('{{or::{{equal::3::null}}::{{greater_equal::5::3}}}}');
+                cutMode = ok ? 'var' : 'literal';
+            } catch (_) {
+                cutMode = 'literal';
+            }
+            return cutMode;
+        };
+        const syncCutVar = async (chatKey, cutIdx) => {
+            cutByChat.set(chatKey, cutIdx);
+            if (cutMode === null) await cbsSelfTest();
+            if (cutMode === 'var') {
+                const val = cutIdx < 0 ? -99999 : cutIdx;
+                if (cutWritten.get(chatKey) !== val) {
+                    const api = getLibraApiBridge();
+                    if (typeof api?.parseRisuChat === 'function') {
+                        await api.parseRisuChat(`{{setvar::${CUT_VAR}::${val}}}`, { runVar: true }).catch(() => {});
+                        cutWritten.set(chatKey, val);
+                    }
+                }
+            }
+        };
+        const filterCutMessages = (messages, cutInfo) => {
+            if (!Array.isArray(messages)) return messages;
+            const cutRemoved = cutInfo?.removedSet;
+            const cutBlocked = cutInfo?.blockedSet;
+            if (!cutRemoved?.size) return messages;
+            return messages.filter((m) => {
+                const role = String(m?.role || '').trim().toLowerCase();
+                if (role === 'system' || role === 'developer') return true;
+                const memo = msgMemo(m);
+                return !(memo && cutRemoved.has(memo) && !cutBlocked?.has(memo));
+            });
+        };
+        const evaluateContextCut = async (store, chat, messages, cfgInput = null, opts = {}) => {
+            if (!store || !store.manifest) {
+                return { removedSet: new Set(), blockedSet: new Set(), cutIndex: -1, omittedCount: 0, cacheFrozen: false, estimatedBefore: 0, estimatedAfter: 0 };
+            }
+            const cfg = (cfgInput?.memory && typeof cfgInput.memory === 'object')
+                ? cfgInput.memory
+                : (cfgInput && typeof cfgInput === 'object' ? cfgInput : (MemoryEngine.CONFIG?.memory || CORE_CONFIG.memory));
+            const msgs = getChatMessages(chat);
+            const prior = store.manifest.cutter || { cutIndex: -1, removedIds: [], omittedCount: 0, lastAt: 0 };
+            if (cfg.contextCutterEnabled === false || !msgs.length || !Array.isArray(messages) || !messages.length) {
+                if (!opts.readOnly) {
+                    if (Number(prior.cutIndex) >= 0 || (Array.isArray(prior.removedIds) && prior.removedIds.length)) {
+                        store.manifest.cutter = { cutIndex: -1, removedIds: [], omittedCount: 0, estimatedAfter: 0, lastAt: 0 };
+                        store.manifestDirty = true;
+                        await saveChatStore(store);
+                    }
+                    await syncCutVar(store.chatKey, -1);
+                }
+                return { removedSet: new Set(), blockedSet: new Set(), cutIndex: -1, omittedCount: 0, cacheFrozen: false, estimatedBefore: 0, estimatedAfter: 0 };
+            }
+            const maxTok = clampNumber(cfg.contextCutterMaxTokens, 4000, 200000, 40000);
+            const trimPct = clampNumber(cfg.contextCutterTrimPercent, 5, 80, 30);
+            const keepN = clampNumber(cfg.contextCutterPreserveMessages, 2, 50, 6);
+            const onlyMem = cfg.contextCutterOnlyMemorized !== false;
+            const ttlMs = clampNumber(cfg.contextCutterCacheTtlSec, 0, 3600, 300) * 1000;
+            const now = Number(opts.now) || Date.now();
+            const liveIds = new Set(msgs.map(msgIdOf));
+            const order = [];
+            const costs = new Map();
+            const blocked = new Set();
+            for (const m of messages) {
+                const r = String(m?.role || '').trim().toLowerCase();
+                if (r === 'system' || r === 'developer') continue;
+                const memo = msgMemo(m);
+                if (!memo) continue;
+                if (!costs.has(memo)) order.push(memo);
+                costs.set(memo, (costs.get(memo) || 0) + estimateCutterTokens(m));
+                if (r === 'tool' || r === 'function' || m?.tool_calls || m?.function_call) blocked.add(memo);
+            }
+            const orderIds = order.length ? order : [...liveIds];
+            const latest = new Set(orderIds.slice(-keepN));
+            const removed = new Set((prior.removedIds || []).filter(id => !latest.has(id) && !blocked.has(id) && (liveIds.has(id) || order.includes(id))));
+            let kept = 0;
+            for (const m of messages) {
+                const r = String(m?.role || '').trim().toLowerCase();
+                const memo = (r === 'system' || r === 'developer') ? '' : msgMemo(m);
+                if (!memo || !removed.has(memo) || blocked.has(memo)) kept += estimateCutterTokens(m);
+            }
+            const estimatedBefore = kept;
+            const cacheWarm = ttlMs > 0 && Number(prior.lastAt || 0) > 0 && (now - Number(prior.lastAt || 0)) < ttlMs && removed.size > 0;
+            const hardCap = Math.floor(maxTok * 1.15);
+            let cacheFrozen = false;
+            if (!opts.readOnly && kept > maxTok && orderIds.length > keepN) {
+                if (cacheWarm && kept <= hardCap) {
+                    cacheFrozen = true;
+                } else {
+                    const memIds = new Set();
+                    if (onlyMem) {
+                        const epCov = new Set(getActiveEpisodes(store).filter(e => !e.muted && hasValidPacket(e.packet)).flatMap(e => Array.isArray(e.turnIds) ? e.turnIds : []));
+                        for (const r of getActiveRecords(store)) {
+                            if (r.origin === 'live' && !r.muted && ((hasValidPacket(r.packet) && !r.packet.partial) || epCov.has(r.id))) {
+                                for (const id of (Array.isArray(r.msgChatIds) ? r.msgChatIds : [])) memIds.add(id);
+                            }
+                        }
+                    }
+                    const target = Math.max(1000, Math.floor(maxTok * (1 - trimPct / 100)));
+                    const cands = [];
+                    let sim = kept;
+                    for (const memo of orderIds) {
+                        if (sim <= target) break;
+                        if (removed.has(memo) || latest.has(memo) || blocked.has(memo) || (onlyMem && !memIds.has(memo))) continue;
+                        cands.push(memo);
+                        const cost = costs.get(memo) || estimateCutterTokens(msgs.find((x, i) => msgIdOf(x, i) === memo));
+                        sim = Math.max(0, sim - cost);
+                    }
+                    if (cands.length && (sim <= target || kept > maxTok * 1.1 || (kept - sim) >= Math.max(1, kept - target) * 0.5)) {
+                        for (const memo of cands) removed.add(memo);
+                        kept = sim;
+                    }
+                }
+            }
+            let cutIndex = -1;
+            for (let i = 0; i < msgs.length; i += 1) {
+                const id = msgIdOf(msgs[i], i);
+                if (removed.has(id) && !blocked.has(id)) cutIndex = i + 1;
+                else break;
+            }
+            const nextRemoved = [...removed];
+            if (!opts.readOnly) {
+                const nextLastAt = nextRemoved.length > 0 ? (cacheFrozen && prior.lastAt ? Number(prior.lastAt) : now) : 0;
+                const nextCutter = { cutIndex, removedIds: nextRemoved, omittedCount: nextRemoved.length, estimatedAfter: kept, lastAt: nextLastAt };
+                if (prior.cutIndex !== cutIndex || JSON.stringify(prior.removedIds || []) !== JSON.stringify(nextRemoved) || (nextRemoved.length > 0 && (!prior.lastAt || (!cacheFrozen && now - prior.lastAt >= 15000)))) {
+                    store.manifest.cutter = nextCutter;
+                    store.manifestDirty = true;
+                    await saveChatStore(store);
+                } else {
+                    store.manifest.cutter = nextCutter;
+                }
+                await syncCutVar(store.chatKey, cutIndex);
+            }
+            return { removedSet: removed, blockedSet: blocked, cutIndex, omittedCount: nextRemoved.length, cacheFrozen, estimatedBefore, estimatedAfter: kept };
+        };
+        const resetContextCut = async (store, label = '') => {
+            if (!store || !store.manifest) return { ok: false, reason: 'no_store' };
+            store.manifest.cutter = { cutIndex: -1, removedIds: [], omittedCount: 0, estimatedAfter: 0, lastAt: 0 };
+            store.manifestDirty = true;
+            await saveChatStore(store, label);
+            await syncCutVar(store.chatKey, -1);
+            return { ok: true, cutIndex: -1, omittedCount: 0 };
+        };
+
         // ── Hybrid Recall (BM25F + Int8 RRF + 2-Tier Split) ──
         const buildRecallContext = async (store, messages = [], options = {}) => {
             const cfg = options?.cfg || MemoryEngine.CONFIG;
             const totalBudget = Math.max(800, Number(options?.totalBudgetChars || 4500));
             const excludeRecent = Math.max(0, Number(options?.excludeRecentTurns ?? 4));
-            const splitMode = options?.splitMemoryInjection !== false;
+            const splitMode = options?.splitMemoryInjection !== undefined ? options.splitMemoryInjection !== false : (cfg?.memory?.splitMemoryInjection !== false);
+            const maxPerAxis = clampNumber(options?.maxItemsPerAxis ?? cfg?.memory?.maxItemsPerAxis, 1, 12, 3);
+            const resumMaxRecall = clampNumber(options?.resumMaxRecall ?? cfg?.memory?.resumMaxRecall, 1, 6, 2);
+            const maxExcerptChars = clampNumber(options?.maxExcerptChars ?? cfg?.memory?.maxExcerptChars, 240, 3000, 900);
+            const pruneStale = (options?.postPruneStaleHooks ?? cfg?.memory?.postPruneStaleHooks) !== false;
+            const cutInfo = options?.cutInfo || null;
+            const visMessages = cutInfo?.removedSet?.size ? filterCutMessages(messages, cutInfo) : messages;
             const active = getActiveRecords(store);
             const activeEps = getActiveEpisodes(store);
             const activeChainIds = Array.isArray(store?.manifest?.activeChain) ? store.manifest.activeChain : [];
             const recentStart = Math.max(0, activeChainIds.length - excludeRecent);
             const recentIdSet = new Set(activeChainIds.slice(recentStart));
-            const candidates = active.filter(r => !r.muted && (r.favorite || !recentIdSet.has(r.id)));
-            const liveTailU = extractMessageText(Array.isArray(messages) ? messages.filter(m => m?.role === 'user').slice(-1)[0] : null);
+            const isCutRecord = (r) => Boolean(cutInfo?.removedSet?.size && Array.isArray(r.msgChatIds) && r.msgChatIds.some(id => cutInfo.removedSet.has(id)));
+            const candidates = active.filter(r => !r.muted && (r.favorite || isCutRecord(r) || !recentIdSet.has(r.id)));
+            const liveTailU = extractMessageText(Array.isArray(visMessages) ? visMessages.filter(m => m?.role === 'user').slice(-1)[0] : null);
             const queryText = String(options?.queryText || liveTailU || active[active.length - 1]?.cleanU || '').trim();
             const focusText = String(options?.focusText || liveTailU || '').trim();
 
             const projectedState = projectLiveStateForResponse(store, { scopeId: store.rawScopeId || store.chatKey });
             const statePromptBlock = formatContinuityStateForPrompt(projectedState, active.length);
             if (!candidates.length && !activeEps.length && !statePromptBlock) {
-                return { staticBlock: '', dynamicBlock: '', block: '', split: false, continuityState: projectedState, stats: { matchedTurns: 0, matchedEpisodes: 0, mode: 'empty' } };
+                return { staticBlock: '', dynamicBlock: '', block: '', split: false, openHooks: [], continuityState: projectedState, stats: { matchedTurns: 0, matchedEpisodes: 0, mode: 'empty' } };
             }
 
-            const lifecycle = buildMemoryLifecycle(active, activeEps);
+            const lifecycle = buildMemoryLifecycle(active, activeEps, { pruneStaleHooks: pruneStale });
             const qEmo = analyzeEmotionLite(focusText || queryText);
             const prof = embeddingProfileKey(cfg);
             let qVec = null;
@@ -7337,8 +8516,8 @@
                 '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.'
             ].join('\n'));
             const pickedEps = splitMode
-                ? [...activeEps.filter(e => e.favorite), ...activeEps.filter(e => !e.favorite).slice(-2)].slice(-4)
-                : activeEps.slice(-3);
+                ? [...activeEps.filter(e => e.favorite), ...activeEps.filter(e => !e.favorite).slice(-resumMaxRecall)].slice(-(resumMaxRecall + 2))
+                : activeEps.slice(-Math.max(1, resumMaxRecall));
             if (pickedEps.length) {
                 sParts.push([
                     '[STORY ARCS]',
@@ -7364,15 +8543,20 @@
 
             const topTurns = scoredTurns.slice(0, 6);
             const axisLines = [];
+            const maxRecTurn = active.reduce((mx, r) => Math.max(mx, Number(r?.turnIdx || 0)), 0);
             for (const ax of AXES) {
                 const items = [];
                 for (const stItem of topTurns) {
                     const list = stItem.rec.packet?.axes?.[ax] || [];
                     for (const it of list) {
+                        if (ax === 'P' && pruneStale && (maxRecTurn - Number(stItem.rec.turnIdx || 0)) >= 3) {
+                            const combined = `${it?.key || ''} ${it?.text || ''}`;
+                            if (TRANSIENT_P_RE.test(combined) && !DURABLE_P_RE.test(combined)) continue;
+                        }
                         items.push(`- [T${stItem.rec.turnIdx}] ${formatAxisItem(it)}`);
-                        if (items.length >= 4) break;
+                        if (items.length >= maxPerAxis) break;
                     }
-                    if (items.length >= 4) break;
+                    if (items.length >= maxPerAxis) break;
                 }
                 if (items.length) axisLines.push(`[${ax}]\n${items.join('\n')}`);
             }
@@ -7382,12 +8566,14 @@
             if (lifecycle.openHooks.length) {
                 dParts.push(`[OPEN HOOKS]\n${lifecycle.openHooks.slice(-6).map(h => `- [T${h.turnIdx}] ${h.key}: ${h.text}`).join('\n')}`);
             }
+            const uCap = Math.max(80, Math.floor(maxExcerptChars * 0.32));
+            const aCap = Math.max(140, Math.floor(maxExcerptChars * 0.65));
             const flashbackTurns = topTurns.slice(0, 2).filter(t => t.rec.cleanA || t.rec.cleanU);
             if (flashbackTurns.length) {
                 dParts.push([
                     '[PAST EPISODES]',
                     ...flashbackTurns.map(({ rec }) => {
-                        const excerpt = `U: ${String(rec.cleanU || '').slice(0, 280)}\nA: ${String(rec.cleanA || '').slice(0, 520)}`.trim();
+                        const excerpt = `U: ${String(rec.cleanU || '').slice(0, uCap)}\nA: ${String(rec.cleanA || '').slice(0, aCap)}`.trim();
                         return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}]\n${excerpt}`;
                     })
                 ].join('\n'));
@@ -7408,11 +8594,15 @@
                 dynamicBlock,
                 block: [staticBlock, dynamicBlock].filter(Boolean).join('\n\n'),
                 split: Boolean(splitMode && staticBlock && dynamicBlock),
+                openHooks: lifecycle.openHooks,
                 continuityState: projectedState,
                 stats: {
                     matchedTurns: topTurns.length,
                     matchedEpisodes: pickedEps.length,
                     mode: semOrder.length > 0 ? 'semantic_hybrid' : 'bm25_lexical',
+                    cutIndex: Number(cutInfo?.cutIndex ?? -1),
+                    omittedCount: Number(cutInfo?.omittedCount || 0),
+                    cacheFrozen: Boolean(cutInfo?.cacheFrozen),
                     scoresById
                 }
             };
@@ -7717,7 +8907,7 @@
             const profile = resolveSyncLlmProfile(cfg);
             if (!profile) throw new Error('AI 연결이 설정되지 않았습니다.');
             const prevEps = getActiveEpisodes(store).filter(e => e.id !== ep.id && Number(e.seq || 0) < Number(ep.seq || 0));
-            const { sys, user } = buildEpisodeResumMessages(batch, prevEps);
+            const { sys, user } = buildEpisodeResumMessages(batch, prevEps, cfg);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 forceNonStreaming: true,
@@ -7771,19 +8961,28 @@
             const { store } = await resolveStoreForOptions(options);
             const m = store.manifest;
             const now = Date.now();
-            const isMig = mode === 'migrate';
-            if (isMig && payload.storyClockSeed) {
+            const isMig = mode !== 'restore';
+            if (payload.storyClockSeed && (isMig || !m.storyClockSeed)) {
                 m.storyClockSeed = safeClone(payload.storyClockSeed);
                 store.manifestDirty = true;
             }
             const vecs = payload.vectors && typeof payload.vectors === 'object' ? payload.vectors : {};
+            const epVecs = payload.episodeVectors && typeof payload.episodeVectors === 'object' ? payload.episodeVectors : {};
             let imported = 0;
+            let importedEpisodes = 0;
             for (const r of payload.records) {
                 if (!r?.id) continue;
-                const rec = { ...safeClone(r), origin: isMig ? 'inherited' : (r.origin || 'live'), updatedAt: now };
+                const rec = {
+                    ...safeClone(r),
+                    favorite: Boolean(r.favorite),
+                    locked: Boolean(r.locked),
+                    muted: isMig ? false : Boolean(r.muted),
+                    origin: isMig ? 'inherited' : (r.origin || 'live'),
+                    updatedAt: now
+                };
                 store.recordsById.set(rec.id, rec);
                 if (rec.origin === 'inherited' && !m.inheritedIds.includes(rec.id)) m.inheritedIds.push(rec.id);
-                if (vecs[r.id]?.q8) store.vectorsById.set(rec.id, vecs[r.id]);
+                if (vecs[r.id]?.q8) store.vectorsById.set(rec.id, safeClone(vecs[r.id]));
                 markRecordDirty(store, rec.id, Boolean(vecs[r.id]?.q8));
                 imported += 1;
             }
@@ -7791,16 +8990,44 @@
                 let maxSeq = Number(m.nextEpisodeSeq || 1);
                 for (const epRaw of payload.episodes) {
                     if (!epRaw?.id) continue;
-                    const ep = { ...safeClone(epRaw), origin: isMig ? 'inherited' : (epRaw.origin || 'live'), updatedAt: now };
+                    const ep = {
+                        ...safeClone(epRaw),
+                        favorite: Boolean(epRaw.favorite),
+                        locked: Boolean(epRaw.locked),
+                        muted: isMig ? false : Boolean(epRaw.muted),
+                        origin: isMig ? 'inherited' : (epRaw.origin || 'live'),
+                        updatedAt: now
+                    };
                     store.episodesById.set(ep.id, ep);
                     store.episodesDirty = true;
+                    if (epVecs[epRaw.id]?.q8) {
+                        store.episodeVectorsById.set(ep.id, safeClone(epVecs[epRaw.id]));
+                        store.epVecDirty = true;
+                    }
                     if (Number(ep.seq || 0) >= maxSeq) maxSeq = Number(ep.seq) + 1;
+                    importedEpisodes += 1;
                 }
                 m.nextEpisodeSeq = maxSeq;
                 store.manifestDirty = true;
             }
-            await saveChatStore(store);
-            return { ok: true, imported, mode, chatKey: store.chatKey };
+            const curScope = options?.chat
+                ? { chatKey: store.chatKey, chat: options.chat, label: options.label || '' }
+                : await resolveCurrentChatScope(false).catch(() => null);
+            if (curScope?.chat && curScope.chatKey === store.chatKey) {
+                await syncLiveChat(store, curScope.chat, curScope.label || '', options);
+            } else {
+                reduceContinuityState(store, { scopeId: store.rawScopeId || store.chatKey });
+                await saveChatStore(store);
+            }
+            return {
+                ok: true,
+                imported,
+                importedRecords: imported,
+                importedEpisodes,
+                mode: isMig ? 'migrate' : 'restore',
+                chatKey: store.chatKey,
+                scopeId: store.rawScopeId || store.chatKey
+            };
         };
 
         const listArayaChats = async () => {
@@ -7958,6 +9185,117 @@
             return { ...list, current };
         };
 
+        const reanalyzeBatch = async (options = {}) => {
+            const scope = await resolveCurrentChatScope(false);
+            if (!scope?.chat) return { ok: false, reason: 'no_active_chat', updated: 0 };
+            const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
+            await syncLiveChat(store, scope.chat, scope.label, { scope, char: scope.char });
+            const active = getActiveRecords(store).filter(r => r.origin === 'live' && !r.muted && !r.locked);
+            const recentCount = Number(options?.recentCount || 0);
+            const targets = recentCount > 0 ? active.slice(-recentCount) : active;
+            const cfg = options?.cfg || CORE_CONFIG;
+            let updated = 0;
+            for (const rec of targets) {
+                const idx = active.indexOf(rec);
+                const prevRec = idx > 0 ? active[idx - 1] : null;
+                try {
+                    await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg);
+                    if (hasValidPacket(rec.packet)) updated += 1;
+                } catch (_) {
+                    break;
+                }
+            }
+            await saveChatStore(store, scope.label);
+            return { ok: true, updated, total: targets.length };
+        };
+
+        const resummarizePendingEpisodes = async (options = {}) => {
+            const scope = await resolveCurrentChatScope(false);
+            if (!scope?.chat) return { ok: false, reason: 'no_active_chat', created: 0 };
+            const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
+            const active = getActiveRecords(store).filter(r => r.origin === 'live' && !r.muted);
+            const cfg = options?.cfg || CORE_CONFIG;
+            const interval = Math.max(2, Number(options?.episodeIntervalTurns || cfg?.memory?.episodeIntervalTurns || 16));
+            const excl = Math.max(0, Number(options?.excludeRecentTurns ?? cfg?.memory?.episodeExcludeRecent ?? 4));
+            let created = 0;
+            while (true) {
+                const covered = new Set(getActiveEpisodes(store).flatMap(e => e.turnIds || []));
+                const eligible = active.slice(0, Math.max(0, active.length - excl)).filter(r => !covered.has(r.id) && hasValidPacket(r.packet));
+                if (eligible.length < interval) break;
+                const ep = await generateEpisodeForTurns(store, eligible.slice(0, interval), getActiveEpisodes(store), cfg, scope.label).catch(() => null);
+                if (!ep) break;
+                created += 1;
+            }
+            return { ok: true, created };
+        };
+
+        const clearEmbeddingCache = async (options = {}) => {
+            const { store, rawScopeId } = await resolveStoreForOptions(options);
+            for (const cid of (store.manifest.chunkIds || [])) store.dirtyVecChunks.add(cid);
+            const cleared = store.vectorsById.size + store.episodeVectorsById.size;
+            store.vectorsById.clear();
+            store.episodeVectorsById.clear();
+            vectorMemo.clear();
+            store.manifestDirty = true;
+            store.epVecDirty = true;
+            await saveChatStore(store, rawScopeId);
+            return { ok: true, cleared };
+        };
+
+        const getRegexState = async (options = {}) => {
+            const scope = await resolveCurrentChatScope(Boolean(options?.force));
+            const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
+            const reg = await collectRegexEntries(scope, store, CORE_CONFIG, Boolean(options?.force));
+            return {
+                chatKey: store.chatKey,
+                chatUpload: reg.chatUpload,
+                charSrc: reg.charSrc,
+                charList: reg.charList,
+                modList: reg.modList,
+                off: Array.isArray(store.manifest.regexOff) ? store.manifest.regexOff.slice() : [],
+                useCharRegex: CORE_CONFIG.memory.useCharRegex !== false,
+                useModuleRegex: CORE_CONFIG.memory.useModuleRegex !== false
+            };
+        };
+
+        const toggleRegex = async (key) => {
+            const k = String(key || '').trim();
+            if (!k) return { ok: false };
+            const scope = await resolveCurrentChatScope(false);
+            const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
+            const off = Array.isArray(store.manifest.regexOff) ? store.manifest.regexOff.slice() : [];
+            const idx = off.indexOf(k);
+            if (idx >= 0) off.splice(idx, 1);
+            else off.push(k);
+            store.manifest.regexOff = off;
+            store.manifestDirty = true;
+            cbsCache.clear();
+            if (scope.chat) await syncLiveChat(store, scope.chat, scope.label, { scope, char: scope.char });
+            else await saveChatStore(store, scope.label);
+            return { ok: true, off, enabled: idx >= 0 };
+        };
+
+        const setChatRegex = async (rawList = []) => {
+            const list = Array.isArray(rawList) ? rawList.map(normalizeRegexEntry).filter(Boolean) : [];
+            const scope = await resolveCurrentChatScope(false);
+            const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
+            store.manifest.chatRegex = list;
+            store.manifestDirty = true;
+            cbsCache.clear();
+            if (scope.chat) await syncLiveChat(store, scope.chat, scope.label, { scope, char: scope.char });
+            else await saveChatStore(store, scope.label);
+            return { ok: true, count: list.length };
+        };
+
+        const clearChatRegex = async () => setChatRegex([]);
+
+        const refreshModuleRegex = async () => {
+            const scope = await resolveCurrentChatScope(true);
+            const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
+            const list = await loadModuleRegex(scope.chatKey, scope.char, scope.chat, true);
+            return { ok: true, count: list.length };
+        };
+
         const cleanup = () => {
             chatsCache.clear();
             storeLoadPromises.clear();
@@ -7965,6 +9303,11 @@
             charCache.clear();
             chatOwner.clear();
             vectorMemo.clear();
+            cbsCache.clear();
+            moduleRegexCache.clear();
+            cutByChat.clear();
+            cutWritten.clear();
+            cutMode = null;
             cachedLocalVecStorage = null;
             localVecStorageResolved = false;
         };
@@ -8062,9 +9405,31 @@
                     arayaSourceKey: store.manifest.arayaInherited?.sourceChatKey || '',
                     continuityStatus: continuity?.status || 'empty',
                     continuityReviewedTurn: Number(continuity?.reviewedThroughTurn || 0),
-                    continuityChangedTurn: Number(continuity?.changedThroughTurn || 0)
+                    continuityChangedTurn: Number(continuity?.changedThroughTurn || 0),
+                    cutter: store.manifest.cutter ? safeClone(store.manifest.cutter) : { cutIndex: -1, removedIds: [], omittedCount: 0 },
+                    storyClock: store.manifest.storyClock ? { display: store.manifest.storyClock.display || '', weekday: store.manifest.storyClock.weekday || '' } : null
                 };
             },
+            evaluateContextCut,
+            filterCutMessages,
+            syncCutVar,
+            resetContextCut,
+            estimateCutterTokens,
+            buildInlinePacketGuide,
+            reconcileFooterContractMessages,
+            sanitizeOutgoingMessages,
+            evalLightCbs,
+            runRegexScripts,
+            regexKey,
+            parseCalendarSpec,
+            reanalyzeBatch,
+            resummarizePendingEpisodes,
+            clearEmbeddingCache,
+            getRegexState,
+            toggleRegex,
+            setChatRegex,
+            clearChatRegex,
+            refreshModuleRegex,
             isVectorProfileMatch,
             listArayaChats,
             takeoverArayaChat,
@@ -8185,6 +9550,19 @@
             return true;
         };
 
+        const notifyTurnRevertedIfNeeded = async (store, scope, syncResult = null) => {
+            if (!syncResult?.reverted || !store) return false;
+            const scopeId = String(scope?.rawScopeId || store.rawScopeId || store.chatKey || 'global');
+            await ExtensionKernel.broadcastLifecycle('turn-reverted', {
+                scopeId,
+                chatKey: store.chatKey,
+                revertedIds: Array.isArray(syncResult.revertedIds) ? syncResult.revertedIds.slice() : [],
+                prevLength: Number(syncResult.prevChainLength || 0),
+                nextLength: Number(syncResult.nextChainLength || 0)
+            }).catch(() => 0);
+            return true;
+        };
+
         const run = async (options = {}) => {
             if (cancelled) return { ok: false, skipped: true, reason: 'unloaded' };
             const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(true);
@@ -8205,11 +9583,12 @@
                 }
                 const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
                 const store = await LibraDbMemoryEngine.loadChatStore(chatKey, scope.rawScopeId);
-                await LibraDbMemoryEngine.syncLiveChat(store, scope.chat, scope.label, { lore });
+                const syncRes = await LibraDbMemoryEngine.syncLiveChat(store, scope.chat, scope.label, { lore, scope, char: scope.char });
                 await notifyBranchIfNew(store, scope);
+                await notifyTurnRevertedIfNeeded(store, scope, syncRes);
 
                 const activeLive = LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live' && !r.muted);
-                MemoryEngine.setTurn(Math.max(MemoryEngine.getCurrentTurn(), activeLive.length));
+                MemoryEngine.setTurn(syncRes?.reverted ? activeLive.length : Math.max(MemoryEngine.getCurrentTurn(), activeLive.length));
 
                 // L0: per-turn memory packets
                 let summarizedL0 = 0;
@@ -8241,7 +9620,7 @@
 
                 // L1: episode consolidation
                 let consolidatedEps = 0;
-                if (mem.autoSummarize && isLlmReady() && !cancelled && (bo.pausedUntil || 0) <= Date.now()) {
+                if (mem.resumEnabled !== false && mem.autoSummarize && isLlmReady() && !cancelled && (bo.pausedUntil || 0) <= Date.now()) {
                     const intervalTurns = Math.max(2, Number(options?.episodeIntervalTurns || mem.episodeIntervalTurns || 16));
                     const exclRecent = Math.max(0, Number(options?.excludeRecentTurns ?? mem.episodeExcludeRecent ?? 4));
                     const covered = new Set(LibraDbMemoryEngine.getActiveEpisodes(store).flatMap(e => e.turnIds || []));
@@ -8335,6 +9714,7 @@
             schedule,
             cancelAll,
             notifyBranchIfNew,
+            notifyTurnRevertedIfNeeded,
             getBackoffState: (chatKey) => backoff.get(chatKey) || null
         });
     })();
@@ -8357,14 +9737,44 @@
         deleteItem: (chatKey, targetId, isEp = false, label = '') => LibraDbMemoryEngine.deleteMemoryItem(chatKey, targetId, isEp, label),
         reanalyzeTurn: (chatKey, targetId, label = '') => LibraDbMemoryEngine.reanalyzeSingleTurn(chatKey, targetId, CORE_CONFIG, label),
         resummarizeEpisode: (chatKey, targetId, label = '') => LibraDbMemoryEngine.resummarizeSingleEpisode(chatKey, targetId, CORE_CONFIG, label),
+        reanalyzeRecent: (recentCount = 5) => LibraDbMemoryEngine.reanalyzeBatch({ recentCount }),
+        reanalyzeAll: () => LibraDbMemoryEngine.reanalyzeBatch({ recentCount: 0 }),
+        resummarizeNow: (options = {}) => LibraDbMemoryEngine.resummarizePendingEpisodes(options),
+        clearEmbeddingCache: (options = {}) => LibraDbMemoryEngine.clearEmbeddingCache(options),
+        getRegexState: (options = {}) => LibraDbMemoryEngine.getRegexState(options),
+        toggleRegex: (key) => LibraDbMemoryEngine.toggleRegex(key),
+        setChatRegex: (list) => LibraDbMemoryEngine.setChatRegex(list),
+        clearChatRegex: () => LibraDbMemoryEngine.clearChatRegex(),
+        refreshModuleRegex: () => LibraDbMemoryEngine.refreshModuleRegex(),
         pruneDormant: async () => {
             const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(false);
             if (!scope?.chat) return 0;
             const store = await LibraDbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
             return LibraDbMemoryEngine.pruneDormantInStore(store, 0);
         },
-        exportBackup: (options = {}) => LibraDbMemoryEngine.exportChatBackup(options),
-        importBackup: (backup, mode = 'migrate', options = {}) => LibraDbMemoryEngine.importChatBackup(backup, mode, options),
+        resetContextCut: async (options = {}) => {
+            const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+            return LibraDbMemoryEngine.resetContextCut(store, rawScopeId);
+        },
+        exportBackup: async (options = {}) => {
+            const data = await LibraDbMemoryEngine.exportChatBackup(options);
+            if (options?.includeExtensions !== false) {
+                const extDump = await ExtensionKernel.exportAllScopedData(data.sourceScopeId, { includeSettings: options?.includeExtensionSettings === true }).catch(() => ({ extensions: {} }));
+                data.extensions = extDump?.extensions || {};
+            }
+            return data;
+        },
+        importBackup: async (backup, mode = 'migrate', options = {}) => {
+            const payload = typeof backup === 'string' ? JSON.parse(backup) : backup;
+            const res = await LibraDbMemoryEngine.importChatBackup(payload, mode, options);
+            if (options?.includeExtensions !== false && payload?.extensions && typeof payload.extensions === 'object' && Object.keys(payload.extensions).length > 0) {
+                const extRes = await ExtensionKernel.importAllScopedData(res.scopeId, payload.extensions, res.mode, { applySettings: options?.applySettings === true }).catch((err) => ({ ok: false, error: String(err?.message || err), restoredExtensions: 0, restoredKeys: 0, skipped: [] }));
+                res.extensions = extRes;
+            }
+            return res;
+        },
+        exportGlobalBackup: (options = {}) => ExtensionKernel.exportGlobalBackup(options),
+        importGlobalBackup: (backup, options = {}) => ExtensionKernel.importGlobalBackup(backup, options),
         getArayaStatus: (options = {}) => LibraDbMemoryEngine.getArayaTakeoverStatus?.(options),
         takeoverAllAraya: async (options = {}) => {
             const res = await LibraDbMemoryEngine.takeoverAllArayaChats?.(options);
@@ -8703,13 +10113,33 @@
                 }
                 return flushStorageKey(fk, null);
             };
+            const listKeys = async (scope = null) => {
+                ensureCap();
+                const s = resolveScopeStr(scope);
+                const out = new Set(trackedStorageKeys.get(extId)?.get(s) || []);
+                const prefix = `${EXT_STORAGE_PREFIX}${extId}:${s}:`;
+                for (const [fk, rec] of pendingStorageWrites.entries()) {
+                    if (rec?.extId === extId && String(fk).startsWith(prefix)) {
+                        if (rec.encoded === null) out.delete(String(fk).slice(prefix.length));
+                        else out.add(String(fk).slice(prefix.length));
+                    }
+                }
+                try {
+                    const st = getStorageBridge();
+                    const all = await st?.keys?.();
+                    (Array.isArray(all) ? all : []).forEach((k) => {
+                        if (String(k).startsWith(prefix)) out.add(String(k).slice(prefix.length));
+                    });
+                } catch {}
+                return [...out].filter(Boolean);
+            };
             const cloneScope = async (srcScope, dstScope) => {
                 ensureCap();
                 const src = resolveScopeStr(srcScope);
                 const dst = resolveScopeStr(dstScope);
                 if (!src || !dst || src === dst) return 0;
-                const keys = trackedStorageKeys.get(extId)?.get(src);
-                if (!keys || keys.size === 0) return 0;
+                const keys = await listKeys(src);
+                if (!keys.length) return 0;
                 let copied = 0;
                 for (const k of keys) {
                     const val = await getItem(k, src);
@@ -8720,7 +10150,36 @@
                 }
                 return copied;
             };
-            return { getItem, setItem, removeItem, cloneScope, flush: () => flushExtensionStorage(extId) };
+            const exportScope = async (scope = null) => {
+                if (!capSet.has('storage:scoped')) return {};
+                const s = resolveScopeStr(scope);
+                const out = {};
+                for (const k of await listKeys(s)) {
+                    const val = await getItem(k, s);
+                    if (val !== null && val !== undefined) out[k] = safeClone(val);
+                }
+                return out;
+            };
+            const importScope = async (scope = null, entries = {}, mode = 'restore') => {
+                if (!capSet.has('storage:scoped')) return 0;
+                const s = resolveScopeStr(scope);
+                const src = entries && typeof entries === 'object' && !Array.isArray(entries) ? entries : {};
+                if (mode === 'restore') {
+                    for (const existingKey of await listKeys(s)) {
+                        if (!Object.prototype.hasOwnProperty.call(src, existingKey)) {
+                            await removeItem(existingKey, s);
+                        }
+                    }
+                }
+                let written = 0;
+                for (const [k, v] of Object.entries(src)) {
+                    if (!k || v === undefined) continue;
+                    await setItem(k, safeClone(v), s, { immediate: true });
+                    written += 1;
+                }
+                return written;
+            };
+            return { getItem, setItem, removeItem, cloneScope, exportScope, importScope, flush: () => flushExtensionStorage(extId) };
         };
 
         // ── Capability SDK (identical surface for in-realm and LibraLink extensions) ──
@@ -8921,6 +10380,49 @@
                     notifyChange('app', extId);
                     return remove;
                 },
+                registerDockButton: (spec = {}) => {
+                    requireCap('ui:slot');
+                    const bid = String(spec?.id || `dock_${rec.dockButtons.size + 1}`).trim();
+                    const meta = {
+                        id: bid,
+                        label: String(spec?.label || bid).trim(),
+                        shortLabel: String(spec?.shortLabel || spec?.label || bid).trim(),
+                        icon: String(spec?.icon || '🧩').trim(),
+                        placement: spec?.placement === 'bar' || spec?.placement === 'both' ? spec.placement : 'launchpad',
+                        category: String(spec?.category || '').trim(),
+                        order: Number.isFinite(Number(spec?.order)) ? Number(spec.order) : 50,
+                        badge: spec?.badge !== undefined && spec?.badge !== null ? String(spec.badge) : '',
+                        active: spec?.active === true,
+                        title: String(spec?.title || spec?.label || '').trim()
+                    };
+                    rec.dockButtons.set(bid, { meta, onClick: typeof spec?.onClick === 'function' ? spec.onClick : null });
+                    notifyChange('dock', extId);
+                    return () => {
+                        if (rec.dockButtons.delete(bid)) notifyChange('dock', extId);
+                    };
+                },
+                updateDockButton: (id, patch = {}) => {
+                    requireCap('ui:slot');
+                    const bid = String(id || '').trim();
+                    const cur = rec.dockButtons.get(bid);
+                    if (!cur) return false;
+                    const p = patch && typeof patch === 'object' ? patch : {};
+                    cur.meta = {
+                        ...cur.meta,
+                        label: p.label !== undefined ? String(p.label || bid).trim() : cur.meta.label,
+                        shortLabel: p.shortLabel !== undefined ? String(p.shortLabel || cur.meta.label).trim() : cur.meta.shortLabel,
+                        icon: p.icon !== undefined ? String(p.icon || '🧩').trim() : cur.meta.icon,
+                        placement: p.placement === 'bar' || p.placement === 'both' || p.placement === 'launchpad' ? p.placement : cur.meta.placement,
+                        category: p.category !== undefined ? String(p.category || '').trim() : cur.meta.category,
+                        order: p.order !== undefined && Number.isFinite(Number(p.order)) ? Number(p.order) : cur.meta.order,
+                        badge: p.badge !== undefined ? (p.badge === null ? '' : String(p.badge)) : cur.meta.badge,
+                        active: p.active !== undefined ? p.active === true : cur.meta.active,
+                        title: p.title !== undefined ? String(p.title || '').trim() : cur.meta.title
+                    };
+                    if (typeof p.onClick === 'function') cur.onClick = p.onClick;
+                    notifyChange('dock', extId);
+                    return true;
+                },
                 openApp: (target, ctx = {}) => openUiApp(target || extId, ctx),
                 closeApp: (target) => closeUiApp(target || extId),
                 openHub: (page = '') => LibraGUI.open({ page })
@@ -8988,6 +10490,7 @@
             trackedUnloads: [],
             scopedStorage: null,
             slots: [],
+            dockButtons: new Map(),
             app: null,
             sdk: null,
             ledger: [],
@@ -9001,6 +10504,7 @@
             }
             try { await rec.scopedStorage?.flush?.(); } catch (_) {}
             if (rec.app) closeUiApp(rec.app.id);
+            if (rec.dockButtons?.size) rec.dockButtons.clear();
             ipcListenersByExt.delete(rec.manifest.id);
         };
         const sortedRecords = () => Array.from(records.values()).sort((a, b) => {
@@ -9057,6 +10561,27 @@
             await loadSettingsValues(manifest.id);
             const rec = createRecord(manifest, 'link', sender);
             rec.sdk = createCapabilitySdk(rec);
+            if (Array.isArray(rawManifest?.dockButtons) && new Set(manifest.capabilities).has('ui:slot')) {
+                for (const b of rawManifest.dockButtons) {
+                    const bid = String(b?.id || '').trim();
+                    if (!bid) continue;
+                    rec.dockButtons.set(bid, {
+                        meta: {
+                            id: bid,
+                            label: String(b?.label || bid).trim(),
+                            shortLabel: String(b?.shortLabel || b?.label || bid).trim(),
+                            icon: String(b?.icon || '🧩').trim(),
+                            placement: b?.placement === 'bar' || b?.placement === 'both' ? b.placement : 'launchpad',
+                            category: String(b?.category || '').trim(),
+                            order: Number.isFinite(Number(b?.order)) ? Number(b.order) : 50,
+                            badge: b?.badge !== undefined && b?.badge !== null ? String(b.badge) : '',
+                            active: b?.active === true,
+                            title: String(b?.title || b?.label || '').trim()
+                        },
+                        onClick: null
+                    });
+                }
+            }
             records.set(manifest.id, rec);
             await rememberLinkedPlugin(rec);
             ActivityLog.push('ext', `확장 연결됨: ${manifest.name} v${manifest.version}`);
@@ -9106,6 +10631,15 @@
             'settings.setMany': (sdk, a) => sdk.settings.setMany(a[0] || {}),
             'ipc.post': (sdk, a) => sdk.ipc.post(a[0], a[1], a[2]),
             'ui.openHub': (sdk, a) => sdk.ui.openHub(a[0] || ''),
+            'dock.register': (sdk, a) => { sdk.ui.registerDockButton(a[0] || {}); return { ok: true }; },
+            'dock.update': (sdk, a) => ({ ok: sdk.ui.updateDockButton(a[0], a[1] || {}) }),
+            'dock.unregister': (sdk, a, rec) => {
+                if (!rec.manifest.capabilities.includes('ui:slot')) throw new LIBRAError(`Capability denied for ${rec.manifest.id}: ui:slot`, 'CAPABILITY_DENIED');
+                const bid = String(a[0] || '').trim();
+                const existed = rec.dockButtons.delete(bid);
+                if (existed) notifyChange('dock', rec.manifest.id);
+                return { ok: true, removed: existed };
+            },
             log: (sdk, a) => sdk.log(a[0], a[1])
         });
         const handleLinkCall = async (pluginName, method, args = []) => {
@@ -9114,7 +10648,7 @@
             rec.status.lastSeen = Date.now();
             const fn = LINK_METHODS[String(method || '')];
             if (!fn) throw new LIBRAError(`Unknown LibraLink method: ${method}`, 'LINK_UNKNOWN_METHOD');
-            return fn(rec.sdk, Array.isArray(args) ? args : []);
+            return fn(rec.sdk, Array.isArray(args) ? args : [], rec);
         };
         const markDisconnected = (pluginName, reason = 'goodbye') => {
             const rec = findByPluginName(pluginName);
@@ -9318,6 +10852,25 @@
             }));
             return out.filter(Boolean).sort((a, b) => (a.order - b.order) || String(a.title).localeCompare(String(b.title)));
         };
+        const listUiAppsSync = () => sortedRecords().map((rec) => {
+            const meta = rec.transport === 'link' ? rec.manifest.app : rec.app;
+            if (!meta) return null;
+            return {
+                id: rec.transport === 'link' ? `${rec.manifest.id}:app` : rec.app.id,
+                extensionId: rec.manifest.id,
+                name: rec.manifest.name,
+                version: rec.manifest.version,
+                title: meta.title,
+                subtitle: meta.subtitle,
+                icon: meta.icon,
+                accent: meta.accent,
+                order: meta.order,
+                transport: rec.transport,
+                enabled: isEnabled(rec.manifest.id),
+                capabilities: [...rec.manifest.capabilities],
+                isOpen: activeAppOverlays.has(rec.manifest.id)
+            };
+        }).filter(Boolean).sort((a, b) => (a.order - b.order) || String(a.title).localeCompare(String(b.title)));
         const closeUiApp = (target = '') => {
             const doc = getRootDoc();
             const closeOne = (extId) => {
@@ -9824,6 +11377,233 @@
             return ids.length;
         };
 
+        const exportAllScopedData = async (scopeId, options = {}) => {
+            const targetScope = String(scopeId || 'global').trim() || 'global';
+            const extensions = {};
+            for (const rec of sortedRecords()) {
+                const extId = rec.manifest.id;
+                let scoped = {};
+                if (rec.manifest.capabilities.includes('storage:scoped')) {
+                    try {
+                        if (rec.transport === 'link') {
+                            const res = await LinkBridge.request(rec.pluginName, 'storage.exportScope', [targetScope], 6000);
+                            scoped = res?.entries && typeof res.entries === 'object' ? res.entries : {};
+                        } else if (rec.scopedStorage?.exportScope) {
+                            scoped = await rec.scopedStorage.exportScope(targetScope);
+                        }
+                    } catch (_) {}
+                }
+                const hasScoped = scoped && typeof scoped === 'object' && Object.keys(scoped).length > 0;
+                if (!hasScoped && options?.includeSettings !== true) continue;
+                extensions[extId] = {
+                    name: rec.manifest.name,
+                    pluginName: rec.pluginName || '',
+                    version: rec.manifest.version,
+                    scoped: safeClone(scoped || {}),
+                    ...(options?.includeSettings === true ? { settings: resolveSettings(rec) } : {})
+                };
+            }
+            return { scopeId: targetScope, extensions };
+        };
+
+        const importAllScopedData = async (scopeId, extBundle = {}, mode = 'restore', options = {}) => {
+            const targetScope = String(scopeId || 'global').trim() || 'global';
+            const src = extBundle && typeof extBundle === 'object' ? extBundle : {};
+            let restoredExtensions = 0;
+            let restoredKeys = 0;
+            const skipped = [];
+            for (const [extId, pack] of Object.entries(src)) {
+                const rec = records.get(extId);
+                if (!rec) {
+                    skipped.push({ id: extId, reason: 'not_loaded' });
+                    if (options?.applySettings === true && pack?.settings && typeof pack.settings === 'object') {
+                        await writeStorageJson(settingsStorageKey(extId), pack.settings).catch(() => false);
+                    }
+                    continue;
+                }
+                let wroteHere = false;
+                if (pack?.scoped && typeof pack.scoped === 'object' && rec.manifest.capabilities.includes('storage:scoped')) {
+                    try {
+                        if (rec.transport === 'link') {
+                            const res = await LinkBridge.request(rec.pluginName, 'storage.importScope', [targetScope, toTransferable(pack.scoped), mode], 8000);
+                            restoredKeys += Number(res?.written || 0);
+                            wroteHere = true;
+                        } else if (rec.scopedStorage?.importScope) {
+                            const written = await rec.scopedStorage.importScope(targetScope, pack.scoped, mode);
+                            restoredKeys += Number(written || 0);
+                            if (typeof rec.hooks?.onChatCopied === 'function') {
+                                await rec.hooks.onChatCopied({ scopeId: targetScope, sourceScopeId: '', reason: 'backup-restore' }).catch(() => {});
+                            }
+                            wroteHere = true;
+                        }
+                    } catch (err) {
+                        skipped.push({ id: extId, reason: String(err?.message || err || 'import_failed') });
+                    }
+                }
+                if (options?.applySettings === true && pack?.settings && typeof pack.settings === 'object') {
+                    await updateSettings(extId, pack.settings).catch(() => {});
+                    wroteHere = true;
+                }
+                if (wroteHere) restoredExtensions += 1;
+            }
+            if (restoredExtensions > 0) notifyChange('backup-import', '');
+            return { ok: true, scopeId: targetScope, restoredExtensions, restoredKeys, skipped };
+        };
+
+        const exportGlobalBackup = async (options = {}) => {
+            const coreConfig = safeClone(CORE_CONFIG);
+            if (options?.includeSecrets !== true) {
+                if (coreConfig.llm) coreConfig.llm.key = '';
+                if (coreConfig.auxLlm) coreConfig.auxLlm.key = '';
+                if (coreConfig.embed) coreConfig.embed.key = '';
+            }
+            const extensions = {};
+            for (const rec of sortedRecords()) {
+                const extId = rec.manifest.id;
+                let globalData = {};
+                if (rec.manifest.capabilities.includes('storage:scoped')) {
+                    try {
+                        if (rec.transport === 'link') {
+                            const res = await LinkBridge.request(rec.pluginName, 'storage.exportScope', ['global'], 6000);
+                            globalData = res?.entries && typeof res.entries === 'object' ? res.entries : {};
+                        } else if (rec.scopedStorage?.exportScope) {
+                            globalData = await rec.scopedStorage.exportScope('global');
+                        }
+                    } catch (_) {}
+                }
+                extensions[extId] = {
+                    name: rec.manifest.name,
+                    pluginName: rec.pluginName || '',
+                    version: rec.manifest.version,
+                    enabled: isEnabled(extId),
+                    settings: resolveSettings(rec),
+                    global: safeClone(globalData || {})
+                };
+            }
+            try {
+                const st = getStorageBridge();
+                const allKeys = await st?.keys?.();
+                for (const fk of (Array.isArray(allKeys) ? allKeys : [])) {
+                    const s = String(fk || '');
+                    if (!s.startsWith(EXT_SETTINGS_STORAGE_PREFIX)) continue;
+                    const extId = s.slice(EXT_SETTINGS_STORAGE_PREFIX.length);
+                    if (!extId || extensions[extId]) continue;
+                    const stored = await readStorageJson(s).catch(() => null);
+                    if (stored && typeof stored === 'object') {
+                        extensions[extId] = {
+                            name: extId,
+                            pluginName: '',
+                            version: '',
+                            enabled: isEnabled(extId),
+                            settings: safeClone(stored),
+                            global: {}
+                        };
+                    }
+                }
+            } catch (_) {}
+            return {
+                schema: 'libra.settings.backup.v1',
+                coreVersion: LIBRA_CORE_VERSION,
+                exportedAt: new Date().toISOString(),
+                includesSecrets: options?.includeSecrets === true,
+                coreConfig,
+                extensions
+            };
+        };
+
+        const importGlobalBackup = async (rawInput, options = {}) => {
+            const payload = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
+            if (!payload || payload.schema !== 'libra.settings.backup.v1') {
+                throw new Error('올바른 LIBRA 전역 설정 백업(libra.settings.backup.v1) 형식이 아닙니다.');
+            }
+            if (payload.coreConfig && typeof payload.coreConfig === 'object') {
+                const patch = safeClone(payload.coreConfig);
+                if (patch.llm && !String(patch.llm.key || '').trim() && CORE_CONFIG.llm?.key) patch.llm.key = CORE_CONFIG.llm.key;
+                if (patch.auxLlm && !String(patch.auxLlm.key || '').trim() && CORE_CONFIG.auxLlm?.key) patch.auxLlm.key = CORE_CONFIG.auxLlm.key;
+                if (patch.embed && !String(patch.embed.key || '').trim() && CORE_CONFIG.embed?.key) patch.embed.key = CORE_CONFIG.embed.key;
+                await ConfigStore.update(patch);
+            }
+            const extMap = payload.extensions && typeof payload.extensions === 'object' ? payload.extensions : {};
+            let restoredExtensions = 0;
+            let restoredGlobalKeys = 0;
+            const skipped = [];
+            for (const [extId, pack] of Object.entries(extMap)) {
+                if (typeof pack?.enabled === 'boolean') {
+                    await setEnabled(extId, pack.enabled).catch(() => {});
+                }
+                const rec = records.get(extId);
+                if (pack?.settings && typeof pack.settings === 'object') {
+                    if (rec) await updateSettings(extId, pack.settings).catch(() => {});
+                    else await writeStorageJson(settingsStorageKey(extId), pack.settings).catch(() => false);
+                }
+                const hasGlobal = pack?.global && typeof pack.global === 'object' && Object.keys(pack.global).length > 0;
+                if (hasGlobal) {
+                    if (rec && rec.manifest.capabilities.includes('storage:scoped')) {
+                        try {
+                            if (rec.transport === 'link') {
+                                const res = await LinkBridge.request(rec.pluginName, 'storage.importScope', ['global', toTransferable(pack.global), 'restore'], 8000);
+                                restoredGlobalKeys += Number(res?.written || 0);
+                            } else if (rec.scopedStorage?.importScope) {
+                                restoredGlobalKeys += Number(await rec.scopedStorage.importScope('global', pack.global, 'restore') || 0);
+                            }
+                        } catch (err) {
+                            skipped.push({ id: extId, reason: String(err?.message || err || 'global_import_failed') });
+                        }
+                    } else if (!rec) {
+                        skipped.push({ id: extId, reason: 'not_loaded' });
+                    }
+                }
+                restoredExtensions += 1;
+            }
+            notifyChange('global-backup-import', '');
+            return { ok: true, restoredExtensions, restoredGlobalKeys, skipped };
+        };
+
+        const listDockButtons = () => {
+            const out = [];
+            for (const rec of activeRecords()) {
+                if (!rec.dockButtons || !rec.dockButtons.size) continue;
+                for (const entry of rec.dockButtons.values()) {
+                    const m = entry.meta || {};
+                    out.push({
+                        key: `${rec.manifest.id}:${m.id}`,
+                        extId: rec.manifest.id,
+                        extName: rec.manifest.name || rec.manifest.id,
+                        pluginName: rec.pluginName || '',
+                        id: m.id,
+                        label: m.label,
+                        shortLabel: m.shortLabel,
+                        icon: m.icon,
+                        placement: m.placement,
+                        category: m.category,
+                        order: Number.isFinite(Number(m.order)) ? Number(m.order) : 50,
+                        badge: m.badge || '',
+                        active: Boolean(m.active),
+                        title: m.title || m.label
+                    });
+                }
+            }
+            out.sort((a, b) => (a.order - b.order) || a.extName.localeCompare(b.extName) || a.id.localeCompare(b.id));
+            return out;
+        };
+
+        const invokeDockButton = async (extId, buttonId, ctx = {}) => {
+            const rec = records.get(String(extId || '').trim());
+            if (!rec) return { ok: false, reason: 'extension_not_found' };
+            if (!isEnabled(rec.manifest.id)) return { ok: false, reason: 'extension_disabled' };
+            const bid = String(buttonId || '').trim();
+            const entry = rec.dockButtons?.get(bid);
+            if (!entry) return { ok: false, reason: 'dock_button_not_found' };
+            if (rec.transport === 'link') {
+                return LinkBridge.request(rec.pluginName, 'dock.invoke', [bid, toTransferable(ctx)], 15000);
+            }
+            if (typeof entry.onClick === 'function') {
+                const res = await entry.onClick(ctx || {});
+                return res === undefined ? { ok: true } : res;
+            }
+            return { ok: true };
+        };
+
         return Object.freeze({
             apiVersion: '3.0',
             CAPABILITY_LABELS,
@@ -9846,6 +11626,9 @@
             broadcastLifecycle,
             collectUiSlots,
             listUiApps,
+            listUiAppsSync,
+            listDockButtons,
+            invokeDockButton,
             openUiApp,
             closeUiApp,
             dispatchUiAction,
@@ -9858,6 +11641,10 @@
             get: (extId) => { const rec = records.get(String(extId || '').trim()); return rec ? describe(rec) : null; },
             list: () => sortedRecords().map(describe),
             subscribe: (fn) => { if (typeof fn === 'function') changeListeners.add(fn); return () => changeListeners.delete(fn); },
+            exportAllScopedData,
+            importAllScopedData,
+            exportGlobalBackup,
+            importGlobalBackup,
             flushStorage: () => flushExtensionStorage(null),
             cleanupAll
         });
@@ -10050,19 +11837,19 @@
         extensions: [
             {
                 id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.2.2',
-                path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', recommended: true,
+                path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
                 id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.1.2',
-                path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', recommended: false,
+                path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', tier: 'core', recommended: true,
                 description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
                 id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.1.2',
-                path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', recommended: false,
+                path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
@@ -10197,6 +11984,7 @@
                 icon: String(raw.icon || '🧩').trim(),
                 category: String(raw.category || 'other').trim(),
                 status: ['stable', 'beta', 'migrating', 'deprecated'].includes(raw.status) ? raw.status : 'stable',
+                tier: String(raw.tier || '').trim(),
                 recommended: raw.recommended === true,
                 description: String(raw.description || '').trim(),
                 capabilities: Array.isArray(raw.capabilities) ? raw.capabilities.map(String) : [],
@@ -10787,13 +12575,16 @@
                 }
                 const store = await LibraDbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
                 let recall = null;
+                let cutInfo = null;
                 if (CORE_CONFIG.memory.enabled && ooc.targets.memory) {
+                    cutInfo = await LibraDbMemoryEngine.evaluateContextCut(store, scope.chat, safeMessages, CORE_CONFIG.memory, { readOnly: true });
                     recall = await LibraDbMemoryEngine.buildRecallContext(store, safeMessages, {
                         cfg: CORE_CONFIG,
                         queryText: ooc.queryText,
                         focusText: ooc.queryText,
                         excludeRecentTurns: 0,
-                        totalBudgetChars: CORE_CONFIG.memory.recallBudgetChars
+                        totalBudgetChars: CORE_CONFIG.memory.recallBudgetChars,
+                        cutInfo
                     });
                 }
                 const turnContext = {
@@ -10850,32 +12641,44 @@
                 return rebuildRequestPayload(container, next);
             }
 
+            const sanitizedReq = LibraDbMemoryEngine.sanitizeOutgoingMessages(safeMessages, {
+                stripArtifacts: CORE_CONFIG.memory.cleanContextPackets !== false,
+                stripLegacyHayaku: CORE_CONFIG.memory.cleanLegacyHayakuPackets === true
+            });
+            const reqCleanMessages = sanitizedReq.messages;
             MemoryState.lastRequestOoc = null;
             let store = null;
             let recall = null;
+            let cutInfo = null;
             if (CORE_CONFIG.memory.enabled) {
                 const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
-                const effectiveChat = LibraDbMemoryEngine.trimChatForInFlightReroll(scope.chat, safeMessages);
+                const effectiveChat = LibraDbMemoryEngine.trimChatForInFlightReroll(scope.chat, reqCleanMessages);
                 store = await LibraDbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
-                await LibraDbMemoryEngine.syncLiveChat(store, effectiveChat, scope.label, { lore });
+                const syncRes = await LibraDbMemoryEngine.syncLiveChat(store, effectiveChat, scope.label, { lore, scope, char: scope.char });
                 await MemorySync.notifyBranchIfNew(store, scope).catch(() => false);
-                MemoryEngine.setTurn(Math.max(
+                await MemorySync.notifyTurnRevertedIfNeeded(store, scope, syncRes).catch(() => false);
+                const activeLiveCount = LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length;
+                MemoryEngine.setTurn(syncRes?.reverted ? activeLiveCount : Math.max(
                     MemoryEngine.getCurrentTurn(),
-                    LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length
+                    activeLiveCount
                 ));
-                const lastUser = safeMessages.filter(m => m.role === 'user').slice(-1)[0];
+                cutInfo = await LibraDbMemoryEngine.evaluateContextCut(store, effectiveChat, reqCleanMessages, CORE_CONFIG.memory, { readOnly: false });
+                const visForQuery = cutInfo?.omittedCount > 0 ? LibraDbMemoryEngine.filterCutMessages(reqCleanMessages, cutInfo) : reqCleanMessages;
+                const lastUser = visForQuery.filter(m => m.role === 'user').slice(-1)[0];
                 const userText = Utils.getMessageText ? Utils.getMessageText(lastUser) : String(lastUser?.content || '');
-                recall = await LibraDbMemoryEngine.buildRecallContext(store, safeMessages, {
+                recall = await LibraDbMemoryEngine.buildRecallContext(store, reqCleanMessages, {
                     cfg: CORE_CONFIG,
                     queryText: userText,
                     focusText: userText,
                     excludeRecentTurns: CORE_CONFIG.memory.excludeRecentTurns,
-                    totalBudgetChars: CORE_CONFIG.memory.recallBudgetChars
+                    totalBudgetChars: CORE_CONFIG.memory.recallBudgetChars,
+                    cutInfo
                 });
                 if (store.manifestDirty) await LibraDbMemoryEngine.saveChatStore(store, scope.label).catch(() => undefined);
             }
 
-            const lastUserMsg = safeMessages.filter(m => m.role === 'user').slice(-1)[0];
+            const outgoingBase = cutInfo?.omittedCount > 0 ? LibraDbMemoryEngine.filterCutMessages(reqCleanMessages, cutInfo) : reqCleanMessages;
+            const lastUserMsg = outgoingBase.filter(m => m.role === 'user').slice(-1)[0];
             const turnContext = {
                 type: String(type || ''),
                 scopeId: scope.rawScopeId,
@@ -10901,6 +12704,9 @@
             for (const item of picked.selected.filter(i => i.tier === 'archive')) archiveParts.push(item.text);
             if (memDynamic) liveParts.push(memDynamic);
             for (const item of picked.selected.filter(i => i.tier !== 'archive')) liveParts.push(item.text);
+            if (CORE_CONFIG.memory.enabled && CORE_CONFIG.memory.packetMode === 'inline') {
+                liveParts.push(LibraDbMemoryEngine.buildInlinePacketGuide(CORE_CONFIG.memory, recall?.openHooks || []));
+            }
 
             const staticBlock = archiveParts.length ? `[LIBRA Static Context | role="archive"]\n${archiveParts.join('\n\n')}` : '';
             const liveBlock = liveParts.length ? `[LIBRA Live Context | role="live"]\n${liveParts.join('\n\n')}` : '';
@@ -10915,11 +12721,23 @@
                 skipped: picked.skipped,
                 extensionTokens: picked.usedTokens,
                 staticChars: staticBlock.length,
-                liveChars: liveBlock.length
+                liveChars: liveBlock.length,
+                packetMode: CORE_CONFIG.memory.packetMode || 'llm',
+                strippedArtifacts: Number(sanitizedReq?.strippedCount || 0),
+                cutIndex: Number(cutInfo?.cutIndex ?? -1),
+                omittedCount: Number(cutInfo?.omittedCount || 0),
+                cacheFrozen: Boolean(cutInfo?.cacheFrozen)
             };
-            if (!staticBlock && !liveBlock) return messages;
-            const next = injectTwoTierBlocks(safeMessages, staticBlock, liveBlock);
-            ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건`);
+            if (!staticBlock && !liveBlock) {
+                if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0) {
+                    ActivityLog.push('inject', `컨텍스트 정리${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${sanitizedReq?.strippedCount ? ` · 표식 ${sanitizedReq.strippedCount}건 제거` : ''}`);
+                    return rebuildRequestPayload(container, outgoingBase);
+                }
+                return messages;
+            }
+            const injected = injectTwoTierBlocks(outgoingBase, staticBlock, liveBlock);
+            const next = LibraDbMemoryEngine.reconcileFooterContractMessages(injected, CORE_CONFIG.memory);
+            ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}`);
             return rebuildRequestPayload(container, next);
         };
 
@@ -11279,11 +13097,17 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             viewer: null,
             memSettingsOpen: false,
             memView: { filter: 'turns', search: '', favOnly: false, expandedId: '', editingId: '', editDraft: '', limit: 60, resetScroll: false, scrollToBottom: false },
+            srDraft: null,
+            srPreview: null,
+            srScan: null,
+            srStatus: '',
+            regexState: null,
             araya: null,
             busy: {},
             results: {},
             models: {},
             reveal: {},
+            importMode: 'migrate',
             install: null
         };
         let root = null;
@@ -11478,6 +13302,10 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             try { state.araya = await LongTermMemory.getArayaStatus(); } catch (_) { state.araya = null; }
             requestRender();
         };
+        const loadRegexState = async (force = false) => {
+            try { state.regexState = await LongTermMemory.getRegexState({ force }); } catch (_) { state.regexState = null; }
+            requestRender();
+        };
         const loadCatalog = async (refresh = false) => {
             if (state.catalogLoading || (state.catalog && !refresh)) return;
             state.catalogLoading = true;
@@ -11570,6 +13398,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                             <dt>확장 기여</dt><dd>${inj.extensions.length}건 · ${Number(inj.extensionTokens || 0).toLocaleString()} 토큰</dd>
                             <dt>고정(archive) / 실시간(live)</dt><dd>${Number(inj.staticChars || 0).toLocaleString()} / ${Number(inj.liveChars || 0).toLocaleString()}자</dd>
                             <dt>처리 시간</dt><dd>${Number(inj.durationMs || 0)}ms</dd>
+                            ${inj.omittedCount > 0 ? `<dt>컨텍스트 커터</dt><dd>오래된 메시지 ${Number(inj.omittedCount)}개 제외${inj.cacheFrozen ? ' · 캐시 유지(동결)' : ''}</dd>` : ''}
                             ${inj.skipped?.length ? `<dt>예산 초과 제외</dt><dd>${inj.skipped.length}건</dd>` : ''}
                         </dl>` : '<div class="lb-empty">아직 이번 세션에서 응답을 생성하지 않았습니다.</div>'}
                     </div>
@@ -11577,6 +13406,14 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                         <div class="lb-card-head"><h3>최근 활동</h3>${btn('지금 동기화', 'mem-sync', {}, 'sm')}</div>
                         ${log.length ? `<div class="lb-log">${log.map(e => `<div class="lb-log-item"><time>${fmtTime(e.at)}</time><span class="${e.kind === 'error' ? 'lb-pill bad' : 'lb-dim'}" style="padding:0;border:0;background:none">${kindIcon[e.kind] || '·'}</span><span>${escapeHtml(e.label)}</span></div>`).join('')}</div>` : '<div class="lb-empty">기록된 활동이 없습니다.</div>'}
                     </div>
+                </div>
+                <div class="lb-card" style="margin-top:14px">
+                    <div class="lb-card-head">
+                        <h3>📖 통합 책장 플로팅바 · 런치패드 ${LibraBookDock.getState().enabled && !LibraBookDock.getState().mounted ? pill('미마운트 · 다시 표시 클릭', 'warn') : ''}</h3>
+                        <div class="lb-actions">${btn('🔄 다시 표시', 'dock-refresh', {}, 'sm ghost')}${btn('📖 책장 열기', 'dock-open-launchpad', {}, 'sm primary')}${btn('위치 초기화', 'dock-reset-pos', {}, 'sm ghost')}</div>
+                    </div>
+                    <p class="lb-sub">본체와 모든 확장의 빠른 버튼을 한곳에 모으는 이동식 플로팅바입니다. <code>⋮⋮</code> 손잡이를 끌어 원하는 위치로 옮기고, <b>📖 책장</b>을 누르면 책장을 펼치며 런치패드가 열립니다.</p>
+                    <label class="lb-switch" style="margin-top:8px"><span><b>통합 책장 플로팅바 표시</b><small>끄면 화면의 플로팅바만 숨기며, 허브에서 책장은 계속 열 수 있습니다</small></span><input type="checkbox" data-action-change="toggle-book-dock"${LibraBookDock.getState().enabled ? ' checked' : ''}><span class="lb-track"></span></label>
                 </div>`;
         };
 
@@ -11786,10 +13623,65 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 
         const renderMemorySettings = () => {
             if (state.araya === null) { state.araya = false; void loadAraya(); }
+            if (state.regexState === null) { state.regexState = false; void loadRegexState(false); }
             const ar = state.araya || null;
+            const rx = state.regexState || null;
+            const srRowObj = (p = {}) => ({ custom: false, value: '', open: '', close: '', action: 'ignoredTags', control: null, ...p });
+            if (!state.srDraft) {
+                const effRules = resolveEffectiveSourceRules({
+                    sourceRules: CORE_CONFIG.memory.sourceRules,
+                    sourceIgnoreTags: normalizeSourceIgnoreTags(state.form?.memory?.sourceIgnoreTags ?? CORE_CONFIG.memory.sourceIgnoreTags)
+                });
+                const rows = [];
+                for (const act of ['ignoredTags', 'unwrapTags', 'sourceTags']) {
+                    for (const e of effRules[act]) {
+                        rows.push(typeof e === 'object' ? srRowObj({ custom: true, open: e.open, close: e.close, action: act }) : srRowObj({ value: e, action: act }));
+                    }
+                }
+                for (const ctrl of effRules.controls) {
+                    const cf = SOURCE_CONTROL_FORMS[ctrl];
+                    if (cf) rows.push(srRowObj({ custom: true, open: cf.open, close: cf.close, control: ctrl }));
+                }
+                rows.push(srRowObj());
+                state.srDraft = { rows };
+            }
+            const actOpts = [['ignoredTags', '내용 전체 제외'], ['unwrapTags', '태그만 제거'], ['sourceTags', '이 안만 분석']];
+            const srRowsHtml = state.srDraft.rows.map((r, i) => `
+                <div class="lb-inline" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
+                    ${r.custom
+                        ? `<input class="lb-input" style="flex:1;min-width:110px" data-sr-open="${i}" placeholder="시작 표식" value="${escapeHtml(r.open)}">
+                           <input class="lb-input" style="flex:1;min-width:110px" data-sr-close="${i}" placeholder="끝 표식 (비우면 단일)" value="${escapeHtml(r.close)}">`
+                        : `<input class="lb-input" style="flex:1;min-width:150px" data-sr-val="${i}" placeholder="태그 이름 또는 <tag>예시</tag>" value="${escapeHtml(r.value)}">`}
+                    <select class="lb-select" style="width:auto" data-sr-act="${i}">${actOpts.map(([v, l]) => `<option value="${v}"${r.action === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
+                    <label class="lb-sub" style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap"><input type="checkbox" data-sr-custom="${i}"${r.custom ? ' checked' : ''}> 시작·끝 표식</label>
+                    ${r.control ? pill(SOURCE_CONTROL_FORMS[r.control]?.label || r.control) : ''}
+                    ${btn('삭제', 'sr-del', { idx: String(i) }, 'danger ghost sm')}
+                </div>`).join('');
+            const pv = state.srPreview;
+            const scn = state.srScan;
+            const pvHtml = pv ? `<div class="lb-card" style="margin-top:8px;padding:10px">
+                <div class="lb-actions" style="margin-bottom:4px">${pill(pv.label || '미리보기')}${pv.warnings?.length ? `<span class="lb-sub" style="color:var(--lb-bad)">${escapeHtml(pv.warnings.join(' '))}</span>` : ''}</div>
+                <pre style="white-space:pre-wrap;margin:0;font-size:12px;max-height:180px;overflow:auto">${escapeHtml(pv.text || '(분석할 내용 없음)')}</pre>
+            </div>` : '';
+            const scHtml = Array.isArray(scn) ? `<div class="lb-card" style="margin-top:8px;padding:10px">${scn.length ? scn.map(it => `
+                <div class="lb-inline" style="gap:6px;margin-bottom:4px;flex-wrap:wrap">
+                    ${pill(it.name)}${it.hint ? pill(it.hint) : ''}<span class="lb-sub">${it.messages}개 · ${it.count}회</span>
+                    ${it.action ? pill(actOpts.find(x => x[0] === it.action)?.[1] || it.action, 'ok') : btn('+ 제외', 'sr-quick', { name: it.name }, 'sm')}
+                    <code class="lb-sub">${escapeHtml(it.example)}</code>
+                </div>`).join('') : '<div class="lb-sub">찾은 태그나 표식이 없습니다.</div>'}</div>` : '';
+            const rxOff = new Set(rx?.off || []);
+            const renderRxGroup = (title, src, list = []) => !list.length ? '' : `<details style="margin-top:6px"><summary class="lb-sub" style="cursor:pointer">${escapeHtml(title)} · 켜짐 ${list.filter(e => !rxOff.has(LibraDbMemoryEngine.regexKey(src, e))).length}/${list.length}</summary>
+                <div class="lb-form" style="margin-top:6px">${list.map(e => {
+                    const k = LibraDbMemoryEngine.regexKey(src, e);
+                    return `<label class="lb-switch"><span><b>${escapeHtml(e.comment || '(이름 없음)')}</b><small><code>${escapeHtml(String(e.in || '').slice(0, 60))}</code></small></span><input type="checkbox" data-rx="${escapeHtml(k)}"${!rxOff.has(k) ? ' checked' : ''}><span class="lb-track"></span></label>`;
+                }).join('')}</div></details>`;
+            const clockTxt = state.memStatus?.storyClock?.display
+                ? `${state.memStatus.storyClock.display}${state.memStatus.storyClock.weekday ? ` (${state.memStatus.storyClock.weekday})` : ''}`
+                : '';
+
             return `
                 <div class="lb-sec">
-                    <div><h2>기억 설정</h2><p>요약과 회상 방식을 조절합니다</p></div>
+                    <div><h2>기억 설정</h2><p>분석 방식, 회상 분량, 원문 규칙, 컨텍스트 커터를 조절합니다</p></div>
                     <div class="lb-actions">${btn('← 기억 뷰어로', 'mem-settings-close', {}, 'ghost sm')}</div>
                 </div>
                 <div class="lb-grid two">
@@ -11797,11 +13689,36 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                         ${fieldSwitch('memory.enabled', '장기기억 사용', '끄면 기억 회상과 자동 요약을 모두 멈춥니다')}
                         ${fieldSwitch('memory.autoSummarize', '자동 요약', '응답이 끝날 때마다 새 턴을 AI로 요약합니다')}
                         ${fieldSwitch('memory.autoEmbed', '자동 벡터화', '요약된 턴을 임베딩해 의미 검색에 씁니다')}
+                        ${fieldSwitch('memory.splitMemoryInjection', '정적·동적 2단 분리 주입', '장기 요약은 위쪽에 고정해 프롬프트 캐시를 살립니다')}
                     </div>
                     <div class="lb-card lb-form">
                         <div class="lb-row">
+                            ${fieldSelect('memory.packetMode', '분석 방식 (패킷 모드)', [
+                                { value: 'llm', label: '별도 요청 (llm)' },
+                                { value: 'inline', label: '답변과 함께 (inline)' }
+                            ], { help: 'llm은 보조/주 모델로 별도 분석, inline은 본 응답 끝에 <!-- LIBRA_PKT -->를 함께 출력합니다' })}
+                            ${fieldSelect('memory.packetLang', '기억 요약 언어', [
+                                { value: 'source', label: '원문 언어 유지' },
+                                { value: 'ko', label: '한국어' },
+                                { value: 'en', label: 'English' },
+                                { value: 'ja', label: '日本語' },
+                                { value: 'zh', label: '中文' }
+                            ])}
+                        </div>
+                        <div class="lb-row">
                             ${fieldText('memory.recallBudgetChars', '회상 분량 (글자)', { type: 'number', min: 800, max: 40000, step: 100 })}
                             ${fieldText('memory.excludeRecentTurns', '최근 제외 턴', { type: 'number', min: 0, max: 40, help: '프롬프트에 이미 있는 최근 턴은 회상하지 않습니다' })}
+                        </div>
+                    </div>
+                </div>
+
+                <div class="lb-sec"><div><h2>기억 세부 · 에피소드</h2><p>턴·에피소드 묶음과 회상 항목 수를 조절합니다</p></div></div>
+                <div class="lb-grid two">
+                    <div class="lb-card lb-form">
+                        <div class="lb-row">
+                            ${fieldText('memory.maxItemsPerAxis', '축별 최대 항목', { type: 'number', min: 1, max: 12 })}
+                            ${fieldText('memory.contextTurns', '검색 문맥 턴 수', { type: 'number', min: 1, max: 12 })}
+                            ${fieldText('memory.maxExcerptChars', '원문 발췌 최대 글자', { type: 'number', min: 240, max: 3000, step: 60 })}
                         </div>
                         <div class="lb-row">
                             ${fieldText('memory.maxTurnsPerSync', '동기화당 요약 수', { type: 'number', min: 1, max: 20 })}
@@ -11809,30 +13726,114 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                             ${fieldText('memory.episodeExcludeRecent', '에피소드 제외 최근 턴', { type: 'number', min: 0, max: 40 })}
                         </div>
                     </div>
-                </div>
-
-                <div class="lb-sec"><div><h2>원문 태그 필터 · OOC</h2><p>필터 변경 시에도 기존 기억을 유지하고, OOC 대화는 기억을 오염시키지 않습니다</p></div></div>
-                <div class="lb-grid two">
-                    <div class="lb-card">
-                        ${fieldSwitch('memory.oocAutoSilence', 'OOC 자동 침묵 · @기억 질의', 'OOC 대화에서는 기억 주입·저장을 멈추고, @기억 질문만 읽기 전용 OOC 답변 모드로 응답합니다')}
-                        ${fieldSwitch('memory.oocMode', 'OOC 모드 켜기 (수동)', '켜 두면 모든 일반 입력을 OOC로 간주해 자동 침묵합니다 (@기억 질문만 조회)')}
-                    </div>
                     <div class="lb-card lb-form">
-                        <div class="lb-field">
-                            <label>원문 제외 태그 (줄바꿈·쉼표 구분)</label>
-                            <textarea class="lb-textarea" data-bind="memory.sourceIgnoreTags" placeholder="lb-xnai&#10;statusdata">${escapeHtml(getPath(state.form, 'memory.sourceIgnoreTags') ?? '')}</textarea>
-                            <div class="lb-help">예: lb-xnai, statusdata, status — 필터를 추가·제거해도 기존 기억과 요약은 무효화되지 않습니다.</div>
+                        ${fieldSwitch('memory.resumEnabled', '에피소드로 묶기', '여러 턴이 쌓이면 한 에피소드 줄거리로 요약합니다')}
+                        <div class="lb-row">
+                            ${fieldText('memory.resumMaxRecall', '주입할 에피소드 수', { type: 'number', min: 1, max: 6 })}
+                            ${fieldSelect('memory.resumInputMode', '에피소드 입력 소스', [
+                                { value: 'packet', label: '턴 분석 결과 (packet)' },
+                                { value: 'raw', label: '대화 원문 (raw)' }
+                            ])}
                         </div>
                     </div>
                 </div>
 
-                <div class="lb-sec"><div><h2>백업 · 이전</h2><p>현재 채팅의 기억을 파일로 보관하거나 다른 채팅에 이식합니다</p></div></div>
+                <div class="lb-sec">
+                    <div><h2>긴 채팅 줄이기 · 캐시 최적화 (컨텍스트 커터)</h2><p>토큰이 길어질 때 기억이 완료된 오래된 턴만 요청에서 안전하게 덜어내어 비용과 프롬프트 캐시 효율을 유지합니다</p></div>
+                    <div class="lb-actions">${pill(`제외 중 ${Number(state.memStatus?.cutter?.omittedCount || 0)}턴`, state.memStatus?.cutter?.omittedCount ? 'ok' : '')}${btn('컷 위치 초기화', 'mem-reset-cut', {}, 'ghost sm')}</div>
+                </div>
                 <div class="lb-grid two">
                     <div class="lb-card">
-                        <h3>기억 백업</h3>
-                        <p class="lb-sub">턴 요약, 에피소드, 벡터를 JSON 파일로 저장하거나 불러옵니다.</p>
-                        <div class="lb-actions">${btn('내보내기', 'mem-export')}${btn('가져오기', 'mem-import')}${state.viewer?.dormantCount ? btn(`갈라진 기록 정리 (${state.viewer.dormantCount})`, 'mem-prune-dormant', {}, 'danger ghost') : ''}<input type="file" accept="application/json,.json" data-file="mem-import" style="display:none"></div>
+                        ${fieldSwitch('memory.contextCutterEnabled', '긴 채팅 자동 줄이기', '임계 토큰을 넘으면 오래된 메시지를 요청에서 자동으로 뺍니다')}
+                        ${fieldSwitch('memory.contextCutterOnlyMemorized', '기억한 턴만 줄이기', 'L0 요약이나 에피소드가 확정된 턴만 안전하게 컷합니다')}
+                    </div>
+                    <div class="lb-card lb-form">
+                        <div class="lb-row">
+                            ${fieldText('memory.contextCutterMaxTokens', '줄이기 시작할 토큰', { type: 'number', min: 4000, max: 200000, step: 1000 })}
+                            ${fieldText('memory.contextCutterTrimPercent', '한 번에 줄일 비율 (%)', { type: 'number', min: 5, max: 80, step: 5 })}
+                        </div>
+                        <div class="lb-row">
+                            ${fieldText('memory.contextCutterPreserveMessages', '항상 남길 최근 메시지', { type: 'number', min: 2, max: 50, step: 1 })}
+                            ${fieldText('memory.contextCutterCacheTtlSec', '캐시 유지 시간 (초)', { type: 'number', min: 0, max: 3600, step: 30, help: '이 시간 안에는 컷 위치를 고정해 프롬프트 캐시를 지킵니다' })}
+                        </div>
+                    </div>
+                </div>
+
+                <div class="lb-sec">
+                    <div><h2>후보정 · 이야기 시계 · OOC</h2><p>만료 훅·푸터 충돌 보정, 작중 역법, OOC 자동 침묵을 관리합니다</p></div>
+                    ${clockTxt ? `<div class="lb-actions">${pill(`현재 시각 · ${clockTxt}`, 'ok')}</div>` : ''}
+                </div>
+                <div class="lb-grid two">
+                    <div class="lb-card">
+                        ${fieldSwitch('memory.postPruneStaleHooks', '만료 대기 훅 정리', '장면이 지난 1턴짜리 대기(P) 훅을 자동 정리합니다')}
+                        ${fieldSwitch('memory.postIsolateSceneEntities', '장면 인물 격리 · 호칭 통합', '오프씬 기억 혼입을 막고 등장인물을 분리합니다')}
+                        ${fieldSwitch('memory.postReconcileFooter', '푸터 · 패킷 위치 충돌 보정', 'Leave <statusdata>와 인라인 패킷 위치 충돌을 자동 보정합니다')}
+                        ${fieldSwitch('memory.cleanContextPackets', '요청에서 분석 표식 정리', '직전 응답의 패킷 주석·이전 주입 기억을 요청에서 정리합니다')}
+                        ${fieldSwitch('memory.cleanLegacyHayakuPackets', 'HAYAKU 구 패킷 정리', '컨텍스트에 남은 구 HAYAKU 패킷을 함께 정리합니다')}
+                    </div>
+                    <div class="lb-card lb-form">
+                        ${fieldSwitch('memory.oocAutoSilence', 'OOC 자동 침묵 · @기억 질의', 'OOC 대화에서는 기억 주입·저장을 멈추고, @기억 질문만 읽기 전용 모드로 답합니다')}
+                        ${fieldSwitch('memory.oocMode', 'OOC 모드 켜기 (수동)', '켜 두면 모든 일반 입력을 OOC로 간주해 자동 침묵합니다')}
+                        ${fieldText('memory.storyAnchorDate', '이야기 기준일 (YYYY-MM-DD)', { placeholder: '예: 2026-03-15' })}
+                        ${fieldText('memory.storyCalendar', '작중 역법 (비우면 그레고리력)', { placeholder: '예: 황제력|월:30x12|요일:빛,불,물 또는 음력/기원전' })}
+                    </div>
+                </div>
+
+                <div class="lb-sec"><div><h2>원문 태그 필터 · OOC · RisuAI 정규식</h2><p>규칙 순서는 ‘이 안만 분석 → 내용 전체 제외 → 태그만 제거’이며, 변경해도 기존 기억을 유지합니다</p></div></div>
+                <div class="lb-grid two">
+                    <div class="lb-card lb-form">
+                        <h3>원문 분석 규칙</h3>
+                        <p class="lb-sub">${escapeHtml(state.srStatus || '태그 이름, <tag>예시</tag>, 또는 시작·끝 표식 규칙을 지정하세요.')}</p>
+                        ${srRowsHtml}
+                        <div class="lb-actions">
+                            ${btn('규칙 적용', 'sr-apply', {}, 'primary sm')}
+                            ${btn('+ 규칙 추가', 'sr-add', {}, 'sm')}
+                            ${btn('현재 채팅 미리보기', 'sr-preview', {}, 'ghost sm')}
+                            ${btn('채팅에서 태그 찾기', 'sr-scan', {}, 'ghost sm')}
+                            ${btn('기본값 복원', 'sr-reset', {}, 'danger ghost sm')}
+                        </div>
+                        ${pvHtml}${scHtml}
+                        <details style="margin-top:8px"><summary class="lb-sub" style="cursor:pointer">단순 제외 태그 목록 (textarea)</summary>
+                            <div class="lb-field" style="margin-top:6px">
+                                <textarea class="lb-textarea" data-bind="memory.sourceIgnoreTags" placeholder="lb-xnai&#10;statusdata">${escapeHtml(getPath(state.form, 'memory.sourceIgnoreTags') ?? '')}</textarea>
+                            </div>
+                        </details>
+                    </div>
+                    <div class="lb-card lb-form">
+                        <h3>RisuAI 정규식 · 이 채팅에 적용</h3>
+                        ${fieldSwitch('memory.useCharRegex', '캐릭터 정규식 사용', '캐릭터 카드의 editprocess 정규식을 원문 정제에 적용합니다')}
+                        ${fieldSwitch('memory.useModuleRegex', '모듈 정규식 사용', '활성 RisuAI 모듈의 editprocess 정규식을 적용합니다')}
+                        <div class="lb-actions">
+                            ${btn('모듈 새로고침', 'rx-refresh', {}, 'sm ghost')}
+                            ${btn('정규식 JSON 올리기', 'rx-upload', {}, 'sm')}
+                            ${rx?.chatUpload ? btn('올린 정규식 지우기', 'rx-clear', {}, 'danger ghost sm') : ''}
+                            <input type="file" accept="application/json,.json" data-file="rx-upload" style="display:none">
+                        </div>
+                        ${rx && rx.charList ? renderRxGroup(rx.chatUpload ? '올린 정규식' : '캐릭터 editprocess', rx.charSrc, rx.charList) : ''}
+                        ${rx && rx.modList ? renderRxGroup('모듈 editprocess', 'module', rx.modList) : ''}
+                        ${rx && !rx.charList?.length && !rx.modList?.length ? '<div class="lb-sub" style="margin-top:6px">적용된 editprocess 정규식이 없습니다.</div>' : ''}
+                    </div>
+                </div>
+
+                <div class="lb-sec"><div><h2>백업 · 다시 만들기 · 이전</h2><p>백업·복원, 재분석, 임베딩 정리를 실행합니다</p></div></div>
+                <div class="lb-grid two">
+                    <div class="lb-card">
+                        <h3>채팅 기억 · 확장 백업</h3>
+                        <p class="lb-sub">턴 요약, 에피소드, 벡터와 연결된 확장의 채팅별 데이터를 한 JSON 파일에 함께 저장합니다. 이어받기는 앞부분 기억으로 붙이고, 복원은 백업 기록으로 되돌립니다.</p>
+                        <div class="lb-actions">${btn('내보내기', 'mem-export')}${btn('이어받기', 'mem-import')}${btn('복원', 'mem-restore', {}, 'danger ghost')}${state.viewer?.dormantCount ? btn(`갈라진 기록 정리 (${state.viewer.dormantCount})`, 'mem-prune-dormant', {}, 'danger ghost') : ''}<input type="file" accept="application/json,.json" data-file="mem-import" style="display:none"></div>
                         ${resultBox('backup')}
+                    </div>
+                    <div class="lb-card">
+                        <h3>다시 만들기 · 임베딩 관리</h3>
+                        <p class="lb-sub">원문 규칙 변경이나 AI 교체 후 기존 기억을 다시 생성하거나 저장된 벡터 캐시를 비웁니다.</p>
+                        <div class="lb-actions">${btn('최근 5턴 다시 분석', 'mem-reanalyze-recent')}${btn('전체 다시 분석', 'mem-reanalyze-all', {}, 'danger ghost')}${btn('에피소드 지금 묶기', 'mem-resum-now')}${btn('저장된 벡터 비우기', 'mem-clear-emb', {}, 'danger ghost')}</div>
+                        ${resultBox('maint')}
+                    </div>
+                    <div class="lb-card">
+                        <h3>전역 설정 · 확장 프로필 백업</h3>
+                        <p class="lb-sub">본체 설정과 모든 확장의 설정·전역 프로필을 JSON으로 저장하거나 복원합니다. API 키는 자동으로 제외되며, 기존 API 키는 복원 시 유지됩니다.</p>
+                        <div class="lb-actions">${btn('설정 내보내기', 'cfg-export')}${btn('설정 복원', 'cfg-import', {}, 'danger ghost')}<input type="file" accept="application/json,.json" data-file="cfg-import" style="display:none"></div>
+                        ${resultBox('globalBackup')}
                     </div>
                     <div class="lb-card">
                         <h3>ARAYA 기억 인계</h3>
@@ -11891,7 +13892,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                     <div class="lb-card lb-ext">
                         <div class="lb-ext-icon">${escapeHtml(icon)}</div>
                         <div>
-                            <h3>${escapeHtml(ext.name)} <span class="lb-dim lb-mono">v${escapeHtml(ext.version)}</span>${ext.transport === 'link' ? pill('독립 플러그인', 'blue') : pill('내장')}${ext.enabled ? '' : pill('꺼짐', 'warn')}${entry?.updateAvailable ? pill(`업데이트 v${entry.version}`, 'gold') : ''}</h3>
+                            <h3>${escapeHtml(ext.name)} <span class="lb-dim lb-mono">v${escapeHtml(ext.version)}</span>${entry?.tier === 'core' ? pill('3대 확장 코어', 'gold') : ''}${ext.transport === 'link' ? pill('독립 플러그인', 'blue') : pill('내장')}${ext.enabled ? '' : pill('꺼짐', 'warn')}${entry?.updateAvailable ? pill(`업데이트 v${entry.version}`, 'gold') : ''}</h3>
                             <p>${escapeHtml(ext.description || entry?.description || '')}</p>
                             <div>${capabilityChips(ext.capabilities)}</div>
                             ${ext.status?.lastError ? `<div class="lb-result bad">최근 오류 · ${escapeHtml(ext.status.lastError)}</div>` : ''}
@@ -11919,7 +13920,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 return `
                     <div class="lb-card lb-ext">
                         <div class="lb-ext-icon">${escapeHtml(item.icon)}</div>
-                        <div><h3>${escapeHtml(item.name)} <span class="lb-dim lb-mono">v${escapeHtml(item.version)}</span>${statusPill}${item.recommended ? pill('추천', 'gold') : ''}${item.customRegistry ? pill('외부', 'blue') : ''}</h3>
+                        <div><h3>${escapeHtml(item.name)} <span class="lb-dim lb-mono">v${escapeHtml(item.version)}</span>${statusPill}${item.tier === 'core' ? pill('3대 확장 코어', 'gold') : ''}${item.recommended ? pill(item.tier === 'core' ? '권장 설치' : '추천', item.tier === 'core' ? 'ok' : 'gold') : ''}${item.customRegistry ? pill('외부', 'blue') : ''}</h3>
                             <p>${escapeHtml(item.description)}</p><div>${capabilityChips(item.capabilities)}</div>
                             ${item.ipcReady ? '' : '<div class="lb-help">본체의 IPC 허용 목록에 없는 플러그인입니다. 설치 시 자동 허용되거나 아래에서 직접 허용할 수 있습니다.</div>'}
                             ${resultBox(`install:${item.pluginName}`)}</div>
@@ -12041,21 +14042,30 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 if (!state.catalog && !state.catalogLoading) void loadCatalog(false);
                 const cat = state.catalog;
                 const picks = state.picks || new Set();
-                const cards = (cat?.items || []).map((item) => {
+                const renderPickCard = (item) => {
                     const on = picks.has(item.pluginName);
                     const disabled = !item.installable;
+                    const badge = item.tier === 'core'
+                        ? `${pill('3대 확장 코어', 'gold')} ${item.recommended ? pill('권장 설치', 'ok') : ''}`
+                        : (item.recommended ? pill('추천', 'gold') : '');
                     return `
                         <div class="lb-card lb-pick${on ? ' is-on' : ''}${disabled ? ' is-off' : ''}" ${disabled ? '' : `data-action="wiz-pick" data-plugin="${escapeHtml(item.pluginName)}"`}>
                             <span class="lb-check">${on ? '✓' : ''}</span>
                             <div class="lb-ext-icon" style="margin-bottom:10px">${escapeHtml(item.icon)}</div>
                             <h3 style="padding-right:26px">${escapeHtml(item.name)}</h3>
                             <p class="lb-sub" style="margin:4px 0 8px">${escapeHtml(item.description)}</p>
-                            <div>${item.recommended ? pill('추천', 'gold') : ''} ${item.installed ? pill('설치됨', 'ok') : ''} ${item.status === 'migrating' ? pill('이식 중 · 곧 제공', 'warn') : ''}</div>
+                            <div>${badge} ${item.installed ? pill('설치됨', 'ok') : ''} ${item.status === 'migrating' ? pill('이식 중 · 곧 제공', 'warn') : ''}</div>
                         </div>`;
-                }).join('');
-                body = `<div><h1>어떤 확장으로 시작할까요?</h1><p>선택한 확장은 GitHub(${escapeHtml(LIBRA_REPO.owner)}/${escapeHtml(LIBRA_REPO.name)})에서 바로 내려받아 설치합니다. 나중에 확장 탭에서 언제든 추가할 수 있습니다.</p></div>
+                };
+                const allItems = cat?.items || [];
+                const coreItems = allItems.filter(i => i.tier === 'core');
+                const optionalItems = allItems.filter(i => i.tier !== 'core');
+                const cardsHtml = `
+                    ${coreItems.length ? `<div class="lb-kicker" style="margin:12px 0 6px">3대 확장 코어 · 권장 설치</div><div class="lb-grid">${coreItems.map(renderPickCard).join('')}</div>` : ''}
+                    ${optionalItems.length ? `<div class="lb-kicker" style="margin:16px 0 6px">선택 확장</div><div class="lb-grid">${optionalItems.map(renderPickCard).join('')}</div>` : ''}`;
+                body = `<div><h1>어떤 확장으로 시작할까요?</h1><p>인물·서사·세계관을 담당하는 <b>3대 확장 코어 (Entity Core · Story Author · World Core)</b>는 권장 설치로 기본 선택되어 있습니다. GitHub(${escapeHtml(LIBRA_REPO.owner)}/${escapeHtml(LIBRA_REPO.name)})에서 바로 내려받으며, 필요에 따라 선택 확장을 함께 고를 수 있습니다.</p></div>
                     ${cat ? `<div class="lb-actions">${pill(cat.source === 'github' ? 'GitHub 최신 목록' : (cat.source === 'cache' ? '캐시된 목록 (오프라인)' : '내장 목록 (오프라인)'), cat.source === 'github' ? 'ok' : 'warn')}${btn('새로고침', 'catalog-refresh', {}, 'ghost sm')}</div>` : ''}
-                    ${state.catalogLoading && !cat ? '<div class="lb-empty"><span class="lb-spin"></span> GitHub에서 확장 목록을 불러오는 중…</div>' : `<div class="lb-grid">${cards}</div>`}`;
+                    ${state.catalogLoading && !cat ? '<div class="lb-empty"><span class="lb-spin"></span> GitHub에서 확장 목록을 불러오는 중…</div>' : cardsHtml}`;
                 foot = `${btn('← 이전', 'wiz-prev', {}, 'ghost')}${btn(`다음 → ${picks.size ? `(${picks.size}개 선택)` : ''}`, 'wiz-next', {}, 'primary')}`;
             } else {
                 const f = state.form;
@@ -12155,6 +14165,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             const out = src && typeof src === 'object' ? clone(src) : src;
             if (section === 'memory' && out && typeof out === 'object') {
                 out.sourceIgnoreTags = normalizeSourceIgnoreTags(out.sourceIgnoreTags);
+                if (out.sourceRules === undefined) out.sourceRules = clone(CORE_CONFIG.memory.sourceRules);
             }
             return out;
         };
@@ -12376,17 +14387,155 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 await loadMemStatus(true);
                 toast(`비활성 기록 ${Number(dropped || 0)}건을 정리했습니다`, 'ok');
             },
+            'mem-reset-cut': async () => {
+                await LongTermMemory.resetContextCut();
+                state.memStatus = null;
+                await loadMemStatus(true);
+                toast('컨텍스트 커터 위치를 초기화했습니다', 'ok');
+            },
+            'mem-reanalyze-recent': async () => withBusy('mem-reanalyze-recent:', async () => {
+                const r = await LongTermMemory.reanalyzeRecent(5);
+                state.results.maint = { ok: r?.ok !== false, text: `최근 턴 ${Number(r?.updated || 0)}건 다시 분석했습니다.` };
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
+            }),
+            'mem-reanalyze-all': async () => {
+                if (!(await showLibraDialogModal({ kind: 'confirm', message: '잠금 해제된 모든 활성 턴을 다시 분석할까요? 시간이 걸릴 수 있습니다.', confirmLabel: '다시 분석' }))) return;
+                await withBusy('mem-reanalyze-all:', async () => {
+                    const r = await LongTermMemory.reanalyzeAll();
+                    state.results.maint = { ok: r?.ok !== false, text: `전체 ${Number(r?.updated || 0)}/${Number(r?.total || 0)}턴 다시 분석했습니다.` };
+                    state.memStatus = null;
+                    state.viewer = null;
+                    await loadMemStatus(true);
+                });
+            },
+            'mem-resum-now': async () => withBusy('mem-resum-now:', async () => {
+                const r = await LongTermMemory.resummarizeNow({});
+                state.results.maint = { ok: r?.ok !== false, text: `에피소드 ${Number(r?.created || 0)}개 생성했습니다.` };
+                state.memStatus = null;
+                state.viewer = null;
+                await loadMemStatus(true);
+            }),
+            'mem-clear-emb': async () => {
+                if (!(await showLibraDialogModal({ kind: 'confirm', message: '현재 채팅의 저장된 임베딩 벡터를 모두 지울까요?', confirmLabel: '지우기' }))) return;
+                const r = await LongTermMemory.clearEmbeddingCache({});
+                state.results.maint = { ok: true, text: `저장된 벡터 ${Number(r?.cleared || 0)}건을 비웠습니다.` };
+                state.memStatus = null;
+                await loadMemStatus(true);
+            },
+            'sr-add': async () => {
+                if (!state.srDraft) return;
+                state.srDraft.rows.push({ custom: false, value: '', open: '', close: '', action: 'ignoredTags', control: null });
+            },
+            'sr-del': async (el) => {
+                if (!state.srDraft) return;
+                const idx = Number(el.dataset.idx);
+                if (idx >= 0) state.srDraft.rows.splice(idx, 1);
+                if (!state.srDraft.rows.length) state.srDraft.rows.push({ custom: false, value: '', open: '', close: '', action: 'ignoredTags', control: null });
+                state.srStatus = '변경한 규칙을 적용해 주세요.';
+            },
+            'sr-reset': async () => {
+                const def = defaultSourceRules();
+                await ConfigStore.update({ memory: { sourceRules: def, sourceIgnoreTags: def.ignoredTags.filter(x => typeof x === 'string') } });
+                if (state.form?.memory) {
+                    state.form.memory.sourceRules = clone(def);
+                    state.form.memory.sourceIgnoreTags = def.ignoredTags.filter(x => typeof x === 'string').join('\n');
+                }
+                state.srDraft = null;
+                state.srPreview = null;
+                state.srStatus = '기본 규칙으로 복원했습니다.';
+                toast('기본 원문 규칙을 복원했습니다', 'ok');
+            },
+            'sr-quick': async (el) => {
+                if (!state.srDraft) return;
+                const nm = el.dataset.name || '';
+                const rows = state.srDraft.rows.filter(r => (r.custom ? (r.open.trim() || r.close.trim()) : r.value.trim()));
+                if (nm.startsWith('@') && SOURCE_CONTROL_FORMS[nm.slice(1)]) {
+                    const k = nm.slice(1);
+                    const cf = SOURCE_CONTROL_FORMS[k];
+                    rows.push({ custom: true, open: cf.open, close: cf.close, action: 'ignoredTags', control: k, value: '' });
+                } else if (nm) {
+                    rows.push({ custom: false, value: nm, open: '', close: '', action: 'ignoredTags', control: null });
+                }
+                rows.push({ custom: false, value: '', open: '', close: '', action: 'ignoredTags', control: null });
+                state.srDraft.rows = rows;
+                state.srStatus = '변경한 규칙을 적용해 주세요.';
+            },
+            'sr-apply': async () => {
+                const sr = draftToSourceRules(state.srDraft?.rows || []);
+                const strTags = sr.ignoredTags.filter(x => typeof x === 'string');
+                await ConfigStore.update({ memory: { sourceRules: sr, sourceIgnoreTags: strTags } });
+                if (state.form?.memory) {
+                    state.form.memory.sourceRules = clone(sr);
+                    state.form.memory.sourceIgnoreTags = strTags.join('\n');
+                }
+                state.srDraft = null;
+                state.srStatus = '규칙을 적용했습니다.';
+                toast('원문 분석 규칙을 적용했습니다', 'ok');
+            },
+            'sr-preview': async () => {
+                const scope = await LongTermMemory.resolveScope(false).catch(() => null);
+                const msgs = Array.isArray(scope?.chat?.message) ? scope.chat.message.map(m => String(m?.data ?? m?.content ?? m?.text ?? '')).filter(Boolean) : [];
+                const sr = draftToSourceRules(state.srDraft?.rows || []);
+                if (!msgs.length) {
+                    state.srPreview = { label: '채팅 비어 있음', text: '', warnings: [] };
+                    return;
+                }
+                const last = msgs[msgs.length - 1].replace(/```(?:[a-z0-9_-]+)?\s*\r?\n?\s*<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)\s*\r?\n?```|<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)/gi, '');
+                const pj = projectSourceRules(last, sr);
+                state.srPreview = { label: `최근 메시지 #${msgs.length}`, text: pj.text.replace(/\r\n/g, '\n').trim(), warnings: pj.warnings };
+            },
+            'sr-scan': async () => {
+                const scope = await LongTermMemory.resolveScope(false).catch(() => null);
+                const msgs = Array.isArray(scope?.chat?.message) ? scope.chat.message.map(m => String(m?.data ?? m?.content ?? m?.text ?? '')).filter(Boolean) : [];
+                const sr = draftToSourceRules(state.srDraft?.rows || []);
+                state.srScan = scanChatSourceTags(msgs, sr);
+            },
+            'rx-refresh': async () => {
+                await LongTermMemory.refreshModuleRegex();
+                await loadRegexState(true);
+                toast('모듈 정규식을 새로고침했습니다', 'ok');
+            },
+            'rx-upload': async () => { root?.querySelector?.('[data-file="rx-upload"]')?.click?.(); },
+            'rx-clear': async () => {
+                if (!(await showLibraDialogModal({ kind: 'confirm', message: '이 채팅에 올린 정규식을 초기화할까요?', confirmLabel: '지우기' }))) return;
+                await LongTermMemory.clearChatRegex();
+                await loadRegexState(false);
+                toast('올린 정규식을 초기화했습니다', 'ok');
+            },
             'mem-export': async () => withBusy('mem-export:', async () => {
                 try {
                     const data = await LongTermMemory.exportBackup({});
                     const stamp = new Date().toISOString().slice(0, 10);
                     downloadJson(`libra-memory-${stamp}.json`, data);
-                    state.results.backup = { ok: true, text: `턴 ${data.records.length}개 · 에피소드 ${data.episodes.length}개를 내보냈습니다.` };
+                    const extCnt = Object.keys(data?.extensions || {}).length;
+                    state.results.backup = { ok: true, text: `턴 ${data.records.length}개 · 에피소드 ${data.episodes.length}개${extCnt ? ` · 확장 ${extCnt}개` : ''}를 내보냈습니다.` };
                 } catch (err) {
                     state.results.backup = { ok: false, text: `내보내기 실패 · ${err?.message || err}` };
                 }
             }),
-            'mem-import': async () => { root?.querySelector?.('[data-file="mem-import"]')?.click?.(); },
+            'mem-import': async () => { state.importMode = 'migrate'; root?.querySelector?.('[data-file="mem-import"]')?.click?.(); },
+            'mem-restore': async () => {
+                if (!(await showLibraDialogModal({ kind: 'confirm', message: '백업 파일로 현재 채팅의 기억을 복원할까요? 같은 ID의 기존 기록은 백업 내용으로 덮어씁니다.', confirmLabel: '복원' }))) return;
+                state.importMode = 'restore';
+                root?.querySelector?.('[data-file="mem-import"]')?.click?.();
+            },
+            'cfg-export': async () => withBusy('cfg-export:', async () => {
+                try {
+                    const data = await LongTermMemory.exportGlobalBackup({});
+                    const stamp = new Date().toISOString().slice(0, 10);
+                    downloadJson(`libra-settings-${stamp}.json`, data);
+                    const extCnt = Object.keys(data?.extensions || {}).length;
+                    state.results.globalBackup = { ok: true, text: `본체 설정 · 확장 ${extCnt}개를 내보냈습니다 (API 키 제외).` };
+                } catch (err) {
+                    state.results.globalBackup = { ok: false, text: `내보내기 실패 · ${err?.message || err}` };
+                }
+            }),
+            'cfg-import': async () => {
+                if (!(await showLibraDialogModal({ kind: 'confirm', message: '전역 설정 백업으로 본체·확장 설정을 복원할까요? 현재 기기의 API 키는 유지됩니다.', confirmLabel: '복원' }))) return;
+                root?.querySelector?.('[data-file="cfg-import"]')?.click?.();
+            },
             'araya-takeover': async () => withBusy('araya-takeover:', async () => {
                 try {
                     const r = await LongTermMemory.takeoverAllAraya();
@@ -12506,7 +14655,13 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 state.page = 'home';
             },
             'wiz-finish': async () => withBusy('wiz-finish:wizard', finishWizard),
-            'wiz-done': async () => { state.mode = 'hub'; state.page = 'home'; state.install = null; void loadMemStatus(true); }
+            'wiz-done': async () => { state.mode = 'hub'; state.page = 'home'; state.install = null; void loadMemStatus(true); },
+            'dock-refresh': async () => {
+                const ok = await LibraBookDock.refresh();
+                toast(ok ? '책장 플로팅바를 다시 표시했습니다' : '호스트 화면(getRootDocument)에 연결할 수 없습니다', ok ? 'ok' : 'warn');
+            },
+            'dock-open-launchpad': async () => { LibraGUI.close({ keepContainer: true }); await LibraBookDock.openLaunchpad(); },
+            'dock-reset-pos': async () => { await LibraBookDock.resetPosition(); toast('플로팅바 위치를 기본값으로 되돌렸습니다', 'ok'); }
         };
         const persistWizardStep = async () => {
             await ConfigStore.update({ setup: { step: WIZARD_STEPS[state.step]?.id || '', selected: [...(state.picks || [])] } }).catch(() => undefined);
@@ -12580,6 +14735,55 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 state.memView.editDraft = el.value || '';
                 return;
             }
+            if (el.getAttribute?.('data-sr-val') !== null && state.srDraft) {
+                const idx = Number(el.getAttribute('data-sr-val'));
+                if (state.srDraft.rows[idx]) {
+                    state.srDraft.rows[idx].value = el.value || '';
+                    state.srStatus = '변경한 규칙을 적용해 주세요.';
+                }
+                return;
+            }
+            if (el.getAttribute?.('data-sr-open') !== null && state.srDraft) {
+                const idx = Number(el.getAttribute('data-sr-open'));
+                if (state.srDraft.rows[idx]) {
+                    state.srDraft.rows[idx].open = el.value || '';
+                    state.srStatus = '변경한 규칙을 적용해 주세요.';
+                }
+                return;
+            }
+            if (el.getAttribute?.('data-sr-close') !== null && state.srDraft) {
+                const idx = Number(el.getAttribute('data-sr-close'));
+                if (state.srDraft.rows[idx]) {
+                    state.srDraft.rows[idx].close = el.value || '';
+                    state.srStatus = '변경한 규칙을 적용해 주세요.';
+                }
+                return;
+            }
+            if (el.getAttribute?.('data-sr-act') !== null && state.srDraft) {
+                const idx = Number(el.getAttribute('data-sr-act'));
+                if (state.srDraft.rows[idx]) {
+                    state.srDraft.rows[idx].action = el.value || 'ignoredTags';
+                    state.srStatus = '변경한 규칙을 적용해 주세요.';
+                }
+                return;
+            }
+            if (el.getAttribute?.('data-sr-custom') !== null && state.srDraft) {
+                const idx = Number(el.getAttribute('data-sr-custom'));
+                const row = state.srDraft.rows[idx];
+                if (row) {
+                    row.custom = Boolean(el.checked);
+                    if (row.custom && !row.open && row.value.trim()) {
+                        try {
+                            const tag = inferSourceTag(row.value);
+                            row.open = `<${tag}>`;
+                            row.close = `</${tag}>`;
+                        } catch (_) {}
+                    }
+                    state.srStatus = '변경한 규칙을 적용해 주세요.';
+                    requestRender();
+                }
+                return;
+            }
             const extId = el.getAttribute?.('data-ext-bind');
             if (extId) {
                 if (!state.extForms[extId]) state.extForms[extId] = {};
@@ -12592,10 +14796,20 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             if (el.getAttribute?.('data-file') === 'mem-import') {
                 const file = el.files?.[0];
                 if (!file) return;
+                const mode = state.importMode === 'restore' ? 'restore' : 'migrate';
+                state.importMode = 'migrate';
+                try { el.value = ''; } catch (_) {}
                 try {
                     const text = await file.text();
-                    const r = await LongTermMemory.importBackup(text, 'migrate', {});
-                    state.results.backup = { ok: true, text: `가져오기 완료 · ${typeof r === 'object' ? `턴 ${r?.importedRecords ?? r?.records ?? '?'}개` : ''}` };
+                    const r = await LongTermMemory.importBackup(text, mode, {});
+                    const recCount = Number(r?.imported ?? r?.importedRecords ?? 0);
+                    const epCount = Number(r?.importedEpisodes ?? 0);
+                    const extCount = Number(r?.extensions?.restoredExtensions ?? 0);
+                    const skipCount = Array.isArray(r?.extensions?.skipped) ? r.extensions.skipped.length : 0;
+                    state.results.backup = {
+                        ok: true,
+                        text: `${mode === 'restore' ? '복원' : '이어받기'} 완료 · 턴 ${recCount}개${epCount ? ` · 에피소드 ${epCount}개` : ''}${extCount ? ` · 확장 ${extCount}개` : ''}${skipCount ? ` (미연결 확장 ${skipCount}개 건너뜀)` : ''}`
+                    };
                     state.memStatus = null;
                     state.viewer = null;
                     void loadMemStatus(true);
@@ -12605,11 +14819,59 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 requestRender();
                 return;
             }
+            if (el.getAttribute?.('data-file') === 'cfg-import') {
+                const file = el.files?.[0];
+                if (!file) return;
+                try { el.value = ''; } catch (_) {}
+                try {
+                    const text = await file.text();
+                    const r = await LongTermMemory.importGlobalBackup(text, {});
+                    state.form = freshForm();
+                    state.extForms = {};
+                    const skipCount = Array.isArray(r?.skipped) ? r.skipped.length : 0;
+                    state.results.globalBackup = {
+                        ok: true,
+                        text: `설정 복원 완료 · 확장 ${Number(r?.restoredExtensions || 0)}개${skipCount ? ` (미연결 ${skipCount}개는 설정만 저장)` : ''}`
+                    };
+                } catch (err) {
+                    state.results.globalBackup = { ok: false, text: `복원 실패 · ${err?.message || err}` };
+                }
+                requestRender();
+                return;
+            }
+            if (el.getAttribute?.('data-file') === 'rx-upload') {
+                const file = el.files?.[0];
+                if (!file) return;
+                try { el.value = ''; } catch (_) {}
+                try {
+                    const parsed = JSON.parse(await file.text());
+                    const rawList = Array.isArray(parsed) ? parsed : (parsed?.regex || parsed?.customScripts || parsed?.customscript || parsed?.data?.regex || []);
+                    const r = await LongTermMemory.setChatRegex(rawList);
+                    await loadRegexState(false);
+                    toast(`정규식 ${Number(r?.count || 0)}건을 적용했습니다`, 'ok');
+                } catch (err) {
+                    toast(`정규식 파일 오류 · ${err?.message || err}`, 'bad');
+                }
+                requestRender();
+                return;
+            }
+            if (el.getAttribute?.('data-rx')) {
+                await LongTermMemory.toggleRegex(el.getAttribute('data-rx'));
+                await loadRegexState(false);
+                requestRender();
+                return;
+            }
             const act = el.getAttribute?.('data-action-change');
             if (act === 'toggle-master') {
                 await ConfigStore.update({ masterEnabled: Boolean(el.checked) });
                 state.form.masterEnabled = CORE_CONFIG.masterEnabled;
                 toast(CORE_CONFIG.masterEnabled ? 'LIBRA를 켰습니다' : 'LIBRA를 껐습니다');
+                requestRender();
+                return;
+            }
+            if (act === 'toggle-book-dock') {
+                await LibraBookDock.setEnabled(Boolean(el.checked));
+                toast(Boolean(el.checked) ? '통합 책장 플로팅바를 켰습니다' : '통합 책장 플로팅바를 숨겼습니다');
                 requestRender();
                 return;
             }
@@ -12733,6 +14995,703 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 
 
     // ══════════════════════════════════════════════════════════════
+    // [DOCK] LibraBookDock — Unified Draggable Book Floating Bar + 3D Book-Page-Flip Launchpad
+    //   Shared across LIBRA Core and all sub-plugins (`sdk.ui.registerDockButton`).
+    //   Floating bar mounts on host `getRootDocument()` (SafeDocument-compatible);
+    //   Launchpad opens as a double-page leather-bound book spread with 3D page-turn animations.
+    // ══════════════════════════════════════════════════════════════
+    const LibraBookDock = (() => {
+        const BAR_ID = 'libra-book-dock-root';
+        const BAR_ATTR = 'x-libra-book-dock';
+        const BAR_STYLE_ID = 'libra-book-dock-style';
+        const LAUNCHPAD_ID = 'libra-book-launchpad';
+        const BAR_BASE_STYLE = "position:fixed;z-index:9940;display:flex;align-items:center;gap:4px;padding:4px 7px;border-radius:14px;background:linear-gradient(145deg,#211813,#15100d);border:1px solid rgba(217,178,106,.48);box-shadow:0 12px 30px rgba(0,0,0,.46),inset 0 1px 0 rgba(242,213,152,.14),inset 2px 0 0 rgba(164,58,52,.42);color:#f3eadb;font:12.5px/1.2 'Pretendard','Noto Serif KR','Noto Sans KR',system-ui,sans-serif;user-select:none;backdrop-filter:blur(8px);max-width:calc(100vw - 16px);box-sizing:border-box;will-change:transform;";
+        const GRIP_STYLE = 'cursor:grab;padding:4px 5px;color:#b89e72;font-size:12px;letter-spacing:-1px;border-radius:8px;touch-action:none;user-select:none;display:inline-flex;align-items:center;';
+        const SPINE_STYLE = 'width:1px;height:18px;background:rgba(217,178,106,.24);margin:0 1px;flex:none;';
+        const BTN_BASE_STYLE = 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:9px;border:1px solid rgba(217,178,106,.26);background:rgba(255,244,224,.06);color:#f3eadb;font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1.2;';
+        const BTN_PRIMARY_STYLE = 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:9px;border:1px solid transparent;background:linear-gradient(135deg,#c99f54,#a87c35);color:#171008;font:inherit;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;line-height:1.2;';
+        const BTN_ACTIVE_STYLE = 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:9px;border:1px solid #f472b6;background:rgba(244,114,182,.2);color:#ffd9ec;font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1.2;box-shadow:0 0 0 1px rgba(244,114,182,.32);';
+        const FOLD_STYLE = 'appearance:none;padding:4px 6px;border:0;border-radius:7px;background:transparent;color:#b89e72;cursor:pointer;font-size:12px;line-height:1.2;';
+        const BAR_HOST_CSS = `
+#${BAR_ID},[${BAR_ATTR}="root"]{${BAR_BASE_STYLE}}
+#${BAR_ID} *,[${BAR_ATTR}="root"] *{box-sizing:border-box}
+#${BAR_ID} .lb-dock-grip,[${BAR_ATTR}="root"] .lb-dock-grip{${GRIP_STYLE}}
+#${BAR_ID} .lb-dock-grip:hover,[${BAR_ATTR}="root"] .lb-dock-grip:hover{background:rgba(217,178,106,.12);color:#e8cf9d}
+#${BAR_ID} .lb-dock-spine,[${BAR_ATTR}="root"] .lb-dock-spine{${SPINE_STYLE}}
+#${BAR_ID} .lb-dock-btn,[${BAR_ATTR}="root"] .lb-dock-btn{${BTN_BASE_STYLE}transition:background .15s,border-color .15s,transform .12s}
+#${BAR_ID} .lb-dock-btn:hover,[${BAR_ATTR}="root"] .lb-dock-btn:hover{background:rgba(217,178,106,.18);border-color:rgba(217,178,106,.56)}
+#${BAR_ID} .lb-dock-btn.is-primary,[${BAR_ATTR}="root"] .lb-dock-btn.is-primary{${BTN_PRIMARY_STYLE}}
+#${BAR_ID} .lb-dock-btn.is-active,[${BAR_ATTR}="root"] .lb-dock-btn.is-active{${BTN_ACTIVE_STYLE}}
+#${BAR_ID} .lb-dock-badge,[${BAR_ATTR}="root"] .lb-dock-badge{font-size:10.5px;padding:1px 5px;border-radius:999px;background:rgba(0,0,0,.35);color:#f3d28e;margin-left:1px}
+#${BAR_ID} .lb-dock-fold,[${BAR_ATTR}="root"] .lb-dock-fold{${FOLD_STYLE}}
+#${BAR_ID} .lb-dock-fold:hover,[${BAR_ATTR}="root"] .lb-dock-fold:hover{color:#f3eadb;background:rgba(255,255,255,.08)}
+@media (prefers-reduced-motion:reduce){#${BAR_ID} .lb-dock-btn,[${BAR_ATTR}="root"] .lb-dock-btn{transition:none}}
+`;
+        const LAUNCHPAD_CSS = `
+#${LAUNCHPAD_ID}{position:fixed;inset:0;z-index:10035;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(10,8,6,.74);backdrop-filter:blur(7px);perspective:1800px;font:13.5px/1.5 'Pretendard','Noto Sans KR',system-ui,sans-serif}
+#${LAUNCHPAD_ID} *{box-sizing:border-box}
+#${LAUNCHPAD_ID} .lb-book-cover{position:relative;width:min(960px,100%);max-height:90vh;padding:12px 14px 14px;border-radius:20px;background:linear-gradient(145deg,#352419,#1e140e);border:2px solid #8c6b39;box-shadow:0 32px 84px rgba(0,0,0,.68),inset 0 0 0 1px rgba(243,210,142,.22);transform-origin:center center;animation:lbBookOpen .34s cubic-bezier(.22,.9,.3,1)}
+#${LAUNCHPAD_ID} .lb-book-ribbon{position:absolute;top:-4px;right:46px;width:20px;height:44px;background:linear-gradient(180deg,#a82b33,#791920);clip-path:polygon(0 0,100% 0,100% 100%,50% 78%,0 100%);box-shadow:0 4px 10px rgba(0,0,0,.4)}
+#${LAUNCHPAD_ID} .lb-book-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 6px 10px;color:#f4e6cb}
+#${LAUNCHPAD_ID} .lb-book-title{font-family:'Noto Serif KR',Georgia,serif;font-size:16px;font-weight:700;letter-spacing:.2px;display:flex;align-items:center;gap:8px}
+#${LAUNCHPAD_ID} .lb-book-sub{font-size:12px;color:#c9b694}
+#${LAUNCHPAD_ID} .lb-book-spread{position:relative;display:grid;grid-template-columns:1fr 1fr;gap:0;border-radius:12px;overflow:hidden;background:linear-gradient(90deg,#f5eedc 0%,#efe4cb 48.2%,#c9b796 50%,#efe4cb 51.8%,#f5eedc 100%);color:#2b2118;border:1px solid #b59d74;box-shadow:inset 0 2px 10px rgba(61,44,24,.16);transform-style:preserve-3d}
+#${LAUNCHPAD_ID} .lb-book-page{position:relative;padding:18px 20px;min-height:380px;max-height:62vh;overflow:auto;display:flex;flex-direction:column;gap:10px}
+#${LAUNCHPAD_ID} .lb-book-page.is-left{box-shadow:inset -16px 0 26px -18px rgba(48,32,14,.32)}
+#${LAUNCHPAD_ID} .lb-book-page.is-right{box-shadow:inset 16px 0 26px -18px rgba(48,32,14,.32)}
+#${LAUNCHPAD_ID} .lb-book-leaf{pointer-events:none;position:absolute;top:0;bottom:0;left:50%;width:50%;transform-origin:left center;background:linear-gradient(90deg,rgba(218,200,164,.96),#f5eedc 60%);box-shadow:-10px 0 24px rgba(0,0,0,.22);z-index:5}
+#${LAUNCHPAD_ID} .lb-book-leaf.is-next{animation:lbBookFlipNext .42s cubic-bezier(.42,.08,.22,1) forwards}
+#${LAUNCHPAD_ID} .lb-book-leaf.is-prev{animation:lbBookFlipPrev .42s cubic-bezier(.42,.08,.22,1) forwards}
+#${LAUNCHPAD_ID} .lb-book-folio{display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#7a6242;border-bottom:1px solid rgba(139,109,68,.28);padding-bottom:6px;margin-bottom:4px}
+#${LAUNCHPAD_ID} .lb-book-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#${LAUNCHPAD_ID} .lb-book-tile{position:relative;display:flex;align-items:flex-start;gap:9px;padding:10px 10px;border-radius:10px;background:rgba(255,252,244,.78);border:1px solid rgba(145,113,70,.32);cursor:pointer;text-align:left;transition:transform .14s,border-color .14s,box-shadow .14s;color:#2b2118}
+#${LAUNCHPAD_ID} .lb-book-tile:hover{transform:translateY(-1px);border-color:#a57632;box-shadow:0 5px 14px rgba(84,56,21,.15)}
+#${LAUNCHPAD_ID} .lb-book-tile.is-active{border-color:#be185d;background:#fff4f8}
+#${LAUNCHPAD_ID} .lb-book-ico{width:32px;height:32px;flex:none;border-radius:8px;display:grid;place-items:center;font-size:17px;background:rgba(176,133,67,.14);border:1px solid rgba(176,133,67,.28)}
+#${LAUNCHPAD_ID} .lb-book-tname{font-weight:700;font-size:12.5px;line-height:1.25;padding-right:18px}
+#${LAUNCHPAD_ID} .lb-book-tdesc{font-size:11px;color:#6f5c44;margin-top:2px}
+#${LAUNCHPAD_ID} .lb-book-pin{position:absolute;top:6px;right:6px;appearance:none;border:1px solid transparent;border-radius:6px;background:transparent;padding:2px 4px;font-size:11px;cursor:pointer;opacity:.45}
+#${LAUNCHPAD_ID} .lb-book-pin:hover,#${LAUNCHPAD_ID} .lb-book-pin.is-pinned{opacity:1;background:rgba(201,159,84,.2);border-color:rgba(165,118,50,.4)}
+#${LAUNCHPAD_ID} .lb-book-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 4px 0;color:#e7d9bf;font-size:12px}
+#${LAUNCHPAD_ID} .lb-book-ctrl{appearance:none;padding:6px 12px;border-radius:9px;border:1px solid rgba(217,178,106,.38);background:rgba(255,244,224,.08);color:#f4e6cb;font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+#${LAUNCHPAD_ID} .lb-book-ctrl:hover:not(:disabled){background:rgba(217,178,106,.22)}
+#${LAUNCHPAD_ID} .lb-book-ctrl:disabled{opacity:.38;cursor:not-allowed}
+@keyframes lbBookOpen{from{opacity:0;transform:rotateY(-28deg) scale(.94)}to{opacity:1;transform:rotateY(0deg) scale(1)}}
+@keyframes lbBookFlipNext{0%{transform:rotateY(0deg);opacity:.95}50%{transform:rotateY(-92deg);opacity:1}100%{transform:rotateY(-180deg);opacity:0}}
+@keyframes lbBookFlipPrev{0%{transform:rotateY(-180deg);opacity:.95}50%{transform:rotateY(-88deg);opacity:1}100%{transform:rotateY(0deg);opacity:0}}
+@media (max-width:760px){#${LAUNCHPAD_ID} .lb-book-spread{grid-template-columns:1fr}#${LAUNCHPAD_ID} .lb-book-grid{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){#${LAUNCHPAD_ID} .lb-book-cover,#${LAUNCHPAD_ID} .lb-book-leaf{animation:none !important}}
+`;
+
+        const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
+        let prefs = { enabled: true, pos: null, minimized: false, pinnedKeys: [] };
+        let prefsLoaded = false;
+        let rootDoc = null;
+        let styleElRef = null;
+        let barEl = null;
+        let barMoveId = null;
+        let barUpId = null;
+        let dragState = null;
+        let launchpadEl = null;
+        let launchpadKeyHandler = null;
+        let launchpadSpread = 0;
+        let launchpadFlipDir = '';
+        let unsubKernel = null;
+        let refreshTimer = null;
+        let bootRetryTimer = null;
+        let bootRetryCount = 0;
+        let syncSeq = 0;
+        let destroyed = false;
+
+        const ensureHostDoc = async () => {
+            if (rootDoc && typeof rootDoc.createElement === 'function') return rootDoc;
+            const api = getLibraApiBridge();
+            try {
+                const d = api?.getRootDocument ? await Promise.resolve(api.getRootDocument()) : null;
+                rootDoc = (d && typeof d.createElement === 'function') ? d : null;
+            } catch (err) {
+                console.warn('[LIBRA] BookDock getRootDocument failed:', err?.message || err);
+                rootDoc = null;
+            }
+            return rootDoc;
+        };
+        const pluginDoc = () => getRootDoc();
+        const safeSetAttr = async (el, name, val) => {
+            if (!el || typeof el.setAttribute !== 'function') return;
+            try { await Promise.resolve(el.setAttribute(name, String(val ?? ''))); } catch (_) {}
+        };
+        const setText = async (el, txt) => {
+            if (!el) return;
+            const s = String(txt ?? '');
+            if (typeof el.setTextContent === 'function') await Promise.resolve(el.setTextContent(s)).catch(() => {});
+            else el.textContent = s;
+        };
+        const setStyleAttr = async (el, css) => {
+            if (!el) return;
+            const s = String(css ?? '');
+            if (typeof el.setStyleAttribute === 'function') await Promise.resolve(el.setStyleAttribute(s)).catch(() => {});
+            else await safeSetAttr(el, 'style', s);
+        };
+        const setStyleProp = async (el, prop, val) => {
+            if (!el) return;
+            if (typeof el.setStyle === 'function') await Promise.resolve(el.setStyle(prop, val)).catch(() => {});
+            else if (el.style) el.style[prop] = val;
+        };
+        const getRect = async (el) => {
+            if (!el) return prefs.pos ? { left: prefs.pos.x, top: prefs.pos.y } : { left: 18, top: 14 };
+            if (typeof el.getBoundingClientRect === 'function') {
+                const r = await Promise.resolve(el.getBoundingClientRect()).catch(() => null);
+                if (r && Number.isFinite(Number(r.left)) && Number.isFinite(Number(r.top))) return r;
+            }
+            return prefs.pos ? { left: prefs.pos.x, top: prefs.pos.y } : { left: 18, top: 14 };
+        };
+        const safeGetById = (d, id) => Promise.resolve(d?.getElementById?.(id)).catch(() => null);
+        const safeQuery = (d, sel) => Promise.resolve(d?.querySelector?.(sel)).catch(() => null);
+
+        const loadPrefs = async () => {
+            if (prefsLoaded) return prefs;
+            prefsLoaded = true;
+            const saved = await readStorageJson(BOOK_DOCK_STORAGE_KEY).catch(() => null);
+            if (saved && typeof saved === 'object') {
+                prefs = {
+                    enabled: saved.enabled !== false,
+                    pos: (saved.pos && Number.isFinite(Number(saved.pos.x)) && Number.isFinite(Number(saved.pos.y)))
+                        ? { x: Math.max(8, Number(saved.pos.x)), y: Math.max(8, Number(saved.pos.y)) }
+                        : null,
+                    minimized: Boolean(saved.minimized),
+                    pinnedKeys: Array.isArray(saved.pinnedKeys) ? saved.pinnedKeys.map(String).filter(Boolean).slice(0, 8) : []
+                };
+            }
+            return prefs;
+        };
+        const savePrefs = async () => {
+            await writeStorageJson(BOOK_DOCK_STORAGE_KEY, prefs).catch(() => false);
+        };
+
+        const resolveBarActions = () => {
+            const all = ExtensionKernel.listDockButtons();
+            const byKey = new Map(all.map(b => [b.key, b]));
+            const chosen = [];
+            const seen = new Set();
+            for (const pk of prefs.pinnedKeys) {
+                const hit = byKey.get(pk);
+                if (hit && !seen.has(hit.key)) { chosen.push(hit); seen.add(hit.key); }
+            }
+            for (const btn of all) {
+                if ((btn.placement === 'bar' || btn.placement === 'both') && !seen.has(btn.key)) {
+                    chosen.push(btn);
+                    seen.add(btn.key);
+                }
+            }
+            return chosen.slice(0, 3);
+        };
+
+        const runDockItem = async (extId, buttonId) => {
+            try {
+                const res = await ExtensionKernel.invokeDockButton(extId, buttonId, {});
+                if (res && res.openApp) await ExtensionKernel.openUiApp(res.openApp, {});
+                return res;
+            } catch (err) {
+                ActivityLog.fail(`플로팅바 실행 실패: ${err?.message || err}`);
+                return { ok: false, error: String(err?.message || err) };
+            }
+        };
+
+        const removeHostStyleAndBar = async () => {
+            const doc = rootDoc || await ensureHostDoc().catch(() => null);
+            if (!doc) { barEl = null; styleElRef = null; return; }
+            try {
+                const oldBar = (await safeQuery(doc, `[${BAR_ATTR}="root"]`)) || (await safeGetById(doc, BAR_ID)) || barEl;
+                if (oldBar) await Promise.resolve(oldBar.remove?.()).catch(() => {});
+            } catch (_) {}
+            try {
+                const oldSt = (await safeQuery(doc, `style[${BAR_ATTR}="css"]`)) || (await safeGetById(doc, BAR_STYLE_ID)) || styleElRef;
+                if (oldSt) await Promise.resolve(oldSt.remove?.()).catch(() => {});
+            } catch (_) {}
+            if (barMoveId && typeof doc.removeEventListener === 'function') {
+                try { await Promise.resolve(doc.removeEventListener('pointermove', barMoveId)); } catch (_) {}
+                barMoveId = null;
+            }
+            if (barUpId && typeof doc.removeEventListener === 'function') {
+                try { await Promise.resolve(doc.removeEventListener('pointerup', barUpId)); } catch (_) {}
+                barUpId = null;
+            }
+            barEl = null;
+            styleElRef = null;
+        };
+
+        const ensureHostDragListeners = async (doc) => {
+            if (!doc || typeof doc.addEventListener !== 'function' || barMoveId) return;
+            try {
+                barMoveId = await Promise.resolve(doc.addEventListener('pointermove', async (ev) => {
+                    const st = dragState;
+                    if (!st || !st.el) return;
+                    const dx = Number(ev?.clientX || 0) - st.startX;
+                    const dy = Number(ev?.clientY || 0) - st.startY;
+                    if (!st.moved && Math.hypot(dx, dy) > 4) st.moved = true;
+                    if (!st.moved) return;
+                    const nx = Math.max(8, Math.round(st.origX + dx));
+                    const ny = Math.max(8, Math.round(st.origY + dy));
+                    st.lastX = nx;
+                    st.lastY = ny;
+                    const now = Date.now();
+                    if (st.updating || (st.lastMoveAt && now - st.lastMoveAt < 16)) return;
+                    st.lastMoveAt = now;
+                    st.updating = true;
+                    try {
+                        if (!st.primed) {
+                            st.primed = true;
+                            await setStyleAttr(st.el, `${BAR_BASE_STYLE}left:0;top:0;transform:translate3d(${nx}px,${ny}px,0);`);
+                        } else {
+                            await setStyleProp(st.el, 'transform', `translate3d(${nx}px,${ny}px,0)`);
+                        }
+                    } finally {
+                        st.updating = false;
+                    }
+                }));
+                barUpId = await Promise.resolve(doc.addEventListener('pointerup', async () => {
+                    const st = dragState;
+                    if (!st) return;
+                    dragState = null;
+                    if (st.moved && typeof st.lastX === 'number') {
+                        prefs.pos = { x: st.lastX, y: st.lastY };
+                        await savePrefs();
+                    }
+                }));
+            } catch (_) {}
+        };
+
+        const syncBar = async () => {
+            const mySeq = ++syncSeq;
+            if (destroyed || libraMainUnloaded) return false;
+            await loadPrefs();
+            const doc = await ensureHostDoc();
+            if (!doc || typeof doc.createElement !== 'function') return false;
+            if (mySeq !== syncSeq || destroyed || libraMainUnloaded) return false;
+            if (!prefs.enabled) {
+                await removeHostStyleAndBar();
+                return false;
+            }
+            let styleEl = (await safeQuery(doc, `style[${BAR_ATTR}="css"]`)) || (await safeGetById(doc, BAR_STYLE_ID)) || styleElRef;
+            if (!styleEl) {
+                styleEl = await Promise.resolve(doc.createElement('style')).catch(() => null);
+                if (styleEl) {
+                    await safeSetAttr(styleEl, BAR_ATTR, 'css');
+                    await safeSetAttr(styleEl, 'id', BAR_STYLE_ID);
+                    await setText(styleEl, BAR_HOST_CSS);
+                    const head = (await safeQuery(doc, 'head')) || doc.head || (await safeQuery(doc, 'body')) || doc.body || doc;
+                    if (head?.appendChild) await Promise.resolve(head.appendChild(styleEl)).catch(() => {});
+                    styleElRef = styleEl;
+                }
+            }
+
+            const existing = (await safeQuery(doc, `[${BAR_ATTR}="root"]`)) || (await safeGetById(doc, BAR_ID)) || barEl;
+            if (existing) await Promise.resolve(existing.remove?.()).catch(() => {});
+
+            const bar = await Promise.resolve(doc.createElement('div')).catch(() => null);
+            if (!bar) return false;
+            await safeSetAttr(bar, BAR_ATTR, 'root');
+            await safeSetAttr(bar, 'id', BAR_ID);
+            const posCss = prefs.pos
+                ? `left:0;top:0;transform:translate3d(${prefs.pos.x}px,${prefs.pos.y}px,0);`
+                : 'right:18px;bottom:86px;';
+            await setStyleAttr(bar, `${BAR_BASE_STYLE}${posCss}`);
+
+            const mkBtn = async (labelHtml, cls, inlineCss, title, onClick) => {
+                const b = await Promise.resolve(doc.createElement('button')).catch(() => null);
+                if (!b) return null;
+                await safeSetAttr(b, 'type', 'button');
+                await safeSetAttr(b, 'class', cls);
+                if (title) await safeSetAttr(b, 'title', title);
+                await setStyleAttr(b, inlineCss || BTN_BASE_STYLE);
+                await setText(b, labelHtml);
+                if (typeof b.addEventListener === 'function') {
+                    await Promise.resolve(b.addEventListener('click', () => { void onClick(); })).catch(() => {});
+                }
+                await Promise.resolve(bar.appendChild?.(b)).catch(() => {});
+                return b;
+            };
+
+            const grip = await Promise.resolve(doc.createElement('span')).catch(() => null);
+            if (grip) {
+                await safeSetAttr(grip, 'class', 'lb-dock-grip');
+                await safeSetAttr(grip, 'title', '끌어서 플로팅바 이동');
+                await setStyleAttr(grip, GRIP_STYLE);
+                await setText(grip, '⋮⋮');
+                if (typeof grip.addEventListener === 'function') {
+                    await Promise.resolve(grip.addEventListener('pointerdown', async (ev) => {
+                        const rect = await getRect(bar);
+                        dragState = {
+                            el: bar,
+                            startX: Number(ev?.clientX || 0),
+                            startY: Number(ev?.clientY || 0),
+                            origX: Number(rect.left || (prefs.pos ? prefs.pos.x : 18)),
+                            origY: Number(rect.top || (prefs.pos ? prefs.pos.y : 14)),
+                            moved: false,
+                            primed: false,
+                            updating: false,
+                            lastMoveAt: 0
+                        };
+                    })).catch(() => {});
+                }
+                await Promise.resolve(bar.appendChild?.(grip)).catch(() => {});
+            }
+
+            await mkBtn('📖 책장', 'lb-dock-btn is-primary', BTN_PRIMARY_STYLE, '책장 런치패드 펼치기', () => openLaunchpad());
+
+            if (!prefs.minimized) {
+                const spine = await Promise.resolve(doc.createElement('span')).catch(() => null);
+                if (spine) {
+                    await safeSetAttr(spine, 'class', 'lb-dock-spine');
+                    await setStyleAttr(spine, SPINE_STYLE);
+                    await Promise.resolve(bar.appendChild?.(spine)).catch(() => {});
+                }
+
+                await mkBtn('⚖️', 'lb-dock-btn', BTN_BASE_STYLE, 'LIBRA 허브 열기', () => LibraGUI.open({}));
+
+                const barButtons = resolveBarActions();
+                for (const item of barButtons) {
+                    const text = `${item.icon || '🧩'} ${item.shortLabel || item.label}${item.badge ? ` (${item.badge})` : ''}`;
+                    const cls = `lb-dock-btn${item.active ? ' is-active' : ''}`;
+                    const b = await mkBtn(text, cls, item.active ? BTN_ACTIVE_STYLE : BTN_BASE_STYLE, `${item.extName}: ${item.title || item.label}`, () => runDockItem(item.extId, item.id));
+                    if (b) {
+                        await safeSetAttr(b, 'x-dock-ext', item.extId);
+                        await safeSetAttr(b, 'x-dock-id', item.id);
+                        await safeSetAttr(b, 'data-dock-ext', item.extId);
+                        await safeSetAttr(b, 'data-dock-id', item.id);
+                    }
+                }
+            }
+
+            await mkBtn(prefs.minimized ? '›' : '‹', 'lb-dock-fold', FOLD_STYLE, prefs.minimized ? '플로팅바 펼치기' : '플로팅바 접기', async () => {
+                prefs.minimized = !prefs.minimized;
+                await savePrefs();
+                await syncBar();
+            });
+
+            if (mySeq !== syncSeq || destroyed || libraMainUnloaded) {
+                await Promise.resolve(bar.remove?.()).catch(() => {});
+                return false;
+            }
+            const body = (await safeQuery(doc, 'body')) || doc.body || doc;
+            if (!body?.appendChild) return false;
+            await Promise.resolve(body.appendChild(bar)).catch(() => {});
+            barEl = bar;
+            await ensureHostDragListeners(doc);
+            return true;
+        };
+
+        const buildLaunchpadPages = () => {
+            const allDock = ExtensionKernel.listDockButtons();
+            const apps = ExtensionKernel.listUiAppsSync();
+            const appById = new Map(apps.map(a => [a.extensionId, a]));
+            const catalogItems = Installer.listCatalog ? [] : [];
+            void catalogItems;
+            const CORE_IDS = new Set(['libra.entity.core', 'libra.story.author', 'libra.world.core']);
+            const CORE_CARDS = [
+                { id: 'libra.entity.core', pluginName: 'libra_entity_core', icon: '👥', name: 'Entity Core', desc: '인물 연속성 · 관계 · 6대 판독' },
+                { id: 'libra.story.author', pluginName: 'libra_story_author_core', icon: '✍️', name: 'Story Author', desc: '서사 작가 · 감독 · 갈등 · 떡밥' },
+                { id: 'libra.world.core', pluginName: 'libra_world_core', icon: '🌍', name: 'World Core', desc: '지역 · 세계 규칙 · 세력 · 기한' }
+            ];
+
+            const tileHtml = (t) => {
+                const pinBtn = t.pinKey
+                    ? `<button type="button" class="lb-book-pin${t.pinned ? ' is-pinned' : ''}" data-book-pin="${escapeHtml(t.pinKey)}" title="${t.pinned ? '플로팅바에서 고정 해제' : '플로팅바에 고정'}">📌</button>`
+                    : '';
+                const attrs = t.kind === 'dock'
+                    ? `data-book-act="dock" data-ext="${escapeHtml(t.extId)}" data-btn="${escapeHtml(t.btnId)}"`
+                    : t.kind === 'app'
+                        ? `data-book-act="app" data-ext="${escapeHtml(t.extId)}"`
+                        : `data-book-act="core" data-act="${escapeHtml(t.coreAct)}" data-arg="${escapeHtml(t.coreArg || '')}"`;
+                return `<div class="lb-book-tile${t.active ? ' is-active' : ''}" ${attrs} role="button" tabindex="0">
+                    ${pinBtn}
+                    <div class="lb-book-ico">${escapeHtml(t.icon || '🧩')}</div>
+                    <div style="min-width:0;flex:1">
+                        <div class="lb-book-tname">${escapeHtml(t.title)}</div>
+                        <div class="lb-book-tdesc">${escapeHtml(t.subtitle || '')}</div>
+                    </div>
+                </div>`;
+            };
+
+            const pinnedSet = new Set(prefs.pinnedKeys);
+            const leftPageZero = `
+                <div class="lb-book-folio"><span>LIBRA 서재</span><span>I</span></div>
+                <div class="lb-book-grid">
+                    ${tileHtml({ kind: 'core', coreAct: 'hub', coreArg: 'home', icon: '⚖️', title: 'LIBRA 허브', subtitle: '홈 · 연결 · 설정 열기' })}
+                    ${tileHtml({ kind: 'core', coreAct: 'hub', coreArg: 'memory', icon: '❖', title: '장기기억 뷰어', subtitle: '턴 요약 · 에피소드 · 백업' })}
+                    ${tileHtml({ kind: 'core', coreAct: 'sync', icon: '↻', title: '지금 기억 동기화', subtitle: 'L0/L1 최신화 즉시 실행' })}
+                    ${tileHtml({ kind: 'core', coreAct: 'reset-pos', icon: '📍', title: '바 위치 초기화', subtitle: '플로팅바를 기본 위치로' })}
+                </div>
+                <div class="lb-book-folio" style="margin-top:8px"><span>3대 확장 코어</span><span>권장</span></div>
+                <div class="lb-book-grid">
+                    ${CORE_CARDS.map((c) => {
+                        const liveApp = appById.get(c.id);
+                        return liveApp
+                            ? tileHtml({ kind: 'app', extId: c.id, icon: c.icon, title: c.name, subtitle: `${c.desc} · 열기` })
+                            : tileHtml({ kind: 'core', coreAct: 'hub', coreArg: 'extensions', icon: c.icon, title: c.name, subtitle: '미설치 · 확장 탭에서 설치' });
+                    }).join('')}
+                </div>`;
+
+            const rightTiles = [];
+            for (const btn of allDock) {
+                rightTiles.push({
+                    kind: 'dock',
+                    extId: btn.extId,
+                    btnId: btn.id,
+                    icon: btn.icon,
+                    title: btn.label + (btn.badge ? ` (${btn.badge})` : ''),
+                    subtitle: `${btn.extName}${btn.category ? ` · ${btn.category}` : ''}`,
+                    active: btn.active,
+                    pinKey: btn.key,
+                    pinned: pinnedSet.has(btn.key) || btn.placement === 'bar' || btn.placement === 'both'
+                });
+            }
+            for (const app of apps) {
+                if (CORE_IDS.has(app.extensionId)) continue;
+                const alreadyDock = allDock.some(d => d.extId === app.extensionId && (d.id === 'open' || d.id === 'open-studio' || d.id === 'open-theme'));
+                if (!alreadyDock) {
+                    rightTiles.push({
+                        kind: 'app',
+                        extId: app.extensionId,
+                        icon: app.icon,
+                        title: app.title,
+                        subtitle: app.subtitle || '전용 화면 열기'
+                    });
+                }
+            }
+
+            const PER_PAGE = 6;
+            const spreads = [];
+            const firstRight = rightTiles.slice(0, PER_PAGE);
+            spreads.push({
+                left: leftPageZero,
+                right: `<div class="lb-book-folio"><span>퀵 액션 · 서브 플러그인</span><span>II</span></div>
+                    ${firstRight.length ? `<div class="lb-book-grid">${firstRight.map(tileHtml).join('')}</div>` : '<div class="lb-book-tdesc" style="padding:18px 4px">연결된 서브 플러그인 퀵 액션이 없습니다. 확장 탭에서 플러그인을 설치하면 여기에 책장 카드로 표시됩니다.</div>'}`
+            });
+
+            let offset = PER_PAGE;
+            let pageNum = 2;
+            while (offset < rightTiles.length) {
+                const lChunk = rightTiles.slice(offset, offset + PER_PAGE);
+                const rChunk = rightTiles.slice(offset + PER_PAGE, offset + PER_PAGE * 2);
+                const lRoman = ROMAN[pageNum] || String(pageNum + 1);
+                const rRoman = ROMAN[pageNum + 1] || String(pageNum + 2);
+                spreads.push({
+                    left: `<div class="lb-book-folio"><span>서브 플러그인</span><span>${lRoman}</span></div><div class="lb-book-grid">${lChunk.map(tileHtml).join('')}</div>`,
+                    right: rChunk.length
+                        ? `<div class="lb-book-folio"><span>서브 플러그인</span><span>${rRoman}</span></div><div class="lb-book-grid">${rChunk.map(tileHtml).join('')}</div>`
+                        : `<div class="lb-book-folio"><span>메모</span><span>${rRoman}</span></div><div class="lb-book-tdesc" style="padding:14px 4px">마지막 장입니다. 각 카드의 📌 아이콘을 누르면 플로팅바에 직접 고정할 수 있습니다.</div>`
+                });
+                offset += PER_PAGE * 2;
+                pageNum += 2;
+            }
+            return spreads;
+        };
+
+        const renderLaunchpad = () => {
+            if (!launchpadEl) return;
+            const spreads = buildLaunchpadPages();
+            if (launchpadSpread >= spreads.length) launchpadSpread = Math.max(0, spreads.length - 1);
+            const cur = spreads[launchpadSpread] || spreads[0];
+            const leafHtml = launchpadFlipDir ? `<div class="lb-book-leaf is-${launchpadFlipDir}"></div>` : '';
+            launchpadEl.innerHTML = `
+                <style>${LAUNCHPAD_CSS}</style>
+                <div class="lb-book-cover" role="dialog" aria-modal="true" aria-label="LIBRA 책장 런치패드">
+                    <div class="lb-book-ribbon" aria-hidden="true"></div>
+                    <div class="lb-book-hdr">
+                        <div class="lb-book-title">📖 LIBRA 책장 런치패드 <span class="lb-book-sub">Spread ${launchpadSpread + 1} / ${spreads.length}</span></div>
+                        <div style="display:flex;gap:6px">
+                            <button type="button" class="lb-book-ctrl" data-book-close="1">닫기 ✕</button>
+                        </div>
+                    </div>
+                    <div class="lb-book-spread">
+                        <div class="lb-book-page is-left">${cur.left}</div>
+                        <div class="lb-book-page is-right">${cur.right}</div>
+                        ${leafHtml}
+                    </div>
+                    <div class="lb-book-foot">
+                        <button type="button" class="lb-book-ctrl" data-book-page="prev"${launchpadSpread <= 0 ? ' disabled' : ''}>‹ 이전 장</button>
+                        <span>📌 버튼으로 플로팅바 고정 · ← / → 키로 책장 넘기기</span>
+                        <button type="button" class="lb-book-ctrl" data-book-page="next"${launchpadSpread >= spreads.length - 1 ? ' disabled' : ''}>다음 장 ›</button>
+                    </div>
+                </div>`;
+        };
+
+        const flipSpread = (dir) => {
+            const spreads = buildLaunchpadPages();
+            const nextIdx = dir === 'next' ? Math.min(spreads.length - 1, launchpadSpread + 1) : Math.max(0, launchpadSpread - 1);
+            if (nextIdx === launchpadSpread) return false;
+            launchpadSpread = nextIdx;
+            launchpadFlipDir = dir;
+            renderLaunchpad();
+            setTimeout(() => { launchpadFlipDir = ''; }, 440);
+            return true;
+        };
+
+        const closeLaunchpad = (options = {}) => {
+            const doc = pluginDoc();
+            if (launchpadEl) {
+                try { launchpadEl.remove(); } catch (_) {}
+                launchpadEl = null;
+            }
+            if (launchpadKeyHandler) {
+                try { doc?.removeEventListener?.('keydown', launchpadKeyHandler, true); } catch (_) {}
+                launchpadKeyHandler = null;
+            }
+            launchpadFlipDir = '';
+            if (options?.keepContainer !== true && !LibraGUI.isOpen() && !doc?.querySelector?.('.libra-ext-app-overlay')) {
+                try { void getLibraApiBridge()?.hideContainer?.(); } catch (_) {}
+            }
+            return true;
+        };
+
+        const openLaunchpad = async () => {
+            if (destroyed || libraMainUnloaded) return { ok: false };
+            await loadPrefs();
+            const doc = pluginDoc();
+            if (!doc) return { ok: true, headless: true, spreads: buildLaunchpadPages().length };
+            closeLaunchpad({ keepContainer: true });
+            const wrap = doc.createElement('div');
+            wrap.id = LAUNCHPAD_ID;
+            wrap.addEventListener('click', async (ev) => {
+                const t = ev?.target;
+                if (t === wrap || t?.closest?.('[data-book-close]')) { closeLaunchpad(); return; }
+                const pageBtn = t?.closest?.('[data-book-page]');
+                if (pageBtn) {
+                    const dir = pageBtn.getAttribute('data-book-page');
+                    if (dir === 'next' || dir === 'prev') flipSpread(dir);
+                    return;
+                }
+                const pinNode = t?.closest?.('[data-book-pin]');
+                if (pinNode) {
+                    ev?.stopPropagation?.();
+                    const key = pinNode.getAttribute('data-book-pin') || '';
+                    if (key) {
+                        const idx = prefs.pinnedKeys.indexOf(key);
+                        if (idx >= 0) prefs.pinnedKeys.splice(idx, 1);
+                        else prefs.pinnedKeys.push(key);
+                        await savePrefs();
+                        renderLaunchpad();
+                        await syncBar();
+                    }
+                    return;
+                }
+                const tile = t?.closest?.('[data-book-act]');
+                if (!tile) return;
+                const kind = tile.getAttribute('data-book-act');
+                if (kind === 'dock') {
+                    const extId = tile.getAttribute('data-ext') || '';
+                    const btnId = tile.getAttribute('data-btn') || '';
+                    closeLaunchpad();
+                    await runDockItem(extId, btnId);
+                } else if (kind === 'app') {
+                    const extId = tile.getAttribute('data-ext') || '';
+                    closeLaunchpad({ keepContainer: true });
+                    await ExtensionKernel.openUiApp(extId, {});
+                } else if (kind === 'core') {
+                    const act = tile.getAttribute('data-act') || '';
+                    const arg = tile.getAttribute('data-arg') || '';
+                    if (act === 'hub') {
+                        closeLaunchpad({ keepContainer: true });
+                        await LibraGUI.open({ page: arg || 'home' });
+                    } else if (act === 'sync') {
+                        closeLaunchpad();
+                        await LongTermMemory.syncNow({});
+                    } else if (act === 'reset-pos') {
+                        await resetPosition();
+                        renderLaunchpad();
+                    }
+                }
+            });
+            launchpadKeyHandler = (ev) => {
+                if (ev?.key === 'Escape') { closeLaunchpad(); return; }
+                if (ev?.key === 'ArrowRight') flipSpread('next');
+                if (ev?.key === 'ArrowLeft') flipSpread('prev');
+            };
+            try { doc.addEventListener?.('keydown', launchpadKeyHandler, true); } catch (_) {}
+            doc.body.appendChild(wrap);
+            launchpadEl = wrap;
+            launchpadSpread = 0;
+            launchpadFlipDir = '';
+            renderLaunchpad();
+            try { await getLibraApiBridge()?.showContainer?.('fullscreen'); } catch (_) {}
+            return { ok: true, spread: launchpadSpread, totalSpreads: buildLaunchpadPages().length };
+        };
+
+        const setPosition = async (x, y) => {
+            await loadPrefs();
+            prefs.pos = { x: Math.max(8, Math.round(Number(x || 18))), y: Math.max(8, Math.round(Number(y || 14))) };
+            await savePrefs();
+            await syncBar();
+            return { ...prefs.pos };
+        };
+
+        const resetPosition = async () => {
+            await loadPrefs();
+            prefs.pos = null;
+            prefs.minimized = false;
+            await savePrefs();
+            await syncBar();
+            return true;
+        };
+
+        const setEnabled = async (on) => {
+            await loadPrefs();
+            prefs.enabled = Boolean(on);
+            await savePrefs();
+            await syncBar();
+            return prefs.enabled;
+        };
+
+        const scheduleRefresh = () => {
+            if (destroyed || libraMainUnloaded) return;
+            if (refreshTimer) clearTimeout(refreshTimer);
+            refreshTimer = setTimeout(() => {
+                refreshTimer = null;
+                void syncBar();
+                if (launchpadEl) renderLaunchpad();
+            }, 40);
+        };
+
+        const scheduleBootRetry = () => {
+            if (destroyed || libraMainUnloaded || bootRetryTimer || bootRetryCount >= 5) return;
+            const delays = [1000, 2500, 5000, 8000, 12000];
+            const waitMs = delays[bootRetryCount] || 5000;
+            bootRetryCount += 1;
+            bootRetryTimer = trackTimeout(async () => {
+                bootRetryTimer = null;
+                if (destroyed || libraMainUnloaded || !prefs.enabled) return;
+                const ok = await syncBar().catch(() => false);
+                if (!ok && prefs.enabled) scheduleBootRetry();
+            }, waitMs);
+        };
+
+        const mount = async () => {
+            if (destroyed || libraMainUnloaded) return false;
+            await loadPrefs();
+            if (!unsubKernel) unsubKernel = ExtensionKernel.subscribe(() => scheduleRefresh());
+            const ok = await syncBar();
+            if (!ok && prefs.enabled) scheduleBootRetry();
+            return ok;
+        };
+
+        const destroy = async () => {
+            destroyed = true;
+            if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+            if (bootRetryTimer) { clearTrackedTimeout(bootRetryTimer); bootRetryTimer = null; }
+            try { unsubKernel?.(); } catch (_) {}
+            unsubKernel = null;
+            closeLaunchpad({ keepContainer: true });
+            await removeHostStyleAndBar();
+        };
+
+        return Object.freeze({
+            mount,
+            destroy,
+            refresh: () => syncBar(),
+            openLaunchpad,
+            closeLaunchpad,
+            flipSpread,
+            setPosition,
+            resetPosition,
+            setEnabled,
+            invoke: runDockItem,
+            listButtons: () => ExtensionKernel.listDockButtons(),
+            getState: () => ({
+                enabled: prefs.enabled,
+                mounted: Boolean(barEl),
+                hasHostDom: Boolean(rootDoc),
+                pos: prefs.pos ? { ...prefs.pos } : null,
+                minimized: prefs.minimized,
+                pinnedKeys: prefs.pinnedKeys.slice(),
+                launchpadOpen: Boolean(launchpadEl),
+                spread: launchpadSpread
+            })
+        });
+    })();
+
+
+    // ══════════════════════════════════════════════════════════════
     // [BOOT] Registration, public API and lifecycle
     // ══════════════════════════════════════════════════════════════
     const LIBRA_GUI_BOOT_STATE = { setting: false, chat: false, hamburger: false };
@@ -12795,6 +15754,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         try { MemorySync.cancelAll(); } catch (_) {}
         try { LibraGUI.close(); } catch (_) {}
         try { await LinkBridge.stop(reason); } catch (_) {}
+        try { await LibraBookDock.destroy(); } catch (_) {}
         try { await ExtensionKernel.cleanupAll({ reason }); } catch (_) {}
         runtimeTimers.forEach(h => clearTimeout(h));
         runtimeTimers.clear();
@@ -12851,7 +15811,30 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             }),
             SourceFilter: Object.freeze({
                 getTags: () => CORE_CONFIG.memory.sourceIgnoreTags.slice(),
-                setTags: (tags) => ConfigStore.update({ memory: { sourceIgnoreTags: normalizeSourceIgnoreTags(tags) } }),
+                setTags: (tags) => {
+                    const normTags = normalizeSourceIgnoreTags(tags);
+                    let nextRules = null;
+                    if (CORE_CONFIG.memory.sourceRules && typeof CORE_CONFIG.memory.sourceRules === 'object') {
+                        const prev = CORE_CONFIG.memory.sourceRules;
+                        const objEntries = (prev.ignoredTags || []).filter(x => typeof x === 'object');
+                        try { nextRules = normalizeSourceRules({ ...prev, ignoredTags: [...normTags, ...objEntries] }); } catch (_) {}
+                    }
+                    return ConfigStore.update({ memory: { sourceIgnoreTags: normTags, sourceRules: nextRules } });
+                },
+                getRules: () => resolveEffectiveSourceRules({ sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags }),
+                setRules: (rules) => {
+                    const norm = normalizeSourceRules(rules);
+                    return ConfigStore.update({ memory: { sourceRules: norm, sourceIgnoreTags: norm.ignoredTags.filter(x => typeof x === 'string') } });
+                },
+                resetRules: () => {
+                    const def = defaultSourceRules();
+                    return ConfigStore.update({ memory: { sourceRules: null, sourceIgnoreTags: [...DEFAULT_SOURCE_IGNORE_TAGS] } }).then(() => def);
+                },
+                defaultRules: defaultSourceRules,
+                normalizeRules: normalizeSourceRules,
+                inferTag: inferSourceTag,
+                project: projectSourceRules,
+                scanChat: scanChatSourceTags,
                 cleanText: LibraDbMemoryEngine.cleanSourceText,
                 normalizeTags: normalizeSourceIgnoreTags
             }),
@@ -12859,11 +15842,12 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             Embedding: EmbeddingConnection,
             Extensions: ExtensionKernelPublic,
             Installer,
+            BookDock: LibraBookDock,
             GUI: Object.freeze({ open: (page) => LibraGUI.open({ page }), close: () => LibraGUI.close(), isOpen: () => LibraGUI.isOpen() }),
             Activity: Object.freeze({ list: (n) => ActivityLog.list(n) }),
             SelfCheck: runSelfCheck,
             DbMemoryEngine: LibraDbMemoryEngine,
-            _internal: Object.freeze({ ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, LibraGUI, CORE_CONFIG, MemoryState })
+            _internal: Object.freeze({ ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, LibraGUI, LibraBookDock, CORE_CONFIG, MemoryState })
         });
 
         beforeRequestReplacer = RequestPipeline.beforeRequest;
@@ -12874,6 +15858,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 
         await LinkBridge.start();
         await ExtensionKernel.bootPending();
+        await LibraBookDock.mount().catch((err) => { console.warn('[LIBRA] BookDock mount failed:', err?.message || err); return false; });
         scheduleGuiBootstrap();
         try { api?.onUnload?.(() => cleanupRuntime({ reason: 'unload' })); } catch (_) {}
 

@@ -198,6 +198,8 @@
           const localServices = new Map();
           const trackedKeys = new Map();
           const statusListeners = new Set();
+          const dockButtons = new Map();
+          let dockSeq = 0;
           let seq = 0;
           let connected = false;
           let registering = false;
@@ -320,7 +322,36 @@
                   }
                   return copied;
               };
-              return Object.freeze({ getItem, setItem, removeItem, cloneScope, flush: async () => true });
+              const exportScope = async (scope = null) => {
+                  if (!caps.has('storage:scoped')) return {};
+                  const s = scopeOf(scope);
+                  const out = {};
+                  for (const k of await listKeys(s)) {
+                      const v = await getItem(k, s);
+                      if (v !== null && v !== undefined) out[k] = v;
+                  }
+                  return out;
+              };
+              const importScope = async (scope = null, entries = {}, mode = 'restore') => {
+                  if (!caps.has('storage:scoped')) return 0;
+                  const s = scopeOf(scope);
+                  const src = entries && typeof entries === 'object' && !Array.isArray(entries) ? entries : {};
+                  if (mode === 'restore') {
+                      for (const existingKey of await listKeys(s)) {
+                          if (!Object.prototype.hasOwnProperty.call(src, existingKey)) {
+                              await removeItem(existingKey, s);
+                          }
+                      }
+                  }
+                  let written = 0;
+                  for (const [k, v] of Object.entries(src)) {
+                      if (!k || v === undefined) continue;
+                      await setItem(k, v, s);
+                      written += 1;
+                  }
+                  return written;
+              };
+              return Object.freeze({ getItem, setItem, removeItem, cloneScope, exportScope, importScope, flush: async () => true });
           })();
 
           // ── Live AI activity: every llm.call is tracked so the app can show what is being analysed ──
@@ -742,6 +773,23 @@
               schema: () => (Array.isArray(manifest.settings) ? manifest.settings : (manifest.argsSchema || [])).map(f => ({ ...f }))
           });
 
+          const normalizeDockSpec = (spec = {}) => {
+              const id = String(spec.id || `dock_${++dockSeq}`).trim();
+              return {
+                  id,
+                  label: String(spec.label || id).trim(),
+                  shortLabel: String(spec.shortLabel || spec.label || id).trim(),
+                  icon: String(spec.icon || '🧩').trim(),
+                  placement: spec.placement === 'bar' || spec.placement === 'both' ? spec.placement : 'launchpad',
+                  category: String(spec.category || '').trim(),
+                  order: Number.isFinite(Number(spec.order)) ? Number(spec.order) : 50,
+                  badge: spec.badge !== undefined && spec.badge !== null ? String(spec.badge) : '',
+                  active: spec.active === true,
+                  title: String(spec.title || spec.label || '').trim()
+              };
+          };
+          const serializeDockButtons = () => [...dockButtons.values()].map(b => ({ ...b.spec }));
+
           const sdk = Object.freeze({
               apiVersion: '3.0',
               transport: 'link',
@@ -796,6 +844,26 @@
                       appSpec = { ...spec };
                       return () => { appSpec = null; };
                   },
+                  registerDockButton: (spec = {}) => {
+                      if (!caps.has('ui:slot')) throw makeError(`Capability denied for ${extId}: ui:slot`, 'CAPABILITY_DENIED');
+                      const meta = normalizeDockSpec(spec);
+                      dockButtons.set(meta.id, { spec: meta, onClick: typeof spec.onClick === 'function' ? spec.onClick : null });
+                      if (connected) void request('dock.register', [meta], 4000).catch(() => {});
+                      return () => {
+                          dockButtons.delete(meta.id);
+                          if (connected) void request('dock.unregister', [meta.id], 4000).catch(() => {});
+                      };
+                  },
+                  updateDockButton: (id, patch = {}) => {
+                      const bid = String(id || '').trim();
+                      const cur = dockButtons.get(bid);
+                      if (!cur) return false;
+                      const merged = normalizeDockSpec({ ...cur.spec, ...patch, id: bid });
+                      cur.spec = merged;
+                      if (typeof patch.onClick === 'function') cur.onClick = patch.onClick;
+                      if (connected) void request('dock.update', [bid, merged], 4000).catch(() => {});
+                      return true;
+                  },
                   openApp: async (_target, ctx = {}) => appShell.open(await resolveCtxScope(ctx)),
                   closeApp: () => appShell.close(),
                   openHub: (page = '') => request('ui.openHub', [page])
@@ -840,7 +908,7 @@
                   accent: appSpec.accent || '#d9b26a',
                   order: Number.isFinite(Number(appSpec.order)) ? Number(appSpec.order) : 50
               } : (manifest.app || null);
-              return toTransferable({ ...manifest, pluginName, hooks: hookList, app });
+              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons() });
           };
           const applyRegistration = (res) => {
               coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL };
@@ -917,6 +985,29 @@
                   const results = [];
                   for (const fn of list) results.push(toTransferable(await fn({ from: msg?.from, channel: msg?.channel, payload: msg?.payload })));
                   return { delivered: list.length, results };
+              },
+              'storage.exportScope': async ([scopeId]) => ({
+                  ok: true,
+                  scopeId: String(scopeId || currentScope || 'global'),
+                  entries: await storageApi.exportScope(scopeId)
+              }),
+              'storage.importScope': async ([scopeId, entries, mode]) => {
+                  const targetScope = String(scopeId || currentScope || 'global');
+                  const written = await storageApi.importScope(targetScope, entries || {}, mode || 'restore');
+                  const h = await ensureHooks();
+                  if (typeof h?.onChatCopied === 'function') {
+                      try { await h.onChatCopied({ scopeId: targetScope, sourceScopeId: '', reason: 'backup-restore' }); } catch (_) {}
+                  }
+                  return { ok: true, scopeId: targetScope, written };
+              },
+              'dock.invoke': async ([buttonId, ctx]) => {
+                  const entry = dockButtons.get(String(buttonId || '').trim());
+                  if (!entry) return { ok: false, reason: 'dock_button_not_found' };
+                  if (typeof entry.onClick === 'function') {
+                      const res = await entry.onClick(ctx || {});
+                      return res === undefined ? { ok: true } : toTransferable(res);
+                  }
+                  return { ok: true };
               }
           };
           const onMessage = (message, meta = {}) => {
@@ -960,6 +1051,7 @@
               for (const fn of unloads.slice().reverse()) { try { await fn({ reason }); } catch (_) {} }
               try { await hooks?.cleanup?.(); } catch (_) {}
               try { await appShell.close(); } catch (_) {}
+              dockButtons.clear();
               try { await api()?.removePluginChannelListener?.(CHANNEL, listener); } catch (_) {}
           };
 
@@ -1003,6 +1095,13 @@
     .vd-play1{padding:2px 9px;font-size:11px}
     .vd-engine{font-size:12.5px;color:#9aa2b3}
     .vd-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .vd-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+    .vd-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#aab2c3}
+    .vd-preset{padding:5px 10px;font-size:11.5px}
+    .vd-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;border:1px solid #2e3545;color:#cbd5e1;background:#141925}
+    .vd-pill.is-tag{border-color:#6366f1;color:#c7d2fe}
+    .vd-status{padding:8px 11px;border-radius:9px;border:1px solid #2a3142;background:#101520;font-size:12px;color:#cbd5e1}
+    .vd-status.is-err{border-color:#5b2d35;color:#fca5a5;background:#1f1215}
   `;
 
   const getHostApi = () => (typeof risuai !== 'undefined' && risuai) || (typeof Risuai !== 'undefined' && Risuai) || null;
@@ -1016,6 +1115,228 @@
       h = Math.imul(h, 16777619);
     }
     return (h >>> 0).toString(16);
+  };
+
+  // ── RisuStand Voice API Providers, Endpoint Presets, Builtin Voices & Model Specs ──
+  const TTS_PROVIDER_META = Object.freeze({
+    webspeech: { label: '브라우저 Web Speech (무료 내장)', apiUrl: '', model: '', kind: 'webspeech', isLocal: true },
+    fish_local: { label: 'Fish Speech 로컬 (/v1/tts)', apiUrl: 'http://127.0.0.1:8080/v1/tts', model: 's2-pro', kind: 'fish', isLocal: true },
+    openai_compat_local: { label: 'OpenAI 호환 로컬 허브 (Qwen3-TTS / LocalAI / vLLM-Omni)', apiUrl: 'http://127.0.0.1:8881/v1/audio/speech', model: 'tts-1', kind: 'openai_compat', isLocal: true },
+    fish_cloud: { label: 'Fish Audio Cloud (상용 · api.fish.audio)', apiUrl: 'https://api.fish.audio/v1/tts', model: 's2-pro', kind: 'fish', isLocal: false },
+    openai_compat_cloud: { label: 'OpenAI 호환 TTS (gpt-4o-mini-tts 등)', apiUrl: 'https://api.openai.com/v1/audio/speech', model: 'gpt-4o-mini-tts', kind: 'openai_compat', isLocal: false },
+  });
+
+  const canonicalProvider = (raw) => {
+    const p = String(raw || 'webspeech').trim().toLowerCase();
+    if (p === 'openai' || p === 'openai_compat') return 'openai_compat_cloud';
+    if (TTS_PROVIDER_META[p]) return p;
+    return 'webspeech';
+  };
+
+  const ENDPOINT_PRESETS = Object.freeze([
+    { id: 'fish_local_8081', label: 'Fish Speech S2-Pro 로컬 (127.0.0.1:8081)', provider: 'fish_local', apiUrl: 'http://127.0.0.1:8081/v1/tts', model: 's2-pro', fishTagStyle: 'brackets' },
+    { id: 'fish_local_8080', label: 'Fish Speech 로컬 기본 (127.0.0.1:8080)', provider: 'fish_local', apiUrl: 'http://127.0.0.1:8080/v1/tts', model: 's2-pro', fishTagStyle: 'brackets' },
+    { id: 'localai_8080', label: 'LocalAI 로컬 허브 (127.0.0.1:8080)', provider: 'openai_compat_local', apiUrl: 'http://127.0.0.1:8080/v1/audio/speech', model: 'fish-speech-s2-pro', fishTagStyle: 'none' },
+    { id: 'qwen3_8881', label: 'Qwen3-TTS FastAPI 로컬 (127.0.0.1:8881)', provider: 'openai_compat_local', apiUrl: 'http://127.0.0.1:8881/v1/audio/speech', model: 'tts-1', fishTagStyle: 'none' },
+    { id: 'vllm_8000', label: 'vLLM-Omni / TTS-WebUI 로컬 (127.0.0.1:8000)', provider: 'openai_compat_local', apiUrl: 'http://127.0.0.1:8000/v1/audio/speech', model: 'fishaudio/s2-pro', fishTagStyle: 'none' },
+    { id: 'fish_cloud', label: 'Fish Audio Cloud (api.fish.audio)', provider: 'fish_cloud', apiUrl: 'https://api.fish.audio/v1/tts', model: 's2-pro', fishTagStyle: 'brackets' },
+    { id: 'openai_cloud', label: 'OpenAI TTS (gpt-4o-mini-tts)', provider: 'openai_compat_cloud', apiUrl: 'https://api.openai.com/v1/audio/speech', model: 'gpt-4o-mini-tts', fishTagStyle: 'none' },
+  ]);
+
+  const OPENAI_BUILTIN_VOICES = Object.freeze([
+    { id: 'alloy', label: 'Alloy · 중성/균형 (OpenAI)', gender: 'neutral' },
+    { id: 'ash', label: 'Ash · 남성/차분 (OpenAI)', gender: 'male' },
+    { id: 'ballad', label: 'Ballad · 남성/부드러움 (OpenAI)', gender: 'male' },
+    { id: 'coral', label: 'Coral · 여성/따뜻함 (OpenAI)', gender: 'female' },
+    { id: 'echo', label: 'Echo · 남성/중저음 (OpenAI)', gender: 'male' },
+    { id: 'fable', label: 'Fable · 중성/서사적 (OpenAI)', gender: 'neutral' },
+    { id: 'nova', label: 'Nova · 여성/밝고 선명 (OpenAI)', gender: 'female' },
+    { id: 'onyx', label: 'Onyx · 남성/낮고 중후 (OpenAI)', gender: 'male' },
+    { id: 'sage', label: 'Sage · 여성/지적·차분 (OpenAI)', gender: 'female' },
+    { id: 'shimmer', label: 'Shimmer · 여성/맑고 부드러움 (OpenAI)', gender: 'female' },
+    { id: 'verse', label: 'Verse · 남성/표현력 (OpenAI)', gender: 'male' },
+  ]);
+
+  const QWEN_BUILTIN_VOICES = Object.freeze([
+    { id: 'Sohee', label: 'Sohee · 소희 / 한국어 여성 (Qwen3)', gender: 'female' },
+    { id: 'Vivian', label: 'Vivian · 여성 (Qwen3)', gender: 'female' },
+    { id: 'Serena', label: 'Serena · 여성 (Qwen3)', gender: 'female' },
+    { id: 'Ono_Anna', label: 'Ono_Anna · 일본어 여성 (Qwen3)', gender: 'female' },
+    { id: 'Ryan', label: 'Ryan · 남성 (Qwen3)', gender: 'male' },
+    { id: 'Aiden', label: 'Aiden · 남성 (Qwen3)', gender: 'male' },
+    { id: 'Dylan', label: 'Dylan · 남성 (Qwen3)', gender: 'male' },
+    { id: 'Uncle_Fu', label: 'Uncle_Fu · 중년 남성 (Qwen3)', gender: 'male' },
+    { id: 'Eric', label: 'Eric · 남성 (Qwen3)', gender: 'male' },
+  ]);
+
+  const FISH_S1_TAGS = new Set([
+    'angry', 'sad', 'disdainful', 'excited', 'surprised', 'satisfied', 'anxious', 'delighted', 'scared', 'worried',
+    'indifferent', 'upset', 'impatient', 'nervous', 'guilty', 'scornful', 'frustrated', 'depressed', 'panicked',
+    'furious', 'empathetic', 'embarrassed', 'reluctant', 'disgusted', 'moved', 'proud', 'relaxed', 'grateful',
+    'confident', 'interested', 'curious', 'confused', 'joyful', 'whispering', 'shouting', 'soft tone', 'sighing',
+    'laughing', 'chuckling', 'sobbing', 'panting',
+  ]);
+
+  const FISH_S1_ALIASES = Object.freeze({
+    happy: 'joyful', cheerful: 'joyful', playful: 'delighted', soft: 'soft tone', gentle: 'soft tone',
+    softly: 'soft tone', affectionate: 'empathetic', shy: 'embarrassed', calm: 'relaxed', tired: 'relaxed',
+    quiet: 'whispering', fearful: 'scared', hesitant: 'reluctant', sarcastic: 'scornful', cold: 'indifferent',
+    crying: 'sobbing', breathless: 'panting', melancholic: 'depressed', serious: 'confident',
+  });
+
+  const SPEECH_MODEL_SPECS = Object.freeze({
+    fish_s2: {
+      id: 'fish_s2',
+      label: 'Fish Audio S2 ([대괄호] 감정·발성 태그)',
+      deliveryMode: 'inline_tag',
+      tagSyntax: 'brackets',
+      voiceGroup: 'fish',
+      llmGuide: 'Target TTS model is Fish Audio S2 ([tag] bracket cues). Include `"toneTag"` (1-2 short English cues e.g. "playful", "whispering", "sighing", "soft tone") WITHOUT brackets; never embed [tag] in text.'
+    },
+    fish_s1: {
+      id: 'fish_s1',
+      label: 'Fish Audio S1 ((소괄호) 감정·발성 태그)',
+      deliveryMode: 'inline_tag',
+      tagSyntax: 'parens',
+      voiceGroup: 'fish',
+      llmGuide: 'Target TTS model is Fish Audio S1 ((tag) parenthesis cues). Include `"toneTag"` strictly from Fish S1 vocabulary (e.g. "joyful", "relaxed", "soft tone", "whispering", "sighing") WITHOUT parentheses.'
+    },
+    fish_plain: {
+      id: 'fish_plain',
+      label: 'Fish Audio (태그 삽입 비활성)',
+      deliveryMode: 'none',
+      tagSyntax: 'none',
+      voiceGroup: 'fish',
+      llmGuide: 'Inline tags are disabled. Do NOT put [tag] or (tag) in text; keep `"toneTag"` simple for metadata.'
+    },
+    openai_tts: {
+      id: 'openai_tts',
+      label: 'OpenAI TTS (instructions 발성·연기 지시문)',
+      deliveryMode: 'instruction',
+      tagSyntax: 'instruction',
+      voiceGroup: 'openai',
+      llmGuide: 'Target TTS model is OpenAI TTS (uses `instructions`, never bracket tags). Add concise 1-sentence English voice acting direction in `"instruction"` describing tone, emotion, and pace.'
+    },
+    qwen3_tts: {
+      id: 'qwen3_tts',
+      label: 'Qwen3-TTS (instructions 감정·말투 지시문)',
+      deliveryMode: 'instruction',
+      tagSyntax: 'instruction',
+      voiceGroup: 'qwen',
+      llmGuide: 'Target TTS model is Qwen3-TTS (/v1/audio/speech with `instructions`). Add concise natural-language vocal direction in `"instruction"` (Korean or English); never put [tag] in text.'
+    },
+    webspeech: {
+      id: 'webspeech',
+      label: '브라우저 Web Speech',
+      deliveryMode: 'none',
+      tagSyntax: 'none',
+      voiceGroup: 'webspeech',
+      llmGuide: 'Assign concise speaker and emotion labels.'
+    }
+  });
+
+  const resolveSpeechModelSpec = (cfg = {}) => {
+    const prov = canonicalProvider(cfg.provider);
+    if (prov === 'webspeech') return SPEECH_MODEL_SPECS.webspeech;
+    const meta = TTS_PROVIDER_META[prov];
+    const model = String(cfg.ttsModel || cfg.model || meta.model || '').trim().toLowerCase();
+    const tagStyle = String(cfg.fishTagStyle || 'brackets').trim().toLowerCase();
+    if (meta.kind === 'fish') {
+      if (tagStyle === 'none') return SPEECH_MODEL_SPECS.fish_plain;
+      const isS1 = model === 's1' || model.startsWith('s1 ') || model.startsWith('s1-') || model.includes('speech-1');
+      if (tagStyle === 'parens' || isS1) return SPEECH_MODEL_SPECS.fish_s1;
+      return SPEECH_MODEL_SPECS.fish_s2;
+    }
+    return prov === 'openai_compat_cloud' ? SPEECH_MODEL_SPECS.openai_tts : SPEECH_MODEL_SPECS.qwen3_tts;
+  };
+
+  const sanitizeModelToneTag = (rawTag, spec) => {
+    let s = String(rawTag || '').trim().replace(/^[[(]+|[\])]+$/g, '').trim();
+    if (!s) return '';
+    if (s.includes(',')) s = s.split(',')[0].trim();
+    s = s.slice(0, 40).trim();
+    if (!s) return '';
+    if (spec?.id === 'fish_s1') {
+      const lower = s.toLowerCase();
+      if (FISH_S1_ALIASES[lower]) return FISH_S1_ALIASES[lower];
+      if (FISH_S1_TAGS.has(lower)) return lower;
+      return lower;
+    }
+    return s;
+  };
+
+  const formatFishTaggedText = (text, toneTags = [], fishTagStyle = 'brackets') => {
+    const clean = String(text || '').trim();
+    if (!clean) return '';
+    if (fishTagStyle === 'none' || !Array.isArray(toneTags) || !toneTags.length) return clean;
+    if (/^(?:\[[^\]]+\]|\([^)]+\))/.test(clean)) return clean;
+    const list = toneTags
+      .map(t => String(t || '').trim().replace(/^[[(]+|[\])]+$/g, '').trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    if (!list.length) return clean;
+    const prefix = list.map(t => (fishTagStyle === 'parens' ? `(${t})` : `[${t}]`)).join('');
+    return `${prefix} ${clean}`;
+  };
+
+  const normalizeTtsEndpointUrl = (rawUrl, provider = 'fish_local') => {
+    const raw = String(rawUrl || '').trim();
+    if (!raw) return '';
+    const candidate = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+    try {
+      const u = new URL(candidate);
+      const prov = canonicalProvider(provider);
+      const meta = TTS_PROVIDER_META[prov] || TTS_PROVIDER_META.fish_local;
+      const suffix = meta.kind === 'fish' ? '/v1/tts' : '/v1/audio/speech';
+      const tail = meta.kind === 'fish' ? '/tts' : '/audio/speech';
+      const p = u.pathname.replace(/\/+$/, '');
+      u.pathname = !p || p === '/' ? suffix : (p === '/v1' ? `/v1${tail}` : p);
+      return u.toString();
+    } catch (_) {
+      return raw.replace(/\/+$/, '');
+    }
+  };
+
+  const deriveEndpointRoots = (resolvedEndpoint) => {
+    try {
+      const u = new URL(resolvedEndpoint);
+      const origin = u.origin;
+      const p = u.pathname.replace(/\/+$/, '');
+      let v1Base = `${origin}/v1`;
+      if (p.endsWith('/v1/audio/speech')) v1Base = `${origin}${p.slice(0, -'/audio/speech'.length)}`;
+      else if (p.endsWith('/v1/tts')) v1Base = `${origin}${p.slice(0, -'/tts'.length)}`;
+      else if (p.endsWith('/audio/speech')) v1Base = `${origin}${p.slice(0, -'/audio/speech'.length)}`;
+      else if (p.endsWith('/tts')) v1Base = `${origin}${p.slice(0, -'/tts'.length)}`;
+      else if (p && p !== '/') v1Base = `${origin}${p}`;
+      return { origin, v1Base };
+    } catch (_) {
+      const s = String(resolvedEndpoint || '').replace(/\/+$/, '');
+      return { origin: s, v1Base: `${s}/v1` };
+    }
+  };
+
+  const formatToMime = (fmt) => (fmt === 'wav' ? 'audio/wav' : (fmt === 'opus' ? 'audio/ogg' : 'audio/mpeg'));
+
+  const detectAudioMimeFromBytes = (buf, fallbackFormat = 'mp3') => {
+    const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf || []);
+    if (bytes.length >= 4) {
+      if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) return 'audio/wav'; // RIFF
+      if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) return 'audio/ogg'; // OggS
+      if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) return 'audio/flac'; // fLaC
+      if ((bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) return 'audio/mpeg';
+    }
+    return formatToMime(fallbackFormat);
+  };
+
+  const isLikelyJsonOrHtmlError = (buf, contentType = '') => {
+    const ct = String(contentType || '').toLowerCase();
+    if (ct.includes('application/json') || ct.includes('text/html') || ct.startsWith('text/plain')) return true;
+    const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf || []);
+    if (!bytes.length) return true;
+    let head = '';
+    for (let i = 0; i < Math.min(64, bytes.length); i += 1) head += String.fromCharCode(bytes[i]);
+    const tr = head.trimStart();
+    return tr.startsWith('{') || tr.startsWith('<html') || tr.startsWith('<!DOCTYPE');
   };
 
   const cleanForSpeech = (raw = '') => String(raw || '')
@@ -1042,6 +1363,12 @@
     neutral: '보통', calm: '차분', conversational: '대화', urgent: '다급', hesitant: '망설임', tense: '긴장', whisper: '속삭임',
     anxious: '불안', angry: '분노', sad: '슬픔', happy: '기쁨', excited: '들뜸', fearful: '두려움', afraid: '두려움', gentle: '다정',
     cold: '냉담', playful: '장난', serious: '진지', worried: '걱정', surprised: '놀람', determined: '결연', soft: '부드러움', shy: '수줍음',
+  };
+  const EMOTION_TO_TONE = {
+    '차분': 'calm', '보통': 'calm', '대화': 'soft tone', '다급': 'urgent', '망설임': 'hesitant', '긴장': 'nervous',
+    '속삭임': 'whispering', '불안': 'nervous', '분노': 'angry', '슬픔': 'sad', '기쁨': 'happy', '들뜸': 'excited',
+    '두려움': 'fearful', '다정': 'gentle', '냉담': 'cold', '장난': 'playful', '진지': 'serious', '놀람': 'surprised',
+    '부드러움': 'soft tone', '수줍음': 'shy',
   };
   const kindLabel = k => KIND_LABEL[k] || String(k || '');
   const speakerLabel = sp => SPEAKER_LABEL[sp] || String(sp || '');
@@ -1092,28 +1419,46 @@
     id: PLUGIN_ID,
     name: 'Voice Director TTS',
     version: PLUGIN_VERSION,
-    description: 'AI가 응답을 대사·속마음·서술로 나누고 화자와 감정을 정해, 인물마다 다른 목소리로 읽어 줍니다. 상태창 같은 보조 태그는 읽지 않습니다.',
+    description: 'LIBRA 대본 분석 + RisuStand 보이스 API(Fish Speech / OpenAI / Qwen3 / Web Speech)와 통합 책장 플로팅바 1클릭 읽기를 제공합니다.',
     capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Voice Director 사용', section: '일반' },
-      { key: 'useAIDirector', type: 'boolean', defaultValue: true, label: 'AI로 화자·감정 정하기', description: '끄면 AI를 부르지 않고 규칙으로 정합니다. 화자가 여럿이면 틀릴 수 있습니다.', section: '일반' },
+      { key: 'useAIDirector', type: 'boolean', defaultValue: true, label: 'AI로 화자·감정·연출 정하기', description: 'LIBRA 본체 AI 연결로 화자·감정·발성 태그를 배정합니다.', section: '일반' },
       {
-        key: 'provider', type: 'select', defaultValue: 'webspeech', label: 'TTS 엔진', section: '오디오',
+        key: 'provider', type: 'select', defaultValue: 'webspeech', label: '보이스 TTS 엔진', section: '오디오',
         options: [
-          { value: 'webspeech', label: '브라우저 Web Speech' },
-          { value: 'openai', label: 'OpenAI 호환 TTS' },
+          { value: 'webspeech', label: '브라우저 Web Speech (무료 내장)' },
+          { value: 'fish_local', label: 'Fish Speech 로컬 (/v1/tts)' },
+          { value: 'openai_compat_local', label: 'OpenAI 호환 로컬 허브 (Qwen3 / LocalAI / vLLM-Omni)' },
+          { value: 'fish_cloud', label: 'Fish Audio Cloud (상용)' },
+          { value: 'openai_compat_cloud', label: 'OpenAI TTS / 호환 상용 API' },
+          { value: 'openai', label: 'OpenAI 호환 TTS (구버전 호환)' },
         ],
       },
-      { key: 'ttsEndpoint', type: 'text', defaultValue: '', label: 'OpenAI 호환 TTS 주소', description: '"OpenAI 호환 TTS"를 고를 때만 씁니다. 예: https://api.openai.com/v1/audio/speech', placeholder: 'https://…/v1/audio/speech', section: '오디오' },
-      { key: 'ttsModel', type: 'text', defaultValue: 'tts-1', label: 'TTS 모델 이름', description: '"OpenAI 호환 TTS"를 고를 때만 씁니다.', section: '오디오' },
+      { key: 'ttsEndpoint', type: 'text', defaultValue: '', label: '보이스 API 엔드포인트 URL', description: '비워두면 선택한 엔진의 기본 주소를 사용합니다.', placeholder: 'http://127.0.0.1:8080/v1/tts', section: '오디오' },
+      { key: 'ttsModel', type: 'text', defaultValue: 's2-pro', label: 'TTS 모델 이름', description: 'Fish (s2-pro, s1), OpenAI (gpt-4o-mini-tts, tts-1) 등', section: '오디오' },
       { key: 'defaultRate', type: 'number', defaultValue: 1.0, min: 0.5, max: 2.0, step: 0.1, label: '기본 읽기 속도', description: '목소리마다 따로 정하지 않았을 때 쓰는 속도입니다. 1이 보통입니다.', section: '오디오' },
     ],
   };
 
   const factory = (sdk) => {
+    const VOICE_API_STORAGE_KEY = 'voice-api-config';
+    const MAX_AUDIO_CACHE = 60;
+    const MAX_AUDIO_BYTES = 24 * 1024 * 1024;
     let stopped = false;
     let lastScript = null;
     let selectedTurnIdx = -1;
+    let unregisterBarBtn = null;
+    let unregisterLaunchBtn = null;
+    let playbackToken = 0;
+    let currentAudioEl = null;
+    let currentBlobUrl = '';
+    const playbackState = { active: false, index: 0, total: 0, speaker: '', turnKey: '', error: '' };
+    const audioCache = new Map();
+    const audioOrder = [];
+    let audioTotalBytes = 0;
+    let voiceCfgCache = null;
+
     const settings = () => sdk.settings.getAll();
     const resolveScope = async (ctx = {}) => {
       if (ctx?.scopeId) return String(ctx.scopeId);
@@ -1122,6 +1467,61 @@
         if (s?.scopeId) return String(s.scopeId);
       } catch (_) {}
       return 'global';
+    };
+
+    const loadVoiceApiConfig = async () => {
+      const s = settings();
+      const stored = await sdk.storage.getItem(VOICE_API_STORAGE_KEY, 'global').catch(() => null);
+      const prov = canonicalProvider(stored?.provider || s.provider || 'webspeech');
+      const meta = TTS_PROVIDER_META[prov] || TTS_PROVIDER_META.webspeech;
+      const merged = {
+        provider: prov,
+        apiUrl: String(stored?.apiUrl ?? s.ttsEndpoint ?? '').trim(),
+        apiKey: String(stored?.apiKey || ''),
+        model: String(stored?.model || s.ttsModel || meta.model || 's2-pro').trim(),
+        format: ['mp3', 'wav', 'opus'].includes(String(stored?.format || '').toLowerCase()) ? String(stored.format).toLowerCase() : 'mp3',
+        fishTagStyle: ['brackets', 'parens', 'none'].includes(String(stored?.fishTagStyle || '').toLowerCase()) ? String(stored.fishTagStyle).toLowerCase() : 'brackets',
+        temperature: Number.isFinite(Number(stored?.temperature)) ? Math.max(0.1, Math.min(1.2, Number(stored.temperature))) : 0.78,
+        topP: Number.isFinite(Number(stored?.topP)) ? Math.max(0.1, Math.min(1.0, Number(stored.topP))) : 0.8,
+        timeoutMs: Number.isFinite(Number(stored?.timeoutMs)) ? Math.max(5000, Math.min(180000, Number(stored.timeoutMs))) : 45000,
+        autoReadOnNewTurn: stored?.autoReadOnNewTurn === true,
+        discoveredModels: Array.isArray(stored?.discoveredModels) ? stored.discoveredModels : [],
+        discoveredVoices: Array.isArray(stored?.discoveredVoices) ? stored.discoveredVoices : [],
+        statusMsg: String(stored?.statusMsg || ''),
+        healthy: stored?.healthy === true
+      };
+      voiceCfgCache = merged;
+      return merged;
+    };
+
+    const saveVoiceApiConfig = async (patch = {}) => {
+      const cur = await loadVoiceApiConfig();
+      const prov = canonicalProvider(patch.provider !== undefined ? patch.provider : cur.provider);
+      const meta = TTS_PROVIDER_META[prov] || TTS_PROVIDER_META.webspeech;
+      const rawUrl = patch.apiUrl !== undefined ? String(patch.apiUrl || '').trim() : cur.apiUrl;
+      const normUrl = prov === 'webspeech' ? '' : (rawUrl ? normalizeTtsEndpointUrl(rawUrl, prov) : '');
+      const next = {
+        ...cur,
+        ...patch,
+        provider: prov,
+        apiUrl: normUrl,
+        apiKey: patch.apiKey !== undefined ? String(patch.apiKey || '') : cur.apiKey,
+        model: String((patch.model !== undefined ? patch.model : cur.model) || meta.model || '').trim(),
+        format: ['mp3', 'wav', 'opus'].includes(String(patch.format || cur.format).toLowerCase()) ? String(patch.format || cur.format).toLowerCase() : 'mp3',
+        fishTagStyle: ['brackets', 'parens', 'none'].includes(String(patch.fishTagStyle || cur.fishTagStyle).toLowerCase()) ? String(patch.fishTagStyle || cur.fishTagStyle).toLowerCase() : 'brackets',
+        temperature: Number.isFinite(Number(patch.temperature ?? cur.temperature)) ? Math.max(0.1, Math.min(1.2, Number(patch.temperature ?? cur.temperature))) : 0.78,
+        topP: Number.isFinite(Number(patch.topP ?? cur.topP)) ? Math.max(0.1, Math.min(1.0, Number(patch.topP ?? cur.topP))) : 0.8,
+        timeoutMs: Number.isFinite(Number(patch.timeoutMs ?? cur.timeoutMs)) ? Math.max(5000, Math.min(180000, Number(patch.timeoutMs ?? cur.timeoutMs))) : 45000,
+        autoReadOnNewTurn: patch.autoReadOnNewTurn !== undefined ? Boolean(patch.autoReadOnNewTurn) : cur.autoReadOnNewTurn,
+      };
+      voiceCfgCache = next;
+      await sdk.storage.setItem(VOICE_API_STORAGE_KEY, next, 'global');
+      await sdk.settings.setMany({
+        provider: prov,
+        ttsEndpoint: next.apiUrl,
+        ttsModel: next.model || 's2-pro'
+      }).catch(() => {});
+      return next;
     };
 
     const loadState = async (scopeId) => {
@@ -1159,7 +1559,7 @@
     const heuristicAssign = (segments, cast = []) => {
       const primarySpeaker = cast.find(n => n && n !== 'Narrator') || 'Character';
       return segments.map((seg, i) => {
-        if (seg.kind === 'narration') return { ...seg, speaker: 'Narrator', emotion: '차분' };
+        if (seg.kind === 'narration') return { ...seg, speaker: 'Narrator', emotion: '차분', toneTag: 'calm' };
         let guessed = primarySpeaker;
         const prev = i > 0 ? segments[i - 1] : null;
         if (prev && prev.kind === 'narration') {
@@ -1167,7 +1567,8 @@
           if (hit) guessed = hit;
         }
         const emo = /[!?]{2,}|!$/.test(seg.text) ? '다급' : (/\.\.\.|…/.test(seg.text) ? '망설임' : '대화');
-        return { ...seg, speaker: guessed, emotion: emo };
+        const toneTag = seg.kind === 'thought' ? 'whispering' : (EMOTION_TO_TONE[emo] || 'soft tone');
+        return { ...seg, speaker: guessed, emotion: emo, toneTag };
       });
     };
 
@@ -1179,11 +1580,13 @@
       const textHash = hashText(rawText);
       const st = await loadState(scopeId);
       const cached = st.scripts[turnKey];
-      if (cached && cached.textHash === textHash) {
+      if (cached && cached.textHash === textHash && !options.force) {
         lastScript = { ...cached, cached: true };
         return lastScript;
       }
 
+      const vcfg = await loadVoiceApiConfig();
+      const spec = resolveSpeechModelSpec(vcfg);
       let segments = segmentTurnText(rawText);
       const cast = await getCast({ scopeId });
       const useAI = options.useAI !== undefined ? Boolean(options.useAI) : settings().useAIDirector !== false;
@@ -1191,14 +1594,15 @@
 
       if (useAI && segments.length) {
         const sys = [
-          'You are LIBRA Voice Director. Assign speaker and emotion for each segment.',
+          'You are LIBRA Voice Director. Assign speaker, emotion, toneTag, and optional voice acting instruction for each segment.',
           `Known cast: ${cast.join(', ')}`,
-          'Write "emotion" as one or two words in the same language as the text (for Korean text, e.g. "긴장", "속삭임").',
-          'Return STRICT JSON array: [{"index":0,"speaker":"...","emotion":"..."}]',
+          spec.llmGuide,
+          'Write "emotion" in the story language (e.g. "긴장", "속삭임" for Korean).',
+          'Return STRICT JSON array: [{"index":0,"speaker":"...","emotion":"...","toneTag":"...","instruction":"..."}]',
         ].join('\n');
         const user = segments.map(s => `[${s.index}] (${s.kind}) ${s.text}`).join('\n');
         try {
-          const res = await sdk.llm.call(sys, user, { title: '음성 대본 화자 배정', preferAux: true });
+          const res = await sdk.llm.call(sys, user, { title: '음성 대본 화자·연출 배정', preferAux: true });
           const rawOut = typeof res === 'string' ? res : String(res?.text || res?.content || '');
           const parsed = tryParseJson(rawOut);
           const list = Array.isArray(parsed) ? parsed : parsed?.segments;
@@ -1207,21 +1611,29 @@
             const byIdx = new Map(list.map(x => [Number(x?.index), x]));
             segments = segments.map((seg) => {
               const hit = byIdx.get(seg.index);
-              return hit ? {
+              if (!hit) return seg;
+              const emo = String(hit.emotion || seg.emotion || '보통');
+              const cleanTag = sanitizeModelToneTag(hit.toneTag || EMOTION_TO_TONE[emo] || '', spec);
+              return {
                 ...seg,
                 speaker: String(hit.speaker || seg.speaker || 'Narrator'),
-                emotion: String(hit.emotion || seg.emotion || '보통'),
-              } : seg;
+                emotion: emo,
+                toneTag: cleanTag,
+                instruction: String(hit.instruction || '').trim().slice(0, 220),
+              };
             });
           }
         } catch (_) {}
       }
 
       if (directedBy === 'heuristic') {
-        segments = heuristicAssign(segments, cast);
+        segments = heuristicAssign(segments, cast).map(seg => ({
+          ...seg,
+          toneTag: sanitizeModelToneTag(seg.toneTag, spec)
+        }));
       }
 
-      const script = { turnKey, textHash, directedBy, createdAt: Date.now(), segments, cached: false };
+      const script = { turnKey, textHash, directedBy, modelSpecId: spec.id, createdAt: Date.now(), segments, cached: false };
       st.scripts[turnKey] = script;
       st.order = [...st.order.filter(k => k !== turnKey), turnKey].slice(-30);
       for (const oldKey of Object.keys(st.scripts)) {
@@ -1246,22 +1658,358 @@
       return st.voices[sp];
     };
 
-    const speakScript = async (segments = [], scopeId = 'global') => {
-      const synth = typeof globalThis !== 'undefined' ? globalThis.speechSynthesis : null;
-      const Utter = typeof globalThis !== 'undefined' ? globalThis.SpeechSynthesisUtterance : null;
-      if (!synth || !Utter || !Array.isArray(segments) || !segments.length) {
-        return { ok: false, reason: 'no_tts_runtime' };
+    // ── Binary Fetch & Audio Synthesis (ported from RisuStand tts_provider.rs) ──
+    const hostFetch = async (url, init = {}) => {
+      const api = getHostApi();
+      const safeInit = { ...init };
+      delete safeInit.signal;
+      if (typeof api?.nativeFetch === 'function') return api.nativeFetch(url, safeInit);
+      if (typeof api?.risuFetch === 'function') return api.risuFetch(url, safeInit);
+      if (typeof fetch === 'function') return fetch(url, safeInit);
+      throw new Error('네트워크 fetch API를 사용할 수 없습니다.');
+    };
+
+    const readResponseBytes = async (resp) => {
+      if (typeof resp.arrayBuffer === 'function') {
+        const ab = await resp.arrayBuffer();
+        return new Uint8Array(ab);
       }
+      if (typeof resp.text === 'function') {
+        const txt = await resp.text();
+        if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(txt);
+      }
+      return new Uint8Array(0);
+    };
+
+    const cacheGetAudio = (key) => {
+      const hit = audioCache.get(key);
+      if (!hit) return null;
+      const idx = audioOrder.indexOf(key);
+      if (idx >= 0) audioOrder.splice(idx, 1);
+      audioOrder.push(key);
+      return hit;
+    };
+
+    const cachePutAudio = (key, entry) => {
+      if (!entry?.bytes?.length || entry.bytes.length > MAX_AUDIO_BYTES) return;
+      if (audioCache.has(key)) {
+        const old = audioCache.get(key);
+        audioTotalBytes = Math.max(0, audioTotalBytes - (old?.bytes?.length || 0));
+        const idx = audioOrder.indexOf(key);
+        if (idx >= 0) audioOrder.splice(idx, 1);
+        audioCache.delete(key);
+      }
+      while ((audioCache.size >= MAX_AUDIO_CACHE || audioTotalBytes + entry.bytes.length > MAX_AUDIO_BYTES) && audioOrder.length) {
+        const oldest = audioOrder.shift();
+        const removed = audioCache.get(oldest);
+        audioCache.delete(oldest);
+        if (removed) audioTotalBytes = Math.max(0, audioTotalBytes - removed.bytes.length);
+      }
+      audioTotalBytes += entry.bytes.length;
+      audioOrder.push(key);
+      audioCache.set(key, entry);
+    };
+
+    const synthesizeSegment = async (seg, opts = {}) => {
+      const vcfg = opts.cfg ? { ...(await loadVoiceApiConfig()), ...opts.cfg } : await loadVoiceApiConfig();
+      const prov = canonicalProvider(vcfg.provider);
+      if (prov === 'webspeech') return { ok: false, reason: 'use_webspeech' };
+      const meta = TTS_PROVIDER_META[prov] || TTS_PROVIDER_META.fish_local;
+      const spec = resolveSpeechModelSpec(vcfg);
+      const endpoint = vcfg.apiUrl ? normalizeTtsEndpointUrl(vcfg.apiUrl, prov) : meta.apiUrl;
+      const text = String(seg?.text || '').trim();
+      if (!text) return { ok: false, reason: 'empty_text' };
+      if (!meta.isLocal && !String(vcfg.apiKey || '').trim()) {
+        throw new Error(`${meta.label} 보이스 API 키가 비어 있습니다. [보이스 API 설정] 탭에서 입력하세요.`);
+      }
+
+      const st = opts.state || (await loadState(opts.scopeId || 'global'));
+      const prof = st.voices[seg?.speaker] || {};
+      const voiceId = String(opts.voiceId || prof.voiceName || '').trim();
+      const speed = Number(opts.speed || prof.rate || settings().defaultRate || 1.0);
+      const rawTag = seg?.toneTag || EMOTION_TO_TONE[seg?.emotion] || (seg?.kind === 'thought' ? 'whispering' : '');
+      const cleanTag = sanitizeModelToneTag(rawTag, spec);
+      const toneTags = cleanTag ? [cleanTag] : [];
+      const instruction = String(seg?.instruction || '').trim() || (seg?.kind === 'thought' ? 'Quiet, intimate inner thought tone.' : '');
+      const model = String(vcfg.model || meta.model || '').trim();
+      const format = String(vcfg.format || 'mp3');
+
+      const cacheSig = hashText(JSON.stringify([prov, endpoint, model, format, vcfg.fishTagStyle, voiceId, toneTags, meta.kind === 'openai_compat' ? instruction : '', meta.kind === 'openai_compat' ? speed : 1, vcfg.temperature, vcfg.topP, text]));
+      const cached = cacheGetAudio(cacheSig);
+      if (cached) {
+        return { ok: true, ...cached, cacheHit: true };
+      }
+
+      const headers = { 'Content-Type': 'application/json' };
+      let payload;
+      if (meta.kind === 'fish') {
+        if (vcfg.apiKey) headers.Authorization = `Bearer ${vcfg.apiKey}`;
+        if (model) headers.model = model;
+        payload = {
+          text: formatFishTaggedText(text, toneTags, vcfg.fishTagStyle),
+          format,
+          temperature: vcfg.temperature,
+          top_p: vcfg.topP,
+          ...(voiceId ? { reference_id: voiceId } : {}),
+        };
+      } else {
+        headers.Authorization = `Bearer ${vcfg.apiKey || 'local'}`;
+        payload = {
+          model: model || meta.model,
+          input: text,
+          ...(voiceId ? { voice: voiceId } : (prov !== 'openai_compat_local' ? { voice: 'alloy' } : {})),
+          response_format: format,
+          speed,
+          ...(instruction ? { instructions: instruction } : {}),
+        };
+      }
+
+      const resp = await hostFetch(endpoint, { method: 'POST', headers, body: JSON.stringify(payload) });
+      const ct = typeof resp.headers?.get === 'function' ? String(resp.headers.get('content-type') || '') : '';
+      if (!resp.ok) {
+        const errText = typeof resp.text === 'function' ? await resp.text().catch(() => '') : '';
+        throw new Error(`TTS HTTP ${resp.status}: ${String(errText).slice(0, 240)}`);
+      }
+      const bytes = await readResponseBytes(resp);
+      if (!bytes.length || isLikelyJsonOrHtmlError(bytes, ct)) {
+        const preview = String.fromCharCode(...bytes.slice(0, 120));
+        throw new Error(`TTS 서버가 오디오 대신 오류 응답을 반환했습니다: ${preview}`);
+      }
+      const mime = ct.toLowerCase().startsWith('audio/')
+        ? ct.split(';')[0].trim()
+        : detectAudioMimeFromBytes(bytes, format);
+      const result = { bytes, mime, voiceId, toneTags, instruction, provider: prov };
+      cachePutAudio(cacheSig, result);
+      return { ok: true, ...result, cacheHit: false };
+    };
+
+    const parseFishRefs = (txt) => {
+      const tr = String(txt || '').trim();
+      if (!tr) return [];
+      try {
+        const j = JSON.parse(tr);
+        const arr = Array.isArray(j) ? j : (Array.isArray(j?.reference_ids) ? j.reference_ids : []);
+        return arr.map(v => String(v || '').trim()).filter(Boolean);
+      } catch (_) { return []; }
+    };
+
+    const discoverModelsAndVoices = async () => {
+      const vcfg = await loadVoiceApiConfig();
+      const prov = canonicalProvider(vcfg.provider);
+      if (prov === 'webspeech') {
+        const sysVoices = (typeof globalThis !== 'undefined' && globalThis.speechSynthesis?.getVoices?.()) || [];
+        const vList = sysVoices.map(v => ({ id: v.name, label: `${v.name} (${v.lang || 'sys'})`, group: 'webspeech' }));
+        return saveVoiceApiConfig({ discoveredModels: [], discoveredVoices: vList, healthy: true, statusMsg: `Web Speech 브라우저 음성 ${vList.length}개 확인` });
+      }
+      const meta = TTS_PROVIDER_META[prov] || TTS_PROVIDER_META.fish_local;
+      const endpoint = vcfg.apiUrl ? normalizeTtsEndpointUrl(vcfg.apiUrl, prov) : meta.apiUrl;
+      const { origin, v1Base } = deriveEndpointRoots(endpoint);
+      const hdrs = vcfg.apiKey ? { Authorization: `Bearer ${vcfg.apiKey}` } : {};
+
+      if (prov === 'fish_local') {
+        const tryGet = async (u) => { try { const r = await hostFetch(u, { method: 'GET', headers: hdrs }); return r.ok ? r : null; } catch (_) { return null; } };
+        const [hRes, dRes, rRes] = await Promise.all([tryGet(`${origin}/v1/health`), tryGet(`${origin}/v1/tts/defaults`), tryGet(`${origin}/v1/references/list`)]);
+        let family = '';
+        if (dRes) {
+          try { const dj = await dRes.json(); family = String(dj?.model_family || '').trim(); } catch (_) {}
+        }
+        const models = ['s2-pro', 'drama-3', 's1'];
+        if (family && !models.includes(family)) models.unshift(family);
+        const refs = rRes ? parseFishRefs(await rRes.text().catch(() => '')) : [];
+        const voices = refs.map(id => ({ id, label: id, group: 'fish' }));
+        const statusMsg = hRes ? `Fish 로컬 연결됨${family ? ` (${family})` : ''} · 보이스 ${voices.length}개` : 'Fish 로컬 응답 없음 · 기본 모델 목록 표시';
+        return saveVoiceApiConfig({ discoveredModels: models, discoveredVoices: voices, healthy: Boolean(hRes), statusMsg });
+      }
+      if (prov === 'fish_cloud') {
+        const models = ['s2-pro', 's2.1-pro', 's2.1-pro-free', 'drama-3', 's1'];
+        const voices = [];
+        if (vcfg.apiKey) {
+          try {
+            const r = await hostFetch('https://api.fish.audio/model?self=true&page_size=20', { method: 'GET', headers: hdrs });
+            if (r.ok) {
+              const j = await r.json();
+              const arr = Array.isArray(j?.items) ? j.items : (Array.isArray(j) ? j : []);
+              for (const x of arr) {
+                const id = String(x?._id || x?.id || '').trim();
+                if (id) voices.push({ id, label: x?.title ? `${x.title} (${id})` : id, group: 'fish' });
+              }
+            }
+          } catch (_) {}
+        }
+        return saveVoiceApiConfig({ discoveredModels: models, discoveredVoices: voices, healthy: true, statusMsg: `Fish Cloud 모델 ${models.length}개 · 보이스 ${voices.length}개` });
+      }
+      // OpenAI compat local / cloud
+      const oaHdr = { Authorization: `Bearer ${vcfg.apiKey || 'local'}` };
+      const models = prov === 'openai_compat_cloud' ? ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'] : ['tts-1'];
+      const voices = prov === 'openai_compat_cloud' ? OPENAI_BUILTIN_VOICES.map(v => ({ ...v, group: 'openai' })) : QWEN_BUILTIN_VOICES.map(v => ({ ...v, group: 'qwen' }));
+      let healthy = false;
+      try {
+        const mr = await hostFetch(`${v1Base}/models`, { method: 'GET', headers: oaHdr });
+        if (mr.ok) {
+          healthy = true;
+          const mj = await mr.json().catch(() => null);
+          const list = Array.isArray(mj?.data) ? mj.data : (Array.isArray(mj?.models) ? mj.models : []);
+          for (const x of list) { const id = String(x?.id || x || '').trim(); if (id && !models.includes(id)) models.push(id); }
+        }
+      } catch (_) {}
+      if (prov === 'openai_compat_local') {
+        try {
+          const vr = await hostFetch(`${v1Base}/audio/voices`, { method: 'GET', headers: oaHdr });
+          if (vr.ok) {
+            const vj = await vr.json().catch(() => null);
+            const arr = Array.isArray(vj?.voices) ? vj.voices : (Array.isArray(vj) ? vj : []);
+            for (const v of arr) { const id = String(v?.id || v?.name || v || '').trim(); if (id && !voices.some(x => x.id === id)) voices.unshift({ id, label: `${id} (서버)`, group: 'qwen' }); }
+          }
+        } catch (_) {}
+      }
+      return saveVoiceApiConfig({
+        discoveredModels: models,
+        discoveredVoices: voices,
+        healthy: healthy || prov === 'openai_compat_cloud',
+        statusMsg: `${meta.label} · 모델 ${models.length}개 · 보이스 ${voices.length}개`
+      });
+    };
+
+    const syncDockButtons = () => {
+      sdk.ui.updateDockButton?.('read-latest', playbackState.active
+        ? {
+            icon: '■',
+            shortLabel: '정지',
+            label: '음성 읽기 정지',
+            badge: playbackState.total ? `${playbackState.index}/${playbackState.total}` : '재생 중',
+            active: true,
+          }
+        : {
+            icon: '🎙️',
+            shortLabel: '읽기',
+            label: '최신 응답 읽기',
+            badge: '',
+            active: false,
+          });
+    };
+
+    const cleanupAudioPlayer = () => {
+      if (currentAudioEl) {
+        try { currentAudioEl.pause?.(); currentAudioEl.onended = null; currentAudioEl.onerror = null; } catch (_) {}
+        currentAudioEl = null;
+      }
+      if (currentBlobUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(currentBlobUrl); } catch (_) {}
+      }
+      currentBlobUrl = '';
+    };
+
+    const stopPlayback = () => {
+      playbackToken += 1;
+      try { globalThis?.speechSynthesis?.cancel?.(); } catch (_) {}
+      cleanupAudioPlayer();
+      playbackState.active = false;
+      playbackState.index = 0;
+      playbackState.total = 0;
+      playbackState.speaker = '';
+      syncDockButtons();
+      return { ok: true, stopped: true };
+    };
+
+    const playAudioBytes = (bytes, mime) => new Promise((resolve) => {
+      const AudioCtor = typeof globalThis !== 'undefined' ? globalThis.Audio : null;
+      const BlobCtor = typeof globalThis !== 'undefined' ? globalThis.Blob : null;
+      if (!AudioCtor || !BlobCtor || typeof URL?.createObjectURL !== 'function') {
+        resolve({ played: false, headless: true });
+        return;
+      }
+      cleanupAudioPlayer();
+      const blob = new BlobCtor([bytes], { type: mime || 'audio/mpeg' });
+      const url = URL.createObjectURL(blob);
+      currentBlobUrl = url;
+      const audio = new AudioCtor(url);
+      currentAudioEl = audio;
+      const finish = (played) => {
+        if (currentAudioEl === audio) cleanupAudioPlayer();
+        resolve({ played });
+      };
+      audio.onended = () => finish(true);
+      audio.onerror = () => finish(false);
+      Promise.resolve(audio.play?.()).catch(() => finish(false));
+    });
+
+    const speakScript = async (segments = [], scopeId = 'global', turnKey = '') => {
+      if (!Array.isArray(segments) || !segments.length) return { ok: false, reason: 'empty_segments' };
+      const vcfg = await loadVoiceApiConfig();
+      const prov = canonicalProvider(vcfg.provider);
+      const token = ++playbackToken;
+      playbackState.active = true;
+      playbackState.total = segments.length;
+      playbackState.turnKey = String(turnKey || '');
+      playbackState.error = '';
+
+      if (prov === 'webspeech') {
+        const synth = typeof globalThis !== 'undefined' ? globalThis.speechSynthesis : null;
+        const Utter = typeof globalThis !== 'undefined' ? globalThis.SpeechSynthesisUtterance : null;
+        if (!synth || !Utter) {
+          playbackState.active = false;
+          syncDockButtons();
+          return { ok: false, reason: 'no_tts_runtime' };
+        }
+        const st = await loadState(scopeId);
+        synth.cancel?.();
+        let remaining = segments.length;
+        syncDockButtons();
+        for (let i = 0; i < segments.length; i += 1) {
+          const seg = segments[i];
+          const u = new Utter(seg.text);
+          const prof = st.voices[seg.speaker] || {};
+          u.rate = Number(prof.rate || settings().defaultRate || 1.0);
+          u.pitch = Number(prof.pitch || 1.0);
+          u.onend = () => {
+            if (playbackToken !== token) return;
+            remaining -= 1;
+            playbackState.index = segments.length - remaining;
+            if (remaining <= 0) { playbackState.active = false; }
+            syncDockButtons();
+          };
+          synth.speak(u);
+        }
+        return { ok: true, mode: 'webspeech', queued: segments.length };
+      }
+
+      // HTTP TTS sequential queue with lookahead synthesis
       const st = await loadState(scopeId);
-      synth.cancel?.();
-      for (const seg of segments) {
-        const u = new Utter(seg.text);
-        const prof = st.voices[seg.speaker] || {};
-        u.rate = Number(prof.rate || settings().defaultRate || 1.0);
-        u.pitch = Number(prof.pitch || 1.0);
-        synth.speak(u);
+      let synthesized = 0;
+      let nextPromise = synthesizeSegment(segments[0], { cfg: vcfg, state: st, scopeId });
+      for (let i = 0; i < segments.length; i += 1) {
+        if (stopped || playbackToken !== token) break;
+        playbackState.index = i + 1;
+        playbackState.speaker = segments[i].speaker || '';
+        syncDockButtons();
+        try {
+          const curPromise = nextPromise;
+          nextPromise = (i + 1 < segments.length)
+            ? synthesizeSegment(segments[i + 1], { cfg: vcfg, state: st, scopeId }).catch(() => null)
+            : null;
+          const res = await curPromise;
+          if (!res?.ok || stopped || playbackToken !== token) continue;
+          synthesized += 1;
+          await playAudioBytes(res.bytes, res.mime);
+        } catch (err) {
+          playbackState.error = String(err?.message || err);
+        }
       }
-      return { ok: true, queued: segments.length };
+      if (playbackToken === token) {
+        playbackState.active = false;
+        syncDockButtons();
+      }
+      return { ok: synthesized > 0, mode: 'http', provider: prov, synthesized, queued: segments.length, error: playbackState.error };
+    };
+
+    const testVoiceApi = async (sampleOpts = {}) => {
+      const vcfg = await loadVoiceApiConfig();
+      const prov = canonicalProvider(vcfg.provider);
+      const text = String(sampleOpts.text || '안녕하세요. LIBRA 보이스 디렉터 음성 연결 테스트입니다.');
+      if (prov === 'webspeech') return speakScript([{ speaker: sampleOpts.speaker || 'Character', text }], 'global');
+      const res = await synthesizeSegment({ kind: 'dialogue', speaker: sampleOpts.speaker || 'Character', emotion: '보통', text }, { ...sampleOpts, cfg: vcfg });
+      if (res?.ok) void playAudioBytes(res.bytes, res.mime);
+      return res;
     };
 
     const listRecentAssistantTurns = async () => {
@@ -1301,8 +2049,18 @@
       return list[list.length - 1];
     };
 
-    // The script shown and played belongs to the turn picked in the selector, so the two never disagree.
-    // Only when the chat has no AI turns does it fall back to the most recent script (e.g. one made through the API).
+    const readLatestTurn = async (opts = {}) => {
+      const scopeId = await resolveScope(opts);
+      const picked = opts.text
+        ? { turnKey: opts.turnKey || `hash-${hashText(opts.text)}`, text: opts.text }
+        : await readSelectedAssistant();
+      if (!picked || !picked.text) return { ok: false, reason: 'no_assistant_turn' };
+      const sc = await directTurn({ scopeId, turnKey: picked.turnKey, text: picked.text, useAI: opts.useAI });
+      if (!sc?.segments?.length) return { ok: false, reason: 'empty_script' };
+      const playRes = await speakScript(sc.segments, scopeId, sc.turnKey);
+      return { ...playRes, turnKey: sc.turnKey, segments: sc.segments.length };
+    };
+
     const resolveShownScript = (st, turns) => {
       if (!turns.length) {
         const fallback = lastScript || (st.order.length ? st.scripts[st.order[st.order.length - 1]] : null);
@@ -1316,21 +2074,49 @@
       return { turn, isLatest, script: cached, stale: false };
     };
 
+    // Register quick controls onto LIBRA's Unified Book Floating Bar & Launchpad
+    unregisterBarBtn = sdk.ui.registerDockButton?.({
+      id: 'read-latest',
+      placement: 'bar',
+      icon: '🎙️',
+      shortLabel: '읽기',
+      label: '최신 응답 읽기',
+      category: '미디어',
+      order: 15,
+      title: '보이스 디렉터로 최신 AI 응답 읽기/정지',
+      onClick: async () => {
+        if (playbackState.active) return stopPlayback();
+        return readLatestTurn();
+      }
+    });
+    unregisterLaunchBtn = sdk.ui.registerDockButton?.({
+      id: 'open-studio',
+      placement: 'launchpad',
+      icon: '🎭',
+      label: '보이스 디렉터 스튜디오',
+      category: '미디어',
+      order: 16,
+      onClick: () => sdk.ui.openApp(PLUGIN_ID, {})
+    });
+
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA Voice Director TTS',
-      subtitle: '응답을 대사·속마음·서술로 나눠 인물별 목소리로 읽어 줍니다',
+      subtitle: '대본 분석(LIBRA AI) + RisuStand 보이스 API(Fish / OpenAI / Qwen3 / Web Speech)',
       settingsPage: true,
       icon: '🎙️',
       accent: '#f472b6',
       order: 65,
       getBadge: async (ctx = {}) => {
         const st = await loadState(await resolveScope(ctx));
-        return `대본 ${Object.keys(st.scripts).length}`;
+        return playbackState.active ? `재생 중 (${playbackState.index}/${playbackState.total})` : `대본 ${Object.keys(st.scripts).length}`;
       },
       render: async (ctx = {}) => {
         const scopeId = await resolveScope(ctx);
         const cfg = settings();
+        const vcfg = await loadVoiceApiConfig();
+        const spec = resolveSpeechModelSpec(vcfg);
+        const provMeta = TTS_PROVIDER_META[vcfg.provider] || TTS_PROVIDER_META.webspeech;
         const st = await loadState(scopeId);
         const cast = await getCast({ scopeId });
         const recentTurns = await listRecentAssistantTurns();
@@ -1364,24 +2150,31 @@
           </div>
           ${scriptLabel}
           ${script ? script.segments.map(seg => `<div class="vd-seg is-${escHtml(seg.kind)}" data-ext-form="vd-seg-${seg.index}">
-            <div class="vd-head"><span>${escHtml(speakerLabel(seg.speaker))} · ${escHtml(kindLabel(seg.kind))} · ${escHtml(emotionLabel(seg.emotion))}</span><button type="button" class="ext-app-btn vd-play1" data-ext-action="vd-play-seg" data-turn-key="${escHtml(script.turnKey)}" data-index="${seg.index}" title="이 줄만 듣기" aria-label="이 줄만 듣기">▶</button></div>
+            <div class="vd-head"><span>${escHtml(speakerLabel(seg.speaker))} · ${escHtml(kindLabel(seg.kind))} · ${escHtml(emotionLabel(seg.emotion))}${seg.toneTag ? ` <span class="vd-pill is-tag">[${escHtml(seg.toneTag)}]</span>` : ''}</span><button type="button" class="ext-app-btn vd-play1" data-ext-action="vd-play-seg" data-turn-key="${escHtml(script.turnKey)}" data-index="${seg.index}" title="이 줄만 듣기" aria-label="이 줄만 듣기">▶</button></div>
             <div style="margin-bottom:6px">${escHtml(seg.text)}</div>
             <div class="vd-row">
               <input class="ext-app-input" name="speaker" value="${escHtml(seg.speaker === 'Narrator' ? '해설' : seg.speaker)}" placeholder="화자" style="width:120px;padding:4px 8px;font-size:12px">
-              <input class="ext-app-input" name="emotion" value="${escHtml(emotionLabel(seg.emotion))}" placeholder="감정·톤" style="width:120px;padding:4px 8px;font-size:12px">
+              <input class="ext-app-input" name="emotion" value="${escHtml(emotionLabel(seg.emotion))}" placeholder="감정·톤" style="width:110px;padding:4px 8px;font-size:12px">
+              <input class="ext-app-input" name="toneTag" value="${escHtml(seg.toneTag || '')}" placeholder="발성 태그" style="width:110px;padding:4px 8px;font-size:12px">
               <button type="button" class="ext-app-btn" data-ext-action="vd-edit-seg" data-turn-key="${escHtml(script.turnKey)}" data-index="${seg.index}">적용</button>
             </div>
           </div>`).join('') : emptyHtml}
         </div>`;
 
+        const voiceOptions = [
+          ...(vcfg.discoveredVoices || []),
+          ...(spec.voiceGroup === 'openai' ? OPENAI_BUILTIN_VOICES : []),
+          ...(spec.voiceGroup === 'qwen' ? QWEN_BUILTIN_VOICES : []),
+        ];
         const voicesHtml = `<div class="vd-wrap">
-          <div class="vd-engine">읽기 엔진: ${cfg.provider === 'openai' ? 'OpenAI 호환 TTS' : '브라우저 Web Speech'} · 바꾸려면 위의 ⚙ 설정을 누르세요.</div>
+          <div class="vd-engine">읽기 엔진: ${escHtml(provMeta.label)} · 모델 ${escHtml(vcfg.model || '내장')} · 바꾸려면 <b>🔌 보이스 API 설정</b> 탭이나 ⚙ 설정을 누르세요.</div>
+          <datalist id="vd-voice-list">${voiceOptions.map(v => `<option value="${escHtml(v.id)}">${escHtml(v.label || v.id)}</option>`).join('')}</datalist>
           ${cast.map((sp) => {
             const prof = st.voices[sp] || { voiceName: '', rate: 1.0, pitch: 1.0 };
             return `<div class="ext-app-card" data-ext-form="vd-v-${escHtml(sp)}">
               <h4>🎭 ${escHtml(sp === 'Narrator' ? '해설 (Narrator)' : speakerLabel(sp))}</h4>
               <div class="vd-row">
-                <input class="ext-app-input" name="voiceName" value="${escHtml(prof.voiceName)}" placeholder="음성 ID / 이름" style="flex:1;min-width:140px">
+                <input class="ext-app-input" name="voiceName" list="vd-voice-list" value="${escHtml(prof.voiceName)}" placeholder="음성 ID / reference_id / 이름" style="flex:1;min-width:160px">
                 <label style="font-size:12px;color:#9aa2b3">속도 <input class="ext-app-input" type="number" name="rate" value="${escHtml(prof.rate)}" step="0.1" min="0.5" max="2.0" style="width:74px"></label>
                 <label style="font-size:12px;color:#9aa2b3">피치 <input class="ext-app-input" type="number" name="pitch" value="${escHtml(prof.pitch ?? 1.0)}" step="0.1" min="0.5" max="2.0" style="width:74px"></label>
                 <button type="button" class="ext-app-btn" data-ext-action="vd-test-voice" data-speaker="${escHtml(sp)}">🔊 시범 듣기</button>
@@ -1391,11 +2184,68 @@
           }).join('')}
         </div>`;
 
+        const keyMask = vcfg.apiKey ? `설정됨 (••••${vcfg.apiKey.slice(-4)})` : '미설정';
+        const apiHtml = `<div class="vd-wrap">
+          <div class="ext-app-card">
+            <h4>⚡ RisuStand 보이스 프리셋 빠른 적용</h4>
+            <div class="vd-row">
+              ${ENDPOINT_PRESETS.map(p => `<button type="button" class="ext-app-btn vd-preset${vcfg.provider === p.provider && vcfg.apiUrl === p.apiUrl ? ' primary' : ''}" data-ext-action="vd-apply-preset" data-preset="${escHtml(p.id)}">${escHtml(p.label)}</button>`).join('')}
+            </div>
+          </div>
+          <div class="ext-app-card" data-ext-form="vd-api-form">
+            <h4>🔌 보이스 TTS API 설정 <span class="ext-app-sub" style="font-weight:400">(대본 LLM은 LIBRA 본체 연결을 씁니다)</span></h4>
+            <div class="vd-grid">
+              <label class="vd-field">TTS 제공자
+                <select class="ext-app-select" name="f_provider">
+                  ${Object.entries(TTS_PROVIDER_META).map(([k, m]) => `<option value="${escHtml(k)}"${vcfg.provider === k ? ' selected' : ''}>${escHtml(m.label)}</option>`).join('')}
+                </select>
+              </label>
+              <label class="vd-field">엔드포인트 URL
+                <input class="ext-app-input" name="f_apiUrl" value="${escHtml(vcfg.apiUrl || provMeta.apiUrl)}" placeholder="http://127.0.0.1:8080/v1/tts">
+              </label>
+              <label class="vd-field">보이스 API 키 (${escHtml(keyMask)})
+                <input class="ext-app-input" type="password" name="f_apiKey" value="" placeholder="변경 시에만 입력 (로컬 서버는 비워둠)">
+              </label>
+              <label class="vd-field">TTS 모델 이름
+                <input class="ext-app-input" name="f_model" value="${escHtml(vcfg.model || provMeta.model || '')}" placeholder="s2-pro / tts-1 / gpt-4o-mini-tts">
+              </label>
+              <label class="vd-field">오디오 포맷
+                <select class="ext-app-select" name="f_format">
+                  ${['mp3', 'wav', 'opus'].map(f => `<option value="${f}"${vcfg.format === f ? ' selected' : ''}>${f.toUpperCase()}</option>`).join('')}
+                </select>
+              </label>
+              <label class="vd-field">Fish 발성 태그 형식
+                <select class="ext-app-select" name="f_fishTagStyle">
+                  <option value="brackets"${vcfg.fishTagStyle === 'brackets' ? ' selected' : ''}>[대괄호] Fish S2</option>
+                  <option value="parens"${vcfg.fishTagStyle === 'parens' ? ' selected' : ''}>(소괄호) Fish S1</option>
+                  <option value="none"${vcfg.fishTagStyle === 'none' ? ' selected' : ''}>태그 삽입 안 함</option>
+                </select>
+              </label>
+              <label class="vd-field">Temperature
+                <input class="ext-app-input" type="number" step="0.05" min="0.1" max="1.2" name="f_temperature" value="${escHtml(vcfg.temperature)}">
+              </label>
+              <label class="vd-field">Top-P
+                <input class="ext-app-input" type="number" step="0.05" min="0.1" max="1.0" name="f_topP" value="${escHtml(vcfg.topP)}">
+              </label>
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12.5px">
+              <input type="checkbox" name="f_autoReadOnNewTurn"${vcfg.autoReadOnNewTurn ? ' checked' : ''}> 새 AI 응답이 요약되면 자동으로 읽기 시작
+            </label>
+            <div class="vd-row" style="margin-top:12px">
+              <button type="button" class="ext-app-btn primary" data-ext-action="vd-save-api">💾 보이스 API 저장</button>
+              <button type="button" class="ext-app-btn" data-ext-action="vd-discover">🔍 모델·보이스 불러오기</button>
+              <button type="button" class="ext-app-btn" data-ext-action="vd-test-api">🔊 연결 테스트</button>
+            </div>
+            ${vcfg.statusMsg ? `<div class="vd-status" style="margin-top:10px">${escHtml(vcfg.statusMsg)}</div>` : ''}
+          </div>
+        </div>`;
+
         return {
-          headerBadges: [`출연진 ${cast.length}명`, `캐시 ${Object.keys(st.scripts).length}건`],
+          headerBadges: [`엔진 ${provMeta.kind === 'webspeech' ? 'Web Speech' : vcfg.provider}`, `출연진 ${cast.length}명`, `캐시 ${Object.keys(st.scripts).length}건`],
           tabs: [
             { id: 'script', label: '🎙️ 대본 분석 · 재생', html: `<style>${VD_CSS}</style>${scriptHtml}` },
             { id: 'voices', label: '🎭 화자 보이스 배정', html: `<style>${VD_CSS}</style>${voicesHtml}` },
+            { id: 'api', label: '🔌 보이스 API 설정', html: `<style>${VD_CSS}</style>${apiHtml}` },
           ],
         };
       },
@@ -1420,12 +2270,12 @@
           const idx = Number(payload.index);
           const seg = sc?.segments?.find(s => s.index === idx);
           if (!seg) return { ok: false, refresh: false, toast: '이 줄을 찾지 못했습니다.' };
-          // The box shows 해설 for the narrator; it is stored as Narrator so its voice setting still applies.
           if (payload.speaker !== undefined) {
             const sp = String(payload.speaker || seg.speaker).trim() || seg.speaker;
             seg.speaker = sp === '해설' ? 'Narrator' : sp;
           }
           if (payload.emotion !== undefined) seg.emotion = String(payload.emotion || seg.emotion).trim() || seg.emotion;
+          if (payload.toneTag !== undefined) seg.toneTag = String(payload.toneTag || '').trim();
           if (st.scripts[tk]) await saveState(scopeId, st);
           if (lastScript && lastScript.turnKey === tk) lastScript = sc;
           return { ok: true, toast: '🎭 이 줄의 화자·감정을 고쳤습니다.' };
@@ -1433,36 +2283,70 @@
         if (action === 'vd-play') {
           const shown = resolveShownScript(await loadState(scopeId), await listRecentAssistantTurns());
           if (!shown.script) return { ok: false, refresh: false, toast: '먼저 선택한 턴을 분석하세요.' };
-          const r = await speakScript(shown.script.segments, scopeId);
-          return r.ok ? { ok: true, toast: `▶ ${r.queued}개 재생 대기열 등록` } : { ok: false, refresh: false, toast: '현재 환경에서 브라우저 TTS를 사용할 수 없습니다.' };
+          const r = await speakScript(shown.script.segments, scopeId, shown.script.turnKey);
+          return r.ok ? { ok: true, toast: `▶ ${r.queued}개 재생 (${r.mode === 'http' ? r.provider : 'Web Speech'})` } : { ok: false, refresh: false, toast: r.error || '현재 환경에서 TTS를 재생할 수 없습니다.' };
         }
         if (action === 'vd-play-seg') {
           const st = await loadState(scopeId);
           const sc = st.scripts[String(payload.turnKey || '')];
           const seg = sc?.segments?.find(x => x.index === Number(payload.index));
           if (!seg) return { ok: false, refresh: false, toast: '이 줄을 찾지 못했습니다. 다시 분석해 주세요.' };
-          try { globalThis?.speechSynthesis?.cancel?.(); } catch (_) {}
-          const r = await speakScript([seg], scopeId);
-          return { ok: r.ok, refresh: false, toast: r.ok ? `▶ ${speakerLabel(seg.speaker)}의 한 줄을 읽습니다.` : '현재 환경에서 브라우저 TTS를 사용할 수 없습니다.' };
+          stopPlayback();
+          const r = await speakScript([seg], scopeId, sc.turnKey);
+          return { ok: r.ok, refresh: false, toast: r.ok ? `▶ ${speakerLabel(seg.speaker)}의 한 줄을 읽습니다.` : '현재 환경에서 TTS를 재생할 수 없습니다.' };
         }
         if (action === 'vd-stop') {
-          try { globalThis?.speechSynthesis?.cancel?.(); } catch (_) {}
+          stopPlayback();
           return { ok: true, toast: '■ 정지했습니다.' };
         }
         if (action === 'vd-test-voice') {
           const sp = String(payload.speaker || 'Character');
-          const r = await speakScript([{ speaker: sp, text: `안녕하세요, ${sp}의 음성 테스트입니다.` }], scopeId);
-          return r.ok ? { ok: true, refresh: false, toast: `🔊 ${sp} 시범 재생` } : { ok: false, refresh: false, toast: '현재 환경에서 브라우저 TTS를 사용할 수 없습니다.' };
+          const r = await testVoiceApi({ speaker: sp, text: `안녕하세요, ${sp}의 음성 테스트입니다.` });
+          return r.ok ? { ok: true, refresh: false, toast: `🔊 ${sp} 시범 재생` } : { ok: false, refresh: false, toast: r?.reason || '현재 환경에서 TTS를 재생할 수 없습니다.' };
         }
         if (action === 'vd-save-voice') {
           await setVoiceProfile(payload.speaker, { voiceName: payload.voiceName, rate: payload.rate, pitch: payload.pitch }, { scopeId });
           return { ok: true, toast: `🎭 ${payload.speaker} 보이스 저장됨` };
         }
+        if (action === 'vd-apply-preset') {
+          const preset = ENDPOINT_PRESETS.find(p => p.id === payload.preset);
+          if (!preset) return { ok: false, refresh: false };
+          await saveVoiceApiConfig({ provider: preset.provider, apiUrl: preset.apiUrl, model: preset.model, fishTagStyle: preset.fishTagStyle, statusMsg: `프리셋 적용됨: ${preset.label}` });
+          return { ok: true, toast: `⚡ ${preset.label} 적용됨` };
+        }
+        if (action === 'vd-save-api') {
+          const patch = {
+            provider: payload.f_provider,
+            apiUrl: payload.f_apiUrl,
+            model: payload.f_model,
+            format: payload.f_format,
+            fishTagStyle: payload.f_fishTagStyle,
+            temperature: payload.f_temperature,
+            topP: payload.f_topP,
+            autoReadOnNewTurn: Boolean(payload.f_autoReadOnNewTurn),
+            statusMsg: '보이스 API 설정을 저장했습니다.'
+          };
+          if (String(payload.f_apiKey || '').trim()) patch.apiKey = String(payload.f_apiKey).trim();
+          await saveVoiceApiConfig(patch);
+          return { ok: true, toast: '💾 보이스 API 설정 저장됨' };
+        }
+        if (action === 'vd-discover') {
+          const next = await discoverModelsAndVoices();
+          return { ok: true, toast: next.statusMsg || '모델·보이스 탐색 완료' };
+        }
+        if (action === 'vd-test-api') {
+          try {
+            const res = await testVoiceApi({});
+            return res?.ok ? { ok: true, toast: `🔊 연결 성공 (${res.mime || 'audio'})` } : { ok: false, refresh: false, toast: 'TTS 재생/응답 확인 필요' };
+          } catch (err) {
+            return { ok: false, refresh: false, toast: `오류: ${err?.message || err}` };
+          }
+        }
         if (action === 'vd-save-tts-cfg') {
-          await sdk.settings.setMany({
-            provider: payload.provider === 'openai' ? 'openai' : 'webspeech',
-            ttsEndpoint: String(payload.ttsEndpoint || ''),
-            ttsModel: String(payload.ttsModel || 'tts-1'),
+          await saveVoiceApiConfig({
+            provider: payload.provider === 'openai' ? 'openai_compat_cloud' : payload.provider,
+            apiUrl: String(payload.ttsEndpoint || ''),
+            model: String(payload.ttsModel || 's2-pro'),
           });
           return { ok: true, toast: '⚙ TTS 엔진 설정 저장됨' };
         }
@@ -1470,13 +2354,34 @@
       },
     });
 
-    const selfCheck = () => ({ ok: !stopped, pluginId: PLUGIN_ID, version: PLUGIN_VERSION, checks: { ready: true } });
+    const selfCheck = () => ({ ok: !stopped, pluginId: PLUGIN_ID, version: PLUGIN_VERSION, checks: { ready: true, playbackActive: playbackState.active } });
     const apiPublic = Object.freeze({
       cleanForSpeech,
       segmentTurnText,
+      normalizeTtsEndpointUrl,
+      resolveSpeechModelSpec,
+      sanitizeModelToneTag,
+      formatFishTaggedText,
+      detectAudioMimeFromBytes,
+      isLikelyJsonOrHtmlError,
+      ENDPOINT_PRESETS,
+      OPENAI_BUILTIN_VOICES,
+      QWEN_BUILTIN_VOICES,
       directTurn,
       getCast,
       setVoiceProfile,
+      getVoiceApiConfig: async () => {
+        const c = await loadVoiceApiConfig();
+        return { ...c, apiKey: c.apiKey ? `••••${c.apiKey.slice(-4)}` : '', hasApiKey: Boolean(c.apiKey) };
+      },
+      setVoiceApiConfig: (patch = {}) => saveVoiceApiConfig(patch),
+      discoverModelsAndVoices,
+      synthesizeSegment,
+      testVoiceApi,
+      playSegments: (segs, opts = {}) => speakScript(segs, opts.scopeId || 'global', opts.turnKey || ''),
+      readLatestTurn,
+      stopPlayback,
+      getPlaybackState: () => ({ ...playbackState }),
       getCachedScript: async (turnKey, opts = {}) => {
         const st = await loadState(await resolveScope(opts));
         return st.scripts[String(turnKey)] || null;
@@ -1488,14 +2393,27 @@
 
     const cleanup = () => {
       stopped = true;
-      try { globalThis?.speechSynthesis?.cancel?.(); } catch (_) {}
+      stopPlayback();
+      audioCache.clear();
+      audioOrder.length = 0;
+      audioTotalBytes = 0;
+      try { unregisterBarBtn?.(); unregisterLaunchBtn?.(); } catch (_) {}
       if (typeof globalThis !== 'undefined' && globalThis.LIBRA_VoiceDirectorAPI === apiPublic) {
         try { delete globalThis.LIBRA_VoiceDirectorAPI; } catch (_) {}
       }
     };
     sdk.onUnload(cleanup);
 
-    return { selfCheck, cleanup };
+    return {
+      async onTurnAnalyzed() {
+        const vcfg = await loadVoiceApiConfig();
+        if (vcfg.autoReadOnNewTurn && settings().enabled !== false && !stopped && !playbackState.active) {
+          void readLatestTurn({}).catch(() => {});
+        }
+      },
+      selfCheck,
+      cleanup
+    };
   };
 
   LibraLink.define(manifest, factory, { pluginName: 'libra_voice_director' });

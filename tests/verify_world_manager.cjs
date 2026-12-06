@@ -124,6 +124,11 @@ const test = async (name, fn) => {
             }
         }
         assert.ok(coreSource.includes(`const LIBRA_CORE_VERSION = '${registry.core.version}'`));
+        const coreTierIds = ['libra.entity.core', 'libra.story.author', 'libra.world.core'];
+        for (const cid of coreTierIds) {
+            const ce = registry.extensions.find(e => e.id === cid);
+            assert.ok(ce && ce.tier === 'core' && ce.recommended === true, `${cid} must be tier=core & recommended=true in registry.json`);
+        }
         const sync = require('child_process').spawnSync(process.execPath, [path.join(ROOT, 'tools', 'sync-sdk.cjs'), '--check']);
         assert.strictEqual(sync.status, 0, `SDK out of sync: ${sync.stderr}`);
         assert.ok(!/LMAI_Narrative|NarrativeDirector|StoryLedgerX|HierarchicalWorldManager\b|EntityManager\b/.test(coreSource), 'narrative layers must be gone from the core');
@@ -437,10 +442,20 @@ const test = async (name, fn) => {
         await gui._act('test-embed', { profile: 'embed' });
         assert.ok(root.innerHTML.includes('4차원'));
         await gui._act('wiz-next');
-        await waitFor(() => root.innerHTML.includes('Entity Core'), 3000, 'catalog from GitHub');
+        await waitFor(() => !root.innerHTML.includes('불러오는 중') && root.innerHTML.includes('3대 확장 코어 · 권장 설치'), 3000, 'catalog from GitHub');
         assert.ok(root.innerHTML.includes('이식 중'), 'migrating extensions are shown but locked');
+        assert.ok(root.innerHTML.includes('3대 확장 코어') && root.innerHTML.includes('권장 설치'), 'wizard shows 3대 확장 코어 & 권장 설치');
         for (const label of ['Story Author', 'Entity Core', 'World Core']) assert.ok(root.innerHTML.includes(label), `${label} is offered`);
+        const isPicked = (plugin) => root.innerHTML.includes(`lb-pick is-on" data-action="wiz-pick" data-plugin="${plugin}"`);
+        for (const reqCore of ['libra_entity_core', 'libra_story_author_core', 'libra_world_core']) {
+            assert.ok(isPicked(reqCore), `${reqCore} is pre-selected as recommended`);
+        }
+        assert.ok(root.innerHTML.includes('(3개 선택)'), 'footer shows 3 core extensions selected');
+        // Toggle one core pick off and back on to verify selection toggling still works cleanly
         await gui._act('wiz-pick', { plugin: 'libra_world_core' });
+        assert.ok(!isPicked('libra_world_core'));
+        await gui._act('wiz-pick', { plugin: 'libra_world_core' });
+        assert.ok(isPicked('libra_world_core'));
         await gui._act('wiz-next');
         assert.ok(root.innerHTML.includes('설치하고 시작하기'));
         await gui._act('wiz-finish', { profile: 'wizard' });
@@ -449,10 +464,15 @@ const test = async (name, fn) => {
         assert.strictEqual(cfg.llm.key, 'sk-wizard');
         assert.strictEqual(cfg.embed.key, 'sk-embed');
         assert.strictEqual(cfg.setup.completed, true);
-        assert.ok(host.db.plugins.some(p => p.name === 'libra_entity_core') && host.db.plugins.some(p => p.name === 'libra_world_core'));
+        assert.ok(
+            host.db.plugins.some(p => p.name === 'libra_entity_core')
+            && host.db.plugins.some(p => p.name === 'libra_story_author_core')
+            && host.db.plugins.some(p => p.name === 'libra_world_core'),
+            'all 3 core extensions installed'
+        );
         await waitFor(() => host.loadPluginsCalls === 1 && libraOf(host) !== L, 4000, 'reload after install');
         L = libraOf(host);
-        await waitFor(() => linkedIds(host).length === 2, 6000, 'both extensions connected after reload');
+        await waitFor(() => linkedIds(host).length === 3, 6000, 'all 3 core extensions connected after reload');
         assert.strictEqual(L._internal.CORE_CONFIG.llm.key, 'sk-wizard', 'settings survive the reload');
         await sleep(1400);
         assert.strictEqual(L._internal.LibraGUI.isOpen(), false, 'wizard does not reopen after completion');
@@ -2068,6 +2088,578 @@ const test = async (name, fn) => {
         await kernelOf(host).openUiApp('test.shell.settings', { tab: '@settings' });
         const sOverlay2 = doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
         assert.ok(sOverlay2.innerHTML.includes('data-ext-setting="mode"'), "tab: '@settings' opens on the settings page");
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('40. Reroll/Rollback turn-reverted lifecycle broadcast + JSON restore & episodeVectors parity', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'u-1', data: '1턴 유저 입력' },
+            { role: 'char', chatId: 'a-1', data: '1턴 AI 응답' },
+            { role: 'user', chatId: 'u-2', data: '2턴 유저 입력' },
+            { role: 'char', chatId: 'a-2', data: '2턴 AI 응답' },
+            { role: 'user', chatId: 'u-3', data: '3턴 유저 입력' },
+            { role: 'char', chatId: 'a-3', data: '3턴 AI 응답' }
+        ];
+        const L = await bootCore(host);
+        const revertedEvents = [];
+        await kernelOf(host).define({ id: 'test.revert.probe', name: 'Revert Probe', capabilities: ['memory:read'] }, () => ({
+            onTurnReverted(payload) { revertedEvents.push(plain(payload)); }
+        }));
+
+        await L.Memory.syncNow({});
+        assert.strictEqual(revertedEvents.length, 0, 'initial sync does not fire turn-reverted');
+        assert.strictEqual(L._internal.MemoryState.currentTurn, 3);
+
+        // Rollback: remove turn 3
+        host.mockChar.chats[0].message = host.mockChar.chats[0].message.slice(0, 4);
+        await L.Memory.syncNow({});
+        assert.strictEqual(revertedEvents.length, 1, 'rollback fires turn-reverted');
+        assert.strictEqual(revertedEvents[0].prevLength, 3);
+        assert.strictEqual(revertedEvents[0].nextLength, 2);
+        assert.strictEqual(revertedEvents[0].revertedIds.length, 1);
+        assert.strictEqual(L._internal.MemoryState.currentTurn, 2, 'turn counter adjusts downward on rollback');
+
+        // Reroll: replace turn 2 assistant response
+        host.mockChar.chats[0].message[3] = { role: 'char', chatId: 'a-2-reroll', data: '2턴 리롤된 새 응답' };
+        await L.Memory.syncNow({});
+        assert.strictEqual(revertedEvents.length, 2, 'reroll fires turn-reverted');
+        assert.strictEqual(revertedEvents[1].prevLength, 2);
+        assert.strictEqual(revertedEvents[1].nextLength, 2);
+        assert.strictEqual(revertedEvents[1].revertedIds.length, 1);
+
+        // JSON export/restore parity including episodeVectors + muted preservation vs migrate clearing muted
+        const backup = plain(await L.Memory.exportBackup({ includeDormant: false }));
+        assert.ok(backup.records.length >= 2);
+        backup.records[0].muted = true;
+        backup.episodes = [{
+            id: 'ep_test_1',
+            seq: 1,
+            turnIds: [backup.records[0].id],
+            origin: 'live',
+            muted: true,
+            favorite: true,
+            locked: true,
+            packet: { source: 'llm', s: '에피소드 1 요약', loc: '성문', time: '', cal: '', cast: [], resolved: [], axes: { E: [], W: [], N: [], P: [] } }
+        }];
+        backup.episodeVectors = { ep_test_1: { q8: [12, 24, 36, 48], scale: 1, dim: 4, profileKey: 'mock' } };
+
+        const restoreRes = plain(await L.Memory.importBackup(backup, 'restore', {}));
+        assert.strictEqual(restoreRes.ok, true);
+        assert.strictEqual(restoreRes.mode, 'restore');
+        assert.strictEqual(restoreRes.imported, backup.records.length);
+        assert.strictEqual(restoreRes.importedRecords, backup.records.length);
+        assert.strictEqual(restoreRes.importedEpisodes, 1);
+
+        const scope = await L.Memory.resolveScope(false);
+        const store = await L.DbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+        assert.strictEqual(store.recordsById.get(backup.records[0].id).muted, true, 'restore preserves record muted');
+        assert.strictEqual(store.episodesById.get('ep_test_1').muted, true, 'restore preserves episode muted');
+        assert.deepStrictEqual(plain(store.episodeVectorsById.get('ep_test_1').q8), [12, 24, 36, 48], 'episodeVectors restored');
+
+        const migBackup = {
+            schema: 'libra.mem.backup.v1',
+            records: [{
+                id: 'mig_turn_1',
+                turnIdx: 1,
+                muted: true,
+                favorite: true,
+                cleanU: '이전 채팅 질문',
+                cleanA: '이전 채팅 응답',
+                packet: { source: 'llm', s: '이어받은 기억 1', loc: '항구', time: '', cal: '', cast: [], resolved: [], axes: { E: [], W: [], N: [], P: [] } }
+            }],
+            episodes: [{
+                id: 'ep_mig_1',
+                seq: 2,
+                turnIds: ['mig_turn_1'],
+                muted: true,
+                packet: { source: 'llm', s: '이어받은 에피소드', loc: '항구', time: '', cal: '', cast: [], resolved: [], axes: { E: [], W: [], N: [], P: [] } }
+            }],
+            episodeVectors: { ep_mig_1: { q8: [5, 10, 15, 20], scale: 1, dim: 4, profileKey: 'mock' } }
+        };
+        const migRes = plain(await L.Memory.importBackup(migBackup, 'migrate', {}));
+        assert.strictEqual(migRes.mode, 'migrate');
+        assert.strictEqual(migRes.importedRecords, 1);
+        assert.strictEqual(migRes.importedEpisodes, 1);
+        assert.strictEqual(store.recordsById.get('mig_turn_1').origin, 'inherited');
+        assert.strictEqual(store.recordsById.get('mig_turn_1').muted, false, 'migrate clears record muted');
+        assert.strictEqual(store.episodesById.get('ep_mig_1').muted, false, 'migrate clears episode muted');
+        assert.deepStrictEqual(plain(store.episodeVectorsById.get('ep_mig_1').q8), [5, 10, 15, 20], 'migrate restores episodeVectors');
+
+        // Hub UI renders export, migrate (이어받기), and restore (복원) buttons inside 기억 설정
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'memory' });
+        await gui._act('mem-settings-toggle');
+        const html = gui._root().innerHTML;
+        assert.ok(html.includes('data-action="mem-export"') && html.includes('data-action="mem-import"') && html.includes('data-action="mem-restore"'), 'Hub backup buttons rendered');
+        gui.close();
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('41. Unified sub-plugin & global settings backup/restore via LibraLink (IPC scoped + settings without API keys)', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+
+        host.install(ENTITY);
+        host.install(LORE);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core') && linkedIds(host).includes('libra.lore.reranker'), 6000, 'extensions linked');
+
+        const S = 'chat-main-01';
+        const entityApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const loreApi = host.sandboxOf('libra_lore_reranker').LIBRA_LoreRerankerAPI;
+        await entityApi.whenIdle(5000);
+
+        // Populate scoped extension data + global settings + global extension state
+        await entityApi.addEntity(S, { name: '세라핀', mood: '결의', coreMind: '진실을 밝힌다' });
+        await loreApi.setPin('l-guild', 'force_on', { scopeId: S });
+        await kernelOf(host).updateSettings('libra.lore.reranker', { maxEntries: 9 });
+        await kernelOf(host).setEnabled('libra.lore.reranker', false);
+
+        // 1) Chat backup automatically includes connected extensions' scoped data
+        const backup = plain(await L.Memory.exportBackup({}));
+        assert.ok(backup.extensions && backup.extensions['libra.entity.core']?.scoped, 'entity core scoped data exported');
+        assert.ok(backup.extensions['libra.lore.reranker']?.scoped, 'lore reranker scoped data exported');
+
+        // Wipe scoped keys + add an extra key + reload Entity Core so RAM caches start empty (with temp state populated)
+        for (const k of [...host.storageMap.keys()]) {
+            if (k.includes(`libra:ext:v2:libra.entity.core:${S}:`) || k.includes(`libra:ext:v2:libra.lore.reranker:${S}:`)) {
+                host.storageMap.delete(k);
+            }
+        }
+        await loreApi.setPin('l-extra-temp', 'force_on', { scopeId: S });
+        host.unload('libra_entity_core');
+        await waitFor(() => !linkedIds(host).includes('libra.entity.core'), 4000, 'entity core disconnected');
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core relinked');
+        const entityApiFresh = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await entityApiFresh.whenIdle(5000);
+        assert.ok(!plain(await entityApiFresh.getState(S)).entities['세라핀'], 'manual entity wiped before restore');
+
+        // Include one unloaded extension entry to ensure safe skip reporting
+        backup.extensions['community.missing.ext'] = { name: 'Missing Ext', scoped: { foo: 1 } };
+        const restoreRes = plain(await L.Memory.importBackup(backup, 'restore', {}));
+        assert.strictEqual(restoreRes.ok, true);
+        assert.ok(restoreRes.extensions && restoreRes.extensions.restoredExtensions >= 2, JSON.stringify(restoreRes));
+        assert.ok(restoreRes.extensions.skipped.some(s => s.id === 'community.missing.ext' && s.reason === 'not_loaded'), 'unloaded ext safely skipped');
+
+        // Both extensions reflect restored data immediately (cache invalidated + extra stale key removed)
+        const restoredEntity = plain(await entityApiFresh.getState(S)).entities['세라핀'];
+        assert.ok(restoredEntity && restoredEntity.profile?.coreMind === '진실을 밝힌다', 'Entity Core manual entity restored & cache invalidated');
+        const restoredPins = plain(await loreApi.getPins({ scopeId: S }));
+        assert.strictEqual(restoredPins['l-guild'], 'force_on', 'Lore Reranker pin restored');
+        assert.strictEqual(restoredPins['l-extra-temp'], undefined, 'restore mode removes stale keys not in backup');
+
+        // 2) Global settings & extension profile backup strips API keys and preserves current device keys on import
+        const origKey = L._internal.CORE_CONFIG.llm.key;
+        assert.ok(origKey && origKey.length > 0);
+        const gBackup = plain(await L.Memory.exportGlobalBackup({}));
+        assert.strictEqual(gBackup.schema, 'libra.settings.backup.v1');
+        assert.strictEqual(gBackup.coreConfig.llm.key, '', 'API key stripped from global export');
+        assert.strictEqual(gBackup.extensions['libra.lore.reranker'].enabled, false);
+        assert.strictEqual(gBackup.extensions['libra.lore.reranker'].settings.maxEntries, 9);
+
+        // Mutate settings and restore from global backup
+        await kernelOf(host).updateSettings('libra.lore.reranker', { maxEntries: 3 });
+        await kernelOf(host).setEnabled('libra.lore.reranker', true);
+        const gRestoreRes = plain(await L.Memory.importGlobalBackup(gBackup, {}));
+        assert.strictEqual(gRestoreRes.ok, true);
+        assert.strictEqual(L._internal.CORE_CONFIG.llm.key, origKey, 'existing API key preserved when backup has blank key');
+        assert.strictEqual(kernelOf(host).isEnabled('libra.lore.reranker'), false, 'extension enabled state restored');
+        assert.strictEqual(kernelOf(host).getSettings('libra.lore.reranker').maxEntries, 9, 'extension settings restored');
+
+        // 3) Hub 기억 설정 UI shows global backup controls
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'memory' });
+        await gui._act('mem-settings-toggle');
+        const html = gui._root().innerHTML;
+        assert.ok(html.includes('data-action="cfg-export"') && html.includes('data-action="cfg-import"'), 'Hub global backup buttons rendered');
+        gui.close();
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('42. Voice Director: RisuStand Voice API port (5 providers, 7 presets, Fish/OpenAI synthesis, discovery, LRU cache & separate Voice key)', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        host.install(VOICE);
+        await waitFor(() => linkedIds(host).includes('libra.voice.director'), 6000, 'voice director linked');
+        const api = host.sandboxOf('libra_voice_director').LIBRA_VoiceDirectorAPI;
+
+        // 1) Config normalization, 7 presets, model specs, and S1 tag sanitization ported from RisuStand
+        assert.strictEqual(api.ENDPOINT_PRESETS.length, 7);
+        assert.strictEqual(api.OPENAI_BUILTIN_VOICES.length, 11);
+        assert.strictEqual(api.QWEN_BUILTIN_VOICES.length, 9);
+        assert.strictEqual(api.normalizeTtsEndpointUrl('127.0.0.1:8080', 'fish_local'), 'http://127.0.0.1:8080/v1/tts');
+        assert.strictEqual(api.normalizeTtsEndpointUrl('127.0.0.1:8881/v1', 'openai_compat_local'), 'http://127.0.0.1:8881/v1/audio/speech');
+        assert.strictEqual(api.resolveSpeechModelSpec({ provider: 'fish_local', model: 's2-pro', fishTagStyle: 'brackets' }).id, 'fish_s2');
+        assert.strictEqual(api.resolveSpeechModelSpec({ provider: 'fish_local', model: 's1', fishTagStyle: 'brackets' }).id, 'fish_s1');
+        assert.strictEqual(api.resolveSpeechModelSpec({ provider: 'openai_compat_cloud' }).id, 'openai_tts');
+        assert.strictEqual(api.resolveSpeechModelSpec({ provider: 'openai_compat_local' }).id, 'qwen3_tts');
+        assert.strictEqual(api.formatFishTaggedText('안녕', ['playful'], 'brackets'), '[playful] 안녕');
+        assert.strictEqual(api.formatFishTaggedText('안녕', ['joyful'], 'parens'), '(joyful) 안녕');
+        assert.strictEqual(api.sanitizeModelToneTag('[happy]', api.resolveSpeechModelSpec({ provider: 'fish_local', model: 's1' })), 'joyful');
+
+        // 2) Separate Voice API key is isolated from LIBRA Core LLM key
+        await api.setVoiceApiConfig({
+            provider: 'fish_cloud',
+            apiUrl: 'https://api.fish.audio/v1/tts',
+            apiKey: 'fish-secret-9999',
+            model: 's2-pro',
+            fishTagStyle: 'brackets',
+            format: 'mp3'
+        });
+        const maskedCfg = plain(await api.getVoiceApiConfig());
+        assert.strictEqual(maskedCfg.provider, 'fish_cloud');
+        assert.strictEqual(maskedCfg.hasApiKey, true);
+        assert.strictEqual(maskedCfg.apiKey, '••••9999');
+        assert.notStrictEqual(L._internal.CORE_CONFIG.llm.key, 'fish-secret-9999', 'Voice API key stays separate from Core LLM key');
+
+        // 3) Fish Speech discovery & HTTP synthesis + LRU audio cache
+        await api.setVoiceProfile('에리스', { voiceName: 'ref_eris_1', rate: 1.1 }, { scopeId: 'chat-main-01' });
+        const fishCallsBefore = host.nativeFetchCalls.length;
+        const synth1 = await api.synthesizeSegment({ kind: 'dialogue', speaker: '에리스', emotion: '장난', text: '자정 전까지 열어야 해' }, { scopeId: 'chat-main-01' });
+        assert.strictEqual(synth1.ok, true);
+        assert.strictEqual(synth1.mime, 'audio/mpeg');
+        assert.strictEqual(synth1.cacheHit, false);
+        const fishReq = host.nativeFetchCalls.slice(fishCallsBefore).find(c => String(c.url).includes('/v1/tts'));
+        assert.ok(fishReq, 'sent Fish /v1/tts request');
+        assert.strictEqual(fishReq.init.headers.Authorization, 'Bearer fish-secret-9999');
+        const fishBody = JSON.parse(fishReq.init.body);
+        assert.strictEqual(fishBody.reference_id, 'ref_eris_1');
+        assert.ok(fishBody.text.startsWith('[playful] '), fishBody.text);
+
+        const synth2 = await api.synthesizeSegment({ kind: 'dialogue', speaker: '에리스', emotion: '장난', text: '자정 전까지 열어야 해' }, { scopeId: 'chat-main-01' });
+        assert.strictEqual(synth2.cacheHit, true, 'LRU cache hit on repeat synthesis');
+
+        // 4) Qwen3 / OpenAI compat local discovery + binary WAV synthesis + readLatestTurn
+        await api.setVoiceApiConfig({ provider: 'openai_compat_local', apiUrl: 'http://127.0.0.1:8881/v1/audio/speech', model: 'tts-1', format: 'wav' });
+        const disc = plain(await api.discoverModelsAndVoices());
+        assert.ok(disc.discoveredVoices.some(v => v.id === 'Sohee') && disc.discoveredVoices.some(v => v.id === 'Ryan'), 'Qwen3 builtin & server voices loaded');
+        const readRes = plain(await api.readLatestTurn({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(readRes.ok, true, JSON.stringify(readRes));
+        assert.strictEqual(readRes.mode, 'http');
+        assert.ok(readRes.synthesized >= 1);
+
+        // 5) Studio UI 3rd tab (보이스 API 설정) & preset apply
+        const ui = await kernelOf(host).openUiApp('libra.voice.director', { scopeId: 'chat-main-01' });
+        assert.strictEqual(ui.ok, true);
+        const overlay = host.plugins.get('libra_voice_director').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'api', dataset: {} } : null) } });
+        assert.ok(overlay.innerHTML.includes('RisuStand 보이스 프리셋 빠른 적용') && overlay.innerHTML.includes('data-ext-action="vd-apply-preset"') && overlay.innerHTML.includes('data-ext-action="vd-discover"'), 'Voice API settings tab rendered');
+        host.unload('libra_voice_director');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('43. Unified Book Floating Bar & 3D Book-Page-Flip Launchpad (LibraDock IPC + Drag + Book Page Flip + Voice Quick Read)', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        host.install(VOICE);
+        host.install(THEME);
+        await waitFor(() => linkedIds(host).includes('libra.voice.director') && linkedIds(host).includes('libra.theme.studio'), 6000, 'voice & theme extensions linked');
+
+        // Switch Voice Director to local Fish TTS so quick-read runs over HTTP without needing browser speechSynthesis
+        const voiceApi = host.sandboxOf('libra_voice_director').LIBRA_VoiceDirectorAPI;
+        await voiceApi.setVoiceApiConfig({ provider: 'fish_local', apiUrl: 'http://127.0.0.1:8080/v1/tts', model: 's2-pro' });
+
+        // 1) Floating book dock mounted on host getRootDocument with Voice quick-read bar button
+        const coreDoc = host.plugins.get(CORE_NAME).doc;
+        await waitFor(() => {
+            const rootEl = coreDoc.getElementById('libra-book-dock-root');
+            return rootEl && coreDoc.getElementById('libra-book-dock-style') && rootEl.children.some(c => c.getAttribute('data-dock-ext') === 'libra.voice.director');
+        }, 3000, 'book dock bar mounted with Voice button');
+        const barEl = coreDoc.getElementById('libra-book-dock-root');
+        assert.strictEqual(barEl.getAttribute('x-libra-book-dock'), 'root');
+        assert.ok(String(barEl.getAttribute('style')).includes('position:fixed') && String(barEl.getAttribute('style')).includes('z-index:9940'), 'inline style applied for SafeElement');
+        assert.strictEqual(L.BookDock.getState().mounted, true);
+        const btnTexts = barEl.children.map(c => c.textContent);
+        assert.ok(btnTexts.some(t => t.includes('📖 책장')), JSON.stringify(btnTexts));
+        assert.ok(btnTexts.some(t => t.includes('읽기')), 'Voice Director read-latest button sits on Unified Floating Bar');
+
+        // 2) Move floating bar (API + drag grip) and verify persistence
+        await L.BookDock.setPosition(140, 90);
+        assert.deepStrictEqual(plain(L.BookDock.getState().pos), { x: 140, y: 90 });
+        assert.ok(String(coreDoc.getElementById('libra-book-dock-root').getAttribute('style')).includes('translate3d(140px,90px,0)'));
+
+        // 3) Trigger Voice Director 1-click read right from the Unified Floating Bar button via IPC!
+        const ttsCallsBefore = host.nativeFetchCalls.filter(c => String(c.url).includes('/v1/tts')).length;
+        const dockReadBtn = coreDoc.getElementById('libra-book-dock-root').children.find(c => c.getAttribute('data-dock-ext') === 'libra.voice.director');
+        assert.ok(dockReadBtn, 'voice bar DOM button present');
+        await dockReadBtn.dispatch('click', {});
+        await waitFor(() => host.nativeFetchCalls.filter(c => String(c.url).includes('/v1/tts')).length > ttsCallsBefore, 4000, 'clicking floating bar read button synthesized real TTS audio');
+
+        // 4) Open 3D Book-Page-Flip Launchpad, register extra sub-plugin buttons to test multi-spread book page flip
+        for (let i = 1; i <= 8; i += 1) {
+            await kernelOf(host).define({ id: `test.book.slot.${i}`, name: `Book Slot ${i}`, capabilities: ['ui:slot'] }, (sdk) => {
+                sdk.ui.registerDockButton({ id: `act-${i}`, placement: 'launchpad', icon: '📘', label: `책장 액션 ${i}`, category: '유틸', order: 60 + i, onClick: () => ({ ok: true }) });
+                return {};
+            });
+        }
+        const lpOpen = plain(await L.BookDock.openLaunchpad());
+        assert.strictEqual(lpOpen.ok, true);
+        assert.ok(lpOpen.totalSpreads >= 2, 'multi-spread book generated for many sub-plugin buttons');
+        const lpEl = coreDoc.getElementById('libra-book-launchpad');
+        assert.ok(lpEl, 'book launchpad overlay mounted');
+        assert.ok(lpEl.innerHTML.includes('LIBRA 서재') && lpEl.innerHTML.includes('3대 확장 코어') && lpEl.innerHTML.includes('lbBookOpen'), 'book cover & left spread rendered');
+        assert.ok(lpEl.innerHTML.includes('스텔스 모드 전환') && lpEl.innerHTML.includes('data-book-pin="libra.theme.studio:toggle-stealth"'), 'Theme Studio dock button & pin rendered');
+
+        // Flip page next -> verify 3D page-turn leaf CSS & spread 2 content -> flip prev back
+        assert.strictEqual(L.BookDock.flipSpread('next'), true);
+        assert.strictEqual(L.BookDock.getState().spread, 1);
+        assert.ok(lpEl.innerHTML.includes('lb-book-leaf is-next') && lpEl.innerHTML.includes('Spread 2 / '), 'book page flip next animation & spread 2');
+        await coreDoc.dispatchKey('ArrowLeft');
+        assert.strictEqual(L.BookDock.getState().spread, 0, 'ArrowLeft flips back to spread 1');
+
+        // Toggle pin on Theme Studio action to promote it onto the floating bar
+        await lpEl.dispatch('click', { target: { closest: sel => (sel === '[data-book-pin]' ? { getAttribute: () => 'libra.theme.studio:toggle-stealth' } : null) } });
+        assert.ok(L.BookDock.getState().pinnedKeys.includes('libra.theme.studio:toggle-stealth'));
+        await waitFor(() => coreDoc.getElementById('libra-book-dock-root').children.some(c => c.getAttribute('data-dock-id') === 'toggle-stealth'), 2000, 'pinned Theme button promoted to floating bar');
+
+        // Reset position & verify core unload removes dock & launchpad cleanly
+        await L.BookDock.resetPosition();
+        assert.strictEqual(L.BookDock.getState().pos, null);
+        host.unload(CORE_NAME);
+        await waitFor(() => !coreDoc.getElementById('libra-book-dock-root') && !coreDoc.getElementById('libra-book-dock-style') && !coreDoc.getElementById('libra-book-launchpad'), 2000, 'book dock cleaned up on core unload');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('44. ARAYA Context Cutter: token threshold trim, onlyMemorized & tool protection, cache TTL freeze, recall eligibility, reset & Hub UI', async () => {
+        const host = configuredHost();
+        const mkTurnMsgs = (n, hangulRepeat, tailNote = '') => ([
+            { role: 'user', chatId: `cut-u-${n}`, data: `턴${n}유저행동 `.repeat(hangulRepeat) + tailNote },
+            { role: 'char', chatId: `cut-a-${n}`, data: `턴${n}응답서사 `.repeat(hangulRepeat) + tailNote }
+        ]);
+        host.mockChar.chats[0].message = [
+            ...mkTurnMsgs(1, 120, '첫번째턴비밀열쇠단서'),
+            ...mkTurnMsgs(2, 365, '미요약보존턴단서'),
+            ...mkTurnMsgs(3, 120, '세번째턴기억된단서'),
+            ...mkTurnMsgs(4, 35),
+            ...mkTurnMsgs(5, 35),
+            ...mkTurnMsgs(6, 35)
+        ];
+        const L = await bootCore(host);
+        await L.Memory.syncNow({ forceAll: true, maxTurns: 10, excludeRecentTurns: 0 });
+        await L.Config.update({
+            memory: {
+                excludeRecentTurns: 6,
+                autoSummarize: false,
+                contextCutterEnabled: true,
+                contextCutterMaxTokens: 4000,
+                contextCutterTrimPercent: 30,
+                contextCutterPreserveMessages: 6,
+                contextCutterOnlyMemorized: true,
+                contextCutterCacheTtlSec: 300
+            }
+        });
+
+        const scope = await L.Memory.resolveScope(false);
+        const store = await L.DbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+        // Mark Turn 2 unmemorized to verify onlyMemorized protects it while memorized turns 1 & 3 are cut
+        const rec2 = L.DbMemoryEngine.getActiveRecords(store).find(r => Array.isArray(r.msgChatIds) && r.msgChatIds.includes('cut-u-2'));
+        assert.ok(rec2, 'turn 2 record exists');
+        rec2.packet = null;
+        await L.DbMemoryEngine.saveChatStore(store, scope.label);
+
+        const chatMsgs = host.mockChar.chats[0].message;
+        const reqMessages = [
+            { role: 'system', content: 'SYSTEM_CORE_PROMPT' },
+            { role: 'user', memo: chatMsgs[0].chatId, content: chatMsgs[0].data },
+            { role: 'assistant', memo: chatMsgs[1].chatId, content: chatMsgs[1].data },
+            { role: 'tool', memo: 'cut-tool-1', content: '도구호출결과 '.repeat(4) },
+            ...chatMsgs.slice(2).map(m => ({ role: m.role === 'char' ? 'assistant' : 'user', memo: m.chatId, content: m.data }))
+        ];
+
+        const out = await host.runBeforeRequest(reqMessages, 'model');
+        const outMemos = new Set(out.map(m => m.memo).filter(Boolean));
+        assert.ok(out.some(m => m.role === 'system' && m.content === 'SYSTEM_CORE_PROMPT'), 'system message preserved');
+        assert.ok(!outMemos.has('cut-u-1') && !outMemos.has('cut-a-1'), 'memorized older Turn 1 cut from outgoing request');
+        assert.ok(!outMemos.has('cut-u-3') && !outMemos.has('cut-a-3'), 'memorized older Turn 3 cut from outgoing request');
+        assert.ok(outMemos.has('cut-u-2') && outMemos.has('cut-a-2'), 'unmemorized Turn 2 protected by onlyMemorized');
+        assert.ok(outMemos.has('cut-tool-1'), 'tool message protected');
+        for (const k of ['cut-u-4', 'cut-a-4', 'cut-u-5', 'cut-a-5', 'cut-u-6', 'cut-a-6']) {
+            assert.ok(outMemos.has(k), `recent message ${k} preserved`);
+        }
+        assert.strictEqual(L._internal.MemoryState.lastInjection.cutIndex, 2, 'contiguous prefix stops at unmemorized turn 2');
+        assert.strictEqual(L._internal.MemoryState.lastInjection.omittedCount, 4);
+        assert.strictEqual(store.manifest.cutter.omittedCount, 4);
+
+        // Cut turns become eligible for recall even though excludeRecentTurns=6 would normally hide all 6 turns
+        const status = await L.Memory.getStatus();
+        assert.strictEqual(status.cutter.omittedCount, 4);
+        const injText = out.filter(m => m.role === 'system').map(m => m.content).join('\n');
+        assert.ok(injText.includes('첫번째턴비밀열쇠단서') || Number(L._internal.MemoryState.lastInjection.memoryChars || 0) > 0, 'cut turn 1 eligible for memory recall despite excludeRecentTurns=6');
+
+        // OOC @기억 read-only query does not mutate store.manifest.cutter
+        const prevCutterJson = JSON.stringify(store.manifest.cutter);
+        await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '@기억 첫번째턴비밀열쇠단서' }], 'model');
+        assert.strictEqual(JSON.stringify(store.manifest.cutter), prevCutterJson, 'OOC read-only preserves cutter state');
+
+        // Prompt cache TTL freeze: add extra un-cut memorized turn keeping kept <= hardCap (4600), verify cacheFrozen=true inside TTL then unfreezes past TTL
+        rec2.packet = { v: 1, s: '둘째턴요약완료', cast: [], loc: '', time: '', axes: { E: [], W: [], N: [], P: [] }, partial: false };
+        const t0 = Number(store.manifest.cutter.lastAt || Date.now());
+        const frozenEval = await L.DbMemoryEngine.evaluateContextCut(store, host.mockChar.chats[0], reqMessages, L._internal.CORE_CONFIG.memory, { now: t0 + 5000 });
+        assert.strictEqual(frozenEval.cacheFrozen, true, 'cacheFrozen activates within TTL when <= hardCap');
+        assert.strictEqual(frozenEval.omittedCount, 4, 'removedIds stay frozen during cache TTL');
+
+        const thawedEval = await L.DbMemoryEngine.evaluateContextCut(store, host.mockChar.chats[0], reqMessages, L._internal.CORE_CONFIG.memory, { now: t0 + 350000 });
+        assert.strictEqual(thawedEval.cacheFrozen, false, 'past TTL allows new cut pass');
+        assert.ok(thawedEval.omittedCount >= 5 && thawedEval.cutIndex >= 3 && thawedEval.removedSet.has('cut-u-2'), 'memorized Turn 2 cut after cache TTL expiry');
+
+        // Reset cut restores full state
+        const resetRes = await L.Memory.resetContextCut();
+        assert.strictEqual(resetRes.cutIndex, -1);
+        assert.strictEqual(resetRes.omittedCount, 0);
+
+        // Hub Memory Settings UI shows Context Cutter controls
+        await L.GUI.open('memory');
+        await L._internal.LibraGUI._act('mem-settings-toggle');
+        const root = L._internal.LibraGUI._root();
+        assert.ok(
+            root.innerHTML.includes('컨텍스트 커터')
+            && root.innerHTML.includes('memory.contextCutterMaxTokens')
+            && root.innerHTML.includes('memory.contextCutterCacheTtlSec')
+            && root.innerHTML.includes('data-action="mem-reset-cut"'),
+            'Hub memory settings renders Context Cutter controls'
+        );
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('45. ARAYA full port: sourceRules engine, Light CBS & RisuAI editprocess regex, inline packet mode, custom Story Clock, footer/hook post-processing & Hub UI', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+
+        // 1) Full SourceFilter rules engine (sourceTags -> ignoredTags -> unwrapTags -> controls + conflict guard + scanChat)
+        const rules = L.SourceFilter.normalizeRules({
+            version: 1,
+            sourceTags: ['story'],
+            ignoredTags: ['status', { open: '[[MEMO]]', close: '[[/MEMO]]' }],
+            unwrapTags: ['narration'],
+            controls: ['html-comment', 'lbdata']
+        });
+        const sample = '머리글<story><narration>에리스가 열쇠를 들었다.</narration><status>HP:99</status>[[MEMO]]비밀메모[[/MEMO]]<!-- hidden -->[LBDATA START]x=1[LBDATA END]<lb-xnai>삽화설명{{inlay::k1}}</lb-xnai></story>꼬리글';
+        const proj = L.SourceFilter.project(sample, rules);
+        assert.ok(proj.text.includes('에리스가 열쇠를 들었다.'), 'sourceTags + unwrapTags preserves inner story prose');
+        assert.ok(!proj.text.includes('<narration>') && !proj.text.includes('HP:99') && !proj.text.includes('비밀메모') && !proj.text.includes('hidden') && !proj.text.includes('x=1'), 'ignored/unwrap/controls applied in order');
+        assert.ok(!proj.text.includes('머리글') && !proj.text.includes('꼬리글'), 'outside sourceTags excluded');
+        assert.throws(() => L.SourceFilter.normalizeRules({ version: 1, ignoredTags: ['status'], unwrapTags: ['status'], sourceTags: [], controls: [] }), /SOURCE_RULES_CONFLICT/);
+        const unclosed = L.SourceFilter.project('<status>제거대상</status>\n<status>미닫힘', { version: 1, ignoredTags: ['status'], unwrapTags: [], sourceTags: [], controls: [] });
+        assert.ok(!unclosed.text.includes('제거대상') && unclosed.text.includes('<status>미닫힘') && unclosed.warnings.length > 0, 'unclosed tag preserved with warning while balanced pair removed');
+        const scanned = plain(L.SourceFilter.scanChat(['본문 <custom_hud>1</custom_hud> <!-- c --> [LBDATA START]a[LBDATA END]'], L.SourceFilter.defaultRules()));
+        assert.ok(scanned.some(x => x.name === 'custom_hud') && scanned.some(x => x.name === '@html-comment' && x.action === 'ignoredTags'));
+
+        // 2) Light CBS + RisuAI editprocess regex runner (with order, case-insensitive, capture group, toggleRegex)
+        const cbsOut = L.DbMemoryEngine.evalLightCbs('{{#if {{equal::{{getvar::flag}}::on}}}}{{user}}->{{char}}{{/if}}', { chatVars: { flag: 'on' }, personaName: '서지훈', charName: '에리스' });
+        assert.strictEqual(cbsOut, '서지훈->에리스');
+        const rxOut = L.DbMemoryEngine.runRegexScripts('editprocess', 'HUD [debug: abc]', [
+            { comment: 'strip debug', type: 'editprocess', in: '\\[debug:\\s*(\\w+)\\]', out: '($1)', ableFlag: true, flag: '<ignore_case>' }
+        ]);
+        assert.strictEqual(rxOut, 'HUD (abc)');
+
+        // 3) Inline Packet Mode + Legacy HAYAKU cleanup + Footer contract reconciliation + Transient Hook Pruning + Story Clock Custom Calendar
+        await L.Config.update({
+            memory: {
+                excludeRecentTurns: 0,
+                packetMode: 'inline',
+                packetLang: 'ko',
+                cleanContextPackets: true,
+                cleanLegacyHayakuPackets: true,
+                postPruneStaleHooks: true,
+                postReconcileFooter: true,
+                storyCalendar: '황제력|월:30x12|요일:빛,불,물'
+            }
+        });
+        host.mockChar.chats[0].message = [
+            {
+                role: 'user', chatId: 'inl-u-1',
+                data: '에리스가 황실 시계탑으로 향했다.'
+            },
+            {
+                role: 'char', chatId: 'inl-a-1',
+                data: '황제력 412년 3월 1일 밤, 에리스가 시계탑 문을 열었다.\n<!-- LIBRA_PKT\nS: 에리스가 황제력 412년 3월 1일 밤 시계탑에 도착했다.\nLOC: 황실 시계탑 | TIME: 412년 3월 1일 밤 | CAST: 에리스\nP: 답변 대기 | 상대의 응답 대기\nP: 비밀 계약 | 자정까지 종탑 문 개방\n-->'
+            },
+            {
+                role: 'user', chatId: 'inl-u-2',
+                data: '다음 날 아침 계단을 오른다.'
+            },
+            {
+                role: 'char', chatId: 'inl-a-2',
+                data: '다음 날 아침 햇살이 비췄다.\n<!-- LIBRA_PKT\nS: 다음 날 아침 에리스가 계단을 올랐다.\nLOC: 시계탑 계단 | TIME: 다음 날 아침 | CAST: 에리스\n-->'
+            },
+            {
+                role: 'user', chatId: 'inl-u-3',
+                data: '종탑 꼭대기를 살핀다.'
+            },
+            {
+                role: 'char', chatId: 'inl-a-3',
+                data: '꼭대기에는 톱니바퀴가 멈춰 있었다.\n<!-- LIBRA_PKT\nS: 종탑 꼭대기의 정지된 톱니바퀴를 발견했다.\nLOC: 종탑 정상 | TIME: 같은 날 낮 | CAST: 에리스\n-->'
+            },
+            {
+                role: 'user', chatId: 'inl-u-4',
+                data: '태엽을 감아 본다.'
+            },
+            {
+                role: 'char', chatId: 'inl-a-4',
+                data: '태엽이 묵직하게 돌아갔다.\n<!-- LIBRA_PKT\nS: 정지된 태엽을 감아 가동했다.\nLOC: 종탑 정상 | TIME: 같은 날 오후 | CAST: 에리스\n-->'
+            }
+        ];
+
+        const llmCallsBefore = host.nativeFetchCalls.filter(c => String(c.url).includes('/chat/completions')).length;
+        const syncRes = await L.Memory.syncNow({ forceAll: true, excludeRecentTurns: 0 });
+        const llmCallsAfter = host.nativeFetchCalls.filter(c => String(c.url).includes('/chat/completions')).length;
+        assert.strictEqual(syncRes.summarizedL0, 0, 'inline packet turns need zero separate L0 LLM calls');
+        assert.strictEqual(llmCallsAfter, llmCallsBefore, 'no chat completion call fired for already-inlined turns');
+
+        const scope = await L.Memory.resolveScope(false);
+        const store = await L.DbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+        const recs = L.DbMemoryEngine.getActiveRecords(store);
+        assert.strictEqual(recs.length, 4);
+        assert.strictEqual(recs[0].packet.source, 'inline');
+        assert.ok(recs[1].computedTime?.display?.includes('412년') && recs[1].computedTime?.weekday, 'custom calendar + weekday propagated to Turn 2');
+
+        // Apply per-chat editprocess regex without losing inline L0 packets
+        const rxSet = await L.Memory.setChatRegex([{ comment: 'mask tag', type: 'editprocess', in: '황실 시계탑', out: '중앙 시계탑', ableFlag: true, flag: 'g' }]);
+        assert.strictEqual(rxSet.count, 1);
+        assert.ok(L.DbMemoryEngine.getActiveRecords(store)[0].cleanA !== undefined && L.DbMemoryEngine.getActiveRecords(store)[0].packet.source === 'inline');
+
+        // beforeRequest in inline mode: strips stale packets & legacy HAYAKU, injects [LIBRA_PACKET_GUIDE], reconciles Leave footer, prunes 3-turn-old transient P hook
+        const reqOut = await host.runBeforeRequest([
+            { role: 'system', content: '[LEAVE FINAL EXECUTION CHECK]\nSTEP 3 — CHARACTER-CARD STATUS LINE\nOutput <statusdata>...\nIMMEDIATELY BEFORE </statusdata>. FINAL CONTENT MUST END WITH: </statusdata>\n[LIBRA_PACKET_GUIDE] placeholder [/LIBRA_PACKET_GUIDE]' },
+            { role: 'user', content: 'u1' },
+            { role: 'assistant', content: '텍스트\n<!-- LIBRA_PKT\nS: stale\n-->\n<!-- HAYAKU_STATE_PACKET_START -->old<!-- HAYAKU_STATE_PACKET_END -->' },
+            { role: 'user', content: '지금 탑 상태를 살핀다.' }
+        ], 'model');
+
+        const allSys = reqOut.filter(m => m.role === 'system').map(m => m.content).join('\n');
+        assert.ok(allSys.includes('[LIBRA_PACKET_GUIDE]') && allSys.includes('<!-- LIBRA_PKT') && allSys.includes('한국어'), 'inline packet guide injected with packetLang');
+        assert.ok(allSys.includes('비밀 계약') && !allSys.includes('답변 대기'), 'postPruneStaleHooks keeps durable contract P and prunes 3-turn-old transient waiting P');
+        assert.ok(allSys.includes('AFTER </statusdata> and any character-card status line'), 'postReconcileFooter resolved Leave <statusdata> contract conflict');
+        const cleanedAsst = reqOut.find(m => m.role === 'assistant');
+        assert.ok(cleanedAsst && !cleanedAsst.content.includes('LIBRA_PKT') && !cleanedAsst.content.includes('HAYAKU_STATE_PACKET_START'), 'cleanContextPackets + cleanLegacyHayakuPackets stripped outgoing artifacts');
+
+        // 4) Maintenance & Hub 기억 설정 UI surfaces all ARAYA controls
+        const clr = await L.Memory.clearEmbeddingCache();
+        assert.strictEqual(clr.ok, true);
+        await L.GUI.open('memory');
+        await L._internal.LibraGUI._act('mem-settings-toggle');
+        const root = L._internal.LibraGUI._root();
+        for (const token of [
+            'memory.packetMode',
+            'memory.packetLang',
+            'memory.splitMemoryInjection',
+            'memory.resumInputMode',
+            'memory.postPruneStaleHooks',
+            'memory.postReconcileFooter',
+            'memory.storyCalendar',
+            'data-action="sr-apply"',
+            'data-action="sr-preview"',
+            'data-action="sr-scan"',
+            'data-action="rx-refresh"',
+            'data-action="mem-reanalyze-recent"',
+            'data-action="mem-clear-emb"'
+        ]) {
+            assert.ok(root.innerHTML.includes(token), `Hub memory settings missing ${token}`);
+        }
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
