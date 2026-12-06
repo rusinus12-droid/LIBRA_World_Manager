@@ -5,13 +5,21 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { createRisuHost, parseHeader, waitFor, tick, ROOT } = require('./harness/risu-host.cjs');
+const { createRisuHost, parseHeader, waitFor, tick, ROOT, RAW_PREFIX } = require('./harness/risu-host.cjs');
 const verifyArayaTakeover = require('./araya_takeover.cjs');
 
 const CORE = 'LIBRA_World_Manager.js';
 const ENTITY = 'extensions/libra_entity_core.js';
 const WORLD = 'extensions/libra_world_core.js';
 const STORY = 'extensions/libra_story_author_core.js';
+const THEME = 'extensions/libra_theme_studio.js';
+const LORE = 'extensions/libra_lore_reranker.js';
+const OOC = 'extensions/libra_ooc_assistant.js';
+const GUARD = 'extensions/libra_output_guard.js';
+const WRITER = 'extensions/libra_input_writer.js';
+const PERSONA = 'extensions/libra_persona_linker.js';
+const JOURNAL = 'extensions/libra_chat_journal.js';
+const VOICE = 'extensions/libra_voice_director.js';
 const CORE_NAME = 'libra_world_manager';
 const SDK_SOURCE = fs.readFileSync(path.join(ROOT, 'sdk', 'libra-link.js'), 'utf8');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -1398,6 +1406,405 @@ const test = async (name, fn) => {
         for (const leaked of ['국면: 긴장', '국면: 위기', '몰래 숨긴 암호', 'hidden note']) {
             assert.ok(!joined.includes(leaked), `injected prompt must not leak ${leaked}`);
         }
+    });
+
+    await test('30. Theme Studio: links over IPC, applies presets/stealth/layout CSS, renders studio app, persists settings and cleans up on unload', async () => {
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(THEME);
+        await waitFor(() => linkedIds(host).includes('libra.theme.studio'), 6000, 'theme studio linked');
+
+        const api = host.sandboxOf('libra_theme_studio').LIBRA_ThemeStudioAPI;
+        assert.ok(api, 'LIBRA_ThemeStudioAPI exposed');
+        assert.deepStrictEqual(
+            plain(api.listPresets()).sort(),
+            ['ai-chatgpt', 'ai-claude', 'ai-gemini', 'epub-night', 'epub-sepia', 'forest-moss', 'midnight-glass', 'minimal-amoled', 'original', 'sakura-dream']
+        );
+
+        const doc = host.plugins.get('libra_theme_studio').doc;
+        await waitFor(() => Boolean(doc.getElementById('libra-theme-style-theme-layout-stealth') && doc.getElementById('libra-theme-topbar-root')), 3000, 'default theme style and topbar mounted');
+        const initialStyle = doc.getElementById('libra-theme-style-theme-layout-stealth').textContent;
+        assert.ok(initialStyle.includes('#131314') && initialStyle.includes('.default-chat-screen .chattext img'), 'default ai-gemini + stealth CSS injected');
+
+        const res = await kernelOf(host).openUiApp('libra.theme.studio', {});
+        assert.strictEqual(res.ok, true, JSON.stringify(res));
+        const overlay = doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay, 'studio overlay opened');
+        const html = () => overlay.innerHTML;
+        for (const label of ['🎨 테마 프리셋', '🎛️ 레이아웃 · 글꼴', '🕶️ 스텔스 · 편의', 'Gemini 공홈']) {
+            assert.ok(html().includes(label), `studio shows ${label}`);
+        }
+
+        const fake = (attr, action, data = {}) => {
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: () => null };
+            return { type: 'button', value: '', checked: false, closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data) => overlay.dispatch('click', { target: fake('data-ext-action', action, data) });
+        const tab = id => overlay.dispatch('click', { target: fake('data-ext-tab', id) });
+        const change = async (action, data, value, isCheck = false) => {
+            const t = fake('data-ext-change', action, data);
+            if (isCheck) { t.type = 'checkbox'; t.checked = Boolean(value); }
+            else { t.value = String(value); }
+            await overlay.dispatch('change', { target: t });
+        };
+
+        // Switch preset to epub-sepia
+        await click('ts-preset', { preset: 'epub-sepia' });
+        assert.strictEqual(api.getConfig().theme.preset, 'epub-sepia');
+        const sepiaStyle = doc.getElementById('libra-theme-style-theme-layout-stealth').textContent;
+        assert.ok(sepiaStyle.includes('#e8dec6') && sepiaStyle.includes('RIDIBatang'), 'epub-sepia background and serif stack applied');
+
+        // Switch to style tab and update zenMode + customCSS
+        await tab('style');
+        assert.ok(html().includes('젠(Zen) 집중 모드') && html().includes('추가 커스텀 CSS'));
+        await change('ts-field', { path: 'layout.zenMode' }, true, true);
+        await change('ts-field', { path: 'theme.customCSS' }, '.my-custom-rule { color: #ff9900; }');
+        const styledCss = doc.getElementById('libra-theme-style-theme-layout-stealth').textContent;
+        assert.ok(styledCss.includes('.rs-sidebar { display: none !important; }'), 'zenMode CSS applied');
+        assert.ok(styledCss.includes('.my-custom-rule { color: #ff9900; }'), 'customCSS appended');
+
+        const savedRaw = host.storageMap.get('libra_theme_studio_v1');
+        assert.ok(savedRaw && JSON.parse(savedRaw).theme.preset === 'epub-sepia', 'config persisted in pluginStorage');
+
+        // Reset restores original preset & removes floating top bar
+        await click('ts-reset', {});
+        assert.strictEqual(api.getConfig().theme.preset, 'original');
+        assert.strictEqual(doc.getElementById('libra-theme-topbar-root'), null, 'topbar removed on reset to original');
+
+        // Re-apply midnight-glass then unload cleanly
+        await api.setPreset('midnight-glass');
+        await waitFor(() => Boolean(doc.getElementById('libra-theme-style-theme-layout-stealth') && doc.getElementById('libra-theme-topbar-root')), 2000, 'midnight-glass mounted');
+        host.unload('libra_theme_studio');
+        await waitFor(() => !doc.getElementById('libra-theme-style-theme-layout-stealth') && !doc.getElementById('libra-theme-style-anti-flicker') && !doc.getElementById('libra-theme-topbar-root'), 2000, 'theme assets removed on unload');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('31. Lore Reranker: strips aux blocks, evaluates BM25F + per-chat pins, injects prompt and renders UI', async () => {
+        const host = configuredHost();
+        host.mockChar.lorebook = [
+            { uid: 'l-bell', key: '종탑, 황금 열쇠', comment: '종탑 비밀', content: '자정에만 종탑의 철문이 열린다.' },
+            { uid: 'l-guild', key: '길드, 종지기', comment: '종지기 조합', content: '열쇠를 관리하는 오래된 길드다.' },
+            { uid: 'l-noise', key: '사과', comment: '과일 가게', content: '시장에서 파는 달콤한 사과.' }
+        ];
+        await bootCore(host);
+        host.install(LORE);
+        await waitFor(() => linkedIds(host).includes('libra.lore.reranker'), 6000, 'lore reranker linked');
+        const api = host.sandboxOf('libra_lore_reranker').LIBRA_LoreRerankerAPI;
+
+        const cleaned = api.stripAuxBlocksForLoreScan('에리스<statusdata>사과</statusdata><ooc>사과</ooc>[[비밀]]사과[[/비밀]]');
+        assert.strictEqual(cleaned, '에리스', 'aux blocks excluded from lore scan');
+
+        // Pin l-guild ON, l-bell OFF
+        await api.setPin('l-guild', 'force_on', { scopeId: 'chat-main-01' });
+        await api.setPin('l-bell', 'force_off', { scopeId: 'chat-main-01' });
+        const ev = plain(await api.evaluate({ scopeId: 'chat-main-01', queryText: '종탑의 황금 열쇠' }));
+        assert.ok(ev.selected.some(e => e.uid === 'l-guild' && e.matchType === 'pinned'), 'force_on honored');
+        assert.ok(!ev.selected.some(e => e.uid === 'l-bell'), 'force_off excludes entry');
+
+        await api.setPin('l-bell', 'auto', { scopeId: 'chat-main-01' });
+        const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑의 황금 열쇠' }], 'model');
+        const liveMsg = out.find(m => String(m.content).includes('[Lore Reranker'));
+        assert.ok(liveMsg && liveMsg.content.includes('종탑의 철문이 열린다'), 'reranked lore injected');
+
+        const ui = await kernelOf(host).openUiApp('libra.lore.reranker', { scopeId: 'chat-main-01' });
+        assert.strictEqual(ui.ok, true);
+        const overlay = host.plugins.get('libra_lore_reranker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('📚 로어 목록 · 핀') && overlay.innerHTML.includes('종탑 비밀'));
+        assert.ok(overlay.innerHTML.includes('data-ext-change="lr-filter-q"') && overlay.innerHTML.includes('data-ext-action="lr-filter-mode"'), 'filter bar rendered');
+        host.unload('libra_lore_reranker');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('32. OOC & @기억 도우미: side thread never pollutes main chat, pins inject in RP and silence in OOC mode', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        host.install(OOC);
+        await waitFor(() => linkedIds(host).includes('libra.ooc.assistant'), 6000, 'ooc assistant linked');
+        const api = host.sandboxOf('libra_ooc_assistant').LIBRA_OocAssistantAPI;
+
+        const beforeMsgCount = host.mockChar.chats[0].message.length;
+        const entry = plain(await api.ask('@기억 종탑 열쇠', { scopeId: 'chat-main-01' }));
+        assert.strictEqual(host.mockChar.chats[0].message.length, beforeMsgCount, 'side thread does not mutate main chat');
+        assert.strictEqual(entry.mode, 'memory');
+
+        await api.addPin('에리스는 아직 열쇠 출처를 밝히지 않는다', { scopeId: 'chat-main-01' });
+        const rpOut = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '에리스에게 말을 건다.' }], 'model');
+        const liveMsg = rpOut.find(m => String(m.content).includes('[OOC Director Notes]'));
+        assert.ok(liveMsg && liveMsg.content.includes('아직 열쇠 출처를 밝히지 않는다'), 'pinned directive injected in normal RP turn');
+
+        // Core OOC auto-silence suppresses directive injection when OOC mode is active
+        const oocOut = await host.runBeforeRequest([{ role: 'system', content: 'S\n[LIBRARIAN_OOC_MODE:ACTIVE]' }, { role: 'user', content: '잠깐 설정 상의하자' }], 'model');
+        assert.ok(!oocOut.some(m => String(m.content).includes('[OOC Director Notes]')), 'silenced in OOC mode');
+
+        const ui = await kernelOf(host).openUiApp('libra.ooc.assistant', { scopeId: 'chat-main-01' });
+        assert.strictEqual(ui.ok, true);
+        const overlay = host.plugins.get('libra_ooc_assistant').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('data-ext-action="ooc-quick"'), 'quick @기억 chips rendered');
+        await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'pins', dataset: {} } : null) } });
+        assert.ok(overlay.innerHTML.includes('data-ext-action="ooc-edit-pin"') && overlay.innerHTML.includes('주입 미리보기'), 'inline pin editor & directive preview rendered');
+        host.unload('libra_ooc_assistant');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('33. Output Guard: entity particles, dialogue shadow, foreign/diagnostic audits, pattern guard & clean unload', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'og-u-1', data: '"창문을 열어봐"' },
+            { role: 'char', chatId: 'og-a-1', data: '서윤가 숨을 고르고 입술을 깨물며 시선을 돌렸다. 어두운 복도에 촛불이 흔들렸다.' },
+            { role: 'user', chatId: 'og-u-2', data: '조심해' },
+            { role: 'char', chatId: 'og-a-2', data: '서윤가 숨을 고르고 입술을 깨물며 시선을 돌렸다. 어두운 복도에 촛불이 흔들렸다.' }
+        ];
+        await bootCore(host);
+        host.install(GUARD);
+        await waitFor(() => linkedIds(host).includes('libra.output.guard'), 6000, 'output guard linked');
+        const api = host.sandboxOf('libra_output_guard').LIBRA_OutputGuardAPI;
+
+        const fixed = api.normalizeKoreanEntityParticles('에리스이 웃고 서윤가 답했다.<statusdata>서윤가 유지</statusdata>', ['에리스', '서윤']);
+        assert.ok(fixed.includes('에리스가 웃고 서윤이 답했다.') && fixed.includes('<statusdata>서윤가 유지</statusdata>'), `particles fixed safely: ${fixed}`);
+
+        const noShadow = api.stripLeadingDialogueShadow('"창문을 열어봐"\n에리스가 창가로 걸어갔다.', '"창문을 열어봐"');
+        assert.strictEqual(noShadow.stripped, true);
+        assert.strictEqual(noShadow.text, '에리스가 창가로 걸어갔다.');
+
+        const aRes = plain(api.audit('에리스가 잠시 멈춰 섰다. 그건 그녀가 두려움을 감추는 방어기제였다. 그리고 汉字가 섞였다. 한글 문장 길이를 충분히 채우기 위해 서사를 덧붙인다.'));
+        assert.ok(aRes.diagnosticFormulas.length >= 1, 'diagnostic formula detected');
+        assert.ok(aRes.foreignLeaks.length >= 1, 'CJK leak detected');
+
+        const rpOut = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '계속' }], 'model');
+        assert.ok(rpOut.some(m => String(m.content).includes('[Pattern Guard]')), 'pattern guard injected for repetitive AI history');
+
+        // afterRequest replacer cleans entity particles + secret markup
+        const sanitizedOut = await host.runAfterRequest('에리스이 [[비밀]]비밀내용[[/비밀]]문 앞에 섰다.', 'model');
+        assert.strictEqual(sanitizedOut, '에리스가 문 앞에 섰다.');
+
+        const ui = await kernelOf(host).openUiApp('libra.output.guard', { scopeId: 'chat-main-01' });
+        assert.strictEqual(ui.ok, true);
+        const overlay = host.plugins.get('libra_output_guard').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('[Pattern Guard] 주입 미리보기') && overlay.innerHTML.includes('추적 고유명사'), 'pattern guard preview & entity chips rendered');
+        await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'settings', dataset: {} } : null) } });
+        assert.ok(overlay.innerHTML.includes('data-ext-action="og-save-entities"') && overlay.innerHTML.includes('name="extraEntityNames"'), 'extraEntityNames form rendered');
+
+        host.unload('libra_output_guard');
+        await waitFor(() => !host.replacers.some(r => r.plugin === 'libra_output_guard'), 2000, 'afterRequest replacer unregistered');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('34. Input Writer: expands short note using memory context and saves draft history', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        host.install(WRITER);
+        await waitFor(() => linkedIds(host).includes('libra.input.writer'), 6000, 'input writer linked');
+        const api = host.sandboxOf('libra_input_writer').LIBRA_InputWriterAPI;
+
+        const res = plain(await api.draft({ scopeId: 'chat-main-01', note: '촛불을 들고 문 틈을 살핀다', tone: 'literary', pov: '1st', length: 'medium' }));
+        assert.ok(res.id && res.draft.length > 0);
+        const hist = plain(await api.getHistory({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(hist.length, 1);
+        const ui = await kernelOf(host).openUiApp('libra.input.writer', { scopeId: 'chat-main-01' });
+        assert.strictEqual(ui.ok, true);
+        const overlay = host.plugins.get('libra_input_writer').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('data-ext-action="iw-copy"') && overlay.innerHTML.includes('data-ext-action="iw-save-draft"') && overlay.innerHTML.includes('data-ext-action="iw-regen"'), 'copy/edit/regen controls rendered');
+        host.unload('libra_input_writer');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('35. Persona Linker: generates from lore + memory, binds, injects archive block and syncs state', async () => {
+        const host = configuredHost();
+        host.mockChar.lorebook = [{ uid: 'l-p', key: '기록관', comment: '왕립 기록관', content: '왕립 기록관은 오래된 열쇠의 역사를 쫓는다.' }];
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        host.install(PERSONA);
+        await waitFor(() => linkedIds(host).includes('libra.persona.linker'), 6000, 'persona linker linked');
+        const api = host.sandboxOf('libra_persona_linker').LIBRA_PersonaLinkerAPI;
+
+        const p = plain(await api.generate({ scopeId: 'chat-main-01', nameHint: '카엘', concept: '왕립 기록관', bindNow: true }));
+        assert.strictEqual(p.name, '카엘');
+
+        const reqOut = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑 안으로 들어간다.' }], 'model');
+        const archiveMsg = reqOut.find(m => String(m.content).includes('[Bound Persona | role="user_reference"]'));
+        assert.ok(archiveMsg && archiveMsg.content.includes('카엘'), 'bound persona injected into archive tier');
+
+        await api.syncFromMemory({ scopeId: 'chat-main-01' });
+        const ui = await kernelOf(host).openUiApp('libra.persona.linker', { scopeId: 'chat-main-01' });
+        assert.strictEqual(ui.ok, true);
+        const overlay = host.plugins.get('libra_persona_linker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('name="appearance"') && overlay.innerHTML.includes('name="currentState"') && overlay.innerHTML.includes('주입 미리보기 ([Bound Persona])'), 'full edit fields & prompt preview rendered');
+        await api.unbind({ scopeId: 'chat-main-01' });
+        assert.strictEqual(plain(await api.getState({ scopeId: 'chat-main-01' })).boundId, '');
+        host.unload('libra_persona_linker');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('36. Chat Recovery Journal: detects strict-prefix truncation via FNV-1a digests and restores lost tail', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'j1', data: '첫 번째 행동' },
+            { role: 'char', chatId: 'j2', data: '첫 번째 응답' },
+            { role: 'user', chatId: 'j3', data: '두 번째 행동' },
+            { role: 'char', chatId: 'j4', data: '잃어버리면 안 되는 두 번째 응답' }
+        ];
+        await bootCore(host);
+        host.install(JOURNAL);
+        await waitFor(() => linkedIds(host).includes('libra.chat.journal'), 6000, 'chat journal linked');
+        const api = host.sandboxOf('libra_chat_journal').LIBRA_ChatJournalAPI;
+
+        assert.strictEqual(api.fnv1a64Hex('abc').length, 16);
+        const rec1 = plain(await api.recordSnapshot({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(rec1.recorded, true);
+        assert.strictEqual(rec1.snapshot.count, 4);
+
+        // Simulate tail loss (last 2 messages truncated)
+        host.mockChar.chats[0].message = host.mockChar.chats[0].message.slice(0, 2);
+        const rec2 = plain(await api.recordSnapshot({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(rec2.truncated, true);
+        assert.strictEqual(rec2.alert.lostCount, 2);
+
+        const ui = await kernelOf(host).openUiApp('libra.chat.journal', { scopeId: 'chat-main-01' });
+        assert.strictEqual(ui.ok, true);
+        const overlay = host.plugins.get('libra_chat_journal').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('유실된 메시지 미리보기') && overlay.innerHTML.includes('잃어버리면 안 되는 두 번째 응답') && overlay.innerHTML.includes('data-ext-action="cj-export"'), 'lost message preview & export rendered');
+
+        const restored = plain(await api.restoreMissingTail({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(restored.ok, true);
+        assert.strictEqual(restored.restoredCount, 2);
+        assert.strictEqual(host.mockChar.chats[0].message.length, 4);
+        assert.strictEqual(host.mockChar.chats[0].message[3].data, '잃어버리면 안 되는 두 번째 응답');
+
+        host.unload('libra_chat_journal');
+        await waitFor(() => !host.replacers.some(r => r.plugin === 'libra_chat_journal'), 2000, 'journal replacer unregistered');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('37. Voice Director TTS: strips aux tags, segments dialogue/thought/narration, caches script & voice profiles', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        host.install(VOICE);
+        await waitFor(() => linkedIds(host).includes('libra.voice.director'), 6000, 'voice director linked');
+        const api = host.sandboxOf('libra_voice_director').LIBRA_VoiceDirectorAPI;
+
+        const raw = '<thinking>내부 생각</thinking>에리스가 멈춰 섰다. "자정 전까지 열어야 해" <i>제발 늦지 마.</i><statusdata>현장: 종탑</statusdata>{{inlay::bg}}[[비밀]]숨김[[/비밀]]';
+        const segs = plain(api.segmentTurnText(raw));
+        assert.strictEqual(segs.length, 3);
+        assert.strictEqual(segs[0].kind, 'narration');
+        assert.strictEqual(segs[1].kind, 'dialogue');
+        assert.strictEqual(segs[1].text, '자정 전까지 열어야 해');
+        assert.strictEqual(segs[2].kind, 'thought');
+        assert.strictEqual(segs[2].text, '제발 늦지 마.');
+
+        const sc1 = plain(await api.directTurn({ scopeId: 'chat-main-01', turnKey: 't-1', text: raw, useAI: false }));
+        assert.strictEqual(sc1.cached, false);
+        assert.strictEqual(sc1.segments.length, 3);
+        const sc2 = plain(await api.directTurn({ scopeId: 'chat-main-01', turnKey: 't-1', text: raw, useAI: false }));
+        assert.strictEqual(sc2.cached, true);
+
+        await api.setVoiceProfile('에리스', { voiceName: 'Korean Female', rate: 1.15 }, { scopeId: 'chat-main-01' });
+        const st = plain(await api.getState({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(st.voices['에리스'].rate, 1.15);
+
+        const ui = await kernelOf(host).openUiApp('libra.voice.director', { scopeId: 'chat-main-01' });
+        assert.strictEqual(ui.ok, true);
+        const overlay = host.plugins.get('libra_voice_director').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('data-ext-change="vd-select-turn"') && overlay.innerHTML.includes('data-ext-action="vd-edit-seg"'), 'turn selector & segment editor rendered');
+        await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => 'voices', dataset: {} } : null) } });
+        assert.ok(overlay.innerHTML.includes('name="pitch"') && overlay.innerHTML.includes('data-ext-action="vd-test-voice"') && overlay.innerHTML.includes('data-ext-action="vd-save-tts-cfg"'), 'pitch, voice test & TTS engine config rendered');
+        host.unload('libra_voice_director');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('38. Third-party extension ecosystem: external IPC auto-allow patches core header & custom registry URL installs external plugin', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+
+        const extEchoScript = probeScript({
+            name: 'community_echo_ext',
+            id: 'community.echo',
+            caps: ['memory:read'],
+            allowIpc: true
+        });
+        const h1 = parseHeader(extEchoScript);
+        host.db.plugins.push({
+            name: h1.name,
+            displayName: h1.displayName,
+            script: extEchoScript,
+            version: '3.0',
+            versionOfPlugin: h1.version,
+            enabled: true,
+            allowedIPC: h1.allowedIPC
+        });
+        host.load(extEchoScript, { quiet: true });
+        await sleep(350);
+        assert.ok(!linkedIds(host).includes('community.echo'), 'external plugin blocked before IPC allow');
+
+        const cand = plain(await L.Installer.listExternalCandidates());
+        assert.ok(cand.candidates.some(c => c.pluginName === 'community_echo_ext' && c.allowed === false), 'external candidate auto-detected');
+
+        const allowRes = plain(await L.Installer.allowExternalIpc('community_echo_ext', { reload: false }));
+        assert.strictEqual(allowRes.ok, true);
+        assert.ok(allowRes.allowed.includes('community_echo_ext'));
+        const coreDbRec = host.db.plugins.find(p => p.name === CORE_NAME);
+        assert.ok(coreDbRec.allowedIPC.includes('community_echo_ext') && coreDbRec.script.includes('//@allowed-ipc community_echo_ext'), 'core db script patched');
+
+        await host.reloadAll();
+        await waitFor(() => linkedIds(host).includes('community.echo'), 5000, 'external plugin connects after core header patch');
+        const L2 = libraOf(host);
+
+        // Register custom registry URL and install external plugin from it
+        const customRegUrl = `${RAW_PREFIX}custom-test/registry.json`;
+        const regExtScript = probeScript({
+            name: 'community_reg_ext',
+            id: 'community.reg',
+            caps: ['memory:read', 'ui:slot'],
+            allowIpc: true
+        });
+        host.fileOverrides.set('custom-test/registry.json', JSON.stringify({
+            schema: 1,
+            updatedAt: '2026-12-07',
+            extensions: [{
+                id: 'community.reg',
+                pluginName: 'community_reg_ext',
+                name: 'Community Reg Ext',
+                version: '1.0.0',
+                path: 'community_reg_ext.js',
+                icon: '🧩',
+                category: 'utility',
+                status: 'stable',
+                description: '서드파티 테스트 확장',
+                capabilities: ['memory:read', 'ui:slot']
+            }]
+        }));
+        host.fileOverrides.set('custom-test/community_reg_ext.js', regExtScript);
+
+        const regAdd = plain(await L2.Installer.addCustomRegistry(customRegUrl));
+        assert.strictEqual(regAdd.ok, true);
+        assert.strictEqual(regAdd.count, 1);
+
+        const cat = plain(await L2.Installer.listCatalog({ refresh: true }));
+        const regItem = cat.items.find(i => i.pluginName === 'community_reg_ext');
+        assert.ok(regItem && regItem.customRegistry === customRegUrl, 'custom registry item listed in catalog');
+
+        const instRes = plain(await L2.Installer.install(['community_reg_ext'], { reload: false }));
+        assert.strictEqual(instRes.ok, true, JSON.stringify(instRes));
+        const coreAfterInst = host.db.plugins.find(p => p.name === CORE_NAME);
+        assert.ok(coreAfterInst.allowedIPC.includes('community_reg_ext'), 'installing from custom registry auto-allows IPC');
+
+        // Hub extensions page renders third-party IPC & custom registry panels
+        const gui = L2._internal.LibraGUI;
+        await gui.open({ page: 'extensions' });
+        const html = gui._root().innerHTML;
+        assert.ok(html.includes('외부 확장 연결 (서드파티 IPC 허용)') && html.includes('커스텀 레지스트리 (외부 카탈로그 URL)') && html.includes(customRegUrl), 'third-party UI panels rendered');
+        gui.close();
+
+        // Revoking removes from customIpcAllow & core header
+        const revRes = plain(await L2.Installer.revokeExternalIpc('community_echo_ext', { reload: false }));
+        assert.strictEqual(revRes.ok, true);
+        assert.ok(!revRes.allowed.includes('community_echo_ext'));
+        assert.ok(!host.db.plugins.find(p => p.name === CORE_NAME).allowedIPC.includes('community_echo_ext'));
     });
 
     const failed = results.filter(r => !r.ok);

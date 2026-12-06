@@ -4,7 +4,8 @@
 //@api 3.0
 //@version 4.0.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
-//@allowed-ipc libra_story_author_core libra_entity_core libra_world_core
+//@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
+//@allowed-ipc libra_lore_reranker libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -39,7 +40,15 @@
     const LIBRA_IPC_ALLOWED_PLUGINS = Object.freeze([
         'libra_story_author_core',
         'libra_entity_core',
-        'libra_world_core'
+        'libra_world_core',
+        'libra_theme_studio',
+        'libra_lore_reranker',
+        'libra_ooc_assistant',
+        'libra_output_guard',
+        'libra_input_writer',
+        'libra_persona_linker',
+        'libra_chat_journal',
+        'libra_voice_director'
     ]);
 
     try {
@@ -1336,6 +1345,34 @@
 
     const DEFAULT_SOURCE_IGNORE_TAGS = Object.freeze(['lb-xnai', 'statusdata']);
     const SOURCE_IGNORE_TAG_NAME_RE = /^[a-z][a-z0-9_:-]{0,63}$/i;
+    const EXT_PLUGIN_NAME_RE = /^[a-z0-9_.-]{2,80}$/i;
+    const normalizeCustomIpcAllow = (raw) => {
+        const list = Array.isArray(raw) ? raw : String(raw || '').split(/[\s,]+/);
+        const builtin = new Set([LIBRA_CORE_PLUGIN_NAME, ...LIBRA_IPC_ALLOWED_PLUGINS]);
+        const out = [];
+        const seen = new Set();
+        for (const entry of list) {
+            const name = String(entry ?? '').trim();
+            if (!name || builtin.has(name) || !EXT_PLUGIN_NAME_RE.test(name) || seen.has(name)) continue;
+            seen.add(name);
+            out.push(name);
+            if (out.length >= 64) break;
+        }
+        return out;
+    };
+    const normalizeCustomRegistries = (raw) => {
+        const list = Array.isArray(raw) ? raw : String(raw || '').split(/[\r\n,]+/);
+        const out = [];
+        const seen = new Set();
+        for (const entry of list) {
+            const url = String(entry ?? '').trim();
+            if (!url || url === LIBRA_REGISTRY_URL || !/^https?:\/\/\S+$/i.test(url) || seen.has(url)) continue;
+            seen.add(url);
+            out.push(url);
+            if (out.length >= 16) break;
+        }
+        return out;
+    };
     const normalizeSourceIgnoreTags = (raw) => {
         if (raw === undefined || raw === null) return [...DEFAULT_SOURCE_IGNORE_TAGS];
         const parts = Array.isArray(raw) ? raw : String(raw).split(/[\r\n,]+/);
@@ -1383,7 +1420,9 @@
         extensions: {
             promptBudgetTokens: 4500,
             hookTimeoutMs: 1500,
-            disabled: {}
+            disabled: {},
+            customIpcAllow: [],
+            customRegistries: []
         },
         setup: {
             completed: false,
@@ -1462,7 +1501,9 @@
                 hookTimeoutMs: clampNumber(extensions.hookTimeoutMs, 200, 15000, base.extensions.hookTimeoutMs),
                 disabled: (extensions.disabled && typeof extensions.disabled === 'object' && !Array.isArray(extensions.disabled))
                     ? Object.fromEntries(Object.entries(extensions.disabled).filter(([, v]) => v === true))
-                    : {}
+                    : {},
+                customIpcAllow: normalizeCustomIpcAllow(extensions.customIpcAllow),
+                customRegistries: normalizeCustomRegistries(extensions.customRegistries)
             },
             setup: {
                 completed: setup.completed === true,
@@ -9791,7 +9832,7 @@
         };
 
         const announceReady = async () => {
-            const known = new Set(LIBRA_IPC_ALLOWED_PLUGINS);
+            const known = new Set([...LIBRA_IPC_ALLOWED_PLUGINS, ...(CORE_CONFIG.extensions.customIpcAllow || [])]);
             try {
                 (await ExtensionKernel.listLinkedPlugins()).forEach(e => known.add(e.pluginName));
             } catch (_) {}
@@ -9882,6 +9923,54 @@
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', recommended: false,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.0.0',
+                path: 'extensions/libra_theme_studio.js', icon: '🎨', category: 'ui', status: 'stable', recommended: false,
+                description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 캡슐 입력창, 외출용 에셋 가리기, 플로팅 미니 바, 깜빡임 완화를 제공합니다.',
+                capabilities: ['ui:slot']
+            },
+            {
+                id: 'libra.lore.reranker', pluginName: 'libra_lore_reranker', name: 'Lore Reranker', version: '1.0.0',
+                path: 'extensions/libra_lore_reranker.js', icon: '📚', category: 'utility', status: 'stable', recommended: false,
+                description: 'AI 호출 0회 초경량 BM25F 로어북 리랭커. 보조 태그를 제외하고 스캔하며 채팅별 로어 강제 ON/OFF 핀을 지원합니다.',
+                capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.0.0',
+                path: 'extensions/libra_ooc_assistant.js', icon: '💬', category: 'utility', status: 'stable', recommended: false,
+                description: '본 채팅창을 오염시키지 않는 OOC 사이드 스레드, @기억 장기기억 질의, 합의된 OOC 감독 지침 핀(Pin) 주입을 제공합니다.',
+                capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.0.0',
+                path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
+                description: 'AI 호출 0회 결정론적 품질 가드. 반복 패턴 차단, 고유명사 받침 조사 교정, 외국어 혼입·진단형 번역투 감지, 대사 복창/비밀 마크업 정리를 수행합니다.',
+                capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.0.0',
+                path: 'extensions/libra_input_writer.js', icon: '✏️', category: 'narrative', status: 'stable', recommended: false,
+                description: '짧은 행동·대사 메모를 현재 장면의 문체와 장기기억 맥락에 맞는 완성된 RP 유저 입력 초안으로 확장합니다.',
+                capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.0.0',
+                path: 'extensions/libra_persona_linker.js', icon: '🪪', category: 'world', status: 'stable', recommended: false,
+                description: '기존 로어북과 LIBRA 장기기억을 함께 바탕으로 {{user}} 페르소나를 생성·동기화하고 현재 채팅에 바인딩합니다.',
+                capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal', version: '1.0.0',
+                path: 'extensions/libra_chat_journal.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
+                description: 'UTF-16 FNV-1a 메시지 다이제스트로 채팅 스냅샷을 보관하고, 저장 꼬임으로 말미 턴이 잘렸을 때 즉시 감지 및 원클릭 복구합니다.',
+                capabilities: ['memory:read', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.0.0',
+                path: 'extensions/libra_voice_director.js', icon: '🎙️', category: 'media', status: 'stable', recommended: false,
+                description: 'AI 대본 디렉터 + 다인 TTS. 보조 블록을 제외하고 대사/속마음/서술을 분리한 뒤 화자·감정을 태깅해 턴별로 캐싱합니다.',
+                capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']
             }
         ]
     });
@@ -9948,27 +10037,37 @@
             return JSON.stringify(res?.data ?? '');
         };
 
-        const normalizeEntry = (raw = {}) => ({
-            id: String(raw.id || raw.pluginName || '').trim(),
-            pluginName: String(raw.pluginName || '').trim(),
-            name: String(raw.name || raw.pluginName || '').trim(),
-            version: String(raw.version || '0.0.0').trim(),
-            path: String(raw.path || '').replace(/^\/+/, '').trim(),
-            icon: String(raw.icon || '🧩').trim(),
-            category: String(raw.category || 'other').trim(),
-            status: ['stable', 'beta', 'migrating', 'deprecated'].includes(raw.status) ? raw.status : 'stable',
-            recommended: raw.recommended === true,
-            description: String(raw.description || '').trim(),
-            capabilities: Array.isArray(raw.capabilities) ? raw.capabilities.map(String) : [],
-            requiresCore: String(raw.requiresCore || '').trim()
-        });
-        const normalizeRegistry = (raw) => {
+        const normalizeEntry = (raw = {}, baseUrl = LIBRA_RAW_BASE, registryUrl = '') => {
+            const cleanPath = String(raw.path || '').replace(/^\/+/, '').trim();
+            const rawUrl = String(raw.url || '').trim();
+            const resolvedBase = String(baseUrl || LIBRA_RAW_BASE).replace(/\/+$/, '');
+            const downloadUrl = /^https?:\/\//i.test(rawUrl)
+                ? rawUrl
+                : (cleanPath ? `${resolvedBase}/${cleanPath}` : '');
+            return {
+                id: String(raw.id || raw.pluginName || '').trim(),
+                pluginName: String(raw.pluginName || '').trim(),
+                name: String(raw.name || raw.pluginName || '').trim(),
+                version: String(raw.version || '0.0.0').trim(),
+                path: cleanPath,
+                downloadUrl,
+                customRegistry: String(registryUrl || ''),
+                icon: String(raw.icon || '🧩').trim(),
+                category: String(raw.category || 'other').trim(),
+                status: ['stable', 'beta', 'migrating', 'deprecated'].includes(raw.status) ? raw.status : 'stable',
+                recommended: raw.recommended === true,
+                description: String(raw.description || '').trim(),
+                capabilities: Array.isArray(raw.capabilities) ? raw.capabilities.map(String) : [],
+                requiresCore: String(raw.requiresCore || '').trim()
+            };
+        };
+        const normalizeRegistry = (raw, baseUrl = LIBRA_RAW_BASE, registryUrl = '') => {
             if (!raw || typeof raw !== 'object' || !Array.isArray(raw.extensions)) return null;
             return {
                 schema: Number(raw.schema || 1),
                 updatedAt: String(raw.updatedAt || ''),
                 core: raw.core && typeof raw.core === 'object' ? { ...raw.core } : { ...BUILTIN_REGISTRY.core },
-                extensions: raw.extensions.map(normalizeEntry).filter(e => e.pluginName && e.path)
+                extensions: raw.extensions.map(e => normalizeEntry(e, baseUrl, registryUrl)).filter(e => e.pluginName && (e.downloadUrl || e.path))
             };
         };
 
@@ -10024,10 +10123,163 @@
             return { known: plugins !== null, byName };
         };
 
+        const CUSTOM_IPC_BLOCK_RE = /\r?\n?\/\/ \[LIBRA Custom IPC\]\r?\n\/\/@allowed-ipc[^\r\n]*/g;
+        const patchCoreScriptIpc = (script, customNames = []) => {
+            const cleanNames = normalizeCustomIpcAllow(customNames);
+            const stripped = String(script || '').replace(CUSTOM_IPC_BLOCK_RE, '');
+            if (!cleanNames.length) return stripped;
+            const eol = stripped.includes('\r\n') ? '\r\n' : '\n';
+            const lines = stripped.split(/\r?\n/);
+            let insertAfter = -1;
+            for (let i = 0; i < Math.min(lines.length, 40); i += 1) {
+                const tr = lines[i].trim();
+                if (tr.startsWith('//@allowed-ipc')) insertAfter = i;
+                else if (insertAfter < 0 && tr.startsWith('//@version')) insertAfter = i;
+            }
+            const customBlock = ['// [LIBRA Custom IPC]', `//@allowed-ipc ${cleanNames.join(' ')}`];
+            if (insertAfter >= 0) lines.splice(insertAfter + 1, 0, ...customBlock);
+            else lines.unshift(...customBlock);
+            return lines.join(eol);
+        };
+
+        const syncCoreIpcHeader = async (options = {}) => {
+            const api = getLibraApiBridge();
+            const custom = normalizeCustomIpcAllow(CORE_CONFIG.extensions.customIpcAllow);
+            const existing = await readInstalledPlugins();
+            if (!existing) return { ok: false, reason: 'db_unreadable', allowed: custom };
+            const coreIdx = existing.findIndex(p => p.name === LIBRA_CORE_PLUGIN_NAME);
+            if (coreIdx < 0) return { ok: false, reason: 'core_not_in_db', allowed: custom };
+
+            const nextScript = patchCoreScriptIpc(existing[coreIdx].script || '', custom);
+            const nextHeader = parsePluginHeader(nextScript);
+            const nextPlugins = existing.map((p, idx) => (idx === coreIdx ? {
+                ...p,
+                script: nextScript,
+                allowedIPC: nextHeader.allowedIPC
+            } : { ...p }));
+
+            let granted = true;
+            try {
+                if (typeof api?.requestPluginPermission === 'function') granted = await api.requestPluginPermission('dbWrite');
+            } catch (_) {
+                granted = false;
+            }
+            if (!granted || typeof api?.setDatabase !== 'function') {
+                return { ok: false, reason: 'db_write_denied', allowed: custom, manualLine: custom.length ? `//@allowed-ipc ${custom.join(' ')}` : '' };
+            }
+            try {
+                await api.setDatabase({ plugins: nextPlugins });
+            } catch (err) {
+                return { ok: false, reason: String(err?.message || err), allowed: custom };
+            }
+            if (options?.reload !== false) {
+                trackTimeout(() => { try { void getLibraApiBridge()?.loadPlugins?.(); } catch (_) {} }, Number(options?.reloadDelayMs ?? 600));
+            }
+            ActivityLog.complete(custom.length ? `외부 IPC 허용 목록 동기화 (${custom.length}건)` : '외부 IPC 허용 목록 초기화');
+            return { ok: true, allowed: custom, reloading: options?.reload !== false };
+        };
+
+        const allowExternalIpc = async (pluginName, options = {}) => {
+            const name = String(pluginName || '').trim();
+            if (!name || !EXT_PLUGIN_NAME_RE.test(name)) throw new LIBRAError('올바른 플러그인 //@name 을 입력하세요 (영문/숫자/_/-/.).', 'BAD_PLUGIN_NAME');
+            if (name === LIBRA_CORE_PLUGIN_NAME) throw new LIBRAError('LIBRA 본체 이름은 추가할 필요가 없습니다.', 'BAD_PLUGIN_NAME');
+            const builtin = new Set(LIBRA_IPC_ALLOWED_PLUGINS);
+            if (builtin.has(name)) return { ok: true, alreadyBuiltin: true, allowed: CORE_CONFIG.extensions.customIpcAllow.slice() };
+            const next = normalizeCustomIpcAllow([...(CORE_CONFIG.extensions.customIpcAllow || []), name]);
+            await ConfigStore.update({ extensions: { customIpcAllow: next } });
+            return syncCoreIpcHeader(options);
+        };
+
+        const revokeExternalIpc = async (pluginName, options = {}) => {
+            const name = String(pluginName || '').trim();
+            const next = (CORE_CONFIG.extensions.customIpcAllow || []).filter(n => n !== name);
+            await ConfigStore.update({ extensions: { customIpcAllow: next } });
+            return syncCoreIpcHeader(options);
+        };
+
+        const listExternalCandidates = async () => {
+            const plugins = (await readInstalledPlugins()) || [];
+            const builtin = new Set([LIBRA_CORE_PLUGIN_NAME, ...LIBRA_IPC_ALLOWED_PLUGINS]);
+            const allowedSet = new Set(CORE_CONFIG.extensions.customIpcAllow || []);
+            const linkedSet = new Set(ExtensionKernel.list().filter(e => e.transport === 'link').map(e => e.pluginName));
+            const coreRec = plugins.find(p => p.name === LIBRA_CORE_PLUGIN_NAME);
+            const coreAllowed = new Set(coreRec ? (Array.isArray(coreRec.allowedIPC) && coreRec.allowedIPC.length ? coreRec.allowedIPC : parsePluginHeader(coreRec.script || '').allowedIPC) : []);
+            const candidates = [];
+            for (const p of plugins) {
+                if (!p?.name || builtin.has(p.name)) continue;
+                const h = p.script ? parsePluginHeader(p.script) : { allowedIPC: Array.isArray(p.allowedIPC) ? p.allowedIPC : [] };
+                const targetsCore = (h.allowedIPC || []).includes(LIBRA_CORE_PLUGIN_NAME) || (Array.isArray(p.allowedIPC) && p.allowedIPC.includes(LIBRA_CORE_PLUGIN_NAME));
+                if (!targetsCore && !allowedSet.has(p.name) && !linkedSet.has(p.name)) continue;
+                candidates.push({
+                    pluginName: p.name,
+                    displayName: String(p.displayName || h.displayName || p.name),
+                    version: String(p.versionOfPlugin || h.version || ''),
+                    allowed: allowedSet.has(p.name) || coreAllowed.has(p.name),
+                    connected: linkedSet.has(p.name)
+                });
+            }
+            return { candidates, allowed: [...allowedSet] };
+        };
+
+        const getCustomRegistries = () => (CORE_CONFIG.extensions.customRegistries || []).slice();
+
+        const fetchCustomRegistries = async () => {
+            const urls = getCustomRegistries();
+            const items = [];
+            const errors = [];
+            for (const regUrl of urls) {
+                try {
+                    const baseUrl = regUrl.replace(/[^/]*(\?.*)?$/, '');
+                    const sep = regUrl.includes('?') ? '&' : '?';
+                    const text = await fetchText(`${regUrl}${sep}t=${Date.now()}`, 12000);
+                    const reg = normalizeRegistry(JSON.parse(text), baseUrl, regUrl);
+                    if (!reg) throw new LIBRAError('registry.json 형식이 올바르지 않습니다.', 'BAD_REGISTRY');
+                    items.push(...reg.extensions);
+                } catch (err) {
+                    errors.push({ url: regUrl, error: String(err?.message || err) });
+                }
+            }
+            return { urls, items, errors };
+        };
+
+        const addCustomRegistry = async (rawUrl, options = {}) => {
+            const url = String(rawUrl || '').trim();
+            if (!/^https?:\/\/\S+$/i.test(url)) throw new LIBRAError('https:// 또는 http:// 로 시작하는 registry.json URL을 입력하세요.', 'BAD_URL');
+            if (url === LIBRA_REGISTRY_URL) throw new LIBRAError('공식 레지스트리는 이미 기본으로 포함되어 있습니다.', 'DUPLICATE_URL');
+            let count = 0;
+            if (options?.skipVerify !== true) {
+                const baseUrl = url.replace(/[^/]*(\?.*)?$/, '');
+                const sep = url.includes('?') ? '&' : '?';
+                const text = await fetchText(`${url}${sep}t=${Date.now()}`, 12000);
+                const reg = normalizeRegistry(JSON.parse(text), baseUrl, url);
+                if (!reg) throw new LIBRAError('유효한 LIBRA registry.json 형식이 아닙니다 (extensions 배열 필요).', 'BAD_REGISTRY');
+                count = reg.extensions.length;
+            }
+            const next = normalizeCustomRegistries([...getCustomRegistries(), url]);
+            await ConfigStore.update({ extensions: { customRegistries: next } });
+            return { ok: true, url, count, registries: next };
+        };
+
+        const removeCustomRegistry = async (rawUrl) => {
+            const url = String(rawUrl || '').trim();
+            const next = getCustomRegistries().filter(u => u !== url);
+            await ConfigStore.update({ extensions: { customRegistries: next } });
+            return { ok: true, registries: next };
+        };
+
         const listCatalog = async (options = {}) => {
             const { registry, source, error } = await getRegistry(options);
+            const custom = await fetchCustomRegistries();
+            const mergedRaw = [];
+            const seenNames = new Set();
+            for (const entry of [...registry.extensions, ...custom.items]) {
+                if (!entry?.pluginName || seenNames.has(entry.pluginName)) continue;
+                seenNames.add(entry.pluginName);
+                mergedRaw.push(entry);
+            }
             const state = await installedState();
-            const items = registry.extensions.map((entry) => {
+            const customIpcSet = new Set(CORE_CONFIG.extensions.customIpcAllow || []);
+            const items = mergedRaw.map((entry) => {
                 const st = state.byName.get(entry.pluginName) || {};
                 const installedVersion = String(st.version || '');
                 return {
@@ -10037,12 +10289,12 @@
                     pluginEnabled: st.enabled !== false,
                     installedVersion,
                     updateAvailable: Boolean(st.installed && installedVersion && compareVersions(entry.version, installedVersion) > 0),
-                    ipcReady: LIBRA_IPC_ALLOWED_PLUGINS.includes(entry.pluginName),
+                    ipcReady: LIBRA_IPC_ALLOWED_PLUGINS.includes(entry.pluginName) || customIpcSet.has(entry.pluginName),
                     installable: entry.status !== 'migrating' && entry.status !== 'deprecated'
                 };
             });
             const coreUpdate = registry.core?.version && compareVersions(registry.core.version, LIBRA_CORE_VERSION) > 0 ? String(registry.core.version) : '';
-            return { items, source, error: error || '', dbReadable: state.known, coreUpdate };
+            return { items, source, error: error || '', dbReadable: state.known, coreUpdate, customRegistries: custom.urls, customErrors: custom.errors };
         };
 
         const buildPluginRecord = (script, entry, existing = null) => {
@@ -10065,24 +10317,27 @@
                 version: '3.0',
                 customLink: h.customLink,
                 versionOfPlugin: h.version || entry?.version || '',
-                updateURL: h.updateURL || (entry?.path ? `${LIBRA_RAW_BASE}${entry.path}` : ''),
+                updateURL: h.updateURL || entry?.downloadUrl || (entry?.path ? `${LIBRA_RAW_BASE}${entry.path}` : ''),
                 enabled: existing ? existing.enabled !== false : true,
                 allowedIPC: h.allowedIPC
             };
         };
 
         const downloadEntry = async (entry) => {
-            const url = `${LIBRA_RAW_BASE}${entry.path}`;
-            const script = await fetchText(`${url}?t=${Date.now()}`, 30000);
+            const url = entry.downloadUrl || `${LIBRA_RAW_BASE}${entry.path}`;
+            const sep = url.includes('?') ? '&' : '?';
+            const script = await fetchText(`${url}${sep}t=${Date.now()}`, 30000);
             if (!/\/\/@name\s+/.test(script.slice(0, 4096))) throw new LIBRAError(`${entry.name}: 플러그인 파일이 아닙니다.`, 'BAD_PLUGIN');
             return { url, script };
         };
 
-        // Installs or updates several registry entries in one database write.
+        // Installs or updates several registry entries (official + custom) in one database write.
         const install = async (pluginNames = [], options = {}) => {
             const names = [...new Set((Array.isArray(pluginNames) ? pluginNames : [pluginNames]).map(String).filter(Boolean))];
             const { registry } = await getRegistry({});
-            const entries = names.map(n => registry.extensions.find(e => e.pluginName === n || e.id === n)).filter(Boolean);
+            const custom = await fetchCustomRegistries();
+            const pool = [...registry.extensions, ...custom.items];
+            const entries = names.map(n => pool.find(e => e.pluginName === n || e.id === n)).filter(Boolean);
             const results = [];
             if (!entries.length) return { ok: false, results, reason: 'no_entries' };
             const api = getLibraApiBridge();
@@ -10104,6 +10359,14 @@
             }
             if (!downloads.length) return { ok: false, results };
 
+            // Auto-allow IPC for third-party plugins installed from custom registries
+            const builtin = new Set(LIBRA_IPC_ALLOWED_PLUGINS);
+            const newThirdPartyNames = downloads.map(d => d.entry.pluginName).filter(n => !builtin.has(n));
+            if (newThirdPartyNames.length && options?.autoAllowIpc !== false) {
+                const nextCustom = normalizeCustomIpcAllow([...(CORE_CONFIG.extensions.customIpcAllow || []), ...newThirdPartyNames]);
+                await ConfigStore.update({ extensions: { customIpcAllow: nextCustom } });
+            }
+
             let granted = true;
             try {
                 if (typeof api?.requestPluginPermission === 'function') granted = await api.requestPluginPermission('dbWrite');
@@ -10116,6 +10379,18 @@
             }
 
             const merged = existing.map(p => ({ ...p }));
+            const customAllowNow = normalizeCustomIpcAllow(CORE_CONFIG.extensions.customIpcAllow || []);
+            if (customAllowNow.length) {
+                const coreIdx = merged.findIndex(p => p.name === LIBRA_CORE_PLUGIN_NAME);
+                if (coreIdx >= 0) {
+                    const nextCoreScript = patchCoreScriptIpc(merged[coreIdx].script || '', customAllowNow);
+                    merged[coreIdx] = {
+                        ...merged[coreIdx],
+                        script: nextCoreScript,
+                        allowedIPC: parsePluginHeader(nextCoreScript).allowedIPC
+                    };
+                }
+            }
             for (const d of downloads) {
                 const idx = merged.findIndex(p => p.name === d.record.name);
                 if (idx >= 0) merged[idx] = { ...merged[idx], ...d.record };
@@ -10146,7 +10421,8 @@
         // Manual fallback: hand the file to the user (RisuAI → 플러그인 → 가져오기).
         const downloadToDevice = async (pluginName) => {
             const { registry } = await getRegistry({});
-            const entry = registry.extensions.find(e => e.pluginName === pluginName || e.id === pluginName);
+            const custom = await fetchCustomRegistries();
+            const entry = [...registry.extensions, ...custom.items].find(e => e.pluginName === pluginName || e.id === pluginName);
             if (!entry) return { ok: false, reason: 'not_in_registry' };
             const { url, script } = await downloadEntry(entry);
             const doc = getRootDoc();
@@ -10207,6 +10483,14 @@
             parsePluginHeader,
             buildPluginRecord,
             compareVersions,
+            patchCoreScriptIpc,
+            syncCoreIpcHeader,
+            allowExternalIpc,
+            revokeExternalIpc,
+            listExternalCandidates,
+            getCustomRegistries,
+            addCustomRegistry,
+            removeCustomRegistry,
             repoUrl: LIBRA_REPO_URL,
             rawBase: LIBRA_RAW_BASE
         });
@@ -10815,6 +11099,9 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             picks: null,
             catalog: null,
             catalogLoading: false,
+            extCandidates: null,
+            extIpcInput: '',
+            extRegInput: '',
             memStatus: null,
             memLoading: false,
             viewer: null,
@@ -11024,7 +11311,12 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             state.catalogLoading = true;
             requestRender();
             try {
-                state.catalog = await Installer.listCatalog({ refresh });
+                const [catRes, extRes] = await Promise.all([
+                    Installer.listCatalog({ refresh }),
+                    Installer.listExternalCandidates().catch(() => null)
+                ]);
+                state.catalog = catRes;
+                if (extRes) state.extCandidates = extRes;
                 if (!state.picks) {
                     state.picks = new Set(state.catalog.items.filter(i => i.recommended && i.installable && !i.installed).map(i => i.pluginName));
                     (CORE_CONFIG.setup.selected || []).forEach(n => state.picks.add(n));
@@ -11455,13 +11747,49 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 return `
                     <div class="lb-card lb-ext">
                         <div class="lb-ext-icon">${escapeHtml(item.icon)}</div>
-                        <div><h3>${escapeHtml(item.name)} <span class="lb-dim lb-mono">v${escapeHtml(item.version)}</span>${statusPill}${item.recommended ? pill('추천', 'gold') : ''}</h3>
+                        <div><h3>${escapeHtml(item.name)} <span class="lb-dim lb-mono">v${escapeHtml(item.version)}</span>${statusPill}${item.recommended ? pill('추천', 'gold') : ''}${item.customRegistry ? pill('외부', 'blue') : ''}</h3>
                             <p>${escapeHtml(item.description)}</p><div>${capabilityChips(item.capabilities)}</div>
-                            ${item.ipcReady ? '' : '<div class="lb-help">본체의 IPC 허용 목록에 없는 플러그인입니다. 본체 업데이트가 필요할 수 있습니다.</div>'}
+                            ${item.ipcReady ? '' : '<div class="lb-help">본체의 IPC 허용 목록에 없는 플러그인입니다. 설치 시 자동 허용되거나 아래에서 직접 허용할 수 있습니다.</div>'}
                             ${resultBox(`install:${item.pluginName}`)}</div>
                         <div class="lb-actions" style="justify-content:flex-end">${action}</div>
                     </div>`;
             }).join('');
+            const extCand = state.extCandidates || { candidates: [], allowed: CORE_CONFIG.extensions.customIpcAllow || [] };
+            const customRegs = Installer.getCustomRegistries();
+            const customAllowList = normalizeCustomIpcAllow(CORE_CONFIG.extensions.customIpcAllow || []);
+            const thirdPartyPanel = `
+                <div class="lb-sec"><div><h2>외부 확장 연결 (서드파티 IPC 허용)</h2><p>공식 카탈로그에 없는 개인/커뮤니티 확장을 RisuAI에 설치했다면 여기서 IPC 통신을 1클릭으로 허용할 수 있습니다</p></div>
+                    <div class="lb-actions">${btn('본체 헤더 재적용', 'ext-ipc-sync', {}, 'ghost sm')}</div></div>
+                <div class="lb-card lb-form">
+                    <div class="lb-inline">
+                        <input class="lb-input" type="text" data-temp-bind="extIpcInput" value="${escapeHtml(state.extIpcInput || '')}" placeholder="외부 플러그인 //@name 입력 (예: my_custom_libra_ext)" autocomplete="off" spellcheck="false">
+                        ${btn('연결 허용', 'ext-ipc-add', {}, 'primary sm')}
+                    </div>
+                    <div class="lb-help">허용 시 LIBRA 본체의 <code>//@allowed-ipc</code> 헤더를 자동 갱신하고 플러그인을 다시 불러옵니다. (본체 업데이트 후에는 <b>본체 헤더 재적용</b>을 눌러 복원)</div>
+                    ${extCand.candidates.length ? `<div class="lb-kicker" style="margin-top:8px">RisuAI에서 감지된 외부 LIBRA 확장 (${extCand.candidates.length}건)</div>
+                        <div style="display:flex;flex-direction:column;gap:8px">${extCand.candidates.map(c => `
+                            <div class="lb-row" style="align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid var(--lb-line);border-radius:10px">
+                                <div><b>${escapeHtml(c.displayName)}</b> <span class="lb-dim lb-mono">${escapeHtml(c.pluginName)}${c.version ? ` v${escapeHtml(c.version)}` : ''}</span> ${c.connected ? pill('연결됨', 'ok') : (c.allowed ? pill('허용됨 · 대기', 'blue') : pill('차단됨', 'warn'))}</div>
+                                <div class="lb-actions">${c.allowed ? btn('해제', 'ext-ipc-revoke', { plugin: c.pluginName }, 'sm danger ghost') : btn('연결 허용', 'ext-ipc-allow', { plugin: c.pluginName }, 'sm primary')}</div>
+                            </div>`).join('')}</div>` : ''}
+                    ${customAllowList.length ? `<div class="lb-kicker" style="margin-top:8px">현재 허용된 외부 플러그인 (${customAllowList.length}건)</div>
+                        <div style="display:flex;flex-wrap:wrap;gap:6px">${customAllowList.map(n => `<span class="lb-chip"><span class="lb-mono">${escapeHtml(n)}</span> ${btn('✕', 'ext-ipc-revoke', { plugin: n }, 'xs ghost')}</span>`).join('')}</div>` : ''}
+                    ${resultBox('ext-ipc')}
+                </div>
+                <div class="lb-sec"><div><h2>커스텀 레지스트리 (외부 카탈로그 URL)</h2><p>외부 제작자가 배포한 <code>registry.json</code> 주소를 등록하면 위 카탈로그에서 바로 설치·업데이트할 수 있습니다</p></div></div>
+                <div class="lb-card lb-form">
+                    <div class="lb-inline">
+                        <input class="lb-input" type="url" data-temp-bind="extRegInput" value="${escapeHtml(state.extRegInput || '')}" placeholder="https://raw.githubusercontent.com/.../registry.json" autocomplete="off" spellcheck="false">
+                        ${btn('레지스트리 추가', 'ext-reg-add', {}, 'primary sm')}
+                    </div>
+                    ${customRegs.length ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${customRegs.map(u => `
+                        <div class="lb-row" style="align-items:center;justify-content:space-between;padding:6px 10px;border:1px solid var(--lb-line);border-radius:9px">
+                            <span class="lb-mono lb-dim" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(u)}</span>
+                            ${btn('삭제', 'ext-reg-remove', { url: u }, 'sm danger ghost')}
+                        </div>`).join('')}</div>` : ''}
+                    ${(cat?.customErrors || []).length ? `<div class="lb-result bad">${escapeHtml(cat.customErrors.map(e => `${e.url}: ${e.error}`).join(' / '))}</div>` : ''}
+                    ${resultBox('ext-reg')}
+                </div>`;
             return `
                 <div class="lb-sec"><div><h2>연결된 확장</h2><p>설치된 확장 플러그인은 RisuAI가 불러올 때 LIBRA에 자동으로 연결됩니다</p></div>
                     <div class="lb-actions">${btn('점검', 'self-check', {}, 'ghost sm')}</div></div>
@@ -11473,6 +11801,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 ${cat?.error && cat.source !== 'github' ? `<div class="lb-help" style="margin-bottom:10px">GitHub에 연결하지 못해 ${cat.source === 'cache' ? '마지막으로 받은' : '본체에 내장된'} 목록을 표시합니다 · ${escapeHtml(cat.error)}</div>` : ''}
                 ${catalogCards ? `<div class="lb-grid two" style="grid-template-columns:1fr">${catalogCards}</div>` : (cat ? '<div class="lb-empty">모든 확장이 설치되어 있습니다.</div>' : '')}
                 ${state.install?.manual ? renderManualInstall(state.install) : ''}
+                ${thirdPartyPanel}
                 <div class="lb-sec"><div><h2>확장 계층 설정</h2><p>확장이 프롬프트에 넣을 수 있는 분량과 응답 대기 시간</p></div></div>
                 <div class="lb-card lb-form"><div class="lb-row">
                     ${fieldText('extensions.promptBudgetTokens', '확장 프롬프트 예산 (토큰)', { type: 'number', min: 0, max: 40000, step: 100 })}
@@ -11938,6 +12267,50 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 });
             },
             'catalog-refresh': async () => { state.catalog = null; await loadCatalog(true); },
+            'ext-ipc-allow': async (el) => withBusy(`ext-ipc:${el.dataset.plugin || ''}`, async () => {
+                const name = el.dataset.plugin || '';
+                const r = await Installer.allowExternalIpc(name);
+                state.results['ext-ipc'] = r.ok
+                    ? { ok: true, text: r.alreadyBuiltin ? `${name}은(는) 이미 공식 기본 허용 목록에 있습니다.` : `${name} IPC 연결을 허용했습니다. 플러그인을 다시 불러옵니다.` }
+                    : { ok: false, text: r.reason === 'db_write_denied' ? `자동 수정 권한이 거부되었습니다. LIBRA 본체 상단에 다음 줄을 추가하세요: ${r.manualLine}` : `허용 실패 · ${r.reason}` };
+                await loadCatalog(true);
+            }),
+            'ext-ipc-add': async () => withBusy('ext-ipc:add', async () => {
+                const name = String(state.extIpcInput || '').trim();
+                const r = await Installer.allowExternalIpc(name);
+                if (r.ok) state.extIpcInput = '';
+                state.results['ext-ipc'] = r.ok
+                    ? { ok: true, text: `${name} IPC 연결을 허용했습니다.` }
+                    : { ok: false, text: r.reason === 'db_write_denied' ? `자동 수정 권한이 거부되었습니다. 수동 추가: ${r.manualLine}` : `허용 실패 · ${r.reason}` };
+                await loadCatalog(true);
+            }),
+            'ext-ipc-revoke': async (el) => withBusy(`ext-ipc:${el.dataset.plugin || ''}`, async () => {
+                const name = el.dataset.plugin || '';
+                const r = await Installer.revokeExternalIpc(name);
+                state.results['ext-ipc'] = r.ok ? { ok: true, text: `${name} IPC 허용을 해제했습니다.` } : { ok: false, text: `해제 실패 · ${r.reason}` };
+                await loadCatalog(true);
+            }),
+            'ext-ipc-sync': async () => withBusy('ext-ipc:sync', async () => {
+                const r = await Installer.syncCoreIpcHeader();
+                state.results['ext-ipc'] = r.ok
+                    ? { ok: true, text: `본체 //@allowed-ipc 헤더 동기화 완료 (${r.allowed.length}건)` }
+                    : { ok: false, text: r.reason === 'db_write_denied' ? `권한 거부 · 수동 추가: ${r.manualLine}` : `동기화 실패 · ${r.reason}` };
+                await loadCatalog(true);
+            }),
+            'ext-reg-add': async () => withBusy('ext-reg:add', async () => {
+                const url = String(state.extRegInput || '').trim();
+                const r = await Installer.addCustomRegistry(url);
+                state.extRegInput = '';
+                state.results['ext-reg'] = { ok: true, text: `외부 레지스트리를 등록했습니다 (${r.count}개 확장 발견)` };
+                state.catalog = null;
+                await loadCatalog(true);
+            }),
+            'ext-reg-remove': async (el) => withBusy('ext-reg:remove', async () => {
+                await Installer.removeCustomRegistry(el.dataset.url || '');
+                state.results['ext-reg'] = { ok: true, text: '커스텀 레지스트리를 제거했습니다.' };
+                state.catalog = null;
+                await loadCatalog(true);
+            }),
             'self-check': async () => withBusy('self-check:', async () => {
                 const r = await ExtensionKernel.selfCheck();
                 const entries = Object.entries(r);
@@ -12011,6 +12384,11 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             const path = el.getAttribute?.('data-bind');
             if (path) {
                 setPath(state.form, path, readInputValue(el));
+                return;
+            }
+            const tempKey = el.getAttribute?.('data-temp-bind');
+            if (tempKey && Object.prototype.hasOwnProperty.call(state, tempKey)) {
+                state[tempKey] = el.value || '';
                 return;
             }
             if (el.getAttribute?.('data-mem-search') === '1') {
