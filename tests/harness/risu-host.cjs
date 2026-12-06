@@ -1,0 +1,386 @@
+'use strict';
+// Minimal RisuAI @api 3.0 host simulator for LIBRA tests.
+//  - every plugin runs in its own vm context (no shared globalThis, like v3 sandboxed iframes)
+//  - plugin channel IPC is delivered asynchronously, structured-cloned, and only between
+//    plugins that list each other in //@allowed-ipc (exact names, no wildcard)
+//  - pluginStorage / local plugin storage are shared host stores
+//  - setDatabase({ plugins }) asks a confirm callback per new/changed plugin; loadPlugins()
+//    reloads every enabled plugin from the database
+//  - nativeFetch serves GitHub raw URLs from the working tree and mocks LLM/embedding APIs
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const RAW_PREFIX = 'https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/';
+
+function parseHeader(script) {
+    const out = { name: '', displayName: '', api: '', version: '', allowedIPC: [], updateURL: '' };
+    for (const raw of String(script).slice(0, 65536).split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line.startsWith('//@')) continue;
+        const m = line.slice(3).match(/^(\S+)(?:\s+([\s\S]*))?$/);
+        if (!m) continue;
+        const d = m[1].toLowerCase();
+        const rest = String(m[2] || '').trim();
+        if (d === 'name' && !out.name) out.name = rest;
+        else if (d === 'display-name' && !out.displayName) out.displayName = rest;
+        else if (d === 'api' && !out.api) out.api = rest;
+        else if (d === 'version' && !out.version) out.version = rest;
+        else if (d === 'update-url' && !out.updateURL) out.updateURL = rest;
+        else if (d === 'allowed-ipc') rest.split(/[\s,]+/).filter(Boolean).forEach(n => out.allowedIPC.push(n));
+    }
+    return out;
+}
+
+function createMockElement(tagName = 'div', ownerDoc = null) {
+    const attrs = new Map();
+    const classes = new Set();
+    const children = [];
+    const listeners = new Map();
+    const el = {
+        nodeType: 1,
+        tagName: String(tagName || 'div').toUpperCase(),
+        ownerDocument: ownerDoc,
+        parentNode: null,
+        style: {},
+        dataset: {},
+        id: '',
+        value: '',
+        checked: false,
+        disabled: false,
+        _textContent: '',
+        _innerHTML: '',
+        className: '',
+        children,
+        classList: {
+            add: (...n) => n.forEach(c => classes.add(c)),
+            remove: (...n) => n.forEach(c => classes.delete(c)),
+            toggle: (c, f) => { const on = f === undefined ? !classes.has(c) : !!f; if (on) classes.add(c); else classes.delete(c); return on; },
+            contains: (c) => classes.has(c)
+        },
+        setAttribute: (k, v) => { attrs.set(String(k), String(v)); if (k === 'id') el.id = String(v); },
+        getAttribute: (k) => (k === 'id' ? (el.id || null) : (attrs.has(k) ? attrs.get(k) : null)),
+        removeAttribute: (k) => attrs.delete(k),
+        hasAttribute: (k) => attrs.has(k),
+        appendChild: (child) => { if (!child) return child; child.parentNode = el; children.push(child); return child; },
+        removeChild: (child) => { const i = children.indexOf(child); if (i >= 0) children.splice(i, 1); if (child) child.parentNode = null; return child; },
+        remove: () => { if (el.parentNode) el.parentNode.removeChild(el); },
+        contains: (node) => { let n = node; while (n) { if (n === el) return true; n = n.parentNode; } return false; },
+        addEventListener: (type, fn) => { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn); },
+        removeEventListener: (type, fn) => { listeners.get(type)?.delete(fn); },
+        dispatch: async (type, event) => { for (const fn of [...(listeners.get(type) || [])]) await fn(event); },
+        querySelector: (sel) => {
+            const s = String(sel || '').trim();
+            if (s.startsWith('#')) return findById(el, s.slice(1));
+            return null;
+        },
+        querySelectorAll: () => [],
+        click: () => {},
+        focus: () => {},
+        get isConnected() { let n = el; while (n.parentNode) n = n.parentNode; return n === ownerDoc?.body || n === ownerDoc?.head; },
+        get textContent() { return el._textContent; },
+        set textContent(v) { el._textContent = String(v ?? ''); },
+        get innerHTML() { return el._innerHTML; },
+        set innerHTML(v) { el._innerHTML = String(v ?? ''); }
+    };
+    return el;
+}
+function findById(node, id) {
+    for (const ch of node.children || []) {
+        if (ch.id === id) return ch;
+        const sub = findById(ch, id);
+        if (sub) return sub;
+    }
+    return null;
+}
+function createMockDocument() {
+    const listeners = new Map();
+    const doc = {
+        nodeType: 9,
+        hidden: false,
+        createElement: (tag) => createMockElement(tag, doc),
+        getElementById: (id) => findById(doc.body, String(id)) || findById(doc.head, String(id)),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, new Set()); listeners.get(t).add(fn); },
+        removeEventListener: (t, fn) => listeners.get(t)?.delete(fn),
+        dispatchKey: async (key) => { for (const fn of [...(listeners.get('keydown') || [])]) await fn({ key }); },
+        defaultView: null
+    };
+    doc.body = createMockElement('body', doc);
+    doc.head = createMockElement('head', doc);
+    return doc;
+}
+
+function jsonResponse(payload, status = 200) {
+    const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    return {
+        ok: status >= 200 && status < 300,
+        status,
+        statusText: status === 200 ? 'OK' : 'ERR',
+        headers: new Map(),
+        async text() { return text; },
+        async json() { return JSON.parse(text); }
+    };
+}
+
+function createRisuHost(options = {}) {
+    const host = {
+        storageMap: new Map(),
+        localVecMap: new Map(),
+        argsByPlugin: new Map(),
+        plugins: new Map(),          // name -> { header, context, api, listeners, unloads, ... }
+        db: { plugins: [] },
+        replacers: [],               // { plugin, type, fn }
+        settings: [],                // { plugin, name, cb }
+        buttons: [],                 // { plugin, opts, cb }
+        containers: new Map(),       // plugin -> mode | null
+        ipcLog: [],
+        ipcDenied: [],               // permission refusals (one side does not list the other)
+        ipcUndelivered: [],          // target plugin is not loaded (dropped, not a permission problem)
+        dbWrites: [],
+        loadPluginsCalls: 0,
+        nativeFetchCalls: [],
+        offline: false,
+        permissions: { dbWrite: true },
+        confirmPlugin: () => true,
+        fileOverrides: new Map(),    // repo path -> content (for GitHub raw)
+        autoReload: options.autoReload !== false,
+        errors: []
+    };
+
+    host.mockChar = {
+        id: 'char-eris-01',
+        chaId: 'char-eris-01',
+        name: '에리스',
+        chatPage: 0,
+        chats: [{
+            id: 'chat-main-01',
+            name: 'Episode 1',
+            isStreaming: false,
+            localLore: [],
+            message: [
+                { role: 'user', name: 'User', chatId: 'msg-user-1', data: '종탑 광장 앞에서 서지훈과 에리스가 만났다. 차가운 밤바람이 분다.' },
+                { role: 'char', name: '에리스', chatId: 'msg-char-1', data: '에리스가 촛불을 들어 보이며 "자정 전까지 종탑 문을 열어야 해"라고 말했다.' }
+            ]
+        }],
+        lorebook: [],
+        globalLore: []
+    };
+    host.dbState = { characters: [host.mockChar] };
+
+    const serveRaw = (url) => {
+        const rel = decodeURIComponent(String(url).slice(RAW_PREFIX.length).split('?')[0]);
+        if (host.fileOverrides.has(rel)) return jsonResponse(host.fileOverrides.get(rel));
+        const p = path.join(ROOT, rel);
+        if (!p.startsWith(ROOT) || !fs.existsSync(p)) return jsonResponse('404: Not Found', 404);
+        return jsonResponse(fs.readFileSync(p, 'utf8'));
+    };
+
+    const nativeFetch = async (url, init = {}) => {
+        if (init && Object.prototype.hasOwnProperty.call(init, 'signal')) throw new Error('AbortSignal must not be passed to nativeFetch');
+        host.nativeFetchCalls.push({ url: String(url), init });
+        if (String(url).startsWith(RAW_PREFIX)) {
+            if (host.offline) throw new Error('network offline');
+            return serveRaw(url);
+        }
+        let body = {};
+        try { body = typeof init?.body === 'string' ? JSON.parse(init.body) : (init?.body || {}); } catch (_) {}
+        if (String(url).includes('/embeddings')) {
+            const t = String(Array.isArray(body?.input) ? body.input[0] : body?.input || '');
+            return jsonResponse({ data: [{ embedding: [t.includes('종탑') ? 0.92 : 0.35, t.includes('서지훈') ? 0.85 : 0.2, t.includes('자정') ? 0.65 : 0.15, 0.42] }] });
+        }
+        if (String(url).includes('/models')) return jsonResponse({ data: [{ id: 'gpt-4o-mini' }, { id: 'gpt-4.1' }] });
+        const sys = String(body?.messages?.[0]?.content || '');
+        let content = 'OK';
+        if (sys.includes('macro narrative archivist')) {
+            content = ['S: 에리스와 서지훈이 종탑 광장에서 만나 자정 전 개방을 다짐했다.', 'LOC: 종탑 광장 | TIME: 밤 11:30 | CAST: 에리스, 서지훈', 'E: 에리스.목표 | 자정 전 종탑 문 개방 추진', 'W: 종탑 광장 | 야간 바람과 출입 제한 유지', 'N: 광장 조우 | 두 인물이 종탑 앞에서 합류함', 'P: 종탑 열쇠 | 자정 전 종탑 문 열기'].join('\n');
+        } else if (sys.includes('4-axis packet') || sys.includes('narrative memory archivist')) {
+            content = ['S: 에리스와 서지훈이 종탑 광장에서 자정 전 종탑 문을 열기로 했다.', 'LOC: 종탑 광장 | TIME: 밤 | CAST: 에리스, 서지훈', 'E: 에리스.태도 | 결연함, 촛불을 들고 안내', 'W: 종탑 | 야간 시정 불량', 'N: 광장 만남 | 자정 기한 공유', 'P: 종탑 문 개방 | 자정 전까지 종탑 문을 열어야 함'].join('\n');
+        } else if (sys.includes('EXT_ECHO')) {
+            content = `ECHO:${String(body?.messages?.[1]?.content || '')}`;
+        }
+        return jsonResponse({ choices: [{ message: { role: 'assistant', content } }] });
+    };
+
+    const pluginStorage = {
+        getItem: async (k) => (host.storageMap.has(k) ? host.storageMap.get(k) : null),
+        setItem: async (k, v) => { host.storageMap.set(k, typeof v === 'string' ? v : v); },
+        removeItem: async (k) => { host.storageMap.delete(k); },
+        keys: async () => [...host.storageMap.keys()]
+    };
+    const localStorageApi = {
+        getItem: async (k) => (host.localVecMap.has(k) ? host.localVecMap.get(k) : null),
+        setItem: async (k, v) => { host.localVecMap.set(k, String(v)); },
+        removeItem: async (k) => { host.localVecMap.delete(k); }
+    };
+
+    const allowed = (from, to) => {
+        const a = host.plugins.get(from);
+        const b = host.plugins.get(to);
+        return Boolean(a && b && a.header.allowedIPC.includes(to) && b.header.allowedIPC.includes(from));
+    };
+
+    const createApi = (pluginName) => {
+        const P = () => host.plugins.get(pluginName);
+        const api = {
+            pluginStorage,
+            getLocalPluginStorage: async () => localStorageApi,
+            getArgument: async (k) => {
+                const m = host.argsByPlugin.get(pluginName);
+                return m && m.has(k) ? m.get(k) : '';
+            },
+            setArgument: async (k, v) => {
+                if (!host.argsByPlugin.has(pluginName)) host.argsByPlugin.set(pluginName, new Map());
+                host.argsByPlugin.get(pluginName).set(k, v);
+            },
+            getCurrentCharacterIndex: async () => 0,
+            getCurrentChatIndex: async () => Number(host.mockChar.chatPage || 0),
+            getCharacterFromIndex: async (ci) => (Number(ci) === 0 ? host.mockChar : null),
+            getChatFromIndex: async (ci, chi) => (Number(ci) === 0 ? host.mockChar.chats[Number(chi)] || null : null),
+            getCharacter: async () => host.mockChar,
+            setCharacter: async () => true,
+            getDatabase: async (keys) => {
+                const all = { ...host.dbState, plugins: host.db.plugins.map(p => ({ ...p })) };
+                if (Array.isArray(keys)) return Object.fromEntries(keys.map(k => [k, all[k]]));
+                return all;
+            },
+            setDatabase: async (patch = {}) => {
+                if (Array.isArray(patch.plugins)) {
+                    const next = [];
+                    for (const rec of patch.plugins) {
+                        const prev = host.db.plugins.find(p => p.name === rec.name);
+                        const changed = !prev || prev.script !== rec.script;
+                        if (changed && !host.confirmPlugin(rec.name, rec)) {
+                            if (prev) next.push(prev);
+                            continue;
+                        }
+                        next.push(JSON.parse(JSON.stringify(rec)));
+                    }
+                    host.dbWrites.push({ by: pluginName, names: next.map(p => p.name) });
+                    host.db.plugins = next;
+                }
+                return true;
+            },
+            requestPluginPermission: async (perm) => host.permissions[perm] !== false,
+            loadPlugins: async () => {
+                host.loadPluginsCalls += 1;
+                if (host.autoReload) setTimeout(() => { void host.reloadAll(); }, 0);
+                return true;
+            },
+            nativeFetch,
+            runLLMModel: async () => ({ result: 'OK_AUX_MODEL' }),
+            getRootDocument: () => P()?.doc,
+            showContainer: async (mode = 'fullscreen') => { host.containers.set(pluginName, mode); return true; },
+            hideContainer: async () => { host.containers.set(pluginName, null); return true; },
+            registerSetting: async (name, cb, icon, iconType, id) => { host.settings.push({ plugin: pluginName, name, cb, icon, id }); },
+            registerButton: async (opts, cb) => { host.buttons.push({ plugin: pluginName, opts, cb }); },
+            addRisuReplacer: (type, fn) => { host.replacers.push({ plugin: pluginName, type, fn }); },
+            removeRisuReplacer: (type, fn) => { host.replacers = host.replacers.filter(r => !(r.plugin === pluginName && r.type === type && r.fn === fn)); },
+            onUnload: (fn) => { if (typeof fn === 'function') P()?.unloads.push(fn); },
+            addPluginChannelListener: async (channel, cb) => { P()?.listeners.set(String(channel), cb); return true; },
+            removePluginChannelListener: async (channel) => { P()?.listeners.delete(String(channel)); return true; },
+            postPluginChannelMessage: async (target, channel, message) => {
+                const to = String(target);
+                if (!host.plugins.has(to)) {
+                    host.ipcUndelivered.push({ from: pluginName, to, channel });
+                    return false;
+                }
+                if (!allowed(pluginName, to)) {
+                    host.ipcDenied.push({ from: pluginName, to, channel });
+                    return false;
+                }
+                const cloned = structuredClone(message);
+                host.ipcLog.push({ from: pluginName, to, channel, t: cloned?.t, m: cloned?.m });
+                setTimeout(() => {
+                    const cb = host.plugins.get(to)?.listeners.get(String(channel));
+                    if (typeof cb === 'function') {
+                        try { cb(cloned, { sender: pluginName, channel: String(channel) }); } catch (err) { host.errors.push(err); }
+                    }
+                }, 0);
+                return true;
+            }
+        };
+        return api;
+    };
+
+    host.load = (script, opts = {}) => {
+        const header = parseHeader(script);
+        if (!header.name) throw new Error('plugin has no //@name');
+        if (host.plugins.has(header.name)) host.unload(header.name);
+        const doc = createMockDocument();
+        const entry = { header, doc, listeners: new Map(), unloads: [], api: null, context: null, script };
+        host.plugins.set(header.name, entry);
+        const api = createApi(header.name);
+        entry.api = api;
+        const sandbox = {
+            console: opts.quiet ? { log() {}, warn() {}, error: (...a) => host.errors.push(a), info() {} } : console,
+            setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, structuredClone,
+            TextEncoder, TextDecoder, URL, URLSearchParams, ReadableStream,
+            btoa: (s) => Buffer.from(String(s), 'binary').toString('base64'),
+            atob: (b) => Buffer.from(String(b), 'base64').toString('binary'),
+            document: doc,
+            risuai: api,
+            Risuai: api
+        };
+        sandbox.globalThis = sandbox;
+        sandbox.window = sandbox;
+        entry.context = vm.createContext(sandbox);
+        doc.defaultView = sandbox;
+        new vm.Script(script, { filename: `${header.name}.js` }).runInContext(entry.context);
+        return entry;
+    };
+    host.loadFile = (rel, opts) => host.load(fs.readFileSync(path.join(ROOT, rel), 'utf8'), opts);
+    host.unload = (name) => {
+        const p = host.plugins.get(name);
+        if (!p) return;
+        for (const fn of p.unloads.splice(0)) { try { fn(); } catch (err) { host.errors.push(err); } }
+        p.listeners.clear();
+        host.replacers = host.replacers.filter(r => r.plugin !== name);
+        host.settings = host.settings.filter(s => s.plugin !== name);
+        host.buttons = host.buttons.filter(b => b.plugin !== name);
+        host.containers.delete(name);
+        host.plugins.delete(name);
+    };
+    // Mirrors RisuAI: plugins registered in the database are the ones that get (re)loaded.
+    host.install = (rel) => {
+        const script = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+        const h = parseHeader(script);
+        host.db.plugins = host.db.plugins.filter(p => p.name !== h.name);
+        host.db.plugins.push({ name: h.name, displayName: h.displayName, script, version: '3.0', versionOfPlugin: h.version, enabled: true, arguments: {}, realArg: {}, allowedIPC: h.allowedIPC });
+        return host.load(script, { quiet: true });
+    };
+    host.reloadAll = async () => {
+        for (const name of [...host.plugins.keys()]) host.unload(name);
+        for (const rec of host.db.plugins) if (rec.enabled !== false) host.load(rec.script, { quiet: true });
+    };
+    host.sandboxOf = (name) => host.plugins.get(name)?.context;
+    host.runBeforeRequest = async (messages, type = 'model') => {
+        let cur = messages;
+        for (const r of host.replacers.filter(x => x.type === 'beforeRequest')) cur = await r.fn(cur, type);
+        return cur;
+    };
+    host.runAfterRequest = async (content, type = 'model') => {
+        let cur = content;
+        for (const r of host.replacers.filter(x => x.type === 'afterRequest')) cur = await r.fn(cur, type);
+        return cur;
+    };
+    return host;
+}
+
+const tick = (n = 20) => new Promise((resolve) => {
+    let left = n;
+    const step = () => { if (left-- <= 0) resolve(); else setImmediate(step); };
+    step();
+});
+const waitFor = async (pred, timeoutMs = 4000, label = 'condition') => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        try { if (await pred()) return true; } catch (_) {}
+        await new Promise(r => setTimeout(r, 10));
+    }
+    throw new Error(`timeout waiting for ${label}`);
+};
+
+module.exports = { createRisuHost, parseHeader, tick, waitFor, ROOT, RAW_PREFIX };

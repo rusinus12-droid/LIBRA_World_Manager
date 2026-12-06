@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "updatedAt": "2026-12-06",
+  "core": {
+    "pluginName": "libra_world_manager",
+    "name": "LIBRA World Manager",
+    "version": "4.0.0",
+    "path": "LIBRA_World_Manager.js"
+  },
+  "extensions": [
+    {
+      "id": "libra.gradia.reader",
+      "pluginName": "libra_gradia_reader",
+      "name": "Gradia Reader",
+      "version": "2.0.0",
+      "path": "extensions/libra_gradia_reader.js",
+      "icon": "📖",
+      "category": "reader",
+      "status": "stable",
+      "recommended": true,
+      "requiresCore": "4.0.0",
+      "description": "장기기억을 6대 도메인(기억·몸·세계·친밀·연애·화술)으로 판독하는 결정론적 채팅 판독기. AI 호출 없음.",
+      "capabilities": ["memory:read", "memory:query", "prompt:archive", "prompt:live", "storage:scoped", "ipc:send", "ipc:receive", "ui:slot"]
+    },
+    {
+      "id": "libra.ext.template",
+      "pluginName": "libra_extension_template",
+      "name": "Extension Template",
+      "version": "2.0.0",
+      "path": "extensions/libra_extension_template.js",
+      "icon": "🧩",
+      "category": "developer",
+      "status": "stable",
+      "recommended": false,
+      "requiresCore": "4.0.0",
+      "description": "LibraLink SDK로 확장 플러그인을 만드는 개발자용 예제.",
+      "capabilities": ["memory:read", "memory:query", "prompt:archive", "prompt:live", "llm:aux", "storage:scoped", "ipc:send", "ipc:receive", "ui:slot"]
+    },
+    {
+      "id": "libra.story.author",
+      "pluginName": "libra_story_author_core",
+      "name": "Story Author",
+      "version": "1.0.0",
+      "path": "extensions/migrating/libra_story_author_core.js",
+      "icon": "✍️",
+      "category": "narrative",
+      "status": "migrating",
+      "recommended": false,
+      "description": "서사 계획·장면 연출 계층. LibraLink 이식 작업 중.",
+      "capabilities": ["memory:read", "prompt:archive", "prompt:live", "llm:aux", "storage:scoped", "ui:slot"]
+    },
+    {
+      "id": "libra.entity.core",
+      "pluginName": "libra_entity_core",
+      "name": "Entity Core",
+      "version": "1.0.0",
+      "path": "extensions/migrating/libra_entity_core.js",
+      "icon": "👥",
+      "category": "world",
+      "status": "migrating",
+      "recommended": false,
+      "description": "인물·관계·감정 상태 추적 계층. LibraLink 이식 작업 중.",
+      "capabilities": ["memory:read", "prompt:live", "llm:aux", "storage:scoped", "ui:slot"]
+    },
+    {
+      "id": "libra.world.core",
+      "pluginName": "libra_world_core",
+      "name": "World Core",
+      "version": "1.0.0",
+      "path": "extensions/migrating/libra_world_core.js",
+      "icon": "🌍",
+      "category": "world",
+      "status": "migrating",
+      "recommended": false,
+      "description": "세계관·장소·규칙 추적 계층. LibraLink 이식 작업 중.",
+      "capabilities": ["memory:read", "prompt:archive", "llm:aux", "storage:scoped", "ui:slot"]
+    }
+  ]
+}
