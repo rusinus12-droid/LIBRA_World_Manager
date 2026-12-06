@@ -60,6 +60,24 @@ ${SDK_SOURCE}
   ${extra}
 })();`;
 
+// The three v3 sub-plugins ported to independent LibraLink extensions.
+const PORTED_CORES = [
+    { file: 'extensions/libra_story_author_core.js', name: 'libra_story_author_core', id: 'libra.story.author', api: 'LIBRA_StoryAuthorAPI' },
+    { file: 'extensions/libra_entity_core.js', name: 'libra_entity_core', id: 'libra.entity.core', api: 'LIBRA_EntityCoreAPI' },
+    { file: 'extensions/libra_world_core.js', name: 'libra_world_core', id: 'libra.world.core', api: 'LIBRA_WorldCoreAPI' }
+];
+// Synthetic catalog entry that is still "migrating" (no real registry entry is any more).
+const MIGRATING_ENTRY = {
+    id: 'libra.test.migrating', pluginName: 'libra_test_migrating', name: 'Migrating Probe', version: '0.1.0',
+    path: 'extensions/migrating/libra_test_migrating.js', icon: '🧪', category: 'developer', status: 'migrating', recommended: false,
+    description: '이식 중 표시 검사용 항목', capabilities: ['memory:read']
+};
+const REGISTRY_WITH_MIGRATING = (() => {
+    const reg = JSON.parse(fs.readFileSync(path.join(ROOT, 'registry.json'), 'utf8'));
+    reg.extensions.push(MIGRATING_ENTRY);
+    return JSON.stringify(reg, null, 2);
+})();
+
 const results = [];
 const test = async (name, fn) => {
     const started = Date.now();
@@ -324,11 +342,16 @@ const test = async (name, fn) => {
 
     await test('14. Installer: GitHub registry, plugin record, reload, fallbacks and refusals', async () => {
         const host = configuredHost();
+        // Serve a registry with one extra entry still marked "migrating" so locked entries stay covered.
+        host.fileOverrides.set('registry.json', REGISTRY_WITH_MIGRATING);
         let L = await bootCore(host);
         const cat = await L.Installer.listCatalog({ refresh: true });
         assert.strictEqual(cat.source, 'github');
-        assert.strictEqual(cat.items.length, registry.extensions.length);
-        assert.strictEqual(cat.items.find(i => i.pluginName === 'libra_story_author_core').installable, false);
+        assert.strictEqual(cat.items.length, registry.extensions.length + 1);
+        assert.strictEqual(cat.items.find(i => i.pluginName === MIGRATING_ENTRY.pluginName).installable, false);
+        for (const name of PORTED_CORES.map(c => c.name)) {
+            assert.strictEqual(cat.items.find(i => i.pluginName === name).installable, true, `${name} is installable`);
+        }
         const r = await L.Installer.install(['libra_gradia_reader'], { reloadDelayMs: 50 });
         assert.strictEqual(r.ok, true, JSON.stringify(r));
         const rec = host.db.plugins.find(p => p.name === 'libra_gradia_reader');
@@ -343,8 +366,13 @@ const test = async (name, fn) => {
         await waitFor(() => host.loadPluginsCalls === 1 && libraOf(host) && libraOf(host) !== L, 3000, 'plugin reload');
         L = libraOf(host);
         await waitFor(() => linkedIds(host).includes('libra.gradia.reader'), 6000, 'installed plugin connects');
-        // Migrating entries are not installable.
-        assert.strictEqual((await L.Installer.install(['libra_entity_core'], { reload: false })).results[0].reason, 'migrating');
+        // Migrating entries are not installable; ported cores install from GitHub like any extension.
+        assert.strictEqual((await L.Installer.install([MIGRATING_ENTRY.pluginName], { reload: false })).results[0].reason, 'migrating');
+        const wc = await L.Installer.install(['libra_world_core'], { reload: false });
+        assert.strictEqual(wc.ok, true, JSON.stringify(wc));
+        const wcRec = host.db.plugins.find(p => p.name === 'libra_world_core');
+        assert.strictEqual(wcRec.versionOfPlugin, '2.0.0');
+        assert.deepStrictEqual(wcRec.allowedIPC, [CORE_NAME]);
         // File whose header does not match the registry entry is refused.
         host.fileOverrides.set('extensions/libra_extension_template.js', fs.readFileSync(path.join(ROOT, TEMPLATE), 'utf8').replace('//@name libra_extension_template', '//@name evil_plugin'));
         assert.match((await L.Installer.install(['libra_extension_template'], { reload: false })).results[0].reason, /불일치/);
@@ -378,6 +406,7 @@ const test = async (name, fn) => {
 
     await test('15. "처음 시작하기" end to end: AI → embedding → pick extensions → install → reload', async () => {
         const host = createRisuHost();
+        host.fileOverrides.set('registry.json', REGISTRY_WITH_MIGRATING);
         let L = await bootCore(host);
         await waitFor(() => L._internal.LibraGUI.getState().mode === 'wizard' && L._internal.LibraGUI.isOpen(), 3000, 'wizard');
         const gui = L._internal.LibraGUI;
@@ -401,6 +430,7 @@ const test = async (name, fn) => {
         await gui._act('wiz-next');
         await waitFor(() => root.innerHTML.includes('Gradia Reader'), 3000, 'catalog from GitHub');
         assert.ok(root.innerHTML.includes('이식 중'), 'migrating extensions are shown but locked');
+        for (const label of ['Story Author', 'Entity Core', 'World Core']) assert.ok(root.innerHTML.includes(label), `${label} is offered`);
         await gui._act('wiz-pick', { plugin: 'libra_extension_template' });
         await gui._act('wiz-next');
         assert.ok(root.innerHTML.includes('설치하고 시작하기'));
@@ -480,6 +510,93 @@ const test = async (name, fn) => {
         const ctx = host.plugins.get(CORE_NAME);
         assert.strictEqual(ctx, undefined);
         assert.ok(host.ipcLog.some(e => e.from === CORE_NAME && e.m === 'core.unload'), 'extensions are told the core went away');
+    });
+
+    await test('19. Ported v3 cores (Story Author, Entity Core, World Core) link over IPC and contribute their blocks', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        PORTED_CORES.forEach(c => host.install(c.file));
+        await waitFor(() => linkedIds(host).length === PORTED_CORES.length, 6000, 'ported cores linked');
+        assert.deepStrictEqual(linkedIds(host), PORTED_CORES.map(c => c.id).sort());
+        assert.strictEqual(host.ipcDenied.length, 0, JSON.stringify(host.ipcDenied));
+        for (const c of PORTED_CORES) {
+            const rec = kernelOf(host).get(c.id);
+            assert.strictEqual(rec.pluginName, c.name);
+            assert.strictEqual(rec.hasApp, true, `${c.id} has its own app`);
+            assert.ok(rec.settingsSchema.some(f => f.key === 'enabled') && rec.settingsSchema.length >= 6, `${c.id} keeps its settings in its manifest`);
+        }
+        // Entity/World AI passes are opt-in; switch them on so the AI path through the core connection is covered.
+        await kernelOf(host).updateSettings('libra.entity.core', { aiAnalysis: true, aiInterval: 1 });
+        await kernelOf(host).updateSettings('libra.world.core', { aiAnalysis: true, aiInterval: 1 });
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'msg-u-2', data: '종탑 계단을 올라가자 녹슨 톱니바퀴가 보인다.' },
+            { role: 'char', chatId: 'msg-a-2', data: '서지훈이 톱니바퀴를 점검하며 열쇠 홈을 찾았다.' },
+            { role: 'user', chatId: 'msg-u-3', data: '자정이 다 되어가는데 시계추 소리가 커진다.' },
+            { role: 'char', chatId: 'msg-a-3', data: '에리스가 열쇠를 꽂자 "이제 열린다"라고 속삭였다.' }
+        );
+        const sync = await L.Memory.syncNow({ episodeIntervalTurns: 2, excludeRecentTurns: 0 });
+        assert.strictEqual(sync.ok, true, JSON.stringify(sync));
+        assert.ok(sync.dispatched >= 3, `turns reach the ported cores, got ${sync.dispatched}`);
+        const apis = Object.fromEntries(PORTED_CORES.map(c => [c.id, host.sandboxOf(c.name)[c.api]]));
+        for (const api of Object.values(apis)) await api.whenIdle(20000);
+
+        const story = plain(await apis['libra.story.author'].getState('chat-main-01'));
+        assert.strictEqual(story.author.source, 'ai', 'Story Author planned through the core AI connection');
+        assert.strictEqual(story.director.source, 'ai', 'Director ran through the core AI connection');
+        assert.ok(story.ledger.payoffTracker.length > 0, 'P hooks reach the story ledger');
+        const ent = plain(await apis['libra.entity.core'].getState('chat-main-01'));
+        assert.ok(ent.entities['에리스'] && ent.entities['서지훈'], 'cast becomes tracked entities');
+        assert.ok(ent.entities['에리스'].voice.count >= 2, 'dialogue is attributed to its speaker');
+        assert.strictEqual(ent.entities['에리스'].profile?.source, 'ai', 'entity profile from the AI pass');
+        const world = plain(await apis['libra.world.core'].getState('chat-main-01'));
+        assert.ok(world.regions['종탑 광장'], 'LOC becomes a region');
+        assert.ok(world.clocks.some(c => c.status === 'open'), 'deadline hooks become pressure clocks');
+        assert.ok(world.rules.some(r => r.kind === 'rule'), 'episode W facts become world rules');
+        assert.strictEqual(world.codex?.source, 'ai', 'world codex from the AI pass');
+
+        // Prompt contributions cross the IPC boundary: archive → Static Context, live → Live Context.
+        const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
+        const staticBlock = String(out.find(m => String(m.content).startsWith('[LIBRA Static Context'))?.content || '');
+        const liveBlock = String(out.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
+        for (const marker of ['[Story Author Plan]', '[Entity Core Archive]', '[World Core Codex]']) assert.ok(staticBlock.includes(marker), `${marker} in Static Context`);
+        for (const marker of ['[Director]', '[Story Ledger Hints]', '[Entity Core Live]', '[World Core Live]']) assert.ok(liveBlock.includes(marker), `${marker} in Live Context`);
+        assert.ok(staticBlock.includes('Core Mind: 약속한 기한을 지켜 종탑을 연다'), 'entity AI profile is injected');
+        assert.ok(staticBlock.includes('Law: 종탑 광장은 야간 출입이 제한된다'), 'world AI codex is injected');
+        assert.ok(liveBlock.includes('Pressure Clock: 종탑 문 개방'), 'pressure clock is injected');
+        const inj = L._internal.MemoryState.lastInjection;
+        for (const c of PORTED_CORES) {
+            assert.ok(inj.extensions.some(e => e.ext === c.id && e.tier === 'archive'), `${c.id} archive block injected`);
+            assert.ok(inj.extensions.some(e => e.ext === c.id && e.tier === 'live'), `${c.id} live block injected`);
+        }
+        assert.ok(!plain(inj.skipped || []).some(s => s.reason !== 'duplicate'), `nothing dropped: ${JSON.stringify(inj.skipped)}`);
+
+        // Every tab of each core's own app renders in that plugin's container; badges come from the plugin.
+        const appRows = plain(await kernelOf(host).listUiApps({ scopeId: 'chat-main-01' }));
+        const TAB_TEXT = {
+            'libra.story.author': { ledger: '갈등 추적', studio: '스토리 작가 계획', controls: '자가 진단' },
+            'libra.entity.core': { entities: '핵심 심리', relations: '함께 등장', controls: '자가 진단' },
+            'libra.world.core': { map: '종탑 광장', rules: '기한 압력', controls: '자가 진단' }
+        };
+        for (const c of PORTED_CORES) {
+            assert.ok(appRows.some(a => a.extensionId === c.id && a.badge), `${c.id} badge`);
+            for (const [tab, text] of Object.entries(TAB_TEXT[c.id])) {
+                const res = await kernelOf(host).openUiApp(c.id, { scopeId: 'chat-main-01', tab });
+                assert.strictEqual(res.ok, true, JSON.stringify(res));
+                const overlay = host.plugins.get(c.name).doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+                assert.ok(overlay && overlay.innerHTML.includes(text), `${c.id} tab "${tab}" renders "${text}"`);
+            }
+        }
+
+        // Self checks run in each plugin realm against the link; rebuild re-reads turns over IPC and keeps AI profiles.
+        for (const c of PORTED_CORES) {
+            const sc = plain(await apis[c.id].selfCheck());
+            assert.strictEqual(sc.ok, true, `${c.id} selfCheck ${JSON.stringify(sc.checks)}`);
+            assert.strictEqual(sc.transport, 'link');
+        }
+        const rb = plain(await apis['libra.entity.core'].rebuild('chat-main-01'));
+        assert.strictEqual(rb.turns, 3);
+        assert.strictEqual(plain(await apis['libra.entity.core'].getState('chat-main-01')).entities['에리스'].profile?.source, 'ai');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
     const failed = results.filter(r => !r.ok);

@@ -9174,22 +9174,22 @@
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '1.0.0',
-                path: 'extensions/migrating/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'migrating', recommended: false,
-                description: '서사 계획·장면 연출 계층. LibraLink 이식 작업 중.',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.0.0',
+                path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', recommended: false,
+                description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '1.0.0',
-                path: 'extensions/migrating/libra_entity_core.js', icon: '👥', category: 'world', status: 'migrating', recommended: false,
-                description: '인물·관계·감정 상태 추적 계층. LibraLink 이식 작업 중.',
-                capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.0.0',
+                path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', recommended: false,
+                description: '인물 연속성 계층. 턴 패킷으로 인물의 상태·동기·말투·관계를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
+                capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '1.0.0',
-                path: 'extensions/migrating/libra_world_core.js', icon: '🌍', category: 'world', status: 'migrating', recommended: false,
-                description: '세계관·장소·규칙 추적 계층. LibraLink 이식 작업 중.',
-                capabilities: ['memory:read', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot']
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.0.0',
+                path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', recommended: false,
+                description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력·장면 밖 인물을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
+                capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             }
         ]
     });

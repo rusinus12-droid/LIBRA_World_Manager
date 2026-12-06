@@ -15,8 +15,8 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 │   └─ 처음 시작하기 · 허브 GUI · GitHub 설치 관리자                  │
 │              ▲  LibraLink (libra-link 채널, 플러그인 IPC)            │
 │   ┌──────────┼──────────────┬─────────────────┐                     │
-│   Gradia Reader    Extension Template    (이식 예정 코어들)           │
-│   독립 플러그인       독립 플러그인                                    │
+│   Gradia Reader    Story Author · Entity Core · World Core    Template │
+│   독립 플러그인       독립 플러그인 (서사 · 인물 · 세계관 계층)          │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -26,7 +26,7 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 |---|---|
 | `LIBRA_World_Manager.js` | 본체 플러그인 (`//@name libra_world_manager`) |
 | `extensions/*.js` | LibraLink 확장 플러그인 (설치 가능) |
-| `extensions/migrating/*.js` | v3 서브 플러그인 원본. LibraLink 이식 전이라 설치 목록에서 잠겨 있음 |
+| `extensions/migrating/*.js` | v3 서브 플러그인 원본 (참고용 보관). 설치 목록에는 `extensions/`의 LibraLink 이식본이 올라감 |
 | `registry.json` | "처음 시작하기"와 허브가 읽는 확장 카탈로그 |
 | `sdk/libra-link.js` | LibraLink SDK 원본 (확장 파일에 그대로 내장됨) |
 | `tools/sync-sdk.cjs` | SDK를 확장 파일들에 동기화하는 도구 |
@@ -52,7 +52,12 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 
 - 기존 설정(`LMAI_Config`/플러그인 인자)은 새 설정(`LIBRA_Core_Config_v4`)으로 자동 이전됩니다. 이 경우 처음 시작하기는 열리지 않습니다.
 - 장기기억 데이터(DB-Direct 저장소)와 ARAYA 저장소 인계 기능은 그대로 유지됩니다.
-- 서사·인물·세계관 계층은 본체에서 빠졌습니다. `extensions/migrating/`의 원본을 LibraLink로 이식해 확장으로 다시 제공할 예정입니다.
+- 서사·인물·세계관 계층은 본체에서 빠지고 확장(Story Author · Entity Core · World Core 2.0)으로 다시 제공됩니다.
+  플러그인 이름(`//@name`)이 같으므로 기존 v3 서브 플러그인 자리에 새 파일을 덮어쓰면 됩니다.
+  - **Story Author**: 처음 열 때 v3 스토리 원장(`LIBRA_STORY_LEDGER_X_V1::*`)을 한 번 가져옵니다.
+  - **Entity Core · World Core**: v3 저장 형식을 가져오지 않습니다. 장기기억의 턴 요약으로 상태를 다시 만듭니다 (전용 화면의 "장기기억으로 재구축").
+  - **v3에만 있던 기능은 빠졌습니다**: 로어북 직접 쓰기, Hypa/DMA 연동, 확장별 분석 공급자 키, 구 허브 패널.
+    AI 분석은 본체의 AI 연결(`llm:aux`)을 씁니다.
 
 ## 확장 목록
 
@@ -60,9 +65,15 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 |---|---|---|
 | 📖 Gradia Reader | `libra_gradia_reader` | 사용 가능 (추천) |
 | 🧩 Extension Template | `libra_extension_template` | 사용 가능 (개발자용 예제) |
-| Story Author Core | `libra_story_author_core` | 이식 중 |
-| Entity Core | `libra_entity_core` | 이식 중 |
-| World Core | `libra_world_core` | 이식 중 |
+| ✍️ Story Author | `libra_story_author_core` | 사용 가능. 서사 원장 · 스토리 작가 · 감독 |
+| 👥 Entity Core | `libra_entity_core` | 사용 가능. 인물 상태 · 동기 · 말투 · 관계 |
+| 🌍 World Core | `libra_world_core` | 사용 가능. 지역 · 세계 규칙 · 세력 · 기한 압력 · 장면 밖 인물 |
+
+세 계층 확장은 본체의 턴 요약(L0 패킷)을 결정론적으로 읽어 상태를 만듭니다.
+AI 연결은 다음처럼 씁니다.
+- **Story Author**: 계획과 연출에 AI 연결을 씁니다 (기본 켜짐, 실패하면 휴리스틱으로 대체).
+- **Entity Core · World Core**: AI 분석이 선택 사항이며 기본으로 꺼져 있습니다.
+- AI 작업은 모두 턴 처리가 끝난 뒤 백그라운드에서 돌므로 장기기억 동기화를 막지 않습니다.
 
 ## 확장 만들기
 
@@ -191,3 +202,4 @@ IPC 허용 목록 검사, 플러그인 DB 쓰기, GitHub 원본 파일 제공을
 - 장기기억 동기화(L0·L1·벡터), 2계층 주입, ARAYA 인계
 - LibraLink 등록, 권한, 설정 왕복, 채팅 분기 저장소, 재연결
 - GitHub 설치 관리자, 처음 시작하기 전체 흐름, 허브 화면
+- 이식한 세 코어(Story Author · Entity Core · World Core)의 IPC 연결, 턴 추적, AI 연결 경로, 프롬프트 블록 주입, 전용 화면
