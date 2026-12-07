@@ -2,7 +2,7 @@
 //@display-name LIBRA Persona Linker
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.1.0
+//@version 1.1.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_persona_linker.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.4.0">
+  // <libra-link-sdk version="1.5.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -199,6 +199,7 @@
           const trackedKeys = new Map();
           const statusListeners = new Set();
           const dockButtons = new Map();
+          const dockWidgets = new Map();
           let dockSeq = 0;
           let seq = 0;
           let connected = false;
@@ -789,6 +790,13 @@
               };
           };
           const serializeDockButtons = () => [...dockButtons.values()].map(b => ({ ...b.spec }));
+          // Widget specs travel without their onControl function; the core trims and checks the rest.
+          const widgetPayload = (spec = {}) => {
+              const out = {};
+              for (const [k, v] of Object.entries(spec || {})) if (typeof v !== 'function') out[k] = v;
+              return out;
+          };
+          const serializeDockWidgets = () => [...dockWidgets.values()].map(w => ({ ...w.spec }));
 
           const sdk = Object.freeze({
               apiVersion: '3.0',
@@ -864,6 +872,28 @@
                       if (connected) void request('dock.update', [bid, merged], 4000).catch(() => {});
                       return true;
                   },
+                  // True once linked to a core that shows widgets in its floating bar (LIBRA 4.1+ with dockWidgets).
+                  dockWidgetsSupported: () => Boolean(connected && Array.isArray(coreInfo?.features) && coreInfo.features.includes('dockWidgets')),
+                  registerDockWidget: (spec = {}) => {
+                      if (!caps.has('ui:slot')) throw makeError(`Capability denied for ${extId}: ui:slot`, 'CAPABILITY_DENIED');
+                      const id = String(spec.id || `widget_${++dockSeq}`).trim();
+                      const payload = { ...widgetPayload(spec), id };
+                      dockWidgets.set(id, { spec: payload, onControl: typeof spec.onControl === 'function' ? spec.onControl : null });
+                      if (connected) void request('dockWidget.register', [payload], 4000).catch(() => {});
+                      return () => {
+                          if (!dockWidgets.delete(id)) return;
+                          if (connected) void request('dockWidget.unregister', [id], 4000).catch(() => {});
+                      };
+                  },
+                  updateDockWidget: (id, patch = {}) => {
+                      const wid = String(id || '').trim();
+                      const cur = dockWidgets.get(wid);
+                      if (!cur) return false;
+                      cur.spec = { ...cur.spec, ...widgetPayload(patch), id: wid };
+                      if (typeof patch.onControl === 'function') cur.onControl = patch.onControl;
+                      if (connected) void request('dockWidget.update', [wid, cur.spec], 4000).catch(() => {});
+                      return true;
+                  },
                   openApp: async (_target, ctx = {}) => appShell.open(await resolveCtxScope(ctx)),
                   closeApp: () => appShell.close(),
                   openHub: (page = '') => request('ui.openHub', [page])
@@ -908,10 +938,10 @@
                   accent: appSpec.accent || '#d9b26a',
                   order: Number.isFinite(Number(appSpec.order)) ? Number(appSpec.order) : 50
               } : (manifest.app || null);
-              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons() });
+              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons(), dockWidgets: serializeDockWidgets() });
           };
           const applyRegistration = (res) => {
-              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL };
+              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL, features: Array.isArray(res?.features) ? res.features.map(String) : [] };
               if (res?.settings && typeof res.settings === 'object') settingsCache = res.settings;
               enabled = res?.enabled !== false;
               if (res?.scopeId) currentScope = String(res.scopeId);
@@ -1008,6 +1038,15 @@
                       return res === undefined ? { ok: true } : toTransferable(res);
                   }
                   return { ok: true };
+              },
+              'dockWidget.invoke': async ([widgetId, controlId, ctx]) => {
+                  const entry = dockWidgets.get(String(widgetId || '').trim());
+                  if (!entry) return { ok: false, reason: 'dock_widget_not_found' };
+                  if (typeof entry.onControl === 'function') {
+                      const res = await entry.onControl(String(controlId || ''), ctx || {});
+                      return res === undefined ? { ok: true } : toTransferable(res);
+                  }
+                  return { ok: true };
               }
           };
           const onMessage = (message, meta = {}) => {
@@ -1052,6 +1091,7 @@
               try { await hooks?.cleanup?.(); } catch (_) {}
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
+              dockWidgets.clear();
               try { await api()?.removePluginChannelListener?.(CHANNEL, listener); } catch (_) {}
           };
 
@@ -1084,7 +1124,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.persona.linker';
-  const PLUGIN_VERSION = '1.1.0';
+  const PLUGIN_VERSION = '1.1.1';
   const PL_CSS = `
     .pl-wrap{display:flex;flex-direction:column;gap:12px}
     .pl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
@@ -1115,7 +1155,11 @@
   const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const tryParseJson = (raw) => {
-    const s = String(raw || '').trim();
+    const s = String(raw || '')
+      .replace(/<(?:thoughts?|thinking|think|reasoning|analysis)>[\s\S]*?<\/(?:thoughts?|thinking|think|reasoning|analysis)>/gi, '')
+      .replace(/<(?:thoughts?|thinking|think|reasoning|analysis)>[\s\S]*$/gi, '')
+      .replace(/```(?:json)?/gi, '')
+      .trim();
     if (!s) return null;
     try { return JSON.parse(s); } catch (_) {}
     const m = /\{[\s\S]*\}/.exec(s);
@@ -1239,7 +1283,7 @@
         ].filter(Boolean).join('\n\n');
         const user = `Name hint: ${nameHint || '(auto)'}\nConcept/Notes: ${concept || '(derive from lore and memory)'}`;
         try {
-          const raw = await sdk.llm.call(sys, user, { title: '페르소나 생성', preferAux: true });
+          const raw = await sdk.llm.call(sys, user, { title: '페르소나 생성', preferAux: true, maxTokens: 3000, stripThinkingTags: true });
           const text = typeof raw === 'string' ? raw : String(raw?.text || raw?.content || '');
           parsed = tryParseJson(text);
         } catch (_) {}

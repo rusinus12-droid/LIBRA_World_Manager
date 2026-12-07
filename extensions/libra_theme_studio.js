@@ -2,7 +2,7 @@
 //@display-name LIBRA Theme Studio
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.0.2
+//@version 1.3.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_theme_studio.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.4.0">
+  // <libra-link-sdk version="1.5.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -199,6 +199,7 @@
           const trackedKeys = new Map();
           const statusListeners = new Set();
           const dockButtons = new Map();
+          const dockWidgets = new Map();
           let dockSeq = 0;
           let seq = 0;
           let connected = false;
@@ -789,6 +790,13 @@
               };
           };
           const serializeDockButtons = () => [...dockButtons.values()].map(b => ({ ...b.spec }));
+          // Widget specs travel without their onControl function; the core trims and checks the rest.
+          const widgetPayload = (spec = {}) => {
+              const out = {};
+              for (const [k, v] of Object.entries(spec || {})) if (typeof v !== 'function') out[k] = v;
+              return out;
+          };
+          const serializeDockWidgets = () => [...dockWidgets.values()].map(w => ({ ...w.spec }));
 
           const sdk = Object.freeze({
               apiVersion: '3.0',
@@ -864,6 +872,28 @@
                       if (connected) void request('dock.update', [bid, merged], 4000).catch(() => {});
                       return true;
                   },
+                  // True once linked to a core that shows widgets in its floating bar (LIBRA 4.1+ with dockWidgets).
+                  dockWidgetsSupported: () => Boolean(connected && Array.isArray(coreInfo?.features) && coreInfo.features.includes('dockWidgets')),
+                  registerDockWidget: (spec = {}) => {
+                      if (!caps.has('ui:slot')) throw makeError(`Capability denied for ${extId}: ui:slot`, 'CAPABILITY_DENIED');
+                      const id = String(spec.id || `widget_${++dockSeq}`).trim();
+                      const payload = { ...widgetPayload(spec), id };
+                      dockWidgets.set(id, { spec: payload, onControl: typeof spec.onControl === 'function' ? spec.onControl : null });
+                      if (connected) void request('dockWidget.register', [payload], 4000).catch(() => {});
+                      return () => {
+                          if (!dockWidgets.delete(id)) return;
+                          if (connected) void request('dockWidget.unregister', [id], 4000).catch(() => {});
+                      };
+                  },
+                  updateDockWidget: (id, patch = {}) => {
+                      const wid = String(id || '').trim();
+                      const cur = dockWidgets.get(wid);
+                      if (!cur) return false;
+                      cur.spec = { ...cur.spec, ...widgetPayload(patch), id: wid };
+                      if (typeof patch.onControl === 'function') cur.onControl = patch.onControl;
+                      if (connected) void request('dockWidget.update', [wid, cur.spec], 4000).catch(() => {});
+                      return true;
+                  },
                   openApp: async (_target, ctx = {}) => appShell.open(await resolveCtxScope(ctx)),
                   closeApp: () => appShell.close(),
                   openHub: (page = '') => request('ui.openHub', [page])
@@ -908,10 +938,10 @@
                   accent: appSpec.accent || '#d9b26a',
                   order: Number.isFinite(Number(appSpec.order)) ? Number(appSpec.order) : 50
               } : (manifest.app || null);
-              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons() });
+              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons(), dockWidgets: serializeDockWidgets() });
           };
           const applyRegistration = (res) => {
-              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL };
+              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL, features: Array.isArray(res?.features) ? res.features.map(String) : [] };
               if (res?.settings && typeof res.settings === 'object') settingsCache = res.settings;
               enabled = res?.enabled !== false;
               if (res?.scopeId) currentScope = String(res.scopeId);
@@ -1008,6 +1038,15 @@
                       return res === undefined ? { ok: true } : toTransferable(res);
                   }
                   return { ok: true };
+              },
+              'dockWidget.invoke': async ([widgetId, controlId, ctx]) => {
+                  const entry = dockWidgets.get(String(widgetId || '').trim());
+                  if (!entry) return { ok: false, reason: 'dock_widget_not_found' };
+                  if (typeof entry.onControl === 'function') {
+                      const res = await entry.onControl(String(controlId || ''), ctx || {});
+                      return res === undefined ? { ok: true } : toTransferable(res);
+                  }
+                  return { ok: true };
               }
           };
           const onMessage = (message, meta = {}) => {
@@ -1052,6 +1091,7 @@
               try { await hooks?.cleanup?.(); } catch (_) {}
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
+              dockWidgets.clear();
               try { await api()?.removePluginChannelListener?.(CHANNEL, listener); } catch (_) {}
           };
 
@@ -1084,7 +1124,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.theme.studio';
-  const PLUGIN_VERSION = '1.0.2';
+  const PLUGIN_VERSION = '1.3.0';
   const STORAGE_KEY = 'libra_theme_studio_v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['risustand_v1', 'risu_ultra_custom_shell_v2']);
   const STYLE_ATTR = 'x-libra-theme-style';
@@ -1095,18 +1135,37 @@
   const FONT_STACKS = Object.freeze({
     inherit: {
       label: '테마 기본값 (RisuAI 원본)',
+      shortLabel: '원본',
       css: 'inherit',
     },
     'epub-serif': {
       label: '전자책 명조 (리디바탕 / 본명조 계열)',
+      shortLabel: '전자책 명조',
       css: '"RIDIBatang", "KoPub Batang", "AppleMyungjo", "Batang", "바탕", "NanumMyungjo", "Noto Serif KR", Georgia, serif',
+    },
+    'book-gowun': {
+      label: '고운바탕 · 감성 명조',
+      shortLabel: '고운바탕',
+      css: '"Gowun Batang", "KoPub Batang", "AppleMyungjo", "NanumMyungjo", Georgia, serif',
+    },
+    'book-maru': {
+      label: '마루부리 · 현대 명조',
+      shortLabel: '마루부리',
+      css: '"MaruBuri", "RIDIBatang", "Noto Serif KR", "Batang", serif',
     },
     'epub-sans': {
       label: '깔끔한 산세리프 (프리텐다드 / 맑은 고딕)',
+      shortLabel: '산세리프',
       css: '"Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Noto Sans KR", system-ui, sans-serif',
+    },
+    'book-gothic': {
+      label: '나눔스퀘어 · 부드러운 고딕',
+      shortLabel: '부드러운 고딕',
+      css: '"NanumSquareNeo", "Noto Sans KR", "Pretendard", "Malgun Gothic", sans-serif',
     },
     'epub-clean': {
       label: '모던 시스템 UI (공홈 스타일)',
+      shortLabel: '시스템 UI',
       css: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "맑은 고딕", Roboto, sans-serif',
     },
   });
@@ -1119,8 +1178,11 @@
       smoothFade: true,
     },
     stealth: {
-      mode: 'soft', // 'off' | 'soft'
+      mode: 'hide', // 'off' | 'blur' | 'hide' (legacy 'soft'/'full' migrated to 'hide')
       hideSidebarAvatars: true,
+      hoverReveal: true,
+      scanBotStyles: true,
+      customSelectors: '',
     },
     layout: {
       showFloatingTopBar: true,
@@ -1132,6 +1194,10 @@
       hoverActionsOnly: true,
       compactHeaders: true,
       customScrollbar: true,
+      assetFit: 'original', // 'original' | 'compact'
+      assetScale: 100, // 50..150 (%)
+      bookPaper: 'auto', // 'auto' | 'sepia' | 'night' | 'theme'
+      bookFont: 'auto', // 'auto' | key in FONT_STACKS
     },
     theme: {
       preset: 'ai-gemini',
@@ -1222,7 +1288,7 @@
         quoteColor: '#a8c7fa',
         surfaceAlpha: 0,
       },
-      stealthDefaults: { mode: 'soft', hideSidebarAvatars: true },
+      stealthDefaults: { mode: 'hide', hideSidebarAvatars: true },
       layoutDefaults: { floatingCapsuleInput: true, hoverActionsOnly: true, compactHeaders: true },
       bgGradient: '#131314',
       cardBgRgb: '30, 31, 32',
@@ -1274,7 +1340,7 @@
         quoteColor: '#9e4a2f',
         surfaceAlpha: 0,
       },
-      stealthDefaults: { mode: 'soft', hideSidebarAvatars: true },
+      stealthDefaults: { mode: 'hide', hideSidebarAvatars: true },
       layoutDefaults: { floatingCapsuleInput: true, hoverActionsOnly: true, compactHeaders: true },
       bgGradient: '#faf9f5',
       cardBgRgb: '240, 238, 230',
@@ -1326,7 +1392,7 @@
         quoteColor: '#ececec',
         surfaceAlpha: 0,
       },
-      stealthDefaults: { mode: 'soft', hideSidebarAvatars: true },
+      stealthDefaults: { mode: 'hide', hideSidebarAvatars: true },
       layoutDefaults: { floatingCapsuleInput: true, hoverActionsOnly: true, compactHeaders: true },
       bgGradient: '#212121',
       cardBgRgb: '47, 47, 47',
@@ -1643,14 +1709,21 @@
 
   const presetOptions = Object.entries(PRESETS).map(([value, p]) => ({ value, label: p.label }));
 
+  const STEALTH_MODE_OPTIONS = Object.freeze([
+    { value: 'off', label: '🖼️ 표시 (꺼짐)' },
+    { value: 'blur', label: '🌫️ 가리기 (흐림 · 호버 확인)' },
+    { value: 'hide', label: '🙈 감추기 (완전 숨김)' },
+  ]);
+
   const manifest = {
     id: PLUGIN_ID,
     name: 'Theme Studio',
     version: PLUGIN_VERSION,
-    description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 캡슐 입력창, 외출용 에셋 가리기, 플로팅 미니 바, 깜빡임 완화를 제공합니다.',
+    description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 3단계 스텔스(흐림/감춤+<style> 감시), 두 쪽 보기 뷰어, 깜빡임 완화를 제공합니다.',
     capabilities: ['ui:slot'],
     settings: [
       { key: 'preset', type: 'select', defaultValue: 'ai-gemini', label: '테마 프리셋', options: presetOptions, section: '테마 스킨' },
+      { key: 'stealthMode', type: 'select', defaultValue: 'hide', label: '외출용 에셋 스텔스 모드', options: STEALTH_MODE_OPTIONS, section: '스텔스 · 편의' },
       { key: 'stealthEnabled', type: 'boolean', defaultValue: true, label: '외출용 에셋 가리기 (스텔스)', section: '스텔스 · 편의' },
       { key: 'showFloatingTopBar', type: 'boolean', defaultValue: true, label: '상단 드래그·자동 최소화 미니 바', section: '스텔스 · 편의' },
       { key: 'zenMode', type: 'boolean', defaultValue: false, label: '젠(Zen) 집중 모드 (사이드바 숨김)', section: '레이아웃' },
@@ -1690,6 +1763,10 @@
     .ts-area{width:100%;min-height:84px;padding:8px 10px;border-radius:9px;border:1px solid #2e3545;background:#0c0f15;color:#e8eaf0;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;resize:vertical}
     .ts-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
     .ts-range{width:100%;accent-color:var(--ext-accent);cursor:pointer}
+    .libra-ext-app-overlay.is-ts-peek{background:transparent !important;backdrop-filter:none !important;-webkit-backdrop-filter:none !important}
+    .libra-ext-app-overlay.is-ts-peek .ext-app-win,.libra-ext-app-overlay.is-ts-peek .ext-app-card{background:transparent !important;border-color:transparent !important;box-shadow:none !important}
+    .libra-ext-app-overlay.is-ts-peek .ext-app-hdr,.libra-ext-app-overlay.is-ts-peek .ext-app-badges,.libra-ext-app-overlay.is-ts-peek .ext-app-live,.libra-ext-app-overlay.is-ts-peek .ext-app-tabs,.libra-ext-app-overlay.is-ts-peek .ext-app-footer,.libra-ext-app-overlay.is-ts-peek .ext-app-card > h4,.libra-ext-app-overlay.is-ts-peek [data-ts-live-hide="1"],.libra-ext-app-overlay.is-ts-peek [data-ts-live-item="1"]:not(.is-ts-peek-active){opacity:0 !important;pointer-events:none !important;transition:opacity 140ms ease}
+    .libra-ext-app-overlay.is-ts-peek [data-ts-live-item="1"].is-ts-peek-active{opacity:1 !important;pointer-events:auto !important;position:relative;z-index:20;background:rgba(15,19,28,.88) !important;border:1px solid color-mix(in srgb,var(--ext-accent,#8ab4f8) 60%,rgba(255,255,255,.2)) !important;border-radius:12px !important;padding:10px 14px !important;box-shadow:0 12px 32px rgba(0,0,0,.48) !important}
   `;
 
   const cloneObj = (v) => {
@@ -1730,6 +1807,138 @@
     return lum > 0.62 ? '#111318' : '#ffffff';
   };
 
+  const normalizeStealthMode = (mode) => {
+    const m = String(mode || '').trim().toLowerCase();
+    if (m === 'blur') return 'blur';
+    if (m === 'hide' || m === 'soft' || m === 'full' || m === 'on' || m === 'true') return 'hide';
+    return 'off';
+  };
+
+  const splitSelectorList = (raw) => {
+    const out = [];
+    const s = String(raw || '');
+    let cur = '';
+    let paren = 0;
+    let bracket = 0;
+    let quote = '';
+    for (let i = 0; i < s.length; i += 1) {
+      const ch = s[i];
+      if (quote) {
+        cur += ch;
+        if (ch === '\\' && i + 1 < s.length) { cur += s[i + 1]; i += 1; continue; }
+        if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+      if (ch === '(') paren += 1;
+      else if (ch === ')' && paren > 0) paren -= 1;
+      else if (ch === '[') bracket += 1;
+      else if (ch === ']' && bracket > 0) bracket -= 1;
+      else if ((ch === ',' || ch === '\n') && paren === 0 && bracket === 0) {
+        const trimmed = cur.replace(/\s+/g, ' ').trim();
+        if (trimmed) out.push(trimmed);
+        cur = '';
+        continue;
+      }
+      cur += ch;
+    }
+    const last = cur.replace(/\s+/g, ' ').trim();
+    if (last) out.push(last);
+    return out;
+  };
+
+  const isSafeCssSelector = (sel) => {
+    if (!sel || sel.length > 220) return false;
+    if (/[{}<>]/.test(sel)) return false;
+    if (/^(?:\*|html|body|:root|from|to|\d+%)$/i.test(sel)) return false;
+    if (/libra-|x-libra-|x-lbd-/i.test(sel)) return false;
+    return true;
+  };
+
+  const parseCustomStealthSelectors = (raw) => {
+    const seen = new Set();
+    const out = [];
+    for (const part of splitSelectorList(raw)) {
+      if (!isSafeCssSelector(part) || seen.has(part)) continue;
+      seen.add(part);
+      out.push(part);
+      if (out.length >= 40) break;
+    }
+    return out;
+  };
+
+  const hasAssetBgUrl = (decls) => {
+    const text = String(decls || '');
+    if (!text) return false;
+    let hasNonFont = false;
+    let matchedUrl = false;
+    const urlRe = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
+    let m;
+    while ((m = urlRe.exec(text)) !== null) {
+      matchedUrl = true;
+      const target = String(m[2] || '').trim();
+      if (!target) continue;
+      if (/^(?:data:font\/|font\/)/i.test(target)) continue;
+      if (/\.(?:woff2?|ttf|otf|eot)(?:[?#].*)?$/i.test(target)) continue;
+      hasNonFont = true;
+      break;
+    }
+    return matchedUrl && hasNonFont;
+  };
+
+  // Extracts CSS selectors whose declarations paint non-font background URLs (bot <style> walls, overlays, CG layers).
+  const extractAssetSelectorsFromCss = (cssText) => {
+    const cleaned = String(cssText || '').replace(/\/\*[\s\S]*?\*\//g, '');
+    if (!cleaned || !/url\s*\(/i.test(cleaned)) return [];
+    const seen = new Set();
+    const out = [];
+    const walk = (chunk) => {
+      let i = 0;
+      const n = chunk.length;
+      while (i < n && out.length < 160) {
+        while (i < n && /[\s;]/.test(chunk[i])) i += 1;
+        if (i >= n) break;
+        const brace = chunk.indexOf('{', i);
+        const semi = chunk.indexOf(';', i);
+        if (brace < 0) break;
+        if (semi >= 0 && semi < brace) { i = semi + 1; continue; }
+        const header = chunk.slice(i, brace).replace(/\s+/g, ' ').trim();
+        let depth = 1;
+        let j = brace + 1;
+        let q = '';
+        while (j < n && depth > 0) {
+          const c = chunk[j];
+          if (q) {
+            if (c === '\\') { j += 2; continue; }
+            if (c === q) q = '';
+          } else {
+            if (c === '"' || c === "'") q = c;
+            else if (c === '{') depth += 1;
+            else if (c === '}') depth -= 1;
+          }
+          j += 1;
+        }
+        const inner = chunk.slice(brace + 1, Math.max(brace + 1, j - 1));
+        i = j;
+        if (!header) continue;
+        if (header.startsWith('@')) {
+          if (/^@(?:media|supports|container|layer)\b/i.test(header)) walk(inner);
+          continue;
+        }
+        if (hasAssetBgUrl(inner)) {
+          for (const sel of splitSelectorList(header)) {
+            if (!isSafeCssSelector(sel) || seen.has(sel)) continue;
+            seen.add(sel);
+            out.push(sel);
+            if (out.length >= 160) break;
+          }
+        }
+      }
+    };
+    walk(cleaned);
+    return out;
+  };
+
   const factory = (sdk) => {
     let stopped = false;
     let config = cloneObj(DEFAULT_CONFIG);
@@ -1751,6 +1960,23 @@
     let syncingSettings = false;
     const styleElCache = new Map();
     let mountedTopBarEl = null;
+    const THEME_WIDGET_ID = 'theme-bar';
+    let unregisterThemeWidget = null;
+    let statusFallbackTimer = null;
+    let stealthObserver = null;
+    let stealthScanTimer = null;
+    let lastDynamicStealthCss = '';
+    let configLoaded = false;
+    let bookState = null;
+    let syncBookReaderAppearance = () => {};
+    const bookAssetUrlCache = new Map();
+    const bookCreatedObjectUrls = new Set();
+    const revokeBookObjectUrls = () => {
+      for (const u of bookCreatedObjectUrls) {
+        try { URL?.revokeObjectURL?.(u); } catch (_) {}
+      }
+      bookCreatedObjectUrls.clear();
+    };
 
     const mergeConfig = (saved) => {
       if (!saved || typeof saved !== 'object') return cloneObj(DEFAULT_CONFIG);
@@ -1761,11 +1987,19 @@
         theme: { ...DEFAULT_CONFIG.theme, ...(saved.theme || {}) },
       };
       if (saved.stealth && typeof saved.stealth.hideChatAssets === 'boolean' && !saved.stealth.mode) {
-        merged.stealth.mode = saved.stealth.hideChatAssets ? 'soft' : 'off';
+        merged.stealth.mode = saved.stealth.hideChatAssets ? 'hide' : 'off';
       }
-      if (merged.stealth.mode === 'full') merged.stealth.mode = 'soft';
-      if (merged.theme.preset === 'epub-sepia-scroll') merged.theme.preset = 'epub-sepia';
-      if (merged.theme.preset === 'epub-night-scroll') merged.theme.preset = 'epub-night';
+      merged.stealth.mode = normalizeStealthMode(merged.stealth.mode);
+      merged.stealth.hoverReveal = merged.stealth.hoverReveal !== false;
+      merged.stealth.scanBotStyles = merged.stealth.scanBotStyles !== false;
+      merged.stealth.customSelectors = String(merged.stealth.customSelectors ?? '');
+      merged.layout.assetFit = merged.layout.assetFit === 'compact' ? 'compact' : 'original';
+      const sc = Number(merged.layout.assetScale);
+      merged.layout.assetScale = Number.isFinite(sc) ? Math.max(50, Math.min(150, Math.round(sc))) : 100;
+      merged.layout.bookPaper = ['auto', 'sepia', 'night', 'theme'].includes(merged.layout.bookPaper) ? merged.layout.bookPaper : 'auto';
+      merged.layout.bookFont = (merged.layout.bookFont === 'auto' || FONT_STACKS[merged.layout.bookFont]) ? merged.layout.bookFont : 'auto';
+      if (merged.theme.preset === 'epub-sepia-scroll' || merged.theme.preset === 'epub-2p-day') merged.theme.preset = 'epub-sepia';
+      if (merged.theme.preset === 'epub-night-scroll' || merged.theme.preset === 'epub-2p-night') merged.theme.preset = 'epub-night';
       if (!PRESETS[merged.theme.preset]) merged.theme.preset = 'ai-gemini';
       return merged;
     };
@@ -1810,6 +2044,7 @@
       try {
         await sdk.settings.setMany({
           preset: config.theme.preset,
+          stealthMode: config.stealth.mode,
           stealthEnabled: config.stealth.mode !== 'off',
           showFloatingTopBar: Boolean(config.layout.showFloatingTopBar),
           zenMode: Boolean(config.layout.zenMode),
@@ -1894,8 +2129,9 @@
       if (!styleEl) {
         styleEl = await doc.createElement('style');
         if (!styleEl) return false;
+        // RisuAI's SafeElement only takes attributes that start with "x-" (no id, no data-*);
+        // the style tag and the top bar are found again by their x- attribute.
         await styleEl.setAttribute?.(STYLE_ATTR, styleKey);
-        await styleEl.setAttribute?.('id', styleId);
         const head = (await doc.querySelector?.('head')) || doc.head || (await doc.querySelector?.('body')) || doc.body || doc;
         if (head?.appendChild) await head.appendChild(styleEl);
         else if (doc.appendChild) await doc.appendChild(styleEl);
@@ -2000,10 +2236,112 @@
       try { await sdk.ui.openApp(PLUGIN_ID); } catch (_) {}
     };
 
+    const useDockWidget = () => Boolean(typeof sdk.ui.dockWidgetsSupported === 'function' && sdk.ui.dockWidgetsSupported());
+    const removeThemeWidget = () => {
+      try { unregisterThemeWidget?.(); } catch (_) {}
+      unregisterThemeWidget = null;
+    };
+
+    const scrollToLatestChat = async () => {
+      const doc = rootDoc || await ensureRootDocument().catch(() => null);
+      if (!doc) return;
+      try {
+        const latestMsg = await doc.querySelector?.('.default-chat-screen .chat-message-container');
+        if (latestMsg?.scrollIntoView) await latestMsg.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      } catch (_) {}
+    };
+
+    const setStealthMode = async (mode) => {
+      const next = normalizeStealthMode(mode);
+      config.stealth.mode = next;
+      config.stealth.hideSidebarAvatars = next !== 'off';
+      await saveConfig();
+      await syncQuickSettingsToCore();
+      await applyAll();
+      if (typeof syncBookReaderAppearance === 'function') await syncBookReaderAppearance(true);
+      return { ok: true, stealth: next };
+    };
+
+    const cycleStealthMode = async () => {
+      const order = ['off', 'blur', 'hide'];
+      const cur = normalizeStealthMode(config.stealth.mode);
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      return setStealthMode(next);
+    };
+
+    const toggleStealthMode = () => cycleStealthMode();
+
+    const toggleZenMode = async () => {
+      config.layout.zenMode = !config.layout.zenMode;
+      await saveConfig();
+      await syncQuickSettingsToCore();
+      await Promise.all([upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS()), syncTopBar()]);
+      return { ok: true, zenMode: config.layout.zenMode };
+    };
+
+    const buildThemeWidgetSpec = () => {
+      const preset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
+      if (stopped || !config.layout.showFloatingTopBar || preset.useNativeDefault) return null;
+      const sMode = normalizeStealthMode(config.stealth.mode);
+      const stealthOn = sMode !== 'off';
+      const stealthText = sMode === 'blur' ? '흐림' : (sMode === 'hide' ? '감춤' : '표시');
+      const stealthIcon = sMode === 'blur' ? '🌫️' : (sMode === 'hide' ? '🙈' : '👁️');
+      const zenOn = Boolean(config.layout.zenMode);
+      const detailParts = [
+        `스텔스 ${stealthText}`,
+        zenOn ? '집중 ON' : '집중 OFF',
+        config.layout.floatingCapsuleInput ? '캡슐 입력창' : '',
+      ].filter(Boolean);
+      const accent = /^#[0-9a-f]{3,8}$/i.test(String(config.theme.accentColor || '')) ? config.theme.accentColor : '#8ab4f8';
+      return {
+        id: THEME_WIDGET_ID,
+        icon: '🎨',
+        title: '테마 스튜디오',
+        status: preset.label || config.theme.preset,
+        detail: detailParts.join(' · '),
+        progress: null,
+        accent,
+        live: false,
+        busy: false,
+        order: 30,
+        controls: [
+          { id: 'stealth', icon: stealthIcon, label: stealthText, active: stealthOn },
+          { id: 'zen', icon: '🧘', label: zenOn ? '집중 ON' : '집중', active: zenOn },
+          { id: 'book', icon: '📖', label: '두 쪽 보기' },
+          { id: 'bottom', icon: '⬇', label: '맨 아래로' },
+          { id: 'studio', icon: '🎨', label: '테마 설정' },
+        ],
+        onControl: async (controlId) => {
+          if (controlId === 'stealth') return toggleStealthMode();
+          if (controlId === 'zen') return toggleZenMode();
+          if (controlId === 'book') { await openBookReader(); return { ok: true, closeMenu: true }; }
+          if (controlId === 'bottom') { await scrollToLatestChat(); return { ok: true }; }
+          if (controlId === 'studio') { await openStudio(); return { ok: true, closeMenu: true }; }
+          return { ok: false, reason: 'unknown_control' };
+        },
+      };
+    };
+
     const syncTopBar = async () => {
       if (stopped) return;
+      if (useDockWidget()) {
+        clearAutoMinimize();
+        await removeTopBar();
+        const spec = buildThemeWidgetSpec();
+        if (!spec) {
+          removeThemeWidget();
+        } else if (!unregisterThemeWidget) {
+          unregisterThemeWidget = sdk.ui.registerDockWidget?.(spec) || null;
+        } else {
+          sdk.ui.updateDockWidget?.(THEME_WIDGET_ID, spec);
+        }
+        syncThemeDockButtons();
+        return;
+      }
+      removeThemeWidget();
       const doc = await ensureRootDocument();
       if (!doc) return;
+      if (!docMoveListenerId) await setupDragDocumentListeners();
 
       const preset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
       if (!config.layout.showFloatingTopBar || preset.useNativeDefault) {
@@ -2038,7 +2376,6 @@
         const stealthDot = config.stealth.mode !== 'off' ? ' 🕶️' : '';
 
         await bar.setAttribute?.(SHELL_BAR_ATTR, 'root');
-        await bar.setAttribute?.('id', TOPBAR_ROOT_ID);
         await setElStyleAttr(bar, `${minBaseStyle} ${posStyle}`);
         await setElText(bar, `${preset.shortIcon || '✦'}${stealthDot}`);
         await bar.addEventListener?.('pointerdown', async (ev) => {
@@ -2060,6 +2397,7 @@
           };
         });
 
+        if (stopped) { try { await bar.remove?.(); } catch (_) {} return; }
         mountedTopBarEl = bar;
         if (body?.appendChild) await body.appendChild(bar);
         return;
@@ -2107,34 +2445,19 @@
         };
       });
 
-      const eyeLabel = config.stealth.mode !== 'off' ? '🕶️ 가리기 ON' : '👁️ 가리기 OFF';
-      const [btnBottom, eyeBtn, btnZen, btnStudio, btnMin] = await Promise.all([
-        makePill('⬇', false, async () => {
-          try {
-            const latestMsg = await doc.querySelector?.('.default-chat-screen .chat-message-container');
-            if (latestMsg?.scrollIntoView) await latestMsg.scrollIntoView({ behavior: 'smooth', block: 'end' });
-          } catch (_) {}
-        }),
-        makePill(eyeLabel, config.stealth.mode !== 'off', async () => {
-          const next = config.stealth.mode === 'off' ? 'soft' : 'off';
-          config.stealth.mode = next;
-          config.stealth.hideSidebarAvatars = next !== 'off';
-          await saveConfig();
-          await syncQuickSettingsToCore();
-          await Promise.all([
-            upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS()),
-            syncTopBar(),
-          ]);
+      const sMode = normalizeStealthMode(config.stealth.mode);
+      const eyeLabel = sMode === 'blur' ? '🌫️ 흐림' : (sMode === 'hide' ? '🙈 감춤' : '👁️ 표시');
+      const [btnBottom, eyeBtn, btnZen, btnBook, btnStudio, btnMin] = await Promise.all([
+        makePill('⬇', false, scrollToLatestChat),
+        makePill(eyeLabel, sMode !== 'off', async () => {
+          await toggleStealthMode();
           scheduleAutoMinimize();
         }),
-        makePill(config.layout.zenMode ? '🧘 집중 ON' : '🧘 집중', config.layout.zenMode, async () => {
-          config.layout.zenMode = !config.layout.zenMode;
-          await saveConfig();
-          await syncQuickSettingsToCore();
-          await Promise.all([
-            upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS()),
-            syncTopBar(),
-          ]);
+        makePill(config.layout.zenMode ? '🧘 집중 ON' : '🧘 집중', config.layout.zenMode, toggleZenMode),
+        makePill('📖 두 쪽', false, async () => {
+          topBarMinimized = true;
+          await syncTopBar();
+          await openBookReader();
         }),
         makePill('🎨 테마', false, async () => {
           topBarMinimized = true;
@@ -2149,12 +2472,12 @@
       ]);
 
       await bar.setAttribute?.(SHELL_BAR_ATTR, 'root');
-      await bar.setAttribute?.('id', TOPBAR_ROOT_ID);
       await setElStyleAttr(bar, `${expBaseStyle} ${posStyle}`);
-      for (const child of [dh, btnBottom, eyeBtn, btnZen, btnStudio, btnMin]) {
+      for (const child of [dh, btnBottom, eyeBtn, btnZen, btnBook, btnStudio, btnMin]) {
         if (child && bar.appendChild) await bar.appendChild(child);
       }
 
+      if (stopped) { try { await bar.remove?.(); } catch (_) {} return; }
       mountedTopBarEl = bar;
       if (body?.appendChild) await body.appendChild(bar);
     };
@@ -2272,6 +2595,99 @@
       } catch (_) {}
     };
 
+    const collectHostStyleTextList = async (doc) => {
+      let styleEls = await unwrapArray(await doc.querySelectorAll?.('style'));
+      if (!styleEls.length) {
+        const [headEl, bodyEl] = await Promise.all([
+          doc.querySelector?.('head') || Promise.resolve(doc.head),
+          doc.querySelector?.('body') || Promise.resolve(doc.body),
+        ]);
+        const kids = [
+          ...(await unwrapArray(headEl?.children)),
+          ...(await unwrapArray(bodyEl?.children)),
+        ];
+        styleEls = kids.filter(el => String(el?.tagName || '').toUpperCase() === 'STYLE');
+      }
+      const texts = [];
+      for (const el of styleEls) {
+        try {
+          const ownAttr = typeof el.getAttribute === 'function' ? el.getAttribute(STYLE_ATTR) : '';
+          const dockAttr = typeof el.getAttribute === 'function' ? el.getAttribute('x-libra-book-dock') : '';
+          const voiceAttr = typeof el.getAttribute === 'function' ? el.getAttribute('x-libra-voice-mini') : '';
+          if (ownAttr || dockAttr || voiceAttr) continue;
+          const raw = typeof el.getTextContent === 'function' ? await el.getTextContent() : el.textContent;
+          if (raw && String(raw).trim()) texts.push(String(raw));
+        } catch (_) {}
+      }
+      return texts;
+    };
+
+    const scanAndSyncDynamicStealthCSS = async () => {
+      if (stopped) return '';
+      const mode = normalizeStealthMode(config.stealth.mode);
+      const doc = rootDoc || await ensureRootDocument().catch(() => null);
+      if (!doc || mode === 'off') {
+        lastDynamicStealthCss = '';
+        await upsertStyleTag('stealth-dynamic', '');
+        return '';
+      }
+      const scannedSelectors = [];
+      const seen = new Set();
+      if (config.stealth.scanBotStyles !== false) {
+        const sheets = await collectHostStyleTextList(doc);
+        for (const cssText of sheets) {
+          for (const sel of extractAssetSelectorsFromCss(cssText)) {
+            if (!seen.has(sel)) { seen.add(sel); scannedSelectors.push(sel); }
+            if (scannedSelectors.length >= 160) break;
+          }
+          if (scannedSelectors.length >= 160) break;
+        }
+      }
+      const customSelectors = parseCustomStealthSelectors(config.stealth.customSelectors);
+      if (!scannedSelectors.length && !customSelectors.length) {
+        lastDynamicStealthCss = '';
+        await upsertStyleTag('stealth-dynamic', '');
+        return '';
+      }
+      let dynCss = '';
+      if (mode === 'hide') {
+        const nonPseudo = scannedSelectors.filter(s => !/::?(?:before|after|backdrop)$/i.test(s));
+        const pseudoOnly = scannedSelectors.filter(s => /::?(?:before|after|backdrop)$/i.test(s));
+        if (scannedSelectors.length) {
+          dynCss += `${scannedSelectors.join(',\n')} { background-image: none !important; }\n`;
+        }
+        if (pseudoOnly.length) {
+          dynCss += `${pseudoOnly.join(',\n')} { display: none !important; background-image: none !important; }\n`;
+        }
+        if (nonPseudo.length) {
+          dynCss += `${nonPseudo.map(s => `${s}:empty`).join(',\n')} { display: none !important; min-height: 0 !important; height: 0 !important; padding: 0 !important; margin: 0 !important; }\n`;
+        }
+        if (customSelectors.length) {
+          dynCss += `${customSelectors.join(',\n')} { display: none !important; background-image: none !important; }\n`;
+        }
+      } else if (mode === 'blur') {
+        const allTargets = [...new Set([...scannedSelectors, ...customSelectors].map(s => s.replace(/::?(?:before|after|backdrop)$/i, '').trim()).filter(Boolean))];
+        if (allTargets.length) {
+          dynCss += `${allTargets.join(',\n')} { filter: blur(22px) brightness(0.72) !important; -webkit-filter: blur(22px) brightness(0.72) !important; transition: filter 180ms ease !important; }\n`;
+          if (config.stealth.hoverReveal !== false) {
+            dynCss += `${allTargets.map(s => `${s}:hover`).join(',\n')} { filter: none !important; -webkit-filter: none !important; }\n`;
+          }
+        }
+      }
+      lastDynamicStealthCss = dynCss;
+      await upsertStyleTag('stealth-dynamic', dynCss);
+      return dynCss;
+    };
+
+    const scheduleStealthScan = () => {
+      if (stopped || normalizeStealthMode(config.stealth.mode) === 'off') return;
+      if (stealthScanTimer) clearTimeout(stealthScanTimer);
+      stealthScanTimer = setTimeout(() => {
+        stealthScanTimer = null;
+        void scanAndSyncDynamicStealthCSS();
+      }, 220);
+    };
+
     const setupAntiFlickerEngine = async () => {
       if (stopped) return;
       await upsertStyleTag('anti-flicker', buildStabilityCSS());
@@ -2285,6 +2701,24 @@
         try { await mutationObserver.disconnect(); } catch (_) {}
         mutationObserver = null;
       }
+      if (stealthObserver && typeof stealthObserver.disconnect === 'function') {
+        try { await stealthObserver.disconnect(); } catch (_) {}
+        stealthObserver = null;
+      }
+
+      const api = getHostApi();
+      if (normalizeStealthMode(config.stealth.mode) !== 'off' && config.stealth.scanBotStyles !== false && typeof api?.createMutationObserver === 'function') {
+        try {
+          stealthObserver = await api.createMutationObserver(() => {
+            scheduleStealthScan();
+          });
+          const headEl = (await rootDoc.querySelector?.('head')) || rootDoc.head;
+          if (headEl && stealthObserver?.observe) {
+            await stealthObserver.observe(headEl, { childList: true, subtree: false });
+          }
+        } catch (_) {}
+      }
+
       if (!config.antiFlicker.enabled) return;
 
       if (typeof rootDoc.addEventListener === 'function') {
@@ -2293,11 +2727,11 @@
         }, { capture: true });
       }
 
-      const api = getHostApi();
       if (typeof api?.createMutationObserver === 'function') {
         try {
           mutationObserver = await api.createMutationObserver(() => {
             if (isLockActive) scheduleReapplyLocks();
+            if (normalizeStealthMode(config.stealth.mode) !== 'off') scheduleStealthScan();
           });
           const targetEl = (await rootDoc.querySelector?.('.default-chat-screen')) || (await rootDoc.querySelector?.('body'));
           if (targetEl && mutationObserver?.observe) {
@@ -2313,7 +2747,8 @@
       const l = config.layout;
       const s = config.stealth;
       const preset = PRESETS[t.preset] || PRESETS['ai-gemini'];
-      if (preset.useNativeDefault && !String(t.customCSS || '').trim() && !l.zenMode && !l.sidebarRight && s.mode === 'off') {
+      const stealthMode = normalizeStealthMode(s.mode);
+      if (preset.useNativeDefault && !String(t.customCSS || '').trim() && !l.zenMode && !l.sidebarRight && stealthMode === 'off' && l.assetFit !== 'compact') {
         return '';
       }
 
@@ -2499,26 +2934,74 @@
         `;
       }
 
-      if (s.mode !== 'off') {
+      if (stealthMode !== 'off') {
+        const ownEx = ':not([x-libra-book-dock]):not([x-libra-book-dock] *):not([x-libra-theme-topbar]):not([x-libra-theme-topbar] *):not([x-libra-voice-mini]):not([x-libra-voice-mini] *)';
+        const mediaSel = [
+          '.default-chat-screen .risu-chat :is(img, video, picture, canvas, figure, object, embed, iframe, svg:has(image))',
+          '.default-chat-screen .chattext :is(img, video, picture, canvas, figure, object, embed, iframe, svg:has(image))',
+          '.default-chat-screen .root-loaded-image',
+          '.default-chat-screen :is(.image-container, .x-risu-image-container, .x-risu-img, .x-risu-image, .x-risu-cg, .x-risu-illust, .x-risu-portrait, .x-risu-sprite, .x-risu-standing, .inlay-img, .risu-inlay, .am-illustration-projection, .x-risu-am-illustration-projection, .x-risu-am-illustration-slot, .am-generated-image, .x-risu-am-generated-image, .am-image, .x-risu-am-image, [class*="image-container" i])',
+        ].join(',\n          ');
+        const inlineBgSel = '.default-chat-screen :is([style*="background-image"], [style*="url("], [style*="data:image"], [style*="blob:"], [style*="/api/asset"])';
+        const wallSel = [
+          `.default-chat-screen ~ div${ownEx} :is(img, video, picture, canvas, svg:has(image), [style*="background-image"], [style*="url("])`,
+          `.default-chat-screen + div${ownEx} :is(img, video, picture, canvas, [style*="background-image"], [style*="url("])`,
+          `main > div > .bg-cover[style*="url("]${ownEx}`,
+          `main > div > [style*="background-image"]${ownEx}`,
+          `main > div > [style*="url("]${ownEx}`,
+        ].join(',\n          ');
+
+        if (stealthMode === 'blur') {
+          css += `
+            ${mediaSel},
+            ${inlineBgSel},
+            ${wallSel},
+            .rs-sidebar :is(img, [style*="background-image"], [style*="url("]) {
+              filter: blur(22px) brightness(0.72) !important;
+              -webkit-filter: blur(22px) brightness(0.72) !important;
+              transition: filter 180ms ease !important;
+            }
+          `;
+          if (s.hoverReveal !== false) {
+            css += `
+              .default-chat-screen .risu-chat :is(img, video, picture, canvas, figure, .image-container, .x-risu-image-container, [style*="background-image"], [style*="url("]):hover,
+              ${wallSel.split(',\n          ').map(x => `${x}:hover`).join(',\n              ')},
+              .rs-sidebar :is(img, [style*="background-image"], [style*="url("]):hover {
+                filter: none !important;
+                -webkit-filter: none !important;
+              }
+            `;
+          }
+        } else {
+          css += `
+            ${mediaSel},
+            .default-chat-screen .chattext div:has(> img:only-child),
+            .default-chat-screen .chattext div:has(> picture:only-child),
+            .default-chat-screen .chattext div:has(> video:only-child) {
+              display: none !important;
+            }
+            ${inlineBgSel} {
+              background-image: none !important;
+            }
+            .default-chat-screen .chattext [style*="url("]:empty,
+            .default-chat-screen .chattext [style*="background-image"]:empty {
+              display: none !important;
+              min-height: 0 !important;
+              height: 0 !important;
+              padding: 0 !important;
+              margin: 0 !important;
+            }
+            .default-chat-screen .chattext [class*="x-risu-"]::before,
+            .default-chat-screen .chattext [class*="x-risu-"]::after {
+              background-image: none !important;
+            }
+            ${wallSel} {
+              display: none !important;
+              background-image: none !important;
+            }
+          `;
+        }
         css += `
-          .default-chat-screen .chattext img,
-          .default-chat-screen .chattext video,
-          .default-chat-screen .chattext picture,
-          .default-chat-screen .chattext canvas,
-          .default-chat-screen .chattext figure,
-          .default-chat-screen .root-loaded-image,
-          .default-chat-screen .chattext div:has(> img:only-child) {
-            display: none !important;
-          }
-          .default-chat-screen .chattext [style*="background-image"] {
-            background-image: none !important;
-          }
-          .default-chat-screen + div img,
-          .default-chat-screen + div video,
-          .default-chat-screen + div [style*="background-image"] {
-            display: none !important;
-            background-image: none !important;
-          }
           .default-chat-screen .risu-chat > div > .shadow-lg.bg-textcolor2 {
             background-image: none !important;
             background: ${badgeBg} !important;
@@ -2534,16 +3017,48 @@
         `;
       }
 
-      if (s.hideSidebarAvatars || s.mode !== 'off') {
+      if (s.hideSidebarAvatars || stealthMode !== 'off') {
+        if (stealthMode === 'blur') {
+          css += `
+            .avatar img,
+            .avatar [style*="background-image"],
+            .avatar [style*="url("] {
+              filter: blur(14px) brightness(0.76) !important;
+              -webkit-filter: blur(14px) brightness(0.76) !important;
+            }
+          `;
+        } else {
+          css += `
+            .avatar img,
+            .avatar [style*="background-image"],
+            .avatar [style*="url("],
+            .rs-sidebar img,
+            .rs-sidebar [style*="background-image"],
+            .rs-sidebar [style*="url("] {
+              opacity: 0 !important;
+              background-image: none !important;
+            }
+            .avatar {
+              background: ${badgeBg} !important;
+              border-radius: 9999px !important;
+            }
+          `;
+        }
+      }
+
+      if (l.assetFit === 'compact' && stealthMode !== 'hide') {
+        const fitScale = Math.max(0.5, Math.min(1.5, Number(l.assetScale || 100) / 100));
+        const fitMaxH = Math.round(360 * fitScale);
         css += `
-          .avatar img,
-          .avatar [style*="background-image"] {
-            opacity: 0 !important;
-            background-image: none !important;
-          }
-          .avatar {
-            background: ${badgeBg} !important;
-            border-radius: 9999px !important;
+          .default-chat-screen .chattext img,
+          .default-chat-screen .chattext .image-container,
+          .default-chat-screen .chattext .x-risu-image-container {
+            max-height: ${fitMaxH}px !important;
+            width: auto !important;
+            max-width: 100% !important;
+            object-fit: contain !important;
+            margin: 8px auto !important;
+            border-radius: 12px;
           }
         `;
       }
@@ -2633,6 +3148,7 @@
       }
 
       await upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
+      await scanAndSyncDynamicStealthCSS();
       await syncTopBar();
     };
 
@@ -2641,7 +3157,10 @@
       if (!p) return false;
       const wasNative = Boolean(PRESETS[config.theme.preset]?.useNativeDefault);
       config.theme = { ...config.theme, preset: key, ...p.defaults };
-      if (p.stealthDefaults) config.stealth = { ...config.stealth, ...p.stealthDefaults };
+      if (p.stealthDefaults) {
+        const nextStealthMode = normalizeStealthMode(p.stealthDefaults.mode);
+        config.stealth = { ...config.stealth, ...p.stealthDefaults, mode: nextStealthMode };
+      }
       if (p.layoutDefaults) config.layout = { ...config.layout, ...p.layoutDefaults };
       if (p.useNativeDefault) {
         config.layout.showFloatingTopBar = false;
@@ -2659,7 +3178,7 @@
     const resetToOriginal = async () => {
       config = cloneObj(DEFAULT_CONFIG);
       config.theme = { ...config.theme, preset: 'original', ...PRESETS.original.defaults, customCSS: '' };
-      config.stealth = { ...PRESETS.original.stealthDefaults };
+      config.stealth = { ...DEFAULT_CONFIG.stealth, ...PRESETS.original.stealthDefaults, customSelectors: '' };
       config.layout = {
         ...config.layout,
         showFloatingTopBar: false,
@@ -2674,6 +3193,1898 @@
       await setupAntiFlickerEngine();
       await applyAll();
       return config;
+    };
+
+    // ── 3b. Interactive 2-Page EPUB Book Spread Viewer ──
+    const BOOK_OVERLAY_ID = 'libra-theme-book-reader';
+    const BOOK_READER_CSS = `
+      #${BOOK_OVERLAY_ID}{position:fixed;inset:0;z-index:10025;display:flex;flex-direction:column;background:var(--ltb-bg);color:var(--ltb-text);font-family:var(--ltb-ui-font);--ltb-bg:#f4efe6;--ltb-paper:#f8f3e9;--ltb-elev:#faf6ee;--ltb-text:#2a241e;--ltb-sub:#75685a;--ltb-border:#ddd2bf;--ltb-accent:#8c5a2b;--ltb-accent-soft:rgba(140,90,43,.14);--ltb-quote:#8c5a2b;--ltb-user-bg:#ebe2cf;--ltb-user-text:#2a241e;--ltb-spine:rgba(90,65,40,.14);--ltb-leaf-bg:linear-gradient(90deg,#e7decb 0%,#faf6ee 50%,#dfd3bc 100%);--ltb-shadow:0 14px 34px -14px rgba(74,52,28,.32),0 4px 10px -6px rgba(74,52,28,.16);--ltb-font:"RIDIBatang","KoPub Batang","AppleMyungjo","Batang","Noto Serif KR",Georgia,serif;--ltb-ui-font:"Pretendard","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;--ltb-fsize:16px;--ltb-lh:1.9;--ltb-img-max-h:min(44vh,420px)}
+      #${BOOK_OVERLAY_ID} *{box-sizing:border-box}
+      #${BOOK_OVERLAY_ID}[data-paper="night"]{--ltb-bg:#141518;--ltb-paper:#1a1b20;--ltb-elev:#1c1e23;--ltb-text:#e4e1da;--ltb-sub:#9a968c;--ltb-border:#2b2d34;--ltb-accent:#d2a86e;--ltb-accent-soft:rgba(210,168,110,.16);--ltb-quote:#d2a86e;--ltb-user-bg:#24262d;--ltb-user-text:#f0e9dc;--ltb-spine:rgba(0,0,0,.6);--ltb-leaf-bg:linear-gradient(90deg,#1b1e25 0%,#2a2c33 50%,#14161b 100%);--ltb-shadow:0 16px 40px -16px rgba(0,0,0,.7),0 4px 12px -6px rgba(0,0,0,.45)}
+      #${BOOK_OVERLAY_ID} .ltb-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;border-bottom:1px solid var(--ltb-border);background:var(--ltb-paper);flex-shrink:0}
+      #${BOOK_OVERLAY_ID} .ltb-titlewrap{display:flex;align-items:center;gap:10px;min-width:0}
+      #${BOOK_OVERLAY_ID} .ltb-title{font-weight:800;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      #${BOOK_OVERLAY_ID} .ltb-sub{font-size:11.5px;color:var(--ltb-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      #${BOOK_OVERLAY_ID} .ltb-ctrls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+      #${BOOK_OVERLAY_ID} .ltb-btn{appearance:none;min-height:30px;padding:4px 10px;border-radius:999px;border:1px solid var(--ltb-border);background:var(--ltb-bg);color:var(--ltb-text);font:inherit;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+      #${BOOK_OVERLAY_ID} .ltb-btn:hover:not(:disabled){border-color:var(--ltb-accent)}
+      #${BOOK_OVERLAY_ID} .ltb-btn.is-active{background:var(--ltb-accent-soft);border-color:var(--ltb-accent);color:var(--ltb-accent)}
+      #${BOOK_OVERLAY_ID} .ltb-btn.primary{background:var(--ltb-accent);border-color:transparent;color:#fff}
+      #${BOOK_OVERLAY_ID}[data-paper="night"] .ltb-btn.primary{color:#17130c}
+      #${BOOK_OVERLAY_ID} .ltb-btn:disabled{opacity:.38;cursor:not-allowed}
+      #${BOOK_OVERLAY_ID} .ltb-select{min-height:30px;max-width:142px;padding:3px 10px;border-radius:999px;border:1px solid var(--ltb-border);background:var(--ltb-bg);color:var(--ltb-text);font:inherit;font-size:12px;font-weight:600;cursor:pointer;outline:none}
+      #${BOOK_OVERLAY_ID} .ltb-select:hover,#${BOOK_OVERLAY_ID} .ltb-select:focus{border-color:var(--ltb-accent)}
+      #${BOOK_OVERLAY_ID} .ltb-shell{flex:1;min-height:0;width:min(1260px,100%);margin:0 auto;padding:14px 18px 10px;display:flex;flex-direction:column;position:relative}
+      #${BOOK_OVERLAY_ID} .ltb-frame{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--ltb-paper);border:1px solid var(--ltb-border);border-radius:12px;box-shadow:var(--ltb-shadow);overflow:hidden;position:relative;touch-action:pan-y}
+      #${BOOK_OVERLAY_ID} .ltb-frame:not(.is-single)::before{content:'';position:absolute;top:0;bottom:0;left:50%;width:1px;background:var(--ltb-border);pointer-events:none;z-index:3}
+      #${BOOK_OVERLAY_ID} .ltb-frame:not(.is-single)::after{content:'';position:absolute;top:0;bottom:0;left:50%;width:48px;transform:translateX(-50%);pointer-events:none;z-index:2;background:linear-gradient(90deg,transparent,var(--ltb-spine) 50%,transparent)}
+      #${BOOK_OVERLAY_ID} .ltb-tap{position:absolute;top:0;bottom:0;width:11%;min-width:40px;max-width:96px;z-index:6;cursor:pointer;background:transparent}
+      #${BOOK_OVERLAY_ID} .ltb-tap-left{left:0}
+      #${BOOK_OVERLAY_ID} .ltb-tap-right{right:0}
+      #${BOOK_OVERLAY_ID} .ltb-viewport{flex:1;min-height:0;width:100%;overflow:hidden;margin:clamp(8px,1.8vw,20px) auto;padding:12px 0;position:relative}
+      #${BOOK_OVERLAY_ID} .ltb-columns{height:100%;column-count:2;column-gap:76px;column-fill:auto;font-family:var(--ltb-font);font-size:var(--ltb-fsize);line-height:var(--ltb-lh);word-break:keep-all;overflow-wrap:anywhere;text-align:justify;orphans:2;widows:2}
+      #${BOOK_OVERLAY_ID} .ltb-frame.is-single .ltb-columns{column-count:1;column-gap:32px;text-align:left}
+      #${BOOK_OVERLAY_ID} .ltb-columns p{margin:0 0 0.72em}
+      #${BOOK_OVERLAY_ID} .ltb-columns h1,#${BOOK_OVERLAY_ID} .ltb-columns h2,#${BOOK_OVERLAY_ID} .ltb-columns h3{break-after:avoid;margin:0.6em 0 0.35em;font-size:1.08em}
+      #${BOOK_OVERLAY_ID} .ltb-quote{color:var(--ltb-quote);font-weight:500}
+      #${BOOK_OVERLAY_ID} .ltb-turn-tag{font-family:var(--ltb-ui-font);font-size:11px;color:var(--ltb-accent);margin-bottom:6px;font-weight:700;letter-spacing:.04em;break-after:avoid}
+      #${BOOK_OVERLAY_ID} .ltb-user-block{background:var(--ltb-user-bg);color:var(--ltb-user-text);padding:10px 14px;border-radius:8px;border-left:3px solid var(--ltb-accent);margin:8px 0 14px;text-align:left;break-inside:avoid}
+      #${BOOK_OVERLAY_ID} .ltb-char-block{margin:4px 0 18px}
+      #${BOOK_OVERLAY_ID} .ltb-img-wrap{position:relative;display:block;width:fit-content;max-width:100%;margin:10px auto;border-radius:12px;overflow:hidden;break-inside:avoid;page-break-inside:avoid}
+      #${BOOK_OVERLAY_ID} .ltb-img-wrap.ltb-img-layered{position:relative;display:inline-flex;align-items:flex-end;justify-content:center;min-width:220px;min-height:220px;background:rgba(0,0,0,.18)}
+      #${BOOK_OVERLAY_ID} .ltb-img-wrap.ltb-img-layered .ltb-img-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:12px;transition:filter .24s ease}
+      #${BOOK_OVERLAY_ID} .ltb-img-wrap.ltb-img-layered .ltb-img-fg{position:relative;z-index:1;margin:0 auto}
+      #${BOOK_OVERLAY_ID} .ltb-img-wrap.is-loading{min-width:180px;min-height:110px;background:rgba(128,128,128,.12);border:1px dashed var(--ltb-border);display:flex;align-items:center;justify-content:center}
+      #${BOOK_OVERLAY_ID} .ltb-img-wrap.is-loading::after{content:'이미지 불러오는 중...';position:absolute;font-family:var(--ltb-ui-font);font-size:11.5px;color:var(--ltb-sub);pointer-events:none;z-index:2}
+      #${BOOK_OVERLAY_ID} .ltb-img{display:block;max-width:100%;max-height:var(--ltb-img-max-h,min(44vh,420px));width:auto;height:auto;border-radius:12px;object-fit:contain;transition:filter .24s ease}
+      #${BOOK_OVERLAY_ID} .ltb-img:not([src]),#${BOOK_OVERLAY_ID} .ltb-img[src=""]{opacity:0;min-width:180px;min-height:110px}
+      #${BOOK_OVERLAY_ID}[data-stealth="blur"] .ltb-img-wrap[data-ltb-reveal]:not(.is-revealed){cursor:pointer}
+      #${BOOK_OVERLAY_ID}[data-stealth="blur"] .ltb-img-wrap[data-ltb-reveal]:not(.is-revealed) .ltb-img,#${BOOK_OVERLAY_ID}[data-stealth="blur"] .ltb-img-wrap[data-ltb-reveal]:not(.is-revealed) .ltb-img-bg{filter:blur(22px) brightness(.72);-webkit-filter:blur(22px) brightness(.72);transform:scale(1.05)}
+      #${BOOK_OVERLAY_ID} .ltb-img-veil{display:none;position:absolute;inset:0;align-items:center;justify-content:center;background:rgba(0,0,0,.24);color:#fff;font-size:12px;font-weight:700;text-shadow:0 1px 4px rgba(0,0,0,.75);padding:8px;text-align:center;z-index:2}
+      #${BOOK_OVERLAY_ID}[data-stealth="blur"] .ltb-img-wrap[data-ltb-reveal]:not(.is-revealed) .ltb-img-veil{display:flex}
+      #${BOOK_OVERLAY_ID}[data-stealth="hide"] .ltb-img-wrap{display:none !important}
+      #${BOOK_OVERLAY_ID} .ltb-flip-leaf{position:absolute;top:0;bottom:0;width:50%;pointer-events:none;opacity:0;background:var(--ltb-leaf-bg);z-index:15;backface-visibility:hidden;box-shadow:0 0 20px rgba(0,0,0,.18)}
+      #${BOOK_OVERLAY_ID} .ltb-frame.is-single .ltb-flip-leaf{width:100%}
+      #${BOOK_OVERLAY_ID} .ltb-flip-leaf.flip-next{right:0;transform-origin:left center;animation:ltbFlipNext 180ms cubic-bezier(.22,1,.36,1) forwards}
+      #${BOOK_OVERLAY_ID} .ltb-flip-leaf.flip-prev{left:0;transform-origin:right center;animation:ltbFlipPrev 180ms cubic-bezier(.22,1,.36,1) forwards}
+      @keyframes ltbFlipNext{0%{opacity:.34;transform:translate3d(0,0,0) scaleX(1)}100%{opacity:0;transform:translate3d(-16%,0,0) scaleX(.35)}}
+      @keyframes ltbFlipPrev{0%{opacity:.34;transform:translate3d(0,0,0) scaleX(1)}100%{opacity:0;transform:translate3d(16%,0,0) scaleX(.35)}}
+      #${BOOK_OVERLAY_ID} .ltb-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 2px 2px;flex-shrink:0;font-size:12.5px;color:var(--ltb-sub);font-variant-numeric:tabular-nums}
+      #${BOOK_OVERLAY_ID} .ltb-jump-bar{position:absolute;left:50%;bottom:108px;transform:translateX(-50%);z-index:28;width:min(360px,calc(100% - 24px));padding:12px 14px;border-radius:14px;background:var(--ltb-elev);border:1px solid var(--ltb-border);box-shadow:var(--ltb-shadow);display:flex;flex-direction:column;gap:10px}
+      #${BOOK_OVERLAY_ID} .ltb-jump-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700;color:var(--ltb-sub)}
+      #${BOOK_OVERLAY_ID} .ltb-jump-row{display:flex;align-items:center;gap:6px}
+      #${BOOK_OVERLAY_ID} .ltb-inp{flex:1;min-width:0;padding:6px 10px;border-radius:9px;border:1px solid var(--ltb-border);background:var(--ltb-bg);color:var(--ltb-text);font:inherit;font-size:12.5px}
+      #${BOOK_OVERLAY_ID} .ltb-ruler{display:flex;align-items:center;justify-content:center;gap:5px;padding:6px 8px 2px;overflow:hidden;flex-shrink:0}
+      #${BOOK_OVERLAY_ID} .ltb-tick{width:3px;height:10px;border-radius:2px;background:var(--ltb-border);cursor:pointer;transition:background-color .15s,height .15s}
+      #${BOOK_OVERLAY_ID} .ltb-tick:hover{background:var(--ltb-sub)}
+      #${BOOK_OVERLAY_ID} .ltb-tick.is-active{height:16px;width:4px;background:var(--ltb-accent)}
+      #${BOOK_OVERLAY_ID} .ltb-reply{display:flex;gap:8px;align-items:center;padding:8px 10px;margin-top:8px;border-radius:12px;background:var(--ltb-paper);border:1px solid var(--ltb-border)}
+      #${BOOK_OVERLAY_ID} .ltb-empty{color:var(--ltb-sub);text-align:center;margin:40px auto;font-size:13.5px}
+    `;
+
+    const pluginDoc = () => (typeof document !== 'undefined' && document?.body ? document : null);
+
+    const resolveEffectiveBookPaper = () => {
+      const pref = config.layout.bookPaper || 'auto';
+      if (pref === 'sepia' || pref === 'night' || pref === 'theme') return pref;
+      const preset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
+      if (preset.scheme?.type === 'dark' || config.theme.preset.includes('night')) return 'night';
+      return 'sepia';
+    };
+
+    const resolveEffectiveBookFont = () => {
+      const pref = String(config.layout.bookFont || 'auto');
+      const key = pref === 'auto' ? String(config.theme.fontFamily || 'epub-serif') : pref;
+      return (FONT_STACKS[key] && FONT_STACKS[key].css !== 'inherit') ? key : 'epub-serif';
+    };
+    const resolveEffectiveBookFontStack = () => (FONT_STACKS[resolveEffectiveBookFont()] || FONT_STACKS['epub-serif']).css;
+
+    const detectBookImageMime = (bytes, assetPath) => {
+      if (bytes && bytes.length >= 12) {
+        if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return 'image/png';
+        if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return 'image/jpeg';
+        if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+        if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+          bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
+        if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return 'image/avif';
+      }
+      if (bytes && bytes.length >= 5) {
+        let head = '';
+        const lim = Math.min(bytes.length, 64);
+        for (let i = 0; i < lim; i += 1) head += String.fromCharCode(bytes[i]);
+        if (/^\s*(?:<\?xml[\s\S]{0,40})?<svg\b/i.test(head)) return 'image/svg+xml';
+      }
+      const lower = String(assetPath || '').toLowerCase();
+      if (lower.endsWith('.png')) return 'image/png';
+      if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+      if (lower.endsWith('.gif')) return 'image/gif';
+      if (lower.endsWith('.avif')) return 'image/avif';
+      if (lower.endsWith('.svg')) return 'image/svg+xml';
+      return 'image/webp';
+    };
+
+    const bytesToBookUint8 = (raw) => {
+      if (!raw) return null;
+      if (raw instanceof Uint8Array) return raw;
+      if (ArrayBuffer.isView(raw)) return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+      if (Array.isArray(raw)) return new Uint8Array(raw);
+      if (typeof raw === 'object') {
+        const vals = Object.values(raw);
+        if (vals.length && typeof vals[0] === 'number') return new Uint8Array(vals);
+      }
+      return null;
+    };
+
+    const uint8ToBookBase64 = (bytes) => {
+      let binary = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(binary);
+    };
+
+    const cacheBookAssetUrl = (cacheKey, url) => {
+      if (!cacheKey || !url) return;
+      if (bookAssetUrlCache.size >= 128) {
+        const first = bookAssetUrlCache.keys().next().value;
+        if (first !== undefined) bookAssetUrlCache.delete(first);
+      }
+      bookAssetUrlCache.set(cacheKey, url);
+    };
+
+    const loadBookAssetUrl = async (assetPath, api = getHostApi()) => {
+      const key = String(assetPath || '').trim();
+      if (!key) return null;
+      const cacheKey = `asset:${key}`;
+      if (bookAssetUrlCache.has(cacheKey)) return bookAssetUrlCache.get(cacheKey);
+      if (typeof api?.readImage !== 'function') return null;
+      try {
+        const raw = await api.readImage(key);
+        if (typeof raw === 'string' && isSafeBookImgUrl(raw)) {
+          cacheBookAssetUrl(cacheKey, raw);
+          return raw;
+        }
+        const bytes = bytesToBookUint8(raw);
+        if (!bytes || !bytes.length) return null;
+        const mime = detectBookImageMime(bytes, key);
+        let url = '';
+        if (bytes.length > 262144 && typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
+          url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+          bookCreatedObjectUrls.add(url);
+        } else {
+          url = `data:${mime};base64,${uint8ToBookBase64(bytes)}`;
+        }
+        cacheBookAssetUrl(cacheKey, url);
+        return url;
+      } catch (_) {
+        return null;
+      }
+    };
+
+    const loadBookInlayUrl = async (inlayId, api = getHostApi()) => {
+      const id = String(inlayId || '').trim();
+      if (!id) return null;
+      const cacheKey = `inlay:${id}`;
+      if (bookAssetUrlCache.has(cacheKey)) return bookAssetUrlCache.get(cacheKey);
+      if (typeof api?.readInlay !== 'function') return null;
+      try {
+        const res = await api.readInlay(id);
+        const data = typeof res === 'string' ? res : res?.data;
+        if (typeof data === 'string' && isSafeBookImgUrl(data)) {
+          cacheBookAssetUrl(cacheKey, data);
+          return data;
+        }
+        const bytes = bytesToBookUint8(data);
+        if (bytes && bytes.length) {
+          const mime = detectBookImageMime(bytes, res?.ext ? `inlay.${res.ext}` : '');
+          const url = `data:${mime};base64,${uint8ToBookBase64(bytes)}`;
+          cacheBookAssetUrl(cacheKey, url);
+          return url;
+        }
+      } catch (_) {}
+      return null;
+    };
+
+    const BOOK_MEDIA_EXTS = ['webp', 'png', 'jpg', 'jpeg', 'gif', 'avif', 'svg', 'mp4', 'webm', 'avi', 'm4p', 'm4v', 'mp3', 'wav', 'ogg'];
+    const stripBookMediaExt = (s) => String(s || '').replace(/\.(?:webp|png|jpe?g|gif|avif|svg|mp4|webm|avi|m4p|m4v|mp3|wav|ogg)$/i, '');
+    const trimBookAssetKey = (s) => {
+      let out = String(s || '');
+      for (const ext of BOOK_MEDIA_EXTS) {
+        const dotExt = `.${ext}`;
+        if (out.endsWith(dotExt)) { out = out.slice(0, -dotExt.length); break; }
+      }
+      return out.trim().toLowerCase().replace(/[\s_-]/g, '');
+    };
+    const bookAssetEditDist = (a, b, limit = 5) => {
+      const la = a.length;
+      const lb = b.length;
+      if (Math.abs(la - lb) > limit) return limit + 1;
+      let prev = new Array(lb + 1);
+      let cur = new Array(lb + 1);
+      for (let j = 0; j <= lb; j += 1) prev[j] = j;
+      for (let i = 1; i <= la; i += 1) {
+        cur[0] = i;
+        let rowMin = cur[0];
+        for (let j = 1; j <= lb; j += 1) {
+          const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+          const v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+          cur[j] = v;
+          if (v < rowMin) rowMin = v;
+        }
+        if (rowMin > limit) return limit + 1;
+        [prev, cur] = [cur, prev];
+      }
+      return prev[lb];
+    };
+
+    const buildBookAssetLookup = (charObj, enabledModules = []) => {
+      const exact = new Map();
+      const noExt = new Map();
+      const fuzzy = [];
+      const catalog = [];
+      const seenCat = new Set();
+      const tokenizeName = (str) => String(str || '').toLowerCase().split(/[^a-z0-9가-힣]+/).filter(Boolean);
+      const pushEntry = (toFuzzy, rawName, rawPath, ext) => {
+        if (!rawName || !rawPath) return;
+        const n = String(rawName).trim().toLowerCase();
+        const p = String(rawPath).trim();
+        if (!n || !p) return;
+        if (!exact.has(n)) exact.set(n, p);
+        const bare = stripBookMediaExt(n);
+        if (bare && !noExt.has(bare)) noExt.set(bare, p);
+        if (ext && !n.includes('.')) {
+          const withExt = `${n}.${String(ext).trim().toLowerCase()}`;
+          if (!exact.has(withExt)) exact.set(withExt, p);
+        }
+        if (toFuzzy) fuzzy.push({ t: trimBookAssetKey(n), p });
+        const catKey = `${bare || n}|${p}`;
+        if (!seenCat.has(catKey)) {
+          seenCat.add(catKey);
+          const toks = tokenizeName(bare || n);
+          catalog.push({
+            rawName: String(rawName).trim(),
+            bareName: bare || n,
+            cleanNoSep: (bare || n).replace(/[^a-z0-9가-힣]+/g, ''),
+            tokens: toks,
+            tokenSet: new Set(toks),
+            path: p,
+          });
+        }
+      };
+      const pushList = (list, toFuzzy) => {
+        for (const item of list || []) {
+          if (Array.isArray(item)) pushEntry(toFuzzy, item[0], item[1], item[2]);
+          else if (item && typeof item === 'object') pushEntry(toFuzzy, item.name || item.key || '', item.path || item.key || '', item.ext || '');
+        }
+      };
+      const addList = charObj?.additionalAssets;
+      const emoList = charObj?.emotionImages;
+      pushList(addList, true);
+      pushList(emoList, !(Array.isArray(addList) && addList.length));
+      for (const mod of enabledModules || []) {
+        if (mod && Array.isArray(mod.assets)) pushList(mod.assets, false);
+      }
+      const cache = new Map();
+      const lookup = (rawName) => {
+        let decoded = String(rawName || '').trim();
+        if (!decoded) return null;
+        if (decoded.includes('%')) {
+          try { decoded = decodeURIComponent(decoded); } catch (_) {}
+        }
+        const key = decoded.toLowerCase();
+        if (cache.has(key)) return cache.get(key);
+        let found = exact.get(key) || noExt.get(stripBookMediaExt(key)) || null;
+        if (!found && fuzzy.length) {
+          const target = trimBookAssetKey(key);
+          let best = null;
+          let bestDist = Infinity;
+          for (const it of fuzzy) {
+            const d = bookAssetEditDist(target, it.t, Math.min(bestDist, 5));
+            if (d < bestDist) {
+              bestDist = d;
+              best = it.p;
+              if (d === 0) break;
+            }
+          }
+          if (best && bestDist <= 4) found = best;
+        }
+        cache.set(key, found);
+        return found;
+      };
+      const normTokenList = (arr) => {
+        const out = [];
+        const seen = new Set();
+        for (const raw of arr || []) {
+          for (const tok of tokenizeName(raw)) {
+            if (!seen.has(tok)) { seen.add(tok); out.push(tok); }
+          }
+        }
+        return out;
+      };
+      lookup.catalog = catalog;
+      lookup.findByTokens = (required = [], optional = [], avoid = []) => {
+        const req = normTokenList(required);
+        if (!req.length) return null;
+        const opt = normTokenList(optional);
+        const avd = normTokenList(avoid);
+        const directParts = required.map(r => String(r || '').trim().toLowerCase()).filter(Boolean);
+        const candidates = [
+          directParts.join('_'),
+          directParts.join('-'),
+          directParts.join(''),
+          req.join('_'),
+          req.join(''),
+          ...(directParts.length === 2 ? [`${directParts[1]}_${directParts[0]}`, `${directParts[1]}-${directParts[0]}`] : []),
+        ];
+        for (const c of candidates) {
+          if (!c) continue;
+          const direct = exact.get(c) || noExt.get(stripBookMediaExt(c));
+          if (direct) return direct;
+        }
+        let bestPath = null;
+        let bestScore = -Infinity;
+        for (const item of catalog) {
+          let allMatch = true;
+          for (const rt of req) {
+            if (!item.tokenSet.has(rt) && !(rt.length >= 3 && item.cleanNoSep.includes(rt))) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (!allMatch) continue;
+          let score = 100;
+          for (const ot of opt) {
+            if (item.tokenSet.has(ot) || (ot.length >= 3 && item.cleanNoSep.includes(ot))) score += 20;
+          }
+          for (const at of avd) {
+            if (item.tokenSet.has(at) || (at.length >= 3 && item.cleanNoSep.includes(at))) score -= 12;
+          }
+          const unmatchedExtra = Math.max(0, item.tokens.length - req.length);
+          score -= unmatchedExtra * 2;
+          if (score > bestScore) {
+            bestScore = score;
+            bestPath = item.path;
+          }
+        }
+        return bestPath;
+      };
+      return lookup;
+    };
+
+    const resolveBookPersonaName = (db, chatObj) => {
+      const personas = Array.isArray(db?.personas) ? db.personas : [];
+      const bindKey = String(chatObj?.bindedPersona || '').trim();
+      if (bindKey && personas.length) {
+        const bound = personas.find(p => p && String(p.id || '') === bindKey);
+        if (bound?.name) return String(bound.name).trim();
+      }
+      if (personas.length) {
+        const selIdx = Number(db?.selectedPersona);
+        if (Number.isInteger(selIdx) && selIdx >= 0 && personas[selIdx]?.name) {
+          return String(personas[selIdx].name).trim();
+        }
+      }
+      if (db?.username) return String(db.username).trim();
+      return 'User';
+    };
+
+    const collectBookDisplayScripts = (db, enabledModules, charObj) => {
+      const list = [];
+      const pushScripts = (arr) => {
+        if (!Array.isArray(arr)) return;
+        for (const sc of arr) {
+          if (sc && sc.in && sc.type === 'editdisplay') list.push(sc);
+        }
+      };
+      pushScripts(db?.customscript);
+      for (const m of enabledModules || []) pushScripts(m?.regex || m?.customScripts);
+      pushScripts(charObj?.customscript || charObj?.customScripts);
+      const metaOf = (sc) => {
+        const f = sc?.ableFlag && sc?.flag ? String(sc.flag) : '';
+        const bucket = f.includes('<move_top>') ? 0 : (f.includes('<move_bottom>') ? 2 : 1);
+        const ordM = /<order\s+(-?\d+)>/i.exec(f);
+        return { bucket, order: ordM ? Number(ordM[1]) : 0 };
+      };
+      return list
+        .map((sc, idx) => ({ sc, idx, meta: metaOf(sc) }))
+        .sort((a, b) => (a.meta.bucket - b.meta.bucket) || (b.meta.order - a.meta.order) || (a.idx - b.idx))
+        .map(x => x.sc);
+    };
+
+    const evalBookWhenCond = (condStr, ctx, depth) => {
+      const raw = String(condStr || '').trim();
+      if (!raw) return false;
+      const evalArg = (s) => evalBookCBS(String(s || ''), ctx, depth + 1).trim();
+      if (raw.includes('::or::')) return raw.split('::or::').some(p => evalBookWhenCond(p, ctx, depth));
+      if (raw.includes('::and::')) return raw.split('::and::').every(p => evalBookWhenCond(p, ctx, depth));
+      if (raw.startsWith('::not::')) return !evalBookWhenCond(raw.slice(7), ctx, depth);
+      if (/^not(?:::|\s+)/i.test(raw)) return !evalBookWhenCond(raw.replace(/^not(?:::|\s+)/i, ''), ctx, depth);
+      const isM = /^([\s\S]+?)::is::([\s\S]+)$/i.exec(raw);
+      if (isM) return evalArg(isM[1]) === evalArg(isM[2]);
+      const isNotM = /^([\s\S]+?)::isnot::([\s\S]+)$/i.exec(raw);
+      if (isNotM) return evalArg(isNotM[1]) !== evalArg(isNotM[2]);
+      const cmpM = /^([\s\S]+?)::(gte|lte|gt|lt)::([\s\S]+)$/i.exec(raw);
+      if (cmpM) {
+        const a = Number(evalArg(cmpM[1]));
+        const b = Number(evalArg(cmpM[3]));
+        const op = cmpM[2].toLowerCase();
+        if (op === 'gte') return a >= b;
+        if (op === 'lte') return a <= b;
+        if (op === 'gt') return a > b;
+        return a < b;
+      }
+      const resolved = evalArg(raw).toLowerCase();
+      return Boolean(resolved && resolved !== 'false' && resolved !== '0' && resolved !== 'null');
+    };
+
+    const parseBookBlockBranches = (str, bodyStart, rawOnly = false) => {
+      let bd = 1;
+      let i = bodyStart;
+      const branches = [];
+      let curCond = '';
+      let curStart = bodyStart;
+      while (i < str.length) {
+        if (str[i] === '{' && str[i + 1] === '{') {
+          const close = str.indexOf('}}', i + 2);
+          if (close < 0) break;
+          const inner = str.slice(i + 2, close).trim();
+          if (/^#(?:when|if|if_pure|each|func|escape|pure)\b/i.test(inner)) {
+            bd += 1;
+          } else if (/^\/(?:when|if|if_pure|each|func|escape|pure)\b/i.test(inner)) {
+            bd -= 1;
+            if (bd === 0) {
+              branches.push({ cond: curCond, body: str.slice(curStart, i) });
+              return { branches, endPos: close + 2 };
+            }
+          } else if (!rawOnly && bd === 1 && /^:else(?:\s|$)/i.test(inner)) {
+            branches.push({ cond: curCond, body: str.slice(curStart, i) });
+            curCond = '__ELSE__';
+            curStart = close + 2;
+          } else if (!rawOnly && bd === 1 && /^:elseif(?:::|\s+)([\s\S]+)$/i.test(inner)) {
+            branches.push({ cond: curCond, body: str.slice(curStart, i) });
+            curCond = inner.replace(/^:elseif(?:::|\s+)/i, '');
+            curStart = close + 2;
+          }
+          i = close + 2;
+          continue;
+        }
+        i += 1;
+      }
+      return null;
+    };
+
+    const evalBookCBS = (input, ctx = {}, depth = 0) => {
+      let str = String(input ?? '');
+      if (!str || depth > 14 || !str.includes('{{')) return str;
+      const chatVars = ctx.vars || (ctx.vars = Object.create(null));
+      const tempVars = ctx.tempVars || (ctx.tempVars = Object.create(null));
+      const globalVars = ctx.globalVars || {};
+      const preservedMacros = [];
+
+      const evalSimple = (innerRaw) => {
+        const inner = String(innerRaw || '').trim();
+        if (!inner || inner.startsWith('//')) return '';
+        const assetM = /^(img|image|asset|emotion|raw|path|inlay|inlayed|inlayeddata)::([\s\S]+)$/i.exec(inner);
+        if (assetM) {
+          const argVal = evalBookCBS(assetM[2], ctx, depth + 1);
+          const tok = `\uE000LTMACRO_${preservedMacros.length}\uE001`;
+          preservedMacros.push(`{{${assetM[1]}::${argVal}}}`);
+          return tok;
+        }
+        const parts = inner.split('::');
+        const cmd = String(parts[0] || '').trim().toLowerCase();
+        if (cmd === 'user' || cmd === 'persona') return String(ctx.userName || 'User');
+        if (cmd === 'char') return String(ctx.charName || 'Character');
+        if (cmd === 'br' || cmd === 'newline') return '\n';
+        if (cmd === 'blank' || cmd === 'comment' || cmd === 'hidden_key' || cmd === 'hiddenkey') return '';
+        if (cmd === 'chat_index') return String(ctx.chatIndex ?? 0);
+        if (cmd === 'lastmessageid') return String(ctx.lastMessageId ?? 0);
+        if (cmd === 'is_first_msg' || cmd === 'isfirstmsg') return (ctx.chatIndex === -1 || ctx.chatIndex === 0) ? '1' : '0';
+        if (cmd === 'is_last_msg' || cmd === 'islastmsg') return (ctx.chatIndex === ctx.lastMessageId) ? '1' : '0';
+        if (cmd === 'getvar' || cmd === 'getchatvar' || cmd === 'var') return String(chatVars[String(parts[1] ?? '').trim()] ?? '');
+        if (cmd === 'getglobalvar' || cmd === 'globalvar') return String(globalVars[String(parts[1] ?? '').trim()] ?? '');
+        if (cmd === 'setvar') { chatVars[String(parts[1] ?? '').trim()] = evalBookCBS(parts.slice(2).join('::'), ctx, depth + 1); return ''; }
+        if (cmd === 'gettempvar' || cmd === 'tempvar') return String(tempVars[String(parts[1] ?? '').trim()] ?? '');
+        if (cmd === 'settempvar') { tempVars[String(parts[1] ?? '').trim()] = evalBookCBS(parts.slice(2).join('::'), ctx, depth + 1); return ''; }
+        if (cmd === 'assetlist' || cmd === 'char_assetlist') return JSON.stringify(Array.isArray(ctx.charAssetNames) ? ctx.charAssetNames : []);
+        if (cmd === 'emotionlist') return JSON.stringify(Array.isArray(ctx.emotionNames) ? ctx.emotionNames : []);
+        if (cmd === 'module_assetlist' || cmd === 'moduleassetlist') {
+          const ns = evalBookCBS(parts.slice(1).join('::'), ctx, depth + 1).trim().toLowerCase();
+          const mods = Array.isArray(ctx.enabledModules) ? ctx.enabledModules : [];
+          const out = [];
+          for (const m of mods) {
+            if (ns && String(m?.namespace || m?.id || m?.name || '').trim().toLowerCase() !== ns) continue;
+            for (const a of m?.assets || []) {
+              if (Array.isArray(a) && a[0]) out.push(String(a[0]));
+              else if (a && typeof a === 'object' && (a.name || a.key)) out.push(String(a.name || a.key));
+            }
+          }
+          return JSON.stringify(out);
+        }
+        if (cmd === 'includes' || cmd === 'contains') {
+          const hay = evalBookCBS(parts[1] || '', ctx, depth + 1);
+          const needle = evalBookCBS(parts.slice(2).join('::'), ctx, depth + 1);
+          if (cmd === 'includes' && hay.trim().startsWith('[')) {
+            try { const a = JSON.parse(hay); if (Array.isArray(a)) return a.some(x => String(x) === needle) ? '1' : '0'; } catch (_) {}
+          }
+          return hay.includes(needle) ? '1' : '0';
+        }
+        if (cmd === 'startswith') return evalBookCBS(parts[1] || '', ctx, depth + 1).startsWith(evalBookCBS(parts.slice(2).join('::'), ctx, depth + 1)) ? '1' : '0';
+        if (cmd === 'endswith') return evalBookCBS(parts[1] || '', ctx, depth + 1).endsWith(evalBookCBS(parts.slice(2).join('::'), ctx, depth + 1)) ? '1' : '0';
+        if (cmd === 'replace') return evalBookCBS(parts[1] || '', ctx, depth + 1).split(evalBookCBS(parts[2] || '', ctx, depth + 1)).join(evalBookCBS(parts[3] || '', ctx, depth + 1));
+        if (cmd === 'split') return JSON.stringify(evalBookCBS(parts[1] || '', ctx, depth + 1).split(parts.length > 2 ? evalBookCBS(parts[2] || '', ctx, depth + 1) : ','));
+        if (cmd === 'join') {
+          const rawArr = evalBookCBS(parts[1] || '', ctx, depth + 1).trim();
+          const sep = parts.length > 2 ? evalBookCBS(parts[2] || '', ctx, depth + 1) : ',';
+          try { const a = JSON.parse(rawArr); if (Array.isArray(a)) return a.join(sep); } catch (_) {}
+          return rawArr;
+        }
+        if (cmd === 'equal') return String(evalBookCBS(parts[1] || '', ctx, depth + 1) === evalBookCBS(parts[2] || '', ctx, depth + 1));
+        if (cmd === 'not_equal') return String(evalBookCBS(parts[1] || '', ctx, depth + 1) !== evalBookCBS(parts[2] || '', ctx, depth + 1));
+        if (cmd === 'greater_equal') return String(Number(evalBookCBS(parts[1] || '0', ctx, depth + 1)) >= Number(evalBookCBS(parts[2] || '0', ctx, depth + 1)));
+        if (cmd === 'less_equal') return String(Number(evalBookCBS(parts[1] || '0', ctx, depth + 1)) <= Number(evalBookCBS(parts[2] || '0', ctx, depth + 1)));
+        if (cmd === 'and') return String(parts.slice(1).every(p => evalBookWhenCond(p, ctx, depth)));
+        if (cmd === 'or') return String(parts.slice(1).some(p => evalBookWhenCond(p, ctx, depth)));
+        if (cmd === 'not') return String(!evalBookWhenCond(parts[1] || '', ctx, depth));
+        if (cmd === 'trim') return evalBookCBS(parts[1] || '', ctx, depth + 1).trim();
+        if (cmd === 'lower' || cmd === 'lowercase') return evalBookCBS(parts[1] || '', ctx, depth + 1).toLowerCase();
+        if (cmd === 'upper' || cmd === 'uppercase') return evalBookCBS(parts[1] || '', ctx, depth + 1).toUpperCase();
+        return `{{${inner}}}`;
+      };
+
+      let out = '';
+      for (let i = 0; i < str.length;) {
+        const openAt = str.indexOf('{{', i);
+        if (openAt < 0) {
+          out += str.slice(i);
+          break;
+        }
+        out += str.slice(i, openAt);
+        let bd = 1;
+        let p = openAt + 2;
+        while (p < str.length && bd > 0) {
+          if (str[p] === '{' && str[p + 1] === '{') { bd += 1; p += 2; }
+          else if (str[p] === '}' && str[p + 1] === '}') { bd -= 1; if (bd === 0) break; p += 2; }
+          else p += 1;
+        }
+        if (bd !== 0) {
+          out += str.slice(openAt);
+          break;
+        }
+        const rawInner = str.slice(openAt + 2, p);
+        const bm = /^\s*#(if_pure|if|when)(?:::|\s+)([\s\S]*)$/i.exec(rawInner);
+        if (bm) {
+          const parsed = parseBookBlockBranches(str, p + 2, false);
+          if (parsed) {
+            const firstCond = bm[2];
+            let chosen = '';
+            for (let bi = 0; bi < parsed.branches.length; bi += 1) {
+              const br = parsed.branches[bi];
+              const condExpr = bi === 0 ? firstCond : br.cond;
+              if (condExpr === '__ELSE__' || evalBookWhenCond(condExpr, ctx, depth)) {
+                chosen = br.body;
+                break;
+              }
+            }
+            if (chosen) out += evalBookCBS(chosen, ctx, depth + 1).replace(/^\r?\n|\r?\n$/g, '');
+            i = parsed.endPos;
+            continue;
+          }
+        }
+        out += evalSimple(rawInner);
+        i = p + 2;
+      }
+
+      if (preservedMacros.length) {
+        out = out.replace(/\uE000LTMACRO_(\d+)\uE001/g, (_, idx) => preservedMacros[Number(idx)] || '');
+      }
+      return out;
+    };
+
+    const applyBookDisplayRegex = (text, ctx) => {
+      let out = String(text ?? '').replace(/\r\n/g, '\n');
+      const scripts = ctx?.displayScripts || [];
+      if (!scripts.length) return out;
+      for (const sc of scripts) {
+        if (!sc || !sc.in) continue;
+        const rawFlag = sc.ableFlag && sc.flag ? String(sc.flag) : '';
+        const hasCbs = rawFlag.includes('<cbs>');
+        const noEndNl = rawFlag.includes('<no_end_nl>');
+        let rawOut = String(sc.out || '').replace(/\\n/g, '\n');
+        if (noEndNl && rawOut.endsWith('\n')) rawOut = rawOut.slice(0, -1);
+        let jsFlags = 'g';
+        if (sc.ableFlag) {
+          const added = (rawFlag.includes('<ignore_case>') ? 'i' : '')
+            + (rawFlag.includes('<multiline>') ? 'm' : '')
+            + (rawFlag.includes('<dotall>') ? 's' : '')
+            + (rawFlag.includes('<global>') ? 'g' : '');
+          const rawJs = rawFlag.replace(/<[^>]+>/g, '').replace(/[^dgimsuvy]/g, '');
+          jsFlags = Array.from(new Set((rawJs + added).split(''))).join('');
+          if (!jsFlags && !rawFlag.includes('<no_g>')) jsFlags = 'g';
+          else if (!jsFlags.includes('g') && !rawFlag.includes('<no_g>')) jsFlags += 'g';
+        }
+        const pat = hasCbs ? evalBookCBS(sc.in, ctx) : String(sc.in);
+        if (!pat) continue;
+        try {
+          const rx = new RegExp(pat, jsFlags);
+          out = out.replace(rx, (...args) => {
+            const full = args[0];
+            const last = args[args.length - 1];
+            const hasGroups = args.length >= 4 && typeof last === 'object' && last !== null && typeof args[args.length - 2] === 'string';
+            const groups = hasGroups ? last : null;
+            const inputStr = hasGroups ? args[args.length - 2] : last;
+            const offset = hasGroups ? args[args.length - 3] : args[args.length - 2];
+            const caps = hasGroups ? args.slice(1, -3) : args.slice(1, -2);
+            const replaced = rawOut.replace(/\$(?:\$|&|`|'|<([^>]+)>|(\d{1,2}))/g, (tok, gName, numStr) => {
+              if (tok === '$$') return '$';
+              if (tok === '$&') return full;
+              if (tok === '$`') return typeof inputStr === 'string' && typeof offset === 'number' ? inputStr.slice(0, offset) : '';
+              if (tok === "$'") return typeof inputStr === 'string' && typeof offset === 'number' ? inputStr.slice(offset + full.length) : '';
+              if (gName !== undefined) return groups && groups[gName] !== undefined ? String(groups[gName]) : '';
+              const n = parseInt(numStr, 10);
+              if (n === 0) return full;
+              if (n >= 1 && n <= caps.length) return caps[n - 1] ?? '';
+              return '';
+            });
+            return replaced.includes('{{') ? evalBookCBS(replaced, ctx) : replaced;
+          });
+        } catch (_) {}
+      }
+      return out;
+    };
+
+    const readActiveChatForBook = async () => {
+      const api = getHostApi();
+      let charName = 'Character';
+      let chatName = '현재 대화';
+      let rawMsgs = [];
+      let charObj = null;
+      let chatObj = null;
+      let db = null;
+      try {
+        const ci = typeof api?.getCurrentCharacterIndex === 'function' ? await api.getCurrentCharacterIndex() : 0;
+        const chi = typeof api?.getCurrentChatIndex === 'function' ? await api.getCurrentChatIndex() : 0;
+        charObj = typeof api?.getCharacterFromIndex === 'function'
+          ? await api.getCharacterFromIndex(ci)
+          : await api?.getCharacter?.();
+        chatObj = typeof api?.getChatFromIndex === 'function'
+          ? await api.getChatFromIndex(ci, chi)
+          : charObj?.chats?.[Number(chi) || 0];
+        if (charObj?.name) charName = String(charObj.name);
+        if (chatObj?.name) chatName = String(chatObj.name);
+        if (Array.isArray(chatObj?.message)) rawMsgs = chatObj.message;
+      } catch (_) {}
+      if (typeof api?.getDatabase === 'function') {
+        try {
+          db = await api.getDatabase(['username', 'personas', 'selectedPersona', 'modules', 'enabledModules', 'customscript', 'globalChatVariables']);
+        } catch (_) {
+          db = null;
+        }
+      }
+      const userName = resolveBookPersonaName(db, chatObj);
+      const allMods = Array.isArray(db?.modules) ? db.modules : [];
+      const enabledSet = new Set([...(Array.isArray(db?.enabledModules) ? db.enabledModules : []), ...(Array.isArray(chatObj?.modules) ? chatObj.modules : [])]);
+      const enabledModules = allMods.filter(m => m && (enabledSet.has(m.id) || enabledSet.has(m.name)));
+      const displayScripts = collectBookDisplayScripts(db, enabledModules, charObj);
+      const findAssetPath = buildBookAssetLookup(charObj, enabledModules);
+      const charAssetNames = (Array.isArray(charObj?.additionalAssets) ? charObj.additionalAssets : [])
+        .map(a => (Array.isArray(a) ? a[0] : (a?.name || a?.key || '')))
+        .filter(Boolean);
+      const emotionNames = (Array.isArray(charObj?.emotionImages) ? charObj.emotionImages : [])
+        .map(a => (Array.isArray(a) ? a[0] : (a?.name || a?.key || '')))
+        .filter(Boolean);
+      const baseVars = (chatObj?.scriptstate && typeof chatObj.scriptstate === 'object') ? { ...chatObj.scriptstate } : Object.create(null);
+      const globalVars = (db?.globalChatVariables && typeof db.globalChatVariables === 'object') ? db.globalChatVariables : {};
+      const messages = rawMsgs
+        .map((m, idx) => ({
+          index: idx,
+          role: String(m?.role || '').toLowerCase() === 'user' ? 'user' : 'char',
+          name: String(m?.name || (String(m?.role || '').toLowerCase() === 'user' ? userName : charName)),
+          text: String(m?.data ?? m?.content ?? ''),
+          chatId: String(m?.chatId || `msg-${idx}`),
+        }))
+        .filter(m => m.text.trim());
+      return {
+        charName,
+        chatName,
+        userName,
+        messages,
+        displayScripts,
+        findAssetPath,
+        enabledModules,
+        charAssetNames,
+        emotionNames,
+        baseVars,
+        globalVars,
+      };
+    };
+
+    const stripBookAuxNoise = (raw) => String(raw || '')
+      .replace(/<!--[\s\S]*?-->/gi, '')
+      .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+      .replace(/<style\b[\s\S]*?<\/style>/gi, '')
+      .replace(/<(?:sr-status|statusdata|thought|thinking|think|thoughts|ooc)\b[^>]*>[\s\S]*?<\/(?:sr-status|statusdata|thought|thinking|think|thoughts|ooc)>/gi, '')
+      .replace(/<(?:sr-status|statusdata)\b[^>]*$/gim, '')
+      .replace(/<(?:sr-status|statusdata)\b[^>\n]*\/?>/gi, '');
+
+    const isSafeBookImgUrl = (url) => {
+      const u = String(url || '').trim();
+      if (!u) return false;
+      if (/^(?:javascript|vbscript):/i.test(u)) return false;
+      return /^(?:https?:\/\/|\/|\.\/|\.\.\/|blob:|data:image\/)/i.test(u);
+    };
+
+    // Parses markdown ![alt](url) while preserving balanced parentheses (e.g., data:image/svg+xml or Wiki URLs).
+    const replaceMarkdownImages = (input, onMatch) => {
+      let out = '';
+      let i = 0;
+      const n = input.length;
+      while (i < n) {
+        if (input[i] === '!' && input[i + 1] === '[') {
+          const closeBracket = input.indexOf(']', i + 2);
+          if (closeBracket >= 0 && input[closeBracket + 1] === '(') {
+            let depth = 1;
+            let k = closeBracket + 2;
+            while (k < n && depth > 0) {
+              const ch = input[k];
+              if (ch === '\\') { k += 2; continue; }
+              if (ch === '\n') break;
+              if (ch === '(') depth += 1;
+              else if (ch === ')') depth -= 1;
+              k += 1;
+            }
+            if (depth === 0) {
+              const alt = input.slice(i + 2, closeBracket);
+              let rawSrc = input.slice(closeBracket + 2, k - 1).trim();
+              if (rawSrc.startsWith('<') && rawSrc.endsWith('>')) rawSrc = rawSrc.slice(1, -1).trim();
+              out += onMatch(alt, rawSrc);
+              i = k;
+              continue;
+            }
+          }
+        }
+        out += input[i];
+        i += 1;
+      }
+      return out;
+    };
+
+    const collectClassBgUrlsFromHtmlStyle = (htmlText) => {
+      const map = new Map();
+      const styleRx = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+      let sm;
+      while ((sm = styleRx.exec(String(htmlText || ''))) !== null) {
+        const css = String(sm[1] || '').replace(/\/\*[\s\S]*?\*\//g, '');
+        const ruleRx = /([^{}]+)\{([^{}]*)\}/g;
+        let rm;
+        while ((rm = ruleRx.exec(css)) !== null) {
+          const body = rm[2] || '';
+          if (!/url\s*\(/i.test(body)) continue;
+          const urls = [];
+          const urlRx = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)'"\s][^)'"]*?))\s*\)/gi;
+          let um;
+          while ((um = urlRx.exec(body)) !== null) {
+            const target = String(um[1] ?? um[2] ?? um[3] ?? '').trim();
+            if (!target || /\.(?:woff2?|ttf|otf|eot)(?:[?#].*)?$/i.test(target) || /^data:font\//i.test(target)) continue;
+            urls.push(target);
+          }
+          if (!urls.length) continue;
+          for (const sel of splitSelectorList(rm[1] || '')) {
+            const clsRx = /\.([a-zA-Z0-9_-]+)/g;
+            let cm;
+            while ((cm = clsRx.exec(sel)) !== null) {
+              const cls = cm[1];
+              if (!map.has(cls)) map.set(cls, []);
+              for (const u of urls) {
+                if (!map.get(cls).includes(u)) map.get(cls).push(u);
+              }
+            }
+          }
+        }
+      }
+      return map;
+    };
+
+    const prepareBookTurn = (rawText, bookCtx = null, msgIdx = 0) => {
+      let txt = String(rawText || '');
+      if (bookCtx) {
+        const cCtx = {
+          userName: bookCtx.userName || 'User',
+          charName: bookCtx.charName || 'Character',
+          chatIndex: msgIdx,
+          lastMessageId: Math.max(0, (bookCtx.messages?.length || 1) - 1),
+          vars: bookCtx.vars || (bookCtx.vars = Object.create(null)),
+          tempVars: Object.create(null),
+          globalVars: bookCtx.globalVars || {},
+          displayScripts: bookCtx.displayScripts || [],
+          enabledModules: bookCtx.enabledModules || [],
+          charAssetNames: bookCtx.charAssetNames || [],
+          emotionNames: bookCtx.emotionNames || [],
+        };
+        if (txt.includes('{{')) txt = evalBookCBS(txt, cCtx);
+        if (cCtx.displayScripts.length) txt = applyBookDisplayRegex(txt, cCtx);
+        if (txt.includes('{{')) txt = evalBookCBS(txt, cCtx);
+      }
+
+      const classBgMap = collectClassBgUrlsFromHtmlStyle(txt);
+      const imgs = [];
+      const resolveRefDescriptor = (rawRef, alt = '', forcedKind = '') => {
+        const clean = String(rawRef || '').trim();
+        if (!clean || /^__LTB_EMPTY__$/.test(clean)) return null;
+        if (forcedKind === 'inlay') return { kind: 'inlay', ref: clean, assetPath: '', alt };
+        if (isSafeBookImgUrl(clean)) return { kind: 'url', ref: clean, assetPath: '', alt };
+        let decoded = clean;
+        if (decoded.includes('%')) {
+          try { decoded = decodeURIComponent(decoded); } catch (_) {}
+        }
+        if (/^assets\/[^\s"'<>]+$/i.test(decoded) && !decoded.includes('..')) {
+          return { kind: 'asset', ref: decoded, assetPath: decoded, alt };
+        }
+        const matchedPath = bookCtx?.findAssetPath?.(decoded) || (decoded !== clean ? bookCtx?.findAssetPath?.(clean) : null) || null;
+        if (matchedPath) return { kind: 'asset', ref: clean, assetPath: matchedPath, alt };
+        return null;
+      };
+      const registerImgDesc = (desc) => {
+        if (!desc) return '';
+        const tok = `\uE000LTBIMG_${imgs.length}\uE001`;
+        imgs.push(desc);
+        return tok;
+      };
+      const isInsideAttrOrCss = (s, idx) => {
+        const before = s.slice(Math.max(0, idx - 320), idx);
+        return /(?:src|href|background|poster)\s*=\s*["']?[^"'>]*$/i.test(before) || /url\(\s*["']?[^"')]*$/i.test(before);
+      };
+
+      // Pass 1: RisuAI asset & inlay macros (`<img=name>`, `{{img::...}}`, `{{inlay::...}}`, etc.)
+      const macroRe = /<img\s*=\s*(?:"([^"]+)"|'([^']+)'|([^"'\s>]+))\s*\/?>|\{\{(?:(inlay|inlayed|inlayeddata)|(img|raw|path|asset|image|emotion))::([^}]+)\}\}/gi;
+      let macroOut = '';
+      let cursor = 0;
+      let mm;
+      while ((mm = macroRe.exec(txt)) !== null) {
+        macroOut += txt.slice(cursor, mm.index);
+        cursor = macroRe.lastIndex;
+        const eqName = mm[1] || mm[2] || mm[3] || '';
+        const inlayKind = mm[4] || '';
+        const assetKind = mm[5] || '';
+        const rawArg = (eqName || mm[6] || '').trim();
+        const inAttr = !eqName && isInsideAttrOrCss(txt, mm.index);
+        const kind = inlayKind ? 'inlay' : 'asset';
+        const isUrlMacro = !inlayKind && /^(?:raw|path)$/i.test(assetKind);
+        if (inAttr || isUrlMacro) {
+          macroOut += `\uE002LTBREF_${kind}:${encodeURIComponent(rawArg)}\uE003`;
+        } else {
+          const desc = resolveRefDescriptor(rawArg, rawArg, inlayKind ? 'inlay' : '');
+          macroOut += desc ? registerImgDesc(desc) : '';
+        }
+      }
+      txt = macroOut + txt.slice(cursor);
+
+      // Decode any \uE002LTBREF_ marker inside an extracted string
+      const parseMaybeRef = (rawVal, alt = '') => {
+        const val = String(rawVal || '').trim();
+        const rm = /^\uE002LTBREF_(inlay|asset):([^\uE003]+)\uE003$/.exec(val);
+        if (rm) {
+          let inner = rm[2];
+          try { inner = decodeURIComponent(inner); } catch (_) {}
+          return resolveRefDescriptor(inner, alt, rm[1] === 'inlay' ? 'inlay' : '');
+        }
+        return resolveRefDescriptor(val, alt, '');
+      };
+
+      // Pass 2: Markdown ![alt](url)
+      txt = replaceMarkdownImages(txt, (alt, src) => {
+        const desc = parseMaybeRef(src, alt);
+        return desc ? registerImgDesc(desc) : '';
+      });
+
+      // Pass 3: <img ... src="...">
+      txt = txt.replace(/<img\b([^>]*)>/gi, (_, attrs) => {
+        const srcM = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+        const altM = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+        const rawSrc = srcM ? (srcM[1] || srcM[2] || srcM[3] || '') : '';
+        const rawAlt = altM ? (altM[1] || altM[2] || altM[3] || '') : '';
+        const desc = parseMaybeRef(rawSrc, rawAlt);
+        return desc ? registerImgDesc(desc) : '';
+      });
+
+      // Pass 3.5: Custom asset tags (e.g., <sr-img outfit="nude" emotion="crying" place="home_living"/>, <sr-img key="bed_close"/>)
+      const parseTagAttrs = (attrStr) => {
+        const attrs = {};
+        const attrRx = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s/>]+))/g;
+        let am;
+        while ((am = attrRx.exec(String(attrStr || ''))) !== null) {
+          attrs[am[1].toLowerCase()] = String(am[2] ?? am[3] ?? am[4] ?? '').trim();
+        }
+        return attrs;
+      };
+      const cleanVal = (v) => {
+        const s = String(v || '').trim();
+        return (!s || /^(?:none|null|undefined)$/i.test(s)) ? '' : s;
+      };
+      txt = txt.replace(/<([a-z][a-z0-9]*-(?:img|image|cg|pic|illust|portrait|sprite))\b([^>]*?)(?:\/>|>(?:\s*<\/\1>)?)/gi, (_, _tag, rawAttrs) => {
+        const a = parseTagAttrs(rawAttrs);
+        const direct = cleanVal(a.src || a.key || a.name || a.file || a.img);
+        if (direct) {
+          const directDesc = resolveRefDescriptor(direct, direct, '');
+          if (directDesc) return registerImgDesc(directDesc);
+          const tokMatch = bookCtx?.findAssetPath?.findByTokens?.([direct]);
+          if (tokMatch) return registerImgDesc({ kind: 'asset', ref: direct, assetPath: tokMatch, alt: direct });
+          return '';
+        }
+        const outfit = cleanVal(a.outfit || a.clothes || a.costume);
+        const emotion = cleanVal(a.emotion || a.expr || a.expression || a.mood || a.face || a.pose);
+        const place = cleanVal(a.place || a.bg || a.background || a.location || a.loc || a.scene);
+        const findTok = bookCtx?.findAssetPath?.findByTokens;
+        if (typeof findTok !== 'function' || (!outfit && !emotion && !place)) return '';
+        const alt = [outfit, emotion, place].filter(Boolean).join('_');
+        if (place && (outfit || emotion)) {
+          const combined = findTok([outfit, emotion, place].filter(Boolean));
+          if (combined) return registerImgDesc({ kind: 'asset', ref: combined, assetPath: combined, alt });
+          const fgPath = (outfit && emotion ? findTok([outfit, emotion]) : null)
+            || (emotion ? findTok([emotion], outfit ? [outfit] : []) : null)
+            || (outfit ? findTok([outfit], ['default']) : null);
+          const bgPath = findTok([place], ['bg', 'place', 'room', 'background'], [outfit, emotion].filter(Boolean));
+          if (fgPath && bgPath && fgPath !== bgPath) {
+            return registerImgDesc({ kind: 'asset', assetPath: fgPath, bgAssetPath: bgPath, ref: fgPath, alt });
+          }
+          if (fgPath) return registerImgDesc({ kind: 'asset', ref: fgPath, assetPath: fgPath, alt });
+          if (bgPath) return registerImgDesc({ kind: 'asset', ref: bgPath, assetPath: bgPath, alt });
+          return '';
+        }
+        const fgOnly = (outfit && emotion ? findTok([outfit, emotion]) : null)
+          || (emotion ? findTok([emotion], outfit ? [outfit] : []) : null)
+          || (outfit ? findTok([outfit], ['default']) : null)
+          || (place ? findTok([place], ['bg', 'place', 'room', 'background']) : null);
+        return fgOnly ? registerImgDesc({ kind: 'asset', ref: fgOnly, assetPath: fgOnly, alt }) : '';
+      });
+
+      // Pass 4: Inline style="...url(...)..." and bot <style> class background URLs
+      const extractUrlsFromStyleText = (styleStr) => {
+        const found = [];
+        const urlRx = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)'"\s][^)'"]*?))\s*\)/gi;
+        let um;
+        while ((um = urlRx.exec(String(styleStr || ''))) !== null) {
+          const rawUrl = String(um[1] ?? um[2] ?? um[3] ?? '').trim();
+          if (!rawUrl || /^data:font\//i.test(rawUrl) || /\.(?:woff2?|ttf|otf|eot)(?:[?#].*)?$/i.test(rawUrl)) continue;
+          const desc = parseMaybeRef(rawUrl, '');
+          if (desc) found.push(desc);
+        }
+        return found;
+      };
+
+      txt = txt.replace(/<([a-zA-Z0-9-]+)\b([^>]*)>/gi, (fullTag, tagName, attrs) => {
+        const lower = String(tagName || '').toLowerCase();
+        if (lower === 'style' || lower === 'script' || lower === 'img') return fullTag;
+        const addedDescs = [];
+        const seenKeys = new Set();
+        const pushDesc = (d) => {
+          const dk = `${d.kind}:${d.assetPath || d.ref}`;
+          if (!seenKeys.has(dk)) { seenKeys.add(dk); addedDescs.push(d); }
+        };
+        const styleAttrM = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs || '');
+        if (styleAttrM) {
+          for (const d of extractUrlsFromStyleText(styleAttrM[1] ?? styleAttrM[2] ?? '')) pushDesc(d);
+        }
+        if (classBgMap.size) {
+          const clsM = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs || '');
+          if (clsM) {
+            const clsTokens = String(clsM[1] ?? clsM[2] ?? '').trim().split(/\s+/);
+            for (const ct of clsTokens) {
+              const bare = ct.replace(/^x-risu-/, '');
+              const urls = classBgMap.get(ct) || classBgMap.get(bare);
+              if (!urls) continue;
+              for (const u of urls) {
+                const d = parseMaybeRef(u, '');
+                if (d) pushDesc(d);
+              }
+            }
+          }
+        }
+        if (!addedDescs.length) return fullTag;
+        return `${fullTag}${addedDescs.map(registerImgDesc).join('')}`;
+      });
+
+      // Pass 5: Strip auxiliary blocks & remaining HTML tags cleanly
+      txt = stripBookAuxNoise(txt)
+        .replace(/\uE002LTBREF_(?:inlay|asset):[^\uE003]+\uE003/g, '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/?(?:div|p|section|article|aside|figure|blockquote|li|tr|h[1-6])\b[^>]*>/gi, '\n')
+        .replace(/<[^>]+>/g, '');
+
+      return { cleanText: txt, imgs };
+    };
+
+    const collectBookPendingRefs = (preparedList) => {
+      const refs = [];
+      const seen = new Set();
+      for (const prep of preparedList || []) {
+        for (const item of prep?.imgs || []) {
+          if (!item || item.kind === 'url') continue;
+          if (item.assetPath) {
+            const refKey = item.kind === 'inlay' ? `inlay:${item.ref}` : `asset:${item.assetPath}`;
+            if (!bookAssetUrlCache.has(refKey) && !seen.has(refKey)) {
+              seen.add(refKey);
+              refs.push({ kind: item.kind, ref: item.kind === 'inlay' ? item.ref : item.assetPath, cacheKey: refKey });
+            }
+          }
+          if (item.bgAssetPath) {
+            const bgKey = `asset:${item.bgAssetPath}`;
+            if (!bookAssetUrlCache.has(bgKey) && !seen.has(bgKey)) {
+              seen.add(bgKey);
+              refs.push({ kind: 'asset', ref: item.bgAssetPath, cacheKey: bgKey });
+            }
+          }
+        }
+      }
+      return refs;
+    };
+
+    const preloadBookAssetsForTurnData = async (preparedList, maxInline = 24, timeoutMs = 260) => {
+      const api = getHostApi();
+      const pending = collectBookPendingRefs(preparedList).slice(0, maxInline);
+      if (!pending.length) return;
+      const runBatch = async () => {
+        let idx = 0;
+        const worker = async () => {
+          while (idx < pending.length) {
+            const cur = pending[idx++];
+            if (cur.kind === 'inlay') await loadBookInlayUrl(cur.ref, api);
+            else await loadBookAssetUrl(cur.ref, api);
+          }
+        };
+        const pool = [];
+        for (let w = 0; w < Math.min(4, pending.length); w += 1) pool.push(worker());
+        await Promise.all(pool);
+      };
+      await Promise.race([
+        runBatch(),
+        new Promise(resolve => setTimeout(resolve, timeoutMs)),
+      ]);
+    };
+
+    const renderPreparedBookTurnHtml = (prep, stealthMode) => {
+      const formatSpan = (line) => {
+        let s = escHtml(line);
+        s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+        s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+        s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+        s = s.replace(/(&quot;[^&\n]{1,240}?&quot;|“[^”\n]{1,240}?”)/g, '<span class="ltb-quote">$1</span>');
+        return s;
+      };
+
+      const blocks = String(prep?.cleanText || '').split(/\n{2,}/).map(b => b.trim()).filter(Boolean);
+      const rendered = blocks.map((blk) => {
+        if (/^---+$/.test(blk)) return '<hr style="border:0;border-top:1px solid var(--ltb-border);margin:10px 0">';
+        const lines = blk.split(/\n/).map(formatSpan).join('<br>');
+        return `<p>${lines}</p>`;
+      }).join('');
+
+      const imgs = prep?.imgs || [];
+      return rendered.replace(/\uE000LTBIMG_(\d+)\uE001/g, (_, idxStr) => {
+        const item = imgs[Number(idxStr)];
+        if (!item || stealthMode === 'hide') return '';
+        const safeAlt = escHtml(item.alt || '');
+        const blur = stealthMode === 'blur';
+        const veil = blur ? '<span class="ltb-img-veil">🌫️ 클릭하여 보기</span>' : '';
+        if (item.bgAssetPath && item.assetPath) {
+          const fgSrc = bookAssetUrlCache.get(`asset:${item.assetPath}`) || '';
+          const bgSrc = bookAssetUrlCache.get(`asset:${item.bgAssetPath}`) || '';
+          const loadingCls = (!fgSrc || !bgSrc) ? ' is-loading' : '';
+          const bgTag = bgSrc
+            ? `<img class="ltb-img-bg" src="${escHtml(bgSrc)}" alt="" loading="eager">`
+            : `<img class="ltb-img-bg" data-ltb-pending-kind="asset" data-ltb-pending-ref="${escHtml(item.bgAssetPath)}" alt="">`;
+          const fgTag = fgSrc
+            ? `<img class="ltb-img ltb-img-fg" src="${escHtml(fgSrc)}" alt="${safeAlt}" loading="eager">`
+            : `<img class="ltb-img ltb-img-fg" data-ltb-pending-kind="asset" data-ltb-pending-ref="${escHtml(item.assetPath)}" alt="${safeAlt}">`;
+          return `<div class="ltb-img-wrap ltb-img-layered${loadingCls}"${blur ? ' data-ltb-reveal="1"' : ''}>${bgTag}${fgTag}${veil}</div>`;
+        }
+        let resolvedSrc = '';
+        if (item.kind === 'url') {
+          resolvedSrc = item.ref;
+        } else {
+          const cacheKey = item.kind === 'inlay' ? `inlay:${item.ref}` : `asset:${item.assetPath}`;
+          resolvedSrc = bookAssetUrlCache.get(cacheKey) || '';
+        }
+        if (resolvedSrc) {
+          return `<div class="ltb-img-wrap"${blur ? ' data-ltb-reveal="1"' : ''}><img class="ltb-img" src="${escHtml(resolvedSrc)}" alt="${safeAlt}" loading="eager">${veil}</div>`;
+        }
+        const pendingRef = item.kind === 'inlay' ? item.ref : item.assetPath;
+        if (!pendingRef) return '';
+        return `<div class="ltb-img-wrap is-loading" data-ltb-pending-kind="${escHtml(item.kind)}" data-ltb-pending-ref="${escHtml(pendingRef)}"${blur ? ' data-ltb-reveal="1"' : ''}><img class="ltb-img" alt="${safeAlt}">${veil}</div>`;
+      });
+    };
+
+    const formatBookTurnHtml = (rawText, stealthMode, bookCtx = null, msgIdx = 0) => (
+      renderPreparedBookTurnHtml(prepareBookTurn(rawText, bookCtx, msgIdx), stealthMode)
+    );
+
+    const buildBookPreparedTurns = (messages, bookCtx = null) => {
+      if (bookCtx && bookCtx.baseVars) {
+        bookCtx.vars = { ...bookCtx.baseVars };
+      }
+      return (messages || []).map((m, idx) => prepareBookTurn(m.text, bookCtx, m.index ?? idx));
+    };
+
+    const buildBookColumnsHtml = (messages, charName, stealthMode, preparedList = null, bookCtx = null) => {
+      if (!messages.length) return '<div class="ltb-empty">아직 읽을 대화가 없습니다.</div>';
+      const prepArr = preparedList || buildBookPreparedTurns(messages, bookCtx);
+      let userTurn = 0;
+      return messages.map((m, i) => {
+        if (m.role === 'user') userTurn += 1;
+        const turnTag = m.role === 'user'
+          ? `나${userTurn > 0 ? ` · Turn ${userTurn}` : ''}`
+          : `${m.name || charName}${userTurn > 0 ? ` · Turn ${userTurn}` : ' · 프롤로그'}`;
+        const bodyHtml = renderPreparedBookTurnHtml(prepArr[i], stealthMode) || '<p></p>';
+        return `<div class="${m.role === 'user' ? 'ltb-user-block' : 'ltb-char-block'}" data-msg-idx="${m.index}"><div class="ltb-turn-tag">${escHtml(turnTag)}</div>${bodyHtml}</div>`;
+      }).join('');
+    };
+
+    const updateBookNavUI = () => {
+      if (!bookState?.el) return;
+      const root = bookState.el;
+      const prevBtn = root.querySelector('[data-ltb-act="prev"]');
+      const nextBtn = root.querySelector('[data-ltb-act="next"]');
+      const labelEl = root.querySelector('[data-ltb-part="page-label"]');
+      const rulerEl = root.querySelector('[data-ltb-part="ruler"]');
+      const rangeEl = root.querySelector('[data-ltb-part="jump-range"]');
+      const previewEl = root.querySelector('[data-ltb-part="jump-preview"]');
+      const cur = bookState.spreadIdx;
+      const totalSp = Math.max(1, bookState.totalSpreads);
+      const totalPg = Math.max(1, bookState.totalPages);
+      if (prevBtn) prevBtn.disabled = cur <= 0;
+      if (nextBtn) nextBtn.disabled = cur >= totalSp - 1;
+      if (labelEl) {
+        if (bookState.singlePage) {
+          labelEl.textContent = `${cur + 1} / ${totalSp}쪽`;
+        } else {
+          const leftP = cur * 2 + 1;
+          const rightP = Math.min(totalPg, leftP + 1);
+          labelEl.textContent = `${leftP === rightP ? leftP : `${leftP}-${rightP}`}쪽 (${cur + 1} / ${totalSp} 펼침)`;
+        }
+      }
+      if (rangeEl) {
+        rangeEl.max = String(totalSp);
+        rangeEl.value = String(cur + 1);
+      }
+      if (previewEl) previewEl.textContent = `${cur + 1} / ${totalSp} 펼침`;
+      if (rulerEl) {
+        const maxTicks = 40;
+        const count = Math.min(totalSp, maxTicks);
+        const activeTick = totalSp <= maxTicks
+          ? cur
+          : Math.round((cur / Math.max(1, totalSp - 1)) * (maxTicks - 1));
+        if (rulerEl._ltbTotal !== totalSp || (rulerEl.children?.length || 0) !== count) {
+          let html = '';
+          for (let t = 0; t < count; t += 1) {
+            const sp = totalSp <= maxTicks ? t : Math.round((t / Math.max(1, count - 1)) * (totalSp - 1));
+            html += `<div class="ltb-tick${t === activeTick ? ' is-active' : ''}" data-ltb-spread="${sp}"></div>`;
+          }
+          rulerEl.innerHTML = html;
+          rulerEl._ltbTotal = totalSp;
+          rulerEl._ltbActive = activeTick;
+        } else if (rulerEl._ltbActive !== activeTick) {
+          rulerEl.children[rulerEl._ltbActive]?.classList?.remove('is-active');
+          rulerEl.children[activeTick]?.classList?.add('is-active');
+          rulerEl._ltbActive = activeTick;
+        }
+      }
+    };
+
+    const goToBookSpread = (nextIdx, animate = false) => {
+      if (!bookState?.el) return null;
+      const totalSp = Math.max(1, bookState.totalSpreads);
+      const prev = bookState.spreadIdx;
+      const clamped = Math.max(0, Math.min(totalSp - 1, Math.trunc(Number(nextIdx) || 0)));
+      bookState.spreadIdx = clamped;
+      const vp = bookState.el.querySelector('[data-ltb-part="viewport"]');
+      if (vp) {
+        const colsPer = bookState.singlePage ? 1 : 2;
+        const measuredOff = Array.isArray(bookState.colOffsets) ? bookState.colOffsets[clamped * colsPer] : undefined;
+        const targetLeft = measuredOff !== undefined ? measuredOff : Math.round(clamped * (bookState.spreadStride || 0));
+        try { vp.scrollLeft = targetLeft; } catch (_) {}
+      }
+      const leaf = bookState.el.querySelector('[data-ltb-part="flip-leaf"]');
+      if (animate && leaf && clamped !== prev) {
+        if (bookState.flipTimer) { clearTimeout(bookState.flipTimer); bookState.flipTimer = null; }
+        leaf.classList?.remove?.('flip-next', 'flip-prev');
+        leaf.classList?.add?.(clamped > prev ? 'flip-next' : 'flip-prev');
+        bookState.flipTimer = setTimeout(() => {
+          if (bookState) bookState.flipTimer = null;
+          leaf.classList?.remove?.('flip-next', 'flip-prev');
+        }, 200);
+      }
+      updateBookNavUI();
+      return { ok: true, spreadIdx: bookState.spreadIdx, totalSpreads: totalSp, totalPages: bookState.totalPages };
+    };
+
+    const flipBookPage = (delta = 1) => {
+      if (!bookState) return { ok: false, reason: 'book_not_open' };
+      return goToBookSpread(bookState.spreadIdx + (Number(delta) < 0 ? -1 : 1), true);
+    };
+
+    const layoutBookSpreads = (jumpEnd = false) => {
+      if (!bookState?.el) return;
+      const root = bookState.el;
+      const frame = root.querySelector('[data-ltb-part="frame"]');
+      const vp = root.querySelector('[data-ltb-part="viewport"]');
+      const cols = root.querySelector('[data-ltb-part="columns"]');
+
+      const frameW = Number(frame?.clientWidth || 0);
+      const vpH = Number(vp?.clientHeight || 0);
+      if (frame && vp && cols && frameW >= 120 && vpH >= 120) {
+        const oldPad = cols.querySelector?.('#ltb-end-pad') || root.querySelector?.('#ltb-end-pad');
+        try { oldPad?.remove?.(); } catch (_) {}
+
+        const single = frameW < 700;
+        const colsPer = single ? 1 : 2;
+        const gap = single ? 32 : 76;
+        const margin = single ? 32 : 80;
+        const colW = Math.floor(Math.max(180, (frameW - margin - gap * (colsPer - 1)) / colsPer) / 4) * 4;
+        const evenW = colW * colsPer + gap * (colsPer - 1);
+        const vpCs = typeof getComputedStyle === 'function' ? getComputedStyle(vp) : null;
+        const vpPadY = vpCs ? ((parseFloat(vpCs.paddingTop) || 0) + (parseFloat(vpCs.paddingBottom) || 0)) : 24;
+        const colH = Math.max(160, Math.floor(vpH - (Number.isFinite(vpPadY) && vpPadY > 0 ? vpPadY : 24)));
+
+        bookState.singlePage = single;
+        frame.classList?.toggle?.('is-single', single);
+        if (vp.style) vp.style.width = `${evenW}px`;
+        if (cols.style) {
+          cols.style.width = `${evenW}px`;
+          cols.style.height = `${colH}px`;
+          cols.style.columnWidth = `${colW}px`;
+          cols.style.columnCount = String(colsPer);
+          cols.style.columnGap = `${gap}px`;
+          cols.style.columnFill = 'auto';
+        }
+
+        const theoStep = colW + gap;
+        const vpRect = typeof vp.getBoundingClientRect === 'function' ? vp.getBoundingClientRect() : null;
+        const measured = [];
+        const stepSamples = [];
+        const fullWidthSamples = [];
+        let maxContentCol = 0;
+        if (vpRect && typeof cols.querySelectorAll === 'function') {
+          cols.querySelectorAll('.ltb-char-block, .ltb-user-block').forEach((el) => {
+            const rects = el.getClientRects ? el.getClientRects() : (el.getBoundingClientRect ? [el.getBoundingClientRect()] : []);
+            for (let i = 0; i < rects.length; i += 1) {
+              const r = rects[i];
+              if (!r || r.width < 2 || r.height < 2) continue;
+              const absLeft = (r.left - vpRect.left) + (vp.scrollLeft || 0);
+              if (absLeft < -8) continue;
+              const cIdx = Math.round(absLeft / theoStep);
+              if (cIdx < 0) continue;
+              if (cIdx > maxContentCol) maxContentCol = cIdx;
+              if (Math.abs(r.width - colW) > 4) continue;
+              if (Math.abs(absLeft - cIdx * theoStep) > Math.max(4, cIdx * 0.15)) continue;
+              fullWidthSamples.push([cIdx, Math.max(0, Math.floor(absLeft))]);
+              if (cIdx >= 2) stepSamples.push(absLeft / cIdx);
+            }
+          });
+        }
+        let actualStep = theoStep;
+        if (stepSamples.length > 0) {
+          stepSamples.sort((a, b) => a - b);
+          const med = stepSamples[Math.floor(stepSamples.length / 2)];
+          if (Math.abs(med - theoStep) <= 0.75) actualStep = med;
+        }
+        for (let i = 0; i < fullWidthSamples.length; i += 1) {
+          const [cIdx, floored] = fullWidthSamples[i];
+          if (Math.abs(floored - cIdx * actualStep) <= 4) {
+            if (measured[cIdx] === undefined || floored < measured[cIdx]) measured[cIdx] = floored;
+          }
+        }
+        bookState.colOffsets = measured;
+        bookState.colStep = actualStep;
+        bookState.spreadStride = actualStep * colsPer;
+
+        const estFromWidth = Math.max(1, Math.ceil((Number(cols.scrollWidth || evenW) - 4) / actualStep));
+        const totalPages = Math.max(1, maxContentCol + 1, estFromWidth);
+        const totalSpreads = Math.max(1, Math.ceil(totalPages / colsPer));
+        bookState.totalPages = totalPages;
+        bookState.totalSpreads = totalSpreads;
+
+        const ownerDoc = root.ownerDocument || pluginDoc();
+        if (ownerDoc?.createElement && typeof cols.appendChild === 'function') {
+          if (!single && (totalPages % 2 === 1)) {
+            const pad = ownerDoc.createElement('div');
+            pad.id = 'ltb-end-pad';
+            pad.style.cssText = 'break-before:column;-webkit-column-break-before:always;height:1px;width:100%;pointer-events:none;';
+            cols.appendChild(pad);
+          } else if (Number(cols.scrollWidth || 0) < (totalSpreads - 1) * bookState.spreadStride + evenW - 2) {
+            const pad = ownerDoc.createElement('div');
+            pad.id = 'ltb-end-pad';
+            pad.style.cssText = 'width:100%;height:1px;pointer-events:none;';
+            cols.appendChild(pad);
+          }
+        }
+        bookState.hasMeasuredLayout = true;
+
+        let target = bookState.spreadIdx;
+        if (bookState.pendingJump !== null && bookState.pendingJump !== undefined) {
+          target = bookState.pendingJump === 'end' ? (totalSpreads - 1) : Number(bookState.pendingJump);
+          bookState.pendingJump = null;
+        } else if (jumpEnd) {
+          target = totalSpreads - 1;
+        }
+        goToBookSpread(target, false);
+        return;
+      }
+
+      // Headless / hidden-container fallback where clientWidth/scrollWidth are not measured yet.
+      bookState.singlePage = false;
+      bookState.colOffsets = [];
+      bookState.colStep = 420;
+      bookState.spreadStride = 840;
+      bookState.totalPages = Math.max(2, bookState.messageCount * 2);
+      bookState.totalSpreads = Math.max(1, Math.ceil(bookState.totalPages / 2));
+      const target = jumpEnd ? (bookState.totalSpreads - 1) : (
+        bookState.pendingJump === 'end' ? (bookState.totalSpreads - 1)
+          : (bookState.pendingJump !== null && bookState.pendingJump !== undefined ? Number(bookState.pendingJump) : bookState.spreadIdx)
+      );
+      goToBookSpread(target, false);
+    };
+
+    const scheduleBookLayout = (delayMs = 30) => {
+      if (!bookState || bookState.layoutTimer) return;
+      bookState.layoutTimer = setTimeout(() => {
+        if (!bookState) return;
+        bookState.layoutTimer = null;
+        layoutBookSpreads(false);
+      }, delayMs);
+    };
+
+    const collectLiveDomChatImages = async () => {
+      const doc = rootDoc || await ensureRootDocument().catch(() => null);
+      if (!doc) return [];
+      const readText = async (el) => {
+        if (!el) return '';
+        try {
+          if (typeof el.getTextContent === 'function') return String((await el.getTextContent()) || '');
+        } catch (_) {}
+        return String(el.textContent || '');
+      };
+      const readAttr = async (el, k) => {
+        if (!el) return '';
+        try {
+          if (typeof el.getAttribute === 'function') return String((await el.getAttribute(k)) || '');
+        } catch (_) {}
+        return '';
+      };
+      const extractStyleImgUrls = (styleStr) => {
+        const urls = [];
+        const rx = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)'"\s][^)'"]*?))\s*\)/gi;
+        let m;
+        while ((m = rx.exec(String(styleStr || ''))) !== null) {
+          const u = String(m[1] ?? m[2] ?? m[3] ?? '').trim();
+          if (!u || /\.(?:woff2?|ttf|otf|eot)(?:[?#].*)?$/i.test(u) || /^data:font\//i.test(u)) continue;
+          if (isSafeBookImgUrl(u)) urls.push(u);
+        }
+        return urls;
+      };
+      let chatEls = await unwrapArray(await doc.querySelectorAll?.('.default-chat-screen .risu-chat'));
+      if (!chatEls.length) {
+        chatEls = await unwrapArray(await doc.querySelectorAll?.('.default-chat-screen .chat-message-container'));
+      }
+      const out = [];
+      for (const el of chatEls) {
+        try {
+          const textNode = (await el.querySelector?.('.chattext')) || el;
+          const norm = (await readText(textNode)).replace(/\s+/g, '');
+          const urls = [];
+          const seenUrl = new Set();
+          const pushUrl = (u) => {
+            if (u && isSafeBookImgUrl(u) && !seenUrl.has(u)) { seenUrl.add(u); urls.push(u); }
+          };
+          const imgNodes = await unwrapArray(await textNode.querySelectorAll?.('img'));
+          for (const im of imgNodes) {
+            pushUrl(await readAttr(im, 'src') || String(im.src || ''));
+          }
+          const styledNodes = await unwrapArray(await textNode.querySelectorAll?.('[style*="url("], [style*="background-image"]'));
+          for (const sn of styledNodes) {
+            const stAttr = await readAttr(sn, 'style');
+            for (const u of extractStyleImgUrls(stAttr)) pushUrl(u);
+          }
+          if (norm.length >= 8 && urls.length) {
+            out.push({ norm, head: norm.slice(0, 32), tail: norm.slice(-28), urls });
+          }
+        } catch (_) {}
+      }
+      return out;
+    };
+
+    const hydrateBookPendingAssets = async () => {
+      const st = bookState;
+      if (!st || !st.el || normalizeStealthMode(config.stealth.mode) === 'hide') return;
+      const cols = st.el.querySelector?.('[data-ltb-part="columns"]');
+      if (!cols || typeof cols.querySelectorAll !== 'function') return;
+      const pendingNodes = Array.from(cols.querySelectorAll('[data-ltb-pending-ref]') || []);
+      if (!pendingNodes.length) return;
+      const mySeq = ++st.hydrateSeq;
+      const api = getHostApi();
+      let idx = 0;
+      let resolvedCount = 0;
+      const worker = async () => {
+        while (idx < pendingNodes.length) {
+          if (stopped || !bookState || bookState.hydrateSeq !== mySeq) return;
+          const node = pendingNodes[idx++];
+          const kind = node.getAttribute?.('data-ltb-pending-kind') || 'asset';
+          const ref = node.getAttribute?.('data-ltb-pending-ref') || '';
+          if (!ref) continue;
+          const url = kind === 'inlay'
+            ? await loadBookInlayUrl(ref, api)
+            : await loadBookAssetUrl(ref, api);
+          if (stopped || !bookState || bookState.hydrateSeq !== mySeq) return;
+          node.removeAttribute?.('data-ltb-pending-ref');
+          node.removeAttribute?.('data-ltb-pending-kind');
+          const isImgNode = String(node.tagName || '').toLowerCase() === 'img';
+          const wrapEl = isImgNode ? (node.closest?.('.ltb-img-wrap') || node.parentNode) : node;
+          const imgEl = isImgNode ? node : (node.querySelector?.('img.ltb-img') || node.querySelector?.('img'));
+          if (url && imgEl) {
+            imgEl.src = url;
+            resolvedCount += 1;
+            if (resolvedCount % 4 === 0) scheduleBookLayout(40);
+          } else if (isImgNode) {
+            try { node.style.display = 'none'; } catch (_) {}
+          } else if (wrapEl) {
+            try { wrapEl.style.display = 'none'; } catch (_) {}
+          }
+          if (wrapEl && !wrapEl.querySelector?.('[data-ltb-pending-ref]')) {
+            wrapEl.classList?.remove?.('is-loading');
+          }
+        }
+      };
+      const workers = [];
+      for (let w = 0; w < Math.min(4, pendingNodes.length); w += 1) workers.push(worker());
+      await Promise.all(workers);
+      if (!stopped && bookState && bookState.hydrateSeq === mySeq) {
+        layoutBookSpreads(false);
+      }
+    };
+
+    const closeBookReader = async () => {
+      if (!bookState) return true;
+      const st = bookState;
+      bookState = null;
+      st.hydrateSeq += 1;
+      if (st.flipTimer) clearTimeout(st.flipTimer);
+      if (st.layoutTimer) clearTimeout(st.layoutTimer);
+      for (const tid of st.layoutTimers || []) clearTimeout(tid);
+      if (st.resizeObserver) { try { st.resizeObserver.disconnect?.(); } catch (_) {} }
+      const doc = pluginDoc();
+      if (st.keyHandler) { try { doc?.removeEventListener?.('keydown', st.keyHandler, true); } catch (_) {} }
+      if (st.resizeHandler && typeof window !== 'undefined') { try { window.removeEventListener?.('resize', st.resizeHandler); } catch (_) {} }
+      if (st.imgLoadHandler && st.colsEl) { try { st.colsEl.removeEventListener?.('load', st.imgLoadHandler, true); } catch (_) {} }
+      try { st.el?.remove?.(); } catch (_) {}
+      if (doc && !doc.querySelector?.('.libra-ext-app-overlay')) {
+        try { await getHostApi()?.hideContainer?.(); } catch (_) {}
+      }
+      return true;
+    };
+
+    syncBookReaderAppearance = async (rebuildColumns = true) => {
+      if (!bookState?.el) return;
+      const root = bookState.el;
+      const paper = resolveEffectiveBookPaper();
+      bookState.paper = paper;
+      const sMode = normalizeStealthMode(config.stealth.mode);
+      root.setAttribute?.('data-paper', paper);
+      root.setAttribute?.('data-stealth', sMode);
+      const setCssVar = (k, v) => {
+        if (root.style?.setProperty) root.style.setProperty(k, v);
+        else if (root.style) root.style[k] = v;
+      };
+      if (paper === 'theme') {
+        const preset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
+        const sch = preset.scheme;
+        if (sch) {
+          setCssVar('--ltb-bg', sch.bgcolor || '#1e1f26');
+          setCssVar('--ltb-paper', preset.pageBg || sch.darkbg || sch.bgcolor || '#1e1f26');
+          setCssVar('--ltb-text', sch.textcolor || '#e8eaf0');
+          setCssVar('--ltb-sub', sch.textcolor2 || '#9aa2b3');
+          setCssVar('--ltb-border', sch.borderc || 'rgba(255,255,255,.15)');
+          setCssVar('--ltb-accent', config.theme.accentColor || '#8ab4f8');
+          setCssVar('--ltb-quote', config.theme.quoteColor || config.theme.accentColor || '#8ab4f8');
+        }
+      } else if (root.style?.removeProperty) {
+        ['--ltb-bg', '--ltb-paper', '--ltb-text', '--ltb-sub', '--ltb-border', '--ltb-accent', '--ltb-quote'].forEach(p => root.style.removeProperty(p));
+      } else if (root.style) {
+        ['--ltb-bg', '--ltb-paper', '--ltb-text', '--ltb-sub', '--ltb-border', '--ltb-accent', '--ltb-quote'].forEach(p => { delete root.style[p]; });
+      }
+      if (root.style) {
+        setCssVar('--ltb-fsize', `${config.theme.fontSize || 16}px`);
+        setCssVar('--ltb-lh', String(config.theme.lineHeight || 1.9));
+        setCssVar('--ltb-font', resolveEffectiveBookFontStack());
+        const maxH = config.layout.assetFit === 'compact'
+          ? `${Math.max(160, Math.round((360 * (Number(config.layout.assetScale) || 100)) / 100))}px`
+          : 'min(44vh,420px)';
+        setCssVar('--ltb-img-max-h', maxH);
+      }
+      const fontSel = root.querySelector('[data-ltb-part="font-select"]');
+      if (fontSel) fontSel.value = config.layout.bookFont || 'auto';
+      const stealthBtn = root.querySelector('[data-ltb-act="stealth"]');
+      if (stealthBtn) {
+        stealthBtn.textContent = sMode === 'blur' ? '🌫️ 흐림' : (sMode === 'hide' ? '🙈 감춤' : '🖼️ 표시');
+        stealthBtn.classList?.toggle?.('is-active', sMode !== 'off');
+      }
+      const paperBtn = root.querySelector('[data-ltb-act="paper"]');
+      if (paperBtn) {
+        paperBtn.textContent = paper === 'night' ? '🌙 다크' : (paper === 'theme' ? '🎨 테마' : '📄 세피아');
+      }
+      const fsizeEl = root.querySelector('[data-ltb-part="fsize"]');
+      if (fsizeEl) fsizeEl.textContent = `${config.theme.fontSize}px`;
+      const cols = root.querySelector('[data-ltb-part="columns"]');
+      if (rebuildColumns && Array.isArray(bookState.messages)) {
+        if (sMode !== 'hide' && Array.isArray(bookState.preparedTurns)) {
+          await preloadBookAssetsForTurnData(bookState.preparedTurns, 24, 240);
+        }
+        if (!bookState || bookState.el !== root) return;
+        const nextColsHtml = buildBookColumnsHtml(bookState.messages, bookState.charName, sMode, bookState.preparedTurns, bookState.bookCtx);
+        if (cols) {
+          cols.innerHTML = nextColsHtml;
+        } else if (typeof bookState.renderShellHtml === 'function') {
+          root.innerHTML = bookState.renderShellHtml(nextColsHtml, sMode, paper);
+        }
+        layoutBookSpreads(false);
+        if (sMode !== 'hide') void hydrateBookPendingAssets();
+      } else if (!rebuildColumns) {
+        layoutBookSpreads(false);
+      }
+    };
+
+    const renderBookOverlayHtml = ({ charName, chatName, messageCount, paper, sMode, fontSize, bookFont, columnsHtml }) => {
+      const paperLabel = paper === 'night' ? '🌙 다크' : (paper === 'theme' ? '🎨 테마' : '📄 세피아');
+      const stealthLabel = sMode === 'blur' ? '🌫️ 흐림' : (sMode === 'hide' ? '🙈 감춤' : '🖼️ 표시');
+      const curBookFont = bookFont || 'auto';
+      const fontOptionsHtml = [
+        `<option value="auto"${curBookFont === 'auto' ? ' selected' : ''}>글꼴: 테마 따름</option>`,
+        ...Object.entries(FONT_STACKS)
+          .filter(([k]) => k !== 'inherit')
+          .map(([k, f]) => `<option value="${escHtml(k)}"${curBookFont === k ? ' selected' : ''}>${escHtml(f.shortLabel || f.label)}</option>`),
+      ].join('');
+      return `<style>${BOOK_READER_CSS}</style>
+        <div class="ltb-hdr">
+          <div class="ltb-titlewrap">
+            <span>📖</span>
+            <div style="min-width:0">
+              <div class="ltb-title">${escHtml(charName)} · 두 쪽 종이책 뷰어</div>
+              <div class="ltb-sub">${escHtml(chatName)} · ${messageCount}개 메시지</div>
+            </div>
+          </div>
+          <div class="ltb-ctrls">
+            <button type="button" class="ltb-btn" data-ltb-act="paper" title="종이 톤 전환 (세피아/다크/현재 테마)">${paperLabel}</button>
+            <button type="button" class="ltb-btn${sMode !== 'off' ? ' is-active' : ''}" data-ltb-act="stealth" title="에셋 표시 / 흐림 / 감춤 전환">${stealthLabel}</button>
+            <select class="ltb-select" data-ltb-part="font-select" aria-label="두 쪽 보기 글꼴" title="두 쪽 보기 글꼴">${fontOptionsHtml}</select>
+            <button type="button" class="ltb-btn" data-ltb-act="fs-dec" aria-label="글자 작게">A-</button>
+            <span data-ltb-part="fsize" style="font-size:11.5px;color:var(--ltb-sub);min-width:34px;text-align:center">${fontSize}px</span>
+            <button type="button" class="ltb-btn" data-ltb-act="fs-inc" aria-label="글자 크게">A+</button>
+            <button type="button" class="ltb-btn" data-ltb-act="studio" title="테마 스튜디오 설정">⚙️</button>
+            <button type="button" class="ltb-btn" data-ltb-act="close" title="닫기 (Esc)">✕ 닫기</button>
+          </div>
+        </div>
+        <div class="ltb-shell">
+          <div class="ltb-frame" data-ltb-part="frame">
+            <div class="ltb-tap ltb-tap-left" data-ltb-act="prev" title="이전 쪽"></div>
+            <div class="ltb-tap ltb-tap-right" data-ltb-act="next" title="다음 쪽"></div>
+            <div class="ltb-viewport" data-ltb-part="viewport">
+              <div class="ltb-columns" data-ltb-part="columns">${columnsHtml}</div>
+            </div>
+            <div class="ltb-flip-leaf" data-ltb-part="flip-leaf"></div>
+          </div>
+          <div class="ltb-jump-bar" data-ltb-part="jump-bar" style="display:none">
+            <div class="ltb-jump-head"><span>쪽수 이동</span><span data-ltb-part="jump-preview">1 / 1 펼침</span></div>
+            <input type="range" data-ltb-part="jump-range" min="1" max="1" value="1" style="width:100%;accent-color:var(--ltb-accent);cursor:pointer">
+            <div class="ltb-jump-row">
+              <button type="button" class="ltb-btn" data-ltb-act="jump-first">처음</button>
+              <input type="number" class="ltb-inp" data-ltb-part="jump-inp" min="1" placeholder="쪽수">
+              <button type="button" class="ltb-btn primary" data-ltb-act="jump-go">이동</button>
+              <button type="button" class="ltb-btn" data-ltb-act="jump-last">끝</button>
+            </div>
+          </div>
+          <div class="ltb-reply" data-ltb-part="reply-bar">
+            <textarea class="ltb-inp" rows="1" data-ltb-part="reply-input" placeholder="장면을 이어갈 입력을 적어 전송하세요..." style="resize:none"></textarea>
+            <button type="button" class="ltb-btn primary" data-ltb-act="send-reply">전송</button>
+          </div>
+          <div class="ltb-nav">
+            <button type="button" class="ltb-btn" data-ltb-act="prev">◀ 이전</button>
+            <button type="button" class="ltb-btn" data-ltb-act="toggle-jump" title="쪽수 이동"><span data-ltb-part="page-label">1 / 1쪽</span> ▾</button>
+            <button type="button" class="ltb-btn" data-ltb-act="next">다음 ▶</button>
+          </div>
+          <div class="ltb-ruler" data-ltb-part="ruler"></div>
+        </div>`;
+    };
+
+    const openBookReader = async (opts = {}) => {
+      if (stopped) return { ok: false, reason: 'stopped' };
+      try { await sdk.ui.closeApp?.(); } catch (_) {}
+      await closeBookReader();
+      const bookCtx = await readActiveChatForBook();
+      const { charName, chatName, messages } = bookCtx;
+      const preparedTurns = buildBookPreparedTurns(messages, bookCtx);
+      if (preparedTurns.some(p => !p.imgs.length)) {
+        const domImgs = await collectLiveDomChatImages().catch(() => []);
+        if (domImgs.length) {
+          for (let ti = 0; ti < preparedTurns.length; ti += 1) {
+            const prep = preparedTurns[ti];
+            if (prep.imgs.length) continue;
+            const normTurn = String(prep.cleanText || '').replace(/\s+/g, '');
+            if (normTurn.length < 12) continue;
+            const hit = domImgs.find((d) => {
+              const kh = normTurn.slice(0, 24);
+              const kt = normTurn.slice(-24);
+              return (kh.length >= 12 && d.norm.includes(kh))
+                || (kt.length >= 12 && d.norm.includes(kt))
+                || (d.head.length >= 12 && normTurn.includes(d.head));
+            });
+            if (hit && hit.urls.length) {
+              const tokens = hit.urls.map((u) => {
+                const idx = prep.imgs.length;
+                prep.imgs.push({ kind: 'url', ref: u, assetPath: '', alt: '' });
+                return `\uE000LTBIMG_${idx}\uE001`;
+              });
+              prep.cleanText = `${prep.cleanText ? `${prep.cleanText}\n\n` : ''}${tokens.join('\n')}`;
+            }
+          }
+        }
+      }
+      const paper = opts.paper || resolveEffectiveBookPaper();
+      if (opts.paper && ['auto', 'sepia', 'night', 'theme'].includes(opts.paper)) {
+        config.layout.bookPaper = opts.paper;
+      }
+      const sMode = normalizeStealthMode(config.stealth.mode);
+      if (sMode !== 'hide') {
+        await preloadBookAssetsForTurnData(preparedTurns, 24, 260);
+      }
+      const columnsHtml = buildBookColumnsHtml(messages, charName, sMode, preparedTurns, bookCtx);
+      const doc = pluginDoc();
+      if (!doc) {
+        return {
+          ok: true,
+          headless: true,
+          charName,
+          chatName,
+          messageCount: messages.length,
+          paper,
+          stealthMode: sMode,
+          columnsHtml,
+        };
+      }
+
+      const wrap = doc.createElement('div');
+      wrap.id = BOOK_OVERLAY_ID;
+      wrap.setAttribute('role', 'dialog');
+      wrap.setAttribute('aria-modal', 'true');
+      wrap.setAttribute('aria-label', 'LIBRA 두 쪽 종이책 뷰어');
+      wrap.setAttribute('data-paper', paper);
+      wrap.setAttribute('data-stealth', sMode);
+      const renderShellHtml = (colsHtml, curStealth = sMode, curPaper = paper) => renderBookOverlayHtml({
+        charName,
+        chatName,
+        messageCount: messages.length,
+        paper: curPaper,
+        sMode: curStealth,
+        fontSize: config.theme.fontSize,
+        bookFont: config.layout.bookFont,
+        columnsHtml: colsHtml,
+      });
+      wrap.innerHTML = renderShellHtml(columnsHtml, sMode, paper);
+
+      bookState = {
+        el: wrap,
+        renderShellHtml,
+        paper,
+        spreadIdx: 0,
+        pendingJump: opts.spread !== undefined ? Number(opts.spread) : 'end',
+        hasMeasuredLayout: false,
+        colOffsets: [],
+        totalPages: 1,
+        totalSpreads: 1,
+        singlePage: false,
+        colStep: 420,
+        spreadStride: 840,
+        charName,
+        chatName,
+        messages,
+        preparedTurns,
+        bookCtx,
+        messageCount: messages.length,
+        hydrateSeq: 0,
+        flipTimer: null,
+        layoutTimer: null,
+        layoutTimers: [],
+        resizeObserver: null,
+        keyHandler: null,
+        resizeHandler: null,
+        colsEl: null,
+        imgLoadHandler: null,
+      };
+
+      wrap.addEventListener('click', async (ev) => {
+        const t = ev?.target;
+        const reveal = t?.closest?.('[data-ltb-reveal]');
+        if (reveal && normalizeStealthMode(config.stealth.mode) === 'blur') {
+          reveal.classList?.toggle?.('is-revealed');
+          return;
+        }
+        const tick = t?.closest?.('[data-ltb-spread]');
+        if (tick) {
+          goToBookSpread(Number(tick.getAttribute('data-ltb-spread')), true);
+          return;
+        }
+        const actEl = t?.closest?.('[data-ltb-act]');
+        const act = actEl?.getAttribute?.('data-ltb-act') || '';
+        if (!act) return;
+        if (act === 'close') { await closeBookReader(); return; }
+        if (act === 'prev') { flipBookPage(-1); return; }
+        if (act === 'next') { flipBookPage(1); return; }
+        if (act === 'paper') {
+          const order = ['sepia', 'night', 'theme'];
+          const curP = resolveEffectiveBookPaper();
+          const nextP = order[(order.indexOf(curP) + 1) % order.length];
+          config.layout.bookPaper = nextP;
+          await saveConfig();
+          await syncBookReaderAppearance(false);
+          return;
+        }
+        if (act === 'stealth') { await cycleStealthMode(); return; }
+        if (act === 'fs-dec' || act === 'fs-inc') {
+          const delta = act === 'fs-inc' ? 1 : -1;
+          config.theme.fontSize = Math.max(12, Math.min(22, Number(config.theme.fontSize || 16) + delta));
+          await saveConfig();
+          await upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
+          await syncBookReaderAppearance(false);
+          return;
+        }
+        if (act === 'studio') {
+          await closeBookReader();
+          await openStudio();
+          return;
+        }
+        if (act === 'toggle-jump') {
+          const jb = wrap.querySelector('[data-ltb-part="jump-bar"]');
+          if (jb) jb.style.display = jb.style.display === 'none' ? 'flex' : 'none';
+          return;
+        }
+        if (act === 'jump-first') { goToBookSpread(0, false); return; }
+        if (act === 'jump-last') { goToBookSpread(bookState.totalSpreads - 1, false); return; }
+        if (act === 'jump-go') {
+          const inp = wrap.querySelector('[data-ltb-part="jump-inp"]');
+          const page = Math.max(1, Math.min(bookState.totalPages, Math.trunc(Number(actEl?.getAttribute?.('data-page') || inp?.value || 1) || 1)));
+          const sp = bookState.singlePage ? page - 1 : Math.floor((page - 1) / 2);
+          goToBookSpread(sp, false);
+          const jb = wrap.querySelector('[data-ltb-part="jump-bar"]');
+          if (jb) jb.style.display = 'none';
+          return;
+        }
+        if (act === 'send-reply') {
+          const rInp = wrap.querySelector('[data-ltb-part="reply-input"]');
+          const rawAttr = actEl?.getAttribute?.('data-text');
+          const text = String(rawAttr !== null && rawAttr !== undefined ? rawAttr : (rInp?.value ?? '')).trim();
+          const api = getHostApi();
+          if (typeof api?.sendChat === 'function') {
+            await api.sendChat(text);
+            if (rInp) rInp.value = '';
+          }
+        }
+      });
+
+      const sendBookReply = async (overrideText = '') => {
+        const rInp = wrap.querySelector('[data-ltb-part="reply-input"]');
+        const text = String(overrideText || (rInp?.value ?? '')).trim();
+        const api = getHostApi();
+        if (typeof api?.sendChat === 'function') {
+          await api.sendChat(text);
+          if (rInp) rInp.value = '';
+        }
+      };
+
+      wrap.addEventListener('keydown', (ev) => {
+        const part = ev?.target?.getAttribute?.('data-ltb-part') || ev?.target?.dataset?.ltbPart || '';
+        if (part !== 'reply-input') return;
+        if (ev?.key === 'Enter' && !ev?.shiftKey && !ev?.isComposing) {
+          ev?.preventDefault?.();
+          void sendBookReply(ev?.target?.value ?? '');
+        }
+      });
+
+      wrap.addEventListener('change', async (ev) => {
+        const part = ev?.target?.getAttribute?.('data-ltb-part') || ev?.target?.dataset?.ltbPart || '';
+        if (part !== 'font-select') return;
+        const val = String(ev?.target?.value || 'auto');
+        config.layout.bookFont = (val === 'auto' || FONT_STACKS[val]) ? val : 'auto';
+        await saveConfig();
+        await syncBookReaderAppearance(false);
+      });
+
+      const rangeEl = wrap.querySelector('[data-ltb-part="jump-range"]');
+      if (rangeEl) {
+        rangeEl.addEventListener('input', (ev) => {
+          const sp = Math.max(0, Math.min((bookState?.totalSpreads || 1) - 1, Number(ev?.target?.value || 1) - 1));
+          goToBookSpread(sp, false);
+        });
+      }
+
+      let swipeStartX = null;
+      let swipeStartY = null;
+      const frameEl = wrap.querySelector('[data-ltb-part="frame"]');
+      if (frameEl) {
+        frameEl.addEventListener('pointerdown', (ev) => {
+          swipeStartX = Number(ev?.clientX ?? 0);
+          swipeStartY = Number(ev?.clientY ?? 0);
+        });
+        frameEl.addEventListener('pointerup', (ev) => {
+          if (swipeStartX === null) return;
+          const dx = Number(ev?.clientX ?? 0) - swipeStartX;
+          const dy = Number(ev?.clientY ?? 0) - swipeStartY;
+          swipeStartX = null;
+          swipeStartY = null;
+          if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+            flipBookPage(dx < 0 ? 1 : -1);
+          }
+        });
+      }
+
+      const keyHandler = (ev) => {
+        if (!bookState) return;
+        const tag = String(ev?.target?.tagName || '').toLowerCase();
+        if (ev?.key === 'Escape') { void closeBookReader(); return; }
+        if (tag === 'textarea' || tag === 'input') return;
+        if (ev?.key === 'ArrowRight' || ev?.key === 'PageDown' || ev?.key === ' ') { flipBookPage(1); }
+        else if (ev?.key === 'ArrowLeft' || ev?.key === 'PageUp') { flipBookPage(-1); }
+        else if (ev?.key === 'Home') { goToBookSpread(0, false); }
+        else if (ev?.key === 'End') { goToBookSpread(bookState.totalSpreads - 1, false); }
+      };
+      bookState.keyHandler = keyHandler;
+      try { doc.addEventListener('keydown', keyHandler, true); } catch (_) {}
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        bookState.resizeHandler = () => layoutBookSpreads(false);
+        try { window.addEventListener('resize', bookState.resizeHandler); } catch (_) {}
+      }
+      const colsEl = wrap.querySelector?.('[data-ltb-part="columns"]') || null;
+      bookState.colsEl = colsEl;
+      if (colsEl && typeof colsEl.addEventListener === 'function') {
+        bookState.imgLoadHandler = (ev) => {
+          if (String(ev?.target?.tagName || '').toLowerCase() === 'img') scheduleBookLayout(30);
+        };
+        try { colsEl.addEventListener('load', bookState.imgLoadHandler, true); } catch (_) {}
+      }
+      if (frameEl && typeof ResizeObserver === 'function') {
+        try {
+          bookState.resizeObserver = new ResizeObserver(() => scheduleBookLayout(20));
+          bookState.resizeObserver.observe(frameEl);
+        } catch (_) {}
+      }
+
+      doc.body.appendChild(wrap);
+      await syncBookReaderAppearance(false);
+      // Reveal the fullscreen container BEFORE measuring columns so clientWidth/clientHeight are non-zero.
+      try { await getHostApi()?.showContainer?.('fullscreen'); } catch (_) {}
+      if (!bookState || bookState.el !== wrap) return { ok: false, reason: 'closed' };
+
+      layoutBookSpreads(opts.spread === undefined);
+      if (opts.spread !== undefined) goToBookSpread(Number(opts.spread), false);
+      if (sMode !== 'hide') void hydrateBookPendingAssets();
+
+      const settlePass = () => {
+        if (!bookState || bookState.el !== wrap) return;
+        layoutBookSpreads(false);
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        try { requestAnimationFrame(() => requestAnimationFrame(settlePass)); } catch (_) {}
+      }
+      bookState.layoutTimers.push(setTimeout(settlePass, 60));
+      bookState.layoutTimers.push(setTimeout(settlePass, 220));
+      return {
+        ok: true,
+        charName,
+        chatName,
+        messageCount: messages.length,
+        spreadIdx: bookState.spreadIdx,
+        totalSpreads: bookState.totalSpreads,
+        totalPages: bookState.totalPages,
+        paper: bookState.paper,
+      };
     };
 
     // ── 4. LibraLink Studio UI Rendering ──
@@ -2704,15 +5115,15 @@
       </button>`;
     }).join('');
 
-    const rangeGaugeHtml = ({ label, action, path, min, max, step, value, unit = '' }) => `
-      <div class="ts-field ext-gauge" data-ext-gauge-box="1">
+    const rangeGaugeHtml = ({ label, action, path, min, max, step, value, unit = '', liveItem = false }) => `
+      <div class="ts-field ext-gauge" data-ext-gauge-box="1"${liveItem ? ' data-ts-live-item="1"' : ''}>
         <div class="ts-field-lbl"><span>${escHtml(label)}</span><strong><span data-ext-gauge-num="1">${escHtml(value)}</span>${escHtml(unit)}</strong></div>
         <input class="ts-range" type="range" min="${min}" max="${max}" step="${step}" value="${escHtml(value)}" data-ext-change="${escHtml(action)}" data-path="${escHtml(path)}">
       </div>
     `;
 
-    const switchRowHtml = (title, caption, action, path, checked) => `
-      <label class="ts-switch-row">
+    const switchRowHtml = (title, caption, action, path, checked, liveItem = false) => `
+      <label class="ts-switch-row"${liveItem ? ' data-ts-live-item="1"' : ''}>
         <span>${escHtml(title)}${caption ? `<small>${escHtml(caption)}</small>` : ''}</span>
         <input type="checkbox" data-ext-change="${escHtml(action)}" data-path="${escHtml(path)}"${checked ? ' checked' : ''}>
       </label>
@@ -2725,8 +5136,8 @@
       return `<div class="ts-wrap">
         ${permBanner}
         <div class="ext-app-card">
-          <h4>🎨 RisuAI 메인 화면 테마 프리셋 (10종)</h4>
-          <p class="ext-app-sub" style="margin:0 0 12px">원래 RisuAI 채팅창과 봇 메뉴를 유지한 채 공홈 위장·EPUB 종이책·감성 다크 스킨을 적용합니다.</p>
+          <h4>🎨 RisuAI 메인 화면 테마 프리셋 (${Object.keys(PRESETS).length}종)</h4>
+          <p class="ext-app-sub" style="margin:0 0 12px">원래 RisuAI 채팅창과 봇 메뉴를 유지한 채 공홈 위장·EPUB 전자책·감성 다크 스킨을 적용합니다.</p>
           <div class="ts-presets">${renderPresetCardsHtml()}</div>
         </div>
       </div>`;
@@ -2747,34 +5158,44 @@
         <div class="ext-app-card">
           <h4>📐 타이포그래피 · 말풍선 스타일</h4>
           <div class="ts-grid">
-            <div class="ts-field">
+            <div class="ts-field" data-ts-live-item="1">
               <div class="ts-field-lbl"><span>메시지 레이아웃</span></div>
               <select class="ext-app-select" data-ext-change="ts-field" data-path="theme.bubbleStyle">
                 ${bubbles.map(([v, lbl]) => `<option value="${v}"${t.bubbleStyle === v ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}
               </select>
             </div>
-            <div class="ts-field">
+            <div class="ts-field" data-ts-live-item="1">
               <div class="ts-field-lbl"><span>기본 시스템 글꼴</span></div>
               <select class="ext-app-select" data-ext-change="ts-field" data-path="theme.fontFamily">
                 ${Object.entries(FONT_STACKS).map(([k, f]) => `<option value="${k}"${t.fontFamily === k ? ' selected' : ''}>${escHtml(f.label)}</option>`).join('')}
               </select>
             </div>
-            ${rangeGaugeHtml({ label: '본문 최대 너비', action: 'ts-field', path: 'theme.chatMaxWidth', min: 580, max: 1160, step: 20, value: t.chatMaxWidth, unit: 'px' })}
-            ${rangeGaugeHtml({ label: '글자 크기', action: 'ts-field', path: 'theme.fontSize', min: 13, max: 21, step: 1, value: t.fontSize, unit: 'px' })}
-            ${rangeGaugeHtml({ label: '줄 간격', action: 'ts-field', path: 'theme.lineHeight', min: 1.3, max: 2.3, step: 0.05, value: t.lineHeight })}
-            ${rangeGaugeHtml({ label: '말풍선 둥글기', action: 'ts-field', path: 'theme.bubbleRadius', min: 0, max: 28, step: 1, value: t.bubbleRadius, unit: 'px' })}
+            ${rangeGaugeHtml({ label: '본문 최대 너비', action: 'ts-field', path: 'theme.chatMaxWidth', min: 580, max: 1160, step: 20, value: t.chatMaxWidth, unit: 'px', liveItem: true })}
+            ${rangeGaugeHtml({ label: '글자 크기', action: 'ts-field', path: 'theme.fontSize', min: 13, max: 21, step: 1, value: t.fontSize, unit: 'px', liveItem: true })}
+            ${rangeGaugeHtml({ label: '줄 간격', action: 'ts-field', path: 'theme.lineHeight', min: 1.3, max: 2.3, step: 0.05, value: t.lineHeight, liveItem: true })}
+            ${rangeGaugeHtml({ label: '말풍선 둥글기', action: 'ts-field', path: 'theme.bubbleRadius', min: 0, max: 28, step: 1, value: t.bubbleRadius, unit: 'px', liveItem: true })}
           </div>
         </div>
         <div class="ext-app-card">
           <h4>🎛️ 화면 배치 옵션</h4>
-          ${switchRowHtml('문단 양쪽 정렬', '서술 문단을 책처럼 좌우 균등 정렬합니다.', 'ts-field', 'theme.justifyText', t.justifyText)}
-          ${switchRowHtml('입력창을 중앙 캡슐 도크 형태로 변환', '공홈 AI 챗봇처럼 둥근 플로팅 입력창을 적용합니다.', 'ts-field', 'layout.floatingCapsuleInput', l.floatingCapsuleInput)}
-          ${switchRowHtml('젠(Zen) 집중 모드 — 사이드바 숨김', '사이드바를 감추고 본문에만 집중합니다.', 'ts-field', 'layout.zenMode', l.zenMode)}
-          ${switchRowHtml('사이드바 좌↔우 반전 배치', '채팅 목록 사이드바를 오른쪽으로 옮깁니다.', 'ts-field', 'layout.sidebarRight', l.sidebarRight)}
-          ${switchRowHtml('메시지 수정/삭제 버튼 호버 시에만 표시', '평소엔 버튼을 흐리게 숨겨 읽기 몰입감을 높입니다.', 'ts-field', 'layout.hoverActionsOnly', l.hoverActionsOnly)}
-          ${switchRowHtml('화자 이름 작게', '메시지 위 이름을 작게 줄여 본문을 더 보여 줍니다.', 'ts-field', 'layout.compactHeaders', l.compactHeaders)}
+          ${switchRowHtml('문단 양쪽 정렬', '서술 문단을 책처럼 좌우 균등 정렬합니다.', 'ts-field', 'theme.justifyText', t.justifyText, true)}
+          ${switchRowHtml('입력창을 중앙 캡슐 도크 형태로 변환', '공홈 AI 챗봇처럼 둥근 플로팅 입력창을 적용합니다.', 'ts-field', 'layout.floatingCapsuleInput', l.floatingCapsuleInput, true)}
+          ${switchRowHtml('젠(Zen) 집중 모드 — 사이드바 숨김', '사이드바를 감추고 본문에만 집중합니다.', 'ts-field', 'layout.zenMode', l.zenMode, true)}
+          ${switchRowHtml('사이드바 좌↔우 반전 배치', '채팅 목록 사이드바를 오른쪽으로 옮깁니다.', 'ts-field', 'layout.sidebarRight', l.sidebarRight, true)}
+          ${switchRowHtml('메시지 수정/삭제 버튼 호버 시에만 표시', '평소엔 버튼을 흐리게 숨겨 읽기 몰입감을 높입니다.', 'ts-field', 'layout.hoverActionsOnly', l.hoverActionsOnly, true)}
+          ${switchRowHtml('화자 이름 작게', '메시지 위 이름을 작게 줄여 본문을 더 보여 줍니다.', 'ts-field', 'layout.compactHeaders', l.compactHeaders, true)}
+          <div class="ts-grid" style="margin-top:12px">
+            <div class="ts-field" data-ts-live-item="1">
+              <div class="ts-field-lbl"><span>에셋(삽화) 크기 맞춤</span></div>
+              <select class="ext-app-select" data-ext-change="ts-field" data-path="layout.assetFit">
+                <option value="original"${l.assetFit !== 'compact' ? ' selected' : ''}>✂️ 봇 원본 크기</option>
+                <option value="compact"${l.assetFit === 'compact' ? ' selected' : ''}>📐 화면에 맞게 축소</option>
+              </select>
+            </div>
+            ${rangeGaugeHtml({ label: '에셋 최대 크기 비율', action: 'ts-field', path: 'layout.assetScale', min: 50, max: 150, step: 10, value: l.assetScale ?? 100, unit: '%', liveItem: true })}
+          </div>
         </div>
-        <div class="ext-app-card" data-ext-form="css">
+        <div class="ext-app-card" data-ext-form="css" data-ts-live-hide="1">
           <h4>✨ 추가 커스텀 CSS</h4>
           <textarea class="ts-area" name="customCSS" data-ext-change="ts-field" data-path="theme.customCSS" placeholder="/* 원하는 CSS 규칙을 직접 추가하세요 */">${escHtml(t.customCSS || '')}</textarea>
           <div class="ts-actions">
@@ -2786,13 +5207,31 @@
 
     const uxTabHtml = () => {
       const s = config.stealth;
+      const sMode = normalizeStealthMode(s.mode);
       const l = config.layout;
       const a = config.antiFlicker;
       return `<div class="ts-wrap">
+        <div class="ext-app-card" data-ext-form="stealth-cfg">
+          <h4>🕶️ 3단계 외출용 에셋 스텔스</h4>
+          <p class="ext-app-sub" style="margin:0 0 10px">이미지 태그뿐 아니라 인라인 <code>background: url(...)</code>·봇 <code>&lt;style&gt;</code> 배경·아바타까지 함께 제어합니다.</p>
+          <div class="ts-actions" style="margin:0 0 10px">
+            <button type="button" class="ext-app-btn${sMode === 'off' ? ' is-active' : ''}" data-ext-action="ts-stealth-mode" data-mode="off">🖼️ 표시 (꺼짐)</button>
+            <button type="button" class="ext-app-btn${sMode === 'blur' ? ' is-active' : ''}" data-ext-action="ts-stealth-mode" data-mode="blur">🌫️ 가리기 (흐림)</button>
+            <button type="button" class="ext-app-btn${sMode === 'hide' ? ' is-active' : ''}" data-ext-action="ts-stealth-mode" data-mode="hide">🙈 감추기 (완전 숨김)</button>
+          </div>
+          ${switchRowHtml('흐림 모드에서 마우스 올리면 원본 보기', '가리기(흐림) 상태일 때 이미지에 마우스를 올리면 일시적으로 선명하게 보여 줍니다.', 'ts-field', 'stealth.hoverReveal', s.hoverReveal !== false)}
+          ${switchRowHtml('봇 스타일(<style>) 배경 이미지 자동 감지·차단', '봇이 CSS 클래스 background-image / url()로 띄우는 배경·CG·스탠딩도 자동으로 찾아 숨깁니다.', 'ts-field', 'stealth.scanBotStyles', s.scanBotStyles !== false)}
+          <div style="margin-top:10px">
+            <div class="ts-field-lbl" style="margin-bottom:6px"><span>추가로 숨길 CSS 선택자 (쉼표/줄바꿈 구분)</span></div>
+            <textarea class="ts-area" name="customSelectors" style="min-height:56px" data-ext-change="ts-field" data-path="stealth.customSelectors" placeholder=".my-custom-cg, #special-banner">${escHtml(s.customSelectors || '')}</textarea>
+            <div class="ts-actions">
+              <button type="button" class="ext-app-btn primary" data-ext-action="ts-save-stealth-selectors">선택자 적용</button>
+            </div>
+          </div>
+        </div>
         <div class="ext-app-card">
-          <h4>🕶️ 스텔스 · 플로팅 바 · 깜빡임 완화</h4>
-          ${switchRowHtml('외출용 에셋 가리기 (스텔스)', '채팅 본문 이미지/비디오를 숨기고 아바타를 깔끔한 AI 원형 배지로 치환합니다.', 'ts-field', 'stealth.enabled', s.mode !== 'off')}
-          ${switchRowHtml('상단 드래그·자동 최소화 미니 바 표시', '화면 상단에 빠른 스텔스/집중/테마 전환 미니 바를 띄웁니다.', 'ts-field', 'layout.showFloatingTopBar', l.showFloatingTopBar)}
+          <h4>🎛️ 플로팅 바 · 깜빡임 완화</h4>
+          ${switchRowHtml('상단 드래그·자동 최소화 미니 바 표시', useDockWidget() ? 'LIBRA 대시보드(🎛)에 빠른 스텔스·집중·두 쪽 보기·테마 위젯을 표시합니다. (구버전 본체에서는 상단 미니 바로 표시)' : '화면 상단에 빠른 스텔스/집중/두 쪽 보기/테마 전환 미니 바를 띄웁니다.', 'ts-field', 'layout.showFloatingTopBar', l.showFloatingTopBar)}
           ${switchRowHtml('다시 그릴 때 높이 고정', 'RisuAI가 메시지를 다시 그리는 동안 높이를 잠시 고정해 스크롤 튐과 깜빡임을 줄입니다.', 'ts-field', 'antiFlicker.enabled', a.enabled)}
           <div class="ts-grid" style="margin-top:12px">
             ${rangeGaugeHtml({ label: '미니 바 자동 최소화 대기 (초)', action: 'ts-field', path: 'layout.autoMinimizeSec', min: 2, max: 15, step: 1, value: l.autoMinimizeSec, unit: '초' })}
@@ -2827,17 +5266,161 @@
         case 'layout.sidebarRight': config.layout.sidebarRight = bool; break;
         case 'layout.hoverActionsOnly': config.layout.hoverActionsOnly = bool; break;
         case 'layout.compactHeaders': config.layout.compactHeaders = bool; break;
+        case 'layout.assetFit': config.layout.assetFit = rawValue === 'compact' ? 'compact' : 'original'; break;
+        case 'layout.assetScale': if (Number.isFinite(num)) config.layout.assetScale = Math.max(50, Math.min(150, Math.round(num))); break;
+        case 'layout.bookPaper': if (['auto', 'sepia', 'night', 'theme'].includes(String(rawValue))) config.layout.bookPaper = String(rawValue); break;
+        case 'layout.bookFont': if (rawValue === 'auto' || FONT_STACKS[rawValue]) config.layout.bookFont = String(rawValue); break;
         case 'layout.showFloatingTopBar': config.layout.showFloatingTopBar = bool; break;
         case 'layout.autoMinimizeSec': if (Number.isFinite(num)) config.layout.autoMinimizeSec = Math.max(2, Math.min(30, num)); break;
         case 'stealth.enabled':
-          config.stealth.mode = bool ? 'soft' : 'off';
+          config.stealth.mode = bool ? 'hide' : 'off';
           config.stealth.hideSidebarAvatars = bool;
           break;
+        case 'stealth.hoverReveal': config.stealth.hoverReveal = bool; break;
+        case 'stealth.scanBotStyles': config.stealth.scanBotStyles = bool; break;
+        case 'stealth.customSelectors': config.stealth.customSelectors = String(rawValue ?? ''); break;
         case 'antiFlicker.enabled': config.antiFlicker.enabled = bool; break;
         case 'antiFlicker.lockMs': if (Number.isFinite(num)) config.antiFlicker.lockMs = Math.max(300, Math.min(3000, num)); break;
         default: return false;
       }
       return true;
+    };
+
+    const LIVE_PEEK_PATHS = new Set([
+      'theme.bubbleStyle',
+      'theme.fontFamily',
+      'theme.justifyText',
+      'theme.chatMaxWidth',
+      'theme.fontSize',
+      'theme.lineHeight',
+      'theme.bubbleRadius',
+      'layout.floatingCapsuleInput',
+      'layout.zenMode',
+      'layout.sidebarRight',
+      'layout.hoverActionsOnly',
+      'layout.compactHeaders',
+      'layout.assetFit',
+      'layout.assetScale',
+    ]);
+    const peekState = {
+      overlay: null,
+      activeItem: null,
+      dragging: false,
+      timer: null,
+      flushTimer: null,
+      docUpHandler: null,
+      docCancelHandler: null,
+    };
+    const exitLivePeek = () => {
+      if (peekState.timer) { clearTimeout(peekState.timer); peekState.timer = null; }
+      peekState.dragging = false;
+      peekState.overlay?.classList?.remove?.('is-ts-peek');
+      peekState.activeItem?.classList?.remove?.('is-ts-peek-active');
+      peekState.activeItem = null;
+    };
+    const enterLivePeek = (overlay, itemEl, holdMs = 0) => {
+      if (!overlay || !itemEl) return;
+      if (peekState.timer) { clearTimeout(peekState.timer); peekState.timer = null; }
+      if (peekState.activeItem && peekState.activeItem !== itemEl) {
+        peekState.activeItem.classList?.remove?.('is-ts-peek-active');
+      }
+      peekState.overlay = overlay;
+      peekState.activeItem = itemEl;
+      overlay.classList?.add?.('is-ts-peek');
+      itemEl.classList?.add?.('is-ts-peek-active');
+      if (holdMs > 0) {
+        peekState.timer = setTimeout(exitLivePeek, holdMs);
+      }
+    };
+    const flushLiveThemeCss = () => {
+      if (peekState.flushTimer) return;
+      const run = () => {
+        peekState.flushTimer = null;
+        if (!stopped) void upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
+      };
+      // Run promptly so range dragging feels instant without flooding storage writes.
+      peekState.flushTimer = setTimeout(run, 16);
+      void upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
+    };
+    const bindStyleLivePeek = (overlay) => {
+      if (!overlay || overlay._tsPeekBound) return;
+      overlay._tsPeekBound = true;
+      peekState.overlay = overlay;
+      const doc = overlay.ownerDocument || pluginDoc();
+      const resolveLiveItem = (t) => t?.closest?.('[data-ts-live-item]') || t?.closest?.('[data-ext-gauge-box]') || null;
+      overlay.addEventListener?.('pointerdown', (ev) => {
+        const t = ev?.target;
+        if (String(t?.type || '') !== 'range') return;
+        const item = resolveLiveItem(t);
+        if (!item) return;
+        peekState.dragging = true;
+        enterLivePeek(overlay, item, 0);
+      });
+      overlay.addEventListener?.('input', (ev) => {
+        const t = ev?.target;
+        if (String(t?.type || '') !== 'range') return;
+        const pathStr = String(t?.dataset?.path || t?.getAttribute?.('data-path') || '');
+        if (!LIVE_PEEK_PATHS.has(pathStr)) return;
+        const item = resolveLiveItem(t);
+        if (!item) return;
+        setByFieldPath(pathStr, t.value);
+        enterLivePeek(overlay, item, 0);
+        flushLiveThemeCss();
+      });
+      overlay.addEventListener?.('focusin', (ev) => {
+        const t = ev?.target;
+        if (String(t?.tagName || '').toLowerCase() !== 'select') return;
+        const pathStr = String(t?.dataset?.path || t?.getAttribute?.('data-path') || '');
+        if (!LIVE_PEEK_PATHS.has(pathStr)) return;
+        const item = resolveLiveItem(t);
+        if (item) enterLivePeek(overlay, item, 0);
+      });
+      overlay.addEventListener?.('focusout', (ev) => {
+        const t = ev?.target;
+        if (String(t?.tagName || '').toLowerCase() !== 'select') return;
+        if (!peekState.dragging) {
+          if (peekState.timer) clearTimeout(peekState.timer);
+          peekState.timer = setTimeout(exitLivePeek, 350);
+        }
+      });
+      overlay.addEventListener?.('change', (ev) => {
+        const t = ev?.target;
+        const pathStr = String(t?.dataset?.path || t?.getAttribute?.('data-path') || '');
+        if (!LIVE_PEEK_PATHS.has(pathStr)) return;
+        const isToggleOrSelect = String(t?.type || '') === 'checkbox' || String(t?.tagName || '').toLowerCase() === 'select';
+        if (!isToggleOrSelect) return;
+        const item = resolveLiveItem(t);
+        if (item) enterLivePeek(overlay, item, 1300);
+      });
+      overlay.addEventListener?.('click', (ev) => {
+        if (!overlay.classList?.contains?.('is-ts-peek')) return;
+        const t = ev?.target;
+        if (t?.closest?.('.is-ts-peek-active') || resolveLiveItem(t)) return;
+        exitLivePeek();
+      });
+      if (doc?.addEventListener && !peekState.docUpHandler) {
+        peekState.docUpHandler = () => {
+          if (!peekState.dragging) return;
+          peekState.dragging = false;
+          if (peekState.timer) clearTimeout(peekState.timer);
+          peekState.timer = setTimeout(exitLivePeek, 350);
+        };
+        peekState.docCancelHandler = peekState.docUpHandler;
+        try {
+          doc.addEventListener('pointerup', peekState.docUpHandler, true);
+          doc.addEventListener('pointercancel', peekState.docCancelHandler, true);
+        } catch (_) {}
+      }
+    };
+    const scheduleBindStyleLivePeek = () => {
+      const attach = () => {
+        if (stopped) return;
+        const doc = pluginDoc();
+        const ov = doc?.getElementById?.(`libra-link-app-${PLUGIN_ID.replace(/[^a-zA-Z0-9_-]+/g, '-')}`);
+        if (ov) bindStyleLivePeek(ov);
+      };
+      if (typeof queueMicrotask === 'function') queueMicrotask(attach);
+      setTimeout(attach, 0);
     };
 
     sdk.ui.registerApp({
@@ -2849,14 +5432,17 @@
       order: 40,
       getBadge: () => PRESETS[config.theme.preset]?.label || 'Theme',
       render: async () => {
+        scheduleBindStyleLivePeek();
         const curPreset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
         // Stealth state is shown once, on its toggle; the full reset sits in the 스텔스 · 편의 tab.
         const headerBadges = [
           curPreset.label,
           config.layout.zenMode ? '🧘 집중 모드' : '',
         ].filter(Boolean);
+        const sMode = normalizeStealthMode(config.stealth.mode);
         const headerActions = [
-          { action: 'ts-toggle-stealth', label: config.stealth.mode !== 'off' ? '🕶️ 스텔스 켜짐' : '👁️ 스텔스 꺼짐', active: config.stealth.mode !== 'off', title: '외출용 에셋 가리기 켜기·끄기' },
+          { action: 'ts-open-book', label: '📖 두 쪽 보기', primary: true, title: '현재 채팅을 두 쪽 종이책 뷰어로 열기' },
+          { action: 'ts-toggle-stealth', label: sMode === 'blur' ? '🌫️ 스텔스: 흐림' : (sMode === 'hide' ? '🙈 스텔스: 감춤' : '🖼️ 스텔스: 꺼짐'), active: sMode !== 'off', title: '표시 / 흐림 / 감춤 순환 전환' },
         ];
         return {
           headerBadges,
@@ -2881,7 +5467,13 @@
           if (!ok) return { ok: false, refresh: false, toast: '지원하지 않는 설정 항목입니다.' };
           await saveConfig();
           await syncQuickSettingsToCore();
-          if (pathStr.startsWith('antiFlicker.')) await setupAntiFlickerEngine();
+          if (pathStr.startsWith('antiFlicker.') || pathStr === 'stealth.scanBotStyles') await setupAntiFlickerEngine();
+          if (LIVE_PEEK_PATHS.has(pathStr)) {
+            await upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
+            await syncTopBar();
+            await syncBookReaderAppearance(false);
+            return { ok: true, refresh: false };
+          }
           await applyAll();
           return { ok: true };
         }
@@ -2891,14 +5483,25 @@
           await applyAll();
           return { ok: true, toast: '✨ 커스텀 CSS를 적용했습니다.' };
         }
-        if (action === 'ts-toggle-stealth') {
-          const on = config.stealth.mode === 'off';
-          config.stealth.mode = on ? 'soft' : 'off';
-          config.stealth.hideSidebarAvatars = on;
+        if (action === 'ts-save-stealth-selectors') {
+          config.stealth.customSelectors = String(payload.customSelectors ?? '');
           await saveConfig();
-          await syncQuickSettingsToCore();
           await applyAll();
-          return { ok: true, toast: on ? '🕶️ 스텔스 모드 ON' : '👁️ 스텔스 모드 OFF' };
+          return { ok: true, toast: '🕶️ 추가 숨김 선택자를 적용했습니다.' };
+        }
+        if (action === 'ts-stealth-mode') {
+          const res = await setStealthMode(payload.mode);
+          const msg = res.stealth === 'blur' ? '🌫️ 흐림 가리기 ON' : (res.stealth === 'hide' ? '🙈 완전 감춤 ON' : '🖼️ 에셋 표시 (스텔스 OFF)');
+          return { ok: true, toast: msg };
+        }
+        if (action === 'ts-toggle-stealth') {
+          const res = await toggleStealthMode();
+          const msg = res.stealth === 'blur' ? '🌫️ 흐림 가리기 ON' : (res.stealth === 'hide' ? '🙈 완전 감춤 ON' : '🖼️ 에셋 표시 (스텔스 OFF)');
+          return { ok: true, toast: msg };
+        }
+        if (action === 'ts-open-book') {
+          const r = await openBookReader();
+          return r?.ok ? { ok: true, refresh: false } : { ok: false, refresh: false, toast: '두 쪽 보기 뷰어를 열지 못했습니다.' };
         }
         if (action === 'ts-reset-pos') {
           config.layout.topBarPos = null;
@@ -2930,7 +5533,7 @@
         domAccess: domPermissionGranted,
         presetValid: Boolean(PRESETS[config.theme.preset]),
         cssBuilt: config.theme.preset === 'original' || buildLayoutAndThemeCSS().length > 0,
-        topBarActive: Boolean(!config.layout.showFloatingTopBar || PRESETS[config.theme.preset]?.useNativeDefault || mountedTopBarEl),
+        topBarActive: Boolean(!config.layout.showFloatingTopBar || PRESETS[config.theme.preset]?.useNativeDefault || mountedTopBarEl || Boolean(unregisterThemeWidget)),
       },
     });
 
@@ -2949,11 +5552,33 @@
         await syncQuickSettingsToCore();
         await setupAntiFlickerEngine();
         await applyAll();
+        if (typeof syncBookReaderAppearance === 'function') await syncBookReaderAppearance(false);
         return cloneObj(config);
       },
       reset: resetToOriginal,
       applyAll,
       buildCSS: buildLayoutAndThemeCSS,
+      extractAssetSelectorsFromCss,
+      scanStealthStyles: scanAndSyncDynamicStealthCSS,
+      setStealthMode,
+      cycleStealthMode,
+      openBookReader,
+      closeBookReader,
+      flipBookPage,
+      goToBookSpread,
+      getBookReaderState: () => (bookState ? {
+        open: true,
+        paper: bookState.paper,
+        font: resolveEffectiveBookFont(),
+        bookFont: config.layout.bookFont || 'auto',
+        spreadIdx: bookState.spreadIdx,
+        totalSpreads: bookState.totalSpreads,
+        totalPages: bookState.totalPages,
+        singlePage: bookState.singlePage,
+        charName: bookState.charName,
+        chatName: bookState.chatName,
+        messageCount: bookState.messageCount,
+      } : { open: false }),
       selfCheck,
     });
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_ThemeStudioAPI = apiPublic;
@@ -2961,6 +5586,26 @@
     const cleanup = async () => {
       stopped = true;
       clearAutoMinimize();
+      exitLivePeek();
+      if (peekState.flushTimer) { clearTimeout(peekState.flushTimer); peekState.flushTimer = null; }
+      if (peekState.docUpHandler) {
+        const pDoc = pluginDoc();
+        try {
+          pDoc?.removeEventListener?.('pointerup', peekState.docUpHandler, true);
+          pDoc?.removeEventListener?.('pointercancel', peekState.docCancelHandler, true);
+        } catch (_) {}
+        peekState.docUpHandler = null;
+        peekState.docCancelHandler = null;
+      }
+      await closeBookReader();
+      if (statusFallbackTimer) {
+        clearTimeout(statusFallbackTimer);
+        statusFallbackTimer = null;
+      }
+      if (stealthScanTimer) {
+        clearTimeout(stealthScanTimer);
+        stealthScanTimer = null;
+      }
       if (lockReleaseTimer) {
         clearTimeout(lockReleaseTimer);
         lockReleaseTimer = null;
@@ -2973,6 +5618,7 @@
         removeTopBar(),
         upsertStyleTag('anti-flicker', ''),
         upsertStyleTag('theme-layout-stealth', ''),
+        upsertStyleTag('stealth-dynamic', ''),
         releaseMessageHeightLocks(),
       ]);
       if (rootDoc) {
@@ -2993,22 +5639,47 @@
         try { await mutationObserver.disconnect(); } catch (_) {}
         mutationObserver = null;
       }
+      if (stealthObserver && typeof stealthObserver.disconnect === 'function') {
+        try { await stealthObserver.disconnect(); } catch (_) {}
+        stealthObserver = null;
+      }
       if (typeof globalThis !== 'undefined' && globalThis.LIBRA_ThemeStudioAPI === apiPublic) {
         try { delete globalThis.LIBRA_ThemeStudioAPI; } catch (_) {}
       }
-      try { unregisterStealthDock?.(); unregisterThemeDock?.(); } catch (_) {}
+      try { unsubStatus?.(); } catch (_) {}
+      removeThemeWidget();
+      try { unregisterStealthDock?.(); unregisterThemeDock?.(); unregisterBookDock?.(); } catch (_) {}
+      await closeBookReader();
+      bookAssetUrlCache.clear();
+      revokeBookObjectUrls();
     };
     sdk.onUnload(cleanup);
 
     let unregisterStealthDock = null;
     let unregisterThemeDock = null;
-    const syncThemeDockButtons = () => {
+    let unregisterBookDock = null;
+    function syncThemeDockButtons() {
+      const sMode = normalizeStealthMode(config.stealth.mode);
       sdk.ui.updateDockButton?.('toggle-stealth', {
-        icon: config.stealth.mode !== 'off' ? '🕶️' : '👁️',
-        label: config.stealth.mode !== 'off' ? '스텔스 가리기 ON' : '스텔스 모드 전환',
-        active: config.stealth.mode !== 'off'
+        icon: sMode === 'blur' ? '🌫️' : (sMode === 'hide' ? '🙈' : '👁️'),
+        label: sMode === 'blur' ? '스텔스 흐림 ON' : (sMode === 'hide' ? '스텔스 가리기 ON' : '스텔스 모드 전환'),
+        active: sMode !== 'off'
       });
-    };
+    }
+
+    const unsubStatus = sdk.onStatus?.((st) => {
+      if (!configLoaded || stopped) return;
+      if (statusFallbackTimer) { clearTimeout(statusFallbackTimer); statusFallbackTimer = null; }
+      if (st?.connected) {
+        void syncTopBar();
+      } else {
+        // Defer disconnect fallback past own-plugin unload so stop() never flashes a standalone top bar.
+        statusFallbackTimer = setTimeout(() => {
+          statusFallbackTimer = null;
+          if (!stopped && configLoaded) void syncTopBar();
+        }, 50);
+      }
+    });
 
     unregisterStealthDock = sdk.ui.registerDockButton?.({
       id: 'toggle-stealth',
@@ -3018,16 +5689,7 @@
       shortLabel: '가리기',
       category: '테마',
       order: 40,
-      onClick: async () => {
-        const next = config.stealth.mode === 'off' ? 'soft' : 'off';
-        config.stealth.mode = next;
-        config.stealth.hideSidebarAvatars = next !== 'off';
-        await saveConfig();
-        await syncQuickSettingsToCore();
-        await Promise.all([upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS()), syncTopBar()]);
-        syncThemeDockButtons();
-        return { ok: true, stealth: next };
-      }
+      onClick: toggleStealthMode
     });
     unregisterThemeDock = sdk.ui.registerDockButton?.({
       id: 'open-theme',
@@ -3038,17 +5700,28 @@
       order: 41,
       onClick: openStudio
     });
+    unregisterBookDock = sdk.ui.registerDockButton?.({
+      id: 'open-book-reader',
+      placement: 'launchpad',
+      icon: '📖',
+      label: '두 쪽 보기 뷰어',
+      shortLabel: '두 쪽',
+      category: '테마',
+      order: 42,
+      onClick: openBookReader
+    });
 
     // Boot initialization
     const bootReady = (async () => {
       await loadConfig();
+      configLoaded = true;
       syncThemeDockButtons();
       const api = getHostApi();
       if (typeof api?.requestPluginPermission === 'function') {
         try { await api.requestPluginPermission('mainDom'); } catch (_) {}
       }
       await ensureRootDocument();
-      await setupDragDocumentListeners();
+      if (!useDockWidget()) await setupDragDocumentListeners();
       await setupAntiFlickerEngine();
       await applyAll();
       await syncQuickSettingsToCore();
@@ -3074,10 +5747,20 @@
           await applyPresetByKey(String(values.preset));
           return;
         }
-        if (typeof values.stealthEnabled === 'boolean') {
-          config.stealth.mode = values.stealthEnabled ? 'soft' : 'off';
-          config.stealth.hideSidebarAvatars = values.stealthEnabled;
-          changed = true;
+        if (values.stealthMode && ['off', 'blur', 'hide'].includes(String(values.stealthMode))) {
+          const nextMode = normalizeStealthMode(values.stealthMode);
+          if (nextMode !== config.stealth.mode) {
+            config.stealth.mode = nextMode;
+            config.stealth.hideSidebarAvatars = nextMode !== 'off';
+            changed = true;
+          }
+        } else if (typeof values.stealthEnabled === 'boolean') {
+          const nextMode = values.stealthEnabled ? (config.stealth.mode === 'blur' ? 'blur' : 'hide') : 'off';
+          if (nextMode !== config.stealth.mode) {
+            config.stealth.mode = nextMode;
+            config.stealth.hideSidebarAvatars = values.stealthEnabled;
+            changed = true;
+          }
         }
         if (typeof values.showFloatingTopBar === 'boolean') {
           config.layout.showFloatingTopBar = values.showFloatingTopBar;

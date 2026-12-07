@@ -1,7 +1,7 @@
 # LIBRA V4 서브 플러그인 설계 · 개발 안내서
 
 > [!NOTE]
-> 이 문서는 **LIBRA V4** (`LIBRA_World_Manager.js`, `@api 3.0` + `LibraLink SDK v1.3.0`) 위에서 동작하는 **독립 서브 플러그인(확장)**을 설계·구현·테스트·배포하기 위한 공식 설계 안내서입니다.
+> 이 문서는 **LIBRA V4** (`LIBRA_World_Manager.js`, `@api 3.0` + `LibraLink SDK v1.4.0`) 위에서 동작하는 **독립 서브 플러그인(확장)**을 설계·구현·테스트·배포하기 위한 공식 설계 안내서입니다.
 
 ---
 
@@ -57,7 +57,7 @@ flowchart LR
 
 | 유형 | 핵심 훅 / API | 설계 요령 | 저장소 내 레퍼런스 |
 |---|---|---|---|
-| **① 프롬프트 기여형**<br>(Context Injector) | `contributePrompt`, `memory:read`, `prompt:archive` / `prompt:live` | 정적 정보는 `archive`, 매 턴 변하는 정보는 `live`로 분리. 타임아웃(`1500ms`)을 넘기지 않게 사전 계산 결과만 반환 | `libra_lore_reranker.js` (무과금 BM25F)<br>`libra_ooc_assistant.js` (`@기억` · OOC 지시어)<br>`libra_persona_linker.js` (유저 페르소나 연동) |
+| **① 프롬프트 기여형**<br>(Context Injector) | `contributePrompt`, `memory:read`, `prompt:archive` / `prompt:live` | 정적 정보는 `archive`, 매 턴 변하는 정보는 `live`로 분리. 타임아웃(`3500ms`)을 넘기지 않게 사전 계산 결과만 반환 | `libra_lore_reranker.js` (무과금 BM25F)<br>`libra_ooc_assistant.js` (`@기억` · OOC 지시어)<br>`libra_persona_linker.js` (유저 페르소나 연동) |
 | **② 턴 · 기억 분석형**<br>(Memory Analyzer) | `onTurnAnalyzed`, `onEpisodeConsolidated`, `storage:scoped`, `llm:aux` | 본체 워터마크로 턴당 1회만 호출되므로 직전 턴과 diff만 증분 분석해 채팅별 저장소에 구조화 저장. 사용자 수동 편집 보호(`재구축` 시 유지) | `libra_entity_core.js` (인물·관계·6대 도메인)<br>`libra_story_author_core.js` (비트·갈등·떡밥)<br>`libra_world_core.js` (지역·세력·기한) |
 | **③ 출력 감시 · 생명주기 보호형**<br>(Output / Lifecycle Guard) | `onTurnAnalyzed`, `addRisuReplacer`, `onChatCopied`, `onChatBranched`, `onTurnReverted` | AI 호출 없이 패턴·반복·조사·유실 여부를 즉시 탐지. 파괴적 복구 전 `data-ext-confirm`으로 안전장치 제공 | `libra_output_guard.js` (반복·조사·번역투 가드)<br>`libra_chat_journal.js` (스냅샷·유실 복구) |
 | **④ UI · 테마 · 미디어 도구형**<br>(Studio / Helper Tool) | `sdk.ui.registerApp`, `getRootDocument`, `sdk.llm.call`, `sdk.onUnload` | RisuAI Host DOM(`SafeDocument`)은 비동기/동기 이중 호환 래퍼로 접근. `onUnload`에서 스타일·리스너·타이머 완전 정리 | `libra_theme_studio.js` (테마 10종·미니바)<br>`libra_input_writer.js` (입력 초안 확장)<br>`libra_voice_director.js` (대사/서술 분리 TTS) |
@@ -99,10 +99,11 @@ RisuAI `@api 3.0` 플러그인 채널 IPC에는 와일드카드(`*`)가 없으�
    * **외부(서드파티) 제작자 확장**: 본체 코드를 직접 PR하지 않아도 사용자가 아래 두 방법 중 하나로 즉시 연결 가능
      * **LIBRA 허브 → `확장` → `커스텀 레지스트리`**에 `registry.json` URL 등록 후 **[설치]** (설치 시 본체 `//@allowed-ipc` 자동 패치)
      * RisuAI에 `.js`를 수동 추가한 뒤 **LIBRA 허브 → `확장` → `외부 확장 연결 (서드파티 IPC 허용)`**에서 **[연결 허용]** 1클릭
+     * LIBRA 본체가 업데이트되어 헤더가 초기화되면 부팅 시 누락을 자동 감지해 허브 홈/확장 화면에 **`본체 헤더 지금 복원`** 경고 배너를 띄워 1클릭으로 복원할 수 있습니다.
 
 ### 3.3 `LibraLink` SDK 내장 영역 & 이중 실행 모드
 
-* **내장 마커**: `// <libra-link-sdk version="1.3.0">` ~ `// </libra-link-sdk>` 사이에 `sdk/libra-link.js` 전체 코드를 수정 없이 넣습니다.
+* **내장 마커**: `// <libra-link-sdk version="1.4.0">` ~ `// </libra-link-sdk>` 사이에 `sdk/libra-link.js` 전체 코드를 수정 없이 넣습니다.
 * **이중 실행 모드**: `LibraLink.define(manifest, factory, { pluginName })`는 실행 환경을 자동 판별합니다.
   * **로컬 모드 (`local`)**: 테스트 하네스 등 동일 JS realm에서 `globalThis.LIBRA_ExtensionKernel`이 보이면 직접 커널에 등록 (`options.forceLink: true`로 IPC 모드 강제 테스트 가능).
   * **링크 모드 (`link`)**: 실제 RisuAI `@api 3.0` 환경에서는 `libra-link` IPC 채널로 본체(`libra_world_manager`)에 자동 등록되며, 본체가 나중에 로드되거나 재시작되어도 `core.ready` 신호를 받아 자동 재연결합니다.
@@ -134,7 +135,7 @@ const manifest = {
 
 ### 4.2 사용 가능한 권한 (`VALID_CAPABILITIES`)
 
-본체 커널은 아래 **11개 권한**만 허용하며, 선언하지 않은 권한의 SDK API를 호출하면 즉시 `CAPABILITY_DENIED` 오류가 발생합니다. 꼭 필요한 최소 권한만 선언하세요(최소 권한 원칙).
+본체 커널은 아래 **12개 권한**만 허용하며, 선언하지 않은 권한의 SDK API를 호출하면 즉시 `CAPABILITY_DENIED` 오류가 발생합니다. 꼭 필요한 최소 권한만 선언하세요(최소 권한 원칙).
 
 | 권한 | 분류 | 허용되는 SDK 기능 |
 |---|---|---|
@@ -143,6 +144,7 @@ const manifest = {
 | `memory:annotate` | 기억 | `sdk.memory.setTurnTag` (특정 턴에 메타데이터 태깅) |
 | `prompt:archive` | 프롬프트 | `tier: 'archive'` 및 `'live'` 블록 주입 (`contributePrompt`) |
 | `prompt:live` | 프롬프트 | `tier: 'live'` 블록 주입 (`contributePrompt`) |
+| `prompt:read` | 프롬프트 | `contributePrompt(turnContext)`의 `turnContext.hostPrompt`로 RisuAI가 보내려는 프롬프트 원문(로어북 포함, LIBRA 블록 제외)을 읽기. 중복 주입을 피할 때만 쓰고 저장하지 마세요 |
 | `llm:aux` | AI 모델 | `sdk.llm.call`, `activity`, `getStatus` (본체 주/보조 모델 위임) |
 | `embedding` | 임베딩 | `sdk.embedding.embed`, `embedMany`, `similarity`, `getStatus` |
 | `storage:scoped` | 저장소 | `sdk.storage.getItem`, `setItem`, `removeItem`, `cloneScope`, `flush` |
@@ -168,7 +170,9 @@ const manifest = {
 
 ### 5.1 Static(`archive`) vs Live(`live`) 배치 전략
 
-LIBRA 프롬프트 파이프라인은 확장이 반환한 블록을 성격에 따라 두 영역에 배치하고, 전체 토큰 예산(`promptBudgetTokens`, 기본 `4500`)과 훅 타임아웃(`hookTimeoutMs`, 기본 `1500ms`) 안에서 조합합니다.
+LIBRA 프롬프트 파이프라인은 확장이 반환한 블록을 성격에 따라 두 영역에 배치하고, 전체 토큰 예산(`promptBudgetTokens`, 기본 `20000`)과 훅 타임아웃(`hookTimeoutMs`, 기본 `3500ms`) 안에서 조합합니다.
+
+* **공유 예산 및 `mustInclude` 독점 방지 가드**: 모든 확장(공식 + 서드파티)이 하나의 `promptBudgetTokens` 풀을 공정하게 공유합니다. `mustInclude: true` 항목도 전체 `promptBudgetTokens` 상한을 넘을 수 없으며, 2개 이상의 확장이 함께 기여하는 턴에는 단일 확장의 `mustInclude` 점유 상한이 전체 예산의 **45%**로 제한되어 초과 시 안전하게 축약(`trimmed`) 또는 생략됩니다.
 
 | `tier` | 배치 위치 | 적합한 데이터 | KV-Cache 영향 |
 |---|---|---|---|
@@ -186,12 +190,12 @@ return [{
   label: 'Scene Constraint',         // 허브 미리보기/디버그에 보일 이름
   priority: 'conditional',           // 'required' | 'conditional' | 'optional'
   relevance: 0.85,                   // 0 ~ 1 우선순위 가중치 (예산 초과 시 선별 기준)
-  mustInclude: false,                // true면 예산 초과 시에도 우선 유지 (남용 금지!)
+  mustInclude: false,                // true면 우선 유지하되 다중 확장 시 예산의 최대 45%까지만 허용 (남용 금지!)
   text: '[Rule]\nKeep dialogue concise.'
 }];
 ```
 
-* **`contributePrompt` 내부 금기**: `1500ms` 안에 끝나야 하므로 LLM 호출이나 무거운 전체 DB 재스캔을 넣지 마세요. 미리 `onTurnAnalyzed`나 `onAction`에서 계산해 `storage`·메모리 캐시에 둔 문자열을 읽어 조합만 해야 합니다.
+* **`contributePrompt` 내부 금기**: `3500ms` 안에 끝나야 하므로 LLM 호출이나 무거운 전체 DB 재스캔을 넣지 마세요. 미리 `onTurnAnalyzed`나 `onAction`에서 계산해 `storage`·메모리 캐시에 둔 문자열을 읽어 조합만 해야 합니다.
 
 ### 5.3 OOC 자동 침묵 & 외부 RP 프롬프트(Leave r2 등) 공존 수칙
 
@@ -203,7 +207,7 @@ return [{
 
 ## 6. `sdk` API & 라이프사이클 훅 완전 레퍼런스
 
-`factory(sdk)`에 전달되는 `sdk` 표면과 반환 가능한 훅 목록입니다 (`sdk/libra-link.js` v1.3.0 기준).
+`factory(sdk)`에 전달되는 `sdk` 표면과 반환 가능한 훅 목록입니다 (`sdk/libra-link.js` v1.4.0 기준).
 
 ### 6.1 `sdk` API 요약
 
@@ -212,10 +216,10 @@ return [{
 | **상태·로그** | `sdk.apiVersion`, `sdk.transport`, `sdk.coreVersion`, `sdk.manifest`<br>`sdk.isConnected()`, `sdk.isEnabled()`, `sdk.onStatus(fn)`<br>`sdk.log(message, level)` | 연결 상태 변화(`{ connected, coreInfo }`) 구독 및 본체 활동 로그 기록(`info` / `warn` / `error`). |
 | **설정** | `sdk.settings.getAll()`, `get(key)`, `set(key, val)`, `setMany(patch)`, `schema()`<br>`sdk.args` (`getAll`, `get`, `set`) | `manifest.settings` 기본값과 사용자가 저장한 값을 병합해 반환. |
 | **장기기억** | `sdk.memory.getScope()`<br>`sdk.memory.getSnapshot(opts)`<br>`sdk.memory.getTurns(opts)`<br>`sdk.memory.getEpisodes(opts)`<br>`sdk.memory.search(opts)`<br>`sdk.memory.setTurnTag(turnId, data, opts)`<br>`sdk.memory.getTurnTags(turnId, opts)` | `getScope()`는 `{ scopeId, rawScopeId, chatKey, characterName }` 등을 반환합니다. 채팅별로 저장을 나눌 때 `scope.rawScopeId || scope.scopeId`를 키로 사용하세요. |
-| **AI 호출** | `sdk.llm.call(system, user, options)`<br>`sdk.llm.activity()`<br>`sdk.llm.getStatus()` | `options.title` (예: `'인물 프로필 분석'`)을 넘기면 전용 앱 상단 **실시간 AI 분석 패널**에 작업명과 경과 시간이 자동 표시됩니다! `timeoutMs` 기본 30초~180초. |
+| **AI 호출** | `sdk.llm.call(system, user, options)`<br>`sdk.llm.activity()`<br>`sdk.llm.getStatus()` | `options.title` (예: `'인물 프로필 분석'`)을 넘기면 전용 앱 상단 **실시간 AI 분석 패널**에 작업명과 경과 시간이 자동 표시됩니다! `maxTokens` 기본 **`3000`**(호출별 상향 가능), `stripThinkingTags: true` 기본 적용, `timeoutMs` 기본 30초~180초. |
 | **임베딩** | `sdk.embedding.embed(text)`<br>`sdk.embedding.embedMany(texts)`<br>`sdk.embedding.similarity(a, b)`<br>`sdk.embedding.getStatus()` | 코사인 유사도 계산 헬퍼(`similarity`)는 로컬에서 즉시 실행됩니다. |
 | **격리 저장소** | `sdk.storage.getItem(key, scope)`<br>`sdk.storage.setItem(key, value, scope)`<br>`sdk.storage.removeItem(key, scope)`<br>`sdk.storage.cloneScope(src, dst)`<br>`sdk.storage.exportScope(scope)`<br>`sdk.storage.importScope(scope, entries, mode)`<br>`sdk.storage.flush()` | 키 형식: `libra:ext:v2:<extId>:<scope>:<key>`.<br>본체 JSON 백업/복원 시 `exportScope`/`importScope`와 설정이 자동으로 통합 백업·복원됩니다(복원 후 `onChatCopied`로 캐시 무효화).<br>**주의**: `get`/`set`이 아니라 반드시 **`getItem` / `setItem` / `removeItem`**을 호출하세요! |
-| **화면(UI)** | `sdk.ui.registerApp(spec)`<br>`sdk.ui.registerDockButton(spec)`<br>`sdk.ui.updateDockButton(id, patch)`<br>`sdk.ui.openApp(target, ctx)`<br>`sdk.ui.closeApp()`<br>`sdk.ui.openHub(page)` | `registerApp`은 전용 화면과 설정 메뉴 항목을 자동 생성합니다.<br>`registerDockButton`은 LIBRA 본체·모든 확장이 함께 쓰는 이동식 **통합 책장 플로팅바**(`placement: 'bar'`) 및 **책장 런치패드**(`placement: 'launchpad'`)에 퀵 버튼을 등록합니다(`ui:slot` 권한 필요). |
+| **화면(UI)** | `sdk.ui.registerApp(spec)`<br>`sdk.ui.registerDockButton(spec)`<br>`sdk.ui.updateDockButton(id, patch)`<br>`sdk.ui.dockWidgetsSupported()`<br>`sdk.ui.registerDockWidget(spec)`<br>`sdk.ui.updateDockWidget(id, patch)`<br>`sdk.ui.openApp(target, ctx)`<br>`sdk.ui.closeApp()`<br>`sdk.ui.openHub(page)` | `registerApp`은 전용 화면과 설정 메뉴 항목을 자동 생성합니다.<br>`registerDockButton`은 LIBRA 본체·모든 확장이 함께 쓰는 **통합 플로팅바**(`placement: 'bar'`) 및 **책장 런치패드**(`placement: 'launchpad'`)에 퀵 버튼을 등록합니다.<br>`registerDockWidget`은 `🎛 LIBRA 대시보드`에 실시간 상태·진행률·제어 위젯을 올립니다(`ui:slot` 권한 필요). |
 | **확장 간 IPC** | `sdk.ipc.post(targetExtId, channel, payload)`<br>`sdk.ipc.on(channel, handler)`<br>`sdk.services.provide/get/has` | JSON 직렬화 가능한 payload만 전송하세요(`toTransferable`). `services`는 로컬 모드/동일 플러그인 내부 서비스용입니다. |
 | **정리(Cleanup)** | `sdk.onUnload(fn)` | 플러그인 재등록/해제 시 역순 실행됩니다. 타이머, `MutationObserver`, `removeRisuReplacer`, 삽입 DOM, 전역 변수를 반드시 해제하세요. |
 
@@ -223,7 +227,7 @@ return [{
 
 | 훅 이름 | 호출 시점 | 주요 인자 | 비고 |
 |---|---|---|---|
-| `contributePrompt` | LLM 요청 조립 직전 | `turnContext` (`userText`, `scopeId` 등) | 타임아웃 `1500ms`. OOC 턴에서는 본체가 호출 생략. |
+| `contributePrompt` | LLM 요청 조립 직전 | `turnContext` (`userText`, `scopeId` 등) | 타임아웃 `3500ms`. OOC 턴에서는 본체가 호출 생략. |
 | `onTurnAnalyzed` | 본체 L0 턴 요약 저장 직후 | `{ scope, turn }` | **확장별 워터마크로 한 턴당 1회만 호출 보장.** 증분 분석 시작점. |
 | `onEpisodeConsolidated` | L1 에피소드 묶음 생성 시 | `{ scope, episode }` | 중장기 사건 정리, 연표 기록에 적합. |
 | `onChatCopied` | 사용자가 채팅을 복사할 때 | `{ fromScope, toScope, ... }` | `sdk.storage.cloneScope(fromScope, toScope)` 연계 지점. |
@@ -313,6 +317,17 @@ const setElStyleAttr = async (el, css) => {
 };
 ```
 
+### 7.4 LIBRA 대시보드 위젯 (`sdk.ui.registerDockWidget`)
+
+LIBRA 4.2+ 통합 플로팅바는 위·왼쪽·오른쪽 가장자리에 도킹되며(`top`: 가로 정렬, `left`/`right`: 세로 정렬), `🎛` 버튼을 누르면 **LIBRA 대시보드**가 펼쳐집니다(`top`에서는 아래로, `left`에서는 오른쪽으로, `right`에서는 왼쪽으로 열림). 확장은 `sdk.ui.dockWidgetsSupported()`를 확인해 자체 미니바를 띄우는 대신 대시보드 위젯으로 통합할 수 있습니다.
+
+1. **구버전 본체 호환 (`sdk.onStatus`)**: `sdk.ui.dockWidgetsSupported()`는 `features`에 `'dockWidgets'`를 포함한 LIBRA 본체와 핸드셰이크를 마친 뒤에만 `true`를 반환합니다. `sdk.onStatus()`를 구독해 연결 직후 단독 미니바를 내리고 위젯을 등록하며, 미지원 구버전 본체에서는 기존 단독 미니바 폴백을 유지하세요.
+2. **위젯 스키마 (`registerDockWidget` / `updateDockWidget`)**:
+   - `id`, `icon`, `title`, `status`, `detail` (2줄 요약), `progress` (`0..1 | null`), `accent` (`#hex`), `live` (`boolean`), `busy` (`boolean`), `order` (`number`)
+   - `controls`: 최대 8개 버튼(`{ id, icon, label, active, primary, danger, bar }`)
+   - `onControl(controlId, ctx)`: 버튼 클릭 시 호출. `{ closeMenu: true }` 또는 `{ openApp: PLUGIN_ID }`를 반환하면 대시보드를 닫습니다.
+3. **바 위 실시간 칩 (`live: true`)**: `live: true`인 위젯(최대 2개)은 플로팅바 위에도 작은 실시간 칩으로 표시되며 `controls` 중 `bar: true`인 최대 3개 버튼이 함께 노출됩니다. `busy: true`이면 최소화 원형 아이콘(32×32)에도 해당 위젯 아이콘과 강조 테두리가 표시됩니다.
+
 ---
 
 ## 8. 바로 복사해 쓰는 완성형 1파일 스타터 템플릿
@@ -331,7 +346,7 @@ const setElStyleAttr = async (el, css) => {
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.3.0">
+  // <libra-link-sdk version="1.4.0">
   // (여기에 sdk/libra-link.js 파일 전체 내용을 수정 없이 붙여넣으세요)
   // </libra-link-sdk>
 
@@ -564,7 +579,7 @@ LIBRA 저장소에 PR을 보내지 않아도 본인 GitHub 저장소만으로 �
 
 2. 사용자는 아래 두 경로 중 하나로 즉시 설치·연결합니다.
    * **커스텀 레지스트리(가장 간편)**: **LIBRA 허브 → `확장` → `커스텀 레지스트리`**에 위 `registry.json` Raw URL을 등록하고 **[설치]** 클릭 → 본체 `//@allowed-ipc`가 자동 갱신됩니다.
-   * **수동 `.js` 설치 후 연결**: RisuAI 플러그인 설정에 `.js`를 직접 임포트한 뒤, **LIBRA 허브 → `확장` → `외부 확장 연결 (서드파티 IPC 허용)`**에서 해당 플러그인 옆 **[연결 허용]** 클릭.
+   * **수동 `.js` 설치 후 연결**: RisuAI 플러그인 설정에 `.js`를 직접 임포트한 뒤, **LIBRA 허브 → `확장` → `외부 확장 연결 (서드파티 IPC 허용)`**에서 해당 플러그인 옆 **[연결 허용]** 클릭. (본체 업데이트로 헤더가 초기화된 경우에도 허브 상단에 **`본체 헤더 지금 복원`** 배너가 자동 표시됩니다.)
 
 ### 방법 B. 공식 카탈로그(이 저장소)에 PR 등록
 

@@ -2,7 +2,7 @@
 //@display-name LIBRA OOC Assistant
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.1.0
+//@version 1.3.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_ooc_assistant.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.4.0">
+  // <libra-link-sdk version="1.5.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -199,6 +199,7 @@
           const trackedKeys = new Map();
           const statusListeners = new Set();
           const dockButtons = new Map();
+          const dockWidgets = new Map();
           let dockSeq = 0;
           let seq = 0;
           let connected = false;
@@ -789,6 +790,13 @@
               };
           };
           const serializeDockButtons = () => [...dockButtons.values()].map(b => ({ ...b.spec }));
+          // Widget specs travel without their onControl function; the core trims and checks the rest.
+          const widgetPayload = (spec = {}) => {
+              const out = {};
+              for (const [k, v] of Object.entries(spec || {})) if (typeof v !== 'function') out[k] = v;
+              return out;
+          };
+          const serializeDockWidgets = () => [...dockWidgets.values()].map(w => ({ ...w.spec }));
 
           const sdk = Object.freeze({
               apiVersion: '3.0',
@@ -864,6 +872,28 @@
                       if (connected) void request('dock.update', [bid, merged], 4000).catch(() => {});
                       return true;
                   },
+                  // True once linked to a core that shows widgets in its floating bar (LIBRA 4.1+ with dockWidgets).
+                  dockWidgetsSupported: () => Boolean(connected && Array.isArray(coreInfo?.features) && coreInfo.features.includes('dockWidgets')),
+                  registerDockWidget: (spec = {}) => {
+                      if (!caps.has('ui:slot')) throw makeError(`Capability denied for ${extId}: ui:slot`, 'CAPABILITY_DENIED');
+                      const id = String(spec.id || `widget_${++dockSeq}`).trim();
+                      const payload = { ...widgetPayload(spec), id };
+                      dockWidgets.set(id, { spec: payload, onControl: typeof spec.onControl === 'function' ? spec.onControl : null });
+                      if (connected) void request('dockWidget.register', [payload], 4000).catch(() => {});
+                      return () => {
+                          if (!dockWidgets.delete(id)) return;
+                          if (connected) void request('dockWidget.unregister', [id], 4000).catch(() => {});
+                      };
+                  },
+                  updateDockWidget: (id, patch = {}) => {
+                      const wid = String(id || '').trim();
+                      const cur = dockWidgets.get(wid);
+                      if (!cur) return false;
+                      cur.spec = { ...cur.spec, ...widgetPayload(patch), id: wid };
+                      if (typeof patch.onControl === 'function') cur.onControl = patch.onControl;
+                      if (connected) void request('dockWidget.update', [wid, cur.spec], 4000).catch(() => {});
+                      return true;
+                  },
                   openApp: async (_target, ctx = {}) => appShell.open(await resolveCtxScope(ctx)),
                   closeApp: () => appShell.close(),
                   openHub: (page = '') => request('ui.openHub', [page])
@@ -908,10 +938,10 @@
                   accent: appSpec.accent || '#d9b26a',
                   order: Number.isFinite(Number(appSpec.order)) ? Number(appSpec.order) : 50
               } : (manifest.app || null);
-              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons() });
+              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons(), dockWidgets: serializeDockWidgets() });
           };
           const applyRegistration = (res) => {
-              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL };
+              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL, features: Array.isArray(res?.features) ? res.features.map(String) : [] };
               if (res?.settings && typeof res.settings === 'object') settingsCache = res.settings;
               enabled = res?.enabled !== false;
               if (res?.scopeId) currentScope = String(res.scopeId);
@@ -1008,6 +1038,15 @@
                       return res === undefined ? { ok: true } : toTransferable(res);
                   }
                   return { ok: true };
+              },
+              'dockWidget.invoke': async ([widgetId, controlId, ctx]) => {
+                  const entry = dockWidgets.get(String(widgetId || '').trim());
+                  if (!entry) return { ok: false, reason: 'dock_widget_not_found' };
+                  if (typeof entry.onControl === 'function') {
+                      const res = await entry.onControl(String(controlId || ''), ctx || {});
+                      return res === undefined ? { ok: true } : toTransferable(res);
+                  }
+                  return { ok: true };
               }
           };
           const onMessage = (message, meta = {}) => {
@@ -1052,6 +1091,7 @@
               try { await hooks?.cleanup?.(); } catch (_) {}
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
+              dockWidgets.clear();
               try { await api()?.removePluginChannelListener?.(CHANNEL, listener); } catch (_) {}
           };
 
@@ -1084,7 +1124,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.ooc.assistant';
-  const PLUGIN_VERSION = '1.1.0';
+  const PLUGIN_VERSION = '1.3.0';
   const OA_CSS = `
     .oa-wrap{display:flex;flex-direction:column;gap:12px}
     .oa-list{display:flex;flex-direction:column;gap:8px}
@@ -1097,6 +1137,12 @@
     .oa-area{width:100%;min-height:70px;padding:8px 10px;border-radius:9px;border:1px solid #2e3545;background:#0c0f15;color:#e8eaf0;font:inherit;font-size:13px;resize:vertical}
     .oa-pin-text{font-size:13px;line-height:1.55;white-space:pre-wrap}
     .oa-ev{font-size:11.5px;color:#9aa2b3}.oa-ev summary{cursor:pointer}.oa-ev div{margin-top:4px;color:#c4cad6;line-height:1.45}
+    .oa-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#c4cad6;cursor:pointer;padding:5px 10px;border-radius:9px;border:1px solid #2e3545;background:#121722;user-select:none}
+    .oa-check input{accent-color:#d9b26a;width:15px;height:15px;margin:0;cursor:pointer}
+    .oa-item.is-active .oa-check{border-color:rgba(217,178,106,.6);background:rgba(217,178,106,.12);color:#f1d79c}
+    .oa-note{display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#c4cad6;line-height:1.5}
+    .oa-note b{color:#f1d79c}
+    .oa-pre{margin:0;white-space:pre-wrap;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#cfd5e3}
   `;
 
   const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1106,13 +1152,12 @@
     id: PLUGIN_ID,
     name: 'OOC & @기억 도우미',
     version: PLUGIN_VERSION,
-    description: '본 채팅에 남기지 않고 OOC로 묻고 답합니다. @기억으로 장기기억을 찾아보고, 합의한 감독 지침을 고정해 다음 응답부터 AI에게 함께 보냅니다.',
+    description: '본 채팅에 남기지 않고 OOC로 묻고 답합니다. @기억으로 장기기억을 찾아보고, 체크한 OOC 대화와 OOC 고정 지침을 다음 응답부터 AI에게 함께 보냅니다.',
     capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'OOC 도우미 사용', section: '일반' },
-      { key: 'maxThreadEntries', type: 'number', defaultValue: 30, min: 5, max: 100, label: 'OOC 대화 보관 수', description: '이보다 오래된 질문과 답변은 자동으로 지워집니다.', section: '일반' },
-      { key: 'injectPinnedDirectives', type: 'boolean', defaultValue: true, label: '고정 지침을 다음 응답부터 반영', description: '켜 두면 고정한 감독 지침을 AI에게 함께 보냅니다. OOC 질문에는 보내지 않습니다.', section: '고정 지침' },
-      { key: 'maxPinnedChars', type: 'number', defaultValue: 1200, min: 200, max: 4000, label: '지침 최대 글자 수', description: '지침이 이보다 길면 오래된 것부터 빠집니다.', section: '고정 지침' },
+      { key: 'maxThreadEntries', type: 'number', defaultValue: 30, min: 5, max: 100, label: 'OOC 대화 보관 수', description: '이보다 오래된 질문과 답변은 자동으로 지워집니다. 체크한 대화는 지우지 않습니다.', section: '일반' },
+      { key: 'injectPinnedDirectives', type: 'boolean', defaultValue: true, label: 'OOC 고정 지침을 다음 응답부터 반영', description: '켜 두면 OOC 고정 지침을 AI에게 함께 보냅니다. OOC 질문에는 보내지 않습니다.', section: 'OOC 고정 지침' },
     ],
   };
 
@@ -1143,19 +1188,76 @@
       }, scopeId);
     };
 
-    const buildDirectiveBlock = (state, maxChars = 1200) => {
+    const buildDirectiveBlockInfo = (state, maxChars = 1200) => {
       const activePins = (state?.pins || []).filter(p => p && p.active !== false && String(p.text || '').trim());
-      if (!activePins.length) return '';
+      if (!activePins.length) return { text: '', clipped: false };
       const header = '[OOC Director Notes]\nTreat these pinned user-approved OOC conclusions as active direction for upcoming turns unless overridden by newer user input.';
       const lines = [header];
       let used = header.length;
+      let clipped = false;
       for (const p of activePins) {
         const line = `- ${String(p.text || '').trim()}`;
-        if (lines.length > 1 && used + line.length + 1 > maxChars) break;
+        if (lines.length > 1 && used + line.length + 1 > maxChars) {
+          clipped = true;
+          break;
+        }
         lines.push(line);
         used += line.length + 1;
       }
-      return lines.join('\n');
+      return { text: lines.join('\n'), clipped };
+    };
+    const buildDirectiveBlock = (state, maxChars = 1200) => buildDirectiveBlockInfo(state, maxChars).text;
+
+    const shownQuestion = (e) => (e?.mode === 'memory'
+      ? (String(e.question || '').replace(/^\s*@(?:기억|memory)\s*/i, '') || String(e.question || ''))
+      : String(e?.question || ''));
+    const THREAD_HEADER = '[OOC Side-Chat Agreements]\nThe user checked these out-of-character exchanges to shape upcoming turns. Follow what they settle unless newer user input overrides it; never quote them or mention OOC inside the story.';
+    // Checked conversations, oldest first; when they don't all fit, the newest keep their place.
+    const buildThreadBlockInfo = (state, maxChars = 4000) => {
+      const picked = (state?.thread || []).filter(e => e && e.inject === true && String(e.answer || '').trim());
+      if (!picked.length) return { text: '', clipped: false };
+      const parts = [];
+      let used = THREAD_HEADER.length + 1;
+      let clipped = false;
+      for (const e of picked.slice().reverse()) {
+        let text = `Q: ${shownQuestion(e).trim()}\nA: ${String(e.answer || '').trim()}`;
+        const room = maxChars - used - 5;
+        if (text.length > room) {
+          clipped = true;
+          if (parts.length) break;
+          text = `${text.slice(0, Math.max(200, room - 1))}…`;
+        }
+        parts.unshift(text);
+        used += text.length + 5;
+      }
+      return { text: `${THREAD_HEADER}\n${parts.join('\n---\n')}`, clipped };
+    };
+    const buildThreadBlock = (state, maxChars = 4000) => buildThreadBlockInfo(state, maxChars).text;
+    const resolveOocBudgets = (state, cfg = settings(), budgetOverride = 0) => {
+      const legacySum = (Number(cfg.maxPinnedChars || 0) + Number(cfg.maxThreadInjectChars || 0)) || 8500;
+      const total = Math.max(400, Number(budgetOverride > 0 ? budgetOverride : legacySum));
+      const hasPins = cfg.injectPinnedDirectives !== false && (state?.pins || []).some(p => p && p.active !== false && String(p.text || '').trim());
+      const hasThreads = (state?.thread || []).some(e => e && e.inject === true && String(e.answer || '').trim());
+      if (hasPins && hasThreads) {
+        const pinRes = buildDirectiveBlockInfo(state, Math.max(200, Math.floor(total * 0.55)));
+        const threadLimit = Math.max(400, total - pinRes.text.length);
+        const threadRes = buildThreadBlockInfo(state, threadLimit);
+        return { pinText: pinRes.text, threadText: threadRes.text, clipped: Boolean(pinRes.clipped || threadRes.clipped) };
+      }
+      if (hasPins) {
+        const pinRes = buildDirectiveBlockInfo(state, total);
+        return { pinText: pinRes.text, threadText: '', clipped: Boolean(pinRes.clipped) };
+      }
+      if (hasThreads) {
+        const threadRes = buildThreadBlockInfo(state, total);
+        return { pinText: '', threadText: threadRes.text, clipped: Boolean(threadRes.clipped) };
+      }
+      return { pinText: '', threadText: '', clipped: false };
+    };
+    // Everything the next reply gets from this extension, in send order.
+    const buildInjection = (state, cfg = settings(), budgetOverride = 0) => {
+      const res = resolveOocBudgets(state, cfg, budgetOverride);
+      return [res.pinText, res.threadText].filter(Boolean).join('\n\n');
     };
 
     const collectEvidence = async (scopeId, query) => {
@@ -1184,6 +1286,18 @@
       return lines;
     };
 
+    // Over the limit, the oldest unchecked conversations go first; checked ones stay until unchecked.
+    const trimThread = (thread, max) => {
+      let over = thread.length - max;
+      if (over <= 0) return thread;
+      const last = thread[thread.length - 1];
+      const kept = thread.slice(0, -1).filter((e) => {
+        if (over > 0 && e.inject !== true) { over -= 1; return false; }
+        return true;
+      });
+      return [...kept, last];
+    };
+
     const ask = async (rawQuestion, options = {}) => {
       const q = String(rawQuestion || '').trim();
       if (!q) throw new Error('질문 내용을 입력하세요.');
@@ -1203,7 +1317,7 @@
 
       let answer = '';
       try {
-        const res = await sdk.llm.call(sysPrompt, cleanQ, { title: isMemQuery ? '@기억 찾기' : 'OOC 질문 답변', preferAux: true });
+        const res = await sdk.llm.call(sysPrompt, cleanQ, { title: isMemQuery ? '@기억 찾기' : 'OOC 질문 답변', preferAux: true, maxTokens: 3200, stripThinkingTags: true });
         answer = typeof res === 'string' ? res.trim() : String(res?.text || res?.content || '').trim();
       } catch (_) {}
 
@@ -1223,14 +1337,14 @@
         evidence: evidenceLines.slice(0, 6).map(l => String(l).replace(/^-\s*/, '').slice(0, 260)),
       };
       const maxEntries = Math.max(5, Number(settings().maxThreadEntries || 30));
-      st.thread = [...st.thread, entry].slice(-maxEntries);
+      st.thread = trimThread([...st.thread, entry], maxEntries);
       await saveState(scopeId, st);
       return entry;
     };
 
     const addPin = async (text, options = {}) => {
       const clean = String(text || '').trim();
-      if (!clean) throw new Error('고정할 OOC 지침을 입력하세요.');
+      if (!clean) throw new Error('고정할 OOC 고정 지침을 입력하세요.');
       const scopeId = await resolveScope(options);
       const st = await loadState(scopeId);
       const pin = {
@@ -1271,10 +1385,29 @@
       return addPin(`${found.answer.slice(0, 260)}`, { scopeId, active: true });
     };
 
+    // Checked conversations stay unless options.all is set.
     const clearThread = async (options = {}) => {
       const scopeId = await resolveScope(options);
       const st = await loadState(scopeId);
-      st.thread = [];
+      st.thread = options.all === true ? [] : st.thread.filter(e => e.inject === true);
+      await saveState(scopeId, st);
+      return st;
+    };
+
+    const setThreadInject = async (entryId, on, options = {}) => {
+      const scopeId = await resolveScope(options);
+      const st = await loadState(scopeId);
+      const found = st.thread.find(x => x.id === entryId);
+      if (!found) return null;
+      found.inject = Boolean(on);
+      await saveState(scopeId, st);
+      return found;
+    };
+
+    const removeThreadEntry = async (entryId, options = {}) => {
+      const scopeId = await resolveScope(options);
+      const st = await loadState(scopeId);
+      st.thread = st.thread.filter(x => x.id !== entryId);
       await saveState(scopeId, st);
       return st;
     };
@@ -1282,22 +1415,31 @@
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA OOC & @기억 도우미',
-      subtitle: '본 채팅 밖 OOC 대화 · @기억 조회 · 고정 지침',
+      subtitle: '본 채팅 밖 OOC 대화 · @기억 조회 · OOC 고정 지침',
       settingsPage: true,
       icon: '💬',
       accent: '#d9b26a',
       order: 48,
       getBadge: async (ctx = {}) => {
         const st = await loadState(await resolveScope(ctx));
-        const activePins = st.pins.filter(p => p.active !== false).length;
-        return activePins ? `지침 ${activePins}` : `대화 ${st.thread.length}`;
+        const live = st.pins.filter(p => p.active !== false).length + st.thread.filter(e => e.inject === true).length;
+        return live ? `반영 ${live}` : `대화 ${st.thread.length}`;
       },
       render: async (ctx = {}) => {
         const scopeId = await resolveScope(ctx);
         const cfg = settings();
         const st = await loadState(scopeId);
         const activePins = st.pins.filter(p => p.active !== false).length;
-        const previewBlock = buildDirectiveBlock(st, Math.max(200, Number(cfg.maxPinnedChars || 1200)));
+        const checked = st.thread.filter(e => e.inject === true).length;
+        const oocRes = resolveOocBudgets(st, cfg, Number(ctx?.budgetChars || 0));
+        const previewBlock = [oocRes.pinText, oocRes.threadText].filter(Boolean).join('\n\n');
+        const threadBlock = oocRes.threadText;
+        const threadNote = checked
+          ? `<div class="ext-app-card oa-note">
+              <div>✅ 체크한 대화 <b>${checked}건</b>을 다음 응답부터 AI에게 함께 보냅니다. 체크를 풀면 그때부터 보내지 않습니다.</div>
+              <details class="oa-ev"><summary>AI에게 보내는 내용 보기 (${threadBlock.length.toLocaleString()}자)</summary><pre class="oa-pre">${escHtml(threadBlock)}</pre></details>
+            </div>`
+          : (st.thread.length ? '<div class="ext-app-sub" style="margin:0 2px">대화마다 <b>☑ 다음 응답에 반영</b>을 체크하면 그 질문과 답을 다음 응답부터 AI에게 함께 보냅니다.</div>' : '');
         const threadHtml = `<div class="oa-wrap">
           <div class="ext-app-card" data-ext-form="ooc-ask">
             <h4>💬 OOC · @기억 질문</h4>
@@ -1313,14 +1455,19 @@
               <button type="button" class="ext-app-btn" data-ext-action="ooc-ask" data-mode="memory">@기억 조회로 보내기</button>
             </div>
           </div>
+          ${threadNote}
           <div class="oa-list">
-            ${st.thread.length ? st.thread.slice().reverse().map(e => `<div class="oa-item">
-              <div class="oa-q">${e.mode === 'memory' ? '🔍 @기억' : '💬 OOC'} · ${escHtml(e.mode === 'memory' ? (String(e.question || '').replace(/^\s*@(?:기억|memory)\s*/i, '') || e.question) : e.question)}</div>
+            ${st.thread.length ? st.thread.slice().reverse().map(e => `<div class="oa-item${e.inject === true ? ' is-active' : ''}">
+              <div class="oa-q">${e.mode === 'memory' ? '🔍 @기억' : '💬 OOC'} · ${escHtml(shownQuestion(e))}</div>
               <div class="oa-a">${escHtml(e.answer)}</div>
               <div class="oa-meta">${Array.isArray(e.evidence) && e.evidence.length
                 ? `<details class="oa-ev"><summary>기억 근거 ${e.evidence.length}건 보기</summary>${e.evidence.map(l => `<div>· ${escHtml(l)}</div>`).join('')}</details>`
                 : `<span>${Number(e.evidenceCount || 0) ? `기억 근거 ${Number(e.evidenceCount)}건` : '찾은 기억 근거 없음'}</span>`}
-                <button type="button" class="ext-app-btn" data-ext-action="ooc-pin-thread" data-id="${escHtml(e.id)}">📌 감독 지침으로 고정</button>
+                <div class="oa-row">
+                  <label class="oa-check"><input type="checkbox" data-ext-change="ooc-inject-entry" data-id="${escHtml(e.id)}"${e.inject === true ? ' checked' : ''}> 다음 응답에 반영</label>
+                  <button type="button" class="ext-app-btn" data-ext-action="ooc-pin-thread" data-id="${escHtml(e.id)}">📌 OOC 고정 지침으로 저장</button>
+                  <button type="button" class="ext-app-btn danger" data-ext-action="ooc-del-entry" data-id="${escHtml(e.id)}" data-ext-confirm="이 OOC 대화를 지웁니다.${e.inject === true ? ' 체크해 둔 대화라 다음 응답부터 AI에게 보내지 않게 됩니다.' : ''} 되돌릴 수 없습니다." data-ext-confirm-label="지우기">지우기</button>
+                </div>
               </div>
             </div>`).join('') : '<div class="ext-app-card">아직 OOC 대화가 없습니다. 위에서 질문하거나 빠른 질문을 눌러 보세요.</div>'}
           </div>
@@ -1328,7 +1475,8 @@
 
         const pinsHtml = `<div class="oa-wrap">
           <div class="ext-app-card" data-ext-form="ooc-pin">
-            <h4>📌 새 OOC 감독 지침 추가</h4>
+            <h4>📌 새 OOC 고정 지침 추가</h4>
+            <p class="ext-app-sub" style="margin:0 0 8px">켜 둔 고정 지침은 지우거나 끌 때까지 매 응답마다 AI에게 함께 보냅니다.</p>
             <div class="oa-row">
               <input class="ext-app-input" name="text" placeholder="예: 에리스는 아직 서지훈의 정체를 모른 척 행동한다" style="flex:1">
               <button type="button" class="ext-app-btn primary" data-ext-action="ooc-add-pin">지침 고정</button>
@@ -1348,23 +1496,23 @@
                 <div class="oa-row">
                   <button type="button" class="ext-app-btn" data-ext-action="ooc-edit-start" data-id="${escHtml(p.id)}">수정</button>
                   <button type="button" class="ext-app-btn" data-ext-action="ooc-toggle-pin" data-id="${escHtml(p.id)}">${p.active !== false ? '끄기' : '켜기'}</button>
-                  <button type="button" class="ext-app-btn danger" data-ext-action="ooc-del-pin" data-id="${escHtml(p.id)}" data-ext-confirm="이 감독 지침을 삭제합니다. 다음 턴부터 주입되지 않으며 되돌릴 수 없습니다." data-ext-confirm-label="삭제">삭제</button>
+                  <button type="button" class="ext-app-btn danger" data-ext-action="ooc-del-pin" data-id="${escHtml(p.id)}" data-ext-confirm="이 OOC 고정 지침을 삭제합니다. 다음 턴부터 주입되지 않으며 되돌릴 수 없습니다." data-ext-confirm-label="삭제">삭제</button>
                 </div>
               </div>
-            </div>`)).join('') : '<div class="ext-app-card">고정된 감독 지침이 없습니다. OOC 답변에서 "감독 지침으로 고정"을 누르거나 위에 직접 적으세요.</div>'}
+            </div>`)).join('') : '<div class="ext-app-card">OOC 고정 지침이 없습니다. OOC 답변에서 "OOC 고정 지침으로 저장"을 누르거나 위에 직접 적으세요.</div>'}
           </div>
           <div class="ext-app-card">
-            <h4>📎 주입 미리보기 <span class="ext-app-sub">다음 응답 때 AI에게 함께 보내는 내용</span></h4>
-            <pre style="margin:0;white-space:pre-wrap;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#cfd5e3">${escHtml(previewBlock || '(현재 주입될 지침이 없습니다)')}</pre>
+            <h4>📎 주입 미리보기 <span class="ext-app-sub">다음 응답 때 AI에게 함께 보내는 내용 (켜 둔 OOC 고정 지침 + 체크한 대화)</span></h4>
+            <pre class="oa-pre">${escHtml(previewBlock || '(지금은 함께 보낼 내용이 없습니다)')}</pre>
           </div>
         </div>`;
 
         return {
-          headerBadges: [`OOC 대화 ${st.thread.length}건`, `켜진 지침 ${activePins}개`],
-          headerActions: [{ action: 'ooc-clear-thread', label: '대화 비우기', danger: true, confirm: `OOC 대화 ${st.thread.length}건을 모두 지웁니다. 고정한 감독 지침은 그대로 남습니다. 지운 대화는 되돌릴 수 없습니다.`, confirmLabel: '비우기' }],
+          headerBadges: [`OOC 대화 ${st.thread.length}건`, `반영할 대화 ${checked}건`, `켜진 고정 지침 ${activePins}개`],
+          headerActions: [{ action: 'ooc-clear-thread', label: '대화 비우기', danger: true, confirm: `체크하지 않은 OOC 대화 ${st.thread.length - checked}건을 지웁니다. 체크한 대화 ${checked}건과 OOC 고정 지침은 그대로 남습니다. 지운 대화는 되돌릴 수 없습니다.`, confirmLabel: '비우기' }],
           tabs: [
             { id: 'thread', label: '💬 OOC 대화', html: `<style>${OA_CSS}</style>${threadHtml}` },
-            { id: 'pins', label: '📌 고정된 감독 지침', html: `<style>${OA_CSS}</style>${pinsHtml}` },
+            { id: 'pins', label: '📌 OOC 고정 지침', html: `<style>${OA_CSS}</style>${pinsHtml}` },
           ],
         };
       },
@@ -1381,11 +1529,11 @@
         }
         if (action === 'ooc-pin-thread') {
           await pinFromThread(payload.id, { scopeId });
-          return { ok: true, toast: '📌 답변을 감독 지침으로 고정했습니다.' };
+          return { ok: true, toast: '📌 답변을 OOC 고정 지침으로 저장했습니다.' };
         }
         if (action === 'ooc-add-pin') {
           await addPin(payload.text, { scopeId });
-          return { ok: true, toast: '📌 감독 지침을 추가했습니다.' };
+          return { ok: true, toast: '📌 OOC 고정 지침을 추가했습니다.' };
         }
         if (action === 'ooc-edit-start') {
           editingPinId = String(payload.id || '');
@@ -1403,7 +1551,7 @@
             p.text = nextText;
             editingPinId = '';
             await saveState(scopeId, st);
-            return { ok: true, toast: '✏️ 감독 지침을 수정했습니다.' };
+            return { ok: true, toast: '✏️ OOC 고정 지침을 수정했습니다.' };
           }
           return { ok: false, refresh: false, toast: '지침 내용을 확인하세요.' };
         }
@@ -1413,11 +1561,24 @@
         }
         if (action === 'ooc-del-pin') {
           await removePin(payload.id, { scopeId });
-          return { ok: true, toast: '🗑 지침을 삭제했습니다.' };
+          return { ok: true, toast: '🗑 OOC 고정 지침을 삭제했습니다.' };
+        }
+        if (action === 'ooc-inject-entry') {
+          const on = payload.value === true || payload.value === 'true';
+          const found = await setThreadInject(payload.id, on, { scopeId });
+          if (!found) return { ok: true, toast: '이미 지워진 대화입니다.' };
+          return { ok: true, toast: on ? '✅ 이 대화를 다음 응답부터 AI에게 함께 보냅니다.' : '이 대화는 이제 AI에게 보내지 않습니다.' };
+        }
+        if (action === 'ooc-del-entry') {
+          await removeThreadEntry(payload.id, { scopeId });
+          return { ok: true, toast: '🗑 OOC 대화를 지웠습니다.' };
         }
         if (action === 'ooc-clear-thread') {
-          await clearThread({ scopeId });
-          return { ok: true, toast: '🗑 OOC 대화를 비웠습니다.' };
+          const before = (await loadState(scopeId)).thread.length;
+          const st = await clearThread({ scopeId });
+          const kept = st.thread.length;
+          if (before === kept) return { ok: true, toast: kept ? '체크한 대화만 남아 있어 지울 대화가 없습니다.' : '지울 대화가 없습니다.' };
+          return { ok: true, toast: kept ? `🗑 OOC 대화를 비웠습니다. 체크한 대화 ${kept}건은 남겨 두었습니다.` : '🗑 OOC 대화를 비웠습니다.' };
         }
         return { ok: false, refresh: false };
       },
@@ -1433,7 +1594,11 @@
       removePin,
       pinFromThread,
       clearThread,
+      setThreadInject,
+      removeThreadEntry,
       buildDirectiveBlock,
+      buildThreadBlock,
+      buildInjection: async (opts = {}) => buildInjection(await loadState(await resolveScope(opts))),
       selfCheck,
     });
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_OocAssistantAPI = apiPublic;
@@ -1449,19 +1614,14 @@
     return {
       async contributePrompt(turnContext = {}) {
         const cfg = settings();
-        if (cfg.enabled === false || cfg.injectPinnedDirectives === false) return [];
+        if (cfg.enabled === false) return [];
         const scopeId = turnContext.scopeId || turnContext.scope?.scopeId || (await resolveScope({}));
         const st = await loadState(scopeId);
-        const text = buildDirectiveBlock(st, Math.max(200, Number(cfg.maxPinnedChars || 1200)));
-        if (!text) return [];
-        return [{
-          id: `${PLUGIN_ID}:live`,
-          tier: 'live',
-          label: 'oocDirectorNotes',
-          priority: 'conditional',
-          relevance: 0.85,
-          text,
-        }];
+        const oocRes = resolveOocBudgets(st, cfg, Number(turnContext?.budgetChars || 0));
+        const out = [];
+        if (oocRes.pinText) out.push({ id: `${PLUGIN_ID}:live`, tier: 'live', label: 'oocDirectorNotes', priority: 'conditional', relevance: 0.85, clipped: Boolean(oocRes.clipped), text: oocRes.pinText });
+        if (oocRes.threadText) out.push({ id: `${PLUGIN_ID}:thread`, tier: 'live', label: 'oocSideChat', priority: 'conditional', relevance: 0.84, clipped: Boolean(oocRes.clipped), text: oocRes.threadText });
+        return out;
       },
       selfCheck,
       cleanup,

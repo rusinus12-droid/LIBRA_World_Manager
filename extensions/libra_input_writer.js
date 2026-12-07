@@ -2,7 +2,7 @@
 //@display-name LIBRA Input Writer
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.1.0
+//@version 1.2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_input_writer.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.4.0">
+  // <libra-link-sdk version="1.5.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -199,6 +199,7 @@
           const trackedKeys = new Map();
           const statusListeners = new Set();
           const dockButtons = new Map();
+          const dockWidgets = new Map();
           let dockSeq = 0;
           let seq = 0;
           let connected = false;
@@ -789,6 +790,13 @@
               };
           };
           const serializeDockButtons = () => [...dockButtons.values()].map(b => ({ ...b.spec }));
+          // Widget specs travel without their onControl function; the core trims and checks the rest.
+          const widgetPayload = (spec = {}) => {
+              const out = {};
+              for (const [k, v] of Object.entries(spec || {})) if (typeof v !== 'function') out[k] = v;
+              return out;
+          };
+          const serializeDockWidgets = () => [...dockWidgets.values()].map(w => ({ ...w.spec }));
 
           const sdk = Object.freeze({
               apiVersion: '3.0',
@@ -864,6 +872,28 @@
                       if (connected) void request('dock.update', [bid, merged], 4000).catch(() => {});
                       return true;
                   },
+                  // True once linked to a core that shows widgets in its floating bar (LIBRA 4.1+ with dockWidgets).
+                  dockWidgetsSupported: () => Boolean(connected && Array.isArray(coreInfo?.features) && coreInfo.features.includes('dockWidgets')),
+                  registerDockWidget: (spec = {}) => {
+                      if (!caps.has('ui:slot')) throw makeError(`Capability denied for ${extId}: ui:slot`, 'CAPABILITY_DENIED');
+                      const id = String(spec.id || `widget_${++dockSeq}`).trim();
+                      const payload = { ...widgetPayload(spec), id };
+                      dockWidgets.set(id, { spec: payload, onControl: typeof spec.onControl === 'function' ? spec.onControl : null });
+                      if (connected) void request('dockWidget.register', [payload], 4000).catch(() => {});
+                      return () => {
+                          if (!dockWidgets.delete(id)) return;
+                          if (connected) void request('dockWidget.unregister', [id], 4000).catch(() => {});
+                      };
+                  },
+                  updateDockWidget: (id, patch = {}) => {
+                      const wid = String(id || '').trim();
+                      const cur = dockWidgets.get(wid);
+                      if (!cur) return false;
+                      cur.spec = { ...cur.spec, ...widgetPayload(patch), id: wid };
+                      if (typeof patch.onControl === 'function') cur.onControl = patch.onControl;
+                      if (connected) void request('dockWidget.update', [wid, cur.spec], 4000).catch(() => {});
+                      return true;
+                  },
                   openApp: async (_target, ctx = {}) => appShell.open(await resolveCtxScope(ctx)),
                   closeApp: () => appShell.close(),
                   openHub: (page = '') => request('ui.openHub', [page])
@@ -908,10 +938,10 @@
                   accent: appSpec.accent || '#d9b26a',
                   order: Number.isFinite(Number(appSpec.order)) ? Number(appSpec.order) : 50
               } : (manifest.app || null);
-              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons() });
+              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons(), dockWidgets: serializeDockWidgets() });
           };
           const applyRegistration = (res) => {
-              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL };
+              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL, features: Array.isArray(res?.features) ? res.features.map(String) : [] };
               if (res?.settings && typeof res.settings === 'object') settingsCache = res.settings;
               enabled = res?.enabled !== false;
               if (res?.scopeId) currentScope = String(res.scopeId);
@@ -1008,6 +1038,15 @@
                       return res === undefined ? { ok: true } : toTransferable(res);
                   }
                   return { ok: true };
+              },
+              'dockWidget.invoke': async ([widgetId, controlId, ctx]) => {
+                  const entry = dockWidgets.get(String(widgetId || '').trim());
+                  if (!entry) return { ok: false, reason: 'dock_widget_not_found' };
+                  if (typeof entry.onControl === 'function') {
+                      const res = await entry.onControl(String(controlId || ''), ctx || {});
+                      return res === undefined ? { ok: true } : toTransferable(res);
+                  }
+                  return { ok: true };
               }
           };
           const onMessage = (message, meta = {}) => {
@@ -1052,6 +1091,7 @@
               try { await hooks?.cleanup?.(); } catch (_) {}
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
+              dockWidgets.clear();
               try { await api()?.removePluginChannelListener?.(CHANNEL, listener); } catch (_) {}
           };
 
@@ -1084,7 +1124,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.input.writer';
-  const PLUGIN_VERSION = '1.1.0';
+  const PLUGIN_VERSION = '1.2.1';
   const IW_CSS = `
     .iw-wrap{display:flex;flex-direction:column;gap:12px}
     .iw-area{width:100%;min-height:84px;padding:8px 10px;border-radius:9px;border:1px solid #2e3545;background:#0c0f15;color:#e8eaf0;font:inherit;font-size:13px;resize:vertical}
@@ -1094,6 +1134,37 @@
     .iw-meta{font-size:11.5px;color:#9aa2b3;margin-top:6px}
     .iw-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
     .iw-hint{font-size:11.5px;color:#9aa2b3;margin-top:6px}
+  `;
+  const POP_ID = 'libra-input-writer-popup';
+  const POP_CSS = `
+    #${POP_ID}{position:fixed;inset:0;z-index:10030;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(6,8,12,.6);font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
+    #${POP_ID} *{box-sizing:border-box}
+    .iwp-card{width:min(580px,100%);max-height:100%;display:flex;flex-direction:column;gap:10px;padding:14px 16px 16px;background:#11141b;border:1px solid #2e3545;border-radius:16px;box-shadow:0 22px 60px rgba(0,0,0,.55);overflow:auto}
+    .iwp-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .iwp-title{font-size:15px;font-weight:700;color:#f6e3b0}
+    .iwp-sub{font-size:11.5px;color:#9aa2b3;font-weight:400;margin-left:6px}
+    .iwp-x{appearance:none;border:0;background:transparent;color:#9aa2b3;font-size:16px;width:32px;height:32px;border-radius:8px;cursor:pointer}
+    .iwp-x:hover{background:#1d2230;color:#e8eaf0}
+    .iwp-area{width:100%;min-height:128px;max-height:46vh;padding:10px 12px;border-radius:11px;border:1px solid #2e3545;background:#0c0f15;color:#e8eaf0;font:inherit;font-size:14px;line-height:1.6;resize:vertical;outline:none}
+    .iwp-area:focus{border-color:#f1c25b;box-shadow:0 0 0 3px rgba(241,194,91,.18)}
+    .iwp-area.is-draft{min-height:160px}
+    .iwp-area[readonly]{opacity:.65}
+    .iwp-hint{font-size:12px;color:#aab2c3;line-height:1.5}
+    .iwp-hint b{color:#f1c25b;font-weight:700}
+    .iwp-src{font-size:12px;color:#aab2c3}
+    .iwp-opts{display:flex;gap:6px;flex-wrap:wrap}
+    .iwp-opts select{flex:1;min-width:110px;padding:6px 9px;border-radius:9px;border:1px solid #2e3545;background:#0c0f15;color:#e8eaf0;font:inherit;font-size:12.5px}
+    .iwp-acts{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+    .iwp-kbd{margin-right:auto;font-size:11px;color:#7d8597}
+    .iwp-btn{appearance:none;padding:8px 13px;border-radius:10px;border:1px solid #2e3545;background:#161a23;color:#e8eaf0;font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}
+    .iwp-btn:hover{border-color:#4a5468}
+    .iwp-btn.primary{background:#f1c25b;border-color:transparent;color:#151008;font-weight:700}
+    .iwp-btn.primary:hover{background:#f5cf78}
+    .iwp-btn:disabled{opacity:.55;cursor:wait}
+    .iwp-btn:focus-visible,.iwp-x:focus-visible,.iwp-opts select:focus-visible{outline:2px solid #f1c25b;outline-offset:2px}
+    .iwp-err{padding:8px 11px;border-radius:9px;border:1px solid #5b2d35;background:#1f1215;color:#fca5a5;font-size:12.5px}
+    .iwp-note{padding:8px 11px;border-radius:9px;border:1px solid #2a3142;background:#101520;color:#cbd5e1;font-size:12.5px}
+    @media (max-width:560px){#${POP_ID}{align-items:flex-end;padding:0}.iwp-card{border-radius:16px 16px 0 0;width:100%}.iwp-kbd{display:none}}
   `;
   const STYLE_LABEL = {
     natural: '자연스러운 서사', literary: '서정·문학체', terse: '간결·건조체', dialogue: '대사 중심',
@@ -1119,7 +1190,7 @@
     id: PLUGIN_ID,
     name: 'Input Writer',
     version: PLUGIN_VERSION,
-    description: '짧은 행동·대사 메모를 지금 장면의 문체와 기억에 맞는 입력문으로 다듬고, 고친 그대로 채팅에 보냅니다.',
+    description: '채팅 버튼으로 여는 입력창에서, 비워 두면 지금 장면에 맞는 입력을 새로 쓰고 짧게 적으면 늘려 써서 그대로 채팅에 보냅니다.',
     capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ui:slot'],
     settings: [
       {
@@ -1172,8 +1243,18 @@
       await sdk.storage.setItem('draft-history', Array.isArray(items) ? items.slice(-20) : [], scopeId);
     };
 
+    // Chat text without RisuAI's hidden blocks and markup, so the AI reads the story itself.
+    const plainChatText = s => String(s || '')
+      .replace(/<((?:[a-z0-9_-]+[-_])?(?:thinking|think|statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar))\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/<[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[^<>]*)?$/g, ' ')
+      .replace(/\{\{[^}]{0,80}\}\}/g, ' ')
+      .replace(/[ \t]+/g, ' ')
+      .trim();
+
     const readContext = async (scopeId, note) => {
       const recent = [];
+      let lastReply = '';
       try {
         const api = getHostApi();
         const ci = typeof api?.getCurrentCharacterIndex === 'function' ? await api.getCurrentCharacterIndex() : 0;
@@ -1181,40 +1262,54 @@
         const chatObj = typeof api?.getChatFromIndex === 'function'
           ? await api.getChatFromIndex(ci, chi)
           : (await api?.getCharacter?.())?.chats?.[0];
-        for (const m of (chatObj?.message || []).slice(-4)) {
-          const r = String(m?.role || 'char');
-          const d = String(m?.data ?? m?.content ?? '').slice(0, 260);
-          if (d) recent.push(`[${r}] ${d}`);
-        }
+        const msgs = (chatObj?.message || []).slice(-6);
+        msgs.forEach((m, i) => {
+          const r = String(m?.role || 'char') === 'user' ? 'user' : 'char';
+          const full = plainChatText(m?.data ?? m?.content ?? '');
+          if (!full) return;
+          // The newest message counts most: its ending is where the player acts next.
+          recent.push(`[${r}] ${i === msgs.length - 1 ? full.slice(-1400) : full.slice(0, 320)}`);
+          if (r === 'char') lastReply = full;
+        });
       } catch (_) {}
 
       const mem = [];
       try {
         const snap = await sdk.memory.getSnapshot({ scopeId });
         if (snap?.lastSceneHead?.s) mem.push(`현재 장면: ${snap.lastSceneHead.s}`);
-        const sr = await sdk.memory.search({ scopeId, query: note, topK: 4 });
+        const sr = await sdk.memory.search({ scopeId, query: note || lastReply.slice(-300), topK: 4 });
         const hits = Array.isArray(sr) ? sr : (sr?.results || sr?.turns || []);
         for (const h of hits.slice(0, 4)) {
           const txt = h?.summary || h?.preview || h?.packet?.s || '';
           if (txt) mem.push(`- ${txt}`);
         }
       } catch (_) {}
-      return { recent, mem };
+      return { recent, mem, lastReply };
     };
 
+    const TONE_RULE = { natural: 'natural narrative prose', literary: 'lyrical, literary prose', terse: 'terse, dry prose', dialogue: 'mostly dialogue with brief action beats' };
+    const LENGTH_RULE = { short: '1-2 sentences', medium: '2-4 sentences', long: 'about two short paragraphs' };
+
+    // An empty note asks the AI for a next player turn that fits the scene; a short note is expanded.
     const draft = async (options = {}) => {
       const cfg = settings();
       const note = String(options.note || '').trim();
-      if (!note) throw new Error('확장할 짧은 메모를 입력하세요.');
+      const mode = note ? 'expand' : 'auto';
       const scopeId = await resolveScope(options);
       const tone = String(options.tone || cfg.defaultTone || 'natural');
       const pov = String(options.pov || cfg.defaultPov || '1st');
       const length = String(options.length || cfg.defaultLength || 'medium');
       const ctx = await readContext(scopeId, note);
+      if (mode === 'auto' && !ctx.recent.length && !ctx.mem.length) {
+        throw new Error('아직 대화가 없어 장면에 맞는 초안을 쓸 수 없습니다. 짧은 메모를 적어 주세요.');
+      }
 
       const sysPrompt = [
-        'You are LIBRA Input Writer. Expand the user\'s short RP note into a polished player turn ready to send.',
-        `Style: tone=${tone}, pov=${pov}, length=${length}.`,
+        mode === 'expand'
+          ? 'You are LIBRA Input Writer. Expand the user\'s short RP note into a polished player turn ready to send. Keep every action, intention and line of dialogue in the note; add only detail that serves them.'
+          : 'You are LIBRA Input Writer. The user left the note empty: write the player\'s next turn yourself, following naturally from the end of the latest reply in [Recent Turns], as the player character would plausibly act or speak to move the scene on.',
+        `Style: ${TONE_RULE[tone] || TONE_RULE.natural}; ${pov === '3rd' ? 'third person, naming the player {{user}}' : 'first person ("나")'}. Length: ${LENGTH_RULE[length] || LENGTH_RULE.medium}.`,
+        'Write in the language of the story. Output only the turn itself: no title, no explanation, no quotes around the whole text.',
         'Write strictly from {{user}}\'s perspective. NEVER decide or narrate NPC reactions, dialogue, or outcomes.',
         ctx.mem.length ? `[Memory Grounding]\n${ctx.mem.join('\n')}` : '',
         ctx.recent.length ? `[Recent Turns]\n${ctx.recent.join('\n')}` : '',
@@ -1223,11 +1318,17 @@
       let text = '';
       let source = 'ai';
       try {
-        const res = await sdk.llm.call(sysPrompt, note, { title: 'RP 입력 초안 작성', preferAux: true });
+        const res = await sdk.llm.call(sysPrompt, mode === 'expand' ? note : '(메모 없음: 지금 장면에 이어질 내 입력을 써 줘)', {
+          title: mode === 'expand' ? 'RP 입력 늘려 쓰기' : 'RP 입력 초안 작성',
+          preferAux: true,
+          maxTokens: 3200,
+          stripThinkingTags: true,
+        });
         text = typeof res === 'string' ? res.trim() : String(res?.text || res?.content || '').trim();
       } catch (_) {}
 
       if (!text || text === 'OK' || text === 'OK_AUX_MODEL') {
+        if (mode === 'auto') throw new Error('AI가 초안을 쓰지 못했습니다. LIBRA 본체의 AI 연결을 확인하거나 짧은 메모를 적어 주세요.');
         source = 'fallback';
         text = pov === '3rd' ? `{{user}}은(는) ${note}` : note;
       }
@@ -1236,6 +1337,7 @@
         id: `iw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         at: Date.now(),
         note,
+        mode,
         draft: text,
         tone,
         pov,
@@ -1249,6 +1351,264 @@
       lastDraft = item;
       return item;
     };
+
+    // Sends text as the user's chat message. RisuAI asks once for the 'sendChat' permission.
+    const deliver = async (text) => {
+      const host = getHostApi();
+      if (typeof host?.sendChat !== 'function') return { ok: false, reason: 'unsupported' };
+      let granted = true;
+      try { if (typeof host.requestPluginPermission === 'function') granted = await host.requestPluginPermission('sendChat'); } catch (_) { granted = false; }
+      if (!granted) return { ok: false, reason: 'denied' };
+      try {
+        await host.sendChat(text);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, reason: 'error', error: String(err?.message || err) };
+      }
+    };
+
+    const keepEditedDraft = async (scopeId, id, text) => {
+      if (!id) return;
+      const hist = await loadHistory(scopeId);
+      const item = hist.find(h => h.id === id);
+      if (item && item.draft !== text) {
+        item.draft = text;
+        await saveHistory(scopeId, hist);
+      }
+      if (lastDraft && lastDraft.id === id) lastDraft.draft = text;
+    };
+
+    // ── Quick popup (RisuAI chat button / Book Dock) ──
+    // A small window over the chat: type a line (or nothing), let the AI write, fix it, send.
+    const pop = { open: false, phase: 'note', note: '', text: '', item: null, busy: false, error: '', notice: '', tone: '', pov: '', length: '', scopeId: '' };
+    let popEl = null;
+    let popKeyHandler = null;
+    const popDoc = () => {
+      try {
+        if (typeof document !== 'undefined' && document && typeof document.createElement === 'function' && document.body) return document;
+      } catch (_) {}
+      return null;
+    };
+    const popHint = note => (String(note || '').trim()
+      ? '적은 내용을 살려 <b>늘려 씁니다</b>. 행동과 대사는 그대로 두고 묘사만 보탭니다.'
+      : '비워 두면 지금 장면에 이어질 내 입력을 <b>AI가 새로 씁니다</b>. 짧게 적으면 그 내용을 늘려 씁니다.');
+    const popGenLabel = note => (pop.busy ? '✨ 쓰는 중…' : (String(note || '').trim() ? '✨ 늘려 쓰기' : '✨ 장면에 맞게 쓰기'));
+    const popSelect = (name, value, options, label) => `<select data-iw-pop-opt="${name}" aria-label="${label}"${pop.busy ? ' disabled' : ''}>${options.map(([v, l]) => `<option value="${v}"${v === value ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+
+    const popHtml = () => {
+      const busy = pop.busy ? ' disabled' : '';
+      const body = pop.phase === 'draft'
+        ? `<div class="iwp-src">${pop.item?.mode === 'auto' ? '메모 없이 지금 장면에 맞춰 썼습니다.' : `메모 “${escHtml(String(pop.item?.note || '').slice(0, 60))}”를 늘려 썼습니다.`} 고쳐서 보내도 됩니다.</div>
+          <textarea class="iwp-area is-draft" data-iw-pop-field="text" aria-label="보낼 입력"${pop.busy ? ' readonly' : ''}>${escHtml(pop.text)}</textarea>
+          <div class="iwp-acts">
+            <span class="iwp-kbd">Ctrl+Enter 보내기 · Esc 닫기</span>
+            <button type="button" class="iwp-btn" data-iw-pop="back"${busy}>↩ 메모로</button>
+            <button type="button" class="iwp-btn" data-iw-pop="regen"${busy}>${pop.busy ? '🔄 쓰는 중…' : '🔄 다시 쓰기'}</button>
+            <button type="button" class="iwp-btn" data-iw-pop="copy"${busy}>📋 복사</button>
+            <button type="button" class="iwp-btn primary" data-iw-pop="send"${busy}>💬 보내기</button>
+          </div>`
+        : `<textarea class="iwp-area" data-iw-pop-field="text" aria-label="메모" placeholder="예: 촛불을 높이 들고 문 틈을 살핀다  (비워 두면 장면에 맞춰 새로 씁니다)"${pop.busy ? ' readonly' : ''}>${escHtml(pop.note)}</textarea>
+          <div class="iwp-hint" data-iw-pop-hint="1">${popHint(pop.note)}</div>
+          <div class="iwp-opts">
+            ${popSelect('tone', pop.tone, [['natural', '자연스러운 서사'], ['literary', '서정·문학체'], ['terse', '간결·건조체'], ['dialogue', '대사 중심']], '문체')}
+            ${popSelect('pov', pop.pov, [['1st', '1인칭'], ['3rd', '3인칭']], '시점')}
+            ${popSelect('length', pop.length, [['short', '짧게'], ['medium', '보통'], ['long', '풍부하게']], '분량')}
+          </div>
+          <div class="iwp-acts">
+            <span class="iwp-kbd">Ctrl+Enter 쓰기 · Esc 닫기</span>
+            <button type="button" class="iwp-btn primary" data-iw-pop="gen" data-iw-pop-gen="1"${busy}>${popGenLabel(pop.note)}</button>
+          </div>`;
+      return `<style>${POP_CSS}</style>
+        <div class="iwp-card" role="dialog" aria-modal="true" aria-labelledby="iwp-title">
+          <div class="iwp-head">
+            <div class="iwp-title" id="iwp-title">✏️ 입력 도우미<span class="iwp-sub">${pop.phase === 'draft' ? '초안 확인' : '메모 쓰기'}</span></div>
+            <button type="button" class="iwp-x" data-iw-pop="close" aria-label="닫기" title="닫기 (Esc)">✕</button>
+          </div>
+          ${body}
+          ${pop.error ? `<div class="iwp-err" role="alert">${escHtml(pop.error)}</div>` : ''}
+          ${pop.notice ? `<div class="iwp-note" role="status">${escHtml(pop.notice)}</div>` : ''}
+        </div>`;
+    };
+
+    const paintPopup = () => {
+      if (!popEl) return;
+      popEl.innerHTML = popHtml();
+      if (!pop.busy) {
+        try {
+          const area = popEl.querySelector?.('textarea[data-iw-pop-field="text"]');
+          if (area && typeof area.focus === 'function') {
+            area.focus();
+            const end = String(area.value || '').length;
+            if (typeof area.setSelectionRange === 'function') area.setSelectionRange(end, end);
+          }
+        } catch (_) {}
+      }
+    };
+
+    const closePopup = async () => {
+      const doc = popDoc();
+      if (popEl) { try { popEl.remove?.(); } catch (_) {} }
+      popEl = null;
+      if (popKeyHandler && doc) { try { doc.removeEventListener('keydown', popKeyHandler, true); } catch (_) {} }
+      popKeyHandler = null;
+      pop.open = false;
+      try { await getHostApi()?.hideContainer?.(); } catch (_) {}
+      return true;
+    };
+
+    const popGenerate = async (fromNote) => {
+      if (pop.busy) return;
+      const note = fromNote !== undefined ? fromNote : pop.note;
+      pop.busy = true;
+      pop.error = '';
+      pop.notice = '';
+      paintPopup();
+      try {
+        const item = await draft({ scopeId: pop.scopeId || undefined, note, tone: pop.tone, pov: pop.pov, length: pop.length });
+        pop.item = item;
+        pop.text = item.draft;
+        pop.phase = 'draft';
+        if (item.source === 'fallback') pop.notice = 'AI가 답하지 않아 적은 메모를 그대로 두었습니다. 고쳐서 보내 주세요.';
+      } catch (err) {
+        pop.error = String(err?.message || err);
+      } finally {
+        pop.busy = false;
+        paintPopup();
+      }
+    };
+
+    const popSend = async () => {
+      const text = String(pop.text || '').trim();
+      if (!text) { pop.error = '보낼 내용이 비어 있습니다.'; paintPopup(); return { ok: false }; }
+      await keepEditedDraft(pop.scopeId, pop.item?.id, text);
+      if (typeof getHostApi()?.sendChat !== 'function') {
+        const copied = await copyToClipboard(text);
+        pop.notice = copied ? '이 RisuAI에서는 바로 보낼 수 없어 클립보드에 복사했습니다. 채팅창에 붙여 넣으세요.' : '이 RisuAI에서는 바로 보낼 수 없습니다. 위 내용을 복사해 채팅창에 붙여 넣으세요.';
+        paintPopup();
+        return { ok: false, reason: 'unsupported' };
+      }
+      // Hide first so RisuAI's permission question and the reply are in view.
+      await closePopup();
+      const res = await deliver(text);
+      if (res.ok) {
+        Object.assign(pop, { phase: 'note', note: '', text: '', item: null, error: '', notice: '' });
+        return res;
+      }
+      await openPopup({ keep: true });
+      pop.error = res.reason === 'denied'
+        ? 'RisuAI가 채팅 보내기를 허용하지 않았습니다. 📋 복사로 붙여 넣어 주세요.'
+        : `채팅으로 보내지 못했습니다: ${res.error || res.reason}`;
+      paintPopup();
+      return res;
+    };
+
+    const onPopClick = async (event) => {
+      const t = event?.target;
+      const act = t?.closest?.('[data-iw-pop]')?.getAttribute?.('data-iw-pop') || '';
+      if (!act || pop.busy) return;
+      if (act === 'close') { await closePopup(); return; }
+      if (act === 'gen') { await popGenerate(); return; }
+      if (act === 'regen') { await popGenerate(pop.item ? pop.item.note : pop.note); return; }
+      if (act === 'back') {
+        pop.phase = 'note';
+        pop.note = pop.item ? pop.item.note : pop.note;
+        pop.error = '';
+        pop.notice = '';
+        paintPopup();
+        return;
+      }
+      if (act === 'copy') {
+        const ok = await copyToClipboard(pop.text);
+        pop.notice = ok ? '📋 클립보드에 복사했습니다.' : '📋 위 입력칸에서 직접 복사해 주세요.';
+        paintPopup();
+        return;
+      }
+      if (act === 'send') await popSend();
+    };
+    const onPopInput = (event) => {
+      const t = event?.target;
+      const field = t?.closest?.('[data-iw-pop-field]')?.getAttribute?.('data-iw-pop-field') || '';
+      if (field !== 'text') return;
+      const value = String(t.value ?? '');
+      if (pop.phase === 'draft') { pop.text = value; return; }
+      pop.note = value;
+      // Update the hint and the button in place so typing keeps its caret.
+      try {
+        const hint = popEl?.querySelector?.('[data-iw-pop-hint="1"]');
+        if (hint) hint.innerHTML = popHint(value);
+        const gen = popEl?.querySelector?.('[data-iw-pop-gen="1"]');
+        if (gen) gen.textContent = popGenLabel(value);
+      } catch (_) {}
+    };
+    const onPopChange = (event) => {
+      const t = event?.target;
+      const opt = t?.closest?.('[data-iw-pop-opt]')?.getAttribute?.('data-iw-pop-opt') || '';
+      if (opt === 'tone' || opt === 'pov' || opt === 'length') pop[opt] = String(t.value || pop[opt]);
+    };
+
+    const openPopup = async (opts = {}) => {
+      const doc = popDoc();
+      if (!doc) return { ok: false, reason: 'no_document' };
+      try { await sdk.ui.closeApp?.(); } catch (_) {}
+      const cfg = settings();
+      if (!opts.keep) {
+        pop.error = '';
+        pop.notice = '';
+      }
+      pop.tone = pop.tone || String(cfg.defaultTone || 'natural');
+      pop.pov = pop.pov || String(cfg.defaultPov || '1st');
+      pop.length = pop.length || String(cfg.defaultLength || 'medium');
+      pop.scopeId = opts.scopeId || (await resolveScope({}));
+      if (typeof opts.note === 'string') Object.assign(pop, { phase: 'note', note: opts.note, item: null, text: '' });
+      if (popEl) { try { popEl.remove?.(); } catch (_) {} }
+      popEl = doc.createElement('div');
+      popEl.id = POP_ID;
+      popEl.addEventListener('click', (e) => { void onPopClick(e); });
+      popEl.addEventListener('input', onPopInput);
+      popEl.addEventListener('change', onPopChange);
+      if (!popKeyHandler) {
+        popKeyHandler = (ev) => {
+          if (!pop.open) return;
+          if (ev?.key === 'Escape') { ev.preventDefault?.(); void closePopup(); return; }
+          if (ev?.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && !pop.busy) {
+            ev.preventDefault?.();
+            void (pop.phase === 'draft' ? popSend() : popGenerate());
+          }
+        };
+        try { doc.addEventListener('keydown', popKeyHandler, true); } catch (_) {}
+      }
+      doc.body.appendChild(popEl);
+      pop.open = true;
+      paintPopup();
+      try { await getHostApi()?.showContainer?.('fullscreen'); } catch (_) {}
+      return { ok: true };
+    };
+
+    const registerChatButton = async () => {
+      const host = getHostApi();
+      if (typeof host?.registerButton !== 'function') return;
+      try {
+        await host.registerButton({
+          name: 'LIBRA 입력 도우미',
+          icon: '✏️',
+          iconType: 'html',
+          location: 'chat',
+          id: 'libra-input-writer-chat',
+        }, () => { void openPopup(); });
+      } catch (_) {}
+    };
+    void registerChatButton();
+    const unregisterDock = sdk.ui.registerDockButton?.({
+      id: 'quick-write',
+      placement: 'bar',
+      icon: '✏️',
+      shortLabel: '입력',
+      label: '입력 도우미',
+      category: '입력',
+      order: 14,
+      title: '메모를 늘려 쓰거나, 비워 두면 장면에 맞는 입력을 새로 써 줍니다',
+      onClick: () => openPopup(),
+    });
 
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
@@ -1269,8 +1629,9 @@
 
         const composeHtml = `<div class="iw-wrap">
           <div class="ext-app-card" data-ext-form="iw-compose">
-            <h4>✏️ 짧은 메모로 RP 입력 초안 만들기</h4>
-            <textarea class="iw-area" name="note" placeholder="예: 촛불을 높이 들고 문 틈으로 안쪽을 살피며 조용히 부른다">${escHtml(lastNote)}</textarea>
+            <h4>✏️ 메모로 RP 입력 초안 만들기</h4>
+            <textarea class="iw-area" name="note" placeholder="예: 촛불을 높이 들고 문 틈으로 안쪽을 살피며 조용히 부른다 (비워 두면 장면에 맞춰 새로 씁니다)">${escHtml(lastNote)}</textarea>
+            <div class="iw-hint">비워 두면 지금 장면에 이어질 입력을 AI가 새로 쓰고, 짧게 적으면 그 내용을 늘려 씁니다. 채팅 화면의 ✏️ 입력 도우미 버튼으로도 바로 열 수 있습니다.</div>
             <div class="iw-grid" style="margin-top:10px">
               <label>문체<select class="ext-app-select" name="tone">
                 <option value="natural"${cfg.defaultTone === 'natural' ? ' selected' : ''}>자연스러운 서사</option>
@@ -1302,7 +1663,7 @@
               <button type="button" class="ext-app-btn" data-ext-action="iw-regen" data-id="${escHtml(lastDraft.id)}">🔄 다시 생성</button>
             </div>
             <div class="iw-hint">고친 내용 그대로 보냅니다. 보내면 창이 닫히고 RisuAI가 바로 답을 씁니다.</div>
-            <div class="iw-meta">메모: ${escHtml(lastDraft.note)}</div>
+            <div class="iw-meta">${lastDraft.note ? `메모: ${escHtml(lastDraft.note)}` : '메모 없이 장면에 맞춰 씀'}</div>
           </div>` : ''}
         </div>`;
 
@@ -1314,7 +1675,7 @@
               <button type="button" class="ext-app-btn" data-ext-action="iw-copy" data-id="${escHtml(h.id)}">📋 복사</button>
               <button type="button" class="ext-app-btn" data-ext-action="iw-regen" data-id="${escHtml(h.id)}">🔄 다시 생성</button>
             </div>
-            <div class="iw-meta">메모: ${escHtml(h.note)} · ${escHtml([styleLabel(h.tone), styleLabel(h.pov), styleLabel(h.length)].join(' · '))}</div>
+            <div class="iw-meta">${h.note ? `메모: ${escHtml(h.note)}` : '메모 없이 장면에 맞춰 씀'} · ${escHtml([styleLabel(h.tone), styleLabel(h.pov), styleLabel(h.length)].join(' · '))}</div>
           </div>`).join('') : '<div class="ext-app-card">아직 만든 초안이 없습니다. "초안 작성" 탭에서 메모를 적어 보세요.</div>'}
         </div>`;
 
@@ -1337,7 +1698,7 @@
             pov: payload.pov,
             length: payload.length,
           });
-          return { ok: true, toast: '✏️ 초안을 만들었습니다. 고친 뒤 채팅으로 보내세요.' };
+          return { ok: true, toast: String(payload.note || '').trim() ? '✏️ 메모를 늘려 썼습니다. 고친 뒤 채팅으로 보내세요.' : '✏️ 장면에 맞는 초안을 썼습니다. 고친 뒤 채팅으로 보내세요.' };
         }
         if (action === 'iw-copy') {
           const hist = await loadHistory(scopeId);
@@ -1357,27 +1718,20 @@
             if (lastDraft && lastDraft.id === item.id) lastDraft.draft = text;
             await saveHistory(scopeId, hist);
           }
-          const host = getHostApi();
-          if (typeof host?.sendChat !== 'function') {
+          if (typeof getHostApi()?.sendChat !== 'function') {
             const copied = await copyToClipboard(text);
             return { ok: true, refresh: false, toast: copied ? '이 RisuAI에서는 바로 보낼 수 없어 클립보드에 복사했습니다. 채팅창에 붙여 넣으세요.' : '이 RisuAI에서는 바로 보낼 수 없습니다. 초안을 복사해 채팅창에 붙여 넣으세요.' };
           }
           // Close first so RisuAI's permission question and the reply are in view.
           await sdk.ui.closeApp();
-          const reopen = async () => { try { await sdk.ui.openApp(PLUGIN_ID, { ...ctx, tab: payload.id && lastDraft?.id !== payload.id ? 'history' : 'compose' }); } catch (_) {} };
-          let granted = true;
-          try { if (typeof host.requestPluginPermission === 'function') granted = await host.requestPluginPermission('sendChat'); } catch (_) { granted = false; }
-          if (!granted) {
-            await reopen();
-            return { ok: false, refresh: false, toast: 'RisuAI가 채팅 보내기를 허용하지 않았습니다. 📋 복사로 붙여 넣어 주세요.' };
-          }
-          try {
-            await host.sendChat(text);
-          } catch (err) {
-            await reopen();
-            return { ok: false, refresh: false, toast: `채팅으로 보내지 못했습니다: ${err?.message || err}` };
-          }
-          return { ok: true, refresh: false };
+          const sent = await deliver(text);
+          if (sent.ok) return { ok: true, refresh: false };
+          try { await sdk.ui.openApp(PLUGIN_ID, { ...ctx, tab: payload.id && lastDraft?.id !== payload.id ? 'history' : 'compose' }); } catch (_) {}
+          return {
+            ok: false,
+            refresh: false,
+            toast: sent.reason === 'denied' ? 'RisuAI가 채팅 보내기를 허용하지 않았습니다. 📋 복사로 붙여 넣어 주세요.' : `채팅으로 보내지 못했습니다: ${sent.error || sent.reason}`,
+          };
         }
         if (action === 'iw-save-draft') {
           const nextText = String(payload.draft || '').trim();
@@ -1408,6 +1762,9 @@
     const selfCheck = () => ({ ok: !stopped, pluginId: PLUGIN_ID, version: PLUGIN_VERSION, checks: { ready: true } });
     const apiPublic = Object.freeze({
       draft,
+      openQuickWriter: (opts = {}) => openPopup(opts),
+      closeQuickWriter: () => closePopup(),
+      getQuickWriterState: () => ({ open: pop.open, phase: pop.phase, note: pop.note, text: pop.text, busy: pop.busy, error: pop.error, notice: pop.notice, mode: pop.item?.mode || '' }),
       getHistory: (opts = {}) => resolveScope(opts).then(loadHistory),
       clearHistory: (opts = {}) => resolveScope(opts).then(s => saveHistory(s, [])),
       selfCheck,
@@ -1416,6 +1773,8 @@
 
     const cleanup = () => {
       stopped = true;
+      void closePopup();
+      try { unregisterDock?.(); } catch (_) {}
       if (typeof globalThis !== 'undefined' && globalThis.LIBRA_InputWriterAPI === apiPublic) {
         try { delete globalThis.LIBRA_InputWriterAPI; } catch (_) {}
       }

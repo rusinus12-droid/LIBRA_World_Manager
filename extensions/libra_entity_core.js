@@ -2,7 +2,7 @@
 //@display-name LIBRA Entity Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.2.2
+//@version 2.4.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_entity_core.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.4.0">
+  // <libra-link-sdk version="1.5.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -199,6 +199,7 @@
           const trackedKeys = new Map();
           const statusListeners = new Set();
           const dockButtons = new Map();
+          const dockWidgets = new Map();
           let dockSeq = 0;
           let seq = 0;
           let connected = false;
@@ -789,6 +790,13 @@
               };
           };
           const serializeDockButtons = () => [...dockButtons.values()].map(b => ({ ...b.spec }));
+          // Widget specs travel without their onControl function; the core trims and checks the rest.
+          const widgetPayload = (spec = {}) => {
+              const out = {};
+              for (const [k, v] of Object.entries(spec || {})) if (typeof v !== 'function') out[k] = v;
+              return out;
+          };
+          const serializeDockWidgets = () => [...dockWidgets.values()].map(w => ({ ...w.spec }));
 
           const sdk = Object.freeze({
               apiVersion: '3.0',
@@ -864,6 +872,28 @@
                       if (connected) void request('dock.update', [bid, merged], 4000).catch(() => {});
                       return true;
                   },
+                  // True once linked to a core that shows widgets in its floating bar (LIBRA 4.1+ with dockWidgets).
+                  dockWidgetsSupported: () => Boolean(connected && Array.isArray(coreInfo?.features) && coreInfo.features.includes('dockWidgets')),
+                  registerDockWidget: (spec = {}) => {
+                      if (!caps.has('ui:slot')) throw makeError(`Capability denied for ${extId}: ui:slot`, 'CAPABILITY_DENIED');
+                      const id = String(spec.id || `widget_${++dockSeq}`).trim();
+                      const payload = { ...widgetPayload(spec), id };
+                      dockWidgets.set(id, { spec: payload, onControl: typeof spec.onControl === 'function' ? spec.onControl : null });
+                      if (connected) void request('dockWidget.register', [payload], 4000).catch(() => {});
+                      return () => {
+                          if (!dockWidgets.delete(id)) return;
+                          if (connected) void request('dockWidget.unregister', [id], 4000).catch(() => {});
+                      };
+                  },
+                  updateDockWidget: (id, patch = {}) => {
+                      const wid = String(id || '').trim();
+                      const cur = dockWidgets.get(wid);
+                      if (!cur) return false;
+                      cur.spec = { ...cur.spec, ...widgetPayload(patch), id: wid };
+                      if (typeof patch.onControl === 'function') cur.onControl = patch.onControl;
+                      if (connected) void request('dockWidget.update', [wid, cur.spec], 4000).catch(() => {});
+                      return true;
+                  },
                   openApp: async (_target, ctx = {}) => appShell.open(await resolveCtxScope(ctx)),
                   closeApp: () => appShell.close(),
                   openHub: (page = '') => request('ui.openHub', [page])
@@ -908,10 +938,10 @@
                   accent: appSpec.accent || '#d9b26a',
                   order: Number.isFinite(Number(appSpec.order)) ? Number(appSpec.order) : 50
               } : (manifest.app || null);
-              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons() });
+              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons(), dockWidgets: serializeDockWidgets() });
           };
           const applyRegistration = (res) => {
-              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL };
+              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL, features: Array.isArray(res?.features) ? res.features.map(String) : [] };
               if (res?.settings && typeof res.settings === 'object') settingsCache = res.settings;
               enabled = res?.enabled !== false;
               if (res?.scopeId) currentScope = String(res.scopeId);
@@ -1008,6 +1038,15 @@
                       return res === undefined ? { ok: true } : toTransferable(res);
                   }
                   return { ok: true };
+              },
+              'dockWidget.invoke': async ([widgetId, controlId, ctx]) => {
+                  const entry = dockWidgets.get(String(widgetId || '').trim());
+                  if (!entry) return { ok: false, reason: 'dock_widget_not_found' };
+                  if (typeof entry.onControl === 'function') {
+                      const res = await entry.onControl(String(controlId || ''), ctx || {});
+                      return res === undefined ? { ok: true } : toTransferable(res);
+                  }
+                  return { ok: true };
               }
           };
           const onMessage = (message, meta = {}) => {
@@ -1052,6 +1091,7 @@
               try { await hooks?.cleanup?.(); } catch (_) {}
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
+              dockWidgets.clear();
               try { await api()?.removePluginChannelListener?.(CHANNEL, listener); } catch (_) {}
           };
 
@@ -1103,7 +1143,7 @@
 
   const PLUGIN_ID = 'libra.entity.core';
   const PLUGIN_NAME = 'LIBRA Entity Core';
-  const PLUGIN_VERSION = '2.2.2';
+  const PLUGIN_VERSION = '2.4.0';
   const STATE_KEY = 'state';
   const CARDS_KEY = 'cards';
   const TURN_ID_MEMORY = 240;
@@ -1132,21 +1172,25 @@
     allowedIpc: [],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Entity Core 사용', section: '일반' },
-      { key: 'ignoreNames', type: 'string', defaultValue: '', label: '추적하지 않을 이름', description: '쉼표로 구분합니다. 유저 페르소나 이름을 넣으면 인물 목록에서 빠집니다.', section: '일반' },
+      { key: 'personaName', type: 'string', defaultValue: '', label: '주인공(페르소나) 이름', description: '비워 두면 RisuAI 현재 페르소나를 자동 감지합니다. 인물 화면의 [★ 주인공 지정]으로도 바로 설정할 수 있습니다.', section: '일반' },
+      { key: 'ignoreNames', type: 'string', defaultValue: '', label: '추적하지 않을 이름', description: '쉼표로 구분합니다. 여기 적은 이름은 목록과 프롬프트에서 제외됩니다.', section: '일반' },
       { key: 'trackVoice', type: 'boolean', defaultValue: true, label: '대사로 말투 추적', section: '일반' },
       { key: 'promptInjection', type: 'boolean', defaultValue: true, label: '프롬프트에 인물 상태 주입', section: '프롬프트' },
-      { key: 'maxPromptEntities', type: 'number', defaultValue: 3, min: 1, max: 8, step: 1, label: '주입할 최대 인물 수', section: '프롬프트' },
-      { key: 'promptBudgetChars', type: 'number', defaultValue: 1700, min: 400, max: 5000, step: 50, label: '주입 최대 글자 수', section: '프롬프트' },
+      { key: 'enableContinuityGuards', type: 'boolean', defaultValue: true, label: '복장·장소·물리 연속성 가드', description: '벗은 옷의 임의 복구, 이동 없는 순간이동, 신체·공간 점유 충돌을 막는 제약 조건을 프롬프트에 넣습니다.', section: '프롬프트' },
+      { key: 'maxPromptEntities', type: 'number', defaultValue: 6, min: 1, max: 16, step: 1, label: '주입할 최대 인물 수', section: '프롬프트' },
       { key: 'recentSceneTurns', type: 'number', defaultValue: 4, min: 1, max: 20, step: 1, label: '장면 인물 판정 범위 (턴)', description: '최근 이 턴 수 안에 등장한 인물을 현재 장면 인물로 봅니다.', section: '프롬프트' },
       { key: 'aiAnalysis', type: 'boolean', defaultValue: false, label: 'AI 연결로 인물 프로필 분석', description: '본체의 AI 연결(보조 모델 우선)로 핵심 심리·자기 서사·연속성 고정점을 분석합니다.', section: 'AI 분석' },
       { key: 'aiInterval', type: 'number', defaultValue: 4, min: 1, max: 30, step: 1, label: '분석 간격 (턴)', section: 'AI 분석' },
-      { key: 'aiMaxEntities', type: 'number', defaultValue: 3, min: 1, max: 6, step: 1, label: '한 번에 분석할 인물 수', section: 'AI 분석' },
+      { key: 'aiMaxEntities', type: 'number', defaultValue: 4, min: 1, max: 12, step: 1, label: '한 번에 분석할 인물 수', section: 'AI 분석' },
       { key: 'readerEnabled', type: 'boolean', defaultValue: true, label: '6대 도메인 채팅 판독 사용', description: 'AI 호출 없이 결정론적 규칙으로 기억·몸/수면·세계·정사·연애·화술을 판독합니다.', section: '채팅 판독 (6대 도메인)' },
       { key: 'enablePrevious', type: 'boolean', defaultValue: true, label: '기억 · PREVIOUS 가드레일', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableBodyState', type: 'boolean', defaultValue: true, label: '몸 상태 · 수면 게이지', section: '채팅 판독 (6대 도메인)' },
+      { key: 'enableKnowledgeBoundary', type: 'boolean', defaultValue: true, label: '지식 경계 (정보 누설 방지)', description: '장면에 없던 인물이 다른 장면의 사건을 아는 듯 말하지 못하도록 지식 경로를 관리합니다.', section: '채팅 판독 (6대 도메인)' },
+      { key: 'enableReproductionSim', type: 'boolean', defaultValue: false, label: '생식 · 임신 자동 판정 (고정 시드)', description: '비피임 성교와 가임기 조합 시 고정 시드로 임신 여부와 초기 미자각 타임라인을 추적합니다. 기본 꺼짐.', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableWorldDynamics', type: 'boolean', defaultValue: true, label: '세계 · 장면 밖 움직임', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableIntimacy', type: 'boolean', defaultValue: true, label: '정사 · 게이지', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableRelSim', type: 'boolean', defaultValue: true, label: '연애 · 억결 · 관계 시뮬레이터', section: '채팅 판독 (6대 도메인)' },
+      { key: 'enableLibidoEngine', type: 'boolean', defaultValue: true, label: '성욕 · 로어 행동 시뮬레이션 엔진', description: '성욕 게이지에 따라 엣치 상황/인물 주도 확률을 계산하고 로어 기반 행동 시뮬레이션을 인물 엔진으로 밀어줍니다.', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableDialogue', type: 'boolean', defaultValue: true, label: '화술 · 대화 스캔', section: '채팅 판독 (6대 도메인)' },
       {
         key: 'sceneVariance',
@@ -1184,7 +1228,207 @@
   const GOAL_ASPECT_RE = /(목표|목적|의도|계획|결심|다짐|goal|intent|plan|aim|objective)/i;
   const LOCATION_ASPECT_RE = /(위치|장소|location|place|position)/i;
   const HEALTH_ASPECT_RE = /(부상|상처|건강|체력|컨디션|health|injury|wound|condition)/i;
+  // Packet aspects arrive in whatever language and spelling the model chose ("Emotion", "mood", "감정"):
+  // each meaning gets one Korean label, so the same field is not listed twice.
+  const ASPECT_SYNONYMS = Object.freeze({
+    감정: ['emotion', 'emotions', 'emotional state', 'mood', 'feeling', 'feelings', '기분', '정서', '감정 상태'],
+    상태: ['state', 'status', 'current state', 'current status', '현재 상태'],
+    컨디션: ['condition', 'physical condition', 'physical state', '몸 상태', '신체 상태'],
+    건강: ['health'],
+    부상: ['injury', 'injuries', 'wound', 'wounds', '상처'],
+    체력: ['stamina', 'energy'],
+    피로: ['fatigue', 'tiredness', 'exhaustion'],
+    관계: ['relationship', 'relationships', 'relation', 'relations'],
+    신뢰: ['trust'],
+    호감: ['affection', 'liking', 'fondness', '애정'],
+    약속: ['promise', 'promises', 'vow', 'oath', 'pledge', '맹세'],
+    목표: ['goal', 'goals', 'objective', 'objectives', 'aim', 'purpose', '목적'],
+    의도: ['intent', 'intention', 'intentions', 'plan', 'plans', '계획'],
+    결심: ['resolve', 'resolution', 'decision', 'determination', '다짐'],
+    욕구: ['desire', 'desires', 'want', 'wants', 'need', 'needs'],
+    두려움: ['fear', 'fears', '공포'],
+    외모: ['appearance', 'looks', 'look', '외형', '모습'],
+    복장: ['outfit', 'clothes', 'clothing', 'attire', 'dress', 'costume', '옷차림', '의상', '옷'],
+    표정: ['expression', 'facial expression'],
+    태도: ['attitude', 'demeanor', 'demeanour', 'stance', 'manner'],
+    행동: ['action', 'actions', 'behavior', 'behaviour', 'activity', '동작'],
+    반응: ['reaction', 'reactions', 'response'],
+    생각: ['thought', 'thoughts', 'thinking', 'inner thought', 'inner thoughts', '속마음'],
+    위치: ['location', 'position', 'place', 'whereabouts', '장소'],
+    상황: ['situation', 'circumstance', 'circumstances'],
+    소지품: ['item', 'items', 'inventory', 'possession', 'possessions', 'belongings', 'equipment', '소지 물품', '장비'],
+    역할: ['role'],
+    신분: ['identity'],
+    직업: ['occupation', 'job', 'profession'],
+    성격: ['personality', 'trait', 'traits'],
+    말투: ['speech', 'tone', 'speech style', 'voice', '어투', '어조'],
+    비밀: ['secret', 'secrets'],
+    지식: ['knowledge', 'knows', '아는 것'],
+    기억: ['memory', 'memories'],
+    저항: ['resistance'],
+    긴장: ['tension', 'nervousness']
+  });
+  const aspectProbe = (s) => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/[\s_-]+/g, '');
+  const ASPECT_LOOKUP = new Map(Object.entries(ASPECT_SYNONYMS).flatMap(([label, list]) => [label, ...list].map(s => [aspectProbe(s), label])));
+  const canonAspect = (raw = '') => {
+    const clean = String(raw ?? '').replace(/[*`"'“”‘’[\]{}()<>]+/g, '').replace(/\s+/g, ' ').replace(/^[\s:=.·\-–—]+|[\s:=.·\-–—]+$/g, '').trim();
+    if (!clean) return '상태';
+    return ASPECT_LOOKUP.get(aspectProbe(clean)) || clean.slice(0, 24).trim();
+  };
+  // Colour group of a field in the app, so related fields read together.
+  const ASPECT_GROUP = new Map(Object.entries({
+    mind: ['감정', '태도', '표정', '생각', '반응', '긴장', '두려움', '성격', '말투', '저항'],
+    body: ['상태', '컨디션', '건강', '부상', '체력', '피로'],
+    bond: ['관계', '신뢰', '호감', '약속'],
+    look: ['외모', '복장'],
+    will: ['목표', '의도', '결심', '욕구', '비밀', '지식', '기억'],
+    place: ['위치', '상황', '소지품', '행동', '역할', '신분', '직업']
+  }).flatMap(([g, list]) => list.map(l => [l, g])));
+  const aspectGroupOf = (key = '') => {
+    const label = canonAspect(key);
+    if (ASPECT_GROUP.has(label)) return ASPECT_GROUP.get(label);
+    if (MOOD_ASPECT_RE.test(label)) return 'mind';
+    if (GOAL_ASPECT_RE.test(label)) return 'will';
+    if (LOCATION_ASPECT_RE.test(label)) return 'place';
+    if (HEALTH_ASPECT_RE.test(label)) return 'body';
+    return 'etc';
+  };
   const DEFAULT_IGNORED = Object.freeze(['user', 'users', '유저', '사용자', 'system', 'narrator', '내레이터', '나레이터', '모두', '전원', 'everyone', 'all', 'npc']);
+  const EXTRA_NON_CHARACTER_TERMS = [
+    '신체', '몸', '결정', '요구', '요청', '인식', '대화', '발언', '변화', '갈등', '제안', '합의', '선택', '시도', '결과',
+    '배경', '장면', '분위기', '공기', '시간', '사건', '규칙', '메모', '요약', '기타', '세계', '특징', '정보', '진행',
+    '방향', '흐름', '이유', '원인', '조건', '제한', '위험', '기회', '문제', '과제', '임무', '감각', '시선', '목소리',
+    '손', '눈', '입술', '어깨', '심리', '정서', '관계명', '그', '그녀', '그들', '누군가', '무언가', '이것', '저것',
+    '앞에서', '뒤에서', '게시물', '게시글', '경영학', '화자', '주체', '대상', '상대', '상대방', '인물', '캐릭터',
+    'body', 'physical', 'decision', 'decisions', 'request', 'requests', 'demand', 'demands', 'perception',
+    'awareness', 'recognition', 'dialogue', 'change', 'conflict', 'choice', 'result', 'outcome', 'scene',
+    'world', 'rule', 'summary', 'note', 'notes', 'other', 'others', 'misc', 'character', 'person', 'people',
+    'entity', 'he', 'she', 'they', 'someone', 'something', 'air', 'hand', 'eyes', 'lips', 'gaze', 'post',
+    'article', 'businessadministration', 'infrontof', 'front', 'relationshipterm', 'kpop',
+    '彼', '彼女', '彼ら', '誰か', '何か', 'これ', 'それ', 'あれ', '状態', '感情', '空気', '雰囲気',
+    '手', '目', '瞳', '唇', '肩', '声', '視線', '考え', '思考', '記憶', '場面', '世界', '規則',
+    'キャラクター', '人物', '人', '関係', '関係性'
+  ];
+  const NON_CHARACTER_TERMS = new Set([
+    ...DEFAULT_IGNORED.map(s => aspectProbe(s)),
+    ...ASPECT_LOOKUP.keys(),
+    ...Object.keys(ASPECT_SYNONYMS).map(s => aspectProbe(s)),
+    ...EXTRA_NON_CHARACTER_TERMS.map(s => aspectProbe(s))
+  ].filter(Boolean));
+  const isAspectLike = (raw = '') => {
+    const p = aspectProbe(raw);
+    return Boolean(p) && (ASPECT_LOOKUP.has(p) || NON_CHARACTER_TERMS.has(p));
+  };
+  const isPlausibleCharacterName = (raw = '') => {
+    const clean = textOf(raw);
+    if (!clean || clean.length > 40 || /[{}<>|=\r\n]/.test(clean)) return false;
+    if (!/[\p{L}]/u.test(clean) || /^[\d\s.,:;!?/\\\-_~+*=()[\]]+$/.test(clean)) return false;
+    const probe = aspectProbe(clean);
+    const hyph = clean.toLowerCase().replace(/[\s_.]+/g, '-');
+    if (!probe || NON_CHARACTER_TERMS.has(probe) || NON_CHARACTER_TERMS.has(hyph)) return false;
+    if (/(?:에서|으로|에게|한테|에\s*대해|에\s*대한|로서|로써|까지|부터)$/.test(clean)) return false;
+    if (/(?:학과|전공|학문|게시물|게시글|관계명|discipline|department|major|document|headline|relationship-name|relation-name)$/i.test(hyph)) return false;
+    if (clean.split(/\s+/).length > 4) return false;
+    if (clean.length >= 5 && /(?:했다|한다|된다|이다|였다|였다가|하고|하며|해서|되어|있음|없음)$/.test(clean)) return false;
+    return true;
+  };
+  const isEntityNameBoundToSource = (name = '', sourceText = '') => {
+    const rawName = textOf(name);
+    const source = String(sourceText || '').normalize('NFKC').toLowerCase();
+    if (!rawName || !source) return false;
+    const isWord = ch => Boolean(ch && /[\p{L}\p{N}_]/u.test(ch));
+    const koTail = /^(?:은|는|이|가|을|를|의|에|에게|에서|와|과|도|만|로|으로|께서|한테|랑|이랑|야|아|씨|님|군|양)(?:$|[^\p{L}\p{N}_])/u;
+    const matchTerm = (term) => {
+      const needle = String(term || '').normalize('NFKC').toLowerCase().trim();
+      if (!needle) return false;
+      let from = 0;
+      while (from < source.length) {
+        const at = source.indexOf(needle, from);
+        if (at < 0) return false;
+        from = at + needle.length;
+        const prevOk = !isWord(source[at - 1]);
+        const tail = source.slice(from);
+        const nextOk = !isWord(tail[0]) || koTail.test(tail);
+        if (prevOk && nextOk) return true;
+      }
+      return false;
+    };
+    if (matchTerm(rawName)) return true;
+    const parts = rawName.split(/[\s·/_()-]+/).map(p => p.trim()).filter(p => p.length >= 2);
+    if (parts.length > 1 && parts.some(matchTerm)) return true;
+    if (/^[가-힣]{3,5}$/.test(rawName)) {
+      if (matchTerm(rawName.slice(1))) return true;
+      if (rawName.length >= 4 && matchTerm(rawName.slice(2))) return true;
+    }
+    return false;
+  };
+  // "이름.측면 = 값" (or ":"); after the first fact of a line the name may be left out ("측면 = 값").
+  const NAMED_FACT_RE = /^([^.|=:：]{1,40}?)\s*\.(?=\S)([\p{L}][\p{L}\p{N}\s_-]{0,29}?)\s*[=:：]\s*(.+)$/u;
+  const ASPECT_FACT_RE = /^([\p{L}][\p{L}\s]{0,23}?)\s*=\s*(.+)$/u;
+  // One E line may carry several facts, e.g. "에리스.저항 = 강함 | 에리스.상태 = 지침 | 서지훈.감정 = 불안".
+  // The core splits a line at its first "|", so that arrives as key "에리스.저항 = 강함" and the rest as text.
+  // Split it back into { name, aspect, value, explicitDot } facts, repairing swapped/bare aspect headers.
+  const factsOf = (key = '', text = '', knownNames = [], cast = []) => {
+    const k = textOf(key);
+    const t = textOf(text);
+    const rawFacts = [];
+    let cur = null;
+    const add = (name, aspect, value, explicitDot = false) => {
+      cur = { rawName: textOf(name), rawAspect: textOf(aspect), aspect: canonAspect(aspect), value: textOf(value), explicitDot: Boolean(explicitDot) };
+      rawFacts.push(cur);
+    };
+    const take = (seg) => {
+      const named = NAMED_FACT_RE.exec(seg);
+      if (named) return add(named[1], named[2], named[3], true);
+      const bare = cur ? ASPECT_FACT_RE.exec(seg) : null;
+      if (bare) return add(cur.rawName, bare[1], bare[2], cur.explicitDot);
+      if (cur) cur.value = cur.value ? `${cur.value}, ${seg}` : seg;
+    };
+    const segs = (s) => s.split('|').map(x => x.trim()).filter(Boolean);
+    const sameAsKey = !t || normalizeKey(t) === normalizeKey(k);
+    if (NAMED_FACT_RE.test(k)) {
+      // Without a "|" the core keeps only the first 24 characters as the key and the whole line as text.
+      const line = sameAsKey ? k : (normalizeKey(t).startsWith(normalizeKey(k)) ? t : `${k} | ${t}`);
+      segs(line).forEach(take);
+    }
+    if (!rawFacts.length) {
+      cur = null;
+      const dot = k.indexOf('.');
+      add(dot > 0 ? k.slice(0, dot) : k, dot > 0 ? k.slice(dot + 1) : '', '', dot > 0);
+      if (!sameAsKey) segs(t).forEach(take);
+    }
+
+    const pool = uniqueTexts([...ensureArray(cast), ...ensureArray(knownNames)].filter(isPlausibleCharacterName), 64);
+    const validCast = ensureArray(cast).filter(isPlausibleCharacterName);
+    const out = [];
+    for (const f of rawFacts) {
+      const rn = f.rawName;
+      const ra = f.rawAspect;
+      const val = f.value;
+      if (f.explicitDot && isAspectLike(rn) && ra && isPlausibleCharacterName(ra)) {
+        const hit = pool.find(c => entityKey(c) === entityKey(ra));
+        if (hit) {
+          out.push({ name: hit, aspect: canonAspect(rn), value: val, explicitDot: true, attributed: true });
+          continue;
+        }
+      }
+      if (isPlausibleCharacterName(rn)) {
+        out.push({ name: rn, aspect: f.aspect, value: val, explicitDot: f.explicitDot, attributed: false });
+        continue;
+      }
+      if (pool.length) {
+        const probeVal = val || ra;
+        const castHits = validCast.filter(c => isEntityNameBoundToSource(c, probeVal));
+        const poolHits = castHits.length ? castHits : pool.filter(c => isEntityNameBoundToSource(c, probeVal));
+        if (poolHits.length === 1) {
+          out.push({ name: poolHits[0], aspect: canonAspect(ra || rn), value: val, explicitDot: true, attributed: true });
+        } else if (validCast.length === 1) {
+          out.push({ name: validCast[0], aspect: canonAspect(ra || rn), value: val, explicitDot: true, attributed: true });
+        }
+      }
+    }
+    return out;
+  };
   const REL_DIMENSIONS = new Set(['trust', 'affection', 'attraction', 'fear', 'obligation', 'hostility', 'distance', 'cooperation', 'authority', 'dependency', 'knowledge', 'other']);
 
   const ENTITY_ANALYSIS_SYSTEM = [
@@ -1193,9 +1437,15 @@
     'Ground every field in the evidence. Do not invent backstory, secrets or relationships that the evidence does not support.',
     'Never write actions or decisions for the user persona.',
     'Return JSON only, no prose and no markdown, using this schema:',
-    '{"entities":[{"name":"exact character name","coreMind":"one-line core motivation","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state","persona":"current outward mode or mask","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","goals":["active goal"],"continuityLocks":["stable fact that must not drift"],"voice":"speech style in one line"}]}',
+    '{"entities":[{"name":"exact character name","gender":"female|male|","coreMind":"one-line core motivation","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state","persona":"current outward mode or mask","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"in-character intimate initiative pattern grounded in lore/personality","goals":["active goal"],"continuityLocks":["stable fact that must not drift"],"voice":"speech style in one line"}]}',
     'Leave a field as an empty string or empty array when the evidence is silent. Keep each string under 160 characters.'
   ].join('\n');
+
+  const getHostApi = () => {
+    try { if (typeof risuai !== 'undefined' && risuai) return risuai; } catch (_) {}
+    try { if (typeof Risuai !== 'undefined' && Risuai) return Risuai; } catch (_) {}
+    return (typeof globalThis !== 'undefined' && (globalThis.risuai || globalThis.Risuai)) || null;
+  };
 
   // ── Utilities ──
   const now = () => Date.now();
@@ -1225,8 +1475,13 @@
   };
   const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const stripThinkingAndFences = (raw = '') => String(raw || '')
+    .replace(/<(?:thoughts?|thinking|think|reasoning|analysis)>[\s\S]*?<\/(?:thoughts?|thinking|think|reasoning|analysis)>/gi, '')
+    .replace(/<(?:thoughts?|thinking|think|reasoning|analysis)>[\s\S]*$/gi, '')
+    .replace(/```(?:json)?/gi, '')
+    .trim();
   const parseLooseJson = (raw = '') => {
-    const text = String(raw || '').replace(/```(?:json)?/gi, '').trim();
+    const text = stripThinkingAndFences(raw);
     const start = text.indexOf('{');
     const end = text.lastIndexOf('}');
     if (start < 0 || end <= start) return null;
@@ -1286,6 +1541,7 @@
       userText: textOf(raw?.userText ?? raw?.cleanU ?? raw?.rawU ?? ''),
       assistantText: String(raw?.assistantText ?? raw?.cleanA ?? raw?.rawA ?? ''),
       summary: textOf(raw?.summary ?? packet?.s ?? ''),
+      computedTime: raw?.computedTime && typeof raw.computedTime === 'object' ? raw.computedTime : null,
       packet: {
         s: textOf(packet?.s || ''),
         loc: textOf(packet?.loc || ''),
@@ -1297,39 +1553,215 @@
   };
 
   // ══════════════════════════════════════════════════════════════════════════
-  // Entity model
+  // Entity model & gender / lore helpers
   // ══════════════════════════════════════════════════════════════════════════
+  const GENDER_LABEL_KO = Object.freeze({ female: '여성', male: '남성', '': '미지정' });
+  const normalizeGender = (raw = '') => {
+    const s = textOf(raw).toLowerCase();
+    if (!s) return '';
+    if (/^(?:f|female|woman|girl|여|여성|여자|여캐|소녀|아내|그녀)$/i.test(s) || /(?:^|\s)(?:female|woman|여성|여자)(?:\s|$)/i.test(s)) return 'female';
+    if (/^(?:m|male|man|boy|남|남성|남자|남캐|소년|남편)$/i.test(s) || /(?:^|\s)(?:male|man|남성|남자)(?:\s|$)/i.test(s)) return 'male';
+    return '';
+  };
+  const GENDER_FEMALE_CUE_RE = /여성|여자|소녀|그녀|아내|언니|누나|생리|월경|임신|오호고에|아헤가오|유두|유방|가슴이?\s*커|자궁|질내|보지|음순|애액|클리토리스|클리|여체|female|woman|girl|\bshe\b|\bher\b/gi;
+  const GENDER_MALE_CUE_RE = /남성|남자|소년|남편|오빠|형님|청년|사내|신사|남학생|남캐|아저씨|총각|그의\s*(?:목소리|어깨|손|체격|페니스|음경)|사정(?:했|하|을|이|할)|정액|페니스|음경|귀두|고환|자지|발기|남근|남체|male|man|boy|\bhe\b|\bhis\b|\bhim\b/gi;
+
+  const sentencesMentioning = (text = '', name = '') => {
+    const raw = String(text || '');
+    if (!raw.trim()) return [];
+    const clauses = raw.split(/(?<=[.!?。…\n"”」』])\s+|\n+/).map(s => textOf(s)).filter(Boolean);
+    if (!name) return clauses;
+    const lower = name.toLowerCase();
+    return clauses.filter(c => c.toLowerCase().includes(lower));
+  };
+
+  const loreTextForEntity = (entityName = '', loreEntries = [], entity = null, cards = null) => {
+    const cleanName = textOf(entityName);
+    const lowerName = cleanName.toLowerCase();
+    const snippets = [];
+    const seen = new Set();
+    const pushSnippet = (txt) => {
+      const t = compactText(txt, 260);
+      if (!t || seen.has(t)) return;
+      seen.add(t);
+      snippets.push(t);
+    };
+    for (const entry of ensureArray(loreEntries)) {
+      if (entry?.isPersona) continue;
+      const title = textOf(entry?.comment || entry?.key || '');
+      const body = textOf(entry?.content || '');
+      const combined = `${title} ${body}`.toLowerCase();
+      if (!body) continue;
+      const matchesName = lowerName && (combined.includes(lowerName) || textOf(entry?.charName || '').toLowerCase() === lowerName);
+      if (matchesName || entry?.alwaysActive) pushSnippet(title ? `[${title}] ${body}` : body);
+      if (snippets.length >= 8) break;
+    }
+    const p = entity?.profile || {};
+    ['coreMind', 'selfNarrative', 'psyche', 'persona', 'desire', 'fear', 'wound', 'mask', 'bond', 'fixation', 'libidoImpulse'].forEach((f) => {
+      if (p[f]) pushSnippet(p[f]);
+    });
+    Object.entries(entity?.attributes || {}).forEach(([k, v]) => {
+      if (v?.value) pushSnippet(`${k}: ${v.value}`);
+    });
+    ensureArray(entity?.locks).forEach(l => pushSnippet(l));
+    const ic = ensureArray(cards?.intimacyCards).find(c => entityKey(c?.name) === entityKey(cleanName));
+    if (ic) {
+      if (ic.preferences) pushSnippet(`선호: ${ic.preferences}`);
+      if (ic.boundaries) pushSnippet(`경계: ${ic.boundaries}`);
+    }
+    const bc = ensureArray(cards?.bondCards).find(c => entityKey(c?.to) === entityKey(cleanName));
+    if (bc?.notes) pushSnippet(`유대: ${bc.notes}`);
+    return { rawText: snippets.join('\n'), snippets: snippets.slice(0, 8) };
+  };
+
+  const genderLoreForEntity = (entityName = '', loreEntries = [], entity = null, cards = null, isPersona = false) => {
+    const cleanName = textOf(entityName);
+    const eKey = entityKey(cleanName);
+    const parts = [];
+    if (isPersona) {
+      for (const entry of ensureArray(loreEntries)) {
+        if (!entry?.isPersona) continue;
+        if (!eKey || !entry.charName || entityKey(entry.charName) === eKey || ensureArray(loreEntries).filter(x => x?.isPersona).length === 1) {
+          parts.push(textOf(entry.content || ''));
+        }
+      }
+    } else {
+      for (const entry of ensureArray(loreEntries)) {
+        if (entry?.isPersona) continue;
+        const keyHit = eKey && (entityKey(entry?.key || '') === eKey || entityKey(entry?.charName || '') === eKey || textOf(entry?.comment || '').toLowerCase().includes(cleanName.toLowerCase()));
+        if (keyHit) parts.push(textOf(entry?.content || ''));
+      }
+    }
+    if (parts.filter(Boolean).length) return parts.filter(Boolean).join('\n');
+    return isPersona ? '' : loreTextForEntity(entityName, loreEntries, entity, cards).rawText;
+  };
+
+  const countRegexHits = (str = '', re) => {
+    if (!str) return 0;
+    const m = String(str).match(re);
+    return m ? m.length : 0;
+  };
+  const inferEntityGender = (entity, combinedText = '', cards = null, loreText = '', soloInScene = false, opts = {}) => {
+    const isPersona = Boolean(opts?.isPersona);
+    const otherNames = ensureArray(opts?.otherNames).map(n => textOf(n).toLowerCase()).filter(Boolean);
+    const name = textOf(entity?.name || '');
+    const card = ensureArray(cards?.intimacyCards).find(c => entityKey(c?.name) === entityKey(name));
+    const fromCard = normalizeGender(card?.gender || '');
+    if (fromCard) return fromCard;
+    for (const [k, v] of Object.entries(entity?.attributes || {})) {
+      if (/성별|gender|sex/i.test(k)) {
+        const g = normalizeGender(v?.value || '');
+        if (g) return g;
+      }
+    }
+    const existing = normalizeGender(entity?.gender || entity?.profile?.gender || '');
+    let loreGender = '';
+    if (loreText) {
+      const explicitLore = loreText.match(/(?:성별|gender|sex)\s*[:：\-=]\s*([가-힣a-zA-Z]+)/i);
+      if (explicitLore) loreGender = normalizeGender(explicitLore[1]);
+      if (!loreGender) {
+        const fLore = countRegexHits(loreText, GENDER_FEMALE_CUE_RE);
+        const mLore = countRegexHits(loreText, GENDER_MALE_CUE_RE);
+        if (fLore > mLore) loreGender = 'female';
+        else if (mLore > fLore) loreGender = 'male';
+      }
+      if (loreGender && (isPersona || !existing)) return loreGender;
+    }
+    if (existing) return existing;
+    if (isPersona && otherNames.length) return '';
+    const scopedLines = sentencesMentioning(combinedText, name)
+      .filter(line => !otherNames.some(other => line.toLowerCase().includes(other)));
+    const scopeText = scopedLines.length ? scopedLines.join(' ') : (soloInScene && !otherNames.length ? combinedText : '');
+    if (scopeText) {
+      const fHits = countRegexHits(scopeText, GENDER_FEMALE_CUE_RE);
+      const mHits = countRegexHits(scopeText, GENDER_MALE_CUE_RE);
+      if (fHits > mHits) return 'female';
+      if (mHits > fHits) return 'male';
+    }
+    return '';
+  };
+
   const entityKey = (name) => normalizeKey(name);
   const emptyEntity = (name, turnIdx = 0) => ({
     key: entityKey(name),
     name: textOf(name),
+    gender: '',
     firstSeen: turnIdx,
     lastSeen: turnIdx,
     mentions: 0,
     location: '',
     mood: '',
     health: '',
+    healthTurnIdx: 0,
     attributes: {},
     goals: [],
     branches: Object.fromEntries(BRANCH_ORDER.map(b => [b, []])),
     body: [],
     voice: { samples: [], formal: 0, casual: 0, chars: 0, count: 0, addressing: {} },
+    wardrobe: { removed: [], worn: [], lastTurnIdx: 0 },
     history: [],
     profile: null,
     locks: []
   });
+  // Attributes saved before aspect labels were unified: re-key them ("Emotion" → "감정") and split
+  // joined "이름.측면 = 값 | …" values back into one field each. Facts about other characters are dropped.
+  const cleanAttributes = (attrs, name = '') => {
+    const out = {};
+    const own = entityKey(name);
+    const put = (aspect, value, turnIdx) => {
+      const v = compactText(value, 160);
+      if (!aspect || !v) return;
+      if (out[aspect] && Number(out[aspect].turnIdx || 0) > turnIdx) return;
+      out[aspect] = { value: v, turnIdx };
+    };
+    Object.entries(attrs && typeof attrs === 'object' ? attrs : {}).forEach(([k, v]) => {
+      const turnIdx = Number(v?.turnIdx || 0);
+      const value = textOf(v?.value ?? '');
+      if (k.includes('=') || /[|=]/.test(value)) {
+        const mine = factsOf(`${name}.${k}`, value).filter(f => f.value && (!own || entityKey(f.name) === own));
+        if (mine.length) { mine.forEach(f => put(f.aspect, f.value, turnIdx)); return; }
+      }
+      put(canonAspect(k), value, turnIdx);
+    });
+    return out;
+  };
   const normalizeEntity = (raw = {}) => {
     const base = emptyEntity(raw?.name || '', Number(raw?.firstSeen || 0));
     const out = { ...base, ...(raw && typeof raw === 'object' ? raw : {}) };
     out.key = entityKey(out.name);
-    out.attributes = out.attributes && typeof out.attributes === 'object' ? out.attributes : {};
+    out.gender = normalizeGender(out.gender || out.profile?.gender || '');
+    out.attributes = cleanAttributes(out.attributes, out.name);
     out.goals = ensureArray(out.goals);
     out.body = ensureArray(out.body);
     out.history = ensureArray(out.history);
     out.locks = uniqueTexts(out.locks, LIMITS.locks);
     out.branches = Object.fromEntries(BRANCH_ORDER.map(b => [b, ensureArray(out.branches?.[b])]));
     const v = out.voice && typeof out.voice === 'object' ? out.voice : {};
-    out.voice = { samples: ensureArray(v.samples), formal: Number(v.formal || 0), casual: Number(v.casual || 0), chars: Number(v.chars || 0), count: Number(v.count || 0), addressing: v.addressing && typeof v.addressing === 'object' ? v.addressing : {} };
+    const rawSamples = ensureArray(v.samples).filter(s => isPlausibleDialogueQuote(textOf(s?.text || '')));
+    let cleanFormal = 0;
+    let cleanCasual = 0;
+    let cleanChars = 0;
+    rawSamples.forEach((s) => {
+      const q = textOf(s?.text || '');
+      cleanChars += q.length;
+      if (FORMAL_END_RE.test(q)) cleanFormal += 1;
+      else if (CASUAL_END_RE.test(q)) cleanCasual += 1;
+    });
+    const prunedSamples = rawSamples.length !== ensureArray(v.samples).length;
+    out.voice = {
+      samples: rawSamples,
+      formal: prunedSamples ? cleanFormal : Number(v.formal || 0),
+      casual: prunedSamples ? cleanCasual : Number(v.casual || 0),
+      chars: prunedSamples ? cleanChars : Number(v.chars || 0),
+      count: prunedSamples ? rawSamples.length : Number(v.count || 0),
+      addressing: v.addressing && typeof v.addressing === 'object' ? v.addressing : {}
+    };
+    const wd = out.wardrobe && typeof out.wardrobe === 'object' ? out.wardrobe : {};
+    out.wardrobe = {
+      removed: uniqueTexts(wd.removed, 10),
+      worn: uniqueTexts(wd.worn, 10),
+      lastTurnIdx: Math.max(0, Number(wd.lastTurnIdx || 0))
+    };
     out.profile = out.profile && typeof out.profile === 'object' ? out.profile : null;
     return out;
   };
@@ -1360,6 +1792,10 @@
       intimacy: {},
       relsim: { pairs: {} },
       worldDynamics: [],
+      knowledge: { events: [], byEntity: {} },
+      offsceneRoster: {},
+      proposals: [],
+      dismissedProposals: [],
       sceneVarianceHistory: { lastCategory: '', lastIndex: -1, consecutiveCount: 0 }
     },
     readings: {
@@ -1369,6 +1805,7 @@
       world: [],
       intimacy: [],
       relsim: [],
+      knowledge: [],
       dialogue: []
     }
   });
@@ -1389,6 +1826,13 @@
           pairs: gauges.relsim?.pairs && typeof gauges.relsim.pairs === 'object' ? { ...gauges.relsim.pairs } : {}
         },
         worldDynamics: Array.isArray(gauges.worldDynamics) ? gauges.worldDynamics.slice(-24) : [],
+        knowledge: {
+          events: Array.isArray(gauges.knowledge?.events) ? gauges.knowledge.events.slice(-24) : [],
+          byEntity: gauges.knowledge?.byEntity && typeof gauges.knowledge.byEntity === 'object' ? { ...gauges.knowledge.byEntity } : {}
+        },
+        offsceneRoster: gauges.offsceneRoster && typeof gauges.offsceneRoster === 'object' ? { ...gauges.offsceneRoster } : {},
+        proposals: Array.isArray(gauges.proposals) ? gauges.proposals.slice(-12) : [],
+        dismissedProposals: Array.isArray(gauges.dismissedProposals) ? gauges.dismissedProposals.slice(-24) : [],
         sceneVarianceHistory: gauges.sceneVarianceHistory && typeof gauges.sceneVarianceHistory === 'object'
           ? { ...def.gauges.sceneVarianceHistory, ...gauges.sceneVarianceHistory }
           : def.gauges.sceneVarianceHistory
@@ -1400,7 +1844,10 @@
         world: Array.isArray(readings.world) ? readings.world : [],
         intimacy: Array.isArray(readings.intimacy) ? readings.intimacy : [],
         relsim: Array.isArray(readings.relsim) ? readings.relsim : [],
-        dialogue: Array.isArray(readings.dialogue) ? readings.dialogue : []
+        knowledge: Array.isArray(readings.knowledge) ? readings.knowledge : [],
+        dialogue: Array.isArray(readings.dialogue)
+          ? readings.dialogue.filter(r => !(r?.title === '대사 어미 반복 감지' && /~[^']*[^가-힣a-zA-Z']/.test(String(r.body || ''))))
+          : []
       }
     };
   };
@@ -1412,27 +1859,98 @@
     relations: {},
     copresence: {},
     reader: DEFAULT_READER_STATE(),
-    meta: { lastTurnIdx: 0, turnIds: {}, lastCast: [], lastLoc: '', aiRuns: 0, lastAiTurn: 0, lastAiAt: 0, lastError: '' }
+    meta: { lastTurnIdx: 0, turnIds: {}, lastCast: [], lastLoc: '', personaName: '', aiRuns: 0, lastAiTurn: 0, lastAiAt: 0, lastError: '' }
   });
   const normalizeState = (raw = {}, scopeId = 'global') => {
     const base = emptyState(scopeId);
     const src = raw && typeof raw === 'object' ? raw : {};
     const entities = {};
+    const prunedKeys = new Set();
     Object.values(src.entities && typeof src.entities === 'object' ? src.entities : {}).forEach((e) => {
       const n = normalizeEntity(e);
-      if (n.key) entities[n.key] = n;
+      if (!n.key) return;
+      if (!n.manual && Number(n.mentions || 0) === 0 && !isPlausibleCharacterName(n.name)) {
+        prunedKeys.add(n.key);
+        return;
+      }
+      entities[n.key] = n;
     });
+    const relations = {};
+    Object.entries(src.relations && typeof src.relations === 'object' ? src.relations : {}).forEach(([rk, r]) => {
+      if (prunedKeys.size && (prunedKeys.has(entityKey(r?.from || '')) || prunedKeys.has(entityKey(r?.to || '')))) return;
+      relations[rk] = r;
+    });
+    const copresence = {};
+    Object.entries(src.copresence && typeof src.copresence === 'object' ? src.copresence : {}).forEach(([ck, c]) => {
+      if (prunedKeys.size && (prunedKeys.has(c?.a) || prunedKeys.has(c?.b))) return;
+      copresence[ck] = c;
+    });
+    const reader = normalizeReaderState(src.reader);
+    if (prunedKeys.size && reader?.gauges) {
+      for (const gKind of ['intimacy', 'body', 'sleep']) {
+        const map = reader.gauges[gKind];
+        if (!map || typeof map !== 'object') continue;
+        for (const gk of Object.keys(map)) {
+          if (prunedKeys.has(entityKey(map[gk]?.name || gk))) delete map[gk];
+        }
+      }
+      const pairs = reader.gauges?.relsim?.pairs;
+      if (pairs && typeof pairs === 'object') {
+        for (const pk of Object.keys(pairs)) {
+          const toKey = entityKey(pairs[pk]?.to || String(pk).split('::')[1] || '');
+          if (prunedKeys.has(toKey)) delete pairs[pk];
+        }
+      }
+    }
     return {
       ...base,
       ...src,
       version: 2,
       scopeId,
       entities,
-      relations: src.relations && typeof src.relations === 'object' ? src.relations : {},
-      copresence: src.copresence && typeof src.copresence === 'object' ? src.copresence : {},
-      reader: normalizeReaderState(src.reader),
-      meta: { ...base.meta, ...(src.meta && typeof src.meta === 'object' ? src.meta : {}), turnIds: { ...(src.meta?.turnIds || {}) }, lastCast: ensureArray(src.meta?.lastCast) }
+      relations,
+      copresence,
+      reader,
+      meta: { ...base.meta, ...(src.meta && typeof src.meta === 'object' ? src.meta : {}), personaName: textOf(src.meta?.personaName || ''), turnIds: { ...(src.meta?.turnIds || {}) }, lastCast: ensureArray(src.meta?.lastCast).filter(isPlausibleCharacterName) }
     };
+  };
+
+  const resolvePersona = (state = null, edits = null, cfg = {}, detectedName = '') => {
+    let raw = '';
+    if (textOf(edits?.personaName)) raw = textOf(edits.personaName);
+    else if (!edits?.personaCleared) raw = textOf(cfg?.personaName) || textOf(state?.meta?.personaName) || textOf(detectedName) || '';
+    const k = entityKey(raw);
+    const usable = Boolean(k) && !DEFAULT_IGNORED.includes(k);
+    const name = usable ? raw : '';
+    return {
+      name,
+      key: usable ? k : '',
+      label: name || '주인공',
+      displayLabel: name ? `${name} (주인공)` : '주인공'
+    };
+  };
+  const isPersonaKey = (nameOrKey, persona = null) => {
+    const raw = String(nameOrKey || '').trim();
+    if (!raw) return false;
+    if (raw === '@persona') return true;
+    return Boolean(persona?.key) && entityKey(raw) === persona.key;
+  };
+  const prunePersonaSelfRelSim = (state, persona = null) => {
+    if (!persona?.key || !state?.reader) return;
+    const pairs = state.reader.gauges?.relsim?.pairs;
+    if (pairs && typeof pairs === 'object') {
+      Object.keys(pairs).forEach((pk) => {
+        const toKey = entityKey(pairs[pk]?.to || String(pk).split('::')[1] || '');
+        if (toKey === persona.key) delete pairs[pk];
+      });
+    }
+    const readings = state.reader.readings?.relsim;
+    if (Array.isArray(readings)) {
+      state.reader.readings.relsim = readings.filter((it) => {
+        const toKey = entityKey(String(it?.pair || '').split('::')[1] || '');
+        return toKey !== persona.key;
+      });
+    }
   };
 
   const ignoredSetOf = (cfg = {}) => new Set([
@@ -1441,7 +1959,7 @@
   ]);
   const isTrackableName = (name, ignored) => {
     const text = textOf(name);
-    if (!text || text.length > 40 || /[{}<>]/.test(text)) return false;
+    if (!isPlausibleCharacterName(text)) return false;
     const key = normalizeKey(text);
     return Boolean(key) && !ignored.has(key);
   };
@@ -1503,7 +2021,39 @@
   };
 
   // Splits narration into sentences; Korean narration rarely ends with punctuation inside quotes.
-  const sentencesOf = (text = '') => String(text || '')
+  const stripNonDialogueMarkup = (raw = '') => {
+    let txt = String(raw || '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/\[LBDATA START\][\s\S]*?(?:\[LBDATA END\]|$)/gi, ' ')
+      .replace(/\{\{[^{}\r\n]{1,180}\}\}/g, ' ')
+      .replace(/<((?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar|stat|stats|telemetry|metadata|meta|system|ooc|memory|infoblock|lore)|thoughts?|thinking|reasoning|analysis|details|summary|style|script|lb-[a-z0-9_-]+|libra-[a-z0-9_-]+|sot-[a-z0-9_-]+)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+    for (let i = 0; i < 2; i += 1) {
+      txt = txt.replace(/\{[^{}]*"[^"\r\n]{1,48}"\s*:\s*(?:"[^"\r\n]*"|\d+|true|false|null|\[[^\[\]]*\])[^{}]*\}/g, ' ');
+    }
+    return txt
+      .replace(/<\/?[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[^<>]*)?\/?>/g, ' ')
+      .replace(/<[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[^<>]*)?$/g, ' ');
+  };
+
+  const isPlausibleDialogueQuote = (quote = '', cleaned = '', startIdx = -1, endIdx = -1) => {
+    const q = textOf(quote);
+    if (!q || q.length < 2 || q.length > 220) return false;
+    if (startIdx >= 0 && cleaned) {
+      const before = cleaned.slice(Math.max(0, startIdx - 12), startIdx);
+      const after = cleaned.slice(endIdx, Math.min(cleaned.length, endIdx + 8));
+      if (/[=:]\s*$/.test(before) || /^\s*:/.test(after)) return false;
+    }
+    if (/[{}\[\]<>]|":\s*"|https?:\/\/|^\s*[\w-]+\s*[:=]|[=:]\s*$/.test(q)) return false;
+    if (/^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[\sT]\d{1,2}:\d{2}(?::\d{2})?)?$/.test(q)) return false;
+    if (/^[A-Za-z0-9_.\-/]+$/.test(q)) return false;
+    const hasSpeechPunct = /[.!?…~]$|[?!]/.test(q);
+    if (!hasSpeechPunct && /^\d+호\s*[가-힣0-9\s]{1,24}$/.test(q)) return false;
+    if (!hasSpeechPunct && /(?:기다림|대기\s*중|착용\s*중|유지\s*중|진행\s*중|앉아\s*있음|서\s*있음|누워\s*있음|상태\s*유지|없음|있음|완료)$/.test(q)) return false;
+    return true;
+  };
+
+  const sentencesOf = (text = '') => stripNonDialogueMarkup(text)
     .replace(/["“”][^"“”]*["“”]/g, ' ')
     .replace(/([.!?。…])\s+/g, '$1\n')
     .split(/\n+/)
@@ -1515,20 +2065,36 @@
   const ADDRESS_RE = /([\p{L}]{1,8}?)(씨|님|선배|오빠|언니|형|누나|군|양)(?=[\s,.!?~…]|$)/gu;
   const PRONOUN_ADDRESS = ['당신', '자네', '그대', '너'];
   const extractQuotes = (text = '') => {
+    const clean = stripNonDialogueMarkup(text);
     const out = [];
-    const re = /["“]([^"“”]{2,220})["”]/g;
+    const re = /["“「『]([^"“”「」『』\r\n]{2,220})["”」』]/g;
     let m;
-    while ((m = re.exec(String(text || '')))) out.push({ quote: textOf(m[1]), index: m.index });
+    while ((m = re.exec(clean))) {
+      const q = textOf(m[1]);
+      if (!isPlausibleDialogueQuote(q, clean, m.index, m.index + m[0].length)) continue;
+      out.push({ quote: q, index: m.index, endIndex: m.index + m[0].length, cleanText: clean });
+    }
     return out;
   };
-  const speakerFor = (text, index, names = []) => {
-    const before = String(text || '').slice(Math.max(0, index - 60), index);
+  const speakerFor = (text, index, names = [], endIndex = -1) => {
+    const src = String(text || '');
+    const before = src.slice(Math.max(0, index - 80), index);
     let best = null;
     let bestPos = -1;
     names.forEach((name) => {
       const pos = before.lastIndexOf(name);
       if (pos > bestPos) { bestPos = pos; best = name; }
     });
+    if (best) return best;
+    if (endIndex >= 0) {
+      const after = src.slice(endIndex, Math.min(src.length, endIndex + 36));
+      let earliest = Infinity;
+      names.forEach((name) => {
+        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const m = after.match(new RegExp(`^\\s*${escaped}(?:이|가|은|는|의)?\\s+(?:말했|속삭|물었|대답|중얼|외쳤|웃으며|떨며|고개를|작게)`));
+        if (m && m.index < earliest) { earliest = m.index; best = name; }
+      });
+    }
     return best;
   };
   const addVoiceSample = (entity, quote, turnIdx) => {
@@ -1562,11 +2128,14 @@
   };
 
   // Deterministic ingestion of one analyzed turn.
-  const ingestTurn = (state, turn, cfg = {}) => {
+  const ingestTurn = (state, turn, cfg = {}, persona = null) => {
     const ignored = ignoredSetOf(cfg);
     const t = turn.turnIdx;
     const loc = turn.packet.loc;
     const cast = turn.packet.cast.filter(n => isTrackableName(n, ignored));
+    const rawSource = `${textOf(turn.userText || '')}\n${textOf(turn.assistantText || '')}`.trim();
+    const castKeySet = new Set(cast.map(entityKey));
+    const knownNames = uniqueTexts([...cast, ...Object.values(state.entities).map(e => e.name)], 64);
     const touched = new Set();
 
     cast.forEach((name) => {
@@ -1583,28 +2152,51 @@
         const fromOk = isTrackableName(rel.from, ignored);
         const toOk = isTrackableName(rel.to, ignored);
         if (!fromOk && !toOk) return;
+        if ((!fromOk && !ignored.has(normalizeKey(rel.from))) || (!toOk && !ignored.has(normalizeKey(rel.to)))) return;
         if (fromOk) touched.add(ensureEntity(state, rel.from, t).key);
         if (toOk) touched.add(ensureEntity(state, rel.to, t).key);
         upsertRelation(state, rel, text, t);
         if (fromOk) addBranchEvidence(state.entities[entityKey(rel.from)], `${rel.dimension} ${text}`, t, 0.8);
         return;
       }
-      const dot = key.indexOf('.');
-      const name = dot > 0 ? key.slice(0, dot).trim() : key.trim();
-      const aspect = dot > 0 ? key.slice(dot + 1).trim() : 'status';
-      if (!isTrackableName(name, ignored)) return;
-      const e = ensureEntity(state, name, t);
-      if (!e) return;
-      touched.add(e.key);
-      const value = text && normalizeKey(text) !== normalizeKey(key) ? text : '';
-      if (!value) return;
-      e.attributes[aspect] = { value: compactText(value, 160), turnIdx: t };
-      if (MOOD_ASPECT_RE.test(aspect)) e.mood = compactText(value, 80);
-      if (GOAL_ASPECT_RE.test(aspect)) e.goals = pushTimed(e.goals, value, t, LIMITS.goals);
-      if (LOCATION_ASPECT_RE.test(aspect)) e.location = compactText(value, 80);
-      if (HEALTH_ASPECT_RE.test(aspect)) e.health = compactText(value, 80);
-      addBranchEvidence(e, `${aspect}: ${value}`, t, 1);
-      if (hasBodySignal(value)) e.body = pushTimed(e.body, value, t, LIMITS.body);
+      const isPersonaActor = Boolean(persona?.key);
+      factsOf(key, text, knownNames, cast).forEach(({ name, aspect, value, explicitDot, attributed }) => {
+        if (!isTrackableName(name, ignored)) return;
+        const nKey = entityKey(name);
+        const alreadyKnown = Boolean(state.entities[nKey]) || castKeySet.has(nKey);
+        if (!alreadyKnown) {
+          if (!explicitDot) return;
+          if (rawSource && !isEntityNameBoundToSource(name, rawSource)) return;
+        }
+        const e = ensureEntity(state, name, t);
+        if (!e) return;
+        touched.add(e.key);
+        if (!value) return;
+        const targetIsPersona = isPersonaActor && isPersonaKey(name, persona);
+        if (targetIsPersona && attributed) return;
+        e.attributes[aspect] = { value: compactText(value, 160), turnIdx: t };
+        if (MOOD_ASPECT_RE.test(aspect)) {
+          if (targetIsPersona) {
+            const mentionsOther = knownNames.some(other => other && entityKey(other) !== nKey && value.includes(other));
+            const looksProse = /(?:밀지\s*않|입을\s*다물|말을\s*끝냄|고개를\s*(?:돌|숙)|손을\s*.+얹|바라보았|대답했)/.test(value);
+            const uTxt = textOf(turn.userText || '');
+            const sharesUserWord = uTxt && value.split(/[\s,·]+/).some(w => w.length >= 2 && uTxt.includes(w));
+            if (uTxt && !mentionsOther && !looksProse && (value.length <= 24 || sharesUserWord)) {
+              e.mood = compactText(value, 80);
+            }
+          } else {
+            e.mood = compactText(value, 80);
+          }
+        }
+        if (GOAL_ASPECT_RE.test(aspect) && !(targetIsPersona && attributed)) e.goals = pushTimed(e.goals, value, t, LIMITS.goals);
+        if (LOCATION_ASPECT_RE.test(aspect)) e.location = compactText(value, 80);
+        if (HEALTH_ASPECT_RE.test(aspect) && !(targetIsPersona && attributed)) {
+          e.health = compactText(value, 80);
+          e.healthTurnIdx = t;
+        }
+        addBranchEvidence(e, `${aspect}: ${value}`, t, 1);
+        if (hasBodySignal(value) && !targetIsPersona) e.body = pushTimed(e.body, value, t, LIMITS.body);
+      });
     });
 
     // Narration sentences that name exactly one tracked character are that character's evidence.
@@ -1613,7 +2205,7 @@
       const perEntity = new Map();
       sentencesOf(turn.assistantText).slice(0, 60).forEach((sentence) => {
         const hits = names.filter(n => sentence.includes(n));
-        if (hits.length !== 1) return;
+        if (hits.length !== 1 || isPersonaKey(hits[0], persona)) return;
         const e = state.entities[entityKey(hits[0])];
         const used = perEntity.get(e.key) || 0;
         if (used >= 3) return;
@@ -1626,13 +2218,50 @@
         touched.add(e.key);
       });
       if (cfg.trackVoice !== false) {
-        extractQuotes(turn.assistantText).forEach(({ quote, index }) => {
-          let speaker = speakerFor(turn.assistantText, index, names);
-          if (!speaker && cast.length === 1) speaker = cast[0];
+        const npcNames = names.filter(n => !isPersonaKey(n, persona));
+        const npcCast = cast.filter(n => !isPersonaKey(n, persona));
+        extractQuotes(turn.assistantText).forEach(({ quote, index, endIndex, cleanText }) => {
+          let speaker = speakerFor(cleanText, index, npcNames, endIndex);
+          if (!speaker && npcCast.length === 1) speaker = npcCast[0];
+          if (!speaker && !npcNames.length && !persona?.key) {
+            speaker = speakerFor(cleanText, index, names, endIndex) || (cast.length === 1 ? cast[0] : null);
+          }
           const e = speaker ? state.entities[entityKey(speaker)] : null;
           if (e) addVoiceSample(e, quote, t);
         });
+        if (persona?.key && state.entities[persona.key] && turn.userText) {
+          extractQuotes(turn.userText).forEach(({ quote }) => {
+            addVoiceSample(state.entities[persona.key], quote, t);
+          });
+        }
       }
+      // Track explicit per-character garment removals/restorations across narration.
+      sentencesOf(`${turn.userText || ''}\n${turn.assistantText || ''}`).slice(0, 60).forEach((sentence) => {
+        const gm = sentence.match(WARDROBE_GARMENT_RE);
+        if (!gm) return;
+        const removed = WARDROBE_REMOVE_RE.test(sentence);
+        const worn = !removed && WARDROBE_WEAR_RE.test(sentence);
+        if (!removed && !worn) return;
+        const hits = names.filter(n => sentence.includes(n));
+        let targetEnt = hits.length === 1 ? state.entities[entityKey(hits[0])] : null;
+        if (!targetEnt && !hits.length) {
+          const fallbackName = npcCastSingle(cast, names, persona);
+          if (fallbackName) targetEnt = state.entities[entityKey(fallbackName)] || null;
+        }
+        if (!targetEnt) return;
+        const item = compactText(gm[1], 24);
+        const wd = targetEnt.wardrobe && typeof targetEnt.wardrobe === 'object'
+          ? { removed: uniqueTexts(targetEnt.wardrobe.removed, 10), worn: uniqueTexts(targetEnt.wardrobe.worn, 10), lastTurnIdx: t }
+          : { removed: [], worn: [], lastTurnIdx: t };
+        if (removed) {
+          wd.worn = wd.worn.filter(x => x !== item);
+          wd.removed = uniqueTexts([...wd.removed, item], 10);
+        } else {
+          wd.removed = wd.removed.filter(x => x !== item);
+          wd.worn = uniqueTexts([...wd.worn, item], 10);
+        }
+        targetEnt.wardrobe = wd;
+      });
     }
 
     touched.forEach((key) => {
@@ -1732,20 +2361,106 @@
   const BODY_STATE_RECOVERY_RE = /나았|회복|완치|열이\s*내렸|괜찮아졌|아물|recovered|healed/i;
   const BODY_STATE_MEDICATION_RE = /약을|복용|진통제|해열제|처방|병원|치료|붕대|깁스|medicine|pill\b|bandage|cast\b/i;
   const BODY_STATE_PERIOD_START_RE = /생리(?:를|가|는)?\s*(?:시작|터졌|왔|나왔)|월경(?:을|이)?\s*(?:시작|터졌|왔)|生理(?:が|を)?(?:始ま|きた|来た|なっ)|period\s+(?:started|began)/i;
-  const BODY_STATE_PERIOD_ONGOING_RE = /생리\s*중|생리\s*(?:[1-7]|[일이삼사오육칠])\s*일\s*(?:째|차)|생리대|탐폰|생리통|월경\s*중|월경통|menstruat(?:ing|ion)|on\s+(?:her|my|their)\s+period/i;
+  const BODY_STATE_PERIOD_ONGOING_RE = /생리\s*중|생리\s*(?:[1-7]|[일이삼사오육칠])\s*일\s*(?:째|차)|생리대|탐폰|생리통|월경\s*중|월경통|그날(?:이라|이|중)|아랫배가\s*묵직|menstruat(?:ing|ion)|on\s+(?:her|my|their)\s+period/i;
   const BODY_STATE_PERIOD_ENDED_RE = /생리(?:가|는|도)?\s*(?:끝났|끝나|멈췄|멎었|지났)|월경(?:이|은)?\s*(?:끝났|끝나|멈췄|지났)|period\s+(?:ended|finished|stopped|is\s+over)/i;
-  const BODY_STATE_SEX_RE = /성관계|관계를\s*(?:가졌|맺)|잠자리|동침|사정|안에\s*쌌|속에\s*쌌|정액(?:이|을|가)?|애무|삽입|절정|오르가즘|slept together|had sex|intercourse|orgasm|climax/i;
+  const BODY_STATE_OVULATION_RE = /배란일|배란기|ovulat/i;
+  const BODY_STATE_FERTILE_RE = /가임기|위험일|임신\s*(?:하기\s*쉬|가능성\s*높)|fertile\s*window|unsafe\s*day/i;
+  const BODY_STATE_SAFE_DAY_RE = /안전일|safe\s*day/i;
+  const BODY_STATE_PMS_RE = /생리\s*(?:전|직전|예정)|월경\s*전|\bpms\b|곧\s*생리/i;
+  const BODY_STATE_DELAYED_RE = /생리가?\s*(?:늦어|안\s*와|지연|거르)|월경\s*지연|late\s*period|missed\s*period/i;
+  const BODY_STATE_PREGNANT_RE = /임신(?:\s*\d{1,2}\s*주(?:\s*차)?|\s*초기|\s*확인|했|이|중|\s*판정)|입덧|임테기.*(?:두\s*줄|양성)|pregnant/i;
+  const BODY_STATE_PREGNANCY_NEG_RE = /아니|음성|\?|혹시|만약|예정|걱정만|아닐/;
+  const BODY_STATE_PREGNANCY_END_RE = /출산|아기를\s*낳|분만|유산|중절|임신\s*종료|gave\s*birth|miscarri/i;
+  const BODY_STATE_SEX_RE = /성관계|관계를\s*(?:가졌|맺)|잠자리|동침|정사|사정|질내사정|안에\s*쌌|속에\s*쌌|밖에\s*쌌|정액(?:이|을|가)?|애무|삽입|허리를\s*(?:움직|흔들|부딪|쳐올|돌리|비틀)|안쪽을?\s*(?:찌르|찔렀|파고|박)|피스톤|유두를?\s*(?:빨|깨물|꼬집|만지|자극)|음핵|질벽|절정|오호고에|오호곡|아헤가오|오르가즘|페니스|음경|보지|질내|애액|클리|자궁구|slept together|had sex|intercourse|orgasm|climax|penetrati|ejaculat/i;
   const BODY_STATE_CONTRACEPTION = Object.freeze({
-    none: Object.freeze({ label: '피임 안 함', pattern: /피임\s*(?:안|없이|하지)|콘돔\s*없이|노콘|without (?:a )?condom|no protection/i }),
+    none: Object.freeze({ label: '피임 안 함', pattern: /피임\s*(?:안|없이|하지)|콘돔\s*없이|노콘|맨몸으로\s*삽입|생으로|without (?:a )?condom|no protection|unprotected|\braw\b/i }),
     condom_failed: Object.freeze({ label: '콘돔 파손', pattern: /콘돔(?:이|가)?\s*(?:찢어|터졌|찢겼|구멍)|condom\s+(?:broke|tore|torn)/i }),
     condom_slip_risk: Object.freeze({ label: '콘돔 이탈 위험', pattern: /콘돔(?:이|가)?\s*(?:빠졌|벗겨|흘러내렸|미끄러)|condom\s+(?:slipped|came off)/i }),
-    withdrawal: Object.freeze({ label: '질외사정', pattern: /질외|밖으로\s*뺐|밖에\s*쌌|pulled out|withdrawal/i }),
-    pill: Object.freeze({ label: '경구피임약', pattern: /피임약|경구피임|birth control pill/i }),
-    condom: Object.freeze({ label: '콘돔', pattern: /콘돔|condom/i })
+    withdrawal: Object.freeze({ label: '질외사정', pattern: /질외|밖으로\s*뺐|밖에\s*쌌|배\s*위에\s*쌌|얼굴에\s*쌌|입안에?\s*쌌|허벅지에\s*쌌|pulled out|withdrawal/i }),
+    emergency_pill: Object.freeze({ label: '사후피임약', pattern: /사후\s*피임약|응급\s*피임약|morning[\s-]after|plan\s*b/i }),
+    pill: Object.freeze({ label: '경구피임약', pattern: /피임약|경구\s*피임|birth control pill/i }),
+    iud: Object.freeze({ label: '루프·피임시술', pattern: /루프|자궁내\s*피임|미레나|임플라논|피임\s*시술|\biud\b|contraceptive implant/i }),
+    condom: Object.freeze({ label: '콘돔', pattern: /콘돔|라텍스|피임\s*기구|condom/i })
   });
+  const BODY_STATE_CONTRACEPTION_MATCH_ORDER = Object.freeze(['condom_failed', 'condom_slip_risk', 'emergency_pill', 'withdrawal', 'pill', 'iud', 'none', 'condom']);
+  const PENETRATIVE_VAGINAL_RE = /삽입|질내|자궁|안에\s*넣|안에\s*쌌|속에\s*쌌|허리를\s*(?:움직|흔들|부딪|쳐올)|정상위|굴곡위|프레스|후배위|기승위|대면\s*좌위|배면\s*좌위|입위|들박|측위|교차위|성관계|정사|동침|관계를\s*(?:가졌|맺)|intercourse|penetrati|had sex/i;
   const BODY_STATE_SLEEP_ONSET_RE = /잠(?:이|에)?\s*(?:들었|든|들어|들고)|잠들(?:었|어|고)|자고\s*있|잠든\s*(?:채|모습|얼굴)|곯아떨어|수면|fell asleep|sleeping|asleep/i;
   const BODY_STATE_SLEEP_WAKE_RE = /잠에서?\s*(?:깼|깨어났|깨어나)|눈을\s*(?:떴|뜨고)|일어났|기상했|woke up|awakened/i;
+  const BODY_STATE_SLEEP_WAKE_ATTEMPT_RE = /깨우려|깨우려고|흔들어\s*깨|어깨를\s*흔들|이름을\s*불|볼을\s*두드|try\s*to\s*wake|shake.*wake/i;
+  const BODY_STATE_SLEEP_AID_RE = /수면제|수면유도제|알코올|술(?:을|에)?\s*(?:마시|취)|소주|와인|위스키|만취|약기운|sleeping\s*pill|alcohol|drunk/i;
   const BODY_STATE_SLEEP_MAX_DEPTH = 200;
+
+  const WARDROBE_GARMENT_RE = /(코트|외투|재킷|셔츠|블라우스|스웨터|가디건|니트|원피스|치마|스커트|바지|청바지|슬랙스|속옷|브래지어|브라|팬티|스타킹|양말|신발|구두|운동화|안경|넥타이|coat|jacket|shirt|blouse|dress|skirt|pants|underwear|bra|panties|shoes|glasses)/i;
+  const WARDROBE_REMOVE_RE = /(?:벗었|벗어|벗고|벗겨|벗기|풀었|풀어|내렸|내려|빼고|off|took\s*off|removed|undress)/i;
+  const WARDROBE_WEAR_RE = /(?:입었|입고|걸쳤|걸치고|신었|신고|썼|쓰고|챙겨\s*입|다시\s*입|put\s*on|wore|wearing)/i;
+
+  const INTIMACY_BODY_PARTS = Object.freeze([
+    ['clitoris_vulva', '음핵·외음부', 1.25, 'female', /음핵|클리(?:토리스)?|외음부|음순|소음순|대음순|clit|vulva/],
+    ['vaginal_canal', '질내·속살', 1.15, 'female', /질내|질\s*안|질벽|속살|그곳\s*안|여성의\s*곳|vagina|inside\s*her/],
+    ['cervix', '자궁구', 1.35, 'female', /자궁구|자궁\s*입구|cervix/],
+    ['breasts_nipples', '유두·가슴', 1.0, 'any', /유두|젖꼭지|가슴\s*끝|봉우리|가슴(?!\s*(?:이\s*답답|이\s*철렁|이\s*아프|에\s*묻))|nipple|breast/],
+    ['hips_buttocks', '엉덩이·골반', 0.85, 'any', /엉덩이|둔부|골반|허리춤\s*아래|hip|buttock/],
+    ['inner_thighs', '허벅지 안쪽', 0.9, 'any', /허벅지\s*안쪽|넓적다리\s*안쪽|inner\s*thigh/],
+    ['penis_glans', '귀두', 1.3, 'male', /귀두|glans/],
+    ['penis_shaft_scrotum', '남성기·음경', 1.15, 'male', /남성기|음경|페니스|자지|고간|육봉|기둥|penis|cock|shaft/],
+    ['lips_neck_ears', '입술·목덜미·귓불', 0.8, 'any', /입술|목덜미|귓불|귓바퀴|목선|lips|neck|earlobe/],
+    ['back_waist', '등·허리', 0.75, 'any', /등허리|척추\s*선|허리선|아랫배|lower\s*back|waist/]
+  ]);
+  const INTIMACY_OBJECT_OWNED_ZONES = new Set(['breasts_nipples', 'clitoris_vulva', 'vaginal_canal', 'cervix', 'hips_buttocks', 'inner_thighs']);
+
+  const DISPOSITION_LEVELS = Object.freeze({
+    hostile: Object.freeze({ label: '적대', range: [0, 5], guide: '강한 극 부정 — 호의를 위협·모욕으로 읽고 무관심·적의를 행동으로 드러냄 (친절로 누그러지지 않음)' }),
+    dislike: Object.freeze({ label: '비호감', range: [0, 15], guide: '절제된 부정 — 거리와 최소 접촉 유지, 접근을 반갑지 않게 대하며 로어에 맞는 냉담함 유지' }),
+    acquaintance: Object.freeze({ label: '아는 사이', range: [5, 40], guide: '의도적 중립 — 실무적·사회적 거리 유지, 특별한 호의나 적의 없음' }),
+    like: Object.freeze({ label: '호감', range: [20, 75], guide: '절제된 긍정 — 반기고 선의로 받아들이며 로어에 어울리는 따뜻함 유지' }),
+    affection: Object.freeze({ label: '애정', range: [50, 95], guide: '강한 극 긍정 — 깊이 애착하며 무례에도 쉽게 식지 않고 온기·배려로 맞음' })
+  });
+  const DISPOSITION_OPTIONS = Object.freeze([
+    ['hostile', '적대 (상한 5%)'],
+    ['dislike', '비호감 (상한 15%)'],
+    ['acquaintance', '아는 사이 (5~40%)'],
+    ['like', '호감 (20~75%)'],
+    ['affection', '애정 (하한 50%)']
+  ]);
+  const LOVE_STYLE_LABELS = Object.freeze({
+    eros: '낭만적 사랑 (열정)',
+    storge: '우애적 사랑 (편안함)',
+    ludus: '유희적 사랑 (가벼운 유희)',
+    pragma: '실용적 사랑 (조건 중시)',
+    agape: '이타적 사랑 (헌신)',
+    mania: '소유적 사랑 (집착·질투 민감)'
+  });
+  const LOVE_STYLE_OPTIONS = Object.freeze([
+    ['', '미지정'],
+    ['eros', '낭만적 사랑 (eros)'],
+    ['storge', '우애적 사랑 (storge)'],
+    ['ludus', '유희적 사랑 (ludus)'],
+    ['pragma', '실용적 사랑 (pragma)'],
+    ['agape', '이타적 사랑 (agape)'],
+    ['mania', '소유적 사랑 (mania)']
+  ]);
+  const DISCLOSURE_LABELS = Object.freeze({ public: '공개 연애', partial: '일부 공개', secret: '비밀 연애' });
+  const DISCLOSURE_OPTIONS = Object.freeze([
+    ['', '기본 (관계 따름)'],
+    ['public', '공개 연애'],
+    ['partial', '일부 공개'],
+    ['secret', '비밀 연애']
+  ]);
+  const BOND_TONE_CATALOG = Object.freeze({
+    호감: { valence: 1, cue: '밀착·둘만의 시간·사적 대화' },
+    증오: { valence: -1, cue: '불가피한 대면·피할 수 없는 거래' },
+    애증: { valence: 0, cue: '필요하지만 원망이 걸리는 대치' },
+    미련: { valence: 0.4, cue: '추억이 묻은 물건·끝내 못 한 말' },
+    집착: { valence: -0.3, cue: '확인·독점·거리 차단' },
+    질투: { valence: -0.4, cue: '제3자 개입·비교되는 순간' },
+    경쟁: { valence: -0.2, cue: '우위 다툼·자존심 충돌' },
+    죄책감: { valence: -0.1, cue: '빚을 갚거나 들킬 위기' },
+    동경: { valence: 0.7, cue: '거리감 속 시선·따르고 싶은 태도' },
+    경멸: { valence: -0.8, cue: '우월감·무시·냉소적 선 긋기' },
+    은혜: { valence: 0.5, cue: '보답·부채 의식' },
+    원한: { valence: -0.8, cue: '복수심·과거 상처의 환기' }
+  });
+  const KINSHIP_CANON_RE = /혈연|친남매|친오빠|친언니|친형|친누나|친동생|남매|형제|자매|부모|아버지|어머니|친딸|친아들|가족\s*관계|blood\s*relat|sibling|brother|sister/i;
 
   const WORLD_DYNAMICS_KINDS = Object.freeze([
     ['pursuit', /추격|뒤쫓|쫓고|쫓아|쫓기|추적|수배|현상금|pursu|chasing|hunting for|bounty|wanted/i, '추격·수배'],
@@ -1764,15 +2479,56 @@
   });
 
   const INTIMACY_POSITIONS = Object.freeze([
-    ['정상위 (missionary)', /정상위|마주\s*보고\s*누워|missionary/i],
-    ['후배위 (rear)', /후배위|뒤에서\s*(?:박|삽입|안)|doggy|from behind/i],
-    ['기승위 (cowgirl)', /기승위|올라타|허리를\s*흔들|cowgirl|riding/i],
-    ['대면좌위 (seated facing)', /대면\s*좌위|마주\s*앉|무릎\s*위에/i],
-    ['측위 (side)', /측위|옆으로\s*누워|spooning/i]
+    ['정상위 (missionary)', /정상위|마주\s*보고\s*누워|다리를\s*벌리고\s*누워|missionary/i],
+    ['굴곡위 / 프레스 (mating press)', /굴곡위|메이팅\s*프레스|프레스\s*자세|다리를\s*(?:접어|들어\s*올려).*?(?:박|삽입|누르)|mating\s*press/i],
+    ['후배위 (doggy style)', /후배위|네발로\s*엎드|뒤에서\s*(?:박|삽입|허리를)|doggy(?:\s*style)?|from behind/i],
+    ['엎드린 후배위 (prone bone)', /엎드린\s*후배위|프론\s*본|완전히\s*엎드려.*?(?:박|삽입|누르)|prone\s*bone/i],
+    ['역기승위 (reverse cowgirl)', /역\s*기승위|등을\s*돌리고\s*올라타|반대로\s*올라타|reverse\s*cowgirl/i],
+    ['기승위 (cowgirl)', /기승위|위에\s*올라타|허리\s*위에\s*앉아\s*움직|cowgirl|riding\s*on\s*top/i],
+    ['대면좌위 (seated facing)', /대면\s*좌위|마주\s*앉아\s*(?:삽입|허리를|박|연결)|무릎\s*위에\s*마주\s*앉아.*?(?:삽입|움직)|seated\s*facing/i],
+    ['배면좌위 (seated rear)', /배면\s*좌위|등을\s*기대고\s*앉아.*?(?:삽입|박|움직)|seated\s*rear/i],
+    ['대면입위 (standing facing)', /대면\s*입위|서서\s*마주\s*(?:안고|보고)\s*(?:삽입|박|허리를)|벽에\s*밀어붙여\s*서서|standing\s*facing/i],
+    ['배면입위 (standing rear)', /배면\s*입위|서서\s*뒤에서\s*(?:박|삽입|허리를)|벽을\s*짚고\s*서서|standing\s*rear/i],
+    ['들박 / 대면들박 (standing carry)', /들박|대면\s*들박|번쩍\s*들어\s*올려|공중에\s*들어.*?(?:삽입|박)|standing\s*carry|full\s*nelson/i],
+    ['측위 / 스푸닝 (side / spooning)', /측위|스푸닝|옆으로\s*누워\s*(?:박|삽입|허리를)|spooning/i],
+    ['교차위 (scissors)', /교차위|다리를\s*엇갈려|가위\s*자세|scissors\s*position/i],
+    ['69 자세 (sixty-nine)', /69\s*자세|식스티\s*나인|서로의\s*(?:성기|그곳)를?\s*(?:핥|빨)|sixty[\s-]*nine|\b69\b/i],
+    ['구강 애무 / 펠라 (oral / blowjob)', /펠라|딥스로트|입으로\s*(?:빨|물고|삼키|애무)|입에\s*물고|구강\s*성교|blowjob|fellatio|deepthroat/i],
+    ['쿤닐링구스 (cunnilingus)', /쿤니|커닐링구스|그곳을\s*핥|음순을?\s*핥|클리를?\s*핥|cunnilingus/i],
+    ['수음 / 핸드잡 (handjob / fingering)', /핸드잡|핑거링|손으로\s*(?:훑|만져|비벼|위로|애무)|손가락(?:을|으로)\s*(?:넣|삽입|휘저)|handjob|fingering/i],
+    ['파이즈리 (paizuri / titjob)', /파이즈리|가슴\s*사이에\s*(?:끼우|끼워|문지|비비)|paizuri|titjob|boobjob/i],
+    ['스마타 / 기벅지 (intercrural / thighjob)', /스마타|기벅지|허벅지\s*사이에\s*(?:끼우|문지|비비)|intercrural|thighjob/i],
+    ['애널 (anal)', /애널|후장|뒷구멍|항문(?:으로|에)\s*(?:삽입|넣|박)|anal\s*(?:sex|penetration)?/i]
   ]);
-  const INTIMACY_CLIMAX_RE = /절정|가버렸|가버리|오르가즘|경련하며\s*절정|climax|orgasm|came\b/i;
-  const INTIMACY_EJAC_RE = /사정|안에\s*쌌|속에\s*쌌|정액을\s*쏟|ejaculat|came inside/i;
+  // Match compound/specific positions before generic ones.
+  const INTIMACY_POSITION_MATCH_ORDER = Object.freeze([1, 3, 4, 10, 7, 9, 8, 13, 19, 17, 18, 15, 14, 16, 12, 0, 2, 5, 6, 11]);
+  const INTIMACY_NON_VAGINAL_POSITIONS = new Set([
+    '69 자세 (sixty-nine)',
+    '구강 애무 / 펠라 (oral / blowjob)',
+    '쿤닐링구스 (cunnilingus)',
+    '수음 / 핸드잡 (handjob / fingering)',
+    '파이즈리 (paizuri / titjob)',
+    '스마타 / 기벅지 (intercrural / thighjob)',
+    '애널 (anal)'
+  ]);
+  const INTIMACY_EXPLICIT_POS_RE = /정상위|굴곡위|메이팅\s*프레스|후배위|프론\s*본|역\s*기승위|기승위|대면\s*좌위|배면\s*좌위|대면\s*입위|배면\s*입위|들박|측위|스푸닝|교차위|69\s*자세|식스티\s*나인|펠라|딥스로트|쿤니|커닐링구스|핸드잡|핑거링|파이즈리|스마타|기벅지|애널|후장|missionary|mating\s*press|doggy|prone\s*bone|cowgirl|blowjob|fellatio|cunnilingus|handjob|fingering|paizuri|titjob|thighjob|intercrural|anal\s*sex/i;
+  const INTIMACY_FEMALE_CLIMAX_RE = /오호고에|오호곡|오곡|아헤가오|절정|가버렸|가버리|가버릴|오르가즘|경련|분수|시오후키|온몸이?\s*(?:활처럼|경련|떨리며\s*무너)|하얗게\s*(?:부서|날아가|질리)|눈앞이\s*(?:하얘|새하얘|아득)|허리가\s*튕기|다리가\s*풀리|reached\s*(?:her|their)?\s*peak|climax|orgasm|ahegao|ohogoe|came\b/i;
+  const INTIMACY_MALE_CLIMAX_RE = /사정|안에\s*쌌|속에\s*쌌|밖에\s*쌌|얼굴에\s*쌌|입안에?\s*쌌|정액(?:을|이)?\s*(?:쏟|뿜|분출|내뿜)|싸버렸|싸고\s*말|절정|오르가즘|ejaculat|came\s*(?:inside|out|on)|cum\b|orgasm|climax/i;
   const INTIMACY_BRINK_RE = /멈췄|참았|아슬아슬|직전|brink|held back|edged/i;
+  const INTIMACY_INTENSE_STIM_RE = /격렬|거칠게|깊숙이|안쪽을?\s*(?:찌르|박|휘저|파고)|자궁구|질\s*안쪽|클리(?:토리스)?를?\s*(?:문지|비비|핥|빨|자극)|유두를?\s*(?:빨|깨물|꼬집|자극)|허리를\s*(?:거세게|빠르게|격렬|미친\s*듯이|쳐올)|피스톤|스팽킹|연속|몰아붙|멈추지\s*않|intense|rough|deep\s*thrust|pound|clit|nipple|relentless/i;
+  const INTIMACY_COOLDOWN_RE = /옷을?\s*(?:입|걸치|챙겨)|정리하|씻(?:고|으러|었)|샤워|목욕\s*후|침대에서\s*(?:내려|일어나)|끝나고|끝난\s*뒤|마무리|휴식|잠들|잠이\s*들|그만(?:하자|두자|해)|멈추고\s*떨어|got dressed|cleaned up|afterward|stopped|rested|fell asleep/i;
+
+  const LIBIDO_HIGH_LORE_RE = /색욕|음란|발정|성욕이?\s*(?:강|높|왕성)|육식|탐욕|서큐버스|인큐버스|몽마|야한|능글|집착|소유욕|succubus|incubus|lust|horny|high\s*libido|seduct/i;
+  const LIBIDO_LOW_LORE_RE = /금욕|무성욕|결벽|냉철|성직자|수녀|차가운|금욕적|ascetic|chaste|low\s*libido|asexual/i;
+  const LIBIDO_SKINSHIP_RE = /스킨십|손을\s*잡|얼굴이\s*가까|숨결|입술|목덜미|허리를\s*감|밀착|키스|입맞춤|포옹|껴안|유혹|야릇|묘한\s*분위기|살갗|체온|속옷|노출|벗|샤워|목욕|kiss|embrace|touch|flush|undress/i;
+  const LIBIDO_PRIVATE_RE = /침실|방\s*안|거실|욕실|호텔|여관|모텔|침대|밤|자정|새벽|단둘|둘만|bedroom|hotel|bed\b|alone\s*together|midnight/i;
+  const LIBIDO_ALCOHOL_RE = /술|취했|취기|알코올|와인|소주|맥주|drunk|tipsy/i;
+  const LIBIDO_APHRODISIAC_RE = /미약|최음|발정기|히트\s*사이클|러트|페로몬|aphrodisiac|in\s*heat|\brut\b/i;
+  const LIBIDO_DANGER_RE = /전투|전쟁|습격|위험|도망|추격|피를\s*흘리|살려|combat|battle|attack|danger|flee/i;
+
+  const RELSIM_COERCION_RE = /억지로|강제로|강간|덮쳐|덮치|짓누르|찍어\s*누르|움직이지\s*못하|묶어|결박|구속|제압|도망치려|뿌리치|밀쳐내|저항|발버둥|거부하|거절하|싫다고|싫어[!.\s]|하지\s*마|그만[해하]|놔[줘라]|놓아[줘라]|멈춰|멈추지\s*않|무시하고|협박|위협|강요|폭력|때렸|뺨을|목을\s*조르|forced|coerc|non-?consens|restrain|struggl|resist|stop\s*it|let\s*go|pinned\s*down/i;
+  const RELSIM_DISTRESS_HOSTILITY_RE = /증오|혐오|경멸|분노|적대|적의|살의|복수|편하게\s*두지\s*않|용서\s*못|가만두지|배신|불신|공포|두려움|무서워|떨며|눈물|오열|체념|무표정|냉담|차가운\s*눈|노려보|통증\s*호소|아프다고|비명|고통|신음.*아파|hatred|disgust|contempt|fury|hostil|revenge|betray|terror|crying|tears|glar|coldly|resigned/i;
+  const RELSIM_WARM_CONSENT_RE = /다정|부드럽게\s*안|미소|웃으며|행복|기뻐|고마워|고맙|안심|의지|따뜻|사랑해|좋아해|스스로\s*(?:안기|다가|입\s*맞)|먼저\s*(?:안|키스|입\s*맞)|허락|받아들|응해|tender|gentle|smile|happy|grateful|warm|willingly|consens|embraced\s*back/i;
 
   const RELSIM_STAGES = Object.freeze(['stranger', 'aware', 'tension', 'expressed', 'settled']);
   const RELSIM_STAGE_KO = Object.freeze({
@@ -1816,13 +2572,17 @@
     confide_secret: [t => `${koJosa(t, '이/가')} 신뢰로 비밀을 받아들인다`, t => `${koJosa(t, '이/가')} 충격을 받으며 거리를 둔다`]
   });
 
-  const collectKnownCharacters = (combinedText = '', cards = {}, continuityState = null, entities = null) => {
+  const collectKnownCharacters = (combinedText = '', cards = {}, continuityState = null, entities = null, cast = []) => {
     const names = [];
     const pushName = (raw) => {
       const clean = compactText(raw || '', 60);
       if (!clean || clean === '@persona') return;
       if (!names.some(existing => existing.toLowerCase() === clean.toLowerCase())) names.push(clean);
     };
+    for (const c of ensureArray(cast)) {
+      const n = compactText(c || '', 60);
+      if (n && combinedText.includes(n)) pushName(n);
+    }
     const tracked = Object.values(entities && typeof entities === 'object' ? entities : {})
       .sort((a, b) => Number(b?.lastSeen || 0) - Number(a?.lastSeen || 0));
     for (const e of tracked) {
@@ -1851,19 +2611,254 @@
     return names;
   };
 
+  const npcCastSingle = (cast = [], names = [], persona = null) => {
+    const npcCast = ensureArray(cast).filter(n => !isPersonaKey(n, persona));
+    if (npcCast.length === 1) return npcCast[0];
+    const npcNames = ensureArray(names).filter(n => !isPersonaKey(n, persona));
+    return npcNames.length === 1 ? npcNames[0] : '';
+  };
+
   // Reading lines built from a gauge; the reader and user edits both use them, so a corrected gauge reads the same.
-  const illnessFindingOf = (name, ill) => ({ person: name, title: `${name} · 질환 (${ill.label})`, body: `회복 예상 ${ensureArray(ill.days)[0]}~${ensureArray(ill.days)[1]}일 · 징후: ${ill.signs}` });
-  const injuryFindingOf = (name, inj) => ({ person: name, title: `${name} · 외상/부상 (${inj.text})`, body: `치유 범위 ${inj.healDays} · 무리한 동작 주의` });
-  const periodFindingOf = (name, period, card = null) => ({ person: name, title: `${name} · 월경 ${period.day}일차`, body: `생리 진행 중${card?.cycleLengthDays ? ` (설정 주기 ${card.cycleLengthDays}일)` : ''}` });
-  const sleepFindingOf = (name, sl) => ({ person: name, title: `${name} · 수면 게이지 (${sl.tier})`, body: `깊이 ${sl.depth}/${BODY_STATE_SLEEP_MAX_DEPTH} · 각성도 ${sl.wakefulness}%${sl.asleep ? ' (수면 중)' : ' (막 기상함)'}` });
-  const intimacyFindingOf = (name, g) => ({
+  const illnessPhaseOf = (ill, curDay = 0) => {
+    if (ill?.startedDay == null || curDay <= ill.startedDay) return '급성';
+    const elapsed = curDay - ill.startedDay;
+    const maxD = Number(ensureArray(ill.days)[1] || 7);
+    if (elapsed >= maxD) return `회복 기한 도래 (${elapsed}일째 · 근거 확인)`;
+    if (elapsed >= Math.ceil(maxD * 0.6)) return `회복 중 (${elapsed}일째)`;
+    return `진행 중 (${elapsed}일째)`;
+  };
+  const illnessFindingOf = (name, ill, curDay = 0) => ({ person: name, title: `${name} · 질환 (${ill.label} · ${illnessPhaseOf(ill, curDay)})`, body: `회복 예상 ${ensureArray(ill.days)[0]}~${ensureArray(ill.days)[1]}일 · 징후: ${ill.signs}` });
+  const injuryPhaseOf = (inj, curDay = 0) => {
+    if (inj?.startedDay == null || curDay <= inj.startedDay) return '급성';
+    const elapsed = curDay - inj.startedDay;
+    return elapsed >= 7 ? `잔흔 (${elapsed}일째)` : (elapsed >= 3 ? `회복 중 (${elapsed}일째)` : `급성 (${elapsed}일째)`);
+  };
+  const injuryFindingOf = (name, inj, curDay = 0) => ({ person: name, title: `${name} · 외상/부상 (${inj.text} · ${injuryPhaseOf(inj, curDay)})`, body: `치유 범위 ${inj.healDays} · 무리한 동작 주의` });
+  const periodFindingOf = (name, period, card = null, cycle = null) => ({
     person: name,
-    title: `${name} · 정사 게이지${g.position ? ` (${g.position})` : ''}`,
-    body: [`흥분 ${g.excitement}`, `윤활 ${g.lubrication}%`, `절정 ${g.climax}%${g.climaxTriggered ? '(달성)' : ''}`, g.barrier?.state ? `피임: ${g.barrier.label || g.barrier.state}` : ''].filter(Boolean).join(' · ')
+    title: `${name} · 월경 ${period.day}일차`,
+    body: `생리 진행 중${cycle?.cycleLength ? ` (${cycle.cycleDay || period.day}/${cycle.cycleLength}일 · ${cycle.phaseLabel || '월경기'})` : (card?.cycleLengthDays ? ` (설정 주기 ${card.cycleLengthDays}일)` : '')}`
   });
-  const relsimHoldFindingOf = (pairKey, pair) => ({
+  const cycleRiskFindingOf = (name, cycle) => ({
+    person: name,
+    title: `${name} · 주기/임신 위험 (${cycle.lastRisk.level})`,
+    body: `${cycle.phaseLabel || '주기 추적 중'} (D${cycle.cycleDay}/${cycle.cycleLength}) · 피임: ${cycle.lastRisk.barrierLabel} · ${cycle.lastRisk.note}`
+  });
+  const sleepFindingOf = (name, sl) => ({ person: name, title: `${name} · 수면 게이지 (${sl.tier})`, body: `깊이 ${sl.depth}/${BODY_STATE_SLEEP_MAX_DEPTH} · 각성도 ${sl.wakefulness}%${sl.asleep ? ' (수면 중)' : ' (막 기상함)'}${sl.wakeChance != null ? ` · 기상 확률 ${sl.wakeChance}%` : ''}${sl.sleepAid ? ` · ${sl.sleepAid}` : ''}${sl.autonomicArousal ? ' · 수면 중 흥분 반응' : ''}` });
+  const DISPOSITION_BY_KO = Object.freeze({ 적대: 'hostile', 비호감: 'dislike', 아는사이: 'acquaintance', '아는 사이': 'acquaintance', 호감: 'like', 애정: 'affection' });
+  const resolveNpcDisposition = (name = '', cards = {}) => {
+    const clean = textOf(name);
+    if (!clean) return null;
+    const rows = ensureArray(cards?.npcDispositions);
+    const exact = rows.find(c => entityKey(c?.name) === entityKey(clean)) || rows.find(c => textOf(c?.name) === '*');
+    if (!exact) return null;
+    const rawLevel = String(exact.level || '').trim();
+    const levelKey = DISPOSITION_LEVELS[rawLevel] ? rawLevel : (DISPOSITION_BY_KO[rawLevel] || '');
+    const spec = DISPOSITION_LEVELS[levelKey];
+    if (!spec) return null;
+    return { level: levelKey, label: spec.label, range: spec.range, guide: spec.guide, note: textOf(exact.note || '') };
+  };
+  const intimacyBodyPartOwners = (value = '', names = []) => {
+    const out = new Map();
+    const body = String(value || '');
+    if (!body) return out;
+    const people = Array.from(new Set((names || []).filter(Boolean)));
+    const searchTokens = [];
+    for (const name of people) {
+      searchTokens.push({ name, token: name });
+      const shortName = name.length >= 3 && /^[가-힣]+$/.test(name) ? name.slice(1) : '';
+      if (shortName && !people.includes(shortName)) searchTokens.push({ name, token: shortName });
+    }
+    let lastObjectPerson = '';
+    for (const clause of body.split(/(?<=[.!?。！？\n])/)) {
+      const positions = [];
+      for (const { name, token } of searchTokens) {
+        let from = 0;
+        let at = clause.indexOf(token, from);
+        while (at >= 0) {
+          const end = at + token.length;
+          if (!positions.some(p => p.name === name && at >= p.at && end <= p.end)) positions.push({ name, at, end });
+          from = end;
+          at = clause.indexOf(token, from);
+        }
+      }
+      positions.sort((a, b) => a.at - b.at);
+      for (const item of positions) {
+        const afterToken = clause.slice(item.end, item.end + 10);
+        if (/^\s*(?:을|를|에게|한테|쪽은|쪽이)(?:[^가-힣]|$)/.test(afterToken)) lastObjectPerson = item.name;
+      }
+      for (const [id, , , , pattern] of INTIMACY_BODY_PARTS) {
+        const re = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+        let match;
+        while ((match = re.exec(clause))) {
+          const before = positions.filter(item => item.end <= match.index).sort((a, b) => b.at - a.at);
+          const nearest = before[0];
+          const matchedOwners = [];
+          if (nearest) {
+            const between = clause.slice(nearest.end, match.index);
+            if (between.length <= 28 && /^\s*(?:\([^)]{1,16}\))?\s*(?:(?:두\s*사람|둘|양쪽|모두)\s*)?의/.test(between)) {
+              matchedOwners.push(nearest.name);
+              const sharedGroup = /(?:두\s*사람|둘|양쪽|모두)의/.test(between);
+              let anchor = nearest;
+              for (let i = 1; i < before.length; i += 1) {
+                const earlier = before[i];
+                if (earlier.end > anchor.at) continue;
+                const gap = clause.slice(earlier.end, anchor.at);
+                if (/^\s*(?:과|와|이랑|랑|하고|,|및)\s*$/.test(gap) || (sharedGroup && gap.length <= 24)) {
+                  if (!matchedOwners.includes(earlier.name)) matchedOwners.push(earlier.name);
+                  anchor = earlier;
+                } else break;
+              }
+            } else if (/^\s*(?:쪽은|쪽이|의\s*몸)/.test(between) && between.length <= 48) {
+              matchedOwners.push(nearest.name);
+            }
+          }
+          if (!matchedOwners.length) {
+            const preMatchWindow = clause.slice(Math.max(0, match.index - 24), match.index);
+            if (/(?:^|[\s,"'‘“(])(?:그녀|언니|누나|여동생|여자)의\s*$/.test(preMatchWindow)) {
+              const clauseObj = before.find(item => /^\s*(?:을|를|에게|한테|쪽은|쪽이)/.test(clause.slice(item.end, item.end + 10)));
+              matchedOwners.push(clauseObj?.name || lastObjectPerson || '__female__');
+            } else if (/(?:^|[\s,"'‘“(])(?:그|남자|오빠|형)의\s*$/.test(preMatchWindow)) {
+              matchedOwners.push('__male__');
+            } else if (INTIMACY_OBJECT_OWNED_ZONES.has(id)) {
+              const clauseObj = before.find(item => /^\s*(?:을|를|에게|한테|쪽은|쪽이)/.test(clause.slice(item.end, item.end + 10)));
+              if (clauseObj) matchedOwners.push(clauseObj.name);
+              else if (lastObjectPerson && before.length === 0) matchedOwners.push(lastObjectPerson);
+            }
+          }
+          let set = out.get(id);
+          if (!set) { set = new Set(); out.set(id, set); }
+          if (matchedOwners.length) matchedOwners.forEach(owner => set.add(owner));
+          else if (!set.size) set.add('');
+        }
+      }
+    }
+    return out;
+  };
+  const evaluateContraceptionReaction = (target, gender, barrier, body, relGauge = null, lore = null, card = null) => {
+    if (gender !== 'female') return '';
+    const st = String(barrier?.state || '');
+    if (!['none', 'condom_failed', 'condom_slip_risk', 'withdrawal', 'emergency_pill'].includes(st)) return '';
+    const fertile = Boolean(body?.cycle?.fertile);
+    const score = Number(relGauge?.score ?? 0);
+    const loreText = `${lore?.rawText || ''} ${card?.boundaries || ''}`;
+    const anxiousLore = /책임|결혼|아이|거부|두려|불안|안\s*돼|싫어|경계|냉정|결벽/i.test(loreText);
+    const devotedLore = /헌신|집착|애착|순종|바라|원하|사랑|받아들/i.test(loreText);
+    if (st === 'emergency_pill') return '사후피임약 복용/언급 — 안도와 몸의 부담·복잡한 감정이 뒤섞인 반응';
+    if (st === 'condom_failed' || st === 'condom_slip_risk') {
+      return fertile
+        ? `${barrier.label} + ${body.cycle.phaseLabel} → 당혹·위기감과 즉각적 중단/대처 요구`
+        : `${barrier.label} 발생 → 불안감 속 확인·대처를 요구하는 반응`;
+    }
+    if (score <= -20 || anxiousLore) return `${fertile ? '가임기 + ' : ''}${barrier.label} → 불안·경계·피임 요구 또는 거부 반응`;
+    if (score >= 45 && devotedLore) return `${fertile ? '가임기 + ' : ''}${barrier.label} → 긴장 속에서도 깊은 애착으로 상대를 받아들이려는 반응`;
+    return fertile
+      ? `가임기 + ${barrier.label} → 임신 가능성에 대한 긴장·눈치 보기 반응`
+      : `${barrier.label} 정황 → 관계 밀착감 또는 조심스러운 의식 유지`;
+  };
+  const analyzeKnowledgeBoundary = (turn, readerState, entities, persona = null, cfg = {}) => {
+    const kn = readerState.gauges.knowledge || (readerState.gauges.knowledge = { events: [], byEntity: {} });
+    kn.events = ensureArray(kn.events);
+    kn.byEntity = kn.byEntity && typeof kn.byEntity === 'object' ? kn.byEntity : {};
+    if (cfg.enableKnowledgeBoundary === false) return [];
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
+    const userText = String(turn?.userText || '');
+    const assistText = String(turn?.assistantText || '');
+    const combined = `${userText}\n${assistText}`;
+    const castKeys = new Set(ensureArray(turn?.packet?.cast).map(entityKey));
+    const allNpcs = Object.values(entities || {}).filter(e => e && e.name && !isPersonaKey(e.key, persona));
+    if (!allNpcs.length) return [];
+    const sentences = sentencesOf(combined);
+    const clauses = combined.split(/[.!?\n,]+/).map(s => textOf(s)).filter(Boolean);
+    const ABSENCE_CLAUSE_RE = /(?:방\s*안에\s*있|문\s*이?\s*닫힌|자리를\s*비웠|다른\s*방|밖에\s*없|잠들어\s*있|부재|in another room|behind a closed door|wasn't there)/i;
+    const isOffsceneClosed = (npc) => {
+      const sl = readerState.gauges?.sleep?.[npc.name.toLowerCase()];
+      if (sl?.asleep) return true;
+      return clauses.some(c => c.includes(npc.name) && ABSENCE_CLAUSE_RE.test(c));
+    };
+    const isPresentWitness = (npc) => {
+      if (isOffsceneClosed(npc)) return false;
+      return castKeys.has(npc.key) || sentences.some(s => s.includes(npc.name) && !/(?:어제|아까|지난|없이|대신|이야기|떠올렸)/.test(s));
+    };
+    const witnesses = allNpcs.filter(isPresentWitness);
+    const presentNames = witnesses.map(w => w.name);
+    const eventFact = compactText(turn?.packet?.s || turn?.summary || '', 110);
+
+    // Respect explicit user-authored or narrated knowledge sharing / sighting grants.
+    for (const npc of allNpcs) {
+      const k = npc.key;
+      const box = kn.byEntity[k] && typeof kn.byEntity[k] === 'object'
+        ? { knows: ensureArray(kn.byEntity[k].knows), absentFrom: ensureArray(kn.byEntity[k].absentFrom) }
+        : { knows: [], absentFrom: [] };
+      const grantedLines = clauses.filter(c => c.includes(npc.name) && !ABSENCE_CLAUSE_RE.test(c) && /(?:알고\s*있|알게\s*됐|들었|보았|보았기|목격|전해\s*들|말해\s*주|확인했|knew|heard|saw|told)/i.test(c));
+      for (const line of grantedLines) {
+        const clean = compactText(line, 110);
+        if (clean && !box.knows.some(x => x.text === clean)) box.knows = [...box.knows.slice(-5), { turnIdx, text: clean }];
+        box.absentFrom = box.absentFrom.filter(ev => !line.includes(ev.keyword || '') && !String(ev.text || '').split(/\s+/).some(w => w.length >= 2 && line.includes(w)));
+      }
+      if (eventFact && !witnesses.some(w => w.key === k) && !grantedLines.length) {
+        const kw = compactText(eventFact.split(/[,·.\s]+/).find(w => w.length >= 2) || '', 20);
+        if (!box.absentFrom.some(x => x.turnIdx === turnIdx)) {
+          box.absentFrom = [...box.absentFrom.slice(-4), { turnIdx, text: eventFact, keyword: kw }];
+        }
+      }
+      kn.byEntity[k] = box;
+    }
+    if (eventFact && presentNames.length) {
+      kn.events = [...kn.events.filter(x => x.turnIdx !== turnIdx), { turnIdx, text: eventFact, witnesses: presentNames.slice(0, 6) }].slice(-16);
+    }
+
+    const findings = [];
+    for (const npc of witnesses) {
+      const box = kn.byEntity[npc.key];
+      if (!box?.absentFrom?.length) continue;
+      const latest = box.absentFrom.slice(-2).map(x => `T${x.turnIdx}: ${compactText(x.text, 55)}`).join(' / ');
+      findings.push({
+        person: npc.name,
+        title: `${npc.name} · 지식 경계 (미목격 차단)`,
+        body: `직접 보거나 듣지 않은 사건(${latest}) — 단정 금지(모르는 상태·추측·질문만 허용)`
+      });
+    }
+    return findings.slice(0, 6);
+  };
+  const intimacyFindingOf = (name, g) => {
+    const gender = normalizeGender(g.gender);
+    const parts = [`흥분 ${g.excitement}`];
+    if (gender === 'female') {
+      parts.push(`윤활 ${g.lubrication}%`);
+      const climTag = g.climaxPending ? '(절정 발동 대기)' : (g.climaxTriggered ? `(방금 절정 → 기준 ${g.climaxFloor || 0}%)` : '');
+      parts.push(`절정(오호고에) ${g.climax}%${climTag}${Number(g.sessionClimaxCount || g.climaxCount || 0) > 0 ? `(세션 ${g.sessionClimaxCount || g.climaxCount}회)` : ''}`);
+    } else if (gender === 'male') {
+      const ejacTag = g.ejaculationPending ? '(사정 발동 대기)' : (g.ejaculationTriggered ? `(방금 사정 → 기준 ${g.climaxFloor || 0}%)` : '');
+      parts.push(`절정(사정) ${g.ejaculation}%${ejacTag}${Number(g.sessionEjaculationCount || g.ejaculationCount || 0) > 0 ? `(세션 ${g.sessionEjaculationCount || g.ejaculationCount}회)` : ''}`);
+    } else {
+      const climTag = g.climaxPending ? '(절정 발동 대기)' : (g.climaxTriggered ? `(방금 절정 → 기준 ${g.climaxFloor || 0}%)` : '');
+      parts.push(`절정 ${g.climax}%${climTag}`);
+    }
+    if (Number(g.climaxFloor || 0) > 0 && !g.climaxTriggered && !g.ejaculationTriggered) {
+      parts.push(`민감 기준 ${g.climaxFloor}%`);
+    }
+    if (g.libido != null) parts.push(`성욕 ${g.libido}`);
+    if (g.barrier?.state) parts.push(`피임: ${g.barrier.label || g.barrier.state}`);
+    return {
+      person: name,
+      title: `${name} · 정사 게이지${gender ? ` (${GENDER_LABEL_KO[gender]})` : ''}${g.position ? ` · ${g.position}` : ''}`,
+      body: parts.join(' · ')
+    };
+  };
+  const libidoFindingOf = (name, g) => {
+    const plan = g?.impulsePlan;
+    if (!plan) return null;
+    const tag = plan.triggerTier === 'triggered' ? '주도 발동' : '욕구 고조';
+    return {
+      person: name,
+      title: `${name} · 성욕 엔진 [${tag}] (${g.libido}/100 · ${plan.archetype})`,
+      body: `상황 ${plan.sceneLewdProb}% · 주도 ${plan.initiateProb}% — ${plan.simulatedAction}`
+    };
+  };
+  const relsimHoldFindingOf = (pairKey, pair, actorLabel = '주인공') => ({
     pair: pairKey, act: pair.lastAct, success: pair.lastOutcome?.success, percent: pair.lastOutcome?.percent, roll: pair.lastOutcome?.roll,
-    title: `주인공 ↔ ${pair.to} · 관계 유지 (${RELSIM_STAGE_KO[pair.stage] || pair.stage})`,
+    title: `${pair.to} → ${actorLabel} · 관계 유지 (${RELSIM_STAGE_KO[pair.stage] || pair.stage})`,
     body: `호감 ${pair.affinity} · 신뢰 ${pair.trust} · 긴장 ${pair.tension}`
   });
   const worldReadingsOf = (list = []) => ensureArray(list).filter(entry => entry.status !== 'ended').slice(-6).map(entry => ({
@@ -1924,78 +2919,344 @@
     return { items: out.slice(0, 6), variance };
   };
 
-  const analyzeBodyAndSleep = (turn, cards, readerState, continuityState, entities) => {
-    const combined = `${String(turn?.userText || '')}\n${String(turn?.assistantText || '')}`;
-    const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
-    const names = collectKnownCharacters(combined, cards, continuityState, entities);
-    const primaryTarget = names[0] || '주인공';
-    const findings = [];
-    const key = primaryTarget.toLowerCase();
-    const prevBody = readerState.gauges.body[key] && typeof readerState.gauges.body[key] === 'object'
-      ? { ...readerState.gauges.body[key] }
-      : { name: primaryTarget, illnesses: [], injuries: [], symptoms: [], period: { active: false, day: 0, startedTurn: 0 }, contraception: '', recovered: [], lastUpdatedTurn: turnIdx };
-    const card = (cards?.bodyCards || []).find(c => String(c?.name || '').trim().toLowerCase() === key);
-
-    for (const [illKey, spec] of Object.entries(BODY_STATE_ILLNESS)) {
-      if (spec.pattern.test(combined) && !prevBody.illnesses.find(i => i.key === illKey)) {
-        prevBody.illnesses.push({ key: illKey, label: spec.label, days: spec.days, signs: spec.signs, startedTurn: turnIdx });
+  const extractStoryDay = (turn = {}, combinedText = '', prevStoryDay = null) => {
+    const clockStart = Number(turn?.computedTime?.st?.s);
+    if (Number.isFinite(clockStart)) {
+      const storyDay = Math.floor(clockStart / 1440);
+      const delta = prevStoryDay != null ? Math.max(0, storyDay - Number(prevStoryDay)) : 0;
+      return { storyDay, delta, source: 'clock' };
+    }
+    const timeStr = String(turn?.packet?.time || '').trim();
+    if (timeStr) {
+      const ymd = timeStr.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+      if (ymd) {
+        const utc = Math.floor(Date.UTC(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])) / 86400000);
+        return { storyDay: utc, delta: prevStoryDay != null ? Math.max(0, utc - Number(prevStoryDay)) : 0, source: 'date' };
+      }
+      const md = timeStr.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/);
+      if (md) {
+        const doy = (Number(md[1]) - 1) * 30 + Number(md[2]);
+        return { storyDay: doy, delta: prevStoryDay != null ? Math.max(0, doy - Number(prevStoryDay)) : 0, source: 'date' };
+      }
+      const dayN = timeStr.match(/(?:day\s*(\d+)|(\d+)\s*일\s*차)/i);
+      if (dayN) {
+        const d = Number(dayN[1] || dayN[2]);
+        return { storyDay: d, delta: prevStoryDay != null ? Math.max(0, d - Number(prevStoryDay)) : 0, source: 'day' };
       }
     }
-    if (BODY_STATE_INJURY_RE.test(combined)) {
-      const m = combined.match(BODY_STATE_INJURY_RE);
-      prevBody.injuries = [...prevBody.injuries.slice(-3), { text: compactText(m?.[0] || '부상', 40), healDays: '3~7일(경상)/10~21일(중등)', startedTurn: turnIdx }];
-    }
-    if (BODY_STATE_SYMPTOM_RE.test(combined)) {
-      const m = combined.match(BODY_STATE_SYMPTOM_RE);
-      if (m?.[0] && !prevBody.symptoms.includes(m[0])) prevBody.symptoms = [...prevBody.symptoms.slice(-4), m[0]];
-    }
-    if (BODY_STATE_MEDICATION_RE.test(combined)) {
-      const m = combined.match(BODY_STATE_MEDICATION_RE);
-      findings.push({ person: primaryTarget, title: `${primaryTarget} · 투약/처치`, body: `약물·치료 반영됨 (${compactText(m?.[0] || '처치', 30)})` });
-    }
-    if (BODY_STATE_RECOVERY_RE.test(combined) && (prevBody.illnesses.length || prevBody.injuries.length)) {
-      prevBody.recovered.push(...prevBody.illnesses.map(i => i.label), ...prevBody.injuries.map(i => i.text));
-      prevBody.illnesses = [];
-      prevBody.injuries = [];
-      prevBody.symptoms = [];
-    }
-    const statedDay = (() => {
-      const m = combined.match(/(?:생리|월경|period)\s*(?:day\s*)?([1-7])\s*(?:일\s*(?:째|차))?/i);
-      return m ? Number(m[1]) : null;
-    })();
-    if (BODY_STATE_PERIOD_ENDED_RE.test(combined)) {
-      prevBody.period = { active: false, day: 0, startedTurn: prevBody.period?.startedTurn || turnIdx };
-    } else if (BODY_STATE_PERIOD_START_RE.test(combined)) {
-      prevBody.period = { active: true, day: statedDay || 1, startedTurn: turnIdx };
-    } else if (BODY_STATE_PERIOD_ONGOING_RE.test(combined)) {
-      prevBody.period = { active: true, day: statedDay || Math.min(7, Math.max(1, (prevBody.period?.day || 0) + 1)), startedTurn: prevBody.period?.startedTurn || turnIdx };
-    } else if (prevBody.period?.active) {
-      const nextDay = (prevBody.period.day || 1) + 1;
-      const cycleLen = Math.max(3, Math.min(8, Number(card?.periodDurationDays || 5)));
-      prevBody.period = nextDay > cycleLen
-        ? { active: false, day: 0, startedTurn: prevBody.period.startedTurn }
-        : { active: true, day: nextDay, startedTurn: prevBody.period.startedTurn };
-    }
-    prevBody.lastUpdatedTurn = turnIdx;
-    readerState.gauges.body[key] = prevBody;
+    let delta = 0;
+    const daysLater = combinedText.match(/(\d+)\s*일\s*(?:후|뒤|이\s*지나)/);
+    if (daysLater) delta = Math.max(1, Math.min(60, Number(daysLater[1])));
+    else if (/일주일\s*(?:후|뒤|이\s*지나)|a\s*week\s*later/i.test(combinedText)) delta = 7;
+    else if (/한\s*달\s*(?:후|뒤|이\s*지나)|a\s*month\s*later/i.test(combinedText)) delta = 30;
+    else if (/다음\s*날|이튿날|다음날\s*아침|하룻밤이\s*지나|날이\s*밝|next\s*day|next\s*morning/i.test(combinedText)) delta = 1;
+    const base = prevStoryDay != null ? Number(prevStoryDay) : 0;
+    return { storyDay: base + delta, delta, source: delta > 0 ? 'text' : 'same' };
+  };
 
-    for (const ill of prevBody.illnesses) findings.push(illnessFindingOf(primaryTarget, ill));
-    for (const inj of prevBody.injuries) findings.push(injuryFindingOf(primaryTarget, inj));
-    if (prevBody.period?.active) findings.push(periodFindingOf(primaryTarget, prevBody.period, card));
-    if (card?.constitution) findings.push({ person: primaryTarget, title: `${primaryTarget} · 체질 카드`, body: compactText(card.constitution, 100) });
+  const computeCyclePhase = (cycleDay = 1, cycleLength = 28, periodDuration = 5, special = '') => {
+    const len = clamp(cycleLength, 21, 40, 28);
+    const dur = clamp(periodDuration, 3, 8, 5);
+    const day = clamp(cycleDay, 1, len, 1);
+    if (special === 'pregnant') return { phase: 'pregnant', label: '임신', fertile: false, riskWeight: 0 };
+    if (special === 'delayed') return { phase: 'delayed', label: '월경 지연', fertile: false, riskWeight: 0 };
+    const ovulationDay = Math.max(dur + 4, len - 14);
+    if (day <= dur) return { phase: 'menstrual', label: `월경기 (${day}일차)`, fertile: false, riskWeight: 0.05 };
+    if (day === ovulationDay) return { phase: 'ovulation', label: '배란일 (고위험)', fertile: true, riskWeight: 0.95 };
+    if (day >= ovulationDay - 3 && day <= ovulationDay + 1) return { phase: 'fertile', label: '가임기 (위험일)', fertile: true, riskWeight: 0.75 };
+    if (day >= len - 3) return { phase: 'pms', label: '생리 직전 (PMS)', fertile: false, riskWeight: 0.1 };
+    if (day > ovulationDay + 1) return { phase: 'luteal', label: '황체기', fertile: false, riskWeight: 0.15 };
+    return { phase: 'follicular', label: '난포기', fertile: false, riskWeight: 0.2 };
+  };
 
-    const prevSleep = readerState.gauges.sleep[key] && typeof readerState.gauges.sleep[key] === 'object'
-      ? { ...readerState.gauges.sleep[key] }
-      : { name: primaryTarget, depth: 0, wakefulness: 100, asleep: false, tier: '각성', lastUpdatedTurn: turnIdx };
-    let depth = clamp(prevSleep.depth, 0, BODY_STATE_SLEEP_MAX_DEPTH, 0);
-    let asleep = Boolean(prevSleep.asleep);
-    if (BODY_STATE_SLEEP_WAKE_RE.test(combined)) { depth = 0; asleep = false; }
-    else if (BODY_STATE_SLEEP_ONSET_RE.test(combined)) { depth = Math.min(BODY_STATE_SLEEP_MAX_DEPTH, Math.max(45, depth + 45)); asleep = true; }
-    else if (asleep) { depth = Math.min(BODY_STATE_SLEEP_MAX_DEPTH, depth + 20); }
-    const wakefulness = Math.round(100 - (depth / BODY_STATE_SLEEP_MAX_DEPTH) * 92);
-    const tier = sleepTierOf(depth, asleep);
-    readerState.gauges.sleep[key] = { name: primaryTarget, depth, wakefulness, asleep, tier, lastUpdatedTurn: turnIdx };
-    if (asleep || BODY_STATE_SLEEP_WAKE_RE.test(combined)) findings.push(sleepFindingOf(primaryTarget, readerState.gauges.sleep[key]));
+  const syncCycleAndPeriod = (body, cycleDay, cycleLength, periodDuration, special, storyDay, seeded = false) => {
+    const len = clamp(cycleLength, 21, 40, 28);
+    const dur = clamp(periodDuration, 3, 8, 5);
+    const day = clamp(cycleDay, 1, len, 1);
+    const info = computeCyclePhase(day, len, dur, special);
+    const isMenstrual = !special && day <= dur;
+    body.period = isMenstrual
+      ? { active: true, day, startedTurn: body.period?.active ? (body.period.startedTurn || 0) : (body.lastUpdatedTurn || 0) }
+      : { active: false, day: 0, startedTurn: body.period?.startedTurn || 0 };
+    body.cycle = {
+      ...(body.cycle && typeof body.cycle === 'object' ? body.cycle : {}),
+      cycleDay: day,
+      cycleLength: len,
+      periodDuration: dur,
+      phase: info.phase,
+      phaseLabel: info.label,
+      fertile: info.fertile,
+      riskWeight: info.riskWeight,
+      special: special || '',
+      lastStoryDay: storyDay,
+      seeded: Boolean(seeded),
+      unprotectedEvents: ensureArray(body.cycle?.unprotectedEvents).slice(-6)
+    };
+    return body.cycle;
+  };
+
+  const detectBarrier = (combined = '', prevBarrier = null, bodyContraception = '', isIntimate = false, position = '', prevUpdatedTurn = 0, turnIdx = 0) => {
+    for (const bKey of BODY_STATE_CONTRACEPTION_MATCH_ORDER) {
+      if (BODY_STATE_CONTRACEPTION[bKey].pattern.test(combined)) {
+        return {
+          state: bKey,
+          label: BODY_STATE_CONTRACEPTION[bKey].label,
+          inferred: false,
+          rewornAfterSlip: bKey === 'condom' && prevBarrier?.state === 'condom_slip_risk'
+        };
+      }
+    }
+    if (isIntimate && PENETRATIVE_VAGINAL_RE.test(combined) && !INTIMACY_NON_VAGINAL_POSITIONS.has(position)) {
+      const bc = String(bodyContraception || '');
+      if (bc.includes('경구피임약') || bc === 'pill') return { state: 'pill', label: '경구피임약 (지속 복용)', inferred: true, rewornAfterSlip: false };
+      if (bc.includes('루프') || bc === 'iud') return { state: 'iud', label: '루프·피임시술 (지속)', inferred: true, rewornAfterSlip: false };
+      if (prevBarrier?.state && (turnIdx - Number(prevUpdatedTurn || 0)) <= 6) return { ...prevBarrier };
+      return { state: 'none', label: '피임 안 함 (자동 추정)', inferred: true, rewornAfterSlip: false };
+    }
+    return prevBarrier && typeof prevBarrier === 'object' ? { ...prevBarrier } : { state: '', label: '', inferred: false, rewornAfterSlip: false };
+  };
+
+  const analyzeBodyAndSleep = (turn, cards, readerState, continuityState, entities, loreEntries = [], scopeId = 'global', persona = null) => {
+    const combined = `${String(turn?.userText || '')}\n${String(turn?.assistantText || '')}`;
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
+    const names = collectKnownCharacters(combined, cards, continuityState, entities, turn?.packet?.cast);
+    const mentioned = names.filter(n => combined.includes(n));
+    const targets = (mentioned.length ? mentioned : names.slice(0, 1)).slice(0, 3);
+    if (!targets.length) targets.push('주인공');
+    const findings = [];
+    const solo = targets.length === 1;
+
+    for (const target of targets) {
+      const key = target.toLowerCase();
+      const eKey = entityKey(target);
+      const ent = entities?.[eKey] || null;
+      const isP = isPersonaKey(target, persona);
+      const otherNames = targets.filter(n => entityKey(n) !== eKey);
+      const scopeLines = sentencesMentioning(combined, target);
+      const scopeText = scopeLines.length ? scopeLines.join(' ') : (solo ? combined : '');
+      const card = (cards?.bodyCards || []).find(c => String(c?.name || '').trim().toLowerCase() === key);
+      const genderLore = genderLoreForEntity(target, loreEntries, ent, cards, isP);
+      let gender = inferEntityGender(ent, combined, cards, genderLore, solo, { isPersona: isP, otherNames });
+      const prevBody = readerState.gauges.body[key] && typeof readerState.gauges.body[key] === 'object'
+        ? { ...readerState.gauges.body[key] }
+        : { name: target, gender: '', illnesses: [], injuries: [], symptoms: [], period: { active: false, day: 0, startedTurn: 0 }, cycle: null, contraception: '', recovered: [], lastUpdatedTurn: turnIdx };
+
+      const turnDay = extractStoryDay(turn, combined, prevBody.cycle?.lastStoryDay ?? null);
+      for (const [illKey, spec] of Object.entries(BODY_STATE_ILLNESS)) {
+        if (scopeText && spec.pattern.test(scopeText) && !prevBody.illnesses.find(i => i.key === illKey)) {
+          prevBody.illnesses.push({ key: illKey, label: spec.label, days: spec.days, signs: spec.signs, startedTurn: turnIdx, startedDay: turnDay.storyDay });
+        }
+      }
+      if (scopeText && BODY_STATE_INJURY_RE.test(scopeText)) {
+        const m = scopeText.match(BODY_STATE_INJURY_RE);
+        const injText = compactText(m?.[0] || '부상', 40);
+        if (!prevBody.injuries.some(i => i.text === injText)) {
+          prevBody.injuries = [...prevBody.injuries.slice(-3), { text: injText, healDays: '3~7일(경상)/10~21일(중등)', startedTurn: turnIdx, startedDay: turnDay.storyDay }];
+        }
+      }
+      if (scopeText && BODY_STATE_SYMPTOM_RE.test(scopeText)) {
+        const m = scopeText.match(BODY_STATE_SYMPTOM_RE);
+        if (m?.[0] && !prevBody.symptoms.includes(m[0])) prevBody.symptoms = [...prevBody.symptoms.slice(-4), m[0]];
+      }
+      if (scopeText && BODY_STATE_MEDICATION_RE.test(scopeText)) {
+        const m = scopeText.match(BODY_STATE_MEDICATION_RE);
+        findings.push({ person: target, title: `${target} · 투약/처치`, body: `약물·치료 반영됨 (${compactText(m?.[0] || '처치', 30)})` });
+      }
+      if (scopeText && BODY_STATE_RECOVERY_RE.test(scopeText) && (prevBody.illnesses.length || prevBody.injuries.length)) {
+        prevBody.recovered.push(...prevBody.illnesses.map(i => i.label), ...prevBody.injuries.map(i => i.text));
+        prevBody.illnesses = [];
+        prevBody.injuries = [];
+        prevBody.symptoms = [];
+      }
+
+      // Check explicit female menstrual/pregnancy cues on target (never cross-attribute when another character is in the sentence).
+      const exclusiveCycleLines = scopeLines.filter(line => !otherNames.some(o => line.toLowerCase().includes(o.toLowerCase())));
+      const cycleCueText = exclusiveCycleLines.length ? exclusiveCycleLines.join(' ') : ((solo && !isP && !otherNames.length) ? combined : '');
+      const hasFemaleCycleCue = Boolean(cycleCueText) && (
+        BODY_STATE_PERIOD_START_RE.test(cycleCueText) || BODY_STATE_PERIOD_ONGOING_RE.test(cycleCueText) || BODY_STATE_PERIOD_ENDED_RE.test(cycleCueText)
+        || BODY_STATE_OVULATION_RE.test(cycleCueText) || BODY_STATE_FERTILE_RE.test(cycleCueText) || BODY_STATE_PMS_RE.test(cycleCueText)
+        || BODY_STATE_DELAYED_RE.test(cycleCueText) || (BODY_STATE_PREGNANT_RE.test(cycleCueText) && !BODY_STATE_PREGNANCY_NEG_RE.test(cycleCueText))
+      );
+      if (!gender && hasFemaleCycleCue && !(isP && otherNames.length > 0)) gender = 'female';
+      if (ent && gender && (isP ? gender !== ent.gender : !ent.gender)) ent.gender = gender;
+      prevBody.gender = gender;
+
+      // Persistent contraception mention (pill / iud / emergency_pill) updates body.contraception.
+      for (const bKey of ['emergency_pill', 'pill', 'iud']) {
+        if (BODY_STATE_CONTRACEPTION[bKey].pattern.test(scopeText || combined)) {
+          prevBody.contraception = BODY_STATE_CONTRACEPTION[bKey].label;
+          break;
+        }
+      }
+
+      const dayInfo = extractStoryDay(turn, combined, prevBody.cycle?.lastStoryDay ?? null);
+      if (gender === 'male') {
+        prevBody.period = { active: false, day: 0, startedTurn: 0 };
+        prevBody.cycle = null;
+        prevBody.pregnancy = null;
+      } else if (gender === 'female') {
+        const cycleLen = clamp(card?.cycleLengthDays, 21, 40, 28);
+        const periodDur = clamp(card?.periodDurationDays, 3, 8, 5);
+        const ovDay = Math.max(periodDur + 4, cycleLen - 14);
+        const statedDay = (() => {
+          const m = cycleCueText.match(/(?:생리|월경|period)\s*(?:day\s*)?([1-7])\s*(?:일\s*(?:째|차))?/i);
+          return m ? Number(m[1]) : null;
+        })();
+
+        let cycleDay = Number(prevBody.cycle?.cycleDay || 0);
+        let special = String(prevBody.cycle?.special || '');
+        let seeded = Boolean(prevBody.cycle?.seeded);
+
+        if (BODY_STATE_PREGNANCY_END_RE.test(cycleCueText)) {
+          special = '';
+          seeded = false;
+          prevBody.pregnancy = { status: 'postpartum', recoveryStartDay: dayInfo.storyDay, conceivedTurn: turnIdx, aware: true, source: 'record' };
+        } else if (BODY_STATE_PREGNANT_RE.test(cycleCueText) && !BODY_STATE_PREGNANCY_NEG_RE.test(cycleCueText)) {
+          special = 'pregnant';
+          seeded = false;
+          if (!cycleDay) cycleDay = cycleLen;
+          const wm = cycleCueText.match(/(\d{1,2})\s*주/);
+          const statedWeeks = wm ? clamp(Number(wm[1]), 1, 42, 4) : Number(prevBody.pregnancy?.lmpWeeks || 4);
+          const conceivedDay = prevBody.pregnancy?.conceivedDay != null ? prevBody.pregnancy.conceivedDay : (dayInfo.storyDay - Math.max(0, (statedWeeks - 2) * 7));
+          prevBody.pregnancy = { status: 'pregnant', conceivedDay, conceivedTurn: prevBody.pregnancy?.conceivedTurn || turnIdx, aware: true, source: 'record', lmpWeeks: statedWeeks };
+        } else if (BODY_STATE_DELAYED_RE.test(cycleCueText)) {
+          special = 'delayed';
+          seeded = false;
+          if (!cycleDay) cycleDay = cycleLen;
+        } else if (BODY_STATE_PERIOD_ENDED_RE.test(cycleCueText)) {
+          special = '';
+          seeded = false;
+          cycleDay = periodDur + 1;
+        } else if (BODY_STATE_PERIOD_START_RE.test(cycleCueText)) {
+          special = '';
+          seeded = false;
+          cycleDay = statedDay || 1;
+          if (prevBody.pregnancy?.status === 'pregnant') prevBody.pregnancy = null;
+        } else if (BODY_STATE_PERIOD_ONGOING_RE.test(cycleCueText)) {
+          special = '';
+          seeded = false;
+          cycleDay = statedDay || (prevBody.period?.active ? clamp((prevBody.period.day || 1) + dayInfo.delta, 1, periodDur, 1) : 2);
+        } else if (BODY_STATE_OVULATION_RE.test(cycleCueText)) {
+          special = '';
+          seeded = false;
+          cycleDay = ovDay;
+        } else if (BODY_STATE_FERTILE_RE.test(cycleCueText)) {
+          special = '';
+          seeded = false;
+          cycleDay = Math.max(periodDur + 1, ovDay - 1);
+        } else if (BODY_STATE_PMS_RE.test(cycleCueText)) {
+          special = '';
+          seeded = false;
+          cycleDay = Math.max(periodDur + 1, cycleLen - 2);
+        } else if (BODY_STATE_SAFE_DAY_RE.test(cycleCueText)) {
+          special = '';
+          seeded = false;
+          cycleDay = Math.min(cycleLen - 4, ovDay + 4);
+        } else if (cycleDay > 0) {
+          if (dayInfo.delta > 0 && special !== 'pregnant' && prevBody.pregnancy?.status !== 'pregnant') {
+            cycleDay = ((cycleDay - 1 + dayInfo.delta) % cycleLen) + 1;
+            if (special === 'delayed' && dayInfo.delta > 0) special = '';
+          }
+        } else {
+          // Deterministic non-menstruating initial phase so same-day turns don't invent active bleeding.
+          const span = Math.max(1, cycleLen - periodDur);
+          cycleDay = periodDur + 1 + (fnv1a32(`${scopeId}:${key}:cycle`) % span);
+          seeded = true;
+        }
+        if (prevBody.pregnancy?.status === 'pregnant') {
+          special = 'pregnant';
+          const elapsedDays = Math.max(0, dayInfo.storyDay - Number(prevBody.pregnancy.conceivedDay ?? dayInfo.storyDay));
+          const lmpWeeks = prevBody.pregnancy.source === 'record' && prevBody.pregnancy.lmpWeeks && elapsedDays === 0
+            ? prevBody.pregnancy.lmpWeeks
+            : Math.floor(elapsedDays / 7) + 2;
+          const aware = prevBody.pregnancy.source === 'record' || elapsedDays >= 21;
+          prevBody.pregnancy = { ...prevBody.pregnancy, elapsedDays, lmpWeeks, aware };
+        } else if (prevBody.pregnancy?.status === 'postpartum') {
+          const recDays = Math.max(0, dayInfo.storyDay - Number(prevBody.pregnancy.recoveryStartDay ?? dayInfo.storyDay));
+          prevBody.pregnancy = recDays >= 42 ? null : { ...prevBody.pregnancy, recoveryDays: recDays };
+        }
+        prevBody.lastUpdatedTurn = turnIdx;
+        syncCycleAndPeriod(prevBody, cycleDay, cycleLen, periodDur, special, dayInfo.storyDay, seeded);
+      }
+
+      prevBody.lastUpdatedTurn = turnIdx;
+      readerState.gauges.body[key] = prevBody;
+
+      for (const ill of prevBody.illnesses) findings.push(illnessFindingOf(target, ill, dayInfo.storyDay));
+      for (const inj of prevBody.injuries) findings.push(injuryFindingOf(target, inj, dayInfo.storyDay));
+      if (prevBody.pregnancy?.status === 'pregnant') {
+        findings.push({
+          person: target,
+          title: `${target} · 임신 ${prevBody.pregnancy.lmpWeeks}주차 (${prevBody.pregnancy.aware ? '본인 인지' : '초기 미자각'})`,
+          body: prevBody.pregnancy.aware
+            ? `의사식 임신 ${prevBody.pregnancy.lmpWeeks}주 (수정 +2주 기준) — 몸 변화·피로 반영`
+            : `고정 시드 판정 (${prevBody.pregnancy.lmpWeeks}주 · 경과 ${prevBody.pregnancy.elapsedDays || 0}일) — 아직 본인도 모름 (조기 자각 금지)`
+        });
+      } else if (prevBody.pregnancy?.status === 'postpartum') {
+        findings.push({
+          person: target,
+          title: `${target} · 산후/회복기`,
+          body: `출산·종료 후 회복 ${prevBody.pregnancy.recoveryDays || 0}/42일차`
+        });
+      }
+      if (prevBody.period?.active) findings.push(periodFindingOf(target, prevBody.period, card, prevBody.cycle));
+      else if (prevBody.cycle && (prevBody.cycle.fertile || prevBody.cycle.special)) {
+        findings.push({
+          person: target,
+          title: `${target} · 주기 상태 (${prevBody.cycle.phaseLabel})`,
+          body: `D${prevBody.cycle.cycleDay}/${prevBody.cycle.cycleLength}${prevBody.cycle.fertile ? ' · 무피임 질내사정 시 임신 가능성 높음' : ''}`
+        });
+      }
+      if (card?.constitution) findings.push({ person: target, title: `${target} · 체질 카드`, body: compactText(card.constitution, 100) });
+
+      const prevSleep = readerState.gauges.sleep[key] && typeof readerState.gauges.sleep[key] === 'object'
+        ? { ...readerState.gauges.sleep[key] }
+        : { name: target, depth: 0, wakefulness: 100, asleep: false, tier: '각성', wakeChance: null, wakeOutcome: '', sleepAid: '', autonomicArousal: false, carried: false, lastUpdatedTurn: turnIdx };
+      let depth = clamp(prevSleep.depth, 0, BODY_STATE_SLEEP_MAX_DEPTH, 0);
+      let asleep = Boolean(prevSleep.asleep);
+      let wakeChance = null;
+      let wakeOutcome = '';
+      let sleepAid = String(prevSleep.sleepAid || '');
+      let autonomicArousal = false;
+      const hasWakeCompleted = Boolean(scopeText && BODY_STATE_SLEEP_WAKE_RE.test(scopeText));
+      const hasWakeAttempt = Boolean(scopeText && !hasWakeCompleted && BODY_STATE_SLEEP_WAKE_ATTEMPT_RE.test(scopeText));
+      const hasSleepAid = Boolean(cycleCueText && BODY_STATE_SLEEP_AID_RE.test(cycleCueText));
+      if (hasSleepAid) sleepAid = compactText(cycleCueText.match(BODY_STATE_SLEEP_AID_RE)?.[0] || '수면 보조', 20);
+
+      if (hasWakeCompleted) {
+        depth = 0; asleep = false; sleepAid = '';
+      } else if (!asleep && scopeText && BODY_STATE_SLEEP_ONSET_RE.test(scopeText)) {
+        depth = Math.min(BODY_STATE_SLEEP_MAX_DEPTH, Math.max(45, depth + 45) + (hasSleepAid ? 25 : 0));
+        asleep = true;
+      } else if (asleep) {
+        depth = Math.min(BODY_STATE_SLEEP_MAX_DEPTH, depth + (hasWakeAttempt ? 0 : 20) + (hasSleepAid ? 25 : 0));
+      }
+      const igSleep = readerState.gauges?.intimacy?.[key];
+      if (asleep && igSleep && Number(igSleep.excitement || 0) >= 15) {
+        depth = Math.max(20, depth - Math.min(40, Math.round(Number(igSleep.excitement) * 0.25)));
+        autonomicArousal = true;
+      }
+      if (asleep && hasWakeAttempt) {
+        wakeChance = clamp(Math.round(92 - (depth / BODY_STATE_SLEEP_MAX_DEPTH) * 82), 8, 92, 50);
+        const wRoll = seededRoll(`${turn?.id || turnIdx}|wake|${key}|${depth}`);
+        wakeOutcome = wRoll < wakeChance ? 'stirs' : 'stays_asleep';
+      }
+      const wakefulness = Math.round(100 - (depth / BODY_STATE_SLEEP_MAX_DEPTH) * 92);
+      const tier = sleepTierOf(depth, asleep);
+      readerState.gauges.sleep[key] = { name: target, depth, wakefulness, asleep, tier, wakeChance, wakeOutcome, sleepAid, autonomicArousal, carried: false, lastUpdatedTurn: turnIdx };
+      if (asleep || hasWakeCompleted) findings.push(sleepFindingOf(target, readerState.gauges.sleep[key]));
+    }
+
+    // Carry already-sleeping NPCs who were not named in this turn so sleep state persists beyond recent turns.
+    const targetKeys = new Set(targets.map(t => t.toLowerCase()));
+    for (const [sKey, sRow] of Object.entries(readerState.gauges.sleep)) {
+      if (targetKeys.has(sKey) || !sRow?.asleep) continue;
+      sRow.carried = true;
+      sRow.wakeChance = null;
+      sRow.wakeOutcome = '';
+      sRow.lastUpdatedTurn = turnIdx;
+      findings.push(sleepFindingOf(sRow.name || sKey, sRow));
+    }
     return findings.slice(0, 8);
   };
 
@@ -2036,110 +3297,864 @@
     return worldReadingsOf(readerState.gauges.worldDynamics);
   };
 
-  const analyzeIntimacy = (turn, cards, readerState, continuityState, entities) => {
-    const combined = `${String(turn?.userText || '')}\n${String(turn?.assistantText || '')}`;
-    const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
-    const names = collectKnownCharacters(combined, cards, continuityState, entities);
-    const target = names[0] || '상대';
-    const key = target.toLowerCase();
-    const isIntimate = BODY_STATE_SEX_RE.test(combined) || INTIMACY_POSITIONS.some(([, re]) => re.test(combined));
-    const prev = readerState.gauges.intimacy[key] && typeof readerState.gauges.intimacy[key] === 'object'
-      ? { ...readerState.gauges.intimacy[key] }
-      : { name: target, gender: '', climax: 0, ejaculation: 0, lubrication: 0, excitement: 0, climaxTriggered: false, ejaculationTriggered: false, interruptedBrink: false, haltedByNpc: false, barrier: { state: '', rewornAfterSlip: false }, position: '', stimulatedParts: [], lastUpdatedTurn: turnIdx };
-    if (!isIntimate && prev.excitement <= 0 && prev.climax <= 0) return [];
-    if (isIntimate) {
-      const card = (cards?.intimacyCards || []).find(c => String(c?.name || '').trim().toLowerCase() === key);
-      if (card?.gender) prev.gender = card.gender;
-      prev.excitement = clamp(prev.excitement + 24, -100, 100, 24);
-      prev.lubrication = clamp(prev.lubrication + 22, 0, 100, 22);
-      prev.climaxTriggered = INTIMACY_CLIMAX_RE.test(combined);
-      prev.ejaculationTriggered = INTIMACY_EJAC_RE.test(combined);
-      prev.interruptedBrink = INTIMACY_BRINK_RE.test(combined) && !prev.climaxTriggered;
-      prev.climax = prev.climaxTriggered ? 100 : clamp(prev.climax + (prev.interruptedBrink ? 10 : 28), 0, 100);
-      prev.ejaculation = prev.ejaculationTriggered ? 100 : clamp(prev.ejaculation + (prev.interruptedBrink ? 8 : 24), 0, 100);
-      for (const [posLabel, posRe] of INTIMACY_POSITIONS) { if (posRe.test(combined)) { prev.position = posLabel; break; } }
-      for (const bKey of ['condom_failed', 'condom_slip_risk', 'withdrawal', 'pill', 'none', 'condom']) {
-        if (BODY_STATE_CONTRACEPTION[bKey].pattern.test(combined)) {
-          prev.barrier = { state: bKey, label: BODY_STATE_CONTRACEPTION[bKey].label, rewornAfterSlip: bKey === 'condom' && prev.barrier?.state === 'condom_slip_risk' };
-          break;
-        }
-      }
-      prev.lastUpdatedTurn = turnIdx;
-      readerState.gauges.intimacy[key] = prev;
-    } else {
-      prev.excitement = Math.max(0, prev.excitement - 35);
-      prev.climax = Math.max(0, prev.climax - 45);
-      prev.ejaculation = Math.max(0, prev.ejaculation - 45);
-      prev.lubrication = Math.max(0, prev.lubrication - 30);
-      prev.climaxTriggered = false;
-      prev.ejaculationTriggered = false;
-      prev.lastUpdatedTurn = turnIdx;
-      readerState.gauges.intimacy[key] = prev;
-      if (prev.excitement === 0 && prev.climax === 0) return [];
-    }
-    return [intimacyFindingOf(target, prev)];
+  const LORE_CUE_TERMS = Object.freeze([
+    ['집착', /집착|놓지\s*않|소유욕|독점|감금|obsess|possess/i],
+    ['주도적', /주도|지배|강압|명령|짓누르|능글|도발|dominan|assert|teas/i],
+    ['유혹적', /유혹|색욕|음란|발정|서큐버스|몽마|야한|seduct|lust/i],
+    ['수줍음', /수줍|부끄|억제|참는|당황|서툴|shy|timid|bashful/i],
+    ['헌신·다정', /헌신|다정|애정|보호|지키|따뜻|devot|tender|affection/i],
+    ['냉정·가면', /냉정|무표정|가면|숨기|억누르|차가운|stoic|cold|mask/i],
+    ['순종·의존', /순종|의존|약한|복종|기대|submiss|depend/i],
+    ['복수·적의', /복수|적의|증오|편하게\s*두지\s*않|용서|revenge|hostil/i]
+  ]);
+
+  const VICTIM_DISTRESS_RE = /공포|두려움|무서워|눈물|오열|체념|겁에|울먹|거부|거절|싫어|밀어내|밀쳐|피해|움츠|떨며|경직|굳었|terror|fear|crying|tears|resign|refus|coerc/i;
+  const NPC_LORE_PREDATOR_RE = /주도|지배|집착|소유욕|능글|서큐버스|인큐버스|몽마|복수|편하게\s*두지\s*않|dominan|possess|seduct|revenge/i;
+  const NPC_ACTIVE_INITIATE_RE = /허리를\s*움직|짓누르|덮쳐|먼저\s*(?:키스|입\s*맞|안|유혹|다가)/;
+
+  const isNpcCoercedOrDistressed = ({ target = '', entity = null, relGauge = null, combined = '', loreText = '', archetype = '' } = {}) => {
+    const relScore = Number(relGauge?.score ?? 0);
+    const trust = Number(relGauge?.trust ?? 50);
+    const psycheMood = `${entity?.profile?.psyche || ''} ${entity?.attributes?.['심리']?.value || ''} ${entity?.mood || ''}`;
+    const targetLines = target && combined ? sentencesMentioning(combined, target).join(' ') : '';
+    const npcInitiating = Boolean(targetLines && NPC_ACTIVE_INITIATE_RE.test(targetLines));
+    const sceneCoerced = Boolean(combined && RELSIM_COERCION_RE.test(combined) && relScore <= -10 && !npcInitiating);
+    const victimDistress = VICTIM_DISTRESS_RE.test(psycheMood);
+    const predatorLore = NPC_LORE_PREDATOR_RE.test(String(loreText || ''));
+    return Boolean(
+      sceneCoerced
+      || (relScore <= -30 && victimDistress && !npcInitiating)
+      || (relScore <= -30 && trust <= 20 && !predatorLore && archetype !== '주도·집착형')
+    );
   };
 
-  const analyzeRelSim = (turn, cards, readerState, continuityState, entities) => {
+  const simulateLibidoAction = ({ target = '', gender = '', libido = 25, entity = null, lore = null, relGauge = null, body = null, combined = '', turnIdx = 0, roll = 50 } = {}) => {
+    const rawLore = `${lore?.rawText || ''}\n${entity?.profile?.coreMind || ''}\n${entity?.profile?.desire || ''}\n${entity?.profile?.fixation || ''}\n${entity?.profile?.libidoImpulse || ''}`;
+    const relScore = Number(relGauge?.score ?? 0);
+    const tension = Number(relGauge?.tension ?? 20);
+    const loreCues = LORE_CUE_TERMS.filter(([, re]) => re.test(rawLore)).map(([lbl]) => lbl).slice(0, 4);
+
+    let archetype = '헌신·다정형';
+    let agencyBonus = 4;
+    if (/색욕|음란|발정|유혹|지배|주도|집착|소유욕|능글|서큐버스|인큐버스|몽마|dominan|possess|seduct|lust/i.test(rawLore)) {
+      archetype = '주도·집착형';
+      agencyBonus = 18;
+    } else if (/복수|증오|적의|편하게\s*두지\s*않|revenge|hostil/i.test(rawLore) || (relScore <= -30 && tension >= 60 && /복수|편하게\s*두지\s*않|도발|적의|증오|revenge|hostil|provok/i.test(rawLore))) {
+      archetype = '복수·도발형';
+      agencyBonus = 12;
+    } else if (/수줍|부끄|결벽|금욕|서툴|shy|chaste|tsundere|츤데레/i.test(rawLore)) {
+      archetype = '수줍·억제형';
+      agencyBonus = -12;
+    } else if (/냉정|차가|무표정|가면|계산|stoic|cold|calculat/i.test(rawLore)) {
+      archetype = '냉정·계산형';
+      agencyBonus = -4;
+    } else if (/순종|의존|약한|부탁|submiss|depend/i.test(rawLore)) {
+      archetype = '의존·순종형';
+      agencyBonus = -2;
+    } else if (relScore >= 25) {
+      archetype = '헌신·다정형';
+      agencyBonus = 6;
+    }
+
+    const lib = clamp(libido, 0, 100, 25);
+    const envBonus = (LIBIDO_PRIVATE_RE.test(combined) ? 10 : 0) + (LIBIDO_SKINSHIP_RE.test(combined) ? 12 : 0) + (LIBIDO_ALCOHOL_RE.test(combined) ? 8 : 0) + (LIBIDO_APHRODISIAC_RE.test(combined) ? 22 : 0);
+    const relBonus = relScore >= 20 ? Math.round((relScore - 15) * 0.16) : (relScore <= -40 && archetype !== '복수·도발형' ? -12 : 0);
+    const dangerPenalty = LIBIDO_DANGER_RE.test(combined) ? -25 : 0;
+    const condPenalty = conditionOf(body) < 45 ? -18 : 0;
+
+    let sceneLewdProb = Math.round(clamp(lib * 0.72 + envBonus + relBonus + dangerPenalty + condPenalty, 5, 95, 15));
+    let initiateProb = Math.round(clamp(lib * 0.65 + agencyBonus + Math.round(envBonus * 0.6) + relBonus + dangerPenalty + condPenalty, 3, 90, 10));
+    let triggerTier = ((lib >= 55 && roll < initiateProb) || lib >= 85)
+      ? 'triggered'
+      : ((lib >= 40 || (lib >= 25 && roll < sceneLewdProb)) ? 'simmering' : 'idle');
+
+    const suppressedByDistress = isNpcCoercedOrDistressed({ target, entity, relGauge, combined, loreText: rawLore, archetype });
+    if (suppressedByDistress) {
+      triggerTier = 'idle';
+      initiateProb = 0;
+      sceneLewdProb = Math.min(sceneLewdProb, 15);
+      return {
+        archetype,
+        loreCues,
+        sceneLewdProb,
+        initiateProb,
+        roll,
+        triggerTier,
+        simulatedAction: '',
+        enginePush: '거부·공포·적대 상태 — NPC 주도 성적 접근 억제',
+        suppressedByDistress: true,
+        turnIdx
+      };
+    }
+
+    const v = entity?.voice || {};
+    const formal = Number(v.formal || 0) > Number(v.casual || 0) * 1.5;
+    const casual = Number(v.casual || 0) > Number(v.formal || 0) * 1.5;
+    const regNote = formal ? '존댓말을 유지한 채' : (casual ? '거침없는 반말로' : '낮아진 목소리로');
+    const addr = Object.keys(v.addressing || {})[0];
+    const addrNote = addr ? ` "${addr}" 호칭과 함께` : '';
+    const locNote = entity?.location ? `${entity.location}에서 ` : '';
+    const customImpulse = compactText(entity?.profile?.libidoImpulse || '', 90);
+    const desireHint = compactText(entity?.profile?.desire || latestOf(entity?.branches?.desire)?.text || '', 60);
+
+    let simulatedAction = '';
+    let enginePush = '';
+    if (customImpulse) {
+      simulatedAction = customImpulse;
+    } else if (archetype === '주도·집착형') {
+      simulatedAction = `${locNote}${koJosa(target, '이/가')} ${regNote}${addrNote} 퇴로를 좁히며 주도적으로 신체 접촉을 밀어붙임`;
+    } else if (archetype === '복수·도발형') {
+      simulatedAction = `${locNote}${koJosa(target, '이/가')} 날 선 도발과 냉소적인 시선으로 압박하며 아슬아슬한 접촉을 걸어옴`;
+    } else if (archetype === '수줍·억제형') {
+      simulatedAction = `${locNote}${koJosa(target, '이/가')} 시선을 피하고 귀까지 붉히며 머뭇거리다 옷깃이나 손끝을 조심스레 잡아옴`;
+    } else if (archetype === '냉정·계산형') {
+      simulatedAction = `${locNote}${koJosa(target, '이/가')} 흐트러짐을 숨긴 채 ${regNote} 계산된 거리 안으로 파고듦`;
+    } else if (archetype === '의존·순종형') {
+      simulatedAction = `${locNote}${koJosa(target, '이/가')} 젖은 숨을 삼키며 먼저 기대어 와 접촉을 허락해 달라는 듯 밀착함`;
+    } else {
+      simulatedAction = `${locNote}${koJosa(target, '이/가')} ${regNote}${addrNote} 다정하게 거리를 좁히며 자연스러운 스킨십으로 유혹함`;
+    }
+
+    if (triggerTier === 'triggered') {
+      enginePush = `${archetype} 성격과 로어(${loreCues.join('·') || '기본 성향'}${desireHint ? `, 욕망:${desireHint}` : ''})를 반영해 ${koJosa(target, '이/가')} 먼저 엣치한 접촉·행동을 개시하도록 연출할 것 (유저 반응은 대필 금지)`;
+    } else if (triggerTier === 'simmering') {
+      enginePush = `${koJosa(target, '의')} 성욕(${lib})과 ${archetype} 기질이 시선·호흡·미세한 스킨십으로 번지도록 분위기 조성`;
+    } else {
+      enginePush = '평상시 톤 유지';
+    }
+
+    return {
+      archetype,
+      loreCues,
+      sceneLewdProb,
+      initiateProb,
+      roll,
+      triggerTier,
+      simulatedAction: compactText(simulatedAction, 140),
+      enginePush: compactText(enginePush, 140),
+      turnIdx
+    };
+  };
+
+  const FEMALE_CLIMAX_FLOOR_STEPS = Object.freeze([0, 18, 32, 44, 54, 62, 66, 70]);
+  const MALE_CLIMAX_FLOOR_STEPS = Object.freeze([0, 8, 16, 24, 30, 35]);
+  const computeClimaxFloor = (sessionCount = 0, gender = '') => {
+    const n = Math.max(0, Math.floor(Number(sessionCount) || 0));
+    const steps = normalizeGender(gender) === 'male' ? MALE_CLIMAX_FLOOR_STEPS : FEMALE_CLIMAX_FLOOR_STEPS;
+    return steps[Math.min(n, steps.length - 1)];
+  };
+  const computeExcitementFloor = (sessionCount = 0, gender = '') => {
+    const n = Math.max(0, Math.floor(Number(sessionCount) || 0));
+    return normalizeGender(gender) === 'male' ? Math.min(35, n * 8) : Math.min(60, n * 12);
+  };
+  const computeSensitivityGain = (sessionCount = 0, gender = '') => {
+    const n = Math.max(0, Math.floor(Number(sessionCount) || 0));
+    return normalizeGender(gender) === 'male'
+      ? Number((1 + Math.min(0.25, n * 0.06)).toFixed(2))
+      : Number((1 + Math.min(0.6, n * 0.14)).toFixed(2));
+  };
+
+  const ensureIntimacyGauge = (raw, name, gender = '', turnIdx = 0) => {
+    const g = normalizeGender(gender || raw?.gender || '');
+    const sessClimax = Math.max(0, Number(raw?.sessionClimaxCount ?? raw?.climaxCount ?? 0));
+    const sessEjac = Math.max(0, Number(raw?.sessionEjaculationCount ?? raw?.ejaculationCount ?? 0));
+    const sessCount = g === 'male' ? sessEjac : sessClimax;
+    return {
+      name,
+      gender: g,
+      libido: clamp(raw?.libido, 0, 100, 25),
+      baseLibido: clamp(raw?.baseLibido, 0, 100, 25),
+      excitement: clamp(raw?.excitement, 0, 100, 0),
+      lubrication: clamp(raw?.lubrication, 0, 100, 0),
+      climax: clamp(raw?.climax, 0, 100, 0),
+      ejaculation: clamp(raw?.ejaculation, 0, 100, 0),
+      climaxTriggered: Boolean(raw?.climaxTriggered),
+      ejaculationTriggered: Boolean(raw?.ejaculationTriggered),
+      climaxPending: Boolean(raw?.climaxPending),
+      ejaculationPending: Boolean(raw?.ejaculationPending),
+      climaxCount: Math.max(0, Number(raw?.climaxCount || 0)),
+      ejaculationCount: Math.max(0, Number(raw?.ejaculationCount || 0)),
+      sessionClimaxCount: sessClimax,
+      sessionEjaculationCount: sessEjac,
+      climaxFloor: clamp(raw?.climaxFloor, 0, 70, computeClimaxFloor(sessCount, g)),
+      excitementFloor: clamp(raw?.excitementFloor, 0, 65, computeExcitementFloor(sessCount, g)),
+      calmStreak: Math.max(0, Number(raw?.calmStreak || 0)),
+      lastClimaxTurn: Math.max(0, Number(raw?.lastClimaxTurn || 0)),
+      interruptedBrink: Boolean(raw?.interruptedBrink),
+      haltedByNpc: Boolean(raw?.haltedByNpc),
+      barrier: raw?.barrier && typeof raw.barrier === 'object' ? { state: '', label: '', inferred: false, rewornAfterSlip: false, ...raw.barrier } : { state: '', label: '', inferred: false, rewornAfterSlip: false },
+      position: String(raw?.position || ''),
+      stage: String(raw?.stage || ''),
+      contraceptionReaction: String(raw?.contraceptionReaction || ''),
+      stimulatedParts: ensureArray(raw?.stimulatedParts),
+      impulsePlan: raw?.impulsePlan && typeof raw.impulsePlan === 'object' ? raw.impulsePlan : null,
+      userTurn: raw?.userTurn ?? null,
+      lastUpdatedTurn: Number(raw?.lastUpdatedTurn ?? turnIdx)
+    };
+  };
+
+  const applySensitizedCoolStep = (gauge, gender, coolDrop = 1, fast = false) => {
+    if (coolDrop > 0) {
+      gauge.sessionClimaxCount = Math.max(0, Number(gauge.sessionClimaxCount || 0) - coolDrop);
+      gauge.sessionEjaculationCount = Math.max(0, Number(gauge.sessionEjaculationCount || 0) - coolDrop);
+      const cnt = gender === 'male' ? gauge.sessionEjaculationCount : gauge.sessionClimaxCount;
+      gauge.climaxFloor = computeClimaxFloor(cnt, gender);
+      gauge.excitementFloor = computeExcitementFloor(cnt, gender);
+    }
+    const excFloor = (gauge.calmStreak >= 2 || fast) ? 0 : gauge.excitementFloor;
+    const climFloor = (gauge.calmStreak >= 2 || fast) ? 0 : gauge.climaxFloor;
+    gauge.excitement = Math.max(excFloor, gauge.excitement - (fast ? 35 : 22));
+    gauge.climax = Math.max(climFloor, gauge.climax - (fast ? 40 : 25));
+    gauge.ejaculation = Math.max(climFloor, gauge.ejaculation - (fast ? 40 : 25));
+    gauge.lubrication = Math.max(0, gauge.lubrication - (fast ? 28 : 14));
+    gauge.climaxTriggered = false;
+    gauge.ejaculationTriggered = false;
+    gauge.climaxPending = false;
+    gauge.ejaculationPending = false;
+    gauge.interruptedBrink = false;
+    if (gauge.excitement === 0 && gauge.climax === 0 && gauge.ejaculation === 0 && (gauge.calmStreak >= 2 || fast)) {
+      gauge.position = '';
+    }
+  };
+
+  const analyzeIntimacy = (turn, cards, readerState, continuityState, entities, loreEntries = [], cfg = {}, persona = null, scopeId = 'global') => {
+    const combined = `${String(turn?.userText || '')}\n${String(turn?.assistantText || '')}`;
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
+    const names = collectKnownCharacters(combined, cards, continuityState, entities, turn?.packet?.cast);
+    const mentioned = names.filter(n => combined.includes(n));
+    const targets = (mentioned.length ? mentioned : names.slice(0, 1)).slice(0, 3);
+    const bodyOwners = intimacyBodyPartOwners(combined, names.length ? names : targets);
+    const baseIntimate = BODY_STATE_SEX_RE.test(combined) || INTIMACY_EXPLICIT_POS_RE.test(combined);
+    const isCooldown = INTIMACY_COOLDOWN_RE.test(combined);
+    const targetKeySet = new Set(targets.map(t => t.toLowerCase()));
+    const findings = [];
+    const solo = targets.length <= 1;
+
+    for (const target of targets) {
+      const key = target.toLowerCase();
+      const eKey = entityKey(target);
+      const ent = entities?.[eKey] || null;
+      const isP = isPersonaKey(target, persona);
+      const otherNames = targets.filter(n => entityKey(n) !== eKey);
+      const card = (cards?.intimacyCards || []).find(c => String(c?.name || '').trim().toLowerCase() === key);
+      const body = readerState.gauges.body[key] || null;
+      const lore = loreTextForEntity(target, loreEntries, ent, cards);
+      const genderLore = genderLoreForEntity(target, loreEntries, ent, cards, isP);
+      const gender = inferEntityGender(ent, combined, cards, genderLore, solo, { isPersona: isP, otherNames });
+      if (ent && gender && (isP ? gender !== ent.gender : !ent.gender)) ent.gender = gender;
+
+      const existed = Boolean(readerState.gauges.intimacy[key]);
+      const prev = ensureIntimacyGauge(readerState.gauges.intimacy[key], target, gender, turnIdx);
+      const cardBase = card?.baseLibido != null && Number.isFinite(Number(card.baseLibido)) ? clamp(card.baseLibido, 0, 100, 25) : null;
+      const loreBase = clamp(25 + (LIBIDO_HIGH_LORE_RE.test(lore.rawText) ? 20 : 0) + (LIBIDO_LOW_LORE_RE.test(lore.rawText) ? -10 : 0), 5, 85, 25);
+      prev.baseLibido = cardBase ?? loreBase;
+      if (!existed) prev.libido = prev.baseLibido;
+
+      // Attribute explicitly owned body-part stimulation accurately across participants.
+      const ownedZones = [];
+      let hasExplicitOtherZone = false;
+      for (const [zId, owners] of bodyOwners.entries()) {
+        if (gender === 'female' && (zId === 'penis_glans' || zId === 'penis_shaft_scrotum')) {
+          if (owners.has('__male__') || [...owners].some(o => o && o !== target)) hasExplicitOtherZone = true;
+          continue;
+        }
+        if (owners.has(target) || (owners.has('__female__') && gender === 'female') || (owners.has('__male__') && gender === 'male')) {
+          ownedZones.push(zId);
+        } else {
+          const explicitOthers = [...owners].filter(o => o && o !== target);
+          if (explicitOthers.length) hasExplicitOtherZone = true;
+        }
+      }
+      prev.stimulatedParts = uniqueTexts([...prev.stimulatedParts, ...ownedZones.map(id => INTIMACY_BODY_PARTS.find(p => p[0] === id)?.[1] || id)], 6);
+      const zoneSensitivity = (() => {
+        const sensTxt = String(card?.sensitiveZones || '').trim();
+        const dullTxt = String(card?.dullZones || '').trim();
+        let mult = 1;
+        for (const zId of ownedZones) {
+          const meta = INTIMACY_BODY_PARTS.find(p => p[0] === zId);
+          const re = meta?.[4];
+          if (re && sensTxt && re.test(sensTxt)) mult = Math.max(mult, 1.35);
+          else if (re && dullTxt && re.test(dullTxt) && mult === 1) mult = 0.65;
+        }
+        return mult;
+      })();
+      const otherOwnedOnly = hasExplicitOtherZone && !ownedZones.length;
+      const prevActive = prev.excitement >= 30 || prev.climaxPending || prev.ejaculationPending || Boolean(prev.position);
+      const sameSexExplicitClimax = gender === 'male' ? INTIMACY_MALE_CLIMAX_RE.test(sentencesMentioning(combined, target).join(' ') || combined) : INTIMACY_FEMALE_CLIMAX_RE.test(sentencesMentioning(combined, target).join(' ') || combined);
+      const targetIntimate = (!otherOwnedOnly || PENETRATIVE_VAGINAL_RE.test(combined) || sameSexExplicitClimax)
+        && (baseIntimate || ownedZones.length > 0 || (!isCooldown && !LIBIDO_DANGER_RE.test(combined) && prevActive && (INTIMACY_INTENSE_STIM_RE.test(combined) || INTIMACY_FEMALE_CLIMAX_RE.test(combined) || INTIMACY_MALE_CLIMAX_RE.test(combined))));
+      const targetTeasing = !targetIntimate && !otherOwnedOnly && !isCooldown && (LIBIDO_SKINSHIP_RE.test(combined) || LIBIDO_APHRODISIAC_RE.test(combined));
+      const targetCalm = !targetIntimate && !targetTeasing;
+
+      // Update libido from scene context & cycle/abstinence with calm homeostasis.
+      const pairKey = `@persona::${key}`;
+      const relPair = readerState.gauges?.relsim?.pairs?.[pairKey] || null;
+      const relScore = relPair ? Math.round((Number(relPair.affinity ?? 45) - 50) * 2) : 0;
+      const relGauge = relPair ? { score: relScore, trust: relPair.trust, tension: relPair.tension } : null;
+
+      if (cfg.enableLibidoEngine !== false) {
+        const coercedDistress = isNpcCoercedOrDistressed({ target, entity: ent, relGauge, combined, loreText: lore.rawText });
+        let delta = 0;
+        if (LIBIDO_APHRODISIAC_RE.test(combined)) delta += 28;
+        if (!coercedDistress) {
+          if (LIBIDO_PRIVATE_RE.test(combined) && (targetIntimate || targetTeasing || prev.libido < prev.baseLibido)) delta += 3;
+          if (LIBIDO_SKINSHIP_RE.test(combined)) delta += 8;
+          if (LIBIDO_ALCOHOL_RE.test(combined)) delta += 7;
+          if (targetIntimate) delta += 8;
+        }
+        if (gender === 'female' && body?.cycle?.phase) {
+          if (body.cycle.phase === 'ovulation') delta += 7;
+          else if (body.cycle.phase === 'fertile') delta += 4;
+          else if (body.cycle.phase === 'pms') delta += 2;
+          else if (body.cycle.phase === 'menstrual' && ensureArray(body.symptoms).length) delta -= 8;
+        }
+        if (targetCalm) {
+          if (prev.libido > prev.baseLibido) delta -= Math.min(prev.libido - prev.baseLibido, isCooldown ? 18 : 6);
+          else if (prev.libido < prev.baseLibido) delta += Math.min(prev.baseLibido - prev.libido, 3);
+        }
+        if (LIBIDO_DANGER_RE.test(combined)) delta -= 15;
+        if (conditionOf(body) < 50) delta -= 10;
+        if (coercedDistress && !targetCalm && !LIBIDO_APHRODISIAC_RE.test(combined)) delta -= 12;
+        if (RELSIM_COERCION_RE.test(combined) && relScore < -10 && !/허리를\s*움직|짓누르|덮쳐/.test(sentencesMentioning(combined, target).join(' '))) delta -= 15;
+        prev.libido = Math.round(clamp(prev.libido + delta, 0, 100, prev.libido));
+      }
+
+      if (targetIntimate) {
+        prev.calmStreak = 0;
+        const sameGenderCount = targets.filter(n => inferEntityGender(entities?.[entityKey(n)], combined, cards, '', solo) === gender).length;
+        const targetLines = sentencesMentioning(combined, target);
+        const targetScope = solo ? combined : (targetLines.length ? targetLines.join(' ') : ((gender && sameGenderCount <= 1) ? combined : ''));
+        const actScope = targetScope || combined;
+        const intense = INTIMACY_INTENSE_STIM_RE.test(actScope) || ((solo || (gender && sameGenderCount <= 1)) && INTIMACY_INTENSE_STIM_RE.test(combined));
+        const sensCount = gender === 'male' ? prev.sessionEjaculationCount : prev.sessionClimaxCount;
+        const sensGain = computeSensitivityGain(sensCount, gender);
+
+        if (gender === 'male') {
+          const explicitEjac = INTIMACY_MALE_CLIMAX_RE.test(actScope);
+          const brink = INTIMACY_BRINK_RE.test(actScope) && !explicitEjac;
+          const resolvedPending = prev.ejaculationPending && !brink && !isCooldown;
+          if (explicitEjac || resolvedPending) {
+            prev.ejaculationCount = Number(prev.ejaculationCount || 0) + 1;
+            prev.sessionEjaculationCount = Number(prev.sessionEjaculationCount || 0) + 1;
+            prev.climaxFloor = computeClimaxFloor(prev.sessionEjaculationCount, 'male');
+            prev.excitementFloor = computeExcitementFloor(prev.sessionEjaculationCount, 'male');
+            prev.ejaculationTriggered = true;
+            prev.ejaculationPending = false;
+            prev.interruptedBrink = false;
+            prev.lastClimaxTurn = turnIdx;
+            prev.ejaculation = prev.climaxFloor;
+            const preExc = Math.max(prev.excitement, 65);
+            prev.excitement = Math.round(clamp(Math.max(prev.excitementFloor, preExc - 30), prev.excitementFloor, 100));
+            const relief = LIBIDO_APHRODISIAC_RE.test(combined) ? 15 : Math.max(20, 42 - prev.sessionEjaculationCount * 3);
+            prev.libido = Math.round(clamp(prev.libido - relief, 5, 100));
+          } else {
+            prev.ejaculationTriggered = false;
+            prev.interruptedBrink = brink;
+            const excStep = Math.round((brink ? 6 : (intense ? 24 : 18)) * sensGain);
+            prev.excitement = Math.round(clamp(Math.max(prev.excitementFloor, prev.excitement + excStep), 0, 100));
+            const ejacStep = Math.round((brink ? 8 : (intense ? 28 : 20)) * sensGain);
+            const nextEjac = Math.round(clamp(Math.max(prev.climaxFloor, prev.ejaculation + ejacStep), 0, brink ? 94 : 100));
+            prev.ejaculation = nextEjac;
+            prev.ejaculationPending = !brink && nextEjac >= 95;
+            if (brink) prev.libido = Math.round(clamp(prev.libido + 10, 0, 100));
+          }
+          prev.lubrication = 0;
+          prev.climax = 0;
+          prev.climaxTriggered = false;
+          prev.climaxPending = false;
+        } else {
+          const explicitClimax = INTIMACY_FEMALE_CLIMAX_RE.test(actScope);
+          const brink = INTIMACY_BRINK_RE.test(actScope) && !explicitClimax;
+          const resolvedPending = prev.climaxPending && !brink && !isCooldown;
+          if (explicitClimax || resolvedPending) {
+            prev.climaxCount = Number(prev.climaxCount || 0) + 1;
+            prev.sessionClimaxCount = Number(prev.sessionClimaxCount || 0) + 1;
+            prev.climaxFloor = computeClimaxFloor(prev.sessionClimaxCount, gender);
+            prev.excitementFloor = computeExcitementFloor(prev.sessionClimaxCount, gender);
+            prev.climaxTriggered = true;
+            prev.climaxPending = false;
+            prev.interruptedBrink = false;
+            prev.lastClimaxTurn = turnIdx;
+            prev.climax = prev.climaxFloor;
+            const preExc = Math.max(prev.excitement, 70);
+            prev.excitement = Math.round(clamp(Math.max(prev.excitementFloor, preExc - 20), prev.excitementFloor, 100));
+            if (gender === 'female') {
+              prev.lubrication = Math.round(clamp(Math.max(prev.lubrication + 10, 65), 0, 100));
+            }
+            const relief = LIBIDO_APHRODISIAC_RE.test(combined) ? 10 : Math.max(12, 26 - prev.sessionClimaxCount * 2);
+            prev.libido = Math.round(clamp(prev.libido - relief, 10, 100));
+          } else {
+            prev.climaxTriggered = false;
+            prev.interruptedBrink = brink;
+            const excStep = Math.round((brink ? 6 : (intense ? 26 : 18)) * sensGain * zoneSensitivity);
+            prev.excitement = Math.round(clamp(Math.max(prev.excitementFloor, prev.excitement + excStep), 0, 100));
+            if (gender === 'female') {
+              const lubStep = Math.round((brink ? 8 : (intense ? 22 : 16)) * (0.9 + prev.excitement / 250) * (zoneSensitivity > 1 ? 1.15 : 1));
+              prev.lubrication = Math.round(clamp(prev.lubrication + lubStep, 0, 100));
+            }
+            const climStep = Math.round((brink ? 8 : (intense ? 32 : 22)) * sensGain * zoneSensitivity * (0.85 + prev.excitement / 250));
+            const nextClimax = Math.round(clamp(Math.max(prev.climaxFloor, prev.climax + climStep), 0, brink ? 94 : 100));
+            prev.climax = nextClimax;
+            prev.climaxPending = !brink && nextClimax >= 95;
+            if (brink) prev.libido = Math.round(clamp(prev.libido + 10, 0, 100));
+          }
+          if (gender === 'female') {
+            prev.ejaculation = 0;
+            prev.ejaculationTriggered = false;
+            prev.ejaculationPending = false;
+          }
+        }
+
+        prev.stage = (prev.climaxTriggered || prev.ejaculationTriggered)
+          ? 'climax'
+          : (PENETRATIVE_VAGINAL_RE.test(combined) || Boolean(prev.position) ? 'intercourse' : 'foreplay');
+        for (const idx of INTIMACY_POSITION_MATCH_ORDER) {
+          const [posLabel, posRe] = INTIMACY_POSITIONS[idx];
+          if (posRe.test(combined)) { prev.position = posLabel; break; }
+        }
+        prev.barrier = detectBarrier(combined, prev.barrier, body?.contraception, true, prev.position, prev.lastUpdatedTurn, turnIdx);
+        prev.contraceptionReaction = evaluateContraceptionReaction(target, gender, prev.barrier, body, relGauge, lore, card);
+        if (prev.contraceptionReaction) {
+          findings.push({ person: target, title: `${target} · 피임 반응 (${prev.barrier.label})`, body: prev.contraceptionReaction });
+        }
+        if (body && prev.barrier?.label) {
+          body.contraception = prev.barrier.label;
+          if (gender === 'female' && body.cycle && PENETRATIVE_VAGINAL_RE.test(combined) && !INTIMACY_NON_VAGINAL_POSITIONS.has(prev.position)) {
+            const bState = prev.barrier.state;
+            const riskBarrier = ['none', 'condom_failed', 'condom_slip_risk', 'withdrawal'].includes(bState);
+            const internalCum = /안에\s*쌌|속에\s*쌌|질내사정|came inside/i.test(combined);
+            if (riskBarrier || (internalCum && !['pill', 'iud', 'condom'].includes(bState))) {
+              const bFactor = { none: 1, condom_failed: 1, condom_slip_risk: 0.7, withdrawal: 0.45, emergency_pill: 0.15, condom: 0.05, pill: 0.03, iud: 0.02 }[bState] ?? 0.85;
+              const score = Number(body.cycle.riskWeight || 0.2) * bFactor * (internalCum ? 1.25 : 0.85);
+              const level = score >= 0.65 ? '매우 높음' : (score >= 0.35 ? '높음' : (score >= 0.15 ? '보통' : '낮음'));
+              const note = internalCum ? '질내 사정 정황 반영' : '비피임 삽입 정황 반영';
+              body.cycle.lastRisk = { turnIdx, level, score: Number(score.toFixed(2)), barrierState: bState, barrierLabel: prev.barrier.label, note };
+              body.cycle.unprotectedEvents = [...ensureArray(body.cycle.unprotectedEvents).filter(ev => ev.turnIdx !== turnIdx), body.cycle.lastRisk].slice(-6);
+              if (['매우 높음', '높음', '보통'].includes(level)) {
+                findings.push(cycleRiskFindingOf(target, body.cycle));
+              }
+              if (cfg.enableReproductionSim === true && !isP && (!body.pregnancy || body.pregnancy.status !== 'pregnant')) {
+                const roll = seededRoll(`${scopeId || 'chat'}|conception|${key}|${turnIdx}`);
+                const pct = Math.round(clamp(score * 32, 1, 35, 1));
+                if (roll < pct) {
+                  body.pregnancy = {
+                    status: 'pregnant',
+                    conceivedDay: Number(body.cycle.lastStoryDay ?? 0),
+                    conceivedTurn: turnIdx,
+                    aware: false,
+                    lmpWeeks: 2,
+                    elapsedDays: 0,
+                    source: 'seeded'
+                  };
+                }
+              }
+            }
+          }
+        }
+      } else if (targetTeasing) {
+        prev.stage = 'foreplay';
+        prev.contraceptionReaction = '';
+        prev.calmStreak = 0;
+        const aphro = LIBIDO_APHRODISIAC_RE.test(combined);
+        const sensCount = gender === 'male' ? prev.sessionEjaculationCount : prev.sessionClimaxCount;
+        const sensGain = computeSensitivityGain(sensCount, gender);
+        prev.excitement = Math.round(clamp(Math.max(prev.excitementFloor, prev.excitement + Math.round((aphro ? 18 : 12) * sensGain)), 0, aphro ? 90 : 75));
+        if (gender === 'female') {
+          prev.lubrication = Math.round(clamp(prev.lubrication + Math.round((aphro ? 16 : 10) * sensGain), 0, aphro ? 85 : 65));
+          prev.climax = Math.round(clamp(Math.max(prev.climaxFloor, prev.climax + (aphro ? 12 : 6)), 0, aphro ? 75 : 55));
+        } else if (gender === 'male') {
+          prev.ejaculation = Math.round(clamp(Math.max(prev.climaxFloor, prev.ejaculation + (aphro ? 10 : 5)), 0, aphro ? 70 : 50));
+        } else {
+          prev.climax = Math.round(clamp(Math.max(prev.climaxFloor, prev.climax + (aphro ? 10 : 6)), 0, aphro ? 75 : 55));
+        }
+        prev.climaxTriggered = false;
+        prev.ejaculationTriggered = false;
+        prev.climaxPending = false;
+        prev.ejaculationPending = false;
+      } else {
+        prev.calmStreak = Number(prev.calmStreak || 0) + 1;
+        prev.stage = isCooldown ? 'afterplay' : '';
+        prev.contraceptionReaction = '';
+        const fast = isCooldown || LIBIDO_DANGER_RE.test(combined);
+        const coolDrop = (prev.calmStreak >= 3 || isCooldown) ? (isCooldown ? 2 : 1) : 0;
+        applySensitizedCoolStep(prev, gender, coolDrop, fast);
+      }
+
+      if (cfg.enableLibidoEngine !== false && !isPersonaKey(target, persona)) {
+        const roll = seededRoll(`${turn?.id || turnIdx}|libido|${key}|${Math.floor(prev.libido / 5)}`);
+        prev.impulsePlan = simulateLibidoAction({ target, gender, libido: prev.libido, entity: ent, lore, relGauge, body, combined, turnIdx, roll });
+      } else {
+        prev.impulsePlan = null;
+      }
+
+      prev.lastUpdatedTurn = turnIdx;
+      readerState.gauges.intimacy[key] = prev;
+
+      if (prev.excitement > 0 || prev.lubrication > 0 || prev.climax > 0 || prev.ejaculation > 0 || prev.climaxTriggered || prev.ejaculationTriggered || prev.climaxFloor > 0) {
+        findings.push(intimacyFindingOf(target, prev));
+      }
+      if (prev.impulsePlan && prev.impulsePlan.triggerTier !== 'idle') {
+        const lf = libidoFindingOf(target, prev);
+        if (lf) findings.push(lf);
+      }
+    }
+
+    // Off-screen automatic decay & libido homeostasis for characters absent from this turn.
+    for (const [otherKey, rawOther] of Object.entries(readerState.gauges.intimacy)) {
+      if (targetKeySet.has(otherKey)) continue;
+      const other = ensureIntimacyGauge(rawOther, rawOther?.name || otherKey, rawOther?.gender || '', turnIdx);
+      if (Number(other.lastUpdatedTurn || 0) >= turnIdx && turnIdx > 0) continue;
+      const oGender = normalizeGender(other.gender);
+      other.calmStreak = Number(other.calmStreak || 0) + 1;
+      if (other.calmStreak >= 3) {
+        other.sessionClimaxCount = Math.max(0, Number(other.sessionClimaxCount || 0) - 1);
+        other.sessionEjaculationCount = Math.max(0, Number(other.sessionEjaculationCount || 0) - 1);
+        const cnt = oGender === 'male' ? other.sessionEjaculationCount : other.sessionClimaxCount;
+        other.climaxFloor = computeClimaxFloor(cnt, oGender);
+        other.excitementFloor = computeExcitementFloor(cnt, oGender);
+      }
+      const excFloor = other.calmStreak >= 2 ? 0 : other.excitementFloor;
+      const climFloor = other.calmStreak >= 2 ? 0 : other.climaxFloor;
+      other.excitement = Math.max(excFloor, other.excitement - 18);
+      other.lubrication = Math.max(0, other.lubrication - 12);
+      other.climax = Math.max(climFloor, other.climax - 22);
+      other.ejaculation = Math.max(climFloor, other.ejaculation - 22);
+      other.climaxTriggered = false;
+      other.ejaculationTriggered = false;
+      other.climaxPending = false;
+      other.ejaculationPending = false;
+      other.interruptedBrink = false;
+      if (other.excitement === 0 && other.climax === 0 && other.ejaculation === 0 && other.calmStreak >= 2) {
+        other.position = '';
+      }
+      if (other.libido > other.baseLibido) other.libido = Math.max(other.baseLibido, other.libido - 4);
+      else if (other.libido < other.baseLibido) other.libido = Math.min(other.baseLibido, other.libido + 2);
+      if (cfg.enableLibidoEngine !== false && !isPersonaKey(other.name, persona)) {
+        const oEnt = entities?.[entityKey(other.name)] || null;
+        const oLore = loreTextForEntity(other.name, loreEntries, oEnt, cards);
+        const oBody = readerState.gauges.body[otherKey] || null;
+        const oRel = readerState.gauges?.relsim?.pairs?.[`@persona::${otherKey}`] || null;
+        const oRelG = oRel ? { score: Math.round((Number(oRel.affinity ?? 45) - 50) * 2), trust: oRel.trust, tension: oRel.tension } : null;
+        const roll = seededRoll(`${turn?.id || turnIdx}|libido|${otherKey}|${Math.floor(other.libido / 5)}`);
+        other.impulsePlan = simulateLibidoAction({ target: other.name, gender: oGender, libido: other.libido, entity: oEnt, lore: oLore, relGauge: oRelG, body: oBody, combined: '', turnIdx, roll });
+      }
+      other.lastUpdatedTurn = turnIdx;
+      readerState.gauges.intimacy[otherKey] = other;
+    }
+
+    return findings.slice(0, 6);
+  };
+
+  const isKinshipLocked = (responder, ent = null, lore = null, relations = {}, bondCard = null) => {
+    const rKey = entityKey(responder);
+    const relTxt = Object.values(relations && typeof relations === 'object' ? relations : {})
+      .filter(r => entityKey(r?.from) === rKey || entityKey(r?.to) === rKey)
+      .map(r => `${r.dimension || ''} ${r.value || ''}`)
+      .join(' ');
+    const attrTxt = Object.entries(ent?.attributes || {}).map(([k, v]) => `${k} ${v?.value || ''}`).join(' ');
+    const bag = [lore?.rawText || '', attrTxt, ent?.profile?.coreMind || '', bondCard?.notes || '', bondCard?.limits || '', relTxt].join(' ');
+    return KINSHIP_CANON_RE.test(bag);
+  };
+
+  const updateOffsceneRoster = (turn, readerState, entities, persona = null) => {
+    const roster = readerState.gauges.offsceneRoster && typeof readerState.gauges.offsceneRoster === 'object'
+      ? { ...readerState.gauges.offsceneRoster }
+      : {};
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
+    const castSet = new Set(ensureArray(turn?.packet?.cast).map(entityKey));
+    const turnLoc = textOf(turn?.packet?.loc || '');
+    const turnAct = compactText(turn?.packet?.s || turn?.summary || '', 90);
+    for (const e of Object.values(entities || {})) {
+      if (!e?.name || isPersonaKey(e.key, persona)) continue;
+      const prev = roster[e.key] && typeof roster[e.key] === 'object' ? roster[e.key] : { name: e.name, place: '', activity: '', lastSeenTurn: 0 };
+      const inTurn = castSet.has(e.key) || Number(e.lastSeen || 0) === turnIdx;
+      const eLoc = textOf(e.location || '');
+      const place = eLoc || (inTurn && turnLoc ? turnLoc : '') || prev.place || '';
+      const act = textOf(e.attributes?.행동?.value || '') || (inTurn && turnAct ? turnAct : '') || prev.activity || '';
+      roster[e.key] = {
+        name: e.name,
+        place: compactText(place, 60),
+        activity: compactText(act, 90),
+        lastSeenTurn: inTurn ? turnIdx : Math.max(prev.lastSeenTurn || 0, Number(e.lastSeen || 0))
+      };
+    }
+    readerState.gauges.offsceneRoster = roster;
+    return roster;
+  };
+
+  const offsceneWhereaboutsOf = (state, persona = null, limit = 8) => {
+    const lastTurn = Number(state?.meta?.lastTurnIdx || 0);
+    const onStage = new Set(ensureArray(state?.meta?.lastCast).map(entityKey));
+    const roster = state?.reader?.gauges?.offsceneRoster || {};
+    const out = [];
+    for (const [k, row] of Object.entries(roster)) {
+      if (!row?.name || isPersonaKey(k, persona)) continue;
+      if (onStage.has(k)) continue;
+      const ent = state?.entities?.[k];
+      if (!ent) continue;
+      if (lastTurn > 0 && Number(ent.lastSeen || 0) >= lastTurn && onStage.size === 0) continue;
+      const place = textOf(row.place || ent.location || '');
+      if (!place) continue;
+      out.push({ key: k, name: row.name, place, activity: textOf(row.activity || ''), lastSeenTurn: Number(row.lastSeenTurn || ent.lastSeen || 0) });
+    }
+    return out.sort((a, b) => b.lastSeenTurn - a.lastSeenTurn).slice(0, limit);
+  };
+
+  const analyzeRelSim = (turn, cards, readerState, continuityState, entities, persona = null, loreEntries = [], cfg = {}, scopeId = 'global', relations = {}) => {
+    prunePersonaSelfRelSim({ reader: readerState }, persona);
     const userText = String(turn?.userText || '');
     const combined = `${userText}\n${String(turn?.assistantText || '')}`;
     const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
-    const names = collectKnownCharacters(combined, cards, continuityState, entities);
-    const responder = names[0] || '상대';
-    const actor = '주인공';
-    const pairKey = `@persona::${responder.toLowerCase()}`;
+    const names = collectKnownCharacters(combined, cards, continuityState, entities, turn?.packet?.cast)
+      .filter(n => !isPersonaKey(n, persona));
+    const mentioned = names.filter(n => combined.includes(n));
+    const responders = (mentioned.length ? mentioned : names.slice(0, 1)).slice(0, 3);
+    if (!responders.length) return [];
+    const actor = persona?.label || '주인공';
     const pairs = readerState.gauges.relsim.pairs;
-    const bondCard = (cards?.bondCards || []).find(c => String(c?.to || '').trim().toLowerCase() === responder.toLowerCase());
-    const prevPair = pairs[pairKey] && typeof pairs[pairKey] === 'object'
-      ? { ...pairs[pairKey] }
-      : { from: '@persona', to: responder, stage: RELSIM_STAGES.includes(bondCard?.stage) ? bondCard.stage : 'stranger', affinity: 45, trust: 45, tension: 20, activeSession: '', lastAct: '', lastOutcome: null, lastUpdatedTurn: turnIdx };
+    const proposals = ensureArray(readerState.gauges.proposals).slice();
+    const dismissed = new Set(ensureArray(readerState.gauges.dismissedProposals));
     const readings = [];
+    const isIntimateScene = BODY_STATE_SEX_RE.test(combined) || INTIMACY_EXPLICIT_POS_RE.test(combined);
+    const dayInfo = extractStoryDay(turn, combined, null);
+
     let matchedAct = null;
     for (const [actKey, pattern, actKo, basePct] of RELSIM_ACT_PATTERNS) {
       if (pattern.test(combined)) { matchedAct = { actKey, actKo, basePct }; break; }
     }
-    if (matchedAct) {
-      const { actKey, actKo, basePct } = matchedAct;
-      const stageIdx = Math.max(0, RELSIM_STAGES.indexOf(prevPair.stage));
-      const stageBonus = stageIdx * 6;
-      const toneBonus = bondCard?.tone === 'warm' ? 8 : (bondCard?.tone === 'cold' ? -10 : 0);
-      const percent = clamp(basePct + stageBonus + toneBonus + Math.round((prevPair.affinity - 45) * 0.35), 10, 95, basePct);
-      const roll = seededRoll(`${turn?.id || turnIdx}|${pairKey}|${actKey}|${userText.slice(0, 80)}`);
-      const success = roll < percent;
-      if (success) {
-        prevPair.affinity = clamp(prevPair.affinity + 8, 0, 100, prevPair.affinity);
-        prevPair.trust = clamp(prevPair.trust + 6, 0, 100, prevPair.trust);
-        if (stageIdx < RELSIM_STAGES.length - 1 && (actKey === 'confession' || actKey === 'reunion' || prevPair.affinity >= 65)) prevPair.stage = RELSIM_STAGES[stageIdx + 1];
-      } else {
-        prevPair.tension = clamp(prevPair.tension + 10, 0, 100, prevPair.tension);
+
+    for (const responder of responders) {
+      const rKey = entityKey(responder);
+      const ent = entities?.[rKey] || null;
+      const lore = loreTextForEntity(responder, loreEntries, ent, cards);
+      const pairKey = `@persona::${responder.toLowerCase()}`;
+      const bondCard = (cards?.bondCards || []).find(c => String(c?.to || '').trim().toLowerCase() === responder.toLowerCase());
+      const disp = resolveNpcDisposition(responder, cards);
+      const relProfile = ensureArray(cards?.relsimProfiles).find(p => entityKey(p?.name) === rKey) || null;
+      const kinshipLocked = isKinshipLocked(responder, ent, lore, relations, bondCard);
+      const bondTones = String(bondCard?.tones || '').split(/[,·/]+/).map(s => textOf(s)).filter(Boolean);
+      const prevPair = pairs[pairKey] && typeof pairs[pairKey] === 'object'
+        ? { ...pairs[pairKey] }
+        : { from: '@persona', to: responder, stage: RELSIM_STAGES.includes(bondCard?.stage) ? bondCard.stage : 'stranger', affinity: 45, trust: 45, tension: 20, activeSession: '', lastAct: '', lastOutcome: null, grievance: 0, sulkStyle: '', anniversary: null, disposition: '', kinshipLocked: false, bondTones: [], limits: '', lastUpdatedTurn: turnIdx };
+      prevPair.disposition = disp?.level || '';
+      prevPair.kinshipLocked = kinshipLocked;
+      prevPair.bondTones = bondTones;
+      prevPair.limits = compactText(bondCard?.limits || '', 80);
+
+      // Check anniversary & secret disclosure when RelSim Profile is present.
+      if (relProfile?.datingSince && dayInfo.storyDay > 0) {
+        const startDay = extractStoryDay({ packet: { time: relProfile.datingSince } }, '', null).storyDay;
+        if (startDay > 0 && dayInfo.storyDay >= startDay) {
+          const daysTogether = dayInfo.storyDay - startDay;
+          const hit100 = daysTogether >= 98 && (daysTogether % 100 <= 3 || daysTogether % 100 >= 97);
+          const hitYear = daysTogether >= 363 && (daysTogether % 365 <= 3 || daysTogether % 365 >= 362);
+          if (hit100 || hitYear) {
+            const label = hitYear ? `${Math.max(1, Math.round(daysTogether / 365))}주년` : `${Math.round(daysTogether / 100) * 100}일`;
+            const noted = /기념일|축하|선물|케이크|anniversary/i.test(combined);
+            prevPair.anniversary = { label, days: daysTogether, kept: noted, turnIdx };
+            if (!noted && prevPair.stage === 'settled') {
+              prevPair.grievance = clamp(Number(prevPair.grievance || 0) + 1, 0, 3, 1);
+              prevPair.sulkStyle = compactText(relProfile.sulkStyle || '', 80);
+              readings.push({ pair: pairKey, title: `${responder} → ${actor} · 기념일 (${label}) 서운함`, body: `${label} 기념일 미언급 — 서운함 ${prevPair.grievance}/3${prevPair.sulkStyle ? ` · 표현: ${prevPair.sulkStyle}` : ''}` });
+            } else if (noted) {
+              prevPair.grievance = Math.max(0, Number(prevPair.grievance || 0) - 1);
+              readings.push({ pair: pairKey, title: `${responder} → ${actor} · 기념일 (${label})`, body: `${label} 기념일 챙김 반영` });
+            } else {
+              readings.push({ pair: pairKey, title: `${responder} → ${actor} · 다가오는 기념일 (${label})`, body: `연애 ${daysTogether}일째 (${label} 전후) — 자연스러운 단서 활용 가능` });
+            }
+          }
+        }
       }
-      if (['date', 'care_hospital', 'intimate'].includes(actKey)) prevPair.activeSession = actKey;
-      const intentFn = RELSIM_ACT_INTENT_KO[actKey] || ((a, b) => `${koJosa(a, '이/가')} ${b}에게 관계 행동을 한다`);
-      const outcomeFn = RELSIM_OUTCOME_TEXT_KO[actKey]?.[success ? 0 : 1];
-      const beat = outcomeFn ? outcomeFn(responder) : `${responder}의 반응이 장면에 남는다`;
-      prevPair.lastAct = actKey;
-      prevPair.lastOutcome = { act: actKey, success, percent, roll, turnIdx };
-      prevPair.lastUpdatedTurn = turnIdx;
-      pairs[pairKey] = prevPair;
-      readings.push({ pair: pairKey, act: actKey, success, percent, roll, title: `${actor} → ${responder} · ${actKo} (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`, body: `시도: ${intentFn(actor, responder)} · ${success ? '성공' : '실패'} (${percent}%, 굴림 ${roll}) · ${beat}` });
-    } else if (prevPair.lastOutcome) {
-      readings.push(relsimHoldFindingOf(pairKey, { ...prevPair, to: responder }));
+      const isPublicPlace = /카페|식당|학교|회사|길거리|공원|백화점|번화가|복도|public/i.test(`${turn?.packet?.loc || ''} ${combined}`);
+      if (relProfile?.disclosure === 'secret' && isPublicPlace) {
+        prevPair.tension = clamp(prevPair.tension + 4, 0, 100, prevPair.tension);
+      }
+
+      // Gather L0 packet E polarity & mood signals specific to this character.
+      const packetE = ensureArray(turn?.packet?.E);
+      let polSum = 0;
+      let polCnt = 0;
+      for (const item of packetE) {
+        const rel = parseRelationKey(item.key);
+        if (rel) {
+          const fromIsP = isPersonaKey(rel.from, persona);
+          const toIsP = isPersonaKey(rel.to, persona);
+          if ((entityKey(rel.from) === rKey && (toIsP || !persona?.key)) || (entityKey(rel.to) === rKey && (fromIsP || !persona?.key)) || (!fromIsP && !toIsP && (entityKey(rel.from) === rKey || entityKey(rel.to) === rKey))) {
+            polSum += relPolarity(rel.dimension, item.text);
+            polCnt += 1;
+          }
+          continue;
+        }
+        const dot = item.key.indexOf('.');
+        const itemName = dot > 0 ? item.key.slice(0, dot).trim() : item.key.trim();
+        if (entityKey(itemName) === rKey) {
+          const pos = (String(item.text).match(REL_POS_RE) || []).length;
+          const neg = (String(item.text).match(REL_NEG_RE) || []).length;
+          if (pos || neg) {
+            polSum += clamp((pos - neg * 1.3) * 0.45, -1, 1, 0);
+            polCnt += 1;
+          }
+        }
+      }
+      if (ent?.mood) {
+        const pos = (ent.mood.match(REL_POS_RE) || []).length;
+        const neg = (ent.mood.match(REL_NEG_RE) || []).length;
+        if (pos || neg) { polSum += clamp((pos - neg * 1.3) * 0.45, -1, 1, 0); polCnt += 1; }
+      }
+      const packetPol = polCnt ? clamp(polSum / polCnt, -1, 1, 0) : 0;
+
+      const rLines = sentencesMentioning(combined, responder);
+      const rScope = rLines.length ? `${rLines.join(' ')} ${ent?.mood || ''}` : `${combined} ${ent?.mood || ''}`;
+      const warmHit = RELSIM_WARM_CONSENT_RE.test(rScope);
+      const distressHit = RELSIM_DISTRESS_HOSTILITY_RE.test(rScope) || packetPol <= -0.35;
+      const isCoercive = RELSIM_COERCION_RE.test(combined) || (isIntimateScene && distressHit && !warmHit);
+      const isHostile = distressHit && !warmHit;
+      const stageIdx = Math.max(0, RELSIM_STAGES.indexOf(prevPair.stage));
+
+      if (isCoercive && (matchedAct?.actKey === 'intimate' || isIntimateScene)) {
+        prevPair.affinity = clamp(prevPair.affinity - 18, 0, 100, prevPair.affinity);
+        prevPair.trust = clamp(prevPair.trust - 22, 0, 100, prevPair.trust);
+        prevPair.tension = clamp(prevPair.tension + 24, 0, 100, prevPair.tension);
+        if (stageIdx > 2 || (prevPair.affinity < 25 && stageIdx > 1)) prevPair.stage = 'tension';
+        prevPair.activeSession = '';
+        prevPair.lastAct = 'coercion';
+        prevPair.lastOutcome = { act: 'coercion', success: false, percent: 0, roll: 100, turnIdx };
+        prevPair.lastUpdatedTurn = turnIdx;
+        pairs[pairKey] = prevPair;
+        readings.push({
+          pair: pairKey, act: 'coercion', success: false, percent: 0, roll: 100,
+          title: `${responder} → ${actor} · 강압·충돌 (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`,
+          body: `강압적 접촉/거부·고통 정황 감지 — 호감 ${prevPair.affinity} · 신뢰 ${prevPair.trust} · 긴장 ${prevPair.tension} (감정 악화 반영)`
+        });
+      } else if (isCoercive || (isHostile && (!matchedAct || matchedAct.actKey === 'intimate'))) {
+        const affDrop = isCoercive ? 12 : 8;
+        const trustDrop = isCoercive ? 14 : 10;
+        const tensRise = isCoercive ? 18 : 14;
+        prevPair.affinity = clamp(prevPair.affinity - affDrop, 0, 100, prevPair.affinity);
+        prevPair.trust = clamp(prevPair.trust - trustDrop, 0, 100, prevPair.trust);
+        prevPair.tension = clamp(prevPair.tension + tensRise, 0, 100, prevPair.tension);
+        if (prevPair.affinity < 35 && stageIdx > 2) prevPair.stage = 'tension';
+        prevPair.lastAct = 'conflict';
+        prevPair.lastOutcome = { act: 'conflict', success: false, percent: 0, roll: 100, turnIdx };
+        prevPair.lastUpdatedTurn = turnIdx;
+        pairs[pairKey] = prevPair;
+        readings.push({
+          pair: pairKey, act: 'conflict', success: false, percent: 0, roll: 100,
+          title: `${responder} → ${actor} · 갈등·적대 (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`,
+          body: `적대/불신 정황 감지 — 호감 ${prevPair.affinity} · 신뢰 ${prevPair.trust} · 긴장 ${prevPair.tension}`
+        });
+      } else if (matchedAct) {
+        const { actKey, actKo, basePct } = matchedAct;
+        const stageBonus = stageIdx * 6;
+        let toneBonus = bondCard?.tone === 'warm' ? 8 : (bondCard?.tone === 'cold' ? -10 : 0);
+        for (const bt of bondTones) {
+          if (BOND_TONE_CATALOG[bt]) toneBonus += Math.round(BOND_TONE_CATALOG[bt].valence * 5);
+        }
+        const styleBonus = relProfile?.loveStyle === 'mania' && Number(prevPair.grievance || 0) > 0
+          ? -Number(prevPair.grievance) * 6
+          : (relProfile?.loveStyle === 'agape' ? 6 : 0);
+        const secretPenalty = (relProfile?.disclosure === 'secret' && isPublicPlace) ? -12 : 0;
+        const polBonus = Math.round(packetPol * 12);
+        let percent = clamp(basePct + stageBonus + toneBonus + styleBonus + secretPenalty + polBonus + Math.round((prevPair.affinity - 45) * 0.35), 10, 95, basePct);
+        if (disp) percent = clamp(percent, disp.range[0], disp.range[1], disp.range[0]);
+        const roll = seededRoll(`${turn?.id || turnIdx}|${pairKey}|${actKey}|${userText.slice(0, 80)}`);
+        const success = roll < percent;
+        if (success) {
+          prevPair.affinity = clamp(prevPair.affinity + 7, 0, 100, prevPair.affinity);
+          prevPair.trust = clamp(prevPair.trust + 5, 0, 100, prevPair.trust);
+          prevPair.tension = clamp(prevPair.tension - 5, 0, 100, prevPair.tension);
+          const canAdvance = prevPair.trust >= 50 && prevPair.tension < 65 && (actKey === 'confession' || actKey === 'reunion' || prevPair.affinity >= 65);
+          const romanticAct = ['confession', 'reunion', 'proposal', 'intimate'].includes(actKey);
+          const maxStageIdx = (kinshipLocked && romanticAct) ? 2 : (RELSIM_STAGES.length - 1);
+          if (stageIdx < maxStageIdx && canAdvance) prevPair.stage = RELSIM_STAGES[stageIdx + 1];
+        } else {
+          prevPair.tension = clamp(prevPair.tension + 10, 0, 100, prevPair.tension);
+          prevPair.affinity = clamp(prevPair.affinity - 3, 0, 100, prevPair.affinity);
+        }
+        if (['date', 'care_hospital', 'intimate'].includes(actKey)) prevPair.activeSession = actKey;
+        const intentFn = RELSIM_ACT_INTENT_KO[actKey] || ((a, b) => `${koJosa(a, '이/가')} ${b}에게 관계 행동을 한다`);
+        const outcomeFn = RELSIM_OUTCOME_TEXT_KO[actKey]?.[success ? 0 : 1];
+        const beat = outcomeFn ? outcomeFn(responder) : `${responder}의 반응이 장면에 남는다`;
+        prevPair.lastAct = actKey;
+        prevPair.lastOutcome = { act: actKey, success, percent, roll, turnIdx };
+        prevPair.lastUpdatedTurn = turnIdx;
+        pairs[pairKey] = prevPair;
+        const extraTags = [
+          disp ? `경향 ${disp.label}` : '',
+          kinshipLocked ? '혈연·정사 잠금' : '',
+          bondTones.length ? `결:${bondTones.join('+')}` : ''
+        ].filter(Boolean).join(' · ');
+        readings.push({ pair: pairKey, act: actKey, success, percent, roll, title: `${responder} → ${actor} · ${actKo} (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`, body: `시도: ${intentFn(actor, responder)} · ${success ? '성공' : '실패'} (${percent}%, 굴림 ${roll}) · ${beat}${extraTags ? ` [${extraTags}]` : ''}` });
+      } else if (packetPol >= 0.4) {
+        prevPair.affinity = clamp(prevPair.affinity + Math.round(packetPol * 5), 0, 100, prevPair.affinity);
+        prevPair.trust = clamp(prevPair.trust + Math.round(packetPol * 4), 0, 100, prevPair.trust);
+        prevPair.tension = clamp(prevPair.tension - 4, 0, 100, prevPair.tension);
+        prevPair.lastUpdatedTurn = turnIdx;
+        pairs[pairKey] = prevPair;
+        readings.push(relsimHoldFindingOf(pairKey, { ...prevPair, to: responder }, actor));
+      } else if (prevPair.lastOutcome) {
+        readings.push(relsimHoldFindingOf(pairKey, { ...prevPair, to: responder }, actor));
+      }
+
+      // Enqueue a non-forced bond card proposal if strong story signal appears without a card.
+      if (!bondCard && !kinshipLocked && !dismissed.has(`prop:${rKey}`)) {
+        const strongSignal = Math.abs(packetPol) >= 0.45 || Boolean(matchedAct);
+        if (strongSignal && !proposals.some(p => entityKey(p.to) === rKey)) {
+          const suggTones = packetPol <= -0.45 ? ['증오'] : (isHostile && warmHit ? ['애증'] : (matchedAct?.actKey === 'confession' || packetPol >= 0.45 ? ['호감'] : ['미련']));
+          proposals.push({
+            id: `prop:${rKey}`,
+            from: '@persona',
+            to: responder,
+            stage: prevPair.stage || 'aware',
+            tones: suggTones.join(', '),
+            why: compactText(turn?.packet?.s || `T${turnIdx} 장면 신호 (${suggTones.join('+')})`, 90),
+            turnIdx
+          });
+        }
+      }
     }
+    readerState.gauges.proposals = proposals.slice(-8);
     return readings.slice(0, 6);
   };
 
-  const analyzeDialogue = (turn) => {
-    const text = String(turn?.assistantText || '');
-    if (!text.trim()) return [];
-    const quotes = [];
-    const quoteRe = /["「『]([^"」』\n]{4,180})["」』]/g;
-    let m;
-    while ((m = quoteRe.exec(text)) !== null) {
-      const line = compactText(m[1], 160);
-      if (line) quotes.push(line);
+  const normalizeEchoText = (q = '') => String(q || '')
+    .replace(/^(?:응|어|네|예|그래|아니|글쎄|음|저기|그게)[,.\s]+/i, '')
+    .replace(/[.!?…~,"'”’」』\s]+$/g, '')
+    .replace(/(?:요|다|야|지|니|냐|거야|거든|잖아)$/g, '')
+    .trim();
+  const detectEchoLoops = (userText = '', assistQuotes = []) => {
+    const uQuotes = extractQuotes(userText).map(q => q.quote);
+    const seq = [...uQuotes.map(q => ({ role: 'U', text: q })), ...assistQuotes.map(q => ({ role: 'A', text: q }))];
+    const hits = [];
+    for (let i = 1; i < seq.length; i += 1) {
+      const a = normalizeEchoText(seq[i - 1].text);
+      const b = normalizeEchoText(seq[i].text);
+      if (a.length < 4 || b.length < 4) continue;
+      const wa = a.split(/\s+/).filter(w => w.length >= 2);
+      const wb = b.split(/\s+/).filter(w => w.length >= 2);
+      const setB = new Set(wb);
+      const shared = wa.filter(w => setB.has(w)).length;
+      const union = new Set([...wa, ...wb]).size || 1;
+      const jaccard = shared / union;
+      const containsCore = (a.length >= 5 && b.includes(a)) || (b.length >= 5 && a.includes(b));
+      if (containsCore || (shared >= 2 && jaccard >= 0.5)) {
+        hits.push({ prev: seq[i - 1].text, cur: seq[i].text });
+      }
     }
+    return hits.slice(0, 2);
+  };
+
+  const analyzeDialogue = (turn) => {
+    const raw = String(turn?.assistantText || '');
+    if (!raw.trim()) return [];
+    const quotes = extractQuotes(raw).map(q => q.quote).filter(q => q.length >= 4 && q.length <= 180);
     if (!quotes.length) return [];
     const notes = [];
+    const echoHits = detectEchoLoops(turn?.userText || '', quotes);
+    if (echoHits.length) {
+      const ex = echoHits[0];
+      notes.push({ speaker: '화자', title: '메아리 문답 감지', body: `“${compactText(ex.prev, 32)}” ↔ “${compactText(ex.cur, 32)}” — 상대 말을 반복하지 말고 반응·반론으로 변주 권장` });
+    }
     const ending2Counts = new Map();
     const ending1Counts = new Map();
     const sentences = [];
@@ -2149,11 +4164,14 @@
       const parts = q.split(/[.!?…]+/).map(s => s.trim()).filter(s => s.length >= 2);
       const units = parts.length ? parts : [q.replace(/[.!?…\s]+$/g, '').trim()];
       for (const u of units) {
-        if (!u || u.length < 2) continue;
-        sentences.push(u);
-        const tail2 = u.slice(-2);
-        const tail1 = u.slice(-1);
-        ending2Counts.set(tail2, (ending2Counts.get(tail2) || 0) + 1);
+        const trimmed = String(u || '').replace(/[.!?…~,"'”’」』\s]+$/g, '').trim();
+        if (!trimmed || trimmed.length < 2) continue;
+        sentences.push(trimmed);
+        const tail2 = trimmed.slice(-2);
+        const tail1 = trimmed.slice(-1);
+        const isValidKorEnd = /^[가-힣]{2}$/.test(tail2);
+        const isValidEngEnd = !(/[가-힣]/.test(q)) && trimmed.split(/\s+/).length >= 2 && !/[=_:]/.test(trimmed) && /^[a-zA-Z]{2}$/.test(tail2);
+        if (isValidKorEnd || isValidEngEnd) ending2Counts.set(tail2, (ending2Counts.get(tail2) || 0) + 1);
         if (/[가-힣]/.test(tail1)) ending1Counts.set(tail1, (ending1Counts.get(tail1) || 0) + 1);
       }
     }
@@ -2172,17 +4190,19 @@
     return notes.slice(0, 4);
   };
 
-  const runReaderDomains = (state, turn, cards = DEFAULT_CARDS(), snapshot = null, continuityState = null, cfg = {}) => {
+  const runReaderDomains = (state, turn, cards = DEFAULT_CARDS(), snapshot = null, continuityState = null, cfg = {}, loreEntries = [], persona = null) => {
     const rState = state.reader || (state.reader = DEFAULT_READER_STATE());
     const turnIdx = Math.max(0, Number(turn?.turnIdx || turn?.turn || 0));
     const cont = continuityState || snapshot?.continuityState || null;
     const prevOut = cfg.enablePrevious !== false
       ? analyzePreviousAndVariance(turn, snapshot, rState, cfg.sceneVariance || 'low', cont)
       : { items: [], variance: null };
-    const stateItems = cfg.enableBodyState !== false ? analyzeBodyAndSleep(turn, cards, rState, cont, state.entities) : [];
+    const stateItems = cfg.enableBodyState !== false ? analyzeBodyAndSleep(turn, cards, rState, cont, state.entities, loreEntries, state.scopeId, persona) : [];
     const worldItems = cfg.enableWorldDynamics !== false ? analyzeWorldDynamics(turn, rState) : [];
-    const intimacyItems = cfg.enableIntimacy !== false ? analyzeIntimacy(turn, cards, rState, cont, state.entities) : [];
-    const relsimItems = cfg.enableRelSim !== false ? analyzeRelSim(turn, cards, rState, cont, state.entities) : [];
+    updateOffsceneRoster(turn, rState, state.entities, persona);
+    const relsimItems = cfg.enableRelSim !== false ? analyzeRelSim(turn, cards, rState, cont, state.entities, persona, loreEntries, cfg, state.scopeId, state.relations) : [];
+    const intimacyItems = cfg.enableIntimacy !== false ? analyzeIntimacy(turn, cards, rState, cont, state.entities, loreEntries, cfg, persona, state.scopeId) : [];
+    const knowledgeItems = cfg.enableKnowledgeBoundary !== false ? analyzeKnowledgeBoundary(turn, rState, state.entities, persona, cfg) : [];
     const dialogueItems = cfg.enableDialogue !== false ? analyzeDialogue(turn) : [];
 
     rState.lastTurnIdx = Math.max(rState.lastTurnIdx, turnIdx);
@@ -2199,6 +4219,7 @@
       world: worldItems,
       intimacy: intimacyItems,
       relsim: relsimItems,
+      knowledge: knowledgeItems,
       dialogue: dialogueItems
     };
     return rState.readings;
@@ -2206,14 +4227,37 @@
 
   const buildCardsArchivePromptText = (cards = {}) => {
     const lines = [];
-    for (const c of (cards.bodyCards || []).slice(0, 6)) {
-      lines.push(`- Body Card (${c.name}): ${[c.constitution, c.cycleLengthDays ? `주기 ${c.cycleLengthDays}일` : '', c.baselineNotes].filter(Boolean).join(' · ')}`);
+    for (const c of (cards.bodyCards || []).slice(0, 12)) {
+      if (!textOf(c?.name)) continue;
+      const detail = [c.constitution, c.cycleLengthDays ? `주기 ${c.cycleLengthDays}일` : '', c.baselineNotes].filter(Boolean).join(' · ');
+      if (!detail) continue;
+      lines.push(`- Body Card (${c.name}): ${detail}`);
     }
-    for (const c of (cards.bondCards || []).slice(0, 6)) {
-      lines.push(`- Bond Card (${c.from || '@persona'} -> ${c.to}): stage=${c.stage || 'aware'}${c.tone ? `, tone=${c.tone}` : ''}${c.notes ? ` · ${compactText(c.notes, 80)}` : ''}`);
+    for (const c of (cards.npcDispositions || []).slice(0, 12)) {
+      if (!textOf(c?.name)) continue;
+      const disp = DISPOSITION_LEVELS[DISPOSITION_BY_KO[textOf(c.level)] || textOf(c.level)];
+      if (!disp) continue;
+      lines.push(`- NPC Disposition (${c.name}): ${disp.label} [고정] — ${disp.guide}${c.note ? ` · ${compactText(c.note, 70)}` : ''}`);
     }
-    for (const c of (cards.intimacyCards || []).slice(0, 4)) {
-      lines.push(`- Intimacy Card (${c.name}): ${[c.gender, c.preferences, c.boundaries].filter(Boolean).join(' · ')}`);
+    for (const c of (cards.bondCards || []).slice(0, 12)) {
+      if (!textOf(c?.to)) continue;
+      const toneStr = [c.tone, c.tones].filter(Boolean).join(' / ');
+      lines.push(`- Bond Card (${c.from || '@persona'} -> ${c.to}): stage=${c.stage || 'aware'}${toneStr ? `, tones=${toneStr}` : ''}${c.limits ? `, limits=${compactText(c.limits, 60)}` : ''}${c.notes ? ` · ${compactText(c.notes, 80)}` : ''}`);
+    }
+    for (const c of (cards.relsimProfiles || []).slice(0, 8)) {
+      if (!textOf(c?.name)) continue;
+      const styleKo = LOVE_STYLE_LABELS[c.loveStyle] || c.loveStyle || '';
+      const discKo = DISCLOSURE_LABELS[c.disclosure] || c.disclosure || '';
+      const detail = [styleKo, discKo, c.datingSince ? `시작일 ${c.datingSince}` : '', c.likedDates ? `선호 ${c.likedDates}` : '', c.dislikedDates ? `비선호 ${c.dislikedDates}` : '', c.sulkStyle ? `서운함:${c.sulkStyle}` : ''].filter(Boolean).join(' · ');
+      if (!detail) continue;
+      lines.push(`- RelSim Profile (${c.name}): ${detail}`);
+    }
+    for (const c of (cards.intimacyCards || []).slice(0, 8)) {
+      if (!textOf(c?.name)) continue;
+      const g = normalizeGender(c.gender);
+      const detail = [g ? GENDER_LABEL_KO[g] : c.gender, c.baseLibido != null ? `기본 성욕 ${c.baseLibido}` : '', c.sensitiveZones ? `성감대:${c.sensitiveZones}` : '', c.dullZones ? `둔감대:${c.dullZones}` : '', c.likedPositions ? `선호체위:${c.likedPositions}` : '', c.dislikedPositions ? `기피체위:${c.dislikedPositions}` : '', c.stagePrefs, c.preferences, c.boundaries].filter(Boolean).join(' · ');
+      if (!detail) continue;
+      lines.push(`- Intimacy Card (${c.name}): ${detail}`);
     }
     return lines.length ? ['[Entity Core Cards]', ...lines].join('\n') : '';
   };
@@ -2221,12 +4265,13 @@
   const buildReadingsLivePromptText = (readings = {}, lastTurnIdx = 0) => {
     const lines = [];
     if (readings?.banner?.variance?.text) lines.push(`- Scene Variance (${readings.banner.variance.categoryLabel}): ${readings.banner.variance.text}`);
-    for (const item of (readings?.previous || []).slice(0, 2)) lines.push(`- [기억] ${item.title}: ${item.body}`);
-    for (const item of (readings?.state || []).slice(0, 3)) lines.push(`- [몸/수면] ${item.title}: ${item.body}`);
-    for (const item of (readings?.world || []).slice(0, 2)) lines.push(`- [세계] ${item.title}: ${item.body}`);
-    for (const item of (readings?.intimacy || []).slice(0, 2)) lines.push(`- [정사] ${item.title}: ${item.body}`);
-    for (const item of (readings?.relsim || []).slice(0, 2)) lines.push(`- [연애] ${item.title}: ${item.body}`);
-    for (const item of (readings?.dialogue || []).slice(0, 1)) lines.push(`- [화술] ${item.title}: ${item.body}`);
+    for (const item of (readings?.knowledge || []).slice(0, 4)) lines.push(`- [지식경계] ${item.title}: ${item.body}`);
+    for (const item of (readings?.previous || []).slice(0, 5)) lines.push(`- [기억] ${item.title}: ${item.body}`);
+    for (const item of (readings?.state || []).slice(0, 6)) lines.push(`- [몸/수면] ${item.title}: ${item.body}`);
+    for (const item of (readings?.world || []).slice(0, 5)) lines.push(`- [세계] ${item.title}: ${item.body}`);
+    for (const item of (readings?.intimacy || []).slice(0, 6)) lines.push(`- [정사] ${item.title}: ${item.body}`);
+    for (const item of (readings?.relsim || []).slice(0, 5)) lines.push(`- [연애] ${item.title}: ${item.body}`);
+    for (const item of (readings?.dialogue || []).slice(0, 3)) lines.push(`- [화술] ${item.title}: ${item.body}`);
     return lines.length ? [`[Entity Core Readings | T${lastTurnIdx}]`, ...lines].join('\n') : '';
   };
 
@@ -2256,8 +4301,8 @@
     })
     .filter(Boolean);
 
-  const selectFocusEntities = (state, cfg = {}, userText = '') => {
-    const ents = Object.values(state.entities);
+  const selectFocusEntities = (state, cfg = {}, userText = '', persona = null) => {
+    const ents = Object.values(state.entities).filter(e => !isPersonaKey(e.key, persona));
     if (!ents.length) return [];
     const last = Number(state.meta.lastTurnIdx || 0);
     const window = Math.max(1, Number(cfg.recentSceneTurns || 4));
@@ -2266,13 +4311,15 @@
     const scored = ents.map((e) => {
       const inScene = Number(e.lastSeen || 0) >= last - window + 1;
       const mentioned = Boolean(e.name) && input.includes(e.name);
-      const score = (mentioned ? 4 : 0) + (lastCast.has(e.key) ? 2 : 0) + (inScene ? 3 : 0) + Math.log2(1 + Number(e.mentions || 0)) * 0.5 + (e.profile ? 0.5 : 0);
+      const ig = readerGaugeOf(state, 'intimacy', e.name);
+      const libidoPushBoost = (inScene || mentioned) && ig?.impulsePlan?.triggerTier === 'triggered' ? 1.5 : 0;
+      const score = (mentioned ? 4 : 0) + (lastCast.has(e.key) ? 2 : 0) + (inScene ? 3 : 0) + libidoPushBoost + Math.log2(1 + Number(e.mentions || 0)) * 0.5 + (e.profile ? 0.5 : 0);
       return { e, score, relevant: inScene || mentioned };
     });
     const relevant = scored.filter(s => s.relevant);
     const pool = relevant.length ? relevant : scored;
     return pool.sort((a, b) => (b.score - a.score) || (Number(b.e.lastSeen || 0) - Number(a.e.lastSeen || 0)))
-      .slice(0, Math.max(1, Number(cfg.maxPromptEntities || 3)))
+      .slice(0, Math.max(1, Number(cfg.maxPromptEntities || 6)))
       .map(s => s.e);
   };
 
@@ -2292,17 +4339,159 @@
     ].filter(Boolean);
     return lines.length > 1 ? lines.join('\n') : '';
   };
-  const liveRowOf = (state, e, edits = null, ignored = new Set(DEFAULT_IGNORED)) => {
+  // Pure read-time projection of intimacy gauges for the incoming userText (does not mutate persisted state).
+  const projectIntimacyForTurn = (rawIg, userText = '', fallbackGender = '') => {
+    if (!rawIg) return null;
+    const g = normalizeGender(rawIg.gender || fallbackGender || '');
+    const ig = ensureIntimacyGauge(rawIg, rawIg.name || '', g, rawIg.lastUpdatedTurn || 0);
+    const txt = String(userText || '').trim();
+    if (!txt) return ig;
+    const cooldown = INTIMACY_COOLDOWN_RE.test(txt);
+    const prevActive = ig.excitement >= 30 || ig.climaxPending || ig.ejaculationPending || Boolean(ig.position);
+    const intimate = BODY_STATE_SEX_RE.test(txt) || INTIMACY_EXPLICIT_POS_RE.test(txt) || (!cooldown && prevActive && (INTIMACY_INTENSE_STIM_RE.test(txt) || INTIMACY_FEMALE_CLIMAX_RE.test(txt) || INTIMACY_MALE_CLIMAX_RE.test(txt)));
+    const teasing = !intimate && !cooldown && (LIBIDO_SKINSHIP_RE.test(txt) || LIBIDO_APHRODISIAC_RE.test(txt));
+    const brink = INTIMACY_BRINK_RE.test(txt);
+    const intense = INTIMACY_INTENSE_STIM_RE.test(txt);
+    const sensCount = g === 'male' ? ig.sessionEjaculationCount : ig.sessionClimaxCount;
+    const sensGain = computeSensitivityGain(sensCount, g);
+
+    if (cooldown) {
+      ig.climaxPending = false;
+      ig.ejaculationPending = false;
+      ig.excitement = Math.max(0, ig.excitement - 25);
+      ig.climax = Math.max(0, ig.climax - 30);
+      ig.ejaculation = Math.max(0, ig.ejaculation - 30);
+      ig.lubrication = Math.max(0, ig.lubrication - 15);
+      return ig;
+    }
+    if (brink) {
+      ig.interruptedBrink = true;
+      ig.climaxPending = false;
+      ig.ejaculationPending = false;
+      ig.climax = Math.min(ig.climax, 94);
+      ig.ejaculation = Math.min(ig.ejaculation, 94);
+      return ig;
+    }
+    if (intimate) {
+      ig.excitement = Math.round(clamp(Math.max(ig.excitementFloor, ig.excitement + Math.round((intense ? 26 : 18) * sensGain)), 0, 100));
+      if (g === 'male') {
+        const nextEjac = Math.round(clamp(Math.max(ig.climaxFloor, ig.ejaculation + Math.round((intense ? 28 : 20) * sensGain)), 0, 100));
+        ig.ejaculation = nextEjac;
+        ig.ejaculationPending = nextEjac >= 95;
+      } else {
+        if (g === 'female') {
+          ig.lubrication = Math.round(clamp(ig.lubrication + Math.round((intense ? 22 : 16) * (0.9 + ig.excitement / 250)), 0, 100));
+        }
+        const nextClim = Math.round(clamp(Math.max(ig.climaxFloor, ig.climax + Math.round((intense ? 32 : 22) * sensGain * (0.85 + ig.excitement / 250))), 0, 100));
+        ig.climax = nextClim;
+        ig.climaxPending = nextClim >= 95;
+      }
+    } else if (teasing) {
+      ig.excitement = Math.round(clamp(Math.max(ig.excitementFloor, ig.excitement + Math.round(12 * sensGain)), 0, 80));
+      if (g === 'female') ig.lubrication = Math.round(clamp(ig.lubrication + Math.round(10 * sensGain), 0, 70));
+      ig.libido = Math.round(clamp(ig.libido + 8, 0, 100));
+    }
+    return ig;
+  };
+
+  const GOAL_CANCEL_RE = /취소|무산|포기|안\s*가|가지\s*않|철회|중단|혼자\s*(?:가|나가)|없이\s*혼자|cancel|abort|called\s*off/i;
+  const GOAL_TOPIC_STOPWORDS = new Set(['오후', '오늘', '내일', '저녁', '아침', '오전', '취소', '취소했', '취소함', '하기로', '하려', '하려고', '예정', '혼자', '없이', '있음', '그리고', '하지만', '위해', '대신', '함께', '같이', '가는', '가기']);
+  const goalTopicTokens = (text = '') => (String(text || '').match(/[가-힣A-Za-z0-9]{2,}/g) || [])
+    .map(w => w.replace(/(?:으로|에서|까지|부터|하고|하며|에게|한테|과|와|은|는|이|가|을|를|의|에|도)$/, ''))
+    .filter(w => w.length >= 2 && !GOAL_TOPIC_STOPWORDS.has(w));
+  const pruneSupersededGoals = (goalTexts = []) => {
+    const cancelledTokens = new Set();
+    const out = [];
+    for (const g of ensureArray(goalTexts)) {
+      const s = textOf(g);
+      if (!s) continue;
+      if (GOAL_CANCEL_RE.test(s)) {
+        out.push(s);
+        goalTopicTokens(s).forEach(t => cancelledTokens.add(t));
+      } else {
+        const toks = goalTopicTokens(s);
+        if (cancelledTokens.size && toks.some(t => cancelledTokens.has(t))) continue;
+        out.push(s);
+      }
+    }
+    return out;
+  };
+
+  const liveRowOf = (state, e, edits = null, ignored = new Set(DEFAULT_IGNORED), persona = null, userText = '', cards = null) => {
     const p = e.profile || {};
+    const gender = normalizeGender(e.gender || p.gender || '');
+    const lastTurnIdx = Number(state?.meta?.lastTurnIdx || 0);
+    const healthTurn = Number(e.healthTurnIdx || Object.entries(e.attributes || {})
+      .filter(([k]) => HEALTH_ASPECT_RE.test(k))
+      .reduce((mx, [, v]) => Math.max(mx, Number(v?.turnIdx || 0)), 0));
+    const healthPinned = Boolean(edits?.pins?.[e.key]?.health);
+    const chronicHealth = /골절|입원|임신|중상|불치|만성|장애|실명|화상|수술|fracture|pregnan|chronic/i.test(String(e.health || ''));
+    const showHealth = Boolean(e.health) && (healthPinned || chronicHealth || !healthTurn || (lastTurnIdx - healthTurn) <= 8);
     const stateBits = [
+      gender ? `gender=${GENDER_LABEL_KO[gender]}` : '',
       e.location ? `location=${e.location}` : '',
       e.mood ? `mood=${e.mood}` : '',
-      e.health ? `condition=${e.health}` : ''
+      showHealth ? `condition=${e.health}` : ''
     ].filter(Boolean);
-    const goals = uniqueTexts([...ensureArray(e.goals).slice().reverse().map(g => g.text), ...ensureArray(p.goals)], 3);
-    const rels = relationFocusOf(state, edits, e, ignored, 3);
+    const goals = pruneSupersededGoals(uniqueTexts([...ensureArray(e.goals).slice().reverse().map(g => g.text), ...ensureArray(p.goals)], 6)).slice(0, 3);
+    const rels = relationFocusOf(state, edits, e, ignored, 3, persona);
     const co = rels.length ? [] : copresenceOf(state, e);
+    const lastCastSet = new Set(ensureArray(state?.meta?.lastCast).map(entityKey));
+    const isOnStage = !lastCastSet.size || lastCastSet.has(e.key) || (Boolean(e.name) && String(userText || '').includes(e.name));
     const body = latestOf(e.body)?.text || '';
+    const ig = projectIntimacyForTurn(readerGaugeOf(state, 'intimacy', e.name), isOnStage ? userText : '', gender);
+    const igGender = normalizeGender(ig?.gender || gender);
+    const sessCnt = ig ? (igGender === 'male' ? ig.sessionEjaculationCount : ig.sessionClimaxCount) : 0;
+    let intimacyLine = '';
+    if (ig) {
+      if (igGender !== 'male' && !ig.interruptedBrink && (ig.climaxPending || ig.climax >= 95)) {
+        intimacyLine = `Intimacy [CLIMAX PEAK]: 성욕 ${ig.libido} · 흥분 ${ig.excitement}${igGender === 'female' ? ` · 윤활 ${ig.lubrication}%` : ''} · 절정 ${ig.climax}% (세션 ${sessCnt}회 · 민감 기준 ${ig.climaxFloor}%) → 절정 임계 도달. 유저가 멈추지 않는 한 이번 응답에서 실제 절정 장면(오호고에·경련·호흡 붕괴 등 캐릭터 성향에 맞는 반응)을 생생하게 묘사할 것.`;
+      } else if (igGender === 'male' && !ig.interruptedBrink && (ig.ejaculationPending || ig.ejaculation >= 95)) {
+        intimacyLine = `Intimacy [EJACULATION PEAK]: 성욕 ${ig.libido} · 흥분 ${ig.excitement} · 사정 ${ig.ejaculation}% (세션 ${sessCnt}회) → 사정 임계 도달. 유저가 멈추지 않는 한 이번 응답에서 실제 사정·절정 장면을 묘사할 것.`;
+      } else if (ig.climaxTriggered || ig.ejaculationTriggered) {
+        intimacyLine = `Intimacy [AFTERGLOW · SENSITIZED]: 직전 턴 절정 도달 (세션 ${sessCnt}회 · 민감 기준 ${ig.climaxFloor}%로 상승, 과민 상태) · 성욕 ${ig.libido} · 흥분 ${ig.excitement}${igGender === 'female' ? ` · 윤활 ${ig.lubrication}% · 절정 ${ig.climax}%` : (igGender === 'male' ? ` · 사정 ${ig.ejaculation}%` : ` · 절정 ${ig.climax}%`)} → 절정 직후 여운과 민감해진 반응을 유지하며 추가 자극 시 더 빠르게 재절정에 가까워지도록 묘사할 것.`;
+      } else if (ig.excitement >= 15 || ig.lubrication >= 20 || ig.climax >= 20 || ig.ejaculation >= 20 || ig.climaxFloor > 0) {
+        intimacyLine = `Intimacy Live: 성욕 ${ig.libido} · 흥분 ${ig.excitement}${igGender === 'female' ? ` · 윤활 ${ig.lubrication}% · 절정 ${ig.climax}%` : (igGender === 'male' ? ` · 사정 ${ig.ejaculation}%` : ` · 절정 ${ig.climax}%`)}${ig.climaxFloor > 0 ? ` (민감 기본치 ${ig.climaxFloor}% · 세션 ${sessCnt}회)` : ''}${ig.position ? ` · 체위: ${ig.position}` : ''}${ig.barrier?.label ? ` · 피임: ${ig.barrier.label}` : ''}${ig.contraceptionReaction ? ` · ${ig.contraceptionReaction}` : ''}`;
+      }
+    }
+    const plan = ig?.impulsePlan;
+    const relG = persona ? relationGauge(state, edits, e.key, PERSONA_KEY, ignored, persona) : null;
+    const libidoSuppressed = Boolean(
+      !isOnStage
+      || ig?.haltedByNpc
+      || plan?.suppressedByDistress
+      || isNpcCoercedOrDistressed({
+        target: e.name,
+        entity: e,
+        relGauge: relG?.hasData ? relG : null,
+        combined: userText,
+        loreText: `${p.coreMind || ''} ${p.desire || ''} ${p.fixation || ''} ${p.libidoImpulse || ''}`,
+        archetype: plan?.archetype || ''
+      })
+    );
+    const libidoLine = libidoSuppressed
+      ? ''
+      : (plan?.triggerTier === 'triggered'
+        ? `Libido Impulse [PUSH]: 성욕 ${ig.libido}/100 (상황 ${plan.sceneLewdProb}% · 주도 ${plan.initiateProb}% · ${plan.archetype}) — 시뮬레이션: ${compactText(plan.simulatedAction, 100)} | 연출 방향: ${compactText(plan.enginePush, 100)}`
+        : (plan?.triggerTier === 'simmering'
+          ? `Libido Pull: 성욕 ${ig.libido}/100 (상황 ${plan.sceneLewdProb}% · ${plan.archetype}) — ${compactText(plan.simulatedAction, 100)}`
+          : ''));
+    const disp = resolveNpcDisposition(e.name, cards);
+    const dispLine = disp ? `Disposition [FIXED]: ${disp.label} — ${disp.guide}${disp.note ? ` (${compactText(disp.note, 60)})` : ''}` : '';
+    const knBox = state?.reader?.gauges?.knowledge?.byEntity?.[e.key];
+    const knLine = knBox?.absentFrom?.length ? `Knowledge Boundary [UNKNOWN]: ${knBox.absentFrom.slice(-2).map(x => `T${x.turnIdx} ${compactText(x.text, 45)}`).join(' / ')} — 직접 보지 않은 사건 아는 척·단정 금지` : '';
+    const removedWear = ensureArray(e.wardrobe?.removed);
+    const wearLine = removedWear.length ? `Wardrobe [OFF]: ${removedWear.join(', ')} (물리 동작으로 다시 입기 전까지 벗은 상태 유지)` : '';
+    const bgBody = readerGaugeOf(state, 'body', e.name);
+    const pregLine = bgBody?.pregnancy?.status === 'pregnant'
+      ? `Pregnancy: ${bgBody.pregnancy.lmpWeeks}주차 (${bgBody.pregnancy.aware ? '본인 인지' : '초기 미자각 — 조기 자각 금지 (본인이 아는 듯 말하거나 행동하지 말 것)'})`
+      : '';
+    const slRow = readerGaugeOf(state, 'sleep', e.name);
+    const sleepLine = slRow?.asleep ? `Sleep: ${slRow.tier} (${slRow.depth}/${BODY_STATE_SLEEP_MAX_DEPTH}${slRow.wakeChance != null ? `, wake chance ${slRow.wakeChance}%` : ''}${slRow.autonomicArousal ? ', autonomic arousal' : ''})` : '';
+    const relPair = state?.reader?.gauges?.relsim?.pairs?.[`@persona::${e.key}`];
+    const relMetaLine = relPair && (relPair.kinshipLocked || relPair.bondTones?.length || relPair.grievance > 0)
+      ? `Bond Constraints: ${[relPair.kinshipLocked ? '혈연·정사 잠금(연애 승격·호칭 변경 금지)' : '', relPair.bondTones?.length ? `결=${relPair.bondTones.join('+')}` : '', relPair.limits ? `금지선=${relPair.limits}` : '', relPair.grievance > 0 ? `서운함 ${relPair.grievance}/3` : ''].filter(Boolean).join(' · ')}`
+      : '';
     // Only state changes are worth a trail: collapse consecutive identical location/mood entries.
     const recent = ensureArray(e.history)
       .map(h => ({ t: h.turnIdx, s: [h.location, h.mood].filter(Boolean).join(', ') || '-' }))
@@ -2312,6 +4501,14 @@
     const lines = [
       `Name: ${e.name}`,
       stateBits.length ? `Current State: ${stateBits.join('; ')}` : '',
+      dispLine,
+      knLine,
+      wearLine,
+      sleepLine,
+      pregLine,
+      relMetaLine,
+      intimacyLine,
+      libidoLine,
       p.psyche ? `Current Psyche: ${compactText(p.psyche, 140)}` : '',
       goals.length ? `Goal Layers: ${goals.map(g => compactText(g, 90)).join('; ')}` : '',
       rels.length ? `Relation Focus: ${rels.join('; ')}` : (co.length ? `Often With: ${co.join('; ')}` : ''),
@@ -2321,29 +4518,106 @@
     ].filter(Boolean);
     return lines.length > 1 ? lines.join('\n') : '';
   };
-  const fitBlocks = (header, rows, maxChars) => {
+  const fitBlocksInfo = (header, rows, maxChars) => {
     const picked = [];
     let used = header.length;
+    let clipped = false;
     for (const row of rows) {
       if (!row) continue;
       if (used + row.length + 2 > maxChars) {
         if (!picked.length) picked.push(compactText(row, Math.max(80, maxChars - used - 2)));
+        clipped = true;
         break;
       }
       picked.push(row);
       used += row.length + 2;
     }
-    return picked.length ? `${header}\n\n${picked.join('\n\n')}` : '';
+    return { text: picked.length ? `${header}\n\n${picked.join('\n\n')}` : '', clipped };
   };
+  const fitBlocks = (header, rows, maxChars) => fitBlocksInfo(header, rows, maxChars).text;
+  const personaBlockOf = (state, edits, persona = null, userText = '') => {
+    if (!persona?.key) return '';
+    const e = state.entities[persona.key] || null;
+    const rawIg = readerGaugeOf(state, 'intimacy', persona.name);
+    const body = readerGaugeOf(state, 'body', persona.name);
+    const sl = readerGaugeOf(state, 'sleep', persona.name) || { depth: 0, wakefulness: 100, asleep: false, tier: '각성' };
+    const gender = normalizeGender(e?.gender || e?.profile?.gender || rawIg?.gender || body?.gender || '');
+    const ig = projectIntimacyForTurn(rawIg, userText, gender);
+    const lines = [];
+    const moodPinned = Boolean(edits?.pins?.[persona.key]?.mood);
+    const moodText = String(e?.mood || '').trim();
+    const safeMood = moodText && (moodPinned || (moodText.length <= 24 && !/(?:밀지\s*않|입을\s*다물|말을\s*끝냄|고개를\s*(?:돌|숙)|손을\s*.+얹|했다|한다|하며|않고)/.test(moodText)));
+    const statusBits = [
+      gender ? `gender=${GENDER_LABEL_KO[gender]}` : '',
+      e?.location ? `location=${e.location}` : '',
+      safeMood ? `mood=${moodText}` : '',
+      e?.health ? `condition=${e.health}` : ''
+    ].filter(Boolean);
+    if (statusBits.length) lines.push(`Status: ${statusBits.join('; ')}`);
+    if (sl && (sl.asleep || sl.depth > 0)) lines.push(`Sleep: ${sl.tier} (depth ${sl.depth}/180)`);
+    if (body && (body.illnesses?.length || body.injuries?.length || body.symptoms?.length || body.contraception || body.period?.active)) {
+      const bBits = [
+        body.illnesses?.length ? `illness=${body.illnesses.map(i => i.label).join(',')}` : '',
+        body.injuries?.length ? `injury=${body.injuries.map(i => i.text).join(',')}` : '',
+        body.symptoms?.length ? `symptoms=${body.symptoms.join(',')}` : '',
+        body.period?.active ? `period=day ${body.period.day}` : '',
+        body.contraception ? `contraception=${body.contraception}` : ''
+      ].filter(Boolean);
+      if (bBits.length) lines.push(`Body: ${bBits.join('; ')}`);
+    }
+    if (ig && (ig.excitement > 0 || ig.position || ig.barrier?.label || ig.libido > 35)) {
+      const iBits = [
+        `excitement=${ig.excitement}`,
+        ig.position ? `position=${ig.position}` : '',
+        ig.barrier?.label ? `barrier=${ig.barrier.label}` : ''
+      ].filter(Boolean);
+      if (iBits.length) lines.push(`Intimacy Context: ${iBits.join('; ')}`);
+    }
+    const custom = Object.entries(e?.custom && typeof e.custom === 'object' ? e.custom : {}).slice(0, 4);
+    if (custom.length) lines.push(`Notes: ${custom.map(([k, v]) => `${k}=${compactText(v, 70)}`).join('; ')}`);
+    if (!lines.length) return '';
+    return [
+      `[Entity Core User Persona | role="user_reference"]`,
+      `Read-only physical/situational reference for {{user}} (${persona.name}). Never decide, narrate, or override {{user}}'s thoughts, feelings, consent, or actions.`,
+      ...lines
+    ].join('\n');
+  };
+  const buildContinuityGuardText = (state, focus = [], cfg = {}, persona = null) => {
+    if (cfg.enableContinuityGuards === false) return '';
+    const lines = [];
+    const offscene = offsceneWhereaboutsOf(state, persona, 6);
+    if (offscene.length) {
+      lines.push(`[OFF-SCENE WHEREABOUTS | Zero Bilocation] ${offscene.map(o => `${o.name} @ ${o.place}${o.activity ? ` (${o.activity})` : ''}`).join(' | ')} — stays where they are until an event moves them; never place one person in two places at once.`);
+    }
+    const removedParts = focus
+      .filter(e => ensureArray(e.wardrobe?.removed).length)
+      .map(e => `${e.name}: ${ensureArray(e.wardrobe.removed).join(', ')} 벗음`);
+    if (removedParts.length || focus.length) {
+      lines.push(`[Continuity Hard Conditions]${removedParts.length ? ` Wardrobe: ${removedParts.join(' / ')} (물리 행동 없이 임의 복구 금지).` : ''} Location & Spatial Feasibility: 이동 서술 없는 순간이동 금지; 한 손/공간을 점유한 동작과 충돌하는 다음 동작 전 해제 동작을 먼저 묘사할 것.`);
+    }
+    return lines.join('\n');
+  };
+
   // `state` is the effective state (tracked + user edits); `edits` adds the relation gauge offsets.
-  const buildPromptBlocks = (state, cfg = {}, userText = '', edits = null) => {
-    const focus = selectFocusEntities(state, cfg, userText);
-    if (!focus.length) return { archive: '', live: '', focus: [] };
-    const budget = Math.max(400, Number(cfg.promptBudgetChars || 1700));
+  const buildPromptBlocks = (state, cfg = {}, userText = '', edits = null, persona = null, cards = null, budgetOverride = 0) => {
+    const focus = selectFocusEntities(state, cfg, userText, persona);
+    const personaBlock = personaBlockOf(state, edits, persona, userText);
+    if (!focus.length && !personaBlock) return { archive: '', live: '', focus: [], clipped: false };
+    const budget = Math.max(400, Number(budgetOverride > 0 ? budgetOverride : (cfg.promptBudgetChars || 7500)));
     const ignored = ignoredSetOf(cfg);
-    const archive = fitBlocks('[Entity Core Archive]\nUse as stable identity and locked continuity traits.', focus.map(e => archiveRowOf(state, e)), Math.floor(budget * 0.45));
-    const live = fitBlocks('[Entity Core Live]\nDynamic emotional, goal, relation, and scene state. Current user input outranks this block.', focus.map(e => liveRowOf(state, e, edits, ignored)), Math.floor(budget * 0.55));
-    return { archive, live, focus: focus.map(e => e.name) };
+    const archiveRes = focus.length ? fitBlocksInfo('[Entity Core Archive]\nUse as stable identity and locked continuity traits.', focus.map(e => archiveRowOf(state, e)), Math.floor(budget * 0.45)) : { text: '', clipped: false };
+    const archive = archiveRes.text;
+    const liveBudget = Math.max(Math.floor(budget * 0.55), budget - archive.length);
+    const npcLiveBudget = personaBlock ? Math.max(250, liveBudget - Math.min(450, personaBlock.length + 2)) : liveBudget;
+    const liveRes = focus.length ? fitBlocksInfo('[Entity Core Live]\nDynamic emotional, goal, relation, and scene state. Current user input outranks this block.', focus.map(e => liveRowOf(state, e, edits, ignored, persona, userText, cards)), npcLiveBudget) : { text: '', clipped: false };
+    const npcLive = liveRes.text;
+    const baseParts = [npcLive, personaBlock ? compactText(personaBlock, Math.max(200, liveBudget - npcLive.length)) : ''].filter(Boolean);
+    const baseUsed = baseParts.join('\n\n').length;
+    const guardText = buildContinuityGuardText(state, focus, cfg, persona);
+    const remaining = liveBudget - baseUsed - 2;
+    if (guardText && remaining >= 100) baseParts.push(compactText(guardText, remaining));
+    const live = baseParts.join('\n\n');
+    return { archive, live, focus: focus.map(e => e.name), clipped: Boolean(archiveRes.clipped || liveRes.clipped) };
   };
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -2352,31 +4626,77 @@
   const evidenceOf = (state, e, turns = []) => {
     const mentions = ensureArray(turns)
       .filter(t => t.summary && (t.packet.cast.includes(e.name) || t.summary.includes(e.name)))
-      .slice(-8)
-      .map(t => `T${t.turnIdx}: ${compactText(t.summary, 180)}`);
-    const attrs = Object.entries(e.attributes).slice(0, 10).map(([k, v]) => `${k}: ${compactText(v?.value, 120)}`);
-    const branches = BRANCH_ORDER.map(b => ensureArray(e.branches[b]).length ? `${b}: ${ensureArray(e.branches[b]).slice(-2).map(x => compactText(x.text, 90)).join(' / ')}` : '').filter(Boolean);
-    const rels = relationsFrom(state, e, 5).map(r => `${r.from} -> ${r.to} (${r.dimension}): ${r.value}`);
+      .slice(-16)
+      .map(t => `T${t.turnIdx}: ${compactText(t.summary, 240)}`);
+    const attrs = Object.entries(e.attributes).slice(0, 16).map(([k, v]) => `${k}: ${compactText(v?.value, 160)}`);
+    const branches = BRANCH_ORDER.map(b => ensureArray(e.branches[b]).length ? `${b}: ${ensureArray(e.branches[b]).slice(-4).map(x => compactText(x.text, 130)).join(' / ')}` : '').filter(Boolean);
+    const rels = relationsFrom(state, e, 10).map(r => `${r.from} -> ${r.to} (${r.dimension}): ${r.value}`);
     return [
       `## ${e.name}`,
       `Seen: T${e.firstSeen}–T${e.lastSeen}, ${e.mentions} scene(s)${e.location ? `, last at ${e.location}` : ''}`,
       attrs.length ? `Facts:\n- ${attrs.join('\n- ')}` : '',
       branches.length ? `Drive evidence:\n- ${branches.join('\n- ')}` : '',
       rels.length ? `Relations:\n- ${rels.join('\n- ')}` : '',
-      ensureArray(e.voice.samples).length ? `Dialogue samples:\n- ${ensureArray(e.voice.samples).slice(-3).map(s => `"${compactText(s.text, 100)}"`).join('\n- ')}` : '',
+      ensureArray(e.voice.samples).length ? `Dialogue samples:\n- ${ensureArray(e.voice.samples).slice(-6).map(s => `"${compactText(s.text, 140)}"`).join('\n- ')}` : '',
       mentions.length ? `Memory:\n- ${mentions.join('\n- ')}` : '',
-      e.profile ? `Previous profile (T${e.profile.turnIdx}): core=${compactText(e.profile.coreMind, 100)}; psyche=${compactText(e.profile.psyche, 100)}` : ''
+      e.profile ? `Previous profile (T${e.profile.turnIdx}): core=${compactText(e.profile.coreMind, 140)}; psyche=${compactText(e.profile.psyche, 140)}` : ''
     ].filter(Boolean).join('\n');
   };
-  const PROFILE_FIELDS = ['coreMind', 'selfNarrative', 'psyche', 'persona', 'voice', ...BRANCH_ORDER];
-  const applyProfiles = (state, parsed, turnIdx) => {
+  const PROFILE_FIELDS = ['coreMind', 'selfNarrative', 'psyche', 'persona', 'voice', 'libidoImpulse', ...BRANCH_ORDER];
+  const profileTokenBudget = (count) => Math.min(12000, 1200 + 1800 * Math.max(1, Number(count) || 1));
+  // The profile JSON, or, when the reply was cut off, the character objects that did arrive whole.
+  const parseProfileJson = (raw = '') => {
+    const whole = parseLooseJson(raw);
+    if (whole) return whole;
+    const text = stripThinkingAndFences(raw);
+    const listAt = text.search(/"(?:entities|characters)"\s*:\s*\[/);
+    if (listAt < 0) return null;
+    const entities = [];
+    let depth = 0;
+    let start = -1;
+    let inStr = false;
+    for (let i = text.indexOf('[', listAt) + 1; i < text.length; i += 1) {
+      const c = text[i];
+      if (inStr) {
+        if (c === '\\') i += 1;
+        else if (c === '"') inStr = false;
+      } else if (c === '"') inStr = true;
+      else if (c === '{') { if (depth === 0) start = i; depth += 1; }
+      else if (c === '}') {
+        depth -= 1;
+        if (depth === 0 && start >= 0) {
+          try { entities.push(JSON.parse(text.slice(start, i + 1))); } catch (_) {}
+          start = -1;
+        }
+      } else if (c === ']' && depth === 0) break;
+    }
+    return entities.length ? { entities, truncated: true } : null;
+  };
+  // The model may write a name a little differently ("에리스 씨", "Eris (에리스)"): fall back to the
+  // character the name contains or is contained in, preferring those that were asked about.
+  const profileTarget = (state, name, focusKeys = []) => {
+    const key = entityKey(name);
+    if (!key) return null;
+    if (state.entities[key]) return state.entities[key];
+    const focus = new Set(focusKeys);
+    const hits = Object.values(state.entities).filter(e => e.key.length >= 2 && key.length >= 2 && (key.includes(e.key) || e.key.includes(key)));
+    // The most specific name wins ("에리스" over "에리"), then one that was asked about.
+    hits.sort((a, b) => (b.key.length - a.key.length) || (Number(focus.has(b.key)) - Number(focus.has(a.key))));
+    return hits[0] || null;
+  };
+  const applyProfiles = (state, parsed, turnIdx, focusKeys = []) => {
     const list = ensureArray(parsed?.entities || parsed?.characters);
     let applied = 0;
     list.forEach((raw) => {
-      const e = state.entities[entityKey(raw?.name)];
+      const e = profileTarget(state, raw?.name, focusKeys);
       if (!e) return;
       const profile = { turnIdx, at: now(), source: 'ai' };
       PROFILE_FIELDS.forEach((f) => { profile[f] = compactText(raw?.[f] || '', 180); });
+      const g = normalizeGender(raw?.gender || '');
+      if (g) {
+        profile.gender = g;
+        if (!e.gender) e.gender = g;
+      }
       profile.goals = uniqueTexts(ensureArray(raw?.goals).map(g => compactText(g, 140)), 4);
       profile.continuityLocks = uniqueTexts(ensureArray(raw?.continuityLocks).map(g => compactText(g, 140)), LIMITS.locks);
       e.profile = profile;
@@ -2396,9 +4716,12 @@
     sleep: [[0, '각성', '#facc15'], [1, '얕은 잠', '#a5b4fc'], [60, '안정 수면', '#818cf8'], [120, '깊은 수면', '#6366f1']],
     condition: [[0, '위중', '#ef4444'], [20, '나쁨', '#f97316'], [40, '불편', '#f59e0b'], [65, '경미한 불편', '#a3e635'], [85, '양호', '#22c55e']],
     period: [[0, '해당 없음', '#94a3b8'], ...[1, 2, 3, 4, 5, 6, 7].map(d => [d, `${d}일차`, '#f472b6'])],
+    libido: [[0, '평온', '#94a3b8'], [25, '은근함', '#f9a8d4'], [50, '고조', '#f472b6'], [75, '강한 충동', '#ec4899'], [90, '한계 임박', '#be185d']],
     excitement: [[0, '평온', '#94a3b8'], [1, '은근한 긴장', '#f9a8d4'], [30, '고조', '#f472b6'], [60, '강한 흥분', '#ec4899'], [85, '절정 직전', '#db2777']],
     lubrication: [[0, '없음', '#94a3b8'], [1, '약간', '#a5f3fc'], [30, '보통', '#67e8f9'], [60, '충분', '#22d3ee'], [85, '매우 높음', '#06b6d4']],
     climax: [[0, '여유', '#94a3b8'], [40, '고조', '#f472b6'], [80, '임박', '#ec4899'], [100, '도달', '#db2777']],
+    climaxFemale: [[0, '여유', '#94a3b8'], [35, '고조', '#f9a8d4'], [70, '절정 임박', '#ec4899'], [90, '오호고에 임박', '#db2777'], [100, '절정 (오호고에)', '#be185d']],
+    climaxMale: [[0, '여유', '#94a3b8'], [35, '고조', '#60a5fa'], [70, '사정 임박', '#3b82f6'], [90, '한계 직전', '#2563eb'], [100, '절정 (사정)', '#1d4ed8']],
     formality: [[-100, '반말 위주', '#f59e0b'], [-35, '반말·존댓말 혼용', '#94a3b8'], [36, '존댓말 위주', '#38bdf8']],
     lineLength: [[0, '짧게 끊어 말함', '#a5b4fc'], [16, '보통 길이', '#94a3b8'], [45, '길게 말함', '#38bdf8']]
   });
@@ -2426,13 +4749,15 @@
   const PERSONA_LABEL = '주인공';
   const PIN_TEXT_FIELDS = Object.freeze(['coreMind', 'psyche', 'selfNarrative', 'persona', 'voice', ...BRANCH_ORDER]);
   const STATE_TEXT_FIELDS = Object.freeze(['location', 'mood', 'health']);
-  const DEFAULT_EDITS = () => ({ version: 1, seq: 0, pins: {}, relations: {}, timeline: [] });
+  const DEFAULT_EDITS = () => ({ version: 1, seq: 0, personaName: '', personaCleared: false, pins: {}, relations: {}, timeline: [] });
   const normalizeEdits = (raw = {}) => {
     const src = raw && typeof raw === 'object' ? raw : {};
     const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
     return {
       version: 1,
       seq: Math.max(0, Number(src.seq || 0)),
+      personaName: textOf(src.personaName || ''),
+      personaCleared: Boolean(src.personaCleared),
       pins: { ...obj(src.pins) },
       relations: { ...obj(src.relations) },
       timeline: ensureArray(src.timeline).filter(e => e && typeof e === 'object' && e.kind && e.key).slice(-LIMITS.timeline)
@@ -2452,14 +4777,15 @@
     const map = state?.reader?.gauges?.[kind] || {};
     return map[readerKeyOf(map, name)] || null;
   };
-  const relsimPairOf = (state, key) => {
+  const relsimPairOf = (state, key, persona = null) => {
+    if (isPersonaKey(key, persona)) return null;
     const pairs = state?.reader?.gauges?.relsim?.pairs || {};
     const pk = Object.keys(pairs).find(k => entityKey(pairs[k]?.to || String(k).split('::')[1] || '') === key);
     return pk ? { pairKey: pk, pair: pairs[pk] } : null;
   };
   const isUserHeld = (g) => Boolean(g) && g.userTurn != null && Number(g.userTurn) >= Number(g.lastUpdatedTurn || 0);
 
-  const applyTimelineEdit = (state, edit = {}) => {
+  const applyTimelineEdit = (state, edit = {}, loreEntries = [], cards = null, persona = null) => {
     const p = edit.patch && typeof edit.patch === 'object' ? edit.patch : {};
     const t = Math.max(0, Number(edit.turnIdx || 0));
     const name = textOf(edit.name || edit.key);
@@ -2474,6 +4800,7 @@
       }
       if (!e) return false;
       STATE_TEXT_FIELDS.forEach((f) => { if (typeof p[f] === 'string') e[f] = compactText(p[f], 80); });
+      if (typeof p.gender === 'string') e.gender = normalizeGender(p.gender);
       if (Array.isArray(p.goals)) {
         e.goals = uniqueTexts(p.goals, LIMITS.goals).map(text => ({ text, turnIdx: t, user: true }));
         if (e.profile) e.profile = { ...e.profile, goals: [] };
@@ -2490,7 +4817,7 @@
     }
     if (edit.kind === 'body') {
       const key = readerKeyOf(g.body, name);
-      const prev = g.body[key] || { name, illnesses: [], injuries: [], symptoms: [], period: { active: false, day: 0, startedTurn: 0 }, contraception: '', recovered: [], lastUpdatedTurn: t };
+      const prev = g.body[key] || { name, gender: '', illnesses: [], injuries: [], symptoms: [], period: { active: false, day: 0, startedTurn: 0 }, cycle: null, contraception: '', recovered: [], lastUpdatedTurn: t };
       const next = { ...prev, name: prev.name || name };
       if (Array.isArray(p.illnesses)) {
         next.illnesses = p.illnesses.map((k) => {
@@ -2503,11 +4830,20 @@
         next.injuries = uniqueTexts(p.injuries, 4).map(text => ensureArray(prev.injuries).find(i => i.text === text) || { text: compactText(text, 40), healDays: '3~7일(경상)/10~21일(중등)', startedTurn: t });
       }
       if (Array.isArray(p.symptoms)) next.symptoms = uniqueTexts(p.symptoms, 5);
+      const cycleLen = clamp(prev.cycle?.cycleLength, 21, 40, 28);
+      const periodDur = clamp(prev.cycle?.periodDuration, 3, 8, 5);
       if (p.periodDay != null) {
         const day = Math.round(clamp(p.periodDay, 0, 7, 0));
-        next.period = day > 0
-          ? { active: true, day, startedTurn: prev.period?.active ? prev.period.startedTurn : Math.max(0, t - day + 1) }
-          : { active: false, day: 0, startedTurn: prev.period?.startedTurn || 0 };
+        if (day > 0) {
+          syncCycleAndPeriod(next, day, cycleLen, periodDur, '', prev.cycle?.lastStoryDay ?? 0, false);
+        } else {
+          const fallbackDay = Math.max(periodDur + 1, Number(prev.cycle?.cycleDay || periodDur + 1));
+          syncCycleAndPeriod(next, fallbackDay <= periodDur ? periodDur + 1 : fallbackDay, cycleLen, periodDur, '', prev.cycle?.lastStoryDay ?? 0, false);
+        }
+      }
+      if (p.cycleDay != null) {
+        const cDay = Math.round(clamp(p.cycleDay, 1, cycleLen, 1));
+        syncCycleAndPeriod(next, cDay, cycleLen, periodDur, '', prev.cycle?.lastStoryDay ?? 0, false);
       }
       if (typeof p.contraception === 'string') next.contraception = compactText(p.contraception, 40);
       next.userTurn = t;
@@ -2517,16 +4853,46 @@
     }
     if (edit.kind === 'intimacy') {
       const key = readerKeyOf(g.intimacy, name);
-      const prev = g.intimacy[key] || { name, gender: '', climax: 0, ejaculation: 0, lubrication: 0, excitement: 0, climaxTriggered: false, ejaculationTriggered: false, interruptedBrink: false, haltedByNpc: false, barrier: { state: '', rewornAfterSlip: false }, position: '', stimulatedParts: [], lastUpdatedTurn: t };
-      const next = { ...prev, name: prev.name || name };
-      ['excitement', 'lubrication', 'climax', 'ejaculation'].forEach((f) => { if (p[f] != null && Number.isFinite(Number(p[f]))) next[f] = Math.round(clamp(p[f], 0, 100, 0)); });
-      if (p.climax != null) next.climaxTriggered = next.climax >= 100;
-      if (p.ejaculation != null) next.ejaculationTriggered = next.ejaculation >= 100;
+      const ent = state.entities[entityKey(name)] || null;
+      const curGender = normalizeGender(p.gender ?? g.intimacy[key]?.gender ?? ent?.gender ?? '');
+      const prev = ensureIntimacyGauge(g.intimacy[key], name, curGender, t);
+      const next = { ...prev, name: prev.name || name, gender: curGender };
+      ['libido', 'excitement', 'lubrication', 'climax', 'ejaculation'].forEach((f) => {
+        if (p[f] != null && Number.isFinite(Number(p[f]))) next[f] = Math.round(clamp(p[f], 0, 100, 0));
+      });
+      if (p.gender !== undefined) {
+        next.gender = curGender;
+        if (ent) ent.gender = curGender;
+        const bKey = readerKeyOf(g.body, name);
+        if (g.body[bKey]) {
+          g.body[bKey].gender = curGender;
+          if (curGender === 'male') { g.body[bKey].period = { active: false, day: 0, startedTurn: 0 }; g.body[bKey].cycle = null; }
+        }
+      }
+      if (next.gender === 'male') { next.lubrication = 0; next.climax = 0; next.climaxTriggered = false; next.climaxPending = false; }
+      else if (next.gender === 'female') { next.ejaculation = 0; next.ejaculationTriggered = false; next.ejaculationPending = false; }
+      if (p.climax != null) { next.climaxPending = next.climax >= 95; next.climaxTriggered = false; }
+      if (p.ejaculation != null) { next.ejaculationPending = next.ejaculation >= 95; next.ejaculationTriggered = false; }
       if (typeof p.position === 'string') next.position = compactText(p.position, 40);
       if (typeof p.barrier === 'string') {
         next.barrier = p.barrier && BODY_STATE_CONTRACEPTION[p.barrier]
-          ? { state: p.barrier, label: BODY_STATE_CONTRACEPTION[p.barrier].label, rewornAfterSlip: false }
-          : { state: '', rewornAfterSlip: false };
+          ? { state: p.barrier, label: BODY_STATE_CONTRACEPTION[p.barrier].label, inferred: false, rewornAfterSlip: false }
+          : { state: '', label: '', inferred: false, rewornAfterSlip: false };
+        const bKey = readerKeyOf(g.body, name);
+        if (g.body[bKey]) g.body[bKey].contraception = next.barrier.label || '';
+      }
+      if (p.libido != null || p.gender !== undefined) {
+        const personaMatch = isPersonaKey(next.name, persona)
+          || (Boolean(state.meta?.personaName) && entityKey(next.name) === entityKey(state.meta.personaName));
+        if (personaMatch) {
+          next.impulsePlan = null;
+        } else {
+          const lore = loreTextForEntity(next.name, loreEntries, ent, cards);
+          const rp = relsimPairOf(state, entityKey(next.name), persona)?.pair || null;
+          const relG = rp ? { score: Math.round((Number(rp.affinity ?? 45) - 50) * 2), trust: rp.trust, tension: rp.tension } : null;
+          const roll = seededRoll(`${t}|libido|${key}|${Math.floor(next.libido / 5)}`);
+          next.impulsePlan = simulateLibidoAction({ target: next.name, gender: next.gender, libido: next.libido, entity: ent, lore, relGauge: relG, body: readerGaugeOf(state, 'body', next.name), combined: '', turnIdx: t, roll });
+        }
       }
       next.userTurn = t;
       next.lastUpdatedTurn = Math.max(Number(prev.lastUpdatedTurn || 0), t);
@@ -2557,7 +4923,7 @@
   };
 
   // After an edit, rewrite the current reading lines that came from the corrected gauge.
-  const refreshReadingsFor = (state, kind, name, key) => {
+  const refreshReadingsFor = (state, kind, name, key, persona = null) => {
     const rs = state.reader;
     if (!rs?.readings) return;
     const r = rs.readings;
@@ -2567,16 +4933,28 @@
       const sl = readerGaugeOf(state, 'sleep', name);
       const keep = ensureArray(r.state).filter(it => !mine(it) || /투약|체질 카드/.test(String(it.title || '')));
       const fresh = [
-        ...(body ? [...ensureArray(body.illnesses).map(i => illnessFindingOf(name, i)), ...ensureArray(body.injuries).map(i => injuryFindingOf(name, i)), ...(body.period?.active ? [periodFindingOf(name, body.period)] : [])] : []),
+        ...(body ? [
+          ...ensureArray(body.illnesses).map(i => illnessFindingOf(name, i)),
+          ...ensureArray(body.injuries).map(i => injuryFindingOf(name, i)),
+          ...(body.period?.active ? [periodFindingOf(name, body.period, null, body.cycle)] : []),
+          ...(body.cycle?.lastRisk ? [cycleRiskFindingOf(name, body.cycle)] : [])
+        ] : []),
         ...(sl?.asleep ? [sleepFindingOf(name, sl)] : [])
       ];
       r.state = [...keep, ...fresh].slice(0, 8);
     } else if (kind === 'intimacy') {
       const ig = readerGaugeOf(state, 'intimacy', name);
-      r.intimacy = [...ensureArray(r.intimacy).filter(it => !mine(it)), ...(ig && (ig.excitement > 0 || ig.climax > 0) ? [intimacyFindingOf(name, ig)] : [])];
+      const fresh = [];
+      if (ig && (ig.excitement > 0 || ig.lubrication > 0 || ig.climax > 0 || ig.ejaculation > 0 || ig.climaxPending || ig.ejaculationPending || ig.climaxFloor > 0)) fresh.push(intimacyFindingOf(name, ig));
+      if (ig?.impulsePlan && ig.impulsePlan.triggerTier !== 'idle') {
+        const lf = libidoFindingOf(name, ig);
+        if (lf) fresh.push(lf);
+      }
+      r.intimacy = [...ensureArray(r.intimacy).filter(it => !mine(it)), ...fresh];
     } else if (kind === 'relsim') {
-      const found = relsimPairOf(state, key);
-      if (found) r.relsim = ensureArray(r.relsim).map(it => (it.pair === found.pairKey && String(it.title || '').includes('관계 유지') ? relsimHoldFindingOf(found.pairKey, found.pair) : it));
+      const found = relsimPairOf(state, key, persona);
+      const actorLabel = persona?.label || PERSONA_LABEL;
+      if (found) r.relsim = ensureArray(r.relsim).map(it => (it.pair === found.pairKey && String(it.title || '').includes('관계 유지') ? relsimHoldFindingOf(found.pairKey, found.pair, actorLabel) : it));
     } else if (kind === 'world') {
       r.world = worldReadingsOf(rs.gauges.worldDynamics);
     }
@@ -2596,6 +4974,7 @@
       }
       if (!e) return;
       if (pin.manual) e.manual = true;
+      if (typeof pin.gender === 'string') e.gender = normalizeGender(pin.gender);
       const pinned = [];
       const fields = pin.fields && typeof pin.fields === 'object' ? pin.fields : {};
       const keys = Object.keys(fields).filter(f => PIN_TEXT_FIELDS.includes(f));
@@ -2614,7 +4993,7 @@
       }
       e.custom = {};
       Object.entries(pin.custom && typeof pin.custom === 'object' ? pin.custom : {}).forEach(([k, v]) => {
-        if (v === null) { delete e.attributes[k]; return; }
+        if (v === null) { delete e.attributes[k]; delete e.attributes[canonAspect(k)]; return; }
         e.custom[k] = String(v);
         pinned.push(`custom:${k}`);
       });
@@ -2623,7 +5002,7 @@
     return st;
   };
 
-  const timelineOp = (state, edits, edit, turnIdx) => {
+  const timelineOp = (state, edits, edit, turnIdx, loreEntries = [], cards = null, persona = null) => {
     const entry = { ...edit, patch: { ...(edit.patch || {}) }, turnIdx: Math.max(0, Number(turnIdx) || 0), at: now(), seq: (edits.seq = Number(edits.seq || 0) + 1) };
     const same = edits.timeline.find(x => x.kind === entry.kind && x.key === entry.key && Number(x.turnIdx) === entry.turnIdx);
     if (same) {
@@ -2636,8 +5015,8 @@
       edits.timeline.push(entry);
       if (edits.timeline.length > LIMITS.timeline) edits.timeline = edits.timeline.slice(-LIMITS.timeline);
     }
-    const applied = applyTimelineEdit(state, entry);
-    refreshReadingsFor(state, entry.kind, entry.name || entry.key, entry.key);
+    const applied = applyTimelineEdit(state, entry, loreEntries, cards, persona);
+    refreshReadingsFor(state, entry.kind, entry.name || entry.key, entry.key, persona);
     return applied;
   };
 
@@ -2654,6 +5033,7 @@
     });
     const next = { ...pin };
     if (Object.keys(fields).length) next.fields = fields;
+    if (typeof patch.gender === 'string') { next.gender = normalizeGender(patch.gender); changed += 1; }
     if (Array.isArray(patch.locks)) {
       next.locks = uniqueTexts(patch.locks.map(x => compactText(x, 160)), LIMITS.locks);
       changed += 1;
@@ -2688,6 +5068,7 @@
     const pin = edits.pins[key];
     if (!pin) return false;
     if (field === 'locks') delete pin.locks;
+    else if (field === 'gender') delete pin.gender;
     else if (String(field).startsWith('custom:')) { if (pin.custom) delete pin.custom[String(field).slice(7)]; }
     else if (pin.fields) delete pin.fields[field];
     if (pin.fields && !Object.keys(pin.fields).length) delete pin.fields;
@@ -2700,7 +5081,7 @@
   // Packet relations carry a dimension and free text; the gauge reads them as -100 (증오) … +100 (애정).
   const REL_DIM_POLARITY = Object.freeze({ affection: 0.8, attraction: 0.6, trust: 0.55, cooperation: 0.4, dependency: 0.3, obligation: 0.1, authority: 0, knowledge: 0, other: 0, distance: -0.4, fear: -0.5, hostility: -0.85 });
   const REL_POS_RE = /(신뢰|믿|애정|사랑|좋아|호감|고마|감사|의지|친밀|아끼|다정|지키|보호|설레|끌리|끌림|존경|우정|든든|안심|trust|love|like|care|protect|fond|grateful|respect|friend|ally|warm|relies)/gi;
-  const REL_NEG_RE = /(증오|혐오|미워|미움|싫어|적대|분노|원망|배신|불신|의심|경계|두려|무서|공포|냉담|무시|흔들|깨지|깨졌|실망|질투|경멸|복수|위협|협박|hate|distrust|suspic|wary|anger|angry|betray|fear|cold|resent|threat|contempt|jealous)/gi;
+  const REL_NEG_RE = /(증오|혐오|미워|미움|싫어|적대|분노|원망|배신|불신|의심|경계|두려|무서|공포|냉담|무시|흔들|깨지|깨졌|실망|질투|경멸|복수|위협|협박|체념|고통|통증|강압|강제|억지|거부|저항|폭력|학대|편하게\s*두지\s*않|가만두지|살의|적의|치욕|굴욕|수치|무표정|냉소|hate|distrust|suspic|wary|anger|angry|betray|fear|cold|resent|threat|contempt|jealous|coerc|pain|resign)/gi;
   const relPolarity = (dimension, text) => {
     const t = String(text || '');
     const pos = (t.match(REL_POS_RE) || []).length;
@@ -2708,13 +5089,15 @@
     const lex = clamp((pos - neg * 1.3) * 0.4, -1, 1, 0);
     return clamp((REL_DIM_POLARITY[dimension] ?? 0) * 0.6 + lex * 0.7, -1, 1, 0);
   };
-  const sideKeyOf = (name, ignored) => (String(name || '') === PERSONA_KEY || ignored.has(normalizeKey(name)) ? PERSONA_KEY : entityKey(name));
-  const relationBase = (state, aKey, bKey, ignored) => {
+  const sideKeyOf = (name, ignored, persona = null) => (String(name || '') === PERSONA_KEY || isPersonaKey(name, persona) || ignored.has(normalizeKey(name)) ? PERSONA_KEY : entityKey(name));
+  const relationBase = (state, aKey, bKey, ignored, persona = null) => {
+    const aNorm = isPersonaKey(aKey, persona) ? PERSONA_KEY : aKey;
+    const bNorm = isPersonaKey(bKey, persona) ? PERSONA_KEY : bKey;
     const records = Object.values(state.relations || {})
-      .filter(r => sideKeyOf(r.from, ignored) === aKey && sideKeyOf(r.to, ignored) === bKey)
+      .filter(r => sideKeyOf(r.from, ignored, persona) === aNorm && sideKeyOf(r.to, ignored, persona) === bNorm)
       .sort((x, y) => Number(y.turnIdx || 0) - Number(x.turnIdx || 0));
-    if (aKey === PERSONA_KEY) {
-      const found = relsimPairOf(state, bKey);
+    if (aNorm !== PERSONA_KEY && bNorm === PERSONA_KEY) {
+      const found = relsimPairOf(state, aNorm, persona);
       if (found) {
         const pr = found.pair;
         return { score: Math.round((Number(pr.affinity ?? 45) - 50) * 2), trust: Number(pr.trust ?? 45), tension: Number(pr.tension ?? 20), stage: pr.stage || 'stranger', source: 'relsim', records, pair: pr, pairKey: found.pairKey };
@@ -2738,30 +5121,34 @@
     }
     return { score: 0, trust: null, tension: null, stage: '', source: 'none', records };
   };
-  const relationGauge = (state, edits, aKey, bKey, ignored) => {
-    const base = relationBase(state, aKey, bKey, ignored);
-    const off = edits?.relations?.[`${aKey}->${bKey}`] || null;
+  const relationGauge = (state, edits, aKey, bKey, ignored, persona = null) => {
+    const aNorm = isPersonaKey(aKey, persona) ? PERSONA_KEY : aKey;
+    const bNorm = isPersonaKey(bKey, persona) ? PERSONA_KEY : bKey;
+    const base = relationBase(state, aNorm, bNorm, ignored, persona);
+    const off = edits?.relations?.[`${aNorm}->${bNorm}`] || (persona?.key ? (edits?.relations?.[`${aKey}->${bKey}`] || null) : null);
     const score = Math.round(clamp(base.score + Number(off?.offset || 0), -100, 100, 0));
     const trust = base.trust == null && off?.trustOffset == null ? null : Math.round(clamp((base.trust ?? 50) + Number(off?.trustOffset || 0), 0, 100, 50));
     const tension = base.tension == null && off?.tensionOffset == null ? null : Math.round(clamp((base.tension ?? 20) + Number(off?.tensionOffset || 0), 0, 100, 20));
     const offsetEdited = Boolean(off && (off.offset || off.trustOffset != null || off.tensionOffset != null));
     return { ...base, score, trust, tension, label: scaleLabel('relation', score), offsetEdited, edited: offsetEdited || isUserHeld(base.pair), hasData: base.source !== 'none' || Boolean(off) };
   };
-  const setRelationOp = (state, edits, aKey, bKey, metric, value, ignored, turnIdx) => {
-    if (!aKey || !bKey || aKey === bKey) return { ok: false, reason: 'pair' };
+  const setRelationOp = (state, edits, aKey, bKey, metric, value, ignored, turnIdx, persona = null) => {
+    const aNorm = isPersonaKey(aKey, persona) ? PERSONA_KEY : aKey;
+    const bNorm = isPersonaKey(bKey, persona) ? PERSONA_KEY : bKey;
+    if (!aNorm || !bNorm || aNorm === bNorm) return { ok: false, reason: 'pair' };
     const eff = effectiveState(state, edits);
-    const nameOf = (k) => (k === PERSONA_KEY ? PERSONA_LABEL : (eff.entities[k]?.name || edits.pins[k]?.name || k));
-    if (aKey === PERSONA_KEY) {
+    const nameOf = (k) => (k === PERSONA_KEY ? (persona?.label || PERSONA_LABEL) : (eff.entities[k]?.name || edits.pins[k]?.name || k));
+    if (aNorm !== PERSONA_KEY && bNorm === PERSONA_KEY) {
       const patch = metric === 'score'
         ? { affinity: Math.round(clamp(value, -100, 100, 0) / 2 + 50) }
         : (metric === 'stage' ? { stage: String(value) } : { [metric === 'tension' ? 'tension' : 'trust']: clamp(value, 0, 100, 50) });
-      timelineOp(state, edits, { kind: 'relsim', key: bKey, name: nameOf(bKey), patch }, turnIdx);
+      timelineOp(state, edits, { kind: 'relsim', key: aNorm, name: nameOf(aNorm), patch }, turnIdx, [], null, persona);
       return { ok: true };
     }
     if (metric === 'stage') return { ok: false, reason: 'stage_is_persona_only' };
-    const base = relationBase(eff, aKey, bKey, ignored);
-    const k = `${aKey}->${bKey}`;
-    const cur = { ...(edits.relations[k] || {}), from: nameOf(aKey), to: nameOf(bKey), at: now() };
+    const base = relationBase(eff, aNorm, bNorm, ignored, persona);
+    const k = `${aNorm}->${bNorm}`;
+    const cur = { ...(edits.relations[k] || {}), from: nameOf(aNorm), to: nameOf(bNorm), at: now() };
     if (metric === 'score') cur.offset = Math.round(clamp(value, -100, 100, 0) - base.score);
     else if (metric === 'trust') cur.trustOffset = Math.round(clamp(value, 0, 100, 50) - (base.trust ?? 50));
     else if (metric === 'tension') cur.tensionOffset = Math.round(clamp(value, 0, 100, 20) - (base.tension ?? 20));
@@ -2770,51 +5157,70 @@
   };
 
   // Who the character relates to: packet relations, shared scenes, the relsim pair, bond cards and user-added gauges.
-  const counterpartsOf = (state, edits, e, ignored, cards = null) => {
+  const counterpartsOf = (state, edits, e, ignored, cards = null, persona = null) => {
     const map = new Map();
+    const viewingPersona = isPersonaKey(e.key, persona);
+    const matchesSelf = (k) => (viewingPersona ? isPersonaKey(k, persona) : k === e.key);
     const touch = (k, t = 0) => {
-      if (!k || k === e.key) return null;
-      const cur = map.get(k) || { key: k, last: 0, together: 0, lastTogether: 0 };
+      if (!k || matchesSelf(k)) return null;
+      const normK = isPersonaKey(k, persona) ? PERSONA_KEY : k;
+      if (viewingPersona && normK === PERSONA_KEY) return null;
+      const cur = map.get(normK) || { key: normK, last: 0, together: 0, lastTogether: 0 };
       cur.last = Math.max(cur.last, Number(t || 0));
-      map.set(k, cur);
+      map.set(normK, cur);
       return cur;
     };
     Object.values(state.relations || {}).forEach((r) => {
-      const a = sideKeyOf(r.from, ignored);
-      const b = sideKeyOf(r.to, ignored);
-      if (a === e.key) touch(b, r.turnIdx);
-      else if (b === e.key) touch(a, r.turnIdx);
+      const a = sideKeyOf(r.from, ignored, persona);
+      const b = sideKeyOf(r.to, ignored, persona);
+      if (matchesSelf(a)) touch(b, r.turnIdx);
+      else if (matchesSelf(b)) touch(a, r.turnIdx);
     });
     Object.values(state.copresence || {}).forEach((c) => {
-      if (c.a !== e.key && c.b !== e.key) return;
-      const cur = touch(c.a === e.key ? c.b : c.a, c.lastTurn);
+      if (!matchesSelf(c.a) && !matchesSelf(c.b)) return;
+      const other = matchesSelf(c.a) ? c.b : c.a;
+      const cur = touch(other, c.lastTurn);
       if (cur) { cur.together = Number(c.count || 0); cur.lastTogether = Number(c.lastTurn || 0); }
     });
-    const rp = relsimPairOf(state, e.key);
-    if (rp) touch(PERSONA_KEY, rp.pair.lastUpdatedTurn);
-    if (ensureArray(cards?.bondCards).some(c => entityKey(c?.to) === e.key)) touch(PERSONA_KEY, 0);
+    if (viewingPersona) {
+      Object.values(state?.reader?.gauges?.relsim?.pairs || {}).forEach((pr) => {
+        const toK = entityKey(pr?.to || '');
+        if (toK && toK !== persona?.key) touch(toK, pr.lastUpdatedTurn);
+      });
+      ensureArray(cards?.bondCards).forEach((c) => {
+        const toK = entityKey(c?.to || '');
+        if (toK && toK !== persona?.key) touch(toK, 0);
+      });
+    } else {
+      const rp = relsimPairOf(state, e.key, persona);
+      if (rp) touch(PERSONA_KEY, rp.pair.lastUpdatedTurn);
+      if (ensureArray(cards?.bondCards).some(c => entityKey(c?.to) === e.key)) touch(PERSONA_KEY, 0);
+    }
     Object.keys(edits?.relations || {}).forEach((rk) => {
       const [a, b] = rk.split('->');
-      if (a === e.key) touch(b, state.meta?.lastTurnIdx);
-      else if (b === e.key) touch(a, state.meta?.lastTurnIdx);
+      if (matchesSelf(a)) touch(b, state.meta?.lastTurnIdx);
+      else if (matchesSelf(b)) touch(a, state.meta?.lastTurnIdx);
     });
+    const personaName = persona?.displayLabel || PERSONA_LABEL;
     return [...map.values()]
-      .filter(c => c.key === PERSONA_KEY || state.entities[c.key])
-      .map(c => ({ ...c, name: c.key === PERSONA_KEY ? PERSONA_LABEL : state.entities[c.key].name }))
+      .filter(c => c.key === PERSONA_KEY || (state.entities[c.key] && !isPersonaKey(c.key, persona)))
+      .map(c => ({ ...c, name: c.key === PERSONA_KEY ? personaName : state.entities[c.key].name }))
       .sort((a, b) => ((a.key === PERSONA_KEY ? 0 : 1) - (b.key === PERSONA_KEY ? 0 : 1)) || (b.last - a.last) || (b.together - a.together));
   };
-  const relationFocusOf = (state, edits, e, ignored, limit = 3) => {
+  const relationFocusOf = (state, edits, e, ignored, limit = 3, persona = null) => {
     const lines = [];
-    counterpartsOf(state, edits, e, ignored).forEach((c) => {
+    const pLabel = persona?.label || PERSONA_LABEL;
+    counterpartsOf(state, edits, e, ignored, null, persona).forEach((c) => {
       if (lines.length >= limit) return;
-      const g = relationGauge(state, edits, e.key, c.key, ignored);
+      const targetName = c.key === PERSONA_KEY ? pLabel : c.name;
+      const g = relationGauge(state, edits, e.key, c.key, ignored, persona);
       if (g.hasData) {
         const ev = g.records[0];
-        lines.push(`${e.name} -> ${c.name}: ${g.label} (${signedNum(g.score)})${g.trust != null ? `, trust ${g.trust}` : ''}${g.tension != null && g.tension >= 50 ? `, tension ${g.tension}` : ''}${ev ? ` — ${ev.dimension}: ${compactText(ev.value, 70)}` : ''}`);
+        lines.push(`${e.name} -> ${targetName}: ${g.label} (${signedNum(g.score)})${g.trust != null ? `, trust ${g.trust}` : ''}${g.tension != null && g.tension >= 50 ? `, tension ${g.tension}` : ''}${g.stage ? `, stage ${RELSIM_STAGE_KO[g.stage] || g.stage}` : ''}${ev ? ` — ${ev.dimension}: ${compactText(ev.value, 70)}` : ''}`);
       }
       if (c.key === PERSONA_KEY && lines.length < limit) {
-        const pg = relationGauge(state, edits, PERSONA_KEY, e.key, ignored);
-        if (pg.source === 'relsim' || pg.offsetEdited) lines.push(`${PERSONA_LABEL} -> ${e.name}: ${pg.label} (${signedNum(pg.score)})${pg.stage ? `, stage ${RELSIM_STAGE_KO[pg.stage] || pg.stage}` : ''}`);
+        const pg = relationGauge(state, edits, PERSONA_KEY, e.key, ignored, persona);
+        if (pg.source === 'packet' || pg.offsetEdited) lines.push(`${pLabel} -> ${e.name}: ${pg.label} (${signedNum(pg.score)})`);
       }
     });
     return lines;
@@ -2889,8 +5295,18 @@
 .ec-hint-inline{font-weight:400;font-size:11.5px;color:#6b7386}
 .ec-muted{font-size:12px;color:#6b7386}
 .ec-ul{margin:0;padding-left:18px;font-size:13px;line-height:1.65}
-.ec-kv{display:grid;grid-template-columns:minmax(80px,30%) 1fr auto;gap:4px 10px;font-size:13px;align-items:baseline}
-.ec-kv>.k{color:#9aa2b3;overflow-wrap:anywhere}.ec-kv>.v{overflow-wrap:anywhere}.ec-kv>.m{font-size:11px;color:#525a6b;white-space:nowrap}
+.ec-kv{display:grid;grid-template-columns:minmax(80px,30%) minmax(0,1fr) auto;gap:4px 10px;font-size:13px;align-items:baseline}
+.ec-kv>.k{color:#9aa2b3;overflow-wrap:anywhere}.ec-kv>.v{overflow-wrap:anywhere;min-width:0}.ec-kv>.m{font-size:11px;color:#525a6b;white-space:nowrap}
+.ec-attrs{display:flex;flex-direction:column;gap:6px;container-type:inline-size}
+.ec-attr{--g:#7d8597;display:grid;grid-template-columns:minmax(64px,7.5em) minmax(0,1fr) auto;gap:3px 12px;align-items:baseline;padding:8px 10px 8px 11px;border:1px solid #232836;border-left:3px solid var(--g);border-radius:9px;background:#11151d}
+.ec-attr[data-g="mind"]{--g:#f472b6}.ec-attr[data-g="body"]{--g:#38bdf8}.ec-attr[data-g="bond"]{--g:#34d399}
+.ec-attr[data-g="look"]{--g:#fbbf24}.ec-attr[data-g="will"]{--g:#a78bfa}.ec-attr[data-g="place"]{--g:#2dd4bf}
+.ec-attr-k{font-size:12px;font-weight:650;color:var(--g);overflow-wrap:anywhere;line-height:1.45}
+.ec-attr-v{font-size:13px;line-height:1.55;color:#e3e6ed;overflow-wrap:anywhere;min-width:0}
+.ec-attr-m{display:flex;align-items:center;gap:4px;font-size:11px;color:#6b7386;white-space:nowrap;font-variant-numeric:tabular-nums}
+.ec-attr.is-user{background:#151a14;border-color:#2b3324;border-left-color:var(--g)}
+.ec-attr-user{padding:0 6px;border-radius:6px;background:rgba(250,204,21,.12);color:#facc15;font-size:10.5px}
+@container (max-width:420px){.ec-attr{grid-template-columns:minmax(0,1fr) auto}.ec-attr-v{grid-column:1/-1;grid-row:2}}
 .ec-read{display:flex;flex-direction:column;gap:2px;padding:7px 0;border-top:1px dashed #232836;font-size:12.5px}
 .ec-read b{font-weight:600;color:#d5dae4}.ec-read span{color:#9aa2b3}
 .ec-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
@@ -2955,20 +5371,23 @@
     return `<div class="ext-gauge${g.bipolar ? ' is-bipolar' : ''}${input ? ' is-editable' : ''}" data-ext-gauge-box data-ext-gauge-fmt="${escHtml(fmt)}"${scale ? ` data-ext-scale="${escHtml(JSON.stringify(scale))}"` : ''} style="--pct:${pct.toFixed(1)}%;--tone:${escHtml(tone)}"><div class="ext-gauge-top">${top}</div>${g.noBar ? '' : `<div class="ext-gauge-track"><div class="ext-gauge-fill"></div>${input}</div>`}${ends}${g.sub ? `<div class="ext-gauge-sub">${g.sub}</div>` : ''}</div>`;
   };
 
-  const FIELD_LABELS = Object.freeze({ location: '위치', mood: '기분', health: '컨디션', coreMind: '핵심 심리', psyche: '현재 심리', selfNarrative: '자기 서사', persona: '겉모습 · 페르소나', voice: '말투', desire: '욕망', fear: '두려움', wound: '상처', mask: '가면', bond: '유대', fixation: '집착', goals: '목표', locks: '연속성 고정점' });
+  const FIELD_LABELS = Object.freeze({ gender: '성별', location: '위치', mood: '기분', health: '컨디션', coreMind: '핵심 심리', psyche: '현재 심리', selfNarrative: '자기 서사', persona: '겉모습 · 페르소나', voice: '말투', desire: '욕망', fear: '두려움', wound: '상처', mask: '가면', bond: '유대', fixation: '집착', goals: '목표', locks: '연속성 고정점' });
   const BRANCH_HINTS = Object.freeze({ desire: '무엇을 원하나', fear: '무엇을 피하나', wound: '무엇에 다쳤나', mask: '무엇을 숨기나', bond: '누구에게 묶였나', fixation: '무엇을 놓지 못하나' });
   const CARD_TYPES = Object.freeze({
     bodyCards: { icon: '🩺', label: '체질 카드', nameField: 'name', hint: '체질·주기 같은 몸의 기준값', fields: [['constitution', '체질', 'text'], ['cycleLengthDays', '주기 (일)', 'number'], ['periodDurationDays', '월경 기간 (일)', 'number'], ['baselineNotes', '기본 메모', 'area']] },
-    bondCards: { icon: '💞', label: '유대 카드', nameField: 'to', hint: '주인공과의 관계 단계·톤의 기준값', fields: [['stage', '관계 단계', 'stage'], ['tone', '톤', 'tone'], ['notes', '메모', 'area']] },
-    intimacyCards: { icon: '💕', label: '친밀 카드', nameField: 'name', hint: '친밀 장면의 선호와 경계', fields: [['gender', '성별', 'text'], ['preferences', '선호', 'area'], ['boundaries', '경계', 'area']] }
+    bondCards: { icon: '💞', label: '유대 카드', nameField: 'to', hint: '주인공과의 관계 단계·복합 결·금지선', fields: [['stage', '관계 단계', 'stage'], ['tone', '톤', 'tone'], ['tones', '복합 결 (예: 애증, 집착)', 'text'], ['limits', '금지선 (예: 육체 진전 없음)', 'text'], ['notes', '메모', 'area']] },
+    npcDispositions: { icon: '🧭', label: 'NPC 반응 경향성', nameField: 'name', hint: '페르소나를 향한 NPC 태도의 고정 방향 (장면으로 풀리지 않음)', fields: [['level', '반응 단계', 'disposition'], ['note', '연출 참고 메모', 'area']] },
+    relsimProfiles: { icon: '💌', label: '연애 선호 · 기념일', nameField: 'name', hint: '연애 방식·공개 범위·첫 연애일·서운함 표현', fields: [['loveStyle', '연애 방식', 'loveStyle'], ['disclosure', '공개 범위', 'disclosure'], ['datingSince', '첫 연애일 (예: 3월 1일)', 'text'], ['likedDates', '선호 장소·데이트', 'text'], ['dislikedDates', '비선호 장소·상황', 'text'], ['sulkStyle', '서운함 표현 (로어 근거)', 'area']] },
+    intimacyCards: { icon: '💕', label: '친밀 카드', nameField: 'name', hint: '성별·성욕·성감대/둔감대·체위 선호와 경계', fields: [['gender', '성별', 'gender'], ['baseLibido', '기본 성욕 (0~100)', 'number'], ['sensitiveZones', '성감대 (예: 유두, 목덜미)', 'text'], ['dullZones', '둔감대', 'text'], ['likedPositions', '선호 체위', 'text'], ['dislikedPositions', '기피 체위', 'text'], ['stagePrefs', '전희·성교·후희 선호', 'area'], ['preferences', '기타 선호', 'area'], ['boundaries', '경계', 'area']] }
   });
+  const GENDER_OPTIONS = Object.freeze([['', '미지정'], ['female', '여성'], ['male', '남성']]);
   const TONE_OPTIONS = Object.freeze([['', '보통'], ['warm', '따뜻함'], ['cold', '차가움']]);
-  const SECTIONS = Object.freeze([['profile', '🧠 인물 정보'], ['relations', '🤝 관계'], ['domains', '🔎 6대 도메인 판독'], ['gauges', '📊 게이지'], ['cards', '🗂 카드']]);
-  const TAB_ALIASES = Object.freeze({ entities: 'profile', profile: 'profile', relations: 'relations', readings: 'domains', domains: 'domains', gauges: 'gauges', cards: 'cards' });
+  const SECTIONS = Object.freeze([['profile', '🧠 인물 정보'], ['relations', '🤝 관계'], ['gauges', '📊 판독 · 게이지'], ['cards', '🗂 카드']]);
+  const TAB_ALIASES = Object.freeze({ entities: 'profile', profile: 'profile', relations: 'relations', readings: 'gauges', domains: 'gauges', gauges: 'gauges', cards: 'cards' });
   const SCENE_KEY = '__scene__';
   const avColor = (name) => `hsl(${fnv1a32(String(name || '')) % 360} 62% 70%)`;
   const avHtml = (name, cls = '') => `<span class="ec-av${cls}" style="--av:${avColor(name)}">${escHtml(Array.from(String(name || '?').trim())[0] || '?')}</span>`;
-  const relsimActKo = (act) => (RELSIM_ACT_PATTERNS.find(([k]) => k === act) || [])[2] || act || '';
+  const relsimActKo = (act) => ({ coercion: '강압·충돌', conflict: '갈등·적대' }[act]) || (RELSIM_ACT_PATTERNS.find(([k]) => k === act) || [])[2] || act || '';
 
   const stateMarksOf = (edits, e) => {
     const marks = {};
@@ -2983,11 +5402,12 @@
   };
   const fieldsOf = (e) => {
     const custom = e.custom && typeof e.custom === 'object' ? e.custom : {};
+    const customLabels = new Set(Object.keys(custom).map(canonAspect));
     const auto = Object.entries(e.attributes || {})
-      .filter(([k]) => !Object.prototype.hasOwnProperty.call(custom, k))
+      .filter(([k]) => !Object.prototype.hasOwnProperty.call(custom, k) && !customLabels.has(canonAspect(k)))
       .sort((a, b) => Number(b[1]?.turnIdx || 0) - Number(a[1]?.turnIdx || 0))
-      .map(([k, v]) => ({ key: k, value: textOf(v?.value || ''), source: 'auto', turnIdx: Number(v?.turnIdx || 0) }));
-    return [...Object.entries(custom).map(([k, v]) => ({ key: k, value: String(v), source: 'user' })), ...auto];
+      .map(([k, v]) => ({ key: k, value: textOf(v?.value || ''), source: 'auto', turnIdx: Number(v?.turnIdx || 0), group: aspectGroupOf(k) }));
+    return [...Object.entries(custom).map(([k, v]) => ({ key: k, value: String(v), source: 'user', group: aspectGroupOf(k) })), ...auto];
   };
   const fieldValuesOf = (e) => {
     const p = e.profile || {};
@@ -3055,9 +5475,102 @@
       await sdk.storage.setItem(EDITS_KEY, edits, scopeId);
       return out;
     });
-    const viewOf = async (scopeId) => {
-      const [raw, edits] = await Promise.all([load(scopeId), loadEdits(scopeId)]);
-      return { raw, edits, st: effectiveState(raw, edits) };
+    const hostPersonaCache = { at: 0, scopeId: '', name: '' };
+    const detectHostPersonaName = async (scopeId = '', scopeHint = '') => {
+      const hint = textOf(scopeHint);
+      if (hint && !DEFAULT_IGNORED.includes(entityKey(hint))) {
+        hostPersonaCache.at = now();
+        hostPersonaCache.scopeId = scopeId;
+        hostPersonaCache.name = hint;
+        return hint;
+      }
+      if (hostPersonaCache.name && hostPersonaCache.scopeId === scopeId && (now() - hostPersonaCache.at) < 4000) {
+        return hostPersonaCache.name;
+      }
+      let detected = '';
+      try {
+        const sc = await sdk.memory.getScope().catch(() => null);
+        if (sc?.personaName) detected = textOf(sc.personaName);
+      } catch (_) {}
+      if (!detected) {
+        try {
+          const api = getHostApi();
+          if (api && typeof api.getDatabase === 'function') {
+            const db = await api.getDatabase(['username', 'personas', 'selectedPersona']);
+            if (db && typeof db === 'object') {
+              const personas = ensureArray(db.personas);
+              let bindId = '';
+              try {
+                const ci = typeof api.getCurrentCharacterIndex === 'function' ? await api.getCurrentCharacterIndex().catch(() => 0) : 0;
+                const ch = typeof api.getCharacterFromIndex === 'function'
+                  ? await api.getCharacterFromIndex(ci).catch(() => null)
+                  : (typeof api.getCharacter === 'function' ? await api.getCharacter().catch(() => null) : null);
+                const chi = typeof api.getCurrentChatIndex === 'function' ? await api.getCurrentChatIndex().catch(() => Number(ch?.chatPage || 0)) : Number(ch?.chatPage || 0);
+                const chatObj = typeof api.getChatFromIndex === 'function' ? await api.getChatFromIndex(ci, chi).catch(() => null) : ch?.chats?.[chi];
+                bindId = textOf(chatObj?.bindedPersona || '');
+              } catch (_) {}
+              if (bindId) {
+                const bound = personas.find(p => p && textOf(p.id) === bindId);
+                if (bound?.name) detected = textOf(bound.name);
+              }
+              if (!detected && personas.length) {
+                const sel = Number(db.selectedPersona);
+                if (Number.isInteger(sel) && sel >= 0 && personas[sel]?.name) detected = textOf(personas[sel].name);
+              }
+              if (!detected && db.username) detected = textOf(db.username);
+            }
+          }
+        } catch (_) {}
+      }
+      const k = entityKey(detected);
+      if (!k || DEFAULT_IGNORED.includes(k)) detected = '';
+      hostPersonaCache.at = detected ? now() : 0;
+      hostPersonaCache.scopeId = scopeId;
+      hostPersonaCache.name = detected;
+      return detected;
+    };
+    const personaFor = async (scopeId, state, edits, scopeHint = '') => {
+      const cfg = settings();
+      if (textOf(edits?.personaName) || edits?.personaCleared || textOf(cfg.personaName)) {
+        return resolvePersona(state, edits, cfg, '');
+      }
+      const detected = textOf(scopeHint) || await detectHostPersonaName(scopeId, scopeHint);
+      return resolvePersona(state, edits, cfg, detected);
+    };
+    const syncPersonaGenderFromLore = (state, edits, persona, loreEntries = [], cards = null) => {
+      if (!persona?.key || edits?.pins?.[persona.key]?.gender) return;
+      const manuallyGenderEdited = ensureArray(edits?.timeline).some(x => x.kind === 'intimacy' && entityKey(x.name || x.key) === persona.key && x.patch?.gender !== undefined);
+      const ent = state.entities[persona.key] || null;
+      const gLore = genderLoreForEntity(persona.name, loreEntries, ent, cards, true);
+      if (!gLore) return;
+      const cardGender = inferEntityGender(ent, '', cards, gLore, false, { isPersona: true });
+      if (!cardGender) return;
+      const applyMaleCleanup = (g) => {
+        if (ent && g !== ent.gender) ent.gender = g;
+        const rs = state.reader?.gauges;
+        if (!rs) return;
+        const pLower = persona.name.toLowerCase();
+        for (const kind of ['intimacy', 'body']) {
+          const map = rs[kind];
+          if (!map || typeof map !== 'object') continue;
+          const rk = Object.keys(map).find(k => entityKey(map[k]?.name || k) === persona.key) || pLower;
+          const row = map[rk];
+          if (!row) continue;
+          row.gender = g;
+          if (g === 'male') {
+            if (kind === 'body') { row.period = { active: false, day: 0, startedTurn: 0 }; row.cycle = null; }
+            if (kind === 'intimacy') { row.lubrication = 0; row.climax = 0; row.climaxTriggered = false; row.climaxPending = false; }
+          }
+          if (kind === 'intimacy') row.impulsePlan = null;
+        }
+      };
+      if (!manuallyGenderEdited) applyMaleCleanup(cardGender);
+    };
+    const viewOf = async (scopeId, scopeHint = '') => {
+      const [raw, edits, loreEntries, cards] = await Promise.all([load(scopeId), loadEdits(scopeId), loadLoreIndex(), loadCards(scopeId)]);
+      const persona = await personaFor(scopeId, raw, edits, scopeHint);
+      syncPersonaGenderFromLore(raw, edits, persona, loreEntries, cards);
+      return { raw, edits, st: effectiveState(raw, edits), persona };
     };
 
     const loadCards = async (scopeId) => {
@@ -3071,40 +5584,116 @@
       return next;
     };
 
+    const loreCache = { at: 0, entries: [], sig: '' };
+    const loadLoreIndex = async () => {
+      const entries = [];
+      let sig = '';
+      try {
+        const api = getHostApi();
+        if (!api) return [];
+        const ci = typeof api.getCurrentCharacterIndex === 'function' ? await api.getCurrentCharacterIndex().catch(() => 0) : 0;
+        const ch = typeof api.getCharacterFromIndex === 'function'
+          ? await api.getCharacterFromIndex(ci).catch(() => null)
+          : (typeof api.getCharacter === 'function' ? await api.getCharacter().catch(() => null) : null);
+        const chi = typeof api.getCurrentChatIndex === 'function' ? await api.getCurrentChatIndex().catch(() => Number(ch?.chatPage || 0)) : Number(ch?.chatPage || 0);
+        const chatObj = ch ? (typeof api.getChatFromIndex === 'function' ? await api.getChatFromIndex(ci, chi).catch(() => null) : ch.chats?.[chi]) : null;
+        if (typeof api.getDatabase === 'function') {
+          const db = await api.getDatabase(['username', 'personas', 'selectedPersona', 'userNote', 'personaPrompt']).catch(() => null);
+          if (db && typeof db === 'object') {
+            const personas = ensureArray(db.personas);
+            const bindId = textOf(chatObj?.bindedPersona || '');
+            let activeP = bindId ? personas.find(p => p && textOf(p.id) === bindId) : null;
+            if (!activeP && personas.length) {
+              const sel = Number(db.selectedPersona);
+              if (Number.isInteger(sel) && sel >= 0) activeP = personas[sel] || null;
+            }
+            const pName = textOf(activeP?.name || db.username || '');
+            const pChunks = uniqueTexts([
+              activeP?.personaPrompt, activeP?.note, activeP?.description, activeP?.prompt,
+              db.personaPrompt, db.userNote
+            ].map(textOf), 8);
+            sig = `${pName}:${pChunks.join('|').length}`;
+            if (loreCache.entries.length && loreCache.sig === sig && (now() - loreCache.at) < 15000) {
+              return loreCache.entries;
+            }
+            if (pChunks.length) {
+              entries.push({
+                key: pName,
+                comment: `${pName || '주인공'} 페르소나 카드`,
+                content: pChunks.join('\n'),
+                charName: pName,
+                isPersona: true,
+                alwaysActive: false
+              });
+            }
+          }
+        }
+        if (ch) {
+          const charName = textOf(ch.name || '');
+          const pushRaw = (list) => {
+            for (const item of ensureArray(list)) {
+              const content = textOf(item?.content || '');
+              if (!content) continue;
+              entries.push({ key: textOf(item?.key || ''), comment: textOf(item?.comment || ''), content, charName, alwaysActive: Boolean(item?.alwaysActive) });
+            }
+          };
+          if (ch.description) entries.push({ key: charName, comment: `${charName} 설정`, content: textOf(ch.description), charName, alwaysActive: false });
+          if (ch.personality) entries.push({ key: charName, comment: `${charName} 성격`, content: textOf(ch.personality), charName, alwaysActive: false });
+          if (ch.scenario) entries.push({ key: charName, comment: '시나리오', content: textOf(ch.scenario), charName, alwaysActive: false });
+          pushRaw(ch.globalLore);
+          pushRaw(ch.lorebook);
+          pushRaw(chatObj?.localLore);
+        }
+      } catch (_) {}
+      loreCache.at = now();
+      loreCache.sig = sig;
+      loreCache.entries = entries.slice(0, 64);
+      return loreCache.entries;
+    };
+
     // Re-derive tracked state & 6-domain readings from the core's active turns.
     // AI profiles, locks and cards survive; user timeline edits are replayed at the turn they were made.
-    const rebuild = async (scopeId) => {
-      const [turns, cards] = await Promise.all([
+    const rebuild = async (scopeId, scopeHint = '') => {
+      const [turns, cards, loreEntries, detected] = await Promise.all([
         sdk.memory.getTurns({ scopeId, limit: 400 }).catch(() => []),
-        loadCards(scopeId)
+        loadCards(scopeId),
+        loadLoreIndex(),
+        detectHostPersonaName(scopeId, scopeHint)
       ]);
       const cfg = settings();
       return mutateEdits(scopeId, (state, edits) => {
-        const keep = new Map(Object.values(state.entities).map(e => [e.key, { profile: e.profile, locks: e.locks }]));
+        const persona = resolvePersona(state, edits, cfg, detected);
+        const keep = new Map(Object.values(state.entities).map(e => [e.key, { profile: e.profile, locks: e.locks, gender: e.gender }]));
         const meta = state.meta;
         const fresh = emptyState(scopeId);
-        fresh.meta = { ...fresh.meta, aiRuns: meta.aiRuns, lastAiTurn: meta.lastAiTurn, lastAiAt: meta.lastAiAt };
+        fresh.meta = { ...fresh.meta, personaName: detected || meta.personaName || '', aiRuns: meta.aiRuns, lastAiTurn: meta.lastAiTurn, lastAiAt: meta.lastAiAt };
         Object.assign(state, fresh);
         const timeline = edits.timeline.slice().sort((a, b) => (Number(a.turnIdx || 0) - Number(b.turnIdx || 0)) || (Number(a.seq || 0) - Number(b.seq || 0)));
         let ti = 0;
         const replayUpTo = (t) => {
           while (ti < timeline.length && Number(timeline[ti].turnIdx || 0) <= t) {
             const edit = timeline[ti];
-            applyTimelineEdit(state, edit);
-            refreshReadingsFor(state, edit.kind, edit.name || edit.key, edit.key);
+            applyTimelineEdit(state, edit, loreEntries, cards, persona);
+            refreshReadingsFor(state, edit.kind, edit.name || edit.key, edit.key, persona);
             ti += 1;
           }
         };
         ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx).forEach((t) => {
-          ingestTurn(state, t, cfg);
-          if (cfg.readerEnabled !== false) runReaderDomains(state, t, cards, null, null, cfg);
+          ingestTurn(state, t, cfg, persona);
+          if (cfg.readerEnabled !== false) runReaderDomains(state, t, cards, null, null, cfg, loreEntries, persona);
           replayUpTo(t.turnIdx);
         });
         replayUpTo(Infinity);
+        prunePersonaSelfRelSim(state, persona);
         Object.values(state.entities).forEach((e) => {
           const prev = keep.get(e.key);
-          if (prev) { e.profile = prev.profile || null; e.locks = uniqueTexts(prev.locks, LIMITS.locks); }
+          if (prev) {
+            e.profile = prev.profile || null;
+            e.locks = uniqueTexts(prev.locks, LIMITS.locks);
+            if (!e.gender && prev.gender && !isPersonaKey(e.key, persona)) e.gender = prev.gender;
+          }
         });
+        syncPersonaGenderFromLore(state, edits, persona, loreEntries, cards);
         return { ok: true, scopeId, turns: ensureArray(turns).length, entities: Object.keys(state.entities).length, replayedEdits: ti };
       });
     };
@@ -3113,28 +5702,101 @@
       const cfg = settings();
       if (stopped || cfg.enabled === false) return { ok: false, reason: 'disabled' };
       if (!opts.force && cfg.aiAnalysis !== true) return { ok: true, skipped: 'ai-off' };
-      const { raw: before, st: eff } = await viewOf(scopeId);
+      const { raw: before, st: eff, persona } = await viewOf(scopeId);
       const interval = Math.max(1, Number(cfg.aiInterval || 4));
       if (!opts.force && before.meta.lastAiAt && (before.meta.lastTurnIdx - before.meta.lastAiTurn) < interval) return { ok: true, skipped: 'interval' };
-      const focus = selectFocusEntities(eff, { ...cfg, maxPromptEntities: cfg.aiMaxEntities || 3 }, '');
+      const focus = selectFocusEntities(eff, { ...cfg, maxPromptEntities: cfg.aiMaxEntities || 4 }, '', persona);
       if (!focus.length) return { ok: true, skipped: 'no-entities' };
-      const turns = (await sdk.memory.getTurns({ scopeId, limit: 24 }).catch(() => [])).map(turnViewOf);
-      const user = [
+      const turns = (await sdk.memory.getTurns({ scopeId, limit: 60 }).catch(() => [])).map(turnViewOf);
+      const buildUser = (chunk) => [
         `Turn: ${before.meta.lastTurnIdx}`,
         before.meta.lastLoc ? `Current Scene: ${before.meta.lastLoc}` : '',
-        `Characters to profile: ${focus.map(e => e.name).join(', ')}`,
-        focus.map(e => evidenceOf(eff, e, turns)).join('\n\n')
+        `Characters to profile: ${chunk.map(e => e.name).join(', ')}`,
+        chunk.map(e => evidenceOf(eff, e, turns)).join('\n\n')
       ].filter(Boolean).join('\n\n');
-      const res = await sdk.llm.call(ENTITY_ANALYSIS_SYSTEM, user, { maxTokens: 1400, label: 'entity-core:profile', domain: 'entityCore', title: `인물 프로필 분석 · ${focus.map(e => e.name).join(', ')}` });
-      const parsed = parseLooseJson(res?.content ?? res?.text ?? res);
-      if (!parsed) throw new Error('profile: model did not return JSON');
+      const BATCH_SIZE = 3;
+      const chunks = [];
+      for (let i = 0; i < focus.length; i += BATCH_SIZE) {
+        chunks.push(focus.slice(i, i + BATCH_SIZE));
+      }
+      const allEntities = [];
+      let sawNonEmpty = false;
+      let sawValidJson = false;
+      let stillTruncated = false;
+      for (const chunk of chunks) {
+        if (stopped) break;
+        const res = await sdk.llm.call(ENTITY_ANALYSIS_SYSTEM, buildUser(chunk), {
+          maxTokens: profileTokenBudget(chunk.length),
+          stripThinkingTags: true,
+          label: 'entity-core:profile',
+          domain: 'entityCore',
+          title: `인물 프로필 분석 · ${chunk.map(e => e.name).join(', ')}`
+        });
+        if (res && typeof res === 'object' && res.skipped) {
+          const reason = /not configured/i.test(String(res.reason || '')) ? '본체 AI 연결이 설정되지 않았습니다' : `AI 호출이 건너뛰어졌습니다 (${textOf(res.reason) || '이유 없음'})`;
+          await mutate(scopeId, (st) => { st.meta.lastError = `프로필 분석: ${reason}`; });
+          return { ok: false, skipped: 'no-ai', reason };
+        }
+        const content = typeof res === 'string' ? res : String(res?.content ?? res?.text ?? '');
+        if (content.trim()) sawNonEmpty = true;
+        const parsed = content.trim() ? parseProfileJson(content) : null;
+        if (parsed) sawValidJson = true;
+        const chunkKeys = chunk.map(e => e.key);
+        const matchedKeys = new Set();
+        const byKey = new Map();
+        const unmatched = [];
+        const recordItems = (items = []) => {
+          items.forEach((raw) => {
+            const target = profileTarget(eff, raw?.name, chunkKeys);
+            if (target) {
+              matchedKeys.add(target.key);
+              byKey.set(target.key, raw);
+            } else {
+              unmatched.push(raw);
+            }
+          });
+        };
+        recordItems(parsed ? ensureArray(parsed.entities || parsed.characters) : []);
+        let missing = chunk.filter(e => !matchedKeys.has(e.key));
+        if (!parsed || parsed.truncated) {
+          const retryTargets = missing.length ? missing : chunk;
+          const retryTokens = Math.min(12000, Math.round(profileTokenBudget(retryTargets.length) * 1.6));
+          const retryRes = await sdk.llm.call(ENTITY_ANALYSIS_SYSTEM, buildUser(retryTargets), {
+            maxTokens: retryTokens,
+            stripThinkingTags: true,
+            label: 'entity-core:profile:retry',
+            domain: 'entityCore',
+            title: `인물 프로필 재분석 · ${retryTargets.map(e => e.name).join(', ')}`
+          });
+          if (!(retryRes && typeof retryRes === 'object' && retryRes.skipped)) {
+            const retryContent = typeof retryRes === 'string' ? retryRes : String(retryRes?.content ?? retryRes?.text ?? '');
+            if (retryContent.trim()) sawNonEmpty = true;
+            const retryParsed = retryContent.trim() ? parseProfileJson(retryContent) : null;
+            if (retryParsed) {
+              sawValidJson = true;
+              recordItems(ensureArray(retryParsed.entities || retryParsed.characters));
+              missing = chunk.filter(e => !matchedKeys.has(e.key));
+              if (retryParsed.truncated && missing.length > 0) stillTruncated = true;
+            } else if (parsed?.truncated) {
+              stillTruncated = true;
+            }
+          } else if (parsed?.truncated) {
+            stillTruncated = true;
+          }
+        }
+        allEntities.push(...byKey.values(), ...unmatched);
+      }
+      if (!sawNonEmpty) throw new Error('프로필 분석: AI 응답이 비어 있습니다');
+      if (!sawValidJson) throw new Error('프로필 분석: AI 응답에서 JSON을 읽지 못했습니다');
+      const mergedParsed = { entities: allEntities, truncated: stillTruncated };
       return mutate(scopeId, (st) => {
-        const applied = applyProfiles(st, parsed, st.meta.lastTurnIdx);
+        const applied = applyProfiles(st, mergedParsed, st.meta.lastTurnIdx, focus.map(e => e.key));
         st.meta.aiRuns += 1;
         st.meta.lastAiTurn = st.meta.lastTurnIdx;
         st.meta.lastAiAt = now();
-        st.meta.lastError = applied ? '' : 'profile: no tracked character matched the model output';
-        return { ok: true, applied, entities: focus.map(e => e.name) };
+        st.meta.lastError = !applied ? '프로필 분석: AI가 돌려준 이름이 추적 중인 인물과 맞지 않습니다'
+          : (mergedParsed.truncated ? `프로필 분석: 응답이 중간에 끊겨 ${applied}명만 반영했습니다` : '');
+        return { ok: true, applied, truncated: Boolean(mergedParsed.truncated), chunks: chunks.length, entities: focus.map(e => e.name) };
       });
     };
 
@@ -3172,20 +5834,26 @@
       const cfg = settings();
       if (cfg.enabled === false) return { ok: true, skipped: 'disabled' };
       const scopeId = scopeOf({ scope });
+      const scopeHint = textOf(scope?.personaName || '');
       const view = turnViewOf(turn || {});
-      const state = await load(scopeId);
+      const [state, edits, detected] = await Promise.all([load(scopeId), loadEdits(scopeId), detectHostPersonaName(scopeId, scopeHint)]);
+      const persona = resolvePersona(state, edits, cfg, detected);
       const knownId = state.meta.turnIds[String(view.turnIdx)];
       if (knownId && view.id && knownId !== view.id) {
         // Same turn index, different record: the turn was rerolled or edited. Re-derive from memory.
-        await rebuild(scopeId);
+        await rebuild(scopeId, scopeHint);
       } else if (!knownId || knownId !== view.id) {
-        const [cards, snapshot] = await Promise.all([
+        const [cards, snapshot, loreEntries] = await Promise.all([
           loadCards(scopeId),
-          cfg.readerEnabled !== false ? sdk.memory.getSnapshot({ scopeId }).catch(() => null) : Promise.resolve(null)
+          cfg.readerEnabled !== false ? sdk.memory.getSnapshot({ scopeId }).catch(() => null) : Promise.resolve(null),
+          loadLoreIndex()
         ]);
         await mutate(scopeId, (st) => {
-          ingestTurn(st, view, cfg);
-          if (cfg.readerEnabled !== false) runReaderDomains(st, view, cards, snapshot, continuityState, cfg);
+          if (detected && !st.meta.personaName) st.meta.personaName = detected;
+          ingestTurn(st, view, cfg, persona);
+          if (cfg.readerEnabled !== false) runReaderDomains(st, view, cards, snapshot, continuityState, cfg, loreEntries, persona);
+          prunePersonaSelfRelSim(st, persona);
+          syncPersonaGenderFromLore(st, edits, persona, loreEntries, cards);
         });
       }
       if (cfg.aiAnalysis === true) aiQueue.schedule(scopeId);
@@ -3202,7 +5870,7 @@
     });
 
     // ── Edit operations (shared by the app and the API) ──
-    const keyOfName = (name, ignored = ignoredSetOf(settings())) => sideKeyOf(name, ignored);
+    const keyOfName = (name, ignored = ignoredSetOf(settings()), persona = null) => sideKeyOf(name, ignored, persona);
     const addEntityOp = (state, edits, spec = {}, turnIdx = 0) => {
       const name = compactText(spec.name, 40);
       const key = entityKey(name);
@@ -3218,6 +5886,7 @@
       }
       const patch = {};
       [...STATE_TEXT_FIELDS, ...PIN_TEXT_FIELDS].forEach((f) => { if (textOf(spec[f])) patch[f] = textOf(spec[f]); });
+      if (typeof spec.gender === 'string' && normalizeGender(spec.gender)) patch.gender = normalizeGender(spec.gender);
       if (ensureArray(spec.goals).length) patch.goals = ensureArray(spec.goals);
       if (ensureArray(spec.locks).length) patch.locks = ensureArray(spec.locks);
       if (spec.custom && Object.keys(spec.custom).length) patch.custom = spec.custom;
@@ -3257,6 +5926,10 @@
         const v = textOf(payload[`f_${k}`]);
         if (v !== f[k]) patch[k] = v;
       });
+      if (payload.f_gender !== undefined) {
+        const g = normalizeGender(payload.f_gender);
+        if (g !== normalizeGender(e.gender)) patch.gender = g;
+      }
       if (payload.f_goals !== undefined) {
         const goals = linesOf(payload.f_goals);
         if (goals.join('\n') !== f.goals.join('\n')) patch.goals = goals;
@@ -3344,41 +6017,108 @@
       addEntity: (scopeId = 'global', spec = {}) => mutateEdits(scopeId, (st, ed) => addEntityOp(st, ed, spec, st.meta.lastTurnIdx)),
       hideEntity: (scopeId = 'global', name = '', hidden = true) => mutateEdits(scopeId, (st, ed) => setHiddenOp(st, ed, entityKey(name), hidden !== false)),
       // values: { score -100..100, trust 0..100, tension 0..100, stage (주인공 → 인물 only) }
-      setRelation: (scopeId = 'global', from = '', to = '', values = {}) => mutateEdits(scopeId, (st, ed) => {
+      setRelation: (scopeId = 'global', from = '', to = '', values = {}) => mutateEdits(scopeId, async (st, ed) => {
         const ignored = ignoredSetOf(settings());
-        const a = keyOfName(from, ignored);
-        const b = keyOfName(to, ignored);
-        const out = Object.entries(values || {}).map(([metric, v]) => setRelationOp(st, ed, a, b, metric, metric === 'stage' ? v : Number(v), ignored, st.meta.lastTurnIdx));
-        return { ok: out.length > 0 && out.every(r => r.ok), gauge: relationGauge(effectiveState(st, ed), ed, a, b, ignored) };
+        const persona = await personaFor(scopeId, st, ed);
+        const a = keyOfName(from, ignored, persona);
+        const b = keyOfName(to, ignored, persona);
+        const out = Object.entries(values || {}).map(([metric, v]) => setRelationOp(st, ed, a, b, metric, metric === 'stage' ? v : Number(v), ignored, st.meta.lastTurnIdx, persona));
+        return { ok: out.length > 0 && out.every(r => r.ok), gauge: relationGauge(effectiveState(st, ed), ed, a, b, ignored, persona) };
       }),
       getRelation: async (scopeId = 'global', from = '', to = '') => {
-        const { st, edits } = await viewOf(scopeId);
+        const { st, edits, persona } = await viewOf(scopeId);
         const ignored = ignoredSetOf(settings());
-        const g = relationGauge(st, edits, keyOfName(from, ignored), keyOfName(to, ignored), ignored);
+        const g = relationGauge(st, edits, keyOfName(from, ignored, persona), keyOfName(to, ignored, persona), ignored, persona);
         return { score: g.score, label: g.label, trust: g.trust, tension: g.tension, stage: g.stage, source: g.source, edited: g.edited };
       },
-      // kind: sleep {depth} · body {illnesses, injuries, symptoms, periodDay, contraception} · intimacy {excitement, …} · relsim {affinity, trust, tension, stage}
-      setGauge: (scopeId = 'global', kind = '', name = '', patch = {}) => mutateEdits(scopeId, (st, ed) => {
+      setPersona: async (scopeId = 'global', name = '') => {
+        const clean = textOf(name);
+        const detected = clean ? '' : await detectHostPersonaName(scopeId);
+        return mutateEdits(scopeId, (st, ed) => {
+          if (clean) {
+            ed.personaName = clean;
+            ed.personaCleared = false;
+            st.meta.personaName = clean;
+          } else {
+            ed.personaName = '';
+            ed.personaCleared = true;
+          }
+          const persona = resolvePersona(st, ed, settings(), detected);
+          prunePersonaSelfRelSim(st, persona);
+          return { ok: true, persona };
+        });
+      },
+      getPersona: async (scopeId = 'global') => {
+        const { persona } = await viewOf(scopeId);
+        return cloneValue(persona, null);
+      },
+      // kind: sleep {depth} · body {illnesses, injuries, symptoms, periodDay, cycleDay, contraception} · intimacy {gender, libido, excitement, …} · relsim {affinity, trust, tension, stage}
+      setGauge: async (scopeId = 'global', kind = '', name = '', patch = {}) => {
         if (!['sleep', 'body', 'intimacy', 'relsim'].includes(kind)) return { ok: false, reason: 'kind' };
-        const key = entityKey(name);
-        timelineOp(st, ed, { kind, key, name: effectiveState(st, ed).entities[key]?.name || textOf(name), patch }, st.meta.lastTurnIdx);
-        return { ok: true };
-      }),
+        const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(), detectHostPersonaName(scopeId)]);
+        return mutateEdits(scopeId, (st, ed) => {
+          const persona = resolvePersona(st, ed, settings(), detected);
+          const key = entityKey(name);
+          timelineOp(st, ed, { kind, key, name: effectiveState(st, ed).entities[key]?.name || textOf(name), patch }, st.meta.lastTurnIdx, loreEntries, cards, persona);
+          return { ok: true };
+        });
+      },
       analyzeTurnNow: async (payload = {}) => {
         const cfg = settings();
         const scopeId = scopeOf(payload);
+        const scopeHint = textOf(payload?.scope?.personaName || payload?.personaName || '');
         const view = turnViewOf(payload?.turn || payload || {});
-        const [cards, snapshot] = await Promise.all([
+        const [cards, snapshot, loreEntries, edits, detected] = await Promise.all([
           loadCards(scopeId),
-          sdk.memory.getSnapshot({ scopeId }).catch(() => null)
+          sdk.memory.getSnapshot({ scopeId }).catch(() => null),
+          loadLoreIndex(),
+          loadEdits(scopeId),
+          detectHostPersonaName(scopeId, scopeHint)
         ]);
-        return mutate(scopeId, (st) => runReaderDomains(st, view, cards, snapshot, payload?.continuityState || null, cfg));
+        return mutate(scopeId, (st) => {
+          const persona = resolvePersona(st, edits, cfg, detected);
+          if (detected && !st.meta.personaName) st.meta.personaName = detected;
+          if (payload?.ingest !== false && (view.packet?.cast?.length || view.packet?.E?.length || view.userText || view.assistantText)) ingestTurn(st, view, cfg, persona);
+          const readings = runReaderDomains(st, view, cards, snapshot, payload?.continuityState || null, cfg, loreEntries, persona);
+          prunePersonaSelfRelSim(st, persona);
+          syncPersonaGenderFromLore(st, edits, persona, loreEntries, cards);
+          return readings;
+        });
       },
       resetReader: async (scopeId = 'global') => mutate(scopeId, (st) => { st.reader = DEFAULT_READER_STATE(); return true; }),
+      getOffsceneRoster: async (scopeId = 'global') => {
+        const { st, persona } = await viewOf(scopeId);
+        return cloneValue(offsceneWhereaboutsOf(st, persona, 12), []);
+      },
+      acceptProposal: async (scopeId = 'global', proposalId = '') => {
+        const curCards = await loadCards(scopeId);
+        let accepted = null;
+        await mutate(scopeId, (st) => {
+          const props = ensureArray(st.reader?.gauges?.proposals);
+          const idx = props.findIndex(p => p.id === proposalId);
+          if (idx < 0) return;
+          accepted = props[idx];
+          props.splice(idx, 1);
+          st.reader.gauges.proposals = props;
+        });
+        if (!accepted) return { ok: false };
+        const bonds = ensureArray(curCards.bondCards).slice();
+        if (!bonds.some(b => entityKey(b.to) === entityKey(accepted.to))) {
+          bonds.push({ from: accepted.from || '@persona', to: accepted.to, stage: accepted.stage || 'aware', tone: '', tones: accepted.tones || '', notes: accepted.why || '' });
+          await saveCards(scopeId, { bondCards: bonds });
+        }
+        return { ok: true, card: accepted };
+      },
+      dismissProposal: async (scopeId = 'global', proposalId = '') => mutate(scopeId, (st) => {
+        const props = ensureArray(st.reader?.gauges?.proposals);
+        st.reader.gauges.proposals = props.filter(p => p.id !== proposalId);
+        st.reader.gauges.dismissedProposals = uniqueTexts([...ensureArray(st.reader?.gauges?.dismissedProposals), proposalId], 24);
+        return { ok: true };
+      }),
       previewPrompt: async (scopeId = 'global', userText = '') => {
-        const [{ st, edits }, cards] = await Promise.all([viewOf(scopeId), loadCards(scopeId)]);
+        const [{ st, edits, persona }, cards] = await Promise.all([viewOf(scopeId), loadCards(scopeId)]);
         return {
-          ...buildPromptBlocks(st, settings(), userText, edits),
+          ...buildPromptBlocks(st, settings(), userText, edits, persona, cards),
           cardsArchive: buildCardsArchivePromptText(cards),
           readingsLive: buildReadingsLivePromptText(st.reader?.readings, st.reader?.lastTurnIdx || 0)
         };
@@ -3415,7 +6155,7 @@
       else if (tab === 'scene') { ui.selected = SCENE_KEY; ui.view = 'main'; }
       else if (TAB_ALIASES[tab]) { ui.section = TAB_ALIASES[tab]; ui.view = 'main'; }
     };
-    const readingCount = (st) => ['previous', 'state', 'world', 'intimacy', 'relsim', 'dialogue'].reduce((n, k) => n + ensureArray(st.reader?.readings?.[k]).length, 0);
+    const readingCount = (st) => ['previous', 'state', 'world', 'intimacy', 'relsim', 'knowledge', 'dialogue'].reduce((n, k) => n + ensureArray(st.reader?.readings?.[k]).length, 0);
     const sortedEntities = (st) => Object.values(st.entities).sort((a, b) => (Number(b.lastSeen || 0) - Number(a.lastSeen || 0)) || (Number(b.mentions || 0) - Number(a.mentions || 0)) || a.name.localeCompare(b.name));
 
     const boxHtml = (label, value, o = {}) => {
@@ -3432,41 +6172,59 @@
     };
 
     // ── Left: character list ──
-    const sideHtml = (st, ents, focus) => {
+    const sideHtml = (st, ents, focus, persona = null) => {
       const item = (key, name, sub, extra = '', av = avHtml(name)) => `<button type="button" class="ec-item${ui.selected === key && ui.view === 'main' ? ' is-on' : ''}" data-ext-action="ec-select" data-key="${escHtml(key)}">${av}<span class="ec-item-main"><span class="ec-item-name">${escHtml(name)}</span><span class="ec-item-sub">${escHtml(sub)}</span></span>${extra}</button>`;
       const scene = item(SCENE_KEY, '장면 · 세계', `T${st.meta.lastTurnIdx}${st.meta.lastLoc ? ` · ${st.meta.lastLoc}` : ''}`, '', '<span class="ec-av" style="--av:#334155;color:#e2e8f0">🌐</span>');
-      const rows = ents.map((e) => {
+      const personaEnt = persona?.key ? ents.find(e => e.key === persona.key) : null;
+      const personaRow = persona?.key
+        ? item(persona.key, persona.name, ['주인공 · 페르소나', personaEnt?.mood].filter(Boolean).join(' · '), '', '<span class="ec-av" style="--av:#38bdf8;color:#082f49">★</span>')
+        : '';
+      const npcs = ents.filter(e => !isPersonaKey(e.key, persona));
+      const rows = npcs.map((e) => {
         const sub = [e.manual && !e.mentions ? '직접 추가' : `T${e.lastSeen} · ${e.mentions}회`, e.mood].filter(Boolean).join(' · ');
         return item(e.key, e.name, sub, focus.has(e.key) ? '<span class="ec-dot" title="현재 장면"></span>' : '');
       }).join('');
       return `<aside class="ec-side">
-        <div class="ec-side-hd"><span class="ec-side-title">인물<b>${ents.length}</b></span><button type="button" class="ext-app-btn${ui.view === 'add' ? ' is-active' : ' ext-app-btn-primary'}" data-ext-action="ec-view" data-view="add">＋ 추가</button></div>
-        <div class="ec-list" data-ext-scroll="ec-list">${scene}<div class="ec-sep"></div>${rows || '<div class="ec-empty">아직 인물이 없습니다.<br>턴이 요약되면 자동으로 채워지고,<br>＋ 추가로 직접 만들 수도 있습니다.</div>'}</div>
+        <div class="ec-side-hd"><span class="ec-side-title">인물<b>${npcs.length}</b></span><button type="button" class="ext-app-btn${ui.view === 'add' ? ' is-active' : ' ext-app-btn-primary'}" data-ext-action="ec-view" data-view="add">＋ 추가</button></div>
+        <div class="ec-list" data-ext-scroll="ec-list">${scene}${personaRow}<div class="ec-sep"></div>${rows || '<div class="ec-empty">아직 인물이 없습니다.<br>턴이 요약되면 자동으로 채워지고,<br>＋ 추가로 직접 만들 수도 있습니다.</div>'}</div>
       </aside>`;
     };
 
     // ── Right: one character ──
-    const heroHtml = (st, edits, e, focus) => {
+    const heroHtml = (st, edits, e, focus, persona = null) => {
+      const isUser = isPersonaKey(e.key, persona);
       const pinCount = ensureArray(e.pinned).length + Object.keys(stateMarksOf(edits, e)).length;
       const isPureManual = e.manual && !Number(e.mentions || 0);
-      return `<div class="ec-hero">${avHtml(e.name, ' is-lg')}
+      const gender = normalizeGender(e.gender || e.profile?.gender || '');
+      const genderChip = gender ? `<span class="ec-chip">${gender === 'female' ? '♀ 여성' : '♂ 남성'}</span>` : '';
+      const avatar = isUser ? '<span class="ec-av is-lg" style="--av:#38bdf8;color:#082f49">★</span>' : avHtml(e.name, ' is-lg');
+      const subText = isUser
+        ? `유저 페르소나 · AI 인물 분석 및 NPC 주도 연출에서 제외 (읽기 전용 참조)${e.mentions ? ` · T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장` : ''}`
+        : `${isPureManual ? `T${e.firstSeen}에 직접 추가` : `T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장`}${e.profile?.source === 'ai' ? ` · AI 프로필 T${e.profile.turnIdx}` : ''}`;
+      const actBtns = isUser
+        ? `<button type="button" class="ext-app-btn" data-ext-action="ec-clear-persona" title="주인공(페르소나) 지정을 해제하고 일반 인물로 돌립니다.">★ 주인공 해제</button>`
+        : `<button type="button" class="ext-app-btn" data-ext-action="ec-set-persona" data-key="${escHtml(e.key)}" data-name="${escHtml(e.name)}" title="이 인물을 유저 주인공(페르소나)으로 지정해 NPC 목록·AI 분석에서 분리합니다.">★ 주인공 지정</button>${isPureManual ? confirmButtons(`delete:${e.key}`, 'ec-delete', '삭제', { key: e.key }) : `<button type="button" class="ext-app-btn" data-ext-action="ec-hide" data-key="${escHtml(e.key)}" title="목록과 프롬프트에서 뺍니다. 설정에서 되살릴 수 있습니다.">🙈 숨기기</button>`}`;
+      return `<div class="ec-hero">${avatar}
         <div class="ec-hero-main"><div class="ec-hero-name">${escHtml(e.name)}</div>
-          <div class="ec-hero-sub">${isPureManual ? `T${e.firstSeen}에 직접 추가` : `T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장`}${e.profile?.source === 'ai' ? ` · AI 프로필 T${e.profile.turnIdx}` : ''}</div>
-          <div class="ec-chips">${focus.has(e.key) ? '<span class="ec-chip is-live">● 현재 장면</span>' : ''}${e.manual ? '<span class="ec-chip is-manual">직접 추가</span>' : ''}${pinCount ? `<span class="ec-chip is-edit">✎ 수정 ${pinCount}</span>` : ''}${e.location ? `<span class="ec-chip">📍 ${escHtml(compactText(e.location, 34))}</span>` : ''}</div>
+          <div class="ec-hero-sub">${subText}</div>
+          <div class="ec-chips">${isUser ? '<span class="ec-chip is-live">★ 주인공 (페르소나)</span>' : (focus.has(e.key) ? '<span class="ec-chip is-live">● 현재 장면</span>' : '')}${genderChip}${e.manual ? '<span class="ec-chip is-manual">직접 추가</span>' : ''}${pinCount ? `<span class="ec-chip is-edit">✎ 수정 ${pinCount}</span>` : ''}${e.location ? `<span class="ec-chip">📍 ${escHtml(compactText(e.location, 34))}</span>` : ''}</div>
         </div>
-        <div class="ec-hero-act">${isPureManual ? confirmButtons(`delete:${e.key}`, 'ec-delete', '삭제', { key: e.key }) : `<button type="button" class="ext-app-btn" data-ext-action="ec-hide" data-key="${escHtml(e.key)}" title="목록과 프롬프트에서 뺍니다. 설정에서 되살릴 수 있습니다.">🙈 숨기기</button>`}</div>
+        <div class="ec-hero-act">${actBtns}</div>
       </div>`;
     };
     const segHtml = () => `<div class="ec-seg">${SECTIONS.map(([id, label]) => `<button type="button" class="${ui.section === id ? 'is-on' : ''}" data-ext-action="ec-section" data-section="${id}">${label}</button>`).join('')}</div>`;
 
-    const profileView = (st, edits, e) => {
+    const profileView = (st, edits, e, persona = null) => {
       const f = fieldValuesOf(e);
       const pins = edits.pins[e.key]?.fields || {};
       const marks = stateMarksOf(edits, e);
       const box = (field, value, o = {}) => boxHtml(FIELD_LABELS[field], value, { key: e.key, field, pinned: Object.prototype.hasOwnProperty.call(pins, field), stateMark: marks[field], ...o });
       const locksPinned = Array.isArray(edits.pins[e.key]?.locks);
+      const hintText = isPersonaKey(e.key, persona)
+        ? '유저 주인공(페르소나)입니다. NPC AI 인물 분석에서는 제외되며, 성별·상태·메모는 읽기 전용(user_reference) 참조로만 프롬프트에 들어갑니다.'
+        : 'AI와 판독이 틀렸다면 고쳐 주세요. 고친 값은 프롬프트에도 그대로 들어갑니다.';
       return `
-        <div class="ec-toolbar"><span class="ec-hint">AI와 판독이 틀렸다면 고쳐 주세요. 고친 값은 프롬프트에도 그대로 들어갑니다.</span><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-edit" data-target="profile:${escHtml(e.key)}">✎ 정보 편집</button></div>
+        <div class="ec-toolbar"><span class="ec-hint">${hintText}</span><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-edit" data-target="profile:${escHtml(e.key)}">✎ 정보 편집</button></div>
         <div class="ext-app-card"><div class="ec-h">📍 지금 상태</div>
           <div class="ec-grid-3">${box('location', f.location)}${box('mood', f.mood)}${box('health', f.health)}</div>
           <div class="ec-sub-h">🎯 목표${marks.goals ? `<span class="ec-mark">✎ T${marks.goals.t}</span>` : ''}</div>
@@ -3479,12 +6237,10 @@
         <div class="ext-app-card"><div class="ec-h">🧭 동기 6가지</div>
           <div class="ec-grid-3">${BRANCH_ORDER.map(b => box(b, f[b], { hint: BRANCH_HINTS[b] })).join('')}</div>
         </div>
-        <div class="ec-cards">
-          <div class="ext-app-card"><div class="ec-h">🔒 연속성 고정점${locksPinned ? `<span class="ec-h-act"><span class="ec-mark">✎ 고정</span><button type="button" class="ec-x" title="자동값으로 되돌리기" data-ext-action="ec-reset-field" data-key="${escHtml(e.key)}" data-field="locks">↺</button></span>` : ''}</div>
-            ${f.locks.length ? `<ul class="ec-ul">${f.locks.map(l => `<li>${escHtml(l)}</li>`).join('')}</ul>` : '<div class="ec-muted">바뀌면 안 되는 사실이 아직 없습니다.</div>'}</div>
-          <div class="ext-app-card"><div class="ec-h">🏷 필드</div>
-            ${f.fields.length ? `<div class="ec-kv">${f.fields.map(x => `<span class="k">${escHtml(x.key)}</span><span class="v">${escHtml(x.value)}</span><span class="m">${x.source === 'user' ? `<span class="ec-mark">✎</span><button type="button" class="ec-x" title="자동값으로 되돌리기" data-ext-action="ec-reset-field" data-key="${escHtml(e.key)}" data-field="custom:${escHtml(x.key)}">↺</button>` : `T${x.turnIdx}`}</span>`).join('')}</div>` : '<div class="ec-muted">관찰된 필드가 없습니다. 편집에서 직접 추가할 수 있습니다.</div>'}</div>
-        </div>`;
+        <div class="ext-app-card"><div class="ec-h">🔒 연속성 고정점${locksPinned ? `<span class="ec-h-act"><span class="ec-mark">✎ 고정</span><button type="button" class="ec-x" title="자동값으로 되돌리기" data-ext-action="ec-reset-field" data-key="${escHtml(e.key)}" data-field="locks">↺</button></span>` : ''}</div>
+          ${f.locks.length ? `<ul class="ec-ul">${f.locks.map(l => `<li>${escHtml(l)}</li>`).join('')}</ul>` : '<div class="ec-muted">바뀌면 안 되는 사실이 아직 없습니다.</div>'}</div>
+        <div class="ext-app-card"><div class="ec-h">🏷 필드${f.fields.length ? `<span class="ec-h-act ec-muted">${f.fields.length}개 · 최근 순</span>` : ''}</div>
+          ${f.fields.length ? `<div class="ec-attrs">${f.fields.map(x => `<div class="ec-attr${x.source === 'user' ? ' is-user' : ''}" data-g="${escHtml(x.group || 'etc')}"><div class="ec-attr-k">${escHtml(x.key)}</div><div class="ec-attr-v">${escHtml(x.value)}</div><div class="ec-attr-m">${x.source === 'user' ? `<span class="ec-attr-user">✎ 직접</span><button type="button" class="ec-x" title="자동값으로 되돌리기" data-ext-action="ec-reset-field" data-key="${escHtml(e.key)}" data-field="custom:${escHtml(x.key)}">↺</button>` : `<span title="${x.turnIdx}턴에 관찰">T${x.turnIdx}</span>`}</div></div>`).join('')}</div>` : '<div class="ec-muted">관찰된 필드가 없습니다. 편집에서 직접 추가할 수 있습니다.</div>'}</div>`;
     };
 
     const formField = (label, control, hint = '') => `<label class="ec-field"><span>${escHtml(label)}${hint ? ` <em>${escHtml(hint)}</em>` : ''}</span>${control}</label>`;
@@ -3499,13 +6255,15 @@
       <div class="ec-sub-h">동기 6가지</div>
       <div class="ec-grid-3">${BRANCH_ORDER.map(b => formField(`${FIELD_LABELS[b]} · ${BRANCH_HINTS[b]}`, areaCtl(`f_${b}`, f[b] || ''))).join('')}</div>
       <div style="margin-top:10px">${formField('연속성 고정점', areaCtl('f_locks', ensureArray(f.locks).join('\n'), '바뀌면 안 되는 사실', 3), '한 줄에 하나')}</div>`;
+    const genderSelectHtml = (name, value, extraAttrs = '') => `<select class="ext-app-select" name="${escHtml(name)}"${extraAttrs}>${GENDER_OPTIONS.map(([val, lbl]) => `<option value="${escHtml(val)}"${normalizeGender(value) === val ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select>`;
     const profileForm = (st, edits, e) => {
       const f = fieldValuesOf(e);
+      const curGender = normalizeGender(e.gender || e.profile?.gender || '');
       return `<div class="ext-app-card ec-form" data-ext-form="profile">
         <div class="ec-h">✎ ${escHtml(e.name)} 정보 편집</div>
         <div class="ec-sub-h">지금 상태 <span class="ec-hint-inline">이야기에서 새 값이 나오면 그 값으로 이어집니다</span></div>
         <div class="ec-grid-3">${formField('위치', inputCtl('f_location', f.location))}${formField('기분', inputCtl('f_mood', f.mood))}${formField('컨디션', inputCtl('f_health', f.health))}</div>
-        <div style="margin-top:10px">${formField('목표', areaCtl('f_goals', f.goals.join('\n'), '', 3), '한 줄에 하나')}</div>
+        <div class="ec-form-grid" style="margin-top:10px">${formField('성별', genderSelectHtml('f_gender', curGender), '여성=절정(오호고에)·월경 / 남성=절정(사정)')}${formField('목표', areaCtl('f_goals', f.goals.join('\n'), '', 2), '한 줄에 하나')}</div>
         ${identityFormHtml(f)}
         <div class="ec-sub-h">필드 <span class="ec-hint-inline">이름을 비우면 그 필드를 지웁니다</span></div>
         <div class="ec-kv-edit">${kvEditRows(f.fields)}</div>
@@ -3520,37 +6278,46 @@
         : '';
       return `<div>${gaugeHtml({ name: `${fromName} → ${toName}`, value: g.score, min: -100, max: 100, scale: 'relation', fmt: 'signed', bipolar: true, labelPos: 'right', action: 'ec-rel-set', data: { ...data, metric: 'score' }, mark: g.edited, ends: ['증오', '평이', '애정'], sub: g.source === 'none' && !g.edited ? '기록 없음 · 끌어서 정할 수 있습니다' : '' })}${compactSecondary ? secondary : ''}</div>`;
     };
-    const stageHtml = (e, g) => {
+    const stageHtml = (npc, g, persona = null) => {
       const cur = g.source === 'relsim' ? Math.max(0, RELSIM_STAGES.indexOf(g.stage || 'stranger')) : -1;
-      return `<div class="ec-stage-wrap"><div class="ec-box-label"><span>관계 단계 · ${PERSONA_LABEL} → ${escHtml(e.name)}</span></div><div class="ec-stage">${RELSIM_STAGES.map((s, i) => `<button type="button" class="${i === cur ? 'is-on' : (i < cur ? 'is-past' : '')}" data-ext-action="ec-rel-stage" data-key="${escHtml(e.key)}" data-stage="${s}">${RELSIM_STAGE_KO[s]}</button>`).join('<i>›</i>')}</div></div>`;
+      const pLabel = persona?.label || PERSONA_LABEL;
+      return `<div class="ec-stage-wrap"><div class="ec-box-label"><span>관계 단계 · ${escHtml(npc.name)} → ${escHtml(pLabel)}</span></div><div class="ec-stage">${RELSIM_STAGES.map((s, i) => `<button type="button" class="${i === cur ? 'is-on' : (i < cur ? 'is-past' : '')}" data-ext-action="ec-rel-stage" data-key="${escHtml(npc.key)}" data-stage="${s}">${RELSIM_STAGE_KO[s]}</button>`).join('<i>›</i>')}</div></div>`;
     };
-    const relCardHtml = (st, edits, e, c, ignored) => {
-      const ab = relationGauge(st, edits, e.key, c.key, ignored);
-      const ba = relationGauge(st, edits, c.key, e.key, ignored);
+    const relCardHtml = (st, edits, e, c, ignored, persona = null) => {
+      const viewingPersona = isPersonaKey(e.key, persona);
+      const pLabel = persona?.label || PERSONA_LABEL;
+      const eDisplay = viewingPersona ? pLabel : e.name;
+      const cDisplay = c.key === PERSONA_KEY ? pLabel : c.name;
+      const ab = relationGauge(st, edits, e.key, c.key, ignored, persona);
+      const ba = relationGauge(st, edits, c.key, e.key, ignored, persona);
       const isPersona = c.key === PERSONA_KEY;
       const ev = [...ab.records.slice(0, 2), ...ba.records.slice(0, 2)].sort((x, y) => Number(y.turnIdx || 0) - Number(x.turnIdx || 0)).slice(0, 3)
         .map(r => `${escHtml(r.from)} → ${escHtml(r.to)} · ${escHtml(r.dimension)}: ${escHtml(compactText(r.value, 90))} (T${r.turnIdx})`);
-      const outcome = ba.pair?.lastOutcome;
-      if (isPersona && outcome) ev.unshift(`최근 판정: ${escHtml(relsimActKo(outcome.act))} ${outcome.success ? '성공' : '실패'} (${outcome.percent}%, 굴림 ${outcome.roll}) · T${outcome.turnIdx}`);
+      const outcome = viewingPersona ? ba.pair?.lastOutcome : ab.pair?.lastOutcome;
+      if ((isPersona || viewingPersona) && outcome) ev.unshift(`최근 판정: ${escHtml(relsimActKo(outcome.act))} ${outcome.success ? '성공' : '실패'} (${outcome.percent}%, 굴림 ${outcome.roll}) · T${outcome.turnIdx}`);
       const canReset = ab.offsetEdited || ba.offsetEdited;
+      const stageTarget = viewingPersona ? c : (isPersona ? e : null);
+      const stageGauge = viewingPersona ? ba : ab;
       return `<div class="ext-app-card">
-        <div class="ec-h">${isPersona ? '<span class="ec-av is-sm" style="--av:#38bdf8">★</span>' : avHtml(c.name, ' is-sm')}<span>${escHtml(c.name)}</span><span class="ec-muted">${c.together ? `함께 ${c.together}장면 · 마지막 T${c.lastTogether}` : ''}</span>
+        <div class="ec-h">${isPersona ? '<span class="ec-av is-sm" style="--av:#38bdf8;color:#082f49">★</span>' : avHtml(c.name, ' is-sm')}<span>${escHtml(c.name)}</span><span class="ec-muted">${c.together ? `함께 ${c.together}장면 · 마지막 T${c.lastTogether}` : ''}</span>
           <span class="ec-h-act">${canReset ? `<button type="button" class="ec-x" data-ext-action="ec-rel-reset" data-from="${escHtml(e.key)}" data-to="${escHtml(c.key)}" title="직접 조정한 값을 지우고 자동값으로">↺ 자동값</button>` : ''}${isPersona ? '' : `<button type="button" class="ec-x" data-ext-action="ec-select" data-key="${escHtml(c.key)}" title="이 인물로 이동">→</button>`}</span></div>
-        <div class="ec-rel-grid">${relGaugeHtml(e.key, e.name, c.key, c.name, ab)}${relGaugeHtml(c.key, c.name, e.key, e.name, ba)}</div>
-        ${isPersona ? stageHtml(e, ba) : ''}
+        <div class="ec-rel-grid">${relGaugeHtml(e.key, eDisplay, c.key, cDisplay, ab)}${relGaugeHtml(c.key, cDisplay, e.key, eDisplay, ba)}</div>
+        ${stageTarget ? stageHtml(stageTarget, stageGauge, persona) : ''}
         ${ev.length ? `<div class="ec-ev">${ev.join('<br>')}</div>` : ''}
       </div>`;
     };
-    const relationsView = (st, edits, e, ignored, cards) => {
-      const cps = counterpartsOf(st, edits, e, ignored, cards);
+    const relationsView = (st, edits, e, ignored, cards, persona = null) => {
+      const viewingPersona = isPersonaKey(e.key, persona);
+      const cps = counterpartsOf(st, edits, e, ignored, cards, persona);
       const listed = new Set(cps.map(c => c.key));
+      const pOptLabel = persona?.displayLabel ? `★ ${persona.displayLabel}` : `★ ${PERSONA_LABEL}`;
       const options = [
-        ...(listed.has(PERSONA_KEY) ? [] : [[PERSONA_KEY, `★ ${PERSONA_LABEL}`]]),
-        ...sortedEntities(st).filter(o => o.key !== e.key && !listed.has(o.key)).map(o => [o.key, o.name])
+        ...(viewingPersona || listed.has(PERSONA_KEY) ? [] : [[PERSONA_KEY, pOptLabel]]),
+        ...sortedEntities(st).filter(o => o.key !== e.key && !isPersonaKey(o.key, persona) && !listed.has(o.key)).map(o => [o.key, o.name])
       ];
       return `<div class="ec-toolbar"><span class="ec-hint">게이지를 끌어서 조정합니다. 오른쪽 위 꼬리표가 관계의 정의입니다 (증오 · 적대 · 경계 · 평이 · 호감 · 친밀 · 애정).</span>
           ${options.length ? `<span class="ec-inline" data-ext-form="rel-add"><select class="ext-app-select" name="f_rel_target">${options.map(([k, n]) => `<option value="${escHtml(k)}">${escHtml(n)}</option>`).join('')}</select><button type="button" class="ext-app-btn" data-ext-action="ec-rel-add" data-key="${escHtml(e.key)}">＋ 관계 추가</button></span>` : ''}</div>
-        ${cps.length ? cps.map(c => relCardHtml(st, edits, e, c, ignored)).join('') : '<div class="ext-app-card ec-empty">아직 기록된 관계가 없습니다.<br>＋ 관계 추가로 직접 만들 수 있습니다.</div>'}`;
+        ${cps.length ? cps.map(c => relCardHtml(st, edits, e, c, ignored, persona)).join('') : '<div class="ext-app-card ec-empty">아직 기록된 관계가 없습니다.<br>＋ 관계 추가로 직접 만들 수 있습니다.</div>'}`;
     };
 
     const readRows = (items) => items.map(it => `<div class="ec-read"><b>${escHtml(it.title || '')}</b><span>${escHtml(it.body || '')}</span></div>`).join('');
@@ -3563,35 +6330,35 @@
       return gaugeHtml({ name: `${it.kindKo || it.kind}${it.keyword ? ` · ${it.keyword}` : ''}`, value: pct, state: WORLD_DYNAMICS_STATUS_LABELS[it.status] || it.status, tone, labelPos: 'left', noBar: due <= 0, numText: due > 0 ? `${Math.min(elapsed, due)}/${due}턴` : `T${it.startedTurn}부터`, sub: escHtml(compactText(it.summary, 160)) });
     };
     const sleepGaugeOf = (st, e) => readerGaugeOf(st, 'sleep', e.name) || { depth: 0, wakefulness: 100, asleep: false, tier: '각성' };
-    const domainsView = (st, edits, e, ignored) => {
-      const rs = st.reader || DEFAULT_READER_STATE();
-      const r = rs.readings || {};
-      const mine = list => ensureArray(list).filter(it => entityKey(it.person || '') === e.key || String(it.title || '').startsWith(`${e.name} `));
-      const card = (title, inner, empty) => `<div class="ext-app-card"><div class="ec-h">${title}</div>${inner || `<div class="ec-muted">${escHtml(empty)}</div>`}</div>`;
-      const trail = ensureArray(e.history).slice(-4).map(h => `<span class="ec-tag">T${h.turnIdx}${h.location ? ` · ${escHtml(compactText(h.location, 24))}` : ''}${h.mood ? ` · ${escHtml(compactText(h.mood, 24))}` : ''}</span>`).join('');
-      const memory = `${readRows(mine(r.previous))}${trail ? `<div class="ec-box-label" style="margin-top:8px"><span>최근 상태 흐름</span></div><div class="ec-tags">${trail}</div>` : ''}`;
-      const sl = sleepGaugeOf(st, e);
-      const body = readerGaugeOf(st, 'body', e.name);
-      const bodyHtml = `${gaugeHtml({ name: '수면', value: sl.depth, max: BODY_STATE_SLEEP_MAX_DEPTH, scale: 'sleep', fmt: 'of', labelPos: 'left' })}${gaugeHtml({ name: '컨디션', value: conditionOf(body), scale: 'condition', labelPos: 'left' })}${readRows(mine(r.state))}`;
-      const world = ensureArray(rs.gauges?.worldDynamics).filter(it => String(it.summary || '').includes(e.name));
-      const ig = readerGaugeOf(st, 'intimacy', e.name);
-      const intimacy = ig ? `${gaugeHtml({ name: '흥분', value: ig.excitement, scale: 'excitement', labelPos: 'left' })}${gaugeHtml({ name: '절정', value: ig.climax, scale: 'climax', labelPos: 'left', fmt: 'pct' })}${ig.position || ig.barrier?.label ? `<div class="ec-tags">${ig.position ? `<span class="ec-tag">${escHtml(ig.position)}</span>` : ''}${ig.barrier?.label ? `<span class="ec-tag">피임: ${escHtml(ig.barrier.label)}</span>` : ''}</div>` : ''}${readRows(mine(r.intimacy))}` : readRows(mine(r.intimacy));
-      const pg = relationGauge(st, edits, PERSONA_KEY, e.key, ignored);
-      const relItems = ensureArray(r.relsim).filter(it => pg.pairKey && it.pair === pg.pairKey);
-      const relsim = pg.source === 'relsim' ? `${gaugeHtml({ name: `${PERSONA_LABEL} → ${e.name} · ${RELSIM_STAGE_KO[pg.stage] || pg.stage}`, value: pg.score, min: -100, max: 100, scale: 'relation', fmt: 'signed', bipolar: true, labelPos: 'left' })}${readRows(relItems)}` : readRows(relItems);
-      const vm = voiceMetersOf(e);
-      const addr = Object.keys(e.voice?.addressing || {}).slice(0, 5);
-      const samples = ensureArray(e.voice?.samples).slice(-2).map(x => `<div class="ec-read"><span>“${escHtml(compactText(x.text, 120))}” · T${x.turnIdx}</span></div>`).join('');
-      const dialogue = vm.lines ? `${vm.formality != null ? gaugeHtml({ name: '말씨', value: vm.formality, min: -100, max: 100, scale: 'formality', bipolar: true, labelPos: 'left', numText: `존댓말 ${e.voice.formal} · 반말 ${e.voice.casual}` }) : ''}${vm.avgLength != null ? gaugeHtml({ name: '대사 길이', value: Math.min(80, vm.avgLength), max: 80, scale: 'lineLength', labelPos: 'left', numText: `평균 ${vm.avgLength}자` }) : ''}${addr.length ? `<div class="ec-tags">${addr.map(a => `<span class="ec-tag">호칭 ${escHtml(a)}</span>`).join('')}</div>` : ''}${samples}` : '';
-      return `<div class="ec-toolbar"><span class="ec-hint">이 인물에 해당하는 판독만 모았습니다. 왼쪽 위 꼬리표가 지금 상태의 정의입니다. 값은 📊 게이지에서 조정합니다.</span></div>
-        <div class="ec-cards">
-          ${card('🕰 기억 · 장면 변수', memory, '이 인물의 기억 판독이 없습니다.')}
-          ${card('🩺 몸 · 컨디션 · 수면', bodyHtml, '')}
-          ${card('🌐 세계 오프신 동태', world.map(it => worldGaugeHtml(it, Number(st.meta.lastTurnIdx || 0))).join(''), '이 인물과 직접 얽힌 동태가 없습니다. 전체는 🌐 장면 · 세계에서 봅니다.')}
-          ${card('💕 친밀 · 정사', intimacy, '친밀 장면 기록이 없습니다.')}
-          ${card('💞 연애 · 호감 판정', relsim, '주인공과의 연애 판정 기록이 없습니다.')}
-          ${card('💬 대사 · 종결어미', dialogue, '이 인물의 대사가 아직 없습니다.')}
-        </div>`;
+    const intimacyGaugesBlock = (e, ig, editable = false, persona = null) => {
+      const isUser = isPersonaKey(e.key, persona);
+      const gender = normalizeGender(ig.gender || e.gender || e.profile?.gender || '');
+      const set = (field) => (editable ? { action: 'ec-gauge-set', data: { kind: 'intimacy', key: e.key, field } } : {});
+      const lib = clamp(ig.libido, 0, 100, 25);
+      const plan = isUser ? null : ig.impulsePlan;
+      const libSub = plan ? `엣치 상황 확률 ${plan.sceneLewdProb}% · 인물 주도 확률 ${plan.initiateProb}% (${plan.archetype})` : (isUser ? '유저 주인공 — 엔진 주도 행동 추천 제외' : '');
+      const sessCnt = gender === 'male' ? Number(ig.sessionEjaculationCount || ig.ejaculationCount || 0) : Number(ig.sessionClimaxCount || ig.climaxCount || 0);
+      const sensGain = computeSensitivityGain(sessCnt, gender);
+      const excSub = Number(ig.excitementFloor || 0) > 0 ? `민감 하한 ${ig.excitementFloor} · 감도 ×${sensGain}` : '';
+      const climSubParts = [];
+      if (sessCnt > 0 || Number(ig.climaxFloor || 0) > 0) climSubParts.push(`세션 ${sessCnt}회 · 초기값 ${ig.climaxFloor || 0}% · 감도 ×${sensGain}`);
+      if (ig.climaxPending || ig.ejaculationPending) climSubParts.push('절정 임계 — 다음 응답에서 절정 장면 묘사 및 수치 리셋');
+      else if (ig.climaxTriggered || ig.ejaculationTriggered) climSubParts.push(`직전 턴 절정 → 초기값 ${ig.climaxFloor || 0}%로 재설정`);
+      const climSub = climSubParts.join(' · ');
+      const coreBars = [
+        gaugeHtml({ name: '성욕', value: lib, scale: 'libido', labelPos: 'left', sub: libSub, ...set('libido') }),
+        gaugeHtml({ name: '흥분', value: ig.excitement, scale: 'excitement', labelPos: 'left', sub: excSub, mark: editable && isUserHeld(ig), ...set('excitement') })
+      ];
+      if (gender === 'female') {
+        coreBars.push(gaugeHtml({ name: '윤활', value: ig.lubrication, scale: 'lubrication', labelPos: 'left', fmt: 'pct', ...set('lubrication') }));
+        coreBars.push(gaugeHtml({ name: '절정 (오호고에)', value: ig.climax, scale: 'climaxFemale', labelPos: 'left', fmt: 'pct', sub: climSub, ...set('climax') }));
+      } else if (gender === 'male') {
+        coreBars.push(gaugeHtml({ name: '절정 (사정)', value: ig.ejaculation, scale: 'climaxMale', labelPos: 'left', fmt: 'pct', sub: climSub, ...set('ejaculation') }));
+      } else {
+        coreBars.push(gaugeHtml({ name: '절정', value: ig.climax, scale: 'climax', labelPos: 'left', fmt: 'pct', sub: climSub, ...set('climax') }));
+      }
+      const simBox = plan ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🔥 로어 기반 행동 시뮬레이션</span><span class="ec-spacer"></span><span class="ec-tag">${plan.triggerTier === 'triggered' ? '엔진 밀어주기 활성' : (plan.triggerTier === 'simmering' ? '욕구 고조' : '대기')}</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(plan.simulatedAction)}${plan.triggerTier !== 'idle' ? `\n→ ${escHtml(plan.enginePush)}` : ''}</div>${plan.loreCues?.length ? `<div class="ec-tags">${plan.loreCues.map(c => `<span class="ec-tag">${escHtml(c)}</span>`).join('')}</div>` : ''}</div>` : '';
+      return `${coreBars.join('')}${simBox}`;
     };
 
     const bodyFormHtml = (e, body) => {
@@ -3604,46 +6371,83 @@
         <div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-cancel">취소</button><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-body-save" data-key="${escHtml(e.key)}">저장</button></div>
       </div>`;
     };
-    const gaugesView = (st, edits, e, ignored, cards) => {
+    const gaugesView = (st, edits, e, ignored, cards, persona = null) => {
       const name = e.name;
+      const isUser = isPersonaKey(e.key, persona);
+      const pLabel = persona?.label || PERSONA_LABEL;
+      const rs = st.reader || DEFAULT_READER_STATE();
+      const r = rs.readings || {};
+      const mine = list => ensureArray(list).filter(it => entityKey(it.person || '') === e.key || String(it.title || '').startsWith(`${e.name} `));
       const sl = sleepGaugeOf(st, e);
       const slFound = readerGaugeOf(st, 'sleep', name);
       const body = readerGaugeOf(st, 'body', name);
       const ig = readerGaugeOf(st, 'intimacy', name);
-      const pg = relationGauge(st, edits, PERSONA_KEY, e.key, ignored);
+      const gender = normalizeGender(ig?.gender || e.gender || body?.gender || e.profile?.gender || '');
+      const pg = isUser ? null : relationGauge(st, edits, e.key, PERSONA_KEY, ignored, persona);
       const vm = voiceMetersOf(e);
       const set = (kind, field) => ({ kind, key: e.key, field });
-      const sleepCard = `<div class="ext-app-card"><div class="ec-h">😴 수면</div>
-        ${gaugeHtml({ name: '수면 깊이', value: sl.depth, max: BODY_STATE_SLEEP_MAX_DEPTH, scale: 'sleep', fmt: 'of', labelPos: 'left', action: 'ec-gauge-set', data: set('sleep', 'depth'), mark: isUserHeld(slFound), sub: `각성도 ${sl.wakefulness}% · ${sl.asleep ? '자는 중' : '깨어 있음'}` })}
-        <div class="ec-hint">0이면 깨어 있습니다. 잠든 동안 턴마다 깊어집니다.</div></div>`;
       const listTags = (label, list) => (list.length ? `<div class="ec-box-label" style="margin-top:8px"><span>${label}</span></div><div class="ec-tags">${list.map(x => `<span class="ec-tag">${escHtml(x)}</span>`).join('')}</div>` : '');
-      const bodyCard = `<div class="ext-app-card"><div class="ec-h">🩺 몸 상태<span class="ec-h-act">${ui.editing === `body:${e.key}` ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="body:${escHtml(e.key)}">✎ 편집</button>`}</span></div>
+
+      // 1. 몸 상태 · 수면
+      const cycleLen = clamp(body?.cycle?.cycleLength, 21, 40, 28);
+      const periodControls = gender === 'male'
+        ? ''
+        : `${gaugeHtml({ name: '월경', value: Number(body?.period?.active ? body.period.day : 0), max: 7, scale: 'period', labelPos: 'left', action: 'ec-gauge-set', data: set('body', 'periodDay'), numText: body?.period?.active ? `${body.period.day}/7` : '—', sub: body?.cycle ? `주기 D${body.cycle.cycleDay}/${cycleLen} · ${body.cycle.phaseLabel}${body.cycle.lastRisk ? ` · 임신 위험 ${body.cycle.lastRisk.level}` : ''}` : '이야기 날짜(시간) 진행에 따라 자동 계산' })}${body?.cycle ? gaugeHtml({ name: '생리 주기 일차', value: Number(body.cycle.cycleDay || 1), min: 1, max: cycleLen, state: body.cycle.phaseLabel, tone: body.cycle.fertile ? '#ef4444' : '#f472b6', labelPos: 'left', action: 'ec-gauge-set', data: set('body', 'cycleDay'), numText: `D${body.cycle.cycleDay}/${cycleLen}` }) : ''}`;
+      const bodySleepCard = `<div class="ext-app-card"><div class="ec-h">🩺 몸 상태 · 수면<span class="ec-h-act">${ui.editing === `body:${e.key}` ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="body:${escHtml(e.key)}">✎ 편집</button>`}</span></div>
+        ${gaugeHtml({ name: '수면 깊이', value: sl.depth, max: BODY_STATE_SLEEP_MAX_DEPTH, scale: 'sleep', fmt: 'of', labelPos: 'left', action: 'ec-gauge-set', data: set('sleep', 'depth'), mark: isUserHeld(slFound), sub: `각성도 ${sl.wakefulness}% · ${sl.asleep ? '자는 중' : '깨어 있음'} (0이면 각성)` })}
         ${gaugeHtml({ name: '컨디션', value: conditionOf(body), scale: 'condition', labelPos: 'left', mark: isUserHeld(body), sub: '질환·부상·증상으로 계산합니다' })}
-        ${gaugeHtml({ name: '월경', value: Number(body?.period?.active ? body.period.day : 0), max: 7, scale: 'period', labelPos: 'left', action: 'ec-gauge-set', data: set('body', 'periodDay'), numText: body?.period?.active ? `${body.period.day}/7` : '—' })}
+        ${periodControls}
         ${listTags('질환', ensureArray(body?.illnesses).map(i => i.label))}${listTags('부상', ensureArray(body?.injuries).map(i => i.text))}${listTags('증상', ensureArray(body?.symptoms))}${body?.contraception ? listTags('피임', [body.contraception]) : ''}
-        ${ui.editing === `body:${e.key}` ? bodyFormHtml(e, body) : ''}</div>`;
+        ${ui.editing === `body:${e.key}` ? bodyFormHtml(e, body) : ''}
+        ${readRows(mine(r.state))}${readRows(mine(r.knowledge))}</div>`;
+
+      // 2. 친밀 · 정사
+      const genderCtl = `<select class="ext-app-select" style="width:auto;padding:3px 8px;font-size:11.5px" data-ext-change="ec-gauge-set" data-kind="intimacy" data-key="${escHtml(e.key)}" data-field="gender" aria-label="성별">${GENDER_OPTIONS.map(([val, lbl]) => `<option value="${escHtml(val)}"${gender === val ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select>`;
+      const intimacyReadings = readRows(mine(r.intimacy));
       const intimacyCard = ig
-        ? `<div class="ext-app-card"><div class="ec-h">💕 친밀</div>
-          ${gaugeHtml({ name: '흥분', value: ig.excitement, scale: 'excitement', labelPos: 'left', action: 'ec-gauge-set', data: set('intimacy', 'excitement'), mark: isUserHeld(ig) })}
-          ${gaugeHtml({ name: '윤활', value: ig.lubrication, scale: 'lubrication', labelPos: 'left', fmt: 'pct', action: 'ec-gauge-set', data: set('intimacy', 'lubrication') })}
-          ${gaugeHtml({ name: '절정', value: ig.climax, scale: 'climax', labelPos: 'left', fmt: 'pct', action: 'ec-gauge-set', data: set('intimacy', 'climax') })}
-          ${gaugeHtml({ name: '사정', value: ig.ejaculation, scale: 'climax', labelPos: 'left', fmt: 'pct', action: 'ec-gauge-set', data: set('intimacy', 'ejaculation') })}
+        ? `<div class="ext-app-card"><div class="ec-h">💕 친밀 · 정사<span class="ec-h-act">${genderCtl}</span></div>
+          ${intimacyGaugesBlock(e, ig, true, persona)}
+          ${!gender ? '<div class="ec-hint">성별을 선택하면 여성(윤활·오호고에) / 남성(사정) 전용 게이지로 구분됩니다.</div>' : ''}
           <div class="ec-form-grid" style="margin-top:8px">
-            <label class="ec-field ec-form"><span class="ec-muted">체위</span><select class="ext-app-select" data-ext-change="ec-gauge-set" data-kind="intimacy" data-key="${escHtml(e.key)}" data-field="position"><option value="">—</option>${INTIMACY_POSITIONS.map(([lbl]) => `<option value="${escHtml(lbl)}"${ig.position === lbl ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select></label>
-            <label class="ec-field ec-form"><span class="ec-muted">피임</span><select class="ext-app-select" data-ext-change="ec-gauge-set" data-kind="intimacy" data-key="${escHtml(e.key)}" data-field="barrier"><option value="">—</option>${Object.entries(BODY_STATE_CONTRACEPTION).map(([k, spec]) => `<option value="${k}"${ig.barrier?.state === k ? ' selected' : ''}>${escHtml(spec.label)}</option>`).join('')}</select></label>
-          </div></div>`
-        : `<div class="ext-app-card"><div class="ec-h">💕 친밀</div><div class="ec-muted">친밀 장면 기록이 없습니다.</div><div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-gauge-create" data-kind="intimacy" data-key="${escHtml(e.key)}">게이지 만들기</button></div></div>`;
-      const relsimCard = pg.source === 'relsim'
-        ? `<div class="ext-app-card"><div class="ec-h">💞 주인공과의 관계</div>${relGaugeHtml(PERSONA_KEY, PERSONA_LABEL, e.key, name, pg)}${stageHtml(e, pg)}</div>`
-        : `<div class="ext-app-card"><div class="ec-h">💞 주인공과의 관계</div><div class="ec-muted">연애·호감 판정 기록이 없습니다.</div><div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-gauge-create" data-kind="relsim" data-key="${escHtml(e.key)}">게이지 만들기</button></div></div>`;
-      const voiceCard = `<div class="ext-app-card"><div class="ec-h">💬 말투</div>${vm.lines ? `${vm.formality != null ? gaugeHtml({ name: '말씨', value: vm.formality, min: -100, max: 100, scale: 'formality', bipolar: true, labelPos: 'left', numText: `대사 ${vm.lines}줄` }) : ''}${vm.avgLength != null ? gaugeHtml({ name: '대사 길이', value: Math.min(80, vm.avgLength), max: 80, scale: 'lineLength', labelPos: 'left', numText: `평균 ${vm.avgLength}자` }) : ''}<div class="ec-hint">대사에서 자동으로 계산합니다. 말투 설명은 🧠 인물 정보에서 고칩니다.</div>` : '<div class="ec-muted">이 인물의 대사가 아직 없습니다.</div>'}</div>`;
-      const cps = counterpartsOf(st, edits, e, ignored, cards).filter(c => c.key !== PERSONA_KEY).slice(0, 4);
-      const relSummary = `<div class="ext-app-card"><div class="ec-h">🤝 관계 요약<span class="ec-h-act"><button type="button" class="ec-x" data-ext-action="ec-section" data-section="relations">관계에서 조정 →</button></span></div>${cps.length ? cps.map((c) => {
-        const g = relationGauge(st, edits, e.key, c.key, ignored);
-        return gaugeHtml({ name: `→ ${c.name}`, value: g.score, min: -100, max: 100, scale: 'relation', fmt: 'signed', bipolar: true, labelPos: 'right' });
-      }).join('') : '<div class="ec-muted">다른 인물과의 관계 기록이 없습니다.</div>'}</div>`;
-      return `<div class="ec-toolbar"><span class="ec-hint">게이지를 끌면 바로 저장되고, 다음 턴은 고친 값에서 이어서 판독합니다. ✎ 표시는 지금 직접 고친 값이 유지되는 중이라는 뜻입니다.</span></div>
-        <div class="ec-cards">${sleepCard}${bodyCard}${relsimCard}${intimacyCard}${voiceCard}${relSummary}</div>`;
+            <label class="ec-field ec-form"><span class="ec-muted">체위 (${INTIMACY_POSITIONS.length}종)</span><select class="ext-app-select" data-ext-change="ec-gauge-set" data-kind="intimacy" data-key="${escHtml(e.key)}" data-field="position"><option value="">—</option>${INTIMACY_POSITIONS.map(([lbl]) => `<option value="${escHtml(lbl)}"${ig.position === lbl ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select></label>
+            <label class="ec-field ec-form"><span class="ec-muted">피임${ig.barrier?.inferred ? ' (자동 추정)' : ''}</span><select class="ext-app-select" data-ext-change="ec-gauge-set" data-kind="intimacy" data-key="${escHtml(e.key)}" data-field="barrier"><option value="">—</option>${Object.entries(BODY_STATE_CONTRACEPTION).map(([k, spec]) => `<option value="${k}"${ig.barrier?.state === k ? ' selected' : ''}>${escHtml(spec.label)}</option>`).join('')}</select></label>
+          </div>
+          ${intimacyReadings}</div>`
+        : `<div class="ext-app-card"><div class="ec-h">💕 친밀 · 정사<span class="ec-h-act">${genderCtl}</span></div><div class="ec-muted">친밀 장면 기록이 없습니다.</div><div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-gauge-create" data-kind="intimacy" data-key="${escHtml(e.key)}">게이지 만들기</button></div>${intimacyReadings}</div>`;
+
+      // 3. 연애 · 주인공과의 관계 + 다른 인물 요약
+      const relItems = isUser ? ensureArray(r.relsim) : ensureArray(r.relsim).filter(it => pg?.pairKey && it.pair === pg.pairKey);
+      const cps = counterpartsOf(st, edits, e, ignored, cards, persona).filter(c => c.key !== PERSONA_KEY).slice(0, 4);
+      const otherRels = cps.length ? `<div class="ec-sub-h">${isUser ? '등장인물과의 관계 요약' : '다른 인물과의 관계'}</div>${cps.map((c) => {
+        const g = isUser ? relationGauge(st, edits, c.key, PERSONA_KEY, ignored, persona) : relationGauge(st, edits, e.key, c.key, ignored, persona);
+        return gaugeHtml({ name: isUser ? `${c.name} → ${pLabel}` : `→ ${c.name}`, value: g.score, min: -100, max: 100, scale: 'relation', fmt: 'signed', bipolar: true, labelPos: 'right' });
+      }).join('')}` : '';
+      const relsimCard = isUser
+        ? `<div class="ext-app-card"><div class="ec-h">💞 연애 · 관계 판정<span class="ec-h-act"><button type="button" class="ec-x" data-ext-action="ec-section" data-section="relations">관계에서 조정 →</button></span></div>
+          ${otherRels || '<div class="ec-muted">아직 기록된 관계가 없습니다.</div>'}
+          ${readRows(relItems)}</div>`
+        : `<div class="ext-app-card"><div class="ec-h">💞 연애 · 관계 판정<span class="ec-h-act"><button type="button" class="ec-x" data-ext-action="ec-section" data-section="relations">관계에서 조정 →</button></span></div>
+          ${pg?.source === 'relsim'
+            ? `${relGaugeHtml(e.key, name, PERSONA_KEY, pLabel, pg)}${stageHtml(e, pg, persona)}`
+            : `<div class="ec-muted">${escHtml(pLabel)}과의 연애·호감 판정 기록이 없습니다.</div><div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-gauge-create" data-kind="relsim" data-key="${escHtml(e.key)}">게이지 만들기</button></div>`}
+          ${readRows(relItems)}${otherRels}</div>`;
+
+      // 4. 대사 · 종결어미
+      const addr = Object.keys(e.voice?.addressing || {}).slice(0, 5);
+      const samples = ensureArray(e.voice?.samples).slice(-2).map(x => `<div class="ec-read"><span>“${escHtml(compactText(x.text, 120))}” · T${x.turnIdx}</span></div>`).join('');
+      const voiceCard = `<div class="ext-app-card"><div class="ec-h">💬 대사 · 종결어미</div>${vm.lines ? `${vm.formality != null ? gaugeHtml({ name: '말씨', value: vm.formality, min: -100, max: 100, scale: 'formality', bipolar: true, labelPos: 'left', numText: `존댓말 ${e.voice.formal} · 반말 ${e.voice.casual} (${vm.lines}줄)` }) : ''}${vm.avgLength != null ? gaugeHtml({ name: '대사 길이', value: Math.min(80, vm.avgLength), max: 80, scale: 'lineLength', labelPos: 'left', numText: `평균 ${vm.avgLength}자` }) : ''}${addr.length ? `<div class="ec-tags">${addr.map(a => `<span class="ec-tag">호칭 ${escHtml(a)}</span>`).join('')}</div>` : ''}${samples}<div class="ec-hint">대사에서 자동으로 계산합니다. 말투 설명은 🧠 인물 정보에서 고칩니다.</div>` : '<div class="ec-muted">이 인물의 대사가 아직 없습니다.</div>'}</div>`;
+
+      // 5. 기억 · 장면 흐름
+      const trail = ensureArray(e.history).slice(-4).map(h => `<span class="ec-tag">T${h.turnIdx}${h.location ? ` · ${escHtml(compactText(h.location, 24))}` : ''}${h.mood ? ` · ${escHtml(compactText(h.mood, 24))}` : ''}</span>`).join('');
+      const prevRows = readRows(mine(r.previous));
+      const memoryCard = `<div class="ext-app-card"><div class="ec-h">🕰 기억 · 장면 흐름</div>${prevRows || trail ? `${prevRows}${trail ? `<div class="ec-box-label" style="margin-top:8px"><span>최근 상태 흐름</span></div><div class="ec-tags">${trail}</div>` : ''}` : '<div class="ec-muted">이 인물의 기억 판독이 없습니다.</div>'}</div>`;
+
+      // 6. 세계 오프신 동태
+      const world = ensureArray(rs.gauges?.worldDynamics).filter(it => String(it.summary || '').includes(e.name));
+      const worldCard = `<div class="ext-app-card"><div class="ec-h">🌐 세계 오프신 동태</div>${world.length ? world.map(it => worldGaugeHtml(it, Number(st.meta.lastTurnIdx || 0))).join('') : '<div class="ec-muted">이 인물과 직접 얽힌 동태가 없습니다. 전체는 🌐 장면 · 세계에서 봅니다.</div>'}</div>`;
+
+      return `<div class="ec-toolbar"><span class="ec-hint">6대 도메인 판독과 게이지를 한 화면에서 보고 바로 조정합니다. 게이지를 끌면 저장되고 다음 턴은 고친 값에서 이어서 판독합니다. ✎ 표시는 직접 고친 값입니다.</span></div>
+        <div class="ec-cards">${bodySleepCard}${intimacyCard}${relsimCard}${voiceCard}${memoryCard}${worldCard}</div>`;
     };
 
     const cardFormHtml = (cat, idx, c) => {
@@ -3654,6 +6458,10 @@
         if (type === 'number') return formField(label, inputCtl(`f_card_${field}`, v, '', 'number'));
         if (type === 'stage') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${RELSIM_STAGES.map(s => `<option value="${s}"${(v || 'aware') === s ? ' selected' : ''}>${RELSIM_STAGE_KO[s]}</option>`).join('')}</select>`);
         if (type === 'tone') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${TONE_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v) === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        if (type === 'disposition') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${DISPOSITION_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || 'acquaintance') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        if (type === 'loveStyle') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${LOVE_STYLE_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v) === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        if (type === 'disclosure') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${DISCLOSURE_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v) === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        if (type === 'gender') return formField(label, genderSelectHtml(`f_card_${field}`, v));
         return formField(label, inputCtl(`f_card_${field}`, v));
       };
       return `<div class="ec-form" data-ext-form="card"><div class="ec-form-grid">${spec.fields.map(ctl).join('')}</div>
@@ -3662,6 +6470,8 @@
     const cardsView = (st, e, cards) => {
       const mineOf = cat => ensureArray(cards[cat]).map((c, idx) => ({ c, idx })).filter(({ c }) => entityKey(c?.[CARD_TYPES[cat].nameField]) === e.key);
       const missing = Object.keys(CARD_TYPES).filter(cat => !mineOf(cat).length);
+      const proposals = ensureArray(st.reader?.gauges?.proposals).filter(p => entityKey(p.to) === e.key);
+      const propHtml = proposals.length ? proposals.map(p => `<div class="ext-app-card"><div class="ec-h">✨ AI 관계 제안 · ${escHtml(p.to)}<span class="ec-h-act"><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-proposal-accept" data-id="${escHtml(p.id)}">수락 (카드화)</button><button type="button" class="ext-app-btn" data-ext-action="ec-proposal-dismiss" data-id="${escHtml(p.id)}">무시</button></span></div><div class="ec-hint">결: ${escHtml(p.tones)} · 단계: ${escHtml(RELSIM_STAGE_KO[p.stage] || p.stage)} · ${escHtml(p.why)} (T${p.turnIdx})</div></div>`).join('') : '';
       const blocks = Object.keys(CARD_TYPES).flatMap(cat => mineOf(cat).map(({ c, idx }) => {
         const spec = CARD_TYPES[cat];
         const editing = ui.editing === `card:${cat}:${idx}`;
@@ -3669,13 +6479,17 @@
           let v = c?.[field];
           if (type === 'stage') v = RELSIM_STAGE_KO[v] || v;
           if (type === 'tone') v = (TONE_OPTIONS.find(([val]) => val === String(v || '')) || [])[1] || v;
+          if (type === 'disposition') v = DISPOSITION_LEVELS[v]?.label || v;
+          if (type === 'loveStyle') v = LOVE_STYLE_LABELS[v] || v;
+          if (type === 'disclosure') v = DISCLOSURE_LABELS[v] || v;
+          if (type === 'gender') v = GENDER_LABEL_KO[normalizeGender(v)] || v;
           return v !== undefined && v !== null && String(v) !== '' ? `<span class="k">${escHtml(label)}</span><span class="v">${escHtml(v)}</span><span class="m"></span>` : '';
         }).join('');
         return `<div class="ext-app-card"><div class="ec-h">${spec.icon} ${spec.label}<span class="ec-h-act">${editing ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="card:${cat}:${idx}">✎ 편집</button>${confirmButtons(`card:${cat}:${idx}`, 'ec-card-delete', '삭제', { cat, idx })}`}</span></div>
           ${editing ? cardFormHtml(cat, idx, c) : (rows ? `<div class="ec-kv">${rows}</div>` : '<div class="ec-muted">비어 있습니다. ✎ 편집으로 채워 주세요.</div>')}</div>`;
       }));
       return `<div class="ec-toolbar"><span class="ec-hint">카드는 판독의 기준값입니다. 프롬프트에도 [Entity Core Cards]로 들어갑니다.</span>${missing.map(cat => `<button type="button" class="ext-app-btn" data-ext-action="ec-card-new" data-cat="${cat}" data-key="${escHtml(e.key)}" title="${escHtml(CARD_TYPES[cat].hint)}">＋ ${CARD_TYPES[cat].label}</button>`).join('')}</div>
-        ${blocks.length ? `<div class="ec-cards">${blocks.join('')}</div>` : '<div class="ext-app-card ec-empty">이 인물의 카드가 없습니다.<br>위의 ＋ 버튼으로 체질·유대·친밀 카드를 만들 수 있습니다.</div>'}`;
+        ${propHtml}${blocks.length ? `<div class="ec-cards">${blocks.join('')}</div>` : '<div class="ext-app-card ec-empty">이 인물의 카드가 없습니다.<br>위의 ＋ 버튼으로 체질·유대·경향성·연애·친밀 카드를 만들 수 있습니다.</div>'}`;
     };
 
     const sceneView = (st, edits) => {
@@ -3686,6 +6500,7 @@
       const banner = r.banner;
       const last = Number(st.meta.lastTurnIdx || 0);
       const world = ensureArray(rs.gauges?.worldDynamics).slice().reverse();
+      const offscene = offsceneWhereaboutsOf(st, null, 8);
       const co = Object.values(st.copresence).sort((a, b) => b.count - a.count).slice(0, 10);
       return `<div class="ec-main" data-ext-scroll="ec-main:${SCENE_KEY}">
         <div class="ec-hero"><span class="ec-av is-lg" style="--av:#334155;color:#e2e8f0">🌐</span><div class="ec-hero-main"><div class="ec-hero-name">장면 · 세계</div><div class="ec-hero-sub">T${last}${st.meta.lastLoc ? ` · ${escHtml(st.meta.lastLoc)}` : ''} · 인물 하나에 묶이지 않는 판독</div></div></div>
@@ -3694,6 +6509,8 @@
           <div class="ext-app-card"><div class="ec-h">🕰 기억 · 장면 변수</div>${general.length ? readRows(general) : '<div class="ec-muted">장면 전체에 걸친 기억 판독이 없습니다.</div>'}</div>
           <div class="ext-app-card" style="grid-column:1/-1"><div class="ec-h">🌐 세계 오프신 동태<span class="ec-h-act ec-muted">${world.filter(w => w.status !== 'ended').length}건 진행</span></div>
             ${world.length ? world.map(it => `<div>${worldGaugeHtml(it, last)}<div class="ec-form-actions" style="margin-top:2px">${it.status === 'ended' ? `<button type="button" class="ec-x" data-ext-action="ec-world-status" data-id="${escHtml(it.id)}" data-status="surfaced">다시 열기</button>` : `${it.status !== 'held' ? `<button type="button" class="ec-x" data-ext-action="ec-world-status" data-id="${escHtml(it.id)}" data-status="held">보류</button>` : `<button type="button" class="ec-x" data-ext-action="ec-world-status" data-id="${escHtml(it.id)}" data-status="surfaced">보류 풀기</button>`}<button type="button" class="ec-x" data-ext-action="ec-world-status" data-id="${escHtml(it.id)}" data-status="ended">종료 처리</button>`}</div></div>`).join('') : '<div class="ec-muted">장면 밖에서 움직이는 일이 없습니다.</div>'}</div>
+          <div class="ext-app-card"><div class="ec-h">📍 장면 밖 인물 위치 (이중 존재 금지)</div>${offscene.length ? `<div class="ec-kv">${offscene.map(o => `<span class="k">${escHtml(o.name)}</span><span class="v">${escHtml(o.place)}${o.activity ? ` · ${escHtml(o.activity)}` : ''}</span><span class="m">T${o.lastSeenTurn}</span>`).join('')}</div>` : '<div class="ec-muted">현재 추적 중인 장면 밖 인물 위치가 없습니다.</div>'}</div>
+          <div class="ext-app-card"><div class="ec-h">🔒 지식 경계 판독</div>${ensureArray(r.knowledge).length ? readRows(r.knowledge) : '<div class="ec-muted">미목격 사실 충돌이 없습니다.</div>'}</div>
           <div class="ext-app-card"><div class="ec-h">💬 대사 · 종결어미</div>${ensureArray(r.dialogue).length ? readRows(r.dialogue) : '<div class="ec-muted">대사 판독이 없습니다.</div>'}</div>
           <div class="ext-app-card"><div class="ec-h">👥 함께 등장</div>${co.length ? `<div class="ec-kv">${co.map(c => `<span class="k">${escHtml(st.entities[c.a]?.name || c.a)} · ${escHtml(st.entities[c.b]?.name || c.b)}</span><span class="v">${c.count}장면</span><span class="m">T${c.lastTurn}</span>`).join('')}</div>` : '<div class="ec-muted">아직 없습니다.</div>'}</div>
         </div></div>`;
@@ -3705,13 +6522,13 @@
         <div class="ec-hero"><span class="ec-av is-lg" style="--av:var(--ext-accent)">＋</span><div class="ec-hero-main"><div class="ec-hero-name">인물 추가</div><div class="ec-hero-sub">직접 만든 인물도 자동으로 찾은 인물처럼 관계·게이지·카드를 갖고 프롬프트에 들어갑니다. 이야기에 등장하면 그때부터 함께 추적합니다.</div></div></div>
         <div class="ext-app-card ec-form" data-ext-form="add">
           <div class="ec-h">기본</div>
-          <div class="ec-form-grid">${formField('이름', inputCtl('f_name', '', '필수'), '필수')}${formField('위치', inputCtl('f_location', ''))}${formField('기분', inputCtl('f_mood', ''))}${formField('컨디션', inputCtl('f_health', ''))}</div>
+          <div class="ec-form-grid">${formField('이름', inputCtl('f_name', '', '필수'), '필수')}${formField('성별', genderSelectHtml('f_gender', ''))}${formField('위치', inputCtl('f_location', ''))}${formField('기분', inputCtl('f_mood', ''))}${formField('컨디션', inputCtl('f_health', ''))}</div>
           <div style="margin-top:10px">${formField('목표', areaCtl('f_goals', '', '한 줄에 하나', 2), '한 줄에 하나')}</div>
           ${identityFormHtml(blank)}
           <div class="ec-sub-h">필드</div>
           <div class="ec-kv-edit">${kvEditRows([], 3)}</div>
           <div class="ec-sub-h">주인공과의 관계</div>
-          ${gaugeHtml({ name: `${PERSONA_LABEL} → 새 인물`, value: 0, min: -100, max: 100, scale: 'relation', fmt: 'signed', bipolar: true, labelPos: 'right', inputName: 'f_rel_persona', ends: ['증오', '평이', '애정'] })}
+          ${gaugeHtml({ name: `새 인물 → ${PERSONA_LABEL}`, value: 0, min: -100, max: 100, scale: 'relation', fmt: 'signed', bipolar: true, labelPos: 'right', inputName: 'f_rel_persona', ends: ['증오', '평이', '애정'] })}
           <div class="ec-form-grid" style="margin-top:8px">${formField('관계 단계', `<select class="ext-app-select" name="f_stage"><option value="">기록하지 않음</option>${RELSIM_STAGES.map(s => `<option value="${s}">${RELSIM_STAGE_KO[s]}</option>`).join('')}</select>`)}</div>
           <div class="ec-sub-h">카드 <span class="ec-hint-inline">비워 두면 만들지 않습니다</span></div>
           <div class="ec-form-grid">${formField('체질 카드 · 기본 메모', areaCtl('f_body_notes', ''))}${formField('친밀 카드 · 경계', areaCtl('f_boundaries', ''))}</div>
@@ -3726,7 +6543,7 @@
       if (f.type === 'number') return `<input class="ext-app-input" type="number" ${data} value="${escHtml(value)}"${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''}${f.step != null ? ` step="${f.step}"` : ''}>`;
       return `<input class="ext-app-input" type="text" ${data} value="${escHtml(value ?? '')}">`;
     };
-    const settingsView = async (scopeId, raw, st, edits, cards, cfg) => {
+    const settingsView = async (scopeId, raw, st, edits, cards, cfg, persona = null) => {
       const sections = [];
       ensureArray(manifest.settings).forEach((f) => {
         const name = f.section || '일반';
@@ -3735,7 +6552,7 @@
         sec.fields.push(f);
       });
       const hidden = Object.entries(edits.pins).filter(([, p]) => p?.hidden);
-      const preview = buildPromptBlocks(st, cfg, '', edits);
+      const preview = buildPromptBlocks(st, cfg, '', edits, persona, cards);
       const previewText = [preview.archive, buildCardsArchivePromptText(cards), preview.live, buildReadingsLivePromptText(st.reader?.readings, st.reader?.lastTurnIdx || 0)].filter(Boolean).join('\n\n');
       const sc = ui.lastCheck;
       return `<div class="ec-settings">
@@ -3760,31 +6577,32 @@
     const renderApp = async (ctx = {}) => {
       applyOpenCtx(ctx);
       const scopeId = await resolveAppScope(ctx);
-      const [{ raw, edits, st }, cards] = await Promise.all([viewOf(scopeId), loadCards(scopeId)]);
+      const [{ raw, edits, st, persona }, cards] = await Promise.all([viewOf(scopeId), loadCards(scopeId)]);
       const cfg = settings();
       const ignored = ignoredSetOf(cfg);
       const ents = sortedEntities(st);
-      const focus = new Set(selectFocusEntities(st, cfg, '').map(e => e.key));
-      if (ui.selected !== SCENE_KEY && !st.entities[ui.selected]) ui.selected = ents[0]?.key || SCENE_KEY;
-      const headerBadges = [`채팅 ${scopeId}`, `T${raw.meta.lastTurnIdx}`, `인물 ${ents.length}`, `판독 ${readingCount(raw)}건`, cfg.aiAnalysis === true ? 'AI 분석 켜짐' : '결정론'];
+      const npcs = ents.filter(e => !isPersonaKey(e.key, persona));
+      const focus = new Set(selectFocusEntities(st, cfg, '', persona).map(e => e.key));
+      const validSel = ui.selected === SCENE_KEY || Boolean(st.entities[ui.selected]) || isPersonaKey(ui.selected, persona);
+      if (!validSel) ui.selected = npcs[0]?.key || persona?.key || SCENE_KEY;
+      const headerBadges = [`채팅 ${scopeId}`, `T${raw.meta.lastTurnIdx}`, `인물 ${npcs.length}`, ...(persona?.name ? [`★ ${persona.name}`] : []), `판독 ${readingCount(raw)}건`, cfg.aiAnalysis === true ? 'AI 분석 켜짐' : '결정론'];
       const headerActions = [{ action: 'ec-view', label: '⚙ 설정', active: ui.view === 'settings', data: { view: ui.view === 'settings' ? 'main' : 'settings' }, title: '설정 · 동작 · 진단' }];
       if (ui.view === 'settings') {
-        return { headerBadges, headerActions, bodyHtml: `<style>${EC_CSS}</style>${await settingsView(scopeId, raw, st, edits, cards, cfg)}` };
+        return { headerBadges, headerActions, bodyHtml: `<style>${EC_CSS}</style>${await settingsView(scopeId, raw, st, edits, cards, cfg, persona)}` };
       }
       let main;
       if (ui.view === 'add') main = addView();
       else if (ui.selected === SCENE_KEY) main = sceneView(st, edits);
       else {
-        const e = st.entities[ui.selected];
+        const e = st.entities[ui.selected] || (isPersonaKey(ui.selected, persona) ? emptyEntity(persona.name || PERSONA_LABEL, st.meta.lastTurnIdx) : npcs[0] || emptyEntity(PERSONA_LABEL, st.meta.lastTurnIdx));
         const section = ui.section;
-        const body = section === 'relations' ? relationsView(st, edits, e, ignored, cards)
-          : section === 'domains' ? domainsView(st, edits, e, ignored)
-            : section === 'gauges' ? gaugesView(st, edits, e, ignored, cards)
-              : section === 'cards' ? cardsView(st, e, cards)
-                : (ui.editing === `profile:${e.key}` ? profileForm(st, edits, e) : profileView(st, edits, e));
-        main = `<div class="ec-main" data-ext-scroll="ec-main:${escHtml(e.key)}:${section}">${heroHtml(st, edits, e, focus)}${segHtml()}${body}</div>`;
+        const body = section === 'relations' ? relationsView(st, edits, e, ignored, cards, persona)
+          : section === 'gauges' ? gaugesView(st, edits, e, ignored, cards, persona)
+            : section === 'cards' ? cardsView(st, e, cards)
+              : (ui.editing === `profile:${e.key}` ? profileForm(st, edits, e) : profileView(st, edits, e, persona));
+        main = `<div class="ec-main" data-ext-scroll="ec-main:${escHtml(e.key)}:${section}">${heroHtml(st, edits, e, focus, persona)}${segHtml()}${body}</div>`;
       }
-      return { headerBadges, headerActions, flush: true, bodyHtml: `<style>${EC_CSS}</style><div class="ec">${sideHtml(st, ents, focus)}${main}</div>` };
+      return { headerBadges, headerActions, flush: true, bodyHtml: `<style>${EC_CSS}</style><div class="ec">${sideHtml(st, ents, focus, persona)}${main}</div>` };
     };
 
     const settingFromPayload = (payload) => {
@@ -3807,22 +6625,54 @@
       const cfg = settings();
       const ignored = ignoredSetOf(cfg);
       const key = String(payload.key || '');
-      const nameIn = async (k) => (k === PERSONA_KEY ? PERSONA_LABEL : ((await viewOf(scopeId)).st.entities[k]?.name || k));
+      const curView = await viewOf(scopeId);
+      const persona = curView.persona;
+      const nameIn = async (k) => (isPersonaKey(k, persona) ? (persona?.label || PERSONA_LABEL) : ((await viewOf(scopeId)).st.entities[k]?.name || k));
       switch (action) {
         case 'ec-select': ui.selected = key; ui.view = 'main'; ui.editing = ''; ui.confirm = ''; return { ok: true };
-        case 'ec-section': ui.section = SECTIONS.some(([id]) => id === payload.section) ? payload.section : 'profile'; ui.editing = ''; ui.confirm = ''; return { ok: true };
+        case 'ec-section': {
+          const nextSec = TAB_ALIASES[payload.section] || payload.section;
+          ui.section = SECTIONS.some(([id]) => id === nextSec) ? nextSec : 'profile';
+          ui.editing = '';
+          ui.confirm = '';
+          return { ok: true };
+        }
         case 'ec-view': ui.view = ['main', 'settings', 'add'].includes(payload.view) ? payload.view : 'main'; ui.editing = ''; ui.confirm = ''; return { ok: true };
         case 'ec-edit': ui.editing = String(payload.target || ''); ui.confirm = ''; return { ok: true };
         case 'ec-cancel': ui.editing = ''; ui.confirm = ''; return { ok: true };
         case 'ec-confirm': ui.confirm = String(payload.target || ''); return { ok: true };
         case 'ec-save-profile': {
-          const res = await mutateEdits(scopeId, (st, ed) => saveProfileOp(st, ed, key, payload, st.meta.lastTurnIdx));
+          const res = await mutateEdits(scopeId, (st, ed) => {
+            if (isPersonaKey(key, persona) && persona?.name && !effectiveState(st, ed).entities[key]) {
+              addEntityOp(st, ed, { name: persona.name }, st.meta.lastTurnIdx);
+            }
+            return saveProfileOp(st, ed, key, payload, st.meta.lastTurnIdx);
+          });
           if (res?.ok !== false) ui.editing = '';
           return { ok: res?.ok !== false, toast: res?.ok === false ? '⚠️ 저장하지 못했습니다.' : (res.changed ? `✎ ${res.changed}개 항목을 저장했습니다.` : '바뀐 내용이 없습니다.') };
         }
         case 'ec-reset-field': {
           await mutateEdits(scopeId, (st, ed) => resetPinOp(ed, key, String(payload.field || '')));
           return { ok: true, toast: '↺ 자동값으로 되돌렸습니다.' };
+        }
+        case 'ec-set-persona': {
+          const name = textOf(payload.name || '') || (await nameIn(key));
+          if (!name) return { ok: false, refresh: false };
+          await mutateEdits(scopeId, (st, ed) => {
+            ed.personaName = name;
+            ed.personaCleared = false;
+            st.meta.personaName = name;
+            const nextPersona = resolvePersona(st, ed, cfg, '');
+            prunePersonaSelfRelSim(st, nextPersona);
+          });
+          return { ok: true, toast: `★ ${name}을(를) 주인공(페르소나)으로 지정했습니다.` };
+        }
+        case 'ec-clear-persona': {
+          await mutateEdits(scopeId, (st, ed) => {
+            ed.personaName = '';
+            ed.personaCleared = true;
+          });
+          return { ok: true, toast: '★ 주인공 지정을 해제했습니다.' };
         }
         case 'ec-hide': {
           const name = await nameIn(key);
@@ -3852,12 +6702,13 @@
           }
           const spec = { name, goals: linesOf(payload.f_goals), locks: linesOf(payload.f_locks), custom };
           [...STATE_TEXT_FIELDS, ...PIN_TEXT_FIELDS].forEach((f) => { if (payload[`f_${f}`] !== undefined) spec[f] = payload[`f_${f}`]; });
+          if (payload.f_gender !== undefined) spec.gender = normalizeGender(payload.f_gender);
           const res = await mutateEdits(scopeId, (st, ed) => {
             const added = addEntityOp(st, ed, spec, st.meta.lastTurnIdx);
             if (!added.ok) return added;
             const score = Number(payload.f_rel_persona || 0);
-            if (score) setRelationOp(st, ed, PERSONA_KEY, added.key, 'score', score, ignored, st.meta.lastTurnIdx);
-            if (RELSIM_STAGES.includes(payload.f_stage)) setRelationOp(st, ed, PERSONA_KEY, added.key, 'stage', payload.f_stage, ignored, st.meta.lastTurnIdx);
+            if (score) setRelationOp(st, ed, added.key, PERSONA_KEY, 'score', score, ignored, st.meta.lastTurnIdx);
+            if (RELSIM_STAGES.includes(payload.f_stage)) setRelationOp(st, ed, added.key, PERSONA_KEY, 'stage', payload.f_stage, ignored, st.meta.lastTurnIdx);
             return added;
           });
           if (!res.ok) {
@@ -3878,21 +6729,25 @@
           const metric = ['score', 'trust', 'tension'].includes(payload.metric) ? payload.metric : 'score';
           const value = Number(payload.value);
           if (!Number.isFinite(value)) return { ok: false, refresh: false };
-          await mutateEdits(scopeId, (st, ed) => setRelationOp(st, ed, String(payload.from || ''), String(payload.to || ''), metric, value, ignored, st.meta.lastTurnIdx));
+          await mutateEdits(scopeId, (st, ed) => setRelationOp(st, ed, String(payload.from || ''), String(payload.to || ''), metric, value, ignored, st.meta.lastTurnIdx, persona));
           const [a, b] = await Promise.all([nameIn(String(payload.from || '')), nameIn(String(payload.to || ''))]);
           const label = metric === 'score' ? `${scaleLabel('relation', value)} (${signedNum(value)})` : `${metric === 'trust' ? '신뢰' : '긴장'} ${scaleLabel(metric, value)} (${value})`;
           return { ok: true, toast: `${a} → ${b}: ${label}` };
         }
         case 'ec-rel-stage': {
-          await mutateEdits(scopeId, (st, ed) => setRelationOp(st, ed, PERSONA_KEY, key, 'stage', String(payload.stage || ''), ignored, st.meta.lastTurnIdx));
+          await mutateEdits(scopeId, (st, ed) => setRelationOp(st, ed, key, PERSONA_KEY, 'stage', String(payload.stage || ''), ignored, st.meta.lastTurnIdx, persona));
           return { ok: true, toast: `관계 단계: ${RELSIM_STAGE_KO[payload.stage] || payload.stage}` };
         }
         case 'ec-rel-add': {
           const target = String(payload.f_rel_target || '');
           if (!target || target === key) return { ok: false, refresh: false, toast: '⚠️ 대상을 고르세요.' };
           await mutateEdits(scopeId, (st, ed) => {
+            if (isPersonaKey(key, persona)) {
+              if (!relsimPairOf(st, target, persona)) timelineOp(st, ed, { kind: 'relsim', key: target, name: effectiveState(st, ed).entities[target]?.name || target, patch: {} }, st.meta.lastTurnIdx, [], null, persona);
+              return;
+            }
             if (target === PERSONA_KEY) {
-              if (!relsimPairOf(st, key)) timelineOp(st, ed, { kind: 'relsim', key, name: effectiveState(st, ed).entities[key]?.name || key, patch: {} }, st.meta.lastTurnIdx);
+              if (!relsimPairOf(st, key, persona)) timelineOp(st, ed, { kind: 'relsim', key, name: effectiveState(st, ed).entities[key]?.name || key, patch: {} }, st.meta.lastTurnIdx, [], null, persona);
               return;
             }
             const k = `${key}->${target}`;
@@ -3903,28 +6758,52 @@
         case 'ec-rel-reset': {
           const from = String(payload.from || '');
           const to = String(payload.to || '');
-          await mutateEdits(scopeId, (st, ed) => { delete ed.relations[`${from}->${to}`]; delete ed.relations[`${to}->${from}`]; });
+          const fNorm = isPersonaKey(from, persona) ? PERSONA_KEY : from;
+          const tNorm = isPersonaKey(to, persona) ? PERSONA_KEY : to;
+          await mutateEdits(scopeId, (st, ed) => {
+            delete ed.relations[`${from}->${to}`];
+            delete ed.relations[`${to}->${from}`];
+            delete ed.relations[`${fNorm}->${tNorm}`];
+            delete ed.relations[`${tNorm}->${fNorm}`];
+          });
           return { ok: true, toast: '↺ 관계를 자동값으로 되돌렸습니다.' };
         }
         case 'ec-gauge-set': {
           const kind = String(payload.kind || '');
           const field = String(payload.field || '');
-          const allowed = { sleep: ['depth'], body: ['periodDay'], intimacy: ['excitement', 'lubrication', 'climax', 'ejaculation', 'position', 'barrier'] };
+          const allowed = { sleep: ['depth'], body: ['periodDay', 'cycleDay'], intimacy: ['gender', 'libido', 'excitement', 'lubrication', 'climax', 'ejaculation', 'position', 'barrier'] };
           if (!allowed[kind]?.includes(field)) return { ok: false, refresh: false };
-          const value = ['position', 'barrier'].includes(field) ? String(payload.value || '') : Number(payload.value);
+          const value = ['gender', 'position', 'barrier'].includes(field) ? String(payload.value || '') : Number(payload.value);
           if (typeof value === 'number' && !Number.isFinite(value)) return { ok: false, refresh: false };
-          await mutateEdits(scopeId, (st, ed) => timelineOp(st, ed, { kind, key, name: effectiveState(st, ed).entities[key]?.name || key, patch: { [field]: value } }, st.meta.lastTurnIdx));
+          const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex()]);
+          await mutateEdits(scopeId, (st, ed) => {
+            const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
+            if (kind === 'intimacy' && field === 'gender') {
+              const g = normalizeGender(value);
+              ed.pins[key] = { ...(ed.pins[key] || {}), name: targetName, gender: g };
+              timelineOp(st, ed, { kind, key, name: targetName, patch: { gender: g } }, st.meta.lastTurnIdx, loreEntries, cards, persona);
+              return;
+            }
+            timelineOp(st, ed, { kind, key, name: targetName, patch: { [field]: value } }, st.meta.lastTurnIdx, loreEntries, cards, persona);
+          });
           return { ok: true };
         }
         case 'ec-gauge-create': {
           const kind = payload.kind === 'relsim' ? 'relsim' : 'intimacy';
-          await mutateEdits(scopeId, (st, ed) => timelineOp(st, ed, { kind, key, name: effectiveState(st, ed).entities[key]?.name || key, patch: {} }, st.meta.lastTurnIdx));
+          const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex()]);
+          await mutateEdits(scopeId, (st, ed) => {
+            const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
+            timelineOp(st, ed, { kind, key, name: targetName, patch: {} }, st.meta.lastTurnIdx, loreEntries, cards, persona);
+          });
           return { ok: true, toast: '게이지를 만들었습니다.' };
         }
         case 'ec-body-save': {
           const illnesses = Object.keys(BODY_STATE_ILLNESS).filter(k => payload[`f_ill_${k}`] === true || payload[`f_ill_${k}`] === 'true');
           const patch = { illnesses, injuries: linesOf(payload.f_injuries), symptoms: listOf(payload.f_symptoms), contraception: textOf(payload.f_contra || '') };
-          await mutateEdits(scopeId, (st, ed) => timelineOp(st, ed, { kind: 'body', key, name: effectiveState(st, ed).entities[key]?.name || key, patch }, st.meta.lastTurnIdx));
+          await mutateEdits(scopeId, (st, ed) => {
+            const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
+            timelineOp(st, ed, { kind: 'body', key, name: targetName, patch }, st.meta.lastTurnIdx);
+          });
           ui.editing = '';
           return { ok: true, toast: '🩺 몸 상태를 저장했습니다.' };
         }
@@ -3940,7 +6819,7 @@
           const cur = await loadCards(scopeId);
           const list = ensureArray(cur[cat]).slice();
           if (list.length >= 24) return { ok: false, refresh: false, toast: '⚠️ 카드가 너무 많습니다 (최대 24장).' };
-          list.push(cat === 'bondCards' ? { from: '@persona', to: name, stage: 'aware', tone: '', notes: '' } : { name });
+          list.push(cat === 'bondCards' ? { from: '@persona', to: name, stage: 'aware', tone: '', tones: '', limits: '', notes: '' } : (cat === 'npcDispositions' ? { name, level: 'acquaintance', note: '' } : { name }));
           await saveCards(scopeId, { [cat]: list });
           ui.editing = `card:${cat}:${list.length - 1}`;
           return { ok: true };
@@ -3974,6 +6853,14 @@
           ui.editing = '';
           return { ok: true, toast: `🗑 ${CARD_TYPES[cat].label} 삭제` };
         }
+        case 'ec-proposal-accept': {
+          const res = await api.acceptProposal(scopeId, String(payload.id || ''));
+          return { ok: Boolean(res?.ok), toast: res?.ok ? `✨ ${res.card?.to || ''} 유대 카드를 추가했습니다.` : '⚠️ 제안을 찾을 수 없습니다.' };
+        }
+        case 'ec-proposal-dismiss': {
+          await api.dismissProposal(scopeId, String(payload.id || ''));
+          return { ok: true, toast: '제안을 숨겼습니다.' };
+        }
         case 'ec-setting': {
           const res = settingFromPayload(payload);
           if (!res.ok) return { ok: false, toast: `⚠️ ${res.field?.label || '설정'} 값을 확인하세요.` };
@@ -3983,7 +6870,9 @@
         case 'analyze': {
           try {
             const res = await runAnalysis(scopeId, { force: true });
-            return { ok: res?.ok !== false, toast: res?.skipped ? `분석 건너뜀: ${res.skipped}` : `🧠 인물 ${Number(res?.applied || 0)}명 분석` };
+            const skipped = { 'no-entities': '분석할 인물이 아직 없습니다', 'no-ai': res?.reason || 'AI 연결 없음' }[res?.skipped] || res?.skipped;
+            if (res?.ok === false && !skipped) return { ok: false, toast: '⚠️ Entity Core가 꺼져 있습니다.' };
+            return { ok: res?.ok !== false, toast: skipped ? `분석 건너뜀: ${skipped}` : `🧠 인물 ${Number(res?.applied || 0)}명 분석${res?.truncated ? ' (응답이 끊겨 일부만)' : ''}` };
           } catch (err) {
             await mutate(scopeId, (st) => { st.meta.lastError = String(err?.message || err); }).catch(() => undefined);
             return { ok: false, toast: `분석 실패: ${String(err?.message || err)}` };
@@ -4026,7 +6915,7 @@
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA Entity Core',
-      subtitle: '인물 · 관계 · 6대 도메인 판독 · 게이지 · 카드',
+      subtitle: '인물 · 관계 · 6대 도메인 판독/게이지 · 카드',
       icon: '👥',
       accent: '#38bdf8',
       order: 20,
@@ -4054,12 +6943,13 @@
         const cfg = settings();
         if (cfg.enabled === false) return [];
         const scopeId = scopeOf(turnContext);
-        const [{ st, edits }, cards] = await Promise.all([viewOf(scopeId), loadCards(scopeId)]);
+        const scopeHint = textOf(turnContext?.scope?.personaName || '');
+        const [{ st, edits, persona }, cards] = await Promise.all([viewOf(scopeId, scopeHint), loadCards(scopeId)]);
         const out = [];
         if (cfg.promptInjection !== false) {
-          const blocks = buildPromptBlocks(st, cfg, turnContext?.userText || '', edits);
-          if (blocks.archive) out.push({ id: `${PLUGIN_ID}:archive`, tier: 'archive', label: 'entityCoreArchive', priority: 'required', relevance: 0.9, weightBoost: 0.1, text: blocks.archive });
-          if (blocks.live) out.push({ id: `${PLUGIN_ID}:live`, tier: 'live', label: 'entityCoreLive', priority: 'required', relevance: 0.86, weightBoost: 0.08, text: blocks.live });
+          const blocks = buildPromptBlocks(st, cfg, turnContext?.userText || '', edits, persona, cards, Number(turnContext?.budgetChars || 0));
+          if (blocks.archive) out.push({ id: `${PLUGIN_ID}:archive`, tier: 'archive', label: 'entityCoreArchive', priority: 'required', relevance: 0.9, weightBoost: 0.1, clipped: Boolean(blocks.clipped), text: blocks.archive });
+          if (blocks.live) out.push({ id: `${PLUGIN_ID}:live`, tier: 'live', label: 'entityCoreLive', priority: 'required', relevance: 0.86, weightBoost: 0.08, clipped: Boolean(blocks.clipped), text: blocks.live });
         }
         if (cfg.readerEnabled !== false) {
           const cardsText = buildCardsArchivePromptText(cards);

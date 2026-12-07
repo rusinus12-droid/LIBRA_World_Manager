@@ -2,7 +2,7 @@
 //@display-name LIBRA Lore Reranker
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.1.0
+//@version 1.3.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_lore_reranker.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.4.0">
+  // <libra-link-sdk version="1.5.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -199,6 +199,7 @@
           const trackedKeys = new Map();
           const statusListeners = new Set();
           const dockButtons = new Map();
+          const dockWidgets = new Map();
           let dockSeq = 0;
           let seq = 0;
           let connected = false;
@@ -789,6 +790,13 @@
               };
           };
           const serializeDockButtons = () => [...dockButtons.values()].map(b => ({ ...b.spec }));
+          // Widget specs travel without their onControl function; the core trims and checks the rest.
+          const widgetPayload = (spec = {}) => {
+              const out = {};
+              for (const [k, v] of Object.entries(spec || {})) if (typeof v !== 'function') out[k] = v;
+              return out;
+          };
+          const serializeDockWidgets = () => [...dockWidgets.values()].map(w => ({ ...w.spec }));
 
           const sdk = Object.freeze({
               apiVersion: '3.0',
@@ -864,6 +872,28 @@
                       if (connected) void request('dock.update', [bid, merged], 4000).catch(() => {});
                       return true;
                   },
+                  // True once linked to a core that shows widgets in its floating bar (LIBRA 4.1+ with dockWidgets).
+                  dockWidgetsSupported: () => Boolean(connected && Array.isArray(coreInfo?.features) && coreInfo.features.includes('dockWidgets')),
+                  registerDockWidget: (spec = {}) => {
+                      if (!caps.has('ui:slot')) throw makeError(`Capability denied for ${extId}: ui:slot`, 'CAPABILITY_DENIED');
+                      const id = String(spec.id || `widget_${++dockSeq}`).trim();
+                      const payload = { ...widgetPayload(spec), id };
+                      dockWidgets.set(id, { spec: payload, onControl: typeof spec.onControl === 'function' ? spec.onControl : null });
+                      if (connected) void request('dockWidget.register', [payload], 4000).catch(() => {});
+                      return () => {
+                          if (!dockWidgets.delete(id)) return;
+                          if (connected) void request('dockWidget.unregister', [id], 4000).catch(() => {});
+                      };
+                  },
+                  updateDockWidget: (id, patch = {}) => {
+                      const wid = String(id || '').trim();
+                      const cur = dockWidgets.get(wid);
+                      if (!cur) return false;
+                      cur.spec = { ...cur.spec, ...widgetPayload(patch), id: wid };
+                      if (typeof patch.onControl === 'function') cur.onControl = patch.onControl;
+                      if (connected) void request('dockWidget.update', [wid, cur.spec], 4000).catch(() => {});
+                      return true;
+                  },
                   openApp: async (_target, ctx = {}) => appShell.open(await resolveCtxScope(ctx)),
                   closeApp: () => appShell.close(),
                   openHub: (page = '') => request('ui.openHub', [page])
@@ -908,10 +938,10 @@
                   accent: appSpec.accent || '#d9b26a',
                   order: Number.isFinite(Number(appSpec.order)) ? Number(appSpec.order) : 50
               } : (manifest.app || null);
-              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons() });
+              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons(), dockWidgets: serializeDockWidgets() });
           };
           const applyRegistration = (res) => {
-              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL };
+              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL, features: Array.isArray(res?.features) ? res.features.map(String) : [] };
               if (res?.settings && typeof res.settings === 'object') settingsCache = res.settings;
               enabled = res?.enabled !== false;
               if (res?.scopeId) currentScope = String(res.scopeId);
@@ -1008,6 +1038,15 @@
                       return res === undefined ? { ok: true } : toTransferable(res);
                   }
                   return { ok: true };
+              },
+              'dockWidget.invoke': async ([widgetId, controlId, ctx]) => {
+                  const entry = dockWidgets.get(String(widgetId || '').trim());
+                  if (!entry) return { ok: false, reason: 'dock_widget_not_found' };
+                  if (typeof entry.onControl === 'function') {
+                      const res = await entry.onControl(String(controlId || ''), ctx || {});
+                      return res === undefined ? { ok: true } : toTransferable(res);
+                  }
+                  return { ok: true };
               }
           };
           const onMessage = (message, meta = {}) => {
@@ -1052,6 +1091,7 @@
               try { await hooks?.cleanup?.(); } catch (_) {}
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
+              dockWidgets.clear();
               try { await api()?.removePluginChannelListener?.(CHANNEL, listener); } catch (_) {}
           };
 
@@ -1084,7 +1124,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.lore.reranker';
-  const PLUGIN_VERSION = '1.1.0';
+  const PLUGIN_VERSION = '1.3.0';
   const LR_CSS = `
     .lr-wrap{display:flex;flex-direction:column;gap:12px}
     .lr-list{display:flex;flex-direction:column;gap:8px}
@@ -1107,6 +1147,7 @@
     .lr-why.is-hard{background:rgba(73,210,155,.14);color:#6ee7b7}
     .lr-why.is-soft{background:rgba(241,194,91,.14);color:#f1c25b}
     .lr-why.is-out{background:rgba(243,124,124,.14);color:#f3a0a0}
+    .lr-why.is-host{background:rgba(167,139,250,.16);color:#c4b5fd}
     .lr-dropped{font-size:12px;color:#9aa2b3;margin-top:8px;line-height:1.5}
     .lr-raw{margin-top:8px;font-size:12px;color:#9aa2b3}.lr-raw summary{cursor:pointer}
     .lr-pin-sel{width:auto;min-width:112px}
@@ -1123,6 +1164,38 @@
     return `${p(d.getHours())}:${p(d.getMinutes())}`;
   };
 
+  // ── "RisuAI already put this lore in" ──
+  // RisuAI drops @@ decorator lines and fills {{…}} macros before inserting an entry, so an entry is compared line by
+  // line, around its macros, with markup and spacing ignored.
+  const normalizeForMatch = (s = '') => String(s || '')
+    .replace(/<[^>]{1,80}>/g, ' ')
+    .replace(/[*_`~#>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const loreFragments = (content = '') => {
+    const out = [];
+    for (const line of String(content || '').split(/\n+/)) {
+      if (/^\s*@{1,3}[a-z_]/i.test(line)) continue;
+      for (const piece of line.split(/\{\{[^{}]*\}\}/)) {
+        const n = normalizeForMatch(piece);
+        if (n.length >= 8) out.push(n);
+      }
+    }
+    // The longest pieces say the most; a handful is enough and keeps the check fast on long prompts.
+    return out.sort((a, b) => b.length - a.length).slice(0, 8);
+  };
+  const HOST_MATCH_SHARE = 0.6;
+  // Share (0-1) of an entry's text found in the normalized prompt; 0 when the entry is too short to tell.
+  const shareInPrompt = (content, hay) => {
+    if (!hay) return 0;
+    const frags = loreFragments(content);
+    const total = frags.reduce((n, f) => n + f.length, 0);
+    if (!total) return 0;
+    let hit = 0;
+    for (const f of frags) if (hay.includes(f)) hit += f.length;
+    return hit / total;
+  };
+
   const getHostApi = () => (typeof risuai !== 'undefined' && risuai) || (typeof Risuai !== 'undefined' && Risuai) || null;
   const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const cloneObj = (v) => { try { return JSON.parse(JSON.stringify(v)); } catch (_) { return v; } };
@@ -1131,7 +1204,9 @@
     .replace(/<thinking\b[^>]*>[\s\S]*?<\/thinking>/gi, ' ')
     .replace(/<thoughts?\b[^>]*>[\s\S]*?<\/thoughts?>/gi, ' ')
     .replace(/<reasoning\b[^>]*>[\s\S]*?<\/reasoning>/gi, ' ')
-    .replace(/<statusdata\b[^>]*>[\s\S]*?<\/statusdata>/gi, ' ')
+    .replace(/<((?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar))\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<(?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar)\b[^>]*\/?>/gi, ' ')
+    .replace(/<(?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar)(?:\s+[^<>]*)?$/gi, ' ')
     .replace(/<ooc\b[^>]*>[\s\S]*?<\/ooc>/gi, ' ')
     .replace(/<lb-xnai\b[^>]*>[\s\S]*?<\/lb-xnai>/gi, ' ')
     .replace(/\[\[(?:비밀|secret)(?:[^\]]*)\]\][\s\S]*?\[\[\/\s*(?:비밀|secret)\s*\]\]/gi, ' ')
@@ -1140,6 +1215,26 @@
     .replace(/<img\b[^>]*\/?>/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  const isUtilityLoreEntry = (entry = {}) => {
+    const key = String(entry?.key || '');
+    const title = String(entry?.comment || entry?.title || '');
+    const keyTitle = `${key} ${title}`.trim();
+    const content = String(entry?.cleanContent !== undefined ? entry.cleanContent : (entry?.content || '')).trim();
+    if (/(?:^|[\s,._-])(?:lb-?xnai|xnai|nai-?tags?|image-?tags?|img-?tags?|asset-?tags?|sd-?prompt|comfyui)\b/i.test(keyTitle)) return true;
+    if (/\.(?:lb|extra|css|js|json|html)\b/i.test(keyTitle)) return true;
+    if (/^(?:css|style|script|macro|regex|cbs|tts|bgm|sfx)\b/i.test(title || key)) {
+      if (/(?:<style|<script|\{\{|::|^\s*[.#@]|\b(?:font-|display:|padding:|margin:|background:))/im.test(content)) return true;
+    }
+    if (/^\s*#{1,4}\s*(?:character\s+image\s+tags?|image\s+tags?|nai\s+tags?|sd\s+tags?|asset\s+tags?)\b/im.test(content)) return true;
+    const weightedTags = content.match(/(?:\d+(?:\.\d+)?::[^:\n]{1,60}::)/g);
+    if (weightedTags && weightedTags.length >= 3) return true;
+    if (/<(?:style|script)\b/i.test(content)) {
+      const stripped = content.replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, '').replace(/<[^>]+>/g, '').trim();
+      if (stripped.length < 40) return true;
+    }
+    return false;
+  };
 
   const parseLoreDecorators = (rawContent = '') => {
     const lines = String(rawContent || '').replace(/\r\n?/g, '\n').split('\n');
@@ -1246,12 +1341,12 @@
     id: PLUGIN_ID,
     name: 'Lore Reranker',
     version: PLUGIN_VERSION,
-    description: 'AI를 부르지 않고 최근 대화와 맞는 로어만 골라 넣습니다. 상태창·OOC 태그 속 글자는 검색에서 빼고, 채팅마다 항상 넣거나 뺄 로어를 정할 수 있습니다.',
-    capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot'],
+    description: 'AI를 부르지 않고 최근 대화와 맞는 로어만 골라 넣습니다. RisuAI가 이미 넣은 로어는 겹치지 않게 빼고, 상태창·OOC 태그 속 글자는 검색에서 빼며, 채팅마다 항상 넣거나 뺄 로어를 정할 수 있습니다.',
+    capabilities: ['memory:read', 'prompt:live', 'prompt:read', 'storage:scoped', 'ui:slot'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: '로어 골라 넣기 사용', description: '끄면 이 확장이 고른 로어를 AI에게 보내지 않습니다.', section: '일반' },
-      { key: 'maxEntries', type: 'number', defaultValue: 6, min: 1, max: 20, label: '한 번에 넣을 로어 수', description: '맞는 정도가 높은 것부터 넣고, 넘치는 것은 뺍니다.', section: '고르는 기준' },
-      { key: 'maxChars', type: 'number', defaultValue: 2400, min: 400, max: 8000, step: 100, label: '한 번에 넣을 글자 수', description: '로어가 길면 이 글자 수 안에서만 넣습니다.', section: '고르는 기준' },
+      { key: 'maxEntries', type: 'number', defaultValue: 12, min: 1, max: 40, label: '한 번에 넣을 로어 수', description: '맞는 정도가 높은 것부터 넣고, 넘치는 것은 뺍니다.', section: '고르는 기준' },
+      { key: 'excludeUtilityLore', type: 'boolean', defaultValue: true, label: '이미지 태그·유틸리티 로어 자동 매칭 제외', description: 'lb-xnai, 이미지 태그, CSS·스크립트 등 보조 로어는 자동 검색에서 뺍니다. "항상 넣기"로 직접 고정하면 포함됩니다.', section: '고르는 기준' },
       { key: 'stripAuxBlocks', type: 'boolean', defaultValue: true, label: '상태창·OOC·생각 태그는 검색에서 빼기', description: '<statusdata>·<ooc>·<thinking> 안의 글자로는 로어를 고르지 않습니다.', section: '고르는 기준' },
     ],
   };
@@ -1263,7 +1358,9 @@
     let lastTestQuery = '';
     let filterQuery = '';
     let filterMode = 'all'; // 'all' | 'active' | 'pinned'
-    let lastLive = null; // what the last reply actually got: { at, count }
+    let lastLive = null; // what the last reply actually got: { at, count, skipped: [{ uid, title }], sawHost }
+    let lastHostHay = ''; // RisuAI's last prompt (normalized), so the studio preview leaves out the same entries
+    let lastBudgetMeta = null; // { budgetChars, totalBudgetChars, budgetTokens, budgetSource, budgetAt }
 
     const settings = () => sdk.settings.getAll();
     const resolveScope = async (ctx = {}) => {
@@ -1358,16 +1455,20 @@
       const rawEntries = await collectLoreEntries(options.entries || null);
       const rawScan = [options.queryText || '', options.recentText || ''].filter(Boolean).join('\n');
       const useStrip = options.stripAuxBlocks !== undefined ? Boolean(options.stripAuxBlocks) : cfg.stripAuxBlocks !== false;
+      const excludeUtility = options.excludeUtilityLore !== undefined ? Boolean(options.excludeUtilityLore) : cfg.excludeUtilityLore !== false;
       const scanText = useStrip ? stripAuxBlocksForLoreScan(rawScan) : String(rawScan || '').trim();
       const scanLower = scanText.toLowerCase();
-      const maxEntries = Math.max(1, Math.min(20, Number(options.maxEntries || cfg.maxEntries || 6)));
-      const maxChars = Math.max(200, Math.min(8000, Number(options.maxChars || cfg.maxChars || 2400)));
+      const maxEntries = Math.max(1, Math.min(40, Number(options.maxEntries || cfg.maxEntries || 12)));
+      const explicitBudget = Number(options.maxChars || options.budgetChars || 0);
+      const resolvedBudget = explicitBudget > 0 ? explicitBudget : (Number(lastBudgetMeta?.budgetChars || 0) || 20000);
+      const maxChars = Math.max(200, Math.min(300000, resolvedBudget));
 
       const prepared = rawEntries.map((entry) => {
         const dec = parseLoreDecorators(entry.content);
         const pinState = pins[entry.uid] || 'auto';
         const effectiveOff = !entry.enabled || pinState === 'force_off' || (pinState === 'auto' && dec.forceState === 'deactivate')
           || dec.excludeKeys.some(k => scanLower.includes(k.toLowerCase()));
+        const utilityExcluded = Boolean(excludeUtility && pinState === 'auto' && isUtilityLoreEntry({ ...entry, cleanContent: dec.content }));
         const hardKeyHit = matchCommaKeys(entry.key, scanLower, entry.useRegex);
         const secondHit = !entry.selective || !entry.secondkey || matchCommaKeys(entry.secondkey, scanLower, entry.useRegex);
         const hardMatched = Boolean(hardKeyHit && secondHit);
@@ -1378,12 +1479,14 @@
           cleanContent: dec.content,
           decoratorPriority: dec.priority,
           effectiveOff,
+          utilityExcluded,
           forcedOn,
           hardMatched,
         };
       });
 
-      const activePool = prepared.filter(e => !e.effectiveOff && e.cleanContent);
+      const utilityExcludedList = prepared.filter(e => !e.effectiveOff && e.utilityExcluded);
+      const activePool = prepared.filter(e => !e.effectiveOff && !e.utilityExcluded && e.cleanContent);
       const docs = activePool.map(e => ({
         fields: [
           { weight: 3.0, tokens: tokenize(e.key) },
@@ -1404,24 +1507,51 @@
         .filter(e => e.matchType !== 'none')
         .sort((a, b) => b.score - a.score);
 
+      // Entries RisuAI already put in its own prompt are left out, and their room goes to the next ones.
+      const hay = typeof options.hostHay === 'string' ? options.hostHay : (options.hostPrompt ? normalizeForMatch(options.hostPrompt) : '');
+      const inHost = [];
+      const fresh = [];
+      for (const item of candidates) {
+        if (hay && shareInPrompt(item.content, hay) >= HOST_MATCH_SHARE) inHost.push({ ...item, inHostPrompt: true });
+        else fresh.push(item);
+      }
+
       const selected = [];
       const dropped = [];
       let usedChars = 0;
-      for (const item of candidates) {
+      for (const item of fresh) {
         const title = item.comment || item.key || item.uid;
         const line = `- [${title}] (${item.matchType}): ${item.cleanContent}`;
-        if (selected.length >= maxEntries || (selected.length > 0 && usedChars + line.length + 2 > maxChars)) {
-          dropped.push(item);
+        const overCount = selected.length >= maxEntries;
+        const overChars = !overCount && selected.length > 0 && (usedChars + line.length + 2 > maxChars);
+        if (overCount || overChars) {
+          dropped.push({ ...item, dropReason: overCount ? 'count' : 'chars', entryChars: line.length });
           continue;
         }
-        selected.push({ ...item, formattedLine: line });
+        selected.push({ ...item, formattedLine: line, entryChars: line.length });
         usedChars += line.length + 1;
       }
 
       const promptBlock = selected.length
         ? `[Lore Reranker | active=${selected.length}]\n${selected.map(s => s.formattedLine).join('\n')}`
         : '';
-      const result = { scopeId, scanText, selected, dropped, totalEntries: rawEntries.length, promptBlock };
+      const usedPromptChars = promptBlock.length;
+      const clipped = dropped.some(d => d.dropReason === 'chars');
+      const result = {
+        scopeId,
+        scanText,
+        selected,
+        dropped,
+        inHost,
+        utilityExcluded: utilityExcludedList,
+        checkedHost: Boolean(hay),
+        totalEntries: rawEntries.length,
+        promptBlock,
+        usedChars: usedPromptChars,
+        budgetChars: maxChars,
+        maxEntries,
+        clipped,
+      };
       lastEvaluation = result;
       return result;
     };
@@ -1455,8 +1585,22 @@
         const pins = await loadPins(scopeId);
         const entries = await collectLoreEntries(null);
         const recentText = await readRecentChatText();
-        const ev = await evaluate({ scopeId, queryText: recentText, entries });
+        const ctxBudget = Number(ctx?.budgetChars || 0);
+        if (ctxBudget > 0 && (!lastBudgetMeta || Number(ctx?.budgetTokens || 0) !== lastBudgetMeta.budgetTokens || Number(ctx?.budgetAt || 0) >= Number(lastBudgetMeta.budgetAt || 0))) {
+          lastBudgetMeta = {
+            budgetChars: ctxBudget,
+            totalBudgetChars: Number(ctx?.totalBudgetChars || 0),
+            budgetTokens: Number(ctx?.budgetTokens || 0),
+            budgetSource: ctx?.budgetSource === 'dynamic' ? 'dynamic' : 'core',
+            budgetAt: Number(ctx?.budgetAt || Date.now()),
+          };
+        }
+        const activeBudgetChars = Number(lastBudgetMeta?.budgetChars || 0) || undefined;
+        const activeBudgetSource = lastBudgetMeta?.budgetSource || 'core';
+        const ev = await evaluate({ scopeId, queryText: recentText, entries, hostHay: lastHostHay, budgetChars: activeBudgetChars });
         const byUid = new Map(ev.selected.map(s => [s.uid, s]));
+        const inHostUids = new Set(ev.inHost.map(e => e.uid));
+        const utilityExcludedUids = new Set((ev.utilityExcluded || []).map(e => e.uid));
 
         const fq = filterQuery.trim().toLowerCase();
         const activeCount = entries.filter(e => byUid.has(e.uid)).length;
@@ -1472,19 +1616,37 @@
           return true;
         });
 
-        const droppedUids = new Set(ev.dropped.map(d => d.uid));
+        const droppedMap = new Map(ev.dropped.map(d => [d.uid, d]));
         const titleOf = e => e.comment || e.key || e.uid;
         const rankHtml = (list, withBody) => `<ol class="lr-rank">${list.map(e => `<li><b>${escHtml(titleOf(e))}</b><span class="lr-why is-${escHtml(e.matchType)}">${escHtml(whyLabel(e))}</span>${withBody ? `<div class="lr-body">${escHtml(String(e.cleanContent || e.content || '').slice(0, 140))}${String(e.cleanContent || e.content || '').length > 140 ? '…' : ''}</div>` : ''}</li>`).join('')}</ol>`;
-        const droppedHtml = list => (list.length
-          ? `<div class="lr-dropped">자리가 모자라 뺀 로어 ${list.length}건: ${list.slice(0, 8).map(d => escHtml(titleOf(d))).join(', ')}${list.length > 8 ? ' …' : ''} <span class="ext-app-sub">(⚙ 설정에서 수를 늘릴 수 있습니다)</span></div>`
+        const droppedHtml = (list) => {
+          if (!list.length) return '';
+          const byChars = list.filter(d => d.dropReason === 'chars').length;
+          const byCount = list.filter(d => d.dropReason === 'count').length;
+          const reasonSummary = byChars && byCount
+            ? ` (글자 수 초과 ${byChars}건 · 개수 초과 ${byCount}건)`
+            : (byChars ? ` (글자 수 초과 ${byChars}건)` : (byCount ? ` (개수 초과 ${byCount}건)` : ''));
+          const hint = byChars && byCount
+            ? '(LIBRA 허브 → 확장 계층 설정의 확장 프롬프트 예산(토큰)이나 ⚙ 설정의 로어 수를 늘릴 수 있습니다)'
+            : (byChars
+              ? '(LIBRA 허브 → 확장 계층 설정에서 확장 프롬프트 예산(토큰)을 늘리면 더 들어갑니다)'
+              : '(⚙ 설정에서 \'한 번에 넣을 로어 수\'를 늘릴 수 있습니다)');
+          return `<div class="lr-dropped">자리가 모자라 뺀 로어 ${list.length}건${escHtml(reasonSummary)}: ${list.slice(0, 8).map(d => escHtml(titleOf(d))).join(', ')}${list.length > 8 ? ' …' : ''} <span class="ext-app-sub">${escHtml(hint)}</span></div>`;
+        };
+        const utilityExcludedHtml = (list) => (list && list.length
+          ? `<div class="lr-dropped">유틸리티·이미지 로어 ${list.length}건 자동 제외: ${list.slice(0, 8).map(d => escHtml(titleOf(d))).join(', ')}${list.length > 8 ? ' …' : ''} <span class="ext-app-sub">(⚙ 설정에서 끌 수 있고, 개별 로어는 "항상 넣기"로 포함 가능)</span></div>`
           : '');
 
+        const budgetLabel = `사용 ${ev.usedChars.toLocaleString()} / ${ev.budgetChars.toLocaleString()}자 (본체 통합 예산${activeBudgetSource === 'dynamic' ? ' · 동적 재분배' : ''})`;
         const pickedHtml = `<div class="ext-app-card">
-          <h4>📥 다음 응답에 넣을 로어 ${ev.selected.length}건 <span class="ext-app-sub">최근 메시지 4개 기준</span></h4>
+          <h4>📥 다음 응답에 넣을 로어 ${ev.selected.length}건 <span class="ext-app-sub">최근 메시지 4개 기준 · ${escHtml(budgetLabel)}</span></h4>
           ${cfg.enabled === false ? '<div class="ext-app-sub">로어 골라 넣기가 꺼져 있어 아무것도 넣지 않습니다. ⚙ 설정에서 켤 수 있습니다.</div>'
             : (ev.selected.length ? rankHtml(ev.selected, false) : '<div class="ext-app-sub">지금 대화와 맞는 로어가 없어 넣지 않습니다.</div>')}
           ${cfg.enabled === false ? '' : droppedHtml(ev.dropped)}
-          ${lastLive ? `<div class="ext-app-sub" style="margin-top:6px">지난 응답(${fmtClock(lastLive.at)})에는 ${lastLive.count}건을 넣었습니다.</div>` : ''}
+          ${cfg.enabled !== false && !ev.checkedHost ? '<div class="lr-dropped">⏳ RisuAI 중복 제외 대기 중: 아직 이번 세션에서 응답을 보내지 않아 RisuAI가 이미 넣는 로어가 빠지지 않은 미리보기입니다. 한 번 응답을 보내면 겹치는 로어는 제외되고 빈자리가 채워집니다.</div>' : ''}
+          ${cfg.enabled !== false && ev.inHost.length ? `<div class="lr-dropped">RisuAI가 이미 넣은 로어 ${ev.inHost.length}건은 겹치지 않게 뺍니다: ${ev.inHost.slice(0, 8).map(d => escHtml(titleOf(d))).join(', ')}${ev.inHost.length > 8 ? ' …' : ''}</div>` : ''}
+          ${cfg.enabled === false ? '' : utilityExcludedHtml(ev.utilityExcluded)}
+          ${lastLive ? `<div class="ext-app-sub" style="margin-top:6px">지난 응답(${fmtClock(lastLive.at)})에는 ${lastLive.count}건을 넣었습니다.${lastLive.skipped.length ? ` RisuAI가 이미 넣은 ${lastLive.skipped.length}건은 뺐습니다.` : ''}${lastLive.sawHost ? '' : ' (RisuAI 프롬프트를 받지 못해 겹침은 확인하지 못했습니다)'}</div>` : ''}
         </div>`;
 
         const filterBarHtml = `<div class="ext-app-card">
@@ -1502,7 +1664,14 @@
           if (sel) return `<span class="lr-why is-${escHtml(sel.matchType)}">들어감 · ${escHtml(whyLabel(sel))}</span>`;
           if (pState === 'force_off') return '<span class="lr-why is-out">빼 둠</span>';
           if (!e.enabled) return '<span class="lr-why">로어북에서 꺼짐</span>';
-          if (droppedUids.has(e.uid)) return '<span class="lr-why is-out">자리가 모자라 빠짐</span>';
+          if (utilityExcludedUids.has(e.uid)) return '<span class="lr-why">유틸리티 로어 제외</span>';
+          if (inHostUids.has(e.uid)) return '<span class="lr-why is-host">RisuAI가 이미 넣음 · 겹치지 않게 뺌</span>';
+          const dropItem = droppedMap.get(e.uid);
+          if (dropItem) {
+            return dropItem.dropReason === 'count'
+              ? '<span class="lr-why is-out">개수 초과로 빠짐</span>'
+              : '<span class="lr-why is-out">글자 수 초과로 빠짐</span>';
+          }
           return '';
         };
 
@@ -1513,7 +1682,7 @@
             const title = titleOf(e);
             return `<div class="lr-item ${pState === 'force_off' ? 'is-off' : (sel ? 'is-in' : '')}">
               <div class="lr-top">
-                <div><div class="lr-title">${escHtml(title)}${statusChip(e, pState, sel)}</div><div class="lr-meta">${escHtml(SOURCE_LABEL[e.source] || e.source)}${e.key ? ` · 키워드: ${escHtml(e.key)}` : ''}</div></div>
+                <div><div class="lr-title">${escHtml(title)}${statusChip(e, pState, sel)}</div><div class="lr-meta">${escHtml(SOURCE_LABEL[e.source] || e.source)}${e.key ? ` · 키워드: ${escHtml(e.key)}` : ''} · ${e.content.length.toLocaleString()}자</div></div>
                 <select class="ext-app-select lr-pin-sel" data-ext-change="lr-pin-select" data-uid="${escHtml(e.uid)}" aria-label="${escHtml(title)}: 넣는 방식">
                   ${['auto', 'force_on', 'force_off'].map(v => `<option value="${v}"${pState === v ? ' selected' : ''}>${PIN_LABEL[v]}</option>`).join('')}
                 </select>
@@ -1534,15 +1703,21 @@
             </div>
           </div>
           ${tr ? `<div class="ext-app-card">
-            <h4>결과: 넣을 로어 ${tr.selected.length}건${tr.dropped.length ? ` · 자리가 모자라 뺀 로어 ${tr.dropped.length}건` : ''}</h4>
+            <h4>결과: 넣을 로어 ${tr.selected.length}건${tr.dropped.length ? ` · 자리가 모자라 뺀 로어 ${tr.dropped.length}건` : ''} <span class="ext-app-sub">사용 ${tr.usedChars.toLocaleString()} / ${tr.budgetChars.toLocaleString()}자</span></h4>
             ${tr.selected.length ? rankHtml(tr.selected, true) : '<div class="ext-app-sub">이 문장과 맞는 로어가 없습니다.</div>'}
             ${droppedHtml(tr.dropped)}
+            ${utilityExcludedHtml(tr.utilityExcluded)}
             ${tr.promptBlock ? `<details class="lr-raw"><summary>AI에게 보내는 원문 보기</summary><div class="lr-pre">${escHtml(tr.promptBlock)}</div></details>` : ''}
           </div>` : ''}
         </div>`;
 
         return {
-          headerBadges: [`로어 ${entries.length}건`, `넣을 로어 ${ev.selected.length}건`, Object.keys(pins).length ? `직접 정함 ${Object.keys(pins).length}개` : ''].filter(Boolean),
+          headerBadges: [
+            `로어 ${entries.length}건`,
+            `넣을 로어 ${ev.selected.length}건`,
+            `사용 ${ev.usedChars.toLocaleString()} / ${ev.budgetChars.toLocaleString()}자`,
+            Object.keys(pins).length ? `직접 정함 ${Object.keys(pins).length}개` : '',
+          ].filter(Boolean),
           headerActions: Object.keys(pins).length ? [{ action: 'lr-clear-pins', label: '모두 자동으로', danger: true, confirm: `이 채팅에서 "항상 넣기"·"빼기"로 정한 로어 ${Object.keys(pins).length}개를 모두 자동으로 되돌립니다.`, confirmLabel: '자동으로 되돌리기' }] : [],
           tabs: [
             { id: 'entries', label: '📚 로어 목록', html: `<style>${LR_CSS}</style><div class="lr-wrap">${listHtml}</div>` },
@@ -1578,8 +1753,8 @@
         }
         if (action === 'lr-setting') {
           const k = String(payload.key || '');
-          if (k === 'stripAuxBlocks') await sdk.settings.set(k, payload.value === true || payload.value === 'true');
-          else if (k === 'maxEntries' || k === 'maxChars') {
+          if (k === 'stripAuxBlocks' || k === 'excludeUtilityLore') await sdk.settings.set(k, payload.value === true || payload.value === 'true');
+          else if (k === 'maxEntries') {
             const n = Number(payload.value);
             if (Number.isFinite(n)) await sdk.settings.set(k, n);
           }
@@ -1596,7 +1771,10 @@
       setPin,
       getPins: (opts = {}) => resolveScope(opts).then(loadPins),
       stripAuxBlocksForLoreScan,
+      isUtilityLoreEntry,
       parseLoreDecorators,
+      shareInPrompt: (content, prompt) => shareInPrompt(content, normalizeForMatch(prompt)),
+      getLastLive: () => (lastLive ? { ...lastLive, skipped: lastLive.skipped.slice() } : null),
       selfCheck,
     });
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_LoreRerankerAPI = apiPublic;
@@ -1615,12 +1793,31 @@
         if (cfg.enabled === false) return [];
         const scopeId = turnContext.scopeId || turnContext.scope?.scopeId || (await resolveScope({}));
         const recentText = await readRecentChatText();
+        const hostPrompt = typeof turnContext.hostPrompt === 'string' ? turnContext.hostPrompt : '';
+        lastHostHay = hostPrompt ? normalizeForMatch(hostPrompt) : '';
+        const ctxBudget = Number(turnContext?.budgetChars || 0);
+        if (ctxBudget > 0) {
+          lastBudgetMeta = {
+            budgetChars: ctxBudget,
+            totalBudgetChars: Number(turnContext?.totalBudgetChars || 0),
+            budgetTokens: Number(turnContext?.budgetTokens || 0),
+            budgetSource: Number(turnContext?.budgetPass || 1) >= 2 ? 'dynamic' : 'core',
+            budgetAt: Date.now(),
+          };
+        }
         const res = await evaluate({
           scopeId,
           queryText: String(turnContext.userText || ''),
           recentText,
+          hostHay: lastHostHay,
+          budgetChars: ctxBudget > 0 ? ctxBudget : undefined,
         });
-        lastLive = { at: Date.now(), count: res.selected.length };
+        lastLive = {
+          at: Date.now(),
+          count: res.selected.length,
+          skipped: res.inHost.map(e => ({ uid: e.uid, title: e.comment || e.key || e.uid })),
+          sawHost: Boolean(hostPrompt),
+        };
         if (!res.promptBlock) return [];
         return [{
           id: `${PLUGIN_ID}:live`,
@@ -1628,6 +1825,7 @@
           label: 'loreReranker',
           priority: 'conditional',
           relevance: 0.72,
+          clipped: Boolean(res.clipped),
           text: res.promptBlock,
         }];
       },

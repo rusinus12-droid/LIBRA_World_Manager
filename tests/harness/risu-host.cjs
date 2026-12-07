@@ -182,10 +182,15 @@ function createRisuHost(options = {}) {
         permissions: { dbWrite: true },
         permissionRequests: [],
         sentChats: [],               // risuai.sendChat calls: { by, text }
+        mockAssets: new Map(),       // assetPath -> Uint8Array / data URL for risuai.readImage
+        mockInlays: new Map(),       // inlayId -> { data, ext } for risuai.readInlay
+        onShowContainer: null,       // optional hook invoked inside showContainer
         confirmPlugin: () => true,
         fileOverrides: new Map(),    // repo path -> content (for GitHub raw)
         llmGate: null,               // promise that holds back AI calls whose system prompt contains EXT_SLOW
         llmGateMatch: null,          // optional RegExp on the whole request body: hold matching calls instead
+        llmReply: null,              // (systemPrompt, body) => string|null: replace the mocked AI reply for one test
+        strictRootDom: false,        // getRootDocument() elements refuse attributes other than "x-…", as RisuAI's SafeElement does
         autoReload: options.autoReload !== false,
         errors: []
     };
@@ -259,6 +264,10 @@ function createRisuHost(options = {}) {
             content = JSON.stringify({ summary: '자정 기한이 걸린 종탑 광장', laws: ['종탑 광장은 야간 출입이 제한된다'], institutions: [{ name: '종지기 조합', summary: '종탑 열쇠를 관리한다' }], factions: [], regions: [{ name: '종탑 광장', summary: '종탑 앞 광장, 밤에는 시정이 나쁘다' }], tone: 'mystery, low fantasy', forecast: '자정이 지나면 종탑 문이 다시 봉인된다', warnings: ['열쇠의 출처를 바꾸지 말 것'] });
         } else if (sys.includes('EXT_ECHO')) {
             content = `ECHO:${String(body?.messages?.[1]?.content || '')}`;
+        }
+        if (typeof host.llmReply === 'function') {
+            const reply = host.llmReply(sys, body);
+            if (reply != null) content = reply;
         }
         return jsonResponse({ choices: [{ message: { role: 'assistant', content } }] });
     };
@@ -342,9 +351,31 @@ function createRisuHost(options = {}) {
                 }
                 return { result: 'OK_AUX_MODEL' };
             },
-            getRootDocument: async () => P()?.doc,
-            showContainer: async (mode = 'fullscreen') => { host.containers.set(pluginName, mode); return true; },
+            getRootDocument: async () => {
+                const d = P()?.doc;
+                if (!d || !host.strictRootDom) return d;
+                // RisuAI hands plugins a SafeDocument whose elements only accept x- attributes.
+                if (!d.strictView) {
+                    const strict = (el) => {
+                        const raw = el.setAttribute;
+                        el.setAttribute = async (k, v) => {
+                            if (!String(k).startsWith('x-')) throw new Error("Can only set attributes starting with 'x-' for security reasons. for other attributes, use dedicated methods.");
+                            return raw(k, v);
+                        };
+                        return el;
+                    };
+                    d.strictView = Object.assign(Object.create(d), { createElement: (tag) => strict(d.createElement(tag)) });
+                }
+                return d.strictView;
+            },
+            showContainer: async (mode = 'fullscreen') => {
+                host.containers.set(pluginName, mode);
+                if (typeof host.onShowContainer === 'function') await host.onShowContainer(pluginName, mode);
+                return true;
+            },
             hideContainer: async () => { host.containers.set(pluginName, null); return true; },
+            readImage: async (assetPath) => host.mockAssets.get(String(assetPath || '')) || null,
+            readInlay: async (id) => host.mockInlays.get(String(id || '')) || null,
             registerSetting: async (name, cb, icon, iconType, id) => { host.settings.push({ plugin: pluginName, name, cb, icon, id }); },
             registerButton: async (opts, cb) => { host.buttons.push({ plugin: pluginName, opts, cb }); },
             addRisuReplacer: (type, fn) => { host.replacers.push({ plugin: pluginName, type, fn }); },

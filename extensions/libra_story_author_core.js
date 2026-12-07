@@ -2,7 +2,7 @@
 //@display-name LIBRA Story Author
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.1.2
+//@version 2.2.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_story_author_core.js
 //@allowed-ipc libra_world_manager
 
@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.4.0">
+  // <libra-link-sdk version="1.5.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -199,6 +199,7 @@
           const trackedKeys = new Map();
           const statusListeners = new Set();
           const dockButtons = new Map();
+          const dockWidgets = new Map();
           let dockSeq = 0;
           let seq = 0;
           let connected = false;
@@ -789,6 +790,13 @@
               };
           };
           const serializeDockButtons = () => [...dockButtons.values()].map(b => ({ ...b.spec }));
+          // Widget specs travel without their onControl function; the core trims and checks the rest.
+          const widgetPayload = (spec = {}) => {
+              const out = {};
+              for (const [k, v] of Object.entries(spec || {})) if (typeof v !== 'function') out[k] = v;
+              return out;
+          };
+          const serializeDockWidgets = () => [...dockWidgets.values()].map(w => ({ ...w.spec }));
 
           const sdk = Object.freeze({
               apiVersion: '3.0',
@@ -864,6 +872,28 @@
                       if (connected) void request('dock.update', [bid, merged], 4000).catch(() => {});
                       return true;
                   },
+                  // True once linked to a core that shows widgets in its floating bar (LIBRA 4.1+ with dockWidgets).
+                  dockWidgetsSupported: () => Boolean(connected && Array.isArray(coreInfo?.features) && coreInfo.features.includes('dockWidgets')),
+                  registerDockWidget: (spec = {}) => {
+                      if (!caps.has('ui:slot')) throw makeError(`Capability denied for ${extId}: ui:slot`, 'CAPABILITY_DENIED');
+                      const id = String(spec.id || `widget_${++dockSeq}`).trim();
+                      const payload = { ...widgetPayload(spec), id };
+                      dockWidgets.set(id, { spec: payload, onControl: typeof spec.onControl === 'function' ? spec.onControl : null });
+                      if (connected) void request('dockWidget.register', [payload], 4000).catch(() => {});
+                      return () => {
+                          if (!dockWidgets.delete(id)) return;
+                          if (connected) void request('dockWidget.unregister', [id], 4000).catch(() => {});
+                      };
+                  },
+                  updateDockWidget: (id, patch = {}) => {
+                      const wid = String(id || '').trim();
+                      const cur = dockWidgets.get(wid);
+                      if (!cur) return false;
+                      cur.spec = { ...cur.spec, ...widgetPayload(patch), id: wid };
+                      if (typeof patch.onControl === 'function') cur.onControl = patch.onControl;
+                      if (connected) void request('dockWidget.update', [wid, cur.spec], 4000).catch(() => {});
+                      return true;
+                  },
                   openApp: async (_target, ctx = {}) => appShell.open(await resolveCtxScope(ctx)),
                   closeApp: () => appShell.close(),
                   openHub: (page = '') => request('ui.openHub', [page])
@@ -908,10 +938,10 @@
                   accent: appSpec.accent || '#d9b26a',
                   order: Number.isFinite(Number(appSpec.order)) ? Number(appSpec.order) : 50
               } : (manifest.app || null);
-              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons() });
+              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons(), dockWidgets: serializeDockWidgets() });
           };
           const applyRegistration = (res) => {
-              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL };
+              coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL, features: Array.isArray(res?.features) ? res.features.map(String) : [] };
               if (res?.settings && typeof res.settings === 'object') settingsCache = res.settings;
               enabled = res?.enabled !== false;
               if (res?.scopeId) currentScope = String(res.scopeId);
@@ -1008,6 +1038,15 @@
                       return res === undefined ? { ok: true } : toTransferable(res);
                   }
                   return { ok: true };
+              },
+              'dockWidget.invoke': async ([widgetId, controlId, ctx]) => {
+                  const entry = dockWidgets.get(String(widgetId || '').trim());
+                  if (!entry) return { ok: false, reason: 'dock_widget_not_found' };
+                  if (typeof entry.onControl === 'function') {
+                      const res = await entry.onControl(String(controlId || ''), ctx || {});
+                      return res === undefined ? { ok: true } : toTransferable(res);
+                  }
+                  return { ok: true };
               }
           };
           const onMessage = (message, meta = {}) => {
@@ -1052,6 +1091,7 @@
               try { await hooks?.cleanup?.(); } catch (_) {}
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
+              dockWidgets.clear();
               try { await api()?.removePluginChannelListener?.(CHANNEL, listener); } catch (_) {}
           };
 
@@ -1110,7 +1150,7 @@
 
   const PLUGIN_ID = 'libra.story.author';
   const PLUGIN_NAME = 'LIBRA Story Author';
-  const PLUGIN_VERSION = '2.1.2';
+  const PLUGIN_VERSION = '2.2.0';
   const STATE_KEY = 'state';
   const LEGACY_STATE_PREFIX = 'LIBRA_STORY_LEDGER_X_V1::';
   const LEDGER_LIMITS = Object.freeze({ conflicts: 32, consequences: 48, payoffs: 48, sceneDeltas: 24, themes: 16 });
@@ -1137,8 +1177,7 @@
       { key: 'directorEnabled', type: 'boolean', defaultValue: true, label: '감독 (연출 지시)', section: '감독' },
       { key: 'directorMode', type: 'select', defaultValue: 'strong', options: [{ value: 'light', label: '가볍게' }, { value: 'balanced', label: '균형' }, { value: 'strong', label: '강하게 (기본)' }, { value: 'absolute', label: '절대' }], label: '감독 강도', section: '감독' },
       { key: 'ledgerEnabled', type: 'boolean', defaultValue: true, label: '스토리 원장 힌트 주입', section: '스토리 원장' },
-      { key: 'guidanceMaxItems', type: 'number', defaultValue: 6, min: 1, max: 12, step: 1, label: '원장 힌트 최대 항목', section: '스토리 원장' },
-      { key: 'guidanceMaxChars', type: 'number', defaultValue: 1200, min: 200, max: 4000, step: 50, label: '원장 힌트 최대 글자 수', section: '스토리 원장' },
+      { key: 'guidanceMaxItems', type: 'number', defaultValue: 12, min: 1, max: 30, step: 1, label: '원장 힌트 최대 항목', section: '스토리 원장' },
       { key: 'minPriorityForPrompt', type: 'number', defaultValue: 0.25, min: 0, max: 1, step: 0.05, label: '주입 최소 우선도', section: '스토리 원장' },
       { key: 'dormantAfterTurns', type: 'number', defaultValue: 12, min: 2, max: 200, step: 1, label: '휴면 전환 (턴)', section: '스토리 원장' },
       { key: 'expireAfterTurns', type: 'number', defaultValue: 36, min: 4, max: 400, step: 1, label: '만료 (턴)', section: '스토리 원장' }
@@ -1227,8 +1266,13 @@
   const idFor = (prefix, parts = []) => `${prefix}_${simpleHash(parts.map(item => textOf(item)).join('|'))}`;
   const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const stripThinkingAndFences = (raw = '') => String(raw || '')
+    .replace(/<(?:thoughts?|thinking|think|reasoning|analysis)>[\s\S]*?<\/(?:thoughts?|thinking|think|reasoning|analysis)>/gi, '')
+    .replace(/<(?:thoughts?|thinking|think|reasoning|analysis)>[\s\S]*$/gi, '')
+    .replace(/```(?:json)?/gi, '')
+    .trim();
   const parseLooseJson = (raw = '') => {
-    const text = String(raw || '').replace(/```(?:json)?/gi, '').trim();
+    const text = stripThinkingAndFences(raw);
     const start = text.indexOf('{');
     const end = text.lastIndexOf('}');
     if (start < 0 || end <= start) return null;
@@ -1239,6 +1283,64 @@
       return null;
     }
   };
+  const repairTruncatedJsonObject = (raw = '') => {
+    const cleaned = stripThinkingAndFences(raw);
+    const start = cleaned.indexOf('{');
+    if (start < 0) return null;
+    const src = cleaned.slice(start);
+    const closeFor = (snippet) => {
+      let inStr = false;
+      let esc = false;
+      const stack = [];
+      for (let i = 0; i < snippet.length; i += 1) {
+        const c = snippet[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (c === '\\') esc = true;
+          else if (c === '"') inStr = false;
+        } else if (c === '"') {
+          inStr = true;
+        } else if (c === '{') {
+          stack.push('}');
+        } else if (c === '[') {
+          stack.push(']');
+        } else if ((c === '}' || c === ']') && stack.length && stack[stack.length - 1] === c) {
+          stack.pop();
+        }
+      }
+      let out = snippet;
+      if (inStr) {
+        if (esc) out = out.replace(/\\$/, '');
+        out += '"';
+      }
+      out = out.replace(/,\s*$/, '');
+      return out + stack.reverse().join('');
+    };
+    const commaSpots = [];
+    let inStr = false;
+    let esc = false;
+    for (let i = 0; i < src.length; i += 1) {
+      const c = src[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+      } else if (c === '"') {
+        inStr = true;
+      } else if (c === ',') {
+        commaSpots.push(i);
+      }
+    }
+    const candidates = [src, ...commaSpots.slice(-16).reverse().map(idx => src.slice(0, idx))];
+    for (const part of candidates) {
+      try {
+        const parsed = JSON.parse(closeFor(part));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      } catch (_) {}
+    }
+    return null;
+  };
+  const parseSalvageJson = (raw = '') => parseLooseJson(raw) || repairTruncatedJsonObject(raw);
   const hostApi = () => {
     try { if (typeof risuai !== 'undefined' && risuai) return risuai; } catch (_) {}
     try { if (typeof Risuai !== 'undefined' && Risuai) return Risuai; } catch (_) {}
@@ -1714,13 +1816,13 @@
     return {
       unresolvedTensions: ledger.conflictTraces
         .filter(item => !['resolved', 'dormant'].includes(item.status) && Number(item.pressure || 0) >= minPriority)
-        .sort((a, b) => Number(b.pressure || 0) - Number(a.pressure || 0)).slice(0, 2),
+        .sort((a, b) => Number(b.pressure || 0) - Number(a.pressure || 0)).slice(0, 4),
       pendingConsequences: ledger.consequenceLedger
         .filter(item => ['pending', 'active'].includes(item.status) && Number(item.priority || 0) >= minPriority)
-        .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0)).slice(0, 2),
+        .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0)).slice(0, 4),
       openPayoffs: ledger.payoffTracker
         .filter(item => ['open', 'seeded', 'ready'].includes(item.status) && Number(item.priority || 0) >= minPriority)
-        .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0)).slice(0, 2),
+        .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0)).slice(0, 4),
       recentSceneDeltas: ledger.sceneDeltaLog.slice()
         .sort((a, b) => Number(b.turnIndex || 0) - Number(a.turnIndex || 0) || Number(b.createdAt || 0) - Number(a.createdAt || 0)).slice(0, 2),
       themeMotifHints: ledger.themeMotifTrace
@@ -1728,7 +1830,7 @@
         .sort((a, b) => Number(b.strength || 0) - Number(a.strength || 0)).slice(0, 2)
     };
   };
-  const buildLedgerPromptText = (groups, settings) => {
+  const buildLedgerPromptText = (groups, settings, budgetOverride = 0) => {
     const lines = [];
     groups.unresolvedTensions.forEach(item => lines.push(`- Unresolved tension: ${compactText(item.label, 170)} remains as a 참고 signal.`));
     groups.pendingConsequences.forEach(item => lines.push(`- Pending consequence: ${compactText(item.decision || item.immediateResult, 170)} may remain as 보류된 후폭풍.`));
@@ -1736,11 +1838,11 @@
       if (item.kind === 'doNotResolveYet') lines.push(`- Do not resolve yet: ${compactText(item.label, 170)} — keep this thread open/unresolved for now.`);
       else lines.push(`- Open payoff: ${compactText(item.label, 170)} is a 회수 후보 or unresolved thread.`);
     });
-    groups.recentSceneDeltas.slice(0, 1).forEach(item => lines.push(`- Scene delta: ${compactText(item.summary, 180)}`));
-    groups.themeMotifHints.slice(0, 1).forEach(item => lines.push(`- Motif trace: ${compactText(item.lastExpression || item.motif || item.label, 150)} can be considered as a weak repeated signal.`));
-    const body = lines.slice(0, Math.max(1, Number(settings.guidanceMaxItems || 6))).join('\n');
+    groups.recentSceneDeltas.slice(0, 2).forEach(item => lines.push(`- Scene delta: ${compactText(item.summary, 180)}`));
+    groups.themeMotifHints.slice(0, 2).forEach(item => lines.push(`- Motif trace: ${compactText(item.lastExpression || item.motif || item.label, 150)} can be considered as a weak repeated signal.`));
+    const body = lines.slice(0, Math.max(1, Number(settings.guidanceMaxItems || 12))).join('\n');
     const prompt = body ? `[Story Ledger Hints]\n${body}` : '';
-    const maxChars = Math.max(0, Number(settings.guidanceMaxChars || 1200));
+    const maxChars = Math.max(0, Number(budgetOverride > 0 ? budgetOverride : (settings.guidanceMaxChars || 4000)));
     return maxChars > 0 && prompt.length > maxChars ? `${prompt.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…` : prompt;
   };
 
@@ -2375,28 +2477,28 @@ details.sa-more[open] summary::before{content:"▾ "}
       const turns = ensureArray(snapshot?.activeTurns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
       const latest = turns[turns.length - 1] || null;
       const cs = snapshot?.continuityState || {};
-      const characters = ensureArray(cs.characters).slice(0, 8).map((c) => {
-        const attrs = Object.entries(c?.state || {}).filter(([k, v]) => textOf(v) && textOf(v) !== textOf(k)).slice(0, 5)
-          .map(([k, v]) => `${k}=${compactText(v, 60)}`).join('; ');
+      const characters = ensureArray(cs.characters).slice(0, 14).map((c) => {
+        const attrs = Object.entries(c?.state || {}).filter(([k, v]) => textOf(v) && textOf(v) !== textOf(k)).slice(0, 8)
+          .map(([k, v]) => `${k}=${compactText(v, 90)}`).join('; ');
         return attrs ? `${c.name}: ${attrs}` : textOf(c?.name);
       }).filter(Boolean);
       const relationLines = uniqueTexts([
         ...ensureArray(cs.relationships).map(r => `${r.subjectName} -> ${r.targetName} (${r.dimension}): ${textOf(r?.state?.value)}`),
-        ...turns.slice(-3).flatMap(t => t.packet.E.filter(e => RELATION_KEY.test(e.key)).map(e => `${e.key}: ${e.text}`))
-      ], 6);
+        ...turns.slice(-8).flatMap(t => t.packet.E.filter(e => RELATION_KEY.test(e.key)).map(e => `${e.key}: ${e.text}`))
+      ], 14);
       const worldLines = dedupeContained([
-        ...ensureArray(cs.world).slice(0, 6).map((w) => {
+        ...ensureArray(cs.world).slice(0, 14).map((w) => {
           const values = Object.entries(w?.state || {})
             .filter(([k, v]) => textOf(v) && textOf(v) !== textOf(k) && textOf(v) !== textOf(w?.name))
-            .map(([, v]) => textOf(v)).slice(0, 2);
+            .map(([, v]) => textOf(v)).slice(0, 3);
           return values.length ? `${w.name}: ${values.join('; ')}` : '';
         }),
-        ...turns.slice(-3).flatMap(t => t.packet.W.filter(w => w.text !== w.key).map(w => `${w.key}: ${w.text}`))
-      ], 6);
+        ...turns.slice(-8).flatMap(t => t.packet.W.filter(w => w.text !== w.key).map(w => `${w.key}: ${w.text}`))
+      ], 14);
       const openThreads = dedupeContained([
         ...ensureArray(cs?.narrative?.openThreads).map(t => (t?.text && t.text !== t.key ? `${t.key} — ${t.text}` : textOf(t?.key || t))),
-        ...turns.slice(-4).flatMap(t => t.packet.P.map(p => (p.text !== p.key ? `${p.key} — ${p.text}` : p.key)))
-      ], 6);
+        ...turns.slice(-8).flatMap(t => t.packet.P.map(p => (p.text !== p.key ? `${p.key} — ${p.text}` : p.key)))
+      ], 14);
       const ledgerGroups = buildGuidanceItems(state.ledger, { ...settings(), minPriorityForPrompt: 0 });
       const lang = detectStoryLang([latest?.userText, latest?.assistantText, ...turns.slice(-4).map(t => t.packet.s || t.summary || t.assistantText), ...ensureArray(snapshot?.episodes).slice(-2).map(ep => ep?.packet?.s || ep?.summary)]);
       return {
@@ -2408,17 +2510,17 @@ details.sa-more[open] summary::before{content:"▾ "}
         isEmptyInput: !textOf(latest?.userText),
         location: latest?.packet.loc || '',
         sceneTime: textOf(cs?.narrative?.sceneTime || latest?.packet.time || ''),
-        focusCharacters: uniqueTexts(latest?.packet.cast || [], 4),
-        recentTurns: turns.slice(-6).map(t => `T${t.turnIdx}: ${compactText(t.packet.s || t.summary || t.userText, 200)}`),
-        episodes: ensureArray(snapshot?.episodes).slice(-3).map(ep => `EP${ep?.seq ?? '?'}: ${compactText(ep?.packet?.s || ep?.summary || '', 220)}`).filter(line => !/:\s*$/.test(line)),
+        focusCharacters: uniqueTexts(latest?.packet.cast || [], 8),
+        recentTurns: turns.slice(-16).map(t => `T${t.turnIdx}: ${compactText(t.packet.s || t.summary || t.userText, 260)}`),
+        episodes: ensureArray(snapshot?.episodes).slice(-8).map(ep => `EP${ep?.seq ?? '?'}: ${compactText(ep?.packet?.s || ep?.summary || '', 300)}`).filter(line => !/:\s*$/.test(line)),
         characters,
         relationLines,
         worldLines,
         openThreads,
-        continuityLocks: uniqueTexts(cs?.narrative?.continuityLocks || [], 6),
-        arcHint: compactText(ensureArray(cs?.narrative?.activeArcs).slice(-1)[0]?.summary || '', 120),
+        continuityLocks: uniqueTexts(cs?.narrative?.continuityLocks || [], 14),
+        arcHint: compactText(ensureArray(cs?.narrative?.activeArcs).slice(-1)[0]?.summary || '', 160),
         ledgerTensions: ledgerGroups.unresolvedTensions.map(c => c.label),
-        ledgerText: buildLedgerPromptText(ledgerGroups, { ...settings(), guidanceMaxItems: 8, guidanceMaxChars: 1600 })
+        ledgerText: buildLedgerPromptText(ledgerGroups, { ...settings(), guidanceMaxItems: 18, guidanceMaxChars: 4000 })
       };
     };
     const buildAuthorUser = (payload, prev, cfg) => [
@@ -2426,8 +2528,8 @@ details.sa-more[open] summary::before{content:"▾ "}
       `Mode: ${cfg.authorMode || 'proactive'}`,
       `Turn: ${payload.turnIdx}`,
       `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
-      payload.userText ? `User Input:\n${compactText(payload.userText, 1200)}` : '',
-      payload.assistantText ? `Latest Response:\n${compactText(payload.assistantText, 1600)}` : '',
+      payload.userText ? `User Input:\n${compactText(payload.userText, 2400)}` : '',
+      payload.assistantText ? `Latest Response:\n${compactText(payload.assistantText, 3200)}` : '',
       payload.location || payload.sceneTime ? `Scene: ${[payload.location, payload.sceneTime].filter(Boolean).join(' | ')}` : '',
       payload.recentTurns.length ? `Recent Turns:\n${payload.recentTurns.join('\n')}` : '',
       payload.episodes.length ? `Episodes:\n${payload.episodes.join('\n')}` : '',
@@ -2444,7 +2546,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       `Mode: ${cfg.directorMode || 'strong'}`,
       `Turn: ${payload.turnIdx}`,
       `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
-      payload.userText ? `User Input:\n${compactText(payload.userText, 800)}` : '',
+      payload.userText ? `User Input:\n${compactText(payload.userText, 1600)}` : '',
       `Story Author Plan:\n${JSON.stringify({
         currentArc: plan.currentArc, narrativeGoal: plan.narrativeGoal, scenePhase: plan.scenePhase,
         primaryTension: plan.primaryTension, nextBeats: plan.nextBeats, guardrails: plan.guardrails,
@@ -2456,8 +2558,29 @@ details.sa-more[open] summary::before{content:"▾ "}
     ].filter(Boolean).join('\n\n');
 
     const callJson = async (system, user, label, maxTokens, title = '') => {
-      const res = await sdk.llm.call(system, user, { maxTokens, label: `story-author:${label}`, domain: 'storyAuthor', title });
-      const parsed = parseLooseJson(res?.content ?? res?.text ?? res);
+      const invoke = (tokens, suffix = '') => sdk.llm.call(system, user, {
+        maxTokens: tokens,
+        stripThinkingTags: true,
+        label: `story-author:${label}${suffix}`,
+        domain: 'storyAuthor',
+        title
+      });
+      const res = await invoke(maxTokens);
+      if (res && typeof res === 'object' && res.skipped) {
+        throw new Error(`${label}: ${textOf(res.reason) || 'AI skipped'}`);
+      }
+      const firstContent = typeof res === 'string' ? res : (res?.content ?? res?.text ?? '');
+      const strict = parseLooseJson(firstContent);
+      if (strict) return strict;
+      const retryTokens = Math.min(12000, Math.max(Number(maxTokens || 3200) * 2, 4800));
+      const retryRes = await invoke(retryTokens, ':retry');
+      if (retryRes && typeof retryRes === 'object' && retryRes.skipped) {
+        const salvaged = parseSalvageJson(firstContent);
+        if (salvaged) return salvaged;
+        throw new Error(`${label}: ${textOf(retryRes.reason) || 'AI skipped'}`);
+      }
+      const retryContent = typeof retryRes === 'string' ? retryRes : (retryRes?.content ?? retryRes?.text ?? '');
+      const parsed = parseLooseJson(retryContent) || parseSalvageJson(retryContent) || parseSalvageJson(firstContent);
       if (!parsed) throw new Error(`${label}: model did not return JSON`);
       return parsed;
     };
@@ -2478,7 +2601,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (cfg.authorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            plan = await callJson(STORY_AUTHOR_SYSTEM, buildAuthorUser(payload, before.author, cfg), 'author', 700, '스토리 작가 계획');
+            plan = await callJson(STORY_AUTHOR_SYSTEM, buildAuthorUser(payload, before.author, cfg), 'author', 3200, '스토리 작가 계획');
             planSource = 'ai';
           } catch (err) {
             errors.push(String(err?.message || err));
@@ -2496,7 +2619,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (cfg.directorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            directive = await callJson(DIRECTOR_SYSTEM, buildDirectorUser(payload, plan, cfg), 'director', 600, '감독 지시');
+            directive = await callJson(DIRECTOR_SYSTEM, buildDirectorUser(payload, plan, cfg), 'director', 2400, '감독 지시');
             directiveSource = 'ai';
           } catch (err) {
             errors.push(String(err?.message || err));
@@ -2906,17 +3029,29 @@ details.sa-more[open] summary::before{content:"▾ "}
         const scopeId = scopeOf(turnContext);
         const st = await load(scopeId);
         const out = [];
+        let usedByPlanAndDir = 0;
         if (cfg.authorEnabled !== false && st.author.lastUpdated) {
           const text = formatPlanForPrompt(st.author, cfg, turnContext?.userText);
-          if (text) out.push({ id: `${PLUGIN_ID}:plan`, tier: 'archive', label: 'storyAuthorPlan', priority: 'conditional', relevance: 0.74, text });
+          if (text) {
+            out.push({ id: `${PLUGIN_ID}:plan`, tier: 'archive', label: 'storyAuthorPlan', priority: 'conditional', relevance: 0.74, text });
+            usedByPlanAndDir += text.length;
+          }
         }
         if (cfg.directorEnabled !== false && st.director.lastUpdated) {
           const text = formatDirectorForPrompt(st.director, cfg);
-          if (text) out.push({ id: `${PLUGIN_ID}:director`, tier: 'live', label: 'storyDirector', priority: 'conditional', relevance: 0.7, text });
+          if (text) {
+            out.push({ id: `${PLUGIN_ID}:director`, tier: 'live', label: 'storyDirector', priority: 'conditional', relevance: 0.7, text });
+            usedByPlanAndDir += text.length;
+          }
         }
         if (cfg.ledgerEnabled !== false) {
-          const text = buildLedgerPromptText(buildGuidanceItems(st.ledger, cfg), cfg);
-          if (text) out.push({ id: `${PLUGIN_ID}:ledger`, tier: 'live', label: 'storyLedger', priority: 'optional', relevance: 0.46, weightBoost: -0.04, text });
+          const groups = buildGuidanceItems(st.ledger, cfg);
+          const totalBudget = Number(turnContext?.budgetChars || 0);
+          const ledgerBudget = totalBudget > 0 ? Math.max(400, totalBudget - usedByPlanAndDir) : 0;
+          const unclippedLen = ledgerBudget > 0 ? buildLedgerPromptText(groups, cfg, 999999).length : 0;
+          const text = buildLedgerPromptText(groups, cfg, ledgerBudget);
+          const clipped = Boolean(ledgerBudget > 0 && unclippedLen > ledgerBudget);
+          if (text) out.push({ id: `${PLUGIN_ID}:ledger`, tier: 'live', label: 'storyLedger', priority: 'optional', relevance: 0.46, weightBoost: -0.04, clipped, text });
         }
         return out;
       },
