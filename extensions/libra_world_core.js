@@ -2085,7 +2085,10 @@
     };
     ensureArray(here?.conditions).slice().reverse().forEach(c => add(c?.text, '', Number(c?.turnIdx || 0)));
     state.rules.filter(r => r.kind === 'condition' && last - r.turnIdx <= turnsBack).sort((a, b) => b.turnIdx - a.turnIdx)
-      .forEach(r => add(r.text, r.subject, r.turnIdx));
+      .forEach((r) => {
+        if (state.meta.lastLoc && r.subject && !samePlace(state, r.subject, state.meta.lastLoc) && (last - Number(r.turnIdx || 0)) > 1) return;
+        add(r.text, r.subject, r.turnIdx);
+      });
     return picked;
   };
   const fitLinesInfo = (header, lines, maxChars) => {
@@ -2147,7 +2150,12 @@
     const conditions = currentConditions(state).slice(0, n).map(c => `- Condition: ${compactText(c.text, 150)}${c.subject && normalizeKey(c.subject) !== normalizeKey(state.meta.lastLoc) ? ` (${c.subject})` : ''}`);
     const clockLines = state.clocks.filter(c => c.status === 'open' && !quietClock(c, last)).sort((a, b) => b.lastSeen - a.lastSeen).slice(0, n)
       .map(c => `- Pressure Clock: ${c.label}${c.text ? ` — ${compactText(c.text, 120)}` : ''} (open since T${c.openedAt}${c.ticks > 1 ? `, raised ${c.ticks}×` : ''})`);
-    const eventLines = state.events.filter(e => last - e.turnIdx <= 6).slice(-Math.max(1, n - 1)).reverse().map(e => `- World Event: ${e.subject} — ${e.text} (T${e.turnIdx})`);
+    const eventLines = state.events.filter(e => last - e.turnIdx <= 6).slice(-Math.max(1, n - 1)).reverse().map((e) => {
+      const subNorm = normalizeKey(e.subject || '');
+      const txtNorm = normalizeKey(e.text || '');
+      const prefix = e.subject && (!subNorm || (!txtNorm.startsWith(subNorm) && !txtNorm.includes(subNorm))) ? `${e.subject} — ` : '';
+      return `- World Event: ${prefix}${e.text} (T${e.turnIdx})`;
+    });
     const liveLines = [
       state.meta.lastLoc || sceneTime ? `- Scene: ${[state.meta.lastLoc, sceneTime, state.timeline.calendar].filter(Boolean).join(' | ')} (T${last})` : '',
       ...conditions,

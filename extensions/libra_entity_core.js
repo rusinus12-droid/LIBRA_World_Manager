@@ -1738,6 +1738,255 @@
   };
 
   const entityKey = (name) => normalizeKey(name);
+  const KR_COMP_SUR_RE = /^(?:남궁|황보|제갈|사공|선우|서문|독고|동방)/;
+  const PUBLIC_TRANSIT_LOC_RE = /카페|베이커리|빵집|식당|레스토랑|역|거리|길|공원|학교|대학|회사|사무실|마트|백화점|편의점|병원|도서관|서점|광장|로비|cafe|bakery|station|street|park|restaurant|mall|office|library/i;
+  const PRIVATE_ROOM_LOC_RE = /침실|욕실|화장실|침대|욕조|샤워|방\b|\d{3,4}호|bedroom|bathroom|shower|tub/i;
+  const koGivenNameOf = (raw = '') => {
+    const t = textOf(raw);
+    if (!/^[가-힣]{3,5}$/.test(t)) return '';
+    const m = t.match(KR_COMP_SUR_RE);
+    const g = m ? t.slice(m[0].length) : (t.length === 3 ? t.slice(1) : '');
+    return g.length >= 2 ? g : '';
+  };
+  const isKoreanAliasPair = (a = '', b = '') => {
+    const ta = textOf(a);
+    const tb = textOf(b);
+    if (!ta || !tb || ta === tb) return false;
+    const ga = koGivenNameOf(ta);
+    const gb = koGivenNameOf(tb);
+    return Boolean((ga && ga === tb) || (gb && gb === ta));
+  };
+  const resolveExistingEntityKey = (state, name = '') => {
+    const raw = textOf(name);
+    const k = entityKey(raw);
+    if (!k || !state?.entities) return k;
+    if (state.entities[k]) return k;
+    const given = koGivenNameOf(raw);
+    if (given) {
+      const gk = entityKey(given);
+      if (gk && state.entities[gk]) return gk;
+    }
+    if (/^[가-힣]{2}$/.test(raw)) {
+      const matches = Object.values(state.entities).filter(e => koGivenNameOf(e?.name || '') === raw);
+      if (matches.length === 1) return matches[0].key;
+    }
+    return k;
+  };
+  const mergeEntityIntoPrimary = (state, pri, sec) => {
+    if (!state || !pri || !sec || pri.key === sec.key) return;
+    const secNewer = Number(sec.lastSeen || 0) >= Number(pri.lastSeen || 0);
+    const movedToPublic = Boolean(
+      secNewer
+      && sec.location
+      && PUBLIC_TRANSIT_LOC_RE.test(sec.location)
+      && (!pri.location || PRIVATE_ROOM_LOC_RE.test(pri.location) || !PUBLIC_TRANSIT_LOC_RE.test(pri.location))
+    );
+    pri.mentions = Number(pri.mentions || 0) + Number(sec.mentions || 0);
+    const fPri = Number(pri.firstSeen || 0);
+    const fSec = Number(sec.firstSeen || 0);
+    if (fPri && fSec) pri.firstSeen = Math.min(fPri, fSec);
+    else pri.firstSeen = fPri || fSec || 0;
+    if (secNewer) {
+      if (sec.location) pri.location = sec.location;
+      if (sec.mood) pri.mood = sec.mood;
+      if (sec.health) {
+        pri.health = sec.health;
+        pri.healthTurnIdx = Math.max(Number(pri.healthTurnIdx || 0), Number(sec.healthTurnIdx || 0));
+      }
+    }
+    pri.lastSeen = Math.max(Number(pri.lastSeen || 0), Number(sec.lastSeen || 0));
+    if (!pri.gender && sec.gender) pri.gender = sec.gender;
+    if (!pri.profile && sec.profile) pri.profile = sec.profile;
+    for (const [ak, av] of Object.entries(sec.attributes || {})) {
+      if (!av) continue;
+      const cur = pri.attributes?.[ak];
+      if (!cur || Number(av.turnIdx || 0) > Number(cur.turnIdx || 0)) {
+        pri.attributes[ak] = av;
+      }
+    }
+    for (const g of ensureArray(sec.goals)) {
+      pri.goals = pushTimed(pri.goals, g?.text || g, Number(g?.turnIdx || 0), LIMITS.goals);
+    }
+    for (const b of ensureArray(sec.body)) {
+      pri.body = pushTimed(pri.body, b?.text || b, Number(b?.turnIdx || 0), LIMITS.body);
+    }
+    pri.locks = uniqueTexts([...ensureArray(pri.locks), ...ensureArray(sec.locks)], LIMITS.locks);
+    const histMap = new Map();
+    for (const h of [...ensureArray(pri.history), ...ensureArray(sec.history)]) {
+      if (!h) continue;
+      const tIdx = Number(h.turnIdx || 0);
+      const prevH = histMap.get(tIdx);
+      if (!prevH || (!prevH.location && h.location)) histMap.set(tIdx, h);
+    }
+    pri.history = [...histMap.values()].sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0)).slice(-LIMITS.history);
+    for (const br of BRANCH_ORDER) {
+      for (const item of ensureArray(sec.branches?.[br])) {
+        pri.branches[br] = pushTimed(pri.branches[br], item?.text || item, Number(item?.turnIdx || 0), LIMITS.branchItems, { weight: Number(item?.weight || 1) });
+      }
+    }
+    const pv = pri.voice || { samples: [], formal: 0, casual: 0, chars: 0, count: 0, addressing: {} };
+    const sv = sec.voice || {};
+    pv.samples = [...ensureArray(pv.samples), ...ensureArray(sv.samples)].sort((a, b) => Number(a?.turnIdx || 0) - Number(b?.turnIdx || 0)).slice(-LIMITS.voiceSamples);
+    pv.formal = Number(pv.formal || 0) + Number(sv.formal || 0);
+    pv.casual = Number(pv.casual || 0) + Number(sv.casual || 0);
+    pv.chars = Number(pv.chars || 0) + Number(sv.chars || 0);
+    pv.count = Number(pv.count || 0) + Number(sv.count || 0);
+    for (const [ak, ac] of Object.entries(sv.addressing || {})) {
+      pv.addressing[ak] = Number(pv.addressing[ak] || 0) + Number(ac || 0);
+    }
+    pri.voice = pv;
+    if (movedToPublic && ensureArray(pri.wardrobe?.removed).length && !ensureArray(sec.wardrobe?.removed).length) {
+      pri.wardrobe = {
+        removed: [],
+        worn: uniqueTexts([...ensureArray(pri.wardrobe?.worn), ...ensureArray(sec.wardrobe?.worn)], 10),
+        lastTurnIdx: pri.lastSeen
+      };
+    } else {
+      const wdLast = Math.max(Number(pri.wardrobe?.lastTurnIdx || 0), Number(sec.wardrobe?.lastTurnIdx || 0));
+      pri.wardrobe = {
+        removed: uniqueTexts([...ensureArray(pri.wardrobe?.removed), ...ensureArray(sec.wardrobe?.removed)], 10),
+        worn: uniqueTexts([...ensureArray(pri.wardrobe?.worn), ...ensureArray(sec.wardrobe?.worn)], 10),
+        lastTurnIdx: wdLast
+      };
+    }
+    delete state.entities[sec.key];
+
+    // Remap relations
+    const nextRels = {};
+    for (const r of Object.values(state.relations || {})) {
+      if (!r) continue;
+      const nf = entityKey(r.from) === sec.key ? pri.name : r.from;
+      const nt = entityKey(r.to) === sec.key ? pri.name : r.to;
+      const rk = relationKeyOf(nf, nt, r.dimension || 'other');
+      const prevR = nextRels[rk];
+      if (!prevR || Number(r.turnIdx || 0) > Number(prevR.turnIdx || 0)) {
+        nextRels[rk] = { ...r, key: rk, from: nf, to: nt };
+      }
+    }
+    state.relations = nextRels;
+
+    // Remap copresence
+    const nextCo = {};
+    for (const c of Object.values(state.copresence || {})) {
+      if (!c) continue;
+      const a = c.a === sec.key ? pri.key : c.a;
+      const b = c.b === sec.key ? pri.key : c.b;
+      if (!a || !b || a === b) continue;
+      const [sa, sb] = [a, b].sort();
+      const ck = `${sa}|${sb}`;
+      const prevC = nextCo[ck];
+      if (!prevC) nextCo[ck] = { a: sa, b: sb, count: Number(c.count || 0), lastTurn: Number(c.lastTurn || 0) };
+      else {
+        prevC.count += Number(c.count || 0);
+        prevC.lastTurn = Math.max(prevC.lastTurn, Number(c.lastTurn || 0));
+      }
+    }
+    state.copresence = nextCo;
+
+    if (Array.isArray(state.meta?.lastCast)) {
+      state.meta.lastCast = uniqueTexts(state.meta.lastCast.map(n => (entityKey(n) === sec.key ? pri.name : n)), 8);
+    }
+
+    const g = state.reader?.gauges;
+    if (g) {
+      for (const kind of ['intimacy', 'body', 'sleep']) {
+        const map = g[kind];
+        if (!map || typeof map !== 'object') continue;
+        const secGaugeKey = Object.keys(map).find(gk => entityKey(map[gk]?.name || gk) === sec.key);
+        if (!secGaugeKey) continue;
+        const priGaugeKey = Object.keys(map).find(gk => entityKey(map[gk]?.name || gk) === pri.key);
+        if (!priGaugeKey) {
+          map[pri.key] = { ...map[secGaugeKey], name: pri.name };
+        }
+        delete map[secGaugeKey];
+      }
+      if (movedToPublic && g.intimacy) {
+        const priIgKey = Object.keys(g.intimacy).find(gk => entityKey(g.intimacy[gk]?.name || gk) === pri.key);
+        const ig = priIgKey ? g.intimacy[priIgKey] : null;
+        if (ig && Number(ig.lastUpdatedTurn || 0) < Number(sec.lastSeen || 0)) {
+          ig.excitement = 0;
+          ig.lubrication = 0;
+          ig.climax = 0;
+          ig.climaxPending = false;
+          ig.position = '';
+        }
+      }
+      if (g.relsim?.pairs && typeof g.relsim.pairs === 'object') {
+        const secPairKey = Object.keys(g.relsim.pairs).find(pk => entityKey(g.relsim.pairs[pk]?.to || String(pk).split('::')[1] || '') === sec.key);
+        if (secPairKey) {
+          const priPairKey = Object.keys(g.relsim.pairs).find(pk => entityKey(g.relsim.pairs[pk]?.to || String(pk).split('::')[1] || '') === pri.key);
+          if (!priPairKey) {
+            const targetPk = `@persona::${pri.key}`;
+            g.relsim.pairs[targetPk] = { ...g.relsim.pairs[secPairKey], to: pri.name };
+          }
+          delete g.relsim.pairs[secPairKey];
+        }
+      }
+      if (g.offsceneRoster && g.offsceneRoster[sec.key]) {
+        const prevOff = g.offsceneRoster[pri.key];
+        const secOff = g.offsceneRoster[sec.key];
+        if (!prevOff || Number(secOff.lastSeen || 0) > Number(prevOff.lastSeen || 0)) {
+          g.offsceneRoster[pri.key] = { ...secOff, name: pri.name };
+        }
+        delete g.offsceneRoster[sec.key];
+      }
+      if (g.knowledge?.byEntity && g.knowledge.byEntity[sec.key]) {
+        const prevKn = g.knowledge.byEntity[pri.key];
+        const secKn = g.knowledge.byEntity[sec.key];
+        if (!prevKn) g.knowledge.byEntity[pri.key] = secKn;
+        else {
+          prevKn.absentFrom = [...ensureArray(prevKn.absentFrom), ...ensureArray(secKn.absentFrom)].slice(-6);
+          prevKn.witnessed = [...ensureArray(prevKn.witnessed), ...ensureArray(secKn.witnessed)].slice(-12);
+        }
+        delete g.knowledge.byEntity[sec.key];
+      }
+      const readings = state.reader?.readings;
+      if (readings && typeof readings === 'object') {
+        for (const rKind of ['state', 'intimacy', 'relsim']) {
+          if (!Array.isArray(readings[rKind])) continue;
+          const hasPri = readings[rKind].some(it => entityKey(it?.person || String(it?.pair || '').split('::')[1] || '') === pri.key);
+          readings[rKind] = readings[rKind].filter((it) => {
+            const itKey = entityKey(it?.person || String(it?.pair || '').split('::')[1] || '');
+            if (itKey !== sec.key) return true;
+            return false;
+          });
+          if (!hasPri && rKind === 'intimacy' && !movedToPublic) {
+            // No-op: fresh readings regenerate on next turn
+          }
+        }
+      }
+    }
+  };
+  const consolidateKoreanAliasEntities = (state) => {
+    if (!state?.entities || typeof state.entities !== 'object') return false;
+    const givenGroups = new Map();
+    for (const e of Object.values(state.entities)) {
+      const g = koGivenNameOf(e?.name || '');
+      if (!g) continue;
+      if (!givenGroups.has(g)) givenGroups.set(g, []);
+      givenGroups.get(g).push(e);
+    }
+    let merged = false;
+    for (const [given, fullEnts] of givenGroups.entries()) {
+      if (fullEnts.length !== 1) continue;
+      const shortEnt = state.entities[entityKey(given)];
+      const fullEnt = fullEnts[0];
+      if (!shortEnt || !fullEnt || shortEnt.key === fullEnt.key) continue;
+      const pickPrimary = (a, b) => {
+        const ma = Number(a.mentions || 0), mb = Number(b.mentions || 0);
+        if (ma !== mb) return ma > mb ? [a, b] : [b, a];
+        const pa = a.profile ? 1 : 0, pb = b.profile ? 1 : 0;
+        if (pa !== pb) return pa > pb ? [a, b] : [b, a];
+        const fa = Number(a.firstSeen || 0), fb = Number(b.firstSeen || 0);
+        if (fa !== fb) return fa < fb ? [a, b] : [b, a];
+        return a.key.length <= b.key.length ? [a, b] : [b, a];
+      };
+      const [pri, sec] = pickPrimary(shortEnt, fullEnt);
+      mergeEntityIntoPrimary(state, pri, sec);
+      merged = true;
+    }
+    return merged;
+  };
   const emptyEntity = (name, turnIdx = 0) => ({
     key: entityKey(name),
     name: textOf(name),
@@ -1958,7 +2207,7 @@
         }
       }
     }
-    return {
+    const resState = {
       ...base,
       ...src,
       version: 2,
@@ -1969,6 +2218,8 @@
       reader,
       meta: { ...base.meta, ...(src.meta && typeof src.meta === 'object' ? src.meta : {}), personaName: textOf(src.meta?.personaName || ''), turnIds: { ...(src.meta?.turnIds || {}) }, lastCast: ensureArray(src.meta?.lastCast).filter(isPlausibleCharacterName) }
     };
+    consolidateKoreanAliasEntities(resState);
+    return resState;
   };
 
   const resolvePersona = (state = null, edits = null, cfg = {}, detectedName = '') => {
@@ -2020,7 +2271,7 @@
     return Boolean(key) && !ignored.has(key);
   };
   const ensureEntity = (state, name, turnIdx) => {
-    const key = entityKey(name);
+    const key = resolveExistingEntityKey(state, name);
     if (!key) return null;
     if (!state.entities[key]) state.entities[key] = emptyEntity(textOf(name), turnIdx);
     const e = state.entities[key];
@@ -2188,9 +2439,17 @@
     const ignored = ignoredSetOf(cfg);
     const t = turn.turnIdx;
     const loc = turn.packet.loc;
-    const cast = turn.packet.cast.filter(n => isTrackableName(n, ignored));
+    const cast = uniqueTexts(
+      turn.packet.cast
+        .filter(n => isTrackableName(n, ignored))
+        .map((n) => {
+          const rk = resolveExistingEntityKey(state, n);
+          return state.entities[rk]?.name || n;
+        }),
+      12
+    );
     const rawSource = `${textOf(turn.userText || '')}\n${textOf(turn.assistantText || '')}`.trim();
-    const castKeySet = new Set(cast.map(entityKey));
+    const castKeySet = new Set(cast.map(n => resolveExistingEntityKey(state, n)));
     const knownNames = uniqueTexts([...cast, ...Object.values(state.entities).map(e => e.name)], 64);
     const touched = new Set();
 
@@ -2199,6 +2458,24 @@
       if (!e) return;
       e.mentions += 1;
       if (loc) e.location = compactText(loc, 80);
+      if (loc && PUBLIC_TRANSIT_LOC_RE.test(loc) && !WARDROBE_REMOVE_RE.test(rawSource) && ensureArray(e.wardrobe?.removed).length) {
+        e.wardrobe = {
+          removed: [],
+          worn: uniqueTexts(e.wardrobe?.worn, 10),
+          lastTurnIdx: t
+        };
+        const gInt = state.reader?.gauges?.intimacy;
+        if (gInt) {
+          const igKey = Object.keys(gInt).find(gk => entityKey(gInt[gk]?.name || gk) === e.key);
+          if (igKey && gInt[igKey] && Number(gInt[igKey].lastUpdatedTurn || 0) < t) {
+            gInt[igKey].excitement = 0;
+            gInt[igKey].lubrication = 0;
+            gInt[igKey].climax = 0;
+            gInt[igKey].climaxPending = false;
+            gInt[igKey].position = '';
+          }
+        }
+      }
       touched.add(e.key);
     });
 
@@ -2209,16 +2486,23 @@
         const toOk = isTrackableName(rel.to, ignored);
         if (!fromOk && !toOk) return;
         if ((!fromOk && !ignored.has(normalizeKey(rel.from))) || (!toOk && !ignored.has(normalizeKey(rel.to)))) return;
-        if (fromOk) touched.add(ensureEntity(state, rel.from, t).key);
-        if (toOk) touched.add(ensureEntity(state, rel.to, t).key);
-        upsertRelation(state, rel, text, t);
-        if (fromOk) addBranchEvidence(state.entities[entityKey(rel.from)], `${rel.dimension} ${text}`, t, 0.8);
+        const fromEnt = fromOk ? ensureEntity(state, rel.from, t) : null;
+        const toEnt = toOk ? ensureEntity(state, rel.to, t) : null;
+        if (fromEnt) touched.add(fromEnt.key);
+        if (toEnt) touched.add(toEnt.key);
+        const normRel = {
+          ...rel,
+          from: fromEnt?.name || rel.from,
+          to: toEnt?.name || rel.to
+        };
+        upsertRelation(state, normRel, text, t);
+        if (fromEnt) addBranchEvidence(fromEnt, `${normRel.dimension} ${text}`, t, 0.8);
         return;
       }
       const isPersonaActor = Boolean(persona?.key);
       factsOf(key, text, knownNames, cast).forEach(({ name, aspect, value, explicitDot, attributed }) => {
         if (!isTrackableName(name, ignored)) return;
-        const nKey = entityKey(name);
+        const nKey = resolveExistingEntityKey(state, name);
         const alreadyKnown = Boolean(state.entities[nKey]) || castKeySet.has(nKey);
         if (!alreadyKnown) {
           if (!explicitDot) return;
@@ -2228,7 +2512,7 @@
         if (!e) return;
         touched.add(e.key);
         if (!value) return;
-        const targetIsPersona = isPersonaActor && isPersonaKey(name, persona);
+        const targetIsPersona = isPersonaActor && isPersonaKey(e.name, persona);
         if (targetIsPersona && attributed) return;
         e.attributes[aspect] = { value: compactText(value, 160), turnIdx: t };
         if (MOOD_ASPECT_RE.test(aspect)) {
@@ -2293,18 +2577,38 @@
       }
       // Track explicit per-character garment removals/restorations across narration.
       sentencesOf(`${turn.userText || ''}\n${turn.assistantText || ''}`).slice(0, 60).forEach((sentence) => {
+        const hasRedress = isUserRedressedTurn(sentence);
         const gm = sentence.match(WARDROBE_GARMENT_RE);
-        if (!gm) return;
-        const removed = WARDROBE_REMOVE_RE.test(sentence);
-        const worn = !removed && WARDROBE_WEAR_RE.test(sentence);
+        if (!gm && !hasRedress) return;
+        const removed = !hasRedress && WARDROBE_REMOVE_RE.test(sentence);
+        const worn = hasRedress || (!removed && WARDROBE_WEAR_RE.test(sentence));
         if (!removed && !worn) return;
         const hits = names.filter(n => sentence.includes(n));
-        let targetEnt = hits.length === 1 ? state.entities[entityKey(hits[0])] : null;
+        let targetEnt = hits.length === 1 ? state.entities[resolveExistingEntityKey(state, hits[0])] : null;
         if (!targetEnt && !hits.length) {
           const fallbackName = npcCastSingle(cast, names, persona);
-          if (fallbackName) targetEnt = state.entities[entityKey(fallbackName)] || null;
+          if (fallbackName) targetEnt = state.entities[resolveExistingEntityKey(state, fallbackName)] || null;
         }
         if (!targetEnt) return;
+        if (hasRedress) {
+          targetEnt.wardrobe = {
+            removed: [],
+            worn: uniqueTexts([...ensureArray(targetEnt.wardrobe?.worn), gm ? compactText(gm[1], 24) : '외출복'], 10),
+            lastTurnIdx: t
+          };
+          const gInt = state.reader?.gauges?.intimacy;
+          if (gInt) {
+            const igKey = Object.keys(gInt).find(gk => entityKey(gInt[gk]?.name || gk) === targetEnt.key);
+            if (igKey && gInt[igKey]) {
+              gInt[igKey].excitement = 0;
+              gInt[igKey].lubrication = 0;
+              gInt[igKey].climax = 0;
+              gInt[igKey].climaxPending = false;
+              gInt[igKey].position = '';
+            }
+          }
+          return;
+        }
         const item = compactText(gm[1], 24);
         const wd = targetEnt.wardrobe && typeof targetEnt.wardrobe === 'object'
           ? { removed: uniqueTexts(targetEnt.wardrobe.removed, 10), worn: uniqueTexts(targetEnt.wardrobe.worn, 10), lastTurnIdx: t }
@@ -2341,6 +2645,7 @@
       }
     }
 
+    consolidateKoreanAliasEntities(state);
     trimState(state);
     state.meta.lastTurnIdx = Math.max(Number(state.meta.lastTurnIdx || 0), t);
     if (cast.length) state.meta.lastCast = cast.slice(0, 8);
@@ -2680,7 +2985,14 @@
     const pushName = (raw) => {
       const clean = compactText(raw || '', 60);
       if (!clean || clean === '@persona') return;
-      if (!names.some(existing => existing.toLowerCase() === clean.toLowerCase())) names.push(clean);
+      let resolved = clean;
+      if (entities && typeof entities === 'object') {
+        const rk = resolveExistingEntityKey({ entities }, clean);
+        if (rk && entities[rk]?.name) resolved = entities[rk].name;
+      }
+      if (!names.some(existing => existing.toLowerCase() === resolved.toLowerCase() || isKoreanAliasPair(existing, resolved))) {
+        names.push(resolved);
+      }
     };
     for (const c of ensureArray(cast)) {
       const n = compactText(c || '', 60);
@@ -4842,11 +5154,12 @@
       gauges.proposals = [];
     }
     for (const pair of Object.values(gauges.relsim?.pairs || {})) {
-      const rName = textOf(pair?.to);
-      const rKey = entityKey(rName);
+      const rRawName = textOf(pair?.to);
+      const rKey = resolveExistingEntityKey(state, rRawName);
+      const rName = state.entities?.[rKey]?.name || rRawName;
       if (!isEligibleNpc(rKey, rName) || dismissed.has(`deleted:bondCards:${rKey}`) || dismissed.has(`prop:${rKey}`)) continue;
       const relScore = Math.round((Number(pair?.affinity ?? 45) - 50) * 2);
-      const existingIdx = bonds.findIndex(b => entityKey(b?.to) === rKey);
+      const existingIdx = bonds.findIndex(b => resolveExistingEntityKey(state, b?.to) === rKey);
       if (existingIdx < 0) {
         if (!pair?.lastOutcome || bonds.length >= 24) continue;
         const maxStage = pair.kinshipLocked && ['expressed', 'settled'].includes(pair.stage) ? 'tension' : (pair.stage || 'aware');
@@ -4916,8 +5229,9 @@
       }
     }
     for (const body of Object.values(gauges.body || {})) {
-      const bName = textOf(body?.name);
-      const bKey = entityKey(bName);
+      const bRawName = textOf(body?.name);
+      const bKey = resolveExistingEntityKey(state, bRawName);
+      const bName = state.entities?.[bKey]?.name || bRawName;
       if (!isEligibleNpc(bKey, bName) || dismissed.has(`deleted:bodyCards:${bKey}`)) continue;
       const cg = canonGenderOf(bKey, bName);
       const ent = state.entities?.[bKey] || null;
@@ -4927,7 +5241,7 @@
       const irregularCycle = cg === 'female' && Boolean(body.cycle?.irregular || BODY_STATE_IRREGULAR_RE.test(lore.rawText));
       const persistentContra = /경구피임약|루프|피임시술|사후피임약/.test(String(body.contraception || '')) ? body.contraception : '';
       const notesParts = [persistentContra ? `피임: ${persistentContra}` : ''].filter(Boolean);
-      const existingIdx = bodies.findIndex(c => entityKey(c?.name) === bKey);
+      const existingIdx = bodies.findIndex(c => resolveExistingEntityKey(state, c?.name) === bKey);
       if (existingIdx < 0) {
         if ((!cycleTracked && !constitution && !notesParts.length && !irregularCycle) || bodies.length >= 24) continue;
         bodies.push({
@@ -4987,10 +5301,11 @@
       }
     }
     for (const ig of Object.values(gauges.intimacy || {})) {
-      const iName = textOf(ig?.name);
-      const iKey = entityKey(iName);
+      const iRawName = textOf(ig?.name);
+      const iKey = resolveExistingEntityKey(state, iRawName);
+      const iName = state.entities?.[iKey]?.name || iRawName;
       if (!isEligibleNpc(iKey, iName) || dismissed.has(`deleted:intimacyCards:${iKey}`)) continue;
-      if (intimacies.some(c => entityKey(c?.name) === iKey) || intimacies.length >= 24) continue;
+      if (intimacies.some(c => resolveExistingEntityKey(state, c?.name) === iKey) || intimacies.length >= 24) continue;
       const ent = state.entities?.[iKey] || null;
       const lore = loreTextForEntity(iName, loreEntries, ent, cards);
       const rp = gauges.relsim?.pairs?.[`@persona::${iKey}`] || gauges.relsim?.pairs?.[`@persona::${iName.toLowerCase()}`] || null;
@@ -5037,12 +5352,13 @@
       }
     }
     for (const pair of Object.values(gauges.relsim?.pairs || {})) {
-      const rName = textOf(pair?.to);
-      const rKey = entityKey(rName);
+      const rRawName = textOf(pair?.to);
+      const rKey = resolveExistingEntityKey(state, rRawName);
+      const rName = state.entities?.[rKey]?.name || rRawName;
       if (!isEligibleNpc(rKey, rName) || pair?.kinshipLocked) continue;
       const romanticStage = ['expressed', 'settled'].includes(pair?.stage) || (pair?.stage === 'tension' && Number(pair?.affinity ?? 45) >= 65);
       if (!romanticStage) continue;
-      if (dismissed.has(`deleted:relsimProfiles:${rKey}`) || profiles.some(c => entityKey(c?.name) === rKey) || profiles.length >= 24) continue;
+      if (dismissed.has(`deleted:relsimProfiles:${rKey}`) || profiles.some(c => resolveExistingEntityKey(state, c?.name) === rKey) || profiles.length >= 24) continue;
       const ent = state.entities?.[rKey] || null;
       const lore = loreTextForEntity(rName, loreEntries, ent, cards);
       const bond = bonds.find(b => entityKey(b?.to) === rKey);
@@ -5071,72 +5387,104 @@
   const buildCardsArchivePromptText = (cards = {}, state = null, edits = null, persona = null) => {
     const lines = [];
     const pins = edits?.pins || {};
+    const canonCardKey = (rawName) => (state?.entities ? resolveExistingEntityKey(state, rawName) : entityKey(rawName)) || entityKey(rawName);
     const skipCard = (rawName) => {
-      const k = entityKey(rawName);
+      const k = canonCardKey(rawName);
       if (!k) return true;
       if (persona && isPersonaKey(rawName, persona)) return true;
       if (pins[k]?.hidden) return true;
       return false;
     };
     const canonGenderOf = (rawName) => {
-      const k = entityKey(rawName);
+      const k = canonCardKey(rawName);
       return normalizeGender(pins[k]?.gender || state?.entities?.[k]?.gender || state?.entities?.[k]?.profile?.gender || '');
     };
     const relPairOf = (rawName) => {
-      const k = entityKey(rawName);
+      const k = canonCardKey(rawName);
       const pairs = state?.reader?.gauges?.relsim?.pairs || {};
-      return pairs[`@persona::${k}`] || Object.values(pairs).find(p => entityKey(p?.to) === k) || null;
+      return pairs[`@persona::${k}`] || Object.values(pairs).find(p => canonCardKey(p?.to) === k) || null;
+    };
+    const byCanonFirst = (list = [], nameFn) => {
+      const arr = ensureArray(list);
+      return arr.slice().sort((a, b) => {
+        const ra = nameFn(a);
+        const rb = nameFn(b);
+        const ca = entityKey(ra) === canonCardKey(ra) ? 0 : 1;
+        const cb = entityKey(rb) === canonCardKey(rb) ? 0 : 1;
+        return ca - cb;
+      });
     };
 
-    for (const c of (cards.bodyCards || []).slice(0, 12)) {
+    const seenBody = new Set();
+    for (const c of byCanonFirst(cards.bodyCards, x => x?.name).slice(0, 12)) {
       if (skipCard(c?.name)) continue;
+      const ck = canonCardKey(c.name);
+      if (seenBody.has(ck)) continue;
       const cg = canonGenderOf(c.name);
       const cycleStr = (cg !== 'male' && c.cycleLengthDays) ? `주기 ${c.cycleLengthDays}일` : '';
       const irregStr = (cg !== 'male' && c.cycleRegularity === 'irregular') ? '생리불순(불규칙 주기)' : '';
       const detail = [c.constitution, cycleStr, irregStr, c.baselineNotes].filter(Boolean).join(' · ');
       if (!detail) continue;
-      lines.push(`- Body Card (${c.name}): ${detail}`);
+      seenBody.add(ck);
+      lines.push(`- Body Card (${state?.entities?.[ck]?.name || c.name}): ${detail}`);
     }
-    for (const c of (cards.npcDispositions || []).slice(0, 12)) {
+    const seenDisp = new Set();
+    for (const c of byCanonFirst(cards.npcDispositions, x => x?.name).slice(0, 12)) {
       if (skipCard(c?.name)) continue;
+      const ck = canonCardKey(c.name);
+      if (seenDisp.has(ck)) continue;
       const disp = DISPOSITION_LEVELS[DISPOSITION_BY_KO[textOf(c.level)] || textOf(c.level)];
       if (!disp) continue;
-      lines.push(`- NPC Disposition (${c.name}): ${disp.label} [고정] — ${disp.guide}${c.note ? ` · ${compactText(c.note, 70)}` : ''}`);
+      seenDisp.add(ck);
+      lines.push(`- NPC Disposition (${state?.entities?.[ck]?.name || c.name}): ${disp.label} [고정] — ${disp.guide}${c.note ? ` · ${compactText(c.note, 70)}` : ''}`);
     }
-    for (const c of (cards.bondCards || []).slice(0, 12)) {
+    const seenBond = new Set();
+    for (const c of byCanonFirst(cards.bondCards, x => x?.to).slice(0, 12)) {
       if (skipCard(c?.to)) continue;
+      const ck = canonCardKey(c.to);
+      if (seenBond.has(ck)) continue;
+      seenBond.add(ck);
+      const toDisplay = state?.entities?.[ck]?.name || c.to;
       const rp = relPairOf(c.to);
       const stage = c.auto && rp?.stage
         ? (rp.kinshipLocked && ['expressed', 'settled'].includes(rp.stage) ? 'tension' : rp.stage)
         : (c.stage || 'aware');
       const toneStr = [c.tone, c.tones].filter(Boolean).join(' / ');
       const fromOwner = !c.from || c.from === '@persona';
-      const tonePart = toneStr ? `, ${fromOwner ? `tones(${c.to})` : 'tones'}=${toneStr}` : '';
+      const tonePart = toneStr ? `, ${fromOwner ? `tones(${toDisplay})` : 'tones'}=${toneStr}` : '';
       const rawNotes = textOf(c.notes || '');
       const hostileBond = /증오|적의|경멸|원한/.test(toneStr) || (rp && Number(rp.affinity ?? 50) <= 25);
       const staleWarmNotes = hostileBond && rawNotes
         && !/증오|적의|경멸|원한|거부|충돌|불신|경계|강압|금지|잠금/.test(rawNotes)
         && (c.auto || rawNotes.endsWith('…') || rawNotes.length >= 45);
       const showNotes = rawNotes && !staleWarmNotes && !(c.auto && /^장면 관계 판정 기반 자동 (?:생성|갱신)$/.test(rawNotes));
-      lines.push(`- Bond Card (${c.from || '@persona'} -> ${c.to}): stage=${stage}${tonePart}${c.limits ? `, limits=${compactText(c.limits, 60)}` : ''}${showNotes ? ` · ${compactText(rawNotes, 80)}` : ''}`);
+      lines.push(`- Bond Card (${c.from || '@persona'} -> ${toDisplay}): stage=${stage}${tonePart}${c.limits ? `, limits=${compactText(c.limits, 60)}` : ''}${showNotes ? ` · ${compactText(rawNotes, 80)}` : ''}`);
     }
-    for (const c of (cards.relsimProfiles || []).slice(0, 8)) {
+    const seenRelsim = new Set();
+    for (const c of byCanonFirst(cards.relsimProfiles, x => x?.name).slice(0, 8)) {
       if (skipCard(c?.name)) continue;
+      const ck = canonCardKey(c.name);
+      if (seenRelsim.has(ck)) continue;
       const rp = relPairOf(c.name);
       if (c.auto && rp?.kinshipLocked) continue;
       const styleKo = LOVE_STYLE_LABELS[c.loveStyle] || c.loveStyle || '';
       const discKo = DISCLOSURE_LABELS[c.disclosure] || (c.disclosure === 'open' ? DISCLOSURE_LABELS.public : (c.disclosure || ''));
       const detail = [styleKo, discKo, c.datingSince ? `시작일 ${c.datingSince}` : '', c.likedDates ? `선호 ${c.likedDates}` : '', c.dislikedDates ? `비선호 ${c.dislikedDates}` : '', c.sulkStyle ? `서운함:${c.sulkStyle}` : ''].filter(Boolean).join(' · ');
       if (!detail) continue;
-      lines.push(`- RelSim Profile (${c.name}): ${detail}`);
+      seenRelsim.add(ck);
+      lines.push(`- RelSim Profile (${state?.entities?.[ck]?.name || c.name}): ${detail}`);
     }
-    for (const c of (cards.intimacyCards || []).slice(0, 8)) {
+    const seenIntimacy = new Set();
+    for (const c of byCanonFirst(cards.intimacyCards, x => x?.name).slice(0, 8)) {
       if (skipCard(c?.name)) continue;
+      const ck = canonCardKey(c.name);
+      if (seenIntimacy.has(ck)) continue;
       const cg = canonGenderOf(c.name);
       const g = cg || normalizeGender(c.gender);
       const detail = [g ? GENDER_LABEL_KO[g] : c.gender, c.baseLibido != null ? `기본 성욕 ${c.baseLibido}` : '', c.sensitiveZones ? `성감대:${c.sensitiveZones}` : '', c.dullZones ? `둔감대:${c.dullZones}` : '', c.likedPositions ? `선호체위:${c.likedPositions}` : '', c.dislikedPositions ? `기피체위:${c.dislikedPositions}` : '', c.stagePrefs, c.preferences, c.boundaries].filter(Boolean).join(' · ');
       if (!detail) continue;
-      lines.push(`- Intimacy Card (${c.name}): ${detail}`);
+      seenIntimacy.add(ck);
+      lines.push(`- Intimacy Card (${state?.entities?.[ck]?.name || c.name}): ${detail}`);
     }
     return lines.length
       ? ['[Entity Core Cards]', 'Supplementary baseline traits. If any card conflicts with [Entity Core Archive] or [Entity Core Live], follow Archive/Live as authoritative.', ...lines].join('\n')

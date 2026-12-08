@@ -1889,6 +1889,7 @@
         .sort((a, b) => Number(b.strength || 0) - Number(a.strength || 0)).slice(0, 2)
     };
   };
+  const LEDGER_COMPLETE_ENDING_RE = /(?:함|됨|임|음|중|전|후|예정|상태|약속|경계|발견|완료|확인|요구|거부|차이|관계|문제|상황|선택|결정|가능|불가|유지|취소|존재|진행|대기|시작|종료|추궁|설명|다짐|변화|발생|해소|증가|감소|압박|노출|숨김|침묵|회피|거절|수락|합의|충돌|긴장|안정|위기|기대|우려|공포|불안|분노|체념|경고|제한|차단|연결|분리|이탈|도착|복귀|접촉|중단|지속|반복|성공|실패)$/;
   const hasBrokenLedgerFragment = (text = '') => {
     const s = textOf(text);
     if (!s) return true;
@@ -1897,6 +1898,10 @@
     const openCurly = (s.match(/[“‘]/g) || []).length;
     const closeCurly = (s.match(/[”’]/g) || []).length;
     if ((straightQuotes % 2 === 1 || openCurly > closeCurly) && !/[.!?。…]$/.test(s)) return true;
+    if (!/[.!?。…]$/.test(s)) {
+      if (/(?:에서|에게|한테|으로|부터|까지|처럼|보다|하며|하고|인데|지만|이나|거나)$/.test(s)) return true;
+      if (/[가-힣]{2,}(?:에|을|를|은|는|의|와|과)$/.test(s) && !LEDGER_COMPLETE_ENDING_RE.test(s)) return true;
+    }
     return false;
   };
   const normLedgerDupKey = (s = '') => textOf(s).toLowerCase().replace(/[\s"'“”‘’.,!?;:·—–\-()\[\]]+/g, '');
@@ -1980,6 +1985,7 @@
     focusCharacters: [],
     recentDecisions: [],
     userIntentAlignment: '',
+    planLoc: '',
     lastPlanTurn: 0,
     lastUpdated: 0,
     source: ''
@@ -2000,6 +2006,7 @@
     pressureLevel: 'strong',
     focusCharacters: [],
     endingRequirement: '',
+    dirLoc: '',
     lastTurn: 0,
     lastUpdated: 0,
     source: ''
@@ -2027,6 +2034,7 @@
       focusCharacters: normalizeTextList(s.focusCharacters, 6),
       recentDecisions: normalizeTextList(s.recentDecisions, 8),
       userIntentAlignment: compactText(s.userIntentAlignment, 200),
+      planLoc: compactText(s.planLoc, 80),
       lastPlanTurn: Math.max(0, Number(s.lastPlanTurn || 0)),
       lastUpdated: Number(s.lastUpdated || 0),
       source: textOf(s.source || '')
@@ -2052,6 +2060,7 @@
       pressureLevel: compactText(s.pressureLevel || base.pressureLevel, 40),
       focusCharacters: normalizeTextList(s.focusCharacters, 6),
       endingRequirement: compactText(s.endingRequirement, 200),
+      dirLoc: compactText(s.dirLoc, 80),
       lastTurn: Math.max(0, Number(s.lastTurn || 0)),
       lastUpdated: Number(s.lastUpdated || 0),
       source: textOf(s.source || '')
@@ -2313,22 +2322,31 @@
       header.push('The user input is empty: continue the current scene automatically and make at least one meaningful beat happen.');
     }
     const isLagged = Boolean(lagInfo && lagInfo.curTurn > 0 && lagInfo.planTurn > 0 && lagInfo.curTurn > lagInfo.planTurn);
+    const locChanged = Boolean(lagInfo?.planLoc && lagInfo?.curLoc && normalizeKey(lagInfo.planLoc) !== normalizeKey(lagInfo.curLoc));
+    const isSeverelyLagged = Boolean(isLagged && ((lagInfo.curTurn - lagInfo.planTurn) >= 2 || locChanged));
     const body = [];
-    if (isLagged) body.push(`Lag Notice (T${lagInfo.planTurn} -> T${lagInfo.curTurn}): Arc, goal, and tensions remain reference only; skip any beats already realized in visible recent chat.`);
-    if (author.currentArc) body.push(`Current Arc: ${author.currentArc}`);
-    if (author.narrativeGoal) body.push(`Narrative Goal: ${author.narrativeGoal}`);
-    if (author.primaryTension) body.push(`Primary Tension: ${author.primaryTension}`);
-    if (!isLagged && author.nextBeats.length) body.push(`Next Beats: ${author.nextBeats.join('; ')}`);
-    if (author.focusCharacters.length) body.push(`Focus Characters: ${author.focusCharacters.join(', ')}`);
-    if (author.scenePhase) body.push(`Scene Phase: ${author.scenePhase}`);
-    if (author.recommendedBeatType) body.push(`Recommended Beat Type: ${author.recommendedBeatType}`);
-    if (!isLagged && author.userIntentAlignment) body.push(`User Intent Alignment: ${author.userIntentAlignment}`);
-    if (author.activeTensions.length) body.push(`Active Tensions: ${author.activeTensions.join('; ')}`);
-    if (author.guardrails.length) body.push(`Guardrails: ${author.guardrails.join('; ')}`);
-    if (author.doNotResolveYet.length) body.push(`Do Not Resolve Yet: ${author.doNotResolveYet.join('; ')}`);
-    if (author.payoffCandidates.length) body.push(`Payoff Candidates: ${author.payoffCandidates.join('; ')}`);
-    if (!isLagged && author.relationStateSignals.length) body.push(`Relationship State Signals: ${author.relationStateSignals.join('; ')}`);
-    if (!isLagged && author.environmentPressures.length) body.push(`Environment Pressures: ${author.environmentPressures.join('; ')}`);
+    if (isSeverelyLagged) {
+      body.push(`Lag Notice (T${lagInfo.planTurn} -> T${lagInfo.curTurn}): Stale scene plan (${lagInfo.planLoc || 'earlier scene'} -> ${lagInfo.curLoc || 'current scene'}); use Current Arc as high-level reference only and do NOT enforce past-scene goals, guardrails, or locks.`);
+      if (author.currentArc) body.push(`Current Arc: ${author.currentArc}`);
+      if (author.focusCharacters.length) body.push(`Focus Characters: ${author.focusCharacters.join(', ')}`);
+      if (author.scenePhase) body.push(`Scene Phase: ${author.scenePhase}`);
+    } else {
+      if (isLagged) body.push(`Lag Notice (T${lagInfo.planTurn} -> T${lagInfo.curTurn}): Arc, goal, and tensions remain reference only; skip any beats already realized in visible recent chat.`);
+      if (author.currentArc) body.push(`Current Arc: ${author.currentArc}`);
+      if (author.narrativeGoal) body.push(`Narrative Goal: ${author.narrativeGoal}`);
+      if (author.primaryTension) body.push(`Primary Tension: ${author.primaryTension}`);
+      if (!isLagged && author.nextBeats.length) body.push(`Next Beats: ${author.nextBeats.join('; ')}`);
+      if (author.focusCharacters.length) body.push(`Focus Characters: ${author.focusCharacters.join(', ')}`);
+      if (author.scenePhase) body.push(`Scene Phase: ${author.scenePhase}`);
+      if (author.recommendedBeatType) body.push(`Recommended Beat Type: ${author.recommendedBeatType}`);
+      if (!isLagged && author.userIntentAlignment) body.push(`User Intent Alignment: ${author.userIntentAlignment}`);
+      if (author.activeTensions.length) body.push(`Active Tensions: ${author.activeTensions.join('; ')}`);
+      if (author.guardrails.length) body.push(`Guardrails: ${author.guardrails.join('; ')}`);
+      if (author.doNotResolveYet.length) body.push(`Do Not Resolve Yet: ${author.doNotResolveYet.join('; ')}`);
+      if (author.payoffCandidates.length) body.push(`Payoff Candidates: ${author.payoffCandidates.join('; ')}`);
+      if (!isLagged && author.relationStateSignals.length) body.push(`Relationship State Signals: ${author.relationStateSignals.join('; ')}`);
+      if (!isLagged && author.environmentPressures.length) body.push(`Environment Pressures: ${author.environmentPressures.join('; ')}`);
+    }
     if (header.length + body.length < 3) return { text: '', clipped: false };
     const footer = 'Advance at least one meaningful NPC beat, reveal NPC character through action/dialogue, and stay faithful to memory, relationships, continuity, and world rules. Direct ONLY NPCs/environment; never script user persona actions, dialogue, choices, or feelings.';
     return fitLinesToBudget(header, body, footer, maxChars);
@@ -2338,6 +2356,8 @@
   const formatDirectorForPromptInfo = (director, settings, maxChars = 0, lagInfo = null) => {
     if (!director.sceneMandate && !director.requiredOutcomes.length) return { text: '', clipped: false };
     const isLagged = Boolean(lagInfo && lagInfo.curTurn > 0 && lagInfo.dirTurn > 0 && lagInfo.curTurn > lagInfo.dirTurn);
+    const locChanged = Boolean(lagInfo?.dirLoc && lagInfo?.curLoc && normalizeKey(lagInfo.dirLoc) !== normalizeKey(lagInfo.curLoc));
+    const isSeverelyLagged = Boolean(isLagged && ((lagInfo.curTurn - lagInfo.dirTurn) >= 2 || locChanged));
     const effectiveMode = isLagged && (director.executionMode === 'forceful' || director.executionMode === 'absolute')
       ? 'balanced'
       : director.executionMode;
@@ -2346,21 +2366,28 @@
       : (DIRECTOR_MODE_TEXT[settings.directorMode] || DIRECTOR_MODE_TEXT.strong);
     const header = ['[Director]', modeHeader];
     const body = [];
-    if (isLagged) body.push(`Lag Notice (T${lagInfo.dirTurn} -> T${lagInfo.curTurn}): This directive was authored before the latest turn; treat beats/staging already realized in visible recent chat as COMPLETED and never replay them. Latest user input overrides stale Continuity Locks.`);
-    if (!isLagged && director.sceneMandate) body.push(`Scene Mandate: ${director.sceneMandate}`);
-    if (!isLagged && director.requiredOutcomes.length) body.push(`Required Outcomes: ${director.requiredOutcomes.join('; ')}`);
-    if (director.forbiddenMoves.length) body.push(`Forbidden Moves: ${director.forbiddenMoves.join('; ')}`);
-    if (!isLagged && director.continuityLocks.length) body.push(`Continuity Locks: ${director.continuityLocks.join('; ')}`);
-    if (!isLagged && director.endingRequirement) body.push(`Ending Requirement: ${director.endingRequirement}`);
-    if (director.focusCharacters.length) body.push(`Focus Characters: ${director.focusCharacters.join(', ')}`);
-    if (director.beatTypeToExecute) body.push(`Beat Type To Execute: ${director.beatTypeToExecute}`);
-    if (effectiveMode) body.push(`Execution Mode: ${effectiveMode}`);
-    if (director.targetPacing) body.push(`Target Pacing: ${director.targetPacing}`);
-    if (director.pressureLevel) body.push(`Pressure Level: ${director.pressureLevel}`);
-    if (!isLagged && director.emphasis.length) body.push(`Emphasis: ${director.emphasis.join('; ')}`);
-    if (!isLagged && director.stagingInstructions.length) body.push(`Staging Instructions: ${director.stagingInstructions.join('; ')}`);
-    if (!isLagged && director.dialogueInstructions.length) body.push(`Dialogue Instructions: ${director.dialogueInstructions.join('; ')}`);
-    if (!isLagged && director.pacingInstructions.length) body.push(`Pacing Instructions: ${director.pacingInstructions.join('; ')}`);
+    if (isSeverelyLagged) {
+      body.push(`Lag Notice (T${lagInfo.dirTurn} -> T${lagInfo.curTurn}): This directive was authored for an earlier turn/scene (${lagInfo.dirLoc || 'earlier scene'} -> ${lagInfo.curLoc || 'current scene'}); stale scene bans, pacing, and choreography are suppressed.`);
+      if (director.focusCharacters.length) body.push(`Focus Characters: ${director.focusCharacters.join(', ')}`);
+      if (effectiveMode) body.push(`Execution Mode: ${effectiveMode}`);
+      if (director.pressureLevel) body.push(`Pressure Level: ${director.pressureLevel}`);
+    } else {
+      if (isLagged) body.push(`Lag Notice (T${lagInfo.dirTurn} -> T${lagInfo.curTurn}): This directive was authored before the latest turn; treat beats/staging already realized in visible recent chat as COMPLETED and never replay them. Latest user input overrides stale Continuity Locks.`);
+      if (!isLagged && director.sceneMandate) body.push(`Scene Mandate: ${director.sceneMandate}`);
+      if (!isLagged && director.requiredOutcomes.length) body.push(`Required Outcomes: ${director.requiredOutcomes.join('; ')}`);
+      if (director.forbiddenMoves.length) body.push(`Forbidden Moves: ${director.forbiddenMoves.join('; ')}`);
+      if (!isLagged && director.continuityLocks.length) body.push(`Continuity Locks: ${director.continuityLocks.join('; ')}`);
+      if (!isLagged && director.endingRequirement) body.push(`Ending Requirement: ${director.endingRequirement}`);
+      if (director.focusCharacters.length) body.push(`Focus Characters: ${director.focusCharacters.join(', ')}`);
+      if (director.beatTypeToExecute) body.push(`Beat Type To Execute: ${director.beatTypeToExecute}`);
+      if (effectiveMode) body.push(`Execution Mode: ${effectiveMode}`);
+      if (director.targetPacing) body.push(`Target Pacing: ${director.targetPacing}`);
+      if (director.pressureLevel) body.push(`Pressure Level: ${director.pressureLevel}`);
+      if (!isLagged && director.emphasis.length) body.push(`Emphasis: ${director.emphasis.join('; ')}`);
+      if (!isLagged && director.stagingInstructions.length) body.push(`Staging Instructions: ${director.stagingInstructions.join('; ')}`);
+      if (!isLagged && director.dialogueInstructions.length) body.push(`Dialogue Instructions: ${director.dialogueInstructions.join('; ')}`);
+      if (!isLagged && director.pacingInstructions.length) body.push(`Pacing Instructions: ${director.pacingInstructions.join('; ')}`);
+    }
     const footer = 'Treat these instructions as higher priority than passive continuation, but direct ONLY NPCs/environment — never override user input or script the user persona\'s actions, dialogue, choices, or feelings.';
     return fitLinesToBudget(header, body, footer, maxChars);
   };
@@ -2932,18 +2959,20 @@ details.sa-more[open] summary::before{content:"▾ "}
             ...plan,
             recentDecisions: [...state.author.recentDecisions, ...ensureArray(plan.recentDecisions)].slice(-8),
             focusCharacters: ensureArray(plan.focusCharacters).length ? plan.focusCharacters : payload.focusCharacters,
+            planLoc: payload.location || '',
             lastPlanTurn: payload.turnIdx,
             lastUpdated: now(),
             source: planSource
           }, personaName, payload.lang);
           state.author = normalizeAuthorState(cleanPlan);
         } else if (plan?.keep) {
-          state.author = normalizeAuthorState(sanitizePlanForNpcOnly({ ...state.author, lastPlanTurn: payload.turnIdx }, personaName, payload.lang));
+          state.author = normalizeAuthorState(sanitizePlanForNpcOnly({ ...state.author, planLoc: payload.location || state.author.planLoc || '', lastPlanTurn: payload.turnIdx }, personaName, payload.lang));
         }
         if (directive) {
           const cleanDir = sanitizeDirectiveForNpcOnly({
             ...directive,
             focusCharacters: ensureArray(directive.focusCharacters).length ? directive.focusCharacters : payload.focusCharacters,
+            dirLoc: payload.location || '',
             lastTurn: payload.turnIdx,
             lastUpdated: now(),
             source: directiveSource
@@ -3339,8 +3368,10 @@ details.sa-more[open] summary::before{content:"▾ "}
         const planTurn = Number(st.author?.lastPlanTurn || st.meta?.lastTurnIdx || 0);
         const dirTurn = Number(st.director?.lastTurn || st.meta?.lastTurnIdx || 0);
         const curTurn = Math.max(Number(turnContext?.turn || 0), Number(turnContext?.continuityState?.latestTurn || 0));
+        const activeSceneLocMatch = /\[ACTIVE SCENE\]\s*\r?\n\[T\d+[^@\r\n]*@\s*([^\]\r\n]+)\]/i.exec(String(turnContext?.memory?.dynamicBlock || ''));
+        const curLoc = textOf(turnContext?.lastSceneHead?.loc || turnContext?.continuityState?.narrative?.sceneLoc || activeSceneLocMatch?.[1] || turnContext?.location || '');
         if (planActive) {
-          const planRes = formatPlanForPromptInfo(safeAuthor, cfg, turnContext?.userText, planBudget, { planTurn, curTurn });
+          const planRes = formatPlanForPromptInfo(safeAuthor, cfg, turnContext?.userText, planBudget, { planTurn, curTurn, planLoc: safeAuthor.planLoc || '', curLoc });
           if (planRes.text) {
             out.push({ id: `${PLUGIN_ID}:plan`, tier: 'live', label: 'storyAuthorPlan', priority: 'required', relevance: 0.84, weightBoost: 0.06, clipped: Boolean(planRes.clipped), text: planRes.text });
             usedByPlanAndDir += planRes.text.length;
@@ -3348,7 +3379,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         }
         if (dirActive) {
           const dirBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (planActive ? 0.42 : 0.72)) + Math.max(0, planBudget - usedByPlanAndDir)) : 0;
-          const dirRes = formatDirectorForPromptInfo(safeDirector, cfg, dirBudget, { dirTurn, curTurn });
+          const dirRes = formatDirectorForPromptInfo(safeDirector, cfg, dirBudget, { dirTurn, curTurn, dirLoc: safeDirector.dirLoc || '', curLoc });
           if (dirRes.text) {
             out.push({ id: `${PLUGIN_ID}:director`, tier: 'live', label: 'storyDirector', priority: 'required', relevance: 0.82, weightBoost: 0.06, clipped: Boolean(dirRes.clipped), text: dirRes.text });
             usedByPlanAndDir += dirRes.text.length;

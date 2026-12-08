@@ -7092,7 +7092,7 @@ const test = async (name, fn) => {
             { role: 'assistant', content: '첫 어시스턴트 발화입니다.' },
             { role: 'user', content: '이전 유저 발화입니다.' },
             { role: 'assistant', content: '직전 어시스턴트 응답입니다.' },
-            { role: 'system', content: `[World / Module Lorebook]\n${staticEntry}\n\n${smallEntry}\n\n${dynLargeEntry}\n\n[Scene-triggered this turn: Long Static Lore, Short Keyword Entry] — called up by the current scene; surface these first as in-hand texture.` },
+            { role: 'system', content: `[World / Module Lorebook]\n${staticEntry}\n\n${smallEntry}\n\n${dynLargeEntry}\n\n[Scene-triggered this turn: Short Keyword Entry] — called up by the current scene; surface these first as in-hand texture.` },
             { role: 'user', content: '현재 유저 발화입니다.' },
             { role: 'system', content: '[LEAVE FINAL EXECUTION CHECK]\n- LOCK' }
         ];
@@ -7166,6 +7166,331 @@ const test = async (name, fn) => {
         assert.strictEqual(conseqHits.length, 2, `Pending consequence deduplicated & capped at 2:\n${ledgerText95}`);
         assert.strictEqual((ledgerText95.match(/감사팀의 현장 점검/g) || []).length, 1, `duplicate pending consequence removed:\n${ledgerText95}`);
         assert.strictEqual(deltaHits.length, 1, `Scene delta capped at 1:\n${ledgerText95}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('96. Recall upgrades: query-intent adaptive allocation, older L1 episode search (KV-cache safe) & BM25 token caching + O(N) scaling', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+
+        // 1) Query-intent classification accuracy (KO/EN/balanced + Test 95 regression guard)
+        assert.strictEqual(db.classifyRecallQueryIntent('세령이 정확히 뭐라고 말했지?').intent, 'verbatim');
+        assert.strictEqual(db.classifyRecallQueryIntent('What did Eris say verbatim?').intent, 'verbatim');
+        assert.strictEqual(db.classifyRecallQueryIntent('왜 시계탑이 멈추게 된 경위가 어떻게 되지?').intent, 'narrative');
+        assert.strictEqual(db.classifyRecallQueryIntent('Why did the clocktower stop earlier?').intent, 'narrative');
+        assert.strictEqual(db.classifyRecallQueryIntent('지금 세령은 어디에 있고 뭘 들고 있어?').intent, 'state');
+        assert.strictEqual(db.classifyRecallQueryIntent('택배 상자 확인 약속이 어떻게 됐지?').intent, 'state', 'status check must not trigger verbatim expansion');
+        assert.strictEqual(db.classifyRecallQueryIntent('과자 이야기하던 때와 방 바닥에 대해 묻는다.').intent, 'balanced');
+
+        // 2) Older L1 episode search + KV-cache static prefix lock + intent-adaptive allocation
+        const store96 = await db.loadChatStore('chat-96-recall', 'chat-96-recall');
+        const longVerbatimSpeech = '세령은 빗소리가 잦아든 창가를 바라보며 낮게 말했다. "푸딩 씨, 그날 열쇠를 종탑 지하 금고에 숨긴 건 제가 아니에요. 새벽 두 시 종이 울릴 때 관리인이 먼저 내려가는 걸 봤거든요. 그때 들었던 은빛 나침반과 낡은 지도 이야기는 절대 잊지 않았어요." '.repeat(4);
+        const turnData = [
+            { id: 't1', turnIdx: 1, cleanU: '종탑 지하에 대해 묻는다.', cleanA: longVerbatimSpeech, packet: { s: '세령이 종탑 지하 금고와 관리인에 대해 말했다.', loc: '종탑', cast: ['세령'], axes: { N: [{ key: '금고', text: '세령이 관리인을 목격함' }], E: [{ key: '세령.감정', text: '경계함' }] }, resolved: [] } },
+            { id: 't2', turnIdx: 2, cleanU: '옛날 시계탑 고장 이유를 묻는다.', cleanA: '시계탑은 대홍수 때 톱니바퀴가 부식되어 멈췄다.', packet: { s: '시계탑이 대홍수로 멈춘 경위를 설명했다.', loc: '시계탑', cast: ['서지훈'], axes: { N: [{ key: '시계탑', text: '대홍수로 톱니바퀴가 부식되어 멈춤' }], W: [{ key: '시계탑', text: '태엽 장치 손상' }] }, resolved: [] } },
+            { id: 't3', turnIdx: 3, cleanU: '지금 어디에 있나?', cleanA: '세령은 현재 거실 소파에 앉아 찻잔을 들고 있다.', packet: { s: '세령이 거실 소파에서 찻잔을 들고 있다.', loc: '1302호 거실', cast: ['세령'], axes: { E: [{ key: '세령.위치', text: '1302호 거실 소파' }, { key: '세령.소지품', text: '따뜻한 찻잔' }], W: [{ key: '1302호 거실', text: '조용한 오후' }] }, resolved: [] } }
+        ];
+        for (const td of turnData) {
+            store96.recordsById.set(td.id, { ...td, origin: 'live', rawU: td.cleanU, rawA: td.cleanA });
+        }
+        store96.manifest.activeChain = turnData.map(t => t.id);
+        store96.manifest.lastSceneHead = { turnIdx: 3, loc: '1302호 거실', cast: ['세령'], s: '거실 소파' };
+
+        const epSeeds = [
+            { seq: 1, s: '은빛 나침반을 찾으려 안개 낀 항구 창고를 뒤졌다.', loc: '항구 창고', cast: ['서지훈', '세령'], n: '은빛 나침반과 암호 문서를 입수함' },
+            { seq: 2, s: '가라앉은 서고에서 금서 목록과 봉인 인장을 해독했다.', loc: '가라앉은 서고', cast: ['에리스'], n: '고대 봉인 인장을 해독해 시계탑 비밀을 알아냄' },
+            { seq: 3, s: '시계탑이 대홍수로 멈춘 경위와 지하 수로 원인을 추적했다.', loc: '시계탑', cast: ['서지훈'], n: '대홍수 당시 수문 붕괴로 톱니바퀴가 멈춘 경위 확인' },
+            { seq: 4, s: '별빛 온실에서 희귀 약초를 채집하고 길드와 거래했다.', loc: '별빛 온실', cast: ['세령'], n: '약초 해독제 레시피 확보' },
+            { seq: 5, s: '지하 수로에서 그림자 길드 추격자를 따돌리고 탈출했다.', loc: '지하 수로', cast: ['서지훈', '에리스'], n: '추격자 저지 후 탈출' },
+            { seq: 6, s: '오피스텔 1302호로 돌아와 일상 휴식을 취했다.', loc: '1302호', cast: ['세령'], n: '귀가 후 휴식' },
+            { seq: 7, s: '저녁 식사 후 다음 날 일정을 조율했다.', loc: '1302호 거실', cast: ['세령'], n: '일정 조율' },
+            { seq: 8, s: '현재 장면에서 차를 마시며 대화를 나누었다.', loc: '1302호 거실', cast: ['세령'], n: '현재 대화 진행' }
+        ];
+        for (const es of epSeeds) {
+            const eid = `ep_${es.seq}`;
+            store96.episodesById.set(eid, {
+                id: eid,
+                seq: es.seq,
+                origin: 'live',
+                turnIds: ['t1'],
+                startTurnIdx: (es.seq - 1) * 5 + 1,
+                endTurnIdx: es.seq * 5,
+                timeRange: `Day ${es.seq}`,
+                favorite: false,
+                packet: {
+                    s: es.s,
+                    loc: es.loc,
+                    time: `Day ${es.seq}`,
+                    cast: es.cast,
+                    axes: { E: [], W: [], N: [{ key: `사건${es.seq}`, text: es.n }], P: [] },
+                    resolved: []
+                }
+            });
+        }
+        const epEmbCount = await db.embedEpisodes(store96, [...store96.episodesById.values()], L._internal.CORE_CONFIG);
+        assert.strictEqual(epEmbCount, 8, 'embedEpisodes vectorizes all 8 L1 episodes');
+        assert.strictEqual(store96.episodeVectorsById.size, 8);
+
+        const cfg96 = {
+            ...L._internal.CORE_CONFIG,
+            memory: { ...L._internal.CORE_CONFIG.memory, resumMaxRecall: 3, maxExcerptChars: 3000, excludeRecentTurns: 0, queryAdaptiveRecall: true }
+        };
+
+        // Older EP1 & EP2 recall without touching static [STORY ARCS]
+        const recEp1 = await db.buildRecallContext(store96, [{ role: 'user', content: '은빛 나침반과 항구 창고 기억나?' }], { cfg: cfg96, resumMaxRecall: 3, excludeRecentTurns: 0 });
+        const recEp2 = await db.buildRecallContext(store96, [{ role: 'user', content: '가라앉은 서고에서 해독한 인장 얘기해줘.' }], { cfg: cfg96, resumMaxRecall: 3, excludeRecentTurns: 0 });
+        assert.strictEqual(recEp1.staticBlock, recEp2.staticBlock, 'KV-cache staticBlock stays byte-identical across queries');
+        assert.ok(recEp1.staticBlock.includes('[EP6') && recEp1.staticBlock.includes('[EP8') && !recEp1.staticBlock.includes('[EP1'), 'static [STORY ARCS] holds only recent EP6..EP8');
+        assert.ok(recEp1.dynamicBlock.includes('[RECALLED ARCS]') && recEp1.dynamicBlock.includes('[EP1'), `older EP1 recalled in dynamicBlock:\n${recEp1.dynamicBlock}`);
+        assert.ok(recEp1.stats.matchedOlderEpisodes >= 1);
+        assert.ok(recEp2.dynamicBlock.includes('[RECALLED ARCS]') && recEp2.dynamicBlock.includes('[EP2'), `older EP2 recalled in dynamicBlock:\n${recEp2.dynamicBlock}`);
+
+        // Unrelated query with no vector match emits no [RECALLED ARCS]
+        const recUnrelated = await db.buildRecallContext(store96, [{ role: 'user', content: 'zzzzunrelated9999token' }], { cfg: { ...cfg96, embed: { ...cfg96.embed, key: '', url: '', model: '' } }, resumMaxRecall: 3, excludeRecentTurns: 0 });
+        assert.strictEqual(recUnrelated.stats.matchedOlderEpisodes, 0, 'unrelated query emits no older episode noise');
+        assert.ok(!recUnrelated.dynamicBlock.includes('[RECALLED ARCS]'));
+
+        // Verbatim query expands [PAST EPISODES] beyond 540 chars and ranks exact dialogue turn first
+        const recVerb = await db.buildRecallContext(store96, [{ role: 'user', content: '세령이 종탑 지하 금고에 대해 정확히 뭐라고 말했지?' }], { cfg: cfg96, resumMaxRecall: 3, excludeRecentTurns: 0 });
+        assert.strictEqual(recVerb.stats.queryIntent, 'verbatim');
+        const verbPastSec = (recVerb.dynamicBlock.split('[PAST EPISODES]\n')[1] || '').split('\n\n[')[0] || '';
+        const verbALine = (verbPastSec.split('\nA: ')[1] || '').split('\n')[0] || '';
+        assert.ok(verbPastSec.startsWith('- [T1'), `verbatim ranks exact-dialogue turn T1 first:\n${verbPastSec}`);
+        assert.ok(verbALine.length > 540 && verbALine.length <= 860, `verbatim expands assistant excerpt cap (540 < ${verbALine.length} <= 860)`);
+
+        // Narrative query surfaces older causal episodes with highlights
+        const recNar = await db.buildRecallContext(store96, [{ role: 'user', content: '왜 시계탑이 멈추게 된 경위와 대홍수, 약초, 수로가 어떻게 이어진 거지?' }], { cfg: cfg96, resumMaxRecall: 3, excludeRecentTurns: 0 });
+        assert.strictEqual(recNar.stats.queryIntent, 'narrative');
+        const narRecalled = (recNar.dynamicBlock.split('[RECALLED ARCS]\n')[1] || '').split('\n\n[')[0] || '';
+        assert.ok(narRecalled.includes('[EP3') && narRecalled.includes('사건3 |'), `narrative query recalls older causal arc with highlights:\n${narRecalled}`);
+
+        // State query caps [RECALLED ARCS] <= 1 and [PAST EPISODES] <= 1
+        const recState = await db.buildRecallContext(store96, [{ role: 'user', content: '지금 세령은 어디에 있고 뭘 들고 있어? 항구 창고 나침반' }], { cfg: cfg96, resumMaxRecall: 3, excludeRecentTurns: 0 });
+        assert.strictEqual(recState.stats.queryIntent, 'state');
+        assert.ok(recState.stats.matchedOlderEpisodes <= 1, `state query limits recalled older episodes <= 1 (got ${recState.stats.matchedOlderEpisodes})`);
+        const statePastSec = (recState.dynamicBlock.split('[PAST EPISODES]\n')[1] || '').split('\n\n[')[0] || '';
+        assert.ok((statePastSec.match(/^- \[T\d+/gm) || []).length <= 1, 'state query caps [PAST EPISODES] at 1 turn');
+
+        // 3) BM25 per-document token cache hits/misses & mutation invalidation on 250-turn store
+        const storeScale = await db.loadChatStore('chat-96-scale', 'chat-96-scale');
+        const scaleIds = [];
+        for (let i = 1; i <= 250; i += 1) {
+            const id = `sc_${i}`;
+            scaleIds.push(id);
+            storeScale.recordsById.set(id, {
+                id,
+                turnIdx: i,
+                origin: 'live',
+                cleanU: `턴 ${i} 사용자 질문`,
+                cleanA: `턴 ${i} 서사 진행 내용`,
+                packet: { s: `턴 ${i} 요약`, loc: '도서관', cast: ['세령'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+            });
+        }
+        storeScale.manifest.activeChain = scaleIds;
+        storeScale.manifest.lastSceneHead = { turnIdx: 250, loc: '도서관', cast: ['세령'], s: '턴 250 요약' };
+
+        const sc1 = await db.buildRecallContext(storeScale, [{ role: 'user', content: '도서관' }], { cfg: cfg96, excludeRecentTurns: 0 });
+        assert.strictEqual(sc1.stats.bm25CacheMisses, 250, '1st call tokenizes 250 docs');
+        const sc2 = await db.buildRecallContext(storeScale, [{ role: 'user', content: '세령' }], { cfg: cfg96, excludeRecentTurns: 0 });
+        assert.strictEqual(sc2.stats.bm25CacheHits, 250, '2nd call hits BM25 cache for all 250 unchanged docs');
+        assert.strictEqual(sc2.stats.bm25CacheMisses, 0);
+
+        // Mutate 1 record in-place: cache auto-invalidates only that record
+        storeScale.recordsById.get('sc_42').packet.s = '유니콘별자리암호문 발견';
+        const sc3 = await db.buildRecallContext(storeScale, [{ role: 'user', content: '유니콘별자리암호문' }], { cfg: cfg96, excludeRecentTurns: 0 });
+        assert.strictEqual(sc3.stats.bm25CacheHits, 249, 'unchanged 249 docs stay cached');
+        assert.strictEqual(sc3.stats.bm25CacheMisses, 1, 'mutated 1 doc invalidated and re-tokenized');
+        assert.ok(sc3.stats.scoresById['sc_42']?.selected, 'mutated doc ranked and selected immediately');
+
+        assert.ok(db.getBm25CacheStats().size >= 250, 'BM25 cache populated');
+        db.cleanup();
+        assert.strictEqual(db.getBm25CacheStats().size, 0, 'cleanup() clears BM25 doc cache');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('97. Cache & prompt-injection audit patch: no scene-triggered lorebook hoisting, Korean surname alias merge, severe lag suppression & off-scene World Core pruning', async () => {
+        const host = configuredHost();
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '남성' }];
+        host.dbState.selectedPersona = 0;
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(STORY);
+        host.install(WORLD);
+        await waitFor(() => ['libra.entity.core', 'libra.story.author', 'libra.world.core'].every(id => linkedIds(host).includes(id)), 6000, '3 cores linked');
+
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+
+        // 1) KV-cache prefix lock: large scene-triggered lorebook ([Seryeong's Sexual Profile]) is NOT hoisted before chat
+        const sexLore = `[Seryeong's Sexual Profile]\n> Seryeong Yoo is a 20-year-old adult woman.\n> Applicability: Apply only after a romantic relationship or sexual intimacy is established.\n${'Sexual profile detail line.\n'.repeat(180)}`;
+        const sisterLore = `[Seryeong's Older Sister]\n## Hyeyeon Yoo (mention only)\nShort note.`;
+        assert.ok(sexLore.length > 4000);
+        const baseMsgs = [
+            { role: 'system', content: '[SYSTEM ROOT]', cache_point: true },
+            { role: 'assistant', content: '첫 응답입니다.' },
+            { role: 'user', content: '이전 발화입니다.' },
+            { role: 'assistant', content: '직전 응답입니다.' },
+            { role: 'system', content: `[World / Module Lorebook]\n${sisterLore}\n\n[Scene-triggered this turn: Seryeong's Older Sister] — called up by the current scene.` },
+            { role: 'user', content: '카페에 앉아 있다.' },
+            { role: 'system', content: '[LEAVE FINAL EXECUTION CHECK]\n- LOCK' }
+        ];
+        const nextMsgs = [
+            { role: 'system', content: '[SYSTEM ROOT]', cache_point: true },
+            { role: 'assistant', content: '첫 응답입니다.' },
+            { role: 'user', content: '이전 발화입니다.' },
+            { role: 'assistant', content: '직전 응답입니다.' },
+            { role: 'user', content: '카페에 앉아 있다.' },
+            { role: 'assistant', content: '카페 응답입니다.' },
+            { role: 'system', content: `[World / Module Lorebook]\n${sexLore}\n\n${sisterLore}\n\n[Scene-triggered this turn: Seryeong's Sexual Profile · Seryeong's Older Sister] — called up by the current scene.` },
+            { role: 'user', content: '언니 앞에서 세령에게 키스했다.' },
+            { role: 'system', content: '[LEAVE FINAL EXECUTION CHECK]\n- LOCK' }
+        ];
+        const staticCtx = '[LIBRA Static Context | role="archive"]\n[MEMORY RULES]\nStable archive.';
+        const outBase = L._internal.RequestPipeline.injectTwoTierBlocks(baseMsgs, staticCtx, '[LIBRA Live Context]\nT65');
+        const outNext = L._internal.RequestPipeline.injectTwoTierBlocks(nextMsgs, staticCtx, '[LIBRA Live Context]\nT66');
+        const staticIdxB = outNext.findIndex(m => String(m.content || '').includes('[LIBRA Static Context'));
+        const sexIdxB = outNext.findIndex(m => String(m.content || '').includes("[Seryeong's Sexual Profile]"));
+        const lastUserIdxB = outNext.findIndex(m => m.role === 'user' && m.content === '언니 앞에서 세령에게 키스했다.');
+        assert.ok(sexIdxB > staticIdxB && sexIdxB < lastUserIdxB, `triggered 22KB lorebook stays pre-final-user (${sexIdxB} after static ${staticIdxB} and before user ${lastUserIdxB})`);
+        assert.strictEqual(outBase[staticIdxB].content, outNext[staticIdxB].content, '[LIBRA Static Context] prefix unchanged');
+        for (let idx = 0; idx <= 4; idx += 1) {
+            assert.strictEqual(outBase[idx].role, outNext[idx].role, `prefix msg #${idx} role preserved`);
+            assert.strictEqual(outBase[idx].content, outNext[idx].content, `prefix msg #${idx} byte-identical`);
+        }
+
+        // 2) Core [MEMORY RULES] charLabel cleanup + stale status/off-scene [World] pruning
+        const store97 = await L.DbMemoryEngine.loadChatStore('chat-97-core', 'chat-97-core');
+        store97.manifest.charName = '세령, 휴학 중';
+        store97.recordsById = new Map([
+            ['t50', { id: 't50', turnIdx: 50, origin: 'live', cleanU: '뭐 해?', cleanA: '씻고 18시에 케이크를 가지러 갈 예정이다.', packet: { s: '일정 말함', loc: '1302호', cast: ['세령'], axes: { E: [{ key: '세령.계획', text: '씻고 18시에 케이크를 가지러 갈 예정' }, { key: '푸딩.State', text: '거실 바닥에서 신체 접촉 지속' }], W: [{ key: '1302호.condition', text: '찬물과 발밑 물고임' }] }, resolved: [] } }],
+            ['t65', { id: 't65', turnIdx: 65, origin: 'live', cleanU: '카페로 간다.', cleanA: '공덕 카페에 앉았다.', packet: { s: '카페 대면', loc: '공덕역 반대편 카페', cast: ['세령'], axes: { E: [{ key: '세령.위치', text: '공덕역 반대편 카페' }] }, resolved: [] } }]
+        ]);
+        store97.manifest.activeChain = ['t50', 't65'];
+        store97.manifest.lastSceneHead = { turnIdx: 65, loc: '공덕역 반대편 카페', cast: ['세령'], s: '카페 대면' };
+        const rec97 = await L.DbMemoryEngine.buildRecallContext(store97, [{ role: 'user', content: '차 마신다' }], { cfg: L._internal.CORE_CONFIG, excludeRecentTurns: 0, charName: '세령, 휴학 중' });
+        assert.ok(rec97.staticBlock.includes('never project 세령 or past-actor traits') && !rec97.staticBlock.includes('휴학 중'), `charLabel subtitle stripped in [MEMORY RULES]:\n${rec97.staticBlock}`);
+        const stateSec97 = (rec97.dynamicBlock.split('[CURRENT CONTINUITY STATE')[1] || '').split('\n\n[')[0] || '';
+        assert.ok(!stateSec97.includes('18시에 케이크를 가지러 갈 예정') && !stateSec97.includes('신체 접촉 지속'), `stale >6-turn status/State pruned:\n${stateSec97}`);
+        assert.ok(!stateSec97.includes('발밑 물고임'), `off-scene >2-turn [World] condition pruned:\n${stateSec97}`);
+
+        // 3) Entity Core: Korean surname+given-name merge (세령 + 유세령), single cards, no false bilocation/Libido Pull, wardrobe cleared
+        const ecScope97 = 'chat-97-ec';
+        await ecApi.analyzeTurnNow({
+            scopeId: ecScope97,
+            turn: {
+                id: 'e1', turnIdx: 1,
+                cleanU: '니트와 바지를 벗기고 몸을 누른다.',
+                cleanA: '세령은 싫다고 거부하며 눈물을 참았다. "일어나 주세요."',
+                packet: {
+                    s: '1302호 거실 강압', loc: '1302호 거실', cast: ['세령', '푸딩'],
+                    axes: { E: [{ key: '세령 -> 푸딩 (hostility)', text: '증오와 적의' }, { key: '세령.감정', text: '경계와 공포' }] }
+                }
+            }
+        });
+        await ecApi.setRelation(ecScope97, '세령', '@persona', { score: -100, trust: 0, tension: 100 });
+        await ecApi.setGauge(ecScope97, 'intimacy', '세령', { excitement: 75, lubrication: 65, climax: 55, position: '수음 / 핸드잡 (handjob / fingering)' });
+        await ecApi.setCards({
+            bondCards: [
+                { from: '@persona', to: '세령', stage: 'stranger', tones: '증오', notes: '거부 이후' },
+                { from: '@persona', to: '유세령', stage: 'stranger', tones: '평이', notes: '중복 카드' }
+            ],
+            bodyCards: [{ name: '세령', cycleLengthDays: 28 }, { name: '유세령', cycleLengthDays: 28 }]
+        }, ecScope97);
+        await ecApi.analyzeTurnNow({
+            scopeId: ecScope97,
+            turn: {
+                id: 'e2', turnIdx: 2,
+                cleanU: '케이크를 찾고 그녀의 언니와 만났다.',
+                cleanA: '유세령은 공덕역 반대편 카페 창가에 앉아 손목 자국을 가렸다.',
+                packet: {
+                    s: '공덕 카페에서 언니와 대면', loc: '공덕역 반대편 카페', cast: ['유세령', '세령의 언니', '푸딩'],
+                    axes: { E: [{ key: '유세령.감정', text: '피곤하고 경계함' }, { key: '유세령 -> 푸딩 (other)', text: '옆집 사람으로만 소개함' }] }
+                }
+            }
+        });
+        const ecSt97 = plain(await ecApi.getState(ecScope97));
+        assert.ok(ecSt97.entities['세령'] && !ecSt97.entities['유세령'], `유세령 consolidated into 세령: keys=${Object.keys(ecSt97.entities).join(',')}`);
+        assert.strictEqual(ecSt97.entities['세령'].location, '공덕역 반대편 카페');
+        assert.strictEqual(ecSt97.entities['세령'].wardrobe.removed.length, 0, 'moving to public cafe clears stale Wardrobe [OFF]');
+        const pvEc97 = plain(await ecApi.previewPrompt(ecScope97, '언니의 앞에서 세령에게 키스했다.'));
+        assert.strictEqual((pvEc97.cardsArchive.match(/Bond Card \(/g) || []).length, 1, `duplicate Bond Card deduplicated:\n${pvEc97.cardsArchive}`);
+        assert.strictEqual((pvEc97.cardsArchive.match(/Body Card \(/g) || []).length, 1, `duplicate Body Card deduplicated:\n${pvEc97.cardsArchive}`);
+        assert.ok(!pvEc97.live.includes('Name: 유세령'), 'no duplicate 유세령 row in [Entity Core Live]');
+        assert.ok(!pvEc97.live.includes('[OFF-SCENE WHEREABOUTS | Zero Bilocation] 세령 @ 1302호'), 'no false 1302호 bilocation lock for 세령');
+        assert.ok(!pvEc97.live.includes('Wardrobe [OFF]:'), 'stale Wardrobe [OFF] cleared');
+        assert.ok(!pvEc97.live.includes('Libido Pull:') && !pvEc97.live.includes('의존·순종형'), 'no Libido Pull / 의존·순종형 leak from split identity');
+
+        // 4) Story Author & Director: lag>=2 / location change suppresses stale Forbidden Moves/Guardrails/Pacing, Ledger rejects dangling particle truncation
+        const saScope97 = 'chat-97-sa';
+        await saApi.replan(saScope97);
+        await saApi.whenIdle(5000);
+        const saKey97 = [...host.storageMap.keys()].find(k => k.includes('libra.story.author') && k.includes(saScope97) && /:state$/.test(k))
+            || `libra:ext:v2:libra.story.author:${saScope97}:state`;
+        const saRaw97 = JSON.parse(host.storageMap.get(saKey97));
+        saRaw97.author = {
+            ...(saRaw97.author || {}),
+            currentArc: '제2막 · 경계를 긋는 시간',
+            narrativeGoal: '1302호 문을 반쯤 열어두고 엘리베이터를 망설인다',
+            primaryTension: '13층 복도 문 앞 정지',
+            guardrails: ['세령이 공덕역까지 도달했는지 확정하지 않는다'],
+            doNotResolveYet: ['케이크 픽업 여부'],
+            payoffCandidates: ['반쯤 열린 1302호 문'],
+            focusCharacters: ['세령'],
+            scenePhase: 'turning_point',
+            planLoc: '1302호 거실·현관',
+            lastPlanTurn: 64,
+            lastUpdated: Date.now()
+        };
+        saRaw97.director = {
+            ...(saRaw97.director || {}),
+            sceneMandate: '엘리베이터 앞에서 멈춘다',
+            forbiddenMoves: ['13층을 벗어나지 않는다', '유혜연 도착을 확정하지 않는다'],
+            targetPacing: '느린 정지',
+            focusCharacters: ['세령'],
+            executionMode: 'forceful',
+            pressureLevel: 'high',
+            dirLoc: '1302호 거실·현관',
+            lastTurn: 64,
+            lastUpdated: Date.now()
+        };
+        saRaw97.ledger = {
+            ...(saRaw97.ledger || {}),
+            consequenceLedger: [
+                { id: 'c_bad', status: 'pending', priority: 0.99, decision: '유세령이 18:04경 공덕역 근처 베이커리에', immediateResult: '유세령이 18:04경 공덕역 근처 베이커리에' },
+                { id: 'c_ok', status: 'pending', priority: 0.90, decision: '손목 자국 은폐', immediateResult: '언니의 추궁이 시작됨' }
+            ]
+        };
+        host.storageMap.set(saKey97, JSON.stringify(saRaw97));
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: saScope97 });
+        const saContrib97 = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: saScope97,
+            turn: 66,
+            lastSceneHead: { loc: '공덕역 반대편 카페' },
+            userText: '언니 앞에서 키스했다.'
+        }));
+        const plan97 = saContrib97.find(x => x.label === 'storyAuthorPlan')?.text || '';
+        const dir97 = saContrib97.find(x => x.label === 'storyDirector')?.text || '';
+        const ledger97 = saContrib97.find(x => x.label === 'storyLedger')?.text || '';
+        assert.ok(plan97.includes('Current Arc:') && plan97.includes('Lag Notice (T64 -> T66)'), `severe lag keeps arc + notice:\n${plan97}`);
+        assert.ok(!plan97.includes('Narrative Goal:') && !plan97.includes('Guardrails:') && !plan97.includes('Do Not Resolve Yet:') && !plan97.includes('Payoff Candidates:'), `severe lag suppresses stale past-scene goals/guardrails:\n${plan97}`);
+        assert.ok(dir97.includes('Lag Notice (T64 -> T66)') && dir97.includes('Execution Mode: balanced'), `severe lag keeps notice + balanced:\n${dir97}`);
+        assert.ok(!dir97.includes('Forbidden Moves:') && !dir97.includes('Target Pacing:'), `severe lag suppresses stale Forbidden Moves/Target Pacing:\n${dir97}`);
+        assert.ok(!ledger97.includes('베이커리에 may remain') && ledger97.includes('언니의 추궁이 시작됨'), `broken Korean particle fragment rejected:\n${ledger97}`);
+
+        // 5) World Core: off-scene >1 turn conditions pruned + World Event duplicate subject prefix avoided
+        const wcScope97 = 'chat-97-wc';
+        await wcApi.analyzeTurnNow({ scopeId: wcScope97, turn: { id: 'w62', turnIdx: 62, cleanU: '욕실', cleanA: '찬물', packet: { s: '욕실', loc: '1302호 침실', cast: ['세령'], axes: { W: [{ key: '1302호 침실', text: '발자국이 테두리부터 마름' }] } } } });
+        await wcApi.analyzeTurnNow({ scopeId: wcScope97, turn: { id: 'w63', turnIdx: 63, cleanU: '거실', cleanA: '거실', packet: { s: '거실', loc: '1302호 거실', cast: ['세령'], axes: {} } } });
+        await wcApi.analyzeTurnNow({ scopeId: wcScope97, turn: { id: 'w64', turnIdx: 64, cleanU: '복도', cleanA: '복도', packet: { s: '복도', loc: '복도', cast: ['세령'], axes: {} } } });
+        await wcApi.analyzeTurnNow({ scopeId: wcScope97, turn: { id: 'w65', turnIdx: 65, cleanU: '카페', cleanA: '카페', packet: { s: '카페', loc: '공덕역 반대편 카페', cast: ['세령'], axes: { W: [{ key: '공덕역 반대편 카페', text: '젖은 아스팔트에 불빛이 늘어짐' }], N: [{ key: '유세령이 공덕역 카페에서', text: '유세령이 공덕역 카페에서 언니와 만남' }] } } } });
+        const wcLive97 = plain(await wcApi.previewPrompt(wcScope97)).live;
+        assert.ok(!wcLive97.includes('발자국이 테두리부터 마름'), `off-scene >1 turn condition pruned:\n${wcLive97}`);
+        assert.ok(wcLive97.includes('젖은 아스팔트에 불빛이 늘어짐'), `current scene condition preserved:\n${wcLive97}`);
+        assert.ok(!wcLive97.includes('유세령이 공덕역 카페에서 — 유세령이 공덕역 카페에서'), `duplicate World Event prefix omitted:\n${wcLive97}`);
 
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });

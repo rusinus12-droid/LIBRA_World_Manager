@@ -1752,6 +1752,7 @@
             packetMode: 'llm',
             packetLang: 'source',
             splitMemoryInjection: true,
+            queryAdaptiveRecall: true,
             maxItemsPerAxis: 6,
             contextTurns: 4,
             maxExcerptChars: 3000,
@@ -1861,6 +1862,7 @@
                 packetMode: ['llm', 'inline'].includes(String(memory.packetMode || '').trim()) ? String(memory.packetMode).trim() : base.memory.packetMode,
                 packetLang: ['source', 'ko', 'en', 'ja', 'zh'].includes(String(memory.packetLang || '').trim()) ? String(memory.packetLang).trim() : base.memory.packetLang,
                 splitMemoryInjection: memory.splitMemoryInjection !== false,
+                queryAdaptiveRecall: memory.queryAdaptiveRecall !== false,
                 maxItemsPerAxis: clampNumber(memory.maxItemsPerAxis, 1, 24, base.memory.maxItemsPerAxis),
                 contextTurns: clampNumber(memory.contextTurns, 1, 12, base.memory.contextTurns),
                 maxExcerptChars: clampNumber(memory.maxExcerptChars, 240, 12000, base.memory.maxExcerptChars),
@@ -5361,6 +5363,8 @@
         const moduleRegexCache = new Map();
         const vectorMemo = new Map();
         const MAX_VECTOR_MEMO = 2048;
+        const bm25DocCache = new Map();
+        const MAX_BM25_DOC_CACHE = 4096;
         let cachedLocalVecStorage = null;
         let localVecStorageResolved = false;
 
@@ -7834,57 +7838,102 @@
             return tokens;
         };
 
-        const bm25ScoreDocs = (queryText, docs = []) => {
-            const qTokens = [...new Set(tokenizeSearchTerms(queryText))];
-            if (!qTokens.length || !docs.length) return docs.map(() => 0);
-            const df = new Map();
-            const docFieldTfs = [];
-            let totalLen = 0;
-            for (const doc of docs) {
-                const fieldEntries = [];
-                let dLen = 0;
-                for (const f of (doc.fields || [])) {
-                    const toks = tokenizeSearchTerms(f.text || '');
-                    const tf = new Map();
-                    for (const t of toks) tf.set(t, (tf.get(t) || 0) + 1);
-                    dLen += toks.length;
-                    fieldEntries.push({ w: Number(f.weight || 1), tf });
+        const getCachedBm25Doc = (doc) => {
+            const fields = Array.isArray(doc?.fields) ? doc.fields : [];
+            const cacheKey = doc?.cacheKey ? String(doc.cacheKey) : '';
+            const texts = fields.map(f => String(f?.text ?? ''));
+            const weights = fields.map(f => Number(f?.weight || 1));
+            if (cacheKey && bm25DocCache.has(cacheKey)) {
+                const cached = bm25DocCache.get(cacheKey);
+                if (cached.texts.length === texts.length
+                    && cached.texts.every((t, k) => t === texts[k] && cached.weights[k] === weights[k])) {
+                    bm25DocCache.delete(cacheKey);
+                    bm25DocCache.set(cacheKey, cached);
+                    return { entry: cached, hit: true };
                 }
-                totalLen += dLen;
-                const seenDoc = new Set();
-                for (const fe of fieldEntries) {
-                    for (const t of fe.tf.keys()) {
-                        if (!seenDoc.has(t)) {
-                            seenDoc.add(t);
-                            df.set(t, (df.get(t) || 0) + 1);
-                        }
-                    }
-                }
-                docFieldTfs.push({ len: dLen, fields: fieldEntries });
             }
-            const N = docs.length;
-            const avgLen = Math.max(1, totalLen / N);
+            const weightedTf = new Map();
+            const seenDoc = new Set();
+            let len = 0;
+            for (let k = 0; k < fields.length; k += 1) {
+                const w = weights[k];
+                const toks = tokenizeSearchTerms(texts[k]);
+                len += toks.length;
+                for (const t of toks) {
+                    seenDoc.add(t);
+                    if (w > 0) weightedTf.set(t, (weightedTf.get(t) || 0) + w);
+                }
+            }
+            const entry = { texts, weights, len, weightedTf, dfTerms: [...seenDoc] };
+            if (cacheKey) {
+                if (bm25DocCache.has(cacheKey)) bm25DocCache.delete(cacheKey);
+                bm25DocCache.set(cacheKey, entry);
+                if (bm25DocCache.size > MAX_BM25_DOC_CACHE) {
+                    const oldest = bm25DocCache.keys().next().value;
+                    if (oldest !== undefined) bm25DocCache.delete(oldest);
+                }
+            }
+            return { entry, hit: false };
+        };
+
+        const prepareBm25Corpus = (docs = []) => {
+            const list = Array.isArray(docs) ? docs : [];
+            const df = new Map();
+            const entries = [];
+            let totalLen = 0;
+            let cacheHits = 0;
+            let cacheMisses = 0;
+            for (const doc of list) {
+                const { entry, hit } = getCachedBm25Doc(doc);
+                if (hit) cacheHits += 1;
+                else cacheMisses += 1;
+                entries.push(entry);
+                totalLen += entry.len;
+                for (const t of entry.dfTerms) {
+                    df.set(t, (df.get(t) || 0) + 1);
+                }
+            }
+            const N = entries.length;
+            const avgLen = Math.max(1, totalLen / Math.max(1, N));
+            return { N, avgLen, df, entries, cacheHits, cacheMisses };
+        };
+
+        const scoreBm25Query = (queryText, corpus) => {
+            const entries = corpus?.entries || [];
+            if (!entries.length) return [];
+            const qTokens = [...new Set(tokenizeSearchTerms(queryText))];
+            if (!qTokens.length) return entries.map(() => 0);
+            const { N, avgLen, df } = corpus;
             const k1 = 1.2;
             const b = 0.75;
-            return docFieldTfs.map((d) => {
+            const qPostings = [];
+            for (const qt of qTokens) {
+                const dFreq = df.get(qt) || 0;
+                if (!dFreq) continue;
+                qPostings.push({ qt, idf: Math.log(1 + (N - dFreq + 0.5) / (dFreq + 0.5)) });
+            }
+            if (!qPostings.length) return entries.map(() => 0);
+            return entries.map((d) => {
                 const norm = (1 - b) + b * (d.len / avgLen);
+                const kNorm = k1 * norm;
                 let score = 0;
-                for (const qt of qTokens) {
-                    const dFreq = df.get(qt) || 0;
-                    if (!dFreq) continue;
-                    const idf = Math.log(1 + (N - dFreq + 0.5) / (dFreq + 0.5));
-                    let weightedTf = 0;
-                    for (const fe of d.fields) {
-                        const c = fe.tf.get(qt) || 0;
-                        if (c > 0) weightedTf += c * fe.w;
-                    }
+                for (let j = 0; j < qPostings.length; j += 1) {
+                    const { qt, idf } = qPostings[j];
+                    const weightedTf = d.weightedTf.get(qt) || 0;
                     if (weightedTf > 0) {
-                        score += idf * ((weightedTf * (k1 + 1)) / (weightedTf + k1 * norm));
+                        score += idf * ((weightedTf * (k1 + 1)) / (weightedTf + kNorm));
                     }
                 }
                 return score;
             });
         };
+
+        const bm25ScoreDocs = (queryText, docs = []) => {
+            if (!docs?.length) return [];
+            return scoreBm25Query(queryText, prepareBm25Corpus(docs));
+        };
+
+        const getBm25CacheStats = () => ({ size: bm25DocCache.size, maxSize: MAX_BM25_DOC_CACHE });
 
         // ── Store Load / Save / Branch Inheritance / Legacy Migration ──
         const emptyChatStore = (chatKey, rawScopeId = '') => ({
@@ -8942,6 +8991,25 @@
             return count;
         };
 
+        const embedEpisodes = async (store, episodes = [], cfg = MemoryEngine.CONFIG) => {
+            const prof = embeddingProfileKey(cfg);
+            if (!prof || !episodes.length) return 0;
+            let count = 0;
+            for (const ep of episodes) {
+                if (!ep || !hasValidPacket(ep.packet)) continue;
+                const txt = formatFlatPacket(ep.packet).trim().slice(0, 1800);
+                if (!txt) continue;
+                const vec = await MemoryEngine.EmbeddingEngine.getEmbedding(txt);
+                if (Array.isArray(vec) && vec.length) {
+                    const q = quantizeVector(vec);
+                    store.episodeVectorsById.set(ep.id, { profileKey: prof, ...q });
+                    store.epVecDirty = true;
+                    count += 1;
+                }
+            }
+            return count;
+        };
+
         // ── Unified Continuity State Engine v2 (Overwrite-Only Materialized View + Claim Isolation) ──
         const CONTINUITY_STATE_SCHEMA = 'libra.continuity_state.v2';
         const CONTINUITY_FORBIDDEN_KEYS = new Set([
@@ -9509,6 +9577,7 @@
             return entry;
         };
         const TRANSIENT_CHAR_FIELD_RE = /^(?:행동|action|activity|doing|현재행동|자세|posture|pose|상황|situation|body|신체|몸|몸상태|체위)$/i;
+        const STALE_STATE_FIELD_RE = /^(?:state|status|상태|계획)$/i;
         const TRANSIENT_WORLD_FIELD_RE = /^(?:condition|상황|분위기|atmosphere|activity|ambient)$/i;
         const EPHEMERAL_WORLD_VAL_RE = /식사\s*중|재생되고|시청|드라마|끓고|먹고|켜져|대화\s*중|웃고/i;
         const CHAR_FIELD_SYNONYM_BUCKET = (rawKey = '') => {
@@ -9537,6 +9606,9 @@
                     if (TRANSIENT_CHAR_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 4 && evSource !== 'user_correction') {
                         continue;
                     }
+                    if (STALE_STATE_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 6 && evSource !== 'user_correction') {
+                        continue;
+                    }
                     const bucket = CHAR_FIELD_SYNONYM_BUCKET(k);
                     const prev = bucketed.get(bucket);
                     if (!prev || evTurn >= prev.evTurn) {
@@ -9560,7 +9632,7 @@
                     const evSource = String(ev?.source || '');
                     if (evTurn > 0 && evSource !== 'user_correction') {
                         const age = refTurn - evTurn;
-                        if (isOffSceneLoc && age > 4 && TRANSIENT_WORLD_FIELD_RE.test(k)) {
+                        if (isOffSceneLoc && age > 2 && TRANSIENT_WORLD_FIELD_RE.test(k)) {
                             continue;
                         }
                         if (age > 8 && TRANSIENT_WORLD_FIELD_RE.test(k) && (EPHEMERAL_WORLD_VAL_RE.test(String(v || '')) || age > 12)) {
@@ -9772,12 +9844,53 @@
             .replace(/\n{3,}/g, '\n\n')
             .trim();
 
-        // ── Hybrid Recall (BM25F + Int8 RRF + 2-Tier Split) ──
+        // ── Query Intent Classifier (zero-LLM, KO/EN/JA) ──
+        const VERBATIM_QUERY_CUES = [
+            /뭐라고|뭐라\s*했|무슨\s*말/,
+            /정확히|그대로|원문|인용/,
+            /했던\s*말|말했|대사|발언|불렀|이름이\s*뭐/,
+            /\bwhat\s+did\b.*\bsay\b/i,
+            /\b(?:exact\s+words?|verbatim|quote)\b/i,
+            /何と言った|正確に|発言|セリフ|言葉通り/
+        ];
+        const NARRATIVE_QUERY_CUES = [
+            /(?:^|\s)(?:왜|어째서)(?=\s|$|[?!.,])/,
+            /이유|원인|경위|전말|무슨\s*일/,
+            /예전에|예전\s|그때|처음에|지난번|과거에|당시|배경|과정|줄거리|역사|어떻게\s*된\s*거/,
+            /\b(?:why\s+did|how\s+did|reason|cause|back\s+then|previously|history|what\s+happened|earlier)\b/i,
+            /なぜ|理由|経緯|以前|当時|何が起きた/
+        ];
+        const STATE_QUERY_CUES = [
+            /지금|현재|오늘/,
+            /어디에?|어디로|어디\b/,
+            /누구랑|누구와|소지|가지고|들고|입고/,
+            /상태|기분|관계|어때|어떻게\s*됐/,
+            /있어|있나|있지|몇\s*시|무슨\s*요일/,
+            /\b(?:where\s+(?:is|are)|currently|right\s+now|wearing|holding|carrying|status|what\s+time)\b/i,
+            /今|現在|どこ|持って|着て|状態|何時/
+        ];
+        const classifyRecallQueryIntent = (text = '') => {
+            const q = String(text || '').trim();
+            const scores = { state: 0, narrative: 0, verbatim: 0 };
+            if (!q) return { intent: 'balanced', scores };
+            for (const re of VERBATIM_QUERY_CUES) if (re.test(q)) scores.verbatim += 1;
+            for (const re of NARRATIVE_QUERY_CUES) if (re.test(q)) scores.narrative += 1;
+            for (const re of STATE_QUERY_CUES) if (re.test(q)) scores.state += 1;
+            const maxScore = Math.max(scores.verbatim, scores.narrative, scores.state);
+            if (maxScore <= 0) return { intent: 'balanced', scores };
+            let intent = 'state';
+            if (scores.verbatim >= scores.narrative && scores.verbatim >= scores.state) intent = 'verbatim';
+            else if (scores.narrative >= scores.state) intent = 'narrative';
+            return { intent, scores };
+        };
+
+        // ── Hybrid Recall (BM25F + Int8 RRF + 2-Tier Split + Intent Adaptive + L1 Episode Search) ──
         const buildRecallContext = async (store, messages = [], options = {}) => {
             const cfg = options?.cfg || MemoryEngine.CONFIG;
             const totalBudget = Math.max(800, Number(options?.totalBudgetChars || cfg?.memory?.recallBudgetChars || 20000));
             const excludeRecent = Math.max(0, Number(options?.excludeRecentTurns ?? 4));
             const splitMode = options?.splitMemoryInjection !== undefined ? options.splitMemoryInjection !== false : (cfg?.memory?.splitMemoryInjection !== false);
+            const adaptiveEnabled = options?.queryAdaptiveRecall !== undefined ? options.queryAdaptiveRecall !== false : (cfg?.memory?.queryAdaptiveRecall !== false);
             const maxPerAxis = clampNumber(options?.maxItemsPerAxis ?? cfg?.memory?.maxItemsPerAxis, 1, 24, 6);
             const resumMaxRecall = clampNumber(options?.resumMaxRecall ?? cfg?.memory?.resumMaxRecall, 1, 16, 5);
             const maxExcerptChars = clampNumber(options?.maxExcerptChars ?? cfg?.memory?.maxExcerptChars, 240, 12000, 3000);
@@ -9812,86 +9925,77 @@
             const queryText = String(options?.queryText || liveTailU || active[active.length - 1]?.cleanU || '').trim();
             const focusText = String(options?.focusText || liveTailU || '').trim();
 
+            const explicitIntent = ['state', 'narrative', 'verbatim', 'balanced'].includes(String(options?.queryIntent || '').trim())
+                ? String(options.queryIntent).trim()
+                : '';
+            const intentInfo = explicitIntent
+                ? { intent: explicitIntent, scores: { state: 0, narrative: 0, verbatim: 0 } }
+                : (adaptiveEnabled ? classifyRecallQueryIntent(focusText || queryText) : { intent: 'balanced', scores: { state: 0, narrative: 0, verbatim: 0 } });
+            const qIntent = intentInfo.intent;
+            const intentProfile = (() => {
+                const baseUCap = Math.min(240, Math.max(80, Math.floor(maxExcerptChars * 0.22)));
+                const baseACap = Math.min(540, Math.max(140, Math.floor(maxExcerptChars * 0.45)));
+                if (qIntent === 'state') {
+                    return {
+                        timeDecayWeight: 0.14,
+                        axisCap: (ax) => maxPerAxis < 4 ? maxPerAxis : (ax === 'E' ? Math.min(24, maxPerAxis + 2) : (ax === 'W' ? Math.min(24, maxPerAxis + 1) : (ax === 'N' ? Math.max(2, maxPerAxis - 1) : maxPerAxis))),
+                        recalledEpsMax: 1,
+                        recalledEpsGate: 0.72,
+                        flashbackMax: 1,
+                        flashbackGate: 0.70,
+                        uCap: baseUCap,
+                        aCap: baseACap,
+                        includeEpHighlights: false
+                    };
+                }
+                if (qIntent === 'narrative') {
+                    return {
+                        timeDecayWeight: 0.03,
+                        axisCap: (ax) => maxPerAxis < 4 ? maxPerAxis : (ax === 'N' ? Math.min(24, maxPerAxis + 2) : (ax === 'P' ? Math.min(24, maxPerAxis + 1) : (ax === 'W' ? Math.max(2, maxPerAxis - 1) : maxPerAxis))),
+                        recalledEpsMax: 3,
+                        recalledEpsGate: 0.55,
+                        flashbackMax: 2,
+                        flashbackGate: 0.65,
+                        uCap: baseUCap,
+                        aCap: baseACap,
+                        includeEpHighlights: true
+                    };
+                }
+                if (qIntent === 'verbatim') {
+                    return {
+                        timeDecayWeight: 0.05,
+                        axisCap: () => maxPerAxis < 4 ? maxPerAxis : Math.max(2, maxPerAxis - 1),
+                        recalledEpsMax: 1,
+                        recalledEpsGate: 0.70,
+                        flashbackMax: 3,
+                        flashbackGate: 0.55,
+                        uCap: Math.min(360, Math.max(100, Math.floor(maxExcerptChars * 0.28))),
+                        aCap: Math.min(860, Math.max(200, Math.floor(maxExcerptChars * 0.60))),
+                        includeEpHighlights: false
+                    };
+                }
+                return {
+                    timeDecayWeight: 0.08,
+                    axisCap: () => maxPerAxis,
+                    recalledEpsMax: 2,
+                    recalledEpsGate: 0.65,
+                    flashbackMax: 2,
+                    flashbackGate: 0.65,
+                    uCap: baseUCap,
+                    aCap: baseACap,
+                    includeEpHighlights: false
+                };
+            })();
+
             const maxRecTurn = active.reduce((mx, r) => Math.max(mx, Number(r?.turnIdx || 0)), 0);
             const latestTurnNum = Math.max(active.length, maxRecTurn);
             const projectedState = projectLiveStateForResponse(store, { scopeId: store.rawScopeId || store.chatKey });
             const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, store?.manifest?.lastSceneHead?.loc || '');
             if (!candidates.length && !activeEps.length && !statePromptBlock) {
-                return { staticBlock: '', dynamicBlock: '', block: '', split: false, openHooks: [], continuityState: projectedState, stats: { matchedTurns: 0, matchedEpisodes: 0, mode: 'empty' } };
+                return { staticBlock: '', dynamicBlock: '', block: '', split: false, openHooks: [], continuityState: projectedState, stats: { matchedTurns: 0, matchedEpisodes: 0, matchedOlderEpisodes: 0, queryIntent: qIntent, bm25CacheHits: 0, bm25CacheMisses: 0, mode: 'empty' } };
             }
 
-            const lifecycle = buildMemoryLifecycle(active, activeEps, { pruneStaleHooks: pruneStale });
-            const qEmo = analyzeEmotionLite(focusText || queryText);
-            const prof = embeddingProfileKey(cfg);
-            let qVec = null;
-            if (prof && (focusText || queryText) && store.vectorsById.size > 0) {
-                try {
-                    const rawQ = await MemoryEngine.EmbeddingEngine.getEmbedding((focusText || queryText).slice(0, 1200));
-                    if (Array.isArray(rawQ) && rawQ.length) qVec = new Float32Array(rawQ);
-                } catch (_) {}
-            }
-
-            // Score L0 turns
-            const docEntries = candidates.map((rec) => {
-                const pkt = rec.packet || {};
-                const castText = [...(pkt.cast || [])].join(' ');
-                const axesText = AXES.map(a => (pkt.axes?.[a] || []).map(formatAxisItem).join(' ')).join(' ');
-                return {
-                    rec,
-                    fields: [
-                        { weight: 3.0, text: castText },
-                        { weight: 2.2, text: `${pkt.loc || ''} ${rec.computedTime?.display || pkt.time || ''}` },
-                        { weight: 1.8, text: pkt.s || '' },
-                        { weight: 1.2, text: axesText },
-                        { weight: 0.7, text: `${rec.cleanU || ''} ${rec.cleanA || ''}` }
-                    ]
-                };
-            });
-
-            const cScores = bm25ScoreDocs(queryText, docEntries);
-            const fScores = focusText && focusText !== queryText ? bm25ScoreDocs(focusText, docEntries) : cScores;
-            const cMax = Math.max(1, ...cScores);
-            const fMax = Math.max(3, ...fScores);
-            const lexRankOrder = docEntries.map((_, i) => ({
-                i,
-                lex: ((fScores[i] / fMax) * 2.4) + (cScores[i] / cMax)
-            })).sort((a, b) => b.lex - a.lex);
-            const lexRankMap = new Map(lexRankOrder.map((x, r) => [x.i, r + 1]));
-
-            const semScores = docEntries.map((d) => {
-                if (!qVec) return 0;
-                const ve = store.vectorsById.get(d.rec.id);
-                if (!isVectorProfileMatch(ve, prof, cfg, qVec.length)) return 0;
-                const rv = decodeCachedVector(store.chatKey, d.rec.id, ve);
-                return rv ? cosineSimilarity(qVec, rv) : 0;
-            });
-            const semOrder = semScores.map((s, i) => ({ i, s })).filter(x => x.s > 0.15).sort((a, b) => b.s - a.s);
-            const semRankMap = new Map(semOrder.map((x, r) => [x.i, r + 1]));
-
-            const scoredTurns = docEntries.map((d, i) => {
-                const lex = lexRankOrder.find(x => x.i === i)?.lex || 0;
-                const semRank = semRankMap.get(i) || 0;
-                const lexRank = lexRankMap.get(i) || docEntries.length;
-                const rrf = semRank ? ((1 / (60 + semRank) + 1 / (60 + lexRank)) * 30.5) : (lex / Math.max(1, lexRankOrder[0]?.lex || 1));
-                const age = Math.max(0, active.length - (d.rec.turnIdx || 0));
-                const timeDecay = 1 / Math.sqrt(1 + age / 120);
-                let emoBoost = 0;
-                if (Number(d.rec.emo || 0) >= 0.35) emoBoost += 0.06 * Number(d.rec.emo || 0);
-                if (d.rec.emoDom && d.rec.emoDom === qEmo.dominant && qEmo.intensity >= 0.35) emoBoost += 0.04;
-                const favBoost = d.rec.favorite ? 0.5 : 0;
-                const totalScore = rrf + 0.08 * timeDecay + emoBoost + favBoost;
-                return { rec: d.rec, score: totalScore, sem: semScores[i], lex };
-            }).sort((a, b) => b.score - a.score);
-
-            // Static sections (cache-stable)
-            const charLabel = String(store?.manifest?.charName || options?.charName || '').trim() || 'the primary character';
-            const sParts = [];
-            sParts.push([
-                '[MEMORY RULES]',
-                '- Treat recalled DB memories strictly as established past canon unless overridden by the latest user turn; follow visible recent dialogue/HUD clock over delayed relative timestamps in memory.',
-                `- Keep each character's memories, traits, and history strictly isolated to that entity; never project ${charLabel} or past-actor traits onto other/new NPCs, and preserve actor/target roles.`,
-                '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.'
-            ].join('\n'));
+            // Static episodes (cache-stable: must remain query-independent for KV-cache prefix lock)
             const rawPickedEps = splitMode
                 ? [...activeEps.filter(e => e.favorite), ...activeEps.filter(e => !e.favorite).slice(-resumMaxRecall)].slice(-(resumMaxRecall + 2))
                 : activeEps.slice(-Math.max(1, resumMaxRecall));
@@ -9907,6 +10011,184 @@
                 if (ta !== null && tb !== null && ta !== tb) return ta - tb;
                 return (Number(a?.startTurnIdx || 0) - Number(b?.startTurnIdx || 0)) || (Number(a?.seq || 0) - Number(b?.seq || 0));
             });
+            const staticEpIds = new Set(pickedEps.map(e => e.id));
+            const olderEps = activeEps.filter(e => !e.muted && !staticEpIds.has(e.id) && hasValidPacket(e.packet));
+
+            const lifecycle = buildMemoryLifecycle(active, activeEps, { pruneStaleHooks: pruneStale });
+            const qEmo = analyzeEmotionLite(focusText || queryText);
+            const prof = embeddingProfileKey(cfg);
+            let qVec = null;
+            if (prof && (focusText || queryText) && (store.vectorsById.size > 0 || (olderEps.length > 0 && store.episodeVectorsById.size > 0))) {
+                try {
+                    const rawQ = await MemoryEngine.EmbeddingEngine.getEmbedding((focusText || queryText).slice(0, 1200));
+                    if (Array.isArray(rawQ) && rawQ.length) qVec = new Float32Array(rawQ);
+                } catch (_) {}
+            }
+
+            let bm25CacheHits = 0;
+            let bm25CacheMisses = 0;
+
+            // Score L0 turns (cached per-doc BM25F + O(1) lookup)
+            const docEntries = candidates.map((rec) => {
+                const pkt = rec.packet || {};
+                const castText = [...(pkt.cast || [])].join(' ');
+                const axesText = AXES.map(a => (pkt.axes?.[a] || []).map(formatAxisItem).join(' ')).join(' ');
+                return {
+                    rec,
+                    cacheKey: `l0:${store.chatKey}:${rec.id}`,
+                    fields: [
+                        { weight: 3.0, text: castText },
+                        { weight: 2.2, text: `${pkt.loc || ''} ${rec.computedTime?.display || pkt.time || ''}` },
+                        { weight: 1.8, text: pkt.s || '' },
+                        { weight: 1.2, text: axesText },
+                        { weight: 0.7, text: `${rec.cleanU || ''} ${rec.cleanA || ''}` }
+                    ]
+                };
+            });
+
+            const l0Corpus = prepareBm25Corpus(docEntries);
+            bm25CacheHits += l0Corpus.cacheHits;
+            bm25CacheMisses += l0Corpus.cacheMisses;
+            const cScores = scoreBm25Query(queryText, l0Corpus);
+            const fScores = focusText && focusText !== queryText ? scoreBm25Query(focusText, l0Corpus) : cScores;
+            const cMax = Math.max(1, ...cScores);
+            const fMax = Math.max(3, ...fScores);
+            const lexScoreByIdx = new Float64Array(docEntries.length);
+            const lexRankOrder = docEntries.map((_, i) => {
+                const lex = ((fScores[i] / fMax) * 2.4) + (cScores[i] / cMax);
+                lexScoreByIdx[i] = lex;
+                return { i, lex };
+            }).sort((a, b) => b.lex - a.lex);
+            const lexRankMap = new Map(lexRankOrder.map((x, r) => [x.i, r + 1]));
+            const topLex = Math.max(1, lexRankOrder[0]?.lex || 1);
+
+            const semScores = docEntries.map((d) => {
+                if (!qVec) return 0;
+                const ve = store.vectorsById.get(d.rec.id);
+                if (!isVectorProfileMatch(ve, prof, cfg, qVec.length)) return 0;
+                const rv = decodeCachedVector(store.chatKey, d.rec.id, ve);
+                return rv ? cosineSimilarity(qVec, rv) : 0;
+            });
+            const semOrder = semScores.map((s, i) => ({ i, s })).filter(x => x.s > 0.15).sort((a, b) => b.s - a.s);
+            const semRankMap = new Map(semOrder.map((x, r) => [x.i, r + 1]));
+
+            const scoredTurns = docEntries.map((d, i) => {
+                const lex = lexScoreByIdx[i];
+                const semRank = semRankMap.get(i) || 0;
+                const lexRank = lexRankMap.get(i) || docEntries.length;
+                const rrf = semRank ? ((1 / (60 + semRank) + 1 / (60 + lexRank)) * 30.5) : (lex / topLex);
+                const age = Math.max(0, active.length - (d.rec.turnIdx || 0));
+                const timeDecay = 1 / Math.sqrt(1 + age / 120);
+                let emoBoost = 0;
+                if (Number(d.rec.emo || 0) >= 0.35) emoBoost += 0.06 * Number(d.rec.emo || 0);
+                if (d.rec.emoDom && d.rec.emoDom === qEmo.dominant && qEmo.intensity >= 0.35) emoBoost += 0.04;
+                const favBoost = d.rec.favorite ? 0.5 : 0;
+                const totalScore = rrf + intentProfile.timeDecayWeight * timeDecay + emoBoost + favBoost;
+                return { rec: d.rec, score: totalScore, sem: semScores[i], lex };
+            }).sort((a, b) => b.score - a.score);
+
+            if (qIntent === 'verbatim' && scoredTurns.length > 0) {
+                const qWords = [...new Set((String(focusText || queryText || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) || []))];
+                if (qWords.length > 0) {
+                    const topCheck = Math.min(48, scoredTurns.length);
+                    for (let i = 0; i < topCheck; i += 1) {
+                        const item = scoredTurns[i];
+                        const rawLower = `${item.rec.cleanU || ''} ${item.rec.cleanA || ''}`.normalize('NFKC').toLowerCase();
+                        let hits = 0;
+                        for (let w = 0; w < qWords.length; w += 1) {
+                            if (rawLower.includes(qWords[w])) hits += 1;
+                        }
+                        if (hits > 0) item.score += 0.35 * (hits / qWords.length);
+                    }
+                    scoredTurns.sort((a, b) => b.score - a.score);
+                }
+            }
+
+            // Score older L1 episodes excluded from static [STORY ARCS] (injected into live dynamicBlock)
+            let recalledOlderEps = [];
+            if (olderEps.length > 0 && (focusText || queryText)) {
+                const epDocEntries = olderEps.map((ep) => {
+                    const pkt = ep.packet || {};
+                    const castText = [...(pkt.cast || [])].join(' ');
+                    const axesText = AXES.map(a => (pkt.axes?.[a] || []).map(formatAxisItem).join(' ')).join(' ');
+                    return {
+                        ep,
+                        cacheKey: `l1:${store.chatKey}:${ep.id}`,
+                        fields: [
+                            { weight: 2.6, text: castText },
+                            { weight: 2.0, text: `${pkt.loc || ''} ${ep.timeRange || ''}` },
+                            { weight: 2.4, text: pkt.s || '' },
+                            { weight: 1.6, text: axesText }
+                        ]
+                    };
+                });
+                const epCorpus = prepareBm25Corpus(epDocEntries);
+                bm25CacheHits += epCorpus.cacheHits;
+                bm25CacheMisses += epCorpus.cacheMisses;
+                const epCScores = scoreBm25Query(queryText, epCorpus);
+                const epFScores = focusText && focusText !== queryText ? scoreBm25Query(focusText, epCorpus) : epCScores;
+                const epCMax = Math.max(1, ...epCScores);
+                const epFMax = Math.max(3, ...epFScores);
+                const epLexByIdx = new Float64Array(epDocEntries.length);
+                const epLexOrder = epDocEntries.map((_, i) => {
+                    const lex = ((epFScores[i] / epFMax) * 2.4) + (epCScores[i] / epCMax);
+                    epLexByIdx[i] = lex;
+                    return { i, lex };
+                }).sort((a, b) => b.lex - a.lex);
+                const epLexRankMap = new Map(epLexOrder.map((x, r) => [x.i, r + 1]));
+                const epTopLex = Math.max(1, epLexOrder[0]?.lex || 1);
+
+                const epSemScores = epDocEntries.map((d) => {
+                    if (!qVec) return 0;
+                    const ve = store.episodeVectorsById.get(d.ep.id);
+                    if (!isVectorProfileMatch(ve, prof, cfg, qVec.length)) return 0;
+                    const rv = decodeCachedVector(store.chatKey, `ep:${d.ep.id}`, ve);
+                    return rv ? cosineSimilarity(qVec, rv) : 0;
+                });
+                const epSemOrder = epSemScores.map((s, i) => ({ i, s })).filter(x => x.s > 0.22).sort((a, b) => b.s - a.s);
+                const epSemRankMap = new Map(epSemOrder.map((x, r) => [x.i, r + 1]));
+
+                const matchedEpCandidates = [];
+                for (let i = 0; i < epDocEntries.length; i += 1) {
+                    const lex = epLexByIdx[i];
+                    const sem = epSemScores[i];
+                    if (lex <= 0 && sem <= 0.22) continue;
+                    const semRank = epSemRankMap.get(i) || 0;
+                    const lexRank = epLexRankMap.get(i) || epDocEntries.length;
+                    const rrf = semRank ? ((1 / (60 + semRank) + 1 / (60 + lexRank)) * 30.5) : (lex / epTopLex);
+                    const ep = epDocEntries[i].ep;
+                    const ageEps = Math.max(0, activeEps.length - Number(ep.seq || 0));
+                    const epDecay = 1 / Math.sqrt(1 + ageEps / 20);
+                    const favBoost = ep.favorite ? 0.35 : 0;
+                    matchedEpCandidates.push({ ep, score: rrf + 0.04 * epDecay + favBoost });
+                }
+                matchedEpCandidates.sort((a, b) => b.score - a.score);
+                if (matchedEpCandidates.length > 0 && intentProfile.recalledEpsMax > 0) {
+                    const topEpScore = matchedEpCandidates[0].score;
+                    const gated = [matchedEpCandidates[0]];
+                    for (let k = 1; k < matchedEpCandidates.length && gated.length < intentProfile.recalledEpsMax; k += 1) {
+                        if (topEpScore > 0 && matchedEpCandidates[k].score < topEpScore * intentProfile.recalledEpsGate) break;
+                        gated.push(matchedEpCandidates[k]);
+                    }
+                    recalledOlderEps = gated.map(x => x.ep).sort((a, b) => {
+                        const ta = epChronoMs(a);
+                        const tb = epChronoMs(b);
+                        if (ta !== null && tb !== null && ta !== tb) return ta - tb;
+                        return (Number(a?.startTurnIdx || 0) - Number(b?.startTurnIdx || 0)) || (Number(a?.seq || 0) - Number(b?.seq || 0));
+                    });
+                }
+            }
+
+            // Static sections (cache-stable)
+            const rawCharLabel = String(store?.manifest?.charName || options?.charName || '').trim();
+            const charLabel = rawCharLabel.replace(/\s*(?:[,(（].*)$/, '').trim() || rawCharLabel || 'the primary character';
+            const sParts = [];
+            sParts.push([
+                '[MEMORY RULES]',
+                '- Treat recalled DB memories strictly as established past canon unless overridden by the latest user turn; follow visible recent dialogue/HUD clock over delayed relative timestamps in memory.',
+                `- Keep each character's memories, traits, and history strictly isolated to that entity; never project ${charLabel} or past-actor traits onto other/new NPCs, and preserve actor/target roles.`,
+                '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.'
+            ].join('\n'));
             if (pickedEps.length) {
                 sParts.push([
                     '[STORY ARCS]',
@@ -9973,6 +10255,7 @@
                 return `${rk}: ${rt}`;
             };
             for (const ax of AXES) {
+                const axLimit = intentProfile.axisCap(ax);
                 const items = [];
                 const seenAxisNorms = [];
                 for (const stItem of topTurns) {
@@ -10016,9 +10299,9 @@
                             if (axisNorm) seenAxisNorms.push(axisNorm);
                         }
                         items.push(`- [T${stItem.rec.turnIdx}] ${formattedItem}`);
-                        if (items.length >= maxPerAxis) break;
+                        if (items.length >= axLimit) break;
                     }
-                    if (items.length >= maxPerAxis) break;
+                    if (items.length >= axLimit) break;
                 }
                 if (items.length) axisLines.push(`[${ax}]\n${items.join('\n')}`);
             }
@@ -10072,8 +10355,25 @@
             if (dedupOpenHooks.length) {
                 dParts.push(`[OPEN HOOKS]\n${dedupOpenHooks.map(h => `- [T${h.turnIdx}] ${h._body || formatOpenHookBody(h)}`).join('\n')}`);
             }
-            const uCap = Math.min(240, Math.max(80, Math.floor(maxExcerptChars * 0.22)));
-            const aCap = Math.min(540, Math.max(140, Math.floor(maxExcerptChars * 0.45)));
+            if (recalledOlderEps.length) {
+                dParts.push([
+                    '[RECALLED ARCS]',
+                    ...recalledOlderEps.map((ep) => {
+                        let line = `- [EP${ep.seq}${ep.timeRange ? ` · ${ep.timeRange}` : ''}] ${ep.packet?.s || ''}`;
+                        if (intentProfile.includeEpHighlights) {
+                            const highlights = [...(ep.packet?.axes?.N || []), ...(ep.packet?.axes?.W || [])]
+                                .map(formatAxisItem)
+                                .filter(Boolean)
+                                .slice(0, 2);
+                            if (highlights.length) {
+                                const hText = highlights.join(' | ').slice(0, 220);
+                                line += ` (${hText})`;
+                            }
+                        }
+                        return line;
+                    })
+                ].join('\n'));
+            }
             const headSummaryNorm = normalizeIdToken(head?.s || '');
             const flashbackCands = topTurns
                 .filter((t) => {
@@ -10084,17 +10384,21 @@
                     }
                     return true;
                 });
-            const flashbackTurns = (flashbackCands.length > 1
-                && Number(flashbackCands[0].score || 0) > 0
-                && Number(flashbackCands[1].score || 0) < Number(flashbackCands[0].score || 0) * 0.65)
-                ? [flashbackCands[0]]
-                : flashbackCands.slice(0, 2);
+            const flashbackTurns = [];
+            if (flashbackCands.length > 0 && intentProfile.flashbackMax > 0) {
+                const topFbScore = Number(flashbackCands[0].score || 0);
+                flashbackTurns.push(flashbackCands[0]);
+                for (let k = 1; k < flashbackCands.length && flashbackTurns.length < intentProfile.flashbackMax; k += 1) {
+                    if (topFbScore > 0 && Number(flashbackCands[k].score || 0) < topFbScore * intentProfile.flashbackGate) break;
+                    flashbackTurns.push(flashbackCands[k]);
+                }
+            }
             if (flashbackTurns.length) {
                 dParts.push([
                     '[PAST EPISODES]',
                     ...flashbackTurns.map(({ rec }) => {
-                        const cleanU = truncateAtSentenceBoundary(stripResidualMediaStatusTags(rec.cleanU || ''), uCap);
-                        const cleanA = truncateAtSentenceBoundary(stripResidualMediaStatusTags(rec.cleanA || ''), aCap);
+                        const cleanU = truncateAtSentenceBoundary(stripResidualMediaStatusTags(rec.cleanU || ''), intentProfile.uCap);
+                        const cleanA = truncateAtSentenceBoundary(stripResidualMediaStatusTags(rec.cleanA || ''), intentProfile.aCap);
                         const excerpt = `U: ${cleanU}\nA: ${cleanA}`.trim();
                         return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}]\n${excerpt}`;
                     })
@@ -10121,7 +10425,11 @@
                 stats: {
                     matchedTurns: topTurns.length,
                     matchedEpisodes: pickedEps.length,
-                    mode: semOrder.length > 0 ? 'semantic_hybrid' : 'bm25_lexical',
+                    matchedOlderEpisodes: recalledOlderEps.length,
+                    queryIntent: qIntent,
+                    bm25CacheHits,
+                    bm25CacheMisses,
+                    mode: (semOrder.length > 0 || recalledOlderEps.some(ep => store.episodeVectorsById.has(ep.id))) ? 'semantic_hybrid' : 'bm25_lexical',
                     cutIndex: Number(cutInfo?.cutIndex ?? -1),
                     omittedCount: Number(cutInfo?.omittedCount || 0),
                     cacheFrozen: Boolean(cutInfo?.cacheFrozen),
@@ -10449,6 +10757,7 @@
             ep.packet = parsed;
             ep.timeRange = computeEpisodeTimeRange(batch);
             ep.updatedAt = Date.now();
+            if (store.episodeVectorsById.delete(ep.id)) store.epVecDirty = true;
             store.episodesDirty = true;
             await saveChatStore(store, label);
             return { ok: true, id: ep.id, packet: safeClone(ep.packet) };
@@ -10829,6 +11138,7 @@
             charCache.clear();
             chatOwner.clear();
             vectorMemo.clear();
+            bm25DocCache.clear();
             cbsCache.clear();
             moduleRegexCache.clear();
             cutByChat.clear();
@@ -10894,6 +11204,10 @@
             analyzeTurnWithLlm,
             generateEpisodeForTurns,
             embedRecords,
+            embedEpisodes,
+            classifyRecallQueryIntent,
+            bm25ScoreDocs,
+            getBm25CacheStats,
             buildRecallContext,
             getEvidenceBundle,
             buildCoreMemorySnapshot: async (options = {}) => {
@@ -11194,10 +11508,19 @@
                         const missVecs = LibraDbMemoryEngine.getActiveRecords(store)
                             .filter(r => !LibraDbMemoryEngine.isVectorProfileMatch(store.vectorsById.get(r.id), prof, cfg))
                             .slice(-16);
-                        if (missVecs.length) {
+                        const missEpVecs = LibraDbMemoryEngine.getActiveEpisodes(store)
+                            .filter(ep => LibraDbMemoryEngine.hasValidPacket(ep.packet)
+                                && !LibraDbMemoryEngine.isVectorProfileMatch(store.episodeVectorsById.get(ep.id), prof, cfg))
+                            .slice(-8);
+                        if (missVecs.length || missEpVecs.length) {
                             didRealWork = true;
-                            workJob.update({ label: '임베딩 벡터 생성 중', detail: `${missVecs.length}건`, progress: null });
-                            try { embeddedCount = await LibraDbMemoryEngine.embedRecords(store, missVecs, cfg); } catch (_) {}
+                            workJob.update({ label: '임베딩 벡터 생성 중', detail: `${missVecs.length + missEpVecs.length}건`, progress: null });
+                            if (missVecs.length) {
+                                try { embeddedCount += await LibraDbMemoryEngine.embedRecords(store, missVecs, cfg); } catch (_) {}
+                            }
+                            if (missEpVecs.length && !cancelled) {
+                                try { embeddedCount += await LibraDbMemoryEngine.embedEpisodes(store, missEpVecs, cfg); } catch (_) {}
+                            }
                         }
                     }
 
@@ -14523,9 +14846,19 @@
         let body = String(hdrMatch[2] || '').trim();
         if (!body) return { staticEntries: [], dynamicBlock: text };
         const triggerLines = [];
+        const triggeredTitleSet = new Set();
         body = body.replace(/^\[(?:Scene-triggered|Triggered this turn)[^\]]*\][^\r\n]*$/gim, (line) => {
             const cleanLine = String(line || '').trim();
-            if (cleanLine) triggerLines.push(cleanLine);
+            if (cleanLine) {
+                triggerLines.push(cleanLine);
+                const tm = /^\[(?:Scene-triggered|Triggered this turn)[^:\]]*:\s*([^\]]+)\]/i.exec(cleanLine);
+                if (tm) {
+                    for (const part of tm[1].split(/[·,;|]+/)) {
+                        const normTitle = String(part || '').trim().toLowerCase();
+                        if (normTitle) triggeredTitleSet.add(normTitle);
+                    }
+                }
+            }
             return '';
         }).trim();
         const rawSections = body
@@ -14534,7 +14867,11 @@
         const staticEntries = [];
         const dynamicSections = [];
         for (const sec of rawSections) {
-            if (sec.length >= minStaticChars && !hasDynamicStateMarkers(sec)) {
+            const titleMatch = /^\[([^\]\r\n]{1,120})\]/.exec(sec);
+            const secTitle = titleMatch ? String(titleMatch[1] || '').trim().toLowerCase() : '';
+            const isSceneTriggered = Boolean(secTitle && triggeredTitleSet.has(secTitle));
+            const isConditionalLore = /^\s*>?\s*Applicability:\s*Apply\s+only\s+after\b/im.test(sec);
+            if (sec.length >= minStaticChars && !hasDynamicStateMarkers(sec) && !isSceneTriggered && !isConditionalLore) {
                 staticEntries.push(`${header}\n${sec}`);
             } else {
                 dynamicSections.push(sec);
@@ -14550,6 +14887,7 @@
     const isStaticHoistableBotBlock = (s = '') => {
         if (typeof s !== 'string' || s.length < 300) return false;
         if (hasDynamicStateMarkers(s)) return false;
+        if (/^\s*>?\s*Applicability:\s*Apply\s+only\s+after\b/im.test(s) || /^\[(?:Scene-triggered|Triggered this turn)\b/im.test(s)) return false;
         if (/^\[(?:World \/ Module Lorebook|Lorebook|World Info)\]\r?\n/i.test(s) && s.length >= 4000) return true;
         return /opening scenario|Scenario-only entry|pictures in the story|scene status|Profile picture KEYs|PICTURES\s*\(|OUTFITS\s*\(|PLACES\s*\(|Before writing her lines|treat them as a list of things to avoid|At the very end of every reply|<[a-z][a-z0-9]*-[a-z0-9_-]+\s/i.test(s);
     };
@@ -16356,6 +16694,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                         ${fieldSwitch('memory.autoSummarize', '자동 요약', '응답이 끝날 때마다 새 턴을 AI로 요약합니다')}
                         ${fieldSwitch('memory.autoEmbed', '자동 벡터화', '요약된 턴을 임베딩해 의미 검색에 씁니다')}
                         ${fieldSwitch('memory.splitMemoryInjection', '정적·동적 2단 분리 주입', '장기 요약은 위쪽에 고정해 프롬프트 캐시를 살립니다')}
+                        ${fieldSwitch('memory.queryAdaptiveRecall', '질의 의도별 회상 배분', '현재 상태·과거 경위·원문 발언 질의에 맞춰 회상 비중을 자동 조절합니다')}
                     </div>
                     <div class="lb-card lb-form">
                         <div class="lb-row">
