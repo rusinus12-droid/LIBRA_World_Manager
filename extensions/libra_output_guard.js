@@ -2,7 +2,7 @@
 //@display-name LIBRA Output Guard
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.1.1
+//@version 1.2.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_output_guard.js
 //@allowed-ipc libra_world_manager
 

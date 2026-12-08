@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.3.0
+//@version 4.4.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director
@@ -26,7 +26,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.3.0';
+    const LIBRA_CORE_VERSION = '4.4.0';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const PLUGIN_NAME = 'LIBRA World Manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
@@ -14099,65 +14099,65 @@
     // ══════════════════════════════════════════════════════════════
     const BUILTIN_REGISTRY = Object.freeze({
         schema: 1,
-        updatedAt: '2026-12-07',
+        updatedAt: '2026-12-08',
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.4.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.5.0',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.2.0',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.3.0',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', tier: 'core', recommended: true,
                 description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.3.0',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.4.0',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.3.0',
+                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.3.1',
                 path: 'extensions/libra_theme_studio.js', icon: '🎨', category: 'ui', status: 'stable', recommended: false,
                 description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 캡슐 입력창, 외출용 에셋 가리기, 플로팅 미니 바, 깜빡임 완화를 제공합니다.',
                 capabilities: ['ui:slot']
             },
             {
-                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.3.0',
+                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.3.1',
                 path: 'extensions/libra_ooc_assistant.js', icon: '💬', category: 'utility', status: 'stable', recommended: false,
                 description: '본 채팅에 남기지 않고 OOC로 묻고 답합니다. @기억으로 장기기억을 찾아보고, 체크한 OOC 대화와 OOC 고정 지침을 다음 응답부터 AI에게 함께 보냅니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.1.1',
+                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.2.0',
                 path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
                 description: 'AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 새어 나온 비밀 표시, 첫머리의 대사 되풀이를 고치고, 같은 표현이 반복되면 다음 응답 때 AI에게 알립니다. 외국어 섞임과 번역투는 기록만 합니다.',
                 capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.2.1',
+                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.2.2',
                 path: 'extensions/libra_input_writer.js', icon: '✏️', category: 'narrative', status: 'stable', recommended: false,
                 description: '짧은 행동·대사 메모를 지금 장면의 문체와 기억에 맞는 입력문으로 다듬고, 고친 그대로 채팅에 보냅니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.1.1',
+                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.1.2',
                 path: 'extensions/libra_persona_linker.js', icon: '🪪', category: 'world', status: 'stable', recommended: false,
                 description: '로어북과 LIBRA 장기기억을 바탕으로 {{user}} 페르소나를 만들고, 기억에 맞춰 관계와 현재 상태를 갱신해 지금 채팅에 연결합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal', version: '1.1.1',
+                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal', version: '1.1.2',
                 path: 'extensions/libra_chat_journal.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
                 description: '채팅 스냅샷을 남겨 두었다가, 저장이 꼬여 채팅 끝부분이 잘리면 바로 알아채고 빠진 메시지를 되살립니다.',
                 capabilities: ['memory:read', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.3.1',
+                id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.3.2',
                 path: 'extensions/libra_voice_director.js', icon: '🎙️', category: 'media', status: 'stable', recommended: false,
                 description: 'AI가 응답을 대사·속마음·서술로 나누고 화자와 감정을 정해, 인물마다 다른 목소리로 읽어 줍니다. 상태창 같은 보조 태그는 읽지 않습니다.',
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']

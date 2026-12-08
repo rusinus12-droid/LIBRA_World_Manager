@@ -70,21 +70,21 @@ LIBRA 본체의 장기기억(L0/L1/벡터) 위에서 **인물 · 서사 · 세�
 
 | 3대 확장 코어 | 플러그인 이름 | 버전 | 상태 |
 |---|---|---|---|
-| 👥 Entity Core | `libra_entity_core` | 2.2.2 | **3대 확장 코어 (권장 설치)**. 인물 상태·동기·말투·관계 + 6대 도메인 채팅 판독·게이지·카드 통합 |
-| ✍️ Story Author | `libra_story_author_core` | 2.1.2 | **3대 확장 코어 (권장 설치)**. 스토리 작가 · 감독 · 갈등(인과 포함) · 떡밥 |
-| 🌍 World Core | `libra_world_core` | 2.1.2 | **3대 확장 코어 (권장 설치)**. 지역 · 세계 규칙 · 환경 · 세력 · 기한 압력 · 장르 |
+| 👥 Entity Core | `libra_entity_core` | 2.5.0 | **3대 확장 코어 (권장 설치)**. 인물 상태·동기·말투·관계 + 6대 도메인 채팅 판독·게이지·카드 통합 |
+| ✍️ Story Author | `libra_story_author_core` | 2.3.0 | **3대 확장 코어 (권장 설치)**. 스토리 작가 · 감독 · 갈등(인과 포함) · 떡밥 |
+| 🌍 World Core | `libra_world_core` | 2.4.0 | **3대 확장 코어 (권장 설치)**. 지역 · 세계 규칙 · 환경 · 세력 · 기한 압력 · 장르 |
 
 ### 선택 확장
 
 | 확장 | 플러그인 이름 | 버전 | 상태 |
 |---|---|---|---|
-| 🎨 Theme Studio | `libra_theme_studio` | 1.0.2 | 사용 가능. 테마 프리셋 10종 · 레이아웃 · 캡슐 입력창 · 에셋 가리기(스텔스) · 플로팅 미니 바 |
-| 💬 OOC & @기억 도우미 | `libra_ooc_assistant` | 1.1.0 | 사용 가능. 본 채팅과 분리된 OOC 대화 · @기억 장기기억 질의 · 합의한 OOC 지침 고정 주입 |
-| 🛡️ Output Guard | `libra_output_guard` | 1.1.0 | 사용 가능. AI 호출 없는 응답 다듬기 · 이름 조사 교정 · 반복 표현 알림 · 외국어 섞임 · 번역투 기록 · 고친 내용 기록 |
-| ✏️ Input Writer | `libra_input_writer` | 1.1.0 | 사용 가능. 짧은 행동 · 대사 메모를 장면 문체와 장기기억에 맞는 입력문으로 다듬어 채팅에 바로 보내기 |
-| 🪪 Persona Linker | `libra_persona_linker` | 1.1.0 | 사용 가능. 로어북과 장기기억으로 {{user}} 페르소나 생성 · 현재 채팅에 연결 · 동기화 |
-| 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.1.0 | 사용 가능. 채팅 스냅샷 보관 · 끝부분 턴이 잘리면 감지 · 한 번에 복구 |
-| 🎙️ Voice Director TTS | `libra_voice_director` | 1.1.0 | 사용 가능. 대사 · 속마음 · 서술 분리 · 화자 · 감정 정하기 · 인물별 목소리 TTS · 한 줄씩 듣기 |
+| 🎨 Theme Studio | `libra_theme_studio` | 1.3.1 | 사용 가능. 테마 프리셋 10종 · 레이아웃 · 캡슐 입력창 · 에셋 가리기(스텔스) · 플로팅 미니 바 |
+| 💬 OOC & @기억 도우미 | `libra_ooc_assistant` | 1.3.1 | 사용 가능. 본 채팅과 분리된 OOC 대화 · @기억 장기기억 질의 · 합의한 OOC 지침 고정 주입 |
+| 🛡️ Output Guard | `libra_output_guard` | 1.2.0 | 사용 가능. AI 호출 없는 응답 다듬기 · 이름 조사 교정 · 반복 표현 알림 · 외국어 섞임 · 번역투 기록 · 고친 내용 기록 |
+| ✏️ Input Writer | `libra_input_writer` | 1.2.2 | 사용 가능. 짧은 행동 · 대사 메모를 장면 문체와 장기기억에 맞는 입력문으로 다듬어 채팅에 바로 보내기 |
+| 🪪 Persona Linker | `libra_persona_linker` | 1.1.2 | 사용 가능. 로어북과 장기기억으로 {{user}} 페르소나 생성 · 현재 채팅에 연결 · 동기화 |
+| 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.1.2 | 사용 가능. 채팅 스냅샷 보관 · 끝부분 턴이 잘리면 감지 · 한 번에 복구 |
+| 🎙️ Voice Director TTS | `libra_voice_director` | 1.3.2 | 사용 가능. 대사 · 속마음 · 서술 분리 · 화자 · 감정 정하기 · 인물별 목소리 TTS · 한 줄씩 듣기 |
 
 세 계층 확장은 본체의 턴 요약(L0 패킷)을 결정론적으로 읽어 상태를 만듭니다.
 AI 연결은 다음처럼 씁니다.

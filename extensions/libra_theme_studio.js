@@ -2,7 +2,7 @@
 //@display-name LIBRA Theme Studio
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.3.0
+//@version 1.3.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_theme_studio.js
 //@allowed-ipc libra_world_manager
 
@@ -1170,7 +1170,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.theme.studio';
-  const PLUGIN_VERSION = '1.3.0';
+  const PLUGIN_VERSION = '1.3.1';
   const STORAGE_KEY = 'libra_theme_studio_v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['risustand_v1', 'risu_ultra_custom_shell_v2']);
   const STYLE_ATTR = 'x-libra-theme-style';

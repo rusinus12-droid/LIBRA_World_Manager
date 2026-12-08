@@ -2,7 +2,7 @@
 //@display-name LIBRA Input Writer
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.2.1
+//@version 1.2.2
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_input_writer.js
 //@allowed-ipc libra_world_manager
 
@@ -1170,7 +1170,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.input.writer';
-  const PLUGIN_VERSION = '1.2.1';
+  const PLUGIN_VERSION = '1.2.2';
   const IW_CSS = `
     .iw-wrap{display:flex;flex-direction:column;gap:12px}
     .iw-area{width:100%;min-height:84px;padding:8px 10px;border-radius:9px;border:1px solid #2e3545;background:#0c0f15;color:#e8eaf0;font:inherit;font-size:13px;resize:vertical}
