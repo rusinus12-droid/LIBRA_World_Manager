@@ -36,9 +36,9 @@
       const HOOK_NAMES = ['contributePrompt', 'onTurnAnalyzed', 'onEpisodeConsolidated', 'onChatCopied', 'onChatBranched', 'onColdStart', 'onReanalyze', 'onTurnReverted', 'onSelfCheck', 'onSettingsChanged', 'selfCheck'];
       const LIFECYCLE_HOOKS = { 'chat-copied': 'onChatCopied', 'chat-branched': 'onChatBranched', 'cold-start': 'onColdStart', reanalyze: 'onReanalyze', 'turn-reverted': 'onTurnReverted', 'self-check': 'onSelfCheck' };
       /*<app-shell-css>*/const APP_SHELL_CSS = `
-  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.72);backdrop-filter:blur(6px);font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
+  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.80);contain:layout style;font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
   .libra-ext-app-overlay *{box-sizing:border-box}
-  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.55)}
+  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;contain:layout style;box-shadow:0 24px 70px rgba(0,0,0,.55)}
   .ext-app-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid #232836;background:linear-gradient(90deg,color-mix(in srgb,var(--ext-accent) 14%,transparent),transparent 60%)}
   .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
   .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
@@ -100,10 +100,10 @@
   .ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
   .ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
   .ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
-  .ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+  .ext-live-bar i{position:absolute;top:0;bottom:0;left:0;width:34%;border-radius:3px;background:var(--ext-accent);will-change:transform;animation:ext-live-slide 1.4s ease-in-out infinite}
   @keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
-  @keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
-  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
+  @keyframes ext-live-slide{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
+  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{transform:none;width:100%;opacity:.5}}
   .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
   .ext-app-toast.is-on{opacity:1}
   .ext-app-btn.danger{color:#f3a7a7;border-color:#5b2d35}.ext-app-btn.danger:hover{background:#26161b}
@@ -440,7 +440,49 @@
 
           // ── App shell rendered inside this plugin's own container ──
           const appShell = (() => {
-              const OVERLAY_ID = `libra-link-app-${extId.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+              const safeExtSlug = extId.replace(/[^a-zA-Z0-9_-]+/g, '-');
+              const OVERLAY_ID = `libra-link-app-${safeExtSlug}`;
+              const APP_STYLE_ID = 'libra-app-shell-style';
+              const EXT_STYLE_ID = `libra-ext-style-${safeExtSlug}`;
+              const ensureAppShellStyle = (doc) => {
+                  if (!doc?.createElement) return null;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return null;
+                  let st = doc.getElementById?.(APP_STYLE_ID) || null;
+                  if (!st) {
+                      st = doc.createElement('style');
+                      st.id = APP_STYLE_ID;
+                      st.textContent = APP_SHELL_CSS;
+                      host.appendChild(st);
+                  } else if (st.textContent !== APP_SHELL_CSS) {
+                      st.textContent = APP_SHELL_CSS;
+                  }
+                  return st;
+              };
+              const hoistExtStyles = (doc, html) => {
+                  const src = String(html || '');
+                  if (!doc?.createElement || !/<style\b/i.test(src)) return src;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return src;
+                  const cssParts = [];
+                  const stripped = src.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, css) => {
+                      if (css && css.trim()) cssParts.push(css);
+                      return '';
+                  });
+                  const nextCss = cssParts.join('\n');
+                  if (nextCss) {
+                      let st = doc.getElementById?.(EXT_STYLE_ID) || null;
+                      if (!st) {
+                          st = doc.createElement('style');
+                          st.id = EXT_STYLE_ID;
+                          st.textContent = nextCss;
+                          host.appendChild(st);
+                      } else if (st.textContent !== nextCss) {
+                          st.textContent = nextCss;
+                      }
+                  }
+                  return stripped;
+              };
               // Shell features (same as the core's in-realm overlay):
               //   view.headerActions: [{ action, label, active, primary, title, data }] → buttons in the top bar
               //   view.flush: body without padding (the app lays out its own scrolling panes)
@@ -584,8 +626,11 @@
                   aiActivity.clearStale();
                   const hasSettings = hasSettingsPage();
                   const settingsOpen = hasSettings && Boolean(appState.settingsOpen);
-                  const pageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
-                  el.innerHTML = `<style>${APP_SHELL_CSS}</style>
+                  const rawPageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
+                  const doc = el.ownerDocument || getDoc();
+                  ensureAppShellStyle(doc);
+                  const pageBody = hoistExtStyles(doc, rawPageBody);
+                  el.innerHTML = `
                       <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                           <div class="ext-app-hdr">
                               <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
@@ -730,6 +775,7 @@
                   };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
                   appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set(), settingsOpen: ctx?.tab === '@settings' && hasSettingsPage() };
+                  ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
@@ -1128,9 +1174,8 @@
   const STORAGE_KEY = 'libra_theme_studio_v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['risustand_v1', 'risu_ultra_custom_shell_v2']);
   const STYLE_ATTR = 'x-libra-theme-style';
-  const SHELL_BAR_ATTR = 'x-libra-theme-topbar';
-  const TOPBAR_ROOT_ID = 'libra-theme-topbar-root';
   const STYLE_ID_PREFIX = 'libra-theme-style-';
+  const PLUGIN_WEBFONT_STYLE_ID = 'libra-theme-webfonts';
 
   const FONT_STACKS = Object.freeze({
     inherit: {
@@ -1142,26 +1187,31 @@
       label: '전자책 명조 (리디바탕 / 본명조 계열)',
       shortLabel: '전자책 명조',
       css: '"RIDIBatang", "KoPub Batang", "AppleMyungjo", "Batang", "바탕", "NanumMyungjo", "Noto Serif KR", Georgia, serif',
+      fontFace: "@font-face{font-family:'RIDIBatang';src:url('https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_twelve@1.0/RIDIBatang.woff') format('woff');font-weight:normal;font-style:normal;font-display:swap;}",
     },
     'book-gowun': {
       label: '고운바탕 · 감성 명조',
       shortLabel: '고운바탕',
-      css: '"Gowun Batang", "KoPub Batang", "AppleMyungjo", "NanumMyungjo", Georgia, serif',
+      css: '"Gowun Batang", "KoPub Batang", "AppleMyungjo", "Batang", "바탕", "NanumMyungjo", Georgia, serif',
+      importUrl: 'https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&display=swap',
     },
     'book-maru': {
       label: '마루부리 · 현대 명조',
       shortLabel: '마루부리',
-      css: '"MaruBuri", "RIDIBatang", "Noto Serif KR", "Batang", serif',
+      css: '"MaruBuri", "RIDIBatang", "Noto Serif KR", "Batang", "바탕", serif',
+      importUrl: 'https://hangeul.pstatic.net/hangeul_static/css/maru-buri.css',
     },
     'epub-sans': {
       label: '깔끔한 산세리프 (프리텐다드 / 맑은 고딕)',
       shortLabel: '산세리프',
       css: '"Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Noto Sans KR", system-ui, sans-serif',
+      importUrl: 'https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard-dynamic-subset.min.css',
     },
     'book-gothic': {
       label: '나눔스퀘어 · 부드러운 고딕',
       shortLabel: '부드러운 고딕',
-      css: '"NanumSquareNeo", "Noto Sans KR", "Pretendard", "Malgun Gothic", sans-serif',
+      css: '"NanumSquareNeo", "Noto Sans KR", "Pretendard", "Malgun Gothic", "맑은 고딕", sans-serif',
+      importUrl: 'https://hangeul.pstatic.net/hangeul_static/css/nanum-square-neo.css',
     },
     'epub-clean': {
       label: '모던 시스템 UI (공홈 스타일)',
@@ -1186,8 +1236,6 @@
     },
     layout: {
       showFloatingTopBar: true,
-      autoMinimizeSec: 5,
-      topBarPos: null, // { x, y } | null
       floatingCapsuleInput: true,
       zenMode: false,
       sidebarRight: false,
@@ -1725,7 +1773,7 @@
       { key: 'preset', type: 'select', defaultValue: 'ai-gemini', label: '테마 프리셋', options: presetOptions, section: '테마 스킨' },
       { key: 'stealthMode', type: 'select', defaultValue: 'hide', label: '외출용 에셋 스텔스 모드', options: STEALTH_MODE_OPTIONS, section: '스텔스 · 편의' },
       { key: 'stealthEnabled', type: 'boolean', defaultValue: true, label: '외출용 에셋 가리기 (스텔스)', section: '스텔스 · 편의' },
-      { key: 'showFloatingTopBar', type: 'boolean', defaultValue: true, label: '상단 드래그·자동 최소화 미니 바', section: '스텔스 · 편의' },
+      { key: 'showFloatingTopBar', type: 'boolean', defaultValue: true, label: 'LIBRA 플로팅바 테마 위젯 표시', section: '스텔스 · 편의' },
       { key: 'zenMode', type: 'boolean', defaultValue: false, label: '젠(Zen) 집중 모드 (사이드바 숨김)', section: '레이아웃' },
       { key: 'antiFlickerEnabled', type: 'boolean', defaultValue: true, label: '다시 그릴 때 높이 고정 (깜빡임 완화)', section: '스텔스 · 편의' },
     ],
@@ -1757,6 +1805,7 @@
     .ts-field{display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#9aa2b3}
     .ts-field-lbl{display:flex;justify-content:space-between;gap:8px;font-weight:600}
     .ts-field-lbl strong{color:#e8eaf0;font-variant-numeric:tabular-nums}
+    .ts-font-preview{margin-top:2px;padding:7px 10px;border-radius:8px;border:1px solid #232836;background:#0c0f15;color:#d6dce8;font-size:13.5px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .ts-switch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px dashed #232836;font-size:13px}
     .ts-switch-row:last-child{border-bottom:0}
     .ts-switch-row small{display:block;color:#9aa2b3;font-size:11.5px;margin-top:2px}
@@ -1794,17 +1843,6 @@
     } catch (_) {
       return [];
     }
-  };
-  const getContrastText = (hex) => {
-    if (!hex || typeof hex !== 'string' || !hex.startsWith('#')) return '#ffffff';
-    const clean = hex.replace('#', '');
-    const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean;
-    const r = parseInt(full.slice(0, 2), 16);
-    const g = parseInt(full.slice(2, 4), 16);
-    const b = parseInt(full.slice(4, 6), 16);
-    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return '#ffffff';
-    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    return lum > 0.62 ? '#111318' : '#ffffff';
   };
 
   const normalizeStealthMode = (mode) => {
@@ -1945,24 +1983,18 @@
     let rootDoc = null;
     let domPermissionGranted = false;
     let pointerListenerId = null;
-    let docMoveListenerId = null;
-    let docUpListenerId = null;
     let mutationObserver = null;
     let lockReleaseTimer = null;
     let reapplyDebounceTimer = null;
-    let autoMinimizeTimer = null;
     let lastSnapshotAt = 0;
     let isLockActive = false;
     let lastKnownHeights = [];
     let lastAnchorIndex = -1;
-    let topBarMinimized = false;
-    let dragState = null;
     let syncingSettings = false;
     const styleElCache = new Map();
-    let mountedTopBarEl = null;
+    let lastRootWebFontCss = '';
     const THEME_WIDGET_ID = 'theme-bar';
     let unregisterThemeWidget = null;
-    let statusFallbackTimer = null;
     let stealthObserver = null;
     let stealthScanTimer = null;
     let lastDynamicStealthCss = '';
@@ -2141,102 +2173,72 @@
       return true;
     };
 
-    // ── 1. Draggable, Auto-Minimizing Floating Top Bar ──
-    const clearAutoMinimize = () => {
-      if (autoMinimizeTimer) {
-        clearTimeout(autoMinimizeTimer);
-        autoMinimizeTimer = null;
+    const buildWebFontCSS = (extraKeys = []) => {
+      const keys = [];
+      const addKey = (k) => {
+        const key = String(k || '');
+        if (key && key !== 'inherit' && FONT_STACKS[key] && !keys.includes(key)) keys.push(key);
+      };
+      addKey(config.theme.fontFamily);
+      if (bookState?.el || (config.layout.bookFont && config.layout.bookFont !== 'auto')) {
+        const bf = String(config.layout.bookFont || 'auto');
+        const bookKey = bf === 'auto' ? String(config.theme.fontFamily || 'epub-serif') : bf;
+        addKey((FONT_STACKS[bookKey] && FONT_STACKS[bookKey].css !== 'inherit') ? bookKey : 'epub-serif');
       }
+      if (Array.isArray(extraKeys)) extraKeys.forEach(addKey);
+
+      const imports = [];
+      const faces = [];
+      for (const k of keys) {
+        const spec = FONT_STACKS[k];
+        if (!spec) continue;
+        if (spec.importUrl && !imports.includes(spec.importUrl)) imports.push(spec.importUrl);
+        if (spec.fontFace && !faces.includes(spec.fontFace)) faces.push(spec.fontFace);
+      }
+      // CSS requires @import rules to precede @font-face and selector rules.
+      return [
+        ...imports.map(u => `@import url('${u}');`),
+        ...faces,
+      ].join('\n');
     };
 
-    const scheduleAutoMinimize = () => {
-      clearAutoMinimize();
+    const syncWebFonts = async (extraKeys = []) => {
       if (stopped) return;
-      const sec = Math.max(2, Math.min(30, Number(config.layout.autoMinimizeSec) || 5));
-      autoMinimizeTimer = setTimeout(async () => {
-        if (!stopped && !dragState && !topBarMinimized) {
-          topBarMinimized = true;
-          await syncTopBar();
+      const css = buildWebFontCSS(extraKeys);
+      const rdoc = await ensureRootDocument();
+      if (rdoc) {
+        const existingRoot = css ? await findStyleEl(rdoc, 'webfonts') : null;
+        if (css !== lastRootWebFontCss || (css && !existingRoot)) {
+          await upsertStyleTag('webfonts', css);
+          lastRootWebFontCss = css;
         }
-      }, sec * 1000);
-    };
-
-    const removeTopBar = async () => {
-      if (!rootDoc) return;
-      try {
-        let existing = null;
-        try { existing = await rootDoc.querySelector?.(`[${SHELL_BAR_ATTR}="root"]`); } catch (_) {}
-        if (!existing) {
-          try { existing = await rootDoc.getElementById?.(TOPBAR_ROOT_ID); } catch (_) {}
-        }
-        if (!existing) existing = mountedTopBarEl;
-        if (existing) await existing.remove?.();
-      } catch (_) {}
-      mountedTopBarEl = null;
-    };
-
-    const setupDragDocumentListeners = async () => {
-      if (!rootDoc || typeof rootDoc.addEventListener !== 'function') return;
-      if (docMoveListenerId && typeof rootDoc.removeEventListener === 'function') {
-        try { await rootDoc.removeEventListener('pointermove', docMoveListenerId); } catch (_) {}
-        docMoveListenerId = null;
       }
-      if (docUpListenerId && typeof rootDoc.removeEventListener === 'function') {
-        try { await rootDoc.removeEventListener('pointerup', docUpListenerId); } catch (_) {}
-        docUpListenerId = null;
-      }
-
-      docMoveListenerId = await rootDoc.addEventListener('pointermove', async (ev) => {
-        const st = dragState;
-        if (!st || !st.barEl) return;
-        const dx = Number(ev?.clientX || 0) - st.startX;
-        const dy = Number(ev?.clientY || 0) - st.startY;
-        if (!st.moved && Math.hypot(dx, dy) > 5) {
-          st.moved = true;
-          clearAutoMinimize();
-        }
-        if (st.moved) {
-          const newLeft = Math.max(8, Math.round(st.origLeft + dx));
-          const newTop = Math.max(8, Math.round(st.origTop + dy));
-          st.lastLeft = newLeft;
-          st.lastTop = newTop;
-          const now = Date.now();
-          if (st.updating || (st.lastMoveAt && now - st.lastMoveAt < 16)) return;
-          st.lastMoveAt = now;
-          st.updating = true;
-          try {
-            if (!st.primed) {
-              st.primed = true;
-              await setElStyleAttr(st.barEl, `${st.baseStyle} left:0; top:0; transform:translate3d(${newLeft}px,${newTop}px,0);`);
-            } else {
-              await setElStyle(st.barEl, 'transform', `translate3d(${newLeft}px,${newTop}px,0)`);
+      const pdoc = pluginDoc();
+      if (pdoc?.createElement) {
+        try {
+          let el = pdoc.getElementById?.(PLUGIN_WEBFONT_STYLE_ID) || null;
+          if (!css) {
+            if (el) el.remove?.();
+          } else {
+            if (!el) {
+              el = pdoc.createElement('style');
+              if (el) {
+                el.id = PLUGIN_WEBFONT_STYLE_ID;
+                const target = pdoc.head || pdoc.body;
+                target?.appendChild?.(el);
+              }
             }
-          } catch (_) {
-          } finally {
-            st.updating = false;
+            if (el && el.textContent !== css) el.textContent = css;
           }
-        }
-      });
-
-      docUpListenerId = await rootDoc.addEventListener('pointerup', async () => {
-        if (!dragState) return;
-        const st = dragState;
-        dragState = null;
-        if (st.moved && typeof st.lastLeft === 'number') {
-          config.layout.topBarPos = { x: st.lastLeft, y: st.lastTop };
-          await saveConfig();
-          if (!topBarMinimized) scheduleAutoMinimize();
-        } else if (st.onTap) {
-          await st.onTap();
-        }
-      });
+        } catch (_) {}
+      }
     };
 
+    // ── 1. LIBRA Floating Bar Widget ──
     const openStudio = async () => {
       try { await sdk.ui.openApp(PLUGIN_ID); } catch (_) {}
     };
 
-    const useDockWidget = () => Boolean(typeof sdk.ui.dockWidgetsSupported === 'function' && sdk.ui.dockWidgetsSupported());
     const removeThemeWidget = () => {
       try { unregisterThemeWidget?.(); } catch (_) {}
       unregisterThemeWidget = null;
@@ -2323,163 +2325,16 @@
     };
 
     const syncTopBar = async () => {
-      if (stopped) return;
-      if (useDockWidget()) {
-        clearAutoMinimize();
-        await removeTopBar();
-        const spec = buildThemeWidgetSpec();
-        if (!spec) {
-          removeThemeWidget();
-        } else if (!unregisterThemeWidget) {
-          unregisterThemeWidget = sdk.ui.registerDockWidget?.(spec) || null;
-        } else {
-          sdk.ui.updateDockWidget?.(THEME_WIDGET_ID, spec);
-        }
-        syncThemeDockButtons();
-        return;
+      if (stopped || !sdk.isConnected?.()) return;
+      const spec = buildThemeWidgetSpec();
+      if (!spec) {
+        removeThemeWidget();
+      } else if (!unregisterThemeWidget) {
+        unregisterThemeWidget = sdk.ui.registerDockWidget?.(spec) || null;
+      } else {
+        sdk.ui.updateDockWidget?.(THEME_WIDGET_ID, spec);
       }
-      removeThemeWidget();
-      const doc = await ensureRootDocument();
-      if (!doc) return;
-      if (!docMoveListenerId) await setupDragDocumentListeners();
-
-      const preset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
-      if (!config.layout.showFloatingTopBar || preset.useNativeDefault) {
-        clearAutoMinimize();
-        await removeTopBar();
-        return;
-      }
-
-      await removeTopBar();
-      const bar = await doc.createElement('div');
-      if (!bar) return;
-      const body = (await doc.querySelector?.('body')) || doc.body || doc;
-
-      const isLight = preset.scheme && preset.scheme.type === 'light';
-      const pillBg = isLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.08)';
-      const pillBorder = isLight ? 'rgba(0,0,0,0.13)' : 'rgba(255,255,255,0.14)';
-      const textCol = preset.topBarText || '#e3e3e3';
-      const barBg = preset.topBarBg || 'rgba(19, 19, 20, 0.90)';
-
-      const pos = config.layout.topBarPos;
-      const posStyle = pos
-        ? `left:0; top:0; transform:translate3d(${pos.x}px,${pos.y}px,0);`
-        : 'left:50%; top:10px; transform:translateX(-50%);';
-
-      if (topBarMinimized) {
-        const minBaseStyle =
-          `position:fixed; z-index:46; display:flex; align-items:center; gap:5px; ` +
-          `padding:4px 9px; border-radius:999px; background:${barBg}; color:${textCol}; ` +
-          `border:1px solid ${pillBorder}; box-shadow:0 3px 10px rgba(0,0,0,0.20); ` +
-          `font-size:11.5px; font-weight:700; cursor:grab; user-select:none; opacity:0.74; ` +
-          `will-change:transform; font-family:system-ui,-apple-system,"Malgun Gothic",sans-serif;`;
-        const stealthDot = config.stealth.mode !== 'off' ? ' 🕶️' : '';
-
-        await bar.setAttribute?.(SHELL_BAR_ATTR, 'root');
-        await setElStyleAttr(bar, `${minBaseStyle} ${posStyle}`);
-        await setElText(bar, `${preset.shortIcon || '✦'}${stealthDot}`);
-        await bar.addEventListener?.('pointerdown', async (ev) => {
-          const rect = await getElRect(bar);
-          dragState = {
-            startX: Number(ev?.clientX || 0),
-            startY: Number(ev?.clientY || 0),
-            origLeft: rect.left,
-            origTop: rect.top,
-            moved: false,
-            primed: false,
-            baseStyle: minBaseStyle,
-            barEl: bar,
-            onTap: async () => {
-              topBarMinimized = false;
-              await syncTopBar();
-              scheduleAutoMinimize();
-            },
-          };
-        });
-
-        if (stopped) { try { await bar.remove?.(); } catch (_) {} return; }
-        mountedTopBarEl = bar;
-        if (body?.appendChild) await body.appendChild(bar);
-        return;
-      }
-
-      const expBaseStyle =
-        `position:fixed; z-index:46; display:flex; align-items:center; gap:6px; ` +
-        `padding:5px 10px; border-radius:999px; background:${barBg}; color:${textCol}; ` +
-        `border:1px solid ${pillBorder}; box-shadow:0 4px 14px rgba(0,0,0,0.24); ` +
-        `font-size:12px; font-weight:600; user-select:none; will-change:transform; ` +
-        `font-family:system-ui,-apple-system,"Malgun Gothic",sans-serif; max-width:calc(100vw - 16px); overflow-x:auto; scrollbar-width:none;`;
-
-      const makePill = async (label, active, onClick) => {
-        const btn = await doc.createElement('button');
-        const bg = active ? (config.theme.accentColor || '#6366f1') : pillBg;
-        const fg = active ? getContrastText(config.theme.accentColor || '#6366f1') : textCol;
-        await setElStyleAttr(
-          btn,
-          `border:1px solid ${pillBorder}; background:${bg}; color:${fg}; border-radius:999px; ` +
-          `padding:4px 9px; font-size:11.5px; font-weight:600; cursor:pointer; white-space:nowrap;`
-        );
-        await setElText(btn, label);
-        await btn.addEventListener?.('click', async () => {
-          scheduleAutoMinimize();
-          await onClick();
-        });
-        return btn;
-      };
-
-      const dh = await doc.createElement('span');
-      await setElStyleAttr(dh, 'display:flex; align-items:center; gap:5px; padding:2px 6px; cursor:grab; white-space:nowrap; opacity:0.9;');
-      await setElText(dh, `⠿ ${preset.brandTitle || 'AI'} ${preset.brandModel || ''}`.trim());
-      await dh.addEventListener?.('pointerdown', async (ev) => {
-        const rect = await getElRect(bar);
-        dragState = {
-          startX: Number(ev?.clientX || 0),
-          startY: Number(ev?.clientY || 0),
-          origLeft: rect.left,
-          origTop: rect.top,
-          moved: false,
-          primed: false,
-          baseStyle: expBaseStyle,
-          barEl: bar,
-          onTap: null,
-        };
-      });
-
-      const sMode = normalizeStealthMode(config.stealth.mode);
-      const eyeLabel = sMode === 'blur' ? '🌫️ 흐림' : (sMode === 'hide' ? '🙈 감춤' : '👁️ 표시');
-      const [btnBottom, eyeBtn, btnZen, btnBook, btnStudio, btnMin] = await Promise.all([
-        makePill('⬇', false, scrollToLatestChat),
-        makePill(eyeLabel, sMode !== 'off', async () => {
-          await toggleStealthMode();
-          scheduleAutoMinimize();
-        }),
-        makePill(config.layout.zenMode ? '🧘 집중 ON' : '🧘 집중', config.layout.zenMode, toggleZenMode),
-        makePill('📖 두 쪽', false, async () => {
-          topBarMinimized = true;
-          await syncTopBar();
-          await openBookReader();
-        }),
-        makePill('🎨 테마', false, async () => {
-          topBarMinimized = true;
-          await syncTopBar();
-          await openStudio();
-        }),
-        makePill('—', false, async () => {
-          clearAutoMinimize();
-          topBarMinimized = true;
-          await syncTopBar();
-        }),
-      ]);
-
-      await bar.setAttribute?.(SHELL_BAR_ATTR, 'root');
-      await setElStyleAttr(bar, `${expBaseStyle} ${posStyle}`);
-      for (const child of [dh, btnBottom, eyeBtn, btnZen, btnBook, btnStudio, btnMin]) {
-        if (child && bar.appendChild) await bar.appendChild(child);
-      }
-
-      if (stopped) { try { await bar.remove?.(); } catch (_) {} return; }
-      mountedTopBarEl = bar;
-      if (body?.appendChild) await body.appendChild(bar);
+      syncThemeDockButtons();
     };
 
     // ── 2. Anti-Flicker Engine ──
@@ -2613,8 +2468,7 @@
         try {
           const ownAttr = typeof el.getAttribute === 'function' ? el.getAttribute(STYLE_ATTR) : '';
           const dockAttr = typeof el.getAttribute === 'function' ? el.getAttribute('x-libra-book-dock') : '';
-          const voiceAttr = typeof el.getAttribute === 'function' ? el.getAttribute('x-libra-voice-mini') : '';
-          if (ownAttr || dockAttr || voiceAttr) continue;
+          if (ownAttr || dockAttr) continue;
           const raw = typeof el.getTextContent === 'function' ? await el.getTextContent() : el.textContent;
           if (raw && String(raw).trim()) texts.push(String(raw));
         } catch (_) {}
@@ -2748,7 +2602,8 @@
       const s = config.stealth;
       const preset = PRESETS[t.preset] || PRESETS['ai-gemini'];
       const stealthMode = normalizeStealthMode(s.mode);
-      if (preset.useNativeDefault && !String(t.customCSS || '').trim() && !l.zenMode && !l.sidebarRight && stealthMode === 'off' && l.assetFit !== 'compact') {
+      const fontStack = (FONT_STACKS[t.fontFamily] || FONT_STACKS.inherit).css;
+      if (preset.useNativeDefault && fontStack === 'inherit' && !String(t.customCSS || '').trim() && !l.zenMode && !l.sidebarRight && stealthMode === 'off' && l.assetFit !== 'compact') {
         return '';
       }
 
@@ -2761,7 +2616,6 @@
       const accent = t.accentColor || '#8ab4f8';
       const borderCol = preset.borderColor || 'rgba(255, 255, 255, 0.10)';
       const dividerCol = preset.dividerColor || 'rgba(128, 128, 128, 0.12)';
-      const fontStack = (FONT_STACKS[t.fontFamily] || FONT_STACKS.inherit).css;
       const badgeBg = preset.badgeBg || accent;
       const isEpub = t.bubbleStyle === 'epub';
       const isChatbot = t.bubbleStyle === 'chatbot';
@@ -2911,6 +2765,27 @@
         `;
       }
 
+      if (fontStack !== 'inherit') {
+        css += `
+          .default-chat-screen,
+          .risu-chat,
+          .chat-message-container {
+            --risu-font-family: ${fontStack};
+          }
+          body .default-chat-screen .chattext,
+          body .risu-chat .chattext,
+          body .chat-message-container .chattext,
+          body .chattext {
+            font-family: ${fontStack} !important;
+          }
+          body .default-chat-screen .chattext :not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *):not(.material-icons):not([class*="lucide"]):not([class*="fa-"]),
+          body .risu-chat .chattext :not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *):not(.material-icons):not([class*="lucide"]):not([class*="fa-"]),
+          body .chat-message-container .chattext :not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *):not(.material-icons):not([class*="lucide"]):not([class*="fa-"]) {
+            font-family: inherit !important;
+          }
+        `;
+      }
+
       if (!preset.useNativeDefault) {
         const fontRule = fontStack !== 'inherit' ? `font-family: ${fontStack} !important;` : '';
         const justifyRule = t.justifyText ? 'text-align: justify; text-justify: inter-word;' : '';
@@ -2935,7 +2810,7 @@
       }
 
       if (stealthMode !== 'off') {
-        const ownEx = ':not([x-libra-book-dock]):not([x-libra-book-dock] *):not([x-libra-theme-topbar]):not([x-libra-theme-topbar] *):not([x-libra-voice-mini]):not([x-libra-voice-mini] *)';
+        const ownEx = ':not([x-libra-book-dock]):not([x-libra-book-dock] *)';
         const mediaSel = [
           '.default-chat-screen .risu-chat :is(img, video, picture, canvas, figure, object, embed, iframe, svg:has(image))',
           '.default-chat-screen .chattext :is(img, video, picture, canvas, figure, object, embed, iframe, svg:has(image))',
@@ -3147,6 +3022,7 @@
         sdk.log(`네이티브 테마 적용 오류: ${err?.message || err}`, 'warn');
       }
 
+      await syncWebFonts();
       await upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
       await scanAndSyncDynamicStealthCSS();
       await syncTopBar();
@@ -3223,6 +3099,7 @@
       #${BOOK_OVERLAY_ID} .ltb-tap-right{right:0}
       #${BOOK_OVERLAY_ID} .ltb-viewport{flex:1;min-height:0;width:100%;overflow:hidden;margin:clamp(8px,1.8vw,20px) auto;padding:12px 0;position:relative}
       #${BOOK_OVERLAY_ID} .ltb-columns{height:100%;column-count:2;column-gap:76px;column-fill:auto;font-family:var(--ltb-font);font-size:var(--ltb-fsize);line-height:var(--ltb-lh);word-break:keep-all;overflow-wrap:anywhere;text-align:justify;orphans:2;widows:2}
+      #${BOOK_OVERLAY_ID} .ltb-char-block :not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *),#${BOOK_OVERLAY_ID} .ltb-user-block :not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *){font-family:inherit !important}
       #${BOOK_OVERLAY_ID} .ltb-frame.is-single .ltb-columns{column-count:1;column-gap:32px;text-align:left}
       #${BOOK_OVERLAY_ID} .ltb-columns p{margin:0 0 0.72em}
       #${BOOK_OVERLAY_ID} .ltb-columns h1,#${BOOK_OVERLAY_ID} .ltb-columns h2,#${BOOK_OVERLAY_ID} .ltb-columns h3{break-after:avoid;margin:0.6em 0 0.35em;font-size:1.08em}
@@ -3593,30 +3470,335 @@
         .map(x => x.sc);
     };
 
-    const evalBookWhenCond = (condStr, ctx, depth) => {
-      const raw = String(condStr || '').trim();
-      if (!raw) return false;
-      const evalArg = (s) => evalBookCBS(String(s || ''), ctx, depth + 1).trim();
-      if (raw.includes('::or::')) return raw.split('::or::').some(p => evalBookWhenCond(p, ctx, depth));
-      if (raw.includes('::and::')) return raw.split('::and::').every(p => evalBookWhenCond(p, ctx, depth));
-      if (raw.startsWith('::not::')) return !evalBookWhenCond(raw.slice(7), ctx, depth);
-      if (/^not(?:::|\s+)/i.test(raw)) return !evalBookWhenCond(raw.replace(/^not(?:::|\s+)/i, ''), ctx, depth);
-      const isM = /^([\s\S]+?)::is::([\s\S]+)$/i.exec(raw);
-      if (isM) return evalArg(isM[1]) === evalArg(isM[2]);
-      const isNotM = /^([\s\S]+?)::isnot::([\s\S]+)$/i.exec(raw);
-      if (isNotM) return evalArg(isNotM[1]) !== evalArg(isNotM[2]);
-      const cmpM = /^([\s\S]+?)::(gte|lte|gt|lt)::([\s\S]+)$/i.exec(raw);
-      if (cmpM) {
-        const a = Number(evalArg(cmpM[1]));
-        const b = Number(evalArg(cmpM[3]));
-        const op = cmpM[2].toLowerCase();
-        if (op === 'gte') return a >= b;
-        if (op === 'lte') return a <= b;
-        if (op === 'gt') return a > b;
-        return a < b;
+    const normalizeBookScriptVars = (rawVars = null) => {
+      const out = Object.create(null);
+      if (!rawVars || typeof rawVars !== 'object') return out;
+      for (const [rawK, rawV] of Object.entries(rawVars)) {
+        if (!rawK) continue;
+        const val = rawV === undefined || rawV === null ? '' : String(rawV);
+        out[rawK] = val;
+        if (rawK.startsWith('$') && rawK.length > 1) {
+          const bare = rawK.slice(1);
+          if (!Object.prototype.hasOwnProperty.call(rawVars, bare)) out[bare] = val;
+        }
       }
-      const resolved = evalArg(raw).toLowerCase();
-      return Boolean(resolved && resolved !== 'false' && resolved !== '0' && resolved !== 'null');
+      return out;
+    };
+
+    const lookupBookGlobalVar = (globalVars = null, key = '') => {
+      const k = String(key || '').trim();
+      if (!k || !globalVars || typeof globalVars !== 'object') return undefined;
+      if (Object.prototype.hasOwnProperty.call(globalVars, k)) return globalVars[k];
+      if (!k.startsWith('toggle_') && Object.prototype.hasOwnProperty.call(globalVars, `toggle_${k}`)) return globalVars[`toggle_${k}`];
+      if (k.startsWith('toggle_') && Object.prototype.hasOwnProperty.call(globalVars, k.slice(7))) return globalVars[k.slice(7)];
+      return undefined;
+    };
+
+    const findBookCbsClose = (str, openPos) => {
+      let bd = 1;
+      let p = openPos + 2;
+      while (p < str.length) {
+        if (str[p] === '{' && str[p + 1] === '{') { bd += 1; p += 2; continue; }
+        if (str[p] === '}' && str[p + 1] === '}') {
+          bd -= 1;
+          if (bd === 0) return p;
+          p += 2;
+          continue;
+        }
+        p += 1;
+      }
+      return -1;
+    };
+
+    const splitBookCbsTopLevelArgs = (raw = '') => {
+      const out = [];
+      const s = String(raw || '');
+      let depth = 0;
+      let start = 0;
+      for (let i = 0; i < s.length;) {
+        if (s[i] === '{' && s[i + 1] === '{') { depth += 1; i += 2; continue; }
+        if (s[i] === '}' && s[i + 1] === '}') { depth = Math.max(0, depth - 1); i += 2; continue; }
+        if (depth === 0 && s[i] === ':' && s[i + 1] === ':') {
+          out.push(s.slice(start, i));
+          i += 2;
+          start = i;
+          continue;
+        }
+        i += 1;
+      }
+      out.push(s.slice(start));
+      return out;
+    };
+
+    const isBookCbsTruthy = (val) => {
+      const t = String(val ?? '').trim().toLowerCase();
+      return Boolean(t && t !== '0' && t !== 'false' && t !== 'null' && t !== 'undefined' && t !== 'nan');
+    };
+
+    const parseBookCbsNum = (s) => {
+      const t = String(s ?? '').trim();
+      if (!t) return null;
+      const n = Number(t);
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const formatBookCbsNum = (n) => {
+      if (Number.isNaN(n)) return 'NaN';
+      if (n === 0) return '0';
+      if (!Number.isFinite(n)) return n > 0 ? 'Infinity' : '-Infinity';
+      return String(n);
+    };
+
+    const evalBookMathExpr = (expr) => {
+      const src = String(expr || '').trim();
+      if (!src) return '0';
+      let pos = 0;
+      const skipWs = () => { while (pos < src.length && /\s/.test(src[pos])) pos += 1; };
+      const peekWord = (kw) => {
+        skipWs();
+        if (src.slice(pos, pos + kw.length).toLowerCase() !== kw) return false;
+        const tail = src[pos + kw.length];
+        return !tail || !/[a-zA-Z0-9_]/.test(tail);
+      };
+      const isNumRepr = v => (typeof v === 'number' ? Number.isFinite(v) : (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v.trim()))));
+      const toNum = v => (typeof v === 'number' ? v : (String(v).trim() === '' ? 0 : Number(String(v).trim())));
+      const toNumZero = v => { const n = toNum(v); return Number.isFinite(n) ? n : 0; };
+      const toStr = v => (typeof v === 'number' ? formatBookCbsNum(v) : String(v));
+      const valTruthy = v => (typeof v === 'number' ? (v !== 0 && !Number.isNaN(v)) : isBookCbsTruthy(v));
+
+      const parsePrimary = () => {
+        skipWs();
+        if (pos >= src.length) return 0;
+        if (src[pos] === '(') {
+          pos += 1;
+          const v = parseOr();
+          skipWs();
+          if (src[pos] === ')') pos += 1;
+          return v;
+        }
+        if (src[pos] === '"' || src[pos] === "'") {
+          const q = src[pos];
+          pos += 1;
+          let out = '';
+          while (pos < src.length) {
+            const ch = src[pos];
+            if (ch === q) { pos += 1; break; }
+            if (ch === '\\' && pos + 1 < src.length) { pos += 1; out += src[pos]; pos += 1; continue; }
+            out += ch;
+            pos += 1;
+          }
+          return out;
+        }
+        const numM = /^-?\d+(?:\.\d+)?/.exec(src.slice(pos));
+        if (numM) { pos += numM[0].length; return Number(numM[0]); }
+        const idM = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(src.slice(pos));
+        if (idM) {
+          pos += idM[0].length;
+          if (idM[0] === 'true') return 1;
+          if (idM[0] === 'false' || idM[0] === 'null' || idM[0] === 'undefined') return 0;
+          return idM[0];
+        }
+        pos += 1;
+        return 0;
+      };
+      const parseUnary = () => {
+        skipWs();
+        if (src[pos] === '!') { pos += 1; return valTruthy(parseUnary()) ? 0 : 1; }
+        if (peekWord('not')) { pos += 3; return valTruthy(parseUnary()) ? 0 : 1; }
+        if (src[pos] === '-' && !/\d/.test(src[pos + 1] || '')) { pos += 1; return -toNumZero(parseUnary()); }
+        if (src[pos] === '+' && !/\d/.test(src[pos + 1] || '')) { pos += 1; return toNumZero(parseUnary()); }
+        return parsePrimary();
+      };
+      const parseMul = () => {
+        let left = parseUnary();
+        for (;;) {
+          skipWs();
+          const op = src[pos];
+          if (op !== '*' && op !== '/' && op !== '%') break;
+          pos += 1;
+          const r = toNumZero(parseUnary());
+          const l = toNumZero(left);
+          left = op === '*' ? (l * r) : (r === 0 ? 0 : (op === '/' ? l / r : l % r));
+        }
+        return left;
+      };
+      const parseAdd = () => {
+        let left = parseMul();
+        for (;;) {
+          skipWs();
+          const op = src[pos];
+          if (op !== '+' && op !== '-') break;
+          pos += 1;
+          const right = parseMul();
+          if (op === '+' && (typeof left === 'string' || typeof right === 'string')) left = `${toStr(left)}${toStr(right)}`;
+          else if (op === '+') left = toNumZero(left) + toNumZero(right);
+          else left = toNumZero(left) - toNumZero(right);
+        }
+        return left;
+      };
+      const parseCmp = () => {
+        let left = parseAdd();
+        const ops = ['===', '!==', '==', '!=', '>=', '<=', '=', '>', '<'];
+        for (;;) {
+          skipWs();
+          const op = ops.find(o => src.startsWith(o, pos));
+          if (!op) break;
+          pos += op.length;
+          const right = parseAdd();
+          const bothNum = isNumRepr(left) && isNumRepr(right);
+          let res = false;
+          if (op === '=' || op === '==' || op === '===') res = toStr(left) === toStr(right) || (bothNum && toNum(left) === toNum(right));
+          else if (op === '!=' || op === '!==') res = toStr(left) !== toStr(right) && !(bothNum && toNum(left) === toNum(right));
+          else if (op === '>') res = toNum(left) > toNum(right);
+          else if (op === '<') res = toNum(left) < toNum(right);
+          else if (op === '>=') res = toNum(left) >= toNum(right);
+          else if (op === '<=') res = toNum(left) <= toNum(right);
+          left = res ? 1 : 0;
+        }
+        return left;
+      };
+      const parseAnd = () => {
+        let left = parseCmp();
+        for (;;) {
+          skipWs();
+          if (src.startsWith('&&', pos)) pos += 2;
+          else if (peekWord('and')) pos += 3;
+          else break;
+          const right = parseCmp();
+          left = (valTruthy(left) && valTruthy(right)) ? 1 : 0;
+        }
+        return left;
+      };
+      function parseOr() {
+        let left = parseAnd();
+        for (;;) {
+          skipWs();
+          if (src.startsWith('||', pos) || peekWord('or')) pos += 2;
+          else break;
+          const right = parseAnd();
+          left = (valTruthy(left) || valTruthy(right)) ? 1 : 0;
+        }
+        return left;
+      }
+      const res = parseOr();
+      if (typeof res === 'number' && !Number.isFinite(res)) return '0';
+      return toStr(res);
+    };
+
+    const lookupBookVarStrict = (name, ctx) => {
+      const k = String(name || '').trim();
+      if (!k) return '';
+      const chatVars = ctx.vars || {};
+      if (Object.prototype.hasOwnProperty.call(chatVars, k)) return String(chatVars[k] ?? '');
+      if (Object.prototype.hasOwnProperty.call(chatVars, `$${k}`)) return String(chatVars[`$${k}`] ?? '');
+      const gv = lookupBookGlobalVar(ctx.globalVars, k);
+      return gv !== undefined && gv !== null ? String(gv) : '';
+    };
+
+    const evalBookWhenAtomic = (slice, ctx, depth) => {
+      if (!slice.length) return false;
+      let idx = 0;
+      let negate = false;
+      while (idx < slice.length && slice[idx].trim().toLowerCase() === 'not') {
+        negate = !negate;
+        idx += 1;
+      }
+      const rem = slice.slice(idx);
+      let res = false;
+      if (rem.length === 1) {
+        const evaluated = evalBookCBS(rem[0], ctx, depth + 1).trim();
+        const lv = !rem[0].includes('{{') ? lookupBookVarStrict(evaluated, ctx) : '';
+        res = isBookCbsTruthy(lv !== '' ? lv : evaluated);
+      } else if (rem.length === 2) {
+        const op = rem[0].trim().toLowerCase();
+        const arg = evalBookCBS(rem[1], ctx, depth + 1).trim();
+        if (op === 'var' || op === 'toggle' || op === 'vis') {
+          const lv = lookupBookVarStrict(arg, ctx);
+          res = isBookCbsTruthy(lv !== '' ? lv : (op === 'vis' ? arg : ''));
+        } else if (op === 'visnot') {
+          const lv = lookupBookVarStrict(arg, ctx);
+          res = !isBookCbsTruthy(lv !== '' ? lv : arg);
+        } else {
+          res = isBookCbsTruthy(evalBookCBS(rem.join('::'), ctx, depth + 1));
+        }
+      } else if (rem.length >= 3) {
+        const secondOp = rem[1].trim().toLowerCase();
+        if (secondOp === 'vis' || secondOp === 'visnot') {
+          const k = evalBookCBS(rem[0], ctx, depth + 1).trim();
+          const chatVars = ctx.vars || {};
+          const lhs = String(chatVars[k] ?? chatVars[`$${k}`] ?? '');
+          const rhs = evalBookCBS(rem.slice(2).join('::'), ctx, depth + 1).trim();
+          res = secondOp === 'vis' ? (lhs === rhs) : (lhs !== rhs);
+        } else if (secondOp === 'tis' || secondOp === 'tisnot') {
+          const tk = evalBookCBS(rem[0], ctx, depth + 1).trim();
+          const gv = lookupBookGlobalVar(ctx.globalVars, tk);
+          const lhs = gv !== undefined && gv !== null ? String(gv) : '';
+          const rhs = evalBookCBS(rem.slice(2).join('::'), ctx, depth + 1).trim();
+          res = secondOp === 'tis' ? (lhs === rhs) : (lhs !== rhs);
+        } else {
+          const headOp = rem[0].trim().toLowerCase();
+          let lhs = '';
+          let opIdx = 1;
+          if ((headOp === 'var' || headOp === 'toggle') && rem.length >= 4) {
+            lhs = lookupBookVarStrict(evalBookCBS(rem[1], ctx, depth + 1).trim(), ctx);
+            opIdx = 2;
+          } else {
+            const evalLhs = evalBookCBS(rem[0], ctx, depth + 1);
+            const lv = !rem[0].includes('{{') ? lookupBookVarStrict(evalLhs, ctx) : '';
+            lhs = lv !== '' ? lv : evalLhs;
+          }
+          const op = String(rem[opIdx] || '').trim().toLowerCase();
+          const rhs = opIdx + 1 < rem.length ? evalBookCBS(rem.slice(opIdx + 1).join('::'), ctx, depth + 1) : '';
+          const ln = parseBookCbsNum(lhs);
+          const rn = parseBookCbsNum(rhs);
+          const both = ln !== null && rn !== null;
+          if (op === 'is' || op === 'equal') res = lhs === rhs;
+          else if (op === '==' || op === '===' || op === 'eq') res = lhs === rhs || (both && ln === rn);
+          else if (op === 'isnot' || op === 'notequal' || op === 'not_equal') res = lhs !== rhs;
+          else if (op === '!=' || op === '!==' || op === 'neq') res = lhs !== rhs && !(both && ln === rn);
+          else if (op === '>' || op === 'gt' || op === 'greater' || op === 'greaterthan' || op === 'greater_than') res = both ? ln > rn : false;
+          else if (op === '<' || op === 'lt' || op === 'less' || op === 'lessthan' || op === 'less_than') res = both ? ln < rn : false;
+          else if (op === '>=' || op === 'gte' || op === 'greater_equal' || op === 'greaterequal' || op === 'greater_than_equal' || op === 'greaterthanequal') res = both ? ln >= rn : false;
+          else if (op === '<=' || op === 'lte' || op === 'less_equal' || op === 'lessequal' || op === 'less_than_equal' || op === 'lessthanequal') res = both ? ln <= rn : false;
+          else res = isBookCbsTruthy(lhs);
+        }
+      }
+      return negate ? !res : res;
+    };
+
+    const evalBookWhenDetail = (condStr, ctx, depth) => {
+      const raw = String(condStr || '').trim();
+      if (!raw) return { matched: false, keep: false };
+      if (!raw.includes('::')) {
+        const evaluated = evalBookCBS(raw, ctx, depth + 1).trim();
+        const lower = evaluated.toLowerCase();
+        if (!evaluated || ['0', '1', 'true', 'false', 'null', 'undefined', 'nan'].includes(lower)) {
+          return { matched: isBookCbsTruthy(evaluated), keep: false };
+        }
+        const v = lookupBookVarStrict(evaluated, ctx);
+        return { matched: isBookCbsTruthy(v !== '' ? v : evaluated), keep: false };
+      }
+      const tokens = splitBookCbsTopLevelArgs(raw);
+      let keep = false;
+      while (tokens.length && (tokens[0].trim().toLowerCase() === 'keep' || tokens[0].trim().toLowerCase() === 'legacy')) {
+        if (tokens[0].trim().toLowerCase() === 'keep') keep = true;
+        tokens.shift();
+      }
+      if (!tokens.length) return { matched: false, keep };
+      const orGroups = [[]];
+      for (const tok of tokens) {
+        if (tok.trim().toLowerCase() === 'or') orGroups.push([]);
+        else orGroups[orGroups.length - 1].push(tok);
+      }
+      const matched = orGroups.some((grp) => {
+        const andParts = [[]];
+        for (const tok of grp) {
+          if (tok.trim().toLowerCase() === 'and') andParts.push([]);
+          else andParts[andParts.length - 1].push(tok);
+        }
+        return andParts.every(slice => evalBookWhenAtomic(slice, ctx, depth));
+      });
+      return { matched, keep };
     };
 
     const parseBookBlockBranches = (str, bodyStart, rawOnly = false) => {
@@ -3626,41 +3808,51 @@
       let curCond = '';
       let curStart = bodyStart;
       while (i < str.length) {
-        if (str[i] === '{' && str[i + 1] === '{') {
-          const close = str.indexOf('}}', i + 2);
-          if (close < 0) break;
-          const inner = str.slice(i + 2, close).trim();
-          if (/^#(?:when|if|if_pure|each|func|escape|pure)\b/i.test(inner)) {
-            bd += 1;
-          } else if (/^\/(?:when|if|if_pure|each|func|escape|pure)\b/i.test(inner)) {
-            bd -= 1;
-            if (bd === 0) {
-              branches.push({ cond: curCond, body: str.slice(curStart, i) });
-              return { branches, endPos: close + 2 };
-            }
-          } else if (!rawOnly && bd === 1 && /^:else(?:\s|$)/i.test(inner)) {
-            branches.push({ cond: curCond, body: str.slice(curStart, i) });
-            curCond = '__ELSE__';
-            curStart = close + 2;
-          } else if (!rawOnly && bd === 1 && /^:elseif(?:::|\s+)([\s\S]+)$/i.test(inner)) {
-            branches.push({ cond: curCond, body: str.slice(curStart, i) });
-            curCond = inner.replace(/^:elseif(?:::|\s+)/i, '');
-            curStart = close + 2;
+        const openIdx = str.indexOf('{{', i);
+        if (openIdx < 0) break;
+        const close = findBookCbsClose(str, openIdx);
+        if (close < 0) break;
+        const inner = str.slice(openIdx + 2, close).trim();
+        if (/^#(?:when|if_pure|if|each|func|escape|pure_display|puredisplay|pure)(?:::|\s|$)/i.test(inner)) {
+          bd += 1;
+        } else if (inner.startsWith('/') && !inner.startsWith('//')) {
+          bd -= 1;
+          if (bd === 0) {
+            branches.push({ cond: curCond, body: str.slice(curStart, openIdx) });
+            return { branches, endPos: close + 2 };
           }
-          i = close + 2;
-          continue;
+        } else if (!rawOnly && bd === 1 && /^:else(?:\s|$)/i.test(inner)) {
+          branches.push({ cond: curCond, body: str.slice(curStart, openIdx) });
+          curCond = '__ELSE__';
+          curStart = close + 2;
+        } else if (!rawOnly && bd === 1 && /^:elseif(?:::|\s+)([\s\S]+)$/i.test(inner)) {
+          branches.push({ cond: curCond, body: str.slice(curStart, openIdx) });
+          curCond = inner.replace(/^:elseif(?:::|\s+)/i, '');
+          curStart = close + 2;
         }
-        i += 1;
+        i = close + 2;
       }
       return null;
     };
 
     const evalBookCBS = (input, ctx = {}, depth = 0) => {
       let str = String(input ?? '');
-      if (!str || depth > 14 || !str.includes('{{')) return str;
-      const chatVars = ctx.vars || (ctx.vars = Object.create(null));
+      if (!str || depth > 24 || !str.includes('{{')) return str;
+      if (!ctx.vars) ctx.vars = Object.create(null);
+      else if (!ctx._varsNormalized) {
+        for (const [rk, rv] of Object.entries(ctx.vars)) {
+          if (rk.startsWith('$') && rk.length > 1) {
+            const bare = rk.slice(1);
+            if (!Object.prototype.hasOwnProperty.call(ctx.vars, bare)) ctx.vars[bare] = rv;
+          }
+        }
+        ctx._varsNormalized = true;
+      }
+      const chatVars = ctx.vars;
       const tempVars = ctx.tempVars || (ctx.tempVars = Object.create(null));
       const globalVars = ctx.globalVars || {};
+      const slots = ctx.slots || (ctx.slots = Object.create(null));
+      const functions = ctx.functions || (ctx.functions = Object.create(null));
       const preservedMacros = [];
 
       const evalSimple = (innerRaw) => {
@@ -3673,64 +3865,177 @@
           preservedMacros.push(`{{${assetM[1]}::${argVal}}}`);
           return tok;
         }
-        const parts = inner.split('::');
-        const cmd = String(parts[0] || '').trim().toLowerCase();
+        if (inner.startsWith('?')) return evalBookMathExpr(evalBookCBS(inner.slice(1), ctx, depth + 1));
+        const parts = splitBookCbsTopLevelArgs(inner);
+        let cmd = evalBookCBS(parts[0] || '', ctx, depth + 1).trim().toLowerCase();
+        let args = parts.slice(1).map(p => evalBookCBS(p, ctx, depth + 1));
+        if (parts.length === 1) {
+          const colonIdx = cmd.indexOf(':');
+          if (colonIdx > 0) {
+            args = [evalBookCBS(parts[0].slice(parts[0].indexOf(':') + 1), ctx, depth + 1)];
+            cmd = cmd.slice(0, colonIdx).trim();
+          }
+        }
+        const a0 = args[0] ?? '';
+        const a1 = args[1] ?? '';
+        const a2 = args[2] ?? '';
         if (cmd === 'user' || cmd === 'persona') return String(ctx.userName || 'User');
         if (cmd === 'char') return String(ctx.charName || 'Character');
         if (cmd === 'br' || cmd === 'newline') return '\n';
         if (cmd === 'blank' || cmd === 'comment' || cmd === 'hidden_key' || cmd === 'hiddenkey') return '';
-        if (cmd === 'chat_index') return String(ctx.chatIndex ?? 0);
-        if (cmd === 'lastmessageid') return String(ctx.lastMessageId ?? 0);
+        if (cmd === 'chat_index' || cmd === 'chatindex' || cmd === 'chat_id') return String(ctx.chatIndex ?? 0);
+        if (cmd === 'lastmessageid' || cmd === 'last_message_id') return String(ctx.lastMessageId ?? 0);
         if (cmd === 'is_first_msg' || cmd === 'isfirstmsg') return (ctx.chatIndex === -1 || ctx.chatIndex === 0) ? '1' : '0';
         if (cmd === 'is_last_msg' || cmd === 'islastmsg') return (ctx.chatIndex === ctx.lastMessageId) ? '1' : '0';
-        if (cmd === 'getvar' || cmd === 'getchatvar' || cmd === 'var') return String(chatVars[String(parts[1] ?? '').trim()] ?? '');
-        if (cmd === 'getglobalvar' || cmd === 'globalvar') return String(globalVars[String(parts[1] ?? '').trim()] ?? '');
-        if (cmd === 'setvar') { chatVars[String(parts[1] ?? '').trim()] = evalBookCBS(parts.slice(2).join('::'), ctx, depth + 1); return ''; }
-        if (cmd === 'gettempvar' || cmd === 'tempvar') return String(tempVars[String(parts[1] ?? '').trim()] ?? '');
-        if (cmd === 'settempvar') { tempVars[String(parts[1] ?? '').trim()] = evalBookCBS(parts.slice(2).join('::'), ctx, depth + 1); return ''; }
+        if (cmd === 'getvar' || cmd === 'getchatvar' || cmd === 'var') {
+          const k = a0.trim();
+          if (Object.prototype.hasOwnProperty.call(chatVars, k)) return String(chatVars[k] ?? 'null');
+          if (Object.prototype.hasOwnProperty.call(chatVars, `$${k}`)) return String(chatVars[`$${k}`] ?? 'null');
+          const gv = lookupBookGlobalVar(globalVars, k);
+          return gv !== undefined && gv !== null ? String(gv) : 'null';
+        }
+        if (cmd === 'getglobalvar' || cmd === 'globalvar' || cmd === 'toggle') {
+          const gv = lookupBookGlobalVar(globalVars, a0.trim());
+          return gv !== undefined && gv !== null ? String(gv) : 'null';
+        }
+        if (cmd === 'setvar') {
+          const k = a0.trim();
+          if (k) {
+            const val = args.slice(1).join('::');
+            chatVars[k] = val;
+            if (!k.startsWith('$')) chatVars[`$${k}`] = val;
+          }
+          return '';
+        }
+        if (cmd === 'gettempvar' || cmd === 'tempvar') return String(tempVars[a0.trim()] ?? '');
+        if (cmd === 'settempvar') { if (a0.trim()) tempVars[a0.trim()] = args.slice(1).join('::'); return ''; }
+        if (cmd === 'slot') {
+          const k = a0.trim();
+          if (k) return String(slots[k] ?? '');
+          const firstK = Object.keys(slots)[0];
+          return firstK ? String(slots[firstK] ?? '') : '';
+        }
+        if (cmd === 'arg') {
+          const idx = parseInt(a0.trim(), 10);
+          return (Number.isInteger(idx) && Array.isArray(ctx.callArgs) && idx >= 0 && idx < ctx.callArgs.length) ? String(ctx.callArgs[idx]) : '';
+        }
+        if (cmd === 'call') {
+          const fn = functions[a0.trim()];
+          if (!fn) return '';
+          const prevArgs = ctx.callArgs;
+          ctx.callArgs = args.slice(1);
+          const rendered = evalBookCBS(fn.data, ctx, depth + 1);
+          ctx.callArgs = prevArgs;
+          return rendered;
+        }
+        if (cmd === 'calc') return evalBookMathExpr(args.join('::'));
         if (cmd === 'assetlist' || cmd === 'char_assetlist') return JSON.stringify(Array.isArray(ctx.charAssetNames) ? ctx.charAssetNames : []);
         if (cmd === 'emotionlist') return JSON.stringify(Array.isArray(ctx.emotionNames) ? ctx.emotionNames : []);
         if (cmd === 'module_assetlist' || cmd === 'moduleassetlist') {
-          const ns = evalBookCBS(parts.slice(1).join('::'), ctx, depth + 1).trim().toLowerCase();
+          const ns = args.join('::').trim().toLowerCase();
           const mods = Array.isArray(ctx.enabledModules) ? ctx.enabledModules : [];
-          const out = [];
+          const outList = [];
           for (const m of mods) {
             if (ns && String(m?.namespace || m?.id || m?.name || '').trim().toLowerCase() !== ns) continue;
             for (const a of m?.assets || []) {
-              if (Array.isArray(a) && a[0]) out.push(String(a[0]));
-              else if (a && typeof a === 'object' && (a.name || a.key)) out.push(String(a.name || a.key));
+              if (Array.isArray(a) && a[0]) outList.push(String(a[0]));
+              else if (a && typeof a === 'object' && (a.name || a.key)) outList.push(String(a.name || a.key));
             }
           }
-          return JSON.stringify(out);
+          return JSON.stringify(outList);
         }
         if (cmd === 'includes' || cmd === 'contains') {
-          const hay = evalBookCBS(parts[1] || '', ctx, depth + 1);
-          const needle = evalBookCBS(parts.slice(2).join('::'), ctx, depth + 1);
-          if (cmd === 'includes' && hay.trim().startsWith('[')) {
-            try { const a = JSON.parse(hay); if (Array.isArray(a)) return a.some(x => String(x) === needle) ? '1' : '0'; } catch (_) {}
+          if (cmd === 'includes' && a0.trim().startsWith('[')) {
+            try { const a = JSON.parse(a0.trim()); if (Array.isArray(a)) return a.some(x => String(x) === a1) ? '1' : '0'; } catch (_) {}
           }
-          return hay.includes(needle) ? '1' : '0';
+          return a0.includes(a1) ? '1' : '0';
         }
-        if (cmd === 'startswith') return evalBookCBS(parts[1] || '', ctx, depth + 1).startsWith(evalBookCBS(parts.slice(2).join('::'), ctx, depth + 1)) ? '1' : '0';
-        if (cmd === 'endswith') return evalBookCBS(parts[1] || '', ctx, depth + 1).endsWith(evalBookCBS(parts.slice(2).join('::'), ctx, depth + 1)) ? '1' : '0';
-        if (cmd === 'replace') return evalBookCBS(parts[1] || '', ctx, depth + 1).split(evalBookCBS(parts[2] || '', ctx, depth + 1)).join(evalBookCBS(parts[3] || '', ctx, depth + 1));
-        if (cmd === 'split') return JSON.stringify(evalBookCBS(parts[1] || '', ctx, depth + 1).split(parts.length > 2 ? evalBookCBS(parts[2] || '', ctx, depth + 1) : ','));
+        if (cmd === 'startswith') return a0.startsWith(a1) ? '1' : '0';
+        if (cmd === 'endswith') return a0.endsWith(a1) ? '1' : '0';
+        if (cmd === 'replace') return a0.split(a1).join(a2);
+        if (cmd === 'index_of' || cmd === 'indexof') {
+          if (a0.trim().startsWith('[')) {
+            try { const a = JSON.parse(a0.trim()); if (Array.isArray(a)) return String(a.findIndex(x => String(x) === a1)); } catch (_) {}
+          }
+          return String(a0.indexOf(a1));
+        }
+        if (cmd === 'substr' || cmd === 'substring' || cmd === 'slice') {
+          const chars = Array.from(a0);
+          const s = Math.trunc(parseBookCbsNum(a1) ?? 0);
+          const e = args.length > 2 ? Math.trunc(parseBookCbsNum(a2) ?? chars.length) : chars.length;
+          return (cmd === 'slice' ? chars.slice(s, args.length > 2 ? e : undefined) : (cmd === 'substring' ? chars.slice(Math.min(Math.max(0, s), Math.max(0, e)), Math.max(Math.max(0, s), Math.max(0, e))) : chars.slice(Math.max(0, s), args.length > 2 ? Math.max(0, e) : undefined))).join('');
+        }
+        if (cmd === 'split') return JSON.stringify(a0.split(args.length > 1 ? a1 : ','));
         if (cmd === 'join') {
-          const rawArr = evalBookCBS(parts[1] || '', ctx, depth + 1).trim();
-          const sep = parts.length > 2 ? evalBookCBS(parts[2] || '', ctx, depth + 1) : ',';
-          try { const a = JSON.parse(rawArr); if (Array.isArray(a)) return a.join(sep); } catch (_) {}
-          return rawArr;
+          const rawArr = a0.trim();
+          const sep = args.length > 1 ? a1 : ',';
+          try { const a = JSON.parse(rawArr); if (Array.isArray(a)) return a.map(String).join(sep); } catch (_) {}
+          return rawArr ? rawArr.split('§').join(sep) : '';
         }
-        if (cmd === 'equal') return String(evalBookCBS(parts[1] || '', ctx, depth + 1) === evalBookCBS(parts[2] || '', ctx, depth + 1));
-        if (cmd === 'not_equal') return String(evalBookCBS(parts[1] || '', ctx, depth + 1) !== evalBookCBS(parts[2] || '', ctx, depth + 1));
-        if (cmd === 'greater_equal') return String(Number(evalBookCBS(parts[1] || '0', ctx, depth + 1)) >= Number(evalBookCBS(parts[2] || '0', ctx, depth + 1)));
-        if (cmd === 'less_equal') return String(Number(evalBookCBS(parts[1] || '0', ctx, depth + 1)) <= Number(evalBookCBS(parts[2] || '0', ctx, depth + 1)));
-        if (cmd === 'and') return String(parts.slice(1).every(p => evalBookWhenCond(p, ctx, depth)));
-        if (cmd === 'or') return String(parts.slice(1).some(p => evalBookWhenCond(p, ctx, depth)));
-        if (cmd === 'not') return String(!evalBookWhenCond(parts[1] || '', ctx, depth));
-        if (cmd === 'trim') return evalBookCBS(parts[1] || '', ctx, depth + 1).trim();
-        if (cmd === 'lower' || cmd === 'lowercase') return evalBookCBS(parts[1] || '', ctx, depth + 1).toLowerCase();
-        if (cmd === 'upper' || cmd === 'uppercase') return evalBookCBS(parts[1] || '', ctx, depth + 1).toUpperCase();
+        if (cmd === 'array_element' || cmd === 'arrayelement') {
+          try {
+            const arr = JSON.parse(a0.trim());
+            if (Array.isArray(arr)) {
+              const idx = Math.trunc(parseBookCbsNum(a1) ?? 0);
+              const ri = idx < 0 ? arr.length + idx : idx;
+              return (ri >= 0 && ri < arr.length && arr[ri] !== undefined && arr[ri] !== null) ? String(arr[ri]) : '';
+            }
+          } catch (_) {}
+          return '';
+        }
+        if (cmd === 'array_length' || cmd === 'arraylength' || cmd === 'length') {
+          try { const arr = JSON.parse(a0.trim()); if (Array.isArray(arr)) return String(arr.length); } catch (_) {}
+          return cmd === 'length' ? String(Array.from(a0).length) : '0';
+        }
+        if (cmd === 'dictelement' || cmd === 'dict_element' || cmd === 'object_element' || cmd === 'objectelement') {
+          try {
+            const obj = JSON.parse(a0.trim());
+            if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+              const v = obj[a1];
+              return v !== undefined && v !== null ? String(v) : '';
+            }
+          } catch (_) {}
+          return '';
+        }
+        if (cmd === 'equal' || cmd === 'eq' || cmd === '==') {
+          const n0 = parseBookCbsNum(a0); const n1 = parseBookCbsNum(a1);
+          return (a0 === a1 || (cmd !== 'equal' && n0 !== null && n1 !== null && n0 === n1)) ? '1' : '0';
+        }
+        if (cmd === 'notequal' || cmd === 'not_equal' || cmd === 'neq' || cmd === '!=') {
+          const n0 = parseBookCbsNum(a0); const n1 = parseBookCbsNum(a1);
+          return (a0 !== a1 && !(cmd !== 'notequal' && cmd !== 'not_equal' && n0 !== null && n1 !== null && n0 === n1)) ? '1' : '0';
+        }
+        if (cmd === 'greater' || cmd === 'gt' || cmd === 'greaterthan' || cmd === 'greater_than' || cmd === '>') {
+          const n0 = parseBookCbsNum(a0); const n1 = parseBookCbsNum(a1);
+          return (n0 !== null && n1 !== null && n0 > n1) ? '1' : '0';
+        }
+        if (cmd === 'less' || cmd === 'lt' || cmd === 'lessthan' || cmd === 'less_than' || cmd === '<') {
+          const n0 = parseBookCbsNum(a0); const n1 = parseBookCbsNum(a1);
+          return (n0 !== null && n1 !== null && n0 < n1) ? '1' : '0';
+        }
+        if (cmd === 'greater_equal' || cmd === 'greaterequal' || cmd === 'gte' || cmd === 'greaterthanequal' || cmd === 'greater_than_equal' || cmd === '>=') {
+          const n0 = parseBookCbsNum(a0); const n1 = parseBookCbsNum(a1);
+          return (n0 !== null && n1 !== null && n0 >= n1) ? '1' : '0';
+        }
+        if (cmd === 'less_equal' || cmd === 'lessequal' || cmd === 'lte' || cmd === 'lessthanequal' || cmd === 'less_than_equal' || cmd === '<=') {
+          const n0 = parseBookCbsNum(a0); const n1 = parseBookCbsNum(a1);
+          return (n0 !== null && n1 !== null && n0 <= n1) ? '1' : '0';
+        }
+        if (cmd === 'any' || cmd === 'or') return args.some(isBookCbsTruthy) ? '1' : '0';
+        if (cmd === 'all' || cmd === 'and') return (args.length > 0 && args.every(isBookCbsTruthy)) ? '1' : '0';
+        if (cmd === 'not') return isBookCbsTruthy(a0) ? '0' : '1';
+        if (cmd === 'trim') return args.join('::').trim();
+        if (cmd === 'lower' || cmd === 'lowercase') return args.join('::').toLowerCase();
+        if (cmd === 'upper' || cmd === 'uppercase') return args.join('::').toUpperCase();
+        if (cmd === 'capitalize') { const s = args.join('::'); return s ? s[0].toUpperCase() + s.slice(1) : ''; }
+        if (cmd === 'abs') return formatBookCbsNum(Math.abs(parseBookCbsNum(a0) ?? 0));
+        if (cmd === 'round') return formatBookCbsNum(Math.round(parseBookCbsNum(a0) ?? 0));
+        if (cmd === 'floor') return formatBookCbsNum(Math.floor(parseBookCbsNum(a0) ?? 0));
+        if (cmd === 'ceil') return formatBookCbsNum(Math.ceil(parseBookCbsNum(a0) ?? 0));
+        if (cmd === 'rem' || cmd === 'mod') { const l = parseBookCbsNum(a0) ?? 0; const r = parseBookCbsNum(a1) ?? 0; return r === 0 ? '0' : formatBookCbsNum(l % r); }
+        if (cmd === 'min') { const nums = args.map(parseBookCbsNum).filter(n => n !== null); return nums.length ? formatBookCbsNum(Math.min(...nums)) : '0'; }
+        if (cmd === 'max') { const nums = args.map(parseBookCbsNum).filter(n => n !== null); return nums.length ? formatBookCbsNum(Math.max(...nums)) : '0'; }
+        if (cmd === 'sum') return formatBookCbsNum(args.reduce((acc, x) => acc + (parseBookCbsNum(x) ?? 0), 0));
         return `{{${inner}}}`;
       };
 
@@ -3742,33 +4047,128 @@
           break;
         }
         out += str.slice(i, openAt);
-        let bd = 1;
-        let p = openAt + 2;
-        while (p < str.length && bd > 0) {
-          if (str[p] === '{' && str[p + 1] === '{') { bd += 1; p += 2; }
-          else if (str[p] === '}' && str[p + 1] === '}') { bd -= 1; if (bd === 0) break; p += 2; }
-          else p += 1;
-        }
-        if (bd !== 0) {
+        const p = findBookCbsClose(str, openAt);
+        if (p < 0) {
           out += str.slice(openAt);
           break;
         }
         const rawInner = str.slice(openAt + 2, p);
-        const bm = /^\s*#(if_pure|if|when)(?:::|\s+)([\s\S]*)$/i.exec(rawInner);
+        const trimmed = rawInner.trim();
+
+        if (trimmed.startsWith('//')) {
+          i = p + 2;
+          continue;
+        }
+
+        if (/^#escape(?:::|\s|$)/i.test(trimmed)) {
+          const parsed = parseBookBlockBranches(str, p + 2, true);
+          if (parsed) {
+            out += parsed.branches[0]?.body || '';
+            i = parsed.endPos;
+            continue;
+          }
+        }
+        if (/^#(?:pure_display|puredisplay|pure)(?:::|\s|$)/i.test(trimmed)) {
+          const parsed = parseBookBlockBranches(str, p + 2, true);
+          if (parsed) {
+            out += evalBookCBS(parsed.branches[0]?.body || '', ctx, depth + 1);
+            i = parsed.endPos;
+            continue;
+          }
+        }
+        const funcM = /^#func(?:::|\s+)([\s\S]+)$/i.exec(trimmed);
+        if (funcM) {
+          const parsed = parseBookBlockBranches(str, p + 2, true);
+          if (parsed) {
+            const toks = funcM[1].split('::').flatMap(c => c.trim().split(/\s+/)).filter(Boolean);
+            if (toks[0]) functions[toks[0]] = { data: (parsed.branches[0]?.body || '').trim(), params: toks.slice(1) };
+            i = parsed.endPos;
+            continue;
+          }
+        }
+        const eachM = /^#each(?:::|\s+)([\s\S]+)$/i.exec(trimmed);
+        if (eachM) {
+          const parsed = parseBookBlockBranches(str, p + 2, true);
+          if (parsed) {
+            const eachArg = eachM[1].trim();
+            const topParts = splitBookCbsTopLevelArgs(eachArg);
+            let iterExpr = eachArg;
+            let slotName = '';
+            if (topParts.length >= 2) {
+              iterExpr = topParts.slice(0, -1).join('::').trim();
+              slotName = topParts[topParts.length - 1].trim();
+            } else {
+              let bd = 0; let wsStart = -1; let wsEnd = 0;
+              for (let k = 0; k < eachArg.length;) {
+                if (eachArg[k] === '{' && eachArg[k + 1] === '{') { bd += 1; k += 2; continue; }
+                if (eachArg[k] === '}' && eachArg[k + 1] === '}') { bd = Math.max(0, bd - 1); k += 2; continue; }
+                if (bd === 0 && /\s/.test(eachArg[k])) {
+                  const s = k;
+                  while (k < eachArg.length && /\s/.test(eachArg[k])) k += 1;
+                  if (k < eachArg.length) { wsStart = s; wsEnd = k; }
+                  continue;
+                }
+                k += 1;
+              }
+              if (wsStart >= 0) {
+                iterExpr = eachArg.slice(0, wsStart).trim();
+                slotName = eachArg.slice(wsEnd).trim();
+              }
+            }
+            const rawList = evalBookCBS(iterExpr, ctx, depth + 1).trim();
+            let items = [];
+            if (rawList.startsWith('[')) {
+              try { const a = JSON.parse(rawList); if (Array.isArray(a)) items = a.map(x => String(x ?? '')); } catch (_) {}
+            } else if (/^-?\d+$/.test(rawList)) {
+              const n = Number(rawList);
+              if (n >= 0 && n <= 5000) items = Array.from({ length: n + 1 }, (_, idx) => String(idx));
+            } else if (rawList) {
+              items = rawList.split('::').filter(Boolean);
+            }
+            const tpl = (parsed.branches[0]?.body || '').replace(/^\r?\n/, '');
+            const prevSlot = slotName ? slots[slotName] : undefined;
+            let chunk = '';
+            for (const item of items.slice(0, 2000)) {
+              if (slotName) slots[slotName] = item;
+              const rendered = evalBookCBS(tpl, ctx, depth + 1);
+              if (rendered.trim()) chunk += rendered;
+            }
+            if (slotName) {
+              if (prevSlot === undefined) delete slots[slotName];
+              else slots[slotName] = prevSlot;
+            }
+            out += chunk;
+            i = parsed.endPos;
+            continue;
+          }
+        }
+        const bm = /^\s*#(if_pure|if|when)(?:::|\s*)([\s\S]*)$/i.exec(rawInner);
         if (bm) {
           const parsed = parseBookBlockBranches(str, p + 2, false);
           if (parsed) {
+            const tagType = bm[1].toLowerCase();
             const firstCond = bm[2];
             let chosen = '';
+            let keepNl = false;
             for (let bi = 0; bi < parsed.branches.length; bi += 1) {
               const br = parsed.branches[bi];
               const condExpr = bi === 0 ? firstCond : br.cond;
-              if (condExpr === '__ELSE__' || evalBookWhenCond(condExpr, ctx, depth)) {
+              if (condExpr === '__ELSE__') {
+                chosen = br.body;
+                break;
+              }
+              if (tagType === 'when') {
+                const wr = evalBookWhenDetail(condExpr, ctx, depth);
+                if (wr.matched) { chosen = br.body; keepNl = wr.keep; break; }
+              } else if (isBookCbsTruthy(evalBookCBS(condExpr, ctx, depth + 1))) {
                 chosen = br.body;
                 break;
               }
             }
-            if (chosen) out += evalBookCBS(chosen, ctx, depth + 1).replace(/^\r?\n|\r?\n$/g, '');
+            if (chosen) {
+              const rendered = evalBookCBS(chosen, ctx, depth + 1);
+              out += keepNl ? rendered : rendered.replace(/^\r?\n|\r?\n$/g, '');
+            }
             i = parsed.endPos;
             continue;
           }
@@ -3788,7 +4188,7 @@
       const scripts = ctx?.displayScripts || [];
       if (!scripts.length) return out;
       for (const sc of scripts) {
-        if (!sc || !sc.in) continue;
+        if (!sc || !sc.in || String(sc.out ?? '').startsWith('@@')) continue;
         const rawFlag = sc.ableFlag && sc.flag ? String(sc.flag) : '';
         const hasCbs = rawFlag.includes('<cbs>');
         const noEndNl = rawFlag.includes('<no_end_nl>');
@@ -3875,7 +4275,7 @@
       const emotionNames = (Array.isArray(charObj?.emotionImages) ? charObj.emotionImages : [])
         .map(a => (Array.isArray(a) ? a[0] : (a?.name || a?.key || '')))
         .filter(Boolean);
-      const baseVars = (chatObj?.scriptstate && typeof chatObj.scriptstate === 'object') ? { ...chatObj.scriptstate } : Object.create(null);
+      const baseVars = normalizeBookScriptVars(chatObj?.scriptstate);
       const globalVars = (db?.globalChatVariables && typeof db.globalChatVariables === 'object') ? db.globalChatVariables : {};
       const messages = rawMsgs
         .map((m, idx) => ({
@@ -4665,6 +5065,7 @@
 
     syncBookReaderAppearance = async (rebuildColumns = true) => {
       if (!bookState?.el) return;
+      await syncWebFonts();
       const root = bookState.el;
       const paper = resolveEffectiveBookPaper();
       bookState.paper = paper;
@@ -4851,6 +5252,7 @@
         };
       }
 
+      await syncWebFonts([resolveEffectiveBookFont()]);
       const wrap = doc.createElement('div');
       wrap.id = BOOK_OVERLAY_ID;
       wrap.setAttribute('role', 'dialog');
@@ -5165,10 +5567,11 @@
               </select>
             </div>
             <div class="ts-field" data-ts-live-item="1">
-              <div class="ts-field-lbl"><span>기본 시스템 글꼴</span></div>
+              <div class="ts-field-lbl"><span>본문 글꼴 (웹폰트 자동 적용)</span></div>
               <select class="ext-app-select" data-ext-change="ts-field" data-path="theme.fontFamily">
                 ${Object.entries(FONT_STACKS).map(([k, f]) => `<option value="${k}"${t.fontFamily === k ? ' selected' : ''}>${escHtml(f.label)}</option>`).join('')}
               </select>
+              <div class="ts-font-preview" data-ts-font-preview="1" style="font-family:${escHtml((FONT_STACKS[t.fontFamily] || FONT_STACKS.inherit).css)}">가나다라 · “대사와 서술이 이 글꼴로 표시됩니다.” 1234</div>
             </div>
             ${rangeGaugeHtml({ label: '본문 최대 너비', action: 'ts-field', path: 'theme.chatMaxWidth', min: 580, max: 1160, step: 20, value: t.chatMaxWidth, unit: 'px', liveItem: true })}
             ${rangeGaugeHtml({ label: '글자 크기', action: 'ts-field', path: 'theme.fontSize', min: 13, max: 21, step: 1, value: t.fontSize, unit: 'px', liveItem: true })}
@@ -5230,18 +5633,16 @@
           </div>
         </div>
         <div class="ext-app-card">
-          <h4>🎛️ 플로팅 바 · 깜빡임 완화</h4>
-          ${switchRowHtml('상단 드래그·자동 최소화 미니 바 표시', useDockWidget() ? 'LIBRA 대시보드(🎛)에 빠른 스텔스·집중·두 쪽 보기·테마 위젯을 표시합니다. (구버전 본체에서는 상단 미니 바로 표시)' : '화면 상단에 빠른 스텔스/집중/두 쪽 보기/테마 전환 미니 바를 띄웁니다.', 'ts-field', 'layout.showFloatingTopBar', l.showFloatingTopBar)}
+          <h4>🎛️ LIBRA 플로팅바 위젯 · 깜빡임 완화</h4>
+          ${switchRowHtml('LIBRA 플로팅바 테마 위젯 표시', 'LIBRA 본체 플로팅바 대시보드(🎛)에 빠른 스텔스·집중·두 쪽 보기·테마 위젯을 표시합니다.', 'ts-field', 'layout.showFloatingTopBar', l.showFloatingTopBar)}
           ${switchRowHtml('다시 그릴 때 높이 고정', 'RisuAI가 메시지를 다시 그리는 동안 높이를 잠시 고정해 스크롤 튐과 깜빡임을 줄입니다.', 'ts-field', 'antiFlicker.enabled', a.enabled)}
           <div class="ts-grid" style="margin-top:12px">
-            ${rangeGaugeHtml({ label: '미니 바 자동 최소화 대기 (초)', action: 'ts-field', path: 'layout.autoMinimizeSec', min: 2, max: 15, step: 1, value: l.autoMinimizeSec, unit: '초' })}
             ${rangeGaugeHtml({ label: '높이 고정 시간 (밀리초)', action: 'ts-field', path: 'antiFlicker.lockMs', min: 350, max: 2400, step: 50, value: a.lockMs, unit: 'ms' })}
           </div>
         </div>
         <div class="ext-app-card">
           <h4>🛠️ 초기화 및 권한</h4>
           <div class="ts-actions" style="margin-top:0">
-            <button type="button" class="ext-app-btn" data-ext-action="ts-reset-pos">상단 바 위치 초기화</button>
             <button type="button" class="ext-app-btn danger" data-ext-action="ts-reset" data-ext-confirm="테마 프리셋, 레이아웃·글꼴, 스텔스 설정을 모두 RisuAI 원본 상태로 되돌립니다. 지금 설정은 남지 않습니다." data-ext-confirm-label="원본으로 되돌리기">기본값(원본) 복원</button>
             ${!domPermissionGranted ? '<button type="button" class="ext-app-btn primary" data-ext-action="ts-req-perm">화면 접근 허용</button>' : ''}
           </div>
@@ -5271,7 +5672,6 @@
         case 'layout.bookPaper': if (['auto', 'sepia', 'night', 'theme'].includes(String(rawValue))) config.layout.bookPaper = String(rawValue); break;
         case 'layout.bookFont': if (rawValue === 'auto' || FONT_STACKS[rawValue]) config.layout.bookFont = String(rawValue); break;
         case 'layout.showFloatingTopBar': config.layout.showFloatingTopBar = bool; break;
-        case 'layout.autoMinimizeSec': if (Number.isFinite(num)) config.layout.autoMinimizeSec = Math.max(2, Math.min(30, num)); break;
         case 'stealth.enabled':
           config.stealth.mode = bool ? 'hide' : 'off';
           config.stealth.hideSidebarAvatars = bool;
@@ -5433,6 +5833,7 @@
       getBadge: () => PRESETS[config.theme.preset]?.label || 'Theme',
       render: async () => {
         scheduleBindStyleLivePeek();
+        void syncWebFonts();
         const curPreset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
         // Stealth state is shown once, on its toggle; the full reset sits in the 스텔스 · 편의 tab.
         const headerBadges = [
@@ -5469,6 +5870,13 @@
           await syncQuickSettingsToCore();
           if (pathStr.startsWith('antiFlicker.') || pathStr === 'stealth.scanBotStyles') await setupAntiFlickerEngine();
           if (LIVE_PEEK_PATHS.has(pathStr)) {
+            if (pathStr === 'theme.fontFamily') {
+              await syncWebFonts();
+              try {
+                const prevEl = pluginDoc()?.querySelector?.('[data-ts-font-preview="1"]');
+                if (prevEl?.style) prevEl.style.fontFamily = (FONT_STACKS[config.theme.fontFamily] || FONT_STACKS.inherit).css;
+              } catch (_) {}
+            }
             await upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
             await syncTopBar();
             await syncBookReaderAppearance(false);
@@ -5503,12 +5911,6 @@
           const r = await openBookReader();
           return r?.ok ? { ok: true, refresh: false } : { ok: false, refresh: false, toast: '두 쪽 보기 뷰어를 열지 못했습니다.' };
         }
-        if (action === 'ts-reset-pos') {
-          config.layout.topBarPos = null;
-          await saveConfig();
-          await syncTopBar();
-          return { ok: true, toast: '📍 상단 미니 바 위치를 초기화했습니다.' };
-        }
         if (action === 'ts-reset') {
           await resetToOriginal();
           return { ok: true, toast: '🔄 RisuAI 원본 기본값으로 복원했습니다.' };
@@ -5516,7 +5918,6 @@
         if (action === 'ts-req-perm') {
           rootDoc = null;
           await ensureRootDocument();
-          await setupDragDocumentListeners();
           await setupAntiFlickerEngine();
           await applyAll();
           return { ok: true, toast: domPermissionGranted ? '✅ RisuAI 화면 접근이 허용되었습니다.' : '⚠️ RisuAI 화면 접근이 허용되지 않았습니다.' };
@@ -5533,7 +5934,7 @@
         domAccess: domPermissionGranted,
         presetValid: Boolean(PRESETS[config.theme.preset]),
         cssBuilt: config.theme.preset === 'original' || buildLayoutAndThemeCSS().length > 0,
-        topBarActive: Boolean(!config.layout.showFloatingTopBar || PRESETS[config.theme.preset]?.useNativeDefault || mountedTopBarEl || Boolean(unregisterThemeWidget)),
+        topBarActive: Boolean(!config.layout.showFloatingTopBar || PRESETS[config.theme.preset]?.useNativeDefault || Boolean(unregisterThemeWidget)),
       },
     });
 
@@ -5579,13 +5980,16 @@
         chatName: bookState.chatName,
         messageCount: bookState.messageCount,
       } : { open: false }),
+      evalBookCBS,
+      normalizeBookScriptVars,
+      collectBookDisplayScripts,
+      applyBookDisplayRegex,
       selfCheck,
     });
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_ThemeStudioAPI = apiPublic;
 
     const cleanup = async () => {
       stopped = true;
-      clearAutoMinimize();
       exitLivePeek();
       if (peekState.flushTimer) { clearTimeout(peekState.flushTimer); peekState.flushTimer = null; }
       if (peekState.docUpHandler) {
@@ -5598,10 +6002,6 @@
         peekState.docCancelHandler = null;
       }
       await closeBookReader();
-      if (statusFallbackTimer) {
-        clearTimeout(statusFallbackTimer);
-        statusFallbackTimer = null;
-      }
       if (stealthScanTimer) {
         clearTimeout(stealthScanTimer);
         stealthScanTimer = null;
@@ -5615,24 +6015,18 @@
         reapplyDebounceTimer = null;
       }
       await Promise.all([
-        removeTopBar(),
         upsertStyleTag('anti-flicker', ''),
         upsertStyleTag('theme-layout-stealth', ''),
+        upsertStyleTag('webfonts', ''),
         upsertStyleTag('stealth-dynamic', ''),
         releaseMessageHeightLocks(),
       ]);
+      lastRootWebFontCss = '';
+      try { pluginDoc()?.getElementById?.(PLUGIN_WEBFONT_STYLE_ID)?.remove?.(); } catch (_) {}
       if (rootDoc) {
         if (pointerListenerId && typeof rootDoc.removeEventListener === 'function') {
           try { await rootDoc.removeEventListener('pointerdown', pointerListenerId); } catch (_) {}
           pointerListenerId = null;
-        }
-        if (docMoveListenerId && typeof rootDoc.removeEventListener === 'function') {
-          try { await rootDoc.removeEventListener('pointermove', docMoveListenerId); } catch (_) {}
-          docMoveListenerId = null;
-        }
-        if (docUpListenerId && typeof rootDoc.removeEventListener === 'function') {
-          try { await rootDoc.removeEventListener('pointerup', docUpListenerId); } catch (_) {}
-          docUpListenerId = null;
         }
       }
       if (mutationObserver && typeof mutationObserver.disconnect === 'function') {
@@ -5669,16 +6063,7 @@
 
     const unsubStatus = sdk.onStatus?.((st) => {
       if (!configLoaded || stopped) return;
-      if (statusFallbackTimer) { clearTimeout(statusFallbackTimer); statusFallbackTimer = null; }
-      if (st?.connected) {
-        void syncTopBar();
-      } else {
-        // Defer disconnect fallback past own-plugin unload so stop() never flashes a standalone top bar.
-        statusFallbackTimer = setTimeout(() => {
-          statusFallbackTimer = null;
-          if (!stopped && configLoaded) void syncTopBar();
-        }, 50);
-      }
+      if (st?.connected) void syncTopBar();
     });
 
     unregisterStealthDock = sdk.ui.registerDockButton?.({
@@ -5721,7 +6106,6 @@
         try { await api.requestPluginPermission('mainDom'); } catch (_) {}
       }
       await ensureRootDocument();
-      if (!useDockWidget()) await setupDragDocumentListeners();
       await setupAntiFlickerEngine();
       await applyAll();
       await syncQuickSettingsToCore();

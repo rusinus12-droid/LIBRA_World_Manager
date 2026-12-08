@@ -36,9 +36,9 @@
       const HOOK_NAMES = ['contributePrompt', 'onTurnAnalyzed', 'onEpisodeConsolidated', 'onChatCopied', 'onChatBranched', 'onColdStart', 'onReanalyze', 'onTurnReverted', 'onSelfCheck', 'onSettingsChanged', 'selfCheck'];
       const LIFECYCLE_HOOKS = { 'chat-copied': 'onChatCopied', 'chat-branched': 'onChatBranched', 'cold-start': 'onColdStart', reanalyze: 'onReanalyze', 'turn-reverted': 'onTurnReverted', 'self-check': 'onSelfCheck' };
       /*<app-shell-css>*/const APP_SHELL_CSS = `
-  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.72);backdrop-filter:blur(6px);font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
+  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.80);contain:layout style;font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
   .libra-ext-app-overlay *{box-sizing:border-box}
-  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.55)}
+  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;contain:layout style;box-shadow:0 24px 70px rgba(0,0,0,.55)}
   .ext-app-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid #232836;background:linear-gradient(90deg,color-mix(in srgb,var(--ext-accent) 14%,transparent),transparent 60%)}
   .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
   .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
@@ -100,10 +100,10 @@
   .ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
   .ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
   .ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
-  .ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+  .ext-live-bar i{position:absolute;top:0;bottom:0;left:0;width:34%;border-radius:3px;background:var(--ext-accent);will-change:transform;animation:ext-live-slide 1.4s ease-in-out infinite}
   @keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
-  @keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
-  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
+  @keyframes ext-live-slide{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
+  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{transform:none;width:100%;opacity:.5}}
   .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
   .ext-app-toast.is-on{opacity:1}
   .ext-app-btn.danger{color:#f3a7a7;border-color:#5b2d35}.ext-app-btn.danger:hover{background:#26161b}
@@ -440,7 +440,49 @@
 
           // ── App shell rendered inside this plugin's own container ──
           const appShell = (() => {
-              const OVERLAY_ID = `libra-link-app-${extId.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+              const safeExtSlug = extId.replace(/[^a-zA-Z0-9_-]+/g, '-');
+              const OVERLAY_ID = `libra-link-app-${safeExtSlug}`;
+              const APP_STYLE_ID = 'libra-app-shell-style';
+              const EXT_STYLE_ID = `libra-ext-style-${safeExtSlug}`;
+              const ensureAppShellStyle = (doc) => {
+                  if (!doc?.createElement) return null;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return null;
+                  let st = doc.getElementById?.(APP_STYLE_ID) || null;
+                  if (!st) {
+                      st = doc.createElement('style');
+                      st.id = APP_STYLE_ID;
+                      st.textContent = APP_SHELL_CSS;
+                      host.appendChild(st);
+                  } else if (st.textContent !== APP_SHELL_CSS) {
+                      st.textContent = APP_SHELL_CSS;
+                  }
+                  return st;
+              };
+              const hoistExtStyles = (doc, html) => {
+                  const src = String(html || '');
+                  if (!doc?.createElement || !/<style\b/i.test(src)) return src;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return src;
+                  const cssParts = [];
+                  const stripped = src.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, css) => {
+                      if (css && css.trim()) cssParts.push(css);
+                      return '';
+                  });
+                  const nextCss = cssParts.join('\n');
+                  if (nextCss) {
+                      let st = doc.getElementById?.(EXT_STYLE_ID) || null;
+                      if (!st) {
+                          st = doc.createElement('style');
+                          st.id = EXT_STYLE_ID;
+                          st.textContent = nextCss;
+                          host.appendChild(st);
+                      } else if (st.textContent !== nextCss) {
+                          st.textContent = nextCss;
+                      }
+                  }
+                  return stripped;
+              };
               // Shell features (same as the core's in-realm overlay):
               //   view.headerActions: [{ action, label, active, primary, title, data }] → buttons in the top bar
               //   view.flush: body without padding (the app lays out its own scrolling panes)
@@ -584,8 +626,11 @@
                   aiActivity.clearStale();
                   const hasSettings = hasSettingsPage();
                   const settingsOpen = hasSettings && Boolean(appState.settingsOpen);
-                  const pageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
-                  el.innerHTML = `<style>${APP_SHELL_CSS}</style>
+                  const rawPageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
+                  const doc = el.ownerDocument || getDoc();
+                  ensureAppShellStyle(doc);
+                  const pageBody = hoistExtStyles(doc, rawPageBody);
+                  el.innerHTML = `
                       <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                           <div class="ext-app-hdr">
                               <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
@@ -730,6 +775,7 @@
                   };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
                   appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set(), settingsOpen: ctx?.tab === '@settings' && hasSettingsPage() };
+                  ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
@@ -1124,28 +1170,45 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.output.guard';
-  const PLUGIN_VERSION = '1.1.1';
+  const PLUGIN_VERSION = '1.2.0';
   const OG_CSS = `
     .og-wrap{display:flex;flex-direction:column;gap:12px}
-    .og-area{width:100%;min-height:80px;padding:8px 10px;border-radius:9px;border:1px solid #2e3545;background:#0c0f15;color:#e8eaf0;font:inherit;font-size:13px;resize:vertical}
-    .og-pre{background:#0c0f15;border:1px solid #232836;border-radius:10px;padding:10px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;color:#cfd5e3}
-    .og-item{background:#0c0f15;border:1px solid #232836;border-radius:10px;padding:9px 11px;font-size:12.5px}
-    .og-switch{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px dashed #232836;font-size:13px}
-    .og-switch:last-child{border-bottom:0}
-    .og-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
-    .og-kpi{background:#0c0f15;border:1px solid #232836;border-radius:11px;padding:10px 12px;display:flex;flex-direction:column;gap:2px}
+    .og-area{width:100%;min-height:90px;padding:10px 12px;border-radius:11px;border:1px solid #2e3545;background:#0b0e15;color:#e8eaf0;font:inherit;font-size:13px;line-height:1.5;resize:vertical;outline:none}
+    .og-area:focus,.og-inp:focus{border-color:#49d29b}
+    .og-inp{flex:1;min-width:140px;padding:7px 11px;border-radius:9px;border:1px solid #2e3545;background:#0b0e15;color:#e8eaf0;font:inherit;font-size:12.5px;outline:none}
+    .og-pre{background:#0b0e15;border:1px solid #232836;border-radius:10px;padding:10px 12px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;color:#cfd5e3}
+    .og-item{background:#0c1018;border:1px solid #232a38;border-left:3px solid #334155;border-radius:11px;padding:10px 12px;font-size:12.5px}
+    .og-item.has-fix{border-left-color:#49d29b}.og-item.has-warn{border-left-color:#f1c25b}
+    .og-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:9px}
+    .og-kpi{background:linear-gradient(160deg,#121722,#0c1018);border:1px solid #242b3a;border-radius:12px;padding:11px 13px;display:flex;flex-direction:column;gap:3px}
     .og-kpi span{font-size:11.5px;color:#9aa2b3;font-weight:700}
-    .og-kpi b{font-size:22px;line-height:1.15;color:#e8eaf0}.og-kpi b small{font-size:12px;color:#9aa2b3;margin-left:2px;font-weight:600}
+    .og-kpi b{font-size:22px;line-height:1.15;color:#e8eaf0;font-variant-numeric:tabular-nums}.og-kpi b small{font-size:12px;color:#9aa2b3;margin-left:2px;font-weight:600}
     .og-kpi em{font-style:normal;font-size:11px;color:#8a92a3}
-    .og-kpi.is-warn{border-color:#6b5a2a}.og-kpi.is-warn b{color:#f1c25b}
-    .og-kpi.is-bad{border-color:#6b2f37}.og-kpi.is-bad b{color:#ff7b86}
+    .og-kpi.is-warn{border-color:#6b5a2a;background:linear-gradient(160deg,rgba(241,194,91,.09),#0c1018)}.og-kpi.is-warn b{color:#f1c25b}
+    .og-kpi.is-bad{border-color:#6b2f37;background:linear-gradient(160deg,rgba(255,123,134,.11),#0c1018)}.og-kpi.is-bad b{color:#ff7b86}
     .og-kpi.is-ok b{color:#49d29b}
+    .og-guards{display:flex;flex-wrap:wrap;gap:6px}
+    .og-gbtn{appearance:none;display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;border:1px solid #2a3142;background:#101520;color:#8e97aa;font:inherit;font-size:12px;font-weight:650;cursor:pointer;transition:border-color .15s,background .15s,color .15s}
+    .og-gbtn i{width:7px;height:7px;border-radius:50%;background:#475569;display:inline-block}
+    .og-gbtn.is-on{border-color:rgba(73,210,155,.5);background:rgba(73,210,155,.11);color:#c9f3e2}
+    .og-gbtn.is-on i{background:#49d29b}
+    .og-card-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+    .og-card-hd h4{margin:0!important}
+    .og-src{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid #2e3545;background:#101520;color:#9aa2b3}
+    .og-src.is-ec{border-color:rgba(73,210,155,.55);background:rgba(73,210,155,.12);color:#86efc5}
+    .og-src.is-mem{border-color:rgba(134,163,255,.45);background:rgba(134,163,255,.12);color:#b8cbff}
+    .og-meter{display:grid;grid-template-columns:repeat(10,1fr);gap:3px;margin:2px 0 10px}
+    .og-meter i{height:6px;border-radius:3px;background:#1c2230;display:block}
+    .og-meter i.is-on{background:#49d29b}.og-meter.is-warn i.is-on{background:#f1c25b}.og-meter.is-bad i.is-on{background:#ff7b86}
     .og-when{font-size:11.5px;color:#9aa2b3;font-weight:700;margin-bottom:4px}
-    .og-fix,.og-warn{font-size:12.5px;line-height:1.5}
+    .og-fix,.og-warn{font-size:12.5px;line-height:1.55}
     .og-fix b{color:#49d29b;font-weight:700}
     .og-warn{color:#f1c25b}
     .og-log{display:flex;flex-direction:column;gap:8px}
     .og-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+    .og-name-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid #2d3546;background:#101520;color:#e3e8f2}
+    .og-name-chip small{font-size:10px;color:#7e8799;font-weight:500}
+    .og-add-row{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
     .og-label{font-size:11.5px;color:#9aa2b3;font-weight:700;margin:6px 0 4px}
     .og-raw{margin-top:8px;font-size:12px;color:#9aa2b3}.og-raw summary{cursor:pointer}
   `;
@@ -1155,6 +1218,24 @@
     'tight reaction loop': '숨·눈·입술 반응 반복',
     'repetitive counting-habit cliche': '숫자 세기 버릇 반복',
   };
+  const COMMON_KO_LOAN_ABBREVS = new Set([
+    'cm', 'mm', 'kg', 'km', 'ml', 'cc', 'px', 'ms', 'ok', 'vs', 'am', 'pm', 'no', 'ex', 'id', 'tv',
+    'pc', 'dm', 'sns', 'sms', 'ai', 'rp', 'cg', 'hp', 'mp', 'bg', 'bgm', 'ost', 'mv', 'cf', 'url',
+    'usb', 'led', 'atm', 'qr', 'pdf', 'gps', 'cctv', 'wifi', 'tmi', 'mbti', 'ptsd', 'adhd', 'asmr',
+    'ooc', 'hud', 'npc', 'vip', 'ceo', 'pd', 'mc', 'dj',
+  ]);
+  const CAPITALIZED_EN_PROSE_LEAKS = new Set([
+    'Suddenly', 'Slowly', 'Quietly', 'Softly', 'Finally', 'Really', 'Never', 'Always', 'Still', 'Just',
+    'Then', 'When', 'Where', 'What', 'Why', 'How', 'Because', 'Although', 'However', 'Actually',
+    'Wait', 'Stop', 'Please', 'Sorry', 'Here', 'There', 'Inside', 'Outside', 'Before', 'After',
+    'Again', 'Almost', 'Already', 'Nothing', 'Something', 'Everything', 'Someone', 'Anyone', 'Everyone',
+    'He', 'She', 'His', 'Her', 'They', 'Their', 'The', 'This', 'That', 'With', 'From', 'Into', 'Onto',
+    'Through', 'Without',
+  ]);
+  const GENERIC_NON_ENTITY_NAMES = new Set([
+    '@persona', 'persona', 'user', 'char', 'assistant', 'system', 'narrator', 'world',
+    '주인공', '유저', '사용자', '세계', '화자', '상황', '캐릭터', '모름', '없음', '미정',
+  ]);
   const fmtTime = (ts) => {
     const n = Number(ts) || 0;
     if (!n) return '';
@@ -1197,28 +1278,36 @@
     return out;
   };
 
+  const cleanEntityName = (raw = '') => {
+    let s = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    if (!s || /[:=]/.test(s)) return '';
+    for (const sep of [',', '—', '–', '/', '|', '(', '[', ' - ']) {
+      const idx = s.indexOf(sep);
+      if (idx > 0) s = s.slice(0, idx).trim();
+    }
+    s = s.replace(/^[【\[(<「『"'“]+|[】\])>」』"'”]+$/g, '').trim();
+    if (!s || s.length < 1 || s.length > 24) return '';
+    if (GENERIC_NON_ENTITY_NAMES.has(s.toLowerCase())) return '';
+    if (/^\d+$/.test(s)) return '';
+    return s;
+  };
+
+  const splitLeadingClosedReasoningPrefix = (text = '') => {
+    const src = String(text || '');
+    const m = /^(\s*(?:<(thinking|thoughts?|think|reasoning|analysis)\b[^>]*>[\s\S]*?<\/\2>[ \t]*(?:\r?\n)*)+)/i.exec(src);
+    return m ? { prefix: m[1], body: src.slice(m[1].length) } : { prefix: '', body: src };
+  };
+
   const expandEntityNames = (entityNames = []) => {
     const specs = [];
     const seen = new Set();
-    const pushName = (raw) => {
-      const tr = String(raw || '').trim();
-      if (!tr || tr.length > 32 || seen.has(tr)) return;
+    for (const raw of entityNames) {
+      const tr = cleanEntityName(raw);
+      if (!tr || seen.has(tr)) continue;
       const last = tr.charCodeAt(tr.length - 1);
-      if (last < 0xAC00 || last > 0xD7A3) return;
+      if (last < 0xAC00 || last > 0xD7A3) continue;
       seen.add(tr);
       specs.push({ name: tr, hasBatchim: (last - 0xAC00) % 28 !== 0 });
-    };
-    for (const raw of entityNames) {
-      const s = String(raw || '').trim();
-      if (!s) continue;
-      pushName(s);
-      for (const sep of [',', '—', '–', '/', '|', '(', ' - ']) {
-        const idx = s.indexOf(sep);
-        if (idx > 0) {
-          const head = s.slice(0, idx).trim();
-          if (head.length >= 2) pushName(head);
-        }
-      }
     }
     return specs.sort((a, b) => b.name.length - a.name.length);
   };
@@ -1261,54 +1350,192 @@
     });
   };
 
+  const normalizeDialogueShadowLine = (value = '') => {
+    let s = String(value ?? '').replace(/^[>\-*\s"'`“”‘’「」『』]+|[>\-*\s"'`“”‘’「」『』]+$/g, '');
+    if (!s) return '';
+    s = s.replace(/^(?:user|you|human|사용자|유저|나)\s*[:：]\s*/i, '');
+    s = s.replace(/^[>\-*\s"'`“”‘’「」『』]+|[>\-*\s"'`“”‘’「」『』]+$/g, '');
+    return s.replace(/\s+/g, ' ').trim().toLowerCase();
+  };
+
   const stripLeadingDialogueShadow = (responseText = '', userText = '') => {
     const resp = String(responseText || '');
     const user = String(userText || '');
-    if (!resp.trim() || !user.trim() || isOocText(resp)) return { text: resp, stripped: false };
-    const quoteRe = /["“「『]([^"”」』\n]{2,140})["”」』]/g;
+    if (!resp.trim() || user.trim().length < 4 || isOocText(resp)) return { text: resp, stripped: false };
+    const { prefix, body } = splitLeadingClosedReasoningPrefix(resp);
+    if (!body.trim()) return { text: resp, stripped: false };
+    const userNorm = normalizeDialogueShadowLine(user);
+    if (!userNorm) return { text: resp, stripped: false };
+    const userLineNorms = user.split(/\r?\n/).map(normalizeDialogueShadowLine).filter(Boolean);
     const userQuotes = new Set();
-    let m;
-    while ((m = quoteRe.exec(user)) !== null) {
-      const norm = m[1].replace(/\s+/g, ' ').trim();
-      if (norm) userQuotes.add(norm);
+    const quoteRe = /["“「『]([^"”」』\n]{2,140})["”」』]/g;
+    let qm;
+    while ((qm = quoteRe.exec(user)) !== null) {
+      const qn = normalizeDialogueShadowLine(qm[1]);
+      if (qn) userQuotes.add(qn);
     }
-    if (!userQuotes.size) return { text: resp, stripped: false };
-    const lines = resp.split('\n');
-    const firstIdx = lines.findIndex(l => l.trim().length > 0);
-    if (firstIdx < 0) return { text: resp, stripped: false };
-    const firstTrim = lines[firstIdx].trim();
-    const unquoted = firstTrim.replace(/^["“「『]+|["”」』]+$/g, '').replace(/\s+/g, ' ').trim();
-    if (firstTrim.length <= 160 && userQuotes.has(unquoted)) {
-      lines.splice(firstIdx, 1);
-      return { text: lines.join('\n').replace(/^\n+/, ''), stripped: true };
+
+    const lines = body.split('\n');
+    let idx = 0;
+    let inspected = 0;
+    let matchedShadow = false;
+    let multiCursor = 0;
+    while (idx < lines.length && inspected < 3) {
+      const cand = lines[idx].replace(/\r$/, '').trim();
+      if (!cand) { idx += 1; inspected += 1; continue; }
+      const candNorm = normalizeDialogueShadowLine(cand);
+      if (candNorm && (candNorm === userNorm || (cand.length <= 160 && userQuotes.has(candNorm)))) {
+        matchedShadow = true;
+        idx += 1;
+        inspected += 1;
+        continue;
+      }
+      if (userLineNorms.length >= 2 && userLineNorms.length <= 3 && multiCursor < userLineNorms.length && candNorm === userLineNorms[multiCursor]) {
+        multiCursor += 1;
+        idx += 1;
+        inspected += 1;
+        if (multiCursor === userLineNorms.length) matchedShadow = true;
+        continue;
+      }
+      break;
     }
-    return { text: resp, stripped: false };
+    if (!matchedShadow || idx === 0) return { text: resp, stripped: false };
+    while (idx < lines.length && !lines[idx].replace(/\r$/, '').trim()) idx += 1;
+    const remainingVisible = lines.slice(idx).join('\n').trim();
+    if (!remainingVisible || !stripAuxBlocks(remainingVisible)) return { text: resp, stripped: false };
+    const rebuilt = prefix ? `${prefix.replace(/[ \t]+$/, '')}${remainingVisible}` : remainingVisible;
+    return { text: rebuilt, stripped: rebuilt !== resp };
   };
 
-  const stripVisibleReasoningHeader = (text = '') => String(text || '')
-    .replace(/^\s*(?:\*\*|##+\s*)?(?:Thinking Process|Chain of Thought|Internal Reasoning|생각의 사슬)\s*[:：]?\s*(?:\*\*)?\s*(?:\r?\n|$)/i, '');
+  const stripVisibleReasoningHeader = (text = '') => {
+    const src = String(text || '');
+    if (!src || isOocText(src)) return src;
+    const { prefix, body } = splitLeadingClosedReasoningPrefix(src);
+    if (!body) return src;
+    let clean = body;
+    // 1) Orphan closing </thinking> / </thoughts> / </think> without matching opener before it
+    const orphanClose = /<\/(?:thinking|thoughts?|think)>\s*/i.exec(clean);
+    if (orphanClose && orphanClose.index <= 12000 && !/<(?:thinking|thoughts?|think)\b/i.test(clean.slice(0, orphanClose.index))) {
+      const afterClose = clean.slice(orphanClose.index + orphanClose[0].length).trimStart();
+      if (afterClose && stripAuxBlocks(afterClose)) clean = afterClose;
+    }
+    // 2) Bare CoT header line at the top of visible output
+    const bareHdr = /^\s*(?:\*\*|##+\s*)?(?:Thinking Process|Chain of Thought|Internal Reasoning|생각의\s*사슬)\s*[:：]?\s*(?:\*\*)?\s*(?:\r?\n|$)/i.exec(clean);
+    if (bareHdr && bareHdr.index === 0) {
+      const afterHdr = clean.slice(bareHdr[0].length);
+      if (stripAuxBlocks(afterHdr)) clean = afterHdr;
+    }
+    // 3) Anchor-bounded English / procedural planning leak
+    const anchorMatch = /(?:^|\n)(#\s*(?:Final\s+)?Response\b[^\n]*|##\s*Volume\b|\[\s*(?:Name|Customer Name|Client Name|Customer Age|Client Age)\s*:)/i.exec(clean);
+    const leadingSlice = anchorMatch ? clean.slice(0, anchorMatch.index) : clean.slice(0, 2400);
+    if (/(?:^|\n)\s*(?:The user wants me to|Let me analyze|Let me plan\s*:|Key requirements\s*:|Structure\s*:|Current state\s*:|I need to\s*:|Since this is Volume|Since the user input\b|Wait,\s+I need to|Wait,\s*the user\b|Let me begin\.?|(?:1\.\s*)?SHADOW\s+(?:PLAN|DRAFT)\b)/i.test(leadingSlice)) {
+      if (anchorMatch && anchorMatch.index > 0) {
+        let sliced = clean.slice(anchorMatch.index).trimStart();
+        const respHdr = /^#\s*(?:Final\s+)?Response\b[^\n]*\r?\n+/i.exec(sliced);
+        if (respHdr && stripAuxBlocks(sliced.slice(respHdr[0].length))) sliced = sliced.slice(respHdr[0].length).trimStart();
+        if (stripAuxBlocks(sliced)) clean = sliced;
+      } else {
+        const beginMatch = /(?:^|\n)[ \t]*Let me begin\.?[ \t]*\r?\n+/i.exec(leadingSlice);
+        if (beginMatch) {
+          const sliced = clean.slice(beginMatch.index + beginMatch[0].length).trimStart();
+          if (stripAuxBlocks(sliced)) clean = sliced;
+        }
+      }
+    }
+    if (clean === body) return src;
+    return prefix ? `${prefix.replace(/[ \t]+$/, '')}${clean}` : clean;
+  };
 
-  const fixKoreanCounterSpacing = (text = '') => mapUnprotectedSegments(
-    String(text || ''),
-    seg => seg.replace(/(\d+)\s+(번째|분|초|시간|명|개|번|회|층|호)(?=$|[\s.,!?…~;:'"”’」』)\]])/g, '$1$2')
-  );
+  const fixKoreanCounterSpacing = (text = '') => {
+    const src = String(text || '');
+    if (!src || isOocText(src)) return src;
+    const { prefix, body } = splitLeadingClosedReasoningPrefix(src);
+    const pktMatch = /\n*\s*(?:(?:<!--\s*)?HAYAKU_STATE_PACKET_START(?:\s*-->)?|(?:<!--\s*)?LOKI_MEMORY_LEDGER_START|(?:```[a-z0-9_-]*\s*)?<!--\s*ARAYA_PKT\b)[\s\S]*$/i.exec(body);
+    const mainBody = pktMatch ? body.slice(0, pktMatch.index) : body;
+    const tail = pktMatch ? body.slice(pktMatch.index) : '';
+    const counterRe = /(\d+)[ \t]+(번째|번|회차|차례|회|개|명|시|분|초|시간|층|호)(?=$|[\s.,!?…~;:'"”’」』)\]}]|(?:이|가|은|는|을|를|의|에|에서|으로|로|과|와|도|만|부터|까지|마다|씩|쯤|정도|가량|간|동안|뒤|후|전|만에|째|차|뿐|이나|나|이라도|라도|이며|며|이고|고)(?=$|[\s.,!?…~;:'"”’」』)\]}]))/g;
+    const ordinalRe = /(^|[^가-힣A-Za-z0-9])(?:제[ \t]+(\d+)[ \t]*(화|장|권|막)|제(\d+)[ \t]+(화|장|권|막))(?=$|[\s.,!?…~;:'"”’」』)\]}]|(?:이|가|은|는|을|를|의|에|에서|으로|로|과|와|도|만|부터|까지|째|차)(?=$|[\s.,!?…~;:'"”’」』)\]}]))/g;
+    const fixedBody = mapUnprotectedSegments(mainBody, seg => seg
+      .replace(counterRe, '$1$2')
+      .replace(ordinalRe, (_m, pre, n1, u1, n2, u2) => `${pre}제${n1 || n2}${u1 || u2}`));
+    return `${prefix}${fixedBody}${tail}`;
+  };
 
-  const detectForeignLanguageLeaks = (text = '') => {
+  const repairKoreanNarrativeSpacing = (text = '', protectedTerms = []) => {
+    const src = String(text || '');
+    if (!src || isOocText(src) || !/[가-힣]/.test(src)) return src;
+    const cleanTerms = [...new Set((Array.isArray(protectedTerms) ? protectedTerms : [])
+      .map(t => String(t || '').trim())
+      .filter(t => t.length >= 2 && t.length <= 64))].sort((a, b) => b.length - a.length);
+    const countOccurrences = (hay, needle) => hay.split(needle).length - 1;
+    const preservesTerms = (before, after) => cleanTerms.every((term) => {
+      const bc = countOccurrences(before, term);
+      return bc === 0 || countOccurrences(after, term) >= bc;
+    });
+    const limitReplace = (seg, re, fn, state) => {
+      if (state.count >= 16) return seg;
+      return seg.replace(re, (...args) => {
+        if (state.count >= 16) return args[0];
+        const rep = fn(...args);
+        if (rep !== args[0]) state.count += 1;
+        return rep;
+      });
+    };
+    const punctJoinRe = /([가-힣])(\.(?!\.)|[!?。！？]+)([가-힣])/g;
+    const termJoinRe = /(했다|말했다|보았다|봤다|들었다|느꼈다|알았다|생각했다|바라보았다|바라봤다|웃었다|울었다|멈췄다|멈추었다|들어갔다|나갔다|돌아섰다|되었다|있었다|없었다|숨겼다|침묵했다|깨달았다|드러냈다)(그리고|그러나|하지만|그런데|그러므로|그래서|그러자|그러면서|한편|결국|마침내|오히려|다만|그는|그녀는|나는|우리는|그가|그녀가|내가|우리가|그를|그녀를|나를)(?=$|[\s.,!?…~;:'"”’」』)\]}]|[가-힣])/g;
+    const clausePronounRe = /([가-힣]{2,16}(?:했고|였고|었고|았고|지만|는데|면서))(그는|그녀는|나는|우리는|그가|그녀가|내가|우리가|그를|그녀를|나를)(?=$|[\s.,!?…~;:'"”’」』)\]}])/g;
+    const connPronounRe = /(^|[\s.,!?…~"“'‘「『(\[{])(그리고|그러나|하지만|그런데|그러므로|그래서|그러자|그러면서|결국|마침내)(그는|그녀는|나는|우리는|그가|그녀가|내가|우리가|그를|그녀를|나를)(?=$|[\s.,!?…~;:'"”’」』)\]}])/g;
+    const negAuxRe = /(멈추지|하지|가지|오지|믿지|보지|듣지|말하지|의심하지|피하지|숨기지|드러내지|움직이지|대답하지)(않았다|않는다|않았고|않았지만|않은|못했다|못한다|못했고|못했지만)(?=$|[\s.,!?…~;:'"”’」』)\]}])/g;
+    return mapUnprotectedSegments(src, (seg) => {
+      if (!/[가-힣]/.test(seg)) return seg;
+      const state = { count: 0 };
+      let cur = limitReplace(seg, punctJoinRe, (_m, a, b, c) => `${a}${b} ${c}`, state);
+      cur = limitReplace(cur, termJoinRe, (_m, a, b) => `${a} ${b}`, state);
+      cur = limitReplace(cur, clausePronounRe, (_m, a, b) => `${a} ${b}`, state);
+      cur = limitReplace(cur, connPronounRe, (_m, a, b, c) => `${a}${b} ${c}`, state);
+      cur = limitReplace(cur, negAuxRe, (_m, a, b) => `${a} ${b}`, state);
+      if (cur === seg) return cur;
+      return preservesTerms(seg, cur) ? cur : seg;
+    });
+  };
+
+  const detectForeignLanguageLeaks = (text = '', opts = {}) => {
     const visible = stripAuxBlocks(text)
       .replace(/```[\s\S]*?```/g, ' ')
       .replace(/`[^`\n]+`/g, ' ')
+      .replace(/\[LBDATA START\][\s\S]*?\[LBDATA END\]/gi, ' ')
+      .replace(/^\s*\[\s*\d{2}\/\d{2}[^\n]*\]\s*$/gm, ' ')
+      .replace(/^\s*(?:◈CG|⏱️)[^\n]*$/gm, ' ')
+      .replace(/^\s*#{1,4}\s*(?:Chatindex|응답)[^\n]*$/gm, ' ')
       .replace(/<[^>]+>/g, ' ')
       .replace(/\{\{[^}]+\}\}/g, ' ')
-      .replace(/\([^)\n]{1,40}\)/g, ' ');
+      .replace(/https?:\/\/\S+/gi, ' ');
     const hangulCount = (visible.match(/[가-힣]/g) || []).length;
     const latinCount = (visible.match(/[A-Za-z]/g) || []).length;
     if (hangulCount < 25 || hangulCount <= latinCount * 2) return [];
-    const cjkRe = /[\u4E00-\u9FFF]{2,}|(?<=[가-힣])[\u4E00-\u9FFF]|[\u4E00-\u9FFF](?=[가-힣])|[\u3040-\u309F\u30A0-\u30FF]+/g;
     const hits = [];
+    const pushHit = (tok) => {
+      if (tok && !hits.includes(tok) && hits.length < 8) hits.push(tok);
+    };
+    const cjkPlain = visible.replace(/\([^)\n]{1,40}\)/g, ' ');
+    const cjkRe = /[\u4E00-\u9FFF]{2,}|(?<=[가-힣])[\u4E00-\u9FFF]|[\u4E00-\u9FFF](?=[가-힣])|(?<=[가-힣\s])[他她它这那们着过为说让把被的了](?=[가-힣\s,.!?…—])|[\u3040-\u309F\u30A0-\u30FF]+/g;
     let m;
-    while ((m = cjkRe.exec(visible)) !== null) {
-      if (!hits.includes(m[0])) hits.push(m[0]);
-      if (hits.length >= 6) break;
+    while ((m = cjkRe.exec(cjkPlain)) !== null) pushHit(m[0]);
+    const allowedWords = new Set(COMMON_KO_LOAN_ABBREVS);
+    for (const src of [opts.userText || '', ...(Array.isArray(opts.allowedTerms) ? opts.allowedTerms : [])]) {
+      for (const w of String(src).match(/[A-Za-z]{2,}/g) || []) allowedWords.add(w.toLowerCase());
+    }
+    const lowerRe = /(?<![A-Za-z0-9_.]\b|[A-Za-z0-9_])[a-z]{2,}(?![A-Za-z0-9_]|\.[A-Za-z0-9_])/g;
+    while ((m = lowerRe.exec(visible)) !== null) {
+      if (!allowedWords.has(m[0])) pushHit(m[0]);
+    }
+    const capRe = /(?<![A-Za-z0-9_]|[A-Za-z0-9_]\.)[A-Z][a-z]+(?![A-Za-z0-9_]|\.[A-Za-z0-9_])/g;
+    for (const line of visible.split(/\r?\n/)) {
+      if (!/[가-힣]/.test(line)) continue;
+      capRe.lastIndex = 0;
+      while ((m = capRe.exec(line)) !== null) {
+        if (CAPITALIZED_EN_PROSE_LEAKS.has(m[0]) && !allowedWords.has(m[0].toLowerCase())) pushHit(m[0]);
+      }
     }
     return hits;
   };
@@ -1320,7 +1547,8 @@
     const patterns = [
       /(?:그건|그것은|이건|그\s*행동은|그\s*침묵은)\s+[^\n.!?]{1,44}(?:이라는|라는)\s*(?:뜻|의미|방패|방어벽|방어기제|번역|증거|신호)였/,
       /[가-힣A-Za-z0-9_]{1,20}의\s*언어에서(?:는)?\s+[^\n.!?]{1,48}(?:였|이었|뜻이었|의미였)/,
-      /(?:방어기제였다|번역이었다|감정을\s*압축한\s*것이었)/,
+      /[^\n.!?]{2,36}(?:와|과)\s*같은\s*뜻이었/,
+      /(?:그\s*말의\s*진짜\s*뜻|감정을\s*압축한\s*것이었|마음을\s*압축한\s*것이었|방어기제였다|번역이었다)/,
       /\bin\s+[A-Z][A-Za-z'’-]{1,24}(?:'s|’s)\s+language,\s+[^\n.!?]{1,56}\bmeant\b/i,
       /\bthat\s+was\s+(?:his|her|their)\s+(?:defense\s+mechanism|translation|shield|way\s+of\s+saying)\b/i,
     ];
@@ -1328,6 +1556,31 @@
     for (const re of patterns) {
       const m = re.exec(visible);
       if (m && !hits.includes(m[0].trim())) hits.push(m[0].trim().slice(0, 48));
+      if (hits.length >= 4) break;
+    }
+    return hits;
+  };
+
+  const detectCountingHabitCliches = (text = '') => {
+    const src = String(text || '');
+    if (!src.trim()) return [];
+    const patterns = [
+      /(?:숫자|호흡|박자|리듬|걸음|계단|손가락|횟수|순서|촉감|의자|창문|타일|마디|멈춤|(?:^|[^가-힣])(?:초|숨|문|칸))(?:을|를)?\s*(?:세(?:고|었|며|기|려|는|어|다)|셌다|센다)/g,
+      /세는\s*(?:습관|버릇|사람|얼굴|모양)|(?:숫자|손가락)\s*세기(?:\s*(?:습관|버릇|실패|중단|포기|고착))?/g,
+      /(?:속으로|입속으로|습관처럼|습관적으로|무의식적으로)\s*(?:숫자를?\s*)?(?:세(?:고|었|며|기|려|는|어|다)|셌다|센다)|(?:무엇|무언가|뭔가)를?\s*(?:세(?:고|었|며|는)|셌다|센다)/g,
+      /\b(?:silently\s+|habitually\s+|mentally\s+)?(?:counting|counted|tallying)\s+(?:the\s+)?(?:seconds|breaths|beats|steps|tiles|fingers|numbers|repetitions|chairs|doors)\b|\bhabit\s+of\s+counting\b/gi,
+      /(?:첫째|둘째|셋째|\d+초\s*동안|\d+번\s*숨)/g,
+    ];
+    const hits = [];
+    for (const re of patterns) {
+      let m;
+      while ((m = re.exec(src)) !== null) {
+        const s = m[0].replace(/\s+/g, ' ').trim();
+        if (s && !hits.includes(s)) {
+          hits.push(s);
+          if (hits.length >= 5) return hits;
+        }
+      }
     }
     return hits;
   };
@@ -1335,7 +1588,7 @@
   const buildPatternGuard = (messages = []) => {
     const rawAi = (Array.isArray(messages) ? messages : [])
       .filter((m) => {
-        if (!m || m.disabled) return false;
+        if (!m || m.disabled || m.isComment) return false;
         const r = String(m.role || '').toLowerCase();
         return r === 'assistant' || r === 'ai' || r === 'model' || r === 'bot' || r === 'char' || r === 'character';
       })
@@ -1343,13 +1596,30 @@
       .filter(raw => raw && !isOocText(raw))
       .slice(-3);
 
+    let countingTurnHits = 0;
+    let latestTurnCountingHits = 0;
+    const allCountingSnippets = [];
+    rawAi.forEach((raw, idx) => {
+      const hits = detectCountingHabitCliches(raw);
+      if (hits.length) {
+        countingTurnHits += 1;
+        hits.forEach((h) => { if (!allCountingSnippets.includes(h) && allCountingSnippets.length < 2) allCountingSnippets.push(h); });
+      }
+      if (idx + 1 === rawAi.length) latestTurnCountingHits = hits.length;
+    });
+    const countingCarryover = countingTurnHits >= 2 || latestTurnCountingHits >= 2;
+
     const cleaned = rawAi.map(raw => stripAuxBlocks(raw).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
-    if (cleaned.length < 2) return { score: 0, prompt: '', flaggedCliches: [], bannedPhrases: [] };
+    if (cleaned.length < 2 && !countingCarryover) return { score: 0, prompt: '', flaggedCliches: [], bannedPhrases: [] };
 
     const openings = cleaned.map((t) => {
       const words = t.split(/\s+/);
       if (words.length >= 4) return words.slice(0, Math.min(8, words.length)).join(' ').toLowerCase();
-      return t.slice(0, 24).toLowerCase();
+      if (t.length >= 20) {
+        const firstClause = t.split(/[。！？、.!?]/)[0].trim();
+        if (firstClause.length >= 10) return firstClause.slice(0, 24).toLowerCase();
+      }
+      return '';
     });
     const repeatedOpenings = [];
     openings.forEach((op, i) => {
@@ -1368,25 +1638,29 @@
       if (sentences.slice(0, i).includes(s) && !repeatedSentences.includes(s)) repeatedSentences.push(s);
     });
 
-    const reactionLoop = cleaned.every(t => (t.match(/(숨|눈|입술|시선|손끝|breath|eyes|lips|gaze)/gi) || []).length >= 2);
-    const countingLoop = rawAi.filter(t => /(?:첫째|둘째|셋째|\d+초\s*동안|\d+번\s*숨)/.test(t)).length >= 2;
-
+    const reactionLoop = cleaned.length >= 2 && cleaned.every(t => (t.match(/(숨|눈|입술|시선|손끝|어깨|손가락|breath|eyes|lips|gaze|shoulder|fingers|息|目|唇|視線|指先)/gi) || []).length >= 2);
     const flaggedCliches = [];
     if (repeatedOpenings.length) flaggedCliches.push('same opening cadence');
     if (repeatedSentences.length) flaggedCliches.push('reused sentence pattern');
     if (reactionLoop) flaggedCliches.push('tight reaction loop');
-    if (countingLoop) flaggedCliches.push('repetitive counting-habit cliche');
+    if (countingCarryover) flaggedCliches.push('repetitive counting-habit cliche');
 
-    const score = Math.min(10, repeatedOpenings.length * 3 + repeatedSentences.length * 2 + (reactionLoop ? 2 : 0) + (countingLoop ? 4 : 0));
+    const score = Math.min(10, repeatedOpenings.length * 3 + repeatedSentences.length * 2 + (flaggedCliches.length > 2 ? 1 : 0) + (countingCarryover ? 4 : 0));
     if (score < 4) return { score, prompt: '', flaggedCliches, bannedPhrases: [] };
 
-    const bannedPhrases = [...repeatedOpenings, ...repeatedSentences].slice(0, 4);
+    const bannedPhrases = [...allCountingSnippets, ...repeatedOpenings, ...repeatedSentences].slice(0, 4);
+    const variationHint = countingCarryover
+      ? 'Break any prior-turn counting-habit carryover immediately: express tension or focus through varied posture, gaze, silence, or surroundings.'
+      : (repeatedOpenings.length
+        ? 'Vary sentence openings and let reactions manifest through different sensory channels or actions.'
+        : 'Break the current prose loop with a different sentence rhythm, reaction order, or descriptive focus.');
     const prompt = [
       '[Pattern Guard]',
       `expression_repetition: ${score}/10`,
       `flagged_cliches: ${flaggedCliches.join('; ') || 'none'}`,
       `avoid_repeating: ${bannedPhrases.join(' | ') || 'none'}`,
-      'variation_hint: Vary sentence openings and break repetitive sensory loops without overriding user intent or character voice.',
+      `variation_hint: ${variationHint}`,
+      'Keep this as style variation guidance only. Do not override current user intent, canon, character voice, or explicit instructions.',
     ].join('\n');
     return { score, prompt, flaggedCliches, bannedPhrases };
   };
@@ -1399,12 +1673,13 @@
     capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Output Guard 사용', section: '일반' },
-      { key: 'fixEntityParticles', type: 'boolean', defaultValue: true, label: '이름 뒤 조사 고치기 (이/가·은/는·을/를)', description: '예: "에리스이" → "에리스가". 캐릭터·기억 속 이름과 아래에 적은 이름에 적용합니다.', section: '응답에서 고치는 것' },
-      { key: 'extraEntityNames', type: 'text', defaultValue: '', label: '조사를 고칠 이름 추가', description: '캐릭터·기억에 없는 인물·지명·조직 이름을 쉼표로 나눠 적습니다.', placeholder: '예: 에리스, 서윤, 카엘, 아카데미', wide: true, section: '응답에서 고치는 것' },
+      { key: 'fixEntityParticles', type: 'boolean', defaultValue: true, label: '이름 뒤 조사 고치기 (이/가·은/는·을/를)', description: '예: "에리스이" → "에리스가". Entity Core·기억 속 이름과 아래에 적은 이름에 적용합니다.', section: '응답에서 고치는 것' },
+      { key: 'extraEntityNames', type: 'text', defaultValue: '', label: '조사를 고칠 이름 추가', description: 'Entity Core·기억에 없는 인물·지명·조직 이름을 쉼표로 나눠 적습니다.', placeholder: '예: 에리스, 서윤, 카엘, 아카데미', wide: true, section: '응답에서 고치는 것' },
       { key: 'stripDialogueShadow', type: 'boolean', defaultValue: true, label: '첫머리에서 되풀이한 내 대사 지우기', description: 'AI가 방금 내가 한 대사를 그대로 따라 적으며 시작하면 그 부분을 지웁니다.', section: '응답에서 고치는 것' },
       { key: 'redactSecretMarkup', type: 'boolean', defaultValue: true, label: '[[비밀]]·[[공개]] 표시 지우기', description: '응답에 새어 나온 표시를 지웁니다. [[비밀]]로 감싼 내용은 통째로 지웁니다.', section: '응답에서 고치는 것' },
+      { key: 'repairNarrativeSpacing', type: 'boolean', defaultValue: true, label: '붙어 버린 한국어 띄어쓰기 보정', description: '마침표 뒤나 부정 보조용언("멈추지않았다" → "멈추지 않았다")처럼 붙은 공백을 보호 단어 손상 없이 다듬습니다.', section: '응답에서 고치는 것' },
       { key: 'patternGuard', type: 'boolean', defaultValue: true, label: '같은 표현이 되풀이되면 AI에게 알리기', description: '최근 응답들의 첫머리나 문장이 겹치면 다음 응답 때 피하라고 알려 줍니다. AI를 따로 부르지 않습니다.', section: 'AI에게 알리는 것' },
-      { key: 'auditForeignLeaks', type: 'boolean', defaultValue: true, label: '한국어 문장에 섞인 한자·가나 찾기', description: '고치지 않고 기록에만 남깁니다.', section: '기록만 하는 것' },
+      { key: 'auditForeignLeaks', type: 'boolean', defaultValue: true, label: '한국어 문장에 섞인 한자·가나·영어 서술어 찾기', description: '고치지 않고 기록에만 남깁니다.', section: '기록만 하는 것' },
       { key: 'auditDiagnosticFormula', type: 'boolean', defaultValue: true, label: '심리 진단처럼 쓴 번역투 찾기', description: '예: "그건 두려움을 감추는 방어기제였다". 고치지 않고 기록에만 남깁니다.', section: '기록만 하는 것' },
       { key: 'stripReasoningHeader', type: 'boolean', defaultValue: false, label: '응답 앞 추론 머리말 지우기', description: '"Thinking Process:" 같은 머리말 한 줄을 지웁니다. Leave r2 프롬프트가 같은 일을 하므로 그 프롬프트를 쓰면 꺼 두세요.', section: 'Leave r2 프롬프트를 쓰지 않을 때만' },
       { key: 'fixCounterSpacing', type: 'boolean', defaultValue: false, label: '숫자와 단위 띄어쓰기 고치기', description: '예: "3 명" → "3명". Leave r2 프롬프트가 같은 일을 하므로 그 프롬프트를 쓰면 꺼 두세요.', section: 'Leave r2 프롬프트를 쓰지 않을 때만' },
@@ -1414,6 +1689,8 @@
   const factory = (sdk) => {
     let stopped = false;
     let cachedEntityNames = [];
+    let lastEntitySource = 'manual';
+    let lastEntityMeta = { source: 'manual', count: 0, names: [] };
     let lastAuditSummary = null;
     let lastSandboxInput = '';
     let lastSandboxOutput = null;
@@ -1428,22 +1705,105 @@
       return 'global';
     };
 
+    const readEntityCoreNames = async (scopeId) => {
+      const names = [];
+      const seen = new Set();
+      const push = (v) => {
+        const c = cleanEntityName(v);
+        if (!c || seen.has(c)) return;
+        seen.add(c);
+        names.push(c);
+      };
+      let st = null;
+      let edits = null;
+      try {
+        const ecSvc = sdk.services?.get?.('entityCore') || (typeof globalThis !== 'undefined' ? globalThis.LIBRA_EntityCoreAPI : null);
+        if (typeof ecSvc?.getState === 'function') st = await ecSvc.getState(scopeId).catch(() => null);
+      } catch (_) {}
+      try {
+        const api = getHostApi();
+        const ps = api?.pluginStorage;
+        if (ps && typeof ps.getItem === 'function') {
+          if (!st) {
+            const rawSt = await ps.getItem(`libra:ext:v2:libra.entity.core:${scopeId}:state`).catch(() => null);
+            st = typeof rawSt === 'string' ? JSON.parse(rawSt) : rawSt;
+          }
+          const rawEdits = await ps.getItem(`libra:ext:v2:libra.entity.core:${scopeId}:edits`).catch(() => null);
+          edits = typeof rawEdits === 'string' ? JSON.parse(rawEdits) : rawEdits;
+        }
+      } catch (_) {}
+      const entList = st?.entities && typeof st.entities === 'object' ? Object.values(st.entities) : [];
+      for (const ent of entList) {
+        if (!ent || typeof ent !== 'object' || String(ent.key || '').toLowerCase() === '@persona') continue;
+        push(ent.name);
+        if (Array.isArray(ent.aliases)) {
+          for (const a of ent.aliases) {
+            const cleaned = cleanEntityName(a);
+            if (cleaned && /[가-힣]/.test(cleaned) && cleaned.length >= 2) push(cleaned);
+          }
+        }
+      }
+      const personaName = cleanEntityName(edits?.personaName || st?.meta?.personaName || '');
+      if (names.length && personaName) push(personaName);
+      return { names, personaName, linked: names.length > 0 };
+    };
+
+    const readHostPersonaName = async () => {
+      try {
+        const api = getHostApi();
+        const db = typeof api?.getDatabase === 'function' ? await api.getDatabase() : null;
+        if (!db || typeof db !== 'object') return '';
+        const personas = Array.isArray(db.personas) ? db.personas : [];
+        const selIdx = Number(db.selectedPersona);
+        const raw = (Number.isInteger(selIdx) && selIdx >= 0 && personas[selIdx]?.name) || db.username || '';
+        return cleanEntityName(raw);
+      } catch (_) {
+        return '';
+      }
+    };
+
     const gatherEntityNames = async (scopeId, extra = []) => {
       const out = new Set();
       const cfg = settings();
-      String(cfg.extraEntityNames || '').split(',').map(s => s.trim()).filter(Boolean).forEach(n => out.add(n));
-      extra.filter(Boolean).forEach(n => out.add(String(n).trim()));
-      try {
-        const api = getHostApi();
-        const ch = typeof api?.getCharacter === 'function' ? await api.getCharacter() : null;
-        if (ch?.name) out.add(String(ch.name).trim());
-      } catch (_) {}
-      try {
-        const snap = await sdk.memory.getSnapshot({ scopeId });
-        for (const c of (snap?.continuityState?.characters || [])) if (c?.name) out.add(String(c.name).trim());
-        for (const n of (snap?.lastSceneHead?.cast || [])) if (n) out.add(String(n).trim());
-      } catch (_) {}
+      const addClean = (raw) => {
+        const c = cleanEntityName(raw);
+        if (c) out.add(c);
+      };
+      const ec = await readEntityCoreNames(scopeId);
+      let source = 'manual';
+      let primaryCount = 0;
+      if (ec.linked) {
+        source = 'entityCore';
+        ec.names.forEach(addClean);
+        primaryCount = out.size;
+      } else {
+        try {
+          const snap = await sdk.memory.getSnapshot({ scopeId });
+          for (const c of (snap?.continuityState?.characters || [])) addClean(c?.name);
+          for (const n of (snap?.lastSceneHead?.cast || [])) addClean(n);
+          if (out.size) {
+            source = 'memory';
+            primaryCount = out.size;
+          }
+        } catch (_) {}
+      }
+      const hostPersona = await readHostPersonaName();
+      if (hostPersona) addClean(hostPersona);
+      if (primaryCount === 0) {
+        try {
+          const api = getHostApi();
+          const ch = typeof api?.getCharacter === 'function' ? await api.getCharacter() : null;
+          if (ch?.name) {
+            addClean(ch.name);
+            if (out.size && source === 'manual') source = 'fallback';
+          }
+        } catch (_) {}
+      }
+      String(cfg.extraEntityNames || '').split(/[\n,]+/).forEach(addClean);
+      extra.forEach(addClean);
       cachedEntityNames = [...out];
+      lastEntitySource = source;
+      lastEntityMeta = { source, count: cachedEntityNames.length, names: cachedEntityNames.slice() };
       return cachedEntityNames;
     };
 
@@ -1480,7 +1840,9 @@
       let cur = String(text ?? '');
       const fixes = [];
       if (!cur || cfg.enabled === false || isOocText(cur)) return { text: cur, fixes };
-      const entities = Array.isArray(options.entityNames) ? options.entityNames : cachedEntityNames;
+      const baseEntities = Array.isArray(options.entityNames) ? options.entityNames : cachedEntityNames;
+      const extraList = String(cfg.extraEntityNames || '').split(/[\n,]+/).map(cleanEntityName).filter(Boolean);
+      const entities = [...new Set([...baseEntities, ...extraList].map(cleanEntityName).filter(Boolean))];
       const step = (kind, label, fn, detail) => {
         const prev = cur;
         const next = fn(prev);
@@ -1494,6 +1856,9 @@
       }
       // What a [[비밀]] block held is not copied into the log.
       if (cfg.redactSecretMarkup !== false) step('secret', '[[비밀]]·[[공개]] 표시를 지움', redactVisibleSecretMarkup);
+      if (cfg.repairNarrativeSpacing !== false) {
+        step('spacing', '붙어 버린 띄어쓰기를 보정함', t => repairKoreanNarrativeSpacing(t, entities), wordChanges);
+      }
       if (cfg.fixEntityParticles !== false && entities.length) {
         step('particle', '이름 뒤 조사를 고침', t => normalizeKoreanEntityParticles(t, entities), wordChanges);
       }
@@ -1502,9 +1867,11 @@
     };
     const sanitize = (text, options = {}) => sanitizeDetailed(text, options).text;
 
-    const audit = (text) => {
+    const audit = (text, opts = {}) => {
       const cfg = settings();
-      const foreignLeaks = cfg.auditForeignLeaks !== false ? detectForeignLanguageLeaks(text) : [];
+      const foreignLeaks = cfg.auditForeignLeaks !== false
+        ? detectForeignLanguageLeaks(text, { userText: opts.userText || '', allowedTerms: [...cachedEntityNames, ...(Array.isArray(opts.allowedTerms) ? opts.allowedTerms : [])] })
+        : [];
       const diagnosticFormulas = cfg.auditDiagnosticFormula !== false ? detectNarratorDiagnosticFormula(text) : [];
       return {
         at: Date.now(),
@@ -1530,7 +1897,7 @@
         const userText = String(lastUser?.data ?? lastUser?.content ?? '');
         const entities = await gatherEntityNames(scopeId);
         const res = sanitizeDetailed(content, { userText, entityNames: entities });
-        const auditRes = audit(res.text);
+        const auditRes = audit(res.text, { userText, allowedTerms: entities });
         lastAuditSummary = auditRes;
         if (res.fixes.length || !auditRes.ok) {
           const log = await loadAuditLog(scopeId);
@@ -1582,31 +1949,57 @@
         const logItem = x => {
           const fixes = Array.isArray(x.fixes) ? x.fixes : [];
           const w = ((x.foreignLeaks || []).length ? 1 : 0) + ((x.diagnosticFormulas || []).length ? 1 : 0);
-          return `<div class="og-item"><div class="og-when">${escHtml(fmtTime(x.at) || '시간 기록 없음')}${fixes.length ? ` · 교정 ${fixes.length}` : ''}${w ? ` · 경고 ${w}` : ''}</div>${fixes.map(fixLine).join('')}${warnLines(x)}</div>`;
+          return `<div class="og-item${w ? ' has-warn' : (fixes.length ? ' has-fix' : '')}"><div class="og-when">${escHtml(fmtTime(x.at) || '시간 기록 없음')}${fixes.length ? ` · 교정 ${fixes.length}` : ''}${w ? ` · 경고 ${w}` : ''}</div>${fixes.map(fixLine).join('')}${warnLines(x)}</div>`;
         };
+
+        const quickGuards = [
+          ['fixEntityParticles', '조사 교정', cfg.fixEntityParticles !== false],
+          ['stripDialogueShadow', '대사 되풀이 제거', cfg.stripDialogueShadow !== false],
+          ['redactSecretMarkup', '비밀 표시 정리', cfg.redactSecretMarkup !== false],
+          ['repairNarrativeSpacing', '띄어쓰기 보정', cfg.repairNarrativeSpacing !== false],
+          ['patternGuard', '반복 줄이기', cfg.patternGuard !== false],
+          ['auditForeignLeaks', '외국어 감시', cfg.auditForeignLeaks !== false],
+        ];
+        const sourceChip = lastEntitySource === 'entityCore'
+          ? '<span class="og-src is-ec">🔗 Entity Core 연동</span>'
+          : (lastEntitySource === 'memory'
+            ? '<span class="og-src is-mem">🧠 장기기억 폴백</span>'
+            : '<span class="og-src">✏️ 기본 · 직접 추가</span>');
+        const batchimBadge = (name) => {
+          const c = name.charCodeAt(name.length - 1);
+          if (c < 0xAC00 || c > 0xD7A3) return '';
+          return (c - 0xAC00) % 28 !== 0 ? '<small title="받침 있음 (이/은/을)">받침</small>' : '<small title="받침 없음 (가/는/를)">모음</small>';
+        };
+        const meterHtml = `<div class="og-meter${pgTone === 'is-bad' ? ' is-bad' : (pgTone === 'is-warn' ? ' is-warn' : '')}">${Array.from({ length: 10 }, (_, i) => `<i${i < livePg.score ? ' class="is-on"' : ''}></i>`).join('')}</div>`;
 
         const statusHtml = `<div class="og-wrap">
           <div class="og-kpis">
             <div class="og-kpi ${pgTone}"><span>반복도</span><b>${livePg.score}<small>/10</small></b><em>${!pgOn ? '알리기 꺼 둠' : (livePg.prompt ? '다음 응답 때 AI에게 알림' : '4 이상이면 AI에게 알림')}</em></div>
             <div class="og-kpi"><span>고친 응답</span><b>${fixCount}<small>건</small></b><em>최근 기록 ${log.length}건 중</em></div>
             <div class="og-kpi${warnCount ? ' is-warn' : ''}"><span>경고가 나온 응답</span><b>${warnCount}<small>건</small></b><em>외국어 섞임·번역투</em></div>
-            <div class="og-kpi"><span>조사 고칠 이름</span><b>${entities.length}<small>개</small></b><em>캐릭터·기억·직접 추가</em></div>
+            <div class="og-kpi"><span>조사 고칠 이름</span><b>${entities.length}<small>개</small></b><em>${lastEntitySource === 'entityCore' ? 'Entity Core 연동' : '기억·직접 추가'}</em></div>
           </div>
+          <div class="og-guards">${quickGuards.map(([k, lbl, on]) => `<button type="button" class="og-gbtn${on ? ' is-on' : ''}" data-ext-action="og-setting" data-key="${k}" data-value="${!on}"><i></i>${lbl}</button>`).join('')}</div>
           <div class="ext-app-card">
-            <h4>📋 최근 고친 것과 경고 <span class="ext-app-sub">AI 응답이 올 때마다 남습니다</span></h4>
+            <div class="og-card-hd"><h4>📋 최근 고친 것과 경고</h4><span class="ext-app-sub">AI 응답이 올 때마다 남습니다</span></div>
             ${log.length ? `<div class="og-log">${log.slice().reverse().slice(0, 10).map(logItem).join('')}</div>` : '<div class="ext-app-sub">아직 고친 것도 경고도 없습니다.</div>'}
           </div>
           <div class="ext-app-card">
-            <h4>🔁 반복 줄이기 <span class="ext-app-sub">다음 응답 때 AI에게 함께 보내는 안내</span></h4>
+            <div class="og-card-hd"><h4>🔁 반복 줄이기</h4><span class="ext-app-sub">다음 응답 때 AI에게 함께 보내는 안내</span></div>
+            ${meterHtml}
             ${livePg.prompt && pgOn ? `<div class="og-chips">${livePg.flaggedCliches.map(c => `<span class="ext-app-badge">${escHtml(CLICHE_LABEL[c] || c)}</span>`).join('')}</div>
               ${livePg.bannedPhrases.length ? `<div class="og-label">피하라고 알릴 표현</div><div class="og-pre">${livePg.bannedPhrases.map(escHtml).join('\n')}</div>` : ''}
               <details class="og-raw"><summary>AI에게 보내는 원문 보기</summary><div class="og-pre">${escHtml(livePg.prompt)}</div></details>`
-              : `<div class="ext-app-sub">${!pgOn ? '꺼 두었습니다. ⚙ 설정에서 켤 수 있습니다.' : `반복도가 4 이상일 때만 보냅니다. 지금은 ${livePg.score}입니다.`}</div>`}
+              : `<div class="ext-app-sub">${!pgOn ? '꺼 두었습니다. 위 가드 칩이나 ⚙ 설정에서 켤 수 있습니다.' : `반복도가 4 이상일 때만 보냅니다. 지금은 ${livePg.score}입니다.`}</div>`}
           </div>
-          <div class="ext-app-card">
-            <h4>🏷️ 조사를 고칠 이름 (${entities.length}개)</h4>
-            <div style="display:flex;flex-wrap:wrap;gap:6px">${entities.length ? entities.map(n => `<span class="ext-app-badge">${escHtml(n)}</span>`).join('') : '<span class="ext-app-sub">찾은 이름이 없습니다.</span>'}</div>
-            <div class="ext-app-sub" style="margin-top:8px">캐릭터·기억에 없는 이름은 위의 ⚙ 설정에서 더할 수 있습니다.</div>
+          <div class="ext-app-card" data-ext-form="og-entity-add">
+            <div class="og-card-hd"><h4>🏷️ 조사를 고칠 이름 (${entities.length}개)</h4>${sourceChip}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px">${entities.length ? entities.map(n => `<span class="og-name-chip">${escHtml(n)}${batchimBadge(n)}</span>`).join('') : '<span class="ext-app-sub">찾은 이름이 없습니다.</span>'}</div>
+            <div class="og-add-row">
+              <input class="og-inp" name="newName" placeholder="여기에 직접 추가 (쉼표로 여러 개 가능, 예: 유혜연, 지훈)">
+              <button type="button" class="ext-app-btn" data-ext-action="og-add-entity">+ 이름 추가</button>
+            </div>
+            <div class="ext-app-sub" style="margin-top:6px">Entity Core에서 인물 이름을 우선 가져오고, 없는 이름은 위 입력칸이나 ⚙ 설정에서 더할 수 있습니다.</div>
           </div>
         </div>`;
 
@@ -1640,13 +2033,22 @@
           lastSandboxInput = String(payload.sample || '');
           const entities = await gatherEntityNames(scopeId);
           const r = sanitizeDetailed(lastSandboxInput, { entityNames: entities });
-          lastSandboxOutput = { sanitized: r.text, fixes: r.fixes, audit: audit(r.text) };
+          lastSandboxOutput = { sanitized: r.text, fixes: r.fixes, audit: audit(r.text, { allowedTerms: entities }) };
           return { ok: true, toast: r.fixes.length ? `✏️ ${r.fixes.length}가지를 고쳤습니다.` : '🛡 고칠 것이 없습니다.' };
         }
         if (action === 'og-save-entities') {
           await sdk.settings.set('extraEntityNames', String(payload.extraEntityNames || ''));
           await gatherEntityNames(scopeId);
           return { ok: true, toast: '🏷️ 조사를 고칠 이름을 저장했습니다.' };
+        }
+        if (action === 'og-add-entity') {
+          const added = String(payload.newName || '').split(/[\n,]+/).map(cleanEntityName).filter(Boolean);
+          if (!added.length) return { ok: false, refresh: false, toast: '추가할 이름을 입력하세요.' };
+          const cur = String(settings().extraEntityNames || '').split(/[\n,]+/).map(cleanEntityName).filter(Boolean);
+          const next = [...new Set([...cur, ...added])].join(', ');
+          await sdk.settings.set('extraEntityNames', next);
+          await gatherEntityNames(scopeId);
+          return { ok: true, toast: `🏷️ ${added.join(', ')} 이름을 추가했습니다.` };
         }
         if (action === 'og-setting') {
           await sdk.settings.set(String(payload.key || ''), payload.value === true || payload.value === 'true');
@@ -1668,9 +2070,13 @@
       audit,
       buildPatternGuard,
       normalizeKoreanEntityParticles,
+      repairKoreanNarrativeSpacing,
       detectForeignLanguageLeaks,
       detectNarratorDiagnosticFormula,
       stripLeadingDialogueShadow,
+      cleanEntityName,
+      gatherEntityNames,
+      getEntityMeta: () => ({ ...lastEntityMeta }),
       getAuditLog: (opts = {}) => resolveScope(opts).then(loadAuditLog),
       selfCheck,
     });

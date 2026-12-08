@@ -79,7 +79,6 @@ LIBRA 본체의 장기기억(L0/L1/벡터) 위에서 **인물 · 서사 · 세�
 | 확장 | 플러그인 이름 | 버전 | 상태 |
 |---|---|---|---|
 | 🎨 Theme Studio | `libra_theme_studio` | 1.0.2 | 사용 가능. 테마 프리셋 10종 · 레이아웃 · 캡슐 입력창 · 에셋 가리기(스텔스) · 플로팅 미니 바 |
-| 📚 Lore Reranker | `libra_lore_reranker` | 1.1.0 | 사용 가능. AI 호출 없이 대화에 맞는 로어만 골라 넣기 · 채팅별로 항상 넣기 · 빼기 |
 | 💬 OOC & @기억 도우미 | `libra_ooc_assistant` | 1.1.0 | 사용 가능. 본 채팅과 분리된 OOC 대화 · @기억 장기기억 질의 · 합의한 OOC 지침 고정 주입 |
 | 🛡️ Output Guard | `libra_output_guard` | 1.1.0 | 사용 가능. AI 호출 없는 응답 다듬기 · 이름 조사 교정 · 반복 표현 알림 · 외국어 섞임 · 번역투 기록 · 고친 내용 기록 |
 | ✏️ Input Writer | `libra_input_writer` | 1.1.0 | 사용 가능. 짧은 행동 · 대사 메모를 장면 문체와 장기기억에 맞는 입력문으로 다듬어 채팅에 바로 보내기 |
@@ -101,8 +100,8 @@ AI 연결은 다음처럼 씁니다.
 - 세 화면 모두 상단바 오른쪽 **⚙ 설정**에 동작(재구축 · 자가 진단 · 초기화), 확장 설정, 주입 미리보기를 모았습니다.
 - AI 분석이 도는 동안에는 화면 위쪽 **AI 분석** 패널이 무엇을 분석 중인지와 경과 시간을 실시간으로 보여 줍니다. 끝난 뒤 화면에 반영되지 않은 결과가 있으면 **↻ 결과 반영** 버튼이 나타납니다.
 
-나머지 여덟 확장도 모두 허브에서 여는 전용 화면이 있습니다.
-- **AI 연결을 쓰지 않음**: Theme Studio · Lore Reranker · Output Guard · Chat Recovery Journal. 모델을 부르지 않고 바로 동작합니다.
+나머지 일곱 확장도 모두 허브에서 여는 전용 화면이 있습니다.
+- **AI 연결을 쓰지 않음**: Theme Studio · Output Guard · Chat Recovery Journal. 모델을 부르지 않고 바로 동작합니다.
 - **AI 연결을 씀** (`llm:aux`): OOC & @기억 도우미 · Input Writer · Persona Linker · Voice Director TTS.
 
 ## 확장 만들기
@@ -254,7 +253,7 @@ IPC 허용 목록 검사, 플러그인 DB 쓰기, GitHub 원본 파일 제공을
 - LibraLink 등록, 권한, 설정 왕복, 채팅 분기 저장소, 재연결
 - GitHub 설치 관리자, 처음 시작하기 전체 흐름, 허브 화면
 - 이식한 세 코어(Story Author · Entity Core · World Core)의 IPC 연결, 턴 추적, AI 연결 경로, 프롬프트 블록 주입, 전용 화면
-- 여덟 확장(Theme Studio · Lore Reranker · OOC 도우미 · Output Guard · Input Writer · Persona Linker · Chat Recovery Journal · Voice Director)의 동작
+- 일곱 확장(Theme Studio · OOC 도우미 · Output Guard · Input Writer · Persona Linker · Chat Recovery Journal · Voice Director)의 동작
 - 외부 확장 연결 허용과 커스텀 레지스트리 설치
 - 확장 화면의 확인 단계(취소·Esc·확인)와 실행 중 중복 클릭 방지
 - 확장 설정 화면(⚙ 설정), Output Guard 교정 기록, Input Writer 채팅 보내기

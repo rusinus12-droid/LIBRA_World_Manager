@@ -36,9 +36,9 @@
       const HOOK_NAMES = ['contributePrompt', 'onTurnAnalyzed', 'onEpisodeConsolidated', 'onChatCopied', 'onChatBranched', 'onColdStart', 'onReanalyze', 'onTurnReverted', 'onSelfCheck', 'onSettingsChanged', 'selfCheck'];
       const LIFECYCLE_HOOKS = { 'chat-copied': 'onChatCopied', 'chat-branched': 'onChatBranched', 'cold-start': 'onColdStart', reanalyze: 'onReanalyze', 'turn-reverted': 'onTurnReverted', 'self-check': 'onSelfCheck' };
       /*<app-shell-css>*/const APP_SHELL_CSS = `
-  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.72);backdrop-filter:blur(6px);font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
+  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.80);contain:layout style;font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
   .libra-ext-app-overlay *{box-sizing:border-box}
-  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.55)}
+  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;contain:layout style;box-shadow:0 24px 70px rgba(0,0,0,.55)}
   .ext-app-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid #232836;background:linear-gradient(90deg,color-mix(in srgb,var(--ext-accent) 14%,transparent),transparent 60%)}
   .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
   .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
@@ -100,10 +100,10 @@
   .ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
   .ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
   .ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
-  .ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+  .ext-live-bar i{position:absolute;top:0;bottom:0;left:0;width:34%;border-radius:3px;background:var(--ext-accent);will-change:transform;animation:ext-live-slide 1.4s ease-in-out infinite}
   @keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
-  @keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
-  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
+  @keyframes ext-live-slide{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
+  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{transform:none;width:100%;opacity:.5}}
   .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
   .ext-app-toast.is-on{opacity:1}
   .ext-app-btn.danger{color:#f3a7a7;border-color:#5b2d35}.ext-app-btn.danger:hover{background:#26161b}
@@ -440,7 +440,49 @@
 
           // ── App shell rendered inside this plugin's own container ──
           const appShell = (() => {
-              const OVERLAY_ID = `libra-link-app-${extId.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+              const safeExtSlug = extId.replace(/[^a-zA-Z0-9_-]+/g, '-');
+              const OVERLAY_ID = `libra-link-app-${safeExtSlug}`;
+              const APP_STYLE_ID = 'libra-app-shell-style';
+              const EXT_STYLE_ID = `libra-ext-style-${safeExtSlug}`;
+              const ensureAppShellStyle = (doc) => {
+                  if (!doc?.createElement) return null;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return null;
+                  let st = doc.getElementById?.(APP_STYLE_ID) || null;
+                  if (!st) {
+                      st = doc.createElement('style');
+                      st.id = APP_STYLE_ID;
+                      st.textContent = APP_SHELL_CSS;
+                      host.appendChild(st);
+                  } else if (st.textContent !== APP_SHELL_CSS) {
+                      st.textContent = APP_SHELL_CSS;
+                  }
+                  return st;
+              };
+              const hoistExtStyles = (doc, html) => {
+                  const src = String(html || '');
+                  if (!doc?.createElement || !/<style\b/i.test(src)) return src;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return src;
+                  const cssParts = [];
+                  const stripped = src.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, css) => {
+                      if (css && css.trim()) cssParts.push(css);
+                      return '';
+                  });
+                  const nextCss = cssParts.join('\n');
+                  if (nextCss) {
+                      let st = doc.getElementById?.(EXT_STYLE_ID) || null;
+                      if (!st) {
+                          st = doc.createElement('style');
+                          st.id = EXT_STYLE_ID;
+                          st.textContent = nextCss;
+                          host.appendChild(st);
+                      } else if (st.textContent !== nextCss) {
+                          st.textContent = nextCss;
+                      }
+                  }
+                  return stripped;
+              };
               // Shell features (same as the core's in-realm overlay):
               //   view.headerActions: [{ action, label, active, primary, title, data }] → buttons in the top bar
               //   view.flush: body without padding (the app lays out its own scrolling panes)
@@ -584,8 +626,11 @@
                   aiActivity.clearStale();
                   const hasSettings = hasSettingsPage();
                   const settingsOpen = hasSettings && Boolean(appState.settingsOpen);
-                  const pageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
-                  el.innerHTML = `<style>${APP_SHELL_CSS}</style>
+                  const rawPageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
+                  const doc = el.ownerDocument || getDoc();
+                  ensureAppShellStyle(doc);
+                  const pageBody = hoistExtStyles(doc, rawPageBody);
+                  el.innerHTML = `
                       <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                           <div class="ext-app-hdr">
                               <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
@@ -730,6 +775,7 @@
                   };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
                   appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set(), settingsOpen: ctx?.tab === '@settings' && hasSettingsPage() };
+                  ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
@@ -1530,19 +1576,14 @@
       { key: 'ttsTopP', type: 'number', defaultValue: 0.8, min: 0.1, max: 1.0, step: 0.05, label: 'Fish Top-P', section: '오디오' },
       { key: 'defaultRate', type: 'number', defaultValue: 1.0, min: 0.5, max: 2.0, step: 0.1, label: '기본 읽기 속도', description: '목소리마다 따로 정하지 않았을 때 쓰는 속도입니다. 1이 보통입니다.', section: '오디오' },
       {
-        key: 'miniPlayer', type: 'select', defaultValue: 'always', label: '채팅 화면 미니 플레이어', description: '채팅 화면 구석에 읽기·일시정지·이전·다음 버튼을 띄웁니다.', section: '미니 플레이어',
+        key: 'miniPlayer', type: 'select', defaultValue: 'always', label: 'LIBRA 플로팅바 플레이어 위젯', description: 'LIBRA 본체 플로팅바 대시보드에 읽기·일시정지·이전·다음 위젯을 표시합니다.', section: 'LIBRA 플로팅바',
         options: [{ value: 'always', label: '항상 표시' }, { value: 'playing', label: '읽는 동안만 표시' }, { value: 'off', label: '끄기' }],
-      },
-      {
-        key: 'miniPlayerPos', type: 'select', defaultValue: 'br', label: '미니 플레이어 위치', section: '미니 플레이어',
-        options: [{ value: 'br', label: '오른쪽 아래' }, { value: 'bl', label: '왼쪽 아래' }, { value: 'bc', label: '가운데 아래' }, { value: 'tr', label: '오른쪽 위' }],
       },
     ],
   };
 
   const factory = (sdk) => {
     const VOICE_API_STORAGE_KEY = 'voice-api-config';
-    const MINI_STORAGE_KEY = 'mini-player';
     const MAX_AUDIO_CACHE = 60;
     const MAX_AUDIO_BYTES = 24 * 1024 * 1024;
     let stopped = false;
@@ -2497,134 +2538,25 @@
       return { turn, isLatest, script: cached, stale: false };
     };
 
-    // ── Chat-screen mini player ──
-    // Lives in RisuAI's own document (getRootDocument, 'mainDom' permission). RisuAI's SafeElement only takes
-    // attributes starting with "x-", so the player is styled inline and found again by its x- attribute.
-    const MINI_ATTR = 'x-libra-voice-mini';
-    const MINI_POS = Object.freeze({
-      br: 'right:16px;bottom:96px;',
-      bl: 'left:16px;bottom:96px;',
-      bc: 'left:50%;bottom:96px;transform:translateX(-50%);',
-      tr: 'right:16px;top:64px;',
-    });
-    const MINI_ROOT_STYLE = 'position:fixed;z-index:9930;display:flex;align-items:center;gap:2px;padding:4px;border-radius:999px;'
-      + 'background:rgba(17,20,28,0.94);color:#e5e7eb;border:1px solid rgba(244,114,182,0.42);box-shadow:0 6px 22px rgba(0,0,0,0.35);'
-      + 'font:600 12px/1.2 system-ui,-apple-system,"Malgun Gothic",sans-serif;user-select:none;max-width:calc(100vw - 24px);overflow:hidden;';
-    const MINI_BTN_STYLE = 'appearance:none;border:0;margin:0;background:transparent;color:inherit;font:inherit;min-width:32px;height:32px;'
-      + 'padding:0 8px;border-radius:999px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;';
-    const MINI_MAIN_STYLE = `${MINI_BTN_STYLE}background:#f472b6;color:#1d0d17;font-weight:700;padding:0 13px;`;
-    const MINI_INFO_STYLE = 'max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#cbd5e1;padding:0 6px;';
-    const MINI_CSS = `[${MINI_ATTR}="root"] [x-vm-btn]:hover{background:rgba(255,255,255,0.1) !important}`
-      + `[${MINI_ATTR}="root"] [x-vm-btn="main"]:hover{background:#f68bc4 !important}`
-      + `[${MINI_ATTR}="root"] [x-vm-btn]:focus-visible{outline:2px solid #f472b6;outline-offset:1px}`
-      + `@media (max-width:520px){[${MINI_ATTR}="root"] [x-vm-info]{max-width:92px !important}}`;
-    let rootDoc = null;
-    let rootDocAsked = false;
-    const mini = { root: null, info: null, bar: null, sig: '', collapsed: false };
+    // ── LIBRA Floating Bar Widget ──
     const VOICE_WIDGET_ID = 'player';
     let unregisterVoiceWidget = null;
     let miniRun = null;
     let miniAgain = false;
     let miniNotice = { text: '', until: 0 };
     let miniNoticeTimer = null;
-    let statusFallbackTimer = null;
 
-    const useDockWidget = () => Boolean(typeof sdk.ui.dockWidgetsSupported === 'function' && sdk.ui.dockWidgetsSupported());
     const removeVoiceWidget = () => {
       try { unregisterVoiceWidget?.(); } catch (_) {}
       unregisterVoiceWidget = null;
     };
 
-    const domText = async (el, text) => {
-      if (!el) return;
-      if (typeof el.setTextContent === 'function') await el.setTextContent(String(text ?? ''));
-      else el.textContent = String(text ?? '');
-    };
-    const domStyle = async (el, css) => {
-      if (!el) return;
-      if (typeof el.setStyleAttribute === 'function') await el.setStyleAttribute(String(css || ''));
-      else if (el.style) el.style.cssText = String(css || '');
-    };
-
-    const ensureRootDoc = async () => {
-      if (rootDoc) return rootDoc;
-      const api = getHostApi();
-      if (typeof api?.getRootDocument !== 'function') return null;
-      if (!rootDocAsked) {
-        rootDocAsked = true;
-        try { await api.requestPluginPermission?.('mainDom'); } catch (_) {}
-      }
-      try { rootDoc = (await api.getRootDocument()) || null; } catch (_) { rootDoc = null; }
-      return rootDoc;
-    };
-
-    // A short message in the player (e.g. nothing to read, TTS error); it clears itself.
+    // A short message in the widget (e.g. nothing to read, TTS error); it clears itself.
     const noteMini = (text, ms = 4000) => {
       miniNotice = { text: String(text || ''), until: Date.now() + ms };
       if (miniNoticeTimer) clearTimeout(miniNoticeTimer);
       miniNoticeTimer = setTimeout(() => { miniNoticeTimer = null; void scheduleMini(); }, ms + 50);
       void scheduleMini();
-    };
-
-    const miniMode = () => {
-      const cfg = settings();
-      const show = cfg.enabled === false ? 'off' : String(cfg.miniPlayer || 'always');
-      if (stopped || show === 'off') return 'hidden';
-      const busy = playbackState.active || playbackState.preparing;
-      if (show === 'playing' && !busy && !(miniNotice.until > Date.now())) return 'hidden';
-      if (mini.collapsed) return 'collapsed';
-      if (playbackState.preparing) return 'preparing';
-      if (playbackState.active) return playbackState.paused ? 'paused' : 'playing';
-      return 'idle';
-    };
-    const miniInfoText = (mode) => {
-      const pos = playbackState.total ? `${playbackState.index}/${playbackState.total}` : '';
-      if (mode === 'collapsed') return playbackState.preparing ? '…' : pos;
-      if (mode === 'preparing') return '대본 준비 중…';
-      if (mode === 'playing') return [playbackState.speaker ? speakerLabel(playbackState.speaker) : '', pos].filter(Boolean).join(' · ');
-      if (mode === 'paused') return `일시정지 · ${pos}`;
-      return miniNotice.until > Date.now() ? miniNotice.text : '';
-    };
-    const miniBarStyle = () => `position:absolute;left:0;bottom:0;height:2px;background:#f472b6;pointer-events:none;width:${playbackState.total ? Math.round((playbackState.index / playbackState.total) * 100) : 0}%;`;
-
-    const removeMini = async () => {
-      const el = mini.root;
-      Object.assign(mini, { root: null, info: null, bar: null, sig: '' });
-      try { if (el) await el.remove?.(); } catch (_) {}
-      // A player left by an earlier load of this plugin is found by its attribute.
-      try {
-        const stale = rootDoc ? await rootDoc.querySelector?.(`[${MINI_ATTR}="root"]`) : null;
-        if (stale) await stale.remove?.();
-      } catch (_) {}
-    };
-
-    const ensureMiniStyle = async (doc) => {
-      try {
-        const found = await doc.querySelector?.(`style[${MINI_ATTR}="style"]`);
-        if (found) { await domText(found, MINI_CSS); return; }
-        const style = await doc.createElement('style');
-        await style.setAttribute(MINI_ATTR, 'style');
-        await domText(style, MINI_CSS);
-        const head = (await doc.querySelector?.('head')) || doc.head;
-        if (head?.appendChild) await head.appendChild(style);
-      } catch (_) {}
-    };
-
-    const miniButton = async (doc, kind, label, onClick) => {
-      const b = await doc.createElement('button');
-      await b.setAttribute('x-vm-btn', kind);
-      await domStyle(b, kind === 'main' ? MINI_MAIN_STYLE : MINI_BTN_STYLE);
-      await domText(b, label);
-      await b.addEventListener?.('click', async () => {
-        try { await onClick(); } catch (err) { noteMini(`⚠ ${err?.message || err}`); }
-      });
-      return b;
-    };
-
-    const toggleMiniCollapsed = async () => {
-      mini.collapsed = !mini.collapsed;
-      await sdk.storage.setItem(MINI_STORAGE_KEY, { collapsed: mini.collapsed }, 'global').catch(() => {});
-      await scheduleMini();
     };
 
     const handleVoiceWidgetControl = async (controlId) => {
@@ -2715,78 +2647,16 @@
     };
 
     const syncMiniPlayer = async () => {
-      if (useDockWidget()) {
-        if (mini.root || rootDoc) await removeMini();
-        const spec = buildVoiceWidgetSpec();
-        if (!spec) {
-          removeVoiceWidget();
-        } else if (!unregisterVoiceWidget) {
-          unregisterVoiceWidget = sdk.ui.registerDockWidget?.(spec) || null;
-        } else {
-          sdk.ui.updateDockWidget?.(VOICE_WIDGET_ID, spec);
-        }
-        return;
-      }
-      removeVoiceWidget();
-      const mode = miniMode();
-      if (mode === 'hidden') {
-        if (mini.root) await removeMini();
-        return;
-      }
-      const doc = await ensureRootDoc();
-      if (!doc) return;
-      const posKey = MINI_POS[settings().miniPlayerPos] ? settings().miniPlayerPos : 'br';
-      const noticing = miniNotice.until > Date.now();
-      const busy = playbackState.active ? 'a' : (playbackState.preparing ? 'p' : '-');
-      const sig = `${mode}|${posKey}|${noticing ? 1 : 0}|${busy}`;
-      if (mini.root && mini.sig === sig) {
-        // Same buttons: only the line counter and the progress line change.
-        await domText(mini.info, miniInfoText(mode));
-        if (mini.bar) await domStyle(mini.bar, miniBarStyle());
-        return;
-      }
-      await removeMini();
-      await ensureMiniStyle(doc);
-      const root = await doc.createElement('div');
-      await root.setAttribute(MINI_ATTR, 'root');
-      await domStyle(root, `${MINI_ROOT_STYLE}${MINI_POS[posKey]}`);
-      const info = await doc.createElement('span');
-      await info.setAttribute('x-vm-info', '1');
-      await domStyle(info, MINI_INFO_STYLE);
-      await domText(info, miniInfoText(mode));
-      const openStudio = () => sdk.ui.openApp(PLUGIN_ID, {});
-      const kids = [await miniButton(doc, 'logo', '🎙️', toggleMiniCollapsed)];
-      if (mode === 'collapsed') {
-        if (busy !== '-') kids.push(info);
-      } else if (mode === 'idle') {
-        kids.push(await miniButton(doc, 'main', '▶ 최신 응답 읽기', () => readLatestTurn({ latest: true })));
-        if (noticing) kids.push(info);
-        kids.push(await miniButton(doc, 'studio', '🎭', openStudio));
-      } else if (mode === 'preparing') {
-        kids.push(info, await miniButton(doc, 'stop', '■', stopPlayback));
+      if (stopped) { removeVoiceWidget(); return; }
+      if (!sdk.isConnected?.()) return;
+      const spec = buildVoiceWidgetSpec();
+      if (!spec) {
+        removeVoiceWidget();
+      } else if (!unregisterVoiceWidget) {
+        unregisterVoiceWidget = sdk.ui.registerDockWidget?.(spec) || null;
       } else {
-        kids.push(
-          info,
-          await miniButton(doc, 'prev', '⏮', () => skipPlayback(-1)),
-          mode === 'paused' ? await miniButton(doc, 'resume', '▶', resumePlayback) : await miniButton(doc, 'pause', '⏸', pausePlayback),
-          await miniButton(doc, 'next', '⏭', () => skipPlayback(1)),
-          await miniButton(doc, 'stop', '■', stopPlayback),
-          await miniButton(doc, 'studio', '🎭', openStudio),
-        );
+        sdk.ui.updateDockWidget?.(VOICE_WIDGET_ID, spec);
       }
-      let bar = null;
-      if (playbackState.active) {
-        bar = await doc.createElement('span');
-        await bar.setAttribute('x-vm-bar', '1');
-        await domStyle(bar, miniBarStyle());
-        kids.push(bar);
-      }
-      for (const k of kids) await root.appendChild(k);
-      if (stopped) { try { await root.remove?.(); } catch (_) {} return; }
-      const body = (await doc.querySelector?.('body')) || doc.body;
-      if (!body?.appendChild || stopped) return;
-      await body.appendChild(root);
-      Object.assign(mini, { root, info, bar, sig });
     };
 
     // Player updates run one at a time; a change that arrives meanwhile is applied right after.
@@ -2804,24 +2674,10 @@
     };
 
     const unsubStatus = sdk.onStatus?.((st) => {
-      if (stopped) return;
-      if (statusFallbackTimer) { clearTimeout(statusFallbackTimer); statusFallbackTimer = null; }
-      if (st?.connected) {
-        void scheduleMini();
-      } else {
-        // Defer disconnect fallback past own-plugin unload so stop() never flashes a standalone mini player.
-        statusFallbackTimer = setTimeout(() => {
-          statusFallbackTimer = null;
-          if (!stopped) void scheduleMini();
-        }, 50);
-      }
+      if (!stopped && st?.connected) void scheduleMini();
     });
 
     void (async () => {
-      try {
-        const saved = await sdk.storage.getItem(MINI_STORAGE_KEY, 'global');
-        mini.collapsed = saved?.collapsed === true;
-      } catch (_) {}
       // Storage is local; asking the core for the scope waits for the link, so the saved settings are in.
       await resolveScope({});
       if (!stopped) await scheduleMini();
@@ -2904,7 +2760,7 @@
           </div>
           ${vcfg.statusMsg ? `<div class="vd-status" style="margin-top:10px">${escHtml(vcfg.statusMsg)}</div>` : ''}
         </div>
-        <div class="ext-app-card"><h4>채팅 화면 미니 플레이어</h4>${useDockWidget() ? '<p class="ext-app-sub" style="margin:0 0 10px">현재 LIBRA 대시보드(🎛) 위젯으로 통합되어 표시됩니다. 위치 설정은 구버전 LIBRA 본체용입니다.</p>' : ''}${row('miniPlayer', sel('miniPlayer', cfg.miniPlayer || 'always', optsOf('miniPlayer')))}${row('miniPlayerPos', sel('miniPlayerPos', cfg.miniPlayerPos || 'br', optsOf('miniPlayerPos')))}</div>
+        <div class="ext-app-card"><h4>LIBRA 플로팅바 플레이어</h4><p class="ext-app-sub" style="margin:0 0 10px">LIBRA 본체 플로팅바 대시보드(🎛)에 통합 위젯으로 등록됩니다.</p>${row('miniPlayer', sel('miniPlayer', cfg.miniPlayer || 'always', optsOf('miniPlayer')))}</div>
         <p class="ext-app-sub ext-set-foot">바꾸면 바로 저장됩니다. LIBRA 허브의 확장 설정과 같은 값입니다.</p>
       </div>`;
       return {
@@ -3214,10 +3070,8 @@
       stopped = true;
       stopPlayback();
       if (miniNoticeTimer) { clearTimeout(miniNoticeTimer); miniNoticeTimer = null; }
-      if (statusFallbackTimer) { clearTimeout(statusFallbackTimer); statusFallbackTimer = null; }
       try { unsubStatus?.(); } catch (_) {}
       removeVoiceWidget();
-      void removeMini();
       clearAudioCache();
       try { unregisterBarBtn?.(); unregisterLaunchBtn?.(); } catch (_) {}
       if (typeof globalThis !== 'undefined' && globalThis.LIBRA_VoiceDirectorAPI === apiPublic) {

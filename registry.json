@@ -68,20 +68,6 @@
       "capabilities": ["ui:slot"]
     },
     {
-      "id": "libra.lore.reranker",
-      "pluginName": "libra_lore_reranker",
-      "name": "Lore Reranker",
-      "version": "1.3.0",
-      "path": "extensions/libra_lore_reranker.js",
-      "icon": "📚",
-      "category": "utility",
-      "status": "stable",
-      "recommended": false,
-      "requiresCore": "4.0.0",
-      "description": "AI를 부르지 않고 최근 대화와 맞는 로어만 골라 넣습니다. RisuAI가 이미 넣은 로어는 겹치지 않게 빼고, 상태창·OOC 태그 속 글자는 검색에서 빼며, 채팅마다 항상 넣거나 뺄 로어를 정할 수 있습니다.",
-      "capabilities": ["memory:read", "prompt:live", "prompt:read", "storage:scoped", "ui:slot"]
-    },
-    {
       "id": "libra.ooc.assistant",
       "pluginName": "libra_ooc_assistant",
       "name": "OOC & @기억 도우미",

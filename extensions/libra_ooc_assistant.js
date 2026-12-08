@@ -36,9 +36,9 @@
       const HOOK_NAMES = ['contributePrompt', 'onTurnAnalyzed', 'onEpisodeConsolidated', 'onChatCopied', 'onChatBranched', 'onColdStart', 'onReanalyze', 'onTurnReverted', 'onSelfCheck', 'onSettingsChanged', 'selfCheck'];
       const LIFECYCLE_HOOKS = { 'chat-copied': 'onChatCopied', 'chat-branched': 'onChatBranched', 'cold-start': 'onColdStart', reanalyze: 'onReanalyze', 'turn-reverted': 'onTurnReverted', 'self-check': 'onSelfCheck' };
       /*<app-shell-css>*/const APP_SHELL_CSS = `
-  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.72);backdrop-filter:blur(6px);font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
+  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.80);contain:layout style;font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
   .libra-ext-app-overlay *{box-sizing:border-box}
-  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.55)}
+  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;contain:layout style;box-shadow:0 24px 70px rgba(0,0,0,.55)}
   .ext-app-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid #232836;background:linear-gradient(90deg,color-mix(in srgb,var(--ext-accent) 14%,transparent),transparent 60%)}
   .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
   .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
@@ -100,10 +100,10 @@
   .ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
   .ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
   .ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
-  .ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+  .ext-live-bar i{position:absolute;top:0;bottom:0;left:0;width:34%;border-radius:3px;background:var(--ext-accent);will-change:transform;animation:ext-live-slide 1.4s ease-in-out infinite}
   @keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
-  @keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
-  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
+  @keyframes ext-live-slide{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
+  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{transform:none;width:100%;opacity:.5}}
   .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
   .ext-app-toast.is-on{opacity:1}
   .ext-app-btn.danger{color:#f3a7a7;border-color:#5b2d35}.ext-app-btn.danger:hover{background:#26161b}
@@ -440,7 +440,49 @@
 
           // ── App shell rendered inside this plugin's own container ──
           const appShell = (() => {
-              const OVERLAY_ID = `libra-link-app-${extId.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+              const safeExtSlug = extId.replace(/[^a-zA-Z0-9_-]+/g, '-');
+              const OVERLAY_ID = `libra-link-app-${safeExtSlug}`;
+              const APP_STYLE_ID = 'libra-app-shell-style';
+              const EXT_STYLE_ID = `libra-ext-style-${safeExtSlug}`;
+              const ensureAppShellStyle = (doc) => {
+                  if (!doc?.createElement) return null;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return null;
+                  let st = doc.getElementById?.(APP_STYLE_ID) || null;
+                  if (!st) {
+                      st = doc.createElement('style');
+                      st.id = APP_STYLE_ID;
+                      st.textContent = APP_SHELL_CSS;
+                      host.appendChild(st);
+                  } else if (st.textContent !== APP_SHELL_CSS) {
+                      st.textContent = APP_SHELL_CSS;
+                  }
+                  return st;
+              };
+              const hoistExtStyles = (doc, html) => {
+                  const src = String(html || '');
+                  if (!doc?.createElement || !/<style\b/i.test(src)) return src;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return src;
+                  const cssParts = [];
+                  const stripped = src.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, css) => {
+                      if (css && css.trim()) cssParts.push(css);
+                      return '';
+                  });
+                  const nextCss = cssParts.join('\n');
+                  if (nextCss) {
+                      let st = doc.getElementById?.(EXT_STYLE_ID) || null;
+                      if (!st) {
+                          st = doc.createElement('style');
+                          st.id = EXT_STYLE_ID;
+                          st.textContent = nextCss;
+                          host.appendChild(st);
+                      } else if (st.textContent !== nextCss) {
+                          st.textContent = nextCss;
+                      }
+                  }
+                  return stripped;
+              };
               // Shell features (same as the core's in-realm overlay):
               //   view.headerActions: [{ action, label, active, primary, title, data }] → buttons in the top bar
               //   view.flush: body without padding (the app lays out its own scrolling panes)
@@ -584,8 +626,11 @@
                   aiActivity.clearStale();
                   const hasSettings = hasSettingsPage();
                   const settingsOpen = hasSettings && Boolean(appState.settingsOpen);
-                  const pageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
-                  el.innerHTML = `<style>${APP_SHELL_CSS}</style>
+                  const rawPageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
+                  const doc = el.ownerDocument || getDoc();
+                  ensureAppShellStyle(doc);
+                  const pageBody = hoistExtStyles(doc, rawPageBody);
+                  el.innerHTML = `
                       <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                           <div class="ext-app-hdr">
                               <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
@@ -730,6 +775,7 @@
                   };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
                   appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set(), settingsOpen: ctx?.tab === '@settings' && hasSettingsPage() };
+                  ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
@@ -1126,26 +1172,67 @@
   const PLUGIN_ID = 'libra.ooc.assistant';
   const PLUGIN_VERSION = '1.3.0';
   const OA_CSS = `
-    .oa-wrap{display:flex;flex-direction:column;gap:12px}
-    .oa-list{display:flex;flex-direction:column;gap:8px}
-    .oa-item{background:#0c0f15;border:1px solid #232836;border-radius:11px;padding:10px 12px}
-    .oa-item.is-active{border-color:rgba(217,178,106,.5)}
-    .oa-q{font-weight:700;font-size:13px;color:#d9b26a;margin-bottom:5px}
-    .oa-a{font-size:12.5px;color:#e8eaf0;white-space:pre-wrap;line-height:1.5}
-    .oa-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;font-size:11.5px;color:#9aa2b3;flex-wrap:wrap}
+    .oa-shell{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:#0d1017}
+    .oa-toolbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid #232836;background:#131722}
+    .oa-filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+    .oa-chip{appearance:none;padding:4px 10px;border-radius:999px;border:1px solid #2a3142;background:#161b26;color:#9aa2b3;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:border-color .15s,background .15s,color .15s}
+    .oa-chip:hover{border-color:#3d475e;color:#e8eaf0}
+    .oa-chip.is-on{border-color:rgba(217,178,106,.65);background:rgba(217,178,106,.14);color:#f3d9a4}
+    .oa-scroll{flex:1;min-height:0;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+    .oa-pin-shell{flex:1;min-height:0;overflow-y:auto;width:100%;padding:16px 18px;display:flex;flex-direction:column;gap:12px;background:#0d1017}
+    .oa-editor-box{padding:12px 14px;border-radius:14px;background:#151a24;border:1px solid rgba(217,178,106,.38);display:flex;flex-direction:column;gap:8px}
+    .oa-card{padding:12px 14px;border-radius:14px;background:#121620;border:1px solid #232a38;display:flex;flex-direction:column;gap:8px;transition:border-color .15s,background .15s}
+    .oa-card.is-active{border-color:rgba(108,196,147,.62);background:color-mix(in srgb,rgba(47,104,78,.18) 48%,#121620)}
+    .oa-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+    .oa-toggle{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:#171c28;border:1px solid #2e3647;color:#a9b2c3;user-select:none;transition:background .15s,border-color .15s,color .15s}
+    .oa-toggle input{accent-color:#49d29b;width:14px;height:14px;margin:0;cursor:pointer}
+    .oa-card.is-active .oa-toggle{background:rgba(47,104,78,.28);border-color:rgba(108,196,147,.58);color:#8de2b3}
+    .oa-card-title{font-size:13.5px;font-weight:700;color:#eceff6;flex:1;min-width:140px}
+    .oa-card-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+    .oa-tag{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:650;border:1px solid #2e3647;background:#171c28;color:#b8c0d0}
+    .oa-tag.is-mem{border-color:rgba(134,163,255,.4);background:rgba(134,163,255,.1);color:#b8cbff}
+    .oa-tag.is-manual{border-color:rgba(217,178,106,.45);background:rgba(217,178,106,.12);color:#f1d79c}
+    .oa-tag.is-on{border-color:rgba(108,196,147,.55);background:rgba(47,104,78,.24);color:#8de2b3}
+    .oa-ts{font-size:11px;color:#7d8597;font-variant-numeric:tabular-nums}
+    .oa-q-box{font-size:12.5px;color:#c9d0de;padding:7px 11px;border-radius:9px;background:#0e121b;border-left:3px solid var(--ext-accent);white-space:pre-wrap;word-break:break-word;line-height:1.5}
+    .oa-a-body{font-size:13.5px;color:#e8ecf4;line-height:1.68;white-space:pre-wrap;word-break:break-word}
+    .oa-a-body strong{color:#f5e2b8;font-weight:700}
+    .oa-card-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px dashed #232a38;font-size:11.5px;color:#8e97aa}
     .oa-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-    .oa-area{width:100%;min-height:70px;padding:8px 10px;border-radius:9px;border:1px solid #2e3545;background:#0c0f15;color:#e8eaf0;font:inherit;font-size:13px;resize:vertical}
-    .oa-pin-text{font-size:13px;line-height:1.55;white-space:pre-wrap}
     .oa-ev{font-size:11.5px;color:#9aa2b3}.oa-ev summary{cursor:pointer}.oa-ev div{margin-top:4px;color:#c4cad6;line-height:1.45}
-    .oa-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#c4cad6;cursor:pointer;padding:5px 10px;border-radius:9px;border:1px solid #2e3545;background:#121722;user-select:none}
-    .oa-check input{accent-color:#d9b26a;width:15px;height:15px;margin:0;cursor:pointer}
-    .oa-item.is-active .oa-check{border-color:rgba(217,178,106,.6);background:rgba(217,178,106,.12);color:#f1d79c}
-    .oa-note{display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#c4cad6;line-height:1.5}
-    .oa-note b{color:#f1d79c}
-    .oa-pre{margin:0;white-space:pre-wrap;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:#cfd5e3}
+    .oa-note{padding:10px 13px;border-radius:12px;background:rgba(47,104,78,.14);border:1px solid rgba(108,196,147,.42);display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#d6eee0;line-height:1.5}
+    .oa-note b{color:#8de2b3}
+    .oa-dock{flex:none;padding:10px 16px 12px;border-top:1px solid #232836;background:#141822;display:flex;flex-direction:column;gap:8px}
+    .oa-dock-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+    .oa-dock-row{display:flex;gap:8px;align-items:flex-end}
+    .oa-area{width:100%;min-height:46px;max-height:140px;padding:9px 12px;border-radius:12px;border:1px solid #2e3545;background:#0b0e15;color:#e8eaf0;font:inherit;font-size:13.5px;line-height:1.45;resize:vertical;outline:none}
+    .oa-area:focus{border-color:var(--ext-accent)}
+    .oa-select{padding:4px 9px;border-radius:9px;border:1px solid #2e3545;background:#0d1018;color:#e8eaf0;font:inherit;font-size:12px;outline:none}
+    .oa-empty{padding:26px 14px;text-align:center;color:#8e97aa;font-size:13px;line-height:1.65;border:1px dashed #2a3142;border-radius:14px;background:#121620}
+    .oa-pin-text{font-size:13.5px;line-height:1.62;white-space:pre-wrap;color:#e8ecf4}
+    .oa-pre{margin:0;padding:10px 12px;border-radius:10px;background:#0b0e15;border:1px solid #222836;white-space:pre-wrap;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#cfd5e3}
+    @media (max-width:640px){.oa-dock-row{flex-direction:column;align-items:stretch}}
   `;
 
   const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const formatOocBodyHtml = (text) => escHtml(String(text || '')).replace(/\*\*([^*\r\n]+)\*\*/g, '<strong>$1</strong>');
+  const fmtStamp = (ts) => {
+    const n = Number(ts || 0);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const d = new Date(n);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = v => String(v).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const entryTitleOf = (e) => {
+    const custom = String(e?.title || '').trim();
+    if (custom) return custom;
+    const raw = String(e?.mode === 'memory'
+      ? (String(e.question || '').replace(/^\s*@(?:기억|memory)\s*/i, '') || String(e.question || ''))
+      : (e?.question || e?.answer || '')).replace(/\s+/g, ' ').trim();
+    if (!raw) return 'OOC 메모';
+    return raw.length > 44 ? `${raw.slice(0, 43)}…` : raw;
+  };
   const cloneObj = (v) => { try { return JSON.parse(JSON.stringify(v)); } catch (_) { return v; } };
 
   const manifest = {
@@ -1156,6 +1243,18 @@
     capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'OOC 도우미 사용', section: '일반' },
+      {
+        key: 'personaMode',
+        type: 'select',
+        defaultValue: 'friendly',
+        label: 'OOC 어시스턴트 말투',
+        options: [
+          { value: 'friendly', label: '✨ 친근한 어시스턴트' },
+          { value: 'concise', label: '💬 담백한 어시스턴트' },
+          { value: 'librarian', label: '🍃 방랑 사서 리브' }
+        ],
+        section: '일반'
+      },
       { key: 'maxThreadEntries', type: 'number', defaultValue: 30, min: 5, max: 100, label: 'OOC 대화 보관 수', description: '이보다 오래된 질문과 답변은 자동으로 지워집니다. 체크한 대화는 지우지 않습니다.', section: '일반' },
       { key: 'injectPinnedDirectives', type: 'boolean', defaultValue: true, label: 'OOC 고정 지침을 다음 응답부터 반영', description: '켜 두면 OOC 고정 지침을 AI에게 함께 보냅니다. OOC 질문에는 보내지 않습니다.', section: 'OOC 고정 지침' },
     ],
@@ -1164,6 +1263,9 @@
   const factory = (sdk) => {
     let stopped = false;
     let editingPinId = '';
+    let editingEntryId = '';
+    let showAddEntry = false;
+    let threadFilter = 'all';
     const settings = () => sdk.settings.getAll();
     const resolveScope = async (ctx = {}) => {
       if (ctx?.scopeId) return String(ctx.scopeId);
@@ -1220,7 +1322,11 @@
       let used = THREAD_HEADER.length + 1;
       let clipped = false;
       for (const e of picked.slice().reverse()) {
-        let text = `Q: ${shownQuestion(e).trim()}\nA: ${String(e.answer || '').trim()}`;
+        const q = shownQuestion(e).trim();
+        const a = String(e.answer || '').trim();
+        let text = e.mode === 'manual' && !q
+          ? `${e.title ? `[${String(e.title).trim()}]\n` : ''}${a}`
+          : `Q: ${q}\nA: ${a}`;
         const room = maxChars - used - 5;
         if (text.length > room) {
           clipped = true;
@@ -1298,6 +1404,12 @@
       return [...kept, last];
     };
 
+    const TONE_DIRECTIVES = {
+      librarian: 'Tone: calm, warm wandering-librarian persona (방랑 사서 리브) who organizes lore and story notes clearly.',
+      concise: 'Tone: crisp, dry, structured bullet-point assistant tone without filler.',
+      friendly: 'Tone: helpful, clear, warm collaborative story assistant tone.'
+    };
+
     const ask = async (rawQuestion, options = {}) => {
       const q = String(rawQuestion || '').trim();
       if (!q) throw new Error('질문 내용을 입력하세요.');
@@ -1307,10 +1419,13 @@
       const cleanQ = q.replace(/^@(?:기억|memory)\s*/i, '').trim() || q;
       const evidenceLines = await collectEvidence(scopeId, cleanQ);
       const recentThread = st.thread.slice(-4).map(e => `Q: ${e.question}\nA: ${e.answer}`).join('\n---\n');
+      const toneKey = String(options.personaMode || settings().personaMode || 'friendly');
+      const toneLine = TONE_DIRECTIVES[toneKey] || TONE_DIRECTIVES.friendly;
 
       const sysPrompt = [
         'You are LIBRA OOC Assistant responding strictly Out-Of-Character in the user\'s language.',
         'Do not roleplay, do not advance the story, and cite only verified memory facts below when answering memory questions.',
+        toneLine,
         evidenceLines.length ? `[Memory Evidence]\n${evidenceLines.join('\n')}` : '[Memory Evidence]\n(No matching long-term memory records found.)',
         recentThread ? `[Recent OOC Thread]\n${recentThread}` : '',
       ].filter(Boolean).join('\n\n');
@@ -1327,9 +1442,12 @@
           : '일치하는 장기기억 기록을 찾지 못했습니다.';
       }
 
+      const ts = Date.now();
       const entry = {
-        id: `ooc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        at: Date.now(),
+        id: `ooc-${ts}-${Math.random().toString(36).slice(2, 6)}`,
+        at: ts,
+        updatedAt: ts,
+        title: '',
         question: q,
         answer,
         mode: isMemQuery ? 'memory' : 'ooc',
@@ -1404,6 +1522,53 @@
       return found;
     };
 
+    const saveThreadEntry = async (input = {}, options = {}) => {
+      const title = String(input?.title || '').trim();
+      const question = String(input?.question || '').trim();
+      const answer = String(input?.answer || '').trim();
+      if (!answer && !question) throw new Error('저장할 내용을 입력하세요.');
+      const scopeId = await resolveScope(options);
+      const st = await loadState(scopeId);
+      const ts = Date.now();
+      const targetId = String(input?.id || '').trim();
+      const existing = targetId ? st.thread.find(e => e.id === targetId) : null;
+      let saved = null;
+      if (existing) {
+        existing.title = title;
+        existing.question = question;
+        existing.answer = answer || question;
+        if (typeof input?.inject === 'boolean') existing.inject = input.inject;
+        existing.updatedAt = ts;
+        saved = existing;
+      } else {
+        saved = {
+          id: `ooc-${ts}-${Math.random().toString(36).slice(2, 6)}`,
+          at: ts,
+          updatedAt: ts,
+          title,
+          question,
+          answer: answer || question,
+          mode: String(input?.mode || 'manual'),
+          inject: input?.inject !== false,
+          evidenceCount: 0,
+          evidence: [],
+        };
+        const maxEntries = Math.max(5, Number(settings().maxThreadEntries || 30));
+        st.thread = trimThread([...st.thread, saved], maxEntries);
+      }
+      await saveState(scopeId, st);
+      return saved;
+    };
+
+    const setAllThreadInject = async (on, options = {}) => {
+      const scopeId = await resolveScope(options);
+      const st = await loadState(scopeId);
+      const next = Boolean(on);
+      st.thread.forEach((e) => { if (e) e.inject = next; });
+      await saveState(scopeId, st);
+      return st;
+    };
+
     const removeThreadEntry = async (entryId, options = {}) => {
       const scopeId = await resolveScope(options);
       const st = await loadState(scopeId);
@@ -1431,83 +1596,167 @@
         const st = await loadState(scopeId);
         const activePins = st.pins.filter(p => p.active !== false).length;
         const checked = st.thread.filter(e => e.inject === true).length;
+        const memCount = st.thread.filter(e => e.mode === 'memory').length;
         const oocRes = resolveOocBudgets(st, cfg, Number(ctx?.budgetChars || 0));
         const previewBlock = [oocRes.pinText, oocRes.threadText].filter(Boolean).join('\n\n');
         const threadBlock = oocRes.threadText;
+
+        const editTarget = editingEntryId ? st.thread.find(e => e && e.id === editingEntryId) : null;
+        if (editingEntryId && !editTarget) editingEntryId = '';
+        const showEditor = Boolean(showAddEntry || editTarget);
+        const editorHtml = showEditor
+          ? `<div class="oa-editor-box" data-ext-form="ooc-entry-editor">
+              <div class="oa-card-top">
+                <strong style="font-size:13.5px">${editTarget ? '✏️ OOC 항목 편집' : '📝 새 OOC 디렉팅 메모 추가'}</strong>
+                <button type="button" class="ext-app-btn" data-ext-action="ooc-cancel-entry-edit">취소</button>
+              </div>
+              <input class="ext-app-input" name="title" placeholder="제목 (비워 두면 자동 생성)" value="${escHtml(editTarget?.title || '')}">
+              <input class="ext-app-input" name="question" placeholder="질문 / 요약 메모 (선택)" value="${escHtml(editTarget?.question || '')}">
+              <textarea class="oa-area" name="answer" style="min-height:84px" placeholder="컨텍스트에 반영할 설정·디렉팅 내용을 입력하세요...">${escHtml(editTarget?.answer || '')}</textarea>
+              <div class="oa-card-top">
+                <label class="oa-toggle"><input type="checkbox" name="inject"${(editTarget ? editTarget.inject === true : true) ? ' checked' : ''}> 다음 응답에 반영</label>
+                <div class="oa-row">
+                  <button type="button" class="ext-app-btn primary" data-ext-action="ooc-save-entry" data-id="${escHtml(editTarget?.id || '')}">💾 저장</button>
+                  <button type="button" class="ext-app-btn" data-ext-action="ooc-cancel-entry-edit">취소</button>
+                </div>
+              </div>
+            </div>`
+          : '';
+
+        const indexedThread = st.thread.map((e, i) => ({ e, num: i + 1 }));
+        const filteredThread = indexedThread.filter(({ e }) => {
+          if (threadFilter === 'active') return e.inject === true;
+          if (threadFilter === 'memory') return e.mode === 'memory';
+          return true;
+        });
+
+        const modeTagHtml = (e) => {
+          if (e.mode === 'memory') return '<span class="oa-tag is-mem">🔍 @기억</span>';
+          if (e.mode === 'manual') return '<span class="oa-tag is-manual">📝 메모</span>';
+          return '<span class="oa-tag">💬 OOC</span>';
+        };
+        const cardsHtml = filteredThread.length
+          ? filteredThread.map(({ e, num }) => {
+              const qText = shownQuestion(e).trim();
+              const stamp = fmtStamp(e.updatedAt || e.at);
+              const qLabel = e.mode === 'memory' ? '🔍 @기억' : (e.mode === 'manual' ? '📝 메모' : '💬 OOC');
+              return `<div class="oa-card${e.inject === true ? ' is-active' : ''}">
+                <div class="oa-card-top">
+                  <label class="oa-toggle"><input type="checkbox" data-ext-change="ooc-inject-entry" data-id="${escHtml(e.id)}"${e.inject === true ? ' checked' : ''}> 다음 응답에 반영</label>
+                  <div class="oa-card-title">#${num} ${escHtml(entryTitleOf(e))}</div>
+                  <div class="oa-card-meta">
+                    ${modeTagHtml(e)}
+                    ${e.inject === true ? '<span class="oa-tag is-on">반영 ON</span>' : ''}
+                    ${stamp ? `<span class="oa-ts">${escHtml(stamp)}</span>` : ''}
+                  </div>
+                </div>
+                ${qText ? `<div class="oa-q-box">${qLabel} · ${escHtml(qText)}</div>` : ''}
+                <div class="oa-a-body">${formatOocBodyHtml(e.answer)}</div>
+                <div class="oa-card-foot">${Array.isArray(e.evidence) && e.evidence.length
+                  ? `<details class="oa-ev"><summary>기억 근거 ${e.evidence.length}건 보기</summary>${e.evidence.map(l => `<div>· ${escHtml(l)}</div>`).join('')}</details>`
+                  : `<span>${Number(e.evidenceCount || 0) ? `기억 근거 ${Number(e.evidenceCount)}건` : (e.mode === 'manual' ? '직접 작성 메모' : '찾은 기억 근거 없음')}</span>`}
+                  <div class="oa-row">
+                    <button type="button" class="ext-app-btn" data-ext-action="ooc-edit-entry-start" data-id="${escHtml(e.id)}" title="편집">✏️ 편집</button>
+                    <button type="button" class="ext-app-btn" data-ext-action="ooc-pin-thread" data-id="${escHtml(e.id)}">📌 OOC 고정 지침으로 저장</button>
+                    <button type="button" class="ext-app-btn danger" data-ext-action="ooc-del-entry" data-id="${escHtml(e.id)}" data-ext-confirm="이 OOC 대화를 지웁니다.${e.inject === true ? ' 체크해 둔 대화라 다음 응답부터 AI에게 보내지 않게 됩니다.' : ''} 되돌릴 수 없습니다." data-ext-confirm-label="지우기">지우기</button>
+                  </div>
+                </div>
+              </div>`;
+            }).join('')
+          : `<div class="oa-empty">${st.thread.length
+              ? '선택한 필터에 맞는 OOC 항목이 없습니다.'
+              : '아직 OOC 대화가 없습니다.<br>아래 입력창으로 <b>본 채팅과 장기기억을 오염시키지 않고</b> 설정·전개를 물어보거나, <b>+ 직접 메모</b>로 디렉팅을 저장해 두세요.'}</div>`;
+
         const threadNote = checked
-          ? `<div class="ext-app-card oa-note">
+          ? `<div class="oa-note">
               <div>✅ 체크한 대화 <b>${checked}건</b>을 다음 응답부터 AI에게 함께 보냅니다. 체크를 풀면 그때부터 보내지 않습니다.</div>
               <details class="oa-ev"><summary>AI에게 보내는 내용 보기 (${threadBlock.length.toLocaleString()}자)</summary><pre class="oa-pre">${escHtml(threadBlock)}</pre></details>
             </div>`
-          : (st.thread.length ? '<div class="ext-app-sub" style="margin:0 2px">대화마다 <b>☑ 다음 응답에 반영</b>을 체크하면 그 질문과 답을 다음 응답부터 AI에게 함께 보냅니다.</div>' : '');
-        const threadHtml = `<div class="oa-wrap">
-          <div class="ext-app-card" data-ext-form="ooc-ask">
-            <h4>💬 OOC · @기억 질문</h4>
-            <p class="ext-app-sub" style="margin:0 0 8px">여기서 묻고 받은 답은 RisuAI 본 채팅에 남지 않고 이 창에만 쌓입니다.</p>
-            <div class="oa-row" style="margin-bottom:8px">
-              <button type="button" class="ext-app-btn" data-ext-action="ooc-quick" data-query="@기억 최근 사건 정리해줘">🔍 최근 사건 정리</button>
-              <button type="button" class="ext-app-btn" data-ext-action="ooc-quick" data-query="@기억 주요 인물 관계 알려줘">👥 인물 관계 확인</button>
-              <button type="button" class="ext-app-btn" data-ext-action="ooc-quick" data-query="@기억 아직 해결 안 된 떡밥 알려줘">🎯 남은 떡밥 확인</button>
+          : (st.thread.length ? '<div class="ext-app-sub" style="margin:0 2px">카드 왼쪽의 <b>다음 응답에 반영</b>을 켜면 그 대화·메모가 다음 응답부터 AI에게 함께 전달됩니다.</div>' : '');
+
+        const toneVal = String(cfg.personaMode || 'friendly');
+        const threadHtml = `<div class="oa-shell">
+          <div class="oa-toolbar">
+            <div class="oa-filters">
+              <button type="button" class="oa-chip${threadFilter === 'all' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="all">전체 (${st.thread.length})</button>
+              <button type="button" class="oa-chip${threadFilter === 'active' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="active">반영 ON (${checked})</button>
+              <button type="button" class="oa-chip${threadFilter === 'memory' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="memory">@기억 (${memCount})</button>
             </div>
-            <textarea class="oa-area" name="question" placeholder="예: @기억 에리스가 열쇠를 어디서 주웠지?  또는  다음 장면 톤은 조금 차분하게 가고 싶어"></textarea>
-            <div class="oa-row" style="margin-top:8px">
-              <button type="button" class="ext-app-btn primary" data-ext-action="ooc-ask" data-mode="auto">질문 보내기</button>
-              <button type="button" class="ext-app-btn" data-ext-action="ooc-ask" data-mode="memory">@기억 조회로 보내기</button>
+            <div class="oa-row">
+              ${st.thread.length ? '<button type="button" class="ext-app-btn" data-ext-action="ooc-toggle-all" data-on="1">전체 ON</button><button type="button" class="ext-app-btn" data-ext-action="ooc-toggle-all" data-on="0">전체 OFF</button>' : ''}
+              <button type="button" class="ext-app-btn${showAddEntry ? ' is-active' : ''}" data-ext-action="ooc-add-note">+ 직접 메모</button>
             </div>
           </div>
-          ${threadNote}
-          <div class="oa-list">
-            ${st.thread.length ? st.thread.slice().reverse().map(e => `<div class="oa-item${e.inject === true ? ' is-active' : ''}">
-              <div class="oa-q">${e.mode === 'memory' ? '🔍 @기억' : '💬 OOC'} · ${escHtml(shownQuestion(e))}</div>
-              <div class="oa-a">${escHtml(e.answer)}</div>
-              <div class="oa-meta">${Array.isArray(e.evidence) && e.evidence.length
-                ? `<details class="oa-ev"><summary>기억 근거 ${e.evidence.length}건 보기</summary>${e.evidence.map(l => `<div>· ${escHtml(l)}</div>`).join('')}</details>`
-                : `<span>${Number(e.evidenceCount || 0) ? `기억 근거 ${Number(e.evidenceCount)}건` : '찾은 기억 근거 없음'}</span>`}
-                <div class="oa-row">
-                  <label class="oa-check"><input type="checkbox" data-ext-change="ooc-inject-entry" data-id="${escHtml(e.id)}"${e.inject === true ? ' checked' : ''}> 다음 응답에 반영</label>
-                  <button type="button" class="ext-app-btn" data-ext-action="ooc-pin-thread" data-id="${escHtml(e.id)}">📌 OOC 고정 지침으로 저장</button>
-                  <button type="button" class="ext-app-btn danger" data-ext-action="ooc-del-entry" data-id="${escHtml(e.id)}" data-ext-confirm="이 OOC 대화를 지웁니다.${e.inject === true ? ' 체크해 둔 대화라 다음 응답부터 AI에게 보내지 않게 됩니다.' : ''} 되돌릴 수 없습니다." data-ext-confirm-label="지우기">지우기</button>
-                </div>
+          <div class="oa-scroll" data-ext-scroll="oa-thread">
+            ${editorHtml}
+            ${threadNote}
+            ${cardsHtml}
+          </div>
+          <div class="oa-dock" data-ext-form="ooc-ask">
+            <div class="oa-dock-bar">
+              <div class="oa-row">
+                <select class="oa-select" name="personaMode" data-ext-change="ooc-persona" aria-label="OOC 어시스턴트 말투">
+                  <option value="friendly"${toneVal === 'friendly' ? ' selected' : ''}>✨ 친근한 어시스턴트</option>
+                  <option value="concise"${toneVal === 'concise' ? ' selected' : ''}>💬 담백한 어시스턴트</option>
+                  <option value="librarian"${toneVal === 'librarian' ? ' selected' : ''}>🍃 방랑 사서 리브</option>
+                </select>
+                <button type="button" class="ext-app-btn" data-ext-action="ooc-quick" data-query="@기억 최근 사건 정리해줘">🔍 최근 사건 정리</button>
+                <button type="button" class="ext-app-btn" data-ext-action="ooc-quick" data-query="@기억 주요 인물 관계 알려줘">👥 인물 관계 확인</button>
+                <button type="button" class="ext-app-btn" data-ext-action="ooc-quick" data-query="@기억 아직 해결 안 된 떡밥 알려줘">🎯 남은 떡밥 확인</button>
               </div>
-            </div>`).join('') : '<div class="ext-app-card">아직 OOC 대화가 없습니다. 위에서 질문하거나 빠른 질문을 눌러 보세요.</div>'}
+              <span class="oa-ts">본 채팅 · 장기기억과 분리되어 저장됩니다</span>
+            </div>
+            <div class="oa-dock-row">
+              <textarea class="oa-area" name="question" placeholder="예: @기억 에리스가 열쇠를 어디서 주웠지?  또는  다음 장면 톤은 조금 차분하게 가고 싶어"></textarea>
+              <div class="oa-row" style="flex-shrink:0">
+                <button type="button" class="ext-app-btn primary" data-ext-action="ooc-ask" data-mode="auto">💬 질문 보내기</button>
+                <button type="button" class="ext-app-btn" data-ext-action="ooc-ask" data-mode="memory">🔍 @기억 조회</button>
+              </div>
+            </div>
           </div>
         </div>`;
 
-        const pinsHtml = `<div class="oa-wrap">
-          <div class="ext-app-card" data-ext-form="ooc-pin">
-            <h4>📌 새 OOC 고정 지침 추가</h4>
-            <p class="ext-app-sub" style="margin:0 0 8px">켜 둔 고정 지침은 지우거나 끌 때까지 매 응답마다 AI에게 함께 보냅니다.</p>
+        const pinsHtml = `<div class="oa-pin-shell" data-ext-scroll="oa-pins">
+          <div class="oa-card" data-ext-form="ooc-pin">
+            <div class="oa-card-top">
+              <strong style="font-size:14px">📌 새 OOC 고정 지침 추가</strong>
+              <span class="oa-ts">켜 둔 고정 지침은 끄거나 지울 때까지 매 응답에 반영됩니다</span>
+            </div>
             <div class="oa-row">
               <input class="ext-app-input" name="text" placeholder="예: 에리스는 아직 서지훈의 정체를 모른 척 행동한다" style="flex:1">
               <button type="button" class="ext-app-btn primary" data-ext-action="ooc-add-pin">지침 고정</button>
             </div>
           </div>
-          <div class="oa-list">
-            ${st.pins.length ? st.pins.map(p => (p.id === editingPinId ? `<div class="oa-item is-active" data-ext-form="ooc-edit-${escHtml(p.id)}">
-              <textarea class="oa-area" name="text">${escHtml(p.text)}</textarea>
-              <div class="oa-row" style="margin-top:8px">
-                <button type="button" class="ext-app-btn primary" data-ext-action="ooc-edit-pin" data-id="${escHtml(p.id)}">저장</button>
-                <button type="button" class="ext-app-btn" data-ext-action="ooc-edit-cancel">취소</button>
+          ${st.pins.length ? st.pins.map((p, idx) => (p.id === editingPinId ? `<div class="oa-card is-active" data-ext-form="ooc-edit-${escHtml(p.id)}">
+            <textarea class="oa-area" name="text" style="min-height:80px">${escHtml(p.text)}</textarea>
+            <div class="oa-row">
+              <button type="button" class="ext-app-btn primary" data-ext-action="ooc-edit-pin" data-id="${escHtml(p.id)}">저장</button>
+              <button type="button" class="ext-app-btn" data-ext-action="ooc-edit-cancel">취소</button>
+            </div>
+          </div>` : `<div class="oa-card${p.active !== false ? ' is-active' : ''}">
+            <div class="oa-card-top">
+              <span class="oa-tag${p.active !== false ? ' is-on' : ''}">${p.active !== false ? '✅ 반영 중' : '⏸ 꺼 둠'}</span>
+              <span class="oa-ts">고정 지침 #${idx + 1}</span>
+              <div class="oa-row" style="margin-left:auto">
+                <button type="button" class="ext-app-btn" data-ext-action="ooc-edit-start" data-id="${escHtml(p.id)}">수정</button>
+                <button type="button" class="ext-app-btn" data-ext-action="ooc-toggle-pin" data-id="${escHtml(p.id)}">${p.active !== false ? '끄기' : '켜기'}</button>
+                <button type="button" class="ext-app-btn danger" data-ext-action="ooc-del-pin" data-id="${escHtml(p.id)}" data-ext-confirm="이 OOC 고정 지침을 삭제합니다. 다음 턴부터 주입되지 않으며 되돌릴 수 없습니다." data-ext-confirm-label="삭제">삭제</button>
               </div>
-            </div>` : `<div class="oa-item ${p.active !== false ? 'is-active' : ''}">
-              <div class="oa-pin-text">${escHtml(p.text)}</div>
-              <div class="oa-meta">
-                <span>${p.active !== false ? '✅ 다음 응답부터 반영 중' : '⏸ 꺼 둠'}</span>
-                <div class="oa-row">
-                  <button type="button" class="ext-app-btn" data-ext-action="ooc-edit-start" data-id="${escHtml(p.id)}">수정</button>
-                  <button type="button" class="ext-app-btn" data-ext-action="ooc-toggle-pin" data-id="${escHtml(p.id)}">${p.active !== false ? '끄기' : '켜기'}</button>
-                  <button type="button" class="ext-app-btn danger" data-ext-action="ooc-del-pin" data-id="${escHtml(p.id)}" data-ext-confirm="이 OOC 고정 지침을 삭제합니다. 다음 턴부터 주입되지 않으며 되돌릴 수 없습니다." data-ext-confirm-label="삭제">삭제</button>
-                </div>
-              </div>
-            </div>`)).join('') : '<div class="ext-app-card">OOC 고정 지침이 없습니다. OOC 답변에서 "OOC 고정 지침으로 저장"을 누르거나 위에 직접 적으세요.</div>'}
-          </div>
-          <div class="ext-app-card">
-            <h4>📎 주입 미리보기 <span class="ext-app-sub">다음 응답 때 AI에게 함께 보내는 내용 (켜 둔 OOC 고정 지침 + 체크한 대화)</span></h4>
+            </div>
+            <div class="oa-pin-text">${escHtml(p.text)}</div>
+          </div>`)).join('') : '<div class="oa-empty">OOC 고정 지침이 없습니다. OOC 답변에서 <b>📌 OOC 고정 지침으로 저장</b>을 누르거나 위 입력창에 직접 적으세요.</div>'}
+          <div class="oa-card">
+            <div class="oa-card-top">
+              <strong style="font-size:13.5px">📎 주입 미리보기</strong>
+              <span class="oa-tag">${previewBlock.length.toLocaleString()}자</span>
+            </div>
+            <div class="ext-app-sub">다음 응답 때 AI에게 함께 보내는 내용 (켜 둔 OOC 고정 지침 + 체크한 대화)</div>
             <pre class="oa-pre">${escHtml(previewBlock || '(지금은 함께 보낼 내용이 없습니다)')}</pre>
           </div>
         </div>`;
 
         return {
+          flush: true,
           headerBadges: [`OOC 대화 ${st.thread.length}건`, `반영할 대화 ${checked}건`, `켜진 고정 지침 ${activePins}개`],
           headerActions: [{ action: 'ooc-clear-thread', label: '대화 비우기', danger: true, confirm: `체크하지 않은 OOC 대화 ${st.thread.length - checked}건을 지웁니다. 체크한 대화 ${checked}건과 OOC 고정 지침은 그대로 남습니다. 지운 대화는 되돌릴 수 없습니다.`, confirmLabel: '비우기' }],
           tabs: [
@@ -1520,12 +1769,57 @@
         const scopeId = await resolveScope(ctx);
         if (action === 'ooc-ask') {
           if (!String(payload.question || '').trim()) return { ok: false, refresh: false, toast: '질문을 입력하세요.' };
-          await ask(payload.question, { scopeId, mode: payload.mode || 'auto' });
+          await ask(payload.question, { scopeId, mode: payload.mode || 'auto', personaMode: payload.personaMode });
           return { ok: true, toast: '💬 답변을 받았습니다.' };
         }
         if (action === 'ooc-quick') {
           await ask(payload.query, { scopeId, mode: 'memory' });
           return { ok: true, toast: '🔍 기억을 찾아 답했습니다.' };
+        }
+        if (action === 'ooc-filter') {
+          const next = String(payload.filter || 'all');
+          threadFilter = ['all', 'active', 'memory'].includes(next) ? next : 'all';
+          return { ok: true };
+        }
+        if (action === 'ooc-persona') {
+          const mode = ['friendly', 'concise', 'librarian'].includes(payload.value) ? payload.value : 'friendly';
+          await sdk.settings.set('personaMode', mode);
+          const labels = { friendly: '✨ 친근한 어시스턴트', concise: '💬 담백한 어시스턴트', librarian: '🍃 방랑 사서 리브' };
+          return { ok: true, toast: `말투 변경: ${labels[mode]}` };
+        }
+        if (action === 'ooc-toggle-all') {
+          const on = payload.on === '1' || payload.on === true;
+          const st = await setAllThreadInject(on, { scopeId });
+          if (!st.thread.length) return { ok: true, toast: '전환할 OOC 항목이 없습니다.' };
+          return { ok: true, toast: on ? `✅ 전체 ${st.thread.length}건을 다음 응답에 반영합니다.` : '⏸ 모든 OOC 대화의 반영을 껐습니다.' };
+        }
+        if (action === 'ooc-add-note') {
+          editingEntryId = '';
+          showAddEntry = !showAddEntry;
+          return { ok: true };
+        }
+        if (action === 'ooc-edit-entry-start') {
+          showAddEntry = false;
+          editingEntryId = String(payload.id || '');
+          return { ok: true };
+        }
+        if (action === 'ooc-cancel-entry-edit') {
+          editingEntryId = '';
+          showAddEntry = false;
+          return { ok: true };
+        }
+        if (action === 'ooc-save-entry') {
+          await saveThreadEntry({
+            id: payload.id || editingEntryId,
+            title: payload.title,
+            question: payload.question,
+            answer: payload.answer,
+            inject: payload.inject,
+            mode: 'manual',
+          }, { scopeId });
+          editingEntryId = '';
+          showAddEntry = false;
+          return { ok: true, toast: '💾 OOC 메모를 저장했습니다.' };
         }
         if (action === 'ooc-pin-thread') {
           await pinFromThread(payload.id, { scopeId });
@@ -1595,6 +1889,8 @@
       pinFromThread,
       clearThread,
       setThreadInject,
+      saveThreadEntry,
+      setAllThreadInject,
       removeThreadEntry,
       buildDirectiveBlock,
       buildThreadBlock,

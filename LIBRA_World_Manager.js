@@ -5,7 +5,7 @@
 //@version 4.3.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
-//@allowed-ipc libra_lore_reranker libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director
+//@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -42,7 +42,6 @@
         'libra_entity_core',
         'libra_world_core',
         'libra_theme_studio',
-        'libra_lore_reranker',
         'libra_ooc_assistant',
         'libra_output_guard',
         'libra_input_writer',
@@ -2005,18 +2004,35 @@
         extensions: Object.freeze({ promptBudgetTokens: [4500, 20000], hookTimeoutMs: [1500, 3500] })
     });
     const upgradeLegacyCoreBudgets = (saved) => {
-        if (!saved || typeof saved !== 'object' || saved?.setup?.budgetUpgradedV1 === true) return { next: saved, changed: false };
-        const next = safeClone(saved);
-        for (const [sec, fields] of Object.entries(LEGACY_CORE_BUDGET_UPGRADES)) {
-            if (!next[sec] || typeof next[sec] !== 'object') continue;
-            for (const [k, [oldVal, newVal]] of Object.entries(fields)) {
-                if (Object.prototype.hasOwnProperty.call(next[sec], k) && Number(next[sec][k]) === oldVal) {
-                    next[sec][k] = newVal;
+        if (!saved || typeof saved !== 'object') return { next: saved, changed: false };
+        let next = null;
+        let changed = false;
+        const ensureNext = () => { if (!next) next = safeClone(saved); return next; };
+        if (saved?.setup?.budgetUpgradedV1 !== true) {
+            const dst = ensureNext();
+            for (const [sec, fields] of Object.entries(LEGACY_CORE_BUDGET_UPGRADES)) {
+                if (!dst[sec] || typeof dst[sec] !== 'object') continue;
+                for (const [k, [oldVal, newVal]] of Object.entries(fields)) {
+                    if (Object.prototype.hasOwnProperty.call(dst[sec], k) && Number(dst[sec][k]) === oldVal) {
+                        dst[sec][k] = newVal;
+                    }
                 }
             }
+            dst.setup = { ...(dst.setup && typeof dst.setup === 'object' ? dst.setup : {}), budgetUpgradedV1: true };
+            changed = true;
         }
-        next.setup = { ...(next.setup && typeof next.setup === 'object' ? next.setup : {}), budgetUpgradedV1: true };
-        return { next, changed: true };
+        if (saved?.setup?.budgetUpgradedV2 !== true) {
+            const dst = ensureNext();
+            if (dst.extensions && Number(dst.extensions.promptBudgetTokens) === 3000) {
+                dst.extensions.promptBudgetTokens = 20000;
+            }
+            if (dst.memory && Number(dst.memory.recallBudgetChars) === 3000) {
+                dst.memory.recallBudgetChars = 20000;
+            }
+            dst.setup = { ...(dst.setup && typeof dst.setup === 'object' ? dst.setup : {}), budgetUpgradedV2: true };
+            changed = true;
+        }
+        return { next: changed ? next : saved, changed };
     };
 
     const ConfigStore = {
@@ -2029,7 +2045,7 @@
                 return { source: 'v4' };
             }
             const { config, hadLegacy } = await migrateLegacyConfig();
-            config.setup = { ...(config.setup || {}), budgetUpgradedV1: true };
+            config.setup = { ...(config.setup || {}), budgetUpgradedV1: true, budgetUpgradedV2: true };
             applyCoreConfig(config);
             if (hadLegacy) await this.save();
             return { source: hadLegacy ? 'migrated-v3' : 'defaults' };
@@ -4251,10 +4267,13 @@
 
         const estimateTokens = (text, type = 'simple') => {
             if (!text) return 0;
-            const cjkCount = (text.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\uac00-\ud7af]/g) || []).length;
-            const nonCjk = text.length - cjkCount;
-            const ratio = type === 'gpt4' ? 0.45 : 0.55;
-            return Math.ceil(nonCjk * ratio + cjkCount * 1.8) + (text.match(/\s/g) || []).length;
+            const s = String(text);
+            const cjkCount = (s.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\uac00-\ud7af]/g) || []).length;
+            const wsCount = (s.match(/\s/g) || []).length;
+            const nonCjkNonWs = Math.max(0, s.length - cjkCount - wsCount);
+            const cjkRatio = type === 'gpt4' ? 0.85 : 0.95;
+            const asciiRatio = type === 'gpt4' ? 0.28 : 0.34;
+            return Math.max(1, Math.ceil(cjkCount * cjkRatio + nonCjkNonWs * asciiRatio + wsCount * 0.15));
         };
 
         return { simpleHash, tokenize, getIndexKey, getSafeMapKey, estimateTokens };
@@ -5559,55 +5578,666 @@
             return { messages: out, strippedCount };
         };
 
+        const normalizeCbsChatVars = (rawVars = null) => {
+            const out = Object.create(null);
+            if (!rawVars || typeof rawVars !== 'object') return out;
+            for (const [rawK, rawV] of Object.entries(rawVars)) {
+                if (!rawK) continue;
+                const val = rawV === undefined || rawV === null ? '' : String(rawV);
+                out[rawK] = val;
+                if (rawK.startsWith('$') && rawK.length > 1) {
+                    const bare = rawK.slice(1);
+                    if (!Object.prototype.hasOwnProperty.call(rawVars, bare)) out[bare] = val;
+                }
+            }
+            return out;
+        };
+
+        const lookupCbsGlobalVar = (globalVars = null, key = '') => {
+            const k = String(key || '').trim();
+            if (!k || !globalVars || typeof globalVars !== 'object') return undefined;
+            if (Object.prototype.hasOwnProperty.call(globalVars, k)) return globalVars[k];
+            if (!k.startsWith('toggle_') && Object.prototype.hasOwnProperty.call(globalVars, `toggle_${k}`)) return globalVars[`toggle_${k}`];
+            if (k.startsWith('toggle_') && Object.prototype.hasOwnProperty.call(globalVars, k.slice(7))) return globalVars[k.slice(7)];
+            return undefined;
+        };
+
+        const findBalancedCbsClose = (str, openPos) => {
+            let bd = 1;
+            let p = openPos + 2;
+            while (p < str.length) {
+                if (str[p] === '{' && str[p + 1] === '{') { bd += 1; p += 2; continue; }
+                if (str[p] === '}' && str[p + 1] === '}') {
+                    bd -= 1;
+                    if (bd === 0) return p;
+                    p += 2;
+                    continue;
+                }
+                p += 1;
+            }
+            return -1;
+        };
+
+        const splitCbsTopLevelArgs = (raw = '') => {
+            const out = [];
+            const s = String(raw || '');
+            let depth = 0;
+            let start = 0;
+            for (let i = 0; i < s.length;) {
+                if (s[i] === '{' && s[i + 1] === '{') { depth += 1; i += 2; continue; }
+                if (s[i] === '}' && s[i + 1] === '}') { depth = Math.max(0, depth - 1); i += 2; continue; }
+                if (depth === 0 && s[i] === ':' && s[i + 1] === ':') {
+                    out.push(s.slice(start, i));
+                    i += 2;
+                    start = i;
+                    continue;
+                }
+                i += 1;
+            }
+            out.push(s.slice(start));
+            return out;
+        };
+
+        const isCbsTruthy = (val) => {
+            const t = String(val ?? '').trim().toLowerCase();
+            return Boolean(t && t !== '0' && t !== 'false' && t !== 'null' && t !== 'undefined' && t !== 'nan');
+        };
+
+        const parseCbsNumber = (s) => {
+            const t = String(s ?? '').trim();
+            if (!t) return null;
+            const n = Number(t);
+            return Number.isFinite(n) ? n : null;
+        };
+
+        const formatCbsNumber = (n) => {
+            if (Number.isNaN(n)) return 'NaN';
+            if (n === 0) return '0';
+            if (!Number.isFinite(n)) return n > 0 ? 'Infinity' : '-Infinity';
+            return String(n);
+        };
+
+        const evalSafeCbsMathExpr = (expr) => {
+            const src = String(expr || '').trim();
+            if (!src) return '0';
+            let pos = 0;
+            const skipWs = () => { while (pos < src.length && /\s/.test(src[pos])) pos += 1; };
+            const peekWord = (kw) => {
+                skipWs();
+                if (src.slice(pos, pos + kw.length).toLowerCase() !== kw) return false;
+                const tail = src[pos + kw.length];
+                return !tail || !/[a-zA-Z0-9_]/.test(tail);
+            };
+            const isNumRepr = v => (typeof v === 'number' ? Number.isFinite(v) : (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v.trim()))));
+            const toNum = v => (typeof v === 'number' ? v : (String(v).trim() === '' ? 0 : Number(String(v).trim())));
+            const toNumZero = v => { const n = toNum(v); return Number.isFinite(n) ? n : 0; };
+            const toStr = v => (typeof v === 'number' ? formatCbsNumber(v) : String(v));
+            const valTruthy = v => (typeof v === 'number' ? (v !== 0 && !Number.isNaN(v)) : isCbsTruthy(v));
+
+            const parsePrimary = () => {
+                skipWs();
+                if (pos >= src.length) return 0;
+                if (src[pos] === '(') {
+                    pos += 1;
+                    const v = parseOr();
+                    skipWs();
+                    if (src[pos] === ')') pos += 1;
+                    return v;
+                }
+                if (src[pos] === '"' || src[pos] === "'") {
+                    const q = src[pos];
+                    pos += 1;
+                    let out = '';
+                    while (pos < src.length) {
+                        const ch = src[pos];
+                        if (ch === q) { pos += 1; break; }
+                        if (ch === '\\' && pos + 1 < src.length) { pos += 1; out += src[pos]; pos += 1; continue; }
+                        out += ch;
+                        pos += 1;
+                    }
+                    return out;
+                }
+                const numM = /^-?\d+(?:\.\d+)?/.exec(src.slice(pos));
+                if (numM) { pos += numM[0].length; return Number(numM[0]); }
+                const idM = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(src.slice(pos));
+                if (idM) {
+                    pos += idM[0].length;
+                    if (idM[0] === 'true') return 1;
+                    if (idM[0] === 'false' || idM[0] === 'null' || idM[0] === 'undefined') return 0;
+                    return idM[0];
+                }
+                pos += 1;
+                return 0;
+            };
+            const parseUnary = () => {
+                skipWs();
+                if (src[pos] === '!') { pos += 1; return valTruthy(parseUnary()) ? 0 : 1; }
+                if (peekWord('not')) { pos += 3; return valTruthy(parseUnary()) ? 0 : 1; }
+                if (src[pos] === '-' && !/\d/.test(src[pos + 1] || '')) { pos += 1; return -toNumZero(parseUnary()); }
+                if (src[pos] === '+' && !/\d/.test(src[pos + 1] || '')) { pos += 1; return toNumZero(parseUnary()); }
+                return parsePrimary();
+            };
+            const parseMul = () => {
+                let left = parseUnary();
+                for (;;) {
+                    skipWs();
+                    const op = src[pos];
+                    if (op !== '*' && op !== '/' && op !== '%') break;
+                    pos += 1;
+                    const r = toNumZero(parseUnary());
+                    const l = toNumZero(left);
+                    left = op === '*' ? (l * r) : (r === 0 ? 0 : (op === '/' ? l / r : l % r));
+                }
+                return left;
+            };
+            const parseAdd = () => {
+                let left = parseMul();
+                for (;;) {
+                    skipWs();
+                    const op = src[pos];
+                    if (op !== '+' && op !== '-') break;
+                    pos += 1;
+                    const right = parseMul();
+                    if (op === '+' && (typeof left === 'string' || typeof right === 'string')) left = `${toStr(left)}${toStr(right)}`;
+                    else if (op === '+') left = toNumZero(left) + toNumZero(right);
+                    else left = toNumZero(left) - toNumZero(right);
+                }
+                return left;
+            };
+            const parseCmp = () => {
+                let left = parseAdd();
+                const ops = ['===', '!==', '==', '!=', '>=', '<=', '=', '>', '<'];
+                for (;;) {
+                    skipWs();
+                    const op = ops.find(o => src.startsWith(o, pos));
+                    if (!op) break;
+                    pos += op.length;
+                    const right = parseAdd();
+                    const bothNum = isNumRepr(left) && isNumRepr(right);
+                    let res = false;
+                    if (op === '=' || op === '==' || op === '===') res = toStr(left) === toStr(right) || (bothNum && toNum(left) === toNum(right));
+                    else if (op === '!=' || op === '!==') res = toStr(left) !== toStr(right) && !(bothNum && toNum(left) === toNum(right));
+                    else if (op === '>') res = toNum(left) > toNum(right);
+                    else if (op === '<') res = toNum(left) < toNum(right);
+                    else if (op === '>=') res = toNum(left) >= toNum(right);
+                    else if (op === '<=') res = toNum(left) <= toNum(right);
+                    left = res ? 1 : 0;
+                }
+                return left;
+            };
+            const parseAnd = () => {
+                let left = parseCmp();
+                for (;;) {
+                    skipWs();
+                    if (src.startsWith('&&', pos)) pos += 2;
+                    else if (peekWord('and')) pos += 3;
+                    else break;
+                    const right = parseCmp();
+                    left = (valTruthy(left) && valTruthy(right)) ? 1 : 0;
+                }
+                return left;
+            };
+            function parseOr() {
+                let left = parseAnd();
+                for (;;) {
+                    skipWs();
+                    if (src.startsWith('||', pos) || peekWord('or')) pos += 2;
+                    else break;
+                    const right = parseAnd();
+                    left = (valTruthy(left) || valTruthy(right)) ? 1 : 0;
+                }
+                return left;
+            }
+            const res = parseOr();
+            if (typeof res === 'number' && !Number.isFinite(res)) return '0';
+            return toStr(res);
+        };
+
+        const parseCbsBlockBranches = (str, bodyStart, rawOnly = false) => {
+            let bd = 1;
+            let i = bodyStart;
+            const branches = [];
+            let curCond = '';
+            let curStart = bodyStart;
+            while (i < str.length) {
+                const openIdx = str.indexOf('{{', i);
+                if (openIdx < 0) break;
+                const closeIdx = findBalancedCbsClose(str, openIdx);
+                if (closeIdx < 0) break;
+                const inner = str.slice(openIdx + 2, closeIdx).trim();
+                if (/^#(?:when|if_pure|if|each|func|escape|pure_display|puredisplay|pure)(?:::|\s|$)/i.test(inner)) {
+                    bd += 1;
+                } else if (inner.startsWith('/') && !inner.startsWith('//')) {
+                    bd -= 1;
+                    if (bd === 0) {
+                        branches.push({ cond: curCond, body: str.slice(curStart, openIdx) });
+                        return { branches, endPos: closeIdx + 2 };
+                    }
+                } else if (!rawOnly && bd === 1 && /^:else(?:\s|$)/i.test(inner)) {
+                    branches.push({ cond: curCond, body: str.slice(curStart, openIdx) });
+                    curCond = '__ELSE__';
+                    curStart = closeIdx + 2;
+                } else if (!rawOnly && bd === 1 && /^:elseif(?:::|\s+)([\s\S]+)$/i.test(inner)) {
+                    branches.push({ cond: curCond, body: str.slice(curStart, openIdx) });
+                    curCond = inner.replace(/^:elseif(?:::|\s+)/i, '');
+                    curStart = closeIdx + 2;
+                }
+                i = closeIdx + 2;
+            }
+            return null;
+        };
+
+        const lookupCbsVarStrict = (name, ctx) => {
+            const k = String(name || '').trim();
+            if (!k) return '';
+            const chatVars = ctx.chatVars || {};
+            if (Object.prototype.hasOwnProperty.call(chatVars, k)) return String(chatVars[k] ?? '');
+            if (Object.prototype.hasOwnProperty.call(chatVars, `$${k}`)) return String(chatVars[`$${k}`] ?? '');
+            const gv = lookupCbsGlobalVar(ctx.globalVars, k);
+            return gv !== undefined && gv !== null ? String(gv) : '';
+        };
+
+        const evalCbsWhenAtomic = (slice, ctx, depth) => {
+            if (!slice.length) return false;
+            let idx = 0;
+            let negate = false;
+            while (idx < slice.length && slice[idx].trim().toLowerCase() === 'not') {
+                negate = !negate;
+                idx += 1;
+            }
+            const rem = slice.slice(idx);
+            let res = false;
+            if (rem.length === 1) {
+                const evaluated = evalLightCbs(rem[0], ctx, depth + 1).trim();
+                const lv = !rem[0].includes('{{') ? lookupCbsVarStrict(evaluated, ctx) : '';
+                res = isCbsTruthy(lv !== '' ? lv : evaluated);
+            } else if (rem.length === 2) {
+                const op = rem[0].trim().toLowerCase();
+                const arg = evalLightCbs(rem[1], ctx, depth + 1).trim();
+                if (op === 'var' || op === 'toggle' || op === 'vis') {
+                    const lv = lookupCbsVarStrict(arg, ctx);
+                    res = isCbsTruthy(lv !== '' ? lv : (op === 'vis' ? arg : ''));
+                } else if (op === 'visnot') {
+                    const lv = lookupCbsVarStrict(arg, ctx);
+                    res = !isCbsTruthy(lv !== '' ? lv : arg);
+                } else {
+                    res = isCbsTruthy(evalLightCbs(rem.join('::'), ctx, depth + 1));
+                }
+            } else if (rem.length >= 3) {
+                const secondOp = rem[1].trim().toLowerCase();
+                if (secondOp === 'vis' || secondOp === 'visnot') {
+                    const k = evalLightCbs(rem[0], ctx, depth + 1).trim();
+                    const chatVars = ctx.chatVars || {};
+                    const lhs = String(chatVars[k] ?? chatVars[`$${k}`] ?? '');
+                    const rhs = evalLightCbs(rem.slice(2).join('::'), ctx, depth + 1).trim();
+                    res = secondOp === 'vis' ? (lhs === rhs) : (lhs !== rhs);
+                } else if (secondOp === 'tis' || secondOp === 'tisnot') {
+                    const tk = evalLightCbs(rem[0], ctx, depth + 1).trim();
+                    const gv = lookupCbsGlobalVar(ctx.globalVars, tk);
+                    const lhs = gv !== undefined && gv !== null ? String(gv) : '';
+                    const rhs = evalLightCbs(rem.slice(2).join('::'), ctx, depth + 1).trim();
+                    res = secondOp === 'tis' ? (lhs === rhs) : (lhs !== rhs);
+                } else {
+                    const headOp = rem[0].trim().toLowerCase();
+                    let lhs = '';
+                    let opIdx = 1;
+                    if ((headOp === 'var' || headOp === 'toggle') && rem.length >= 4) {
+                        lhs = lookupCbsVarStrict(evalLightCbs(rem[1], ctx, depth + 1).trim(), ctx);
+                        opIdx = 2;
+                    } else {
+                        const evalLhs = evalLightCbs(rem[0], ctx, depth + 1);
+                        const lv = !rem[0].includes('{{') ? lookupCbsVarStrict(evalLhs, ctx) : '';
+                        lhs = lv !== '' ? lv : evalLhs;
+                    }
+                    const op = String(rem[opIdx] || '').trim().toLowerCase();
+                    const rhs = opIdx + 1 < rem.length ? evalLightCbs(rem.slice(opIdx + 1).join('::'), ctx, depth + 1) : '';
+                    const ln = parseCbsNumber(lhs);
+                    const rn = parseCbsNumber(rhs);
+                    const both = ln !== null && rn !== null;
+                    if (op === 'is' || op === 'equal') res = lhs === rhs;
+                    else if (op === '==' || op === '===' || op === 'eq') res = lhs === rhs || (both && ln === rn);
+                    else if (op === 'isnot' || op === 'notequal' || op === 'not_equal') res = lhs !== rhs;
+                    else if (op === '!=' || op === '!==' || op === 'neq') res = lhs !== rhs && !(both && ln === rn);
+                    else if (op === '>' || op === 'gt' || op === 'greater' || op === 'greaterthan' || op === 'greater_than') res = both ? ln > rn : false;
+                    else if (op === '<' || op === 'lt' || op === 'less' || op === 'lessthan' || op === 'less_than') res = both ? ln < rn : false;
+                    else if (op === '>=' || op === 'gte' || op === 'greater_equal' || op === 'greaterequal' || op === 'greater_than_equal' || op === 'greaterthanequal') res = both ? ln >= rn : false;
+                    else if (op === '<=' || op === 'lte' || op === 'less_equal' || op === 'lessequal' || op === 'less_than_equal' || op === 'lessthanequal') res = both ? ln <= rn : false;
+                    else res = isCbsTruthy(lhs);
+                }
+            }
+            return negate ? !res : res;
+        };
+
+        const evalCbsWhenCondition = (condExpr, ctx, depth) => {
+            const raw = String(condExpr || '').trim();
+            if (!raw) return { matched: false, keep: false };
+            if (!raw.includes('::')) {
+                const evaluated = evalLightCbs(raw, ctx, depth + 1).trim();
+                const lower = evaluated.toLowerCase();
+                if (!evaluated || ['0', '1', 'true', 'false', 'null', 'undefined', 'nan'].includes(lower)) {
+                    return { matched: isCbsTruthy(evaluated), keep: false };
+                }
+                const v = lookupCbsVarStrict(evaluated, ctx);
+                return { matched: isCbsTruthy(v !== '' ? v : evaluated), keep: false };
+            }
+            const tokens = splitCbsTopLevelArgs(raw);
+            let keep = false;
+            while (tokens.length && (tokens[0].trim().toLowerCase() === 'keep' || tokens[0].trim().toLowerCase() === 'legacy')) {
+                if (tokens[0].trim().toLowerCase() === 'keep') keep = true;
+                tokens.shift();
+            }
+            if (!tokens.length) return { matched: false, keep };
+            const orGroups = [[]];
+            for (const tok of tokens) {
+                if (tok.trim().toLowerCase() === 'or') orGroups.push([]);
+                else orGroups[orGroups.length - 1].push(tok);
+            }
+            const matched = orGroups.some((grp) => {
+                const andParts = [[]];
+                for (const tok of grp) {
+                    if (tok.trim().toLowerCase() === 'and') andParts.push([]);
+                    else andParts[andParts.length - 1].push(tok);
+                }
+                return andParts.every(slice => evalCbsWhenAtomic(slice, ctx, depth));
+            });
+            return { matched, keep };
+        };
+
         const evalLightCbs = (input, ctx = {}, depth = 0) => {
             const str = String(input ?? '');
-            if (!str || depth > 16 || !str.includes('{{')) return str;
-            const chatVars = ctx.chatVars || (ctx.chatVars = {});
+            if (!str || depth > 24 || !str.includes('{{')) return str;
+            if (!ctx.chatVars) ctx.chatVars = Object.create(null);
+            else if (!ctx._varsNormalized) {
+                for (const [rk, rv] of Object.entries(ctx.chatVars)) {
+                    if (rk.startsWith('$') && rk.length > 1) {
+                        const bare = rk.slice(1);
+                        if (!Object.prototype.hasOwnProperty.call(ctx.chatVars, bare)) ctx.chatVars[bare] = rv;
+                    }
+                }
+                ctx._varsNormalized = true;
+            }
+            const chatVars = ctx.chatVars;
+            const tempVars = ctx.tempVars || (ctx.tempVars = Object.create(null));
             const globalVars = ctx.globalVars || {};
-            const evalSimple = (expr) => {
-                const inner = String(expr || '').trim();
-                const parts = inner.split('::');
-                const cmd = String(parts[0] || '').trim().toLowerCase();
-                if (cmd === 'user') return String(ctx.personaName || 'User');
+            const slots = ctx.slots || (ctx.slots = Object.create(null));
+            const functions = ctx.functions || (ctx.functions = Object.create(null));
+
+            const evalSimple = (innerRaw) => {
+                const inner = String(innerRaw || '').trim();
+                if (!inner || inner.startsWith('//')) return '';
+                if (inner.startsWith('?')) return evalSafeCbsMathExpr(evalLightCbs(inner.slice(1), ctx, depth + 1));
+                const parts = splitCbsTopLevelArgs(inner);
+                let cmd = evalLightCbs(parts[0] || '', ctx, depth + 1).trim().toLowerCase();
+                let args = parts.slice(1).map(p => evalLightCbs(p, ctx, depth + 1));
+                if (parts.length === 1) {
+                    const colonIdx = cmd.indexOf(':');
+                    if (colonIdx > 0) {
+                        args = [evalLightCbs(parts[0].slice(parts[0].indexOf(':') + 1), ctx, depth + 1)];
+                        cmd = cmd.slice(0, colonIdx).trim();
+                    }
+                }
+                const a0 = args[0] ?? '';
+                const a1 = args[1] ?? '';
+                const a2 = args[2] ?? '';
+                if (cmd === 'user' || cmd === 'persona') return String(ctx.personaName || ctx.userName || 'User');
                 if (cmd === 'char') return String(ctx.charName || 'Character');
-                if (cmd === 'chat_index') return String(ctx.chatIndex ?? 0);
-                if (cmd === 'getvar' || cmd === 'var') return String(chatVars[parts[1]] ?? 'null');
-                if (cmd === 'getglobalvar') return String(globalVars[parts[1]] ?? 'null');
-                if (cmd === 'setvar') { chatVars[parts[1]] = String(parts[2] ?? ''); return ''; }
-                if (cmd === 'equal') return String(evalLightCbs(parts[1] || '', ctx, depth + 1) === evalLightCbs(parts[2] || '', ctx, depth + 1));
-                if (cmd === 'greater_equal') return String(Number(evalLightCbs(parts[1] || '0', ctx, depth + 1)) >= Number(evalLightCbs(parts[2] || '0', ctx, depth + 1)));
-                if (cmd === 'or') return String(parts.slice(1).some(p => { const v = evalLightCbs(p, ctx, depth + 1); return v === 'true' || v === '1'; }));
+                if (cmd === 'br' || cmd === 'newline') return '\n';
+                if (cmd === 'blank' || cmd === 'comment' || cmd === 'hidden_key' || cmd === 'hiddenkey') return '';
+                if (cmd === 'chat_index' || cmd === 'chatindex' || cmd === 'chat_id') return String(ctx.chatIndex ?? 0);
+                if (cmd === 'lastmessageid' || cmd === 'last_message_id') return String(ctx.lastMessageId ?? ctx.chatIndex ?? 0);
+                if (cmd === 'is_first_msg' || cmd === 'isfirstmsg') return (ctx.chatIndex === -1 || ctx.chatIndex === 0) ? '1' : '0';
+                if (cmd === 'is_last_msg' || cmd === 'islastmsg') return (ctx.chatIndex === (ctx.lastMessageId ?? 0)) ? '1' : '0';
+                if (cmd === 'getvar' || cmd === 'getchatvar' || cmd === 'var') {
+                    const k = a0.trim();
+                    if (Object.prototype.hasOwnProperty.call(chatVars, k)) return String(chatVars[k] ?? 'null');
+                    if (Object.prototype.hasOwnProperty.call(chatVars, `$${k}`)) return String(chatVars[`$${k}`] ?? 'null');
+                    const gv = lookupCbsGlobalVar(globalVars, k);
+                    return gv !== undefined && gv !== null ? String(gv) : 'null';
+                }
+                if (cmd === 'setvar') {
+                    const k = a0.trim();
+                    if (k) {
+                        const val = args.slice(1).join('::');
+                        chatVars[k] = val;
+                        if (!k.startsWith('$')) chatVars[`$${k}`] = val;
+                    }
+                    return '';
+                }
+                if (cmd === 'getglobalvar' || cmd === 'globalvar' || cmd === 'toggle') {
+                    const gv = lookupCbsGlobalVar(globalVars, a0.trim());
+                    return gv !== undefined && gv !== null ? String(gv) : 'null';
+                }
+                if (cmd === 'gettempvar' || cmd === 'tempvar') return String(tempVars[a0.trim()] ?? '');
+                if (cmd === 'settempvar') { if (a0.trim()) tempVars[a0.trim()] = args.slice(1).join('::'); return ''; }
+                if (cmd === 'slot') {
+                    const k = a0.trim();
+                    if (k) return String(slots[k] ?? '');
+                    const firstK = Object.keys(slots)[0];
+                    return firstK ? String(slots[firstK] ?? '') : '';
+                }
+                if (cmd === 'arg') {
+                    const idx = parseInt(a0.trim(), 10);
+                    return (Number.isInteger(idx) && Array.isArray(ctx.callArgs) && idx >= 0 && idx < ctx.callArgs.length) ? String(ctx.callArgs[idx]) : '';
+                }
+                if (cmd === 'call') {
+                    const fn = functions[a0.trim()];
+                    if (!fn) return '';
+                    const prevArgs = ctx.callArgs;
+                    ctx.callArgs = args.slice(1);
+                    const rendered = evalLightCbs(fn.data, ctx, depth + 1);
+                    ctx.callArgs = prevArgs;
+                    return rendered;
+                }
+                if (cmd === 'calc') return evalSafeCbsMathExpr(args.join('::'));
+                if (cmd === 'equal' || cmd === 'eq' || cmd === '==') {
+                    const n0 = parseCbsNumber(a0); const n1 = parseCbsNumber(a1);
+                    return (a0 === a1 || (cmd !== 'equal' && n0 !== null && n1 !== null && n0 === n1)) ? '1' : '0';
+                }
+                if (cmd === 'notequal' || cmd === 'not_equal' || cmd === 'neq' || cmd === '!=') {
+                    const n0 = parseCbsNumber(a0); const n1 = parseCbsNumber(a1);
+                    return (a0 !== a1 && !(cmd !== 'notequal' && cmd !== 'not_equal' && n0 !== null && n1 !== null && n0 === n1)) ? '1' : '0';
+                }
+                if (cmd === 'any' || cmd === 'or') return args.some(isCbsTruthy) ? '1' : '0';
+                if (cmd === 'all' || cmd === 'and') return (args.length > 0 && args.every(isCbsTruthy)) ? '1' : '0';
+                if (cmd === 'not') return isCbsTruthy(a0) ? '0' : '1';
+                if (cmd === 'greater' || cmd === 'gt' || cmd === 'greaterthan' || cmd === 'greater_than' || cmd === '>') {
+                    const n0 = parseCbsNumber(a0); const n1 = parseCbsNumber(a1);
+                    return (n0 !== null && n1 !== null && n0 > n1) ? '1' : '0';
+                }
+                if (cmd === 'less' || cmd === 'lt' || cmd === 'lessthan' || cmd === 'less_than' || cmd === '<') {
+                    const n0 = parseCbsNumber(a0); const n1 = parseCbsNumber(a1);
+                    return (n0 !== null && n1 !== null && n0 < n1) ? '1' : '0';
+                }
+                if (cmd === 'greater_equal' || cmd === 'greaterequal' || cmd === 'gte' || cmd === 'greaterthanequal' || cmd === 'greater_than_equal' || cmd === '>=') {
+                    const n0 = parseCbsNumber(a0); const n1 = parseCbsNumber(a1);
+                    return (n0 !== null && n1 !== null && n0 >= n1) ? '1' : '0';
+                }
+                if (cmd === 'less_equal' || cmd === 'lessequal' || cmd === 'lte' || cmd === 'lessthanequal' || cmd === 'less_than_equal' || cmd === '<=') {
+                    const n0 = parseCbsNumber(a0); const n1 = parseCbsNumber(a1);
+                    return (n0 !== null && n1 !== null && n0 <= n1) ? '1' : '0';
+                }
+                if (cmd === 'trim') return args.join('::').trim();
+                if (cmd === 'lower' || cmd === 'lowercase') return args.join('::').toLowerCase();
+                if (cmd === 'upper' || cmd === 'uppercase') return args.join('::').toUpperCase();
+                if (cmd === 'capitalize') { const s = args.join('::'); return s ? s[0].toUpperCase() + s.slice(1) : ''; }
+                if (cmd === 'replace') return a0.split(a1).join(a2);
+                if (cmd === 'contains' || cmd === 'includes') {
+                    if (cmd === 'includes' && a0.trim().startsWith('[')) {
+                        try { const arr = JSON.parse(a0.trim()); if (Array.isArray(arr)) return arr.some(x => String(x) === a1) ? '1' : '0'; } catch (_) {}
+                    }
+                    return a0.includes(a1) ? '1' : '0';
+                }
+                if (cmd === 'startswith') return a0.startsWith(a1) ? '1' : '0';
+                if (cmd === 'endswith') return a0.endsWith(a1) ? '1' : '0';
+                if (cmd === 'index_of' || cmd === 'indexof') {
+                    if (a0.trim().startsWith('[')) {
+                        try { const arr = JSON.parse(a0.trim()); if (Array.isArray(arr)) return String(arr.findIndex(x => String(x) === a1)); } catch (_) {}
+                    }
+                    return String(a0.indexOf(a1));
+                }
+                if (cmd === 'substr' || cmd === 'substring' || cmd === 'slice') {
+                    const chars = Array.from(a0);
+                    const s = Math.trunc(parseCbsNumber(a1) ?? 0);
+                    const e = args.length > 2 ? Math.trunc(parseCbsNumber(a2) ?? chars.length) : chars.length;
+                    return (cmd === 'slice' ? chars.slice(s, args.length > 2 ? e : undefined) : (cmd === 'substring' ? chars.slice(Math.min(Math.max(0, s), Math.max(0, e)), Math.max(Math.max(0, s), Math.max(0, e))) : chars.slice(Math.max(0, s), args.length > 2 ? Math.max(0, e) : undefined))).join('');
+                }
+                if (cmd === 'split') return JSON.stringify(a0.split(args.length > 1 ? a1 : ','));
+                if (cmd === 'join') {
+                    const sep = args.length > 1 ? a1 : ',';
+                    try { const arr = JSON.parse(a0.trim()); if (Array.isArray(arr)) return arr.map(String).join(sep); } catch (_) {}
+                    return a0 ? a0.split('§').join(sep) : '';
+                }
+                if (cmd === 'array_element' || cmd === 'arrayelement') {
+                    try {
+                        const arr = JSON.parse(a0.trim());
+                        if (Array.isArray(arr)) {
+                            const idx = Math.trunc(parseCbsNumber(a1) ?? 0);
+                            const ri = idx < 0 ? arr.length + idx : idx;
+                            return (ri >= 0 && ri < arr.length && arr[ri] !== undefined && arr[ri] !== null) ? String(arr[ri]) : '';
+                        }
+                    } catch (_) {}
+                    return '';
+                }
+                if (cmd === 'array_length' || cmd === 'arraylength' || cmd === 'length') {
+                    try { const arr = JSON.parse(a0.trim()); if (Array.isArray(arr)) return String(arr.length); } catch (_) {}
+                    return cmd === 'length' ? String(Array.from(a0).length) : '0';
+                }
+                if (cmd === 'dictelement' || cmd === 'dict_element' || cmd === 'object_element' || cmd === 'objectelement') {
+                    try {
+                        const obj = JSON.parse(a0.trim());
+                        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+                            const v = obj[a1];
+                            return v !== undefined && v !== null ? String(v) : '';
+                        }
+                    } catch (_) {}
+                    return '';
+                }
+                if (cmd === 'abs') return formatCbsNumber(Math.abs(parseCbsNumber(a0) ?? 0));
+                if (cmd === 'round') return formatCbsNumber(Math.round(parseCbsNumber(a0) ?? 0));
+                if (cmd === 'floor') return formatCbsNumber(Math.floor(parseCbsNumber(a0) ?? 0));
+                if (cmd === 'ceil') return formatCbsNumber(Math.ceil(parseCbsNumber(a0) ?? 0));
+                if (cmd === 'rem' || cmd === 'mod') { const l = parseCbsNumber(a0) ?? 0; const r = parseCbsNumber(a1) ?? 0; return r === 0 ? '0' : formatCbsNumber(l % r); }
+                if (cmd === 'min') { const nums = args.map(parseCbsNumber).filter(n => n !== null); return nums.length ? formatCbsNumber(Math.min(...nums)) : '0'; }
+                if (cmd === 'max') { const nums = args.map(parseCbsNumber).filter(n => n !== null); return nums.length ? formatCbsNumber(Math.max(...nums)) : '0'; }
+                if (cmd === 'sum') return formatCbsNumber(args.reduce((acc, x) => acc + (parseCbsNumber(x) ?? 0), 0));
                 return `{{${inner}}}`;
             };
+
             let out = '';
             for (let i = 0; i < str.length;) {
-                const m = str.slice(i).match(/^\{\{#(if|when)(?:::|\s+)/i);
-                if (m) {
-                    let bd = 1;
-                    let p = i + 2;
-                    while (p < str.length && bd > 0) {
-                        if (str[p] === '{' && str[p + 1] === '{') { bd += 1; p += 2; }
-                        else if (str[p] === '}' && str[p + 1] === '}') { bd -= 1; if (bd === 0) break; p += 2; }
-                        else p += 1;
-                    }
-                    const closeTag = `{{/${m[1].toLowerCase()}}}`;
-                    const endIdx = bd === 0 ? str.toLowerCase().indexOf(closeTag, p + 2) : -1;
-                    if (bd === 0 && endIdx >= 0) {
-                        const cond = str.slice(i + m[0].length, p);
-                        const body = str.slice(p + 2, endIdx);
-                        const val = evalLightCbs(cond, ctx, depth + 1).trim().toLowerCase();
-                        if (val && val !== 'false' && val !== '0' && val !== 'null') out += evalLightCbs(body, ctx, depth + 1).replace(/^\r?\n|\r?\n$/g, '');
-                        i = endIdx + closeTag.length;
+                const openAt = str.indexOf('{{', i);
+                if (openAt < 0) { out += str.slice(i); break; }
+                out += str.slice(i, openAt);
+                const closeAt = findBalancedCbsClose(str, openAt);
+                if (closeAt < 0) { out += str.slice(openAt); break; }
+                const rawInner = str.slice(openAt + 2, closeAt);
+                const trimmed = rawInner.trim();
+
+                if (trimmed.startsWith('//')) { i = closeAt + 2; continue; }
+
+                if (/^#escape(?:::|\s|$)/i.test(trimmed)) {
+                    const parsed = parseCbsBlockBranches(str, closeAt + 2, true);
+                    if (parsed) { out += parsed.branches[0]?.body || ''; i = parsed.endPos; continue; }
+                }
+                if (/^#(?:pure_display|puredisplay|pure)(?:::|\s|$)/i.test(trimmed)) {
+                    const parsed = parseCbsBlockBranches(str, closeAt + 2, true);
+                    if (parsed) { out += evalLightCbs(parsed.branches[0]?.body || '', ctx, depth + 1); i = parsed.endPos; continue; }
+                }
+                const funcM = /^#func(?:::|\s+)([\s\S]+)$/i.exec(trimmed);
+                if (funcM) {
+                    const parsed = parseCbsBlockBranches(str, closeAt + 2, true);
+                    if (parsed) {
+                        const toks = funcM[1].split('::').flatMap(c => c.trim().split(/\s+/)).filter(Boolean);
+                        if (toks[0]) functions[toks[0]] = { data: (parsed.branches[0]?.body || '').trim(), params: toks.slice(1) };
+                        i = parsed.endPos;
                         continue;
                     }
                 }
-                out += str[i];
-                i += 1;
-            }
-            for (let pass = 0; pass < 4 && out.includes('{{'); pass += 1) {
-                const next = out.replace(/\{\{([^{}]+)\}\}/g, (_, inner) => evalSimple(inner));
-                if (next === out) break;
-                out = next;
+                const eachM = /^#each(?:::|\s+)([\s\S]+)$/i.exec(trimmed);
+                if (eachM) {
+                    const parsed = parseCbsBlockBranches(str, closeAt + 2, true);
+                    if (parsed) {
+                        const eachArg = eachM[1].trim();
+                        const topParts = splitCbsTopLevelArgs(eachArg);
+                        let iterExpr = eachArg;
+                        let slotName = '';
+                        if (topParts.length >= 2) {
+                            iterExpr = topParts.slice(0, -1).join('::').trim();
+                            slotName = topParts[topParts.length - 1].trim();
+                        } else {
+                            let bd = 0; let wsStart = -1; let wsEnd = 0;
+                            for (let k = 0; k < eachArg.length;) {
+                                if (eachArg[k] === '{' && eachArg[k + 1] === '{') { bd += 1; k += 2; continue; }
+                                if (eachArg[k] === '}' && eachArg[k + 1] === '}') { bd = Math.max(0, bd - 1); k += 2; continue; }
+                                if (bd === 0 && /\s/.test(eachArg[k])) {
+                                    const s = k;
+                                    while (k < eachArg.length && /\s/.test(eachArg[k])) k += 1;
+                                    if (k < eachArg.length) { wsStart = s; wsEnd = k; }
+                                    continue;
+                                }
+                                k += 1;
+                            }
+                            if (wsStart >= 0) {
+                                iterExpr = eachArg.slice(0, wsStart).trim();
+                                slotName = eachArg.slice(wsEnd).trim();
+                            }
+                        }
+                        const rawList = evalLightCbs(iterExpr, ctx, depth + 1).trim();
+                        let items = [];
+                        if (rawList.startsWith('[')) {
+                            try { const a = JSON.parse(rawList); if (Array.isArray(a)) items = a.map(x => String(x ?? '')); } catch (_) {}
+                        } else if (/^-?\d+$/.test(rawList)) {
+                            const n = Number(rawList);
+                            if (n >= 0 && n <= 5000) items = Array.from({ length: n + 1 }, (_, idx) => String(idx));
+                        } else if (rawList) {
+                            items = rawList.split('::').filter(Boolean);
+                        }
+                        const tpl = (parsed.branches[0]?.body || '').replace(/^\r?\n/, '');
+                        const prevSlot = slotName ? slots[slotName] : undefined;
+                        let chunk = '';
+                        for (const item of items.slice(0, 2000)) {
+                            if (slotName) slots[slotName] = item;
+                            const rendered = evalLightCbs(tpl, ctx, depth + 1);
+                            if (rendered.trim()) chunk += rendered;
+                        }
+                        if (slotName) {
+                            if (prevSlot === undefined) delete slots[slotName];
+                            else slots[slotName] = prevSlot;
+                        }
+                        out += chunk;
+                        i = parsed.endPos;
+                        continue;
+                    }
+                }
+                const blkM = /^#(if_pure|if|when)(?:::|\s*)([\s\S]*)$/i.exec(trimmed);
+                if (blkM) {
+                    const parsed = parseCbsBlockBranches(str, closeAt + 2, false);
+                    if (parsed) {
+                        const tagType = blkM[1].toLowerCase();
+                        let chosen = '';
+                        let keepNl = false;
+                        for (let bi = 0; bi < parsed.branches.length; bi += 1) {
+                            const br = parsed.branches[bi];
+                            const condExpr = bi === 0 ? blkM[2] : br.cond;
+                            if (condExpr === '__ELSE__') { chosen = br.body; break; }
+                            if (tagType === 'when') {
+                                const wr = evalCbsWhenCondition(condExpr, ctx, depth);
+                                if (wr.matched) { chosen = br.body; keepNl = wr.keep; break; }
+                            } else {
+                                if (isCbsTruthy(evalLightCbs(condExpr, ctx, depth + 1))) { chosen = br.body; break; }
+                            }
+                        }
+                        if (chosen) {
+                            const rendered = evalLightCbs(chosen, ctx, depth + 1);
+                            out += keepNl ? rendered : rendered.replace(/^\r?\n|\r?\n$/g, '');
+                        }
+                        i = parsed.endPos;
+                        continue;
+                    }
+                }
+
+                out += evalSimple(rawInner);
+                i = closeAt + 2;
             }
             return out;
         };
@@ -5749,7 +6379,21 @@
 
         const prepareMessagesWithCbsRegex = async (scope, store, cfg, rawItems, sourceRulesInput = null) => {
             const { activeEntries } = await collectRegexEntries(scope, store, cfg);
-            const fallbackCtx = { charName: scope?.char?.name || store?.manifest?.charName || 'Character', personaName: store?.manifest?.personaName || 'User' };
+            const api = getLibraApiBridge();
+            let globalVars = {};
+            try {
+                const db = typeof api?.getDatabase === 'function' ? await api.getDatabase(['globalChatVariables']) : null;
+                if (db?.globalChatVariables && typeof db.globalChatVariables === 'object') globalVars = db.globalChatVariables;
+            } catch (_) {}
+            const lastMessageId = Math.max(0, (Array.isArray(rawItems) ? rawItems.length : 1) - 1);
+            const fallbackCtx = {
+                charName: scope?.char?.name || store?.manifest?.charName || 'Character',
+                personaName: store?.manifest?.personaName || 'User',
+                chatVars: normalizeCbsChatVars(scope?.chat?.scriptstate),
+                globalVars,
+                lastMessageId,
+                chatIndex: lastMessageId,
+            };
             const cbsSync = s => evalLightCbs(s, fallbackCtx);
             const preppedScripts = [];
             for (const s of activeEntries) {
@@ -5761,6 +6405,7 @@
             const effectiveRules = resolveEffectiveSourceRules(sourceRulesInput ?? cfg?.memory ?? CORE_CONFIG.memory);
             const out = [];
             for (const item of rawItems) {
+                fallbackCtx.chatIndex = Number.isFinite(Number(item.index)) ? Number(item.index) : lastMessageId;
                 let t = String(item.text ?? '').replace(STALE_PKT_RE, '').trim();
                 if (t.includes('{{')) t = await parseCBS(store.chatKey, t, { messageIndex: item.index, role: item.role }, fallbackCtx);
                 const rxApplied = preppedScripts.length ? runRegexScripts('editprocess', t, preppedScripts, cbsSync) : t;
@@ -9062,9 +9707,21 @@
                 '- Keep each character\'s memories, traits, and history strictly isolated to that entity; never project {{char}} or past-actor traits onto other/new NPCs, and preserve actor/target roles.',
                 '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.'
             ].join('\n'));
-            const pickedEps = splitMode
+            const rawPickedEps = splitMode
                 ? [...activeEps.filter(e => e.favorite), ...activeEps.filter(e => !e.favorite).slice(-resumMaxRecall)].slice(-(resumMaxRecall + 2))
                 : activeEps.slice(-Math.max(1, resumMaxRecall));
+            const epChronoMs = (ep) => {
+                const m = /^(\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2})?)/.exec(String(ep?.timeRange || '').trim());
+                if (!m) return null;
+                const ts = Date.parse(m[1].replace(' ', 'T'));
+                return Number.isFinite(ts) ? ts : null;
+            };
+            const pickedEps = rawPickedEps.slice().sort((a, b) => {
+                const ta = epChronoMs(a);
+                const tb = epChronoMs(b);
+                if (ta !== null && tb !== null && ta !== tb) return ta - tb;
+                return (Number(a?.startTurnIdx || 0) - Number(b?.startTurnIdx || 0)) || (Number(a?.seq || 0) - Number(b?.seq || 0));
+            });
             if (pickedEps.length) {
                 sParts.push([
                     '[STORY ARCS]',
@@ -9129,6 +9786,11 @@
             if (lifecycle.openHooks.length) {
                 dParts.push(`[OPEN HOOKS]\n${lifecycle.openHooks.slice(-12).map((h) => {
                     const { key: rk, text: rt } = repairSplitAxisPair(h.key, h.text);
+                    const nk = normalizeIdToken(rk);
+                    const nt = normalizeIdToken(rt);
+                    if (!rk || !rt || nk === nt || (nk.length >= 6 && nt.startsWith(nk))) {
+                        return `- [T${h.turnIdx}] ${rt || rk}`;
+                    }
                     return `- [T${h.turnIdx}] ${rk}: ${rt}`;
                 }).join('\n')}`);
             }
@@ -10640,15 +11302,14 @@
             return String(value);
         };
         const EXT_BUDGET_WEIGHTS = Object.freeze({
-            'libra.lore.reranker': 1.8,
-            'libra.entity.core': 1.5,
-            'libra.world.core': 1.1,
-            'libra.story.author': 1.0,
+            'libra.entity.core': 2.2,
+            'libra.story.author': 2.0,
+            'libra.world.core': 1.4,
             'libra.ooc.assistant': 0.8,
-            'libra.persona.linker': 0.4,
+            'libra.persona.linker': 0.5,
             'libra.output.guard': 0.3
         });
-        const EXT_BUDGET_CHARS_PER_TOKEN = 1.15;
+        const EXT_BUDGET_CHARS_PER_TOKEN = 1.45;
         const RETIRED_EXT_BUDGET_KEYS = new Set([
             'promptBudgetChars',
             'guidanceMaxChars',
@@ -10658,8 +11319,7 @@
         ]);
         const LEGACY_EXT_BUDGET_DEFAULTS = Object.freeze({
             'libra.entity.core': Object.freeze({ maxPromptEntities: [3, 6] }),
-            'libra.story.author': Object.freeze({ guidanceMaxItems: [6, 12] }),
-            'libra.lore.reranker': Object.freeze({ maxEntries: [6, 12] })
+            'libra.story.author': Object.freeze({ guidanceMaxItems: [6, 12] })
         });
         const settingsStorageKey = (extId) => `${EXT_SETTINGS_STORAGE_PREFIX}${extId}`;
         const loadSettingsValues = async (extId) => {
@@ -11508,7 +12168,7 @@
                     const usedChars = out.reduce((n, s) => n + s.text.length, 0);
                     const usedTokens = out.reduce((n, s) => n + estimateExtTokens(s.text), 0);
                     const tokensPerChar = usedChars > 0
-                        ? Math.max(0.45, Math.min(2.2, usedTokens / usedChars))
+                        ? Math.max(0.25, Math.min(1.6, usedTokens / usedChars))
                         : (1 / EXT_BUDGET_CHARS_PER_TOKEN);
                     const clipped = out.some(s => s.clipped) || (share > 0 && usedChars >= Math.floor(share * 0.88));
                     pushLedger(rec, { hook: 'contributePrompt', durationMs: Date.now() - startedAt, injectedChars: usedChars, error: '' });
@@ -11553,9 +12213,9 @@
                 const nonEmpty = pass1Results.map((r, idx) => ({ r, idx })).filter(({ r }) => r.usedTokens > 0);
                 const sumNonEmptyWeight = nonEmpty.reduce((s, { r }) => s + extBudgetWeight(r.rec.manifest.id), 0) || nonEmpty.length;
                 const shrinks = nonEmpty.map(({ r, idx }) => {
-                    const fairTokens = Math.max(60, Math.floor(safeTotalTokens * (extBudgetWeight(r.rec.manifest.id) / sumNonEmptyWeight)));
+                    const fairTokens = Math.max(120, Math.floor(safeTotalTokens * (extBudgetWeight(r.rec.manifest.id) / sumNonEmptyWeight)));
                     if (r.usedTokens <= fairTokens) return null;
-                    const shrinkBudget = Math.max(200, Math.floor(fairTokens / r.tokensPerChar));
+                    const shrinkBudget = Math.max(500, Math.floor(fairTokens / r.tokensPerChar));
                     return shrinkBudget < r.share - 80 ? { r, idx, nextBudget: shrinkBudget } : null;
                 }).filter(Boolean);
 
@@ -12042,6 +12702,48 @@
             return aiActivityByExt.get(k);
         };
 
+        const APP_STYLE_ID = 'libra-app-shell-style';
+        const ensureAppShellStyle = (doc) => {
+            if (!doc?.createElement) return null;
+            const host = doc.head || doc.body;
+            if (!host?.appendChild) return null;
+            let st = doc.getElementById?.(APP_STYLE_ID) || null;
+            if (!st) {
+                st = doc.createElement('style');
+                st.id = APP_STYLE_ID;
+                st.textContent = LIBRA_APP_SHELL_CSS;
+                host.appendChild(st);
+            } else if (st.textContent !== LIBRA_APP_SHELL_CSS) {
+                st.textContent = LIBRA_APP_SHELL_CSS;
+            }
+            return st;
+        };
+        const hoistExtStyles = (doc, extId, html) => {
+            const src = String(html || '');
+            if (!doc?.createElement || !/<style\b/i.test(src)) return src;
+            const host = doc.head || doc.body;
+            if (!host?.appendChild) return src;
+            const cssParts = [];
+            const stripped = src.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, css) => {
+                if (css && css.trim()) cssParts.push(css);
+                return '';
+            });
+            const extStyleId = `libra-ext-style-${String(extId || 'app').replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+            const nextCss = cssParts.join('\n');
+            if (nextCss) {
+                let st = doc.getElementById?.(extStyleId) || null;
+                if (!st) {
+                    st = doc.createElement('style');
+                    st.id = extStyleId;
+                    st.textContent = nextCss;
+                    host.appendChild(st);
+                } else if (st.textContent !== nextCss) {
+                    st.textContent = nextCss;
+                }
+            }
+            return stripped;
+        };
+
         const AppOverlay = {
             async render(rec, overlayEl, ctx, preferredTab = '') {
                 const app = rec.app;
@@ -12059,9 +12761,11 @@
                 const pendingConfirm = activeAppOverlays.get(rec.manifest.id)?.confirm || null;
                 const hasSettings = Boolean(app.settingsPage) && rec.manifest.settings.length > 0;
                 const settingsOpen = hasSettings && Boolean(activeAppOverlays.get(rec.manifest.id)?.settingsOpen);
-                const pageBody = settingsOpen ? AppShellKit.settingsPageHtml(rec.manifest.settings, resolveSettings(rec), escapeHtml) : body;
+                const rawPageBody = settingsOpen ? AppShellKit.settingsPageHtml(rec.manifest.settings, resolveSettings(rec), escapeHtml) : body;
+                const doc = overlayEl.ownerDocument || getRootDoc();
+                ensureAppShellStyle(doc);
+                const pageBody = hoistExtStyles(doc, rec.manifest.id, rawPageBody);
                 overlayEl.innerHTML = `
-                    <style>${LIBRA_APP_SHELL_CSS}</style>
                     <div class="ext-app-win" style="--ext-accent:${escapeHtml(app.accent)}" data-ext-app-win="${escapeHtml(app.id)}">
                         <div class="ext-app-hdr">
                             <div class="ext-app-titlewrap">
@@ -12204,6 +12908,7 @@
                 });
                 // Range inputs inside a gauge repaint the bar, number and state label while dragging.
                 overlayEl.addEventListener?.('input', (event) => AppShellKit.paintFromInput(event?.target));
+                ensureAppShellStyle(doc);
                 doc.body.appendChild(overlayEl);
                 const rendered = await AppOverlay.render(rec, overlayEl, ctx, ctx?.tab || '');
                 try { await getLibraApiBridge()?.showContainer?.('fullscreen'); } catch (_) {}
@@ -12803,12 +13508,6 @@
                 path: 'extensions/libra_theme_studio.js', icon: '🎨', category: 'ui', status: 'stable', recommended: false,
                 description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 캡슐 입력창, 외출용 에셋 가리기, 플로팅 미니 바, 깜빡임 완화를 제공합니다.',
                 capabilities: ['ui:slot']
-            },
-            {
-                id: 'libra.lore.reranker', pluginName: 'libra_lore_reranker', name: 'Lore Reranker', version: '1.3.0',
-                path: 'extensions/libra_lore_reranker.js', icon: '📚', category: 'utility', status: 'stable', recommended: false,
-                description: 'AI를 부르지 않고 최근 대화와 맞는 로어만 골라 넣습니다. RisuAI가 이미 넣은 로어는 겹치지 않게 빼고, 상태창·OOC 태그 속 글자는 검색에서 빼며, 채팅마다 항상 넣거나 뺄 로어를 정할 수 있습니다.',
-                capabilities: ['memory:read', 'prompt:live', 'prompt:read', 'storage:scoped', 'ui:slot']
             },
             {
                 id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.3.0',
@@ -13464,7 +14163,36 @@
                 }
                 continue;
             }
-            if (used + cost > totalCap) { skipped.push({ ext: String(item.extensionId || ''), key: item.key, label: String(item.label || item.key || ''), tier: item.tier || 'live', reason: 'budget', cost }); continue; }
+            if (used + cost > totalCap) {
+                const extId = String(item.extensionId || item.key || '');
+                const allowTokens = totalCap - used;
+                if (item.priority === 'required' && allowTokens >= 180) {
+                    const suffix = '\n…[예산 상한으로 일부 생략됨]';
+                    const lines = String(item.text || '').split('\n');
+                    const pickedLines = [];
+                    for (const line of lines) {
+                        const cand = [...pickedLines, line, suffix.trimStart()].join('\n');
+                        if (pickedLines.length >= 1 && estimatePromptTokens(cand) > allowTokens) break;
+                        pickedLines.push(line);
+                    }
+                    let trimmedText = pickedLines.length ? `${pickedLines.join('\n').trimEnd()}${suffix}` : '';
+                    let trimmedCost = trimmedText ? estimatePromptTokens(trimmedText) : 0;
+                    while (trimmedCost > allowTokens && pickedLines.length > 1) {
+                        pickedLines.pop();
+                        trimmedText = `${pickedLines.join('\n').trimEnd()}${suffix}`;
+                        trimmedCost = estimatePromptTokens(trimmedText);
+                    }
+                    if (trimmedText && trimmedCost <= allowTokens) {
+                        seenText.add(norm);
+                        selected.push({ ...item, text: trimmedText, trimmed: true });
+                        trimmed.push({ key: item.key, ext: extId, label: String(item.label || item.key || ''), tier: item.tier || 'live', originalCost: cost, cost: trimmedCost });
+                        used += trimmedCost;
+                        continue;
+                    }
+                }
+                skipped.push({ ext: extId, key: item.key, label: String(item.label || item.key || ''), tier: item.tier || 'live', reason: 'budget', cost });
+                continue;
+            }
             seenText.add(norm);
             selected.push(item);
             used += cost;
@@ -14143,7 +14871,7 @@
     // ══════════════════════════════════════════════════════════════
     const LIBRA_GUI_CSS = `
 #libra-root{--lb-bg:#0a0c11;--lb-panel:#11141b;--lb-panel2:#161a23;--lb-raise:#1b202b;--lb-line:#232836;--lb-line2:#2e3545;--lb-text:#e8eaf0;--lb-muted:#9aa2b3;--lb-dim:#6b7386;--lb-gold:#d9b26a;--lb-gold2:#c3974a;--lb-ink:#1b1408;--lb-blue:#86a3ff;--lb-ok:#49d29b;--lb-warn:#f1c25b;--lb-bad:#f37c7c;--lb-r:14px;
-position:fixed;inset:0;z-index:10000;display:flex;justify-content:center;overflow:hidden;color:var(--lb-text);font:14px/1.55 'Pretendard','Noto Sans KR','Apple SD Gothic Neo',system-ui,-apple-system,'Segoe UI',sans-serif;
+position:fixed;inset:0;z-index:10000;display:flex;justify-content:center;overflow:hidden;contain:layout style paint;color:var(--lb-text);font:14px/1.55 'Pretendard','Noto Sans KR','Apple SD Gothic Neo',system-ui,-apple-system,'Segoe UI',sans-serif;
 background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transparent 60%),radial-gradient(900px 520px at 108% 112%,rgba(134,163,255,.10),transparent 60%),var(--lb-bg);-webkit-font-smoothing:antialiased}
 #libra-root *{box-sizing:border-box}
 #libra-root ::-webkit-scrollbar{width:10px;height:10px}#libra-root ::-webkit-scrollbar-thumb{background:#262c3a;border-radius:10px;border:2px solid transparent;background-clip:padding-box}
@@ -14157,10 +14885,10 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-nav{appearance:none;display:flex;align-items:center;gap:11px;width:100%;padding:10px 12px;border:0;border-radius:10px;background:transparent;color:var(--lb-muted);cursor:pointer;text-align:left;transition:background .15s,color .15s}
 .lb-nav:hover{background:rgba(255,255,255,.03);color:var(--lb-text)}
 .lb-nav.is-active{background:var(--lb-panel2);color:var(--lb-text);box-shadow:inset 3px 0 0 var(--lb-gold)}
-.lb-nav i{font-style:normal;width:20px;text-align:center}.lb-nav span{flex:1}
-.lb-dot{width:7px;height:7px;border-radius:50%;background:var(--lb-dim)}.lb-dot.ok{background:var(--lb-ok)}.lb-dot.warn{background:var(--lb-warn)}.lb-dot.bad{background:var(--lb-bad)}
+.lb-nav i{font-style:normal;width:20px;flex:none;text-align:center}.lb-nav>span:not(.lb-dot){flex:1;min-width:0;white-space:nowrap}
+.lb-dot{width:7px;height:7px;flex:none;border-radius:50%;background:var(--lb-dim)}.lb-dot.ok{background:var(--lb-ok)}.lb-dot.warn{background:var(--lb-warn)}.lb-dot.bad{background:var(--lb-bad)}
 .lb-side-foot{margin-top:auto;display:grid;gap:8px;padding:14px 8px 0;border-top:1px solid var(--lb-line);color:var(--lb-dim);font-size:12px}
-.lb-main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:hidden}
+.lb-main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:hidden;contain:layout style}
 .lb-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 30px;border-bottom:1px solid var(--lb-line);flex:none}
 .lb-top h1{margin:0;font-size:20px;font-weight:700;letter-spacing:-.015em}.lb-top p{margin:2px 0 0;color:var(--lb-muted);font-size:13px}
 .lb-top-right{display:flex;align-items:center;gap:8px;flex:none}
@@ -14216,7 +14944,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-ext h3{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.lb-ext p{margin:4px 0 8px;color:var(--lb-muted);font-size:12.5px}
 .lb-ext-body{grid-column:1/-1;margin-top:4px;padding-top:14px;border-top:1px solid var(--lb-line)}
 .lb-meter{height:6px;border-radius:6px;background:#212736;overflow:hidden}.lb-meter>i{display:block;height:100%;background:linear-gradient(90deg,var(--lb-gold2),var(--lb-gold));border-radius:6px}
-.lb-savebar{position:sticky;bottom:-80px;margin:22px -6px 0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-radius:14px;border:1px solid rgba(217,178,106,.4);background:rgba(22,26,35,.96);box-shadow:0 12px 40px rgba(0,0,0,.45);backdrop-filter:blur(8px)}
+.lb-savebar{position:sticky;bottom:-80px;margin:22px -6px 0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-radius:14px;border:1px solid rgba(217,178,106,.4);background:rgba(22,26,35,.98);box-shadow:0 12px 40px rgba(0,0,0,.45)}
 .lb-empty{padding:26px;text-align:center;color:var(--lb-dim);border:1px dashed var(--lb-line2);border-radius:var(--lb-r)}
 .lb-result{margin-top:10px;padding:9px 12px;border-radius:10px;font-size:12.5px;background:var(--lb-panel2);border:1px solid var(--lb-line)}
 .lb-result.ok{border-color:rgba(73,210,155,.35);color:var(--lb-ok)}.lb-result.bad{border-color:rgba(243,124,124,.35);color:var(--lb-bad)}
@@ -14246,7 +14974,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-seg-btn.is-on{background:var(--lb-gold);color:var(--lb-ink);font-weight:700}
 .lb-mv-scroll{max-height:clamp(320px,56vh,620px);overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scrollbar-gutter:stable;padding:12px 14px;background:rgba(10,12,17,.35)}
 .lb-mv-list{display:flex;flex-direction:column;gap:8px}
-.lb-mv-item{flex:none;background:var(--lb-panel);border:1px solid var(--lb-line);border-radius:12px;overflow:hidden}
+.lb-mv-item{flex:none;background:var(--lb-panel);border:1px solid var(--lb-line);border-radius:12px;overflow:hidden;content-visibility:auto;contain-intrinsic-size:auto 76px}
 .lb-mv-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 14px;border-top:1px solid var(--lb-line);background:rgba(13,16,22,.6);font-size:12px;color:var(--lb-dim);flex:none}
 .lb-mv-item.is-open{border-color:rgba(217,178,106,.45)}
 .lb-mv-head{display:flex;align-items:center;gap:10px;padding:11px 14px;cursor:pointer;font-size:13px}
@@ -14262,7 +14990,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-mv-raw>summary{cursor:pointer;color:var(--lb-dim);user-select:none}
 .lb-mv-raw pre{margin:8px 0 0;padding:10px 12px;border-radius:9px;background:#0c0f15;border:1px solid var(--lb-line);white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--lb-text)}
 .lb-prompt-pre{margin:0;padding:12px 14px;border-radius:10px;background:#0c0f15;border:1px solid var(--lb-line);white-space:pre-wrap;word-break:break-word;max-height:440px;overflow:auto;font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--lb-text)}
-.lb-prompt-src{background:var(--lb-panel);border:1px solid var(--lb-line);border-radius:12px;overflow:hidden}
+.lb-prompt-src{background:var(--lb-panel);border:1px solid var(--lb-line);border-radius:12px;overflow:hidden;content-visibility:auto;contain-intrinsic-size:auto 76px}
 .lb-prompt-src[open]{border-color:rgba(217,178,106,.45)}
 .lb-prompt-src>summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:11px 14px;cursor:pointer;list-style:none;user-select:none}
 .lb-prompt-src>summary::-webkit-details-marker{display:none}
@@ -14279,9 +15007,9 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 
     // Shared shell for extension apps (in-realm overlay here; LibraLink plugins ship the same CSS in the SDK).
     const LIBRA_APP_SHELL_CSS = `
-.libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.72);backdrop-filter:blur(6px);font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
+.libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.80);contain:layout style;font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
 .libra-ext-app-overlay *{box-sizing:border-box}
-.ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.55)}
+.ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;contain:layout style;box-shadow:0 24px 70px rgba(0,0,0,.55)}
 .ext-app-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid #232836;background:linear-gradient(90deg,color-mix(in srgb,var(--ext-accent) 14%,transparent),transparent 60%)}
 .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
 .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
@@ -14343,10 +15071,10 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
 .ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
 .ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
-.ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+.ext-live-bar i{position:absolute;top:0;bottom:0;left:0;width:34%;border-radius:3px;background:var(--ext-accent);will-change:transform;animation:ext-live-slide 1.4s ease-in-out infinite}
 @keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
-@keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
-@media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
+@keyframes ext-live-slide{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
+@media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{transform:none;width:100%;opacity:.5}}
 .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
 .ext-app-toast.is-on{opacity:1}
 .ext-app-btn.danger{color:#f3a7a7;border-color:#5b2d35}.ext-app-btn.danger:hover{background:#26161b}
@@ -14396,7 +15124,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         doc.getElementById('libra-dialog')?.remove?.();
         const wrap = doc.createElement('div');
         wrap.id = 'libra-dialog';
-        wrap.style.cssText = 'position:fixed;inset:0;z-index:10080;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.6);backdrop-filter:blur(4px);font:14px/1.55 Pretendard,"Noto Sans KR",system-ui,sans-serif;color:#e8eaf0';
+        wrap.style.cssText = 'position:fixed;inset:0;z-index:10080;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.76);font:14px/1.55 Pretendard,"Noto Sans KR",system-ui,sans-serif;color:#e8eaf0';
         wrap.innerHTML = `
             <div style="width:min(440px,100%);background:#141821;border:1px solid #2e3545;border-radius:16px;padding:20px;box-shadow:0 20px 60px rgba(0,0,0,.5)">
                 <div style="white-space:pre-wrap;font-size:14px;margin-bottom:16px">${escapeHtml(message)}</div>
@@ -15370,15 +16098,17 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                                 ${trimmed.map(t => `<div class="lb-sub">· <b>${escapeHtml(t.name || t.ext || t.key || '확장')}</b> <span class="lb-mono">(${escapeHtml(t.key || '')})</span> — 예산 상한으로 축약 (${Number(t.originalCost || 0)} → ${Number(t.cost || 0)} 토큰)</div>`).join('')}
                             </div>
                         </div>` : ''}
-                        <div class="lb-sec">
+                        <div class="lb-sec" style="flex-wrap:wrap;align-items:center">
                             <div><h2>최종 주입 프롬프트 원문</h2><p>실제 요청에 삽입되는 Static(Archive) + Live Context 전체 텍스트입니다</p></div>
-                            <div class="lb-actions">
+                            <div class="lb-actions" style="flex-wrap:wrap;justify-content:flex-end;margin-left:auto">
                                 <div class="lb-seg">
                                     ${[['combined', '통합 (Archive + Live)'], ['archive', 'Static (Archive)'], ['live', 'Live Context']].map(([id, lbl]) => `<button type="button" class="lb-seg-btn${state.promptView === id ? ' is-on' : ''}" data-action="prompt-view" data-val="${id}">${lbl}</button>`).join('')}
                                 </div>
-                                ${btn('현재 보기 복사', 'prompt-copy', { part: state.promptView }, 'sm')}
-                                ${btn('Archive 복사', 'prompt-copy', { part: 'archive' }, 'sm ghost')}
-                                ${btn('Live 복사', 'prompt-copy', { part: 'live' }, 'sm ghost')}
+                                <div class="lb-actions" style="flex-wrap:nowrap;flex-shrink:0;gap:6px">
+                                    ${btn('통합 복사', 'prompt-copy', { part: 'combined' }, 'sm')}
+                                    ${btn('Archive 복사', 'prompt-copy', { part: 'archive' }, 'sm ghost')}
+                                    ${btn('Live 복사', 'prompt-copy', { part: 'live' }, 'sm ghost')}
+                                </div>
                             </div>
                         </div>
                         <div class="lb-card">
@@ -15541,7 +16271,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                     ${fieldText('extensions.promptBudgetTokens', '확장 프롬프트 예산 (토큰)', { type: 'number', min: 0, max: 100000, step: 500, help: '서브 플러그인 전체가 나눠 쓰는 총예산입니다. 비어 있거나 적게 쓰는 확장의 남은 몫은 더 필요한 확장에 자동 재분배됩니다.' })}
                     ${fieldText('extensions.hookTimeoutMs', '확장 응답 대기 (ms)', { type: 'number', min: 200, max: 15000, step: 100, help: '시간 안에 답하지 않은 확장은 이번 응답에서 건너뜁니다' })}
                 </div>
-                <div class="lb-help" style="margin-top:6px">현재 총예산 <b>${Number(state.form.extensions?.promptBudgetTokens ?? CORE_CONFIG.extensions.promptBudgetTokens ?? 0).toLocaleString()}토큰</b> (한국어 약 ${Math.floor(Number(state.form.extensions?.promptBudgetTokens ?? CORE_CONFIG.extensions.promptBudgetTokens ?? 0) * 0.6).toLocaleString()}자 · 영문 약 ${Math.floor(Number(state.form.extensions?.promptBudgetTokens ?? CORE_CONFIG.extensions.promptBudgetTokens ?? 0) * 1.35).toLocaleString()}자) · 프롬프트 활성 확장 <b>${ExtensionKernel.list().filter(e => e.enabled !== false && (e.capabilities || []).some(c => c === 'prompt:live' || c === 'prompt:archive')).length}개</b> · 실제 토큰 밀도에 맞춰 자동 배분·재분배됩니다.</div>
+                <div class="lb-help" style="margin-top:6px">현재 총예산 <b>${Number(state.form.extensions?.promptBudgetTokens ?? CORE_CONFIG.extensions.promptBudgetTokens ?? 0).toLocaleString()}토큰</b> (한국어 약 ${Math.floor(Number(state.form.extensions?.promptBudgetTokens ?? CORE_CONFIG.extensions.promptBudgetTokens ?? 0) * 1.25).toLocaleString()}자 · 영문 약 ${Math.floor(Number(state.form.extensions?.promptBudgetTokens ?? CORE_CONFIG.extensions.promptBudgetTokens ?? 0) * 2.8).toLocaleString()}자) · 프롬프트 활성 확장 <b>${ExtensionKernel.list().filter(e => e.enabled !== false && (e.capabilities || []).some(c => c === 'prompt:live' || c === 'prompt:archive')).length}개</b> · 실제 토큰 밀도에 맞춰 자동 배분·재분배됩니다.</div>
                 </div>
                 ${savebar('extensions')}`;
         };
@@ -15700,7 +16430,8 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         const requestRender = () => {
             if (renderQueued || !state.open) return;
             renderQueued = true;
-            Promise.resolve().then(render);
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(render);
+            else Promise.resolve().then(render);
         };
         const toast = (message, kind = '') => {
             const node = root?.querySelector?.('[data-toast="1"]');
@@ -16729,10 +17460,12 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 @keyframes lbdSweep{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
 @media (prefers-reduced-motion:reduce){[${BAR_ATTR}],[${BAR_ATTR}] *{transition:none !important;animation:none !important}}
 `;
+        const LAUNCHPAD_STYLE_ID = 'libra-launchpad-style';
         const LAUNCHPAD_CSS = `
 #${LAUNCHPAD_ID}{position:fixed;inset:0;z-index:10035;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(10,8,6,.84);perspective:1800px;font:13.5px/1.5 'Pretendard','Noto Sans KR',system-ui,sans-serif}
 #${LAUNCHPAD_ID} *{box-sizing:border-box}
-#${LAUNCHPAD_ID} .lb-book-cover{position:relative;width:min(960px,100%);max-height:90vh;padding:12px 14px 14px;border-radius:20px;background:linear-gradient(145deg,#352419,#1e140e);border:2px solid #8c6b39;box-shadow:0 14px 34px rgba(0,0,0,.55),inset 0 0 0 1px rgba(243,210,142,.22);transform-origin:center center;backface-visibility:hidden;animation:lbBookOpen .34s cubic-bezier(.22,.9,.3,1)}
+#${LAUNCHPAD_ID} .lb-book-cover{position:relative;width:min(960px,100%);max-height:90vh;padding:12px 14px 14px;border-radius:20px;background:linear-gradient(145deg,#352419,#1e140e);border:2px solid #8c6b39;box-shadow:0 14px 34px rgba(0,0,0,.55),inset 0 0 0 1px rgba(243,210,142,.22);transform-origin:center center;backface-visibility:hidden}
+#${LAUNCHPAD_ID} .lb-book-cover.is-opening{animation:lbBookOpen .34s cubic-bezier(.22,.9,.3,1)}
 #${LAUNCHPAD_ID} .lb-book-ribbon{position:absolute;top:-4px;right:20px;width:20px;height:42px;pointer-events:none;z-index:2;background:linear-gradient(180deg,#a82b33,#791920);clip-path:polygon(0 0,100% 0,100% 100%,50% 78%,0 100%);box-shadow:0 4px 10px rgba(0,0,0,.4)}
 #${LAUNCHPAD_ID} .lb-book-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 38px 10px 6px;color:#f4e6cb}
 #${LAUNCHPAD_ID} .lb-book-title{font-family:'Noto Serif KR',Georgia,serif;font-size:16px;font-weight:700;letter-spacing:.2px;display:flex;align-items:center;gap:8px}
@@ -16791,6 +17524,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         let launchpadKeyHandler = null;
         let launchpadSpread = 0;
         let launchpadFlipDir = '';
+        let launchpadOpening = false;
         let unsubKernel = null;
         let unsubWork = null;
         let unsubActivity = null;
@@ -17927,15 +18661,32 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             return spreads;
         };
 
+        const ensureLaunchpadStyle = (doc) => {
+            if (!doc?.createElement) return null;
+            const host = doc.head || doc.body;
+            if (!host?.appendChild) return null;
+            let st = doc.getElementById?.(LAUNCHPAD_STYLE_ID) || null;
+            if (!st) {
+                st = doc.createElement('style');
+                st.id = LAUNCHPAD_STYLE_ID;
+                st.textContent = LAUNCHPAD_CSS;
+                host.appendChild(st);
+            } else if (st.textContent !== LAUNCHPAD_CSS) {
+                st.textContent = LAUNCHPAD_CSS;
+            }
+            return st;
+        };
+
         const renderLaunchpad = () => {
             if (!launchpadEl) return;
             const spreads = buildLaunchpadPages();
             if (launchpadSpread >= spreads.length) launchpadSpread = Math.max(0, spreads.length - 1);
             const cur = spreads[launchpadSpread] || spreads[0];
             const leafHtml = launchpadFlipDir ? `<div class="lb-book-leaf is-${launchpadFlipDir}"></div>` : '';
+            const openCls = launchpadOpening ? ' is-opening' : '';
+            launchpadOpening = false;
             launchpadEl.innerHTML = `
-                <style>${LAUNCHPAD_CSS}</style>
-                <div class="lb-book-cover" role="dialog" aria-modal="true" aria-label="LIBRA 책장 런치패드">
+                <div class="lb-book-cover${openCls}" role="dialog" aria-modal="true" aria-label="LIBRA 책장 런치패드">
                     <div class="lb-book-ribbon" aria-hidden="true"></div>
                     <div class="lb-book-hdr">
                         <div class="lb-book-title">📖 LIBRA 책장 런치패드 <span class="lb-book-sub">Spread ${launchpadSpread + 1} / ${spreads.length}</span></div>
@@ -18051,10 +18802,12 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 if (ev?.key === 'ArrowLeft') flipSpread('prev');
             };
             try { doc.addEventListener?.('keydown', launchpadKeyHandler, true); } catch (_) {}
+            ensureLaunchpadStyle(doc);
             doc.body.appendChild(wrap);
             launchpadEl = wrap;
             launchpadSpread = 0;
             launchpadFlipDir = '';
+            launchpadOpening = true;
             renderLaunchpad();
             try { await getLibraApiBridge()?.showContainer?.('fullscreen'); } catch (_) {}
             return { ok: true, spread: launchpadSpread, totalSpreads: buildLaunchpadPages().length };
@@ -18163,6 +18916,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             unsubWork = null;
             unsubActivity = null;
             closeLaunchpad({ keepContainer: true });
+            try { pluginDoc()?.getElementById?.(LAUNCHPAD_STYLE_ID)?.remove?.(); } catch (_) {}
             await removeHostStyleAndBar();
         };
 

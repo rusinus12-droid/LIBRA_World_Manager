@@ -36,9 +36,9 @@
       const HOOK_NAMES = ['contributePrompt', 'onTurnAnalyzed', 'onEpisodeConsolidated', 'onChatCopied', 'onChatBranched', 'onColdStart', 'onReanalyze', 'onTurnReverted', 'onSelfCheck', 'onSettingsChanged', 'selfCheck'];
       const LIFECYCLE_HOOKS = { 'chat-copied': 'onChatCopied', 'chat-branched': 'onChatBranched', 'cold-start': 'onColdStart', reanalyze: 'onReanalyze', 'turn-reverted': 'onTurnReverted', 'self-check': 'onSelfCheck' };
       /*<app-shell-css>*/const APP_SHELL_CSS = `
-  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.72);backdrop-filter:blur(6px);font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
+  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.80);contain:layout style;font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
   .libra-ext-app-overlay *{box-sizing:border-box}
-  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.55)}
+  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;contain:layout style;box-shadow:0 24px 70px rgba(0,0,0,.55)}
   .ext-app-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid #232836;background:linear-gradient(90deg,color-mix(in srgb,var(--ext-accent) 14%,transparent),transparent 60%)}
   .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
   .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
@@ -100,10 +100,10 @@
   .ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
   .ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
   .ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
-  .ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+  .ext-live-bar i{position:absolute;top:0;bottom:0;left:0;width:34%;border-radius:3px;background:var(--ext-accent);will-change:transform;animation:ext-live-slide 1.4s ease-in-out infinite}
   @keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
-  @keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
-  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
+  @keyframes ext-live-slide{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
+  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{transform:none;width:100%;opacity:.5}}
   .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
   .ext-app-toast.is-on{opacity:1}
   .ext-app-btn.danger{color:#f3a7a7;border-color:#5b2d35}.ext-app-btn.danger:hover{background:#26161b}
@@ -440,7 +440,49 @@
 
           // ── App shell rendered inside this plugin's own container ──
           const appShell = (() => {
-              const OVERLAY_ID = `libra-link-app-${extId.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+              const safeExtSlug = extId.replace(/[^a-zA-Z0-9_-]+/g, '-');
+              const OVERLAY_ID = `libra-link-app-${safeExtSlug}`;
+              const APP_STYLE_ID = 'libra-app-shell-style';
+              const EXT_STYLE_ID = `libra-ext-style-${safeExtSlug}`;
+              const ensureAppShellStyle = (doc) => {
+                  if (!doc?.createElement) return null;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return null;
+                  let st = doc.getElementById?.(APP_STYLE_ID) || null;
+                  if (!st) {
+                      st = doc.createElement('style');
+                      st.id = APP_STYLE_ID;
+                      st.textContent = APP_SHELL_CSS;
+                      host.appendChild(st);
+                  } else if (st.textContent !== APP_SHELL_CSS) {
+                      st.textContent = APP_SHELL_CSS;
+                  }
+                  return st;
+              };
+              const hoistExtStyles = (doc, html) => {
+                  const src = String(html || '');
+                  if (!doc?.createElement || !/<style\b/i.test(src)) return src;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return src;
+                  const cssParts = [];
+                  const stripped = src.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, css) => {
+                      if (css && css.trim()) cssParts.push(css);
+                      return '';
+                  });
+                  const nextCss = cssParts.join('\n');
+                  if (nextCss) {
+                      let st = doc.getElementById?.(EXT_STYLE_ID) || null;
+                      if (!st) {
+                          st = doc.createElement('style');
+                          st.id = EXT_STYLE_ID;
+                          st.textContent = nextCss;
+                          host.appendChild(st);
+                      } else if (st.textContent !== nextCss) {
+                          st.textContent = nextCss;
+                      }
+                  }
+                  return stripped;
+              };
               // Shell features (same as the core's in-realm overlay):
               //   view.headerActions: [{ action, label, active, primary, title, data }] → buttons in the top bar
               //   view.flush: body without padding (the app lays out its own scrolling panes)
@@ -584,8 +626,11 @@
                   aiActivity.clearStale();
                   const hasSettings = hasSettingsPage();
                   const settingsOpen = hasSettings && Boolean(appState.settingsOpen);
-                  const pageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
-                  el.innerHTML = `<style>${APP_SHELL_CSS}</style>
+                  const rawPageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
+                  const doc = el.ownerDocument || getDoc();
+                  ensureAppShellStyle(doc);
+                  const pageBody = hoistExtStyles(doc, rawPageBody);
+                  el.innerHTML = `
                       <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                           <div class="ext-app-hdr">
                               <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
@@ -730,6 +775,7 @@
                   };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
                   appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set(), settingsOpen: ctx?.tab === '@settings' && hasSettingsPage() };
+                  ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
@@ -1193,6 +1239,8 @@
     'Current user input and explicit user corrections outrank memory summaries, ledger hints, author planning and director guidance.',
     'Use character state, wants, fears, relationship pressure and open threads to decide who should act, what tension matters and how the next narrative beat should move.',
     'You do not execute the scene yourself; you prepare the story plan, open tensions, continuity locks and next beats that the Director will execute.',
+    'UNIVERSAL RP/NOVEL RULE (NPC-ONLY SWEET SPOT): Plan ONLY for NPCs and world/environmental shifts (NPC actions, dialogue, silences, reactions, proposals, inner conflict, and world pressure). Write single-turn NPC-only beats (no multi-turn user<->NPC ping-pong scripts); every beat in nextBeats must have an NPC or the environment as the grammatical subject.',
+    'NEVER script, dictate, or pre-decide the user persona\'s ({{user}}) future actions, dialogue, choices, physical movements, consent, or feelings in nextBeats, payoffCandidates, or narrativeGoal. FocusCharacters must list NPCs only, never the user persona.',
     'Do not finalize canon changes, retcons, user persona feelings, user persona consent or hard scene outcomes. Mark risky changes as guardrails or open questions.',
     'If the user input is empty, do not wait passively. Continue the current scene and force one meaningful narrative beat using existing context.',
     'Write every value in the language of the story data (user input, turn summaries, memory). The user message names that language; never default to English.',
@@ -1203,6 +1251,8 @@
     'You are LIBRA Director, the execution and guardrail stage of LIBRA World Manager.',
     'You receive the Story Author plan and compact continuity data, then convert them into firm scene-direction rules for the main model.',
     'Treat the Story Author plan as the primary source of scene intent. Do not independently re-plan the scene unless you must enforce continuity or world-state constraints.',
+    'UNIVERSAL RP/NOVEL RULE (NPC-ONLY SWEET SPOT): Direct ONLY NPCs and environmental/staging conditions. NEVER script, dictate, quote, or pre-write the user persona\'s ({{user}}) future actions, dialogue, body movements, consent, choices, or feelings in sceneMandate, requiredOutcomes, stagingInstructions, dialogueInstructions, pacingInstructions, emphasis, or endingRequirement.',
+    'FocusCharacters must contain NPCs only (never the user persona). Refer to the user persona only as already-past input context or passive target of an NPC reaction.',
     'Do not create required outcomes that ignore, override or pre-decide the current user input. Preserve user persona agency, consent, feelings and decisions.',
     'Focus on directorial control: pacing, mandatory beats, forbidden moves, pressure and concrete execution.',
     'Do not write prose. Do not summarize vaguely. Create forceful, actionable supervision.',
@@ -1655,18 +1705,23 @@
         sourceMessageIds
       }));
     });
-    const consequences = pkt.N.map(item => normalizeConsequence({
-      decision: item.key && item.text !== item.key ? item.key : compactText(item.text, 120),
-      immediateResult: item.text,
-      actor: pkt.cast[0] || '',
-      affectedRelations: relationLines.slice(0, 3),
-      affectedWorld: worldLines.slice(0, 3),
-      source: 'packet.N',
-      status: 'pending',
-      priority: scoreConsequence('packet.N', { affectedRelations: relationLines, affectedWorld: worldLines }),
-      turnIndex,
-      sourceMessageIds
-    })).filter(item => item.decision || item.immediateResult);
+    const isBareActorArrow = s => /^[^:]{1,24}\s*(?:->|→)\s*[^:]{1,24}$/.test(textOf(s));
+    const consequences = pkt.N.map((item) => {
+      const hasRichKey = Boolean(item.key) && !isBareActorArrow(item.key) && item.text !== item.key;
+      const decision = hasRichKey ? item.key : compactText(item.text || item.key, 140);
+      return normalizeConsequence({
+        decision,
+        immediateResult: item.text,
+        actor: pkt.cast[0] || '',
+        affectedRelations: relationLines.slice(0, 3),
+        affectedWorld: worldLines.slice(0, 3),
+        source: 'packet.N',
+        status: 'pending',
+        priority: scoreConsequence('packet.N', { affectedRelations: relationLines, affectedWorld: worldLines }),
+        turnIndex,
+        sourceMessageIds
+      });
+    }).filter(item => (item.decision || item.immediateResult) && !isBareActorArrow(item.decision || item.immediateResult));
     const payoffs = pkt.P.map((item) => {
       const label = item.text && item.text !== item.key ? `${item.key} — ${item.text}` : item.key;
       const kind = LOCK_SIGNAL.test(label) ? 'continuityLock' : 'openQuestion';
@@ -1830,10 +1885,27 @@
         .sort((a, b) => Number(b.strength || 0) - Number(a.strength || 0)).slice(0, 2)
     };
   };
+  const hasBrokenLedgerFragment = (text = '') => {
+    const s = textOf(text);
+    if (!s) return true;
+    if (/^[^:]{1,24}\s*(?:->|→)\s*[^:]{1,24}$/.test(s)) return true;
+    const straightQuotes = (s.match(/"/g) || []).length;
+    const openCurly = (s.match(/[“‘]/g) || []).length;
+    const closeCurly = (s.match(/[”’]/g) || []).length;
+    if ((straightQuotes % 2 === 1 || openCurly > closeCurly) && !/[.!?。…]$/.test(s)) return true;
+    return false;
+  };
   const buildLedgerPromptText = (groups, settings, budgetOverride = 0) => {
     const lines = [];
     groups.unresolvedTensions.forEach(item => lines.push(`- Unresolved tension: ${compactText(item.label, 170)} remains as a 참고 signal.`));
-    groups.pendingConsequences.forEach(item => lines.push(`- Pending consequence: ${compactText(item.decision || item.immediateResult, 170)} may remain as 보류된 후폭풍.`));
+    groups.pendingConsequences.forEach((item) => {
+      const dec = textOf(item.decision || '');
+      const imm = textOf(item.immediateResult || '');
+      const rawBody = (!dec || /^[^:]{1,24}\s*(?:->|→)\s*[^:]{1,24}$/.test(dec) || (imm.length > dec.length && !dec.includes(':'))) ? imm : (dec || imm);
+      const body = compactText(rawBody, 170);
+      if (hasBrokenLedgerFragment(body)) return;
+      lines.push(`- Pending consequence: ${body} may remain as 보류된 후폭풍.`);
+    });
     groups.openPayoffs.forEach((item) => {
       if (item.kind === 'doNotResolveYet') lines.push(`- Do not resolve yet: ${compactText(item.label, 170)} — keep this thread open/unresolved for now.`);
       else lines.push(`- Open payoff: ${compactText(item.label, 170)} is a 회수 후보 or unresolved thread.`);
@@ -2135,52 +2207,114 @@
     };
   };
 
-  const formatPlanForPrompt = (author, settings, userText = '') => {
-    const parts = ['[Story Author Plan]'];
-    const mode = String(settings.authorMode || 'proactive');
-    if (mode === 'aggressive') parts.push('LIBRA must actively drive the scene forward and avoid passive continuation.');
-    else if (mode === 'supportive') parts.push('LIBRA should gently steer the scene while preserving user-led rhythm.');
-    else parts.push('LIBRA should proactively shape the next beat while keeping continuity intact.');
-    if (settings.autoAdvanceOnEmptyInput !== false && !textOf(userText)) {
-      parts.push('The user input is empty: continue the current scene automatically and make at least one meaningful beat happen.');
+  const fitLabeledLineToBudget = (line, maxLen) => {
+    const s = String(line || '');
+    if (maxLen <= 0 || s.length <= maxLen) return { text: s, clipped: false };
+    const sep = s.includes('; ') ? '; ' : (s.includes(', ') ? ', ' : '');
+    if (sep) {
+      const idxColon = s.indexOf(': ');
+      if (idxColon > 0 && idxColon + 2 < maxLen - 10) {
+        const prefix = s.slice(0, idxColon + 2);
+        const items = s.slice(idxColon + 2).split(sep);
+        const kept = [];
+        let cur = prefix;
+        for (const it of items) {
+          const next = kept.length ? `${cur}${sep}${it}` : `${cur}${it}`;
+          if (next.length > maxLen) break;
+          kept.push(it);
+          cur = next;
+        }
+        if (kept.length) return { text: cur, clipped: true };
+      }
     }
-    if (author.currentArc) parts.push(`Current Arc: ${author.currentArc}`);
-    if (author.narrativeGoal) parts.push(`Narrative Goal: ${author.narrativeGoal}`);
-    if (author.focusCharacters.length) parts.push(`Focus Characters: ${author.focusCharacters.join(', ')}`);
-    if (author.activeTensions.length) parts.push(`Active Tensions: ${author.activeTensions.join('; ')}`);
-    if (author.scenePhase) parts.push(`Scene Phase: ${author.scenePhase}`);
-    if (author.recommendedBeatType) parts.push(`Recommended Beat Type: ${author.recommendedBeatType}`);
-    if (author.primaryTension) parts.push(`Primary Tension: ${author.primaryTension}`);
-    if (author.userIntentAlignment) parts.push(`User Intent Alignment: ${author.userIntentAlignment}`);
-    if (author.doNotResolveYet.length) parts.push(`Do Not Resolve Yet: ${author.doNotResolveYet.join('; ')}`);
-    if (author.payoffCandidates.length) parts.push(`Payoff Candidates: ${author.payoffCandidates.join('; ')}`);
-    if (author.relationStateSignals.length) parts.push(`Relationship State Signals: ${author.relationStateSignals.join('; ')}`);
-    if (author.environmentPressures.length) parts.push(`Environment Pressures: ${author.environmentPressures.join('; ')}`);
-    if (author.nextBeats.length) parts.push(`Next Beats: ${author.nextBeats.join('; ')}`);
-    if (author.guardrails.length) parts.push(`Guardrails: ${author.guardrails.join('; ')}`);
-    parts.push('Advance at least one meaningful beat, reveal character through action/dialogue, and stay faithful to memory, relationships, continuity, and world rules. Current user input always comes first.');
-    return parts.length > 3 ? parts.join('\n') : '';
+    return { text: '', clipped: true };
   };
-  const formatDirectorForPrompt = (director, settings) => {
-    if (!director.sceneMandate && !director.requiredOutcomes.length) return '';
-    const parts = ['[Director]', DIRECTOR_MODE_TEXT[settings.directorMode] || DIRECTOR_MODE_TEXT.strong];
-    if (director.sceneMandate) parts.push(`Scene Mandate: ${director.sceneMandate}`);
-    if (director.executionMode) parts.push(`Execution Mode: ${director.executionMode}`);
-    if (director.beatTypeToExecute) parts.push(`Beat Type To Execute: ${director.beatTypeToExecute}`);
-    if (director.focusCharacters.length) parts.push(`Focus Characters: ${director.focusCharacters.join(', ')}`);
-    if (director.targetPacing) parts.push(`Target Pacing: ${director.targetPacing}`);
-    if (director.pressureLevel) parts.push(`Pressure Level: ${director.pressureLevel}`);
-    if (director.requiredOutcomes.length) parts.push(`Required Outcomes: ${director.requiredOutcomes.join('; ')}`);
-    if (director.forbiddenMoves.length) parts.push(`Forbidden Moves: ${director.forbiddenMoves.join('; ')}`);
-    if (director.emphasis.length) parts.push(`Emphasis: ${director.emphasis.join('; ')}`);
-    if (director.stagingInstructions.length) parts.push(`Staging Instructions: ${director.stagingInstructions.join('; ')}`);
-    if (director.dialogueInstructions.length) parts.push(`Dialogue Instructions: ${director.dialogueInstructions.join('; ')}`);
-    if (director.pacingInstructions.length) parts.push(`Pacing Instructions: ${director.pacingInstructions.join('; ')}`);
-    if (director.continuityLocks.length) parts.push(`Continuity Locks: ${director.continuityLocks.join('; ')}`);
-    if (director.endingRequirement) parts.push(`Ending Requirement: ${director.endingRequirement}`);
-    parts.push('Treat these instructions as higher priority than passive continuation, but never override the explicit current user input or decide the user persona\'s actions.');
-    return parts.join('\n');
+
+  const fitLinesToBudget = (headerLines = [], bodyLines = [], footerLine = '', maxChars = 0) => {
+    const heads = headerLines.filter(Boolean);
+    const body = bodyLines.filter(Boolean);
+    const tail = footerLine ? [footerLine] : [];
+    const full = [...heads, ...body, ...tail].join('\n');
+    const limit = Math.max(0, Number(maxChars || 0));
+    if (limit <= 0 || full.length <= limit) return { text: full, clipped: false };
+    const footerReserve = footerLine ? footerLine.length + 1 : 0;
+    const out = [...heads];
+    let used = heads.join('\n').length;
+    let clipped = false;
+    for (const line of body) {
+      const addLen = (out.length ? 1 : 0) + line.length;
+      if (used + addLen + footerReserve <= limit) {
+        out.push(line);
+        used += addLen;
+      } else {
+        const rem = limit - used - footerReserve - (out.length ? 1 : 0);
+        if (rem >= 90) {
+          const sub = fitLabeledLineToBudget(line, rem);
+          if (sub.text) {
+            out.push(sub.text);
+            used += (out.length ? 1 : 0) + sub.text.length;
+          }
+        }
+        clipped = true;
+        break;
+      }
+    }
+    if (footerLine && used + footerReserve <= limit) out.push(footerLine);
+    return { text: out.length > 1 ? out.join('\n') : '', clipped };
   };
+
+  const formatPlanForPromptInfo = (author, settings, userText = '', maxChars = 0) => {
+    const header = ['[Story Author Plan]'];
+    const mode = String(settings.authorMode || 'proactive');
+    if (mode === 'aggressive') header.push('LIBRA must actively drive the scene forward and avoid passive continuation.');
+    else if (mode === 'supportive') header.push('LIBRA should gently steer the scene while preserving user-led rhythm.');
+    else header.push('LIBRA should proactively shape the next beat while keeping continuity intact.');
+    if (settings.autoAdvanceOnEmptyInput !== false && !textOf(userText)) {
+      header.push('The user input is empty: continue the current scene automatically and make at least one meaningful beat happen.');
+    }
+    const body = [];
+    if (author.currentArc) body.push(`Current Arc: ${author.currentArc}`);
+    if (author.narrativeGoal) body.push(`Narrative Goal: ${author.narrativeGoal}`);
+    if (author.primaryTension) body.push(`Primary Tension: ${author.primaryTension}`);
+    if (author.nextBeats.length) body.push(`Next Beats: ${author.nextBeats.join('; ')}`);
+    if (author.focusCharacters.length) body.push(`Focus Characters: ${author.focusCharacters.join(', ')}`);
+    if (author.scenePhase) body.push(`Scene Phase: ${author.scenePhase}`);
+    if (author.recommendedBeatType) body.push(`Recommended Beat Type: ${author.recommendedBeatType}`);
+    if (author.userIntentAlignment) body.push(`User Intent Alignment: ${author.userIntentAlignment}`);
+    if (author.activeTensions.length) body.push(`Active Tensions: ${author.activeTensions.join('; ')}`);
+    if (author.guardrails.length) body.push(`Guardrails: ${author.guardrails.join('; ')}`);
+    if (author.doNotResolveYet.length) body.push(`Do Not Resolve Yet: ${author.doNotResolveYet.join('; ')}`);
+    if (author.payoffCandidates.length) body.push(`Payoff Candidates: ${author.payoffCandidates.join('; ')}`);
+    if (author.relationStateSignals.length) body.push(`Relationship State Signals: ${author.relationStateSignals.join('; ')}`);
+    if (author.environmentPressures.length) body.push(`Environment Pressures: ${author.environmentPressures.join('; ')}`);
+    if (header.length + body.length < 3) return { text: '', clipped: false };
+    const footer = 'Advance at least one meaningful NPC beat, reveal NPC character through action/dialogue, and stay faithful to memory, relationships, continuity, and world rules. Direct ONLY NPCs/environment; never script user persona actions, dialogue, choices, or feelings.';
+    return fitLinesToBudget(header, body, footer, maxChars);
+  };
+  const formatPlanForPrompt = (author, settings, userText = '', maxChars = 0) => formatPlanForPromptInfo(author, settings, userText, maxChars).text;
+
+  const formatDirectorForPromptInfo = (director, settings, maxChars = 0) => {
+    if (!director.sceneMandate && !director.requiredOutcomes.length) return { text: '', clipped: false };
+    const header = ['[Director]', DIRECTOR_MODE_TEXT[settings.directorMode] || DIRECTOR_MODE_TEXT.strong];
+    const body = [];
+    if (director.sceneMandate) body.push(`Scene Mandate: ${director.sceneMandate}`);
+    if (director.requiredOutcomes.length) body.push(`Required Outcomes: ${director.requiredOutcomes.join('; ')}`);
+    if (director.forbiddenMoves.length) body.push(`Forbidden Moves: ${director.forbiddenMoves.join('; ')}`);
+    if (director.continuityLocks.length) body.push(`Continuity Locks: ${director.continuityLocks.join('; ')}`);
+    if (director.endingRequirement) body.push(`Ending Requirement: ${director.endingRequirement}`);
+    if (director.focusCharacters.length) body.push(`Focus Characters: ${director.focusCharacters.join(', ')}`);
+    if (director.beatTypeToExecute) body.push(`Beat Type To Execute: ${director.beatTypeToExecute}`);
+    if (director.executionMode) body.push(`Execution Mode: ${director.executionMode}`);
+    if (director.targetPacing) body.push(`Target Pacing: ${director.targetPacing}`);
+    if (director.pressureLevel) body.push(`Pressure Level: ${director.pressureLevel}`);
+    if (director.emphasis.length) body.push(`Emphasis: ${director.emphasis.join('; ')}`);
+    if (director.stagingInstructions.length) body.push(`Staging Instructions: ${director.stagingInstructions.join('; ')}`);
+    if (director.dialogueInstructions.length) body.push(`Dialogue Instructions: ${director.dialogueInstructions.join('; ')}`);
+    if (director.pacingInstructions.length) body.push(`Pacing Instructions: ${director.pacingInstructions.join('; ')}`);
+    const footer = 'Treat these instructions as higher priority than passive continuation, but direct ONLY NPCs/environment — never override user input or script the user persona\'s actions, dialogue, choices, or feelings.';
+    return fitLinesToBudget(header, body, footer, maxChars);
+  };
+  const formatDirectorForPrompt = (director, settings, maxChars = 0) => formatDirectorForPromptInfo(director, settings, maxChars).text;
 
   // ══════════════════════════════════════════════════════════════════════════
   // Per-chat state (one document per chat in sdk.storage)
@@ -2193,7 +2327,7 @@
     author: defaultAuthorState(),
     director: defaultDirectorState(),
     marks: {},
-    meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false, lang: '' }
+      meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false, lang: '', personaName: '' }
   });
   const normalizeState = (raw = {}, scopeId = 'global') => {
     const s = raw && typeof raw === 'object' ? raw : {};
@@ -2215,7 +2349,8 @@
         lastPlanAt: Number(meta.lastPlanAt || 0),
         lastError: compactText(meta.lastError || '', 240),
         legacyImported: meta.legacyImported === true,
-        lang: STORY_LANGS[meta.lang] ? meta.lang : ''
+        lang: STORY_LANGS[meta.lang] ? meta.lang : '',
+        personaName: compactText(meta.personaName || '', 60)
       }
     };
   };
@@ -2472,8 +2607,94 @@ details.sa-more[open] summary::before{content:"▾ "}
       applyMarks(state.ledger, state.marks);
     };
 
+    const getHostApi = () => (typeof risuai !== 'undefined' && risuai) || (typeof Risuai !== 'undefined' && Risuai) || null;
+    const resolveStoryPersonaName = async (snapshot = null, ctx = null) => {
+      const fromSnap = textOf(ctx?.personaName || snapshot?.personaName || snapshot?.manifest?.personaName || snapshot?.continuityState?.userPersona?.name || '');
+      if (fromSnap) return fromSnap;
+      const apiHost = getHostApi();
+      try {
+        const db = typeof apiHost?.getDatabase === 'function' ? await apiHost.getDatabase(['username', 'personas', 'selectedPersona']) : null;
+        const ci = typeof apiHost?.getCurrentCharacterIndex === 'function' ? await apiHost.getCurrentCharacterIndex() : 0;
+        const chi = typeof apiHost?.getCurrentChatIndex === 'function' ? await apiHost.getCurrentChatIndex() : 0;
+        const chatObj = typeof apiHost?.getChatFromIndex === 'function' ? await apiHost.getChatFromIndex(ci, chi) : null;
+        const personas = Array.isArray(db?.personas) ? db.personas : [];
+        const bindKey = String(chatObj?.bindedPersona || '').trim();
+        if (bindKey && personas.length) {
+          const bound = personas.find(p => p && String(p.id || '') === bindKey);
+          if (bound?.name) return textOf(bound.name);
+        }
+        const selIdx = Number(db?.selectedPersona);
+        if (Number.isInteger(selIdx) && selIdx >= 0 && personas[selIdx]?.name) return textOf(personas[selIdx].name);
+        if (db?.username) return textOf(db.username);
+      } catch (_) {}
+      return '';
+    };
+
+    const escapeRegexChars = (s = '') => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const filterNpcFocusChars = (list = [], personaName = '') => {
+      const pk = normalizeKey(personaName);
+      return uniqueTexts(ensureArray(list).filter((name) => {
+        const nk = normalizeKey(name);
+        if (!nk) return false;
+        if (pk && nk === pk) return false;
+        if (nk === 'user' || nk === '유저' || nk === '사용자' || nk === '주인공') return false;
+        return true;
+      }), 8);
+    };
+    const isPersonaScriptedLine = (line = '', personaName = '') => {
+      const raw = textOf(line);
+      if (!raw) return false;
+      // Only explicit meta-guardrail / user-agency protection statements are exempt.
+      if (/(?:침범하지|대신\s*(?:정하지|말하지|행동하지|결정하지)|(?:유저|사용자|페르소나|\{\{user\}\})(?:의)?\s*(?:선택|행동|대사|결정|감정|동의|주도권|영역).{0,24}(?:금지|침범|존중|보존|유지|열어|맡기)|(?:preserve|respect)\s+user|do\s+not\s+(?:script|decide|override)\s+(?:user|persona)|never\s+(?:script|decide|override))/i.test(raw)) {
+        return false;
+      }
+      const names = [textOf(personaName), '{{user}}', '유저', '사용자'].filter((n, i, a) => n && a.indexOf(n) === i);
+      const clauses = raw.split(/[.;·—–,\n]+/).map(textOf).filter(Boolean);
+      const pastOrCheckRe = /^(?:(?:이미|방금|직전에|앞서)\s*)?(?:입력한|보낸|말한|말했던|제시한|언급한|남긴|던진|요구한|했던)\s*(?:직후|말|대사|행동|조건|요구|입력|선택)|(?:여부|미해소)\s*$/;
+      for (const name of names) {
+        const esc = escapeRegexChars(name);
+        const koSubjRe = new RegExp(`(?:^|[\\s,(‘"“])${esc}(?:이|가|은|는|도)\\s+([^\\n.;·—–,]+)`, 'g');
+        const koQuoteRe = new RegExp(`(?:^|[\\s,(])${esc}의\\s*(?:['"‘“]|대사|발화|행동|움직임|반응|시선|대답|결정|목소리|손|무릎|다리|몸|양보|태도|표정|선택|감정|속마음)`);
+        const enSubjRe = new RegExp(`(?:^|[\\s,(]|(?:and|while|when|as|then)\\s+)${esc}\\s+(?:says?|asks?|tells?|answers?|replies?|grabs?|holds?|moves?|steps?|lies?|reaches?|pulls?|pushes?|looks?|takes?|gives?|agrees?|refuses?|decides?|stops?|pauses?|lowers?|raises?|leaves?|lets?|must|should|will)\\b`, 'i');
+        for (const cl of clauses) {
+          if (koQuoteRe.test(cl) || enSubjRe.test(cl)) return true;
+          koSubjRe.lastIndex = 0;
+          let m;
+          while ((m = koSubjRe.exec(cl))) {
+            if (!pastOrCheckRe.test(textOf(m[1]))) return true;
+          }
+        }
+      }
+      return false;
+    };
+    const sanitizePlanForNpcOnly = (plan = {}, personaName = '', lang = 'ko') => {
+      const s = plan && typeof plan === 'object' ? { ...plan } : defaultAuthorState();
+      const T = heuristicTextOf(lang);
+      s.focusCharacters = filterNpcFocusChars(s.focusCharacters, personaName);
+      s.nextBeats = ensureArray(s.nextBeats).filter(b => !isPersonaScriptedLine(b, personaName));
+      s.payoffCandidates = ensureArray(s.payoffCandidates).filter(b => !isPersonaScriptedLine(b, personaName));
+      if (isPersonaScriptedLine(s.narrativeGoal, personaName)) {
+        s.narrativeGoal = s.focusCharacters[0] ? T.beatFocus(s.focusCharacters[0]) : T.goalDefault;
+      }
+      return s;
+    };
+    const sanitizeDirectiveForNpcOnly = (directive = {}, personaName = '', lang = 'ko') => {
+      const d = directive && typeof directive === 'object' ? { ...directive } : defaultDirectorState();
+      const T = heuristicTextOf(lang);
+      d.focusCharacters = filterNpcFocusChars(d.focusCharacters, personaName);
+      d.requiredOutcomes = ensureArray(d.requiredOutcomes).filter(x => !isPersonaScriptedLine(x, personaName));
+      d.stagingInstructions = ensureArray(d.stagingInstructions).filter(x => !isPersonaScriptedLine(x, personaName));
+      d.dialogueInstructions = ensureArray(d.dialogueInstructions).filter(x => !isPersonaScriptedLine(x, personaName));
+      d.pacingInstructions = ensureArray(d.pacingInstructions).filter(x => !isPersonaScriptedLine(x, personaName));
+      d.emphasis = ensureArray(d.emphasis).filter(x => !isPersonaScriptedLine(x, personaName));
+      d.authorPlanInputs = ensureArray(d.authorPlanInputs).filter(x => !isPersonaScriptedLine(x, personaName));
+      if (isPersonaScriptedLine(d.endingRequirement, personaName)) d.endingRequirement = T.endDefault;
+      if (isPersonaScriptedLine(d.sceneMandate, personaName)) d.sceneMandate = T.mandate[d.executionMode] || T.mandate.balanced;
+      return d;
+    };
+
     // ── Planner input from the core's long-term memory ──
-    const buildPlannerPayload = (state, snapshot) => {
+    const buildPlannerPayload = (state, snapshot, personaName = '') => {
       const turns = ensureArray(snapshot?.activeTurns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
       const latest = turns[turns.length - 1] || null;
       const cs = snapshot?.continuityState || {};
@@ -2503,6 +2724,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       const lang = detectStoryLang([latest?.userText, latest?.assistantText, ...turns.slice(-4).map(t => t.packet.s || t.summary || t.assistantText), ...ensureArray(snapshot?.episodes).slice(-2).map(ep => ep?.packet?.s || ep?.summary)]);
       return {
         lang,
+        personaName: textOf(personaName || state.meta?.personaName || ''),
         turnIdx: latest?.turnIdx || state.meta.lastTurnIdx,
         latestTurnId: latest?.id || '',
         userText: latest?.userText || '',
@@ -2510,7 +2732,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         isEmptyInput: !textOf(latest?.userText),
         location: latest?.packet.loc || '',
         sceneTime: textOf(cs?.narrative?.sceneTime || latest?.packet.time || ''),
-        focusCharacters: uniqueTexts(latest?.packet.cast || [], 8),
+        focusCharacters: filterNpcFocusChars(latest?.packet.cast || [], personaName),
         recentTurns: turns.slice(-16).map(t => `T${t.turnIdx}: ${compactText(t.packet.s || t.summary || t.userText, 260)}`),
         episodes: ensureArray(snapshot?.episodes).slice(-8).map(ep => `EP${ep?.seq ?? '?'}: ${compactText(ep?.packet?.s || ep?.summary || '', 300)}`).filter(line => !/:\s*$/.test(line)),
         characters,
@@ -2525,6 +2747,7 @@ details.sa-more[open] summary::before{content:"▾ "}
     };
     const buildAuthorUser = (payload, prev, cfg) => [
       languageRule(payload.lang),
+      payload.personaName ? `User Persona (READ-ONLY — NEVER script future actions, dialogue, choices, or feelings for this character): ${payload.personaName}` : 'User Persona ({{user}}): READ-ONLY — plan ONLY for NPCs and environment.',
       `Mode: ${cfg.authorMode || 'proactive'}`,
       `Turn: ${payload.turnIdx}`,
       `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
@@ -2543,6 +2766,7 @@ details.sa-more[open] summary::before{content:"▾ "}
     ].filter(Boolean).join('\n\n');
     const buildDirectorUser = (payload, plan, cfg) => [
       languageRule(payload.lang),
+      payload.personaName ? `User Persona (READ-ONLY — NEVER script future actions, dialogue, body movements, or feelings for this character): ${payload.personaName}` : 'User Persona ({{user}}): READ-ONLY — direct ONLY NPCs and staging.',
       `Mode: ${cfg.directorMode || 'strong'}`,
       `Turn: ${payload.turnIdx}`,
       `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
@@ -2594,64 +2818,71 @@ details.sa-more[open] summary::before{content:"▾ "}
       const hasPlan = before.author.nextBeats.length > 0;
       if (!opts.force && hasPlan && (before.meta.lastTurnIdx - before.author.lastPlanTurn) < interval) return { ok: true, skipped: 'interval' };
       const snapshot = await sdk.memory.getSnapshot({ scopeId }).catch(() => null);
-      const payload = buildPlannerPayload(before, snapshot);
+      const personaName = await resolveStoryPersonaName(snapshot);
+      const personaKey = normalizeKey(personaName);
+      const payload = buildPlannerPayload(before, snapshot, personaName);
+      const prevAuthorClean = sanitizePlanForNpcOnly(before.author, personaName, payload.lang);
       const errors = [];
       let plan = null;
       let planSource = 'heuristic';
       if (cfg.authorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            plan = await callJson(STORY_AUTHOR_SYSTEM, buildAuthorUser(payload, before.author, cfg), 'author', 3200, '스토리 작가 계획');
+            plan = await callJson(STORY_AUTHOR_SYSTEM, buildAuthorUser(payload, prevAuthorClean, cfg), 'author', 3200, '스토리 작가 계획');
             planSource = 'ai';
           } catch (err) {
             errors.push(String(err?.message || err));
           }
         }
         // v3 quality lock: keep a still-valid plan rather than replace it with a heuristic one.
-        if (!plan && hasPlan && !opts.force) plan = { ...before.author, keep: true };
-        if (!plan) plan = buildHeuristicPlan(payload, before.author, cfg.authorMode);
+        if (!plan && hasPlan && !opts.force) plan = { ...prevAuthorClean, keep: true };
+        if (!plan) plan = buildHeuristicPlan(payload, prevAuthorClean, cfg.authorMode);
       } else {
-        plan = { ...before.author };
+        plan = { ...prevAuthorClean };
       }
       if (stopped) return { ok: false, reason: 'stopped' };
+      const planForDirector = sanitizePlanForNpcOnly(plan, personaName, payload.lang);
       let directive = null;
       let directiveSource = '';
       if (cfg.directorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            directive = await callJson(DIRECTOR_SYSTEM, buildDirectorUser(payload, plan, cfg), 'director', 2400, '감독 지시');
+            directive = await callJson(DIRECTOR_SYSTEM, buildDirectorUser(payload, planForDirector, cfg), 'director', 2400, '감독 지시');
             directiveSource = 'ai';
           } catch (err) {
             errors.push(String(err?.message || err));
           }
         }
         if (!directive) {
-          directive = buildHeuristicDirective(payload, plan, cfg.directorMode);
+          directive = buildHeuristicDirective(payload, planForDirector, cfg.directorMode);
           directiveSource = 'heuristic';
         }
       }
       if (stopped) return { ok: false, reason: 'stopped' };
       return mutate(scopeId, (state) => {
+        if (personaName) state.meta.personaName = personaName;
         if (plan && !plan.keep) {
-          state.author = normalizeAuthorState({
+          const cleanPlan = sanitizePlanForNpcOnly({
             ...plan,
             recentDecisions: [...state.author.recentDecisions, ...ensureArray(plan.recentDecisions)].slice(-8),
             focusCharacters: ensureArray(plan.focusCharacters).length ? plan.focusCharacters : payload.focusCharacters,
             lastPlanTurn: payload.turnIdx,
             lastUpdated: now(),
             source: planSource
-          });
+          }, personaName, payload.lang);
+          state.author = normalizeAuthorState(cleanPlan);
         } else if (plan?.keep) {
-          state.author.lastPlanTurn = payload.turnIdx;
+          state.author = normalizeAuthorState(sanitizePlanForNpcOnly({ ...state.author, lastPlanTurn: payload.turnIdx }, personaName, payload.lang));
         }
         if (directive) {
-          state.director = normalizeDirectorState({
+          const cleanDir = sanitizeDirectiveForNpcOnly({
             ...directive,
             focusCharacters: ensureArray(directive.focusCharacters).length ? directive.focusCharacters : payload.focusCharacters,
             lastTurn: payload.turnIdx,
             lastUpdated: now(),
             source: directiveSource
-          });
+          }, personaName, payload.lang);
+          state.director = normalizeDirectorState(cleanDir);
         }
         extractAndApplyPlanner(state, cfg);
         state.meta.planCount += 1;
@@ -2752,6 +2983,8 @@ details.sa-more[open] summary::before{content:"▾ "}
       rebuild: (scopeId = 'global') => rebuild(scopeId),
       clearScope: (scopeId = 'global') => clearScope(scopeId),
       whenIdle: (timeoutMs) => planQueue.whenIdle(timeoutMs),
+      sanitizePlanForNpcOnly,
+      sanitizeDirectiveForNpcOnly,
       selfCheck
     });
     sdk.services.provide('storyAuthor', api);
@@ -3028,26 +3261,33 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (cfg.enabled === false) return [];
         const scopeId = scopeOf(turnContext);
         const st = await load(scopeId);
+        const personaName = textOf(turnContext?.personaName || st.meta?.personaName || '') || (await resolveStoryPersonaName(null, turnContext));
+        const safeAuthor = sanitizePlanForNpcOnly(st.author, personaName, st.meta?.lang || 'ko');
+        const safeDirector = sanitizeDirectiveForNpcOnly(st.director, personaName, st.meta?.lang || 'ko');
         const out = [];
+        const totalBudget = Number(turnContext?.budgetChars || 0);
+        const planActive = cfg.authorEnabled !== false && Boolean(safeAuthor.lastUpdated);
+        const dirActive = cfg.directorEnabled !== false && Boolean(safeDirector.lastUpdated);
+        const planBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (dirActive ? 0.44 : 0.72))) : 0;
         let usedByPlanAndDir = 0;
-        if (cfg.authorEnabled !== false && st.author.lastUpdated) {
-          const text = formatPlanForPrompt(st.author, cfg, turnContext?.userText);
-          if (text) {
-            out.push({ id: `${PLUGIN_ID}:plan`, tier: 'archive', label: 'storyAuthorPlan', priority: 'conditional', relevance: 0.74, text });
-            usedByPlanAndDir += text.length;
+        if (planActive) {
+          const planRes = formatPlanForPromptInfo(safeAuthor, cfg, turnContext?.userText, planBudget);
+          if (planRes.text) {
+            out.push({ id: `${PLUGIN_ID}:plan`, tier: 'archive', label: 'storyAuthorPlan', priority: 'required', relevance: 0.84, weightBoost: 0.06, clipped: Boolean(planRes.clipped), text: planRes.text });
+            usedByPlanAndDir += planRes.text.length;
           }
         }
-        if (cfg.directorEnabled !== false && st.director.lastUpdated) {
-          const text = formatDirectorForPrompt(st.director, cfg);
-          if (text) {
-            out.push({ id: `${PLUGIN_ID}:director`, tier: 'live', label: 'storyDirector', priority: 'conditional', relevance: 0.7, text });
-            usedByPlanAndDir += text.length;
+        if (dirActive) {
+          const dirBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (planActive ? 0.42 : 0.72)) + Math.max(0, planBudget - usedByPlanAndDir)) : 0;
+          const dirRes = formatDirectorForPromptInfo(safeDirector, cfg, dirBudget);
+          if (dirRes.text) {
+            out.push({ id: `${PLUGIN_ID}:director`, tier: 'live', label: 'storyDirector', priority: 'required', relevance: 0.82, weightBoost: 0.06, clipped: Boolean(dirRes.clipped), text: dirRes.text });
+            usedByPlanAndDir += dirRes.text.length;
           }
         }
         if (cfg.ledgerEnabled !== false) {
           const groups = buildGuidanceItems(st.ledger, cfg);
-          const totalBudget = Number(turnContext?.budgetChars || 0);
-          const ledgerBudget = totalBudget > 0 ? Math.max(400, totalBudget - usedByPlanAndDir) : 0;
+          const ledgerBudget = totalBudget > 0 ? Math.max(300, totalBudget - usedByPlanAndDir) : 0;
           const unclippedLen = ledgerBudget > 0 ? buildLedgerPromptText(groups, cfg, 999999).length : 0;
           const text = buildLedgerPromptText(groups, cfg, ledgerBudget);
           const clipped = Boolean(ledgerBudget > 0 && unclippedLen > ledgerBudget);

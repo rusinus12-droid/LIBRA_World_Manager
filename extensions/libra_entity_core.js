@@ -36,9 +36,9 @@
       const HOOK_NAMES = ['contributePrompt', 'onTurnAnalyzed', 'onEpisodeConsolidated', 'onChatCopied', 'onChatBranched', 'onColdStart', 'onReanalyze', 'onTurnReverted', 'onSelfCheck', 'onSettingsChanged', 'selfCheck'];
       const LIFECYCLE_HOOKS = { 'chat-copied': 'onChatCopied', 'chat-branched': 'onChatBranched', 'cold-start': 'onColdStart', reanalyze: 'onReanalyze', 'turn-reverted': 'onTurnReverted', 'self-check': 'onSelfCheck' };
       /*<app-shell-css>*/const APP_SHELL_CSS = `
-  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.72);backdrop-filter:blur(6px);font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
+  .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.80);contain:layout style;font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
   .libra-ext-app-overlay *{box-sizing:border-box}
-  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.55)}
+  .ext-app-win{--ext-accent:#d9b26a;width:min(1080px,100%);height:min(860px,100%);display:flex;flex-direction:column;background:#11141b;border:1px solid #2e3545;border-radius:18px;overflow:hidden;contain:layout style;box-shadow:0 24px 70px rgba(0,0,0,.55)}
   .ext-app-hdr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid #232836;background:linear-gradient(90deg,color-mix(in srgb,var(--ext-accent) 14%,transparent),transparent 60%)}
   .ext-app-titlewrap{display:flex;align-items:center;gap:12px;min-width:0}
   .ext-app-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:20px;background:#161a23;border:1px solid #2e3545}
@@ -100,10 +100,10 @@
   .ext-live-row.is-ok,.ext-live-row.is-err{opacity:.85}
   .ext-live-dot{width:9px;height:9px;margin-left:3px;border-radius:50%;background:var(--ext-accent);animation:ext-live-pulse 1.2s ease-in-out infinite}
   .ext-live-bar{position:relative;height:3px;margin:2px 0 5px 24px;border-radius:3px;background:#1d2230;overflow:hidden}
-  .ext-live-bar i{position:absolute;top:0;bottom:0;width:34%;border-radius:3px;background:var(--ext-accent);animation:ext-live-slide 1.4s ease-in-out infinite}
+  .ext-live-bar i{position:absolute;top:0;bottom:0;left:0;width:34%;border-radius:3px;background:var(--ext-accent);will-change:transform;animation:ext-live-slide 1.4s ease-in-out infinite}
   @keyframes ext-live-pulse{0%,100%{opacity:.35;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
-  @keyframes ext-live-slide{0%{left:-34%}100%{left:100%}}
-  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{left:0;width:100%;opacity:.5}}
+  @keyframes ext-live-slide{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
+  @media (prefers-reduced-motion:reduce){.ext-live-dot,.ext-live-bar i{animation:none}.ext-live-bar i{transform:none;width:100%;opacity:.5}}
   .ext-app-toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);padding:8px 14px;border-radius:10px;background:#1d2230;border:1px solid #2e3545;font-size:12.5px;opacity:0;transition:opacity .2s;pointer-events:none}
   .ext-app-toast.is-on{opacity:1}
   .ext-app-btn.danger{color:#f3a7a7;border-color:#5b2d35}.ext-app-btn.danger:hover{background:#26161b}
@@ -440,7 +440,49 @@
 
           // ── App shell rendered inside this plugin's own container ──
           const appShell = (() => {
-              const OVERLAY_ID = `libra-link-app-${extId.replace(/[^a-zA-Z0-9_-]+/g, '-')}`;
+              const safeExtSlug = extId.replace(/[^a-zA-Z0-9_-]+/g, '-');
+              const OVERLAY_ID = `libra-link-app-${safeExtSlug}`;
+              const APP_STYLE_ID = 'libra-app-shell-style';
+              const EXT_STYLE_ID = `libra-ext-style-${safeExtSlug}`;
+              const ensureAppShellStyle = (doc) => {
+                  if (!doc?.createElement) return null;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return null;
+                  let st = doc.getElementById?.(APP_STYLE_ID) || null;
+                  if (!st) {
+                      st = doc.createElement('style');
+                      st.id = APP_STYLE_ID;
+                      st.textContent = APP_SHELL_CSS;
+                      host.appendChild(st);
+                  } else if (st.textContent !== APP_SHELL_CSS) {
+                      st.textContent = APP_SHELL_CSS;
+                  }
+                  return st;
+              };
+              const hoistExtStyles = (doc, html) => {
+                  const src = String(html || '');
+                  if (!doc?.createElement || !/<style\b/i.test(src)) return src;
+                  const host = doc.head || doc.body;
+                  if (!host?.appendChild) return src;
+                  const cssParts = [];
+                  const stripped = src.replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_m, css) => {
+                      if (css && css.trim()) cssParts.push(css);
+                      return '';
+                  });
+                  const nextCss = cssParts.join('\n');
+                  if (nextCss) {
+                      let st = doc.getElementById?.(EXT_STYLE_ID) || null;
+                      if (!st) {
+                          st = doc.createElement('style');
+                          st.id = EXT_STYLE_ID;
+                          st.textContent = nextCss;
+                          host.appendChild(st);
+                      } else if (st.textContent !== nextCss) {
+                          st.textContent = nextCss;
+                      }
+                  }
+                  return stripped;
+              };
               // Shell features (same as the core's in-realm overlay):
               //   view.headerActions: [{ action, label, active, primary, title, data }] → buttons in the top bar
               //   view.flush: body without padding (the app lays out its own scrolling panes)
@@ -584,8 +626,11 @@
                   aiActivity.clearStale();
                   const hasSettings = hasSettingsPage();
                   const settingsOpen = hasSettings && Boolean(appState.settingsOpen);
-                  const pageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
-                  el.innerHTML = `<style>${APP_SHELL_CSS}</style>
+                  const rawPageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
+                  const doc = el.ownerDocument || getDoc();
+                  ensureAppShellStyle(doc);
+                  const pageBody = hoistExtStyles(doc, rawPageBody);
+                  el.innerHTML = `
                       <div class="ext-app-win" style="--ext-accent:${esc(appSpec.accent || '#d9b26a')}">
                           <div class="ext-app-hdr">
                               <div class="ext-app-titlewrap"><div class="ext-app-icon">${esc(appSpec.icon || '🧩')}</div>
@@ -730,6 +775,7 @@
                   };
                   try { doc.addEventListener('keydown', escHandler, true); } catch (_) {}
                   appState = { el, ctx: { ...ctx }, activeTab: '', escHandler, confirm: null, busy: new Set(), settingsOpen: ctx?.tab === '@settings' && hasSettingsPage() };
+                  ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
@@ -1175,6 +1221,7 @@
       { key: 'personaName', type: 'string', defaultValue: '', label: '주인공(페르소나) 이름', description: '비워 두면 RisuAI 현재 페르소나를 자동 감지합니다. 인물 화면의 [★ 주인공 지정]으로도 바로 설정할 수 있습니다.', section: '일반' },
       { key: 'ignoreNames', type: 'string', defaultValue: '', label: '추적하지 않을 이름', description: '쉼표로 구분합니다. 여기 적은 이름은 목록과 프롬프트에서 제외됩니다.', section: '일반' },
       { key: 'trackVoice', type: 'boolean', defaultValue: true, label: '대사로 말투 추적', section: '일반' },
+      { key: 'autoGenerateCards', type: 'boolean', defaultValue: true, label: '인물 카드 자동 생성 · 동기화', description: '관찰된 체질·주기·관계·친밀 신호와 로어에서 카드를 자동 생성하고, 정규 인물 정보와 충돌하지 않도록 동기화합니다.', section: '일반' },
       { key: 'promptInjection', type: 'boolean', defaultValue: true, label: '프롬프트에 인물 상태 주입', section: '프롬프트' },
       { key: 'enableContinuityGuards', type: 'boolean', defaultValue: true, label: '복장·장소·물리 연속성 가드', description: '벗은 옷의 임의 복구, 이동 없는 순간이동, 신체·공간 점유 충돌을 막는 제약 조건을 프롬프트에 넣습니다.', section: '프롬프트' },
       { key: 'maxPromptEntities', type: 'number', defaultValue: 6, min: 1, max: 16, step: 1, label: '주입할 최대 인물 수', section: '프롬프트' },
@@ -1190,7 +1237,7 @@
       { key: 'enableWorldDynamics', type: 'boolean', defaultValue: true, label: '세계 · 장면 밖 움직임', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableIntimacy', type: 'boolean', defaultValue: true, label: '정사 · 게이지', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableRelSim', type: 'boolean', defaultValue: true, label: '연애 · 억결 · 관계 시뮬레이터', section: '채팅 판독 (6대 도메인)' },
-      { key: 'enableLibidoEngine', type: 'boolean', defaultValue: true, label: '성욕 · 로어 행동 시뮬레이션 엔진', description: '성욕 게이지에 따라 엣치 상황/인물 주도 확률을 계산하고 로어 기반 행동 시뮬레이션을 인물 엔진으로 밀어줍니다.', section: '채팅 판독 (6대 도메인)' },
+      { key: 'enableLibidoEngine', type: 'boolean', defaultValue: true, label: '성욕 · 몸상태 · 로어 행동 시뮬레이션 엔진', description: '성욕 게이지와 월경·피로·통증 등 몸상태(증상)를 로어 기반 행동 시뮬레이션으로 계산해 인물 엔진으로 밀어줍니다.', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableDialogue', type: 'boolean', defaultValue: true, label: '화술 · 대화 스캔', section: '채팅 판독 (6대 도메인)' },
       {
         key: 'sceneVariance',
@@ -1645,9 +1692,8 @@
     const isPersona = Boolean(opts?.isPersona);
     const otherNames = ensureArray(opts?.otherNames).map(n => textOf(n).toLowerCase()).filter(Boolean);
     const name = textOf(entity?.name || '');
-    const card = ensureArray(cards?.intimacyCards).find(c => entityKey(c?.name) === entityKey(name));
-    const fromCard = normalizeGender(card?.gender || '');
-    if (fromCard) return fromCard;
+    const pinnedGender = normalizeGender(opts?.pinnedGender || '');
+    if (pinnedGender) return pinnedGender;
     for (const [k, v] of Object.entries(entity?.attributes || {})) {
       if (/성별|gender|sex/i.test(k)) {
         const g = normalizeGender(v?.value || '');
@@ -1655,6 +1701,8 @@
       }
     }
     const existing = normalizeGender(entity?.gender || entity?.profile?.gender || '');
+    const card = ensureArray(cards?.intimacyCards).find(c => entityKey(c?.name) === entityKey(name));
+    const fromCard = normalizeGender(card?.gender || '');
     let loreGender = '';
     if (loreText) {
       const explicitLore = loreText.match(/(?:성별|gender|sex)\s*[:：\-=]\s*([가-힣a-zA-Z]+)/i);
@@ -1668,6 +1716,8 @@
       if (loreGender && (isPersona || !existing)) return loreGender;
     }
     if (existing) return existing;
+    if (fromCard && !card?.auto) return fromCard;
+    if (loreGender) return loreGender;
     if (isPersona && otherNames.length) return '';
     const scopedLines = sentencesMentioning(combinedText, name)
       .filter(line => !otherNames.some(other => line.toLowerCase().includes(other)));
@@ -1678,6 +1728,7 @@
       if (fHits > mHits) return 'female';
       if (mHits > fHits) return 'male';
     }
+    if (fromCard) return fromCard;
     return '';
   };
 
@@ -2357,7 +2408,30 @@
     fracture: Object.freeze({ label: '골절', days: [42, 56], pattern: /골절|부러졌|부러진|fracture|broken bone/i, signs: '고정 필요·움직임 시 극심한 통증' })
   });
   const BODY_STATE_INJURY_RE = /다쳤|다친|부상|상처|베였|찰과상|멍이|타박|화상|피가\s*나|injur|wound|bruise|cut\b|burn/i;
-  const BODY_STATE_SYMPTOM_RE = /아프|통증|두통|어지러|기침|열이|미열|오한|메스꺼|구토|피곤|피로|몸살|쑤시|저리|pain|ache|dizzy|cough|nausea|fatigue/i;
+  const BODY_STATE_SYMPTOM_RE = /아프|통증|두통|어지러|어지럼|기침|열이|미열|오한|메스꺼움|메스꺼|구토|피곤|피로|무기력|기력이?\s*없|지쳤|지친|탈진|졸리|졸음|나른|생리통|월경통|복통|몸살|쑤시|저리|pain|ache|dizzy|cough|nausea|fatigue|cramp/i;
+  const BODY_FATIGUE_RE = /피곤|피로|무기력|기력|지쳤|지친|지침|탈진|졸리|졸음|나른|fatigue|tired|exhaust|drowsy|letharg/i;
+  const BODY_PAIN_RE = /통증|아프|두통|편두통|생리통|월경통|복통|쑤시|저리|결리|pain|ache|cramp|migraine/i;
+  const BODY_ILLNESS_SYM_RE = /열이|발열|미열|고열|오한|몸살|기침|어지러|어지럼|메스꺼|구토|fever|chill|dizzy|nausea|cough/i;
+  const normalizeBodySymptom = (raw = '') => {
+    const s = textOf(raw).toLowerCase();
+    if (!s) return '';
+    if (/생리통|월경통/.test(s)) return '생리통';
+    if (/두통/.test(s)) return '두통';
+    if (/복통/.test(s)) return '복통';
+    if (/무기력|기력이?\s*없/.test(s)) return '무기력';
+    if (/졸리|졸음/.test(s)) return '졸음';
+    if (/나른/.test(s)) return '나른함';
+    if (/피곤|피로|지쳤|지친|탈진|fatigue/.test(s)) return '피로';
+    if (/어지러|어지럼|dizzy/.test(s)) return '어지럼';
+    if (/메스꺼|nausea/.test(s)) return '메스꺼움';
+    if (/구토/.test(s)) return '구토';
+    if (/오한/.test(s)) return '오한';
+    if (/몸살/.test(s)) return '몸살';
+    if (/기침|cough/.test(s)) return '기침';
+    if (/미열|열이/.test(s)) return '발열';
+    if (/아프|통증|쑤시|저리|pain|ache|cramp/.test(s)) return '통증';
+    return compactText(raw, 20);
+  };
   const BODY_STATE_RECOVERY_RE = /나았|회복|완치|열이\s*내렸|괜찮아졌|아물|recovered|healed/i;
   const BODY_STATE_MEDICATION_RE = /약을|복용|진통제|해열제|처방|병원|치료|붕대|깁스|medicine|pill\b|bandage|cast\b/i;
   const BODY_STATE_PERIOD_START_RE = /생리(?:를|가|는)?\s*(?:시작|터졌|왔|나왔)|월경(?:을|이)?\s*(?:시작|터졌|왔)|生理(?:が|を)?(?:始ま|きた|来た|なっ)|period\s+(?:started|began)/i;
@@ -2368,6 +2442,8 @@
   const BODY_STATE_SAFE_DAY_RE = /안전일|safe\s*day/i;
   const BODY_STATE_PMS_RE = /생리\s*(?:전|직전|예정)|월경\s*전|\bpms\b|곧\s*생리/i;
   const BODY_STATE_DELAYED_RE = /생리가?\s*(?:늦어|안\s*와|지연|거르)|월경\s*지연|late\s*period|missed\s*period/i;
+  const BODY_STATE_IRREGULAR_RE = /생리\s*불순|월경\s*불순|불규칙한?\s*(?:생리|월경|주기)|생리가?\s*불규칙|월경이?\s*불규칙|주기(?:가|는)\s*(?:불규칙|들쭉날쭉|일정하지\s*않|엉망|뒤죽박죽)|irregular\s*(?:period|cycle|menstruat)|oligomenorrhea|amenorrhea/i;
+  const BODY_STATE_REGULAR_RE = /생리가?\s*(?:규칙적|일정하|정상으로\s*돌아)|주기가?\s*(?:규칙적|안정|일정)|regular\s*(?:period|cycle)/i;
   const BODY_STATE_PREGNANT_RE = /임신(?:\s*\d{1,2}\s*주(?:\s*차)?|\s*초기|\s*확인|했|이|중|\s*판정)|입덧|임테기.*(?:두\s*줄|양성)|pregnant/i;
   const BODY_STATE_PREGNANCY_NEG_RE = /아니|음성|\?|혹시|만약|예정|걱정만|아닐/;
   const BODY_STATE_PREGNANCY_END_RE = /출산|아기를\s*낳|분만|유산|중절|임신\s*종료|gave\s*birth|miscarri/i;
@@ -2636,8 +2712,13 @@
   const injuryFindingOf = (name, inj, curDay = 0) => ({ person: name, title: `${name} · 외상/부상 (${inj.text} · ${injuryPhaseOf(inj, curDay)})`, body: `치유 범위 ${inj.healDays} · 무리한 동작 주의` });
   const periodFindingOf = (name, period, card = null, cycle = null) => ({
     person: name,
-    title: `${name} · 월경 ${period.day}일차`,
-    body: `생리 진행 중${cycle?.cycleLength ? ` (${cycle.cycleDay || period.day}/${cycle.cycleLength}일 · ${cycle.phaseLabel || '월경기'})` : (card?.cycleLengthDays ? ` (설정 주기 ${card.cycleLengthDays}일)` : '')}`
+    title: `${name} · 월경 ${period.day}일차${cycle?.irregular ? ' (생리불순)' : ''}`,
+    body: `생리 진행 중${cycle?.cycleLength ? ` (${cycle.cycleDay || period.day}/${cycle.cycleLength}일 · ${cycle.phaseLabel || '월경기'})` : (card?.cycleLengthDays ? ` (설정 주기 ${card.cycleLengthDays}일)` : '')}${cycle?.irregular ? ' · 불규칙 주기' : ''} · 예민·신경질/피로 반영`
+  });
+  const symptomFindingOf = (name, symptoms = [], body = null) => ({
+    person: name,
+    title: `${name} · 몸상태 증상 (${ensureArray(symptoms).join('·')})`,
+    body: `컨디션 ${conditionOf(body)} · 기력·반응·행동 시뮬레이션에 반영`
   });
   const cycleRiskFindingOf = (name, cycle) => ({
     person: name,
@@ -2745,16 +2826,17 @@
     const anxiousLore = /책임|결혼|아이|거부|두려|불안|안\s*돼|싫어|경계|냉정|결벽/i.test(loreText);
     const devotedLore = /헌신|집착|애착|순종|바라|원하|사랑|받아들/i.test(loreText);
     if (st === 'emergency_pill') return '사후피임약 복용/언급 — 안도와 몸의 부담·복잡한 감정이 뒤섞인 반응';
+    const irregNote = body?.cycle?.irregular ? ' (생리불순으로 배란·안전일 예측 불가)' : '';
     if (st === 'condom_failed' || st === 'condom_slip_risk') {
       return fertile
         ? `${barrier.label} + ${body.cycle.phaseLabel} → 당혹·위기감과 즉각적 중단/대처 요구`
-        : `${barrier.label} 발생 → 불안감 속 확인·대처를 요구하는 반응`;
+        : `${barrier.label} 발생${irregNote} → 불안감 속 확인·대처를 요구하는 반응`;
     }
-    if (score <= -20 || anxiousLore) return `${fertile ? '가임기 + ' : ''}${barrier.label} → 불안·경계·피임 요구 또는 거부 반응`;
-    if (score >= 45 && devotedLore) return `${fertile ? '가임기 + ' : ''}${barrier.label} → 긴장 속에서도 깊은 애착으로 상대를 받아들이려는 반응`;
+    if (score <= -20 || anxiousLore) return `${fertile ? '가임기 + ' : ''}${barrier.label}${irregNote} → 불안·경계·피임 요구 또는 거부 반응`;
+    if (score >= 45 && devotedLore) return `${fertile ? '가임기 + ' : ''}${barrier.label}${irregNote} → 긴장 속에서도 깊은 애착으로 상대를 받아들이려는 반응`;
     return fertile
-      ? `가임기 + ${barrier.label} → 임신 가능성에 대한 긴장·눈치 보기 반응`
-      : `${barrier.label} 정황 → 관계 밀착감 또는 조심스러운 의식 유지`;
+      ? `가임기 + ${barrier.label}${irregNote} → 임신 가능성에 대한 긴장·눈치 보기 반응`
+      : `${barrier.label} 정황${irregNote} → 관계 밀착감 또는 조심스러운 의식 유지`;
   };
   const analyzeKnowledgeBoundary = (turn, readerState, entities, persona = null, cfg = {}) => {
     const kn = readerState.gauges.knowledge || (readerState.gauges.knowledge = { events: [], byEntity: {} });
@@ -2869,6 +2951,19 @@
   }));
   const sleepTierOf = (depth, asleep) => (!asleep ? '각성' : (depth >= 120 ? '깊은 수면' : depth >= 60 ? '안정 수면' : '얕은 잠'));
 
+  const sceneHeadTextOf = (head) => {
+    if (!head) return '';
+    if (typeof head === 'string') return head === '[object Object]' ? '' : head.trim();
+    if (typeof head === 'object') {
+      const summary = textOf(head.s || head.summary || head.text || '');
+      const loc = textOf(head.loc || head.location || '');
+      const time = textOf(head.time || '');
+      const joined = [loc, time, summary].filter(Boolean).join(' · ');
+      return joined || summary || loc;
+    }
+    return '';
+  };
+
   const analyzePreviousAndVariance = (turn, snapshot, readerState, varianceLevel = 'low', explicitCont = null) => {
     const out = [];
     const snapCont = snapshot?.continuityState || {};
@@ -2895,7 +2990,7 @@
       const label = compactText(ev?.title || ev?.summary || ev?.text || '', 120);
       if (label) out.push({ title: '장면 직전 세계선', body: label });
     }
-    const head = compactText(snapshot?.lastSceneHead || turn?.summary || '', 160);
+    const head = compactText(sceneHeadTextOf(snapshot?.lastSceneHead) || textOf(turn?.summary || ''), 160);
     if (head) out.push({ title: '직전 장면 연결점', body: head });
 
     let variance = null;
@@ -2954,26 +3049,120 @@
     return { storyDay: base + delta, delta, source: delta > 0 ? 'text' : 'same' };
   };
 
-  const computeCyclePhase = (cycleDay = 1, cycleLength = 28, periodDuration = 5, special = '') => {
-    const len = clamp(cycleLength, 21, 40, 28);
-    const dur = clamp(periodDuration, 3, 8, 5);
-    const day = clamp(cycleDay, 1, len, 1);
-    if (special === 'pregnant') return { phase: 'pregnant', label: '임신', fertile: false, riskWeight: 0 };
-    if (special === 'delayed') return { phase: 'delayed', label: '월경 지연', fertile: false, riskWeight: 0 };
-    const ovulationDay = Math.max(dur + 4, len - 14);
-    if (day <= dur) return { phase: 'menstrual', label: `월경기 (${day}일차)`, fertile: false, riskWeight: 0.05 };
-    if (day === ovulationDay) return { phase: 'ovulation', label: '배란일 (고위험)', fertile: true, riskWeight: 0.95 };
-    if (day >= ovulationDay - 3 && day <= ovulationDay + 1) return { phase: 'fertile', label: '가임기 (위험일)', fertile: true, riskWeight: 0.75 };
-    if (day >= len - 3) return { phase: 'pms', label: '생리 직전 (PMS)', fertile: false, riskWeight: 0.1 };
-    if (day > ovulationDay + 1) return { phase: 'luteal', label: '황체기', fertile: false, riskWeight: 0.15 };
-    return { phase: 'follicular', label: '난포기', fertile: false, riskWeight: 0.2 };
+  const IRREGULAR_CYCLE_SHIFTS = Object.freeze([-6, -4, 5, 8, 11, 15]);
+  const computeIrregularCycleLength = (baseLength = 28, scopeId = 'global', key = '', cycleIndex = 0) => {
+    const base = clamp(baseLength, 21, 40, 28);
+    const idx = (fnv1a32(`${scopeId}:${key}:irreg:${cycleIndex}`) + Math.max(0, Number(cycleIndex || 0))) % IRREGULAR_CYCLE_SHIFTS.length;
+    return clamp(base + IRREGULAR_CYCLE_SHIFTS[idx], 21, 48, 28);
   };
 
-  const syncCycleAndPeriod = (body, cycleDay, cycleLength, periodDuration, special, storyDay, seeded = false) => {
-    const len = clamp(cycleLength, 21, 40, 28);
+  const computeCyclePhase = (cycleDay = 1, cycleLength = 28, periodDuration = 5, special = '', irregular = false, baseCycleLength = 28) => {
+    const len = clamp(cycleLength, 21, irregular ? 50 : 40, 28);
     const dur = clamp(periodDuration, 3, 8, 5);
     const day = clamp(cycleDay, 1, len, 1);
-    const info = computeCyclePhase(day, len, dur, special);
+    const baseLen = clamp(baseCycleLength || 28, 21, 40, 28);
+    if (special === 'pregnant') return { phase: 'pregnant', label: '임신', fertile: false, riskWeight: 0 };
+    if (special === 'delayed') {
+      return irregular
+        ? { phase: 'delayed', label: '월경 지연 (생리불순)', fertile: false, riskWeight: 0.3 }
+        : { phase: 'delayed', label: '월경 지연', fertile: false, riskWeight: 0 };
+    }
+    const ovulationDay = Math.max(dur + 4, len - 14);
+    if (day <= dur) {
+      return {
+        phase: 'menstrual',
+        label: irregular ? `월경기 (${day}일차 · 불규칙)` : `월경기 (${day}일차)`,
+        fertile: false,
+        riskWeight: irregular ? 0.08 : 0.05
+      };
+    }
+    if (day === ovulationDay) {
+      return {
+        phase: 'ovulation',
+        label: irregular ? '배란 추정 (불규칙·고위험)' : '배란일 (고위험)',
+        fertile: true,
+        riskWeight: irregular ? 0.85 : 0.95
+      };
+    }
+    const fertileLo = ovulationDay - (irregular ? 5 : 3);
+    const fertileHi = ovulationDay + (irregular ? 3 : 1);
+    if (day >= fertileLo && day <= fertileHi) {
+      return {
+        phase: 'fertile',
+        label: irregular ? '가임 추정 (불규칙·예측 어려움)' : '가임기 (위험일)',
+        fertile: true,
+        riskWeight: irregular ? 0.65 : 0.75
+      };
+    }
+    if (irregular && day > baseLen && day <= len - 2) {
+      return {
+        phase: 'delayed',
+        label: `월경 지연 (+${day - baseLen}일 · 생리불순)`,
+        fertile: false,
+        riskWeight: 0.35
+      };
+    }
+    if (day >= len - 3) {
+      return {
+        phase: 'pms',
+        label: irregular ? '생리 직전·불규칙 (PMS)' : '생리 직전 (PMS)',
+        fertile: false,
+        riskWeight: irregular ? 0.15 : 0.1
+      };
+    }
+    if (day > ovulationDay + (irregular ? 3 : 1)) {
+      return {
+        phase: 'luteal',
+        label: irregular ? '황체기 (불규칙)' : '황체기',
+        fertile: false,
+        riskWeight: irregular ? 0.35 : 0.15
+      };
+    }
+    return {
+      phase: 'follicular',
+      label: irregular ? '난포기 (불규칙)' : '난포기',
+      fertile: false,
+      riskWeight: irregular ? 0.35 : 0.2
+    };
+  };
+
+  const CYCLE_PHASE_TONES = Object.freeze({
+    menstrual: '#ec4899',
+    ovulation: '#ef4444',
+    fertile: '#f87171',
+    pms: '#f97316',
+    luteal: '#f472b6',
+    follicular: '#94a3b8',
+    pregnant: '#a855f7',
+    delayed: '#f59e0b'
+  });
+
+  const cycleScaleFor = (cycleLength = 28, periodDuration = 5, special = '', irregular = false, baseCycleLength = 28) => {
+    const len = clamp(cycleLength, 21, irregular ? 50 : 40, 28);
+    const dur = clamp(periodDuration, 3, 8, 5);
+    if (special === 'pregnant' || special === 'delayed') {
+      const info = computeCyclePhase(1, len, dur, special, irregular, baseCycleLength);
+      return [[1, info.label, CYCLE_PHASE_TONES[info.phase] || '#f472b6']];
+    }
+    const entries = [];
+    for (let d = 1; d <= len; d += 1) {
+      const info = computeCyclePhase(d, len, dur, '', irregular, baseCycleLength);
+      const tone = CYCLE_PHASE_TONES[info.phase] || '#f472b6';
+      const prev = entries[entries.length - 1];
+      if (!prev || prev[1] !== info.label || prev[2] !== tone) entries.push([d, info.label, tone]);
+    }
+    return entries;
+  };
+
+  const syncCycleAndPeriod = (body, cycleDay, cycleLength, periodDuration, special, storyDay, seeded = false, opts = {}) => {
+    const irregular = opts.irregular !== undefined ? Boolean(opts.irregular) : Boolean(body.cycle?.irregular);
+    const baseLen = clamp(opts.baseCycleLength ?? body.cycle?.baseCycleLength ?? 28, 21, 40, 28);
+    const len = clamp(cycleLength, 21, irregular ? 50 : 40, baseLen);
+    const dur = clamp(periodDuration, 3, 8, 5);
+    const day = clamp(cycleDay, 1, len, 1);
+    const cycleIndex = Math.max(0, Number(opts.cycleIndex ?? body.cycle?.cycleIndex ?? 0));
+    const irregularReason = irregular ? textOf(opts.irregularReason ?? body.cycle?.irregularReason ?? '') : '';
+    const info = computeCyclePhase(day, len, dur, special, irregular, baseLen);
     const isMenstrual = !special && day <= dur;
     body.period = isMenstrual
       ? { active: true, day, startedTurn: body.period?.active ? (body.period.startedTurn || 0) : (body.lastUpdatedTurn || 0) }
@@ -2982,7 +3171,11 @@
       ...(body.cycle && typeof body.cycle === 'object' ? body.cycle : {}),
       cycleDay: day,
       cycleLength: len,
+      baseCycleLength: baseLen,
       periodDuration: dur,
+      irregular,
+      irregularReason,
+      cycleIndex,
       phase: info.phase,
       phaseLabel: info.label,
       fertile: info.fertile,
@@ -3055,8 +3248,14 @@
         }
       }
       if (scopeText && BODY_STATE_SYMPTOM_RE.test(scopeText)) {
-        const m = scopeText.match(BODY_STATE_SYMPTOM_RE);
-        if (m?.[0] && !prevBody.symptoms.includes(m[0])) prevBody.symptoms = [...prevBody.symptoms.slice(-4), m[0]];
+        const gRe = new RegExp(BODY_STATE_SYMPTOM_RE.source, BODY_STATE_SYMPTOM_RE.flags.includes('g') ? BODY_STATE_SYMPTOM_RE.flags : `${BODY_STATE_SYMPTOM_RE.flags}g`);
+        const hits = scopeText.match(gRe) || [];
+        const nextSyms = [...ensureArray(prevBody.symptoms)];
+        for (const h of hits) {
+          const norm = normalizeBodySymptom(h);
+          if (norm && !nextSyms.includes(norm)) nextSyms.push(norm);
+        }
+        prevBody.symptoms = nextSyms.slice(-5);
       }
       if (scopeText && BODY_STATE_MEDICATION_RE.test(scopeText)) {
         const m = scopeText.match(BODY_STATE_MEDICATION_RE);
@@ -3075,7 +3274,8 @@
       const hasFemaleCycleCue = Boolean(cycleCueText) && (
         BODY_STATE_PERIOD_START_RE.test(cycleCueText) || BODY_STATE_PERIOD_ONGOING_RE.test(cycleCueText) || BODY_STATE_PERIOD_ENDED_RE.test(cycleCueText)
         || BODY_STATE_OVULATION_RE.test(cycleCueText) || BODY_STATE_FERTILE_RE.test(cycleCueText) || BODY_STATE_PMS_RE.test(cycleCueText)
-        || BODY_STATE_DELAYED_RE.test(cycleCueText) || (BODY_STATE_PREGNANT_RE.test(cycleCueText) && !BODY_STATE_PREGNANCY_NEG_RE.test(cycleCueText))
+        || BODY_STATE_DELAYED_RE.test(cycleCueText) || BODY_STATE_IRREGULAR_RE.test(cycleCueText)
+        || (BODY_STATE_PREGNANT_RE.test(cycleCueText) && !BODY_STATE_PREGNANCY_NEG_RE.test(cycleCueText))
       );
       if (!gender && hasFemaleCycleCue && !(isP && otherNames.length > 0)) gender = 'female';
       if (ent && gender && (isP ? gender !== ent.gender : !ent.gender)) ent.gender = gender;
@@ -3095,8 +3295,33 @@
         prevBody.cycle = null;
         prevBody.pregnancy = null;
       } else if (gender === 'female') {
-        const cycleLen = clamp(card?.cycleLengthDays, 21, 40, 28);
+        const baseCycleLen = clamp(card?.cycleLengthDays, 21, 40, 28);
         const periodDur = clamp(card?.periodDurationDays, 3, 8, 5);
+        const loreBag = `${genderLore || ''} ${card?.constitution || ''} ${card?.baselineNotes || ''}`;
+        let irregular = Boolean(prevBody.cycle?.irregular);
+        let irregularReason = String(prevBody.cycle?.irregularReason || '');
+        if (cycleCueText && BODY_STATE_IRREGULAR_RE.test(cycleCueText)) {
+          irregular = true;
+          irregularReason = '장면 기록';
+        } else if (cycleCueText && BODY_STATE_REGULAR_RE.test(cycleCueText)) {
+          irregular = false;
+          irregularReason = '';
+        } else if (card?.cycleRegularity === 'irregular') {
+          irregular = true;
+          irregularReason = '체질 카드';
+        } else if (card?.cycleRegularity === 'regular') {
+          irregular = false;
+          irregularReason = '';
+        } else if (BODY_STATE_IRREGULAR_RE.test(loreBag)) {
+          irregular = true;
+          irregularReason = '로어/체질';
+        }
+        let cycleIndex = Math.max(0, Number(prevBody.cycle?.cycleIndex || 0));
+        let cycleLen = irregular
+          ? (prevBody.cycle?.irregular && prevBody.cycle?.cycleLength >= 21 && prevBody.cycle?.cycleLength <= 48
+            ? prevBody.cycle.cycleLength
+            : computeIrregularCycleLength(baseCycleLen, scopeId, key, cycleIndex))
+          : baseCycleLen;
         const ovDay = Math.max(periodDur + 4, cycleLen - 14);
         const statedDay = (() => {
           const m = cycleCueText.match(/(?:생리|월경|period)\s*(?:day\s*)?([1-7])\s*(?:일\s*(?:째|차))?/i);
@@ -3154,7 +3379,14 @@
           cycleDay = Math.min(cycleLen - 4, ovDay + 4);
         } else if (cycleDay > 0) {
           if (dayInfo.delta > 0 && special !== 'pregnant' && prevBody.pregnancy?.status !== 'pregnant') {
-            cycleDay = ((cycleDay - 1 + dayInfo.delta) % cycleLen) + 1;
+            const rawNext = cycleDay - 1 + dayInfo.delta;
+            if (irregular && rawNext >= cycleLen) {
+              cycleIndex += Math.floor(rawNext / cycleLen);
+              cycleLen = computeIrregularCycleLength(baseCycleLen, scopeId, key, cycleIndex);
+              cycleDay = (rawNext % cycleLen) + 1;
+            } else {
+              cycleDay = (rawNext % cycleLen) + 1;
+            }
             if (special === 'delayed' && dayInfo.delta > 0) special = '';
           }
         } else {
@@ -3176,7 +3408,12 @@
           prevBody.pregnancy = recDays >= 42 ? null : { ...prevBody.pregnancy, recoveryDays: recDays };
         }
         prevBody.lastUpdatedTurn = turnIdx;
-        syncCycleAndPeriod(prevBody, cycleDay, cycleLen, periodDur, special, dayInfo.storyDay, seeded);
+        syncCycleAndPeriod(prevBody, cycleDay, cycleLen, periodDur, special, dayInfo.storyDay, seeded, {
+          irregular,
+          baseCycleLength: baseCycleLen,
+          cycleIndex,
+          irregularReason
+        });
       }
 
       prevBody.lastUpdatedTurn = turnIdx;
@@ -3200,13 +3437,20 @@
         });
       }
       if (prevBody.period?.active) findings.push(periodFindingOf(target, prevBody.period, card, prevBody.cycle));
-      else if (prevBody.cycle && (prevBody.cycle.fertile || prevBody.cycle.special)) {
+      else if (prevBody.cycle && (prevBody.cycle.fertile || prevBody.cycle.special || prevBody.cycle.phase === 'pms' || prevBody.cycle.phase === 'delayed')) {
         findings.push({
           person: target,
           title: `${target} · 주기 상태 (${prevBody.cycle.phaseLabel})`,
-          body: `D${prevBody.cycle.cycleDay}/${prevBody.cycle.cycleLength}${prevBody.cycle.fertile ? ' · 무피임 질내사정 시 임신 가능성 높음' : ''}`
+          body: `D${prevBody.cycle.cycleDay}/${prevBody.cycle.cycleLength}${prevBody.cycle.fertile ? (prevBody.cycle.irregular ? ' · 생리불순으로 배란 추정 범위 넓음 (무피임 시 임신 위험)' : ' · 무피임 질내사정 시 임신 가능성 높음') : (prevBody.cycle.phase === 'delayed' ? ' · 월경 지연/생리불순 예민·불안 반영' : (prevBody.cycle.phase === 'pms' ? ' · 생리 직전 예민·기분 기복 반영' : ''))}`
+        });
+      } else if (prevBody.cycle?.irregular) {
+        findings.push({
+          person: target,
+          title: `${target} · 생리불순 (${prevBody.cycle.phaseLabel})`,
+          body: `불규칙 주기 D${prevBody.cycle.cycleDay}/${prevBody.cycle.cycleLength} (기본 ${prevBody.cycle.baseCycleLength || 28}일) · 배란일 예측 어려움`
         });
       }
+      if (prevBody.symptoms.length) findings.push(symptomFindingOf(target, prevBody.symptoms, prevBody));
       if (card?.constitution) findings.push({ person: target, title: `${target} · 체질 카드`, body: compactText(card.constitution, 100) });
 
       const prevSleep = readerState.gauges.sleep[key] && typeof readerState.gauges.sleep[key] === 'object'
@@ -3244,6 +3488,27 @@
       const wakefulness = Math.round(100 - (depth / BODY_STATE_SLEEP_MAX_DEPTH) * 92);
       const tier = sleepTierOf(depth, asleep);
       readerState.gauges.sleep[key] = { name: target, depth, wakefulness, asleep, tier, wakeChance, wakeOutcome, sleepAid, autonomicArousal, carried: false, lastUpdatedTurn: turnIdx };
+      if (!isP) {
+        const pairForBeh = readerState.gauges?.relsim?.pairs?.[`@persona::${key}`] || null;
+        const relScoreBeh = pairForBeh ? Math.round((Number(pairForBeh.affinity ?? 45) - 50) * 2) : 0;
+        const loreBeh = loreTextForEntity(target, loreEntries, ent, cards);
+        const { archetype: bArch, loreCues: bCues } = inferBehaviorArchetype(
+          `${loreBeh?.rawText || ''}\n${ent?.profile?.coreMind || ''}\n${ent?.profile?.desire || ''}\n${ent?.profile?.fixation || ''}`,
+          relScoreBeh,
+          Number(pairForBeh?.tension ?? 20)
+        );
+        prevBody.behavior = evaluateBodyBehaviorProfile({
+          target,
+          gender,
+          body: prevBody,
+          sleep: readerState.gauges.sleep[key],
+          entity: ent,
+          archetype: bArch,
+          loreCues: bCues
+        });
+      } else {
+        prevBody.behavior = null;
+      }
       if (asleep || hasWakeCompleted) findings.push(sleepFindingOf(target, readerState.gauges.sleep[key]));
     }
 
@@ -3258,6 +3523,22 @@
       findings.push(sleepFindingOf(sRow.name || sKey, sRow));
     }
     return findings.slice(0, 8);
+  };
+
+  const extractCleanSentenceAround = (text = '', matchIdx = 0, maxLen = 110) => {
+    const src = String(text || '');
+    if (!src) return '';
+    const isBoundary = ch => ch === '\n' || ch === '.' || ch === '!' || ch === '?' || ch === '。' || ch === '…';
+    let start = Math.max(0, Math.min(src.length - 1, Number(matchIdx || 0)));
+    while (start > 0 && !isBoundary(src[start - 1])) start -= 1;
+    while (start < src.length && /[\s"'“‘(\[]/.test(src[start]) && start < matchIdx) start += 1;
+    let end = Math.max(start, Number(matchIdx || 0));
+    while (end < src.length && !isBoundary(src[end])) end += 1;
+    if (end < src.length && isBoundary(src[end]) && src[end] !== '\n') end += 1;
+    const sentence = textOf(src.slice(start, end));
+    if (sentence && sentence.length <= maxLen) return sentence;
+    const rawSlice = src.slice(start, Math.min(src.length, start + maxLen)).trim();
+    return compactText(rawSlice || sentence, maxLen);
   };
 
   const analyzeWorldDynamics = (turn, readerState) => {
@@ -3282,7 +3563,7 @@
       const match = combined.match(pattern);
       if (!match) continue;
       const dueInDays = parseDueDays(combined);
-      const snippet = compactText(combined.slice(Math.max(0, (match.index || 0) - 24), (match.index || 0) + 68), 96);
+      const snippet = extractCleanSentenceAround(combined, match.index || 0, 110);
       const alreadyEnded = WORLD_DYNAMICS_ENDED_RE.test(combined);
       const existing = list.find(entry => entry.kind === kind && entry.status !== 'ended');
       if (existing) {
@@ -3328,45 +3609,201 @@
     );
   };
 
-  const simulateLibidoAction = ({ target = '', gender = '', libido = 25, entity = null, lore = null, relGauge = null, body = null, combined = '', turnIdx = 0, roll = 50 } = {}) => {
-    const rawLore = `${lore?.rawText || ''}\n${entity?.profile?.coreMind || ''}\n${entity?.profile?.desire || ''}\n${entity?.profile?.fixation || ''}\n${entity?.profile?.libidoImpulse || ''}`;
-    const relScore = Number(relGauge?.score ?? 0);
-    const tension = Number(relGauge?.tension ?? 20);
-    const loreCues = LORE_CUE_TERMS.filter(([, re]) => re.test(rawLore)).map(([lbl]) => lbl).slice(0, 4);
-
+  const inferBehaviorArchetype = (rawLore = '', relScore = 0, tension = 20) => {
+    const src = String(rawLore || '');
+    const loreCues = LORE_CUE_TERMS.filter(([, re]) => re.test(src)).map(([lbl]) => lbl).slice(0, 4);
     let archetype = '헌신·다정형';
     let agencyBonus = 4;
-    if (/색욕|음란|발정|유혹|지배|주도|집착|소유욕|능글|서큐버스|인큐버스|몽마|dominan|possess|seduct|lust/i.test(rawLore)) {
+    if (/색욕|음란|발정|유혹|지배|주도|집착|소유욕|능글|서큐버스|인큐버스|몽마|dominan|possess|seduct|lust/i.test(src)) {
       archetype = '주도·집착형';
       agencyBonus = 18;
-    } else if (/복수|증오|적의|편하게\s*두지\s*않|revenge|hostil/i.test(rawLore) || (relScore <= -30 && tension >= 60 && /복수|편하게\s*두지\s*않|도발|적의|증오|revenge|hostil|provok/i.test(rawLore))) {
+    } else if (/복수|증오|적의|편하게\s*두지\s*않|revenge|hostil/i.test(src) || (relScore <= -30 && tension >= 60 && /복수|편하게\s*두지\s*않|도발|적의|증오|revenge|hostil|provok/i.test(src))) {
       archetype = '복수·도발형';
       agencyBonus = 12;
-    } else if (/수줍|부끄|결벽|금욕|서툴|shy|chaste|tsundere|츤데레/i.test(rawLore)) {
+    } else if (/수줍|부끄|결벽|금욕|서툴|shy|chaste|tsundere|츤데레/i.test(src)) {
       archetype = '수줍·억제형';
       agencyBonus = -12;
-    } else if (/냉정|차가|무표정|가면|계산|stoic|cold|calculat/i.test(rawLore)) {
+    } else if (/냉정|차가|무표정|가면|계산|stoic|cold|calculat/i.test(src)) {
       archetype = '냉정·계산형';
       agencyBonus = -4;
-    } else if (/순종|의존|약한|부탁|submiss|depend/i.test(rawLore)) {
+    } else if (/순종|의존|약한|부탁|submiss|depend/i.test(src)) {
       archetype = '의존·순종형';
       agencyBonus = -2;
     } else if (relScore >= 25) {
       archetype = '헌신·다정형';
       agencyBonus = 6;
     }
+    return { archetype, agencyBonus, loreCues };
+  };
+
+  const MENSTRUAL_ARCHETYPE_BEHAVIOR = Object.freeze({
+    '주도·집착형': '날카롭게 신경질·짜증을 부리고 거친 말투로 거리를 밀어내며 예민하게 반응함',
+    '복수·도발형': '예민해진 신경으로 가시 돋친 말을 쏘아붙이고 까칠하게 대함',
+    '수줍·억제형': '통증과 예민함을 속으로 참다 사소한 자극에도 서운해하거나 방어적으로 움츠림',
+    '냉정·계산형': '미간을 찌푸린 채 평소보다 짧고 차갑게 응대하며 불필요한 접촉·대화를 귀찮아함',
+    '의존·순종형': '작은 불편에도 뾰루퉁하게 신경질을 내거나 투정 부리며 안정을 원함',
+    '헌신·다정형': '평소의 다정함이 무뎌져 한숨을 잦게 쉬고 예민해져 사소한 말에도 신경질적으로 반응하기 쉬움'
+  });
+
+  const evaluateBodyBehaviorProfile = ({ target = '', gender = '', body = null, sleep = null, entity = null, archetype = '헌신·다정형', loreCues = [] } = {}) => {
+    const normGender = normalizeGender(gender || body?.gender || entity?.gender || '');
+    const conditionScore = conditionOf(body);
+    const symptoms = ensureArray(body?.symptoms).map(s => textOf(s)).filter(Boolean);
+    const illnesses = ensureArray(body?.illnesses).map(i => textOf(i?.label || i)).filter(Boolean);
+    const injuries = ensureArray(body?.injuries).map(i => textOf(i?.text || i)).filter(Boolean);
+    const symBag = [
+      symptoms.join(' '),
+      textOf(entity?.health || ''),
+      textOf(entity?.attributes?.['피로']?.value || ''),
+      textOf(entity?.attributes?.['컨디션']?.value || ''),
+      textOf(entity?.attributes?.['상태']?.value || '')
+    ].filter(Boolean).join(' ');
+
+    const factors = [];
+    const tags = [];
+    const toneParts = [];
+    let sceneProbDelta = 0;
+    let initiateProbDelta = 0;
+
+    if (sleep?.asleep) {
+      factors.push('asleep');
+      tags.push(`수면 중 (${sleep.tier || '수면'})`);
+      toneParts.push(`${koJosa(target, '은/는')} ${sleep.tier || '수면'} 상태라 능동적 개시가 억제됨`);
+      return {
+        active: true,
+        factors,
+        tags,
+        conditionScore,
+        sceneProbDelta: -40,
+        initiateProbDelta: -100,
+        behaviorTone: compactText(toneParts.join(' · '), 150),
+        directive: `${koJosa(target, '은/는')} 현재 ${sleep.tier || '수면'} 상태이므로 깨어나기 전까지 자발적 행동·대화를 시작하지 말 것.`
+      };
+    }
+
+    const isMenstruating = normGender !== 'male' && Boolean(body?.period?.active || body?.cycle?.phase === 'menstrual');
+    const periodDay = Number(body?.period?.day || body?.cycle?.cycleDay || 0);
+    const isIrregular = normGender !== 'male' && Boolean(body?.cycle?.irregular);
+    const isDelayed = normGender !== 'male' && !isMenstruating && body?.cycle?.phase === 'delayed';
+    const isPms = normGender !== 'male' && !isMenstruating && !isDelayed && body?.cycle?.phase === 'pms';
+    const hasPain = BODY_PAIN_RE.test(symBag) || injuries.length > 0 || ensureArray(body?.illnesses).some(i => ['migraine', 'sprain', 'fracture'].includes(i?.key));
+    const hasFatigue = BODY_FATIGUE_RE.test(symBag) || (sleep && !sleep.asleep && Number(sleep.wakefulness ?? 100) < 85) || conditionScore <= 55;
+    const hasIllness = illnesses.length > 0 || BODY_ILLNESS_SYM_RE.test(symBag);
+    const awarePreg = body?.pregnancy?.status === 'pregnant' && Boolean(body?.pregnancy?.aware);
+
+    if (isMenstruating) {
+      const earlyOrPain = (periodDay >= 1 && periodDay <= 3) || hasPain;
+      factors.push('menstrual');
+      tags.push(isIrregular ? `월경 ${periodDay || 1}일차 (생리불순·예민)` : `월경 ${periodDay || 1}일차 (예민·신경질)`);
+      sceneProbDelta -= earlyOrPain ? 18 : 10;
+      initiateProbDelta -= earlyOrPain ? 22 : 12;
+      const archDesc = MENSTRUAL_ARCHETYPE_BEHAVIOR[archetype] || MENSTRUAL_ARCHETYPE_BEHAVIOR['헌신·다정형'];
+      toneParts.push(`월경 ${periodDay || 1}일차${isIrregular ? '(생리불순으로 불규칙하게 시작)' : ''}로 예민해져 ${archDesc}`);
+    } else if (isDelayed) {
+      const hasUnprotected = ensureArray(body?.cycle?.unprotectedEvents).length > 0 && body?.pregnancy?.status !== 'pregnant';
+      factors.push('irregular_delayed');
+      tags.push(isIrregular
+        ? (hasUnprotected ? '생리불순·월경 지연 (임신 불안·예민)' : '생리불순·월경 지연 (예민·컨디션 난조)')
+        : '월경 지연 (불안·예민)');
+      sceneProbDelta -= hasUnprotected ? 12 : 6;
+      initiateProbDelta -= hasUnprotected ? 14 : 8;
+      toneParts.push(hasUnprotected
+        ? '생리불순으로 월경이 늦어져 임신 우려·초조함으로 예민하고 방어적인 기색이 드러남'
+        : '생리불순·월경 지연으로 아랫배 더부룩함과 예측 불가한 기분 기복·예민함이 쌓임');
+    } else if (isPms) {
+      factors.push('pms');
+      tags.push(isIrregular ? '생리 직전·생리불순 (예민·기복)' : '생리 직전·PMS (예민·기복)');
+      sceneProbDelta -= 4;
+      initiateProbDelta -= 6;
+      toneParts.push(isIrregular
+        ? '생리불순 영향으로 생리 전조가 들쭉날쭉하게 찾아와 기분 기복과 예민함이 잦음'
+        : '생리 직전(PMS) 영향으로 감정 기복이 커지고 예민한 기색이 배어남');
+    }
+
+    if (hasFatigue) {
+      factors.push('fatigue');
+      tags.push('피로·기력 저하');
+      sceneProbDelta -= 10;
+      initiateProbDelta -= 16;
+      toneParts.push('피로 누적으로 기력이 떨어져 행동·반응이 느려지고 길게 응대하거나 움직이기 귀찮아함');
+    }
+
+    if (hasPain) {
+      factors.push('pain');
+      tags.push(injuries.length ? `통증·부상 (${injuries[0]})` : '통증·불편');
+      sceneProbDelta -= 14;
+      initiateProbDelta -= 18;
+      toneParts.push('통증·불편 때문에 표정이 굳고 움직임이 위축되며 무리한 접촉·동작을 피함');
+    }
+
+    if (hasIllness) {
+      factors.push('illness');
+      tags.push(`질환·몸살 (${illnesses[0] || '신체 이상'})`);
+      sceneProbDelta -= 18;
+      initiateProbDelta -= 24;
+      toneParts.push('컨디션 저하와 몸살 기운으로 말수가 줄고 휴식을 우선함');
+    }
+
+    if (awarePreg) {
+      factors.push('pregnant');
+      tags.push(`임신 ${body.pregnancy.lmpWeeks || 4}주차`);
+      sceneProbDelta -= 8;
+      initiateProbDelta -= 10;
+      toneParts.push(`임신 ${body.pregnancy.lmpWeeks || 4}주차 신체 변화·피로로 무리한 움직임을 조심함`);
+    }
+
+    sceneProbDelta = clamp(sceneProbDelta, -38, 0, 0);
+    initiateProbDelta = clamp(initiateProbDelta, -48, 0, 0);
+
+    const active = factors.length > 0;
+    const behaviorTone = active ? compactText(toneParts.join(' · '), 150) : '';
+    let directive = '';
+    if (active) {
+      const cues = [];
+      if (isMenstruating || isPms) cues.push('예민함·짜증·날 선 말투 또는 신경질');
+      if (isDelayed) cues.push('월경 지연으로 인한 불안·초조·기분 기복 (임신 단정 금지)');
+      if (hasFatigue || hasIllness) cues.push('기력 저하·느려진 동작·반응 귀찮아함·짧아진 대답');
+      if (hasPain) cues.push('통증 회피·굳은 표정·움츠린 자세');
+      if (awarePreg) cues.push('임신 초기 피로·몸 사림');
+      const archNote = loreCues.length ? `${archetype}(${loreCues.slice(0, 2).join('·')})` : archetype;
+      directive = `${archNote} 성격에 [${tags.join(', ')}] 상태를 반영해 ${cues.join(', ')} 등을 자연스럽게 행동과 대사에 드러낼 것`;
+    }
+
+    return {
+      active,
+      factors,
+      tags,
+      conditionScore,
+      sceneProbDelta,
+      initiateProbDelta,
+      behaviorTone,
+      directive: compactText(directive, 150)
+    };
+  };
+
+  const simulateLibidoAction = ({ target = '', gender = '', libido = 25, entity = null, lore = null, relGauge = null, body = null, sleep = null, combined = '', turnIdx = 0, roll = 50 } = {}) => {
+    const rawLore = `${lore?.rawText || ''}\n${entity?.profile?.coreMind || ''}\n${entity?.profile?.desire || ''}\n${entity?.profile?.fixation || ''}\n${entity?.profile?.libidoImpulse || ''}`;
+    const relScore = Number(relGauge?.score ?? 0);
+    const tension = Number(relGauge?.tension ?? 20);
+    const { archetype, agencyBonus, loreCues } = inferBehaviorArchetype(rawLore, relScore, tension);
+    const bodyBehavior = evaluateBodyBehaviorProfile({ target, gender, body, sleep, entity, archetype, loreCues });
 
     const lib = clamp(libido, 0, 100, 25);
     const envBonus = (LIBIDO_PRIVATE_RE.test(combined) ? 10 : 0) + (LIBIDO_SKINSHIP_RE.test(combined) ? 12 : 0) + (LIBIDO_ALCOHOL_RE.test(combined) ? 8 : 0) + (LIBIDO_APHRODISIAC_RE.test(combined) ? 22 : 0);
     const relBonus = relScore >= 20 ? Math.round((relScore - 15) * 0.16) : (relScore <= -40 && archetype !== '복수·도발형' ? -12 : 0);
     const dangerPenalty = LIBIDO_DANGER_RE.test(combined) ? -25 : 0;
-    const condPenalty = conditionOf(body) < 45 ? -18 : 0;
+    const bodySceneDelta = bodyBehavior.sceneProbDelta;
+    const bodyInitDelta = bodyBehavior.initiateProbDelta;
 
-    let sceneLewdProb = Math.round(clamp(lib * 0.72 + envBonus + relBonus + dangerPenalty + condPenalty, 5, 95, 15));
-    let initiateProb = Math.round(clamp(lib * 0.65 + agencyBonus + Math.round(envBonus * 0.6) + relBonus + dangerPenalty + condPenalty, 3, 90, 10));
-    let triggerTier = ((lib >= 55 && roll < initiateProb) || lib >= 85)
-      ? 'triggered'
-      : ((lib >= 40 || (lib >= 25 && roll < sceneLewdProb)) ? 'simmering' : 'idle');
+    let sceneLewdProb = Math.round(clamp(lib * 0.72 + envBonus + relBonus + dangerPenalty + bodySceneDelta, 5, 95, 15));
+    let initiateProb = sleep?.asleep
+      ? 0
+      : Math.round(clamp(lib * 0.65 + agencyBonus + Math.round(envBonus * 0.6) + relBonus + dangerPenalty + bodyInitDelta, 3, 90, 10));
+    let triggerTier = sleep?.asleep
+      ? 'idle'
+      : (((lib >= 55 && roll < initiateProb) || lib >= 85)
+        ? 'triggered'
+        : ((lib >= 40 || (lib >= 25 && roll < sceneLewdProb)) ? 'simmering' : 'idle'));
 
     const suppressedByDistress = isNpcCoercedOrDistressed({ target, entity, relGauge, combined, loreText: rawLore, archetype });
     if (suppressedByDistress) {
@@ -3380,8 +3817,14 @@
         initiateProb,
         roll,
         triggerTier,
-        simulatedAction: '',
-        enginePush: '거부·공포·적대 상태 — NPC 주도 성적 접근 억제',
+        simulatedAction: bodyBehavior.active ? bodyBehavior.behaviorTone : '',
+        enginePush: bodyBehavior.active
+          ? compactText(`거부·공포·적대 상태 (NPC 주도 성적 접근 억제) · ${bodyBehavior.directive}`, 140)
+          : '거부·공포·적대 상태 — NPC 주도 성적 접근 억제',
+        bodyActive: bodyBehavior.active,
+        bodyEffects: bodyBehavior.tags,
+        bodyBehaviorText: bodyBehavior.behaviorTone,
+        bodyDirective: bodyBehavior.directive,
         suppressedByDistress: true,
         turnIdx
       };
@@ -3399,28 +3842,37 @@
 
     let simulatedAction = '';
     let enginePush = '';
-    if (customImpulse) {
-      simulatedAction = customImpulse;
-    } else if (archetype === '주도·집착형') {
-      simulatedAction = `${locNote}${koJosa(target, '이/가')} ${regNote}${addrNote} 퇴로를 좁히며 주도적으로 신체 접촉을 밀어붙임`;
-    } else if (archetype === '복수·도발형') {
-      simulatedAction = `${locNote}${koJosa(target, '이/가')} 날 선 도발과 냉소적인 시선으로 압박하며 아슬아슬한 접촉을 걸어옴`;
-    } else if (archetype === '수줍·억제형') {
-      simulatedAction = `${locNote}${koJosa(target, '이/가')} 시선을 피하고 귀까지 붉히며 머뭇거리다 옷깃이나 손끝을 조심스레 잡아옴`;
-    } else if (archetype === '냉정·계산형') {
-      simulatedAction = `${locNote}${koJosa(target, '이/가')} 흐트러짐을 숨긴 채 ${regNote} 계산된 거리 안으로 파고듦`;
-    } else if (archetype === '의존·순종형') {
-      simulatedAction = `${locNote}${koJosa(target, '이/가')} 젖은 숨을 삼키며 먼저 기대어 와 접촉을 허락해 달라는 듯 밀착함`;
+    if (sleep?.asleep || (triggerTier === 'idle' && bodyBehavior.active)) {
+      simulatedAction = bodyBehavior.behaviorTone;
+      enginePush = bodyBehavior.directive;
     } else {
-      simulatedAction = `${locNote}${koJosa(target, '이/가')} ${regNote}${addrNote} 다정하게 거리를 좁히며 자연스러운 스킨십으로 유혹함`;
-    }
+      if (customImpulse) {
+        simulatedAction = customImpulse;
+      } else if (archetype === '주도·집착형') {
+        simulatedAction = `${locNote}${koJosa(target, '이/가')} ${regNote}${addrNote} 퇴로를 좁히며 주도적으로 신체 접촉을 밀어붙임`;
+      } else if (archetype === '복수·도발형') {
+        simulatedAction = `${locNote}${koJosa(target, '이/가')} 날 선 도발과 냉소적인 시선으로 압박하며 아슬아슬한 접촉을 걸어옴`;
+      } else if (archetype === '수줍·억제형') {
+        simulatedAction = `${locNote}${koJosa(target, '이/가')} 시선을 피하고 귀까지 붉히며 머뭇거리다 옷깃이나 손끝을 조심스레 잡아옴`;
+      } else if (archetype === '냉정·계산형') {
+        simulatedAction = `${locNote}${koJosa(target, '이/가')} 흐트러짐을 숨긴 채 ${regNote} 계산된 거리 안으로 파고듦`;
+      } else if (archetype === '의존·순종형') {
+        simulatedAction = `${locNote}${koJosa(target, '이/가')} 젖은 숨을 삼키며 먼저 기대어 와 접촉을 허락해 달라는 듯 밀착함`;
+      } else {
+        simulatedAction = `${locNote}${koJosa(target, '이/가')} ${regNote}${addrNote} 다정하게 거리를 좁히며 자연스러운 스킨십으로 유혹함`;
+      }
 
-    if (triggerTier === 'triggered') {
-      enginePush = `${archetype} 성격과 로어(${loreCues.join('·') || '기본 성향'}${desireHint ? `, 욕망:${desireHint}` : ''})를 반영해 ${koJosa(target, '이/가')} 먼저 엣치한 접촉·행동을 개시하도록 연출할 것 (유저 반응은 대필 금지)`;
-    } else if (triggerTier === 'simmering') {
-      enginePush = `${koJosa(target, '의')} 성욕(${lib})과 ${archetype} 기질이 시선·호흡·미세한 스킨십으로 번지도록 분위기 조성`;
-    } else {
-      enginePush = '평상시 톤 유지';
+      if (bodyBehavior.active) {
+        simulatedAction = `${simulatedAction} (${bodyBehavior.tags.join('·')} 영향: ${bodyBehavior.behaviorTone})`;
+      }
+
+      if (triggerTier === 'triggered') {
+        enginePush = `${archetype} 성격과 로어(${loreCues.join('·') || '기본 성향'}${desireHint ? `, 욕망:${desireHint}` : ''})를 반영해 ${koJosa(target, '이/가')} 먼저 엣치한 접촉·행동을 개시하도록 연출할 것${bodyBehavior.active ? ` (${bodyBehavior.tags.join('·')} 반영)` : ''} (유저 반응은 대필 금지)`;
+      } else if (triggerTier === 'simmering') {
+        enginePush = `${koJosa(target, '의')} 성욕(${lib})과 ${archetype} 기질이 시선·호흡·미세한 스킨십으로 번지도록 분위기 조성${bodyBehavior.active ? ` (${bodyBehavior.tags.join('·')} 컨디션 반영)` : ''}`;
+      } else {
+        enginePush = '평상시 톤 유지';
+      }
     }
 
     return {
@@ -3430,8 +3882,12 @@
       initiateProb,
       roll,
       triggerTier,
-      simulatedAction: compactText(simulatedAction, 140),
-      enginePush: compactText(enginePush, 140),
+      simulatedAction: compactText(simulatedAction, 150),
+      enginePush: compactText(enginePush, 150),
+      bodyActive: bodyBehavior.active,
+      bodyEffects: bodyBehavior.tags,
+      bodyBehaviorText: bodyBehavior.behaviorTone,
+      bodyDirective: bodyBehavior.directive,
       turnIdx
     };
   };
@@ -3606,7 +4062,7 @@
           if (body.cycle.phase === 'ovulation') delta += 7;
           else if (body.cycle.phase === 'fertile') delta += 4;
           else if (body.cycle.phase === 'pms') delta += 2;
-          else if (body.cycle.phase === 'menstrual' && ensureArray(body.symptoms).length) delta -= 8;
+          else if (body.cycle.phase === 'menstrual') delta -= ensureArray(body.symptoms).length ? 10 : 5;
         }
         if (targetCalm) {
           if (prev.libido > prev.baseLibido) delta -= Math.min(prev.libido - prev.baseLibido, isCooldown ? 18 : 6);
@@ -3614,6 +4070,7 @@
         }
         if (LIBIDO_DANGER_RE.test(combined)) delta -= 15;
         if (conditionOf(body) < 50) delta -= 10;
+        else if (ensureArray(body?.symptoms).some(s => BODY_FATIGUE_RE.test(s) || BODY_PAIN_RE.test(s))) delta -= 4;
         if (coercedDistress && !targetCalm && !LIBIDO_APHRODISIAC_RE.test(combined)) delta -= 12;
         if (RELSIM_COERCION_RE.test(combined) && relScore < -10 && !/허리를\s*움직|짓누르|덮쳐/.test(sentencesMentioning(combined, target).join(' '))) delta -= 15;
         prev.libido = Math.round(clamp(prev.libido + delta, 0, 100, prev.libido));
@@ -3782,7 +4239,8 @@
 
       if (cfg.enableLibidoEngine !== false && !isPersonaKey(target, persona)) {
         const roll = seededRoll(`${turn?.id || turnIdx}|libido|${key}|${Math.floor(prev.libido / 5)}`);
-        prev.impulsePlan = simulateLibidoAction({ target, gender, libido: prev.libido, entity: ent, lore, relGauge, body, combined, turnIdx, roll });
+        const sl = readerState.gauges.sleep[key] || null;
+        prev.impulsePlan = simulateLibidoAction({ target, gender, libido: prev.libido, entity: ent, lore, relGauge, body, sleep: sl, combined, turnIdx, roll });
       } else {
         prev.impulsePlan = null;
       }
@@ -3835,8 +4293,9 @@
         const oBody = readerState.gauges.body[otherKey] || null;
         const oRel = readerState.gauges?.relsim?.pairs?.[`@persona::${otherKey}`] || null;
         const oRelG = oRel ? { score: Math.round((Number(oRel.affinity ?? 45) - 50) * 2), trust: oRel.trust, tension: oRel.tension } : null;
+        const oSl = readerState.gauges.sleep[otherKey] || null;
         const roll = seededRoll(`${turn?.id || turnIdx}|libido|${otherKey}|${Math.floor(other.libido / 5)}`);
-        other.impulsePlan = simulateLibidoAction({ target: other.name, gender: oGender, libido: other.libido, entity: oEnt, lore: oLore, relGauge: oRelG, body: oBody, combined: '', turnIdx, roll });
+        other.impulsePlan = simulateLibidoAction({ target: other.name, gender: oGender, libido: other.libido, entity: oEnt, lore: oLore, relGauge: oRelG, body: oBody, sleep: oSl, combined: '', turnIdx, roll });
       }
       other.lastUpdatedTurn = turnIdx;
       readerState.gauges.intimacy[otherKey] = other;
@@ -4055,7 +4514,14 @@
           : (relProfile?.loveStyle === 'agape' ? 6 : 0);
         const secretPenalty = (relProfile?.disclosure === 'secret' && isPublicPlace) ? -12 : 0;
         const polBonus = Math.round(packetPol * 12);
-        let percent = clamp(basePct + stageBonus + toneBonus + styleBonus + secretPenalty + polBonus + Math.round((prevPair.affinity - 45) * 0.35), 10, 95, basePct);
+        const rBody = readerState.gauges.body[responder.toLowerCase()] || null;
+        const rMenstrual = Boolean(rBody && (rBody.period?.active || rBody.cycle?.phase === 'menstrual'));
+        const rPms = Boolean(rBody && rBody.cycle?.phase === 'pms');
+        const rLowCond = Boolean(rBody && (conditionOf(rBody) < 60 || ensureArray(rBody.symptoms).some(s => BODY_FATIGUE_RE.test(s) || BODY_PAIN_RE.test(s))));
+        const bodyMod = actKey === 'care_hospital'
+          ? ((rMenstrual || rLowCond) ? 8 : 0)
+          : ((rMenstrual ? -6 : (rPms ? -4 : 0)) + (rLowCond ? -5 : 0));
+        let percent = clamp(basePct + stageBonus + toneBonus + styleBonus + secretPenalty + polBonus + bodyMod + Math.round((prevPair.affinity - 45) * 0.35), 10, 95, basePct);
         if (disp) percent = clamp(percent, disp.range[0], disp.range[1], disp.range[0]);
         const roll = seededRoll(`${turn?.id || turnIdx}|${pairKey}|${actKey}|${userText.slice(0, 80)}`);
         const success = roll < percent;
@@ -4106,6 +4572,7 @@
             from: '@persona',
             to: responder,
             stage: prevPair.stage || 'aware',
+            tone: packetPol <= -0.45 ? 'cold' : (packetPol >= 0.45 ? 'warm' : ''),
             tones: suggTones.join(', '),
             why: compactText(turn?.packet?.s || `T${turnIdx} 장면 신호 (${suggTones.join('+')})`, 90),
             turnIdx
@@ -4210,7 +4677,7 @@
     rState.readings = {
       banner: {
         turnIdx,
-        arcReading: compactText(turn?.summary || snapshot?.lastSceneHead || '', 120),
+        arcReading: compactText(textOf(turn?.summary || '') || sceneHeadTextOf(snapshot?.lastSceneHead), 120),
         purpose: prevOut.variance ? `장면 변수(${prevOut.variance.categoryLabel}): ${prevOut.variance.text}` : '',
         variance: prevOut.variance
       },
@@ -4225,55 +4692,420 @@
     return rState.readings;
   };
 
-  const buildCardsArchivePromptText = (cards = {}) => {
+  const inferLoveStyleFromLore = (rawLore = '') => {
+    const s = String(rawLore || '');
+    if (!s) return '';
+    if (/집착|독점|소유욕|질투|놓지\s*않|obsess|possess|jealous/i.test(s)) return 'mania';
+    if (/헌신|희생|지키|돌보|무조건적|devot|sacrific/i.test(s)) return 'agape';
+    if (/열정|강렬|유혹|뜨거|관능|passion|erotic|seduct/i.test(s)) return 'eros';
+    if (/소꿉|친구|편안|우정|오랜|childhood|friend|comfort/i.test(s)) return 'storge';
+    if (/장난|유희|능글|밀당|playful|teas|flirt/i.test(s)) return 'ludus';
+    if (/조건|계산|이해관계|계약|현실적|pragmat|contract|calculat/i.test(s)) return 'pragma';
+    return '';
+  };
+  const extractBaselineConstitution = (ent = null, loreText = '') => {
+    for (const [k, v] of Object.entries(ent?.attributes || {})) {
+      if (/체질|특이사항/i.test(k) && v?.value && !/감기|독감|발열|부상|상처/.test(String(v.value))) {
+        return compactText(v.value, 60);
+      }
+    }
+    const m = String(loreText || '').match(/(?:추위에\s*약[함하]|더위에\s*약[함하]|몸이\s*약[함하]|허약한?\s*체질|선천적\s*[가-힣\s]{1,12}|[가-힣]{1,8}\s*알레르기|저혈압|고혈압|빈혈|만성\s*편두통|불면증|야행성|냉증|생리통이?\s*심[함하]|예민한?\s*체질|특이\s*체질)/i);
+    return m ? compactText(m[0], 60) : '';
+  };
+  const cleanTransientBodyNotes = (notes = '') => {
+    const transientRe = /^(?:피임:\s*(?:피임 안 함|콘돔).*|감기|독감|발열|장염·식중독|편두통|염좌|골절|부상|상처)$/;
+    const parts = String(notes || '').split(/\s*·\s*/).map(textOf).filter(p => p && !transientRe.test(p));
+    return compactText(parts.join(' · '), 120);
+  };
+
+  // Promotes observed signals & queued proposals directly into saved Entity Core cards (respecting user deletions & canonical profile).
+  const autoRegisterCardsFromState = (state, cards, persona = null, turn = null, loreEntries = [], edits = null, cfg = {}) => {
+    if (!state || !cards || typeof cards !== 'object' || cfg?.autoGenerateCards === false) return null;
+    if (!state.reader || typeof state.reader !== 'object') state.reader = DEFAULT_READER_STATE();
+    if (!state.reader.gauges || typeof state.reader.gauges !== 'object') state.reader.gauges = DEFAULT_READER_STATE().gauges;
+    const gauges = state.reader.gauges;
+    const dismissed = new Set(ensureArray(gauges.dismissedProposals));
+    const pins = edits?.pins || {};
+    const patch = {};
+
+    const canonGenderOf = (key, name) => normalizeGender(
+      pins[key]?.gender
+      || state.entities?.[key]?.gender
+      || state.entities?.[key]?.profile?.gender
+      || readerGaugeOf(state, 'body', name)?.gender
+      || readerGaugeOf(state, 'intimacy', name)?.gender
+      || ''
+    );
+    const isHiddenKey = key => Boolean(pins[key]?.hidden);
+    const isPureManualZero = (key) => {
+      const ent = state.entities?.[key];
+      return Boolean(ent?.manual && !Number(ent?.mentions || 0));
+    };
+    const isEligibleNpc = (key, name) => Boolean(key && !isPersonaKey(name, persona) && !isHiddenKey(key) && !isPureManualZero(key));
+
+    const bonds = ensureArray(cards.bondCards).slice();
+    let bondsChanged = false;
+    const rawProposals = ensureArray(gauges.proposals);
+    if (rawProposals.length) {
+      for (const p of rawProposals) {
+        const pName = textOf(p?.to);
+        const pKey = entityKey(pName);
+        if (!pKey || isPersonaKey(pName, persona) || isHiddenKey(pKey) || dismissed.has(p?.id) || dismissed.has(`deleted:bondCards:${pKey}`)) continue;
+        if (!bonds.some(b => entityKey(b?.to) === pKey) && bonds.length < 24) {
+          bonds.push({
+            from: p.from || '@persona',
+            to: pName,
+            stage: p.stage || 'aware',
+            tone: p.tone || '',
+            tones: p.tones || '',
+            limits: p.limits || '',
+            notes: p.why || '',
+            auto: true
+          });
+          const pair = gauges.relsim?.pairs?.[`@persona::${pName.toLowerCase()}`];
+          if (pair && p.tones) {
+            pair.bondTones = String(p.tones).split(/[,·/]+/).map(s => textOf(s)).filter(Boolean);
+          }
+          bondsChanged = true;
+        }
+      }
+      gauges.proposals = [];
+    }
+    for (const pair of Object.values(gauges.relsim?.pairs || {})) {
+      const rName = textOf(pair?.to);
+      const rKey = entityKey(rName);
+      if (!isEligibleNpc(rKey, rName) || dismissed.has(`deleted:bondCards:${rKey}`) || dismissed.has(`prop:${rKey}`)) continue;
+      const relScore = Math.round((Number(pair?.affinity ?? 45) - 50) * 2);
+      const existingIdx = bonds.findIndex(b => entityKey(b?.to) === rKey);
+      if (existingIdx < 0) {
+        if (!pair?.lastOutcome || bonds.length >= 24) continue;
+        const maxStage = pair.kinshipLocked && ['expressed', 'settled'].includes(pair.stage) ? 'tension' : (pair.stage || 'aware');
+        bonds.push({
+          from: '@persona',
+          to: rName,
+          stage: maxStage,
+          tone: relScore >= 25 ? 'warm' : (relScore <= -25 ? 'cold' : ''),
+          tones: ensureArray(pair.bondTones).join(', '),
+          limits: pair.kinshipLocked ? '혈연·정사 잠금' : (pair.limits || ''),
+          notes: '장면 관계 판정 기반 자동 생성',
+          auto: true
+        });
+        bondsChanged = true;
+      } else if (bonds[existingIdx]?.auto) {
+        const cur = bonds[existingIdx];
+        const nextStage = pair.kinshipLocked && ['expressed', 'settled'].includes(pair.stage || cur.stage) ? 'tension' : (pair.stage || cur.stage || 'aware');
+        const nextTone = relScore >= 25 ? 'warm' : (relScore <= -25 ? 'cold' : (cur.tone || ''));
+        const nextLimits = pair.kinshipLocked && !String(cur.limits || '').includes('혈연') ? '혈연·정사 잠금' : (cur.limits || '');
+        if (cur.stage !== nextStage || cur.tone !== nextTone || cur.limits !== nextLimits) {
+          bonds[existingIdx] = { ...cur, stage: nextStage, tone: nextTone, limits: nextLimits };
+          bondsChanged = true;
+        }
+      }
+    }
+    if (bondsChanged) {
+      cards.bondCards = bonds;
+      patch.bondCards = bonds;
+    }
+
+    let bodies = ensureArray(cards.bodyCards).slice();
+    let bodiesChanged = false;
+    for (let i = bodies.length - 1; i >= 0; i -= 1) {
+      const c = bodies[i];
+      if (!c?.auto) continue;
+      const bName = textOf(c?.name);
+      const bKey = entityKey(bName);
+      const cg = canonGenderOf(bKey, bName);
+      const next = { ...c };
+      let rowChanged = false;
+      if (cg === 'male' && (next.cycleLengthDays != null || next.periodDurationDays != null || next.cycleRegularity != null)) {
+        delete next.cycleLengthDays;
+        delete next.periodDurationDays;
+        delete next.cycleRegularity;
+        rowChanged = true;
+      }
+      if (next.baselineNotes) {
+        const cleaned = cleanTransientBodyNotes(next.baselineNotes);
+        if (cleaned !== next.baselineNotes) {
+          if (cleaned) next.baselineNotes = cleaned;
+          else delete next.baselineNotes;
+          rowChanged = true;
+        }
+      }
+      if (!next.constitution && !next.cycleLengthDays && !next.periodDurationDays && !next.cycleRegularity && !next.baselineNotes) {
+        bodies.splice(i, 1);
+        bodiesChanged = true;
+      } else if (rowChanged) {
+        bodies[i] = next;
+        bodiesChanged = true;
+      }
+    }
+    for (const body of Object.values(gauges.body || {})) {
+      const bName = textOf(body?.name);
+      const bKey = entityKey(bName);
+      if (!isEligibleNpc(bKey, bName) || dismissed.has(`deleted:bodyCards:${bKey}`)) continue;
+      const cg = canonGenderOf(bKey, bName);
+      const ent = state.entities?.[bKey] || null;
+      const lore = loreTextForEntity(bName, loreEntries, ent, cards);
+      const constitution = extractBaselineConstitution(ent, lore.rawText);
+      const cycleTracked = cg === 'female' && Boolean(body.cycle && (body.period?.active || Number(body.period?.startedTurn || 0) > 0 || body.cycle.cycleDay > 0));
+      const irregularCycle = cg === 'female' && Boolean(body.cycle?.irregular || BODY_STATE_IRREGULAR_RE.test(lore.rawText));
+      const persistentContra = /경구피임약|루프|피임시술|사후피임약/.test(String(body.contraception || '')) ? body.contraception : '';
+      const notesParts = [persistentContra ? `피임: ${persistentContra}` : ''].filter(Boolean);
+      const existingIdx = bodies.findIndex(c => entityKey(c?.name) === bKey);
+      if (existingIdx < 0) {
+        if ((!cycleTracked && !constitution && !notesParts.length && !irregularCycle) || bodies.length >= 24) continue;
+        bodies.push({
+          name: bName,
+          ...(constitution ? { constitution } : {}),
+          ...(cycleTracked ? {
+            cycleLengthDays: clamp(body.cycle?.baseCycleLength ?? body.cycle?.cycleLength, 21, 40, 28),
+            periodDurationDays: clamp(body.cycle?.periodDuration, 3, 8, 5),
+          } : {}),
+          ...(irregularCycle ? { cycleRegularity: 'irregular' } : {}),
+          ...(notesParts.length ? { baselineNotes: compactText(notesParts.join(' · '), 120) } : {}),
+          auto: true
+        });
+        bodiesChanged = true;
+      } else if (bodies[existingIdx]?.auto) {
+        const cur = { ...bodies[existingIdx] };
+        let rowChanged = false;
+        if (constitution && !cur.constitution) { cur.constitution = constitution; rowChanged = true; }
+        if (cycleTracked && !cur.cycleLengthDays) {
+          cur.cycleLengthDays = clamp(body.cycle?.baseCycleLength ?? body.cycle?.cycleLength, 21, 40, 28);
+          cur.periodDurationDays = clamp(body.cycle?.periodDuration, 3, 8, 5);
+          rowChanged = true;
+        }
+        if (irregularCycle && cur.cycleRegularity !== 'irregular') {
+          cur.cycleRegularity = 'irregular';
+          rowChanged = true;
+        } else if (cg === 'female' && body.cycle && !body.cycle.irregular && cur.cycleRegularity === 'irregular' && body.cycle.special !== 'pregnant') {
+          delete cur.cycleRegularity;
+          rowChanged = true;
+        }
+        if (notesParts.length && !cur.baselineNotes) {
+          cur.baselineNotes = compactText(notesParts.join(' · '), 120);
+          rowChanged = true;
+        }
+        if (rowChanged) {
+          bodies[existingIdx] = cur;
+          bodiesChanged = true;
+        }
+      }
+    }
+    if (bodiesChanged) {
+      cards.bodyCards = bodies;
+      patch.bodyCards = bodies;
+    }
+
+    const intimacies = ensureArray(cards.intimacyCards).slice();
+    let intimaciesChanged = false;
+    for (let i = 0; i < intimacies.length; i += 1) {
+      const c = intimacies[i];
+      if (!c?.auto) continue;
+      const iName = textOf(c?.name);
+      const iKey = entityKey(iName);
+      const cg = canonGenderOf(iKey, iName);
+      if (cg && normalizeGender(c.gender) !== cg) {
+        intimacies[i] = { ...c, gender: cg };
+        intimaciesChanged = true;
+      }
+    }
+    for (const ig of Object.values(gauges.intimacy || {})) {
+      const iName = textOf(ig?.name);
+      const iKey = entityKey(iName);
+      if (!isEligibleNpc(iKey, iName) || dismissed.has(`deleted:intimacyCards:${iKey}`)) continue;
+      if (intimacies.some(c => entityKey(c?.name) === iKey) || intimacies.length >= 24) continue;
+      const ent = state.entities?.[iKey] || null;
+      const lore = loreTextForEntity(iName, loreEntries, ent, cards);
+      const rp = gauges.relsim?.pairs?.[`@persona::${iKey}`] || gauges.relsim?.pairs?.[`@persona::${iName.toLowerCase()}`] || null;
+      const relScore = rp ? Math.round((Number(rp.affinity ?? 45) - 50) * 2) : 0;
+      const relG = rp ? { score: relScore, trust: rp.trust, tension: rp.tension } : null;
+      const coerced = Boolean(
+        ig.impulsePlan?.suppressedByDistress
+        || relScore <= -20
+        || isNpcCoercedOrDistressed({ target: iName, entity: ent, relGauge: relG, combined: `${turn?.userText || ''}\n${turn?.assistantText || ''}`, loreText: lore.rawText })
+      );
+      const parts = coerced ? [] : ensureArray(ig.stimulatedParts).filter(Boolean);
+      const pos = coerced ? '' : textOf(ig.position || '');
+      const hasSignal = parts.length > 0 || Boolean(pos) || Number(ig.climaxCount || 0) > 0 || Number(ig.ejaculationCount || 0) > 0 || Number(ig.excitement || 0) >= 20 || Math.abs(Number(ig.baseLibido ?? 25) - 25) >= 10 || Boolean(ig.impulsePlan && ig.impulsePlan.triggerTier !== 'idle');
+      if (!hasSignal) continue;
+      const g = canonGenderOf(iKey, iName);
+      intimacies.push({
+        name: iName,
+        ...(g ? { gender: g } : {}),
+        ...(Number.isFinite(Number(ig.baseLibido)) ? { baseLibido: Math.round(Number(ig.baseLibido)) } : {}),
+        ...(parts.length ? { sensitiveZones: parts.slice(0, 4).join(', ') } : {}),
+        ...(pos ? { likedPositions: pos } : {}),
+        auto: true
+      });
+      intimaciesChanged = true;
+    }
+    if (intimaciesChanged) {
+      cards.intimacyCards = intimacies;
+      patch.intimacyCards = intimacies;
+    }
+
+    const profiles = ensureArray(cards.relsimProfiles).slice();
+    let profilesChanged = false;
+    for (let i = profiles.length - 1; i >= 0; i -= 1) {
+      const c = profiles[i];
+      if (!c?.auto) continue;
+      const rKey = entityKey(c?.name);
+      const rp = gauges.relsim?.pairs?.[`@persona::${rKey}`] || Object.values(gauges.relsim?.pairs || {}).find(p => entityKey(p?.to) === rKey);
+      if (rp?.kinshipLocked) {
+        profiles.splice(i, 1);
+        profilesChanged = true;
+      } else if (c.disclosure === 'open') {
+        profiles[i] = { ...c, disclosure: 'public' };
+        profilesChanged = true;
+      }
+    }
+    for (const pair of Object.values(gauges.relsim?.pairs || {})) {
+      const rName = textOf(pair?.to);
+      const rKey = entityKey(rName);
+      if (!isEligibleNpc(rKey, rName) || pair?.kinshipLocked) continue;
+      const romanticStage = ['expressed', 'settled'].includes(pair?.stage) || (pair?.stage === 'tension' && Number(pair?.affinity ?? 45) >= 65);
+      if (!romanticStage) continue;
+      if (dismissed.has(`deleted:relsimProfiles:${rKey}`) || profiles.some(c => entityKey(c?.name) === rKey) || profiles.length >= 24) continue;
+      const ent = state.entities?.[rKey] || null;
+      const lore = loreTextForEntity(rName, loreEntries, ent, cards);
+      const bond = bonds.find(b => entityKey(b?.to) === rKey);
+      const secretHit = /비밀\s*연애|비밀\s*관계|숨기|들키면|secret/i.test(`${lore.rawText}\n${bond?.notes || ''}\n${bond?.limits || ''}`);
+      const loveStyle = inferLoveStyleFromLore(lore.rawText);
+      const rawTime = textOf(turn?.packet?.time || '');
+      const datingSince = rawTime ? compactText(rawTime, 20) : '';
+      profiles.push({
+        name: rName,
+        loveStyle,
+        disclosure: secretHit ? 'secret' : 'public',
+        ...(datingSince ? { datingSince } : {}),
+        ...(pair.sulkStyle ? { sulkStyle: compactText(pair.sulkStyle, 80) } : {}),
+        auto: true
+      });
+      profilesChanged = true;
+    }
+    if (profilesChanged) {
+      cards.relsimProfiles = profiles;
+      patch.relsimProfiles = profiles;
+    }
+
+    return Object.keys(patch).length ? patch : null;
+  };
+
+  const buildCardsArchivePromptText = (cards = {}, state = null, edits = null, persona = null) => {
     const lines = [];
+    const pins = edits?.pins || {};
+    const skipCard = (rawName) => {
+      const k = entityKey(rawName);
+      if (!k) return true;
+      if (persona && isPersonaKey(rawName, persona)) return true;
+      if (pins[k]?.hidden) return true;
+      return false;
+    };
+    const canonGenderOf = (rawName) => {
+      const k = entityKey(rawName);
+      return normalizeGender(pins[k]?.gender || state?.entities?.[k]?.gender || state?.entities?.[k]?.profile?.gender || '');
+    };
+    const relPairOf = (rawName) => {
+      const k = entityKey(rawName);
+      const pairs = state?.reader?.gauges?.relsim?.pairs || {};
+      return pairs[`@persona::${k}`] || Object.values(pairs).find(p => entityKey(p?.to) === k) || null;
+    };
+
     for (const c of (cards.bodyCards || []).slice(0, 12)) {
-      if (!textOf(c?.name)) continue;
-      const detail = [c.constitution, c.cycleLengthDays ? `주기 ${c.cycleLengthDays}일` : '', c.baselineNotes].filter(Boolean).join(' · ');
+      if (skipCard(c?.name)) continue;
+      const cg = canonGenderOf(c.name);
+      const cycleStr = (cg !== 'male' && c.cycleLengthDays) ? `주기 ${c.cycleLengthDays}일` : '';
+      const irregStr = (cg !== 'male' && c.cycleRegularity === 'irregular') ? '생리불순(불규칙 주기)' : '';
+      const detail = [c.constitution, cycleStr, irregStr, c.baselineNotes].filter(Boolean).join(' · ');
       if (!detail) continue;
       lines.push(`- Body Card (${c.name}): ${detail}`);
     }
     for (const c of (cards.npcDispositions || []).slice(0, 12)) {
-      if (!textOf(c?.name)) continue;
+      if (skipCard(c?.name)) continue;
       const disp = DISPOSITION_LEVELS[DISPOSITION_BY_KO[textOf(c.level)] || textOf(c.level)];
       if (!disp) continue;
       lines.push(`- NPC Disposition (${c.name}): ${disp.label} [고정] — ${disp.guide}${c.note ? ` · ${compactText(c.note, 70)}` : ''}`);
     }
     for (const c of (cards.bondCards || []).slice(0, 12)) {
-      if (!textOf(c?.to)) continue;
+      if (skipCard(c?.to)) continue;
+      const rp = relPairOf(c.to);
+      const stage = c.auto && rp?.stage
+        ? (rp.kinshipLocked && ['expressed', 'settled'].includes(rp.stage) ? 'tension' : rp.stage)
+        : (c.stage || 'aware');
       const toneStr = [c.tone, c.tones].filter(Boolean).join(' / ');
-      lines.push(`- Bond Card (${c.from || '@persona'} -> ${c.to}): stage=${c.stage || 'aware'}${toneStr ? `, tones=${toneStr}` : ''}${c.limits ? `, limits=${compactText(c.limits, 60)}` : ''}${c.notes ? ` · ${compactText(c.notes, 80)}` : ''}`);
+      lines.push(`- Bond Card (${c.from || '@persona'} -> ${c.to}): stage=${stage}${toneStr ? `, tones=${toneStr}` : ''}${c.limits ? `, limits=${compactText(c.limits, 60)}` : ''}${c.notes ? ` · ${compactText(c.notes, 80)}` : ''}`);
     }
     for (const c of (cards.relsimProfiles || []).slice(0, 8)) {
-      if (!textOf(c?.name)) continue;
+      if (skipCard(c?.name)) continue;
+      const rp = relPairOf(c.name);
+      if (c.auto && rp?.kinshipLocked) continue;
       const styleKo = LOVE_STYLE_LABELS[c.loveStyle] || c.loveStyle || '';
-      const discKo = DISCLOSURE_LABELS[c.disclosure] || c.disclosure || '';
+      const discKo = DISCLOSURE_LABELS[c.disclosure] || (c.disclosure === 'open' ? DISCLOSURE_LABELS.public : (c.disclosure || ''));
       const detail = [styleKo, discKo, c.datingSince ? `시작일 ${c.datingSince}` : '', c.likedDates ? `선호 ${c.likedDates}` : '', c.dislikedDates ? `비선호 ${c.dislikedDates}` : '', c.sulkStyle ? `서운함:${c.sulkStyle}` : ''].filter(Boolean).join(' · ');
       if (!detail) continue;
       lines.push(`- RelSim Profile (${c.name}): ${detail}`);
     }
     for (const c of (cards.intimacyCards || []).slice(0, 8)) {
-      if (!textOf(c?.name)) continue;
-      const g = normalizeGender(c.gender);
+      if (skipCard(c?.name)) continue;
+      const cg = canonGenderOf(c.name);
+      const g = cg || normalizeGender(c.gender);
       const detail = [g ? GENDER_LABEL_KO[g] : c.gender, c.baseLibido != null ? `기본 성욕 ${c.baseLibido}` : '', c.sensitiveZones ? `성감대:${c.sensitiveZones}` : '', c.dullZones ? `둔감대:${c.dullZones}` : '', c.likedPositions ? `선호체위:${c.likedPositions}` : '', c.dislikedPositions ? `기피체위:${c.dislikedPositions}` : '', c.stagePrefs, c.preferences, c.boundaries].filter(Boolean).join(' · ');
       if (!detail) continue;
       lines.push(`- Intimacy Card (${c.name}): ${detail}`);
     }
-    return lines.length ? ['[Entity Core Cards]', ...lines].join('\n') : '';
+    return lines.length
+      ? ['[Entity Core Cards]', 'Supplementary baseline traits. If any card conflicts with [Entity Core Archive] or [Entity Core Live], follow Archive/Live as authoritative.', ...lines].join('\n')
+      : '';
+  };
+  const fitSectionLinesInfo = (header, lines = [], maxChars = 0) => {
+    const clean = ensureArray(lines).filter(Boolean);
+    if (!clean.length) return { text: '', clipped: false };
+    const limit = Math.max(0, Number(maxChars || 0));
+    const full = [header, ...clean].join('\n');
+    if (limit <= 0 || full.length <= limit) return { text: full, clipped: false };
+    const picked = [];
+    let used = header.length;
+    let clipped = false;
+    for (const line of clean) {
+      if (used + 1 + line.length > limit) {
+        clipped = true;
+        break;
+      }
+      picked.push(line);
+      used += 1 + line.length;
+    }
+    return { text: picked.length ? [header, ...picked].join('\n') : '', clipped };
+  };
+  const buildCardsArchivePromptTextInfo = (cards = {}, maxChars = 0, state = null, edits = null, persona = null) => {
+    const raw = buildCardsArchivePromptText(cards, state, edits, persona);
+    if (!raw) return { text: '', clipped: false };
+    const [header, ...rest] = raw.split('\n');
+    return fitSectionLinesInfo(header, rest, maxChars);
   };
 
-  const buildReadingsLivePromptText = (readings = {}, lastTurnIdx = 0) => {
+  const buildReadingsLivePromptTextInfo = (readings = {}, lastTurnIdx = 0, maxChars = 0, opts = {}) => {
     const lines = [];
+    const skipSet = new Set(ensureArray(opts?.skipIntimacyPersons).map(entityKey).filter(Boolean));
     if (readings?.banner?.variance?.text) lines.push(`- Scene Variance (${readings.banner.variance.categoryLabel}): ${readings.banner.variance.text}`);
     for (const item of (readings?.knowledge || []).slice(0, 4)) lines.push(`- [지식경계] ${item.title}: ${item.body}`);
-    for (const item of (readings?.previous || []).slice(0, 5)) lines.push(`- [기억] ${item.title}: ${item.body}`);
     for (const item of (readings?.state || []).slice(0, 6)) lines.push(`- [몸/수면] ${item.title}: ${item.body}`);
-    for (const item of (readings?.world || []).slice(0, 5)) lines.push(`- [세계] ${item.title}: ${item.body}`);
-    for (const item of (readings?.intimacy || []).slice(0, 6)) lines.push(`- [정사] ${item.title}: ${item.body}`);
+    for (const item of (readings?.intimacy || []).slice(0, 6)) {
+      const pKey = entityKey(item.person || String(item.title || '').split('·')[0]);
+      if (skipSet.size && pKey && skipSet.has(pKey) && /정사 게이지/.test(String(item.title || ''))) continue;
+      lines.push(`- [정사] ${item.title}: ${item.body}`);
+    }
     for (const item of (readings?.relsim || []).slice(0, 5)) lines.push(`- [연애] ${item.title}: ${item.body}`);
+    for (const item of (readings?.world || []).slice(0, 5)) lines.push(`- [세계] ${item.title}: ${item.body}`);
     for (const item of (readings?.dialogue || []).slice(0, 3)) lines.push(`- [화술] ${item.title}: ${item.body}`);
-    return lines.length ? [`[Entity Core Readings | T${lastTurnIdx}]`, ...lines].join('\n') : '';
+    for (const item of (readings?.previous || []).slice(0, 5)) {
+      const body = textOf(item?.body || '');
+      if (!body || body === '[object Object]') continue;
+      lines.push(`- [기억] ${item.title}: ${body}`);
+    }
+    return fitSectionLinesInfo(`[Entity Core Readings | T${lastTurnIdx}]`, lines, maxChars);
   };
+  const buildReadingsLivePromptText = (readings = {}, lastTurnIdx = 0, maxChars = 0, opts = {}) => buildReadingsLivePromptTextInfo(readings, lastTurnIdx, maxChars, opts).text;
 
   // ══════════════════════════════════════════════════════════════════════════
   // Prompt rendering
@@ -4400,14 +5232,30 @@
     .map(w => w.replace(/(?:으로|에서|까지|부터|하고|하며|에게|한테|과|와|은|는|이|가|을|를|의|에|도)$/, ''))
     .filter(w => w.length >= 2 && !GOAL_TOPIC_STOPWORDS.has(w));
   const pruneSupersededGoals = (goalTexts = []) => {
+    const splitItems = [];
+    ensureArray(goalTexts).forEach((item) => {
+      String(item || '').split(/\s*[;；]\s*/).forEach((part) => {
+        const t = textOf(part);
+        if (t) splitItems.push(t);
+      });
+    });
+    const clean = uniqueTexts(splitItems, 16);
+    const KO_CANCEL_VERB_RE = /(?:취소|무산|포기|철회|중단|안\s*가|가지\s*않)/;
     const cancelledTokens = new Set();
+    for (const s of clean) {
+      const clauses = s.split(/\s*[,]\s*|\s+(?:대신|그러나|하지만)\s+|\s+\b(?:and|but|instead)\b\s+/i).map(textOf).filter(Boolean);
+      for (const cl of clauses) {
+        if (!GOAL_CANCEL_RE.test(cl)) continue;
+        const m = KO_CANCEL_VERB_RE.exec(cl);
+        const scoped = m ? goalTopicTokens(cl.slice(0, m.index + m[0].length)) : [];
+        const toks = scoped.length ? scoped : goalTopicTokens(cl);
+        toks.forEach(t => cancelledTokens.add(t));
+      }
+    }
     const out = [];
-    for (const g of ensureArray(goalTexts)) {
-      const s = textOf(g);
-      if (!s) continue;
+    for (const s of clean) {
       if (GOAL_CANCEL_RE.test(s)) {
         out.push(s);
-        goalTopicTokens(s).forEach(t => cancelledTokens.add(t));
       } else {
         const toks = goalTopicTokens(s);
         if (cancelledTokens.size && toks.some(t => cancelledTokens.has(t))) continue;
@@ -4423,10 +5271,10 @@
     const lastTurnIdx = Number(state?.meta?.lastTurnIdx || 0);
     const healthTurn = Number(e.healthTurnIdx || Object.entries(e.attributes || {})
       .filter(([k]) => HEALTH_ASPECT_RE.test(k))
-      .reduce((mx, [, v]) => Math.max(mx, Number(v?.turnIdx || 0)), 0));
+      .reduce((mx, [, v]) => Math.max(mx, Number(v?.turnIdx || 0)), 0) || e.firstSeen || 0);
     const healthPinned = Boolean(edits?.pins?.[e.key]?.health);
     const chronicHealth = /골절|입원|임신|중상|불치|만성|장애|실명|화상|수술|fracture|pregnan|chronic/i.test(String(e.health || ''));
-    const showHealth = Boolean(e.health) && (healthPinned || chronicHealth || !healthTurn || (lastTurnIdx - healthTurn) <= 8);
+    const showHealth = Boolean(e.health) && (healthPinned || chronicHealth || (healthTurn > 0 ? (lastTurnIdx - healthTurn) <= 8 : lastTurnIdx < 12));
     const stateBits = [
       gender ? `gender=${GENDER_LABEL_KO[gender]}` : '',
       e.location ? `location=${e.location}` : '',
@@ -4488,6 +5336,22 @@
       : '';
     const slRow = readerGaugeOf(state, 'sleep', e.name);
     const sleepLine = slRow?.asleep ? `Sleep: ${slRow.tier} (${slRow.depth}/${BODY_STATE_SLEEP_MAX_DEPTH}${slRow.wakeChance != null ? `, wake chance ${slRow.wakeChance}%` : ''}${slRow.autonomicArousal ? ', autonomic arousal' : ''})` : '';
+    const bodyBeh = !isPersonaKey(e.key, persona) && bgBody
+      ? (bgBody.behavior && typeof bgBody.behavior === 'object'
+        ? bgBody.behavior
+        : evaluateBodyBehaviorProfile({
+          target: e.name,
+          gender,
+          body: bgBody,
+          sleep: slRow,
+          entity: e,
+          archetype: plan?.archetype || inferBehaviorArchetype(`${p.coreMind || ''} ${p.desire || ''} ${p.fixation || ''}`, relG?.hasData ? relG.score : 0, relG?.hasData ? (relG.tension ?? 20) : 20).archetype,
+          loreCues: plan?.loreCues || []
+        }))
+      : null;
+    const bodyBehaviorLine = bodyBeh?.active && !slRow?.asleep
+      ? `Body Behavior [ACTIVE]: ${bodyBeh.tags.join(' · ')} (컨디션 ${bodyBeh.conditionScore}) — ${compactText(bodyBeh.directive, 140)}`
+      : '';
     const relPair = state?.reader?.gauges?.relsim?.pairs?.[`@persona::${e.key}`];
     const relMetaLine = relPair && (relPair.kinshipLocked || relPair.bondTones?.length || relPair.grievance > 0)
       ? `Bond Constraints: ${[relPair.kinshipLocked ? '혈연·정사 잠금(연애 승격·호칭 변경 금지)' : '', relPair.bondTones?.length ? `결=${relPair.bondTones.join('+')}` : '', relPair.limits ? `금지선=${relPair.limits}` : '', relPair.grievance > 0 ? `서운함 ${relPair.grievance}/3` : ''].filter(Boolean).join(' · ')}`
@@ -4506,6 +5370,7 @@
       wearLine,
       sleepLine,
       pregLine,
+      bodyBehaviorLine,
       relMetaLine,
       intimacyLine,
       libidoLine,
@@ -4518,6 +5383,47 @@
     ].filter(Boolean);
     return lines.length > 1 ? lines.join('\n') : '';
   };
+  const fitRowCleanly = (row, maxChars) => {
+    const text = String(row || '');
+    const limit = Math.max(80, Number(maxChars || 0));
+    if (text.length <= limit) return { text, clipped: false };
+    const lines = text.split('\n');
+    const kept = [];
+    let used = 0;
+    let clipped = false;
+    for (const line of lines) {
+      const need = (kept.length ? 1 : 0) + line.length;
+      if (used + need <= limit) {
+        kept.push(line);
+        used += need;
+        continue;
+      }
+      clipped = true;
+      const rem = limit - used - (kept.length ? 1 : 0);
+      if (rem >= 70) {
+        if (line.includes('; ')) {
+          const parts = line.split('; ');
+          const sub = [];
+          let curLen = 0;
+          for (const part of parts) {
+            const pNeed = (sub.length ? 2 : 0) + part.length;
+            if (curLen + pNeed > rem) break;
+            sub.push(part);
+            curLen += pNeed;
+          }
+          if (sub.length) {
+            kept.push(sub.join('; '));
+            break;
+          }
+        }
+        if (kept.length === 0) kept.push(compactText(line, rem));
+      }
+      break;
+    }
+    if (!kept.length) kept.push(compactText(lines[0] || text, limit));
+    return { text: kept.join('\n'), clipped: true };
+  };
+
   const fitBlocksInfo = (header, rows, maxChars) => {
     const picked = [];
     let used = header.length;
@@ -4525,7 +5431,10 @@
     for (const row of rows) {
       if (!row) continue;
       if (used + row.length + 2 > maxChars) {
-        if (!picked.length) picked.push(compactText(row, Math.max(80, maxChars - used - 2)));
+        if (!picked.length) {
+          const clean = fitRowCleanly(row, Math.max(80, maxChars - used - 2));
+          if (clean.text) picked.push(clean.text);
+        }
         clipped = true;
         break;
       }
@@ -4602,22 +5511,51 @@
   const buildPromptBlocks = (state, cfg = {}, userText = '', edits = null, persona = null, cards = null, budgetOverride = 0) => {
     const focus = selectFocusEntities(state, cfg, userText, persona);
     const personaBlock = personaBlockOf(state, edits, persona, userText);
-    if (!focus.length && !personaBlock) return { archive: '', live: '', focus: [], clipped: false };
+    if (!focus.length && !personaBlock) return { archive: '', live: '', focus: [], liveIntimacyKeys: [], clipped: false };
     const budget = Math.max(400, Number(budgetOverride > 0 ? budgetOverride : (cfg.promptBudgetChars || 7500)));
     const ignored = ignoredSetOf(cfg);
     const archiveRes = focus.length ? fitBlocksInfo('[Entity Core Archive]\nUse as stable identity and locked continuity traits.', focus.map(e => archiveRowOf(state, e)), Math.floor(budget * 0.45)) : { text: '', clipped: false };
     const archive = archiveRes.text;
     const liveBudget = Math.max(Math.floor(budget * 0.55), budget - archive.length);
-    const npcLiveBudget = personaBlock ? Math.max(250, liveBudget - Math.min(450, personaBlock.length + 2)) : liveBudget;
-    const liveRes = focus.length ? fitBlocksInfo('[Entity Core Live]\nDynamic emotional, goal, relation, and scene state. Current user input outranks this block.', focus.map(e => liveRowOf(state, e, edits, ignored, persona, userText, cards)), npcLiveBudget) : { text: '', clipped: false };
+    const personaReserve = personaBlock ? Math.min(personaBlock.length + 2, Math.max(220, Math.floor(liveBudget * 0.25))) : 0;
+    const npcLiveBudget = personaBlock ? Math.max(250, liveBudget - personaReserve) : liveBudget;
+    const liveRows = focus.map((e) => {
+      const text = liveRowOf(state, e, edits, ignored, persona, userText, cards);
+      return { key: e.key, hasIntimacy: /(?:^|\n)Intimacy\s+(?:\[|Live:)/.test(text), text };
+    });
+    const liveRes = focus.length ? fitBlocksInfo('[Entity Core Live]\nDynamic emotional, goal, relation, and scene state. Current user input outranks this block.', liveRows.map(r => r.text), npcLiveBudget) : { text: '', clipped: false };
     const npcLive = liveRes.text;
-    const baseParts = [npcLive, personaBlock ? compactText(personaBlock, Math.max(200, liveBudget - npcLive.length)) : ''].filter(Boolean);
+    const liveIntimacyKeys = liveRows.filter(r => r.hasIntimacy && npcLive.includes(`Name: `)).map(r => r.key);
+    let personaFitted = '';
+    let personaClipped = false;
+    if (personaBlock) {
+      const pBudget = Math.max(200, liveBudget - npcLive.length - 2);
+      if (personaBlock.length <= pBudget) {
+        personaFitted = personaBlock;
+      } else {
+        const pClean = fitRowCleanly(personaBlock, pBudget);
+        personaFitted = pClean.text;
+        personaClipped = pClean.clipped;
+      }
+    }
+    const baseParts = [npcLive, personaFitted].filter(Boolean);
     const baseUsed = baseParts.join('\n\n').length;
     const guardText = buildContinuityGuardText(state, focus, cfg, persona);
     const remaining = liveBudget - baseUsed - 2;
-    if (guardText && remaining >= 100) baseParts.push(compactText(guardText, remaining));
+    let guardClipped = false;
+    if (guardText && remaining >= 100) {
+      if (guardText.length <= remaining) {
+        baseParts.push(guardText);
+      } else {
+        const gClean = fitRowCleanly(guardText, remaining);
+        if (gClean.text) baseParts.push(gClean.text);
+        guardClipped = true;
+      }
+    } else if (guardText) {
+      guardClipped = true;
+    }
     const live = baseParts.join('\n\n');
-    return { archive, live, focus: focus.map(e => e.name), clipped: Boolean(archiveRes.clipped || liveRes.clipped) };
+    return { archive, live, focus: focus.map(e => e.name), liveIntimacyKeys, clipped: Boolean(archiveRes.clipped || liveRes.clipped || personaClipped || guardClipped) };
   };
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -4785,6 +5723,40 @@
   };
   const isUserHeld = (g) => Boolean(g) && g.userTurn != null && Number(g.userTurn) >= Number(g.lastUpdatedTurn || 0);
 
+  const refreshEntityBehaviorAndImpulse = (state, name, loreEntries = [], cards = null, persona = null, t = 0) => {
+    const g = state?.reader?.gauges;
+    if (!g) return;
+    const eKey = entityKey(name);
+    const ent = state.entities?.[eKey] || null;
+    const personaMatch = isPersonaKey(name, persona) || (Boolean(state.meta?.personaName) && eKey === entityKey(state.meta.personaName));
+    const bKey = readerKeyOf(g.body, name);
+    const sKey = readerKeyOf(g.sleep, name);
+    const iKey = readerKeyOf(g.intimacy, name);
+    const body = g.body?.[bKey] || null;
+    const sl = g.sleep?.[sKey] || null;
+    const ig = g.intimacy?.[iKey] || null;
+    const gender = normalizeGender(body?.gender || ig?.gender || ent?.gender || '');
+    const lore = loreTextForEntity(name, loreEntries, ent, cards);
+    const rp = relsimPairOf(state, eKey, persona)?.pair || null;
+    const relG = rp ? { score: Math.round((Number(rp.affinity ?? 45) - 50) * 2), trust: rp.trust, tension: rp.tension } : null;
+    const { archetype, loreCues } = inferBehaviorArchetype(
+      `${lore?.rawText || ''}\n${ent?.profile?.coreMind || ''}\n${ent?.profile?.desire || ''}\n${ent?.profile?.fixation || ''}\n${ent?.profile?.libidoImpulse || ''}`,
+      Number(relG?.score ?? 0),
+      Number(relG?.tension ?? 20)
+    );
+    if (body) {
+      body.behavior = personaMatch ? null : evaluateBodyBehaviorProfile({ target: body.name || name, gender, body, sleep: sl, entity: ent, archetype, loreCues });
+    }
+    if (ig) {
+      if (personaMatch) {
+        ig.impulsePlan = null;
+      } else {
+        const roll = seededRoll(`${t}|libido|${iKey}|${Math.floor(Number(ig.libido || 25) / 5)}`);
+        ig.impulsePlan = simulateLibidoAction({ target: ig.name || name, gender, libido: ig.libido, entity: ent, lore, relGauge: relG, body, sleep: sl, combined: '', turnIdx: t, roll });
+      }
+    }
+  };
+
   const applyTimelineEdit = (state, edit = {}, loreEntries = [], cards = null, persona = null) => {
     const p = edit.patch && typeof edit.patch === 'object' ? edit.patch : {};
     const t = Math.max(0, Number(edit.turnIdx || 0));
@@ -4813,6 +5785,7 @@
       const depth = Math.round(clamp(p.depth ?? prev.depth, 0, BODY_STATE_SLEEP_MAX_DEPTH, 0));
       const asleep = depth > 0;
       g.sleep[key] = { ...prev, name: prev.name || name, depth, asleep, wakefulness: Math.round(100 - (depth / BODY_STATE_SLEEP_MAX_DEPTH) * 92), tier: sleepTierOf(depth, asleep), userTurn: t, lastUpdatedTurn: Math.max(Number(prev.lastUpdatedTurn || 0), t) };
+      refreshEntityBehaviorAndImpulse(state, name, loreEntries, cards, persona, t);
       return true;
     }
     if (edit.kind === 'body') {
@@ -4830,25 +5803,40 @@
         next.injuries = uniqueTexts(p.injuries, 4).map(text => ensureArray(prev.injuries).find(i => i.text === text) || { text: compactText(text, 40), healDays: '3~7일(경상)/10~21일(중등)', startedTurn: t });
       }
       if (Array.isArray(p.symptoms)) next.symptoms = uniqueTexts(p.symptoms, 5);
-      const cycleLen = clamp(prev.cycle?.cycleLength, 21, 40, 28);
+      const irregularFlag = typeof p.irregular === 'boolean' ? p.irregular : Boolean(prev.cycle?.irregular);
+      const baseCycleLen = clamp(prev.cycle?.baseCycleLength ?? 28, 21, 40, 28);
+      let cycleLen = irregularFlag
+        ? (prev.cycle?.irregular && prev.cycle?.cycleLength >= 21 && prev.cycle?.cycleLength <= 48
+          ? prev.cycle.cycleLength
+          : computeIrregularCycleLength(baseCycleLen, state.scopeId || 'global', key, prev.cycle?.cycleIndex || 0))
+        : baseCycleLen;
       const periodDur = clamp(prev.cycle?.periodDuration, 3, 8, 5);
+      const syncOpts = {
+        irregular: irregularFlag,
+        baseCycleLength: baseCycleLen,
+        cycleIndex: prev.cycle?.cycleIndex || 0,
+        irregularReason: irregularFlag ? (typeof p.irregular === 'boolean' ? '직접 설정' : (prev.cycle?.irregularReason || '장면 기록')) : ''
+      };
       if (p.periodDay != null) {
         const day = Math.round(clamp(p.periodDay, 0, 7, 0));
         if (day > 0) {
-          syncCycleAndPeriod(next, day, cycleLen, periodDur, '', prev.cycle?.lastStoryDay ?? 0, false);
+          syncCycleAndPeriod(next, day, cycleLen, periodDur, '', prev.cycle?.lastStoryDay ?? 0, false, syncOpts);
         } else {
           const fallbackDay = Math.max(periodDur + 1, Number(prev.cycle?.cycleDay || periodDur + 1));
-          syncCycleAndPeriod(next, fallbackDay <= periodDur ? periodDur + 1 : fallbackDay, cycleLen, periodDur, '', prev.cycle?.lastStoryDay ?? 0, false);
+          syncCycleAndPeriod(next, fallbackDay <= periodDur ? periodDur + 1 : fallbackDay, cycleLen, periodDur, '', prev.cycle?.lastStoryDay ?? 0, false, syncOpts);
         }
       }
       if (p.cycleDay != null) {
         const cDay = Math.round(clamp(p.cycleDay, 1, cycleLen, 1));
-        syncCycleAndPeriod(next, cDay, cycleLen, periodDur, '', prev.cycle?.lastStoryDay ?? 0, false);
+        syncCycleAndPeriod(next, cDay, cycleLen, periodDur, '', prev.cycle?.lastStoryDay ?? 0, false, syncOpts);
+      } else if (typeof p.irregular === 'boolean' && prev.cycle) {
+        syncCycleAndPeriod(next, clamp(prev.cycle.cycleDay || 1, 1, cycleLen, 1), cycleLen, periodDur, prev.cycle.special || '', prev.cycle.lastStoryDay ?? 0, Boolean(prev.cycle.seeded), syncOpts);
       }
       if (typeof p.contraception === 'string') next.contraception = compactText(p.contraception, 40);
       next.userTurn = t;
       next.lastUpdatedTurn = Math.max(Number(prev.lastUpdatedTurn || 0), t);
       g.body[key] = next;
+      refreshEntityBehaviorAndImpulse(state, name, loreEntries, cards, persona, t);
       return true;
     }
     if (edit.kind === 'intimacy') {
@@ -4891,7 +5879,8 @@
           const rp = relsimPairOf(state, entityKey(next.name), persona)?.pair || null;
           const relG = rp ? { score: Math.round((Number(rp.affinity ?? 45) - 50) * 2), trust: rp.trust, tension: rp.tension } : null;
           const roll = seededRoll(`${t}|libido|${key}|${Math.floor(next.libido / 5)}`);
-          next.impulsePlan = simulateLibidoAction({ target: next.name, gender: next.gender, libido: next.libido, entity: ent, lore, relGauge: relG, body: readerGaugeOf(state, 'body', next.name), combined: '', turnIdx: t, roll });
+          const slCur = readerGaugeOf(state, 'sleep', next.name);
+          next.impulsePlan = simulateLibidoAction({ target: next.name, gender: next.gender, libido: next.libido, entity: ent, lore, relGauge: relG, body: readerGaugeOf(state, 'body', next.name), sleep: slCur, combined: '', turnIdx: t, roll });
         }
       }
       next.userTurn = t;
@@ -4936,7 +5925,12 @@
         ...(body ? [
           ...ensureArray(body.illnesses).map(i => illnessFindingOf(name, i)),
           ...ensureArray(body.injuries).map(i => injuryFindingOf(name, i)),
-          ...(body.period?.active ? [periodFindingOf(name, body.period, null, body.cycle)] : []),
+          ...(body.period?.active
+            ? [periodFindingOf(name, body.period, null, body.cycle)]
+            : (body.cycle?.phase === 'delayed'
+              ? [{ person: name, title: `${name} · 주기 상태 (${body.cycle.phaseLabel})`, body: `D${body.cycle.cycleDay}/${body.cycle.cycleLength} · 월경 지연/생리불순 예민·불안 반영` }]
+              : (body.cycle?.phase === 'pms' ? [{ person: name, title: `${name} · 주기 상태 (${body.cycle.phaseLabel})`, body: `D${body.cycle.cycleDay}/${body.cycle.cycleLength} · 생리 직전 예민·기분 기복 반영` }] : []))),
+          ...(ensureArray(body.symptoms).length ? [symptomFindingOf(name, body.symptoms, body)] : []),
           ...(body.cycle?.lastRisk ? [cycleRiskFindingOf(name, body.cycle)] : [])
         ] : []),
         ...(sl?.asleep ? [sleepFindingOf(name, sl)] : [])
@@ -5033,7 +6027,24 @@
     });
     const next = { ...pin };
     if (Object.keys(fields).length) next.fields = fields;
-    if (typeof patch.gender === 'string') { next.gender = normalizeGender(patch.gender); changed += 1; }
+    if (typeof patch.gender === 'string') {
+      next.gender = normalizeGender(patch.gender);
+      changed += 1;
+      if (raw) raw.gender = next.gender;
+      const bKey = readerKeyOf(state.reader?.gauges?.body, raw?.name || pin.name || key);
+      const bRow = state.reader?.gauges?.body?.[bKey];
+      if (bRow) {
+        bRow.gender = next.gender;
+        if (next.gender === 'male') { bRow.period = { active: false, day: 0, startedTurn: 0 }; bRow.cycle = null; bRow.pregnancy = null; }
+      }
+      const iKey = readerKeyOf(state.reader?.gauges?.intimacy, raw?.name || pin.name || key);
+      const iRow = state.reader?.gauges?.intimacy?.[iKey];
+      if (iRow) {
+        iRow.gender = next.gender;
+        if (next.gender === 'male') { iRow.lubrication = 0; iRow.climax = 0; iRow.climaxTriggered = false; iRow.climaxPending = false; }
+        else if (next.gender === 'female') { iRow.ejaculation = 0; iRow.ejaculationTriggered = false; iRow.ejaculationPending = false; }
+      }
+    }
     if (Array.isArray(patch.locks)) {
       next.locks = uniqueTexts(patch.locks.map(x => compactText(x, 160)), LIMITS.locks);
       changed += 1;
@@ -5351,7 +6362,7 @@
     const max = Number(g.max ?? 100);
     const v = Math.round(clamp(g.value, min, max, min));
     const pct = max > min ? ((v - min) / (max - min)) * 100 : 0;
-    const scale = g.scale ? SCALES[g.scale] : null;
+    const scale = Array.isArray(g.scale) ? g.scale : (g.scale ? SCALES[g.scale] : null);
     const hit = scale ? scaleHit(scale, v) : [min, g.state || '', g.tone || ''];
     const tone = g.tone || hit[2] || 'var(--ext-accent)';
     const fmt = g.fmt || '';
@@ -5373,12 +6384,14 @@
 
   const FIELD_LABELS = Object.freeze({ gender: '성별', location: '위치', mood: '기분', health: '컨디션', coreMind: '핵심 심리', psyche: '현재 심리', selfNarrative: '자기 서사', persona: '겉모습 · 페르소나', voice: '말투', desire: '욕망', fear: '두려움', wound: '상처', mask: '가면', bond: '유대', fixation: '집착', goals: '목표', locks: '연속성 고정점' });
   const BRANCH_HINTS = Object.freeze({ desire: '무엇을 원하나', fear: '무엇을 피하나', wound: '무엇에 다쳤나', mask: '무엇을 숨기나', bond: '누구에게 묶였나', fixation: '무엇을 놓지 못하나' });
+  const CYCLE_REGULARITY_LABELS = Object.freeze({ regular: '규칙적', irregular: '불규칙 (생리불순)' });
+  const CYCLE_REGULARITY_OPTIONS = Object.freeze([['', '규칙적 (기본)'], ['regular', '규칙적'], ['irregular', '불규칙 (생리불순)']]);
   const CARD_TYPES = Object.freeze({
-    bodyCards: { icon: '🩺', label: '체질 카드', nameField: 'name', hint: '체질·주기 같은 몸의 기준값', fields: [['constitution', '체질', 'text'], ['cycleLengthDays', '주기 (일)', 'number'], ['periodDurationDays', '월경 기간 (일)', 'number'], ['baselineNotes', '기본 메모', 'area']] },
-    bondCards: { icon: '💞', label: '유대 카드', nameField: 'to', hint: '주인공과의 관계 단계·복합 결·금지선', fields: [['stage', '관계 단계', 'stage'], ['tone', '톤', 'tone'], ['tones', '복합 결 (예: 애증, 집착)', 'text'], ['limits', '금지선 (예: 육체 진전 없음)', 'text'], ['notes', '메모', 'area']] },
+    bodyCards: { icon: '🩺', label: '체질 카드', nameField: 'name', hint: '체질·주기 같은 몸의 기준값', fields: [['constitution', '체질', 'text'], ['cycleLengthDays', '주기 (일)', 'number'], ['periodDurationDays', '월경 기간 (일)', 'number'], ['cycleRegularity', '생리 규칙성', 'cycleRegularity'], ['baselineNotes', '기본 메모', 'area']] },
+    bondCards: { icon: '💞', label: '유대 카드', nameField: 'to', hint: '주인공과의 관계 단계·복합 결·금지선', fields: [['stage', '관계 단계', 'stage'], ['tone', '톤', 'tone'], ['tones', '복합 결', 'text', '애증, 집착'], ['limits', '금지선', 'text', '육체 진전 없음'], ['notes', '메모', 'area']] },
     npcDispositions: { icon: '🧭', label: 'NPC 반응 경향성', nameField: 'name', hint: '페르소나를 향한 NPC 태도의 고정 방향 (장면으로 풀리지 않음)', fields: [['level', '반응 단계', 'disposition'], ['note', '연출 참고 메모', 'area']] },
-    relsimProfiles: { icon: '💌', label: '연애 선호 · 기념일', nameField: 'name', hint: '연애 방식·공개 범위·첫 연애일·서운함 표현', fields: [['loveStyle', '연애 방식', 'loveStyle'], ['disclosure', '공개 범위', 'disclosure'], ['datingSince', '첫 연애일 (예: 3월 1일)', 'text'], ['likedDates', '선호 장소·데이트', 'text'], ['dislikedDates', '비선호 장소·상황', 'text'], ['sulkStyle', '서운함 표현 (로어 근거)', 'area']] },
-    intimacyCards: { icon: '💕', label: '친밀 카드', nameField: 'name', hint: '성별·성욕·성감대/둔감대·체위 선호와 경계', fields: [['gender', '성별', 'gender'], ['baseLibido', '기본 성욕 (0~100)', 'number'], ['sensitiveZones', '성감대 (예: 유두, 목덜미)', 'text'], ['dullZones', '둔감대', 'text'], ['likedPositions', '선호 체위', 'text'], ['dislikedPositions', '기피 체위', 'text'], ['stagePrefs', '전희·성교·후희 선호', 'area'], ['preferences', '기타 선호', 'area'], ['boundaries', '경계', 'area']] }
+    relsimProfiles: { icon: '💌', label: '연애 선호 · 기념일', nameField: 'name', hint: '연애 방식·공개 범위·첫 연애일·서운함 표현', fields: [['loveStyle', '연애 방식', 'loveStyle'], ['disclosure', '공개 범위', 'disclosure'], ['datingSince', '첫 연애일', 'text', '3월 1일'], ['likedDates', '선호 장소·데이트', 'text'], ['dislikedDates', '비선호 장소·상황', 'text'], ['sulkStyle', '서운함 표현', 'area', '로어 근거']] },
+    intimacyCards: { icon: '💕', label: '친밀 카드', nameField: 'name', hint: '성별·성욕·성감대/둔감대·체위 선호와 경계', fields: [['gender', '성별', 'gender'], ['baseLibido', '기본 성욕 (0~100)', 'number'], ['sensitiveZones', '성감대', 'text', '유두, 목덜미'], ['dullZones', '둔감대', 'text'], ['likedPositions', '선호 체위', 'text'], ['dislikedPositions', '기피 체위', 'text'], ['stagePrefs', '전희·성교·후희 선호', 'area'], ['preferences', '기타 선호', 'area'], ['boundaries', '경계', 'area']] }
   });
   const GENDER_OPTIONS = Object.freeze([['', '미지정'], ['female', '여성'], ['male', '남성']]);
   const TONE_OPTIONS = Object.freeze([['', '보통'], ['warm', '따뜻함'], ['cold', '차가움']]);
@@ -5661,7 +6674,8 @@
         detectHostPersonaName(scopeId, scopeHint)
       ]);
       const cfg = settings();
-      return mutateEdits(scopeId, (state, edits) => {
+      let autoCardPatch = null;
+      const res = await mutateEdits(scopeId, (state, edits) => {
         const persona = resolvePersona(state, edits, cfg, detected);
         const keep = new Map(Object.values(state.entities).map(e => [e.key, { profile: e.profile, locks: e.locks, gender: e.gender }]));
         const meta = state.meta;
@@ -5685,6 +6699,7 @@
         });
         replayUpTo(Infinity);
         prunePersonaSelfRelSim(state, persona);
+        autoCardPatch = autoRegisterCardsFromState(state, cards, persona, null, loreEntries, edits, cfg);
         Object.values(state.entities).forEach((e) => {
           const prev = keep.get(e.key);
           if (prev) {
@@ -5696,6 +6711,8 @@
         syncPersonaGenderFromLore(state, edits, persona, loreEntries, cards);
         return { ok: true, scopeId, turns: ensureArray(turns).length, entities: Object.keys(state.entities).length, replayedEdits: ti };
       });
+      if (autoCardPatch) await saveCards(scopeId, autoCardPatch);
+      return res;
     };
 
     const runAnalysis = async (scopeId, opts = {}) => {
@@ -5848,13 +6865,18 @@
           cfg.readerEnabled !== false ? sdk.memory.getSnapshot({ scopeId }).catch(() => null) : Promise.resolve(null),
           loadLoreIndex()
         ]);
+        let autoCardPatch = null;
         await mutate(scopeId, (st) => {
           if (detected && !st.meta.personaName) st.meta.personaName = detected;
           ingestTurn(st, view, cfg, persona);
-          if (cfg.readerEnabled !== false) runReaderDomains(st, view, cards, snapshot, continuityState, cfg, loreEntries, persona);
+          if (cfg.readerEnabled !== false) {
+            runReaderDomains(st, view, cards, snapshot, continuityState, cfg, loreEntries, persona);
+            autoCardPatch = autoRegisterCardsFromState(st, cards, persona, view, loreEntries, edits, cfg);
+          }
           prunePersonaSelfRelSim(st, persona);
           syncPersonaGenderFromLore(st, edits, persona, loreEntries, cards);
         });
+        if (autoCardPatch) await saveCards(scopeId, autoCardPatch);
       }
       if (cfg.aiAnalysis === true) aiQueue.schedule(scopeId);
       return { ok: true, scopeId, turnIdx: view.turnIdx };
@@ -6075,15 +7097,19 @@
           loadEdits(scopeId),
           detectHostPersonaName(scopeId, scopeHint)
         ]);
-        return mutate(scopeId, (st) => {
+        let autoCardPatch = null;
+        const readings = await mutate(scopeId, (st) => {
           const persona = resolvePersona(st, edits, cfg, detected);
           if (detected && !st.meta.personaName) st.meta.personaName = detected;
           if (payload?.ingest !== false && (view.packet?.cast?.length || view.packet?.E?.length || view.userText || view.assistantText)) ingestTurn(st, view, cfg, persona);
-          const readings = runReaderDomains(st, view, cards, snapshot, payload?.continuityState || null, cfg, loreEntries, persona);
+          const out = runReaderDomains(st, view, cards, snapshot, payload?.continuityState || null, cfg, loreEntries, persona);
+          autoCardPatch = autoRegisterCardsFromState(st, cards, persona, view, loreEntries, edits, cfg);
           prunePersonaSelfRelSim(st, persona);
           syncPersonaGenderFromLore(st, edits, persona, loreEntries, cards);
-          return readings;
+          return out;
         });
+        if (autoCardPatch) await saveCards(scopeId, autoCardPatch);
+        return readings;
       },
       resetReader: async (scopeId = 'global') => mutate(scopeId, (st) => { st.reader = DEFAULT_READER_STATE(); return true; }),
       getOffsceneRoster: async (scopeId = 'global') => {
@@ -6117,16 +7143,20 @@
       }),
       previewPrompt: async (scopeId = 'global', userText = '') => {
         const [{ st, edits, persona }, cards] = await Promise.all([viewOf(scopeId), loadCards(scopeId)]);
+        const blocks = buildPromptBlocks(st, settings(), userText, edits, persona, cards);
         return {
-          ...buildPromptBlocks(st, settings(), userText, edits, persona, cards),
-          cardsArchive: buildCardsArchivePromptText(cards),
-          readingsLive: buildReadingsLivePromptText(st.reader?.readings, st.reader?.lastTurnIdx || 0)
+          ...blocks,
+          cardsArchive: buildCardsArchivePromptText(cards, st, edits, persona),
+          readingsLive: buildReadingsLivePromptText(st.reader?.readings, st.reader?.lastTurnIdx || 0, 0, { skipIntimacyPersons: blocks.liveIntimacyKeys })
         };
       },
       analyze: (scopeId = 'global') => runAnalysis(scopeId, { force: true }),
       rebuild: (scopeId = 'global') => rebuild(scopeId),
       clearScope: (scopeId = 'global') => clearScope(scopeId),
       whenIdle: (timeoutMs) => aiQueue.whenIdle(timeoutMs),
+      sceneHeadTextOf,
+      analyzeWorldDynamics,
+      pruneSupersededGoals,
       selfCheck
     });
     sdk.services.provide('entityCore', api);
@@ -6357,15 +7387,26 @@
       } else {
         coreBars.push(gaugeHtml({ name: '절정', value: ig.climax, scale: 'climax', labelPos: 'left', fmt: 'pct', sub: climSub, ...set('climax') }));
       }
-      const simBox = plan ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🔥 로어 기반 행동 시뮬레이션</span><span class="ec-spacer"></span><span class="ec-tag">${plan.triggerTier === 'triggered' ? '엔진 밀어주기 활성' : (plan.triggerTier === 'simmering' ? '욕구 고조' : '대기')}</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(plan.simulatedAction)}${plan.triggerTier !== 'idle' ? `\n→ ${escHtml(plan.enginePush)}` : ''}</div>${plan.loreCues?.length ? `<div class="ec-tags">${plan.loreCues.map(c => `<span class="ec-tag">${escHtml(c)}</span>`).join('')}</div>` : ''}</div>` : '';
+      const simStatus = plan?.triggerTier === 'triggered'
+        ? '엔진 밀어주기 활성'
+        : (plan?.triggerTier === 'simmering'
+          ? '욕구 고조'
+          : (plan?.bodyActive ? '몸상태 · 월경 반영' : '대기'));
+      const simTags = [...ensureArray(plan?.loreCues), ...ensureArray(plan?.bodyEffects)];
+      const simShowPush = Boolean(plan && (plan.triggerTier !== 'idle' || plan.bodyActive));
+      const simBox = plan ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🔥 로어 기반 행동 시뮬레이션</span><span class="ec-spacer"></span><span class="ec-tag">${simStatus}</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(plan.simulatedAction || '특이 반응 없음')}${simShowPush && plan.enginePush ? `\n→ ${escHtml(plan.enginePush)}` : ''}</div>${simTags.length ? `<div class="ec-tags">${simTags.map(c => `<span class="ec-tag">${escHtml(c)}</span>`).join('')}</div>` : ''}</div>` : '';
       return `${coreBars.join('')}${simBox}`;
     };
 
-    const bodyFormHtml = (e, body) => {
+    const bodyFormHtml = (e, body, gender = '') => {
       const ills = new Set(ensureArray(body?.illnesses).map(i => i.key));
+      const irregCheck = gender === 'male'
+        ? ''
+        : `<div class="ec-checks" style="margin-top:8px"><label><input type="checkbox" name="f_irregular"${body?.cycle?.irregular ? ' checked' : ''}> 생리불순 (불규칙 월경)</label></div>`;
       return `<div class="ec-form" data-ext-form="body" style="margin-top:10px">
         <div class="ec-sub-h">질환</div>
         <div class="ec-checks">${Object.entries(BODY_STATE_ILLNESS).map(([k, spec]) => `<label><input type="checkbox" name="f_ill_${k}"${ills.has(k) ? ' checked' : ''}> ${escHtml(spec.label)}</label>`).join('')}</div>
+        ${irregCheck}
         <div class="ec-form-grid" style="margin-top:10px">${formField('부상', areaCtl('f_injuries', ensureArray(body?.injuries).map(i => i.text).join('\n'), '한 줄에 하나'))}${formField('증상', areaCtl('f_symptoms', ensureArray(body?.symptoms).join('\n'), '한 줄에 하나'))}</div>
         <div style="margin-top:10px">${formField('피임', inputCtl('f_contra', body?.contraception || ''))}</div>
         <div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-cancel">취소</button><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-body-save" data-key="${escHtml(e.key)}">저장</button></div>
@@ -6389,16 +7430,70 @@
       const listTags = (label, list) => (list.length ? `<div class="ec-box-label" style="margin-top:8px"><span>${label}</span></div><div class="ec-tags">${list.map(x => `<span class="ec-tag">${escHtml(x)}</span>`).join('')}</div>` : '');
 
       // 1. 몸 상태 · 수면
-      const cycleLen = clamp(body?.cycle?.cycleLength, 21, 40, 28);
+      const isIrreg = Boolean(body?.cycle?.irregular);
+      const baseCycleLen = clamp(body?.cycle?.baseCycleLength ?? 28, 21, 40, 28);
+      const cycleLen = clamp(body?.cycle?.cycleLength, 21, isIrreg ? 50 : 40, 28);
+      const periodDur = clamp(body?.cycle?.periodDuration, 3, 8, 5);
+      const ovDay = Math.max(periodDur + 4, cycleLen - 14);
+      const cycleSpecial = String(body?.cycle?.special || '');
       const periodControls = gender === 'male'
         ? ''
-        : `${gaugeHtml({ name: '월경', value: Number(body?.period?.active ? body.period.day : 0), max: 7, scale: 'period', labelPos: 'left', action: 'ec-gauge-set', data: set('body', 'periodDay'), numText: body?.period?.active ? `${body.period.day}/7` : '—', sub: body?.cycle ? `주기 D${body.cycle.cycleDay}/${cycleLen} · ${body.cycle.phaseLabel}${body.cycle.lastRisk ? ` · 임신 위험 ${body.cycle.lastRisk.level}` : ''}` : '이야기 날짜(시간) 진행에 따라 자동 계산' })}${body?.cycle ? gaugeHtml({ name: '생리 주기 일차', value: Number(body.cycle.cycleDay || 1), min: 1, max: cycleLen, state: body.cycle.phaseLabel, tone: body.cycle.fertile ? '#ef4444' : '#f472b6', labelPos: 'left', action: 'ec-gauge-set', data: set('body', 'cycleDay'), numText: `D${body.cycle.cycleDay}/${cycleLen}` }) : ''}`;
+        : (() => {
+          const cy = body?.cycle || null;
+          const activePeriod = Boolean(body?.period?.active && Number(body?.period?.day || 0) > 0);
+          const numText = cy
+            ? (activePeriod ? `월경 ${body.period.day}/${periodDur}일 · D${cy.cycleDay}/${cycleLen}` : `D${cy.cycleDay}/${cycleLen}`)
+            : '—';
+          const subParts = [];
+          if (!cy) {
+            subParts.push('이야기 날짜(시간) 진행에 따라 자동 계산 · 끌어서 주기를 지정할 수 있습니다');
+          } else if (body?.pregnancy?.status === 'pregnant') {
+            subParts.push(`임신 ${body.pregnancy.lmpWeeks || 4}주차 (${body.pregnancy.aware ? '본인 인지' : '초기 미자각'})`);
+          } else if (activePeriod) {
+            subParts.push(`월경 진행 중 (${body.period.day}/${periodDur}일차)${isIrreg ? ' · 생리불순(불규칙)' : ''} · 예민·신경질/피로 영향`);
+          } else if (cy.phase === 'delayed') {
+            subParts.push(`${isIrreg ? '생리불순 · ' : ''}월경 지연${cy.cycleDay > baseCycleLen ? ` (+${cy.cycleDay - baseCycleLen}일)` : ''} · 기분 기복·불안 주의`);
+          } else if (cy.phase === 'pms') {
+            subParts.push(`${isIrreg ? '생리불순 · ' : ''}생리 직전 (PMS) · 기분 기복·예민함 주의`);
+          } else if (isIrreg) {
+            subParts.push(`생리불순(불규칙 · 기본 ${baseCycleLen}일) · 배란 추정 D${ovDay} (예측 어려움)`);
+          } else {
+            subParts.push(`월경기 D1~D${periodDur} · 배란 예정 D${ovDay}`);
+          }
+          if (cy?.lastRisk) subParts.push(`임신 위험 ${cy.lastRisk.level}`);
+          return gaugeHtml({
+            name: '생리 주기 · 월경',
+            value: Number(cy?.cycleDay || 1),
+            min: 1,
+            max: cycleLen,
+            scale: cy ? cycleScaleFor(cycleLen, periodDur, cycleSpecial, isIrreg, baseCycleLen) : undefined,
+            state: cy ? undefined : '미추적',
+            tone: cy ? undefined : '#94a3b8',
+            fmt: 'of',
+            labelPos: 'left',
+            action: 'ec-gauge-set',
+            data: set('body', 'cycleDay'),
+            mark: isUserHeld(body),
+            numText,
+            ends: [`D1 월경`, isIrreg ? `추정 D${ovDay}` : `배란 D${ovDay}`, `D${cycleLen}`],
+            sub: subParts.join(' · ')
+          });
+        })();
+      const bodyBeh = !isUser && body
+        ? (body.behavior && typeof body.behavior === 'object'
+          ? body.behavior
+          : evaluateBodyBehaviorProfile({ target: name, gender, body, sleep: sl, entity: e, archetype: ig?.impulsePlan?.archetype || '헌신·다정형', loreCues: ig?.impulsePlan?.loreCues || [] }))
+        : null;
+      const bodyBehaviorBox = bodyBeh?.active
+        ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🧠 로어 · 몸상태 행동 영향</span><span class="ec-spacer"></span><span class="ec-tag">시뮬레이션 반영</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(bodyBeh.behaviorTone)}${bodyBeh.directive ? `\n→ ${escHtml(bodyBeh.directive)}` : ''}</div>${bodyBeh.tags?.length ? `<div class="ec-tags">${bodyBeh.tags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}</div>`
+        : '';
       const bodySleepCard = `<div class="ext-app-card"><div class="ec-h">🩺 몸 상태 · 수면<span class="ec-h-act">${ui.editing === `body:${e.key}` ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="body:${escHtml(e.key)}">✎ 편집</button>`}</span></div>
         ${gaugeHtml({ name: '수면 깊이', value: sl.depth, max: BODY_STATE_SLEEP_MAX_DEPTH, scale: 'sleep', fmt: 'of', labelPos: 'left', action: 'ec-gauge-set', data: set('sleep', 'depth'), mark: isUserHeld(slFound), sub: `각성도 ${sl.wakefulness}% · ${sl.asleep ? '자는 중' : '깨어 있음'} (0이면 각성)` })}
         ${gaugeHtml({ name: '컨디션', value: conditionOf(body), scale: 'condition', labelPos: 'left', mark: isUserHeld(body), sub: '질환·부상·증상으로 계산합니다' })}
         ${periodControls}
         ${listTags('질환', ensureArray(body?.illnesses).map(i => i.label))}${listTags('부상', ensureArray(body?.injuries).map(i => i.text))}${listTags('증상', ensureArray(body?.symptoms))}${body?.contraception ? listTags('피임', [body.contraception]) : ''}
-        ${ui.editing === `body:${e.key}` ? bodyFormHtml(e, body) : ''}
+        ${bodyBehaviorBox}
+        ${ui.editing === `body:${e.key}` ? bodyFormHtml(e, body, gender) : ''}
         ${readRows(mine(r.state))}${readRows(mine(r.knowledge))}</div>`;
 
       // 2. 친밀 · 정사
@@ -6452,17 +7547,18 @@
 
     const cardFormHtml = (cat, idx, c) => {
       const spec = CARD_TYPES[cat];
-      const ctl = ([field, label, type]) => {
+      const ctl = ([field, label, type, ph = '']) => {
         const v = c?.[field] ?? '';
-        if (type === 'area') return formField(label, areaCtl(`f_card_${field}`, v));
-        if (type === 'number') return formField(label, inputCtl(`f_card_${field}`, v, '', 'number'));
+        if (type === 'area') return formField(label, areaCtl(`f_card_${field}`, v, ph));
+        if (type === 'number') return formField(label, inputCtl(`f_card_${field}`, v, ph, 'number'));
         if (type === 'stage') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${RELSIM_STAGES.map(s => `<option value="${s}"${(v || 'aware') === s ? ' selected' : ''}>${RELSIM_STAGE_KO[s]}</option>`).join('')}</select>`);
         if (type === 'tone') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${TONE_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v) === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
         if (type === 'disposition') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${DISPOSITION_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || 'acquaintance') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
         if (type === 'loveStyle') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${LOVE_STYLE_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v) === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
         if (type === 'disclosure') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${DISCLOSURE_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v) === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
         if (type === 'gender') return formField(label, genderSelectHtml(`f_card_${field}`, v));
-        return formField(label, inputCtl(`f_card_${field}`, v));
+        if (type === 'cycleRegularity') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${CYCLE_REGULARITY_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || '') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        return formField(label, inputCtl(`f_card_${field}`, v, ph));
       };
       return `<div class="ec-form" data-ext-form="card"><div class="ec-form-grid">${spec.fields.map(ctl).join('')}</div>
         <div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-cancel">취소</button><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-card-save" data-cat="${cat}" data-idx="${idx}">저장</button></div></div>`;
@@ -6483,13 +7579,14 @@
           if (type === 'loveStyle') v = LOVE_STYLE_LABELS[v] || v;
           if (type === 'disclosure') v = DISCLOSURE_LABELS[v] || v;
           if (type === 'gender') v = GENDER_LABEL_KO[normalizeGender(v)] || v;
+          if (type === 'cycleRegularity') v = CYCLE_REGULARITY_LABELS[v] || v;
           return v !== undefined && v !== null && String(v) !== '' ? `<span class="k">${escHtml(label)}</span><span class="v">${escHtml(v)}</span><span class="m"></span>` : '';
         }).join('');
-        return `<div class="ext-app-card"><div class="ec-h">${spec.icon} ${spec.label}<span class="ec-h-act">${editing ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="card:${cat}:${idx}">✎ 편집</button>${confirmButtons(`card:${cat}:${idx}`, 'ec-card-delete', '삭제', { cat, idx })}`}</span></div>
+        return `<div class="ext-app-card"><div class="ec-h">${spec.icon} ${spec.label}${c.auto ? '<span class="ec-chip">자동</span>' : ''}<span class="ec-h-act">${editing ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="card:${cat}:${idx}">✎ 편집</button>${confirmButtons(`card:${cat}:${idx}`, 'ec-card-delete', '삭제', { cat, idx })}`}</span></div>
           ${editing ? cardFormHtml(cat, idx, c) : (rows ? `<div class="ec-kv">${rows}</div>` : '<div class="ec-muted">비어 있습니다. ✎ 편집으로 채워 주세요.</div>')}</div>`;
       }));
-      return `<div class="ec-toolbar"><span class="ec-hint">카드는 판독의 기준값입니다. 프롬프트에도 [Entity Core Cards]로 들어갑니다.</span>${missing.map(cat => `<button type="button" class="ext-app-btn" data-ext-action="ec-card-new" data-cat="${cat}" data-key="${escHtml(e.key)}" title="${escHtml(CARD_TYPES[cat].hint)}">＋ ${CARD_TYPES[cat].label}</button>`).join('')}</div>
-        ${propHtml}${blocks.length ? `<div class="ec-cards">${blocks.join('')}</div>` : '<div class="ext-app-card ec-empty">이 인물의 카드가 없습니다.<br>위의 ＋ 버튼으로 체질·유대·경향성·연애·친밀 카드를 만들 수 있습니다.</div>'}`;
+      return `<div class="ec-toolbar"><span class="ec-hint">카드는 장면 신호에 따라 자동 등록되며, 판독과 [Entity Core Cards] 프롬프트의 기준값으로 쓰입니다.</span>${missing.map(cat => `<button type="button" class="ext-app-btn" data-ext-action="ec-card-new" data-cat="${cat}" data-key="${escHtml(e.key)}" title="${escHtml(CARD_TYPES[cat].hint)}">＋ ${CARD_TYPES[cat].label}</button>`).join('')}</div>
+        ${propHtml}${blocks.length ? `<div class="ec-cards">${blocks.join('')}</div>` : '<div class="ext-app-card ec-empty">이 인물의 카드가 없습니다.<br>장면이 진행되면 자동으로 등록되며, 위의 ＋ 버튼으로 직접 추가할 수도 있습니다.</div>'}`;
     };
 
     const sceneView = (st, edits) => {
@@ -6553,7 +7650,7 @@
       });
       const hidden = Object.entries(edits.pins).filter(([, p]) => p?.hidden);
       const preview = buildPromptBlocks(st, cfg, '', edits, persona, cards);
-      const previewText = [preview.archive, buildCardsArchivePromptText(cards), preview.live, buildReadingsLivePromptText(st.reader?.readings, st.reader?.lastTurnIdx || 0)].filter(Boolean).join('\n\n');
+      const previewText = [preview.archive, buildCardsArchivePromptText(cards, st, edits, persona), preview.live, buildReadingsLivePromptText(st.reader?.readings, st.reader?.lastTurnIdx || 0, 0, { skipIntimacyPersons: preview.liveIntimacyKeys })].filter(Boolean).join('\n\n');
       const sc = ui.lastCheck;
       return `<div class="ec-settings">
         <div class="ext-app-card"><div class="ec-h">🛠 동작<span class="ec-h-act"><button type="button" class="ext-app-btn" data-ext-action="ec-view" data-view="main">← 인물로 돌아가기</button></span></div>
@@ -6577,8 +7674,25 @@
     const renderApp = async (ctx = {}) => {
       applyOpenCtx(ctx);
       const scopeId = await resolveAppScope(ctx);
-      const [{ raw, edits, st, persona }, cards] = await Promise.all([viewOf(scopeId), loadCards(scopeId)]);
       const cfg = settings();
+      let [{ raw, edits, st, persona }, cards, loreEntries] = await Promise.all([viewOf(scopeId), loadCards(scopeId), loadLoreIndex()]);
+      const hasAutoTargets = cfg.autoGenerateCards !== false && (
+        ensureArray(raw.reader?.gauges?.proposals).length > 0
+        || Object.keys(raw.entities || {}).length > 0
+        || Object.keys(raw.reader?.gauges?.body || {}).length > 0
+        || Object.keys(raw.reader?.gauges?.intimacy || {}).length > 0
+        || Object.keys(raw.reader?.gauges?.relsim?.pairs || {}).length > 0
+      );
+      if (hasAutoTargets) {
+        let autoPatch = null;
+        await mutate(scopeId, (state) => {
+          autoPatch = autoRegisterCardsFromState(state, cards, persona, null, loreEntries, edits, cfg);
+        });
+        if (autoPatch) {
+          await saveCards(scopeId, autoPatch);
+          [{ raw, edits, st, persona }, cards] = await Promise.all([viewOf(scopeId), loadCards(scopeId)]);
+        }
+      }
       const ignored = ignoredSetOf(cfg);
       const ents = sortedEntities(st);
       const npcs = ents.filter(e => !isPersonaKey(e.key, persona));
@@ -6642,12 +7756,21 @@
         case 'ec-cancel': ui.editing = ''; ui.confirm = ''; return { ok: true };
         case 'ec-confirm': ui.confirm = String(payload.target || ''); return { ok: true };
         case 'ec-save-profile': {
+          const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex()]);
+          let autoCardPatch = null;
           const res = await mutateEdits(scopeId, (st, ed) => {
             if (isPersonaKey(key, persona) && persona?.name && !effectiveState(st, ed).entities[key]) {
               addEntityOp(st, ed, { name: persona.name }, st.meta.lastTurnIdx);
             }
-            return saveProfileOp(st, ed, key, payload, st.meta.lastTurnIdx);
+            const out = saveProfileOp(st, ed, key, payload, st.meta.lastTurnIdx);
+            if (out?.ok !== false && payload.f_gender !== undefined) {
+              const targetName = effectiveState(st, ed).entities[key]?.name || persona?.name || key;
+              refreshEntityBehaviorAndImpulse(st, targetName, loreEntries, cards, persona, st.meta.lastTurnIdx);
+              autoCardPatch = autoRegisterCardsFromState(st, cards, persona, null, loreEntries, ed, cfg);
+            }
+            return out;
           });
+          if (autoCardPatch) await saveCards(scopeId, autoCardPatch);
           if (res?.ok !== false) ui.editing = '';
           return { ok: res?.ok !== false, toast: res?.ok === false ? '⚠️ 저장하지 못했습니다.' : (res.changed ? `✎ ${res.changed}개 항목을 저장했습니다.` : '바뀐 내용이 없습니다.') };
         }
@@ -6771,21 +7894,26 @@
         case 'ec-gauge-set': {
           const kind = String(payload.kind || '');
           const field = String(payload.field || '');
-          const allowed = { sleep: ['depth'], body: ['periodDay', 'cycleDay'], intimacy: ['gender', 'libido', 'excitement', 'lubrication', 'climax', 'ejaculation', 'position', 'barrier'] };
+          const allowed = { sleep: ['depth'], body: ['periodDay', 'cycleDay', 'irregular'], intimacy: ['gender', 'libido', 'excitement', 'lubrication', 'climax', 'ejaculation', 'position', 'barrier'] };
           if (!allowed[kind]?.includes(field)) return { ok: false, refresh: false };
-          const value = ['gender', 'position', 'barrier'].includes(field) ? String(payload.value || '') : Number(payload.value);
+          const value = ['gender', 'position', 'barrier'].includes(field)
+            ? String(payload.value || '')
+            : (field === 'irregular' ? (payload.value === true || payload.value === 'true') : Number(payload.value));
           if (typeof value === 'number' && !Number.isFinite(value)) return { ok: false, refresh: false };
           const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex()]);
+          let autoCardPatch = null;
           await mutateEdits(scopeId, (st, ed) => {
             const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
             if (kind === 'intimacy' && field === 'gender') {
               const g = normalizeGender(value);
               ed.pins[key] = { ...(ed.pins[key] || {}), name: targetName, gender: g };
               timelineOp(st, ed, { kind, key, name: targetName, patch: { gender: g } }, st.meta.lastTurnIdx, loreEntries, cards, persona);
+              autoCardPatch = autoRegisterCardsFromState(st, cards, persona, null, loreEntries, ed, cfg);
               return;
             }
             timelineOp(st, ed, { kind, key, name: targetName, patch: { [field]: value } }, st.meta.lastTurnIdx, loreEntries, cards, persona);
           });
+          if (autoCardPatch) await saveCards(scopeId, autoCardPatch);
           return { ok: true };
         }
         case 'ec-gauge-create': {
@@ -6800,9 +7928,11 @@
         case 'ec-body-save': {
           const illnesses = Object.keys(BODY_STATE_ILLNESS).filter(k => payload[`f_ill_${k}`] === true || payload[`f_ill_${k}`] === 'true');
           const patch = { illnesses, injuries: linesOf(payload.f_injuries), symptoms: listOf(payload.f_symptoms), contraception: textOf(payload.f_contra || '') };
+          if (payload.f_irregular !== undefined) patch.irregular = payload.f_irregular === true || payload.f_irregular === 'true';
+          const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex()]);
           await mutateEdits(scopeId, (st, ed) => {
             const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
-            timelineOp(st, ed, { kind: 'body', key, name: targetName, patch }, st.meta.lastTurnIdx);
+            timelineOp(st, ed, { kind: 'body', key, name: targetName, patch }, st.meta.lastTurnIdx, loreEntries, cards, persona);
           });
           ui.editing = '';
           return { ok: true, toast: '🩺 몸 상태를 저장했습니다.' };
@@ -6821,6 +7951,12 @@
           if (list.length >= 24) return { ok: false, refresh: false, toast: '⚠️ 카드가 너무 많습니다 (최대 24장).' };
           list.push(cat === 'bondCards' ? { from: '@persona', to: name, stage: 'aware', tone: '', tones: '', limits: '', notes: '' } : (cat === 'npcDispositions' ? { name, level: 'acquaintance', note: '' } : { name }));
           await saveCards(scopeId, { [cat]: list });
+          const clearSet = new Set([`deleted:${cat}:${key}`, ...(cat === 'bondCards' ? [`prop:${key}`] : [])]);
+          await mutate(scopeId, (st) => {
+            if (st.reader?.gauges) {
+              st.reader.gauges.dismissedProposals = ensureArray(st.reader.gauges.dismissedProposals).filter(id => !clearSet.has(id));
+            }
+          });
           ui.editing = `card:${cat}:${list.length - 1}`;
           return { ok: true };
         }
@@ -6831,6 +7967,7 @@
           const list = ensureArray(cur[cat]).slice();
           if (!cat || !list[idx]) return { ok: false, toast: '⚠️ 카드를 찾지 못했습니다.' };
           const next = { ...list[idx] };
+          delete next.auto;
           CARD_TYPES[cat].fields.forEach(([field, , type]) => {
             if (payload[`f_card_${field}`] === undefined) return;
             const v = textOf(payload[`f_card_${field}`]);
@@ -6838,6 +7975,31 @@
           });
           list[idx] = next;
           await saveCards(scopeId, { [cat]: list });
+          if (cat === 'bodyCards' && (next.cycleLengthDays != null || next.periodDurationDays != null || next.cycleRegularity !== undefined)) {
+            const loreEntries = await loadLoreIndex();
+            await mutate(scopeId, (st) => {
+              const bKey = readerKeyOf(st.reader?.gauges?.body, next.name);
+              const bRow = st.reader?.gauges?.body?.[bKey];
+              if (bRow?.cycle) {
+                const irreg = next.cycleRegularity === 'irregular' ? true : (next.cycleRegularity === 'regular' ? false : Boolean(bRow.cycle.irregular));
+                const baseLen = clamp(next.cycleLengthDays, 21, 40, bRow.cycle.baseCycleLength || bRow.cycle.cycleLength || 28);
+                const cLen = irreg
+                  ? (bRow.cycle.irregular && bRow.cycle.cycleLength >= 21 && bRow.cycle.cycleLength <= 48
+                    ? bRow.cycle.cycleLength
+                    : computeIrregularCycleLength(baseLen, scopeId, bKey, bRow.cycle.cycleIndex || 0))
+                  : baseLen;
+                const pDur = clamp(next.periodDurationDays, 3, 8, bRow.cycle.periodDuration || 5);
+                syncCycleAndPeriod(bRow, clamp(bRow.cycle.cycleDay || 1, 1, cLen, 1), cLen, pDur, bRow.cycle.special || '', bRow.cycle.lastStoryDay ?? 0, Boolean(bRow.cycle.seeded), {
+                  irregular: irreg,
+                  baseCycleLength: baseLen,
+                  cycleIndex: bRow.cycle.cycleIndex || 0,
+                  irregularReason: irreg ? '체질 카드' : ''
+                });
+                refreshEntityBehaviorAndImpulse(st, next.name, loreEntries, { ...cur, [cat]: list }, persona, st.meta.lastTurnIdx);
+                refreshReadingsFor(st, 'body', next.name, entityKey(next.name), persona);
+              }
+            });
+          }
           ui.editing = '';
           return { ok: true, toast: `🗂 ${CARD_TYPES[cat].label} 저장` };
         }
@@ -6847,8 +8009,17 @@
           const cur = await loadCards(scopeId);
           const list = ensureArray(cur[cat]).slice();
           if (!cat || !list[idx]) return { ok: false, toast: '⚠️ 카드를 찾지 못했습니다.' };
+          const delKey = entityKey(list[idx]?.[CARD_TYPES[cat].nameField]);
           list.splice(idx, 1);
           await saveCards(scopeId, { [cat]: list });
+          if (delKey) {
+            await mutate(scopeId, (st) => {
+              if (!st.reader) st.reader = DEFAULT_READER_STATE();
+              if (!st.reader.gauges) st.reader.gauges = DEFAULT_READER_STATE().gauges;
+              const addIds = [`deleted:${cat}:${delKey}`, ...(cat === 'bondCards' ? [`prop:${delKey}`] : [])];
+              st.reader.gauges.dismissedProposals = uniqueTexts([...ensureArray(st.reader.gauges.dismissedProposals), ...addIds], 48);
+            });
+          }
           ui.confirm = '';
           ui.editing = '';
           return { ok: true, toast: `🗑 ${CARD_TYPES[cat].label} 삭제` };
@@ -6946,16 +8117,35 @@
         const scopeHint = textOf(turnContext?.scope?.personaName || '');
         const [{ st, edits, persona }, cards] = await Promise.all([viewOf(scopeId, scopeHint), loadCards(scopeId)]);
         const out = [];
+        const totalBudget = Number(turnContext?.budgetChars || 0);
+        let usedChars = 0;
+        let liveIntimacyKeys = [];
         if (cfg.promptInjection !== false) {
-          const blocks = buildPromptBlocks(st, cfg, turnContext?.userText || '', edits, persona, cards, Number(turnContext?.budgetChars || 0));
-          if (blocks.archive) out.push({ id: `${PLUGIN_ID}:archive`, tier: 'archive', label: 'entityCoreArchive', priority: 'required', relevance: 0.9, weightBoost: 0.1, clipped: Boolean(blocks.clipped), text: blocks.archive });
-          if (blocks.live) out.push({ id: `${PLUGIN_ID}:live`, tier: 'live', label: 'entityCoreLive', priority: 'required', relevance: 0.86, weightBoost: 0.08, clipped: Boolean(blocks.clipped), text: blocks.live });
+          const coreBudget = totalBudget > 0 ? Math.max(800, Math.floor(totalBudget * (cfg.readerEnabled !== false ? 0.72 : 1))) : 0;
+          const blocks = buildPromptBlocks(st, cfg, turnContext?.userText || '', edits, persona, cards, coreBudget);
+          liveIntimacyKeys = blocks.liveIntimacyKeys || [];
+          if (blocks.archive) {
+            out.push({ id: `${PLUGIN_ID}:archive`, tier: 'archive', label: 'entityCoreArchive', priority: 'required', relevance: 0.9, weightBoost: 0.1, clipped: Boolean(blocks.clipped), text: blocks.archive });
+            usedChars += blocks.archive.length;
+          }
+          if (blocks.live) {
+            out.push({ id: `${PLUGIN_ID}:live`, tier: 'live', label: 'entityCoreLive', priority: 'required', relevance: 0.86, weightBoost: 0.08, clipped: Boolean(blocks.clipped), text: blocks.live });
+            usedChars += blocks.live.length;
+          }
         }
         if (cfg.readerEnabled !== false) {
-          const cardsText = buildCardsArchivePromptText(cards);
-          if (cardsText) out.push({ id: `${PLUGIN_ID}:cards`, tier: 'archive', label: 'entityCoreCards', priority: 'optional', relevance: 0.62, text: cardsText });
-          const readingsText = buildReadingsLivePromptText(st.reader?.readings, st.reader?.lastTurnIdx || 0);
-          if (readingsText) out.push({ id: `${PLUGIN_ID}:readings`, tier: 'live', label: 'entityCoreReadings', priority: 'optional', relevance: 0.78, text: readingsText });
+          const remainingAfterCore = totalBudget > 0 ? Math.max(320, totalBudget - usedChars) : 0;
+          const readingsBudget = totalBudget > 0 ? Math.max(320, Math.floor(remainingAfterCore * 0.78)) : 0;
+          const readingsRes = buildReadingsLivePromptTextInfo(st.reader?.readings, st.reader?.lastTurnIdx || 0, readingsBudget, { skipIntimacyPersons: liveIntimacyKeys });
+          if (readingsRes.text) {
+            out.push({ id: `${PLUGIN_ID}:readings`, tier: 'live', label: 'entityCoreReadings', priority: 'conditional', relevance: 0.78, clipped: Boolean(readingsRes.clipped), text: readingsRes.text });
+            usedChars += readingsRes.text.length;
+          }
+          const cardsBudget = totalBudget > 0 ? Math.max(200, totalBudget - usedChars) : 0;
+          const cardsRes = buildCardsArchivePromptTextInfo(cards, cardsBudget, st, edits, persona);
+          if (cardsRes.text) {
+            out.push({ id: `${PLUGIN_ID}:cards`, tier: 'archive', label: 'entityCoreCards', priority: 'optional', relevance: 0.62, clipped: Boolean(cardsRes.clipped), text: cardsRes.text });
+          }
         }
         return out;
       },
