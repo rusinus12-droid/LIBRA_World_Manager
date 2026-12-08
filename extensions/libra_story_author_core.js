@@ -204,6 +204,7 @@
           let seq = 0;
           let connected = false;
           let registering = false;
+          let reRegisterWanted = false;
           let stopped = false;
           let hooks = null;
           let factoryDone = false;
@@ -603,13 +604,15 @@
                       if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
                   }
               };
-              const close = async () => {
+              const close = async (opts = {}) => {
                   const doc = getDoc();
                   doc?.getElementById?.(OVERLAY_ID)?.remove?.();
                   if (appState?.escHandler) { try { doc?.removeEventListener?.('keydown', appState.escHandler, true); } catch (_) {} }
                   try { appState?.unbindLive?.(); } catch (_) {}
                   appState = null;
-                  try { await api()?.hideContainer?.(); } catch (_) {}
+                  if (opts?.keepContainer !== true) {
+                      try { await api()?.hideContainer?.(); } catch (_) {}
+                  }
                   return true;
               };
               const render = async (preferredTab = '') => {
@@ -761,7 +764,8 @@
                       const view = appSpec.render ? (await appSpec.render(ctx)) || {} : {};
                       return { ok: true, headless: true, title: view.title || appSpec.title, tabs: (view.tabs || []).map(t => ({ id: t.id, label: t.label })) };
                   }
-                  doc.getElementById(OVERLAY_ID)?.remove?.();
+                  if (appState) await close({ keepContainer: true });
+                  else doc.getElementById(OVERLAY_ID)?.remove?.();
                   const el = doc.createElement('div');
                   el.id = OVERLAY_ID;
                   el.className = 'libra-ext-app-overlay';
@@ -1005,7 +1009,10 @@
                           flushQueue();
                           if (!factoryDone) {
                               // Re-register once the factory settles so the core learns the exact hooks and app.
-                              factoryPromise.then(() => rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {}));
+                              factoryPromise.then(() => {
+                                  if (stopped) return;
+                                  return rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {});
+                              });
                           }
                           return true;
                       } catch (err) {
@@ -1019,6 +1026,10 @@
                   return false;
               } finally {
                   registering = false;
+                  if (reRegisterWanted && !stopped) {
+                      reRegisterWanted = false;
+                      void register();
+                  }
               }
           };
 
@@ -1105,7 +1116,15 @@
                   pending.delete(String(message.id));
                   clearTimeout(p.timer);
                   if (message.ok) p.resolve(message.r);
-                  else p.reject(makeError(message.e?.message || 'remote error', message.e?.code || 'LINK_REMOTE_ERROR'));
+                  else {
+                      const errCode = message.e?.code || 'LINK_REMOTE_ERROR';
+                      if (errCode === 'LINK_NOT_REGISTERED' && !stopped) {
+                          setStatus(false);
+                          if (registering) reRegisterWanted = true;
+                          else void register();
+                      }
+                      p.reject(makeError(message.e?.message || 'remote error', errCode));
+                  }
                   return;
               }
               if (message.t === 'req') {
@@ -1118,7 +1137,11 @@
               if (message.t === 'evt') {
                   const ev = String(message.m || '');
                   const payload = Array.isArray(message.a) ? message.a[0] : null;
-                  if (ev === 'core.ready') { setStatus(false); void register(); }
+                  if (ev === 'core.ready') {
+                      setStatus(false);
+                      if (registering) reRegisterWanted = true;
+                      else void register();
+                  }
                   else if (ev === 'core.unload') setStatus(false);
                   else if (ev === 'enabled.changed') enabled = payload?.enabled !== false;
                   else if (ev === 'settings.changed' && payload?.values) settingsCache = payload.values;
@@ -1818,13 +1841,14 @@
     items.themes.forEach(item => upsertByLabel(ledger.themeMotifTrace, item, normalizeTheme, mergeTheme));
     ledger.stats.totalIngested += items.conflicts.length + items.consequences.length + items.payoffs.length + items.sceneDeltas.length + items.themes.length;
   };
-  // RESOLVED keys in a packet close matching threads.
+  // RESOLVED keys in a packet close matching threads (ignore 1-char tokens to prevent substring wipes).
   const applyResolvedKeys = (ledger, keys = [], turnIndex = 0) => {
-    const resolved = ensureArray(keys).map(normalizeKey).filter(Boolean);
+    const resolved = ensureArray(keys).map(normalizeKey).filter(r => r && r.length >= 2);
     if (!resolved.length) return 0;
     const hits = (label) => {
       const k = normalizeKey(label);
-      return Boolean(k) && resolved.some(r => k.includes(r) || r.includes(k));
+      if (!k || k.length < 2) return false;
+      return resolved.some(r => k === r || (r.length >= 3 && k.length >= 3 && (k.includes(r) || r.includes(k))));
     };
     let changed = 0;
     ledger.payoffTracker.forEach((p) => { if (p.status !== 'paid' && hits(p.label)) { p.status = 'paid'; p.lastTurnIndex = turnIndex; changed += 1; } });
@@ -1889,7 +1913,7 @@
         .sort((a, b) => Number(b.strength || 0) - Number(a.strength || 0)).slice(0, 2)
     };
   };
-  const LEDGER_COMPLETE_ENDING_RE = /(?:함|됨|임|음|중|전|후|예정|상태|약속|경계|발견|완료|확인|요구|거부|차이|관계|문제|상황|선택|결정|가능|불가|유지|취소|존재|진행|대기|시작|종료|추궁|설명|다짐|변화|발생|해소|증가|감소|압박|노출|숨김|침묵|회피|거절|수락|합의|충돌|긴장|안정|위기|기대|우려|공포|불안|분노|체념|경고|제한|차단|연결|분리|이탈|도착|복귀|접촉|중단|지속|반복|성공|실패)$/;
+  const LEDGER_COMPLETE_ENDING_RE = /(?:함|됨|임|음|중|전|후|예정|상태|약속|경계|발견|완료|확인|요구|거부|차이|관계|문제|상황|선택|결정|가능|불가|유지|취소|존재|진행|대기|시작|종료|추궁|설명|다짐|변화|발생|해소|증가|감소|압박|노출|숨김|침묵|회피|거절|수락|합의|충돌|긴장|안정|위기|기대|우려|공포|불안|분노|체념|경고|제한|차단|연결|분리|이탈|도착|복귀|접촉|중단|지속|반복|성공|실패|결과|효과|사과|부과|경과|통과|초과|성과|동의|회의|주의|정의|논의|의미|제의|항의|결의|선의|악의|호의|경의|예의|진의|이의|마을|겨울|가을|하늘|마음|대화|평화|신화|전화|강화|약화|완화|심화|악화|기억|비밀|이유|목표|계획|계약|규칙|조건|해결|준비)$/;
   const hasBrokenLedgerFragment = (text = '') => {
     const s = textOf(text);
     if (!s) return true;
@@ -2312,6 +2336,78 @@
     return { text: out.length > 1 ? out.join('\n') : '', clipped };
   };
 
+  const PUBLIC_LOC_RE = /카페|베이커리|빵집|식당|레스토랑|역|거리|길|공원|학교|대학|회사|사무실|마트|백화점|편의점|병원|도서관|서점|광장|로비|cafe|bakery|station|street|park|office|restaurant/i;
+  const PRIVATE_ANCHOR_RE = /(?:\d{3,4}호|현관문|엘리베이터|복도\s*센서등|안방|침실|오피스텔\s*(?:복도|현관|거실)|집\s*앞\s*복도)/i;
+  const GENERIC_LOC_MODIFIER_RE = /^(?:반대편|근처|주변|내부|앞|안|옆|쪽|근방|밖|건너편|맞은편|인근|부근|1층|2층)$/;
+  const ARRIVAL_BLOCK_RE = /(?:(?:도착|이동|출발|진입|넘어가|방문|접근|향하)[^.\n]{0,24}(?:금지|않|마|보류|건너뛰|미루|지연)|(?:건너뛰|미리\s*도착|곧바로\s*도착|즉시\s*이동)[^.\n]{0,24}(?:금지|않|마|피하)|(?:가지\s*않|넘어가지\s*않|도달하지\s*않))/i;
+  const isLocationTextStale = (texts = [], curLoc = '') => {
+    const loc = textOf(curLoc);
+    if (!loc) return false;
+    const list = ensureArray(texts).map(x => textOf(x)).filter(Boolean);
+    if (!list.length) return false;
+    const joined = list.join('\n');
+    if (PUBLIC_LOC_RE.test(loc) && !PRIVATE_ANCHOR_RE.test(loc) && PRIVATE_ANCHOR_RE.test(joined)) {
+      return true;
+    }
+    const stems = new Set();
+    for (const rawTok of loc.split(/[\s·,/()\-]+/)) {
+      const tok = rawTok.trim();
+      if (tok.length < 2 || GENERIC_LOC_MODIFIER_RE.test(tok)) continue;
+      stems.add(tok.toLowerCase());
+      if (tok.length >= 3 && /[역동구시점관]$/.test(tok)) {
+        const base = tok.slice(0, -1);
+        if (base.length >= 2) stems.add(base.toLowerCase());
+      }
+    }
+    if (!stems.size) return false;
+    for (const item of list) {
+      for (const clause of item.split(/[.;\n]+/)) {
+        const c = clause.trim();
+        if (!c || !ARRIVAL_BLOCK_RE.test(c)) continue;
+        const lower = c.toLowerCase();
+        for (const stem of stems) {
+          if (lower.includes(stem)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const parseClockMin = (raw = '') => {
+    const m = String(raw || '').match(/(?:^|\D)(\d{1,2}):(\d{2})(?!\d)/);
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+    return h * 60 + min;
+  };
+  const isTimeTextStale = (texts = [], curTime = '') => {
+    const curMod = parseClockMin(curTime);
+    if (curMod === null) return false;
+    const list = ensureArray(texts).map(x => textOf(x)).filter(Boolean);
+    if (!list.length) return false;
+    const mods = [];
+    const anchorRe = /(\d{1,2}):(\d{2})(?:\s*[~-]\s*(\d{1,2}):(\d{2}))?/g;
+    for (const item of list) {
+      let m;
+      anchorRe.lastIndex = 0;
+      while ((m = anchorRe.exec(item)) !== null) {
+        const before = item.slice(Math.max(0, m.index - 20), m.index);
+        if (/(?:^|\b)(?:by|until|till|before|after|due|scheduled\s+for)\s*$/i.test(before)) continue;
+        const after = item.slice(m.index + m[0].length, m.index + m[0].length + 10);
+        if (/^\s*(?:까지|전까지|이후|부터|예정|약속|시한|마감)/.test(after)) continue;
+        const h = Number(m[3] ?? m[1]);
+        const min = Number(m[4] ?? m[2]);
+        if (h < 0 || h > 23 || min < 0 || min > 59) continue;
+        mods.push(h * 60 + min);
+      }
+    }
+    if (!mods.length) return false;
+    return mods.every((mod) => {
+      const elapsed = (curMod - mod + 1440) % 1440;
+      return elapsed >= 60 && elapsed <= 720;
+    });
+  };
+
   const formatPlanForPromptInfo = (author, settings, userText = '', maxChars = 0, lagInfo = null) => {
     const header = ['[Story Author Plan]'];
     const mode = String(settings.authorMode || 'proactive');
@@ -2323,11 +2419,25 @@
     }
     const isLagged = Boolean(lagInfo && lagInfo.curTurn > 0 && lagInfo.planTurn > 0 && lagInfo.curTurn > lagInfo.planTurn);
     const locChanged = Boolean(lagInfo?.planLoc && lagInfo?.curLoc && normalizeKey(lagInfo.planLoc) !== normalizeKey(lagInfo.curLoc));
-    const isSeverelyLagged = Boolean(isLagged && ((lagInfo.curTurn - lagInfo.planTurn) >= 2 || locChanged));
+    const planTexts = [
+      author.narrativeGoal,
+      ...ensureArray(author.nextBeats),
+      ...ensureArray(author.guardrails),
+      ...ensureArray(author.doNotResolveYet),
+      ...ensureArray(author.environmentPressures)
+    ];
+    const textLocStale = isLocationTextStale(planTexts, lagInfo?.curLoc || '');
+    const timeTextStale = isTimeTextStale(planTexts, lagInfo?.curTime || '');
+    const isSeverelyLagged = Boolean(locChanged || textLocStale || timeTextStale || (isLagged && (lagInfo.curTurn - lagInfo.planTurn) >= 2));
     const body = [];
     if (isSeverelyLagged) {
-      body.push(`Lag Notice (T${lagInfo.planTurn} -> T${lagInfo.curTurn}): Stale scene plan (${lagInfo.planLoc || 'earlier scene'} -> ${lagInfo.curLoc || 'current scene'}); use Current Arc as high-level reference only and do NOT enforce past-scene goals, guardrails, or locks.`);
+      const fromTurn = lagInfo?.planTurn || 0;
+      const toTurn = lagInfo?.curTurn || fromTurn;
+      const fromLoc = lagInfo?.planLoc || ((textLocStale || timeTextStale) ? 'prior scene' : 'earlier scene');
+      const toLoc = lagInfo?.curLoc || 'current scene';
+      body.push(`Lag Notice (T${fromTurn} -> T${toTurn}): Stale scene plan (${fromLoc} -> ${toLoc}); use Current Arc as high-level reference only and do NOT enforce past-scene goals, guardrails, or locks.`);
       if (author.currentArc) body.push(`Current Arc: ${author.currentArc}`);
+      if (author.primaryTension) body.push(`Primary Tension: ${author.primaryTension}`);
       if (author.focusCharacters.length) body.push(`Focus Characters: ${author.focusCharacters.join(', ')}`);
       if (author.scenePhase) body.push(`Scene Phase: ${author.scenePhase}`);
     } else {
@@ -2357,17 +2467,32 @@
     if (!director.sceneMandate && !director.requiredOutcomes.length) return { text: '', clipped: false };
     const isLagged = Boolean(lagInfo && lagInfo.curTurn > 0 && lagInfo.dirTurn > 0 && lagInfo.curTurn > lagInfo.dirTurn);
     const locChanged = Boolean(lagInfo?.dirLoc && lagInfo?.curLoc && normalizeKey(lagInfo.dirLoc) !== normalizeKey(lagInfo.curLoc));
-    const isSeverelyLagged = Boolean(isLagged && ((lagInfo.curTurn - lagInfo.dirTurn) >= 2 || locChanged));
-    const effectiveMode = isLagged && (director.executionMode === 'forceful' || director.executionMode === 'absolute')
+    const dirTexts = [
+      director.sceneMandate,
+      ...ensureArray(director.requiredOutcomes),
+      ...ensureArray(director.forbiddenMoves),
+      ...ensureArray(director.continuityLocks),
+      ...ensureArray(director.stagingInstructions),
+      ...ensureArray(director.pacingInstructions),
+      director.targetPacing
+    ];
+    const textLocStale = isLocationTextStale(dirTexts, lagInfo?.curLoc || '');
+    const timeTextStale = isTimeTextStale(dirTexts, lagInfo?.curTime || '');
+    const isSeverelyLagged = Boolean(locChanged || textLocStale || timeTextStale || (isLagged && (lagInfo.curTurn - lagInfo.dirTurn) >= 2));
+    const effectiveMode = (isLagged || isSeverelyLagged) && (director.executionMode === 'forceful' || director.executionMode === 'absolute')
       ? 'balanced'
       : director.executionMode;
-    const modeHeader = isLagged
+    const modeHeader = (isLagged || isSeverelyLagged)
       ? 'Apply balanced directorial guidance; this directive lags behind the latest turn, so avoid repeating beats already completed in visible recent chat.'
       : (DIRECTOR_MODE_TEXT[settings.directorMode] || DIRECTOR_MODE_TEXT.strong);
     const header = ['[Director]', modeHeader];
     const body = [];
     if (isSeverelyLagged) {
-      body.push(`Lag Notice (T${lagInfo.dirTurn} -> T${lagInfo.curTurn}): This directive was authored for an earlier turn/scene (${lagInfo.dirLoc || 'earlier scene'} -> ${lagInfo.curLoc || 'current scene'}); stale scene bans, pacing, and choreography are suppressed.`);
+      const fromTurn = lagInfo?.dirTurn || 0;
+      const toTurn = lagInfo?.curTurn || fromTurn;
+      const fromLoc = lagInfo?.dirLoc || ((textLocStale || timeTextStale) ? 'prior scene' : 'earlier scene');
+      const toLoc = lagInfo?.curLoc || 'current scene';
+      body.push(`Lag Notice (T${fromTurn} -> T${toTurn}): This directive was authored for an earlier turn/scene (${fromLoc} -> ${toLoc}); stale scene bans, pacing, and choreography are suppressed.`);
       if (director.focusCharacters.length) body.push(`Focus Characters: ${director.focusCharacters.join(', ')}`);
       if (effectiveMode) body.push(`Execution Mode: ${effectiveMode}`);
       if (director.pressureLevel) body.push(`Pressure Level: ${director.pressureLevel}`);
@@ -2650,8 +2775,8 @@ details.sa-more[open] summary::before{content:"▾ "}
       return items;
     };
 
-    // Rebuild the packet-derived ledger from the core's active turns (reroll, manual rebuild, cold start).
-    const rebuild = async (scopeId) => {
+    // Rebuild the packet-derived ledger from the core's active turns (reroll, manual rebuild, cold start, revert).
+    const rebuild = async (scopeId, opts = {}) => {
       const turns = await sdk.memory.getTurns({ scopeId, limit: 400 }).catch(() => []);
       const cfg = settings();
       return mutate(scopeId, (state) => {
@@ -2661,6 +2786,11 @@ details.sa-more[open] summary::before{content:"▾ "}
         state.meta.turnIds = {};
         state.meta.lastTurnIdx = 0;
         ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx).forEach(t => ingestTurn(state, t, cfg));
+        if (opts?.isRevert) {
+          const maxTurn = Number(state.meta.lastTurnIdx || 0);
+          if (Number(state.author?.lastPlanTurn || 0) > maxTurn) state.author = defaultAuthorState();
+          if (Number(state.director?.lastTurn || 0) > maxTurn) state.director = defaultDirectorState();
+        }
         extractAndApplyPlanner(state, cfg);
         applyMarks(state.ledger, state.marks);
         return { ok: true, scopeId, turns: ensureArray(turns).length };
@@ -2966,7 +3096,11 @@ details.sa-more[open] summary::before{content:"▾ "}
           }, personaName, payload.lang);
           state.author = normalizeAuthorState(cleanPlan);
         } else if (plan?.keep) {
-          state.author = normalizeAuthorState(sanitizePlanForNpcOnly({ ...state.author, planLoc: payload.location || state.author.planLoc || '', lastPlanTurn: payload.turnIdx }, personaName, payload.lang));
+          state.author = normalizeAuthorState(sanitizePlanForNpcOnly({
+            ...state.author,
+            planLoc: state.author.planLoc || payload.location || '',
+            lastPlanTurn: state.author.lastPlanTurn || payload.turnIdx
+          }, personaName, payload.lang));
         }
         if (directive) {
           const cleanDir = sanitizeDirectiveForNpcOnly({
@@ -3025,15 +3159,20 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (cfg.enabled === false) return { ok: true, skipped: 'disabled' };
       const scopeId = scopeOf({ scope });
       const view = turnViewOf(turn || {});
-      const state = await load(scopeId);
-      const knownId = state.meta.turnIds[String(view.turnIdx)];
-      if (knownId && view.id && knownId !== view.id) {
-        // Same turn index, different record: the turn was rerolled or edited. Re-derive from memory.
+      const outcome = await withLock(scopeId, async () => {
+        const st = await load(scopeId);
+        const knownId = st.meta.turnIds[String(view.turnIdx)];
+        if (knownId && view.id && knownId !== view.id) return 'rebuild';
+        if (knownId && knownId === view.id) return 'dup';
+        ingestTurn(st, view, cfg);
+        await persist(scopeId, st);
+        return 'ingested';
+      });
+      if (outcome === 'rebuild') {
+        // Same turn index, different record: the turn was rerolled or edited. Re-derive outside lock.
         await rebuild(scopeId);
-      } else if (!knownId || knownId !== view.id) {
-        await mutate(scopeId, (st) => { ingestTurn(st, view, cfg); });
       }
-      if (cfg.authorEnabled !== false || cfg.directorEnabled !== false) planQueue.schedule(scopeId);
+      if (outcome !== 'dup' && (cfg.authorEnabled !== false || cfg.directorEnabled !== false)) planQueue.schedule(scopeId);
       return { ok: true, scopeId, turnIdx: view.turnIdx };
     };
 
@@ -3356,7 +3495,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (cfg.enabled === false) return [];
         const scopeId = scopeOf(turnContext);
         const st = await load(scopeId);
-        const personaName = textOf(turnContext?.personaName || st.meta?.personaName || '') || (await resolveStoryPersonaName(null, turnContext));
+        const personaName = textOf(turnContext?.scope?.personaName || turnContext?.personaName || st.meta?.personaName || '') || (await resolveStoryPersonaName(null, turnContext));
         const safeAuthor = sanitizePlanForNpcOnly(st.author, personaName, st.meta?.lang || 'ko');
         const safeDirector = sanitizeDirectiveForNpcOnly(st.director, personaName, st.meta?.lang || 'ko');
         const out = [];
@@ -3369,9 +3508,11 @@ details.sa-more[open] summary::before{content:"▾ "}
         const dirTurn = Number(st.director?.lastTurn || st.meta?.lastTurnIdx || 0);
         const curTurn = Math.max(Number(turnContext?.turn || 0), Number(turnContext?.continuityState?.latestTurn || 0));
         const activeSceneLocMatch = /\[ACTIVE SCENE\]\s*\r?\n\[T\d+[^@\r\n]*@\s*([^\]\r\n]+)\]/i.exec(String(turnContext?.memory?.dynamicBlock || ''));
+        const activeSceneTimeMatch = /\[ACTIVE SCENE\]\s*\r?\n\[T\d+\s*·\s*(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}|\d{1,2}:\d{2})\s*@/i.exec(String(turnContext?.memory?.dynamicBlock || ''));
         const curLoc = textOf(turnContext?.lastSceneHead?.loc || turnContext?.continuityState?.narrative?.sceneLoc || activeSceneLocMatch?.[1] || turnContext?.location || '');
+        const curTime = textOf(turnContext?.lastSceneHead?.time || turnContext?.continuityState?.narrative?.sceneTime || activeSceneTimeMatch?.[1] || '');
         if (planActive) {
-          const planRes = formatPlanForPromptInfo(safeAuthor, cfg, turnContext?.userText, planBudget, { planTurn, curTurn, planLoc: safeAuthor.planLoc || '', curLoc });
+          const planRes = formatPlanForPromptInfo(safeAuthor, cfg, turnContext?.userText, planBudget, { planTurn, curTurn, planLoc: safeAuthor.planLoc || '', curLoc, curTime });
           if (planRes.text) {
             out.push({ id: `${PLUGIN_ID}:plan`, tier: 'live', label: 'storyAuthorPlan', priority: 'required', relevance: 0.84, weightBoost: 0.06, clipped: Boolean(planRes.clipped), text: planRes.text });
             usedByPlanAndDir += planRes.text.length;
@@ -3379,7 +3520,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         }
         if (dirActive) {
           const dirBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (planActive ? 0.42 : 0.72)) + Math.max(0, planBudget - usedByPlanAndDir)) : 0;
-          const dirRes = formatDirectorForPromptInfo(safeDirector, cfg, dirBudget, { dirTurn, curTurn, dirLoc: safeDirector.dirLoc || '', curLoc });
+          const dirRes = formatDirectorForPromptInfo(safeDirector, cfg, dirBudget, { dirTurn, curTurn, dirLoc: safeDirector.dirLoc || '', curLoc, curTime });
           if (dirRes.text) {
             out.push({ id: `${PLUGIN_ID}:director`, tier: 'live', label: 'storyDirector', priority: 'required', relevance: 0.82, weightBoost: 0.06, clipped: Boolean(dirRes.clipped), text: dirRes.text });
             usedByPlanAndDir += dirRes.text.length;
@@ -3425,7 +3566,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       },
       onColdStart: (payload = {}) => rebuild(scopeOf(payload)),
       onReanalyze: (payload = {}) => rebuild(scopeOf(payload)),
-      onTurnReverted: (payload = {}) => rebuild(scopeOf(payload)),
+      onTurnReverted: (payload = {}) => rebuild(scopeOf(payload), { isRevert: true }),
       onChatBranched: ({ scopeId } = {}) => { if (scopeId) cache.delete(String(scopeId)); },
       onChatCopied: ({ scopeId } = {}) => { if (scopeId) cache.delete(String(scopeId)); },
       selfCheck,

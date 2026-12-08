@@ -204,6 +204,7 @@
           let seq = 0;
           let connected = false;
           let registering = false;
+          let reRegisterWanted = false;
           let stopped = false;
           let hooks = null;
           let factoryDone = false;
@@ -603,13 +604,15 @@
                       if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
                   }
               };
-              const close = async () => {
+              const close = async (opts = {}) => {
                   const doc = getDoc();
                   doc?.getElementById?.(OVERLAY_ID)?.remove?.();
                   if (appState?.escHandler) { try { doc?.removeEventListener?.('keydown', appState.escHandler, true); } catch (_) {} }
                   try { appState?.unbindLive?.(); } catch (_) {}
                   appState = null;
-                  try { await api()?.hideContainer?.(); } catch (_) {}
+                  if (opts?.keepContainer !== true) {
+                      try { await api()?.hideContainer?.(); } catch (_) {}
+                  }
                   return true;
               };
               const render = async (preferredTab = '') => {
@@ -761,7 +764,8 @@
                       const view = appSpec.render ? (await appSpec.render(ctx)) || {} : {};
                       return { ok: true, headless: true, title: view.title || appSpec.title, tabs: (view.tabs || []).map(t => ({ id: t.id, label: t.label })) };
                   }
-                  doc.getElementById(OVERLAY_ID)?.remove?.();
+                  if (appState) await close({ keepContainer: true });
+                  else doc.getElementById(OVERLAY_ID)?.remove?.();
                   const el = doc.createElement('div');
                   el.id = OVERLAY_ID;
                   el.className = 'libra-ext-app-overlay';
@@ -1005,7 +1009,10 @@
                           flushQueue();
                           if (!factoryDone) {
                               // Re-register once the factory settles so the core learns the exact hooks and app.
-                              factoryPromise.then(() => rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {}));
+                              factoryPromise.then(() => {
+                                  if (stopped) return;
+                                  return rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {});
+                              });
                           }
                           return true;
                       } catch (err) {
@@ -1019,6 +1026,10 @@
                   return false;
               } finally {
                   registering = false;
+                  if (reRegisterWanted && !stopped) {
+                      reRegisterWanted = false;
+                      void register();
+                  }
               }
           };
 
@@ -1105,7 +1116,15 @@
                   pending.delete(String(message.id));
                   clearTimeout(p.timer);
                   if (message.ok) p.resolve(message.r);
-                  else p.reject(makeError(message.e?.message || 'remote error', message.e?.code || 'LINK_REMOTE_ERROR'));
+                  else {
+                      const errCode = message.e?.code || 'LINK_REMOTE_ERROR';
+                      if (errCode === 'LINK_NOT_REGISTERED' && !stopped) {
+                          setStatus(false);
+                          if (registering) reRegisterWanted = true;
+                          else void register();
+                      }
+                      p.reject(makeError(message.e?.message || 'remote error', errCode));
+                  }
                   return;
               }
               if (message.t === 'req') {
@@ -1118,7 +1137,11 @@
               if (message.t === 'evt') {
                   const ev = String(message.m || '');
                   const payload = Array.isArray(message.a) ? message.a[0] : null;
-                  if (ev === 'core.ready') { setStatus(false); void register(); }
+                  if (ev === 'core.ready') {
+                      setStatus(false);
+                      if (registering) reRegisterWanted = true;
+                      else void register();
+                  }
                   else if (ev === 'core.unload') setStatus(false);
                   else if (ev === 'enabled.changed') enabled = payload?.enabled !== false;
                   else if (ev === 'settings.changed' && payload?.values) settingsCache = payload.values;
@@ -1373,7 +1396,7 @@
         text = typeof res === 'string' ? res.trim() : String(res?.text || res?.content || '').trim();
       } catch (_) {}
 
-      if (!text || text === 'OK' || text === 'OK_AUX_MODEL') {
+      if (!text) {
         if (mode === 'auto') throw new Error('AI가 초안을 쓰지 못했습니다. LIBRA 본체의 AI 연결을 확인하거나 짧은 메모를 적어 주세요.');
         source = 'fallback';
         text = pov === '3rd' ? `{{user}}은(는) ${note}` : note;

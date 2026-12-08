@@ -204,6 +204,7 @@
           let seq = 0;
           let connected = false;
           let registering = false;
+          let reRegisterWanted = false;
           let stopped = false;
           let hooks = null;
           let factoryDone = false;
@@ -603,13 +604,15 @@
                       if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
                   }
               };
-              const close = async () => {
+              const close = async (opts = {}) => {
                   const doc = getDoc();
                   doc?.getElementById?.(OVERLAY_ID)?.remove?.();
                   if (appState?.escHandler) { try { doc?.removeEventListener?.('keydown', appState.escHandler, true); } catch (_) {} }
                   try { appState?.unbindLive?.(); } catch (_) {}
                   appState = null;
-                  try { await api()?.hideContainer?.(); } catch (_) {}
+                  if (opts?.keepContainer !== true) {
+                      try { await api()?.hideContainer?.(); } catch (_) {}
+                  }
                   return true;
               };
               const render = async (preferredTab = '') => {
@@ -761,7 +764,8 @@
                       const view = appSpec.render ? (await appSpec.render(ctx)) || {} : {};
                       return { ok: true, headless: true, title: view.title || appSpec.title, tabs: (view.tabs || []).map(t => ({ id: t.id, label: t.label })) };
                   }
-                  doc.getElementById(OVERLAY_ID)?.remove?.();
+                  if (appState) await close({ keepContainer: true });
+                  else doc.getElementById(OVERLAY_ID)?.remove?.();
                   const el = doc.createElement('div');
                   el.id = OVERLAY_ID;
                   el.className = 'libra-ext-app-overlay';
@@ -1005,7 +1009,10 @@
                           flushQueue();
                           if (!factoryDone) {
                               // Re-register once the factory settles so the core learns the exact hooks and app.
-                              factoryPromise.then(() => rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {}));
+                              factoryPromise.then(() => {
+                                  if (stopped) return;
+                                  return rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {});
+                              });
                           }
                           return true;
                       } catch (err) {
@@ -1019,6 +1026,10 @@
                   return false;
               } finally {
                   registering = false;
+                  if (reRegisterWanted && !stopped) {
+                      reRegisterWanted = false;
+                      void register();
+                  }
               }
           };
 
@@ -1105,7 +1116,15 @@
                   pending.delete(String(message.id));
                   clearTimeout(p.timer);
                   if (message.ok) p.resolve(message.r);
-                  else p.reject(makeError(message.e?.message || 'remote error', message.e?.code || 'LINK_REMOTE_ERROR'));
+                  else {
+                      const errCode = message.e?.code || 'LINK_REMOTE_ERROR';
+                      if (errCode === 'LINK_NOT_REGISTERED' && !stopped) {
+                          setStatus(false);
+                          if (registering) reRegisterWanted = true;
+                          else void register();
+                      }
+                      p.reject(makeError(message.e?.message || 'remote error', errCode));
+                  }
                   return;
               }
               if (message.t === 'req') {
@@ -1118,7 +1137,11 @@
               if (message.t === 'evt') {
                   const ev = String(message.m || '');
                   const payload = Array.isArray(message.a) ? message.a[0] : null;
-                  if (ev === 'core.ready') { setStatus(false); void register(); }
+                  if (ev === 'core.ready') {
+                      setStatus(false);
+                      if (registering) reRegisterWanted = true;
+                      else void register();
+                  }
                   else if (ev === 'core.unload') setStatus(false);
                   else if (ev === 'enabled.changed') enabled = payload?.enabled !== false;
                   else if (ev === 'settings.changed' && payload?.values) settingsCache = payload.values;
@@ -1351,7 +1374,7 @@
       const lower = s.toLowerCase();
       if (FISH_S1_ALIASES[lower]) return FISH_S1_ALIASES[lower];
       if (FISH_S1_TAGS.has(lower)) return lower;
-      return lower;
+      return '';
     }
     return s;
   };
@@ -1953,14 +1976,29 @@
     };
 
     // ── Binary Fetch & Audio Synthesis (ported from RisuStand tts_provider.rs) ──
-    const hostFetch = async (url, init = {}) => {
+    const hostFetch = async (url, init = {}, timeoutMs = 0) => {
       const api = getHostApi();
       const safeInit = { ...init };
       delete safeInit.signal;
-      if (typeof api?.nativeFetch === 'function') return api.nativeFetch(url, safeInit);
-      if (typeof api?.risuFetch === 'function') return api.risuFetch(url, safeInit);
-      if (typeof fetch === 'function') return fetch(url, safeInit);
-      throw new Error('네트워크 fetch API를 사용할 수 없습니다.');
+      const runFetch = () => {
+        if (typeof api?.nativeFetch === 'function') return api.nativeFetch(url, safeInit);
+        if (typeof api?.risuFetch === 'function') return api.risuFetch(url, safeInit);
+        if (typeof fetch === 'function') return fetch(url, safeInit);
+        return Promise.reject(new Error('네트워크 fetch API를 사용할 수 없습니다.'));
+      };
+      const ms = Math.max(0, Number(timeoutMs || 0));
+      if (!ms) return runFetch();
+      let timer = null;
+      try {
+        return await Promise.race([
+          runFetch(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`TTS 요청 시간 초과 (${ms}ms)`)), ms);
+          })
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     };
 
     const readResponseBytes = async (resp) => {
@@ -2063,7 +2101,7 @@
         };
       }
 
-      const resp = await hostFetch(endpoint, { method: 'POST', headers, body: JSON.stringify(payload) });
+      const resp = await hostFetch(endpoint, { method: 'POST', headers, body: JSON.stringify(payload) }, vcfg.timeoutMs);
       const ct = typeof resp.headers?.get === 'function' ? String(resp.headers.get('content-type') || '') : '';
       if (!resp.ok) {
         const errText = typeof resp.text === 'function' ? await resp.text().catch(() => '') : '';
@@ -2105,8 +2143,9 @@
       const { origin, v1Base } = deriveEndpointRoots(endpoint);
       const hdrs = vcfg.apiKey ? { Authorization: `Bearer ${vcfg.apiKey}` } : {};
 
+      const discTimeoutMs = Math.min(15000, Math.max(2000, Number(vcfg.timeoutMs || 15000)));
       if (prov === 'fish_local') {
-        const tryGet = async (u) => { try { const r = await hostFetch(u, { method: 'GET', headers: hdrs }); return r.ok ? r : null; } catch (_) { return null; } };
+        const tryGet = async (u) => { try { const r = await hostFetch(u, { method: 'GET', headers: hdrs }, discTimeoutMs); return r.ok ? r : null; } catch (_) { return null; } };
         const [hRes, dRes, rRes] = await Promise.all([tryGet(`${origin}/v1/health`), tryGet(`${origin}/v1/tts/defaults`), tryGet(`${origin}/v1/references/list`)]);
         let family = '';
         if (dRes) {
@@ -2124,7 +2163,7 @@
         const voices = [];
         if (vcfg.apiKey) {
           try {
-            const r = await hostFetch('https://api.fish.audio/model?self=true&page_size=20', { method: 'GET', headers: hdrs });
+            const r = await hostFetch('https://api.fish.audio/model?self=true&page_size=20', { method: 'GET', headers: hdrs }, discTimeoutMs);
             if (r.ok) {
               const j = await r.json();
               const arr = Array.isArray(j?.items) ? j.items : (Array.isArray(j) ? j : []);
@@ -2143,7 +2182,7 @@
       const voices = prov === 'openai_compat_cloud' ? OPENAI_BUILTIN_VOICES.map(v => ({ ...v, group: 'openai' })) : QWEN_BUILTIN_VOICES.map(v => ({ ...v, group: 'qwen' }));
       let healthy = false;
       try {
-        const mr = await hostFetch(`${v1Base}/models`, { method: 'GET', headers: oaHdr });
+        const mr = await hostFetch(`${v1Base}/models`, { method: 'GET', headers: oaHdr }, discTimeoutMs);
         if (mr.ok) {
           healthy = true;
           const mj = await mr.json().catch(() => null);
@@ -2153,7 +2192,7 @@
       } catch (_) {}
       if (prov === 'openai_compat_local') {
         try {
-          const vr = await hostFetch(`${v1Base}/audio/voices`, { method: 'GET', headers: oaHdr });
+          const vr = await hostFetch(`${v1Base}/audio/voices`, { method: 'GET', headers: oaHdr }, discTimeoutMs);
           if (vr.ok) {
             const vj = await vr.json().catch(() => null);
             const arr = Array.isArray(vj?.voices) ? vj.voices : (Array.isArray(vj) ? vj : []);
@@ -2260,7 +2299,13 @@
       try { globalThis?.speechSynthesis?.resume?.(); } catch (_) {}
       try {
         const p = currentAudioEl?.play?.();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            if (!playbackState.paused) {
+              try { currentAudioFinish?.(false); } catch (_) {}
+            }
+          });
+        }
       } catch (_) {}
       releasePauseWaiters();
       notifyPlayback();
@@ -2452,6 +2497,7 @@
         { kind: 'dialogue', speaker, emotion: '보통', text },
         { ...sampleOpts, scopeId, voiceId: rawVoice, speed, cfg: vcfg }
       );
+      if (stopped) return { ok: false, reason: 'stopped' };
       if (res?.ok) {
         if (playbackState.active || playbackState.preparing) stopPlayback();
         void playAudioBytes(res.bytes, res.mime);

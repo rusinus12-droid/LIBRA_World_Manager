@@ -26,7 +26,6 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 |---|---|
 | `LIBRA_World_Manager.js` | 본체 플러그인 (`//@name libra_world_manager`) |
 | `extensions/*.js` | LibraLink 확장 플러그인 (설치 가능) |
-| `extensions/migrating/*.js` | v3 서브 플러그인 원본 (참고용 보관). 설치 목록에는 `extensions/`의 LibraLink 이식본이 올라감 |
 | `registry.json` | "처음 시작하기"와 허브가 읽는 확장 카탈로그 |
 | `sdk/libra-link.js` | LibraLink SDK 원본 (확장 파일에 그대로 내장됨) |
 | `tools/sync-sdk.cjs` | SDK를 확장 파일들에 동기화하는 도구 |

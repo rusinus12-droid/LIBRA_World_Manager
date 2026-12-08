@@ -204,6 +204,7 @@
           let seq = 0;
           let connected = false;
           let registering = false;
+          let reRegisterWanted = false;
           let stopped = false;
           let hooks = null;
           let factoryDone = false;
@@ -603,13 +604,15 @@
                       if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
                   }
               };
-              const close = async () => {
+              const close = async (opts = {}) => {
                   const doc = getDoc();
                   doc?.getElementById?.(OVERLAY_ID)?.remove?.();
                   if (appState?.escHandler) { try { doc?.removeEventListener?.('keydown', appState.escHandler, true); } catch (_) {} }
                   try { appState?.unbindLive?.(); } catch (_) {}
                   appState = null;
-                  try { await api()?.hideContainer?.(); } catch (_) {}
+                  if (opts?.keepContainer !== true) {
+                      try { await api()?.hideContainer?.(); } catch (_) {}
+                  }
                   return true;
               };
               const render = async (preferredTab = '') => {
@@ -761,7 +764,8 @@
                       const view = appSpec.render ? (await appSpec.render(ctx)) || {} : {};
                       return { ok: true, headless: true, title: view.title || appSpec.title, tabs: (view.tabs || []).map(t => ({ id: t.id, label: t.label })) };
                   }
-                  doc.getElementById(OVERLAY_ID)?.remove?.();
+                  if (appState) await close({ keepContainer: true });
+                  else doc.getElementById(OVERLAY_ID)?.remove?.();
                   const el = doc.createElement('div');
                   el.id = OVERLAY_ID;
                   el.className = 'libra-ext-app-overlay';
@@ -1005,7 +1009,10 @@
                           flushQueue();
                           if (!factoryDone) {
                               // Re-register once the factory settles so the core learns the exact hooks and app.
-                              factoryPromise.then(() => rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {}));
+                              factoryPromise.then(() => {
+                                  if (stopped) return;
+                                  return rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {});
+                              });
                           }
                           return true;
                       } catch (err) {
@@ -1019,6 +1026,10 @@
                   return false;
               } finally {
                   registering = false;
+                  if (reRegisterWanted && !stopped) {
+                      reRegisterWanted = false;
+                      void register();
+                  }
               }
           };
 
@@ -1105,7 +1116,15 @@
                   pending.delete(String(message.id));
                   clearTimeout(p.timer);
                   if (message.ok) p.resolve(message.r);
-                  else p.reject(makeError(message.e?.message || 'remote error', message.e?.code || 'LINK_REMOTE_ERROR'));
+                  else {
+                      const errCode = message.e?.code || 'LINK_REMOTE_ERROR';
+                      if (errCode === 'LINK_NOT_REGISTERED' && !stopped) {
+                          setStatus(false);
+                          if (registering) reRegisterWanted = true;
+                          else void register();
+                      }
+                      p.reject(makeError(message.e?.message || 'remote error', errCode));
+                  }
                   return;
               }
               if (message.t === 'req') {
@@ -1118,7 +1137,11 @@
               if (message.t === 'evt') {
                   const ev = String(message.m || '');
                   const payload = Array.isArray(message.a) ? message.a[0] : null;
-                  if (ev === 'core.ready') { setStatus(false); void register(); }
+                  if (ev === 'core.ready') {
+                      setStatus(false);
+                      if (registering) reRegisterWanted = true;
+                      else void register();
+                  }
                   else if (ev === 'core.unload') setStatus(false);
                   else if (ev === 'enabled.changed') enabled = payload?.enabled !== false;
                   else if (ev === 'settings.changed' && payload?.values) settingsCache = payload.values;
@@ -1222,7 +1245,7 @@
     storage: { scopeMode: 'per-chat', copyStrategy: 'auto-clone', maxChats: 24 }
   });
 
-  const RULE_RE = /(규칙|법칙|법|금지|불가|허용|반드시|항상|절대|제한|통제|봉쇄|계엄|통행금지|출입|제도|규율|규정|원칙|관습|전통|불문율|의무|처벌|벌금|허가|면허|자격|대가|제약|한계|부작용|체계|계급|신분|시스템|마법|마나|능력|저주|계약|금기|수\s?(?:있|없)(?:다|음|는|어|고|으)|cannot|can't|must|forbidden|banned|allowed|requires?|law|rule|only|never|always|everyone|nobody|no one|curfew|restricted|magic|system|taboo|contract|custom|tradition|penalt|permit|licen[cs]e)/i;
+  const RULE_RE = /(규칙|법칙|(?:법률|법규|규정|불문율|(?<![가-힣])법(?=[을를이가은는의에\s.,!?]|$))|금지|불가|허용|반드시|항상|절대|제한|계엄|통행금지|제도|규율|원칙|관습|전통|의무|처벌|벌금|허가|면허|자격|대가|제약|한계|부작용|체계|계급|신분|시스템|마법|마나|능력|저주|계약|금기|[가-힣]+야만\s|(?<![가-힣])수\s*없(?:다|음|는|어|고|으)|\b(?:cannot|can't|must|forbidden|banned|allowed|requires?|laws?|rules?|only|never|always|everyone|nobody|no\s+one|curfew|restricted|magic|system|taboo|contract|custom|tradition|penalt\w*|permit|licen[cs]e)\b)/i;
   // A subject that names a rule makes its line a rule even when the wording does not.
   const RULE_SUBJECT_RE = /(규칙|법칙|법률|금기|제도|체계|시스템|마법|세계관|관습|규정|\brules?\b|\blaws?\b|\bmagic\b|\bsystem\b|\bcustoms?\b)/i;
   // Kinds of environment change. A newer condition of the same kind at the same place replaces the older one.
@@ -1239,12 +1262,18 @@
   const CLOCK_QUIET_TURNS = 12;
   const CONDITIONS_PER_PLACE = 5;
   const FACTION_SUFFIX_RE = /(기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|경찰|군단|조직|교회|학회|상회|결사|위원회|평의회|의회|수도회|guild|order|clan|house|church|empire|kingdom|council|army|company|syndicate|cult|faction|corporation|corp)$/i;
-  const FACTION_SCAN_RE = /([\p{L}\p{N}]{1,12}(?:기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|군단|교회|학회|상회|결사|위원회|평의회|의회|수도회))/gu;
-  const DEADLINE_RE = /(자정|새벽|해질|해뜨|동틀|기한|마감|전까지|까지|이내|남았|남은 시간|카운트|deadline|before|until|by (?:dawn|dusk|midnight|noon|nightfall)|within|\d+\s*(?:일|시간|분|초|days?|hours?|minutes?))/i;
+  const FACTION_SCAN_RE = /([\p{L}\p{N}]{2,12}(?:기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|군단|조직|교회|학회|상회|결사|위원회|평의회|의회|수도회))/gu;
+  const FACTION_KO_STOP_RE = /^(?:우리|모든|그|이|저|새|한|두|어느|어떤|각|전|타|본|해당|다른|같은|많은|여러)(?:기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|경찰|군단|조직|교회|학회|상회|결사|위원회|평의회|의회|수도회)$/u;
+  const FACTION_SCAN_EN_RE = /\b([A-Z][A-Za-z'’-]{1,20}(?:\s+(?:of|the|and|[A-Z][A-Za-z'’-]{1,20})){0,2}\s+(?:Guild|Order|Clan|House|Church|Empire|Kingdom|Council|Army|Company|Syndicate|Cult|Faction|Corporation|League|Brotherhood|Academy|Republic))\b/g;
+  const FACTION_SCAN_EN_OF_RE = /\b((?:Order|House|Guild|Council|Church|Empire|Kingdom|League|Brotherhood|Academy|Republic)\s+of\s+(?:the\s+)?[A-Z][A-Za-z'’-]{1,20}(?:\s+[A-Z][A-Za-z'’-]{1,20})?)\b/g;
+  const FACTION_EN_STOP_RE = /^(?:the|a|an|our|all|every|some|any|no|this|that|new|old)\s+/i;
+  const DEADLINE_PAST_STRIP_RE = /(?:\b\d+\s*(?:days?|hours?|minutes?|seconds?|weeks?|months?|years?)\s+(?:ago|earlier|back)\b|\d+\s*(?:일|시간|분|초|주|달|년)\s*전(?![가-힣])|\b(?:met|seen|heard|known|been|done|happened|worked|lived|visited|came|went)\s+(?:(?:him|her|them|it|me|us|you|here|there)\s+)?before\b|(?:지금|여태|여태껏|아직|어제|여기|거기|저기)까지)/gi;
+  const DEADLINE_RE = /(?:마감|기한|시한|제한\s*시간|남은\s*시간|카운트다운|내일까지|오늘\s*밤까지|자정(?:\s*전|까지)|새벽(?:\s*전|까지)|동트기\s*전|해\s*뜨기\s*전|해\s*지기\s*전|\d+\s*(?:일|시간|분)\s*(?:이내|안에|내에|남았|남음|뒤|후)|(?:이내|까지|전까지)(?=\s|[.,!?]|$)|\b(?:deadline|countdown|time\s+limit|running\s+out\s+of\s+time|before\s+(?:dawn|dusk|midnight|noon|nightfall|sunrise|sunset|tomorrow|tonight|\d|the\s+\w+)|by\s+(?:dawn|dusk|midnight|noon|tomorrow|tonight|\d{1,2}:\d{2})|within\s+\d+\s*(?:days?|hours?|minutes?)|\d+\s*(?:days?|hours?|minutes?)\s*(?:left|remaining))\b)/i;
+  const hasDeadlineSignal = (text = '') => DEADLINE_RE.test(String(text || '').replace(DEADLINE_PAST_STRIP_RE, ' '));
   const GENRE_KEYWORDS = Object.freeze({
     fantasy: ['마법', '마나', '마력', '드래곤', '용족', '마법사', '엘프', '왕국', '기사단', '성기사', '마왕', '정령', '검술', '마법 주문', '주문 영창', '주문을 외', '던전', 'magic', 'dragon', 'elf', 'kingdom', 'knight', 'spell'],
     scifi: ['우주', '함선', '안드로이드', '사이버', '행성', '레이저', '로봇', '임플란트', 'spaceship', 'android', 'cyber', 'planet', 'robot', 'starship'],
-    horror: ['괴물', '시체', '저주', '유령', '악령', '비명', '공포', '피투성이', 'monster', 'corpse', 'curse', 'ghost', 'scream', 'haunted'],
+    horror: ['괴물', '시체', '저주', '유령', '악령', '좀비', '귀신', '피투성이', '공포영화', 'monster', 'corpse', 'curse', 'ghost', 'zombie', 'haunted'],
     mystery: ['단서', '범인', '사건', '수사', '탐정', '증거', '알리바이', '수수께끼', 'clue', 'culprit', 'case', 'detective', 'evidence', 'mystery'],
     romance: ['사랑', '고백', '키스', '설렘', '데이트', '연인', '포옹', 'love', 'confess', 'kiss', 'date', 'lover', 'embrace'],
     action: ['전투', '권총', '소총', '총성', '총알', '총기', '폭발', '추격', '격투', '칼날', '총격', 'battle', 'gun', 'explosion', 'chase', 'fight', 'blade'],
@@ -1254,6 +1283,7 @@
   const GENRE_DECAY = 0.9;
   const GENRE_MODEL_VERSION = 2;
   const GENRE_KW_VERSION = 3;
+  const GENRE_HORROR_KW_VERSION = 2;
   const MODE_LIMITS = Object.freeze({ light: 3, balanced: 6, heavy: 10 });
 
   const WORLD_ANALYSIS_SYSTEM = [
@@ -1496,7 +1526,7 @@
     clocks: [],
     events: [],
     timeline: { current: '', calendar: '', marks: [] },
-    genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, weights: {}, updatedTurn: 0 },
+    genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, horrorV: GENRE_HORROR_KW_VERSION, weights: {}, updatedTurn: 0 },
     codex: null,
     meta: { lastTurnIdx: 0, turnIds: {}, lastLoc: '', aiRuns: 0, lastAiTurn: 0, lastAiAt: 0, lastError: '' }
   });
@@ -1509,9 +1539,13 @@
     const rawGenre = obj(src.genre);
     const needsGenreMigration = Number(rawGenre.v || 0) < GENRE_MODEL_VERSION;
     const needsGenreKwCleanup = Number(rawGenre.kwV || 0) < GENRE_KW_VERSION;
-    const migratedWeights = needsGenreMigration ? {} : obj(rawGenre.weights);
+    const needsHorrorKwCleanup = Number(rawGenre.horrorV || 0) < GENRE_HORROR_KW_VERSION;
+    const migratedWeights = needsGenreMigration ? {} : { ...obj(rawGenre.weights) };
     if (!needsGenreMigration && needsGenreKwCleanup && migratedWeights.fantasy) {
       delete migratedWeights.fantasy;
+    }
+    if (!needsGenreMigration && needsHorrorKwCleanup && migratedWeights.horror) {
+      delete migratedWeights.horror;
     }
     const st = tidyWorld({
       ...base,
@@ -1523,7 +1557,7 @@
       clocks: ensureArray(src.clocks),
       events: ensureArray(src.events),
       timeline: { ...base.timeline, ...obj(src.timeline), marks: ensureArray(src.timeline?.marks) },
-      genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, weights: migratedWeights, updatedTurn: Number(rawGenre.updatedTurn || 0) },
+      genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, horrorV: GENRE_HORROR_KW_VERSION, weights: migratedWeights, updatedTurn: Number(rawGenre.updatedTurn || 0) },
       codex: src.codex && typeof src.codex === 'object' ? src.codex : null,
       meta: { ...base.meta, ...metaRest, turnIds: { ...obj(src.meta?.turnIds) } }
     });
@@ -1855,13 +1889,32 @@
     return state;
   };
   const scanFactions = (text = '') => {
+    const src = String(text || '');
     const out = [];
     let m;
     FACTION_SCAN_RE.lastIndex = 0;
-    while ((m = FACTION_SCAN_RE.exec(String(text || '')))) out.push(m[1]);
+    while ((m = FACTION_SCAN_RE.exec(src))) {
+      const name = textOf(m[1]);
+      if (name && !FACTION_KO_STOP_RE.test(name)) out.push(name);
+    }
+    FACTION_SCAN_EN_RE.lastIndex = 0;
+    while ((m = FACTION_SCAN_EN_RE.exec(src))) {
+      const name = textOf(m[1]).replace(/^(?:The|A|An)\s+/i, '');
+      if (name && !FACTION_EN_STOP_RE.test(m[1]) && /\s/.test(name)) out.push(name);
+    }
+    FACTION_SCAN_EN_OF_RE.lastIndex = 0;
+    while ((m = FACTION_SCAN_EN_OF_RE.exec(src))) {
+      const name = textOf(m[1]);
+      if (name) out.push(name);
+    }
     return uniqueTexts(out, 6);
   };
   const matchesGenreKw = (lowerText, kw) => {
+    if (kw === '마법') return /마법(?!\s*(?:처럼|같이|같은|같았|같다|같아))/.test(lowerText);
+    if (kw === 'magic') {
+      const stripped = lowerText.replace(/\b(?:like|as\s+if\s+by)\s+magic\b/g, ' ');
+      return /(?:^|[^a-z0-9_])magic(?:$|[^a-z0-9_])/.test(stripped);
+    }
     if (/^[a-z0-9_ ]+$/.test(kw)) {
       const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return new RegExp(`(?:^|[^a-z0-9_])${esc}(?:$|[^a-z0-9_])`).test(lowerText);
@@ -1889,7 +1942,9 @@
   const stableGenreLineOf = (state, limit = 3) => {
     const entries = Object.entries(state.genre.weights || {}).filter(([, w]) => Number(w) > 0).sort((a, b) => b[1] - a[1]);
     if (!entries.length) return '';
-    return entries.slice(0, limit).map(([g]) => g.replace(/_/g, ' ')).join(', ');
+    const topW = Number(entries[0][1] || 0);
+    const filtered = entries.filter(([, w], idx) => idx === 0 || (Number(w) >= 0.8 && Number(w) >= topW * 0.15));
+    return filtered.slice(0, limit).map(([g]) => g.replace(/_/g, ' ')).join(', ');
   };
 
   // Deterministic ingestion of one analyzed turn.
@@ -1953,7 +2008,7 @@
       const { key, text } = splitLine(item.key, item.text);
       const label = compactText(key || shortLabel(text), 80);
       const body = text && normalizeKey(text) !== normalizeKey(label) ? text : '';
-      if (!DEADLINE_RE.test(`${label} ${body}`)) return;
+      if (!hasDeadlineSignal(`${label} ${body}`)) return;
       raiseClock(state, label, body, locName, t);
     });
     p.resolved.forEach(key => resolveClocks(state, key, t));
@@ -2039,9 +2094,15 @@
     const out = new Set();
     for (const w of (String(text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])) {
       let s = w;
-      const m = /[가-힣]$/.test(s) ? s.match(PARTICLE_RE) : null;
+      const isHangul = /[가-힣]/.test(s);
+      const m = isHangul && /[가-힣]$/.test(s) ? s.match(PARTICLE_RE) : null;
       if (m && s.length - m[0].length >= 2) s = s.slice(0, -m[0].length);
-      if (s.length >= 2) out.add(s.slice(0, 2));
+      if (isHangul) {
+        if (s.length >= 2) out.add(s.slice(0, 2));
+      } else {
+        if (/^[a-z]{4,}$/.test(s)) s = s.replace(/(?:ing|ed|es|s)$/, '');
+        if (s.length >= 3) out.add(s);
+      }
     }
     return out;
   };
@@ -2358,8 +2419,8 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       return out;
     });
 
-    // Re-derive tracked state from the core's active turns; the AI codex survives.
-    const rebuild = async (scopeId) => {
+    // Re-derive tracked state from the core's active turns; the AI codex survives unless invalidated by a revert.
+    const rebuild = async (scopeId, opts = {}) => {
       const turns = await sdk.memory.getTurns({ scopeId, limit: 400 }).catch(() => []);
       const episodes = await sdk.memory.getEpisodes({ scopeId, limit: 64 }).catch(() => []);
       const cfg = settings();
@@ -2372,6 +2433,11 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
         state.codex = codex;
         ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx).forEach(t => ingestTurn(state, t, cfg));
         ensureArray(episodes).forEach(ep => ingestEpisode(state, ep, cfg));
+        if (opts?.isRevert && Number(meta.lastAiTurn || 0) > Number(state.meta.lastTurnIdx || 0)) {
+          state.codex = emptyState(scopeId).codex;
+          state.meta.lastAiTurn = 0;
+          state.meta.lastAiAt = 0;
+        }
         return { ok: true, scopeId, turns: ensureArray(turns).length, regions: Object.keys(state.regions).length };
       });
     };
@@ -2462,15 +2528,20 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       if (cfg.enabled === false) return { ok: true, skipped: 'disabled' };
       const scopeId = scopeOf({ scope });
       const view = turnViewOf(turn || {});
-      const state = await load(scopeId);
-      const knownId = state.meta.turnIds[String(view.turnIdx)];
-      if (knownId && view.id && knownId !== view.id) {
-        // Same turn index, different record: the turn was rerolled or edited. Re-derive from memory.
+      const outcome = await withLock(scopeId, async () => {
+        const st = await load(scopeId);
+        const knownId = st.meta.turnIds[String(view.turnIdx)];
+        if (knownId && view.id && knownId !== view.id) return 'rebuild';
+        if (knownId && knownId === view.id) return 'dup';
+        ingestTurn(st, view, cfg);
+        await persist(scopeId, st);
+        return 'ingested';
+      });
+      if (outcome === 'rebuild') {
+        // Same turn index, different record: the turn was rerolled or edited. Re-derive outside lock.
         await rebuild(scopeId);
-      } else if (!knownId || knownId !== view.id) {
-        await mutate(scopeId, (st) => { ingestTurn(st, view, cfg); });
       }
-      if (cfg.aiAnalysis === true) aiQueue.schedule(scopeId);
+      if (outcome !== 'dup' && cfg.aiAnalysis === true) aiQueue.schedule(scopeId);
       return { ok: true, scopeId, turnIdx: view.turnIdx };
     };
 
@@ -2851,7 +2922,7 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       },
       onColdStart: (payload = {}) => rebuild(scopeOf(payload)),
       onReanalyze: (payload = {}) => rebuild(scopeOf(payload)),
-      onTurnReverted: (payload = {}) => rebuild(scopeOf(payload)),
+      onTurnReverted: (payload = {}) => rebuild(scopeOf(payload), { isRevert: true }),
       onChatBranched: ({ scopeId } = {}) => { if (scopeId) cache.delete(String(scopeId)); },
       onChatCopied: ({ scopeId } = {}) => { if (scopeId) cache.delete(String(scopeId)); },
       selfCheck,

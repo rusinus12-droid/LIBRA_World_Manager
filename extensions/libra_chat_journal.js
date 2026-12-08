@@ -204,6 +204,7 @@
           let seq = 0;
           let connected = false;
           let registering = false;
+          let reRegisterWanted = false;
           let stopped = false;
           let hooks = null;
           let factoryDone = false;
@@ -603,13 +604,15 @@
                       if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
                   }
               };
-              const close = async () => {
+              const close = async (opts = {}) => {
                   const doc = getDoc();
                   doc?.getElementById?.(OVERLAY_ID)?.remove?.();
                   if (appState?.escHandler) { try { doc?.removeEventListener?.('keydown', appState.escHandler, true); } catch (_) {} }
                   try { appState?.unbindLive?.(); } catch (_) {}
                   appState = null;
-                  try { await api()?.hideContainer?.(); } catch (_) {}
+                  if (opts?.keepContainer !== true) {
+                      try { await api()?.hideContainer?.(); } catch (_) {}
+                  }
                   return true;
               };
               const render = async (preferredTab = '') => {
@@ -761,7 +764,8 @@
                       const view = appSpec.render ? (await appSpec.render(ctx)) || {} : {};
                       return { ok: true, headless: true, title: view.title || appSpec.title, tabs: (view.tabs || []).map(t => ({ id: t.id, label: t.label })) };
                   }
-                  doc.getElementById(OVERLAY_ID)?.remove?.();
+                  if (appState) await close({ keepContainer: true });
+                  else doc.getElementById(OVERLAY_ID)?.remove?.();
                   const el = doc.createElement('div');
                   el.id = OVERLAY_ID;
                   el.className = 'libra-ext-app-overlay';
@@ -1005,7 +1009,10 @@
                           flushQueue();
                           if (!factoryDone) {
                               // Re-register once the factory settles so the core learns the exact hooks and app.
-                              factoryPromise.then(() => rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {}));
+                              factoryPromise.then(() => {
+                                  if (stopped) return;
+                                  return rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {});
+                              });
                           }
                           return true;
                       } catch (err) {
@@ -1019,6 +1026,10 @@
                   return false;
               } finally {
                   registering = false;
+                  if (reRegisterWanted && !stopped) {
+                      reRegisterWanted = false;
+                      void register();
+                  }
               }
           };
 
@@ -1105,7 +1116,15 @@
                   pending.delete(String(message.id));
                   clearTimeout(p.timer);
                   if (message.ok) p.resolve(message.r);
-                  else p.reject(makeError(message.e?.message || 'remote error', message.e?.code || 'LINK_REMOTE_ERROR'));
+                  else {
+                      const errCode = message.e?.code || 'LINK_REMOTE_ERROR';
+                      if (errCode === 'LINK_NOT_REGISTERED' && !stopped) {
+                          setStatus(false);
+                          if (registering) reRegisterWanted = true;
+                          else void register();
+                      }
+                      p.reject(makeError(message.e?.message || 'remote error', errCode));
+                  }
                   return;
               }
               if (message.t === 'req') {
@@ -1118,7 +1137,11 @@
               if (message.t === 'evt') {
                   const ev = String(message.m || '');
                   const payload = Array.isArray(message.a) ? message.a[0] : null;
-                  if (ev === 'core.ready') { setStatus(false); void register(); }
+                  if (ev === 'core.ready') {
+                      setStatus(false);
+                      if (registering) reRegisterWanted = true;
+                      else void register();
+                  }
                   else if (ev === 'core.unload') setStatus(false);
                   else if (ev === 'enabled.changed') enabled = payload?.enabled !== false;
                   else if (ev === 'settings.changed' && payload?.values) settingsCache = payload.values;
@@ -1184,12 +1207,19 @@
 
   const getHostApi = () => (typeof risuai !== 'undefined' && risuai) || (typeof Risuai !== 'undefined' && Risuai) || null;
   const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const cloneMsgs = (msgs = []) => msgs.map(m => ({
-    role: String(m?.role || ''),
-    name: m?.name ? String(m.name) : '',
-    chatId: m?.chatId ? String(m.chatId) : '',
-    data: String(m?.data ?? m?.content ?? ''),
-  }));
+  const cloneMsgs = (msgs = []) => msgs.map((m) => {
+    const out = {};
+    if (m && typeof m === 'object') {
+      for (const [k, v] of Object.entries(m)) {
+        if (typeof v !== 'function' && k !== 'content') out[k] = v;
+      }
+    }
+    out.role = String(m?.role || '');
+    out.name = m?.name ? String(m.name) : '';
+    out.chatId = m?.chatId ? String(m.chatId) : '';
+    out.data = String(m?.data ?? m?.content ?? '');
+    return out;
+  });
 
   // Matches RisuStand journal.rs UTF-16 FNV-1a 64-bit hash.
   const fnv1a64Hex = (str = '') => {
@@ -1292,9 +1322,9 @@
         const chatObj = typeof api?.getChatFromIndex === 'function'
           ? await api.getChatFromIndex(ci, chi)
           : ch?.chats?.[chi];
-        return { api, ch, chatObj, messages: Array.isArray(chatObj?.message) ? chatObj.message : [] };
+        return { api, ch, ci, chi, chatObj, messages: Array.isArray(chatObj?.message) ? chatObj.message : [] };
       } catch (_) {
-        return { api, ch: null, chatObj: null, messages: [] };
+        return { api, ch: null, ci: 0, chi: 0, chatObj: null, messages: [] };
       }
     };
 
@@ -1347,7 +1377,7 @@
       if (!snap || !Array.isArray(snap.messages)) {
         return { ok: false, reason: 'no_snapshot' };
       }
-      const { api, ch, chatObj, messages } = await readLiveChat();
+      const { api, ch, ci, chi, chatObj, messages } = await readLiveChat();
       if (!chatObj || !Array.isArray(chatObj.message)) {
         return { ok: false, reason: 'no_active_chat' };
       }
@@ -1362,8 +1392,30 @@
       }
       const missing = cloneMsgs(snap.messages.slice(messages.length));
       chatObj.message.push(...missing);
+      if (ch?.chats?.[chi] && ch.chats[chi] !== chatObj && Array.isArray(ch.chats[chi].message)) {
+        ch.chats[chi].message.push(...cloneMsgs(missing));
+      }
+      let persisted = false;
+      let lastSaveErr = null;
+      const hasPersistApi = Boolean(typeof api?.setChatFromIndex === 'function' || (ch && typeof api?.setCharacter === 'function'));
+      if (typeof api?.setChatFromIndex === 'function') {
+        try {
+          const res = await api.setChatFromIndex(ci, chi, chatObj);
+          if (res !== false) persisted = true;
+        } catch (err) {
+          lastSaveErr = err;
+        }
+      }
       if (ch && typeof api?.setCharacter === 'function') {
-        try { await api.setCharacter(ch); } catch (_) {}
+        try {
+          const res = await api.setCharacter(ch);
+          if (res !== false) persisted = true;
+        } catch (err) {
+          lastSaveErr = err;
+        }
+      }
+      if (hasPersistApi && !persisted) {
+        return { ok: false, reason: 'save_failed', error: String(lastSaveErr?.message || lastSaveErr || 'save_failed') };
       }
       st.truncationAlert = null;
       await saveState(scopeId, st);

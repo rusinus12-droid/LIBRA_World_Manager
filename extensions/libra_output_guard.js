@@ -204,6 +204,7 @@
           let seq = 0;
           let connected = false;
           let registering = false;
+          let reRegisterWanted = false;
           let stopped = false;
           let hooks = null;
           let factoryDone = false;
@@ -603,13 +604,15 @@
                       if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
                   }
               };
-              const close = async () => {
+              const close = async (opts = {}) => {
                   const doc = getDoc();
                   doc?.getElementById?.(OVERLAY_ID)?.remove?.();
                   if (appState?.escHandler) { try { doc?.removeEventListener?.('keydown', appState.escHandler, true); } catch (_) {} }
                   try { appState?.unbindLive?.(); } catch (_) {}
                   appState = null;
-                  try { await api()?.hideContainer?.(); } catch (_) {}
+                  if (opts?.keepContainer !== true) {
+                      try { await api()?.hideContainer?.(); } catch (_) {}
+                  }
                   return true;
               };
               const render = async (preferredTab = '') => {
@@ -761,7 +764,8 @@
                       const view = appSpec.render ? (await appSpec.render(ctx)) || {} : {};
                       return { ok: true, headless: true, title: view.title || appSpec.title, tabs: (view.tabs || []).map(t => ({ id: t.id, label: t.label })) };
                   }
-                  doc.getElementById(OVERLAY_ID)?.remove?.();
+                  if (appState) await close({ keepContainer: true });
+                  else doc.getElementById(OVERLAY_ID)?.remove?.();
                   const el = doc.createElement('div');
                   el.id = OVERLAY_ID;
                   el.className = 'libra-ext-app-overlay';
@@ -1005,7 +1009,10 @@
                           flushQueue();
                           if (!factoryDone) {
                               // Re-register once the factory settles so the core learns the exact hooks and app.
-                              factoryPromise.then(() => rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {}));
+                              factoryPromise.then(() => {
+                                  if (stopped) return;
+                                  return rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {});
+                              });
                           }
                           return true;
                       } catch (err) {
@@ -1019,6 +1026,10 @@
                   return false;
               } finally {
                   registering = false;
+                  if (reRegisterWanted && !stopped) {
+                      reRegisterWanted = false;
+                      void register();
+                  }
               }
           };
 
@@ -1105,7 +1116,15 @@
                   pending.delete(String(message.id));
                   clearTimeout(p.timer);
                   if (message.ok) p.resolve(message.r);
-                  else p.reject(makeError(message.e?.message || 'remote error', message.e?.code || 'LINK_REMOTE_ERROR'));
+                  else {
+                      const errCode = message.e?.code || 'LINK_REMOTE_ERROR';
+                      if (errCode === 'LINK_NOT_REGISTERED' && !stopped) {
+                          setStatus(false);
+                          if (registering) reRegisterWanted = true;
+                          else void register();
+                      }
+                      p.reject(makeError(message.e?.message || 'remote error', errCode));
+                  }
                   return;
               }
               if (message.t === 'req') {
@@ -1118,7 +1137,11 @@
               if (message.t === 'evt') {
                   const ev = String(message.m || '');
                   const payload = Array.isArray(message.a) ? message.a[0] : null;
-                  if (ev === 'core.ready') { setStatus(false); void register(); }
+                  if (ev === 'core.ready') {
+                      setStatus(false);
+                      if (registering) reRegisterWanted = true;
+                      else void register();
+                  }
                   else if (ev === 'core.unload') setStatus(false);
                   else if (ev === 'enabled.changed') enabled = payload?.enabled !== false;
                   else if (ev === 'settings.changed' && payload?.values) settingsCache = payload.values;
@@ -1681,8 +1704,8 @@
       { key: 'patternGuard', type: 'boolean', defaultValue: true, label: '같은 표현이 되풀이되면 AI에게 알리기', description: '최근 응답들의 첫머리나 문장이 겹치면 다음 응답 때 피하라고 알려 줍니다. AI를 따로 부르지 않습니다.', section: 'AI에게 알리는 것' },
       { key: 'auditForeignLeaks', type: 'boolean', defaultValue: true, label: '한국어 문장에 섞인 한자·가나·영어 서술어 찾기', description: '고치지 않고 기록에만 남깁니다.', section: '기록만 하는 것' },
       { key: 'auditDiagnosticFormula', type: 'boolean', defaultValue: true, label: '심리 진단처럼 쓴 번역투 찾기', description: '예: "그건 두려움을 감추는 방어기제였다". 고치지 않고 기록에만 남깁니다.', section: '기록만 하는 것' },
-      { key: 'stripReasoningHeader', type: 'boolean', defaultValue: false, label: '응답 앞 추론 머리말 지우기', description: '"Thinking Process:" 같은 머리말 한 줄을 지웁니다. Leave r2 프롬프트가 같은 일을 하므로 그 프롬프트를 쓰면 꺼 두세요.', section: 'Leave r2 프롬프트를 쓰지 않을 때만' },
-      { key: 'fixCounterSpacing', type: 'boolean', defaultValue: false, label: '숫자와 단위 띄어쓰기 고치기', description: '예: "3 명" → "3명". Leave r2 프롬프트가 같은 일을 하므로 그 프롬프트를 쓰면 꺼 두세요.', section: 'Leave r2 프롬프트를 쓰지 않을 때만' },
+      { key: 'stripReasoningHeader', type: 'boolean', defaultValue: false, label: '응답 앞 추론 머리말 지우기', description: '"Thinking Process:" 같은 머리말 한 줄을 지웁니다. 사용 중인 RP 프리셋에서 이미 같은 후처리를 한다면 꺼 두세요.', section: '프리셋 자체 후처리가 없을 때만' },
+      { key: 'fixCounterSpacing', type: 'boolean', defaultValue: false, label: '숫자와 단위 띄어쓰기 고치기', description: '예: "3 명" → "3명". 사용 중인 RP 프리셋에서 이미 같은 후처리를 한다면 꺼 두세요.', section: '프리셋 자체 후처리가 없을 때만' },
     ],
   };
 
@@ -1691,7 +1714,7 @@
     let cachedEntityNames = [];
     let lastEntitySource = 'manual';
     let lastEntityMeta = { source: 'manual', count: 0, names: [] };
-    let lastAuditSummary = null;
+    const lastAuditByScope = new Map();
     let lastSandboxInput = '';
     let lastSandboxOutput = null;
 
@@ -1748,56 +1771,97 @@
       return { names, personaName, linked: names.length > 0 };
     };
 
+    const hostPersonaCache = { at: 0, name: '' };
+    const entityNameCache = { at: 0, scopeId: '', names: [], source: 'manual' };
+
     const readHostPersonaName = async () => {
+      const nowMs = Date.now();
+      if (hostPersonaCache.at && (nowMs - hostPersonaCache.at) < 30000) return hostPersonaCache.name;
       try {
         const api = getHostApi();
-        const db = typeof api?.getDatabase === 'function' ? await api.getDatabase() : null;
+        const db = typeof api?.getDatabase === 'function' ? await api.getDatabase(['username', 'personas', 'selectedPersona']) : null;
         if (!db || typeof db !== 'object') return '';
         const personas = Array.isArray(db.personas) ? db.personas : [];
         const selIdx = Number(db.selectedPersona);
         const raw = (Number.isInteger(selIdx) && selIdx >= 0 && personas[selIdx]?.name) || db.username || '';
-        return cleanEntityName(raw);
+        const clean = cleanEntityName(raw);
+        hostPersonaCache.at = nowMs;
+        hostPersonaCache.name = clean;
+        return clean;
       } catch (_) {
         return '';
       }
     };
 
-    const gatherEntityNames = async (scopeId, extra = []) => {
+    const gatherEntityNames = async (scopeId, extra = [], turnContext = null) => {
       const out = new Set();
       const cfg = settings();
       const addClean = (raw) => {
         const c = cleanEntityName(raw);
         if (c) out.add(c);
       };
-      const ec = await readEntityCoreNames(scopeId);
+      const hasTurnCtx = Boolean(turnContext && typeof turnContext === 'object');
+      const nowMs = Date.now();
+      if (!hasTurnCtx && !extra.length && entityNameCache.scopeId === scopeId && entityNameCache.at && (nowMs - entityNameCache.at) < 15000) {
+        entityNameCache.names.forEach(addClean);
+        String(cfg.extraEntityNames || '').split(/[\n,]+/).forEach(addClean);
+        cachedEntityNames = [...out];
+        lastEntitySource = entityNameCache.source;
+        lastEntityMeta = { source: entityNameCache.source, count: cachedEntityNames.length, names: cachedEntityNames.slice() };
+        return cachedEntityNames;
+      }
       let source = 'manual';
       let primaryCount = 0;
-      if (ec.linked) {
-        source = 'entityCore';
-        ec.names.forEach(addClean);
-        primaryCount = out.size;
+      if (hasTurnCtx) {
+        for (const c of (turnContext.continuityState?.characters || [])) addClean(c?.name);
+        if (out.size) {
+          source = 'memory';
+          primaryCount = out.size;
+        }
+        if (turnContext.scope?.personaName) addClean(turnContext.scope.personaName);
+        if (primaryCount === 0 && turnContext.scope?.characterName) {
+          addClean(turnContext.scope.characterName);
+          if (out.size && source === 'manual') source = 'fallback';
+        }
+        if (entityNameCache.scopeId === scopeId) {
+          entityNameCache.names.forEach(addClean);
+          if (entityNameCache.source === 'entityCore') source = 'entityCore';
+        } else {
+          cachedEntityNames.forEach(addClean);
+        }
       } else {
-        try {
-          const snap = await sdk.memory.getSnapshot({ scopeId });
-          for (const c of (snap?.continuityState?.characters || [])) addClean(c?.name);
-          for (const n of (snap?.lastSceneHead?.cast || [])) addClean(n);
-          if (out.size) {
-            source = 'memory';
-            primaryCount = out.size;
-          }
-        } catch (_) {}
-      }
-      const hostPersona = await readHostPersonaName();
-      if (hostPersona) addClean(hostPersona);
-      if (primaryCount === 0) {
-        try {
-          const api = getHostApi();
-          const ch = typeof api?.getCharacter === 'function' ? await api.getCharacter() : null;
-          if (ch?.name) {
-            addClean(ch.name);
-            if (out.size && source === 'manual') source = 'fallback';
-          }
-        } catch (_) {}
+        const ec = await readEntityCoreNames(scopeId);
+        if (ec.linked) {
+          source = 'entityCore';
+          ec.names.forEach(addClean);
+          primaryCount = out.size;
+        } else {
+          try {
+            const snap = await sdk.memory.getSnapshot({ scopeId });
+            for (const c of (snap?.continuityState?.characters || [])) addClean(c?.name);
+            for (const n of (snap?.lastSceneHead?.cast || [])) addClean(n);
+            if (out.size) {
+              source = 'memory';
+              primaryCount = out.size;
+            }
+          } catch (_) {}
+        }
+        const hostPersona = await readHostPersonaName();
+        if (hostPersona) addClean(hostPersona);
+        if (primaryCount === 0) {
+          try {
+            const api = getHostApi();
+            const ch = typeof api?.getCharacter === 'function' ? await api.getCharacter() : null;
+            if (ch?.name) {
+              addClean(ch.name);
+              if (out.size && source === 'manual') source = 'fallback';
+            }
+          } catch (_) {}
+        }
+        entityNameCache.at = nowMs;
+        entityNameCache.scopeId = scopeId;
+        entityNameCache.names = [...out];
+        entityNameCache.source = source;
       }
       String(cfg.extraEntityNames || '').split(/[\n,]+/).forEach(addClean);
       extra.forEach(addClean);
@@ -1898,7 +1962,11 @@
         const entities = await gatherEntityNames(scopeId);
         const res = sanitizeDetailed(content, { userText, entityNames: entities });
         const auditRes = audit(res.text, { userText, allowedTerms: entities });
-        lastAuditSummary = auditRes;
+        lastAuditByScope.set(scopeId, auditRes);
+        if (lastAuditByScope.size > 24) {
+          const oldest = lastAuditByScope.keys().next().value;
+          if (oldest !== undefined) lastAuditByScope.delete(oldest);
+        }
         if (res.fixes.length || !auditRes.ok) {
           const log = await loadAuditLog(scopeId);
           log.push({ ...auditRes, fixes: res.fixes });
@@ -2084,6 +2152,12 @@
 
     const cleanup = () => {
       stopped = true;
+      hostPersonaCache.at = 0;
+      hostPersonaCache.name = '';
+      entityNameCache.at = 0;
+      entityNameCache.scopeId = '';
+      entityNameCache.names = [];
+      lastAuditByScope.clear();
       const api = getHostApi();
       if (typeof api?.removeRisuReplacer === 'function') {
         try { api.removeRisuReplacer('afterRequest', onAfterRequest); } catch (_) {}
@@ -2099,17 +2173,20 @@
         const cfg = settings();
         if (cfg.enabled === false) return [];
         const scopeId = turnContext.scopeId || turnContext.scope?.scopeId || (await resolveScope({}));
-        await gatherEntityNames(scopeId);
+        await gatherEntityNames(scopeId, [], turnContext);
         const parts = [];
         if (cfg.patternGuard !== false) {
-          const msgs = await readLiveChatMessages();
+          const msgs = Array.isArray(turnContext?.recentAssistantTexts)
+            ? turnContext.recentAssistantTexts.map(data => ({ role: 'char', data }))
+            : await readLiveChatMessages();
           const pg = buildPatternGuard(msgs);
           if (pg.prompt) parts.push(pg.prompt);
         }
-        if (lastAuditSummary && !lastAuditSummary.ok) {
+        const lastAudit = lastAuditByScope.get(scopeId) || null;
+        if (lastAudit && !lastAudit.ok) {
           const notes = [];
-          if (lastAuditSummary.foreignLeaks.length) notes.push('Write strictly in natural Korean prose without stray CJK/Japanese characters.');
-          if (lastAuditSummary.diagnosticFormulas.length) notes.push('Show subtext through action, gaze, and silence instead of diagnostic psycho-translation formulas.');
+          if (lastAudit.foreignLeaks.length) notes.push('Write strictly in natural Korean prose without stray CJK/Japanese characters.');
+          if (lastAudit.diagnosticFormulas.length) notes.push('Show subtext through action, gaze, and silence instead of diagnostic psycho-translation formulas.');
           if (notes.length) parts.push(`[Style Caution]\n${notes.join(' ')}`);
         }
         if (!parts.length) return [];

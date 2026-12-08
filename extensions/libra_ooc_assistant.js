@@ -204,6 +204,7 @@
           let seq = 0;
           let connected = false;
           let registering = false;
+          let reRegisterWanted = false;
           let stopped = false;
           let hooks = null;
           let factoryDone = false;
@@ -603,13 +604,15 @@
                       if (hit?.[2]) box.style?.setProperty?.('--tone', String(hit[2]));
                   }
               };
-              const close = async () => {
+              const close = async (opts = {}) => {
                   const doc = getDoc();
                   doc?.getElementById?.(OVERLAY_ID)?.remove?.();
                   if (appState?.escHandler) { try { doc?.removeEventListener?.('keydown', appState.escHandler, true); } catch (_) {} }
                   try { appState?.unbindLive?.(); } catch (_) {}
                   appState = null;
-                  try { await api()?.hideContainer?.(); } catch (_) {}
+                  if (opts?.keepContainer !== true) {
+                      try { await api()?.hideContainer?.(); } catch (_) {}
+                  }
                   return true;
               };
               const render = async (preferredTab = '') => {
@@ -761,7 +764,8 @@
                       const view = appSpec.render ? (await appSpec.render(ctx)) || {} : {};
                       return { ok: true, headless: true, title: view.title || appSpec.title, tabs: (view.tabs || []).map(t => ({ id: t.id, label: t.label })) };
                   }
-                  doc.getElementById(OVERLAY_ID)?.remove?.();
+                  if (appState) await close({ keepContainer: true });
+                  else doc.getElementById(OVERLAY_ID)?.remove?.();
                   const el = doc.createElement('div');
                   el.id = OVERLAY_ID;
                   el.className = 'libra-ext-app-overlay';
@@ -1005,7 +1009,10 @@
                           flushQueue();
                           if (!factoryDone) {
                               // Re-register once the factory settles so the core learns the exact hooks and app.
-                              factoryPromise.then(() => rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {}));
+                              factoryPromise.then(() => {
+                                  if (stopped) return;
+                                  return rawRequest('register', [buildManifest()], 4000).then(applyRegistration).catch(() => {});
+                              });
                           }
                           return true;
                       } catch (err) {
@@ -1019,6 +1026,10 @@
                   return false;
               } finally {
                   registering = false;
+                  if (reRegisterWanted && !stopped) {
+                      reRegisterWanted = false;
+                      void register();
+                  }
               }
           };
 
@@ -1105,7 +1116,15 @@
                   pending.delete(String(message.id));
                   clearTimeout(p.timer);
                   if (message.ok) p.resolve(message.r);
-                  else p.reject(makeError(message.e?.message || 'remote error', message.e?.code || 'LINK_REMOTE_ERROR'));
+                  else {
+                      const errCode = message.e?.code || 'LINK_REMOTE_ERROR';
+                      if (errCode === 'LINK_NOT_REGISTERED' && !stopped) {
+                          setStatus(false);
+                          if (registering) reRegisterWanted = true;
+                          else void register();
+                      }
+                      p.reject(makeError(message.e?.message || 'remote error', errCode));
+                  }
                   return;
               }
               if (message.t === 'req') {
@@ -1118,7 +1137,11 @@
               if (message.t === 'evt') {
                   const ev = String(message.m || '');
                   const payload = Array.isArray(message.a) ? message.a[0] : null;
-                  if (ev === 'core.ready') { setStatus(false); void register(); }
+                  if (ev === 'core.ready') {
+                      setStatus(false);
+                      if (registering) reRegisterWanted = true;
+                      else void register();
+                  }
                   else if (ev === 'core.unload') setStatus(false);
                   else if (ev === 'enabled.changed') enabled = payload?.enabled !== false;
                   else if (ev === 'settings.changed' && payload?.values) settingsCache = payload.values;
@@ -1276,18 +1299,24 @@
       return 'global';
     };
 
+    const stateCache = new Map();
     const loadState = async (scopeId) => {
+      if (stateCache.has(scopeId)) return stateCache.get(scopeId);
       const raw = await sdk.storage.getItem('ooc-state', scopeId).catch(() => null);
-      return {
+      const state = {
         thread: Array.isArray(raw?.thread) ? raw.thread : [],
         pins: Array.isArray(raw?.pins) ? raw.pins : [],
       };
+      stateCache.set(scopeId, state);
+      return state;
     };
     const saveState = async (scopeId, st) => {
-      await sdk.storage.setItem('ooc-state', {
+      const next = {
         thread: Array.isArray(st?.thread) ? st.thread : [],
         pins: Array.isArray(st?.pins) ? st.pins : [],
-      }, scopeId);
+      };
+      stateCache.set(scopeId, next);
+      await sdk.storage.setItem('ooc-state', next, scopeId);
     };
 
     const buildDirectiveBlockInfo = (state, maxChars = 1200) => {
@@ -1436,7 +1465,7 @@
         answer = typeof res === 'string' ? res.trim() : String(res?.text || res?.content || '').trim();
       } catch (_) {}
 
-      if (!answer || answer === 'OK' || answer === 'OK_AUX_MODEL') {
+      if (!answer) {
         answer = evidenceLines.length
           ? `[기억 조회 근거 ${evidenceLines.length}건]\n${evidenceLines.join('\n')}`
           : '일치하는 장기기억 기록을 찾지 못했습니다.';
@@ -1901,6 +1930,7 @@
 
     const cleanup = () => {
       stopped = true;
+      stateCache.clear();
       if (typeof globalThis !== 'undefined' && globalThis.LIBRA_OocAssistantAPI === apiPublic) {
         try { delete globalThis.LIBRA_OocAssistantAPI; } catch (_) {}
       }
@@ -1919,6 +1949,8 @@
         if (oocRes.threadText) out.push({ id: `${PLUGIN_ID}:thread`, tier: 'live', label: 'oocSideChat', priority: 'conditional', relevance: 0.84, clipped: Boolean(oocRes.clipped), text: oocRes.threadText });
         return out;
       },
+      onChatBranched: ({ scopeId } = {}) => { if (scopeId) stateCache.delete(String(scopeId)); },
+      onChatCopied: ({ scopeId } = {}) => { if (scopeId) stateCache.delete(String(scopeId)); },
       selfCheck,
       cleanup,
     };

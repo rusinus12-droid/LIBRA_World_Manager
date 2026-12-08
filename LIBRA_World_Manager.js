@@ -1789,7 +1789,8 @@
             step: '',
             selected: [],
             pendingInstall: [],
-            budgetUpgradedV1: false
+            budgetUpgradedV1: false,
+            budgetUpgradedV2: false
         }
     });
 
@@ -1901,7 +1902,8 @@
                 step: String(setup.step || ''),
                 selected: Array.isArray(setup.selected) ? setup.selected.map(String).filter(Boolean) : [],
                 pendingInstall: Array.isArray(setup.pendingInstall) ? setup.pendingInstall.map(String).filter(Boolean) : [],
-                budgetUpgradedV1: setup.budgetUpgradedV1 === true
+                budgetUpgradedV1: setup.budgetUpgradedV1 === true,
+                budgetUpgradedV2: setup.budgetUpgradedV2 === true
             }
         };
     };
@@ -2069,6 +2071,7 @@
             };
             applyCoreConfig(deepMerge(merged, patch));
             await this.save();
+            try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(''); } catch (_) {}
             return CORE_CONFIG;
         },
         // Public snapshot without secrets (safe to show in UI or hand to extensions).
@@ -6924,8 +6927,9 @@
 
         const embeddingProfileKey = (cfg = MemoryEngine.CONFIG) => {
             const emb = cfg?.embed || {};
-            if (!String(emb.key || '').trim() && String(emb.provider || '').toLowerCase() !== 'ollama') return '';
-            return fnv1a64(`${String(emb.provider || 'openai').toLowerCase()}|${String(emb.url || '')}|${String(emb.model || '')}`).slice(0, 12);
+            const prov = String(emb.provider || '').trim().toLowerCase();
+            if (!String(emb.key || '').trim() && !providerAllowsEmptyKey(prov) && prov !== 'custom') return '';
+            return fnv1a64(`${prov || 'openai'}|${String(emb.url || '')}|${String(emb.model || '')}`).slice(0, 12);
         };
 
         const arayaEmbeddingProfileKeysForCfg = (cfg = MemoryEngine.CONFIG, dimsHint = 0) => {
@@ -8760,7 +8764,7 @@
                 'S: <1-2 sentence grounded summary>',
                 `LOC: <scene location> | TIME: <in-story timestamp or shift${inl ? ' e.g. 밤, 14:30, 다음날 아침, 유지' : ''}> | CAST: <comma-separated present characters>`,
                 'CAL: <(optional; ONLY for non-Gregorian/custom calendar) name | 월:spec | 요일:list>',
-                `E: <ExactCharacterName.Aspect | state, emotion, or relationship fact — e.g. 세령.감정 | 차분함; NEVER put bare aspect/category labels like 감정, 태도, 계획, 신체, 관계, 행동, 결정, 요구, 인식 as the character name${inl ? ' (0-3 lines)' : ''}>`,
+                `E: <ExactCharacterName.Aspect | state, emotion, or relationship fact — e.g. 인물이름.감정 | 차분함; NEVER put bare aspect/category labels like 감정, 태도, 계획, 신체, 관계, 행동, 결정, 요구, 인식 as the character name${inl ? ' (0-3 lines)' : ''}>`,
                 `W: <World/Location | rule, environment, or faction change${inl ? ' (0-2 lines)' : ''}>`,
                 `N: <Narrative/Event | completed action or reveal in past tense${inl ? ' (0-2 lines)' : ''}>`,
                 `P: <OpenHook | durable unresolved goal, promise, or deadline${inl ? ' (0-2 lines)' : ''}>`,
@@ -9576,10 +9580,156 @@
             await saveChatStore(store, label);
             return entry;
         };
-        const TRANSIENT_CHAR_FIELD_RE = /^(?:행동|action|activity|doing|현재행동|자세|posture|pose|상황|situation|body|신체|몸|몸상태|체위)$/i;
+        const TRANSIENT_CHAR_FIELD_RE = /^(?:행동|action|activity|doing|현재행동|자세|posture|pose|상황|situation|body|신체|몸|몸상태|체위|요구|부탁|약속|request)$/i;
+        const EPHEMERAL_SPEECH_FIELD_RE = /^(?:발화|대사|말|언급|발언|speech|utterance|dialogue|quote|line|remark)$/i;
         const STALE_STATE_FIELD_RE = /^(?:state|status|상태|계획)$/i;
         const TRANSIENT_WORLD_FIELD_RE = /^(?:condition|상황|분위기|atmosphere|activity|ambient)$/i;
         const EPHEMERAL_WORLD_VAL_RE = /식사\s*중|재생되고|시청|드라마|끓고|먹고|켜져|대화\s*중|웃고/i;
+        const KO_SURNAME_1CHAR_RE = /^[김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구라민진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용]$/;
+        const KO_POSSESSIVE_ROLE_RE = /^([가-힣A-Za-z0-9]{1,12})의\s*(언니|오빠|형|누나|동생|엄마|어머니|아빠|아버지|친구|선배|후배|상사|팀장|비서|동료|매니저)$/;
+        const parseSceneClock = (raw = '') => {
+            const m = String(raw || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[\sT]+(\d{1,2}):(\d{2}))?/);
+            if (!m) return null;
+            const year = Number(m[1]);
+            const month = Number(m[2]);
+            const day = Number(m[3]);
+            const hasTime = m[4] != null;
+            const hour = hasTime ? Number(m[4]) : 0;
+            const minute = hasTime ? Number(m[5]) : 0;
+            if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null;
+            const epochMin = Math.floor(Date.UTC(year, month - 1, day, hour, minute) / 60000);
+            return { year, month, day, hour, minute, hasTime, minuteOfDay: hour * 60 + minute, epochMin };
+        };
+        const resolvePeriodClock = (periodWord = '', rawHour = null, rawMin = null) => {
+            const p = String(periodWord || '').trim();
+            if (rawHour != null && rawHour !== '') {
+                let h = Number(rawHour);
+                const min = rawMin != null && rawMin !== '' ? Number(rawMin) : 0;
+                if (!Number.isFinite(h) || !Number.isFinite(min)) return null;
+                if (/^(?:오후|저녁|밤)$/.test(p) && h >= 1 && h <= 11) h += 12;
+                if (p === '새벽' && h === 12) h = 0;
+                return { hour: h, minute: min };
+            }
+            const defaults = { 새벽: [5, 0], 아침: [9, 0], 오전: [11, 59], 정오: [12, 0], 낮: [15, 0], 오후: [17, 59], 저녁: [20, 0], 밤: [23, 0] };
+            const d = defaults[p];
+            return d ? { hour: d[0], minute: d[1] } : null;
+        };
+        const isPastDeadlineText = (text = '', activeTimeStr = '') => {
+            const src = String(text || '').trim();
+            const cur = parseSceneClock(activeTimeStr);
+            if (!src || !cur || !cur.hasTime) return false;
+            let hasPastDeadline = false;
+            let hasFutureTime = false;
+            const datedRe = /(\d{4})-(\d{1,2})-(\d{1,2})\s*(새벽|아침|오전|정오|낮|오후|저녁|밤)?\s*(?:(\d{1,2})(?::(\d{2})|시(?:\s*(\d{1,2})분?)?))?\s*(까지|전까지|시한|마감|이후|부터)?/g;
+            let m;
+            while ((m = datedRe.exec(src)) !== null) {
+                const y = Number(m[1]);
+                const mo = Number(m[2]);
+                const d = Number(m[3]);
+                const period = m[4] || '';
+                const hRaw = m[5];
+                const minRaw = m[6] ?? m[7];
+                const suffix = m[8] || '';
+                const clk = resolvePeriodClock(period, hRaw, minRaw);
+                const epochMin = clk
+                    ? Math.floor(Date.UTC(y, mo - 1, d, clk.hour, clk.minute) / 60000)
+                    : Math.floor(Date.UTC(y, mo - 1, d, 23, 59) / 60000);
+                if (epochMin >= cur.epochMin || /^(?:이후|부터)$/.test(suffix)) {
+                    if (epochMin >= cur.epochMin) hasFutureTime = true;
+                    continue;
+                }
+                if (/^(?:까지|전까지|시한|마감)$/.test(suffix) && epochMin < cur.epochMin) {
+                    hasPastDeadline = true;
+                }
+            }
+            if (/(?:내일|모레|글피|다음\s*날|다음\s*주|내주|내월|다음\s*달)/.test(src)) {
+                hasFutureTime = true;
+            }
+            const timeOnlyRe = /(?:오늘\s*)?(새벽|아침|오전|정오|낮|오후|저녁|밤)?\s*(\d{1,2})(?::(\d{2})|시(?:\s*(\d{1,2})분?)?)\s*(까지|전까지|시한|마감|이후|부터)/g;
+            while ((m = timeOnlyRe.exec(src)) !== null) {
+                const prefixSlice = src.slice(Math.max(0, m.index - 18), m.index);
+                if (/\d{4}-\d{1,2}-\d{1,2}\s*$/.test(prefixSlice) || /(?:내일|모레|다음\s*날)\s*$/.test(prefixSlice)) continue;
+                const period = m[1] || '';
+                const hRaw = m[2];
+                const minRaw = m[3] ?? m[4];
+                const suffix = m[5] || '';
+                const clk = resolvePeriodClock(period, hRaw, minRaw);
+                if (!clk) continue;
+                const mod = clk.hour * 60 + clk.minute;
+                if (/^(?:이후|부터)$/.test(suffix)) {
+                    if (mod >= cur.minuteOfDay) hasFutureTime = true;
+                    continue;
+                }
+                if (mod >= cur.minuteOfDay) {
+                    hasFutureTime = true;
+                } else if (/^(?:까지|전까지|시한|마감)$/.test(suffix)) {
+                    hasPastDeadline = true;
+                }
+            }
+            return hasPastDeadline && !hasFutureTime;
+        };
+        const consolidateContinuityCharacters = (characters = []) => {
+            const clones = (Array.isArray(characters) ? characters : [])
+                .filter(c => c && c.name && !UNNAMED_EXTRA_RE.test(String(c.name)))
+                .map(c => ({
+                    ...c,
+                    name: String(c.name).trim(),
+                    aliases: Array.isArray(c.aliases) ? [...c.aliases] : [],
+                    state: { ...(c.state || {}) },
+                    fieldEvidence: { ...(c.fieldEvidence || {}) }
+                }));
+            const absorbInto = (target, src) => {
+                for (const [k, v] of Object.entries(src.state || {})) {
+                    const srcEv = src.fieldEvidence?.[k];
+                    const tgtEv = target.fieldEvidence?.[k];
+                    const srcTurn = Number(srcEv?.turnIdx || 0);
+                    const tgtTurn = Number(tgtEv?.turnIdx || 0);
+                    if (!(k in target.state) || srcTurn > tgtTurn) {
+                        target.state[k] = v;
+                        if (srcEv) target.fieldEvidence[k] = srcEv;
+                    }
+                }
+                for (const al of [src.name, ...(src.aliases || [])]) {
+                    if (al && al !== target.name && !target.aliases.includes(al)) target.aliases.push(al);
+                }
+                src._merged = true;
+            };
+            // 1) Merge Korean surname + 2-char given name when unambiguous (e.g., 김민수 <-> 민수).
+            for (const row of clones) {
+                if (row._merged) continue;
+                const nm = row.name;
+                if (nm.length === 3 && KO_SURNAME_1CHAR_RE.test(nm[0]) && /^[가-힣]{2}$/.test(nm.slice(1))) {
+                    const shortName = nm.slice(1);
+                    const shortRow = clones.find(c => !c._merged && c !== row && c.name === shortName);
+                    if (!shortRow) continue;
+                    const competingFull = clones.filter(c => !c._merged && c.name.length === 3 && KO_SURNAME_1CHAR_RE.test(c.name[0]) && c.name.slice(1) === shortName);
+                    if (competingFull.length === 1) {
+                        if (Object.keys(row.state).length > Object.keys(shortRow.state).length + 1) {
+                            absorbInto(row, shortRow);
+                        } else {
+                            absorbInto(shortRow, row);
+                        }
+                    }
+                }
+            }
+            // 2) Merge unambiguous "<X>의 <Role>" <-> "<Role>" (e.g., 민수의 언니 <-> 언니).
+            const possByRole = new Map();
+            for (const row of clones) {
+                if (row._merged) continue;
+                const pm = row.name.match(KO_POSSESSIVE_ROLE_RE);
+                if (!pm) continue;
+                const role = pm[2];
+                if (!possByRole.has(role)) possByRole.set(role, []);
+                possByRole.get(role).push(row);
+            }
+            for (const [role, possList] of possByRole.entries()) {
+                if (possList.length !== 1) continue;
+                const possRow = possList[0];
+                const bareRow = clones.find(c => !c._merged && c !== possRow && c.name === role);
+                if (bareRow) absorbInto(possRow, bareRow);
+            }
+            return clones.filter(c => !c._merged);
+        };
         const CHAR_FIELD_SYNONYM_BUCKET = (rawKey = '') => {
             const low = String(rawKey || '').trim().toLowerCase();
             if (/^(?:행동|action|activity|doing|현재행동)$/.test(low)) return '__action__';
@@ -9590,23 +9740,30 @@
             return low;
         };
 
-        const formatContinuityStateForPrompt = (projectedState, latestTurn = 0, activeLoc = '') => {
+        const formatContinuityStateForPrompt = (projectedState, latestTurn = 0, activeLoc = '', activeTime = '') => {
             if (!projectedState || projectedState.status === 'empty') return '';
             const asOf = Number(projectedState.reviewedThroughTurn || 0);
             const refTurn = Math.max(Number(latestTurn || 0), asOf);
             const lag = Math.max(0, Number(latestTurn || 0) - asOf);
+            const sceneTime = String(activeTime || projectedState?.narrative?.sceneTime || '').trim();
             const lines = [`[CURRENT CONTINUITY STATE | asOfTurn=T${asOf} | latestTurn=T${latestTurn || asOf} | turnLag=${lag}]`];
-            for (const c of (projectedState.characters || []).slice(0, 14)) {
+            for (const c of consolidateContinuityCharacters(projectedState.characters || []).slice(0, 14)) {
                 if (UNNAMED_EXTRA_RE.test(String(c?.name || ''))) continue;
                 const bucketed = new Map();
                 for (const [k, v] of Object.entries(c.state || {})) {
                     const ev = c.fieldEvidence?.[k];
                     const evTurn = Number(ev?.turnIdx || 0);
                     const evSource = String(ev?.source || '');
+                    if (EPHEMERAL_SPEECH_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 1 && evSource !== 'user_correction') {
+                        continue;
+                    }
                     if (TRANSIENT_CHAR_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 4 && evSource !== 'user_correction') {
                         continue;
                     }
                     if (STALE_STATE_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 6 && evSource !== 'user_correction') {
+                        continue;
+                    }
+                    if (sceneTime && evSource !== 'user_correction' && isPastDeadlineText(String(v || ''), sceneTime)) {
                         continue;
                     }
                     const bucket = CHAR_FIELD_SYNONYM_BUCKET(k);
@@ -9990,7 +10147,8 @@
             const maxRecTurn = active.reduce((mx, r) => Math.max(mx, Number(r?.turnIdx || 0)), 0);
             const latestTurnNum = Math.max(active.length, maxRecTurn);
             const projectedState = projectLiveStateForResponse(store, { scopeId: store.rawScopeId || store.chatKey });
-            const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, store?.manifest?.lastSceneHead?.loc || '');
+            const activeSceneTime = String(store?.manifest?.lastSceneHead?.time || projectedState?.narrative?.sceneTime || '').trim();
+            const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, store?.manifest?.lastSceneHead?.loc || '', activeSceneTime);
             if (!candidates.length && !activeEps.length && !statePromptBlock) {
                 return { staticBlock: '', dynamicBlock: '', block: '', split: false, openHooks: [], continuityState: projectedState, stats: { matchedTurns: 0, matchedEpisodes: 0, matchedOlderEpisodes: 0, queryIntent: qIntent, bm25CacheHits: 0, bm25CacheMisses: 0, mode: 'empty' } };
             }
@@ -10266,6 +10424,7 @@
                             const nk = normalizeIdToken(rk);
                             const nt = normalizeIdToken(rt);
                             const itemTurn = Number(stItem.rec.turnIdx || 0);
+                            if (activeSceneTime && isPastDeadlineText(`${rk || ''} ${rt || ''}`, activeSceneTime)) continue;
                             if (lifecycle.resolvedSet && isHookResolved(nk, nt, lifecycle.resolvedSet)) continue;
                             const latestMatch = nk && lifecycle.latestHookByKey?.get(nk);
                             if (latestMatch && Number(latestMatch.turnIdx || 0) > itemTurn) continue;
@@ -10344,6 +10503,7 @@
             };
             const dedupOpenHooks = dedupeNearOpenHooks(recentOpenHooks.filter((h) => {
                 const { key: rk, text: rt } = repairSplitAxisPair(h.key, h.text);
+                if (activeSceneTime && isPastDeadlineText(`${rk || ''} ${rt || ''}`, activeSceneTime)) return false;
                 const fullNorm = normalizeIdToken(`${rk || ''} ${rt || ''}`);
                 const nt = normalizeIdToken(rt);
                 if (fullNorm && emittedPFullNormSet.has(fullNorm)) return false;
@@ -10590,6 +10750,7 @@
                 mClockRefresh(store);
             }
             await saveChatStore(store, label);
+            try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(chatKey); } catch (_) {}
             return target;
         };
 
@@ -10678,6 +10839,7 @@
             if (isEp) store.episodesDirty = true;
             else markRecordDirty(store, target.id, false);
             await saveChatStore(store, label);
+            try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(chatKey); } catch (_) {}
             return { ok: true, id: target.id, flag, value: Boolean(target[flag]) };
         };
 
@@ -10709,6 +10871,7 @@
             store.manifestDirty = true;
             mClockRefresh(store);
             await saveChatStore(store, label);
+            try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(chatKey); } catch (_) {}
             return { ok: true, id: targetId, isEp: false };
         };
 
@@ -11668,6 +11831,7 @@
                 const extRes = await ExtensionKernel.importAllScopedData(res.scopeId, payload.extensions, res.mode, { applySettings: options?.applySettings === true }).catch((err) => ({ ok: false, error: String(err?.message || err), restoredExtensions: 0, restoredKeys: 0, skipped: [] }));
                 res.extensions = extRes;
             }
+            try { ExtensionKernel.resetStaticPrefixLock?.(res?.chatKey || ''); } catch (_) {}
             return res;
         },
         exportGlobalBackup: (options = {}) => ExtensionKernel.exportGlobalBackup(options),
@@ -11992,6 +12156,7 @@
             }
             settingsValues.set(rec.manifest.id, stored);
             await writeStorageJson(settingsStorageKey(rec.manifest.id), stored);
+            resetStaticPrefixLock('');
             const values = resolveSettings(rec);
             if (options?.silent !== true) {
                 await invokeHook(rec, 'onSettingsChanged', { values }, { timeoutMs: 3000 }).catch(() => undefined);
@@ -12529,7 +12694,7 @@
             if (!rec || !hasHook(rec, name)) return undefined;
             const timeoutMs = Math.max(100, Number(options?.timeoutMs || CORE_CONFIG.extensions.hookTimeoutMs || 1500));
             if (rec.transport === 'link') {
-                return LinkBridge.request(rec.pluginName, 'hook', [name, toTransferable(payload)], timeoutMs);
+                return LinkBridge.request(rec.pluginName, 'hook', [name, payload], timeoutMs, `hook(${name})`);
             }
             return withTimeout(Promise.resolve(rec.hooks[name](payload)), timeoutMs, `extension_hook_timeout:${name}`);
         };
@@ -12616,6 +12781,7 @@
             const rec = records.get(id);
             if (!rec) return false;
             records.delete(id);
+            resetStaticPrefixLock('');
             await teardownRecord(rec, reason);
             notifyChange('unregister', id);
             return true;
@@ -12760,6 +12926,16 @@
         // Called only from the request pipeline, which already skips an extension's own AI call per request.
         // RisuAI's own outgoing prompt (lorebook entries it inserted, the card…) is handed only to extensions
         // that declare 'prompt:read', so the large text is not copied to every extension on every turn.
+        const staticPrefixLocks = new Map();
+        let lastCollectArchiveFailed = false;
+        const resetStaticPrefixLock = (target = '') => {
+            const key = String(target || '').trim();
+            if (!key) { staticPrefixLocks.clear(); return; }
+            staticPrefixLocks.delete(key);
+            for (const [k, v] of staticPrefixLocks.entries()) {
+                if (v?.scopeId === key || k === key) staticPrefixLocks.delete(k);
+            }
+        };
         const wantsHostPrompt = () => activeRecords().some(rec => hasHook(rec, 'contributePrompt') && rec.manifest.capabilities.includes('prompt:read'));
         const collectPromptContributions = async (turnContext = {}) => {
             const { hostPrompt, budgetTokens: ctxBudgetTokens, ...sharedContext } = turnContext || {};
@@ -12789,6 +12965,7 @@
                         : (1 / EXT_BUDGET_CHARS_PER_TOKEN);
                     const clipped = out.some(s => s.clipped) || (share > 0 && usedChars >= Math.floor(share * 0.88));
                     pushLedger(rec, { hook: 'contributePrompt', durationMs: Date.now() - startedAt, injectedChars: usedChars, error: '' });
+                    rec.status.lastError = '';
                     rec.status.lastSeen = Date.now();
                     return { rec, out, usedChars, usedTokens, tokensPerChar, clipped, share, ok: true };
                 } catch (err) {
@@ -12864,6 +13041,7 @@
                 totalChars: plan.totalChars,
                 shares: sharesAlloc
             };
+            lastCollectArchiveFailed = finalResults.some(r => !r.ok && Array.isArray(r.rec?.manifest?.capabilities) && r.rec.manifest.capabilities.includes('prompt:archive'));
 
             return finalResults.flatMap(r => r.out);
         };
@@ -12903,6 +13081,8 @@
                             }, { timeoutMs: rec.transport === 'link' ? 90000 : 30000 });
                             prevIds.add(t.id);
                             invoked += 1;
+                            rec.status.lastError = '';
+                            rec.status.lastSeen = Date.now();
                             pushLedger(rec, { hook: 'onTurnAnalyzed', turn: t.turnIdx, durationMs: Date.now() - startedAt, error: '' });
                         } catch (err) {
                             rec.status.lastError = String(err?.message || err);
@@ -12926,6 +13106,9 @@
         };
 
         const broadcastLifecycle = async (eventName, payload = {}) => {
+            if (eventName === 'chat-branched' || eventName === 'turn-reverted' || eventName === 'memory-rebuilt' || eventName === 'chat-copied') {
+                resetStaticPrefixLock(payload?.chatKey || payload?.scopeId || '');
+            }
             let count = 0;
             for (const rec of activeRecords()) {
                 if ((eventName === 'chat-copied' || eventName === 'chat-branched') && rec.manifest.storage.copyStrategy === 'auto-clone' && rec.transport === 'local') {
@@ -13571,6 +13754,7 @@
             else disabled[id] = true;
             await ConfigStore.update({ extensions: { disabled } });
             CORE_CONFIG.extensions.disabled = disabled;
+            resetStaticPrefixLock('');
             const rec = records.get(id);
             if (rec?.transport === 'link') LinkBridge.emit(rec.pluginName, 'enabled.changed', { enabled: !!enabled });
             notifyChange('enabled', id);
@@ -13884,6 +14068,10 @@
             getHookDepth: inFlightExtensionCalls,
             isExtensionCallRequest,
             collectPromptContributions,
+            getLastCollectMeta: () => ({ archiveFailed: lastCollectArchiveFailed }),
+            getStaticPrefixLock: (k = '') => staticPrefixLocks.get(String(k || '')),
+            setStaticPrefixLock: (k = '', v = null) => { if (k && v) staticPrefixLocks.set(String(k), v); },
+            resetStaticPrefixLock,
             getExtensionBudgetPlan,
             getBudgetAllocation: () => (lastBudgetAllocation ? JSON.parse(JSON.stringify(lastBudgetAllocation)) : null),
             wantsHostPrompt,
@@ -13939,19 +14127,21 @@
             code: String(err?.code || 'LINK_ERROR')
         });
 
-        const post = (target, msg) => {
+        const post = (target, msg, onReject = null) => {
             const name = String(target || '').trim();
             if (!name) return false;
             try {
                 const res = api()?.postPluginChannelMessage?.(name, LIBRA_LINK_CHANNEL, { p: 'libra-link', v: LIBRA_LINK_PROTOCOL, from: LIBRA_CORE_PLUGIN_NAME, ...msg });
-                if (res && typeof res.catch === 'function') res.catch(() => {});
+                if (res && typeof res.catch === 'function') {
+                    res.catch((err) => { if (typeof onReject === 'function') onReject(err); });
+                }
                 return true;
             } catch (_) {
                 return false;
             }
         };
 
-        const request = (pluginName, method, args = [], timeoutMs = 5000) => new Promise((resolve, reject) => {
+        const request = (pluginName, method, args = [], timeoutMs = 5000, label = '') => new Promise((resolve, reject) => {
             if (!started) {
                 reject(new LIBRAError('LibraLink bridge is not running', 'LINK_STOPPED'));
                 return;
@@ -13959,13 +14149,17 @@
             const id = nextId();
             const timer = setTimeout(() => {
                 pending.delete(id);
-                reject(new LIBRAError(`LibraLink timeout: ${pluginName}.${method}`, 'LINK_TIMEOUT'));
+                reject(new LIBRAError(`LibraLink timeout: ${pluginName}.${label || method}`, 'LINK_TIMEOUT'));
             }, Math.max(200, Number(timeoutMs) || 5000));
             pending.set(id, { resolve, reject, timer, plugin: String(pluginName || '') });
-            if (!post(pluginName, { t: 'req', id, m: String(method || ''), a: toTransferable(Array.isArray(args) ? args : [args]) || [] })) {
+            const failPost = (err) => {
+                if (!pending.has(id)) return;
                 clearTimeout(timer);
                 pending.delete(id);
-                reject(new LIBRAError(`LibraLink post failed: ${pluginName}`, 'LINK_POST_FAILED'));
+                reject(new LIBRAError(`LibraLink post failed: ${pluginName}${err?.message ? ` (${err.message})` : ''}`, 'LINK_POST_FAILED'));
+            };
+            if (!post(pluginName, { t: 'req', id, m: String(method || ''), a: toTransferable(Array.isArray(args) ? args : [args]) || [] }, failPost)) {
+                failPost(null);
             }
         });
 
@@ -14103,63 +14297,63 @@
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.5.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.5.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.3.0',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.3.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', tier: 'core', recommended: true,
                 description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.4.0',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.4.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.3.1',
+                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.3.1', requiresCore: '4.0.0',
                 path: 'extensions/libra_theme_studio.js', icon: '🎨', category: 'ui', status: 'stable', recommended: false,
-                description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 캡슐 입력창, 외출용 에셋 가리기, 플로팅 미니 바, 깜빡임 완화를 제공합니다.',
+                description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 3단계 스텔스(흐림/감춤+<style> 감시), 두 쪽 보기 뷰어, LIBRA 대시보드 위젯을 제공합니다.',
                 capabilities: ['ui:slot']
             },
             {
-                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.3.1',
+                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.3.1', requiresCore: '4.0.0',
                 path: 'extensions/libra_ooc_assistant.js', icon: '💬', category: 'utility', status: 'stable', recommended: false,
                 description: '본 채팅에 남기지 않고 OOC로 묻고 답합니다. @기억으로 장기기억을 찾아보고, 체크한 OOC 대화와 OOC 고정 지침을 다음 응답부터 AI에게 함께 보냅니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.2.0',
+                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.2.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
                 description: 'AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 새어 나온 비밀 표시, 첫머리의 대사 되풀이를 고치고, 같은 표현이 반복되면 다음 응답 때 AI에게 알립니다. 외국어 섞임과 번역투는 기록만 합니다.',
                 capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.2.2',
+                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.2.2', requiresCore: '4.0.0',
                 path: 'extensions/libra_input_writer.js', icon: '✏️', category: 'narrative', status: 'stable', recommended: false,
                 description: '짧은 행동·대사 메모를 지금 장면의 문체와 기억에 맞는 입력문으로 다듬고, 고친 그대로 채팅에 보냅니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.1.2',
+                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.1.2', requiresCore: '4.0.0',
                 path: 'extensions/libra_persona_linker.js', icon: '🪪', category: 'world', status: 'stable', recommended: false,
                 description: '로어북과 LIBRA 장기기억을 바탕으로 {{user}} 페르소나를 만들고, 기억에 맞춰 관계와 현재 상태를 갱신해 지금 채팅에 연결합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal', version: '1.1.2',
+                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal', version: '1.1.2', requiresCore: '4.0.0',
                 path: 'extensions/libra_chat_journal.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
                 description: '채팅 스냅샷을 남겨 두었다가, 저장이 꼬여 채팅 끝부분이 잘리면 바로 알아채고 빠진 메시지를 되살립니다.',
                 capabilities: ['memory:read', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.3.2',
+                id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.3.2', requiresCore: '4.0.0',
                 path: 'extensions/libra_voice_director.js', icon: '🎙️', category: 'media', status: 'stable', recommended: false,
-                description: 'AI가 응답을 대사·속마음·서술로 나누고 화자와 감정을 정해, 인물마다 다른 목소리로 읽어 줍니다. 상태창 같은 보조 태그는 읽지 않습니다.',
+                description: 'AI가 응답을 대사·속마음·서술로 나누고 화자와 감정을 정해, 인물마다 다른 목소리로 읽어 줍니다. LIBRA 대시보드 위젯과 연동되며(구버전 본체에서는 단독 미니 플레이어), 상태창 같은 보조 태그는 읽지 않습니다.',
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']
             }
         ]
@@ -14960,19 +15154,40 @@
             if (r === 'system' || r === 'developer') {
                 const loreSplit = splitLorebookEntriesForCache(content, 4000);
                 if (loreSplit) {
-                    for (const se of loreSplit.staticEntries) {
-                        hoistedStaticLoreBlocks.push({ ...m, role: injectionRole, content: se });
-                    }
+                    const { cache_control: _cc, cache_point: _cp, ...baseMeta } = m || {};
+                    loreSplit.staticEntries.forEach((se, sIdx) => {
+                        const isLastSplit = sIdx === loreSplit.staticEntries.length - 1;
+                        hoistedStaticLoreBlocks.push({
+                            ...baseMeta,
+                            role: injectionRole,
+                            content: se,
+                            ...(isLastSplit && !loreSplit.dynamicBlock && m?.cache_control ? { cache_control: m.cache_control } : {}),
+                            ...(isLastSplit && !loreSplit.dynamicBlock && m?.cache_point ? { cache_point: m.cache_point } : {})
+                        });
+                    });
                     if (loreSplit.dynamicBlock) {
-                        preUserDynamicBlocks.push({ role: injectionRole, content: loreSplit.dynamicBlock });
+                        preUserDynamicBlocks.push({
+                            ...baseMeta,
+                            role: injectionRole,
+                            content: loreSplit.dynamicBlock,
+                            ...(m?.cache_control ? { cache_control: m.cache_control } : {}),
+                            ...(m?.cache_point ? { cache_point: m.cache_point } : {})
+                        });
                     }
                     continue;
                 }
                 const { staticPart, dynamicTrailer } = splitStaticAndDynamicTrailer(content);
                 if (isStaticHoistableBotBlock(staticPart)) {
                     if (dynamicTrailer) {
-                        hoistedStaticCardBlocks.push({ ...m, role: injectionRole, content: staticPart });
-                        preUserDynamicBlocks.push({ role: injectionRole, content: dynamicTrailer });
+                        const { cache_control: _cc2, cache_point: _cp2, ...cardBaseMeta } = m || {};
+                        hoistedStaticCardBlocks.push({ ...cardBaseMeta, role: injectionRole, content: staticPart });
+                        preUserDynamicBlocks.push({
+                            ...cardBaseMeta,
+                            role: injectionRole,
+                            content: dynamicTrailer,
+                            ...(m?.cache_control ? { cache_control: m.cache_control } : {}),
+                            ...(m?.cache_point ? { cache_point: m.cache_point } : {})
+                        });
                     } else {
                         hoistedStaticCardBlocks.push({ ...m, role: injectionRole });
                     }
@@ -15371,12 +15586,21 @@
             }
 
             const outgoingBase = cutInfo?.omittedCount > 0 ? LibraDbMemoryEngine.filterCutMessages(reqCleanMessages, cutInfo) : reqCleanMessages;
+            const rawAssistMsgs = outgoingBase.filter(m => m && (m.role === 'char' || m.role === 'assistant'));
+            const chatAssistMsgs = rawAssistMsgs.length
+                ? rawAssistMsgs
+                : (Array.isArray(scope?.chat?.message) ? scope.chat.message.filter(m => m && (m.role === 'char' || m.role === 'assistant')) : []);
+            const recentAssistantTexts = chatAssistMsgs
+                .slice(-6)
+                .map(m => String(Utils.getMessageText(m) || '').slice(0, 2500))
+                .filter(Boolean);
             const turnContext = {
                 type: String(type || ''),
                 scopeId: scope.rawScopeId,
                 chatId: scope.chat?.id || '',
                 scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '' },
                 userText: String(LibraDbMemoryEngine.extractLatestRealUserText(CORE_CONFIG.memory.enabled ? scope.chat : null, outgoingBase) || '').slice(0, 6000),
+                recentAssistantTexts,
                 turn: Math.max(MemoryEngine.getCurrentTurn(), Number(recall?.stats?.latestTurn || 0)),
                 memory: recall ? {
                     staticBlock: String(recall.staticBlock || ''),
@@ -15411,7 +15635,42 @@
                 : '';
             if (inlineGuide) liveParts.push(inlineGuide);
 
-            const staticBlock = archiveParts.length ? `[LIBRA Static Context | role="archive"]\n${archiveParts.join('\n\n')}` : '';
+            const freshStaticBlock = archiveParts.length ? `[LIBRA Static Context | role="archive"]\n${archiveParts.join('\n\n')}` : '';
+            const chatMsgCount = outgoingBase.filter(m => m && (m.role === 'user' || m.role === 'assistant' || m.role === 'char') && !LibraDbMemoryEngine.isPromptMetaUserMessage(m)).length;
+            const ttlMs = Math.max(0, Number(CORE_CONFIG.memory.contextCutterCacheTtlSec ?? 300)) * 1000;
+            const cutMarker = `${cutInfo?.cutIndex ?? -1}:${cutInfo?.omittedCount || 0}`;
+            const archiveFailed = Boolean(ExtensionKernel.getLastCollectMeta?.()?.archiveFailed);
+            let staticBlock = freshStaticBlock;
+            if (chatMsgCount >= 2 && ttlMs > 0) {
+                const existing = ExtensionKernel.getStaticPrefixLock?.(scope.chatKey);
+                const isExpired = !existing || (Date.now() - existing.lockedAt) > ttlMs;
+                const cutShifted = Boolean(existing && existing.cutMarker !== cutMarker);
+                if (archiveFailed && existing && !isExpired && !cutShifted && existing.block) {
+                    staticBlock = existing.block;
+                } else if (existing && !isExpired && !cutShifted && existing.block) {
+                    staticBlock = existing.block;
+                    if (freshStaticBlock && freshStaticBlock !== existing.block) {
+                        const ARCHIVE_BOILERPLATE_RE = /^(?:\[LIBRA Static Context[^\]]*\]|\[MEMORY RULES\]|\[STORY ARCS\]|\[World Core Codex\]|\[Entity Core Archive\]|\[Entity Core Cards\]|Use as stable identity and locked continuity traits\.|Stable setting ontology\.|Supplementary baseline traits\.|-\s*Treat recalled DB memories|-\s*Keep each character's memories|-\s*Treat \[OPEN HOOKS\])/i;
+                        const deltaLines = [];
+                        for (const rawLine of freshStaticBlock.split('\n')) {
+                            const t = rawLine.trim();
+                            if (!t || existing.linesSet.has(t) || ARCHIVE_BOILERPLATE_RE.test(t)) continue;
+                            deltaLines.push(t);
+                        }
+                        if (deltaLines.length) {
+                            liveParts.push(`[Archive Updates]\n${deltaLines.slice(0, 24).join('\n')}`);
+                        }
+                    }
+                } else if (freshStaticBlock && !archiveFailed) {
+                    ExtensionKernel.setStaticPrefixLock?.(scope.chatKey, {
+                        block: freshStaticBlock,
+                        linesSet: new Set(freshStaticBlock.split('\n').map(l => l.trim()).filter(Boolean)),
+                        cutMarker,
+                        scopeId: scope.rawScopeId,
+                        lockedAt: Date.now()
+                    });
+                }
+            }
             const liveBlock = liveParts.length ? `[LIBRA Live Context | role="live"]\n${liveParts.join('\n\n')}` : '';
 
             MemoryState.lastInjection = buildInjectionSnapshot({
@@ -15507,6 +15766,14 @@
             const outgoingBase = cutInfo?.omittedCount > 0 ? LibraDbMemoryEngine.filterCutMessages(reqCleanMessages, cutInfo) : reqCleanMessages;
             const userText = String(options?.userText || '').trim()
                 || LibraDbMemoryEngine.extractLatestRealUserText(scope.chat, outgoingBase);
+            const rawAssistMsgs = outgoingBase.filter(m => m && (m.role === 'char' || m.role === 'assistant'));
+            const chatAssistMsgs = rawAssistMsgs.length
+                ? rawAssistMsgs
+                : (Array.isArray(scope?.chat?.message) ? scope.chat.message.filter(m => m && (m.role === 'char' || m.role === 'assistant')) : []);
+            const recentAssistantTexts = chatAssistMsgs
+                .slice(-6)
+                .map(m => String(Utils.getMessageText(m) || '').slice(0, 2500))
+                .filter(Boolean);
             const recall = CORE_CONFIG.memory.enabled
                 ? await LibraDbMemoryEngine.buildRecallContext(store, reqCleanMessages, {
                     cfg: CORE_CONFIG,
@@ -15524,6 +15791,7 @@
                 chatId: scope.chat?.id || '',
                 scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '' },
                 userText: String(userText || '').slice(0, 6000),
+                recentAssistantTexts,
                 turn: Math.max(MemoryEngine.getCurrentTurn(), LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length, Number(recall?.stats?.latestTurn || 0)),
                 memory: recall ? {
                     staticBlock: String(recall.staticBlock || ''),
@@ -15580,7 +15848,7 @@
             };
         };
 
-        return Object.freeze({ beforeRequest, afterRequest, previewInjection, injectTwoTierBlocks, selectExtensionContributions });
+        return Object.freeze({ beforeRequest, afterRequest, previewInjection, injectTwoTierBlocks, selectExtensionContributions, resetStaticPrefixLock: (k = '') => ExtensionKernel.resetStaticPrefixLock(k) });
     })();
 
     // ══════════════════════════════════════════════════════════════
@@ -19855,6 +20123,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         try { await LibraBookDock.destroy(); } catch (_) {}
         try { WorkMonitor.clear(); } catch (_) {}
         try { await ExtensionKernel.cleanupAll({ reason }); } catch (_) {}
+        try { ExtensionKernel.resetStaticPrefixLock?.(''); } catch (_) {}
         runtimeTimers.forEach(h => clearTimeout(h));
         runtimeTimers.clear();
         if (guiBootstrapTimer) clearTimeout(guiBootstrapTimer);
