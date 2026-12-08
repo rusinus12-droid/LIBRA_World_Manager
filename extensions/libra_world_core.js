@@ -1228,7 +1228,7 @@
   // Kinds of environment change. A newer condition of the same kind at the same place replaces the older one.
   const COND_ASPECTS = Object.freeze([
     ['sky', '🌤', '하늘·날씨', /(?:날씨|하늘|구름|별빛|별이|별은|별들|달빛|햇빛|햇살|노을|안개|빗방울|빗줄기|빗소리|비가|폭우|소나기|눈발|함박눈|눈보라|바람|폭풍|천둥|번개|창밖|\b(?:weather|sky|clouds?|stars|moon(?:light)?|sunlight|fog|mist|rain|snow|wind|storm|thunder)\b)/i],
-    ['light', '💡', '빛', /(?:조명|불빛|형광등|전등|촛불|등불|어둠|어둡|어두|밝|그림자|\b(?:light|dark(?:ness)?|shadows?|lamps?|candles?)\b)/i],
+    ['light', '💡', '빛', /(?:조명|불빛|형광등|전등|촛불|등불|(?:욕실|천장|실내|방)\s*등|깜빡|어둠|어둡|어두|밝|그림자|\b(?:light|dark(?:ness)?|shadows?|lamps?|candles?)\b)/i],
     ['temp', '🌡', '온도', /(?:온도|기온|차갑|차가|싸늘|서늘|뜨겁|뜨거|따뜻|따스|후끈|추위|춥|더위|덥|한기|냉기|열기|습기|습하|건조|\b(?:cold|warm|hot|chill(?:y)?|heat|humid)\b)/i],
     ['sound', '🔊', '소리', /(?:소리|소음|진동|울림|울리|울려|정적|고요|조용|적막|음악|노크|\b(?:noise|sounds?|silence|quiet|music|vibrat\w*|ring(?:ing|s)?)\b)/i],
     ['smell', '👃', '냄새', /(?:냄새|향기|악취|비린내|\b(?:smell|scent|odou?r|stench)\b)/i],
@@ -1242,7 +1242,7 @@
   const FACTION_SCAN_RE = /([\p{L}\p{N}]{1,12}(?:기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|군단|교회|학회|상회|결사|위원회|평의회|의회|수도회))/gu;
   const DEADLINE_RE = /(자정|새벽|해질|해뜨|동틀|기한|마감|전까지|까지|이내|남았|남은 시간|카운트|deadline|before|until|by (?:dawn|dusk|midnight|noon|nightfall)|within|\d+\s*(?:일|시간|분|초|days?|hours?|minutes?))/i;
   const GENRE_KEYWORDS = Object.freeze({
-    fantasy: ['마법', '마나', '마력', '드래곤', '용족', '마법사', '엘프', '왕국', '기사단', '성기사', '마왕', '정령', '검술', '주문', '던전', 'magic', 'dragon', 'elf', 'kingdom', 'knight', 'spell'],
+    fantasy: ['마법', '마나', '마력', '드래곤', '용족', '마법사', '엘프', '왕국', '기사단', '성기사', '마왕', '정령', '검술', '마법 주문', '주문 영창', '주문을 외', '던전', 'magic', 'dragon', 'elf', 'kingdom', 'knight', 'spell'],
     scifi: ['우주', '함선', '안드로이드', '사이버', '행성', '레이저', '로봇', '임플란트', 'spaceship', 'android', 'cyber', 'planet', 'robot', 'starship'],
     horror: ['괴물', '시체', '저주', '유령', '악령', '비명', '공포', '피투성이', 'monster', 'corpse', 'curse', 'ghost', 'scream', 'haunted'],
     mystery: ['단서', '범인', '사건', '수사', '탐정', '증거', '알리바이', '수수께끼', 'clue', 'culprit', 'case', 'detective', 'evidence', 'mystery'],
@@ -1253,6 +1253,7 @@
   });
   const GENRE_DECAY = 0.9;
   const GENRE_MODEL_VERSION = 2;
+  const GENRE_KW_VERSION = 3;
   const MODE_LIMITS = Object.freeze({ light: 3, balanced: 6, heavy: 10 });
 
   const WORLD_ANALYSIS_SYSTEM = [
@@ -1495,7 +1496,7 @@
     clocks: [],
     events: [],
     timeline: { current: '', calendar: '', marks: [] },
-    genre: { v: GENRE_MODEL_VERSION, weights: {}, updatedTurn: 0 },
+    genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, weights: {}, updatedTurn: 0 },
     codex: null,
     meta: { lastTurnIdx: 0, turnIds: {}, lastLoc: '', aiRuns: 0, lastAiTurn: 0, lastAiAt: 0, lastError: '' }
   });
@@ -1507,6 +1508,11 @@
     const { lastCast: _dropLastCast, ...metaRest } = obj(src.meta);
     const rawGenre = obj(src.genre);
     const needsGenreMigration = Number(rawGenre.v || 0) < GENRE_MODEL_VERSION;
+    const needsGenreKwCleanup = Number(rawGenre.kwV || 0) < GENRE_KW_VERSION;
+    const migratedWeights = needsGenreMigration ? {} : obj(rawGenre.weights);
+    if (!needsGenreMigration && needsGenreKwCleanup && migratedWeights.fantasy) {
+      delete migratedWeights.fantasy;
+    }
     const st = tidyWorld({
       ...base,
       ...rest,
@@ -1517,7 +1523,7 @@
       clocks: ensureArray(src.clocks),
       events: ensureArray(src.events),
       timeline: { ...base.timeline, ...obj(src.timeline), marks: ensureArray(src.timeline?.marks) },
-      genre: { v: GENRE_MODEL_VERSION, weights: needsGenreMigration ? {} : obj(rawGenre.weights), updatedTurn: Number(rawGenre.updatedTurn || 0) },
+      genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, weights: migratedWeights, updatedTurn: Number(rawGenre.updatedTurn || 0) },
       codex: src.codex && typeof src.codex === 'object' ? src.codex : null,
       meta: { ...base.meta, ...metaRest, turnIds: { ...obj(src.meta?.turnIds) } }
     });
@@ -1880,6 +1886,11 @@
     if (!total) return '';
     return entries.slice(0, limit).map(([g, w]) => `${g.replace(/_/g, ' ')} ${Math.round((w / total) * 100)}%`).join(', ');
   };
+  const stableGenreLineOf = (state, limit = 3) => {
+    const entries = Object.entries(state.genre.weights || {}).filter(([, w]) => Number(w) > 0).sort((a, b) => b[1] - a[1]);
+    if (!entries.length) return '';
+    return entries.slice(0, limit).map(([g]) => g.replace(/_/g, ' ')).join(', ');
+  };
 
   // Deterministic ingestion of one analyzed turn.
   const ingestTurn = (state, turn, cfg = {}) => {
@@ -2018,8 +2029,41 @@
   // ══════════════════════════════════════════════════════════════════════════
   // Prompt rendering
   // ══════════════════════════════════════════════════════════════════════════
+  const allAspectsOf = (text = '') => {
+    const s = String(text || '');
+    const out = new Set();
+    COND_ASPECTS.forEach(([id, , , re]) => { if (re.test(s)) out.add(id); });
+    return out;
+  };
+  const stemTokensOf = (text = '') => {
+    const out = new Set();
+    for (const w of (String(text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])) {
+      let s = w;
+      const m = /[가-힣]$/.test(s) ? s.match(PARTICLE_RE) : null;
+      if (m && s.length - m[0].length >= 2) s = s.slice(0, -m[0].length);
+      if (s.length >= 2) out.add(s.slice(0, 2));
+    }
+    return out;
+  };
+  const overlapsCondition = (existingText = '', candidateText = '') => {
+    if (nearText(existingText, candidateText)) return true;
+    const ca = String(existingText || '').split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
+    const cb = String(candidateText || '').split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
+    for (const x of ca) {
+      const sx = stemTokensOf(x);
+      for (const y of cb) {
+        if (nearText(x, y) || dice(bigramsOf(x), bigramsOf(y)) >= 0.45) return true;
+        const sy = stemTokensOf(y);
+        let shared = 0;
+        sx.forEach((k) => { if (sy.has(k)) shared += 1; });
+        const minT = Math.min(sx.size, sy.size);
+        if (minT >= 2 && ((shared >= 2 && shared / minT >= 0.5) || (shared >= 3 && shared / minT >= 0.35))) return true;
+      }
+    }
+    return false;
+  };
   // Conditions around the scene now: the current place's own list first, then lines from the last
-  // few turns; one line per kind of change at a place.
+  // few turns; one line per kind of change at a place, avoiding repeated or overlapping clauses.
   const currentConditions = (state, turnsBack = 3) => {
     const last = Number(state.meta.lastTurnIdx || 0);
     const here = state.regions[normalizeKey(state.meta.lastLoc)] || null;
@@ -2027,9 +2071,17 @@
     const add = (text, subject, turnIdx) => {
       if (!normalizeKey(text)) return;
       const aspect = aspectOf(text);
+      const aspects = allAspectsOf(text);
       const place = subject || state.meta.lastLoc || '';
-      if (picked.some(p => nearText(p.text, text) || (aspect && p.aspect === aspect && samePlace(state, p.place, place)))) return;
-      picked.push({ text, subject, place, aspect, turnIdx });
+      if (picked.some((p) => {
+        if (overlapsCondition(p.text, text)) return true;
+        if (samePlace(state, p.place, place)) {
+          if (aspects.size === 1 && [...aspects].every(a => p.aspects.has(a))) return true;
+          if (aspect && p.aspect === aspect && aspects.size <= 1 && p.aspects.size <= 1) return true;
+        }
+        return false;
+      })) return;
+      picked.push({ text, subject, place, aspect, aspects, turnIdx });
     };
     ensureArray(here?.conditions).slice().reverse().forEach(c => add(c?.text, '', Number(c?.turnIdx || 0)));
     state.rules.filter(r => r.kind === 'condition' && last - r.turnIdx <= turnsBack).sort((a, b) => b.turnIdx - a.turnIdx)
@@ -2080,9 +2132,9 @@
       .slice(0, n)
       .map((r) => {
         const c = codexRegions.get(r.key);
-        return `- Region: ${r.name}${r.parent ? ` (in ${r.parent})` : ''}${c?.summary ? ` — ${compactText(c.summary, 110)}` : ` — visited ${r.visits}×`}`;
+        return `- Region: ${r.name}${r.parent ? ` (in ${r.parent})` : ''}${c?.summary ? ` — ${compactText(c.summary, 110)}` : ''}`;
       });
-    const tone = textOf(codex.tone || '') || (cfg.trackGenre !== false ? genreLineOf(state) : '');
+    const tone = textOf(codex.tone || '') || (cfg.trackGenre !== false ? stableGenreLineOf(state) : '');
     const archiveLines = [...lawLines, ...institutionLines, ...factionLines, ...regionLines];
     const archiveRes = archiveLines.length
       ? fitLinesInfo('[World Core Codex]\nStable setting ontology. Treat as established world canon unless the user changes it.', [codex.summary ? `- World Focus: ${compactText(codex.summary, 160)}` : '', ...archiveLines, tone ? `- Genre/Tone: ${tone}` : ''], Math.floor(budget * 0.45))

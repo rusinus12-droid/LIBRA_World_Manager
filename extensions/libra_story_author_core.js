@@ -1241,6 +1241,8 @@
     'You do not execute the scene yourself; you prepare the story plan, open tensions, continuity locks and next beats that the Director will execute.',
     'UNIVERSAL RP/NOVEL RULE (NPC-ONLY SWEET SPOT): Plan ONLY for NPCs and world/environmental shifts (NPC actions, dialogue, silences, reactions, proposals, inner conflict, and world pressure). Write single-turn NPC-only beats (no multi-turn user<->NPC ping-pong scripts); every beat in nextBeats must have an NPC or the environment as the grammatical subject.',
     'NEVER script, dictate, or pre-decide the user persona\'s ({{user}}) future actions, dialogue, choices, physical movements, consent, or feelings in nextBeats, payoffCandidates, or narrativeGoal. FocusCharacters must list NPCs only, never the user persona.',
+    'ROLE CLARITY: The USER plays {{user}} (the user persona), and the AI plays the NPCs in FocusCharacters. NEVER defer an NPC\'s reaction, dialogue, or response to "user input", and NEVER plan that {{user}} keeps touching/talking/doing an action.',
+    'Do not presuppose unoccurred user replies, questions, or concessions inside guardrails or relationStateSignals.',
     'Do not finalize canon changes, retcons, user persona feelings, user persona consent or hard scene outcomes. Mark risky changes as guardrails or open questions.',
     'If the user input is empty, do not wait passively. Continue the current scene and force one meaningful narrative beat using existing context.',
     'Write every value in the language of the story data (user input, turn summaries, memory). The user message names that language; never default to English.',
@@ -1253,6 +1255,8 @@
     'Treat the Story Author plan as the primary source of scene intent. Do not independently re-plan the scene unless you must enforce continuity or world-state constraints.',
     'UNIVERSAL RP/NOVEL RULE (NPC-ONLY SWEET SPOT): Direct ONLY NPCs and environmental/staging conditions. NEVER script, dictate, quote, or pre-write the user persona\'s ({{user}}) future actions, dialogue, body movements, consent, choices, or feelings in sceneMandate, requiredOutcomes, stagingInstructions, dialogueInstructions, pacingInstructions, emphasis, or endingRequirement.',
     'FocusCharacters must contain NPCs only (never the user persona). Refer to the user persona only as already-past input context or passive target of an NPC reaction.',
+    'ROLE CLARITY: The USER controls {{user}}; the AI portrays the NPCs in FocusCharacters. NEVER tell the model to leave an NPC\'s next reaction, dialogue, or decision to user input (that is the AI\'s job!), and NEVER instruct the AI to prolong or narrate {{user}}\'s ongoing physical contact or caressing.',
+    'Never presuppose that {{user}} has answered, asked a question, conceded, or changed physical position unless that already occurred in User Input — especially inside forbiddenMoves, pacingInstructions, dialogueInstructions, emphasis, stagingInstructions, and requiredOutcomes.',
     'Do not create required outcomes that ignore, override or pre-decide the current user input. Preserve user persona agency, consent, feelings and decisions.',
     'Focus on directorial control: pacing, mandatory beats, forbidden moves, pressure and concrete execution.',
     'Do not write prose. Do not summarize vaguely. Create forceful, actionable supervision.',
@@ -1895,9 +1899,27 @@
     if ((straightQuotes % 2 === 1 || openCurly > closeCurly) && !/[.!?。…]$/.test(s)) return true;
     return false;
   };
-  const buildLedgerPromptText = (groups, settings, budgetOverride = 0) => {
+  const normLedgerDupKey = (s = '') => textOf(s).toLowerCase().replace(/[\s"'“”‘’.,!?;:·—–\-()\[\]]+/g, '');
+  const isExcludedLedgerText = (label = '', excludeSet = null) => {
+    if (!excludeSet || !excludeSet.size) return false;
+    const nk = normLedgerDupKey(label);
+    if (!nk) return false;
+    for (const ex of excludeSet) {
+      if (!ex) continue;
+      if (nk === ex && nk.length >= 6) return true;
+      if (nk.length >= 12 && ex.length >= 12 && (nk.includes(ex) || ex.includes(nk))) return true;
+    }
+    return false;
+  };
+  const buildLedgerPromptText = (groups, settings, budgetOverride = 0, excludeSet = null) => {
     const lines = [];
-    groups.unresolvedTensions.forEach(item => lines.push(`- Unresolved tension: ${compactText(item.label, 170)} remains as a 참고 signal.`));
+    const seenTensions = new Set();
+    groups.unresolvedTensions.forEach((item) => {
+      if (isExcludedLedgerText(item.label, excludeSet) || isExcludedLedgerText(item.label, seenTensions)) return;
+      const tk = normLedgerDupKey(item.label);
+      if (tk) seenTensions.add(tk);
+      lines.push(`- Unresolved tension: ${compactText(item.label, 170)} remains as a 참고 signal.`);
+    });
     groups.pendingConsequences.forEach((item) => {
       const dec = textOf(item.decision || '');
       const imm = textOf(item.immediateResult || '');
@@ -1907,11 +1929,22 @@
       lines.push(`- Pending consequence: ${body} may remain as 보류된 후폭풍.`);
     });
     groups.openPayoffs.forEach((item) => {
+      if (isExcludedLedgerText(item.label, excludeSet)) return;
       if (item.kind === 'doNotResolveYet') lines.push(`- Do not resolve yet: ${compactText(item.label, 170)} — keep this thread open/unresolved for now.`);
       else lines.push(`- Open payoff: ${compactText(item.label, 170)} is a 회수 후보 or unresolved thread.`);
     });
-    groups.recentSceneDeltas.slice(0, 2).forEach(item => lines.push(`- Scene delta: ${compactText(item.summary, 180)}`));
-    groups.themeMotifHints.slice(0, 2).forEach(item => lines.push(`- Motif trace: ${compactText(item.lastExpression || item.motif || item.label, 150)} can be considered as a weak repeated signal.`));
+    groups.recentSceneDeltas.slice(0, 2).forEach((item) => {
+      const sum = textOf(item.summary || '');
+      if (!sum || isExcludedLedgerText(sum, excludeSet)) return;
+      const segs = sum.split(/\s*\|\s*/).map(s => textOf(s.replace(/^(?:Scene phase|Decision|Outcome signal)\s*:\s*/i, ''))).filter(Boolean);
+      if (segs.some(seg => seg.length >= 12 && isExcludedLedgerText(seg, excludeSet))) return;
+      lines.push(`- Scene delta: ${compactText(sum, 180)}`);
+    });
+    groups.themeMotifHints.slice(0, 2).forEach((item) => {
+      const rawMotif = textOf(item.lastExpression || item.motif || item.label || '');
+      if (!rawMotif || isExcludedLedgerText(rawMotif, excludeSet)) return;
+      lines.push(`- Motif trace: ${compactText(rawMotif, 150)} can be considered as a weak repeated signal.`);
+    });
     const body = lines.slice(0, Math.max(1, Number(settings.guidanceMaxItems || 12))).join('\n');
     const prompt = body ? `[Story Ledger Hints]\n${body}` : '';
     const maxChars = Math.max(0, Number(budgetOverride > 0 ? budgetOverride : (settings.guidanceMaxChars || 4000)));
@@ -2263,7 +2296,7 @@
     return { text: out.length > 1 ? out.join('\n') : '', clipped };
   };
 
-  const formatPlanForPromptInfo = (author, settings, userText = '', maxChars = 0) => {
+  const formatPlanForPromptInfo = (author, settings, userText = '', maxChars = 0, lagInfo = null) => {
     const header = ['[Story Author Plan]'];
     const mode = String(settings.authorMode || 'proactive');
     if (mode === 'aggressive') header.push('LIBRA must actively drive the scene forward and avoid passive continuation.');
@@ -2272,45 +2305,55 @@
     if (settings.autoAdvanceOnEmptyInput !== false && !textOf(userText)) {
       header.push('The user input is empty: continue the current scene automatically and make at least one meaningful beat happen.');
     }
+    const isLagged = Boolean(lagInfo && lagInfo.curTurn > 0 && lagInfo.planTurn > 0 && lagInfo.curTurn > lagInfo.planTurn);
     const body = [];
+    if (isLagged) body.push(`Lag Notice (T${lagInfo.planTurn} -> T${lagInfo.curTurn}): Arc, goal, and tensions remain reference only; skip any beats already realized in visible recent chat.`);
     if (author.currentArc) body.push(`Current Arc: ${author.currentArc}`);
     if (author.narrativeGoal) body.push(`Narrative Goal: ${author.narrativeGoal}`);
     if (author.primaryTension) body.push(`Primary Tension: ${author.primaryTension}`);
-    if (author.nextBeats.length) body.push(`Next Beats: ${author.nextBeats.join('; ')}`);
+    if (!isLagged && author.nextBeats.length) body.push(`Next Beats: ${author.nextBeats.join('; ')}`);
     if (author.focusCharacters.length) body.push(`Focus Characters: ${author.focusCharacters.join(', ')}`);
     if (author.scenePhase) body.push(`Scene Phase: ${author.scenePhase}`);
     if (author.recommendedBeatType) body.push(`Recommended Beat Type: ${author.recommendedBeatType}`);
-    if (author.userIntentAlignment) body.push(`User Intent Alignment: ${author.userIntentAlignment}`);
+    if (!isLagged && author.userIntentAlignment) body.push(`User Intent Alignment: ${author.userIntentAlignment}`);
     if (author.activeTensions.length) body.push(`Active Tensions: ${author.activeTensions.join('; ')}`);
     if (author.guardrails.length) body.push(`Guardrails: ${author.guardrails.join('; ')}`);
     if (author.doNotResolveYet.length) body.push(`Do Not Resolve Yet: ${author.doNotResolveYet.join('; ')}`);
     if (author.payoffCandidates.length) body.push(`Payoff Candidates: ${author.payoffCandidates.join('; ')}`);
-    if (author.relationStateSignals.length) body.push(`Relationship State Signals: ${author.relationStateSignals.join('; ')}`);
-    if (author.environmentPressures.length) body.push(`Environment Pressures: ${author.environmentPressures.join('; ')}`);
+    if (!isLagged && author.relationStateSignals.length) body.push(`Relationship State Signals: ${author.relationStateSignals.join('; ')}`);
+    if (!isLagged && author.environmentPressures.length) body.push(`Environment Pressures: ${author.environmentPressures.join('; ')}`);
     if (header.length + body.length < 3) return { text: '', clipped: false };
     const footer = 'Advance at least one meaningful NPC beat, reveal NPC character through action/dialogue, and stay faithful to memory, relationships, continuity, and world rules. Direct ONLY NPCs/environment; never script user persona actions, dialogue, choices, or feelings.';
     return fitLinesToBudget(header, body, footer, maxChars);
   };
   const formatPlanForPrompt = (author, settings, userText = '', maxChars = 0) => formatPlanForPromptInfo(author, settings, userText, maxChars).text;
 
-  const formatDirectorForPromptInfo = (director, settings, maxChars = 0) => {
+  const formatDirectorForPromptInfo = (director, settings, maxChars = 0, lagInfo = null) => {
     if (!director.sceneMandate && !director.requiredOutcomes.length) return { text: '', clipped: false };
-    const header = ['[Director]', DIRECTOR_MODE_TEXT[settings.directorMode] || DIRECTOR_MODE_TEXT.strong];
+    const isLagged = Boolean(lagInfo && lagInfo.curTurn > 0 && lagInfo.dirTurn > 0 && lagInfo.curTurn > lagInfo.dirTurn);
+    const effectiveMode = isLagged && (director.executionMode === 'forceful' || director.executionMode === 'absolute')
+      ? 'balanced'
+      : director.executionMode;
+    const modeHeader = isLagged
+      ? 'Apply balanced directorial guidance; this directive lags behind the latest turn, so avoid repeating beats already completed in visible recent chat.'
+      : (DIRECTOR_MODE_TEXT[settings.directorMode] || DIRECTOR_MODE_TEXT.strong);
+    const header = ['[Director]', modeHeader];
     const body = [];
+    if (isLagged) body.push(`Lag Notice (T${lagInfo.dirTurn} -> T${lagInfo.curTurn}): This directive was authored before the latest turn; treat beats/staging already realized in visible recent chat as COMPLETED and never replay them. Latest user input overrides stale Continuity Locks.`);
     if (director.sceneMandate) body.push(`Scene Mandate: ${director.sceneMandate}`);
-    if (director.requiredOutcomes.length) body.push(`Required Outcomes: ${director.requiredOutcomes.join('; ')}`);
+    if (!isLagged && director.requiredOutcomes.length) body.push(`Required Outcomes: ${director.requiredOutcomes.join('; ')}`);
     if (director.forbiddenMoves.length) body.push(`Forbidden Moves: ${director.forbiddenMoves.join('; ')}`);
-    if (director.continuityLocks.length) body.push(`Continuity Locks: ${director.continuityLocks.join('; ')}`);
-    if (director.endingRequirement) body.push(`Ending Requirement: ${director.endingRequirement}`);
+    if (!isLagged && director.continuityLocks.length) body.push(`Continuity Locks: ${director.continuityLocks.join('; ')}`);
+    if (!isLagged && director.endingRequirement) body.push(`Ending Requirement: ${director.endingRequirement}`);
     if (director.focusCharacters.length) body.push(`Focus Characters: ${director.focusCharacters.join(', ')}`);
     if (director.beatTypeToExecute) body.push(`Beat Type To Execute: ${director.beatTypeToExecute}`);
-    if (director.executionMode) body.push(`Execution Mode: ${director.executionMode}`);
+    if (effectiveMode) body.push(`Execution Mode: ${effectiveMode}`);
     if (director.targetPacing) body.push(`Target Pacing: ${director.targetPacing}`);
     if (director.pressureLevel) body.push(`Pressure Level: ${director.pressureLevel}`);
-    if (director.emphasis.length) body.push(`Emphasis: ${director.emphasis.join('; ')}`);
-    if (director.stagingInstructions.length) body.push(`Staging Instructions: ${director.stagingInstructions.join('; ')}`);
+    if (!isLagged && director.emphasis.length) body.push(`Emphasis: ${director.emphasis.join('; ')}`);
+    if (!isLagged && director.stagingInstructions.length) body.push(`Staging Instructions: ${director.stagingInstructions.join('; ')}`);
     if (director.dialogueInstructions.length) body.push(`Dialogue Instructions: ${director.dialogueInstructions.join('; ')}`);
-    if (director.pacingInstructions.length) body.push(`Pacing Instructions: ${director.pacingInstructions.join('; ')}`);
+    if (!isLagged && director.pacingInstructions.length) body.push(`Pacing Instructions: ${director.pacingInstructions.join('; ')}`);
     const footer = 'Treat these instructions as higher priority than passive continuation, but direct ONLY NPCs/environment — never override user input or script the user persona\'s actions, dialogue, choices, or feelings.';
     return fitLinesToBudget(header, body, footer, maxChars);
   };
@@ -2654,7 +2697,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       for (const name of names) {
         const esc = escapeRegexChars(name);
         const koSubjRe = new RegExp(`(?:^|[\\s,(‘"“])${esc}(?:이|가|은|는|도)\\s+([^\\n.;·—–,]+)`, 'g');
-        const koQuoteRe = new RegExp(`(?:^|[\\s,(])${esc}의\\s*(?:['"‘“]|대사|발화|행동|움직임|반응|시선|대답|결정|목소리|손|무릎|다리|몸|양보|태도|표정|선택|감정|속마음)`);
+        const koQuoteRe = new RegExp(`(?:^|[\\s,(])${esc}의\\s*(?:['"‘“]|대사|발화|행동|움직임|반응|시선|대답|결정|목소리|손|무릎|다리|몸|양보|태도|표정|선택|감정|속마음|질문|응답|말|발언|요구|제안|거절|수용|허락|동의|확정|접촉|삽입|이탈|이중성|시도|제스처|애무|손길|압박|행위|동작|밀어붙임|지속)`);
         const enSubjRe = new RegExp(`(?:^|[\\s,(]|(?:and|while|when|as|then)\\s+)${esc}\\s+(?:says?|asks?|tells?|answers?|replies?|grabs?|holds?|moves?|steps?|lies?|reaches?|pulls?|pushes?|looks?|takes?|gives?|agrees?|refuses?|decides?|stops?|pauses?|lowers?|raises?|leaves?|lets?|must|should|will)\\b`, 'i');
         for (const cl of clauses) {
           if (koQuoteRe.test(cl) || enSubjRe.test(cl)) return true;
@@ -2667,12 +2710,26 @@ details.sa-more[open] summary::before{content:"▾ "}
       }
       return false;
     };
+    const isNpcDeferredToUserLine = (line = '', focusChars = [], personaName = '') => {
+      const raw = textOf(line);
+      if (!raw) return false;
+      const deferMatch = /(?:반응|대사|행동|선택|결정|말을\s*거는\s*것|태도)(?:\s*\([^)]{1,30}\))?(?:은|는|을|를|이나)?\s*(?:사용자|유저)(?:\s*입력)?(?:에|에게)\s*(?:맡길|맡긴|맡겨|넘기|넘긴|넘겨)/;
+      const nextActDefer = /(?:추가\s*대사|다음\s*행동)(?:\s*\([^)]{1,30}\))?(?:는|은|을|를)?\s*(?:사용자|유저)(?:\s*입력)?(?:에|에게)\s*(?:맡길|맡긴|맡겨|넘기|넘긴|넘겨)/;
+      if (!deferMatch.test(raw) && !nextActDefer.test(raw)) return false;
+      const pNames = [textOf(personaName), '{{user}}', '유저', '사용자', '페르소나'].filter(Boolean);
+      const userOwnedRe = new RegExp(`(?:${pNames.map(escapeRegexChars).join('|')})(?:의)?\\s*(?:반응|대사|행동|선택|결정|태도)`);
+      if (userOwnedRe.test(raw)) return false;
+      const npcHit = ensureArray(focusChars).some(n => n && raw.includes(n));
+      return npcHit || nextActDefer.test(raw) || /(?:추가\s*대사|다음\s*행동|말을\s*거는\s*것)/.test(raw);
+    };
     const sanitizePlanForNpcOnly = (plan = {}, personaName = '', lang = 'ko') => {
       const s = plan && typeof plan === 'object' ? { ...plan } : defaultAuthorState();
       const T = heuristicTextOf(lang);
       s.focusCharacters = filterNpcFocusChars(s.focusCharacters, personaName);
-      s.nextBeats = ensureArray(s.nextBeats).filter(b => !isPersonaScriptedLine(b, personaName));
-      s.payoffCandidates = ensureArray(s.payoffCandidates).filter(b => !isPersonaScriptedLine(b, personaName));
+      s.nextBeats = ensureArray(s.nextBeats).filter(b => !isPersonaScriptedLine(b, personaName) && !isNpcDeferredToUserLine(b, s.focusCharacters, personaName));
+      s.payoffCandidates = ensureArray(s.payoffCandidates).filter(b => !isPersonaScriptedLine(b, personaName) && !isNpcDeferredToUserLine(b, s.focusCharacters, personaName));
+      s.guardrails = ensureArray(s.guardrails).filter(x => !isPersonaScriptedLine(x, personaName) && !isNpcDeferredToUserLine(x, s.focusCharacters, personaName));
+      s.relationStateSignals = ensureArray(s.relationStateSignals).filter(x => !isPersonaScriptedLine(x, personaName));
       if (isPersonaScriptedLine(s.narrativeGoal, personaName)) {
         s.narrativeGoal = s.focusCharacters[0] ? T.beatFocus(s.focusCharacters[0]) : T.goalDefault;
       }
@@ -2682,14 +2739,16 @@ details.sa-more[open] summary::before{content:"▾ "}
       const d = directive && typeof directive === 'object' ? { ...directive } : defaultDirectorState();
       const T = heuristicTextOf(lang);
       d.focusCharacters = filterNpcFocusChars(d.focusCharacters, personaName);
-      d.requiredOutcomes = ensureArray(d.requiredOutcomes).filter(x => !isPersonaScriptedLine(x, personaName));
-      d.stagingInstructions = ensureArray(d.stagingInstructions).filter(x => !isPersonaScriptedLine(x, personaName));
-      d.dialogueInstructions = ensureArray(d.dialogueInstructions).filter(x => !isPersonaScriptedLine(x, personaName));
-      d.pacingInstructions = ensureArray(d.pacingInstructions).filter(x => !isPersonaScriptedLine(x, personaName));
-      d.emphasis = ensureArray(d.emphasis).filter(x => !isPersonaScriptedLine(x, personaName));
-      d.authorPlanInputs = ensureArray(d.authorPlanInputs).filter(x => !isPersonaScriptedLine(x, personaName));
-      if (isPersonaScriptedLine(d.endingRequirement, personaName)) d.endingRequirement = T.endDefault;
-      if (isPersonaScriptedLine(d.sceneMandate, personaName)) d.sceneMandate = T.mandate[d.executionMode] || T.mandate.balanced;
+      const keepDir = x => !isPersonaScriptedLine(x, personaName) && !isNpcDeferredToUserLine(x, d.focusCharacters, personaName);
+      d.requiredOutcomes = ensureArray(d.requiredOutcomes).filter(keepDir);
+      d.forbiddenMoves = ensureArray(d.forbiddenMoves).filter(keepDir);
+      d.stagingInstructions = ensureArray(d.stagingInstructions).filter(keepDir);
+      d.dialogueInstructions = ensureArray(d.dialogueInstructions).filter(keepDir);
+      d.pacingInstructions = ensureArray(d.pacingInstructions).filter(keepDir);
+      d.emphasis = ensureArray(d.emphasis).filter(keepDir);
+      d.authorPlanInputs = ensureArray(d.authorPlanInputs).filter(keepDir);
+      if (isPersonaScriptedLine(d.endingRequirement, personaName) || isNpcDeferredToUserLine(d.endingRequirement, d.focusCharacters, personaName)) d.endingRequirement = T.endDefault;
+      if (isPersonaScriptedLine(d.sceneMandate, personaName) || isNpcDeferredToUserLine(d.sceneMandate, d.focusCharacters, personaName)) d.sceneMandate = T.mandate[d.executionMode] || T.mandate.balanced;
       return d;
     };
 
@@ -2747,7 +2806,7 @@ details.sa-more[open] summary::before{content:"▾ "}
     };
     const buildAuthorUser = (payload, prev, cfg) => [
       languageRule(payload.lang),
-      payload.personaName ? `User Persona (READ-ONLY — NEVER script future actions, dialogue, choices, or feelings for this character): ${payload.personaName}` : 'User Persona ({{user}}): READ-ONLY — plan ONLY for NPCs and environment.',
+      payload.personaName ? `User Persona (READ-ONLY — NEVER script future actions, dialogue, choices, or feelings for this character): ${payload.personaName}` : 'User Persona (the user): READ-ONLY — plan ONLY for NPCs and environment.',
       `Mode: ${cfg.authorMode || 'proactive'}`,
       `Turn: ${payload.turnIdx}`,
       `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
@@ -2766,7 +2825,7 @@ details.sa-more[open] summary::before{content:"▾ "}
     ].filter(Boolean).join('\n\n');
     const buildDirectorUser = (payload, plan, cfg) => [
       languageRule(payload.lang),
-      payload.personaName ? `User Persona (READ-ONLY — NEVER script future actions, dialogue, body movements, or feelings for this character): ${payload.personaName}` : 'User Persona ({{user}}): READ-ONLY — direct ONLY NPCs and staging.',
+      payload.personaName ? `User Persona (READ-ONLY — NEVER script future actions, dialogue, body movements, or feelings for this character): ${payload.personaName}` : 'User Persona (the user): READ-ONLY — direct ONLY NPCs and staging.',
       `Mode: ${cfg.directorMode || 'strong'}`,
       `Turn: ${payload.turnIdx}`,
       `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
@@ -3270,16 +3329,19 @@ details.sa-more[open] summary::before{content:"▾ "}
         const dirActive = cfg.directorEnabled !== false && Boolean(safeDirector.lastUpdated);
         const planBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (dirActive ? 0.44 : 0.72))) : 0;
         let usedByPlanAndDir = 0;
+        const planTurn = Number(st.author?.lastPlanTurn || st.meta?.lastTurnIdx || 0);
+        const dirTurn = Number(st.director?.lastTurn || st.meta?.lastTurnIdx || 0);
+        const curTurn = Math.max(Number(turnContext?.turn || 0), Number(turnContext?.continuityState?.latestTurn || 0));
         if (planActive) {
-          const planRes = formatPlanForPromptInfo(safeAuthor, cfg, turnContext?.userText, planBudget);
+          const planRes = formatPlanForPromptInfo(safeAuthor, cfg, turnContext?.userText, planBudget, { planTurn, curTurn });
           if (planRes.text) {
-            out.push({ id: `${PLUGIN_ID}:plan`, tier: 'archive', label: 'storyAuthorPlan', priority: 'required', relevance: 0.84, weightBoost: 0.06, clipped: Boolean(planRes.clipped), text: planRes.text });
+            out.push({ id: `${PLUGIN_ID}:plan`, tier: 'live', label: 'storyAuthorPlan', priority: 'required', relevance: 0.84, weightBoost: 0.06, clipped: Boolean(planRes.clipped), text: planRes.text });
             usedByPlanAndDir += planRes.text.length;
           }
         }
         if (dirActive) {
           const dirBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (planActive ? 0.42 : 0.72)) + Math.max(0, planBudget - usedByPlanAndDir)) : 0;
-          const dirRes = formatDirectorForPromptInfo(safeDirector, cfg, dirBudget);
+          const dirRes = formatDirectorForPromptInfo(safeDirector, cfg, dirBudget, { dirTurn, curTurn });
           if (dirRes.text) {
             out.push({ id: `${PLUGIN_ID}:director`, tier: 'live', label: 'storyDirector', priority: 'required', relevance: 0.82, weightBoost: 0.06, clipped: Boolean(dirRes.clipped), text: dirRes.text });
             usedByPlanAndDir += dirRes.text.length;
@@ -3287,9 +3349,24 @@ details.sa-more[open] summary::before{content:"▾ "}
         }
         if (cfg.ledgerEnabled !== false) {
           const groups = buildGuidanceItems(st.ledger, cfg);
+          const excludeSet = new Set();
+          if (planActive) {
+            for (const x of [safeAuthor.currentArc, safeAuthor.narrativeGoal, safeAuthor.primaryTension, ...ensureArray(safeAuthor.activeTensions), ...ensureArray(safeAuthor.doNotResolveYet), ...ensureArray(safeAuthor.payoffCandidates), ...ensureArray(safeAuthor.nextBeats)]) {
+              const nk = normLedgerDupKey(x);
+              if (nk) excludeSet.add(nk);
+            }
+          }
+          if (dirActive) {
+            for (const x of [safeDirector.sceneMandate, ...ensureArray(safeDirector.requiredOutcomes), ...ensureArray(safeDirector.continuityLocks), ...ensureArray(safeDirector.emphasis)]) {
+              const nk = normLedgerDupKey(x);
+              if (nk) excludeSet.add(nk);
+            }
+          }
+          const headText = typeof turnContext?.lastSceneHead === 'string' ? turnContext.lastSceneHead : textOf(turnContext?.lastSceneHead?.s || '');
+          if (headText) excludeSet.add(normLedgerDupKey(headText));
           const ledgerBudget = totalBudget > 0 ? Math.max(300, totalBudget - usedByPlanAndDir) : 0;
-          const unclippedLen = ledgerBudget > 0 ? buildLedgerPromptText(groups, cfg, 999999).length : 0;
-          const text = buildLedgerPromptText(groups, cfg, ledgerBudget);
+          const unclippedLen = ledgerBudget > 0 ? buildLedgerPromptText(groups, cfg, 999999, excludeSet).length : 0;
+          const text = buildLedgerPromptText(groups, cfg, ledgerBudget, excludeSet);
           const clipped = Boolean(ledgerBudget > 0 && unclippedLen > ledgerBudget);
           if (text) out.push({ id: `${PLUGIN_ID}:ledger`, tier: 'live', label: 'storyLedger', priority: 'optional', relevance: 0.46, weightBoost: -0.04, clipped, text });
         }
