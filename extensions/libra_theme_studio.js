@@ -1990,8 +1990,10 @@
     let isLockActive = false;
     let lastKnownHeights = [];
     let lastAnchorIndex = -1;
+    let lockedEls = [];
     let syncingSettings = false;
     const styleElCache = new Map();
+    const styleTextCache = new Map();
     let lastRootWebFontCss = '';
     const THEME_WIDGET_ID = 'theme-bar';
     let unregisterThemeWidget = null;
@@ -2149,18 +2151,21 @@
       if (!doc) return false;
       const hasCss = Boolean(cssText && String(cssText).trim());
       if (stopped && hasCss) return false;
-      const styleId = `${STYLE_ID_PREFIX}${styleKey}`;
       let styleEl = await findStyleEl(doc, styleKey);
       if (!hasCss) {
         if (styleEl) {
           try { await styleEl.remove?.(); } catch (_) {}
         }
         styleElCache.delete(styleKey);
+        styleTextCache.delete(styleKey);
         return true;
       }
+      const nextCss = String(cssText);
+      let created = false;
       if (!styleEl) {
         styleEl = await doc.createElement('style');
         if (!styleEl) return false;
+        created = true;
         // RisuAI's SafeElement only takes attributes that start with "x-" (no id, no data-*);
         // the style tag and the top bar are found again by their x- attribute.
         await styleEl.setAttribute?.(STYLE_ATTR, styleKey);
@@ -2169,7 +2174,9 @@
         else if (doc.appendChild) await doc.appendChild(styleEl);
       }
       styleElCache.set(styleKey, styleEl);
-      await setElText(styleEl, cssText);
+      if (!created && styleTextCache.get(styleKey) === nextCss) return true;
+      await setElText(styleEl, nextCss);
+      styleTextCache.set(styleKey, nextCss);
       return true;
     };
 
@@ -2345,7 +2352,7 @@
         : '';
       return `
         .default-chat-screen { overflow-anchor: auto !important; scroll-behavior: auto; }
-        .default-chat-screen .chat-message-container { overflow-anchor: auto; }
+        .default-chat-screen .chat-message-container { overflow-anchor: auto; contain: layout style; content-visibility: auto; contain-intrinsic-size: auto 260px; }
         ${fadeRule}
       `;
     };
@@ -2357,18 +2364,23 @@
         clearTimeout(reapplyDebounceTimer);
         reapplyDebounceTimer = null;
       }
+      const toUnlock = lockedEls.splice(0);
       if (!rootDoc) return;
       try {
-        const containersSafe = await rootDoc.querySelectorAll?.('.default-chat-screen .chat-message-container');
-        const containers = await unwrapArray(containersSafe);
-        await Promise.all(containers.map(el => setElStyle(el, 'minHeight', '')));
-        if (config.antiFlicker.preserveScrollAnchor && lastAnchorIndex >= 0 && lastAnchorIndex < containers.length) {
-          const screenEl = await rootDoc.querySelector?.('.default-chat-screen');
-          if (screenEl) {
-            const screenRect = await getElRect(screenEl);
-            const anchorRect = await getElRect(containers[lastAnchorIndex]);
-            if (anchorRect.bottom < screenRect.top + 20 || anchorRect.top > screenRect.bottom - 20) {
-              await containers[lastAnchorIndex].scrollIntoView?.({ behavior: 'instant', block: 'nearest' });
+        if (toUnlock.length) {
+          await Promise.all(toUnlock.map(el => setElStyle(el, 'minHeight', '')));
+        }
+        if (config.antiFlicker.preserveScrollAnchor && lastAnchorIndex >= 0) {
+          const containersSafe = await rootDoc.querySelectorAll?.('.default-chat-screen .chat-message-container');
+          const containers = await unwrapArray(containersSafe);
+          if (lastAnchorIndex < containers.length) {
+            const screenEl = await rootDoc.querySelector?.('.default-chat-screen');
+            if (screenEl) {
+              const screenRect = await getElRect(screenEl);
+              const anchorRect = await getElRect(containers[lastAnchorIndex]);
+              if (anchorRect.bottom < screenRect.top + 20 || anchorRect.top > screenRect.bottom - 20) {
+                await containers[lastAnchorIndex].scrollIntoView?.({ behavior: 'instant', block: 'nearest' });
+              }
             }
           }
         }
@@ -2379,11 +2391,13 @@
       if (!isLockActive || !config.antiFlicker.enabled || !rootDoc || !lastKnownHeights.length) return;
       try {
         const containersSafe = await rootDoc.querySelectorAll?.('.default-chat-screen .chat-message-container');
-        const containers = await unwrapArray(containersSafe);
+        const allContainers = await unwrapArray(containersSafe);
+        const containers = allContainers.length <= 12 ? allContainers : allContainers.slice(-12);
         const jobs = [];
         for (let i = 0; i < containers.length && i < lastKnownHeights.length; i += 1) {
           if (lastKnownHeights[i] >= 48) {
             jobs.push(setElStyle(containers[i], 'minHeight', `${lastKnownHeights[i]}px`));
+            if (!lockedEls.includes(containers[i])) lockedEls.push(containers[i]);
           }
         }
         if (jobs.length) await Promise.all(jobs);
@@ -2401,30 +2415,36 @@
     const snapshotAndLockMessageHeights = async () => {
       if (!config.antiFlicker.enabled || !rootDoc || stopped) return;
       const now = Date.now();
-      if (now - lastSnapshotAt < 250) return;
+      if (isLockActive || now - lastSnapshotAt < 600) return;
       lastSnapshotAt = now;
 
       try {
         const containersSafe = await rootDoc.querySelectorAll?.('.default-chat-screen .chat-message-container');
-        const containers = await unwrapArray(containersSafe);
-        if (!containers.length) return;
+        const allContainers = await unwrapArray(containersSafe);
+        if (!allContainers.length) return;
+        const targetContainers = allContainers.length <= 12
+          ? allContainers
+          : [...allContainers.slice(0, 6), ...allContainers.slice(-6)];
 
-        const measured = await Promise.all(containers.map(el => getElHeight(el)));
+        const measured = await Promise.all(targetContainers.map(el => getElHeight(el)));
         const heights = measured.map((h, i) => (h >= 48 ? h : (lastKnownHeights[i] || 0)));
 
         const writeJobs = [];
-        for (let i = 0; i < containers.length; i += 1) {
+        const nextLocked = [];
+        for (let i = 0; i < targetContainers.length; i += 1) {
           if (heights[i] >= 48) {
-            writeJobs.push(setElStyle(containers[i], 'minHeight', `${heights[i]}px`));
+            writeJobs.push(setElStyle(targetContainers[i], 'minHeight', `${heights[i]}px`));
+            nextLocked.push(targetContainers[i]);
           }
         }
+        lockedEls = nextLocked;
         if (writeJobs.length) await Promise.all(writeJobs);
 
         if (config.antiFlicker.preserveScrollAnchor) {
           const screenEl = await rootDoc.querySelector?.('.default-chat-screen');
           if (screenEl) {
             const screenRect = await getElRect(screenEl);
-            const rects = await Promise.all(containers.map(el => getElRect(el)));
+            const rects = await Promise.all(targetContainers.map(el => getElRect(el)));
             let bestIdx = -1;
             let bestScore = Infinity;
             for (let i = 0; i < rects.length; i += 1) {
@@ -2522,11 +2542,14 @@
       } else if (mode === 'blur') {
         const allTargets = [...new Set([...scannedSelectors, ...customSelectors].map(s => s.replace(/::?(?:before|after|backdrop)$/i, '').trim()).filter(Boolean))];
         if (allTargets.length) {
-          dynCss += `${allTargets.join(',\n')} { filter: blur(22px) brightness(0.72) !important; -webkit-filter: blur(22px) brightness(0.72) !important; transition: filter 180ms ease !important; }\n`;
+          dynCss += `${allTargets.join(',\n')} { filter: blur(22px) brightness(0.72) !important; -webkit-filter: blur(22px) brightness(0.72) !important; }\n`;
           if (config.stealth.hoverReveal !== false) {
             dynCss += `${allTargets.map(s => `${s}:hover`).join(',\n')} { filter: none !important; -webkit-filter: none !important; }\n`;
           }
         }
+      }
+      if (dynCss === lastDynamicStealthCss && Boolean(dynCss) === styleElCache.has('stealth-dynamic')) {
+        return dynCss;
       }
       lastDynamicStealthCss = dynCss;
       await upsertStyleTag('stealth-dynamic', dynCss);
@@ -2539,7 +2562,7 @@
       stealthScanTimer = setTimeout(() => {
         stealthScanTimer = null;
         void scanAndSyncDynamicStealthCSS();
-      }, 220);
+      }, 450);
     };
 
     const setupAntiFlickerEngine = async () => {
@@ -2576,7 +2599,14 @@
       if (!config.antiFlicker.enabled) return;
 
       if (typeof rootDoc.addEventListener === 'function') {
-        pointerListenerId = await rootDoc.addEventListener('pointerdown', async () => {
+        pointerListenerId = await rootDoc.addEventListener('pointerdown', async (ev) => {
+          if (ev?.pointerType === 'touch') return;
+          const tgt = ev?.target;
+          if (tgt) {
+            const tag = typeof tgt.tagName === 'string' ? tgt.tagName.toUpperCase() : '';
+            const isBtn = tag === 'BUTTON' || (typeof tgt.closest === 'function' && Boolean(tgt.closest('button, [role="button"]')));
+            if (!isBtn) return;
+          }
           await snapshotAndLockMessageHeights();
         }, { capture: true });
       }
@@ -2641,7 +2671,6 @@
             background: ${inBg} !important;
             border: 1px solid ${inBorder} !important;
             border-radius: ${Math.max(radius, 22)}px !important;
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18) !important;
             align-items: center !important;
           }
           .default-chat-screen > div:first-child .text-input-area {
@@ -2660,7 +2689,6 @@
           .default-chat-screen .risu-chat .button-icon-tray,
           .default-chat-screen .risu-chat button.text-textcolor2 {
             opacity: 0.12;
-            transition: opacity 160ms ease;
           }
           .default-chat-screen .risu-chat:hover .button-icon-tray,
           .default-chat-screen .risu-chat:hover button.text-textcolor2 {
@@ -2678,8 +2706,14 @@
         `;
       }
 
-      if (preset.bgGradient) {
-        css += `.default-chat-screen { background: ${preset.bgGradient} !important; background-attachment: fixed !important; }\n`;
+      const scrollBg = (preset.bgGradient && !/gradient\(/i.test(preset.bgGradient))
+        ? preset.bgGradient
+        : (preset.scheme?.bgcolor || preset.bgGradient || '');
+      if (scrollBg) {
+        css += `.default-chat-screen { background-color: ${scrollBg} !important; background-image: none !important; }\n`;
+      }
+      if (!preset.useNativeDefault) {
+        css += '.default-chat-screen .chat-message-container { contain: layout style; content-visibility: auto; contain-intrinsic-size: auto 260px; }\n';
       }
 
       if (isChatbot) {
@@ -2697,14 +2731,14 @@
           }
         `;
       } else if (isEpub) {
+        const epubBg = alpha >= 0.94 ? `rgb(${rgb})` : `rgba(${rgb}, ${Math.max(alpha, 0.94)})`;
         css += `
           .default-chat-screen .risu-chat {
-            background: rgba(${rgb}, ${Math.max(alpha, 0.94)}) !important;
+            background: ${epubBg} !important;
             border-left: 1px solid ${borderCol} !important;
             border-right: 1px solid ${borderCol} !important;
             border-bottom: 1px solid ${dividerCol} !important;
             border-radius: 0 !important;
-            box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
             margin: 0 auto !important;
             padding: 22px 40px !important;
             max-width: ${maxWidth}px !important;
@@ -2717,10 +2751,9 @@
       } else if (t.bubbleStyle === 'glass') {
         css += `
           .default-chat-screen .risu-chat {
-            background: linear-gradient(145deg, rgba(${rgb}, ${Math.min(0.95, alpha + 0.08)}), rgba(${rgb}, ${alpha})) !important;
+            background: rgba(${rgb}, ${Math.max(alpha, 0.88)}) !important;
             border: 1px solid ${borderCol} !important;
             border-radius: ${radius}px !important;
-            box-shadow: inset 0 1px 0 rgba(255,255,255,0.07), 0 4px 14px rgba(0,0,0,0.18);
             margin: 10px auto !important;
             padding: 18px 22px !important;
             max-width: ${maxWidth}px !important;
@@ -2733,7 +2766,6 @@
             background: rgba(${rgb}, ${Math.max(alpha, 0.85)}) !important;
             border: 1px solid ${borderCol} !important;
             border-radius: ${radius}px !important;
-            box-shadow: 0 4px 16px rgba(0,0,0,0.14);
             margin: 10px auto !important;
             padding: 18px 22px !important;
             max-width: ${maxWidth}px !important;
@@ -2778,9 +2810,7 @@
           body .chattext {
             font-family: ${fontStack} !important;
           }
-          body .default-chat-screen .chattext :not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *):not(.material-icons):not([class*="lucide"]):not([class*="fa-"]),
-          body .risu-chat .chattext :not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *):not(.material-icons):not([class*="lucide"]):not([class*="fa-"]),
-          body .chat-message-container .chattext :not(code):not(pre):not(kbd):not(samp):not(svg):not(svg *):not(.material-icons):not([class*="lucide"]):not([class*="fa-"]) {
+          body .chattext :where(p, div, span, blockquote, li, em, strong, b, a, h1, h2, h3, h4, h5, h6, td, th, label, mark):not(.material-icons) {
             font-family: inherit !important;
           }
         `;
@@ -2813,13 +2843,13 @@
         const ownEx = ':not([x-libra-book-dock]):not([x-libra-book-dock] *)';
         const mediaSel = [
           '.default-chat-screen .risu-chat :is(img, video, picture, canvas, figure, object, embed, iframe, svg:has(image))',
-          '.default-chat-screen .chattext :is(img, video, picture, canvas, figure, object, embed, iframe, svg:has(image))',
+          '.default-chat-screen .chattext :is(img, video, picture, canvas, figure, object, embed, iframe)',
           '.default-chat-screen .root-loaded-image',
           '.default-chat-screen :is(.image-container, .x-risu-image-container, .x-risu-img, .x-risu-image, .x-risu-cg, .x-risu-illust, .x-risu-portrait, .x-risu-sprite, .x-risu-standing, .inlay-img, .risu-inlay, .am-illustration-projection, .x-risu-am-illustration-projection, .x-risu-am-illustration-slot, .am-generated-image, .x-risu-am-generated-image, .am-image, .x-risu-am-image, [class*="image-container" i])',
         ].join(',\n          ');
         const inlineBgSel = '.default-chat-screen :is([style*="background-image"], [style*="url("], [style*="data:image"], [style*="blob:"], [style*="/api/asset"])';
         const wallSel = [
-          `.default-chat-screen ~ div${ownEx} :is(img, video, picture, canvas, svg:has(image), [style*="background-image"], [style*="url("])`,
+          `.default-chat-screen ~ div${ownEx} :is(img, video, picture, canvas, [style*="background-image"], [style*="url("])`,
           `.default-chat-screen + div${ownEx} :is(img, video, picture, canvas, [style*="background-image"], [style*="url("])`,
           `main > div > .bg-cover[style*="url("]${ownEx}`,
           `main > div > [style*="background-image"]${ownEx}`,
@@ -2834,7 +2864,6 @@
             .rs-sidebar :is(img, [style*="background-image"], [style*="url("]) {
               filter: blur(22px) brightness(0.72) !important;
               -webkit-filter: blur(22px) brightness(0.72) !important;
-              transition: filter 180ms ease !important;
             }
           `;
           if (s.hoverReveal !== false) {
@@ -2849,10 +2878,7 @@
           }
         } else {
           css += `
-            ${mediaSel},
-            .default-chat-screen .chattext div:has(> img:only-child),
-            .default-chat-screen .chattext div:has(> picture:only-child),
-            .default-chat-screen .chattext div:has(> video:only-child) {
+            ${mediaSel} {
               display: none !important;
             }
             ${inlineBgSel} {
@@ -2865,10 +2891,6 @@
               height: 0 !important;
               padding: 0 !important;
               margin: 0 !important;
-            }
-            .default-chat-screen .chattext [class*="x-risu-"]::before,
-            .default-chat-screen .chattext [class*="x-risu-"]::after {
-              background-image: none !important;
             }
             ${wallSel} {
               display: none !important;
@@ -2963,8 +2985,7 @@
           }
           .bg-blue-500, .bg-blue-600, .bg-red-500, .bg-red-600,
           .bg-green-500, .bg-green-600, .bg-indigo-500, .bg-indigo-600,
-          .bg-blue-500 *, .bg-blue-600 *, .bg-red-500 *, .bg-red-600 *,
-          .bg-green-500 *, .bg-green-600 *, .bg-indigo-500 *, .bg-indigo-600 * {
+          :is(.bg-blue-500, .bg-blue-600, .bg-red-500, .bg-red-600, .bg-green-500, .bg-green-600, .bg-indigo-500, .bg-indigo-600) :where(span, svg, p, a, strong, b) {
             color: #ffffff !important;
           }
           .z-1100 > .bg-darkbg {
@@ -6022,6 +6043,8 @@
         releaseMessageHeightLocks(),
       ]);
       lastRootWebFontCss = '';
+      lastDynamicStealthCss = '';
+      styleTextCache.clear();
       try { pluginDoc()?.getElementById?.(PLUGIN_WEBFONT_STYLE_ID)?.remove?.(); } catch (_) {}
       if (rootDoc) {
         if (pointerListenerId && typeof rootDoc.removeEventListener === 'function') {
