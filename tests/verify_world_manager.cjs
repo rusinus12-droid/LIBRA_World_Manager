@@ -6844,8 +6844,9 @@ const test = async (name, fn) => {
         assert.ok(planLag && planLag.text.includes('Lag Notice (T60 -> T61)'), 'lagged Author Plan includes Lag Notice');
         assert.ok(planLag && !planLag.text.includes('Next Beats:') && !planLag.text.includes('User Intent Alignment:'), 'lagged Author Plan omits stale beat/alignment fields');
         assert.ok(planLag && planLag.text.includes('Current Arc:') && planLag.text.includes('Guardrails:'), 'lagged Author Plan preserves arc & guardrails');
-        assert.ok(dirLag && dirLag.text.includes('Lag Notice (T60 -> T61)') && dirLag.text.includes('Execution Mode: balanced'), 'lagged Director keeps Lag Notice and balanced downgrade');
-        assert.ok(dirLag && dirLag.text.includes('Forbidden Moves:') && dirLag.text.includes('Dialogue Instructions:'), 'lagged Director preserves constraints & dialogue guidance');
+        assert.ok(dirLag && dirLag.text.includes('Lag Notice (T60 -> T61)') && dirLag.text.includes('Execution Mode: balanced'), 'lagging Director keeps Lag Notice and balanced downgrade');
+        assert.ok(dirLag && dirLag.text.includes('Forbidden Moves:'), 'lagging Director preserves constraints');
+        assert.ok(!dirLag.text.includes('Scene Mandate:') && !dirLag.text.includes('Dialogue Instructions:'), 'lagged Director omits stale beat mandate and dialogue script');
         assert.ok(!dirLag.text.includes('Required Outcomes:') && !dirLag.text.includes('Staging Instructions:') && !dirLag.text.includes('Ending Requirement:') && !dirLag.text.includes('Continuity Locks:'), 'lagged Director omits stale beat choreography');
 
         // Non-lagged turn (curTurn=60 === 60)
@@ -6853,7 +6854,7 @@ const test = async (name, fn) => {
         const planFresh = saFresh.find(x => x.extensionId === 'libra.story.author' && x.label === 'storyAuthorPlan');
         const dirFresh = saFresh.find(x => x.extensionId === 'libra.story.author' && x.label === 'storyDirector');
         assert.ok(planFresh && planFresh.text.includes('Next Beats:') && !planFresh.text.includes('Lag Notice'), 'non-lagged Author Plan keeps Next Beats');
-        assert.ok(dirFresh && dirFresh.text.includes('Required Outcomes:') && dirFresh.text.includes('Staging Instructions:') && dirFresh.text.includes('Ending Requirement:'), 'non-lagged Director keeps full fields');
+        assert.ok(dirFresh && dirFresh.text.includes('Scene Mandate:') && dirFresh.text.includes('Dialogue Instructions:') && dirFresh.text.includes('Required Outcomes:') && dirFresh.text.includes('Staging Instructions:') && dirFresh.text.includes('Ending Requirement:'), 'non-lagged Director keeps full fields');
 
         // 2) Core [OPEN HOOKS] near-duplicate merge + [PAST EPISODES] sentence boundary truncation
         const scope92 = await L.DbMemoryEngine.resolveCurrentChatScope(true);
@@ -6931,6 +6932,240 @@ const test = async (name, fn) => {
         const condLines92 = wcPreview92.split('\n').filter(l => l.startsWith('- Condition:'));
         assert.strictEqual(condLines92.length, 2, `Expected 2 unique World Core conditions, got ${condLines92.length}:\n${wcPreview92}`);
         assert.ok(condLines92.some(l => l.includes('센서등의') && l.includes('딸깍')), 'distinct corridor sensor-light sound preserved');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('93. T63 audit fixes: non-sexual body/shower cooldown blocks false Intimacy Live, timeskip+redress clears arousal/wardrobe locks, [P]<->[OPEN HOOKS] cross-dedup & Korean time-colon repair', async () => {
+        const host = configuredHost();
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '남성' }];
+        host.dbState.selectedPersona = 0;
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked');
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+
+        // 1) Entity Core: cold-water/shower turn with lip/back/chest mention does NOT spike excitement/lubrication/climax
+        const ecScope = 'chat-93-ec';
+        await ecApi.analyzeTurnNow({
+            scopeId: ecScope,
+            turn: {
+                id: 'e1', turnIdx: 1,
+                cleanU: '그녀의 옷을 벗긴다.',
+                cleanA: '세령의 바지와 니트가 벗겨졌다.',
+                packet: { s: '탈의', loc: '1302호 욕실', cast: ['세령'], axes: { E: [{ key: '세령.감정', text: '경계' }] } }
+            }
+        });
+        await ecApi.setGauge(ecScope, 'intimacy', '세령', { excitement: 8, lubrication: 45, climax: 0 });
+        await ecApi.analyzeTurnNow({
+            scopeId: ecScope,
+            turn: {
+                id: 'e2', turnIdx: 2,
+                cleanU: '샤워기로 차가운 물을 그녀에게 끼얹는다.',
+                cleanA: '찬물이 등허리에 쏟아져 세령의 몸이 굳고 입술이 파래졌다. 가슴 앞에 수건을 대고 물러섰다.',
+                packet: { s: '찬물 샤워 후 수건으로 몸을 가림', loc: '1302호 욕실', cast: ['세령'], axes: { E: [{ key: '세령.신체', text: '찬물에 젖어 입술이 파래짐' }] } }
+            }
+        });
+        const ecStAfterCold = plain(await ecApi.getState(ecScope));
+        const igCold = ecStAfterCold.reader?.gauges?.intimacy?.['세령'];
+        assert.ok(igCold && igCold.excitement < 15 && igCold.climax === 0, `cold shower turn does not raise excitement/climax: ${JSON.stringify(igCold)}`);
+
+        // Force non-zero stale lubrication/excitement and verify timeskip + redressing user input clears them + suppresses Wardrobe [OFF]
+        await ecApi.setGauge(ecScope, 'intimacy', '세령', { excitement: 40, lubrication: 85, climax: 37 });
+        const dressedPv = plain(await ecApi.previewPrompt(ecScope, '이번에는 그녀의 말대로 지켜주었다. 6시가 되고 그녀가 옷을 입고 나왔다.'));
+        assert.ok(!dressedPv.live.includes('Intimacy Live:') && !dressedPv.live.includes('흥분 40'), `timeskip + getting dressed clears stale Intimacy Live:\n${dressedPv.live}`);
+        assert.ok(!dressedPv.live.includes('Wardrobe [OFF]:'), `explicit redressing suppresses stale Wardrobe [OFF]:\n${dressedPv.live}`);
+        assert.ok(!dressedPv.live.includes('벗음 (물리 행동 없이'), `explicit redressing omits stale Wardrobe lock in Continuity Hard Conditions:\n${dressedPv.live}`);
+
+        // 2) Core: [AXIS SUMMARY][P] internal similarity dedup, [P] <-> [OPEN HOOKS] cross-dedup & Korean-suffixed time-colon repair
+        const scope93 = await L.DbMemoryEngine.resolveCurrentChatScope(true);
+        const store93 = await L.DbMemoryEngine.loadChatStore(scope93.chatKey, scope93.rawScopeId);
+        store93.recordsById = new Map([
+            ['r9', {
+                id: 'r9', turnIdx: 9, origin: 'live', ts: Date.now() - 4000, role: 'turn',
+                cleanU: '택배를 걸어둔다.', cleanA: '세령이 물었다.',
+                packet: {
+                    s: '밤에 복도에서 마주쳤다.', loc: '오피스텔 복도', cast: ['세령'],
+                    axes: {
+                        N: [
+                            { key: '세령이 2026-11-07 20', text: '41경 푸딩의 문고리에 택배 봉투를 걸어 두었다.' },
+                            { key: '2026-11-08 18', text: '00: 세령이 유혜연과 저녁 약속이 예정됨' }
+                        ],
+                        P: [
+                            { key: '2026-11-08 저녁 자리', text: '푸딩이 ‘여자친구예요. 아직 저 혼자 쓰는 말이고요’라고 말하고 세령은 침묵하기로 함.' },
+                            { key: '이름 약속', text: '세령이 푸딩의 진짜 이름을 나중에 알려받기로 함 — 시점 미정' }
+                        ]
+                    },
+                    resolved: []
+                }
+            }],
+            ['r10', {
+                id: 'r10', turnIdx: 10, origin: 'live', ts: Date.now() - 2000, role: 'turn',
+                cleanU: '저녁 자리를 확인한다.', cleanA: '고개를 끄덕였다.',
+                packet: {
+                    s: '저녁 약속 역할과 진짜 이름을 다시 짚었다.', loc: '1302호 거실', cast: ['세령'],
+                    axes: {
+                        P: [
+                            { key: '저녁 역할', text: '2026-11-08 저녁 자리에서 푸딩이 ‘여자친구예요. 아직 저 혼자 쓰는 말이고요’라고 말하고 세령은 침묵하기로 함' },
+                            { key: '푸딩 이름', text: '푸딩의 진짜 이름을 알려받기로 한 약속' },
+                            { key: '별도 일정', text: '세령이 2026-11-08 18:00에 유세령 이름으로 케이크를 픽업해야 함' }
+                        ]
+                    },
+                    resolved: []
+                }
+            }]
+        ]);
+        store93.manifest.activeChain = ['r9', 'r10'];
+        store93.manifest.lastSceneHead = { turnIdx: 10, loc: '1302호 거실', cast: ['세령'], s: '확인' };
+        const rec93 = await L.DbMemoryEngine.buildRecallContext(store93, [{ role: 'user', content: '2026-11-08 저녁 자리와 택배 약속을 떠올린다.' }], { cfg: L._internal.CORE_CONFIG, excludeRecentTurns: 0 });
+        assert.ok(rec93.dynamicBlock.includes('세령이 2026-11-07 20:41경 푸딩의 문고리에 택배 봉투를 걸어 두었다.'), `Korean-suffixed time colon repaired cleanly:\n${rec93.dynamicBlock}`);
+        assert.ok(rec93.dynamicBlock.includes('2026-11-08 18:00 | 세령이 유혜연과 저녁 약속이 예정됨'), `Standard HH:MM key repair preserved:\n${rec93.dynamicBlock}`);
+        const pBlock93 = (rec93.dynamicBlock.split('[P]\n')[1] || '').split('\n[')[0] || '';
+        const gfLines = pBlock93.split('\n').filter(l => l.includes('여자친구예요'));
+        assert.strictEqual(gfLines.length, 1, `near-duplicate [P] promise deduplicated internally:\n${pBlock93}`);
+        const hooksBlock93 = (rec93.dynamicBlock.split('[OPEN HOOKS]\n')[1] || '').split('\n\n')[0] || '';
+        assert.ok(!hooksBlock93.includes('진짜 이름'), `[OPEN HOOKS] cross-dedups near-duplicate of emitted [P] promise:\n${hooksBlock93}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('94. KV-cache prefix locks: unconditional assistant <sr-status> strip & stable firstSeen ordering in [World Core Codex]', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(WORLD);
+        await waitFor(() => linkedIds(host).includes('libra.world.core'), 6000, 'world core linked');
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+
+        // 1) sanitizeOutgoingMessages strips <sr-status> from BOTH last-1 and last assistant turns while lifting ONLY latest
+        const multiStatusMsgs = [
+            { role: 'system', content: '[1 SYSTEM] Rules' },
+            { role: 'user', content: '이불을 덮어준다.' },
+            { role: 'assistant', content: '침대 옆 탁자 위의 휴대폰이 화면을 켰다가 껐다.\n\n<sr-status time="2026-11-08 13:06" user_place="1302호 침실"/>' },
+            { role: 'user', content: '6시가 되고 옷을 입고 나왔다.' },
+            { role: 'assistant', content: '오후가 어떻게 지나갔는지는 방이 기억하지 못했다.\n\n<sr-status time="2026-11-08 18:04" user_place="공덕역"/>' },
+            { role: 'user', content: '케이크를 찾았다.' }
+        ];
+        const san = L.DbMemoryEngine.sanitizeOutgoingMessages(multiStatusMsgs, { stripArtifacts: true });
+        assert.strictEqual(san.messages[2].content, '침대 옆 탁자 위의 휴대폰이 화면을 켰다가 껐다.', 'earlier assistant <sr-status> stripped unconditionally');
+        assert.strictEqual(san.messages[4].content, '오후가 어떻게 지나갔는지는 방이 기억하지 못했다.', 'last assistant <sr-status> stripped cleanly');
+        assert.ok(san.liftedStatusNote.includes('2026-11-08 18:04') && !san.liftedStatusNote.includes('13:06'), 'liftedStatusNote retains ONLY latest <sr-status>');
+
+        // 2) World Core Codex keeps byte-identical archive across room revisits & 1-visit sub-rooms
+        const wcScope = 'chat-94-wc';
+        await wcApi.analyzeTurnNow({ scopeId: wcScope, turn: { id: 'w1', turnIdx: 1, cleanU: '거실로 왔다.', cleanA: '거실이다.', packet: { s: '거실', loc: '1302호 거실', cast: ['세령'], axes: { W: [{ key: '1302호', text: '원룸형 구조' }] } } } });
+        await wcApi.analyzeTurnNow({ scopeId: wcScope, turn: { id: 'w2', turnIdx: 2, cleanU: '거실.', cleanA: '탁자.', packet: { s: '거실2', loc: '1302호 거실', cast: ['세령'], axes: {} } } });
+        await wcApi.analyzeTurnNow({ scopeId: wcScope, turn: { id: 'w3', turnIdx: 3, cleanU: '거실.', cleanA: '형광등.', packet: { s: '거실3', loc: '1302호 거실', cast: ['세령'], axes: {} } } });
+        await wcApi.analyzeTurnNow({ scopeId: wcScope, turn: { id: 'w4', turnIdx: 4, cleanU: '침실.', cleanA: '침실.', packet: { s: '침실1', loc: '1302호 침실', cast: ['세령'], axes: {} } } });
+        await wcApi.analyzeTurnNow({ scopeId: wcScope, turn: { id: 'w5', turnIdx: 5, cleanU: '침실.', cleanA: '이불.', packet: { s: '침실2', loc: '1302호 침실', cast: ['세령'], axes: {} } } });
+        await wcApi.analyzeTurnNow({ scopeId: wcScope, turn: { id: 'w6', turnIdx: 6, cleanU: '침실.', cleanA: '창.', packet: { s: '침실3', loc: '1302호 침실', cast: ['세령'], axes: {} } } });
+        const archiveBefore = plain(await wcApi.previewPrompt(wcScope)).archive;
+
+        // Revisit 1302호 침실 4 more times so its visits exceed 1302호 거실, and visit brand-new sub-room 현관 once
+        for (let t = 7; t <= 10; t += 1) {
+            await wcApi.analyzeTurnNow({ scopeId: wcScope, turn: { id: `w${t}`, turnIdx: t, cleanU: '침실에 있다.', cleanA: '침실.', packet: { s: '침실', loc: '1302호 침실', cast: ['세령'], axes: {} } } });
+        }
+        await wcApi.analyzeTurnNow({ scopeId: wcScope, turn: { id: 'w11', turnIdx: 11, cleanU: '현관으로 나갔다.', cleanA: '현관문.', packet: { s: '현관', loc: '1302호 거실 > 현관', cast: ['세령'], axes: {} } } });
+        const archiveAfter = plain(await wcApi.previewPrompt(wcScope)).archive;
+        assert.strictEqual(archiveAfter, archiveBefore, `[World Core Codex] stays byte-identical across room revisits and 1-visit sub-rooms:\nBEFORE:\n${archiveBefore}\nAFTER:\n${archiveAfter}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('95. Generic KV-cache 80%+ push: pre-user mixed lorebook splitter, tight episode caps & compact Story Ledger', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.story.author'), 6000, 'story author linked');
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+
+        // 1) Mixed [World / Module Lorebook] between lastAssistant and lastRealUser:
+        //    - Large static section (>=4000, no dynamic markers) hoists before first chat
+        //    - Small section (<4000) stays pre-final-user
+        //    - Large section WITH dynamic state markers (Current event / YYYY-MM-DD) stays pre-final-user
+        const staticEntry = `[Long Static Lore]\n${'Consistent character anatomy, wardrobe, and mannerism reference line.\n'.repeat(80)}`;
+        const smallEntry = `[Short Keyword Entry]\n${'Hallway locker spare key note. '.repeat(8)}`;
+        const dynLargeEntry = `[Live State Entry]\nCurrent event: 2026-11-08 dinner prep.\n${'Dynamic ongoing status filler note line.\n'.repeat(110)}`;
+        assert.ok(staticEntry.length >= 4000 && smallEntry.length < 4000 && dynLargeEntry.length >= 4000);
+
+        const mixedPrompt = [
+            { role: 'system', content: '[SYSTEM ROOT]', cache_point: true },
+            { role: 'assistant', content: '첫 어시스턴트 발화입니다.' },
+            { role: 'user', content: '이전 유저 발화입니다.' },
+            { role: 'assistant', content: '직전 어시스턴트 응답입니다.' },
+            { role: 'system', content: `[World / Module Lorebook]\n${staticEntry}\n\n${smallEntry}\n\n${dynLargeEntry}\n\n[Scene-triggered this turn: Long Static Lore, Short Keyword Entry] — called up by the current scene; surface these first as in-hand texture.` },
+            { role: 'user', content: '현재 유저 발화입니다.' },
+            { role: 'system', content: '[LEAVE FINAL EXECUTION CHECK]\n- LOCK' }
+        ];
+        const out95 = L._internal.RequestPipeline.injectTwoTierBlocks(mixedPrompt, '[LIBRA Static Context]\nRule', '[LIBRA Live Context]\nNow');
+        const firstAsst95 = out95.findIndex(m => m.role === 'assistant');
+        const staticIdx95 = out95.findIndex(m => String(m.content || '').includes('[Long Static Lore]'));
+        const dynIdx95 = out95.findIndex(m => String(m.content || '').includes('[Live State Entry]'));
+        const userIdx95 = out95.findIndex(m => m.role === 'user' && m.content === '현재 유저 발화입니다.');
+        assert.ok(staticIdx95 > 0 && staticIdx95 < firstAsst95, `static lore entry hoisted before first chat (${staticIdx95} < ${firstAsst95})`);
+        assert.ok(!String(out95[staticIdx95].content || '').includes('[Short Keyword Entry]'), 'small lore entry split out of hoisted block');
+        assert.ok(!String(out95[staticIdx95].content || '').includes('[Scene-triggered this turn:'), 'Scene-triggered trailer stripped out of hoisted block');
+        assert.ok(dynIdx95 > firstAsst95 && dynIdx95 < userIdx95, `dynamic/small lore entries remain pre-final-user (${dynIdx95} between ${firstAsst95} and ${userIdx95})`);
+        assert.ok(String(out95[dynIdx95].content || '').includes('[Short Keyword Entry]'), 'small lore entry preserved in pre-final-user block');
+        assert.ok(String(out95[dynIdx95].content || '').includes('[Scene-triggered this turn:'), 'Scene-triggered trailer preserved in pre-final-user block');
+        assert.strictEqual(out95[staticIdx95].cache_point, true, 'cache_point moves onto last hoisted static block');
+
+        // 2) [PAST EPISODES] enforces uCap<=240, aCap<=540 and score-gates 2nd weak flashback
+        const store95 = await L.DbMemoryEngine.loadChatStore('chat-95-rec', 'chat-95-rec');
+        const longU = '택배 상자 확인 약속을 꼭 기억해 달라고 말했다. '.repeat(20);
+        const longA = '세령이 고개를 끄덕이며 현관문 손잡이를 확인하고 대답했다. '.repeat(35);
+        store95.recordsById = new Map([
+            ['r1', { id: 'r1', turnIdx: 1, origin: 'live', cleanU: longU, cleanA: longA, packet: { s: '택배 상자 확인 약속', loc: '현관', cast: ['세령'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] } }],
+            ['r2', { id: 'r2', origin: 'live', turnIdx: 2, cleanU: '빗방울 소리가 창문을 두드렸다.', cleanA: '거실 불빛 아래 차를 마셨다.', packet: { s: '빗방울 창문 차', loc: '거실', cast: ['세령'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] } }],
+            ['r3', { id: 'r3', origin: 'live', turnIdx: 3, cleanU: '지금 도착했다.', cleanA: '문이 열렸다.', packet: { s: '도착', loc: '복도', cast: ['세령'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] } }]
+        ]);
+        store95.manifest.activeChain = ['r1', 'r2', 'r3'];
+        store95.manifest.lastSceneHead = { turnIdx: 3, loc: '복도', cast: ['세령'], s: '도착' };
+        const rec95 = await L.DbMemoryEngine.buildRecallContext(
+            store95,
+            [{ role: 'user', content: '택배 상자 확인 약속이 어떻게 됐지?' }],
+            { cfg: L._internal.CORE_CONFIG, excludeRecentTurns: 0 }
+        );
+        const epSection = (rec95.dynamicBlock.split('[PAST EPISODES]\n')[1] || '').split('\n\n[')[0] || '';
+        const epHeaders = epSection.match(/^- \[T\d+/gm) || [];
+        assert.strictEqual(epHeaders.length, 1, `2nd low-score flashback gated out:\n${epSection}`);
+        const aLine = (epSection.split('\nA: ')[1] || '').trim();
+        const uLine = ((epSection.split('\nU: ')[1] || '').split('\nA: ')[0] || '').trim();
+        assert.ok(uLine.length <= 240, `episode U cap <= 240 (got ${uLine.length})`);
+        assert.ok(aLine.length <= 540, `episode A cap <= 540 (got ${aLine.length})`);
+
+        // 3) Story Author Ledger deduplicates & caps Pending consequence (<=2) and Scene delta (<=1)
+        const saScope95 = 'chat-95-sa';
+        await saApi.replan(saScope95);
+        await saApi.whenIdle(5000);
+        const saKey95 = [...host.storageMap.keys()].find(k => k.includes('libra.story.author') && k.includes(saScope95) && /:state$/.test(k))
+            || `libra:ext:v2:libra.story.author:${saScope95}:state`;
+        const saRaw95 = host.storageMap.has(saKey95) ? JSON.parse(host.storageMap.get(saKey95)) : { v: 2, updatedAt: Date.now(), chapters: [], arcs: [] };
+        saRaw95.ledger = {
+            ...(saRaw95.ledger || {}),
+            conflictTraces: [],
+            payoffTracker: [],
+            themeMotifTrace: [],
+            consequenceLedger: [
+                { id: 'c1', status: 'pending', priority: 0.95, decision: '서류 분실 보고를 미뤘다', immediateResult: '감사팀의 현장 점검 압박이 거세졌다.' },
+                { id: 'c2', status: 'pending', priority: 0.90, decision: '서류 분실 보고를 미뤘다', immediateResult: '감사팀의 현장 점검 압박이 거세졌다' },
+                { id: 'c3', status: 'pending', priority: 0.85, decision: '비밀 열쇠를 책상 서랍에 숨겼다', immediateResult: '당직 관리자의 순찰 동선이 변경됐다.' },
+                { id: 'c4', status: 'pending', priority: 0.80, decision: '약속 시각을 앞당겨 통보했다', immediateResult: '상대방이 먼저 로비에서 기다리기 시작했다.' }
+            ],
+            sceneDeltaLog: [
+                { id: 'd1', turnIndex: 9, createdAt: Date.now(), summary: 'Scene phase: escalating | Outcome signal: 로비 대면' },
+                { id: 'd2', turnIndex: 8, createdAt: Date.now() - 1000, summary: 'Scene phase: buildup | Outcome signal: 서랍 열쇠 발견' }
+            ]
+        };
+        host.storageMap.set(saKey95, JSON.stringify(saRaw95));
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: saScope95 });
+        const saContrib95 = plain(await kernelOf(host).collectPromptContributions({ scopeId: saScope95, turn: 10, userText: '로비로 내려간다.' }));
+        const ledgerItem95 = saContrib95.find(x => x.extensionId === 'libra.story.author' && x.label === 'storyLedger');
+        const ledgerText95 = String(ledgerItem95?.text || '');
+        const conseqHits = ledgerText95.match(/^- Pending consequence:/gm) || [];
+        const deltaHits = ledgerText95.match(/^- Scene delta:/gm) || [];
+        assert.strictEqual(conseqHits.length, 2, `Pending consequence deduplicated & capped at 2:\n${ledgerText95}`);
+        assert.strictEqual((ledgerText95.match(/감사팀의 현장 점검/g) || []).length, 1, `duplicate pending consequence removed:\n${ledgerText95}`);
+        assert.strictEqual(deltaHits.length, 1, `Scene delta capped at 1:\n${ledgerText95}`);
 
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });

@@ -5648,26 +5648,24 @@
             }
             let liftedStatusNote = '';
             if (opts.stripArtifacts !== false) {
-                const asstIndices = [];
+                let latestStatusTags = [];
                 for (let i = 0; i < out.length; i += 1) {
-                    if (String(out[i]?.role || '').trim().toLowerCase() === 'assistant') asstIndices.push(i);
-                }
-                if (asstIndices.length >= 1) {
-                    const lastIdx = asstIndices[asstIndices.length - 1];
-                    const earlierHasStatus = asstIndices.slice(0, -1).some(idx => /<sr-status\b/i.test(extractMessageText(out[idx])));
-                    if (!earlierHasStatus && /<sr-status\b/i.test(extractMessageText(out[lastIdx]))) {
-                        const liftedTags = [];
-                        const nextContent = mapMsgTextParts(out[lastIdx].content, (s) => {
-                            const ex = extractSrStatusTags(s);
-                            if (ex.tags.length) liftedTags.push(...ex.tags);
-                            return ex.text;
-                        });
-                        if (liftedTags.length) {
-                            strippedCount += liftedTags.length;
-                            out[lastIdx] = { ...out[lastIdx], content: nextContent };
-                            liftedStatusNote = `[Last Scene Status]\n${liftedTags.join('\n')}`;
-                        }
+                    if (String(out[i]?.role || '').trim().toLowerCase() !== 'assistant') continue;
+                    if (!/<sr-status\b/i.test(extractMessageText(out[i]))) continue;
+                    const extracted = [];
+                    const nextContent = mapMsgTextParts(out[i].content, (s) => {
+                        const ex = extractSrStatusTags(s);
+                        if (ex.tags.length) extracted.push(...ex.tags);
+                        return ex.text;
+                    });
+                    if (extracted.length) {
+                        strippedCount += extracted.length;
+                        out[i] = { ...out[i], content: nextContent };
+                        latestStatusTags = extracted;
                     }
+                }
+                if (latestStatusTags.length) {
+                    liftedStatusNote = `[Last Scene Status]\n${latestStatusTags.join('\n')}`;
                 }
             }
             return { messages: out, strippedCount, liftedStatusNote };
@@ -7004,6 +7002,9 @@
             if (/\d{1,2}$/.test(key) && timeRepair && timeRepair[2]) {
                 key = `${key}:${timeRepair[1]}`;
                 text = timeRepair[2].trim();
+            } else if (/\d{1,2}$/.test(key) && /^\d{2}[가-힣]/.test(text)) {
+                text = `${key}:${text}`;
+                key = '';
             }
             return { key, text };
         };
@@ -9937,9 +9938,43 @@
             const axisLines = [];
             const seenPKeys = new Set();
             const emittedPFullNormSet = new Set();
+            const emittedPNorms = [];
             const recentOpenHooks = lifecycle.openHooks.slice(-10);
+            const hookNormKey = (s = '') => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+            const hookBigramsOf = (normStr = '') => {
+                const grams = new Set();
+                for (let i = 0; i + 1 < normStr.length; i += 1) grams.add(normStr.slice(i, i + 2));
+                return grams;
+            };
+            const hookBigramDice = (aNorm = '', bNorm = '') => {
+                const ga = hookBigramsOf(aNorm);
+                const gb = hookBigramsOf(bNorm);
+                if (!ga.size || !gb.size) return 0;
+                let inter = 0;
+                for (const g of ga) if (gb.has(g)) inter += 1;
+                return (2 * inter) / (ga.size + gb.size);
+            };
+            const matchesAnyHookNorm = (normStr = '', normList = [], threshold = 0.58) => {
+                if (!normStr) return false;
+                return normList.some((kn) => {
+                    if (kn === normStr) return true;
+                    const minLen = Math.min(kn.length, normStr.length);
+                    const maxLen = Math.max(kn.length, normStr.length);
+                    if (minLen < 10) return false;
+                    if (maxLen <= minLen * 1.9 && (kn.includes(normStr) || normStr.includes(kn))) return true;
+                    return hookBigramDice(kn, normStr) >= threshold;
+                });
+            };
+            const formatOpenHookBody = (h) => {
+                const { key: rk, text: rt } = repairSplitAxisPair(h.key, h.text);
+                const nk = normalizeIdToken(rk);
+                const nt = normalizeIdToken(rt);
+                if (!rk || !rt || nk === nt || (nk.length >= 6 && nt.startsWith(nk))) return rt || rk;
+                return `${rk}: ${rt}`;
+            };
             for (const ax of AXES) {
                 const items = [];
+                const seenAxisNorms = [];
                 for (const stItem of topTurns) {
                     const list = stItem.rec.packet?.axes?.[ax] || [];
                     for (const it of list) {
@@ -9966,12 +10001,21 @@
                                 const combined = `${rk} ${rt}`;
                                 if (TRANSIENT_P_RE.test(combined) && !DURABLE_P_RE.test(combined)) continue;
                             }
+                            const pNorm = hookNormKey(`${rk || ''} ${rt || ''}`);
+                            if (matchesAnyHookNorm(pNorm, emittedPNorms, 0.58)) continue;
                             if (pDedup) seenPKeys.add(pDedup);
                             const fullNorm = normalizeIdToken(`${rk || ''} ${rt || ''}`);
                             if (fullNorm.length >= 8) emittedPFullNormSet.add(fullNorm);
                             if (nt.length >= 8) emittedPFullNormSet.add(nt);
+                            if (pNorm && semiClauses.length <= 1) emittedPNorms.push(pNorm);
                         }
-                        items.push(`- [T${stItem.rec.turnIdx}] ${formatAxisItem(it)}`);
+                        const formattedItem = formatAxisItem(it);
+                        if (ax !== 'P') {
+                            const axisNorm = hookNormKey(formattedItem);
+                            if (matchesAnyHookNorm(axisNorm, seenAxisNorms, 0.68)) continue;
+                            if (axisNorm) seenAxisNorms.push(axisNorm);
+                        }
+                        items.push(`- [T${stItem.rec.turnIdx}] ${formattedItem}`);
                         if (items.length >= maxPerAxis) break;
                     }
                     if (items.length >= maxPerAxis) break;
@@ -9981,27 +10025,6 @@
             if (axisLines.length) {
                 dParts.push(`[AXIS SUMMARY]\n${axisLines.join('\n')}`);
             }
-            const hookNormKey = (s = '') => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-            const hookBigramsOf = (normStr = '') => {
-                const grams = new Set();
-                for (let i = 0; i + 1 < normStr.length; i += 1) grams.add(normStr.slice(i, i + 2));
-                return grams;
-            };
-            const hookBigramDice = (aNorm = '', bNorm = '') => {
-                const ga = hookBigramsOf(aNorm);
-                const gb = hookBigramsOf(bNorm);
-                if (!ga.size || !gb.size) return 0;
-                let inter = 0;
-                for (const g of ga) if (gb.has(g)) inter += 1;
-                return (2 * inter) / (ga.size + gb.size);
-            };
-            const formatOpenHookBody = (h) => {
-                const { key: rk, text: rt } = repairSplitAxisPair(h.key, h.text);
-                const nk = normalizeIdToken(rk);
-                const nt = normalizeIdToken(rt);
-                if (!rk || !rt || nk === nt || (nk.length >= 6 && nt.startsWith(nk))) return rt || rk;
-                return `${rk}: ${rt}`;
-            };
             const dedupeNearOpenHooks = (list = []) => {
                 const kept = [];
                 const keptNorms = [];
@@ -10010,13 +10033,7 @@
                     const body = formatOpenHookBody(h);
                     const n = hookNormKey(body);
                     if (!n) continue;
-                    const isDup = keptNorms.some((kn) => {
-                        if (kn === n) return true;
-                        const minLen = Math.min(kn.length, n.length);
-                        if (minLen < 10) return false;
-                        return kn.includes(n) || n.includes(kn) || hookBigramDice(kn, n) >= 0.52;
-                    });
-                    if (isDup) continue;
+                    if (matchesAnyHookNorm(n, keptNorms, 0.52)) continue;
                     kept.push({ ...h, _body: body });
                     keptNorms.push(n);
                 }
@@ -10048,15 +10065,17 @@
                 const nt = normalizeIdToken(rt);
                 if (fullNorm && emittedPFullNormSet.has(fullNorm)) return false;
                 if (nt && emittedPFullNormSet.has(nt)) return false;
+                const hNorm = hookNormKey(formatOpenHookBody(h));
+                if (matchesAnyHookNorm(hNorm, emittedPNorms, 0.52)) return false;
                 return true;
             }));
             if (dedupOpenHooks.length) {
                 dParts.push(`[OPEN HOOKS]\n${dedupOpenHooks.map(h => `- [T${h.turnIdx}] ${h._body || formatOpenHookBody(h)}`).join('\n')}`);
             }
-            const uCap = Math.min(360, Math.max(80, Math.floor(maxExcerptChars * 0.30)));
-            const aCap = Math.min(900, Math.max(140, Math.floor(maxExcerptChars * 0.62)));
+            const uCap = Math.min(240, Math.max(80, Math.floor(maxExcerptChars * 0.22)));
+            const aCap = Math.min(540, Math.max(140, Math.floor(maxExcerptChars * 0.45)));
             const headSummaryNorm = normalizeIdToken(head?.s || '');
-            const flashbackTurns = topTurns
+            const flashbackCands = topTurns
                 .filter((t) => {
                     if (!(t.rec.cleanA || t.rec.cleanU) || isAlreadyVisibleRecord(t.rec)) return false;
                     const sNorm = normalizeIdToken(t.rec.packet?.s || '');
@@ -10064,8 +10083,12 @@
                         return false;
                     }
                     return true;
-                })
-                .slice(0, 2);
+                });
+            const flashbackTurns = (flashbackCands.length > 1
+                && Number(flashbackCands[0].score || 0) > 0
+                && Number(flashbackCands[1].score || 0) < Number(flashbackCands[0].score || 0) * 0.65)
+                ? [flashbackCands[0]]
+                : flashbackCands.slice(0, 2);
             if (flashbackTurns.length) {
                 dParts.push([
                     '[PAST EPISODES]',
@@ -14484,11 +14507,49 @@
         return { staticPart, dynamicTrailer: `${dynHeader}\n${trailerLine}` };
     };
 
+    const hasDynamicStateMarkers = (s = '') => {
+        if (!s) return false;
+        if (/\b(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2}\b/.test(s)) return true;
+        if (/\bCommitted affection:\s*\d+|\bday\s+\d+\s+of\s+\d+|\bWeather now\b|\bCurrent event:\s*|\bHer situation now\b|^\s*Events:\s*\n-\s*20\d{2}/im.test(s)) return true;
+        if (/\{"(?:latest|exam|relationship|work|axis|distance|approach)"\s*:/i.test(s)) return true;
+        return false;
+    };
+
+    const splitLorebookEntriesForCache = (content = '', minStaticChars = 4000) => {
+        const text = String(content || '');
+        const hdrMatch = /^(\[(?:World \/ Module Lorebook|Lorebook|World Info)\])\r?\n([\s\S]*)$/i.exec(text);
+        if (!hdrMatch) return null;
+        const header = hdrMatch[1];
+        let body = String(hdrMatch[2] || '').trim();
+        if (!body) return { staticEntries: [], dynamicBlock: text };
+        const triggerLines = [];
+        body = body.replace(/^\[(?:Scene-triggered|Triggered this turn)[^\]]*\][^\r\n]*$/gim, (line) => {
+            const cleanLine = String(line || '').trim();
+            if (cleanLine) triggerLines.push(cleanLine);
+            return '';
+        }).trim();
+        const rawSections = body
+            ? body.split(/\r?\n(?=\[[^\]\r\n]{2,120}\](?:\r?\n|$))/g).map(s => s.trim()).filter(Boolean)
+            : [];
+        const staticEntries = [];
+        const dynamicSections = [];
+        for (const sec of rawSections) {
+            if (sec.length >= minStaticChars && !hasDynamicStateMarkers(sec)) {
+                staticEntries.push(`${header}\n${sec}`);
+            } else {
+                dynamicSections.push(sec);
+            }
+        }
+        for (const tl of triggerLines) dynamicSections.push(tl);
+        return {
+            staticEntries,
+            dynamicBlock: dynamicSections.length ? `${header}\n${dynamicSections.join('\n\n')}` : ''
+        };
+    };
+
     const isStaticHoistableBotBlock = (s = '') => {
         if (typeof s !== 'string' || s.length < 300) return false;
-        if (/\b(?:19|20)\d{2}[./-]\d{1,2}[./-]\d{1,2}\b/.test(s)) return false;
-        if (/\bCommitted affection:\s*\d+|\bday\s+\d+\s+of\s+\d+|\bWeather now\b|\bCurrent event:\s*|\bHer situation now\b|^\s*Events:\s*\n-\s*20\d{2}/im.test(s)) return false;
-        if (/\{"(?:latest|exam|relationship|work|axis|distance|approach)"\s*:/i.test(s)) return false;
+        if (hasDynamicStateMarkers(s)) return false;
         if (/^\[(?:World \/ Module Lorebook|Lorebook|World Info)\]\r?\n/i.test(s) && s.length >= 4000) return true;
         return /opening scenario|Scenario-only entry|pictures in the story|scene status|Profile picture KEYs|PICTURES\s*\(|OUTFITS\s*\(|PLACES\s*\(|Before writing her lines|treat them as a list of things to avoid|At the very end of every reply|<[a-z][a-z0-9]*-[a-z0-9_-]+\s/i.test(s);
     };
@@ -14523,15 +14584,26 @@
                 break;
             }
         }
+        let lastPreFinalChatIdx = -1;
+        if (lastRealUserIdx > firstChatIdx) {
+            for (let i = lastRealUserIdx - 1; i >= firstChatIdx; i -= 1) {
+                if (isRealChat(list[i])) {
+                    lastPreFinalChatIdx = i;
+                    break;
+                }
+            }
+        }
         const tailStartIdx = lastRealUserIdx >= 0
-            ? lastRealUserIdx + 1
+            ? (lastPreFinalChatIdx >= firstChatIdx ? lastPreFinalChatIdx + 1 : lastRealUserIdx + 1)
             : (lastChatIdx >= 0 ? lastChatIdx + 1 : list.length);
         if (tailStartIdx >= list.length) return list.slice();
 
-        const hoistedStaticBlocks = [];
+        const hoistedStaticCardBlocks = [];
+        const hoistedStaticLoreBlocks = [];
         const preUserDynamicBlocks = [];
         const postUserLocks = [];
         for (let i = tailStartIdx; i < list.length; i += 1) {
+            if (i === lastRealUserIdx) continue;
             const m = list[i];
             const r = roleOf(m);
             const content = textOfMsg(m);
@@ -14548,13 +14620,23 @@
                 continue;
             }
             if (r === 'system' || r === 'developer') {
+                const loreSplit = splitLorebookEntriesForCache(content, 4000);
+                if (loreSplit) {
+                    for (const se of loreSplit.staticEntries) {
+                        hoistedStaticLoreBlocks.push({ ...m, role: injectionRole, content: se });
+                    }
+                    if (loreSplit.dynamicBlock) {
+                        preUserDynamicBlocks.push({ role: injectionRole, content: loreSplit.dynamicBlock });
+                    }
+                    continue;
+                }
                 const { staticPart, dynamicTrailer } = splitStaticAndDynamicTrailer(content);
                 if (isStaticHoistableBotBlock(staticPart)) {
                     if (dynamicTrailer) {
-                        hoistedStaticBlocks.push({ ...m, role: injectionRole, content: staticPart });
+                        hoistedStaticCardBlocks.push({ ...m, role: injectionRole, content: staticPart });
                         preUserDynamicBlocks.push({ role: injectionRole, content: dynamicTrailer });
                     } else {
-                        hoistedStaticBlocks.push({ ...m, role: injectionRole });
+                        hoistedStaticCardBlocks.push({ ...m, role: injectionRole });
                     }
                 } else {
                     preUserDynamicBlocks.push(m);
@@ -14564,6 +14646,7 @@
             postUserLocks.push(m);
         }
 
+        const hoistedStaticBlocks = [...hoistedStaticCardBlocks, ...hoistedStaticLoreBlocks];
         const prefixSys = list.slice(0, firstChatIdx);
         if (hoistedStaticBlocks.length && prefixSys.length && prefixSys[prefixSys.length - 1]?.cache_point === true) {
             prefixSys[prefixSys.length - 1] = { ...prefixSys[prefixSys.length - 1] };
@@ -14574,7 +14657,9 @@
             };
         }
 
-        const chatBodyEnd = lastRealUserIdx >= 0 ? lastRealUserIdx : tailStartIdx;
+        const chatBodyEnd = lastRealUserIdx >= 0
+            ? (lastPreFinalChatIdx >= firstChatIdx ? tailStartIdx : lastRealUserIdx)
+            : tailStartIdx;
         const out = [
             ...prefixSys,
             ...hoistedStaticBlocks,

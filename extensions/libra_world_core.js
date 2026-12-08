@@ -2110,7 +2110,9 @@
     const codex = state.codex || {};
     const last = Number(state.meta.lastTurnIdx || 0);
 
-    const rules = state.rules.filter(r => r.kind === 'rule').sort((a, b) => (b.hits - a.hits) || (b.turnIdx - a.turnIdx));
+    const rules = state.rules
+      .filter(r => r.kind === 'rule')
+      .sort((a, b) => (Number(a.firstSeen || a.turnIdx || 0) - Number(b.firstSeen || b.turnIdx || 0)) || String(a.key || '').localeCompare(String(b.key || '')));
     const lawLines = uniqueTexts([
       ...ensureArray(codex.laws),
       ...rules.map(r => (normalizeKey(r.subject) && !normalizeKey(r.text).includes(normalizeKey(r.subject)) ? `${r.subject}: ${r.text}` : r.text))
@@ -2118,17 +2120,17 @@
     const institutionLines = ensureArray(codex.institutions).slice(0, 4).map(i => (i?.name ? `- Institution (${compactText(i.name, 40)}): ${compactText(i.summary, 140)}` : '')).filter(Boolean);
     const codexFactions = new Map(ensureArray(codex.factions).filter(f => f?.name).map(f => [normalizeKey(f.name), f]));
     const factionLines = cfg.trackFactions === false ? [] : Object.values(state.factions)
-      .sort((a, b) => (b.mentions - a.mentions) || (b.lastSeen - a.lastSeen))
+      .sort((a, b) => (Number(a.firstSeen || 0) - Number(b.firstSeen || 0)) || String(a.key || '').localeCompare(String(b.key || '')))
       .slice(0, n)
       .map((f) => {
         const c = codexFactions.get(f.key) || {};
-        const bits = [c.goal ? `goal ${compactText(c.goal, 80)}` : '', c.stance ? `stance ${compactText(c.stance, 60)}` : '', f.regions.length ? `seen at ${f.regions.slice(-2).join(', ')}` : '', f.notes.length ? compactText(f.notes[f.notes.length - 1].text, 90) : ''].filter(Boolean);
+        const bits = [c.goal ? `goal ${compactText(c.goal, 80)}` : '', c.stance ? `stance ${compactText(c.stance, 60)}` : '', !c.goal && !c.stance && f.notes.length ? compactText(f.notes[0].text, 90) : ''].filter(Boolean);
         return `- Faction: ${f.name}${bits.length ? ` — ${bits.join('; ')}` : ''}`;
       });
     const codexRegions = new Map(ensureArray(codex.regions).filter(r => r?.name).map(r => [normalizeKey(r.name), r]));
     const regionLines = Object.values(state.regions)
-      .filter(r => r.visits >= 2 || codexRegions.has(r.key) || r.parent)
-      .sort((a, b) => (b.visits - a.visits) || (b.lastSeen - a.lastSeen))
+      .filter(r => codexRegions.has(r.key) || r.visits >= 3 || (r.parent && r.visits >= 2))
+      .sort((a, b) => (Number(a.firstSeen || 0) - Number(b.firstSeen || 0)) || String(a.key || '').localeCompare(String(b.key || '')))
       .slice(0, n)
       .map((r) => {
         const c = codexRegions.get(r.key);

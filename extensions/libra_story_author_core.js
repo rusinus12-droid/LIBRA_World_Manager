@@ -1920,20 +1920,27 @@
       if (tk) seenTensions.add(tk);
       lines.push(`- Unresolved tension: ${compactText(item.label, 170)} remains as a 참고 signal.`);
     });
+    const seenConseq = new Set();
+    let conseqCount = 0;
     groups.pendingConsequences.forEach((item) => {
+      if (conseqCount >= 2) return;
       const dec = textOf(item.decision || '');
       const imm = textOf(item.immediateResult || '');
       const rawBody = (!dec || /^[^:]{1,24}\s*(?:->|→)\s*[^:]{1,24}$/.test(dec) || (imm.length > dec.length && !dec.includes(':'))) ? imm : (dec || imm);
       const body = compactText(rawBody, 170);
       if (hasBrokenLedgerFragment(body)) return;
+      if (isExcludedLedgerText(body, excludeSet) || isExcludedLedgerText(body, seenConseq)) return;
+      const ck = normLedgerDupKey(body);
+      if (ck) seenConseq.add(ck);
       lines.push(`- Pending consequence: ${body} may remain as 보류된 후폭풍.`);
+      conseqCount += 1;
     });
     groups.openPayoffs.forEach((item) => {
       if (isExcludedLedgerText(item.label, excludeSet)) return;
       if (item.kind === 'doNotResolveYet') lines.push(`- Do not resolve yet: ${compactText(item.label, 170)} — keep this thread open/unresolved for now.`);
       else lines.push(`- Open payoff: ${compactText(item.label, 170)} is a 회수 후보 or unresolved thread.`);
     });
-    groups.recentSceneDeltas.slice(0, 2).forEach((item) => {
+    groups.recentSceneDeltas.slice(0, 1).forEach((item) => {
       const sum = textOf(item.summary || '');
       if (!sum || isExcludedLedgerText(sum, excludeSet)) return;
       const segs = sum.split(/\s*\|\s*/).map(s => textOf(s.replace(/^(?:Scene phase|Decision|Outcome signal)\s*:\s*/i, ''))).filter(Boolean);
@@ -2340,7 +2347,7 @@
     const header = ['[Director]', modeHeader];
     const body = [];
     if (isLagged) body.push(`Lag Notice (T${lagInfo.dirTurn} -> T${lagInfo.curTurn}): This directive was authored before the latest turn; treat beats/staging already realized in visible recent chat as COMPLETED and never replay them. Latest user input overrides stale Continuity Locks.`);
-    if (director.sceneMandate) body.push(`Scene Mandate: ${director.sceneMandate}`);
+    if (!isLagged && director.sceneMandate) body.push(`Scene Mandate: ${director.sceneMandate}`);
     if (!isLagged && director.requiredOutcomes.length) body.push(`Required Outcomes: ${director.requiredOutcomes.join('; ')}`);
     if (director.forbiddenMoves.length) body.push(`Forbidden Moves: ${director.forbiddenMoves.join('; ')}`);
     if (!isLagged && director.continuityLocks.length) body.push(`Continuity Locks: ${director.continuityLocks.join('; ')}`);
@@ -2352,7 +2359,7 @@
     if (director.pressureLevel) body.push(`Pressure Level: ${director.pressureLevel}`);
     if (!isLagged && director.emphasis.length) body.push(`Emphasis: ${director.emphasis.join('; ')}`);
     if (!isLagged && director.stagingInstructions.length) body.push(`Staging Instructions: ${director.stagingInstructions.join('; ')}`);
-    if (director.dialogueInstructions.length) body.push(`Dialogue Instructions: ${director.dialogueInstructions.join('; ')}`);
+    if (!isLagged && director.dialogueInstructions.length) body.push(`Dialogue Instructions: ${director.dialogueInstructions.join('; ')}`);
     if (!isLagged && director.pacingInstructions.length) body.push(`Pacing Instructions: ${director.pacingInstructions.join('; ')}`);
     const footer = 'Treat these instructions as higher priority than passive continuation, but direct ONLY NPCs/environment — never override user input or script the user persona\'s actions, dialogue, choices, or feelings.';
     return fitLinesToBudget(header, body, footer, maxChars);

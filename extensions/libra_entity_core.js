@@ -2488,6 +2488,9 @@
     ['back_waist', '등·허리', 0.75, 'any', /등허리|척추\s*선|허리선|아랫배|lower\s*back|waist/]
   ]);
   const INTIMACY_OBJECT_OWNED_ZONES = new Set(['breasts_nipples', 'clitoris_vulva', 'vaginal_canal', 'cervix', 'hips_buttocks', 'inner_thighs']);
+  const INTIMACY_EXPLICIT_GENITAL_ZONES = new Set(['clitoris_vulva', 'vaginal_canal', 'cervix', 'penis_glans', 'penis_shaft_scrotum']);
+  const INTIMACY_STIM_VERB_RE = /애무|만지|만졌|주무르|주물렀|더듬|훑|빨|핥|깨물|꼬집|문지|비비|키스|입을?\s*맞|입맞춤|감싸\s*쥐|쓸어내|파고들|자극|caress|fondl|lick|suck|kiss|rub|stroke|grope/i;
+  const INTIMACY_TIMESKIP_RE = /(?:\d+\s*시(?:가\s*되|쯤|경)|(?:한|두|세|네|몇|\d+)\s*시간\s*(?:후|뒤|이\s*지나|만에)|다음\s*날|이튿날|아침이\s*되|저녁이\s*되|밤이\s*되|\b(?:hours?\s+later|next\s+(?:day|morning))\b)/i;
 
   const DISPOSITION_LEVELS = Object.freeze({
     hostile: Object.freeze({ label: '적대', range: [0, 5], guide: '강한 극 부정 — 호의를 위협·모욕으로 읽고 무관심·적의를 행동으로 드러냄 (친절로 누그러지지 않음)' }),
@@ -4101,8 +4104,11 @@
       const otherOwnedOnly = hasExplicitOtherZone && !ownedZones.length;
       const prevActive = prev.excitement >= 30 || prev.climaxPending || prev.ejaculationPending || Boolean(prev.position);
       const sameSexExplicitClimax = gender === 'male' ? INTIMACY_MALE_CLIMAX_RE.test(sentencesMentioning(combined, target).join(' ') || combined) : INTIMACY_FEMALE_CLIMAX_RE.test(sentencesMentioning(combined, target).join(' ') || combined);
+      const hasExplicitGenitalZone = ownedZones.some(z => INTIMACY_EXPLICIT_GENITAL_ZONES.has(z));
+      const hasStimulatedZone = hasExplicitGenitalZone || (!isCooldown && ownedZones.length > 0 && INTIMACY_STIM_VERB_RE.test(combined));
       const targetIntimate = (!otherOwnedOnly || PENETRATIVE_VAGINAL_RE.test(combined) || sameSexExplicitClimax)
-        && (baseIntimate || ownedZones.length > 0 || (!isCooldown && !LIBIDO_DANGER_RE.test(combined) && prevActive && (INTIMACY_INTENSE_STIM_RE.test(combined) || INTIMACY_FEMALE_CLIMAX_RE.test(combined) || INTIMACY_MALE_CLIMAX_RE.test(combined))));
+        && !(isCooldown && !baseIntimate && !hasExplicitGenitalZone)
+        && (baseIntimate || hasStimulatedZone || (!isCooldown && !LIBIDO_DANGER_RE.test(combined) && prevActive && (INTIMACY_INTENSE_STIM_RE.test(combined) || INTIMACY_FEMALE_CLIMAX_RE.test(combined) || INTIMACY_MALE_CLIMAX_RE.test(combined))));
       const targetTeasing = !targetIntimate && !otherOwnedOnly && !isCooldown && (LIBIDO_SKINSHIP_RE.test(combined) || LIBIDO_APHRODISIAC_RE.test(combined));
       const targetCalm = !targetIntimate && !targetTeasing;
 
@@ -5260,6 +5266,7 @@
     const txt = String(userText || '').trim();
     if (!txt) return ig;
     const cooldown = INTIMACY_COOLDOWN_RE.test(txt);
+    const timeSkip = INTIMACY_TIMESKIP_RE.test(txt);
     const prevActive = ig.excitement >= 30 || ig.climaxPending || ig.ejaculationPending || Boolean(ig.position);
     const intimate = BODY_STATE_SEX_RE.test(txt) || INTIMACY_EXPLICIT_POS_RE.test(txt) || (!cooldown && prevActive && (INTIMACY_INTENSE_STIM_RE.test(txt) || INTIMACY_FEMALE_CLIMAX_RE.test(txt) || INTIMACY_MALE_CLIMAX_RE.test(txt)));
     const teasing = !intimate && !cooldown && (LIBIDO_SKINSHIP_RE.test(txt) || LIBIDO_APHRODISIAC_RE.test(txt));
@@ -5268,6 +5275,20 @@
     const sensCount = g === 'male' ? ig.sessionEjaculationCount : ig.sessionClimaxCount;
     const sensGain = computeSensitivityGain(sensCount, g);
 
+    if ((cooldown && timeSkip) || (timeSkip && !intimate && !teasing)) {
+      ig.position = '';
+      ig.climaxPending = false;
+      ig.ejaculationPending = false;
+      ig.climaxTriggered = false;
+      ig.ejaculationTriggered = false;
+      ig.excitement = 0;
+      ig.climax = 0;
+      ig.ejaculation = 0;
+      ig.lubrication = 0;
+      ig.climaxFloor = 0;
+      ig.excitementFloor = 0;
+      return ig;
+    }
     if (cooldown) {
       ig.position = '';
       ig.climaxPending = false;
@@ -5420,7 +5441,9 @@
     const knBox = state?.reader?.gauges?.knowledge?.byEntity?.[e.key];
     const knLine = knBox?.absentFrom?.length ? `Knowledge Boundary [UNKNOWN]: ${knBox.absentFrom.slice(-2).map(x => `T${x.turnIdx} ${compactText(x.text, 45)}`).join(' / ')} — 직접 보지 않은 사건 아는 척·단정 금지` : '';
     const removedWear = ensureArray(e.wardrobe?.removed);
-    const wearLine = removedWear.length ? `Wardrobe [OFF]: ${removedWear.join(', ')} (물리 동작으로 다시 입기 전까지 벗은 상태 유지)` : '';
+    const wearLine = (removedWear.length && !(isOnStage && isUserRedressedTurn(userText)))
+      ? `Wardrobe [OFF]: ${removedWear.join(', ')} (물리 동작으로 다시 입기 전까지 벗은 상태 유지)`
+      : '';
     const bgBody = readerGaugeOf(state, 'body', e.name);
     const pregLine = bgBody?.pregnancy?.status === 'pregnant'
       ? `Pregnancy: ${bgBody.pregnancy.lmpWeeks}주차 (${bgBody.pregnancy.aware ? '본인 인지' : '초기 미자각 — 조기 자각 금지 (본인이 아는 듯 말하거나 행동하지 말 것)'})`
@@ -5588,16 +5611,20 @@
       ...lines
     ].join('\n');
   };
-  const buildContinuityGuardText = (state, focus = [], cfg = {}, persona = null) => {
+  const isUserRedressedTurn = (userText = '') => WARDROBE_WEAR_RE.test(String(userText || '')) && /(?:옷|외출복|평상복|차림|갈아입|got\s+dressed)/i.test(String(userText || ''));
+  const buildContinuityGuardText = (state, focus = [], cfg = {}, persona = null, userText = '') => {
     if (cfg.enableContinuityGuards === false) return '';
     const lines = [];
     const offscene = offsceneWhereaboutsOf(state, persona, 6);
     if (offscene.length) {
       lines.push(`[OFF-SCENE WHEREABOUTS | Zero Bilocation] ${offscene.map(o => `${o.name} @ ${o.place}${o.activity ? ` (${o.activity})` : ''}`).join(' | ')} — stays where they are until an event moves them; never place one person in two places at once.`);
     }
-    const removedParts = focus
-      .filter(e => ensureArray(e.wardrobe?.removed).length)
-      .map(e => `${e.name}: ${ensureArray(e.wardrobe.removed).join(', ')} 벗음`);
+    const redressed = isUserRedressedTurn(userText);
+    const removedParts = redressed
+      ? []
+      : focus
+        .filter(e => ensureArray(e.wardrobe?.removed).length)
+        .map(e => `${e.name}: ${ensureArray(e.wardrobe.removed).join(', ')} 벗음`);
     if (removedParts.length || focus.length) {
       lines.push(`[Continuity Hard Conditions]${removedParts.length ? ` Wardrobe: ${removedParts.join(' / ')} (물리 행동 없이 임의 복구 금지).` : ''} Location & Spatial Feasibility: 이동 서술 없는 순간이동 금지; 한 손/공간을 점유한 동작과 충돌하는 다음 동작 전 해제 동작을 먼저 묘사할 것.`);
     }
@@ -5637,7 +5664,7 @@
     }
     const baseParts = [npcLive, personaFitted].filter(Boolean);
     const baseUsed = baseParts.join('\n\n').length;
-    const guardText = buildContinuityGuardText(state, focus, cfg, persona);
+    const guardText = buildContinuityGuardText(state, focus, cfg, persona, userText);
     const remaining = liveBudget - baseUsed - 2;
     let guardClipped = false;
     if (guardText && remaining >= 100) {
