@@ -1389,17 +1389,92 @@
     const p = aspectProbe(raw);
     return Boolean(p) && (ASPECT_LOOKUP.has(p) || NON_CHARACTER_TERMS.has(p));
   };
+  const UNNAMED_EXTRA_RE = /\(\s*(?:단역|엑스트라|행인|무명|extra|passerby|unnamed)\s*\)|\b(?:단역|엑스트라)\b|^\d+층\s*(?:여성|남성|주민|이웃|사람)$|(?:정체\s*불명|의문|알\s*수\s*없는|미지|무명|낯선|지나가는)(?:의)?\s*(?:인물|사람|남성|여성|남자|여자|목소리|존재|그림자|방문자|손님|상대|행인|누군가)|(?:문\s*밖|방\s*밖|복도)(?:의)?\s*(?:인물|사람|목소리|누군가|정체\s*불명)|\b(?:unknown|unidentified|mysterious|unnamed|anonymous)\s+(?:person|figure|stranger|man|woman|voice|caller|entity|individual|visitor|guest)\b/i;
+  const ENTITY_QUALIFIER_TAIL_RE = /\s*[\(（]([^()（）]{1,36})[\)）]\s*$/;
+  const COMPANION_CHANNEL_NOTE_RE = /[\(（]\s*(?:통화\s*상대|전화\s*상대|연락\s*상대|call\s*with|calling|talking\s*to)\s*[:：][^()（）]*[\)）]\s*$/i;
+  const OFF_SCENE_QUALIFIER_INNER_RE = /^(?:카톡|카카오톡|전화|통화|문자|메신저|연락|영상\s*통화|보이스톡|디엠|원격|오프씬|오프신|문\s*밖|방\s*밖|창\s*밖|현관\s*밖|밖|바깥|외부|복도|옆\s*방|건너편|부재|미등장|언급|언급됨|회상|기억|상상|꿈|사진|영상|녹음|목소리|목소리만|전화\s*너머|문\s*너머|phone|call|text|chat|dm|sns|remote|off-?scene|outside(?:\s+the\s+door)?|hallway|corridor|next\s+room|adjacent|absent|mentioned|flashback|memory|voice(?:\s+only)?)(?:[\s·,:/-].*)?$/i;
+  const stripEntityQualifier = (raw = '') => {
+    let s = textOf(raw);
+    while (ENTITY_QUALIFIER_TAIL_RE.test(s)) {
+      const next = s.replace(ENTITY_QUALIFIER_TAIL_RE, '').trim();
+      if (!next || next === s) break;
+      s = next;
+    }
+    return s;
+  };
+  const isOffSceneQualifiedCast = (raw = '') => {
+    const s = textOf(raw);
+    if (!s || COMPANION_CHANNEL_NOTE_RE.test(s)) return false;
+    const m = s.match(ENTITY_QUALIFIER_TAIL_RE);
+    return Boolean(m && OFF_SCENE_QUALIFIER_INNER_RE.test(textOf(m[1])));
+  };
+  const sanitizeCastList = (items = [], limit = 12) => {
+    const seen = new Set();
+    const out = [];
+    for (const item of ensureArray(items)) {
+      const s = textOf(item);
+      if (!s || UNNAMED_EXTRA_RE.test(s) || isOffSceneQualifiedCast(s)) continue;
+      const base = stripEntityQualifier(s);
+      const key = normalizeKey(base);
+      if (!base || !key || UNNAMED_EXTRA_RE.test(base) || seen.has(key)) continue;
+      seen.add(key);
+      out.push(base);
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
+  const sanitizeEAxisKey = (rawKey = '') => {
+    const k = textOf(rawKey);
+    if (!k) return '';
+    if (k.includes('->') || k.includes('→')) {
+      const m = k.match(/^([^->→\n]+?)\s*(->|→)\s*(.+)$/);
+      if (m) {
+        const rawSubj = m[1].trim();
+        const arrow = m[2];
+        const rawRhs = m[3].trim();
+        const cleanSubj = stripEntityQualifier(rawSubj) || rawSubj;
+        const rhsDimM = rawRhs.match(/^(.+?)\s*([\(（]([^()（）]{1,36})[\)）])\s*$/);
+        let cleanRhs = rawRhs;
+        if (rhsDimM) {
+          const rawTarget = rhsDimM[1].trim();
+          const tailParen = rhsDimM[2].trim();
+          const inner = rhsDimM[3].trim();
+          if (OFF_SCENE_QUALIFIER_INNER_RE.test(inner) || UNNAMED_EXTRA_RE.test(tailParen) || COMPANION_CHANNEL_NOTE_RE.test(tailParen)) {
+            cleanRhs = stripEntityQualifier(rawTarget) || rawTarget;
+          } else {
+            const cleanTarget = stripEntityQualifier(rawTarget) || rawTarget;
+            cleanRhs = cleanTarget === rawTarget ? rawRhs : `${cleanTarget} ${tailParen}`;
+          }
+        } else {
+          cleanRhs = stripEntityQualifier(rawRhs) || rawRhs;
+        }
+        if (cleanSubj === rawSubj && cleanRhs === rawRhs) return k;
+        return `${cleanSubj} ${arrow} ${cleanRhs}`;
+      }
+    }
+    if (k.includes('.')) {
+      const dot = k.indexOf('.');
+      const ent = k.slice(0, dot).trim();
+      const aspect = k.slice(dot + 1).trim();
+      const cleanEnt = stripEntityQualifier(ent);
+      if (cleanEnt && cleanEnt !== ent) return `${cleanEnt}.${aspect}`;
+    }
+    return k;
+  };
   const isPlausibleCharacterName = (raw = '') => {
     const clean = textOf(raw);
     if (!clean || clean.length > 40 || /[{}<>|=\r\n]/.test(clean)) return false;
-    if (!/[\p{L}]/u.test(clean) || /^[\d\s.,:;!?/\\\-_~+*=()[\]]+$/.test(clean)) return false;
-    const probe = aspectProbe(clean);
-    const hyph = clean.toLowerCase().replace(/[\s_.]+/g, '-');
+    if (UNNAMED_EXTRA_RE.test(clean)) return false;
+    const baseClean = stripEntityQualifier(clean);
+    if (!baseClean) return false;
+    if (!/[\p{L}]/u.test(baseClean) || /^[\d\s.,:;!?/\\\-_~+*=()[\]]+$/.test(baseClean)) return false;
+    const probe = aspectProbe(baseClean);
+    const hyph = baseClean.toLowerCase().replace(/[\s_.]+/g, '-');
     if (!probe || NON_CHARACTER_TERMS.has(probe) || NON_CHARACTER_TERMS.has(hyph)) return false;
-    if (/(?:에서|으로|에게|한테|에\s*대해|에\s*대한|로서|로써|까지|부터)$/.test(clean)) return false;
+    if (/(?:에서|으로|에게|한테|에\s*대해|에\s*대한|로서|로써|까지|부터)$/.test(baseClean)) return false;
     if (/(?:학과|전공|학문|게시물|게시글|관계명|discipline|department|major|document|headline|relationship-name|relation-name)$/i.test(hyph)) return false;
-    if (clean.split(/\s+/).length > 4) return false;
-    if (clean.length >= 5 && /(?:했다|한다|된다|이다|였다|였다가|하고|하며|해서|되어|있음|없음)$/.test(clean)) return false;
+    if (baseClean.split(/\s+/).length > 4) return false;
+    if (baseClean.length >= 5 && /(?:했다|한다|된다|이다|였다|였다가|하고|하며|해서|되어|있음|없음)$/.test(baseClean)) return false;
     return true;
   };
   const isEntityNameBoundToSource = (name = '', sourceText = '') => {
@@ -1621,8 +1696,8 @@
         s: textOf(packet?.s || ''),
         loc: textOf(packet?.loc || ''),
         time: textOf(raw?.computedTime?.display || packet?.time || ''),
-        cast: uniqueTexts(packet?.cast || [], 12),
-        E: axisItems(packet, 'E')
+        cast: sanitizeCastList(packet?.cast || [], 12),
+        E: axisItems(packet, 'E').map(it => ({ ...it, key: sanitizeEAxisKey(it.key) }))
       }
     };
   };
@@ -1843,9 +1918,13 @@
     return { key: cur, name: targetName };
   };
   const resolveExistingEntityKey = (state, name = '', edits = null) => {
-    const raw = textOf(name);
+    const rawOrig = textOf(name);
+    const kOrig = entityKey(rawOrig);
+    const raw = stripEntityQualifier(rawOrig) || rawOrig;
     const k = entityKey(raw);
     if (!k || !state?.entities) return k;
+    const aliasOrig = kOrig && kOrig !== k ? resolveAliasTarget(kOrig, edits) : null;
+    if (aliasOrig?.key && aliasOrig.key !== kOrig && state.entities[aliasOrig.key]) return aliasOrig.key;
     const aliasTarget = resolveAliasTarget(k, edits);
     if (aliasTarget.key && aliasTarget.key !== k && state.entities[aliasTarget.key]) return aliasTarget.key;
     if (state.entities[k]) return k;
@@ -1889,10 +1968,10 @@
     }
     return k;
   };
-  const mergeEntityIntoPrimary = (state, pri, sec) => {
+  const mergeEntityIntoPrimary = (state, pri, sec, opts = {}) => {
     if (!state || !pri || !sec || pri.key === sec.key) return;
     const secNewer = Number(sec.lastSeen || 0) >= Number(pri.lastSeen || 0);
-    const movedToPublic = Boolean(
+    const movedToPublic = !opts.skipLocation && Boolean(
       secNewer
       && sec.location
       && PUBLIC_TRANSIT_LOC_RE.test(sec.location)
@@ -1903,26 +1982,41 @@
       if (Number(pri.firstSeen || 0) > 0) witnessedTurns.add(Number(pri.firstSeen));
       if (Number(pri.lastSeen || 0) > 0) witnessedTurns.add(Number(pri.lastSeen));
     }
-    if (Number(sec.mentions || 0) > 0) {
+    if (!opts.skipWitnessedTurns && Number(sec.mentions || 0) > 0) {
       if (Number(sec.firstSeen || 0) > 0) witnessedTurns.add(Number(sec.firstSeen));
       if (Number(sec.lastSeen || 0) > 0) witnessedTurns.add(Number(sec.lastSeen));
     }
-    pri.aliases = uniqueTexts([...ensureArray(pri.aliases), sec.name, ...ensureArray(sec.aliases)], 12)
-      .filter(a => entityKey(a) && entityKey(a) !== pri.key);
-    pri.mentions = Number(pri.mentions || 0) + Number(sec.mentions || 0);
+    const rawAliases = opts.skipAliasName
+      ? [...ensureArray(pri.aliases), ...ensureArray(sec.aliases)]
+      : [...ensureArray(pri.aliases), sec.name, ...ensureArray(sec.aliases)];
+    pri.aliases = uniqueTexts(rawAliases, 12)
+      .filter((a) => {
+        if (!a || UNNAMED_EXTRA_RE.test(a) || isOffSceneQualifiedCast(a)) return false;
+        const ak = entityKey(stripEntityQualifier(a) || a);
+        return Boolean(ak) && ak !== pri.key;
+      });
+    pri.mentions = Number(pri.mentions || 0) + (opts.skipMentionCount ? 0 : Number(sec.mentions || 0));
     const fPri = Number(pri.firstSeen || 0);
     const fSec = Number(sec.firstSeen || 0);
     if (fPri && fSec) pri.firstSeen = Math.min(fPri, fSec);
     else pri.firstSeen = fPri || fSec || 0;
-    if (secNewer) {
+    if (secNewer && !opts.skipLocation) {
       if (sec.location) pri.location = sec.location;
       if (sec.mood) pri.mood = sec.mood;
       if (sec.health) {
         pri.health = sec.health;
         pri.healthTurnIdx = Math.max(Number(pri.healthTurnIdx || 0), Number(sec.healthTurnIdx || 0));
       }
+    } else {
+      if (!pri.mood && sec.mood) pri.mood = sec.mood;
+      if (!pri.health && sec.health) {
+        pri.health = sec.health;
+        pri.healthTurnIdx = Math.max(Number(pri.healthTurnIdx || 0), Number(sec.healthTurnIdx || 0));
+      }
     }
-    pri.lastSeen = Math.max(Number(pri.lastSeen || 0), Number(sec.lastSeen || 0));
+    pri.lastSeen = opts.skipLocation
+      ? Number(pri.lastSeen || 0)
+      : Math.max(Number(pri.lastSeen || 0), Number(sec.lastSeen || 0));
     if (!pri.gender && sec.gender) pri.gender = sec.gender;
     if (!pri.profile && sec.profile) pri.profile = sec.profile;
     for (const [ak, av] of Object.entries(sec.attributes || {})) {
@@ -1940,7 +2034,7 @@
     }
     pri.locks = uniqueTexts([...ensureArray(pri.locks), ...ensureArray(sec.locks)], LIMITS.locks);
     const histMap = new Map();
-    for (const h of [...ensureArray(pri.history), ...ensureArray(sec.history)]) {
+    for (const h of [...ensureArray(pri.history), ...(opts.skipLocation ? [] : ensureArray(sec.history))]) {
       if (!h) continue;
       const tIdx = Number(h.turnIdx || 0);
       const prevH = histMap.get(tIdx);
@@ -1963,7 +2057,9 @@
       pv.addressing[ak] = Number(pv.addressing[ak] || 0) + Number(ac || 0);
     }
     pri.voice = pv;
-    if (movedToPublic && ensureArray(pri.wardrobe?.removed).length && !ensureArray(sec.wardrobe?.removed).length) {
+    if (opts.skipLocation) {
+      // Keep pri.wardrobe untouched when absorbing an off-scene duplicate.
+    } else if (movedToPublic && ensureArray(pri.wardrobe?.removed).length && !ensureArray(sec.wardrobe?.removed).length) {
       pri.wardrobe = {
         removed: [],
         worn: uniqueTexts([...ensureArray(pri.wardrobe?.worn), ...ensureArray(sec.wardrobe?.worn)], 10),
@@ -2031,7 +2127,7 @@
         } else {
           const secTurn = Number(secGauge?.lastUpdatedTurn || 0);
           const priTurn = Number(priGauge?.lastUpdatedTurn || 0);
-          const useSec = secTurn > priTurn || (secTurn === priTurn && secNewer);
+          const useSec = !opts.skipLocation && (secTurn > priTurn || (secTurn === priTurn && secNewer));
           const mergedGauge = useSec ? { ...priGauge, ...secGauge, name: pri.name } : { ...secGauge, ...priGauge, name: pri.name };
           if (kind === 'body') {
             if (!mergedGauge.cycle && (priGauge.cycle || secGauge.cycle)) mergedGauge.cycle = priGauge.cycle || secGauge.cycle;
@@ -2067,7 +2163,7 @@
           } else {
             const secTurn = Number(secPair?.lastUpdatedTurn || 0);
             const priTurn = Number(priPair?.lastUpdatedTurn || 0);
-            const useSec = secTurn > priTurn || (secTurn === priTurn && secNewer);
+            const useSec = !opts.skipLocation && (secTurn > priTurn || (secTurn === priTurn && secNewer));
             g.relsim.pairs[priPairKey] = useSec ? { ...priPair, ...secPair, to: pri.name } : { ...secPair, ...priPair, to: pri.name };
           }
           if (secPairKey !== priPairKey) delete g.relsim.pairs[secPairKey];
@@ -2166,8 +2262,127 @@
       }
     }
   };
+  const pruneEntityKey = (state, key) => {
+    if (!state || !key) return;
+    if (state.entities) delete state.entities[key];
+    for (const rk of Object.keys(state.relations || {})) {
+      const r = state.relations[rk];
+      if (!r || entityKey(r.from || '') === key || entityKey(r.to || '') === key) delete state.relations[rk];
+    }
+    for (const ck of Object.keys(state.copresence || {})) {
+      const c = state.copresence[ck];
+      if (!c || c.a === key || c.b === key) delete state.copresence[ck];
+    }
+    if (Array.isArray(state.meta?.lastCast)) {
+      state.meta.lastCast = state.meta.lastCast.filter(n => entityKey(n) !== key);
+    }
+    const g = state.reader?.gauges;
+    if (g) {
+      for (const kind of ['intimacy', 'body', 'sleep']) {
+        const map = g[kind];
+        if (!map || typeof map !== 'object') continue;
+        for (const gk of Object.keys(map)) {
+          if (entityKey(map[gk]?.name || gk) === key) delete map[gk];
+        }
+      }
+      const pairs = g.relsim?.pairs;
+      if (pairs && typeof pairs === 'object') {
+        for (const pk of Object.keys(pairs)) {
+          const toKey = entityKey(pairs[pk]?.to || String(pk).split('::')[1] || '');
+          if (toKey === key) delete pairs[pk];
+        }
+      }
+      if (g.offsceneRoster) delete g.offsceneRoster[key];
+      if (g.knowledge?.byEntity) delete g.knowledge.byEntity[key];
+    }
+    const readings = state.reader?.readings;
+    if (readings && typeof readings === 'object') {
+      for (const rKind of ['state', 'intimacy', 'knowledge']) {
+        if (Array.isArray(readings[rKind])) {
+          readings[rKind] = readings[rKind].filter(it => entityKey(it?.person || '') !== key);
+        }
+      }
+      if (Array.isArray(readings.relsim)) {
+        readings.relsim = readings.relsim.filter(it => entityKey(it?.person || String(it?.pair || '').split('::')[1] || '') !== key);
+      }
+    }
+  };
   const consolidateKoreanAliasEntities = (state) => {
     if (!state?.entities || typeof state.entities !== 'object') return false;
+    let merged = false;
+    // Phase 0: Strip parenthetical qualifiers / prune unnamed extras & pure off-scene stubs
+    for (const e of Object.values(state.entities)) {
+      if (!e || !Array.isArray(e.aliases)) continue;
+      const nextAliases = uniqueTexts(e.aliases, 12).filter((a) => {
+        if (!a || UNNAMED_EXTRA_RE.test(a) || isOffSceneQualifiedCast(a)) return false;
+        const ak = entityKey(stripEntityQualifier(a) || a);
+        return Boolean(ak) && ak !== e.key;
+      });
+      if (nextAliases.length !== e.aliases.length) {
+        e.aliases = nextAliases;
+        merged = true;
+      }
+    }
+    for (const e of Object.values(state.entities)) {
+      if (!e || !state.entities[e.key] || e.manual) continue;
+      if (UNNAMED_EXTRA_RE.test(e.name || '')) {
+        pruneEntityKey(state, e.key);
+        merged = true;
+        continue;
+      }
+      const baseName = stripEntityQualifier(e.name || '');
+      if (baseName === textOf(e.name || '')) continue;
+      if (!baseName) {
+        pruneEntityKey(state, e.key);
+        merged = true;
+        continue;
+      }
+      const offScene = isOffSceneQualifiedCast(e.name || '');
+      const baseKey = entityKey(baseName);
+      const target = baseKey && baseKey !== e.key ? state.entities[baseKey] : null;
+      if (target) {
+        mergeEntityIntoPrimary(state, target, e, {
+          skipAliasName: true,
+          skipLocation: offScene,
+          skipMentionCount: offScene,
+          skipWitnessedTurns: offScene
+        });
+        merged = true;
+      } else if (offScene) {
+        const hasEvidence = Boolean(
+          e.profile
+          || Object.keys(e.attributes || {}).length > 0
+          || ensureArray(e.goals).length > 0
+          || ensureArray(e.body).length > 0
+          || ensureArray(e.locks).length > 0
+          || Number(e.voice?.count || 0) > 0
+          || Object.values(state.relations || {}).some(r => entityKey(r?.from || '') === e.key || entityKey(r?.to || '') === e.key)
+        );
+        if (!hasEvidence || !baseKey || !isPlausibleCharacterName(baseName)) {
+          pruneEntityKey(state, e.key);
+          merged = true;
+        } else {
+          const fresh = emptyEntity(baseName, e.firstSeen);
+          fresh.lastSeen = 0;
+          state.entities[baseKey] = fresh;
+          mergeEntityIntoPrimary(state, fresh, e, {
+            skipAliasName: true,
+            skipLocation: true,
+            skipWitnessedTurns: true
+          });
+          merged = true;
+        }
+      } else if (baseKey && isPlausibleCharacterName(baseName)) {
+        const fresh = emptyEntity(baseName, e.firstSeen);
+        fresh.lastSeen = 0;
+        state.entities[baseKey] = fresh;
+        mergeEntityIntoPrimary(state, fresh, e, { skipAliasName: true });
+        merged = true;
+      } else {
+        pruneEntityKey(state, e.key);
+        merged = true;
+      }
+    }
     const pickPrimary = (a, b) => {
       const ma = Number(a.mentions || 0), mb = Number(b.mentions || 0);
       if (ma !== mb) return ma > mb ? [a, b] : [b, a];
@@ -2184,7 +2399,6 @@
       if (!givenGroups.has(g)) givenGroups.set(g, []);
       givenGroups.get(g).push(e);
     }
-    let merged = false;
     for (const [given, fullEnts] of givenGroups.entries()) {
       if (fullEnts.length !== 1) continue;
       const shortEnt = state.entities[entityKey(given)];
@@ -2235,6 +2449,47 @@
       if (!bareEnt || !possEnt || bareEnt.key === possEnt.key) continue;
       mergeEntityIntoPrimary(state, possEnt, bareEnt);
       merged = true;
+    }
+    // Phase 4: Unambiguous possessive role <-> proper name consolidation (e.g. 민수의 언니 + 김수진)
+    const IDENTITY_ATTR_RE = /^(?:관계|신분|정체|호칭|역할|relation|identity|role)$/i;
+    const escRe = s => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const allEnts = Object.values(state.entities);
+    for (const possEnt of allEnts) {
+      if (!state.entities[possEnt.key]) continue;
+      const p = possessiveRoleOf(possEnt?.name || '');
+      if (!p) continue;
+      const ownerAltsSet = new Set([p.owner]);
+      const ownerGiven = koGivenNameOf(p.owner);
+      if (ownerGiven) ownerAltsSet.add(ownerGiven);
+      for (const e of allEnts) {
+        if (!e?.name) continue;
+        if (koGivenNameOf(e.name) === p.owner || (ownerGiven && e.name === ownerGiven)) ownerAltsSet.add(e.name);
+      }
+      const ownerAlts = [...ownerAltsSet].filter(Boolean);
+      const ownerAltRePart = ownerAlts.map(escRe).join('|');
+      const roleEsc = escRe(p.role);
+      const rolePrefixRe = new RegExp(`^(?:(?:${ownerAltRePart})의\\s*)?${roleEsc}(?:$|[\\s·,;(\\[])`);
+      const roleStandaloneRe = new RegExp(`(?:^|[^가-힣A-Za-z0-9])${roleEsc}(?:$|[^가-힣A-Za-z0-9])`);
+      const ownerKeys = new Set(ownerAlts.map(entityKey));
+      const matches = allEnts.filter((namedEnt) => {
+        if (!namedEnt?.key || !state.entities[namedEnt.key] || namedEnt.key === possEnt.key) return false;
+        if (possessiveRoleOf(namedEnt.name) || isBareRelationalRole(namedEnt.name)) return false;
+        if (ownerKeys.has(namedEnt.key) || isKoreanAliasPair(namedEnt.name, p.owner)) return false;
+        const hasAttrLink = Object.entries(namedEnt.attributes || {}).some(([ak, av]) =>
+          IDENTITY_ATTR_RE.test(ak) && rolePrefixRe.test(String(av?.value || ''))
+        );
+        if (hasAttrLink) return true;
+        return Object.values(state.relations || {}).some((rel) => {
+          const fKey = entityKey(rel?.from || '');
+          const tKey = entityKey(rel?.to || '');
+          const pairs = (fKey === namedEnt.key && ownerKeys.has(tKey)) || (tKey === namedEnt.key && ownerKeys.has(fKey));
+          return pairs && roleStandaloneRe.test(String(rel?.value || ''));
+        });
+      });
+      if (matches.length === 1) {
+        mergeEntityIntoPrimary(state, matches[0], possEnt);
+        merged = true;
+      }
     }
     return merged;
   };
@@ -2427,7 +2682,7 @@
     Object.values(src.entities && typeof src.entities === 'object' ? src.entities : {}).forEach((e) => {
       const n = normalizeEntity(e);
       if (!n.key) return;
-      if (!n.manual && Number(n.mentions || 0) === 0 && !isPlausibleCharacterName(n.name)) {
+      if (!n.manual && (UNNAMED_EXTRA_RE.test(n.name) || (Number(n.mentions || 0) === 0 && !isPlausibleCharacterName(n.name)))) {
         prunedKeys.add(n.key);
         return;
       }
@@ -2469,7 +2724,7 @@
       relations,
       copresence,
       reader,
-      meta: { ...base.meta, ...(src.meta && typeof src.meta === 'object' ? src.meta : {}), personaName: textOf(src.meta?.personaName || ''), turnIds: { ...(src.meta?.turnIds || {}) }, lastCast: ensureArray(src.meta?.lastCast).filter(isPlausibleCharacterName) }
+      meta: { ...base.meta, ...(src.meta && typeof src.meta === 'object' ? src.meta : {}), personaName: textOf(src.meta?.personaName || ''), turnIds: { ...(src.meta?.turnIds || {}) }, lastCast: sanitizeCastList(src.meta?.lastCast, 8).filter(isPlausibleCharacterName) }
     };
     consolidateKoreanAliasEntities(resState);
     return resState;
@@ -2524,8 +2779,11 @@
     return Boolean(key) && !ignored.has(key);
   };
   const ensureEntity = (state, name, turnIdx, edits = null) => {
-    const rawName = textOf(name);
-    let key = resolveExistingEntityKey(state, rawName, edits);
+    const rawOrig = textOf(name);
+    if (!rawOrig || UNNAMED_EXTRA_RE.test(rawOrig)) return null;
+    const rawName = stripEntityQualifier(rawOrig);
+    if (!rawName || UNNAMED_EXTRA_RE.test(rawName)) return null;
+    let key = resolveExistingEntityKey(state, rawOrig, edits);
     if (!key) return null;
     const aliasTarget = resolveAliasTarget(rawName, edits);
     if (aliasTarget.key && aliasTarget.key !== entityKey(rawName)) key = aliasTarget.key;
@@ -2702,7 +2960,7 @@
     const t = turn.turnIdx;
     const loc = turn.packet.loc;
     const cast = uniqueTexts(
-      turn.packet.cast
+      sanitizeCastList(turn.packet.cast, 12)
         .filter(n => isTrackableName(n, ignored))
         .map((n) => {
           const rk = resolveExistingEntityKey(state, n, edits);
@@ -3265,7 +3523,7 @@
   });
   const RELSIM_ACT_PATTERNS = Object.freeze([
     ['confession', /고백|사랑한다|좋아한다|사귀자|내\s*사람이|confess|love you|be mine/i, '고백', 52],
-    ['reunion', /다시\s*시작|재결합|돌아와|get back together/i, '재결합', 48],
+    ['reunion', /(?:우리\s*다시\s*시작|다시\s*(?:사귀|만나자|시작하(?:자|고|자고|면))|재결합|(?:내게|나에게|내\s*곁으로|내\s*품으로)\s*돌아와|get\s+back\s+together)/i, '재결합', 48],
     ['proposal', /청혼|결혼해|프로포즈|marry me|propose/i, '청혼', 45],
     ['date', /데이트|식사\s*하자|같이\s*먹|영화\s*보|함께\s*산책|같이\s*산책|카페\s*데이트|\bgo\s+on\s+a\s+date\b|\bdate\s+night\b|\bdinner\s+together\b|\bmovie\s+date\b|\bdate\b/i, '데이트', 68],
     ['event', /선물|이벤트|기념일|생일|축하|깜짝\s*(?:선물|이벤트|파티|고백|방문)|서프라이즈|몰래\s*준비|gift|anniversary|\bsurprise\s+(?:gift|party|date|visit)\b/i, '이벤트', 65],
@@ -5107,8 +5365,18 @@
     const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
     const names = collectKnownCharacters(combined, cards, continuityState, entities, turn?.packet?.cast)
       .filter(n => !isPersonaKey(n, persona));
-    const mentioned = names.filter(n => entityMentionedInText(n, combined, entities));
-    const responders = (mentioned.length ? mentioned : names.slice(0, 1)).slice(0, 3);
+    const castNpcKeys = new Set(
+      ensureArray(turn?.packet?.cast)
+        .filter(n => n && !isPersonaKey(n, persona))
+        .map(n => resolveExistingEntityKey({ entities }, n))
+        .filter(Boolean)
+    );
+    const scopedNames = castNpcKeys.size > 0
+      ? names.filter(n => castNpcKeys.has(resolveExistingEntityKey({ entities }, n)))
+      : [];
+    const candidateNames = scopedNames.length ? scopedNames : names;
+    const mentioned = candidateNames.filter(n => entityMentionedInText(n, combined, entities));
+    const responders = (mentioned.length ? mentioned : candidateNames.slice(0, 1)).slice(0, 3);
     if (!responders.length) return [];
     const actor = persona?.label || '주인공';
     const pairs = readerState.gauges.relsim.pairs;
@@ -5132,7 +5400,10 @@
       const disp = resolveNpcDisposition(responder, cards);
       const relProfile = ensureArray(cards?.relsimProfiles).find(p => entityKey(p?.name) === rKey) || null;
       const kinshipLocked = isKinshipLocked(responder, ent, lore, relations, bondCard);
-      const bondTones = String(bondCard?.tones || '').split(/[,·/]+/).map(s => textOf(s)).filter(Boolean);
+      const rawBondTones = (bondCard?.auto && bondCard?.tone === 'cold' && String(bondCard?.tones || '').trim() === '미련')
+        ? '경계'
+        : String(bondCard?.tones || '');
+      const bondTones = rawBondTones.split(/[,·/]+/).map(s => textOf(s)).filter(Boolean);
       const prevPair = pairs[pairKey] && typeof pairs[pairKey] === 'object'
         ? { ...pairs[pairKey] }
         : { from: '@persona', to: responder, stage: RELSIM_STAGES.includes(bondCard?.stage) ? bondCard.stage : 'stranger', affinity: 45, trust: 45, tension: 20, activeSession: '', lastAct: '', lastOutcome: null, grievance: 0, sulkStyle: '', anniversary: null, disposition: '', kinshipLocked: false, bondTones: [], limits: '', lastUpdatedTurn: turnIdx };
@@ -5211,7 +5482,9 @@
       const isHostile = distressHit && !warmHit;
       const stageIdx = Math.max(0, RELSIM_STAGES.indexOf(prevPair.stage));
 
-      if (isCoercive && (matchedAct?.actKey === 'intimate' || isIntimateScene)) {
+      const effectiveAct = (matchedAct?.actKey === 'reunion' && prevPair.stage === 'stranger' && !relProfile?.datingSince && !prevPair.lastAct) ? null : matchedAct;
+
+      if (isCoercive && (effectiveAct?.actKey === 'intimate' || isIntimateScene)) {
         prevPair.affinity = clamp(prevPair.affinity - 18, 0, 100, prevPair.affinity);
         prevPair.trust = clamp(prevPair.trust - 22, 0, 100, prevPair.trust);
         prevPair.tension = clamp(prevPair.tension + 24, 0, 100, prevPair.tension);
@@ -5226,7 +5499,7 @@
           title: `${responder} → ${actor} · 강압·충돌 (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`,
           body: `강압적 접촉/거부·고통 정황 감지 — 호감 ${prevPair.affinity} · 신뢰 ${prevPair.trust} · 긴장 ${prevPair.tension} (감정 악화 반영)`
         });
-      } else if (isCoercive || (isHostile && (!matchedAct || matchedAct.actKey === 'intimate'))) {
+      } else if (isCoercive || (isHostile && (!effectiveAct || effectiveAct.actKey === 'intimate'))) {
         const affDrop = isCoercive ? 12 : 8;
         const trustDrop = isCoercive ? 14 : 10;
         const tensRise = isCoercive ? 18 : 14;
@@ -5243,8 +5516,8 @@
           title: `${responder} → ${actor} · 갈등·적대 (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`,
           body: `적대/불신 정황 감지 — 호감 ${prevPair.affinity} · 신뢰 ${prevPair.trust} · 긴장 ${prevPair.tension}`
         });
-      } else if (matchedAct) {
-        const { actKey, actKo, basePct } = matchedAct;
+      } else if (effectiveAct) {
+        const { actKey, actKo, basePct } = effectiveAct;
         const stageBonus = stageIdx * 6;
         let toneBonus = bondCard?.tone === 'warm' ? 8 : (bondCard?.tone === 'cold' ? -10 : 0);
         for (const bt of bondTones) {
@@ -5309,7 +5582,7 @@
 
       // Enqueue a non-forced bond card proposal if strong story signal appears without a card.
       if (!bondCard && !kinshipLocked && !dismissed.has(`prop:${rKey}`)) {
-        const strongSignal = Math.abs(packetPol) >= 0.45 || Boolean(matchedAct);
+        const strongSignal = Math.abs(packetPol) >= 0.45 || Boolean(effectiveAct);
         if (strongSignal && !proposals.some(p => entityKey(p.to) === rKey)) {
           const suggTones = packetPol <= -0.45
             ? ['증오']
@@ -5930,6 +6203,14 @@
     }).filter(Boolean);
     return parts.join('; ');
   };
+  const archiveBranchLineOf = (entity) => {
+    const p = entity.profile || {};
+    const parts = BRANCH_ORDER.map((b) => {
+      const text = textOf(p[b] || '');
+      return text ? `${b}=${compactText(text, 90)}` : '';
+    }).filter(Boolean);
+    return parts.join('; ');
+  };
   const relationsFrom = (state, entity, limit = 3) => Object.values(state.relations)
     .filter(r => entityKey(r.from) === entity.key || entityKey(r.to) === entity.key)
     .sort((a, b) => Number(b.turnIdx || 0) - Number(a.turnIdx || 0))
@@ -5978,13 +6259,14 @@
 
   const archiveRowOf = (state, e) => {
     const p = e.profile || {};
-    const voice = textOf(p.voice || '') || voiceSummaryOf(e);
+    const voice = textOf(p.voice || '');
     const locks = uniqueTexts([...ensureArray(p.continuityLocks), ...e.locks], 4);
     const custom = Object.entries(e.custom && typeof e.custom === 'object' ? e.custom : {}).slice(0, 6);
+    const branchLine = archiveBranchLineOf(e);
     const lines = [
       `Name: ${e.name}`,
       p.coreMind ? `Core Mind: ${compactText(p.coreMind, 160)}` : '',
-      branchLineOf(e) ? `Desire/Fear/Wound/Mask/Bond/Fixation: ${branchLineOf(e)}` : '',
+      branchLine ? `Desire/Fear/Wound/Mask/Bond/Fixation: ${branchLine}` : '',
       p.selfNarrative ? `Self Narrative: ${compactText(p.selfNarrative, 160)}` : '',
       voice ? `Voice Signature: ${voice}` : '',
       locks.length ? `Continuity Locks: ${locks.map(l => compactText(l, 100)).join('; ')}` : '',
@@ -6105,7 +6387,7 @@
     return out;
   };
 
-  const liveRowOf = (state, e, edits = null, ignored = new Set(DEFAULT_IGNORED), persona = null, userText = '', cards = null) => {
+  const liveRowOf = (state, e, edits = null, ignored = new Set(DEFAULT_IGNORED), persona = null, userText = '', cards = null, opts = {}) => {
     const p = e.profile || {};
     const gender = normalizeGender(e.gender || p.gender || '');
     const lastTurnIdx = Number(state?.meta?.lastTurnIdx || 0);
@@ -6127,7 +6409,7 @@
     const co = rels.length ? [] : copresenceOf(state, e);
     const lastCastSet = new Set(ensureArray(state?.meta?.lastCast).map(entityKey));
     const isOnStage = !lastCastSet.size || lastCastSet.has(e.key) || (Boolean(e.name) && String(userText || '').includes(e.name));
-    const body = stripJoinedFactBlob(latestOf(e.body)?.text || '');
+    const body = Number(opts?.turnLag || 0) >= 1 ? '' : stripJoinedFactBlob(latestOf(e.body)?.text || '');
     const ig = projectIntimacyForTurn(readerGaugeOf(state, 'intimacy', e.name), isOnStage ? userText : '', gender);
     const igGender = normalizeGender(ig?.gender || gender);
     const sessCnt = ig ? (igGender === 'male' ? ig.sessionEjaculationCount : ig.sessionClimaxCount) : 0;
@@ -6216,6 +6498,7 @@
       .filter((h, i, arr) => i === 0 || h.s !== arr[i - 1].s)
       .slice(-3)
       .map(h => `T${h.t}: ${h.s}`);
+    const autoVoice = !textOf(p.voice || '') && Number(e?.voice?.count || 0) >= 2 ? voiceSummaryOf(e) : '';
     const lines = [
       `Name: ${e.name}`,
       stateBits.length ? `Current State: ${stateBits.join('; ')}` : '',
@@ -6228,6 +6511,7 @@
       relMetaLine,
       intimacyLine,
       libidoLine,
+      autoVoice ? `Voice Signature: ${autoVoice}` : '',
       p.psyche ? `Current Psyche: ${compactText(p.psyche, 140)}` : '',
       goals.length ? `Goal Layers: ${goals.map(g => compactText(g, 90)).join('; ')}` : '',
       rels.length ? `Relation Focus: ${rels.join('; ')}` : (co.length ? `Often With: ${co.join('; ')}` : ''),
@@ -6367,7 +6651,7 @@
   };
 
   // `state` is the effective state (tracked + user edits); `edits` adds the relation gauge offsets.
-  const buildPromptBlocks = (state, cfg = {}, userText = '', edits = null, persona = null, cards = null, budgetOverride = 0) => {
+  const buildPromptBlocks = (state, cfg = {}, userText = '', edits = null, persona = null, cards = null, budgetOverride = 0, opts = {}) => {
     const focus = selectFocusEntities(state, cfg, userText, persona);
     const archiveEntities = selectArchiveEntities(state, cfg, persona);
     const personaBlock = personaBlockOf(state, edits, persona, userText);
@@ -6380,7 +6664,7 @@
     const personaReserve = personaBlock ? Math.min(personaBlock.length + 2, Math.max(220, Math.floor(liveBudget * 0.25))) : 0;
     const npcLiveBudget = personaBlock ? Math.max(250, liveBudget - personaReserve) : liveBudget;
     const liveRows = focus.map((e) => {
-      const text = liveRowOf(state, e, edits, ignored, persona, userText, cards);
+      const text = liveRowOf(state, e, edits, ignored, persona, userText, cards, opts);
       return { key: e.key, name: e.name, hasIntimacy: /(?:^|\n)Intimacy\s+(?:\[|Live:)/.test(text), text };
     });
     const liveRes = focus.length ? fitBlocksInfo('[Entity Core Live]\nDynamic emotional, goal, relation, and scene state. Current user input outranks this block.', liveRows.map(r => r.text), npcLiveBudget) : { text: '', clipped: false };
@@ -8043,7 +8327,7 @@
       const checks = {
         ingest: ingested,
         relations: Object.keys(probe.relations).length === 1,
-        prompt: blocks.archive.includes('[Entity Core Archive]') && blocks.live.includes('[Entity Core Live]'),
+        prompt: !blocks.archive && blocks.live.includes('[Entity Core Live]') && eb.archive.includes('[Entity Core Archive]'),
         reader: Array.isArray(readings.world) && Array.isArray(readings.dialogue) && liveReadings.includes('[Entity Core Readings'),
         edits: eb.archive.includes('Core Mind: 종탑을 연다') && eb.live.includes('mood=초조함') && eb.live.includes(`${scaleLabel('relation', -80)} (-80)`),
         connected: sdk.transport === 'link' ? sdk.isConnected() === true : true
@@ -9218,7 +9502,7 @@
         let liveIntimacyKeys = [];
         if (cfg.promptInjection !== false) {
           const coreBudget = totalBudget > 0 ? Math.max(800, Math.floor(totalBudget * (cfg.readerEnabled !== false ? 0.72 : 1))) : 0;
-          const blocks = buildPromptBlocks(st, cfg, turnContext?.userText || '', edits, persona, cards, coreBudget);
+          const blocks = buildPromptBlocks(st, cfg, turnContext?.userText || '', edits, persona, cards, coreBudget, { turnLag: Number(turnContext?.continuityState?.turnLag || 0) });
           liveIntimacyKeys = blocks.liveIntimacyKeys || [];
           if (blocks.archive) {
             out.push({ id: `${PLUGIN_ID}:archive`, tier: 'archive', label: 'entityCoreArchive', priority: 'required', relevance: 0.9, weightBoost: 0.1, clipped: Boolean(blocks.clipped), text: blocks.archive });

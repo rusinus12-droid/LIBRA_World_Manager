@@ -1267,6 +1267,8 @@
     'ROLE CLARITY: The USER plays {{user}} (the user persona), and the AI plays the NPCs in FocusCharacters. NEVER defer an NPC\'s reaction, dialogue, or response to "user input", and NEVER plan that {{user}} keeps touching/talking/doing an action.',
     'Do not presuppose unoccurred user replies, questions, or concessions inside guardrails or relationStateSignals.',
     'Do not finalize canon changes, retcons, user persona feelings, user persona consent or hard scene outcomes. Mark risky changes as guardrails or open questions.',
+    'Ground every physical assumption (doors, locks, props, character positions) strictly in the end of Latest Response. Distinguish past-tense character dialogue recall (e.g., an NPC recalling that a door was locked earlier) and older [T#] world lines from the current physical state; never re-assert a locked/closed door or barrier that was already opened or not explicitly locked in Latest Response.',
+    'Reference prior topics by concrete noun instead of deictic "just said" (방금 말) because your plan runs before the user\'s next turn arrives; never plan verbatim echo-back lines (말을 그대로 되받아) that invite misquotation.',
     'If the user input is empty, do not wait passively. Continue the current scene and force one meaningful narrative beat using existing context.',
     'Write every value in the language of the story data (user input, turn summaries, memory). The user message names that language; never default to English.',
     'Respond only as JSON: {"currentArc":"","narrativeGoal":"","scenePhase":"setup|development|escalation|turning_point|aftermath|transition","activeTensions":[""],"primaryTension":"","openQuestions":[""],"payoffCandidates":[""],"recommendedBeatType":"dialogue|decision|reveal|confrontation|intimacy|interruption|consequence|transition","nextBeats":[""],"beatReason":"","escalationDelta":0,"guardrails":[""],"doNotResolveYet":[""],"relationStateSignals":[""],"environmentPressures":[""],"focusCharacters":[""],"recentDecisions":[""],"userIntentAlignment":""}'
@@ -1281,6 +1283,8 @@
     'ROLE CLARITY: The USER controls {{user}}; the AI portrays the NPCs in FocusCharacters. NEVER tell the model to leave an NPC\'s next reaction, dialogue, or decision to user input (that is the AI\'s job!), and NEVER instruct the AI to prolong or narrate {{user}}\'s ongoing physical contact or caressing.',
     'Never presuppose that {{user}} has answered, asked a question, conceded, or changed physical position unless that already occurred in User Input — especially inside forbiddenMoves, pacingInstructions, dialogueInstructions, emphasis, stagingInstructions, and requiredOutcomes.',
     'Do not create required outcomes that ignore, override or pre-decide the current user input. Preserve user persona agency, consent, feelings and decisions.',
+    'Ground continuityLocks, stagingInstructions, and endingRequirement strictly in the current physical state at the end of Latest Response. Never invent, re-lock, or forbid opening a door or exit unless Latest Response explicitly shows it is currently locked and actively enforced, and never block the user persona from opening a door or stepping outside.',
+    'Never tell the model to dismiss or ignore the user\'s "just-spoken line" (방금 말은 지나간 발화) because this directive is authored before the user\'s next turn arrives. Never instruct an NPC to repeat, echo, or parrot back the user\'s words (그 말을 되받아 되묻는), as forced echo-back causes misquoted/hallucinated dialogue.',
     'Focus on directorial control: pacing, mandatory beats, forbidden moves, pressure and concrete execution.',
     'Do not write prose. Do not summarize vaguely. Create forceful, actionable supervision.',
     'Write every value in the same language as the Story Author plan and the story data. The user message names that language; never translate into English.',
@@ -1434,6 +1438,40 @@
       return { key, text: text || key };
     })
     .filter(item => item.key || item.text);
+  const UNNAMED_EXTRA_RE = /\(\s*(?:단역|엑스트라|행인|무명|extra|passerby|unnamed)\s*\)|\b(?:단역|엑스트라)\b|^\d+층\s*(?:여성|남성|주민|이웃|사람)$|(?:정체\s*불명|의문|알\s*수\s*없는|미지|무명|낯선|지나가는)(?:의)?\s*(?:인물|사람|남성|여성|남자|여자|목소리|존재|그림자|방문자|손님|상대|행인|누군가)|(?:문\s*밖|방\s*밖|복도)(?:의)?\s*(?:인물|사람|목소리|누군가|정체\s*불명)|\b(?:unknown|unidentified|mysterious|unnamed|anonymous)\s+(?:person|figure|stranger|man|woman|voice|caller|entity|individual|visitor|guest)\b/i;
+  const ENTITY_QUALIFIER_TAIL_RE = /\s*[\(（]([^()（）]{1,36})[\)）]\s*$/;
+  const COMPANION_CHANNEL_NOTE_RE = /[\(（]\s*(?:통화\s*상대|전화\s*상대|연락\s*상대|call\s*with|calling|talking\s*to)\s*[:：][^()（）]*[\)）]\s*$/i;
+  const OFF_SCENE_QUALIFIER_INNER_RE = /^(?:카톡|카카오톡|전화|통화|문자|메신저|연락|영상\s*통화|보이스톡|디엠|원격|오프씬|오프신|문\s*밖|방\s*밖|창\s*밖|현관\s*밖|밖|바깥|외부|복도|옆\s*방|건너편|부재|미등장|언급|언급됨|회상|기억|상상|꿈|사진|영상|녹음|목소리|목소리만|전화\s*너머|문\s*너머|phone|call|text|chat|dm|sns|remote|off-?scene|outside(?:\s+the\s+door)?|hallway|corridor|next\s+room|adjacent|absent|mentioned|flashback|memory|voice(?:\s+only)?)(?:[\s·,:/-].*)?$/i;
+  const stripEntityQualifier = (raw = '') => {
+    let s = textOf(raw);
+    while (ENTITY_QUALIFIER_TAIL_RE.test(s)) {
+      const next = s.replace(ENTITY_QUALIFIER_TAIL_RE, '').trim();
+      if (!next || next === s) break;
+      s = next;
+    }
+    return s;
+  };
+  const isOffSceneQualifiedCast = (raw = '') => {
+    const s = textOf(raw);
+    if (!s || COMPANION_CHANNEL_NOTE_RE.test(s)) return false;
+    const m = s.match(ENTITY_QUALIFIER_TAIL_RE);
+    return Boolean(m && OFF_SCENE_QUALIFIER_INNER_RE.test(textOf(m[1])));
+  };
+  const sanitizeCastList = (items = [], limit = 12) => {
+    const seen = new Set();
+    const out = [];
+    for (const item of ensureArray(items)) {
+      const s = textOf(item);
+      if (!s || UNNAMED_EXTRA_RE.test(s) || isOffSceneQualifiedCast(s)) continue;
+      const base = stripEntityQualifier(s);
+      const key = normalizeKey(base);
+      if (!base || !key || UNNAMED_EXTRA_RE.test(base) || seen.has(key)) continue;
+      seen.add(key);
+      out.push(base);
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
   const turnViewOf = (raw = {}) => {
     const packet = raw?.packet && typeof raw.packet === 'object' ? raw.packet : {};
     return {
@@ -1447,7 +1485,7 @@
         s: textOf(packet?.s || ''),
         loc: textOf(packet?.loc || ''),
         time: textOf(raw?.computedTime?.display || packet?.time || ''),
-        cast: uniqueTexts(packet?.cast || [], 12),
+        cast: sanitizeCastList(packet?.cast || [], 12),
         resolved: uniqueTexts(packet?.resolved || [], 12),
         N: axisItems(packet, 'N'),
         P: axisItems(packet, 'P'),
@@ -2513,7 +2551,7 @@
       if (!isLagged && director.dialogueInstructions.length) body.push(`Dialogue Instructions: ${director.dialogueInstructions.join('; ')}`);
       if (!isLagged && director.pacingInstructions.length) body.push(`Pacing Instructions: ${director.pacingInstructions.join('; ')}`);
     }
-    const footer = 'Treat these instructions as higher priority than passive continuation, but direct ONLY NPCs/environment — never override user input or script the user persona\'s actions, dialogue, choices, or feelings.';
+    const footer = 'Treat these instructions as higher priority than passive continuation, but direct ONLY NPCs/environment — never override user input or script the user persona\'s actions, dialogue, choices, or feelings. If an NPC quotes or references the user\'s words, stay strictly faithful to the actual latest user message — never invent or alter unuttered user words.';
     return fitLinesToBudget(header, body, footer, maxChars);
   };
   const formatDirectorForPrompt = (director, settings, maxChars = 0) => formatDirectorForPromptInfo(director, settings, maxChars).text;
@@ -2529,7 +2567,7 @@
     author: defaultAuthorState(),
     director: defaultDirectorState(),
     marks: {},
-      meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false, lang: '', personaName: '' }
+    meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false, lang: '', personaName: '', doorLockActive: null }
   });
   const normalizeState = (raw = {}, scopeId = 'global') => {
     const s = raw && typeof raw === 'object' ? raw : {};
@@ -2552,7 +2590,8 @@
         lastError: compactText(meta.lastError || '', 240),
         legacyImported: meta.legacyImported === true,
         lang: STORY_LANGS[meta.lang] ? meta.lang : '',
-        personaName: compactText(meta.personaName || '', 60)
+        personaName: compactText(meta.personaName || '', 60),
+        doorLockActive: typeof meta.doorLockActive === 'boolean' ? meta.doorLockActive : null
       }
     };
   };
@@ -2785,7 +2824,10 @@ details.sa-more[open] summary::before{content:"▾ "}
         state.ledger.themeMotifTrace = keepThemes;
         state.meta.turnIds = {};
         state.meta.lastTurnIdx = 0;
-        ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx).forEach(t => ingestTurn(state, t, cfg));
+        const orderedTurns = ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
+        orderedTurns.forEach(t => ingestTurn(state, t, cfg));
+        const doorEval = evaluateDoorLockState(orderedTurns);
+        state.meta.doorLockActive = doorEval.known ? doorEval.locked : null;
         if (opts?.isRevert) {
           const maxTurn = Number(state.meta.lastTurnIdx || 0);
           if (Number(state.author?.lastPlanTurn || 0) > maxTurn) state.author = defaultAuthorState();
@@ -2899,27 +2941,95 @@ details.sa-more[open] summary::before{content:"▾ "}
       }
       return s;
     };
+    const STALE_DISMISS_USER_UTTERANCE_RE = /(?:방금\s*(?:한\s*)?말[은이가을]?\s*(?:이미\s*)?(?:지나간\s*발화|지나간\s*것으로|무시하|넘기)|treat\s+(?:the\s+)?user(?:'s)?\s+(?:latest|just-spoken)\s+(?:line|words|utterance)\s+as\s+(?:already\s+)?past)/i;
+    const FORCED_ECHO_BACK_RE = /(?:(?:방금\s*말|그\s*말|유저의\s*말|상대의\s*말|발언|표현)[을를에]?\s*(?:정면으로\s*화답하지\s*않고[^.;]{0,24})?(?:그대로\s*)?되받아\s*(?:되묻|되돌|반복|읊|인용)|(?:방금\s*말|그\s*말)[을를]?\s*(?:그대로\s*)?(?:되뇌|복창|반복)|(?:echo|repeat|parrot)\s+(?:back\s+)?(?:the\s+)?user(?:'s)?\s+(?:words|line|question))/i;
     const sanitizeDirectiveForNpcOnly = (directive = {}, personaName = '', lang = 'ko') => {
       const d = directive && typeof directive === 'object' ? { ...directive } : defaultDirectorState();
       const T = heuristicTextOf(lang);
       d.focusCharacters = filterNpcFocusChars(d.focusCharacters, personaName);
       const keepDir = x => !isPersonaScriptedLine(x, personaName) && !isNpcDeferredToUserLine(x, d.focusCharacters, personaName);
-      d.requiredOutcomes = ensureArray(d.requiredOutcomes).filter(keepDir);
+      const keepDirNoEcho = x => keepDir(x) && !STALE_DISMISS_USER_UTTERANCE_RE.test(String(x || '')) && !FORCED_ECHO_BACK_RE.test(String(x || ''));
+      d.requiredOutcomes = ensureArray(d.requiredOutcomes).filter(keepDirNoEcho);
       d.forbiddenMoves = ensureArray(d.forbiddenMoves).filter(keepDir);
       d.stagingInstructions = ensureArray(d.stagingInstructions).filter(keepDir);
-      d.dialogueInstructions = ensureArray(d.dialogueInstructions).filter(keepDir);
-      d.pacingInstructions = ensureArray(d.pacingInstructions).filter(keepDir);
+      d.dialogueInstructions = ensureArray(d.dialogueInstructions).filter(keepDirNoEcho);
+      d.pacingInstructions = ensureArray(d.pacingInstructions).filter(keepDirNoEcho);
       d.emphasis = ensureArray(d.emphasis).filter(keepDir);
       d.authorPlanInputs = ensureArray(d.authorPlanInputs).filter(keepDir);
+      if (d.sceneMandate && (STALE_DISMISS_USER_UTTERANCE_RE.test(d.sceneMandate) || FORCED_ECHO_BACK_RE.test(d.sceneMandate))) {
+        const cleanSentences = String(d.sceneMandate).split(/(?<=[.!?。])\s+/).filter(s => textOf(s) && !STALE_DISMISS_USER_UTTERANCE_RE.test(s) && !FORCED_ECHO_BACK_RE.test(s));
+        d.sceneMandate = textOf(cleanSentences.join(' '));
+      }
       if (isPersonaScriptedLine(d.endingRequirement, personaName) || isNpcDeferredToUserLine(d.endingRequirement, d.focusCharacters, personaName)) d.endingRequirement = T.endDefault;
-      if (isPersonaScriptedLine(d.sceneMandate, personaName) || isNpcDeferredToUserLine(d.sceneMandate, d.focusCharacters, personaName)) d.sceneMandate = T.mandate[d.executionMode] || T.mandate.balanced;
+      if (!textOf(d.sceneMandate) || isPersonaScriptedLine(d.sceneMandate, personaName) || isNpcDeferredToUserLine(d.sceneMandate, d.focusCharacters, personaName)) d.sceneMandate = T.mandate[d.executionMode] || T.mandate.balanced;
       return d;
+    };
+
+    const DOOR_ACCESS_WORLD_RE = /(?:문[은이가을]?\s*(?:잠|열|닫|반쯤)|잠금|열림|열려|열렸|닫힘|닫혀|닫혔|\b(?:door|locked|unlocked|opened|closed)\b)/i;
+    const stripQuotedDialogue = (text = '') => String(text || '').replace(/["“][^"”\n]*["”]|['‘][^'’\n]*['’]/g, ' ');
+    const DOOR_LOCK_ACTION_RE = /(?:문을\s*(?:다시\s*)?잠그|문을\s*잠갔(?!어요|어\?|는지|냐|다며)|잠금장치[를을]?\s*(?:걸|잠)|걸쇠[를을]?\s*(?:걸|잠)|도어락[을를]?\s*(?:잠|걸)|문[이가]\s*잠겼(?!었)|문[이가]\s*잠금|\b(?:locked|bolted|latched)\s+(?:the\s+)?door\b)/gi;
+    const DOOR_OPEN_ACTION_RE = /(?:문[을이가은]\s*(?:열었|열고|열리|열렸|열어|열며|반쯤\s*열린|반쯤\s*열려)|잠금[을이가]\s*(?:풀었|풀고|풀리|풀렸|해제)|열어젖|문틈에\s*발을\s*걸|나갔다\.\s*문이\s*닫히|\b(?:unlocked|unbolted|opened)\s+(?:the\s+)?door\b)/gi;
+    const DOOR_LOCK_ASSERT_RE = /(?:문[은이가을]?\s*(?:잠긴|잠겨|잠금)|잠금[은이가]?\s*[^.;]*(?:유지|해제되지\s*않|풀리지\s*않)|문[이은]?\s*열리지\s*않|문\s*열림[은이가을]?\s*(?:확정하지\s*않|금지|보류|차단)|\bdoor\s+(?:is|remains|stays)\s+locked\b)/i;
+    const USER_EXIT_OR_OPEN_RE = /(?:밖에서|밖으로|나가[자면볼지]|나갈|문을?\s*열|\b(?:outside|open\s+the\s+door|step\s+out|leave\s+the\s+room)\b)/i;
+    const lastRegexIndex = (re, s = '') => {
+      const str = String(s || '');
+      if (!str) return -1;
+      re.lastIndex = 0;
+      let idx = -1;
+      let m;
+      while ((m = re.exec(str)) !== null) {
+        idx = m.index;
+        if (m[0].length === 0) re.lastIndex += 1;
+      }
+      return idx;
+    };
+    const doorTransitionInTurn = (turn = {}) => {
+      const prose = [stripQuotedDialogue(turn.userText || ''), stripQuotedDialogue(turn.assistantText || '')].filter(Boolean).join('\n');
+      const pLock = lastRegexIndex(DOOR_LOCK_ACTION_RE, prose);
+      const pOpen = lastRegexIndex(DOOR_OPEN_ACTION_RE, prose);
+      if (pLock >= 0 || pOpen >= 0) return pLock > pOpen ? 'locked' : 'unlocked';
+      const metaText = [
+        turn.packet?.s || turn.summary || '',
+        ...ensureArray(turn.packet?.W).map(x => `${x.key} ${x.text}`),
+        ...ensureArray(turn.packet?.N).map(x => `${x.key} ${x.text}`),
+        ...ensureArray(turn.packet?.E).map(x => `${x.key} ${x.text}`)
+      ].map(stripQuotedDialogue).filter(Boolean).join('\n');
+      const mLock = lastRegexIndex(DOOR_LOCK_ACTION_RE, metaText);
+      const mOpen = lastRegexIndex(DOOR_OPEN_ACTION_RE, metaText);
+      if (mLock >= 0 || mOpen >= 0) return mLock > mOpen ? 'locked' : 'unlocked';
+      return '';
+    };
+    const evaluateDoorLockState = (turns = []) => {
+      let known = false;
+      let locked = false;
+      const ordered = ensureArray(turns).slice(-12).sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0));
+      for (const t of ordered) {
+        const tr = doorTransitionInTurn(t);
+        if (tr === 'locked') { known = true; locked = true; }
+        else if (tr === 'unlocked') { known = true; locked = false; }
+      }
+      return { known, locked };
+    };
+    const stripFalseDoorLockFromDirective = (director = {}, allowLock = false) => {
+      if (allowLock || !director || typeof director !== 'object') return director;
+      const out = { ...director };
+      for (const field of ['continuityLocks', 'stagingInstructions', 'pacingInstructions']) {
+        out[field] = ensureArray(out[field]).filter(item => !DOOR_LOCK_ASSERT_RE.test(String(item || '')));
+      }
+      if (out.endingRequirement) {
+        const trimmedEnd = String(out.endingRequirement).replace(/[·,/]\s*문\s*열림|문\s*열림\s*[·,/]\s*/g, '');
+        const sentences = trimmedEnd.split(/(?<=[.!?。])\s+/).filter(s => textOf(s) && !DOOR_LOCK_ASSERT_RE.test(s));
+        out.endingRequirement = textOf(sentences.join(' '));
+      }
+      return out;
     };
 
     // ── Planner input from the core's long-term memory ──
     const buildPlannerPayload = (state, snapshot, personaName = '') => {
       const turns = ensureArray(snapshot?.activeTurns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
       const latest = turns[turns.length - 1] || null;
+      const latestTurnIdx = Number(latest?.turnIdx || 0);
+      const doorEval = evaluateDoorLockState(turns);
       const cs = snapshot?.continuityState || {};
       const characters = ensureArray(cs.characters).slice(0, 14).map((c) => {
         const attrs = Object.entries(c?.state || {}).filter(([k, v]) => textOf(v) && textOf(v) !== textOf(k)).slice(0, 8)
@@ -2930,14 +3040,37 @@ details.sa-more[open] summary::before{content:"▾ "}
         ...ensureArray(cs.relationships).map(r => `${r.subjectName} -> ${r.targetName} (${r.dimension}): ${textOf(r?.state?.value)}`),
         ...turns.slice(-8).flatMap(t => t.packet.E.filter(e => RELATION_KEY.test(e.key)).map(e => `${e.key}: ${e.text}`))
       ], 14);
+      const seenDoorSubjects = new Set();
+      const recentTurnWorldLines = [];
+      for (const t of turns.slice(-8).slice().reverse()) {
+        const tag = t.turnIdx === latestTurnIdx && latestTurnIdx > 0 ? `[T${t.turnIdx} current]` : `[T${t.turnIdx}]`;
+        for (const w of t.packet.W) {
+          if (!w || !w.text || w.text === w.key) continue;
+          const isDoor = DOOR_ACCESS_WORLD_RE.test(`${w.key} ${w.text}`);
+          const doorSubjKey = normalizeKey(w.key) || normalizeKey(t.packet.loc) || 'world';
+          if (isDoor) {
+            if (seenDoorSubjects.has(doorSubjKey)) continue;
+            seenDoorSubjects.add(doorSubjKey);
+          }
+          recentTurnWorldLines.push(`${tag} ${w.key}: ${w.text}`);
+        }
+      }
       const worldLines = dedupeContained([
+        ...recentTurnWorldLines,
         ...ensureArray(cs.world).slice(0, 14).map((w) => {
+          const wKey = normalizeKey(w?.name || '');
           const values = Object.entries(w?.state || {})
             .filter(([k, v]) => textOf(v) && textOf(v) !== textOf(k) && textOf(v) !== textOf(w?.name))
-            .map(([, v]) => textOf(v)).slice(0, 3);
+            .map(([, v]) => textOf(v))
+            .filter((v) => {
+              if (!DOOR_ACCESS_WORLD_RE.test(v)) return true;
+              if (seenDoorSubjects.has(wKey)) return false;
+              if (doorEval.known && !doorEval.locked && /잠(겼|겨|긴|금)|\blocked\b/i.test(v)) return false;
+              return true;
+            })
+            .slice(0, 3);
           return values.length ? `${w.name}: ${values.join('; ')}` : '';
-        }),
-        ...turns.slice(-8).flatMap(t => t.packet.W.filter(w => w.text !== w.key).map(w => `${w.key}: ${w.text}`))
+        })
       ], 14);
       const openThreads = dedupeContained([
         ...ensureArray(cs?.narrative?.openThreads).map(t => (t?.text && t.text !== t.key ? `${t.key} — ${t.text}` : textOf(t?.key || t))),
@@ -2950,6 +3083,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         personaName: textOf(personaName || state.meta?.personaName || ''),
         turnIdx: latest?.turnIdx || state.meta.lastTurnIdx,
         latestTurnId: latest?.id || '',
+        doorEval,
         userText: latest?.userText || '',
         assistantText: latest?.assistantText || '',
         isEmptyInput: !textOf(latest?.userText),
@@ -2994,6 +3128,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       `Turn: ${payload.turnIdx}`,
       `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
       payload.userText ? `User Input:\n${compactText(payload.userText, 1600)}` : '',
+      payload.assistantText ? `Latest Response (ending — ground truth for current physical state of doors, positions, and props):\n${payload.assistantText.length > 1200 ? `…${payload.assistantText.slice(-1200).trim()}` : compactText(payload.assistantText, 1200)}` : '',
       `Story Author Plan:\n${JSON.stringify({
         currentArc: plan.currentArc, narrativeGoal: plan.narrativeGoal, scenePhase: plan.scenePhase,
         primaryTension: plan.primaryTension, nextBeats: plan.nextBeats, guardrails: plan.guardrails,
@@ -3103,16 +3238,17 @@ details.sa-more[open] summary::before{content:"▾ "}
           }, personaName, payload.lang));
         }
         if (directive) {
-          const cleanDir = sanitizeDirectiveForNpcOnly({
+          const cleanDir = stripFalseDoorLockFromDirective(sanitizeDirectiveForNpcOnly({
             ...directive,
             focusCharacters: ensureArray(directive.focusCharacters).length ? directive.focusCharacters : payload.focusCharacters,
             dirLoc: payload.location || '',
             lastTurn: payload.turnIdx,
             lastUpdated: now(),
             source: directiveSource
-          }, personaName, payload.lang);
+          }, personaName, payload.lang), payload.doorEval?.known ? payload.doorEval.locked : true);
           state.director = normalizeDirectorState(cleanDir);
         }
+        if (payload.doorEval?.known) state.meta.doorLockActive = payload.doorEval.locked;
         extractAndApplyPlanner(state, cfg);
         state.meta.planCount += 1;
         if (planSource === 'ai') state.meta.aiPlans += 1;
@@ -3165,6 +3301,9 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (knownId && view.id && knownId !== view.id) return 'rebuild';
         if (knownId && knownId === view.id) return 'dup';
         ingestTurn(st, view, cfg);
+        const doorTransition = doorTransitionInTurn(view);
+        if (doorTransition === 'locked') st.meta.doorLockActive = true;
+        else if (doorTransition === 'unlocked') st.meta.doorLockActive = false;
         await persist(scopeId, st);
         return 'ingested';
       });
@@ -3497,7 +3636,11 @@ details.sa-more[open] summary::before{content:"▾ "}
         const st = await load(scopeId);
         const personaName = textOf(turnContext?.scope?.personaName || turnContext?.personaName || st.meta?.personaName || '') || (await resolveStoryPersonaName(null, turnContext));
         const safeAuthor = sanitizePlanForNpcOnly(st.author, personaName, st.meta?.lang || 'ko');
-        const safeDirector = sanitizeDirectiveForNpcOnly(st.director, personaName, st.meta?.lang || 'ko');
+        const userWantsExit = USER_EXIT_OR_OPEN_RE.test(String(turnContext?.userText || ''));
+        const safeDirRaw = sanitizeDirectiveForNpcOnly(st.director, personaName, st.meta?.lang || 'ko');
+        const safeDirector = (st.meta?.doorLockActive === false || userWantsExit)
+          ? stripFalseDoorLockFromDirective(safeDirRaw, false)
+          : safeDirRaw;
         const out = [];
         const totalBudget = Number(turnContext?.budgetChars || 0);
         const planActive = cfg.authorEnabled !== false && Boolean(safeAuthor.lastUpdated);

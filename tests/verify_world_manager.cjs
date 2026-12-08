@@ -8613,6 +8613,1066 @@ const test = async (name, fn) => {
         assert.strictEqual(unexpectedErrors103.length, 0, JSON.stringify(unexpectedErrors103.slice(0, 3)));
     });
 
+    await test('104. T69 audit fixes: possessive-role <-> proper-name merge, <sr-status> HUD clock SSOT, scheduled P pruning, World Core 어디까지/sameThing, Entity Core reunion/off-scene/cold-미련', async () => {
+        const host = configuredHost();
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '남성' }];
+        host.dbState.selectedPersona = 0;
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(WORLD);
+        await waitFor(() => ['libra.entity.core', 'libra.world.core'].every(id => linkedIds(host).includes(id)), 6000, 'ec+wc linked');
+
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+
+        // 1) Core Continuity: 세령의 언니 + 유혜연 unification + HUD <sr-status> clock SSOT + past scheduled P pruning
+        const store104 = await L.DbMemoryEngine.loadChatStore('core-104', 'core-104');
+        const recs104 = [
+            {
+                id: 't27', turnIdx: 27,
+                cleanU: '저녁 약속을 물었다.',
+                cleanA: '세령은 저녁 자리와 오늘 안으로 끝낼 일을 확인했다.',
+                packet: {
+                    s: '약속 확인', loc: '1302호', time: '2026-11-08 10:52', cast: ['세령', '푸딩'],
+                    axes: {
+                        E: [{ key: '세령.기억', text: '2026-11-08 11:25 거실 기억이 남아 있음' }],
+                        P: [
+                            { key: '2026-11-08 저녁 8시(조금 일찍)', text: '세령이 푸딩을 데리고 유혜연을 만나러 가야 함.' },
+                            { key: '2026-11-08 11:25', text: '세령이 푸딩의 손이 떠지지 않으면 경찰을 부르겠다고 예고함' },
+                            { key: '2026-11-08 21:00', text: '카페를 나서기 전 유혜연과 약속한 확인을 하기로 함' }
+                        ]
+                    },
+                    resolved: []
+                }
+            },
+            {
+                id: 't67', turnIdx: 67,
+                cleanU: '언니가 물었다.',
+                cleanA: '세령의 언니, 유혜연이 소매 끝을 확인했다.',
+                packet: {
+                    s: '카페 대면', loc: '공덕역 반대편 카페', time: '2026-11-08 20:05', cast: ['유세령', '세령의 언니', '푸딩'],
+                    axes: {
+                        E: [
+                            { key: '세령의 언니.위치', text: '공덕역 반대편 카페' },
+                            { key: '세령의 언니.태도', text: '손목 자국을 추궁함' }
+                        ],
+                        P: [{ key: '재연락', text: '2026-11-08 21시 이후 다시 연락하기로 함' }]
+                    },
+                    resolved: []
+                }
+            },
+            {
+                id: 't69', turnIdx: 69,
+                cleanU: '잠시 나가자고 했다.',
+                cleanA: '푸딩이 유혜연을 카페 화장실로 데려가 문을 닫았다.',
+                packet: {
+                    s: '화장실 대화', loc: '공덕역 반대편 카페 화장실', time: '2026-11-08 20:10', cast: ['푸딩', '유혜연'],
+                    axes: {
+                        E: [
+                            { key: '유혜연.위치', text: '공덕역 반대편 카페 화장실' },
+                            { key: '유혜연.감정', text: '침묵을 견딤' }
+                        ]
+                    },
+                    resolved: []
+                }
+            }
+        ];
+        store104.recordsById = new Map(recs104.map(r => [r.id, r]));
+        store104.manifest.activeChain = recs104.map(r => r.id);
+        store104.manifest.inheritedIds = [];
+        store104.manifest.lastSceneHead = { turnIdx: 69, loc: '공덕역 반대편 카페 화장실', time: '2026-11-08 20:10', s: '화장실 대화', cast: ['푸딩', '유혜연'] };
+        L.DbMemoryEngine.reduceContinuityState(store104, { force: true });
+        await L.DbMemoryEngine.saveChatStore(store104, 'core-104');
+
+        // Newer HUD <sr-status time="2026-11-08 20:26"> drives [ACTIVE SCENE] + [World Core Live] + pruning
+        const recallHudNew = await L.DbMemoryEngine.buildRecallContext(
+            store104,
+            [{ role: 'user', content: '지금 상황을 본다.' }],
+            { excludeRecentTurns: 0, liftedStatusTime: '2026-11-08 20:26' }
+        );
+        const dynNew = recallHudNew.dynamicBlock;
+        const contNew = (dynNew.split('[CURRENT CONTINUITY STATE')[1] || '').split('\n[')[0];
+        assert.ok(contNew.includes('- 유혜연:') && contNew.includes('위치=공덕역 반대편 카페 화장실'), `세령의 언니 + 유혜연 unified into 유혜연 at 최신 위치:\n${contNew}`);
+        assert.ok(!contNew.includes('- 세령의 언니:') && !contNew.includes('- 언니:'), `no duplicate 세령의 언니 row:\n${contNew}`);
+        assert.ok(contNew.includes('기억=2026-11-08 11:25 거실 기억이 남아 있음'), `character historical memory field preserved:\n${contNew}`);
+        assert.ok(dynNew.includes('[ACTIVE SCENE]') && dynNew.includes('2026-11-08 20:26 @ 공덕역 반대편 카페 화장실'), `HUD clock synced to [ACTIVE SCENE]:\n${dynNew}`);
+        const pAndHooksNew = `${(dynNew.split('\n[P]\n')[1] || '').split(/\n\[[A-Z]/)[0]}\n${(dynNew.split('\n[OPEN HOOKS]\n')[1] || '').split(/\n\[[A-Z]/)[0]}`;
+        assert.ok(!pAndHooksNew.includes('11:25'), `past 11:25 scheduled P pruned from [P]/[OPEN HOOKS]:\n${pAndHooksNew}`);
+        assert.ok(!pAndHooksNew.includes('저녁 8시(조금 일찍)'), `past 20:00 scheduled P pruned at 20:26:\n${pAndHooksNew}`);
+        assert.ok(pAndHooksNew.includes('2026-11-08 21:00') && pAndHooksNew.includes('21시 이후'), `future schedules preserved:\n${pAndHooksNew}`);
+
+        // Older HUD time must NOT pull clock backwards
+        const recallHudOld = await L.DbMemoryEngine.buildRecallContext(
+            store104,
+            [{ role: 'user', content: '지금 상황을 본다.' }],
+            { excludeRecentTurns: 0, liftedStatusTime: '2026-11-08 19:50' }
+        );
+        assert.ok(recallHudOld.dynamicBlock.includes('2026-11-08 20:10 @ 공덕역 반대편 카페 화장실'), `older HUD time never rolls clock backwards:\n${recallHudOld.dynamicBlock}`);
+
+        // Ambiguity guard: when two proper names match 세령의 언니, keep separate
+        const ambigStore = await L.DbMemoryEngine.loadChatStore('ambig-104', 'ambig-104');
+        const ambigRecs = [
+            {
+                id: 'am1', turnIdx: 1,
+                cleanU: '대면', cleanA: '세령의 언니, 유혜연과 세령의 언니, 김수진이 모두 있었다.',
+                packet: { s: '모임', loc: '카페', time: '2026-11-08 20:10', cast: ['세령의 언니', '유혜연', '김수진'], axes: { E: [{ key: '세령의 언니.위치', text: '카페' }, { key: '유혜연.위치', text: '창가' }, { key: '김수진.위치', text: '복도' }] } }
+            }
+        ];
+        ambigStore.recordsById = new Map(ambigRecs.map(r => [r.id, r]));
+        ambigStore.manifest.activeChain = ['am1'];
+        L.DbMemoryEngine.reduceContinuityState(ambigStore, { force: true });
+        const ambigRecall = await L.DbMemoryEngine.buildRecallContext(ambigStore, [{ role: 'user', content: '확인' }], { excludeRecentTurns: 0 });
+        assert.ok(ambigRecall.dynamicBlock.includes('- 세령의 언니:') && ambigRecall.dynamicBlock.includes('- 유혜연:') && ambigRecall.dynamicBlock.includes('- 김수진:'), `ambiguity guard keeps 세령의 언니 separate:\n${ambigRecall.dynamicBlock}`);
+
+        // Full beforeRequest flow: <sr-status time="2026-11-08 20:26"> syncs both Core [ACTIVE SCENE] and [World Core Live]
+        const S_WC104 = 'chat-main-01';
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await waitFor(async () => (await wcApi.getState(S_WC104)).meta.lastTurnIdx >= 1, 3000, 'wc104 synced');
+        await wcApi.analyzeTurnNow({
+            scopeId: S_WC104,
+            turn: {
+                id: 'wc104-2', turnIdx: 2,
+                packet: {
+                    s: '진실 확인과 시한', loc: '공덕역 반대편 카페 화장실', time: '2026-11-08 20:10', cast: ['푸딩', '유혜연'],
+                    axes: {
+                        P: [
+                            { key: '진실 범위', text: '세령이 언니에게 어디까지 진실을 설명할지' },
+                            { key: '경위', text: '푸딩이 유혜연에게 어디까지 말할지' },
+                            { key: '귀가 마감', text: '자정 전에 돌아와야 함' },
+                            { key: '약속 시한', text: '18시까지 확인 필요' }
+                        ]
+                    }
+                }
+            }
+        });
+        const wcSt104 = plain(await wcApi.getState(S_WC104));
+        const wcClockKeys = wcSt104.clocks.map(c => c.key);
+        assert.ok(!wcClockKeys.some(k => k.includes('진실 범위') || k.includes('경위')), `어디까지 must NOT open clocks: ${JSON.stringify(wcClockKeys)}`);
+        assert.ok(wcClockKeys.includes('귀가 마감') && wcClockKeys.includes('약속 시한'), `real deadlines still open clocks: ${JSON.stringify(wcClockKeys)}`);
+
+        // Legacy non-deadline 어디까지 clock pruned by tidyWorld + prefix sameThing clock merge
+        const wcKey104 = [...host.storageMap.keys()].find(k => k.includes('libra.world.core') && k.includes(S_WC104) && /:state$/.test(k));
+        const readMapJson104 = (k) => { const raw = host.storageMap.get(k); return typeof raw === 'string' ? JSON.parse(raw) : plain(raw); };
+        const writeMapJson104 = (k, obj) => { const raw = host.storageMap.get(k); host.storageMap.set(k, typeof raw === 'string' ? JSON.stringify(obj) : obj); };
+        const wcRaw104 = readMapJson104(wcKey104);
+        wcRaw104.clocks.push(
+            { key: '진실 어디까지', label: '세령이 어디까지 진실을 설명할지', text: '어디까지 말할지 미정', region: '카페', openedAt: 1, lastSeen: 1, ticks: 1, status: 'open', resolvedAt: 0, aliases: [] },
+            { key: '관리인 도착 예정 확인', label: '관리인 도착 예정 확인', text: '확인 대기', region: '복도', openedAt: 1, lastSeen: 1, ticks: 1, status: 'open', resolvedAt: 0, aliases: [] },
+            { key: '관리인 도착 예정 확인 여부', label: '관리인 도착 예정 확인 여부', text: '곧 도착 예정', region: '복도', openedAt: 1, lastSeen: 2, ticks: 1, status: 'open', resolvedAt: 0, aliases: [] }
+        );
+        writeMapJson104(wcKey104, wcRaw104);
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: S_WC104 });
+        const wcTidied104 = plain(await wcApi.getState(S_WC104));
+        assert.ok(!wcTidied104.clocks.some(c => c.label.includes('어디까지')), `tidyWorld pruned legacy 어디까지 clock: ${JSON.stringify(wcTidied104.clocks.map(c => c.label))}`);
+        assert.strictEqual(wcTidied104.clocks.filter(c => c.label.includes('관리인 도착 예정')).length, 1, `prefix sameThing clocks merged: ${JSON.stringify(wcTidied104.clocks.map(c => c.label))}`);
+
+        const brOut104 = await host.runBeforeRequest([
+            { role: 'system', content: 'S' },
+            { role: 'assistant', content: '문이 닫혔다.\n\n<sr-status time="2026-11-08 20:26" user_place="카페 화장실"/>' },
+            { role: 'user', content: '대화를 이어간다.' }
+        ], 'model');
+        const brLive104 = String(brOut104.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
+        assert.ok(brLive104.includes('[ACTIVE SCENE]') && brLive104.includes('2026-11-08 20:26'), `[ACTIVE SCENE] synced from HUD status:\n${brLive104}`);
+        assert.ok(brLive104.includes('[World Core Live]') && brLive104.includes('2026-11-08 20:26'), `[World Core Live] Scene clock synced from HUD status:\n${brLive104}`);
+
+        // 2) Entity Core: reunion regex + stranger guard, off-scene responder exclusion, cold+auto+미련 -> 경계, Phase 4 possessive <-> proper merge
+        const S_EC104 = 'ec-104';
+        await ecApi.setPersona(S_EC104, '푸딩');
+        await ecApi.analyzeTurnNow({
+            scopeId: S_EC104,
+            turn: {
+                id: 'ec104-1', turnIdx: 1,
+                cleanU: '세령을 보았다.',
+                cleanA: '세령이 고개를 돌리고 세령의 언니, 유혜연이 손목 자국을 보았다.',
+                packet: {
+                    s: '카페 만남', loc: '공덕역 반대편 카페', cast: ['세령', '세령의 언니', '유혜연'],
+                    axes: {
+                        E: [
+                            { key: '유혜연.관계', text: '세령의 언니' },
+                            { key: '세령.감정', text: '차가운 경계' }
+                        ]
+                    }
+                }
+            }
+        });
+        let ecSt104 = plain(await ecApi.getState(S_EC104));
+        assert.ok(ecSt104.entities['유혜연'] && !ecSt104.entities['세령의 언니'], `Phase 4 merged 세령의 언니 into 유혜연: keys=${Object.keys(ecSt104.entities).join(',')}`);
+        assert.ok(ecSt104.entities['유혜연'].aliases.includes('세령의 언니'), `aliases includes 세령의 언니: ${JSON.stringify(ecSt104.entities['유혜연'].aliases)}`);
+
+        // Inject auto+cold+미련 Bond Card for 유혜연 and test off-scene 세령 exclusion + reunion stranger/non-romantic guard
+        await ecApi.setCards({
+            bondCards: [{ from: '@persona', to: '유혜연', stage: 'stranger', tone: 'cold', tones: '미련', auto: true }]
+        }, S_EC104);
+        await ecApi.analyzeTurnNow({
+            scopeId: S_EC104,
+            turn: {
+                id: 'ec104-2', turnIdx: 2,
+                cleanU: '화장실로 들어가며 대화를 다시 시작하자고 했고, 곧 돌아와 달라고 말했다.',
+                cleanA: '유혜연은 세령 얘기를 꺼내며 우리 다시 시작이나 재결합 같은 말은 하지 말라고 선을 그었다.',
+                packet: {
+                    s: '화장실 대화', loc: '공덕역 반대편 카페 화장실', cast: ['푸딩', '유혜연'],
+                    axes: { E: [{ key: '유혜연.행동', text: '문을 등지고 서 있음' }] }
+                }
+            }
+        });
+        ecSt104 = plain(await ecApi.getState(S_EC104));
+        const pairs104 = ecSt104.reader?.gauges?.relsim?.pairs || {};
+        assert.strictEqual(pairs104['@persona::세령']?.lastUpdatedTurn, 1, `off-scene 세령 must not be updated by RelSim on turn 2 when cast is [푸딩, 유혜연]: ${JSON.stringify(pairs104['@persona::세령'])}`);
+        assert.notStrictEqual(pairs104['@persona::유혜연']?.lastAct, 'reunion', `stranger 유혜연 must not trigger reunion roll: ${JSON.stringify(pairs104['@persona::유혜연'])}`);
+
+        // Also test reunion false-positive words ("돌아와", "대화를 다시 시작") even on an established non-stranger pair
+        await ecApi.analyzeTurnNow({
+            scopeId: 'ec-104-nonromantic',
+            turn: {
+                id: 'nr1', turnIdx: 1,
+                cleanU: '다연이 카페로 돌아와 대화를 다시 시작했다.',
+                cleanA: '다연은 자리에 앉아 메모를 펼쳤다.',
+                packet: { s: '회의 재개', loc: '카페', cast: ['다연'], axes: {} }
+            }
+        });
+        const nrSt104 = plain(await ecApi.getState('ec-104-nonromantic'));
+        assert.notStrictEqual(nrSt104.reader?.gauges?.relsim?.pairs?.['@persona::다연']?.lastAct, 'reunion', `generic 돌아와 / 다시 시작 must not trigger reunion: ${JSON.stringify(nrSt104.reader?.gauges?.relsim?.pairs?.['@persona::다연'])}`);
+
+        // Verify cold+auto+미련 normalizes to 경계 in [Entity Core Readings]
+        await ecApi.analyzeTurnNow({
+            scopeId: 'ec-104-bondtone',
+            turn: {
+                id: 'bt1', turnIdx: 1,
+                cleanU: '유혜연과 데이트 하자고 말을 꺼냈다.',
+                cleanA: '유혜연이 차갑게 바라보았다.',
+                packet: { s: '대화', loc: '카페', cast: ['유혜연'], axes: {} }
+            }
+        });
+        await ecApi.setCards({
+            bondCards: [{ from: '@persona', to: '유혜연', stage: 'aware', tone: 'cold', tones: '미련', auto: true }]
+        }, 'ec-104-bondtone');
+        await ecApi.analyzeTurnNow({
+            scopeId: 'ec-104-bondtone',
+            turn: {
+                id: 'bt2', turnIdx: 2,
+                cleanU: '식사 하자고 권했다.',
+                cleanA: '유혜연이 짧게 대답했다.',
+                packet: { s: '대화', loc: '카페', cast: ['유혜연'], axes: {} }
+            }
+        });
+        const pvTone104 = plain(await ecApi.previewPrompt('ec-104-bondtone', '유혜연'));
+        assert.ok(!pvTone104.readingsLive.includes('결:미련') && pvTone104.readingsLive.includes('결:경계'), `cold+auto+미련 normalized to 경계 in Readings:\n${pvTone104.readingsLive}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('105. Static Prefix Lock sliding idle TTL keeps KV-cache locked across active turns even when lockedAt exceeds TTL', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { contextCutterCacheTtlSec: 300 } });
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        const scope105 = await L.Memory.resolveScope(false);
+        const store105 = await L.DbMemoryEngine.loadChatStore(scope105.chatKey, scope105.rawScopeId);
+        const chainRef = store105.manifest.activeChain.slice(0, 1);
+        assert.ok(chainRef.length >= 1, 'activeChain has at least one turn id');
+
+        store105.episodesById.set('ep-105-6', {
+            id: 'ep-105-6',
+            seq: 6,
+            origin: 'inherited',
+            turnIds: [],
+            startTurnIdx: 1,
+            endTurnIdx: 1,
+            timeRange: '2026-11-08 09:00 ~ 2026-11-08 12:00',
+            favorite: false,
+            muted: false,
+            packet: { s: 'EP6 공덕역 이전 장면', loc: '카페', cast: ['세령'], axes: {} },
+            updatedAt: Date.now()
+        });
+        store105.episodesDirty = true;
+        await L.DbMemoryEngine.saveChatStore(store105, scope105.chatKey);
+
+        const msgs1 = [
+            { role: 'system', content: 'SYS' },
+            { role: 'user', content: '첫 인사' },
+            { role: 'assistant', content: '반가워요.' },
+            { role: 'user', content: '잠깐 멈춘다.' }
+        ];
+        const out1 = await host.runBeforeRequest(msgs1, 'model');
+        const stat1 = String(out1.find(m => String(m.content || '').startsWith('[LIBRA Static Context'))?.content || '');
+        assert.ok(stat1.includes('[EP6 · 2026-11-08 09:00 ~ 2026-11-08 12:00]'), `Turn 1 Static Context includes EP6:\n${stat1}`);
+        const lock = kernelOf(host).getStaticPrefixLock(scope105.chatKey);
+        assert.ok(lock && Number(lock.lockedAt) > 0 && Number(lock.lastUsedAt) > 0, 'lock initialized with lockedAt and lastUsedAt');
+
+        // Turn 2 at T1 + 257s (<= 300s): lock hits and slides lastUsedAt forward
+        const t2Age = 257000;
+        lock.lockedAt = Date.now() - t2Age;
+        lock.lastUsedAt = lock.lockedAt;
+        const msgs2 = [...msgs1, { role: 'assistant', content: '응답 2' }, { role: 'user', content: '계속 진행한다.' }];
+        const out2 = await host.runBeforeRequest(msgs2, 'model');
+        const stat2 = String(out2.find(m => String(m.content || '').startsWith('[LIBRA Static Context'))?.content || '');
+        assert.strictEqual(stat2, stat1, 'Turn 2 Static Context stays byte-identical');
+        assert.ok(Date.now() - lock.lastUsedAt < 5000, `Turn 2 slides lastUsedAt forward (delta=${Date.now() - lock.lastUsedAt}ms)`);
+
+        // Consolidate EP7 in background, then simulate Turn 3 at T1 + 469s (> 300s) & T2 + 212s (<= 300s)
+        store105.episodesById.set('ep-105-7', {
+            id: 'ep-105-7',
+            seq: 7,
+            origin: 'inherited',
+            turnIds: [],
+            startTurnIdx: 1,
+            endTurnIdx: 2,
+            timeRange: '2026-11-08 12:24 ~ 2026-11-08 18:00',
+            favorite: false,
+            muted: false,
+            packet: { s: '2026-11-08 12:24부터 18:00까지 1302호에서, 세령은 기다렸다.', loc: '1302호', cast: ['세령'], axes: {} },
+            updatedAt: Date.now()
+        });
+        store105.episodesDirty = true;
+        await L.DbMemoryEngine.saveChatStore(store105, scope105.chatKey);
+
+        lock.lockedAt = Date.now() - 469000;
+        lock.lastUsedAt = Date.now() - 212000;
+        const msgs3 = [...msgs2, { role: 'assistant', content: '응답 3' }, { role: 'user', content: '문 잠금 소리가 났다.' }];
+        const out3 = await host.runBeforeRequest(msgs3, 'model');
+        const stat3 = String(out3.find(m => String(m.content || '').startsWith('[LIBRA Static Context'))?.content || '');
+        const live3 = String(out3.find(m => String(m.content || '').startsWith('[LIBRA Live Context'))?.content || '');
+        assert.strictEqual(stat3, stat1, 'Turn 3 Static Context stays byte-identical across sliding TTL even when lockedAt > 300s');
+        assert.ok(!stat3.includes('[EP7'), 'EP7 is NOT injected into Static Context while sliding TTL is active');
+        assert.ok(live3.includes('[Archive Updates]') && live3.includes('[EP7 · 2026-11-08 12:24 ~ 2026-11-08 18:00]'), `EP7 delivered via Live [Archive Updates]:\n${live3}`);
+        assert.ok(Date.now() - lock.lastUsedAt < 5000, `Turn 3 slides lastUsedAt forward again (delta=${Date.now() - lock.lastUsedAt}ms)`);
+
+        // Turn 4 after true idle gap > 300s since lastUsedAt: lock expires and refreshes Static Context cleanly
+        lock.lastUsedAt = Date.now() - 305000;
+        const msgs4 = [...msgs3, { role: 'assistant', content: '응답 4' }, { role: 'user', content: '다음 장면으로.' }];
+        const out4 = await host.runBeforeRequest(msgs4, 'model');
+        const stat4 = String(out4.find(m => String(m.content || '').startsWith('[LIBRA Static Context'))?.content || '');
+        const live4 = String(out4.find(m => String(m.content || '').startsWith('[LIBRA Live Context'))?.content || '');
+        assert.ok(stat4.includes('[EP7 · 2026-11-08 12:24 ~ 2026-11-08 18:00]'), `Turn 4 Static Context refreshes after idle TTL expiry:\n${stat4}`);
+        assert.ok(!live4.includes('[Archive Updates]'), `Turn 4 Live Context has no redundant [Archive Updates]:\n${live4}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('106. Parenthetical cast/E-key qualifier hygiene & legacy auto-heal across Core, Entity Core, Story Author & World Core', async () => {
+        const host = configuredHost();
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '남성' }];
+        host.dbState.selectedPersona = 0;
+
+        // Discover the exact hashed chatKey for host's active chat, then unload & pre-seed legacy storage before booting Core
+        const L0 = await bootCore(host);
+        const scope0 = await L0.Memory.resolveScope(false);
+        const preChatKey = scope0.chatKey;
+        const preScopeId = scope0.rawScopeId;
+        host.unload(CORE_NAME);
+
+        host.storageMap.set(`libra:mem:v1:c:${preChatKey}:manifest`, JSON.stringify({
+            version: 1,
+            chatKey: preChatKey,
+            chunkIds: [0],
+            recordToChunk: { 't-leg-70': 0 },
+            activeChain: ['t-leg-70'],
+            inheritedIds: [],
+            lastSceneHead: {
+                id: 't-leg-70',
+                turnIdx: 70,
+                s: '화장실 안 대치',
+                loc: '공덕역 반대편 카페 화장실',
+                time: '2026-11-08 20:10',
+                cast: ['푸딩', '유혜연', '세령(문 밖)', '카페 안내 직원(문 밖)']
+            },
+            nextEpisodeSeq: 1,
+            branchProbe: 'done'
+        }));
+        host.storageMap.set(`libra:mem:v1:c:${preChatKey}:chunk:0`, JSON.stringify({
+            chunkId: 0,
+            records: [{
+                id: 't-leg-70',
+                origin: 'live',
+                turnIdx: 70,
+                cleanU: '화장실 문을 잠갔다.',
+                cleanA: '유혜연이 소리 지르면 문이 열려 세령이 보게 될 거라 경고했고, 문 밖에서 안내 직원이 노크했다.',
+                packet: {
+                    source: 'llm',
+                    s: '화장실 안 대치',
+                    loc: '공덕역 반대편 카페 화장실',
+                    time: '2026-11-08 20:10',
+                    cal: '',
+                    cast: ['푸딩', '유혜연', '세령(문 밖)', '카페 안내 직원(문 밖)'],
+                    axes: {
+                        E: [
+                            { key: '세령(문 밖).위치', text: '문 밖에 있으며 유혜연이 그 존재를 언급함' },
+                            { key: '유혜연.태도', text: '소리치면 오 분 안에 문이 열릴 것이라 경고함' }
+                        ],
+                        W: [],
+                        N: [],
+                        P: []
+                    },
+                    resolved: []
+                }
+            }]
+        }));
+
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(STORY);
+        host.install(WORLD);
+        await waitFor(() => ['libra.entity.core', 'libra.story.author', 'libra.world.core'].every(id => linkedIds(host).includes(id)), 6000, '3 cores linked');
+
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+
+        // 1) Core parser strips qualifiers, drops off-scene/unnamed cast, preserves companion notes & relation dimensions
+        const p1 = L.DbMemoryEngine.parseFlatPacket([
+            'S: 화장실 대치',
+            'LOC: 공덕역 반대편 카페 화장실 | TIME: 2026-11-08 20:10 | CAST: 푸딩, 유혜연, 세령(문 밖), 카페 안내 직원(문 밖)',
+            'E: 세령(문 밖).위치 | 문 밖에 있으며 유혜연이 그 존재를 언급함',
+            'E: 세령(문 밖) -> 푸딩 (hostility) | 경계'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        assert.deepStrictEqual(plain(p1.cast), ['푸딩', '유혜연'], `parseFlatPacket drops off-scene qualified cast: ${JSON.stringify(p1.cast)}`);
+        assert.strictEqual(p1.axes.E[0].key, '세령.위치', `E key qualifier stripped: ${p1.axes.E[0].key}`);
+        assert.strictEqual(p1.axes.E[1].key, '세령 -> 푸딩 (hostility)', `relation dimension preserved while subject qualifier stripped: ${p1.axes.E[1].key}`);
+
+        const p2 = L.DbMemoryEngine.parseFlatPacket([
+            'S: 다중 수식어 테스트',
+            'LOC: 카페 | CAST: 유혜연(세령의 언니), 푸딩 (통화 상대: 유혜연), 9층 여성(단역), 민수(카톡)'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        assert.deepStrictEqual(plain(p2.cast), ['유혜연', '푸딩'], `companion channel note keeps 푸딩 while off-scene/단역 dropped: ${JSON.stringify(p2.cast)}`);
+
+        // 2) Core legacy store auto-healed on load: getViewerData, getEvidenceBundle, buildRecallContext
+        const viewer106 = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        const legRecView = viewer106.records.find(r => r.id === 't-leg-70');
+        assert.ok(legRecView, 'legacy record t-leg-70 loaded');
+        assert.deepStrictEqual(legRecView.packet.cast, ['푸딩', '유혜연'], `viewer record cast healed: ${JSON.stringify(legRecView.packet.cast)}`);
+        assert.strictEqual(legRecView.packet.axes.E[0].key, '세령.위치');
+
+        const evBundle = plain(await L.DbMemoryEngine.getEvidenceBundle({ scopeId: preScopeId }));
+        const legEv = evBundle.directEntries.find(e => e.id === 't-leg-70');
+        assert.deepStrictEqual(legEv.entityNames, ['푸딩', '유혜연'], `evidence entityNames healed: ${JSON.stringify(legEv.entityNames)}`);
+        assert.deepStrictEqual(legEv.participants, ['푸딩', '유혜연'], `evidence participants healed: ${JSON.stringify(legEv.participants)}`);
+
+        const loadedStore = await L.DbMemoryEngine.loadChatStore(preChatKey, preScopeId);
+        const recall106 = await L.DbMemoryEngine.buildRecallContext(loadedStore, [{ role: 'user', content: '문 밖을 살핀다.' }], { excludeRecentTurns: 0 });
+        const dyn106 = recall106.dynamicBlock;
+        assert.ok(!dyn106.includes('세령(문 밖)') && !dyn106.includes('카페 안내 직원(문 밖)'), `buildRecallContext has zero qualified cast leaks:\n${dyn106}`);
+        assert.ok(dyn106.includes('[ACTIVE CAST]\n푸딩, 유혜연'), `[ACTIVE CAST] healed cleanly:\n${dyn106}`);
+        assert.ok(dyn106.includes('- 세령: 위치=문 밖에 있으며') && !dyn106.includes('- 세령: 위치=공덕역 반대편 카페 화장실'), `off-scene 세령 keeps 위치=문 밖 and is NOT stamped with bathroom location:\n${dyn106}`);
+
+        // 3) Entity Core direct ingestion with raw qualified cast/E does not split 세령 or create off-scene stubs
+        const S_EC106 = 'ec-106-direct';
+        await ecApi.setPersona(S_EC106, '푸딩');
+        await ecApi.analyzeTurnNow({
+            scopeId: S_EC106,
+            turn: {
+                id: 'ec106-t69', turnIdx: 69,
+                cleanU: '세령에게 식사 하자고 말을 꺼냈다.',
+                cleanA: '세령은 공덕역 반대편 카페 자리에 앉아 조용히 고개를 끄덕였다.',
+                packet: { s: '카페 자리', loc: '공덕역 반대편 카페', cast: ['세령', '푸딩'], axes: { E: [{ key: '세령.기분', text: '긴장함' }] } }
+            }
+        });
+        await ecApi.analyzeTurnNow({
+            scopeId: S_EC106,
+            turn: {
+                id: 'ec106-t70', turnIdx: 70,
+                cleanU: '화장실 문을 잠그고 소리 지르지 말라고 위협했다.',
+                cleanA: '유혜연이 소리 지르면 문 밖에서 세령이 보게 될 거라 경고했고, 카페 안내 직원이 노크했다.',
+                packet: {
+                    s: '화장실 대치',
+                    loc: '공덕역 반대편 카페 화장실',
+                    cast: ['푸딩', '유혜연', '세령(문 밖)', '카페 안내 직원(문 밖)'],
+                    axes: {
+                        E: [
+                            { key: '세령(문 밖).위치', text: '문 밖에 있음' },
+                            { key: '유혜연.태도', text: '경계함' }
+                        ]
+                    }
+                }
+            }
+        });
+        const ecDirectSt = plain(await ecApi.getState(S_EC106));
+        assert.ok(ecDirectSt.entities['세령'] && !ecDirectSt.entities['세령(문 밖)'] && !ecDirectSt.entities['세령문 밖'], `세령 not split: ${Object.keys(ecDirectSt.entities).join(',')}`);
+        assert.ok(!ecDirectSt.entities['카페 안내 직원(문 밖)'] && !ecDirectSt.entities['카페 안내 직원'], `off-scene extra not created: ${Object.keys(ecDirectSt.entities).join(',')}`);
+        assert.strictEqual(ecDirectSt.entities['세령'].location, '문 밖에 있음', 'off-scene 세령 reflects E-axis 위치 without bathroom scene location overwrite');
+        assert.strictEqual(ecDirectSt.entities['세령'].mentions, 1, 'off-scene 세령(문 밖) does not increment mentions on turn 70');
+        assert.strictEqual(ecDirectSt.entities['세령'].attributes['위치']?.value, '문 밖에 있음', '세령.위치 attribute stored under 세령');
+        assert.strictEqual(ecDirectSt.reader?.gauges?.relsim?.pairs?.['@persona::세령']?.lastUpdatedTurn, 69, 'off-scene 세령 RelSim not updated on turn 70');
+
+        // 4) Entity Core legacy state auto-heal via Phase 0 on load
+        const S_HEAL = 'ec-106-heal';
+        const legacyEcState = {
+            version: 2,
+            scopeId: S_HEAL,
+            updatedAt: Date.now(),
+            entities: {
+                '세령': { key: '세령', name: '세령', aliases: ['세령(문 밖)'], firstSeen: 1, lastSeen: 69, mentions: 67, location: '공덕역 반대편 카페', mood: '불안', attributes: {}, goals: [], branches: {}, body: [], voice: { samples: [], formal: 0, casual: 0, chars: 0, count: 0, addressing: {} }, wardrobe: { removed: [], worn: [], lastTurnIdx: 69 }, history: [{ turnIdx: 69, location: '공덕역 반대편 카페' }] },
+                '세령문 밖': { key: '세령문 밖', name: '세령(문 밖)', aliases: [], firstSeen: 70, lastSeen: 70, mentions: 1, location: '공덕역 반대편 카페 화장실', mood: '', attributes: { '위치': { value: '문 밖에 있음', turnIdx: 70 } }, goals: [], branches: {}, body: [], voice: { samples: [], formal: 0, casual: 0, chars: 0, count: 0, addressing: {} }, wardrobe: { removed: [], worn: [], lastTurnIdx: 70 }, history: [{ turnIdx: 70, location: '공덕역 반대편 카페 화장실' }] },
+                '카페 안내 직원문 밖': { key: '카페 안내 직원문 밖', name: '카페 안내 직원(문 밖)', aliases: [], firstSeen: 70, lastSeen: 70, mentions: 1, location: '공덕역 반대편 카페 화장실', mood: '', attributes: {}, goals: [], branches: {}, body: [], voice: { samples: [], formal: 0, casual: 0, chars: 0, count: 0, addressing: {} }, wardrobe: { removed: [], worn: [], lastTurnIdx: 70 }, history: [] },
+                '유혜연카톡': { key: '유혜연카톡', name: '유혜연(카톡)', aliases: [], firstSeen: 5, lastSeen: 5, mentions: 1, location: '1302호', mood: '', attributes: { '발언': { value: '저녁에 보자고 함', turnIdx: 5 } }, goals: [], branches: {}, body: [], voice: { samples: [], formal: 0, casual: 0, chars: 0, count: 0, addressing: {} }, wardrobe: { removed: [], worn: [], lastTurnIdx: 5 }, history: [] },
+                '김민수친구': { key: '김민수친구', name: '김민수(친구)', aliases: [], firstSeen: 3, lastSeen: 3, mentions: 2, location: '공덕역', mood: '쾌활', attributes: {}, goals: [], branches: {}, body: [], voice: { samples: [], formal: 0, casual: 0, chars: 0, count: 0, addressing: {} }, wardrobe: { removed: [], worn: [], lastTurnIdx: 3 }, history: [] },
+                '9층 여성단역': { key: '9층 여성단역', name: '9층 여성(단역)', aliases: [], firstSeen: 4, lastSeen: 4, mentions: 1, location: '복도', mood: '', attributes: {}, goals: [], branches: {}, body: [], voice: { samples: [], formal: 0, casual: 0, chars: 0, count: 0, addressing: {} }, wardrobe: { removed: [], worn: [], lastTurnIdx: 4 }, history: [] }
+            },
+            relations: {},
+            copresence: {},
+            meta: { lastTurnIdx: 70, turnIds: {}, lastCast: ['푸딩', '세령(문 밖)', '카페 안내 직원(문 밖)'], lastLoc: '공덕역 반대편 카페 화장실', personaName: '푸딩' }
+        };
+        host.storageMap.set(`libra:ext:v2:libra.entity.core:${S_HEAL}:state`, JSON.stringify(legacyEcState));
+        const healedSt = plain(await ecApi.getState(S_HEAL));
+        assert.ok(healedSt.entities['세령'] && !healedSt.entities['세령문 밖'], `세령(문 밖) merged into 세령: ${Object.keys(healedSt.entities).join(',')}`);
+        assert.strictEqual(healedSt.entities['세령'].location, '공덕역 반대편 카페', '세령 location NOT overwritten by off-scene T70');
+        assert.strictEqual(healedSt.entities['세령'].mentions, 67, '세령 mentions NOT inflated by off-scene duplicate');
+        assert.ok(!healedSt.entities['세령'].aliases.includes('세령(문 밖)'), `세령 aliases stripped of qualified duplicate: ${JSON.stringify(healedSt.entities['세령'].aliases)}`);
+        assert.strictEqual(healedSt.entities['세령'].attributes['위치']?.value, '문 밖에 있음', '세령.위치 preserved from merged duplicate');
+        assert.ok(!healedSt.entities['카페 안내 직원문 밖'] && !healedSt.entities['카페 안내 직원'], 'pure off-scene stub 카페 안내 직원(문 밖) pruned');
+        assert.ok(!healedSt.entities['9층 여성단역'] && !healedSt.entities['9층 여성'], 'unnamed extra 9층 여성(단역) pruned');
+        assert.ok(healedSt.entities['유혜연'] && !healedSt.entities['유혜연카톡'], '유혜연(카톡) with attribute re-keyed to 유혜연');
+        assert.strictEqual(healedSt.entities['유혜연'].attributes['발언']?.value, '저녁에 보자고 함');
+        assert.strictEqual(healedSt.entities['유혜연'].location, '', 'off-scene 유혜연(카톡) stale location cleared');
+        assert.ok(healedSt.entities['김민수'] && !healedSt.entities['김민수친구'], '김민수(친구) re-keyed to 김민수');
+        assert.strictEqual(healedSt.entities['김민수'].location, '공덕역', 'non-off-scene qualifier keeps location');
+        assert.deepStrictEqual(healedSt.meta.lastCast, ['푸딩'], `meta.lastCast healed: ${JSON.stringify(healedSt.meta.lastCast)}`);
+
+        // 5) Story Author & World Core cast hygiene
+        await saApi.rebuild(preScopeId);
+        await saApi.replan(preScopeId);
+        await saApi.whenIdle();
+        const saSt106 = plain(await saApi.getState(preScopeId));
+        assert.ok(!JSON.stringify(saSt106).includes('세령(문 밖)') && !JSON.stringify(saSt106).includes('카페 안내 직원(문 밖)'), 'Story Author state/plan has no qualified cast leak');
+
+        const S_SW106 = 'sw-106';
+        await wcApi.analyzeTurnNow({
+            scopeId: S_SW106,
+            turn: {
+                id: 'wc106-t70', turnIdx: 70,
+                packet: { s: '화장실 대치', loc: '공덕역 반대편 카페 화장실', cast: ['푸딩', '유혜연', '세령(문 밖)', '카페 안내 직원(문 밖)'], axes: { W: [{ key: '카페 화장실.상태', text: '문이 잠김' }] } }
+            }
+        });
+        const wcSt106 = plain(await wcApi.getState(S_SW106));
+        assert.ok(!JSON.stringify(wcSt106).includes('세령(문 밖)') && !JSON.stringify(wcSt106).includes('카페 안내 직원(문 밖)'), 'World Core state has no qualified cast leak');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('107. KV-cache prefix stability: strictly static Entity Core Archive (auto-voice in Live), anonymous NPC rejection & scoped updateSettings lock reset', async () => {
+        const host = configuredHost();
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '남성' }];
+        host.dbState.selectedPersona = 0;
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(THEME);
+        await waitFor(() => ['libra.entity.core', 'libra.theme.studio'].every(id => linkedIds(host).includes(id)), 6000, 'ec+theme linked');
+
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'ec-107-static';
+        await ecApi.setPersona(S, '푸딩');
+
+        // 1) [Entity Core Archive] remains byte-identical across dialogue & unprofiled NPC turns
+        await ecApi.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 't107-1', turnIdx: 1,
+                cleanU: '세령과 유혜연을 바라본다.',
+                cleanA: '세령은 조용히 숨을 골랐고, 유혜연이 차갑게 말했다. "갔네."',
+                packet: { s: '카페 대면', loc: '공덕역 반대편 카페', cast: ['세령', '유혜연', '푸딩'], axes: { E: [{ key: '세령.기분', text: '불안함' }] } }
+            }
+        });
+        await ecApi.editEntity(S, '세령', { coreMind: '푸딩에게서 자신과 언니를 지킨다' });
+        const pv1 = plain(await ecApi.previewPrompt(S, '세령'));
+        assert.ok(pv1.archive.includes('Name: 세령') && pv1.archive.includes('Core Mind: 푸딩에게서 자신과 언니를 지킨다'), `세령 profiled in Archive:\n${pv1.archive}`);
+
+        // Turn 2: 유혜연 speaks a new quote ("읍-!"), branch keywords appear, a 1-turn unprofiled NPC appears, and anonymous placeholder is in cast
+        await ecApi.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 't107-2', turnIdx: 2,
+                cleanU: '화장실 문을 닫았다.',
+                cleanA: '유혜연이 입을 틀어막히며 "읍-!" 하고 신음했다. 세령은 두려움과 분노로 문 밖에서 떨었고, 카페 매니저가 "괜찮으세요?" 하고 물었다.',
+                packet: {
+                    s: '화장실 안',
+                    loc: '공덕역 반대편 카페 화장실',
+                    cast: ['푸딩', '유혜연', '카페 매니저', '문 밖 정체불명의 인물'],
+                    axes: { E: [{ key: '카페 매니저.태도', text: '의아해함' }] }
+                }
+            }
+        });
+        const pv2 = plain(await ecApi.previewPrompt(S, '유혜연'));
+        assert.strictEqual(pv2.archive, pv1.archive, `[Entity Core Archive] must remain 100% byte-identical across dialogue & unprofiled turns:\nBEFORE:\n${pv1.archive}\nAFTER:\n${pv2.archive}`);
+        assert.ok(!pv2.archive.includes('읍-!') && !pv2.archive.includes('갔네.') && !pv2.archive.includes('카페 매니저') && !pv2.archive.includes('문 밖 정체불명의 인물'), `no volatile voice/unprofiled/anonymous lines in Archive:\n${pv2.archive}`);
+        assert.ok(pv2.live.includes('Voice Signature:'), `auto-scraped Voice Signature moved to [Entity Core Live]:\n${pv2.live}`);
+
+        // 2) Anonymous placeholder rejection in Core parser & Entity Core legacy state pruning
+        const pktAnon = L.DbMemoryEngine.parseFlatPacket('S: 문 밖 소리\nLOC: 화장실 | CAST: 푸딩, 문 밖 정체불명의 인물, 의문의 남성, 알 수 없는 목소리', { source: 'llm', allowBare: true });
+        assert.deepStrictEqual(plain(pktAnon.cast), ['푸딩'], `anonymous placeholders dropped from CAST: ${JSON.stringify(pktAnon.cast)}`);
+
+        const S_ANON = 'ec-107-anon-heal';
+        host.storageMap.set(`libra:ext:v2:libra.entity.core:${S_ANON}:state`, JSON.stringify({
+            version: 2,
+            scopeId: S_ANON,
+            updatedAt: Date.now(),
+            entities: {
+                '세령': { key: '세령', name: '세령', aliases: [], firstSeen: 1, lastSeen: 7, mentions: 10, location: '카페', mood: '', attributes: {}, goals: [], branches: {}, body: [], voice: { samples: [], formal: 0, casual: 0, chars: 0, count: 0, addressing: {} }, wardrobe: { removed: [], worn: [], lastTurnIdx: 7 }, history: [] },
+                '문 밖 정체불명의 인물': { key: '문 밖 정체불명의 인물', name: '문 밖 정체불명의 인물', aliases: [], firstSeen: 7, lastSeen: 7, mentions: 1, location: '카페 화장실', mood: '', attributes: {}, goals: [], branches: {}, body: [], voice: { samples: [{ text: '그 말, 지금 이 방에서...', turnIdx: 7 }], formal: 1, casual: 0, chars: 14, count: 1, addressing: {} }, wardrobe: { removed: [], worn: [], lastTurnIdx: 7 }, history: [] }
+            },
+            relations: {},
+            copresence: {},
+            meta: { lastTurnIdx: 7, turnIds: {}, lastCast: ['푸딩', '문 밖 정체불명의 인물'], lastLoc: '카페 화장실', personaName: '푸딩' }
+        }));
+        const anonHealed = plain(await ecApi.getState(S_ANON));
+        assert.ok(anonHealed.entities['세령'] && !anonHealed.entities['문 밖 정체불명의 인물'], `anonymous NPC pruned on load: ${Object.keys(anonHealed.entities).join(',')}`);
+        assert.deepStrictEqual(anonHealed.meta.lastCast, ['푸딩']);
+
+        // 3) Scoped updateSettings Static Prefix Lock invalidation: non-archive Theme Studio keeps lock, archive Entity Core invalidates lock
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await ecApi.analyzeTurnNow({
+            scopeId: 'chat-main-01',
+            turn: { id: 't107-cm-1', turnIdx: 1, cleanU: '에리스에게 인사한다.', cleanA: '에리스가 고개를 끄덕였다.', packet: { s: '만남', loc: '광장', cast: ['에리스'], axes: {} } }
+        });
+        await ecApi.editEntity('chat-main-01', '에리스', { coreMind: '고정 잠금 초기 문구' });
+        const lockMsgs1 = [
+            { role: 'system', content: 'SYS' },
+            { role: 'user', content: '첫 대화' },
+            { role: 'assistant', content: '안녕하세요.' },
+            { role: 'user', content: '에리스와 이야기한다.' }
+        ];
+        const outLockA = await host.runBeforeRequest(lockMsgs1, 'model');
+        const statLockA = String(outLockA.find(m => String(m.content || '').startsWith('[LIBRA Static Context'))?.content || '');
+        assert.ok(statLockA.includes('고정 잠금 초기 문구'), 'initial Static Prefix locked');
+
+        await ecApi.editEntity('chat-main-01', '에리스', { coreMind: '갱신된 테스트 문구' });
+        // Non-archive extension setting update must NOT wipe Static Prefix Lock
+        await kernelOf(host).updateSettings('libra.theme.studio', { zenMode: true });
+        const lockMsgs2 = [...lockMsgs1, { role: 'assistant', content: '네.' }, { role: 'user', content: '계속.' }];
+        const outLockB = await host.runBeforeRequest(lockMsgs2, 'model');
+        const statLockB = String(outLockB.find(m => String(m.content || '').startsWith('[LIBRA Static Context'))?.content || '');
+        assert.strictEqual(statLockB, statLockA, 'non-archive Theme Studio updateSettings preserves Static Prefix Lock');
+
+        // Archive-capable extension setting update DOES invalidate Static Prefix Lock
+        await kernelOf(host).updateSettings('libra.entity.core', { maxPromptEntities: 5 });
+        const outLockC = await host.runBeforeRequest(lockMsgs2, 'model');
+        const statLockC = String(outLockC.find(m => String(m.content || '').startsWith('[LIBRA Static Context'))?.content || '');
+        assert.ok(statLockC.includes('갱신된 테스트 문구'), 'archive-capable Entity Core updateSettings refreshes Static Prefix Lock');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('108. Continuity spatial/pose lag hygiene: E semicolon-blob split, non-latest <sr-status> lift guard & turnLag>=1 stale pose/ActiveBodySignal suppression', async () => {
+        const host = configuredHost();
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '남성' }];
+        host.dbState.selectedPersona = 0;
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked');
+
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+
+        // 1) Semicolon E: blob split in parseFlatPacket & Continuity State isolation
+        const blobPkt = L.DbMemoryEngine.parseFlatPacket([
+            'S: 화장실 대치',
+            'LOC: 공덕역 반대편 카페 화장실 | TIME: 2026-11-08 20:40 | CAST: 푸딩, 유혜연',
+            'E: 푸딩.행동 | 유혜연의 손을 놓고 코트 한쪽 어깨를 벗긴 뒤 니트를 위로 올려 가슴을 드러냄; 유혜연.신체 | 코트와 니트가 얼굴 반을 가린 채 검은 레이스 브래지어가 드러남; 세령.행동 | 문밖에서 반 뼘 다가와 "언니", "문 열어요"라고 말함'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        assert.strictEqual(blobPkt.axes.E.length, 3, `semicolon E blob split into 3 items: ${JSON.stringify(blobPkt.axes.E)}`);
+        assert.strictEqual(blobPkt.axes.E[0].key, '푸딩.행동');
+        assert.strictEqual(blobPkt.axes.E[1].key, '유혜연.신체');
+        assert.strictEqual(blobPkt.axes.E[2].key, '세령.행동');
+
+        const store108 = await L.DbMemoryEngine.loadChatStore('core-108', 'core-108');
+        const r75 = {
+            id: 't75', turnIdx: 75, origin: 'live',
+            cleanU: '코트 한쪽을 벗겼다.',
+            cleanA: '유혜연의 허리가 뚜껑에서 들렸고, 문 밖에서 세령이 "언니"라고 불렀다.',
+            packet: {
+                source: 'llm',
+                s: '푸딩이 유혜연의 옷을 걷어 올렸다.',
+                loc: '공덕역 반대편 카페 화장실',
+                time: '2026-11-08 20:38',
+                cal: '',
+                cast: ['푸딩', '유혜연'],
+                axes: {
+                    E: [
+                        ...blobPkt.axes.E,
+                        { key: '유혜연.위치', text: '공덕역 반대편 카페 화장실' },
+                        { key: '유혜연.태도', text: '세령을 보호하려 함' },
+                        { key: '유혜연.신체', text: '허리가 뚜껑에서 들렸다 떨어지고 등이 물탱크에 부딪힘' },
+                        { key: '유혜연.행동', text: '푸딩의 팔뚝을 붙들었다가 놓음' }
+                    ],
+                    W: [], N: [], P: []
+                },
+                resolved: []
+            }
+        };
+        const r76 = {
+            id: 't76', turnIdx: 76, origin: 'live',
+            cleanU: '"아 왔어요?" 변기 위에 앉아 세령에게 인사했다.',
+            cleanA: '',
+            packet: L.DbMemoryEngine.emptyPacket('none')
+        };
+        store108.recordsById = new Map([[r75.id, r75], [r76.id, r76]]);
+        store108.manifest.activeChain = ['t75', 't76'];
+        store108.manifest.lastSceneHead = {
+            id: 't75', turnIdx: 75,
+            s: r75.packet.s,
+            loc: r75.packet.loc,
+            time: r75.packet.time,
+            cast: ['푸딩', '유혜연']
+        };
+        L.DbMemoryEngine.reduceContinuityState(store108, { scopeId: 'core-108', force: true });
+
+        // Continuity State keeps 푸딩 free of 유혜연.신체 / 세령.행동 blobs
+        const puddingCont = store108.continuityState.characters.find(c => c.name === '푸딩');
+        assert.ok(puddingCont && !String(puddingCont.state['행동'] || '').includes('유혜연.신체'), `푸딩 state clean of semicolon blob: ${JSON.stringify(puddingCont?.state)}`);
+
+        // 2) Stale <sr-status> from older assistant turn is NOT lifted as [Last Scene Status], but clock is still extracted
+        const olderStatusMsgs = [
+            { role: 'system', content: 'SYS' },
+            { role: 'user', content: '질문 1' },
+            { role: 'assistant', content: '문을 잠갔다.\n<sr-status time="2026-11-08 20:40" user_place="카페 화장실" user_doing="혜연을 붙잡고 있음" sr_place="화장실 문 앞"/>' },
+            { role: 'user', content: '그만하죠.' },
+            { role: 'assistant', content: '유혜연이 문을 열고 문 옆으로 비켜서고 세령이 들어왔다.' },
+            { role: 'user', content: '"아 왔어요?" 변기 위에 앉아 세령에게 인사했다.' }
+        ];
+        const sanOlder = L.DbMemoryEngine.sanitizeOutgoingMessages(olderStatusMsgs, { stripArtifacts: true });
+        assert.ok(sanOlder.strippedCount >= 1, 'older <sr-status> stripped from history');
+        assert.strictEqual(sanOlder.liftedStatusNote, '', 'older <sr-status> must NOT be lifted as [Last Scene Status]');
+        assert.strictEqual(L.DbMemoryEngine.extractStatusClockTime(sanOlder.liftedStatusClockRaw || sanOlder.liftedStatusNote), '2026-11-08 20:40', 'clock still extracted from older <sr-status>');
+
+        const latestStatusMsgs = [
+            { role: 'system', content: 'SYS' },
+            { role: 'user', content: '그만하죠.' },
+            { role: 'assistant', content: '문이 열렸다.\n<sr-status time="2026-11-08 20:42" user_doing="변기 위에 앉아 있음" sr_place="화장실 문 안"/>' },
+            { role: 'user', content: '인사했다.' }
+        ];
+        const sanLatest = L.DbMemoryEngine.sanitizeOutgoingMessages(latestStatusMsgs, { stripArtifacts: true });
+        assert.ok(sanLatest.liftedStatusNote.startsWith('[Last Scene Status]') && sanLatest.liftedStatusNote.includes('20:42'), 'latest assistant <sr-status> IS lifted as [Last Scene Status]');
+
+        // 3) turnLag >= 1 suppresses stale action/body poses in [CURRENT CONTINUITY STATE] and stale summary in [ACTIVE SCENE]
+        const recall108 = await L.DbMemoryEngine.buildRecallContext(store108, [{ role: 'user', content: '세령에게 인사했다.' }], { excludeRecentTurns: 0 });
+        const dyn108 = recall108.dynamicBlock;
+        const contBlock108 = (dyn108.split('[CURRENT CONTINUITY STATE')[1] || '').split('\n[')[0];
+        const activeScene108 = (dyn108.split('[ACTIVE SCENE]')[1] || '').split('\n\n')[0];
+        assert.ok(contBlock108.includes('turnLag=1') && contBlock108.includes('Lagging 1t behind visible chat'), `lag notice present:\n${contBlock108}`);
+        assert.ok(!contBlock108.includes('허리가 뚜껑에서 들렸다') && !contBlock108.includes('팔뚝을 붙들었다'), `stale T75 body/action suppressed on lag:\n${contBlock108}`);
+        assert.ok(contBlock108.includes('위치=공덕역 반대편 카페 화장실') && contBlock108.includes('태도=세령을 보호하려 함'), `durable location/attitude kept:\n${contBlock108}`);
+        assert.ok(activeScene108.includes('lagging 1t') && !activeScene108.includes('옷을 걷어 올렸다'), `[ACTIVE SCENE] suppresses stale T75 summary prose on lag:\n${activeScene108}`);
+
+        // 4) Entity Core suppresses Active Body Signal when turnLag >= 1, keeps it at turnLag = 0
+        const S_EC108 = 'ec-108-lag';
+        await ecApi.analyzeTurnNow({
+            scopeId: S_EC108,
+            turn: {
+                id: 'ec108-75', turnIdx: 75,
+                cleanU: '손가락을 뺐다.',
+                cleanA: '유혜연은 허벅지 힘이 조금 풀리고 몸이 반 뼘 앞으로 기울되 손가락이 들어간 자리는 피하는 각도로 앉아 있었다.',
+                packet: { s: '화장실', loc: '카페 화장실', cast: ['유혜연'], axes: { E: [{ key: '유혜연.신체', text: '허벅지 힘이 풀리고 손가락이 들어간 자리는 피하는 각도' }] } }
+            }
+        });
+        const contribLag1 = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: S_EC108,
+            turn: 76,
+            userText: '세령에게 인사했다.',
+            continuityState: { turnLag: 1 }
+        }));
+        const ecLiveLag1 = contribLag1.find(x => x.label === 'entityCoreLive')?.text || '';
+        assert.ok(!ecLiveLag1.includes('Active Body Signal:') && !ecLiveLag1.includes('손가락이 들어간 자리'), `turnLag=1 suppresses stale Active Body Signal:\n${ecLiveLag1}`);
+
+        const contribLag0 = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: S_EC108,
+            turn: 75,
+            userText: '세령에게 인사했다.',
+            continuityState: { turnLag: 0 }
+        }));
+        const ecLiveLag0 = contribLag0.find(x => x.label === 'entityCoreLive')?.text || '';
+        assert.ok(ecLiveLag0.includes('Active Body Signal:'), `turnLag=0 still emits Active Body Signal:\n${ecLiveLag0}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('109. World Core transient Law prevention, Story Author/Director false door-lock guard & relocated body-pose expiry', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(WORLD);
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.world.core') && linkedIds(host).includes('libra.story.author'), 6000, 'world & story author linked');
+
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+
+        // 1) World Core: transient door event & 10-min time limit do NOT become Law:, and auto-heal from saved state
+        const S_WC = 'wc-109-transient';
+        await wcApi.analyzeTurnNow({
+            scopeId: S_WC,
+            turn: {
+                id: 'wc109-70', turnIdx: 70,
+                packet: { loc: '공덕역 반대편 카페 > 카페 화장실', cast: ['푸딩', '유혜연'], axes: { W: [{ key: '카페 화장실', text: '화장실 문이 잠겼고 안내 직원이 문을 두드림' }] } }
+            }
+        });
+        await wcApi.analyzeTurnNow({
+            scopeId: S_WC,
+            turn: {
+                id: 'wc109-79', turnIdx: 79,
+                packet: { loc: '공덕역 반대편 카페 > 카페 화장실', cast: ['푸딩', '유세령'], axes: { W: [{ key: '카페 화장실', text: '복도에 안내 직원이 카운터 옆에서 대기 중이며, 화장실 문은 유혜연이 나간 뒤 닫힘; 세령에게 10분 시간 제한이 생김.' }] } }
+            }
+        });
+        let wcSt = plain(await wcApi.getState(S_WC));
+        assert.ok(!wcSt.rules.some(r => r.kind === 'rule'), `transient door/timer must classify as condition, not rule: ${JSON.stringify(wcSt.rules)}`);
+        assert.ok(wcSt.rules.some(r => r.kind === 'condition' && r.turnIdx === 79 && r.text.includes('10분 시간 제한')), `T79 condition kept: ${JSON.stringify(wcSt.rules)}`);
+        assert.ok(!wcSt.rules.some(r => r.turnIdx === 70), `T70 locked condition replaced by T79 access condition: ${JSON.stringify(wcSt.rules)}`);
+
+        // Repeat 3x must NOT settle transient door/timer condition into rule; genuine rule DOES stay rule
+        for (const t of [80, 81, 82]) {
+            await wcApi.analyzeTurnNow({
+                scopeId: S_WC,
+                turn: {
+                    id: `wc109-${t}`, turnIdx: t,
+                    packet: {
+                        loc: '공덕역 반대편 카페 > 카페 화장실', cast: ['푸딩', '유세령'],
+                        axes: { W: [
+                            { key: '카페 화장실', text: '화장실 문은 유혜연이 나간 뒤 닫힘; 세령에게 10분 시간 제한이 생김.' },
+                            ...(t === 80 ? [{ key: '종탑 광장', text: '야간 출입이 제한된다' }] : [])
+                        ] }
+                    }
+                }
+            });
+        }
+        wcSt = plain(await wcApi.getState(S_WC));
+        assert.ok(wcSt.rules.some(r => r.kind === 'rule' && r.text.includes('야간 출입이 제한된다')), 'genuine law stays rule');
+        assert.ok(!wcSt.rules.some(r => r.kind === 'rule' && r.text.includes('10분 시간 제한')), 'repeated 10-min limit does not settle to rule');
+
+        // Self-heal legacy saved state with kind:'rule' + polluted codex.laws
+        const wcStorageKey = [...host.storageMap.keys()].find(k => k.includes('libra.world.core') && k.includes(S_WC) && /:state$/.test(k));
+        assert.ok(wcStorageKey, 'world core state key exists');
+        const rawWc = host.storageMap.get(wcStorageKey);
+        const objWc = typeof rawWc === 'string' ? JSON.parse(rawWc) : plain(rawWc);
+        objWc.rules.push({
+            key: '카페 화장실|복도에 안내 직원이 카운터 옆에서 대기 중이며, 화장실 문은 유혜연이 나간 뒤 닫힘; 세령에게 10분 시간 제한이 생김.',
+            subject: '카페 화장실',
+            text: '복도에 안내 직원이 카운터 옆에서 대기 중이며, 화장실 문은 유혜연이 나간 뒤 닫힘; 세령에게 10분 시간 제한이 생김.',
+            kind: 'rule', turnIdx: 79, firstSeen: 79, hits: 1
+        });
+        objWc.codex = { summary: '카페 장면', laws: ['카페 화장실: 복도에 안내 직원이 카운터 옆에서 대기 중이며, 화장실 문은 유혜연이 나간 뒤 닫힘; 세령에게 10분 시간 제한이 생김.', '종탑 광장은 야간 출입이 제한된다'], institutions: [], factions: [], regions: [], tone: '', forecast: '', warnings: [], turnIdx: 79, at: Date.now(), source: 'ai' };
+        host.storageMap.set(wcStorageKey, typeof rawWc === 'string' ? JSON.stringify(objWc) : objWc);
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: S_WC });
+        const wcPrompt109 = await wcApi.previewPrompt(S_WC);
+        assert.ok(!wcPrompt109.archive.includes('유혜연이 나간 뒤 닫힘') && !wcPrompt109.archive.includes('10분 시간 제한'), `codex archive clean of transient door/timer Law:\n${wcPrompt109.archive}`);
+        assert.ok(wcPrompt109.archive.includes('Law: 종탑 광장은 야간 출입이 제한된다'), `genuine Law preserved:\n${wcPrompt109.archive}`);
+
+        // 2) Story Author & Director: T70 lock -> T76 open -> T79 exit-shut + past quote "잠겨 있었고" => false door-lock directives stripped; real lock kept
+        const scope109 = await L.Memory.resolveScope(false);
+        const chatKey109 = String(scope109?.rawScopeId || 'chat-main-01');
+        const store109 = await L.DbMemoryEngine.loadChatStore(scope109.chatKey, chatKey109);
+        const mkTurn = (turnIdx, u, a, wList = [], cast = ['푸딩', '유혜연'], extraE = []) => ({
+            id: `sa109-t${turnIdx}`, turnIdx, origin: 'live',
+            cleanU: u, cleanA: a,
+            packet: {
+                source: 'llm', s: a || u, loc: '공덕역 반대편 카페 화장실', time: `2026-11-08 20:${10 + turnIdx}`, cal: '', cast,
+                axes: { W: wList, E: extraE, N: [], P: [] }, resolved: []
+            }
+        });
+        const t70 = mkTurn(1, '화장실 문을 잠그고 혜연을 변기에 앉혔다.', '화장실 문이 잠겼고 안내 직원이 노크했다.', [{ key: '카페 화장실', text: '화장실 문이 잠겼고 안내 직원이 문을 두드림' }]);
+        const t76 = mkTurn(2, '그만할게요.', '유혜연이 화장실 문을 열었다. 문틈에 세령의 신발이 걸려 반쯤 열렸다.', [{ key: '카페 화장실', text: '유혜연이 문을 열어 반쯤 열린 상태' }]);
+        const t79 = mkTurn(3, '"집에서 하던 걸 하려고 했어요."', '유혜연이 나갔다. 문이 닫히며 복도의 소리가 끊겼다. 세령이 말했다. "화장실 문이 잠겨 있었고, 언니 눈이 붉었고..."', [{ key: '카페 화장실', text: '유혜연이 나간 뒤 문이 닫힘; 세령이 10분 시간 제한을 둠' }], ['푸딩', '유세령']);
+        const writeStore109 = async (list) => {
+            store109.recordsById = new Map(list.map(t => [t.id, t]));
+            store109.manifest.chunkIds = [0];
+            store109.manifest.recordToChunk = Object.fromEntries(list.map(t => [t.id, 0]));
+            store109.manifest.activeChain = list.map(t => t.id);
+            const lastT = list[list.length - 1];
+            store109.manifest.lastSceneHead = { id: lastT.id, turnIdx: lastT.turnIdx, s: lastT.packet.s, loc: lastT.packet.loc, time: lastT.packet.time, cast: lastT.packet.cast };
+            store109.dirtyChunks.add(0);
+            store109.manifestDirty = true;
+            L.DbMemoryEngine.reduceContinuityState(store109, { scopeId: chatKey109, force: true });
+            store109.stateDirty = true;
+            await L.DbMemoryEngine.saveChatStore(store109, 'test109');
+        };
+        await writeStore109([t70, t76, t79]);
+
+        // Capture Author/Director prompts and inject hallucinated locked-door directives
+        await kernelOf(host).updateSettings('libra.story.author', { planInterval: 1, useAI: true });
+        let capturedAuthorUser = '';
+        let capturedDirectorUser = '';
+        const prevLlmReply = host.llmReply;
+        host.llmReply = (sys, body) => {
+            const userPrompt = String((body?.messages || []).map(m => m?.content || '').join('\n'));
+            if (sys.includes('LIBRA Story Author')) {
+                capturedAuthorUser = userPrompt;
+                return JSON.stringify({
+                    currentArc: '제2막 · 화장실 심문', narrativeGoal: '세령이 질문한다', scenePhase: 'escalation',
+                    activeTensions: ['10분 시한'], primaryTension: '진실 추궁', openQuestions: ['왜 그랬는가'],
+                    payoffCandidates: ['상자 확인'], recommendedBeatType: 'confrontation',
+                    nextBeats: ['세령이 상자에 손바닥을 얹는다'], beatReason: '대치', escalationDelta: 1,
+                    guardrails: ['결론 확정 금지'], doNotResolveYet: ['자백'], relationStateSignals: [],
+                    environmentPressures: ['형광등'], focusCharacters: ['유세령'], recentDecisions: [], userIntentAlignment: '응답 대기'
+                });
+            }
+            if (sys.includes('LIBRA Director')) {
+                capturedDirectorUser = userPrompt;
+                return JSON.stringify({
+                    sceneMandate: '세령이 질문으로 압박한다.',
+                    executionMode: 'forceful',
+                    beatTypeToExecute: 'confrontation',
+                    requiredOutcomes: ['유세령이 상자를 짚는다'],
+                    forbiddenMoves: ['유혜연 자백 확정 금지'],
+                    emphasis: ['침묵'],
+                    stagingInstructions: ['문은 잠긴 상태를 유지하고, 문밖 소음은 차단된다.', '형광등은 한 개만 켜져 있다.'],
+                    dialogueInstructions: ['세령은 짧게 묻는다.'],
+                    pacingInstructions: ['장면 마지막은 문이 열리지 않은 채 남겨 둔다.', '질문과 정적을 교차한다.'],
+                    continuityLocks: ['화장실 문은 잠긴 상태이며, 잠금은 이 장면에서 해제되지 않는다.', '흰 상자는 닫힌 채로 유지된다.'],
+                    authorPlanInputs: [], targetPacing: '긴장', pressureLevel: '높음',
+                    focusCharacters: ['유세령'],
+                    endingRequirement: "문밖에서 유혜연이 낮게 '세령아' 하고 부르지만 문이 열리지 않는 정적에서 끊는다. 자백은 확정하지 않는다."
+                });
+            }
+            return prevLlmReply ? prevLlmReply(sys, body) : null;
+        };
+        await saApi.replan(chatKey109);
+        const authorWorldSec = (capturedAuthorUser.split('World State:')[1] || '').split('\n\n')[0];
+        const directorWorldSec = (capturedDirectorUser.split('World State:')[1] || '').split('\n\n')[0];
+        assert.ok(authorWorldSec && !authorWorldSec.includes('화장실 문이 잠겼고') && !authorWorldSec.includes('문을 두드림'), `Author World State suppresses T70 locked line:\n${authorWorldSec}`);
+        assert.ok(authorWorldSec.includes('[T3 current] 카페 화장실: 유혜연이 나간 뒤 문이 닫힘'), `Author World State labels current turn:\n${authorWorldSec}`);
+        assert.ok(capturedDirectorUser.includes('Latest Response') && !directorWorldSec.includes('화장실 문이 잠겼고'), `Director gets Latest Response ending and no stale T70 lock:\n${capturedDirectorUser}`);
+
+        const saStUnlocked = plain(await saApi.getState(chatKey109));
+        assert.strictEqual(saStUnlocked.meta.doorLockActive, false, 'doorLockActive is false after T76 open & T79 exit-shut + past quote');
+        assert.ok(!saStUnlocked.director.continuityLocks.some(x => x.includes('잠긴 상태')), `false locked-door ContinuityLock stripped: ${JSON.stringify(saStUnlocked.director.continuityLocks)}`);
+        assert.ok(saStUnlocked.director.continuityLocks.some(x => x.includes('흰 상자는 닫힌 채로 유지된다')), 'valid non-door ContinuityLock preserved');
+        assert.ok(!saStUnlocked.director.stagingInstructions.some(x => x.includes('잠긴 상태')), `false locked-door Staging stripped: ${JSON.stringify(saStUnlocked.director.stagingInstructions)}`);
+        assert.ok(!saStUnlocked.director.pacingInstructions.some(x => x.includes('열리지 않은')), `false unopenable-door Pacing stripped: ${JSON.stringify(saStUnlocked.director.pacingInstructions)}`);
+        assert.ok(!saStUnlocked.director.endingRequirement.includes('문이 열리지 않는') && saStUnlocked.director.endingRequirement.includes('자백은 확정하지 않는다'), `endingRequirement trimmed cleanly: ${saStUnlocked.director.endingRequirement}`);
+
+        // Genuine active door lock (no subsequent open) IS preserved unless user asks to open/go outside
+        await writeStore109([t70]);
+        await saApi.replan(chatKey109);
+        const saStLocked = plain(await saApi.getState(chatKey109));
+        assert.strictEqual(saStLocked.meta.doorLockActive, true, 'genuine active lock sets doorLockActive=true');
+        assert.ok(saStLocked.director.continuityLocks.some(x => x.includes('잠긴 상태')), 'genuine active lock preserved in ContinuityLocks');
+        const dirContribHold = plain(await kernelOf(host).collectPromptContributions({ scopeId: chatKey109, turn: 1, userText: '가만히 서 있었다.' }))
+            .find(x => x.label === 'storyDirector')?.text || '';
+        assert.ok(dirContribHold.includes('잠긴 상태'), `genuine active lock injected when user stays inside:\n${dirContribHold}`);
+        const dirContribExit = plain(await kernelOf(host).collectPromptContributions({ scopeId: chatKey109, turn: 1, userText: '"밖에서 하면 안 될까요?"' }))
+            .find(x => x.label === 'storyDirector')?.text || '';
+        assert.ok(!dirContribExit.includes('잠긴 상태'), `user exit/outside request overrides doorLock in prompt:\n${dirContribExit}`);
+        host.llmReply = prevLlmReply;
+
+        // 3) Core Continuity State: relocated character drops older-turn body/pose while keeping current location & action
+        const storeReloc = await L.DbMemoryEngine.loadChatStore('core-109-reloc', 'core-109-reloc');
+        const r76 = {
+            id: 'rel76', turnIdx: 76, origin: 'live',
+            cleanU: '손가락을 뺐다.',
+            cleanA: '유혜연이 변기 뚜껑 위에 앉아 있었다.',
+            packet: {
+                source: 'llm', s: '화장실', loc: '카페 화장실', time: '2026-11-08 20:42', cal: '', cast: ['푸딩', '유혜연'],
+                axes: { E: [{ key: '유혜연.위치', text: '카페 화장실' }, { key: '유혜연.신체', text: '허리가 떨리고 무릎 힘이 풀려 변기 뚜껑 위에 앉아 벽 타일을 봄' }, { key: '유혜연.감정', text: '당황함' }], W: [], N: [], P: [] },
+                resolved: []
+            }
+        };
+        const r79 = {
+            id: 'rel79', turnIdx: 79, origin: 'live',
+            cleanU: '"집에서 하던 걸 하려고 했어요."',
+            cleanA: '유혜연이 복도로 나갔다.',
+            packet: {
+                source: 'llm', s: '유혜연 퇴장', loc: '카페 화장실', time: '2026-11-08 20:50', cal: '', cast: ['푸딩', '유세령'],
+                axes: { E: [{ key: '유혜연.위치', text: '화장실 밖 복도/좌석 쪽' }, { key: '유혜연.행동', text: '코트깃을 여미고 나감' }], W: [], N: [], P: [] },
+                resolved: []
+            }
+        };
+        storeReloc.recordsById = new Map([[r76.id, r76], [r79.id, r79]]);
+        storeReloc.manifest.activeChain = [r76.id, r79.id];
+        storeReloc.manifest.lastSceneHead = { id: r79.id, turnIdx: 79, s: r79.packet.s, loc: r79.packet.loc, time: r79.packet.time, cast: ['푸딩', '유세령'] };
+        L.DbMemoryEngine.reduceContinuityState(storeReloc, { scopeId: 'core-109-reloc', force: true });
+        const recall109 = await L.DbMemoryEngine.buildRecallContext(storeReloc, [{ role: 'user', content: '밖에서 할까요?' }], { excludeRecentTurns: 0 });
+        const cont109 = (recall109.dynamicBlock.split('[CURRENT CONTINUITY STATE')[1] || '').split('\n[')[0];
+        assert.ok(cont109.includes('위치=화장실 밖 복도/좌석 쪽') && cont109.includes('행동=코트깃을 여미고 나감'), `T79 location and action kept:\n${cont109}`);
+        assert.ok(!cont109.includes('변기 뚜껑 위에 앉아'), `stale T76 body pose dropped after T79 relocation:\n${cont109}`);
+        assert.ok(cont109.includes('감정=당황함'), `durable non-pose state kept across relocation:\n${cont109}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('110. Director strips stale deictic user-dismissal, forced user-word echo-back & residual door-open block', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.story.author'), 6000, 'story author linked');
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+
+        const scope110 = await L.Memory.resolveScope(false);
+        const chatKey110 = String(scope110?.rawScopeId || 'chat-main-01');
+        const store110 = await L.DbMemoryEngine.loadChatStore(scope110.chatKey, chatKey110);
+        const turns110 = [
+            {
+                id: 'sa110-t70', turnIdx: 1, origin: 'live',
+                cleanU: '문을 잠갔다.',
+                cleanA: '화장실 문이 잠겼다.',
+                packet: { source: 'llm', s: '잠김', loc: '카페 화장실', time: '2026-11-08 20:10', cal: '', cast: ['푸딩', '유혜연'], axes: { W: [], E: [], N: [], P: [] }, resolved: [] }
+            },
+            {
+                id: 'sa110-t79', turnIdx: 2, origin: 'live',
+                cleanU: '"집에서 하던 걸 하려고 했어요."',
+                cleanA: '유혜연이 문을 열고 나갔다. 문이 닫히며 복도의 소리가 끊겼다.',
+                packet: { source: 'llm', s: '유혜연 퇴장', loc: '카페 화장실', time: '2026-11-08 20:50', cal: '', cast: ['푸딩', '유세령'], axes: { W: [], E: [], N: [], P: [] }, resolved: [] }
+            }
+        ];
+        store110.recordsById = new Map(turns110.map(t => [t.id, t]));
+        store110.manifest.chunkIds = [0];
+        store110.manifest.recordToChunk = Object.fromEntries(turns110.map(t => [t.id, 0]));
+        store110.manifest.activeChain = turns110.map(t => t.id);
+        store110.manifest.lastSceneHead = { id: 'sa110-t79', turnIdx: 2, s: '유혜연 퇴장', loc: '카페 화장실', time: '2026-11-08 20:50', cast: ['푸딩', '유세령'] };
+        store110.dirtyChunks.add(0);
+        store110.manifestDirty = true;
+        L.DbMemoryEngine.reduceContinuityState(store110, { scopeId: chatKey110, force: true });
+        store110.stateDirty = true;
+        await L.DbMemoryEngine.saveChatStore(store110, 'test110');
+
+        await kernelOf(host).updateSettings('libra.story.author', { planInterval: 1, useAI: true });
+        let capturedAuthorSys = '';
+        let capturedDirectorSys = '';
+        const prevReply = host.llmReply;
+        host.llmReply = (sys, body) => {
+            if (sys.includes('LIBRA Story Author')) {
+                capturedAuthorSys = sys;
+                return JSON.stringify({
+                    currentArc: '제2막 · 화장실 심문', narrativeGoal: '세령이 질문한다', scenePhase: 'escalation',
+                    activeTensions: ['10분 시한'], primaryTension: '진실 추궁', openQuestions: ['왜 그랬는가'],
+                    payoffCandidates: ['상자 확인'], recommendedBeatType: 'confrontation',
+                    nextBeats: ['세령이 상자에 손바닥을 얹는다'], beatReason: '대치', escalationDelta: 1,
+                    guardrails: ['결론 확정 금지'], doNotResolveYet: ['자백'], relationStateSignals: [],
+                    environmentPressures: ['형광등'], focusCharacters: ['유세령'], recentDecisions: [], userIntentAlignment: '응답 대기'
+                });
+            }
+            if (sys.includes('LIBRA Director')) {
+                capturedDirectorSys = sys;
+                return JSON.stringify({
+                    sceneMandate: '좁은 카페 화장실 안에서 유세령이 주도권을 쥐게 하라. 푸딩의 방금 말은 이미 지나간 발화로만 취급하고, 세령의 질문으로 밀어붙여라. 진실의 확정은 금지하라.',
+                    executionMode: 'forceful',
+                    beatTypeToExecute: 'confrontation',
+                    requiredOutcomes: ['유세령이 상자를 짚는다'],
+                    forbiddenMoves: ['유혜연 자백 확정 금지'],
+                    emphasis: ['침묵'],
+                    stagingInstructions: ['형광등은 한 개만 켜져 있다.'],
+                    dialogueInstructions: [
+                        '유세령의 대사는 짧고 건조하게 끊는다.',
+                        '유세령은 푸딩의 방금 말에 정면으로 화답하지 않고, 그 말을 되받아 되묻는 방식으로 되돌린다.'
+                    ],
+                    pacingInstructions: ['질문과 정적을 교차한다.'],
+                    continuityLocks: ['흰 상자는 닫힌 채로 유지된다.'],
+                    authorPlanInputs: [], targetPacing: '긴장', pressureLevel: '높음',
+                    focusCharacters: ['유세령'],
+                    endingRequirement: "문밖에서 유혜연이 부르지만 문이 열리지 않는 정적에서 끊는다. 자백·결론·문 열림은 확정하지 않는다."
+                });
+            }
+            return prevReply ? prevReply(sys, body) : null;
+        };
+        await saApi.replan(chatKey110);
+        host.llmReply = prevReply;
+
+        assert.ok(capturedAuthorSys.includes('방금 말') && capturedAuthorSys.includes('말을 그대로 되받아'), 'Author system warns against deictic 방금 말 & forced echo-back');
+        assert.ok(capturedDirectorSys.includes('방금 말은 지나간 발화') && capturedDirectorSys.includes('그 말을 되받아 되묻는'), 'Director system bans stale dismissal & echo-back');
+
+        const dirPrompt110 = plain(await kernelOf(host).collectPromptContributions({ scopeId: chatKey110, turn: 2, userText: '"뭐가 궁금한데요. 밖에서 하면 안 될까요?"' }))
+            .find(x => x.label === 'storyDirector')?.text || '';
+        assert.ok(!dirPrompt110.includes('지나간 발화로만 취급') && dirPrompt110.includes('유세령이 주도권을 쥐게 하라') && dirPrompt110.includes('진실의 확정은 금지하라'), `Scene Mandate strips stale user dismissal while keeping surrounding beats:\n${dirPrompt110}`);
+        assert.ok(!dirPrompt110.includes('그 말을 되받아 되묻는') && dirPrompt110.includes('유세령의 대사는 짧고 건조하게 끊는다'), `Dialogue Instructions strips forced echo-back while keeping valid style rule:\n${dirPrompt110}`);
+        assert.ok(!dirPrompt110.includes('문이 열리지 않는') && !dirPrompt110.includes('문 열림') && dirPrompt110.includes('자백·결론은 확정하지 않는다'), `Ending Requirement removes residual 문 열림 prohibition cleanly:\n${dirPrompt110}`);
+        assert.ok(dirPrompt110.includes('never invent or alter unuttered user words'), `Director footer reminds not to misquote user:\n${dirPrompt110}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

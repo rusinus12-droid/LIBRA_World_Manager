@@ -1255,10 +1255,21 @@
     ['temp', '🌡', '온도', /(?:온도|기온|차갑|차가|싸늘|서늘|뜨겁|뜨거|따뜻|따스|후끈|추위|춥|더위|덥|한기|냉기|열기|습기|습하|건조|\b(?:cold|warm|hot|chill(?:y)?|heat|humid)\b)/i],
     ['sound', '🔊', '소리', /(?:소리|소음|진동|울림|울리|울려|정적|고요|조용|적막|음악|노크|\b(?:noise|sounds?|silence|quiet|music|vibrat\w*|ring(?:ing|s)?)\b)/i],
     ['smell', '👃', '냄새', /(?:냄새|향기|악취|비린내|\b(?:smell|scent|odou?r|stench)\b)/i],
-    ['access', '🚪', '출입', /(?:잠금|잠겨|잠긴|봉쇄|폐쇄|출입|통제|차단|경비|순찰|검문|\b(?:locked|sealed|closed|guards?|patrol|checkpoint)\b)/i],
+    ['access', '🚪', '출입', /(?:잠금|잠겨|잠긴|잠겼|열림|열려|열린|열었|닫힘|닫혀|닫힌|닫혔|문[을이가은는]\s*(?:열|닫|잠)|문을?\s*(?:열고|열어|열며|열었|열렸|닫고|닫아|닫았|닫혔|닫힘|잠그|잠갔|잠겼)|봉쇄|폐쇄|출입|통제|차단|경비|순찰|검문|\b(?:locked|unlocked|opened|sealed|closed|guards?|patrol|checkpoint)\b)/i],
     ['crowd', '👥', '인파', /(?:인파|군중|손님|사람들|붐비|한산|북적|\b(?:crowd(?:ed)?|busy)\b)/i]
   ]);
   const PASSING_ASPECTS = new Set(['sky', 'light', 'temp', 'sound', 'smell']);
+  const NON_SETTLING_ASPECTS = new Set([...PASSING_ASPECTS, 'access', 'crowd']);
+  const TRANSIENT_TIMER_LIMIT_RE = /(?:\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|십|몇)\s*(?:초|분)\s*(?:의\s*)?(?:시간\s*)?제한|시간\s*제한(?:이\s*생|을\s*받|을\s*둠|으로)|\b\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?)\s+time\s+limit\b/gi;
+  const EPHEMERAL_DOOR_EVENT_RE = /(?:(?:화장실|방|출입|현관|칸막이)?\s*문[은이가을]\s*[^.;]{0,28}(?:열렸|열림|열려|닫혔|닫힘|닫혀|잠겼|잠김|잠겨|반쯤)|(?:나간|들어온|떠난)\s*뒤\s*(?:닫힘|닫혔|열림|열렸)|카운터\s*옆에서\s*대기\s*중|문\s*밖에서\s*(?:대기|기다)|(?:\bdoor\s+(?:closed|opened|shut|swung\s+shut)\s+after\b))/i;
+  const isTransientSceneCondition = (subject = '', text = '') => {
+    const subj = textOf(subject);
+    const val = textOf(text);
+    if (!val || RULE_SUBJECT_RE.test(subj)) return false;
+    const stripped = val.replace(TRANSIENT_TIMER_LIMIT_RE, ' ');
+    if (RULE_RE.test(stripped)) return false;
+    return stripped !== val || EPHEMERAL_DOOR_EVENT_RE.test(val);
+  };
   const CLOCK_QUIET_TURNS = 12;
   const CONDITIONS_PER_PLACE = 5;
   const FACTION_SUFFIX_RE = /(기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|경찰|군단|조직|교회|학회|상회|결사|위원회|평의회|의회|수도회|guild|order|clan|house|church|empire|kingdom|council|army|company|syndicate|cult|faction|corporation|corp)$/i;
@@ -1267,7 +1278,8 @@
   const FACTION_SCAN_EN_RE = /\b([A-Z][A-Za-z'’-]{1,20}(?:\s+(?:of|the|and|[A-Z][A-Za-z'’-]{1,20})){0,2}\s+(?:Guild|Order|Clan|House|Church|Empire|Kingdom|Council|Army|Company|Syndicate|Cult|Faction|Corporation|League|Brotherhood|Academy|Republic))\b/g;
   const FACTION_SCAN_EN_OF_RE = /\b((?:Order|House|Guild|Council|Church|Empire|Kingdom|League|Brotherhood|Academy|Republic)\s+of\s+(?:the\s+)?[A-Z][A-Za-z'’-]{1,20}(?:\s+[A-Z][A-Za-z'’-]{1,20})?)\b/g;
   const FACTION_EN_STOP_RE = /^(?:the|a|an|our|all|every|some|any|no|this|that|new|old)\s+/i;
-  const DEADLINE_PAST_STRIP_RE = /(?:\b\d+\s*(?:days?|hours?|minutes?|seconds?|weeks?|months?|years?)\s+(?:ago|earlier|back)\b|\d+\s*(?:일|시간|분|초|주|달|년)\s*전(?![가-힣])|\b(?:met|seen|heard|known|been|done|happened|worked|lived|visited|came|went)\s+(?:(?:him|her|them|it|me|us|you|here|there)\s+)?before\b|(?:지금|여태|여태껏|아직|어제|여기|거기|저기)까지)/gi;
+  const NON_DEADLINE_KKAJI_RE = /(?:지금|여태|여태껏|아직|어제|여기|거기|저기|어디|끝|얼마|얼마나|어느\s*선|어느\s*정도)까지/;
+  const DEADLINE_PAST_STRIP_RE = /(?:\b\d+\s*(?:days?|hours?|minutes?|seconds?|weeks?|months?|years?)\s+(?:ago|earlier|back)\b|\d+\s*(?:일|시간|분|초|주|달|년)\s*전(?![가-힣])|\b(?:met|seen|heard|known|been|done|happened|worked|lived|visited|came|went)\s+(?:(?:him|her|them|it|me|us|you|here|there)\s+)?before\b|(?:지금|여태|여태껏|아직|어제|여기|거기|저기|어디|끝|얼마|얼마나|어느\s*선|어느\s*정도)까지)/gi;
   const DEADLINE_RE = /(?:마감|기한|시한|제한\s*시간|남은\s*시간|카운트다운|내일까지|오늘\s*밤까지|자정(?:\s*전|까지)|새벽(?:\s*전|까지)|동트기\s*전|해\s*뜨기\s*전|해\s*지기\s*전|\d+\s*(?:일|시간|분)\s*(?:이내|안에|내에|남았|남음|뒤|후)|(?:이내|까지|전까지)(?=\s|[.,!?]|$)|\b(?:deadline|countdown|time\s+limit|running\s+out\s+of\s+time|before\s+(?:dawn|dusk|midnight|noon|nightfall|sunrise|sunset|tomorrow|tonight|\d|the\s+\w+)|by\s+(?:dawn|dusk|midnight|noon|tomorrow|tonight|\d{1,2}:\d{2})|within\s+\d+\s*(?:days?|hours?|minutes?)|\d+\s*(?:days?|hours?|minutes?)\s*(?:left|remaining))\b)/i;
   const hasDeadlineSignal = (text = '') => DEADLINE_RE.test(String(text || '').replace(DEADLINE_PAST_STRIP_RE, ' '));
   const GENRE_KEYWORDS = Object.freeze({
@@ -1290,6 +1302,7 @@
     'You are LIBRA World Core, the world continuity analyst of LIBRA World Manager.',
     'You read world evidence from long-term roleplay memory (scene locations, world facts, factions, deadlines, turn summaries) and condense it into a stable world codex.',
     'Ground every entry in the evidence. Do not invent places, factions or rules that the evidence does not support.',
+    'Reserve "laws" strictly for durable setting rules, institutions, or physical laws — never transient per-scene door states, temporary character waiting, or short-term scene timers (e.g., a 10-minute wait).',
     'Return JSON only, no prose and no markdown, using this schema:',
     '{"summary":"one-line world focus","laws":["structural rule or limit"],"institutions":[{"name":"","summary":""}],"factions":[{"name":"","goal":"","stance":""}],"regions":[{"name":"","summary":""}],"tone":"genre and tone in a few words","forecast":"likely world-level development if nothing intervenes","warnings":["continuity risk to avoid"]}',
     'Leave a field empty when the evidence is silent. Keep each string under 220 characters and each list under 8 entries.'
@@ -1461,6 +1474,7 @@
     const kb = normalizeKey(b);
     if (!ka || !kb) return false;
     if (ka === kb) return true;
+    if (ka.length >= 8 && kb.length >= 8 && (ka.startsWith(`${kb} `) || kb.startsWith(`${ka} `))) return true;
     const ta = likeTokens(a);
     const tb = likeTokens(b);
     let shared = 0;
@@ -1481,7 +1495,11 @@
     return best ? best.id : '';
   };
   const aspectMeta = (id = '') => COND_ASPECTS.find(a => a[0] === id) || null;
-  const classifyWorldLine = (subject = '', text = '') => (RULE_RE.test(text) || RULE_SUBJECT_RE.test(subject) ? 'rule' : 'condition');
+  const classifyWorldLine = (subject = '', text = '') => {
+    if (RULE_SUBJECT_RE.test(subject)) return 'rule';
+    const stripped = String(text || '').replace(TRANSIENT_TIMER_LIMIT_RE, ' ');
+    return RULE_RE.test(stripped) ? 'rule' : 'condition';
+  };
 
   // Packet items arrive as {key, text} from the L0 parser (older records may carry {k, v}).
   const axisItems = (packet = {}, axis = 'W') => ensureArray(packet?.axes?.[axis])
@@ -1492,6 +1510,40 @@
       return { key, text: text || key };
     })
     .filter(item => item.key || item.text);
+  const UNNAMED_EXTRA_RE = /\(\s*(?:단역|엑스트라|행인|무명|extra|passerby|unnamed)\s*\)|\b(?:단역|엑스트라)\b|^\d+층\s*(?:여성|남성|주민|이웃|사람)$|(?:정체\s*불명|의문|알\s*수\s*없는|미지|무명|낯선|지나가는)(?:의)?\s*(?:인물|사람|남성|여성|남자|여자|목소리|존재|그림자|방문자|손님|상대|행인|누군가)|(?:문\s*밖|방\s*밖|복도)(?:의)?\s*(?:인물|사람|목소리|누군가|정체\s*불명)|\b(?:unknown|unidentified|mysterious|unnamed|anonymous)\s+(?:person|figure|stranger|man|woman|voice|caller|entity|individual|visitor|guest)\b/i;
+  const ENTITY_QUALIFIER_TAIL_RE = /\s*[\(（]([^()（）]{1,36})[\)）]\s*$/;
+  const COMPANION_CHANNEL_NOTE_RE = /[\(（]\s*(?:통화\s*상대|전화\s*상대|연락\s*상대|call\s*with|calling|talking\s*to)\s*[:：][^()（）]*[\)）]\s*$/i;
+  const OFF_SCENE_QUALIFIER_INNER_RE = /^(?:카톡|카카오톡|전화|통화|문자|메신저|연락|영상\s*통화|보이스톡|디엠|원격|오프씬|오프신|문\s*밖|방\s*밖|창\s*밖|현관\s*밖|밖|바깥|외부|복도|옆\s*방|건너편|부재|미등장|언급|언급됨|회상|기억|상상|꿈|사진|영상|녹음|목소리|목소리만|전화\s*너머|문\s*너머|phone|call|text|chat|dm|sns|remote|off-?scene|outside(?:\s+the\s+door)?|hallway|corridor|next\s+room|adjacent|absent|mentioned|flashback|memory|voice(?:\s+only)?)(?:[\s·,:/-].*)?$/i;
+  const stripEntityQualifier = (raw = '') => {
+    let s = textOf(raw);
+    while (ENTITY_QUALIFIER_TAIL_RE.test(s)) {
+      const next = s.replace(ENTITY_QUALIFIER_TAIL_RE, '').trim();
+      if (!next || next === s) break;
+      s = next;
+    }
+    return s;
+  };
+  const isOffSceneQualifiedCast = (raw = '') => {
+    const s = textOf(raw);
+    if (!s || COMPANION_CHANNEL_NOTE_RE.test(s)) return false;
+    const m = s.match(ENTITY_QUALIFIER_TAIL_RE);
+    return Boolean(m && OFF_SCENE_QUALIFIER_INNER_RE.test(textOf(m[1])));
+  };
+  const sanitizeCastList = (items = [], limit = 12) => {
+    const seen = new Set();
+    const out = [];
+    for (const item of ensureArray(items)) {
+      const s = textOf(item);
+      if (!s || UNNAMED_EXTRA_RE.test(s) || isOffSceneQualifiedCast(s)) continue;
+      const base = stripEntityQualifier(s);
+      const key = normalizeKey(base);
+      if (!base || !key || UNNAMED_EXTRA_RE.test(base) || seen.has(key)) continue;
+      seen.add(key);
+      out.push(base);
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
   const turnViewOf = (raw = {}) => {
     const packet = raw?.packet && typeof raw.packet === 'object' ? raw.packet : {};
     return {
@@ -1503,7 +1555,7 @@
         loc: textOf(packet?.loc || ''),
         time: textOf(raw?.computedTime?.display || packet?.time || ''),
         cal: textOf(packet?.cal || ''),
-        cast: uniqueTexts(packet?.cast || [], 12),
+        cast: sanitizeCastList(packet?.cast || [], 12),
         resolved: uniqueTexts(packet?.resolved || [], 12),
         W: axisItems(packet, 'W'),
         N: axisItems(packet, 'N'),
@@ -1732,7 +1784,7 @@
     return row;
   };
   const settleCondition = (row) => {
-    if (row && row.kind === 'condition' && row.hits >= 3 && !PASSING_ASPECTS.has(row.aspect || aspectOf(row.text))) {
+    if (row && row.kind === 'condition' && row.hits >= 3 && !NON_SETTLING_ASPECTS.has(row.aspect || aspectOf(row.text)) && !isTransientSceneCondition(row.subject, row.text)) {
       row.kind = 'rule';
       delete row.aspect;
     }
@@ -1801,7 +1853,8 @@
     };
     const rows = ensureArray(state.rules).filter(r => r && typeof r === 'object' && normalizeKey(r.text)).map((r) => {
       const { subject, text } = resplit(textOf(r.subject), textOf(r.text));
-      const kind = r.kind === 'rule' || classifyWorldLine(subject, text) === 'rule' ? 'rule' : 'condition';
+      const transient = isTransientSceneCondition(subject, text);
+      const kind = !transient && (r.kind === 'rule' || classifyWorldLine(subject, text) === 'rule') ? 'rule' : 'condition';
       return { ...r, subject: compactText(subject, 60), text: compactText(text, 180), kind, key: normalizeKey(`${subject}|${compactText(text, 180)}`), turnIdx: Number(r.turnIdx || 0), firstSeen: Number(r.firstSeen ?? r.turnIdx ?? 0), hits: Math.max(1, Number(r.hits || 1)) };
     });
     state.rules = [];
@@ -1855,6 +1908,13 @@
 
     // Merge until nothing changes: a later wording can bridge two that did not match each other.
     let clocks = ensureArray(state.clocks).filter(c => c && typeof c === 'object' && normalizeKey(c.label || c.key))
+      .filter((c) => {
+        if (c.status === 'open') {
+          const combined = `${c.label || ''} ${c.text || ''}`;
+          if (NON_DEADLINE_KKAJI_RE.test(combined) && !hasDeadlineSignal(combined)) return false;
+        }
+        return true;
+      })
       .map((c) => {
         const { key, text } = splitLine(textOf(c.label), textOf(c.text));
         const label = compactText(key || shortLabel(text || c.label), 80);
@@ -2040,7 +2100,8 @@
     axisItems(packet, 'W').forEach((item) => {
       const { key, text: value } = splitLine(item.key, item.text);
       if (!value) return;
-      if (classifyWorldLine(key, value) !== 'rule' && PASSING_ASPECTS.has(aspectOf(value))) return;
+      if (isTransientSceneCondition(key, value)) return;
+      if (classifyWorldLine(key, value) !== 'rule' && NON_SETTLING_ASPECTS.has(aspectOf(value))) return;
       upsertRule(state, key || 'World', value, 'rule', t);
       added += 1;
     });
@@ -2167,6 +2228,18 @@
     }
     return { text: picked.length ? `${header}\n${picked.join('\n')}` : '', clipped };
   };
+  const pickNewerIsoTime = (a = '', b = '') => {
+    const ta = textOf(a);
+    const tb = textOf(b);
+    const parseIso = (s) => {
+      const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})[\sT]+(\d{1,2}):(\d{2})/);
+      return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])) : null;
+    };
+    const ma = parseIso(ta);
+    const mb = parseIso(tb);
+    if (ma !== null && mb !== null) return mb > ma ? tb : ta;
+    return ta || tb;
+  };
   const fitLines = (header, lines, maxChars) => fitLinesInfo(header, lines, maxChars).text;
   const buildPromptBlocks = (state, cfg = {}, ctx = {}) => {
     const n = MODE_LIMITS[cfg.promptMode] || MODE_LIMITS.balanced;
@@ -2178,7 +2251,7 @@
       .filter(r => r.kind === 'rule')
       .sort((a, b) => (Number(a.firstSeen || a.turnIdx || 0) - Number(b.firstSeen || b.turnIdx || 0)) || String(a.key || '').localeCompare(String(b.key || '')));
     const lawLines = uniqueTexts([
-      ...ensureArray(codex.laws),
+      ...ensureArray(codex.laws).filter(l => !isTransientSceneCondition('', l)),
       ...rules.map(r => (normalizeKey(r.subject) && !normalizeKey(r.text).includes(normalizeKey(r.subject)) ? `${r.subject}: ${r.text}` : r.text))
     ], n + 1).map(l => `- Law: ${compactText(l, 160)}`);
     const institutionLines = ensureArray(codex.institutions).slice(0, 4).map(i => (i?.name ? `- Institution (${compactText(i.name, 40)}): ${compactText(i.summary, 140)}` : '')).filter(Boolean);
@@ -2207,7 +2280,7 @@
       : { text: '', clipped: false };
     const archive = archiveRes.text;
 
-    const sceneTime = textOf(state.timeline.current || ctx?.continuityState?.narrative?.sceneTime || '');
+    const sceneTime = pickNewerIsoTime(state.timeline.current, ctx?.continuityState?.narrative?.sceneTime);
     const conditions = currentConditions(state).slice(0, n).map(c => `- Condition: ${compactText(c.text, 150)}${c.subject && normalizeKey(c.subject) !== normalizeKey(state.meta.lastLoc) ? ` (${c.subject})` : ''}`);
     const clockLines = state.clocks.filter(c => c.status === 'open' && !quietClock(c, last)).sort((a, b) => b.lastSeen - a.lastSeen).slice(0, n)
       .map(c => `- Pressure Clock: ${c.label}${c.text ? ` — ${compactText(c.text, 120)}` : ''} (open since T${c.openedAt}${c.ticks > 1 ? `, raised ${c.ticks}×` : ''})`);
@@ -2257,7 +2330,7 @@
   };
   const normalizeCodex = (parsed = {}, turnIdx = 0) => ({
     summary: compactText(parsed?.summary || '', 240),
-    laws: uniqueTexts(ensureArray(parsed?.laws).map(l => compactText(l, 220)), 8),
+    laws: uniqueTexts(ensureArray(parsed?.laws).map(l => compactText(l, 220)).filter(l => !isTransientSceneCondition('', l)), 8),
     institutions: ensureArray(parsed?.institutions).filter(i => i && typeof i === 'object' && i.name).slice(0, 8).map(i => ({ name: compactText(i.name, 60), summary: compactText(i.summary, 200) })),
     factions: ensureArray(parsed?.factions).filter(f => f && typeof f === 'object' && f.name).slice(0, 8).map(f => ({ name: compactText(f.name, 60), goal: compactText(f.goal, 160), stance: compactText(f.stance, 120) })),
     regions: ensureArray(parsed?.regions).filter(r => r && typeof r === 'object' && r.name).slice(0, 10).map(r => ({ name: compactText(r.name, 70), summary: compactText(r.summary, 180) })),
