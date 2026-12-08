@@ -148,7 +148,7 @@ const manifest = {
 | `llm:aux` | AI 모델 | `sdk.llm.call`, `activity`, `getStatus` (본체 주/보조 모델 위임) |
 | `embedding` | 임베딩 | `sdk.embedding.embed`, `embedMany`, `similarity`, `getStatus` |
 | `storage:scoped` | 저장소 | `sdk.storage.getItem`, `setItem`, `removeItem`, `cloneScope`, `flush` |
-| `ui:slot` | 화면 | `sdk.ui.registerApp`, `openApp`, `closeApp`, `openHub` |
+| `ui:slot` | 화면 | `sdk.ui.registerApp`, `registerDockButton`, `updateDockButton`, `dockWidgetsSupported`, `registerDockWidget`, `updateDockWidget`, `openApp`, `closeApp`, `openHub` |
 | `ipc:send` | 통신 | `sdk.ipc.post` (다른 확장에 메시지 전송) |
 | `ipc:receive` | 통신 | `sdk.ipc.on` (다른 확장의 메시지 수신) |
 
@@ -317,16 +317,22 @@ const setElStyleAttr = async (el, css) => {
 };
 ```
 
-### 7.4 LIBRA 대시보드 위젯 (`sdk.ui.registerDockWidget`)
+### 7.4 통합 플로팅바 · 대시보드 위젯 (`registerDockButton` / `registerDockWidget`)
 
-LIBRA 4.2+ 통합 플로팅바는 위·왼쪽·오른쪽 가장자리에 도킹되며(`top`: 가로 정렬, `left`/`right`: 세로 정렬), `🎛` 버튼을 누르면 **LIBRA 대시보드**가 펼쳐집니다(`top`에서는 아래로, `left`에서는 오른쪽으로, `right`에서는 왼쪽으로 열림). 확장은 `sdk.ui.dockWidgetsSupported()`를 확인해 자체 미니바를 띄우는 대신 대시보드 위젯으로 통합할 수 있습니다.
+LIBRA 4.2+ 통합 플로팅바는 위·왼쪽·오른쪽 가장자리에 도킹되며(`top`: 가로 정렬, `left`/`right`: 세로 정렬), `🎛` 버튼을 누르면 **LIBRA 대시보드**가 펼쳐집니다(`top`에서는 아래로, `left`에서는 오른쪽으로, `right`에서는 왼쪽으로 열림). **외부(서드파티) 서브 플러그인도** `ui:slot` 권한을 선언하면 공식 확장과 동일하게 플로팅바 퀵 버튼, 책장 런치패드 타일, 대시보드 위젯을 등록할 수 있으며, `sdk.ui.dockWidgetsSupported()`를 확인해 자체 미니바를 띄우는 대신 대시보드 위젯으로 통합할 수 있습니다.
 
-1. **구버전 본체 호환 (`sdk.onStatus`)**: `sdk.ui.dockWidgetsSupported()`는 `features`에 `'dockWidgets'`를 포함한 LIBRA 본체와 핸드셰이크를 마친 뒤에만 `true`를 반환합니다. `sdk.onStatus()`를 구독해 연결 직후 단독 미니바를 내리고 위젯을 등록하며, 미지원 구버전 본체에서는 기존 단독 미니바 폴백을 유지하세요.
-2. **위젯 스키마 (`registerDockWidget` / `updateDockWidget`)**:
+1. **퀵 버튼 (`registerDockButton` / `updateDockButton`)**:
+   - **스키마**: `id`, `label`, `shortLabel`, `icon`, `placement` (`'bar'` | `'both'` | `'launchpad'`, 기본값 `'launchpad'`), `category`, `order`, `badge`, `active`, `title`, `onClick(ctx)`
+   - **해제 및 클릭 반환값**: `registerDockButton`은 해제용 `dispose()` 함수를 반환하므로 `sdk.onUnload`에서 정리하는 것을 권장합니다. `onClick(ctx)`가 `{ closeMenu: true }` 또는 `{ openApp: PLUGIN_ID }`를 반환하면 대시보드를 닫거나 해당 전용 앱을 열어 줍니다.
+   - **바 슬롯 상한**: 플로팅바에 직접 노출되는 버튼은 가로(`top`) 최대 **4개** / 세로(`left`/`right`) 최대 **5개**로 제한됩니다(사용자가 📌 고정한 버튼 우선 → `placement: 'bar' | 'both'`). 나머지 버튼은 대시보드와 책장 런치패드에 표시되며 사용자가 직접 고정할 수 있습니다.
+2. **구버전 본체 호환 (`sdk.onStatus`)**: `sdk.ui.dockWidgetsSupported()`는 `features`에 `'dockWidgets'`를 포함한 LIBRA 본체와 핸드셰이크를 마친 뒤에만 `true`를 반환합니다. `sdk.onStatus()`를 구독해 연결 직후 단독 미니바를 내리고 위젯을 등록하며, 미지원 구버전 본체에서는 기존 단독 미니바 폴백을 유지하세요.
+3. **위젯 스키마 (`registerDockWidget` / `updateDockWidget`)**:
    - `id`, `icon`, `title`, `status`, `detail` (2줄 요약), `progress` (`0..1 | null`), `accent` (`#hex`), `live` (`boolean`), `busy` (`boolean`), `order` (`number`)
-   - `controls`: 최대 8개 버튼(`{ id, icon, label, active, primary, danger, bar }`)
-   - `onControl(controlId, ctx)`: 버튼 클릭 시 호출. `{ closeMenu: true }` 또는 `{ openApp: PLUGIN_ID }`를 반환하면 대시보드를 닫습니다.
-3. **바 위 실시간 칩 (`live: true`)**: `live: true`인 위젯(최대 2개)은 플로팅바 위에도 작은 실시간 칩으로 표시되며 `controls` 중 `bar: true`인 최대 3개 버튼이 함께 노출됩니다. `busy: true`이면 최소화 원형 아이콘(32×32)에도 해당 위젯 아이콘과 강조 테두리가 표시됩니다.
+   - `controls`: 최대 **8개** 버튼(`{ id, icon, label, active, primary, danger, bar }`)
+   - `onControl(controlId, ctx)`: 버튼 클릭 시 호출. `{ closeMenu: true }` 또는 `{ openApp: PLUGIN_ID }`를 반환하면 대시보드를 닫거나 해당 전용 앱을 엽니다.
+   - **등록 제한 및 해제**: 초기 핸드셰이크 등록 시 확장당 최대 **6개**까지 등록되며, `registerDockWidget` 역시 해제용 `dispose()` 함수를 반환합니다.
+4. **바 위 실시간 칩 (`live: true`)**: `live: true`인 위젯(전체 확장 통틀어 최대 **2개**)은 플로팅바 위에도 작은 실시간 칩으로 표시되며 `controls` 중 `bar: true`인 최대 **3개** 버튼이 함께 노출됩니다. `busy: true`이면 최소화 원형 아이콘(32×32)에도 해당 위젯 아이콘과 강조 테두리가 표시됩니다.
+5. **비공개 범위**: 플로팅바 자체의 위치 이동·열기/닫기·접기(`BookDock.setDock`, `openMenu`, `openLaunchpad`, `toggleMinimize` 등)는 본체 전용 내부 API이며 `sdk.ui`에는 노출되지 않습니다.
 
 ---
 
