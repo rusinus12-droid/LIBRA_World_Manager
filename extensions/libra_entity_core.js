@@ -1053,7 +1053,9 @@
                   aiActivity.clearStale();
                   const hasSettings = hasSettingsPage();
                   const settingsOpen = hasSettings && Boolean(appState.settingsOpen);
-                  const rawPageBody = settingsOpen ? settingsPageHtml(settingsSchema(), resolvedSettings(), esc) : body;
+                  const rawPageBody = settingsOpen
+                      ? `${settingsPageHtml(settingsSchema(), resolvedSettings(), esc)}${view.settingsFooterHtml ? String(view.settingsFooterHtml) : ''}`
+                      : body;
                   const doc = el.ownerDocument || getDoc();
                   ensureAppShellStyle(doc);
                   const pageBody = hoistExtStyles(doc, rawPageBody);
@@ -1177,7 +1179,33 @@
                   const action = node?.getAttribute?.('data-ext-change') || '';
                   if (!action) return;
                   const payload = collectPayload(node, node.closest?.('[data-ext-form]') || null);
-                  payload.value = t?.type === 'checkbox' ? Boolean(t.checked) : t?.value;
+                  if (t?.type === 'file') {
+                      const file = t.files?.[0] || null;
+                      if (!file) return;
+                      payload.fileName = String(file.name || '');
+                      payload.fileSize = Number(file.size || 0);
+                      try {
+                          if (typeof file.text === 'function') {
+                              payload.fileText = await file.text();
+                          } else if (typeof FileReader === 'function') {
+                              payload.fileText = await new Promise((resolve, reject) => {
+                                  const reader = new FileReader();
+                                  reader.onload = () => resolve(String(reader.result ?? ''));
+                                  reader.onerror = () => reject(reader.error || new Error('파일을 읽지 못했습니다.'));
+                                  reader.readAsText(file);
+                              });
+                          } else {
+                              throw new Error('이 환경에서는 파일 읽기를 지원하지 않습니다.');
+                          }
+                      } catch (err) {
+                          toast(`오류: ${err?.message || err}`);
+                          try { t.value = ''; } catch (_) {}
+                          return;
+                      }
+                      try { t.value = ''; } catch (_) {}
+                  } else {
+                      payload.value = t?.type === 'checkbox' ? Boolean(t.checked) : t?.value;
+                  }
                   await runAction(action, payload);
               };
               const onInput = (event) => paintFromInput(event?.target);
