@@ -5,7 +5,7 @@
 //@version 4.5.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
-//@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director
+//@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -47,7 +47,8 @@
         'libra_input_writer',
         'libra_persona_linker',
         'libra_chat_journal',
-        'libra_voice_director'
+        'libra_voice_director',
+        'libra_hypav3_linker'
     ]);
 
     // Centralized operational limits, z-layers, local provider defaults & compatibility patterns.
@@ -13372,6 +13373,7 @@
         const EXT_BUDGET_WEIGHTS = Object.freeze({
             'libra.entity.core': 2.2,
             'libra.story.author': 2.0,
+            'libra.hypav3.linker': 1.6,
             'libra.world.core': 1.4,
             'libra.ooc.assistant': 0.8,
             'libra.persona.linker': 0.5,
@@ -15859,6 +15861,12 @@
                 path: 'extensions/libra_voice_director.js', icon: '🎙️', category: 'media', status: 'stable', recommended: false,
                 description: 'AI가 응답을 대사·속마음·서술로 나누고 화자와 감정을 정해, 인물마다 다른 목소리로 읽어 줍니다. LIBRA 대시보드 위젯과 연동되며(구버전 본체에서는 단독 미니 플레이어), 상태창 같은 보조 태그는 읽지 않습니다.',
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.hypav3.linker', pluginName: 'libra_hypav3_linker', name: 'HypaV3 Linker', version: '1.0.0', requiresCore: '4.0.0',
+                path: 'extensions/libra_hypav3_linker.js', icon: '🧠', category: 'utility', status: 'stable', recommended: false,
+                description: '기존 세션의 RisuAI HypaV3 모달 기억을 아카이브로 가져와 LIBRA 본체가 주입합니다. 추가로 쌓이는 HypaV3 기억도 이어서 동기화하며, 중복 주입 방지를 위해 프롬프트 템플릿의 장기기억(memory) 블록 제거가 필요합니다.',
+                capabilities: ['memory:read', 'prompt:read', 'prompt:archive', 'prompt:live', 'embedding', 'storage:scoped', 'ui:slot']
             }
         ]
     });
@@ -18601,7 +18609,7 @@
                     staticBlock = existing.block;
                     ExtensionKernel.touchStaticPrefixLock?.(scope.chatKey, now);
                     if (freshStaticBlock && freshStaticBlock !== existing.block) {
-                        const ARCHIVE_BOILERPLATE_RE = /^(?:\[LIBRA Static Context[^\]]*\]|\[MEMORY RULES\]|\[STORY ARCS\]|\[World Core Codex\]|\[Entity Core Archive\]|\[Entity Core Cards\]|Use as stable identity and locked continuity traits\.|Stable setting ontology\.|Supplementary baseline traits\.|-\s*Treat recalled DB memories|-\s*Keep each character's memories|-\s*Treat \[OPEN HOOKS\])/i;
+                        const ARCHIVE_BOILERPLATE_RE = /^(?:\[LIBRA Static Context[^\]]*\]|\[MEMORY RULES\]|\[STORY ARCS\]|\[World Core Codex\]|\[Entity Core Archive\]|\[Entity Core Cards\]|\[HypaV3 Memory Archive\]|Imported long-term memories from this session's HypaV3 modal\.|Use as stable identity and locked continuity traits\.|Stable setting ontology\.|Supplementary baseline traits\.|-\s*Treat recalled DB memories|-\s*Keep each character's memories|-\s*Treat \[OPEN HOOKS\])/i;
                         const deltaLines = [];
                         for (const rawLine of freshStaticBlock.split('\n')) {
                             const t = rawLine.trim();

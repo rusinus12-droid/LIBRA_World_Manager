@@ -19,6 +19,7 @@ const WRITER = 'extensions/libra_input_writer.js';
 const PERSONA = 'extensions/libra_persona_linker.js';
 const JOURNAL = 'extensions/libra_chat_journal.js';
 const VOICE = 'extensions/libra_voice_director.js';
+const HYPAV3 = 'extensions/libra_hypav3_linker.js';
 const CORE_NAME = 'libra_world_manager';
 const SDK_SOURCE = fs.readFileSync(path.join(ROOT, 'sdk', 'libra-link.js'), 'utf8');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -11046,11 +11047,12 @@ const test = async (name, fn) => {
             [STORY, 'libra.story.author', 'libra_story_author_core', ['db']],
             [PERSONA, 'libra.persona.linker', 'libra_persona_linker', ['db']],
             [VOICE, 'libra.voice.director', 'libra_voice_director', ['db']],
+            [HYPAV3, 'libra.hypav3.linker', 'libra_hypav3_linker', ['db']],
             [OOC, 'libra.ooc.assistant', 'libra_ooc_assistant', []],
             [WORLD, 'libra.world.core', 'libra_world_core', []]
         ];
         for (const [file] of plugins) host.install(file);
-        await waitFor(() => plugins.every(([, id]) => linkedIds(host).includes(id)), 8000, 'all 10 extensions linked');
+        await waitFor(() => plugins.every(([, id]) => linkedIds(host).includes(id)), 8000, 'all 11 extensions linked');
 
         for (const [, id, pluginName, expectedPerms] of plugins) {
             const actualReqs = host.permissionRequests.filter(r => r.by === pluginName).map(r => r.permission);
@@ -12380,6 +12382,251 @@ const test = async (name, fn) => {
         const liveP = outPrefillOnly.findIndex(m => String(m.content).startsWith('[LIBRA Live Context'));
         assert.strictEqual(liveP + 1, c3P, 'Live context placed immediately before real user turn even with trailing prefill');
 
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('134. HypaV3 Linker: imports modal summaries, incremental sync, LIBRA archive/split/live injection, memory slot warning & unload', async () => {
+        const host = configuredHost();
+        host.dbState.promptTemplate = [
+            { type: 'plain', role: 'system', name: '메인 프롬프트', text: 'Core rules' },
+            { type: 'memory', role: 'system', name: '💾3-1. 장기 기억 💾', text: '' },
+            { type: 'chat', role: 'system', name: '대화 기록' }
+        ];
+        host.mockChar.chats[0].hypaV3Data = {
+            categories: [{ id: 'cat-loc', name: '장소' }],
+            summaries: [
+                {
+                    text: '에리스와 서지훈이 종탑 광장에서 처음 만나 열쇠를 찾기로 약속했다.',
+                    chatMemos: ['msg-u-1', 'msg-a-1'],
+                    isImportant: true,
+                    categoryId: 'cat-loc',
+                    tags: ['종탑', '약속']
+                },
+                {
+                    text: '녹슨 톱니바퀴 옆에서 열쇠 홈을 발견했다.',
+                    chatMemos: ['msg-u-2', 'msg-a-2'],
+                    isImportant: false,
+                    tags: ['단서']
+                }
+            ]
+        };
+
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        host.install(HYPAV3);
+        await waitFor(() => linkedIds(host).includes('libra.hypav3.linker'), 6000, 'hypav3 linker linked');
+        const api = host.sandboxOf('libra_hypav3_linker').LIBRA_HypaV3LinkerAPI;
+
+        // 1) Initial import from HypaV3 modal
+        const s1 = plain(await api.syncFromHypaV3({ scopeId: 'chat-main-01', force: true }));
+        assert.strictEqual(s1.ok, true);
+        assert.strictEqual(s1.added, 2);
+        assert.strictEqual(s1.total, 2);
+
+        let st = plain(await api.getState({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(st.items[0].categoryName, '장소');
+        assert.strictEqual(st.items[0].isImportant, true);
+        assert.deepStrictEqual(st.items[0].tags, ['종탑', '약속']);
+
+        // User edits item #2 and mutes nothing yet; incremental sync must preserve user overrides
+        await api.updateItem(st.items[1].id, { editedText: '사용자 편집: 열쇠 홈이 톱니바퀴 옆에 있었다.' }, { scopeId: 'chat-main-01' });
+
+        // 2) Incremental sync: update item #1 text & push new summary #3 into HypaV3 modal
+        host.mockChar.chats[0].hypaV3Data.summaries[0].text = '에리스와 서지훈이 종탑 광장에서 자정 전 열쇠를 찾기로 약속했다.';
+        host.mockChar.chats[0].hypaV3Data.summaries.push({
+            text: '자정이 가까워지자 시계추가 울리기 시작했다.',
+            chatMemos: ['msg-u-3', 'msg-a-3'],
+            isImportant: false,
+            tags: ['자정']
+        });
+        const s2 = plain(await api.syncFromHypaV3({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(s2.added, 1, 'newly accumulated HypaV3 summary imported');
+        assert.strictEqual(s2.updated, 1, 'modified existing summary updated');
+        assert.strictEqual(s2.total, 3, 'no duplicates created');
+        st = plain(await api.getState({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(st.items[1].editedText, '사용자 편집: 열쇠 홈이 톱니바퀴 옆에 있었다.', 'user editedText preserved across resync');
+
+        // 3) Auto-sync on beforeRequest + LIBRA core archive injection
+        host.mockChar.chats[0].hypaV3Data.summaries.push({
+            text: '육중한 종소리가 울리며 비밀 서고 문이 열렸다.',
+            chatMemos: ['msg-u-4', 'msg-a-4'],
+            isImportant: false
+        });
+        const reqOut = await host.runBeforeRequest([
+            { role: 'system', content: 'S' },
+            { role: 'user', content: '서고 안으로 들어간다.' }
+        ], 'model');
+        const archiveMsg = reqOut.find(m => String(m.content).includes('[HypaV3 Memory Archive]'));
+        assert.ok(archiveMsg, 'LIBRA injects [HypaV3 Memory Archive]');
+        assert.ok(archiveMsg.content.includes('비밀 서고 문이 열렸다.'), 'autoSync picks up newly added HypaV3 summary before prompt build');
+        assert.ok(archiveMsg.content.includes('사용자 편집: 열쇠 홈이 톱니바퀴 옆에 있었다.'), 'edited archive item injected');
+        assert.ok(archiveMsg.content.includes('[★ · 장소 | 종탑, 약속]'), 'important/category/tags metadata formatted');
+
+        // 4) onlyImportant & split injection modes
+        await kernelOf(host).updateSettings('libra.hypav3.linker', { onlyImportant: true });
+        const impOnly = plain(await api.buildPromptContributions({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(impOnly.length, 1);
+        assert.ok(impOnly[0].text.includes('자정 전 열쇠를 찾기로 약속했다') && !impOnly[0].text.includes('비밀 서고 문이 열렸다'));
+
+        await kernelOf(host).updateSettings('libra.hypav3.linker', { onlyImportant: false, injectMode: 'split' });
+        const splitOut = await host.runBeforeRequest([
+            { role: 'system', content: 'S' },
+            { role: 'user', content: '주변을 살핀다.' }
+        ], 'model');
+        assert.ok(splitOut.some(m => String(m.content).includes('[HypaV3 Memory Archive]')), 'split mode injects archive tier');
+        assert.ok(splitOut.some(m => String(m.content).includes('[HypaV3 Recent Memories]')), 'split mode injects live tier for recent summaries');
+
+        // 5) Real RisuAI v3 sandbox behavior (getDatabase returns {} for promptTemplate): zero-IPC modal open + hostPrompt duplicate detection
+        const hvSandboxApi = host.sandboxOf('libra_hypav3_linker').risuai;
+        const origGetChar = hvSandboxApi.getCharacter;
+        const origGetDb = hvSandboxApi.getDatabase;
+        let modalGetCharCalls = 0;
+        let modalGetDbCalls = 0;
+        hvSandboxApi.getCharacter = async (...a) => { modalGetCharCalls += 1; return origGetChar(...a); };
+        hvSandboxApi.getDatabase = async (keys, ...a) => {
+            modalGetDbCalls += 1;
+            const res = await origGetDb(keys, ...a);
+            if (Array.isArray(keys) && keys.includes('promptTemplate')) return {};
+            return res;
+        };
+
+        // Reset promptAudit via reload-free check on a fresh open (note: step 3/4 already ran clean requests, so first test duplicate then clean)
+        // 5a) Simulate unremoved memory slot: outgoing RisuAI request already contains a HypaV3 summary
+        await kernelOf(host).updateSettings('libra.hypav3.linker', { injectMode: 'archive', skipWhenDuplicateDetected: true });
+        const dupReqOut = await host.runBeforeRequest([
+            { role: 'system', content: 'S' },
+            { role: 'system', content: '<Past Events Summary>\n에리스와 서지훈이 종탑 광장에서 자정 전 열쇠를 찾기로 약속했다.\n</Past Events Summary>' },
+            { role: 'user', content: '문을 연다.' }
+        ], 'model');
+        assert.ok(!dupReqOut.some(m => String(m.content).includes('[HypaV3 Memory Archive]')), 'skipWhenDuplicateDetected skips duplicate LIBRA injection');
+        st = plain(await api.getState({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(st.promptAudit.status, 'duplicate');
+        assert.ok(st.promptAudit.matchedCount >= 1);
+        const chkDupFallback = plain(await api.checkPromptMemorySlot({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(chkDupFallback.status, 'present');
+        assert.strictEqual(chkDupFallback.source, 'hostPrompt');
+
+        // Modal open makes zero getCharacter and zero getDatabase calls and shows duplicate alert
+        modalGetCharCalls = 0;
+        modalGetDbCalls = 0;
+        const uiDup = await kernelOf(host).openUiApp('libra.hypav3.linker', { scopeId: 'chat-main-01' });
+        assert.strictEqual(uiDup.ok, true);
+        assert.strictEqual(modalGetCharCalls, 0, 'opening modal must not call getCharacter');
+        assert.strictEqual(modalGetDbCalls, 0, 'opening modal must not block on getDatabase');
+        const overlay = host.plugins.get('libra_hypav3_linker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('실제 요청에서 HypaV3 중복 주입 감지됨') && !overlay.innerHTML.includes('읽지 못했습니다'), 'UI shows hostPrompt duplicate warning');
+
+        // 5b) Once memory slot is removed, next request cleans promptAudit and UI shows verified-clean banner
+        await kernelOf(host).updateSettings('libra.hypav3.linker', { skipWhenDuplicateDetected: false });
+        const cleanReqOut = await host.runBeforeRequest([
+            { role: 'system', content: 'S' },
+            { role: 'user', content: '안으로 들어간다.' }
+        ], 'model');
+        assert.ok(cleanReqOut.some(m => String(m.content).includes('[HypaV3 Memory Archive]')), 'resumes injection cleanly');
+        st = plain(await api.getState({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(st.promptAudit.status, 'clean');
+        const uiClean = await kernelOf(host).openUiApp('libra.hypav3.linker', { scopeId: 'chat-main-01' });
+        assert.strictEqual(uiClean.ok, true);
+        assert.deepStrictEqual(plain(uiClean.tabs).map(t => t.id), ['archive', 'preview'], 'manual import moved out of main tabs');
+        const overlayClean = host.plugins.get('libra_hypav3_linker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlayClean && overlayClean.innerHTML.includes('중복 주입 없음 검증됨') && !overlayClean.innerHTML.includes('hv3-confirm-removed'), 'UI shows verified-clean banner only after real check and has no self-confirm button');
+
+        // 5c) Direct DB check fallback when host allows promptTemplate
+        hvSandboxApi.getDatabase = origGetDb;
+        const chkDbPresent = plain(await api.checkPromptMemorySlot({ scopeId: 'chat-main-01', force: true }));
+        assert.strictEqual(chkDbPresent.status, 'present');
+        assert.strictEqual(chkDbPresent.source, 'database');
+        assert.strictEqual(chkDbPresent.slots[0].name, '💾3-1. 장기 기억 💾');
+        host.dbState.promptTemplate = host.dbState.promptTemplate.filter(b => b.type !== 'memory');
+        const chkDbClean = plain(await api.checkPromptMemorySlot({ scopeId: 'chat-main-01', force: true }));
+        assert.strictEqual(chkDbClean.status, 'clean');
+
+        // 6) Settings page JSON file upload (incl. nested RisuAI chat hypaV3Data export) & manual fallback + unload cleanup
+        const uiSettings = await kernelOf(host).openUiApp('libra.hypav3.linker', { scopeId: 'chat-main-01', tab: '@settings' });
+        assert.strictEqual(uiSettings.ok, true);
+        const overlaySettings = host.plugins.get('libra_hypav3_linker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlaySettings && overlaySettings.innerHTML.includes('data-ext-change="hv3-upload-json"') && overlaySettings.innerHTML.includes('JSON 파일 업로드'), 'JSON file upload UI renders inside Settings');
+
+        const makeFileTarget = (file) => {
+            const node = {
+                type: 'file',
+                files: [file],
+                value: file ? `C:\\fakepath\\${file.name}` : '',
+                dataset: {},
+                getAttribute: k => (k === 'data-ext-change' ? 'hv3-upload-json' : null),
+                closest: sel => (sel === '[data-ext-change]' ? node : null),
+            };
+            return node;
+        };
+        const countBeforeUpload = plain(await api.getState({ scopeId: 'chat-main-01' })).items.length;
+        await overlaySettings.dispatch('change', {
+            target: makeFileTarget({
+                name: 'hypa.json',
+                size: 120,
+                text: async () => JSON.stringify({ data: { hypaV3Data: { summaries: [{ text: '파일 업로드 기억', isImportant: true }] } } }),
+            }),
+        });
+        st = plain(await api.getState({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(st.items.length, countBeforeUpload + 1, 'JSON file upload adds summary');
+        assert.ok(st.items.some(it => it.rawText === '파일 업로드 기억' && it.isImportant), 'nested hypaV3Data JSON parsed cleanly');
+
+        // Invalid JSON file does not add garbage entries
+        await overlaySettings.dispatch('change', {
+            target: makeFileTarget({
+                name: 'bad.json',
+                size: 12,
+                text: async () => 'not valid json',
+            }),
+        });
+        assert.strictEqual(plain(await api.getState({ scopeId: 'chat-main-01' })).items.length, countBeforeUpload + 1, 'invalid JSON rejected without adding entries');
+
+        const manJson = plain(await api.importManual(JSON.stringify({ summaries: [{ text: '수동 JSON 기억', isImportant: true }] }), { scopeId: 'chat-main-01' }));
+        assert.strictEqual(manJson.added, 1);
+        const manText = plain(await api.importManual('첫 번째 수동 메모\n\n두 번째 수동 메모', { scopeId: 'chat-main-01' }));
+        assert.strictEqual(manText.added, 2);
+
+        // 7) LIBRA embedding connection: status, vector indexing, idempotency, semantic search, UI & recall in beforeRequest
+        const embStatus = plain(await api.getEmbeddingStatus());
+        assert.strictEqual(embStatus.configured, true);
+        assert.strictEqual(embStatus.provider, 'openai');
+        assert.strictEqual(embStatus.model, 'text-embedding-3-small');
+
+        const emb1 = plain(await api.embedMissingItems({ scopeId: 'chat-main-01', force: true }));
+        assert.strictEqual(emb1.ok, true);
+        assert.strictEqual(emb1.indexed, emb1.total);
+        assert.ok(emb1.embedded > 0, 'all archive items embedded');
+
+        const emb2 = plain(await api.embedMissingItems({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(emb2.ok, true);
+        assert.strictEqual(emb2.embedded, 0, 'already-embedded items are skipped');
+
+        await api.importManual('종탑과 서지훈의 오래된 비망록 단서', { scopeId: 'chat-main-01' });
+        await api.importManual('평범한 오늘의 날씨 메모', { scopeId: 'chat-main-01' });
+        await api.embedMissingItems({ scopeId: 'chat-main-01' });
+
+        const searchRes = plain(await api.searchMemories('종탑 서지훈', { scopeId: 'chat-main-01', minSimilarity: 0.2 }));
+        assert.strictEqual(searchRes.ok, true);
+        assert.ok(searchRes.matches.length >= 2 && searchRes.matches[0].score > 0.2, 'semantic search returns scored matches');
+        assert.ok(searchRes.matches.some(m => m.item.rawText.includes('종탑과 서지훈의 오래된 비망록 단서')), 'semantic match includes matching non-important note');
+
+        const uiEmb = await kernelOf(host).openUiApp('libra.hypav3.linker', { scopeId: 'chat-main-01' });
+        assert.strictEqual(uiEmb.ok, true);
+        const overlayEmb = host.plugins.get('libra_hypav3_linker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlayEmb && overlayEmb.innerHTML.includes('hv3-embed-sync') && overlayEmb.innerHTML.includes('🧲 임베딩'), 'UI displays embedding sync button and item badge');
+
+        // With maxSummaries=4 (3 important items + 1 semantic slot), embedding recall pulls the older matching non-important note instead of the newer unrelated note
+        await kernelOf(host).updateSettings('libra.hypav3.linker', { injectMode: 'archive', onlyImportant: false, maxSummaries: 4, useEmbedding: true, minSimilarity: 0.2 });
+        const embReqOut = await host.runBeforeRequest([
+            { role: 'system', content: 'S' },
+            { role: 'user', content: '종탑 서지훈 단서를 확인한다.' }
+        ], 'model');
+        const embArchiveMsg = embReqOut.find(m => String(m.content).includes('[HypaV3 Memory Archive]'));
+        assert.ok(embArchiveMsg && embArchiveMsg.content.includes('종탑과 서지훈의 오래된 비망록 단서'), 'semantic recall prioritizes matching memory within maxSummaries cap');
+        assert.ok(!embArchiveMsg.content.includes('평범한 오늘의 날씨 메모'), 'unrelated newer note excluded when cap=4');
+
+        host.unload('libra_hypav3_linker');
+        assert.strictEqual(host.sandboxOf('libra_hypav3_linker')?.LIBRA_HypaV3LinkerAPI, undefined, 'global API cleaned up on unload');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
