@@ -2050,9 +2050,11 @@
   // One E line may carry several facts, e.g. "에리스.저항 = 강함 | 에리스.상태 = 지침 | 서지훈.감정 = 불안".
   // The core splits a line at its first "|", so that arrives as key "에리스.저항 = 강함" and the rest as text.
   // Split it back into { name, aspect, value, explicitDot } facts, repairing swapped/bare aspect headers.
+  // "Dr. Morgan.감정" must not split at the title's dot (which used to spawn a stray "Dr" entity).
+  const EN_ABBR_TITLE_DOT_RE = /\b(Mr|Mrs|Ms|Mx|Dr|Prof|Capt|Sgt|Lt)\.\s*(?=[A-Za-z])/gi;
   const factsOf = (key = '', text = '', knownNames = [], cast = []) => {
-    const k = textOf(key);
-    const t = textOf(text);
+    const k = textOf(key).replace(EN_ABBR_TITLE_DOT_RE, '$1 ');
+    const t = textOf(text).replace(EN_ABBR_TITLE_DOT_RE, '$1 ');
     const rawFacts = [];
     let cur = null;
     const add = (name, aspect, value, explicitDot = false) => {
@@ -2394,6 +2396,114 @@
     }
     return false;
   };
+  // ── Name-variant identity: one person referred to with honorifics, titles, kin terms, vocatives,
+  //    spacing, slash aliases or romanization must resolve to the same entity. ──
+  const EN_NAME_TITLE_RE = /^(?:mr|mrs|ms|mx|miss|mister|dr|doctor|prof|professor|sir|dame|lady|lord|madam|madame|capt|captain|sgt|lt)\.?\s+(?=\S)/i;
+  const JA_NAME_SUFFIX_RE = /(?:さん|ちゃん|くん|君|様|さま|殿|先輩|せんぱい|先生|せんせい)$/;
+  const KO_PRONOUN_SINGLE = new Set(['나', '너', '그', '저', '난', '넌', '걔', '쟤', '얘', '님', '씨', '형', '양', '군']);
+  const isBareRoleWithHonorific = (t = '') => isBareRelationalRole(t) || (/님$/.test(t) && isBareRelationalRole(t.slice(0, -1)));
+  const nameCoreOf = (raw = '') => {
+    let s = textOf(stripEntityQualifier(raw) || raw).replace(EN_ABBR_TITLE_DOT_RE, '$1 ');
+    if (!s || isBareRoleWithHonorific(s)) return s;
+    for (let i = 0; i < 4; i += 1) {
+      const prev = s;
+      if (EN_NAME_TITLE_RE.test(s)) s = s.replace(EN_NAME_TITLE_RE, '').trim() || s;
+      if (JA_NAME_SUFFIX_RE.test(s) && s.replace(JA_NAME_SUFFIX_RE, '')) s = s.replace(JA_NAME_SUFFIX_RE, '').trim();
+      // "혜연 언니", "김민수 팀장님", "박지호 선생님" (never "민수의 언니" — that is a different person).
+      const rm = s.match(/^(.+?)\s+([가-힣]{1,4}?)(님)?$/);
+      if (rm && !/의$/.test(rm[1]) && (KO_RELATIONAL_ROLES.has(rm[2]) || KO_RELATIONAL_ROLES.has(`${rm[2]}${rm[3] || ''}`))) s = rm[1].trim();
+      // "지은 씨", "지은씨", "혜연님", "지은 양", "민준 군".
+      const hm = s.match(/^(.{2,}?)\s*(?:씨|님)$/) || s.match(/^(.{2,}?)\s+(?:양|군)$/);
+      if (hm && !isBareRelationalRole(hm[1])) s = hm[1].trim();
+      // "김 지은" / "선우 지은" → "김지은" / "선우지은".
+      const sp = s.match(/^([가-힣]{1,2})\s+([가-힣]{2})$/);
+      if (sp && (sp[1].length === 1 || KR_COMP_SUR_RE.test(sp[1]))) s = `${sp[1]}${sp[2]}`;
+      if (s === prev) break;
+    }
+    return s;
+  };
+  const HANGUL_RR_INITIAL = ['g', 'kk', 'n', 'd', 'tt', 'r', 'm', 'b', 'pp', 's', 'ss', '', 'j', 'jj', 'ch', 'k', 't', 'p', 'h'];
+  const HANGUL_RR_MEDIAL = ['a', 'ae', 'ya', 'yae', 'eo', 'e', 'yeo', 'ye', 'o', 'wa', 'wae', 'oe', 'yo', 'u', 'wo', 'we', 'wi', 'yu', 'eu', 'ui', 'i'];
+  const HANGUL_RR_FINAL = ['', 'k', 'k', 'k', 'n', 'n', 'n', 't', 'l', 'k', 'm', 'l', 'l', 'l', 'p', 'l', 'm', 'p', 'p', 't', 't', 'ng', 't', 't', 'k', 't', 'p', 't'];
+  const romanizeHangul = (s = '') => {
+    let out = '';
+    for (const ch of String(s || '')) {
+      const c = ch.charCodeAt(0) - 0xAC00;
+      if (c < 0 || c > 11171) return '';
+      out += HANGUL_RR_INITIAL[Math.floor(c / 588)] + HANGUL_RR_MEDIAL[Math.floor((c % 588) / 28)] + HANGUL_RR_FINAL[c % 28];
+    }
+    return out;
+  };
+  const latinTokensOf = (s = '') => (/^[A-Za-z][A-Za-z'’ .-]*$/.test(s) ? s.toLowerCase().split(/[\s.-]+/).filter(Boolean) : []);
+  const resolveNameVariantKey = (state, raw = '', edits = null) => {
+    const ents = Object.values(state?.entities || {}).filter(e => e && e.key && e.name);
+    const src = textOf(raw);
+    if (!ents.length || !src) return '';
+    const tryName = (name) => {
+      const n = textOf(name);
+      if (!n || n === src) return '';
+      const rk = resolveExistingEntityKey(state, n, edits, true);
+      return rk && state.entities[rk] ? rk : '';
+    };
+    const unique = (list) => (list.length === 1 ? list[0].key : '');
+    const parts = src.split(/\s*[\/／]\s*/).map(textOf).filter(Boolean);
+    if (parts.length > 1) {
+      for (const p of parts) {
+        const hit = tryName(p) || tryName(nameCoreOf(p));
+        if (hit) return hit;
+      }
+    }
+    const core = nameCoreOf(src);
+    if (core && core !== src) {
+      const hit = tryName(core);
+      if (hit) return hit;
+    }
+    const base = core || src;
+    // Korean vocative / diminutive: "지은이", "지은아", "지호야" → 지은 / 지호.
+    const voc = base.match(/^([가-힣]{2,4})(?:이|아|야)$/);
+    if (voc) {
+      const hit = tryName(voc[1]);
+      if (hit) return hit;
+    }
+    if (/^[가-힣]$/.test(base)) {
+      if (base !== src) {
+        // "김 팀장님" → the only tracked 3-syllable 김__.
+        const hit = unique(ents.filter(e => /^[가-힣]{3}$/.test(e.name) && e.name[0] === base && !KR_COMP_SUR_RE.test(e.name)));
+        if (hit) return hit;
+      } else if (!KO_PRONOUN_SINGLE.has(base)) {
+        // "준" for "이준" (surname + one-syllable given name).
+        const hit = unique(ents.filter(e => /^[가-힣]{2}$/.test(e.name) && e.name[1] === base));
+        if (hit) return hit;
+      }
+    }
+    const toks = latinTokensOf(base);
+    if (toks.length) {
+      if (toks.length === 1) {
+        const hit = unique(ents.filter((e) => {
+          const et = latinTokensOf(nameCoreOf(e.name));
+          return et.length > 1 && (et[0] === toks[0] || et[et.length - 1] === toks[0]);
+        }));
+        if (hit) return hit;
+      } else {
+        const hit = unique(ents.filter((e) => {
+          const et = latinTokensOf(nameCoreOf(e.name));
+          return et.length === 1 && (et[0] === toks[0] || et[0] === toks[toks.length - 1]);
+        }));
+        if (hit) return hit;
+      }
+      const rom = toks.join('');
+      if (rom.length >= 3) {
+        const hit = unique(ents.filter((e) => {
+          const nm = nameCoreOf(e.name);
+          if (!/^[가-힣]{2,5}$/.test(nm)) return false;
+          const given = koGivenNameOf(nm);
+          return romanizeHangul(nm) === rom || (given && romanizeHangul(given) === rom);
+        }));
+        if (hit) return hit;
+      }
+    }
+    return '';
+  };
   const resolveAliasTarget = (nameOrKey = '', edits = null) => {
     let cur = entityKey(nameOrKey);
     let targetName = '';
@@ -2408,7 +2518,7 @@
     }
     return { key: cur, name: targetName };
   };
-  const resolveExistingEntityKey = (state, name = '', edits = null) => {
+  const resolveExistingEntityKey = (state, name = '', edits = null, noVariant = false) => {
     const rawOrig = textOf(name);
     const kOrig = entityKey(rawOrig);
     const raw = stripEntityQualifier(rawOrig) || rawOrig;
@@ -2456,6 +2566,10 @@
       });
       if (sameOwner) return sameOwner.key;
       if (!possMatches.length && state.entities[roleKey]) return roleKey;
+    }
+    if (!noVariant) {
+      const variant = resolveNameVariantKey(state, rawOrig, edits);
+      if (variant) return variant;
     }
     return k;
   };
@@ -3288,8 +3402,17 @@
     const aliasTarget = resolveAliasTarget(rawName, edits);
     if (aliasTarget.key && aliasTarget.key !== entityKey(rawName)) key = aliasTarget.key;
     if (!state.entities[key]) {
-      const targetName = (aliasTarget.key === key && aliasTarget.name) ? aliasTarget.name : rawName;
-      state.entities[key] = emptyEntity(targetName, turnIdx);
+      let targetName = (aliasTarget.key === key && aliasTarget.name) ? aliasTarget.name : rawName;
+      if (!(aliasTarget.key === key && aliasTarget.name)) {
+        // First sighting as "지은 씨" / "Dr. Morgan" / "桜さん": track the bare name, keep the raw form as an alias.
+        const core = nameCoreOf(rawName);
+        const coreKey = entityKey(core);
+        if (core && coreKey && core !== rawName && core.length >= 2 && isPlausibleCharacterName(core) && !isBareRelationalRole(core)) {
+          targetName = core;
+          key = coreKey;
+        }
+      }
+      if (!state.entities[key]) state.entities[key] = emptyEntity(targetName, turnIdx);
     }
     const e = state.entities[key];
     if (rawName && entityKey(rawName) !== e.key) {

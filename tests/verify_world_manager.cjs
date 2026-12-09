@@ -11881,6 +11881,50 @@ const test = async (name, fn) => {
         assert.strictEqual(Boolean(st.reader.gauges.sleep['푸딩']?.asleep), false, '푸딩 remains awake');
     });
 
+    await test('129. Entity Core identity: honorific/title/kin/vocative/romanized variants of one person merge; distinct people stay apart', async () => {
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const CASES = [
+            // [label, first, second, expectedCount, expectedName]
+            ['씨', '세령', '세령 씨', 1, '세령'], ['씨 nospace', '세령', '세령씨', 1, '세령'],
+            ['vocative 이', '세령', '세령이', 1, '세령'], ['vocative 아', '세령', '세령아', 1, '세령'],
+            ['님', '혜연', '혜연님', 1, '혜연'], ['양', '세령', '세령 양', 1, '세령'],
+            ['언니', '혜연', '혜연 언니', 1, '혜연'], ['누나', '혜연', '혜연 누나', 1, '혜연'],
+            ['spaced full', '유세령', '유 세령', 1, '유세령'], ['full→given+씨', '유세령', '세령 씨', 1, '유세령'],
+            ['팀장', '김민수', '김민수 팀장', 1, '김민수'], ['surname+팀장님', '김민수', '김 팀장님', 1, '김민수'],
+            ['선생님', '박지호', '박지호 선생님', 1, '박지호'], ['선배', '지호', '지호 선배', 1, '지호'],
+            ['EN full/first', 'Alice Morgan', 'Alice', 1, 'Alice Morgan'], ['EN first/full', 'Alice', 'Alice Morgan', 1, 'Alice'],
+            ['EN Dr', 'Morgan', 'Dr. Morgan', 1, 'Morgan'], ['EN Mr', 'Smith', 'Mr. Smith', 1, 'Smith'],
+            ['JA さん', '桜', '桜さん', 1, '桜'], ['JA ちゃん', 'さくら', 'さくらちゃん', 1, 'さくら'],
+            ['slash', '세령', '세령/Seryeong', 1, '세령'], ['romanized', '세령', 'Seryeong', 1, '세령'],
+            ['1-syllable given', '이준', '준', 1, '이준'],
+            // Variant seen first: the bare name is tracked, the raw form kept as an alias.
+            ['rev 씨', '세령 씨', '세령', 1, '세령'], ['rev Dr', 'Dr. Morgan', 'Morgan', 1, 'Morgan'],
+            ['rev 언니', '혜연 언니', '혜연', 1, '혜연'],
+            // Controls: must remain separate people.
+            ['ctl similar', '세령', '세라', 2, ''], ['ctl possessive', '민수', '민수의 언니', 2, ''],
+            ['ctl EN surname', 'Alice Morgan', 'Alice Baker', 2, ''], ['ctl KO surname', '김민수', '이민수', 2, '']
+        ];
+        const bad = [];
+        for (let i = 0; i < CASES.length; i += 1) {
+            const [label, first, second, count, name] = CASES[i];
+            const S = `chat-ec-129-${i}`;
+            await api.setPersona(S, '푸딩');
+            const mk = (id, t, who) => ({ scopeId: S, turn: { id, turnIdx: t, cleanU: `${who}에게 인사했다.`, cleanA: `${who}은(는) 고개를 끄덕였다. "${who}"`, packet: { s: `${who} 등장`, loc: '거실', time: '2026-12-08 밤', cast: [who], axes: { E: [{ key: `${who}.감정`, text: '차분함' }] } } } });
+            await api.analyzeTurnNow(mk(`ec129-${i}-a`, 1, first));
+            await api.analyzeTurnNow(mk(`ec129-${i}-b`, 2, second));
+            const st = plain(await api.getState(S));
+            const ents = Object.values(st.entities).filter(e => e.key !== '푸딩');
+            if (ents.length !== count || (name && ents[0]?.name !== name)) {
+                bad.push(`${label}: ${first} + ${second} => ${ents.map(e => e.name).join(', ')}`);
+            }
+        }
+        assert.deepStrictEqual(bad, [], `identity variants:\n${bad.join('\n')}`);
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);
