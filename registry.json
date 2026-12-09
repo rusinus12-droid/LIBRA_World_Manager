@@ -4,7 +4,7 @@
   "core": {
     "pluginName": "libra_world_manager",
     "name": "LIBRA World Manager",
-    "version": "4.5.1",
+    "version": "4.5.2",
     "path": "LIBRA_World_Manager.js"
   },
   "extensions": [
