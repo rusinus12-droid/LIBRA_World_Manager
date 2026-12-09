@@ -18874,6 +18874,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-content{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:24px 30px 96px}
 .lb-grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
 .lb-grid.two{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.lb-grid.top{align-items:start}
 .lb-card{background:var(--lb-panel);border:1px solid var(--lb-line);border-radius:var(--lb-r);padding:18px}
 .lb-card.click{cursor:pointer;transition:border-color .15s,transform .15s}.lb-card.click:hover{border-color:var(--lb-line2);transform:translateY(-1px)}
 .lb-card h3{margin:0;font-size:var(--lb-fs-lg);font-weight:600}.lb-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
@@ -18896,7 +18897,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .lb-sec{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:30px 0 12px}.lb-sec:first-child{margin-top:0}
 .lb-sec h2{margin:0;font-size:var(--lb-fs-lg);font-weight:700;letter-spacing:-.01em}.lb-sec p{margin:2px 0 0;color:var(--lb-muted);font-size:var(--lb-fs-sm)}
-.lb-form{display:grid;gap:14px}.lb-row{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+.lb-form{display:grid;gap:14px;align-content:start}.lb-row{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
 .lb-field{display:grid;gap:6px;min-width:0}.lb-field>label{font-size:var(--lb-fs-sm);color:var(--lb-muted);font-weight:600}
 .lb-help{font-size:var(--lb-fs-xs);color:var(--lb-dim)}
 .lb-input,.lb-select,.lb-textarea{width:100%;min-width:0;padding:9px 12px;border-radius:var(--lb-r-md);border:1px solid var(--lb-line2);background:var(--lb-field);color:var(--lb-text);font:inherit;font-size:var(--lb-fs-md);outline:none;transition:border-color .15s,box-shadow .15s}
@@ -19987,7 +19988,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div><h2>후보정 · 이야기 시계 · OOC</h2><p>만료 훅·푸터 충돌 보정, 작중 역법, OOC 자동 침묵을 관리합니다</p></div>
                     ${clockTxt ? `<div class="lb-actions">${pill(`현재 시각 · ${clockTxt}`, 'ok')}</div>` : ''}
                 </div>
-                <div class="lb-grid two">
+                <div class="lb-grid two top">
                     <div class="lb-card">
                         ${fieldSwitch('memory.postPruneStaleHooks', '만료 대기 훅 정리', '장면이 지난 1턴짜리 대기(P) 훅을 자동 정리합니다')}
                         ${fieldSwitch('memory.postIsolateSceneEntities', '장면 인물 격리 · 호칭 통합', '오프씬 기억 혼입을 막고 등장인물을 분리합니다')}
@@ -20016,7 +20017,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 </div>
 
                 <div class="lb-sec"><div><h2>원문 태그 필터 · OOC · RisuAI 정규식</h2><p>규칙 순서는 ‘이 안만 분석 → 내용 전체 제외 → 태그만 제거’이며, 변경해도 기존 기억을 유지합니다</p></div></div>
-                <div class="lb-grid two">
+                <div class="lb-grid two top">
                     <div class="lb-card lb-form">
                         <h3>원문 분석 규칙</h3>
                         <p class="lb-sub">${escapeHtml(state.srStatus || '태그 이름, <tag>예시</tag>, 또는 시작·끝 표식 규칙을 지정하세요.')}</p>
