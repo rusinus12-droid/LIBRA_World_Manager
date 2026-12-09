@@ -2,7 +2,7 @@
 //@display-name LIBRA Voice Director TTS
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.3.2
+//@version 1.3.3
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_voice_director.js
 //@allowed-ipc libra_world_manager
 
@@ -1752,7 +1752,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.voice.director';
-  const PLUGIN_VERSION = '1.3.2';
+  const PLUGIN_VERSION = '1.3.3';
   const VD_CSS = `
     .vd-wrap{display:flex;flex-direction:column;gap:12px}
     .vd-seg{background:#0c0f15;border:1px solid #232836;border-radius:10px;padding:9px 11px;font-size:12.5px}

@@ -2,7 +2,7 @@
 //@display-name LIBRA Chat Journal
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.1.2
+//@version 1.1.3
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_chat_journal.js
 //@allowed-ipc libra_world_manager
 
@@ -1752,7 +1752,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.chat.journal';
-  const PLUGIN_VERSION = '1.1.2';
+  const PLUGIN_VERSION = '1.1.3';
   const CJ_CSS = `
     .cj-wrap{display:flex;flex-direction:column;gap:12px}
     .cj-alert{background:rgba(243,124,124,.12);border:1px solid rgba(243,124,124,.45);border-radius:11px;padding:12px;color:#fecaca}

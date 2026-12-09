@@ -2,7 +2,7 @@
 //@display-name LIBRA OOC Assistant
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.3.1
+//@version 1.3.2
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_ooc_assistant.js
 //@allowed-ipc libra_world_manager
 
@@ -1752,7 +1752,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.ooc.assistant';
-  const PLUGIN_VERSION = '1.3.1';
+  const PLUGIN_VERSION = '1.3.2';
   const OA_CSS = `
     .oa-shell{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:#0d1017}
     .oa-toolbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid #232836;background:#131722}

@@ -2,7 +2,7 @@
 //@display-name LIBRA Output Guard
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.2.0
+//@version 1.2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_output_guard.js
 //@allowed-ipc libra_world_manager
 
@@ -1752,7 +1752,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.output.guard';
-  const PLUGIN_VERSION = '1.2.0';
+  const PLUGIN_VERSION = '1.2.1';
   const OG_CSS = `
     .og-wrap{display:flex;flex-direction:column;gap:12px}
     .og-area{width:100%;min-height:90px;padding:10px 12px;border-radius:11px;border:1px solid #2e3545;background:#0b0e15;color:#e8eaf0;font:inherit;font-size:13px;line-height:1.5;resize:vertical;outline:none}
