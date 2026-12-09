@@ -2,7 +2,7 @@
 //@display-name LIBRA HypaV3 Linker
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.0.0
+//@version 1.1.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_hypav3_linker.js
 //@allowed-ipc libra_world_manager
 
@@ -1780,7 +1780,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.hypav3.linker';
-  const PLUGIN_VERSION = '1.0.0';
+  const PLUGIN_VERSION = '1.1.0';
 
   const HV3_CSS = `
     .hv3-wrap{display:flex;flex-direction:column;gap:12px}

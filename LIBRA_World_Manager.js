@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.5.0
+//@version 4.5.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.5.0';
+    const LIBRA_CORE_VERSION = '4.5.1';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const PLUGIN_NAME = 'LIBRA World Manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
@@ -15807,7 +15807,7 @@
     // ══════════════════════════════════════════════════════════════
     const BUILTIN_REGISTRY = Object.freeze({
         schema: 1,
-        updatedAt: '2026-12-09',
+        updatedAt: '2026-12-10',
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
@@ -15871,9 +15871,9 @@
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.hypav3.linker', pluginName: 'libra_hypav3_linker', name: 'HypaV3 Linker', version: '1.0.0', requiresCore: '4.0.0',
+                id: 'libra.hypav3.linker', pluginName: 'libra_hypav3_linker', name: 'HypaV3 Linker', version: '1.1.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_hypav3_linker.js', icon: '🧠', category: 'utility', status: 'stable', recommended: false,
-                description: '기존 세션의 RisuAI HypaV3 모달 기억을 아카이브로 가져와 LIBRA 본체가 주입합니다. 추가로 쌓이는 HypaV3 기억도 이어서 동기화하며, 중복 주입 방지를 위해 프롬프트 템플릿의 장기기억(memory) 블록 제거가 필요합니다.',
+                description: '기존 세션의 RisuAI HypaV3 모달 기억을 아카이브로 가져와 LIBRA 본체가 주입합니다. 추가로 쌓이는 HypaV3 기억도 이어서 동기화하며, RisuAI 폴백 블록 자동 제거와 장기기억(memory) 슬롯 중복 방지를 지원합니다.',
                 capabilities: ['memory:read', 'prompt:read', 'prompt:archive', 'prompt:live', 'embedding', 'storage:scoped', 'ui:slot']
             },
             {

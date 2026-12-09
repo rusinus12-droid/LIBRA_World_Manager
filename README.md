@@ -85,6 +85,7 @@ LIBRA 본체의 장기기억(L0/L1/벡터) 위에서 **인물 · 서사 · 세�
 | 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.1.3 | 사용 가능. 채팅 스냅샷 보관 · 끝부분 턴이 잘리면 감지 · 한 번에 복구 |
 | 🎙️ Voice Director TTS | `libra_voice_director` | 1.3.3 | 사용 가능. 대사 · 속마음 · 서술 분리 · 화자 · 감정 정하기 · 인물별 목소리 TTS · 한 줄씩 듣기 |
 | 📝 손요약 | `libra_hand_summary` | 1.0.0 | 사용 가능. 고른 턴 구간을 내 프롬프트로 평서문 기억으로 쓰기 · 초안 확인 · 고치기 · 범위 바꿔 다시 쓰기 · 채팅 로어북에 항상 활성으로 넣기 |
+| 🧠 HypaV3 Linker | `libra_hypav3_linker` | 1.1.0 | 사용 가능. 기존 세션의 RisuAI HypaV3 모달 기억을 LIBRA 아카이브로 동기화·주입 · 임베딩 연동 · RisuAI 폴백 자동 제거 및 중복 방지 |
 
 세 계층 확장은 본체의 턴 요약(L0 패킷)을 결정론적으로 읽어 상태를 만듭니다.
 AI 연결은 다음처럼 씁니다.
@@ -100,8 +101,8 @@ AI 연결은 다음처럼 씁니다.
 - 세 화면 모두 상단바 오른쪽 **⚙ 설정**에 동작(재구축 · 자가 진단 · 초기화), 확장 설정, 주입 미리보기를 모았습니다.
 - AI 분석이 도는 동안에는 화면 위쪽 **AI 분석** 패널이 무엇을 분석 중인지와 경과 시간을 실시간으로 보여 줍니다. 끝난 뒤 화면에 반영되지 않은 결과가 있으면 **↻ 결과 반영** 버튼이 나타납니다.
 
-나머지 여덟 확장도 모두 허브에서 여는 전용 화면이 있습니다.
-- **AI 연결을 쓰지 않음**: Theme Studio · Output Guard · Chat Recovery Journal. 모델을 부르지 않고 바로 동작합니다.
+나머지 아홉 확장도 모두 허브에서 여는 전용 화면이 있습니다.
+- **AI 연결을 쓰지 않음**: Theme Studio · Output Guard · Chat Recovery Journal · HypaV3 Linker (임베딩 연결 선택). 모델을 부르지 않고 바로 동작합니다.
 - **AI 연결을 씀** (`llm:aux`): OOC & @기억 도우미 · Input Writer · Persona Linker · Voice Director TTS · 손요약.
 
 **손요약**은 기억을 사람이 직접 고르고 확인해서 남기는 도구입니다.

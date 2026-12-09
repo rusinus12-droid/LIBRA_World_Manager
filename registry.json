@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-09",
+  "updatedAt": "2026-12-10",
   "core": {
     "pluginName": "libra_world_manager",
     "name": "LIBRA World Manager",
-    "version": "4.5.0",
+    "version": "4.5.1",
     "path": "LIBRA_World_Manager.js"
   },
   "extensions": [
@@ -155,14 +155,14 @@
       "id": "libra.hypav3.linker",
       "pluginName": "libra_hypav3_linker",
       "name": "HypaV3 Linker",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "path": "extensions/libra_hypav3_linker.js",
       "icon": "🧠",
       "category": "utility",
       "status": "stable",
       "recommended": false,
       "requiresCore": "4.0.0",
-      "description": "기존 세션의 RisuAI HypaV3 모달 기억을 아카이브로 가져와 LIBRA 본체가 주입합니다. 추가로 쌓이는 HypaV3 기억도 이어서 동기화하며, 중복 주입 방지를 위해 프롬프트 템플릿의 장기기억(memory) 블록 제거가 필요합니다.",
+      "description": "기존 세션의 RisuAI HypaV3 모달 기억을 아카이브로 가져와 LIBRA 본체가 주입합니다. 추가로 쌓이는 HypaV3 기억도 이어서 동기화하며, RisuAI 폴백 블록 자동 제거와 장기기억(memory) 슬롯 중복 방지를 지원합니다.",
       "capabilities": ["memory:read", "prompt:read", "prompt:archive", "prompt:live", "embedding", "storage:scoped", "ui:slot"]
     },
     {
