@@ -11762,6 +11762,125 @@ const test = async (name, fn) => {
         assert.ok(Object.keys(pruned.scripts).length <= 30, 'orphans pruned to the cap: ' + Object.keys(pruned.scripts).length);
     });
 
+    await test('127. Entity Core sex-history attributes protagonist over bystander NPC and supports direct editing', async () => {
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-127';
+
+        // Protagonist is 푸딩; 세령 (younger sister) is only mentioned as a bystander in the turn.
+        await api.setPersona(S, '푸딩');
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec127-t1',
+                turnIdx: 1,
+                cleanU: '세령이가 방에서 자고 있는지 확인한 뒤 혜연을 현관 벽에 밀어붙이고 안으로 삽입했다.',
+                cleanA: '혜연은 숨을 죽이며 내 목을 끌어안았다. "세령이가 깰지도 몰라요..." 혜연의 안이 뜨겁게 조여왔다.',
+                packet: {
+                    s: '현관에서 혜연과 관계',
+                    loc: '푸딩의 집 현관',
+                    time: '2026-12-08 밤',
+                    cast: ['혜연', '세령'],
+                    axes: { E: [] }
+                }
+            }
+        });
+
+        let st = plain(await api.getState(S));
+        let rec = st.reader.gauges.sexHistory['혜연'];
+        assert.ok(rec && rec.events.length === 1, '혜연 sex history recorded');
+        assert.strictEqual(rec.events[0].partner, '푸딩', 'partner must be protagonist 푸딩, not bystander 세령');
+        assert.strictEqual(rec.firstExperience.partner, '푸딩', 'firstExperience partner must be 푸딩');
+        let prompt = plain(await api.previewPrompt(S, '혜연을 다시 바라보았다.'));
+        let live = String(prompt.readingsLive || '');
+        assert.ok(live.includes('첫 경험 상대(기록상): 푸딩') && live.includes('상대 푸딩'), `readingsLive shows 푸딩: ${live}`);
+        assert.ok(!live.includes('상대 세령') && !live.includes('첫 경험 상대(기록상): 세령'), `readingsLive must not blame 세령: ${live}`);
+
+        // Direct editing via setGauge('sexHistory') updates both state and live readings immediately.
+        const editRes = plain(await api.setGauge(S, 'sexHistory', '혜연', {
+            firstExperience: { partner: '푸딩(주인공)', time: '2026-12-08 밤', loc: '푸딩의 집 거실', narrated: true },
+            events: [{ ...rec.events[0], partner: '푸딩(주인공)', loc: '푸딩의 집 거실', locs: ['푸딩의 집 거실'] }],
+            base: { encounters: 1, internal: 0, external: 0, condom: 0, unspecified: 0, ml: 0 }
+        }));
+        assert.strictEqual(editRes.ok, true, 'setGauge sexHistory succeeds');
+        st = plain(await api.getState(S));
+        rec = st.reader.gauges.sexHistory['혜연'];
+        assert.strictEqual(rec.firstExperience.partner, '푸딩(주인공)', 'edited firstExperience partner persisted');
+        assert.strictEqual(rec.events[0].partner, '푸딩(주인공)', 'edited event partner persisted');
+        assert.strictEqual(rec.base.encounters, 1, 'edited base encounters persisted');
+        prompt = plain(await api.previewPrompt(S, '혜연을 다시 바라보았다.'));
+        live = String(prompt.readingsLive || '');
+        assert.ok(live.includes('성관계 2회') && live.includes('푸딩(주인공)') && live.includes('푸딩의 집 거실'), `edited ledger reflected in prompt: ${live}`);
+
+        // Reset via setGauge('sexHistory', ..., { reset: true }) clears ledger and removes reading.
+        await api.setGauge(S, 'sexHistory', '혜연', { reset: true });
+        st = plain(await api.getState(S));
+        assert.strictEqual(st.reader.gauges.sexHistory['혜연'], undefined, 'reset clears sexHistory record');
+        prompt = plain(await api.previewPrompt(S, '혜연을 다시 바라보았다.'));
+        live = String(prompt.readingsLive || '');
+        assert.ok(!live.includes('성경험 이력'), `reset removes 성경험 이력 from live readings: ${live}`);
+    });
+
+    await test('128. Entity Core sleep attribution: no cross-character sleep bleed and reliable wake detection', async () => {
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-128';
+        await api.setPersona(S, '푸딩');
+
+        // Turn 1: 세령 is sleeping while 푸딩 & 혜연 are awake in the same sentences.
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec128-t1', turnIdx: 1,
+                cleanU: '푸딩은 잠들어 있는 세령을 두고 현관으로 나갔다.',
+                cleanA: '혜연은 세령이 자고 있는 사이 푸딩에게 다가갔다.',
+                packet: { s: '현관 대화', loc: '현관', time: '2026-12-08 밤', cast: ['푸딩', '혜연', '세령'], axes: { E: [] } }
+            }
+        });
+        let st = plain(await api.getState(S));
+        assert.strictEqual(st.reader.gauges.sleep['세령']?.asleep, true, '세령 is asleep');
+        assert.strictEqual(Boolean(st.reader.gauges.sleep['푸딩']?.asleep), false, '푸딩 must NOT inherit 세령 sleep');
+        assert.strictEqual(Number(st.reader.gauges.sleep['푸딩']?.depth || 0), 0, '푸딩 sleep depth stays 0');
+        assert.strictEqual(Boolean(st.reader.gauges.sleep['혜연']?.asleep), false, '혜연 must NOT inherit 세령 sleep');
+        assert.strictEqual(Number(st.reader.gauges.sleep['혜연']?.depth || 0), 0, '혜연 sleep depth stays 0');
+
+        // Turn 2: 혜연 falls asleep.
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec128-t2', turnIdx: 2,
+                cleanU: '푸딩은 잠든 여동생을 두고 거실로 왔다.',
+                cleanA: '혜연은 피곤했는지 소파에 기대어 잠이 들었다.',
+                packet: { s: '혜연 수면', loc: '거실', time: '2026-12-09 새벽', cast: ['푸딩', '혜연'], axes: { E: [] } }
+            }
+        });
+        st = plain(await api.getState(S));
+        assert.strictEqual(st.reader.gauges.sleep['혜연']?.asleep, true, '혜연 fell asleep');
+        assert.strictEqual(Boolean(st.reader.gauges.sleep['푸딩']?.asleep), false, '푸딩 still awake despite 잠든 여동생');
+
+        // Turn 3: 혜연 wakes up ("일어나서 / 몸을 일으켜") while 세령 is still sleeping in the same sentence.
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec128-t3', turnIdx: 3,
+                cleanU: '혜연에게 물을 건넸다.',
+                cleanA: '세령이 방에서 자고 있는데 혜연은 몸을 일으켜 일어나서 물을 받아 마셨다.',
+                packet: { s: '혜연 기상', loc: '거실', time: '2026-12-09 아침', cast: ['푸딩', '혜연', '세령'], axes: { E: [] } }
+            }
+        });
+        st = plain(await api.getState(S));
+        assert.strictEqual(st.reader.gauges.sleep['혜연']?.asleep, false, '혜연 woke up cleanly');
+        assert.strictEqual(st.reader.gauges.sleep['혜연']?.depth, 0, '혜연 sleep depth reset to 0');
+        assert.strictEqual(st.reader.gauges.sleep['세령']?.asleep, true, '세령 remains asleep when only 혜연 woke up');
+        assert.strictEqual(Boolean(st.reader.gauges.sleep['푸딩']?.asleep), false, '푸딩 remains awake');
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

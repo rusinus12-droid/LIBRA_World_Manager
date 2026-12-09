@@ -3089,6 +3089,7 @@
   const DEFAULT_READER_STATE = () => ({
     version: 1,
     lastTurnIdx: 0,
+    lastTime: '',
     turnsAnalyzed: 0,
     gauges: {
       sleep: {},
@@ -3123,6 +3124,7 @@
     return {
       version: 1,
       lastTurnIdx: Math.max(0, Number(src.lastTurnIdx || 0)),
+      lastTime: textOf(src.lastTime || ''),
       turnsAnalyzed: Math.max(0, Number(src.turnsAnalyzed || 0)),
       gauges: {
         sleep: gauges.sleep && typeof gauges.sleep === 'object' ? { ...gauges.sleep } : {},
@@ -3843,8 +3845,13 @@
   });
   const BODY_STATE_CONTRACEPTION_MATCH_ORDER = Object.freeze(['condom_failed', 'condom_slip_risk', 'emergency_pill', 'withdrawal', 'pill', 'iud', 'none', 'condom']);
   const PENETRATIVE_VAGINAL_RE = /삽입|질내|자궁|안에\s*넣|안에\s*쌌|속에\s*쌌|허리를\s*(?:움직|흔들|부딪|쳐올)|정상위|굴곡위|프레스|후배위|기승위|대면\s*좌위|배면\s*좌위|입위|들박|측위|교차위|성관계|정사|동침|관계를\s*(?:가졌|맺)|intercourse|penetrati|had sex/i;
-  const BODY_STATE_SLEEP_ONSET_RE = /잠(?:이|에)?\s*(?:들었|든|들어|들고)|잠들(?:었|어|고)|자고\s*있|잠든\s*(?:채|모습|얼굴)|곯아떨어|수면\s*(?:중|상태|에\s*빠|에\s*들)|fell asleep|sleeping|asleep/i;
-  const BODY_STATE_SLEEP_WAKE_RE = /잠에서?\s*(?:깼|깨어났|깨어나)|눈을\s*(?:떴|뜨고)|일어났|기상했|woke up|awakened/i;
+  const BODY_STATE_SLEEP_ONSET_RE = /잠(?:이|에)?\s*(?:들었|든|들어|들고)|잠들(?:었|어|고)|자고\s*있|잠든\s*(?:채|모습|얼굴)?|곯아떨어|수면\s*(?:중|상태|에\s*빠|에\s*들)|fell asleep|sleeping|asleep/i;
+  const BODY_STATE_SLEEP_WAKE_RE = /잠(?:에서|이|을)?\s*(?:깼|깨어났|깨어나|깨어\s*있|달아났)|깨어났|눈을\s*(?:떴|뜨고|뜨며|뜬|비비|깜빡)|(?:자리에서|침대에서|이불에서|바닥에서|소파에서|벌떡|천천히|겨우)?\s*(?:일어났|일어섰|일어나(?:서|며|자|고\s*앉)|일어서(?:며|서|고))|(?:몸|상체)를?\s*일으|기상했|정신을\s*차렸|woke\s*up|awakened/i;
+  const BODY_STATE_SLEEP_FALSE_RISE_RE = /(?:일|사건|문제|상황|변화|반응|충돌|소동)이\s*일어/i;
+  const BODY_STATE_SLEEP_AWAKE_ACTION_RE = /말했|대답했|물었|웃으며|미소\s*지|걸어\s*(?:나왔|들어왔|갔|왔)|문을\s*열|일어나\s*(?:앉|섰|걸)|고개를\s*끄덕|눈을\s*마주|시선을\s*맞|대화를/i;
+  const BODY_STATE_SLEEP_STILL_ASLEEP_RE = /잠꼬대|잠결|꿈속|잠든|자고\s*있|잠들어|곯아떨어|수면\s*(?:중|상태)|숨소리|미간|뒤척|눈을\s*감/i;
+  const SLEEP_OTHER_PERSON_NOUN_RE = /^(?:\s*(?:있는|있던|있을|채|모습의))?\s*(?:여동생|동생|언니|누나|오빠|형|아이|소녀|소년|여자|남자|사람|그녀|그가|친구|엄마|아빠|상대|남편|아내)/;
+  const SLEEP_ADNOMINAL_RE = /(?:잠든|잠들어\s*있|자고\s*있|곯아떨어진)\s*(?:는|은)?$/i;
   const BODY_STATE_SLEEP_WAKE_ATTEMPT_RE = /깨우려|깨우려고|흔들어\s*깨|어깨를\s*흔들|이름을\s*불|볼을\s*두드|try\s*to\s*wake|shake.*wake/i;
   const BODY_STATE_SLEEP_AID_RE = /수면제|수면유도제|알코올|술(?:을|에)?\s*(?:마시|취)|소주|와인|위스키|만취|약기운|sleeping\s*pill|alcohol|drunk/i;
   const BODY_STATE_SLEEP_MAX_DEPTH = 200;
@@ -4665,6 +4672,98 @@
     return prevBarrier && typeof prevBarrier === 'object' ? { ...prevBarrier } : { state: '', label: '', inferred: false, rewornAfterSlip: false };
   };
 
+  const hasOwnedSleepCue = (lines, target, otherNames, entities, cueRe, opts = {}) => {
+    const { isPersona = false, allowSoloFallback = false, solo = false, rejectFalseRise = false, mode = 'onset' } = opts;
+    const tEnt = entities?.[entityKey(target)] || null;
+    const targetTerms = uniqueTexts([
+      ...entityMatchNames(tEnt, target),
+      ...(isPersona ? ['나는', '내가', '나도'] : [])
+    ], 16).filter(Boolean);
+    const otherTerms = uniqueTexts(
+      ensureArray(otherNames).flatMap(n => entityMatchNames(entities?.[entityKey(n)], n)),
+      40
+    ).filter(t => t && !targetTerms.some(tt => tt.toLowerCase() === t.toLowerCase()));
+    const escapeRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const findMentions = (line, terms, isTarget) => {
+      const out = [];
+      for (const term of terms) {
+        if (!term) continue;
+        const re = new RegExp(escapeRe(term), 'gi');
+        let m;
+        while ((m = re.exec(line)) !== null) {
+          const end = m.index + m[0].length;
+          const after = line.slice(end, end + 4);
+          out.push({
+            start: m.index,
+            end,
+            isTarget,
+            hasSubj: /^(?:은|는|이|가)(?=$|[\s.,!?'"”’)\]])/.test(after),
+            hasObj: /^(?:을|를|에게|한테|의)(?=$|[\s.,!?'"”’)\]])/.test(after)
+          });
+        }
+      }
+      return out;
+    };
+    const gRe = new RegExp(cueRe.source, cueRe.flags.includes('g') ? cueRe.flags : `${cueRe.flags}g`);
+    for (const rawLine of ensureArray(lines)) {
+      const line = String(rawLine || '');
+      if (!line) continue;
+      const mentions = [
+        ...findMentions(line, targetTerms, true),
+        ...findMentions(line, otherTerms, false)
+      ].sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+      gRe.lastIndex = 0;
+      let match;
+      while ((match = gRe.exec(line)) !== null) {
+        const mStart = match.index;
+        const mEnd = mStart + match[0].length;
+        const mText = match[0];
+        if (rejectFalseRise && /일어/.test(mText) && BODY_STATE_SLEEP_FALSE_RISE_RE.test(line.slice(Math.max(0, mStart - 10), mEnd + 4))) {
+          continue;
+        }
+        const afterText = line.slice(mEnd, mEnd + 24);
+        const adnomRe = /(?:잠든|곯아떨어진)\s*$/.test(mText)
+          ? /^\s*/
+          : (/(?:잠들어|자고\s*있)\s*$/.test(mText) ? /^\s*(?:있는|있던|는|은)\s+/ : null);
+        const adnomMatch = adnomRe ? adnomRe.exec(afterText) : null;
+        if (adnomMatch) {
+          const modEnd = mEnd + adnomMatch[0].length;
+          const directAfter = mentions.find(x => x.start >= modEnd && (x.start - modEnd) <= 2);
+          if (directAfter) {
+            if (directAfter.isTarget) return true;
+            continue;
+          }
+          if (SLEEP_OTHER_PERSON_NOUN_RE.test(line.slice(modEnd, modEnd + 16))) continue;
+        }
+        const before = mentions.filter(x => x.end <= mStart);
+        const after = mentions.filter(x => x.start >= mEnd);
+        if (mode === 'wakeAttempt') {
+          const objBefore = [...before].reverse().find(x => x.hasObj);
+          const pick = objBefore || before[before.length - 1] || after[0] || null;
+          if (pick) {
+            if (pick.isTarget) return true;
+            continue;
+          }
+          if (allowSoloFallback && solo) return true;
+          continue;
+        }
+        if (before.length) {
+          const closestBefore = before[before.length - 1];
+          if (closestBefore.isTarget) return true;
+          continue;
+        }
+        if (after.length) {
+          if (after[0].isTarget) return true;
+          continue;
+        }
+        if (allowSoloFallback && solo && !SLEEP_OTHER_PERSON_NOUN_RE.test(line.slice(Math.max(0, mStart - 14), mStart))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const analyzeBodyAndSleep = (turn, cards, readerState, continuityState, entities, loreEntries = [], scopeId = 'global', persona = null) => {
     const combined = `${String(turn?.userText || '')}\n${String(turn?.assistantText || '')}`;
     const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
@@ -4924,14 +5023,27 @@
       let wakeOutcome = '';
       let sleepAid = String(prevSleep.sleepAid || '');
       let autonomicArousal = false;
-      const hasWakeCompleted = Boolean(scopeText && BODY_STATE_SLEEP_WAKE_RE.test(scopeText));
-      const hasWakeAttempt = Boolean(scopeText && !hasWakeCompleted && BODY_STATE_SLEEP_WAKE_ATTEMPT_RE.test(scopeText));
+      const allOtherNames = uniqueTexts([
+        ...otherNames,
+        ...names,
+        ...Object.values(entities && typeof entities === 'object' ? entities : {}).map(x => x?.name || '')
+      ], 24).filter(n => n && entityKey(n) !== eKey);
+      const sleepLines = scopeLines.length
+        ? scopeLines
+        : (solo ? combined.split(/[\n.!?。]+/).map(s => s.trim()).filter(Boolean) : []);
+      const allowSleepSoloFallback = solo && (!isP || /(?:^|[\s"'“‘])(?:나는|내가|나도)(?=\s)/.test(combined));
+      const hasWakeCompleted = hasOwnedSleepCue(sleepLines, target, allOtherNames, entities, BODY_STATE_SLEEP_WAKE_RE, { isPersona: isP, allowSoloFallback: allowSleepSoloFallback, solo, rejectFalseRise: true, mode: 'wake' });
+      const hasWakeAttempt = !hasWakeCompleted && hasOwnedSleepCue(sleepLines, target, allOtherNames, entities, BODY_STATE_SLEEP_WAKE_ATTEMPT_RE, { isPersona: isP, allowSoloFallback: allowSleepSoloFallback, solo, mode: 'wakeAttempt' });
+      const hasSleepOnset = !hasWakeCompleted && hasOwnedSleepCue(sleepLines, target, allOtherNames, entities, BODY_STATE_SLEEP_ONSET_RE, { isPersona: isP, allowSoloFallback: allowSleepSoloFallback, solo, mode: 'onset' });
+      const hasAwakeAction = asleep && !hasWakeCompleted && !hasWakeAttempt && !hasSleepOnset
+        && !hasOwnedSleepCue(sleepLines, target, allOtherNames, entities, BODY_STATE_SLEEP_STILL_ASLEEP_RE, { isPersona: isP, allowSoloFallback: allowSleepSoloFallback, solo, mode: 'onset' })
+        && hasOwnedSleepCue(sleepLines, target, allOtherNames, entities, BODY_STATE_SLEEP_AWAKE_ACTION_RE, { isPersona: isP, allowSoloFallback: false, solo, mode: 'wake' });
       const hasSleepAid = Boolean(cycleCueText && BODY_STATE_SLEEP_AID_RE.test(cycleCueText));
       if (hasSleepAid) sleepAid = compactText(cycleCueText.match(BODY_STATE_SLEEP_AID_RE)?.[0] || '수면 보조', 20);
 
-      if (hasWakeCompleted) {
+      if (hasWakeCompleted || hasAwakeAction) {
         depth = 0; asleep = false; sleepAid = '';
-      } else if (!asleep && scopeText && BODY_STATE_SLEEP_ONSET_RE.test(scopeText)) {
+      } else if (!asleep && hasSleepOnset) {
         depth = Math.min(BODY_STATE_SLEEP_MAX_DEPTH, Math.max(45, depth + 45) + (hasSleepAid ? 25 : 0));
         asleep = true;
       } else if (asleep) {
@@ -5513,7 +5625,8 @@
         condom: num(b.condom), unspecified: num(b.unspecified), ml: Math.round(num(b.ml) * 10) / 10
       },
       events,
-      firstExperience: fe
+      firstExperience: fe,
+      ...(src.userTurn != null ? { userTurn: num(src.userTurn) } : {})
     };
   };
   const sexTotals = (rec) => {
@@ -5538,7 +5651,7 @@
       }
     }
   };
-  const commitSexHistory = (readerState, turn, entries, persona, scopeId, peers = []) => {
+  const commitSexHistory = (readerState, turn, entries, persona, scopeId, peers = [], personaGender = '') => {
     const actors = ensureArray(entries);
     if (!actors.length) return new Set();
     const hist = readerState.gauges.sexHistory || (readerState.gauges.sexHistory = {});
@@ -5546,12 +5659,47 @@
     const time = textOf(turn?.packet?.time || turn?.computedTime?.display || '');
     const loc = textOf(turn?.packet?.loc || '');
     const summary = compactText(turn?.summary || turn?.packet?.s || '', 90);
+    const personaName = textOf(persona?.name || '');
+    const pGender = normalizeGender(personaGender);
+    const pickSexPartner = (e) => {
+      const selfKey = entityKey(e.target);
+      const isSelfPersona = Boolean(e.isP) || isPersonaKey(e.target, persona);
+      const oppGender = e.gender === 'female' ? 'male' : (e.gender === 'male' ? 'female' : '');
+      const otherActors = actors.filter(o => o.key !== e.key && entityKey(o.target) !== selfKey);
+      const peerObjs = ensureArray(peers)
+        .map(p => (typeof p === 'string' ? { name: p, gender: '', isP: isPersonaKey(p, persona) } : p))
+        .filter(p => p && textOf(p.name) && entityKey(p.name) !== selfKey);
+      if (!isSelfPersona) {
+        const pActor = otherActors.find(o => o.isP || isPersonaKey(o.target, persona));
+        if (pActor) return pActor.target;
+      }
+      if (oppGender) {
+        const oppActor = otherActors.find(o => o.gender === oppGender);
+        if (oppActor) return oppActor.target;
+      }
+      if (!isSelfPersona && personaName) {
+        if (!otherActors.length) return personaName;
+        if (e.gender === 'female' && pGender !== 'female' && !otherActors.some(o => o.gender === 'male')) {
+          return personaName;
+        }
+      }
+      if (otherActors.length) return otherActors[0].target;
+      if (!isSelfPersona && personaName) return personaName;
+      if (!isSelfPersona) {
+        const pPeer = peerObjs.find(p => p.isP || isPersonaKey(p.name, persona));
+        if (pPeer) return textOf(pPeer.name);
+      }
+      if (oppGender) {
+        const oppPeer = peerObjs.find(p => p.gender === oppGender);
+        if (oppPeer) return textOf(oppPeer.name);
+      }
+      return textOf(peerObjs[0]?.name || '');
+    };
     const evOf = new Map();
     for (const e of actors) {
       const rec = hist[e.key] = normalizeSexRecord(hist[e.key], e.target);
       if (e.gender) rec.gender = e.gender;
-      let partner = actors.find(o => o.key !== e.key)?.target || ensureArray(peers).find(n => entityKey(n) !== entityKey(e.target)) || '';
-      if (!partner && persona?.name && !isPersonaKey(e.target, persona)) partner = textOf(persona.name);
+      const partner = pickSexPartner(e);
       const partnerKey = partner ? entityKey(partner) : '';
       let ev = [...rec.events].reverse().find(x => (!x.partnerKey || !partnerKey || x.partnerKey === partnerKey) && turnIdx >= x.turnIdx && turnIdx - x.endTurn <= 2);
       if (!ev) {
@@ -5564,7 +5712,13 @@
       } else if (rec.firstExperience && rec.firstExperience.turnIdx === ev.turnIdx && SEX_FIRST_RE.test(e.scope || '')) {
         rec.firstExperience.narrated = true;
       }
-      if (!ev.partner && partner) { ev.partner = partner; ev.partnerKey = partnerKey; }
+      if (!ev.partner && partner) {
+        ev.partner = partner;
+        ev.partnerKey = partnerKey;
+        if (rec.firstExperience && rec.firstExperience.turnIdx === ev.turnIdx && !rec.firstExperience.partner) {
+          rec.firstExperience.partner = partner;
+        }
+      }
       ev.endTurn = Math.max(ev.endTurn, turnIdx);
       if (time) ev.endTime = time;
       if (loc) ev.locs = uniqueTexts([...ev.locs, loc], 3);
@@ -5623,7 +5777,7 @@
     return {
       person: name,
       title: `${name} · 성경험 이력`,
-      body: `${head} / 최근: ${recent} / 회상할 때는 위 일시를 그대로 말할 것(먼 과거를 '어제'로 말하지 말 것)`
+      body: `${head}${recent ? ` / 최근: ${recent}` : ''} / 회상할 때는 위 일시를 그대로 말할 것(먼 과거를 '어제'로 말하지 말 것)`
     };
   };
 
@@ -5639,7 +5793,10 @@
     const targetKeySet = new Set(targets.map(t => t.toLowerCase()));
     const findings = [];
     const sexEntries = [];
+    const activePeers = [];
     const solo = targets.length <= 1;
+    const turnTimeStr = textOf(turn?.packet?.time || turn?.computedTime?.display || '');
+    if (turnTimeStr) readerState.lastTime = turnTimeStr;
 
     for (const target of targets) {
       const key = target.toLowerCase();
@@ -5947,6 +6104,9 @@
         prev.impulsePlan = null;
       }
 
+      if (!bystanderToOtherIntimacy && (targetIntimate || targetTeasing || isP)) {
+        activePeers.push({ name: target, gender, isP });
+      }
       prev.lastUpdatedTurn = turnIdx;
       readerState.gauges.intimacy[key] = prev;
 
@@ -5960,12 +6120,15 @@
     }
 
     // Lifetime sexual-encounter ledger + a compact history reading for people in an intimate scene.
-    const sexTouched = commitSexHistory(readerState, turn, sexEntries, persona, scopeId, targets);
+    const personaEnt = persona?.key ? entities?.[persona.key] : null;
+    const personaIg = persona?.name ? readerState.gauges.intimacy?.[persona.name.toLowerCase()] : null;
+    const personaGender = normalizeGender(personaIg?.gender || personaEnt?.gender || '');
+    const sexTouched = commitSexHistory(readerState, turn, sexEntries, persona, scopeId, activePeers, personaGender);
     if (sexTouched.size || baseIntimate || isCooldown) {
       const sexItems = [];
       for (const target of targets) {
         const rec = readerState.gauges.sexHistory?.[target.toLowerCase()];
-        const item = rec ? sexHistoryFindingOf(target, rec, textOf(turn?.packet?.time || turn?.computedTime?.display || '')) : null;
+        const item = rec ? sexHistoryFindingOf(target, rec, turnTimeStr || readerState.lastTime || '') : null;
         if (item) sexItems.push(item);
       }
       findings.unshift(...sexItems.slice(0, 2));
@@ -7976,6 +8139,59 @@
       g.intimacy[key] = next;
       return true;
     }
+    if (edit.kind === 'sexHistory') {
+      const map = g.sexHistory || (g.sexHistory = {});
+      const key = readerKeyOf(map, name);
+      if (p.reset === true) {
+        delete map[key];
+        return true;
+      }
+      const next = normalizeSexRecord(map[key], name);
+      if (p.gender !== undefined) next.gender = normalizeGender(p.gender);
+      if (p.base && typeof p.base === 'object') {
+        const num0 = (v, fb) => (v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : fb);
+        next.base = {
+          encounters: Math.round(num0(p.base.encounters, next.base.encounters)),
+          internal: Math.round(num0(p.base.internal, next.base.internal)),
+          external: Math.round(num0(p.base.external, next.base.external)),
+          condom: Math.round(num0(p.base.condom, next.base.condom)),
+          unspecified: Math.round(num0(p.base.unspecified, next.base.unspecified)),
+          ml: Math.round(num0(p.base.ml, next.base.ml) * 10) / 10
+        };
+      }
+      if (Array.isArray(p.events)) {
+        next.events = normalizeSexRecord({ events: p.events }, name).events.map(ev => ({
+          ...ev,
+          partnerKey: ev.partner ? entityKey(ev.partner) : ''
+        }));
+      }
+      if (p.firstExperience === null) {
+        next.firstExperience = null;
+      } else if (p.firstExperience && typeof p.firstExperience === 'object') {
+        const curFe = next.firstExperience || { partner: '', turnIdx: t, time: '', loc: '', narrated: false };
+        const fePartner = p.firstExperience.partner !== undefined ? textOf(p.firstExperience.partner) : curFe.partner;
+        const feTime = p.firstExperience.time !== undefined ? textOf(p.firstExperience.time) : curFe.time;
+        const feLoc = p.firstExperience.loc !== undefined ? textOf(p.firstExperience.loc) : curFe.loc;
+        const feTurn = p.firstExperience.turnIdx != null && Number.isFinite(Number(p.firstExperience.turnIdx)) ? Math.max(0, Number(p.firstExperience.turnIdx)) : curFe.turnIdx;
+        const feNarr = p.firstExperience.narrated !== undefined ? Boolean(p.firstExperience.narrated) : curFe.narrated;
+        next.firstExperience = (fePartner || feTime || feLoc || feNarr)
+          ? { partner: fePartner, turnIdx: feTurn, time: feTime, loc: feLoc, narrated: feNarr }
+          : null;
+      }
+      if (typeof p.partner === 'string') {
+        const pn = textOf(p.partner);
+        const pk = pn ? entityKey(pn) : '';
+        next.events = next.events.map(ev => ({ ...ev, partner: pn, partnerKey: pk }));
+        if (next.firstExperience) next.firstExperience = { ...next.firstExperience, partner: pn };
+      }
+      next.userTurn = t;
+      if (!sexTotals(next).encounters && !next.firstExperience) {
+        delete map[key];
+      } else {
+        map[key] = next;
+      }
+      return true;
+    }
     if (edit.kind === 'relsim') {
       const pairs = g.relsim.pairs;
       const found = relsimPairOf(state, edit.key);
@@ -8027,12 +8243,23 @@
     } else if (kind === 'intimacy') {
       const ig = readerGaugeOf(state, 'intimacy', name);
       const fresh = [];
+      const hadSexReading = ensureArray(r.intimacy).some(it => mine(it) && String(it.title || '').includes('성경험 이력'));
+      if (hadSexReading) {
+        const sexRec = readerGaugeOf(state, 'sexHistory', name);
+        const sexItem = sexRec ? sexHistoryFindingOf(name, sexRec, rs.lastTime || '') : null;
+        if (sexItem) fresh.push(sexItem);
+      }
       if (ig && (ig.excitement > 0 || ig.lubrication > 0 || ig.climax > 0 || ig.ejaculation > 0 || ig.climaxPending || ig.ejaculationPending || ig.climaxFloor > 0)) fresh.push(intimacyFindingOf(name, ig));
       if (ig?.impulsePlan && ig.impulsePlan.triggerTier !== 'idle') {
         const lf = libidoFindingOf(name, ig);
         if (lf) fresh.push(lf);
       }
       r.intimacy = [...ensureArray(r.intimacy).filter(it => !mine(it)), ...fresh];
+    } else if (kind === 'sexHistory') {
+      const sexRec = readerGaugeOf(state, 'sexHistory', name);
+      const sexItem = sexRec ? sexHistoryFindingOf(name, sexRec, rs.lastTime || '') : null;
+      const kept = ensureArray(r.intimacy).filter(it => !(mine(it) && String(it.title || '').includes('성경험 이력')));
+      r.intimacy = sexItem ? [sexItem, ...kept] : kept;
     } else if (kind === 'relsim') {
       const found = relsimPairOf(state, key, persona);
       const actorLabel = persona?.label || PERSONA_LABEL;
@@ -9354,9 +9581,9 @@
         const { persona } = await viewOf(scopeId);
         return cloneValue(persona, null);
       },
-      // kind: sleep {depth} · body {illnesses, injuries, symptoms, periodDay, cycleDay, contraception} · intimacy {gender, libido, excitement, …} · relsim {affinity, trust, tension, stage}
+      // kind: sleep {depth} · body {illnesses, injuries, symptoms, periodDay, cycleDay, contraception} · intimacy {gender, libido, excitement, …} · relsim {affinity, trust, tension, stage} · sexHistory {partner, firstExperience, events, base, reset}
       setGauge: async (scopeId = 'global', kind = '', name = '', patch = {}) => {
-        if (!['sleep', 'body', 'intimacy', 'relsim'].includes(kind)) return { ok: false, reason: 'kind' };
+        if (!['sleep', 'body', 'intimacy', 'relsim', 'sexHistory'].includes(kind)) return { ok: false, reason: 'kind' };
         const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId), detectHostPersonaName(scopeId)]);
         return mutateEdits(scopeId, (st, ed) => {
           const persona = resolvePersona(st, ed, settings(), detected);
@@ -9708,6 +9935,56 @@
         <div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-cancel">취소</button><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-body-save" data-key="${escHtml(e.key)}">저장</button></div>
       </div>`;
     };
+    const sexHistoryFormHtml = (e, sexRec, st, persona = null) => {
+      const rec = normalizeSexRecord(sexRec || {}, e.name);
+      const fe = rec.firstExperience || { partner: '', time: '', loc: '', narrated: false };
+      const pName = !isPersonaKey(e.key, persona) && persona?.name ? persona.name : '';
+      const partnerCandidates = uniqueTexts([
+        ...(pName ? [pName] : []),
+        ...sortedEntities(st).filter(o => o.key !== e.key).map(o => o.name)
+      ], 16);
+      const listId = `ec-partners-${e.key.replace(/[^a-zA-Z0-9가-힣_-]/g, '_')}`;
+      const datalist = partnerCandidates.length
+        ? `<datalist id="${escHtml(listId)}">${partnerCandidates.map(n => `<option value="${escHtml(n)}"></option>`).join('')}</datalist>`
+        : '';
+      const partnerInput = (nameAttr, val, ph = '') => `<input class="ext-app-input" type="text" name="${nameAttr}" value="${escHtml(val ?? '')}"${datalist ? ` list="${escHtml(listId)}"` : ''}${ph ? ` placeholder="${escHtml(ph)}"` : ''}>`;
+      const evRows = rec.events.map((ev, idx) => `<div class="ec-box" style="margin-top:8px">
+          <div class="ec-box-label"><span>기록 #${idx + 1} (T${ev.turnIdx})</span><span class="ec-spacer"></span><label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" name="f_ev_${idx}_del"> 삭제</label></div>
+          <div class="ec-form-grid" style="margin-top:6px">
+            ${formField('상대', partnerInput(`f_ev_${idx}_partner`, ev.partner || '', pName || '상대 이름'))}
+            ${formField('일시', inputCtl(`f_ev_${idx}_time`, ev.time || '', '예: 2026-12-08 밤'))}
+            ${formField('장소', inputCtl(`f_ev_${idx}_loc`, (ev.locs && ev.locs.length ? ev.locs.join(', ') : ev.loc) || '', '장소'))}
+            ${formField('체위', inputCtl(`f_ev_${idx}_positions`, ensureArray(ev.positions).join(', '), '쉼표로 구분'))}
+            ${formField('피임', inputCtl(`f_ev_${idx}_barrier`, ev.barrier || '', '예: 피임 안 함 / 콘돔'))}
+          </div>
+        </div>`).join('');
+      return `<div class="ec-form" data-ext-form="sex-history" style="margin-top:10px">
+        ${datalist}
+        <div class="ec-sub-h">첫 경험 기록</div>
+        <div class="ec-form-grid" style="margin-top:6px">
+          ${formField('첫 경험 상대', partnerInput('f_fe_partner', fe.partner || '', pName || '상대 이름'))}
+          ${formField('첫 경험 일시', inputCtl('f_fe_time', fe.time || '', '예: 2026-12-08 밤'))}
+          ${formField('첫 경험 장소', inputCtl('f_fe_loc', fe.loc || '', '장소'))}
+        </div>
+        <div class="ec-checks" style="margin-top:6px"><label><input type="checkbox" name="f_fe_narrated"${fe.narrated ? ' checked' : ''}> 서사상 첫 경험 표시</label></div>
+        <div class="ec-sub-h" style="margin-top:10px;display:flex;align-items:center;justify-content:space-between"><span>성관계 기록 (${rec.events.length}건)</span><button type="button" class="ext-app-btn" data-ext-action="ec-sex-history-add" data-key="${escHtml(e.key)}">＋ 기록 추가</button></div>
+        ${evRows || '<div class="ec-muted" style="margin-top:4px">개별 기록이 없습니다. ＋ 기록 추가로 직접 등록할 수 있습니다.</div>'}
+        <div class="ec-sub-h" style="margin-top:10px">이전 누적 보정 (선택)</div>
+        <div class="ec-form-grid" style="margin-top:6px">
+          ${formField('추가 성관계 수', inputCtl('f_base_encounters', rec.base.encounters, '0', 'number'))}
+          ${formField('추가 질내사정', inputCtl('f_base_internal', rec.base.internal, '0', 'number'))}
+          ${formField('추가 질외사정', inputCtl('f_base_external', rec.base.external, '0', 'number'))}
+          ${formField('추가 콘돔 사정', inputCtl('f_base_condom', rec.base.condom, '0', 'number'))}
+          ${formField('추가 누적 ml', inputCtl('f_base_ml', rec.base.ml, '0', 'number'))}
+        </div>
+        <div class="ec-form-actions" style="margin-top:10px">
+          <button type="button" class="ext-app-btn" data-ext-action="ec-sex-history-reset" data-key="${escHtml(e.key)}">↺ 이력 초기화</button>
+          <span class="ec-spacer"></span>
+          <button type="button" class="ext-app-btn" data-ext-action="ec-cancel">취소</button>
+          <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-sex-history-save" data-key="${escHtml(e.key)}" data-ev-count="${rec.events.length}">저장</button>
+        </div>
+      </div>`;
+    };
     const gaugesView = (st, edits, e, ignored, cards, persona = null) => {
       const name = e.name;
       const isUser = isPersonaKey(e.key, persona);
@@ -9794,17 +10071,24 @@
 
       // 2. 친밀 · 정사
       const genderCtl = `<select class="ext-app-select" style="width:auto;padding:3px 8px;font-size:11.5px" data-ext-change="ec-gauge-set" data-kind="intimacy" data-key="${escHtml(e.key)}" data-field="gender" aria-label="성별">${GENDER_OPTIONS.map(([val, lbl]) => `<option value="${escHtml(val)}"${gender === val ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select>`;
-      const intimacyReadings = readRows(mine(r.intimacy));
+      const sexRec = readerGaugeOf(st, 'sexHistory', name);
+      const sexEditBtn = ui.editing === `sexHistory:${e.key}` ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="sexHistory:${escHtml(e.key)}">✎ 성경험 편집</button>`;
+      const sexFormBlock = ui.editing === `sexHistory:${e.key}` ? sexHistoryFormHtml(e, sexRec, st, persona) : '';
+      const myIntimacyRows = mine(r.intimacy);
+      const hasSexRow = myIntimacyRows.some(it => String(it.title || '').includes('성경험 이력'));
+      const extraSexItem = (!hasSexRow && sexRec) ? sexHistoryFindingOf(name, sexRec, rs.lastTime || '') : null;
+      const intimacyReadings = readRows(extraSexItem ? [extraSexItem, ...myIntimacyRows] : myIntimacyRows);
       const intimacyCard = ig
-        ? `<div class="ext-app-card"><div class="ec-h">💕 친밀 · 정사<span class="ec-h-act">${genderCtl}</span></div>
+        ? `<div class="ext-app-card"><div class="ec-h">💕 친밀 · 정사<span class="ec-h-act">${sexEditBtn}${genderCtl}</span></div>
           ${intimacyGaugesBlock(e, ig, true, persona)}
           ${!gender ? '<div class="ec-hint">성별을 선택하면 여성(윤활·오호고에) / 남성(사정) 전용 게이지로 구분됩니다.</div>' : ''}
           <div class="ec-form-grid" style="margin-top:8px">
             <label class="ec-field ec-form"><span class="ec-muted">체위 (${INTIMACY_POSITIONS.length}종)</span><select class="ext-app-select" data-ext-change="ec-gauge-set" data-kind="intimacy" data-key="${escHtml(e.key)}" data-field="position"><option value="">—</option>${INTIMACY_POSITIONS.map(([lbl]) => `<option value="${escHtml(lbl)}"${ig.position === lbl ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select></label>
             <label class="ec-field ec-form"><span class="ec-muted">피임${ig.barrier?.inferred ? ' (자동 추정)' : ''}</span><select class="ext-app-select" data-ext-change="ec-gauge-set" data-kind="intimacy" data-key="${escHtml(e.key)}" data-field="barrier"><option value="">—</option>${Object.entries(BODY_STATE_CONTRACEPTION).map(([k, spec]) => `<option value="${k}"${ig.barrier?.state === k ? ' selected' : ''}>${escHtml(spec.label)}</option>`).join('')}</select></label>
           </div>
+          ${sexFormBlock}
           ${intimacyReadings}</div>`
-        : `<div class="ext-app-card"><div class="ec-h">💕 친밀 · 정사<span class="ec-h-act">${genderCtl}</span></div><div class="ec-muted">친밀 장면 기록이 없습니다.</div><div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-gauge-create" data-kind="intimacy" data-key="${escHtml(e.key)}">게이지 만들기</button></div>${intimacyReadings}</div>`;
+        : `<div class="ext-app-card"><div class="ec-h">💕 친밀 · 정사<span class="ec-h-act">${sexEditBtn}${genderCtl}</span></div><div class="ec-muted">친밀 장면 기록이 없습니다.</div><div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-gauge-create" data-kind="intimacy" data-key="${escHtml(e.key)}">게이지 만들기</button></div>${sexFormBlock}${intimacyReadings}</div>`;
 
       // 3. 연애 · 주인공과의 관계 + 다른 인물 요약
       const relItems = isUser ? ensureArray(r.relsim) : ensureArray(r.relsim).filter(it => pg?.pairKey && it.pair === pg.pairKey);
@@ -10259,6 +10543,92 @@
           });
           ui.editing = '';
           return { ok: true, toast: '🩺 몸 상태를 저장했습니다.' };
+        }
+        case 'ec-sex-history-add': {
+          const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId)]);
+          await mutateEdits(scopeId, (st, ed) => {
+            const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
+            const cur = normalizeSexRecord(readerGaugeOf(st, 'sexHistory', targetName) || {}, targetName);
+            const tIdx = Math.max(0, Number(st.meta.lastTurnIdx || 0));
+            const defPartner = !isPersonaKey(targetName, persona) && persona?.name ? textOf(persona.name) : '';
+            const defTime = textOf(st.reader?.lastTime || '');
+            const nextEv = {
+              id: `${targetName.toLowerCase()}:manual:${Date.now()}`,
+              turnIdx: tIdx,
+              endTurn: tIdx,
+              time: defTime,
+              endTime: defTime,
+              loc: '',
+              locs: [],
+              partner: defPartner,
+              partnerKey: defPartner ? entityKey(defPartner) : '',
+              positions: [],
+              barrier: '',
+              summary: '',
+              ejacs: []
+            };
+            const events = [...cur.events, nextEv];
+            const firstExperience = cur.firstExperience || (defPartner || defTime ? { partner: defPartner, turnIdx: tIdx, time: defTime, loc: '', narrated: false } : null);
+            timelineOp(st, ed, { kind: 'sexHistory', key, name: targetName, patch: { reset: false, events, firstExperience, base: cur.base } }, tIdx, loreEntries, cards, persona);
+          });
+          ui.editing = `sexHistory:${key}`;
+          return { ok: true, toast: '＋ 성경험 기록을 추가했습니다.' };
+        }
+        case 'ec-sex-history-save': {
+          const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId)]);
+          await mutateEdits(scopeId, (st, ed) => {
+            const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
+            const cur = normalizeSexRecord(readerGaugeOf(st, 'sexHistory', targetName) || {}, targetName);
+            const evCount = Math.max(0, Number(payload.evCount ?? cur.events.length));
+            const events = [];
+            for (let i = 0; i < Math.min(evCount, cur.events.length); i += 1) {
+              if (payload[`f_ev_${i}_del`] === true || payload[`f_ev_${i}_del`] === 'true') continue;
+              const prevEv = cur.events[i];
+              const partner = textOf(payload[`f_ev_${i}_partner`] ?? prevEv.partner ?? '');
+              const time = textOf(payload[`f_ev_${i}_time`] ?? prevEv.time ?? '');
+              const locList = listOf(payload[`f_ev_${i}_loc`] ?? '');
+              const posList = listOf(payload[`f_ev_${i}_positions`] ?? '');
+              const barrier = textOf(payload[`f_ev_${i}_barrier`] ?? prevEv.barrier ?? '');
+              events.push({
+                ...prevEv,
+                partner,
+                partnerKey: partner ? entityKey(partner) : '',
+                time,
+                endTime: time || prevEv.endTime || '',
+                loc: locList[0] || '',
+                locs: locList.slice(0, 3),
+                positions: posList.slice(0, 4),
+                barrier
+              });
+            }
+            const fePartner = textOf(payload.f_fe_partner || '');
+            const feTime = textOf(payload.f_fe_time || '');
+            const feLoc = textOf(payload.f_fe_loc || '');
+            const feNarrated = payload.f_fe_narrated === true || payload.f_fe_narrated === 'true';
+            const firstExperience = (fePartner || feTime || feLoc || feNarrated)
+              ? { partner: fePartner, turnIdx: cur.firstExperience?.turnIdx ?? (events[0]?.turnIdx ?? st.meta.lastTurnIdx), time: feTime, loc: feLoc, narrated: feNarrated }
+              : null;
+            const base = {
+              encounters: Number(payload.f_base_encounters ?? cur.base.encounters ?? 0),
+              internal: Number(payload.f_base_internal ?? cur.base.internal ?? 0),
+              external: Number(payload.f_base_external ?? cur.base.external ?? 0),
+              condom: Number(payload.f_base_condom ?? cur.base.condom ?? 0),
+              unspecified: cur.base.unspecified ?? 0,
+              ml: Number(payload.f_base_ml ?? cur.base.ml ?? 0)
+            };
+            timelineOp(st, ed, { kind: 'sexHistory', key, name: targetName, patch: { reset: false, firstExperience, events, base } }, st.meta.lastTurnIdx, loreEntries, cards, persona);
+          });
+          ui.editing = '';
+          return { ok: true, toast: '💕 성경험 이력을 저장했습니다.' };
+        }
+        case 'ec-sex-history-reset': {
+          const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId)]);
+          await mutateEdits(scopeId, (st, ed) => {
+            const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
+            timelineOp(st, ed, { kind: 'sexHistory', key, name: targetName, patch: { reset: true } }, st.meta.lastTurnIdx, loreEntries, cards, persona);
+          });
+          ui.editing = '';
+          return { ok: true, toast: '↺ 성경험 이력을 초기화했습니다.' };
         }
         case 'ec-world-status': {
           const status = String(payload.status || '');
