@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LIBRA World Manager</title>
+<meta name="claude:search" content="RisuAI용 장기기억 플랫폼 LIBRA World Manager의 소개 페이지입니다. 대화가 턴 카드와 에피소드 책으로 서고에 쌓이고 저울에 달려 다시 회상되는 과정을 그림으로 보여 주고, 인물·서사·세계관 3대 확장과 일곱 가지 선택 확장, 설치 방법과 확장 SDK를 소개합니다. 자정빛 잉크 바탕에 금박을 입힌 서고 분위기의 제품 랜딩 페이지입니다.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@600;700&display=swap">
+<style>
+/* VOICE occasion, hushed and elegant: a product page for people who keep long stories
+   IDEA LIBRA's own "Midnight Archive": a night reading room where every turn is filed, bound and weighed
+   PICTURE the memory pipeline drawn as an archive table: talk, index cards, bound episodes, the Libra scale
+   COLOUR Midnight Ink ground, Libra Gold as the one accent, Vellum paper, Leather and Oxblood, Lapis for info
+   TYPE Noto Serif KR for titles and the wordmark, Pretendard for everything else
+   LAYOUT title and lead across the top, the archive table full width beneath; phones stack title, picture, actions */
+:root{color-scheme:dark;--bg:#0a0c11;--panel:#11141b;--panel2:#161a23;--raise:#1b202b;--line:#232836;--line2:#2e3545;--ink:#e8eaf0;--muted:#a3abbb;--dim:#8a93a7;--gold:#d9b26a;--gold2:#c3974a;--gold3:#f0d397;--onGold:#1b1408;--blue:#86a3ff;--ok:#49d29b;--warn:#f1c25b;--bad:#f37c7c;--leather:#1c1410;--sepia:#2b2118;--vellum:#f5eedc;--ox:#a82b33;--sans:'Pretendard Variable',Pretendard,-apple-system,BlinkMacSystemFont,system-ui,'Apple SD Gothic Neo','Malgun Gothic','Noto Sans KR','Segoe UI',sans-serif;--serif:'Noto Serif KR','Nanum Myeongjo',AppleMyungjo,Batang,Georgia,serif;--mono:ui-monospace,'SF Mono','Cascadia Code',D2Coding,Menlo,Consolas,monospace}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:76px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.65 var(--sans);word-break:keep-all;overflow-wrap:break-word;overflow-x:clip;-webkit-font-smoothing:antialiased}
+a{color:inherit}
+img,svg{max-width:100%}
+:focus-visible{outline:2px solid var(--gold);outline-offset:3px;border-radius:6px}
+.wrap{max-width:1240px;margin:0 auto}
+.band{padding-block:clamp(40px,6vw,96px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+h1,h2,h3{margin:0;font-family:var(--serif);font-weight:700;letter-spacing:-.02em;line-height:1.18;text-wrap:balance}
+h2{font-size:clamp(28px,3.4vw,40px)}
+h3{font-size:20px;line-height:1.3}
+p{margin:0}
+.lead{color:var(--muted);font-size:17px;max-width:36em}
+.sec-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px 48px;align-items:end;margin-bottom:clamp(28px,4vw,48px)}
+/* nav */
+.nav{position:sticky;top:0;z-index:20;background:rgba(10,12,17,.86);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.nav .wrap{display:flex;align-items:center;gap:20px;padding:12px max(5vw,16px);max-width:none}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;flex:none}
+.mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:linear-gradient(145deg,var(--gold3),var(--gold2));box-shadow:0 6px 18px rgba(217,178,106,.22)}
+.brand b{font-family:var(--serif);font-size:19px;letter-spacing:.06em;color:var(--gold3)}
+.links{display:flex;gap:4px;margin-left:auto;overflow-x:auto;scrollbar-width:none}
+.links a{flex:none;text-decoration:none;color:var(--muted);font-size:15px;padding:10px 12px;border-radius:9px}
+.links a:hover{color:var(--ink);background:var(--panel2)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:46px;padding:0 20px;border-radius:12px;border:1px solid var(--line2);background:var(--panel2);color:var(--ink);font:600 15.5px var(--sans);text-decoration:none;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,transform .15s}
+.btn:hover{background:var(--raise);border-color:#3b4356}
+.btn.gold{background:linear-gradient(180deg,#e6c27e,#c99c4f);border-color:transparent;color:var(--onGold);font-weight:700}
+.btn.gold:hover{filter:brightness(1.06);transform:translateY(-1px)}
+.btn.sm{min-height:40px;padding:0 14px;font-size:14px}
+.nav .btn{flex:none;margin-left:auto}
+.links+.btn{margin-left:0}
+/* hero */
+.hero{background:radial-gradient(1100px 560px at 6% -14%,rgba(217,178,106,.14),transparent 62%),radial-gradient(900px 520px at 104% 110%,rgba(134,163,255,.11),transparent 60%),var(--bg);padding-bottom:clamp(40px,5vw,72px)}
+.hero-top{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:24px 56px;align-items:end}
+.hero h1{font-size:clamp(36px,5.2vw,60px);line-height:1.08}
+.hero h1 span{display:block;color:var(--gold3)}
+.hero .lead{margin-bottom:22px}
+.cta{display:flex;flex-wrap:wrap;gap:10px}
+.ver{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:16px;color:var(--dim);font-size:14px}
+.ver b{color:var(--muted);font-weight:600}
+/* archive table (picture) */
+.table{position:relative;margin-top:clamp(32px,4vw,52px);border:1px solid rgba(217,178,106,.28);border-radius:22px;background:linear-gradient(180deg,#141018 0%,#17120f 100%);overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+.shelf{position:absolute;inset:auto 0 0 0;height:120px;opacity:.55;pointer-events:none}
+.stations{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;padding:clamp(22px,3vw,40px) clamp(14px,2vw,28px) 132px}
+.thread{position:absolute;left:12.5%;right:12.5%;top:calc(clamp(22px,3vw,40px) + 84px);height:2px;background:linear-gradient(90deg,rgba(217,178,106,.15),rgba(217,178,106,.7),rgba(217,178,106,.15))}
+.token{position:absolute;top:-6px;left:0;width:18px;height:14px;border-radius:3px;background:var(--vellum);box-shadow:0 0 0 1px var(--gold),0 0 14px rgba(240,211,151,.7);animation:travel 7s cubic-bezier(.6,.05,.35,1) infinite}
+@keyframes travel{0%{left:0;opacity:0}6%{opacity:1}88%{opacity:1}100%{left:calc(100% - 18px);opacity:0}}
+.st{position:relative;display:grid;justify-items:center;text-align:center;padding:0 10px}
+.st svg{width:min(100%,190px);height:168px;display:block}
+.st b{display:block;margin-top:10px;font-size:17px;font-weight:700}
+.st small{display:block;margin-top:4px;color:var(--muted);font-size:14.5px;line-height:1.5;max-width:17em}
+.tag{display:inline-block;margin-top:10px;padding:2px 9px;border-radius:999px;font:600 12.5px var(--sans);color:var(--gold);border:1px solid rgba(217,178,106,.4);background:rgba(217,178,106,.08)}
+/* memory section */
+.mem{background:var(--panel);border-block:1px solid var(--line)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,4vw,64px);align-items:start}
+.prompt{display:grid;gap:8px;padding:22px;border-radius:18px;background:var(--bg);border:1px solid var(--line)}
+.row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center;padding:12px 14px;border-radius:12px;background:var(--panel2);border:1px solid var(--line)}
+.row i{font-style:normal;font:600 13px var(--mono);color:var(--dim);white-space:nowrap}
+.row span{font-size:15px;color:var(--muted)}
+.row.arc{background:linear-gradient(90deg,rgba(217,178,106,.16),rgba(217,178,106,.04));border-color:rgba(217,178,106,.45)}
+.row.live{background:linear-gradient(90deg,rgba(134,163,255,.16),rgba(134,163,255,.04));border-color:rgba(134,163,255,.45)}
+.row.arc i{color:var(--gold3)}.row.live i{color:var(--blue)}
+.row.arc span,.row.live span{color:var(--ink)}
+.row.chat{background:transparent;border-style:dashed}
+.cap{margin-top:12px;color:var(--dim);font-size:14px}
+.facts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 32px}
+.fact{padding:18px 0;border-top:1px solid var(--line)}
+.fact b{display:block;font-size:16.5px;margin-bottom:4px}
+.fact p{color:var(--muted);font-size:15.5px}
+/* cores */
+.cores{display:grid;gap:22px}
+.vol{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:clamp(20px,3vw,44px);align-items:center;padding:clamp(20px,3vw,36px);border-radius:22px;background:linear-gradient(135deg,#17120f,#11141b 60%);border:1px solid var(--line);border-left:3px solid var(--ox)}
+.vol-h{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.ico{flex:none;width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:rgba(217,178,106,.1);border:1px solid rgba(217,178,106,.35);color:var(--gold3)}
+.ico svg{width:24px;height:24px}
+.vol-h small{display:block;color:var(--dim);font:600 13px var(--mono)}
+.vol p.lead{font-size:16px}
+.vol ul{margin:14px 0 0;padding:0;list-style:none;display:grid;gap:8px}
+.vol li{position:relative;padding-left:18px;font-size:15.5px;color:var(--muted)}
+.vol li::before{content:"";position:absolute;left:2px;top:.62em;width:6px;height:6px;border-radius:2px;transform:rotate(45deg);background:var(--gold)}
+.vol li b{color:var(--ink);font-weight:600}
+.mock{border-radius:16px;background:var(--bg);border:1px solid var(--line2);overflow:hidden;font-size:14.5px}
+.mock-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--panel)}
+.mock-bar b{font-family:var(--serif);font-size:15px}
+.mock-bar span{color:var(--dim);font-size:13px}
+.mock-body{padding:14px;display:grid;gap:10px}
+.kv{display:grid;grid-template-columns:7.2em minmax(0,1fr);gap:4px 12px}
+.kv dt{color:var(--dim);font-size:13.5px}
+.kv dd{margin:0;color:var(--ink)}
+.pill{display:inline-block;padding:1px 9px;margin:2px 4px 2px 0;border-radius:999px;font-size:13px;border:1px solid var(--line2);color:var(--muted);white-space:nowrap}
+.pill.g{color:var(--gold3);border-color:rgba(217,178,106,.45);background:rgba(217,178,106,.08)}
+.pill.b{color:var(--blue);border-color:rgba(134,163,255,.4);background:rgba(134,163,255,.08)}
+.meter{display:grid;grid-template-columns:5.6em minmax(0,1fr) 2.4em;gap:10px;align-items:center;font-size:13.5px;color:var(--muted)}
+.meter>div{height:8px;border-radius:9px;background:var(--panel2);overflow:hidden}
+.meter>div>i{display:block;height:100%;border-radius:9px;background:linear-gradient(90deg,var(--gold2),var(--gold3))}
+.meter.warn>div>i{background:linear-gradient(90deg,#c98d2b,var(--warn))}
+.meter em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;color:var(--ink)}
+.board{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.cell{padding:12px;border-radius:12px;background:var(--panel);border:1px solid var(--line)}
+.cell h4{margin:0 0 6px;font-size:13.5px;color:var(--gold);font-weight:700}
+.cell p{font-size:14.5px;color:var(--ink);line-height:1.5}
+.cell .acts{display:flex;gap:6px;margin-top:8px}
+.cell .acts span{font-size:12.5px;padding:2px 8px;border-radius:7px;border:1px solid var(--line2);color:var(--muted)}
+.note{margin-top:18px;color:var(--dim);font-size:13.5px}
+/* extensions */
+.ext{background:linear-gradient(180deg,var(--bg),#0d0f15)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,272px),1fr));gap:14px}
+.card{display:grid;grid-template-rows:auto 1fr auto;gap:10px;padding:20px;border-radius:16px;background:var(--panel);border:1px solid var(--line);transition:border-color .15s,transform .15s}
+.card:hover{border-color:var(--line2);transform:translateY(-2px)}
+.card-h{display:flex;align-items:center;gap:12px}
+.card-h .ico{width:38px;height:38px;border-radius:10px}
+.card-h .ico svg{width:20px;height:20px}
+.card h3{font-family:var(--sans);font-size:17px;font-weight:700;letter-spacing:-.01em}
+.card p{color:var(--muted);font-size:15px;line-height:1.6}
+.card footer{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;padding-top:10px;border-top:1px solid var(--line);color:var(--dim);font:13px var(--mono)}
+/* start */
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;counter-reset:s;border-top:1px solid rgba(217,178,106,.35)}
+.step{position:relative;padding:26px 22px 0 0}
+.step::before{counter-increment:s;content:counter(s);position:absolute;top:-15px;left:0;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--bg);border:1px solid var(--gold);color:var(--gold3);font:700 14px var(--serif)}
+.step b{display:block;font-size:17px;margin:6px 0 6px}
+.step p{color:var(--muted);font-size:15px}
+.extra{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:clamp(32px,4vw,48px)}
+.extra div{padding:18px 20px;border-radius:14px;background:var(--panel);border:1px solid var(--line)}
+.extra b{display:block;margin-bottom:4px}
+.extra p{color:var(--muted);font-size:15px}
+.provs{display:flex;flex-wrap:wrap;gap:6px;margin-top:22px}
+.provs span{padding:4px 11px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--muted);font-size:13.5px;white-space:nowrap}
+.provs span.k{color:var(--gold3);border-color:rgba(217,178,106,.45)}
+/* build */
+.build{background:var(--panel);border-top:1px solid var(--line)}
+.code{position:relative;border-radius:16px;background:#07090d;border:1px solid var(--line2);overflow:hidden}
+.code-h{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 8px 8px 16px;border-bottom:1px solid var(--line);color:var(--dim);font:13px var(--mono)}
+pre{margin:0;padding:16px 18px;overflow-x:auto;font:13.5px/1.65 var(--mono);color:#cfd5e2}
+pre .k{color:var(--gold3)}pre .s{color:#9fd6b5}pre .c{color:#6f7890}
+.caps{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 16px;margin-top:20px;font-size:15px}
+.caps code{font:13px var(--mono);color:var(--gold3);white-space:nowrap}
+.caps span{color:var(--muted)}
+/* closing */
+.close{text-align:center;background:radial-gradient(800px 380px at 50% 0%,rgba(217,178,106,.16),transparent 70%),var(--bg)}
+.close h2{font-size:clamp(30px,4vw,46px);margin:18px auto 14px;max-width:16em}
+.close .lead{margin:0 auto 26px}
+.close .cta{justify-content:center}
+.url{display:flex;align-items:center;gap:8px;max-width:760px;margin:22px auto 0;padding:6px 6px 6px 16px;border-radius:12px;background:var(--panel);border:1px solid var(--line2);text-align:left}
+.url code{flex:1;font:13px var(--mono);color:var(--muted);overflow-wrap:anywhere}
+footer.foot{border-top:1px solid var(--line);color:var(--dim);font-size:14px}
+.foot .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center;justify-content:space-between}
+.foot nav{display:flex;flex-wrap:wrap;gap:6px 18px}
+.foot a{color:var(--muted)}
+.foot p{max-width:46em}
+@media(max-width:980px){.hero-top,.sec-head,.two,.vol{grid-template-columns:minmax(0,1fr)}.steps{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:34px}.extra{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){.links{display:none}.stations{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:28px}.thread{display:none}.facts{grid-template-columns:minmax(0,1fr)}.board{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){body{font-size:16px}.nav .btn{min-height:40px;padding:0 12px;font-size:14px}.stations{padding-bottom:112px}.st svg{height:132px}.steps{grid-template-columns:minmax(0,1fr)}.step{padding-right:0}.cta .btn{flex:1 1 auto}.kv{grid-template-columns:6em minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){.token{animation:none;display:none}html{scroll-behavior:auto}.card,.btn{transition:none}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-person" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9" cy="8" r="3.4"/><path d="M2.8 19.5c.8-3.4 3.3-5.3 6.2-5.3s5.4 1.9 6.2 5.3"/><circle cx="17" cy="9" r="2.6"/><path d="M16 14.3c2.6-.2 4.6 1.5 5.2 4.6"/></g></symbol>
+    <symbol id="i-quill" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 3.5C12 4.5 7.5 9.5 6 17l-1.5 3.5"/><path d="M20 3.5c-.5 6-4 10.5-11 12.5"/><path d="M9.5 11.5l4 .5M8 14.5l3.5.3"/></g></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5s-1.2 6.1-3.8 8.5c-2.6-2.4-3.8-5.2-3.8-8.5s1.2-6.1 3.8-8.5z"/></g></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.3 0 1.8-1 1.3-2-.6-1.2.2-2.5 1.6-2.5h2.2c2 0 3.4-1.5 3.4-3.6C20.5 7.3 16.7 3.5 12 3.5z"/><circle cx="7.6" cy="11" r="1.2" fill="currentColor"/><circle cx="10.5" cy="7.4" r="1.2" fill="currentColor"/><circle cx="15.2" cy="7.8" r="1.2" fill="currentColor"/></g></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 5.5h11a2 2 0 0 1 2 2V13a2 2 0 0 1-2 2H9l-4 3v-3H4a2 2 0 0 1-2-2V7.5a2 2 0 0 1 2-2z"/><path d="M17 9h3a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-1v2.5L15.5 18H12"/></g></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/><path d="M8.8 12.2l2.2 2.2 4.3-4.6"/></g></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M15.5 4.5l4 4L9 19H5v-4z"/><path d="M13 7l4 4M4 22h16"/></g></symbol>
+    <symbol id="i-id" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><circle cx="8.5" cy="11" r="2.2"/><path d="M5.2 16c.6-1.6 1.8-2.4 3.3-2.4s2.7.8 3.3 2.4M14.5 10h4M14.5 13.5h3"/></g></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M5 4.5h11.5a2 2 0 0 1 2 2V20H7a2 2 0 0 1-2-2z"/><path d="M5 18a2 2 0 0 1 2-2h11.5M9 8.5h6M9 11.5h4"/><path d="M12 20v2.5l-1.5-1-1.5 1V20"/></g></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7"/></g></symbol>
+    <symbol id="i-scale" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v17M7 20h10M4 7h16"/><path d="M4 7l-2.5 6h5zM20 7l-2.5 6h5z"/></g></symbol>
+  </defs>
+</svg>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="LIBRA 처음으로"><span class="mark"><svg width="20" height="20" style="color:#1b1408"><use href="#i-scale"/></svg></span><b>LIBRA</b></a>
+    <nav class="links" aria-label="페이지 목차">
+      <a href="#memory">장기기억</a><a href="#cores">3대 확장</a><a href="#extensions">선택 확장</a><a href="#start">시작하기</a><a href="#build">확장 만들기</a>
+    </nav>
+    <a class="btn gold sm" href="https://github.com/rusinus12-droid/LIBRA_World_Manager">설치하기</a>
+  </div>
+</header>
+
+<main id="top">
+<section class="band hero">
+  <div class="wrap">
+    <div class="hero-top">
+      <h1>백 턴 전의 약속도<span>인물은 기억합니다</span></h1>
+      <div>
+        <p class="lead">LIBRA World Manager는 RisuAI를 위한 장기기억 플랫폼입니다. 모든 턴을 카드로 정리해 서고에 꽂아 두고, 지금 장면에 필요한 기억만 저울에 달아 다시 꺼내 씁니다. 그 위에서 인물·서사·세계관 확장이 이야기의 연속성을 지킵니다.</p>
+        <div class="cta">
+          <a class="btn gold" href="#start">3분 만에 시작하기</a>
+          <a class="btn" href="#memory">기억이 쌓이는 방식</a>
+        </div>
+        <div class="ver"><span>본체 <b>v4.4.0</b></span><span>RisuAI <b>@api 3.0</b></span><span>AI 공급자 <b>23곳</b></span><span>확장 <b>10종</b></span></div>
+      </div>
+    </div>
+
+    <div class="table" role="img" aria-label="대화가 턴 카드로 정리되고, 에피소드 책으로 묶여 서고에 꽂힌 뒤, 저울에 달려 다음 응답에 회상되는 흐름">
+      <svg class="shelf" id="shelf" viewBox="0 0 1200 120" preserveAspectRatio="xMidYMax slice" aria-hidden="true"></svg>
+      <div class="stations">
+        <div class="thread" aria-hidden="true"><span class="token"></span></div>
+        <div class="st">
+          <svg viewBox="0 0 190 168" aria-hidden="true">
+            <ellipse cx="95" cy="150" rx="70" ry="8" fill="#000" opacity=".35"/>
+            <path d="M28 30h96a14 14 0 0 1 14 14v34a14 14 0 0 1-14 14H64l-22 18V92H28a14 14 0 0 1-14-14V44a14 14 0 0 1 14-14z" fill="#1b202b" stroke="#3b4356"/>
+            <path d="M30 31h92" stroke="#4a5368" stroke-width="2" stroke-linecap="round"/>
+            <g stroke="#7c859a" stroke-width="5" stroke-linecap="round"><path d="M34 52h72"/><path d="M34 68h48"/></g>
+            <path d="M70 76h90a14 14 0 0 1 14 14v28a14 14 0 0 1-14 14h-6v16l-20-16H70a14 14 0 0 1-14-14V90a14 14 0 0 1 14-14z" fill="#2b2118" stroke="#d9b26a" stroke-opacity=".7"/>
+            <path d="M72 77h86" stroke="#f0d397" stroke-opacity=".5" stroke-width="2" stroke-linecap="round"/>
+            <g stroke="#d9b26a" stroke-width="5" stroke-linecap="round" opacity=".85"><path d="M76 97h76"/><path d="M76 113h52"/></g>
+          </svg>
+          <b>매 턴의 대화</b>
+          <small>응답이 끝나면 백그라운드에서 읽습니다. 채팅은 멈추지 않습니다.</small>
+        </div>
+        <div class="st">
+          <svg viewBox="0 0 190 168" aria-hidden="true">
+            <ellipse cx="95" cy="150" rx="66" ry="8" fill="#000" opacity=".35"/>
+            <g transform="rotate(-9 95 90)"><rect x="34" y="46" width="122" height="86" rx="6" fill="#d8cfb8"/></g>
+            <g transform="rotate(-3 95 90)"><rect x="34" y="44" width="122" height="86" rx="6" fill="#e7dfc9"/></g>
+            <g transform="rotate(4 95 90)">
+              <rect x="34" y="40" width="122" height="86" rx="6" fill="#f5eedc"/>
+              <rect x="34" y="40" width="122" height="5" rx="2" fill="#fff9ea"/>
+              <rect x="122" y="30" width="28" height="14" rx="3" fill="#f5eedc"/>
+              <path d="M44 58h102" stroke="#a82b33" stroke-width="2"/>
+              <g stroke="#6b5a45" stroke-width="4" stroke-linecap="round" opacity=".75"><path d="M46 74h60"/><path d="M46 88h86"/><path d="M46 102h44"/><path d="M46 116h70"/></g>
+              <circle cx="134" cy="106" r="9" fill="none" stroke="#c3974a" stroke-width="2"/>
+            </g>
+          </svg>
+          <b>L0 턴 요약</b>
+          <small>장소·시간·인물·사건과 약속을 한 장의 카드로 남깁니다.</small>
+          <span class="tag">DB-Direct 동기화</span>
+        </div>
+        <div class="st">
+          <svg viewBox="0 0 190 168" aria-hidden="true">
+            <ellipse cx="95" cy="150" rx="74" ry="8" fill="#000" opacity=".35"/>
+            <rect x="22" y="146" width="146" height="6" rx="2" fill="#3a2a1c"/>
+            <g id="bk"><rect x="40" y="40" width="30" height="106" rx="3" fill="#3a2418"/><rect x="40" y="40" width="7" height="106" fill="#4b3020"/><g fill="#d9b26a"><rect x="40" y="56" width="30" height="3"/><rect x="40" y="126" width="30" height="3"/></g><rect x="47" y="72" width="16" height="34" rx="2" fill="#a82b33" opacity=".9"/></g>
+            <g transform="translate(34 -12)"><rect x="40" y="52" width="32" height="106" rx="3" fill="#1e2432"/><rect x="40" y="52" width="7" height="106" fill="#2a3245"/><g fill="#d9b26a"><rect x="40" y="68" width="32" height="3"/><rect x="40" y="138" width="32" height="3"/></g><rect x="48" y="84" width="16" height="30" rx="2" fill="#86a3ff" opacity=".55"/></g>
+            <g transform="rotate(14 136 146)"><rect x="118" y="44" width="28" height="102" rx="3" fill="#5a2a22"/><rect x="118" y="44" width="6" height="102" fill="#6d352b"/><g fill="#d9b26a"><rect x="118" y="60" width="28" height="3"/><rect x="118" y="128" width="28" height="3"/></g></g>
+          </svg>
+          <b>L1 에피소드</b>
+          <small>카드가 쌓이면 한 권의 에피소드로 묶어 흐름째 기억합니다.</small>
+          <span class="tag">에피소드 · 아크 회상</span>
+        </div>
+        <div class="st">
+          <svg viewBox="0 0 190 168" aria-hidden="true">
+            <ellipse cx="95" cy="152" rx="56" ry="7" fill="#000" opacity=".4"/>
+            <path d="M70 150h50l-8-14H78z" fill="#c3974a"/><path d="M78 136h34" stroke="#f0d397" stroke-width="2"/>
+            <rect x="92" y="40" width="6" height="98" fill="#c3974a"/><rect x="92" y="40" width="2" height="98" fill="#f0d397"/>
+            <circle cx="95" cy="36" r="8" fill="#e6c27e"/><circle cx="93" cy="34" r="3" fill="#fff3d6"/>
+            <g transform="rotate(-7 95 46)">
+              <rect x="22" y="44" width="146" height="5" rx="2.5" fill="#d9b26a"/>
+              <g stroke="#c3974a" stroke-width="1.5"><path d="M30 49l-14 46M30 49l14 46"/><path d="M160 49l-14 46M160 49l14 46"/></g>
+              <path d="M10 95h40a20 10 0 0 1-40 0z" fill="#c99c4f"/><path d="M140 95h40a20 10 0 0 1-40 0z" fill="#c99c4f"/>
+              <rect x="20" y="78" width="22" height="16" rx="2" fill="#f5eedc"/><path d="M23 83h15" stroke="#a82b33" stroke-width="1.5"/>
+              <rect x="148" y="70" width="12" height="25" rx="2" fill="#3a2418"/><rect x="161" y="74" width="11" height="21" rx="2" fill="#1e2432"/>
+            </g>
+          </svg>
+          <b>저울질해 회상</b>
+          <small>벡터와 BM25F로 찾고, 예산 안에서 지금 필요한 기억만 넣습니다.</small>
+          <span class="tag">2계층 주입</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band mem" id="memory">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>한 번 쓴 이야기는 서고에 남고, 꺼낼 때는 가볍게</h2>
+      <p class="lead">본체는 장기기억과 AI 연결만 책임집니다. 기록은 RisuAI 데이터베이스에 바로 쌓이고, 응답마다 필요한 기억은 프롬프트의 두 자리에 나뉘어 들어갑니다.</p>
+    </div>
+    <div class="two">
+      <div>
+        <div class="prompt" aria-label="LIBRA가 기억을 넣는 프롬프트의 두 자리">
+          <div class="row"><i>system</i><span>캐릭터 설정과 시스템 지시</span></div>
+          <div class="row arc"><i>Static</i><span>오래 변하지 않는 기억과 인물·세계 기록. 앞자리를 고정해 프롬프트 캐시를 지킵니다.</span></div>
+          <div class="row chat"><i>chat</i><span>지금까지의 대화</span></div>
+          <div class="row live"><i>Live</i><span>이번 장면에 필요한 회상, 현재 상태, 감독 지시</span></div>
+          <div class="row"><i>user</i><span>방금 보낸 메시지</span></div>
+        </div>
+        <p class="cap">확장이 보낸 블록도 본체가 중복을 걸러 예산 안에 배치합니다.</p>
+      </div>
+      <div class="facts">
+        <div class="fact"><b>@기억으로 직접 묻기</b><p>"@기억 그 편지 누가 보냈지?"처럼 물으면 장기기억에서 찾아 답합니다.</p></div>
+        <div class="fact"><b>시간 감각</b><p>이야기 속 날짜를 따라 "사흘 전", "지난달"처럼 경과를 붙여 회상합니다.</p></div>
+        <div class="fact"><b>채팅 분기에도 그대로</b><p>채팅을 복사하거나 갈라도 확장의 저장소가 함께 복제됩니다.</p></div>
+        <div class="fact"><b>네 가지 언어</b><p>턴 요약을 한국어·영어·일본어·중국어 또는 대화와 같은 언어로 씁니다.</p></div>
+        <div class="fact"><b>임베딩은 선택</b><p>벡터 회상이 없어도 키워드 회상으로 동작합니다. 연결하면 더 정확해집니다.</p></div>
+        <div class="fact"><b>예전 기록도 인계</b><p>v3 설정은 자동으로 옮겨지고, ARAYA 저장소도 지우지 않고 이어받습니다.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="cores">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>인물, 서사, 세계. 세 권의 확장이 연속성을 완성합니다</h2>
+      <p class="lead">3대 확장 코어는 처음 시작하기에서 기본으로 선택됩니다. 본체의 턴 요약을 읽어 상태를 만들고, 각자의 전용 화면에서 보고 고칠 수 있습니다.</p>
+    </div>
+    <div class="cores">
+      <article class="vol">
+        <div>
+          <div class="vol-h"><span class="ico"><svg><use href="#i-person"/></svg></span><div><h3>Entity Core</h3><small>libra_entity_core · 2.5.0</small></div></div>
+          <p class="lead">등장인물의 상태·동기·말투·관계를 추적하고, 기억·몸과 수면·세계·친밀·연애·화술의 6대 도메인으로 채팅을 판독합니다.</p>
+          <ul>
+            <li><b>살아 있는 조연</b> 무대 위 인물마다 이번 턴을 이끌 동인(욕망·두려움·상처·가면·유대·집착)을 하나씩 정합니다. 다시 생성해도 같은 동인이 유지됩니다.</li>
+            <li><b>자기 의제</b> 인물은 {{user}}에게 반응만 하지 않고, 자기 다음 수를 갖고 움직입니다.</li>
+            <li><b>이름이 달라도 한 사람</b> 존칭·직함·호격·로마자 표기를 알아보고 같은 인물로 합칩니다.</li>
+            <li><b>직접 고친 값은 남습니다</b> 필드와 관계 게이지를 손으로 고치면 재구축 뒤에도 유지됩니다.</li>
+          </ul>
+        </div>
+        <div class="mock" aria-label="Entity Core 화면 예시">
+          <div class="mock-bar"><b>한서윤</b><span>프로필 · 관계 · 6대 도메인</span></div>
+          <div class="mock-body">
+            <dl class="kv">
+              <dt>동기</dt><dd>사라진 언니의 행방을 밝힌다</dd>
+              <dt>말투</dt><dd>짧게 끊는 반말, 긴장하면 존댓말</dd>
+              <dt>이번 턴 동인</dt><dd><span class="pill g">두려움</span><span class="pill">지난 턴: 유대</span></dd>
+              <dt>자기 의제</dt><dd>편지의 발신인을 먼저 찾아간다</dd>
+              <dt>같은 인물</dt><dd><span class="pill">서윤 씨</span><span class="pill">한 선배</span><span class="pill">Seoyun</span></dd>
+            </dl>
+            <div class="meter"><span>신뢰</span><div><i style="width:62%"></i></div><em>62</em></div>
+            <div class="meter"><span>긴장</span><div><i style="width:78%"></i></div><em>78</em></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="vol">
+        <div>
+          <div class="vol-h"><span class="ico"><svg><use href="#i-quill"/></svg></span><div><h3>Story Author</h3><small>libra_story_author_core · 2.3.0</small></div></div>
+          <p class="lead">작가는 다음 비트를 계획하고, 감독은 이번 응답의 연출을 지시합니다. 갈등은 원인과 함께, 떡밥은 회수될 때까지 기록합니다.</p>
+          <ul>
+            <li><b>한 화면 보드</b> 작가·감독·갈등·떡밥을 나란히 보고, 해결·빼기·다시 열기로 바로 정리합니다.</li>
+            <li><b>조연이 이야기를 민다</b> 다음 비트 중 적어도 하나는 조연 자신의 바람이나 두려움에서 나옵니다.</li>
+            <li><b>이야기의 언어로</b> 계획과 지시를 한국어·일본어·중국어·영어 중 들어온 이야기의 언어로 씁니다.</li>
+            <li><b>AI가 없어도</b> 연결이 실패하면 규칙 기반 계획으로 대신합니다.</li>
+          </ul>
+        </div>
+        <div class="mock" aria-label="Story Author 화면 예시">
+          <div class="mock-bar"><b>스토리 보드</b><span>42턴 · 2막</span></div>
+          <div class="mock-body board">
+            <div class="cell"><h4>작가 · 다음 비트</h4><p>서윤이 편지의 소인을 보고 혼자 역으로 향한다.</p></div>
+            <div class="cell"><h4>감독 · 이번 응답</h4><p>비 내리는 플랫폼. 대사는 짧게, 침묵을 길게.</p></div>
+            <div class="cell"><h4>갈등 · 인과</h4><p>서윤과 조사관의 대립. 원인: 압수된 일기장.</p><div class="acts"><span>✓ 해결</span><span>✕ 빼기</span></div></div>
+            <div class="cell"><h4>떡밥</h4><p>찢긴 기차표 반쪽. 14턴 전에 등장, 아직 회수 전.</p><div class="acts"><span>↺ 다시 열기</span></div></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="vol">
+        <div>
+          <div class="vol-h"><span class="ico"><svg><use href="#i-globe"/></svg></span><div><h3>World Core</h3><small>libra_world_core · 2.4.0</small></div></div>
+          <p class="lead">지역·세계 규칙·환경·세력과 기한 압력을 추적합니다. 지금 장면이 어디서, 언제, 누구와, 무엇에 쫓기고 있는지 상태창 하나로 보여 줍니다.</p>
+          <ul>
+            <li><b>현황 · 지역</b> 장소·시간·함께 있는 인물·환경·가장 급한 기한·톤·최근 흐름과 지역 카드.</li>
+            <li><b>세계 질서</b> 장르와 톤 막대, 기한 압력, 세계 규칙, 세력과 기관 카드를 한 화면에.</li>
+            <li><b>잠긴 문은 잠긴 채로</b> 문, 대기, 타이머 같은 일시적 상태가 세계 규칙으로 굳지 않게 걸러 냅니다.</li>
+          </ul>
+        </div>
+        <div class="mock" aria-label="World Core 화면 예시">
+          <div class="mock-bar"><b>현황</b><span>구 시가지 · 3일째</span></div>
+          <div class="mock-body">
+            <dl class="kv">
+              <dt>장소</dt><dd>구 시가지역 2번 플랫폼</dd>
+              <dt>시간</dt><dd>3일째 밤 11시 40분</dd>
+              <dt>함께 있음</dt><dd>한서윤, 야간 역무원</dd>
+              <dt>환경</dt><dd><span class="pill b">비</span><span class="pill b">정전 직후</span></dd>
+            </dl>
+            <div class="meter warn"><span>막차까지</span><div><i style="width:84%"></i></div><em>20분</em></div>
+            <div class="meter"><span>미스터리</span><div><i style="width:70%"></i></div><em>70</em></div>
+            <div class="meter"><span>로맨스</span><div><i style="width:30%"></i></div><em>30</em></div>
+          </div>
+        </div>
+      </article>
+    </div>
+    <p class="note">오른쪽 화면은 예시입니다. 인물과 장면은 설명을 위해 지어낸 것입니다.</p>
+  </div>
+</section>
+
+<section class="band ext" id="extensions">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>필요한 것만 꽂아 쓰는 일곱 가지 선택 확장</h2>
+      <p class="lead">모두 허브에서 여는 전용 화면이 있습니다. AI를 부르는 확장도 본체의 연결을 빌려 쓰므로 키를 따로 넣을 필요가 없습니다.</p>
+    </div>
+    <div class="cards" id="cards"></div>
+  </div>
+</section>
+
+<section class="band" id="start">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>파일 하나를 추가하면 나머지는 안내가 맡습니다</h2>
+      <p class="lead">RisuAI 플러그인 설정에 본체를 추가하면 처음 시작하기 화면이 한 번 열립니다. 이후에는 설정 메뉴나 채팅 버튼으로 허브를 엽니다.</p>
+    </div>
+    <div class="steps">
+      <div class="step"><b>AI 연결</b><p>공급자와 키, 모델을 넣고 연결을 시험합니다. RisuAI 보조 모델을 고르면 키 없이 바로 씁니다.</p></div>
+      <div class="step"><b>임베딩 연결</b><p>벡터 회상용입니다. 나중에 해도 되니 건너뛰어도 됩니다.</p></div>
+      <div class="step"><b>확장 고르기</b><p>3대 확장 코어는 미리 골라져 있습니다. 선택 확장은 원하는 만큼 더합니다.</p></div>
+      <div class="step"><b>설치하고 시작</b><p>고른 확장을 GitHub에서 받아 등록하고, 본체에 자동으로 연결합니다.</p></div>
+    </div>
+    <div class="provs" id="provs" aria-label="연결할 수 있는 AI 공급자"></div>
+    <div class="extra">
+      <div><b>알아서 최신으로</b><p>모든 파일에 업데이트 주소가 있어 RisuAI의 업데이트 확인으로 갱신되고, 허브가 새 버전을 알려 줍니다.</p></div>
+      <div><b>오프라인에서도</b><p>확장 목록은 GitHub, 마지막 캐시, 본체 내장 목록 순서로 불러옵니다.</p></div>
+      <div><b>키는 본체에만</b><p>확장은 API 키를 받지 않습니다. 선언한 권한으로 본체를 거쳐 호출할 뿐입니다.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band build" id="build">
+  <div class="wrap two">
+    <div>
+      <h2>나만의 확장도 같은 서고 위에</h2>
+      <p class="lead" style="margin-top:14px">LibraLink SDK를 그대로 넣으면 본체의 장기기억, AI 연결, 채팅별 저장소, 전용 화면을 빌려 새 확장을 만들 수 있습니다. 직접 만든 확장의 저작권은 만든 사람에게 있습니다.</p>
+      <div class="caps" id="caps"></div>
+      <p style="margin-top:22px"><a class="btn sm" href="https://github.com/rusinus12-droid/LIBRA_World_Manager/blob/main/docs/EXTENSION_DEV_GUIDE.md">확장 개발 가이드 읽기</a></p>
+    </div>
+    <div class="code">
+      <div class="code-h"><span>my_extension.js</span><button class="btn sm" type="button" data-copy="snippet">복사</button></div>
+<pre id="snippet"><span class="c">//@name my_extension</span>
+<span class="c">//@api 3.0</span>
+<span class="c">//@allowed-ipc libra_world_manager</span>
+
+<span class="k">const</span> manifest = {
+  id: <span class="s">'my.extension'</span>,
+  version: <span class="s">'1.0.0'</span>,
+  capabilities: [<span class="s">'memory:read'</span>, <span class="s">'prompt:live'</span>, <span class="s">'storage:scoped'</span>]
+};
+
+LibraLink.define(manifest, <span class="k">async</span> (sdk) =&gt; ({
+  <span class="k">async</span> contributePrompt(turn) {
+    <span class="k">return</span> [{ id: <span class="s">'my.extension:live'</span>, tier: <span class="s">'live'</span>, text: <span class="s">'[My Extension] …'</span> }];
+  },
+  <span class="k">async</span> onTurnAnalyzed({ scope, turn }) {
+    <span class="k">await</span> sdk.storage.setItem(<span class="s">'last'</span>, turn.id, scope.rawScopeId);
+  }
+}), { pluginName: <span class="s">'my_extension'</span> });</pre>
+    </div>
+  </div>
+</section>
+
+<section class="band close">
+  <div class="wrap">
+    <span class="mark" style="width:52px;height:52px;border-radius:15px;margin:0 auto" aria-hidden="true"><svg width="28" height="28" style="color:#1b1408"><use href="#i-scale"/></svg></span>
+    <h2>오늘 시작한 이야기를 오래 이어 가세요</h2>
+    <p class="lead">LIBRA는 누구나 무료로 설치하고 쓸 수 있습니다. RisuAI 플러그인 설정에 아래 파일 하나를 추가하면 됩니다.</p>
+    <div class="cta">
+      <a class="btn gold" href="https://github.com/rusinus12-droid/LIBRA_World_Manager">GitHub에서 설치하기</a>
+      <a class="btn" href="#cores">확장 다시 보기</a>
+    </div>
+    <div class="url"><code id="raw">https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js</code><button class="btn sm" type="button" data-copy="raw">주소 복사</button></div>
+  </div>
+</section>
+</main>
+
+<footer class="band foot" style="padding-block:28px">
+  <div class="wrap">
+    <p>LIBRA World Manager v4.4.0 · LIBRA 라이선스 1.0. 무료로 이용할 수 있지만 오픈소스 라이선스는 아니며, 허가 없는 분석·개조·재배포는 금지됩니다.</p>
+    <nav aria-label="바닥글 링크">
+      <a href="https://github.com/rusinus12-droid/LIBRA_World_Manager">GitHub 저장소</a>
+      <a href="https://github.com/rusinus12-droid/LIBRA-License">라이선스 원문</a>
+      <a href="https://github.com/rusinus12-droid/LIBRA-License/issues">허가 요청</a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+{
+  const exts = [
+    { name: 'Theme Studio', ico: 'palette', ver: '1.3.1', ai: false, text: '테마 프리셋 10종과 레이아웃, 캡슐 입력창, 에셋을 가리는 스텔스, 플로팅 미니 바로 RisuAI의 모습을 바꿉니다.' },
+    { name: 'OOC & @기억 도우미', ico: 'chat', ver: '1.3.1', ai: true, text: '본 채팅에 남기지 않고 OOC로 묻고 답합니다. 합의한 지침은 다음 응답부터 AI에게 함께 보냅니다.' },
+    { name: 'Output Guard', ico: 'shield', ver: '1.2.0', ai: false, text: 'AI 호출 없이 응답을 다듬습니다. 이름 뒤 조사를 고치고, 같은 표현이 반복되면 다음 응답 때 알려 줍니다.' },
+    { name: 'Input Writer', ico: 'pen', ver: '1.2.2', ai: true, text: '짧은 행동·대사 메모를 지금 장면의 문체와 기억에 맞는 입력문으로 다듬어 바로 보냅니다.' },
+    { name: 'Persona Linker', ico: 'id', ver: '1.1.2', ai: true, text: '로어북과 장기기억으로 {{user}} 페르소나를 만들고, 관계와 현재 상태를 기억에 맞춰 갱신합니다.' },
+    { name: 'Chat Recovery Journal', ico: 'book', ver: '1.1.2', ai: false, text: '채팅 스냅샷을 남겨 두었다가, 저장이 꼬여 끝부분이 잘리면 알아채고 한 번에 되살립니다.' },
+    { name: 'Voice Director TTS', ico: 'mic', ver: '1.3.2', ai: true, text: '응답을 대사·속마음·서술로 나누고 화자와 감정을 정해, 인물마다 다른 목소리로 읽어 줍니다.' }
+  ];
+  const provs = ['RisuAI 보조 모델 (키 불필요)', 'OpenAI', 'Anthropic Claude', 'Google Gemini', 'Google Vertex AI', 'OpenRouter', 'DeepSeek', 'Kimi / Moonshot', 'Z.ai', 'Together AI', 'Fireworks AI', 'Cerebras', 'SiliconFlow', 'NanoGPT', 'GitHub Copilot', 'Mistral', 'Cohere', 'Voyage AI', 'Jina AI', 'Ollama (로컬)', 'Ollama Cloud', 'LM Studio (로컬)', 'OpenAI 호환 사용자 지정'];
+  const caps = [
+    ['memory:read', '장기기억 스냅샷·턴·에피소드 읽기'],
+    ['memory:query', '장기기억 검색'],
+    ['prompt:archive / live', '고정 또는 실시간 컨텍스트에 주입'],
+    ['llm:aux', '본체의 AI 연결로 모델 호출'],
+    ['embedding', '본체의 임베딩 연결 사용'],
+    ['storage:scoped', '채팅별 저장소, 분기 시 자동 복제'],
+    ['ui:slot', '허브에서 여는 전용 화면']
+  ];
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+  document.getElementById('cards').innerHTML = exts.map((e) => `<article class="card"><div class="card-h"><span class="ico"><svg><use href="#i-${e.ico}"/></svg></span><h3>${esc(e.name)}</h3></div><p>${esc(e.text)}</p><footer><span>v${esc(e.ver)}</span><span class="pill ${e.ai ? 'b' : 'g'}">${e.ai ? 'AI 연결 사용' : 'AI 호출 없음'}</span></footer></article>`).join('');
+  document.getElementById('provs').innerHTML = provs.map((p, i) => `<span class="${i === 0 ? 'k' : ''}">${esc(p)}</span>`).join('');
+  document.getElementById('caps').innerHTML = caps.map(([k, v]) => `<code>${esc(k)}</code><span>${esc(v)}</span>`).join('');
+
+  const shelf = document.getElementById('shelf');
+  let seed = 7;
+  const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const tones = ['#2b2118', '#3a2418', '#1e2432', '#4a2420', '#241b14', '#2f2a22', '#3d1f1d'];
+  let x = -4, out = '';
+  while (x < 1204) {
+    const w = 14 + Math.round(rnd() * 22);
+    const h = 56 + Math.round(rnd() * 56);
+    const tone = tones[Math.floor(rnd() * tones.length)];
+    const lean = rnd() < 0.08 ? 6 : 0;
+    out += `<g transform="rotate(${lean} ${x + w} 120)"><rect x="${x}" y="${120 - h}" width="${w}" height="${h}" fill="${tone}"/><rect x="${x}" y="${120 - h}" width="3" height="${h}" fill="#fff" opacity=".05"/><rect x="${x}" y="${128 - h}" width="${w}" height="2" fill="#d9b26a" opacity=".55"/><rect x="${x}" y="${112}" width="${w}" height="2" fill="#d9b26a" opacity=".35"/></g>`;
+    x += w + 2 + Math.round(rnd() * 3) + lean;
+  }
+  shelf.innerHTML = `<defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#17120f" stop-opacity="0"/><stop offset="1" stop-color="#17120f" stop-opacity=".2"/></linearGradient></defs>${out}<rect x="0" y="116" width="1200" height="4" fill="#5a4230"/><rect width="1200" height="120" fill="url(#fade)"/>`;
+
+  document.querySelectorAll('[data-copy]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const src = document.getElementById(b.dataset.copy);
+      const label = b.textContent;
+      try {
+        await navigator.clipboard.writeText(src.textContent);
+        b.textContent = '복사됨';
+      } catch (err) {
+        const r = document.createRange();
+        r.selectNodeContents(src);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+        b.textContent = '선택됨, Ctrl+C';
+      }
+      setTimeout(() => { b.textContent = label; }, 1800);
+    });
+  });
+}
+</script>
+</body>
+</html>
