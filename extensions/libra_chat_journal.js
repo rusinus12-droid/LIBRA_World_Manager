@@ -1864,11 +1864,15 @@
       return 'global';
     };
 
+    // Snapshots are stamped with the chat they were taken in. Ones carried in from another chat (a memory backup
+    // taken to a new chat or bot, a copied or branched chat) say nothing about this chat's messages, so they are left out.
     const loadState = async (scopeId) => {
       const raw = await sdk.storage.getItem('journal-state', scopeId).catch(() => null);
+      const own = (Array.isArray(raw?.snapshots) ? raw.snapshots : []).filter(s => !s?.scopeId || s.scopeId === scopeId);
+      const alert = raw?.truncationAlert || null;
       return {
-        snapshots: Array.isArray(raw?.snapshots) ? raw.snapshots : [],
-        truncationAlert: raw?.truncationAlert || null,
+        snapshots: own,
+        truncationAlert: alert && own.some(s => s.id === alert.snapshotId) ? alert : null,
       };
     };
     const saveState = async (scopeId, st) => {
@@ -1922,6 +1926,7 @@
 
       const snap = {
         id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        scopeId,
         at: Date.now(),
         count: liveMessages.length,
         tailDigest,

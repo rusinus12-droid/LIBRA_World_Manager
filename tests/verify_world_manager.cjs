@@ -11966,6 +11966,108 @@ const test = async (name, fn) => {
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('131. Memory backup carried to a new chat / updated bot: turns continue after the carried memory, extensions follow the new scene', async () => {
+        const host = configuredHost();
+        const NEW_PACKET = ['S: 에리스와 서지훈이 새벽 항구에서 카이를 만났다.', 'LOC: 새벽 항구 | TIME: 새벽 5시 | CAST: 에리스, 서지훈, 카이', 'E: 카이.태도 | 경계하며 배표를 내민다', 'W: 새벽 항구 | 짙은 안개로 출항 금지', 'N: 항구 조우 | 카이가 배표를 건넴', 'P: 출항 | 안개가 걷히기 전 배에 올라야 함'].join('\n');
+        host.llmReply = (sys, body) => {
+            const s = JSON.stringify(body);
+            return (sys.includes('4-axis packet') || sys.includes('narrative memory archivist')) && s.includes('새채팅') && !s.includes('구채팅') ? NEW_PACKET : null;
+        };
+        const L = await bootCore(host);
+        for (const f of [ENTITY, WORLD, STORY, JOURNAL]) host.install(f);
+        await waitFor(() => ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.chat.journal'].every(id => linkedIds(host).includes(id)), 8000, 'extensions linked');
+        await kernelOf(host).updateSettings('libra.world.core', { aiAnalysis: true, aiInterval: 2 });
+        await kernelOf(host).updateSettings('libra.entity.core', { aiAnalysis: true, aiInterval: 2 });
+        const W = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const E = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const SA = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        const CJ = host.sandboxOf('libra_chat_journal').LIBRA_ChatJournalAPI;
+        const idle = async () => { await E.whenIdle(8000); await W.whenIdle(8000); await SA.whenIdle?.(8000); };
+        const aiCalls = () => {
+            const bodies = host.nativeFetchCalls.map(c => String(c.init?.body || ''));
+            return { world: bodies.filter(b => b.includes('You are LIBRA World Core')).length, entity: bodies.filter(b => b.includes('You are LIBRA Entity Core')).length, story: bodies.filter(b => b.includes('[STAGE: LIBRA Story Author]')).length };
+        };
+        const msgs = (prefix, n, tag) => Array.from({ length: n }, (_, k) => k + 1).flatMap(i => [
+            { role: 'user', chatId: `${prefix}-u${i}`, data: `${tag}${i}턴: 서지훈이 에리스에게 ${i}번째로 말한다.` },
+            { role: 'char', chatId: `${prefix}-a${i}`, data: `${tag}${i}턴 응답: 에리스가 대답했다(${i}).` }
+        ]);
+
+        // Source chat: 14 turns at 종탑 광장, a journal snapshot of it
+        host.mockChar.chats[0].message = [{ role: 'char', chatId: 'g0', data: '인사' }, ...msgs('A', 14, '구채팅 ')];
+        for (let i = 0; i < 2; i += 1) { await L.Memory.syncNow({ excludeRecentTurns: 0 }); await idle(); }
+        await CJ.recordSnapshot({ scopeId: 'chat-main-01' });
+        assert.strictEqual(plain(await W.getState('chat-main-01')).meta.lastLoc, '종탑 광장');
+        const backup = plain(await L.Memory.exportBackup({}));
+        assert.strictEqual(backup.records.length, 14);
+        for (const id of ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.chat.journal']) {
+            assert.ok(backup.extensions?.[id]?.scoped && Object.keys(backup.extensions[id].scoped).length, `${id} chat data travels with the memory backup`);
+        }
+
+        // Updated bot: a new character whose chat has only its greeting -> 이어받기
+        const v2 = { id: 'char-v2', chaId: 'char-v2', name: '에리스', chatPage: 0, chats: [{ id: 'chat-v2', name: 'v2', isStreaming: false, localLore: [], message: [{ role: 'char', chatId: 'v2g', data: 'v2 인사말' }] }], lorebook: [], globalLore: [] };
+        host.mockChar = v2;
+        host.dbState.characters = [v2];
+        const res = plain(await L.Memory.importBackup(JSON.stringify(backup), 'migrate', {}));
+        assert.strictEqual(res.mode, 'migrate');
+        assert.strictEqual(res.liveTurnBase, 14, 'this chat continues after the carried 14 turns');
+        assert.ok(res.extensions.restoredExtensions >= 4 && !res.extensions.skipped.length, JSON.stringify(res.extensions));
+        await idle();
+        const pv0 = plain(await L._internal.RequestPipeline.previewInjection({ userText: '종탑 문을 열자' }));
+        assert.ok(pv0.ok && pv0.memoryChars > 0 && /자정/.test(pv0.combinedPrompt), 'carried memory is injected before the first new turn');
+        assert.strictEqual(plain(await CJ.getState({ scopeId: 'chat-v2' })).snapshots.length, 0, 'the source chat journal snapshots are not this chat’s');
+
+        const before = aiCalls();
+        for (let n = 1; n <= 6; n += 1) {
+            v2.chats[0].message = [v2.chats[0].message[0], ...msgs('C', n, '새채팅 ')];
+            await L.Memory.syncNow({ excludeRecentTurns: 0 });
+            await idle();
+        }
+        const scope = plain(await L.Memory.resolveScope(false));
+        const store = await L.DbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+        assert.deepStrictEqual(plain(store.manifest.activeChain.map(id => store.recordsById.get(id).turnIdx)), [15, 16, 17, 18, 19, 20], 'new chat turns are numbered after the carried memory');
+        assert.strictEqual(store.manifest.inheritedIds.length, 14);
+        const w = plain(await W.getState('chat-v2'));
+        assert.strictEqual(w.meta.lastLoc, '새벽 항구', 'World Core follows the new chat scene');
+        assert.strictEqual(w.meta.lastTurnIdx, 20);
+        assert.ok(plain(await W.previewPrompt('chat-v2')).live.includes('Scene: 새벽 항구'), 'World Core live prompt shows the new scene');
+        const e = plain(await E.getState('chat-v2'));
+        assert.ok(e.entities['카이'] && e.meta.lastTurnIdx === 20, `Entity Core keeps counting from the carried turns: T${e.meta.lastTurnIdx}`);
+        const after = aiCalls();
+        assert.ok(after.world > before.world && after.entity > before.entity && after.story > before.story, `extension AI keeps running in the new chat: ${JSON.stringify({ before, after })}`);
+        const pv = plain(await L._internal.RequestPipeline.previewInjection({ userText: '계속 간다' }));
+        const cont = String(pv.combinedPrompt || '').split('\n');
+        const ci = cont.findIndex(l => l.includes('CURRENT CONTINUITY STATE'));
+        assert.ok(ci >= 0 && cont[ci].includes('latestTurn=T20') && !cont[ci + 1].includes('Lagging'), cont.slice(ci, ci + 2).join(' / '));
+        assert.ok(cont.slice(ci, ci + 8).some(l => l.startsWith('- 에리스:') && l.includes('location=새벽 항구')), `continuity state follows the new scene: ${cont.slice(ci, ci + 6).join(' / ')}`);
+
+        // '복원' into an unrelated empty chat would leave everything dormant: it is carried over instead
+        const v3 = { id: 'char-v3', chaId: 'char-v3', name: '에리스', chatPage: 0, chats: [{ id: 'chat-v3', name: 'v3', isStreaming: false, localLore: [], message: [] }], lorebook: [], globalLore: [] };
+        host.mockChar = v3;
+        host.dbState.characters = [v3];
+        const rr = plain(await L.Memory.importBackup(backup, 'restore', {}));
+        assert.strictEqual(rr.switchedFrom, 'restore');
+        assert.strictEqual(rr.mode, 'migrate');
+        assert.strictEqual(rr.liveTurnBase, 14);
+        const s3 = plain(await L.Memory.resolveScope(false));
+        const st3 = await L.DbMemoryEngine.loadChatStore(s3.chatKey, s3.rawScopeId);
+        assert.strictEqual(L.DbMemoryEngine.getActiveRecords(st3).length, 14, 'restored turns are active, not dormant');
+        assert.strictEqual(st3.manifest.dormantCount, 0);
+        assert.ok(plain(await L._internal.RequestPipeline.previewInjection({ userText: '종탑' })).memoryChars > 0);
+        const scan = plain(await CJ.recordSnapshot({ scopeId: 'chat-v3' }));
+        assert.strictEqual(scan.truncated, false, 'an empty new chat is not flagged as truncated from another chat’s snapshot');
+
+        // 복원 into the chat the backup came from keeps its own meaning
+        host.mockChar = v2;
+        host.dbState.characters = [v2];
+        const own = plain(await L.Memory.exportBackup({}));
+        const rOwn = plain(await L.Memory.importBackup(own, 'restore', {}));
+        assert.strictEqual(rOwn.mode, 'restore');
+        assert.ok(!rOwn.switchedFrom);
+        const stOwn = await L.DbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+        assert.deepStrictEqual(plain(stOwn.manifest.activeChain.map(id => stOwn.recordsById.get(id).turnIdx)), [15, 16, 17, 18, 19, 20]);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

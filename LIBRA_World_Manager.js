@@ -9370,6 +9370,8 @@
                 }
             }
             m.nextEpisodeSeq = Math.max(m.nextEpisodeSeq || 1, sm.nextEpisodeSeq || 1);
+            // A branch of a chat that continued carried-over memory numbers its turns the same way.
+            if (Number(sm.liveTurnBase || 0) > liveTurnBaseOf(store)) m.liveTurnBase = Math.floor(Number(sm.liveTurnBase));
             if (!m.storyClockSeed && (sm.storyClockSeed || sm.storyClock)) {
                 m.storyClockSeed = cl(sm.storyClockSeed || sm.storyClock);
             }
@@ -9469,6 +9471,16 @@
             return toDrop.length;
         };
 
+        // Turn number the chat's own turns start after (set when memory from another chat is carried in).
+        const liveTurnBaseOf = (store) => Math.max(0, Math.floor(Number(store?.manifest?.liveTurnBase || 0)) || 0);
+        const raiseLiveTurnBase = (store, records = []) => {
+            const top = records.reduce((mx, r) => Math.max(mx, Math.floor(Number(r?.turnIdx || 0)) || 0), 0);
+            if (top <= liveTurnBaseOf(store)) return false;
+            store.manifest.liveTurnBase = top;
+            store.manifestDirty = true;
+            return true;
+        };
+
         const getActiveRecords = (store) => {
             if (!store) return [];
             const out = [];
@@ -9544,6 +9556,9 @@
             if (m.branchProbe === 'pending' && liveTurns.length) {
                 await inheritBranchMemory(store, liveTurns).catch(() => 0);
             }
+            // Memory carried over from another chat keeps its own turn numbers; this chat's turns continue after it.
+            const turnBase = liveTurnBaseOf(store);
+            if (turnBase > 0) for (const t of liveTurns) t.turnIdx += turnBase;
             const byTurnIdx = new Map();
             for (const rec of store.recordsById.values()) {
                 if (rec.origin === 'inherited') continue;
@@ -9648,10 +9663,20 @@
             m.storyClock = computeStoryTimeline(orderedActive, CORE_CONFIG.memory.storyAnchorDate, m.storyClockSeed, CORE_CONFIG.memory.storyCalendar);
             for (const ep of getActiveEpisodes(store)) {
                 if (ep.origin !== 'inherited' && Array.isArray(ep.turnIds)) {
-                    const tr = computeEpisodeTimeRange(ep.turnIds.map(id => store.recordsById.get(id)).filter(Boolean));
+                    const epRecs = ep.turnIds.map(id => store.recordsById.get(id)).filter(Boolean);
+                    const tr = computeEpisodeTimeRange(epRecs);
                     if (tr && tr !== ep.timeRange) {
                         ep.timeRange = tr;
                         store.episodesDirty = true;
+                    }
+                    if (epRecs.length) {
+                        const s = Number(epRecs[0].turnIdx);
+                        const e = Number(epRecs[epRecs.length - 1].turnIdx);
+                        if (ep.startTurnIdx !== s || ep.endTurnIdx !== e) {
+                            ep.startTurnIdx = s;
+                            ep.endTurnIdx = e;
+                            store.episodesDirty = true;
+                        }
                     }
                 }
             }
@@ -12082,6 +12107,8 @@
             const epVecs = payload.episodeVectors && typeof payload.episodeVectors === 'object' ? payload.episodeVectors : {};
             let imported = 0;
             let importedEpisodes = 0;
+            const importedIds = [];
+            const importedEpIds = [];
             for (const r of payload.records) {
                 if (!r?.id) continue;
                 const rec = {
@@ -12096,6 +12123,7 @@
                 if (rec.origin === 'inherited' && !m.inheritedIds.includes(rec.id)) m.inheritedIds.push(rec.id);
                 if (vecs[r.id]?.q8) store.vectorsById.set(rec.id, safeClone(vecs[r.id]));
                 markRecordDirty(store, rec.id, Boolean(vecs[r.id]?.q8));
+                importedIds.push(rec.id);
                 imported += 1;
             }
             if (Array.isArray(payload.episodes)) {
@@ -12117,26 +12145,54 @@
                         store.epVecDirty = true;
                     }
                     if (Number(ep.seq || 0) >= maxSeq) maxSeq = Number(ep.seq) + 1;
+                    importedEpIds.push(ep.id);
                     importedEpisodes += 1;
                 }
                 m.nextEpisodeSeq = maxSeq;
                 store.manifestDirty = true;
             }
+            const carriedRecords = () => importedIds.map(id => store.recordsById.get(id)).filter(Boolean);
+            // Memory carried in from another chat comes before this chat's own turns, which are numbered after it.
+            const fromOtherChat = !payload.sourceScopeId || String(payload.sourceScopeId) !== String(store.rawScopeId || '');
+            if (isMig && fromOtherChat) raiseLiveTurnBase(store, carriedRecords());
             const curScope = options?.chat
                 ? { chatKey: store.chatKey, chat: options.chat, label: options.label || '' }
                 : await resolveCurrentChatScope(false).catch(() => null);
-            if (curScope?.chat && curScope.chatKey === store.chatKey) {
+            const canSync = Boolean(curScope?.chat && curScope.chatKey === store.chatKey);
+            if (canSync) {
                 await syncLiveChat(store, curScope.chat, curScope.label || '', options);
             } else {
                 reduceContinuityState(store, { scopeId: store.rawScopeId || store.chatKey });
                 await saveChatStore(store);
+            }
+            // '복원' puts a backup back over the chat it came from (or a copy of it). When none of its turns line up
+            // with this chat (a new chat or another bot), restoring would leave it all dormant: carry it over instead.
+            let switchedFrom = '';
+            const liveSet = new Set(m.activeChain || []);
+            if (!isMig && canSync && importedIds.length && !importedIds.some(id => liveSet.has(id))) {
+                for (const rec of carriedRecords()) {
+                    rec.origin = 'inherited';
+                    if (!m.inheritedIds.includes(rec.id)) m.inheritedIds.push(rec.id);
+                    markRecordDirty(store, rec.id, store.vectorsById.has(rec.id));
+                }
+                for (const id of importedEpIds) {
+                    const ep = store.episodesById.get(id);
+                    if (ep) ep.origin = 'inherited';
+                }
+                store.episodesDirty = true;
+                store.manifestDirty = true;
+                raiseLiveTurnBase(store, carriedRecords());
+                await syncLiveChat(store, curScope.chat, curScope.label || '', options);
+                switchedFrom = 'restore';
             }
             return {
                 ok: true,
                 imported,
                 importedRecords: imported,
                 importedEpisodes,
-                mode: isMig ? 'migrate' : 'restore',
+                mode: (isMig || switchedFrom) ? 'migrate' : 'restore',
+                ...(switchedFrom ? { switchedFrom } : {}),
+                liveTurnBase: liveTurnBaseOf(store),
                 chatKey: store.chatKey,
                 scopeId: store.rawScopeId || store.chatKey
             };
@@ -12476,6 +12532,7 @@
             pruneDormantInStore,
             getActiveRecords,
             getActiveEpisodes,
+            liveTurnBaseOf,
             syncLiveChat,
             syncCurrentChat,
             analyzeTurnWithLlm,
@@ -12721,7 +12778,8 @@
                     await notifyTurnRevertedIfNeeded(store, scope, syncRes);
 
                     const activeLive = LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live' && !r.muted);
-                    MemoryEngine.setTurn(syncRes?.reverted ? activeLive.length : Math.max(MemoryEngine.getCurrentTurn(), activeLive.length));
+                    const liveHead = LibraDbMemoryEngine.liveTurnBaseOf(store) + activeLive.length;
+                    MemoryEngine.setTurn(syncRes?.reverted ? liveHead : Math.max(MemoryEngine.getCurrentTurn(), liveHead));
 
                     // L0: per-turn memory packets
                     let summarizedL0 = 0;
@@ -12945,6 +13003,27 @@
             if (options?.includeExtensions !== false && payload?.extensions && typeof payload.extensions === 'object' && Object.keys(payload.extensions).length > 0) {
                 const extRes = await ExtensionKernel.importAllScopedData(res.scopeId, payload.extensions, res.mode, { applySettings: options?.applySettings === true }).catch((err) => ({ ok: false, error: String(err?.message || err), restoredExtensions: 0, restoredKeys: 0, skipped: [] }));
                 res.extensions = extRes;
+                // Carried-in extension state replaced this chat's own: hand this chat's turns to those extensions again.
+                if (res.mode === 'migrate' && Number(extRes?.restoredExtensions || 0) > 0) {
+                    try {
+                        const store = await LibraDbMemoryEngine.loadChatStore(res.chatKey, res.scopeId);
+                        const wm = store?.manifest?.extWatermarks;
+                        const skipped = new Set((Array.isArray(extRes.skipped) ? extRes.skipped : []).map(s => s?.id));
+                        let cleared = 0;
+                        if (wm && typeof wm === 'object') {
+                            for (const extId of Object.keys(payload.extensions)) {
+                                if (!skipped.has(extId) && Object.prototype.hasOwnProperty.call(wm, extId)) {
+                                    delete wm[extId];
+                                    cleared += 1;
+                                }
+                            }
+                        }
+                        if (cleared) {
+                            store.manifestDirty = true;
+                            await LibraDbMemoryEngine.saveChatStore(store);
+                        }
+                    } catch (_) {}
+                }
             }
             try { ExtensionKernel.resetStaticPrefixLock?.(res?.chatKey || ''); } catch (_) {}
             return res;
@@ -18210,7 +18289,7 @@
                     chatId: scope.chat?.id || '',
                     scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '' },
                     userText: ooc.queryText.slice(0, 6000),
-                    turn: Math.max(MemoryEngine.getCurrentTurn(), LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length),
+                    turn: Math.max(MemoryEngine.getCurrentTurn(), LibraDbMemoryEngine.liveTurnBaseOf(store) + LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length),
                     memory: recall ? {
                         staticBlock: String(recall.staticBlock || ''),
                         dynamicBlock: String(recall.dynamicBlock || ''),
@@ -18289,7 +18368,7 @@
                 });
                 await MemorySync.notifyBranchIfNew(store, scope).catch(() => false);
                 await MemorySync.notifyTurnRevertedIfNeeded(store, scope, syncRes).catch(() => false);
-                const activeLiveCount = LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length;
+                const activeLiveCount = LibraDbMemoryEngine.liveTurnBaseOf(store) + LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length;
                 MemoryEngine.setTurn(syncRes?.reverted ? activeLiveCount : Math.max(
                     MemoryEngine.getCurrentTurn(),
                     activeLiveCount
@@ -18562,7 +18641,7 @@
                 scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '' },
                 userText: String(userText || '').slice(0, 6000),
                 recentAssistantTexts,
-                turn: Math.max(MemoryEngine.getCurrentTurn(), LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length, Number(recall?.stats?.latestTurn || 0)),
+                turn: Math.max(MemoryEngine.getCurrentTurn(), LibraDbMemoryEngine.liveTurnBaseOf(store) + LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length, Number(recall?.stats?.latestTurn || 0)),
                 memory: recall ? {
                     staticBlock: String(recall.staticBlock || ''),
                     dynamicBlock: String(recall.dynamicBlock || ''),
@@ -19976,7 +20055,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 <div class="lb-grid two">
                     <div class="lb-card">
                         <h3>채팅 기억 · 확장 백업</h3>
-                        <p class="lb-sub">턴 요약, 에피소드, 벡터와 연결된 확장의 채팅별 데이터를 한 JSON 파일에 함께 저장합니다. 이어받기는 앞부분 기억으로 붙이고, 복원은 백업 기록으로 되돌립니다.</p>
+                        <p class="lb-sub">턴 요약, 에피소드, 벡터와 연결된 확장의 채팅별 데이터를 한 JSON 파일에 함께 저장합니다. 이어받기는 앞부분 기억으로 붙이고(새 채팅·새 봇으로 옮길 때), 복원은 같은 채팅을 백업 기록으로 되돌립니다.</p>
                         <div class="lb-actions">${btn('내보내기', 'mem-export')}${btn('이어받기', 'mem-import')}${btn('복원', 'mem-restore', {}, 'danger ghost')}${state.viewer?.dormantCount ? btn(`갈라진 기록 정리 (${state.viewer.dormantCount})`, 'mem-prune-dormant', {}, 'danger ghost') : ''}<input type="file" accept="application/json,.json" data-file="mem-import" style="display:none"></div>
                         ${resultBox('backup')}
                     </div>
@@ -21213,9 +21292,13 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     const epCount = Number(r?.importedEpisodes ?? 0);
                     const extCount = Number(r?.extensions?.restoredExtensions ?? 0);
                     const skipCount = Array.isArray(r?.extensions?.skipped) ? r.extensions.skipped.length : 0;
+                    const doneLabel = r?.switchedFrom === 'restore'
+                        ? '이 채팅에 맞는 기록이 없어 이어받기로 가져왔습니다'
+                        : `${mode === 'restore' ? '복원' : '이어받기'} 완료`;
+                    const turnNote = Number(r?.liveTurnBase || 0) > 0 && r?.mode === 'migrate' ? ` · 이 채팅은 T${Number(r.liveTurnBase) + 1}부터 이어집니다` : '';
                     state.results.backup = {
                         ok: true,
-                        text: `${mode === 'restore' ? '복원' : '이어받기'} 완료 · 턴 ${recCount}개${epCount ? ` · 에피소드 ${epCount}개` : ''}${extCount ? ` · 확장 ${extCount}개` : ''}${skipCount ? ` (미연결 확장 ${skipCount}개 건너뜀)` : ''}`
+                        text: `${doneLabel} · 턴 ${recCount}개${epCount ? ` · 에피소드 ${epCount}개` : ''}${extCount ? ` · 확장 ${extCount}개` : ''}${skipCount ? ` (미연결 확장 ${skipCount}개 건너뜀)` : ''}${turnNote}`
                     };
                     state.memStatus = null;
                     state.viewer = null;
