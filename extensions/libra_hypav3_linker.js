@@ -1933,7 +1933,7 @@
           { value: 'live', label: '라이브 주입 (직전 컨텍스트)' }
         ],
         label: 'LIBRA 본체 주입 방식',
-        description: '중복 주입을 막기 위해 RisuAI 프롬프트 템플릿에서 타입이 장기기억(memory)인 블록을 반드시 제거하세요.',
+        description: 'RisuAI 중복 주입을 막기 위해 장기기억(memory) 블록의 내부 형식을 {{// disabled}}로 비우거나, RisuAI 폴백 블록 자동 제거 옵션을 켜 두세요.',
         section: '주입'
       },
       { key: 'onlyImportant', type: 'boolean', defaultValue: false, label: '중요(★) 기억만 주입', section: '주입' },
@@ -1976,6 +1976,14 @@
         section: '임베딩'
       },
       {
+        key: 'stripFallbackBlock',
+        type: 'boolean',
+        defaultValue: true,
+        label: 'RisuAI 폴백 블록 자동 제거',
+        description: '프롬프트 템플릿에서 장기기억(memory) 블록을 삭제했을 때 RisuAI가 채팅 앞에 강제 삽입하는 <Previous Conversation><Past Events Summary> 폴백 블록을 LIBRA가 자동으로 제거합니다.',
+        section: '안내'
+      },
+      {
         key: 'warnOnDuplicateSlot',
         type: 'boolean',
         defaultValue: true,
@@ -1986,9 +1994,9 @@
       {
         key: 'skipWhenDuplicateDetected',
         type: 'boolean',
-        defaultValue: false,
-        label: '중복 감지 시 이번 턴 LIBRA 주입 생략',
-        description: '실제 요청에서 RisuAI가 이미 HypaV3 기억을 넣은 것이 감지되면 토큰 낭비를 막기 위해 이번 턴 LIBRA 주입을 생략하고 경고만 기록합니다.',
+        defaultValue: true,
+        label: '메모리 슬롯 중복 감지 시 이번 턴 LIBRA 주입 생략',
+        description: '프롬프트 템플릿에 장기기억(memory) 블록이 그대로 남아 RisuAI가 HypaV3 기억을 직접 넣고 있을 때, 이중 주입과 토큰 낭비를 막기 위해 이번 턴 LIBRA 주입을 생략하고 경고를 기록합니다.',
         section: '안내'
       }
     ],
@@ -2028,6 +2036,7 @@
       matchedCount: Math.max(0, Number(raw?.matchedCount) || 0),
       checkedItems: Math.max(0, Number(raw?.checkedItems) || 0),
       checkedAt: Number(raw?.checkedAt) || 0,
+      fallbackStripped: raw?.fallbackStripped === true,
     });
 
     const normalizeEmbedMeta = (raw) => ({
@@ -2441,28 +2450,35 @@
       return probes;
     };
 
-    const detectDuplicateInHostPrompt = (hostPrompt = '', items = []) => {
-      const hay = String(hostPrompt || '').replace(/\s+/g, ' ').trim();
+    const RISU_HYPAV3_FALLBACK_RE = /<Previous Conversation>\s*<Past Events Summary>[\s\S]*?<\/Past Events Summary>\s*<\/Previous Conversation>/gi;
+
+    const detectDuplicateInHostPrompt = (hostPrompt = '', items = [], options = {}) => {
+      const raw = String(hostPrompt || '');
       const list = Array.isArray(items) ? items : [];
-      if (!hay || !list.length) {
-        return { status: 'pending', matchedCount: 0, checkedItems: 0, checkedAt: 0 };
+      if (!raw.trim() || !list.length) {
+        return { status: 'pending', matchedCount: 0, checkedItems: 0, checkedAt: 0, fallbackStripped: false };
       }
+      const hasFallback = /<Previous Conversation>\s*<Past Events Summary>[\s\S]*?<\/Past Events Summary>\s*<\/Previous Conversation>/i.test(raw);
+      const fallbackStripped = Boolean(options?.stripFallback && hasFallback);
+      const effective = fallbackStripped ? raw.replace(RISU_HYPAV3_FALLBACK_RE, ' ') : raw;
+      const hay = effective.replace(/\s+/g, ' ').trim();
       let matchedCount = 0;
       let checkedItems = 0;
       for (const it of list) {
         const probes = extractProbeStrings(it?.rawText || '');
         if (!probes.length) continue;
         checkedItems += 1;
-        if (probes.some(p => hay.includes(p))) matchedCount += 1;
+        if (hay && probes.some(p => hay.includes(p))) matchedCount += 1;
       }
       if (!checkedItems) {
-        return { status: 'pending', matchedCount: 0, checkedItems: 0, checkedAt: 0 };
+        return { status: 'pending', matchedCount: 0, checkedItems: 0, checkedAt: 0, fallbackStripped: false };
       }
       return {
         status: matchedCount > 0 ? 'duplicate' : 'clean',
         matchedCount,
         checkedItems,
         checkedAt: Date.now(),
+        fallbackStripped,
       };
     };
 
@@ -2484,11 +2500,15 @@
                 const blk = db.promptTemplate[i];
                 const t = String(blk?.type || '').trim().toLowerCase();
                 if (t === 'memory' || t === 'supamemory' || t === 'hypamemory') {
-                  slots.push({
-                    index: i,
-                    name: String(blk?.name || `블록 #${i + 1}`),
-                    type: t,
-                  });
+                  const innerFmt = String(blk?.innerFormat || '').trim();
+                  const mutedByInnerFormat = Boolean(innerFmt && !/\{\{\s*slot\s*\}\}/i.test(innerFmt));
+                  if (!mutedByInnerFormat) {
+                    slots.push({
+                      index: i,
+                      name: String(blk?.name || `블록 #${i + 1}`),
+                      type: t,
+                    });
+                  }
                 }
               }
               dbRes = {
@@ -2726,22 +2746,30 @@
     const buildPrerequisiteBanner = (st, cfg) => {
       const audit = normalizePromptAudit(st?.promptAudit);
       const prereqGuide = `
-        <div><strong>필수 전제 조건: RisuAI 프롬프트 템플릿에서 장기기억(memory) 블록 제거</strong></div>
+        <div><strong>필수 전제 조건: RisuAI 장기기억 중복 주입 방지 방법</strong></div>
         <div style="margin-top:4px;font-size:12px">
-          LIBRA 본체가 가져온 HypaV3 기억을 직접 주입할 때, RisuAI 프롬프트 템플릿에 타입이 <code>장기기억 (memory)</code>인 블록이 그대로 남아 있으면 RisuAI와 LIBRA가 기억을 <strong>중복 주입</strong>하게 됩니다.
+          프롬프트 템플릿에 <code>장기기억 (memory)</code> 블록을 그대로 두면 RisuAI가 기억을 직접 출력하고, 반대로 <code>memory</code> 블록을 아예 삭제하면 RisuAI가 채팅 앞에 <code>&lt;Previous Conversation&gt;&lt;Past Events Summary&gt;</code> 폴백 블록을 강제로 끼워 넣습니다.
         </div>
         <ol class="hv3-steps">
-          <li>RisuAI 설정 → 봇 설정 / 프롬프트 템플릿으로 이동합니다.</li>
-          <li>타입이 <strong>장기기억</strong>(<code>memory</code>)으로 지정된 블록을 찾아 삭제(또는 비활성화)하세요.</li>
+          <li><strong>HypaV3 모달에 새 기억을 계속 쌓고 싶을 때 (권장):</strong> 프롬프트 템플릿에서 타입이 <strong>장기기억</strong>(<code>memory</code>)인 블록을 삭제하지 말고 유지한 채, <strong>내부 형식(Inner Format)</strong>을 <code>{{slot}}</code>이 없는 <code>{{// disabled}}</code>(또는 <code>{{blank::}}</code>)으로 설정하세요. RisuAI 폴백을 막으면서 출력은 0자가 됩니다.</li>
+          <li><strong>이미 <code>memory</code> 블록을 삭제했다면:</strong> 설정의 <strong>「RisuAI 폴백 블록 자동 제거」</strong>를 켜 두세요(기본 켜짐). RisuAI의 <code>&lt;Previous Conversation&gt;&lt;Past Events Summary&gt;</code> 폴백 블록을 LIBRA가 자동으로 제거합니다.</li>
+          <li><strong>앞으로 LIBRA 장기기억만 쓰고 HypaV3 추가 요약이 필요 없을 때:</strong> RisuAI 캐릭터/채팅 설정에서 <strong>장기기억(HypaV3 / SupaMemory) 스위치 자체를 끄세요</strong>.</li>
         </ol>
       `;
 
       if (audit.status === 'duplicate') {
+        const skipActive = cfg.skipWhenDuplicateDetected !== false;
         return `<div class="${cfg.warnOnDuplicateSlot !== false ? 'hv3-danger' : 'hv3-warn'}">
           ${prereqGuide}
           <div style="margin-top:8px;font-size:12px">
-            <strong>⚠️ 실제 요청에서 HypaV3 중복 주입 감지됨 (${audit.matchedCount}건 일치 · ${escHtml(fmtDate(audit.checkedAt))})</strong> — RisuAI가 보내는 프롬프트 안에 이미 HypaV3 기억이 들어 있습니다. 프롬프트 템플릿에서 <code>장기기억(memory)</code> 블록을 삭제하세요.
+            <strong>⚠️ 실제 요청에서 HypaV3 중복 주입 감지됨 (${audit.matchedCount}건 일치 · ${escHtml(fmtDate(audit.checkedAt))})</strong> — RisuAI 프롬프트에 활성 <code>장기기억(memory)</code> 블록이 남아 있습니다. ${skipActive ? '이중 주입을 막기 위해 이번 턴 LIBRA 주입을 자동으로 생략했습니다. ' : ''}<code>memory</code> 블록의 내부 형식을 <code>{{// disabled}}</code>로 비우거나 RisuAI 장기기억을 꺼 주세요.
           </div>
+        </div>`;
+      }
+      if (audit.status === 'clean' && audit.fallbackStripped) {
+        return `<div class="hv3-ok">
+          <div><strong>✅ 중복 주입 차단됨 — RisuAI 폴백 자동 제거</strong> (${escHtml(fmtDate(audit.checkedAt))} 실제 요청 검증 통과)</div>
+          <div style="margin-top:4px;font-size:12px">RisuAI가 <code>memory</code> 블록 부재로 삽입한 <code>&lt;Previous Conversation&gt;&lt;Past Events Summary&gt;</code> 폴백 블록을 LIBRA가 자동으로 제거하고 아카이브만 1회 주입했습니다. (<code>memory</code> 블록을 두고 내부 형식을 <code>{{// disabled}}</code>로 설정하면 폴백 생성 자체도 막을 수 있습니다.)</div>
         </div>`;
       }
       if (audit.status === 'clean') {
@@ -2753,7 +2781,7 @@
       return `<div class="hv3-warn">
         ${prereqGuide}
         <div style="margin-top:8px;font-size:12px">
-          다음 채팅 요청을 보내면 실제 프롬프트 본문에서 HypaV3 기억 중복 주입 여부를 자동으로 검증합니다.
+          다음 채팅 요청을 보내면 실제 프롬프트 본문에서 HypaV3 기억 중복 주입 여부를 자동으로 검증합니다. (기본 보호: RisuAI 폴백 자동 제거 켜짐 · 활성 슬롯 중복 감지 시 LIBRA 주입 자동 생략)
         </div>
       </div>`;
     };
@@ -2893,8 +2921,10 @@
           headerBadges: [
             `아카이브 ${activeCount}/${st.items.length}`,
             audit.status === 'duplicate'
-              ? '⚠ 중복 주입 감지'
-              : (audit.status === 'clean' ? '✅ 중복 없음 검증' : '📌 첫 요청 시 중복 검증'),
+              ? (cfg.skipWhenDuplicateDetected !== false ? '⚠ 중복 감지 · 주입 생략' : '⚠ 중복 주입 감지')
+              : (audit.status === 'clean'
+                ? (audit.fallbackStripped ? '✅ 폴백 자동 제거' : '✅ 중복 없음 검증')
+                : '📌 첫 요청 시 중복 검증'),
           ],
           tabs: [
             { id: 'archive', label: '🧠 기억 아카이브', html: `<style>${HV3_CSS}</style>${archiveHtml}` },
@@ -2912,7 +2942,7 @@
           }
           return {
             ok: true,
-            toast: `🔄 HypaV3 동기화 완료: 신규 ${r.added}건, 갱신 ${r.updated}건 (총 ${r.total}건). 프롬프트의 장기기억(memory) 블록은 제거하세요.`,
+            toast: `🔄 HypaV3 동기화 완료: 신규 ${r.added}건, 갱신 ${r.updated}건 (총 ${r.total}건). 중복 방지를 위해 memory 블록 내부 형식을 {{// disabled}}로 비우거나 폴백 자동 제거 옵션을 유지하세요.`,
           };
         }
         if (action === 'hv3-embed-sync') {
@@ -3028,11 +3058,14 @@
         }
         const st = await loadState(scopeId);
         if (typeof turnContext.hostPrompt === 'string' && turnContext.hostPrompt.length > 0 && st.items.length > 0) {
-          const audit = detectDuplicateInHostPrompt(turnContext.hostPrompt, st.items);
+          const audit = detectDuplicateInHostPrompt(turnContext.hostPrompt, st.items, {
+            stripFallback: cfg.stripFallbackBlock !== false,
+          });
           const prevAudit = normalizePromptAudit(st.promptAudit);
           if (audit.status !== 'pending' && (
             prevAudit.status !== audit.status ||
             prevAudit.matchedCount !== audit.matchedCount ||
+            prevAudit.fallbackStripped !== audit.fallbackStripped ||
             !prevAudit.checkedAt
           )) {
             st.promptAudit = audit;
@@ -3042,9 +3075,9 @@
           }
           if (audit.status === 'duplicate') {
             if (cfg.warnOnDuplicateSlot !== false) {
-              sdk.log(`⚠️ RisuAI 프롬프트에 HypaV3 기억 ${audit.matchedCount}건이 이미 포함되어 있습니다. 프롬프트 템플릿에서 장기기억(memory) 블록을 제거해 주세요.`, 'warn');
+              sdk.log(`⚠️ RisuAI 프롬프트에 HypaV3 기억 ${audit.matchedCount}건이 이미 포함되어 있습니다. memory 블록 내부 형식을 {{// disabled}}로 비우거나 HypaV3를 꺼 주세요.`, 'warn');
             }
-            if (cfg.skipWhenDuplicateDetected === true) {
+            if (cfg.skipWhenDuplicateDetected !== false) {
               return [];
             }
           }

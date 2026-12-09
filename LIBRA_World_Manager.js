@@ -1288,21 +1288,27 @@
                 }
                 return String(msg.text || msg.message || '');
             };
-            const tailText = list.slice(-3).map(extractText).join('\n').toLowerCase();
+            const stripHypaFallbackForAux = (txt) => String(txt || '').replace(
+                /<previous conversation>\s*<past events summary>[\s\S]*?<\/past events summary>\s*<\/previous conversation>/gi,
+                ''
+            );
+            const tailText = stripHypaFallbackForAux(list.slice(-3).map(extractText).join('\n').toLowerCase());
             if (!tailText) return false;
             if (/<sample_text>|translate the <sample_text>|output only the translated text/.test(tailText)) return true;
             if (/\b(?:generate|write|create)\b.{0,40}\b(?:short|concise|brief)?\s*(?:chat|conversation|session)?\s*title\b/.test(tailText)) return true;
             if (/\b(?:summarize|summary)\b.{0,50}\b(?:conversation|chat history|following dialogue|previous messages)\b/.test(tailText)) return true;
             if (/\bhypav3\b|\[memory compression\]|<hypa_memory_summary>/.test(tailText)) return true;
             if (/\b(?:classify|detect)\b.{0,30}\b(?:emotion|sentiment|mood)\b.{0,40}\b(?:json|label)\b/.test(tailText)) return true;
-            const sysText = list
-                .filter(m => {
-                    const r = String(m?.role || '').trim().toLowerCase();
-                    return r === 'system' || r === 'developer';
-                })
-                .map(extractText)
-                .join('\n')
-                .toLowerCase();
+            const sysText = stripHypaFallbackForAux(
+                list
+                    .filter(m => {
+                        const r = String(m?.role || '').trim().toLowerCase();
+                        return r === 'system' || r === 'developer';
+                    })
+                    .map(extractText)
+                    .join('\n')
+                    .toLowerCase()
+            );
             const isKoAux = (txt) => Boolean(txt) && (
                 /(?:다음|위|이전)\s*(?:대화|채팅|내용|장면)(?:을|를)?\s*(?:간결하게\s*)?요약(?:해|하|작성)/.test(txt)
                 || /\[(?:요약|대화\s*요약|장기기억\s*요약)\]/.test(txt)
@@ -18361,6 +18367,67 @@
             };
         };
 
+        const RISU_HYPAV3_FALLBACK_RE = /<Previous Conversation>\s*<Past Events Summary>[\s\S]*?<\/Past Events Summary>\s*<\/Previous Conversation>/gi;
+        const stripRisuHypaV3Fallback = (messages = []) => {
+            if (!Array.isArray(messages) || !messages.length) {
+                return { messages: Array.isArray(messages) ? messages : [], strippedCount: 0 };
+            }
+            let strippedCount = 0;
+            const out = [];
+            const stripText = (str) => {
+                const s = String(str ?? '');
+                if (!/<Previous Conversation>/i.test(s) || !/<Past Events Summary>/i.test(s)) {
+                    return { text: s, removed: 0 };
+                }
+                let removed = 0;
+                const next = s.replace(RISU_HYPAV3_FALLBACK_RE, () => {
+                    removed += 1;
+                    return '';
+                });
+                if (!removed) return { text: s, removed: 0 };
+                return { text: next.replace(/\n{3,}/g, '\n\n').trim(), removed };
+            };
+            for (const m of messages) {
+                if (!m) { out.push(m); continue; }
+                const role = String(m.role || '').trim().toLowerCase();
+                // Only strip RisuAI's system-role fallback wrapper; never touch user/assistant RP dialogue.
+                if (role !== 'system' && role !== 'developer') {
+                    out.push(m);
+                    continue;
+                }
+                let msgRemoved = 0;
+                let nextContent = m.content;
+                if (typeof m.content === 'string') {
+                    const r = stripText(m.content);
+                    msgRemoved = r.removed;
+                    nextContent = r.text;
+                } else if (Array.isArray(m.content)) {
+                    const mapped = [];
+                    for (const part of m.content) {
+                        if (part && typeof part === 'object' && typeof part.text === 'string') {
+                            const r = stripText(part.text);
+                            msgRemoved += r.removed;
+                            if (r.removed > 0 && !r.text) continue;
+                            mapped.push(r.removed > 0 ? { ...part, text: r.text } : part);
+                        } else {
+                            mapped.push(part);
+                        }
+                    }
+                    nextContent = msgRemoved > 0 ? mapped : m.content;
+                }
+                if (msgRemoved > 0) {
+                    strippedCount += msgRemoved;
+                    const isEmptyStr = typeof nextContent === 'string' && !nextContent.trim();
+                    const isEmptyArr = Array.isArray(nextContent) && !nextContent.length;
+                    if (isEmptyStr || isEmptyArr) continue;
+                    out.push({ ...m, content: nextContent });
+                } else {
+                    out.push(m);
+                }
+            }
+            return { messages: strippedCount > 0 ? out : messages, strippedCount };
+        };
+
         const run = async (messages, type) => {
             const container = extractRequestMessageContainer(messages);
             const safeMessages = normalizeRequestMessages(container.messages);
@@ -18691,20 +18758,29 @@
                 lastUserText: turnContext.userText
             };
             PromptCacheGuard.resetTurnStats();
+            const hypaLinkerPicked = picked.selected.some(i => i.extensionId === 'libra.hypav3.linker');
+            const hypaLinkerLockedInStatic = Boolean(staticBlock && staticBlock.includes('[HypaV3 Memory Archive]'));
+            const hypaLinkerStripOn = (hypaLinkerPicked || hypaLinkerLockedInStatic)
+                && ExtensionKernel.getSettings('libra.hypav3.linker')?.stripFallbackBlock !== false;
+            const hypaFallbackStrip = hypaLinkerStripOn
+                ? stripRisuHypaV3Fallback(outgoingBase)
+                : { messages: outgoingBase, strippedCount: 0 };
+            const effectiveOutgoingBase = hypaFallbackStrip.messages;
+            const hypaStripLog = hypaFallbackStrip.strippedCount ? ` · HypaV3 폴백 ${hypaFallbackStrip.strippedCount}건 제거` : '';
             if (!staticBlock && !liveBlock) {
-                const guarded = injectTwoTierBlocks(outgoingBase, '', '', cacheGuardOpts);
+                const guarded = injectTwoTierBlocks(effectiveOutgoingBase, '', '', cacheGuardOpts);
                 const st = PromptCacheGuard.getStats();
                 const guardChanged = st.preKeywordLoreCount > 0 || st.turnAnchorPromotedCount > 0 || st.turnAnchorReplayedCount > 0 || st.turnAnchorDedupedCount > 0 || st.prefixFreezeStatus === 'frozen_with_delta' || st.prefixFreezeStatus === 'frozen_whitespace';
                 const movedN = st.floatedDepthCount + st.hoistedDepthCount + st.preKeywordLoreCount;
-                if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0 || movedN > 0 || guardChanged) {
-                    ActivityLog.push('inject', `컨텍스트 정리${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${sanitizedReq?.strippedCount ? ` · 표식 ${sanitizedReq.strippedCount}건 제거` : ''}${depthLogText()}`);
+                if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0 || hypaFallbackStrip.strippedCount > 0 || movedN > 0 || guardChanged) {
+                    ActivityLog.push('inject', `컨텍스트 정리${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${sanitizedReq?.strippedCount ? ` · 표식 ${sanitizedReq.strippedCount}건 제거` : ''}${hypaStripLog}${depthLogText()}`);
                     return rebuildRequestPayload(container, guarded);
                 }
                 return messages;
             }
-            const injected = injectTwoTierBlocks(outgoingBase, staticBlock, liveBlock, cacheGuardOpts);
+            const injected = injectTwoTierBlocks(effectiveOutgoingBase, staticBlock, liveBlock, cacheGuardOpts);
             const next = LibraDbMemoryEngine.reconcileFooterContractMessages(injected, CORE_CONFIG.memory);
-            ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${depthLogText()}`);
+            ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${hypaStripLog}${depthLogText()}`);
             return rebuildRequestPayload(container, next);
         };
 

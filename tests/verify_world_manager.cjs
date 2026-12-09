@@ -12911,6 +12911,115 @@ const test = async (name, fn) => {
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('137. HypaV3 Linker auto-strips RisuAI fallback wrapper, skips active memory slot by default & guides {{// disabled}}', async () => {
+        const host = configuredHost();
+        const s1 = '---\nmessage_index: 4∮\ntitle: 푸딩의 납치와 세 모녀의 비극\n---\n# Core Event\n푸딩은 카페에서 세연에게 노골적인 성적 발언을 하며 접근한 후 밤중에 세희의 집에 침입했다.';
+        const s2 = '---\nmessage_index: 9∮\ntitle: 세아와 세연의 구속 및 협박\n---\n# Core Event\n푸딩은 세아를 산속 밀실에 감금하여 약물을 투여하고 협조를 받아냈다.';
+        host.mockChar.chats[0].hypaV3Data = {
+            summaries: [
+                { text: s1, chatMemos: ['m1'], isImportant: true, categoryId: '', tags: [] },
+                { text: s2, chatMemos: ['m2'], isImportant: false, categoryId: '', tags: [] }
+            ],
+            categories: []
+        };
+        const L = await bootCore(host);
+        host.install(HYPAV3);
+        await waitFor(() => linkedIds(host).includes('libra.hypav3.linker'), 4000, 'hypav3 linked');
+        const api = host.sandboxOf('libra_hypav3_linker').LIBRA_HypaV3LinkerAPI;
+
+        // Defaults: both stripFallbackBlock and skipWhenDuplicateDetected default to true
+        const defCfg = plain(kernelOf(host).getSettings('libra.hypav3.linker'));
+        assert.strictEqual(defCfg.stripFallbackBlock, true, 'stripFallbackBlock defaults to true');
+        assert.strictEqual(defCfg.skipWhenDuplicateDetected, true, 'skipWhenDuplicateDetected defaults to true');
+
+        // Pending modal displays updated {{// disabled}} & fallback auto-strip guide
+        const uiPending = await kernelOf(host).openUiApp('libra.hypav3.linker', { scopeId: 'chat-main-01' });
+        assert.strictEqual(uiPending.ok, true);
+        const overlayPending = host.plugins.get('libra_hypav3_linker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlayPending.innerHTML.includes('{{// disabled}}') && overlayPending.innerHTML.includes('RisuAI 폴백 블록 자동 제거'), 'pending banner shows {{// disabled}} and auto-strip guidance');
+
+        const fallbackBlock = `<Previous Conversation><Past Events Summary>\n${s1}\n\n${s2}\n</Past Events Summary></Previous Conversation>`;
+
+        // A) RisuAI fallback block merged inside messages[0] after </binder> (exact {.txt failure mode)
+        const outMerged = await host.runBeforeRequest([
+            { role: 'system', content: `<charter>Rules</charter>\n\n<binder>Character</binder>\n\n${fallbackBlock}` },
+            { role: 'user', content: '카페 문을 연다.' }
+        ], 'model');
+        const joinedMerged = outMerged.map(m => String(m.content || '')).join('\n');
+        assert.ok(joinedMerged.includes('</binder>'), 'preserves preset charter/binder');
+        assert.ok(joinedMerged.includes('[HypaV3 Memory Archive]') && joinedMerged.includes('푸딩의 납치와 세 모녀의 비극'), 'injects LIBRA HypaV3 archive once');
+        assert.ok(!joinedMerged.includes('<Previous Conversation>') && !joinedMerged.includes('<Past Events Summary>'), 'strips RisuAI fallback wrapper inside messages[0]');
+        let st = plain(await api.getState({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(st.promptAudit.status, 'clean');
+        assert.strictEqual(st.promptAudit.fallbackStripped, true);
+        const uiStripped = await kernelOf(host).openUiApp('libra.hypav3.linker', { scopeId: 'chat-main-01' });
+        assert.strictEqual(uiStripped.ok, true);
+        const overlayStripped = host.plugins.get('libra_hypav3_linker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlayStripped.innerHTML.includes('✅ 폴백 자동 제거'), 'badge confirms fallback auto-strip');
+        assert.ok(overlayStripped.innerHTML.includes('중복 주입 차단됨') && overlayStripped.innerHTML.includes('RisuAI 폴백 자동 제거'), 'banner reports fallback stripped');
+
+        // B) Standalone system message fallback block is removed cleanly with no empty system shell
+        L._internal.RequestPipeline.resetStaticPrefixLock();
+        const outStandalone = await host.runBeforeRequest([
+            { role: 'system', content: 'S' },
+            { role: 'system', content: fallbackBlock },
+            { role: 'user', content: '밖을 살핀다.' }
+        ], 'model');
+        assert.ok(!outStandalone.some(m => !String(m.content || '').trim()), 'no empty standalone fallback message left behind');
+        assert.ok(!outStandalone.some(m => String(m.content || '').includes('<Previous Conversation>')), 'standalone fallback removed');
+        assert.ok(outStandalone.some(m => String(m.content || '').includes('[HypaV3 Memory Archive]')), 'LIBRA archive injected');
+
+        // C) Active custom memory slot (without <Previous Conversation> wrapper) triggers default skipWhenDuplicateDetected
+        L._internal.RequestPipeline.resetStaticPrefixLock();
+        const outCustomSlot = await host.runBeforeRequest([
+            { role: 'system', content: 'S' },
+            { role: 'system', content: `## Earlier Episode Synopsis\n\n${s1}` },
+            { role: 'user', content: '안으로 들어간다.' }
+        ], 'model');
+        assert.ok(outCustomSlot.some(m => String(m.content || '').includes('## Earlier Episode Synopsis')), 'custom memory slot content is not stripped');
+        assert.ok(!outCustomSlot.some(m => String(m.content || '').includes('[HypaV3 Memory Archive]')), 'default skipWhenDuplicateDetected avoids double injection');
+        st = plain(await api.getState({ scopeId: 'chat-main-01' }));
+        assert.strictEqual(st.promptAudit.status, 'duplicate');
+        assert.strictEqual(st.promptAudit.fallbackStripped, false);
+        const uiDup = await kernelOf(host).openUiApp('libra.hypav3.linker', { scopeId: 'chat-main-01' });
+        const overlayDup = host.plugins.get('libra_hypav3_linker').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlayDup.innerHTML.includes('실제 요청에서 HypaV3 중복 주입 감지됨') && overlayDup.innerHTML.includes('{{// disabled}}'), 'duplicate banner instructs {{// disabled}}');
+
+        // D) Turning stripFallbackBlock off leaves RisuAI fallback block untouched and triggers default skipWhenDuplicateDetected
+        L._internal.RequestPipeline.resetStaticPrefixLock();
+        await kernelOf(host).updateSettings('libra.hypav3.linker', { stripFallbackBlock: false });
+        const outNoStrip = await host.runBeforeRequest([
+            { role: 'system', content: `<binder>B</binder>\n\n${fallbackBlock}` },
+            { role: 'user', content: '창문을 본다.' }
+        ], 'model');
+        assert.ok(outNoStrip.some(m => String(m.content || '').includes('<Previous Conversation>')), 'stripFallbackBlock: false keeps fallback block');
+        assert.ok(!outNoStrip.some(m => String(m.content || '').includes('[HypaV3 Memory Archive]')), 'skipWhenDuplicateDetected avoids double injection when strip is off');
+
+        // E) Safety: if HypaV3 Linker is disabled, fallback block must never be stripped
+        L._internal.RequestPipeline.resetStaticPrefixLock();
+        await kernelOf(host).updateSettings('libra.hypav3.linker', { stripFallbackBlock: true, enabled: false });
+        const outDisabled = await host.runBeforeRequest([
+            { role: 'system', content: `<binder>B</binder>\n\n${fallbackBlock}` },
+            { role: 'user', content: '불을 켠다.' }
+        ], 'model');
+        assert.ok(outDisabled.some(m => String(m.content || '').includes('<Previous Conversation>')), 'disabled linker never strips RisuAI fallback memory');
+
+        // F) DB slot check treats memory block with non-slot innerFormat ({{// disabled}}) as clean
+        host.dbState.promptTemplate = [
+            { type: 'plain', name: 'main', text: 'S' },
+            { type: 'memory', name: '💾3-1. 장기 기억 💾', innerFormat: '{{// disabled}}' }
+        ];
+        const chkMuted = plain(await api.checkPromptMemorySlot({ scopeId: 'chat-main-01', force: true }));
+        assert.strictEqual(chkMuted.status, 'clean', 'memory block muted by innerFormat without {{slot}} passes DB check');
+        host.dbState.promptTemplate = [
+            { type: 'memory', name: '💾3-1. 장기 기억 💾', innerFormat: '## Synopsis\n{{slot}}' }
+        ];
+        const chkActive = plain(await api.checkPromptMemorySlot({ scopeId: 'chat-main-01', force: true }));
+        assert.strictEqual(chkActive.status, 'present', 'memory block containing {{slot}} is flagged as present');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);
