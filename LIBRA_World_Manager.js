@@ -1815,12 +1815,51 @@
         maxCompletionTokens: 16000, glmThinkingType: 'enabled',
         risuMode: 'otherAx', risuCustomMode: '', risuStaticModel: '', allowPlugins: false
     });
+    // Per-task model routing: which AI profile each kind of work runs on.
+    // 'auto' keeps the built-in choice (aux model first, or what the extension asked for);
+    // 'primary' / 'aux' pin the task. Memory work has fixed keys; extensions live under `ext`,
+    // keyed by their registered manifest id. A removed extension's choice is kept for a reinstall.
+    const LLM_ROUTING_MODES = Object.freeze(['auto', 'primary', 'aux']);
+    const LLM_ROUTING_TASKS = Object.freeze([
+        Object.freeze({ key: 'memoryL0', label: '턴 요약 (L0)', desc: '대화가 오갈 때마다 자동으로 도는 턴 기억 요약' }),
+        Object.freeze({ key: 'memoryL1', label: '에피소드 묶기 (L1)', desc: '여러 턴을 한 에피소드로 자동 통합' }),
+        Object.freeze({ key: 'memoryRework', label: '기억 재분석', desc: '기억 화면에서 누르는 다시 분석 · 다시 묶기' })
+    ]);
+    const LLM_ROUTING_TASK_KEYS = Object.freeze(LLM_ROUTING_TASKS.map(t => t.key));
+    const LLM_ROUTING_EXT_MAX = 256;
+    const LLM_ROUTING_EXT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
+    const isRoutableExtId = (extId) => {
+        const id = String(extId ?? '');
+        return LLM_ROUTING_EXT_ID_RE.test(id) && id !== 'constructor' && id !== 'prototype';
+    };
+    const normalizeLlmRoutingMode = (value) => {
+        const v = String(value ?? '').trim().toLowerCase();
+        return LLM_ROUTING_MODES.includes(v) ? v : 'auto';
+    };
+    const DEFAULT_LLM_ROUTING = () => ({ ...Object.fromEntries(LLM_ROUTING_TASK_KEYS.map(k => [k, 'auto'])), ext: {} });
+    const normalizeLlmRouting = (raw = {}) => {
+        const src = raw && typeof raw === 'object' ? raw : {};
+        const out = Object.fromEntries(LLM_ROUTING_TASK_KEYS.map(k => [k, normalizeLlmRoutingMode(src[k])]));
+        const extSrc = src.ext && typeof src.ext === 'object' && !Array.isArray(src.ext) ? src.ext : {};
+        const ext = {};
+        Object.keys(extSrc).filter(isRoutableExtId).sort().slice(0, LLM_ROUTING_EXT_MAX)
+            .forEach((id) => { ext[id] = normalizeLlmRoutingMode(extSrc[id]); });
+        out.ext = ext;
+        return out;
+    };
+    const llmRoutingExtMode = (routing, extId) => {
+        const id = String(extId ?? '');
+        const ext = routing && typeof routing === 'object' ? routing.ext : null;
+        if (!isRoutableExtId(id) || !ext || typeof ext !== 'object' || !Object.prototype.hasOwnProperty.call(ext, id)) return 'auto';
+        return normalizeLlmRoutingMode(ext[id]);
+    };
     const DEFAULT_CORE_CONFIG = () => ({
         masterEnabled: true,
         debug: false,
         useLLM: true,
         llm: DEFAULT_LLM_PROFILE(),
         auxLlm: { ...DEFAULT_LLM_PROFILE(), enabled: false, temp: 0.2, maxCompletionTokens: 12000 },
+        llmRouting: DEFAULT_LLM_ROUTING(),
         embed: { provider: 'openai', url: '', key: '', model: 'text-embedding-3-small', timeout: CORE_LIMITS.defaultEmbedTimeoutMs },
         memory: {
             enabled: true,
@@ -1927,6 +1966,7 @@
                 ...normalizeLlmProfile(src.auxLlm, auxBase),
                 enabled: src.auxLlm?.enabled === true
             },
+            llmRouting: normalizeLlmRouting(src.llmRouting),
             embed: {
                 provider: String(src.embed?.provider ?? base.embed.provider).trim() || 'openai',
                 url: String(src.embed?.url ?? '').trim(),
@@ -2163,6 +2203,8 @@
             const merged = safeClone(CORE_CONFIG);
             const deepMerge = (target, src) => {
                 for (const [k, v] of Object.entries(src || {})) {
+                    // Imported JSON may carry these as own keys; merging them would reach Object.prototype.
+                    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
                     if (v && typeof v === 'object' && !Array.isArray(v) && target[k] && typeof target[k] === 'object' && !Array.isArray(target[k])) {
                         deepMerge(target[k], v);
                     } else {
@@ -2194,6 +2236,7 @@
                 debug: CORE_CONFIG.debug,
                 llm: pubLlm(CORE_CONFIG.llm),
                 auxLlm: { enabled: CORE_CONFIG.auxLlm.enabled, ...pubLlm(CORE_CONFIG.auxLlm) },
+                llmRouting: { ...CORE_CONFIG.llmRouting, ext: { ...CORE_CONFIG.llmRouting.ext } },
                 embed: { provider: CORE_CONFIG.embed.provider, model: CORE_CONFIG.embed.model, url: CORE_CONFIG.embed.url, key: mask(CORE_CONFIG.embed.key) },
                 memory: { ...CORE_CONFIG.memory },
                 extensions: { ...CORE_CONFIG.extensions, disabled: { ...CORE_CONFIG.extensions.disabled } },
@@ -4884,6 +4927,29 @@
         const resolved = getLLMProfileConfig(config, profile);
         return isProviderConfigReady(resolved?.config?.llm);
     };
+    // Which profile a task runs on. `requested` is what the caller would use on 'auto'
+    // (memory work and extensions default to the aux model). A task that lands on the aux model
+    // while aux is off or incomplete (no key for a keyed provider) runs on the main model instead.
+    // Tasks: a memory key ('memoryL0' …) or `ext:<manifest id>` for an extension.
+    const resolveLlmTaskRoute = (config, task = '', requested = 'aux') => {
+        const cfg = config && typeof config === 'object' ? config : {};
+        const name = String(task || '');
+        let key = '';
+        let mode = 'auto';
+        if (LLM_ROUTING_TASK_KEYS.includes(name)) {
+            key = name;
+            mode = normalizeLlmRoutingMode(cfg.llmRouting?.[name]);
+        } else if (name.startsWith('ext:') && isRoutableExtId(name.slice(4))) {
+            key = name;
+            mode = llmRoutingExtMode(cfg.llmRouting, name.slice(4));
+        }
+        const wanted = mode === 'auto'
+            ? (String(requested || '').trim().toLowerCase() === 'primary' ? 'primary' : 'aux')
+            : mode;
+        const auxReady = cfg.auxLlm?.enabled === true && getLLMProfileConfig(cfg, 'aux').profile === 'aux';
+        const profile = wanted === 'aux' && auxReady ? 'aux' : 'primary';
+        return { task: key, mode, wanted, profile, pinned: mode !== 'auto', fallback: wanted === 'aux' && profile !== 'aux' };
+    };
     const areLLMProfileRoutesEquivalent = (config, leftProfile = 'primary', rightProfile = 'aux') => {
         const left = getLLMProfileConfig(config, leftProfile);
         const right = getLLMProfileConfig(config, rightProfile);
@@ -5230,7 +5296,17 @@
             const domain = String(options?.domain || '').trim();
             return { laneId: `core:${domain}|${label}`, laneName: label, source: 'core' };
         };
-        const call = async (config, systemPrompt, userContent, options = {}) => {
+        const call = async (config, systemPrompt, userContent, rawOptions = {}) => {
+            // options.task applies the user's per-task routing (Hub > AI 연결 > 작업별 담당 모델).
+            const taskRoute = rawOptions?.task ? resolveLlmTaskRoute(config, rawOptions.task, rawOptions?.profile || 'primary') : null;
+            const options = taskRoute?.task
+                ? {
+                    ...rawOptions,
+                    profile: taskRoute.profile,
+                    // A pinned task never drifts onto the other model through the stream-fallback retry.
+                    ...(taskRoute.pinned ? { allowStreamingProfileFallback: false } : {})
+                }
+                : rawOptions;
             const requestedProfile = String(options?.profile || 'primary').trim().toLowerCase() === 'aux' ? 'aux' : 'primary';
             const requestedResolved = getLLMProfileConfig(config, requestedProfile);
             const requestedConfig = requestedResolved.config;
@@ -5609,6 +5685,7 @@
         return {
             call,
             isConfigured: isLLMProfileConfigured,
+            resolveTaskRoute: resolveLlmTaskRoute,
             resolveAuxPlan: resolveAuxExecutionPlan,
             areProfilesEquivalent: areLLMProfileRoutesEquivalent,
             describeTopology: describeDualLLMTopology,
@@ -9871,15 +9948,16 @@
             return { sys, user };
         };
 
-        const resolveSyncLlmProfile = (cfg = MemoryEngine.CONFIG) => {
-            if (cfg?.auxLlm?.enabled && isLLMProfileConfigured(cfg, 'aux')) return 'aux';
-            if (isLLMProfileConfigured(cfg, 'primary')) return 'primary';
-            return '';
+        // Memory work prefers the aux model on 'auto'; the per-task routing may pin it either way.
+        const resolveSyncLlmProfile = (cfg = MemoryEngine.CONFIG, task = 'memoryL0') => {
+            const route = resolveLlmTaskRoute(cfg, task, 'aux');
+            return isLLMProfileConfigured(cfg, route.profile) ? route.profile : '';
         };
 
-        const analyzeTurnWithLlm = async (scope, store, rec, prevRec, cfg = MemoryEngine.CONFIG) => {
+        const analyzeTurnWithLlm = async (scope, store, rec, prevRec, cfg = MemoryEngine.CONFIG, opts = {}) => {
             if (!rec || rec.locked) return rec;
-            const profile = resolveSyncLlmProfile(cfg);
+            const task = opts?.task === 'memoryRework' ? 'memoryRework' : 'memoryL0';
+            const profile = resolveSyncLlmProfile(cfg, task);
             if (!profile) {
                 return rec;
             }
@@ -9895,6 +9973,7 @@
             const { sys, user } = buildLlmPacketMessages(rec, anchor, openHooks, cfg);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
+                task,
                 forceNonStreaming: true,
                 maxTokens: CORE_LIMITS.archivistL0MaxTokens,
                 stripThinkingTags: true,
@@ -9922,13 +10001,15 @@
             store.manifest.aliases = buildEntityAliasIndex(ordered, getActiveEpisodes(store), store.manifest.charName ? [store.manifest.charName] : []).toPlainObject();
         };
 
-        const generateEpisodeForTurns = async (store, batch = [], prevEps = [], cfg = MemoryEngine.CONFIG, scopeLabel = '') => {
+        const generateEpisodeForTurns = async (store, batch = [], prevEps = [], cfg = MemoryEngine.CONFIG, scopeLabel = '', opts = {}) => {
             if (!batch.length) return null;
-            const profile = resolveSyncLlmProfile(cfg);
+            const task = opts?.task === 'memoryRework' ? 'memoryRework' : 'memoryL1';
+            const profile = resolveSyncLlmProfile(cfg, task);
             if (!profile) return null;
             const { sys, user } = buildEpisodeResumMessages(batch, prevEps, cfg);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
+                task,
                 forceNonStreaming: true,
                 maxTokens: CORE_LIMITS.archivistL1MaxTokens,
                 stripThinkingTags: true,
@@ -12023,7 +12104,7 @@
             const active = getActiveRecords(store);
             const idx = active.indexOf(rec);
             const prevRec = idx > 0 ? active[idx - 1] : null;
-            await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg);
+            await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework' });
             if (!hasValidPacket(rec.packet)) throw new Error('AI 연결 설정이 없거나 요약에 실패했습니다.');
             if (cfg?.memory?.autoEmbed && embeddingProfileKey(cfg)) {
                 await embedRecords(store, [rec], cfg).catch(() => 0);
@@ -12039,12 +12120,13 @@
             if (ep.locked) throw new Error('잠긴 에피소드는 다시 묶을 수 없습니다. 먼저 잠금을 해제하세요.');
             const batch = (ep.turnIds || []).map(id => store.recordsById.get(id)).filter(Boolean);
             if (!batch.length) throw new Error('에피소드 원본 턴을 찾을 수 없습니다.');
-            const profile = resolveSyncLlmProfile(cfg);
+            const profile = resolveSyncLlmProfile(cfg, 'memoryRework');
             if (!profile) throw new Error('AI 연결이 설정되지 않았습니다.');
             const prevEps = getActiveEpisodes(store).filter(e => e.id !== ep.id && Number(e.seq || 0) < Number(ep.seq || 0));
             const { sys, user } = buildEpisodeResumMessages(batch, prevEps, cfg);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
+                task: 'memoryRework',
                 forceNonStreaming: true,
                 maxTokens: CORE_LIMITS.archivistReconcileMaxTokens,
                 stripThinkingTags: true,
@@ -12367,7 +12449,7 @@
                 const idx = active.indexOf(rec);
                 const prevRec = idx > 0 ? active[idx - 1] : null;
                 try {
-                    await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg);
+                    await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework' });
                     if (hasValidPacket(rec.packet)) updated += 1;
                 } catch (_) {
                     break;
@@ -12390,7 +12472,7 @@
                 const covered = new Set(getActiveEpisodes(store).flatMap(e => e.turnIds || []));
                 const eligible = active.slice(0, Math.max(0, active.length - excl)).filter(r => !covered.has(r.id) && hasValidPacket(r.packet));
                 if (eligible.length < interval) break;
-                const ep = await generateEpisodeForTurns(store, eligible.slice(0, interval), getActiveEpisodes(store), cfg, scope.label).catch(() => null);
+                const ep = await generateEpisodeForTurns(store, eligible.slice(0, interval), getActiveEpisodes(store), cfg, scope.label, { task: 'memoryRework' }).catch(() => null);
                 if (!ep) break;
                 created += 1;
             }
@@ -13625,8 +13707,9 @@
                     try {
                         // Tracked for the live analysis panel of this extension's app (in-realm overlay).
                         return await aiActivityOf(extId).track(opts, async () => {
+                            // The user's per-task routing always wins over an extension's configOverride.
                             const effectiveConfig = opts.configOverride && typeof opts.configOverride === 'object'
-                                ? { ...CORE_CONFIG, ...opts.configOverride }
+                                ? { ...CORE_CONFIG, ...opts.configOverride, llmRouting: CORE_CONFIG.llmRouting }
                                 : CORE_CONFIG;
                             const res = await LLMProvider.call(effectiveConfig, systemPrompt, userContent, {
                                 ...opts,
@@ -13635,6 +13718,8 @@
                                 configOverride: undefined,
                                 title: undefined,
                                 profile: opts.profile === 'primary' ? 'primary' : 'aux',
+                                // The routing task comes from the trusted manifest id, never from the caller.
+                                task: `ext:${extId}`,
                                 domain: opts.domain || `ext:${extId}`,
                                 label: opts.label || `ext:${extId}`,
                                 cacheLane: (() => {
@@ -13657,7 +13742,8 @@
                 getStatus: async () => {
                     requireCap('llm:aux');
                     const s = AIConnection.getStatus();
-                    return { primary: s.primary, aux: s.aux, topology: s.topology };
+                    const route = resolveLlmTaskRoute(CORE_CONFIG, `ext:${extId}`, 'aux');
+                    return { primary: s.primary, aux: s.aux, topology: s.topology, route: { task: route.task || `ext:${extId}`, mode: route.mode, profile: route.profile } };
                 },
                 activity: () => aiActivityOf(extId).snapshot()
             };
@@ -19320,6 +19406,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 masterEnabled: CORE_CONFIG.masterEnabled,
                 llm: CORE_CONFIG.llm,
                 auxLlm: CORE_CONFIG.auxLlm,
+                llmRouting: CORE_CONFIG.llmRouting,
                 embed: CORE_CONFIG.embed,
                 memory: CORE_CONFIG.memory,
                 extensions: { promptBudgetTokens: CORE_CONFIG.extensions.promptBudgetTokens, hookTimeoutMs: CORE_CONFIG.extensions.hookTimeoutMs }
@@ -19328,7 +19415,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             return f;
         };
         const SECTIONS = {
-            ai: ['llm', 'auxLlm'],
+            ai: ['llm', 'auxLlm', 'llmRouting'],
             embed: ['embed'],
             memory: ['memory'],
             extensions: ['extensions']
@@ -19337,6 +19424,15 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const live = k === 'extensions'
                 ? { promptBudgetTokens: CORE_CONFIG.extensions.promptBudgetTokens, hookTimeoutMs: CORE_CONFIG.extensions.hookTimeoutMs }
                 : CORE_CONFIG[k];
+            if (k === 'llmRouting') {
+                // Nested ext map: compare sorted, with a missing entry meaning 'auto'.
+                const canon = (r) => {
+                    const n = normalizeLlmRouting(r);
+                    n.ext = Object.fromEntries(Object.entries(n.ext).filter(([, v]) => v !== 'auto'));
+                    return JSON.stringify(n);
+                };
+                return canon(state.form?.[k]) !== canon(live);
+            }
             return JSON.stringify(normalizeForCompare(state.form?.[k])) !== JSON.stringify(normalizeForCompare(live));
         });
         const normalizeForCompare = (obj) => {
@@ -20394,7 +20490,51 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     ${fieldSwitch('auxLlm.enabled', '보조 모델 사용', '꺼져 있으면 주 모델이 모든 작업을 맡습니다')}
                     ${state.form.auxLlm?.enabled ? `<div style="margin-top:12px">${llmProfileForm('auxLlm', 'aux')}</div>` : ''}
                 </div>
+                ${renderLlmRouting()}
                 ${savebar('ai')}`;
+        };
+        const LLM_ROUTING_OPTIONS = [
+            { value: 'auto', label: '자동 (현재 동작)' },
+            { value: 'primary', label: '주 모델' },
+            { value: 'aux', label: '보조 모델' }
+        ];
+        const renderLlmRouting = () => {
+            // Preview against the unsaved form so the "지금" line follows the switches above.
+            const draft = { ...CORE_CONFIG, llm: state.form.llm || CORE_CONFIG.llm, auxLlm: state.form.auxLlm || CORE_CONFIG.auxLlm, llmRouting: state.form.llmRouting || CORE_CONFIG.llmRouting };
+            const auxReady = resolveLlmTaskRoute(draft, 'memoryL0', 'aux').profile === 'aux';
+            const modelLabel = (profile) => {
+                const p = getLLMProfileConfig(draft, profile).config.llm || {};
+                if (canonicalProvider(p.provider) === 'risuai_aux') return 'RisuAI 보조 모델';
+                return String(p.model || '').trim() || providerInfo(p.provider)?.label || String(p.provider || '');
+            };
+            const nowLine = (task) => {
+                const route = resolveLlmTaskRoute(draft, task, 'aux');
+                return route.profile === 'aux'
+                    ? `보조 모델 · ${escapeHtml(modelLabel('aux'))}`
+                    : `주 모델 · ${escapeHtml(modelLabel('primary'))}${route.fallback ? ' (보조 모델을 쓸 수 없어 대체)' : ''}`;
+            };
+            const memoryField = (t) => fieldSelect(`llmRouting.${t.key}`, t.label, LLM_ROUTING_OPTIONS, { help: `${escapeHtml(t.desc)}<br>지금: <b>${nowLine(t.key)}</b>` });
+            // Extension rows come from what is registered right now and declares `llm:aux`;
+            // ids carry dots, so they bind through data-route-ext instead of a data-bind path.
+            const extField = (e) => {
+                const mode = llmRoutingExtMode(draft.llmRouting, e.id);
+                const opts = LLM_ROUTING_OPTIONS.map(o => `<option value="${o.value}"${o.value === mode ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
+                const desc = String(e.description || '').replace(/\s+/g, ' ').trim();
+                const descHtml = desc ? `${escapeHtml(desc.length > 90 ? `${desc.slice(0, 89)}…` : desc)}<br>` : '';
+                return `<div class="lb-field"><label>${escapeHtml(e.name || e.id)}</label><select class="lb-select" data-route-ext="${escapeHtml(e.id)}" data-rerender="1">${opts}</select><div class="lb-help">${descHtml}${e.enabled === false ? '꺼져 있는 확장 · ' : ''}지금: <b>${nowLine(`ext:${e.id}`)}</b></div></div>`;
+            };
+            const aiExtensions = ExtensionKernel.list().filter(e => (e.capabilities || []).includes('llm:aux') && isRoutableExtId(e.id));
+            return `
+                <div class="lb-sec"><div><h2>작업별 담당 모델</h2><p>작업마다 주 모델과 보조 모델 중 무엇을 쓸지 정합니다 · 자동은 보조 모델이 켜져 있으면 보조 모델을 씁니다</p></div></div>
+                <div class="lb-card">
+                    ${auxReady ? '' : '<div class="lb-help" style="margin-bottom:10px"><b>보조 모델이 꺼져 있거나 설정이 끝나지 않았습니다.</b> 지금은 모든 작업을 주 모델이 맡고, ‘보조 모델’로 정한 작업도 주 모델로 대체됩니다.</div>'}
+                    <div class="lb-kicker" style="margin:0 0 6px">기억</div>
+                    <div class="lb-grid top">${LLM_ROUTING_TASKS.map(memoryField).join('')}</div>
+                    <div class="lb-kicker" style="margin:14px 0 6px">확장</div>
+                    ${aiExtensions.length
+                        ? `<div class="lb-grid top">${aiExtensions.map(extField).join('')}</div>`
+                        : '<div class="lb-help">AI를 쓰는 확장이 연결되어 있지 않습니다. 연결되면 여기에 확장 이름으로 나타납니다.</div>'}
+                </div>`;
         };
         const renderLaneCache = () => {
             const snap = LaneCacheMonitor.snapshot();
@@ -21243,6 +21383,13 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const path = el.getAttribute?.('data-bind');
             if (path) {
                 setPath(state.form, path, readInputValue(el));
+                return;
+            }
+            const routeExt = el.getAttribute?.('data-route-ext');
+            if (routeExt) {
+                if (!isRoutableExtId(routeExt)) return;
+                const routing = state.form.llmRouting && typeof state.form.llmRouting === 'object' ? state.form.llmRouting : clone(CORE_CONFIG.llmRouting);
+                state.form.llmRouting = { ...routing, ext: { ...(routing.ext || {}), [routeExt]: normalizeLlmRoutingMode(el.value) } };
                 return;
             }
             const tempKey = el.getAttribute?.('data-temp-bind');

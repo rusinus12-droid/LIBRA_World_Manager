@@ -47,7 +47,7 @@ const linkedIds = (host) => plain((kernelOf(host)?.list() || []).filter(e => e.t
 
 // A throwaway LibraLink plugin used to probe the SDK surface. It borrows a plugin name the core
 // already allows over IPC (libra_story_author_core) because RisuAI IPC needs exact names.
-const probeScript = ({ name = 'libra_story_author_core', id = 'test.probe', caps = [], allowIpc = true, extra = '' } = {}) => `//@name ${name}
+const probeScript = ({ name = 'libra_story_author_core', id = 'test.probe', caps = [], allowIpc = true, extra = '', label = 'Probe', desc = '' } = {}) => `//@name ${name}
 //@display-name Probe
 //@api 3.0
 //@version 0.0.1
@@ -57,7 +57,7 @@ ${SDK_SOURCE}
   const seen = { settings: [], turns: [] };
   globalThis.__seen = seen;
   globalThis.__probe = LibraLink.define({
-    id: '${id}', name: 'Probe', version: '0.0.1',
+    id: '${id}', name: ${JSON.stringify(label)}, version: '0.0.1',${desc ? ` description: ${JSON.stringify(desc)},` : ''}
     capabilities: ${JSON.stringify(caps)},
     settings: [{ key: 'mode', type: 'select', defaultValue: 'a', options: ['a', 'b'] }]
   }, (sdk) => ({
@@ -164,7 +164,7 @@ const test = async (name, fn) => {
         assert.strictEqual(cfg.llm.timeout, 18000);
         assert.strictEqual(cfg.embed.model, 'text-embedding-3-small');
         assert.strictEqual(cfg.setup.completed, true);
-        assert.deepStrictEqual(Object.keys(cfg).sort(), ['auxLlm', 'debug', 'embed', 'extensions', 'llm', 'masterEnabled', 'memory', 'setup', 'useLLM'].sort());
+        assert.deepStrictEqual(Object.keys(cfg).sort(), ['auxLlm', 'debug', 'embed', 'extensions', 'llm', 'llmRouting', 'masterEnabled', 'memory', 'setup', 'useLLM'].sort());
         assert.ok(host.storageMap.has('LIBRA_Core_Config_v4'), 'migrated config must be persisted');
         assert.strictEqual(LIBRA.Config.get().llm.key.startsWith('••••'), true, 'public config view must mask keys');
         await sleep(1400);
@@ -12065,6 +12065,184 @@ const test = async (name, fn) => {
         assert.ok(!rOwn.switchedFrom);
         const stOwn = await L.DbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
         assert.deepStrictEqual(plain(stOwn.manifest.activeChain.map(id => stOwn.recordsById.get(id).turnIdx)), [15, 16, 17, 18, 19, 20]);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('132. Per-task model routing: memory tasks + one row per AI extension (by manifest), aux off falls back to main, hub UI and global backup', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message.push(
+            { role: 'user', name: 'User', chatId: 'msg-user-2', data: '서지훈이 종탑 열쇠를 꺼내 자물쇠에 맞춰 보았다.' },
+            { role: 'char', name: '에리스', chatId: 'msg-char-2', data: '에리스가 "자정까지 십 분 남았어"라며 촛불을 열쇠 구멍에 비췄다.' }
+        );
+        const L = await bootCore(host);
+        const cfg = L._internal.CORE_CONFIG;
+        const MEMORY_AUTO = { memoryL0: 'auto', memoryL1: 'auto', memoryRework: 'auto' };
+        assert.deepStrictEqual(plain(cfg.llmRouting), { ...MEMORY_AUTO, ext: {} }, 'memory tasks start on auto, no extension entries');
+        assert.deepStrictEqual(plain(L.Config.get().llmRouting), { ...MEMORY_AUTO, ext: {} }, 'public config view carries the routing');
+
+        const MAIN = 'https://main.example/v1';
+        const AUX = 'https://aux.example/v1';
+        await L.Config.update({
+            llm: { provider: 'openai', url: MAIN, key: 'sk-main', model: 'main-model' },
+            auxLlm: { enabled: true, provider: 'openai', url: AUX, key: 'sk-aux', model: 'aux-model' },
+            memory: { autoEmbed: false }
+        });
+        const partText = (v) => (Array.isArray(v) ? v.map(b => b?.text || b?.content || '').join('\n') : String(v || ''));
+        const llmCalls = (from) => host.nativeFetchCalls.slice(from).filter(c => String(c.url).includes('/chat/completions')).map((c) => {
+            let body = {};
+            try { body = JSON.parse(String(c.init?.body || '{}')); } catch (_) {}
+            const text = (body.messages || []).map(m => partText(m?.content)).join('\n');
+            const url = String(c.url);
+            return { to: url.startsWith(AUX) ? 'aux' : (url.startsWith(MAIN) ? 'main' : url), model: body.model, text };
+        });
+        const kindOf = (c) => (c.text.includes('macro narrative archivist') ? 'L1' : ((c.text.includes('narrative memory archivist') || c.text.includes('4-axis packet')) ? 'L0' : 'other'));
+        const routeOf = (from) => llmCalls(from).map(c => `${kindOf(c)}>${c.to}:${c.model}`);
+        const setMemory = (patch) => L.Config.update({ llmRouting: { ...MEMORY_AUTO, ...patch } });
+        const setExt = (ext) => L.Config.update({ llmRouting: { ext } });
+
+        // 1) Memory: turn summary (L0) pinned to main, episode consolidation (L1) pinned to aux
+        await setMemory({ memoryL0: 'primary', memoryL1: 'aux' });
+        let mark = host.nativeFetchCalls.length;
+        const syncRes = plain(await L.Memory.syncNow({ excludeRecentTurns: 0, episodeIntervalTurns: 2 }));
+        assert.strictEqual(syncRes.ok, true, JSON.stringify(syncRes));
+        assert.strictEqual(syncRes.summarizedL0, 2, JSON.stringify(syncRes));
+        assert.strictEqual(syncRes.consolidatedEps, 1, JSON.stringify(syncRes));
+        assert.deepStrictEqual(routeOf(mark), ['L0>main:main-model', 'L0>main:main-model', 'L1>aux:aux-model']);
+
+        // 2) Manual re-analysis follows its own task, not the automatic L0/L1 choice
+        const scope = plain(await L.Memory.resolveScope(false));
+        const store = await L.DbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+        const rec = L.DbMemoryEngine.getActiveRecords(store)[0];
+        const ep = L.DbMemoryEngine.getActiveEpisodes(store)[0];
+        assert.ok(rec && ep, 'a turn and an episode exist');
+        await setMemory({ memoryL0: 'aux', memoryL1: 'aux', memoryRework: 'primary' });
+        mark = host.nativeFetchCalls.length;
+        assert.strictEqual(plain(await L.Memory.reanalyzeTurn(scope.chatKey, rec.id)).ok, true);
+        assert.strictEqual(plain(await L.Memory.resummarizeEpisode(scope.chatKey, ep.id)).ok, true);
+        assert.deepStrictEqual(routeOf(mark), ['L0>main:main-model', 'L1>main:main-model'], 'memoryRework=primary');
+        await setMemory({});
+        mark = host.nativeFetchCalls.length;
+        await L.Memory.reanalyzeTurn(scope.chatKey, rec.id);
+        assert.deepStrictEqual(routeOf(mark), ['L0>aux:aux-model'], 'auto keeps the old aux-first behaviour');
+
+        // 3) Hub with no AI extension connected: memory rows only, one short notice for extensions
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'ai' });
+        const root = gui._root();
+        const html = () => root.innerHTML;
+        assert.ok(html().includes('작업별 담당 모델'));
+        for (const k of Object.keys(MEMORY_AUTO)) assert.ok(html().includes(`data-bind="llmRouting.${k}"`), `select for ${k}`);
+        assert.ok(html().includes('AI를 쓰는 확장이 연결되어 있지 않습니다'), 'empty notice without AI extensions');
+        assert.ok(!html().includes('data-route-ext='), 'no extension rows yet');
+        assert.ok(!html().includes('그 밖의 확장') && !html().includes('인물 분석'), 'no hard-coded extension rows');
+        gui.close();
+
+        // 4) A choice saved for an extension that is not installed yet is kept and applied once it connects
+        await setExt({ 'libra.entity.core': 'primary', 'thirdparty.oracle': 'aux' });
+        host.load(probeScript({ name: 'libra_entity_core', id: 'libra.entity.core', caps: ['llm:aux'], label: 'Entity Core' }), { quiet: true });
+        host.load(probeScript({ name: 'libra_story_author_core', id: 'thirdparty.oracle', caps: ['llm:aux'], label: 'Oracle Probe', desc: '외부 개발자의 점술 도우미' }), { quiet: true });
+        host.load(probeScript({ name: 'libra_world_core', id: 'thirdparty.silent', caps: ['memory:read'], label: 'Silent Probe' }), { quiet: true });
+        await waitFor(() => ['libra.entity.core', 'thirdparty.oracle', 'thirdparty.silent'].every(id => linkedIds(host).includes(id)), 5000, 'probes linked');
+        const entity = host.sandboxOf('libra_entity_core').__probe;
+        const oracle = host.sandboxOf('libra_story_author_core').__probe;
+        const extTo = async (probe, opts = {}) => {
+            const from = host.nativeFetchCalls.length;
+            const res = await probe.sdk.llm.call('EXT_ECHO', 'route?', opts);
+            assert.strictEqual(res.content, 'ECHO:route?');
+            return llmCalls(from).map(c => c.to);
+        };
+
+        // 5) Extensions route by their registered manifest id; the caller cannot change task or pin
+        assert.deepStrictEqual(await extTo(entity), ['main'], 'entity core pinned to main before it was installed');
+        assert.deepStrictEqual(await extTo(entity, { task: 'ext:thirdparty.oracle', profile: 'aux' }), ['main'], 'caller cannot pick another task or override a pin');
+        assert.deepStrictEqual(await extTo(entity, { configOverride: { llmRouting: { ext: { 'libra.entity.core': 'aux' } } } }), ['main'], 'configOverride cannot replace the routing');
+        assert.deepStrictEqual(await extTo(oracle, { profile: 'primary' }), ['aux'], 'external extension pinned to aux');
+        await setExt({ 'thirdparty.oracle': 'auto' });
+        assert.deepStrictEqual(await extTo(oracle), ['aux'], 'auto: extensions default to aux');
+        assert.deepStrictEqual(await extTo(oracle, { profile: 'primary' }), ['main'], 'auto: an extension may still ask for main');
+        assert.deepStrictEqual(plain(await entity.sdk.llm.getStatus()).route, { task: 'ext:libra.entity.core', mode: 'primary', profile: 'primary' });
+
+        // 6) Fallback: aux pinned but aux off / incomplete -> main model
+        await setMemory({ memoryRework: 'aux' });
+        await setExt({ 'thirdparty.oracle': 'aux' });
+        await L.Config.update({ auxLlm: { enabled: false } });
+        mark = host.nativeFetchCalls.length;
+        await L.Memory.reanalyzeTurn(scope.chatKey, rec.id);
+        assert.deepStrictEqual(routeOf(mark), ['L0>main:main-model'], 'aux off -> main');
+        assert.deepStrictEqual(await extTo(oracle), ['main'], 'aux off -> main for extensions');
+        await L.Config.update({ auxLlm: { enabled: true, provider: 'claude', key: '' } });
+        assert.deepStrictEqual(await extTo(oracle), ['main'], 'aux on but missing its key -> main');
+        assert.strictEqual(plain(await oracle.sdk.llm.getStatus()).route.profile, 'primary');
+        await L.Config.update({ auxLlm: { provider: 'openai', key: 'sk-aux' } });
+        assert.deepStrictEqual(await extTo(oracle), ['aux'], 'aux complete again -> aux');
+
+        // 7) Stored values are normalised: unknown modes -> auto, malformed ids dropped
+        await L.Config.update({ llmRouting: { memoryL0: 'bogus', ext: { 'thirdparty.oracle': 'AUX', 'bad id!': 'aux', '': 'aux' } } });
+        assert.strictEqual(cfg.llmRouting.memoryL0, 'auto');
+        assert.strictEqual(cfg.llmRouting.ext['thirdparty.oracle'], 'aux');
+        assert.deepStrictEqual(Object.keys(cfg.llmRouting.ext).sort(), ['libra.entity.core', 'thirdparty.oracle']);
+
+        // 8) Hub rows: one per registered extension that declares llm:aux, named from its manifest
+        await setMemory({});
+        await gui.open({ page: 'ai' });
+        const root2 = gui._root();
+        const html2 = () => root2.innerHTML;
+        assert.ok(html2().includes('data-route-ext="libra.entity.core"') && html2().includes('data-route-ext="thirdparty.oracle"'), 'AI extensions get rows');
+        assert.ok(html2().includes('Oracle Probe') && html2().includes('외부 개발자의 점술 도우미'), 'external row uses its manifest name and description');
+        assert.ok(!html2().includes('thirdparty.silent') && !html2().includes('Silent Probe'), 'an extension without llm:aux gets no row');
+        assert.ok(!html2().includes('AI를 쓰는 확장이 연결되어 있지 않습니다'));
+        assert.ok(/data-route-ext="libra\.entity\.core"[^>]*>(?:(?!<\/select>).)*<option value="primary" selected>/.test(html2()), 'entity row shows its stored pin');
+        const pick = async (extId, value) => {
+            const el = { getAttribute: (k) => (k === 'data-route-ext' ? extId : (k === 'data-rerender' ? '1' : null)), value, type: 'select-one', parentNode: root2 };
+            await root2.dispatch('change', { target: el });
+        };
+        await pick('__proto__', 'aux');
+        await pick('thirdparty.oracle', 'primary');
+        await tick(5);
+        assert.ok(html2().includes('저장하지 않은 변경 사항'), 'routing edits mark the AI section dirty');
+        const bindSet = async (bind, value, type = 'text') => {
+            const el = { getAttribute: (k) => (k === 'data-bind' ? bind : (k === 'data-rerender' ? '1' : null)), value, checked: Boolean(value), type, parentNode: root2 };
+            await root2.dispatch('change', { target: el });
+        };
+        await bindSet('llmRouting.memoryL1', 'aux');
+        await bindSet('auxLlm.enabled', false, 'checkbox');
+        await tick(5);
+        assert.ok(html2().includes('보조 모델이 꺼져 있거나 설정이 끝나지 않았습니다'), 'fallback notice follows the unsaved aux switch');
+        assert.ok(html2().includes('(보조 모델을 쓸 수 없어 대체)'), 'aux-pinned rows show the main-model fallback');
+        await bindSet('auxLlm.enabled', true, 'checkbox');
+        await gui._act('save', { section: 'ai' });
+        gui.close();
+        assert.strictEqual(cfg.llmRouting.ext['thirdparty.oracle'], 'primary');
+        assert.strictEqual(cfg.llmRouting.memoryL1, 'aux');
+        assert.strictEqual(cfg.auxLlm.enabled, true);
+        assert.ok(!Object.prototype.hasOwnProperty.call(cfg.llmRouting.ext, '__proto__'));
+        assert.strictEqual(Object.getPrototypeOf(cfg.llmRouting.ext).aux, undefined, 'no prototype write from the UI');
+        assert.deepStrictEqual(await extTo(oracle, { profile: 'aux' }), ['main'], 'the saved row routes the real call');
+
+        // 9) Removing an extension drops its row but keeps its choice for a reinstall
+        host.unload('libra_entity_core');
+        await waitFor(() => !linkedIds(host).includes('libra.entity.core'), 3000, 'entity probe goodbye');
+        await gui.open({ page: 'ai' });
+        assert.ok(!gui._root().innerHTML.includes('data-route-ext="libra.entity.core"'), 'uninstalled extension has no row');
+        gui.close();
+        assert.strictEqual(cfg.llmRouting.ext['libra.entity.core'], 'primary', 'its stored choice survives');
+        host.load(probeScript({ name: 'libra_entity_core', id: 'libra.entity.core', caps: ['llm:aux'], label: 'Entity Core' }), { quiet: true });
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 5000, 'entity probe back');
+        assert.deepStrictEqual(await extTo(host.sandboxOf('libra_entity_core').__probe), ['main'], 'reinstall picks the stored choice up again');
+
+        // 10) Global settings backup carries memory + per-extension routing; junk keys never reach Object.prototype
+        const backup = plain(await L.Memory.exportGlobalBackup({}));
+        const expected = { ...MEMORY_AUTO, memoryL1: 'aux', ext: { 'libra.entity.core': 'primary', 'thirdparty.oracle': 'primary' } };
+        assert.deepStrictEqual(backup.coreConfig.llmRouting, expected);
+        assert.strictEqual(backup.coreConfig.auxLlm.key, '', 'secrets stay out of the backup');
+        await L.Config.update({ llmRouting: { ...MEMORY_AUTO, ext: { 'libra.entity.core': 'auto', 'thirdparty.oracle': 'auto' } } });
+        const tampered = JSON.stringify(backup).replace('"ext":{', '"ext":{"__proto__":{"polluted":"aux"},"bad id!":"aux",');
+        assert.ok(tampered.includes('"__proto__"'), 'tampered backup carries a __proto__ key');
+        const imp = plain(await L.Memory.importGlobalBackup(tampered, {}));
+        assert.strictEqual(imp.ok, true);
+        assert.deepStrictEqual(plain(cfg.llmRouting), expected);
+        assert.strictEqual(Object.getPrototypeOf(cfg).polluted, undefined, 'imported __proto__ did not pollute Object.prototype');
+        assert.strictEqual(cfg.auxLlm.key, 'sk-aux', 'restore keeps the existing aux key');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
