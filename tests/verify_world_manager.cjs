@@ -7693,7 +7693,7 @@ const test = async (name, fn) => {
         await ecApi.analyzeTurnNow({ scopeId: manualScope, turn: tM2 });
         await kernelOf(host).openUiApp('libra.entity.core', { scopeId: manualScope, entity: '수상한 남자' });
         const ecOverlay98 = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
-        assert.ok(ecOverlay98 && ecOverlay98.innerHTML.includes('data-target="merge:수상한 남자"') && ecOverlay98.innerHTML.includes('🔗 병합'), 'Entity Core hero renders 🔗 병합 button');
+        assert.ok(ecOverlay98 && ecOverlay98.innerHTML.includes('data-target="merge:수상한 남자"') && ecOverlay98.innerHTML.includes('🔗 흡수'), 'Entity Core hero renders 🔗 흡수 button');
         const mergeRes = plain(await ecApi.mergeEntities(manualScope, '수상한 남자', '강태오'));
         assert.strictEqual(mergeRes.ok, true);
         let mergedSt = plain(await ecApi.getState(manualScope));
@@ -11923,6 +11923,47 @@ const test = async (name, fn) => {
             }
         }
         assert.deepStrictEqual(bad, [], `identity variants:\n${bad.join('\n')}`);
+    });
+
+    await test('130. Entity Core 흡수: the card being viewed stays the main record and absorbs the selected character', async () => {
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-130';
+        await api.setPersona(S, '푸딩');
+        await api.analyzeTurnNow({ scopeId: S, turn: { id: 'ec130-1', turnIdx: 1, cleanU: '골목을 살폈다.', cleanA: '수상한 남자가 모자를 눌러쓰고 서 있었다.', packet: { s: '골목 조우', loc: '골목', time: '2026-12-08 밤', cast: ['수상한 남자'], axes: { E: [{ key: '수상한 남자.기분', text: '경계함' }] } } } });
+        await api.analyzeTurnNow({ scopeId: S, turn: { id: 'ec130-2', turnIdx: 2, cleanU: '이름을 물었다.', cleanA: '강태오가 명함을 내밀었다.', packet: { s: '정체 확인', loc: '카페', time: '2026-12-08 밤', cast: ['강태오'], axes: { E: [{ key: '강태오.기분', text: '차분함' }] } } } });
+
+        // Stay on 강태오's card and absorb 수상한 남자 into it.
+        await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, entity: '강태오' });
+        const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        const fake = (attr, action, data = {}, fields = null) => {
+            const form = fields ? { querySelectorAll: () => Object.entries(fields).map(([name, value]) => ({ type: 'text', value, checked: false, getAttribute: k => (k === 'name' ? name : null) })) } : null;
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: sel => (sel === '[data-ext-form]' ? form : null) };
+            return { type: 'button', value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data, fields) => overlay.dispatch('click', { target: fake('data-ext-action', action, data, fields) });
+        assert.ok(html().includes('🔗 흡수') && !html().includes('🔗 병합<'), 'hero button reads 🔗 흡수');
+        await click('ec-edit', { target: 'merge:강태오' });
+        assert.ok(html().includes('다른 인물을 강태오에 흡수하기') && html().includes('name="f_absorb_source"') && html().includes('🔗 흡수 실행'), 'absorb form names the current card as the keeper');
+        await click('ec-merge-entity', { key: '강태오' }, { f_absorb_source: '수상한 남자' });
+
+        const st = plain(await api.getState(S));
+        assert.ok(st.entities['강태오'] && !st.entities['수상한 남자'], `current card survives, selected one is absorbed: ${Object.keys(st.entities).join(',')}`);
+        assert.strictEqual(st.entities['강태오'].name, '강태오');
+        assert.ok(st.entities['강태오'].aliases.includes('수상한 남자'), 'absorbed name becomes an alias');
+        assert.strictEqual(st.entities['강태오'].mentions, 2, 'mentions combined');
+        const ed = plain(await api.getEdits(S));
+        assert.strictEqual(ed.aliases?.['수상한 남자']?.targetKey, '강태오', 'alias redirects to the current card');
+
+        // Later sightings of the absorbed name keep folding into the current card.
+        await api.analyzeTurnNow({ scopeId: S, turn: { id: 'ec130-3', turnIdx: 3, cleanU: '다시 마주쳤다.', cleanA: '수상한 남자가 고개를 끄덕였다.', packet: { s: '재회', loc: '카페', time: '2026-12-09 낮', cast: ['수상한 남자'], axes: {} } } });
+        const st2 = plain(await api.getState(S));
+        assert.ok(st2.entities['강태오'] && !st2.entities['수상한 남자'], 'absorbed alias stays under 강태오');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
     const failed = results.filter(r => !r.ok);

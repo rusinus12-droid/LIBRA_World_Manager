@@ -9438,6 +9438,9 @@
       return { ok: true };
     };
     const mergeEntitiesOp = (state, edits, sourceKey, targetKey, cards = null) => {
+      // The target is explicitly chosen as the main record: a stale alias that redirects it elsewhere must not win.
+      const rawDstKey = entityKey(targetKey);
+      if (rawDstKey && edits?.aliases?.[rawDstKey] && (state.entities[rawDstKey] || edits.pins?.[rawDstKey])) delete edits.aliases[rawDstKey];
       const srcKey = resolveAliasTarget(sourceKey, edits).key || entityKey(sourceKey);
       const dstKey = resolveAliasTarget(targetKey, edits).key || entityKey(targetKey);
       if (!srcKey || !dstKey || srcKey === dstKey) return { ok: false, reason: 'invalid' };
@@ -9860,7 +9863,7 @@
       const aliasList = ensureArray(e.aliases);
       const aliasChip = aliasList.length ? `<span class="ec-chip" title="같은 인물로 묶인 호칭">별칭 ${escHtml(aliasList.join(', '))}</span>` : '';
       const hasOtherNpc = !isUser && sortedEntities(st).some(o => o.key !== e.key && !isPersonaKey(o.key, persona));
-      const mergeBtn = hasOtherNpc ? `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="merge:${escHtml(e.key)}" title="같은 인물이 둘로 나뉘었을 때 다른 인물에 합칩니다.">🔗 병합</button>` : '';
+      const mergeBtn = hasOtherNpc ? `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="merge:${escHtml(e.key)}" title="같은 인물이 둘로 나뉘었을 때, 잘못 갈라진 인물을 이 인물로 흡수합니다.">🔗 흡수</button>` : '';
       const avatar = isUser ? '<span class="ec-av is-lg" style="--av:#38bdf8;color:#082f49">★</span>' : avHtml(e.name, ' is-lg');
       const subText = isUser
         ? `유저 페르소나 · AI 인물 분석 및 NPC 주도 연출에서 제외 (읽기 전용 참조)${e.mentions ? ` · T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장` : ''}`
@@ -9877,13 +9880,14 @@
       </div>`;
     };
     const mergeFormHtml = (st, e, persona = null) => {
-      const targets = sortedEntities(st).filter(o => o.key !== e.key && !isPersonaKey(o.key, persona));
-      if (!targets.length) return '';
+      // The card you are on stays the main record; the picked character is absorbed into it.
+      const sources = sortedEntities(st).filter(o => o.key !== e.key && !isPersonaKey(o.key, persona));
+      if (!sources.length) return '';
       return `<div class="ext-app-card ec-form" data-ext-form="merge">
-        <div class="ec-h">🔗 ${escHtml(e.name)}을(를) 다른 인물에 합치기</div>
-        <div class="ec-hint" style="margin-bottom:8px">선택한 인물이 주 인물로 남고, "${escHtml(e.name)}"의 기록·관계·게이지·카드가 합쳐집니다. 이후 같은 호칭이 나와도 자동으로 합쳐집니다.</div>
-        <div class="ec-inline"><select class="ext-app-select" name="f_merge_target">${targets.map(o => `<option value="${escHtml(o.key)}">${escHtml(o.name)}</option>`).join('')}</select>
-          <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-merge-entity" data-key="${escHtml(e.key)}">🔗 병합 실행</button>
+        <div class="ec-h">🔗 다른 인물을 ${escHtml(e.name)}에 흡수하기</div>
+        <div class="ec-hint" style="margin-bottom:8px">"${escHtml(e.name)}"이(가) 주 인물로 남고, 선택한 인물의 기록·관계·게이지·카드가 "${escHtml(e.name)}"에 흡수됩니다. 선택한 인물의 이름은 별칭이 되어, 이후 그 호칭이 나와도 자동으로 "${escHtml(e.name)}"(으)로 합쳐집니다.</div>
+        <div class="ec-inline"><select class="ext-app-select" name="f_absorb_source" aria-label="흡수할 인물">${sources.map(o => `<option value="${escHtml(o.key)}">${escHtml(o.name)}</option>`).join('')}</select>
+          <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-merge-entity" data-key="${escHtml(e.key)}">🔗 흡수 실행</button>
           <button type="button" class="ext-app-btn" data-ext-action="ec-cancel">취소</button>
         </div>
       </div>`;
@@ -10371,7 +10375,7 @@
         </div>
         ${sections.map(sec => `<div class="ext-app-card"><div class="ec-h">⚙ ${escHtml(sec.name)}</div>${sec.fields.map(f => `<div class="ec-set-row"><div><div class="ec-set-label">${escHtml(f.label || f.key)}</div>${f.description ? `<div class="ec-set-desc">${escHtml(f.description)}</div>` : ''}</div><div>${settingControlHtml(f, cfg[f.key])}</div></div>`).join('')}</div>`).join('')}
         <div class="ext-app-card"><div class="ec-h">🙈 숨긴 인물</div>${hidden.length ? `<div class="ec-kv">${hidden.map(([k, p]) => `<span class="k">${escHtml(p.name || k)}</span><span class="v"></span><span class="m"><button type="button" class="ec-x" data-ext-action="ec-unhide" data-key="${escHtml(k)}">되살리기</button></span>`).join('')}</div>` : '<div class="ec-muted">숨긴 인물이 없습니다.</div>'}</div>
-        <div class="ext-app-card"><div class="ec-h">🔗 병합한 별칭</div>${aliasEntries.length ? `<div class="ec-kv">${aliasEntries.map(([k, a]) => `<span class="k">${escHtml(a?.sourceName || k)}</span><span class="v">→ ${escHtml(a?.targetName || a?.targetKey || '')}</span><span class="m"><button type="button" class="ec-x" data-ext-action="ec-unmerge-alias" data-key="${escHtml(k)}">해제</button></span>`).join('')}</div>` : '<div class="ec-muted">직접 합친 별칭이 없습니다.</div>'}</div>
+        <div class="ext-app-card"><div class="ec-h">🔗 흡수한 별칭</div>${aliasEntries.length ? `<div class="ec-kv">${aliasEntries.map(([k, a]) => `<span class="k">${escHtml(a?.sourceName || k)}</span><span class="v">→ ${escHtml(a?.targetName || a?.targetKey || '')}</span><span class="m"><button type="button" class="ec-x" data-ext-action="ec-unmerge-alias" data-key="${escHtml(k)}">해제</button></span>`).join('')}</div>` : '<div class="ec-muted">직접 흡수한 별칭이 없습니다.</div>'}</div>
         <div class="ext-app-card"><div class="ec-h">📎 주입 미리보기</div>${previewText ? `<pre class="ec-pre">${escHtml(previewText)}</pre>` : '<div class="ec-muted">지금 주입할 내용이 없습니다.</div>'}</div>
       </div>`;
     };
@@ -10517,25 +10521,26 @@
           return { ok: true, toast: '되살렸습니다.' };
         }
         case 'ec-merge-entity': {
-          const targetKey = textOf(payload.f_merge_target || payload.target || '');
-          if (!targetKey || targetKey === key) return { ok: false, refresh: false, toast: '⚠️ 합칠 대상 인물을 고르세요.' };
+          // `key` is the card being viewed (kept as the main record); the selected character is absorbed into it.
+          const sourceKey = textOf(payload.f_absorb_source || payload.source || '');
+          if (!sourceKey || sourceKey === key) return { ok: false, refresh: false, toast: '⚠️ 흡수할 인물을 고르세요.' };
           const curCards = await loadCards(scopeId);
           let cardPatch = null;
           const res = await mutateEdits(scopeId, (st, ed) => {
-            const out = mergeEntitiesOp(st, ed, key, targetKey, curCards);
+            const out = mergeEntitiesOp(st, ed, sourceKey, key, curCards);
             if (out.ok && out.cardPatch) cardPatch = out.cardPatch;
             return out;
           });
-          if (!res?.ok) return { ok: false, refresh: false, toast: '⚠️ 병합하지 못했습니다.' };
+          if (!res?.ok) return { ok: false, refresh: false, toast: '⚠️ 흡수하지 못했습니다.' };
           if (cardPatch) await saveCards(scopeId, cardPatch);
           ui.selected = res.targetKey;
           ui.editing = '';
           ui.confirm = '';
-          return { ok: true, toast: `🔗 ${res.sourceName} → ${res.targetName} 병합 완료` };
+          return { ok: true, toast: `🔗 ${res.targetName}이(가) ${res.sourceName}을(를) 흡수했습니다` };
         }
         case 'ec-unmerge-alias': {
           await mutateEdits(scopeId, (_st, ed) => unmergeAliasOp(ed, key));
-          return { ok: true, toast: '🔗 별칭 병합을 해제했습니다.' };
+          return { ok: true, toast: '🔗 별칭 흡수를 해제했습니다.' };
         }
         case 'ec-delete': {
           const name = await nameIn(key);
