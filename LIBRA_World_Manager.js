@@ -16763,19 +16763,39 @@
         let lastUserFallbackIdx = -1;
         if (hasExplicitChatMarkers) {
             const normLastUser = String(opts?.lastUserText || '').replace(/\s+/g, ' ').trim();
-            for (let i = list.length - 1; i > Math.max(-1, lastExplicitIdx); i -= 1) {
-                const m = list[i];
-                if (!m || floatedSet?.has(m) || roleOf(m) !== 'user' || isMetaUser(m)) continue;
-                const memo = String(m.memo || '').trim();
-                if (memo === 'NewChat' || isNonChatMemo(memo) || (typeof m.name === 'string' && m.name.startsWith('example_'))) continue;
-                if (normLastUser) {
-                    const txt = String(textOfMsg(m) || '').replace(/\s+/g, ' ').trim();
-                    if (txt && (txt === normLastUser || txt.includes(normLastUser) || normLastUser.includes(txt))) {
-                        lastUserFallbackIdx = i;
-                        break;
+            const lastExplicitMsg = lastExplicitIdx >= 0 ? list[lastExplicitIdx] : null;
+            const lastExplicitIsUser = Boolean(lastExplicitMsg && roleOf(lastExplicitMsg) === 'user');
+            const normExplicitText = lastExplicitIsUser ? String(textOfMsg(lastExplicitMsg) || '').replace(/\s+/g, ' ').trim() : '';
+            const lastExplicitMatchesUser = Boolean(
+                lastExplicitIsUser && (
+                    !normLastUser ||
+                    (normExplicitText && (normExplicitText === normLastUser || normExplicitText.includes(normLastUser) || normLastUser.includes(normExplicitText)))
+                )
+            );
+            if (!lastExplicitMatchesUser) {
+                let firstUnmarkedFallback = -1;
+                let seenPostExplicitAsst = false;
+                for (let i = Math.max(0, lastExplicitIdx + 1); i < list.length; i += 1) {
+                    const m = list[i];
+                    if (!m || floatedSet?.has(m)) continue;
+                    const r = roleOf(m);
+                    if (r === 'assistant') { seenPostExplicitAsst = true; continue; }
+                    if (r !== 'user' || isMetaUser(m)) continue;
+                    const memo = String(m.memo || '').trim();
+                    if (memo === 'NewChat' || isNonChatMemo(memo) || (typeof m.name === 'string' && m.name.startsWith('example_'))) continue;
+                    if (normLastUser) {
+                        const txt = String(textOfMsg(m) || '').replace(/\s+/g, ' ').trim();
+                        if (txt && (txt === normLastUser || txt.includes(normLastUser) || normLastUser.includes(txt))) {
+                            lastUserFallbackIdx = i;
+                        }
+                    }
+                    if (!seenPostExplicitAsst && !lastExplicitIsUser) {
+                        firstUnmarkedFallback = i;
                     }
                 }
-                if (lastUserFallbackIdx < 0) lastUserFallbackIdx = i;
+                if (lastUserFallbackIdx < 0 && firstUnmarkedFallback >= 0) {
+                    lastUserFallbackIdx = firstUnmarkedFallback;
+                }
             }
         }
         const isRealChatAt = (m, idx) => {
@@ -17734,12 +17754,12 @@
         });
         const floatedSet = new Set(floatRes.floated);
         const list = floatRes.messages;
-        if (!list.length) return { messages: list, deltaLines: [] };
+        if (!list.length) return { messages: list, deltaLines: [], inactiveLoreHeaders: [], lastRealUserMsg: null };
         const cls = buildChatClassifier(list, { floatedSet, chatIdSet: opts.chatIdSet, lastUserText: opts.lastUserText });
         const { roleOf, textOfMsg, isMetaUser } = cls;
         const firstChatIdx = list.findIndex((m, idx) => cls.isRealChatAt(m, idx));
         if (firstChatIdx < 0) {
-            return { messages: list.map(m => (isMetaUser(m) ? { ...m, role: injectionRole } : m)), deltaLines: [] };
+            return { messages: list.map(m => (isMetaUser(m) ? { ...m, role: injectionRole } : m)), deltaLines: [], inactiveLoreHeaders: [], lastRealUserMsg: null };
         }
         let lastRealUserIdx = -1;
         for (let i = list.length - 1; i >= firstChatIdx; i -= 1) {
@@ -17771,17 +17791,38 @@
         const hoistedStaticCardBlocks = [];
         const hoistedStaticLoreBlocks = [];
         const preUserDynamicBlocks = [];
+        const preUserPreservedBlocks = [];
         const postUserLocks = [];
+        let seenPostUserAssistant = false;
+        const postUserStart = lastRealUserIdx >= 0 ? lastRealUserIdx + 1 : tailStartIdx;
+        let lastPostUserAssistantIdx = -1;
+        for (let i = postUserStart; i < list.length; i += 1) {
+            if (roleOf(list[i]) === 'assistant') lastPostUserAssistantIdx = i;
+        }
         for (let i = tailStartIdx; i < list.length; i += 1) {
             if (i === lastRealUserIdx) continue;
             const m = list[i];
             const r = roleOf(m);
             const content = textOfMsg(m);
-            if (isPresetFinalLock(content) || r === 'assistant') {
+            const isAfterFinalUser = lastRealUserIdx < 0 || i > lastRealUserIdx;
+            if (isPresetFinalLock(content)) {
                 postUserLocks.push(m);
                 continue;
             }
+            if (r === 'assistant') {
+                if (isAfterFinalUser) {
+                    seenPostUserAssistant = true;
+                    postUserLocks.push(m);
+                } else {
+                    preUserPreservedBlocks.push(m);
+                }
+                continue;
+            }
             if (r === 'user') {
+                if (isAfterFinalUser && !floatedSet.has(m) && (seenPostUserAssistant || (lastPostUserAssistantIdx > i && !isMetaUser(m)))) {
+                    postUserLocks.push(m);
+                    continue;
+                }
                 if (floatedSet.has(m) || isMetaUser(m) || !cls.isRealChatAt(m, i)) {
                     const { cache_control: _ccu, cache_point: _cpu, ...restU } = m || {};
                     preUserDynamicBlocks.push({ ...restU, role: injectionRole });
@@ -17938,14 +17979,16 @@
             ...prefixDepthHoisted,
             ...anchorRes.anchoredChatSeq,
             ...anchorRes.tailAnchorMsgs,
-            ...anchorRes.remainingTail
+            ...anchorRes.remainingTail,
+            ...preUserPreservedBlocks
         ];
         if (lastRealUserIdx >= 0) out.push(list[lastRealUserIdx]);
         out.push(...postUserLocks);
         return {
             messages: out,
             deltaLines: freezeRes.deltaLines || [],
-            inactiveLoreHeaders: anchorRes.inactiveLoreHeaders || []
+            inactiveLoreHeaders: anchorRes.inactiveLoreHeaders || [],
+            lastRealUserMsg
         };
     };
 
@@ -17990,11 +18033,13 @@
             else result.unshift(msg);
         }
         if (effectiveLiveBlock) {
-            let lastRealUserIdx = -1;
-            for (let i = result.length - 1; i >= 0; i -= 1) {
-                if (roleOf(result[i]) === 'user' && !LibraDbMemoryEngine.isPromptMetaUserMessage(result[i])) {
-                    lastRealUserIdx = i;
-                    break;
+            let lastRealUserIdx = normRes.lastRealUserMsg ? result.indexOf(normRes.lastRealUserMsg) : -1;
+            if (lastRealUserIdx < 0) {
+                for (let i = result.length - 1; i >= 0; i -= 1) {
+                    if (roleOf(result[i]) === 'user' && !LibraDbMemoryEngine.isPromptMetaUserMessage(result[i])) {
+                        lastRealUserIdx = i;
+                        break;
+                    }
                 }
             }
             if (lastRealUserIdx < 0) {

@@ -12068,6 +12068,143 @@ const test = async (name, fn) => {
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('133. Post-chat assistant + closing user command blocks (비망록-style): never end with assistant, keep order and live placement', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const RP = L._internal.RequestPipeline;
+        const staticCtx = '[LIBRA Static Context | role="archive"]\n[MEMORY RULES]';
+        const liveCtx = '[LIBRA Live Context | role="live"]\n[ACTIVE SCENE]';
+
+        // 1) Novel mode: chatId/removable chat turns, <collections> system block, post-chat assistant blocks (<prewriting> + prefill), closing user <compiler>
+        const novelMsgs = [
+            { role: 'system', content: '<charter>rules</charter>' },
+            { role: 'user', memo: 'c1', chatId: 'c1', removable: true, content: '안녕' },
+            { role: 'assistant', memo: 'c2', chatId: 'c2', removable: true, content: '반가워' },
+            { role: 'user', memo: 'c3', chatId: 'c3', removable: true, content: '다음 화 진행해줘' },
+            { role: 'system', content: '<collections>로어북 내용</collections>' },
+            { role: 'assistant', content: '<prewriting>\n# My Notes for the Next Episode\n</prewriting>' },
+            { role: 'assistant', content: '비망록 프리필 [2] 내용' },
+            { role: 'user', content: '<compiler priority="high">\n# Compile Format\n</compiler>' }
+        ];
+        const outNovel = RP.injectTwoTierBlocks(novelMsgs, staticCtx, liveCtx, {
+            chatIdSet: new Set(['c1', 'c2', 'c3']),
+            lastUserText: '다음 화 진행해줘'
+        });
+        assert.strictEqual(outNovel[outNovel.length - 1].role, 'user', 'novel mode ends with user');
+        assert.ok(outNovel[outNovel.length - 1].content.includes('<compiler'), 'closing <compiler> block stays last');
+        const c1N = outNovel.findIndex(m => m.content === '안녕');
+        const c3N = outNovel.findIndex(m => m.content === '다음 화 진행해줘');
+        const staticN = outNovel.findIndex(m => String(m.content).startsWith('[LIBRA Static Context'));
+        const liveN = outNovel.findIndex(m => String(m.content).startsWith('[LIBRA Live Context'));
+        const prewriteN = outNovel.findIndex(m => String(m.content).includes('<prewriting>'));
+        const prefillN = outNovel.findIndex(m => m.content === '비망록 프리필 [2] 내용');
+        const compN = outNovel.findIndex(m => String(m.content).includes('<compiler'));
+        assert.ok(staticN > 0 && staticN < c1N, 'Static context placed before first chat');
+        assert.strictEqual(liveN + 1, c3N, 'Live context placed immediately before real user turn c3');
+        assert.ok(c3N < prewriteN && prewriteN < prefillN && prefillN < compN, 'post-chat assistant blocks stay after c3 and before <compiler>');
+
+        // 2) Multi-turn post-chat dialogue: assistant -> user -> assistant -> user -> user(<compiler>) -> user(<command>)
+        const multiMsgs = [
+            { role: 'system', content: '<charter>rules</charter>' },
+            { role: 'user', memo: 'c1', chatId: 'c1', removable: true, content: '안녕' },
+            { role: 'assistant', memo: 'c2', chatId: 'c2', removable: true, content: '반가워' },
+            { role: 'user', memo: 'c3', chatId: 'c3', removable: true, content: '다음 화 진행해줘' },
+            { role: 'system', content: '<collections>로어북 내용</collections>' },
+            { role: 'assistant', content: '프리필 A1' },
+            { role: 'user', content: '프리필 U1' },
+            { role: 'assistant', content: '프리필 A2' },
+            { role: 'user', content: '프리필 U2' },
+            { role: 'user', content: '<compiler>형식</compiler>' },
+            { role: 'user', content: '<command>실행</command>' }
+        ];
+        const outMulti = RP.injectTwoTierBlocks(multiMsgs, staticCtx, liveCtx, {
+            chatIdSet: new Set(['c1', 'c2', 'c3']),
+            lastUserText: '다음 화 진행해줘'
+        });
+        assert.strictEqual(outMulti[outMulti.length - 1].role, 'user');
+        assert.strictEqual(outMulti[outMulti.length - 1].content, '<command>실행</command>');
+        const tailStartMulti = outMulti.findIndex(m => m.content === '다음 화 진행해줘');
+        assert.deepStrictEqual(
+            plain(outMulti.slice(tailStartMulti).map(m => [m.role, m.content])),
+            [
+                ['user', '다음 화 진행해줘'],
+                ['assistant', '프리필 A1'],
+                ['user', '프리필 U1'],
+                ['assistant', '프리필 A2'],
+                ['user', '프리필 U2'],
+                ['user', '<compiler>형식</compiler>'],
+                ['user', '<command>실행</command>']
+            ],
+            'multi-turn post-chat dialogue preserves exact relative order and roles'
+        );
+
+        // 3) OOC mode: closing user command starts with '# 4. Chat Format' (matches PROMPT_META_USER_RE), both WITH and WITHOUT chatId/removable markers
+        const oocWithMarkers = [
+            { role: 'system', content: '<charter>rules</charter>' },
+            { role: 'user', memo: 'c1', chatId: 'c1', removable: true, content: '안녕' },
+            { role: 'assistant', memo: 'c2', chatId: 'c2', removable: true, content: '반가워' },
+            { role: 'user', memo: 'c3', chatId: 'c3', removable: true, content: 'OOC 질문이야' },
+            { role: 'system', content: '<collections>로어북 내용</collections>' },
+            { role: 'assistant', content: 'OOC 대화 지침' },
+            { role: 'user', content: '# 4. Chat Format\n</guidebook>' }
+        ];
+        const outOocMarked = RP.injectTwoTierBlocks(oocWithMarkers, staticCtx, liveCtx, {
+            chatIdSet: new Set(['c1', 'c2', 'c3']),
+            lastUserText: 'OOC 질문이야'
+        });
+        assert.strictEqual(outOocMarked[outOocMarked.length - 1].role, 'user', 'OOC (marked) ends with user');
+        assert.ok(outOocMarked[outOocMarked.length - 1].content.startsWith('# 4. Chat Format'), 'OOC (marked) # 4. Chat Format stays last');
+        const c3OocM = outOocMarked.findIndex(m => m.content === 'OOC 질문이야');
+        const liveOocM = outOocMarked.findIndex(m => String(m.content).startsWith('[LIBRA Live Context'));
+        assert.strictEqual(liveOocM + 1, c3OocM, 'OOC (marked) Live context placed before OOC 질문이야');
+        assert.ok(outOocMarked.findIndex(m => m.content === 'OOC 대화 지침') < outOocMarked.length - 1, 'OOC 대화 지침 precedes # 4. Chat Format');
+
+        const oocNoMarkers = oocWithMarkers.map(({ memo, chatId, removable, ...rest }) => rest);
+        const outOocPlain = RP.injectTwoTierBlocks(oocNoMarkers, staticCtx, liveCtx, {
+            lastUserText: 'OOC 질문이야'
+        });
+        assert.strictEqual(outOocPlain[outOocPlain.length - 1].role, 'user', 'OOC (no markers) ends with user');
+        assert.ok(outOocPlain[outOocPlain.length - 1].content.startsWith('# 4. Chat Format'), 'OOC (no markers) # 4. Chat Format stays last');
+        const c3OocP = outOocPlain.findIndex(m => m.content === 'OOC 질문이야');
+        const liveOocP = outOocPlain.findIndex(m => String(m.content).startsWith('[LIBRA Live Context'));
+        assert.strictEqual(liveOocP + 1, c3OocP, 'OOC (no markers) Live context placed before OOC 질문이야');
+
+        // 4) Greeting-only chat: assistant(a0, chatId) with no real user chat yet, followed by post-chat assistant and closing user(<compiler>)
+        const greetingMsgs = [
+            { role: 'system', content: '<charter>rules</charter>' },
+            { role: 'assistant', memo: 'a0', chatId: 'a0', removable: true, content: '첫 인사입니다.' },
+            { role: 'system', content: '<collections>로어북 내용</collections>' },
+            { role: 'assistant', content: '비망록 프리필 [2] 내용' },
+            { role: 'user', content: '<compiler>형식</compiler>' }
+        ];
+        const outGreeting = RP.injectTwoTierBlocks(greetingMsgs, staticCtx, liveCtx, {
+            chatIdSet: new Set(['a0']),
+            lastUserText: ''
+        });
+        assert.strictEqual(outGreeting[outGreeting.length - 1].role, 'user', 'greeting-only chat ends with user');
+        assert.strictEqual(outGreeting[outGreeting.length - 1].content, '<compiler>형식</compiler>');
+
+        // 5) Intentional trailing assistant prefill (user(c3) -> assistant("{{prefill}}") with no trailing user) stays last
+        const prefillOnlyMsgs = [
+            { role: 'system', content: '<charter>rules</charter>' },
+            { role: 'user', memo: 'c1', chatId: 'c1', removable: true, content: '앞선 질문' },
+            { role: 'assistant', memo: 'c2', chatId: 'c2', removable: true, content: '앞선 답' },
+            { role: 'user', memo: 'c3', chatId: 'c3', removable: true, content: '종탑 열쇠는 어디 있지?' },
+            { role: 'assistant', content: '{{prefill}}' }
+        ];
+        const outPrefillOnly = RP.injectTwoTierBlocks(prefillOnlyMsgs, staticCtx, liveCtx, {
+            chatIdSet: new Set(['c1', 'c2', 'c3']),
+            lastUserText: '종탑 열쇠는 어디 있지?'
+        });
+        assert.strictEqual(outPrefillOnly[outPrefillOnly.length - 1].role, 'assistant', 'intentional trailing prefill stays assistant');
+        assert.strictEqual(outPrefillOnly[outPrefillOnly.length - 1].content, '{{prefill}}');
+        const c3P = outPrefillOnly.findIndex(m => m.content === '종탑 열쇠는 어디 있지?');
+        const liveP = outPrefillOnly.findIndex(m => String(m.content).startsWith('[LIBRA Live Context'));
+        assert.strictEqual(liveP + 1, c3P, 'Live context placed immediately before real user turn even with trailing prefill');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);
