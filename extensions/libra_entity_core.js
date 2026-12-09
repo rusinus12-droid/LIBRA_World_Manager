@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.5.0">
+  // <libra-link-sdk version="1.6.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -29,12 +29,73 @@
   // and returns hooks: contributePrompt, onTurnAnalyzed, onEpisodeConsolidated, onChatCopied,
   //   onChatBranched, onColdStart, onReanalyze, onTurnReverted, onSettingsChanged, selfCheck.
   const LibraLink = (() => {
-      const CORE_PLUGIN = 'libra_world_manager';
-      const CHANNEL = 'libra-link';
-      const PROTOCOL = 1;
-      const STORAGE_PREFIX = 'libra:ext:v2:';
-      const HOOK_NAMES = ['contributePrompt', 'onTurnAnalyzed', 'onEpisodeConsolidated', 'onChatCopied', 'onChatBranched', 'onColdStart', 'onReanalyze', 'onTurnReverted', 'onSelfCheck', 'onSettingsChanged', 'selfCheck'];
-      const LIFECYCLE_HOOKS = { 'chat-copied': 'onChatCopied', 'chat-branched': 'onChatBranched', 'cold-start': 'onColdStart', reanalyze: 'onReanalyze', 'turn-reverted': 'onTurnReverted', 'self-check': 'onSelfCheck' };
+      const SDK_CONFIG = Object.freeze({
+          CORE_PLUGIN: 'libra_world_manager',
+          CHANNEL: 'libra-link',
+          PROTOCOL: 1,
+          STORAGE_PREFIX: 'libra:ext:v2:',
+          HOOK_NAMES: Object.freeze(['contributePrompt', 'onTurnAnalyzed', 'onEpisodeConsolidated', 'onChatCopied', 'onChatBranched', 'onColdStart', 'onReanalyze', 'onTurnReverted', 'onSelfCheck', 'onSettingsChanged', 'selfCheck']),
+          LIFECYCLE_HOOKS: Object.freeze({
+              'chat-copied': 'onChatCopied',
+              'chat-branched': 'onChatBranched',
+              'cold-start': 'onColdStart',
+              reanalyze: 'onReanalyze',
+              'turn-reverted': 'onTurnReverted',
+              'self-check': 'onSelfCheck'
+          }),
+          PERM_DENY_TTL_MS: Math.floor(2.9 * 24 * 60 * 60 * 1000),
+          DEFAULT_REQUEST_TIMEOUT_MS: 8000,
+          QUEUE_WAIT_TIMEOUT_MS: 20000,
+          LLM_TIMEOUT_MIN_MS: 30000,
+          LLM_TIMEOUT_MAX_MS: 180000,
+          MEMORY_READ_TIMEOUT_MS: 15000,
+          MEMORY_SEARCH_TIMEOUT_MS: 20000,
+          EMBED_TIMEOUT_MS: 60000,
+          EMBED_MANY_TIMEOUT_MS: 120000,
+          DOCK_REQUEST_TIMEOUT_MS: 4000,
+          LOG_REQUEST_TIMEOUT_MS: 3000,
+          TOAST_DURATION_MS: 2600,
+          Z_LAYERS: Object.freeze({ appOverlay: 10020, confirmDialog: 4 }),
+          REPO: Object.freeze({
+              owner: 'rusinus12-droid',
+              name: 'LIBRA_World_Manager',
+              branch: 'main',
+              url: 'https://github.com/rusinus12-droid/LIBRA_World_Manager'
+          })
+      });
+      const CORE_PLUGIN = SDK_CONFIG.CORE_PLUGIN;
+      const CHANNEL = SDK_CONFIG.CHANNEL;
+      const PROTOCOL = SDK_CONFIG.PROTOCOL;
+      const STORAGE_PREFIX = SDK_CONFIG.STORAGE_PREFIX;
+      const HOOK_NAMES = SDK_CONFIG.HOOK_NAMES;
+      const LIFECYCLE_HOOKS = SDK_CONFIG.LIFECYCLE_HOOKS;
+      const PERM_DENY_TTL_MS = SDK_CONFIG.PERM_DENY_TTL_MS;
+      const PERM_META = Object.freeze({
+          db: Object.freeze({ label: 'DB 읽기', reason: '채팅·캐릭터·페르소나 정보 조회' }),
+          dbWrite: Object.freeze({ label: 'DB 쓰기', reason: '채팅·캐릭터 복구 및 데이터 저장' }),
+          mainDom: Object.freeze({ label: '호스트 화면(DOM)', reason: 'RisuAI 화면 테마·UI 적용' }),
+          replacer: Object.freeze({ label: '요청/응답 훅', reason: '응답 감시·자동 스냅샷 처리' }),
+          sendChat: Object.freeze({ label: '채팅 전송', reason: '작성한 입력을 채팅창으로 바로 전송' }),
+          inlay: Object.freeze({ label: '인레이 읽기', reason: '채팅 내 이미지·인레이 렌더링' }),
+          fetchLogs: Object.freeze({ label: 'fetch 로그', reason: 'LLM 호출 로그 조회' })
+      });
+      const normalizePermissions = (raw) => {
+          const list = Array.isArray(raw) ? raw : [];
+          const seen = new Set();
+          const out = [];
+          for (const item of list) {
+              const id = String(typeof item === 'string' ? item : (item?.id || '')).trim();
+              if (!id || seen.has(id)) continue;
+              seen.add(id);
+              const fallback = PERM_META[id] || { label: id, reason: '' };
+              out.push(Object.freeze({
+                  id,
+                  label: String((typeof item === 'object' ? item?.label : '') || fallback.label || id).trim(),
+                  reason: String((typeof item === 'object' ? item?.reason : '') || fallback.reason || '').trim()
+              }));
+          }
+          return Object.freeze(out);
+      };
       /*<app-shell-css>*/const APP_SHELL_CSS = `
   .libra-ext-app-overlay{position:fixed;inset:0;z-index:10020;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.80);contain:layout style;font:14px/1.55 'Pretendard','Noto Sans KR',system-ui,-apple-system,'Segoe UI',sans-serif;color:#e8eaf0}
   .libra-ext-app-overlay *{box-sizing:border-box}
@@ -139,40 +200,385 @@
   @media (max-width:720px){.libra-ext-app-overlay{padding:0}.ext-app-win{border-radius:0;height:100%}.ext-app-hdr{padding:9px 10px 9px 12px;gap:8px}.ext-app-icon{display:none}.ext-app-titlewrap{flex:1 1 80px;min-width:80px}.ext-app-titlewrap>div{min-width:0}.ext-app-title{font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ext-app-hdr .ext-app-sub{display:none}.ext-app-hdr-actions{flex:0 1 auto;min-width:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.ext-app-hdr-actions::-webkit-scrollbar{display:none}.ext-app-hdr-actions .ext-app-btn{flex:none;white-space:nowrap;padding:6px 9px}.ext-win-ico{display:inline}.ext-win-txt{display:none}.ext-app-badges{padding:8px 12px 0}.ext-app-live{margin:8px 12px 0}.ext-app-tabs{padding:6px 8px 0}.ext-app-body{padding:12px}.ext-set-row{grid-template-columns:1fr;gap:8px}.ext-set-ctl{justify-content:flex-start}}
   `;/*</app-shell-css>*/
 
-      const api = () => {
-          try {
-              if (typeof risuai !== 'undefined' && risuai) return risuai;
-          } catch (_) {}
-          try {
-              if (typeof Risuai !== 'undefined' && Risuai) return Risuai;
-          } catch (_) {}
-          return (typeof globalThis !== 'undefined' && (globalThis.risuai || globalThis.Risuai)) || null;
-      };
-      const toTransferable = (value) => {
-          if (value === undefined) return null;
-          try { return JSON.parse(JSON.stringify(value)); } catch (_) { return null; }
-      };
-      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-      const makeError = (message, code) => {
-          const err = new Error(String(message || 'LibraLink error'));
-          err.code = String(code || 'LINK_ERROR');
-          return err;
-      };
-      const cosine = (a, b) => {
-          if (!a || !b || a.length !== b.length) return 0;
-          let dot = 0;
-          let na = 0;
-          let nb = 0;
-          for (let i = 0; i < a.length; i += 1) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
-          return na && nb ? dot / (Math.sqrt(na) * Math.sqrt(nb)) : 0;
-      };
-      const getDoc = () => {
-          try {
-              if (typeof document !== 'undefined' && document && typeof document.createElement === 'function' && document.body && typeof document.then !== 'function') return document;
-          } catch (_) {}
-          return null;
-      };
+      // ── Shared SDK Utilities (modularized by domain; exposed via LibraLink.utils & sdk.utils) ──
+      const Utils = (() => {
+          const getHostApi = () => {
+              try { if (typeof risuai !== 'undefined' && risuai) return risuai; } catch (_) {}
+              try { if (typeof Risuai !== 'undefined' && Risuai) return Risuai; } catch (_) {}
+              return (typeof globalThis !== 'undefined' && (globalThis.risuai || globalThis.Risuai)) || null;
+          };
+          const getDoc = () => {
+              try {
+                  if (typeof document !== 'undefined' && document && typeof document.createElement === 'function' && document.body && typeof document.then !== 'function') return document;
+              } catch (_) {}
+              return null;
+          };
+          const toTransferable = (value) => {
+              if (value === undefined) return null;
+              try { return JSON.parse(JSON.stringify(value)); } catch (_) { return null; }
+          };
+          const makeError = (message, code) => {
+              const err = new Error(String(message || 'LibraLink error'));
+              err.code = String(code || 'LINK_ERROR');
+              return err;
+          };
+          const cosine = (a, b) => {
+              if (!a || !b || a.length !== b.length) return 0;
+              let dot = 0;
+              let na = 0;
+              let nb = 0;
+              for (let i = 0; i < a.length; i += 1) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+              return na && nb ? dot / (Math.sqrt(na) * Math.sqrt(nb)) : 0;
+          };
+
+          const now = () => Date.now();
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+          const escapeRegExp = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const textOf = (value = '') => String(value ?? '').replace(/\s+/g, ' ').trim();
+          const compactText = (value = '', limit = 240) => {
+              const text = textOf(value);
+              const max = Math.max(0, Number(limit || 0));
+              if (!max || text.length <= max) return text;
+              return `${text.slice(0, Math.max(1, max - 1)).trim()}…`;
+          };
+          const normalizeKey = (text) => String(text || '').toLowerCase().replace(/\s+/g, ' ').replace(/[^\p{L}\p{N}\s]/gu, '').trim();
+          const ensureArray = (value) => (Array.isArray(value) ? value : (value == null ? [] : [value]));
+          const uniqueTexts = (items = [], limit = 999) => {
+              const seen = new Set();
+              const output = [];
+              ensureArray(items).forEach((item) => {
+                  const text = textOf(item);
+                  const key = normalizeKey(text);
+                  if (!key || seen.has(key)) return;
+                  seen.add(key);
+                  output.push(text);
+              });
+              return output.slice(0, Math.max(0, Number(limit || 0)));
+          };
+          const cloneValue = (value, fallback = null) => {
+              try { return JSON.parse(JSON.stringify(value ?? fallback)); } catch (_) { return fallback; }
+          };
+          const clamp = (n, min = 0, max = 1, fallback = min) => {
+              const v = Number(n);
+              return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+          };
+          const fnv1a32 = (input = '') => {
+              const str = String(input || '');
+              let hash = 0x811c9dc5;
+              for (let i = 0; i < str.length; i += 1) {
+                  hash ^= str.charCodeAt(i);
+                  hash = Math.imul(hash, 0x01000193) >>> 0;
+              }
+              return hash >>> 0;
+          };
+          const simpleHash = (value = '') => {
+              const text = String(value || '');
+              let hash = 2166136261;
+              for (let i = 0; i < text.length; i += 1) {
+                  hash ^= text.charCodeAt(i);
+                  hash = Math.imul(hash, 16777619);
+              }
+              return (hash >>> 0).toString(36);
+          };
+          const koJosa = (word = '', pair = '이/가') => {
+              const text = String(word || '').trim();
+              const [withBatchim, withoutBatchim] = String(pair || '이/가').split('/');
+              if (!text) return withBatchim || '';
+              const last = text.charCodeAt(text.length - 1);
+              let hasBatchim = false;
+              if (last >= 0xac00 && last <= 0xd7a3) hasBatchim = ((last - 0xac00) % 28) !== 0;
+              else if (/[013678lmnpqr]/i.test(text[text.length - 1])) hasBatchim = true;
+              if (pair === '으로/로' && hasBatchim && last >= 0xac00 && last <= 0xd7a3 && ((last - 0xac00) % 28) === 8) hasBatchim = false;
+              return `${text}${hasBatchim ? (withBatchim || '') : (withoutBatchim || '')}`;
+          };
+
+          const AUX_STATUS_TAG_INNER = '(?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar)';
+          const AUX_STATUS_PAIR_RE = new RegExp(`<(${AUX_STATUS_TAG_INNER})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, 'gi');
+          const AUX_STATUS_SELF_RE = new RegExp(`<${AUX_STATUS_TAG_INNER}\\b[^>]*\\/?>`, 'gi');
+          const AUX_STATUS_DANGLING_RE = new RegExp(`<${AUX_STATUS_TAG_INNER}(?:\\s+[^<>]*)?$`, 'gi');
+          const AUX_THINK_PAIR_RE = /<(?:thoughts?|thinking|think|reasoning|analysis)\b[^>]*>[\s\S]*?<\/(?:thoughts?|thinking|think|reasoning|analysis)>/gi;
+          const AUX_THINK_OPEN_TAIL_RE = /<(?:thoughts?|thinking|think|reasoning|analysis)\b[^>]*>[\s\S]*$/gi;
+
+          const stripThinkingAndFences = (raw = '') => String(raw || '')
+              .replace(AUX_THINK_PAIR_RE, '')
+              .replace(AUX_THINK_OPEN_TAIL_RE, '')
+              .replace(/```(?:json)?/gi, '')
+              .trim();
+
+          const stripAuxMarkup = (text = '', opts = {}) => {
+              let out = String(text || '');
+              if (opts.thinking !== false) {
+                  out = out.replace(AUX_THINK_PAIR_RE, ' ');
+                  if (opts.openThinkingTail) out = out.replace(AUX_THINK_OPEN_TAIL_RE, ' ');
+              }
+              if (opts.statusTags !== false) {
+                  out = out.replace(AUX_STATUS_PAIR_RE, ' ').replace(AUX_STATUS_SELF_RE, ' ').replace(AUX_STATUS_DANGLING_RE, ' ');
+              }
+              if (opts.ooc !== false) out = out.replace(/<ooc\b[^>]*>[\s\S]*?<\/ooc>/gi, ' ');
+              if (opts.xnai !== false) out = out.replace(/<lb-xnai\b[^>]*>[\s\S]*?<\/lb-xnai>/gi, ' ');
+              return opts.collapseWhitespace ? out.replace(/\s+/g, ' ').trim() : out.trim();
+          };
+
+          const parseLooseJson = (raw = '') => {
+              const text = stripThinkingAndFences(raw);
+              const start = text.indexOf('{');
+              const end = text.lastIndexOf('}');
+              if (start < 0 || end <= start) return null;
+              try {
+                  const parsed = JSON.parse(text.slice(start, end + 1));
+                  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+              } catch (_) {
+                  return null;
+              }
+          };
+
+          const repairTruncatedJsonObject = (raw = '') => {
+              const cleaned = stripThinkingAndFences(raw);
+              const start = cleaned.indexOf('{');
+              if (start < 0) return null;
+              const src = cleaned.slice(start);
+              const closeFor = (snippet) => {
+                  let inStr = false;
+                  let escCh = false;
+                  const stack = [];
+                  for (let i = 0; i < snippet.length; i += 1) {
+                      const c = snippet[i];
+                      if (inStr) {
+                          if (escCh) escCh = false;
+                          else if (c === '\\') escCh = true;
+                          else if (c === '"') inStr = false;
+                      } else if (c === '"') {
+                          inStr = true;
+                      } else if (c === '{') {
+                          stack.push('}');
+                      } else if (c === '[') {
+                          stack.push(']');
+                      } else if ((c === '}' || c === ']') && stack.length && stack[stack.length - 1] === c) {
+                          stack.pop();
+                      }
+                  }
+                  let out = snippet;
+                  if (inStr) {
+                      if (escCh) out = out.replace(/\\$/, '');
+                      out += '"';
+                  }
+                  out = out.replace(/,\s*$/, '');
+                  return out + stack.reverse().join('');
+              };
+              const commaSpots = [];
+              let inStr = false;
+              let escCh = false;
+              for (let i = 0; i < src.length; i += 1) {
+                  const c = src[i];
+                  if (inStr) {
+                      if (escCh) escCh = false;
+                      else if (c === '\\') escCh = true;
+                      else if (c === '"') inStr = false;
+                  } else if (c === '"') {
+                      inStr = true;
+                  } else if (c === ',') {
+                      commaSpots.push(i);
+                  }
+              }
+              const candidates = [src, ...commaSpots.slice(-16).reverse().map(idx => src.slice(0, idx))];
+              for (const part of candidates) {
+                  try {
+                      const parsed = JSON.parse(closeFor(part));
+                      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+                  } catch (_) {}
+              }
+              return null;
+          };
+          const parseSalvageJson = (raw = '') => parseLooseJson(raw) || repairTruncatedJsonObject(raw);
+
+          const UNNAMED_EXTRA_RE = /\(\s*(?:단역|엑스트라|행인|무명|extra|passerby|unnamed)\s*\)|\b(?:단역|엑스트라)\b|^\d+층\s*(?:여성|남성|주민|이웃|사람)$|(?:정체\s*불명|의문|알\s*수\s*없는|미지|무명|낯선|지나가는)(?:의)?\s*(?:인물|사람|남성|여성|남자|여자|목소리|존재|그림자|방문자|손님|상대|행인|누군가)|(?:문\s*밖|방\s*밖|복도)(?:의)?\s*(?:인물|사람|목소리|누군가|정체\s*불명)|\b(?:unknown|unidentified|mysterious|unnamed|anonymous)\s+(?:person|figure|stranger|man|woman|voice|caller|entity|individual|visitor|guest)\b/i;
+          const ENTITY_QUALIFIER_TAIL_RE = /\s*[\(（]([^()（）]{1,36})[\)）]\s*$/;
+          const COMPANION_CHANNEL_NOTE_RE = /[\(（]\s*(?:통화\s*상대|전화\s*상대|연락\s*상대|call\s*with|calling|talking\s*to)\s*[:：][^()（）]*[\)）]\s*$/i;
+          const OFF_SCENE_QUALIFIER_INNER_RE = /^(?:카톡|카카오톡|전화|통화|문자|메신저|연락|영상\s*통화|보이스톡|디엠|원격|오프씬|오프신|문\s*밖|방\s*밖|창\s*밖|현관\s*밖|밖|바깥|외부|복도|옆\s*방|건너편|부재|미등장|언급|언급됨|회상|기억|상상|꿈|사진|영상|녹음|목소리|목소리만|전화\s*너머|문\s*너머|phone|call|text|chat|dm|sns|remote|off-?scene|outside(?:\s+the\s+door)?|hallway|corridor|next\s+room|adjacent|absent|mentioned|flashback|memory|voice(?:\s+only)?)(?:[\s·,:/-].*)?$/i;
+
+          const stripEntityQualifier = (raw = '') => {
+              let s = textOf(raw);
+              while (ENTITY_QUALIFIER_TAIL_RE.test(s)) {
+                  const next = s.replace(ENTITY_QUALIFIER_TAIL_RE, '').trim();
+                  if (!next || next === s) break;
+                  s = next;
+              }
+              return s;
+          };
+          const isOffSceneQualifiedCast = (raw = '') => {
+              const s = textOf(raw);
+              if (!s || COMPANION_CHANNEL_NOTE_RE.test(s)) return false;
+              const m = s.match(ENTITY_QUALIFIER_TAIL_RE);
+              return Boolean(m && OFF_SCENE_QUALIFIER_INNER_RE.test(textOf(m[1])));
+          };
+          const sanitizeCastList = (items = [], limit = 12) => {
+              const seen = new Set();
+              const out = [];
+              for (const item of ensureArray(items)) {
+                  const s = textOf(item);
+                  if (!s || UNNAMED_EXTRA_RE.test(s) || isOffSceneQualifiedCast(s)) continue;
+                  const base = stripEntityQualifier(s);
+                  const key = normalizeKey(base);
+                  if (!base || !key || UNNAMED_EXTRA_RE.test(base) || seen.has(key)) continue;
+                  seen.add(key);
+                  out.push(base);
+                  if (out.length >= limit) break;
+              }
+              return out;
+          };
+
+          const parseStoryDate = (text) => {
+              const s = String(text || '');
+              const re = /(\d{4})[-./년]\s*(\d{1,2})[-./월]\s*(\d{1,2})일?(?:[\sT]+(\d{1,2}):(\d{2}))?/g;
+              let last = null;
+              let m;
+              while ((m = re.exec(s))) last = m;
+              if (!last) return null;
+              const hasTime = last[4] !== undefined;
+              const ms = Date.UTC(+last[1], +last[2] - 1, +last[3], hasTime ? +last[4] : 0, hasTime ? +last[5] : 0);
+              if (!Number.isFinite(ms)) return null;
+              return { ms, hasTime, day: Math.floor(Date.UTC(+last[1], +last[2] - 1, +last[3]) / 86400000) };
+          };
+          // Calendar-aware "how long ago" label between two in-story timestamps ('' when either has no full date).
+          const describeElapsed = (pastText, nowText) => {
+              const p = parseStoryDate(pastText);
+              const n = parseStoryDate(nowText);
+              if (!p || !n) return '';
+              const days = n.day - p.day;
+              if (days < 0) return '';
+              if (p.hasTime && n.hasTime) {
+                  const min = Math.round((n.ms - p.ms) / 60000);
+                  if (min < 0) return '';
+                  if (min < 2) return '\uBC29\uAE08';
+                  if (min < 60) return min + '\uBD84 \uC804';
+                  if (min < 360) return Math.floor(min / 60) + '\uC2DC\uAC04 \uC804';
+              }
+              if (days === 0) return '\uC624\uB298';
+              if (days === 1) return '\uC5B4\uC81C';
+              if (days === 2) return '\uADF8\uC800\uAED8';
+              if (days < 7) return days + '\uC77C \uC804';
+              if (days < 30) return '\uC57D ' + Math.round(days / 7) + '\uC8FC \uC804 (' + days + '\uC77C \uC804)';
+              if (days < 365) return '\uC57D ' + Math.floor(days / 30) + '\uAC1C\uC6D4 \uC804 (' + days + '\uC77C \uC804)';
+              const yrs = Math.floor(days / 365);
+              const rest = Math.floor((days % 365) / 30);
+              return '\uC57D ' + yrs + '\uB144' + (rest ? ' ' + rest + '\uAC1C\uC6D4' : '') + ' \uC804 (' + days + '\uC77C \uC804)';
+          };
+
+
+          const createScopeLock = () => {
+              const locks = new Map();
+              return (scopeId, fn) => {
+                  const key = String(scopeId || 'global');
+                  const prev = locks.get(key) || Promise.resolve();
+                  const run = prev.catch(() => undefined).then(() => fn());
+                  const wrapped = run.finally(() => { if (locks.get(key) === wrapped) locks.delete(key); });
+                  locks.set(key, wrapped);
+                  return run;
+              };
+          };
+          const anchoredTail = (items = [], minKeep = 8, step = 4) => {
+              const arr = Array.isArray(items) ? items : [];
+              if (arr.length <= minKeep + step - 1) return arr;
+              const start = Math.floor((arr.length - minKeep) / step) * step;
+              return arr.slice(start);
+          };
+          const fetchAllTurns = async (memoryApi, scopeId, opts = {}) => {
+              const pageSize = Math.max(1, Number(opts.pageSize || 200));
+              const maxPages = Math.max(1, Number(opts.maxPages || 25));
+              const all = [];
+              let sinceTurnIdx = -1;
+              for (let p = 0; p < maxPages; p += 1) {
+                  const batch = await memoryApi?.getTurns?.({ scopeId, sinceTurnIdx, limit: pageSize, order: 'asc' }).catch(() => []);
+                  const rows = ensureArray(batch);
+                  if (!rows.length) break;
+                  all.push(...rows);
+                  const lastTurn = Number(rows[rows.length - 1]?.turnIdx || 0);
+                  if (rows.length < pageSize || lastTurn <= sinceTurnIdx) break;
+                  sinceTurnIdx = lastTurn;
+              }
+              return all;
+          };
+          const fetchAllEpisodes = async (memoryApi, scopeId, opts = {}) => {
+              const pageSize = Math.max(1, Number(opts.pageSize || 64));
+              const maxPages = Math.max(1, Number(opts.maxPages || 16));
+              const all = [];
+              let sinceSeq = -1;
+              for (let p = 0; p < maxPages; p += 1) {
+                  const batch = await memoryApi?.getEpisodes?.({ scopeId, sinceSeq, limit: pageSize, order: 'asc' }).catch(() => []);
+                  const rows = ensureArray(batch);
+                  if (!rows.length) break;
+                  all.push(...rows);
+                  const lastSeq = Number(rows[rows.length - 1]?.seq || 0);
+                  if (rows.length < pageSize || lastSeq <= sinceSeq) break;
+                  sinceSeq = lastSeq;
+              }
+              return all;
+          };
+
+          const resolveScope = async (sdk, ctx = {}, fallback = 'global') => {
+              const direct = textOf(ctx?.scope?.rawScopeId || ctx?.scope?.scopeId || ctx?.scopeId || ctx?.chat?.id || '');
+              if (direct) return direct;
+              if (typeof sdk?.memory?.getScope === 'function') {
+                  const sc = await sdk.memory.getScope().catch(() => null);
+                  const resolved = textOf(sc?.rawScopeId || sc?.scopeId || '');
+                  if (resolved) return resolved;
+              }
+              return fallback;
+          };
+          const scopeOf = (ctx = {}, fallback = 'global') => textOf(ctx?.scope?.rawScopeId || ctx?.scope?.scopeId || ctx?.scopeId || ctx?.chat?.id || '') || fallback;
+
+          const settingControlHtml = (f, value, opts = {}) => {
+              const changeAction = opts.changeAction || 'ext-setting';
+              const switchClass = opts.switchClass || 'ext-switch';
+              const data = `data-ext-change="${escHtml(changeAction)}" data-key="${escHtml(f.key)}"`;
+              if (f.type === 'boolean') return `<span class="${escHtml(switchClass)}"><input type="checkbox" ${data}${value !== false ? ' checked' : ''} aria-label="${escHtml(f.label)}"></span>`;
+              if (f.type === 'select') return `<select class="ext-app-select" ${data}>${ensureArray(f.options).map(o => `<option value="${escHtml(o.value)}"${String(value) === String(o.value) ? ' selected' : ''}>${escHtml(o.label)}</option>`).join('')}</select>`;
+              if (f.type === 'number') return `<input class="ext-app-input" type="number" ${data} value="${escHtml(value)}"${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''}${f.step != null ? ` step="${f.step}"` : ''}>`;
+              return `<input class="ext-app-input" type="text" ${data} value="${escHtml(value ?? '')}">`;
+          };
+          const settingFromPayload = (manifestSettings, payload = {}) => {
+              const f = ensureArray(manifestSettings).find(x => x.key === payload.key);
+              if (!f) return { ok: false };
+              let v = payload.value;
+              if (f.type === 'boolean') v = v === true || v === 'true';
+              else if (f.type === 'number') {
+                  const n = Number(v);
+                  if (!Number.isFinite(n)) return { ok: false, field: f };
+                  v = clamp(n, f.min ?? -Infinity, f.max ?? Infinity, f.defaultValue ?? 0);
+              } else if (f.type === 'select') {
+                  if (!ensureArray(f.options).some(o => String(o.value) === String(v))) return { ok: false, field: f };
+              } else v = String(v ?? '');
+              return { ok: true, field: f, value: v };
+          };
+
+          return Object.freeze({
+              text: Object.freeze({
+                  escHtml, escapeRegExp, textOf, compactText, normalizeKey, ensureArray, uniqueTexts,
+                  cloneValue, clamp, fnv1a32, simpleHash, koJosa,
+                  stripThinkingAndFences, stripAuxMarkup, parseLooseJson, repairTruncatedJsonObject, parseSalvageJson,
+                  AUX_STATUS_TAG_INNER
+              }),
+              cast: Object.freeze({
+                  UNNAMED_EXTRA_RE, ENTITY_QUALIFIER_TAIL_RE, COMPANION_CHANNEL_NOTE_RE, OFF_SCENE_QUALIFIER_INNER_RE,
+                  stripEntityQualifier, isOffSceneQualifiedCast, sanitizeCastList
+              }),
+              time: Object.freeze({ parseStoryDate, describeElapsed }),
+              async: Object.freeze({
+                  now, sleep, createScopeLock, anchoredTail, fetchAllTurns, fetchAllEpisodes
+              }),
+              host: Object.freeze({
+                  getHostApi, getDoc, resolveScope, scopeOf, cosine, toTransferable, makeError
+              }),
+              ui: Object.freeze({
+                  settingControlHtml, settingFromPayload
+              })
+          });
+      })();
+
+      const { getHostApi: api, getDoc, toTransferable, makeError, cosine } = Utils.host;
+      const { sleep } = Utils.async;
+      const { escHtml: esc } = Utils.text;
 
       const define = (manifest = {}, factory = null, options = {}) => {
           // Same realm as the core (tests / shared-realm hosts): use the kernel directly.
@@ -191,6 +597,8 @@
           const extId = String(manifest.id || '').trim();
           if (!extId) throw makeError('manifest.id is required', 'INVALID_MANIFEST');
           const caps = new Set(Array.isArray(manifest.capabilities) ? manifest.capabilities : []);
+          const requiredPerms = normalizePermissions(manifest.permissions);
+          const PERMS_STORAGE_KEY = `libra:ext:startup-perms:v1:${pluginName}`;
           const pending = new Map();
           const queued = [];
           const unloads = [];
@@ -229,7 +637,7 @@
                   return false;
               }
           };
-          const rawRequest = (method, args = [], timeoutMs = 8000) => new Promise((resolve, reject) => {
+          const rawRequest = (method, args = [], timeoutMs = SDK_CONFIG.DEFAULT_REQUEST_TIMEOUT_MS) => new Promise((resolve, reject) => {
               const id = `${pluginName}-${Date.now().toString(36)}-${(++seq).toString(36)}`;
               const timer = setTimeout(() => {
                   pending.delete(id);
@@ -243,7 +651,7 @@
               }
           });
           // Calls made before the core accepted us wait for the connection (bounded).
-          const request = (method, args = [], timeoutMs = 8000) => {
+          const request = (method, args = [], timeoutMs = SDK_CONFIG.DEFAULT_REQUEST_TIMEOUT_MS) => {
               if (stopped) return Promise.reject(makeError('LibraLink stopped', 'LINK_STOPPED'));
               if (connected) return rawRequest(method, args, timeoutMs);
               return new Promise((resolve, reject) => {
@@ -252,7 +660,7 @@
                       const idx = queued.indexOf(entry);
                       if (idx >= 0) queued.splice(idx, 1);
                       reject(makeError('LIBRA World Manager is not connected', 'LINK_NOT_CONNECTED'));
-                  }, 20000);
+                  }, SDK_CONFIG.QUEUE_WAIT_TIMEOUT_MS);
                   queued.push(entry);
               });
           };
@@ -660,7 +1068,7 @@
                   if (!node) return;
                   node.textContent = String(msg || '');
                   node.classList.add('is-on');
-                  setTimeout(() => node.classList.remove('is-on'), 2600);
+                  setTimeout(() => node.classList.remove('is-on'), SDK_CONFIG.TOAST_DURATION_MS);
               };
               // The pending confirmation is painted into its box in place, so values typed into forms survive.
               const paintConfirm = async () => {
@@ -848,6 +1256,119 @@
           };
           const serializeDockWidgets = () => [...dockWidgets.values()].map(w => ({ ...w.spec }));
 
+          const permissionsApi = (() => {
+              const permSig = requiredPerms.map(p => p.id).join(',');
+              const permVersion = String(manifest.version || '');
+              const results = Object.create(null);
+              let requestedAt = 0;
+              let localStorageReady = false;
+              let inFlight = null;
+
+              const readSaved = async () => {
+                  try {
+                      const raw = await api()?.pluginStorage?.getItem?.(PERMS_STORAGE_KEY);
+                      if (raw == null || raw === '') return null;
+                      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+                  } catch (_) {
+                      return null;
+                  }
+              };
+              const writeSaved = async (data) => {
+                  try {
+                      await api()?.pluginStorage?.setItem?.(PERMS_STORAGE_KEY, JSON.stringify(data));
+                      return true;
+                  } catch (_) {
+                      return false;
+                  }
+              };
+              const requestOne = async (permId) => {
+                  const id = String(permId || '').trim();
+                  if (!id) return false;
+                  const host = api();
+                  let granted = false;
+                  try {
+                      if (typeof host?.requestPluginPermission === 'function') {
+                          granted = Boolean(await Promise.resolve(host.requestPluginPermission(id)));
+                      }
+                  } catch (_) {
+                      granted = false;
+                  }
+                  results[id] = granted;
+                  return granted;
+              };
+              const getState = () => ({
+                  required: requiredPerms.map(p => ({
+                      ...p,
+                      granted: Object.prototype.hasOwnProperty.call(results, p.id) ? results[p.id] : null
+                  })),
+                  results: Object.fromEntries(requiredPerms.map(p => [
+                      p.id,
+                      Object.prototype.hasOwnProperty.call(results, p.id) ? results[p.id] : null
+                  ])),
+                  allGranted: requiredPerms.every(p => results[p.id] === true),
+                  denied: requiredPerms.filter(p => results[p.id] === false).map(p => p.id),
+                  localStorageReady,
+                  requestedAt
+              });
+              const requestAll = async (opts = {}) => {
+                  const force = Boolean(opts?.force);
+                  if (inFlight && !force) return inFlight;
+                  if (inFlight && force) await inFlight.catch(() => undefined);
+                  const run = (async () => {
+                      const host = api();
+                      const saved = !force && requiredPerms.length ? await readSaved() : null;
+                      const canSkipDenied = Boolean(
+                          !force
+                          && saved
+                          && saved.version === permVersion
+                          && saved.sig === permSig
+                          && Number.isFinite(Number(saved.ts))
+                          && (Date.now() - Number(saved.ts)) < PERM_DENY_TTL_MS
+                      );
+                      for (const item of requiredPerms) {
+                          if (stopped) break;
+                          if (canSkipDenied && saved.results?.[item.id] === false) {
+                              results[item.id] = false;
+                              continue;
+                          }
+                          if (typeof host?.requestPluginPermission === 'function') {
+                              await requestOne(item.id);
+                          } else if (item.id === 'db') {
+                              const probe = typeof host?.getDatabase === 'function'
+                                  ? host.getDatabase(['enabledModules'])
+                                  : host?.getCharacter?.();
+                              results.db = await Promise.resolve(probe).then(Boolean).catch(() => false);
+                          } else if (item.id === 'mainDom') {
+                              results.mainDom = await Promise.resolve(host?.getRootDocument?.()).then(Boolean).catch(() => false);
+                          } else {
+                              results[item.id] = null;
+                          }
+                      }
+                      if (!stopped && typeof host?.getLocalPluginStorage === 'function') {
+                          await Promise.resolve(host.getLocalPluginStorage())
+                              .then((st) => { localStorageReady = Boolean(st); })
+                              .catch(() => { localStorageReady = false; });
+                      }
+                      requestedAt = Date.now();
+                      await writeSaved({
+                          version: permVersion,
+                          sig: permSig,
+                          ts: requestedAt,
+                          results: getState().results,
+                          localStorageReady
+                      });
+                      return getState();
+                  })();
+                  inFlight = run;
+                  try {
+                      return await run;
+                  } finally {
+                      if (inFlight === run) inFlight = null;
+                  }
+              };
+              return Object.freeze({ list: () => requiredPerms, getState, requestOne, requestAll });
+          })();
+
           const sdk = Object.freeze({
               apiVersion: '3.0',
               transport: 'link',
@@ -862,22 +1383,22 @@
               }),
               memory: Object.freeze({
                   getScope: () => request('memory.getScope', []),
-                  getSnapshot: (o = {}) => request('memory.getSnapshot', [o], 15000),
-                  getTurns: (o = {}) => request('memory.getTurns', [o], 15000),
-                  getEpisodes: (o = {}) => request('memory.getEpisodes', [o], 15000),
-                  search: (o = {}) => request('memory.search', [o], 20000),
+                  getSnapshot: (o = {}) => request('memory.getSnapshot', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
+                  getTurns: (o = {}) => request('memory.getTurns', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
+                  getEpisodes: (o = {}) => request('memory.getEpisodes', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
+                  search: (o = {}) => request('memory.search', [o], SDK_CONFIG.MEMORY_SEARCH_TIMEOUT_MS),
                   setTurnTag: (turnId, data, o = {}) => request('memory.setTurnTag', [turnId, data, o]),
                   getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o])
               }),
               llm: Object.freeze({
-                  call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(30000, Number(o?.timeoutMs || 0) + 5000, 180000))),
+                  call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(SDK_CONFIG.LLM_TIMEOUT_MIN_MS, Number(o?.timeoutMs || 0) + 5000, SDK_CONFIG.LLM_TIMEOUT_MAX_MS))),
                   // { active: [{ title, startedAt }], recent: [{ title, ok, ms, endedAt, error }] } for this plugin's AI calls
                   activity: () => aiActivity.snapshot(),
                   getStatus: () => request('llm.getStatus', [])
               }),
               embedding: Object.freeze({
-                  embed: (text) => request('embedding.embed', [text], 60000),
-                  embedMany: (texts) => request('embedding.embedMany', [texts], 120000),
+                  embed: (text) => request('embedding.embed', [text], SDK_CONFIG.EMBED_TIMEOUT_MS),
+                  embedMany: (texts) => request('embedding.embedMany', [texts], SDK_CONFIG.EMBED_MANY_TIMEOUT_MS),
                   similarity: async (a, b) => cosine(a, b),
                   getStatus: () => request('embedding.getStatus', [])
               }),
@@ -960,11 +1481,20 @@
               }),
               isConnected: () => connected,
               isEnabled: () => enabled,
-              onStatus: (fn) => { statusListeners.add(fn); return () => statusListeners.delete(fn); }
+              onStatus: (fn) => { statusListeners.add(fn); return () => statusListeners.delete(fn); },
+              permissions: permissionsApi,
+              utils: Utils
           });
 
-          const factoryPromise = Promise.resolve()
-              .then(() => (typeof factory === 'function' ? factory(sdk) : factory))
+          const startupPermsPromise = Promise.resolve()
+              .then(() => permissionsApi.requestAll({ force: false }))
+              .catch((err) => {
+                  console.warn(`[LibraLink:${pluginName}] startup permission request failed:`, err?.message || err);
+                  return permissionsApi.getState();
+              });
+
+          const factoryPromise = startupPermsPromise
+              .then(() => (stopped ? {} : (typeof factory === 'function' ? factory(sdk) : factory)))
               .then((h) => {
                   hooks = h && typeof h === 'object' ? h : {};
                   factoryDone = true;
@@ -988,7 +1518,7 @@
                   accent: appSpec.accent || '#d9b26a',
                   order: Number.isFinite(Number(appSpec.order)) ? Number(appSpec.order) : 50
               } : (manifest.app || null);
-              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, dockButtons: serializeDockButtons(), dockWidgets: serializeDockWidgets() });
+              return toTransferable({ ...manifest, pluginName, hooks: hookList, app, permissions: permissionsApi.getState(), dockButtons: serializeDockButtons(), dockWidgets: serializeDockWidgets() });
           };
           const applyRegistration = (res) => {
               coreInfo = { coreVersion: res?.coreVersion || '', protocol: res?.protocol || PROTOCOL, features: Array.isArray(res?.features) ? res.features.map(String) : [] };
@@ -1063,8 +1593,14 @@
               selfCheck: async () => {
                   const h = await ensureHooks();
                   const fn = h?.selfCheck || h?.onSelfCheck;
-                  return typeof fn === 'function' ? fn.call(h) : { ok: true, id: extId, transport: 'link' };
+                  const base = typeof fn === 'function' ? await fn.call(h) : { ok: true, id: extId, transport: 'link' };
+                  if (base && typeof base === 'object' && !Array.isArray(base) && !base.permissions) {
+                      return { ...base, permissions: permissionsApi.getState() };
+                  }
+                  return base;
               },
+              'permissions.getState': async () => permissionsApi.getState(),
+              'permissions.requestAll': async ([opts]) => permissionsApi.requestAll(opts || {}),
               'ui.open': async ([ctx]) => appShell.open(ctx || {}),
               'ui.badge': async ([ctx]) => (typeof appSpec?.getBadge === 'function' ? appSpec.getBadge(ctx || {}) : ''),
               'ipc.deliver': async ([msg]) => {
@@ -1153,6 +1689,12 @@
               post({ t: 'evt', m: 'goodbye', a: [{ reason }] });
               stopped = true;
               setStatus(false);
+              // Detach channel listener immediately before any await so rapid unload+reload does not clear the new instance's listener.
+              const activeListener = listener;
+              listener = null;
+              if (activeListener) {
+                  try { Promise.resolve(api()?.removePluginChannelListener?.(CHANNEL, activeListener)).catch(() => {}); } catch (_) {}
+              }
               pending.forEach(p => { clearTimeout(p.timer); p.reject(makeError('LibraLink stopped', 'LINK_STOPPED')); });
               pending.clear();
               queued.splice(0).forEach(e => { clearTimeout(e.timer); e.reject(makeError('LibraLink stopped', 'LINK_STOPPED')); });
@@ -1161,7 +1703,6 @@
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
               dockWidgets.clear();
-              try { await api()?.removePluginChannelListener?.(CHANNEL, listener); } catch (_) {}
           };
 
           const start = async () => {
@@ -1173,6 +1714,8 @@
               listener = (message, meta) => { try { onMessage(message, meta); } catch (err) { console.warn('[LibraLink] handler error', err); } };
               await host.addPluginChannelListener(CHANNEL, listener);
               try { host.onUnload?.(() => stop('unload')); } catch (_) {}
+              await startupPermsPromise;
+              if (stopped) return false;
               if (options.launcher !== false) {
                   // Own entry in RisuAI's settings menu, so the app also opens without the hub.
                   void factoryPromise.then(async () => {
@@ -1185,10 +1728,10 @@
           };
           const ready = start();
 
-          return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
+          return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.0.0', CORE_PLUGIN, CHANNEL, PROTOCOL });
+      return Object.freeze({ define, version: '1.0.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
@@ -1224,8 +1767,8 @@
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
     description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
-    author: 'rusinus12-droid',
-    homepage: 'https://github.com/rusinus12-droid/LIBRA_World_Manager',
+    author: LibraLink.CONFIG.REPO.owner,
+    homepage: LibraLink.CONFIG.REPO.url,
     order: { bucket: 'normal', priority: 20 },
     capabilities: [
       'memory:read',
@@ -1237,6 +1780,9 @@
       'ipc:send',
       'ipc:receive',
       'ui:slot'
+    ],
+    permissions: [
+      { id: 'db', label: 'DB 읽기', reason: '현재 페르소나·캐릭터 로어북 조회' }
     ],
     allowedIpc: [],
     settings: [
@@ -1252,6 +1798,7 @@
       { key: 'aiAnalysis', type: 'boolean', defaultValue: false, label: 'AI 연결로 인물 프로필 분석', description: '본체의 AI 연결(보조 모델 우선)로 핵심 심리·자기 서사·연속성 고정점을 분석합니다.', section: 'AI 분석' },
       { key: 'aiInterval', type: 'number', defaultValue: 4, min: 1, max: 30, step: 1, label: '분석 간격 (턴)', section: 'AI 분석' },
       { key: 'aiMaxEntities', type: 'number', defaultValue: 4, min: 1, max: 12, step: 1, label: '한 번에 분석할 인물 수', section: 'AI 분석' },
+      { key: 'aiRotateEntities', type: 'number', defaultValue: 2, min: 0, max: 6, step: 1, label: '순환 보완 분석 인물 수 (조연)', description: '한 번에 분석할 인물 수 밖에 있는 미분석·오래된 조연을 매 분석마다 이 수만큼 순서대로 함께 분석합니다. 0이면 끕니다.', section: 'AI 분석' },
       { key: 'readerEnabled', type: 'boolean', defaultValue: true, label: '6대 도메인 채팅 판독 사용', description: 'AI 호출 없이 결정론적 규칙으로 기억·몸/수면·세계·정사·연애·화술을 판독합니다.', section: '채팅 판독 (6대 도메인)' },
       { key: 'enablePrevious', type: 'boolean', defaultValue: true, label: '기억 · PREVIOUS 가드레일', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableBodyState', type: 'boolean', defaultValue: true, label: '몸 상태 · 수면 게이지', section: '채팅 판독 (6대 도메인)' },
@@ -1389,40 +1936,11 @@
     const p = aspectProbe(raw);
     return Boolean(p) && (ASPECT_LOOKUP.has(p) || NON_CHARACTER_TERMS.has(p));
   };
-  const UNNAMED_EXTRA_RE = /\(\s*(?:단역|엑스트라|행인|무명|extra|passerby|unnamed)\s*\)|\b(?:단역|엑스트라)\b|^\d+층\s*(?:여성|남성|주민|이웃|사람)$|(?:정체\s*불명|의문|알\s*수\s*없는|미지|무명|낯선|지나가는)(?:의)?\s*(?:인물|사람|남성|여성|남자|여자|목소리|존재|그림자|방문자|손님|상대|행인|누군가)|(?:문\s*밖|방\s*밖|복도)(?:의)?\s*(?:인물|사람|목소리|누군가|정체\s*불명)|\b(?:unknown|unidentified|mysterious|unnamed|anonymous)\s+(?:person|figure|stranger|man|woman|voice|caller|entity|individual|visitor|guest)\b/i;
-  const ENTITY_QUALIFIER_TAIL_RE = /\s*[\(（]([^()（）]{1,36})[\)）]\s*$/;
-  const COMPANION_CHANNEL_NOTE_RE = /[\(（]\s*(?:통화\s*상대|전화\s*상대|연락\s*상대|call\s*with|calling|talking\s*to)\s*[:：][^()（）]*[\)）]\s*$/i;
-  const OFF_SCENE_QUALIFIER_INNER_RE = /^(?:카톡|카카오톡|전화|통화|문자|메신저|연락|영상\s*통화|보이스톡|디엠|원격|오프씬|오프신|문\s*밖|방\s*밖|창\s*밖|현관\s*밖|밖|바깥|외부|복도|옆\s*방|건너편|부재|미등장|언급|언급됨|회상|기억|상상|꿈|사진|영상|녹음|목소리|목소리만|전화\s*너머|문\s*너머|phone|call|text|chat|dm|sns|remote|off-?scene|outside(?:\s+the\s+door)?|hallway|corridor|next\s+room|adjacent|absent|mentioned|flashback|memory|voice(?:\s+only)?)(?:[\s·,:/-].*)?$/i;
-  const stripEntityQualifier = (raw = '') => {
-    let s = textOf(raw);
-    while (ENTITY_QUALIFIER_TAIL_RE.test(s)) {
-      const next = s.replace(ENTITY_QUALIFIER_TAIL_RE, '').trim();
-      if (!next || next === s) break;
-      s = next;
-    }
-    return s;
-  };
-  const isOffSceneQualifiedCast = (raw = '') => {
-    const s = textOf(raw);
-    if (!s || COMPANION_CHANNEL_NOTE_RE.test(s)) return false;
-    const m = s.match(ENTITY_QUALIFIER_TAIL_RE);
-    return Boolean(m && OFF_SCENE_QUALIFIER_INNER_RE.test(textOf(m[1])));
-  };
-  const sanitizeCastList = (items = [], limit = 12) => {
-    const seen = new Set();
-    const out = [];
-    for (const item of ensureArray(items)) {
-      const s = textOf(item);
-      if (!s || UNNAMED_EXTRA_RE.test(s) || isOffSceneQualifiedCast(s)) continue;
-      const base = stripEntityQualifier(s);
-      const key = normalizeKey(base);
-      if (!base || !key || UNNAMED_EXTRA_RE.test(base) || seen.has(key)) continue;
-      seen.add(key);
-      out.push(base);
-      if (out.length >= limit) break;
-    }
-    return out;
-  };
+  // Shared helpers come from the inlined LibraLink SDK (single source of truth: sdk/libra-link.js).
+  const { textOf, compactText, normalizeKey, ensureArray, uniqueTexts, cloneValue, escHtml, stripThinkingAndFences, parseLooseJson } = LibraLink.utils.text;
+  const { UNNAMED_EXTRA_RE, ENTITY_QUALIFIER_TAIL_RE, COMPANION_CHANNEL_NOTE_RE, OFF_SCENE_QUALIFIER_INNER_RE, stripEntityQualifier, isOffSceneQualifiedCast, sanitizeCastList } = LibraLink.utils.cast;
+  const { sleep, anchoredTail } = LibraLink.utils.async;
+  const { getHostApi } = LibraLink.utils.host;
   const sanitizeEAxisKey = (rawKey = '') => {
     const k = textOf(rawKey);
     if (!k) return '';
@@ -1583,65 +2101,19 @@
 
   const ENTITY_ANALYSIS_SYSTEM = [
     'You are LIBRA Entity Core, the character continuity analyst of LIBRA World Manager.',
-    'You read tracked character evidence from long-term roleplay memory and condense each character into a stable continuity profile.',
+    'You read tracked character evidence from long-term roleplay memory and condense each character into a multi-dimensional continuity profile.',
     'Ground every field in the evidence. Do not invent backstory, secrets or relationships that the evidence does not support.',
     'Never write actions or decisions for the user persona.',
+    'Keep enduring fields (coreMind, selfNarrative, desire, fear, wound, mask, voice) timeless AND multi-faceted — NEVER freeze temporary crisis/defensive coping postures (such as deadpan expressionlessness, terse refusal, or mechanical conditional bargaining) into permanent identity or fixed speech habit; instead describe the character\'s broader temperament spectrum (baseline intellect, humor, pride, or warmth vs. how stress shifts it).',
+    'Keep live fields (psyche, persona, innerTension, goals) grounded in the CURRENT phase (latest turns), capturing live contradiction between outward composure and shifting inner impulses so the character can improvise and crack naturally instead of repeating one flat deadpan formula.',
     'Return JSON only, no prose and no markdown, using this schema:',
-    '{"entities":[{"name":"exact character name","gender":"female|male|","coreMind":"one-line core motivation","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state","persona":"current outward mode or mask","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"in-character intimate initiative pattern grounded in lore/personality","goals":["active goal"],"continuityLocks":["stable fact that must not drift"],"voice":"speech style in one line"}]}',
+    '{"entities":[{"name":"exact character name","gender":"female|male|","coreMind":"one-line enduring core motivation","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state in latest turns","persona":"current tactical stance AND where composure is starting to crack/shift (never prescribe repeating a flat deadpan pose)","innerTension":"live contradiction between two competing impulses or where composure/mask cracks","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"in-character intimate initiative pattern grounded in lore/personality","goals":["active current goal"],"continuityLocks":["stable fact that must not drift"],"voice":"baseline speech range across moods (avoid locking into monotone deadpan)"}]}',
     'Leave a field as an empty string or empty array when the evidence is silent. Keep each string under 160 characters.'
   ].join('\n');
 
-  const getHostApi = () => {
-    try { if (typeof risuai !== 'undefined' && risuai) return risuai; } catch (_) {}
-    try { if (typeof Risuai !== 'undefined' && Risuai) return Risuai; } catch (_) {}
-    return (typeof globalThis !== 'undefined' && (globalThis.risuai || globalThis.Risuai)) || null;
-  };
 
   // ── Utilities ──
   const now = () => Date.now();
-  const textOf = (value = '') => String(value ?? '').replace(/\s+/g, ' ').trim();
-  const compactText = (value = '', limit = 240) => {
-    const text = textOf(value);
-    const max = Math.max(0, Number(limit || 0));
-    if (!max || text.length <= max) return text;
-    return `${text.slice(0, Math.max(1, max - 1)).trim()}…`;
-  };
-  const normalizeKey = (text) => String(text || '').toLowerCase().replace(/\s+/g, ' ').replace(/[^\p{L}\p{N}\s]/gu, '').trim();
-  const ensureArray = (value) => (Array.isArray(value) ? value : (value == null ? [] : [value]));
-  const uniqueTexts = (items = [], limit = 999) => {
-    const seen = new Set();
-    const output = [];
-    ensureArray(items).forEach((item) => {
-      const text = textOf(item);
-      const key = normalizeKey(text);
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      output.push(text);
-    });
-    return output.slice(0, Math.max(0, Number(limit || 0)));
-  };
-  const cloneValue = (value, fallback = null) => {
-    try { return JSON.parse(JSON.stringify(value ?? fallback)); } catch (_) { return fallback; }
-  };
-  const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-  const stripThinkingAndFences = (raw = '') => String(raw || '')
-    .replace(/<(?:thoughts?|thinking|think|reasoning|analysis)>[\s\S]*?<\/(?:thoughts?|thinking|think|reasoning|analysis)>/gi, '')
-    .replace(/<(?:thoughts?|thinking|think|reasoning|analysis)>[\s\S]*$/gi, '')
-    .replace(/```(?:json)?/gi, '')
-    .trim();
-  const parseLooseJson = (raw = '') => {
-    const text = stripThinkingAndFences(raw);
-    const start = text.indexOf('{');
-    const end = text.lastIndexOf('}');
-    if (start < 0 || end <= start) return null;
-    try {
-      const parsed = JSON.parse(text.slice(start, end + 1));
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    } catch (_) {
-      return null;
-    }
-  };
   const clamp = (n, min, max, fallback = min) => {
     const v = Number(n);
     return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
@@ -2609,7 +3081,9 @@
       offsceneRoster: {},
       proposals: [],
       dismissedProposals: [],
-      sceneVarianceHistory: { lastCategory: '', lastIndex: -1, consecutiveCount: 0 }
+      sexHistory: {},
+      sceneVarianceHistory: { lastCategory: '', lastIndex: -1, consecutiveCount: 0 },
+      dialogueHistory: { recentTurns: [] }
     },
     readings: {
       banner: null,
@@ -2646,9 +3120,14 @@
         offsceneRoster: gauges.offsceneRoster && typeof gauges.offsceneRoster === 'object' ? { ...gauges.offsceneRoster } : {},
         proposals: Array.isArray(gauges.proposals) ? gauges.proposals.slice(-12) : [],
         dismissedProposals: Array.isArray(gauges.dismissedProposals) ? gauges.dismissedProposals.slice(-24) : [],
+        sexHistory: Object.fromEntries(Object.entries(gauges.sexHistory && typeof gauges.sexHistory === 'object' ? gauges.sexHistory : {})
+          .slice(0, 60).map(([k, v]) => [k, normalizeSexRecord(v, v?.name || k)])),
         sceneVarianceHistory: gauges.sceneVarianceHistory && typeof gauges.sceneVarianceHistory === 'object'
           ? { ...def.gauges.sceneVarianceHistory, ...gauges.sceneVarianceHistory }
-          : def.gauges.sceneVarianceHistory
+          : def.gauges.sceneVarianceHistory,
+        dialogueHistory: {
+          recentTurns: Array.isArray(gauges.dialogueHistory?.recentTurns) ? gauges.dialogueHistory.recentTurns.slice(-4) : []
+        }
       },
       readings: {
         banner: readings.banner && typeof readings.banner === 'object' ? readings.banner : null,
@@ -3122,53 +3601,80 @@
           });
         }
       }
-      // Track explicit per-character garment removals/restorations across narration.
-      sentencesOf(`${turn.userText || ''}\n${turn.assistantText || ''}`).slice(0, 60).forEach((sentence) => {
-        const hasRedress = isUserRedressedTurn(sentence);
-        const gm = sentence.match(WARDROBE_GARMENT_RE);
-        if (!gm && !hasRedress) return;
-        const garmentName = gm ? compactText(gm[1], 24) : '';
-        const removed = !hasRedress && isWardrobeRemovedSentence(sentence, garmentName);
-        const worn = hasRedress || (!removed && WARDROBE_WEAR_RE.test(sentence));
-        if (!removed && !worn) return;
-        const hits = hitEntitiesIn(sentence);
-        let targetEnt = hits.length === 1 ? hits[0] : null;
-        if (!targetEnt && !hits.length) {
-          const fallbackName = npcCastSingle(cast, names, persona);
-          if (fallbackName) targetEnt = state.entities[resolveExistingEntityKey(state, fallbackName, edits)] || null;
-        }
-        if (!targetEnt) return;
-        if (hasRedress) {
-          targetEnt.wardrobe = {
-            removed: [],
-            worn: uniqueTexts([...ensureArray(targetEnt.wardrobe?.worn), gm ? compactText(gm[1], 24) : '외출복'], 10),
-            lastTurnIdx: t
-          };
-          const gInt = state.reader?.gauges?.intimacy;
-          if (gInt) {
-            const igKey = Object.keys(gInt).find(gk => entityKey(gInt[gk]?.name || gk) === targetEnt.key);
-            if (igKey && gInt[igKey]) {
-              gInt[igKey].excitement = 0;
-              gInt[igKey].lubrication = 0;
-              gInt[igKey].climax = 0;
-              gInt[igKey].climaxPending = false;
-              gInt[igKey].position = '';
+      // Track explicit per-character garment removals/restorations across summary + narration clauses.
+      const WARDROBE_GARMENT_GLOBAL_RE = new RegExp(WARDROBE_GARMENT_RE.source, 'gi');
+      const wardrobeSource = [turn.summary || '', turn.userText || '', turn.assistantText || ''].filter(Boolean).join('\n');
+      sentencesOf(wardrobeSource).slice(0, 72).forEach((sentence) => {
+        const clauses = String(sentence || '')
+          .split(/(?:[,;]\s*|\s+(?:하지만|그러나|그런데|다만|반면|대신|but|while|though)\s+)/i)
+          .map(textOf)
+          .filter(Boolean);
+        for (const clause of (clauses.length ? clauses : [sentence])) {
+          const hasRedress = isUserRedressedTurn(clause);
+          const items = [];
+          if (clause) {
+            WARDROBE_GARMENT_GLOBAL_RE.lastIndex = 0;
+            let gm;
+            while ((gm = WARDROBE_GARMENT_GLOBAL_RE.exec(clause))) {
+              const gItem = compactText(gm[1], 24);
+              if (gItem) items.push(gItem);
+              if (gm[0].length === 0) WARDROBE_GARMENT_GLOBAL_RE.lastIndex += 1;
             }
           }
-          return;
+          const indirectBra = WARDROBE_BRA_INDIRECT_RE.test(clause) && !WARDROBE_NEGATED_REMOVE_RE.test(clause);
+          if (indirectBra && !items.some(x => /^(?:브라|브래지어|bra)$/i.test(x))) items.push('브라');
+          const uniqueItems = uniqueTexts(items, 8);
+          if (!uniqueItems.length && !hasRedress) continue;
+          const removed = !hasRedress && (
+            uniqueItems.some(g => isWardrobeRemovedSentence(clause, g))
+            || indirectBra
+          );
+          const worn = hasRedress || (!removed && !WARDROBE_NEGATED_REMOVE_RE.test(clause) && WARDROBE_WEAR_RE.test(clause));
+          if (!removed && !worn) continue;
+          const hits = hitEntitiesIn(clause);
+          let targetEnt = hits.length === 1 ? hits[0] : null;
+          if (!targetEnt && hits.length === 0) {
+            const sentHits = hitEntitiesIn(sentence);
+            if (sentHits.length === 1) targetEnt = sentHits[0];
+          }
+          if (!targetEnt && !hits.length) {
+            const fallbackName = npcCastSingle(cast, names, persona);
+            if (fallbackName) targetEnt = state.entities[resolveExistingEntityKey(state, fallbackName, edits)] || null;
+          }
+          if (!targetEnt) continue;
+          if (hasRedress) {
+            targetEnt.wardrobe = {
+              removed: [],
+              worn: uniqueTexts([...ensureArray(targetEnt.wardrobe?.worn), uniqueItems[0] || '외출복'], 10),
+              lastTurnIdx: t
+            };
+            const gInt = state.reader?.gauges?.intimacy;
+            if (gInt) {
+              const igKey = Object.keys(gInt).find(gk => entityKey(gInt[gk]?.name || gk) === targetEnt.key);
+              if (igKey && gInt[igKey]) {
+                gInt[igKey].excitement = 0;
+                gInt[igKey].lubrication = 0;
+                gInt[igKey].climax = 0;
+                gInt[igKey].climaxPending = false;
+                gInt[igKey].position = '';
+              }
+            }
+            continue;
+          }
+          const wd = targetEnt.wardrobe && typeof targetEnt.wardrobe === 'object'
+            ? { removed: uniqueTexts(targetEnt.wardrobe.removed, 10), worn: uniqueTexts(targetEnt.wardrobe.worn, 10), lastTurnIdx: t }
+            : { removed: [], worn: [], lastTurnIdx: t };
+          for (const item of uniqueItems) {
+            if (removed) {
+              wd.worn = wd.worn.filter(x => x !== item);
+              wd.removed = uniqueTexts([...wd.removed, item], 10);
+            } else {
+              wd.removed = wd.removed.filter(x => x !== item);
+              wd.worn = uniqueTexts([...wd.worn, item], 10);
+            }
+          }
+          targetEnt.wardrobe = wd;
         }
-        const item = compactText(gm[1], 24);
-        const wd = targetEnt.wardrobe && typeof targetEnt.wardrobe === 'object'
-          ? { removed: uniqueTexts(targetEnt.wardrobe.removed, 10), worn: uniqueTexts(targetEnt.wardrobe.worn, 10), lastTurnIdx: t }
-          : { removed: [], worn: [], lastTurnIdx: t };
-        if (removed) {
-          wd.worn = wd.worn.filter(x => x !== item);
-          wd.removed = uniqueTexts([...wd.removed, item], 10);
-        } else {
-          wd.removed = wd.removed.filter(x => x !== item);
-          wd.worn = uniqueTexts([...wd.worn, item], 10);
-        }
-        targetEnt.wardrobe = wd;
       });
     }
 
@@ -3335,9 +3841,12 @@
   const WARDROBE_FOOTWEAR_RE = /^(?:신발|구두|운동화|부츠|슬리퍼|로퍼|샌들|shoes?|boots?|sneakers?)$/i;
   const WARDROBE_REMOVE_RE = /(?:벗었|벗어|벗고|벗겨|벗기|탈의|풀었|풀어|끌렀|끌러|내렸|내려(?!다|놓|앉|가|오|치|꽂)|\btook\s*off\b|\btake\s*off\b|\bslip(?:ped)?\s*off\b|\bremoved\b|\bundress|\bunbutton|\bunzip)/i;
   const WARDROBE_WEAR_RE = /(?:입었|입고|걸쳤|걸치고|신었|신고|신는|신어|착용|썼|쓰고|챙겨\s*입|다시\s*입|put\s*on|wore|wearing)/i;
+  const WARDROBE_NEGATED_REMOVE_RE = /(?:안\s*벗|벗지\s*않|안\s*풀|풀지\s*않|벗을\s*수\s*없|그대로\s*(?:입|두)|won'?t\s+take\s+off|not\s+taking\s+off|refus(?:ed|es)?\s+to\s+(?:take\s+off|remove))/i;
+  const WARDROBE_BRA_INDIRECT_RE = /(?:(?:브라|브래지어)\s*(?:끈|후크|클라스프)|어깨끈이\s*(?:미끄러져|흘러내려|미끄러졌|흘러내렸)|(?:후크|클라스프)[를을]?\s*(?:풀|끌|열|벗)|(?:unhook(?:ed)?|unclasp(?:ed)?)\s+(?:her\s+)?bra)/i;
   const isWardrobeRemovedSentence = (sentence = '', garment = '') => {
     const s = String(sentence || '');
     const g = String(garment || '');
+    if (WARDROBE_NEGATED_REMOVE_RE.test(s)) return false;
     if (WARDROBE_EXPLICIT_UNDRESS_RE.test(s)) return true;
     if (WARDROBE_UNFASTEN_RE.test(s) && !WARDROBE_UNFASTEN_IDIOM_RE.test(s) && WARDROBE_UNFASTENABLE_RE.test(g || s)) return true;
     if (WARDROBE_PULLDOWN_RE.test(s) && !WARDROBE_PULLDOWN_SAFE_RE.test(s) && WARDROBE_LOWER_GARMENT_RE.test(g || s)) return true;
@@ -4725,10 +5234,13 @@
       if (isMenstruating || isPms) cues.push('예민함·짜증·날 선 말투 또는 신경질');
       if (isDelayed) cues.push('월경 지연으로 인한 불안·초조·기분 기복 (임신 단정 금지)');
       if (hasFatigue || hasIllness) cues.push('기력 저하·느려진 동작·반응 귀찮아함·짧아진 대답');
-      if (hasPain) cues.push('통증 회피·굳은 표정·움츠린 자세');
+      if (hasPain) cues.push('통증·불편에 따른 호흡·움직임 제약이나 순간적 움찔거림·날 선 반응 (매 턴 같은 굳은 표정 반복 금지)');
       if (awarePreg) cues.push('임신 초기 피로·몸 사림');
-      const archNote = displayCues.length ? `${effectiveArch}(${displayCues.slice(0, 2).join('·')})` : effectiveArch;
-      directive = `${archNote} 성격에 [${tags.join(', ')}] 상태를 반영해 ${cues.join(', ')} 등을 자연스럽게 행동과 대사에 드러낼 것`;
+      if (!coerced && relScore > -25 && displayCues.length) {
+        directive = `${archetype}(${displayCues.slice(0, 2).join('·')}) 기질과 [${tags.join(', ')}] 상태를 조화시켜 ${cues.join(', ')} 등을 장면 상황에 맞게 변주해 드러낼 것 (단일 반응 고착 금지)`;
+      } else {
+        directive = `인물 고유 기질·장면 맥락에 맞춰 [${tags.join(', ')}] 상태를 ${cues.join(', ')} 등으로 자연스럽게 변주해 드러낼 것 (단일 표정·고정 자세 반복 금지)`;
+      }
     }
 
     return {
@@ -4936,6 +5448,166 @@
     }
   };
 
+  // ── Lifetime sexual-encounter ledger: when / where / how, ejaculation type and received volume ──
+  const SEX_HISTORY_CAP = 40;
+  const SEX_EJAC_TYPES = Object.freeze(['internal', 'external', 'condom', 'unspecified']);
+  const SEX_INTERNAL_RE = /안에\s*쌌|속에\s*쌌|안쪽에\s*쌌|질내\s*사정|질내사정|중출|안에\s*(?:사정|쏟|뿜|가득)|속에\s*(?:사정|쏟|뿜|가득)|came inside|cum(?:med)?\s+inside|creampie/i;
+  const SEX_EXTERNAL_RE = /질외|밖에\s*쌌|밖으로\s*뺐|배\s*위에\s*쌌|얼굴에\s*쌌|입안에?\s*쌌|허벅지에\s*쌌|등에\s*쌌|가슴에\s*쌌|pulled out|withdrew/i;
+  const SEX_ML_RE = /(\d+(?:\.\d+)?)\s*(?:ml|㎖|밀리리터|cc)\b/i;
+  const SEX_FIRST_RE = /첫\s*경험|첫경험|첫\s*관계|처음\s*(?:이었|으로|이라)|첫\s*밤|virgin|first time/i;
+  const normalizeSexRecord = (raw, name = '') => {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const num = (v) => Math.max(0, Number(v) || 0);
+    const b = src.base && typeof src.base === 'object' ? src.base : {};
+    const events = ensureArray(src.events).filter(e => e && typeof e === 'object').map(e => ({
+      id: textOf(e.id),
+      turnIdx: num(e.turnIdx),
+      endTurn: num(e.endTurn ?? e.turnIdx),
+      time: textOf(e.time),
+      endTime: textOf(e.endTime || e.time),
+      loc: textOf(e.loc),
+      locs: uniqueTexts(ensureArray(e.locs), 3),
+      partner: textOf(e.partner),
+      partnerKey: textOf(e.partnerKey),
+      positions: uniqueTexts(ensureArray(e.positions), 4),
+      barrier: textOf(e.barrier),
+      summary: textOf(e.summary),
+      ejacs: ensureArray(e.ejacs).filter(x => x && typeof x === 'object').map(x => ({
+        turnIdx: num(x.turnIdx),
+        type: SEX_EJAC_TYPES.includes(x.type) ? x.type : 'unspecified',
+        ml: Math.round(num(x.ml) * 10) / 10,
+        estimated: x.estimated !== false
+      })).slice(-12)
+    })).slice(-SEX_HISTORY_CAP);
+    const fe = src.firstExperience && typeof src.firstExperience === 'object' ? {
+      partner: textOf(src.firstExperience.partner),
+      turnIdx: num(src.firstExperience.turnIdx),
+      time: textOf(src.firstExperience.time),
+      loc: textOf(src.firstExperience.loc),
+      narrated: Boolean(src.firstExperience.narrated)
+    } : null;
+    return {
+      name: textOf(src.name || name),
+      gender: normalizeGender(src.gender),
+      base: {
+        encounters: num(b.encounters), internal: num(b.internal), external: num(b.external),
+        condom: num(b.condom), unspecified: num(b.unspecified), ml: Math.round(num(b.ml) * 10) / 10
+      },
+      events,
+      firstExperience: fe
+    };
+  };
+  const sexTotals = (rec) => {
+    const t = { ...rec.base };
+    for (const ev of rec.events) {
+      t.encounters += 1;
+      for (const ej of ev.ejacs) {
+        t[ej.type] += 1;
+        if (ej.type === 'internal') t.ml += ej.ml;
+      }
+    }
+    t.ml = Math.round(t.ml * 10) / 10;
+    return t;
+  };
+  const foldOldestSexEvents = (rec) => {
+    while (rec.events.length > SEX_HISTORY_CAP) {
+      const old = rec.events.shift();
+      rec.base.encounters += 1;
+      for (const ej of old.ejacs) {
+        rec.base[ej.type] += 1;
+        if (ej.type === 'internal') rec.base.ml = Math.round((rec.base.ml + ej.ml) * 10) / 10;
+      }
+    }
+  };
+  const commitSexHistory = (readerState, turn, entries, persona, scopeId, peers = []) => {
+    const actors = ensureArray(entries);
+    if (!actors.length) return new Set();
+    const hist = readerState.gauges.sexHistory || (readerState.gauges.sexHistory = {});
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
+    const time = textOf(turn?.packet?.time || turn?.computedTime?.display || '');
+    const loc = textOf(turn?.packet?.loc || '');
+    const summary = compactText(turn?.summary || turn?.packet?.s || '', 90);
+    const evOf = new Map();
+    for (const e of actors) {
+      const rec = hist[e.key] = normalizeSexRecord(hist[e.key], e.target);
+      if (e.gender) rec.gender = e.gender;
+      let partner = actors.find(o => o.key !== e.key)?.target || ensureArray(peers).find(n => entityKey(n) !== entityKey(e.target)) || '';
+      if (!partner && persona?.name && !isPersonaKey(e.target, persona)) partner = textOf(persona.name);
+      const partnerKey = partner ? entityKey(partner) : '';
+      let ev = [...rec.events].reverse().find(x => (!x.partnerKey || !partnerKey || x.partnerKey === partnerKey) && turnIdx >= x.turnIdx && turnIdx - x.endTurn <= 2);
+      if (!ev) {
+        const before = sexTotals(rec).encounters;
+        ev = { id: `${e.key}:${turnIdx}`, turnIdx, endTurn: turnIdx, time, endTime: time, loc, locs: loc ? [loc] : [], partner, partnerKey, positions: [], barrier: '', summary, ejacs: [] };
+        rec.events.push(ev);
+        if (!before && !rec.firstExperience) {
+          rec.firstExperience = { partner, turnIdx, time, loc, narrated: SEX_FIRST_RE.test(e.scope || '') };
+        }
+      } else if (rec.firstExperience && rec.firstExperience.turnIdx === ev.turnIdx && SEX_FIRST_RE.test(e.scope || '')) {
+        rec.firstExperience.narrated = true;
+      }
+      if (!ev.partner && partner) { ev.partner = partner; ev.partnerKey = partnerKey; }
+      ev.endTurn = Math.max(ev.endTurn, turnIdx);
+      if (time) ev.endTime = time;
+      if (loc) ev.locs = uniqueTexts([...ev.locs, loc], 3);
+      if (e.position) ev.positions = uniqueTexts([...ev.positions, e.position], 4);
+      if (e.barrierLabel) ev.barrier = e.barrierLabel;
+      evOf.set(e.key, ev);
+    }
+    const maleEj = actors.filter(a => a.gender === 'male' && a.ejacType);
+    const otherEj = actors.find(a => a.gender !== 'male' && a.ejacType);
+    const ejList = maleEj.length ? maleEj.map(a => ({ by: a, type: a.ejacType, scope: a.scope, full: a.fullText })) : (otherEj ? [{ by: null, type: otherEj.ejacType, scope: otherEj.scope, full: otherEj.fullText }] : []);
+    const recipients = actors.filter(a => a.gender !== 'male');
+    for (const ej of ejList) {
+      let ml = 0;
+      let estimated = true;
+      if (ej.type === 'internal') {
+        const m = SEX_ML_RE.exec(ej.scope || '') || SEX_ML_RE.exec(ej.full || '');
+        if (m) { ml = Math.round(Number(m[1]) * 10) / 10; estimated = false; }
+        else {
+          const prior = recipients[0] ? evOf.get(recipients[0].key)?.ejacs.filter(x => x.turnIdx !== turnIdx).length || 0 : 0;
+          const roll = seededRoll(`${scopeId || 'chat'}|ml|${ej.by?.key || 'partner'}|${turnIdx}`);
+          ml = Math.round((1.5 + roll / 100 * 3.5) * Math.max(0.4, 1 - 0.25 * prior) * 10) / 10;
+        }
+      }
+      const put = (key, mlValue) => {
+        const ev = evOf.get(key);
+        if (!ev) return;
+        ev.ejacs = [...ev.ejacs.filter(x => x.turnIdx !== turnIdx), { turnIdx, type: ej.type, ml: mlValue, estimated }].slice(-12);
+      };
+      if (ej.by) put(ej.by.key, 0);
+      recipients.forEach(r => put(r.key, ml));
+    }
+    for (const e of actors) foldOldestSexEvents(hist[e.key]);
+    return new Set(actors.map(a => a.key));
+  };
+  const sexEventLine = (ev, nowTime = '') => {
+    const when = ev.time ? (ev.endTime && ev.endTime !== ev.time ? `${ev.time}~${ev.endTime}` : ev.time) : `T${ev.turnIdx}`;
+    const ej = ev.ejacs.length
+      ? ev.ejacs.map(x => ({ internal: `질내사정${x.ml ? ` 약${x.ml}ml${x.estimated ? '(추정)' : ''}` : ''}`, external: '질외사정', condom: '콘돔 사정', unspecified: '사정(방식 미상)' }[x.type])).join('+')
+      : '사정 없음';
+    const ago = LibraLink.utils.time.describeElapsed(ev.endTime || ev.time, nowTime);
+    return [ago ? `${when} (${ago})` : when, ev.locs.join('/') || ev.loc, ev.positions.join('/'), ev.partner ? `상대 ${ev.partner}` : '', ev.barrier, ej].filter(Boolean).join(' · ');
+  };
+  const sexHistoryFindingOf = (name, rec, nowTime = '') => {
+    const t = sexTotals(rec);
+    if (!t.encounters) return null;
+    const fe = rec.firstExperience;
+    const head = [
+      `성관계 ${t.encounters}회`,
+      `질내사정 ${t.internal}회${t.ml > 0 ? `(받은 양 누적 약 ${t.ml}ml, 추정 포함)` : ''}`,
+      `질외사정 ${t.external}회`,
+      t.condom ? `콘돔 사정 ${t.condom}회` : '',
+      t.unspecified ? `방식 미상 사정 ${t.unspecified}회` : '',
+      fe ? `첫 경험 상대(기록상): ${fe.partner || '미상'} (${fe.time || `T${fe.turnIdx}`}${(() => { const a = LibraLink.utils.time.describeElapsed(fe.time, nowTime); return a ? `, ${a}` : ''; })()}${fe.loc ? `, ${fe.loc}` : ''})${fe.narrated ? ' [서사상 첫 경험]' : ''}` : ''
+    ].filter(Boolean).join(' · ');
+    const recent = rec.events.slice(-3).map(ev => sexEventLine(ev, nowTime)).join(' | ');
+    return {
+      person: name,
+      title: `${name} · 성경험 이력`,
+      body: `${head} / 최근: ${recent} / 회상할 때는 위 일시를 그대로 말할 것(먼 과거를 '어제'로 말하지 말 것)`
+    };
+  };
+
   const analyzeIntimacy = (turn, cards, readerState, continuityState, entities, loreEntries = [], cfg = {}, persona = null, scopeId = 'global') => {
     const combined = `${String(turn?.userText || '')}\n${String(turn?.assistantText || '')}`;
     const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
@@ -4947,6 +5619,7 @@
     const isCooldown = INTIMACY_COOLDOWN_RE.test(combined);
     const targetKeySet = new Set(targets.map(t => t.toLowerCase()));
     const findings = [];
+    const sexEntries = [];
     const solo = targets.length <= 1;
 
     for (const target of targets) {
@@ -5081,6 +5754,7 @@
         const targetLines = sentencesMentioning(combined, targetTerms);
         const targetScope = solo ? combined : (targetLines.length ? targetLines.join(' ') : ((gender && sameGenderCount <= 1) ? combined : ''));
         const actScope = targetScope || combined;
+        let ejacNow = false;
         const intense = INTIMACY_INTENSE_STIM_RE.test(actScope) || ((solo || (gender && sameGenderCount <= 1)) && INTIMACY_INTENSE_STIM_RE.test(combined));
         const sensCount = gender === 'male' ? prev.sessionEjaculationCount : prev.sessionClimaxCount;
         const sensGain = computeSensitivityGain(sensCount, gender);
@@ -5090,6 +5764,7 @@
           const brink = INTIMACY_BRINK_RE.test(actScope) && !explicitEjac;
           const resolvedPending = prev.ejaculationPending && !brink && !isCooldown;
           if (explicitEjac || resolvedPending) {
+            ejacNow = true;
             prev.ejaculationCount = Number(prev.ejaculationCount || 0) + 1;
             prev.sessionEjaculationCount = Number(prev.sessionEjaculationCount || 0) + 1;
             prev.climaxFloor = computeClimaxFloor(prev.sessionEjaculationCount, 'male');
@@ -5170,6 +5845,15 @@
         }
         prev.barrier = detectBarrier(combined, prev.barrier, body?.contraception, true, prev.position, prev.lastUpdatedTurn, turnIdx);
         prev.contraceptionReaction = evaluateContraceptionReaction(target, gender, prev.barrier, body, relGauge, lore, card);
+        const sexTxt = targets.length <= 2 ? combined : actScope;
+        if (PENETRATIVE_VAGINAL_RE.test(sexTxt) && !INTIMACY_NON_VAGINAL_POSITIONS.has(prev.position)) {
+          const ejacSeen = ejacNow || INTIMACY_MALE_CLIMAX_RE.test(sexTxt) || SEX_INTERNAL_RE.test(sexTxt) || SEX_EXTERNAL_RE.test(sexTxt);
+          const ejacType = !ejacSeen ? ''
+            : (SEX_INTERNAL_RE.test(sexTxt) ? 'internal'
+              : ((prev.barrier?.state === 'withdrawal' || SEX_EXTERNAL_RE.test(sexTxt)) ? 'external'
+                : (prev.barrier?.state === 'condom' ? 'condom' : 'unspecified')));
+          sexEntries.push({ key, target, gender, isP, position: prev.position, barrierLabel: prev.barrier?.label || '', scope: sexTxt, fullText: combined, ejacType });
+        }
         if (prev.contraceptionReaction) {
           findings.push({ person: target, title: `${target} · 피임 반응 (${prev.barrier.label})`, body: prev.contraceptionReaction });
         }
@@ -5254,6 +5938,18 @@
         const lf = libidoFindingOf(target, prev);
         if (lf) findings.push(lf);
       }
+    }
+
+    // Lifetime sexual-encounter ledger + a compact history reading for people in an intimate scene.
+    const sexTouched = commitSexHistory(readerState, turn, sexEntries, persona, scopeId, targets);
+    if (sexTouched.size || baseIntimate || isCooldown) {
+      const sexItems = [];
+      for (const target of targets) {
+        const rec = readerState.gauges.sexHistory?.[target.toLowerCase()];
+        const item = rec ? sexHistoryFindingOf(target, rec, textOf(turn?.packet?.time || turn?.computedTime?.display || '')) : null;
+        if (item) sexItems.push(item);
+      }
+      findings.unshift(...sexItems.slice(0, 2));
     }
 
     // Off-screen automatic decay & libido homeostasis for characters absent from this turn.
@@ -5637,12 +6333,122 @@
     return hits.slice(0, 2);
   };
 
-  const analyzeDialogue = (turn) => {
+  const MOTIF_STOPWORDS = new Set([
+    '시간', '정도', '소리', '사이', '자세', '모습', '생각', '그녀', '그것', '이번', '한번', '다시',
+    '그대로', '조금', '아직', '계속', '먼저', '끝내', '대답', '사람', '이야기', '기분', '표정',
+    '고개', '시선', '목소리', '숨결', '바닥', '공간', '안쪽', '바깥', '동안', '때문', '정도', '자리',
+    '순간', '마음', '눈빛', '입술', '어깨', '가슴', '허리', '무릎', '발끝', '손끝', '손가락'
+  ]);
+  const stripKoParticle = (w = '') => String(w || '').replace(/(?:으로|에서|까지|부터|처럼|보다|하고|에게|한테|에서|과|와|은|는|이|가|을|를|의|에|도|만|로)$/, '');
+  const classifyReactionRegisters = (raw = '') => {
+    const regs = [];
+    if (/(?:조건|대신\s|순서를?\s*바꾸|풀어\s*주|그러면\s*(?:벗|할|말|알)|확인하고\s*가|약속\s*지켜|먼저\s*확인)/.test(raw)) {
+      regs.push('조건·거래 협상');
+    }
+    if (/(?:무표정|목이\s*잠|잠긴\s*목|입을\s*다물|낮았다|숨을\s*한\s*번\s*골|표정을\s*지을)/.test(raw)) {
+      regs.push('무표정·절제 단문');
+    }
+    if (/(?:여기\s*앉아\s*있|가만히\s*(?:보|앉|서)|체념|벽에\s*기댄\s*채|기다리는\s*태도)/.test(raw)) {
+      regs.push('수동 대기·체념');
+    }
+    return regs;
+  };
+  const extractNarrationMotifs = (raw = '', entities = null) => {
+    const noQuotes = String(raw || '').replace(/["“][^"”\n]*["”]|['‘][^'’\n]*['’]/g, ' ');
+    const nameTokens = new Set();
+    if (entities && typeof entities === 'object') {
+      for (const e of Object.values(entities)) {
+        [e?.name, ...(Array.isArray(e?.aliases) ? e.aliases : [])].forEach((n) => {
+          const s = textOf(n);
+          if (s.length >= 2) {
+            nameTokens.add(s);
+            if (/^[가-힣]{3}$/.test(s)) nameTokens.add(s.slice(1));
+          }
+        });
+      }
+    }
+    const found = new Set();
+    const tokens = noQuotes.match(/[가-힣]{2,7}/g) || [];
+    for (const tok of tokens) {
+      const stem = stripKoParticle(tok);
+      if (stem.length < 2 || stem.length > 5) continue;
+      if (MOTIF_STOPWORDS.has(stem) || nameTokens.has(stem)) continue;
+      if (/(?:했다|한다|였다|이다|있었|없었|않았|됐다|같았|보였|들렸|나왔|갔|왔)$/.test(stem)) continue;
+      found.add(stem);
+      if (found.size >= 28) break;
+    }
+    return [...found];
+  };
+  const REACTION_REGISTER_NAMES = Object.freeze(['조건·거래 협상', '무표정·절제 단문', '수동 대기·체념']);
+  const findStagnantReactionRegisters = (recentTurns = []) => {
+    const window = ensureArray(recentTurns);
+    if (window.length < 3) return [];
+    const stagnantRegs = [];
+    for (const reg of REACTION_REGISTER_NAMES) {
+      let streak = 0;
+      for (let i = window.length - 1; i >= 0; i -= 1) {
+        if (ensureArray(window[i]?.registers).includes(reg)) streak += 1;
+        else break;
+      }
+      if (streak >= 3) stagnantRegs.push(`${reg} (${streak}턴 연속)`);
+    }
+    return stagnantRegs;
+  };
+  const detectReactionStagnationNotes = (turn, rState, entities) => {
+    if (!rState || !rState.gauges) return [];
+    const hist = rState.gauges.dialogueHistory || (rState.gauges.dialogueHistory = { recentTurns: [] });
+    if (!Array.isArray(hist.recentTurns)) hist.recentTurns = [];
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || turn?.turn || 0));
+    const raw = String(turn?.assistantText || '');
+    const registers = classifyReactionRegisters(raw);
+    const motifs = extractNarrationMotifs(raw, entities);
+    const rec = { turnIdx, registers, motifs };
+    const existingIdx = turnIdx > 0 ? hist.recentTurns.findIndex(x => Number(x?.turnIdx || 0) === turnIdx) : -1;
+    if (existingIdx >= 0) hist.recentTurns[existingIdx] = rec;
+    else hist.recentTurns.push(rec);
+    hist.recentTurns = hist.recentTurns
+      .sort((a, b) => Number(a?.turnIdx || 0) - Number(b?.turnIdx || 0))
+      .slice(-4);
+    const window = hist.recentTurns;
+    if (window.length < 3) return [];
+    const out = [];
+    const stagnantRegs = findStagnantReactionRegisters(window);
+    if (stagnantRegs.length) {
+      out.push({
+        speaker: '화자',
+        title: '반응 원패턴 고착 감지',
+        body: `${stagnantRegs.join(', ')} 반복 — 이번 턴에는 인물 고유 기질의 다른 결(감정 균열·즉흥 응용·날 선 유머/비꼼·예상 밖 주도권 등)로 대응 축 전환 권장`
+      });
+    }
+    const motifCounts = new Map();
+    for (const row of window) {
+      for (const m of new Set(ensureArray(row.motifs))) {
+        motifCounts.set(m, (motifCounts.get(m) || 0) + 1);
+      }
+    }
+    const minHits = window.length >= 4 ? 3 : 3;
+    const repeatedMotifs = [...motifCounts.entries()]
+      .filter(([, cnt]) => cnt >= minHits)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([m]) => m);
+    if (repeatedMotifs.length >= 2) {
+      out.push({
+        speaker: '화자',
+        title: '반복 모티프 고착 감지',
+        body: `최근 턴 반복 묘사(${repeatedMotifs.join(', ')}) — 익숙한 배경·동작 반복을 줄이고 새 감각·행동 디테일로 환기 권장`
+      });
+    }
+    return out;
+  };
+
+  const analyzeDialogue = (turn, rState = null, entities = null) => {
     const raw = String(turn?.assistantText || '');
     if (!raw.trim()) return [];
+    const stagnationNotes = detectReactionStagnationNotes(turn, rState, entities);
     const quotes = extractQuotes(raw).map(q => q.quote).filter(q => q.length >= 4 && q.length <= 180);
-    if (!quotes.length) return [];
-    const notes = [];
+    if (!quotes.length) return stagnationNotes.slice(0, 4);
+    const notes = [...stagnationNotes];
     const echoHits = detectEchoLoops(turn?.userText || '', quotes);
     if (echoHits.length) {
       const ex = echoHits[0];
@@ -5696,7 +6502,7 @@
     const relsimItems = cfg.enableRelSim !== false ? analyzeRelSim(turn, cards, rState, cont, state.entities, persona, loreEntries, cfg, state.scopeId, state.relations) : [];
     const intimacyItems = cfg.enableIntimacy !== false ? analyzeIntimacy(turn, cards, rState, cont, state.entities, loreEntries, cfg, persona, state.scopeId) : [];
     const knowledgeItems = cfg.enableKnowledgeBoundary !== false ? analyzeKnowledgeBoundary(turn, rState, state.entities, persona, cfg) : [];
-    const dialogueItems = cfg.enableDialogue !== false ? analyzeDialogue(turn) : [];
+    const dialogueItems = cfg.enableDialogue !== false ? analyzeDialogue(turn, rState, state.entities) : [];
 
     rState.lastTurnIdx = Math.max(rState.lastTurnIdx, turnIdx);
     rState.turnsAnalyzed += 1;
@@ -6247,6 +7053,26 @@
       .map(s => s.e);
   };
 
+  // Large casts: supporting characters outside the focus window are profiled in rotation —
+  // never-analysed ones first (most mentioned first), then the ones whose profile is oldest.
+  const ROTATION_STALE_TURNS = 30;
+  const selectRotationEntities = (state, cfg = {}, persona = null, focus = []) => {
+    const limit = Math.max(0, Math.min(6, Math.floor(Number(cfg.aiRotateEntities ?? 2)) || 0));
+    if (!limit) return [];
+    const last = Number(state.meta.lastTurnIdx || 0);
+    const inFocus = new Set(ensureArray(focus).map(e => e.key));
+    const due = Object.values(state.entities)
+      .filter(e => !isPersonaKey(e.key, persona) && !inFocus.has(e.key) && Number(e.mentions || 0) >= 1)
+      .filter(e => !e.profile || (last - Number(e.profile.turnIdx || 0)) >= ROTATION_STALE_TURNS);
+    return due.sort((a, b) => {
+      const pa = a.profile ? 1 : 0;
+      const pb = b.profile ? 1 : 0;
+      if (pa !== pb) return pa - pb;
+      if (!pa) return (Number(b.mentions || 0) - Number(a.mentions || 0)) || String(a.key || '').localeCompare(String(b.key || ''));
+      return (Number(a.profile.turnIdx || 0) - Number(b.profile.turnIdx || 0)) || String(a.key || '').localeCompare(String(b.key || ''));
+    }).slice(0, limit);
+  };
+
   const selectArchiveEntities = (state, cfg = {}, persona = null) => {
     const ents = Object.values(state.entities).filter(e => !isPersonaKey(e.key, persona));
     if (!ents.length) return [];
@@ -6387,10 +7213,19 @@
     return out;
   };
 
+  const RIGID_PERSONA_MODE_RE = /(?:무표정|감정을\s*지운|짧고\s*단호하게|짧게\s*끊어|문틀에\s*기대|벽에\s*기대|서\s*있는\s*채|고정된\s*자세|표정\s*없이|deadpan|expressionless|frozen\s+posture)/i;
   const liveRowOf = (state, e, edits = null, ignored = new Set(DEFAULT_IGNORED), persona = null, userText = '', cards = null, opts = {}) => {
     const p = e.profile || {};
     const gender = normalizeGender(e.gender || p.gender || '');
     const lastTurnIdx = Number(state?.meta?.lastTurnIdx || 0);
+    const rawStateGoals = ensureArray(e.goals)
+      .slice()
+      .reverse()
+      .filter(g => g?.user || lastTurnIdx <= 0 || Number(g?.turnIdx || 0) <= 0 || (lastTurnIdx - Number(g.turnIdx)) <= 20)
+      .map(g => g.text);
+    const profileGoalsFresh = Boolean(edits?.pins?.[e.key]?.goals) || lastTurnIdx <= 0 || Number(p.turnIdx || 0) <= 0 || (lastTurnIdx - Number(p.turnIdx)) <= 20;
+    const rawProfileGoals = profileGoalsFresh ? ensureArray(p.goals) : [];
+    const profileStale = lastTurnIdx > 0 && Number(p.turnIdx || 0) > 0 && (lastTurnIdx - Number(p.turnIdx)) > 16;
     const healthTurn = Number(e.healthTurnIdx || Object.entries(e.attributes || {})
       .filter(([k]) => HEALTH_ASPECT_RE.test(k))
       .reduce((mx, [, v]) => Math.max(mx, Number(v?.turnIdx || 0)), 0) || e.firstSeen || 0);
@@ -6404,7 +7239,7 @@
       cleanMood ? `mood=${cleanMood}` : '',
       showHealth ? `condition=${e.health}` : ''
     ].filter(Boolean);
-    const goals = pruneSupersededGoals(uniqueTexts([...ensureArray(e.goals).slice().reverse().map(g => g.text), ...ensureArray(p.goals)], 6)).slice(0, 3);
+    const goals = pruneSupersededGoals(uniqueTexts([...rawStateGoals, ...rawProfileGoals], 6)).slice(0, 3);
     const rels = relationFocusOf(state, edits, e, ignored, 3, persona);
     const co = rels.length ? [] : copresenceOf(state, e);
     const lastCastSet = new Set(ensureArray(state?.meta?.lastCast).map(entityKey));
@@ -6499,6 +7334,14 @@
       .slice(-3)
       .map(h => `T${h.t}: ${h.s}`);
     const autoVoice = !textOf(p.voice || '') && Number(e?.voice?.count || 0) >= 2 ? voiceSummaryOf(e) : '';
+    const hasReactionStagnation = ensureArray(state?.reader?.readings).some(r => String(r?.title || '').includes('반응 원패턴'))
+      || findStagnantReactionRegisters(state?.reader?.gauges?.dialogueHistory?.recentTurns || []).length > 0;
+    const personaPinned = Boolean(edits?.pins?.[e.key]?.fields?.persona || edits?.pins?.[e.key]?.persona);
+    const psychePinned = Boolean(edits?.pins?.[e.key]?.fields?.psyche || edits?.pins?.[e.key]?.psyche);
+    const showPsyche = Boolean(p.psyche) && (!profileStale || psychePinned);
+    const showPersona = Boolean(p.persona) && (!profileStale || personaPinned)
+      && !(hasReactionStagnation && !personaPinned && (RIGID_PERSONA_MODE_RE.test(String(p.persona || '')) || hasReactionStagnation));
+    const showInnerTension = Boolean(p.innerTension) && !profileStale;
     const lines = [
       `Name: ${e.name}`,
       stateBits.length ? `Current State: ${stateBits.join('; ')}` : '',
@@ -6512,11 +7355,12 @@
       intimacyLine,
       libidoLine,
       autoVoice ? `Voice Signature: ${autoVoice}` : '',
-      p.psyche ? `Current Psyche: ${compactText(p.psyche, 140)}` : '',
+      showPsyche ? `Current Psyche: ${compactText(p.psyche, 140)}` : '',
+      showInnerTension ? `Inner Tension: ${compactText(p.innerTension, 150)}` : '',
       goals.length ? `Goal Layers: ${goals.map(g => compactText(g, 90)).join('; ')}` : '',
       rels.length ? `Relation Focus: ${rels.join('; ')}` : (co.length ? `Often With: ${co.join('; ')}` : ''),
       body ? `Active Body Signal: ${compactText(body, 120)}` : '',
-      p.persona ? `Current Persona Mode: ${compactText(p.persona, 100)}` : '',
+      showPersona ? `Current Persona Mode: ${compactText(p.persona, 100)}` : '',
       recent.length > 1 ? `Recent States: ${recent.join(' → ')}` : ''
     ].filter(Boolean);
     return lines.length > 1 ? lines.join('\n') : '';
@@ -6713,26 +7557,57 @@
   // ══════════════════════════════════════════════════════════════════════════
   // AI profile pass
   // ══════════════════════════════════════════════════════════════════════════
-  const evidenceOf = (state, e, turns = []) => {
-    const mentions = ensureArray(turns)
-      .filter(t => t.summary && (t.packet.cast.includes(e.name) || t.summary.includes(e.name)))
-      .slice(-16)
+  const evidenceOf = (state, e, turns = [], episodes = []) => {
+    const matchNames = uniqueTexts([
+      ...entityMatchNames(e),
+      /^[가-힣]{3}$/.test(String(e?.name || '')) ? String(e.name).slice(1) : ''
+    ], 16).filter(Boolean);
+    const matchesEntity = (text = '', cast = []) => {
+      const castArr = ensureArray(cast).map(c => textOf(c));
+      if (castArr.some(c => matchNames.some(m => c === m || c.includes(m)))) return true;
+      const src = String(text || '');
+      return Boolean(src) && matchNames.some(m => src.includes(m));
+    };
+    const matchedTurns = ensureArray(turns)
+      .filter(t => t.summary && matchesEntity(t.summary, t.packet?.cast));
+    const mentions = anchoredTail(matchedTurns, 12, 6)
       .map(t => `T${t.turnIdx}: ${compactText(t.summary, 240)}`);
+    const matchedEps = ensureArray(episodes)
+      .filter((ep) => {
+        const epSum = textOf(ep?.packet?.s || ep?.summary || '');
+        return epSum && matchesEntity(epSum, ep?.packet?.cast);
+      });
+    const epHead = matchedEps.length > 10 ? matchedEps.slice(0, 2) : [];
+    const epTail = anchoredTail(epHead.length ? matchedEps.slice(2) : matchedEps, 8, 4);
+    const epLines = [...epHead, ...epTail]
+      .map(ep => `EP${ep?.seq ?? '?'}: ${compactText(ep?.packet?.s || ep?.summary || '', 220)}`);
     const attrs = Object.entries(e.attributes).slice(0, 16).map(([k, v]) => `${k}: ${compactText(v?.value, 160)}`);
     const branches = BRANCH_ORDER.map(b => ensureArray(e.branches[b]).length ? `${b}: ${ensureArray(e.branches[b]).slice(-4).map(x => compactText(x.text, 130)).join(' / ')}` : '').filter(Boolean);
     const rels = relationsFrom(state, e, 10).map(r => `${r.from} -> ${r.to} (${r.dimension}): ${r.value}`);
+    const prevParts = e.profile ? [
+      e.profile.coreMind ? `core=${compactText(e.profile.coreMind, 120)}` : '',
+      e.profile.selfNarrative ? `selfNarrative=${compactText(e.profile.selfNarrative, 110)}` : '',
+      e.profile.desire ? `desire=${compactText(e.profile.desire, 90)}` : '',
+      e.profile.fear ? `fear=${compactText(e.profile.fear, 90)}` : '',
+      e.profile.wound ? `wound=${compactText(e.profile.wound, 90)}` : '',
+      e.profile.mask ? `mask=${compactText(e.profile.mask, 90)}` : '',
+      e.profile.voice ? `voice=${compactText(e.profile.voice, 90)}` : '',
+      e.profile.innerTension ? `innerTension=${compactText(e.profile.innerTension, 110)}` : '',
+      e.profile.psyche ? `psyche=${compactText(e.profile.psyche, 110)}` : ''
+    ].filter(Boolean).join('; ') : '';
     return [
       `## ${e.name}`,
-      `Seen: T${e.firstSeen}–T${e.lastSeen}, ${e.mentions} scene(s)${e.location ? `, last at ${e.location}` : ''}`,
       attrs.length ? `Facts:\n- ${attrs.join('\n- ')}` : '',
       branches.length ? `Drive evidence:\n- ${branches.join('\n- ')}` : '',
       rels.length ? `Relations:\n- ${rels.join('\n- ')}` : '',
       ensureArray(e.voice.samples).length ? `Dialogue samples:\n- ${ensureArray(e.voice.samples).slice(-6).map(s => `"${compactText(s.text, 140)}"`).join('\n- ')}` : '',
+      epLines.length ? `Episodes (long-term arc):\n- ${epLines.join('\n- ')}` : '',
       mentions.length ? `Memory:\n- ${mentions.join('\n- ')}` : '',
-      e.profile ? `Previous profile (T${e.profile.turnIdx}): core=${compactText(e.profile.coreMind, 140)}; psyche=${compactText(e.profile.psyche, 140)}` : ''
+      `Seen: T${e.firstSeen}–T${e.lastSeen}, ${e.mentions} scene(s)${e.location ? `, last at ${e.location}` : ''}`,
+      prevParts ? `Previous profile (T${e.profile.turnIdx}): ${prevParts}` : ''
     ].filter(Boolean).join('\n');
   };
-  const PROFILE_FIELDS = ['coreMind', 'selfNarrative', 'psyche', 'persona', 'voice', 'libidoImpulse', ...BRANCH_ORDER];
+  const PROFILE_FIELDS = ['coreMind', 'selfNarrative', 'psyche', 'persona', 'innerTension', 'voice', 'libidoImpulse', ...BRANCH_ORDER];
   const profileTokenBudget = (count) => Math.min(12000, 1200 + 1800 * Math.max(1, Number(count) || 1));
   // The profile JSON, or, when the reply was cut off, the character objects that did arrive whole.
   const parseProfileJson = (raw = '') => {
@@ -7849,11 +8724,14 @@
       return loreCache.entries;
     };
 
+    // Paginate forward across arbitrarily large sessions (>400 turns) so early turns are never dropped on rebuild.
+    const fetchAllTurns = (scopeId, pageSize = 200, maxPages = 25) => LibraLink.utils.async.fetchAllTurns(sdk.memory, scopeId, { pageSize, maxPages });
+
     // Re-derive tracked state & 6-domain readings from the core's active turns.
     // AI profiles, locks and cards survive when still current; user timeline edits are replayed up to active turn boundary.
     const rebuild = async (scopeId, scopeHint = '', opts = {}) => {
       const [turns, cards, loreEntries, detected] = await Promise.all([
-        sdk.memory.getTurns({ scopeId, limit: 400 }).catch(() => []),
+        fetchAllTurns(scopeId).catch(() => []),
         loadCards(scopeId),
         loadLoreIndex(scopeId),
         detectHostPersonaName(scopeId, scopeHint)
@@ -7921,18 +8799,27 @@
       const interval = Math.max(1, Number(cfg.aiInterval || 4));
       if (!opts.force && before.meta.lastAiAt && (before.meta.lastTurnIdx - before.meta.lastAiTurn) < interval) return { ok: true, skipped: 'interval' };
       const focus = selectFocusEntities(eff, { ...cfg, maxPromptEntities: cfg.aiMaxEntities || 4 }, '', persona);
-      if (!focus.length) return { ok: true, skipped: 'no-entities' };
-      const turns = (await sdk.memory.getTurns({ scopeId, limit: 60 }).catch(() => [])).map(turnViewOf);
+      const rotation = selectRotationEntities(eff, cfg, persona, focus);
+      const targets = [...focus, ...rotation];
+      if (!targets.length) return { ok: true, skipped: 'no-entities' };
+      const [rawTurns, rawEpisodes] = await Promise.all([
+        sdk.memory.getTurns({ scopeId, limit: 60 }).catch(() => []),
+        sdk.memory.getEpisodes({ scopeId, limit: 48 }).catch(() => [])
+      ]);
+      const turns = rawTurns.map(turnViewOf);
+      const episodes = ensureArray(rawEpisodes);
+      // Prompt-cache order: character evidence first, per-turn volatile lines last.
       const buildUser = (chunk) => [
-        `Turn: ${before.meta.lastTurnIdx}`,
-        before.meta.lastLoc ? `Current Scene: ${before.meta.lastLoc}` : '',
         `Characters to profile: ${chunk.map(e => e.name).join(', ')}`,
-        chunk.map(e => evidenceOf(eff, e, turns)).join('\n\n')
+        chunk.map(e => evidenceOf(eff, e, turns, episodes)).join('\n\n'),
+        `Turn: ${before.meta.lastTurnIdx}`,
+        before.meta.lastLoc ? `Current Scene: ${before.meta.lastLoc}` : ''
       ].filter(Boolean).join('\n\n');
+      const sortedFocus = targets.slice().sort((a, b) => (Number(a.firstSeen || 0) - Number(b.firstSeen || 0)) || String(a.key || '').localeCompare(String(b.key || '')));
       const BATCH_SIZE = 3;
       const chunks = [];
-      for (let i = 0; i < focus.length; i += BATCH_SIZE) {
-        chunks.push(focus.slice(i, i + BATCH_SIZE));
+      for (let i = 0; i < sortedFocus.length; i += BATCH_SIZE) {
+        chunks.push(sortedFocus.slice(i, i + BATCH_SIZE));
       }
       const allEntities = [];
       let sawNonEmpty = false;
@@ -7945,6 +8832,7 @@
           stripThinkingTags: true,
           label: 'entity-core:profile',
           domain: 'entityCore',
+          cacheKey: 'libra:entity-profile',
           title: `인물 프로필 분석 · ${chunk.map(e => e.name).join(', ')}`
         });
         if (res && typeof res === 'object' && res.skipped) {
@@ -7981,6 +8869,7 @@
             stripThinkingTags: true,
             label: 'entity-core:profile:retry',
             domain: 'entityCore',
+            cacheKey: 'libra:entity-profile',
             title: `인물 프로필 재분석 · ${retryTargets.map(e => e.name).join(', ')}`
           });
           if (!(retryRes && typeof retryRes === 'object' && retryRes.skipped)) {
@@ -8005,13 +8894,13 @@
       if (!sawValidJson) throw new Error('프로필 분석: AI 응답에서 JSON을 읽지 못했습니다');
       const mergedParsed = { entities: allEntities, truncated: stillTruncated };
       return mutate(scopeId, (st) => {
-        const applied = applyProfiles(st, mergedParsed, st.meta.lastTurnIdx, focus.map(e => e.key));
+        const applied = applyProfiles(st, mergedParsed, st.meta.lastTurnIdx, targets.map(e => e.key));
         st.meta.aiRuns += 1;
         st.meta.lastAiTurn = st.meta.lastTurnIdx;
         st.meta.lastAiAt = now();
         st.meta.lastError = !applied ? '프로필 분석: AI가 돌려준 이름이 추적 중인 인물과 맞지 않습니다'
           : (mergedParsed.truncated ? `프로필 분석: 응답이 중간에 끊겨 ${applied}명만 반영했습니다` : '');
-        return { ok: true, applied, truncated: Boolean(mergedParsed.truncated), chunks: chunks.length, entities: focus.map(e => e.name) };
+        return { ok: true, applied, truncated: Boolean(mergedParsed.truncated), chunks: chunks.length, entities: targets.map(e => e.name), rotated: rotation.map(e => e.name) };
       });
     };
 
@@ -8060,7 +8949,7 @@
         const persona = resolvePersona(st, edits, cfg, detected);
         const [cards, snapshot, loreEntries] = await Promise.all([
           loadCards(scopeId),
-          cfg.readerEnabled !== false ? sdk.memory.getSnapshot({ scopeId }).catch(() => null) : Promise.resolve(null),
+          cfg.readerEnabled !== false ? sdk.memory.getSnapshot({ scopeId, includeTurns: false, includeEpisodes: false }).catch(() => null) : Promise.resolve(null),
           loadLoreIndex(scopeId)
         ]);
         if (detected && !st.meta.personaName) st.meta.personaName = detected;
@@ -9533,7 +10422,12 @@
       onEpisodeConsolidated({ scope } = {}) {
         if (settings().aiAnalysis === true) aiQueue.schedule(scopeOf({ scope }));
       },
-      onColdStart: (payload = {}) => rebuild(scopeOf(payload)),
+      onColdStart: async (payload = {}) => {
+        const sid = scopeOf(payload);
+        const res = await rebuild(sid);
+        if (payload?.reason === 'bulk-catchup' && settings().aiAnalysis === true) aiQueue.schedule(sid);
+        return res;
+      },
       onReanalyze: (payload = {}) => rebuild(scopeOf(payload)),
       onTurnReverted: (payload = {}) => rebuild(scopeOf(payload), textOf(payload?.scope?.personaName || ''), { isRevert: true }),
       onChatBranched: ({ scopeId } = {}) => { if (scopeId) { cache.delete(String(scopeId)); editsCache.delete(String(scopeId)); cardsCache.delete(String(scopeId)); loreCache.at = 0; loreCache.scopeId = ''; } },

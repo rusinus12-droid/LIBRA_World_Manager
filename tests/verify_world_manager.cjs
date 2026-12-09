@@ -88,6 +88,7 @@ const REGISTRY_WITH_MIGRATING = (() => {
 
 const results = [];
 const test = async (name, fn) => {
+    if (process.env.ONLY_TEST && !String(name).startsWith(process.env.ONLY_TEST)) return;
     const started = Date.now();
     try {
         await fn();
@@ -1243,8 +1244,8 @@ const test = async (name, fn) => {
         const S = 'chat-main-01';
         // The AI prompts name the story language (Korean here), for the author and the director.
         const bodies = host.nativeFetchCalls.map(c => String(c.init?.body || ''));
-        const authorCall = bodies.find(b => b.includes('LIBRA Story Author'));
-        const directorCall = bodies.find(b => b.includes('LIBRA Director'));
+        const authorCall = bodies.find(b => b.includes('[STAGE: LIBRA Story Author]'));
+        const directorCall = bodies.find(b => b.includes('[STAGE: LIBRA Director]'));
         assert.ok(authorCall && authorCall.includes('Korean (한국어)'), 'author prompt names the story language');
         assert.ok(directorCall && directorCall.includes('Korean (한국어)') && directorCall.includes('never translate into English'), 'director prompt names the story language');
         let st = plain(await api.getState(S));
@@ -3237,13 +3238,14 @@ const test = async (name, fn) => {
         let saDirectorAttempt = 0;
         const saCallLogs = [];
         host.llmReply = (sys, body) => {
-            if (sys.includes('LIBRA Story Author')) {
+            const usr = String((body?.messages || []).filter(m => m?.role !== 'system').map(m => m?.content || '').join('\n'));
+            if (usr.includes('[STAGE: LIBRA Story Author]')) {
                 saAuthorAttempt += 1;
                 saCallLogs.push({ role: 'author', max_tokens: body.max_tokens });
                 if (saAuthorAttempt === 1) return '<think>긴 추론</think>{"currentArc":"끊긴 아크","nextBeats":["비트1","비트';
                 return '<think>재추론</think>' + JSON.stringify({ currentArc: '대형 세션 재시도 복구 아크', narrativeGoal: '다섯 인물의 갈등을 조율한다', scenePhase: 'escalation', activeTensions: ['자정 기한'], primaryTension: '종탑 개방 주도권', openQuestions: ['열쇠의 비밀'], payoffCandidates: ['비밀 통로'], recommendedBeatType: 'confrontation', nextBeats: ['세령이 지도를 내민다', '카엘이 반론한다'], beatReason: '대립 고조', escalationDelta: 1, guardrails: ['유저 의사 존중'], doNotResolveYet: ['종탑 내부'], relationStateSignals: [], environmentPressures: ['야간 시정 불량'], focusCharacters: ['세령', '서지훈'], recentDecisions: ['모임 성사'], userIntentAlignment: '협상' });
             }
-            if (sys.includes('LIBRA Director')) {
+            if (usr.includes('[STAGE: LIBRA Director]')) {
                 saDirectorAttempt += 1;
                 saCallLogs.push({ role: 'director', max_tokens: body.max_tokens });
                 return JSON.stringify({ sceneMandate: '대형 세션 연출 실행', executionMode: 'forceful', beatTypeToExecute: 'confrontation', requiredOutcomes: ['긴장감이 구체화된다'], forbiddenMoves: [], emphasis: [], stagingInstructions: [], dialogueInstructions: [], pacingInstructions: [], continuityLocks: [], authorPlanInputs: [], targetPacing: 'brisk', pressureLevel: 'strong', focusCharacters: ['세령'], endingRequirement: '응답 완료' });
@@ -3771,7 +3773,8 @@ const test = async (name, fn) => {
             const msgs = body?.messages || [];
             const user = String(msgs[msgs.length - 1]?.content || '');
             prompts.push({ sys, user });
-            return sys.includes('left the note empty') ? '나는 촛불을 들어 종탑 문 틈을 비춰 보았다.' : `나는 숨을 고르고 ${user}`;
+            const noteLine = (user.split('[Mode: expand]\n')[1] || user).trim();
+            return user.includes('[Mode: auto]') ? '나는 촛불을 들어 종탑 문 틈을 비춰 보았다.' : `나는 숨을 고르고 ${noteLine}`;
         };
 
         // Book Dock opens the popup (no duplicate RisuAI chat menu button).
@@ -3794,7 +3797,7 @@ const test = async (name, fn) => {
         await waitFor(() => state().phase === 'draft', 2000, 'draft ready');
         assert.strictEqual(state().mode, 'auto');
         assert.ok(state().text.includes('종탑 문 틈'), state().text);
-        assert.ok(prompts[0].sys.includes('left the note empty') && prompts[0].sys.includes('[Recent Turns]') && prompts[0].sys.includes('자정 전까지 종탑 문을 열어야 해'), 'the empty-note draft reads the latest reply');
+        assert.ok(prompts[0].sys.includes('left the note empty') && prompts[0].user.includes('[Mode: auto]') && prompts[0].user.includes('[Recent Turns]') && prompts[0].user.includes('자정 전까지 종탑 문을 열어야 해'), 'the empty-note draft reads the latest reply');
         assert.ok(popup().innerHTML.includes('메모 없이 지금 장면에 맞춰 썼습니다'), 'says it wrote from the scene');
 
         // A short note → expanded, keeping what was written.
@@ -3804,7 +3807,7 @@ const test = async (name, fn) => {
         assert.strictEqual(state().note, '문을 민다');
         await click('gen');
         await waitFor(() => state().phase === 'draft' && state().mode === 'expand', 2000, 'expanded');
-        assert.ok(prompts[1].sys.includes('Expand the user') && prompts[1].user === '문을 민다', JSON.stringify(prompts[1].user));
+        assert.ok(prompts[1].sys.includes('Expand the user') && prompts[1].user.includes('[Mode: expand]\n문을 민다'), JSON.stringify(prompts[1].user));
         assert.ok(state().text.includes('문을 민다'), state().text);
 
         // Edit, then send: the popup closes and the edited text goes to the chat (and stays in history).
@@ -3863,7 +3866,8 @@ const test = async (name, fn) => {
         host.llmReply = (sys, body) => {
             if (!sys.includes('LIBRA OOC Assistant')) return null;
             const msgs = body?.messages || [];
-            const q = String(msgs[msgs.length - 1]?.content || '');
+            const rawU = String(msgs[msgs.length - 1]?.content || '');
+            const q = (rawU.split('[Question]\n')[1] || rawU).trim();
             return answers[q] || '확인했습니다.';
         };
         const e1 = plain(await api.ask('다음 장면은 차분하게 가자', scope));
@@ -9487,8 +9491,8 @@ const test = async (name, fn) => {
         let capturedDirectorUser = '';
         const prevLlmReply = host.llmReply;
         host.llmReply = (sys, body) => {
-            const userPrompt = String((body?.messages || []).map(m => m?.content || '').join('\n'));
-            if (sys.includes('LIBRA Story Author')) {
+            const userPrompt = String((body?.messages || []).filter(m => m?.role !== 'system').map(m => m?.content || '').join('\n'));
+            if (userPrompt.includes('[STAGE: LIBRA Story Author]')) {
                 capturedAuthorUser = userPrompt;
                 return JSON.stringify({
                     currentArc: '제2막 · 화장실 심문', narrativeGoal: '세령이 질문한다', scenePhase: 'escalation',
@@ -9499,7 +9503,7 @@ const test = async (name, fn) => {
                     environmentPressures: ['형광등'], focusCharacters: ['유세령'], recentDecisions: [], userIntentAlignment: '응답 대기'
                 });
             }
-            if (sys.includes('LIBRA Director')) {
+            if (userPrompt.includes('[STAGE: LIBRA Director]')) {
                 capturedDirectorUser = userPrompt;
                 return JSON.stringify({
                     sceneMandate: '세령이 질문으로 압박한다.',
@@ -9623,7 +9627,8 @@ const test = async (name, fn) => {
         let capturedDirectorSys = '';
         const prevReply = host.llmReply;
         host.llmReply = (sys, body) => {
-            if (sys.includes('LIBRA Story Author')) {
+            const userPrompt = String((body?.messages || []).filter(m => m?.role !== 'system').map(m => m?.content || '').join('\n'));
+            if (userPrompt.includes('[STAGE: LIBRA Story Author]')) {
                 capturedAuthorSys = sys;
                 return JSON.stringify({
                     currentArc: '제2막 · 화장실 심문', narrativeGoal: '세령이 질문한다', scenePhase: 'escalation',
@@ -9634,7 +9639,7 @@ const test = async (name, fn) => {
                     environmentPressures: ['형광등'], focusCharacters: ['유세령'], recentDecisions: [], userIntentAlignment: '응답 대기'
                 });
             }
-            if (sys.includes('LIBRA Director')) {
+            if (userPrompt.includes('[STAGE: LIBRA Director]')) {
                 capturedDirectorSys = sys;
                 return JSON.stringify({
                     sceneMandate: '좁은 카페 화장실 안에서 유세령이 주도권을 쥐게 하라. 푸딩의 방금 말은 이미 지나간 발화로만 취급하고, 세령의 질문으로 밀어붙여라. 진실의 확정은 금지하라.',
@@ -9671,6 +9676,2090 @@ const test = async (name, fn) => {
         assert.ok(dirPrompt110.includes('never invent or alter unuttered user words'), `Director footer reminds not to misquote user:\n${dirPrompt110}`);
 
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('111. Depth-injected lorebook: stable entry is hoisted into the cached prefix, changing entry stays at tail, modes & off switch', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const RP = L._internal.RequestPipeline;
+        const LORE = '[Seryeong in Love]\nShe hides her feelings behind teasing.';
+        const staticCtx = '[LIBRA Static Context | role="archive"]\n[MEMORY RULES]\nStable archive.';
+        // RisuAI places a depth=2 lorebook two chat messages from the end, so it drifts every turn.
+        const build = (n, loreText = LORE) => {
+            const chat = [{ role: 'assistant', content: 'greeting' }];
+            for (let i = 1; i <= n; i += 1) {
+                chat.push({ role: 'user', content: `u${i}` });
+                if (i < n) chat.push({ role: 'assistant', content: `a${i}` });
+            }
+            chat.splice(chat.length - 3, 0, { role: 'system', content: loreText });
+            return [{ role: 'system', content: '[SYSTEM ROOT]' }, ...chat];
+        };
+        const idxOf = (arr, pred) => arr.findIndex(pred);
+        const isLore = (m) => String(m.content).startsWith('[Seryeong in Love]');
+        const firstChat = (arr) => idxOf(arr, m => m.content === 'greeting');
+
+        // Turn 1: first sighting -> not yet proven stable -> placed right before the final user (tail).
+        const out3 = RP.injectTwoTierBlocks(build(3), staticCtx, '[LIBRA Live Context]\nT3');
+        assert.ok(idxOf(out3, isLore) > idxOf(out3, m => m.content === 'a2') && idxOf(out3, isLore) < idxOf(out3, m => m.content === 'u3'), 'first sighting goes to tail');
+
+        // Turn 2: identical content -> hoisted into prefix: after LIBRA static block, right before the first chat message.
+        const out4 = RP.injectTwoTierBlocks(build(4), staticCtx, '[LIBRA Live Context]\nT4');
+        const lore4 = idxOf(out4, isLore);
+        const static4 = idxOf(out4, m => String(m.content).includes('[LIBRA Static Context'));
+        assert.ok(static4 < lore4 && lore4 === firstChat(out4) - 1, `stable lore hoisted before first chat after static (static ${static4}, lore ${lore4}, chat ${firstChat(out4)})`);
+        assert.strictEqual(out4[lore4].content, LORE, 'hoisted lore verbatim');
+        assert.strictEqual(out4.filter(isLore).length, 1, 'no duplicate lore');
+
+        // Turn 3: lore stays put -> everything up to the previous final user's predecessor is byte-identical.
+        const out5 = RP.injectTwoTierBlocks(build(5), staticCtx, '[LIBRA Live Context]\nT5');
+        const stableEnd = idxOf(out4, m => m.content === 'a3');
+        for (let i = 0; i <= stableEnd; i += 1) {
+            assert.strictEqual(out5[i].role, out4[i].role, `prefix #${i} role stable`);
+            assert.strictEqual(out5[i].content, out4[i].content, `prefix #${i} content stable`);
+        }
+
+        // Changing content (e.g. {{getvar}} stats) must NOT enter the prefix -> tail.
+        const outChg = RP.injectTwoTierBlocks(build(6, `${LORE}\nAffection: 42`), staticCtx, '[LIBRA Live Context]\nT6');
+        assert.ok(idxOf(outChg, isLore) > firstChat(outChg) && idxOf(outChg, isLore) < idxOf(outChg, m => m.content === 'u6'), 'changing lore stays at tail');
+
+        // Tail mode: never hoist.
+        await L.Config.update({ memory: { depthInjectionPlacement: 'tail' } });
+        RP.injectTwoTierBlocks(build(4), staticCtx, '[LIBRA Live Context]\nX');
+        const outTail = RP.injectTwoTierBlocks(build(5), staticCtx, '[LIBRA Live Context]\nX');
+        assert.ok(idxOf(outTail, isLore) > idxOf(outTail, m => m.content === 'a4') && idxOf(outTail, isLore) < idxOf(outTail, m => m.content === 'u5'), 'tail mode keeps lore before final user');
+
+        // Off: legacy depth position.
+        await L.Config.update({ memory: { floatDepthInjections: false, depthInjectionPlacement: 'prefix' } });
+        const outOff = RP.injectTwoTierBlocks(build(5), staticCtx, '[LIBRA Live Context]\nX');
+        assert.ok(idxOf(outOff, isLore) < idxOf(outOff, m => m.content === 'u4'), 'off keeps original depth position');
+        await L.Config.update({ memory: { floatDepthInjections: true } });
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('112. Depth lorebook matcher recognises enabled MODULE lorebooks (incl. {{macro}} lines) and hoists depth-1 module lore', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const RP = L._internal.RequestPipeline;
+        const MOD_LORE = '@@depth 1\nSeryeong secretly keeps the hairpin {{user}} gave her in her pencil case.\nShe blushes whenever {{user}} mentions the festival night they spent together.';
+        host.dbState = {
+            ...(host.dbState || {}),
+            modules: [
+                { id: 'mod-seryeong', name: 'Seryeong Pack', lorebook: [{ comment: 'Seryeong in Love', key: 'seryeong', content: MOD_LORE }] },
+                { id: 'mod-off', name: 'Disabled', lorebook: [{ comment: 'Other', key: 'x', content: 'This disabled module entry must never be matched by anything at all.' }] }
+            ],
+            enabledModules: ['mod-seryeong']
+        };
+        const entries = await RP.collectDepthMatchLorebooks({ chatKey: 'ck-112', char: { lorebook: [] }, chat: { localLore: [] } });
+        assert.ok(entries.some(e => e.content === MOD_LORE), 'enabled module lorebook collected');
+        assert.ok(!entries.some(e => e.comment === 'Other'), 'disabled module lorebook ignored');
+        RP.setActiveLorebookSnippets(entries);
+
+        // Rendered by RisuAI: {{user}} replaced, @@depth stripped, injected at depth 1 (already right before final user).
+        const rendered = 'Seryeong secretly keeps the hairpin Minjun gave her in her pencil case.\nShe blushes whenever Minjun mentions the festival night they spent together.';
+        const build = (n) => {
+            const chat = [{ role: 'assistant', content: 'greeting' }];
+            for (let i = 1; i <= n; i += 1) {
+                chat.push({ role: 'user', content: `u${i}` });
+                if (i < n) chat.push({ role: 'assistant', content: `a${i}` });
+            }
+            chat.splice(chat.length - 1, 0, { role: 'system', content: rendered });
+            return [{ role: 'system', content: '[SYSTEM ROOT]' }, ...chat];
+        };
+        const isLore = (m) => String(m.content).startsWith('Seryeong secretly');
+        RP.injectTwoTierBlocks(build(3), '', '[LIBRA Live Context]\nT3');
+        const out4 = RP.injectTwoTierBlocks(build(4), '', '[LIBRA Live Context]\nT4');
+        const loreIdx = out4.findIndex(isLore);
+        const chatIdx = out4.findIndex(m => m.content === 'greeting');
+        assert.ok(loreIdx >= 0 && loreIdx === chatIdx - 1, `depth-1 module lore hoisted before first chat (${loreIdx}/${chatIdx})`);
+
+        // A depth-1 system message that is NOT a lorebook entry (e.g. preset instruction) is left in place.
+        const preset = (n) => { const b = build(n).filter(m => !isLore(m)); b.splice(b.length - 1, 0, { role: 'system', content: 'Write the next reply as the narrator, keep it under 600 words please.' }); return b; };
+        RP.injectTwoTierBlocks(preset(3), '', '[LIBRA Live Context]\nP3');
+        const outP = RP.injectTwoTierBlocks(preset(4), '', '[LIBRA Live Context]\nP4');
+        const pIdx = outP.findIndex(m => String(m.content).startsWith('Write the next reply'));
+        assert.ok(pIdx > outP.findIndex(m => m.content === 'a3'), 'non-lore depth-1 preset instruction stays near the end');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('113. Lane cache monitor: per-lane usage parsing (DeepSeek/OpenAI/Anthropic/Gemini), prefix divergence & live LLM hook', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const LCM = L._internal.LaneCacheMonitor;
+        LCM.reset();
+        const n = LCM.normalizeUsage;
+        const ds = n({ prompt_tokens: 1000, completion_tokens: 50, prompt_cache_hit_tokens: 640, prompt_cache_miss_tokens: 360 });
+        assert.deepStrictEqual([ds.found, ds.provider, ds.prompt, ds.cached], [true, 'openai', 1000, 640], 'DeepSeek hit tokens');
+        const oa = n({ prompt_tokens: 2048, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 1024 } });
+        assert.deepStrictEqual([oa.prompt, oa.cached], [2048, 1024], 'OpenAI cached_tokens');
+        const an = n({ input_tokens: 100, cache_read_input_tokens: 900, cache_creation_input_tokens: 0, output_tokens: 20 });
+        assert.deepStrictEqual([an.provider, an.prompt, an.cached], ['anthropic', 1000, 900], 'Anthropic prompt = input + read + write');
+        const gm = n({ promptTokenCount: 500, cachedContentTokenCount: 400, candidatesTokenCount: 30 });
+        assert.deepStrictEqual([gm.provider, gm.prompt, gm.cached], ['gemini', 500, 400], 'Gemini usageMetadata');
+        assert.strictEqual(n({}).found, false, 'empty usage not found');
+
+        // Prefix divergence per lane (direct record).
+        LCM.record({ laneId: 'x|a', laneName: 'Lane A', systemPrompt: 'SYS', userContent: 'Episodes:\nEP1\nTurn: 1', usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 0 } });
+        const e2 = LCM.record({ laneId: 'x|a', laneName: 'Lane A', systemPrompt: 'SYS', userContent: 'Episodes:\nEP1\nTurn: 2', usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 80 } });
+        assert.strictEqual(e2.prefix.part, 'user', 'divergence located in user block');
+        assert.strictEqual(e2.prefix.line, 'Turn: 2', 'divergent line reported');
+        assert.strictEqual(e2.prefix.prevLine, 'Turn: 1', 'previous line reported');
+        const e3 = LCM.record({ laneId: 'x|a', laneName: 'Lane A', systemPrompt: 'SYS2', userContent: 'Episodes:\nEP1\nTurn: 2', usage: {} });
+        assert.strictEqual(e3.prefix.part, 'system', 'system change detected');
+        assert.strictEqual(e3.usageFound, false, 'missing usage flagged');
+        const laneA = LCM.snapshot().lanes.find(l => l.id === 'x|a');
+        assert.strictEqual(laneA.calls, 3);
+        assert.strictEqual(laneA.usageCalls, 2);
+        assert.ok(Math.abs(laneA.hitRate - 0.4) < 1e-9, `weighted hit 80/200 (${laneA.hitRate})`);
+
+        // Live hook: core DB-Sync L0 calls are recorded with provider usage.
+        LCM.reset();
+        host.llmUsage = () => ({ prompt_tokens: 1200, completion_tokens: 80, prompt_cache_hit_tokens: 960, prompt_cache_miss_tokens: 240 });
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        host.llmUsage = null;
+        const snap = LCM.snapshot();
+        const l0 = snap.lanes.find(l => /DB-Sync L0/.test(l.name));
+        assert.ok(l0, `L0 lane recorded (${snap.lanes.map(l => l.name).join(', ')})`);
+        assert.ok(l0.usageCalls >= 1 && Math.abs(l0.hitRate - 0.8) < 1e-9, `L0 hit 80% (${l0.hitRate})`);
+        assert.strictEqual(l0.source, 'core');
+        const report = L.CacheLanes.report();
+        assert.ok(report.includes('DB-Sync L0') && report.includes('80.0%'), report);
+        assert.ok(!report.includes('종탑'), 'report contains no prompt body text');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('114. Lane cache via RisuAI aux route: usage & real model read back from fetch logs (opt-in), SSE parse, denied state', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const LCM = L._internal.LaneCacheMonitor;
+        const FLU = L._internal.FetchLogUsage;
+        LCM.reset();
+        await L.Config.update({ llm: { provider: 'risuai_aux', risuMode: 'otherAx', risuStaticModel: '' } });
+        host.fetchLogs = [];
+        host.runLlmResponder = async (payload) => {
+            // RisuAI performs the HTTP request itself and records it in its fetch log.
+            host.fetchLogs.push({
+                url: 'https://proxy.example/v1/chat/completions',
+                body: JSON.stringify({ model: 'qwen4-35b-iq2s:latest', messages: payload.messages, stream: false }),
+                response: JSON.stringify({ choices: [{ message: { content: 'OK' } }], usage: { prompt_tokens: 1000, completion_tokens: 20, prompt_cache_hit_tokens: 700, prompt_cache_miss_tokens: 300 } }),
+                status: 200,
+                timestamp: Date.now()
+            });
+            return { type: 'success', result: 'OK_AUX' };
+        };
+
+        // Off (default): usage stays unreported, model label is not the stale llm.model default.
+        await L.AI.call('LANE_SYS: you are a lane cache probe system prompt', 'LANE_USER first call body with enough characters to match');
+        const pickLane = () => LCM.snapshot().lanes.find(l => l.name === 'primary-generic');
+        let lane = pickLane();
+        assert.ok(lane && lane.last.usageFound === false, 'no usage without fetch-log opt-in');
+        assert.ok(/RisuAI 보조 모델/.test(lane.last.model) && !/gpt-4o-mini/.test(lane.last.model), `model label (${lane.last.model})`);
+
+        // On: usage + real model patched in from the matching fetch log.
+        const en = await FLU.setEnabled(true);
+        assert.strictEqual(en.ok, true, JSON.stringify(en));
+        await L.AI.call('LANE_SYS: you are a lane cache probe system prompt', 'LANE_USER second call body with enough characters to match');
+        await waitFor(() => pickLane()?.last?.usageFound === true, 4000, 'fetch-log usage patched');
+        lane = pickLane();
+        assert.strictEqual(lane.last.model, 'qwen4-35b-iq2s:latest', 'real model from request body');
+        assert.ok(Math.abs(lane.last.hitRate - 0.7) < 1e-9, `hit 70% (${lane.last.hitRate})`);
+        // The first call (made before opt-in) was still pending and is back-filled too; each call claims its own log.
+        await waitFor(() => pickLane()?.usageCalls === 2, 4000, 'both calls back-filled');
+        lane = pickLane();
+        assert.ok(Math.abs(lane.hitRate - 0.7) < 1e-9, 'lane aggregate updated');
+        assert.ok(L.CacheLanes.report().includes('primary-generic'), L.CacheLanes.report());
+
+        // SSE response shape (Anthropic-style split usage) parses & merges.
+        const sse = 'data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":90}}}\n\ndata: {"type":"message_delta","usage":{"output_tokens":5}}\n\ndata: [DONE]';
+        const parsed = FLU._parseResponseUsage(sse);
+        const u = LCM.normalizeUsage(parsed);
+        assert.deepStrictEqual([u.provider, u.prompt, u.cached, u.output], ['anthropic', 100, 90, 5], 'SSE usage merged');
+
+        // Denied permission is surfaced and stops lookups.
+        host.fetchLogs = null;
+        const pr = await FLU.probe();
+        assert.strictEqual(pr.ok, false);
+        assert.strictEqual(FLU.getState().denied, true);
+        host.fetchLogs = [];
+        await FLU.setEnabled(false);
+        host.runLlmResponder = null;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('115. Lane cache optimization: Story Author/Director shared prefix, anchored windows, DB-Sync L0 durable hooks, cross-lane diagnostics & provider cache hints', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(STORY);
+        host.install(WORLD);
+        host.install(ENTITY);
+        host.install(VOICE);
+        host.install(OOC);
+        host.install(WRITER);
+        await waitFor(() => linkedIds(host).length >= 6, 6000, 'extensions linked');
+
+        const commonPrefix = (a, b) => {
+            const n = Math.min(a.length, b.length);
+            let i = 0;
+            while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i += 1;
+            return i;
+        };
+
+        // 1) Story Author & Director share 100% identical system prompt and >=85% common prefix on the same turn,
+        //    and >=70% common prefix across consecutive turns with mutating status/world/turn windows.
+        const scope115 = await L.Memory.resolveScope(false);
+        const chatKey115 = String(scope115?.rawScopeId || 'chat-main-01');
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        await kernelOf(host).updateSettings('libra.story.author', { planInterval: 1, useAI: true });
+        await saApi.whenIdle(15000);
+
+        const mkTurn = (idx, statusText, locText) => ({
+            id: `t115-${idx}`,
+            turnIdx: idx,
+            origin: 'live',
+            rawU: `유저 행동 ${idx}`,
+            rawA: `세령이 ${locText}에서 응답했다. ${'세부 묘사 문장이 이어진다. '.repeat(6)}`,
+            cleanU: `유저 행동 ${idx}`,
+            cleanA: `세령이 ${locText}에서 응답했다. ${'세부 묘사 문장이 이어진다. '.repeat(6)}`,
+            packet: {
+                source: 'llm',
+                s: `T${idx}에서 유세령이 ${locText}의 상황을 확인하고 대화를 이어갔다.`,
+                loc: locText,
+                time: `밤 11:${String(10 + idx).padStart(2, '0')}`,
+                cast: ['유세령', '한지우'],
+                axes: {
+                    E: [
+                        { key: '유세령.성격', text: '신중하고 직설적임' },
+                        { key: '유세령.관계', text: '한지우를 경계하면서도 의지함' },
+                        { key: '유세령.상태', text: statusText }
+                    ],
+                    W: [{ key: '부엌', text: idx === 18 ? '난방이 멈춘 상태, 새 발소리 감지' : '난방이 멈춘 상태, 타일이 차갑다' }],
+                    N: [{ key: `사건${idx}`, text: `T${idx} 사건 진행` }],
+                    P: idx <= 11 ? [{ key: `약속${idx}`, text: `약속 ${idx}: 자정 전에 열쇠를 확인해야 함` }] : []
+                },
+                resolved: []
+            }
+        });
+        const store115 = await L.DbMemoryEngine.loadChatStore(scope115.chatKey, chatKey115);
+        const writeStore115 = async (list, eps = []) => {
+            store115.recordsById = new Map(list.map(t => [t.id, t]));
+            store115.manifest.chunkIds = [0];
+            store115.manifest.recordToChunk = Object.fromEntries(list.map(t => [t.id, 0]));
+            store115.manifest.activeChain = list.map(t => t.id);
+            const lastT = list[list.length - 1];
+            store115.manifest.lastSceneHead = { id: lastT.id, turnIdx: lastT.turnIdx, s: lastT.packet.s, loc: lastT.packet.loc, time: lastT.packet.time, cast: lastT.packet.cast };
+            store115.episodesById = new Map(eps.map(e => [e.id, e]));
+            store115.episodesDirty = true;
+            store115.dirtyChunks.add(0);
+            store115.manifestDirty = true;
+            L.DbMemoryEngine.reduceContinuityState(store115, { scopeId: chatKey115, force: true });
+            store115.stateDirty = true;
+            await L.DbMemoryEngine.saveChatStore(store115, 'test115');
+        };
+        const initTurns115 = [];
+        for (let i = 1; i <= 17; i += 1) {
+            initTurns115.push(mkTurn(i, `긴장 상태 ${i}`, i < 10 ? '거실' : '세령의 집, 부엌'));
+        }
+        const initEps115 = [];
+        for (let e = 1; e <= 3; e += 1) {
+            initEps115.push({
+                id: `ep115-${e}`, seq: e, origin: 'live', turnIds: initTurns115.slice((e - 1) * 4, e * 4).map(t => t.id), startTurnIdx: (e - 1) * 4 + 1, endTurnIdx: e * 4,
+                packet: { source: 'llm', s: `EP${e} 아크 요약: 두 사람이 겨울 정전 속에서 서로의 비밀을 탐색하며 갈등이 깊어졌다.`, loc: '세령의 집', time: '밤', cast: ['유세령'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+            });
+        }
+        await writeStore115(initTurns115, initEps115);
+
+        const capturedCalls = [];
+        const prevReply = host.llmReply;
+        host.llmReply = (sys, body) => {
+            const usr = String((body?.messages || []).filter(m => m?.role !== 'system').map(m => m?.content || '').join('\n'));
+            capturedCalls.push({ sys, usr, body });
+            if (usr.includes('[STAGE: LIBRA Story Author]')) {
+                return JSON.stringify({
+                    currentArc: '정전 대치', narrativeGoal: '진실 확인', scenePhase: 'escalation',
+                    activeTensions: ['정전'], primaryTension: '신뢰 테스트', openQuestions: ['발소리'],
+                    payoffCandidates: ['열쇠'], recommendedBeatType: 'confrontation',
+                    nextBeats: ['유세령이 부엌 문을 바라본다'], beatReason: '압박', escalationDelta: 1,
+                    guardrails: [], doNotResolveYet: [], relationStateSignals: [],
+                    environmentPressures: [], focusCharacters: ['유세령'], recentDecisions: [], userIntentAlignment: '응답'
+                });
+            }
+            if (usr.includes('[STAGE: LIBRA Director]')) {
+                return JSON.stringify({
+                    sceneMandate: '세령이 긴장을 유지하며 반응한다', executionMode: 'forceful', beatTypeToExecute: 'confrontation',
+                    requiredOutcomes: ['세령이 반응한다'], forbiddenMoves: [], emphasis: [],
+                    stagingInstructions: [], dialogueInstructions: [], pacingInstructions: [],
+                    continuityLocks: [], authorPlanInputs: [], targetPacing: 'brisk', pressureLevel: 'high',
+                    focusCharacters: ['유세령'], endingRequirement: '여운을 남긴다'
+                });
+            }
+            return prevReply ? prevReply(sys, body) : null;
+        };
+
+        await saApi.replan(chatKey115);
+        const turn17Author = capturedCalls.filter(c => c.usr.includes('[STAGE: LIBRA Story Author]')).pop();
+        const turn17Director = capturedCalls.filter(c => c.usr.includes('[STAGE: LIBRA Director]')).pop();
+        assert.ok(turn17Author && turn17Director, 'both Author and Director ran on turn 17');
+        assert.strictEqual(turn17Author.sys, turn17Director.sys, 'Author and Director share 100% identical system prompt');
+        const epPos17 = turn17Author.usr.indexOf('Episodes:');
+        const rtPos17 = turn17Author.usr.indexOf('Recent Turns:');
+        const relPos17 = turn17Author.usr.indexOf('Relationships:');
+        const charPos17 = turn17Author.usr.indexOf('Characters:');
+        const worldPos17 = turn17Author.usr.indexOf('World State:');
+        assert.ok(epPos17 >= 0 && rtPos17 > epPos17, `Episodes precedes Recent Turns (${epPos17} < ${rtPos17})`);
+        assert.ok(charPos17 > rtPos17 && worldPos17 > charPos17, `Recent Turns precedes Characters and World State (${rtPos17} < ${charPos17} < ${worldPos17})`);
+        if (relPos17 >= 0) assert.ok(relPos17 > rtPos17, `Recent Turns precedes Relationships (${rtPos17} < ${relPos17})`);
+        const fullA17 = `${turn17Author.sys}\n${turn17Author.usr}`;
+        const fullD17 = `${turn17Director.sys}\n${turn17Director.usr}`;
+        const sameTurnShareRate = commonPrefix(fullA17, fullD17) / fullA17.length;
+        assert.ok(sameTurnShareRate >= 0.85, `same-turn Author->Director prefix share >= 85% (got ${(sameTurnShareRate * 100).toFixed(1)}%)`);
+
+        // Turn 18: mutates character status & [T18 current] world state & adds turn to Recent Turns
+        const rec18 = mkTurn(18, '완전히 달라진 격앙 상태 18', '세령의 집, 현관');
+        await writeStore115([...initTurns115, rec18], initEps115);
+        await saApi.replan(chatKey115);
+
+        const turn18Author = capturedCalls.filter(c => c.usr.includes('[STAGE: LIBRA Story Author]')).pop();
+        const fullA18 = `${turn18Author.sys}\n${turn18Author.usr}`;
+        const crossTurnAuthorShare = commonPrefix(fullA17, fullA18) / fullA18.length;
+        assert.ok(crossTurnAuthorShare >= 0.70, `cross-turn Author prefix share >= 70% (got ${(crossTurnAuthorShare * 100).toFixed(1)}%)`);
+
+        // 2) DB-Sync L0: 11 durable open hooks + expiring transient hook must NOT diverge at char 20
+        const recTransient = {
+            id: 'r-tr', turnIdx: 1, origin: 'live', cleanU: 'u', cleanA: 'a',
+            packet: { source: 'llm', s: 's', loc: 'loc', time: '밤', cast: [], axes: { E: [], W: [], N: [], P: [{ key: '질문?', text: '지금 뭐하는지?' }] }, resolved: [] }
+        };
+        const mkDurableRec = (i) => ({
+            id: `r-d-${i}`, turnIdx: i, origin: 'live', cleanU: `u${i}`, cleanA: `a${i}`,
+            packet: { source: 'llm', s: `s${i}`, loc: 'loc', time: '밤', cast: [], axes: { E: [], W: [], N: [], P: [{ key: `기한${i}`, text: `자정 전까지 증거 ${i} 확보 약속` }] }, resolved: [] }
+        });
+        const l0UserPrompts = [];
+        host.llmReply = (sys, body) => {
+            if (sys.includes('4-axis packet')) {
+                const usr = String((body?.messages || []).find(m => m?.role === 'user')?.content || '');
+                l0UserPrompts.push(usr);
+                return ['S: 요약', 'LOC: 거실 | TIME: 밤 | CAST: 유세령', 'E: 유세령.태도 | 차분함', 'P: 기한2 | 자정 전까지 증거 2 확보 약속'].join('\n');
+            }
+            return prevReply ? prevReply(sys, body) : null;
+        };
+        const l0Store = await L.DbMemoryEngine.loadChatStore('chat-l0-cache', 'chat-l0-cache');
+        const l0List = [recTransient];
+        for (let i = 2; i <= 10; i += 1) l0List.push(mkDurableRec(i));
+        const t11 = { id: 'r-11', turnIdx: 11, origin: 'live', cleanU: '질문 11', cleanA: '응답 11', packet: null, locked: false };
+        const t12 = { id: 'r-12', turnIdx: 12, origin: 'live', cleanU: '질문 12', cleanA: '응답 12', packet: null, locked: false };
+        l0List.push(t11, t12);
+        l0Store.recordsById = new Map(l0List.map(r => [r.id, r]));
+        l0Store.manifest.chunkIds = [0];
+        l0Store.manifest.recordToChunk = Object.fromEntries(l0List.map(r => [r.id, 0]));
+        l0Store.manifest.activeChain = l0List.map(r => r.id);
+        await L.DbMemoryEngine.analyzeTurnWithLlm('chat-l0-cache', l0Store, t11, l0List[9]);
+        await L.DbMemoryEngine.analyzeTurnWithLlm('chat-l0-cache', l0Store, t12, t11);
+        assert.strictEqual(l0UserPrompts.length, 2);
+        assert.ok(l0UserPrompts[0].includes('[OPEN P HOOKS]') && l0UserPrompts[1].includes('[OPEN P HOOKS]'), 'L0 includes open hooks');
+        assert.strictEqual(l0UserPrompts[1].indexOf('- 기한2:'), l0UserPrompts[0].indexOf('- 기한2:'), 're-mentioned hook keeps original slot offset in [OPEN P HOOKS]');
+        assert.ok(l0UserPrompts[1].indexOf('- 기한2:') >= 0 && l0UserPrompts[1].indexOf('- 기한2:') < l0UserPrompts[1].indexOf('- 기한3:'), 're-mentioned hook stays before later hooks');
+        const l0Div = commonPrefix(l0UserPrompts[0], l0UserPrompts[1]);
+        assert.ok(l0Div > 150, `DB-Sync L0 durable [OPEN P HOOKS] prefix must not diverge at char 17 (diverged at ${l0Div})`);
+
+        // 3) Remaining extension lanes: static system prompts & stable ordering
+        const voiceCalls = [];
+        const oocCalls = [];
+        const inputCalls = [];
+        const worldCalls = [];
+        const entityCalls = [];
+        host.llmReply = (sys, body) => {
+            const usr = String((body?.messages || []).find(m => m?.role === 'user')?.content || '');
+            if (sys.includes('LIBRA Voice Director')) {
+                voiceCalls.push({ sys, usr });
+                return JSON.stringify([{ index: 0, speaker: '유세령', emotion: '차분', toneTag: 'calm', instruction: '' }]);
+            }
+            if (sys.includes('LIBRA OOC Assistant')) {
+                oocCalls.push({ sys, usr });
+                return 'OOC 답변입니다.';
+            }
+            if (sys.includes('LIBRA Input Writer')) {
+                inputCalls.push({ sys, usr });
+                return '나는 조용히 고개를 끄덕였다.';
+            }
+            if (sys.includes('LIBRA World Core')) {
+                worldCalls.push({ sys, usr });
+                return JSON.stringify({ summary: '세령의 집', laws: [], institutions: [], factions: [], regions: [], tone: 'mystery', forecast: '대치', warnings: [] });
+            }
+            if (sys.includes('LIBRA Entity Core')) {
+                entityCalls.push({ sys, usr });
+                return JSON.stringify({ entities: [{ name: '유세령', coreMind: '진실 추구' }] });
+            }
+            return prevReply ? prevReply(sys, body) : null;
+        };
+
+        const vdApi = host.sandboxOf('libra_voice_director').LIBRA_VoiceDirectorAPI;
+        await vdApi.directTurn({ scopeId: chatKey115, text: '"문을 열어 주세요."', turnKey: 'vd-1', force: true, useAI: true });
+        await vdApi.directTurn({ scopeId: chatKey115, text: '"잠깐만 기다려요."', turnKey: 'vd-2', force: true, useAI: true });
+        assert.strictEqual(voiceCalls.length, 2);
+        assert.strictEqual(voiceCalls[0].sys, voiceCalls[1].sys, 'Voice Director system prompt is 100% static');
+        assert.ok(!voiceCalls[0].sys.includes('Known cast:') && voiceCalls[0].usr.startsWith('Known cast:'), 'Known cast moved to user prefix');
+
+        const oocApi = host.sandboxOf('libra_ooc_assistant').LIBRA_OocAssistantAPI;
+        await oocApi.ask('첫 번째 질문', { scopeId: chatKey115 });
+        await oocApi.ask('두 번째 질문', { scopeId: chatKey115 });
+        assert.strictEqual(oocCalls.length, 2);
+        assert.strictEqual(oocCalls[0].sys, oocCalls[1].sys, 'OOC Assistant system prompt is 100% static');
+
+        const iwApi = host.sandboxOf('libra_input_writer').LIBRA_InputWriterAPI;
+        await iwApi.draft({ scopeId: chatKey115, note: '문을 연다' });
+        await iwApi.draft({ scopeId: chatKey115, note: '' });
+        assert.strictEqual(inputCalls.length, 2);
+        assert.strictEqual(inputCalls[0].sys, inputCalls[1].sys, 'Input Writer system prompt stays static across expand/auto modes');
+
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        await wcApi.rebuild(chatKey115);
+        await kernelOf(host).updateSettings('libra.world.core', { aiAnalysis: true, aiInterval: 1 });
+        await wcApi.analyze(chatKey115, { force: true });
+        assert.ok(worldCalls.length >= 1);
+        assert.ok(!/visited \d+×|\d+ mention\(s\)|, ×\d+\)/.test(worldCalls[0].usr), 'World Core evidence omits volatile hit/visit/mention counters');
+        assert.ok(worldCalls[0].usr.indexOf('Episodes:') < worldCalls[0].usr.indexOf('World Facts:'), 'World Core places Episodes before World Facts');
+
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await ecApi.rebuild(chatKey115);
+        await kernelOf(host).updateSettings('libra.entity.core', { aiAnalysis: true, aiInterval: 1 });
+        await ecApi.analyze(chatKey115, { force: true });
+        assert.ok(entityCalls.length >= 1);
+        assert.ok(entityCalls[0].usr.indexOf('Facts:') < entityCalls[0].usr.indexOf('Seen:'), 'Entity Core places Facts before volatile Seen line');
+
+        host.llmReply = prevReply;
+
+        // 4) LaneCacheMonitor: exact user offset (no +3 skew) & cross-lane eviction/share detection
+        const LCM = L._internal.LaneCacheMonitor;
+        LCM.reset();
+        LCM.record({ laneId: 'lane:a', laneName: '작가', systemPrompt: 'SYS_SHARED_12345', userContent: 'ABCD_FIRST', usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 0 } });
+        const sharedB = LCM.record({ laneId: 'lane:b', laneName: '감독', systemPrompt: 'SYS_SHARED_12345', userContent: 'ABCD_SECOND', usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 80 } });
+        assert.ok(sharedB.crossPrefix && sharedB.crossPrefix.part === 'user' && sharedB.crossPrefix.offset === 5, `exact user offset 5 without +3 skew (got ${sharedB.crossPrefix?.part}@${sharedB.crossPrefix?.offset})`);
+        assert.ok(sharedB.crossPrefix.rate > 0.7, 'high cross-lane share recorded');
+        // Unshared lane C interrupts, then lane A runs again with 0% cache hit despite 100% self-prefix -> flagged 교차 경합
+        LCM.record({ laneId: 'lane:c', laneName: '다른작업', systemPrompt: 'COMPLETELY_DIFFERENT_SYSTEM', userContent: 'XYZ', usage: { prompt_tokens: 50, prompt_cache_hit_tokens: 0 } });
+        const evictedA = LCM.record({ laneId: 'lane:a', laneName: '작가', systemPrompt: 'SYS_SHARED_12345', userContent: 'ABCD_FIRST', usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 1 } });
+        assert.strictEqual(evictedA.prevLaneName, '다른작업');
+        assert.ok(L.CacheLanes.report().includes('교차 경합(다른작업)'), L.CacheLanes.report());
+
+        // 5) AnthropicProvider cache_control & OpenAIProvider prompt_cache_key gating
+        const anthropicBodies = [];
+        const prevFetch = host.nativeFetchCalls.length;
+        await L.Config.update({ llm: { provider: 'claude', key: 'sk-ant-test', model: 'claude-sonnet-4-5', url: 'https://mock.anthropic.local' } });
+        await L.AI.call('STATIC_ANTHROPIC_SYS', 'SHARED_PREFIX\n\nVOLATILE_TAIL', {
+            cachePrefixEnd: 'SHARED_PREFIX'.length,
+            forceNonStreaming: true
+        }).catch(() => null);
+        for (const call of host.nativeFetchCalls.slice(prevFetch)) {
+            if (String(call.url).includes('anthropic')) {
+                anthropicBodies.push(JSON.parse(call.init.body));
+            }
+        }
+        assert.ok(anthropicBodies.length === 1, 'Anthropic request captured');
+        assert.deepStrictEqual(anthropicBodies[0].system, [{ type: 'text', text: 'STATIC_ANTHROPIC_SYS', cache_control: { type: 'ephemeral' } }], 'Anthropic system uses ephemeral cache_control');
+        assert.deepStrictEqual(anthropicBodies[0].messages[0].content, [
+            { type: 'text', text: 'SHARED_PREFIX', cache_control: { type: 'ephemeral' } },
+            { type: 'text', text: '\n\nVOLATILE_TAIL' }
+        ], 'Anthropic user splits prefix with ephemeral cache_control');
+
+        const openaiCountBefore = host.nativeFetchCalls.length;
+        await L.Config.update({ llm: { provider: 'openai', key: 'sk-openai-test', model: 'gpt-4o-mini', url: 'https://mock.openai.local/v1' } });
+        await L.AI.call('SYS', 'USR', { cacheKey: 'libra:test-key', forceNonStreaming: true });
+        const oaBody = JSON.parse(host.nativeFetchCalls[openaiCountBefore].init.body);
+        assert.strictEqual(oaBody.prompt_cache_key, 'libra:test-key', 'OpenAI provider sets prompt_cache_key');
+
+        const customCountBefore = host.nativeFetchCalls.length;
+        await L.Config.update({ llm: { provider: 'custom', key: 'sk-custom', model: 'local-model', url: 'http://127.0.0.1:1234/v1/chat/completions' } });
+        await L.AI.call('SYS', 'USR', { cacheKey: 'libra:test-key', forceNonStreaming: true });
+        const customBody = JSON.parse(host.nativeFetchCalls[customCountBefore].init.body);
+        assert.strictEqual(customBody.prompt_cache_key, undefined, 'custom provider does NOT send prompt_cache_key');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('116. Leave+Seryeong KV-cache stability: no places() hijack, no keyword-lore hoist, protected depth signatures, user-role depth lore & KO aux gating', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const RP = L._internal.RequestPipeline;
+
+        // 1) Leave + Seryeong 6-lorebook layout (alwaysActive static vs keyword-triggered entries)
+        const loreYoo = '### Seryeong Yoo\nName: Seryeong Yoo\nAs an adult she took up dance again.\n## Schooling and places (timeline)\nBorn in 2006 in Seoul and lived abroad before MIT.\n' + 'Profile detail line. '.repeat(25);
+        const loreLove = '## Applicability\nApply when Seryeong\'s love is established in the story.\nShe hides her feelings behind teasing and dad jokes.';
+        const loreSex = '> Seryeong Yoo is a 20-year-old adult woman.\n>\n> Applicability: Apply only after a romantic relationship or sexual intimacy between Seryeong and {{user}} is established. Every opening scenario (01-06) starts with no sexual relationship.\n' + 'Intimate scene rule line. '.repeat(25);
+        const loreSister = '## Seryeong\'s older sister Hyeyeon Yoo (mention only)\nHyeyeon Yoo is Seryeong\'s older sister, 23, living nearby in Gongdeok-dong.';
+        const loreNarration = 'Narration rules for every main reply.\n- Point of view: third-person omniscient. The narrator stands outside the characters.';
+        const loreWorld = 'This is an independent setting in contemporary Korea (Seoul, the 2020s). Seryeong Yoo is a 20-year-old adult woman.';
+
+        RP.setActiveLorebookSnippets([
+            { comment: 'Seryeong Yoo', alwaysActive: true, content: loreYoo },
+            { comment: 'Seryeong in Love', alwaysActive: true, content: loreLove },
+            { comment: "Seryeong's Sexual Profile", alwaysActive: false, content: loreSex },
+            { comment: "Seryeong's Older Sister", alwaysActive: false, content: loreSister },
+            { comment: 'Narration', alwaysActive: true, content: loreNarration },
+            { comment: 'World', alwaysActive: true, content: loreWorld }
+        ]);
+
+        const renderedSex = loreSex.replace(/\{\{user\}\}/g, '푸딩');
+        const luaVoice = '[Seryeong voice]\nBefore writing her lines, read her own recent lines in this chat and treat them as a list of things to avoid, not a template. ' + 'v'.repeat(240);
+        const luaStatus = '[Seryeong scene status]\nAt the very end of every reply, emit <sr-status/> ' + 's'.repeat(460) + '\nHer KakaoTalk profile picture now: none.';
+        const staticCtx = '[LIBRA Static Context | role="archive"]\n[MEMORY RULES]\nStable archive.';
+
+        const buildLeaveSeryeongPrompt = (turnsCount, includeSexual = true) => {
+            const msgs = [
+                { role: 'system', content: '[LEAVE ENGINE — OUTPUT CONTRACT & BASE QUALITY FLOOR]\n[CHARACTER LORE — 유세령]\nCore prompt.', cache_point: true },
+                { role: 'assistant', content: '첫 응답입니다.' }
+            ];
+            for (let t = 1; t <= turnsCount; t += 1) {
+                msgs.push({ role: 'user', content: `유저 발화 ${t}` });
+                if (t < turnsCount) msgs.push({ role: 'assistant', content: `세령 응답 ${t}` });
+            }
+            const preFinalIdx = msgs.length - 1;
+            const loreMsgs = [
+                { role: 'system', content: loreYoo },
+                { role: 'system', content: loreLove },
+                ...(includeSexual ? [{ role: 'system', content: renderedSex }] : []),
+                { role: 'system', content: loreSister },
+                { role: 'system', content: loreNarration },
+                { role: 'system', content: loreWorld }
+            ];
+            msgs.splice(preFinalIdx, 0, ...loreMsgs);
+            msgs.push(
+                { role: 'system', content: '[LEAVE FINAL EXECUTION CHECK — COMPACT]\n- LOCK' },
+                { role: 'system', content: luaVoice },
+                { role: 'system', content: luaStatus }
+            );
+            return msgs;
+        };
+
+        // Turn 1 (cold start): all 4 static alwaysActive lorebooks hoist immediately AFTER [Seryeong voice] & [LIBRA Static Context],
+        // while keyword-triggered Sexual Profile & Older Sister stay pre-final-user.
+        const out1 = RP.injectTwoTierBlocks(buildLeaveSeryeongPrompt(2, true), staticCtx, '[LIBRA Live Context | role="live"]\nT2');
+        const firstAsst1 = out1.findIndex(m => m.role === 'assistant');
+        const voice1 = out1.findIndex(m => String(m.content).startsWith('[Seryeong voice]'));
+        const static1 = out1.findIndex(m => String(m.content).startsWith('[LIBRA Static Context'));
+        const yoo1 = out1.findIndex(m => String(m.content).startsWith('### Seryeong Yoo'));
+        const love1 = out1.findIndex(m => String(m.content).startsWith('## Applicability'));
+        const narr1 = out1.findIndex(m => String(m.content).startsWith('Narration rules'));
+        const world1 = out1.findIndex(m => String(m.content).startsWith('This is an independent setting'));
+        const sex1 = out1.findIndex(m => String(m.content).startsWith('> Seryeong Yoo is a 20-year-old'));
+        const sister1 = out1.findIndex(m => String(m.content).startsWith("## Seryeong's older sister"));
+        const user2 = out1.findIndex(m => m.role === 'user' && m.content === '유저 발화 2');
+
+        assert.ok(voice1 > 0 && voice1 < static1, `Lua [Seryeong voice] stays before [LIBRA Static Context] (${voice1} < ${static1})`);
+        assert.ok(static1 < yoo1 && yoo1 < love1 && love1 < narr1 && narr1 < world1 && world1 < firstAsst1,
+            `all 4 alwaysActive static lorebooks hoist immediately after LIBRA static (${static1} < ${yoo1}..${world1} < ${firstAsst1})`);
+        assert.ok(sex1 > firstAsst1 && sex1 < user2, `keyword Sexual Profile stays pre-final-user (${sex1} between ${firstAsst1} and ${user2})`);
+        assert.ok(sister1 > firstAsst1 && sister1 < user2, `keyword Older Sister stays pre-final-user (${sister1} between ${firstAsst1} and ${user2})`);
+
+        // Intervening short/empty-depth call must NOT wipe prevDepthSignatures
+        RP.injectTwoTierBlocks([
+            { role: 'system', content: 'Aux system' },
+            { role: 'user', content: 'short' }
+        ], '', '');
+
+        // Turn 2: Sexual Profile is turn-anchored before 유저 발화 2 (does NOT shift!), deduped to 1 copy,
+        // and the entire prefix through Turn 1 response + Sexual Profile is 100% byte-identical
+        const out2 = RP.injectTwoTierBlocks(buildLeaveSeryeongPrompt(3, true), staticCtx, '[LIBRA Live Context | role="live"]\nT3');
+        const stableEnd1 = out1.findIndex(m => m.role === 'assistant' && m.content === '세령 응답 1');
+        assert.ok(stableEnd1 > firstAsst1);
+        const sex2 = out2.findIndex(m => String(m.content).startsWith('> Seryeong Yoo is a 20-year-old'));
+        assert.strictEqual(sex2, sex1, `keyword Sexual Profile stays turn-anchored at #${sex1} before 유저 발화 2 (got ${sex2})`);
+        assert.strictEqual(out2.filter(m => String(m.content).startsWith('> Seryeong Yoo is a 20-year-old')).length, 1, 'Sexual Profile deduped (appears once)');
+        for (let i = 0; i <= sex1; i += 1) {
+            assert.strictEqual(out2[i].role, out1[i].role, `T2 prefix #${i} role identical`);
+            assert.strictEqual(out2[i].content, out1[i].content, `T2 prefix #${i} content identical`);
+        }
+
+        // Turn 3: Sexual Profile deactivates -> remains pinned at sex1 (zero prefix break through Turn 2 response),
+        // and [Lorebook State Updates] notifies model it is now inactive
+        const out3 = RP.injectTwoTierBlocks(buildLeaveSeryeongPrompt(4, false), staticCtx, '[LIBRA Live Context | role="live"]\nT4');
+        const stableEnd2 = out2.findIndex(m => m.role === 'assistant' && m.content === '세령 응답 2');
+        assert.ok(stableEnd2 > sex2);
+        for (let i = 0; i <= stableEnd2; i += 1) {
+            assert.strictEqual(out3[i].role, out2[i].role, `T3 prefix #${i} role identical after keyword lore drop`);
+            assert.strictEqual(out3[i].content, out2[i].content, `T3 prefix #${i} content identical after keyword lore drop`);
+        }
+        assert.strictEqual(out3.findIndex(m => String(m.content).startsWith('> Seryeong Yoo is a 20-year-old')), sex1, 'pinned Sexual Profile replays in place to preserve KV cache');
+        const live3 = out3.find(m => String(m.content || '').startsWith('[LIBRA Live Context'));
+        assert.ok(live3 && live3.content.includes('[Lorebook State Updates]') && live3.content.includes('Inactive:'),
+            `deactivated pinned lorebook emits [Lorebook State Updates] notice:\n${live3?.content}`);
+
+        // 2) Mid-history role='user' depth lorebook (without chatId/memo) is floated / hoisted while real user messages stay intact
+        const userDepthLoreText = 'Special depth user-role lorebook entry that explains the rooftop key and curfew rule.';
+        const staticUserDepthLoreText = 'Always-active static user-role lorebook entry about Seryeong childhood piano lessons in Seoul.';
+        RP.setActiveLorebookSnippets([
+            { comment: 'Depth User Lore', content: userDepthLoreText },
+            { comment: 'Static User Lore', alwaysActive: true, content: staticUserDepthLoreText }
+        ]);
+        const userDepthPrompt = [
+            { role: 'system', content: '[ROOT]' },
+            { role: 'assistant', content: '인사', chatId: 'a0' },
+            { role: 'user', content: '첫 대화입니다.', chatId: 'u1' },
+            { role: 'assistant', content: '첫 대답입니다.', chatId: 'a1' },
+            { role: 'user', content: userDepthLoreText },
+            { role: 'user', content: staticUserDepthLoreText },
+            { role: 'user', content: '둘째 대화입니다.', chatId: 'u2' },
+            { role: 'assistant', content: '둘째 대답입니다.', chatId: 'a2' },
+            { role: 'user', content: '마지막 입력입니다.', chatId: 'u3' }
+        ];
+        const outUserDepth = RP.injectTwoTierBlocks(userDepthPrompt, staticCtx, '[LIBRA Live Context | role="live"]\nLive');
+        const firstChatUD = outUserDepth.findIndex(m => m.content === '인사');
+        const staticUDIdx = outUserDepth.findIndex(m => m.content === staticUserDepthLoreText);
+        const floatedUDIdx = outUserDepth.findIndex(m => m.content === userDepthLoreText);
+        const a2UDIdx = outUserDepth.findIndex(m => m.content === '둘째 대답입니다.');
+        const u3UDIdx = outUserDepth.findIndex(m => m.content === '마지막 입력입니다.');
+        assert.ok(staticUDIdx > 0 && staticUDIdx < firstChatUD && outUserDepth[staticUDIdx].role === 'system',
+            `static alwaysActive role=user lorebook hoisted before chat as system (idx=${staticUDIdx}, chat=${firstChatUD}, role=${outUserDepth[staticUDIdx]?.role})`);
+        assert.ok(floatedUDIdx > a2UDIdx && floatedUDIdx < u3UDIdx && outUserDepth[floatedUDIdx].role === 'system',
+            `first-sighting mid-history role=user depth lore floated before final user as system (idx=${floatedUDIdx}, a2=${a2UDIdx}, u3=${u3UDIdx}, role=${outUserDepth[floatedUDIdx]?.role})`);
+        assert.ok(outUserDepth[u3UDIdx].role === 'user' && outUserDepth[u3UDIdx].chatId === 'u3', 'real final user chat message preserved');
+
+        // 3) Korean auxiliary prompt gating via beforeRequest without false-positives on normal RP chat
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        const auxSumReq = [
+            { role: 'system', content: '역할극 보조' },
+            { role: 'user', content: '다음 대화를 간결하게 요약해 주세요.' }
+        ];
+        const auxSumOut = await host.runBeforeRequest(auxSumReq, 'model');
+        assert.strictEqual(auxSumOut, auxSumReq, 'short Korean summary aux prompt bypassed without LIBRA injection');
+
+        const auxEmoReq = [
+            { role: 'user', content: '캐릭터의 감정을 분류해 주세요.' }
+        ];
+        const auxEmoOut = await host.runBeforeRequest(auxEmoReq, 'model');
+        assert.strictEqual(auxEmoOut, auxEmoReq, 'short Korean emotion aux prompt bypassed without LIBRA injection');
+
+        const normalRpReq = [
+            { role: 'system', content: '일반 롤플레이 시스템 프롬프트' },
+            { role: 'assistant', content: '안녕.' },
+            { role: 'user', content: '어제 회의 내용 요약해 줬어?' },
+            { role: 'assistant', content: '응, 아까 정리했어.' },
+            { role: 'user', content: '고마워, 그럼 다음 대화를 간결하게 요약해 봐.' }
+        ];
+        const normalRpOut = await host.runBeforeRequest(normalRpReq, 'model');
+        assert.ok(normalRpOut.some(m => String(m.content || '').includes('[LIBRA Static Context')),
+            'normal 5+ message RP chat mentioning 요약 in user dialogue is NOT misclassified as aux');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('117. Prefix Cache Guard: leading prefixSys freeze + Myers line delta in Live Context, auto re-baseline on major edit, pre-chat & inline keyword lorebook extraction, and reset lifecycle', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const RP = L._internal.RequestPipeline;
+
+        const baseHeader = [
+            '[CHARACTER CARD — SERIE]',
+            'Seri is an archivist working inside the Old Clocktower Library.',
+            'She records timelines carefully, avoids sudden noises, and prefers quiet lantern light over harsh electric lamps.',
+            'Always keep narration grounded in physical details, architectural acoustics, and consistent inventory state.',
+            'Do not invent sudden teleportation or out-of-character exposition during quiet scenes.',
+            'Keep dialogue natural, concise, and faithful to the established tone of the winter archive.'
+        ].join('\n');
+
+        const makePrompt = (sysText, extraPreSys = [], userTurn = '다음 서가로 이동한다.') => [
+            { role: 'system', content: sysText },
+            ...extraPreSys,
+            { role: 'assistant', content: '첫 인사입니다.', chatId: 'a0' },
+            { role: 'user', content: '도서관 문을 열었다.', chatId: 'u1' },
+            { role: 'assistant', content: '세리가 등불을 들었다.', chatId: 'a1' },
+            { role: 'user', content: userTurn, chatId: 'u2' }
+        ];
+
+        const sysTurn1 = `${baseHeader}\nTurn: 3 | Mood: Calm | Affection: 42\nInventory: Lantern`;
+        const sysTurn2 = `${baseHeader}\nTurn: 4 | Mood: Nervous | Affection: 45\nInventory: Lantern, Brass Key`;
+        const sysWhitespace = `${baseHeader.replace(/\n/g, '\r\n')}\r\n\r\nTurn: 3 | Mood: Calm | Affection: 42\r\nInventory: Lantern`;
+
+        const staticCtx = '[LIBRA Static Context | role="archive"]\n[MEMORY RULES]\nStable archive.';
+        const liveCtx = '[LIBRA Live Context | role="live"]\n[ACTIVE SCENE]\nT4';
+        const scopeKey117 = 'chat-117-guard';
+
+        // 1) Turn 1 baselines; Turn 2 freezes prefixSys[0] and emits Myers delta in [LIBRA Live Context]
+        const out1 = RP.injectTwoTierBlocks(makePrompt(sysTurn1), staticCtx, liveCtx, { scopeKey: scopeKey117 });
+        assert.strictEqual(out1[0].content, sysTurn1, 'Turn 1 establishes frozen baseline');
+        assert.ok(!out1.some(m => String(m.content || '').includes('[Prefix State Updates]')), 'Turn 1 has no prefix delta');
+
+        const out2 = RP.injectTwoTierBlocks(makePrompt(sysTurn2), staticCtx, liveCtx, { scopeKey: scopeKey117 });
+        assert.strictEqual(out2[0].content, sysTurn1, 'Turn 2 freezes leading system[0] byte-identically to Turn 1');
+        const live2 = out2.find(m => String(m.content || '').startsWith('[LIBRA Live Context'));
+        assert.ok(live2 && live2.content.includes('[Prefix State Updates]'), 'Turn 2 injects [Prefix State Updates] into Live Context');
+        assert.ok(live2.content.includes('Turn: 3 | Mood: Calm | Affection: 42 -> Turn: 4 | Mood: Nervous | Affection: 45'),
+            `Turn 2 delta captures CBS line update:\n${live2?.content}`);
+        assert.ok(live2.content.includes('Inventory: Lantern -> Inventory: Lantern, Brass Key'),
+            `Turn 2 delta captures inventory addition:\n${live2?.content}`);
+
+        // 2) Whitespace / CRLF-only change keeps frozen baseline without emitting bogus [Prefix State Updates]
+        const outWs = RP.injectTwoTierBlocks(makePrompt(sysWhitespace), staticCtx, liveCtx, { scopeKey: scopeKey117 });
+        assert.strictEqual(outWs[0].content, sysTurn1, 'CRLF/whitespace-only variation preserves frozen baseline');
+        const liveWs = outWs.find(m => String(m.content || '').startsWith('[LIBRA Live Context'));
+        assert.ok(liveWs && !liveWs.content.includes('[Prefix State Updates]'), 'CRLF/whitespace-only change emits no bogus delta');
+
+        // 3) Major edit (>15% diff) auto re-baselines cleanly
+        const majorRewrite = `${baseHeader}\n` + 'Completely rewritten scenario setting and character background rules for Act 2. '.repeat(8);
+        const outMajor = RP.injectTwoTierBlocks(makePrompt(majorRewrite), staticCtx, liveCtx, { scopeKey: scopeKey117 });
+        assert.strictEqual(outMajor[0].content, majorRewrite, 'Major rewrite (>15% diff) auto re-baselines prefixSys[0]');
+        const liveMajor = outMajor.find(m => String(m.content || '').startsWith('[LIBRA Live Context'));
+        assert.ok(liveMajor && !liveMajor.content.includes('[Prefix State Updates]'), 'Re-baselined turn omits stale delta');
+
+        // 4) pre-chat standalone keyword-only lorebook & inline system[0] keyword-only lorebook extraction
+        const scopeKw = 'chat-117-kw';
+        const kwStandaloneBody = 'Keyword Entry: The Obsidian Vault beneath the clocktower opens only when the twin chimes ring at midnight.';
+        const kwInlineBody = 'Keyword Inline Lore: {{char}} hides an old silver locket inside the third drawer of the mahogany desk.';
+        RP.setActiveLorebookSnippets([
+            { comment: 'Static Lore', alwaysActive: true, enabled: true, content: 'Seri is an archivist working inside the Old Clocktower Library.' },
+            { comment: 'Vault Lore', alwaysActive: false, enabled: true, content: kwStandaloneBody },
+            { comment: 'Locket Lore', alwaysActive: false, enabled: true, content: kwInlineBody }
+        ], { charName: 'Seri', userName: 'Alex' });
+        const resolvedKwInline = kwInlineBody.replace(/\{\{char\}\}/g, 'Seri');
+
+        // Turn A: without keyword lorebooks
+        const outKwA = RP.injectTwoTierBlocks(makePrompt(sysTurn1), staticCtx, liveCtx, { scopeKey: scopeKw });
+        assert.strictEqual(outKwA[0].content, sysTurn1);
+
+        // Turn B: standalone pre-chat keyword lore (with cache_point) + inline keyword lore inside system[0] + small CBS tick
+        const sysWithInlineKw = `${sysTurn2}\n\n${resolvedKwInline}`;
+        const outKwB = RP.injectTwoTierBlocks(
+            makePrompt(sysWithInlineKw, [{ role: 'system', content: kwStandaloneBody, cache_point: true }]),
+            staticCtx,
+            liveCtx,
+            { scopeKey: scopeKw }
+        );
+        assert.strictEqual(outKwB[0].content, sysTurn1, 'prefixSys[0] stays byte-identical even with inline keyword lore + CBS tick');
+        assert.strictEqual(outKwB[0].cache_point, true, 'cache_point propagated from extracted pre-chat keyword lorebook');
+        const firstAsstKwIdx = outKwB.findIndex(m => m.role === 'assistant' && m.chatId === 'a0');
+        const finalUserKwIdx = outKwB.findIndex(m => m.role === 'user' && m.chatId === 'u2');
+        const standaloneExtractedIdx = outKwB.findIndex(m => String(m.content || '').includes('The Obsidian Vault'));
+        const inlineExtractedIdx = outKwB.findIndex(m => String(m.content || '').includes('old silver locket'));
+        assert.ok(standaloneExtractedIdx > firstAsstKwIdx && standaloneExtractedIdx < finalUserKwIdx,
+            `standalone pre-chat keyword lore moved after chat body and before final user (${standaloneExtractedIdx} between ${firstAsstKwIdx} and ${finalUserKwIdx})`);
+        assert.ok(inlineExtractedIdx > firstAsstKwIdx && inlineExtractedIdx < finalUserKwIdx,
+            `inline keyword lore extracted from system[0] and placed before final user (${inlineExtractedIdx} between ${firstAsstKwIdx} and ${finalUserKwIdx})`);
+        assert.strictEqual(outKwB[standaloneExtractedIdx].cache_point, undefined, 'extracted tail lorebook does not carry stale cache_point');
+
+        // Turn C: keyword lorebooks deactivate -> prefixSys[0] remains byte-identical and extracted lore is gone
+        const outKwC = RP.injectTwoTierBlocks(makePrompt(sysTurn2), staticCtx, liveCtx, { scopeKey: scopeKw });
+        assert.strictEqual(outKwC[0].content, sysTurn1, 'prefixSys[0] remains frozen when keyword lorebooks deactivate');
+        assert.strictEqual(outKwC.findIndex(m => String(m.content || '').includes('The Obsidian Vault')), -1);
+        assert.strictEqual(outKwC.findIndex(m => String(m.content || '').includes('old silver locket')), -1);
+
+        // 5) resetStaticPrefixLock clears prefixFreezeByChat & prefixCacheGuard: false disables guard
+        RP.resetStaticPrefixLock(scopeKw);
+        const outAfterReset = RP.injectTwoTierBlocks(makePrompt(sysTurn2), staticCtx, liveCtx, { scopeKey: scopeKw });
+        assert.strictEqual(outAfterReset[0].content, sysTurn2, 'resetStaticPrefixLock clears prefix freeze baseline');
+
+        await L.Config.update({ memory: { prefixCacheGuard: false } });
+        const sysTurn3 = `${baseHeader}\nTurn: 5 | Mood: Alert | Affection: 48\nInventory: Lantern, Brass Key`;
+        const outDisabled = RP.injectTwoTierBlocks(makePrompt(sysTurn3), staticCtx, liveCtx, { scopeKey: scopeKw });
+        assert.strictEqual(outDisabled[0].content, sysTurn3, 'prefixCacheGuard: false passes prefixSys through unmodified');
+        const liveDisabled = outDisabled.find(m => String(m.content || '').startsWith('[LIBRA Live Context'));
+        assert.ok(liveDisabled && !liveDisabled.content.includes('[Prefix State Updates]'), 'prefixCacheGuard: false emits no [Prefix State Updates]');
+
+        // 6) Anchored [STORY ARCS] episode window: adding EP8 keeps EP2..EP7 intact; block shift preserves favorite EP1
+        const epStore = await L.DbMemoryEngine.loadChatStore('chat-117-arcs', 'chat-117-arcs');
+        const mkEp117 = (seq, fav = false) => ({
+            id: `ep117-${seq}`, seq, origin: 'live', turnIds: [`t117-${seq}`],
+            startTurnIdx: seq, endTurnIdx: seq, timeRange: `2026-11-0${Math.min(9, seq)} 10:00`,
+            favorite: fav,
+            packet: { source: 'llm', s: `EP${seq} 아크 요약 문장입니다.`, loc: '서고', time: '오전', cast: ['세리'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+        });
+        const arcRecs = [];
+        for (let i = 1; i <= 10; i += 1) {
+            arcRecs.push({
+                id: `t117-${i}`, turnIdx: i, origin: 'live', cleanU: `u${i}`, cleanA: `a${i}`,
+                packet: { source: 'llm', s: `T${i} 요약`, loc: '서고', time: '오전', cast: ['세리'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+            });
+        }
+        epStore.recordsById = new Map(arcRecs.map(r => [r.id, r]));
+        epStore.manifest.activeChain = arcRecs.map(r => r.id);
+        epStore.episodesById = new Map([1, 2, 3, 4, 5, 6, 7].map(s => [`ep117-${s}`, mkEp117(s, s === 1)]));
+        const cfgArc = { ...L._internal.CORE_CONFIG, memory: { ...L._internal.CORE_CONFIG.memory, resumMaxRecall: 5, excludeRecentTurns: 0 } };
+        const recArc7 = await L.DbMemoryEngine.buildRecallContext(epStore, [{ role: 'user', content: '다음 질문' }], { cfg: cfgArc, resumMaxRecall: 5, excludeRecentTurns: 0 });
+        epStore.episodesById.set('ep117-8', mkEp117(8, false));
+        const recArc8 = await L.DbMemoryEngine.buildRecallContext(epStore, [{ role: 'user', content: '다음 질문' }], { cfg: cfgArc, resumMaxRecall: 5, excludeRecentTurns: 0 });
+        assert.ok(recArc8.staticBlock.startsWith(recArc7.staticBlock), 'adding EP8 appends without dropping EP2 from [STORY ARCS]');
+        assert.ok(recArc8.staticBlock.includes('[EP2') && recArc8.staticBlock.includes('[EP8'), 'EP2 and EP8 both present during anchored block growth');
+        epStore.episodesById.set('ep117-9', mkEp117(9, false));
+        epStore.episodesById.set('ep117-10', mkEp117(10, false));
+        const recArc10 = await L.DbMemoryEngine.buildRecallContext(epStore, [{ role: 'user', content: '다음 질문' }], { cfg: cfgArc, resumMaxRecall: 5, excludeRecentTurns: 0 });
+        assert.ok(recArc10.staticBlock.includes('[EP1') && recArc10.staticBlock.includes('[EP10') && !recArc10.staticBlock.includes('[EP2'),
+            `anchored block shift drops EP2..EP5 together while preserving favorite EP1:\n${recArc10.staticBlock}`);
+
+        // 7) Static Prefix Lock persists across plugin reload & default TTL is 1800s
+        const host2 = configuredHost();
+        host2.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'u117-1', data: '서고 문을 연다.' },
+            { role: 'char', chatId: 'a117-1', data: '세리가 등불을 든다.' },
+            { role: 'user', chatId: 'u117-2', data: '일지를 펼친다.' }
+        ];
+        const L1 = await bootCore(host2);
+        assert.strictEqual(L1._internal.CORE_CONFIG.memory.contextCutterCacheTtlSec, 1800, 'default cache TTL raised to 1800s');
+        await L1.Memory.syncNow({ forceAll: true, excludeRecentTurns: 0 });
+        const scope2 = await L1.Memory.resolveScope(false);
+        const store2 = await L1.DbMemoryEngine.loadChatStore(scope2.chatKey, scope2.rawScopeId);
+        const firstActiveId = L1.DbMemoryEngine.getActiveRecords(store2)[0]?.id || 't1';
+        store2.episodesById.set('ep-persist-1', {
+            id: 'ep-persist-1', seq: 1, origin: 'live', turnIds: [firstActiveId],
+            startTurnIdx: 1, endTurnIdx: 1, timeRange: '2026-11-08 10:00', favorite: false,
+            packet: { source: 'llm', s: '초기 아크 기록입니다.', loc: '서고', time: '오전', cast: ['세리'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+        });
+        store2.episodesDirty = true;
+        await L1.DbMemoryEngine.saveChatStore(store2, scope2.label);
+
+        const sysReload1 = `${baseHeader}\nTurn: 1 | Mood: Calm`;
+        const sysReload2 = `${baseHeader}\nTurn: 2 | Mood: Tense`;
+        const baseReq2 = [
+            { role: 'system', content: sysReload1 },
+            { role: 'user', memo: 'u117-1', content: '서고 문을 연다.' },
+            { role: 'assistant', memo: 'a117-1', content: '세리가 등불을 든다.' },
+            { role: 'user', memo: 'u117-2', content: '일지를 펼친다.' }
+        ];
+        const beforeReloadOut = await host2.runBeforeRequest(baseReq2, 'model');
+        const staticBefore = beforeReloadOut.find(m => String(m.content || '').startsWith('[LIBRA Static Context'))?.content || '';
+        assert.ok(staticBefore.includes('초기 아크 기록입니다.'), 'initial Static Context locked before reload');
+        await waitFor(() => host2.storageMap.has('libra:core:static-prefix-locks:v1') && host2.storageMap.has('libra:core:prefix-freeze:v1'), 2000, 'static prefix lock & prefix freeze persisted to pluginStorage');
+
+        await host2.unload(CORE_NAME);
+        const L2 = await bootCore(host2);
+        const store2After = await L2.DbMemoryEngine.loadChatStore(scope2.chatKey, scope2.rawScopeId);
+        store2After.episodesById.set('ep-persist-2', {
+            id: 'ep-persist-2', seq: 2, origin: 'live', turnIds: [firstActiveId],
+            startTurnIdx: 1, endTurnIdx: 1, timeRange: '2026-11-08 11:00', favorite: false,
+            packet: { source: 'llm', s: '리로드 후 추가된 새 아크입니다.', loc: '서고', time: '오전', cast: ['세리'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+        });
+        store2After.episodesDirty = true;
+        await L2.DbMemoryEngine.saveChatStore(store2After, scope2.label);
+
+        const baseReq2After = [
+            { role: 'system', content: sysReload2 },
+            { role: 'user', memo: 'u117-1', content: '서고 문을 연다.' },
+            { role: 'assistant', memo: 'a117-1', content: '세리가 등불을 든다.' },
+            { role: 'user', memo: 'u117-2', content: '일지를 펼친다.' }
+        ];
+        const afterReloadOut = await host2.runBeforeRequest(baseReq2After, 'model');
+        const staticAfter = afterReloadOut.find(m => String(m.content || '').startsWith('[LIBRA Static Context'))?.content || '';
+        const liveAfter = afterReloadOut.find(m => String(m.content || '').startsWith('[LIBRA Live Context'))?.content || '';
+        assert.strictEqual(afterReloadOut[0].content, sysReload1, 'prefixFreezeByChat restored across plugin reload');
+        assert.strictEqual(staticAfter, staticBefore, 'Static Prefix Lock restored across plugin reload');
+        assert.ok(liveAfter.includes('[Prefix State Updates]') && liveAfter.includes('Turn: 1 | Mood: Calm -> Turn: 2 | Mood: Tense'),
+            `prefix delta emitted after reload:\n${liveAfter}`);
+        assert.ok(liveAfter.includes('[Archive Updates]') && liveAfter.includes('리로드 후 추가된 새 아크입니다.'),
+            `new episode emitted into [Archive Updates] after reload:\n${liveAfter}`);
+
+        // 8) Zone 2 SSOT sanitization: evicts mid-history role='user' depth lorebook with memo / unmatched text
+        await L.Config.update({ memory: { prefixCacheGuard: true } });
+        const chatIdSet8 = new Set(['c8-u1', 'c8-a1', 'c8-u2', 'c8-a2']);
+        const kwDepthText = "Seryeong's Sexual Profile: completely unmatched or memo-tagged user-role depth lore.";
+        const customDepthText = 'Unmatched user-role depth rule injected by custom module at depth 4.';
+        const buildZone2Msgs = (includeLore) => [
+            { role: 'system', content: baseHeader },
+            { role: 'assistant', content: '첫 인사말입니다.' },
+            { role: 'user', removable: true, memo: 'c8-u1', content: '첫 질문입니다.' },
+            { role: 'assistant', removable: true, memo: 'c8-a1', content: '첫 대답입니다.' },
+            ...(includeLore ? [
+                { role: 'user', memo: 'lorebook', content: kwDepthText },
+                { role: 'user', memo: 'depth_custom', content: customDepthText }
+            ] : []),
+            { role: 'user', removable: true, memo: 'c8-u2', content: '둘째 질문입니다.' },
+            { role: 'assistant', removable: true, memo: 'c8-a2', content: '둘째 대답입니다.' },
+            { role: 'user', content: '방금 입력한 마지막 유저 발화입니다.' }
+        ];
+        const z2Opts = { scopeKey: 'chat-117-z2', chatIdSet: chatIdSet8, lastUserText: '방금 입력한 마지막 유저 발화입니다.' };
+        const z2OutA = RP.injectTwoTierBlocks(buildZone2Msgs(true), staticCtx, liveCtx, z2Opts);
+        // Run a second time with lore still active to ensure neither role='user' lorebook gets falsely hoisted into Zone 1
+        const z2OutA2 = RP.injectTwoTierBlocks(buildZone2Msgs(true), staticCtx, liveCtx, z2Opts);
+        const z2OutB = RP.injectTwoTierBlocks(buildZone2Msgs(false), staticCtx, liveCtx, z2Opts);
+
+        const a2IdxA = z2OutA2.findIndex(m => m.memo === 'c8-a2');
+        const finalUIdxA = z2OutA2.findIndex(m => m.content === '방금 입력한 마지막 유저 발화입니다.');
+        const kwIdxA = z2OutA2.findIndex(m => m.content === kwDepthText);
+        const customIdxA = z2OutA2.findIndex(m => m.content === customDepthText);
+        assert.ok(kwIdxA > a2IdxA && kwIdxA < finalUIdxA && z2OutA2[kwIdxA].role === 'system',
+            `memo-tagged role=user lorebook evicted from Zone 2 to tail before final user (${kwIdxA} between ${a2IdxA} and ${finalUIdxA})`);
+        assert.ok(customIdxA > a2IdxA && customIdxA < finalUIdxA && z2OutA2[customIdxA].role === 'system',
+            `unmatched role=user depth message evicted from Zone 2 to tail before final user (${customIdxA} between ${a2IdxA} and ${finalUIdxA})`);
+        assert.ok(z2OutA.findIndex(m => m.content === kwDepthText) > z2OutA.findIndex(m => m.memo === 'c8-a2'));
+
+        const a2IdxB = z2OutB.findIndex(m => m.memo === 'c8-a2');
+        assert.strictEqual(a2IdxB, a2IdxA, 'Zone 1 + Zone 2 indices stay identical when mid-history depth lore deactivates');
+        for (let i = 0; i <= a2IdxA; i += 1) {
+            assert.strictEqual(z2OutB[i].role, z2OutA2[i].role, `Zone 1+2 #${i} role byte-identical`);
+            assert.strictEqual(z2OutB[i].content, z2OutA2[i].content, `Zone 1+2 #${i} content byte-identical`);
+        }
+
+        // 9) Turn-Anchor Ledger: large keyword lorebook & post-chat rule pin at first-seen turn, replay without shift,
+        //    emit [Lorebook State Updates] on deactivation, handle volatility & rewind, persist across reload, and honor reset/off
+        await L.Config.update({ memory: { prefixCacheGuard: true } });
+        const taStorageMap = new Map();
+        const makeTaHost = () => {
+            const h = configuredHost();
+            h.storageMap = taStorageMap;
+            h.dbState = {
+                ...(h.dbState || {}),
+                chats: [[{
+                    id: 'chat-117-ta',
+                    note: '',
+                    message: [
+                        { role: 'char', data: '첫 인사말입니다.', chatId: 'ta-a0' },
+                        { role: 'user', data: '첫 질문입니다.', chatId: 'ta-u1' },
+                        { role: 'char', data: '첫 대답입니다.', chatId: 'ta-a1' },
+                        { role: 'user', data: '세령의 방을 살핀다.', chatId: 'ta-u2' },
+                        { role: 'char', data: '책상 위 일기장이 보였다.', chatId: 'ta-a2' },
+                        { role: 'user', data: '창문을 연다.', chatId: 'ta-u3' },
+                        { role: 'char', data: '차가운 바람이 불어왔다.', chatId: 'ta-a3' },
+                        { role: 'user', data: '서랍을 확인한다.', chatId: 'ta-u4' }
+                    ]
+                }]]
+            };
+            return h;
+        };
+        const hostTA1 = makeTaHost();
+        const LTA1 = await bootCore(hostTA1);
+        const RPTA1 = LTA1._internal.RequestPipeline;
+        const taKeywordLore = (`> [Seryeong Night Archive]\n` + 'Archived detail about the rooftop conservatory and midnight curfew rules. '.repeat(6)).trim();
+        const taPostRule = (`[Post-Chat Continuity Guidance]\n` + 'Maintain calm nocturnal pacing, sensory acoustics, and consistent prop locations. '.repeat(6)).trim();
+        const taVolatileRule = (ver) => (`[Dynamic Mood Tracker]\nRule line version ${ver}. ` + 'Standard guidance filler text. '.repeat(12)).trim();
+        assert.ok(taKeywordLore.length >= 300 && taPostRule.length >= 300 && taVolatileRule('v1').length >= 300);
+
+        RPTA1.setActiveLorebookSnippets([
+            { comment: 'Seryeong Night Archive', alwaysActive: false, enabled: true, content: taKeywordLore }
+        ]);
+        const taChatIds = new Set(['ta-u1', 'ta-a1', 'ta-u2', 'ta-a2', 'ta-u3', 'ta-a3', 'ta-u4']);
+        const taOpts = { scopeKey: 'chat-117-ta', chatIdSet: taChatIds };
+        const buildTaPrompt = (maxTurn, { includeLore = true, includeRule = true, volatileVer = '' } = {}) => {
+            const msgs = [
+                { role: 'system', content: baseHeader },
+                { role: 'assistant', content: '첫 인사말입니다.' },
+                { role: 'user', removable: true, memo: 'ta-u1', content: '첫 질문입니다.' },
+                { role: 'assistant', removable: true, memo: 'ta-a1', content: '첫 대답입니다.' }
+            ];
+            if (maxTurn >= 2) {
+                msgs.push({ role: 'user', removable: true, memo: 'ta-u2', content: '세령의 방을 살핀다.' });
+                if (maxTurn >= 3) msgs.push({ role: 'assistant', removable: true, memo: 'ta-a2', content: '책상 위 일기장이 보였다.' });
+            }
+            if (maxTurn >= 3) {
+                msgs.push({ role: 'user', removable: true, memo: 'ta-u3', content: '창문을 연다.' });
+                if (maxTurn >= 4) msgs.push({ role: 'assistant', removable: true, memo: 'ta-a3', content: '차가운 바람이 불어왔다.' });
+            }
+            if (maxTurn >= 4) {
+                msgs.push({ role: 'user', removable: true, memo: 'ta-u4', content: '서랍을 확인한다.' });
+            }
+            const preFinalIdx = msgs.length - 1;
+            const injected = [];
+            if (includeLore) injected.push({ role: 'system', content: taKeywordLore });
+            if (volatileVer) injected.push({ role: 'system', content: taVolatileRule(volatileVer) });
+            if (injected.length) msgs.splice(preFinalIdx, 0, ...injected);
+            if (includeRule) msgs.push({ role: 'system', content: taPostRule });
+            return msgs;
+        };
+
+        // Turn 1 (u2 is final): both taKeywordLore & taPostRule pin at ta-u2
+        const taOut1 = RPTA1.injectTwoTierBlocks(buildTaPrompt(2), staticCtx, liveCtx, taOpts);
+        const taLoreIdx1 = taOut1.findIndex(m => m.content === taKeywordLore);
+        const taRuleIdx1 = taOut1.findIndex(m => m.content === taPostRule);
+        const taU2Idx1 = taOut1.findIndex(m => m.memo === 'ta-u2');
+        assert.ok(taLoreIdx1 > 0 && taLoreIdx1 < taU2Idx1 && taRuleIdx1 > 0 && taRuleIdx1 < taU2Idx1,
+            `T1 pins both lorebook (${taLoreIdx1}) and rule (${taRuleIdx1}) before ta-u2 (${taU2Idx1})`);
+
+        // Turn 2 (u3 is final): both replay at exact T1 indices before ta-u2, single copy each, prefix identical through both
+        const taOut2 = RPTA1.injectTwoTierBlocks(buildTaPrompt(3, { volatileVer: 'v1' }), staticCtx, liveCtx, taOpts);
+        assert.strictEqual(taOut2.findIndex(m => m.content === taKeywordLore), taLoreIdx1, 'T2 lorebook replays at exact T1 index');
+        assert.strictEqual(taOut2.findIndex(m => m.content === taPostRule), taRuleIdx1, 'T2 post-rule replays at exact T1 index');
+        assert.strictEqual(taOut2.filter(m => m.content === taKeywordLore).length, 1, 'T2 lorebook deduped');
+        assert.strictEqual(taOut2.filter(m => m.content === taPostRule).length, 1, 'T2 post-rule deduped');
+        const taPrefixEnd1 = Math.max(taLoreIdx1, taRuleIdx1);
+        for (let i = 0; i <= taPrefixEnd1; i += 1) {
+            assert.strictEqual(taOut2[i].role, taOut1[i].role, `TA T2 prefix #${i} role identical`);
+            assert.strictEqual(taOut2[i].content, taOut1[i].content, `TA T2 prefix #${i} content identical`);
+        }
+
+        // Turn 3 (lorebook deactivates, volatile mutates to v2 -> 1st mutation stays tail while pinned v1 stays untouched;
+        // Turn 4 mutates to v3 -> marks slot volatile)
+        const taOut3 = RPTA1.injectTwoTierBlocks(buildTaPrompt(4, { includeLore: false, includeRule: true, volatileVer: 'v2' }), staticCtx, liveCtx, taOpts);
+        assert.strictEqual(taOut3.findIndex(m => m.content === taKeywordLore), taLoreIdx1, 'T3 deactivated lorebook stays pinned at T1 index');
+        const taA2Idx3 = taOut3.findIndex(m => m.memo === 'ta-a2');
+        for (let i = 0; i <= taA2Idx3; i += 1) {
+            assert.strictEqual(taOut3[i].role, taOut2[i].role, `TA T3 prefix #${i} role identical through ta-a2`);
+            assert.strictEqual(taOut3[i].content, taOut2[i].content, `TA T3 prefix #${i} content identical through ta-a2`);
+        }
+        const taLive3 = taOut3.find(m => String(m.content || '').startsWith('[LIBRA Live Context'));
+        assert.ok(taLive3 && taLive3.content.includes('[Lorebook State Updates]') && taLive3.content.includes('Seryeong Night Archive'),
+            `T3 emits [Lorebook State Updates] notice:\n${taLive3?.content}`);
+        const taU3Idx3 = taOut3.findIndex(m => m.memo === 'ta-u3');
+        const taV1Idx3 = taOut3.findIndex(m => m.content === taVolatileRule('v1'));
+        const taV2Idx3 = taOut3.findIndex(m => m.content === taVolatileRule('v2'));
+        assert.ok(taV1Idx3 > taA2Idx3 && taV1Idx3 < taU3Idx3, 'pinned v1 stays untouched at ta-u3 anchor');
+        assert.ok(taV2Idx3 > taU3Idx3 && taV2Idx3 < taOut3.findIndex(m => m.memo === 'ta-u4'), 'mutated v2 routed to tail');
+
+        // Persist across plugin reload (ta-u2, ta-u3 anchored entries survive reboot)
+        await RPTA1.persistTurnAnchorLedger?.();
+        const hostTA2 = makeTaHost();
+        const LTA2 = await bootCore(hostTA2);
+        const RPTA2 = LTA2._internal.RequestPipeline;
+        await RPTA2.ensureTurnAnchorLedgerLoaded?.();
+        RPTA2.setActiveLorebookSnippets([
+            { comment: 'Seryeong Night Archive', alwaysActive: false, enabled: true, content: taKeywordLore }
+        ]);
+        const taOutReload = RPTA2.injectTwoTierBlocks(buildTaPrompt(4, { includeLore: true, includeRule: true, volatileVer: 'v3' }), staticCtx, liveCtx, taOpts);
+        assert.strictEqual(taOutReload.findIndex(m => m.content === taKeywordLore), taLoreIdx1, 'Reloaded Turn-Anchor Ledger replays pinned lorebook at exact T1 index');
+        assert.strictEqual(taOutReload.findIndex(m => m.content === taPostRule), taRuleIdx1, 'Reloaded Turn-Anchor Ledger replays pinned rule at exact T1 index');
+
+        // Rewind cleanup: dropping ta-u2 from chat evicts its anchored entries cleanly
+        const rewindMsgs = [
+            { role: 'system', content: baseHeader },
+            { role: 'assistant', content: '첫 인사말입니다.' },
+            { role: 'user', removable: true, memo: 'ta-u1', content: '첫 질문입니다.' },
+            { role: 'assistant', removable: true, memo: 'ta-a1', content: '첫 대답입니다.' },
+            { role: 'user', removable: true, memo: 'ta-u2-alt', content: '완전히 다른 분기 질문입니다.' }
+        ];
+        const rewindOut = RPTA2.injectTwoTierBlocks(rewindMsgs, staticCtx, liveCtx, taOpts);
+        assert.strictEqual(rewindOut.findIndex(m => m.content === taKeywordLore), -1, 'Rewind evicts vanished ta-u2 lorebook anchor');
+        assert.strictEqual(rewindOut.findIndex(m => m.content === taPostRule), -1, 'Rewind evicts vanished ta-u2 rule anchor');
+
+        // prefixCacheGuard: false disables turn-anchoring; resetStaticPrefixLock clears turnAnchorLedgerByChat
+        RPTA2.injectTwoTierBlocks(buildTaPrompt(2), staticCtx, liveCtx, taOpts);
+        await LTA2.Config.update({ memory: { prefixCacheGuard: false } });
+        const taOffOut = RPTA2.injectTwoTierBlocks(buildTaPrompt(3, { includeLore: true, includeRule: false }), staticCtx, liveCtx, taOpts);
+        assert.ok(taOffOut.findIndex(m => m.content === taKeywordLore) > taOffOut.findIndex(m => m.memo === 'ta-a2'),
+            'prefixCacheGuard: false disables turn-anchor replay');
+        await LTA2.Config.update({ memory: { prefixCacheGuard: true } });
+        RPTA2.resetStaticPrefixLock('chat-117-ta');
+        const taAfterReset = RPTA2.injectTwoTierBlocks(buildTaPrompt(3, { includeLore: false, includeRule: false }), staticCtx, liveCtx, taOpts);
+        assert.strictEqual(taAfterReset.findIndex(m => m.content === taKeywordLore), -1, 'resetStaticPrefixLock clears turnAnchorLedgerByChat');
+
+        // 10) Large static rule block mentioning <statusdata> / Currently: pins immediately while short <sr-status>/now: trailer stays tail;
+        //     80-299 char small static block waits for a 2nd distinct turn (not same-turn reroll) before pinning
+        const smallOpts = { scopeKey: 'chat-117-ta-small', chatIdSet: taChatIds };
+        const largeStatusRule = (`[Status Tag Documentation]\nCurrently: keep narrative prose grounded before emitting <statusdata> HUD fields at the end. ` + 'Static formatting rule detail line. '.repeat(7)).trim();
+        const shortDynTrailer = '[Live Status Trailer]\nCurrently: rainy balcony scene.\n<sr-status time="15:00" />';
+        const smallStaticRule = '[Concise Style Reminder]\nUse sensory verbs, keep dialogue natural, and avoid repetitive stage directions across paragraphs.';
+        assert.ok(largeStatusRule.length >= 300 && shortDynTrailer.length < 300 && smallStaticRule.length >= 80 && smallStaticRule.length < 200);
+        const withSmallExtras = (maxTurn) => {
+            const base = buildTaPrompt(maxTurn, { includeLore: false, includeRule: false });
+            base.splice(base.length - 1, 0,
+                { role: 'system', content: largeStatusRule },
+                { role: 'system', content: shortDynTrailer },
+                { role: 'system', content: smallStaticRule }
+            );
+            return base;
+        };
+        const smOut1 = RPTA2.injectTwoTierBlocks(withSmallExtras(2), staticCtx, liveCtx, smallOpts);
+        const smReroll = RPTA2.injectTwoTierBlocks(withSmallExtras(2), staticCtx, liveCtx, smallOpts);
+        const docIdx1 = smOut1.findIndex(m => m.content === largeStatusRule);
+        const u2IdxSm1 = smOut1.findIndex(m => m.memo === 'ta-u2');
+        assert.ok(docIdx1 > 0 && docIdx1 < u2IdxSm1, `large static rule mentioning <statusdata>/Currently: pins on Turn 1 (${docIdx1} < ${u2IdxSm1})`);
+        assert.strictEqual(smReroll.findIndex(m => m.content === largeStatusRule), docIdx1, 'same-turn reroll keeps pinned rule at same index');
+
+        // Turn 2 (ta-u3): smallStaticRule promotes on 2nd distinct turn; shortDynTrailer never promotes
+        const smOut2 = RPTA2.injectTwoTierBlocks(withSmallExtras(3), staticCtx, liveCtx, smallOpts);
+        assert.strictEqual(smOut2.findIndex(m => m.content === largeStatusRule), docIdx1, 'Turn 2 replays large static rule at Turn 1 index');
+        const smallIdx2 = smOut2.findIndex(m => m.content === smallStaticRule);
+        const u3IdxSm2 = smOut2.findIndex(m => m.memo === 'ta-u3');
+        assert.ok(smallIdx2 > smOut2.findIndex(m => m.memo === 'ta-a2') && smallIdx2 < u3IdxSm2,
+            `80-299 char static rule promotes on Turn 2 before ta-u3 (${smallIdx2} < ${u3IdxSm2})`);
+        assert.ok(smOut2.findIndex(m => m.content === shortDynTrailer) > smOut2.findIndex(m => m.memo === 'ta-a2')
+            && smOut2.findIndex(m => m.content === shortDynTrailer) < u3IdxSm2,
+            'short <300 char trailer with <sr-status>/Currently: stays at tail on Turn 2');
+
+        // Turn 3 (ta-u4): smallStaticRule stays pinned at exact Turn 2 index (does not shift after ta-a3), shortDynTrailer shifts to tail
+        const smOut3 = RPTA2.injectTwoTierBlocks(withSmallExtras(4), staticCtx, liveCtx, smallOpts);
+        assert.strictEqual(smOut3.findIndex(m => m.content === smallStaticRule), smallIdx2, 'Turn 3 replays promoted small static rule at Turn 2 index without shift');
+        assert.ok(smOut3.findIndex(m => m.content === shortDynTrailer) > smOut3.findIndex(m => m.memo === 'ta-a3'),
+            'short dynamic trailer continues floating at tail on Turn 3');
+
+        // 11) contextCutterMaxTokens default 80000 + budgetUpgradedV3 migration + seenTailByHash reload persistence
+        assert.strictEqual(L._internal.CORE_CONFIG.memory.contextCutterMaxTokens, 80000, 'default contextCutterMaxTokens is 80000');
+
+        const legacyCutHost = configuredHost();
+        legacyCutHost.storageMap.set('LIBRA_Core_Config_v4', JSON.stringify({
+            useLLM: true,
+            memory: { enabled: true, contextCutterMaxTokens: 40000 },
+            setup: { completed: true, budgetUpgradedV1: true, budgetUpgradedV2: true }
+        }));
+        const LLegacyCut = await bootCore(legacyCutHost);
+        assert.strictEqual(LLegacyCut._internal.CORE_CONFIG.memory.contextCutterMaxTokens, 80000, 'legacy 40000 auto-upgrades to 80000 via budgetUpgradedV3');
+        assert.strictEqual(LLegacyCut._internal.CORE_CONFIG.setup.budgetUpgradedV3, true, 'budgetUpgradedV3 marked true after upgrade');
+
+        const customCutHost = configuredHost();
+        customCutHost.storageMap.set('LIBRA_Core_Config_v4', JSON.stringify({
+            useLLM: true,
+            memory: { enabled: true, contextCutterMaxTokens: 55000 },
+            setup: { completed: true, budgetUpgradedV1: true, budgetUpgradedV2: true }
+        }));
+        const LCustomCut = await bootCore(customCutHost);
+        assert.strictEqual(LCustomCut._internal.CORE_CONFIG.memory.contextCutterMaxTokens, 55000, 'custom non-40000 contextCutterMaxTokens preserved');
+
+        const optedCutHost = configuredHost();
+        optedCutHost.storageMap.set('LIBRA_Core_Config_v4', JSON.stringify({
+            useLLM: true,
+            memory: { enabled: true, contextCutterMaxTokens: 40000 },
+            setup: { completed: true, budgetUpgradedV1: true, budgetUpgradedV2: true, budgetUpgradedV3: true }
+        }));
+        const LOptedCut = await bootCore(optedCutHost);
+        assert.strictEqual(LOptedCut._internal.CORE_CONFIG.memory.contextCutterMaxTokens, 40000, 'explicit 40000 preserved when budgetUpgradedV3 is already true');
+
+        // seenTailByHash reload persistence with empty entries array
+        const seenStorageMap = new Map();
+        const mkSeenHost = () => {
+            const h = configuredHost();
+            h.storageMap = seenStorageMap;
+            return h;
+        };
+        const smallSeenOnly = '[Reload Small Rule]\nKeep ambient environmental descriptions tactile and grounded across scenes without repeating recent adjectives.';
+        const seenOpts = { scopeKey: 'chat-117-seen-reload', chatIdSet: taChatIds };
+        const buildSeenOnlyPrompt = (maxTurn) => {
+            const base = buildTaPrompt(maxTurn, { includeLore: false, includeRule: false });
+            base.splice(base.length - 1, 0, { role: 'system', content: smallSeenOnly });
+            return base;
+        };
+        const hSeen1 = mkSeenHost();
+        const LSeen1 = await bootCore(hSeen1);
+        const RPSeen1 = LSeen1._internal.RequestPipeline;
+        const sOut1 = RPSeen1.injectTwoTierBlocks(buildSeenOnlyPrompt(2), staticCtx, liveCtx, seenOpts);
+        assert.ok(sOut1.findIndex(m => m.content === smallSeenOnly) < sOut1.findIndex(m => m.memo === 'ta-u2'));
+        await RPSeen1.persistTurnAnchorLedger();
+
+        const hSeen2 = mkSeenHost();
+        const LSeen2 = await bootCore(hSeen2);
+        const RPSeen2 = LSeen2._internal.RequestPipeline;
+        await RPSeen2.ensureTurnAnchorLedgerLoaded();
+        const sOut2 = RPSeen2.injectTwoTierBlocks(buildSeenOnlyPrompt(3), staticCtx, liveCtx, seenOpts);
+        const sIdx2 = sOut2.findIndex(m => m.content === smallSeenOnly);
+        const sOut3 = RPSeen2.injectTwoTierBlocks(buildSeenOnlyPrompt(4), staticCtx, liveCtx, seenOpts);
+        assert.strictEqual(sOut3.findIndex(m => m.content === smallSeenOnly), sIdx2,
+            'seenTailByHash persisted across reload with empty entries promotes small block on Turn 2 and pins at exact index on Turn 3');
+
+        assert.strictEqual(hostTA1.errors.length, 0, JSON.stringify(hostTA1.errors.slice(0, 3)));
+        assert.strictEqual(hostTA2.errors.length, 0, JSON.stringify(hostTA2.errors.slice(0, 3)));
+
+        assert.strictEqual(host2.errors.length, 0, JSON.stringify(host2.errors.slice(0, 3)));
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('118. Multi-dimensional character anti-one-pattern: Entity Core innerTension/stale expiry/de-caricatured Body Behavior/stagnation readings & Story Author/Director role-inversion guard + variety alert', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(STORY);
+        await waitFor(() => ['libra.entity.core', 'libra.story.author'].every(id => linkedIds(host).includes(id)), 6000, 'entity & story author linked');
+
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        await kernelOf(host).updateSettings('libra.story.author', { planInterval: 1, useAI: true });
+        await saApi.whenIdle(10000);
+
+        const scope = await L.Memory.resolveScope(false);
+        const chatKey = String(scope?.rawScopeId || 'chat-main-01');
+        const store = await L.DbMemoryEngine.loadChatStore(scope.chatKey, chatKey);
+
+        // 1) Entity Core: innerTension parsed + rendered, stale unpinned psyche/persona/goals expired (>16/>20 turns) while pinned preserved,
+        //    de-caricatured Body Behavior, and 3-turn reaction/motif stagnation readings
+        const staleGoalsTurn = {
+            id: 't118-1',
+            turnIdx: 1,
+            origin: 'live',
+            rawU: '홍대 케이크 약속 어떡해?',
+            rawA: '세령은 무표정한 얼굴로 "오늘 여섯 시 케이크는 혼자 찾을게요."라고 말하고 담요 끝을 잡았다. 문틈으로 센서등 빛이 들어왔고 손목에 찬 공기가 스쳤다.',
+            cleanU: '홍대 케이크 약속 어떡해?',
+            cleanA: '세령은 무표정한 얼굴로 "오늘 여섯 시 케이크는 혼자 찾을게요."라고 말하고 담요 끝을 잡았다. 문틈으로 센서등 빛이 들어왔고 손목에 찬 공기가 스쳤다.',
+            packet: {
+                s: 'T1에서 세령이 케이크와 홍대 외출을 취소했다.',
+                loc: '1302호 거실',
+                cast: ['유세령'],
+                axes: {
+                    E: [
+                        { key: '유세령.성별', text: '여성' },
+                        { key: '유세령.목표', text: '18:00 케이크를 혼자 수령하기' }
+                    ]
+                },
+                resolved: []
+            }
+        };
+        const mkStagnantTurn = (idx) => {
+            const text = `세령은 무표정한 얼굴로 입을 다물었다. 목이 잠겼다. "조건이 바뀐 거잖아요. 대신 순서를 바꾸죠. 그러면 벗을게요." 문틈으로 복도 센서등 빛이 타일 위로 흔들렸고, 손목의 붉은 띠가 벽지에 스쳤다.`;
+            return {
+                id: `t118-${idx}`,
+                turnIdx: idx,
+                origin: 'live',
+                rawU: `유저 압박 ${idx}`,
+                rawA: text,
+                cleanU: `유저 압박 ${idx}`,
+                cleanA: text,
+                packet: {
+                    s: `T${idx}에서 세령이 문틈 센서등을 의식하며 조건 협상을 반복했다.`,
+                    loc: '1302호 거실',
+                    cast: ['유세령'],
+                    axes: {
+                        E: [
+                            { key: '유세령.성별', text: '여성' },
+                            { key: '유세령.목표', text: idx === 23 ? '문밖 인기척의 정체 확인하기' : '버티기' }
+                        ]
+                    },
+                    resolved: []
+                }
+            };
+        };
+        const turns118 = [staleGoalsTurn, mkStagnantTurn(21), mkStagnantTurn(22), mkStagnantTurn(23)];
+        store.recordsById = new Map(turns118.map(t => [t.id, t]));
+        store.manifest.chunkIds = [0];
+        store.manifest.recordToChunk = Object.fromEntries(turns118.map(t => [t.id, 0]));
+        store.manifest.activeChain = turns118.map(t => t.id);
+        store.manifest.lastSceneHead = { id: 't118-23', turnIdx: 23, s: turns118[3].packet.s, loc: '1302호 거실', time: '22:54', cast: ['유세령'] };
+        await L.DbMemoryEngine.saveChatStore(store, scope.label);
+
+        await ecApi.analyzeTurnNow({ scopeId: chatKey, turn: staleGoalsTurn });
+        const prevReply = host.llmReply;
+        host.llmReply = (sys, body) => {
+            if (String(sys || '').includes('LIBRA Entity Core')) {
+                return JSON.stringify({
+                    entities: [{
+                        name: '유세령',
+                        gender: 'female',
+                        coreMind: '자기 경계와 자존심을 스스로 결정하려는 성향',
+                        selfNarrative: '쉽게 흔들리지 않으려 하지만 내면은 계속 균열이 난다',
+                        psyche: '초기 정적 심리 (T1 화석)',
+                        persona: '담요 끝을 쥔 초기 가면 (T1 화석)',
+                        innerTension: '차갑게 거리를 재는 계산과 한 달 버팀 끝에 터질 듯한 날 선 조소 사이의 균열',
+                        goals: ['오래된 T1 케이크 목표'],
+                        continuityLocks: [],
+                        voice: '짧고 직설적이며 때로 비꼬는 말투'
+                    }]
+                });
+            }
+            if (String((body?.messages || []).map(m => m?.content || '').join('\n')).includes('[STAGE: LIBRA Story Author]')) {
+                return JSON.stringify({
+                    currentArc: '교착', narrativeGoal: '대응 전환', scenePhase: 'escalation',
+                    activeTensions: ['문밖 인기척'], primaryTension: '협상 교착', openQuestions: ['문밖 존재'],
+                    payoffCandidates: ['문밖 소리'], recommendedBeatType: 'confrontation',
+                    nextBeats: ['유세령이 예상 밖의 반응을 보인다'], beatReason: '변주', escalationDelta: 1,
+                    guardrails: ['유세령의 감정을 대신 결정하지 않는다', '푸딩의 동선만 조정하고 선택을 존중한다'],
+                    doNotResolveYet: [], relationStateSignals: [], environmentPressures: [],
+                    focusCharacters: ['유세령'], recentDecisions: [], userIntentAlignment: '진행'
+                });
+            }
+            if (String((body?.messages || []).map(m => m?.content || '').join('\n')).includes('[STAGE: LIBRA Director]')) {
+                return JSON.stringify({
+                    sceneMandate: '세령이 틀에 박힌 협상 대신 날 선 변주를 보인다', executionMode: 'forceful',
+                    beatTypeToExecute: 'confrontation', requiredOutcomes: ['세령이 새 수를 던진다'],
+                    forbiddenMoves: [
+                        '세령의 동의·감정·신체 반응을 대신 결정하거나 서술하지 않는다',
+                        '푸딩의 감정을 대신 결정하지 않는다'
+                    ],
+                    emphasis: [],
+                    stagingInstructions: [
+                        '세령의 위치는 현관 쪽을 향해 서 있는 것으로 고정하고, 그 앞을 막거나 지나가는 푸딩의 동선만 조정한다.',
+                        '찬 공기가 문틈으로 계속 들어오는 감각을 반복 모티프로 쓴다.',
+                        '세령이 문고리 옆 벽에서 한 발 비켜서며 무게중심을 바꾼다.'
+                    ],
+                    dialogueInstructions: [],
+                    pacingInstructions: [
+                        '두드림 → 푸딩의 경직 → 푸딩의 비트는 발언 → 푸딩의 다음 행동으로 닫는다.',
+                        '세령의 짧은 비꼼 뒤 침묵을 둔다.'
+                    ],
+                    continuityLocks: [], authorPlanInputs: [], targetPacing: 'varied', pressureLevel: 'high',
+                    focusCharacters: ['유세령'], endingRequirement: '여운을 남긴다'
+                });
+            }
+            return prevReply ? prevReply(sys, body) : null;
+        };
+
+        // Run Entity Core AI profile at T1, then advance 3 consecutive stagnant turns (T21, T22, T23)
+        await ecApi.analyze(chatKey);
+        for (const t of [mkStagnantTurn(21), mkStagnantTurn(22), mkStagnantTurn(23)]) {
+            await ecApi.analyzeTurnNow({ scopeId: chatKey, turn: t });
+        }
+        await ecApi.setGauge(chatKey, 'body', '유세령', { symptoms: ['통증'] });
+        const pvBeforePin = plain(await ecApi.previewPrompt(chatKey, '유세령을 본다'));
+        assert.ok(!pvBeforePin.live.includes('초기 정적 심리 (T1 화석)'), `stale unpinned psyche expired at T23:\n${pvBeforePin.live}`);
+        assert.ok(!pvBeforePin.live.includes('담요 끝을 쥔 초기 가면 (T1 화석)'), `stale unpinned persona expired at T23:\n${pvBeforePin.live}`);
+        assert.ok(!pvBeforePin.live.includes('18:00 케이크를 혼자 수령하기'), `stale >20-turn goal expired:\n${pvBeforePin.live}`);
+        assert.ok(pvBeforePin.live.includes('문밖 인기척의 정체 확인하기'), 'fresh T23 goal preserved');
+
+        const bodyBehLine = pvBeforePin.live.split('\n').find(l => l.startsWith('Body Behavior [ACTIVE]:')) || '';
+        assert.ok(bodyBehLine.includes('Body Behavior [ACTIVE]:') && bodyBehLine.includes('통증·불편'), `Body Behavior rendered: ${bodyBehLine}`);
+        assert.ok(!bodyBehLine.includes('냉정·계산형') && bodyBehLine.includes('단일 표정·고정 자세 반복 금지'),
+            `Body Behavior avoids rigid 냉정·계산형 box and bans repeated frozen expression: ${bodyBehLine}`);
+
+        assert.ok(pvBeforePin.readingsLive.includes('반응 원패턴 고착 감지'), `Readings detects 3-turn coping stagnation:\n${pvBeforePin.readingsLive}`);
+        assert.ok(pvBeforePin.readingsLive.includes('반복 모티프 고착 감지'), `Readings detects 3-turn motif stagnation:\n${pvBeforePin.readingsLive}`);
+
+        // Fresh AI profile at T23 emits Inner Tension
+        await ecApi.analyze(chatKey);
+        const pvFresh = plain(await ecApi.previewPrompt(chatKey, '유세령을 본다'));
+        assert.ok(pvFresh.live.includes('Inner Tension: 차갑게 거리를 재는 계산과'), `Inner Tension rendered when profile is fresh:\n${pvFresh.live}`);
+
+        // 2) Story Author & Director: role-inversion guard, modifier-padded user scripting guard, motif-repeat guard, & variety alert
+        const cleanPlan = saApi.sanitizePlanForNpcOnly({
+            currentArc: '교착',
+            narrativeGoal: '전환',
+            focusCharacters: ['유세령'],
+            guardrails: [
+                '세령의 동의·감정·신체 반응을 대신 결정하거나 서술하지 않는다',
+                '푸딩의 동의와 감정은 대신 결정하지 않는다'
+            ],
+            nextBeats: ['유세령이 조건 대신 역공을 건넨다']
+        }, '푸딩', 'ko');
+        assert.strictEqual(cleanPlan.guardrails.length, 1, `NPC-agency inversion removed from guardrails while user guardrail kept: ${JSON.stringify(cleanPlan.guardrails)}`);
+        assert.ok(cleanPlan.guardrails[0].includes('푸딩의'), 'legitimate user guardrail preserved');
+
+        const cleanDir = saApi.sanitizeDirectiveForNpcOnly({
+            focusCharacters: ['유세령'],
+            forbiddenMoves: [
+                '세령의 동의·감정·신체 반응을 대신 결정하거나 서술하지 않는다',
+                '푸딩의 감정을 대신 결정하지 않는다'
+            ],
+            stagingInstructions: [
+                '현관 쪽을 향해 서 있는 것으로 고정하고, 그 앞을 막거나 지나가는 푸딩의 동선만 조정한다.',
+                '찬 공기가 문틈으로 계속 들어오는 감각을 반복 모티프로 쓴다.',
+                '세령이 벽에서 한 발 비켜서며 자세를 푼다.'
+            ],
+            pacingInstructions: [
+                '두드림 → 푸딩의 경직 → 푸딩의 비트는 발언 → 푸딩의 다음 행동으로 닫는다.',
+                '세령의 짧은 비꼼 뒤 정적을 남긴다.'
+            ]
+        }, '푸딩', 'ko');
+        assert.deepStrictEqual(cleanDir.forbiddenMoves, ['푸딩의 감정을 대신 결정하지 않는다'], `Director forbiddenMoves strips NPC inversion: ${JSON.stringify(cleanDir.forbiddenMoves)}`);
+        assert.deepStrictEqual(cleanDir.stagingInstructions, ['세령이 벽에서 한 발 비켜서며 자세를 푼다.'], `Director staging strips frozen pose & motif repeat: ${JSON.stringify(cleanDir.stagingInstructions)}`);
+        assert.deepStrictEqual(cleanDir.pacingInstructions, ['세령의 짧은 비꼼 뒤 정적을 남긴다.'], `Director pacing strips modifier-padded user scripting: ${JSON.stringify(cleanDir.pacingInstructions)}`);
+
+        // Verify replan/buildSharedStoryContext emits Reaction & Motif Variety Alert on 3 stagnant turns
+        const captured118 = [];
+        const baseReply118 = host.llmReply;
+        host.llmReply = (sys, body) => {
+            const usr = String((body?.messages || []).filter(m => m?.role !== 'system').map(m => m?.content || '').join('\n'));
+            if (usr.includes('[STAGE: LIBRA Story Author]') || usr.includes('[STAGE: LIBRA Director]')) captured118.push(usr);
+            return baseReply118(sys, body);
+        };
+        await saApi.replan(chatKey);
+        assert.ok(captured118.some(u => u.includes('Reaction & Motif Variety Alert (ANTI-ONE-PATTERN)')),
+            `Planner/Director prompt receives Variety Alert on 3-turn stagnation:\n${captured118[0]?.slice(-600)}`);
+
+        host.llmReply = prevReply;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('119. Sub-plugin startup permissions: all extensions request declared RisuAI permissions upfront, persist denials across reload, and support Hub bulk re-request', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const plugins = [
+            [JOURNAL, 'libra.chat.journal', 'libra_chat_journal', ['db', 'dbWrite', 'replacer']],
+            [WRITER, 'libra.input.writer', 'libra_input_writer', ['db', 'sendChat']],
+            [GUARD, 'libra.output.guard', 'libra_output_guard', ['db', 'replacer']],
+            [THEME, 'libra.theme.studio', 'libra_theme_studio', ['db', 'mainDom', 'sendChat', 'inlay']],
+            [ENTITY, 'libra.entity.core', 'libra_entity_core', ['db']],
+            [STORY, 'libra.story.author', 'libra_story_author_core', ['db']],
+            [PERSONA, 'libra.persona.linker', 'libra_persona_linker', ['db']],
+            [VOICE, 'libra.voice.director', 'libra_voice_director', ['db']],
+            [OOC, 'libra.ooc.assistant', 'libra_ooc_assistant', []],
+            [WORLD, 'libra.world.core', 'libra_world_core', []]
+        ];
+        for (const [file] of plugins) host.install(file);
+        await waitFor(() => plugins.every(([, id]) => linkedIds(host).includes(id)), 8000, 'all 10 extensions linked');
+
+        for (const [, id, pluginName, expectedPerms] of plugins) {
+            const actualReqs = host.permissionRequests.filter(r => r.by === pluginName).map(r => r.permission);
+            assert.deepStrictEqual(actualReqs, expectedPerms, `${pluginName} startup permission requests mismatch: ${JSON.stringify(actualReqs)}`);
+            const desc = plain(kernelOf(host).get(id));
+            assert.ok(desc && desc.permissions, `${pluginName} registered permissions state on core`);
+            assert.strictEqual(desc.permissions.allGranted, true, `${pluginName} allGranted`);
+            assert.deepStrictEqual(desc.permissions.required.map(r => r.id), expectedPerms, `${pluginName} core required list`);
+        }
+
+        // Denied permission persists in pluginStorage and is skipped on routine reload, then forced via Hub perms-request-all
+        const host2 = configuredHost();
+        host2.permissions.dbWrite = false;
+        const L2 = await bootCore(host2);
+        host2.install(JOURNAL);
+        await waitFor(() => linkedIds(host2).includes('libra.chat.journal'), 6000, 'journal linked with denied dbWrite');
+        const stDenied = plain(kernelOf(host2).get('libra.chat.journal').permissions);
+        assert.strictEqual(stDenied.results.dbWrite, false);
+        assert.strictEqual(stDenied.allGranted, false);
+        assert.deepStrictEqual(stDenied.denied, ['dbWrite']);
+
+        const prevJournalConnectedAt = Number(kernelOf(host2).get('libra.chat.journal')?.status?.connectedAt || 0);
+        host2.permissionRequests.length = 0;
+        host2.unload('libra_chat_journal');
+        host2.loadFile(JOURNAL, { quiet: true });
+        await waitFor(() => {
+            const cur = plain(kernelOf(host2).get('libra.chat.journal'));
+            return Number(cur?.status?.connectedAt || 0) > prevJournalConnectedAt && cur?.permissions?.requestedAt > 0 && host2.permissionRequests.some(r => r.by === 'libra_chat_journal');
+        }, 6000, 'reloaded journal completes permission pass');
+        const reloadReqs = host2.permissionRequests.filter(r => r.by === 'libra_chat_journal').map(r => r.permission);
+        assert.deepStrictEqual(reloadReqs, ['db', 'replacer'], `recently denied dbWrite skipped on routine reload: ${JSON.stringify(reloadReqs)}`);
+
+        // Hub UI renders sub-plugin permission badges and bulk re-request prompts both core and sub-plugins
+        host2.permissions.dbWrite = true;
+        host2.permissionRequests.length = 0;
+        await L2.GUI.open('home');
+        const root = L2._internal.LibraGUI._root();
+        assert.ok(root.innerHTML.includes('Chat Recovery Journal'), 'Hub permissions card renders linked sub-plugin permission badge');
+        await L2._internal.LibraGUI._act('perms-request-all');
+
+        const coreForced = host2.permissionRequests.filter(r => r.by === CORE_NAME).map(r => r.permission);
+        const journalForced = host2.permissionRequests.filter(r => r.by === 'libra_chat_journal').map(r => r.permission);
+        assert.deepStrictEqual(coreForced, ['db', 'dbWrite', 'mainDom', 'replacer']);
+        assert.deepStrictEqual(journalForced, ['db', 'dbWrite', 'replacer']);
+        assert.strictEqual(plain(kernelOf(host2).get('libra.chat.journal').permissions).allGranted, true);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+        assert.strictEqual(host2.errors.length, 0, JSON.stringify(host2.errors.slice(0, 3)));
+    });
+
+    await test('120. Self-reinforcing loop break, bra/multi-garment wardrobe, T107 role-inversion filters, ledger self-heal & 1-shot role-fix retry', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core') && linkedIds(host).includes('libra.story.author'), 6000, 'entity & story author linked');
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        const scope = await L.Memory.resolveScope(false);
+        const chatKey = String(scope?.rawScopeId || 'chat-main-01');
+        const store = await L.DbMemoryEngine.loadChatStore(scope.chatKey, chatKey);
+        host.dbState.username = '푸딩';
+        await L.Config.update({ llm: { key: 'sk-test-main-key' }, auxLlm: { enabled: false } });
+        await ecApi.setPersona(chatKey, '푸딩');
+
+        // 1) Entity Core: multi-garment summary/bra removal without false panties removal + rigid Current Persona Mode suppression under stagnation
+        const mkTurn = (idx, cleanU, cleanA, summary) => ({
+            id: `rf-t${idx}`, turnIdx: idx,
+            origin: 'live',
+            rawU: cleanU, rawA: cleanA,
+            cleanU, cleanA,
+            packet: {
+                s: summary,
+                loc: '세령의 집 현관',
+                time: `2026-12-08 23:0${idx}`,
+                cast: ['유세령', '푸딩'],
+                axes: { E: [{ key: '유세령.기분', text: '경계' }], W: [], N: [], P: [] }
+            }
+        });
+        const turns120 = [
+            mkTurn(1, '잘했어요. 이제 옷 벗어요.', '"그건 안 돼요. 대신 조건을 걸죠. 제가 말할 때까지 기다려요." 그녀는 문틀에 기대 선 채 무표정하게 말했다.', '세령이 조건을 내걸고 선을 긋는다.'),
+            mkTurn(2, '잘했어요. 이제 옷 벗어요.', '"조건이 다르면 못 해요. 약속부터 지켜요." 그녀는 문틀에 기대 선 채 단호하게 끊어 말했다.', '세령이 조건을 내걸고 선을 긋는다.'),
+            mkTurn(3, '잘했어요. 이제 옷 벗어요.', '"약속 안 지키면 여기서 끝이에요. 그 조건 먼저 해요." 그녀는 다시 무표정하게 벽에 기대 섰다.', '세령이 조건을 내걸고 선을 긋는다.'),
+            mkTurn(
+                4,
+                '"잘했어요. 이제 옷 벗어요."',
+                '세령이 니트에서 팔을 뺐다. 클라스프를 풀고 어깨끈이 미끄러졌다. 그녀는 무표정한 얼굴로 벽에 기대 선 채 조건을 내걸었다. "팬티는 안 벗을게요. 약속 지켜요."',
+                '세령이 지시에 따라 니트와 브라를 벗어 발치에 두고 벽에 기대며, 팬티는 벗지 않겠다고 선을 긋는다.'
+            )
+        ];
+        store.recordsById = new Map(turns120.map(t => [t.id, t]));
+        store.manifest.chunkIds = [0];
+        store.manifest.recordToChunk = Object.fromEntries(turns120.map(t => [t.id, 0]));
+        store.manifest.activeChain = turns120.map(t => t.id);
+        store.manifest.lastSceneHead = { id: 'rf-t4', turnIdx: 4, s: turns120[3].packet.s, loc: '세령의 집 현관', time: '2026-12-08 23:04', cast: ['유세령', '푸딩'] };
+        await L.DbMemoryEngine.saveChatStore(store, scope.label);
+        for (const t of turns120) {
+            await ecApi.analyzeTurnNow({ scopeId: chatKey, turn: t });
+        }
+
+        let authorCalls = 0;
+        let dirCalls = 0;
+        const capturedPrompts = [];
+        const prevReply = host.llmReply;
+        host.llmReply = (sys, body) => {
+            const usr = String((body?.messages || []).filter(m => m?.role !== 'system').map(m => m?.content || '').join('\n'));
+            if (sys.includes('You are LIBRA Entity Core')) {
+                return JSON.stringify({
+                    entities: [{
+                        name: '유세령', gender: 'female',
+                        coreMind: '스스로 선택하고 끝을 정하는 주체성',
+                        selfNarrative: '쉽게 휘둘리지 않지만 한계 앞에서는 흔들린다',
+                        psyche: '지친 몸과 날 선 경계가 뒤엉켜 있다',
+                        persona: '문틀에 기대 선 채 감정을 지운 무표정으로 짧고 단호하게 끊어 말한다',
+                        innerTension: '목소리는 낮게 누르지만 손끝 떨림과 허탈한 자조가 새어 나오려 한다',
+                        desire: '혜연의 안전 확인', fear: '혜연이 자신 때문에 다치는 것', wound: '',
+                        mask: '서늘한 농담과 무표정 사이를 오감', bond: '혜연을 지킴', fixation: '',
+                        goals: ['언니 통화 확인'], continuityLocks: [], voice: '상황에 따라 냉소·자조·직설이 교차한다'
+                    }]
+                });
+            }
+            if (usr.includes('[STAGE: LIBRA Story Author]')) {
+                authorCalls += 1;
+                capturedPrompts.push(usr);
+                if (usr.includes('[ROLE-INVERSION CORRECTION]')) {
+                    return JSON.stringify({
+                        currentArc: '제2막 · 경계를 긋는 시간',
+                        narrativeGoal: '세령이 수동적 조건 제시를 깨고 자조와 즉흥 역공으로 국면을 비튼다',
+                        scenePhase: 'escalation',
+                        activeTensions: ['세령이 팬티는 거부한 채 통화 약속 이행을 압박하는 구도'],
+                        primaryTension: '세령이 무력감과 자조가 치미는 순간에도 언니의 목소리를 먼저 확인하려는 압박',
+                        openQuestions: ['문 앞 봉투의 발신인'],
+                        payoffCandidates: ['세령이 문 앞 봉투를 역이용함'],
+                        recommendedBeatType: 'reveal',
+                        nextBeats: ['세령이 낮게 비웃으며 문 앞 봉투 발로 밀어 시선을 돌린다'],
+                        beatReason: '세령의 기질적 비꼼과 즉흥 주도권으로 원패턴 협상을 깬다',
+                        escalationDelta: 1,
+                        guardrails: ['푸딩의 선택과 행동을 대신 결정하지 않는다'],
+                        doNotResolveYet: ['혜연의 소재'],
+                        relationStateSignals: ['세령의 경계가 날 선 조소로 변한다'],
+                        environmentPressures: ['꺼진 복도 센서등'],
+                        focusCharacters: ['유세령'],
+                        recentDecisions: [],
+                        userIntentAlignment: 'CCTV 언급 직후 세령이 역으로 허점을 찌르는 흐름'
+                    });
+                }
+                return JSON.stringify({
+                    currentArc: '제2막 · 조건 협상',
+                    narrativeGoal: '푸딩이 CCTV를 재생하는 순간 통제력 약화를 감수하는 내적 갈등을 겪는다',
+                    scenePhase: 'escalation',
+                    activeTensions: ['푸딩이 CCTV를 재생하는 순간 통제력이 약화되는 긴장'],
+                    primaryTension: '푸딩이 CCTV를 재생하는 순간, 자신이 통제력을 잃을까 봐 불안해하는 갈등',
+                    openQuestions: ['문 앞 봉투'],
+                    payoffCandidates: ['푸딩의 다음 행동'],
+                    recommendedBeatType: 'confrontation',
+                    nextBeats: ['푸딩이 휴대폰 화면을 켠다'],
+                    beatReason: '푸딩 자신도 통제력을 잃을까 봐 불안해하는 모습을 보여줌으로써 입체적인 인물로 전환한다',
+                    escalationDelta: 1,
+                    guardrails: ['세령이 영상을 본 뒤의 감정·판단·대사를 미리 서술하는 것'],
+                    doNotResolveYet: [],
+                    relationStateSignals: [],
+                    environmentPressures: [],
+                    focusCharacters: ['푸딩'],
+                    recentDecisions: [],
+                    userIntentAlignment: '푸딩의 태도 변화를 다룬다'
+                });
+            }
+            if (usr.includes('[STAGE: LIBRA Director]')) {
+                dirCalls += 1;
+                capturedPrompts.push(usr);
+                if (usr.includes('[ROLE-INVERSION CORRECTION]')) {
+                    return JSON.stringify({
+                        sceneMandate: '세령이 짧은 자조 섞인 비꼼을 던지고 문 앞 봉투를 이용해 장면의 주도권을 비튼다',
+                        executionMode: 'balanced',
+                        beatTypeToExecute: 'reveal',
+                        requiredOutcomes: ['세령이 이전 턴과 다른 감정 균열이나 즉흥 대응을 보인다'],
+                        forbiddenMoves: ['푸딩의 감정을 대신 결정하지 않는다'],
+                        emphasis: ['세령의 억눌린 피로와 날 선 유머가 동시에 스치는 대사'],
+                        stagingInstructions: ['세령이 벽에 기댄 힘을 풀고 봉투 쪽으로 시선을 옮긴다'],
+                        dialogueInstructions: ['단문 조건 반복 대신 비꼼과 즉흥 질문으로 어조를 바꾼다'],
+                        pacingInstructions: ['잠깐의 정적 뒤 세령의 예상 밖 한마디로 전환한다'],
+                        continuityLocks: [],
+                        authorPlanInputs: [],
+                        targetPacing: '변칙적 전환',
+                        pressureLevel: 'medium',
+                        focusCharacters: ['유세령'],
+                        endingRequirement: '세령의 시선 전환으로 긴장을 남긴다'
+                    });
+                }
+                return JSON.stringify({
+                    sceneMandate: '푸딩의 태도 균열과 함께 CCTV 재생을 강하게 압박한다',
+                    executionMode: 'forceful',
+                    beatTypeToExecute: 'confrontation',
+                    requiredOutcomes: ['푸딩이 영상 각도를 조절한다'],
+                    forbiddenMoves: [
+                        '세령이 영상을 본 뒤의 감정·판단·대사를 미리 서술하는 것',
+                        '세령의 신체 반응(추위 외)이나 다음 행동을 대신 결정하는 것',
+                        '푸딩의 감정을 대신 결정하지 않는다'
+                    ],
+                    emphasis: [
+                        '푸딩의 내적 갈등: 통제력을 잃을 두려움과 집착',
+                        '세령의 벗은 모습과 단호한 시선이 푸딩에게 미치는 영향'
+                    ],
+                    stagingInstructions: [],
+                    dialogueInstructions: [],
+                    pacingInstructions: [],
+                    continuityLocks: [],
+                    authorPlanInputs: [],
+                    targetPacing: '푸딩의 태도 균열과 함께 빠르게 진행',
+                    pressureLevel: 'high',
+                    focusCharacters: ['푸딩'],
+                    endingRequirement: '푸딩이 화면을 내민다'
+                });
+            }
+            return prevReply ? prevReply(sys, body) : null;
+        };
+
+        await ecApi.analyze(chatKey);
+        const pvStag = plain(await ecApi.previewPrompt(chatKey, '유세령을 본다'));
+        const wearLine = pvStag.live.split('\n').find(l => l.startsWith('Wardrobe [OFF]:')) || '';
+        assert.ok(wearLine.includes('니트') && wearLine.includes('브라'), `Wardrobe tracks both 니트 and 브라: ${wearLine}`);
+        assert.ok(!wearLine.includes('팬티'), `Negated 팬티 not marked removed: ${wearLine}`);
+        assert.ok(pvStag.readingsLive.includes('반응 원패턴 고착 감지'), 'reaction stagnation detected');
+        assert.ok(!pvStag.live.includes('Current Persona Mode:'), `Unpinned rigid Current Persona Mode suppressed during reaction stagnation:\n${pvStag.live}`);
+
+        // Pinned persona still displays even when stagnant
+        await ecApi.editEntity(chatKey, '유세령', { persona: '핀 고정: 날 선 농담으로 판을 흔듦' });
+        const pvPinned = plain(await ecApi.previewPrompt(chatKey, '유세령을 본다'));
+        assert.ok(pvPinned.live.includes('Current Persona Mode: 핀 고정: 날 선 농담으로 판을 흔듦'), 'user-pinned persona preserved');
+
+        // 2) Story Author unit checks for T107 screenshot pollution & role-inversion guards
+        const cleanPlan107 = plain(saApi.sanitizePlanForNpcOnly({
+            currentArc: '제2막',
+            narrativeGoal: '흐름을 유지하며 비트를 만든다',
+            primaryTension: '푸딩이 CCTV를 재생하는 순간 통제력이 약화되는 긴장',
+            activeTensions: ['푸딩이 CCTV를 재생하는 순간 긴장', '세령이 문 앞 봉투의 정체를 의심하는 긴장'],
+            beatReason: '푸딩 자신도 통제력을 잃을까 봐 불안해하는 모습을 보여줌으로써 입체적인 인물로 전환한다',
+            guardrails: ['세령이 영상을 본 뒤의 감정·판단·대사를 미리 서술하는 것'],
+            focusCharacters: ['푸딩']
+        }, '푸딩', 'ko', ['유세령']));
+        assert.deepStrictEqual(cleanPlan107.focusCharacters, ['유세령']);
+        assert.strictEqual(cleanPlan107.primaryTension, '세령이 문 앞 봉투의 정체를 의심하는 긴장');
+        assert.strictEqual(cleanPlan107.beatReason, '');
+        assert.strictEqual(cleanPlan107.guardrails.length, 0);
+
+        const cleanDir107 = plain(saApi.sanitizeDirectiveForNpcOnly({
+            focusCharacters: [],
+            forbiddenMoves: [
+                '세령이 영상을 본 뒤의 감정·판단·대사를 미리 서술하는 것',
+                '세령의 신체 반응(추위 외)이나 다음 행동을 대신 결정하는 것',
+                '푸딩의 감정을 대신 결정하지 않는다'
+            ],
+            emphasis: [
+                '푸딩의 내적 갈등: 통제력을 잃을 두려움과 집착',
+                '세령의 벗은 모습과 단호한 시선이 푸딩에게 미치는 영향',
+                '세령의 자조 섞인 비꼼'
+            ],
+            targetPacing: '푸딩의 태도 균열과 함께 빠르게 진행'
+        }, '푸딩', 'ko', ['유세령']));
+        assert.deepStrictEqual(cleanDir107.forbiddenMoves, ['푸딩의 감정을 대신 결정하지 않는다']);
+        assert.deepStrictEqual(cleanDir107.emphasis, ['세령의 자조 섞인 비꼼']);
+        assert.strictEqual(cleanDir107.targetPacing, '');
+
+        // Verify shared context labeling & 1-shot role-fix retry
+        await saApi.replan(chatKey);
+        assert.strictEqual(authorCalls, 2, 'Author auto-retried once on role inversion');
+        assert.strictEqual(dirCalls, 2, 'Director auto-retried once on role inversion');
+        const stAfter = plain(await saApi.getState(chatKey));
+        assert.ok(stAfter.author.narrativeGoal.includes('세령이 수동적 조건 제시를 깨고'), `Author state recovered from role inversion:\n${stAfter.author.narrativeGoal}`);
+        assert.ok(stAfter.director.sceneMandate.includes('세령이 짧은 자조 섞인 비꼼을 던지고'), `Director state recovered from role inversion:\n${stAfter.director.sceneMandate}`);
+        assert.ok(!stAfter.ledger.conflictTraces.some(c => String(c.label || '').includes('푸딩이 CCTV')), 'No user-centered conflict polluted ledger');
+        assert.ok(capturedPrompts.some(p => p.includes('USER PERSONA') && p.includes('AI-CONTROLLED TARGET NPCs')),
+            'Shared Story Context renders paired USER PERSONA and AI-CONTROLLED TARGET NPCs headers');
+
+        host.llmReply = prevReply;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('121. Large-session P0/P1 scalability: lightweight getSnapshot, memory.search results compat, bulk-catchup + >400-turn paginated rebuild, and 3-core long-term context + incremental merge', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(WORLD);
+        host.install(STORY);
+        host.install(OOC);
+        host.install(WRITER);
+        host.install(PERSONA);
+        await waitFor(() => linkedIds(host).length >= 6, 6000, 'all 6 extensions linked');
+
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        const oocApi = host.sandboxOf('libra_ooc_assistant').LIBRA_OocAssistantAPI;
+        const iwApi = host.sandboxOf('libra_input_writer').LIBRA_InputWriterAPI;
+        const plApi = host.sandboxOf('libra_persona_linker').LIBRA_PersonaLinkerAPI;
+
+        const scope = await L.Memory.resolveScope(false);
+        const chatKey = String(scope?.rawScopeId || 'chat-main-01');
+        const store = await L.DbMemoryEngine.loadChatStore(scope.chatKey, chatKey);
+
+        // Build a 450-turn + 15-episode large session
+        const turns450 = [];
+        for (let i = 1; i <= 450; i += 1) {
+            const loc = i === 1 ? '왕립 도서관 지하' : (i <= 200 ? '벨타워 광장' : '수도 성벽');
+            const summary = i === 1
+                ? '에리스가 비밀 은열쇠를 지하 도서관 서고에 숨겼다.'
+                : `T${i}에서 에리스가 ${loc} 순찰을 이어갔다.`;
+            turns450.push({
+                id: `ls-t${i}`,
+                turnIdx: i,
+                origin: 'live',
+                rawU: `유저 행동 ${i}`,
+                rawA: i === 1 ? '에리스는 조용히 열쇠를 서고에 숨겼다.' : `에리스가 ${loc}에서 주변을 살폈다.`,
+                cleanU: `유저 행동 ${i}`,
+                cleanA: i === 1 ? '에리스는 조용히 열쇠를 서고에 숨겼다.' : `에리스가 ${loc}에서 주변을 살폈다.`,
+                packet: {
+                    source: 'llm',
+                    s: summary,
+                    loc,
+                    time: `Day ${Math.ceil(i / 20)}`,
+                    cast: ['에리스'],
+                    axes: {
+                        E: i === 1 ? [{ key: '에리스.목표', text: '은열쇠 수호' }] : [{ key: '에리스.상태', text: '경계 중' }],
+                        W: i === 1 ? [{ key: '왕립 도서관', text: '자정 이후 출입 금지 규칙' }] : [],
+                        N: i === 1 ? [{ key: '비밀 서고', text: '열쇠 은닉' }] : [],
+                        P: i === 1 ? [{ key: '은열쇠 회수', text: '적절한 시기에 되찾기' }] : []
+                    },
+                    resolved: []
+                }
+            });
+        }
+        const eps15 = [];
+        for (let e = 1; e <= 15; e += 1) {
+            const stTurn = (e - 1) * 30 + 1;
+            const enTurn = e * 30;
+            eps15.push({
+                id: `ls-ep${e}`,
+                seq: e,
+                startTurnIdx: stTurn,
+                endTurnIdx: enTurn,
+                timeRange: `Day ${e}`,
+                origin: 'live',
+                turnIds: turns450.slice(stTurn - 1, enTurn).map(t => t.id),
+                packet: {
+                    s: e === 1
+                        ? '제1막에서 에리스가 은열쇠를 도서관 지하에 봉인하고 결사단과 갈등했다.'
+                        : `제${e}막에서 에리스가 수도의 경계를 지켰다.`,
+                    loc: e === 1 ? '왕립 도서관 지하' : '수도 성벽',
+                    cast: ['에리스'],
+                    axes: { N: [], W: [] }
+                }
+            });
+        }
+        store.recordsById = new Map(turns450.map(t => [t.id, t]));
+        store.episodesById = new Map(eps15.map(ep => [ep.id, ep]));
+        store.manifest.chunkIds = [0];
+        store.manifest.recordToChunk = Object.fromEntries(turns450.map(t => [t.id, 0]));
+        store.manifest.activeChain = turns450.map(t => t.id);
+        store.manifest.lastSceneHead = { id: 'ls-t450', turnIdx: 450, s: turns450[449].packet.s, loc: '수도 성벽', time: 'Day 23', cast: ['에리스'] };
+        store.manifest.extWatermarks = {};
+        await L.DbMemoryEngine.saveChatStore(store, scope.label);
+
+        // 1) Lightweight getSnapshot options & forward-paginated getTurns/getEpisodes
+        const coreProbeSdk = L._internal.ExtensionKernel.get('libra.entity.core')
+            ? host.sandboxOf('libra_entity_core')
+            : null;
+        assert.ok(coreProbeSdk);
+        const ecP = ecApi;
+        const saSnapCalls = [];
+
+        // Probe via OOC/story kernel memory directly from ExtensionKernel internal record
+        const memBridge = await kernelOf(host).handleLinkCall('libra_entity_core', 'memory.getSnapshot', [{ scopeId: chatKey, includeTurns: false, includeEpisodes: false }]);
+        assert.strictEqual(memBridge.activeTurns.length, 0, 'getSnapshot(includeTurns:false) skips serializing turns');
+        assert.strictEqual(memBridge.episodes.length, 0, 'getSnapshot(includeEpisodes:false) skips serializing episodes');
+        assert.strictEqual(memBridge.lastSceneHead.turnIdx, 450, 'lastSceneHead still preserved');
+
+        const pagedSnap = await kernelOf(host).handleLinkCall('libra_entity_core', 'memory.getSnapshot', [{ scopeId: chatKey, turnLimit: 12, episodeLimit: 4 }]);
+        assert.strictEqual(pagedSnap.activeTurns.length, 12, 'turnLimit slices snapshot activeTurns');
+        assert.strictEqual(pagedSnap.episodes.length, 4, 'episodeLimit slices snapshot episodes');
+
+        const firstPageTurns = await kernelOf(host).handleLinkCall('libra_entity_core', 'memory.getTurns', [{ scopeId: chatKey, sinceTurnIdx: -1, limit: 5, order: 'asc' }]);
+        assert.deepStrictEqual(plain(firstPageTurns.map(t => t.turnIdx)), [1, 2, 3, 4, 5], 'getTurns supports ascending forward pagination');
+
+        // 2) memory.search returns normalized results array & OOC/InputWriter/PersonaLinker receive hits in AI prompt
+        const searchOut = plain(await kernelOf(host).handleLinkCall('libra_ooc_assistant', 'memory.search', [{ scopeId: chatKey, query: '비밀 은열쇠', topK: 5 }]));
+        assert.ok(Array.isArray(searchOut.results) && searchOut.results.length > 0 && searchOut.results.length <= 5,
+            `memory.search returns normalized results array: ${JSON.stringify(searchOut.results?.slice(0, 2))}`);
+        assert.ok(searchOut.results.some(r => String(r.summary || r.preview || '').includes('은열쇠')),
+            `memory.search hits recalled 은열쇠 record: ${JSON.stringify(searchOut.results[0])}`);
+
+        const llmCaptures = [];
+        const prevReply = host.llmReply;
+        let wcCodexCallCount = 0;
+        host.llmReply = (sys, body) => {
+            const usr = String((body?.messages || []).filter(m => m?.role !== 'system').map(m => m?.content || '').join('\n'));
+            llmCaptures.push({ sys: String(sys || ''), usr, cacheKey: body?.prompt_cache_key || '' });
+            if (String(sys || '').includes('LIBRA OOC Assistant')) return '에리스가 T1에서 왕립 도서관 지하에 숨겼습니다.';
+            if (String(sys || '').includes('LIBRA Input Writer')) return '도서관 지하 서고 쪽으로 걸음을 옮긴다.';
+            if (String(sys || '').includes('Persona Linker')) return JSON.stringify({ name: '푸딩', role: '탐색자', appearance: '', personality: '집요함', background: '은열쇠를 쫓음', relationships: '에리스와 대치', currentState: '수색 중' });
+            if (String(sys || '').includes('LIBRA Entity Core')) {
+                return JSON.stringify({
+                    entities: [{
+                        name: '에리스', gender: 'female',
+                        coreMind: '은열쇠의 비밀을 끝까지 지키는 것',
+                        selfNarrative: '서고의 수호자',
+                        psyche: '경계를 풀지 않고 주변을 살핌',
+                        persona: '신중한 수호자',
+                        innerTension: '수호 의무와 지친 몸 사이의 긴장',
+                        desire: '열쇠 보전', fear: '결사단의 탈취', wound: '과거 침입 사건',
+                        mask: '차분한 순찰자', bond: '도서관 기록관', fixation: '지하 서고 자물쇠',
+                        goals: ['수도 성벽 순찰'], continuityLocks: ['은열쇠를 숨김'], voice: '절제된 어조'
+                    }]
+                });
+            }
+            if (String(sys || '').includes('LIBRA World Core')) {
+                wcCodexCallCount += 1;
+                if (wcCodexCallCount === 1) {
+                    return JSON.stringify({
+                        summary: '결사단의 위협 아래 수도와 도서관이 봉쇄된 상태',
+                        laws: ['왕립 도서관은 자정 이후 출입 금지'],
+                        institutions: [{ name: '왕립 도서관', summary: '고서와 열쇠를 보관하는 기관' }],
+                        factions: [{ name: '결사단', goal: '은열쇠 탈취', stance: '적대적' }],
+                        regions: [{ name: '왕립 도서관 지하', summary: '비밀 서고가 있는 구역' }],
+                        tone: 'mystery', forecast: '봉쇄 강화', warnings: []
+                    });
+                }
+                return JSON.stringify({
+                    summary: '성벽 경비가 한층 삼엄해진 상태',
+                    laws: ['성벽 통행 시 통행증 제시 필수'],
+                    institutions: [],
+                    factions: [{ name: '성벽 경비대', goal: '외부인 통제', stance: '경계' }],
+                    regions: [{ name: '수도 성벽', summary: '경비 초소가 배치된 외곽' }],
+                    tone: 'mystery, tense', forecast: '검문 확대', warnings: []
+                });
+            }
+            if (usr.includes('[STAGE: LIBRA Story Author]')) {
+                return JSON.stringify({
+                    currentArc: '수도 경계', narrativeGoal: '에리스가 성벽 순찰 중 이상 징후를 포착한다', scenePhase: 'development',
+                    activeTensions: ['결사단의 움직임'], primaryTension: '은열쇠 행방', openQuestions: ['결사단 첩자'],
+                    payoffCandidates: ['지하 서고 재확인'], recommendedBeatType: 'reveal',
+                    nextBeats: ['에리스가 순찰 기록에서 낯선 서명을 발견한다'], beatReason: '전개', escalationDelta: 1,
+                    guardrails: [], doNotResolveYet: ['은열쇠 위치'], relationStateSignals: [],
+                    environmentPressures: [], focusCharacters: ['에리스'], recentDecisions: [], userIntentAlignment: '진행'
+                });
+            }
+            if (usr.includes('[STAGE: LIBRA Director]')) {
+                return JSON.stringify({
+                    sceneMandate: '에리스가 낯선 서명을 확인하며 긴장을 높인다', executionMode: 'balanced',
+                    beatTypeToExecute: 'reveal', requiredOutcomes: ['에리스가 단서를 짚는다'],
+                    forbiddenMoves: [], emphasis: [], stagingInstructions: [], dialogueInstructions: [],
+                    pacingInstructions: [], continuityLocks: [], authorPlanInputs: [],
+                    targetPacing: '차분한 압박', pressureLevel: 'medium', focusCharacters: ['에리스'], endingRequirement: '여운 유지'
+                });
+            }
+            return prevReply ? prevReply(sys, body) : null;
+        };
+
+        await oocApi.ask('@기억 은열쇠 어디에 숨겼어?', { scopeId: chatKey });
+        assert.ok(llmCaptures.some(c => c.sys.includes('LIBRA OOC Assistant') && c.usr.includes('[Memory Evidence]') && c.usr.includes('은열쇠')),
+            'OOC Assistant receives recalled Memory Evidence');
+        await iwApi.draft({ scopeId: chatKey, note: '은열쇠 행방 확인' });
+        assert.ok(llmCaptures.some(c => c.sys.includes('LIBRA Input Writer') && c.usr.includes('[Memory Grounding]') && c.usr.includes('은열쇠')),
+            'Input Writer receives Memory Grounding hits');
+        await plApi.generate({ scopeId: chatKey, nameHint: '푸딩', concept: '은열쇠 추적자' });
+        assert.ok(llmCaptures.some(c => c.sys.includes('Persona Linker') && c.usr.includes('은열쇠')),
+            'Persona Linker receives memory search hits');
+
+        // 3) Bulk catch-up (>10 unseen turns) triggers 1 bulk-catchup rebuild (not 450 serial onTurnAnalyzed) & retains all 450 turns
+        let onTurnRpcCount = 0;
+        for (const t of turns450) { /* inspect ledger post-dispatch */ }
+        await kernelOf(host).dispatchTurnsAnalyzed({ store, scope, turns: turns450, episodes: eps15 });
+        const ecLedger = kernelOf(host).getLedger('libra.entity.core');
+        assert.ok(ecLedger.some(l => l.hook === 'bulk-catchup'), `Entity Core ran bulk-catchup: ${JSON.stringify(ecLedger)}`);
+        assert.ok(!ecLedger.some(l => l.hook === 'onTurnAnalyzed'), 'Did not run 450 serial onTurnAnalyzed calls during bulk catch-up');
+        assert.strictEqual(store.manifest.extWatermarks['libra.entity.core'].length, 450, 'All 450 turn IDs recorded in extWatermarks');
+
+        const erisAfterRebuild = plain(await ecApi.getEntity(chatKey, '에리스'));
+        assert.strictEqual(erisAfterRebuild.firstSeen, 1, 'Paginated 450-turn rebuild retained Turn 1 (no 400-turn cut)');
+        assert.strictEqual(erisAfterRebuild.lastSeen, 450, 'Paginated 450-turn rebuild reached Turn 450');
+
+        const wcAfterRebuild = plain(await wcApi.getState(chatKey));
+        assert.ok(wcAfterRebuild.rules.some(r => String(r.subject).includes('왕립 도서관')), 'World Core paginated rebuild retained Turn 1 law');
+
+        // 4) P1 checks: Entity Core episodes + expanded previous profile + cacheKey; World Core Previous Codex + incremental merge + cacheKey; Story Author Earlier Story Arcs
+        await kernelOf(host).updateSettings('libra.entity.core', { aiAnalysis: true, aiInterval: 1 });
+        await ecApi.analyze(chatKey);
+        await ecApi.analyze(chatKey);
+        const ecCalls = llmCaptures.filter(c => c.sys.includes('LIBRA Entity Core'));
+        assert.strictEqual(ecCalls[0].cacheKey, 'libra:entity-profile', 'Entity Core sets cacheKey');
+        assert.ok(ecCalls[0].usr.includes('Episodes (long-term arc):') && ecCalls[0].usr.includes('제1막에서 에리스가 은열쇠를'),
+            `Entity Core prompt includes early L1 episodes:\n${ecCalls[0].usr.slice(0, 800)}`);
+        assert.ok(ecCalls[1].usr.includes('selfNarrative=') && ecCalls[1].usr.includes('desire=') && ecCalls[1].usr.includes('mask='),
+            `Entity Core 2nd pass preserves expanded previous profile:\n${ecCalls[1].usr.slice(-600)}`);
+
+        await kernelOf(host).updateSettings('libra.world.core', { aiAnalysis: true, aiInterval: 1 });
+        await wcApi.analyze(chatKey);
+        await wcApi.analyze(chatKey);
+        const wcCalls = llmCaptures.filter(c => c.sys.includes('LIBRA World Core'));
+        assert.strictEqual(wcCalls[0].cacheKey, 'libra:world-codex', 'World Core sets cacheKey');
+        assert.ok(wcCalls[1].usr.includes('Earlier Arcs (compressed):'), 'World Core includes compressed earlier arcs');
+        assert.ok(wcCalls[1].usr.includes('- Laws: 왕립 도서관은 자정 이후 출입 금지') && wcCalls[1].usr.includes('- Factions: 결사단:'),
+            `World Core 2nd pass includes structured Previous Codex:\n${wcCalls[1].usr}`);
+        const wcMerged = plain(await wcApi.getState(chatKey)).codex;
+        assert.ok(wcMerged.laws.includes('왕립 도서관은 자정 이후 출입 금지') && wcMerged.laws.includes('성벽 통행 시 통행증 제시 필수'),
+            `World Core incrementally merged earlier + new laws: ${JSON.stringify(wcMerged.laws)}`);
+        assert.ok(wcMerged.factions.some(f => f.name === '결사단') && wcMerged.factions.some(f => f.name === '성벽 경비대'),
+            `World Core incrementally merged earlier + new factions: ${JSON.stringify(wcMerged.factions)}`);
+
+        await saApi.replan(chatKey);
+        const saCalls = llmCaptures.filter(c => c.usr.includes('[STAGE: LIBRA Story Author]'));
+        const dirCalls = llmCaptures.filter(c => c.usr.includes('[STAGE: LIBRA Director]'));
+        assert.ok(saCalls[0].usr.includes('Earlier Story Arcs (long-term compressed):') && saCalls[0].usr.includes('제1막에서 에리스가 은열쇠를'),
+            'Story Author prompt includes compressed earlier story arcs');
+        assert.ok(dirCalls[0].usr.includes('Earlier Story Arcs (long-term compressed):'),
+            'Director shares identical Earlier Story Arcs prefix');
+
+        host.llmReply = prevReply;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('122. Refactor guard: shared LibraLink.utils/CONFIG, no duplicated helpers or brand hardcoding outside the SDK block', async () => {
+        const sdkSrc = fs.readFileSync(path.join(ROOT, 'sdk', 'libra-link.js'), 'utf8');
+        assert.ok(/utils: Utils/.test(sdkSrc) && /CONFIG: SDK_CONFIG/.test(sdkSrc), 'SDK exports utils & CONFIG');
+        for (const grp of ['text:', 'cast:', 'async:', 'host:', 'ui:']) assert.ok(sdkSrc.includes(grp), `SDK utils group ${grp}`);
+        const dupes = [
+            /^\s*const escHtml = /m, /^\s*const getHostApi = /m, /^\s*const stripEntityQualifier = /m,
+            /^\s*const isOffSceneQualifiedCast = /m, /^\s*const sanitizeCastList = /m, /^\s*const anchoredTail = /m,
+            /^\s*const fetchAllTurns = async /m, /^\s*const parseLooseJson = /m
+        ];
+        for (const f of fs.readdirSync(path.join(ROOT, 'extensions')).filter(x => x.endsWith('.js'))) {
+            const raw = fs.readFileSync(path.join(ROOT, 'extensions', f), 'utf8');
+            const body = raw.replace(/\/\/ <libra-link-sdk[\s\S]*?\/\/ <\/libra-link-sdk>/, '');
+            for (const re of dupes) assert.ok(!re.test(body), `${f} must not redefine ${re.source}`);
+            assert.ok(!/rusinus12-droid/.test(body.split('\n').filter(l => !/^\s*\/\/(?:@| )/.test(l)).join('\n')), `${f} must read repo owner from LibraLink.CONFIG`);
+            assert.ok(raw.includes('LibraLink.utils') || !/escHtml|textOf/.test(body), `${f} uses shared utils`);
+        }
+        assert.ok(!coreSource.includes('Leave 상태창'), 'core UI copy must not hardcode a preset brand label');
+        for (const k of ['CORE_LIMITS', 'Z_LAYERS', 'LOCAL_PROVIDER_DEFAULTS', 'CACHE_GUARD_CONFIG', 'LEGACY_COMPAT_PATTERNS', 'RisuAuxBridge', 'ProviderAdapters', 'PromptCacheGuard']) {
+            assert.ok(new RegExp(`const ${k} = `).test(coreSource), `core declares ${k}`);
+        }
+    });
+
+    await test('123. Entity Core sexual-encounter ledger: counts, internal/external ejaculation, first partner, received ml, when/where/how, replay-idempotent', async () => {
+        const host = configuredHost();
+        host.mockChar.lorebook = [
+            { comment: '유나 설정', key: '유나', content: '성별: 여성. 조용한 동료.' },
+            { comment: '도현 설정', key: '도현', content: '성별: 남성. 침착한 선배.' }
+        ];
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-123';
+        const step = (turnIdx, cleanU, cleanA, loc, time) => api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: `ec123-t${turnIdx}`, turnIdx, cleanU, cleanA,
+                packet: { s: cleanA.slice(0, 60), loc, time, cast: ['유나', '도현'], axes: { E: [] } }
+            }
+        });
+        const T1 = '2026-11-07 21:48';
+        const T2 = '2026-12-01 23:10';
+        await step(1, '도현이 유나를 침대에 눕히고 애무했다.', '도현과 유나는 서로를 끌어안고 입을 맞췄다.', '1302호 침실', T1);
+        await step(2, '도현이 유나의 안으로 삽입했다. 정상위로 허리를 움직였다.', '유나는 숨을 몰아쉬며 도현의 허리를 끌어안았다. 도현은 허리를 움직이며 삽입을 이어갔다.', '1302호 침실', T1);
+        await step(3, '도현이 유나의 안에 쌌다. 질내사정이었다. 약 4ml가 흘러나왔다.', '도현은 유나의 안에 쌌고 유나는 몸을 떨었다. 정상위로 삽입한 채 사정했다.', '1302호 침실', T1);
+        let st = plain(await api.getState(S));
+        let rec = st.reader.gauges.sexHistory['유나'];
+        assert.ok(rec, `ledger created for the receiving partner: ${JSON.stringify(st.reader.gauges.sexHistory)}`);
+        assert.strictEqual(rec.events.length, 1, 'consecutive turns merge into one encounter');
+        assert.strictEqual(rec.events[0].partner, '도현');
+        assert.strictEqual(rec.events[0].loc, '1302호 침실');
+        assert.strictEqual(rec.events[0].time, T1);
+        assert.ok(rec.events[0].positions.length >= 1, 'position (how) is recorded');
+        assert.deepStrictEqual(rec.events[0].ejacs.map(e => e.type), ['internal']);
+        assert.ok(rec.events[0].ejacs[0].ml >= 4 && rec.events[0].ejacs[0].estimated === false, 'explicit ml is used as-is');
+        assert.strictEqual(rec.firstExperience.partner, '도현', 'first partner is tracked');
+
+        // Re-analysing the same turn must not double count.
+        await step(3, '도현이 유나의 안에 쌌다. 질내사정이었다. 약 4ml가 흘러나왔다.', '도현은 유나의 안에 쌌고 유나는 몸을 떨었다. 정상위로 삽입한 채 사정했다.', '1302호 침실', T1);
+        st = plain(await api.getState(S));
+        rec = st.reader.gauges.sexHistory['유나'];
+        assert.strictEqual(rec.events.length, 1);
+        assert.strictEqual(rec.events[0].ejacs.length, 1, 'same turn replay does not duplicate ejaculation');
+
+        // A later, separate encounter with withdrawal.
+        await step(20, '도현이 다시 유나를 안았다. 정상위로 삽입했다.', '유나는 도현을 받아들였다. 도현은 허리를 움직이며 삽입했다.', '도현의 집 거실', T2);
+        await step(21, '도현이 밖으로 뺐고 배 위에 쌌다.', '도현은 밖으로 빼서 유나의 배 위에 쌌다. 정상위였다.', '도현의 집 거실', T2);
+        st = plain(await api.getState(S));
+        rec = st.reader.gauges.sexHistory['유나'];
+        assert.strictEqual(rec.events.length, 2, 'distant turns become a second encounter');
+        assert.strictEqual(rec.events[1].time, T2);
+        assert.strictEqual(rec.events[1].loc, '도현의 집 거실');
+        assert.deepStrictEqual(rec.events[1].ejacs.map(e => e.type), ['external']);
+        assert.strictEqual(rec.firstExperience.time, T1, 'first experience is not overwritten');
+        const male = st.reader.gauges.sexHistory['도현'];
+        assert.ok(male && male.events.length === 2, 'partner ledger is kept too');
+
+        const prompt = plain(await api.previewPrompt(S, '유나를 다시 안았다. 정사를 이어갔다.'));
+        const live = String(prompt.readingsLive || '');
+        assert.ok(live.includes('성경험 이력') && live.includes('성관계 2회') && live.includes('질내사정 1회') && live.includes('질외사정 1회'), `prompt carries the ledger: ${live.slice(0, 600)}`);
+        assert.ok(live.includes(T1) && live.includes('1302호 침실') && live.includes('첫 경험 상대'), 'prompt states when/where and the first partner');
+        assert.ok(live.includes('약 3주 전 (24일 전)'), `first encounter is labelled with its elapsed time from the current story time: ${live.slice(0, 700)}`);
+    });
+
+    await test('124. Time awareness: elapsed labels from the current story time (SDK + core recall + sex ledger), no "yesterday" for old events', async () => {
+        const sdkSrc = fs.readFileSync(path.join(ROOT, 'sdk', 'libra-link.js'), 'utf8');
+        const Link = new Function(`${sdkSrc}\nreturn LibraLink;`)();
+        const ago = (a, b) => Link.utils.time.describeElapsed(a, b);
+        assert.strictEqual(ago('2026-11-08 12:20', '2026-11-08 12:50'), '30분 전');
+        assert.strictEqual(ago('2026-11-08 09:00', '2026-11-08 20:00'), '오늘');
+        assert.strictEqual(ago('2026-11-07 21:48', '2026-11-08 11:25'), '어제');
+        assert.strictEqual(ago('2026-11-07', '2026-11-09'), '그저께');
+        assert.strictEqual(ago('2026-11-07 21:48', '2026-12-01 23:10'), '약 3주 전 (24일 전)');
+        assert.strictEqual(ago('2026-01-05', '2026-12-09'), '약 11개월 전 (338일 전)');
+        assert.strictEqual(ago('2024-12-09', '2026-12-09'), '약 2년 전 (730일 전)');
+        assert.strictEqual(ago('Day 1', '2026-12-09'), '', 'undated text yields no label');
+        assert.strictEqual(ago('2026-12-10', '2026-12-09'), '', 'future dates yield no label');
+        assert.ok(!/yesterday|어제/.test(ago('2026-10-01', '2026-12-09')), 'a 69-day-old event is never "yesterday"');
+
+        // Core recall: dynamic [TIME AWARENESS] with the current story time; static prefix carries only the constant rule.
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const scope = await L.Memory.resolveScope(false);
+        const store = await L.DbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+        const recs = [{
+            id: 'c-t1', turnIdx: 1, cleanU: '약속을 했다.', cleanA: '카페에서 약속했다.',
+            packet: { s: '카페 약속', loc: '카페', time: '2026-11-08 20:10', cast: ['세령'], axes: { E: [{ key: '세령.행동', text: '커피를 마심' }] }, resolved: [] }
+        }];
+        store.recordsById = new Map(recs.map(r => [r.id, r]));
+        store.manifest.activeChain = recs.map(r => r.id);
+        store.manifest.inheritedIds = [];
+        store.manifest.lastSceneHead = { turnIdx: 1, loc: '카페', time: '2026-11-08 20:10', s: '카페 약속', cast: ['세령'] };
+        L.DbMemoryEngine.reduceContinuityState(store, { force: true });
+        const recall = await L.DbMemoryEngine.buildRecallContext(store, [{ role: 'user', content: '카페 약속을 떠올린다.' }], { excludeRecentTurns: 0 });
+        assert.ok(recall.dynamicBlock.includes('[TIME AWARENESS]') && recall.dynamicBlock.includes('Now (story time): 2026-11-08 20:10'), `dynamic block states the current story time:\n${recall.dynamicBlock}`);
+        assert.ok(!recall.staticBlock.includes('Now (story time)'), 'changing time never enters the cache-stable static block');
+        assert.ok(recall.staticBlock.includes('never call an older event'), 'static block carries the constant recall-date rule');
+    });
+
+    await test('125. Entity Core cast rotation: supporting characters outside aiMaxEntities are profiled in turn, never-analysed first', async () => {
+        const host = configuredHost();
+        host.mockChar.lorebook = [
+            { comment: '유나 설정', key: '유나', content: '성별: 여성.' },
+            { comment: '도현 설정', key: '도현', content: '성별: 남성.' }
+        ];
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-125';
+        await kernelOf(host).updateSettings('libra.entity.core', { aiAnalysis: true, aiInterval: 1, aiMaxEntities: 1, aiRotateEntities: 2 });
+        const names = ['유나', '도현', '민재', '서윤', '하준'];
+        for (let i = 0; i < names.length; i += 1) {
+            const n = names[i];
+            await api.analyzeTurnNow({ scopeId: S, turn: { id: 'ec125-a' + i, turnIdx: i + 1, cleanU: n + '이 말했다.', cleanA: n + '은 조용히 고개를 끄덕였다.', packet: { s: n + ' 등장', loc: '교실', time: 'Day 1', cast: [n], axes: { E: [] } } } });
+        }
+        // Mentions: 유나 gets extra scenes so the others stay supporting characters.
+        for (let i = 0; i < 3; i += 1) {
+            await api.analyzeTurnNow({ scopeId: S, turn: { id: 'ec125-b' + i, turnIdx: 10 + i, cleanU: '유나가 웃었다.', cleanA: '유나는 창밖을 보았다.', packet: { s: '유나', loc: '교실', time: 'Day 1', cast: ['유나'], axes: { E: [] } } } });
+        }
+        const asked = [];
+        host.llmReply = (sys, body) => {
+            if (!sys.includes('You are LIBRA Entity Core')) return null;
+            const m = /Characters to profile:\s*([^\n]+)/.exec(String(body?.messages?.[1]?.content || ''));
+            const list = m ? m[1].split(',').map(x => x.trim()).filter(Boolean) : [];
+            asked.push(list);
+            return JSON.stringify({ entities: list.map(name => ({ name, coreMind: name + '의 핵심', psyche: '차분함' })) });
+        };
+        const first = plain(await api.analyze(S));
+        assert.ok(first.ok && Array.isArray(first.rotated) && first.rotated.length === 2, 'two supporting characters were rotated in: ' + JSON.stringify(first));
+        const profiled1 = Object.values(plain(await api.getState(S)).entities).filter(e => e.profile).map(e => e.name);
+        assert.strictEqual(profiled1.length, 3, 'focus (1) + rotation (2) profiled: ' + profiled1.join(','));
+        const second = plain(await api.analyze(S));
+        const overlap = second.rotated.filter(n => first.rotated.includes(n));
+        assert.strictEqual(overlap.length, 0, 'next pass rotates the remaining never-analysed characters first: ' + JSON.stringify([first.rotated, second.rotated]));
+        const profiled2 = Object.values(plain(await api.getState(S)).entities).filter(e => e.profile).length;
+        assert.ok(profiled2 >= 4, 'coverage grows pass by pass: ' + profiled2);
+        await kernelOf(host).updateSettings('libra.entity.core', { aiRotateEntities: 0 });
+        const off = plain(await api.analyze(S));
+        assert.deepStrictEqual(off.rotated, [], 'rotation can be switched off');
+    });
+
+    await test('126. Voice Director script cache is an LRU: capped, recency-ordered, orphans pruned', async () => {
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(VOICE);
+        await waitFor(() => linkedIds(host).includes('libra.voice.director'), 4000, 'voice director linked');
+        const api = host.sandboxOf('libra_voice_director').LIBRA_VoiceDirectorAPI;
+        const S = 'chat-vd-126';
+        const direct = (i) => api.directTurn({ scopeId: S, turnKey: 'turn-' + i, text: '"안녕, 번호 ' + i + '번이야." 그는 말했다.', useAI: false });
+        for (let i = 0; i < 12; i += 1) await direct(i);
+        // Touch the oldest entry so it becomes the most recently used one.
+        const again = await direct(0);
+        assert.strictEqual(again.cached, true, 'cache hit');
+        for (let i = 12; i < 45; i += 1) await direct(i);
+        const st = plain(await api.getState({ scopeId: S }));
+        assert.ok(Object.keys(st.scripts).length <= 30, 'script cache stays within the cap: ' + Object.keys(st.scripts).length);
+        assert.strictEqual(st.order.length, Object.keys(st.scripts).length, 'order matches stored scripts');
+        assert.strictEqual(st.order[st.order.length - 1], 'turn-44', 'newest is last');
+        assert.ok(!('turn-1' in st.scripts) && !('turn-0' in st.scripts), 'oldest scripts are evicted');
+        // Legacy bloat: many orphan scripts without order are pruned on load.
+        const key = [...host.storageMap.keys()].find(k => k.includes('libra.voice.director') && k.includes(S) && /voice-state$/.test(k));
+        assert.ok(key, 'voice-state key exists');
+        const raw = host.storageMap.get(key);
+        const obj = typeof raw === 'string' ? JSON.parse(raw) : plain(raw);
+        for (let i = 0; i < 80; i += 1) obj.scripts['legacy-' + i] = { turnKey: 'legacy-' + i, textHash: 'x', createdAt: i, segments: [{ kind: 'narration', text: 'x'.repeat(50) }] };
+        obj.order = [];
+        host.storageMap.set(key, typeof raw === 'string' ? JSON.stringify(obj) : obj);
+        const pruned = plain(await api.getState({ scopeId: S }));
+        assert.ok(Object.keys(pruned.scripts).length <= 30, 'orphans pruned to the cap: ' + Object.keys(pruned.scripts).length);
     });
 
     const failed = results.filter(r => !r.ok);

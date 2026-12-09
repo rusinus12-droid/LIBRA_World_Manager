@@ -50,6 +50,76 @@
         'libra_voice_director'
     ]);
 
+    // Centralized operational limits, z-layers, local provider defaults & compatibility patterns.
+    const CORE_LIMITS = Object.freeze({
+        defaultLlmTimeoutMs: 30000,
+        defaultEmbedTimeoutMs: 30000,
+        hookTimeoutMs: 3500,
+        lifecycleHookTimeoutMs: 60000,
+        lifecycleDefaultTimeoutMs: 15000,
+        bootSyncDelayMs: 2500,
+        firstRunOpenDelayMs: 1200,
+        afterRequestSyncDelayMs: 600,
+        oocWindowMs: 120000,
+        archivistL0MaxTokens: 2000,
+        archivistL1MaxTokens: 3200,
+        archivistReconcileMaxTokens: 3200,
+        extensionPromptBudgetTokens: 20000,
+        minStaticLoreChars: 4000,
+        extWatermarkCap: 2000,
+        bulkCatchupThreshold: 10
+    });
+    const Z_LAYERS = Object.freeze({
+        dockBar: 9940,
+        dockBadge: 9941,
+        hubOverlay: 10000,
+        extAppOverlay: 10020,
+        dockDrawer: 10035,
+        modalOverlay: 10060,
+        toastOverlay: 10080
+    });
+    const LOCAL_PROVIDER_DEFAULTS = Object.freeze({
+        ollama: Object.freeze({
+            baseUrl: 'http://127.0.0.1:11434',
+            placeholderUrl: 'http://localhost:11434',
+            modelsPath: '/api/tags',
+            modelsUrl: 'http://127.0.0.1:11434/api/tags',
+            defaultEmbedModel: 'nomic-embed-text'
+        }),
+        lmstudio: Object.freeze({
+            baseUrl: 'http://127.0.0.1:1234',
+            placeholderUrl: 'http://localhost:1234/v1',
+            modelsPath: '/v1/models',
+            modelsUrl: 'http://127.0.0.1:1234/v1/models'
+        })
+    });
+    const CACHE_GUARD_CONFIG = Object.freeze({
+        prefixFreezeMaxDiffPct: 15,
+        prefixFreezeMaxChangedChars: 1800,
+        prefixFreezeMaxChanges: 24,
+        prefixFreezeMaxTurns: 25,
+        prefixFreezeStorageKey: 'libra:core:prefix-freeze:v1',
+        maxPersistedPrefixFreezes: 4,
+        maxPersistedPrefixFreezeChars: 180000,
+        turnAnchorStorageKey: 'libra:core:turn-anchor-ledger:v1',
+        maxPersistedTurnAnchorChats: 4,
+        maxPersistedTurnAnchorChars: 180000,
+        maxTurnAnchorEntries: 24,
+        maxTurnAnchorTotalChars: 120000,
+        turnAnchorMinChars: 300,
+        turnAnchorMinLoreChars: 200,
+        turnAnchorSmallMinChars: 80
+    });
+    const LEGACY_COMPAT_PATTERNS = Object.freeze({
+        stalePacketRe: /```(?:[a-z0-9_-]+)?\s*\r?\n?\s*<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)\s*\r?\n?```|<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)/gi,
+        staleMemRe: /<(?:ARAYA_MEMORY|LIBRA_MEMORY)(?:\s[^>]*)?>[\s\S]*?<\/(?:ARAYA_MEMORY|LIBRA_MEMORY)>/gi,
+        staleGuideRe: /\[(?:ARAYA|LIBRA)_PACKET_GUIDE\][\s\S]*?\[\/(?:ARAYA|LIBRA)_PACKET_GUIDE\]/gi,
+        legacyHayakuFencedRe: /```(?:[a-z0-9_-]+)?\s*\r?\n?\s*(?:<!--\s*)?HAYAKU_STATE_PACKET_START(?:\s*-->)?[\s\S]*?(?:(?:<!--\s*)?HAYAKU_STATE_PACKET_END(?:\s*-->)?|$)\s*\r?\n?```/gi,
+        legacyHayakuPktRe: /(?:<!--\s*)?HAYAKU_STATE_PACKET_START(?:\s*-->)?[\s\S]*?(?:(?:<!--\s*)?HAYAKU_STATE_PACKET_END(?:\s*-->)?|$)/gi,
+        autoStatusTagNameRe: /^(?:[a-z0-9]{1,12}[-_](?:status|statusdata|statusbar|statuswindow|statuspanel|statusbox|hud|infobar)|status(?:data|bar|window|panel|box)?[-_](?:bar|window|panel|box|hud|info|data|card|view))$/i,
+        presetFinalLockRe: /\[(?:LEAVE FINAL EXECUTION CHECK|FINAL OUTPUT LOCK|RECENCY HARD LOCKS|OOC COMMITMENT LOCK|LEAVE BIANCA WORKING POSTURE)\b/i
+    });
+
     try {
         globalThis.__LIBRA_CORE_RUNTIME__?.cleanup?.({ reason: 'reload' });
     } catch (_) {}
@@ -1221,6 +1291,22 @@
             if (/\b(?:summarize|summary)\b.{0,50}\b(?:conversation|chat history|following dialogue|previous messages)\b/.test(tailText)) return true;
             if (/\bhypav3\b|\[memory compression\]|<hypa_memory_summary>/.test(tailText)) return true;
             if (/\b(?:classify|detect)\b.{0,30}\b(?:emotion|sentiment|mood)\b.{0,40}\b(?:json|label)\b/.test(tailText)) return true;
+            const sysText = list
+                .filter(m => {
+                    const r = String(m?.role || '').trim().toLowerCase();
+                    return r === 'system' || r === 'developer';
+                })
+                .map(extractText)
+                .join('\n')
+                .toLowerCase();
+            const isKoAux = (txt) => Boolean(txt) && (
+                /(?:다음|위|이전)\s*(?:대화|채팅|내용|장면)(?:을|를)?\s*(?:간결하게\s*)?요약(?:해|하|작성)/.test(txt)
+                || /\[(?:요약|대화\s*요약|장기기억\s*요약)\]/.test(txt)
+                || /(?:캐릭터의\s*)?(?:감정|표정|기분)(?:을|를)?\s*(?:분류|판별|추출|선택)(?:해|하)/.test(txt)
+                || /\boutput\s+only\s+(?:the\s+)?(?:emotion|expression|mood)\b/i.test(txt)
+                || /(?:다음|아래)\s*(?:텍스트|문장|내용)(?:을|를)?\s*(?:한국어|영어|일본어)로\s*번역(?:해|하)/.test(txt)
+            );
+            if (isKoAux(sysText) || (list.length <= 4 && isKoAux(tailText))) return true;
             return false;
         },
         isGigaTransTranslationPrompt: (text) => {
@@ -1365,7 +1451,7 @@
         'lb-stage': 'LightBoard 무대 표식',
         'lb-stage-marker': 'LightBoard 무대 표식',
         thoughts: '생각 블록',
-        statusdata: 'Leave 상태창',
+        statusdata: '상태창 데이터',
         'sr-status': '상태창',
         status: '상태창',
         statusbar: '상태바',
@@ -1724,7 +1810,7 @@
     };
 
     const DEFAULT_LLM_PROFILE = () => ({
-        provider: 'openai', url: '', key: '', model: 'gpt-4o-mini', temp: 0.3, timeout: 30000,
+        provider: 'openai', url: '', key: '', model: 'gpt-4o-mini', temp: 0.3, timeout: CORE_LIMITS.defaultLlmTimeoutMs,
         reasoningPreset: 'auto', reasoningEffort: 'none', reasoningBudgetTokens: 0,
         maxCompletionTokens: 16000, glmThinkingType: 'enabled',
         risuMode: 'otherAx', risuCustomMode: '', risuStaticModel: '', allowPlugins: false
@@ -1735,7 +1821,7 @@
         useLLM: true,
         llm: DEFAULT_LLM_PROFILE(),
         auxLlm: { ...DEFAULT_LLM_PROFILE(), enabled: false, temp: 0.2, maxCompletionTokens: 12000 },
-        embed: { provider: 'openai', url: '', key: '', model: 'text-embedding-3-small', timeout: 30000 },
+        embed: { provider: 'openai', url: '', key: '', model: 'text-embedding-3-small', timeout: CORE_LIMITS.defaultEmbedTimeoutMs },
         memory: {
             enabled: true,
             recallBudgetChars: 20000,
@@ -1761,6 +1847,9 @@
             resumInputMode: 'packet',
             cleanContextPackets: true,
             cleanLegacyHayakuPackets: false,
+            floatDepthInjections: true,
+            depthInjectionPlacement: 'prefix',
+            prefixCacheGuard: true,
             postPruneStaleHooks: true,
             postIsolateSceneEntities: true,
             postReconcileFooter: true,
@@ -1770,15 +1859,15 @@
             oocAutoSilence: true,
             oocMode: false,
             contextCutterEnabled: true,
-            contextCutterMaxTokens: 40000,
+            contextCutterMaxTokens: 80000,
             contextCutterTrimPercent: 30,
             contextCutterPreserveMessages: 6,
             contextCutterOnlyMemorized: true,
-            contextCutterCacheTtlSec: 300
+            contextCutterCacheTtlSec: 1800
         },
         extensions: {
-            promptBudgetTokens: 20000,
-            hookTimeoutMs: 3500,
+            promptBudgetTokens: CORE_LIMITS.extensionPromptBudgetTokens,
+            hookTimeoutMs: CORE_LIMITS.hookTimeoutMs,
             disabled: {},
             customIpcAllow: [],
             customRegistries: []
@@ -1790,7 +1879,8 @@
             selected: [],
             pendingInstall: [],
             budgetUpgradedV1: false,
-            budgetUpgradedV2: false
+            budgetUpgradedV2: false,
+            budgetUpgradedV3: false
         }
     });
 
@@ -1872,6 +1962,9 @@
                 resumInputMode: ['packet', 'raw'].includes(String(memory.resumInputMode || '').trim()) ? String(memory.resumInputMode).trim() : base.memory.resumInputMode,
                 cleanContextPackets: memory.cleanContextPackets !== false,
                 cleanLegacyHayakuPackets: memory.cleanLegacyHayakuPackets === true,
+                floatDepthInjections: memory.floatDepthInjections !== false,
+                depthInjectionPlacement: memory.depthInjectionPlacement === 'tail' ? 'tail' : 'prefix',
+                prefixCacheGuard: memory.prefixCacheGuard !== false,
                 postPruneStaleHooks: memory.postPruneStaleHooks !== false,
                 postIsolateSceneEntities: memory.postIsolateSceneEntities !== false,
                 postReconcileFooter: memory.postReconcileFooter !== false,
@@ -1885,7 +1978,7 @@
                 contextCutterTrimPercent: clampNumber(memory.contextCutterTrimPercent, 5, 80, base.memory.contextCutterTrimPercent),
                 contextCutterPreserveMessages: clampNumber(memory.contextCutterPreserveMessages, 2, 50, base.memory.contextCutterPreserveMessages),
                 contextCutterOnlyMemorized: memory.contextCutterOnlyMemorized !== false,
-                contextCutterCacheTtlSec: clampNumber(memory.contextCutterCacheTtlSec, 0, 3600, base.memory.contextCutterCacheTtlSec)
+                contextCutterCacheTtlSec: clampNumber(memory.contextCutterCacheTtlSec, 0, 7200, base.memory.contextCutterCacheTtlSec)
             },
             extensions: {
                 promptBudgetTokens: clampNumber(extensions.promptBudgetTokens, 0, 100000, base.extensions.promptBudgetTokens),
@@ -1903,7 +1996,8 @@
                 selected: Array.isArray(setup.selected) ? setup.selected.map(String).filter(Boolean) : [],
                 pendingInstall: Array.isArray(setup.pendingInstall) ? setup.pendingInstall.map(String).filter(Boolean) : [],
                 budgetUpgradedV1: setup.budgetUpgradedV1 === true,
-                budgetUpgradedV2: setup.budgetUpgradedV2 === true
+                budgetUpgradedV2: setup.budgetUpgradedV2 === true,
+                budgetUpgradedV3: setup.budgetUpgradedV3 === true
             }
         };
     };
@@ -2036,6 +2130,14 @@
             dst.setup = { ...(dst.setup && typeof dst.setup === 'object' ? dst.setup : {}), budgetUpgradedV2: true };
             changed = true;
         }
+        if (saved?.setup?.budgetUpgradedV3 !== true) {
+            const dst = ensureNext();
+            if (dst.memory && Number(dst.memory.contextCutterMaxTokens) === 40000) {
+                dst.memory.contextCutterMaxTokens = 80000;
+            }
+            dst.setup = { ...(dst.setup && typeof dst.setup === 'object' ? dst.setup : {}), budgetUpgradedV3: true };
+            changed = true;
+        }
         return { next: changed ? next : saved, changed };
     };
 
@@ -2049,7 +2151,7 @@
                 return { source: 'v4' };
             }
             const { config, hadLegacy } = await migrateLegacyConfig();
-            config.setup = { ...(config.setup || {}), budgetUpgradedV1: true, budgetUpgradedV2: true };
+            config.setup = { ...(config.setup || {}), budgetUpgradedV1: true, budgetUpgradedV2: true, budgetUpgradedV3: true };
             applyCoreConfig(config);
             if (hadLegacy) await this.save();
             return { source: hadLegacy ? 'migrated-v3' : 'defaults' };
@@ -2249,6 +2351,382 @@
     // The v3 LLM call governor belonged to the narrative planner; the core never throttles extension calls.
     const NarrativeCacheKeeper = { approveLlmCall: () => ({ approved: true }) };
 
+    // ── Lane cache monitor ──
+    // Per internal work lane (DB-Sync L0, episode resum, each extension's AI task…) prompt-cache hit tracking.
+    // Usage parsing follows 캐시 감시관 안쨩 (Gemini usageMetadata / Gemini Interactions / Anthropic / OpenAI·DeepSeek·
+    // OpenRouter). LIBRA sees its own system+user text directly, so it also reports where the prompt prefix diverged
+    // from the previous call of the same lane (the usual reason a lane stops hitting the cache).
+    const LaneCacheMonitor = (() => {
+        const MAX_LANES = 32;
+        const MAX_HISTORY = 12;
+        const lanes = new Map();
+        const listeners = new Set();
+        let sessionStartedAt = Date.now();
+        let lastGlobal = null;
+        const num = (v) => {
+            if (v === null || v === undefined || v === '') return null;
+            const n = Number(v);
+            return Number.isFinite(n) && n >= 0 ? n : null;
+        };
+        const normalizeUsage = (raw) => {
+            const acc = { found: false, provider: 'unknown', prompt: 0, cached: 0, cacheWrite: 0, output: 0, reasoning: 0 };
+            if (!raw || typeof raw !== 'object') return acc;
+            const um = raw.usageMetadata || raw.usage_metadata
+                || ((raw.promptTokenCount !== undefined || raw.prompt_token_count !== undefined || raw.cachedContentTokenCount !== undefined) ? raw : null);
+            if (um && typeof um === 'object') {
+                const pt = num(um.promptTokenCount ?? um.prompt_token_count);
+                const ct = num(um.cachedContentTokenCount ?? um.cached_content_token_count);
+                const ot = num(um.candidatesTokenCount ?? um.candidates_token_count);
+                if (pt || ct || ot) {
+                    acc.found = true; acc.provider = 'gemini';
+                    acc.prompt = pt || 0; acc.cached = ct || 0; acc.output = ot || 0;
+                    acc.reasoning = num(um.thoughtsTokenCount ?? um.thoughts_token_count) || 0;
+                    return acc;
+                }
+            }
+            const u = (raw.usage && typeof raw.usage === 'object') ? raw.usage
+                : ((raw.message?.usage && typeof raw.message.usage === 'object') ? raw.message.usage : raw);
+            if (u.total_input_tokens !== undefined || u.total_cached_tokens !== undefined) {
+                const pt = num(u.total_input_tokens);
+                const ct = num(u.total_cached_tokens);
+                const ot = num(u.total_output_tokens);
+                if (pt || ct || ot) {
+                    acc.found = true; acc.provider = 'gemini';
+                    acc.prompt = pt || 0; acc.cached = ct || 0; acc.output = ot || 0;
+                    return acc;
+                }
+            }
+            const openAiShape = u.prompt_tokens !== undefined || u.prompt_tokens_details !== undefined
+                || u.completion_tokens !== undefined || u.input_tokens_details !== undefined
+                || u.output_tokens_details !== undefined || u.total_tokens !== undefined
+                || u.prompt_cache_hit_tokens !== undefined;
+            const anthropicShape = !openAiShape && (u.cache_read_input_tokens !== undefined
+                || u.cache_creation_input_tokens !== undefined || u.input_tokens !== undefined);
+            if (anthropicShape) {
+                const inp = num(u.input_tokens) || 0;
+                const cr = num(u.cache_read_input_tokens) || 0;
+                const cc = num(u.cache_creation_input_tokens) || 0;
+                const out = num(u.output_tokens) || 0;
+                if (inp || cr || cc || out) {
+                    acc.found = true; acc.provider = 'anthropic';
+                    acc.prompt = inp + cr + cc; acc.cached = cr; acc.cacheWrite = cc; acc.output = out;
+                }
+                return acc;
+            }
+            let pt = num(u.prompt_tokens ?? u.input_tokens);
+            const dsHit = num(u.prompt_cache_hit_tokens);
+            const dsMiss = num(u.prompt_cache_miss_tokens);
+            if (!pt && (dsHit !== null || dsMiss !== null)) pt = (dsHit || 0) + (dsMiss || 0);
+            const cached = num(u.prompt_tokens_details?.cached_tokens ?? u.input_tokens_details?.cached_tokens
+                ?? u.prompt_cache_hit_tokens ?? u.cached_tokens ?? u.cache_read_input_tokens);
+            const cWrite = num(u.cache_creation_input_tokens ?? u.prompt_tokens_details?.cache_write_tokens ?? u.input_tokens_details?.cache_write_tokens);
+            const ot = num(u.completion_tokens ?? u.output_tokens);
+            if (pt || ot || cached) {
+                acc.found = true; acc.provider = 'openai';
+                acc.prompt = pt || 0; acc.cached = cached || 0; acc.cacheWrite = cWrite || 0; acc.output = ot || 0;
+                acc.reasoning = num(u.completion_tokens_details?.reasoning_tokens ?? u.output_tokens_details?.reasoning_tokens) || 0;
+            }
+            return acc;
+        };
+        const commonPrefixLen = (a, b) => {
+            const n = Math.min(a.length, b.length);
+            let i = 0;
+            while (i < n) {
+                const step = Math.min(2048, n - i);
+                if (a.substr(i, step) === b.substr(i, step)) { i += step; continue; }
+                while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i += 1;
+                break;
+            }
+            return i;
+        };
+        const lineAt = (text, idx) => {
+            const s = text.lastIndexOf('\n', Math.max(0, idx - 1)) + 1;
+            let e = text.indexOf('\n', idx);
+            if (e < 0) e = text.length;
+            return text.slice(s, Math.min(e, s + 90)).trim();
+        };
+        const comparePrefix = (prev, cur) => {
+            if (!prev) return null;
+            const curText = cur.text;
+            const idx = commonPrefixLen(prev.text, curText);
+            const identical = idx === curText.length && idx === prev.text.length;
+            const inSystem = idx < cur.sysLen;
+            const userOffset = idx <= cur.sysLen ? 0 : Math.max(0, idx - cur.sysLen - 3);
+            return {
+                rate: curText.length ? idx / curText.length : 1,
+                identical,
+                part: identical ? '' : (inSystem ? 'system' : 'user'),
+                offset: identical ? 0 : (inSystem ? idx : userOffset),
+                line: identical ? '' : lineAt(curText, idx),
+                prevLine: identical ? '' : lineAt(prev.text, idx)
+            };
+        };
+        const emit = () => listeners.forEach((fn) => { try { fn(); } catch (_) {} });
+        const record = (meta = {}) => {
+            const id = String(meta.laneId || meta.laneName || 'unknown').slice(0, 160);
+            let lane = lanes.get(id);
+            if (!lane) {
+                if (lanes.size >= MAX_LANES) {
+                    const oldest = [...lanes.values()].sort((a, b) => a.lastAt - b.lastAt)[0];
+                    if (oldest) lanes.delete(oldest.id);
+                }
+                lane = {
+                    id,
+                    name: String(meta.laneName || id).slice(0, 120),
+                    source: meta.source === 'ext' ? 'ext' : 'core',
+                    extId: String(meta.extId || ''),
+                    calls: 0, failed: 0, usageCalls: 0,
+                    sumPrompt: 0, sumCached: 0, sumCacheWrite: 0, sumOutput: 0,
+                    lastAt: 0, lastPrompt: null, history: []
+                };
+                lanes.set(id, lane);
+            }
+            const sys = String(meta.systemPrompt || '');
+            const usr = typeof meta.userContent === 'string' ? meta.userContent : JSON.stringify(meta.userContent ?? '');
+            const cur = { text: `${sys}\n\u0001\n${usr}`, sysLen: sys.length };
+            const usage = normalizeUsage(meta.usage);
+            const crossPrefix = (!meta.failed && lastGlobal && lastGlobal.laneId !== id)
+                ? comparePrefix(lastGlobal.prompt, cur)
+                : null;
+            const entry = {
+                at: Date.now(),
+                ok: !meta.failed,
+                error: meta.failed ? String(meta.error || 'failed').slice(0, 160) : '',
+                provider: String(meta.provider || ''),
+                model: String(meta.model || ''),
+                profile: String(meta.profile || ''),
+                durationMs: Number(meta.durationMs || 0),
+                usageFound: usage.found,
+                prompt: usage.prompt,
+                cached: usage.cached,
+                cacheWrite: usage.cacheWrite,
+                output: usage.output,
+                hitRate: usage.found && usage.prompt > 0 ? usage.cached / usage.prompt : null,
+                promptChars: cur.text.length,
+                laneId: id,
+                prefix: comparePrefix(lane.lastPrompt, cur),
+                prevLaneName: crossPrefix ? lastGlobal.laneName : '',
+                crossPrefix
+            };
+            lane.calls += 1;
+            lane.lastAt = entry.at;
+            if (!entry.ok) lane.failed += 1;
+            if (entry.ok && usage.found) {
+                lane.usageCalls += 1;
+                lane.sumPrompt += usage.prompt;
+                lane.sumCached += usage.cached;
+                lane.sumCacheWrite += usage.cacheWrite;
+                lane.sumOutput += usage.output;
+            }
+            if (entry.ok) {
+                lane.lastPrompt = cur;
+                lastGlobal = { laneId: id, laneName: lane.name, prompt: cur };
+            }
+            lane.history.unshift(entry);
+            if (lane.history.length > MAX_HISTORY) lane.history.length = MAX_HISTORY;
+            emit();
+            return entry;
+        };
+        const copyEntry = (h) => ({
+            ...h,
+            prefix: h.prefix ? { ...h.prefix } : null,
+            crossPrefix: h.crossPrefix ? { ...h.crossPrefix } : null
+        });
+        const laneView = (l) => ({
+            id: l.id, name: l.name, source: l.source, extId: l.extId,
+            calls: l.calls, failed: l.failed, usageCalls: l.usageCalls,
+            sumPrompt: l.sumPrompt, sumCached: l.sumCached, sumCacheWrite: l.sumCacheWrite, sumOutput: l.sumOutput,
+            hitRate: l.sumPrompt > 0 ? l.sumCached / l.sumPrompt : null,
+            lastAt: l.lastAt,
+            last: l.history[0] ? copyEntry(l.history[0]) : null,
+            history: l.history.map(copyEntry)
+        });
+        const snapshot = () => {
+            const list = [...lanes.values()].sort((a, b) => b.lastAt - a.lastAt).map(laneView);
+            const tot = list.reduce((t, l) => ({
+                calls: t.calls + l.calls, failed: t.failed + l.failed, usageCalls: t.usageCalls + l.usageCalls,
+                prompt: t.prompt + l.sumPrompt, cached: t.cached + l.sumCached
+            }), { calls: 0, failed: 0, usageCalls: 0, prompt: 0, cached: 0 });
+            return { sessionStartedAt, lanes: list, totals: { ...tot, hitRate: tot.prompt > 0 ? tot.cached / tot.prompt : null } };
+        };
+        const pct = (v) => (v === null || v === undefined ? '—' : `${(v * 100).toFixed(1)}%`);
+        const buildReport = () => {
+            const snap = snapshot();
+            const lines = [
+                `[LIBRA 레인별 캐시 진단 (본문 미포함)]`,
+                `- 전체: ${snap.lanes.length}개 레인 · ${snap.totals.calls}회 (실패 ${snap.totals.failed}) · 사용량 보고 ${snap.totals.usageCalls}회 · 가중 적중률 ${pct(snap.totals.hitRate)} (${snap.totals.cached.toLocaleString()}/${snap.totals.prompt.toLocaleString()})`,
+                (() => { try { const f = FetchLogUsage.getState(); return `- fetch 로그 사용량 읽기: ${f.enabled ? '켜짐' : '꺼짐'}${f.enabled ? ` (매칭 ${f.matched} / 실패 ${f.missed})` : ''}${f.lastError ? ` · ${f.lastError}` : ''}`; } catch (_) { return ''; } })()
+            ].filter(Boolean);
+            const crossText = (h) => {
+                if (!h?.prevLaneName || !h?.crossPrefix) return '';
+                if (h.usageFound && h.hitRate !== null && h.hitRate < 0.15 && h.prefix && h.prefix.rate >= 0.35 && h.crossPrefix.rate < 0.25) {
+                    return ` · 교차 경합(${h.prevLaneName})`;
+                }
+                if (h.crossPrefix.rate >= 0.5) {
+                    return ` · 공유 ${pct(h.crossPrefix.rate)}←${h.prevLaneName}`;
+                }
+                return '';
+            };
+            snap.lanes.forEach((l, i) => {
+                const last = l.last;
+                const pfx = last?.prefix;
+                const pfxText = !pfx ? '기준 호출' : (pfx.identical ? '완전 동일' : `${pct(pfx.rate)} · 분기 ${pfx.part}@${pfx.offset}자`);
+                lines.push(`  ${i + 1}. ${l.name} -> ${l.calls}회 · 가중 ${pct(l.hitRate)} · 최근 ${last?.usageFound ? `${pct(last.hitRate)} (${last.cached.toLocaleString()}/${last.prompt.toLocaleString()})` : (last?.ok === false ? `오류 (${last.error.slice(0, 60)})` : '사용량 미보고')} · 프리픽스 ${pfxText}${crossText(last)}${last?.model ? ` · ${last.model}` : ''}`);
+            });
+            return lines.join('\n');
+        };
+        const reset = () => { lanes.clear(); sessionStartedAt = Date.now(); lastGlobal = null; emit(); };
+        // Late usage (e.g. RisuAI auxiliary route: runLLMModel returns text only, usage is read back from fetch logs).
+        const patchUsage = (entry, rawUsage, model = '') => {
+            if (!entry || entry.usageFound || !entry.ok) return false;
+            const lane = lanes.get(entry.laneId);
+            const usage = normalizeUsage(rawUsage);
+            if (model) entry.model = String(model).slice(0, 80);
+            if (!usage.found) { if (model) emit(); return false; }
+            entry.usageFound = true;
+            entry.usageSource = 'fetchlog';
+            entry.prompt = usage.prompt;
+            entry.cached = usage.cached;
+            entry.cacheWrite = usage.cacheWrite;
+            entry.output = usage.output;
+            entry.hitRate = usage.prompt > 0 ? usage.cached / usage.prompt : null;
+            if (lane && lane.history.includes(entry)) {
+                lane.usageCalls += 1;
+                lane.sumPrompt += usage.prompt;
+                lane.sumCached += usage.cached;
+                lane.sumCacheWrite += usage.cacheWrite;
+                lane.sumOutput += usage.output;
+            }
+            emit();
+            return true;
+        };
+        const subscribe = (fn) => {
+            if (typeof fn !== 'function') return () => {};
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+        };
+        return Object.freeze({ record, snapshot, buildReport, reset, subscribe, normalizeUsage, patchUsage });
+    })();
+
+    // Reads provider usage for LIBRA calls that went through RisuAI's own request path (risuai_aux) from RisuAI fetch logs,
+    // the same source 캐시 감시관 안쨩 scans. Opt-in (getFetchLogs may show a RisuAI permission prompt).
+    const FetchLogUsage = (() => {
+        const STORAGE_KEY = 'libra:core:lane-cache-fetchlogs:v1';
+        const RETRY_DELAYS = [400, 1500, 4000, 9000];
+        const state = { enabled: false, denied: false, loaded: false, lastError: '', matched: 0, missed: 0 };
+        let loadPromise = null;
+        let explicitSet = false;
+        const load = async () => {
+            if (state.loaded) return state;
+            if (!loadPromise) {
+                loadPromise = readStorageJson(STORAGE_KEY).catch(() => null).then((saved) => {
+                    // An explicit toggle made while the read was in flight wins over the stored value.
+                    if (!explicitSet) state.enabled = saved?.enabled === true;
+                    state.loaded = true;
+                    return state;
+                });
+            }
+            return loadPromise;
+        };
+        const getLogs = async () => {
+            const api = getLibraApiBridge();
+            if (typeof api?.getFetchLogs !== 'function') { state.lastError = '현재 호스트에 getFetchLogs API가 없습니다'; return null; }
+            try {
+                const logs = await api.getFetchLogs();
+                if (logs === null) { state.denied = true; state.lastError = 'fetch 로그 권한이 거부되었습니다'; return null; }
+                state.denied = false;
+                state.lastError = '';
+                return Array.isArray(logs) ? logs : [];
+            } catch (err) {
+                state.lastError = String(err?.message || err).slice(0, 160);
+                return null;
+            }
+        };
+        const getState = () => ({ enabled: state.enabled, denied: state.denied, lastError: state.lastError, matched: state.matched, missed: state.missed });
+        const probe = async () => { const logs = await getLogs(); return { ok: Array.isArray(logs), count: Array.isArray(logs) ? logs.length : 0, ...getState() }; };
+        const setEnabled = async (on) => {
+            explicitSet = true;
+            state.loaded = true;
+            state.enabled = Boolean(on);
+            state.denied = false;
+            state.lastError = '';
+            await writeStorageJson(STORAGE_KEY, { enabled: state.enabled }).catch(() => false);
+            return state.enabled ? probe() : { ok: true, count: 0, ...getState() };
+        };
+        const jsonFrag = (s) => JSON.stringify(String(s || '')).slice(1, -1);
+        const tsOf = (log) => {
+            const v = log?.timestamp ?? log?.date ?? log?.time;
+            if (typeof v === 'number') return v;
+            const p = Date.parse(String(v || ''));
+            return Number.isFinite(p) ? p : 0;
+        };
+        const parseResponseUsage = (resp) => {
+            if (resp == null) return null;
+            if (typeof resp === 'object') return resp;
+            const text = String(resp).trim();
+            if (!text) return null;
+            try { return JSON.parse(text); } catch (_) {}
+            let merged = null;
+            for (const line of text.split(/\r?\n/)) {
+                const m = /^data:\s*(\{.*\})\s*$/.exec(line.trim());
+                if (!m) continue;
+                try {
+                    const obj = JSON.parse(m[1]);
+                    const u = obj?.usage || obj?.message?.usage || obj?.response?.usage || obj?.usageMetadata;
+                    if (u && typeof u === 'object') merged = { ...(merged || {}), ...u };
+                } catch (_) {}
+            }
+            return merged ? { usage: merged } : null;
+        };
+        const claimed = new WeakSet();
+        const findLog = (logs, job) => {
+            const needles = [];
+            const usr = String(job.userContent || '');
+            const sys = String(job.systemPrompt || '');
+            if (usr.length >= 24) needles.push(jsonFrag(usr.slice(-160)));
+            if (sys.length >= 24) needles.push(jsonFrag(sys.slice(0, 160)));
+            if (!needles.length) return null;
+            for (let i = logs.length - 1; i >= 0; i -= 1) {
+                const log = logs[i];
+                if (!log || (typeof log === 'object' && claimed.has(log))) continue;
+                const body = typeof log.body === 'string' ? log.body : (log.body ? JSON.stringify(log.body) : '');
+                if (!body || !needles.every(n => body.includes(n))) continue;
+                const t = tsOf(log);
+                if (t && t < job.startedAt - 5000) continue;
+                return log;
+            }
+            return null;
+        };
+        const resolveJob = async (job) => {
+            for (let k = 0; k < RETRY_DELAYS.length; k += 1) {
+                await new Promise(r => setTimeout(r, RETRY_DELAYS[k]));
+                if (!state.enabled || state.denied) return;
+                const logs = await getLogs();
+                if (!logs) return;
+                const log = findLog(logs, job);
+                if (!log) continue;
+                const parsed = parseResponseUsage(log.response);
+                const isLast = k === RETRY_DELAYS.length - 1;
+                if (!LaneCacheMonitor.normalizeUsage(parsed || {}).found && !isLast) continue;
+                let model = '';
+                try { model = String(JSON.parse(typeof log.body === 'string' ? log.body : JSON.stringify(log.body))?.model || ''); } catch (_) {}
+                if (typeof log === 'object') claimed.add(log);
+                if (LaneCacheMonitor.patchUsage(job.entry, parsed || {}, model)) state.matched += 1;
+                else state.missed += 1;
+                return;
+            }
+            state.missed += 1;
+        };
+        const enqueue = (entry, systemPrompt, userContent, startedAt) => {
+            if (!entry || entry.usageFound) return null;
+            return load().then(() => {
+                if (!state.enabled || state.denied) return undefined;
+                return resolveJob({ entry, systemPrompt, userContent, startedAt: Number(startedAt) || Date.now() });
+            }).catch(() => undefined);
+        };
+        return Object.freeze({ load, setEnabled, enqueue, getState, probe, _parseResponseUsage: parseResponseUsage });
+    })();
+
 
     // ══════════════════════════════════════════════════════════════
     // [AI] Providers, tokenizer & LLM router (from v3)
@@ -2382,7 +2860,9 @@
         return Object.freeze({ acquire, reportSuccess, reportRateLimit, parseResetMs, getSnapshot });
     })();
 
-    const resolveProviderOutputBudget = (requestedTokens = 3000, thinkingBudget = 0, configuredMax = 0) => {
+    // ── [MOD] RisuAI Auxiliary Host Bridge ──
+    const RisuAuxBridge = (() => {
+        const resolveProviderOutputBudget = (requestedTokens = 3000, thinkingBudget = 0, configuredMax = 0) => {
         const base = Math.max(1, parseInt(configuredMax || requestedTokens, 10) || parseInt(requestedTokens, 10) || 3000);
         const minVisible = Math.max(128, Math.ceil(base * 0.35));
         const think = Math.max(0, parseInt(thinkingBudget, 10) || 0);
@@ -2493,8 +2973,30 @@
         }
         return '';
     };
+        return Object.freeze({
+            resolveProviderOutputBudget,
+            stripGemini3DeprecatedRequestFields,
+            resolveRisuRunLlmApi,
+            enqueueRisuAuxiliaryCall,
+            trackRisuAuxCall,
+            isInFlightRisuAuxRequest,
+            drainRisuStreamText,
+            extractRisuLlmText
+        });
+    })();
+    const {
+        resolveProviderOutputBudget,
+        stripGemini3DeprecatedRequestFields,
+        resolveRisuRunLlmApi,
+        enqueueRisuAuxiliaryCall,
+        trackRisuAuxCall,
+        isInFlightRisuAuxRequest,
+        extractRisuLlmText
+    } = RisuAuxBridge;
 
-    class BaseProvider {
+    // ── [MOD] Provider Adapters & Reasoning Normalization ──
+    const ProviderAdapters = (() => {
+        class BaseProvider {
         async callLLM(config, systemPrompt, userContent, options) { throw new Error('Not implemented'); }
         async getEmbedding(config, text) { throw new Error('Not implemented'); }
         _shouldUseNonStreaming(options = {}) {
@@ -3091,8 +3593,12 @@
             const inspectStreamPayload = (parsed) => {
                 if (!parsed || typeof parsed !== 'object') return;
                 sawAnyPayload = true;
-                if (parsed?.usage && typeof parsed.usage === 'object') usage = parsed.usage;
-                if (parsed?.usageMetadata && typeof parsed.usageMetadata === 'object') usage = parsed.usageMetadata;
+                // Merge (not overwrite): Anthropic sends input/cache usage in message_start and only output_tokens in message_delta.
+                const mergeUsage = (next) => { if (next && typeof next === 'object') usage = { ...usage, ...next }; };
+                mergeUsage(parsed?.usage);
+                mergeUsage(parsed?.message?.usage);
+                mergeUsage(parsed?.response?.usage);
+                if (parsed?.usageMetadata && typeof parsed.usageMetadata === 'object') usage = { ...usage, ...parsed.usageMetadata };
                 if (isAnthropicStyle) {
                     const eventType = String(parsed?.type || '').trim().toLowerCase();
                     if (eventType === 'message_stop') {
@@ -3391,8 +3897,8 @@
         if (normalizedProvider === 'openai') return 'https://api.openai.com';
         if (normalizedProvider === 'openrouter') return 'https://openrouter.ai/api';
         if (normalizedProvider === 'ollama_cloud' && mode === 'llm') return 'https://ollama.com/v1/chat/completions';
-        if (normalizedProvider === 'ollama') return mode === 'embed' ? 'http://127.0.0.1:11434' : 'http://127.0.0.1:11434';
-        if (normalizedProvider === 'lmstudio') return 'http://127.0.0.1:1234';
+        if (normalizedProvider === 'ollama') return LOCAL_PROVIDER_DEFAULTS.ollama.baseUrl;
+        if (normalizedProvider === 'lmstudio') return LOCAL_PROVIDER_DEFAULTS.lmstudio.baseUrl;
         if (normalizedProvider === 'nanogpt') return 'https://nano-gpt.com/api';
         if (normalizedProvider === 'copilot' && mode === 'llm') return 'https://api.githubcopilot.com';
         if (normalizedProvider === 'voyageai' && mode === 'embed') return 'https://api.voyageai.com';
@@ -3549,6 +4055,9 @@
                     max_output_tokens: resolveProviderOutputBudget(requestedTokens, 0, configuredMaxCompletionTokens),
                     stream: !useNonStreaming
                 };
+                if (provider === 'openai' && (options?.cacheKey || options?.cacheLane?.laneId)) {
+                    respBody.prompt_cache_key = String(options.cacheKey || options.cacheLane.laneId).slice(0, 64);
+                }
                 if (config.llm.reasoningEffort && config.llm.reasoningEffort !== 'none') {
                     respBody.reasoning = { effort: config.llm.reasoningEffort };
                 } else if (Number.isFinite(parsedTemp)) {
@@ -3575,6 +4084,9 @@
                 max_tokens: requestedTokens,
                 stream: !useNonStreaming
             };
+            if (provider === 'openai' && (options?.cacheKey || options?.cacheLane?.laneId)) {
+                body.prompt_cache_key = String(options.cacheKey || options.cacheLane.laneId).slice(0, 64);
+            }
             const applyReasoningPayload = (targetBody, family, mode = 'primary') => {
                 if (forceThinkingDisabled) {
                     if (family === 'glm') {
@@ -3808,10 +4320,19 @@
             const thinkingBudget = (config.llm.reasoningBudgetTokens || 0) >= 1024
                 ? Math.max(1024, parseInt(config.llm.reasoningBudgetTokens, 10) || 1024)
                 : 0;
+            const splitAt = Number(options?.cachePrefixEnd || 0);
+            const userBlocks = (typeof userContent === 'string' && splitAt > 0 && splitAt < userContent.length)
+                ? [
+                    { type: 'text', text: userContent.slice(0, splitAt), cache_control: { type: 'ephemeral' } },
+                    { type: 'text', text: userContent.slice(splitAt) }
+                ]
+                : userContent;
             const body = {
                 model: config.llm.model,
-                system: systemPrompt,
-                messages: [{ role: 'user', content: userContent }],
+                ...(String(systemPrompt || '').trim()
+                    ? { system: [{ type: 'text', text: String(systemPrompt), cache_control: { type: 'ephemeral' } }] }
+                    : {}),
+                messages: [{ role: 'user', content: userBlocks }],
                 max_tokens: resolveProviderOutputBudget(requestedTokens, thinkingBudget, configuredMaxCompletionTokens),
                 temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.3,
                 stream: !useNonStreaming
@@ -3978,7 +4499,7 @@
         }
 
         async getEmbedding(config, text) {
-            const baseUrl = resolveProviderBaseUrl(config?.embed?.provider || 'ollama', config?.embed?.url, 'embed') || 'http://127.0.0.1:11434';
+            const baseUrl = resolveProviderBaseUrl(config?.embed?.provider || 'ollama', config?.embed?.url, 'embed') || LOCAL_PROVIDER_DEFAULTS.ollama.baseUrl;
             const headers = { 'Content-Type': 'application/json' };
             if (String(config?.embed?.key || '').trim() && !isProbablyLocalNetworkUrl(baseUrl)) {
                 headers.Authorization = `Bearer ${String(config.embed.key).trim()}`;
@@ -3986,9 +4507,9 @@
             const embedUrl = joinProviderEndpoint(baseUrl.replace(/\/api\/(?:embeddings|embed|chat|generate)$/i, ''), '/api/embed');
             try {
                 const data = await this._fetch(embedUrl, headers, {
-                    model: String(config?.embed?.model || '').trim() || 'nomic-embed-text',
+                    model: String(config?.embed?.model || '').trim() || LOCAL_PROVIDER_DEFAULTS.ollama.defaultEmbedModel,
                     input: text
-                }, config?.embed?.timeout || 30000);
+                }, config?.embed?.timeout || CORE_LIMITS.defaultEmbedTimeoutMs);
                 if (Array.isArray(data?.embeddings?.[0])) return data.embeddings[0];
                 if (Array.isArray(data?.embedding)) return data.embedding;
             } catch (err) {
@@ -4202,6 +4723,33 @@
             });
         }
     }
+        return Object.freeze({
+            BaseProvider,
+            OpenAIProvider,
+            AnthropicProvider,
+            GeminiProvider,
+            OllamaCloudProvider,
+            VertexAIProvider,
+            RisuAuxiliaryProvider,
+            COPILOT_MODEL_MAP,
+            detectReasoningFamily,
+            getEffectiveReasoningRuntimeFamily,
+            resolveProviderBaseUrl,
+            isOpenAICompatibleOllamaChatEndpoint,
+            normalizeGeminiApiEndpoint,
+            normalizeOllamaApiEndpoint
+        });
+    })();
+    const {
+        BaseProvider,
+        OpenAIProvider,
+        AnthropicProvider,
+        GeminiProvider,
+        OllamaCloudProvider,
+        VertexAIProvider,
+        RisuAuxiliaryProvider,
+        resolveProviderBaseUrl
+    } = ProviderAdapters;
 
     const AutoProvider = (() => {
         const openaiCompat = new OpenAIProvider();
@@ -4676,6 +5224,12 @@
         return target;
     };
     const LLMProvider = (() => {
+        const resolveCacheLane = (options = {}, fallbackLabel = '') => {
+            if (options?.cacheLane && typeof options.cacheLane === 'object') return { ...options.cacheLane };
+            const label = String(options?.label || options?.debugLabel || fallbackLabel || 'LLM').trim();
+            const domain = String(options?.domain || '').trim();
+            return { laneId: `core:${domain}|${label}`, laneName: label, source: 'core' };
+        };
         const call = async (config, systemPrompt, userContent, options = {}) => {
             const requestedProfile = String(options?.profile || 'primary').trim().toLowerCase() === 'aux' ? 'aux' : 'primary';
             const requestedResolved = getLLMProfileConfig(config, requestedProfile);
@@ -4890,6 +5444,25 @@
                         reason: governorApproval.reason || options?.reason || options?.debugLabel || options?.label || ''
                     });
                 } catch {}
+                try {
+                    const isRisuAux = canonicalProvider(attemptInfo.providerName) === 'risuai_aux';
+                    const laneEntry = LaneCacheMonitor.record({
+                        ...resolveCacheLane(options, attemptInfo.debugLabel),
+                        systemPrompt,
+                        userContent,
+                        usage: result?.usage || {},
+                        provider: attemptInfo.providerName,
+                        // risuai_aux ignores llm.model (it is a leftover default such as gpt-4o-mini); the real model is read from fetch logs.
+                        model: isRisuAux
+                            ? `RisuAI 보조 모델${attemptInfo.activeConfig?.llm?.risuStaticModel ? ` · ${attemptInfo.activeConfig.llm.risuStaticModel}` : ''}`
+                            : (attemptInfo.activeConfig?.llm?.model || ''),
+                        profile: attemptInfo.resolved.profile,
+                        durationMs: attemptInfo.durationMs
+                    });
+                    if (laneEntry && !laneEntry.usageFound) {
+                        FetchLogUsage.enqueue(laneEntry, systemPrompt, userContent, Date.now() - Number(attemptInfo.durationMs || 0));
+                    }
+                } catch {}
                 if (attemptInfo.activeConfig.debug) {
                     console.log(
                         `[LIBRA][LLM] success | label=${attemptInfo.debugLabel} | profile=${attemptInfo.resolved.profile} | provider=${attemptInfo.providerName} | duration=${attemptInfo.durationMs}ms | contentChars=${String(result?.content || '').length}`
@@ -4917,6 +5490,18 @@
                         getActivityDashboardAPI()?.fail?.(`LLM 호출 실패: ${e?.message || e}`);
                     }
                 } catch {}
+                try {
+                    LaneCacheMonitor.record({
+                        ...resolveCacheLane(options, options.debugLabel || options.label || `${requestedResolved.profile}-generic`),
+                        systemPrompt,
+                        userContent,
+                        failed: true,
+                        error: e?.message || String(e),
+                        provider: requestedConfig.llm?.provider || '',
+                        model: canonicalProvider(requestedConfig.llm?.provider || '') === 'risuai_aux' ? 'RisuAI 보조 모델' : (requestedConfig.llm?.model || ''),
+                        profile: requestedResolved.profile
+                    });
+                } catch {}
                 console.error('[LIBRA] LLM Provider Error:', e?.message || e);
                 throw e;
             }
@@ -4930,8 +5515,8 @@
             openrouter: { label: 'OpenRouter', modelsPath: '/v1/models', modelsUrl: 'https://openrouter.ai/api/v1/models' },
             gemini: { label: 'Gemini AI Studio', modelsPath: '/v1beta/models', modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/models' },
             ollama_cloud: { label: 'Ollama Cloud', modelsPath: '/v1/models', modelsUrl: 'https://ollama.com/v1/models' },
-            ollama: { label: 'Ollama Local', modelsPath: '/api/tags', modelsUrl: 'http://127.0.0.1:11434/api/tags' },
-            lmstudio: { label: 'LM Studio', modelsPath: '/v1/models', modelsUrl: 'http://127.0.0.1:1234/v1/models' },
+            ollama: { label: 'Ollama Local', modelsPath: LOCAL_PROVIDER_DEFAULTS.ollama.modelsPath, modelsUrl: LOCAL_PROVIDER_DEFAULTS.ollama.modelsUrl },
+            lmstudio: { label: 'LM Studio', modelsPath: LOCAL_PROVIDER_DEFAULTS.lmstudio.modelsPath, modelsUrl: LOCAL_PROVIDER_DEFAULTS.lmstudio.modelsUrl },
             nanogpt: { label: 'NanoGPT', modelsPath: '/v1/models', modelsUrl: 'https://nano-gpt.com/api/v1/models' }
         });
         const listProviderModels = async (preset = {}, options = {}) => {
@@ -5053,9 +5638,9 @@
         { id: 'nanogpt', label: 'NanoGPT', llm: true, embed: false, placeholder: 'https://nano-gpt.com/api/v1' },
         { id: 'vertex', label: 'Google Vertex AI', llm: true, embed: true, placeholder: '' },
         { id: 'copilot', label: 'GitHub Copilot', llm: true, embed: false, placeholder: '' },
-        { id: 'ollama', label: 'Ollama (로컬)', llm: true, embed: true, keyless: true, placeholder: 'http://localhost:11434' },
+        { id: 'ollama', label: 'Ollama (로컬)', llm: true, embed: true, keyless: true, placeholder: LOCAL_PROVIDER_DEFAULTS.ollama.placeholderUrl },
         { id: 'ollama_cloud', label: 'Ollama Cloud', llm: true, embed: false, placeholder: 'https://ollama.com' },
-        { id: 'lmstudio', label: 'LM Studio (로컬)', llm: true, embed: true, keyless: true, placeholder: 'http://localhost:1234/v1' },
+        { id: 'lmstudio', label: 'LM Studio (로컬)', llm: true, embed: true, keyless: true, placeholder: LOCAL_PROVIDER_DEFAULTS.lmstudio.placeholderUrl },
         { id: 'voyageai', label: 'Voyage AI', llm: false, embed: true, placeholder: 'https://api.voyageai.com/v1' },
         { id: 'cohere', label: 'Cohere', llm: false, embed: true, placeholder: 'https://api.cohere.com/v2' },
         { id: 'jina', label: 'Jina AI', llm: false, embed: true, placeholder: 'https://api.jina.ai/v1' },
@@ -5327,11 +5912,11 @@
         const CHAR_TTL_MS = 60000;
         const DAY_MIN = 1440;
         const DEFAULT_YEAR = 2000;
-        const STALE_PKT_RE = /```(?:[a-z0-9_-]+)?\s*\r?\n?\s*<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)\s*\r?\n?```|<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)/gi;
-        const STALE_MEM_RE = /<(?:ARAYA_MEMORY|LIBRA_MEMORY)(?:\s[^>]*)?>[\s\S]*?<\/(?:ARAYA_MEMORY|LIBRA_MEMORY)>/gi;
-        const STALE_GUIDE_RE = /\[(?:ARAYA|LIBRA)_PACKET_GUIDE\][\s\S]*?\[\/(?:ARAYA|LIBRA)_PACKET_GUIDE\]/gi;
-        const LEGACY_HAYAKU_FENCED_RE = /```(?:[a-z0-9_-]+)?\s*\r?\n?\s*(?:<!--\s*)?HAYAKU_STATE_PACKET_START(?:\s*-->)?[\s\S]*?(?:(?:<!--\s*)?HAYAKU_STATE_PACKET_END(?:\s*-->)?|$)\s*\r?\n?```/gi;
-        const LEGACY_HAYAKU_PKT_RE = /(?:<!--\s*)?HAYAKU_STATE_PACKET_START(?:\s*-->)?[\s\S]*?(?:(?:<!--\s*)?HAYAKU_STATE_PACKET_END(?:\s*-->)?|$)/gi;
+        const STALE_PKT_RE = LEGACY_COMPAT_PATTERNS.stalePacketRe;
+        const STALE_MEM_RE = LEGACY_COMPAT_PATTERNS.staleMemRe;
+        const STALE_GUIDE_RE = LEGACY_COMPAT_PATTERNS.staleGuideRe;
+        const LEGACY_HAYAKU_FENCED_RE = LEGACY_COMPAT_PATTERNS.legacyHayakuFencedRe;
+        const LEGACY_HAYAKU_PKT_RE = LEGACY_COMPAT_PATTERNS.legacyHayakuPktRe;
         const TRANSIENT_P_RE = /(?:답변|대답|응답|반응|결정|수락|거절|선택|기다림|대기|이동|도착|만남|확인|해명|설명|처리|진입|퇴장|귀가|출발|휴식|수면|식사|배웅|방문|연락|통화|답장)\s*(?:대기|기다림|예정|필요|해야\s*함|요구|촉구|받음)?|다음\s*(?:행동|말|턴|반응)|(?:wait(?:ing)?\s+for|await(?:ing)?)\s+(?:reply|response|answer|reaction|decision)/i;
         const DURABLE_P_RE = /약속|계약|맹세|서약|비밀|정체|복수|암살|음모|누명|저주|병|부상|치료|해독|실종|납치|수색|구출|탈출|임무|의뢰|퀘스트|시험|결투|재판|심문|전쟁|반란|마감|기한|\b\d{1,2}\s*월\s*\d{1,2}\s*일|\d+\s*(?:일|주|달|개월|년)\s*(?:후|뒤|이내|남음|까지)|까지|자정|정오|새벽|밤|내일|모레|사흘|vow|oath|contract|quest|deadline|curse|rescue|mission|secret|identity/i;
         const LANG_INSTRUCTIONS = Object.freeze({
@@ -5461,7 +6046,7 @@
             return String(msg.text || '');
         };
 
-        const AUTO_STATUS_TAG_NAME_RE = /^(?:[a-z0-9]{1,12}[-_](?:status|statusdata|statusbar|statuswindow|statuspanel|statusbox|hud|infobar)|status(?:data|bar|window|panel|box)?[-_](?:bar|window|panel|box|hud|info|data|card|view))$/i;
+        const AUTO_STATUS_TAG_NAME_RE = LEGACY_COMPAT_PATTERNS.autoStatusTagNameRe;
         const stripDynamicStatusTags = (text, rules = null) => {
             let out = String(text ?? '');
             const protectedSet = new Set([
@@ -7689,6 +8274,43 @@
             return lat ? { display: lat.display, st: lat.st, lastSt: lat.st, weekday: resolveWeekday(lat.st, cal, wdA), calendar: cal, wdAnchor: wdA, anchorDate: anc, updatedAt: Date.now() } : null;
         };
 
+        const parseStoryDate = (text) => {
+            const s = String(text || '');
+            const re = /(\d{4})[-./년]\s*(\d{1,2})[-./월]\s*(\d{1,2})일?(?:[\sT]+(\d{1,2}):(\d{2}))?/g;
+            let last = null;
+            let m;
+            while ((m = re.exec(s))) last = m;
+            if (!last) return null;
+            const hasTime = last[4] !== undefined;
+            const ms = Date.UTC(+last[1], +last[2] - 1, +last[3], hasTime ? +last[4] : 0, hasTime ? +last[5] : 0);
+            if (!Number.isFinite(ms)) return null;
+            return { ms, hasTime, day: Math.floor(Date.UTC(+last[1], +last[2] - 1, +last[3]) / 86400000) };
+        };
+        // Calendar-aware "how long ago" label between two in-story timestamps ('' when either has no full date).
+        const describeElapsed = (pastText, nowText) => {
+            const p = parseStoryDate(pastText);
+            const n = parseStoryDate(nowText);
+            if (!p || !n) return '';
+            const days = n.day - p.day;
+            if (days < 0) return '';
+            if (p.hasTime && n.hasTime) {
+                const min = Math.round((n.ms - p.ms) / 60000);
+                if (min < 0) return '';
+                if (min < 2) return '\uBC29\uAE08';
+                if (min < 60) return min + '\uBD84 \uC804';
+                if (min < 360) return Math.floor(min / 60) + '\uC2DC\uAC04 \uC804';
+            }
+            if (days === 0) return '\uC624\uB298';
+            if (days === 1) return '\uC5B4\uC81C';
+            if (days === 2) return '\uADF8\uC800\uAED8';
+            if (days < 7) return days + '\uC77C \uC804';
+            if (days < 30) return '\uC57D ' + Math.round(days / 7) + '\uC8FC \uC804 (' + days + '\uC77C \uC804)';
+            if (days < 365) return '\uC57D ' + Math.floor(days / 30) + '\uAC1C\uC6D4 \uC804 (' + days + '\uC77C \uC804)';
+            const yrs = Math.floor(days / 365);
+            const rest = Math.floor((days % 365) / 30);
+            return '\uC57D ' + yrs + '\uB144' + (rest ? ' ' + rest + '\uAC1C\uC6D4' : '') + ' \uC804 (' + days + '\uC77C \uC804)';
+        };
+
         const computeEpisodeTimeRange = (turnRecs = []) => {
             const vals = turnRecs.map(r => String(r?.computedTime?.display || r?.packet?.time || '').trim()).filter(v => v && v !== '불명');
             if (!vals.length) return '';
@@ -8050,7 +8672,7 @@
                 }
                 return true;
             });
-            // Deduplicate open hooks by normalized key/overlap (latest turn wins, preserving order of latest occurrence).
+            // Deduplicate open hooks by normalized key/overlap (latest turn wins in-place, preserving first-seen slot order for KV-cache stability).
             const dedupMap = new Map();
             const latestTurnByClause = new Map();
             unresolvedHooks
@@ -8063,16 +8685,29 @@
                     if (nt.length >= 10) latestTurnByClause.set(nt, Math.max(latestTurnByClause.get(nt) || 0, tIdx));
                     const dk = nk || nt;
                     if (!dk) return;
-                    dedupMap.delete(dk);
-                    if (nt.length >= 14) {
-                        for (const [ek, ev] of dedupMap.entries()) {
+                    const matchesHook = (ek, ev) => {
+                        if (ek === dk || normalizeIdToken(ev?.key) === dk) return true;
+                        if (nt.length >= 14) {
                             const evt = normalizeIdToken(ev?.text) || ek;
-                            if (evt.length >= 14 && (evt === nt || evt.includes(nt) || nt.includes(evt))) {
-                                dedupMap.delete(ek);
+                            if (evt.length >= 14 && (evt === nt || evt.includes(nt) || nt.includes(evt))) return true;
+                        }
+                        return false;
+                    };
+                    let targetKey = dedupMap.has(dk) ? dk : '';
+                    if (!targetKey) {
+                        for (const [ek, ev] of dedupMap.entries()) {
+                            if (matchesHook(ek, ev)) {
+                                targetKey = ek;
+                                break;
                             }
                         }
                     }
-                    dedupMap.set(dk, h);
+                    for (const [ek, ev] of [...dedupMap.entries()]) {
+                        if (ek !== targetKey && matchesHook(ek, ev)) {
+                            dedupMap.delete(ek);
+                        }
+                    }
+                    dedupMap.set(targetKey || dk, h);
                 });
             const dedupedHooks = [...dedupMap.values()];
             const latestHookByKey = new Map();
@@ -8083,6 +8718,7 @@
             return {
                 latestAxisPos,
                 openHooks: dedupedHooks.slice(-10),
+                allOpenHooks: dedupedHooks,
                 resolvedSet,
                 latestHookByKey,
                 latestTurnByClause,
@@ -9138,6 +9774,25 @@
             });
         };
 
+        const selectCacheStableOpenHooks = (allHooks = [], minKeep = 8, step = 4, maxTotal = 12) => {
+            const list = Array.isArray(allHooks) ? allHooks : [];
+            if (!list.length) return [];
+            const durable = [];
+            const transient = [];
+            for (const h of list) {
+                const combined = `${h?.key || ''} ${h?.text || ''}`;
+                if (TRANSIENT_P_RE.test(combined) && !DURABLE_P_RE.test(combined)) transient.push(h);
+                else durable.push(h);
+            }
+            const dStart = durable.length > (minKeep + step - 1)
+                ? Math.floor((durable.length - minKeep) / step) * step
+                : 0;
+            const durableWindow = durable.slice(dStart);
+            const transientCap = Math.min(3, Math.max(0, maxTotal - durableWindow.length));
+            const transientTail = transientCap > 0 ? transient.slice(-transientCap) : [];
+            return [...durableWindow, ...transientTail].slice(0, maxTotal);
+        };
+
         const buildLlmPacketMessages = (rec, prevAnchor, openHooks = [], cfg = CORE_CONFIG) => {
             const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
             const sys = [
@@ -9148,9 +9803,16 @@
                 ...packetSpecLines('llm'),
                 'Use exact bare character proper names (no parenthetical annotations on names in CAST or E). Omit empty axes except S and LOC.'
             ].join('\n');
+            const formatHookLine = (h) => {
+                const k = String(h?.key || '').trim();
+                const t = String(h?.text || '').trim();
+                if (!t || t === k || (k && t.startsWith(k) && t.length > k.length + 2)) return `- ${t || k}`;
+                return `- ${k}: ${t}`;
+            };
             const user = [
+                // Prompt-cache order: anchored durable open hooks first, transient hooks & per-turn anchor last.
+                openHooks.length ? `[OPEN P HOOKS]\n${openHooks.slice(0, 12).map(formatHookLine).join('\n')}` : '',
                 prevAnchor ? `[PREVIOUS SCENE ANCHOR]\n${prevAnchor}` : '',
-                openHooks.length ? `[OPEN P HOOKS]\n${openHooks.slice(0, 8).map(h => `- ${h.key}: ${h.text}`).join('\n')}` : '',
                 `[USER INPUT]\n${String(rec.cleanU || '').slice(0, 1800)}`,
                 `[ASSISTANT RESPONSE]\n${String(rec.cleanA || '').slice(0, 3200)}`
             ].filter(Boolean).join('\n\n');
@@ -9173,8 +9835,11 @@
                 const snip = `${r.cleanU ? `U: ${String(r.cleanU).slice(0, 180)}` : ''} / ${r.cleanA ? `A: ${String(r.cleanA).slice(0, 270)}` : ''}`.trim();
                 return `[T${r.turnIdx}]\nS: ${snip}`;
             }).join('\n---\n');
+            const epList = Array.isArray(prevEps) ? prevEps : [];
+            const epStart = epList.length > 3 ? Math.floor((epList.length - 2) / 2) * 2 : 0;
+            const anchoredPrevEps = epList.slice(epStart);
             const user = [
-                prevEps.length ? `[PREVIOUS ARCS]\n${prevEps.slice(-2).map(e => `EP${e.seq} (${e.timeRange || ''}): ${e.packet?.s || ''}`).join('\n')}` : '',
+                anchoredPrevEps.length ? `[PREVIOUS ARCS]\n${anchoredPrevEps.map(e => `EP${e.seq} (${e.timeRange || ''}): ${e.packet?.s || ''}`).join('\n')}` : '',
                 `[TURN SPAN: T${turnRecs[0]?.turnIdx || 0}~T${turnRecs[turnRecs.length - 1]?.turnIdx || 0}]`,
                 `[EPISODE LOG]\n${log}`
             ].filter(Boolean).join('\n\n');
@@ -9200,12 +9865,13 @@
             const curActive = getActiveRecords(store);
             const idx = curActive.indexOf(rec);
             const priorActive = idx > 0 ? curActive.slice(0, idx) : [];
-            const openHooks = priorActive.length ? buildMemoryLifecycle(priorActive, getActiveEpisodes(store), { pruneStaleHooks: cfg?.memory?.postPruneStaleHooks !== false }).openHooks : [];
+            const lc = priorActive.length ? buildMemoryLifecycle(priorActive, getActiveEpisodes(store), { pruneStaleHooks: cfg?.memory?.postPruneStaleHooks !== false }) : null;
+            const openHooks = lc ? selectCacheStableOpenHooks(lc.allOpenHooks || lc.openHooks) : [];
             const { sys, user } = buildLlmPacketMessages(rec, anchor, openHooks, cfg);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 forceNonStreaming: true,
-                maxTokens: 2000,
+                maxTokens: CORE_LIMITS.archivistL0MaxTokens,
                 stripThinkingTags: true,
                 domain: 'db_sync',
                 governorApproved: true,
@@ -9239,7 +9905,7 @@
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 forceNonStreaming: true,
-                maxTokens: 3200,
+                maxTokens: CORE_LIMITS.archivistL1MaxTokens,
                 stripThinkingTags: true,
                 domain: 'db_sync',
                 governorApproved: true,
@@ -10290,11 +10956,11 @@
                 }
                 return { removedSet: new Set(), blockedSet: new Set(), cutIndex: -1, omittedCount: 0, cacheFrozen: false, estimatedBefore: 0, estimatedAfter: 0 };
             }
-            const maxTok = clampNumber(cfg.contextCutterMaxTokens, 4000, 200000, 40000);
+            const maxTok = clampNumber(cfg.contextCutterMaxTokens, 4000, 200000, 80000);
             const trimPct = clampNumber(cfg.contextCutterTrimPercent, 5, 80, 30);
             const keepN = clampNumber(cfg.contextCutterPreserveMessages, 2, 50, 6);
             const onlyMem = cfg.contextCutterOnlyMemorized !== false;
-            const ttlMs = clampNumber(cfg.contextCutterCacheTtlSec, 0, 3600, 300) * 1000;
+            const ttlMs = clampNumber(cfg.contextCutterCacheTtlSec, 0, 7200, 1800) * 1000;
             const now = Number(opts.now) || Date.now();
             const liveIds = new Set(msgs.map(msgIdOf));
             const order = [];
@@ -10542,13 +11208,22 @@
             }
             const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, store?.manifest?.lastSceneHead?.loc || '', activeSceneTime);
             if (!candidates.length && !activeEps.length && !statePromptBlock) {
-                return { staticBlock: '', dynamicBlock: '', block: '', split: false, openHooks: [], continuityState: projectedState, stats: { matchedTurns: 0, matchedEpisodes: 0, matchedOlderEpisodes: 0, queryIntent: qIntent, bm25CacheHits: 0, bm25CacheMisses: 0, mode: 'empty' } };
+                return { staticBlock: '', dynamicBlock: '', block: '', split: false, openHooks: [], continuityState: projectedState, results: [], stats: { matchedTurns: 0, matchedEpisodes: 0, matchedOlderEpisodes: 0, queryIntent: qIntent, bm25CacheHits: 0, bm25CacheMisses: 0, mode: 'empty' } };
             }
 
             // Static episodes (cache-stable: must remain query-independent for KV-cache prefix lock)
+            const selectCacheStableEpisodes = (list = [], minKeep = 5, step = 4) => {
+                const arr = Array.isArray(list) ? list : [];
+                const keep = Math.max(1, Number(minKeep || 1));
+                const blk = Math.max(2, Math.min(4, Number(step || 4)));
+                if (arr.length <= keep + blk - 1) return arr;
+                const start = Math.floor((arr.length - keep) / blk) * blk;
+                return arr.slice(start);
+            };
+            const epStep = Math.max(2, Math.min(4, resumMaxRecall));
             const rawPickedEps = splitMode
-                ? [...activeEps.filter(e => e.favorite), ...activeEps.filter(e => !e.favorite).slice(-resumMaxRecall)].slice(-(resumMaxRecall + 2))
-                : activeEps.slice(-Math.max(1, resumMaxRecall));
+                ? [...activeEps.filter(e => e.favorite), ...selectCacheStableEpisodes(activeEps.filter(e => !e.favorite), resumMaxRecall, epStep)]
+                : selectCacheStableEpisodes(activeEps, resumMaxRecall, epStep);
             const epChronoMs = (ep) => {
                 const m = /^(\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2})?)/.exec(String(ep?.timeRange || '').trim());
                 if (!m) return null;
@@ -10737,7 +11412,8 @@
                 '[MEMORY RULES]',
                 '- Treat recalled DB memories strictly as established past canon unless overridden by the latest user turn; follow visible recent dialogue/HUD clock over delayed relative timestamps in memory.',
                 `- Keep each character's memories, traits, and history strictly isolated to that entity; never project ${charLabel} or past-actor traits onto other/new NPCs, and preserve actor/target roles.`,
-                '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.'
+                '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.',
+                '- When recalling a past event, state its exact date/time from memory and judge how long ago it was from the current story time in [TIME AWARENESS]; never call an older event "yesterday", "the other day" or "recently" unless the dates really are that close.'
             ].join('\n'));
             if (pickedEps.length) {
                 sParts.push([
@@ -10759,6 +11435,17 @@
                     ? `(lagging ${headLag}t — follow latest visible turn for current positions/actions)`
                     : (head.s || '');
                 dParts.push(`[ACTIVE SCENE]\n[T${head.turnIdx}${headTime ? ` · ${headTime}` : ''}${head.loc ? ` @ ${head.loc}` : ''}] ${headBody}`.trim());
+            }
+            // Time awareness: dynamic only (changes every turn), so the cached static prefix is untouched.
+            const nowTimeText = String(activeSceneTime || store.manifest?.storyClock?.display || '').trim();
+            const agoOf = (t) => (nowTimeText ? describeElapsed(t, nowTimeText) : '');
+            if (parseStoryDate(nowTimeText)) {
+                const agoLines = pickedEps
+                    .map(ep => ({ ep, ago: agoOf(ep.timeRange) }))
+                    .filter(x => x.ago)
+                    .slice(-8)
+                    .map(x => `- EP${x.ep.seq} (${String(x.ep.timeRange).replace(/\s*~.*$/, '').trim()}): ${x.ago}`);
+                dParts.push(['[TIME AWARENESS]', `Now (story time): ${nowTimeText}`, ...agoLines].join('\n'));
             }
             const activeCast = Array.isArray(head?.cast)
                 ? [...new Set(head.cast
@@ -10916,7 +11603,8 @@
                 dParts.push([
                     '[RECALLED ARCS]',
                     ...recalledOlderEps.map((ep) => {
-                        let line = `- [EP${ep.seq}${ep.timeRange ? ` · ${ep.timeRange}` : ''}] ${ep.packet?.s || ''}`;
+                        const epAgo = agoOf(ep.timeRange);
+                        let line = `- [EP${ep.seq}${ep.timeRange ? ` · ${ep.timeRange}` : ''}${epAgo ? ` · ${epAgo}` : ''}] ${ep.packet?.s || ''}`;
                         if (intentProfile.includeEpHighlights) {
                             const highlights = [...(ep.packet?.axes?.N || []), ...(ep.packet?.axes?.W || [])]
                                 .map(formatAxisItem)
@@ -10957,7 +11645,8 @@
                         const cleanU = truncateAtSentenceBoundary(stripResidualMediaStatusTags(rec.cleanU || ''), intentProfile.uCap);
                         const cleanA = truncateAtSentenceBoundary(stripResidualMediaStatusTags(rec.cleanA || ''), intentProfile.aCap);
                         const excerpt = `U: ${cleanU}\nA: ${cleanA}`.trim();
-                        return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}]\n${excerpt}`;
+                        const recAgo = agoOf(rec.computedTime?.display || rec.packet?.time || '');
+                        return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}${recAgo ? ` · ${recAgo}` : ''}]\n${excerpt}`;
                     })
                 ].join('\n'));
             }
@@ -10972,6 +11661,31 @@
             const scoresById = Object.fromEntries(
                 scoredTurns.slice(0, 24).map(t => [t.rec.id, { score: Number(t.score || 0), selected: topIds.has(t.rec.id) }])
             );
+            const results = [
+                ...topTurns.map((t) => ({
+                    kind: 'turn',
+                    id: t.rec.id,
+                    turnIdx: Number(t.rec.turnIdx || 0),
+                    turn: Number(t.rec.turnIdx || 0),
+                    summary: String(t.rec.packet?.s || ''),
+                    preview: String(t.rec.packet?.s || t.rec.cleanA || t.rec.cleanU || '').slice(0, 260),
+                    loc: String(t.rec.packet?.loc || ''),
+                    cast: Array.isArray(t.rec.packet?.cast) ? t.rec.packet.cast.slice() : [],
+                    score: Number(t.score || 0)
+                })),
+                ...recalledOlderEps.map((ep) => ({
+                    kind: 'episode',
+                    id: ep.id,
+                    seq: Number(ep.seq || 0),
+                    turnIdx: Number(ep.endTurnIdx || ep.startTurnIdx || 0),
+                    turn: Number(ep.endTurnIdx || ep.startTurnIdx || 0),
+                    summary: String(ep.packet?.s || ep.summary || ''),
+                    preview: String(ep.packet?.s || ep.summary || '').slice(0, 260),
+                    loc: String(ep.packet?.loc || ''),
+                    cast: Array.isArray(ep.packet?.cast) ? ep.packet.cast.slice() : [],
+                    score: 0
+                }))
+            ];
             return {
                 staticBlock,
                 dynamicBlock,
@@ -10979,6 +11693,7 @@
                 split: Boolean(splitMode && staticBlock && dynamicBlock),
                 openHooks: lifecycle.openHooks,
                 continuityState: projectedState,
+                results,
                 stats: {
                     matchedTurns: topTurns.length,
                     matchedEpisodes: pickedEps.length,
@@ -11306,7 +12021,7 @@
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 forceNonStreaming: true,
-                maxTokens: 3200,
+                maxTokens: CORE_LIMITS.archivistReconcileMaxTokens,
                 stripThinkingTags: true,
                 domain: 'db_sync',
                 governorApproved: true,
@@ -12749,11 +13464,19 @@
                 getSnapshot: async (options = {}) => {
                     requireCap('memory:read');
                     const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+                    const includeTurns = options?.includeTurns !== false;
+                    const includeEpisodes = options?.includeEpisodes !== false;
+                    const turnLimit = Math.max(0, Number(options?.turnLimit || 0));
+                    const episodeLimit = Math.max(0, Number(options?.episodeLimit || 0));
+                    let activeTurns = includeTurns ? LibraDbMemoryEngine.getActiveRecords(store) : [];
+                    if (includeTurns && turnLimit > 0 && activeTurns.length > turnLimit) activeTurns = activeTurns.slice(-turnLimit);
+                    let episodes = includeEpisodes ? LibraDbMemoryEngine.getActiveEpisodes(store) : [];
+                    if (includeEpisodes && episodeLimit > 0 && episodes.length > episodeLimit) episodes = episodes.slice(-episodeLimit);
                     return {
                         scopeId: rawScopeId,
                         chatKey: store.chatKey,
-                        activeTurns: LibraDbMemoryEngine.getActiveRecords(store),
-                        episodes: LibraDbMemoryEngine.getActiveEpisodes(store),
+                        activeTurns,
+                        episodes,
                         continuityState: LibraDbMemoryEngine.projectLiveStateForResponse(store, { scopeId: rawScopeId }),
                         storyClock: store.manifest?.storyClock || null,
                         aliases: store.manifest?.aliases || {},
@@ -12765,23 +13488,41 @@
                     const { store } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
                     const since = Number(options?.sinceTurnIdx ?? -1);
                     const limit = Math.max(1, Number(options?.limit || 40));
-                    return LibraDbMemoryEngine.getActiveRecords(store).filter(r => Number(r.turnIdx || 0) > since).slice(-limit);
+                    const filtered = LibraDbMemoryEngine.getActiveRecords(store).filter(r => Number(r.turnIdx || 0) > since);
+                    if (options?.order === 'asc' || options?.fromStart === true) {
+                        return filtered.sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0)).slice(0, limit);
+                    }
+                    return filtered.slice(-limit);
                 },
                 getEpisodes: async (options = {}) => {
                     requireCap('memory:read');
                     const { store } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
                     let eps = LibraDbMemoryEngine.getActiveEpisodes(store);
                     if (options?.favoritesOnly) eps = eps.filter(e => e.favorite);
-                    return eps.slice(-Math.max(1, Number(options?.limit || 16)));
+                    if (options?.sinceSeq !== undefined && options?.sinceSeq !== null) {
+                        const sinceSeq = Number(options.sinceSeq);
+                        if (Number.isFinite(sinceSeq)) eps = eps.filter(e => Number(e.seq || 0) > sinceSeq);
+                    }
+                    const limit = Math.max(1, Number(options?.limit || 16));
+                    if (options?.order === 'asc' || options?.fromStart === true) {
+                        return eps.slice(0, limit);
+                    }
+                    return eps.slice(-limit);
                 },
                 search: async (options = {}) => {
                     requireCap('memory:query');
                     const { store } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
-                    return LibraDbMemoryEngine.buildRecallContext(store, [], {
+                    const topK = Math.max(1, Math.min(24, Number(options?.topK || 12)));
+                    const res = await LibraDbMemoryEngine.buildRecallContext(store, [], {
                         queryText: String(options?.query || ''),
                         focusText: String(options?.focus || options?.query || ''),
+                        excludeRecentTurns: options?.excludeRecentTurns !== undefined ? Number(options.excludeRecentTurns) : 0,
                         totalBudgetChars: Math.max(800, Number(options?.budgetChars || 8000))
                     });
+                    if (res && Array.isArray(res.results)) {
+                        return { ...res, results: res.results.slice(0, topK) };
+                    }
+                    return res;
                 },
                 setTurnTag: async (turnId, data, options = {}) => {
                     requireCap('memory:annotate');
@@ -12816,7 +13557,16 @@
                                 title: undefined,
                                 profile: opts.profile === 'primary' ? 'primary' : 'aux',
                                 domain: opts.domain || `ext:${extId}`,
-                                label: opts.label || `ext:${extId}`
+                                label: opts.label || `ext:${extId}`,
+                                cacheLane: (() => {
+                                    // Stable lane key: explicit lane > label without retry suffix > title head (titles may carry names).
+                                    const titleHead = String(opts.title || '').split(' · ')[0].trim();
+                                    const labelKey = String(opts.label || '').replace(/:retry\b.*$/i, '').trim();
+                                    const key = String(opts.lane || labelKey || titleHead || 'AI 호출').slice(0, 60);
+                                    // Lane name is fixed by the first call of the lane, so retry titles don't rename it.
+                                    const name = String(opts.lane || titleHead || labelKey || 'AI 호출').slice(0, 60);
+                                    return { laneId: `ext:${extId}|${key}`, laneName: `${manifest.name} · ${name}`, source: 'ext', extId };
+                                })()
                             });
                             ActivityLog.recordLLM({ label: `${manifest.name} · ${opts.title ? String(opts.title).slice(0, 60) : 'AI 호출'}`, extId });
                             return res;
@@ -13065,6 +13815,7 @@
             dockWidgets: new Map(),
             app: null,
             sdk: null,
+            permissions: null,
             ledger: [],
             status: { connectedAt: Date.now(), lastSeen: Date.now(), lastError: '' }
         });
@@ -13134,6 +13885,9 @@
             await loadSettingsValues(manifest.id);
             const rec = createRecord(manifest, 'link', sender);
             rec.sdk = createCapabilitySdk(rec);
+            rec.permissions = rawManifest?.permissions && typeof rawManifest.permissions === 'object'
+                ? toTransferable(rawManifest.permissions)
+                : null;
             if (Array.isArray(rawManifest?.dockButtons) && new Set(manifest.capabilities).has('ui:slot')) {
                 for (const b of rawManifest.dockButtons) {
                     const bid = String(b?.id || '').trim();
@@ -13328,14 +14082,121 @@
         // Called only from the request pipeline, which already skips an extension's own AI call per request.
         // RisuAI's own outgoing prompt (lorebook entries it inserted, the card…) is handed only to extensions
         // that declare 'prompt:read', so the large text is not copied to every extension on every turn.
+        const STATIC_PREFIX_LOCK_STORAGE_KEY = 'libra:core:static-prefix-locks:v1';
+        const MAX_PERSISTED_PREFIX_LOCKS = 8;
+        const MAX_MEMORY_PREFIX_LOCKS = 16;
         const staticPrefixLocks = new Map();
+        const prefixLockResetListeners = new Set();
         let lastCollectArchiveFailed = false;
-        const resetStaticPrefixLock = (target = '') => {
+        let staticPrefixLocksLoaded = false;
+        let staticPrefixLocksLoadPromise = null;
+        let staticPrefixPersistTimer = null;
+
+        const persistStaticPrefixLocks = () => {
+            try {
+                const entries = [...staticPrefixLocks.entries()]
+                    .filter(([k, v]) => k && v && typeof v.block === 'string' && v.block.length > 0 && v.block.length <= 64000)
+                    .sort((a, b) => Number(b[1]?.lastUsedAt || b[1]?.lockedAt || 0) - Number(a[1]?.lastUsedAt || a[1]?.lockedAt || 0))
+                    .slice(0, MAX_PERSISTED_PREFIX_LOCKS);
+                const payload = {};
+                for (const [k, v] of entries) {
+                    payload[k] = {
+                        block: v.block,
+                        cutMarker: String(v.cutMarker || ''),
+                        scopeId: String(v.scopeId || ''),
+                        lockedAt: Number(v.lockedAt || 0),
+                        lastUsedAt: Number(v.lastUsedAt || v.lockedAt || 0)
+                    };
+                }
+                return writeStorageJson(STATIC_PREFIX_LOCK_STORAGE_KEY, payload).catch(() => false);
+            } catch (_) {
+                return Promise.resolve(false);
+            }
+        };
+        const schedulePersistStaticPrefixLocks = (immediate = false) => {
+            if (staticPrefixPersistTimer) {
+                clearTimeout(staticPrefixPersistTimer);
+                staticPrefixPersistTimer = null;
+            }
+            if (immediate) return persistStaticPrefixLocks();
+            staticPrefixPersistTimer = setTimeout(() => {
+                staticPrefixPersistTimer = null;
+                void persistStaticPrefixLocks();
+            }, 250);
+            return Promise.resolve(true);
+        };
+        const ensureStaticPrefixLocksLoaded = async () => {
+            if (staticPrefixLocksLoaded) return;
+            if (!staticPrefixLocksLoadPromise) {
+                staticPrefixLocksLoadPromise = readStorageJson(STATIC_PREFIX_LOCK_STORAGE_KEY)
+                    .catch(() => null)
+                    .then((saved) => {
+                        if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+                            for (const [k, v] of Object.entries(saved)) {
+                                if (!k || staticPrefixLocks.has(k) || !v || typeof v.block !== 'string' || !v.block) continue;
+                                const lockedAt = Number(v.lockedAt || 0);
+                                const lastUsedAt = Number(v.lastUsedAt || lockedAt || 0);
+                                staticPrefixLocks.set(k, {
+                                    block: v.block,
+                                    linesSet: new Set(v.block.split('\n').map(l => l.trim()).filter(Boolean)),
+                                    cutMarker: String(v.cutMarker || ''),
+                                    scopeId: String(v.scopeId || ''),
+                                    lockedAt,
+                                    lastUsedAt,
+                                    _lastPersistedAt: lastUsedAt
+                                });
+                            }
+                        }
+                        staticPrefixLocksLoaded = true;
+                    });
+            }
+            return staticPrefixLocksLoadPromise;
+        };
+        const setStaticPrefixLock = (k = '', v = null) => {
+            const key = String(k || '');
+            if (!key || !v) return;
+            if (staticPrefixLocks.has(key)) staticPrefixLocks.delete(key);
+            const now = Date.now();
+            v._lastPersistedAt = now;
+            staticPrefixLocks.set(key, v);
+            while (staticPrefixLocks.size > MAX_MEMORY_PREFIX_LOCKS) {
+                staticPrefixLocks.delete(staticPrefixLocks.keys().next().value);
+            }
+            void schedulePersistStaticPrefixLocks(true);
+        };
+        const touchStaticPrefixLock = (k = '', now = Date.now()) => {
+            const entry = staticPrefixLocks.get(String(k || ''));
+            if (!entry) return;
+            entry.lastUsedAt = now;
+            if ((now - Number(entry._lastPersistedAt || 0)) >= 30000) {
+                entry._lastPersistedAt = now;
+                void schedulePersistStaticPrefixLocks(false);
+            }
+        };
+        const onStaticPrefixLockReset = (fn) => {
+            if (typeof fn !== 'function') return () => {};
+            prefixLockResetListeners.add(fn);
+            return () => prefixLockResetListeners.delete(fn);
+        };
+        const resetStaticPrefixLock = (target = '', opts = {}) => {
             const key = String(target || '').trim();
-            if (!key) { staticPrefixLocks.clear(); return; }
-            staticPrefixLocks.delete(key);
-            for (const [k, v] of staticPrefixLocks.entries()) {
-                if (v?.scopeId === key || k === key) staticPrefixLocks.delete(k);
+            if (!key) {
+                staticPrefixLocks.clear();
+            } else {
+                staticPrefixLocks.delete(key);
+                for (const [k, v] of staticPrefixLocks.entries()) {
+                    if (v?.scopeId === key || k === key) staticPrefixLocks.delete(k);
+                }
+            }
+            for (const fn of prefixLockResetListeners) {
+                try { fn(key, opts); } catch (_) {}
+            }
+            if (opts?.persist !== false) {
+                staticPrefixLocksLoaded = true;
+                void schedulePersistStaticPrefixLocks(true);
+            } else if (staticPrefixPersistTimer) {
+                clearTimeout(staticPrefixPersistTimer);
+                staticPrefixPersistTimer = null;
             }
         };
         const wantsHostPrompt = () => activeRecords().some(rec => hasHook(rec, 'contributePrompt') && rec.manifest.capabilities.includes('prompt:read'));
@@ -13466,12 +14327,32 @@
                 label: scope?.label || '',
                 characterName: scope?.char?.name || ''
             };
+            const BULK_CATCHUP_THRESHOLD = CORE_LIMITS.bulkCatchupThreshold;
             let invoked = 0;
             for (const rec of activeRecords()) {
                 const extId = rec.manifest.id;
                 const prevIds = new Set(Array.isArray(store.manifest.extWatermarks[extId]) ? store.manifest.extWatermarks[extId] : []);
                 const unseen = turns.filter(t => t?.id && !prevIds.has(t.id));
-                if (unseen.length > 0 && hasHook(rec, 'onTurnAnalyzed')) {
+                if (unseen.length > BULK_CATCHUP_THRESHOLD && (hasHook(rec, 'onColdStart') || hasHook(rec, 'onReanalyze'))) {
+                    const startedAt = Date.now();
+                    const hookName = hasHook(rec, 'onColdStart') ? 'onColdStart' : 'onReanalyze';
+                    try {
+                        await invokeHook(rec, hookName, {
+                            scope: scopeView,
+                            scopeId: scopeView.scopeId,
+                            reason: 'bulk-catchup',
+                            unseenCount: unseen.length
+                        }, { timeoutMs: rec.transport === 'link' ? 90000 : 45000 });
+                        unseen.forEach(t => prevIds.add(t.id));
+                        invoked += 1;
+                        rec.status.lastError = '';
+                        rec.status.lastSeen = Date.now();
+                        pushLedger(rec, { hook: 'bulk-catchup', turn: unseen[unseen.length - 1]?.turnIdx || 0, durationMs: Date.now() - startedAt, error: '' });
+                    } catch (err) {
+                        rec.status.lastError = String(err?.message || err);
+                        pushLedger(rec, { hook: 'bulk-catchup', turn: unseen[unseen.length - 1]?.turnIdx || 0, durationMs: Date.now() - startedAt, error: rec.status.lastError });
+                    }
+                } else if (unseen.length > 0 && hasHook(rec, 'onTurnAnalyzed')) {
                     for (const t of unseen) {
                         const startedAt = Date.now();
                         try {
@@ -13498,7 +14379,7 @@
                 if (consolidatedEps > 0 && episodes.length > 0 && hasHook(rec, 'onEpisodeConsolidated')) {
                     await invokeHook(rec, 'onEpisodeConsolidated', { scope: scopeView, episode: episodes[episodes.length - 1], continuityState }, { timeoutMs: 30000 }).catch(() => undefined);
                 }
-                const nextList = [...prevIds].slice(-600);
+                const nextList = [...prevIds].slice(-CORE_LIMITS.extWatermarkCap);
                 if (JSON.stringify(store.manifest.extWatermarks[extId] || []) !== JSON.stringify(nextList)) {
                     store.manifest.extWatermarks[extId] = nextList;
                     store.manifestDirty = true;
@@ -13521,8 +14402,11 @@
                 const hookName = LIFECYCLE_HOOKS[eventName];
                 if (rec.transport === 'link') {
                     // LibraLink clients clone their own storage on chat-copied/branched.
+                    const lifecycleTimeout = ['cold-start', 'reanalyze', 'turn-reverted'].includes(eventName)
+                        ? CORE_LIMITS.lifecycleHookTimeoutMs
+                        : CORE_LIMITS.lifecycleDefaultTimeoutMs;
                     try {
-                        await LinkBridge.request(rec.pluginName, 'lifecycle', [eventName, toTransferable(payload)], 15000);
+                        await LinkBridge.request(rec.pluginName, 'lifecycle', [eventName, toTransferable(payload)], lifecycleTimeout);
                         count += 1;
                     } catch (_) {}
                     continue;
@@ -14143,6 +15027,7 @@
             capabilities: [...rec.manifest.capabilities],
             capabilityLabels: rec.manifest.capabilities.map(c => CAPABILITY_LABELS[c] || c),
             hasApp: Boolean(rec.transport === 'link' ? rec.manifest.app : rec.app),
+            permissions: rec.permissions ? toTransferable(rec.permissions) : null,
             settingsSchema: rec.manifest.settings.map(f => ({ ...f })),
             settings: resolveSettings(rec),
             status: { ...rec.status },
@@ -14452,6 +15337,42 @@
             return { ok: true };
         };
 
+        const requestExtensionPermissions = async (extId, opts = { force: true }) => {
+            const rec = records.get(String(extId || '').trim());
+            if (!rec) return { ok: false, reason: 'extension_not_found' };
+            if (rec.transport !== 'link' || !rec.pluginName) {
+                return { ok: true, id: rec.manifest.id, name: rec.manifest.name, permissions: rec.permissions || null };
+            }
+            try {
+                const perms = await LinkBridge.request(rec.pluginName, 'permissions.requestAll', [toTransferable(opts || { force: true })], 30000);
+                rec.permissions = perms && typeof perms === 'object' ? toTransferable(perms) : rec.permissions;
+                notifyChange('permissions', rec.manifest.id);
+                return { ok: true, id: rec.manifest.id, name: rec.manifest.name, pluginName: rec.pluginName, permissions: rec.permissions };
+            } catch (err) {
+                return { ok: false, id: rec.manifest.id, name: rec.manifest.name, pluginName: rec.pluginName, reason: String(err?.message || err) };
+            }
+        };
+
+        const requestAllExtensionPermissions = async (opts = { force: true }) => {
+            const targets = sortedRecords().filter(r => r.transport === 'link' && Array.isArray(r.permissions?.required) && r.permissions.required.length > 0);
+            const results = [];
+            const denied = [];
+            for (const rec of targets) {
+                const r = await requestExtensionPermissions(rec.manifest.id, opts);
+                results.push(r);
+                const permDenied = Array.isArray(r.permissions?.denied) ? r.permissions.denied : [];
+                if (!r.ok || r.permissions?.allGranted === false) {
+                    denied.push({ id: rec.manifest.id, name: rec.manifest.name, pluginName: rec.pluginName, denied: permDenied });
+                }
+            }
+            return {
+                total: targets.length,
+                allGranted: denied.length === 0,
+                denied,
+                results
+            };
+        };
+
         return Object.freeze({
             apiVersion: '3.0',
             CAPABILITY_LABELS,
@@ -14472,8 +15393,11 @@
             collectPromptContributions,
             getLastCollectMeta: () => ({ archiveFailed: lastCollectArchiveFailed }),
             getStaticPrefixLock: (k = '') => staticPrefixLocks.get(String(k || '')),
-            setStaticPrefixLock: (k = '', v = null) => { if (k && v) staticPrefixLocks.set(String(k), v); },
+            setStaticPrefixLock,
+            touchStaticPrefixLock,
+            ensureStaticPrefixLocksLoaded,
             resetStaticPrefixLock,
+            onStaticPrefixLockReset,
             getExtensionBudgetPlan,
             getBudgetAllocation: () => (lastBudgetAllocation ? JSON.parse(JSON.stringify(lastBudgetAllocation)) : null),
             wantsHostPrompt,
@@ -14489,6 +15413,8 @@
             openUiApp,
             closeUiApp,
             dispatchUiAction,
+            requestExtensionPermissions,
+            requestAllExtensionPermissions,
             selfCheck,
             isEnabled,
             setEnabled,
@@ -15303,12 +16229,13 @@
 
 
     // ══════════════════════════════════════════════════════════════
-    // [CORE] Request pipeline — long-term memory recall + extension contributions
+    // [CORE] Prompt Cache Guard & Request Pipeline
     //   2-tier prompt-cache split (unchanged from v3):
     //     • archive block → right after the last system/developer message (KV-cache friendly)
     //     • live block    → right before the last user message (trailing assistant prefill stays last)
     // ══════════════════════════════════════════════════════════════
-    const estimatePromptTokens = (text) => {
+    const PromptCacheGuard = (() => {
+        const estimatePromptTokens = (text) => {
         try {
             const n = TokenizerEngine?.estimateTokens?.(String(text || ''));
             if (Number.isFinite(n) && n > 0) return n;
@@ -15317,7 +16244,7 @@
     };
 
     // Rank extension contributions and fit them into the extension token budget.
-    const selectExtensionContributions = (items = [], budgetTokens = 20000) => {
+    const selectExtensionContributions = (items = [], budgetTokens = CORE_LIMITS.extensionPromptBudgetTokens) => {
         const totalCap = Math.max(0, Number(budgetTokens) || 0);
         if (totalCap <= 0) {
             return {
@@ -15433,8 +16360,19 @@
         if (/\{"(?:latest|exam|relationship|work|axis|distance|approach)"\s*:/i.test(s)) return true;
         return false;
     };
+    const hasVolatileLiveStateMarkers = (s = '') => {
+        if (!s) return false;
+        const trimmed = String(s).trim();
+        if (/\bCommitted affection:\s*\d+|\bday\s+\d+\s+of\s+\d+|\bWeather now\b|\bCurrent event:\s*|\bHer situation now\b|^\s*Events:\s*\n-\s*20\d{2}/im.test(trimmed)) return true;
+        if (/\{"(?:latest|exam|relationship|work|axis|distance|approach)"\s*:/i.test(trimmed)) return true;
+        if (trimmed.length < 300) {
+            if (/\b(?:now|currently|today)\s*:|현재\s*:/i.test(trimmed)) return true;
+            if (/<(?:sr-status|statusdata)\b/i.test(trimmed)) return true;
+        }
+        return false;
+    };
 
-    const splitLorebookEntriesForCache = (content = '', minStaticChars = 4000) => {
+    const splitLorebookEntriesForCache = (content = '', minStaticChars = CORE_LIMITS.minStaticLoreChars) => {
         const text = String(content || '');
         const hdrMatch = /^(\[(?:World \/ Module Lorebook|Lorebook|World Info)\])\r?\n([\s\S]*)$/i.exec(text);
         if (!hdrMatch) return null;
@@ -15480,40 +16418,1260 @@
         };
     };
 
+    const isConditionalLoreText = (s = '') => /^\s*>?\s*Applicability:\s*Apply\s+only\s+after\b/im.test(s) || /^\[(?:Scene-triggered|Triggered this turn)\b/im.test(s);
+    const isDynamicLoreCbs = (raw = '') => /\{\{(?:getvar|getchatvar|chat_index|lastmessageid|previous_chat_log|time|date|isodate|isotime|unixtime|idle_duration|idleduration|random|roll|pick|position|#if|#when)\b/i.test(String(raw || ''));
+
     const isStaticHoistableBotBlock = (s = '') => {
         if (typeof s !== 'string' || s.length < 300) return false;
         if (hasDynamicStateMarkers(s)) return false;
-        if (/^\s*>?\s*Applicability:\s*Apply\s+only\s+after\b/im.test(s) || /^\[(?:Scene-triggered|Triggered this turn)\b/im.test(s)) return false;
+        if (isConditionalLoreText(s)) return false;
         if (/^\[(?:World \/ Module Lorebook|Lorebook|World Info)\]\r?\n/i.test(s) && s.length >= 4000) return true;
-        return /opening scenario|Scenario-only entry|pictures in the story|scene status|Profile picture KEYs|PICTURES\s*\(|OUTFITS\s*\(|PLACES\s*\(|Before writing her lines|treat them as a list of things to avoid|At the very end of every reply|<[a-z][a-z0-9]*-[a-z0-9_-]+\s/i.test(s);
+        if (/(?:PICTURES|OUTFITS|PLACES)\s*\(/.test(s)) return true;
+        return /opening scenario|Scenario-only entry|pictures in the story|scene status|Profile picture KEYs|Before writing her lines|treat them as a list of things to avoid|At the very end of every reply|<[a-z][a-z0-9]*-[a-z0-9_-]+\s/i.test(s);
     };
 
-    const isPresetFinalLock = (content = '') => /\[(?:LEAVE FINAL EXECUTION CHECK|FINAL OUTPUT LOCK|RECENCY HARD LOCKS|OOC COMMITMENT LOCK|LEAVE BIANCA WORKING POSTURE)\b/i.test(String(content || ''));
+    const isPresetFinalLock = (content = '') => LEGACY_COMPAT_PATTERNS.presetFinalLockRe.test(String(content || ''));
 
-    const normalizePostChatForCache = (messages = [], injectionRole = 'system') => {
-        const list = Array.isArray(messages) ? messages : [];
-        if (!list.length) return list;
+    // Depth-injected control messages (RisuAI lorebook @depth / author's note / split chat ranges) sit at a fixed
+    // distance from the END of the chat, so every new turn shifts them forward and breaks the provider prompt-cache
+    // prefix from that point on. Move every system/developer message found inside the chat body (between the first
+    // real chat message and the last chat message before the final user turn) to the start of the tail region, i.e.
+    // right before the final user message. The stable prefix then grows monotonically turn over turn.
+    //
+    // v2 (prefix mode, default): floating to the tail still re-sends the lore every turn and the break point simply
+    // follows the final user message. When a depth-injected lorebook entry is byte-identical to the previous request,
+    // hoist it into the cached prefix instead (right before the first chat message, after the LIBRA static block), so
+    // it never moves again. Entries whose content changes turn-to-turn (e.g. {{getvar}} stats) stay at the tail, since
+    // putting changing text in the prefix would break the cache far earlier.
+    let lastFloatedDepthCount = 0;
+    let lastHoistedDepthCount = 0;
+    const prevDepthSignaturesByChat = new Map();
+    const resolveDepthScopeKey = (opts = {}) => String(opts?.scopeKey || resolveActiveCacheScopeKey() || 'global');
+    const getPrevDepthSigs = (scopeKey) => prevDepthSignaturesByChat.get(scopeKey) || new Set();
+    const setPrevDepthSigs = (scopeKey, sigs) => {
+        if (!Array.isArray(sigs) || !sigs.length) return;
+        if (prevDepthSignaturesByChat.has(scopeKey)) prevDepthSignaturesByChat.delete(scopeKey);
+        prevDepthSignaturesByChat.set(scopeKey, new Set(sigs));
+        while (prevDepthSignaturesByChat.size > 24) {
+            prevDepthSignaturesByChat.delete(prevDepthSignaturesByChat.keys().next().value);
+        }
+    };
+    let activeLoreSnippets = [];
+    let activeKeywordLoreBodies = [];
+    const depthHoistedMsgs = new WeakSet();
+    const normDepthText = (s = '') => String(s || '').replace(/\s+/g, ' ').trim();
+    const setActiveLorebookSnippets = (entries = [], names = {}) => {
+        const out = [];
+        const kwBodies = [];
+        const seenKw = new Set();
+        const charName = String(names?.charName || '').trim();
+        const userName = String(names?.userName || '').trim();
+        for (const e of (Array.isArray(entries) ? entries : [])) {
+            const raw = String(e?.content || '');
+            if (!raw) continue;
+            const staticAlways = e?.alwaysActive === true
+                && !isDynamicLoreCbs(raw)
+                && !isConditionalLoreText(raw)
+                && !hasDynamicStateMarkers(raw);
+            const keywordOnly = e?.alwaysActive === false;
+            const nonMetaLines = raw.split(/\r?\n/).filter(l => !/^\s*@@/.test(l));
+            const pickLineSnippet = (line) => line
+                .split(/\{\{[\s\S]*?\}\}|<[^>\n]{0,80}>/)
+                .map(normDepthText)
+                .sort((a, b) => b.length - a.length)[0] || '';
+            const lines = [];
+            const seenSnip = new Set();
+            for (const l of nonMetaLines) {
+                const rawSnip = pickLineSnippet(l);
+                if (rawSnip.length >= 24 && !seenSnip.has(rawSnip)) {
+                    seenSnip.add(rawSnip);
+                    lines.push(rawSnip);
+                }
+                if (charName || userName) {
+                    let sub = l;
+                    if (charName) sub = sub.replace(/\{\{char\}\}/gi, charName);
+                    if (userName) sub = sub.replace(/\{\{user\}\}/gi, userName);
+                    if (sub !== l) {
+                        const subSnip = pickLineSnippet(sub);
+                        if (subSnip.length >= 24 && !seenSnip.has(subSnip)) {
+                            seenSnip.add(subSnip);
+                            lines.push(subSnip);
+                        }
+                    }
+                }
+            }
+            for (const l of lines.slice(0, 6)) out.push({ snippet: l.slice(0, 80), staticAlways, keywordOnly });
+            if (keywordOnly && e?.enabled !== false && e?.mode !== 'folder') {
+                let body = nonMetaLines.join('\n').replace(/\r\n?/g, '\n');
+                if (charName) body = body.replace(/\{\{char\}\}/gi, charName);
+                if (userName) body = body.replace(/\{\{user\}\}/gi, userName);
+                body = body.trim();
+                if (body.length >= 40 && !/\{\{[\s\S]*?\}\}/.test(body) && !seenKw.has(body)) {
+                    seenKw.add(body);
+                    kwBodies.push({ text: body, len: body.length });
+                }
+            }
+        }
+        activeLoreSnippets = out.slice(0, 1200);
+        activeKeywordLoreBodies = kwBodies.sort((a, b) => b.len - a.len).slice(0, 200);
+    };
+    // Character + chat + enabled-module lorebooks (module entries were previously invisible to the matcher).
+    const moduleLoreCache = { key: '', at: 0, entries: [] };
+    const collectDepthMatchLorebooks = async (scope) => {
+        const char = scope?.char || null;
+        const chat = scope?.chat || null;
+        const entries = [];
+        const pushAll = (arr) => { if (Array.isArray(arr)) entries.push(...(arr.some(LibraLoreConsolidator.isContainer) ? LibraLoreConsolidator.unpack(arr) : arr)); };
+        pushAll(char?.globalLore);
+        pushAll(char?.lorebook);
+        pushAll(chat?.localLore);
+        const enabledIds = [
+            ...(Array.isArray(chat?.modules) ? chat.modules : []),
+            ...(Array.isArray(char?.modules) ? char.modules : [])
+        ];
+        const api = getLibraApiBridge();
+        const mergeCurrentLorebookEntries = async () => {
+            if (typeof api?.getCurrentLorebookEntries !== 'function') return;
+            try {
+                const cur = await api.getCurrentLorebookEntries();
+                if (!Array.isArray(cur) || !cur.length) return;
+                const seenIds = new Set(entries.map(e => String(e?.id || '').trim()).filter(Boolean));
+                const seenBodies = new Set(entries.map(e => String(e?.content || '')).filter(Boolean));
+                for (const item of cur) {
+                    if (!item) continue;
+                    const eid = String(item?.id || '').trim();
+                    const ebody = String(item?.content || '');
+                    if ((eid && seenIds.has(eid)) || (ebody && seenBodies.has(ebody))) continue;
+                    if (eid) seenIds.add(eid);
+                    if (ebody) seenBodies.add(ebody);
+                    entries.push(item);
+                }
+            } catch (_) {}
+        };
+        const cacheKey = `${scope?.chatKey || ''}|${enabledIds.join(',')}`;
+        const now = Date.now();
+        if (moduleLoreCache.key === cacheKey && (now - moduleLoreCache.at) < 60000) {
+            entries.push(...moduleLoreCache.entries);
+            await mergeCurrentLorebookEntries();
+            return entries;
+        }
+        const modEntries = [];
+        try {
+            if (typeof api?.getDatabase === 'function') {
+                const db = await api.getDatabase(['modules', 'enabledModules']);
+                if (Array.isArray(db?.modules)) {
+                    const enabled = new Set([...(Array.isArray(db.enabledModules) ? db.enabledModules : []), ...enabledIds]);
+                    for (const mod of db.modules) {
+                        if (mod && enabled.has(mod.id) && Array.isArray(mod.lorebook)) modEntries.push(...mod.lorebook);
+                    }
+                }
+            }
+        } catch (_) {}
+        moduleLoreCache.key = cacheKey;
+        moduleLoreCache.at = now;
+        moduleLoreCache.entries = modEntries;
+        entries.push(...modEntries);
+        await mergeCurrentLorebookEntries();
+        return entries;
+    };
+    const matchActiveLorebook = (text = '') => {
+        if (!activeLoreSnippets.length) return { matched: false, staticAlways: false, keywordOnly: false, hasStaticAlways: false };
+        const t = normDepthText(text);
+        if (t.length < 24) return { matched: false, staticAlways: false, keywordOnly: false, hasStaticAlways: false };
+        let matched = false;
+        let staticAlways = false;
+        let keywordOnly = false;
+        let hasStaticAlways = false;
+        for (const rec of activeLoreSnippets) {
+            if (t.includes(rec.snippet)) {
+                matched = true;
+                if (rec.keywordOnly) keywordOnly = true;
+                if (rec.staticAlways) { staticAlways = true; hasStaticAlways = true; }
+            }
+        }
+        if (keywordOnly) staticAlways = false;
+        return { matched, staticAlways, keywordOnly, hasStaticAlways };
+    };
+    const extractInlineKeywordLoreSpans = (text = '') => {
+        if (!activeKeywordLoreBodies.length || typeof text !== 'string' || text.length < 60) {
+            return { cleanedText: text, extracted: [] };
+        }
+        const norm = text.replace(/\r\n?/g, '\n');
+        const spans = [];
+        for (const entry of activeKeywordLoreBodies) {
+            const needle = entry.text;
+            let pos = 0;
+            while (pos < norm.length) {
+                const idx = norm.indexOf(needle, pos);
+                if (idx < 0) break;
+                const end = idx + needle.length;
+                const leftOk = idx === 0 || norm[idx - 1] === '\n';
+                const rightOk = end === norm.length || norm[end] === '\n';
+                const overlaps = spans.some(s => idx < s.end && end > s.start);
+                if (leftOk && rightOk && !overlaps) {
+                    spans.push({ start: idx, end, text: needle });
+                }
+                pos = idx + Math.max(1, needle.length);
+            }
+        }
+        if (!spans.length) return { cleanedText: text, extracted: [] };
+        spans.sort((a, b) => a.start - b.start);
+        const totalExtracted = spans.reduce((acc, s) => acc + s.text.length, 0);
+        if (totalExtracted >= norm.length * 0.7) {
+            return { cleanedText: text, extracted: [] };
+        }
+        const parts = [];
+        let cursor = 0;
+        for (const sp of spans) {
+            const chunk = norm.slice(cursor, sp.start).replace(/(?:\n[ \t]*)+$/, '').replace(/^(?:[ \t]*\n)+/, '');
+            if (chunk) parts.push(chunk);
+            cursor = sp.end;
+        }
+        const tail = norm.slice(cursor).replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '');
+        if (tail) parts.push(tail);
+        const cleanedText = parts.join('\n\n').trim();
+        if (!cleanedText) return { cleanedText: text, extracted: [] };
+        return { cleanedText, extracted: spans.map(s => s.text) };
+    };
+    const looksLikeLorebookMessage = (text = '') => matchActiveLorebook(text).matched;
+    const buildChatClassifier = (list = [], opts = {}) => {
         const roleOf = (m) => String(m?.role || '').trim().toLowerCase();
         const textOfMsg = (m) => Utils.getMessageText(m);
+        const floatedSet = opts?.floatedSet instanceof Set ? opts.floatedSet : null;
+        const chatIdSet = opts?.chatIdSet instanceof Set
+            ? opts.chatIdSet
+            : (Array.isArray(opts?.chatIdSet) ? new Set(opts.chatIdSet.map(x => String(x || '').trim()).filter(Boolean)) : null);
         const isMetaUser = (m) => roleOf(m) === 'user' && LibraDbMemoryEngine.isPromptMetaUserMessage(m);
-        const isRealChat = (m) => {
-            const r = roleOf(m);
-            return r === 'assistant' || (r === 'user' && !isMetaUser(m));
+        const isNonChatMemo = (memo = '') => {
+            const s = String(memo || '').trim().toLowerCase();
+            if (!s) return false;
+            return /^(?:newchat|supamemory|hypamemory|lorebook|authornote|globalnote|description|main|jailbreak)$|^(?:lore|depth|inlay|anchan_)/i.test(s);
         };
-        const firstChatIdx = list.findIndex(isRealChat);
+        const isToolLike = (m) => {
+            const r = roleOf(m);
+            return r === 'tool' || r === 'function' || Boolean(m?.tool_calls || m?.function_call);
+        };
+        const hasChatIdMatch = (m) => {
+            if (!chatIdSet || chatIdSet.size === 0 || !m) return false;
+            const cid = String(m.chatId || '').trim();
+            const memo = String(m.memo || '').trim();
+            return (cid && chatIdSet.has(cid)) || (memo && chatIdSet.has(memo));
+        };
+        const isExplicitReal = (m) => Boolean(m && (m.removable === true || hasChatIdMatch(m)) && !isNonChatMemo(m.memo) && !isMetaUser(m));
+        const hasChatIdMarkers = list.some(m => Boolean(m && hasChatIdMatch(m) && !isNonChatMemo(m.memo) && !isMetaUser(m)));
+        const hasExplicitChatMarkers = list.some(isExplicitReal);
+        let firstExplicitIdx = -1;
+        let lastExplicitIdx = -1;
+        if (hasExplicitChatMarkers) {
+            firstExplicitIdx = list.findIndex(isExplicitReal);
+            for (let i = list.length - 1; i >= 0; i -= 1) {
+                if (isExplicitReal(list[i])) { lastExplicitIdx = i; break; }
+            }
+        }
+        let greetingIdx = -1;
+        if (hasExplicitChatMarkers && firstExplicitIdx > 0) {
+            for (let i = 0; i < firstExplicitIdx; i += 1) {
+                const m = list[i];
+                if (!m || floatedSet?.has(m)) continue;
+                const r = roleOf(m);
+                const memo = String(m.memo || '').trim();
+                if ((r === 'assistant' || r === 'char') && memo !== 'NewChat' && !isNonChatMemo(memo) && !(typeof m.name === 'string' && m.name.startsWith('example_'))) {
+                    greetingIdx = i;
+                    break;
+                }
+            }
+        }
+        let lastUserFallbackIdx = -1;
+        if (hasExplicitChatMarkers) {
+            const normLastUser = String(opts?.lastUserText || '').replace(/\s+/g, ' ').trim();
+            for (let i = list.length - 1; i > Math.max(-1, lastExplicitIdx); i -= 1) {
+                const m = list[i];
+                if (!m || floatedSet?.has(m) || roleOf(m) !== 'user' || isMetaUser(m)) continue;
+                const memo = String(m.memo || '').trim();
+                if (memo === 'NewChat' || isNonChatMemo(memo) || (typeof m.name === 'string' && m.name.startsWith('example_'))) continue;
+                if (normLastUser) {
+                    const txt = String(textOfMsg(m) || '').replace(/\s+/g, ' ').trim();
+                    if (txt && (txt === normLastUser || txt.includes(normLastUser) || normLastUser.includes(txt))) {
+                        lastUserFallbackIdx = i;
+                        break;
+                    }
+                }
+                if (lastUserFallbackIdx < 0) lastUserFallbackIdx = i;
+            }
+        }
+        const isRealChatAt = (m, idx) => {
+            if (!m || floatedSet?.has(m)) return false;
+            const r = roleOf(m);
+            if (r !== 'assistant' && r !== 'char' && r !== 'user') return false;
+            const memo = String(m.memo || '').trim();
+            if (memo === 'NewChat' || isNonChatMemo(memo)) return false;
+            if (typeof m.name === 'string' && m.name.startsWith('example_')) return false;
+            if (r === 'user' && isMetaUser(m)) return false;
+            if (hasExplicitChatMarkers) {
+                if (hasChatIdMarkers && m.removable === true && !hasChatIdMatch(m) && idx !== greetingIdx && idx !== lastUserFallbackIdx) {
+                    if (matchActiveLorebook(textOfMsg(m)).matched) return false;
+                }
+                return m.removable === true || hasChatIdMatch(m) || idx === greetingIdx || idx === lastUserFallbackIdx;
+            }
+            if (r === 'user' && !m.chatId && !memo && matchActiveLorebook(textOfMsg(m)).matched) return false;
+            return true;
+        };
+        const isNonChatInMidHistory = (m, idx, loreMatch) => {
+            if (!m || isToolLike(m)) return false;
+            const r = roleOf(m);
+            if (r === 'system' || r === 'developer') return true;
+            if (hasExplicitChatMarkers) return !isRealChatAt(m, idx);
+            if (r === 'user' && isMetaUser(m)) return true;
+            const memo = String(m.memo || '').trim();
+            if (isNonChatMemo(memo)) return true;
+            return (r === 'user' || (r === 'assistant' && idx !== greetingIdx)) && !m.chatId && !memo && Boolean(loreMatch?.matched);
+        };
+        return { roleOf, textOfMsg, isMetaUser, isNonChatMemo, isToolLike, hasExplicitChatMarkers, isRealChatAt, isNonChatInMidHistory };
+    };
+    const floatMidHistoryControlMessages = (messages = [], opts = {}) => {
+        const list = Array.isArray(messages) ? messages : [];
+        const none = { messages: list, floated: [], hoisted: [], signatures: [], ran: false };
+        if (list.length < 4) return none;
+        const prefixMode = opts.placement !== 'tail';
+        const scopeKey = resolveDepthScopeKey(opts);
+        const prevSigs = getPrevDepthSigs(scopeKey);
+        const injectionRole = opts.injectionRole || 'system';
+        const cls = buildChatClassifier(list, opts);
+        const { roleOf } = cls;
+        const firstChatIdx = list.findIndex((m, idx) => cls.isRealChatAt(m, idx));
+        if (firstChatIdx < 0) return none;
+        let lastRealUserIdx = -1;
+        for (let i = list.length - 1; i > firstChatIdx; i -= 1) {
+            if (roleOf(list[i]) === 'user' && cls.isRealChatAt(list[i], i)) { lastRealUserIdx = i; break; }
+        }
+        if (lastRealUserIdx < 0) return none;
+        let lastPreFinalChatIdx = -1;
+        for (let i = lastRealUserIdx - 1; i > firstChatIdx; i -= 1) {
+            if (cls.isRealChatAt(list[i], i)) { lastPreFinalChatIdx = i; break; }
+        }
+        if (lastPreFinalChatIdx < 0) return none;
+        const sigOf = (m) => `${roleOf(m)}\u0000${normDepthText(Utils.getMessageText(m))}`;
+        const signatures = [];
+        const floated = [];
+        const hoisted = [];
+        const keep = new Array(list.length).fill(true);
+        // Hoist only stable static lore/control entries; never hoist dynamic, conditional, or keyword-triggered entries.
+        const decideHoist = (m, text, loreMatch) => {
+            const sig = sigOf(m);
+            signatures.push(sig);
+            if (!prefixMode || hasDynamicStateMarkers(text) || isConditionalLoreText(text) || loreMatch?.keywordOnly) return false;
+            if (loreMatch?.staticAlways) return true;
+            // Never promote unverified role='user' mid-history entries into Zone 1 on sig-repeat alone.
+            if (roleOf(m) === 'user') return false;
+            return prevSigs.has(sig);
+        };
+        // Mid-history control/lore messages (depth >= 2): always relocated (prefix if stable, else tail).
+        for (let i = firstChatIdx + 1; i <= lastPreFinalChatIdx; i += 1) {
+            const m = list[i];
+            const text = Utils.getMessageText(m);
+            const loreMatch = matchActiveLorebook(text);
+            if (!cls.isNonChatInMidHistory(m, i, loreMatch)) continue;
+            keep[i] = false;
+            if (decideHoist(m, text, loreMatch)) hoisted.push(m);
+            else floated.push(m);
+        }
+        // Depth 0-1 lorebook already sitting before the final user: hoist only if it is a recognised stable lorebook entry.
+        for (let i = lastPreFinalChatIdx + 1; i < lastRealUserIdx; i += 1) {
+            const m = list[i];
+            const text = Utils.getMessageText(m);
+            const loreMatch = matchActiveLorebook(text);
+            if (!cls.isNonChatInMidHistory(m, i, loreMatch)) continue;
+            if (isPresetFinalLock(text) || !loreMatch.matched) continue;
+            if (loreMatch.keywordOnly || isConditionalLoreText(text) || hasDynamicStateMarkers(text)) continue;
+            if (decideHoist(m, text, loreMatch)) { keep[i] = false; hoisted.push(m); }
+        }
+        if (!floated.length && !hoisted.length) return { ...none, signatures, ran: true };
+        const hoistedOut = hoisted.map((m) => {
+            const { cache_control: _cc, cache_point: _cp, ...rest } = m || {};
+            const copy = roleOf(m) === 'user' ? { ...rest, role: injectionRole } : { ...rest };
+            depthHoistedMsgs.add(copy);
+            return copy;
+        });
+        const pick = (from, to) => list.slice(from, to).filter((_, k) => keep[from + k]);
+        return {
+            messages: [
+                ...list.slice(0, firstChatIdx),
+                ...hoistedOut,
+                ...pick(firstChatIdx, lastPreFinalChatIdx + 1),
+                ...floated,
+                ...pick(lastPreFinalChatIdx + 1, list.length)
+            ],
+            floated,
+            hoisted: hoistedOut,
+            signatures,
+            ran: true
+        };
+    };
+    const applyDepthFloat = (messages = [], opts = {}) => {
+        const mem = CORE_CONFIG?.memory || {};
+        if (mem.floatDepthInjections === false) return { messages, floated: [], hoisted: [] };
+        const scopeKey = resolveDepthScopeKey(opts);
+        const res = floatMidHistoryControlMessages(messages, {
+            placement: mem.depthInjectionPlacement === 'tail' ? 'tail' : 'prefix',
+            scopeKey,
+            injectionRole: opts.injectionRole || 'system',
+            chatIdSet: opts.chatIdSet,
+            lastUserText: opts.lastUserText
+        });
+        if (res.ran && Array.isArray(res.signatures) && res.signatures.length) {
+            setPrevDepthSigs(scopeKey, res.signatures);
+        }
+        lastFloatedDepthCount = res.floated.length;
+        lastHoistedDepthCount = res.hoisted.length;
+        return res;
+    };
+
+    let lastPreKeywordLoreCount = 0;
+    let lastPrefixFreezeStatus = '';
+    let lastPrefixFreezeDiffChars = 0;
+    const PREFIX_FREEZE_MAX_DIFF_PCT = CACHE_GUARD_CONFIG.prefixFreezeMaxDiffPct;
+    const PREFIX_FREEZE_MAX_CHANGED_CHARS = CACHE_GUARD_CONFIG.prefixFreezeMaxChangedChars;
+    const PREFIX_FREEZE_MAX_CHANGES = CACHE_GUARD_CONFIG.prefixFreezeMaxChanges;
+    const PREFIX_FREEZE_MAX_TURNS = CACHE_GUARD_CONFIG.prefixFreezeMaxTurns;
+    const PREFIX_FREEZE_STORAGE_KEY = CACHE_GUARD_CONFIG.prefixFreezeStorageKey;
+    const MAX_PERSISTED_PREFIX_FREEZES = CACHE_GUARD_CONFIG.maxPersistedPrefixFreezes;
+    const MAX_PERSISTED_PREFIX_FREEZE_CHARS = CACHE_GUARD_CONFIG.maxPersistedPrefixFreezeChars;
+    const prefixFreezeByChat = new Map();
+    let prefixFreezeLoaded = false;
+    let prefixFreezeLoadPromise = null;
+    let prefixFreezePersistTimer = null;
+
+    const persistPrefixFreezeCache = () => {
+        try {
+            const entries = [...prefixFreezeByChat.entries()]
+                .filter(([k, v]) => {
+                    if (!k || !v || !Array.isArray(v.blocks) || !v.blocks.length) return false;
+                    const chars = v.blocks.reduce((acc, b) => acc + (typeof b?.text === 'string' ? b.text.length : 0), 0);
+                    return chars > 0 && chars <= MAX_PERSISTED_PREFIX_FREEZE_CHARS;
+                })
+                .sort((a, b) => Number(b[1]?.lastUsedAt || b[1]?.lockedAt || 0) - Number(a[1]?.lastUsedAt || a[1]?.lockedAt || 0))
+                .slice(0, MAX_PERSISTED_PREFIX_FREEZES);
+            const payload = {};
+            for (const [k, v] of entries) {
+                payload[k] = {
+                    blocks: v.blocks.map(b => ({ text: String(b?.text || '') })),
+                    turns: Number(v.turns || 0),
+                    lockedAt: Number(v.lockedAt || 0),
+                    lastUsedAt: Number(v.lastUsedAt || v.lockedAt || 0)
+                };
+            }
+            return writeStorageJson(PREFIX_FREEZE_STORAGE_KEY, payload).catch(() => false);
+        } catch (_) {
+            return Promise.resolve(false);
+        }
+    };
+    const schedulePersistPrefixFreeze = (immediate = false) => {
+        if (prefixFreezePersistTimer) {
+            clearTimeout(prefixFreezePersistTimer);
+            prefixFreezePersistTimer = null;
+        }
+        if (immediate) return persistPrefixFreezeCache();
+        prefixFreezePersistTimer = setTimeout(() => {
+            prefixFreezePersistTimer = null;
+            void persistPrefixFreezeCache();
+        }, 250);
+        return Promise.resolve(true);
+    };
+    const ensurePrefixFreezeLoaded = async () => {
+        if (prefixFreezeLoaded) return;
+        if (!prefixFreezeLoadPromise) {
+            prefixFreezeLoadPromise = readStorageJson(PREFIX_FREEZE_STORAGE_KEY)
+                .catch(() => null)
+                .then((saved) => {
+                    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+                        for (const [k, v] of Object.entries(saved)) {
+                            if (!k || prefixFreezeByChat.has(k) || !v || !Array.isArray(v.blocks) || !v.blocks.length) continue;
+                            const blocks = v.blocks
+                                .filter(b => b && typeof b.text === 'string' && b.text.length > 0)
+                                .map(b => ({ text: b.text }));
+                            if (!blocks.length) continue;
+                            const lockedAt = Number(v.lockedAt || 0);
+                            const lastUsedAt = Number(v.lastUsedAt || lockedAt || 0);
+                            prefixFreezeByChat.set(k, {
+                                blocks,
+                                turns: Number(v.turns || 0),
+                                lockedAt,
+                                lastUsedAt,
+                                _lastPersistedAt: lastUsedAt
+                            });
+                        }
+                    }
+                    prefixFreezeLoaded = true;
+                });
+        }
+        return prefixFreezeLoadPromise;
+    };
+    const resetPrefixFreezeCache = (target = '', opts = {}) => {
+        const key = String(target || '').trim();
+        if (!key) prefixFreezeByChat.clear();
+        else prefixFreezeByChat.delete(key);
+        if (opts?.persist !== false) {
+            prefixFreezeLoaded = true;
+            void schedulePersistPrefixFreeze(true);
+        } else if (prefixFreezePersistTimer) {
+            clearTimeout(prefixFreezePersistTimer);
+            prefixFreezePersistTimer = null;
+        }
+    };
+    ExtensionKernel.onStaticPrefixLockReset?.(resetPrefixFreezeCache);
+
+    let lastTurnAnchorPromotedCount = 0;
+    let lastTurnAnchorReplayedCount = 0;
+    let lastTurnAnchorDedupedCount = 0;
+    const TURN_ANCHOR_STORAGE_KEY = CACHE_GUARD_CONFIG.turnAnchorStorageKey;
+    const MAX_PERSISTED_TURN_ANCHOR_CHATS = CACHE_GUARD_CONFIG.maxPersistedTurnAnchorChats;
+    const MAX_PERSISTED_TURN_ANCHOR_CHARS = CACHE_GUARD_CONFIG.maxPersistedTurnAnchorChars;
+    const MAX_TURN_ANCHOR_ENTRIES = CACHE_GUARD_CONFIG.maxTurnAnchorEntries;
+    const MAX_TURN_ANCHOR_TOTAL_CHARS = CACHE_GUARD_CONFIG.maxTurnAnchorTotalChars;
+    const TURN_ANCHOR_MIN_CHARS = CACHE_GUARD_CONFIG.turnAnchorMinChars;
+    const TURN_ANCHOR_MIN_LORE_CHARS = CACHE_GUARD_CONFIG.turnAnchorMinLoreChars;
+    const TURN_ANCHOR_SMALL_MIN_CHARS = CACHE_GUARD_CONFIG.turnAnchorSmallMinChars;
+    const turnAnchorLedgerByChat = new Map();
+    let turnAnchorLoaded = false;
+    let turnAnchorLoadPromise = null;
+    let turnAnchorPersistTimer = null;
+
+    const fnv1aWithLen = (str = '') => {
+        const s = String(str || '');
+        let h = 2166136261;
+        for (let i = 0; i < s.length; i += 1) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return `${(h >>> 0).toString(16)}:${s.length}`;
+    };
+    const extractAnchorHeader = (text = '') => {
+        const firstLine = String(text || '')
+            .split(/\r?\n/)
+            .map(l => l.trim())
+            .find(Boolean) || '';
+        return firstLine.replace(/^[#>\s]+/, '').trim().slice(0, 64);
+    };
+    const extractAnchorSlotKey = (text = '') => {
+        const base = extractAnchorHeader(text) || String(text || '').trim().slice(0, 64);
+        return `slot:${fnv1aWithLen(base)}`;
+    };
+    const matchesAuthorNoteText = (text = '', noteText = '') => {
+        const normNote = normDepthText(noteText);
+        if (!normNote || normNote.length < 12) return false;
+        const normBody = normDepthText(text);
+        if (!normBody) return false;
+        if (normBody === normNote) return true;
+        return normBody.length <= (normNote.length + 48) && normBody.includes(normNote);
+    };
+    const persistTurnAnchorLedger = () => {
+        try {
+            const entries = [...turnAnchorLedgerByChat.entries()]
+                .filter(([k, st]) => {
+                    if (!k || !st || !Array.isArray(st.entries)) return false;
+                    const seenCount = st.seenTailByHash && typeof st.seenTailByHash === 'object' ? Object.keys(st.seenTailByHash).length : 0;
+                    if (!st.entries.length && !seenCount) return false;
+                    const chars = st.entries.reduce((acc, e) => acc + (typeof e?.text === 'string' ? e.text.length : 0), 0);
+                    return chars <= MAX_PERSISTED_TURN_ANCHOR_CHARS;
+                })
+                .sort((a, b) => Number(b[1]?.lastUsedAt || 0) - Number(a[1]?.lastUsedAt || 0))
+                .slice(0, MAX_PERSISTED_TURN_ANCHOR_CHATS);
+            const payload = {};
+            for (const [k, st] of entries) {
+                payload[k] = {
+                    entries: st.entries.map(e => ({
+                        anchorId: String(e?.anchorId || ''),
+                        fallbackAnchorHash: String(e?.fallbackAnchorHash || ''),
+                        slotKey: String(e?.slotKey || ''),
+                        hash: String(e?.hash || ''),
+                        text: String(e?.text || ''),
+                        role: String(e?.role || 'system'),
+                        header: String(e?.header || ''),
+                        isLorebook: Boolean(e?.isLorebook)
+                    })),
+                    volatileKeys: [...(st.volatileKeys || [])].slice(-32),
+                    changeCounts: { ...(st.changeCounts || {}) },
+                    seenTailByHash: { ...(st.seenTailByHash || {}) },
+                    lastUsedAt: Number(st.lastUsedAt || 0)
+                };
+            }
+            return writeStorageJson(TURN_ANCHOR_STORAGE_KEY, payload).catch(() => false);
+        } catch (_) {
+            return Promise.resolve(false);
+        }
+    };
+    const schedulePersistTurnAnchorLedger = (immediate = false) => {
+        if (turnAnchorPersistTimer) {
+            clearTimeout(turnAnchorPersistTimer);
+            turnAnchorPersistTimer = null;
+        }
+        if (immediate) return persistTurnAnchorLedger();
+        turnAnchorPersistTimer = setTimeout(() => {
+            turnAnchorPersistTimer = null;
+            void persistTurnAnchorLedger();
+        }, 250);
+        return Promise.resolve(true);
+    };
+    const ensureTurnAnchorLedgerLoaded = async () => {
+        if (turnAnchorLoaded) return;
+        if (!turnAnchorLoadPromise) {
+            turnAnchorLoadPromise = readStorageJson(TURN_ANCHOR_STORAGE_KEY)
+                .catch(() => null)
+                .then((saved) => {
+                    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+                        for (const [k, v] of Object.entries(saved)) {
+                            if (!k || turnAnchorLedgerByChat.has(k) || !v || !Array.isArray(v.entries)) continue;
+                            const cleanEntries = v.entries
+                                .filter(e => e && typeof e.text === 'string' && e.text.length > 0 && (e.anchorId || e.fallbackAnchorHash))
+                                .slice(0, MAX_TURN_ANCHOR_ENTRIES)
+                                .map(e => ({
+                                    anchorId: String(e.anchorId || ''),
+                                    fallbackAnchorHash: String(e.fallbackAnchorHash || ''),
+                                    slotKey: String(e.slotKey || extractAnchorSlotKey(e.text)),
+                                    hash: String(e.hash || fnv1aWithLen(e.text)),
+                                    text: e.text,
+                                    role: String(e.role || 'system'),
+                                    header: String(e.header || extractAnchorHeader(e.text)),
+                                    isLorebook: Boolean(e.isLorebook)
+                                }));
+                            const seenTail = v.seenTailByHash && typeof v.seenTailByHash === 'object' && !Array.isArray(v.seenTailByHash)
+                                ? { ...v.seenTailByHash }
+                                : {};
+                            if (!cleanEntries.length && !Object.keys(seenTail).length) continue;
+                            const lastUsedAt = Number(v.lastUsedAt || 0);
+                            turnAnchorLedgerByChat.set(k, {
+                                entries: cleanEntries,
+                                volatileKeys: new Set(Array.isArray(v.volatileKeys) ? v.volatileKeys.map(x => String(x || '')).filter(Boolean) : []),
+                                changeCounts: v.changeCounts && typeof v.changeCounts === 'object' ? { ...v.changeCounts } : {},
+                                seenTailByHash: seenTail,
+                                lastUsedAt,
+                                _lastPersistedAt: lastUsedAt
+                            });
+                        }
+                    }
+                    turnAnchorLoaded = true;
+                });
+        }
+        return turnAnchorLoadPromise;
+    };
+    const resetTurnAnchorLedger = (target = '', opts = {}) => {
+        const key = String(target || '').trim();
+        if (!key) turnAnchorLedgerByChat.clear();
+        else turnAnchorLedgerByChat.delete(key);
+        if (opts?.persist !== false) {
+            turnAnchorLoaded = true;
+            void schedulePersistTurnAnchorLedger(true);
+        } else if (turnAnchorPersistTimer) {
+            clearTimeout(turnAnchorPersistTimer);
+            turnAnchorPersistTimer = null;
+        }
+    };
+    ExtensionKernel.onStaticPrefixLockReset?.(resetTurnAnchorLedger);
+
+    const applyTurnAnchorLedger = (chatBodyMsgs = [], lastRealUserMsg = null, candidateBlocks = [], opts = {}) => {
+        const list = Array.isArray(chatBodyMsgs) ? chatBodyMsgs : [];
+        const cands = Array.isArray(candidateBlocks) ? candidateBlocks : [];
+        if (!opts?.enabled || !lastRealUserMsg || list.length < 1) {
+            return { anchoredChatSeq: list, tailAnchorMsgs: [], remainingTail: cands, inactiveLoreHeaders: [] };
+        }
+        const scopeKey = String(opts?.scopeKey || resolveActiveCacheScopeKey() || 'global');
+        const injectionRole = opts?.injectionRole || 'system';
+        const chatIdSet = opts?.chatIdSet instanceof Set ? opts.chatIdSet : null;
+        const chatTextToIdMap = opts?.chatTextToIdMap instanceof Map ? opts.chatTextToIdMap : null;
+
+        const makeDesc = (m) => {
+            const norm = normDepthText(Utils.getMessageText(m));
+            const fallbackHash = norm ? `txt:${fnv1aWithLen(norm)}` : '';
+            const cid = String(m?.chatId || '').trim();
+            const memo = String(m?.memo || '').trim();
+            const primaryId = (cid && (!chatIdSet?.size || chatIdSet.has(cid)))
+                ? cid
+                : ((memo && chatIdSet?.has(memo)) ? memo : (chatTextToIdMap?.get(norm) || fallbackHash));
+            return { primaryId, fallbackHash };
+        };
+        const isRealChatAnchorId = (id = '') => Boolean(id && !String(id).startsWith('txt:'));
+        const entryMatchesDesc = (entry, desc) => {
+            if (!entry || !desc) return false;
+            if (isRealChatAnchorId(entry.anchorId) && isRealChatAnchorId(desc.primaryId)) {
+                return entry.anchorId === desc.primaryId;
+            }
+            return Boolean(
+                (entry.anchorId && desc.primaryId && entry.anchorId === desc.primaryId)
+                || (entry.fallbackAnchorHash && desc.fallbackHash && entry.fallbackAnchorHash === desc.fallbackHash)
+            );
+        };
+
+        const chatBodyDescs = list.map(makeDesc);
+        const lastUserDesc = makeDesc(lastRealUserMsg);
+        const allDescs = [...chatBodyDescs, lastUserDesc];
+
+        let state = turnAnchorLedgerByChat.get(scopeKey);
+        if (!state) {
+            state = { entries: [], volatileKeys: new Set(), changeCounts: {}, seenTailByHash: {}, lastUsedAt: 0, _lastPersistedAt: 0 };
+        } else {
+            if (!state.seenTailByHash || typeof state.seenTailByHash !== 'object') state.seenTailByHash = {};
+            turnAnchorLedgerByChat.delete(scopeKey);
+        }
+        turnAnchorLedgerByChat.set(scopeKey, state);
+        while (turnAnchorLedgerByChat.size > 24) {
+            turnAnchorLedgerByChat.delete(turnAnchorLedgerByChat.keys().next().value);
+        }
+
+        const now = Date.now();
+        let dirty = false;
+        const prevCount = state.entries.length;
+        state.entries = state.entries.filter(entry => allDescs.some(desc => entryMatchesDesc(entry, desc)));
+        if (state.entries.length !== prevCount) dirty = true;
+
+        const ledgerByHash = new Map();
+        const ledgerBySlotKey = new Map();
+        let totalChars = 0;
+        for (const entry of state.entries) {
+            ledgerByHash.set(entry.hash, entry);
+            ledgerBySlotKey.set(entry.slotKey, entry);
+            totalChars += String(entry.text || '').length;
+        }
+
+        const activeCandidateHashes = new Set();
+        const activeCandidateSlots = new Set();
+        const remainingTail = [];
+        const currentTurnMetaByEntry = new Map();
+
+        for (const m of cands) {
+            const rawText = String(Utils.getMessageText(m) || '').trim();
+            if (!rawText) {
+                remainingTail.push(m);
+                continue;
+            }
+            const hash = fnv1aWithLen(rawText);
+            const slotKey = extractAnchorSlotKey(rawText);
+            if (ledgerByHash.has(hash)) {
+                const matchedEntry = ledgerByHash.get(hash);
+                activeCandidateHashes.add(hash);
+                activeCandidateSlots.add(matchedEntry.slotKey);
+                if (m?.cache_control || m?.cache_point) {
+                    currentTurnMetaByEntry.set(matchedEntry, {
+                        ...(m.cache_control ? { cache_control: m.cache_control } : {}),
+                        ...(m.cache_point ? { cache_point: m.cache_point } : {})
+                    });
+                }
+                lastTurnAnchorDedupedCount += 1;
+                continue;
+            }
+            const loreMatched = matchActiveLorebook(rawText).matched;
+            const minLen = loreMatched ? TURN_ANCHOR_MIN_LORE_CHARS : TURN_ANCHOR_MIN_CHARS;
+            const baseEligible = !hasVolatileLiveStateMarkers(rawText)
+                && !matchesAuthorNoteText(rawText, opts?.authorNoteText)
+                && !rawText.startsWith('[LIBRA ')
+                && !isPresetFinalLock(rawText)
+                && !state.volatileKeys.has(slotKey);
+            let eligible = false;
+            if (rawText.length >= minLen && baseEligible) {
+                eligible = true;
+            } else if (rawText.length >= TURN_ANCHOR_SMALL_MIN_CHARS && baseEligible) {
+                const prevSeenAnchor = state.seenTailByHash[hash];
+                if (prevSeenAnchor && lastUserDesc.primaryId && prevSeenAnchor !== lastUserDesc.primaryId) {
+                    eligible = true;
+                    delete state.seenTailByHash[hash];
+                } else {
+                    if (lastUserDesc.primaryId && !prevSeenAnchor) {
+                        const seenKeys = Object.keys(state.seenTailByHash);
+                        while (seenKeys.length >= 64) {
+                            delete state.seenTailByHash[seenKeys.shift()];
+                        }
+                        state.seenTailByHash[hash] = lastUserDesc.primaryId;
+                        dirty = true;
+                    }
+                    remainingTail.push(m);
+                    continue;
+                }
+            }
+            if (!eligible) {
+                remainingTail.push(m);
+                continue;
+            }
+            if (ledgerBySlotKey.has(slotKey)) {
+                activeCandidateSlots.add(slotKey);
+                const prev = ledgerBySlotKey.get(slotKey);
+                if (entryMatchesDesc(prev, lastUserDesc)) {
+                    ledgerByHash.delete(prev.hash);
+                    totalChars = Math.max(0, totalChars - String(prev.text || '').length) + rawText.length;
+                    prev.text = rawText;
+                    prev.hash = hash;
+                    prev.isLorebook = loreMatched || prev.isLorebook;
+                    ledgerByHash.set(hash, prev);
+                    activeCandidateHashes.add(hash);
+                    if (m?.cache_control || m?.cache_point) {
+                        currentTurnMetaByEntry.set(prev, {
+                            ...(m.cache_control ? { cache_control: m.cache_control } : {}),
+                            ...(m.cache_point ? { cache_point: m.cache_point } : {})
+                        });
+                    }
+                    dirty = true;
+                    continue;
+                }
+                const nextCnt = (Number(state.changeCounts[slotKey]) || 0) + 1;
+                state.changeCounts[slotKey] = Math.min(99, nextCnt);
+                if (nextCnt >= 2) state.volatileKeys.add(slotKey);
+                dirty = true;
+                remainingTail.push(m);
+                continue;
+            }
+            if (!lastUserDesc.primaryId || state.entries.length >= MAX_TURN_ANCHOR_ENTRIES || (totalChars + rawText.length) > MAX_TURN_ANCHOR_TOTAL_CHARS) {
+                remainingTail.push(m);
+                continue;
+            }
+            const entry = {
+                anchorId: lastUserDesc.primaryId,
+                fallbackAnchorHash: lastUserDesc.fallbackHash,
+                slotKey,
+                hash,
+                text: rawText,
+                role: injectionRole,
+                header: extractAnchorHeader(rawText),
+                isLorebook: loreMatched
+            };
+            state.entries.push(entry);
+            ledgerByHash.set(hash, entry);
+            ledgerBySlotKey.set(slotKey, entry);
+            totalChars += rawText.length;
+            activeCandidateHashes.add(hash);
+            activeCandidateSlots.add(slotKey);
+            if (m?.cache_control || m?.cache_point) {
+                currentTurnMetaByEntry.set(entry, {
+                    ...(m.cache_control ? { cache_control: m.cache_control } : {}),
+                    ...(m.cache_point ? { cache_point: m.cache_point } : {})
+                });
+            }
+            lastTurnAnchorPromotedCount += 1;
+            dirty = true;
+        }
+
+        const inactiveLoreHeaders = [];
+        const seenInactive = new Set();
+        for (const entry of state.entries) {
+            if (!entry.isLorebook) continue;
+            if (activeCandidateHashes.has(entry.hash) || activeCandidateSlots.has(entry.slotKey)) continue;
+            if (entryMatchesDesc(entry, lastUserDesc)) continue;
+            const hdr = String(entry.header || '').trim();
+            if (!hdr || seenInactive.has(hdr)) continue;
+            seenInactive.add(hdr);
+            inactiveLoreHeaders.push(hdr);
+            if (inactiveLoreHeaders.length >= 6) break;
+        }
+
+        const emittedEntries = new Set();
+        const anchoredChatSeq = [];
+        for (let k = 0; k < list.length; k += 1) {
+            const desc = chatBodyDescs[k];
+            for (const entry of state.entries) {
+                if (emittedEntries.has(entry) || !entryMatchesDesc(entry, desc)) continue;
+                emittedEntries.add(entry);
+                anchoredChatSeq.push({ role: entry.role || injectionRole, content: entry.text });
+                lastTurnAnchorReplayedCount += 1;
+            }
+            anchoredChatSeq.push(list[k]);
+        }
+
+        const tailAnchorMsgs = [];
+        for (const entry of state.entries) {
+            if (emittedEntries.has(entry) || !entryMatchesDesc(entry, lastUserDesc)) continue;
+            emittedEntries.add(entry);
+            const curMeta = currentTurnMetaByEntry.get(entry);
+            tailAnchorMsgs.push({
+                role: entry.role || injectionRole,
+                content: entry.text,
+                ...(curMeta || {})
+            });
+        }
+
+        state.lastUsedAt = now;
+        if (dirty || (state.entries.length > 0 && (now - Number(state._lastPersistedAt || 0)) > 60000)) {
+            state._lastPersistedAt = now;
+            void schedulePersistTurnAnchorLedger(false);
+        }
+
+        return { anchoredChatSeq, tailAnchorMsgs, remainingTail, inactiveLoreHeaders };
+    };
+
+    const myersLineDiff = (a = [], b = [], maxD = 64) => {
+        const n = a.length;
+        const m = b.length;
+        if (Math.abs(n - m) > maxD) return null;
+        const offset = maxD + 1;
+        const size = 2 * maxD + 3;
+        const v = new Int32Array(size);
+        v.fill(-1);
+        const trace = [];
+        let foundD = -1;
+        trace.push(v.slice());
+        let x0 = 0;
+        let y0 = 0;
+        while (x0 < n && y0 < m && a[x0] === b[y0]) { x0 += 1; y0 += 1; }
+        v[offset] = x0;
+        if (x0 === n && y0 === m) foundD = 0;
+        for (let d = 1; d <= maxD && foundD < 0; d += 1) {
+            trace.push(v.slice());
+            for (let k = -d; k <= d; k += 2) {
+                const downCand = k < d ? v[k + 1 + offset] : -1;
+                const validDown = downCand >= 0 && downCand <= n && downCand - k <= m;
+                const rightPrev = k > -d ? v[k - 1 + offset] : -1;
+                const rightCand = rightPrev >= 0 ? rightPrev + 1 : -1;
+                const validRight = rightCand >= 0 && rightCand <= n && rightCand - k <= m;
+                if (!validDown && !validRight) { v[k + offset] = -1; continue; }
+                let x = !validRight || (validDown && downCand >= rightCand) ? downCand : rightCand;
+                let y = x - k;
+                while (x < n && y < m && a[x] === b[y]) { x += 1; y += 1; }
+                v[k + offset] = x;
+                if (x === n && y === m) { foundD = d; break; }
+            }
+        }
+        if (foundD < 0) return null;
+        const revOps = [];
+        let x = n;
+        let y = m;
+        for (let d = foundD; d > 0; d -= 1) {
+            const prevV = trace[d];
+            const k = x - y;
+            const downCand = k < d ? prevV[k + 1 + offset] : -1;
+            const validDown = downCand >= 0 && downCand <= n && downCand - k <= m;
+            const rightPrev = k > -d ? prevV[k - 1 + offset] : -1;
+            const rightCand = rightPrev >= 0 ? rightPrev + 1 : -1;
+            const validRight = rightCand >= 0 && rightCand <= n && rightCand - k <= m;
+            const choseDown = !validRight || (validDown && downCand >= rightCand);
+            const prevK = choseDown ? k + 1 : k - 1;
+            const prevX = prevV[prevK + offset];
+            const prevY = prevX - prevK;
+            while (x > prevX && y > prevY) {
+                revOps.push({ op: 'eq', ai: x - 1, bi: y - 1 });
+                x -= 1; y -= 1;
+            }
+            if (choseDown) revOps.push({ op: 'add', bi: prevY });
+            else revOps.push({ op: 'del', ai: prevX });
+            x = prevX; y = prevY;
+        }
+        while (x > 0 && y > 0) {
+            revOps.push({ op: 'eq', ai: x - 1, bi: y - 1 });
+            x -= 1; y -= 1;
+        }
+        revOps.reverse();
+        return revOps;
+    };
+
+    const computeInlineSpanChange = (oldLine = '', newLine = '', maxLineLen = 240) => {
+        const a = String(oldLine ?? '').trim();
+        const b = String(newLine ?? '').trim();
+        if (a === b) return { oldText: a, newText: b, diffChars: 0, truncated: false };
+        let p = 0;
+        const minLen = Math.min(a.length, b.length);
+        while (p < minLen && a.charCodeAt(p) === b.charCodeAt(p)) p += 1;
+        let s = 0;
+        while (s < (minLen - p) && a.charCodeAt(a.length - 1 - s) === b.charCodeAt(b.length - 1 - s)) s += 1;
+        const diffChars = Math.max(a.length - p - s, b.length - p - s, 1);
+        if (a.length <= maxLineLen && b.length <= maxLineLen) {
+            return { oldText: a, newText: b, diffChars, truncated: false };
+        }
+        const ctx = 36;
+        const winStart = Math.max(0, p - ctx);
+        const oldEnd = Math.min(a.length, a.length - s + ctx);
+        const newEnd = Math.min(b.length, b.length - s + ctx);
+        const clip = (str, start, end) => {
+            const raw = str.slice(start, end);
+            const cut = raw.length > maxLineLen ? `${raw.slice(0, maxLineLen)}…` : raw;
+            return `${start > 0 ? '…' : ''}${cut}${end < str.length && raw.length <= maxLineLen ? '…' : ''}`;
+        };
+        return {
+            oldText: clip(a, winStart, oldEnd),
+            newText: clip(b, winStart, newEnd),
+            diffChars,
+            truncated: (oldEnd - winStart) > maxLineLen || (newEnd - winStart) > maxLineLen
+        };
+    };
+
+    const computePrefixDelta = (frozenText = '', currText = '', maxLineLen = 240) => {
+        const fStr = String(frozenText ?? '').replace(/\r\n?/g, '\n');
+        const cStr = String(currText ?? '').replace(/\r\n?/g, '\n');
+        if (fStr === cStr) {
+            return { identical: true, changedChars: 0, totalChars: Math.max(1, fStr.length), diffPct: 0, changes: [], truncated: false };
+        }
+        const fLines = fStr.split('\n');
+        const cLines = cStr.split('\n');
+        let head = 0;
+        const minLines = Math.min(fLines.length, cLines.length);
+        while (head < minLines && fLines[head] === cLines[head]) head += 1;
+        let tail = 0;
+        while (
+            tail < fLines.length - head &&
+            tail < cLines.length - head &&
+            fLines[fLines.length - 1 - tail] === cLines[cLines.length - 1 - tail]
+        ) {
+            tail += 1;
+        }
+        const fMid = fLines.slice(head, fLines.length - tail);
+        const cMid = cLines.slice(head, cLines.length - tail);
+        const totalChars = Math.max(1, fStr.length, cStr.length);
+        const changes = [];
+        let changedChars = 0;
+        let anyLineTruncated = false;
+
+        const emitPair = (oldLine, newLine) => {
+            const oldTrim = String(oldLine ?? '').trim();
+            const newTrim = String(newLine ?? '').trim();
+            if (!oldTrim && !newTrim) return;
+            if (oldTrim === newTrim) return;
+            if (!oldTrim) {
+                if (newTrim.length > maxLineLen) anyLineTruncated = true;
+                changedChars += String(newLine ?? '').length;
+                changes.push({ type: 'add', oldText: '', newText: newTrim.slice(0, maxLineLen), rawLen: String(newLine ?? '').length });
+                return;
+            }
+            if (!newTrim) {
+                if (oldTrim.length > maxLineLen) anyLineTruncated = true;
+                changedChars += String(oldLine ?? '').length;
+                changes.push({ type: 'remove', oldText: oldTrim.slice(0, maxLineLen), newText: '', rawLen: String(oldLine ?? '').length });
+                return;
+            }
+            const sc = computeInlineSpanChange(oldLine, newLine, maxLineLen);
+            if (sc.oldText === sc.newText) return;
+            if (sc.truncated) anyLineTruncated = true;
+            changedChars += sc.diffChars;
+            changes.push({ type: 'replace', oldText: sc.oldText, newText: sc.newText, rawLen: sc.diffChars });
+        };
+
+        let fastDone = false;
+        if (fMid.length === cMid.length) {
+            let diffIdx = -1;
+            let diffCount = 0;
+            for (let i = 0; i < fMid.length; i += 1) {
+                if (fMid[i] === cMid[i]) continue;
+                diffIdx = i;
+                diffCount += 1;
+                if (diffCount > 1) break;
+            }
+            if (diffCount === 1) {
+                emitPair(fMid[diffIdx], cMid[diffIdx]);
+                fastDone = true;
+            }
+        }
+        if (!fastDone) {
+            const ops = myersLineDiff(fMid, cMid, 64);
+            if (!ops) {
+                changedChars = fMid.reduce((a, l) => a + l.length, 0) + cMid.reduce((a, l) => a + l.length, 0);
+                return {
+                    identical: false,
+                    changedChars,
+                    totalChars,
+                    diffPct: Number(((changedChars / totalChars) * 100).toFixed(2)),
+                    changes: [],
+                    truncated: true
+                };
+            }
+            const pendingDel = [];
+            const pendingAdd = [];
+            const flushPending = () => {
+                const cleanDel = pendingDel.filter(l => String(l ?? '').trim().length > 0);
+                const cleanAdd = pendingAdd.filter(l => String(l ?? '').trim().length > 0);
+                const pairCount = Math.min(cleanDel.length, cleanAdd.length);
+                for (let p = 0; p < pairCount; p += 1) emitPair(cleanDel[p], cleanAdd[p]);
+                for (let p = pairCount; p < cleanDel.length; p += 1) emitPair(cleanDel[p], '');
+                for (let p = pairCount; p < cleanAdd.length; p += 1) emitPair('', cleanAdd[p]);
+                pendingDel.length = 0;
+                pendingAdd.length = 0;
+            };
+            for (const step of ops) {
+                if (step.op === 'eq') flushPending();
+                else if (step.op === 'del') pendingDel.push(fMid[step.ai]);
+                else pendingAdd.push(cMid[step.bi]);
+            }
+            flushPending();
+        }
+
+        let finalChanges = changes;
+        if (changes.length > 0) {
+            const addIndicesByText = new Map();
+            const cancelled = new Set();
+            for (let idx = 0; idx < changes.length; idx += 1) {
+                const ch = changes[idx];
+                if (ch.type === 'add' && ch.newText) {
+                    if (!addIndicesByText.has(ch.newText)) addIndicesByText.set(ch.newText, []);
+                    addIndicesByText.get(ch.newText).push(idx);
+                }
+            }
+            for (let idx = 0; idx < changes.length; idx += 1) {
+                const ch = changes[idx];
+                if (ch.type === 'remove' && ch.oldText) {
+                    const pool = addIndicesByText.get(ch.oldText);
+                    if (pool && pool.length > 0) {
+                        cancelled.add(idx);
+                        cancelled.add(pool.shift());
+                    }
+                }
+            }
+            const currTrimmedLineSet = new Set(cLines.map(l => String(l ?? '').trim()).filter(Boolean));
+            finalChanges = [];
+            let adjustedChangedChars = 0;
+            for (let idx = 0; idx < changes.length; idx += 1) {
+                if (cancelled.has(idx)) continue;
+                const ch = changes[idx];
+                if (ch.type === 'remove' && ch.oldText && currTrimmedLineSet.has(ch.oldText)) continue;
+                adjustedChangedChars += ch.rawLen || 0;
+                finalChanges.push({ type: ch.type, oldText: ch.oldText, newText: ch.newText });
+            }
+            changedChars = adjustedChangedChars;
+        }
+        const diffPct = (changedChars / totalChars) * 100;
+        const truncated = finalChanges.length > PREFIX_FREEZE_MAX_CHANGES || anyLineTruncated;
+        return {
+            identical: false,
+            changedChars,
+            totalChars,
+            diffPct: Number(diffPct.toFixed(2)),
+            changes: finalChanges.slice(0, PREFIX_FREEZE_MAX_CHANGES),
+            truncated
+        };
+    };
+
+    const applyPrefixSysFreeze = (prefixSys = [], opts = {}) => {
+        const scopeKey = String(opts?.scopeKey || resolveActiveCacheScopeKey() || 'global');
+        const ttlMs = Number.isFinite(Number(opts?.ttlMs)) ? Math.max(0, Number(opts.ttlMs)) : 300000;
+        const enabled = opts?.enabled !== false;
+        const chatMsgCount = Number(opts?.chatMsgCount || 0);
+        const eligibleIndices = [];
+        for (let i = 0; i < prefixSys.length; i += 1) {
+            const m = prefixSys[i];
+            const r = String(m?.role || '').trim().toLowerCase();
+            if ((r !== 'system' && r !== 'developer') || typeof m?.content !== 'string') continue;
+            if (!m.content.trim()) continue;
+            if (Array.isArray(m.multimodals) && m.multimodals.length > 0) continue;
+            if (m.content.startsWith('[LIBRA Static Context') || isPresetFinalLock(m.content)) continue;
+            eligibleIndices.push(i);
+        }
+        if (!enabled || !eligibleIndices.length || chatMsgCount < 2) {
+            return { status: 'skipped', prefixSys, deltaLines: [], diffChars: 0 };
+        }
+        const setCacheEntry = (entry) => {
+            if (prefixFreezeByChat.has(scopeKey)) prefixFreezeByChat.delete(scopeKey);
+            const nowPersist = Date.now();
+            entry._lastPersistedAt = nowPersist;
+            prefixFreezeByChat.set(scopeKey, entry);
+            while (prefixFreezeByChat.size > 24) {
+                prefixFreezeByChat.delete(prefixFreezeByChat.keys().next().value);
+            }
+            void schedulePersistPrefixFreeze(true);
+        };
+        const touchFreezeEntry = (entry, ts) => {
+            entry.lastUsedAt = ts;
+            if ((ts - Number(entry._lastPersistedAt || 0)) >= 30000) {
+                entry._lastPersistedAt = ts;
+                void schedulePersistPrefixFreeze(false);
+            }
+        };
+        const now = Date.now();
+        const currBlocks = eligibleIndices.map(idx => ({ text: prefixSys[idx].content }));
+        const existing = prefixFreezeByChat.get(scopeKey);
+        const isExpired = !existing || (ttlMs > 0 && (now - Number(existing.lastUsedAt || existing.lockedAt || 0)) > ttlMs);
+        if (!existing || isExpired || existing.blocks.length !== currBlocks.length || Number(existing.turns || 0) >= PREFIX_FREEZE_MAX_TURNS) {
+            setCacheEntry({ blocks: currBlocks, turns: 0, lockedAt: now, lastUsedAt: now });
+            return { status: 'baselined', prefixSys, deltaLines: [], diffChars: 0 };
+        }
+
+        let totalChars = 0;
+        let totalChangedChars = 0;
+        let anyDiff = false;
+        let anyTruncated = false;
+        let onlyWhitespaceDiff = false;
+        const allChanges = [];
+        for (let k = 0; k < currBlocks.length; k += 1) {
+            const frozenText = existing.blocks[k].text;
+            const currText = currBlocks[k].text;
+            totalChars += Math.max(frozenText.length, currText.length, 1);
+            if (frozenText === currText) continue;
+            const delta = computePrefixDelta(frozenText, currText);
+            if (delta.identical) {
+                onlyWhitespaceDiff = true;
+                continue;
+            }
+            anyDiff = true;
+            totalChangedChars += delta.changedChars;
+            if (delta.truncated || (allChanges.length + delta.changes.length) > PREFIX_FREEZE_MAX_CHANGES) {
+                anyTruncated = true;
+            }
+            for (const ch of delta.changes) {
+                if (allChanges.length < PREFIX_FREEZE_MAX_CHANGES) allChanges.push(ch);
+            }
+        }
+        if (!anyDiff) {
+            if (!onlyWhitespaceDiff) {
+                touchFreezeEntry(existing, now);
+                return { status: 'intact', prefixSys, deltaLines: [], diffChars: 0 };
+            }
+            const nextSys = prefixSys.slice();
+            eligibleIndices.forEach((idx, k) => {
+                if (nextSys[idx].content !== existing.blocks[k].text) {
+                    nextSys[idx] = { ...nextSys[idx], content: existing.blocks[k].text };
+                }
+            });
+            touchFreezeEntry(existing, now);
+            return { status: 'frozen_whitespace', prefixSys: nextSys, deltaLines: [], diffChars: 0 };
+        }
+        if (!anyTruncated && totalChangedChars === 0 && allChanges.length === 0) {
+            const nextSys = prefixSys.slice();
+            eligibleIndices.forEach((idx, k) => {
+                if (nextSys[idx].content !== existing.blocks[k].text) {
+                    nextSys[idx] = { ...nextSys[idx], content: existing.blocks[k].text };
+                }
+            });
+            touchFreezeEntry(existing, now);
+            return { status: 'frozen_whitespace', prefixSys: nextSys, deltaLines: [], diffChars: 0 };
+        }
+        const totalDiffPct = totalChars > 0 ? (totalChangedChars / totalChars) * 100 : 100;
+        if (anyTruncated || totalDiffPct > PREFIX_FREEZE_MAX_DIFF_PCT || totalChangedChars > PREFIX_FREEZE_MAX_CHANGED_CHARS || allChanges.length === 0) {
+            setCacheEntry({ blocks: currBlocks, turns: 0, lockedAt: now, lastUsedAt: now });
+            return { status: 'rebaselined', prefixSys, deltaLines: [], diffChars: totalChangedChars };
+        }
+
+        const nextSys = prefixSys.slice();
+        eligibleIndices.forEach((idx, k) => {
+            if (nextSys[idx].content !== existing.blocks[k].text) {
+                nextSys[idx] = { ...nextSys[idx], content: existing.blocks[k].text };
+            }
+        });
+        existing.turns = Number(existing.turns || 0) + 1;
+        touchFreezeEntry(existing, now);
+        const deltaLines = allChanges.map((ch) => {
+            if (ch.type === 'replace') return `- Updated: ${ch.oldText} -> ${ch.newText}`;
+            if (ch.type === 'add') return `- Added: ${ch.newText}`;
+            return `- Removed: ${ch.oldText}`;
+        });
+        return { status: 'frozen_with_delta', prefixSys: nextSys, deltaLines, diffChars: totalChangedChars };
+    };
+
+    const normalizePostChatForCacheInternal = (messages = [], injectionRole = 'system', opts = {}) => {
+        const floatRes = applyDepthFloat(Array.isArray(messages) ? messages : [], {
+            injectionRole,
+            scopeKey: opts.scopeKey,
+            chatIdSet: opts.chatIdSet,
+            lastUserText: opts.lastUserText
+        });
+        const floatedSet = new Set(floatRes.floated);
+        const list = floatRes.messages;
+        if (!list.length) return { messages: list, deltaLines: [] };
+        const cls = buildChatClassifier(list, { floatedSet, chatIdSet: opts.chatIdSet, lastUserText: opts.lastUserText });
+        const { roleOf, textOfMsg, isMetaUser } = cls;
+        const firstChatIdx = list.findIndex((m, idx) => cls.isRealChatAt(m, idx));
         if (firstChatIdx < 0) {
-            return list.map(m => (isMetaUser(m) ? { ...m, role: injectionRole } : m));
+            return { messages: list.map(m => (isMetaUser(m) ? { ...m, role: injectionRole } : m)), deltaLines: [] };
         }
         let lastRealUserIdx = -1;
         for (let i = list.length - 1; i >= firstChatIdx; i -= 1) {
-            if (roleOf(list[i]) === 'user' && !isMetaUser(list[i])) {
+            if (roleOf(list[i]) === 'user' && cls.isRealChatAt(list[i], i)) {
                 lastRealUserIdx = i;
                 break;
             }
         }
         let lastChatIdx = -1;
         for (let i = list.length - 1; i >= firstChatIdx; i -= 1) {
-            if (isRealChat(list[i])) {
+            if (cls.isRealChatAt(list[i], i)) {
                 lastChatIdx = i;
                 break;
             }
@@ -15521,7 +17679,7 @@
         let lastPreFinalChatIdx = -1;
         if (lastRealUserIdx > firstChatIdx) {
             for (let i = lastRealUserIdx - 1; i >= firstChatIdx; i -= 1) {
-                if (isRealChat(list[i])) {
+                if (cls.isRealChatAt(list[i], i)) {
                     lastPreFinalChatIdx = i;
                     break;
                 }
@@ -15530,7 +17688,6 @@
         const tailStartIdx = lastRealUserIdx >= 0
             ? (lastPreFinalChatIdx >= firstChatIdx ? lastPreFinalChatIdx + 1 : lastRealUserIdx + 1)
             : (lastChatIdx >= 0 ? lastChatIdx + 1 : list.length);
-        if (tailStartIdx >= list.length) return list.slice();
 
         const hoistedStaticCardBlocks = [];
         const hoistedStaticLoreBlocks = [];
@@ -15546,15 +17703,21 @@
                 continue;
             }
             if (r === 'user') {
-                if (isMetaUser(m)) {
-                    preUserDynamicBlocks.push({ ...m, role: injectionRole });
+                if (floatedSet.has(m) || isMetaUser(m) || !cls.isRealChatAt(m, i)) {
+                    const { cache_control: _ccu, cache_point: _cpu, ...restU } = m || {};
+                    preUserDynamicBlocks.push({ ...restU, role: injectionRole });
                 } else {
                     postUserLocks.push(m);
                 }
                 continue;
             }
             if (r === 'system' || r === 'developer') {
-                const loreSplit = splitLorebookEntriesForCache(content, 4000);
+                if (floatedSet.has(m)) {
+                    // Floated depth injection: keep verbatim right before the final user turn (never hoist into the prefix).
+                    preUserDynamicBlocks.push(m);
+                    continue;
+                }
+                const loreSplit = splitLorebookEntriesForCache(content, CORE_LIMITS.minStaticLoreChars);
                 if (loreSplit) {
                     const { cache_control: _cc, cache_point: _cp, ...baseMeta } = m || {};
                     loreSplit.staticEntries.forEach((se, sIdx) => {
@@ -15576,6 +17739,12 @@
                             ...(m?.cache_point ? { cache_point: m.cache_point } : {})
                         });
                     }
+                    continue;
+                }
+                if (lastRealUserIdx >= 0 && i < lastRealUserIdx && matchActiveLorebook(content).matched) {
+                    // Depth 0-1 lorebook kept at tail by applyDepthFloat (keyword/conditional/tail-mode/first-sighting):
+                    // never let isStaticHoistableBotBlock hijack it into hoistedStaticCardBlocks.
+                    preUserDynamicBlocks.push(m);
                     continue;
                 }
                 const { staticPart, dynamicTrailer } = splitStaticAndDynamicTrailer(content);
@@ -15602,7 +17771,66 @@
         }
 
         const hoistedStaticBlocks = [...hoistedStaticCardBlocks, ...hoistedStaticLoreBlocks];
-        const prefixSys = list.slice(0, firstChatIdx);
+        const prefixAll = list.slice(0, firstChatIdx);
+        let prefixSys = prefixAll.filter(m => !depthHoistedMsgs.has(m));
+        const prefixDepthHoisted = prefixAll.filter(m => depthHoistedMsgs.has(m));
+        const preKeywordDynamicBlocks = [];
+        const guardEnabled = opts.prefixCacheGuard !== undefined
+            ? opts.prefixCacheGuard !== false
+            : (CORE_CONFIG?.memory?.prefixCacheGuard !== false);
+
+        if (guardEnabled) {
+            const cleanedPrefixSys = [];
+            for (let i = 0; i < prefixSys.length; i += 1) {
+                const m = prefixSys[i];
+                const r = roleOf(m);
+                const content = textOfMsg(m);
+                const isSysLike = r === 'system' || r === 'developer';
+                const hasMM = Array.isArray(m?.multimodals) && m.multimodals.length > 0;
+                if (!isSysLike || hasMM || isPresetFinalLock(content) || content.startsWith('[LIBRA Static Context')) {
+                    cleanedPrefixSys.push(m);
+                    continue;
+                }
+                const loreMatch = matchActiveLorebook(content);
+                if (i > 0 && loreMatch.keywordOnly && !loreMatch.hasStaticAlways) {
+                    if (m?.cache_point === true && cleanedPrefixSys.length > 0) {
+                        cleanedPrefixSys[cleanedPrefixSys.length - 1] = { ...cleanedPrefixSys[cleanedPrefixSys.length - 1], cache_point: true };
+                    }
+                    const { cache_control: _cc, cache_point: _cp, ...rest } = m || {};
+                    preKeywordDynamicBlocks.push({ ...rest, role: injectionRole });
+                    lastPreKeywordLoreCount += 1;
+                    continue;
+                }
+                if (typeof m?.content === 'string' && activeKeywordLoreBodies.length > 0) {
+                    const extRes = extractInlineKeywordLoreSpans(m.content);
+                    if (extRes.extracted.length > 0) {
+                        cleanedPrefixSys.push({ ...m, content: extRes.cleanedText });
+                        for (const ex of extRes.extracted) {
+                            preKeywordDynamicBlocks.push({ role: injectionRole, content: ex });
+                            lastPreKeywordLoreCount += 1;
+                        }
+                        continue;
+                    }
+                }
+                cleanedPrefixSys.push(m);
+            }
+            prefixSys = cleanedPrefixSys;
+        }
+
+        const chatMsgCount = list.filter((m, idx) => cls.isRealChatAt(m, idx)).length;
+        const ttlMs = opts.ttlMs !== undefined
+            ? Math.max(0, Number(opts.ttlMs))
+            : Math.max(0, Number(CORE_CONFIG?.memory?.contextCutterCacheTtlSec ?? 1800)) * 1000;
+        const freezeRes = applyPrefixSysFreeze(prefixSys, {
+            scopeKey: opts.scopeKey || resolveActiveCacheScopeKey(),
+            ttlMs,
+            enabled: guardEnabled,
+            chatMsgCount
+        });
+        prefixSys = freezeRes.prefixSys;
+        lastPrefixFreezeStatus = freezeRes.status;
+        lastPrefixFreezeDiffChars = freezeRes.diffChars || 0;
+
         if (hoistedStaticBlocks.length && prefixSys.length && prefixSys[prefixSys.length - 1]?.cache_point === true) {
             prefixSys[prefixSys.length - 1] = { ...prefixSys[prefixSys.length - 1] };
             delete prefixSys[prefixSys.length - 1].cache_point;
@@ -15614,26 +17842,67 @@
 
         const chatBodyEnd = lastRealUserIdx >= 0
             ? (lastPreFinalChatIdx >= firstChatIdx ? tailStartIdx : lastRealUserIdx)
-            : tailStartIdx;
+            : Math.min(tailStartIdx, list.length);
+        const chatBodyMsgs = list.slice(firstChatIdx, chatBodyEnd);
+        const lastRealUserMsg = lastRealUserIdx >= 0 ? list[lastRealUserIdx] : null;
+        const anchorRes = applyTurnAnchorLedger(chatBodyMsgs, lastRealUserMsg, [...preKeywordDynamicBlocks, ...preUserDynamicBlocks], {
+            scopeKey: opts.scopeKey || resolveActiveCacheScopeKey(),
+            enabled: guardEnabled,
+            injectionRole,
+            chatIdSet: opts.chatIdSet,
+            chatTextToIdMap: opts.chatTextToIdMap,
+            authorNoteText: opts.authorNoteText
+        });
         const out = [
             ...prefixSys,
             ...hoistedStaticBlocks,
-            ...list.slice(firstChatIdx, chatBodyEnd),
-            ...preUserDynamicBlocks
+            ...prefixDepthHoisted,
+            ...anchorRes.anchoredChatSeq,
+            ...anchorRes.tailAnchorMsgs,
+            ...anchorRes.remainingTail
         ];
         if (lastRealUserIdx >= 0) out.push(list[lastRealUserIdx]);
         out.push(...postUserLocks);
-        return out;
+        return {
+            messages: out,
+            deltaLines: freezeRes.deltaLines || [],
+            inactiveLoreHeaders: anchorRes.inactiveLoreHeaders || []
+        };
     };
 
-    const injectTwoTierBlocks = (messages, staticBlock, liveBlock) => {
+    const normalizePostChatForCache = (messages = [], injectionRole = 'system', opts = {}) =>
+        normalizePostChatForCacheInternal(messages, injectionRole, opts).messages;
+
+    const injectTwoTierBlocks = (messages, staticBlock, liveBlock, opts = {}) => {
         const controlRoles = new Set(['system', 'developer']);
         const roleOf = (m) => String(m?.role || '').trim().toLowerCase();
         const injectionRole = (Array.isArray(messages) ? messages : []).some(m => roleOf(m) === 'developer') ? 'developer' : 'system';
-        const result = normalizePostChatForCache(messages, injectionRole);
+        lastPreKeywordLoreCount = 0;
+        lastTurnAnchorPromotedCount = 0;
+        lastTurnAnchorReplayedCount = 0;
+        lastTurnAnchorDedupedCount = 0;
+        lastPrefixFreezeStatus = '';
+        lastPrefixFreezeDiffChars = 0;
+        const normRes = normalizePostChatForCacheInternal(messages, injectionRole, opts);
+        const result = normRes.messages;
+        let effectiveLiveBlock = liveBlock || '';
+        if (normRes.deltaLines.length > 0) {
+            const deltaSection = `[Prefix State Updates]\n(Supersedes matching earlier values in leading system/lorebook blocks)\n${normRes.deltaLines.join('\n')}`;
+            effectiveLiveBlock = effectiveLiveBlock
+                ? `${effectiveLiveBlock}\n\n${deltaSection}`
+                : `[LIBRA Live Context | role="live"]\n${deltaSection}`;
+        }
+        if (Array.isArray(normRes.inactiveLoreHeaders) && normRes.inactiveLoreHeaders.length > 0) {
+            const inactiveSection = `[Lorebook State Updates]\n(Earlier pinned lorebook entries below are inactive for the current scene; ignore them unless reactivated)\n${normRes.inactiveLoreHeaders.map(h => `- Inactive: ${h}`).join('\n')}`;
+            effectiveLiveBlock = effectiveLiveBlock
+                ? `${effectiveLiveBlock}\n\n${inactiveSection}`
+                : `[LIBRA Live Context | role="live"]\n${inactiveSection}`;
+        }
         if (staticBlock) {
             let leadingControlEnd = -1;
             for (let i = 0; i < result.length; i += 1) {
+                // Stop before depth-hoisted lorebook so the TTL-locked LIBRA static block stays ahead of it.
+                if (depthHoistedMsgs.has(result[i])) break;
                 if (controlRoles.has(roleOf(result[i]))) leadingControlEnd = i;
                 else break;
             }
@@ -15641,7 +17910,7 @@
             if (leadingControlEnd >= 0) result.splice(leadingControlEnd + 1, 0, msg);
             else result.unshift(msg);
         }
-        if (liveBlock) {
+        if (effectiveLiveBlock) {
             let lastRealUserIdx = -1;
             for (let i = result.length - 1; i >= 0; i -= 1) {
                 if (roleOf(result[i]) === 'user' && !LibraDbMemoryEngine.isPromptMetaUserMessage(result[i])) {
@@ -15654,7 +17923,7 @@
                     if (roleOf(result[i]) === 'user') { lastRealUserIdx = i; break; }
                 }
             }
-            const msg = { role: injectionRole, content: liveBlock };
+            const msg = { role: injectionRole, content: effectiveLiveBlock };
             if (lastRealUserIdx >= 0) {
                 result.splice(lastRealUserIdx, 0, msg);
             } else {
@@ -15677,6 +17946,59 @@
         if (isInFlightRisuAuxRequest(safeMessages)) return 'risuai-aux-self';
         return '';
     };
+        const resetTurnStats = () => {
+            lastFloatedDepthCount = 0;
+            lastHoistedDepthCount = 0;
+            lastPreKeywordLoreCount = 0;
+            lastTurnAnchorPromotedCount = 0;
+            lastTurnAnchorReplayedCount = 0;
+            lastTurnAnchorDedupedCount = 0;
+            lastPrefixFreezeStatus = '';
+            lastPrefixFreezeDiffChars = 0;
+        };
+        const getStats = () => ({
+            floatedDepthCount: lastFloatedDepthCount,
+            hoistedDepthCount: lastHoistedDepthCount,
+            preKeywordLoreCount: lastPreKeywordLoreCount,
+            turnAnchorPromotedCount: lastTurnAnchorPromotedCount,
+            turnAnchorReplayedCount: lastTurnAnchorReplayedCount,
+            turnAnchorDedupedCount: lastTurnAnchorDedupedCount,
+            prefixFreezeStatus: lastPrefixFreezeStatus,
+            prefixFreezeDiffChars: lastPrefixFreezeDiffChars
+        });
+        return Object.freeze({
+            estimatePromptTokens,
+            selectExtensionContributions,
+            collectDepthMatchLorebooks,
+            setActiveLorebookSnippets,
+            normDepthText,
+            ensurePrefixFreezeLoaded,
+            resetPrefixFreezeCache,
+            persistTurnAnchorLedger,
+            ensureTurnAnchorLedgerLoaded,
+            resetTurnAnchorLedger,
+            normalizePostChatForCache,
+            injectTwoTierBlocks,
+            classifyRequest,
+            resetTurnStats,
+            getStats
+        });
+    })();
+    const {
+        estimatePromptTokens,
+        selectExtensionContributions,
+        collectDepthMatchLorebooks,
+        setActiveLorebookSnippets,
+        normDepthText,
+        ensurePrefixFreezeLoaded,
+        resetPrefixFreezeCache,
+        persistTurnAnchorLedger,
+        ensureTurnAnchorLedgerLoaded,
+        resetTurnAnchorLedger,
+        normalizePostChatForCache,
+        injectTwoTierBlocks,
+        classifyRequest
+    } = PromptCacheGuard;
 
     const RequestPipeline = (() => {
         const extDisplayName = (extId = '') => ExtensionKernel.get(extId)?.manifest?.name || String(extId || '');
@@ -16040,11 +18362,12 @@
 
             const freshStaticBlock = archiveParts.length ? `[LIBRA Static Context | role="archive"]\n${archiveParts.join('\n\n')}` : '';
             const chatMsgCount = outgoingBase.filter(m => m && (m.role === 'user' || m.role === 'assistant' || m.role === 'char') && !LibraDbMemoryEngine.isPromptMetaUserMessage(m)).length;
-            const ttlMs = Math.max(0, Number(CORE_CONFIG.memory.contextCutterCacheTtlSec ?? 300)) * 1000;
+            const ttlMs = Math.max(0, Number(CORE_CONFIG.memory.contextCutterCacheTtlSec ?? 1800)) * 1000;
             const cutMarker = `${cutInfo?.cutIndex ?? -1}:${cutInfo?.omittedCount || 0}`;
             const archiveFailed = Boolean(ExtensionKernel.getLastCollectMeta?.()?.archiveFailed);
             let staticBlock = freshStaticBlock;
             if (chatMsgCount >= 2 && ttlMs > 0) {
+                await ExtensionKernel.ensureStaticPrefixLocksLoaded?.();
                 const now = Date.now();
                 const existing = ExtensionKernel.getStaticPrefixLock?.(scope.chatKey);
                 const lastActivityAt = Number(existing?.lastUsedAt || existing?.lockedAt || 0);
@@ -16052,10 +18375,10 @@
                 const cutShifted = Boolean(existing && existing.cutMarker !== cutMarker);
                 if (archiveFailed && existing && !isExpired && !cutShifted && existing.block) {
                     staticBlock = existing.block;
-                    existing.lastUsedAt = now;
+                    ExtensionKernel.touchStaticPrefixLock?.(scope.chatKey, now);
                 } else if (existing && !isExpired && !cutShifted && existing.block) {
                     staticBlock = existing.block;
-                    existing.lastUsedAt = now;
+                    ExtensionKernel.touchStaticPrefixLock?.(scope.chatKey, now);
                     if (freshStaticBlock && freshStaticBlock !== existing.block) {
                         const ARCHIVE_BOILERPLATE_RE = /^(?:\[LIBRA Static Context[^\]]*\]|\[MEMORY RULES\]|\[STORY ARCS\]|\[World Core Codex\]|\[Entity Core Archive\]|\[Entity Core Cards\]|Use as stable identity and locked continuity traits\.|Stable setting ontology\.|Supplementary baseline traits\.|-\s*Treat recalled DB memories|-\s*Keep each character's memories|-\s*Treat \[OPEN HOOKS\])/i;
                         const deltaLines = [];
@@ -16097,16 +18420,54 @@
                 mode: 'live',
                 extra: { leaveCompat }
             });
+            try { setActiveLorebookSnippets(await collectDepthMatchLorebooks(scope), { charName: scope?.char?.name || '', userName: scope?.personaName || turnContext?.scope?.personaName || '' }); } catch (_) { setActiveLorebookSnippets([]); }
+            if (CORE_CONFIG.memory.prefixCacheGuard !== false) {
+                await Promise.all([
+                    ensurePrefixFreezeLoaded().catch(() => undefined),
+                    ensureTurnAnchorLedgerLoaded().catch(() => undefined)
+                ]);
+            }
+            const rawChatMsgs = Array.isArray(scope?.chat?.message) ? scope.chat.message : [];
+            const chatIdSet = new Set(
+                rawChatMsgs
+                    .map(m => String(m?.chatId || '').trim())
+                    .filter(Boolean)
+            );
+            const chatTextToIdMap = new Map();
+            for (const m of rawChatMsgs) {
+                const cid = String(m?.chatId || '').trim();
+                if (!cid) continue;
+                const norm = normDepthText(Utils.getMessageText(m));
+                if (norm && !chatTextToIdMap.has(norm)) chatTextToIdMap.set(norm, cid);
+            }
+            const depthLogText = () => {
+                const st = PromptCacheGuard.getStats();
+                return `${st.hoistedDepthCount ? ` · 깊이 로어북 ${st.hoistedDepthCount}건 앞쪽 고정` : ''}${st.floatedDepthCount ? ` · 깊이 주입 ${st.floatedDepthCount}건 뒤쪽 이동` : ''}${st.preKeywordLoreCount ? ` · 앞단 키워드 로어북 ${st.preKeywordLoreCount}건 뒤쪽 이동` : ''}${st.turnAnchorPromotedCount ? ` · 턴 앵커 고정 ${st.turnAnchorPromotedCount}건` : ''}${st.turnAnchorReplayedCount ? ` · 턴 앵커 재생 ${st.turnAnchorReplayedCount}건` : ''}${st.prefixFreezeStatus === 'frozen_with_delta' ? ` · 선두 동결 델타 ${st.prefixFreezeDiffChars}자` : ''}`;
+            };
+            const ttlMsGuard = Math.max(0, Number(CORE_CONFIG.memory.contextCutterCacheTtlSec ?? 1800)) * 1000;
+            const cacheGuardOpts = {
+                scopeKey: scope.chatKey,
+                ttlMs: ttlMsGuard,
+                chatIdSet,
+                chatTextToIdMap,
+                authorNoteText: String(scope?.chat?.note || '').trim(),
+                lastUserText: turnContext.userText
+            };
+            PromptCacheGuard.resetTurnStats();
             if (!staticBlock && !liveBlock) {
-                if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0) {
-                    ActivityLog.push('inject', `컨텍스트 정리${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${sanitizedReq?.strippedCount ? ` · 표식 ${sanitizedReq.strippedCount}건 제거` : ''}`);
-                    return rebuildRequestPayload(container, outgoingBase);
+                const guarded = injectTwoTierBlocks(outgoingBase, '', '', cacheGuardOpts);
+                const st = PromptCacheGuard.getStats();
+                const guardChanged = st.preKeywordLoreCount > 0 || st.turnAnchorPromotedCount > 0 || st.turnAnchorReplayedCount > 0 || st.turnAnchorDedupedCount > 0 || st.prefixFreezeStatus === 'frozen_with_delta' || st.prefixFreezeStatus === 'frozen_whitespace';
+                const movedN = st.floatedDepthCount + st.hoistedDepthCount + st.preKeywordLoreCount;
+                if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0 || movedN > 0 || guardChanged) {
+                    ActivityLog.push('inject', `컨텍스트 정리${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${sanitizedReq?.strippedCount ? ` · 표식 ${sanitizedReq.strippedCount}건 제거` : ''}${depthLogText()}`);
+                    return rebuildRequestPayload(container, guarded);
                 }
                 return messages;
             }
-            const injected = injectTwoTierBlocks(outgoingBase, staticBlock, liveBlock);
+            const injected = injectTwoTierBlocks(outgoingBase, staticBlock, liveBlock, cacheGuardOpts);
             const next = LibraDbMemoryEngine.reconcileFooterContractMessages(injected, CORE_CONFIG.memory);
-            ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}`);
+            ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${depthLogText()}`);
             return rebuildRequestPayload(container, next);
         };
 
@@ -16124,7 +18485,7 @@
             try {
                 if (CORE_CONFIG.memory.oocAutoSilence !== false) {
                     const recentOoc = MemoryState.lastRequestOoc?.active === true
-                        && (Date.now() - Number(MemoryState.lastRequestOoc.at || 0)) <= 120000;
+                        && (Date.now() - Number(MemoryState.lastRequestOoc.at || 0)) <= CORE_LIMITS.oocWindowMs;
                     if (recentOoc || LibraDbMemoryEngine.isOocResponseContent(content)) {
                         return content;
                     }
@@ -16132,7 +18493,7 @@
                 // No in-flight-extension gate here: an extension's own AI call is not a narrative request type,
                 // and the scheduled sync is debounced and idempotent, so a concurrent user turn must not be missed.
                 if (!libraMainUnloaded && CORE_CONFIG.masterEnabled && CORE_CONFIG.memory.enabled && Utils.isNarrativeRequestType(type)) {
-                    MemorySync.schedule({ reason: 'afterRequest' }, 600);
+                    MemorySync.schedule({ reason: 'afterRequest' }, CORE_LIMITS.afterRequestSyncDelayMs);
                 }
             } catch (_) {}
             return content;
@@ -16257,7 +18618,7 @@
             };
         };
 
-        return Object.freeze({ beforeRequest, afterRequest, previewInjection, injectTwoTierBlocks, selectExtensionContributions, resetStaticPrefixLock: (k = '') => ExtensionKernel.resetStaticPrefixLock(k) });
+        return Object.freeze({ beforeRequest, afterRequest, previewInjection, injectTwoTierBlocks, selectExtensionContributions, collectDepthMatchLorebooks, setActiveLorebookSnippets, resetStaticPrefixLock: (k = '') => ExtensionKernel.resetStaticPrefixLock(k), resetPrefixFreezeCache, persistTurnAnchorLedger, ensureTurnAnchorLedgerLoaded, resetTurnAnchorLedger });
     })();
 
     // ══════════════════════════════════════════════════════════════
@@ -16378,7 +18739,7 @@
     // ══════════════════════════════════════════════════════════════
     const LIBRA_GUI_CSS = `
 #libra-root{--lb-bg:#0a0c11;--lb-panel:#11141b;--lb-panel2:#161a23;--lb-raise:#1b202b;--lb-line:#232836;--lb-line2:#2e3545;--lb-text:#e8eaf0;--lb-muted:#9aa2b3;--lb-dim:#6b7386;--lb-gold:#d9b26a;--lb-gold2:#c3974a;--lb-ink:#1b1408;--lb-blue:#86a3ff;--lb-ok:#49d29b;--lb-warn:#f1c25b;--lb-bad:#f37c7c;--lb-r:14px;
-position:fixed;inset:0;z-index:10000;display:flex;justify-content:center;overflow:hidden;contain:layout style paint;color:var(--lb-text);font:14px/1.55 'Pretendard','Noto Sans KR','Apple SD Gothic Neo',system-ui,-apple-system,'Segoe UI',sans-serif;
+position:fixed;inset:0;z-index:${Z_LAYERS.hubOverlay};display:flex;justify-content:center;overflow:hidden;contain:layout style paint;color:var(--lb-text);font:14px/1.55 'Pretendard','Noto Sans KR','Apple SD Gothic Neo',system-ui,-apple-system,'Segoe UI',sans-serif;
 background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transparent 60%),radial-gradient(900px 520px at 108% 112%,rgba(134,163,255,.10),transparent 60%),var(--lb-bg);-webkit-font-smoothing:antialiased}
 #libra-root *{box-sizing:border-box}
 #libra-root ::-webkit-scrollbar{width:10px;height:10px}#libra-root ::-webkit-scrollbar-thumb{background:#262c3a;border-radius:10px;border:2px solid transparent;background-clip:padding-box}
@@ -16455,7 +18816,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-empty{padding:26px;text-align:center;color:var(--lb-dim);border:1px dashed var(--lb-line2);border-radius:var(--lb-r)}
 .lb-result{margin-top:10px;padding:9px 12px;border-radius:10px;font-size:12.5px;background:var(--lb-panel2);border:1px solid var(--lb-line)}
 .lb-result.ok{border-color:rgba(73,210,155,.35);color:var(--lb-ok)}.lb-result.bad{border-color:rgba(243,124,124,.35);color:var(--lb-bad)}
-.lb-toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(16px);opacity:0;pointer-events:none;padding:10px 16px;border-radius:12px;background:#1d2230;border:1px solid var(--lb-line2);box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:13px;transition:opacity .2s,transform .2s;z-index:10060;max-width:min(560px,90vw)}
+.lb-toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(16px);opacity:0;pointer-events:none;padding:10px 16px;border-radius:12px;background:#1d2230;border:1px solid var(--lb-line2);box-shadow:0 10px 30px rgba(0,0,0,.45);font-size:13px;transition:opacity .2s,transform .2s;z-index:${Z_LAYERS.modalOverlay};max-width:min(560px,90vw)}
 .lb-toast.on{opacity:1;transform:translateX(-50%) translateY(0)}.lb-toast.bad{border-color:rgba(243,124,124,.5)}.lb-toast.ok{border-color:rgba(73,210,155,.45)}
 .lb-spin{display:inline-block;width:12px;height:12px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:lbspin .8s linear infinite}
 @keyframes lbspin{to{transform:rotate(360deg)}}
@@ -16631,7 +18992,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         doc.getElementById('libra-dialog')?.remove?.();
         const wrap = doc.createElement('div');
         wrap.id = 'libra-dialog';
-        wrap.style.cssText = 'position:fixed;inset:0;z-index:10080;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.76);font:14px/1.55 Pretendard,"Noto Sans KR",system-ui,sans-serif;color:#e8eaf0';
+        wrap.style.cssText = `position:fixed;inset:0;z-index:${Z_LAYERS.toastOverlay};display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.76);font:14px/1.55 Pretendard,"Noto Sans KR",system-ui,sans-serif;color:#e8eaf0`;
         wrap.innerHTML = `
             <div style="width:min(440px,100%);background:#141821;border:1px solid #2e3545;border-radius:16px;padding:20px;box-shadow:0 20px 60px rgba(0,0,0,.5)">
                 <div style="white-space:pre-wrap;font-size:14px;margin-bottom:16px">${escapeHtml(message)}</div>
@@ -16728,6 +19089,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         let toastTimer = null;
         let unsubKernel = null;
         let unsubLog = null;
+        let unsubLaneCache = null;
         let renderQueued = false;
 
         const doc = () => getRootDoc();
@@ -17075,6 +19437,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                         ${log.length ? `<div class="lb-log">${log.map(e => `<div class="lb-log-item"><time>${fmtTime(e.at)}</time><span class="${e.kind === 'error' ? 'lb-pill bad' : 'lb-dim'}" style="padding:0;border:0;background:none">${kindIcon[e.kind] || '·'}</span><span>${escapeHtml(e.label)}</span></div>`).join('')}</div>` : '<div class="lb-empty">기록된 활동이 없습니다.</div>'}
                     </div>
                 </div>
+                ${renderLaneCache()}
                 <div class="lb-card" style="margin-top:14px">
                     <div class="lb-card-head">
                         <h3>📖 통합 책장 플로팅바 · 런치패드 ${LibraBookDock.getState().enabled && !LibraBookDock.getState().mounted ? pill('미마운트 · 다시 표시 클릭', 'warn') : ''}</h3>
@@ -17086,14 +19449,28 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 ${(() => {
                     const ps = LibraPermissions.getState();
                     const permBadges = ps.required.map(p => pill(`${p.label}: ${p.granted === true ? '허용' : (p.granted === false ? '거부' : '대기')}`, p.granted === true ? 'ok' : (p.granted === false ? 'bad' : ''))).join(' ');
+                    const extWithPerms = ExtensionKernel.list().filter(e => e.transport === 'link' && Array.isArray(e.permissions?.required) && e.permissions.required.length > 0);
+                    const extDeniedCount = extWithPerms.reduce((n, e) => n + (e.permissions?.denied?.length || 0), 0);
+                    const totalDenied = ps.denied.length + extDeniedCount;
+                    const allGranted = ps.allGranted && extDeniedCount === 0;
+                    const extBadges = extWithPerms.map((e) => {
+                        const reqs = e.permissions.required || [];
+                        const deniedIds = e.permissions.denied || [];
+                        const ok = e.permissions.allGranted === true;
+                        const detail = ok
+                            ? `${reqs.map(r => r.label || r.id).join('·')} 허용`
+                            : `거부: ${reqs.filter(r => deniedIds.includes(r.id)).map(r => r.label || r.id).join(', ') || deniedIds.join(', ')}`;
+                        return pill(`${e.name}: ${detail}`, ok ? 'ok' : (deniedIds.length ? 'bad' : ''));
+                    }).join(' ');
                     return `
                 <div class="lb-card" style="margin-top:14px">
                     <div class="lb-card-head">
-                        <h3>🔐 플러그인 권한 ${ps.allGranted ? pill('모두 허용됨', 'ok') : pill(`미허용 ${ps.denied.length}건`, 'warn')}</h3>
+                        <h3>🔐 플러그인 권한 ${allGranted ? pill('모두 허용됨', 'ok') : pill(`미허용 ${totalDenied}건`, 'warn')}</h3>
                         <div class="lb-actions">${btn('권한 일괄 요청', 'perms-request-all', {}, 'sm primary')}</div>
                     </div>
-                    <p class="lb-sub">LIBRA 본체가 플러그인 등록 시점에 필요한 RisuAI 권한(DB 읽기/쓰기, 호스트 화면, 요청/응답 훅)을 한 번에 요청합니다.</p>
+                    <p class="lb-sub">LIBRA 본체와 연결된 서브 플러그인이 플러그인 등록 시점에 필요한 RisuAI 권한을 한 번에 요청합니다.</p>
                     <div class="lb-actions" style="margin-top:8px;flex-wrap:wrap;gap:6px">${permBadges}</div>
+                    ${extBadges ? `<div class="lb-actions" style="margin-top:6px;flex-wrap:wrap;gap:6px">${extBadges}</div>` : ''}
                 </div>`;
                 })()}`;
         };
@@ -17431,12 +19808,12 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                     </div>
                     <div class="lb-card lb-form">
                         <div class="lb-row">
-                            ${fieldText('memory.contextCutterMaxTokens', '줄이기 시작할 토큰', { type: 'number', min: 4000, max: 200000, step: 1000 })}
+                            ${fieldText('memory.contextCutterMaxTokens', '줄이기 시작할 토큰', { type: 'number', min: 4000, max: 200000, step: 1000, help: '기본 80,000 토큰 (대형 프리셋·로어북 환경에서 조기 캐시 절단 방지)' })}
                             ${fieldText('memory.contextCutterTrimPercent', '한 번에 줄일 비율 (%)', { type: 'number', min: 5, max: 80, step: 5 })}
                         </div>
                         <div class="lb-row">
                             ${fieldText('memory.contextCutterPreserveMessages', '항상 남길 최근 메시지', { type: 'number', min: 2, max: 50, step: 1 })}
-                            ${fieldText('memory.contextCutterCacheTtlSec', '캐시 유지 시간 (초)', { type: 'number', min: 0, max: 3600, step: 30, help: '마지막 요청 이후 이 시간 안에는 컷 위치와 정적 기억 접두사를 고정해 프롬프트 캐시를 지킵니다' })}
+                            ${fieldText('memory.contextCutterCacheTtlSec', '캐시 유지 시간 (초)', { type: 'number', min: 0, max: 7200, step: 30, help: '마지막 요청 이후 이 시간 안에는 컷 위치와 정적 기억 접두사를 고정해 프롬프트 캐시를 지킵니다 (기본 1800초 = 30분)' })}
                         </div>
                     </div>
                 </div>
@@ -17449,15 +19826,21 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                     <div class="lb-card">
                         ${fieldSwitch('memory.postPruneStaleHooks', '만료 대기 훅 정리', '장면이 지난 1턴짜리 대기(P) 훅을 자동 정리합니다')}
                         ${fieldSwitch('memory.postIsolateSceneEntities', '장면 인물 격리 · 호칭 통합', '오프씬 기억 혼입을 막고 등장인물을 분리합니다')}
-                        ${fieldSwitch('memory.postReconcileFooter', '푸터 · 패킷 위치 충돌 보정', 'Leave <statusdata>와 인라인 패킷 위치 충돌을 자동 보정합니다')}
-                        ${fieldSelect('memory.leaveCompatMode', 'Leave 프롬프트 (WM) 호환 모드', [
-                            { value: 'auto', label: '자동 감지 (추천 · Leave/WM 자동 최적화)' },
+                        ${fieldSwitch('memory.postReconcileFooter', '푸터 · 패킷 위치 충돌 보정', '외부 상태창(<statusdata>)과 인라인 패킷 위치 충돌을 자동 보정합니다')}
+                        ${fieldSelect('memory.leaveCompatMode', '외부 프리셋 (WM) 호환 모드', [
+                            { value: 'auto', label: '자동 감지 (추천 · 호환 태그/WM 자동 최적화)' },
                             { value: 'wm', label: '항상 WM 호환 활성 (statusdata·푸터 강제 보호)' },
                             { value: 'off', label: '끔' }
-                        ], { help: 'Leave 프리셋의 WM 호환 모드와 연동해 statusdata 제외·푸터 충돌 보정·OOC 조회를 조율합니다' })}
+                        ], { help: '외부 프리셋의 WM 호환 모드와 연동해 statusdata 제외·푸터 충돌 보정·OOC 조회를 조율합니다' })}
                         <div class="lb-actions" style="margin-bottom:8px">${btn('🍃 Leave WM 추천 호환 적용', 'apply-leave-wm-compat', {}, 'sm ghost')}</div>
                         ${fieldSwitch('memory.cleanContextPackets', '요청에서 분석 표식 정리', '직전 응답의 패킷 주석·이전 주입 기억을 요청에서 정리합니다')}
                         ${fieldSwitch('memory.cleanLegacyHayakuPackets', 'HAYAKU 구 패킷 정리', '컨텍스트에 남은 구 HAYAKU 패킷을 함께 정리합니다')}
+                        ${fieldSwitch('memory.floatDepthInjections', '깊이 주입 로어북 캐시 고정', '깊이(Depth)로 대화 중간에 끼어든 로어북 때문에 턴마다 위치가 밀리며 프롬프트 캐시가 끊기는 문제를 막습니다')}
+                        ${fieldSelect('memory.depthInjectionPlacement', '깊이 주입 로어북 배치', [
+                            { value: 'prefix', label: '앞쪽 고정 (추천 · 내용이 그대로면 대화 시작 직전에 고정해 캐시 유지)' },
+                            { value: 'tail', label: '뒤쪽 이동 (마지막 유저 메시지 직전 · 원래 효과에 가깝지만 매 턴 재전송)' }
+                        ], { help: '앞쪽 고정은 직전 요청과 내용이 똑같은 로어북만 옮기고, 매 턴 바뀌는 로어북은 자동으로 뒤쪽에 둡니다' })}
+                        ${fieldSwitch('memory.prefixCacheGuard', '선두 프리픽스 동결 · 델타 보정', '카드·상시 로어북·글로벌 노트의 소폭 동적 CBS 변동을 동결하고 변경분만 Live 델타로 전달하며, 대화 앞 키워드 로어북을 뒤쪽으로 분리해 Token 0 캐시를 보호합니다')}
                     </div>
                     <div class="lb-card lb-form">
                         ${fieldSwitch('memory.oocAutoSilence', 'OOC 자동 침묵 · @기억 질의', 'OOC 대화에서는 기억 주입·저장을 멈추고, @기억 질문만 읽기 전용 모드로 답합니다')}
@@ -17802,6 +20185,52 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 </div>
                 ${savebar('ai')}`;
         };
+        const renderLaneCache = () => {
+            const snap = LaneCacheMonitor.snapshot();
+            const fl = FetchLogUsage.getState();
+            if (!state.fetchLogStateLoaded) { state.fetchLogStateLoaded = true; void FetchLogUsage.load().then(() => requestRender()).catch(() => undefined); }
+            const anyNoUsage = snap.lanes.some(l => l.last && l.last.ok && !l.last.usageFound);
+            const fetchLogRow = `
+                    <label class="lb-switch" style="margin-bottom:10px"><span><b>RisuAI 경유 호출 사용량 읽기 (fetch 로그)</b><small>AI 연결이 “RisuAI 보조 모델”이면 사용량이 LIBRA에 전달되지 않아, 캐시 감시관 안쨩처럼 RisuAI fetch 로그에서 읽어 옵니다. 처음 켜면 RisuAI가 권한을 물을 수 있습니다.${fl.enabled ? ` · 매칭 ${fl.matched} / 실패 ${fl.missed}` : ''}${fl.lastError ? ` · ${escapeHtml(fl.lastError)}` : ''}</small></span><input type="checkbox" data-action-change="lane-cache-fetchlogs"${fl.enabled ? ' checked' : ''}><span class="lb-track"></span></label>
+                    ${anyNoUsage && !fl.enabled ? '<div class="lb-banner info" style="margin-bottom:10px"><span>사용량이 보고되지 않은 레인이 있습니다. 위 스위치를 켜면 RisuAI fetch 로그에서 적중률을 채워 넣습니다.</span></div>' : ''}`;
+            const pct = (v) => (v === null || v === undefined ? '—' : `${(v * 100).toFixed(1)}%`);
+            const kind = (v) => (v === null || v === undefined ? '' : (v >= 0.5 ? 'ok' : (v >= 0.2 ? 'warn' : 'bad')));
+            const prefixText = (p) => (!p ? '기준 호출' : (p.identical ? '완전 동일' : `${pct(p.rate)} · ${p.part === 'system' ? '시스템' : '유저'} ${Number(p.offset).toLocaleString()}자에서 분기`));
+            const crossBadge = (h) => {
+                if (!h?.prevLaneName || !h?.crossPrefix) return '';
+                if (h.usageFound && h.hitRate !== null && h.hitRate < 0.15 && h.prefix && h.prefix.rate >= 0.35 && h.crossPrefix.rate < 0.25) {
+                    return ` · <span class="lb-pill bad">교차 경합(${escapeHtml(h.prevLaneName)})</span>`;
+                }
+                if (h.crossPrefix.rate >= 0.5) {
+                    return ` · 공유 ${pct(h.crossPrefix.rate)}←${escapeHtml(h.prevLaneName)}`;
+                }
+                return '';
+            };
+            const rows = snap.lanes.map((l) => {
+                const last = l.last;
+                const open = state.laneCacheOpen === l.id;
+                const lastHit = last?.usageFound ? `${pct(last.hitRate)} <span class="lb-dim">(${last.cached.toLocaleString()}/${last.prompt.toLocaleString()})</span>` : (last?.ok === false ? '<span class="lb-pill bad">오류</span>' : '<span class="lb-dim">사용량 미보고</span>');
+                const detail = open ? `
+                    <div class="lb-log" style="margin:6px 0 10px">${l.history.map(h => `
+                        <div class="lb-log-item" style="grid-template-columns:56px 1fr">
+                            <time>${fmtTime(h.at)}</time>
+                            <span>${h.ok ? (h.usageFound ? `적중 ${pct(h.hitRate)} (${h.cached.toLocaleString()}/${h.prompt.toLocaleString()})` : '사용량 미보고') : `오류 · ${escapeHtml(h.error)}`} · 프리픽스 ${escapeHtml(prefixText(h.prefix))}${crossBadge(h)}${h.prefix && !h.prefix.identical && h.prefix.line ? `<br><span class="lb-dim">이전: ${escapeHtml(h.prefix.prevLine || '(없음)')}<br>이번: ${escapeHtml(h.prefix.line)}</span>` : ''}${h.model ? ` <span class="lb-dim">· ${escapeHtml(h.model)}</span>` : ''}</span>
+                        </div>`).join('')}</div>` : '';
+                return `
+                    <div class="lb-log-item" style="grid-template-columns:1fr auto;cursor:pointer" data-action="lane-cache-toggle" data-id="${escapeHtml(l.id)}">
+                        <span><b>${escapeHtml(l.name)}</b> ${pill(l.source === 'ext' ? '확장' : '코어')}<br><span class="lb-dim">${l.calls}회${l.failed ? ` · 실패 ${l.failed}` : ''} · 최근 ${lastHit} · 프리픽스 ${escapeHtml(prefixText(last?.prefix))}${crossBadge(last)}</span></span>
+                        <span>${pill(`가중 ${pct(l.hitRate)}`, kind(l.hitRate))}</span>
+                    </div>${detail}`;
+            }).join('');
+            return `
+                <div class="lb-sec"><div><h2>레인별 캐시 적중</h2><p>LIBRA 내부 작업(기억 요약·에피소드·확장별 AI 호출)마다 프롬프트 캐시 적중률과, 직전 호출 대비 앞부분이 어디서 달라졌는지 보여 줍니다 · 이번 세션 ${fmtTime(snap.sessionStartedAt)}부터</p></div>
+                    <div class="lb-actions">${pill(`전체 가중 ${pct(snap.totals.hitRate)}`, kind(snap.totals.hitRate))}${btn('진단 요약 복사', 'lane-cache-copy', {}, 'sm ghost')}${btn('초기화', 'lane-cache-reset', {}, 'sm ghost')}</div></div>
+                <div class="lb-card">
+                    ${fetchLogRow}
+                    ${snap.lanes.length ? `<div class="lb-log">${rows}</div>` : '<div class="lb-empty">아직 이번 세션에서 LIBRA 내부 AI 호출이 없습니다.</div>'}
+                    <div class="lb-help" style="margin-top:8px">레인을 누르면 최근 ${12}회 기록과 분기 줄을 볼 수 있습니다. “사용량 미보고”는 제공자가 토큰 사용량을 돌려주지 않은 호출(스트리밍 · RisuAI 보조 모델 경유 등)입니다.</div>
+                </div>`;
+        };
         const renderEmbed = () => {
             const st = EmbeddingConnection.getStatus();
             return `
@@ -18068,6 +20497,12 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             'mem-settings-toggle': async () => { state.memSettingsOpen = !state.memSettingsOpen; if (state.memSettingsOpen && state.araya === null) { state.araya = false; void loadAraya(); } },
             'mem-settings-close': async () => { state.memSettingsOpen = false; },
             close: async () => close(),
+            'lane-cache-toggle': async (el) => { const id = el.dataset.id || ''; state.laneCacheOpen = state.laneCacheOpen === id ? '' : id; },
+            'lane-cache-reset': async () => { LaneCacheMonitor.reset(); state.laneCacheOpen = ''; toast('레인별 캐시 기록을 초기화했습니다', 'ok'); },
+            'lane-cache-copy': async () => {
+                const ok = await copyToClipboard(LaneCacheMonitor.buildReport());
+                toast(ok ? '레인별 캐시 진단 요약을 복사했습니다' : '클립보드 복사를 지원하지 않는 환경입니다', ok ? 'ok' : 'warn');
+            },
             noop: async () => undefined,
             reveal: async (el) => { const p = el.dataset.path; state.reveal[p] = !state.reveal[p]; },
             'open-wizard': async () => { state.mode = 'wizard'; state.step = 0; state.install = null; },
@@ -18534,10 +20969,19 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             'dock-reset-pos': async () => { await LibraBookDock.resetPosition(); toast('플로팅바 위치를 기본값으로 되돌렸습니다', 'ok'); },
             'perms-request-all': async () => withBusy('perms-request-all:', async () => {
                 const res = await LibraPermissions.requestAll({ force: true });
+                const extRes = await ExtensionKernel.requestAllExtensionPermissions({ force: true });
                 if (res.results.mainDom && LibraBookDock.getState().enabled && !LibraBookDock.getState().mounted) {
                     await LibraBookDock.refresh({ force: true }).catch(() => false);
                 }
-                toast(res.allGranted ? '필요한 권한이 모두 허용되었습니다' : `일부 권한이 거부되었습니다 (${res.denied.join(', ')})`, res.allGranted ? 'ok' : 'warn');
+                const allOk = res.allGranted && extRes.allGranted;
+                if (allOk) {
+                    toast('필요한 권한이 모두 허용되었습니다', 'ok');
+                } else {
+                    const parts = [];
+                    if (res.denied.length) parts.push(`본체: ${res.denied.join(', ')}`);
+                    if (extRes.denied.length) parts.push(...extRes.denied.map(d => `${d.name}: ${d.denied.join(', ') || '미확인'}`));
+                    toast(`일부 권한이 거부되었습니다 (${parts.join(' / ')})`, 'warn');
+                }
             })
         };
         const persistWizardStep = async () => {
@@ -18746,6 +21190,14 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
                 requestRender();
                 return;
             }
+            if (act === 'lane-cache-fetchlogs') {
+                const r = await FetchLogUsage.setEnabled(Boolean(el.checked));
+                if (!el.checked) toast('fetch 로그 사용량 읽기를 껐습니다');
+                else if (r?.ok) toast(`fetch 로그 사용량 읽기를 켰습니다 · 로그 ${r.count}건 확인`, 'ok');
+                else toast(`fetch 로그를 읽지 못했습니다 · ${r?.lastError || '권한을 확인하세요'}`, 'warn');
+                requestRender();
+                return;
+            }
             if (act === 'toggle-book-dock') {
                 await LibraBookDock.setEnabled(Boolean(el.checked));
                 toast(Boolean(el.checked) ? '통합 책장 플로팅바를 켰습니다' : '통합 책장 플로팅바를 숨겼습니다');
@@ -18824,6 +21276,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             }
             if (!unsubKernel) unsubKernel = ExtensionKernel.subscribe(() => requestRender());
             if (!unsubLog) unsubLog = ActivityLog.subscribe(() => { if (state.page === 'home' && state.mode === 'hub') requestRender(); });
+            if (!unsubLaneCache) unsubLaneCache = LaneCacheMonitor.subscribe(() => { if (state.page === 'home' && state.mode === 'hub') requestRender(); });
             state.memStatus = null;
             state.viewer = null;
             state.memSettingsOpen = Boolean(options?.memSettings);
@@ -18836,8 +21289,10 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             state.open = false;
             try { unsubKernel?.(); } catch (_) {}
             try { unsubLog?.(); } catch (_) {}
+            try { unsubLaneCache?.(); } catch (_) {}
             unsubKernel = null;
             unsubLog = null;
+            unsubLaneCache = null;
             const d = doc();
             if (root) {
                 try { root.removeEventListener('click', onClick); root.removeEventListener('input', onInput); root.removeEventListener('change', onChange); root.removeEventListener('scroll', onScroll, true); } catch (_) {}
@@ -18892,7 +21347,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         const MAX_BAR_CHIPS = 2;
         const FONT = "'Pretendard','Noto Serif KR','Noto Sans KR',system-ui,sans-serif";
         const DEFAULT_ACCENT = '#f472b6';
-        const BAR_SKIN = `position:fixed;z-index:9940;box-sizing:border-box;background:#1c1410;border:1px solid rgba(217,178,106,.48);box-shadow:0 4px 12px rgba(0,0,0,.38);color:#f3eadb;font:12.5px/1.2 ${FONT};user-select:none;-webkit-user-select:none;contain:layout style paint;scrollbar-width:none;`;
+        const BAR_SKIN = `position:fixed;z-index:${Z_LAYERS.dockBar};box-sizing:border-box;background:#1c1410;border:1px solid rgba(217,178,106,.48);box-shadow:0 4px 12px rgba(0,0,0,.38);color:#f3eadb;font:12.5px/1.2 ${FONT};user-select:none;-webkit-user-select:none;contain:layout style paint;scrollbar-width:none;`;
         const BAR_H_STYLE = `${BAR_SKIN}display:flex;flex-direction:row;align-items:center;gap:4px;padding:4px 7px;border-radius:14px;border-left:2px solid rgba(164,58,52,.78);max-width:calc(100% - 16px);overflow-x:auto;overflow-y:hidden;`;
         const BAR_V_STYLE = `${BAR_SKIN}display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 4px;border-radius:14px;border-top:2px solid rgba(164,58,52,.78);max-height:calc(100% - 16px);overflow-y:auto;overflow-x:hidden;`;
         const BAR_MINI_STYLE = `${BAR_SKIN}display:flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border-radius:999px;border-color:rgba(217,178,106,.58);box-shadow:0 4px 12px rgba(0,0,0,.42);font-size:15px;line-height:1;`;
@@ -18909,7 +21364,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         const CHIP_BTN_STYLE = 'appearance:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:#f3eadb;font:inherit;font-size:13px;line-height:1;cursor:pointer;flex:none;';
         const CHIP_BTN_ACTIVE_STYLE = `${CHIP_BTN_STYLE}border-color:#f472b6;background:rgba(244,114,182,.2);color:#ffd9ec;`;
         const CHIP_STATUS_STYLE = 'max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;font-weight:600;color:#e8d9bd;padding:0 3px;';
-        const MENU_BASE_STYLE = `position:fixed;z-index:9941;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:14px;background:#1c1410;border:1px solid rgba(217,178,106,.48);box-shadow:0 12px 28px rgba(0,0,0,.5);color:#f3eadb;font:12.5px/1.4 ${FONT};overflow-y:auto;overscroll-behavior:contain;user-select:none;-webkit-user-select:none;contain:layout style paint;scrollbar-width:thin;`;
+        const MENU_BASE_STYLE = `position:fixed;z-index:${Z_LAYERS.dockBadge};box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:14px;background:#1c1410;border:1px solid rgba(217,178,106,.48);box-shadow:0 12px 28px rgba(0,0,0,.5);color:#f3eadb;font:12.5px/1.4 ${FONT};overflow-y:auto;overscroll-behavior:contain;user-select:none;-webkit-user-select:none;contain:layout style paint;scrollbar-width:thin;`;
         const MENU_HEAD_STYLE = 'display:flex;align-items:center;gap:8px;padding:0 2px 2px;';
         const MENU_TITLE_STYLE = "flex:1;min-width:0;font-family:'Noto Serif KR',Georgia,serif;font-size:13.5px;font-weight:700;color:#f4e6cb;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
         const MENU_CLOSE_STYLE = 'appearance:none;width:26px;height:26px;padding:0;border-radius:8px;border:1px solid rgba(217,178,106,.26);background:transparent;color:#d8c7a6;font:inherit;font-size:12px;cursor:pointer;flex:none;';
@@ -18970,7 +21425,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 `;
         const LAUNCHPAD_STYLE_ID = 'libra-launchpad-style';
         const LAUNCHPAD_CSS = `
-#${LAUNCHPAD_ID}{position:fixed;inset:0;z-index:10035;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(10,8,6,.84);perspective:1800px;font:13.5px/1.5 'Pretendard','Noto Sans KR',system-ui,sans-serif}
+#${LAUNCHPAD_ID}{position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(10,8,6,.84);perspective:1800px;font:13.5px/1.5 'Pretendard','Noto Sans KR',system-ui,sans-serif}
 #${LAUNCHPAD_ID} *{box-sizing:border-box}
 #${LAUNCHPAD_ID} .lb-book-cover{position:relative;width:min(960px,100%);max-height:90vh;padding:12px 14px 14px;border-radius:20px;background:linear-gradient(145deg,#352419,#1e140e);border:2px solid #8c6b39;box-shadow:0 14px 34px rgba(0,0,0,.55),inset 0 0 0 1px rgba(243,210,142,.22);transform-origin:center center;backface-visibility:hidden}
 #${LAUNCHPAD_ID} .lb-book-cover.is-opening{animation:lbBookOpen .34s cubic-bezier(.22,.9,.3,1)}
@@ -20532,7 +22987,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         try { await LibraBookDock.destroy(); } catch (_) {}
         try { WorkMonitor.clear(); } catch (_) {}
         try { await ExtensionKernel.cleanupAll({ reason }); } catch (_) {}
-        try { ExtensionKernel.resetStaticPrefixLock?.(''); } catch (_) {}
+        try { ExtensionKernel.resetStaticPrefixLock?.('', { persist: false }); } catch (_) {}
         runtimeTimers.forEach(h => clearTimeout(h));
         runtimeTimers.clear();
         if (guiBootstrapTimer) clearTimeout(guiBootstrapTimer);
@@ -20627,9 +23082,10 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
             Permissions: LibraPermissions,
             GUI: Object.freeze({ open: (page) => LibraGUI.open({ page }), close: () => LibraGUI.close(), isOpen: () => LibraGUI.isOpen() }),
             Activity: Object.freeze({ list: (n) => ActivityLog.list(n), getWorkSnapshot: () => WorkMonitor.snapshot() }),
+            CacheLanes: Object.freeze({ snapshot: () => LaneCacheMonitor.snapshot(), report: () => LaneCacheMonitor.buildReport(), reset: () => LaneCacheMonitor.reset() }),
             SelfCheck: runSelfCheck,
             DbMemoryEngine: LibraDbMemoryEngine,
-            _internal: Object.freeze({ ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, WorkMonitor, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
+            _internal: Object.freeze({ ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, WorkMonitor, LaneCacheMonitor, FetchLogUsage, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
         });
 
         await LibraPermissions.requestAll({ force: false }).catch((err) => {
@@ -20651,12 +23107,12 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
         scheduleGuiBootstrap();
         try { api?.onUnload?.(() => cleanupRuntime({ reason: 'unload' })); } catch (_) {}
 
-        if (CORE_CONFIG.masterEnabled && CORE_CONFIG.memory.enabled) MemorySync.schedule({ reason: 'boot' }, 2500);
+        if (CORE_CONFIG.masterEnabled && CORE_CONFIG.memory.enabled) MemorySync.schedule({ reason: 'boot' }, CORE_LIMITS.bootSyncDelayMs);
 
         // "처음 시작하기" opens by itself exactly once on a fresh install.
         if (!CORE_CONFIG.setup.completed && !CORE_CONFIG.setup.step) {
             await ConfigStore.update({ setup: { step: 'welcome' } });
-            trackTimeout(() => { void LibraGUI.open({}); }, 1200);
+            trackTimeout(() => { void LibraGUI.open({}); }, CORE_LIMITS.firstRunOpenDelayMs);
         }
         console.log(`[LIBRA] World Manager v${LIBRA_CORE_VERSION} ready (config: ${loaded.source}, LibraLink: ${LinkBridge.isRunning() ? 'on' : 'off'})`);
     } catch (err) {

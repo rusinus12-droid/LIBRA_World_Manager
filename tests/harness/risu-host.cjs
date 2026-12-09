@@ -190,6 +190,8 @@ function createRisuHost(options = {}) {
         llmGate: null,               // promise that holds back AI calls whose system prompt contains EXT_SLOW
         llmGateMatch: null,          // optional RegExp on the whole request body: hold matching calls instead
         llmReply: null,              // (systemPrompt, body) => string|null: replace the mocked AI reply for one test
+        llmUsage: null,              // (systemPrompt, body) => usage object|null: attach provider usage to the mocked reply
+        fetchLogs: [],               // RisuAI getFetchLogs() mock (null = permission denied)
         strictRootDom: false,        // getRootDocument() elements refuse attributes other than "x-…", as RisuAI's SafeElement does
         autoReload: options.autoReload !== false,
         errors: []
@@ -247,29 +249,36 @@ function createRisuHost(options = {}) {
             return binaryResponse(new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x00, 0x01, 0x02, 0x03]), 'audio/mpeg');
         }
         if (String(url).includes('/models')) return jsonResponse({ data: [{ id: 'gpt-4o-mini' }, { id: 'gpt-4.1' }] });
-        const sys = String(body?.messages?.[0]?.content || '');
+        const extractPartText = (v) => (Array.isArray(v) ? v.map(b => b?.text || b?.content || '').join('\n') : String(v || ''));
+        const sys = body?.system !== undefined
+            ? extractPartText(body.system)
+            : extractPartText(body?.messages?.find(m => m?.role === 'system')?.content || body?.messages?.[0]?.content);
+        const usr = (body?.messages || []).filter(m => m?.role !== 'system').map(m => extractPartText(m?.content)).join('\n');
         if (host.llmGate && (host.llmGateMatch ? host.llmGateMatch.test(String(init?.body || '')) : sys.includes('EXT_SLOW'))) await host.llmGate;
         let content = 'OK';
         if (sys.includes('macro narrative archivist')) {
             content = ['S: 에리스와 서지훈이 종탑 광장에서 만나 자정 전 개방을 다짐했다.', 'LOC: 종탑 광장 | TIME: 밤 11:30 | CAST: 에리스, 서지훈', 'E: 에리스.목표 | 자정 전 종탑 문 개방 추진', 'W: 종탑 광장 | 야간 바람과 출입 제한 유지', 'N: 광장 조우 | 두 인물이 종탑 앞에서 합류함', 'P: 종탑 열쇠 | 자정 전 종탑 문 열기'].join('\n');
         } else if (sys.includes('4-axis packet') || sys.includes('narrative memory archivist')) {
             content = ['S: 에리스와 서지훈이 종탑 광장에서 자정 전 종탑 문을 열기로 했다.', 'LOC: 종탑 광장 | TIME: 밤 | CAST: 에리스, 서지훈', 'E: 에리스.태도 | 결연함, 촛불을 들고 안내', 'W: 종탑 | 야간 시정 불량', 'N: 광장 만남 | 자정 기한 공유', 'P: 종탑 문 개방 | 자정 전까지 종탑 문을 열어야 함'].join('\n');
-        } else if (sys.includes('You are LIBRA Story Author')) {
-            content = JSON.stringify({ currentArc: '자정 전 종탑 개방', narrativeGoal: '종탑 문을 여는 대가를 드러낸다', scenePhase: 'escalation', activeTensions: ['자정 기한'], primaryTension: '자정 전 종탑 문 개방', openQuestions: ['종소리가 무엇을 깨우는가'], payoffCandidates: ['종탑 열쇠'], recommendedBeatType: 'reveal', nextBeats: ['종소리의 여파가 광장에 퍼진다', '서지훈이 열쇠 홈의 문양을 알아본다'], beatReason: '기한 압력 상승', escalationDelta: 1, guardrails: ['유저 페르소나의 행동을 대신 정하지 않는다'], doNotResolveYet: ['종탑 안의 정체'], relationStateSignals: [], environmentPressures: ['야간 시정 불량'], focusCharacters: ['에리스', '서지훈'], recentDecisions: ['종탑 문을 열기로 했다'], userIntentAlignment: '유저가 종탑으로 향함' });
-        } else if (sys.includes('You are LIBRA Director')) {
+        } else if (usr.includes('[STAGE: LIBRA Director]') || (sys.includes('You are LIBRA Director') && !usr.includes('[STAGE: LIBRA Story Author]'))) {
             content = JSON.stringify({ sceneMandate: '종소리의 여파를 구체적 사건으로 보여준다', executionMode: 'forceful', beatTypeToExecute: 'reveal', requiredOutcomes: ['종소리가 광장에 변화를 일으킨다'], forbiddenMoves: ['장면을 정지 상태로 끝내지 않는다'], emphasis: ['감각 묘사'], stagingInstructions: ['종탑 광장에 고정'], dialogueInstructions: [], pacingInstructions: ['빠르게'], continuityLocks: ['자정 기한'], authorPlanInputs: [], targetPacing: 'brisk', pressureLevel: 'strong', focusCharacters: ['에리스'], endingRequirement: '유저 입력에 분명히 응답한다' });
+        } else if (usr.includes('[STAGE: LIBRA Story Author]') || sys.includes('You are LIBRA Story Author')) {
+            content = JSON.stringify({ currentArc: '자정 전 종탑 개방', narrativeGoal: '종탑 문을 여는 대가를 드러낸다', scenePhase: 'escalation', activeTensions: ['자정 기한'], primaryTension: '자정 전 종탑 문 개방', openQuestions: ['종소리가 무엇을 깨우는가'], payoffCandidates: ['종탑 열쇠'], recommendedBeatType: 'reveal', nextBeats: ['종소리의 여파가 광장에 퍼진다', '서지훈이 열쇠 홈의 문양을 알아본다'], beatReason: '기한 압력 상승', escalationDelta: 1, guardrails: ['유저 페르소나의 행동을 대신 정하지 않는다'], doNotResolveYet: ['종탑 안의 정체'], relationStateSignals: [], environmentPressures: ['야간 시정 불량'], focusCharacters: ['에리스', '서지훈'], recentDecisions: ['종탑 문을 열기로 했다'], userIntentAlignment: '유저가 종탑으로 향함' });
         } else if (sys.includes('You are LIBRA Entity Core')) {
             content = JSON.stringify({ entities: [{ name: '에리스', coreMind: '약속한 기한을 지켜 종탑을 연다', selfNarrative: '스스로를 길잡이로 여긴다', psyche: '결연하지만 긴장함', persona: '침착한 안내자', desire: '종탑 문 개방', fear: '자정을 넘기는 것', wound: '', mask: '불안을 감춘 침착함', bond: '서지훈을 신뢰', fixation: '', goals: ['자정 전 종탑 문 개방'], continuityLocks: ['촛불을 들고 다닌다'], voice: '짧은 반말 지시' }] });
         } else if (sys.includes('You are LIBRA World Core')) {
             content = JSON.stringify({ summary: '자정 기한이 걸린 종탑 광장', laws: ['종탑 광장은 야간 출입이 제한된다'], institutions: [{ name: '종지기 조합', summary: '종탑 열쇠를 관리한다' }], factions: [], regions: [{ name: '종탑 광장', summary: '종탑 앞 광장, 밤에는 시정이 나쁘다' }], tone: 'mystery, low fantasy', forecast: '자정이 지나면 종탑 문이 다시 봉인된다', warnings: ['열쇠의 출처를 바꾸지 말 것'] });
         } else if (sys.includes('EXT_ECHO')) {
-            content = `ECHO:${String(body?.messages?.[1]?.content || '')}`;
+            content = `ECHO:${usr}`;
         }
         if (typeof host.llmReply === 'function') {
             const reply = host.llmReply(sys, body);
             if (reply != null) content = reply;
         }
-        return jsonResponse({ choices: [{ message: { role: 'assistant', content } }] });
+        if (String(url).includes('/v1/messages')) {
+            return jsonResponse({ id: 'msg-test', type: 'message', role: 'assistant', content: [{ type: 'text', text: content }], usage: { input_tokens: 100, output_tokens: 10 } });
+        }
+        return jsonResponse({ choices: [{ message: { role: 'assistant', content } }], ...(typeof host.llmUsage === 'function' && host.llmUsage(sys, body) ? { usage: host.llmUsage(sys, body) } : {}) });
     };
 
     const pluginStorage = {
@@ -351,6 +360,7 @@ function createRisuHost(options = {}) {
                 }
                 return { result: 'OK_AUX_MODEL' };
             },
+            getFetchLogs: async () => (host.fetchLogs === null ? null : (host.fetchLogs || [])),
             getRootDocument: async () => {
                 const d = P()?.doc;
                 if (!d || !host.strictRootDom) return d;
