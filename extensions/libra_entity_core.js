@@ -1806,6 +1806,7 @@
       { key: 'personaName', type: 'string', defaultValue: '', label: '주인공(페르소나) 이름', description: '비워 두면 RisuAI 현재 페르소나를 자동 감지합니다. 인물 화면의 [★ 주인공 지정]으로도 바로 설정할 수 있습니다.', section: '일반' },
       { key: 'ignoreNames', type: 'string', defaultValue: '', label: '추적하지 않을 이름', description: '쉼표로 구분합니다. 여기 적은 이름은 목록과 프롬프트에서 제외됩니다.', section: '일반' },
       { key: 'trackVoice', type: 'boolean', defaultValue: true, label: '대사로 말투 추적', section: '일반' },
+      { key: 'facetRotation', type: 'boolean', defaultValue: true, label: '인물 입체성 · 능동성 큐', description: '핵심 동기(왜)는 고정하고 표현(어떻게)만 바뀌도록, 장면에 있는 인물마다 이번 턴에 앞세울 동기 한 가지와 스스로 움직일 안건을 프롬프트에 넣습니다.', section: '일반' },
       { key: 'autoGenerateCards', type: 'boolean', defaultValue: true, label: '인물 카드 자동 생성 · 동기화', description: '관찰된 체질·주기·관계·친밀 신호와 로어에서 카드를 자동 생성하고, 정규 인물 정보와 충돌하지 않도록 동기화합니다.', section: '일반' },
       { key: 'promptInjection', type: 'boolean', defaultValue: true, label: '프롬프트에 인물 상태 주입', section: '프롬프트' },
       { key: 'enableContinuityGuards', type: 'boolean', defaultValue: true, label: '복장·장소·물리 연속성 가드', description: '벗은 옷의 임의 복구, 이동 없는 순간이동, 신체·공간 점유 충돌을 막는 제약 조건을 프롬프트에 넣습니다.', section: '프롬프트' },
@@ -2122,8 +2123,10 @@
     'Never write actions or decisions for the user persona.',
     'Keep enduring fields (coreMind, selfNarrative, desire, fear, wound, mask, voice) timeless AND multi-faceted — NEVER freeze temporary crisis/defensive coping postures (such as deadpan expressionlessness, terse refusal, or mechanical conditional bargaining) into permanent identity or fixed speech habit; instead describe the character\'s broader temperament spectrum (baseline intellect, humor, pride, or warmth vs. how stress shifts it).',
     'Keep live fields (psyche, persona, innerTension, goals) grounded in the CURRENT phase (latest turns), capturing live contradiction between outward composure and shifting inner impulses so the character can improvise and crack naturally instead of repeating one flat deadpan formula.',
+    'CORE vs RANGE: coreMind/desire/fear/wound say WHY the character acts and must stay stable. "range" says HOW that same core surfaces differently by context — write 2-3 contrasting faces as "context→behavior" pairs (e.g. at ease / cornered / with someone trusted), each traceable to the same core, at least one of which would surprise someone who only knows the character\'s label. Never list adjectives, and never contradict continuityLocks.',
+    '"agenda" is what the character is pursuing on their own right now, independent of the user persona\'s prompting — a concrete next move they would make even if nobody asked (errand, scheme, question they want answered, thing they are avoiding). Ground it in goals/desire evidence; leave empty if unsupported.',
     'Return JSON only, no prose and no markdown, using this schema:',
-    '{"entities":[{"name":"exact character name","gender":"female|male|","coreMind":"one-line enduring core motivation","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state in latest turns","persona":"current tactical stance AND where composure is starting to crack/shift (never prescribe repeating a flat deadpan pose)","innerTension":"live contradiction between two competing impulses or where composure/mask cracks","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"in-character intimate initiative pattern grounded in lore/personality","goals":["active current goal"],"continuityLocks":["stable fact that must not drift"],"voice":"baseline speech range across moods (avoid locking into monotone deadpan)"}]}',
+    '{"entities":[{"name":"exact character name","gender":"female|male|","coreMind":"one-line enduring core motivation","range":"context→behavior; context→behavior; context→behavior","agenda":"self-driven next move, independent of the user persona","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state in latest turns","persona":"current tactical stance AND where composure is starting to crack/shift (never prescribe repeating a flat deadpan pose)","innerTension":"live contradiction between two competing impulses or where composure/mask cracks","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"in-character intimate initiative pattern grounded in lore/personality","goals":["active current goal"],"continuityLocks":["stable fact that must not drift"],"voice":"baseline speech range across moods (avoid locking into monotone deadpan)"}]}',
     'Leave a field as an empty string or empty array when the evidence is silent. Keep each string under 160 characters.'
   ].join('\n');
 
@@ -7110,6 +7113,7 @@
       p.coreMind ? `Core Mind: ${compactText(p.coreMind, 160)}` : '',
       branchLine ? `Desire/Fear/Wound/Mask/Bond/Fixation: ${branchLine}` : '',
       p.selfNarrative ? `Self Narrative: ${compactText(p.selfNarrative, 160)}` : '',
+      p.range ? `Expression Range: ${compactText(p.range, 180)}` : '',
       voice ? `Voice Signature: ${voice}` : '',
       locks.length ? `Continuity Locks: ${locks.map(l => compactText(l, 100)).join('; ')}` : '',
       custom.length ? `Fields: ${custom.map(([k, v]) => `${k}=${compactText(v, 80)}`).join('; ')}` : ''
@@ -7230,6 +7234,29 @@
   };
 
   const RIGID_PERSONA_MODE_RE = /(?:무표정|감정을\s*지운|짧고\s*단호하게|짧게\s*끊어|문틀에\s*기대|벽에\s*기대|서\s*있는\s*채|고정된\s*자세|표정\s*없이|deadpan|expressionless|frozen\s+posture)/i;
+  // One drive per turn takes the lead, so the same core shows a different face instead of one fixed pose.
+  // Deterministic (turn + character), so a reroll keeps the cue; the previous turn's drive is never repeated
+  // while the character has more than one.
+  const FACET_CUE_GUIDE = Object.freeze({
+    desire: '원하는 것을 향해 먼저 한 수 둔다',
+    fear: '피하고 싶은 것이 판단·말끝을 흔든다',
+    wound: '오래된 상처가 과민하거나 뜻밖에 무른 반응으로 샌다',
+    mask: '가면이 잠깐 어긋나 본심이 비친다',
+    bond: '묶인 사람을 의식해 평소와 다른 선택을 한다',
+    fixation: '놓지 못하는 것 쪽으로 주의가 쏠린다'
+  });
+  const facetCandidatesOf = (e) => {
+    const p = e?.profile || {};
+    return BRANCH_ORDER
+      .map(b => ({ branch: b, text: textOf(p[b] || '') || textOf(latestOf(e?.branches?.[b])?.text || '') }))
+      .filter(x => x.text);
+  };
+  const facetCueOf = (e, turnIdx = 0) => {
+    const cands = facetCandidatesOf(e);
+    if (cands.length < 2) return null;
+    const offset = fnv1a32(String(e?.key || e?.name || '')) % cands.length;
+    return cands[(offset + Math.max(0, Number(turnIdx) || 0)) % cands.length];
+  };
   const liveRowOf = (state, e, edits = null, ignored = new Set(DEFAULT_IGNORED), persona = null, userText = '', cards = null, opts = {}) => {
     const p = e.profile || {};
     const gender = normalizeGender(e.gender || p.gender || '');
@@ -7358,6 +7385,15 @@
     const showPersona = Boolean(p.persona) && (!profileStale || personaPinned)
       && !(hasReactionStagnation && !personaPinned && (RIGID_PERSONA_MODE_RE.test(String(p.persona || '')) || hasReactionStagnation));
     const showInnerTension = Boolean(p.innerTension) && !profileStale;
+    const cueOn = opts?.facetCue !== false && isOnStage && !slRow?.asleep && !behCoerced;
+    const agendaText = textOf(p.agenda || '') && !profileStale ? textOf(p.agenda) : (goals[0] || '');
+    const agendaLine = cueOn && agendaText
+      ? `Own Agenda [SELF-DRIVEN]: ${compactText(agendaText, 120)} — 유저가 묻지 않아도 이번 턴에 이 안건으로 한 걸음 움직인다(제안·질문·준비·거절 등). 유저의 행동·선택은 대신 쓰지 않는다.`
+      : '';
+    const facet = cueOn ? facetCueOf(e, lastTurnIdx) : null;
+    const facetLine = facet
+      ? `Facet Lead (T${lastTurnIdx + 1}): ${facet.branch}=${compactText(facet.text, 80)} — ${FACET_CUE_GUIDE[facet.branch]}. 장면이 허락하는 만큼만, 직전 턴과 다른 결로.`
+      : '';
     const lines = [
       `Name: ${e.name}`,
       stateBits.length ? `Current State: ${stateBits.join('; ')}` : '',
@@ -7373,6 +7409,8 @@
       autoVoice ? `Voice Signature: ${autoVoice}` : '',
       showPsyche ? `Current Psyche: ${compactText(p.psyche, 140)}` : '',
       showInnerTension ? `Inner Tension: ${compactText(p.innerTension, 150)}` : '',
+      agendaLine,
+      facetLine,
       goals.length ? `Goal Layers: ${goals.map(g => compactText(g, 90)).join('; ')}` : '',
       rels.length ? `Relation Focus: ${rels.join('; ')}` : (co.length ? `Often With: ${co.join('; ')}` : ''),
       body ? `Active Body Signal: ${compactText(body, 120)}` : '',
@@ -7518,16 +7556,16 @@
     if (!focus.length && !archiveEntities.length && !personaBlock) return { archive: '', live: '', focus: [], liveIntimacyKeys: [], clipped: false };
     const budget = Math.max(400, Number(budgetOverride > 0 ? budgetOverride : (cfg.promptBudgetChars || 7500)));
     const ignored = ignoredSetOf(cfg);
-    const archiveRes = archiveEntities.length ? fitBlocksInfo('[Entity Core Archive]\nUse as stable identity and locked continuity traits.', archiveEntities.map(e => archiveRowOf(state, e)), Math.floor(budget * 0.45)) : { text: '', clipped: false };
+    const archiveRes = archiveEntities.length ? fitBlocksInfo('[Entity Core Archive]\nStable identity. Core Mind, drives and Continuity Locks fix WHY a character acts and must not drift; they do not fix HOW. Vary tone, tactics, humor and initiative within Expression Range, and never replay the previous turn\'s reaction formula. An unexpected move is in character when it can be traced back to the core.', archiveEntities.map(e => archiveRowOf(state, e)), Math.floor(budget * 0.45)) : { text: '', clipped: false };
     const archive = archiveRes.text;
     const liveBudget = Math.max(Math.floor(budget * 0.55), budget - archive.length);
     const personaReserve = personaBlock ? Math.min(personaBlock.length + 2, Math.max(220, Math.floor(liveBudget * 0.25))) : 0;
     const npcLiveBudget = personaBlock ? Math.max(250, liveBudget - personaReserve) : liveBudget;
     const liveRows = focus.map((e) => {
-      const text = liveRowOf(state, e, edits, ignored, persona, userText, cards, opts);
+      const text = liveRowOf(state, e, edits, ignored, persona, userText, cards, { ...opts, facetCue: cfg.facetRotation !== false });
       return { key: e.key, name: e.name, hasIntimacy: /(?:^|\n)Intimacy\s+(?:\[|Live:)/.test(text), text };
     });
-    const liveRes = focus.length ? fitBlocksInfo('[Entity Core Live]\nDynamic emotional, goal, relation, and scene state. Current user input outranks this block.', liveRows.map(r => r.text), npcLiveBudget) : { text: '', clipped: false };
+    const liveRes = focus.length ? fitBlocksInfo('[Entity Core Live]\nDynamic emotional, goal, relation, and scene state. Current user input outranks this block. NPCs are not waiting for the user: each on-stage NPC wants something this turn and acts on it (Own Agenda), letting the Facet Lead colour how.', liveRows.map(r => r.text), npcLiveBudget) : { text: '', clipped: false };
     const npcLive = liveRes.text;
     const liveIntimacyKeys = liveRows.filter((r) => {
       if (!r.hasIntimacy || !r.name) return false;
@@ -7609,6 +7647,8 @@
       e.profile.mask ? `mask=${compactText(e.profile.mask, 90)}` : '',
       e.profile.voice ? `voice=${compactText(e.profile.voice, 90)}` : '',
       e.profile.innerTension ? `innerTension=${compactText(e.profile.innerTension, 110)}` : '',
+      e.profile.range ? `range=${compactText(e.profile.range, 140)}` : '',
+      e.profile.agenda ? `agenda=${compactText(e.profile.agenda, 110)}` : '',
       e.profile.psyche ? `psyche=${compactText(e.profile.psyche, 110)}` : ''
     ].filter(Boolean).join('; ') : '';
     return [
@@ -7623,7 +7663,7 @@
       prevParts ? `Previous profile (T${e.profile.turnIdx}): ${prevParts}` : ''
     ].filter(Boolean).join('\n');
   };
-  const PROFILE_FIELDS = ['coreMind', 'selfNarrative', 'psyche', 'persona', 'innerTension', 'voice', 'libidoImpulse', ...BRANCH_ORDER];
+  const PROFILE_FIELDS = ['coreMind', 'selfNarrative', 'psyche', 'persona', 'innerTension', 'range', 'agenda', 'voice', 'libidoImpulse', ...BRANCH_ORDER];
   const profileTokenBudget = (count) => Math.min(12000, 1200 + 1800 * Math.max(1, Number(count) || 1));
   // The profile JSON, or, when the reply was cut off, the character objects that did arrive whole.
   const parseProfileJson = (raw = '') => {
