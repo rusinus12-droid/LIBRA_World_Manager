@@ -334,6 +334,27 @@ LIBRA 4.2+ 통합 플로팅바는 위·왼쪽·오른쪽 가장자리에 도킹�
 4. **바 위 실시간 칩 (`live: true`)**: `live: true`인 위젯(전체 확장 통틀어 최대 **2개**)은 플로팅바 위에도 작은 실시간 칩으로 표시되며 `controls` 중 `bar: true`인 최대 **3개** 버튼이 함께 노출됩니다. `busy: true`이면 최소화 원형 아이콘(32×32)에도 해당 위젯 아이콘과 강조 테두리가 표시됩니다.
 5. **비공개 범위**: 플로팅바 자체의 위치 이동·열기/닫기·접기(`BookDock.setDock`, `openMenu`, `openLaunchpad`, `toggleMinimize` 등)는 본체 전용 내부 API이며 `sdk.ui`에는 노출되지 않습니다.
 
+### 7.5 LIBRA CI · 타이포그래피 토큰 ("Midnight Archive")
+
+LIBRA의 모든 화면(허브 · 처음 시작하기 · 확인 대화상자 · 책장 런치패드 · 확장 App Shell)은 한 벌의 브랜드 토큰을 씁니다. 원본은 본체의 `LIBRA_BRAND_TOKENS` · `LIBRA_WEBFONT_IMPORTS`이며, `tools/sync-sdk.cjs`가 그 값을 SDK의 App Shell CSS에 그대로 옮겨 적습니다. App Shell CSS가 토큰을 `:root`와 `.libra-ext-app-overlay`에 선언하므로, 확장의 자체 CSS에서도 hex 값 대신 `var(--lb-*)`를 쓰면 됩니다.
+
+| 역할 | 토큰 | 값 / 용도 |
+|---|---|---|
+| 바탕 · 면 | `--lb-bg` · `--lb-panel` · `--lb-panel2` · `--lb-raise` · `--lb-field` | Midnight Ink `#0a0c11` → 카드 `#11141b` → 보조 면 `#161a23` → 올림 `#1b202b`, 입력란 `#0c0f15` |
+| 선 | `--lb-line` · `--lb-line2` · `--lb-line3` | 구분선 → 테두리 → 호버 테두리 |
+| 글자 | `--lb-text` · `--lb-muted` · `--lb-dim` | 본문 / 보조 / 약한 글자 (`--lb-dim`도 카드 면 위에서 대비 4.5:1 이상) |
+| 브랜드 | `--lb-gold` · `--lb-gold2` · `--lb-gold3` · `--lb-gold-grad` · `--lb-ink` | **Libra Gold `#d9b26a`가 유일한 강조색**입니다. 주 버튼은 `--lb-gold-grad` 위에 `--lb-ink` 글자 |
+| 정보 · 상태 | `--lb-blue` · `--lb-ok` · `--lb-warn` · `--lb-bad` | 링크·정보 Lapis, 정상 · 주의 · 오류 |
+| 책 은유 | `--lb-leather` · `--lb-vellum` · `--lb-sepia` · `--lb-oxblood` | 플로팅바 · 런치패드 전용(가죽 표지 · 양피지 · 먹 · 책갈피 끈). 활성 표시는 금박 또는 Oxblood |
+| 글꼴 | `--lb-font` · `--lb-serif` · `--lb-mono` | **Pretendard Variable**(UI·본문) · **Noto Serif KR**(화면당 제목 한 번: 워드마크, 페이지/앱 제목, 런치패드 제목) · 시스템 고정폭(원문·프롬프트) |
+| 크기 | `--lb-fs-cap` … `--lb-fs-4xl` | 11 · 12 · 13 · 14(본문) · 15 · 18 · 20 · 24 · 28px. 굵기는 400 · 500 · 600 · 700만 씁니다 |
+| 행간 · 자간 | `--lb-lh` · `--lb-lh-tight` · `--lb-track-title` | 본문 1.6, 제목 1.3, 제목 자간 -0.02em. 한글은 `word-break:keep-all`로 어절 단위 줄바꿈 |
+| 모서리 · 그림자 | `--lb-r-sm` · `--lb-r-md` · `--lb-r` · `--lb-r-xl` · `--lb-shadow` | 8 · 10 · 14(카드) · 18px(모달 창) |
+
+- **확장별 강조색**: `registerApp({ accent })`는 `--ext-accent`로 탭 밑줄·주 버튼 등에만 쓰이고, 지정하지 않으면 Libra Gold입니다.
+- **웹폰트**: Pretendard(jsDelivr)와 Noto Serif KR(Google Fonts)을 `@import`로 불러옵니다. 네트워크나 보안 정책으로 막히면 `Apple SD Gothic Neo` · `Malgun Gothic` 등 시스템 글꼴로 자연스럽게 대체됩니다.
+- **반응형 기준**: App Shell은 너비 720px 이하 또는 높이 520px 이하(가로 휴대폰)에서 전체 화면 창이 되고, 터치 기기(`pointer:coarse`)에서는 버튼 최소 높이를 키우며 입력란을 16px로 올려 iOS의 자동 확대를 막습니다. 확장 자체 CSS도 같은 기준을 따르는 것을 권장합니다.
+
 ---
 
 ## 8. 바로 복사해 쓰는 완성형 1파일 스타터 템플릿

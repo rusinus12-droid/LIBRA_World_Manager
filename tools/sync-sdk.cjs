@@ -25,6 +25,17 @@ const write = (p, next) => {
 const core = read(CORE);
 const cssMatch = core.match(/const LIBRA_APP_SHELL_CSS = `([\s\S]*?)`;/);
 if (!cssMatch) throw new Error('LIBRA_APP_SHELL_CSS not found in LIBRA_World_Manager.js');
+// The shell reads the brand constants (CI colours, type scale, web fonts) by interpolation;
+// the SDK has no such constants, so their literal values are inlined here.
+const brandConst = (name) => {
+    const m = core.match(new RegExp(`const ${name} = \`([^\`]*)\`;`));
+    if (!m) throw new Error(`${name} not found in LIBRA_World_Manager.js`);
+    if (m[1].includes('${')) throw new Error(`${name} must be a plain literal`);
+    return m[1];
+};
+const BRAND = { LIBRA_WEBFONT_IMPORTS: brandConst('LIBRA_WEBFONT_IMPORTS'), LIBRA_BRAND_TOKENS: brandConst('LIBRA_BRAND_TOKENS') };
+cssMatch[1] = cssMatch[1].replace(/\$\{(LIBRA_WEBFONT_IMPORTS|LIBRA_BRAND_TOKENS)\}/g, (_m, k) => BRAND[k]);
+if (cssMatch[1].includes('${')) throw new Error('LIBRA_APP_SHELL_CSS may only interpolate LIBRA_WEBFONT_IMPORTS and LIBRA_BRAND_TOKENS');
 let sdk = read(SDK);
 const cssBlock = /\/\*<app-shell-css>\*\/[\s\S]*?\/\*<\/app-shell-css>\*\//;
 if (!cssBlock.test(sdk)) throw new Error('app-shell-css markers missing in sdk/libra-link.js');
