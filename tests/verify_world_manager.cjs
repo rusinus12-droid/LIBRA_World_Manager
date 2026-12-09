@@ -11796,6 +11796,9 @@ const test = async (name, fn) => {
         assert.ok(rec && rec.events.length === 1, '혜연 sex history recorded');
         assert.strictEqual(rec.events[0].partner, '푸딩', 'partner must be protagonist 푸딩, not bystander 세령');
         assert.strictEqual(rec.firstExperience.partner, '푸딩', 'firstExperience partner must be 푸딩');
+        assert.strictEqual(st.reader.gauges.sexHistory['세령'], undefined, 'bystander 세령 must NOT receive sexHistory');
+        assert.strictEqual(st.reader.gauges.intimacy['세령']?.excitement || 0, 0, 'bystander 세령 must stay at excitement=0');
+        assert.ok(!st.reader.gauges.intimacy['세령']?.contraceptionReaction, 'bystander 세령 must NOT receive contraceptionReaction');
         let prompt = plain(await api.previewPrompt(S, '혜연을 다시 바라보았다.'));
         let live = String(prompt.readingsLive || '');
         assert.ok(live.includes('첫 경험 상대(기록상): 푸딩') && live.includes('상대 푸딩'), `readingsLive shows 푸딩: ${live}`);
@@ -13016,6 +13019,101 @@ const test = async (name, fn) => {
         ];
         const chkActive = plain(await api.checkPromptMemorySlot({ scopeId: 'chat-main-01', force: true }));
         assert.strictEqual(chkActive.status, 'present', 'memory block containing {{slot}} is flagged as present');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('138. Entity Core sex-history & intimacy isolation: no cross-character propagation to same-gender bystander NPC', async () => {
+        const host = configuredHost();
+        host.mockChar.lorebook = [
+            { comment: '세아 설정', key: '세아', content: '성별: 여성.' },
+            { comment: '세연 설정', key: '세연', content: '성별: 여성.' }
+        ];
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+
+        // Case 1: Exact reported bug — 2 encounters, persona 푸딩 in 1st person so targets = ['세아', '세연']
+        const S = 'chat-ec-138';
+        await api.setPersona(S, '푸딩');
+        await api.setGauge(S, 'body', '세연', { gender: 'female', cycleDay: 13 });
+        const step = (turnIdx, cleanU, cleanA, loc, time) => api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: `ec138-t${turnIdx}`, turnIdx, cleanU, cleanA,
+                packet: { s: cleanA.slice(0, 60), loc, time, cast: ['세아', '세연'], axes: { E: [] } }
+            }
+        });
+
+        await step(1,
+            '세아를 눕히고 정상위로 삽입했다.',
+            '세아는 내 아래에서 신음을 흘렸다. 피임 없이 세아의 안에 쌌다. 세연은 창고 밖에서 상처를 감싸고 있었다. 세연의 입술이 창백했다.',
+            '방 안', '2025-06-07 밤'
+        );
+        await step(5,
+            '세아와 다시 관계를 가졌다.',
+            '세연에게 들킬까 봐 숨을 죽이며 세아와 관계를 맺었다. 정상위로 세아를 안았고 그녀의 질내에 사정했다.',
+            '외딴집 옆 낡은 창고', '2025-06-07 밤'
+        );
+
+        let st = plain(await api.getState(S));
+        let seaHist = st.reader.gauges.sexHistory['세아'];
+        assert.ok(seaHist, '세아 sexHistory must exist');
+        assert.strictEqual(seaHist.events.length, 2, `세아 must have 2 encounters, got ${seaHist.events.length}`);
+        assert.strictEqual(seaHist.events.reduce((n, ev) => n + ev.ejacs.filter(e => e.type === 'internal').length, 0), 2, '세아 must have 2 internal ejaculations');
+        assert.strictEqual(seaHist.events[0].partner, '푸딩', '세아 partner must be 푸딩');
+        assert.ok(seaHist.events.reduce((s, ev) => s + ev.ejacs.reduce((m, e) => m + Number(e.ml || 0), 0), 0) > 0, '세아 received ml > 0');
+
+        assert.strictEqual(st.reader.gauges.sexHistory['세연'], undefined, `bystander 세연 must NOT get sexHistory: ${JSON.stringify(st.reader.gauges.sexHistory['세연'])}`);
+        assert.strictEqual(st.reader.gauges.intimacy['세연']?.excitement || 0, 0, 'bystander 세연 excitement stays 0');
+        assert.strictEqual(st.reader.gauges.intimacy['세연']?.lubrication || 0, 0, 'bystander 세연 lubrication stays 0');
+        assert.ok(!st.reader.gauges.intimacy['세연']?.contraceptionReaction, 'bystander 세연 must NOT get contraceptionReaction');
+        assert.strictEqual((st.reader.gauges.body['세연']?.cycle?.unprotectedEvents || []).length, 0, 'bystander 세연 must NOT get unprotectedEvents');
+
+        // Case 2: Skinship with bystander + sex with active partner in the same turn
+        await step(10,
+            '세연의 손을 잠시 잡아주고 창고로 갔다.',
+            '세연의 손을 잠시 잡아준 뒤 창고로 가서 세아와 정상위로 삽입하고 안에 쌌다.',
+            '외딴집 옆 낡은 창고', '2025-06-08 밤'
+        );
+        st = plain(await api.getState(S));
+        seaHist = st.reader.gauges.sexHistory['세아'];
+        assert.strictEqual(seaHist.events.length, 3, `세아 increments to 3 encounters, got ${seaHist.events.length}`);
+        assert.strictEqual(st.reader.gauges.sexHistory['세연'], undefined, '세연 still has no sexHistory after mild hand-holding + 세아 sex');
+        assert.ok(!st.reader.gauges.intimacy['세연']?.contraceptionReaction, '세연 still has no contraceptionReaction');
+
+        // Case 3: Pronoun "그녀의 질내" after non-sexual mention of 세연 followed by 세아를
+        await step(15,
+            '세연에게 약을 건네주고 세아와 밤을 보냈다.',
+            '세연에게 약을 건네주었다. 그 뒤 세아를 침대에 눕혔다. 그녀의 질내에 정상위로 삽입하고 안에 쌌다.',
+            '외딴집 침실', '2025-06-09 밤'
+        );
+        st = plain(await api.getState(S));
+        seaHist = st.reader.gauges.sexHistory['세아'];
+        assert.strictEqual(seaHist.events.length, 4, `세아 increments to 4 encounters via pronoun resolution, got ${seaHist.events.length}`);
+        assert.strictEqual(st.reader.gauges.sexHistory['세연'], undefined, '세연 must NOT inherit pronoun-attributed sexHistory');
+
+        // Case 4: Legitimate threesome where only 세아 receives internal ejaculation
+        const SG = 'chat-ec-138-group';
+        await api.setPersona(SG, '푸딩');
+        await api.analyzeTurnNow({
+            scopeId: SG,
+            turn: {
+                id: 'ec138-g1', turnIdx: 1,
+                cleanU: '세아와 세연에게 번갈아 정상위로 삽입했다.',
+                cleanA: '세아와 세연은 함께 신음을 흘렸다. 마지막엔 세아의 안에 쌌다.',
+                packet: { s: '함께 정사', loc: '침실', time: '2025-06-10 밤', cast: ['세아', '세연'], axes: { E: [] } }
+            }
+        });
+        const stG = plain(await api.getState(SG));
+        const gSea = stG.reader.gauges.sexHistory['세아'];
+        const gSeyeon = stG.reader.gauges.sexHistory['세연'];
+        assert.ok(gSea && gSea.events.length === 1, 'threesome records 세아 encounter');
+        assert.deepStrictEqual(gSea.events[0].ejacs.map(e => e.type), ['internal'], '세아 receives internal ejaculation');
+        assert.ok(gSea.events[0].ejacs[0].ml > 0, '세아 receives ml > 0');
+        assert.ok(gSeyeon && gSeyeon.events.length === 1, 'threesome records 세연 encounter');
+        assert.strictEqual(gSeyeon.events[0].ejacs.length, 0, `세연 must NOT copy 세아's internal ejaculation: ${JSON.stringify(gSeyeon.events[0].ejacs)}`);
 
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });

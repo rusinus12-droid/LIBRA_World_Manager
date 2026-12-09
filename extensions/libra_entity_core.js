@@ -4339,6 +4339,11 @@
     if (!spec) return null;
     return { level: levelKey, label: spec.label, range: spec.range, guide: spec.guide, note: textOf(exact.note || '') };
   };
+  const splitIntimacyClauses = (text = '') => String(text || '')
+    .split(/(?<=[.!?。！？\n"”」』])|\n+|,\s+|(?<=\s(?:뒤|후)에?)\s+|(?<=고\s*나서)\s+|(?<=동안|사이에?|반면|한편)\s+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+
   const intimacyBodyPartOwners = (value = '', names = []) => {
     const out = new Map();
     const body = String(value || '');
@@ -4350,8 +4355,10 @@
       const shortName = name.length >= 3 && /^[가-힣]+$/.test(name) ? name.slice(1) : '';
       if (shortName && !people.includes(shortName)) searchTokens.push({ name, token: shortName });
     }
+    const NON_PART_AFTER_RE = /^\s*(?:(?:의)?\s*앞에서|(?:이|가|은|는)?\s*(?:지켜보는|바라보는|노려보는|자고\s*있|잠든|잠들어|깰까|깨어날까|올까|들어올까|눈치챌까|알까|볼까|찾을까|밖에|밖에서|옆방|다른\s*방|멀리|떨어져|모른\s*채|모르게)|(?:에게|한테)\s*(?:들킬까|걸릴까|미안|비밀|숨기|숨겨|말하지|알리지)|의\s*(?:존재|생각|기척|발소리|목소리|시선|상처))/;
     let lastObjectPerson = '';
-    for (const clause of body.split(/(?<=[.!?。！？\n])/)) {
+    for (const clause of splitIntimacyClauses(body)) {
+      const clauseHasStimOrSex = INTIMACY_STIM_VERB_RE.test(clause) || BODY_STATE_SEX_RE.test(clause) || INTIMACY_EXPLICIT_POS_RE.test(clause) || PENETRATIVE_VAGINAL_RE.test(clause);
       const positions = [];
       for (const { name, token } of searchTokens) {
         let from = 0;
@@ -4364,11 +4371,20 @@
         }
       }
       positions.sort((a, b) => a.at - b.at);
+      let clauseObjUpdated = false;
       for (const item of positions) {
-        const afterToken = clause.slice(item.end, item.end + 10);
-        if (/^\s*(?:을|를|에게|한테|쪽은|쪽이)(?:[^가-힣]|$)/.test(afterToken)) lastObjectPerson = item.name;
+        const afterToken = clause.slice(item.end, item.end + 16);
+        if (NON_PART_AFTER_RE.test(afterToken)) continue;
+        if (/^\s*(?:을|를|에게|한테|쪽은|쪽이|와|과|랑|이랑)(?:[^가-힣]|$)/.test(afterToken)) {
+          lastObjectPerson = item.name;
+          clauseObjUpdated = true;
+        }
+      }
+      if (!clauseObjUpdated && lastObjectPerson && positions.length && !positions.some(p => p.name === lastObjectPerson)) {
+        lastObjectPerson = '';
       }
       for (const [id, , , , pattern] of INTIMACY_BODY_PARTS) {
+        if (!INTIMACY_EXPLICIT_GENITAL_ZONES.has(id) && !clauseHasStimOrSex) continue;
         const re = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
         let match;
         while ((match = re.exec(clause))) {
@@ -4397,12 +4413,12 @@
           if (!matchedOwners.length) {
             const preMatchWindow = clause.slice(Math.max(0, match.index - 24), match.index);
             if (/(?:^|[\s,"'‘“(])(?:그녀|언니|누나|여동생|여자)의\s*$/.test(preMatchWindow)) {
-              const clauseObj = before.find(item => /^\s*(?:을|를|에게|한테|쪽은|쪽이)/.test(clause.slice(item.end, item.end + 10)));
+              const clauseObj = before.find(item => !NON_PART_AFTER_RE.test(clause.slice(item.end, item.end + 16)) && /^\s*(?:을|를|에게|한테|쪽은|쪽이)/.test(clause.slice(item.end, item.end + 10)));
               matchedOwners.push(clauseObj?.name || lastObjectPerson || '__female__');
             } else if (/(?:^|[\s,"'‘“(])(?:그|남자|오빠|형)의\s*$/.test(preMatchWindow)) {
               matchedOwners.push('__male__');
             } else if (INTIMACY_OBJECT_OWNED_ZONES.has(id)) {
-              const clauseObj = before.find(item => /^\s*(?:을|를|에게|한테|쪽은|쪽이)/.test(clause.slice(item.end, item.end + 10)));
+              const clauseObj = before.find(item => !NON_PART_AFTER_RE.test(clause.slice(item.end, item.end + 16)) && /^\s*(?:을|를|에게|한테|쪽은|쪽이)/.test(clause.slice(item.end, item.end + 10)));
               if (clauseObj) matchedOwners.push(clauseObj.name);
               else if (lastObjectPerson && before.length === 0) matchedOwners.push(lastObjectPerson);
             }
@@ -5733,7 +5749,7 @@
   // ── Lifetime sexual-encounter ledger: when / where / how, ejaculation type and received volume ──
   const SEX_HISTORY_CAP = 40;
   const SEX_EJAC_TYPES = Object.freeze(['internal', 'external', 'condom', 'unspecified']);
-  const SEX_INTERNAL_RE = /안에\s*쌌|속에\s*쌌|안쪽에\s*쌌|질내\s*사정|질내사정|중출|안에\s*(?:사정|쏟|뿜|가득)|속에\s*(?:사정|쏟|뿜|가득)|came inside|cum(?:med)?\s+inside|creampie/i;
+  const SEX_INTERNAL_RE = /안에\s*쌌|속에\s*쌌|안쪽에\s*쌌|질내에?\s*(?:사정|쌌|쏟|뿜|가득)|질내사정|중출|안에\s*(?:사정|쏟|뿜|가득)|속에\s*(?:사정|쏟|뿜|가득)|came inside|cum(?:med)?\s+inside|creampie/i;
   const SEX_EXTERNAL_RE = /질외|밖에\s*쌌|밖으로\s*뺐|배\s*위에\s*쌌|얼굴에\s*쌌|입안에?\s*쌌|허벅지에\s*쌌|등에\s*쌌|가슴에\s*쌌|pulled out|withdrew/i;
   const SEX_ML_RE = /(\d+(?:\.\d+)?)\s*(?:ml|㎖|밀리리터|cc)\b/i;
   const SEX_FIRST_RE = /첫\s*경험|첫경험|첫\s*관계|처음\s*(?:이었|으로|이라)|첫\s*밤|virgin|first time/i;
@@ -5878,10 +5894,18 @@
       evOf.set(e.key, ev);
     }
     const maleEj = actors.filter(a => a.gender === 'male' && a.ejacType);
-    const otherEj = actors.find(a => a.gender !== 'male' && a.ejacType);
-    const ejList = maleEj.length ? maleEj.map(a => ({ by: a, type: a.ejacType, scope: a.scope, full: a.fullText })) : (otherEj ? [{ by: null, type: otherEj.ejacType, scope: otherEj.scope, full: otherEj.fullText }] : []);
-    const recipients = actors.filter(a => a.gender !== 'male');
+    const nonMaleEj = actors.filter(a => a.gender !== 'male' && a.ejacType);
+    const ejList = maleEj.length
+      ? maleEj.map(a => ({ by: a, recipientKey: '', type: a.ejacType, scope: a.scope, full: a.fullText }))
+      : nonMaleEj.map(a => ({ by: null, recipientKey: a.key, type: a.ejacType, scope: a.scope, full: a.fullText }));
+    const allRecipients = actors.filter(a => a.gender !== 'male');
     for (const ej of ejList) {
+      const targetedRecipients = ej.recipientKey
+        ? allRecipients.filter(r => r.key === ej.recipientKey)
+        : (allRecipients.length > 1
+          ? allRecipients.filter(r => r.ejacType === ej.type || Boolean(r.ejacType))
+          : allRecipients);
+      const recipients = targetedRecipients.length ? targetedRecipients : (allRecipients.length === 1 ? allRecipients : []);
       let ml = 0;
       let estimated = true;
       if (ej.type === 'internal') {
@@ -5889,7 +5913,7 @@
         if (m) { ml = Math.round(Number(m[1]) * 10) / 10; estimated = false; }
         else {
           const prior = recipients[0] ? evOf.get(recipients[0].key)?.ejacs.filter(x => x.turnIdx !== turnIdx).length || 0 : 0;
-          const roll = seededRoll(`${scopeId || 'chat'}|ml|${ej.by?.key || 'partner'}|${turnIdx}`);
+          const roll = seededRoll(`${scopeId || 'chat'}|ml|${ej.by?.key || ej.recipientKey || 'partner'}|${turnIdx}`);
           ml = Math.round((1.5 + roll / 100 * 3.5) * Math.max(0.4, 1 - 0.25 * prior) * 10) / 10;
         }
       }
@@ -5899,7 +5923,10 @@
         ev.ejacs = [...ev.ejacs.filter(x => x.turnIdx !== turnIdx), { turnIdx, type: ej.type, ml: mlValue, estimated }].slice(-12);
       };
       if (ej.by) put(ej.by.key, 0);
-      recipients.forEach(r => put(r.key, ml));
+      const perRecipientMl = (ej.type === 'internal' && recipients.length > 1 && estimated)
+        ? Math.round((ml / recipients.length) * 10) / 10
+        : ml;
+      recipients.forEach(r => put(r.key, perRecipientMl));
     }
     for (const e of actors) foldOldestSexEvents(hist[e.key]);
     return new Set(actors.map(a => a.key));
@@ -5949,7 +5976,7 @@
     const turnTimeStr = textOf(turn?.packet?.time || turn?.computedTime?.display || '');
     if (turnTimeStr) readerState.lastTime = turnTimeStr;
 
-    for (const target of targets) {
+    const targetMeta = targets.map((target) => {
       const key = target.toLowerCase();
       const eKey = entityKey(target);
       const ent = entities?.[eKey] || null;
@@ -5961,6 +5988,16 @@
       const genderLore = genderLoreForEntity(target, loreEntries, ent, cards, isP);
       const gender = inferEntityGender(ent, combined, cards, genderLore, solo, { isPersona: isP, otherNames });
       if (ent && gender && (isP ? gender !== ent.gender : !ent.gender)) ent.gender = gender;
+      const targetTerms = entityMatchNames(ent, target);
+      return { target, key, eKey, ent, isP, otherNames, card, body, lore, genderLore, gender, targetTerms };
+    });
+
+    const intimacyClauses = splitIntimacyClauses(combined);
+    for (const tm of targetMeta) {
+      const { target, key, eKey, ent, isP, otherNames, card, body, lore, gender, targetTerms } = tm;
+      const sameGenderCount = gender ? targetMeta.filter(m => m.gender === gender).length : targets.length;
+      const sameGenderOtherNpcs = targetMeta.filter(m => m.eKey !== eKey && !m.isP && (!gender || !m.gender || m.gender === gender));
+      const sameGenderOtherNpcTerms = uniqueTexts(sameGenderOtherNpcs.flatMap(m => m.targetTerms), 24);
 
       const existed = Boolean(readerState.gauges.intimacy[key]);
       const prev = ensureIntimacyGauge(readerState.gauges.intimacy[key], target, gender, turnIdx);
@@ -5977,10 +6014,12 @@
           if (owners.has('__male__') || [...owners].some(o => o && o !== target)) hasExplicitOtherZone = true;
           continue;
         }
-        if (owners.has(target) || (owners.has('__female__') && gender === 'female') || (owners.has('__male__') && gender === 'male')) {
+        if (owners.has(target)
+          || (sameGenderCount <= 1 && owners.has('__female__') && gender === 'female')
+          || (sameGenderCount <= 1 && owners.has('__male__') && gender === 'male')) {
           ownedZones.push(zId);
         } else {
-          const explicitOthers = [...owners].filter(o => o && o !== target);
+          const explicitOthers = [...owners].filter(o => o && o !== target && o !== '__female__' && o !== '__male__');
           if (explicitOthers.length) hasExplicitOtherZone = true;
         }
       }
@@ -5998,7 +6037,6 @@
         return mult;
       })();
       const otherOwnedOnly = hasExplicitOtherZone && !ownedZones.length;
-      const targetTerms = entityMatchNames(ent, target);
       const otherNpcNames = otherNames.filter(n => !isPersonaKey(n, persona));
       const otherNpcTerms = uniqueTexts(otherNpcNames.flatMap(n => entityMatchNames(entities?.[entityKey(n)], n)), 24);
       const makeBoundedEntityRe = (terms, suffixPat = '') => {
@@ -6009,36 +6047,80 @@
           ? new RegExp(`(?:^|[\\s"'(\\[.,!?·])(?:${body})${suffixPat}`, 'i')
           : new RegExp(`(?:^|[\\s"'(\\[.,!?·])(?:${body})(?=$|[\\s"')\\].,!?·은는이가을를와과도만의에게한테서로으로]|의\\s*(?:입술|목|볼|어깨|허리|가슴|손|몸|턱|머리|다리|허벅지|곁|앞))`, 'i');
       };
+      const BODY_POSS_SUFFIX = '(?:입술|목|볼|어깨|허리|가슴|손|몸|턱|머리|허벅지|다리|엉덩이|골반|배|안|속|안쪽|질|질내|자궁|음부|외음부|보지)';
+      const NON_PART_SUFFIX = '(?:(?:의)?\\s*앞에서|(?:이|가|은|는)?\\s*(?:지켜보는|바라보는|노려보는|자고\\s*있|잠든|잠들어|깰까|깨어날까|올까|들어올까|눈치챌까|알까|볼까|찾을까|밖에|밖에서|옆방|다른\\s*방|멀리|떨어져|모른\\s*채|모르게)|(?:에게|한테)\\s*(?:들킬까|걸릴까|미안|비밀|숨기|숨겨|말하지|알리지)|의\\s*(?:존재|생각|기척|발소리|목소리|시선|상처))';
       const targetMentionRe = makeBoundedEntityRe(targetTerms);
-      const targetWitnessRe = makeBoundedEntityRe(targetTerms, `(?:(?:의)?\\s*앞에서|(?:이|가|은|는)?\\s*지켜보는)`);
-      const targetRecipientRe = makeBoundedEntityRe(targetTerms, `(?:(?:에게|한테|을|를|와|과|랑|이랑)|의\\s*(?:입술|목|볼|어깨|허리|가슴|손|몸|턱|머리|허벅지))`);
-      const otherRecipientRe = makeBoundedEntityRe(otherNpcTerms, `(?:(?:에게|한테|을|를|와|과|랑|이랑)|의\\s*(?:입술|목|볼|어깨|허리|가슴|손|몸|턱|머리|허벅지))`);
+      const targetNonPartRe = makeBoundedEntityRe(targetTerms, NON_PART_SUFFIX);
+      const targetRecipientRe = makeBoundedEntityRe(targetTerms, `(?:(?:에게|한테|을|를|와|과|랑|이랑)|의\\s*${BODY_POSS_SUFFIX})`);
+      const otherRecipientRe = makeBoundedEntityRe(otherNpcTerms, `(?:(?:에게|한테|을|를|와|과|랑|이랑)|의\\s*${BODY_POSS_SUFFIX})`);
+      const otherNonPartRe = makeBoundedEntityRe(otherNpcTerms, NON_PART_SUFFIX);
       const otherMentionRe = makeBoundedEntityRe(otherNpcTerms);
-      let hasDirectTargetCue = ownedZones.length > 0;
+      const sgMentionRe = makeBoundedEntityRe(sameGenderOtherNpcTerms);
+      const sgNonPartRe = makeBoundedEntityRe(sameGenderOtherNpcTerms, NON_PART_SUFFIX);
+      const sgRecipientRe = makeBoundedEntityRe(sameGenderOtherNpcTerms, `(?:(?:에게|한테|을|를|와|과|랑|이랑)|의\\s*${BODY_POSS_SUFFIX})`);
+      const targetTermsLower = targetTerms.map(t => String(t || '').trim().toLowerCase()).filter(Boolean);
+      const targetLines = intimacyClauses.filter(cl => targetTermsLower.some(t => cl.toLowerCase().includes(t)));
+      const targetScope = solo ? combined : (targetLines.length ? targetLines.join(' ') : ((gender && sameGenderCount <= 1) ? combined : ''));
+      let hasDirectSexCue = ownedZones.some(z => INTIMACY_EXPLICIT_GENITAL_ZONES.has(z)) || (ownedZones.length > 0 && baseIntimate);
+      let hasDirectPenCue = ownedZones.some(z => z === 'vaginal_canal' || z === 'cervix') && PENETRATIVE_VAGINAL_RE.test(combined);
+      let hasDirectSkinCue = ownedZones.length > 0;
       let otherNpcCueSeen = false;
+      let otherNpcSexCueSeen = false;
+      let sameGenderOtherSexCueSeen = false;
       if (!solo && otherNpcTerms.length) {
-        for (const cl of combined.split(/[\n.!?]+/)) {
-          const hasCue = LIBIDO_SKINSHIP_RE.test(cl) || BODY_STATE_SEX_RE.test(cl) || INTIMACY_EXPLICIT_POS_RE.test(cl);
-          if (!hasCue) continue;
+        for (const cl of intimacyClauses) {
+          const clSex = BODY_STATE_SEX_RE.test(cl) || INTIMACY_EXPLICIT_POS_RE.test(cl) || PENETRATIVE_VAGINAL_RE.test(cl);
+          const clPen = PENETRATIVE_VAGINAL_RE.test(cl);
+          const clSkin = LIBIDO_SKINSHIP_RE.test(cl);
+          if (!clSex && !clSkin) continue;
           const tHit = Boolean(targetMentionRe && targetMentionRe.test(cl));
           const tRecip = Boolean(targetRecipientRe && targetRecipientRe.test(cl));
-          const tWit = Boolean(targetWitnessRe && targetWitnessRe.test(cl));
+          const tNonPart = Boolean(targetNonPartRe && targetNonPartRe.test(cl));
           const oHit = Boolean(otherMentionRe && otherMentionRe.test(cl));
           const oRecip = Boolean(otherRecipientRe && otherRecipientRe.test(cl));
-          if (oRecip || (oHit && !tHit)) otherNpcCueSeen = true;
-          if ((tRecip || (tHit && !tWit && !oRecip)) && !(tWit && oRecip)) hasDirectTargetCue = true;
+          const oNonPart = Boolean(otherNonPartRe && otherNonPartRe.test(cl));
+          const sgHit = Boolean(sgMentionRe && sgMentionRe.test(cl));
+          const sgRecip = Boolean(sgRecipientRe && sgRecipientRe.test(cl));
+          const sgNonPart = Boolean(sgNonPartRe && sgNonPartRe.test(cl));
+          const oDirect = !oNonPart && (oRecip || (oHit && (!tHit || tNonPart)));
+          const sgDirect = !sgNonPart && (sgRecip || (sgHit && (!tHit || tNonPart)));
+          if (oDirect) otherNpcCueSeen = true;
+          if (clSex && oDirect) otherNpcSexCueSeen = true;
+          if (clSex && sgDirect) sameGenderOtherSexCueSeen = true;
+          if (clSex && !tNonPart && (tRecip || (tHit && !sgRecip && !(sgHit && !sgNonPart)))) {
+            hasDirectSexCue = true;
+            if (clPen) hasDirectPenCue = true;
+          }
+          if (clSkin && !tNonPart && (tRecip || (tHit && !oRecip))) {
+            hasDirectSkinCue = true;
+          }
         }
       }
-      const bystanderToOtherIntimacy = Boolean(!solo && !ownedZones.length && !hasDirectTargetCue && otherNpcCueSeen);
+      const hasNonPartMention = Boolean(targetNonPartRe && targetNonPartRe.test(combined));
+      const bystanderToOtherIntimacy = Boolean(!solo && !ownedZones.length && !hasDirectSexCue && !hasDirectSkinCue && otherNpcCueSeen);
+      const bystanderToOtherSex = Boolean(!solo && !ownedZones.length && !hasDirectSexCue && (sameGenderOtherSexCueSeen || (otherNpcSexCueSeen && (sameGenderCount >= 2 || hasNonPartMention)) || (sameGenderCount >= 2 && hasNonPartMention)));
       const prevActive = prev.excitement >= 30 || prev.climaxPending || prev.ejaculationPending || Boolean(prev.position);
       const sameSexExplicitClimax = gender === 'male' ? INTIMACY_MALE_CLIMAX_RE.test(sentencesMentioning(combined, targetTerms).join(' ') || combined) : INTIMACY_FEMALE_CLIMAX_RE.test(sentencesMentioning(combined, targetTerms).join(' ') || combined);
       const hasExplicitGenitalZone = ownedZones.some(z => INTIMACY_EXPLICIT_GENITAL_ZONES.has(z));
       const hasStimulatedZone = hasExplicitGenitalZone || (!isCooldown && ownedZones.length > 0 && INTIMACY_STIM_VERB_RE.test(combined));
+      const targetHasPenEvidence = PENETRATIVE_VAGINAL_RE.test(combined) && (
+        solo
+        || (sameGenderCount <= 1 && !bystanderToOtherIntimacy && !bystanderToOtherSex)
+        || hasDirectPenCue
+        || (hasDirectSexCue && PENETRATIVE_VAGINAL_RE.test(targetScope))
+        || ownedZones.some(z => z === 'vaginal_canal' || z === 'cervix' || z === 'clitoris_vulva')
+      );
+      const allowSceneIntimate = solo || sameGenderCount <= 1 || hasDirectSexCue || ownedZones.length > 0;
       const targetIntimate = !bystanderToOtherIntimacy
-        && (!otherOwnedOnly || PENETRATIVE_VAGINAL_RE.test(combined) || sameSexExplicitClimax)
+        && !bystanderToOtherSex
+        && (!otherOwnedOnly || targetHasPenEvidence || sameSexExplicitClimax)
         && !(isCooldown && !baseIntimate && !hasExplicitGenitalZone)
-        && (baseIntimate || hasStimulatedZone || (!isCooldown && !LIBIDO_DANGER_RE.test(combined) && prevActive && (INTIMACY_INTENSE_STIM_RE.test(combined) || INTIMACY_FEMALE_CLIMAX_RE.test(combined) || INTIMACY_MALE_CLIMAX_RE.test(combined))));
-      const targetTeasing = !bystanderToOtherIntimacy && !targetIntimate && !otherOwnedOnly && !isCooldown && (LIBIDO_SKINSHIP_RE.test(combined) || LIBIDO_APHRODISIAC_RE.test(combined));
+        && (
+          (baseIntimate && allowSceneIntimate)
+          || hasStimulatedZone
+          || (!isCooldown && !LIBIDO_DANGER_RE.test(combined) && prevActive && allowSceneIntimate && (INTIMACY_INTENSE_STIM_RE.test(combined) || INTIMACY_FEMALE_CLIMAX_RE.test(combined) || INTIMACY_MALE_CLIMAX_RE.test(combined)))
+        );
+      const targetTeasing = !bystanderToOtherIntimacy && !targetIntimate && !otherOwnedOnly && !isCooldown && (solo || sameGenderCount <= 1 || hasDirectSkinCue || LIBIDO_APHRODISIAC_RE.test(combined)) && (LIBIDO_SKINSHIP_RE.test(combined) || LIBIDO_APHRODISIAC_RE.test(combined));
       const targetCalm = !targetIntimate && !targetTeasing;
 
       // Update libido from scene context & cycle/abstinence with calm homeostasis.
@@ -6077,10 +6159,7 @@
 
       if (targetIntimate) {
         prev.calmStreak = 0;
-        const sameGenderCount = targets.filter(n => inferEntityGender(entities?.[entityKey(n)], combined, cards, '', solo) === gender).length;
-        const targetLines = sentencesMentioning(combined, targetTerms);
-        const targetScope = solo ? combined : (targetLines.length ? targetLines.join(' ') : ((gender && sameGenderCount <= 1) ? combined : ''));
-        const actScope = targetScope || combined;
+        const actScope = (solo || (gender && sameGenderCount <= 1)) ? (targetScope || combined) : targetScope;
         let ejacNow = false;
         const intense = INTIMACY_INTENSE_STIM_RE.test(actScope) || ((solo || (gender && sameGenderCount <= 1)) && INTIMACY_INTENSE_STIM_RE.test(combined));
         const sensCount = gender === 'male' ? prev.sessionEjaculationCount : prev.sessionClimaxCount;
@@ -6172,8 +6251,14 @@
         }
         prev.barrier = detectBarrier(combined, prev.barrier, body?.contraception, true, prev.position, prev.lastUpdatedTurn, turnIdx);
         prev.contraceptionReaction = evaluateContraceptionReaction(target, gender, prev.barrier, body, relGauge, lore, card);
-        const sexTxt = targets.length <= 2 ? combined : actScope;
-        if (PENETRATIVE_VAGINAL_RE.test(sexTxt) && !INTIMACY_NON_VAGINAL_POSITIONS.has(prev.position)) {
+        const multiSameGender = sameGenderCount >= 2;
+        const soleActiveSameGender = (hasDirectSexCue || ownedZones.some(z => INTIMACY_EXPLICIT_GENITAL_ZONES.has(z))) && !sameGenderOtherSexCueSeen;
+        const sexTxt = (solo || (!multiSameGender && targets.length <= 2))
+          ? combined
+          : (soleActiveSameGender
+            ? intimacyClauses.filter(cl => !sgMentionRe || !sgMentionRe.test(cl) || targetTermsLower.some(t => cl.toLowerCase().includes(t))).join(' ')
+            : targetScope);
+        if (sexTxt && PENETRATIVE_VAGINAL_RE.test(sexTxt) && !INTIMACY_NON_VAGINAL_POSITIONS.has(prev.position)) {
           const ejacSeen = ejacNow || INTIMACY_MALE_CLIMAX_RE.test(sexTxt) || SEX_INTERNAL_RE.test(sexTxt) || SEX_EXTERNAL_RE.test(sexTxt);
           const ejacType = !ejacSeen ? ''
             : (SEX_INTERNAL_RE.test(sexTxt) ? 'internal'
@@ -6186,10 +6271,10 @@
         }
         if (body && prev.barrier?.label) {
           body.contraception = prev.barrier.label;
-          if (gender === 'female' && body.cycle && PENETRATIVE_VAGINAL_RE.test(combined) && !INTIMACY_NON_VAGINAL_POSITIONS.has(prev.position)) {
+          if (gender === 'female' && body.cycle && sexTxt && PENETRATIVE_VAGINAL_RE.test(sexTxt) && !INTIMACY_NON_VAGINAL_POSITIONS.has(prev.position)) {
             const bState = prev.barrier.state;
             const riskBarrier = ['none', 'condom_failed', 'condom_slip_risk', 'withdrawal'].includes(bState);
-            const internalCum = /안에\s*쌌|속에\s*쌌|질내사정|came inside/i.test(combined);
+            const internalCum = /안에\s*쌌|속에\s*쌌|질내에?\s*(?:사정|쌌)|질내사정|came inside/i.test(sexTxt);
             if (riskBarrier || (internalCum && !['pill', 'iud', 'condom'].includes(bState))) {
               const bFactor = { none: 1, condom_failed: 1, condom_slip_risk: 0.7, withdrawal: 0.45, emergency_pill: 0.15, condom: 0.05, pill: 0.03, iud: 0.02 }[bState] ?? 0.85;
               const score = Number(body.cycle.riskWeight || 0.2) * bFactor * (internalCum ? 1.25 : 0.85);
