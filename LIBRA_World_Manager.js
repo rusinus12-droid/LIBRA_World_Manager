@@ -6,6 +6,7 @@
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
+//@allowed-ipc libra_hand_summary
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -48,7 +49,8 @@
         'libra_persona_linker',
         'libra_chat_journal',
         'libra_voice_director',
-        'libra_hypav3_linker'
+        'libra_hypav3_linker',
+        'libra_hand_summary'
     ]);
 
     // Centralized operational limits, z-layers, local provider defaults & compatibility patterns.
@@ -15867,6 +15869,12 @@
                 path: 'extensions/libra_hypav3_linker.js', icon: '🧠', category: 'utility', status: 'stable', recommended: false,
                 description: '기존 세션의 RisuAI HypaV3 모달 기억을 아카이브로 가져와 LIBRA 본체가 주입합니다. 추가로 쌓이는 HypaV3 기억도 이어서 동기화하며, 중복 주입 방지를 위해 프롬프트 템플릿의 장기기억(memory) 블록 제거가 필요합니다.',
                 capabilities: ['memory:read', 'prompt:read', 'prompt:archive', 'prompt:live', 'embedding', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.hand.summary', pluginName: 'libra_hand_summary', name: '손요약', version: '1.0.0', requiresCore: '4.0.0',
+                path: 'extensions/libra_hand_summary.js', icon: '📝', category: 'utility', status: 'stable', recommended: false,
+                description: '고른 턴 구간을 내 프롬프트대로 AI가 평서문 기억으로 쓰게 하고, 결과를 확인·수정한 뒤 채팅 로어북에 항상 활성으로 넣습니다. 턴 범위를 바꿔 기억을 다시 쓸 수도 있습니다.',
+                capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']
             }
         ]
     });

@@ -12704,6 +12704,213 @@ const test = async (name, fn) => {
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('136. 손요약 Hand Summary: own prompt → plain-prose draft, review/edit, turn-range rewrite, always-active chat lorebook', async () => {
+        const HAND = 'extensions/libra_hand_summary.js';
+        const host = configuredHost();
+        const story = [
+            ['종탑 광장 앞에서 서지훈과 에리스가 만났다.', '에리스가 촛불을 들어 보이며 "자정 전까지 종탑 문을 열어야 해"라고 말했다.'],
+            ['서지훈이 녹슨 열쇠를 꺼낸다.', '에리스는 열쇠 홈의 문양을 보고 숨을 삼켰다. "이건 종지기 조합의 표식이야."'],
+            ['둘은 종탑 계단을 오른다.', '계단 중턱에서 종소리가 울리고, 벽의 그림자가 움직였다.'],
+            ['서지훈이 에리스의 손을 잡는다.', '에리스는 손을 빼지 않고 작게 고맙다고 말했다.'],
+            ['꼭대기 문을 연다.', '문 너머에는 오래된 서고가 있었고, 먼지 쌓인 일지가 펼쳐져 있었다.'],
+            ['일지를 읽는다.', '일지에는 마지막 종지기가 자정에 사라졌다는 기록이 남아 있었다.']
+        ];
+        host.mockChar.chats[0].message = story.flatMap(([u, a], i) => [
+            { role: 'user', name: 'User', chatId: `hs-u-${i + 1}`, data: u },
+            { role: 'char', name: '에리스', chatId: `hs-a-${i + 1}`, data: a }
+        ]);
+        host.mockChar.chats[0].localLore = [{ key: '종탑', secondkey: '', comment: '사용자 로어', content: '종탑은 자정에 봉인된다.', mode: 'normal', insertorder: 50, alwaysActive: false, selective: false, id: 'user-lore-1' }];
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        host.install(HAND);
+        await waitFor(() => linkedIds(host).includes('libra.hand.summary'), 6000, 'hand summary linked');
+        const S = { scopeId: 'chat-main-01' };
+        const api = host.sandboxOf('libra_hand_summary').LIBRA_HandSummaryAPI;
+        assert.ok(api, 'LIBRA_HandSummaryAPI exposed');
+        assert.deepStrictEqual(host.permissionRequests.filter(r => r.by === 'libra_hand_summary').map(r => r.permission), ['db', 'dbWrite'], 'declares DB read + write (chat lorebook)');
+        const ours = () => plain(host.mockChar.chats[0].localLore).filter(e => String(e.id).startsWith('libra-hand-summary:'));
+        const setHs = async (patch, check) => {
+            await kernelOf(host).updateSettings('libra.hand.summary', patch);
+            await waitFor(check, 3000, `hand summary settings ${JSON.stringify(patch)}`);
+        };
+
+        // 1) Turns are read from LIBRA memory, with LIBRA's turn numbers
+        const turns = plain(await api.loadTurns(S));
+        assert.strictEqual(turns.source, 'libra');
+        assert.deepStrictEqual(turns.turns.map(t => t.turnIdx), [1, 2, 3, 4, 5, 6]);
+
+        // 2) The built-in prompt asks for prose; the request itself demands no format
+        const prompts = plain(await api.getPrompts());
+        assert.strictEqual(prompts.activeId, 'default');
+        assert.ok(prompts.presets[0].text.includes('평서문'), 'default prompt asks for plain prose');
+        const calls = [];
+        host.llmReply = (sys, body) => {
+            const usr = (body?.messages || []).filter(m => m?.role !== 'system').map(m => String(m?.content || '')).join('\n');
+            if (!usr.includes('[대화 원문 ·')) return null;
+            calls.push({ sys, usr });
+            if (usr.includes('[고칠 요청]')) return '에리스와 서지훈은 종탑 광장에서 만나 자정 전에 종탑 문을 열기로 했다. 서지훈이 꺼낸 열쇠에는 종지기 조합의 표식이 있었다.';
+            if (sys.includes('세 문장으로')) return '짧은 기억이다.';
+            return '<thinking>구간을 훑어본다</thinking>\n에리스와 서지훈은 종탑 광장에서 만나 자정 전에 종탑 문을 열기로 했다.\n\n서지훈이 녹슨 열쇠를 꺼냈다.';
+        };
+
+        // 3) AI draft for turns 1~3: reasoning dropped, prose kept, nothing written yet
+        assert.strictEqual(plain(await api.generate({ ...S, start: 3, end: 1 })).reason, 'bad_range');
+        assert.strictEqual(plain(await api.generate({ ...S, start: 40, end: 60 })).reason, 'no_turns');
+        const g1 = plain(await api.generate({ ...S, start: 1, end: 3 }));
+        assert.strictEqual(g1.ok, true, JSON.stringify(g1));
+        assert.strictEqual(g1.draft.text, '에리스와 서지훈은 종탑 광장에서 만나 자정 전에 종탑 문을 열기로 했다.\n\n서지훈이 녹슨 열쇠를 꺼냈다.');
+        assert.ok(calls[0].sys.includes('평서문') && calls[0].sys.includes('1~3턴'), '{{start}}~{{end}} filled into the user prompt');
+        assert.ok(calls[0].usr.includes('[1턴]') && calls[0].usr.includes('[3턴]') && !calls[0].usr.includes('[4턴]'), 'only the chosen turns are sent');
+        assert.ok(calls[0].usr.includes('에리스: 에리스가 촛불을 들어 보이며'), 'speaker names label the source');
+        assert.ok(!/json|yaml|markdown|마크다운/i.test(calls[0].usr), 'the request body asks for no structured format');
+        assert.strictEqual(ours().length, 0, 'a draft is not written to the lorebook');
+        assert.strictEqual(host.mockChar.chats[0].localLore.length, 1);
+
+        // 4) Edited by hand and saved → memory + always-active entry; the user's own lore is kept as is
+        const sv1 = plain(await api.saveDraft({ ...S, text: `${g1.draft.text} 에리스는 그 표식을 알아보았다.` }));
+        assert.strictEqual(sv1.ok, true, JSON.stringify(sv1));
+        assert.strictEqual(sv1.memory.edited, true, 'hand edit recorded');
+        assert.strictEqual(sv1.lore.ok, true, JSON.stringify(sv1.lore));
+        let lore = plain(host.mockChar.chats[0].localLore);
+        assert.deepStrictEqual(lore[0], { key: '종탑', secondkey: '', comment: '사용자 로어', content: '종탑은 자정에 봉인된다.', mode: 'normal', insertorder: 50, alwaysActive: false, selective: false, id: 'user-lore-1' });
+        assert.strictEqual(lore.length, 2);
+        assert.ok(lore[1].id.startsWith('libra-hand-summary:'));
+        assert.strictEqual(lore[1].alwaysActive, true);
+        assert.strictEqual(lore[1].mode, 'normal');
+        assert.strictEqual(lore[1].comment, '📝 손요약 · 1~3턴');
+        assert.strictEqual(lore[1].content, '[지난 이야기 · 1~3턴]\n에리스와 서지훈은 종탑 광장에서 만나 자정 전에 종탑 문을 열기로 했다.\n\n서지훈이 녹슨 열쇠를 꺼냈다. 에리스는 그 표식을 알아보았다.');
+        assert.strictEqual(host.mockChar.chats[0].message.length, 12, 'messages untouched by the lore write');
+
+        // 5) Turn range changed (1~3 → 1~4) and rewritten: fresh with a request, then revised per instruction
+        let st = plain(await api.getState(S));
+        const memA = st.memories[0].id;
+        const g2 = plain(await api.generate({ ...S, start: 1, end: 4, targetId: memA, extra: '손을 잡은 장면도 넣어 줘' }));
+        assert.ok(g2.ok && g2.draft.targetId === memA, JSON.stringify(g2));
+        assert.ok(calls[1].usr.includes('[4턴]') && calls[1].usr.includes('[추가 요청]\n손을 잡은 장면도 넣어 줘'));
+        const g3 = plain(await api.generate({ ...S, start: 1, end: 4, targetId: memA, mode: 'revise', baseText: g2.draft.text, extra: '열쇠의 표식을 꼭 넣어 줘' }));
+        assert.ok(g3.ok, JSON.stringify(g3));
+        assert.ok(calls[2].usr.includes(`[지금 기억]\n${g2.draft.text}`) && calls[2].usr.includes('[고칠 요청]\n열쇠의 표식을 꼭 넣어 줘'));
+        assert.ok(g3.draft.text.includes('종지기 조합의 표식'));
+        const sv2 = plain(await api.saveDraft(S));
+        assert.ok(sv2.ok && sv2.rewrote, JSON.stringify(sv2));
+        st = plain(await api.getState(S));
+        assert.deepStrictEqual(st.memories.map(m => [m.id, m.start, m.end, m.edited]), [[memA, 1, 4, false]], 'the same memory now covers 1~4');
+        assert.ok(ours()[0].content.startsWith('[지난 이야기 · 1~4턴]\n'));
+
+        // 6) Next stretch gets the previous memory; an overlapping hand-written draft replaces it on request
+        const g4 = plain(await api.generate({ ...S, start: 5, end: 6 }));
+        assert.ok(g4.ok);
+        assert.ok(calls[3].usr.includes('[바로 앞 기억 · 1~4턴]'), 'previous memory sent for continuity');
+        assert.ok(plain(await api.saveDraft(S)).ok);
+        const blank = plain(await api.createBlankDraft({ ...S, start: 5, end: 6 }));
+        assert.ok(blank.ok && blank.draft.text === '' && blank.draft.source === 'manual');
+        assert.strictEqual(plain(await api.saveDraft(S)).reason, 'empty', 'an empty memory is refused');
+        await api.updateDraft({ text: '서고에서 마지막 종지기가 자정에 사라졌다는 일지를 찾았다.' }, S);
+        const sv3 = plain(await api.saveDraft({ ...S, replaceOverlaps: true }));
+        assert.strictEqual(sv3.replaced, 1);
+        st = plain(await api.getState(S));
+        assert.deepStrictEqual(st.memories.map(m => [m.start, m.end, m.source]), [[1, 4, 'ai'], [5, 6, 'manual']]);
+        assert.deepStrictEqual(ours().map(e => [e.comment, e.insertorder, e.alwaysActive]), [['📝 손요약 · 1~4턴', 100, true], ['📝 손요약 · 5~6턴', 101, true]]);
+        const memB = st.memories[1].id;
+
+        // 7) Direct edits and the per-memory switch follow into the lorebook
+        const up = plain(await api.updateMemory(memB, { text: '서고의 일지에는 마지막 종지기가 자정에 사라졌다고 적혀 있었다.' }, S));
+        assert.ok(up.ok && up.changed && up.lore.ok, JSON.stringify(up));
+        assert.ok(ours()[1].content.endsWith('사라졌다고 적혀 있었다.'));
+        assert.ok(plain(await api.setMemoryEnabled(memB, false, S)).lore.ok);
+        assert.strictEqual(ours().length, 1, 'switched-off memory leaves the lorebook');
+        await api.setMemoryEnabled(memB, true, S);
+        assert.strictEqual(ours().length, 2);
+
+        // 8) Edited by hand in RisuAI's lorebook: noticed, taken back, always-active restored
+        const liveLore = host.mockChar.chats[0].localLore;
+        const li = liveLore.findIndex(e => e.id === `libra-hand-summary:${memA}`);
+        liveLore[li] = { ...liveLore[li], content: '[지난 이야기 · 1~4턴]\n로어북에서 직접 고친 기억이다.', alwaysActive: false };
+        const ins = plain(await api.inspectLore(S));
+        assert.deepStrictEqual([ins.edited.length, ins.alwaysOff, ins.inSync], [1, 1, false]);
+        const imp = plain(await api.importLoreEdits(S));
+        assert.strictEqual(imp.imported, 1, JSON.stringify(imp));
+        assert.strictEqual(plain(await api.getState(S)).memories[0].text, '로어북에서 직접 고친 기억이다.');
+        assert.ok(ours().every(e => e.alwaysActive === true), 'sync turns always-active back on');
+        assert.strictEqual(plain(await api.inspectLore(S)).inSync, true);
+
+        // 9) One combined entry, without the label line
+        await setHs({ loreLayout: 'combined', loreLabel: '' }, async () => plain(await api.buildLoreEntries(S)).length === 1);
+        assert.ok(plain(await api.syncLore(S)).ok);
+        st = plain(await api.getState(S));
+        assert.deepStrictEqual(ours().map(e => [e.id, e.content, e.alwaysActive]), [['libra-hand-summary:all', `${st.memories[0].text}\n\n${st.memories[1].text}`, true]]);
+        assert.strictEqual(host.mockChar.chats[0].localLore[0].id, 'user-lore-1');
+        await setHs({ loreLayout: 'each', loreLabel: '지난 이야기' }, async () => plain(await api.buildLoreEntries(S)).length === 2);
+
+        // 10) Write guards: denied DB write is reported, a streaming reply and another open chat are never written into
+        host.permissions.dbWrite = false;
+        const denied = plain(await api.updateMemory(memB, { text: '권한 없이 고친 기억이다.' }, S));
+        assert.ok(denied.ok && denied.lore.ok === false && denied.lore.reason === 'not_saved', JSON.stringify(denied));
+        assert.ok(!ours().some(e => e.content.includes('권한 없이')));
+        assert.ok(plain(await api.getState(S)).lore.lastError.includes('DB 쓰기 권한'));
+        host.permissions.dbWrite = true;
+        host.mockChar.chats[0].isStreaming = true;
+        assert.strictEqual(plain(await api.syncLore(S)).reason, 'streaming');
+        host.mockChar.chats[0].isStreaming = false;
+        assert.strictEqual(plain(await api.syncLore({ scopeId: 'chat-other' })).reason, 'chat_changed');
+        const resync = plain(await api.syncLore(S));
+        assert.ok(resync.ok && resync.count === 2, JSON.stringify(resync));
+        assert.ok(ours()[1].content.includes('권한 없이 고친 기억이다.'));
+        assert.strictEqual(plain(await api.getState(S)).lore.lastError, '');
+
+        // 11) Saved prompt presets with placeholders
+        const np = plain(await api.savePrompt({ name: '짧게', text: '{{char}}의 {{range}} 이야기를 세 문장으로 써라.' }));
+        assert.ok(np.ok && np.created);
+        await api.setActivePrompt(np.preset.id);
+        assert.strictEqual(plain(await api.getPrompts()).activeId, np.preset.id);
+        const g5 = plain(await api.generate({ ...S, start: 2, end: 2, promptId: np.preset.id }));
+        assert.ok(g5.ok && g5.draft.promptName === '짧게');
+        assert.strictEqual(calls[calls.length - 1].sys, '에리스의 2턴 이야기를 세 문장으로 써라.');
+        assert.strictEqual(plain(await api.deletePrompt('default')).ok, false, 'the built-in prompt stays');
+        await api.discardDraft(S);
+
+        // 12) Raw chat messages as the source, numbered like LIBRA
+        await setHs({ turnSource: 'chat' }, async () => plain(await api.loadTurns(S)).source === 'chat');
+        const ct = plain(await api.loadTurns(S));
+        assert.deepStrictEqual(ct.turns.map(t => t.turnIdx), [1, 2, 3, 4, 5, 6]);
+        assert.strictEqual(ct.turns[1].a, turns.turns[1].a);
+        await setHs({ turnSource: 'auto' }, async () => plain(await api.loadTurns(S)).source === 'libra');
+
+        // 13) The app: write a draft from a range, save it over the overlapping memory, check the lorebook tab
+        const opened = await kernelOf(host).openUiApp('libra.hand.summary', S);
+        assert.strictEqual(opened.ok, true, JSON.stringify(opened));
+        const overlay = host.plugins.get('libra_hand_summary').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        assert.ok(html().includes('턴 구간을 골라 기억 쓰기') && html().includes('data-ext-action="hs-generate"') && html().includes('⚙ 설정'));
+        const fake = (attr, action, data = {}, fields = null) => {
+            const form = fields ? { querySelectorAll: () => Object.entries(fields).map(([name, value]) => ({ type: typeof value === 'boolean' ? 'checkbox' : 'text', value, checked: value === true, getAttribute: k => (k === 'name' ? name : null) })) } : null;
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: sel => (sel === '[data-ext-form]' ? form : null) };
+            return { type: 'button', value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data, fields) => overlay.dispatch('click', { target: fake('data-ext-action', action, data, fields) });
+        await click('hs-generate', {}, { f_start: '5', f_end: '6', f_prompt: 'default', f_extra: '' });
+        st = plain(await api.getState(S));
+        assert.ok(st.draft && st.draft.start === 5 && st.draft.end === 6 && st.draft.promptId === 'default', JSON.stringify(st.draft));
+        assert.ok(html().includes('📝 초안 · 5~6턴') && html().includes('겹치는 기억 대신 저장') && html().includes('원문과 맞춰 보기 (2턴)'));
+        await click('hs-draft-save', { replace: '1' }, { f_text: 'UI에서 고친 5~6턴 기억이다.', f_dstart: '5', f_dend: '6', f_extra: '', f_dprompt: 'default' });
+        st = plain(await api.getState(S));
+        assert.ok(!st.draft);
+        assert.deepStrictEqual(st.memories.map(m => [m.start, m.end, m.text.slice(0, 10)]), [[1, 4, '로어북에서 직접 고'], [5, 6, 'UI에서 고친 5~']]);
+        assert.ok(ours()[1].content.endsWith('UI에서 고친 5~6턴 기억이다.'));
+        await overlay.dispatch('click', { target: fake('data-ext-tab', 'lore') });
+        assert.ok(html().includes('이 채팅의 로어북') && html().includes('채팅 로어북이 저장한 기억과 같습니다'), 'lore tab reports the lorebook in sync');
+
+        // 14) Clearing removes only our entries
+        const ca = plain(await api.clearAll(S));
+        assert.ok(ca.ok && ca.lore.ok, JSON.stringify(ca));
+        assert.deepStrictEqual(plain(host.mockChar.chats[0].localLore).map(e => e.id), ['user-lore-1']);
+        assert.strictEqual(plain(await api.getState(S)).memories.length, 0);
+
+        host.llmReply = null;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

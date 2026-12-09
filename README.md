@@ -84,6 +84,7 @@ LIBRA 본체의 장기기억(L0/L1/벡터) 위에서 **인물 · 서사 · 세�
 | 🪪 Persona Linker | `libra_persona_linker` | 1.1.3 | 사용 가능. 로어북과 장기기억으로 {{user}} 페르소나 생성 · 현재 채팅에 연결 · 동기화 |
 | 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.1.3 | 사용 가능. 채팅 스냅샷 보관 · 끝부분 턴이 잘리면 감지 · 한 번에 복구 |
 | 🎙️ Voice Director TTS | `libra_voice_director` | 1.3.3 | 사용 가능. 대사 · 속마음 · 서술 분리 · 화자 · 감정 정하기 · 인물별 목소리 TTS · 한 줄씩 듣기 |
+| 📝 손요약 | `libra_hand_summary` | 1.0.0 | 사용 가능. 고른 턴 구간을 내 프롬프트로 평서문 기억으로 쓰기 · 초안 확인 · 고치기 · 범위 바꿔 다시 쓰기 · 채팅 로어북에 항상 활성으로 넣기 |
 
 세 계층 확장은 본체의 턴 요약(L0 패킷)을 결정론적으로 읽어 상태를 만듭니다.
 AI 연결은 다음처럼 씁니다.
@@ -99,9 +100,16 @@ AI 연결은 다음처럼 씁니다.
 - 세 화면 모두 상단바 오른쪽 **⚙ 설정**에 동작(재구축 · 자가 진단 · 초기화), 확장 설정, 주입 미리보기를 모았습니다.
 - AI 분석이 도는 동안에는 화면 위쪽 **AI 분석** 패널이 무엇을 분석 중인지와 경과 시간을 실시간으로 보여 줍니다. 끝난 뒤 화면에 반영되지 않은 결과가 있으면 **↻ 결과 반영** 버튼이 나타납니다.
 
-나머지 일곱 확장도 모두 허브에서 여는 전용 화면이 있습니다.
+나머지 여덟 확장도 모두 허브에서 여는 전용 화면이 있습니다.
 - **AI 연결을 쓰지 않음**: Theme Studio · Output Guard · Chat Recovery Journal. 모델을 부르지 않고 바로 동작합니다.
-- **AI 연결을 씀** (`llm:aux`): OOC & @기억 도우미 · Input Writer · Persona Linker · Voice Director TTS.
+- **AI 연결을 씀** (`llm:aux`): OOC & @기억 도우미 · Input Writer · Persona Linker · Voice Director TTS · 손요약.
+
+**손요약**은 기억을 사람이 직접 고르고 확인해서 남기는 도구입니다.
+- 턴 구간(예: 21~40턴)과 프롬프트를 고르면 AI가 그 구간을 기억으로 씁니다. JSON · YAML · 마크다운 같은 형식을 요구하지 않으므로, 프롬프트에 쓴 대로 평서문 기억이 나옵니다.
+- 답은 바로 저장하지 않고 초안으로 먼저 보여 줍니다. 원문과 맞춰 보며 직접 고치거나, 고칠 점을 적고 **요청대로 고치기**로 AI에게 맡깁니다.
+- 저장한 기억은 범위를 바꿔 다시 쓸 수 있고, 겹치는 구간을 새 기억 하나로 바꿀 수도 있습니다. 프롬프트는 여러 벌 저장해 두고 골라 씁니다.
+- 저장한 기억은 이 채팅의 로어북에 **항상 활성** 항목으로 들어갑니다(기억마다 한 항목, 또는 모두 한 항목). 로어북의 다른 항목은 건드리지 않습니다. 저장하려면 RisuAI의 플러그인 DB 쓰기 권한이 필요합니다.
+- RisuAI 로어북 토큰 예산을 넘는 항목은 항상 활성이어도 빠집니다. 📖 로어북 탭에서 분량과 예산을 확인하세요.
 
 ## 확장 만들기
 
@@ -252,7 +260,7 @@ IPC 허용 목록 검사, 플러그인 DB 쓰기, GitHub 원본 파일 제공을
 - LibraLink 등록, 권한, 설정 왕복, 채팅 분기 저장소, 재연결
 - GitHub 설치 관리자, 처음 시작하기 전체 흐름, 허브 화면
 - 이식한 세 코어(Story Author · Entity Core · World Core)의 IPC 연결, 턴 추적, AI 연결 경로, 프롬프트 블록 주입, 전용 화면
-- 일곱 확장(Theme Studio · OOC 도우미 · Output Guard · Input Writer · Persona Linker · Chat Recovery Journal · Voice Director)의 동작
+- 여덟 확장(Theme Studio · OOC 도우미 · Output Guard · Input Writer · Persona Linker · Chat Recovery Journal · Voice Director · 손요약)의 동작
 - 외부 확장 연결 허용과 커스텀 레지스트리 설치
 - 확장 화면의 확인 단계(취소·Esc·확인)와 실행 중 중복 클릭 방지
 - 확장 설정 화면(⚙ 설정), Output Guard 교정 기록, Input Writer 채팅 보내기

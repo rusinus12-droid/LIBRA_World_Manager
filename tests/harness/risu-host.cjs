@@ -181,6 +181,7 @@ function createRisuHost(options = {}) {
         offline: false,
         permissions: { dbWrite: true },
         permissionRequests: [],
+        chatWrites: [],              // risuai.setChatToIndex calls: { by, ci, chi, granted }
         sentChats: [],               // risuai.sendChat calls: { by, text }
         mockAssets: new Map(),       // assetPath -> Uint8Array / data URL for risuai.readImage
         mockInlays: new Map(),       // inlayId -> { data, ext } for risuai.readInlay
@@ -318,6 +319,14 @@ function createRisuHost(options = {}) {
             getChatFromIndex: async (ci, chi) => (Number(ci) === 0 ? host.mockChar.chats[Number(chi)] || null : null),
             getCharacter: async () => host.mockChar,
             setCharacter: async () => true,
+            // RisuAI v3 replaces the whole chat and, without the dbWrite permission, skips the write without an error.
+            setChatToIndex: async (ci, chi, chat) => {
+                const granted = host.permissions.dbWrite !== false;
+                host.chatWrites.push({ by: pluginName, ci: Number(ci), chi: Number(chi), granted });
+                if (!granted || Number(ci) !== 0 || !host.mockChar.chats[Number(chi)]) return undefined;
+                host.mockChar.chats[Number(chi)] = structuredClone(chat);
+                return undefined;
+            },
             getDatabase: async (keys) => {
                 const all = { ...host.dbState, plugins: host.db.plugins.map(p => ({ ...p })) };
                 if (Array.isArray(keys)) return Object.fromEntries(keys.map(k => [k, all[k]]));
