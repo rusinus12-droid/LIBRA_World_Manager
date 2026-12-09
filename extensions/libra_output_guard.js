@@ -2,7 +2,7 @@
 //@display-name LIBRA Output Guard
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.2.1
+//@version 1.3.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_output_guard.js
 //@allowed-ipc libra_world_manager
 
@@ -1780,7 +1780,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.output.guard';
-  const PLUGIN_VERSION = '1.2.1';
+  const PLUGIN_VERSION = '1.3.0';
   const OG_CSS = `
     .og-wrap{display:flex;flex-direction:column;gap:12px}
     .og-area{width:100%;min-height:90px;padding:10px 12px;border-radius:11px;border:1px solid #2e3545;background:#0b0e15;color:#e8eaf0;font:inherit;font-size:13px;line-height:1.5;resize:vertical;outline:none}
@@ -1827,12 +1827,16 @@
     'reused sentence pattern': '같은 문장 되풀이',
     'tight reaction loop': '숨·눈·입술 반응 반복',
     'repetitive counting-habit cliche': '숫자 세기 버릇 반복',
+    'excessive ellipsis habit': '말줄임표 과다',
   };
   const COMMON_KO_LOAN_ABBREVS = new Set([
     'cm', 'mm', 'kg', 'km', 'ml', 'cc', 'px', 'ms', 'ok', 'vs', 'am', 'pm', 'no', 'ex', 'id', 'tv',
     'pc', 'dm', 'sns', 'sms', 'ai', 'rp', 'cg', 'hp', 'mp', 'bg', 'bgm', 'ost', 'mv', 'cf', 'url',
     'usb', 'led', 'atm', 'qr', 'pdf', 'gps', 'cctv', 'wifi', 'tmi', 'mbti', 'ptsd', 'adhd', 'asmr',
     'ooc', 'hud', 'npc', 'vip', 'ceo', 'pd', 'mc', 'dj',
+    'gb', 'mb', 'kb', 'tb', 'mg', 'hz', 'db', 'fps', 'bpm', 'iq', 'eq', 'dna', 'fbi', 'cia', 'icu',
+    'mri', 'ct', 'uv', 'diy', 'otp', 'pin', 'sim', 'vpn', 'lan', 'vr', 'ar', 'nfc', 'lcd', 'oled',
+    'sos', 'mvp', 'vvip', 'tpo', 'ocd', 'sfx', 'vfx', 'lv', 'exp', 'sp', 'etc', 'ps', 'ad', 'bc',
   ]);
   const CAPITALIZED_EN_PROSE_LEAKS = new Set([
     'Suddenly', 'Slowly', 'Quietly', 'Softly', 'Finally', 'Really', 'Never', 'Always', 'Still', 'Just',
@@ -1841,6 +1845,16 @@
     'Again', 'Almost', 'Already', 'Nothing', 'Something', 'Everything', 'Someone', 'Anyone', 'Everyone',
     'He', 'She', 'His', 'Her', 'They', 'Their', 'The', 'This', 'That', 'With', 'From', 'Into', 'Onto',
     'Through', 'Without',
+    'Anyway', 'Perhaps', 'Maybe', 'Besides', 'Meanwhile', 'Instead', 'Therefore', 'Otherwise', 'Indeed',
+    'Surely', 'Clearly', 'Honestly', 'Frankly', 'Simply', 'Barely', 'Hardly', 'Gently', 'Firmly', 'Quickly',
+    'Calmly', 'Coldly', 'Warmly', 'Deeply', 'Tightly', 'Lightly', 'Heavily', 'Carefully', 'Silently',
+    'Instantly', 'Immediately', 'Eventually', 'Gradually', 'Silence', 'Darkness', 'Though', 'While',
+    'Until', 'Unless', 'Whether', 'During', 'Between', 'Against', 'Toward', 'Towards', 'Around', 'Across',
+    'Behind', 'Beneath', 'Beyond', 'Above', 'Below', 'Enough', 'Rather', 'Quite', 'Nearly', 'Even', 'Only',
+    'Sometimes', 'Often', 'Seldom', 'Rarely', 'Well', 'Yes', 'No', 'Fine', 'Right', 'Sure', 'True', 'False',
+    'Wrong', 'Good', 'Bad', 'Great', 'Nice', 'Thanks', 'Look', 'Listen', 'Come', 'Now', 'Today', 'Tonight',
+    'Tomorrow', 'Yesterday', 'Whatever', 'Whenever', 'Wherever', 'Whoever', 'Somehow', 'Somewhere',
+    'Nobody', 'Nowhere', 'Everywhere', 'Anything', 'Anywhere', 'Impossible',
   ]);
   const GENERIC_NON_ENTITY_NAMES = new Set([
     '@persona', 'persona', 'user', 'char', 'assistant', 'system', 'narrator', 'world',
@@ -1887,6 +1901,18 @@
     }
     if (last < src.length) out += fn(src.slice(last));
     return out;
+  };
+
+  const isKoreanContext = (userText = '', recentAssistantTexts = []) => {
+    const clean = (raw) => stripAuxBlocks(String(raw || '')).replace(/<[^>]+>/g, ' ');
+    const uClean = clean(userText);
+    const uKo = (uClean.match(/[가-힣]/g) || []).length;
+    const uEn = (uClean.match(/[A-Za-z]/g) || []).length;
+    if (uKo >= 2 && uKo >= uEn * 0.4) return true;
+    const aJoined = (Array.isArray(recentAssistantTexts) ? recentAssistantTexts : []).slice(-2).map(clean).join(' ');
+    const aKo = (aJoined.match(/[가-힣]/g) || []).length;
+    const aEn = (aJoined.match(/[A-Za-z]/g) || []).length;
+    return aKo >= 15 && aKo >= aEn * 0.4;
   };
 
   const cleanEntityName = (raw = '') => {
@@ -2110,6 +2136,258 @@
     });
   };
 
+  const splitUnprotectedParts = (text = '') => {
+    const protectedRe = /(```[\s\S]*?```|`[^`\n]+`|<((?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar))\b[^>]*>[\s\S]*?<\/\2>|<thinking\b[^>]*>[\s\S]*?<\/thinking>|<thoughts?\b[^>]*>[\s\S]*?<\/thoughts?>|<reasoning\b[^>]*>[\s\S]*?<\/reasoning>|<lb-xnai\b[^>]*>[\s\S]*?<\/lb-xnai>|<ooc\b[^>]*>[\s\S]*?<\/ooc>|<[^>]+>|<[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[^<>]*)?$|\{\{[^}]+\}\}|https?:\/\/[^\s<>"'”’」』)\]}]+)/gi;
+    const src = String(text || '');
+    const parts = [];
+    let last = 0;
+    let m;
+    while ((m = protectedRe.exec(src)) !== null) {
+      if (m.index > last) parts.push({ protected: false, text: src.slice(last, m.index) });
+      parts.push({ protected: true, text: m[0] });
+      last = m.index + m[0].length;
+    }
+    if (last < src.length) parts.push({ protected: false, text: src.slice(last) });
+    return parts;
+  };
+
+  const detectExcessiveEllipses = (text = '') => {
+    const visible = stripAuxBlocks(text)
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`[^`\n]+`/g, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\{\{[^}]+\}\}/g, ' ')
+      .replace(/https?:\/\/\S+/gi, ' ');
+    const longRunRe = /\.{4,}|…{2,}|\.+…+[.…]*|…+\.+[.…]*|(?:…|\.{3})(?:[ \t]+(?:…|\.{3}))+/g;
+    const longRuns = (visible.match(longRunRe) || []).length;
+    const norm = visible.replace(longRunRe, '…');
+    const tokRe = /(?:…|\.{3})/g;
+    let total = 0;
+    let midClause = 0;
+    let m;
+    while ((m = tokRe.exec(norm)) !== null) {
+      total += 1;
+      const lineStart = norm.lastIndexOf('\n', m.index - 1) + 1;
+      const nlAfter = norm.indexOf('\n', m.index + m[0].length);
+      const lineEnd = nlAfter === -1 ? norm.length : nlAfter;
+      const left = norm.slice(lineStart, m.index);
+      const right = norm.slice(m.index + m[0].length, lineEnd);
+      if (/[가-힣A-Za-z0-9][ \t]*$/.test(left) && /^[ \t]*[가-힣A-Za-z0-9]/.test(right)) {
+        midClause += 1;
+      }
+    }
+    const excessive = longRuns >= 2 || total >= 6 || midClause >= 3;
+    return { total, longRuns, midClause, excessive };
+  };
+
+  const trimExcessiveEllipses = (text = '') => {
+    const src = String(text || '');
+    if (!src || isOocText(src)) return src;
+    const parts = splitUnprotectedParts(src).map((p) => {
+      if (p.protected) return p;
+      const seg = p.text
+        .replace(/\.+…+[.…]*|…+\.+[.…]*|…{2,}/g, '…')
+        .replace(/\.{4,}/g, '...')
+        .replace(/(…|\.{3})(?:[ \t]+(?:…|\.{3}))+/g, '$1');
+      return { protected: false, text: seg };
+    });
+
+    const tokens = [];
+    let paraId = 0;
+    let sentId = 0;
+    let hangulLen = 0;
+    const sentAdvanceRe = /(?<!\.)\.(?!\.)|[!?。！？]/;
+    const countNewlines = (s) => {
+      let c = 0;
+      for (let i = 0; i < s.length; i += 1) if (s.charCodeAt(i) === 10) c += 1;
+      return c;
+    };
+
+    for (let partIdx = 0; partIdx < parts.length; partIdx += 1) {
+      const part = parts[partIdx];
+      if (part.protected) {
+        const nl = countNewlines(part.text);
+        if (nl > 0) {
+          paraId += nl;
+          sentId = 0;
+        }
+        continue;
+      }
+      const seg = part.text;
+      hangulLen += (seg.match(/[가-힣]/g) || []).length;
+      const tokRe = /(?:…|\.{3})/g;
+      let prevEnd = 0;
+      let m;
+      while ((m = tokRe.exec(seg)) !== null) {
+        const gap = seg.slice(prevEnd, m.index);
+        if (gap.includes('\n')) {
+          paraId += countNewlines(gap);
+          sentId = 0;
+          const tail = gap.slice(gap.lastIndexOf('\n') + 1);
+          if (sentAdvanceRe.test(tail)) sentId += 1;
+        } else if (sentAdvanceRe.test(gap)) {
+          sentId += 1;
+        }
+        const start = m.index;
+        const end = start + m[0].length;
+        const lineStart = seg.lastIndexOf('\n', start - 1) + 1;
+        const nlAfter = seg.indexOf('\n', end);
+        const lineEnd = nlAfter === -1 ? seg.length : nlAfter;
+        let left = seg.slice(lineStart, start);
+        if (lineStart === 0 && partIdx > 0 && !/\n$/.test(parts[partIdx - 1].text)) {
+          const prevTxt = parts[partIdx - 1].text;
+          if (/^(?:\{\{|`)/.test(prevTxt)) left = `X${left}`;
+        }
+        const right = seg.slice(end, lineEnd);
+        const leftTrim = left.trim();
+        const rightTrim = right.trim();
+        let kind;
+        if ((/(?:["“「『'‘])[ \t]*$/.test(left) && /^[ \t]*[!?~]*["”」』'’]/.test(right))
+          || (!/[가-힣A-Za-z0-9]/.test(left) && !/[가-힣A-Za-z0-9]/.test(right))) {
+          kind = 'standalone';
+        } else if ((leftTrim === '' || /["“「『'‘(\[{.!?。！？]$/.test(leftTrim)) && /^[ \t]*[가-힣A-Za-z0-9]/.test(right)) {
+          kind = 'leading';
+        } else if (rightTrim === '' || /^[!?~]*["”」』'’)\]}]/.test(rightTrim) || /^[!?]/.test(rightTrim)) {
+          kind = 'trailing';
+        } else {
+          kind = 'mid';
+        }
+        tokens.push({
+          partIdx,
+          start,
+          end,
+          paraId,
+          sentKey: `${paraId}:${sentId}`,
+          kind,
+          stutter: false,
+        });
+        prevEnd = end;
+      }
+      const tailGap = seg.slice(prevEnd);
+      if (tailGap.includes('\n')) {
+        paraId += countNewlines(tailGap);
+        sentId = 0;
+        const tail = tailGap.slice(tailGap.lastIndexOf('\n') + 1);
+        if (sentAdvanceRe.test(tail)) sentId += 1;
+      } else if (sentAdvanceRe.test(tailGap)) {
+        sentId += 1;
+      }
+    }
+
+    if (!tokens.length) return parts.map(p => p.text).join('');
+
+    const midBySent = new Map();
+    for (const t of tokens) {
+      if (t.kind === 'mid') midBySent.set(t.sentKey, (midBySent.get(t.sentKey) || 0) + 1);
+    }
+    for (const t of tokens) {
+      if (t.kind === 'mid' && (midBySent.get(t.sentKey) || 0) >= 2) t.stutter = true;
+    }
+
+    const maxEllipses = Math.min(5, Math.max(3, Math.floor(hangulLen / 350) + 2));
+    const candidates = tokens.filter(t => !t.stutter);
+    const kept = new Set();
+    if (candidates.length <= maxEllipses) {
+      candidates.forEach(t => kept.add(t));
+    } else {
+      let used = 0;
+      const usedPara = new Set();
+      let keptLeading = 0;
+      let lastLeadingPara = -10;
+      let keptMid = 0;
+      for (const t of candidates) {
+        if (t.kind === 'standalone') {
+          kept.add(t);
+          used += 1;
+          usedPara.add(t.paraId);
+        }
+      }
+      for (const t of candidates) {
+        if (used >= maxEllipses) break;
+        if (t.kind === 'trailing' && !usedPara.has(t.paraId)) {
+          kept.add(t);
+          used += 1;
+          usedPara.add(t.paraId);
+        }
+      }
+      for (const t of candidates) {
+        if (used >= maxEllipses || keptLeading >= 2) break;
+        if (t.kind === 'leading' && !usedPara.has(t.paraId) && (t.paraId - lastLeadingPara) >= 2) {
+          kept.add(t);
+          used += 1;
+          keptLeading += 1;
+          lastLeadingPara = t.paraId;
+          usedPara.add(t.paraId);
+        }
+      }
+      for (let i = candidates.length - 1; i >= 0; i -= 1) {
+        if (used >= maxEllipses || keptMid >= 1) break;
+        const t = candidates[i];
+        if (t.kind === 'mid' && !usedPara.has(t.paraId)) {
+          kept.add(t);
+          used += 1;
+          keptMid += 1;
+          usedPara.add(t.paraId);
+        }
+      }
+    }
+
+    const dropByPart = new Map();
+    for (const t of tokens) {
+      if (kept.has(t)) continue;
+      if (!dropByPart.has(t.partIdx)) dropByPart.set(t.partIdx, []);
+      dropByPart.get(t.partIdx).push(t);
+    }
+
+    for (const [partIdx, list] of dropByPart.entries()) {
+      let seg = parts[partIdx].text;
+      list.sort((a, b) => b.start - a.start);
+      for (const t of list) {
+        let wsL = t.start;
+        while (wsL > 0 && (seg[wsL - 1] === ' ' || seg[wsL - 1] === '\t')) wsL -= 1;
+        let wsR = t.end;
+        while (wsR < seg.length && (seg[wsR] === ' ' || seg[wsR] === '\t')) wsR += 1;
+        const chBefore = wsL > 0 ? seg[wsL - 1] : '';
+        const chAfter = wsR < seg.length ? seg[wsR] : '';
+        if (t.kind === 'leading') {
+          const rep = /[.!?。！？]/.test(chBefore) ? ' ' : '';
+          seg = seg.slice(0, wsL) + rep + seg.slice(wsR);
+        } else if (t.kind === 'mid') {
+          const rep = /[,;:]/.test(chAfter) ? '' : ' ';
+          seg = seg.slice(0, wsL) + rep + seg.slice(wsR);
+        } else {
+          let rep = '';
+          if (!/^[!?]/.test(chAfter) && /[가-힣A-Za-z0-9]/.test(chBefore) && !/[.!?。！？]/.test(chBefore)) {
+            rep = '.';
+          }
+          seg = seg.slice(0, wsL) + rep + seg.slice(t.end);
+        }
+      }
+      parts[partIdx].text = seg;
+    }
+
+    return parts.map(p => p.text).join('');
+  };
+
+  const stripEnglishParentheticalGlosses = (text = '', opts = {}) => {
+    const src = String(text || '');
+    if (!src || isOocText(src) || !/[가-힣]/.test(src)) return src;
+    const visibleKo = (stripAuxBlocks(src).replace(/<[^>]+>/g, ' ').match(/[가-힣]/g) || []).length;
+    if (visibleKo < 10) return src;
+    const allowedWords = new Set(COMMON_KO_LOAN_ABBREVS);
+    for (const srcItem of [opts.userText || '', ...(Array.isArray(opts.allowedTerms) ? opts.allowedTerms : [])]) {
+      for (const w of String(srcItem).match(/[A-Za-z]{2,}/g) || []) allowedWords.add(w.toLowerCase());
+    }
+    return mapUnprotectedSegments(src, (seg) => {
+      if (!/[가-힣]/.test(seg) || !/[(\uFF08]/.test(seg)) return seg;
+      return seg.replace(/([가-힣])[ \t]*[\(（]([a-z][a-z0-9\s,'’\-]{1,42})[\)）]/g, (full, ko, inner) => {
+        const words = inner.match(/[a-z]{2,}/g) || [];
+        if (!words.length || words.every(w => allowedWords.has(w))) return full;
+        return ko;
+      });
+    });
+  };
+
   const detectForeignLanguageLeaks = (text = '', opts = {}) => {
     const visible = stripAuxBlocks(text)
       .replace(/```[\s\S]*?```/g, ' ')
@@ -2123,7 +2401,10 @@
       .replace(/https?:\/\/\S+/gi, ' ');
     const hangulCount = (visible.match(/[가-힣]/g) || []).length;
     const latinCount = (visible.match(/[A-Za-z]/g) || []).length;
-    if (hangulCount < 25 || hangulCount <= latinCount * 2) return [];
+    const userKo = (String(opts.userText || '').match(/[가-힣]/g) || []).length;
+    const hasKoreanRatio = hangulCount >= 15 && hangulCount >= latinCount * 0.15;
+    const hasUserKoreanCtx = hangulCount >= 8 && userKo >= 4;
+    if (!hasKoreanRatio && !hasUserKoreanCtx) return [];
     const hits = [];
     const pushHit = (tok) => {
       if (tok && !hits.includes(tok) && hits.length < 8) hits.push(tok);
@@ -2136,17 +2417,22 @@
     for (const src of [opts.userText || '', ...(Array.isArray(opts.allowedTerms) ? opts.allowedTerms : [])]) {
       for (const w of String(src).match(/[A-Za-z]{2,}/g) || []) allowedWords.add(w.toLowerCase());
     }
+    const phraseRe = /(?<![A-Za-z0-9_])[A-Z][a-z]*(?:'[a-z]+)?(?:[ \t]+[a-z]{1,20}(?:'[a-z]+)?)+(?![A-Za-z0-9_])/g;
+    while ((m = phraseRe.exec(visible)) !== null) {
+      const words = m[0].match(/[A-Za-z]{2,}/g) || [];
+      if (words.some(w => !allowedWords.has(w.toLowerCase()))) pushHit(m[0].trim().slice(0, 40));
+    }
+    const fusedCapRe = /(?<![A-Za-z0-9_])([A-Z][a-z]{2,})(?=(?:했다|한다|하다|하게|한|된|되다|됐다|스러운|스럽게|적인|적으로|해졌다|해지다))/g;
+    while ((m = fusedCapRe.exec(visible)) !== null) {
+      if (!allowedWords.has(m[1].toLowerCase())) pushHit(m[1]);
+    }
+    const capRe = /(?<![A-Za-z0-9_]|[A-Za-z0-9_]\.)[A-Z][a-z]+(?![A-Za-z0-9_]|\.[A-Za-z0-9_])/g;
+    while ((m = capRe.exec(visible)) !== null) {
+      if (CAPITALIZED_EN_PROSE_LEAKS.has(m[0]) && !allowedWords.has(m[0].toLowerCase())) pushHit(m[0]);
+    }
     const lowerRe = /(?<![A-Za-z0-9_.]\b|[A-Za-z0-9_])[a-z]{2,}(?![A-Za-z0-9_]|\.[A-Za-z0-9_])/g;
     while ((m = lowerRe.exec(visible)) !== null) {
       if (!allowedWords.has(m[0])) pushHit(m[0]);
-    }
-    const capRe = /(?<![A-Za-z0-9_]|[A-Za-z0-9_]\.)[A-Z][a-z]+(?![A-Za-z0-9_]|\.[A-Za-z0-9_])/g;
-    for (const line of visible.split(/\r?\n/)) {
-      if (!/[가-힣]/.test(line)) continue;
-      capRe.lastIndex = 0;
-      while ((m = capRe.exec(line)) !== null) {
-        if (CAPITALIZED_EN_PROSE_LEAKS.has(m[0]) && !allowedWords.has(m[0].toLowerCase())) pushHit(m[0]);
-      }
     }
     return hits;
   };
@@ -2209,6 +2495,8 @@
 
     let countingTurnHits = 0;
     let latestTurnCountingHits = 0;
+    let ellipsisTurnHits = 0;
+    let latestEllipsisExcessive = false;
     const allCountingSnippets = [];
     rawAi.forEach((raw, idx) => {
       const hits = detectCountingHabitCliches(raw);
@@ -2217,11 +2505,15 @@
         hits.forEach((h) => { if (!allCountingSnippets.includes(h) && allCountingSnippets.length < 2) allCountingSnippets.push(h); });
       }
       if (idx + 1 === rawAi.length) latestTurnCountingHits = hits.length;
+      const el = detectExcessiveEllipses(raw);
+      if (el.excessive || el.total >= 4) ellipsisTurnHits += 1;
+      if (idx + 1 === rawAi.length) latestEllipsisExcessive = el.excessive;
     });
     const countingCarryover = countingTurnHits >= 2 || latestTurnCountingHits >= 2;
+    const ellipsisCarryover = ellipsisTurnHits >= 2 || latestEllipsisExcessive;
 
     const cleaned = rawAi.map(raw => stripAuxBlocks(raw).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
-    if (cleaned.length < 2 && !countingCarryover) return { score: 0, prompt: '', flaggedCliches: [], bannedPhrases: [] };
+    if (cleaned.length < 2 && !countingCarryover && !ellipsisCarryover) return { score: 0, prompt: '', flaggedCliches: [], bannedPhrases: [] };
 
     const openings = cleaned.map((t) => {
       const words = t.split(/\s+/);
@@ -2255,16 +2547,19 @@
     if (repeatedSentences.length) flaggedCliches.push('reused sentence pattern');
     if (reactionLoop) flaggedCliches.push('tight reaction loop');
     if (countingCarryover) flaggedCliches.push('repetitive counting-habit cliche');
+    if (ellipsisCarryover) flaggedCliches.push('excessive ellipsis habit');
 
-    const score = Math.min(10, repeatedOpenings.length * 3 + repeatedSentences.length * 2 + (flaggedCliches.length > 2 ? 1 : 0) + (countingCarryover ? 4 : 0));
+    const score = Math.min(10, repeatedOpenings.length * 3 + repeatedSentences.length * 2 + (flaggedCliches.length > 2 ? 1 : 0) + (countingCarryover ? 4 : 0) + (ellipsisCarryover ? 4 : 0));
     if (score < 4) return { score, prompt: '', flaggedCliches, bannedPhrases: [] };
 
     const bannedPhrases = [...allCountingSnippets, ...repeatedOpenings, ...repeatedSentences].slice(0, 4);
     const variationHint = countingCarryover
       ? 'Break any prior-turn counting-habit carryover immediately: express tension or focus through varied posture, gaze, silence, or surroundings.'
-      : (repeatedOpenings.length
-        ? 'Vary sentence openings and let reactions manifest through different sensory channels or actions.'
-        : 'Break the current prose loop with a different sentence rhythm, reaction order, or descriptive focus.');
+      : (ellipsisCarryover
+        ? 'Stop overusing ellipses (... / ……) in dialogue and narration; write complete, clean sentences with at most 1-2 short ellipses only where genuinely needed.'
+        : (repeatedOpenings.length
+          ? 'Vary sentence openings and let reactions manifest through different sensory channels or actions.'
+          : 'Break the current prose loop with a different sentence rhythm, reaction order, or descriptive focus.'));
     const prompt = [
       '[Pattern Guard]',
       `expression_repetition: ${score}/10`,
@@ -2280,7 +2575,7 @@
     id: PLUGIN_ID,
     name: 'Output Guard',
     version: PLUGIN_VERSION,
-    description: 'AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 새어 나온 비밀 표시, 첫머리의 대사 되풀이를 고치고, 같은 표현이 반복되면 다음 응답 때 AI에게 알립니다. 외국어 섞임과 번역투는 기록만 합니다.',
+    description: 'AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 과도한 말줄임표(.....), 새어 나온 비밀 표시, 첫머리의 대사 되풀이, 영어 괄호 병기를 고치고, 한국어 출력 중 뜬금없는 영어 섞임과 반복·번역투를 막도록 AI에게 알립니다.',
     capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '페르소나·최근 채팅 문체 분석 조회' },
@@ -2292,9 +2587,11 @@
       { key: 'extraEntityNames', type: 'text', defaultValue: '', label: '조사를 고칠 이름 추가', description: 'Entity Core·기억에 없는 인물·지명·조직 이름을 쉼표로 나눠 적습니다.', placeholder: '예: 에리스, 서윤, 카엘, 아카데미', wide: true, section: '응답에서 고치는 것' },
       { key: 'stripDialogueShadow', type: 'boolean', defaultValue: true, label: '첫머리에서 되풀이한 내 대사 지우기', description: 'AI가 방금 내가 한 대사를 그대로 따라 적으며 시작하면 그 부분을 지웁니다.', section: '응답에서 고치는 것' },
       { key: 'redactSecretMarkup', type: 'boolean', defaultValue: true, label: '[[비밀]]·[[공개]] 표시 지우기', description: '응답에 새어 나온 표시를 지웁니다. [[비밀]]로 감싼 내용은 통째로 지웁니다.', section: '응답에서 고치는 것' },
+      { key: 'trimExcessiveEllipses', type: 'boolean', defaultValue: true, label: '과도한 말줄임표(.....) 줄이기', description: '4개 이상 이어진 점(.....·……)을 줄이고, 한 대사·응답에 너무 많이 반복되는 말줄임표를 자연스럽게 정리합니다. 심하면 다음 응답 때 AI에게도 줄이라고 알립니다.', section: '응답에서 고치는 것' },
       { key: 'repairNarrativeSpacing', type: 'boolean', defaultValue: true, label: '붙어 버린 한국어 띄어쓰기 보정', description: '마침표 뒤나 부정 보조용언("멈추지않았다" → "멈추지 않았다")처럼 붙은 공백을 보호 단어 손상 없이 다듬습니다.', section: '응답에서 고치는 것' },
+      { key: 'preventEnglishLeak', type: 'boolean', defaultValue: true, label: '한국어 출력 중 뜬금없는 영어 섞임 방지', description: '한국어 대화에서는 영어 단어·문장이 불쑥 끼어들지 않도록 매 턴 AI에게 알리고, 응답 속 불필요한 영어 괄호 병기("침묵(silence)" → "침묵")를 정리합니다.', section: 'AI에게 알리는 것' },
       { key: 'patternGuard', type: 'boolean', defaultValue: true, label: '같은 표현이 되풀이되면 AI에게 알리기', description: '최근 응답들의 첫머리나 문장이 겹치면 다음 응답 때 피하라고 알려 줍니다. AI를 따로 부르지 않습니다.', section: 'AI에게 알리는 것' },
-      { key: 'auditForeignLeaks', type: 'boolean', defaultValue: true, label: '한국어 문장에 섞인 한자·가나·영어 서술어 찾기', description: '고치지 않고 기록에만 남깁니다.', section: '기록만 하는 것' },
+      { key: 'auditForeignLeaks', type: 'boolean', defaultValue: true, label: '한국어 문장에 섞인 한자·가나·영어 서술어 찾기', description: '한국어 응답에 섞인 영어 단어·문장·한자·가나를 찾아 기록하고, 다음 응답 때 피하도록 알립니다.', section: '기록만 하는 것' },
       { key: 'auditDiagnosticFormula', type: 'boolean', defaultValue: true, label: '심리 진단처럼 쓴 번역투 찾기', description: '예: "그건 두려움을 감추는 방어기제였다". 고치지 않고 기록에만 남깁니다.', section: '기록만 하는 것' },
       { key: 'stripReasoningHeader', type: 'boolean', defaultValue: false, label: '응답 앞 추론 머리말 지우기', description: '"Thinking Process:" 같은 머리말 한 줄을 지웁니다. 사용 중인 RP 프리셋에서 이미 같은 후처리를 한다면 꺼 두세요.', section: '프리셋 자체 후처리가 없을 때만' },
       { key: 'fixCounterSpacing', type: 'boolean', defaultValue: false, label: '숫자와 단위 띄어쓰기 고치기', description: '예: "3 명" → "3명". 사용 중인 RP 프리셋에서 이미 같은 후처리를 한다면 꺼 두세요.', section: '프리셋 자체 후처리가 없을 때만' },
@@ -2490,6 +2787,13 @@
     const removedHead = (before, after) => (String(before).endsWith(String(after))
       ? [{ before: String(before).slice(0, String(before).length - String(after).length).trim().slice(0, 60), after: '' }]
       : []);
+    const ellipsisChanges = (before, after) => {
+      const b = detectExcessiveEllipses(before);
+      const a = detectExcessiveEllipses(after);
+      if (b.total > a.total) return [{ before: `말줄임표 ${b.total}회`, after: `${a.total}회로 정리` }];
+      if (b.longRuns > a.longRuns) return [{ before: `긴 말줄임표 ${b.longRuns}곳`, after: '... 정리' }];
+      return [];
+    };
 
     const sanitizeDetailed = (text, options = {}) => {
       const cfg = settings();
@@ -2512,6 +2816,12 @@
       }
       // What a [[비밀]] block held is not copied into the log.
       if (cfg.redactSecretMarkup !== false) step('secret', '[[비밀]]·[[공개]] 표시를 지움', redactVisibleSecretMarkup);
+      if (cfg.preventEnglishLeak !== false) {
+        step('en_gloss', '불필요한 영어 괄호 병기를 지움', t => stripEnglishParentheticalGlosses(t, { userText: options.userText || '', allowedTerms: entities }), wordChanges);
+      }
+      if (cfg.trimExcessiveEllipses !== false) {
+        step('ellipsis', '과도한 말줄임표를 정리함', trimExcessiveEllipses, ellipsisChanges);
+      }
       if (cfg.repairNarrativeSpacing !== false) {
         step('spacing', '붙어 버린 띄어쓰기를 보정함', t => repairKoreanNarrativeSpacing(t, entities), wordChanges);
       }
@@ -2552,9 +2862,10 @@
         const lastUser = [...msgs].reverse().find(m => String(m?.role || '').toLowerCase() === 'user');
         const userText = String(lastUser?.data ?? lastUser?.content ?? '');
         const entities = await gatherEntityNames(scopeId);
+        const rawEllipsis = detectExcessiveEllipses(content);
         const res = sanitizeDetailed(content, { userText, entityNames: entities });
         const auditRes = audit(res.text, { userText, allowedTerms: entities });
-        lastAuditByScope.set(scopeId, auditRes);
+        lastAuditByScope.set(scopeId, { ...auditRes, ellipsisOveruse: Boolean(rawEllipsis.excessive) });
         if (lastAuditByScope.size > 24) {
           const oldest = lastAuditByScope.keys().next().value;
           if (oldest !== undefined) lastAuditByScope.delete(oldest);
@@ -2578,7 +2889,7 @@
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA Output Guard',
-      subtitle: '응답의 이름 조사·비밀 표시를 고치고 반복과 번역투를 알려 줍니다',
+      subtitle: '응답의 이름 조사·과도한 말줄임표·비밀 표시를 고치고 영어 섞임·반복·번역투를 막습니다',
       settingsPage: true,
       icon: '🛡️',
       accent: '#49d29b',
@@ -2614,6 +2925,8 @@
 
         const quickGuards = [
           ['fixEntityParticles', '조사 교정', cfg.fixEntityParticles !== false],
+          ['trimExcessiveEllipses', '말줄임표 정리', cfg.trimExcessiveEllipses !== false],
+          ['preventEnglishLeak', '영어 섞임 방지', cfg.preventEnglishLeak !== false],
           ['stripDialogueShadow', '대사 되풀이 제거', cfg.stripDialogueShadow !== false],
           ['redactSecretMarkup', '비밀 표시 정리', cfg.redactSecretMarkup !== false],
           ['repairNarrativeSpacing', '띄어쓰기 보정', cfg.repairNarrativeSpacing !== false],
@@ -2731,6 +3044,10 @@
       buildPatternGuard,
       normalizeKoreanEntityParticles,
       repairKoreanNarrativeSpacing,
+      trimExcessiveEllipses,
+      detectExcessiveEllipses,
+      stripEnglishParentheticalGlosses,
+      isKoreanContext,
       detectForeignLanguageLeaks,
       detectNarratorDiagnosticFormula,
       stripLeadingDialogueShadow,
@@ -2765,20 +3082,62 @@
         const cfg = settings();
         if (cfg.enabled === false) return [];
         const scopeId = turnContext.scopeId || turnContext.scope?.scopeId || (await resolveScope({}));
-        await gatherEntityNames(scopeId, [], turnContext);
+        const entities = await gatherEntityNames(scopeId, [], turnContext);
         const parts = [];
+        const recentTexts = Array.isArray(turnContext?.recentAssistantTexts) ? turnContext.recentAssistantTexts : null;
+        const koreanCtx = isKoreanContext(turnContext.userText || '', recentTexts || []);
+
+        const proactiveLines = [];
+        if (cfg.preventEnglishLeak !== false && koreanCtx) {
+          proactiveLines.push('- 본문·대사·속마음은 자연스러운 한국어로만 작성하세요. 문장 중간에 뜬금없는 영어 단어·구·문장(부사·형용사·감탄사·괄호 영어 병기 포함)이나 한자·일본어를 섞지 마세요(작품 고유명사·일상 약어·시스템 태그 제외).');
+        }
+        if (cfg.trimExcessiveEllipses !== false) {
+          if (koreanCtx) {
+            proactiveLines.push('- 말줄임표(... / ……)는 4개 이상 점을 이어 쓰지 말고, 한 문장·대사 안에 여러 번 반복하지 마세요. 꼭 필요한 여운에만 응답 전체 1~2회 이내로 절제하세요.');
+          } else {
+            proactiveLines.push('- Avoid excessive ellipses (...); never write 4+ consecutive dots or repeat mid-sentence ellipses inside dialogue.');
+          }
+        }
+        if (proactiveLines.length) {
+          parts.push(`[Output Guard]\n${proactiveLines.join('\n')}`);
+        }
+
         if (cfg.patternGuard !== false) {
-          const msgs = Array.isArray(turnContext?.recentAssistantTexts)
-            ? turnContext.recentAssistantTexts.map(data => ({ role: 'char', data }))
+          const msgs = recentTexts
+            ? recentTexts.map(data => ({ role: 'char', data }))
             : await readLiveChatMessages();
           const pg = buildPatternGuard(msgs);
           if (pg.prompt) parts.push(pg.prompt);
         }
+
         const lastAudit = lastAuditByScope.get(scopeId) || null;
-        if (lastAudit && !lastAudit.ok) {
+        const latestHist = recentTexts && recentTexts.length ? String(recentTexts[recentTexts.length - 1] || '') : '';
+        const historyLeaks = !lastAudit && latestHist && (cfg.auditForeignLeaks !== false || cfg.preventEnglishLeak !== false)
+          ? detectForeignLanguageLeaks(latestHist, { userText: turnContext.userText || '', allowedTerms: entities })
+          : [];
+        const historyEllipsis = !lastAudit && latestHist && cfg.trimExcessiveEllipses !== false
+          ? detectExcessiveEllipses(latestHist).excessive
+          : false;
+        const activeForeignLeaks = lastAudit ? (lastAudit.foreignLeaks || []) : historyLeaks;
+        const activeEllipsisOveruse = lastAudit ? Boolean(lastAudit.ellipsisOveruse) : historyEllipsis;
+        const activeDiagnostics = lastAudit ? (lastAudit.diagnosticFormulas || []) : [];
+
+        if (activeForeignLeaks.length || activeEllipsisOveruse || activeDiagnostics.length) {
           const notes = [];
-          if (lastAudit.foreignLeaks.length) notes.push('Write strictly in natural Korean prose without stray CJK/Japanese characters.');
-          if (lastAudit.diagnosticFormulas.length) notes.push('Show subtext through action, gaze, and silence instead of diagnostic psycho-translation formulas.');
+          const enLeaks = activeForeignLeaks.filter(t => /[A-Za-z]/.test(t));
+          const cjkLeaks = activeForeignLeaks.filter(t => /[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]/.test(t));
+          if (enLeaks.length) {
+            notes.push(`직전 응답에 불필요한 영어(${enLeaks.slice(0, 4).join(', ')})가 섞였습니다. 이번 응답에서는 감정·부사·서술·대사를 예외 없이 자연스러운 한국어로만 쓰세요.`);
+          }
+          if (cjkLeaks.length) {
+            notes.push('Write strictly in natural Korean prose without stray CJK/Japanese characters.');
+          }
+          if (activeEllipsisOveruse) {
+            notes.push('직전 응답에 말줄임표(.....)가 과도했습니다. 이번 응답에서는 대사 중간에 말줄임표를 끊어 넣지 말고 완전한 문장으로 쓰세요.');
+          }
+          if (activeDiagnostics.length) {
+            notes.push('Show subtext through action, gaze, and silence instead of diagnostic psycho-translation formulas.');
+          }
           if (notes.length) parts.push(`[Style Caution]\n${notes.join(' ')}`);
         }
         if (!parts.length) return [];

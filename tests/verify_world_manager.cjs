@@ -13118,6 +13118,149 @@ const test = async (name, fn) => {
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('139. Output Guard v1.3.0: excessive ellipsis trimming & Korean-output English-leak prevention', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'og139-u1', data: '문을 열고 안을 살핀다.' },
+            { role: 'char', chatId: 'og139-a1', data: '세연이 잠시 뒤를 돌아보았다.' },
+        ];
+        await bootCore(host);
+        host.install(GUARD);
+        await waitFor(() => linkedIds(host).includes('libra.output.guard'), 6000, 'output guard linked');
+        const api = host.sandboxOf('libra_output_guard').LIBRA_OutputGuardAPI;
+
+        // 1) Excessive ellipses trimming on realistic multi-line stutter dialogue
+        const spamDialogue = [
+            '"......여기."',
+            '',
+            '그가 말했다. 일어나지 않고, 쪼그려 앉은 채로.',
+            '',
+            '"판자가...... 두 겹이에요. 이 안쪽이...... 예전에...... 연통 놓던 자리예요. 지금은...... 막혀 있고."',
+            '',
+            '"......거짓말."',
+            '',
+            '세희가 말했다. 목소리가 갈라져 나왔다.',
+            '',
+            '"거짓말이겠지. 우리가...... 뜯을까 봐."',
+            '',
+            '푸딩이 고개를 돌렸다.',
+            '',
+            '"......그럴 수도 있죠."',
+            '',
+            '그가 말했다. 그리고 일어섰다.',
+            '',
+            '"뜯어보세요. 어차피...... 제가...... 뭐라고 해도...... 안 믿으실 거잖아요."',
+            '',
+            '푸딩이 몸을 돌려 세연을 보았다.',
+            '',
+            '"......그런데, 세연 씨."',
+            '',
+            '"아침에...... 제가...... 뭐라고 했죠."',
+            '',
+            '"저녁까지...... 생각하라고...... 했어요. 아직...... 저녁은...... 아니지만."',
+            '',
+            '"벽을...... 뜯고 계실 줄은...... 생각 못 했네요. 그럴 힘이...... 남아 있을 줄은...... 더더욱."',
+            '',
+            '"대답...... 들려줄래요?"',
+        ].join('\n');
+
+        const spamStats = plain(api.detectExcessiveEllipses(spamDialogue));
+        assert.strictEqual(spamStats.excessive, true, `detects excessive ellipsis spam: ${JSON.stringify(spamStats)}`);
+        const trimmed = api.trimExcessiveEllipses(spamDialogue);
+        assert.ok(!/\.{4,}|…{2,}/.test(trimmed), `no 4+ dot or 2+ … runs remain:\n${trimmed}`);
+        const trimmedStats = plain(api.detectExcessiveEllipses(trimmed));
+        assert.ok(trimmedStats.total <= 3, `total ellipses reduced from ${spamStats.total} to <=3, got ${trimmedStats.total}:\n${trimmed}`);
+        assert.ok(trimmed.includes('"어차피 제가 뭐라고 해도 안 믿으실 거잖아요."') || trimmed.includes('어차피 제가 뭐라고 해도 안 믿으실 거잖아요.'), `mid-sentence stutter cleanly removed:\n${trimmed}`);
+        assert.ok(!trimmed.includes('" ') && !trimmed.includes('“ '), `leading quote spacing stays clean:\n${trimmed}`);
+
+        // Normal restrained ellipses untouched
+        const normalProse = '"음... 그럴지도."\n"알았어..."';
+        assert.strictEqual(api.trimExcessiveEllipses(normalProse), normalProse, 'normal occasional ellipses preserved');
+
+        // Standalone silence preserved (never emptied to "")
+        assert.strictEqual(api.trimExcessiveEllipses('"..."'), '"..."', 'standalone "..." preserved');
+        assert.strictEqual(api.trimExcessiveEllipses('"......"'), '"..."', 'standalone "......" normalized to "..."');
+
+        // Protected blocks & URLs untouched
+        const protectedSample = [
+            '<thinking>생각...... 중......</thinking>',
+            '<statusdata>note="......"</statusdata>',
+            '```js\nconst a = "......";\n```',
+            '참고 링크 https://example.com/a......b 그리고 본문......입니다.',
+        ].join('\n');
+        const protectedOut = api.trimExcessiveEllipses(protectedSample);
+        assert.ok(protectedOut.includes('<thinking>생각...... 중......</thinking>'), 'thinking block untouched');
+        assert.ok(protectedOut.includes('<statusdata>note="......"</statusdata>'), 'statusdata untouched');
+        assert.ok(protectedOut.includes('const a = "......";'), 'code block untouched');
+        assert.ok(protectedOut.includes('https://example.com/a......b'), 'URL untouched');
+        assert.ok(protectedOut.includes('본문...입니다.'), 'narrative outside protected blocks normalized');
+
+        // 2) Korean-output English-leak prevention
+        const glossInput = '그녀는 깊은 체념(resignation)과 어색한 침묵(awkward silence)을 삼켰다. 에리스(Eris)는 인공지능(AI)으로 거리(cm)를 쟀다.<statusdata>state(ok)</statusdata>';
+        const glossOut = api.stripEnglishParentheticalGlosses(glossInput, { allowedTerms: ['Eris'] });
+        assert.strictEqual(
+            glossOut,
+            '그녀는 깊은 체념과 어색한 침묵을 삼켰다. 에리스(Eris)는 인공지능(AI)으로 거리(cm)를 쟀다.<statusdata>state(ok)</statusdata>',
+            `strips English glosses while keeping proper nouns/acronyms/units/tags: ${glossOut}`,
+        );
+
+        const sentenceLeakHits = plain(api.detectForeignLanguageLeaks('세연이 잠시 멈춰 섰다. Suddenly he turned away without a word. 그녀는 숨을 삼켰다.'));
+        assert.ok(sentenceLeakHits.length >= 1, `catches full leaked English sentence in short Korean prose: ${JSON.stringify(sentenceLeakHits)}`);
+
+        const fusedLeakHits = plain(api.detectForeignLanguageLeaks('그의 표정은 Calm했다. 그녀도 Deliberate하게 움직였다. 세연은 창밖을 바라보며 조용히 숨을 내쉬었다.'));
+        assert.ok(fusedLeakHits.includes('Calm') && fusedLeakHits.includes('Deliberate'), `catches Korean-suffixed capitalized English: ${JSON.stringify(fusedLeakHits)}`);
+
+        const pureEnglishHits = plain(api.detectForeignLanguageLeaks('She opened the door slowly and stepped into the hallway.'));
+        assert.strictEqual(pureEnglishHits.length, 0, `pure English RP is not flagged: ${JSON.stringify(pureEnglishHits)}`);
+
+        // 3) Pattern Guard flags excessive ellipsis habit
+        const pgEllipsis = plain(api.buildPatternGuard([{ role: 'char', data: spamDialogue }]));
+        assert.ok(pgEllipsis.flaggedCliches.includes('excessive ellipsis habit') && pgEllipsis.score >= 4 && pgEllipsis.prompt.includes('[Pattern Guard]'), `Pattern Guard flags excessive ellipsis habit: ${JSON.stringify(pgEllipsis)}`);
+
+        // 4) afterRequest logs ellipsis fix and arms [Style Caution] on next turn + proactive [Output Guard]
+        const sanitizedSpam = await host.runAfterRequest(spamDialogue, 'model');
+        assert.ok(!/\.{4,}|…{2,}/.test(sanitizedSpam), 'afterRequest trims excessive ellipses');
+        const log139 = plain(await api.getAuditLog({ scopeId: 'chat-main-01' }));
+        assert.ok(log139.some(entry => (entry.fixes || []).some(f => f.kind === 'ellipsis')), 'ellipsis fix logged in audit-log');
+
+        const koContribs = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: 'chat-main-01',
+            userText: '문을 연다',
+            recentAssistantTexts: ['세연이 창문을 바라보았다.'],
+        }));
+        const koOg = koContribs.find(c => c.label === 'outputGuard')?.text || '';
+        assert.ok(koOg.includes('[Output Guard]') && koOg.includes('자연스러운 한국어로만') && koOg.includes('말줄임표'), `proactive Korean [Output Guard] injected:\n${koOg}`);
+        assert.ok(koOg.includes('[Style Caution]') && koOg.includes('말줄임표'), `ellipsis [Style Caution] injected after spam turn:\n${koOg}`);
+
+        // English-only turn must NOT receive Korean-only rule
+        const enContribs = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: 'chat-en-139',
+            userText: 'Open the door slowly and look inside.',
+            recentAssistantTexts: ['He stepped into the quiet room and closed the door behind him.'],
+        }));
+        const enOg = enContribs.find(c => c.label === 'outputGuard')?.text || '';
+        assert.ok(enOg.includes('[Output Guard]') && !enOg.includes('한국어로만'), `English-only turn skips Korean-only rule:\n${enOg}`);
+
+        // English leak in afterRequest triggers English-specific [Style Caution] on next turn
+        await host.runAfterRequest('세연이 멈췄다. Suddenly he stepped back without a word. 그녀는 숨을 삼켰다.', 'model');
+        const enLeakContribs = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: 'chat-main-01',
+            userText: '계속 말해 봐',
+            recentAssistantTexts: ['세연이 고개를 끄덕였다.'],
+        }));
+        const enLeakOg = enLeakContribs.find(c => c.label === 'outputGuard')?.text || '';
+        assert.ok(enLeakOg.includes('[Style Caution]') && enLeakOg.includes('불필요한 영어'), `English leak [Style Caution] injected:\n${enLeakOg}`);
+
+        // 5) UI renders new quick-guard chips
+        await kernelOf(host).openUiApp('libra.output.guard', { scopeId: 'chat-main-01' });
+        const overlay = host.plugins.get('libra_output_guard').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('말줄임표 정리') && overlay.innerHTML.includes('영어 섞임 방지'), 'UI renders new quick-guard chips');
+
+        host.unload('libra_output_guard');
+        await waitFor(() => !host.replacers.some(r => r.plugin === 'libra_output_guard'), 2000, 'afterRequest replacer unregistered');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);
