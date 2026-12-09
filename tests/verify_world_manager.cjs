@@ -12383,6 +12383,80 @@ const test = async (name, fn) => {
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('135. Ollama local embedding auto-populates http://localhost:11434/api/embed and normalizes chat/v1 URLs', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const origNativeFetch = host.sandboxOf(CORE_NAME).risuai.nativeFetch;
+        const ollamaEmbedCalls = [];
+        host.sandboxOf(CORE_NAME).risuai.nativeFetch = async (url, init = {}) => {
+            if (String(url).includes('/api/embed')) {
+                ollamaEmbedCalls.push({ url: String(url), init });
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => 'application/json' },
+                    json: async () => ({ embeddings: [[0.11, 0.22, 0.33, 0.44]] }),
+                    text: async () => JSON.stringify({ embeddings: [[0.11, 0.22, 0.33, 0.44]] })
+                };
+            }
+            return origNativeFetch(url, init);
+        };
+
+        // 1) normalizeCoreConfig auto-fills http://localhost:11434/api/embed when provider is ollama and url is empty
+        await L.Config.update({ embed: { provider: 'ollama', url: '', model: 'qwen3-embedding:8b', key: '' } });
+        assert.strictEqual(L.Config.get().embed.url, 'http://localhost:11434/api/embed', 'empty ollama embed url defaults to http://localhost:11434/api/embed');
+
+        // Custom ollama embed url is preserved
+        await L.Config.update({ embed: { provider: 'ollama', url: 'http://192.168.0.5:11434/api/embed', model: 'qwen3-embedding:8b', key: '' } });
+        assert.strictEqual(L.Config.get().embed.url, 'http://192.168.0.5:11434/api/embed', 'custom ollama embed url preserved');
+
+        // 2) LibraGUI embed tab auto-fills http://localhost:11434/api/embed when switching to ollama and clears it when switching away
+        await L.Config.update({ embed: { provider: 'openai', url: 'http://localhost:11434/v1/chat/completions', model: 'qwen3-embedding:8b', key: '' } });
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'embed' });
+        const root = gui._root();
+        const bindSet = async (bind, value, type = 'text', rerender = '1') => {
+            const el = {
+                getAttribute: (k) => (k === 'data-bind' ? bind : (k === 'data-rerender' ? rerender : null)),
+                value,
+                checked: Boolean(value),
+                type,
+                parentNode: root
+            };
+            await root.dispatch('change', { target: el });
+        };
+
+        await bindSet('embed.provider', 'ollama');
+        await tick(5);
+        assert.ok(root.innerHTML.includes('value="http://localhost:11434/api/embed"'), 'GUI input auto-fills http://localhost:11434/api/embed when Ollama is selected');
+        assert.ok(root.innerHTML.includes('placeholder="nomic-embed-text"'), 'GUI model placeholder switches to nomic-embed-text');
+
+        await gui._act('save', { section: 'embed' });
+        assert.strictEqual(L.Config.get().embed.provider, 'ollama');
+        assert.strictEqual(L.Config.get().embed.url, 'http://localhost:11434/api/embed');
+
+        // Connection test with auto-filled URL hits http://localhost:11434/api/embed
+        await gui._act('test-embed', { profile: 'embed' });
+        assert.ok(root.innerHTML.includes('연결 성공') && root.innerHTML.includes('4차원'), 'GUI test-embed succeeds with 4-dim vector');
+        assert.strictEqual(ollamaEmbedCalls[0]?.url, 'http://localhost:11434/api/embed');
+
+        // Switching away from ollama clears the auto-filled localhost ollama endpoint
+        await bindSet('embed.provider', 'openai');
+        await tick(5);
+        assert.ok(!root.innerHTML.includes('value="http://localhost:11434/api/embed"'), 'switching provider away from ollama clears auto-filled ollama embed URL');
+        gui.close();
+
+        // 3) Defensive URL normalization in OllamaCloudProvider.getEmbedding strips /v1/chat/completions and /v1
+        const countBefore = ollamaEmbedCalls.length;
+        await L.Config.update({ embed: { provider: 'ollama', url: 'http://localhost:11434/v1/chat/completions', model: 'qwen3-embedding:8b', key: '' } });
+        const testRes = plain(await L.Embedding.test());
+        assert.strictEqual(testRes.ok, true);
+        assert.strictEqual(testRes.dims, 4);
+        assert.strictEqual(ollamaEmbedCalls[countBefore]?.url, 'http://localhost:11434/api/embed', 'chat/completions suffix normalized to /api/embed');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

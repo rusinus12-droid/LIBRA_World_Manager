@@ -82,6 +82,7 @@
         ollama: Object.freeze({
             baseUrl: 'http://127.0.0.1:11434',
             placeholderUrl: 'http://localhost:11434',
+            embedUrl: 'http://localhost:11434/api/embed',
             modelsPath: '/api/tags',
             modelsUrl: 'http://127.0.0.1:11434/api/tags',
             defaultEmbedModel: 'nomic-embed-text'
@@ -1967,13 +1968,20 @@
                 enabled: src.auxLlm?.enabled === true
             },
             llmRouting: normalizeLlmRouting(src.llmRouting),
-            embed: {
-                provider: String(src.embed?.provider ?? base.embed.provider).trim() || 'openai',
-                url: String(src.embed?.url ?? '').trim(),
-                key: String(src.embed?.key ?? '').trim(),
-                model: String(src.embed?.model ?? base.embed.model).trim(),
-                timeout: clampNumber(src.embed?.timeout, 1000, 600000, base.embed.timeout)
-            },
+            embed: (() => {
+                const provider = String(src.embed?.provider ?? base.embed.provider).trim() || 'openai';
+                const rawUrl = String(src.embed?.url ?? '').trim();
+                const url = !rawUrl && canonicalProvider(provider) === 'ollama'
+                    ? LOCAL_PROVIDER_DEFAULTS.ollama.embedUrl
+                    : rawUrl;
+                return {
+                    provider,
+                    url,
+                    key: String(src.embed?.key ?? '').trim(),
+                    model: String(src.embed?.model ?? base.embed.model).trim(),
+                    timeout: clampNumber(src.embed?.timeout, 1000, 600000, base.embed.timeout)
+                };
+            })(),
             memory: {
                 enabled: memory.enabled !== false,
                 recallBudgetChars: clampNumber(memory.recallBudgetChars, 800, 100000, base.memory.recallBudgetChars),
@@ -3940,7 +3948,9 @@
         if (normalizedProvider === 'openai') return 'https://api.openai.com';
         if (normalizedProvider === 'openrouter') return 'https://openrouter.ai/api';
         if (normalizedProvider === 'ollama_cloud' && mode === 'llm') return 'https://ollama.com/v1/chat/completions';
-        if (normalizedProvider === 'ollama') return LOCAL_PROVIDER_DEFAULTS.ollama.baseUrl;
+        if (normalizedProvider === 'ollama') {
+            return mode === 'embed' ? LOCAL_PROVIDER_DEFAULTS.ollama.embedUrl : LOCAL_PROVIDER_DEFAULTS.ollama.baseUrl;
+        }
         if (normalizedProvider === 'lmstudio') return LOCAL_PROVIDER_DEFAULTS.lmstudio.baseUrl;
         if (normalizedProvider === 'nanogpt') return 'https://nano-gpt.com/api';
         if (normalizedProvider === 'copilot' && mode === 'llm') return 'https://api.githubcopilot.com';
@@ -4542,12 +4552,13 @@
         }
 
         async getEmbedding(config, text) {
-            const baseUrl = resolveProviderBaseUrl(config?.embed?.provider || 'ollama', config?.embed?.url, 'embed') || LOCAL_PROVIDER_DEFAULTS.ollama.baseUrl;
+            const baseUrl = resolveProviderBaseUrl(config?.embed?.provider || 'ollama', config?.embed?.url, 'embed') || LOCAL_PROVIDER_DEFAULTS.ollama.embedUrl;
             const headers = { 'Content-Type': 'application/json' };
             if (String(config?.embed?.key || '').trim() && !isProbablyLocalNetworkUrl(baseUrl)) {
                 headers.Authorization = `Bearer ${String(config.embed.key).trim()}`;
             }
-            const embedUrl = joinProviderEndpoint(baseUrl.replace(/\/api\/(?:embeddings|embed|chat|generate)$/i, ''), '/api/embed');
+            const normalizedOllamaBase = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/(?:v1\/(?:chat\/completions|embeddings|models)|v1|api\/(?:embeddings|embed|chat|generate))$/i, '');
+            const embedUrl = joinProviderEndpoint(normalizedOllamaBase, '/api/embed');
             try {
                 const data = await this._fetch(embedUrl, headers, {
                     model: String(config?.embed?.model || '').trim() || LOCAL_PROVIDER_DEFAULTS.ollama.defaultEmbedModel,
@@ -4557,7 +4568,7 @@
                 if (Array.isArray(data?.embedding)) return data.embedding;
             } catch (err) {
                 if (Number(err?.status) === 404) {
-                    const legacyUrl = joinProviderEndpoint(baseUrl.replace(/\/api\/(?:embeddings|embed|chat|generate)$/i, ''), '/api/embeddings');
+                    const legacyUrl = joinProviderEndpoint(normalizedOllamaBase, '/api/embeddings');
                     const legacy = await this._fetch(legacyUrl, headers, {
                         model: String(config?.embed?.model || '').trim() || 'nomic-embed-text',
                         prompt: text
@@ -5715,7 +5726,7 @@
         { id: 'nanogpt', label: 'NanoGPT', llm: true, embed: false, placeholder: 'https://nano-gpt.com/api/v1' },
         { id: 'vertex', label: 'Google Vertex AI', llm: true, embed: true, placeholder: '' },
         { id: 'copilot', label: 'GitHub Copilot', llm: true, embed: false, placeholder: '' },
-        { id: 'ollama', label: 'Ollama (로컬)', llm: true, embed: true, keyless: true, placeholder: LOCAL_PROVIDER_DEFAULTS.ollama.placeholderUrl },
+        { id: 'ollama', label: 'Ollama (로컬)', llm: true, embed: true, keyless: true, placeholder: LOCAL_PROVIDER_DEFAULTS.ollama.placeholderUrl, embedPlaceholder: LOCAL_PROVIDER_DEFAULTS.ollama.embedUrl },
         { id: 'ollama_cloud', label: 'Ollama Cloud', llm: true, embed: false, placeholder: 'https://ollama.com' },
         { id: 'lmstudio', label: 'LM Studio (로컬)', llm: true, embed: true, keyless: true, placeholder: LOCAL_PROVIDER_DEFAULTS.lmstudio.placeholderUrl },
         { id: 'voyageai', label: 'Voyage AI', llm: false, embed: true, placeholder: 'https://api.voyageai.com/v1' },
@@ -19543,13 +19554,16 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const prof = state.form.embed || {};
             const info = providerInfo(prof.provider);
             const keyless = Boolean(info?.keyless) || providerAllowsEmptyKey(canonicalProvider(prof.provider));
+            const modelPlaceholder = canonicalProvider(prof.provider) === 'ollama'
+                ? LOCAL_PROVIDER_DEFAULTS.ollama.defaultEmbedModel
+                : 'text-embedding-3-small';
             return `
                 <div class="lb-form">
                     <div class="lb-row">
                         ${fieldSelect('embed.provider', '제공자', AIConnection.catalog('embed').map(p => ({ value: p.id, label: p.label })))}
-                        ${fieldText('embed.model', '모델', { placeholder: 'text-embedding-3-small' })}
+                        ${fieldText('embed.model', '모델', { placeholder: modelPlaceholder })}
                     </div>
-                    ${fieldText('embed.url', '엔드포인트 URL', { placeholder: info?.placeholder || '비워두면 기본 주소' })}
+                    ${fieldText('embed.url', '엔드포인트 URL', { placeholder: info?.embedPlaceholder || info?.placeholder || '비워두면 기본 주소' })}
                     ${keyless ? '' : fieldText('embed.key', 'API 키', { secret: true, placeholder: 'sk-…' })}
                     ${fieldText('embed.timeout', '타임아웃 (ms)', { type: 'number', min: 1000, step: 1000 })}
                     <div class="lb-actions">${btn('연결 테스트', 'test-embed', { profile: 'embed' })}</div>
@@ -21382,7 +21396,20 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             if (!el || !root?.contains?.(el)) return;
             const path = el.getAttribute?.('data-bind');
             if (path) {
-                setPath(state.form, path, readInputValue(el));
+                const prevVal = getPath(state.form, path);
+                const nextVal = readInputValue(el);
+                setPath(state.form, path, nextVal);
+                if (path === 'embed.provider') {
+                    const prevProv = canonicalProvider(prevVal);
+                    const nextProv = canonicalProvider(nextVal);
+                    if (prevProv !== 'ollama' && nextProv === 'ollama') {
+                        setPath(state.form, 'embed.url', LOCAL_PROVIDER_DEFAULTS.ollama.embedUrl);
+                    } else if (prevProv === 'ollama' && nextProv !== 'ollama') {
+                        if (String(getPath(state.form, 'embed.url') || '').trim() === LOCAL_PROVIDER_DEFAULTS.ollama.embedUrl) {
+                            setPath(state.form, 'embed.url', '');
+                        }
+                    }
+                }
                 return;
             }
             const routeExt = el.getAttribute?.('data-route-ext');
