@@ -70,7 +70,11 @@
         extensionPromptBudgetTokens: 20000,
         minStaticLoreChars: 4000,
         extWatermarkCap: 2000,
-        bulkCatchupThreshold: 10
+        bulkCatchupThreshold: 10,
+        yumiMetadataWaitAttempts: 12,
+        yumiMetadataWaitIntervalMs: 350,
+        yumiPendingRetryDelayMs: 2500,
+        yumiPendingMaxRetries: 2
     });
     const Z_LAYERS = Object.freeze({
         dockBar: 9940,
@@ -1903,6 +1907,7 @@
             postIsolateSceneEntities: true,
             postReconcileFooter: true,
             leaveCompatMode: 'auto',
+            yumiCompatMode: false,
             storyAnchorDate: '',
             storyCalendar: '',
             oocAutoSilence: true,
@@ -2026,6 +2031,7 @@
                 postIsolateSceneEntities: memory.postIsolateSceneEntities !== false,
                 postReconcileFooter: memory.postReconcileFooter !== false,
                 leaveCompatMode: ['auto', 'wm', 'off'].includes(String(memory.leaveCompatMode || '').trim()) ? String(memory.leaveCompatMode).trim() : base.memory.leaveCompatMode,
+                yumiCompatMode: memory.yumiCompatMode === true,
                 storyAnchorDate: String(memory.storyAnchorDate || '').trim().slice(0, 32),
                 storyCalendar: String(memory.storyCalendar || '').trim().slice(0, 200),
                 oocAutoSilence: memory.oocAutoSilence !== false,
@@ -5993,6 +5999,651 @@
 
 
     // ══════════════════════════════════════════════════════════════
+    // [CORE] CompatibilityLayer — isolated source & external-preset compatibility adapters (Yumi Translator · Leave WM)
+    // ══════════════════════════════════════════════════════════════
+    const CompatibilityLayer = (() => {
+        const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        const B64_LUT = (() => {
+            const lut = new Uint8Array(128).fill(255);
+            for (let i = 0; i < B64_CHARS.length; i += 1) lut[B64_CHARS.charCodeAt(i)] = i;
+            return lut;
+        })();
+
+        const readMessageRawText = (msg) => {
+            if (!msg) return '';
+            if (typeof msg === 'string') return msg;
+            if (typeof msg.data === 'string') return msg.data;
+            if (typeof msg.content === 'string') return msg.content;
+            if (Array.isArray(msg.content)) {
+                return msg.content.map((p) => (typeof p === 'string' ? p : String(p?.text || p?.content || ''))).filter(Boolean).join('\n');
+            }
+            return String(msg.text || '');
+        };
+
+        const decodeBase64Bytes = (str) => {
+            const clean = String(str || '').replace(/\s+/g, '');
+            if (!clean) return new Uint8Array(0);
+            if (typeof atob === 'function') {
+                try {
+                    const bin = atob(clean);
+                    const out = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i) & 0xff;
+                    return out;
+                } catch (_) {}
+            }
+            const s = clean.replace(/=+$/, '');
+            const out = new Uint8Array((s.length * 3) >> 2);
+            let p = 0;
+            for (let i = 0; i < s.length; i += 4) {
+                const c0 = B64_LUT[s.charCodeAt(i)] ?? 0;
+                const c1 = B64_LUT[s.charCodeAt(i + 1)] ?? 0;
+                const c2 = i + 2 < s.length ? (B64_LUT[s.charCodeAt(i + 2)] ?? 0) : 0;
+                const c3 = i + 3 < s.length ? (B64_LUT[s.charCodeAt(i + 3)] ?? 0) : 0;
+                out[p++] = (c0 << 2) | (c1 >> 4);
+                if (i + 2 < s.length) out[p++] = ((c1 & 15) << 4) | (c2 >> 2);
+                if (i + 3 < s.length) out[p++] = ((c2 & 3) << 6) | c3;
+            }
+            return out.subarray(0, p);
+        };
+
+        const yumi = (() => {
+            const SCRIPTSTATE_PREFIX = '$__yumi_tr.';
+            const SCRIPTSTATE_BARE_PREFIX = '__yumi_tr.';
+            const MARKER_PREFIX = 'yumi-tr:v1:';
+            const MARKER_ID_RE = /^[A-Za-z0-9_-]+$/;
+            const START_RE = /<!--\s*yumi-tr:v1:([A-Za-z0-9_-]+):start\s*-->/g;
+            const TAG_RE = /<!--\s*yumi-tr:v1:([A-Za-z0-9_-]+):(start|end)\s*-->/g;
+            const BARE_RE = /yumi-tr:v1:([A-Za-z0-9_-]+):(start|end)/g;
+            const BARE_SINGLE_RE = /yumi-tr:v1:([A-Za-z0-9_-]+):(start|end)/;
+            const ANY_COMMENT_RE = /<!--\s*yumi-tr\s*:[\s\S]*?-->/g;
+            const MAX_DECODE_CACHE = 500;
+            const decodeCache = new Map();
+
+            const isEnabled = (cfg = CORE_CONFIG) => cfg?.memory?.yumiCompatMode === true;
+
+            const readScriptstateRaw = (scriptstate, id) => {
+                if (!scriptstate || typeof scriptstate !== 'object' || !id) return undefined;
+                const prefixed = `${SCRIPTSTATE_PREFIX}${id}`;
+                if (scriptstate[prefixed] !== undefined) return scriptstate[prefixed];
+                const bare = `${SCRIPTSTATE_BARE_PREFIX}${id}`;
+                if (scriptstate[bare] !== undefined) return scriptstate[bare];
+                return undefined;
+            };
+
+            const countScriptstateRecords = (scriptstate) => {
+                if (!scriptstate || typeof scriptstate !== 'object') return 0;
+                let count = 0;
+                for (const k of Object.keys(scriptstate)) {
+                    if (k.startsWith(SCRIPTSTATE_PREFIX) || k.startsWith(SCRIPTSTATE_BARE_PREFIX)) count += 1;
+                }
+                return count;
+            };
+
+            const gunzipBytesToUtf8 = async (bytes) => {
+                if (typeof DecompressionStream !== 'function') return '';
+                if (!bytes || !bytes.length) return '';
+                const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+                if (typeof Blob === 'function' && typeof Response === 'function') {
+                    try {
+                        const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+                        const stream = new Blob([ab]).stream().pipeThrough(new DecompressionStream('gzip'));
+                        return await new Response(stream).text();
+                    } catch (_) {}
+                }
+                if (typeof ReadableStream !== 'function') return '';
+                try {
+                    const src = new ReadableStream({
+                        start(controller) {
+                            controller.enqueue(u8);
+                            controller.close();
+                        }
+                    });
+                    const reader = src.pipeThrough(new DecompressionStream('gzip')).getReader();
+                    const chunks = [];
+                    let total = 0;
+                    while (true) {
+                        const { value, done } = await reader.read();
+                        if (done) break;
+                        if (value && value.length) {
+                            const part = value instanceof Uint8Array ? value : new Uint8Array(value);
+                            chunks.push(part);
+                            total += part.length;
+                        }
+                    }
+                    const merged = new Uint8Array(total);
+                    let offset = 0;
+                    for (const c of chunks) {
+                        merged.set(c, offset);
+                        offset += c.length;
+                    }
+                    return new TextDecoder('utf-8').decode(merged);
+                } catch (_) {
+                    return '';
+                }
+            };
+
+            const decodeRecord = async (rawValue) => {
+                if (rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue)) {
+                    return (Number(rawValue.v) === 1 && typeof rawValue.model === 'string') ? rawValue : null;
+                }
+                if (typeof rawValue !== 'string' || !rawValue.length) return null;
+                if (decodeCache.has(rawValue)) {
+                    const hit = decodeCache.get(rawValue);
+                    decodeCache.delete(rawValue);
+                    decodeCache.set(rawValue, hit);
+                    return hit;
+                }
+                let jsonText = '';
+                if (rawValue.startsWith('u:')) {
+                    jsonText = rawValue.slice(2);
+                } else if (rawValue.startsWith('z:')) {
+                    jsonText = await gunzipBytesToUtf8(decodeBase64Bytes(rawValue.slice(2)));
+                } else {
+                    jsonText = rawValue;
+                }
+                let parsed = null;
+                if (jsonText) {
+                    try {
+                        const obj = JSON.parse(jsonText);
+                        if (obj && typeof obj === 'object' && !Array.isArray(obj) && Number(obj.v) === 1 && typeof obj.model === 'string') {
+                            parsed = obj;
+                        }
+                    } catch (_) {
+                        parsed = null;
+                    }
+                }
+                decodeCache.set(rawValue, parsed);
+                if (decodeCache.size > MAX_DECODE_CACHE) {
+                    const oldest = decodeCache.keys().next().value;
+                    if (oldest !== undefined) decodeCache.delete(oldest);
+                }
+                return parsed;
+            };
+
+            const countRegexMatches = (re, text) => {
+                const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
+                const rx = new RegExp(re.source, flags);
+                let n = 0;
+                while (rx.exec(text) !== null) n += 1;
+                return n;
+            };
+
+            const repairDamagedMarkers = (text) => {
+                const raw = String(text ?? '');
+                if (!raw.includes(MARKER_PREFIX)) return raw;
+                if (countRegexMatches(BARE_RE, raw) === countRegexMatches(TAG_RE, raw)) return raw;
+                const lines = [];
+                let pos = 0;
+                const lineRe = /\r\n|\n|\r/g;
+                let lm;
+                while (pos <= raw.length) {
+                    lineRe.lastIndex = pos;
+                    lm = lineRe.exec(raw);
+                    const end = lm ? lm.index : raw.length;
+                    const nextPos = lm ? lm.index + lm[0].length : raw.length + 1;
+                    const slice = raw.slice(pos, end);
+                    const bm = BARE_SINGLE_RE.exec(slice);
+                    if (bm && slice.indexOf(MARKER_PREFIX, bm.index + bm[0].length) === -1) {
+                        const id = bm[1];
+                        const kind = bm[2];
+                        const tagRx = new RegExp(TAG_RE.source, 'g');
+                        let intact = false;
+                        let tm;
+                        while ((tm = tagRx.exec(slice)) !== null) {
+                            if (tm[1] === id && tm[2] === kind && tm.index <= bm.index && bm.index < tm.index + tm[0].length) {
+                                intact = true;
+                                break;
+                            }
+                        }
+                        lines.push({ start: pos, end, id, kind, damaged: !intact });
+                    }
+                    if (!lm) break;
+                    pos = nextPos;
+                }
+                if (!lines.some(x => x.damaged)) return raw;
+                const starts = new Map();
+                const repairIdx = new Set();
+                for (let i = 0; i < lines.length; i += 1) {
+                    const entry = lines[i];
+                    if (entry.kind === 'start') {
+                        const stk = starts.get(entry.id) || [];
+                        stk.push(i);
+                        starts.set(entry.id, stk);
+                    } else {
+                        const matchIdx = starts.get(entry.id)?.pop();
+                        if (matchIdx !== undefined && (lines[matchIdx].damaged || entry.damaged)) {
+                            repairIdx.add(matchIdx);
+                            repairIdx.add(i);
+                        }
+                    }
+                }
+                if (!repairIdx.size) return raw;
+                let out = raw;
+                for (let i = lines.length - 1; i >= 0; i -= 1) {
+                    if (!repairIdx.has(i)) continue;
+                    const entry = lines[i];
+                    out = `${out.slice(0, entry.start)}<!-- yumi-tr:v1:${entry.id}:${entry.kind} -->${out.slice(entry.end)}`;
+                }
+                return out;
+            };
+
+            const recoverLeadingStart = (text) => {
+                const raw = String(text ?? '');
+                if (!raw.includes(MARKER_PREFIX)) return raw;
+                if (countRegexMatches(BARE_RE, raw) !== 1) return raw;
+                const rx = new RegExp(TAG_RE.source, 'g');
+                const m = rx.exec(raw);
+                if (!m || m[2] !== 'end') return raw;
+                return `<!-- yumi-tr:v1:${m[1]}:start -->\n${raw}`;
+            };
+
+            const stripMarkers = (text) => {
+                const raw = String(text ?? '');
+                const cleaned = raw.replace(ANY_COMMENT_RE, '');
+                return cleaned === raw ? cleaned : cleaned.trim();
+            };
+
+            const trimOuterLineBreak = (s) => {
+                let out = String(s ?? '');
+                if (out.startsWith('\r\n')) out = out.slice(2);
+                else if (out.startsWith('\n') || out.startsWith('\r')) out = out.slice(1);
+                if (out.endsWith('\r\n')) out = out.slice(0, -2);
+                else if (out.endsWith('\n') || out.endsWith('\r')) out = out.slice(0, -1);
+                return out;
+            };
+
+            const findNextBlock = (text, fromIdx = 0) => {
+                const startRx = new RegExp(START_RE.source, 'g');
+                startRx.lastIndex = fromIdx;
+                let sm;
+                while ((sm = startRx.exec(text)) !== null) {
+                    const id = sm[1];
+                    if (!id || !MARKER_ID_RE.test(id)) continue;
+                    const bodyStart = sm.index + sm[0].length;
+                    const endRx = new RegExp(`<!--\\s*yumi-tr:v1:${id}:end\\s*-->`, 'g');
+                    endRx.lastIndex = bodyStart;
+                    const em = endRx.exec(text);
+                    if (em) {
+                        return {
+                            id,
+                            startIndex: sm.index,
+                            endIndex: em.index + em[0].length,
+                            inner: trimOuterLineBreak(text.slice(bodyStart, em.index))
+                        };
+                    }
+                }
+                return null;
+            };
+
+            const collectMarkerIds = (msg) => {
+                const ids = new Set();
+                const ptr = typeof msg?.__yumi_tr === 'string' && MARKER_ID_RE.test(msg.__yumi_tr) ? msg.__yumi_tr : '';
+                if (ptr) ids.add(ptr);
+                const raw = readMessageRawText(msg);
+                if (raw.includes(MARKER_PREFIX)) {
+                    const rx = new RegExp(BARE_RE.source, 'g');
+                    let m;
+                    while ((m = rx.exec(raw)) !== null) {
+                        if (m[1] && MARKER_ID_RE.test(m[1])) ids.add(m[1]);
+                    }
+                }
+                return [...ids];
+            };
+
+            const resolveMessage = async (msg, scriptstate) => {
+                const rawData = readMessageRawText(msg);
+                const pointerId = (typeof msg?.__yumi_tr === 'string' && MARKER_ID_RE.test(msg.__yumi_tr)) ? msg.__yumi_tr : '';
+                if (!rawData.includes(MARKER_PREFIX) && !pointerId) {
+                    return { text: rawData, yumiResolved: false, markerIds: [], missingMarkerIds: [] };
+                }
+                const working = recoverLeadingStart(repairDamagedMarkers(rawData));
+                const markerIds = [];
+                const seenMarkerIds = new Set();
+                const missingMarkerIds = [];
+                let yumiResolved = false;
+                let matchedBlocks = 0;
+                let cursor = 0;
+                let out = '';
+                while (cursor < working.length) {
+                    const block = findNextBlock(working, cursor);
+                    if (!block) break;
+                    matchedBlocks += 1;
+                    out += working.slice(cursor, block.startIndex);
+                    if (!seenMarkerIds.has(block.id)) {
+                        seenMarkerIds.add(block.id);
+                        markerIds.push(block.id);
+                    }
+                    const rawRec = readScriptstateRaw(scriptstate, block.id);
+                    const rec = await decodeRecord(rawRec);
+                    if (rec && rec.model.trim().length > 0) {
+                        out += rec.model;
+                        yumiResolved = true;
+                    } else {
+                        missingMarkerIds.push(block.id);
+                        out += block.inner.replace(ANY_COMMENT_RE, '').trim();
+                    }
+                    cursor = block.endIndex;
+                }
+                out += working.slice(cursor);
+
+                if (matchedBlocks === 0) {
+                    const fallbackIds = pointerId ? [pointerId] : collectMarkerIds(msg);
+                    let resolvedFallback = false;
+                    for (const fid of fallbackIds) {
+                        if (!fid) continue;
+                        if (!seenMarkerIds.has(fid)) {
+                            seenMarkerIds.add(fid);
+                            markerIds.push(fid);
+                        }
+                        if (!resolvedFallback) {
+                            const rawRec = readScriptstateRaw(scriptstate, fid);
+                            const rec = await decodeRecord(rawRec);
+                            if (rec && rec.model.trim().length > 0) {
+                                out = rec.model;
+                                yumiResolved = true;
+                                resolvedFallback = true;
+                            } else {
+                                missingMarkerIds.push(fid);
+                            }
+                        }
+                    }
+                }
+
+                if (out.includes('yumi-tr')) {
+                    const stripped = out.replace(ANY_COMMENT_RE, '');
+                    out = stripped === out ? out : stripped.trim();
+                }
+                return { text: out, yumiResolved, markerIds, missingMarkerIds };
+            };
+
+            const resolveChat = async (chat) => {
+                const msgs = Array.isArray(chat?.message) ? chat.message : [];
+                const scriptstate = (chat?.scriptstate && typeof chat.scriptstate === 'object') ? chat.scriptstate : {};
+                const byIndex = new Map();
+                let resolvedCount = 0;
+                let missingCount = 0;
+                let hasAnyYumiMarker = false;
+                for (let i = 0; i < msgs.length; i += 1) {
+                    const res = await resolveMessage(msgs[i], scriptstate);
+                    byIndex.set(i, res);
+                    if (res.markerIds.length > 0) hasAnyYumiMarker = true;
+                    if (res.yumiResolved) resolvedCount += 1;
+                    if (res.missingMarkerIds.length > 0) missingCount += res.missingMarkerIds.length;
+                }
+                return { byIndex, resolvedCount, missingCount, hasAnyYumiMarker };
+            };
+
+            const hasAnyMarkerInMessages = (chat) => {
+                const msgs = Array.isArray(chat?.message) ? chat.message : [];
+                for (let i = 0; i < msgs.length; i += 1) {
+                    if (collectMarkerIds(msgs[i]).length > 0) return true;
+                }
+                return false;
+            };
+
+            const inspectChat = async (chat) => {
+                const resolved = await resolveChat(chat);
+                return {
+                    active: isEnabled(),
+                    hasAnyYumiMarker: resolved.hasAnyYumiMarker,
+                    resolvedMessages: resolved.resolvedCount,
+                    missingMarkers: resolved.missingCount,
+                    scriptstateKeys: countScriptstateRecords(chat?.scriptstate)
+                };
+            };
+
+            const resolveText = async (chat, text) => {
+                const raw = String(text ?? '');
+                if (!raw.includes(MARKER_PREFIX)) return raw;
+                const res = await resolveMessage({ data: raw }, chat?.scriptstate);
+                return res.text;
+            };
+
+            const hasPendingTailMetadata = (chat) => {
+                if (!chat || !Array.isArray(chat.message)) return false;
+                if (chat.isStreaming === true) return true;
+                const msgs = chat.message;
+                const scriptstate = (chat.scriptstate && typeof chat.scriptstate === 'object') ? chat.scriptstate : {};
+                const start = Math.max(0, msgs.length - 2);
+                for (let i = start; i < msgs.length; i += 1) {
+                    const ids = collectMarkerIds(msgs[i]);
+                    for (const id of ids) {
+                        const raw = readScriptstateRaw(scriptstate, id);
+                        if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.length)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+
+            const waitForPendingMetadata = async (initialScope, resolveScopeFn, options = {}) => {
+                let scope = initialScope;
+                const isCancelled = typeof options?.isCancelled === 'function' ? options.isCancelled : () => false;
+                const maxAttempts = Math.max(0, Number(options?.yumiWaitAttempts ?? CORE_LIMITS.yumiMetadataWaitAttempts));
+                const intervalMs = Math.max(10, Number(options?.yumiWaitIntervalMs ?? CORE_LIMITS.yumiMetadataWaitIntervalMs));
+                for (let attempt = 0; attempt < maxAttempts && !isCancelled(); attempt += 1) {
+                    await new Promise(resolve => trackTimeout(resolve, intervalMs));
+                    if (isCancelled()) break;
+                    const refreshed = await resolveScopeFn();
+                    if (refreshed?.chat) scope = refreshed;
+                    if (!hasPendingTailMetadata(scope?.chat)) break;
+                }
+                if (!isCancelled() && hasPendingTailMetadata(scope?.chat) && options?.reason === 'afterRequest') {
+                    const retryAttempt = Number(options?.yumiRetryAttempt || 0);
+                    if (retryAttempt < CORE_LIMITS.yumiPendingMaxRetries) {
+                        const retryDelayMs = Math.max(50, Number(options?.yumiRetryDelayMs ?? CORE_LIMITS.yumiPendingRetryDelayMs));
+                        return { scope, deferred: true, retryDelayMs };
+                    }
+                }
+                return { scope, deferred: false, retryDelayMs: 0 };
+            };
+
+            const isSameRecord = (stored, current, { nativeMsgIdsOf, sameNativeMsgIds } = {}) => {
+                if (!stored || !current || stored.origin === 'inherited') return false;
+                if (current.sourceMode !== 'yumi' && stored.sourceMode !== 'yumi') return false;
+                const storedNative = typeof nativeMsgIdsOf === 'function' ? nativeMsgIdsOf(stored.msgChatIds) : [];
+                const currentNative = typeof nativeMsgIdsOf === 'function' ? nativeMsgIdsOf(current.msgChatIds) : [];
+                if (storedNative.length > 0 && currentNative.length > 0) {
+                    return typeof sameNativeMsgIds === 'function' ? sameNativeMsgIds(stored.msgChatIds, current.msgChatIds) : false;
+                }
+                const curMarkers = Array.isArray(current.yumiMarkerIds) ? current.yumiMarkerIds : [];
+                if (curMarkers.length > 0) {
+                    const storedMarkers = Array.isArray(stored.yumiMarkerIds) ? stored.yumiMarkerIds : [];
+                    if (curMarkers.some(id => storedMarkers.includes(id))) return true;
+                    const storedRaw = `${stored.rawU || ''}\n${stored.rawA || ''}`;
+                    if (curMarkers.some(id => storedRaw.includes(`${MARKER_PREFIX}${id}:`))) return true;
+                }
+                return false;
+            };
+
+            const evaluateReanalyzeState = (rec, turn, { active, hasValidPacket } = {}) => {
+                if (!rec) return false;
+                let changed = false;
+                const nextSourceMode = turn?.sourceMode || 'standard';
+                if (active && nextSourceMode === 'yumi') {
+                    const validPkt = typeof hasValidPacket === 'function' ? hasValidPacket(rec.packet) : false;
+                    const needsUpgrade = !rec.locked && validPkt
+                        && (rec.packetSourceMode !== 'yumi' || (rec.packetSourceHash && rec.packetSourceHash !== turn?.rawHash));
+                    if (needsUpgrade) {
+                        if (rec.yumiReanalyzePending !== true) {
+                            rec.yumiReanalyzePending = true;
+                            changed = true;
+                        }
+                    } else if (rec.yumiReanalyzePending) {
+                        delete rec.yumiReanalyzePending;
+                        changed = true;
+                    }
+                } else if (rec.yumiReanalyzePending) {
+                    delete rec.yumiReanalyzePending;
+                    changed = true;
+                }
+                return changed;
+            };
+
+            return Object.freeze({
+                SCRIPTSTATE_PREFIX,
+                SCRIPTSTATE_BARE_PREFIX,
+                MARKER_PREFIX,
+                isEnabled,
+                countScriptstateRecords,
+                hasAnyMarkerInMessages,
+                inspectChat,
+                decodeRecord,
+                stripMarkers,
+                collectMarkerIds,
+                resolveMessage,
+                resolveChat,
+                resolveText,
+                hasPendingTailMetadata,
+                waitForPendingMetadata,
+                isSameRecord,
+                evaluateReanalyzeState,
+                clearCache: () => { decodeCache.clear(); }
+            });
+        })();
+
+        const leaveWm = (() => {
+            const detect = (messages = []) => {
+                const list = Array.isArray(messages) ? messages : [];
+                let wmMode = false;
+                let wmSlim = false;
+                let leaveDetected = false;
+                for (const msg of list) {
+                    if (!msg || typeof msg !== 'object') continue;
+                    const role = String(msg.role || (msg.isUser ? 'user' : '') || '').trim().toLowerCase();
+                    if (role && role !== 'system' && role !== 'developer') continue;
+                    const body = readMessageRawText(msg);
+                    if (!body) continue;
+                    if (/^\s*\[LEAVE_COMPAT_MODE:WM_SLIM\]\s*$/im.test(body)) {
+                        wmMode = true;
+                        wmSlim = true;
+                        leaveDetected = true;
+                    } else if (/^\s*\[LEAVE_COMPAT_MODE:WM\]\s*$/im.test(body)) {
+                        wmMode = true;
+                        leaveDetected = true;
+                    }
+                    if (/(?:\[LEAVE ENGINE\b|\[LEAVE FINAL EXECUTION CHECK\b|<statusdata>)/i.test(body)) {
+                        leaveDetected = true;
+                    }
+                }
+                const label = wmSlim ? 'WM 슬림' : (wmMode ? 'WM' : (leaveDetected ? 'Leave' : ''));
+                return { detected: leaveDetected, wmMode, wmSlim, label };
+            };
+
+            const resolveMode = (messages = [], cfg = CORE_CONFIG) => {
+                const det = detect(messages);
+                const mode = cfg?.memory?.leaveCompatMode || 'auto';
+                const active = mode === 'wm' || (mode !== 'off' && det.detected);
+                return { ...det, active, mode };
+            };
+
+            const resolveSourceRules = (leaveActive, cfg = CORE_CONFIG) => {
+                if (!leaveActive) return null;
+                const baseRules = resolveEffectiveSourceRules({
+                    sourceRules: cfg?.memory?.sourceRules,
+                    sourceIgnoreTags: cfg?.memory?.sourceIgnoreTags
+                });
+                const protectedLower = new Set([
+                    ...(baseRules.sourceTags || []),
+                    ...(baseRules.unwrapTags || [])
+                ].filter(x => typeof x === 'string').map(x => x.toLowerCase()));
+                if (protectedLower.has('statusdata')) return null;
+                const hasSd = (baseRules.ignoredTags || []).some(x => String(x || '').toLowerCase() === 'statusdata');
+                if (hasSd) return null;
+                return { ...baseRules, ignoredTags: [...(baseRules.ignoredTags || []), 'statusdata'] };
+            };
+
+            const reconcileFooter = (messages = [], cfg = CORE_CONFIG.memory) => {
+                if (cfg?.postReconcileFooter === false || !Array.isArray(messages) || !messages.length) {
+                    return Array.isArray(messages) ? messages : [];
+                }
+                const hasLeave = messages.some(m => typeof m?.content === 'string'
+                    && (
+                        /^\s*\[LEAVE_COMPAT_MODE:WM(?:_SLIM)?\]\s*$/im.test(m.content)
+                        || (/(?:\[LEAVE FINAL EXECUTION CHECK\b|<statusdata>)/i.test(m.content)
+                            && /(?:STEP 3\s*—\s*CHARACTER-CARD STATUS LINE|LEAVE HUD)/i.test(m.content))
+                    ));
+                const hasPacketGuide = messages.some(m => typeof m?.content === 'string'
+                    && /(?:HAYAKU|ARAYA_PKT|LIBRA_PKT|\[ARAYA_PACKET_GUIDE\]|\[LIBRA_PACKET_GUIDE\])/i.test(m.content));
+                if (!hasLeave || !hasPacketGuide) return messages;
+                const rep = 'Place the entire side-write memory packet at the very bottom AFTER </statusdata> and any character-card status line.';
+                const endRep = 'FINAL CONTENT MUST END WITH THE MEMORY PACKET AFTER </statusdata> AND ANY STATUS LINE';
+                return messages.map((m) => {
+                    if (!m || m.role !== 'system' || m.cache_control || typeof m.content !== 'string'
+                        || !/<\/?statusdata>/i.test(m.content)) {
+                        return m;
+                    }
+                    const s1 = m.content
+                        .replace(/IMMEDIATELY BEFORE <\/statusdata>\.\s*FINAL CONTENT MUST END WITH:\s*<\/statusdata>/gi, rep)
+                        .replace(/(?:place|emit|output|put|append)\b[^.\n]*?\binside\s*<statusdata>[^.\n]*?<\/statusdata>/gi, rep);
+                    const next = s1 === m.content
+                        ? m.content.replace(/FINAL CONTENT MUST END WITH:\s*<\/statusdata>/gi, endRep)
+                        : s1;
+                    return next === m.content ? m : { ...m, content: next };
+                });
+            };
+
+            const buildRecommendedPatch = (curMem = {}) => {
+                const nextTags = normalizeSourceIgnoreTags([...(curMem.sourceIgnoreTags || []), 'statusdata']);
+                let nextRules = curMem.sourceRules;
+                if (nextRules && typeof nextRules === 'object') {
+                    const prevIgnored = Array.isArray(nextRules.ignoredTags) ? nextRules.ignoredTags : [];
+                    const hasSd = prevIgnored.some(x => String(x || '').toLowerCase() === 'statusdata');
+                    if (!hasSd) {
+                        try {
+                            nextRules = normalizeSourceRules({ ...nextRules, ignoredTags: [...prevIgnored, 'statusdata'] });
+                        } catch (_) {}
+                    }
+                }
+                return {
+                    memory: {
+                        ...curMem,
+                        leaveCompatMode: 'auto',
+                        postReconcileFooter: true,
+                        oocAutoSilence: true,
+                        cleanContextPackets: true,
+                        sourceIgnoreTags: nextTags,
+                        ...(nextRules !== undefined ? { sourceRules: nextRules } : {})
+                    }
+                };
+            };
+
+            return Object.freeze({
+                detect,
+                resolveMode,
+                resolveSourceRules,
+                reconcileFooter,
+                buildRecommendedPatch
+            });
+        })();
+
+        const resolveChatForAnalysis = async (chat, options = {}) => {
+            const active = options?.yumiCompatMode !== undefined ? Boolean(options.yumiCompatMode) : yumi.isEnabled();
+            if (!chat || !active) return null;
+            return yumi.resolveChat(chat);
+        };
+
+        const resolveTextForContext = async (chat, text, cfg = CORE_CONFIG) => (
+            yumi.isEnabled(cfg) ? yumi.resolveText(chat, text) : String(text ?? '')
+        );
+
+        const sanitizeDisplayText = (text, cfg = CORE_CONFIG) => (
+            yumi.isEnabled(cfg) ? yumi.stripMarkers(text) : String(text ?? '')
+        );
+
+        return Object.freeze({
+            yumi,
+            leaveWm,
+            resolveChatForAnalysis,
+            resolveTextForContext,
+            sanitizeDisplayText,
+            cleanup: () => { yumi.clearCache(); },
+            selfCheck: () => ({ ok: true, adapters: ['yumi', 'leaveWm'] })
+        });
+    })();
+
+    // ══════════════════════════════════════════════════════════════
     // [MEMORY] LibraDbMemoryEngine — DB-Direct long-term memory (from v3)
     // ══════════════════════════════════════════════════════════════
 
@@ -6141,6 +6792,25 @@
                 return msg.content.map((p) => (typeof p === 'string' ? p : String(p?.text || p?.content || ''))).filter(Boolean).join('\n');
             }
             return String(msg.text || '');
+        };
+
+        const invalidateTurnForUpgrade = (store, recordId) => {
+            if (!store || !recordId) return;
+            const vecRemoved = store.vectorsById.delete(recordId);
+            if (vecRemoved) markRecordDirty(store, recordId, true);
+            const wm = store.manifest?.extWatermarks;
+            if (wm && typeof wm === 'object') {
+                let wmChanged = false;
+                for (const extId of Object.keys(wm)) {
+                    if (!Array.isArray(wm[extId])) continue;
+                    const next = wm[extId].filter(id => id !== recordId);
+                    if (next.length !== wm[extId].length) {
+                        wm[extId] = next;
+                        wmChanged = true;
+                    }
+                }
+                if (wmChanged) store.manifestDirty = true;
+            }
         };
 
         const AUTO_STATUS_TAG_NAME_RE = LEGACY_COMPAT_PATTERNS.autoStatusTagNameRe;
@@ -7378,13 +8048,15 @@
             return chat;
         };
 
-        const extractLiveTurns = (chat, ignoreOrRules = null, cleanFn = null) => {
+        const extractLiveTurns = (chat, ignoreOrRules = null, cleanFn = null, yumiByIdx = null) => {
             const effectiveRules = resolveEffectiveSourceRules(ignoreOrRules ?? { sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags });
             const msgs = Array.isArray(chat?.message) ? chat.message : [];
             const turns = [];
             let pendingU = [];
             let pendingA = [];
             let pendingIds = [];
+            let pendingYumiResolved = false;
+            let pendingYumiMarkerIds = [];
             let prevChain = 'genesis';
 
             const cleanOne = (raw, idx) => (typeof cleanFn === 'function' ? cleanFn(raw, idx) : cleanSourceText(raw, effectiveRules));
@@ -7399,6 +8071,8 @@
                     pendingU = [];
                     pendingA = [];
                     pendingIds = [];
+                    pendingYumiResolved = false;
+                    pendingYumiMarkerIds = [];
                     return;
                 }
                 const inlinePacket = parseFlatPacket(rawA, { source: 'inline', allowBare: false });
@@ -7416,27 +8090,37 @@
                     cleanA,
                     inlinePacket,
                     contentHash,
-                    chainHash
+                    chainHash,
+                    sourceMode: pendingYumiResolved ? 'yumi' : 'standard',
+                    yumiResolved: pendingYumiResolved,
+                    yumiMarkerIds: [...new Set(pendingYumiMarkerIds)]
                 });
                 pendingU = [];
                 pendingA = [];
                 pendingIds = [];
+                pendingYumiResolved = false;
+                pendingYumiMarkerIds = [];
             };
 
             for (let i = 0; i < msgs.length; i += 1) {
                 const m = msgs[i];
                 if (!m || typeof m !== 'object') continue;
                 const role = extractMessageRole(m);
-                const raw = extractMessageText(m);
+                const yumiInfo = yumiByIdx?.get?.(i);
+                const raw = yumiInfo ? yumiInfo.text : extractMessageText(m);
                 const mid = msgIdOf(m, i);
                 if (role === 'user') {
                     if (pendingA.length > 0) flush();
                     pendingU.push({ raw, clean: cleanOne(raw, i) });
                     pendingIds.push(mid);
+                    if (yumiInfo?.yumiResolved) pendingYumiResolved = true;
+                    if (yumiInfo?.markerIds?.length) pendingYumiMarkerIds.push(...yumiInfo.markerIds);
                 } else {
                     if (!pendingU.length && i === 0) continue; // skip opening greeting
                     pendingA.push({ raw, clean: cleanOne(raw, i) });
                     pendingIds.push(mid);
+                    if (yumiInfo?.yumiResolved) pendingYumiResolved = true;
+                    if (yumiInfo?.markerIds?.length) pendingYumiMarkerIds.push(...yumiInfo.markerIds);
                 }
             }
             flush();
@@ -7517,6 +8201,36 @@
             }
             if (!chatObj && charObj && Array.isArray(charObj.chats)) {
                 chatObj = charObj.chats[chi] || charObj.chats[charObj.chatPage] || charObj.chats[0] || null;
+            }
+            if (
+                chatObj
+                && CompatibilityLayer.yumi.isEnabled()
+                && CompatibilityLayer.yumi.hasAnyMarkerInMessages(chatObj)
+                && CompatibilityLayer.yumi.countScriptstateRecords(chatObj.scriptstate) === 0
+            ) {
+                let enrichedState = null;
+                const pickCandidateChat = (cObj) => {
+                    const list = Array.isArray(cObj?.chats) ? cObj.chats : null;
+                    if (!list) return null;
+                    const byId = chatObj.id ? list.find(c => c && c.id === chatObj.id) : null;
+                    return byId || list[chi] || null;
+                };
+                const charCand = pickCandidateChat(charObj);
+                if (charCand?.scriptstate && CompatibilityLayer.yumi.countScriptstateRecords(charCand.scriptstate) > 0) {
+                    enrichedState = { ...(chatObj.scriptstate || {}), ...charCand.scriptstate };
+                }
+                if (!enrichedState && typeof api.getDatabase === 'function') {
+                    const db = await api.getDatabase(['characters']).catch(() => null);
+                    const dbChars = Array.isArray(db?.characters) ? db.characters : [];
+                    const dbChar = (charObj?.chaId ? dbChars.find(c => c && c.chaId === charObj.chaId) : null) || dbChars[ci] || null;
+                    const dbChat = pickCandidateChat(dbChar);
+                    if (dbChat?.scriptstate && CompatibilityLayer.yumi.countScriptstateRecords(dbChat.scriptstate) > 0) {
+                        enrichedState = { ...(chatObj.scriptstate || {}), ...dbChat.scriptstate };
+                    }
+                }
+                if (enrichedState) {
+                    chatObj = { ...chatObj, scriptstate: enrichedState };
+                }
             }
             const rawScopeId = String(chatObj?.id || getChatRuntimeScopeKey(chatObj, charObj) || 'global').trim() || 'global';
             const chatKey = makeChatKey(charObj, chatObj, ci, chi, rawScopeId);
@@ -9629,19 +10343,23 @@
                 ? { sourceRules: options.sourceRules ?? CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: options.ignoreTags ?? CORE_CONFIG.memory.sourceIgnoreTags }
                 : { sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags };
             const effectiveRules = resolveEffectiveSourceRules(rulesInput);
+            const yumiActive = options?.yumiCompatMode !== undefined ? Boolean(options.yumiCompatMode) : CompatibilityLayer.yumi.isEnabled();
             let liveTurns = [];
             if (chat) {
                 const msgs = Array.isArray(chat?.message) ? chat.message : [];
+                const yumiPayload = await CompatibilityLayer.resolveChatForAnalysis(chat, { yumiCompatMode: yumiActive });
+                const yumiByIdx = yumiPayload ? yumiPayload.byIndex : null;
+                const msgTextAt = (x, idx) => (yumiByIdx?.has(idx) ? yumiByIdx.get(idx).text : extractMessageText(x));
                 const scope = options?.scope || { chatKey: store.chatKey, chat, char: options?.char || null };
                 const { activeEntries } = await collectRegexEntries(scope, store, CORE_CONFIG);
-                const needsCbsOrRegex = activeEntries.length > 0 || msgs.some(x => extractMessageText(x).includes('{{'));
+                const needsCbsOrRegex = activeEntries.length > 0 || msgs.some((x, idx) => msgTextAt(x, idx).includes('{{'));
                 if (needsCbsOrRegex && msgs.length) {
-                    const rawItems = msgs.map((x, idx) => ({ index: idx, role: extractMessageRole(x), text: extractMessageText(x) }));
+                    const rawItems = msgs.map((x, idx) => ({ index: idx, role: extractMessageRole(x), text: msgTextAt(x, idx) }));
                     const prepped = await prepareMessagesWithCbsRegex(scope, store, CORE_CONFIG, rawItems, effectiveRules);
                     const cleanByIdx = new Map(prepped.map(p => [p.index, p.clean]));
-                    liveTurns = extractLiveTurns(chat, effectiveRules, (raw, idx) => cleanByIdx.get(idx) ?? cleanSourceText(raw, effectiveRules));
+                    liveTurns = extractLiveTurns(chat, effectiveRules, (raw, idx) => cleanByIdx.get(idx) ?? cleanSourceText(raw, effectiveRules), yumiByIdx);
                 } else {
-                    liveTurns = extractLiveTurns(chat, effectiveRules);
+                    liveTurns = extractLiveTurns(chat, effectiveRules, null, yumiByIdx);
                 }
             }
             const m = store.manifest;
@@ -9680,8 +10398,20 @@
                             }
                         }
                     }
+                    if (!matched && yumiActive) {
+                        const matchOpts = { nativeMsgIdsOf, sameNativeMsgIds };
+                        matched = (byTurnIdx.get(t.turnIdx) || []).find(c => CompatibilityLayer.yumi.isSameRecord(c, t, matchOpts));
+                        if (!matched) {
+                            for (const c of store.recordsById.values()) {
+                                if (c.origin !== 'inherited' && CompatibilityLayer.yumi.isSameRecord(c, t, matchOpts)) {
+                                    matched = c;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     if (matched) {
-                        // Source tag filter principle: keep the existing record ID, packet, vector and episodes intact.
+                        // Source tag filter & Yumi compat principle: keep the existing record ID, packet, vector and episodes intact.
                         rec = matched;
                     }
                 }
@@ -9699,18 +10429,27 @@
                         cleanU: t.cleanU,
                         cleanA: t.cleanA,
                         contentHash: t.contentHash,
+                        sourceMode: t.sourceMode || 'standard',
+                        ...(t.yumiMarkerIds?.length ? { yumiMarkerIds: t.yumiMarkerIds.slice() } : {}),
                         packet: hasValidPacket(t.inlinePacket) ? t.inlinePacket : emptyPacket('none'),
                         emo: Number(em.intensity.toFixed(2)),
                         emoDom: em.dominant === 'neutral' ? '' : em.dominant,
                         createdAt: now,
                         updatedAt: now
                     };
+                    if (hasValidPacket(rec.packet)) {
+                        rec.packetSourceMode = rec.sourceMode;
+                        rec.packetSourceHash = String(t.rawHash || '');
+                    }
                     store.recordsById.set(rec.id, rec);
                     markRecordDirty(store, rec.id, false);
                 } else {
                     let chg = false;
                     if (!rec.locked && hasValidPacket(t.inlinePacket) && (rec.packet?.source === 'none' || !hasValidPacket(rec.packet) || (rec.packet?.partial && !t.inlinePacket.partial))) {
                         rec.packet = t.inlinePacket;
+                        rec.packetSourceMode = t.sourceMode || 'standard';
+                        rec.packetSourceHash = String(t.rawHash || '');
+                        if (rec.yumiReanalyzePending) delete rec.yumiReanalyzePending;
                         chg = true;
                     }
                     if (rec.turnIdx !== t.turnIdx) {
@@ -9734,6 +10473,20 @@
                     }
                     if (JSON.stringify(rec.msgChatIds || []) !== JSON.stringify(t.msgChatIds)) {
                         rec.msgChatIds = t.msgChatIds;
+                        chg = true;
+                    }
+                    const nextSourceMode = t.sourceMode || 'standard';
+                    if (rec.sourceMode !== nextSourceMode) {
+                        rec.sourceMode = nextSourceMode;
+                        chg = true;
+                    }
+                    const nextMarkers = t.yumiMarkerIds?.length ? t.yumiMarkerIds : undefined;
+                    if (JSON.stringify(rec.yumiMarkerIds || []) !== JSON.stringify(nextMarkers || [])) {
+                        if (nextMarkers) rec.yumiMarkerIds = nextMarkers.slice();
+                        else delete rec.yumiMarkerIds;
+                        chg = true;
+                    }
+                    if (CompatibilityLayer.yumi.evaluateReanalyzeState(rec, t, { active: yumiActive, hasValidPacket })) {
                         chg = true;
                     }
                     if (chg) {
@@ -9837,63 +10590,6 @@
             }
             lines.push('-->', '[/LIBRA_PACKET_GUIDE]');
             return lines.join('\n');
-        };
-
-        const detectLeavePromptCompat = (messages = []) => {
-            const list = Array.isArray(messages) ? messages : [];
-            let wmMode = false;
-            let wmSlim = false;
-            let leaveDetected = false;
-            for (const msg of list) {
-                if (!msg || typeof msg !== 'object') continue;
-                const role = String(msg.role || (msg.isUser ? 'user' : '') || '').trim().toLowerCase();
-                if (role && role !== 'system' && role !== 'developer') continue;
-                const body = extractMessageText(msg);
-                if (!body) continue;
-                if (/^\s*\[LEAVE_COMPAT_MODE:WM_SLIM\]\s*$/im.test(body)) {
-                    wmMode = true;
-                    wmSlim = true;
-                    leaveDetected = true;
-                } else if (/^\s*\[LEAVE_COMPAT_MODE:WM\]\s*$/im.test(body)) {
-                    wmMode = true;
-                    leaveDetected = true;
-                }
-                if (/(?:\[LEAVE ENGINE\b|\[LEAVE FINAL EXECUTION CHECK\b|<statusdata>)/i.test(body)) {
-                    leaveDetected = true;
-                }
-            }
-            const label = wmSlim ? 'WM 슬림' : (wmMode ? 'WM' : (leaveDetected ? 'Leave' : ''));
-            return { detected: leaveDetected, wmMode, wmSlim, label };
-        };
-
-        const reconcileFooterContractMessages = (messages = [], cfg = CORE_CONFIG.memory) => {
-            if (cfg?.postReconcileFooter === false || !Array.isArray(messages) || !messages.length) {
-                return Array.isArray(messages) ? messages : [];
-            }
-            const hasLeave = messages.some(m => typeof m?.content === 'string'
-                && (
-                    /^\s*\[LEAVE_COMPAT_MODE:WM(?:_SLIM)?\]\s*$/im.test(m.content)
-                    || (/(?:\[LEAVE FINAL EXECUTION CHECK\b|<statusdata>)/i.test(m.content)
-                        && /(?:STEP 3\s*—\s*CHARACTER-CARD STATUS LINE|LEAVE HUD)/i.test(m.content))
-                ));
-            const hasPacketGuide = messages.some(m => typeof m?.content === 'string'
-                && /(?:HAYAKU|ARAYA_PKT|LIBRA_PKT|\[ARAYA_PACKET_GUIDE\]|\[LIBRA_PACKET_GUIDE\])/i.test(m.content));
-            if (!hasLeave || !hasPacketGuide) return messages;
-            const rep = 'Place the entire side-write memory packet at the very bottom AFTER </statusdata> and any character-card status line.';
-            const endRep = 'FINAL CONTENT MUST END WITH THE MEMORY PACKET AFTER </statusdata> AND ANY STATUS LINE';
-            return messages.map((m) => {
-                if (!m || m.role !== 'system' || m.cache_control || typeof m.content !== 'string'
-                    || !/<\/?statusdata>/i.test(m.content)) {
-                    return m;
-                }
-                const s1 = m.content
-                    .replace(/IMMEDIATELY BEFORE <\/statusdata>\.\s*FINAL CONTENT MUST END WITH:\s*<\/statusdata>/gi, rep)
-                    .replace(/(?:place|emit|output|put|append)\b[^.\n]*?\binside\s*<statusdata>[^.\n]*?<\/statusdata>/gi, rep);
-                const next = s1 === m.content
-                    ? m.content.replace(/FINAL CONTENT MUST END WITH:\s*<\/statusdata>/gi, endRep)
-                    : s1;
-                return next === m.content ? m : { ...m, content: next };
-            });
         };
 
         const selectCacheStableOpenHooks = (allHooks = [], minKeep = 8, step = 4, maxTotal = 12) => {
@@ -10008,6 +10704,9 @@
                 throw new Error('4-axis packet parse failed');
             }
             rec.packet = parsed;
+            rec.packetSourceMode = rec.sourceMode === 'yumi' ? 'yumi' : 'standard';
+            rec.packetSourceHash = String(rec.rawHash || '');
+            if (rec.yumiReanalyzePending) delete rec.yumiReanalyzePending;
             rec.updatedAt = Date.now();
             markRecordDirty(store, rec.id, false);
             mClockRefresh(store);
@@ -12008,24 +12707,33 @@
                     storyClock: '',
                     dormantCount: 0,
                     missingL0: 0,
-                    missingVec: 0
+                    missingVec: 0,
+                    yumiDiag: null
                 };
             }
             const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
             if (options?.syncLive !== false) {
                 const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
-                await syncLiveChat(store, scope.chat, scope.label, { lore });
-                if (store.manifestDirty) await saveChatStore(store, scope.label).catch(() => undefined);
+                await syncLiveChat(store, scope.chat, scope.label, { lore, scope, char: scope.char });
+                if (store.manifestDirty || store.dirtyChunks?.size > 0 || store.dirtyVecChunks?.size > 0) {
+                    await saveChatStore(store, scope.label).catch(() => undefined);
+                }
             }
             const activeRecs = getActiveRecords(store);
             const activeEps = getActiveEpisodes(store);
             const prof = embeddingProfileKey(CORE_CONFIG);
+            const yumiDiag = CompatibilityLayer.yumi.isEnabled()
+                ? await CompatibilityLayer.yumi.inspectChat(scope.chat).catch(() => null)
+                : null;
             const records = activeRecs.map((r) => ({
                 id: String(r.id || ''),
                 origin: r.origin || 'live',
                 turnIdx: Number(r.turnIdx || 0),
                 cleanU: String(r.cleanU || ''),
                 cleanA: String(r.cleanA || ''),
+                sourceMode: r.sourceMode || 'standard',
+                packetSourceMode: r.packetSourceMode || '',
+                yumiReanalyzePending: Boolean(r.yumiReanalyzePending),
                 packet: safeClone(r.packet || emptyPacket('none')),
                 computedTime: safeClone(r.computedTime || null),
                 favorite: Boolean(r.favorite),
@@ -12065,7 +12773,8 @@
                 storyClock,
                 dormantCount: Number(store.manifest.dormantCount || 0),
                 missingL0,
-                missingVec
+                missingVec,
+                yumiDiag
             };
         };
 
@@ -12117,15 +12826,24 @@
 
         const reanalyzeSingleTurn = async (chatKey, targetId, cfg = MemoryEngine.CONFIG, label = '') => {
             const store = await loadChatStore(chatKey);
-            const scope = await resolveCurrentChatScope(false);
+            const scope = await resolveCurrentChatScope(true);
+            if (scope?.chat && scope.chatKey === chatKey) {
+                const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
+                await syncLiveChat(store, scope.chat, scope.label, { lore, scope, char: scope.char });
+            }
             const rec = store.recordsById.get(targetId);
             if (!rec) throw new Error('대상 턴을 찾을 수 없습니다.');
             if (rec.locked) throw new Error('잠긴 기억은 다시 분석할 수 없습니다. 먼저 잠금을 해제하세요.');
             const active = getActiveRecords(store);
             const idx = active.indexOf(rec);
             const prevRec = idx > 0 ? active[idx - 1] : null;
+            const prevPacketMode = rec.packetSourceMode || '';
             await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework' });
             if (!hasValidPacket(rec.packet)) throw new Error('AI 연결 설정이 없거나 요약에 실패했습니다.');
+            if (prevPacketMode !== 'yumi' && rec.packetSourceMode === 'yumi') {
+                invalidateTurnForUpgrade(store, rec.id);
+                try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(chatKey); } catch (_) {}
+            }
             if (cfg?.memory?.autoEmbed && embeddingProfileKey(cfg)) {
                 await embedRecords(store, [rec], cfg).catch(() => 0);
             }
@@ -12456,7 +13174,7 @@
         };
 
         const reanalyzeBatch = async (options = {}) => {
-            const scope = await resolveCurrentChatScope(false);
+            const scope = await resolveCurrentChatScope(true);
             if (!scope?.chat) return { ok: false, reason: 'no_active_chat', updated: 0 };
             const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
             await syncLiveChat(store, scope.chat, scope.label, { scope, char: scope.char });
@@ -12468,12 +13186,21 @@
             for (const rec of targets) {
                 const idx = active.indexOf(rec);
                 const prevRec = idx > 0 ? active[idx - 1] : null;
+                const prevPacketMode = rec.packetSourceMode || '';
                 try {
                     await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework' });
-                    if (hasValidPacket(rec.packet)) updated += 1;
+                    if (hasValidPacket(rec.packet)) {
+                        updated += 1;
+                        if (prevPacketMode !== 'yumi' && rec.packetSourceMode === 'yumi') {
+                            invalidateTurnForUpgrade(store, rec.id);
+                        }
+                    }
                 } catch (_) {
                     break;
                 }
+            }
+            if (updated > 0) {
+                try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(store.chatKey); } catch (_) {}
             }
             await saveChatStore(store, scope.label);
             return { ok: true, updated, total: targets.length };
@@ -12574,6 +13301,7 @@
             chatOwner.clear();
             vectorMemo.clear();
             bm25DocCache.clear();
+            CompatibilityLayer.cleanup();
             cbsCache.clear();
             moduleRegexCache.clear();
             cutByChat.clear();
@@ -12604,6 +13332,11 @@
             msgIdOf,
             extractMessageRole,
             extractMessageText,
+            resolveYumiChatPayload: CompatibilityLayer.yumi.resolveChat,
+            resolveYumiText: CompatibilityLayer.yumi.resolveText,
+            hasPendingTailYumiMetadata: CompatibilityLayer.yumi.hasPendingTailMetadata,
+            stripYumiMarkerComments: CompatibilityLayer.yumi.stripMarkers,
+            invalidateTurnForUpgrade,
             cleanSourceText,
             sameTurnUnderCurrentFilter,
             isOocMessage,
@@ -12675,6 +13408,8 @@
                     totalTurns: active.filter(r => r.origin === 'live').length,
                     summarizedTurns: active.filter(r => hasValidPacket(r.packet)).length,
                     missingL0: active.filter(r => r.origin === 'live' && !r.muted && !hasValidPacket(r.packet)).length,
+                    yumiCompatMode: CORE_CONFIG.memory.yumiCompatMode === true,
+                    yumiReanalyzePending: active.filter(r => r.origin === 'live' && !r.muted && !r.locked && r.yumiReanalyzePending === true).length,
                     episodes: eps.length,
                     vectors: store.vectorsById.size,
                     orchestratedTurns: (store.manifest.orchestratedTurnIds || []).length,
@@ -12693,8 +13428,8 @@
             resetContextCut,
             estimateCutterTokens,
             buildInlinePacketGuide,
-            detectLeavePromptCompat,
-            reconcileFooterContractMessages,
+            detectLeavePromptCompat: CompatibilityLayer.leaveWm.detect,
+            reconcileFooterContractMessages: CompatibilityLayer.leaveWm.reconcileFooter,
             sanitizeOutgoingMessages,
             extractStatusClockTime,
             isPromptMetaUserMessage,
@@ -12845,7 +13580,7 @@
 
         const run = async (options = {}) => {
             if (cancelled) return { ok: false, skipped: true, reason: 'unloaded' };
-            const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(true);
+            let scope = await LibraDbMemoryEngine.resolveCurrentChatScope(true);
             const chatKey = scope.chatKey;
             if (!scope.chat) return { ok: true, skipped: true, reason: 'no_active_chat' };
             if (inFlight.has(chatKey)) {
@@ -12860,6 +13595,18 @@
                 const bo = backoff.get(chatKey) || { failStreak: 0, pausedUntil: 0, lastError: '' };
                 if (!forceAll && bo.pausedUntil > Date.now()) {
                     return { ok: true, skipped: true, reason: 'backoff_active', pausedUntil: bo.pausedUntil };
+                }
+                if (CompatibilityLayer.yumi.isEnabled(cfg) && !options?.skipYumiWait && CompatibilityLayer.yumi.hasPendingTailMetadata(scope.chat)) {
+                    const waited = await CompatibilityLayer.yumi.waitForPendingMetadata(
+                        scope,
+                        () => LibraDbMemoryEngine.resolveCurrentChatScope(true),
+                        { ...options, isCancelled: () => cancelled }
+                    );
+                    scope = waited.scope || scope;
+                    if (waited.deferred) {
+                        schedule({ ...options, yumiRetryAttempt: Number(options?.yumiRetryAttempt || 0) + 1 }, waited.retryDelayMs);
+                        return { ok: true, skipped: true, reason: 'yumi_metadata_pending', chatKey };
+                    }
                 }
                 const workJob = WorkMonitor.start({
                     source: 'core',
@@ -12883,29 +13630,60 @@
                     const liveHead = LibraDbMemoryEngine.liveTurnBaseOf(store) + activeLive.length;
                     MemoryEngine.setTurn(syncRes?.reverted ? liveHead : Math.max(MemoryEngine.getCurrentTurn(), liveHead));
 
-                    // L0: per-turn memory packets
+                    // L0: per-turn memory packets (including gradual Yumi original-text reanalysis)
                     let summarizedL0 = 0;
+                    let reanalyzedYumi = 0;
                     if (mem.autoSummarize && isLlmReady()) {
                         const missing = activeLive.filter(r => !LibraDbMemoryEngine.hasValidPacket(r.packet));
-                        const maxL0 = forceAll ? missing.length : Math.min(missing.length, Math.max(1, Number(options?.maxTurns || mem.maxTurnsPerSync || 3)));
-                        const targets = missing.slice(-maxL0);
+                        const staleYumi = mem.yumiCompatMode === true
+                            ? activeLive.filter(r => LibraDbMemoryEngine.hasValidPacket(r.packet) && !r.locked && r.yumiReanalyzePending === true)
+                            : [];
+                        let targets = [];
+                        if (forceAll) {
+                            targets = [
+                                ...missing.map(rec => ({ rec, isYumiUpgrade: false })),
+                                ...staleYumi.map(rec => ({ rec, isYumiUpgrade: true }))
+                            ];
+                        } else {
+                            const budget = Math.max(1, Number(options?.maxTurns || mem.maxTurnsPerSync || 3));
+                            const missingTargets = missing.slice(-budget).map(rec => ({ rec, isYumiUpgrade: false }));
+                            const remaining = Math.max(0, budget - missingTargets.length);
+                            const yumiTargets = remaining > 0
+                                ? staleYumi.slice(0, remaining).map(rec => ({ rec, isYumiUpgrade: true }))
+                                : [];
+                            targets = [...missingTargets, ...yumiTargets];
+                        }
                         if (targets.length) {
                             didRealWork = true;
                             ActivityLog.setStage(`기억 요약 ${targets.length}건 처리 중`);
                         }
                         for (let ti = 0; ti < targets.length; ti += 1) {
-                            const rec = targets[ti];
+                            const { rec, isYumiUpgrade } = targets[ti];
                             if (cancelled) break;
                             workJob.update({
-                                label: '장기기억 요약 중',
+                                label: isYumiUpgrade ? '유미 원문 재분석 중' : '장기기억 요약 중',
                                 detail: `T${Number(rec.turnIdx || 0)} (${ti + 1}/${targets.length})`,
                                 progress: ti / Math.max(1, targets.length)
                             });
                             const idx = activeLive.indexOf(rec);
                             const prevRec = idx > 0 ? activeLive[idx - 1] : null;
                             try {
-                                await LibraDbMemoryEngine.analyzeTurnWithLlm(scope, store, rec, prevRec, cfg);
-                                if (LibraDbMemoryEngine.hasValidPacket(rec.packet)) summarizedL0 += 1;
+                                await LibraDbMemoryEngine.analyzeTurnWithLlm(
+                                    scope,
+                                    store,
+                                    rec,
+                                    prevRec,
+                                    cfg,
+                                    isYumiUpgrade ? { task: 'memoryRework' } : {}
+                                );
+                                if (LibraDbMemoryEngine.hasValidPacket(rec.packet)) {
+                                    if (isYumiUpgrade) {
+                                        reanalyzedYumi += 1;
+                                        LibraDbMemoryEngine.invalidateTurnForUpgrade(store, rec.id);
+                                    } else {
+                                        summarizedL0 += 1;
+                                    }
+                                }
                                 bo.failStreak = 0;
                                 bo.pausedUntil = 0;
                                 bo.lastError = '';
@@ -12918,6 +13696,9 @@
                                 ActivityLog.fail(`기억 요약 실패: ${bo.lastError}`);
                                 break;
                             }
+                        }
+                        if (reanalyzedYumi > 0) {
+                            ExtensionKernel.resetStaticPrefixLock?.(store.chatKey);
                         }
                     }
 
@@ -12982,6 +13763,8 @@
                         reason: String(options?.reason || 'sync'),
                         chatKey,
                         summarizedL0,
+                        reanalyzedYumi,
+                        yumiReanalyzePending: activeLive.filter(r => !r.locked && r.yumiReanalyzePending === true).length,
                         consolidatedEps,
                         embeddedCount,
                         dispatched,
@@ -12989,9 +13772,10 @@
                         at: Date.now()
                     };
                     MemoryState.lastSync = result;
-                    if (summarizedL0 || consolidatedEps || embeddedCount) {
-                        ActivityLog.complete(`기억 동기화 완료 · 요약 ${summarizedL0} · 에피소드 ${consolidatedEps} · 벡터 ${embeddedCount}`);
-                        workJob.done(`요약 ${summarizedL0} · 에피소드 ${consolidatedEps} · 벡터 ${embeddedCount}`);
+                    if (summarizedL0 || reanalyzedYumi || consolidatedEps || embeddedCount) {
+                        const yumiPart = reanalyzedYumi ? ` · 원문재분석 ${reanalyzedYumi}` : '';
+                        ActivityLog.complete(`기억 동기화 완료 · 요약 ${summarizedL0}${yumiPart} · 에피소드 ${consolidatedEps} · 벡터 ${embeddedCount}`);
+                        workJob.done(`요약 ${summarizedL0}${yumiPart} · 에피소드 ${consolidatedEps} · 벡터 ${embeddedCount}`);
                         workClosed = true;
                     } else if (syncErr) {
                         workJob.fail(`기억 요약 실패: ${syncErr}`);
@@ -18342,7 +19126,7 @@
                 chatKey: scope?.chatKey || '',
                 chatLabel: scope?.label || '',
                 scopeId: scope?.rawScopeId || '',
-                userText: String(userText || '').slice(0, 2000),
+                userText: CompatibilityLayer.sanitizeDisplayText(userText).trim().slice(0, 2000),
                 memoryChars: memStatic.length + memDynamic.length,
                 memoryStats: recall?.stats || null,
                 extensions: selected.map(i => ({ ext: i.extensionId, name: extDisplayName(i.extensionId), label: i.label || i.key, key: i.key, tier: i.tier, chars: i.text.length, tokens: estimatePromptTokens(i.text) })),
@@ -18443,11 +19227,9 @@
             MemoryState._activeChatId = scope.chat?.id || null;
 
             const lastUserForOoc = safeMessages.filter(m => m.role === 'user').slice(-1)[0];
-            const rawUserForOoc = Utils.getMessageText ? Utils.getMessageText(lastUserForOoc) : String(lastUserForOoc?.content || '');
-            const leaveCompatDetected = LibraDbMemoryEngine.detectLeavePromptCompat(safeMessages);
-            const leaveCompatMode = CORE_CONFIG.memory.leaveCompatMode || 'auto';
-            const leaveCompatActive = leaveCompatMode === 'wm' || (leaveCompatMode !== 'off' && leaveCompatDetected.detected);
-            const leaveCompat = { ...leaveCompatDetected, active: leaveCompatActive, mode: leaveCompatMode };
+            const rawUserForOocRaw = Utils.getMessageText ? Utils.getMessageText(lastUserForOoc) : String(lastUserForOoc?.content || '');
+            const rawUserForOoc = CompatibilityLayer.sanitizeDisplayText(rawUserForOocRaw);
+            const leaveCompat = CompatibilityLayer.leaveWm.resolveMode(safeMessages);
             const ooc = CORE_CONFIG.memory.oocAutoSilence !== false
                 ? LibraDbMemoryEngine.parseOocRequest(safeMessages, { userText: rawUserForOoc, oocMode: CORE_CONFIG.memory.oocMode })
                 : { active: false, queryTriggered: false, queryText: '', rawUserText: rawUserForOoc, source: '', targets: { memory: false, all: false, extensions: [] } };
@@ -18573,18 +19355,7 @@
                 const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
                 const effectiveChat = LibraDbMemoryEngine.trimChatForInFlightReroll(scope.chat, reqCleanMessages);
                 store = await LibraDbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
-                const effectiveLeaveSourceRules = (() => {
-                    if (!leaveCompatActive) return null;
-                    const baseRules = resolveEffectiveSourceRules({ sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags });
-                    const protectedLower = new Set([
-                        ...(baseRules.sourceTags || []),
-                        ...(baseRules.unwrapTags || [])
-                    ].filter(x => typeof x === 'string').map(x => x.toLowerCase()));
-                    if (protectedLower.has('statusdata')) return null;
-                    const hasSd = (baseRules.ignoredTags || []).some(x => String(x || '').toLowerCase() === 'statusdata');
-                    if (hasSd) return null;
-                    return { ...baseRules, ignoredTags: [...(baseRules.ignoredTags || []), 'statusdata'] };
-                })();
+                const effectiveLeaveSourceRules = CompatibilityLayer.leaveWm.resolveSourceRules(leaveCompat.active);
                 const syncRes = await LibraDbMemoryEngine.syncLiveChat(store, effectiveChat, scope.label, {
                     lore,
                     scope,
@@ -18600,7 +19371,8 @@
                 ));
                 cutInfo = await LibraDbMemoryEngine.evaluateContextCut(store, effectiveChat, reqCleanMessages, CORE_CONFIG.memory, { readOnly: false });
                 const visForQuery = cutInfo?.omittedCount > 0 ? LibraDbMemoryEngine.filterCutMessages(reqCleanMessages, cutInfo) : reqCleanMessages;
-                const userText = LibraDbMemoryEngine.extractLatestRealUserText(effectiveChat, visForQuery);
+                const rawUserText = LibraDbMemoryEngine.extractLatestRealUserText(effectiveChat, visForQuery);
+                const userText = await CompatibilityLayer.resolveTextForContext(effectiveChat, rawUserText);
                 recall = await LibraDbMemoryEngine.buildRecallContext(store, reqCleanMessages, {
                     cfg: CORE_CONFIG,
                     queryText: userText,
@@ -18619,16 +19391,22 @@
             const chatAssistMsgs = rawAssistMsgs.length
                 ? rawAssistMsgs
                 : (Array.isArray(scope?.chat?.message) ? scope.chat.message.filter(m => m && (m.role === 'char' || m.role === 'assistant')) : []);
-            const recentAssistantTexts = chatAssistMsgs
+            const rawAssistTexts = chatAssistMsgs
                 .slice(-6)
-                .map(m => String(Utils.getMessageText(m) || '').slice(0, 2500))
+                .map(m => String(Utils.getMessageText(m) || ''))
                 .filter(Boolean);
+            const recentAssistantTexts = (await Promise.all(
+                rawAssistTexts.map(txt => CompatibilityLayer.resolveTextForContext(scope.chat, txt))
+            )).map(t => String(t || '').slice(0, 2500)).filter(Boolean);
             const turnContext = {
                 type: String(type || ''),
                 scopeId: scope.rawScopeId,
                 chatId: scope.chat?.id || '',
                 scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '' },
-                userText: String(LibraDbMemoryEngine.extractLatestRealUserText(CORE_CONFIG.memory.enabled ? scope.chat : null, outgoingBase) || '').slice(0, 6000),
+                userText: String(await CompatibilityLayer.resolveTextForContext(
+                    scope.chat,
+                    LibraDbMemoryEngine.extractLatestRealUserText(CORE_CONFIG.memory.enabled ? scope.chat : null, outgoingBase) || ''
+                )).slice(0, 6000),
                 recentAssistantTexts,
                 turn: Math.max(MemoryEngine.getCurrentTurn(), Number(recall?.stats?.latestTurn || 0)),
                 memory: recall ? {
@@ -18644,7 +19422,9 @@
             };
             if (ExtensionKernel.wantsHostPrompt()) {
                 // What RisuAI is about to send (its lorebook entries included), before LIBRA adds its own blocks.
-                const hostPrompt = outgoingBase.map(m => Utils.getMessageText(m)).filter(Boolean).join('\n\n');
+                const hostTexts = outgoingBase.map(m => Utils.getMessageText(m)).filter(Boolean);
+                const resolvedHostTexts = await Promise.all(hostTexts.map(txt => CompatibilityLayer.resolveTextForContext(scope.chat, txt)));
+                const hostPrompt = resolvedHostTexts.filter(Boolean).join('\n\n');
                 turnContext.hostPrompt = hostPrompt.length > 1500000 ? hostPrompt.slice(0, 1500000) : hostPrompt;
             }
             const contributions = await ExtensionKernel.collectPromptContributions(turnContext).catch(() => []);
@@ -18779,7 +19559,7 @@
                 return messages;
             }
             const injected = injectTwoTierBlocks(effectiveOutgoingBase, staticBlock, liveBlock, cacheGuardOpts);
-            const next = LibraDbMemoryEngine.reconcileFooterContractMessages(injected, CORE_CONFIG.memory);
+            const next = CompatibilityLayer.leaveWm.reconcileFooter(injected, CORE_CONFIG.memory);
             ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${hypaStripLog}${depthLogText()}`);
             return rebuildRequestPayload(container, next);
         };
@@ -18831,9 +19611,10 @@
                     totalTokens: 0
                 };
             }
+            const yumiPayload = await CompatibilityLayer.resolveChatForAnalysis(scope.chat);
             const rawMessages = (Array.isArray(scope.chat.message) ? scope.chat.message : []).map((m, idx) => ({
                 role: LibraDbMemoryEngine.extractMessageRole(m),
-                content: LibraDbMemoryEngine.extractMessageText(m),
+                content: yumiPayload?.byIndex?.has(idx) ? yumiPayload.byIndex.get(idx).text : LibraDbMemoryEngine.extractMessageText(m),
                 memo: LibraDbMemoryEngine.msgIdOf(m, idx)
             }));
             const sanitizedReq = LibraDbMemoryEngine.sanitizeOutgoingMessages(rawMessages, {
@@ -18846,16 +19627,22 @@
                 ? await LibraDbMemoryEngine.evaluateContextCut(store, scope.chat, reqCleanMessages, CORE_CONFIG.memory, { readOnly: true })
                 : null;
             const outgoingBase = cutInfo?.omittedCount > 0 ? LibraDbMemoryEngine.filterCutMessages(reqCleanMessages, cutInfo) : reqCleanMessages;
-            const userText = String(options?.userText || '').trim()
+            const rawUserText = String(options?.userText || '').trim()
                 || LibraDbMemoryEngine.extractLatestRealUserText(scope.chat, outgoingBase);
+            const userText = CompatibilityLayer.sanitizeDisplayText(
+                await CompatibilityLayer.resolveTextForContext(scope.chat, rawUserText)
+            );
             const rawAssistMsgs = outgoingBase.filter(m => m && (m.role === 'char' || m.role === 'assistant'));
             const chatAssistMsgs = rawAssistMsgs.length
                 ? rawAssistMsgs
                 : (Array.isArray(scope?.chat?.message) ? scope.chat.message.filter(m => m && (m.role === 'char' || m.role === 'assistant')) : []);
-            const recentAssistantTexts = chatAssistMsgs
+            const rawAssistTexts = chatAssistMsgs
                 .slice(-6)
-                .map(m => String(Utils.getMessageText(m) || '').slice(0, 2500))
+                .map(m => String(Utils.getMessageText(m) || ''))
                 .filter(Boolean);
+            const recentAssistantTexts = (await Promise.all(
+                rawAssistTexts.map(txt => CompatibilityLayer.resolveTextForContext(scope.chat, txt))
+            )).map(t => String(t || '').slice(0, 2500)).filter(Boolean);
             const recall = CORE_CONFIG.memory.enabled
                 ? await LibraDbMemoryEngine.buildRecallContext(store, reqCleanMessages, {
                     cfg: CORE_CONFIG,
@@ -19082,7 +19869,7 @@
     // ══════════════════════════════════════════════════════════════
     const LIBRA_GUI_CSS = `${LIBRA_WEBFONT_IMPORTS}
 #libra-root{${LIBRA_BRAND_TOKENS}
-position:fixed;inset:0;z-index:${Z_LAYERS.hubOverlay};display:flex;justify-content:center;overflow:hidden;contain:layout style paint;color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-lh) var(--lb-font);word-break:keep-all;overflow-wrap:break-word;
+position:fixed;inset:0;z-index:${Z_LAYERS.hubOverlay};display:flex;justify-content:center;overflow:hidden;overflow:clip;contain:layout style paint;color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-lh) var(--lb-font);word-break:keep-all;overflow-wrap:break-word;
 padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
 background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transparent 60%),radial-gradient(900px 520px at 108% 112%,rgba(134,163,255,.10),transparent 60%),var(--lb-bg);-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 #libra-root *{box-sizing:border-box}
@@ -19090,7 +19877,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 #libra-root ::-webkit-scrollbar{width:10px;height:10px}#libra-root ::-webkit-scrollbar-thumb{background:#262c3a;border-radius:10px;border:2px solid transparent;background-clip:padding-box}
 #libra-root button{font:inherit;color:inherit}
 #libra-root a{color:var(--lb-blue);text-decoration:none}
-.lb-shell{display:grid;grid-template-columns:236px minmax(0,1fr);grid-template-rows:minmax(0,1fr);width:100%;max-width:1320px;height:100%;min-height:0;overflow:hidden}
+.lb-shell{display:grid;grid-template-columns:236px minmax(0,1fr);grid-template-rows:minmax(0,1fr);width:100%;max-width:1320px;height:100%;min-height:0;overflow:hidden;overflow:clip}
 .lb-side{display:flex;flex-direction:column;gap:4px;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:22px 14px;border-right:1px solid var(--lb-line);background:rgba(13,16,22,.72)}
 .lb-brand{display:flex;align-items:center;gap:11px;padding:2px 8px 20px}
 .lb-mark{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;font-size:19px;color:var(--lb-ink);background:linear-gradient(145deg,var(--lb-gold3),var(--lb-gold2));box-shadow:0 6px 18px rgba(217,178,106,.25)}
@@ -19101,7 +19888,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-nav i{font-style:normal;width:20px;flex:none;text-align:center}.lb-nav>span:not(.lb-dot){flex:1;min-width:0;white-space:nowrap}
 .lb-dot{width:7px;height:7px;flex:none;border-radius:50%;background:var(--lb-dim)}.lb-dot.ok{background:var(--lb-ok)}.lb-dot.warn{background:var(--lb-warn)}.lb-dot.bad{background:var(--lb-bad)}
 .lb-side-foot{margin-top:auto;display:grid;gap:8px;padding:14px 8px 0;border-top:1px solid var(--lb-line);color:var(--lb-dim);font-size:var(--lb-fs-xs)}
-.lb-main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:hidden;contain:layout style}
+.lb-main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:hidden;overflow:clip;contain:layout style}
 .lb-top{display:flex;align-items:center;justify-content:space-between;gap:16px;min-width:0;padding:18px 30px;border-bottom:1px solid var(--lb-line);flex:none}
 .lb-top h1{margin:0;font-family:var(--lb-serif);font-size:var(--lb-fs-2xl);font-weight:700;line-height:var(--lb-lh-tight);letter-spacing:var(--lb-track-title)}.lb-top p{margin:2px 0 0;color:var(--lb-muted);font-size:var(--lb-fs-sm)}
 .lb-top-right{display:flex;align-items:center;gap:8px;flex:none}
@@ -19138,10 +19925,10 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-textarea{min-height:90px;resize:vertical}
 .lb-input:focus,.lb-select:focus,.lb-textarea:focus{border-color:var(--lb-gold);box-shadow:0 0 0 3px rgba(217,178,106,.14)}
 .lb-inline{display:flex;gap:8px}.lb-inline>.lb-input{flex:1}
-.lb-switch{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 0;cursor:pointer}
+.lb-switch{position:relative;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 0;cursor:pointer}
 .lb-switch+.lb-switch{border-top:1px solid var(--lb-line)}
 .lb-switch b{display:block;font-size:var(--lb-fs-md);font-weight:600}.lb-switch small{display:block;color:var(--lb-dim);font-size:var(--lb-fs-xs)}
-.lb-switch input{position:absolute;opacity:0;pointer-events:none}
+.lb-switch input{position:absolute;top:0;left:0;width:1px;height:1px;margin:0;opacity:0;pointer-events:none}
 .lb-track{flex:none;width:40px;height:23px;border-radius:999px;background:#2a3141;position:relative;transition:background .18s}
 .lb-track::after{content:'';position:absolute;top:3px;left:3px;width:17px;height:17px;border-radius:50%;background:#cfd4de;transition:transform .18s}
 .lb-switch input:checked+.lb-track{background:var(--lb-gold)}.lb-switch input:checked+.lb-track::after{transform:translateX(17px);background:#fff}
@@ -19214,7 +20001,7 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-shell{grid-template-columns:208px minmax(0,1fr)}.lb-side{padding:18px 10px}
 .lb-top{padding:16px 22px}.lb-content{padding:20px 22px 90px}}
 @media (max-width:820px),(max-height:520px){
-.lb-shell{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);min-height:0;overflow:hidden}
+.lb-shell{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);min-height:0;overflow:hidden;overflow:clip}
 .lb-side{flex-direction:row;align-items:center;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:8px 10px;border-right:0;border-bottom:1px solid var(--lb-line);-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent)}
 .lb-side::-webkit-scrollbar{display:none}
 .lb-side .lb-brand,.lb-side-foot{display:none}.lb-nav{width:auto;white-space:nowrap;padding:8px 11px}.lb-nav:last-of-type{margin-right:24px}.lb-nav.is-active{box-shadow:inset 0 -2px 0 var(--lb-gold)}
@@ -19491,6 +20278,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         let unsubLog = null;
         let unsubLaneCache = null;
         let renderQueued = false;
+        let memPendingForce = false;
 
         const doc = () => getRootDoc();
         const clone = (v) => JSON.parse(JSON.stringify(v ?? null));
@@ -19670,7 +20458,11 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
 
         // ── Data loaders ──
         const loadMemStatus = async (force = false) => {
-            if (state.memLoading || (state.memStatus && state.viewer && !force)) return;
+            if (state.memLoading) {
+                if (force) memPendingForce = true;
+                return;
+            }
+            if (state.memStatus && state.viewer && !force) return;
             state.memLoading = true;
             try {
                 const [status, scope, viewer] = await Promise.all([
@@ -19685,6 +20477,10 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             } finally {
                 state.memLoading = false;
                 requestRender();
+                if (memPendingForce) {
+                    memPendingForce = false;
+                    void loadMemStatus(true);
+                }
             }
         };
         const loadPromptPreview = async () => {
@@ -19934,14 +20730,20 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const tags = [
                 r.locked ? pill('잠금', 'ok') : '',
                 r.muted ? pill('제외됨') : '',
+                (CORE_CONFIG.memory.yumiCompatMode === true && !r.muted)
+                    ? (r.yumiReanalyzePending ? pill('원문 재분석 대기', 'warn') : (r.sourceMode === 'yumi' ? pill('유미 원문', 'ok') : ''))
+                    : '',
                 !r.muted && sc?.selected ? pill(`주입 ${Number(sc.score || 0).toFixed(2)}`, 'ok') : '',
                 !r.muted && r.hasVector ? pill('벡터', 'blue') : '',
                 !r.muted && pkt.source === 'none' ? pill('미기억', 'warn') : (!r.muted && pkt.partial ? pill('일부만', 'warn') : '')
             ].filter(Boolean).join('');
+            const rawSourceTag = r.sourceMode === 'yumi'
+                ? ' · 유미 원문'
+                : (CORE_CONFIG.memory.yumiCompatMode === true ? ' · 번역문 폴백' : '');
             const body = open ? (editing
                 ? renderPacketEditor(r.id, false)
                 : `${renderAxisGrid([['시각', t], ['장소', pkt.loc], ['등장', (pkt.cast || []).join(', ')], ['해결됨', (pkt.resolved || []).join(', ')]], pkt)}
-                    <details class="lb-mv-raw"><summary>원문 보기</summary><pre>${escapeHtml(`U: ${r.cleanU || ''}\n\nA: ${r.cleanA || ''}`)}</pre></details>
+                    <details class="lb-mv-raw"><summary>원문 보기${rawSourceTag}</summary><pre>${escapeHtml(`U: ${r.cleanU || ''}\n\nA: ${r.cleanA || ''}`)}</pre></details>
                     <div class="lb-actions">
                         ${btn(r.favorite ? '★ 고정 해제' : '☆ 고정', 'mem-fav', { id: r.id, ep: '0' }, 'sm')}
                         ${btn('편집', 'mem-edit', { id: r.id, ep: '0' }, 'sm')}
@@ -20240,12 +21042,6 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         ${fieldSwitch('memory.postPruneStaleHooks', '만료 대기 훅 정리', '장면이 지난 1턴짜리 대기(P) 훅을 자동 정리합니다')}
                         ${fieldSwitch('memory.postIsolateSceneEntities', '장면 인물 격리 · 호칭 통합', '오프씬 기억 혼입을 막고 등장인물을 분리합니다')}
                         ${fieldSwitch('memory.postReconcileFooter', '푸터 · 패킷 위치 충돌 보정', '외부 상태창(<statusdata>)과 인라인 패킷 위치 충돌을 자동 보정합니다')}
-                        ${fieldSelect('memory.leaveCompatMode', '외부 프리셋 (WM) 호환 모드', [
-                            { value: 'auto', label: '자동 감지 (추천 · 호환 태그/WM 자동 최적화)' },
-                            { value: 'wm', label: '항상 WM 호환 활성 (statusdata·푸터 강제 보호)' },
-                            { value: 'off', label: '끔' }
-                        ], { help: '외부 프리셋의 WM 호환 모드와 연동해 statusdata 제외·푸터 충돌 보정·OOC 조회를 조율합니다' })}
-                        <div class="lb-actions" style="margin-bottom:8px">${btn('🍃 Leave WM 추천 호환 적용', 'apply-leave-wm-compat', {}, 'sm ghost')}</div>
                         ${fieldSwitch('memory.cleanContextPackets', '요청에서 분석 표식 정리', '직전 응답의 패킷 주석·이전 주입 기억을 요청에서 정리합니다')}
                         ${fieldSwitch('memory.cleanLegacyHayakuPackets', 'HAYAKU 구 패킷 정리', '컨텍스트에 남은 구 HAYAKU 패킷을 함께 정리합니다')}
                         ${fieldSwitch('memory.floatDepthInjections', '깊이 주입 로어북 캐시 고정', '깊이(Depth)로 대화 중간에 끼어든 로어북 때문에 턴마다 위치가 밀리며 프롬프트 캐시가 끊기는 문제를 막습니다')}
@@ -20260,6 +21056,47 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         ${fieldSwitch('memory.oocMode', 'OOC 모드 켜기 (수동)', '켜 두면 모든 일반 입력을 OOC로 간주해 자동 침묵합니다')}
                         ${fieldText('memory.storyAnchorDate', '이야기 기준일 (YYYY-MM-DD)', { placeholder: '예: 2026-03-15' })}
                         ${fieldText('memory.storyCalendar', '작중 역법 (비우면 그레고리력)', { placeholder: '예: 황제력|월:30x12|요일:빛,불,물 또는 음력/기원전' })}
+                    </div>
+                </div>
+
+                <div class="lb-sec">
+                    <div><h2>호환성</h2><p>외부 번역기·프리셋과 함께 쓸 때 원문 분석 및 호환 모드를 제어합니다</p></div>
+                    <div class="lb-actions">
+                        ${CORE_CONFIG.memory.yumiCompatMode === true ? pill('유미 원문 모드', 'ok') : ''}
+                        ${Number(state.memStatus?.yumiReanalyzePending || 0) > 0 ? pill(`원문 재분석 대기 ${Number(state.memStatus.yumiReanalyzePending)}턴`, 'warn') : ''}
+                    </div>
+                </div>
+                <div class="lb-grid two top">
+                    <div class="lb-card">
+                        ${fieldSwitch(
+                            'memory.yumiCompatMode',
+                            '유미 번역기 호환 모드',
+                            '화면의 번역문 대신 유미 번역기가 채팅 스토리지(scriptstate)에 저장한 모델 원문(영문)으로 기억을 분석합니다. 기존 번역문 기억은 동기화마다 점진적으로 자동 재분석됩니다. (즉시 저장)',
+                            { action: 'toggle-yumi-compat', checked: CORE_CONFIG.memory.yumiCompatMode === true }
+                        )}
+                        ${(() => {
+                            if (CORE_CONFIG.memory.yumiCompatMode !== true) return '';
+                            const yd = state.viewer?.yumiDiag || null;
+                            if (!yd) return '';
+                            if (yd.hasAnyYumiMarker) {
+                                if (yd.resolvedMessages > 0 && yd.missingMarkers === 0) {
+                                    return `<div class="lb-result ok">현재 채팅 유미 원문 ${Number(yd.resolvedMessages)}개 메시지 확인됨 (scriptstate ${Number(yd.scriptstateKeys)}건)</div>`;
+                                }
+                                if (yd.resolvedMessages > 0) {
+                                    return `<div class="lb-result">현재 채팅 유미 원문 ${Number(yd.resolvedMessages)}개 확인 · 미연결 마커 ${Number(yd.missingMarkers)}건 (scriptstate ${Number(yd.scriptstateKeys)}건)</div>`;
+                                }
+                                return `<div class="lb-result bad">유미 마커는 감지됐으나 scriptstate 원문을 찾지 못했습니다 (scriptstate ${Number(yd.scriptstateKeys)}건 · 번역문 폴백 상태)</div>`;
+                            }
+                            return '<div class="lb-sub" style="margin-top:8px">현재 채팅에서 유미 번역기 마커가 아직 감지되지 않았습니다.</div>';
+                        })()}
+                    </div>
+                    <div class="lb-card lb-form">
+                        ${fieldSelect('memory.leaveCompatMode', '외부 프리셋 (WM) 호환 모드', [
+                            { value: 'auto', label: '자동 감지 (추천 · 호환 태그/WM 자동 최적화)' },
+                            { value: 'wm', label: '항상 WM 호환 활성 (statusdata·푸터 강제 보호)' },
+                            { value: 'off', label: '끔' }
+                        ], { help: '외부 프리셋의 WM 호환 모드와 연동해 statusdata 제외·푸터 충돌 보정·OOC 조회를 조율합니다' })}
+                        <div class="lb-actions" style="margin-bottom:4px">${btn('🍃 Leave WM 추천 호환 적용', 'apply-leave-wm-compat', {}, 'sm ghost')}</div>
                     </div>
                 </div>
 
@@ -20809,16 +21646,23 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             state.memView.scrollToBottom = false;
             const focusEl = root.querySelector(':focus');
             const focusPath = focusEl?.getAttribute?.('data-bind') || '';
+            const focusActionChange = focusEl?.getAttribute?.('data-action-change') || '';
             const focusMemSearch = focusEl?.getAttribute?.('data-mem-search') === '1';
             root.innerHTML = `${state.mode === 'wizard' ? renderWizard() : renderHub()}<div class="lb-toast" data-toast="1"></div>`;
+            const nextShell = root.querySelector('.lb-shell');
+            if (nextShell) { nextShell.scrollTop = 0; nextShell.scrollLeft = 0; }
+            const nextMain = root.querySelector('.lb-main');
+            if (nextMain) { nextMain.scrollTop = 0; nextMain.scrollLeft = 0; }
             const nextScroller = root.querySelector('[data-scroll="1"], .lb-wiz');
             if (nextScroller) nextScroller.scrollTop = scrollTop;
             const nextMemScroller = root.querySelector('[data-mem-scroll="1"]');
             if (nextMemScroller) nextMemScroller.scrollTop = goBottom ? (nextMemScroller.scrollHeight || 0) : memScrollTop;
             if (focusPath) {
-                try { root.querySelector(`[data-bind="${focusPath}"]`)?.focus?.(); } catch (_) {}
+                try { root.querySelector(`[data-bind="${focusPath}"]`)?.focus?.({ preventScroll: true }); } catch (_) {}
+            } else if (focusActionChange) {
+                try { root.querySelector(`[data-action-change="${focusActionChange}"]`)?.focus?.({ preventScroll: true }); } catch (_) {}
             } else if (focusMemSearch) {
-                try { root.querySelector('[data-mem-search="1"]')?.focus?.(); } catch (_) {}
+                try { root.querySelector('[data-mem-search="1"]')?.focus?.({ preventScroll: true }); } catch (_) {}
             }
         };
         const requestRender = () => {
@@ -20858,12 +21702,22 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             return out;
         };
         const saveSection = async (sectionKey) => {
+            const prevYumiCompat = CORE_CONFIG.memory.yumiCompatMode === true;
             const patch = {};
             (SECTIONS[sectionKey] || []).forEach((k) => { patch[k] = coerceForm(k); });
             await ConfigStore.update(patch);
             const fresh = freshForm();
             (SECTIONS[sectionKey] || []).forEach((k) => { state.form[k] = fresh[k]; });
             LinkBridge.broadcast('core.settings.changed', { sections: SECTIONS[sectionKey] });
+            if (sectionKey === 'memory' && prevYumiCompat !== (CORE_CONFIG.memory.yumiCompatMode === true)) {
+                state.memStatus = null;
+                state.viewer = null;
+                state.promptPreview = null;
+                if (!prevYumiCompat && CORE_CONFIG.memory.yumiCompatMode === true) {
+                    MemorySync.schedule({ reason: 'yumi-compat-enabled' }, 250);
+                }
+                void loadMemStatus(true);
+            }
             toast('저장했습니다', 'ok');
         };
         const draftConfig = () => ({ ...CORE_CONFIG, llm: coerceForm('llm'), auxLlm: coerceForm('auxLlm'), embed: coerceForm('embed') });
@@ -20923,28 +21777,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             },
             'apply-leave-wm-compat': async () => {
                 const curMem = coerceForm('memory') || {};
-                const nextTags = normalizeSourceIgnoreTags([...(curMem.sourceIgnoreTags || []), 'statusdata']);
-                let nextRules = curMem.sourceRules;
-                if (nextRules && typeof nextRules === 'object') {
-                    const prevIgnored = Array.isArray(nextRules.ignoredTags) ? nextRules.ignoredTags : [];
-                    const hasSd = prevIgnored.some(x => String(x || '').toLowerCase() === 'statusdata');
-                    if (!hasSd) {
-                        try {
-                            nextRules = normalizeSourceRules({ ...nextRules, ignoredTags: [...prevIgnored, 'statusdata'] });
-                        } catch (_) {}
-                    }
-                }
-                const patch = {
-                    memory: {
-                        ...curMem,
-                        leaveCompatMode: 'auto',
-                        postReconcileFooter: true,
-                        oocAutoSilence: true,
-                        cleanContextPackets: true,
-                        sourceIgnoreTags: nextTags,
-                        ...(nextRules !== undefined ? { sourceRules: nextRules } : {})
-                    }
-                };
+                const patch = CompatibilityLayer.leaveWm.buildRecommendedPatch(curMem);
                 await ConfigStore.update(patch);
                 const fresh = freshForm();
                 state.form.memory = fresh.memory;
@@ -20952,7 +21785,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 toast('Leave WM 추천 호환 설정을 적용했습니다', 'ok');
             },
             'mem-settings-toggle': async () => { state.memSettingsOpen = !state.memSettingsOpen; if (state.memSettingsOpen && state.araya === null) { state.araya = false; void loadAraya(); } },
-            'mem-settings-close': async () => { state.memSettingsOpen = false; },
+            'mem-settings-close': async () => { state.memSettingsOpen = false; void loadMemStatus(true); },
             close: async () => close(),
             'lane-cache-toggle': async (el) => { const id = el.dataset.id || ''; state.laneCacheOpen = state.laneCacheOpen === id ? '' : id; },
             'lane-cache-reset': async () => { LaneCacheMonitor.reset(); state.laneCacheOpen = ''; toast('레인별 캐시 기록을 초기화했습니다', 'ok'); },
@@ -21238,7 +22071,10 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             },
             'sr-preview': async () => {
                 const scope = await LongTermMemory.resolveScope(false).catch(() => null);
-                const msgs = Array.isArray(scope?.chat?.message) ? scope.chat.message.map(m => String(m?.data ?? m?.content ?? m?.text ?? '')).filter(Boolean) : [];
+                const yumiPayload = await CompatibilityLayer.resolveChatForAnalysis(scope?.chat);
+                const msgs = Array.isArray(scope?.chat?.message)
+                    ? scope.chat.message.map((m, idx) => String(yumiPayload?.byIndex?.get(idx)?.text ?? m?.data ?? m?.content ?? m?.text ?? '')).filter(Boolean)
+                    : [];
                 const sr = draftToSourceRules(state.srDraft?.rows || []);
                 if (!msgs.length) {
                     state.srPreview = { label: '채팅 비어 있음', text: '', warnings: [] };
@@ -21250,7 +22086,10 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             },
             'sr-scan': async () => {
                 const scope = await LongTermMemory.resolveScope(false).catch(() => null);
-                const msgs = Array.isArray(scope?.chat?.message) ? scope.chat.message.map(m => String(m?.data ?? m?.content ?? m?.text ?? '')).filter(Boolean) : [];
+                const yumiPayload = await CompatibilityLayer.resolveChatForAnalysis(scope?.chat);
+                const msgs = Array.isArray(scope?.chat?.message)
+                    ? scope.chat.message.map((m, idx) => String(yumiPayload?.byIndex?.get(idx)?.text ?? m?.data ?? m?.content ?? m?.text ?? '')).filter(Boolean)
+                    : [];
                 const sr = draftToSourceRules(state.srDraft?.rows || []);
                 state.srScan = scanChatSourceTags(msgs, sr);
             },
@@ -21687,6 +22526,23 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             }
             if (act === 'ext-toggle') {
                 await ExtensionKernel.setEnabled(el.getAttribute('data-ext'), Boolean(el.checked));
+                requestRender();
+                return;
+            }
+            if (act === 'toggle-yumi-compat') {
+                const nextVal = Boolean(el.checked);
+                const prevVal = CORE_CONFIG.memory.yumiCompatMode === true;
+                await ConfigStore.update({ memory: { yumiCompatMode: nextVal } });
+                if (state.form?.memory) state.form.memory.yumiCompatMode = CORE_CONFIG.memory.yumiCompatMode === true;
+                LinkBridge.broadcast('core.settings.changed', { sections: ['memory'] });
+                state.memStatus = null;
+                state.viewer = null;
+                state.promptPreview = null;
+                if (!prevVal && nextVal) {
+                    MemorySync.schedule({ reason: 'yumi-compat-enabled' }, 250);
+                }
+                toast(nextVal ? '유미 번역기 호환 모드를 켜고 저장했습니다' : '유미 번역기 호환 모드를 끄고 저장했습니다', 'ok');
+                void loadMemStatus(true);
                 requestRender();
                 return;
             }
@@ -23571,7 +24427,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             CacheLanes: Object.freeze({ snapshot: () => LaneCacheMonitor.snapshot(), report: () => LaneCacheMonitor.buildReport(), reset: () => LaneCacheMonitor.reset() }),
             SelfCheck: runSelfCheck,
             DbMemoryEngine: LibraDbMemoryEngine,
-            _internal: Object.freeze({ ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, WorkMonitor, LaneCacheMonitor, FetchLogUsage, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
+            _internal: Object.freeze({ CompatibilityLayer, ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, WorkMonitor, LaneCacheMonitor, FetchLogUsage, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
         });
 
         await LibraPermissions.requestAll({ force: false }).catch((err) => {

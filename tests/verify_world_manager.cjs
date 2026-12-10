@@ -13261,6 +13261,270 @@ const test = async (name, fn) => {
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('140. Yumi Translator compatibility mode: hot/cold(gzip/u:) model-text resolution, gradual auto-reanalysis, race wait, marker preservation & Compatibility UI', async () => {
+        const host = configuredHost({ quiet: true });
+        await bootCore(host);
+        const L = libraOf(host);
+        await L.Config.update({ setup: { completed: true }, memory: { maxTurnsPerSync: 2, yumiCompatMode: false } });
+
+        const gzipBase64 = async (jsonObj) => {
+            const raw = JSON.stringify(jsonObj);
+            const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'));
+            const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+            return Buffer.from(bytes).toString('base64');
+        };
+        const wrapYumi = (id, text) => `<!-- yumi-tr:v1:${id}:start -->\n${text}\n<!-- yumi-tr:v1:${id}:end -->`;
+
+        const t1U = wrapYumi('yu-1', '한국어 유저1');
+        const t1A = wrapYumi('ya-1', '한국어 어시1') + '\n<statusdata>HP: 100</statusdata>';
+        const t2U = wrapYumi('yu-2', '한국어 유저2');
+        const t2A = wrapYumi('ya-2', '한국어 어시2');
+        const t3U = wrapYumi('yu-3', '한국어 유저3');
+        const t3A = wrapYumi('ya-3', '한국어 어시3');
+        const t4U = wrapYumi('yu-4', '한국어 유저4');
+        const t4A = wrapYumi('ya-4', '한국어 어시4 (삭제된 콜드)');
+
+        const chat = host.mockChar.chats[0];
+        chat.message = [
+            { role: 'user', chatId: 'ym-u1', data: t1U, __yumi_tr: 'yu-1' },
+            { role: 'char', chatId: 'ym-a1', data: t1A, __yumi_tr: 'ya-1' },
+            { role: 'user', chatId: 'ym-u2', data: t2U, __yumi_tr: 'yu-2' },
+            { role: 'char', chatId: 'ym-a2', data: t2A, __yumi_tr: 'ya-2' },
+            { role: 'user', chatId: 'ym-u3', data: t3U, __yumi_tr: 'yu-3' },
+            { role: 'char', chatId: 'ym-a3', data: t3A, __yumi_tr: 'ya-3' },
+            { role: 'user', chatId: 'ym-u4', data: t4U, __yumi_tr: 'yu-4' },
+            { role: 'char', chatId: 'ym-a4', data: t4A }
+        ];
+        chat.scriptstate = {
+            '$__yumi_tr.yu-1': 'z:' + await gzipBase64({ v: 1, model: 'English cold-gzip user turn one.', status: 'done', translatedAt: 1001 }),
+            '$__yumi_tr.ya-1': 'z:' + await gzipBase64({ v: 1, model: 'English cold-gzip assistant turn one.', status: 'done', translatedAt: 1002 }),
+            '$__yumi_tr.yu-2': 'u:' + JSON.stringify({ v: 1, model: 'English uncompressed-u user turn two.', status: 'done', translatedAt: 1003 }),
+            '$__yumi_tr.ya-2': 'u:' + JSON.stringify({ v: 1, model: 'English uncompressed-u assistant turn two.', status: 'done', translatedAt: 1004 }),
+            '$__yumi_tr.yu-3': JSON.stringify({ v: 1, model: 'English hot user turn three.', status: 'done', translatedAt: 1005 }),
+            '$__yumi_tr.ya-3': JSON.stringify({ v: 1, model: 'English hot assistant turn three.', status: 'done', translatedAt: 1006 }),
+            '$__yumi_tr.yu-4': JSON.stringify({ v: 1, model: 'English hot user turn four.', status: 'done', translatedAt: 1007 })
+            // ya-4 intentionally omitted (simulates coldPolicy: "delete")
+        };
+
+        // 1) Normal mode isolation: analyzes displayed Korean text, ignores scriptstate
+        const llmPrompts = [];
+        host.llmReply = (sys, body) => {
+            if (sys.includes('4-axis packet') || sys.includes('narrative memory archivist')) {
+                const userMsg = (body?.messages || []).filter(m => m?.role !== 'system').map(m => String(m?.content || '')).join('\n');
+                llmPrompts.push(userMsg);
+            }
+            return null;
+        };
+
+        const normalSync = plain(await L.Memory.syncNow());
+        assert.strictEqual(normalSync.summarizedL0, 4, 'normal mode summarizes all 4 turns');
+        assert.ok(llmPrompts.some(p => p.includes('한국어 어시1')), 'normal mode uses displayed Korean text');
+        assert.ok(!llmPrompts.some(p => p.includes('English cold-gzip assistant turn one.')), 'normal mode does NOT read Yumi scriptstate');
+
+        const scope0 = await L.Memory.resolveScope(false);
+        const store0 = await L.DbMemoryEngine.loadChatStore(scope0.chatKey, scope0.rawScopeId);
+        const idsBefore = L.DbMemoryEngine.getActiveRecords(store0).map(r => r.id);
+        assert.strictEqual(idsBefore.length, 4);
+
+        // Verify resolveYumiChatPayload directly for tag preservation & missing cold record fallback
+        const resolvedDirect = await L.DbMemoryEngine.resolveYumiChatPayload(chat);
+        assert.strictEqual(resolvedDirect.byIndex.get(0).text, 'English cold-gzip user turn one.');
+        assert.strictEqual(resolvedDirect.byIndex.get(1).text, 'English cold-gzip assistant turn one.\n<statusdata>HP: 100</statusdata>');
+        assert.strictEqual(resolvedDirect.byIndex.get(3).text, 'English uncompressed-u assistant turn two.');
+        assert.strictEqual(resolvedDirect.byIndex.get(5).text, 'English hot assistant turn three.');
+        assert.strictEqual(resolvedDirect.byIndex.get(7).text, '한국어 어시4 (삭제된 콜드)');
+
+        // 2) Enable yumiCompatMode: gradual auto-reanalysis (maxTurnsPerSync: 2)
+        await L.Config.update({ memory: { yumiCompatMode: true, maxTurnsPerSync: 2 } });
+        llmPrompts.length = 0;
+
+        const pass1 = plain(await L._internal.MemorySync.run({ reason: 'yumi-compat-enabled' }));
+        assert.strictEqual(pass1.reanalyzedYumi, 2, 'first incremental pass upgrades 2 turns');
+        assert.strictEqual(pass1.yumiReanalyzePending, 2, '2 turns remain pending');
+        assert.strictEqual(llmPrompts.length, 2, 'exactly 2 LLM calls on first pass');
+        assert.ok(llmPrompts[0].includes('English cold-gzip user turn one.') && llmPrompts[0].includes('English cold-gzip assistant turn one.'), 'Turn 1 prompt uses English model text for both user and assistant');
+        assert.ok(!llmPrompts[0].includes('한국어 어시1') && !llmPrompts[0].includes('HP: 100'), 'Turn 1 prompt excludes Korean translation & <statusdata>');
+        assert.ok(llmPrompts[1].includes('English uncompressed-u user turn two.') && llmPrompts[1].includes('English uncompressed-u assistant turn two.'), 'Turn 2 prompt uses uncompressed u: English model text');
+
+        const statusMid = plain(await L.Memory.getStatus());
+        assert.strictEqual(statusMid.yumiCompatMode, true);
+        assert.strictEqual(statusMid.yumiReanalyzePending, 2);
+
+        const idsMid = L.DbMemoryEngine.getActiveRecords(store0).map(r => r.id);
+        assert.deepStrictEqual(idsMid, idsBefore, 'record IDs stay intact across gradual Yumi upgrade');
+
+        // Second incremental pass upgrades remaining 2 turns (Turn 3 + Turn 4)
+        llmPrompts.length = 0;
+        const pass2 = plain(await L._internal.MemorySync.run({ reason: 'sync' }));
+        assert.strictEqual(pass2.reanalyzedYumi, 2, 'second pass upgrades remaining 2 turns');
+        assert.strictEqual(pass2.yumiReanalyzePending, 0, 'all pending turns converged');
+        assert.ok(llmPrompts[0].includes('English hot user turn three.') && llmPrompts[0].includes('English hot assistant turn three.'));
+        assert.ok(llmPrompts[1].includes('English hot user turn four.') && llmPrompts[1].includes('한국어 어시4 (삭제된 콜드)'), 'Turn 4 uses English user model text and falls back to marker-stripped display for deleted cold record');
+
+        // Third pass should perform 0 LLM calls
+        llmPrompts.length = 0;
+        const pass3 = plain(await L._internal.MemorySync.run({ reason: 'sync' }));
+        assert.strictEqual(pass3.reanalyzedYumi, 0);
+        assert.strictEqual(pass3.summarizedL0, 0);
+        assert.strictEqual(llmPrompts.length, 0, 'converged chat issues zero LLM calls');
+
+        // 3) Metadata race condition: afterRequest waits for delayed scriptstate commit
+        chat.message.push(
+            { role: 'user', chatId: 'ym-u5', data: wrapYumi('yu-5', '한국어 유저5') },
+            { role: 'char', chatId: 'ym-a5', data: wrapYumi('ya-5', '한국어 대기 응답5') }
+        );
+        chat.scriptstate['$__yumi_tr.yu-5'] = JSON.stringify({ v: 1, model: 'English user turn five.', status: 'done', translatedAt: 1008 });
+        // ya-5 arrives asynchronously 60ms later
+        setTimeout(() => {
+            chat.scriptstate['$__yumi_tr.ya-5'] = JSON.stringify({ v: 1, model: 'English delayed model output for turn five.', status: 'done', translatedAt: 1009 });
+        }, 60);
+
+        llmPrompts.length = 0;
+        const waitedSync = plain(await L._internal.MemorySync.run({ reason: 'afterRequest', yumiWaitAttempts: 6, yumiWaitIntervalMs: 30 }));
+        assert.strictEqual(waitedSync.summarizedL0, 1, 'waited and summarized Turn 5');
+        assert.ok(llmPrompts[0].includes('English delayed model output for turn five.'), 'Turn 5 analyzed delayed English original');
+        assert.ok(!llmPrompts[0].includes('한국어 대기 응답5'), 'Turn 5 did NOT analyze Korean translation');
+
+        // If metadata never arrives in time on afterRequest, it skips & retries rather than analyzing translated text
+        chat.message.push(
+            { role: 'user', chatId: 'ym-u6', data: '한국어 유저6' },
+            { role: 'char', chatId: 'ym-a6', data: wrapYumi('ya-6', '아직 미커밋 번역문6') }
+        );
+        llmPrompts.length = 0;
+        const pendingSync = plain(await L._internal.MemorySync.run({ reason: 'afterRequest', yumiWaitAttempts: 1, yumiWaitIntervalMs: 10, yumiRetryDelayMs: 5000 }));
+        assert.strictEqual(pendingSync.skipped, true);
+        assert.strictEqual(pendingSync.reason, 'yumi_metadata_pending');
+        assert.strictEqual(llmPrompts.length, 0, 'does not analyze uncommitted Yumi tail prematurely');
+        L._internal.MemorySync.cancelAll();
+
+        // 4) beforeRequest preserves Yumi markers in outgoing messages untouched while lastInjection.userText & previewInjection strip/resolve markers
+        const outgoing = await host.runBeforeRequest([
+            { role: 'system', content: 'System prompt' },
+            { role: 'user', content: t1U, memo: 'ym-u1' },
+            { role: 'assistant', content: wrapYumi('ya-1', '한국어 어시1'), memo: 'ym-a1' },
+            { role: 'user', content: wrapYumi('yu-5', '한국어 유저5'), memo: 'ym-u5' }
+        ], 'model');
+        const outMsgs = Array.isArray(outgoing) ? outgoing : (outgoing?.messages || []);
+        assert.ok(outMsgs.some(m => String(m?.content || '').includes('<!-- yumi-tr:v1:yu-1:start -->')), 'beforeRequest preserves user Yumi start marker');
+        assert.ok(outMsgs.some(m => String(m?.content || '').includes('<!-- yumi-tr:v1:ya-1:end -->')), 'beforeRequest preserves assistant Yumi end marker');
+        assert.ok(!String(L._internal.MemoryState.lastInjection?.userText || '').includes('yumi-tr:v1:'), 'lastInjection.userText has no Yumi markers');
+
+        chat.message.push({ role: 'user', chatId: 'ym-u7', data: '<!-- yumi-tr:v1:input-xyz:start --> 업무 인수인계 요청 <!-- yumi-tr:v1:input-xyz:end -->' });
+        const previewMissing = plain(await L._internal.RequestPipeline.previewInjection());
+        assert.strictEqual(previewMissing.userText, '업무 인수인계 요청', 'previewInjection strips Yumi markers cleanly when scriptstate is absent');
+
+        chat.scriptstate['$__yumi_tr.input-xyz'] = JSON.stringify({ v: 1, model: 'English handover request.', status: 'done', translatedAt: 1010 });
+        const previewResolved = plain(await L._internal.RequestPipeline.previewInjection());
+        assert.strictEqual(previewResolved.userText, 'English handover request.', 'previewInjection resolves Yumi model text when scriptstate exists');
+        assert.ok(!previewResolved.userText.includes('yumi-tr:v1:'), 'resolved previewInjection userText has no Yumi markers');
+
+        // 5) Hub UI: new "호환성" category with immediate-save yumiCompatMode toggle, diagnostics & leaveCompatMode select
+        await L.Config.update({ memory: { yumiCompatMode: false } });
+        await L.GUI.open('memory');
+        await L._internal.LibraGUI._act('mem-settings-toggle');
+        const root = L._internal.LibraGUI._root();
+        assert.ok(root.innerHTML.includes('<h2>호환성</h2>'), 'Settings renders new 호환성 category heading');
+        assert.ok(root.innerHTML.includes('data-action-change="toggle-yumi-compat"'), 'Settings renders immediate-save yumiCompatMode toggle');
+        assert.ok(root.innerHTML.includes('data-bind="memory.leaveCompatMode"'), 'Settings renders leaveCompatMode inside 호환성');
+
+        const styleEl = host.plugins.get(CORE_NAME).doc.getElementById('libra-root-style');
+        assert.ok(styleEl && styleEl.textContent.includes('.lb-switch{position:relative;'), 'CSS sets position:relative on .lb-switch');
+        assert.ok(styleEl.textContent.includes('.lb-main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:hidden;overflow:clip;'), 'CSS sets overflow:clip on .lb-main to prevent focus scroll');
+
+        const origQS = root.querySelector.bind(root);
+        const focusArgs = [];
+        const mockMain = { scrollTop: 999, scrollLeft: 50 };
+        const mockFocusedInput = {
+            getAttribute: (k) => (k === 'data-action-change' ? 'toggle-yumi-compat' : null),
+            focus: (opts) => focusArgs.push(opts)
+        };
+        root.querySelector = (sel) => {
+            if (sel === ':focus') return mockFocusedInput;
+            if (sel === '[data-action-change="toggle-yumi-compat"]') return mockFocusedInput;
+            if (sel === '.lb-main') return mockMain;
+            return origQS(sel);
+        };
+
+        const yumiTarget = {
+            getAttribute: (k) => (k === 'data-action-change' ? 'toggle-yumi-compat' : null),
+            checked: true,
+            value: 'on',
+            type: 'checkbox',
+            parentNode: root
+        };
+        await root.dispatch('change', { target: yumiTarget });
+        await tick(20);
+        L._internal.MemorySync.cancelAll();
+        root.querySelector = origQS;
+        assert.strictEqual(mockMain.scrollTop, 0, 'render resets .lb-main scrollTop to 0');
+        assert.strictEqual(focusArgs[0]?.preventScroll, true, 'render restores focus with preventScroll: true');
+        assert.ok(root.innerHTML.includes('유미 원문 모드'), 'Compatibility header pill updates immediately when yumiCompatMode is toggled on');
+        assert.strictEqual(L.Config.get().memory.yumiCompatMode, true, 'toggle-yumi-compat immediately saves yumiCompatMode without clicking Save');
+        await waitFor(() => root.innerHTML.includes('현재 채팅 유미 원문'), 2000, 'Compatibility card shows live Yumi scriptstate diagnostic');
+
+        // 6) Edge cases: stripped scriptstate in getChatFromIndex -> getDatabase enrichment, bare __yumi_tr key, unpaired :start, and reanalyzeSingleTurn
+        const strippedHost = configuredHost({ quiet: true });
+        await bootCore(strippedHost);
+        const S = libraOf(strippedHost);
+        await S.Config.update({ setup: { completed: true }, memory: { yumiCompatMode: true } });
+        const dbChat = strippedHost.mockChar.chats[0];
+        dbChat.message = [
+            { role: 'user', chatId: 'su1', data: '<!-- yumi-tr:v1:su1:start -->\n한국어 유저S1\n<!-- yumi-tr:v1:su1:end -->', __yumi_tr: 'su1' },
+            { role: 'char', chatId: 'sa1', data: '<!-- yumi-tr:v1:sa1:start -->\n한국어 어시S1' } // unpaired :start, no __yumi_tr
+        ];
+        dbChat.scriptstate = {
+            '$__yumi_tr.su1': JSON.stringify({ v: 1, model: 'English enriched user S1.', status: 'done', translatedAt: 2001 }),
+            '__yumi_tr.sa1': JSON.stringify({ v: 1, model: 'English bare-key assistant S1.', status: 'done', translatedAt: 2002 })
+        };
+        const apiStub = strippedHost.plugins.get(CORE_NAME).api;
+        const origGetChat = apiStub.getChatFromIndex;
+        const origGetChar = apiStub.getCharacterFromIndex;
+        apiStub.getCharacterFromIndex = async (ci) => {
+            const c = await origGetChar(ci);
+            return c ? { ...c, chats: (c.chats || []).map(ch => ({ ...ch, scriptstate: {} })) } : c;
+        };
+        apiStub.getChatFromIndex = async (ci, chi) => {
+            const ch = await origGetChat(ci, chi);
+            return ch ? { ...ch, scriptstate: {} } : ch;
+        };
+        // First analyze in normal mode so record starts with stale Korean cleanA
+        await S.Config.update({ memory: { yumiCompatMode: false } });
+        const sPrompts = [];
+        strippedHost.llmReply = (sys, body) => {
+            if (sys.includes('4-axis packet') || sys.includes('narrative memory archivist')) {
+                sPrompts.push((body?.messages || []).filter(m => m?.role !== 'system').map(m => String(m?.content || '')).join('\n'));
+            }
+            return null;
+        };
+        await S.Memory.syncNow();
+        assert.ok(sPrompts.some(p => p.includes('한국어 어시S1')), 'baseline analyzes Korean before yumiCompatMode');
+
+        // Enable yumiCompatMode, test reanalyzeTurn directly refreshes stale cleanA via enriched scriptstate!
+        await S.Config.update({ memory: { yumiCompatMode: true } });
+        const snapBefore = plain(await S.Memory.getViewerData({ fresh: true, syncLive: false }));
+        const targetTurnId = snapBefore.records[0].id;
+        sPrompts.length = 0;
+        await S.Memory.reanalyzeTurn(snapBefore.chatKey, targetTurnId, '');
+        assert.ok(sPrompts.some(p => p.includes('English bare-key assistant S1.')), 'reanalyzeTurn refreshes from getDatabase scriptstate & bare key before calling LLM');
+        const snapAfter = plain(await S.Memory.getViewerData({ fresh: true, syncLive: true }));
+        assert.strictEqual(snapAfter.records[0].cleanU, 'English enriched user S1.');
+        assert.strictEqual(snapAfter.records[0].cleanA, 'English bare-key assistant S1.');
+        assert.strictEqual(snapAfter.records[0].sourceMode, 'yumi');
+        assert.strictEqual(snapAfter.yumiDiag?.resolvedMessages, 2);
+
+        // 7) Modularity check: CompatibilityLayer facade and adapter delegation
+        const compat = L._internal.CompatibilityLayer;
+        assert.ok(compat && compat.yumi && compat.leaveWm, 'CompatibilityLayer exposes yumi and leaveWm adapters');
+        const compatCheck = plain(compat.selfCheck());
+        assert.strictEqual(compatCheck.ok, true);
+        assert.deepStrictEqual(compatCheck.adapters, ['yumi', 'leaveWm']);
+        assert.strictEqual(compat.yumi.resolveChat, L.DbMemoryEngine.resolveYumiChatPayload, 'DbMemoryEngine delegates Yumi chat resolution to CompatibilityLayer');
+        assert.strictEqual(compat.leaveWm.detect, L.DbMemoryEngine.detectLeavePromptCompat, 'DbMemoryEngine delegates Leave WM detection to CompatibilityLayer');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+        assert.strictEqual(strippedHost.errors.length, 0, JSON.stringify(strippedHost.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

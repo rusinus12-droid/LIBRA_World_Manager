@@ -438,7 +438,8 @@ function createRisuHost(options = {}) {
         const sandbox = {
             console: opts.quiet ? { log() {}, warn() {}, error: (...a) => host.errors.push(a), info() {} } : console,
             setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, structuredClone,
-            TextEncoder, TextDecoder, URL, URLSearchParams, ReadableStream,
+            TextEncoder, TextDecoder, URL, URLSearchParams, ReadableStream, Blob, Response,
+            CompressionStream, DecompressionStream,
             btoa: (s) => Buffer.from(String(s), 'binary').toString('base64'),
             atob: (b) => Buffer.from(String(b), 'base64').toString('binary'),
             document: doc,
