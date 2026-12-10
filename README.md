@@ -85,7 +85,7 @@ LIBRA 본체의 장기기억(L0/L1/벡터) 위에서 **인물 · 서사 · 세�
 | 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.1.3 | 사용 가능. 채팅 스냅샷 보관 · 끝부분 턴이 잘리면 감지 · 한 번에 복구 |
 | 🎙️ Voice Director TTS | `libra_voice_director` | 1.3.3 | 사용 가능. 대사 · 속마음 · 서술 분리 · 화자 · 감정 정하기 · 인물별 목소리 TTS · 한 줄씩 듣기 |
 | 📝 손요약 | `libra_hand_summary` | 1.0.0 | 사용 가능. 고른 턴 구간을 내 프롬프트로 평서문 기억으로 쓰기 · 초안 확인 · 고치기 · 범위 바꿔 다시 쓰기 · 채팅 로어북에 항상 활성으로 넣기 |
-| 🧠 HypaV3 Linker | `libra_hypav3_linker` | 1.1.0 | 사용 가능. 기존 세션의 RisuAI HypaV3 모달 기억을 LIBRA 아카이브로 동기화·주입 · 임베딩 연동 · RisuAI 폴백 자동 제거 및 중복 방지 |
+| 🧠 HypaV3 Linker | `libra_hypav3_linker` | 1.2.0 | 사용 가능. 기존 세션의 RisuAI HypaV3 모달 기억을 LIBRA 아카이브로 동기화·주입 · 임베딩 연동 · RisuAI 폴백 자동 제거 및 중복 방지 · 본체가 정본으로 변환한 고아 기억은 다시 주입하지 않음 |
 
 세 계층 확장은 본체의 턴 요약(L0 패킷)을 결정론적으로 읽어 상태를 만듭니다.
 AI 연결은 다음처럼 씁니다.
@@ -257,7 +257,7 @@ IPC 허용 목록 검사, 플러그인 DB 쓰기, GitHub 원본 파일 제공을
 스위트는 다음을 확인합니다.
 
 - 헤더와 레지스트리 일치, 처음 시작하기 자동 실행, v3 설정 이전
-- 장기기억 동기화(L0·L1·벡터), 2계층 주입, ARAYA 인계
+- 장기기억 동기화(L0·L1·벡터), 2계층 주입, 데이터 마이그레이션(ARAYA 인계 · HypaV3 고아 기억 변환)
 - LibraLink 등록, 권한, 설정 왕복, 채팅 분기 저장소, 재연결
 - GitHub 설치 관리자, 처음 시작하기 전체 흐름, 허브 화면
 - 이식한 세 코어(Story Author · Entity Core · World Core)의 IPC 연결, 턴 추적, AI 연결 경로, 프롬프트 블록 주입, 전용 화면
