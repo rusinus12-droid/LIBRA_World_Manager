@@ -13829,6 +13829,106 @@ const test = async (name, fn) => {
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('143. Hub file buttons (이어받기·복원·설정 복원·정규식 JSON): the picker survives hub re-renders, imports report progress, wrong files are explained', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked');
+        const E = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await E.whenIdle(5000);
+        await E.addEntity('chat-main-01', { name: '아린', mood: '차분', coreMind: '푸딩을 지킨다' });
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        const backup = plain(await L.Memory.exportBackup({}));
+        const gBackup = plain(await L.Memory.exportGlobalBackup({}));
+        assert.ok(backup.records.length > 0 && backup.extensions?.['libra.entity.core']?.scoped, 'source backup carries turns and extension data');
+        const fileOf = (name, value) => ({ name, text: async () => (typeof value === 'string' ? value : JSON.stringify(value)) });
+
+        // Updated bot: a new chat holding only its greeting
+        const v2 = { id: 'char-v2', chaId: 'char-v2', name: '아린', chatPage: 0, chats: [{ id: 'chat-v2', name: 'v2', isStreaming: false, localLore: [], message: [{ role: 'char', chatId: 'v2g', data: 'v2 인사말' }] }], lorebook: [], globalLore: [] };
+        host.mockChar = v2;
+        host.dbState.characters = [v2];
+
+        const doc = host.plugins.get(CORE_NAME).doc;
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'memory', memSettings: true });
+        const root = gui._root();
+        assert.ok(root.innerHTML.includes('data-action="mem-import"') && root.innerHTML.includes('data-action="cfg-import"'), 'backup buttons rendered');
+        assert.ok(!root.innerHTML.includes('type="file"'), 'no file input lives inside the re-rendered hub');
+        const frames = [];
+        const desc = Object.getOwnPropertyDescriptor(root, 'innerHTML');
+        Object.defineProperty(root, 'innerHTML', { configurable: true, get: desc.get, set: (v) => { frames.push(String(v)); desc.set(v); } });
+        const picker = () => doc.getElementById('libra-file-picker');
+
+        // 이어받기: the picker sits outside the hub and still receives the file after re-renders
+        await gui._act('mem-import');
+        const p1 = picker();
+        assert.ok(p1 && p1.type === 'file', 'file picker opened');
+        assert.ok(!root.contains(p1), 'picker is outside the hub root');
+        await gui.open({ page: 'memory', memSettings: true });
+        assert.strictEqual(picker(), p1, 'a hub re-render while the picker is open keeps the same picker');
+        p1.files = [fileOf('libra-memory-2026-12-10.json', backup)];
+        await p1.dispatch('change', {});
+        await waitFor(() => root.innerHTML.includes('이어받기 완료'), 8000, 'migrate result shown');
+        assert.ok(!picker(), 'picker removed after use');
+        const res = root.innerHTML;
+        assert.ok(res.includes(`턴 ${backup.records.length}개`) && res.includes('확장 1개') && res.includes(`T${backup.records.length + 1}부터 이어집니다`), res.slice(res.indexOf('lb-result'), res.indexOf('lb-result') + 200));
+        for (const s of ['파일 읽는 중', '이어받기 시작', '턴 기억 반영 중', '현재 채팅과 맞추는 중', '확장 데이터 반영 중 1/1']) {
+            assert.ok(frames.some(f => f.includes(s)), `progress stage shown: ${s}`);
+        }
+        assert.ok(frames.some(f => /data-action="mem-import" disabled><span class="lb-spin">/.test(f)), 'button shows a spinner while importing');
+        assert.ok(plain(await E.getState('chat-v2')).entities['아린'], 'extension data landed in the new chat');
+        const sc = plain(await L.Memory.resolveScope(false));
+        const st = await L.DbMemoryEngine.loadChatStore(sc.chatKey, sc.rawScopeId);
+        assert.strictEqual(L.DbMemoryEngine.getActiveRecords(st).length, backup.records.length, 'carried turns are active in the new chat');
+
+        // 이어받기 with a settings backup or junk: explained, nothing written
+        await gui._act('mem-import');
+        picker().files = [fileOf('settings.json', gBackup)];
+        await picker().dispatch('change', {});
+        await waitFor(() => root.innerHTML.includes('전역 설정 백업 파일입니다'), 3000, 'settings file explained');
+        await gui._act('mem-import');
+        picker().files = [fileOf('broken.json', '{not json')];
+        await picker().dispatch('change', {});
+        await waitFor(() => root.innerHTML.includes('JSON 파일을 읽지 못했습니다'), 3000, 'broken file explained');
+
+        // 복원: confirm, then the same picker path
+        const acting = gui._act('mem-restore');
+        await waitFor(() => doc.getElementById('libra-dialog'), 3000, 'restore confirm');
+        await doc.getElementById('libra-dialog').dispatch('keydown', { key: 'Enter' });
+        await acting;
+        picker().files = [fileOf('libra-memory.json', backup)];
+        await picker().dispatch('change', {});
+        await waitFor(() => /(복원 완료|이어받기로 가져왔습니다)/.test(root.innerHTML) && !root.innerHTML.includes('⏳'), 8000, 'restore result shown');
+
+        // 설정 복원: a chat memory backup is explained; the real settings backup restores
+        await kernelOf(host).updateSettings('libra.entity.core', { aiInterval: 7 });
+        const gAct = gui._act('cfg-import');
+        await waitFor(() => doc.getElementById('libra-dialog'), 3000, 'settings confirm');
+        await doc.getElementById('libra-dialog').dispatch('keydown', { key: 'Enter' });
+        await gAct;
+        picker().files = [fileOf('libra-memory.json', backup)];
+        await picker().dispatch('change', {});
+        await waitFor(() => root.innerHTML.includes('채팅 기억 백업 파일입니다'), 3000, 'memory file explained on settings restore');
+        const gAct2 = gui._act('cfg-import');
+        await waitFor(() => doc.getElementById('libra-dialog'), 3000, 'settings confirm 2');
+        await doc.getElementById('libra-dialog').dispatch('keydown', { key: 'Enter' });
+        await gAct2;
+        await gui.open({ page: 'memory', memSettings: true });
+        picker().files = [fileOf('settings.json', gBackup)];
+        await picker().dispatch('change', {});
+        await waitFor(() => root.innerHTML.includes('설정 복원 완료'), 5000, 'settings restored');
+        assert.notStrictEqual(kernelOf(host).getSettings('libra.entity.core').aiInterval, 7, 'extension settings came back from the backup');
+
+        // 정규식 JSON 올리기
+        await gui._act('rx-upload');
+        picker().files = [fileOf('regex.json', [{ comment: 'mask', type: 'editprocess', in: '시계탑', out: '종탑', ableFlag: true, flag: 'g' }])];
+        await picker().dispatch('change', {});
+        await waitFor(async () => plain(await L.Memory.getRegexState({ force: true }))?.chatUpload, 3000, 'regex uploaded');
+        assert.ok(!picker(), 'picker removed after regex upload');
+        gui.close();
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

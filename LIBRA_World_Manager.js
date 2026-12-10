@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.6.0
+//@version 4.6.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.6.0';
+    const LIBRA_CORE_VERSION = '4.6.1';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const PLUGIN_NAME = 'LIBRA World Manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
@@ -12929,10 +12929,12 @@
         const importChatBackup = async (rawInput, mode = 'migrate', options = {}) => {
             const payload = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
             if (!payload || !Array.isArray(payload.records)) throw new Error('Invalid DB memory backup payload');
+            const report = (p) => { try { options?.onProgress?.(p); } catch (_) {} };
             const { store } = await resolveStoreForOptions(options);
             const m = store.manifest;
             const now = Date.now();
             const isMig = mode !== 'restore';
+            report({ phase: 'records', total: payload.records.length, episodes: Array.isArray(payload.episodes) ? payload.episodes.length : 0 });
             if (payload.storyClockSeed && (isMig || !m.storyClockSeed)) {
                 m.storyClockSeed = safeClone(payload.storyClockSeed);
                 store.manifestDirty = true;
@@ -12993,6 +12995,7 @@
                 ? { chatKey: store.chatKey, chat: options.chat, label: options.label || '' }
                 : await resolveCurrentChatScope(false).catch(() => null);
             const canSync = Boolean(curScope?.chat && curScope.chatKey === store.chatKey);
+            report({ phase: 'sync', total: imported });
             if (canSync) {
                 await syncLiveChat(store, curScope.chat, curScope.label || '', options);
             } else {
@@ -14333,7 +14336,7 @@
             const payload = typeof backup === 'string' ? JSON.parse(backup) : backup;
             const res = await LibraDbMemoryEngine.importChatBackup(payload, mode, options);
             if (options?.includeExtensions !== false && payload?.extensions && typeof payload.extensions === 'object' && Object.keys(payload.extensions).length > 0) {
-                const extRes = await ExtensionKernel.importAllScopedData(res.scopeId, payload.extensions, res.mode, { applySettings: options?.applySettings === true }).catch((err) => ({ ok: false, error: String(err?.message || err), restoredExtensions: 0, restoredKeys: 0, skipped: [] }));
+                const extRes = await ExtensionKernel.importAllScopedData(res.scopeId, payload.extensions, res.mode, { applySettings: options?.applySettings === true, onProgress: options?.onProgress }).catch((err) => ({ ok: false, error: String(err?.message || err), restoredExtensions: 0, restoredKeys: 0, skipped: [] }));
                 res.extensions = extRes;
                 // Carried-in extension state replaced this chat's own: hand this chat's turns to those extensions again.
                 if (res.mode === 'migrate' && Number(extRes?.restoredExtensions || 0) > 0) {
@@ -16529,6 +16532,8 @@
             return ids.length;
         };
 
+        // A chat's extension data can run to megabytes (Chat Journal snapshots): give its IPC transfer time to match.
+        const scopedTransferTimeoutMs = (chars = 0) => Math.min(120000, 10000 + Math.ceil(Math.max(0, Number(chars) || 0) / 262144) * 3000);
         const exportAllScopedData = async (scopeId, options = {}) => {
             const targetScope = String(scopeId || 'global').trim() || 'global';
             const extensions = {};
@@ -16564,8 +16569,10 @@
             let restoredExtensions = 0;
             let restoredKeys = 0;
             const skipped = [];
-            for (const [extId, pack] of Object.entries(src)) {
+            const entries = Object.entries(src);
+            for (const [idx, [extId, pack]] of entries.entries()) {
                 const rec = records.get(extId);
+                try { options?.onProgress?.({ phase: 'extension', done: idx, total: entries.length, id: extId, name: String(rec?.manifest?.name || pack?.name || extId) }); } catch (_) {}
                 if (!rec) {
                     skipped.push({ id: extId, reason: 'not_loaded' });
                     if (options?.applySettings === true && pack?.settings && typeof pack.settings === 'object') {
@@ -16577,7 +16584,8 @@
                 if (pack?.scoped && typeof pack.scoped === 'object' && rec.manifest.capabilities.includes('storage:scoped')) {
                     try {
                         if (rec.transport === 'link') {
-                            const res = await LinkBridge.request(rec.pluginName, 'storage.importScope', [targetScope, toTransferable(pack.scoped), mode], 8000);
+                            const scopedJson = JSON.stringify(pack.scoped);
+                            const res = await LinkBridge.request(rec.pluginName, 'storage.importScope', [targetScope, JSON.parse(scopedJson), mode], scopedTransferTimeoutMs(scopedJson.length));
                             restoredKeys += Number(res?.written || 0);
                             wroteHere = true;
                         } else if (rec.scopedStorage?.importScope) {
@@ -21642,7 +21650,6 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                             ${btn('모듈 새로고침', 'rx-refresh', {}, 'sm ghost')}
                             ${btn('정규식 JSON 올리기', 'rx-upload', {}, 'sm')}
                             ${rx?.chatUpload ? btn('올린 정규식 지우기', 'rx-clear', {}, 'danger ghost sm') : ''}
-                            <input type="file" accept="application/json,.json" data-file="rx-upload" style="display:none">
                         </div>
                         ${rx && rx.charList ? renderRxGroup(rx.chatUpload ? '올린 정규식' : '캐릭터 editprocess', rx.charSrc, rx.charList) : ''}
                         ${rx && rx.modList ? renderRxGroup('모듈 editprocess', 'module', rx.modList) : ''}
@@ -21655,7 +21662,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-card">
                         <h3>채팅 기억 · 확장 백업</h3>
                         <p class="lb-sub">턴 요약, 에피소드, 벡터와 연결된 확장의 채팅별 데이터를 한 JSON 파일에 함께 저장합니다. 이어받기는 앞부분 기억으로 붙이고(새 채팅·새 봇으로 옮길 때), 복원은 같은 채팅을 백업 기록으로 되돌립니다.</p>
-                        <div class="lb-actions">${btn('내보내기', 'mem-export')}${btn('이어받기', 'mem-import')}${btn('복원', 'mem-restore', {}, 'danger ghost')}${state.viewer?.dormantCount ? btn(`갈라진 기록 정리 (${state.viewer.dormantCount})`, 'mem-prune-dormant', {}, 'danger ghost') : ''}<input type="file" accept="application/json,.json" data-file="mem-import" style="display:none"></div>
+                        <div class="lb-actions">${btn('내보내기', 'mem-export')}${btn('이어받기', 'mem-import')}${btn('복원', 'mem-restore', {}, 'danger ghost')}${state.viewer?.dormantCount ? btn(`갈라진 기록 정리 (${state.viewer.dormantCount})`, 'mem-prune-dormant', {}, 'danger ghost') : ''}</div>
                         ${resultBox('backup')}
                     </div>
                     <div class="lb-card">
@@ -21667,7 +21674,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-card">
                         <h3>전역 설정 · 확장 프로필 백업</h3>
                         <p class="lb-sub">본체 설정과 모든 확장의 설정·전역 프로필을 JSON으로 저장하거나 복원합니다. API 키는 자동으로 제외되며, 기존 API 키는 복원 시 유지됩니다.</p>
-                        <div class="lb-actions">${btn('설정 내보내기', 'cfg-export')}${btn('설정 복원', 'cfg-import', {}, 'danger ghost')}<input type="file" accept="application/json,.json" data-file="cfg-import" style="display:none"></div>
+                        <div class="lb-actions">${btn('설정 내보내기', 'cfg-export')}${btn('설정 복원', 'cfg-import', {}, 'danger ghost')}</div>
                         ${resultBox('globalBackup')}
                     </div>
                 </div>
@@ -22622,7 +22629,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 await loadRegexState(true);
                 toast('모듈 정규식을 새로고침했습니다', 'ok');
             },
-            'rx-upload': async () => { root?.querySelector?.('[data-file="rx-upload"]')?.click?.(); },
+            'rx-upload': async () => { if (!state.busy['rx-upload:']) pickFile((file) => uploadRegexFile(file)); },
             'rx-clear': async () => {
                 if (!(await showLibraDialogModal({ kind: 'confirm', message: '이 채팅에 올린 정규식을 초기화할까요?', confirmLabel: '지우기' }))) return;
                 await LongTermMemory.clearChatRegex();
@@ -22640,11 +22647,11 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     state.results.backup = { ok: false, text: `내보내기 실패 · ${err?.message || err}` };
                 }
             }),
-            'mem-import': async () => { state.importMode = 'migrate'; root?.querySelector?.('[data-file="mem-import"]')?.click?.(); },
+            'mem-import': async () => { if (!state.busy['mem-import:'] && !state.busy['mem-restore:']) pickFile((file) => importMemoryFile(file, 'migrate')); },
             'mem-restore': async () => {
+                if (state.busy['mem-import:'] || state.busy['mem-restore:']) return;
                 if (!(await showLibraDialogModal({ kind: 'confirm', message: '백업 파일로 현재 채팅의 기억을 복원할까요? 같은 ID의 기존 기록은 백업 내용으로 덮어씁니다.', confirmLabel: '복원' }))) return;
-                state.importMode = 'restore';
-                root?.querySelector?.('[data-file="mem-import"]')?.click?.();
+                pickFile((file) => importMemoryFile(file, 'restore'));
             },
             'cfg-export': async () => withBusy('cfg-export:', async () => {
                 try {
@@ -22658,8 +22665,9 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 }
             }),
             'cfg-import': async () => {
+                if (state.busy['cfg-import:']) return;
                 if (!(await showLibraDialogModal({ kind: 'confirm', message: '전역 설정 백업으로 본체·확장 설정을 복원할까요? 현재 기기의 API 키는 유지됩니다.', confirmLabel: '복원' }))) return;
-                root?.querySelector?.('[data-file="cfg-import"]')?.click?.();
+                pickFile((file) => importConfigFile(file));
             },
             'araya-takeover': async () => withBusy('araya-takeover:', async () => {
                 try {
@@ -22987,19 +22995,59 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 state.extForms[extId][el.getAttribute('data-key')] = readInputValue(el);
             }
         };
-        const onChange = async (ev) => {
-            const el = ev.target;
-            if (!el || !root?.contains?.(el)) return;
-            if (el.getAttribute?.('data-file') === 'mem-import') {
-                const file = el.files?.[0];
-                if (!file) return;
-                const mode = state.importMode === 'restore' ? 'restore' : 'migrate';
-                state.importMode = 'migrate';
-                try { el.value = ''; } catch (_) {}
-                try {
-                    const text = await file.text();
-                    const r = await LongTermMemory.importBackup(text, mode, {});
-                    const recCount = Number(r?.imported ?? r?.importedRecords ?? 0);
+        // The hub re-renders by replacing its HTML, which detaches a file input kept inside it while the picker is
+        // open: the chosen file's change event then never reaches the hub. The picker input lives outside the hub.
+        const pickFile = (onFile, accept = 'application/json,.json') => {
+            const d = doc();
+            if (!d?.body) { toast('파일 선택 창을 열 수 없습니다', 'bad'); return false; }
+            try { d.getElementById('libra-file-picker')?.remove?.(); } catch (_) {}
+            const input = d.createElement('input');
+            input.type = 'file';
+            input.accept = accept;
+            input.id = 'libra-file-picker';
+            input.style.display = 'none';
+            input.addEventListener('change', async () => {
+                const file = input.files?.[0] || null;
+                try { input.remove(); } catch (_) {}
+                if (file) await onFile(file);
+            });
+            input.addEventListener('cancel', () => { try { input.remove(); } catch (_) {} });
+            d.body.appendChild(input);
+            input.click();
+            return true;
+        };
+        const readFileText = (file) => (typeof file?.text === 'function'
+            ? file.text()
+            : new Promise((resolve, reject) => {
+                const R = doc()?.defaultView?.FileReader || (typeof FileReader !== 'undefined' ? FileReader : null);
+                if (!R) { reject(new Error('파일을 읽을 수 없습니다')); return; }
+                const fr = new R();
+                fr.onload = () => resolve(String(fr.result || ''));
+                fr.onerror = () => reject(fr.error || new Error('파일을 읽을 수 없습니다'));
+                fr.readAsText(file);
+            }));
+        const BACKUP_PHASE_LABEL = { records: '턴 기억 반영 중', sync: '현재 채팅과 맞추는 중', extension: '확장 데이터 반영 중', finalize: '마무리 중' };
+        const importMemoryFile = async (file, mode) => {
+            const busyKeys = ['mem-import:', 'mem-restore:'];
+            if (busyKeys.some(k => state.busy[k])) return;
+            busyKeys.forEach((k) => { state.busy[k] = true; });
+            const stage = (text) => { state.results.backup = { ok: true, text: `⏳ ${text}` }; requestRender(); };
+            try {
+                stage(`파일 읽는 중 · ${file?.name || ''}`);
+                let payload;
+                try { payload = JSON.parse(await readFileText(file)); } catch (_) { throw new Error('JSON 파일을 읽지 못했습니다'); }
+                if (payload?.schema === 'libra.settings.backup.v1') throw new Error('전역 설정 백업 파일입니다. 아래 “설정 복원”을 사용하세요');
+                if (!payload || !Array.isArray(payload.records)) throw new Error('LIBRA 채팅 기억 백업(libra.mem.backup.v1) 파일이 아닙니다');
+                const extNames = Object.entries(payload.extensions && typeof payload.extensions === 'object' ? payload.extensions : {}).map(([id, p]) => String(p?.name || id));
+                stage(`${mode === 'restore' ? '복원' : '이어받기'} 시작 · 턴 ${payload.records.length}개 · 에피소드 ${Array.isArray(payload.episodes) ? payload.episodes.length : 0}개 · 확장 ${extNames.length}개`);
+                const r = await LongTermMemory.importBackup(payload, mode, {
+                    onProgress: (p = {}) => {
+                        const label = BACKUP_PHASE_LABEL[p.phase] || '처리 중';
+                        const detail = p.phase === 'extension' ? ` ${Number(p.done || 0) + 1}/${Number(p.total || 0)} · ${p.name || p.id || ''}` : (p.phase === 'records' ? ` · ${Number(p.total || 0)}개` : '');
+                        stage(`${label}${detail}`);
+                    }
+                });
+                const recCount = Number(r?.imported ?? r?.importedRecords ?? 0);
                     const epCount = Number(r?.importedEpisodes ?? 0);
                     const extCount = Number(r?.extensions?.restoredExtensions ?? 0);
                     const skipCount = Array.isArray(r?.extensions?.skipped) ? r.extensions.skipped.length : 0;
@@ -23014,48 +23062,59 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     state.memStatus = null;
                     state.viewer = null;
                     void loadMemStatus(true);
-                } catch (err) {
-                    state.results.backup = { ok: false, text: `가져오기 실패 · ${err?.message || err}` };
-                }
+            } catch (err) {
+                state.results.backup = { ok: false, text: `가져오기 실패 · ${err?.message || err}` };
+            } finally {
+                busyKeys.forEach((k) => { delete state.busy[k]; });
                 requestRender();
-                return;
             }
-            if (el.getAttribute?.('data-file') === 'cfg-import') {
-                const file = el.files?.[0];
-                if (!file) return;
-                try { el.value = ''; } catch (_) {}
-                try {
-                    const text = await file.text();
-                    const r = await LongTermMemory.importGlobalBackup(text, {});
-                    state.form = freshForm();
-                    state.extForms = {};
-                    const skipCount = Array.isArray(r?.skipped) ? r.skipped.length : 0;
-                    state.results.globalBackup = {
-                        ok: true,
-                        text: `설정 복원 완료 · 확장 ${Number(r?.restoredExtensions || 0)}개${skipCount ? ` (미연결 ${skipCount}개는 설정만 저장)` : ''}`
-                    };
-                } catch (err) {
-                    state.results.globalBackup = { ok: false, text: `복원 실패 · ${err?.message || err}` };
-                }
+        };
+        const importConfigFile = async (file) => {
+            if (state.busy['cfg-import:']) return;
+            state.busy['cfg-import:'] = true;
+            state.results.globalBackup = { ok: true, text: `⏳ 설정 복원 중 · ${file?.name || ''}` };
+            requestRender();
+            try {
+                const text = await readFileText(file);
+                let payload = null;
+                try { payload = JSON.parse(text); } catch (_) { throw new Error('JSON 파일을 읽지 못했습니다'); }
+                if (Array.isArray(payload?.records)) throw new Error('채팅 기억 백업 파일입니다. 위의 「이어받기」나 「복원」을 사용하세요');
+                const r = await LongTermMemory.importGlobalBackup(text, {});
+                state.form = freshForm();
+                state.extForms = {};
+                const skipCount = Array.isArray(r?.skipped) ? r.skipped.length : 0;
+                state.results.globalBackup = {
+                    ok: true,
+                    text: `설정 복원 완료 · 확장 ${Number(r?.restoredExtensions || 0)}개${skipCount ? ` (미연결 ${skipCount}개는 설정만 저장)` : ''}`
+                };
+            } catch (err) {
+                state.results.globalBackup = { ok: false, text: `복원 실패 · ${err?.message || err}` };
+            } finally {
+                delete state.busy['cfg-import:'];
                 requestRender();
-                return;
             }
-            if (el.getAttribute?.('data-file') === 'rx-upload') {
-                const file = el.files?.[0];
-                if (!file) return;
-                try { el.value = ''; } catch (_) {}
-                try {
-                    const parsed = JSON.parse(await file.text());
-                    const rawList = Array.isArray(parsed) ? parsed : (parsed?.regex || parsed?.customScripts || parsed?.customscript || parsed?.data?.regex || []);
-                    const r = await LongTermMemory.setChatRegex(rawList);
-                    await loadRegexState(false);
-                    toast(`정규식 ${Number(r?.count || 0)}건을 적용했습니다`, 'ok');
-                } catch (err) {
-                    toast(`정규식 파일 오류 · ${err?.message || err}`, 'bad');
-                }
+        };
+        const uploadRegexFile = async (file) => {
+            if (state.busy['rx-upload:']) return;
+            state.busy['rx-upload:'] = true;
+            requestRender();
+            try {
+                let parsed = null;
+                try { parsed = JSON.parse(await readFileText(file)); } catch (_) { throw new Error('JSON 파일을 읽지 못했습니다'); }
+                const rawList = Array.isArray(parsed) ? parsed : (parsed?.regex || parsed?.customScripts || parsed?.customscript || parsed?.data?.regex || []);
+                const r = await LongTermMemory.setChatRegex(rawList);
+                await loadRegexState(false);
+                toast(`정규식 ${Number(r?.count || 0)}건을 적용했습니다`, 'ok');
+            } catch (err) {
+                toast(`정규식 파일 오류 · ${err?.message || err}`, 'bad');
+            } finally {
+                delete state.busy['rx-upload:'];
                 requestRender();
-                return;
             }
+        };
+        const onChange = async (ev) => {
+            const el = ev.target;
+            if (!el || !root?.contains?.(el)) return;
             if (el.getAttribute?.('data-rx')) {
                 await LongTermMemory.toggleRegex(el.getAttribute('data-rx'));
                 await loadRegexState(false);
