@@ -12,7 +12,7 @@
       "id": "libra.entity.core",
       "pluginName": "libra_entity_core",
       "name": "Entity Core",
-      "version": "2.6.1",
+      "version": "2.7.0",
       "path": "extensions/libra_entity_core.js",
       "icon": "👥",
       "category": "world",
