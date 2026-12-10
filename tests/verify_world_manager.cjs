@@ -13714,6 +13714,121 @@ const test = async (name, fn) => {
         assert.strictEqual(errs.length, 0, JSON.stringify(errs.slice(0, 3)));
     });
 
+    await test('142. Entity Core 주인공 흡수: a character that was really {{user}} becomes a protagonist alias across turns, rebuild, revert, AI and prompt', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-142';
+        await api.setPersona(S, '푸딩');
+
+        // Long-term memory tracked "수상한 남자" as someone else; the protagonist 푸딩 has no card of its own yet.
+        const db = L.DbMemoryEngine;
+        const store = await db.loadChatStore(db.makeChatKey(null, null, 0, 0, S), S);
+        const T1 = { id: 'ec142-1', turnIdx: 1, cleanU: '골목 어귀에서 "미안해, 놀랐지?" 하고 사과했다.', cleanA: '수상한 남자가 모자를 눌러쓰고 강태오를 지켜보았다. 강태오가 고개를 돌렸다.', packet: { s: '골목 조우', loc: '골목', time: '2026-12-08 밤', cast: ['수상한 남자', '강태오'], axes: { E: [{ key: '수상한 남자.기분', text: '경계함' }, { key: '수상한 남자 -> 강태오 (trust)', text: '거리를 둔다' }, { key: '강태오 -> 수상한 남자 (trust)', text: '의심한다' }] } } };
+        const T2 = { id: 'ec142-2', turnIdx: 2, cleanU: '이름을 물었다.', cleanA: '강태오가 명함을 내밀었다.', packet: { s: '정체 확인', loc: '카페', time: '2026-12-08 밤', cast: ['강태오'], axes: { E: [{ key: '강태오.기분', text: '차분함' }] } } };
+        const T3 = { id: 'ec142-3', turnIdx: 3, cleanU: '"내가 누군지 알아?"', cleanA: '수상한 남자가 강태오에게 다가갔다. 강태오가 눈을 가늘게 떴다.', packet: { s: '재회', loc: '카페', time: '2026-12-09 낮', cast: ['수상한 남자', '강태오'], axes: { E: [{ key: '수상한 남자.기분', text: '여유로움' }, { key: '수상한 남자 -> 강태오 (trust)', text: '시험해 본다' }] } } };
+        const seed = (list) => {
+            for (const t of list) store.recordsById.set(t.id, { ...t, origin: 'live', rawU: t.cleanU, rawA: t.cleanA });
+            store.manifest.activeChain = list.map(t => t.id);
+        };
+        seed([T1, T2]);
+        await api.rebuild(S);
+        let st = plain(await api.getState(S));
+        assert.ok(st.entities['수상한 남자'] && st.entities['강태오'] && !st.entities['푸딩'], `before: separate 수상한 남자, no protagonist card: ${Object.keys(st.entities).join(',')}`);
+        assert.ok(st.reader.gauges.relsim.pairs['@persona::수상한 남자'], 'before: 수상한 남자 has an NPC relationship pair with the protagonist');
+
+        // App: on the protagonist's card, absorb 수상한 남자.
+        await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, entity: '푸딩' });
+        const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        const fake = (attr, action, data = {}, fields = null) => {
+            const form = fields ? { querySelectorAll: () => Object.entries(fields).map(([name, value]) => ({ type: 'text', value, checked: false, getAttribute: k => (k === 'name' ? name : null) })) } : null;
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: sel => (sel === '[data-ext-form]' ? form : null) };
+            return { type: 'button', value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data, fields) => overlay.dispatch('click', { target: fake('data-ext-action', action, data, fields) });
+        assert.ok(html().includes('★ 주인공 (페르소나)') && html().includes('data-target="merge:푸딩"') && html().includes('🔗 흡수'), 'protagonist card offers 🔗 흡수');
+        assert.ok(html().includes('인물<b>2</b>'), 'two NPCs listed before absorbing');
+        await click('ec-edit', { target: 'merge:푸딩' });
+        assert.ok(html().includes('다른 인물을 주인공 푸딩에 흡수하기') && html().includes('<option value="수상한 남자">') && !html().includes('<option value="푸딩">'), 'absorb form names the protagonist as the keeper and lists NPCs only');
+        await click('ec-merge-entity', { key: '푸딩' }, { f_absorb_source: '수상한 남자' });
+        assert.ok(html().includes('인물<b>1</b>') && html().includes('별칭 수상한 남자'), 'absorbed name leaves the NPC list and shows as the protagonist alias');
+
+        const pairsTo = (s, re) => Object.keys(s.reader.gauges.relsim.pairs).filter(pk => re.test(pk));
+        const checkFolded = (s, mentions, label) => {
+            assert.ok(s.entities['푸딩'] && !s.entities['수상한 남자'], `${label}: folded into 푸딩: ${Object.keys(s.entities).join(',')}`);
+            assert.strictEqual(s.entities['푸딩'].name, '푸딩', `${label}: protagonist keeps its name`);
+            assert.ok(s.entities['푸딩'].aliases.includes('수상한 남자'), `${label}: alias kept`);
+            assert.strictEqual(s.entities['푸딩'].mentions, mentions, `${label}: mentions`);
+            assert.deepStrictEqual(pairsTo(s, /::(수상한 남자|푸딩)$/), [], `${label}: no relationship pair of the protagonist with itself`);
+            assert.ok(!Object.values(s.relations).some(r => ['수상한 남자', '푸딩'].includes(r.from) && ['수상한 남자', '푸딩'].includes(r.to)), `${label}: no self relation`);
+            assert.ok(!Object.keys(s.reader.gauges.body || {}).includes('수상한 남자') && !Object.keys(s.reader.gauges.intimacy || {}).includes('수상한 남자'), `${label}: no NPC gauges under the alias`);
+        };
+        st = plain(await api.getState(S));
+        checkFolded(st, 1, 'absorbed');
+        assert.ok(Object.values(st.relations).some(r => r.from === '푸딩' && r.to === '강태오'), 'the absorbed character\'s relation now belongs to the protagonist');
+        assert.ok(st.reader.gauges.relsim.pairs['@persona::강태오'], 'the protagonist keeps its pair with 강태오');
+        const ed = plain(await api.getEdits(S));
+        assert.strictEqual(ed.aliases['수상한 남자']?.targetKey, '푸딩');
+        assert.strictEqual(ed.aliases['수상한 남자']?.persona, true, 'alias is marked as a protagonist alias');
+        const persona = plain(await api.getPersona(S));
+        assert.deepStrictEqual([persona.key, persona.aliasKeys], ['푸딩', ['수상한 남자']], JSON.stringify(persona));
+
+        // The next turn: the absorbed name keeps meaning the protagonist.
+        seed([T1, T2, T3]);
+        await api.analyzeTurnNow({ scopeId: S, turn: T3 });
+        st = plain(await api.getState(S));
+        checkFolded(st, 2, 'next turn');
+
+        // Rebuild from long-term memory, then a revert (reroll) of turn 3: still the protagonist.
+        await api.rebuild(S);
+        checkFolded(plain(await api.getState(S)), 2, 'rebuild');
+        seed([T1, T2]);
+        await kernelOf(host).broadcastLifecycle('turn-reverted', { scopeId: S, revertedIds: ['ec142-3'], prevLength: 3, nextLength: 2 });
+        await waitFor(async () => Number(plain(await api.getState(S)).entities['푸딩']?.mentions) === 1, 4000, 'revert rebuild');
+        checkFolded(plain(await api.getState(S)), 1, 'revert');
+        seed([T1, T2, T3]);
+        await api.rebuild(S);
+
+        // AI analysis profiles NPCs only, even if the reply names the protagonist alias.
+        let profiled = '';
+        host.llmReply = (sys, body) => {
+            if (!sys.includes('You are LIBRA Entity Core')) return null;
+            profiled = String(body?.messages?.[1]?.content || '');
+            return JSON.stringify({ entities: [{ name: '강태오', gender: 'male', coreMind: '정체를 캐낸다' }, { name: '수상한 남자', coreMind: '정체를 숨긴다' }] });
+        };
+        const ai = plain(await api.analyze(S));
+        host.llmReply = null;
+        assert.deepStrictEqual(ai.entities, ['강태오'], JSON.stringify(ai));
+        assert.ok(profiled.includes('Characters to profile: 강태오') && !/Characters to profile:[^\n]*(수상한 남자|푸딩)/.test(profiled), 'protagonist alias not sent for NPC profiling');
+        st = plain(await api.getState(S));
+        assert.strictEqual(st.entities['강태오'].profile?.coreMind, '정체를 캐낸다');
+        assert.ok(st.entities['푸딩'].profile?.coreMind !== '정체를 숨긴다' && !st.entities['수상한 남자'], 'alias profile not applied to anyone');
+
+        // Prompt: the protagonist block names the alias; no NPC row for it.
+        const pv = plain(await api.previewPrompt(S, '강태오에게 다가간다.'));
+        assert.ok(pv.live.includes('[Entity Core User Persona | role="user_reference"]') && pv.live.includes('Also Referred To As: 수상한 남자'), pv.live.slice(0, 1200));
+        assert.ok(!pv.archive.includes('Name: 수상한 남자') && !pv.live.includes('Name: 수상한 남자') && !pv.cardsArchive.includes('수상한 남자'), 'no NPC entry for the alias');
+
+        // An NPC can't absorb the protagonist; releasing the alias in settings makes 수상한 남자 separate again on rebuild.
+        assert.strictEqual(plain(await api.mergeEntities(S, '푸딩', '강태오')).reason, 'persona_source');
+        await click('ec-view', { view: 'settings' });
+        assert.ok(html().includes('수상한 남자</span><span class="v">→ 푸딩 ★ 주인공'), 'settings list the protagonist alias');
+        await click('ec-unmerge-alias', { key: '수상한 남자' });
+        assert.deepStrictEqual(plain(await api.getPersona(S)).aliasKeys, []);
+        await api.rebuild(S);
+        st = plain(await api.getState(S));
+        assert.ok(st.entities['수상한 남자'] && st.reader.gauges.relsim.pairs['@persona::수상한 남자'], 'released alias is tracked as its own character again');
+
+        // API: '@persona' keeps the protagonist.
+        const again = plain(await api.mergeEntities(S, '수상한 남자', '@persona'));
+        assert.ok(again.ok && again.persona && again.targetKey === '푸딩', JSON.stringify(again));
+        checkFolded(plain(await api.getState(S)), 2, 'api');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

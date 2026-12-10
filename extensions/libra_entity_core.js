@@ -2714,6 +2714,11 @@
       if (!r) continue;
       const nf = entityKey(r.from) === sec.key ? pri.name : r.from;
       const nt = entityKey(r.to) === sec.key ? pri.name : r.to;
+      // Absorbing someone the keeper dealt with leaves a relation with oneself: drop it.
+      if (entityKey(nf) === entityKey(nt)) continue;
+      // Into the protagonist, a tie to the user side ("user", "유저") is the protagonist with itself too.
+      if (opts.intoPersona && [nf, nt].some(n => DEFAULT_IGNORED.includes(entityKey(n)))
+        && [nf, nt].some(n => entityKey(n) === pri.key)) continue;
       const rk = relationKeyOf(nf, nt, r.dimension || 'other');
       const prevR = nextRels[rk];
       if (!prevR || Number(r.turnIdx || 0) > Number(prevR.turnIdx || 0)) {
@@ -2784,7 +2789,13 @@
           ig.position = '';
         }
       }
-      if (g.relsim?.pairs && typeof g.relsim.pairs === 'object') {
+      if (g.relsim?.pairs && typeof g.relsim.pairs === 'object' && opts.intoPersona) {
+        // The protagonist has no relationship with itself: the absorbed character's pair goes.
+        for (const pk of Object.keys(g.relsim.pairs)) {
+          const toKey = entityKey(g.relsim.pairs[pk]?.to || String(pk).split('::')[1] || '');
+          if (toKey === sec.key || toKey === pri.key) delete g.relsim.pairs[pk];
+        }
+      } else if (g.relsim?.pairs && typeof g.relsim.pairs === 'object') {
         const secPairKey = Object.keys(g.relsim.pairs).find(pk => entityKey(g.relsim.pairs[pk]?.to || String(pk).split('::')[1] || '') === sec.key);
         if (secPairKey) {
           const priPairKey = Object.keys(g.relsim.pairs).find(pk => entityKey(g.relsim.pairs[pk]?.to || String(pk).split('::')[1] || '') === pri.key);
@@ -2802,7 +2813,11 @@
           if (secPairKey !== priPairKey) delete g.relsim.pairs[secPairKey];
         }
       }
-      if (g.offsceneRoster && g.offsceneRoster[sec.key]) {
+      if (opts.intoPersona && g.offsceneRoster) {
+        // The off-scene roster tracks NPCs only.
+        delete g.offsceneRoster[sec.key];
+        delete g.offsceneRoster[pri.key];
+      } else if (g.offsceneRoster && g.offsceneRoster[sec.key]) {
         const prevOff = g.offsceneRoster[pri.key];
         const secOff = g.offsceneRoster[sec.key];
         if (!prevOff || Number(secOff.lastSeen || 0) > Number(prevOff.lastSeen || 0)) {
@@ -2821,7 +2836,11 @@
           ev.witnesses = uniqueTexts(ev.witnesses.map(w => (mergedNameSet.has(entityKey(w)) ? pri.name : w)), 8);
         }
       }
-      if (g.knowledge?.byEntity && (g.knowledge.byEntity[pri.key] || g.knowledge.byEntity[sec.key])) {
+      if (opts.intoPersona && g.knowledge?.byEntity) {
+        // Knowledge boundaries guard NPCs; the protagonist knows what the user knows.
+        delete g.knowledge.byEntity[sec.key];
+        delete g.knowledge.byEntity[pri.key];
+      } else if (g.knowledge?.byEntity && (g.knowledge.byEntity[pri.key] || g.knowledge.byEntity[sec.key])) {
         const prevKn = g.knowledge.byEntity[pri.key] || { knows: [], absentFrom: [] };
         const secKn = g.knowledge.byEntity[sec.key] || { knows: [], absentFrom: [] };
         const mergedKnows = [];
@@ -2848,7 +2867,13 @@
       }
       const readings = state.reader?.readings;
       if (readings && typeof readings === 'object') {
-        for (const rKind of ['state', 'intimacy', 'relsim']) {
+        if (opts.intoPersona && Array.isArray(readings.relsim)) {
+          readings.relsim = readings.relsim.filter((it) => {
+            const itKey = entityKey(it?.person || String(it?.pair || '').split('::')[1] || '');
+            return itKey !== sec.key && itKey !== pri.key;
+          });
+        }
+        for (const rKind of (opts.intoPersona ? ['state', 'intimacy'] : ['state', 'intimacy', 'relsim'])) {
           if (!Array.isArray(readings[rKind])) continue;
           const hasPri = readings[rKind].some(it => entityKey(it?.person || String(it?.pair || '').split('::')[1] || '') === pri.key);
           const nextList = [];
@@ -3379,18 +3404,33 @@
     const k = entityKey(raw);
     const usable = Boolean(k) && !DEFAULT_IGNORED.includes(k);
     const name = usable ? raw : '';
+    // Names the user absorbed into the protagonist ("수상한 남자" was really {{user}}) stay the protagonist.
+    const aliasKeys = [];
+    const aliasNames = [];
+    if (usable && edits?.aliases && typeof edits.aliases === 'object') {
+      Object.entries(edits.aliases).forEach(([src, entry]) => {
+        const sk = entityKey(src);
+        if (!sk || sk === k || aliasKeys.includes(sk) || resolveAliasTarget(sk, edits).key !== k) return;
+        aliasKeys.push(sk);
+        aliasNames.push(textOf(entry?.sourceName || src));
+      });
+    }
     return {
       name,
       key: usable ? k : '',
       label: name || '주인공',
-      displayLabel: name ? `${name} (주인공)` : '주인공'
+      displayLabel: name ? `${name} (주인공)` : '주인공',
+      aliasKeys,
+      aliasNames
     };
   };
   const isPersonaKey = (nameOrKey, persona = null) => {
     const raw = String(nameOrKey || '').trim();
     if (!raw) return false;
     if (raw === '@persona') return true;
-    return Boolean(persona?.key) && entityKey(raw) === persona.key;
+    if (!persona?.key) return false;
+    const k = entityKey(raw);
+    return k === persona.key || (Array.isArray(persona.aliasKeys) && persona.aliasKeys.includes(k));
   };
   const prunePersonaSelfRelSim = (state, persona = null) => {
     if (!persona?.key || !state?.reader) return;
@@ -3398,14 +3438,14 @@
     if (pairs && typeof pairs === 'object') {
       Object.keys(pairs).forEach((pk) => {
         const toKey = entityKey(pairs[pk]?.to || String(pk).split('::')[1] || '');
-        if (toKey === persona.key) delete pairs[pk];
+        if (isPersonaKey(toKey, persona)) delete pairs[pk];
       });
     }
     const readings = state.reader.readings?.relsim;
     if (Array.isArray(readings)) {
       state.reader.readings.relsim = readings.filter((it) => {
         const toKey = entityKey(String(it?.pair || '').split('::')[1] || '');
-        return toKey !== persona.key;
+        return !isPersonaKey(toKey, persona);
       });
     }
   };
@@ -3671,6 +3711,10 @@
         const toEnt = toOk ? ensureEntity(state, rel.to, t, edits) : null;
         if (fromEnt) touched.add(fromEnt.key);
         if (toEnt) touched.add(toEnt.key);
+        // Both sides fold into one person (an absorbed alias): no relation with oneself.
+        if (fromEnt && toEnt && fromEnt.key === toEnt.key) return;
+        // The protagonist (or a name absorbed into it) toward the user side is the protagonist with itself.
+        if ((fromEnt && !toEnt && isPersonaKey(fromEnt.key, persona)) || (toEnt && !fromEnt && isPersonaKey(toEnt.key, persona))) return;
         const normRel = {
           ...rel,
           from: fromEnt?.name || rel.from,
@@ -7919,6 +7963,8 @@
     }
     const custom = Object.entries(e?.custom && typeof e.custom === 'object' ? e.custom : {}).slice(0, 4);
     if (custom.length) lines.push(`Notes: ${custom.map(([k, v]) => `${k}=${compactText(v, 70)}`).join('; ')}`);
+    const absorbed = uniqueTexts(ensureArray(persona.aliasNames), 6);
+    if (absorbed.length) lines.push(`Also Referred To As: ${absorbed.join(', ')} (the same person as ${persona.name}, not a separate character)`);
     if (!lines.length) return '';
     return [
       `[Entity Core User Persona | role="user_reference"]`,
@@ -8104,12 +8150,14 @@
     hits.sort((a, b) => (b.key.length - a.key.length) || (Number(focus.has(b.key)) - Number(focus.has(a.key))));
     return hits[0] || null;
   };
-  const applyProfiles = (state, parsed, turnIdx, focusKeys = []) => {
+  const applyProfiles = (state, parsed, turnIdx, focusKeys = [], persona = null) => {
     const list = ensureArray(parsed?.entities || parsed?.characters);
     let applied = 0;
     list.forEach((raw) => {
+      // The protagonist, under its own name or a name absorbed into it, is never profiled as an NPC.
+      if (isPersonaKey(raw?.name, persona)) return;
       const e = profileTarget(state, raw?.name, focusKeys);
-      if (!e) return;
+      if (!e || isPersonaKey(e.key, persona)) return;
       const profile = { turnIdx, at: now(), source: 'ai' };
       PROFILE_FIELDS.forEach((f) => { profile[f] = compactText(raw?.[f] || '', 180); });
       const g = normalizeGender(raw?.gender || '');
@@ -8509,13 +8557,13 @@
   const effectiveState = (raw, edits) => {
     const st = cloneValue(raw, emptyState(raw?.scopeId || 'global'));
     const ed = edits || DEFAULT_EDITS();
-    Object.entries(ed.aliases || {}).forEach(([rawSrc]) => {
+    Object.entries(ed.aliases || {}).forEach(([rawSrc, entry]) => {
       const srcKey = entityKey(rawSrc);
       const dstKey = resolveAliasTarget(rawSrc, ed).key;
       if (!srcKey || !dstKey || srcKey === dstKey) return;
       const srcEnt = st.entities[srcKey];
       const dstEnt = st.entities[dstKey];
-      if (srcEnt && dstEnt) mergeEntityIntoPrimary(st, dstEnt, srcEnt);
+      if (srcEnt && dstEnt) mergeEntityIntoPrimary(st, dstEnt, srcEnt, { intoPersona: Boolean(entry && typeof entry === 'object' && entry.persona) });
     });
     Object.entries(ed.pins || {}).forEach(([key, pin]) => {
       if (!pin || typeof pin !== 'object') return;
@@ -9414,7 +9462,7 @@
       if (!sawValidJson) throw new Error('프로필 분석: AI 응답에서 JSON을 읽지 못했습니다');
       const mergedParsed = { entities: allEntities, truncated: stillTruncated };
       return mutate(scopeId, (st) => {
-        const applied = applyProfiles(st, mergedParsed, st.meta.lastTurnIdx, targets.map(e => e.key));
+        const applied = applyProfiles(st, mergedParsed, st.meta.lastTurnIdx, targets.map(e => e.key), persona);
         st.meta.aiRuns += 1;
         st.meta.lastAiTurn = st.meta.lastTurnIdx;
         st.meta.lastAiAt = now();
@@ -9550,21 +9598,33 @@
       if (state.entities[key] && !Number(state.entities[key].mentions || 0)) delete state.entities[key];
       return { ok: true };
     };
-    const mergeEntitiesOp = (state, edits, sourceKey, targetKey, cards = null) => {
+    // persona: the resolved protagonist. It may keep the main record (absorbing a character that was really
+    // {{user}}), even before it has a card of its own, but it is never absorbed into someone else.
+    const mergeEntitiesOp = (state, edits, sourceKey, targetKey, cards = null, persona = null) => {
+      const wantsPersona = String(targetKey || '').trim() === PERSONA_KEY;
+      if (wantsPersona && !persona?.key) return { ok: false, reason: 'no_persona' };
+      if (wantsPersona) targetKey = persona.key;
       // The target is explicitly chosen as the main record: a stale alias that redirects it elsewhere must not win.
       const rawDstKey = entityKey(targetKey);
-      if (rawDstKey && edits?.aliases?.[rawDstKey] && (state.entities[rawDstKey] || edits.pins?.[rawDstKey])) delete edits.aliases[rawDstKey];
+      if (rawDstKey && edits?.aliases?.[rawDstKey] && (state.entities[rawDstKey] || edits.pins?.[rawDstKey] || rawDstKey === persona?.key)) delete edits.aliases[rawDstKey];
       const srcKey = resolveAliasTarget(sourceKey, edits).key || entityKey(sourceKey);
       const dstKey = resolveAliasTarget(targetKey, edits).key || entityKey(targetKey);
       if (!srcKey || !dstKey || srcKey === dstKey) return { ok: false, reason: 'invalid' };
+      const intoPersona = Boolean(persona?.key) && dstKey === persona.key;
+      if (persona?.key && (srcKey === persona.key || String(sourceKey || '').trim() === PERSONA_KEY)) return { ok: false, reason: 'persona_source' };
       const srcEnt = state.entities[srcKey] || null;
-      const dstEnt = state.entities[dstKey] || null;
+      let dstEnt = state.entities[dstKey] || null;
       const srcPin = edits.pins?.[srcKey] || null;
       const dstPin = edits.pins?.[dstKey] || null;
       if (!srcEnt && !srcPin) return { ok: false, reason: 'source_not_found' };
-      if (!dstEnt && !dstPin) return { ok: false, reason: 'target_not_found' };
+      if (!dstEnt && !dstPin && !intoPersona) return { ok: false, reason: 'target_not_found' };
       const srcName = textOf(srcEnt?.name || srcPin?.name || sourceKey);
-      const dstName = textOf(dstEnt?.name || dstPin?.name || targetKey);
+      const dstName = textOf(dstEnt?.name || dstPin?.name || (intoPersona ? persona.name : '') || targetKey);
+      // No protagonist card yet: open one under the protagonist's name, then absorb into it as usual.
+      if (intoPersona && !dstEnt && srcEnt) {
+        dstEnt = emptyEntity(dstName, 0);
+        state.entities[dstKey] = dstEnt;
+      }
       if (!edits.aliases || typeof edits.aliases !== 'object') edits.aliases = {};
       Object.keys(edits.aliases).forEach((ak) => {
         const entry = edits.aliases[ak];
@@ -9573,13 +9633,17 @@
           edits.aliases[ak] = {
             ...(entry && typeof entry === 'object' ? entry : {}),
             targetKey: dstKey,
-            targetName: dstName
+            targetName: dstName,
+            ...(intoPersona ? { persona: true } : {})
           };
         }
       });
-      edits.aliases[srcKey] = { targetKey: dstKey, sourceName: srcName, targetName: dstName, mergedAt: now() };
+      edits.aliases[srcKey] = { targetKey: dstKey, sourceName: srcName, targetName: dstName, mergedAt: now(), ...(intoPersona ? { persona: true } : {}) };
       if (srcEnt && dstEnt) {
-        mergeEntityIntoPrimary(state, dstEnt, srcEnt);
+        const hadProfile = Boolean(dstEnt.profile);
+        mergeEntityIntoPrimary(state, dstEnt, srcEnt, { intoPersona });
+        // The protagonist is left out of NPC analysis: an NPC reading of the absorbed character is not carried over.
+        if (intoPersona && !hadProfile && dstEnt.profile?.source === 'ai') dstEnt.profile = null;
       } else if (srcEnt && !dstEnt) {
         const moved = normalizeEntity({ ...srcEnt, name: dstName, aliases: uniqueTexts([...ensureArray(srcEnt.aliases), srcName], 12) });
         delete state.entities[srcKey];
@@ -9625,11 +9689,13 @@
       });
       let cardPatch = null;
       if (cards && typeof cards === 'object') {
-        const dedupeByName = (list = []) => {
+        // npcOnly: relationship-sim profiles and NPC dispositions describe NPCs; into the protagonist they go.
+        const dedupeByName = (list = [], npcOnly = false) => {
           const seen = new Set();
           const out = [];
           for (const c of ensureArray(list)) {
             if (!c || typeof c !== 'object') continue;
+            if (npcOnly && intoPersona && [srcKey, dstKey].includes(entityKey(c.name))) continue;
             const ck = entityKey(c.name) === srcKey ? dstKey : entityKey(c.name);
             const item = entityKey(c.name) === srcKey ? { ...c, name: dstName } : c;
             if (!ck || seen.has(ck)) continue;
@@ -9652,6 +9718,8 @@
             };
             const bk = `${fromKey}::${toKey}`;
             if (!toKey || seen.has(bk)) continue;
+            // A bond toward the absorbed character becomes a bond of the protagonist with itself.
+            if (intoPersona && (toKey === dstKey || fromKey === toKey)) continue;
             seen.add(bk);
             out.push(item);
           }
@@ -9660,12 +9728,12 @@
         cardPatch = {
           bodyCards: dedupeByName(cards.bodyCards),
           intimacyCards: dedupeByName(cards.intimacyCards),
-          relsimProfiles: dedupeByName(cards.relsimProfiles),
-          npcDispositions: dedupeByName(cards.npcDispositions),
+          relsimProfiles: dedupeByName(cards.relsimProfiles, true),
+          npcDispositions: dedupeByName(cards.npcDispositions, true),
           bondCards: dedupeBonds(cards.bondCards)
         };
       }
-      return { ok: true, sourceKey: srcKey, targetKey: dstKey, sourceName: srcName, targetName: dstName, cardPatch };
+      return { ok: true, sourceKey: srcKey, targetKey: dstKey, sourceName: srcName, targetName: dstName, persona: intoPersona, cardPatch };
     };
     const unmergeAliasOp = (edits, sourceKey) => {
       const srcKey = entityKey(sourceKey);
@@ -9773,11 +9841,14 @@
       editEntity: (scopeId = 'global', name = '', patch = {}) => mutateEdits(scopeId, (st, ed) => editEntityOp(st, ed, entityKey(name), patch, st.meta.lastTurnIdx)),
       addEntity: (scopeId = 'global', spec = {}) => mutateEdits(scopeId, (st, ed) => addEntityOp(st, ed, spec, st.meta.lastTurnIdx)),
       hideEntity: (scopeId = 'global', name = '', hidden = true) => mutateEdits(scopeId, (st, ed) => setHiddenOp(st, ed, entityKey(name), hidden !== false)),
+      // targetName '@persona' (or the protagonist's name) keeps the protagonist: the source becomes its alias.
       mergeEntities: async (scopeId = 'global', sourceName = '', targetName = '') => {
         const curCards = await loadCards(scopeId);
         let cardPatch = null;
-        const res = await mutateEdits(scopeId, (st, ed) => {
-          const out = mergeEntitiesOp(st, ed, entityKey(sourceName), entityKey(targetName), curCards);
+        const res = await mutateEdits(scopeId, async (st, ed) => {
+          const persona = await personaFor(scopeId, st, ed);
+          const dst = String(targetName || '').trim() === PERSONA_KEY ? PERSONA_KEY : entityKey(targetName);
+          const out = mergeEntitiesOp(st, ed, entityKey(sourceName), dst, curCards, persona);
           if (out.ok && out.cardPatch) cardPatch = out.cardPatch;
           return out;
         });
@@ -9975,14 +10046,17 @@
       const genderChip = gender ? `<span class="ec-chip">${gender === 'female' ? '♀ 여성' : '♂ 남성'}</span>` : '';
       const aliasList = ensureArray(e.aliases);
       const aliasChip = aliasList.length ? `<span class="ec-chip" title="같은 인물로 묶인 호칭">별칭 ${escHtml(aliasList.join(', '))}</span>` : '';
-      const hasOtherNpc = !isUser && sortedEntities(st).some(o => o.key !== e.key && !isPersonaKey(o.key, persona));
-      const mergeBtn = hasOtherNpc ? `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="merge:${escHtml(e.key)}" title="같은 인물이 둘로 나뉘었을 때, 잘못 갈라진 인물을 이 인물로 흡수합니다.">🔗 흡수</button>` : '';
+      const hasOtherNpc = sortedEntities(st).some(o => o.key !== e.key && !isPersonaKey(o.key, persona));
+      const mergeTitle = isUser
+        ? '장기기억에 다른 인물로 잡혔지만 사실 주인공이었던 인물을 주인공에게 흡수합니다. 그 이름은 주인공의 별칭이 됩니다.'
+        : '같은 인물이 둘로 나뉘었을 때, 잘못 갈라진 인물을 이 인물로 흡수합니다.';
+      const mergeBtn = hasOtherNpc ? `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="merge:${escHtml(e.key)}" title="${escHtml(mergeTitle)}">🔗 흡수</button>` : '';
       const avatar = isUser ? '<span class="ec-av is-lg" style="--av:#38bdf8;color:#082f49">★</span>' : avHtml(e.name, ' is-lg');
       const subText = isUser
         ? `유저 페르소나 · AI 인물 분석 및 NPC 주도 연출에서 제외 (읽기 전용 참조)${e.mentions ? ` · T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장` : ''}`
         : `${isPureManual ? `T${e.firstSeen}에 직접 추가` : `T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장`}${e.profile?.source === 'ai' ? ` · AI 프로필 T${e.profile.turnIdx}` : ''}`;
       const actBtns = isUser
-        ? `<button type="button" class="ext-app-btn" data-ext-action="ec-clear-persona" title="주인공(페르소나) 지정을 해제하고 일반 인물로 돌립니다.">★ 주인공 해제</button>`
+        ? `${mergeBtn}<button type="button" class="ext-app-btn" data-ext-action="ec-clear-persona" title="주인공(페르소나) 지정을 해제하고 일반 인물로 돌립니다.">★ 주인공 해제</button>`
         : `<button type="button" class="ext-app-btn" data-ext-action="ec-set-persona" data-key="${escHtml(e.key)}" data-name="${escHtml(e.name)}" title="이 인물을 유저 주인공(페르소나)으로 지정해 NPC 목록·AI 분석에서 분리합니다.">★ 주인공 지정</button>${mergeBtn}${isPureManual ? confirmButtons(`delete:${e.key}`, 'ec-delete', '삭제', { key: e.key }) : `<button type="button" class="ext-app-btn" data-ext-action="ec-hide" data-key="${escHtml(e.key)}" title="목록과 프롬프트에서 뺍니다. 설정에서 되살릴 수 있습니다.">🙈 숨기기</button>`}`;
       return `<div class="ec-hero">${avatar}
         <div class="ec-hero-main"><div class="ec-hero-name">${escHtml(e.name)}</div>
@@ -9996,9 +10070,14 @@
       // The card you are on stays the main record; the picked character is absorbed into it.
       const sources = sortedEntities(st).filter(o => o.key !== e.key && !isPersonaKey(o.key, persona));
       if (!sources.length) return '';
+      const isUser = isPersonaKey(e.key, persona);
+      const head = isUser ? `🔗 다른 인물을 주인공 ${escHtml(e.name)}에 흡수하기` : `🔗 다른 인물을 ${escHtml(e.name)}에 흡수하기`;
+      const hint = isUser
+        ? `장기기억에 별도 인물로 잡혔지만 사실 주인공이었던 인물을 고르세요. 그 인물의 기록·게이지가 주인공 "${escHtml(e.name)}"에 흡수되고, 이름은 주인공의 별칭이 되어 이후 그 호칭이 나와도 주인공으로 처리됩니다. 주인공 자신과의 관계·관계 시뮬레이션 카드는 정리됩니다.`
+        : `"${escHtml(e.name)}"이(가) 주 인물로 남고, 선택한 인물의 기록·관계·게이지·카드가 "${escHtml(e.name)}"에 흡수됩니다. 선택한 인물의 이름은 별칭이 되어, 이후 그 호칭이 나와도 자동으로 "${escHtml(e.name)}"(으)로 합쳐집니다.`;
       return `<div class="ext-app-card ec-form" data-ext-form="merge">
-        <div class="ec-h">🔗 다른 인물을 ${escHtml(e.name)}에 흡수하기</div>
-        <div class="ec-hint" style="margin-bottom:8px">"${escHtml(e.name)}"이(가) 주 인물로 남고, 선택한 인물의 기록·관계·게이지·카드가 "${escHtml(e.name)}"에 흡수됩니다. 선택한 인물의 이름은 별칭이 되어, 이후 그 호칭이 나와도 자동으로 "${escHtml(e.name)}"(으)로 합쳐집니다.</div>
+        <div class="ec-h">${head}</div>
+        <div class="ec-hint" style="margin-bottom:8px">${hint}</div>
         <div class="ec-inline"><select class="ext-app-select" name="f_absorb_source" aria-label="흡수할 인물">${sources.map(o => `<option value="${escHtml(o.key)}">${escHtml(o.name)}</option>`).join('')}</select>
           <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-merge-entity" data-key="${escHtml(e.key)}">🔗 흡수 실행</button>
           <button type="button" class="ext-app-btn" data-ext-action="ec-cancel">취소</button>
@@ -10488,7 +10567,7 @@
         </div>
         ${sections.map(sec => `<div class="ext-app-card"><div class="ec-h">⚙ ${escHtml(sec.name)}</div>${sec.fields.map(f => `<div class="ec-set-row"><div><div class="ec-set-label">${escHtml(f.label || f.key)}</div>${f.description ? `<div class="ec-set-desc">${escHtml(f.description)}</div>` : ''}</div><div>${settingControlHtml(f, cfg[f.key])}</div></div>`).join('')}</div>`).join('')}
         <div class="ext-app-card"><div class="ec-h">🙈 숨긴 인물</div>${hidden.length ? `<div class="ec-kv">${hidden.map(([k, p]) => `<span class="k">${escHtml(p.name || k)}</span><span class="v"></span><span class="m"><button type="button" class="ec-x" data-ext-action="ec-unhide" data-key="${escHtml(k)}">되살리기</button></span>`).join('')}</div>` : '<div class="ec-muted">숨긴 인물이 없습니다.</div>'}</div>
-        <div class="ext-app-card"><div class="ec-h">🔗 흡수한 별칭</div>${aliasEntries.length ? `<div class="ec-kv">${aliasEntries.map(([k, a]) => `<span class="k">${escHtml(a?.sourceName || k)}</span><span class="v">→ ${escHtml(a?.targetName || a?.targetKey || '')}</span><span class="m"><button type="button" class="ec-x" data-ext-action="ec-unmerge-alias" data-key="${escHtml(k)}">해제</button></span>`).join('')}</div>` : '<div class="ec-muted">직접 흡수한 별칭이 없습니다.</div>'}</div>
+        <div class="ext-app-card"><div class="ec-h">🔗 흡수한 별칭</div>${aliasEntries.length ? `<div class="ec-kv">${aliasEntries.map(([k, a]) => `<span class="k">${escHtml(a?.sourceName || k)}</span><span class="v">→ ${escHtml(a?.targetName || a?.targetKey || '')}${a?.persona ? ' ★ 주인공' : ''}</span><span class="m"><button type="button" class="ec-x" data-ext-action="ec-unmerge-alias" data-key="${escHtml(k)}">해제</button></span>`).join('')}</div>` : '<div class="ec-muted">직접 흡수한 별칭이 없습니다.</div>'}</div>
         <div class="ext-app-card"><div class="ec-h">📎 주입 미리보기</div>${previewText ? `<pre class="ec-pre">${escHtml(previewText)}</pre>` : '<div class="ec-muted">지금 주입할 내용이 없습니다.</div>'}</div>
       </div>`;
     };
@@ -10639,17 +10718,18 @@
           if (!sourceKey || sourceKey === key) return { ok: false, refresh: false, toast: '⚠️ 흡수할 인물을 고르세요.' };
           const curCards = await loadCards(scopeId);
           let cardPatch = null;
-          const res = await mutateEdits(scopeId, (st, ed) => {
-            const out = mergeEntitiesOp(st, ed, sourceKey, key, curCards);
+          const res = await mutateEdits(scopeId, async (st, ed) => {
+            const persona = await personaFor(scopeId, st, ed);
+            const out = mergeEntitiesOp(st, ed, sourceKey, key, curCards, persona);
             if (out.ok && out.cardPatch) cardPatch = out.cardPatch;
             return out;
           });
-          if (!res?.ok) return { ok: false, refresh: false, toast: '⚠️ 흡수하지 못했습니다.' };
+          if (!res?.ok) return { ok: false, refresh: false, toast: res?.reason === 'persona_source' ? '⚠️ 주인공은 다른 인물에 흡수할 수 없습니다.' : '⚠️ 흡수하지 못했습니다.' };
           if (cardPatch) await saveCards(scopeId, cardPatch);
           ui.selected = res.targetKey;
           ui.editing = '';
           ui.confirm = '';
-          return { ok: true, toast: `🔗 ${res.targetName}이(가) ${res.sourceName}을(를) 흡수했습니다` };
+          return { ok: true, toast: res.persona ? `🔗 ${res.sourceName}을(를) 주인공 ${res.targetName}의 별칭으로 흡수했습니다` : `🔗 ${res.targetName}이(가) ${res.sourceName}을(를) 흡수했습니다` };
         }
         case 'ec-unmerge-alias': {
           await mutateEdits(scopeId, (_st, ed) => unmergeAliasOp(ed, key));
