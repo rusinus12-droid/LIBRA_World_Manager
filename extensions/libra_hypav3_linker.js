@@ -2049,6 +2049,22 @@
 
     const stateCache = new Map();
     const vectorCache = new Map();
+
+    // HypaV3 summaries that LIBRA converted into this chat's canonical memory (데이터 마이그레이션 · HypaV3 고아 기억 변환).
+    // LIBRA injects those itself, so the linker leaves them out instead of feeding the same memory twice.
+    const CONVERTED_TTL_MS = 30000;
+    const convertedCache = new Map();
+    const loadConvertedKeys = async (scopeId) => {
+      const key = String(scopeId || 'global');
+      const hit = convertedCache.get(key);
+      if (hit && Date.now() - hit.at < CONVERTED_TTL_MS) return hit.keys;
+      const snap = await withTimeout(sdk.memory.getSnapshot({ scopeId: key, includeTurns: false, includeEpisodes: false }), 1500, null);
+      if (!snap || typeof snap !== 'object') return hit?.keys || new Set();
+      const keys = new Set(Array.isArray(snap.hypaMigration?.sourceKeys) ? snap.hypaMigration.sourceKeys.map(String) : []);
+      convertedCache.set(key, { at: Date.now(), keys });
+      return keys;
+    };
+    const isConvertedItem = (it, convertedKeys) => Boolean(convertedKeys && convertedKeys.size && convertedKeys.has(it?.sourceKey));
     const normalizeArchiveState = (raw) => ({
       items: Array.isArray(raw?.items) ? raw.items.map(it => ({
         id: String(it?.id || `hv3-${hashText32(String(it?.sourceKey || it?.rawText || Math.random()))}`),
@@ -2242,8 +2258,9 @@
       }
 
       const scored = [];
+      const excludeKeys = options.excludeKeys instanceof Set ? options.excludeKeys : null;
       for (const it of st.items) {
-        if (it.muted) continue;
+        if (it.muted || isConvertedItem(it, excludeKeys)) continue;
         const entry = vecs[it.id];
         if (!entry || !Array.isArray(entry.vec) || !entry.vec.length) continue;
         const score = Number(await sdk.embedding.similarity(qVec, entry.vec).catch(() => 0)) || 0;
@@ -2399,6 +2416,18 @@
         if (settings().useEmbedding !== false) void embedMissingItems({ scopeId }).catch(() => {});
       }
       return { ok: true, ...res, skipped: false };
+    };
+
+    const runTurnSync = async (scopeId) => {
+      const cfg = settings();
+      if (cfg.enabled === false) return;
+      const sid = scopeId ? String(scopeId) : (await resolveScope({}));
+      if (cfg.autoSync !== false) {
+        await syncFromHypaV3({ scopeId: sid }).catch(() => {});
+      }
+      if (cfg.useEmbedding !== false) {
+        await embedMissingItems({ scopeId: sid }).catch(() => {});
+      }
     };
 
     const importManual = async (rawInput, options = {}) => {
@@ -2644,7 +2673,7 @@
       return prefix.length ? `- [${prefix.join(' · ')}] ${body}` : `- ${body}`;
     };
 
-    const selectActiveItems = (st, cfg, budgetChars = 12000, { recalledIds = null, scoreMap = null } = {}) => {
+    const selectActiveItems = (st, cfg, budgetChars = 12000, { recalledIds = null, scoreMap = null, convertedKeys = null } = {}) => {
       const maxCount = Math.max(1, Math.min(200, Number(cfg.maxSummaries) || 40));
       const onlyImp = cfg.onlyImportant === true;
       const includeTags = cfg.includeTags !== false;
@@ -2652,7 +2681,7 @@
 
       const candidates = st.items
         .map((it, orderIdx) => ({ it, orderIdx, line: formatItemLine(it, includeTags) }))
-        .filter(x => !x.it.muted && (!onlyImp || x.it.isImportant) && x.line);
+        .filter(x => !x.it.muted && !isConvertedItem(x.it, convertedKeys) && (!onlyImp || x.it.isImportant) && x.line);
 
       if (!candidates.length) return [];
 
@@ -2795,8 +2824,10 @@
       accent: '#38bdf8',
       order: 59,
       getBadge: async (ctx = {}) => {
-        const st = await loadState(await resolveScope(ctx));
-        const active = st.items.filter(x => !x.muted).length;
+        const scopeId = await resolveScope(ctx);
+        const st = await loadState(scopeId);
+        const convertedKeys = st.items.length ? await loadConvertedKeys(scopeId) : null;
+        const active = st.items.filter(x => !x.muted && !isConvertedItem(x, convertedKeys)).length;
         return `기억 ${active}`;
       },
       render: async (ctx = {}) => {
@@ -2804,9 +2835,11 @@
         const cfg = settings();
         const st = await loadState(scopeId);
         const audit = normalizePromptAudit(st.promptAudit);
+        const convertedKeys = st.items.length ? await loadConvertedKeys(scopeId) : null;
+        const convertedCount = st.items.filter(x => isConvertedItem(x, convertedKeys)).length;
 
-        const activeCount = st.items.filter(x => !x.muted).length;
-        const importantCount = st.items.filter(x => !x.muted && x.isImportant).length;
+        const activeCount = st.items.filter(x => !x.muted && !isConvertedItem(x, convertedKeys)).length;
+        const importantCount = st.items.filter(x => !x.muted && !isConvertedItem(x, convertedKeys) && x.isImportant).length;
         const indexedSet = new Set(Array.isArray(st.indexedIds) ? st.indexedIds : []);
         const indexedCount = st.items.filter(it => indexedSet.has(it.id)).length;
         const embedMeta = normalizeEmbedMeta(st.embedMeta);
@@ -2823,6 +2856,7 @@
               <div class="ext-app-sub" style="margin-top:4px">
                 아카이브 ${st.items.length}건 (활성 ${activeCount}건 · 중요 ★ ${importantCount}건) · ${embedLabel}${st.lastSyncAt ? ` · 마지막 동기화 ${escHtml(fmtDate(st.lastSyncAt))} (모달 ${st.lastSourceCount}건)` : ''}
               </div>
+              ${convertedCount ? `<div class="ext-app-sub" style="margin-top:4px">LIBRA 정본 장기기억으로 변환된 ${convertedCount}건은 LIBRA 본체가 직접 주입하므로 여기서는 주입하지 않습니다.</div>` : ''}
             </div>
             <div class="hv3-row">
               <button type="button" class="ext-app-btn primary" data-ext-action="hv3-sync">🔄 HypaV3 모달에서 가져오기</button>
@@ -2854,7 +2888,8 @@
                 </div>
               </div>`;
             }
-            return `<div class="hv3-item ${it.muted ? 'is-muted' : ''} ${it.isImportant ? 'is-important' : ''}">
+            const converted = isConvertedItem(it, convertedKeys);
+            return `<div class="hv3-item ${it.muted || converted ? 'is-muted' : ''} ${it.isImportant ? 'is-important' : ''}">
               <div class="hv3-between">
                 <div class="hv3-row">
                   <strong>#${idx + 1}</strong>
@@ -2865,6 +2900,7 @@
                   ${indexedSet.has(it.id) ? '<span class="hv3-tag">🧲 임베딩</span>' : ''}
                   ${it.editedText ? '<span class="hv3-tag">편집됨</span>' : ''}
                   ${it.muted ? '<span class="hv3-tag">주입 제외</span>' : ''}
+                  ${converted ? '<span class="hv3-tag">LIBRA 정본 변환됨</span>' : ''}
                 </div>
                 <div class="hv3-row">
                   <button type="button" class="ext-app-btn" data-ext-action="hv3-toggle-important" data-id="${escHtml(it.id)}">${it.isImportant ? '★ 해제' : '☆ 중요'}</button>
@@ -3082,6 +3118,7 @@
             }
           }
         }
+        const convertedKeys = st.items.length > 0 ? await loadConvertedKeys(scopeId) : null;
         let recalledIds = null;
         let scoreMap = null;
         if (cfg.useEmbedding !== false && st.items.length > 0) {
@@ -3095,6 +3132,7 @@
               scopeId,
               topK: cfg.semanticTopK,
               minSimilarity: cfg.minSimilarity,
+              excludeKeys: convertedKeys,
             }), 1500, null);
             if (searchRes?.ok && Array.isArray(searchRes.matches) && searchRes.matches.length) {
               recalledIds = new Set(searchRes.matches.map(m => m.item.id));
@@ -3102,28 +3140,26 @@
             }
           }
         }
-        return buildPromptContributions(st, cfg, turnContext.budgetChars, { recalledIds, scoreMap });
+        return buildPromptContributions(st, cfg, turnContext.budgetChars, { recalledIds, scoreMap, convertedKeys });
       },
-      async onTurnAnalyzed({ scopeId } = {}) {
-        const cfg = settings();
-        if (cfg.enabled === false) return;
+      onTurnAnalyzed: ({ scopeId } = {}) => runTurnSync(scopeId),
+      // LIBRA sends 'reanalyze' after HypaV3 고아 기억 변환 (and for a bulk catch-up): refresh which items became canonical.
+      async onReanalyze({ scopeId } = {}) {
         const sid = scopeId ? String(scopeId) : (await resolveScope({}));
-        if (cfg.autoSync !== false) {
-          await syncFromHypaV3({ scopeId: sid }).catch(() => {});
-        }
-        if (cfg.useEmbedding !== false) {
-          await embedMissingItems({ scopeId: sid }).catch(() => {});
-        }
+        convertedCache.delete(sid);
+        await runTurnSync(sid);
       },
       onChatBranched: ({ scopeId } = {}) => {
         if (!scopeId) return;
         stateCache.delete(String(scopeId));
         vectorCache.delete(String(scopeId));
+        convertedCache.delete(String(scopeId));
       },
       onChatCopied: ({ scopeId } = {}) => {
         if (!scopeId) return;
         stateCache.delete(String(scopeId));
         vectorCache.delete(String(scopeId));
+        convertedCache.delete(String(scopeId));
       },
       selfCheck,
       cleanup,

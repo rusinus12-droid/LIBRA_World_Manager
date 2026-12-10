@@ -13525,6 +13525,195 @@ const test = async (name, fn) => {
         assert.strictEqual(strippedHost.errors.length, 0, JSON.stringify(strippedHost.errors.slice(0, 3)));
     });
 
+    await test('141. 데이터 마이그레이션 · HypaV3 고아 기억 변환: Hypa Manager split chat → canonical inherited memory, packets, episodes, extensions & linker hand-off', async () => {
+        const host = configuredHost();
+        const chat = host.mockChar.chats[0];
+        // A Hypa Manager "비요약" chat: the summarized messages are gone except the last one it keeps (h-a8).
+        const memos = (...ns) => ns.flatMap(n => [`h-u${n}`, `h-a${n}`]);
+        chat.hypaV3Data = {
+            summaries: [
+                { text: '원문마커1 에리스와 카이가 옛 도서관에서 처음 만나 금서 목록을 나눴다.', chatMemos: memos(1, 2), isImportant: true },
+                { text: '원문마커2 카이가 금서 목록의 세 번째 책이 사라졌다고 털어놓았다.', chatMemos: memos(3, 4) },
+                { text: '원문마커3 두 사람은 사서 회의 전에 지하 서고를 뒤지기로 했다.', chatMemos: memos(5, 6) },
+                { text: '원문마커4 지하 서고에서 봉인된 상자를 찾았지만 열쇠가 없었다.', chatMemos: memos(7, 8) },
+                { text: '원문마커5 상자 앞에서 카이가 열쇠의 행방을 떠올렸다.', chatMemos: ['n-u9', 'n-a9'] }
+            ]
+        };
+        chat.message = [
+            { role: 'char', chatId: 'h-a8', data: '지하 서고의 상자 앞에서 에리스가 숨을 골랐다.' },
+            { role: 'user', chatId: 'n-u9', data: '상자를 다시 살펴본다.' },
+            { role: 'char', chatId: 'n-a9', data: '카이가 "열쇠는 종지기에게 있어"라고 말했다.' },
+            { role: 'user', chatId: 'n-u10', data: '종지기를 찾아간다.' },
+            { role: 'char', chatId: 'n-a10', data: '에리스가 종탑으로 가는 길을 앞장섰다.' }
+        ];
+        const hypaPrompts = [];
+        let failMarker = '';
+        host.llmReply = (sys, body) => {
+            const raw = JSON.stringify(body);
+            if (sys.includes('macro narrative archivist') && raw.includes('하이파')) {
+                return ['S: 금서 사건 에피소드 · 도서관에서 사라진 금서를 추적했다.', 'LOC: 옛 도서관 | TIME: 밤 | CAST: 에리스, 카이', 'N: 금서 추적 | 사라진 세 번째 금서를 찾는 중'].join('\n');
+            }
+            if (!sys.includes('earlier long-term memory summary')) return null;
+            hypaPrompts.push(raw);
+            const n = (raw.slice(raw.lastIndexOf('[MEMORY SUMMARY]')).match(/원문마커(\d)/) || [])[1] || '0';
+            if (n === failMarker) return '';
+            return [`S: 하이파${n} 정본 요약`, 'LOC: 옛 도서관 | TIME: 밤 | CAST: 에리스, 카이', 'E: 카이.태도 | 금서의 비밀을 털어놓음', `N: 금서 사건.${n} | 하이파${n} 사건 진행`].join('\n');
+        };
+
+        const L = await bootCore(host);
+        for (const f of [ENTITY, WORLD, STORY, HYPAV3]) host.install(f);
+        await waitFor(() => ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.hypav3.linker'].every(id => linkedIds(host).includes(id)), 8000, 'extensions linked');
+        const E = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const W = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const HV = host.sandboxOf('libra_hypav3_linker').LIBRA_HypaV3LinkerAPI;
+        const idle = async () => { await E.whenIdle(8000); await W.whenIdle(8000); };
+        const S = 'chat-main-01';
+        const loadStore = async () => {
+            const sc = plain(await L.Memory.resolveScope(false));
+            return L.DbMemoryEngine.loadChatStore(sc.chatKey, sc.rawScopeId);
+        };
+        const hypaRecsOf = (store) => [...store.manifest.inheritedIds].map(id => store.recordsById.get(id)).filter(r => r?.importedFrom === 'hypav3');
+        const hypaEpsOf = (store) => [...store.episodesById.values()].filter(ep => ep.importedFrom === 'hypav3').sort((a, b) => a.seq - b.seq);
+
+        // LIBRA was already running in the split chat: its own two turns are analyzed first.
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await idle();
+        let store = await loadStore();
+        const liveIds = plain(store.manifest.activeChain);
+        assert.deepStrictEqual(liveIds.map(id => store.recordsById.get(id).turnIdx), [1, 2], 'the kept summarized message (opening position) is not a turn');
+
+        const st0 = plain(await L.Memory.getHypaStatus());
+        assert.strictEqual(st0.summaryCount, 5);
+        assert.strictEqual(st0.orphanCount, 4, 'only summaries whose messages left the chat are converted');
+        assert.strictEqual(st0.remainingCount, 4);
+        assert.strictEqual(st0.convertedCount, 0);
+
+        // 데이터 마이그레이션 groups ARAYA 기억 인계 and HypaV3 고아 기억 변환 side by side.
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'memory', memSettings: true });
+        await waitFor(() => gui._root().innerHTML.includes('data-action="hypa-convert"'), 3000, 'hypa card status');
+        const html = gui._root().innerHTML;
+        const migIdx = html.indexOf('<h2>데이터 마이그레이션</h2>');
+        const arayaIdx = html.indexOf('<h3>ARAYA 기억 인계</h3>');
+        const hypaIdx = html.indexOf('<h3>HypaV3 고아 기억 변환</h3>');
+        assert.ok(migIdx > html.indexOf('<h2>백업 · 다시 만들기 · 이전</h2>') && arayaIdx > migIdx && hypaIdx > arayaIdx, 'both cards live under 데이터 마이그레이션');
+        assert.ok(html.includes('고아 기억 4개'), 'card shows what will be converted');
+        gui.close();
+
+        // Before conversion the linker injects every HypaV3 summary.
+        await HV.syncFromHypaV3({ scopeId: S, force: true });
+        const archiveOf = (out) => String(out.find(m => String(m.content).includes('[HypaV3 Memory Archive]'))?.content || '');
+        const ask = () => host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종지기를 찾는다.' }], 'model');
+        let arch = archiveOf(await ask());
+        assert.ok(arch.includes('원문마커1') && arch.includes('원문마커5'), 'linker archive before conversion');
+
+        // First run: summary 3 fails to analyze and keeps a plain packet, pending.
+        failMarker = '3';
+        const r1 = plain(await L.Memory.convertHypaMemory());
+        assert.strictEqual(r1.ok, true, JSON.stringify(r1));
+        assert.strictEqual(r1.converted, 4);
+        assert.strictEqual(r1.created, 4);
+        assert.strictEqual(r1.analyzed, 3);
+        assert.strictEqual(r1.pending, 1);
+        assert.strictEqual(r1.liveTurnBase, 8, 'four summaries of two turns each come first');
+        assert.ok(r1.extensionsNotified >= 3, `extensions told to rebuild: ${r1.extensionsNotified}`);
+        store = await loadStore();
+        let hypaRecs = hypaRecsOf(store);
+        assert.deepStrictEqual(hypaRecs.map(r => r.turnIdx), [2, 4, 6, 8]);
+        assert.ok(hypaRecs.every(r => r.origin === 'inherited' && r.msgChatIds.length === 0), 'inherited, not tied to messages of this chat');
+        assert.strictEqual(hypaRecs[0].favorite, true, 'HypaV3 ★ becomes a favorite');
+        assert.strictEqual(hypaRecs[0].packet.s, '하이파1 정본 요약');
+        assert.strictEqual(hypaRecs[2].hypaPacketPending, true);
+        assert.strictEqual(hypaRecs[2].packet.source, 'hypav3_import');
+        assert.ok(hypaRecs[2].packet.s.includes('원문마커3'), 'a plain packet keeps the summary text');
+        assert.deepStrictEqual(plain(store.manifest.activeChain), liveIds, 'the chat’s own turns keep their records');
+        assert.deepStrictEqual(liveIds.map(id => store.recordsById.get(id).turnIdx), [9, 10], 'and continue after the converted memory');
+        const p2 = hypaPrompts.find(p => p.includes('원문마커2'));
+        assert.ok(p2 && p2.includes('[PREVIOUS SCENE ANCHOR]') && p2.includes('하이파1 정본 요약'), 'each summary is analyzed with the previous one as anchor');
+        assert.strictEqual(hypaEpsOf(store).length, 1, 'the analyzed run before the pending summary forms an episode');
+
+        const st1 = plain(await L.Memory.getHypaStatus());
+        assert.deepStrictEqual([st1.convertedCount, st1.pendingCount, st1.remainingCount], [3, 1, 0]);
+
+        // Second run analyzes only the pending summary; a third run changes nothing.
+        failMarker = '';
+        const calls = hypaPrompts.length;
+        const r2 = plain(await L.Memory.convertHypaMemory());
+        assert.deepStrictEqual([r2.created, r2.analyzed, r2.pending, r2.episodes], [0, 1, 0, 1], JSON.stringify(r2));
+        assert.strictEqual(hypaPrompts.length - calls, 1, 'only the pending summary is analyzed again');
+        const r3 = plain(await L.Memory.convertHypaMemory());
+        assert.strictEqual(r3.changed, false, JSON.stringify(r3));
+        assert.strictEqual(hypaPrompts.length - calls, 1);
+        store = await loadStore();
+        const eps = hypaEpsOf(store);
+        assert.deepStrictEqual(eps.map(ep => ep.seq), [1, 2]);
+        assert.ok(eps.every(ep => ep.origin === 'inherited'), 'converted episodes are carried-in memory');
+        assert.ok(eps[0].packet.s.includes('금서 사건'), 'episode built from the converted packets');
+
+        // The three core extensions rebuild from the canonical store: 카이 only exists in the converted memory.
+        await idle();
+        const es = plain(await E.getState(S));
+        assert.ok(es.entities['카이'], `Entity Core sees converted memory: ${Object.keys(es.entities).join(',')}`);
+        assert.ok(JSON.stringify(plain(await W.getState(S))).includes('옛 도서관'), 'World Core sees converted locations');
+
+        // The linker hands converted summaries over to LIBRA and keeps only the one whose messages remain.
+        arch = archiveOf(await ask());
+        assert.ok(!/원문마커[1-4]/.test(arch), `converted summaries are no longer injected by the linker: ${arch}`);
+        assert.ok(arch.includes('원문마커5'), 'a summary with its messages still in the chat stays with the linker');
+        const pv = plain(await L._internal.RequestPipeline.previewInjection({ userText: '금서를 찾는다' }));
+        assert.ok(pv.ok && /하이파\d 정본|금서 사건/.test(pv.combinedPrompt), 'LIBRA injects the converted memory itself');
+
+        // A summary edited in the HypaV3 modal replaces its record in place.
+        const oldId = hypaRecs[1].id;
+        chat.hypaV3Data.summaries[1].text = '원문마커2 (수정) 카이가 세 번째 금서가 불타 사라졌다고 털어놓았다.';
+        assert.strictEqual(plain(await L.Memory.getHypaStatus()).editedCount, 1);
+        const r4 = plain(await L.Memory.convertHypaMemory());
+        assert.deepStrictEqual([r4.replaced, r4.created, r4.analyzed], [1, 1, 1], JSON.stringify(r4));
+        store = await loadStore();
+        hypaRecs = hypaRecsOf(store);
+        assert.strictEqual(hypaRecs.length, 4);
+        assert.ok(hypaRecs[1].id !== oldId && !store.recordsById.has(oldId), 'old record replaced');
+        assert.ok(hypaRecs[1].cleanA.includes('(수정)'));
+        assert.deepStrictEqual(hypaRecs.map(r => r.turnIdx), [2, 4, 6, 8], 'replacement keeps its place');
+
+        // Converted memory belongs to LIBRA: a record deleted in LIBRA stays deleted ...
+        const view = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        await L.Memory.deleteItem(view.chatKey, hypaRecs[3].id, false, view.label);
+        assert.strictEqual(plain(await L.Memory.getHypaStatus()).deletedCount, 1);
+        const r5 = plain(await L.Memory.convertHypaMemory());
+        assert.deepStrictEqual([r5.created, r5.skippedDeleted, r5.converted], [0, 1, 3], JSON.stringify(r5));
+        // ... and clearing the HypaV3 modal afterwards does not take it away.
+        chat.hypaV3Data = { summaries: [] };
+        const st6 = plain(await L.Memory.getHypaStatus());
+        assert.deepStrictEqual([st6.summaryCount, st6.detachedCount], [0, 3]);
+        const r6 = plain(await L.Memory.convertHypaMemory());
+        assert.strictEqual(r6.ok, true, JSON.stringify(r6));
+        store = await loadStore();
+        assert.strictEqual(hypaRecsOf(store).length, 3, 'converted memory survives a cleared HypaV3 modal');
+        assert.deepStrictEqual(liveIds.map(id => store.recordsById.get(id).turnIdx), [9, 10]);
+
+        // The 고아 기억 변환 button asks first, converts, and reports; a summary added later goes after the rest.
+        chat.hypaV3Data = { summaries: [{ text: '원문마커6 종지기가 열쇠를 건네며 금서의 행방을 일러 주었다.', chatMemos: memos(11) }] };
+        const doc = host.plugins.get(CORE_NAME).doc;
+        await gui.open({ page: 'memory', memSettings: true });
+        await waitFor(() => gui._root().innerHTML.includes('남음 1개'), 3000, 'hypa card refreshed');
+        const acting = gui._act('hypa-convert');
+        await waitFor(() => doc.getElementById('libra-dialog'), 3000, 'confirm dialog');
+        assert.ok(doc.getElementById('libra-dialog').innerHTML.includes('HypaV3 고아 기억 1개'), 'confirm names what will be converted');
+        await doc.getElementById('libra-dialog').dispatch('keydown', { key: 'Enter' });
+        await acting;
+        await waitFor(() => gui._root().innerHTML.includes('정본 기억 4건 (새로 1 · 교체 0)'), 3000, 'conversion result shown');
+        gui.close();
+        store = await loadStore();
+        const finalRecs = hypaRecsOf(store);
+        assert.deepStrictEqual(finalRecs.map(r => (r.cleanA.match(/원문마커(\d)/) || [])[1]), ['1', '2', '3', '6'], 'kept order: earlier memory first');
+        assert.deepStrictEqual(liveIds.map(id => store.recordsById.get(id).turnIdx), [9, 10]);
+
+        // The only error is the empty reply staged above for summary 3.
+        const errs = host.errors.filter(e => !JSON.stringify(e).includes('returned no text content'));
+        assert.strictEqual(errs.length, 0, JSON.stringify(errs.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

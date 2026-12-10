@@ -10613,9 +10613,19 @@
 
         const buildLlmPacketMessages = (rec, prevAnchor, openHooks = [], cfg = CORE_CONFIG) => {
             const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
+            // A converted HypaV3 summary has no original messages left: the summary itself is the only source.
+            const isHypaSummary = rec?.importedFrom === 'hypav3';
             const sys = [
-                'You are a narrative memory archivist condensing ONE roleplay turn into a flat structured packet.',
-                `Extract ONLY facts directly grounded in the provided turn. ${langInstruction(mem.packetLang)}`,
+                ...(isHypaSummary
+                    ? [
+                        'You are a narrative memory archivist converting ONE earlier long-term memory summary of a roleplay into a flat structured packet.',
+                        'The summary may span several turns and its original messages are gone, so treat the summary as the only source.',
+                        `Extract ONLY facts directly grounded in the provided summary. ${langInstruction(mem.packetLang)}`
+                    ]
+                    : [
+                        'You are a narrative memory archivist condensing ONE roleplay turn into a flat structured packet.',
+                        `Extract ONLY facts directly grounded in the provided turn. ${langInstruction(mem.packetLang)}`
+                    ]),
                 'Output ONLY the 4-axis packet lines without prose preambles or markdown.',
                 'Format:',
                 ...packetSpecLines('llm'),
@@ -10631,8 +10641,12 @@
                 // Prompt-cache order: anchored durable open hooks first, transient hooks & per-turn anchor last.
                 openHooks.length ? `[OPEN P HOOKS]\n${openHooks.slice(0, 12).map(formatHookLine).join('\n')}` : '',
                 prevAnchor ? `[PREVIOUS SCENE ANCHOR]\n${prevAnchor}` : '',
-                `[USER INPUT]\n${String(rec.cleanU || '').slice(0, 1800)}`,
-                `[ASSISTANT RESPONSE]\n${String(rec.cleanA || '').slice(0, 3200)}`
+                ...(isHypaSummary
+                    ? [`[MEMORY SUMMARY]\n${String(rec.cleanA || '').slice(0, 4000)}`]
+                    : [
+                        `[USER INPUT]\n${String(rec.cleanU || '').slice(0, 1800)}`,
+                        `[ASSISTANT RESPONSE]\n${String(rec.cleanA || '').slice(0, 3200)}`
+                    ])
             ].filter(Boolean).join('\n\n');
             return { sys, user };
         };
@@ -13173,6 +13187,434 @@
             return { ...list, current };
         };
 
+        // ── HypaV3 memory conversion ──
+        // A chat can carry HypaV3 summaries whose source messages are no longer in it (e.g. Hypa Manager split a chat
+        // into "summarized" and "unsummarized" sessions). Those summaries become this chat's canonical inherited memory:
+        // one inherited record per summary, analyzed into a 4-axis packet, ahead of the chat's own turns.
+        const isHypaRecord = (r) => r?.importedFrom === 'hypav3';
+        const hypaHash32 = (str = '') => {
+            const s = String(str ?? '');
+            let h = 0x811c9dc5;
+            for (let i = 0; i < s.length; i += 1) {
+                h ^= s.charCodeAt(i);
+                h = Math.imul(h, 0x01000193);
+            }
+            return (h >>> 0).toString(16).padStart(8, '0');
+        };
+        // Same key as libra_hypav3_linker's buildSourceKey, so the linker can tell which of its items are now canonical.
+        const hypaSourceKeyOf = (chatMemos = [], text = '') => (chatMemos.length
+            ? `memos:${[...new Set(chatMemos)].sort().join('|')}`
+            : `text:${hypaHash32(text)}`);
+        const parseHypaSummaries = (hypaV3Data) => {
+            const list = Array.isArray(hypaV3Data)
+                ? hypaV3Data
+                : (Array.isArray(hypaV3Data?.summaries) ? hypaV3Data.summaries : []);
+            const out = [];
+            list.forEach((item, index) => {
+                if (item == null) return;
+                const isObj = typeof item === 'object';
+                const text = String(isObj ? (item.text ?? item.content ?? '') : item).trim();
+                if (!text) return;
+                const chatMemos = isObj && Array.isArray(item.chatMemos)
+                    ? [...new Set(item.chatMemos.map(v => String(v ?? '').trim()).filter(Boolean))]
+                    : [];
+                const sourceKey = hypaSourceKeyOf(chatMemos, text);
+                out.push({
+                    index,
+                    text,
+                    chatMemos,
+                    isImportant: isObj && Boolean(item.isImportant),
+                    sourceKey,
+                    id: `hypa_${fnv1a64(`${sourceKey}\u0000${text}`)}`,
+                    span: Math.max(1, Math.ceil(chatMemos.length / 2))
+                });
+            });
+            return out;
+        };
+        // Summaries with at least one source message missing from the chat (or with no source list at all) can no
+        // longer be analyzed from the original messages: those are the ones to convert.
+        const planHypaConversion = (chat) => {
+            const summaries = parseHypaSummaries(chat?.hypaV3Data);
+            const msgs = Array.isArray(chat?.message) ? chat.message : [];
+            const present = new Set(msgs.map((x, i) => msgIdOf(x, i)));
+            const orphans = summaries.filter(s => !s.chatMemos.length || s.chatMemos.some(id => !present.has(id)));
+            return { summaries, orphans };
+        };
+        const hypaFallbackPacket = (rec) => {
+            const pkt = emptyPacket('hypav3_import');
+            const text = String(rec?.cleanA || '').replace(/\s+/g, ' ').trim();
+            pkt.s = text.slice(0, 320);
+            if (text) pkt.axes.N.push({ key: `HypaV3.${Number(rec?.hypaIndex || 0) + 1}`, text: text.slice(0, 260) });
+            return pkt;
+        };
+        const dropStoreRecord = (store, id) => {
+            const m = store.manifest;
+            const cid = m.recordToChunk?.[id];
+            if (cid !== undefined) {
+                store.dirtyChunks.add(cid);
+                if (store.vectorsById.has(id)) store.dirtyVecChunks.add(cid);
+            }
+            if (m.recordToChunk) delete m.recordToChunk[id];
+            store.recordsById.delete(id);
+            store.vectorsById.delete(id);
+            store.manifestDirty = true;
+        };
+        // Episode order follows the story: other carried-in memory, then converted HypaV3 memory, then this chat's own.
+        const reorderEpisodeSeqForHypa = (store) => {
+            const all = [...store.episodesById.values()];
+            const bySeq = (a, b) => (Number(a.seq || 0) - Number(b.seq || 0)) || (Number(a.startTurnIdx || 0) - Number(b.startTurnIdx || 0));
+            const hypa = all.filter(ep => ep.importedFrom === 'hypav3').sort((a, b) => Number(a.startTurnIdx || 0) - Number(b.startTurnIdx || 0));
+            if (!hypa.length) return false;
+            const carried = all.filter(ep => ep.importedFrom !== 'hypav3' && ep.origin === 'inherited').sort(bySeq);
+            const own = all.filter(ep => ep.importedFrom !== 'hypav3' && ep.origin !== 'inherited').sort(bySeq);
+            const ordered = [...carried, ...hypa, ...own];
+            let changed = false;
+            ordered.forEach((ep, i) => {
+                if (Number(ep.seq || 0) !== i + 1) {
+                    ep.seq = i + 1;
+                    changed = true;
+                }
+            });
+            if (Number(store.manifest.nextEpisodeSeq || 1) < ordered.length + 1) {
+                store.manifest.nextEpisodeSeq = ordered.length + 1;
+                store.manifestDirty = true;
+            }
+            if (changed) store.episodesDirty = true;
+            return changed;
+        };
+
+        // Converted memory belongs to LIBRA from then on: a summary later deleted from the HypaV3 modal keeps its
+        // record, and a record deleted in LIBRA is not brought back. Only a summary edited in the modal (same source
+        // messages, new text) replaces its record, unless that record is locked.
+        const isHypaPacketPending = (rec) => Boolean(rec?.hypaPacketPending) || !hasValidPacket(rec?.packet);
+        const classifyHypaConversion = (store, orphans = []) => {
+            const everConverted = new Set(Array.isArray(store.manifest.hypaMigration?.convertedIds) ? store.manifest.hypaMigration.convertedIds : []);
+            const hypaRecs = [...store.recordsById.values()].filter(isHypaRecord);
+            const orphanIds = new Set(orphans.map(s => s.id));
+            const used = new Set();
+            const entries = orphans.map((s) => {
+                const own = store.recordsById.get(s.id);
+                if (own) {
+                    used.add(own.id);
+                    return { kind: 'kept', s, rec: own };
+                }
+                const prev = hypaRecs.find(r => r.hypaSourceKey === s.sourceKey && !orphanIds.has(r.id) && !used.has(r.id));
+                if (prev) {
+                    used.add(prev.id);
+                    return prev.locked ? { kind: 'kept', s, rec: prev } : { kind: 'edited', s, rec: null, replaces: prev };
+                }
+                if (everConverted.has(s.id)) return { kind: 'deleted', s, rec: null };
+                return { kind: 'new', s, rec: null };
+            });
+            const detached = hypaRecs.filter(r => !used.has(r.id))
+                .sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0));
+            return { entries, detached, everConverted };
+        };
+
+        const getHypaConversionStatus = async (options = {}) => {
+            const scope = options?.scope || await resolveCurrentChatScope(false).catch(() => null);
+            if (!scope?.chat) return { ok: false, reason: 'no_active_chat' };
+            const { summaries, orphans } = planHypaConversion(scope.chat);
+            const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
+            const { entries, detached } = classifyHypaConversion(store, orphans);
+            const count = kind => entries.filter(e => e.kind === kind).length;
+            const kept = entries.filter(e => e.kind === 'kept');
+            return {
+                ok: true,
+                chatKey: scope.chatKey,
+                scopeId: scope.rawScopeId,
+                label: scope.label || '',
+                summaryCount: summaries.length,
+                orphanCount: orphans.length,
+                convertedCount: kept.filter(e => !isHypaPacketPending(e.rec)).length,
+                pendingCount: kept.filter(e => isHypaPacketPending(e.rec)).length + detached.filter(isHypaPacketPending).length,
+                remainingCount: count('new'),
+                editedCount: count('edited'),
+                deletedCount: count('deleted'),
+                detachedCount: detached.length,
+                lastConvertedAt: Number(store.manifest.hypaMigration?.at || 0)
+            };
+        };
+
+        const hypaConvertInFlight = new Map();
+        const convertHypaMemory = async (options = {}) => {
+            const scope = options?.scope || await resolveCurrentChatScope(true);
+            if (!scope?.chat) return { ok: false, reason: 'no_active_chat' };
+            if (hypaConvertInFlight.has(scope.chatKey)) return { ok: false, reason: 'in_progress', chatKey: scope.chatKey };
+            const task = (async () => {
+                const cfg = options?.cfg || CORE_CONFIG;
+                const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
+                const onProgress = typeof options?.onProgress === 'function' ? options.onProgress : () => {};
+                const isCancelled = typeof options?.isCancelled === 'function' ? options.isCancelled : () => false;
+                const { summaries, orphans } = planHypaConversion(scope.chat);
+                const base = { chatKey: scope.chatKey, scopeId: scope.rawScopeId, summaryCount: summaries.length };
+                const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
+                if (!orphans.length && ![...store.recordsById.values()].some(isHypaRecord)) {
+                    return { ok: false, reason: summaries.length ? 'no_orphan_summaries' : 'no_hypa_summaries', ...base };
+                }
+                const m = store.manifest;
+                if (!Array.isArray(m.inheritedIds)) m.inheritedIds = [];
+                const now = Date.now();
+                const { entries, detached, everConverted } = classifyHypaConversion(store, orphans);
+
+                // An edited summary replaces its old record in place.
+                let replaced = 0;
+                for (const e of entries) {
+                    if (e.kind !== 'edited') continue;
+                    dropStoreRecord(store, e.replaces.id);
+                    replaced += 1;
+                }
+                // Detached records (their summary left the HypaV3 modal) keep their place in the story order. A summary
+                // that has no record yet is placed by the next summary that has one, or after everything converted.
+                const kept = entries.filter(e => e.kind !== 'deleted');
+                const anchorOf = e => Number((e.rec || e.replaces)?.turnIdx || 0) || 0;
+                const effAnchor = new Array(kept.length).fill(Infinity);
+                for (let i = kept.length - 1; i >= 0; i -= 1) {
+                    effAnchor[i] = anchorOf(kept[i]) > 0 ? anchorOf(kept[i]) : (i + 1 < kept.length ? effAnchor[i + 1] : Infinity);
+                }
+                const ordered = [];
+                let di = 0;
+                kept.forEach((e, i) => {
+                    while (di < detached.length && Number(detached[di].turnIdx || 0) < effAnchor[i]) ordered.push({ kind: 'detached', rec: detached[di++] });
+                    ordered.push(e);
+                });
+                while (di < detached.length) ordered.push({ kind: 'detached', rec: detached[di++] });
+
+                // Converted memory follows any other carried-in memory and precedes this chat's own turns.
+                const otherInherited = m.inheritedIds.filter(id => store.recordsById.has(id) && !isHypaRecord(store.recordsById.get(id)));
+                let cursor = otherInherited.reduce((mx, id) => Math.max(mx, Math.floor(Number(store.recordsById.get(id)?.turnIdx || 0)) || 0), 0);
+                const hypaRecs = [];
+                let created = 0;
+                for (const e of ordered) {
+                    const s = e.s || null;
+                    let rec = e.rec;
+                    cursor += s ? s.span : Math.max(1, Number(rec?.hypaTurnSpan || 1));
+                    if (!rec) {
+                        const hash = fnv1a64(`\u0000${s.text}`);
+                        rec = {
+                            id: s.id,
+                            turnIdx: cursor,
+                            msgChatIds: [],
+                            origin: 'inherited',
+                            importedFrom: 'hypav3',
+                            hypaSourceKey: s.sourceKey,
+                            hypaIndex: s.index,
+                            hypaChatMemos: s.chatMemos.slice(),
+                            hypaTurnSpan: s.span,
+                            favorite: s.isImportant,
+                            rawU: '',
+                            rawA: s.text,
+                            rawHash: hash,
+                            cleanU: '',
+                            cleanA: s.text,
+                            contentHash: hash,
+                            sourceMode: 'standard',
+                            packet: emptyPacket('none'),
+                            createdAt: now,
+                            updatedAt: now
+                        };
+                        if (e.replaces) {
+                            rec.favorite = Boolean(e.replaces.favorite);
+                            if (e.replaces.muted) rec.muted = true;
+                        }
+                        store.recordsById.set(rec.id, rec);
+                        markRecordDirty(store, rec.id, false);
+                        created += 1;
+                    } else {
+                        let chg = false;
+                        if (rec.origin !== 'inherited') { rec.origin = 'inherited'; chg = true; }
+                        if (rec.turnIdx !== cursor) { rec.turnIdx = cursor; chg = true; }
+                        if (s && rec.hypaIndex !== s.index) { rec.hypaIndex = s.index; chg = true; }
+                        if (chg) {
+                            rec.updatedAt = now;
+                            markRecordDirty(store, rec.id, store.vectorsById.has(rec.id));
+                        }
+                    }
+                    hypaRecs.push(rec);
+                }
+                const finalIds = new Set(hypaRecs.map(r => r.id));
+                let removedEpisodes = 0;
+                for (const [eid, ep] of [...store.episodesById.entries()]) {
+                    if (ep.importedFrom === 'hypav3' && !(ep.turnIds || []).every(id => finalIds.has(id))) {
+                        store.episodesById.delete(eid);
+                        if (store.episodeVectorsById.delete(eid)) store.epVecDirty = true;
+                        store.episodesDirty = true;
+                        removedEpisodes += 1;
+                    }
+                }
+                const nextInherited = [...otherInherited, ...hypaRecs.map(r => r.id)];
+                if (JSON.stringify(nextInherited) !== JSON.stringify(m.inheritedIds)) {
+                    m.inheritedIds = nextInherited;
+                    store.manifestDirty = true;
+                }
+                raiseLiveTurnBase(store, hypaRecs);
+                // Remember what was converted before the slow analysis, so an interrupted run still respects deletions.
+                m.hypaMigration = {
+                    ...(m.hypaMigration && typeof m.hypaMigration === 'object' ? m.hypaMigration : {}),
+                    convertedIds: [...new Set([...everConverted, ...finalIds])].slice(-4000),
+                    sourceKeys: hypaRecs.map(r => r.hypaSourceKey).filter(Boolean)
+                };
+                store.manifestDirty = true;
+                await saveChatStore(store, scope.label);
+
+                // Packets: the summary is analyzed like a turn. Without an AI model (or after repeated failures) the
+                // record keeps a plain packet and is marked pending, so a later run can analyze it.
+                let profile = resolveSyncLlmProfile(cfg, 'memoryL0');
+                const targets = hypaRecs.filter(r => !r.locked && (r.hypaPacketPending || !hasValidPacket(r.packet)));
+                let analyzed = 0;
+                let fallback = 0;
+                let failed = 0;
+                let failStreak = 0;
+                let lastError = '';
+                let cancelled = false;
+                for (let i = 0; i < targets.length; i += 1) {
+                    if (isCancelled()) { cancelled = true; break; }
+                    const rec = targets[i];
+                    onProgress({ phase: 'analyze', done: i, total: targets.length, turnIdx: rec.turnIdx });
+                    if (profile) {
+                        const active = getActiveRecords(store);
+                        const idx = active.indexOf(rec);
+                        const prevRec = idx > 0 ? active[idx - 1] : null;
+                        try {
+                            await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg);
+                            if (hasValidPacket(rec.packet) && rec.packet.source !== 'hypav3_import') {
+                                delete rec.hypaPacketPending;
+                                markRecordDirty(store, rec.id, false);
+                                analyzed += 1;
+                                failStreak = 0;
+                            }
+                        } catch (err) {
+                            failed += 1;
+                            failStreak += 1;
+                            lastError = String(err?.message || err || 'hypa_analyze_failed');
+                            if (failStreak >= 3) profile = '';
+                        }
+                    }
+                    const llmDone = hasValidPacket(rec.packet) && rec.packet.source !== 'hypav3_import';
+                    if (!llmDone) {
+                        if (rec.packet?.source !== 'hypav3_import') {
+                            rec.packet = hypaFallbackPacket(rec);
+                            rec.updatedAt = Date.now();
+                        }
+                        rec.hypaPacketPending = true;
+                        markRecordDirty(store, rec.id, false);
+                        fallback += 1;
+                    }
+                    if ((i + 1) % 5 === 0) await saveChatStore(store, scope.label);
+                }
+
+                // Episodes: consecutive analyzed summaries are bundled once their turn span reaches the episode interval.
+                let episodes = 0;
+                if (profile && mem.resumEnabled !== false && !cancelled) {
+                    const covered = new Set([...store.episodesById.values()]
+                        .filter(ep => ep.importedFrom === 'hypav3')
+                        .flatMap(ep => ep.turnIds || []));
+                    const interval = Math.max(2, Number(mem.episodeIntervalTurns || 16));
+                    const groups = [];
+                    let group = [];
+                    let span = 0;
+                    for (const rec of hypaRecs) {
+                        const ready = hasValidPacket(rec.packet) && !rec.hypaPacketPending;
+                        if (covered.has(rec.id) || !ready) {
+                            if (group.length >= 2) groups.push(group);
+                            group = [];
+                            span = 0;
+                            continue;
+                        }
+                        group.push(rec);
+                        span += Number(rec.hypaTurnSpan || 1);
+                        if (span >= interval && group.length >= 2) {
+                            groups.push(group);
+                            group = [];
+                            span = 0;
+                        }
+                    }
+                    if (group.length >= 2) groups.push(group);
+                    for (let gi = 0; gi < groups.length; gi += 1) {
+                        if (isCancelled()) { cancelled = true; break; }
+                        onProgress({ phase: 'episode', done: gi, total: groups.length });
+                        const prevEps = [...store.episodesById.values()]
+                            .filter(ep => ep.importedFrom === 'hypav3' && Number(ep.endTurnIdx || 0) < Number(groups[gi][0].turnIdx || 0))
+                            .sort((a, b) => Number(a.startTurnIdx || 0) - Number(b.startTurnIdx || 0));
+                        try {
+                            const ep = await generateEpisodeForTurns(store, groups[gi], prevEps, cfg, scope.label);
+                            if (ep) {
+                                ep.origin = 'inherited';
+                                ep.importedFrom = 'hypav3';
+                                store.episodesDirty = true;
+                                episodes += 1;
+                            }
+                        } catch (err) {
+                            lastError = String(err?.message || err || 'hypa_episode_failed');
+                        }
+                    }
+                }
+                reorderEpisodeSeqForHypa(store);
+
+                // Renumber this chat's own turns after the converted memory, then set aside a turn whose messages are
+                // all already covered by a converted summary (Hypa Manager keeps the last summarized message).
+                const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
+                await syncLiveChat(store, scope.chat, scope.label, { lore, scope, char: scope.char });
+                const coveredMsgIds = new Set(hypaRecs.flatMap(r => (Array.isArray(r.hypaChatMemos) ? r.hypaChatMemos : [])));
+                let overlapMuted = 0;
+                for (const id of m.activeChain || []) {
+                    const rec = store.recordsById.get(id);
+                    if (!rec || rec.origin !== 'live') continue;
+                    const ids = nativeMsgIdsOf(rec.msgChatIds);
+                    const fullyCovered = ids.length > 0 && ids.every(x => coveredMsgIds.has(x));
+                    if (fullyCovered && !rec.muted) {
+                        rec.muted = true;
+                        rec.mutedBy = 'hypav3';
+                        markRecordDirty(store, rec.id, false);
+                        overlapMuted += 1;
+                    } else if (!fullyCovered && rec.muted && rec.mutedBy === 'hypav3') {
+                        rec.muted = false;
+                        delete rec.mutedBy;
+                        markRecordDirty(store, rec.id, false);
+                    }
+                }
+
+                const pending = hypaRecs.filter(r => r.hypaPacketPending).length;
+                m.hypaMigration = {
+                    ...m.hypaMigration,
+                    at: Date.now(),
+                    summaryCount: summaries.length,
+                    records: hypaRecs.length,
+                    pending
+                };
+                store.manifestDirty = true;
+                mClockRefresh(store);
+                await saveChatStore(store, scope.label);
+                return {
+                    ok: true,
+                    ...base,
+                    orphanCount: orphans.length,
+                    converted: hypaRecs.length,
+                    created,
+                    replaced,
+                    detached: detached.length,
+                    skippedDeleted: entries.filter(e => e.kind === 'deleted').length,
+                    removedEpisodes,
+                    analyzed,
+                    fallback,
+                    pending,
+                    failed,
+                    episodes,
+                    overlapMuted,
+                    cancelled,
+                    lastError,
+                    liveTurnBase: liveTurnBaseOf(store),
+                    changed: created > 0 || replaced > 0 || removedEpisodes > 0 || analyzed > 0 || fallback > 0 || episodes > 0 || overlapMuted > 0
+                };
+            })();
+            hypaConvertInFlight.set(scope.chatKey, task);
+            try {
+                return await task;
+            } finally {
+                hypaConvertInFlight.delete(scope.chatKey);
+            }
+        };
+
         const reanalyzeBatch = async (options = {}) => {
             const scope = await resolveCurrentChatScope(true);
             if (!scope?.chat) return { ok: false, reason: 'no_active_chat', updated: 0 };
@@ -13451,6 +13893,10 @@
             takeoverAllArayaChats,
             importArayaEmbeddingConfig,
             getArayaTakeoverStatus,
+            parseHypaSummaries,
+            hypaSourceKeyOf,
+            getHypaConversionStatus,
+            convertHypaMemory,
             reduceContinuityState,
             projectLiveStateForResponse,
             addStateCorrection,
@@ -13922,6 +14368,42 @@
             // The engine may adopt ARAYA's embedding settings in memory; make that survive a reload.
             if (res?.embedImport?.imported) await ConfigStore.save();
             return res;
+        },
+        getHypaStatus: (options = {}) => LibraDbMemoryEngine.getHypaConversionStatus(options),
+        convertHypaMemory: async (options = {}) => {
+            const job = WorkMonitor.start({
+                source: 'core',
+                sourceId: 'core.memory.hypa',
+                sourceName: '장기기억',
+                icon: '❖',
+                label: 'HypaV3 고아 기억 변환 준비 중',
+                detail: ''
+            });
+            try {
+                const res = await LibraDbMemoryEngine.convertHypaMemory({
+                    ...options,
+                    onProgress: (p = {}) => job.update({
+                        label: p.phase === 'episode' ? 'HypaV3 고아 기억 에피소드 묶는 중' : 'HypaV3 고아 기억 분석 중',
+                        detail: `${Number(p.done || 0) + 1}/${Number(p.total || 0)}`,
+                        progress: Number(p.total || 0) > 0 ? Number(p.done || 0) / Number(p.total) : null
+                    })
+                });
+                if (res?.ok && res.changed) {
+                    try { ExtensionKernel.resetStaticPrefixLock?.(res.chatKey); } catch (_) {}
+                    // Inherited memory never reaches extensions turn by turn: have them rebuild from the canonical store.
+                    res.extensionsNotified = await ExtensionKernel.broadcastLifecycle('reanalyze', {
+                        scopeId: res.scopeId,
+                        chatKey: res.chatKey,
+                        reason: 'hypa-convert'
+                    }).catch(() => 0);
+                }
+                if (res?.ok) job.done(`HypaV3 고아 기억 ${res.converted}건 변환 · 분석 ${res.analyzed} · 에피소드 ${res.episodes}`);
+                else job.fail(res?.reason || 'HypaV3 고아 기억 변환 실패');
+                return res;
+            } catch (err) {
+                job.fail(String(err?.message || err || 'HypaV3 고아 기억 변환 실패'));
+                throw err;
+            }
         }
     });
 
@@ -14446,7 +14928,11 @@
                         continuityState: LibraDbMemoryEngine.projectLiveStateForResponse(store, { scopeId: rawScopeId }),
                         storyClock: store.manifest?.storyClock || null,
                         aliases: store.manifest?.aliases || {},
-                        lastSceneHead: store.manifest?.lastSceneHead || null
+                        lastSceneHead: store.manifest?.lastSceneHead || null,
+                        // HypaV3 summaries converted into this chat's canonical memory (keys match the HypaV3 Linker's).
+                        hypaMigration: store.manifest?.hypaMigration
+                            ? { at: Number(store.manifest.hypaMigration.at || 0), sourceKeys: (store.manifest.hypaMigration.sourceKeys || []).slice() }
+                            : null
                     };
                 },
                 getTurns: async (options = {}) => {
@@ -20265,6 +20751,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             srStatus: '',
             regexState: null,
             araya: null,
+            hypa: null,
             busy: {},
             results: {},
             models: {},
@@ -20535,6 +21022,10 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         };
         const loadAraya = async () => {
             try { state.araya = await LongTermMemory.getArayaStatus(); } catch (_) { state.araya = null; }
+            requestRender();
+        };
+        const loadHypa = async () => {
+            try { state.hypa = await LongTermMemory.getHypaStatus(); } catch (err) { state.hypa = { ok: false, reason: String(err?.message || err) }; }
             requestRender();
         };
         const loadRegexState = async (force = false) => {
@@ -20894,10 +21385,33 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 ${renderMemoryViewer()}`;
         };
 
+        const renderHypaStatus = (hy) => {
+            if (state.hypa === false) return '<p class="lb-sub">확인 중…</p>';
+            if (!hy?.ok) {
+                const why = hy?.reason === 'no_active_chat' ? '열린 채팅이 없습니다.' : `HypaV3 고아 기억 상태를 읽지 못했습니다${hy?.reason ? ` · ${hy.reason}` : ''}`;
+                return `<p class="lb-sub">${escapeHtml(why)}</p>`;
+            }
+            if (!hy.summaryCount && !hy.staleCount) return '<p class="lb-sub">현재 채팅에 HypaV3 요약이 없습니다.</p>';
+            const parts = [`HypaV3 요약 ${hy.summaryCount}개 중 고아 기억 ${hy.orphanCount}개`, `변환됨 ${hy.convertedCount}개`];
+            if (hy.pendingCount) parts.push(`AI 분석 대기 ${hy.pendingCount}개`);
+            if (hy.remainingCount) parts.push(`남음 ${hy.remainingCount}개`);
+            if (hy.staleCount) parts.push(`바뀐 요약 ${hy.staleCount}개`);
+            const needsWork = hy.remainingCount > 0 || hy.pendingCount > 0 || hy.staleCount > 0;
+            const line = hy.orphanCount || hy.staleCount
+                ? parts.join(' · ')
+                : `HypaV3 요약 ${hy.summaryCount}개 모두 원문이 채팅에 남아 있어 LIBRA가 원문으로 직접 분석합니다.`;
+            const action = hy.orphanCount || hy.staleCount
+                ? `<div class="lb-actions">${btn('고아 기억 변환', 'hypa-convert', {}, needsWork ? '' : 'ghost')}</div>`
+                : '';
+            return `<p class="lb-sub">${escapeHtml(line)}</p>${action}`;
+        };
+
         const renderMemorySettings = () => {
             if (state.araya === null) { state.araya = false; void loadAraya(); }
+            if (state.hypa === null) { state.hypa = false; void loadHypa(); }
             if (state.regexState === null) { state.regexState = false; void loadRegexState(false); }
             const ar = state.araya || null;
+            const hy = state.hypa || null;
             const rx = state.regexState || null;
             const srRowObj = (p = {}) => ({ custom: false, value: '', open: '', close: '', action: 'ignoredTags', control: null, ...p });
             if (!state.srDraft) {
@@ -21156,12 +21670,22 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         <div class="lb-actions">${btn('설정 내보내기', 'cfg-export')}${btn('설정 복원', 'cfg-import', {}, 'danger ghost')}<input type="file" accept="application/json,.json" data-file="cfg-import" style="display:none"></div>
                         ${resultBox('globalBackup')}
                     </div>
+                </div>
+
+                <div class="lb-sec"><div><h2>데이터 마이그레이션</h2><p>다른 기억 시스템의 기록을 LIBRA 정본 장기기억으로 옮깁니다</p></div></div>
+                <div class="lb-grid two">
                     <div class="lb-card">
                         <h3>ARAYA 기억 인계</h3>
                         ${ar && ar.detected ? `<p class="lb-sub">ARAYA 채팅 ${ar.totalCount}개 중 ${ar.inheritedCount}개 인계됨 · 대기 ${ar.pendingCount}개</p>
                             <div class="lb-actions">${btn('남은 채팅 모두 인계', 'araya-takeover', {}, ar.pendingCount ? '' : 'ghost')}</div>`
                             : `<p class="lb-sub">${ar === false ? '확인 중…' : '감지된 ARAYA 기억이 없습니다. 원본은 지우지 않고 읽기만 합니다.'}</p>`}
                         ${resultBox('araya')}
+                    </div>
+                    <div class="lb-card">
+                        <h3>HypaV3 고아 기억 변환</h3>
+                        <p class="lb-sub">Hypa Manager로 채팅을 나눈 경우처럼 원문 메시지가 사라진 HypaV3 요약(고아 기억)을 이 채팅의 정본 장기기억(앞부분 기억)으로 변환합니다. 요약마다 보조 모델을 한 번 호출하며, HypaV3 모달 원본은 바꾸지 않습니다.</p>
+                        ${renderHypaStatus(hy)}
+                        ${resultBox('hypa')}
                     </div>
                 </div>
                 ${savebar('memory')}`;
@@ -21850,7 +22374,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     state.results.embed = { ok: false, text: `연결 실패 · ${err?.message || err}` };
                 }
             }),
-            'mem-refresh': async () => { state.memStatus = null; state.viewer = null; state.araya = null; await loadMemStatus(true); },
+            'mem-refresh': async () => { state.memStatus = null; state.viewer = null; state.araya = null; state.hypa = null; await loadMemStatus(true); },
             'mem-sync': async () => withBusy('mem-sync:', async () => {
                 const r = await LongTermMemory.syncNow().catch(err => ({ ok: false, error: String(err?.message || err) }));
                 if (r?.ok === false) toast(`동기화 실패 · ${r.error || r.reason}`, 'bad');
@@ -22149,6 +22673,42 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 state.viewer = null;
                 await loadMemStatus(true);
             }),
+            'hypa-convert': async () => {
+                const hy = state.hypa && state.hypa.ok ? state.hypa : null;
+                const todo = hy ? Number(hy.remainingCount || 0) + Number(hy.editedCount || 0) + Number(hy.pendingCount || 0) : 0;
+                const message = todo > 0
+                    ? `HypaV3 고아 기억 ${todo}개를 이 채팅의 정본 장기기억으로 변환할까요? 요약마다 보조 모델을 한 번 호출합니다.`
+                    : 'HypaV3 고아 기억 변환을 다시 확인할까요? 이미 변환된 기억은 그대로 두고 빠진 부분만 처리합니다.';
+                if (!(await showLibraDialogModal({ kind: 'confirm', message, confirmLabel: '변환' }))) return;
+                await withBusy('hypa-convert:', async () => {
+                    const reasons = {
+                        no_active_chat: '열린 채팅이 없습니다.',
+                        no_hypa_summaries: '현재 채팅에 HypaV3 요약이 없습니다.',
+                        no_orphan_summaries: '변환할 HypaV3 고아 기억이 없습니다. 원문이 남은 구간은 LIBRA가 직접 분석합니다.',
+                        in_progress: '이미 이 채팅의 HypaV3 고아 기억을 변환하고 있습니다.'
+                    };
+                    try {
+                        const r = await LongTermMemory.convertHypaMemory();
+                        if (!r?.ok) {
+                            state.results.hypa = { ok: false, text: reasons[r?.reason] || `변환하지 못했습니다 · ${r?.reason || ''}` };
+                        } else {
+                            const parts = [`정본 기억 ${r.converted}건 (새로 ${r.created} · 교체 ${r.replaced})`, `AI 분석 ${r.analyzed}`, `에피소드 ${r.episodes}`];
+                            if (r.pending) parts.push(`AI 분석 대기 ${r.pending}건 · 보조 모델 설정 후 다시 누르면 분석합니다`);
+                            if (r.skippedDeleted) parts.push(`LIBRA에서 지운 ${r.skippedDeleted}건 제외`);
+                            if (r.failed) parts.push(`분석 실패 ${r.failed}${r.lastError ? ` (${r.lastError})` : ''}`);
+                            if (r.cancelled) parts.push('중간에 멈춤');
+                            if (r.created) parts.push(`이 채팅은 T${Number(r.liveTurnBase || 0) + 1}부터 이어집니다 · RisuAI 장기기억(memory) 블록이 켜져 있으면 같은 기억이 두 번 들어가니 비워 두세요`);
+                            state.results.hypa = { ok: !r.failed, text: parts.join(' · ') };
+                        }
+                    } catch (err) {
+                        state.results.hypa = { ok: false, text: String(err?.message || err) };
+                    }
+                    await loadHypa();
+                    state.memStatus = null;
+                    state.viewer = null;
+                    await loadMemStatus(true);
+                });
+            },
             'ext-expand': async (el) => { const id = el.dataset.ext; state.expanded = state.expanded === id ? '' : id; delete state.extForms[id]; },
             'ext-open': async (el) => {
                 const res = await ExtensionKernel.openUiApp(el.dataset.ext, {});
@@ -22616,6 +23176,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             if (!unsubLaneCache) unsubLaneCache = LaneCacheMonitor.subscribe(() => { if (state.page === 'home' && state.mode === 'hub') requestRender(); });
             state.memStatus = null;
             state.viewer = null;
+            state.hypa = null;
             state.memSettingsOpen = Boolean(options?.memSettings);
             render();
             void loadMemStatus(true);
