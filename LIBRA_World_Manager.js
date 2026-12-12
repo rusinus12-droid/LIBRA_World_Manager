@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.6.1
+//@version 4.7.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.6.1';
+    const LIBRA_CORE_VERSION = '4.7.0';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const PLUGIN_NAME = 'LIBRA World Manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
@@ -7837,11 +7837,14 @@
 
         const collectRegexEntries = async (scope, store, cfg, forceModRefresh = false) => {
             const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
-            const chatUpload = Array.isArray(store?.manifest?.chatRegex) && store.manifest.chatRegex.length > 0;
+            // An upload replaces the character's editprocess list only if it has editprocess scripts of its own:
+            // a file of display-only scripts must not silently switch the character's regex off.
+            const uploadedProcess = editProcessOnly(store?.manifest?.chatRegex);
+            const chatUpload = uploadedProcess.length > 0;
             const useChar = mem.useCharRegex !== false;
             const useMod = mem.useModuleRegex !== false;
             const charList = chatUpload
-                ? editProcessOnly(store.manifest.chatRegex)
+                ? uploadedProcess
                 : (useChar ? editProcessOnly(scope?.char?.customscript || scope?.char?.customScripts) : []);
             const modList = useMod
                 ? await loadModuleRegex(store.chatKey, scope?.char, scope?.chat, forceModRefresh)
@@ -13718,7 +13721,9 @@
         };
 
         const setChatRegex = async (rawList = []) => {
-            const list = Array.isArray(rawList) ? rawList.map(normalizeRegexEntry).filter(Boolean) : [];
+            const all = Array.isArray(rawList) ? rawList.map(normalizeRegexEntry).filter(Boolean) : [];
+            // Memory analysis runs editprocess scripts only; display/input/output scripts are reported, not stored.
+            const list = editProcessOnly(all);
             const scope = await resolveCurrentChatScope(false);
             const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
             store.manifest.chatRegex = list;
@@ -13726,7 +13731,7 @@
             cbsCache.clear();
             if (scope.chat) await syncLiveChat(store, scope.chat, scope.label, { scope, char: scope.char });
             else await saveChatStore(store, scope.label);
-            return { ok: true, count: list.length };
+            return { ok: true, count: list.length, skipped: all.length - list.length, total: all.length };
         };
 
         const clearChatRegex = async () => setChatRegex([]);
@@ -17085,11 +17090,11 @@
     // ══════════════════════════════════════════════════════════════
     const BUILTIN_REGISTRY = Object.freeze({
         schema: 1,
-        updatedAt: '2026-12-10',
+        updatedAt: '2026-12-12',
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.7.0', requiresCore: '4.0.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.8.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
@@ -20723,6 +20728,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             { id: 'welcome', label: '시작' },
             { id: 'ai', label: 'AI 연결' },
             { id: 'embed', label: '임베딩' },
+            { id: 'compat', label: '호환성' },
             { id: 'extensions', label: '확장 선택' },
             { id: 'finish', label: '설치 · 완료' }
         ];
@@ -22093,6 +22099,28 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 body = `<div><h1>임베딩 연결 <span class="lb-pill">선택</span></h1><p>의미가 비슷한 과거 장면까지 찾아내려면 임베딩 모델을 연결하세요. 건너뛰면 키워드 기반 회상만 사용합니다.</p></div>
                     <div class="lb-card">${embedForm()}</div>`;
                 foot = `${btn('← 이전', 'wiz-prev', {}, 'ghost')}<span class="lb-actions">${btn('건너뛰기', 'wiz-skip-embed', {}, 'ghost')}${btn('다음 →', 'wiz-next', {}, 'primary')}</span>`;
+            } else if (step.id === 'compat') {
+                const f = state.form;
+                const hookOn = f.llm?.allowPlugins === true || (f.auxLlm?.enabled === true && f.auxLlm?.allowPlugins === true);
+                const usesRisuAux = canonicalProvider(f.llm?.provider) === 'risuai_aux'
+                    || (f.auxLlm?.enabled === true && canonicalProvider(f.auxLlm?.provider) === 'risuai_aux');
+                const aiStep = WIZARD_STEPS.findIndex(s => s.id === 'ai');
+                const switchBtn = AIConnection.isRisuAuxAvailable()
+                    ? btn('RisuAI 보조 모델로 전환', 'use-risu-aux', { profile: 'primary', base: 'llm' }, 'ghost sm')
+                    : (aiStep >= 0 ? btn('AI 연결로 돌아가기', 'wiz-goto', { step: aiStep }, 'ghost sm') : '');
+                body = `<div><h1>호환성 <span class="lb-pill">선택</span></h1><p>다른 플러그인이나 번역기와 함께 쓰고 있다면 여기서 켜 두세요. 둘 다 나중에 설정에서 바꿀 수 있습니다.</p></div>
+                    <div class="lb-card">
+                        <h3>플러그인 프로바이더를 사용하시나요?</h3>
+                        <p class="lb-sub" style="margin:4px 0 10px">다른 RisuAI 플러그인이 추가한 모델(플러그인 프로바이더)로 대화 중이라면, LIBRA가 그 모델을 부를 때 플러그인 훅을 거쳐야 합니다.</p>
+                        ${fieldSwitch('llm.allowPlugins', '1. 플러그인 훅 켜기', 'RisuAI 보조 모델로 연결했을 때 플러그인 처리(allowPlugins)를 함께 사용합니다', { action: 'wiz-plugin-hook', checked: hookOn })}
+                        ${hookOn && !usesRisuAux ? `<div class="lb-result" style="margin-top:10px">플러그인 훅은 AI 연결이 <b>RisuAI 보조 모델</b>일 때만 적용됩니다. 지금 연결은 ${escapeHtml(providerInfo(f.llm?.provider)?.label || f.llm?.provider || '미설정')}입니다. ${switchBtn}</div>` : ''}
+                    </div>
+                    <div class="lb-card">
+                        <h3>유미 번역기를 사용하시나요?</h3>
+                        <p class="lb-sub" style="margin:4px 0 10px">유미 번역기를 쓰면 화면에는 번역문이 보입니다. 이 모드를 켜면 기억은 번역기가 저장해 둔 모델 원문으로 분석해 번역투가 기억에 섞이지 않습니다.</p>
+                        ${fieldSwitch('memory.yumiCompatMode', '2. 유미 번역기 호환 모드 켜기', '시작하기를 마치면 저장되고, 기존 기억은 동기화 때 원문으로 차례로 다시 분석합니다')}
+                    </div>`;
+                foot = `${btn('← 이전', 'wiz-prev', {}, 'ghost')}${btn('다음 →', 'wiz-next', {}, 'primary')}`;
             } else if (step.id === 'extensions') {
                 if (!state.catalog && !state.catalogLoading) void loadCatalog(false);
                 const cat = state.catalog;
@@ -22133,6 +22161,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-sum">
                         <div class="lb-sum-row"><span>✦ AI 연결 · ${escapeHtml(providerInfo(f.llm.provider)?.label || f.llm.provider)} ${escapeHtml(canonicalProvider(f.llm.provider) === 'risuai_aux' ? describeRisuLlmTarget(f.llm) : (f.llm.model || ''))}</span>${llmReady ? pill('준비됨', 'ok') : pill('나중에 설정', 'warn')}</div>
                         <div class="lb-sum-row"><span>⌬ 임베딩 · ${embReady ? `${escapeHtml(providerInfo(f.embed.provider)?.label || f.embed.provider)} ${escapeHtml(f.embed.model || '')}` : '사용 안 함'}</span>${embReady ? pill('준비됨', 'ok') : pill('키워드 회상', 'warn')}</div>
+                        <div class="lb-sum-row"><span>⚙ 호환성 · 플러그인 훅 ${f.llm?.allowPlugins === true || f.auxLlm?.allowPlugins === true ? '켬' : '끔'} · 유미 번역기 ${f.memory?.yumiCompatMode === true ? '켬' : '끔'}</span>${(f.llm?.allowPlugins === true || f.auxLlm?.allowPlugins === true || f.memory?.yumiCompatMode === true) ? pill('켜짐', 'ok') : pill('기본')}</div>
                         ${items.length ? items.map(i => {
                             const r = inst?.results?.find(x => x.pluginName === i.pluginName);
                             const st = r ? (r.ok ? pill(r.updated ? '업데이트됨' : '설치됨', 'ok') : pill(r.reason === 'declined' ? '거절됨' : (r.reason === 'db_write_denied' ? '수동 설치 필요' : '실패'), 'bad')) : (i.installed ? pill('이미 설치됨', 'blue') : pill('설치 예정', 'gold'));
@@ -22853,7 +22882,13 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         };
         const finishWizard = async () => {
             const picks = [...(state.picks || [])];
-            await ConfigStore.update({ llm: coerceForm('llm'), auxLlm: coerceForm('auxLlm'), embed: coerceForm('embed'), setup: { selected: picks, step: 'installing' } });
+            const prevYumi = CORE_CONFIG.memory.yumiCompatMode === true;
+            const nextYumi = state.form.memory?.yumiCompatMode === true;
+            await ConfigStore.update({ llm: coerceForm('llm'), auxLlm: coerceForm('auxLlm'), embed: coerceForm('embed'), memory: { yumiCompatMode: nextYumi }, setup: { selected: picks, step: 'installing' } });
+            if (prevYumi !== nextYumi) {
+                LinkBridge.broadcast('core.settings.changed', { sections: ['memory'] });
+                if (nextYumi) MemorySync.schedule({ reason: 'yumi-compat-enabled' }, 250);
+            }
             state.form = freshForm();
             const toInstall = (state.catalog?.items || []).filter(i => picks.includes(i.pluginName) && i.installable && !i.installed).map(i => i.pluginName);
             let report = { done: true, results: [], reloading: false };
@@ -23102,9 +23137,17 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 let parsed = null;
                 try { parsed = JSON.parse(await readFileText(file)); } catch (_) { throw new Error('JSON 파일을 읽지 못했습니다'); }
                 const rawList = Array.isArray(parsed) ? parsed : (parsed?.regex || parsed?.customScripts || parsed?.customscript || parsed?.data?.regex || []);
-                const r = await LongTermMemory.setChatRegex(rawList);
+                const entries = Array.isArray(rawList) ? rawList.filter(e => e && typeof e === 'object') : [];
+                const processCount = entries.filter(e => String(e.type ?? '') === 'editprocess' && String(e.in ?? '')).length;
+                if (!processCount) {
+                    // Keep whatever is in place: an upload with nothing to apply must not switch the card's regex off.
+                    throw new Error(entries.length
+                        ? `기억 분석에 쓰이는 editprocess(요청 수정) 정규식이 없습니다. 이 파일의 ${entries.length}건은 화면·입출력용이라 기억 분석에는 쓰이지 않으며, 기존 설정을 그대로 둡니다`
+                        : '정규식 목록을 찾지 못했습니다');
+                }
+                const r = await LongTermMemory.setChatRegex(entries);
                 await loadRegexState(false);
-                toast(`정규식 ${Number(r?.count || 0)}건을 적용했습니다`, 'ok');
+                toast(`정규식 ${Number(r?.count || 0)}건을 적용했습니다${Number(r?.skipped || 0) ? ` (화면·입출력용 ${Number(r.skipped)}건은 기억 분석과 무관해 제외)` : ''}`, 'ok');
             } catch (err) {
                 toast(`정규식 파일 오류 · ${err?.message || err}`, 'bad');
             } finally {
@@ -23145,6 +23188,13 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             }
             if (act === 'ext-toggle') {
                 await ExtensionKernel.setEnabled(el.getAttribute('data-ext'), Boolean(el.checked));
+                requestRender();
+                return;
+            }
+            if (act === 'wiz-plugin-hook') {
+                // One switch for both profiles: whichever one ends up calling RisuAI should pass plugins through.
+                const on = Boolean(el.checked);
+                ['llm', 'auxLlm'].forEach((k) => { if (state.form[k] && typeof state.form[k] === 'object') state.form[k].allowPlugins = on; });
                 requestRender();
                 return;
             }

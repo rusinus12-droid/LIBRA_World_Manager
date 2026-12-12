@@ -2,7 +2,7 @@
 //@display-name LIBRA Entity Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.7.0
+//@version 2.8.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_entity_core.js
 //@allowed-ipc libra_world_manager
 
@@ -1799,7 +1799,7 @@
 
   const PLUGIN_ID = 'libra.entity.core';
   const PLUGIN_NAME = 'LIBRA Entity Core';
-  const PLUGIN_VERSION = '2.7.0';
+  const PLUGIN_VERSION = '2.8.0';
   const STATE_KEY = 'state';
   const CARDS_KEY = 'cards';
   const TURN_ID_MEMORY = 240;
@@ -1866,7 +1866,35 @@
         ],
         label: '장면 변수 강도',
         section: '채팅 판독 (6대 도메인)'
-      }
+      },
+      {
+        key: 'statusEffects',
+        type: 'select',
+        defaultValue: 'off',
+        options: [
+          { value: 'off', label: '끄기 (기본)' },
+          { value: 'low', label: '가끔 (턴당 4%)' },
+          { value: 'normal', label: '보통 (턴당 8%)' },
+          { value: 'high', label: '자주 (턴당 15%)' }
+        ],
+        label: '무작위 상태 이상',
+        description: '장면에 있는 인물에게 이 확률로 감기·딸꾹질·들뜸·저주 같은 짧은 상태 이상이 걸립니다 (한 턴에 한 명, 고정 시드라 재구성해도 같은 결과). 시간이 지나거나 이야기 속에서 나으면 풀립니다. 인물 화면의 몸 상태 카드에서 직접 걸거나 풀 수도 있습니다.',
+        section: '채팅 판독 (6대 도메인)'
+      },
+      {
+        key: 'statusEffectPool',
+        type: 'select',
+        defaultValue: 'auto',
+        options: [
+          { value: 'auto', label: '자동 (판타지 세계면 판타지 효과 포함)' },
+          { value: 'daily', label: '일상 효과만' },
+          { value: 'all', label: '일상 + 판타지' },
+          { value: 'fantasy', label: '판타지 효과만' }
+        ],
+        label: '상태 이상 종류',
+        section: '채팅 판독 (6대 도메인)'
+      },
+      { key: 'statusEffectPersona', type: 'boolean', defaultValue: false, label: '주인공에게도 상태 이상 부여', description: '주인공에게 걸리면 겉으로 드러나는 징후만 묘사하고, 유저의 행동·대사·감정은 대신 쓰지 않도록 지시합니다.', section: '채팅 판독 (6대 도메인)' }
     ],
     storage: { scopeMode: 'per-chat', copyStrategy: 'auto-clone', maxChats: 24 }
   });
@@ -2751,7 +2779,7 @@
 
     const g = state.reader?.gauges;
     if (g) {
-      for (const kind of ['intimacy', 'body', 'sleep']) {
+      for (const kind of ['intimacy', 'body', 'sleep', 'status']) {
         const map = g[kind];
         if (!map || typeof map !== 'object') continue;
         const secGaugeKey = Object.keys(map).find(gk => entityKey(map[gk]?.name || gk) === sec.key);
@@ -2774,6 +2802,13 @@
             }
           }
           if (!mergedGauge.gender && (priGauge.gender || secGauge.gender)) mergedGauge.gender = priGauge.gender || secGauge.gender;
+          if (kind === 'status') {
+            const byId = new Map();
+            [...ensureArray(priGauge.effects), ...ensureArray(secGauge.effects)].forEach((ef) => {
+              if (ef?.id && (!byId.has(ef.id) || Number(ef.untilTurn || 0) > Number(byId.get(ef.id).untilTurn || 0))) byId.set(ef.id, ef);
+            });
+            mergedGauge.effects = [...byId.values()].slice(0, STATUS_EFFECT_MAX_ACTIVE + 1);
+          }
           map[priGaugeKey] = mergedGauge;
           if (secGaugeKey !== priGaugeKey) delete map[secGaugeKey];
         }
@@ -2936,7 +2971,7 @@
     }
     const g = state.reader?.gauges;
     if (g) {
-      for (const kind of ['intimacy', 'body', 'sleep']) {
+      for (const kind of ['intimacy', 'body', 'sleep', 'status']) {
         const map = g[kind];
         if (!map || typeof map !== 'object') continue;
         for (const gk of Object.keys(map)) {
@@ -3270,7 +3305,8 @@
       dismissedProposals: [],
       sexHistory: {},
       sceneVarianceHistory: { lastCategory: '', lastIndex: -1, consecutiveCount: 0 },
-      dialogueHistory: { recentTurns: [] }
+      dialogueHistory: { recentTurns: [] },
+      status: {}
     },
     readings: {
       banner: null,
@@ -3315,7 +3351,11 @@
           : def.gauges.sceneVarianceHistory,
         dialogueHistory: {
           recentTurns: Array.isArray(gauges.dialogueHistory?.recentTurns) ? gauges.dialogueHistory.recentTurns.slice(-4) : []
-        }
+        },
+        status: Object.fromEntries(Object.entries(gauges.status && typeof gauges.status === 'object' ? gauges.status : {})
+          .filter(([, v]) => v && typeof v === 'object')
+          .slice(0, 40)
+          .map(([k, v]) => [k, { ...v, effects: ensureArray(v.effects).filter(ef => ef && STATUS_EFFECT_BY_ID[ef.id]).slice(0, STATUS_EFFECT_MAX_ACTIVE + 1) }]))
       },
       readings: {
         banner: readings.banner && typeof readings.banner === 'object' ? readings.banner : null,
@@ -3987,7 +4027,7 @@
     sprain: Object.freeze({ label: '염좌', days: [7, 21], pattern: /삐었|염좌|접질|sprain/i, signs: '부종·체중 부하 기피' }),
     fracture: Object.freeze({ label: '골절', days: [42, 56], pattern: /골절|부러졌|부러진|fracture|broken bone/i, signs: '고정 필요·움직임 시 극심한 통증' })
   });
-  const BODY_STATE_INJURY_RE = /다쳤|다친|부상|상처|베였|찰과상|멍이|타박|화상|피가\s*나|injur|wound|bruise|(?<!hair|short)\b(?:deep\s+cut|cuts?\s+and\s+bruises|lacerat\w*|bleeding|burn(?:ed|s|t))\b|\b(?:got|was|badly)\s+cut\b/i;
+  const BODY_STATE_INJURY_RE = /다쳤|다친|부상|(?<!마음의\s?|마음에\s?|자존심에\s?|가슴에\s?)상처(?!\s*(?:받|를\s*(?:받|주|줬|입혔)|가\s*(?:되|됐)|입은\s*(?:마음|자존심|표정|눈빛|얼굴)))|베였|찰과상|멍이|타박|화상|피가\s*나|injur|wound|bruise|(?<!hair|short)\b(?:deep\s+cut|cuts?\s+and\s+bruises|lacerat\w*|bleeding|burn(?:ed|s|t))\b|\b(?:got|was|badly)\s+cut\b/i;
   const BODY_STATE_SYMPTOM_RE = /아프|통증|두통|어지러|어지럼|기침|열이|미열|오한|메스꺼움|메스꺼|구토|피곤|피로|무기력|기력이?\s*없|지쳤|지친|탈진|졸리|졸음|나른|생리통|월경통|복통|몸살|쑤시|저리|pain|ache|dizzy|cough|nausea|fatigue|cramp/i;
   const BODY_FATIGUE_RE = /피곤|피로|무기력|기력|지쳤|지친|지침|탈진|졸리|졸음|나른|fatigue|tired|exhaust|drowsy|letharg/i;
   const BODY_PAIN_RE = /통증|아프|두통|편두통|생리통|월경통|복통|쑤시|저리|결리|pain|ache|cramp|migraine/i;
@@ -4013,6 +4053,50 @@
     return compactText(raw, 20);
   };
   const BODY_STATE_RECOVERY_RE = /나았|회복|완치|열이\s*내렸|괜찮아졌|아물|recovered|healed/i;
+  // A symptom the story stops mentioning fades: this many turns without a mention, or a new story day.
+  const BODY_SYMPTOM_TTL_TURNS = 4;
+  // An injury past this many story days is healed (scars and lasting damage belong in the body card).
+  const BODY_INJURY_HEAL_DAYS = 21;
+  // Drop what the story has outgrown: symptoms not mentioned for a while, and illnesses or injuries
+  // well past their recovery window. Without this a single "피곤했다" lowered 컨디션 and 성욕 forever.
+  const expireBodyConditions = (body, turnIdx = 0, storyDay = 0) => {
+    if (!body || typeof body !== 'object') return false;
+    let changed = false;
+    const seen = body.symptomSeen && typeof body.symptomSeen === 'object' ? { ...body.symptomSeen } : {};
+    const keep = [];
+    for (const s of ensureArray(body.symptoms)) {
+      const at = seen[s];
+      if (!at) { seen[s] = { turn: turnIdx, day: storyDay }; keep.push(s); continue; }
+      const turnGap = turnIdx - Number(at.turn || 0);
+      const dayGap = storyDay > 0 && Number(at.day || 0) > 0 ? storyDay - Number(at.day) : 0;
+      const periodPain = s === '생리통' && body.period?.active;
+      const ttl = at.user ? BODY_SYMPTOM_TTL_TURNS * 3 : BODY_SYMPTOM_TTL_TURNS;
+      if (!periodPain && (turnGap > ttl || dayGap >= 1)) { changed = true; continue; }
+      keep.push(s);
+    }
+    Object.keys(seen).forEach((k) => { if (!keep.includes(k)) delete seen[k]; });
+    body.symptoms = keep;
+    body.symptomSeen = seen;
+    if (storyDay > 0) {
+      const healed = [];
+      body.illnesses = ensureArray(body.illnesses).filter((ill) => {
+        if (ill?.startedDay == null || Number(ill.startedDay) <= 0) return true;
+        const maxD = Number(ensureArray(ill.days)[1] || 7);
+        if (storyDay - Number(ill.startedDay) > maxD + 1) { healed.push(ill.label); return false; }
+        return true;
+      });
+      body.injuries = ensureArray(body.injuries).filter((inj) => {
+        if (inj?.startedDay == null || Number(inj.startedDay) <= 0) return true;
+        if (storyDay - Number(inj.startedDay) > BODY_INJURY_HEAL_DAYS) { healed.push(inj.text); return false; }
+        return true;
+      });
+      if (healed.length) {
+        body.recovered = uniqueTexts([...ensureArray(body.recovered), ...healed], 12);
+        changed = true;
+      }
+    }
+    return changed;
+  };
   const BODY_STATE_MEDICATION_RE = /약을|복용|진통제|해열제|처방|병원|치료|붕대|깁스|medicine|\bpill\b|bandage|\b(?:plaster|arm|leg|in\s+a)\s+cast\b/i;
   const BODY_STATE_PERIOD_START_RE = /생리(?:를|가|는)?\s*(?:시작|터졌|왔|나왔)|월경(?:을|이)?\s*(?:시작|터졌|왔)|生理(?:が|を)?(?:始ま|きた|来た|なっ)|period\s+(?:started|began)/i;
   const BODY_STATE_PERIOD_ONGOING_RE = /생리\s*중|생리\s*(?:[1-7]|[일이삼사오육칠])\s*일\s*(?:째|차)|생리대|탐폰|생리통|월경\s*중|월경통|그날(?:이라|이|중)|아랫배가\s*묵직|menstruat(?:ing|ion)|on\s+(?:her|my|their)\s+period/i;
@@ -4243,6 +4327,40 @@
   const RELSIM_DISTRESS_HOSTILITY_RE = /증오|혐오|경멸|분노|적대|적의|살의|복수|편하게\s*두지\s*않|용서\s*못|가만두지|배신|불신|공포|두려움|무서워|떨며|눈물|오열|체념|무표정|냉담|차가운\s*눈|노려보|통증\s*호소|아프다고|비명|고통|신음.*아파|hatred|disgust|contempt|fury|hostil|revenge|betray|terror|crying|tears|glar|coldly|resigned/i;
   const RELSIM_WARM_CONSENT_RE = /다정|부드럽게\s*안|미소|웃으며|행복|기뻐|고마워|고맙|안심|의지|따뜻|사랑해|좋아해|스스로\s*(?:안기|다가|입\s*맞)|먼저\s*(?:안|키스|입\s*맞)|허락|받아들|응해|tender|gentle|smile|happy|grateful|warm|willingly|consens|embraced\s*back/i;
 
+  // ── Relationship judgment (v2.8.0) ──
+  // A pair starts neutral (score 0), not one step toward 경계. Only signals aimed at the protagonist move it:
+  // a companion glaring at a monster, or 제압·저항 in a battle fought side by side, is not a grudge against {{user}}.
+  const RELSIM_NEUTRAL_AFFINITY = 50;
+  const RELSIM_NEUTRAL_TRUST = 50;
+  const RELSIM_DEFAULT_TENSION = 20;
+  // Where a pair settles back to while nothing new happens, by the user's NPC disposition card.
+  const RELSIM_DISPOSITION_BASE = Object.freeze({ hostile: 20, dislike: 35, acquaintance: 50, like: 62, affection: 72 });
+  // Hostility toward someone. Distress (눈물·비명·공포·떨며) is not hostility and only counts in an intimate scene.
+  const RELSIM_HOSTILITY_RE = /증오|혐오|경멸|적대|적의|살의|복수|편하게\s*두지\s*않|용서\s*못|가만두지|배신|불신|냉담|차가운\s*(?:눈|시선|목소리)|노려보|쏘아보|째려보|원망|hatred|disgust|contempt|hostil|revenge|betray|glar|coldly|resent/i;
+  // Force in itself. These count without any other cue.
+  const RELSIM_COERCION_STRONG_RE = /억지로|강제로|강간|덮쳐|덮치|짓누르|찍어\s*누르|결박|묶어|협박|강요|폭력을|때렸|뺨을|목을\s*조르|forced|coerc|non-?consens|restrain|pinned\s*down/i;
+  // Words that are force only next to intimacy or hostility (they are just as common in a fight or a joke).
+  const RELSIM_COERCION_WEAK_RE = /움직이지\s*못하|구속|제압|도망치려|뿌리치|밀쳐내|저항|발버둥|거부하|거절하|싫다고|싫어[!.\s]|하지\s*마|그만[해하]|놔[줘라]|놓아[줘라]|멈춰|멈추지\s*않|무시하고|위협|stop\s*it|let\s*go|struggl|resist/i;
+  // A third party in the sentence: the fight or threat is aimed at them, not at the protagonist.
+  const RELSIM_THIRD_PARTY_RE = /(?<![가-힣])적(?:들|군|병|진|장|국)|(?<![가-힣])적(?=의\s|을\s|에게|과\s|이\s|에\s)|몬스터|괴물|마물|마수|야수|짐승|고블린|오크|트롤|언데드|좀비|흡혈귀|드래곤|놈들|녀석들|도적|산적|해적|강도|습격자|암살자|추격자|추적자|침입자|악당|병사들|기사들|용병들|enem(?:y|ies)|monsters?|beasts?|goblins?|orcs?|trolls?|undead|zombies?|bandits?|raiders?|assassins?|intruders?|pursuers?/i;
+  // Fighting beside or for the protagonist.
+  const RELSIM_ALLY_RE = /함께\s*(?:싸|맞서|막|버티|지키|달리|도망)|나란히|힘을\s*합|등을\s*(?:맡|기대)|엄호|감싸|막아\s*(?:주|섰|서|냈)|막아서|구해\s*(?:주|냈|줬)|지켜\s*(?:주|냈|줬|내)|side\s+by\s+side|covered\s+(?:for|you)|fought\s+(?:beside|alongside)/i;
+  // Second person and protagonist-POV first person (outside quoted speech).
+  const RELSIM_PERSONA_PRONOUN_RE = /당신|그대|자네|(?<![가-힣])(?:너(?:를|에게|한테|의|는|가|랑|와|도|만|조차)?|네가|니가|널|네게)(?![가-힣])|\byou(?:r|rs|rself)?\b/i;
+  const RELSIM_NARRATOR_SELF_RE = /(?<![가-힣])(?:나(?:를|에게|한테|의|와|랑|만)|내게|날)(?![가-힣])/;
+  const stripQuotedSpeech = (s = '') => String(s || '').replace(/"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』/g, ' ');
+  const relsimPersonaTermsOf = (persona = null) => [persona?.name || '', ...ensureArray(persona?.aliasNames)]
+    .map(t => textOf(t).toLowerCase())
+    .filter(t => t.length >= 2 || /[가-힣]/.test(t));
+  // Sentences about the responder that are aimed at the protagonist (or at nobody else in particular).
+  const relsimAimedLines = (lines = [], personaTerms = [], otherTerms = []) => ensureArray(lines).filter((line) => {
+    const low = String(line || '').toLowerCase();
+    if (RELSIM_THIRD_PARTY_RE.test(line)) return false;
+    if (personaTerms.some(t => t && low.includes(t))) return true;
+    if (otherTerms.some(t => t && low.includes(t))) return false;
+    return RELSIM_PERSONA_PRONOUN_RE.test(line) || RELSIM_NARRATOR_SELF_RE.test(stripQuotedSpeech(line));
+  });
+
   const RELSIM_STAGES = Object.freeze(['stranger', 'aware', 'tension', 'expressed', 'settled']);
   const RELSIM_STAGE_KO = Object.freeze({
     stranger: '낯섦',
@@ -4257,9 +4375,9 @@
     ['proposal', /청혼|결혼해|프로포즈|marry me|propose/i, '청혼', 45],
     ['date', /데이트|식사\s*하자|같이\s*먹|영화\s*보|함께\s*산책|같이\s*산책|카페\s*데이트|\bgo\s+on\s+a\s+date\b|\bdate\s+night\b|\bdinner\s+together\b|\bmovie\s+date\b|\bdate\b/i, '데이트', 68],
     ['event', /선물|이벤트|기념일|생일|축하|깜짝\s*(?:선물|이벤트|파티|고백|방문)|서프라이즈|몰래\s*준비|gift|anniversary|\bsurprise\s+(?:gift|party|date|visit)\b/i, '이벤트', 65],
-    ['intimate', /키스|입맞춤|껴안|침대\s*(?:위에서|로\s*끌|에\s*함께)|한\s*침대|(?<![가-힣])정사(?=[을를의에와과\s.,!?]|$)|동침|kiss|embrace|\bshare\s+a\s+bed\b|\bsleep\s+together\b/i, '친밀·정사', 62],
+    ['intimate', /키스|입맞춤|입을?\s*맞(?:췄|추었|추고|추며|춰|춘|출)|껴안|침대\s*(?:위에서|로\s*끌|에\s*함께)|한\s*침대|(?<![가-힣])정사(?=[을를의에와과\s.,!?]|$)|동침|kiss|embrace|\bshare\s+a\s+bed\b|\bsleep\s+together\b/i, '친밀·정사', 62],
     ['care_hospital', /간병|돌봐|병문안|치료해|약\s*챙|nurse|care for/i, '간병', 76],
-    ['conflict_reconcile', /사과|화해|미안해|용서|forgive|sorry|apologize/i, '화해', 58],
+    ['conflict_reconcile', /사과(?!\s*(?:를|을)?\s*(?:받지|안\s*(?:해|받)|못|따위|하지\s*마))|화해(?!\s*(?:는|따위)?\s*(?:없|못|안))|미안해|용서(?!\s*(?:못|안\s*해|할\s*수\s*없|하지\s*않|따위|는\s*없|받지\s*못))|forgive(?!\s*(?:you|me)?\s*(?:never|not))|sorry|apologi[sz]e/i, '화해', 58],
     ['confide_secret', /비밀을?\s*(?:털어놓|말하|고백)|사실은\s*나|secret|confide/i, '비밀 고백', 60]
   ]);
   const RELSIM_ACT_INTENT_KO = Object.freeze({
@@ -5017,22 +5135,28 @@
         const gRe = new RegExp(BODY_STATE_SYMPTOM_RE.source, BODY_STATE_SYMPTOM_RE.flags.includes('g') ? BODY_STATE_SYMPTOM_RE.flags : `${BODY_STATE_SYMPTOM_RE.flags}g`);
         const hits = scopeText.match(gRe) || [];
         const nextSyms = [...ensureArray(prevBody.symptoms)];
+        const seen = prevBody.symptomSeen && typeof prevBody.symptomSeen === 'object' ? { ...prevBody.symptomSeen } : {};
         for (const h of hits) {
           const norm = normalizeBodySymptom(h);
-          if (norm && !nextSyms.includes(norm)) nextSyms.push(norm);
+          if (!norm) continue;
+          if (!nextSyms.includes(norm)) nextSyms.push(norm);
+          seen[norm] = { turn: turnIdx, day: turnDay.storyDay };
         }
         prevBody.symptoms = nextSyms.slice(-5);
+        prevBody.symptomSeen = seen;
       }
       if (scopeText && BODY_STATE_MEDICATION_RE.test(scopeText)) {
         const m = scopeText.match(BODY_STATE_MEDICATION_RE);
         findings.push({ person: target, title: `${target} · 투약/처치`, body: `약물·치료 반영됨 (${compactText(m?.[0] || '처치', 30)})` });
       }
-      if (scopeText && BODY_STATE_RECOVERY_RE.test(scopeText) && (prevBody.illnesses.length || prevBody.injuries.length)) {
-        prevBody.recovered.push(...prevBody.illnesses.map(i => i.label), ...prevBody.injuries.map(i => i.text));
+      if (scopeText && BODY_STATE_RECOVERY_RE.test(scopeText) && (prevBody.illnesses.length || prevBody.injuries.length || ensureArray(prevBody.symptoms).length)) {
+        prevBody.recovered = uniqueTexts([...ensureArray(prevBody.recovered), ...prevBody.illnesses.map(i => i.label), ...prevBody.injuries.map(i => i.text)], 12);
         prevBody.illnesses = [];
         prevBody.injuries = [];
         prevBody.symptoms = [];
+        prevBody.symptomSeen = {};
       }
+      expireBodyConditions(prevBody, turnIdx, turnDay.storyDay);
 
       // Check explicit female menstrual/pregnancy cues on target (never cross-attribute when another character is in the sentence).
       const exclusiveCycleLines = scopeLines.filter(line => !otherNames.some(o => line.toLowerCase().includes(o.toLowerCase())));
@@ -5275,7 +5399,7 @@
       readerState.gauges.sleep[key] = { name: target, depth, wakefulness, asleep, tier, wakeChance, wakeOutcome, sleepAid, autonomicArousal, carried: false, lastUpdatedTurn: turnIdx };
       if (!isP) {
         const pairForBeh = readerState.gauges?.relsim?.pairs?.[`@persona::${key}`] || null;
-        const relScoreBeh = pairForBeh ? Math.round((Number(pairForBeh.affinity ?? 45) - 50) * 2) : 0;
+        const relScoreBeh = pairForBeh ? Math.round((Number(pairForBeh.affinity ?? RELSIM_NEUTRAL_AFFINITY) - 50) * 2) : 0;
         const relGaugeBeh = pairForBeh ? { score: relScoreBeh, trust: pairForBeh.trust, tension: pairForBeh.tension } : null;
         const loreBeh = loreTextForEntity(target, loreEntries, ent, cards);
         const rawLoreBeh = `${loreBeh?.rawText || ''}\n${ent?.profile?.coreMind || ''}\n${ent?.profile?.desire || ''}\n${ent?.profile?.fixation || ''}`;
@@ -5305,6 +5429,13 @@
 
     // Carry already-sleeping NPCs who were not named in this turn so sleep state persists beyond recent turns.
     const targetKeys = new Set(targets.map(t => t.toLowerCase()));
+    // Off-scene characters heal too: their passing symptoms and finished illnesses fade on the same clock.
+    // The day is read against each row's own last story day, as the on-stage path does, so the
+    // startedDay values it compares against were measured on the same scale.
+    for (const [bKey, bRow] of Object.entries(readerState.gauges.body || {})) {
+      if (targetKeys.has(bKey) || !bRow || typeof bRow !== 'object') continue;
+      expireBodyConditions(bRow, turnIdx, extractStoryDay(turn, combined, bRow.cycle?.lastStoryDay ?? null).storyDay);
+    }
     for (const [sKey, sRow] of Object.entries(readerState.gauges.sleep)) {
       if (targetKeys.has(sKey) || !sRow?.asleep) continue;
       sRow.carried = true;
@@ -5406,7 +5537,11 @@
     const psycheMood = `${entity?.profile?.psyche || ''} ${entity?.attributes?.['심리']?.value || ''} ${entity?.mood || ''}`;
     const targetLines = target && combined ? sentencesMentioning(combined, target).join(' ') : '';
     const npcInitiating = Boolean(targetLines && NPC_ACTIVE_INITIATE_RE.test(targetLines));
-    const sceneCoerced = Boolean(combined && RELSIM_COERCION_RE.test(combined) && relScore <= -10 && !npcInitiating);
+    // Force in this character's own sentences; a fight against a third party is not coercion of them.
+    const forceLines = target && combined
+      ? sentencesMentioning(combined, target).filter(l => !RELSIM_THIRD_PARTY_RE.test(l)).join(' ')
+      : '';
+    const sceneCoerced = Boolean(forceLines && RELSIM_COERCION_RE.test(forceLines) && relScore <= -10 && !npcInitiating);
     const victimDistress = VICTIM_DISTRESS_RE.test(psycheMood);
     const predatorLore = NPC_LORE_PREDATOR_RE.test(String(loreText || ''));
     return Boolean(
@@ -5454,7 +5589,8 @@
     '헌신·다정형': '평소의 다정함이 무뎌져 한숨을 잦게 쉬고 예민해져 사소한 말에도 신경질적으로 반응하기 쉬움'
   });
 
-  const evaluateBodyBehaviorProfile = ({ target = '', gender = '', body = null, sleep = null, entity = null, archetype = '헌신·다정형', loreCues = [], relScore = 0, coerced = false } = {}) => {
+  // vary: the character is already stuck in one reaction; describe the state without naming a temperament box.
+  const evaluateBodyBehaviorProfile = ({ target = '', gender = '', body = null, sleep = null, entity = null, archetype = '헌신·다정형', loreCues = [], relScore = 0, coerced = false, vary = false } = {}) => {
     const effectiveArch = (relScore <= -25 || coerced) && (archetype === '헌신·다정형' || (coerced && archetype === '복수·도발형'))
       ? '냉정·계산형'
       : archetype;
@@ -5578,7 +5714,7 @@
       if (hasFatigue || hasIllness) cues.push('기력 저하·느려진 동작·반응 귀찮아함·짧아진 대답');
       if (hasPain) cues.push('통증·불편에 따른 호흡·움직임 제약이나 순간적 움찔거림·날 선 반응 (매 턴 같은 굳은 표정 반복 금지)');
       if (awarePreg) cues.push('임신 초기 피로·몸 사림');
-      if (!coerced && relScore > -25 && displayCues.length) {
+      if (!coerced && !vary && relScore > -25 && displayCues.length) {
         directive = `${archetype}(${displayCues.slice(0, 2).join('·')}) 기질과 [${tags.join(', ')}] 상태를 조화시켜 ${cues.join(', ')} 등을 장면 상황에 맞게 변주해 드러낼 것 (단일 반응 고착 금지)`;
       } else {
         directive = `인물 고유 기질·장면 맥락에 맞춰 [${tags.join(', ')}] 상태를 ${cues.join(', ')} 등으로 자연스럽게 변주해 드러낼 것 (단일 표정·고정 자세 반복 금지)`;
@@ -6170,7 +6306,7 @@
       // Update libido from scene context & cycle/abstinence with calm homeostasis.
       const pairKey = `@persona::${key}`;
       const relPair = readerState.gauges?.relsim?.pairs?.[pairKey] || null;
-      const relScore = relPair ? Math.round((Number(relPair.affinity ?? 45) - 50) * 2) : 0;
+      const relScore = relPair ? Math.round((Number(relPair.affinity ?? RELSIM_NEUTRAL_AFFINITY) - 50) * 2) : 0;
       const relGauge = relPair ? { score: relScore, trust: relPair.trust, tension: relPair.tension } : null;
 
       if (cfg.enableLibidoEngine !== false) {
@@ -6197,7 +6333,8 @@
         if (conditionOf(body) < 50) delta -= 10;
         else if (ensureArray(body?.symptoms).some(s => BODY_FATIGUE_RE.test(s) || BODY_PAIN_RE.test(s))) delta -= 4;
         if (coercedDistress && !targetCalm && !LIBIDO_APHRODISIAC_RE.test(combined)) delta -= 12;
-        if (RELSIM_COERCION_RE.test(combined) && relScore < -10 && !/허리를\s*움직|짓누르|덮쳐/.test(sentencesMentioning(combined, targetTerms).join(' '))) delta -= 15;
+        const forceLines = sentencesMentioning(combined, targetTerms).filter(l => !RELSIM_THIRD_PARTY_RE.test(l)).join(' ');
+        if (forceLines && RELSIM_COERCION_RE.test(forceLines) && relScore < -10 && !/허리를\s*움직|짓누르|덮쳐/.test(forceLines)) delta -= 15;
         prev.libido = Math.round(clamp(prev.libido + delta, 0, 100, prev.libido));
       }
 
@@ -6449,7 +6586,7 @@
         const oLore = loreTextForEntity(other.name, loreEntries, oEnt, cards);
         const oBody = readerState.gauges.body[otherKey] || null;
         const oRel = readerState.gauges?.relsim?.pairs?.[`@persona::${otherKey}`] || null;
-        const oRelG = oRel ? { score: Math.round((Number(oRel.affinity ?? 45) - 50) * 2), trust: oRel.trust, tension: oRel.tension } : null;
+        const oRelG = oRel ? { score: Math.round((Number(oRel.affinity ?? RELSIM_NEUTRAL_AFFINITY) - 50) * 2), trust: oRel.trust, tension: oRel.tension } : null;
         const oSl = readerState.gauges.sleep[otherKey] || null;
         const roll = seededRoll(`${turn?.id || turnIdx}|libido|${otherKey}|${Math.floor(other.libido / 5)}`);
         other.impulsePlan = simulateLibidoAction({ target: other.name, gender: oGender, libido: other.libido, entity: oEnt, lore: oLore, relGauge: oRelG, body: oBody, sleep: oSl, combined: '', turnIdx, roll });
@@ -6544,10 +6681,20 @@
     const isIntimateScene = BODY_STATE_SEX_RE.test(combined) || INTIMACY_EXPLICIT_POS_RE.test(combined);
     const dayInfo = extractStoryDay(turn, combined, null);
 
-    let matchedAct = null;
-    for (const [actKey, pattern, actKo, basePct] of RELSIM_ACT_PATTERNS) {
-      if (pattern.test(combined)) { matchedAct = { actKey, actKo, basePct }; break; }
-    }
+    const actOf = (text = '') => {
+      if (!text) return null;
+      for (const [actKey, pattern, actKo, basePct] of RELSIM_ACT_PATTERNS) {
+        if (pattern.test(text)) return { actKey, actKo, basePct };
+      }
+      return null;
+    };
+    // The protagonist's own move first; a scene line counts only when it is aimed at the protagonist.
+    const userAct = actOf(userText);
+    const personaTerms = relsimPersonaTermsOf(persona);
+    const sceneTerms = uniqueTexts([
+      ...names,
+      ...ensureArray(turn?.packet?.cast).filter(n => n && !isPersonaKey(n, persona))
+    ], 24).map(n => textOf(n).toLowerCase()).filter(Boolean);
 
     for (const responder of responders) {
       const rKey = entityKey(responder);
@@ -6562,9 +6709,13 @@
         ? '경계'
         : String(bondCard?.tones || '');
       const bondTones = rawBondTones.split(/[,·/]+/).map(s => textOf(s)).filter(Boolean);
+      // A hand-made bond card or the disposition card says where this pair rests; an auto card only echoes the gauge.
+      const userBond = bondCard && !bondCard.auto ? bondCard : null;
+      const restAffinity = RELSIM_DISPOSITION_BASE[disp?.level]
+        ?? (userBond?.tone === 'warm' ? 60 : (userBond?.tone === 'cold' ? 40 : RELSIM_NEUTRAL_AFFINITY));
       const prevPair = pairs[pairKey] && typeof pairs[pairKey] === 'object'
         ? { ...pairs[pairKey] }
-        : { from: '@persona', to: responder, stage: RELSIM_STAGES.includes(bondCard?.stage) ? bondCard.stage : 'stranger', affinity: 45, trust: 45, tension: 20, activeSession: '', lastAct: '', lastOutcome: null, grievance: 0, sulkStyle: '', anniversary: null, disposition: '', kinshipLocked: false, bondTones: [], limits: '', lastUpdatedTurn: turnIdx };
+        : { from: '@persona', to: responder, stage: RELSIM_STAGES.includes(bondCard?.stage) ? bondCard.stage : 'stranger', affinity: restAffinity, trust: RELSIM_NEUTRAL_TRUST, tension: RELSIM_DEFAULT_TENSION, activeSession: '', lastAct: '', lastOutcome: null, grievance: 0, sulkStyle: '', anniversary: null, disposition: '', kinshipLocked: false, bondTones: [], limits: '', lastUpdatedTurn: turnIdx };
       prevPair.disposition = disp?.level || '';
       prevPair.kinshipLocked = kinshipLocked;
       prevPair.bondTones = bondTones;
@@ -6600,49 +6751,104 @@
       }
 
       // Gather L0 packet E polarity & mood signals specific to this character.
+      // directPol: relations between this character and the protagonist only. A relation with a third
+      // party (a companion's hatred of the enemy) says nothing about how they feel toward {{user}}.
+      // moodPol: the character's own mood lines; they colour a roll but never decide hostility.
       const packetE = ensureArray(turn?.packet?.E);
-      let polSum = 0;
-      let polCnt = 0;
+      let directSum = 0;
+      let directW = 0;
+      let moodSum = 0;
+      let moodCnt = 0;
       for (const item of packetE) {
         const rel = parseRelationKey(item.key);
         if (rel) {
           const fromIsP = isPersonaKey(rel.from, persona);
           const toIsP = isPersonaKey(rel.to, persona);
-          if ((entityKey(rel.from) === rKey && (toIsP || !persona?.key)) || (entityKey(rel.to) === rKey && (fromIsP || !persona?.key)) || (!fromIsP && !toIsP && (entityKey(rel.from) === rKey || entityKey(rel.to) === rKey))) {
-            polSum += relPolarity(rel.dimension, item.text);
-            polCnt += 1;
+          const fromKey = entityKey(rel.from);
+          const toKey = entityKey(rel.to);
+          // Without a known protagonist, the far side counts only if it is not another tracked character.
+          const otherIsNpc = (k) => Boolean(k && k !== rKey && entities?.[k]);
+          const toProtagonist = fromKey === rKey && (toIsP || (!persona?.key && !otherIsNpc(toKey)));
+          const fromProtagonist = toKey === rKey && (fromIsP || (!persona?.key && !otherIsNpc(fromKey)));
+          if (toProtagonist || fromProtagonist) {
+            const w = toProtagonist ? 1 : 0.5;
+            directSum += relPolarity(rel.dimension, item.text) * w;
+            directW += w;
           }
           continue;
         }
         const dot = item.key.indexOf('.');
         const itemName = dot > 0 ? item.key.slice(0, dot).trim() : item.key.trim();
         if (entityKey(itemName) === rKey) {
-          const pos = (String(item.text).match(REL_POS_RE) || []).length;
-          const neg = (String(item.text).match(REL_NEG_RE) || []).length;
-          if (pos || neg) {
-            polSum += clamp((pos - neg * 1.3) * 0.45, -1, 1, 0);
-            polCnt += 1;
-          }
+          const pol = relLexicalPolarity(item.text);
+          if (pol != null) { moodSum += pol; moodCnt += 1; }
         }
       }
-      if (ent?.mood) {
-        const pos = (ent.mood.match(REL_POS_RE) || []).length;
-        const neg = (ent.mood.match(REL_NEG_RE) || []).length;
-        if (pos || neg) { polSum += clamp((pos - neg * 1.3) * 0.45, -1, 1, 0); polCnt += 1; }
+      // The stored mood is only news on the turn it was written.
+      const moodFresh = ent?.mood && Number(ent?.lastSeen || 0) === turnIdx;
+      if (moodFresh && !packetE.some(it => entityKey(String(it.key || '').split('.')[0]) === rKey && MOOD_ASPECT_RE.test(String(it.key || '')))) {
+        const pol = relLexicalPolarity(ent.mood);
+        if (pol != null) { moodSum += pol; moodCnt += 1; }
       }
-      const packetPol = polCnt ? clamp(polSum / polCnt, -1, 1, 0) : 0;
+      const directPol = directW ? clamp(directSum / directW, -1, 1, 0) : 0;
+      const polCnt = (directW ? 1 : 0) + moodCnt;
+      const packetPol = polCnt ? clamp(((directW ? directPol : 0) + moodSum) / polCnt, -1, 1, 0) : 0;
 
-      const rLines = sentencesMentioning(combined, entityMatchNames(ent, responder));
-      const rScope = rLines.length ? `${rLines.join(' ')} ${ent?.mood || ''}` : `${combined} ${ent?.mood || ''}`;
-      const warmHit = RELSIM_WARM_CONSENT_RE.test(rScope);
-      const distressHit = RELSIM_DISTRESS_HOSTILITY_RE.test(rScope) || packetPol <= -0.35;
-      const isCoercive = RELSIM_COERCION_RE.test(combined) || (isIntimateScene && distressHit && !warmHit);
-      const isHostile = distressHit && !warmHit;
+      const rTerms = entityMatchNames(ent, responder);
+      const rLines = sentencesMentioning(combined, rTerms);
+      const rScope = rLines.length ? `${rLines.join(' ')} ${moodFresh ? ent.mood : ''}` : `${combined} ${moodFresh ? ent.mood : ''}`;
+      const rTermsLow = rTerms.map(t => textOf(t).toLowerCase()).filter(Boolean);
+      const otherTerms = sceneTerms.filter(t => !rTermsLow.some(r => r === t || r.includes(t) || t.includes(r)) && !personaTerms.includes(t));
+      // What the responder does toward the protagonist, and what the protagonist does to the responder.
+      const aimedLines = relsimAimedLines(sentencesMentioning(String(turn?.assistantText || ''), rTerms), personaTerms, otherTerms);
+      const namedUserLines = sentencesMentioning(userText, rTerms);
+      const soloScene = responders.length === 1 && castNpcKeys.size <= 1;
+      const userLines = (namedUserLines.length || !soloScene ? namedUserLines : sentencesMentioning(userText, ''))
+        .filter(l => !RELSIM_THIRD_PARTY_RE.test(l));
+      const aimedText = aimedLines.join(' ');
+      const towardText = `${aimedText} ${userLines.join(' ')}`;
+      const personaInvolved = aimedLines.length > 0 || userLines.length > 0;
+      const allyHit = RELSIM_ALLY_RE.test(towardText) || RELSIM_ALLY_RE.test(rScope);
+      const warmHit = RELSIM_WARM_CONSENT_RE.test(rScope) || allyHit;
+      const hostileHit = RELSIM_HOSTILITY_RE.test(aimedText) || directPol <= -0.35;
+      const distressHit = RELSIM_DISTRESS_HOSTILITY_RE.test(rScope);
+      const strongForce = RELSIM_COERCION_STRONG_RE.test(towardText);
+      const weakForce = RELSIM_COERCION_WEAK_RE.test(towardText);
+      const isCoercive = strongForce
+        || (weakForce && (isIntimateScene || (hostileHit && !allyHit)))
+        || (isIntimateScene && personaInvolved && distressHit && !warmHit);
+      const isHostile = hostileHit && !warmHit;
       const stageIdx = Math.max(0, RELSIM_STAGES.indexOf(prevPair.stage));
+      // Established bonds bend before they break: a companion's bad day costs half as much.
+      const allyRecord = Object.values(relations && typeof relations === 'object' ? relations : {}).some((r) => {
+        const fk = entityKey(r?.from);
+        const tk = entityKey(r?.to);
+        const touches = (fk === rKey && isPersonaKey(r?.to, persona)) || (tk === rKey && isPersonaKey(r?.from, persona));
+        return touches && ['cooperation', 'trust', 'affection', 'dependency'].includes(relDimensionOf(r?.dimension)) && relPolarity(r?.dimension, r?.value) > 0.25;
+      });
+      const bondGuard = (disp?.level === 'like' || disp?.level === 'affection' || userBond?.tone === 'warm'
+        || stageIdx >= 3 || Number(prevPair.affinity) >= 65 || allyRecord) ? 0.5 : 1;
+      // Quiet turns let tension ease and a grudge drift back toward where the pair rests.
+      const userAnchor = Number.isFinite(Number(prevPair.anchorAffinity)) ? Number(prevPair.anchorAffinity) : null;
+      const restTarget = userAnchor != null ? userAnchor : restAffinity;
+      const declaredHate = /증오|경멸|원한|적의/.test(bondTones.join(' ')) && Boolean(userBond);
+      const settle = () => {
+        const before = `${prevPair.affinity}|${prevPair.trust}|${prevPair.tension}`;
+        prevPair.calmTurns = Math.min(99, Number(prevPair.calmTurns || 0) + 1);
+        if (prevPair.tension > RELSIM_DEFAULT_TENSION) prevPair.tension = clamp(prevPair.tension - 3, RELSIM_DEFAULT_TENSION, 100, prevPair.tension);
+        if (prevPair.calmTurns >= 2 && !declaredHate) {
+          if (prevPair.affinity < restTarget) prevPair.affinity = Math.min(restTarget, prevPair.affinity + 1);
+          if (prevPair.trust < RELSIM_NEUTRAL_TRUST) prevPair.trust = Math.min(RELSIM_NEUTRAL_TRUST, prevPair.trust + 1);
+        }
+        return before !== `${prevPair.affinity}|${prevPair.trust}|${prevPair.tension}`;
+      };
 
+      const sceneAct = userAct ? null : actOf(aimedText);
+      const matchedAct = userAct || sceneAct;
       const effectiveAct = (matchedAct?.actKey === 'reunion' && prevPair.stage === 'stranger' && !relProfile?.datingSince && !prevPair.lastAct) ? null : matchedAct;
 
       if (isCoercive && (effectiveAct?.actKey === 'intimate' || isIntimateScene)) {
+        prevPair.calmTurns = 0;
         prevPair.affinity = clamp(prevPair.affinity - 18, 0, 100, prevPair.affinity);
         prevPair.trust = clamp(prevPair.trust - 22, 0, 100, prevPair.trust);
         prevPair.tension = clamp(prevPair.tension + 24, 0, 100, prevPair.tension);
@@ -6657,10 +6863,11 @@
           title: `${responder} → ${actor} · 강압·충돌 (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`,
           body: `강압적 접촉/거부·고통 정황 감지 — 호감 ${prevPair.affinity} · 신뢰 ${prevPair.trust} · 긴장 ${prevPair.tension} (감정 악화 반영)`
         });
-      } else if (isCoercive || (isHostile && (!effectiveAct || effectiveAct.actKey === 'intimate'))) {
-        const affDrop = isCoercive ? 12 : 8;
-        const trustDrop = isCoercive ? 14 : 10;
-        const tensRise = isCoercive ? 18 : 14;
+      } else if (isCoercive || (isHostile && (!effectiveAct || effectiveAct.actKey === 'intimate' || !userAct))) {
+        prevPair.calmTurns = 0;
+        const affDrop = Math.round((isCoercive ? 12 : 8) * bondGuard);
+        const trustDrop = Math.round((isCoercive ? 14 : 10) * bondGuard);
+        const tensRise = Math.round((isCoercive ? 18 : 14) * bondGuard);
         prevPair.affinity = clamp(prevPair.affinity - affDrop, 0, 100, prevPair.affinity);
         prevPair.trust = clamp(prevPair.trust - trustDrop, 0, 100, prevPair.trust);
         prevPair.tension = clamp(prevPair.tension + tensRise, 0, 100, prevPair.tension);
@@ -6693,7 +6900,7 @@
         const bodyMod = actKey === 'care_hospital'
           ? ((rMenstrual || rLowCond) ? 8 : 0)
           : ((rMenstrual ? -6 : (rPms ? -4 : 0)) + (rLowCond ? -5 : 0));
-        let percent = clamp(basePct + stageBonus + toneBonus + styleBonus + secretPenalty + polBonus + bodyMod + Math.round((prevPair.affinity - 45) * 0.35), 10, 95, basePct);
+        let percent = clamp(basePct + stageBonus + toneBonus + styleBonus + secretPenalty + polBonus + bodyMod + statusRelMod(readerState, responder) + Math.round((prevPair.affinity - RELSIM_NEUTRAL_AFFINITY) * 0.35), 10, 95, basePct);
         if (disp) percent = clamp(percent, disp.range[0], disp.range[1], disp.range[0]);
         const roll = seededRoll(`${turn?.id || turnIdx}|${pairKey}|${actKey}|${userText.slice(0, 80)}`);
         const success = roll < percent;
@@ -6705,9 +6912,12 @@
           const romanticAct = ['confession', 'reunion', 'proposal', 'intimate'].includes(actKey);
           const maxStageIdx = (kinshipLocked && romanticAct) ? 2 : (RELSIM_STAGES.length - 1);
           if (stageIdx < maxStageIdx && canAdvance) prevPair.stage = RELSIM_STAGES[stageIdx + 1];
+          prevPair.calmTurns = Math.min(99, Number(prevPair.calmTurns || 0) + 1);
         } else {
-          prevPair.tension = clamp(prevPair.tension + 10, 0, 100, prevPair.tension);
-          prevPair.affinity = clamp(prevPair.affinity - 3, 0, 100, prevPair.affinity);
+          // A turned-down date or gift is awkward, not a falling-out.
+          prevPair.calmTurns = 0;
+          prevPair.tension = clamp(prevPair.tension + Math.round(6 * bondGuard), 0, 100, prevPair.tension);
+          prevPair.affinity = clamp(prevPair.affinity - (bondGuard < 1 ? 1 : 2), 0, 100, prevPair.affinity);
         }
         if (['date', 'care_hospital', 'intimate'].includes(actKey)) prevPair.activeSession = actKey;
         const intentFn = RELSIM_ACT_INTENT_KO[actKey] || ((a, b) => `${koJosa(a, '이/가')} ${b}에게 관계 행동을 한다`);
@@ -6723,30 +6933,47 @@
           bondTones.length ? `결:${bondTones.join('+')}` : ''
         ].filter(Boolean).join(' · ');
         readings.push({ pair: pairKey, act: actKey, success, percent, roll, title: `${responder} → ${actor} · ${actKo} (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`, body: `시도: ${intentFn(actor, responder)} · ${success ? '성공' : '실패'} (${percent}%, 굴림 ${roll}) · ${beat}${extraTags ? ` [${extraTags}]` : ''}` });
-      } else if (packetPol >= 0.4) {
-        prevPair.affinity = clamp(prevPair.affinity + Math.round(packetPol * 5), 0, 100, prevPair.affinity);
-        prevPair.trust = clamp(prevPair.trust + Math.round(packetPol * 4), 0, 100, prevPair.trust);
+      } else if (packetPol >= 0.4 || (allyHit && personaInvolved)) {
+        // Warm packet lines, or fighting side by side with the protagonist.
+        const gain = Math.max(packetPol, allyHit && personaInvolved ? 0.4 : 0);
+        prevPair.calmTurns = Math.min(99, Number(prevPair.calmTurns || 0) + 1);
+        prevPair.affinity = clamp(prevPair.affinity + Math.round(gain * 5), 0, 100, prevPair.affinity);
+        prevPair.trust = clamp(prevPair.trust + Math.round(gain * 4), 0, 100, prevPair.trust);
         prevPair.tension = clamp(prevPair.tension - 4, 0, 100, prevPair.tension);
         prevPair.lastUpdatedTurn = turnIdx;
         pairs[pairKey] = prevPair;
         readings.push(relsimHoldFindingOf(pairKey, { ...prevPair, to: responder }, actor));
+      } else if (packetPol <= -0.4 && personaInvolved) {
+        // A cold or wary mood while facing the protagonist: tension rises a little, liking is untouched.
+        prevPair.calmTurns = 0;
+        prevPair.tension = clamp(prevPair.tension + Math.round(4 * bondGuard), 0, 100, prevPair.tension);
+        prevPair.lastUpdatedTurn = turnIdx;
+        pairs[pairKey] = prevPair;
+        readings.push({
+          pair: pairKey,
+          title: `${responder} → ${actor} · 경계·서먹함 (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`,
+          body: `차갑거나 경계하는 기색 — 긴장 ${prevPair.tension} (호감 ${prevPair.affinity}은 그대로, 다음 행동이 관계를 정함)`
+        });
       } else if (prevPair.lastOutcome) {
+        if (settle()) prevPair.lastUpdatedTurn = turnIdx;
         pairs[pairKey] = prevPair;
         readings.push(relsimHoldFindingOf(pairKey, { ...prevPair, to: responder }, actor));
       } else if (pairs[pairKey] || bondCard || relProfile || kinshipLocked || prevPair.anniversary || prevPair.grievance > 0) {
+        settle();
         prevPair.lastUpdatedTurn = turnIdx;
         pairs[pairKey] = prevPair;
       }
 
       // Enqueue a non-forced bond card proposal if strong story signal appears without a card.
+      // A sour mood alone (anger at an enemy) is not a reason to label the bond.
       if (!bondCard && !kinshipLocked && !dismissed.has(`prop:${rKey}`)) {
-        const strongSignal = Math.abs(packetPol) >= 0.45 || Boolean(effectiveAct);
+        const strongSignal = Math.abs(directPol) >= 0.45 || packetPol >= 0.45 || Boolean(effectiveAct) || isHostile;
         if (strongSignal && !proposals.some(p => entityKey(p.to) === rKey)) {
-          const suggTones = packetPol <= -0.45
+          const suggTones = directPol <= -0.45
             ? ['증오']
-            : (isHostile && warmHit
+            : (hostileHit && warmHit
               ? ['애증']
-              : ((isHostile || packetPol < 0 || Number(prevPair.affinity ?? 45) < 40)
+              : ((isHostile || directPol < 0 || Number(prevPair.affinity ?? RELSIM_NEUTRAL_AFFINITY) < 40)
                 ? ['경계']
                 : (matchedAct?.actKey === 'confession' || packetPol >= 0.45
                   ? ['호감']
@@ -6756,7 +6983,7 @@
             from: '@persona',
             to: responder,
             stage: prevPair.stage || 'aware',
-            tone: packetPol <= -0.45 ? 'cold' : (packetPol >= 0.45 ? 'warm' : ''),
+            tone: directPol <= -0.45 ? 'cold' : (packetPol >= 0.45 ? 'warm' : ''),
             tones: suggTones.join(', '),
             why: compactText(turn?.packet?.s || `T${turnIdx} 장면 신호 (${suggTones.join('+')})`, 90),
             turnIdx
@@ -6951,6 +7178,163 @@
     return notes.slice(0, 4);
   };
 
+  // ══════════════════════════════════════════════════════════════════════════
+  // Random status effects (v2.8.0): a small, seeded chance each turn that someone on stage catches a
+  // passing condition (a cold, hiccups, a good mood, a curse in fantasy worlds). Seeds come from the
+  // turn id, so a rebuild replays the same results and a reroll of the reply rolls again.
+  // ══════════════════════════════════════════════════════════════════════════
+  const STATUS_EFFECT_CATALOG = Object.freeze([
+    { id: 'cold', label: '감기 기운', kind: 'physical', tone: 'bad', turns: [4, 8], cond: -10, rel: 0, weight: 3, cure: /감기약|약을\s*먹|푹\s*자고|나았|다\s*나|회복/, directive: '코맹맹이 목소리와 잦은 재채기, 조금만 움직여도 금방 지친다' },
+    { id: 'headache', label: '두통', kind: 'physical', tone: 'bad', turns: [2, 4], cond: -8, rel: -2, weight: 3, cure: /진통제|두통약|두통이\s*(?:가셨|사라|나았)/, directive: '관자놀이를 누르며 말수가 줄고 큰 소리에 예민하다' },
+    { id: 'sprain', label: '발목 삠', kind: 'physical', tone: 'bad', turns: [4, 8], cond: -8, rel: 0, weight: 2, cure: /붕대|부목|파스|치료|다\s*나았/, directive: '한쪽 다리를 살짝 절며 뛰거나 격하게 움직이는 일을 피한다' },
+    { id: 'hungry', label: '허기', kind: 'physical', tone: 'bad', turns: [2, 3], cond: -4, rel: -2, weight: 3, cure: /먹었|먹고|식사|끼니|배를\s*채|배불/, directive: '배가 고파 집중이 흐트러지고 음식 이야기에 쉽게 반응한다' },
+    { id: 'sleepy', label: '수면 부족', kind: 'physical', tone: 'bad', turns: [3, 6], cond: -8, rel: -2, weight: 3, cure: /푹\s*잤|숙면|낮잠|잠을\s*(?:잤|자고)/, directive: '하품과 멍한 눈빛, 반응이 한 박자씩 늦다' },
+    { id: 'hiccups', label: '딸꾹질', kind: 'physical', tone: 'mixed', turns: [1, 2], cond: 0, rel: 0, weight: 2, cure: /딸꾹질이\s*(?:멎|멈|그쳤)/, directive: '말 중간중간 딸꾹질이 끼어든다 (가볍게, 과장 없이)' },
+    { id: 'sneezy', label: '알레르기', kind: 'physical', tone: 'bad', turns: [2, 4], cond: -4, rel: 0, weight: 2, cure: /약을\s*먹|가라앉/, directive: '눈이 가렵고 코를 훌쩍이며, 원인이 될 만한 것에서 슬쩍 멀어진다' },
+    { id: 'energetic', label: '컨디션 최상', kind: 'physical', tone: 'good', turns: [2, 4], cond: 8, rel: 2, weight: 2, directive: '몸이 가볍고 의욕이 넘쳐 먼저 나서서 움직인다' },
+    { id: 'elated', label: '들뜸', kind: 'mental', tone: 'good', turns: [2, 5], cond: 0, rel: 4, weight: 3, directive: '괜히 기분이 좋아 말이 많아지고 잘 웃는다' },
+    { id: 'irritable', label: '예민함', kind: 'mental', tone: 'bad', turns: [2, 4], cond: 0, rel: -4, weight: 3, cure: /기분이\s*풀|화가\s*풀|진정/, directive: '사소한 일에 날이 서 있고 말끝이 짧다 (상대를 미워해서가 아니다)' },
+    { id: 'melancholy', label: '울적함', kind: 'mental', tone: 'bad', turns: [3, 6], cond: -3, rel: -2, weight: 2, cure: /기운을\s*(?:차|냈)|기분이\s*나아|웃음을\s*되찾/, directive: '이유 모를 울적함에 창밖을 오래 보거나 대답이 짧아진다' },
+    { id: 'nostalgic', label: '추억에 잠김', kind: 'mental', tone: 'mixed', turns: [2, 4], cond: 0, rel: 2, weight: 2, directive: '옛일이 자꾸 떠올라 회상이나 옛 이야기가 말에 섞인다' },
+    { id: 'forgetful', label: '깜빡깜빡', kind: 'mental', tone: 'mixed', turns: [2, 4], cond: 0, rel: 0, weight: 2, directive: '작은 것을 깜빡하거나 물건을 어디 뒀는지 헤맨다' },
+    { id: 'clumsy', label: '덜렁거림', kind: 'mental', tone: 'mixed', turns: [2, 3], cond: 0, rel: 0, weight: 2, directive: '자주 부딪히고 손에 든 것을 떨어뜨린다 (다치지 않을 정도로)' },
+    { id: 'confident', label: '자신감 충만', kind: 'mental', tone: 'good', turns: [2, 4], cond: 0, rel: 2, weight: 2, directive: '평소보다 대담하게 의견을 말하고 먼저 제안한다' },
+    { id: 'flustered', label: '안절부절', kind: 'mental', tone: 'mixed', turns: [2, 3], cond: 0, rel: 1, weight: 2, directive: '괜히 상대를 의식해 시선을 피하거나 말을 더듬는다' },
+    { id: 'poisoned', label: '중독(독)', kind: 'fantasy', tone: 'bad', turns: [3, 5], cond: -15, rel: -2, weight: 2, cure: /해독|해독제|정화|치유\s*마법|힐/, directive: '안색이 창백하고 식은땀이 흐르며, 해독하기 전엔 기력이 계속 떨어진다' },
+    { id: 'silenced', label: '침묵 저주', kind: 'fantasy', tone: 'bad', turns: [2, 4], cond: 0, rel: -1, weight: 2, cure: /저주가\s*풀|해주|정화|디스펠/, directive: '목소리가 잘 나오지 않아 몸짓이나 필담으로 뜻을 전한다 (주문 영창 불가)' },
+    { id: 'manaDrain', label: '마력 고갈', kind: 'fantasy', tone: 'bad', turns: [2, 5], cond: -10, rel: 0, weight: 2, cure: /마력을\s*회복|포션|마나\s*회복|명상/, directive: '마력이 바닥나 마법을 쓰지 못하고 쉽게 숨이 찬다' },
+    { id: 'charmed', label: '매혹', kind: 'fantasy', tone: 'mixed', turns: [1, 3], cond: 0, rel: 5, weight: 1, cure: /매혹이\s*풀|정신을\s*차|정화/, directive: '판단이 흐려 상대 말에 쉽게 끌려간다 (원래 성격의 핵심과 금지선은 그대로)' },
+    { id: 'blessed', label: '축복', kind: 'fantasy', tone: 'good', turns: [2, 4], cond: 6, rel: 1, weight: 2, directive: '몸이 가볍고 운이 따라 작은 일들이 순조롭게 풀린다' },
+    { id: 'numb', label: '가벼운 마비', kind: 'fantasy', tone: 'bad', turns: [1, 3], cond: -6, rel: 0, weight: 1, cure: /마비가\s*풀|해독|치유/, directive: '손발 끝이 저려 섬세한 동작이 서툴다' }
+  ]);
+  const STATUS_EFFECT_BY_ID = Object.freeze(Object.fromEntries(STATUS_EFFECT_CATALOG.map(s => [s.id, s])));
+  const STATUS_EFFECT_CHANCE = Object.freeze({ off: 0, low: 4, normal: 8, high: 15 });
+  const STATUS_EFFECT_MAX_ACTIVE = 2;
+  const STATUS_EFFECT_COOLDOWN = 3;
+  const STATUS_FANTASY_CUE_RE = /마법|마력|마나|마왕|마족|마물|던전|길드|모험가|기사단|성기사|엘프|드워프|수인|용사|정령|주문|영창|스킬|레벨|포션|저주|신성력|이세계|magic|mana|dungeon|guild|adventurer|elf|dwarf|spell|potion|curse|isekai/i;
+  const statusMapOf = (readerState) => {
+    const g = readerState?.gauges;
+    if (!g) return {};
+    if (!g.status || typeof g.status !== 'object') g.status = {};
+    return g.status;
+  };
+  const activeStatusOf = (readerState, name = '') => {
+    const map = readerState?.gauges?.status || {};
+    const row = map[readerKeyOf(map, name)];
+    return ensureArray(row?.effects).filter(ef => ef && STATUS_EFFECT_BY_ID[ef.id]);
+  };
+  // What active effects add to a relationship roll for this character (moods carry over, illness drags).
+  const statusRelMod = (readerState, name = '') => clamp(activeStatusOf(readerState, name)
+    .reduce((sum, ef) => sum + Number(STATUS_EFFECT_BY_ID[ef.id]?.rel || 0) + Math.round(Math.min(0, Number(STATUS_EFFECT_BY_ID[ef.id]?.cond || 0)) / 5), 0), -10, 10, 0);
+  const statusCondMod = (readerState, name = '') => activeStatusOf(readerState, name)
+    .reduce((sum, ef) => sum + Number(STATUS_EFFECT_BY_ID[ef.id]?.cond || 0), 0);
+  const statusEffectEntry = (spec, turnIdx, turns, source = 'random') => ({
+    id: spec.id,
+    label: spec.label,
+    kind: spec.kind,
+    startedTurn: turnIdx,
+    untilTurn: turnIdx + Math.max(1, Number(turns || spec.turns[0])),
+    source
+  });
+  const statusFindingOf = (name, ef, turnIdx, fresh = false) => {
+    const spec = STATUS_EFFECT_BY_ID[ef.id];
+    const left = Math.max(0, Number(ef.untilTurn || 0) - turnIdx);
+    return {
+      person: name,
+      title: `${name} · 상태 이상: ${spec?.label || ef.label}${fresh ? ' (새로 걸림)' : ''}`,
+      body: `${spec?.directive || ''} · ${left > 0 ? `${left}턴 남음` : '이번 턴까지'}${ef.source === 'user' ? ' · 직접 부여' : ''}`
+    };
+  };
+  const statusPoolOf = (cfg = {}, fantasyWorld = false) => {
+    const pool = String(cfg.statusEffectPool || 'auto');
+    return STATUS_EFFECT_CATALOG.filter((s) => {
+      if (s.kind !== 'fantasy') return pool !== 'fantasy';
+      return pool === 'fantasy' || pool === 'all' || (pool === 'auto' && fantasyWorld);
+    });
+  };
+  const pickStatusEffect = (pool, seed, exclude = new Set()) => {
+    const choices = pool.filter(s => !exclude.has(s.id));
+    const total = choices.reduce((n, s) => n + Math.max(1, Number(s.weight || 1)), 0);
+    if (!total) return null;
+    let at = fnv1a32(`${seed}|pick`) % total;
+    for (const s of choices) {
+      at -= Math.max(1, Number(s.weight || 1));
+      if (at < 0) return s;
+    }
+    return choices[choices.length - 1];
+  };
+  const statusDurationOf = (spec, seed) => {
+    const [lo, hi] = spec.turns;
+    return lo + (fnv1a32(`${seed}|len`) % (Math.max(lo, hi) - lo + 1));
+  };
+  const isFantasyWorld = (loreEntries = [], text = '') => STATUS_FANTASY_CUE_RE.test(text)
+    || ensureArray(loreEntries).slice(0, 80).some(en => STATUS_FANTASY_CUE_RE.test(`${en?.comment || ''} ${String(en?.content || '').slice(0, 600)}`));
+
+  // Expire, cure and (by chance) add status effects for the characters in this turn's scene.
+  const analyzeStatusEffects = (turn, cards, readerState, continuityState, entities, persona = null, loreEntries = [], cfg = {}, scopeId = 'global') => {
+    const map = statusMapOf(readerState);
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
+    const combined = `${String(turn?.userText || '')}\n${String(turn?.assistantText || '')}`;
+    const findings = [];
+    // 1. Time and the story both end effects: past untilTurn, or a cure written into the scene.
+    for (const [key, row] of Object.entries(map)) {
+      if (!row || typeof row !== 'object') { delete map[key]; continue; }
+      const name = row.name || key;
+      const scope = sentencesMentioning(combined, entityMatchNames(entities?.[entityKey(name)] || null, name)).join(' ');
+      const kept = [];
+      for (const ef of ensureArray(row.effects)) {
+        const spec = STATUS_EFFECT_BY_ID[ef?.id];
+        if (!spec) continue;
+        const cured = Boolean(spec.cure && scope && Number(ef.startedTurn || 0) < turnIdx && spec.cure.test(scope));
+        if (cured || Number(ef.untilTurn || 0) < turnIdx) {
+          row.lastEndedTurn = turnIdx;
+          findings.push({ person: name, title: `${name} · 상태 이상 해소: ${spec.label}`, body: cured ? '이야기 속에서 나았습니다.' : '지속 시간이 끝났습니다.' });
+          continue;
+        }
+        kept.push(ef);
+      }
+      row.effects = kept;
+      // An empty row stays only while its cooldown runs.
+      if (!kept.length && (!row.lastEndedTurn || turnIdx - Number(row.lastEndedTurn) >= STATUS_EFFECT_COOLDOWN)) delete map[key];
+    }
+    // 2. A chance roll for each character on stage.
+    const chance = STATUS_EFFECT_CHANCE[String(cfg.statusEffects || 'off')] || 0;
+    if (chance > 0) {
+      const names = collectKnownCharacters(combined, cards, continuityState, entities, turn?.packet?.cast);
+      const onStage = names.filter(n => entityMentionedInText(n, combined, entities))
+        .filter(n => cfg.statusEffectPersona === true || !isPersonaKey(n, persona))
+        .slice(0, 4);
+      const pool = statusPoolOf(cfg, isFantasyWorld(loreEntries, combined));
+      let added = 0;
+      for (const name of onStage) {
+        if (added >= 1) break;
+        const key = readerKeyOf(map, name);
+        const row = map[key] || { name, effects: [], lastEndedTurn: 0 };
+        const effects = ensureArray(row.effects);
+        if (effects.length >= STATUS_EFFECT_MAX_ACTIVE) continue;
+        if (effects.some(ef => Number(ef.startedTurn) === turnIdx)) continue;
+        if (Number(row.lastEndedTurn || 0) && turnIdx - Number(row.lastEndedTurn) < STATUS_EFFECT_COOLDOWN) continue;
+        if (readerGaugeOf({ reader: readerState }, 'sleep', name)?.asleep) continue;
+        const seed = `${scopeId}|${turn?.id || turnIdx}|${turnIdx}|status|${entityKey(name)}`;
+        if (seededRoll(seed) >= chance) continue;
+        const spec = pickStatusEffect(pool, seed, new Set(effects.map(ef => ef.id)));
+        if (!spec) continue;
+        const ef = statusEffectEntry(spec, turnIdx, statusDurationOf(spec, seed), 'random');
+        map[key] = { ...row, name: row.name || name, effects: [...effects, ef] };
+        findings.push(statusFindingOf(name, ef, turnIdx, true));
+        added += 1;
+      }
+    }
+    // 3. Still-running effects stay visible in the readings.
+    for (const row of Object.values(map)) {
+      for (const ef of ensureArray(row?.effects)) {
+        if (Number(ef.startedTurn) === turnIdx && ef.source === 'random') continue;
+        findings.push(statusFindingOf(row.name, ef, turnIdx));
+      }
+    }
+    return findings.slice(0, 8);
+  };
+
   const runReaderDomains = (state, turn, cards = DEFAULT_CARDS(), snapshot = null, continuityState = null, cfg = {}, loreEntries = [], persona = null) => {
     const rState = state.reader || (state.reader = DEFAULT_READER_STATE());
     const turnIdx = Math.max(0, Number(turn?.turnIdx || turn?.turn || 0));
@@ -6959,6 +7343,8 @@
       ? analyzePreviousAndVariance(turn, snapshot, rState, cfg.sceneVariance || 'low', cont)
       : { items: [], variance: null };
     const stateItems = cfg.enableBodyState !== false ? analyzeBodyAndSleep(turn, cards, rState, cont, state.entities, loreEntries, state.scopeId, persona) : [];
+    // Status effects run before the relationship rolls that read them; manual ones expire even with the dice off.
+    const statusItems = analyzeStatusEffects(turn, cards, rState, cont, state.entities, persona, loreEntries, cfg, state.scopeId);
     const worldItems = cfg.enableWorldDynamics !== false ? analyzeWorldDynamics(turn, rState) : [];
     updateOffsceneRoster(turn, rState, state.entities, persona);
     const relsimItems = cfg.enableRelSim !== false ? analyzeRelSim(turn, cards, rState, cont, state.entities, persona, loreEntries, cfg, state.scopeId, state.relations) : [];
@@ -6976,7 +7362,7 @@
         variance: prevOut.variance
       },
       previous: prevOut.items,
-      state: stateItems,
+      state: [...stateItems, ...statusItems],
       world: worldItems,
       intimacy: intimacyItems,
       relsim: relsimItems,
@@ -7070,7 +7456,7 @@
       const rKey = resolveExistingEntityKey(state, rRawName);
       const rName = state.entities?.[rKey]?.name || rRawName;
       if (!isEligibleNpc(rKey, rName) || dismissed.has(`deleted:bondCards:${rKey}`) || dismissed.has(`prop:${rKey}`)) continue;
-      const relScore = Math.round((Number(pair?.affinity ?? 45) - 50) * 2);
+      const relScore = Math.round((Number(pair?.affinity ?? RELSIM_NEUTRAL_AFFINITY) - 50) * 2);
       const existingIdx = bonds.findIndex(b => resolveExistingEntityKey(state, b?.to) === rKey);
       if (existingIdx < 0) {
         if (!pair?.lastOutcome || bonds.length >= 24) continue;
@@ -7225,7 +7611,7 @@
       const ent = state.entities?.[iKey] || null;
       const lore = loreTextForEntity(iName, loreEntries, ent, cards);
       const rp = gauges.relsim?.pairs?.[`@persona::${iKey}`] || gauges.relsim?.pairs?.[`@persona::${iName.toLowerCase()}`] || null;
-      const relScore = rp ? Math.round((Number(rp.affinity ?? 45) - 50) * 2) : 0;
+      const relScore = rp ? Math.round((Number(rp.affinity ?? RELSIM_NEUTRAL_AFFINITY) - 50) * 2) : 0;
       const relG = rp ? { score: relScore, trust: rp.trust, tension: rp.tension } : null;
       const coerced = Boolean(
         ig.impulsePlan?.suppressedByDistress
@@ -7272,7 +7658,7 @@
       const rKey = resolveExistingEntityKey(state, rRawName);
       const rName = state.entities?.[rKey]?.name || rRawName;
       if (!isEligibleNpc(rKey, rName) || pair?.kinshipLocked) continue;
-      const romanticStage = ['expressed', 'settled'].includes(pair?.stage) || (pair?.stage === 'tension' && Number(pair?.affinity ?? 45) >= 65);
+      const romanticStage = ['expressed', 'settled'].includes(pair?.stage) || (pair?.stage === 'tension' && Number(pair?.affinity ?? RELSIM_NEUTRAL_AFFINITY) >= 65);
       if (!romanticStage) continue;
       if (dismissed.has(`deleted:relsimProfiles:${rKey}`) || profiles.some(c => resolveExistingEntityKey(state, c?.name) === rKey) || profiles.length >= 24) continue;
       const ent = state.entities?.[rKey] || null;
@@ -7791,8 +8177,10 @@
     const behRelScore = relG?.hasData ? relG.score : 0;
     const behCoerced = isNpcCoercedOrDistressed({ target: e.name, entity: e, relGauge: relG?.hasData ? relG : null, combined: userText, loreText: behRawLore, archetype: plan?.archetype || '' });
     const inferredBeh = inferBehaviorArchetype(behRawLore, behRelScore, relG?.hasData ? (relG.tension ?? 20) : 20, behCoerced);
+    const hasReactionStagnation = ensureArray(state?.reader?.readings).some(r => String(r?.title || '').includes('반응 원패턴'))
+      || findStagnantReactionRegisters(state?.reader?.gauges?.dialogueHistory?.recentTurns || []).length > 0;
     const bodyBeh = !isPersonaKey(e.key, persona) && bgBody
-      ? (bgBody.behavior && typeof bgBody.behavior === 'object' && !behCoerced && behRelScore > -25
+      ? (bgBody.behavior && typeof bgBody.behavior === 'object' && !behCoerced && !hasReactionStagnation && behRelScore > -25
         ? bgBody.behavior
         : evaluateBodyBehaviorProfile({
           target: e.name,
@@ -7803,11 +8191,18 @@
           archetype: (behCoerced ? inferredBeh.archetype : (plan?.archetype || inferredBeh.archetype)),
           loreCues: plan?.loreCues?.length ? plan.loreCues : inferredBeh.loreCues,
           relScore: behRelScore,
-          coerced: behCoerced
+          coerced: behCoerced,
+          vary: hasReactionStagnation
         }))
       : null;
     const bodyBehaviorLine = bodyBeh?.active && !slRow?.asleep
       ? `Body Behavior [ACTIVE]: ${bodyBeh.tags.join(' · ')} (컨디션 ${bodyBeh.conditionScore}) — ${compactText(bodyBeh.directive, 140)}`
+      : '';
+    const statusNow = activeStatusOf(state?.reader, e.name);
+    const statusLine = statusNow.length && !slRow?.asleep
+      ? `Status Effect [TEMPORARY]: ${statusNow.map(ef => `${STATUS_EFFECT_BY_ID[ef.id].label} (~T${ef.untilTurn}) — ${STATUS_EFFECT_BY_ID[ef.id].directive}`).join(' / ')}${isPersonaKey(e.key, persona)
+        ? ' · 주인공: 겉으로 드러나는 징후만 주변 묘사로 보여 주고 유저의 행동·대사·감정은 대신 쓰지 않는다'
+        : ' · 이번 턴에 자연스럽게 한 번 이상 드러내되 설명조로 말하지 않는다. 인물의 핵심 성격과 관계는 그대로'}`
       : '';
     const relPair = state?.reader?.gauges?.relsim?.pairs?.[`@persona::${e.key}`];
     const relMetaLine = relPair && (relPair.kinshipLocked || relPair.bondTones?.length || relPair.grievance > 0)
@@ -7820,8 +8215,6 @@
       .slice(-3)
       .map(h => `T${h.t}: ${h.s}`);
     const autoVoice = !textOf(p.voice || '') && Number(e?.voice?.count || 0) >= 2 ? voiceSummaryOf(e) : '';
-    const hasReactionStagnation = ensureArray(state?.reader?.readings).some(r => String(r?.title || '').includes('반응 원패턴'))
-      || findStagnantReactionRegisters(state?.reader?.gauges?.dialogueHistory?.recentTurns || []).length > 0;
     const personaPinned = Boolean(edits?.pins?.[e.key]?.fields?.persona || edits?.pins?.[e.key]?.persona);
     const psychePinned = Boolean(edits?.pins?.[e.key]?.fields?.psyche || edits?.pins?.[e.key]?.psyche);
     const showPsyche = Boolean(p.psyche) && (!profileStale || psychePinned);
@@ -7846,6 +8239,7 @@
       sleepLine,
       pregLine,
       bodyBehaviorLine,
+      statusLine,
       relMetaLine,
       intimacyLine,
       libidoLine,
@@ -8269,7 +8663,7 @@
     const gender = normalizeGender(body?.gender || ig?.gender || ent?.gender || '');
     const lore = loreTextForEntity(name, loreEntries, ent, cards);
     const rp = relsimPairOf(state, eKey, persona)?.pair || null;
-    const relG = rp ? { score: Math.round((Number(rp.affinity ?? 45) - 50) * 2), trust: rp.trust, tension: rp.tension } : null;
+    const relG = rp ? { score: Math.round((Number(rp.affinity ?? RELSIM_NEUTRAL_AFFINITY) - 50) * 2), trust: rp.trust, tension: rp.tension } : null;
     const behRawLoreRef = `${lore?.rawText || ''}\n${ent?.profile?.coreMind || ''}\n${ent?.profile?.desire || ''}\n${ent?.profile?.fixation || ''}\n${ent?.profile?.libidoImpulse || ''}`;
     const behRelScoreRef = Number(relG?.score ?? 0);
     const behCoercedRef = isNpcCoercedOrDistressed({ target: body?.name || name, entity: ent, relGauge: relG, combined: '', loreText: behRawLoreRef });
@@ -8337,7 +8731,11 @@
       if (Array.isArray(p.injuries)) {
         next.injuries = uniqueTexts(p.injuries, 4).map(text => ensureArray(prev.injuries).find(i => i.text === text) || { text: compactText(text, 40), healDays: '3~7일(경상)/10~21일(중등)', startedTurn: t });
       }
-      if (Array.isArray(p.symptoms)) next.symptoms = uniqueTexts(p.symptoms, 5);
+      if (Array.isArray(p.symptoms)) {
+        next.symptoms = uniqueTexts(p.symptoms, 5);
+        // Symptoms the user typed in last longer than ones the reader picked up from a single line.
+        next.symptomSeen = Object.fromEntries(next.symptoms.map(s => [s, { turn: t, day: 0, user: true }]));
+      }
       const irregularFlag = typeof p.irregular === 'boolean' ? p.irregular : Boolean(prev.cycle?.irregular);
       const baseCycleLen = clamp(prev.cycle?.baseCycleLength ?? 28, 21, 40, 28);
       let cycleLen = irregularFlag
@@ -8412,7 +8810,7 @@
         } else {
           const lore = loreTextForEntity(next.name, loreEntries, ent, cards);
           const rp = relsimPairOf(state, entityKey(next.name), persona)?.pair || null;
-          const relG = rp ? { score: Math.round((Number(rp.affinity ?? 45) - 50) * 2), trust: rp.trust, tension: rp.tension } : null;
+          const relG = rp ? { score: Math.round((Number(rp.affinity ?? RELSIM_NEUTRAL_AFFINITY) - 50) * 2), trust: rp.trust, tension: rp.tension } : null;
           const roll = seededRoll(`${t}|libido|${key}|${Math.floor(next.libido / 5)}`);
           const slCur = readerGaugeOf(state, 'sleep', next.name);
           next.impulsePlan = simulateLibidoAction({ target: next.name, gender: next.gender, libido: next.libido, entity: ent, lore, relGauge: relG, body: readerGaugeOf(state, 'body', next.name), sleep: slCur, combined: '', turnIdx: t, roll });
@@ -8480,13 +8878,37 @@
       const pairs = g.relsim.pairs;
       const found = relsimPairOf(state, edit.key);
       const pk = found?.pairKey || `@persona::${name.toLowerCase()}`;
-      const prev = pairs[pk] || { from: '@persona', to: name, stage: 'stranger', affinity: 45, trust: 45, tension: 20, activeSession: '', lastAct: '', lastOutcome: null, lastUpdatedTurn: t };
+      const prev = pairs[pk] || { from: '@persona', to: name, stage: 'stranger', affinity: RELSIM_NEUTRAL_AFFINITY, trust: RELSIM_NEUTRAL_TRUST, tension: RELSIM_DEFAULT_TENSION, activeSession: '', lastAct: '', lastOutcome: null, lastUpdatedTurn: t };
       const next = { ...prev };
       ['affinity', 'trust', 'tension'].forEach((f) => { if (p[f] != null && Number.isFinite(Number(p[f]))) next[f] = Math.round(clamp(p[f], 0, 100, prev[f])); });
+      // A hand-set affinity becomes where the pair rests on quiet turns (a chosen rival stays a rival).
+      if (p.affinity != null && Number.isFinite(Number(p.affinity))) next.anchorAffinity = next.affinity;
       if (RELSIM_STAGES.includes(p.stage)) next.stage = p.stage;
+      next.calmTurns = 0;
       next.userTurn = t;
       next.lastUpdatedTurn = Math.max(Number(prev.lastUpdatedTurn || 0), t);
       pairs[pk] = next;
+      return true;
+    }
+    if (edit.kind === 'status') {
+      // The patch carries the whole list, so merged edits on one turn stay consistent.
+      if (!Array.isArray(p.effects)) return false;
+      const map = statusMapOf(rs);
+      const key = readerKeyOf(map, name);
+      const effects = p.effects
+        .filter(ef => ef && STATUS_EFFECT_BY_ID[ef.id])
+        .slice(0, STATUS_EFFECT_MAX_ACTIVE + 1)
+        .map(ef => ({
+          ...statusEffectEntry(STATUS_EFFECT_BY_ID[ef.id], Math.max(0, Number(ef.startedTurn ?? t)), 1, ef.source === 'random' ? 'random' : 'user'),
+          untilTurn: Math.max(t, Math.round(Number(ef.untilTurn) || t + 1))
+        }));
+      const prev = map[key] || { name, effects: [], lastEndedTurn: 0 };
+      if (!effects.length) {
+        if (ensureArray(prev.effects).length) map[key] = { ...prev, name: prev.name || name, effects: [], lastEndedTurn: t, userTurn: t };
+        else delete map[key];
+        return true;
+      }
+      map[key] = { ...prev, name: prev.name || name, effects, userTurn: t };
       return true;
     }
     if (edit.kind === 'world') {
@@ -8508,7 +8930,7 @@
     if (kind === 'sleep' || kind === 'body') {
       const body = readerGaugeOf(state, 'body', name);
       const sl = readerGaugeOf(state, 'sleep', name);
-      const keep = ensureArray(r.state).filter(it => !mine(it) || /투약|체질 카드/.test(String(it.title || '')));
+      const keep = ensureArray(r.state).filter(it => !mine(it) || /투약|체질 카드|상태 이상/.test(String(it.title || '')));
       const fresh = [
         ...(body ? [
           ...ensureArray(body.illnesses).map(i => illnessFindingOf(name, i)),
@@ -8550,6 +8972,10 @@
       if (found) r.relsim = ensureArray(r.relsim).map(it => (it.pair === found.pairKey && String(it.title || '').includes('관계 유지') ? relsimHoldFindingOf(found.pairKey, found.pair, actorLabel) : it));
     } else if (kind === 'world') {
       r.world = worldReadingsOf(rs.gauges.worldDynamics, rs.lastTurnIdx || 0);
+    } else if (kind === 'status') {
+      const t = Number(rs.lastTurnIdx || 0);
+      const kept = ensureArray(r.state).filter(it => !(mine(it) && /상태 이상/.test(String(it.title || ''))));
+      r.state = [...kept, ...activeStatusOf(rs, name).map(ef => statusFindingOf(name, ef, t))].slice(-10);
     }
   };
 
@@ -8698,14 +9124,62 @@
   // ── Relation gauges ──
   // Packet relations carry a dimension and free text; the gauge reads them as -100 (증오) … +100 (애정).
   const REL_DIM_POLARITY = Object.freeze({ affection: 0.8, attraction: 0.6, trust: 0.55, cooperation: 0.4, dependency: 0.3, obligation: 0.1, authority: 0, knowledge: 0, other: 0, distance: -0.4, fear: -0.5, hostility: -0.85 });
-  const REL_POS_RE = /(신뢰|믿|애정|사랑|좋아|호감|고마|감사|의지|친밀|아끼|다정|지키|보호|설레|끌리|끌림|존경|우정|든든|안심|trust|love|like|care|protect|fond|grateful|respect|friend|ally|warm|relies)/gi;
-  const REL_NEG_RE = /(증오|혐오|미워|미움|싫어|적대|분노|원망|배신|불신|의심|경계|두려|무서|공포|냉담|무시|흔들|깨지|깨졌|실망|질투|경멸|복수|위협|협박|체념|고통|통증|강압|강제|억지|거부|저항|폭력|학대|편하게\s*두지\s*않|가만두지|살의|적의|치욕|굴욕|수치|무표정|냉소|hate|distrust|suspic|wary|anger|angry|betray|fear|cold|resent|threat|contempt|jealous|coerc|pain|resign)/gi;
-  const relPolarity = (dimension, text) => {
+  // Packets sometimes name the dimension in Korean or in other English words; read them as the canonical one.
+  const REL_DIM_ALIASES = Object.freeze({
+    신뢰: 'trust', 믿음: 'trust', 존경: 'trust', respect: 'trust',
+    애정: 'affection', 사랑: 'affection', 호감: 'affection', 연모: 'affection', love: 'affection', fondness: 'affection',
+    끌림: 'attraction', 매력: 'attraction', 연정: 'attraction',
+    우정: 'cooperation', 동료: 'cooperation', 동료애: 'cooperation', 협력: 'cooperation', 동맹: 'cooperation', 전우: 'cooperation', friendship: 'cooperation', alliance: 'cooperation', ally: 'cooperation', companion: 'cooperation', camaraderie: 'cooperation',
+    의존: 'dependency', 의지: 'dependency', reliance: 'dependency',
+    의무: 'obligation', 은혜: 'obligation', 부채: 'obligation', debt: 'obligation',
+    권위: 'authority', 주종: 'authority', 상하: 'authority',
+    지식: 'knowledge',
+    거리: 'distance', 거리감: 'distance', 경계: 'distance', wariness: 'distance',
+    공포: 'fear', 두려움: 'fear',
+    적대: 'hostility', 증오: 'hostility', 원한: 'hostility', 혐오: 'hostility', hatred: 'hostility', enmity: 'hostility'
+  });
+  const relDimensionOf = (dimension = '') => {
+    const d = textOf(dimension).toLowerCase();
+    return REL_DIM_POLARITY[d] != null ? d : (REL_DIM_ALIASES[d] || d);
+  };
+  const REL_POS_RE = /(신뢰|믿|애정|사랑|좋아|호감|고마|감사|의지(?:하|했|해|할|함|가\s*되|를\s*하)|친밀|아끼|다정|지키|보호|설레|끌리|끌림|존경|우정|동료애|전우애|든든|안심|\btrust(?:s|ed|ing|ful)?\b|\blov(?:e|es|ed|ing)\b|\blik(?:es|ed)\b|\bcar(?:e|es|ed|ing)\b|\bprotect\w*|\bfond\w*|\bgrateful\b|\brespect\w*|\bfriend\w*|\ball(?:y|ies)\b|\bwarm(?:th|ly)?\b|\brel(?:y|ies|ied)\b)/gi;
+  // Words about the relationship itself (weight 1).
+  const REL_NEG_RE = /(증오|혐오|미워|미움|싫어|싫다|적대|분노|원망|배신|불신|의심|경계(?!선|\s*(?:를|을|가|이)?\s*(?:넘|허물|무너|모호|흐려|없|짓|나누)|에\s*(?:서|선|있|걸|놓)|\s*(?:너머|지역|구역|근무|초소)|병)|냉담|무시(?:하|했|당)|실망|질투|경멸|복수|편하게\s*두지\s*않|가만두지|살의|적의|냉소|\bhat(?:e|es|ed|red|ing)\b|\b(?:dis|mis)trust\w*|\bsuspic\w*|\bwar(?:y|iness)\b|\banger\b|\bangry\b|\bbetray\w*|\bcold(?:ly|ness)?\b|\bresent\w*|\bcontempt\w*|\bjealous\w*|\bdislik\w*|\bdespis\w*|\bloath\w*|\bhostil\w*)/gi;
+  // Words about the situation (a threat, pain, a fight): weak evidence about how two people feel (weight 0.4).
+  const REL_SITUATIONAL_NEG_RE = /(두려|무서|공포|위협|협박|체념|고통|통증|강압|강제|억지|거부|저항|폭력|학대|치욕|굴욕|수치|무표정|흔들|깨지|깨졌|\bfear\w*|\bafraid\b|\bthreat\w*|\bcoerc\w*|\bpain(?:ful|s)?\b|\bresign\w*)/gi;
+  const REL_SITUATIONAL_WEIGHT = 0.4;
+  // "의심하지 않는다", "경계를 풀었다", "두려워하지 않고": the word is there, its meaning is gone.
+  const REL_KO_NEGATED_AFTER_RE = /^(?:[가-힣]{0,4}\s*(?:하지|지|치)\s*(?:않|마|말|못)|[가-힣]{0,3}\s*(?:없|안\s*(?:해|했|하))|[가-힣]{0,2}\s*(?:을|를|이|가|심을|심이|심도)?\s*(?:풀|거두|떨쳐|떨치|내려놓|누그러|사라|가라앉|버리|버렸|늦췄|늦추었|늦춘))/;
+  const REL_EN_NEGATED_BEFORE_RE = /\b(?:not|never|no\s+longer|without|don't|doesn't|didn't|isn't|wasn't|won't|can't|no)\s+(?:\w+\s+){0,1}$/i;
+  const relLexiconOf = (text = '') => {
     const t = String(text || '');
-    const pos = (t.match(REL_POS_RE) || []).length;
-    const neg = (t.match(REL_NEG_RE) || []).length;
-    const lex = clamp((pos - neg * 1.3) * 0.4, -1, 1, 0);
-    return clamp((REL_DIM_POLARITY[dimension] ?? 0) * 0.6 + lex * 0.7, -1, 1, 0);
+    let pos = 0;
+    let neg = 0;
+    const scan = (re, onHit) => {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(t)) !== null) {
+        const before = t.slice(Math.max(0, m.index - 24), m.index);
+        const after = t.slice(m.index + m[0].length, m.index + m[0].length + 12);
+        const negated = /[가-힣]/.test(m[0]) ? REL_KO_NEGATED_AFTER_RE.test(after) : REL_EN_NEGATED_BEFORE_RE.test(before);
+        onHit(negated);
+        if (m[0].length === 0) re.lastIndex += 1;
+      }
+    };
+    scan(REL_POS_RE, (negated) => { if (negated) neg += 1; else pos += 1; });
+    scan(REL_NEG_RE, (negated) => { if (negated) pos += 0.5; else neg += 1; });
+    scan(REL_SITUATIONAL_NEG_RE, (negated) => { if (!negated) neg += REL_SITUATIONAL_WEIGHT; });
+    return { pos, neg };
+  };
+  // -1 (hostile) … +1 (warm) from loose text such as a mood or a packet line.
+  const relLexicalPolarity = (text = '', gain = 0.45) => {
+    const { pos, neg } = relLexiconOf(text);
+    return (pos || neg) ? clamp((pos - neg) * gain, -1, 1, 0) : null;
+  };
+  const relPolarity = (dimension, text) => {
+    const { pos, neg } = relLexiconOf(text);
+    const lex = clamp((pos - neg) * 0.4, -1, 1, 0);
+    return clamp((REL_DIM_POLARITY[relDimensionOf(dimension)] ?? 0) * 0.6 + lex * 0.7, -1, 1, 0);
   };
   const sideKeyOf = (name, ignored, persona = null) => (String(name || '') === PERSONA_KEY || isPersonaKey(name, persona) || ignored.has(normalizeKey(name)) ? PERSONA_KEY : entityKey(name));
   const relationBase = (state, aKey, bKey, ignored, persona = null) => {
@@ -8718,7 +9192,7 @@
       const found = relsimPairOf(state, aNorm, persona);
       if (found) {
         const pr = found.pair;
-        return { score: Math.round((Number(pr.affinity ?? 45) - 50) * 2), trust: Number(pr.trust ?? 45), tension: Number(pr.tension ?? 20), stage: pr.stage || 'stranger', source: 'relsim', records, pair: pr, pairKey: found.pairKey };
+        return { score: Math.round((Number(pr.affinity ?? RELSIM_NEUTRAL_AFFINITY) - 50) * 2), trust: Number(pr.trust ?? RELSIM_NEUTRAL_TRUST), tension: Number(pr.tension ?? 20), stage: pr.stage || 'stranger', source: 'relsim', records, pair: pr, pairKey: found.pairKey };
       }
     }
     if (records.length) {
@@ -9891,9 +10365,9 @@
         const { persona } = await viewOf(scopeId);
         return cloneValue(persona, null);
       },
-      // kind: sleep {depth} · body {illnesses, injuries, symptoms, periodDay, cycleDay, contraception} · intimacy {gender, libido, excitement, …} · relsim {affinity, trust, tension, stage} · sexHistory {partner, firstExperience, events, base, reset}
+      // kind: sleep {depth} · body {illnesses, injuries, symptoms, periodDay, cycleDay, contraception} · intimacy {gender, libido, excitement, …} · relsim {affinity, trust, tension, stage} · sexHistory {partner, firstExperience, events, base, reset} · status {effects: [{id, untilTurn}]} (the whole list)
       setGauge: async (scopeId = 'global', kind = '', name = '', patch = {}) => {
-        if (!['sleep', 'body', 'intimacy', 'relsim', 'sexHistory'].includes(kind)) return { ok: false, reason: 'kind' };
+        if (!['sleep', 'body', 'intimacy', 'relsim', 'sexHistory', 'status'].includes(kind)) return { ok: false, reason: 'kind' };
         const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId), detectHostPersonaName(scopeId)]);
         return mutateEdits(scopeId, (st, ed) => {
           const persona = resolvePersona(st, ed, settings(), detected);
@@ -9929,6 +10403,44 @@
         return readings;
       },
       resetReader: async (scopeId = 'global') => mutate(scopeId, (st) => { st.reader = DEFAULT_READER_STATE(); return true; }),
+      // Random status effects: the catalog, who has what, and manual apply/clear (stored as timeline edits).
+      getStatusCatalog: () => STATUS_EFFECT_CATALOG.map(({ cure, ...rest }) => ({ ...rest, turns: rest.turns.slice() })),
+      getStatusEffects: async (scopeId = 'global', name = '') => {
+        const { st } = await viewOf(scopeId);
+        const map = st.reader?.gauges?.status || {};
+        const rows = name ? [map[readerKeyOf(map, name)]].filter(Boolean) : Object.values(map);
+        return cloneValue(rows.filter(r => ensureArray(r?.effects).length).map(r => ({ name: r.name, effects: r.effects })), []);
+      },
+      applyStatusEffect: async (scopeId = 'global', name = '', effectId = '', turns = 0) => {
+        const spec = STATUS_EFFECT_BY_ID[String(effectId || '')];
+        if (!spec || !textOf(name)) return { ok: false, reason: spec ? 'name' : 'effect' };
+        const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId), detectHostPersonaName(scopeId)]);
+        return mutateEdits(scopeId, (st, ed) => {
+          const persona = resolvePersona(st, ed, settings(), detected);
+          const key = entityKey(name);
+          const targetName = effectiveState(st, ed).entities[key]?.name || textOf(name);
+          const t = Math.max(Number(st.meta?.lastTurnIdx || 0), Number(st.reader?.lastTurnIdx || 0));
+          const current = activeStatusOf(st.reader, targetName).filter(ef => ef.id !== spec.id);
+          const len = Number(turns) > 0 ? Math.min(30, Math.round(Number(turns))) : statusDurationOf(spec, `${scopeId}|api|${key}|${Date.now()}`);
+          const ef = statusEffectEntry(spec, t, len, 'user');
+          timelineOp(st, ed, { kind: 'status', key, name: targetName, patch: { effects: [...current, ef].slice(-(STATUS_EFFECT_MAX_ACTIVE + 1)) } }, t, loreEntries, cards, persona);
+          return { ok: true, effect: cloneValue(ef, null) };
+        });
+      },
+      clearStatusEffect: async (scopeId = 'global', name = '', effectId = '') => {
+        const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId), detectHostPersonaName(scopeId)]);
+        return mutateEdits(scopeId, (st, ed) => {
+          const persona = resolvePersona(st, ed, settings(), detected);
+          const key = entityKey(name);
+          const targetName = effectiveState(st, ed).entities[key]?.name || textOf(name);
+          const t = Math.max(Number(st.meta?.lastTurnIdx || 0), Number(st.reader?.lastTurnIdx || 0));
+          const current = activeStatusOf(st.reader, targetName);
+          const next = effectId ? current.filter(ef => ef.id !== effectId) : [];
+          if (next.length === current.length) return { ok: false, reason: 'none' };
+          timelineOp(st, ed, { kind: 'status', key, name: targetName, patch: { effects: next } }, t, loreEntries, cards, persona);
+          return { ok: true, removed: current.length - next.length };
+        });
+      },
       getOffsceneRoster: async (scopeId = 'global') => {
         const { st, persona } = await viewOf(scopeId);
         return cloneValue(offsceneWhereaboutsOf(st, persona, 12), []);
@@ -10379,14 +10891,27 @@
       const bodyBehaviorBox = bodyBeh?.active
         ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🧠 로어 · 몸상태 행동 영향</span><span class="ec-spacer"></span><span class="ec-tag">시뮬레이션 반영</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(bodyBeh.behaviorTone)}${bodyBeh.directive ? `\n→ ${escHtml(bodyBeh.directive)}` : ''}</div>${bodyBeh.tags?.length ? `<div class="ec-tags">${bodyBeh.tags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}</div>`
         : '';
+      const statusNow = activeStatusOf(rs, name);
+      const statusTurn = Math.max(Number(rs.lastTurnIdx || 0), Number(st.meta?.lastTurnIdx || 0));
+      const statusMode = String(settings().statusEffects || 'off');
+      const statusBox = `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🎲 상태 이상</span><span class="ec-spacer"></span><span class="ec-tag">${statusMode === 'off' ? '자동 꺼짐 (설정에서 켜기)' : `자동 · 턴당 ${STATUS_EFFECT_CHANCE[statusMode] || 0}%`}</span></div>
+        ${statusNow.length
+          ? `<div class="ec-tags">${statusNow.map((ef) => {
+            const spec = STATUS_EFFECT_BY_ID[ef.id];
+            const left = Math.max(0, Number(ef.untilTurn || 0) - statusTurn);
+            return `<span class="ec-tag" title="${escHtml(spec.directive)}">${escHtml(spec.label)} · ${left > 0 ? `${left}턴 남음` : '이번 턴까지'}${ef.source === 'user' ? ' · 직접' : ''} <button type="button" class="ec-x" data-ext-action="ec-status-clear" data-key="${escHtml(e.key)}" data-effect="${escHtml(ef.id)}" aria-label="${escHtml(spec.label)} 풀기">✕</button></span>`;
+          }).join('')}</div>${statusNow.map(ef => `<div class="ec-muted" style="font-size:11.5px">· ${escHtml(STATUS_EFFECT_BY_ID[ef.id].label)}: ${escHtml(STATUS_EFFECT_BY_ID[ef.id].directive)}</div>`).join('')}`
+          : '<div class="ec-muted">걸린 상태 이상이 없습니다.</div>'}
+        <div class="ec-form" data-ext-form="status" style="margin-top:6px"><div class="ec-form-actions" style="justify-content:flex-start;flex-wrap:wrap"><select class="ext-app-select" name="f_effect" style="width:auto;padding:3px 8px;font-size:11.5px" aria-label="걸 상태 이상">${['physical', 'mental', 'fantasy'].map(kind => `<optgroup label="${{ physical: '몸', mental: '마음', fantasy: '판타지' }[kind]}">${STATUS_EFFECT_CATALOG.filter(sp => sp.kind === kind).map(sp => `<option value="${escHtml(sp.id)}">${escHtml(sp.label)}</option>`).join('')}</optgroup>`).join('')}</select><button type="button" class="ext-app-btn" data-ext-action="ec-status-add" data-key="${escHtml(e.key)}">걸기</button><button type="button" class="ext-app-btn" data-ext-action="ec-status-roll" data-key="${escHtml(e.key)}">🎲 무작위로 걸기</button>${statusNow.length ? `<button type="button" class="ext-app-btn" data-ext-action="ec-status-clear" data-key="${escHtml(e.key)}" data-effect="*">모두 풀기</button>` : ''}</div></div></div>`;
       const bodySleepCard = `<div class="ext-app-card"><div class="ec-h">🩺 몸 상태 · 수면<span class="ec-h-act">${ui.editing === `body:${e.key}` ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="body:${escHtml(e.key)}">✎ 편집</button>`}</span></div>
         ${gaugeHtml({ name: '수면 깊이', value: sl.depth, max: BODY_STATE_SLEEP_MAX_DEPTH, scale: 'sleep', fmt: 'of', labelPos: 'left', action: 'ec-gauge-set', data: set('sleep', 'depth'), mark: isUserHeld(slFound), sub: `각성도 ${sl.wakefulness}% · ${sl.asleep ? '자는 중' : '깨어 있음'} (0이면 각성)` })}
-        ${gaugeHtml({ name: '컨디션', value: conditionOf(body), scale: 'condition', labelPos: 'left', mark: isUserHeld(body), sub: '질환·부상·증상으로 계산합니다' })}
+        ${gaugeHtml({ name: '컨디션', value: Math.round(clamp(conditionOf(body) + statusCondMod(rs, name), 0, 100, 100)), scale: 'condition', labelPos: 'left', mark: isUserHeld(body), sub: statusNow.length ? '질환·부상·증상과 상태 이상으로 계산합니다' : '질환·부상·증상으로 계산합니다' })}
         ${periodControls}
         ${listTags('질환', ensureArray(body?.illnesses).map(i => i.label))}${listTags('부상', ensureArray(body?.injuries).map(i => i.text))}${listTags('증상', ensureArray(body?.symptoms))}${body?.contraception ? listTags('피임', [body.contraception]) : ''}
         ${bodyBehaviorBox}
+        ${statusBox}
         ${ui.editing === `body:${e.key}` ? bodyFormHtml(e, body, gender) : ''}
-        ${readRows(mine(r.state))}${readRows(mine(r.knowledge))}</div>`;
+        ${readRows(mine(r.state).filter(it => !/상태 이상: /.test(String(it.title || '')) || /새로 걸림/.test(String(it.title || ''))))}${readRows(mine(r.knowledge))}</div>`;
 
       // 2. 친밀 · 정사
       const genderCtl = `<select class="ext-app-select" style="width:auto;padding:3px 8px;font-size:11.5px" data-ext-change="ec-gauge-set" data-kind="intimacy" data-key="${escHtml(e.key)}" data-field="gender" aria-label="성별">${GENDER_OPTIONS.map(([val, lbl]) => `<option value="${escHtml(val)}"${gender === val ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select>`;
@@ -10843,6 +11368,39 @@
           });
           if (autoCardPatch) await saveCards(scopeId, autoCardPatch);
           return { ok: true };
+        }
+        case 'ec-status-add':
+        case 'ec-status-roll':
+        case 'ec-status-clear': {
+          const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId)]);
+          let toast = '';
+          let ok = false;
+          await mutateEdits(scopeId, (st, ed) => {
+            const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
+            const t = Math.max(Number(st.meta?.lastTurnIdx || 0), Number(st.reader?.lastTurnIdx || 0));
+            const current = activeStatusOf(st.reader, targetName).map(ef => ({ ...ef }));
+            let next = current;
+            if (action === 'ec-status-clear') {
+              const which = String(payload.effect || '');
+              next = which === '*' ? [] : current.filter(ef => ef.id !== which);
+              if (next.length === current.length) return;
+              toast = which === '*' ? '🎲 상태 이상을 모두 풀었습니다.' : `🎲 ${STATUS_EFFECT_BY_ID[which]?.label || which}을(를) 풀었습니다.`;
+            } else {
+              const seed = `${scopeId}|manual|${key}|${Date.now()}`;
+              const have = new Set(current.map(ef => ef.id));
+              const spec = action === 'ec-status-add'
+                ? STATUS_EFFECT_BY_ID[String(payload.f_effect || payload.effect || '')]
+                : pickStatusEffect(statusPoolOf(cfg, isFantasyWorld(loreEntries, '')), seed, have);
+              if (!spec) { toast = '⚠️ 걸 수 있는 상태 이상이 없습니다.'; return; }
+              if (have.has(spec.id)) { toast = `이미 ${spec.label} 상태입니다.`; return; }
+              const ef = statusEffectEntry(spec, t, statusDurationOf(spec, seed), 'user');
+              next = [...current, ef].slice(-(STATUS_EFFECT_MAX_ACTIVE + 1));
+              toast = `🎲 ${targetName}에게 ${spec.label} (${ef.untilTurn - t}턴)을 걸었습니다.`;
+            }
+            timelineOp(st, ed, { kind: 'status', key, name: targetName, patch: { effects: next } }, t, loreEntries, cards, persona);
+            ok = true;
+          });
+          return { ok, refresh: ok, toast: toast || undefined };
         }
         case 'ec-gauge-create': {
           const kind = payload.kind === 'relsim' ? 'relsim' : 'intimacy';

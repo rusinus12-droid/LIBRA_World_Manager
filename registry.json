@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-10",
+  "updatedAt": "2026-12-12",
   "core": {
     "pluginName": "libra_world_manager",
     "name": "LIBRA World Manager",
-    "version": "4.6.1",
+    "version": "4.7.0",
     "path": "LIBRA_World_Manager.js"
   },
   "extensions": [
@@ -12,7 +12,7 @@
       "id": "libra.entity.core",
       "pluginName": "libra_entity_core",
       "name": "Entity Core",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "path": "extensions/libra_entity_core.js",
       "icon": "👥",
       "category": "world",

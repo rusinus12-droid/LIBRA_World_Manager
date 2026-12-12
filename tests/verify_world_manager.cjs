@@ -443,6 +443,21 @@ const test = async (name, fn) => {
         await gui._act('test-embed', { profile: 'embed' });
         assert.ok(root.innerHTML.includes('4차원'));
         await gui._act('wiz-next');
+        // 호환성: plugin hook + Yumi switches, saved only when the wizard finishes.
+        assert.ok(root.innerHTML.includes('플러그인 프로바이더를 사용하시나요?') && root.innerHTML.includes('유미 번역기를 사용하시나요?'), 'compat step asks both questions');
+        assert.ok(root.innerHTML.includes('1. 플러그인 훅 켜기') && root.innerHTML.includes('2. 유미 번역기 호환 모드 켜기'));
+        const switchOn = async (attr, name, checked = true) => {
+            const el = { getAttribute: (k) => (k === attr ? name : (k === 'data-rerender' ? '1' : null)), checked, value: checked, type: 'checkbox', parentNode: root };
+            await root.dispatch('change', { target: el });
+        };
+        assert.ok(!root.innerHTML.includes('data-action-change="wiz-plugin-hook" checked'), 'plugin hook starts off');
+        await switchOn('data-action-change', 'wiz-plugin-hook');
+        assert.ok(root.innerHTML.includes('data-action-change="wiz-plugin-hook" checked'), 'plugin hook switch turns on');
+        assert.ok(root.innerHTML.includes('RisuAI 보조 모델일 때만 적용') || root.innerHTML.includes('<b>RisuAI 보조 모델</b>일 때만 적용'), 'a direct API connection is told the hook needs RisuAI 보조 모델');
+        await switchOn('data-bind', 'memory.yumiCompatMode');
+        assert.ok(root.innerHTML.includes('data-bind="memory.yumiCompatMode" data-rerender="1" checked'), 'Yumi switch turns on');
+        assert.strictEqual(L._internal.CORE_CONFIG.memory.yumiCompatMode, false, 'compat choices wait for the finish');
+        await gui._act('wiz-next');
         await waitFor(() => !root.innerHTML.includes('불러오는 중') && root.innerHTML.includes('3대 확장 코어 · 권장 설치'), 3000, 'catalog from GitHub');
         assert.ok(root.innerHTML.includes('이식 중'), 'migrating extensions are shown but locked');
         assert.ok(root.innerHTML.includes('3대 확장 코어') && root.innerHTML.includes('권장 설치'), 'wizard shows 3대 확장 코어 & 권장 설치');
@@ -459,11 +474,15 @@ const test = async (name, fn) => {
         assert.ok(isPicked('libra_world_core'));
         await gui._act('wiz-next');
         assert.ok(root.innerHTML.includes('설치하고 시작하기'));
+        assert.ok(root.innerHTML.includes('플러그인 훅 켬') && root.innerHTML.includes('유미 번역기 켬'), 'summary lists the compat choices');
         await gui._act('wiz-finish', { profile: 'wizard' });
         assert.ok(root.innerHTML.includes('준비가 끝났습니다'), root.innerHTML.slice(0, 300));
         const cfg = L._internal.CORE_CONFIG;
         assert.strictEqual(cfg.llm.key, 'sk-wizard');
         assert.strictEqual(cfg.embed.key, 'sk-embed');
+        assert.strictEqual(cfg.llm.allowPlugins, true, 'plugin hook saved on finish');
+        assert.strictEqual(cfg.auxLlm.allowPlugins, true);
+        assert.strictEqual(cfg.memory.yumiCompatMode, true, 'Yumi compat saved on finish');
         assert.strictEqual(cfg.setup.completed, true);
         assert.ok(
             host.db.plugins.some(p => p.name === 'libra_entity_core')
@@ -13925,7 +13944,132 @@ const test = async (name, fn) => {
         await picker().dispatch('change', {});
         await waitFor(async () => plain(await L.Memory.getRegexState({ force: true }))?.chatUpload, 3000, 'regex uploaded');
         assert.ok(!picker(), 'picker removed after regex upload');
+        // A file of display-only scripts has nothing for memory analysis: it is explained and changes nothing.
+        await gui._act('rx-upload');
+        picker().files = [fileOf('display.json', [{ comment: 'hide', type: 'editdisplay', in: '<img>', out: '', ableFlag: false }])];
+        await picker().dispatch('change', {});
+        await waitFor(() => !picker(), 3000, 'display-only upload handled');
+        await tick(10);
+        const rxAfter = plain(await L.Memory.getRegexState({ force: true }));
+        assert.ok(rxAfter.chatUpload && rxAfter.charList.some(e => e.in === '시계탑'), 'the earlier editprocess upload stays in place');
+        const mixed = await L.Memory.setChatRegex([{ type: 'editdisplay', in: 'a', out: 'b' }, { type: 'editprocess', in: '종탑', out: '탑' }]);
+        assert.deepStrictEqual([mixed.count, mixed.skipped], [1, 1], 'only editprocess scripts are stored; the rest are counted as skipped');
         gui.close();
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('144. Entity Core 관계 판정 균형 · 몸 상태 만료 · 무작위 상태 이상: companions stay friendly through fights, real hostility still counts, symptoms fade, status effects roll, cure, replay and edit', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const pairOf = async (S, name) => plain(await api.getState(S)).reader.gauges.relsim.pairs[`@persona::${name}`] || null;
+
+        // 1) A companion fighting enemies beside the protagonist: anger at goblins is not anger at 푸딩.
+        const S1 = 'chat-ec-144-ally';
+        await api.setPersona(S1, '푸딩');
+        for (let i = 1; i <= 4; i += 1) {
+            await api.analyzeTurnNow({ scopeId: S1, turn: {
+                id: `ec144-a${i}`, turnIdx: i,
+                cleanU: '푸딩은 세령과 함께 고블린들에게 맞섰다.',
+                cleanA: '세령이 검을 뽑아 고블린들을 제압했다. 적들이 저항하며 비명을 질렀다. 세령은 푸딩의 등을 맡고 함께 싸웠다.',
+                packet: { s: '고블린 습격', loc: '숲길', cast: ['세령'], axes: { E: [{ key: '세령 -> 고블린 (hostility)', text: '증오' }, { key: '세령.감정', text: '분노와 긴장' }] } }
+            } });
+        }
+        const ally = await pairOf(S1, '세령');
+        assert.ok(ally && ally.affinity >= 50 && ally.trust >= 50, `companion stays friendly after 4 battle turns: ${JSON.stringify(ally)}`);
+        assert.ok(!['conflict', 'coercion'].includes(ally.lastAct), `no conflict recorded against the protagonist: ${ally.lastAct}`);
+
+        // 2) Hostility aimed at the protagonist still lowers the relationship.
+        const S2 = 'chat-ec-144-foe';
+        await api.setPersona(S2, '푸딩');
+        for (let i = 1; i <= 2; i += 1) {
+            await api.analyzeTurnNow({ scopeId: S2, turn: {
+                id: `ec144-h${i}`, turnIdx: i,
+                cleanU: '세령에게 다가갔다.',
+                cleanA: '세령이 푸딩을 노려보며 "용서 못 해. 가만두지 않겠어."라고 말했다.',
+                packet: { s: '대치', loc: '골목', cast: ['세령'], axes: { E: [] } }
+            } });
+        }
+        const foe = await pairOf(S2, '세령');
+        assert.ok(foe && foe.affinity < 45 && foe.lastAct === 'conflict', `real hostility toward 푸딩 lowers affinity: ${JSON.stringify(foe)}`);
+
+        // 3) A passing symptom fades once the story stops mentioning it.
+        const S3 = 'chat-ec-144-body';
+        await api.setPersona(S3, '푸딩');
+        const walk = (i, extra = '') => ({
+            id: `ec144-w${i}`, turnIdx: i,
+            cleanU: '세령과 시장을 걸었다.',
+            cleanA: `세령이 노점의 사과를 집어 들었다.${extra}`,
+            packet: { s: '시장 산책', loc: '시장', cast: ['세령'], axes: { E: [] } }
+        });
+        await api.analyzeTurnNow({ scopeId: S3, turn: walk(1, ' 세령은 피곤했다.') });
+        let body = plain(await api.getState(S3)).reader.gauges.body['세령'];
+        assert.ok(body?.symptoms?.includes('피로'), `fatigue picked up: ${JSON.stringify(body?.symptoms)}`);
+        for (let i = 2; i <= 7; i += 1) await api.analyzeTurnNow({ scopeId: S3, turn: walk(i) });
+        body = plain(await api.getState(S3)).reader.gauges.body['세령'];
+        assert.ok(!body?.symptoms?.includes('피로'), `fatigue fades after turns without a mention: ${JSON.stringify(body?.symptoms)}`);
+
+        // 4) Random status effects: off by default, seeded when on, cured in the story, replayed identically.
+        const S4 = 'chat-ec-144-status';
+        await api.setPersona(S4, '푸딩');
+        const catalog = api.getStatusCatalog();
+        assert.ok(catalog.length >= 15 && catalog.some(c => c.kind === 'fantasy') && catalog.every(c => c.label && c.directive), 'catalog exposed');
+        const kindOf = Object.fromEntries(catalog.map(c => [c.id, c.kind]));
+        const db = L.DbMemoryEngine;
+        const store = await db.loadChatStore(db.makeChatKey(null, null, 0, 0, S4), S4);
+        const turns = Array.from({ length: 40 }, (_, k) => walk(k + 1)).map(t => ({ ...t, id: t.id.replace('w', 's') }));
+        for (const t of turns.slice(0, 10)) await api.analyzeTurnNow({ scopeId: S4, turn: t });
+        assert.deepStrictEqual(plain(await api.getStatusEffects(S4)), [], 'no random effects while the setting is off (default)');
+
+        await kernelOf(host).updateSettings('libra.entity.core', { statusEffects: 'high' });
+        const fresh = [];
+        for (const t of turns.slice(10)) {
+            const r = plain(await api.analyzeTurnNow({ scopeId: S4, turn: t }));
+            (r?.state || []).filter(x => /새로 걸림/.test(x.title)).forEach(x => fresh.push(x.title));
+        }
+        assert.ok(fresh.length >= 1, `at 15% per turn something happens within 30 turns: ${fresh.length}`);
+        assert.ok(fresh.every(t => t.startsWith('세령 · ')), `only the NPC on stage, never the protagonist: ${fresh.join(' / ')}`);
+        const freshIds = fresh.map(t => catalog.find(c => t.includes(`상태 이상: ${c.label}`))?.id);
+        assert.ok(freshIds.every(id => id && kindOf[id] !== 'fantasy'), `a modern market scene draws no fantasy effects: ${fresh.join(' / ')}`);
+        const live = plain(await api.getStatusEffects(S4));
+
+        // Replay: a rebuild from the same turns reaches the same effects.
+        for (const t of turns) store.recordsById.set(t.id, { ...t, origin: 'live', rawU: t.cleanU, rawA: t.cleanA });
+        store.manifest.activeChain = turns.map(t => t.id);
+        await api.rebuild(S4);
+        assert.deepStrictEqual(plain(await api.getStatusEffects(S4)).map(r => r.effects.map(e => `${e.id}@${e.untilTurn}`)), live.map(r => r.effects.map(e => `${e.id}@${e.untilTurn}`)), 'rebuild replays the same seeded effects');
+
+        // Manual: apply a cold, see it in the prompt, cure it in the story.
+        await kernelOf(host).updateSettings('libra.entity.core', { statusEffects: 'off' });
+        await api.clearStatusEffect(S4, '세령');
+        const applied = plain(await api.applyStatusEffect(S4, '세령', 'cold', 6));
+        assert.strictEqual(applied.ok, true);
+        let pv = plain(await api.previewPrompt(S4, '세령을 본다'));
+        assert.ok(pv.live.includes('Status Effect [TEMPORARY]: 감기 기운') && pv.live.includes('재채기'), `live prompt carries the effect:\n${pv.live}`);
+        await api.analyzeTurnNow({ scopeId: S4, turn: { ...walk(41), id: 'ec144-s41', cleanA: '세령은 감기약을 먹고 일찍 잠들었다.' } });
+        await api.analyzeTurnNow({ scopeId: S4, turn: { ...walk(42), id: 'ec144-s42' } });
+        assert.deepStrictEqual(plain(await api.getStatusEffects(S4, '세령')), [], 'the cold is cured once she takes medicine');
+        pv = plain(await api.previewPrompt(S4, '세령을 본다'));
+        assert.ok(!pv.live.includes('Status Effect [TEMPORARY]'), 'cured effect leaves the prompt');
+
+        // App: the body card lists effects and applies / clears them.
+        await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S4, entity: '세령' });
+        const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const fake = (attr, action, data = {}, fields = null) => {
+            const form = fields ? { querySelectorAll: () => Object.entries(fields).map(([name, value]) => ({ type: 'text', value, checked: false, getAttribute: k => (k === 'name' ? name : null) })) } : null;
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: sel => (sel === '[data-ext-form]' ? form : null) };
+            return { type: 'button', value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data, fields) => overlay.dispatch('click', { target: fake('data-ext-action', action, data, fields) });
+        await click('ec-section', { section: 'gauges' });
+        assert.ok(overlay.innerHTML.includes('🎲 상태 이상') && overlay.innerHTML.includes('걸린 상태 이상이 없습니다'), 'body card shows the status box');
+        await click('ec-status-add', { key: '세령' }, { f_effect: 'hiccups' });
+        assert.ok(overlay.innerHTML.includes('딸꾹질 · '), 'hiccups applied from the app');
+        assert.deepStrictEqual(plain(await api.getStatusEffects(S4, '세령'))[0].effects.map(e => e.id), ['hiccups']);
+        await click('ec-status-clear', { key: '세령', effect: 'hiccups' });
+        assert.deepStrictEqual(plain(await api.getStatusEffects(S4, '세령')), [], 'cleared from the app');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
