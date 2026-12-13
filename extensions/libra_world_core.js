@@ -2,7 +2,7 @@
 //@display-name LIBRA World Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.5.0
+//@version 2.6.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_world_core.js
 //@allowed-ipc libra_world_manager
 
@@ -567,6 +567,26 @@
               } else v = String(v ?? '');
               return { ok: true, field: f, value: v };
           };
+          const makeDirective = (spec = {}) => ({
+              kind: ['hard', 'gravity', 'style'].includes(spec.kind) ? spec.kind : 'gravity',
+              priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : (spec.kind === 'hard' ? 80 : (spec.kind === 'style' ? 50 : 60)),
+              conflictGroup: String(spec.conflictGroup || '').trim(),
+              directiveKey: String(spec.directiveKey || spec.code || '').trim(),
+              actor: String(spec.actor || '').trim(),
+              actorStatus: ['gone', 'asleep'].includes(String(spec.actorStatus || '')) ? String(spec.actorStatus) : '',
+              code: String(spec.code || '').trim(),
+              params: (spec.params && typeof spec.params === 'object' && !Array.isArray(spec.params)) ? spec.params : null,
+              text: String(spec.text || '').trim(),
+              bypassCooldown: Boolean(spec.bypassCooldown) || spec.kind === 'hard',
+              allowWhenInactive: Boolean(spec.allowWhenInactive),
+              source: String(spec.source || '').trim()
+          });
+          const makeFact = (spec = {}) => ({
+              key: String(spec.key || '').trim(),
+              category: String(spec.category || 'scene').trim(),
+              priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : 50,
+              text: String(spec.text || '').trim()
+          });
 
           return Object.freeze({
               text: Object.freeze({
@@ -585,6 +605,9 @@
               }),
               host: Object.freeze({
                   getHostApi, getDoc, resolveScope, scopeOf, cosine, toTransferable, makeError
+              }),
+              directives: Object.freeze({
+                  makeDirective, makeFact
               }),
               ui: Object.freeze({
                   settingControlHtml, settingFromPayload
@@ -1805,7 +1828,7 @@
 
   const PLUGIN_ID = 'libra.world.core';
   const PLUGIN_NAME = 'LIBRA World Core';
-  const PLUGIN_VERSION = '2.5.0';
+  const PLUGIN_VERSION = '2.6.0';
   const STATE_KEY = 'state';
   const TURN_ID_MEMORY = 240;
   const LIMITS = Object.freeze({ regions: 40, rules: 48, environment: 24, factions: 24, clocks: 24, marks: 16, conditions: 4, notes: 4, events: 16 });
@@ -2865,6 +2888,101 @@
     return { archive, live, clipped: Boolean(archiveRes.clipped || liveRes.clipped) };
   };
 
+  const buildWorldSignals = (state, cfg = {}, ctx = {}) => {
+    const { makeDirective, makeFact } = LibraLink.utils.directives;
+    const codex = state.codex || {};
+    const last = Number(state.meta.lastTurnIdx || 0);
+    const storyLang = ['ko', 'ja', 'en'].includes(ctx?.storyLang) ? ctx.storyLang : 'ko';
+    const sceneTime = pickNewerIsoTime(state.timeline.current, ctx?.continuityState?.narrative?.sceneTime);
+    const directives = [];
+    const facts = [];
+
+    // 1) Neutral scene facts (always kept lossless)
+    const sceneBits = [state.meta.lastLoc, sceneTime, state.timeline.calendar].filter(Boolean).join(' | ');
+    if (sceneBits) {
+      const sceneText = storyLang === 'ja'
+        ? `場面状況: ${sceneBits} (T${last})`
+        : (storyLang === 'en' ? `Scene: ${sceneBits} (T${last})` : `장면 현황: ${sceneBits} (T${last})`);
+      facts.push(makeFact({ key: 'world:scene', category: 'world', priority: 82, text: sceneText }));
+    }
+    currentConditions(state).slice(0, 3).forEach((c, idx) => {
+      const cText = `${compactText(c.text, 140)}${c.subject && normalizeKey(c.subject) !== normalizeKey(state.meta.lastLoc) ? ` (${c.subject})` : ''}`;
+      if (cText) facts.push(makeFact({ key: `world:cond:${idx}`, category: 'world', priority: 72, text: cText }));
+    });
+    state.events.filter(e => last - e.turnIdx <= 6).slice(-2).reverse().forEach((e, idx) => {
+      const subNorm = normalizeKey(e.subject || '');
+      const txtNorm = normalizeKey(e.text || '');
+      const prefix = e.subject && (!subNorm || (!txtNorm.startsWith(subNorm) && !txtNorm.includes(subNorm))) ? `${e.subject} — ` : '';
+      const eText = `${prefix}${e.text} (T${e.turnIdx})`;
+      facts.push(makeFact({ key: `world:evt:${e.turnIdx}:${idx}`, category: 'world', priority: 64, text: eText }));
+    });
+
+    // 2) Directives (rules, clocks, ripples, forecast)
+    ensureArray(codex.warnings).slice(0, 2).forEach((w, idx) => {
+      const rule = compactText(w, 140);
+      if (rule) {
+        directives.push(makeDirective({
+          kind: 'hard',
+          priority: 82,
+          bypassCooldown: true,
+          code: 'world.rule',
+          directiveKey: `wc:warn:${idx}`,
+          conflictGroup: `wc:warn:${normalizeKey(rule).slice(0, 24)}`,
+          params: { rule },
+          text: rule,
+          source: PLUGIN_ID,
+        }));
+      }
+    });
+    state.clocks.filter(c => c.status === 'open' && !quietClock(c, last)).sort((a, b) => b.lastSeen - a.lastSeen).slice(0, 2).forEach((c, idx) => {
+      const label = `${c.label}${c.text ? ` — ${compactText(c.text, 90)}` : ''}`;
+      directives.push(makeDirective({
+        kind: 'gravity',
+        priority: idx === 0 ? 68 : 60,
+        code: 'world.clock',
+        directiveKey: `wc:clock:${c.key || idx}`,
+        params: { label },
+        text: label,
+        source: PLUGIN_ID,
+      }));
+    });
+    const lastLocKey = normalizeKey(state.meta.lastLoc || '');
+    ensureArray(state.ripples)
+      .map(r => ({ r, stage: rippleStageOf(r, last) }))
+      .filter(x => x.stage)
+      .sort((a, b) => {
+        const aLocal = lastLocKey && normalizeKey(a.r.subject).includes(lastLocKey) ? 1 : 0;
+        const bLocal = lastLocKey && normalizeKey(b.r.subject).includes(lastLocKey) ? 1 : 0;
+        return (bLocal - aLocal) || (b.r.startTurn - a.r.startTurn);
+      })
+      .slice(0, 2)
+      .forEach(({ r }, idx) => {
+        const label = `${r.subject} — ${compactText(r.text, 100)}`;
+        directives.push(makeDirective({
+          kind: 'gravity',
+          priority: 66,
+          code: 'world.ripple',
+          directiveKey: `wc:ripple:${r.id || idx}`,
+          params: { label },
+          text: label,
+          source: PLUGIN_ID,
+        }));
+      });
+    if (codex.forecast) {
+      const fc = compactText(codex.forecast, 140);
+      if (fc) {
+        directives.push(makeDirective({
+          kind: 'gravity',
+          priority: 52,
+          directiveKey: 'wc:forecast',
+          text: fc,
+          source: PLUGIN_ID,
+        }));
+      }
+    }
+    return { directives, facts };
+  };
+
   // ══════════════════════════════════════════════════════════════════════════
   // AI codex pass
   // ══════════════════════════════════════════════════════════════════════════
@@ -3608,7 +3726,24 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
         const heavy = cfg.promptMode === 'heavy';
         const out = [];
         if (blocks.archive) out.push({ id: `${PLUGIN_ID}:archive`, tier: 'archive', label: 'worldCoreArchive', priority: heavy ? 'conditional' : 'optional', relevance: 0.6, clipped: Boolean(blocks.clipped), text: blocks.archive });
-        if (blocks.live) out.push({ id: `${PLUGIN_ID}:live`, tier: 'live', label: 'worldCoreLive', priority: cfg.promptMode === 'light' ? 'optional' : 'conditional', relevance: heavy ? 0.72 : 0.64, clipped: Boolean(blocks.clipped), text: blocks.live });
+        if (turnContext?.directiveCompiler === true) {
+          const sig = buildWorldSignals(st, cfg, turnContext);
+          if (sig.directives.length || sig.facts.length) {
+            out.push({
+              id: `${PLUGIN_ID}:live`,
+              tier: 'live',
+              label: 'worldCoreLive',
+              priority: cfg.promptMode === 'light' ? 'optional' : 'conditional',
+              relevance: heavy ? 0.72 : 0.64,
+              clipped: Boolean(blocks.clipped),
+              text: '',
+              directives: sig.directives,
+              facts: sig.facts,
+            });
+          }
+        } else if (blocks.live) {
+          out.push({ id: `${PLUGIN_ID}:live`, tier: 'live', label: 'worldCoreLive', priority: cfg.promptMode === 'light' ? 'optional' : 'conditional', relevance: heavy ? 0.72 : 0.64, clipped: Boolean(blocks.clipped), text: blocks.live });
+        }
         return out;
       },
       onTurnAnalyzed: (payload = {}) => handleTurn(payload),

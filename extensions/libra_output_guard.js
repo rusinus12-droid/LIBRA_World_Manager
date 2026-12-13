@@ -2,7 +2,7 @@
 //@display-name LIBRA Output Guard
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.4.0
+//@version 1.5.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_output_guard.js
 //@allowed-ipc libra_world_manager
 
@@ -567,6 +567,26 @@
               } else v = String(v ?? '');
               return { ok: true, field: f, value: v };
           };
+          const makeDirective = (spec = {}) => ({
+              kind: ['hard', 'gravity', 'style'].includes(spec.kind) ? spec.kind : 'gravity',
+              priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : (spec.kind === 'hard' ? 80 : (spec.kind === 'style' ? 50 : 60)),
+              conflictGroup: String(spec.conflictGroup || '').trim(),
+              directiveKey: String(spec.directiveKey || spec.code || '').trim(),
+              actor: String(spec.actor || '').trim(),
+              actorStatus: ['gone', 'asleep'].includes(String(spec.actorStatus || '')) ? String(spec.actorStatus) : '',
+              code: String(spec.code || '').trim(),
+              params: (spec.params && typeof spec.params === 'object' && !Array.isArray(spec.params)) ? spec.params : null,
+              text: String(spec.text || '').trim(),
+              bypassCooldown: Boolean(spec.bypassCooldown) || spec.kind === 'hard',
+              allowWhenInactive: Boolean(spec.allowWhenInactive),
+              source: String(spec.source || '').trim()
+          });
+          const makeFact = (spec = {}) => ({
+              key: String(spec.key || '').trim(),
+              category: String(spec.category || 'scene').trim(),
+              priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : 50,
+              text: String(spec.text || '').trim()
+          });
 
           return Object.freeze({
               text: Object.freeze({
@@ -585,6 +605,9 @@
               }),
               host: Object.freeze({
                   getHostApi, getDoc, resolveScope, scopeOf, cosine, toTransferable, makeError
+              }),
+              directives: Object.freeze({
+                  makeDirective, makeFact
               }),
               ui: Object.freeze({
                   settingControlHtml, settingFromPayload
@@ -1780,7 +1803,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.output.guard';
-  const PLUGIN_VERSION = '1.4.0';
+  const PLUGIN_VERSION = '1.5.0';
   const OG_CSS = `
     .og-wrap{display:flex;flex-direction:column;gap:12px}
     .og-area{width:100%;min-height:90px;padding:10px 12px;border-radius:11px;border:1px solid #2e3545;background:#0b0e15;color:#e8eaf0;font:inherit;font-size:13px;line-height:1.5;resize:vertical;outline:none}
@@ -3333,45 +3356,28 @@
         if (cfg.enabled === false) return [];
         const scopeId = turnContext.scopeId || turnContext.scope?.scopeId || (await resolveScope({}));
         const entities = await gatherEntityNames(scopeId, [], turnContext);
-        const parts = [];
         const recentTexts = Array.isArray(turnContext?.recentAssistantTexts) ? turnContext.recentAssistantTexts : null;
         const koreanCtx = isKoreanContext(turnContext.userText || '', recentTexts || []);
-
-        const proactiveLines = [];
-        if (cfg.preventEnglishLeak !== false && koreanCtx) {
-          proactiveLines.push('- 본문·대사·속마음은 자연스러운 한국어로만 작성하세요. 문장 중간에 뜬금없는 영어 단어·구·문장(부사·형용사·감탄사·괄호 영어 병기 포함)이나 한자·일본어를 섞지 마세요(작품 고유명사·일상 약어·시스템 태그 제외).');
-        }
-        if (cfg.trimExcessiveEllipses !== false) {
-          if (koreanCtx) {
-            proactiveLines.push('- 말줄임표(... / ……)는 4개 이상 점을 이어 쓰지 말고, 한 문장·대사 안에 여러 번 반복하지 마세요. 꼭 필요한 여운에만 응답 전체 1~2회 이내로 절제하세요.');
-          } else {
-            proactiveLines.push('- Avoid excessive ellipses (...); never write 4+ consecutive dots or repeat mid-sentence ellipses inside dialogue.');
-          }
-        }
-        if (proactiveLines.length) {
-          parts.push(`[Output Guard]\n${proactiveLines.join('\n')}`);
-        }
+        const useCompiler = turnContext?.directiveCompiler === true;
+        const storyLang = ['ko', 'ja', 'en'].includes(turnContext?.storyLang) ? turnContext.storyLang : (koreanCtx ? 'ko' : 'en');
 
         const msgsForGuards = (cfg.patternGuard !== false || cfg.quirkGuard !== false)
           ? (recentTexts
             ? recentTexts.map(data => ({ role: 'char', data }))
             : await readLiveChatMessages())
           : [];
-        if (cfg.patternGuard !== false) {
-          const pg = buildPatternGuard(msgsForGuards);
-          if (pg.prompt) parts.push(pg.prompt);
-        }
+        const pg = (cfg.patternGuard !== false) ? buildPatternGuard(msgsForGuards) : { score: 0, prompt: '', flaggedCliches: [], bannedPhrases: [] };
+        let qRes = { triggered: [], lines: [], prompt: '', nextCooldowns: null };
         if (cfg.quirkGuard !== false && msgsForGuards.length) {
           const cooldowns = await loadQuirkCooldowns(scopeId);
-          const qRes = detectQuirks(msgsForGuards, {
+          qRes = detectQuirks(msgsForGuards, {
             cooldowns,
             turnIdx: Number(turnContext.turn || 0),
             userText: turnContext.userText || '',
             loreText: turnContext.hostPrompt || '',
             customQuirks: cfg.customQuirks || '',
           });
-          if (qRes.prompt) {
-            parts.push(qRes.prompt);
+          if (qRes.prompt && turnContext?.preview !== true) {
             await saveQuirkCooldowns(scopeId, qRes.nextCooldowns);
           }
         }
@@ -3388,6 +3394,136 @@
         const activeEllipsisOveruse = lastAudit ? Boolean(lastAudit.ellipsisOveruse) : historyEllipsis;
         const activeDiagnostics = lastAudit ? (lastAudit.diagnosticFormulas || []) : [];
         const activeContradictions = lastAudit ? (lastAudit.contradictions || []) : [];
+
+        if (useCompiler) {
+          const directives = [];
+          const { makeDirective } = LibraLink.utils.directives;
+          const actorKeyOf = (v) => String(v || '').replace(/\s+/g, '').toLowerCase();
+
+          // 1) Hard continuity contradictions
+          for (const c of activeContradictions) {
+            const actor = String(c?.name || '').trim();
+            const isGone = c?.kind === 'gone_character';
+            const cText = String(c?.detail || '').trim();
+            if (!cText) continue;
+            directives.push(makeDirective({
+              kind: 'hard',
+              priority: 90,
+              bypassCooldown: true,
+              code: 'guard.contradiction',
+              actor,
+              actorStatus: isGone ? 'gone' : '',
+              conflictGroup: (isGone && actor) ? `actor:${actorKeyOf(actor)}:gone` : `og:contr:${c?.kind || 'misc'}:${actorKeyOf(actor || cText.slice(0, 16))}`,
+              directiveKey: `og:contr:${c?.kind || 'misc'}:${actorKeyOf(actor || cText.slice(0, 16))}`,
+              params: { text: cText },
+              text: cText,
+              source: PLUGIN_ID,
+            }));
+          }
+
+          // 2) Reactive style cautions (language-pure)
+          const enLeaks = activeForeignLeaks.filter(t => /[A-Za-z]/.test(t));
+          const cjkLeaks = activeForeignLeaks.filter(t => /[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]/.test(t));
+          if (enLeaks.length) {
+            const sample = enLeaks.slice(0, 4).join(', ');
+            const msg = storyLang === 'ja'
+              ? `直前の応答に不要な英語（${sample}）が混入しました。今回の描写・セリフは自然な日本語のみで書いてください。`
+              : `직전 응답에 불필요한 영어(${sample})가 섞였습니다. 이번 응답에서는 감정·부사·서술·대사를 예외 없이 자연스러운 한국어로만 쓰세요.`;
+            directives.push(makeDirective({ kind: 'style', priority: 74, bypassCooldown: true, directiveKey: 'og:en-leak', text: msg, source: PLUGIN_ID }));
+          }
+          if (cjkLeaks.length) {
+            const msg = storyLang === 'ko'
+              ? '뜬금없는 한자·일본어 섞임을 피하고 자연스러운 한국어로만 서술하세요.'
+              : (storyLang === 'ja' ? '不自然な外来文字の混入を避けて自然な日本語で記述してください。' : 'Write cleanly in natural prose without stray foreign script leakage.');
+            directives.push(makeDirective({ kind: 'style', priority: 73, bypassCooldown: true, directiveKey: 'og:cjk-leak', text: msg, source: PLUGIN_ID }));
+          }
+          if (activeEllipsisOveruse) {
+            const msg = storyLang === 'ko'
+              ? '직전 응답에 말줄임표(.....)가 과도했습니다. 대사 중간에 말줄임표를 끊어 넣지 말고 완전한 문장으로 쓰세요.'
+              : (storyLang === 'ja' ? '直前の応答で三点リーダーが過多でした。完全な文で表現してください。' : 'The previous reply overused ellipses; write complete, clean sentences.');
+            directives.push(makeDirective({ kind: 'style', priority: 72, bypassCooldown: true, directiveKey: 'og:ellipsis-overuse', text: msg, source: PLUGIN_ID }));
+          }
+          if (activeDiagnostics.length) {
+            const msg = storyLang === 'ko'
+              ? '감정을 심리 해설 공식으로 설명하지 말고 행동·시선·침묵으로 드러내세요.'
+              : (storyLang === 'ja' ? '心理を分析的に説明せず、行動・視線・沈黙で示してください。' : 'Show subtext through action, gaze, and silence instead of diagnostic psycho-translation formulas.');
+            directives.push(makeDirective({ kind: 'style', priority: 71, bypassCooldown: true, directiveKey: 'og:diagnostics', text: msg, source: PLUGIN_ID }));
+          }
+
+          // 3) Pattern guard
+          if (pg.prompt) {
+            const banned = (pg.bannedPhrases || []).filter(Boolean).slice(0, 3).join(' / ');
+            const pgText = storyLang === 'ko'
+              ? `반복 패턴 회피(${pg.flaggedCliches.join(', ') || '표현 반복'}): 문장 시작과 리듬을 바꾸세요.${banned ? ` 피할 구절: ${banned}` : ''}`
+              : (storyLang === 'ja'
+                ? `反復パターンの回避: 文頭やリズムを変えて描写してください。${banned ? ` 回避: ${banned}` : ''}`
+                : `Avoid prose repetition (${pg.flaggedCliches.join('; ') || 'loop'}): vary sentence openings and rhythm.${banned ? ` Avoid: ${banned}` : ''}`);
+            directives.push(makeDirective({ kind: 'style', priority: 66, bypassCooldown: true, directiveKey: 'og:pattern-guard', text: pgText, source: PLUGIN_ID }));
+          }
+
+          // 4) Quirk guard (already cooldown-managed inside detectQuirks)
+          if (qRes.lines?.length) {
+            const qText = qRes.lines.map(l => String(l || '').replace(/^-\s*/, '').trim()).filter(Boolean).join(' ');
+            if (qText) {
+              directives.push(makeDirective({
+                kind: 'style',
+                priority: 64,
+                bypassCooldown: true,
+                directiveKey: `og:quirk:${qRes.triggered.map(t => t.id).join(',')}`,
+                text: qText,
+                source: PLUGIN_ID,
+              }));
+            }
+          }
+
+          // 5) Proactive rules
+          if (cfg.preventEnglishLeak !== false && storyLang === 'ko' && koreanCtx) {
+            directives.push(makeDirective({
+              kind: 'style',
+              priority: 52,
+              bypassCooldown: true,
+              directiveKey: 'og:proactive-ko',
+              text: '본문·대사·속마음은 자연스러운 한국어로만 작성하고 문장 중간에 뜬금없는 영어·괄호 병기를 섞지 마세요(고유명사·태그 제외).',
+              source: PLUGIN_ID,
+            }));
+          }
+          if (cfg.trimExcessiveEllipses !== false) {
+            const elMsg = storyLang === 'ko'
+              ? '말줄임표(... / ……)는 4개 이상 이어 쓰지 말고 응답당 1~2회 이내로 절제하세요.'
+              : (storyLang === 'ja'
+                ? '三点リーダー（…）を4点以上連ねず、応答全体で1〜2回以内に抑えてください。'
+                : 'Avoid excessive ellipses (...); never use 4+ dots or repeat mid-dialogue ellipses.');
+            directives.push(makeDirective({ kind: 'style', priority: 50, bypassCooldown: true, directiveKey: 'og:proactive-ellipsis', text: elMsg, source: PLUGIN_ID }));
+          }
+
+          if (!directives.length) return [];
+          return [{
+            id: `${PLUGIN_ID}:live`,
+            tier: 'live',
+            label: 'outputGuard',
+            priority: 'conditional',
+            relevance: 0.7,
+            text: '',
+            directives,
+          }];
+        }
+
+        // Legacy standalone path
+        const parts = [];
+        const proactiveLines = [];
+        if (cfg.preventEnglishLeak !== false && koreanCtx) {
+          proactiveLines.push('- 본문·대사·속마음은 자연스러운 한국어로만 작성하세요. 문장 중간에 뜬금없는 영어 단어·구·문장(부사·형용사·감탄사·괄호 영어 병기 포함)이나 한자·일본어를 섞지 마세요(작품 고유명사·일상 약어·시스템 태그 제외).');
+        }
+        if (cfg.trimExcessiveEllipses !== false) {
+          if (koreanCtx) {
+            proactiveLines.push('- 말줄임표(... / ……)는 4개 이상 점을 이어 쓰지 말고, 한 문장·대사 안에 여러 번 반복하지 마세요. 꼭 필요한 여운에만 응답 전체 1~2회 이내로 절제하세요.');
+          } else {
+            proactiveLines.push('- Avoid excessive ellipses (...); never write 4+ consecutive dots or repeat mid-sentence ellipses inside dialogue.');
+          }
+        }
+        if (proactiveLines.length) parts.push(`[Output Guard]\n${proactiveLines.join('\n')}`);
+        if (pg.prompt) parts.push(pg.prompt);
+        if (qRes.prompt) parts.push(qRes.prompt);
 
         if (activeForeignLeaks.length || activeEllipsisOveruse || activeDiagnostics.length) {
           const notes = [];

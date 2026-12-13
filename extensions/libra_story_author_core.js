@@ -2,7 +2,7 @@
 //@display-name LIBRA Story Author
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.5.0
+//@version 2.6.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_story_author_core.js
 //@allowed-ipc libra_world_manager
 
@@ -567,6 +567,26 @@
               } else v = String(v ?? '');
               return { ok: true, field: f, value: v };
           };
+          const makeDirective = (spec = {}) => ({
+              kind: ['hard', 'gravity', 'style'].includes(spec.kind) ? spec.kind : 'gravity',
+              priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : (spec.kind === 'hard' ? 80 : (spec.kind === 'style' ? 50 : 60)),
+              conflictGroup: String(spec.conflictGroup || '').trim(),
+              directiveKey: String(spec.directiveKey || spec.code || '').trim(),
+              actor: String(spec.actor || '').trim(),
+              actorStatus: ['gone', 'asleep'].includes(String(spec.actorStatus || '')) ? String(spec.actorStatus) : '',
+              code: String(spec.code || '').trim(),
+              params: (spec.params && typeof spec.params === 'object' && !Array.isArray(spec.params)) ? spec.params : null,
+              text: String(spec.text || '').trim(),
+              bypassCooldown: Boolean(spec.bypassCooldown) || spec.kind === 'hard',
+              allowWhenInactive: Boolean(spec.allowWhenInactive),
+              source: String(spec.source || '').trim()
+          });
+          const makeFact = (spec = {}) => ({
+              key: String(spec.key || '').trim(),
+              category: String(spec.category || 'scene').trim(),
+              priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : 50,
+              text: String(spec.text || '').trim()
+          });
 
           return Object.freeze({
               text: Object.freeze({
@@ -585,6 +605,9 @@
               }),
               host: Object.freeze({
                   getHostApi, getDoc, resolveScope, scopeOf, cosine, toTransferable, makeError
+              }),
+              directives: Object.freeze({
+                  makeDirective, makeFact
               }),
               ui: Object.freeze({
                   settingControlHtml, settingFromPayload
@@ -1806,7 +1829,7 @@
 
   const PLUGIN_ID = 'libra.story.author';
   const PLUGIN_NAME = 'LIBRA Story Author';
-  const PLUGIN_VERSION = '2.5.0';
+  const PLUGIN_VERSION = '2.6.0';
   const STATE_KEY = 'state';
   const LEGACY_STATE_PREFIX = 'LIBRA_STORY_LEDGER_X_V1::';
   const LEDGER_LIMITS = Object.freeze({ conflicts: 32, consequences: 48, payoffs: 48, sceneDeltas: 24, themes: 16 });
@@ -4419,6 +4442,176 @@ details.sa-more[open] summary::before{content:"▾ "}
         const activeSceneTimeMatch = /\[ACTIVE SCENE\]\s*\r?\n\[T\d+\s*·\s*(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}|\d{1,2}:\d{2})\s*@/i.exec(String(turnContext?.memory?.dynamicBlock || ''));
         const curLoc = textOf(turnContext?.lastSceneHead?.loc || turnContext?.continuityState?.narrative?.sceneLoc || activeSceneLocMatch?.[1] || turnContext?.location || '');
         const curTime = textOf(turnContext?.lastSceneHead?.time || turnContext?.continuityState?.narrative?.sceneTime || activeSceneTimeMatch?.[1] || '');
+        if (turnContext?.directiveCompiler === true) {
+          const { makeDirective, makeFact } = LibraLink.utils.directives;
+          const directives = [];
+          const facts = [];
+          const contChars = ensureArray(turnContext?.continuityState?.characters)
+            .map(c => textOf(c?.name || ''))
+            .filter(n => n.length >= 2)
+            .sort((a, b) => b.length - a.length);
+          const inferBeatActor = (beatText = '') => {
+            const bt = textOf(beatText);
+            if (!bt || !contChars.length) return '';
+            const matched = contChars.filter(nm => bt.includes(nm));
+            return matched.length === 1 ? matched[0] : '';
+          };
+          const storyLang = ['ko', 'ja', 'en'].includes(turnContext?.storyLang) ? turnContext.storyLang : 'ko';
+
+          if (dirActive) {
+            ensureArray(safeDirector.continuityLocks).slice(0, 2).forEach((lock, idx) => {
+              const txt = compactText(lock, 150);
+              if (txt) {
+                directives.push(makeDirective({
+                  kind: 'hard',
+                  priority: 85,
+                  bypassCooldown: true,
+                  conflictGroup: `sa:lock:${idx}`,
+                  directiveKey: `sa:lock:${idx}`,
+                  text: txt,
+                  source: PLUGIN_ID,
+                }));
+              }
+            });
+            const dirBeats = uniqueTexts([
+              safeDirector.sceneMandate,
+              ...ensureArray(safeDirector.requiredOutcomes),
+              ...ensureArray(safeDirector.emphasis),
+            ], 2);
+            dirBeats.forEach((rawBeat, idx) => {
+              const beat = compactText(rawBeat, 150);
+              if (!beat) return;
+              directives.push(makeDirective({
+                kind: 'gravity',
+                priority: idx === 0 ? 74 : 61,
+                code: 'story.beat',
+                actor: inferBeatActor(beat),
+                directiveKey: `sa:dir:${dirTurn}:${idx}`,
+                params: { beat },
+                text: beat,
+                source: PLUGIN_ID,
+              }));
+            });
+          }
+
+          if (planActive) {
+            const planBeat = textOf(ensureArray(safeAuthor.nextBeats)[0] || safeAuthor.narrativeGoal || safeAuthor.primaryTension || '');
+            if (planBeat) {
+              const beat = compactText(planBeat, 150);
+              directives.push(makeDirective({
+                kind: 'gravity',
+                priority: 72,
+                code: 'story.beat',
+                actor: inferBeatActor(beat),
+                directiveKey: `sa:plan:${planTurn}`,
+                params: { beat },
+                text: beat,
+                source: PLUGIN_ID,
+              }));
+            }
+            if (safeAuthor.currentArc) {
+              const arc = compactText(safeAuthor.currentArc, 140);
+              facts.push(makeFact({
+                key: 'story:arc',
+                category: 'story',
+                priority: 64,
+                text: storyLang === 'ja' ? `現在アーク: ${arc}` : (storyLang === 'en' ? `Current arc: ${arc}` : `현재 서사 아크: ${arc}`),
+              }));
+            }
+            ensureArray(safeAuthor.doNotResolveYet).slice(0, 2).forEach((item, idx) => {
+              const txt = compactText(item, 130);
+              if (txt) {
+                facts.push(makeFact({
+                  key: `story:hold:${idx}`,
+                  category: 'story',
+                  priority: 61,
+                  text: storyLang === 'ja' ? `未解決維持: ${txt}` : (storyLang === 'en' ? `Hold open: ${txt}` : `보류 떡밥: ${txt}`),
+                }));
+              }
+            });
+            ensureArray(safeAuthor.payoffCandidates).slice(0, 2).forEach((item, idx) => {
+              const txt = compactText(item, 130);
+              if (txt) {
+                facts.push(makeFact({
+                  key: `story:payoff:${idx}`,
+                  category: 'story',
+                  priority: 59,
+                  text: storyLang === 'ja' ? `回収候補: ${txt}` : (storyLang === 'en' ? `Payoff candidate: ${txt}` : `회수 후보: ${txt}`),
+                }));
+              }
+            });
+          }
+
+          if (cfg.ledgerEnabled !== false) {
+            const groups = buildGuidanceItems(st.ledger, cfg);
+            const excludeSet = new Set();
+            if (planActive) {
+              for (const x of [safeAuthor.currentArc, safeAuthor.narrativeGoal, safeAuthor.primaryTension, ...ensureArray(safeAuthor.activeTensions), ...ensureArray(safeAuthor.doNotResolveYet), ...ensureArray(safeAuthor.payoffCandidates), ...ensureArray(safeAuthor.nextBeats)]) {
+                const nk = normLedgerDupKey(x);
+                if (nk) excludeSet.add(nk);
+              }
+            }
+            if (dirActive) {
+              for (const x of [safeDirector.sceneMandate, ...ensureArray(safeDirector.requiredOutcomes), ...ensureArray(safeDirector.continuityLocks), ...ensureArray(safeDirector.emphasis)]) {
+                const nk = normLedgerDupKey(x);
+                if (nk) excludeSet.add(nk);
+              }
+            }
+            const headText = typeof turnContext?.lastSceneHead === 'string' ? turnContext.lastSceneHead : textOf(turnContext?.lastSceneHead?.s || '');
+            if (headText) excludeSet.add(normLedgerDupKey(headText));
+
+            let ledgerFactCount = 0;
+            for (const item of ensureArray(groups.unresolvedTensions)) {
+              if (ledgerFactCount >= 4) break;
+              const lbl = compactText(item?.label || '', 140);
+              if (!lbl || isExcludedLedgerText(lbl, excludeSet)) continue;
+              facts.push(makeFact({ key: `ledger:tension:${ledgerFactCount}`, category: 'story', priority: 57, text: storyLang === 'ja' ? `未解決葛藤: ${lbl}` : (storyLang === 'en' ? `Unresolved tension: ${lbl}` : `미해결 갈등: ${lbl}`) }));
+              ledgerFactCount += 1;
+            }
+            for (const item of ensureArray(groups.pendingConsequences)) {
+              if (ledgerFactCount >= 4) break;
+              const body = compactText(textOf(item?.decision || item?.immediateResult || ''), 140);
+              if (!body || hasBrokenLedgerFragment(body) || isExcludedLedgerText(body, excludeSet)) continue;
+              facts.push(makeFact({ key: `ledger:conseq:${ledgerFactCount}`, category: 'story', priority: 56, text: storyLang === 'ja' ? `保留結果: ${body}` : (storyLang === 'en' ? `Pending consequence: ${body}` : `보류 후폭풍: ${body}`) }));
+              ledgerFactCount += 1;
+            }
+            for (const item of ensureArray(groups.openPayoffs)) {
+              if (ledgerFactCount >= 4) break;
+              const lbl = compactText(item?.label || '', 140);
+              if (!lbl || isExcludedLedgerText(lbl, excludeSet)) continue;
+              facts.push(makeFact({ key: `ledger:payoff:${ledgerFactCount}`, category: 'story', priority: 55, text: storyLang === 'ja' ? `未回収伏線: ${lbl}` : (storyLang === 'en' ? `Open payoff: ${lbl}` : `미회수 떡밥: ${lbl}`) }));
+              ledgerFactCount += 1;
+            }
+          }
+
+          if (dirActive && cfg.factSheetEnabled === true) {
+            const cont = turnContext?.continuityState || null;
+            if (cont && Array.isArray(cont.characters) && cont.characters.length) {
+              const factRes = buildDirectorFactSheet(cont, { recentText: turnContext?.userText || '' });
+              if (factRes.text) {
+                const factBudget = totalBudget > 0 ? Math.min(2400, Math.max(300, Math.floor(totalBudget * 0.4))) : DIRECTOR_SHEET_MAX;
+                const clipped = factRes.text.length > factBudget;
+                out.push({ id: `${PLUGIN_ID}:factSheet`, tier: 'live', label: 'storyDirectorFactSheet', priority: 'optional', relevance: 0.75, weightBoost: 0.04, clipped, text: clipped ? factRes.text.slice(0, factBudget) : factRes.text });
+              }
+            }
+          }
+
+          if (directives.length || facts.length) {
+            out.push({
+              id: `${PLUGIN_ID}:live`,
+              tier: 'live',
+              label: 'storyAuthorLive',
+              priority: 'required',
+              relevance: 0.84,
+              weightBoost: 0.06,
+              text: '',
+              directives,
+              facts,
+            });
+          }
+          return out;
+        }
+
         if (planActive) {
           const planRes = formatPlanForPromptInfo(safeAuthor, cfg, turnContext?.userText, planBudget, { planTurn, curTurn, planLoc: safeAuthor.planLoc || '', curLoc, curTime });
           if (planRes.text) {

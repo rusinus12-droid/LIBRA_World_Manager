@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.8.0
+//@version 4.9.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.8.0';
+    const LIBRA_CORE_VERSION = '4.9.0';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
     const LIBRA_RAW_BASE = `https://raw.githubusercontent.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}/${LIBRA_REPO.branch}/`;
@@ -1840,6 +1840,8 @@
         extensions: {
             promptBudgetTokens: CORE_LIMITS.extensionPromptBudgetTokens,
             hookTimeoutMs: CORE_LIMITS.hookTimeoutMs,
+            directiveCompilerEnabled: true,
+            directiveLang: 'auto',
             disabled: {},
             customIpcAllow: [],
             customRegistries: []
@@ -1964,6 +1966,8 @@
             extensions: {
                 promptBudgetTokens: clampNumber(extensions.promptBudgetTokens, 0, 100000, base.extensions.promptBudgetTokens),
                 hookTimeoutMs: clampNumber(extensions.hookTimeoutMs, 200, 15000, base.extensions.hookTimeoutMs),
+                directiveCompilerEnabled: extensions.directiveCompilerEnabled !== false,
+                directiveLang: ['auto', 'ko', 'ja', 'en'].includes(String(extensions.directiveLang || '').trim()) ? String(extensions.directiveLang).trim() : base.extensions.directiveLang,
                 disabled: (extensions.disabled && typeof extensions.disabled === 'object' && !Array.isArray(extensions.disabled))
                     ? Object.fromEntries(Object.entries(extensions.disabled).filter(([, v]) => v === true))
                     : {},
@@ -15688,10 +15692,50 @@
         };
 
         // ── Prompt contributions (parallel, time-boxed, capability-checked) ──
+        const normalizeDirectiveSignal = (extId, raw, fallbackSource = '') => {
+            if (!raw || typeof raw !== 'object') return null;
+            const code = String(raw.code || '').trim();
+            const text = String(raw.text || '').trim();
+            if (!code && !text) return null;
+            const kind = ['hard', 'gravity', 'style'].includes(raw.kind) ? raw.kind : 'gravity';
+            return {
+                extensionId: extId,
+                kind,
+                priority: Number.isFinite(Number(raw.priority)) ? Number(raw.priority) : (kind === 'hard' ? 80 : (kind === 'style' ? 50 : 60)),
+                conflictGroup: String(raw.conflictGroup || '').trim(),
+                directiveKey: String(raw.directiveKey || code || '').trim(),
+                actor: String(raw.actor || '').trim(),
+                actorStatus: ['gone', 'asleep'].includes(String(raw.actorStatus || '')) ? String(raw.actorStatus) : '',
+                code,
+                params: (raw.params && typeof raw.params === 'object' && !Array.isArray(raw.params)) ? raw.params : null,
+                text,
+                bypassCooldown: Boolean(raw.bypassCooldown) || kind === 'hard',
+                allowWhenInactive: Boolean(raw.allowWhenInactive),
+                source: String(raw.source || fallbackSource || extId).trim()
+            };
+        };
+        const normalizeFactSignal = (extId, raw) => {
+            if (!raw || typeof raw !== 'object') return null;
+            const text = String(raw.text || '').trim();
+            if (!text) return null;
+            return {
+                extensionId: extId,
+                key: String(raw.key || '').trim(),
+                category: String(raw.category || 'scene').trim(),
+                priority: Number.isFinite(Number(raw.priority)) ? Number(raw.priority) : 50,
+                text
+            };
+        };
         const normalizeContribution = (rec, item, idx) => {
             if (!item) return null;
             const text = String(typeof item === 'string' ? item : (item.text || '')).trim();
-            if (!text) return null;
+            const directives = Array.isArray(item?.directives)
+                ? item.directives.map(d => normalizeDirectiveSignal(rec.manifest.id, d, item?.source)).filter(Boolean)
+                : [];
+            const facts = Array.isArray(item?.facts)
+                ? item.facts.map(f => normalizeFactSignal(rec.manifest.id, f)).filter(Boolean)
+                : [];
+            if (!text && !directives.length && !facts.length) return null;
             const capSet = new Set(rec.manifest.capabilities);
             const tier = item?.tier === 'archive' ? 'archive' : 'live';
             if (tier === 'archive' && !capSet.has('prompt:archive')) throw new LIBRAError(`Capability denied for ${rec.manifest.id}: prompt:archive`, 'CAPABILITY_DENIED');
@@ -15706,7 +15750,9 @@
                 weightBoost: Number.isFinite(Number(item.weightBoost)) ? Number(item.weightBoost) : 0,
                 clipped: Boolean(item?.clipped),
                 tier,
-                text
+                text,
+                directives,
+                facts
             };
         };
         const extBudgetWeight = (extId) => EXT_BUDGET_WEIGHTS[String(extId || '').trim()] || 1.0;
@@ -15901,8 +15947,9 @@
                     const rawOut = await invokeHook(rec, 'contributePrompt', ctx);
                     const items = Array.isArray(rawOut) ? rawOut : (rawOut ? [rawOut] : []);
                     const out = items.map((item, idx) => normalizeContribution(rec, item, idx)).filter(Boolean);
-                    const usedChars = out.reduce((n, s) => n + s.text.length, 0);
-                    const usedTokens = out.reduce((n, s) => n + estimateExtTokens(s.text), 0);
+                    const signalTextLen = (s) => (s.directives || []).reduce((k, d) => k + String(d.text || d.code || '').length, 0) + (s.facts || []).reduce((k, f) => k + String(f.text || '').length, 0);
+                    const usedChars = out.reduce((n, s) => n + s.text.length + signalTextLen(s), 0);
+                    const usedTokens = out.reduce((n, s) => n + (s.text ? estimateExtTokens(s.text) : 0) + (signalTextLen(s) ? Math.ceil(signalTextLen(s) / 2.5) : 0), 0);
                     const tokensPerChar = usedChars > 0
                         ? Math.max(0.25, Math.min(1.6, usedTokens / usedChars))
                         : (1 / EXT_BUDGET_CHARS_PER_TOKEN);
@@ -17310,19 +17357,19 @@
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.9.0', requiresCore: '4.0.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.10.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.5.0', requiresCore: '4.0.0',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.6.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', tier: 'core', recommended: true,
                 description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.5.0', requiresCore: '4.0.0',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.6.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
@@ -17334,13 +17381,13 @@
                 capabilities: ['ui:slot']
             },
             {
-                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.3.2', requiresCore: '4.0.0',
+                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.4.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_ooc_assistant.js', icon: '💬', category: 'utility', status: 'stable', recommended: false,
                 description: '본 채팅에 남기지 않고 OOC로 묻고 답합니다. @기억으로 장기기억을 찾아보고, 체크한 OOC 대화와 OOC 고정 지침을 다음 응답부터 AI에게 함께 보냅니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.4.0', requiresCore: '4.0.0',
+                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.5.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
                 description: 'AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 과도한 말줄임표(.....), 새어 나온 비밀 표시, 첫머리의 대사 되풀이, 영어 괄호 병기를 고치고, 한국어 출력 중 뜬금없는 영어 섞임과 반복·번역투를 막도록 AI에게 알립니다.',
                 capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
@@ -17968,9 +18015,17 @@
         const mustUsedByExt = new Map();
         let used = 0;
         for (const item of ranked) {
-            const norm = item.text.replace(/\s+/g, ' ').trim();
+            const hasStructured = Boolean((item.directives && item.directives.length) || (item.facts && item.facts.length));
+            const structuredBlob = hasStructured
+                ? [...(item.directives || []).map(d => d.text || d.code || ''), ...(item.facts || []).map(f => f.text || '')].filter(Boolean).join(' ')
+                : '';
+            const norm = item.text
+                ? item.text.replace(/\s+/g, ' ').trim()
+                : `structured:${item.extensionId}:${item.key}:${structuredBlob.replace(/\s+/g, ' ').trim()}`;
             if (seenText.has(norm)) { skipped.push({ ext: String(item.extensionId || ''), key: item.key, label: String(item.label || item.key || ''), tier: item.tier || 'live', reason: 'duplicate' }); continue; }
-            const cost = estimatePromptTokens(item.text);
+            const cost = item.text
+                ? estimatePromptTokens(item.text) + (structuredBlob ? Math.max(1, estimatePromptTokens(structuredBlob)) : 0)
+                : Math.max(1, estimatePromptTokens(structuredBlob));
             if (item.mustInclude) {
                 const extId = String(item.extensionId || item.key || '');
                 const extUsed = mustUsedByExt.get(extId) || 0;
@@ -17980,7 +18035,7 @@
                     selected.push(item);
                     used += cost;
                     mustUsedByExt.set(extId, extUsed + cost);
-                } else if (allowTokens >= 60) {
+                } else if (item.text && allowTokens >= 60) {
                     const suffix = '\n…[예산 상한으로 생략됨]';
                     let maxChars = Math.max(80, Math.floor(allowTokens * 3) - suffix.length);
                     let trimmedText = `${item.text.slice(0, maxChars).trimEnd()}${suffix}`;
@@ -19939,8 +19994,502 @@
         classifyRequest
     } = PromptCacheGuard;
 
+    // ══════════════════════════════════════════════════════════════
+    // [DIRECTIVES] TurnDirectiveCompiler — centralized boundary & gravity compiler
+    // Losslessly preserves memory/fact blocks while compiling constraints,
+    // pressure cues, and style cautions into one conflict-resolved block in story language.
+    // ══════════════════════════════════════════════════════════════
+    const TurnDirectiveCompiler = (() => {
+        const MAX_SCOPES = 64;
+        const MAX_HISTORY_TURNS = 6;
+        const langCache = new Map();
+        const historyByScope = new Map();
+        let lastReport = null;
+
+        const normStr = (v) => String(v ?? '').trim();
+        const normKey = (v) => normStr(v).replace(/\([^)]*\)/g, '').replace(/\s+/g, '').toLowerCase();
+        const touchLru = (map, key, val) => {
+            if (!key) return;
+            if (map.has(key)) map.delete(key);
+            map.set(key, val);
+            while (map.size > MAX_SCOPES) map.delete(map.keys().next().value);
+        };
+        const koJosa = (word, withBatchim, withoutBatchim) => {
+            const s = String(word || '').trim();
+            if (!s) return withBatchim;
+            const code = s.charCodeAt(s.length - 1);
+            if (code >= 0xAC00 && code <= 0xD7A3) return (code - 0xAC00) % 28 !== 0 ? withBatchim : withoutBatchim;
+            return withBatchim;
+        };
+
+        const countScripts = (raw = '') => {
+            const cleaned = String(raw || '')
+                .replace(/\{\{[^}]*\}\}/g, ' ')
+                .replace(/\[[^\]]{1,24}\]/g, ' ')
+                .replace(/<[^>]{1,60}>/g, ' ');
+            const ko = (cleaned.match(/[\uAC00-\uD7A3]/g) || []).length;
+            const ja = (cleaned.match(/[\u3040-\u30FF]/g) || []).length;
+            const en = (cleaned.match(/[A-Za-z]/g) || []).length;
+            return { ko, ja, en };
+        };
+
+        const detectStoryLang = (texts = [], opts = {}) => {
+            const override = normStr(opts?.override);
+            if (override === 'ko' || override === 'ja' || override === 'en') return override;
+            const scopeId = normStr(opts?.scopeId);
+            const cached = scopeId ? langCache.get(scopeId) : '';
+            const fallback = ['ko', 'ja', 'en'].includes(opts?.prevLang) ? opts.prevLang : (cached || 'ko');
+
+            let ko = 0, ja = 0, en = 0;
+            const addCounts = (str, w = 1) => {
+                if (!str) return;
+                const c = countScripts(str);
+                ko += c.ko * w;
+                ja += c.ja * w;
+                en += c.en * w;
+            };
+            if (Array.isArray(texts)) {
+                for (const t of texts) addCounts(t, 1);
+            } else if (typeof texts === 'string') {
+                addCounts(texts, 1);
+            }
+            if (Array.isArray(opts?.historyTexts)) {
+                for (const t of opts.historyTexts.slice(-4)) addCounts(t, 1);
+            }
+            if (opts?.currentText) addCounts(opts.currentText, 0.6);
+
+            const total = ko + ja + en;
+            if (total < 10) return fallback;
+
+            let detected = fallback;
+            if (ko >= 4 && ko >= ja * 1.5) detected = 'ko';
+            else if (ja >= 4) detected = 'ja';
+            else if (en >= 8 && ko < 2 && ja < 2) detected = 'en';
+
+            if (scopeId && opts?.readOnly !== true) {
+                touchLru(langCache, scopeId, detected);
+            }
+            return detected;
+        };
+
+        const I18N = Object.freeze({
+            ko: {
+                header: '[이번 턴 실행 지시]',
+                autonomy: '아래는 장면의 경계와 압력이며, 대사·묘사·전개는 직전 유저 입력과 문맥에 따라 자유롭게 창작할 것.',
+                sections: {
+                    hard: '■ 절대 제약 (위반 금지)',
+                    gravity: '■ 장면 압력 (이번 턴 반영)',
+                    style: '■ 문체 · 반복 주의'
+                },
+                factsHeader: '[현재 장면 사실]',
+                codes: {
+                    'core.gone': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} 현재 ${p.state || '부재'} 상태이므로 현장에 직접 등장시키지 말 것(회상·언급만 허용).`,
+                    'core.locked': (p) => `확정 사실(${p.subject}): "${p.value}" — 임의로 바꾸지 말 것.`,
+                    'core.inferred': (p) => `[추정·단정 금지] ${p.subject}: ${p.value}`,
+                    'core.past': (p) => `${p.subject}(${p.value})${koJosa(p.subject, '은', '는')} 과거 사실이므로 현재 상태처럼 쓰지 말 것.`,
+                    'entity.asleep': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} 현재 수면 중이므로 깨어나기 전까지 능동적인 행동이나 대화를 진행하지 말 것.`,
+                    'entity.speech': (p) => `${p.actor}의 유저 호칭·말투는 ${p.style || '설정된 어조'}를 유지할 것.`,
+                    'entity.wardrobe': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} 현재 ${p.items}${koJosa(p.items, '을', '를')} 착용하고 있지 않으므로 입은 것처럼 묘사하지 말 것.`,
+                    'entity.mixed_heart': (p) => `${p.actor}의 내면은 ${p.clash || '엇갈리는 감정'} 상태이며 표면 태도는 ${p.mask || '감정 절제'} 쪽으로 기운다(구체적 표현은 문맥에 위임).`,
+                    'entity.guide': (p) => `${p.actor ? p.actor + ' 장면 단서: ' : ''}${p.hint || ''}`,
+                    'entity.routine': (p) => `${p.actor}에게는 ${p.habit || '익숙한 일과'} 습관이 자연스럽게 배어 있다.`,
+                    'entity.arc': (p) => `${p.actor}의 변화 방향(${p.stage || '진행 중'}): ${p.note || ''}`,
+                    'entity.status': (p) => `${p.actor}에게 ${p.label || '일시적 상태 이상'} 상태가 남아 있어 컨디션과 반응에 영향을 준다.`,
+                    'entity.rel_attitude': (p) => `${p.actor}의 기본 태도: ${p.stance} (구체적 대사·행동은 문맥에 맡길 것).`,
+                    'world.ripple': (p) => `직전 사건의 여파(${p.label || p.summary || ''})가 장면 분위기나 물리 환경에 남아 있다.`,
+                    'world.clock': (p) => `임박한 기한("${p.label || ''}")으로 인한 시간 압박이 장면에 흐른다.`,
+                    'world.rule': (p) => `세계 규칙 제약: ${p.rule || ''}`,
+                    'story.beat': (p) => `서사 방향: ${p.beat || ''}`,
+                    'guard.contradiction': (p) => p.text || `연속성 모순 주의: ${p.detail || ''}`,
+                    'guard.style': (p) => p.text || `문체 주의: ${p.detail || ''}`,
+                    'ooc.directive': (p) => `유저와의 합의 지침: ${p.text || ''}`
+                }
+            },
+            ja: {
+                header: '[今ターンの実行指示]',
+                autonomy: '以下は場面の境界と圧力です。セリフ・描写・展開は直前のユーザー入力と文脈に沿って自由に創作してください。',
+                sections: {
+                    hard: '■ 絶対制約（違反禁止）',
+                    gravity: '■ 場面の圧力（今ターン反映）',
+                    style: '■ 文体・反復注意'
+                },
+                factsHeader: '[現在場面の事実]',
+                codes: {
+                    'core.gone': (p) => `${p.actor}は現在${p.state || '不在'}状態のため、その場に直接登場させないこと（回想・言及のみ可）。`,
+                    'core.locked': (p) => `確定事実（${p.subject}）: 「${p.value}」— 勝手に改変しないこと。`,
+                    'core.inferred': (p) => `[推測・断定禁止] ${p.subject}: ${p.value}`,
+                    'core.past': (p) => `${p.subject}（${p.value}）は過去の事実のため、現在の状態として描かないこと。`,
+                    'entity.asleep': (p) => `${p.actor}は現在眠っているため、目を覚ますまで能動的な行動や会話をさせないこと。`,
+                    'entity.speech': (p) => `${p.actor}の話し方・敬称は${p.style || '設定された口調'}を維持すること。`,
+                    'entity.wardrobe': (p) => `${p.actor}は現在${p.items}を身に着けていないため、着用しているかのように描かないこと。`,
+                    'entity.mixed_heart': (p) => `${p.actor}の内面には${p.clash || '揺れる感情'}があり、表面上は${p.mask || '感情を抑える態度'}に傾いている（表現は文脈に委ねる）。`,
+                    'entity.guide': (p) => `${p.actor ? p.actor + 'の描写手がかり: ' : ''}${p.hint || ''}`,
+                    'entity.routine': (p) => `${p.actor}には${p.habit || '普段の習慣'}が自然ににじみ出る。`,
+                    'entity.arc': (p) => `${p.actor}の変化の方向（${p.stage || '進行中'}）: ${p.note || ''}`,
+                    'entity.status': (p) => `${p.actor}は${p.label || '一時的な状態異常'}が続いており、反応に影響する。`,
+                    'entity.rel_attitude': (p) => `${p.actor}の基本態度: ${p.stance}（具体的な台詞・行動は文脈に委ねる）。`,
+                    'world.ripple': (p) => `直前の出来事の余波（${p.label || p.summary || ''}）が場面や環境に残っている。`,
+                    'world.clock': (p) => `迫る期限（「${p.label || ''}」）による時間の切迫感がある。`,
+                    'world.rule': (p) => `世界ルールの制約: ${p.rule || ''}`,
+                    'story.beat': (p) => `物語の流れ: ${p.beat || ''}`,
+                    'guard.contradiction': (p) => p.text || `連続性の矛盾注意: ${p.detail || ''}`,
+                    'guard.style': (p) => p.text || `文体注意: ${p.detail || ''}`,
+                    'ooc.directive': (p) => `ユーザーとの合意指針: ${p.text || ''}`
+                }
+            },
+            en: {
+                header: '[Turn Execution Directives]',
+                autonomy: 'These are scene boundaries and dramatic gravity only; create dialogue, prose, and pacing freely in response to the user\'s latest input.',
+                sections: {
+                    hard: '■ Hard Boundaries (Must Not Violate)',
+                    gravity: '■ Scene Gravity (Active This Turn)',
+                    style: '■ Style & Repetition Cautions'
+                },
+                factsHeader: '[Current Scene Facts]',
+                codes: {
+                    'core.gone': (p) => `${p.actor} is currently ${p.state || 'absent/gone'}; do not bring them onto the scene directly (memories or mentions only).`,
+                    'core.locked': (p) => `Locked fact (${p.subject}): "${p.value}" — do not alter or contradict.`,
+                    'core.inferred': (p) => `[Inferred · do not state as certain] ${p.subject}: ${p.value}`,
+                    'core.past': (p) => `${p.subject} (${p.value}) is a past state; do not depict it as active in the present.`,
+                    'entity.asleep': (p) => `${p.actor} is currently asleep; do not depict them acting or speaking until visibly woken.`,
+                    'entity.speech': (p) => `Keep ${p.actor}'s speech register consistent (${p.style || 'established register'}).`,
+                    'entity.wardrobe': (p) => `${p.actor} is currently not wearing ${p.items}; do not describe them wearing it.`,
+                    'entity.mixed_heart': (p) => `${p.actor} holds conflicted feelings (${p.clash || 'mixed feelings'}) while leaning toward a composed outer stance (${p.mask || 'guarded'}) — express organically.`,
+                    'entity.guide': (p) => `${p.actor ? p.actor + ' cue: ' : ''}${p.hint || ''}`,
+                    'entity.routine': (p) => `${p.actor}'s ingrained routine (${p.habit || 'habit'}) subtly shows.`,
+                    'entity.arc': (p) => `${p.actor}'s arc shift (${p.stage || 'developing'}): ${p.note || ''}`,
+                    'entity.status': (p) => `${p.actor} still carries ${p.label || 'a temporary status condition'} affecting demeanor and stamina.`,
+                    'entity.rel_attitude': (p) => `${p.actor}'s baseline stance: ${p.stance} (express organically in context).`,
+                    'world.ripple': (p) => `Aftershock from recent events (${p.label || p.summary || ''}) remains tangible in the environment.`,
+                    'world.clock': (p) => `Approaching deadline ("${p.label || ''}") adds quiet urgency to the scene.`,
+                    'world.rule': (p) => `World rule constraint: ${p.rule || ''}`,
+                    'story.beat': (p) => `Narrative trajectory: ${p.beat || ''}`,
+                    'guard.contradiction': (p) => p.text || `Continuity caution: ${p.detail || ''}`,
+                    'guard.style': (p) => p.text || `Style caution: ${p.detail || ''}`,
+                    'ooc.directive': (p) => `Agreed OOC instruction: ${p.text || ''}`
+                }
+            }
+        });
+
+        const renderCode = (code, params = null, lang = 'ko') => {
+            const pack = I18N[lang] || I18N.ko;
+            const fn = pack.codes[code] || I18N.ko.codes[code];
+            if (!fn) return '';
+            try { return normStr(fn(params || {})); } catch (_) { return ''; }
+        };
+
+        const renderSignalText = (sig, lang = 'ko') => {
+            if (!sig) return '';
+            if (sig.code && (!sig.text || sig.params)) {
+                const rendered = renderCode(sig.code, sig.params || { text: sig.text }, lang);
+                if (rendered) return rendered;
+            }
+            return normStr(sig.text);
+        };
+
+        const extractCoreSignals = (continuityState, opts = {}) => {
+            const directives = [];
+            const facts = [];
+            if (!continuityState || continuityState.status === 'empty') return { directives, facts };
+            const lang = ['ko', 'ja', 'en'].includes(opts?.lang) ? opts.lang : 'ko';
+            const chars = Array.isArray(continuityState.characters) ? continuityState.characters : [];
+            let lockedCount = 0;
+            let inferredCount = 0;
+
+            for (const c of chars) {
+                const name = normStr(c?.name);
+                if (!name) continue;
+                const state = c?.state && typeof c.state === 'object' ? c.state : {};
+                const ev = c?.fieldEvidence && typeof c.fieldEvidence === 'object' ? c.fieldEvidence : {};
+                let emittedGone = false;
+                for (const [field, val] of Object.entries(state)) {
+                    const tier = String(ev?.[field]?.tier || 'observed');
+                    const valStr = normStr(val);
+                    if (!valStr) continue;
+                    if (!emittedGone && tier !== 'past' && LibraDbMemoryEngine.trust?.isGoneState?.(valStr)) {
+                        emittedGone = true;
+                        const aKey = normKey(name);
+                        directives.push({
+                            extensionId: 'core.memory',
+                            kind: 'hard',
+                            priority: 95,
+                            conflictGroup: `actor:${aKey}:gone`,
+                            directiveKey: `core:gone:${aKey}`,
+                            actor: name,
+                            actorStatus: 'gone',
+                            code: 'core.gone',
+                            params: { actor: name, state: valStr },
+                            text: '',
+                            bypassCooldown: true,
+                            allowWhenInactive: true,
+                            source: 'core'
+                        });
+                    } else if (tier === 'locked' && lockedCount < 2) {
+                        lockedCount += 1;
+                        const aKey = normKey(name);
+                        const fKey = normKey(field);
+                        directives.push({
+                            extensionId: 'core.memory',
+                            kind: 'hard',
+                            priority: 92,
+                            conflictGroup: `locked:${aKey}:${fKey}`,
+                            directiveKey: `core:locked:${aKey}:${fKey}`,
+                            actor: name,
+                            actorStatus: '',
+                            code: 'core.locked',
+                            params: { subject: `${name}.${field}`, value: valStr },
+                            text: '',
+                            bypassCooldown: true,
+                            allowWhenInactive: true,
+                            source: 'core'
+                        });
+                    } else if (tier === 'inferred' && inferredCount < 2) {
+                        inferredCount += 1;
+                        const aKey = normKey(name);
+                        const fKey = normKey(field);
+                        const text = renderCode('core.inferred', { subject: `${name}.${field}`, value: valStr }, lang);
+                        if (text) {
+                            facts.push({
+                                extensionId: 'core.memory',
+                                key: `inferred:${aKey}:${fKey}`,
+                                category: 'inferred',
+                                priority: 55,
+                                text
+                            });
+                        }
+                    }
+                }
+            }
+            return { directives, facts };
+        };
+
+        const KIND_RANK = { hard: 0, gravity: 1, style: 2 };
+        const SOURCE_RANK = (extId = '', src = '') => {
+            const s = `${extId} ${src}`.toLowerCase();
+            if (s.includes('ooc')) return 0;
+            if (s.includes('core')) return 1;
+            if (s.includes('guard') || s.includes('output')) return 2;
+            if (s.includes('entity')) return 3;
+            if (s.includes('world')) return 4;
+            if (s.includes('story')) return 5;
+            return 6;
+        };
+
+        const compile = ({
+            scopeId = '',
+            turn = 0,
+            lang = 'ko',
+            coreSignals = null,
+            extensionItems = [],
+            readOnly = false,
+            caps = {}
+        } = {}) => {
+            const resolvedLang = ['ko', 'ja', 'en'].includes(lang) ? lang : 'ko';
+            const i18n = I18N[resolvedLang] || I18N.ko;
+            const capHard = Math.max(0, Math.min(10, Number.isFinite(Number(caps.hard)) ? Number(caps.hard) : 5));
+            const capGravity = Math.max(0, Math.min(8, Number.isFinite(Number(caps.gravity)) ? Number(caps.gravity) : 4));
+            const capStyle = Math.max(0, Math.min(6, Number.isFinite(Number(caps.style)) ? Number(caps.style) : 3));
+            const capFacts = Math.max(0, Math.min(16, Number.isFinite(Number(caps.facts)) ? Number(caps.facts) : 8));
+
+            const rawDirectives = [];
+            const rawFacts = [];
+            if (Array.isArray(coreSignals?.directives)) rawDirectives.push(...coreSignals.directives);
+            if (Array.isArray(coreSignals?.facts)) rawFacts.push(...coreSignals.facts);
+            for (const item of (Array.isArray(extensionItems) ? extensionItems : [])) {
+                if (Array.isArray(item?.directives)) rawDirectives.push(...item.directives);
+                if (Array.isArray(item?.facts)) rawFacts.push(...item.facts);
+            }
+
+            const renderedDirectives = rawDirectives
+                .map((d) => {
+                    const text = renderSignalText(d, resolvedLang);
+                    if (!text) return null;
+                    return {
+                        ...d,
+                        text,
+                        _normText: text.replace(/\s+/g, ' ').trim().toLowerCase(),
+                        _normGroup: d.conflictGroup ? normKey(d.conflictGroup) : '',
+                        _normActor: d.actor ? normKey(d.actor) : ''
+                    };
+                })
+                .filter(Boolean);
+
+            renderedDirectives.sort((a, b) => {
+                if (Number(b.priority || 0) !== Number(a.priority || 0)) return Number(b.priority || 0) - Number(a.priority || 0);
+                const ka = KIND_RANK[a.kind] ?? 1;
+                const kb = KIND_RANK[b.kind] ?? 1;
+                if (ka !== kb) return ka - kb;
+                return SOURCE_RANK(a.extensionId, a.source) - SOURCE_RANK(b.extensionId, b.source);
+            });
+
+            // A) Merge duplicate conflictGroups & identical texts
+            const merged = [];
+            const seenGroups = new Map();
+            const seenTexts = new Set();
+            const afterMerge = [];
+            for (const d of renderedDirectives) {
+                if (d._normGroup && seenGroups.has(d._normGroup)) {
+                    merged.push({ key: d.directiveKey || d.code || d.extensionId, source: d.extensionId, reason: 'conflict_group', keptBy: seenGroups.get(d._normGroup).extensionId, conflictGroup: d.conflictGroup });
+                    continue;
+                }
+                if (seenTexts.has(d._normText)) {
+                    merged.push({ key: d.directiveKey || d.code || d.extensionId, source: d.extensionId, reason: 'duplicate_text' });
+                    continue;
+                }
+                if (d._normGroup) seenGroups.set(d._normGroup, d);
+                seenTexts.add(d._normText);
+                afterMerge.push(d);
+            }
+
+            // B) Actor cross-suppression (hard gone/asleep suppresses active gravity for same actor)
+            const inactiveActors = new Map();
+            for (const d of afterMerge) {
+                if (d.kind === 'hard' && d._normActor && (d.actorStatus === 'gone' || d.actorStatus === 'asleep')) {
+                    if (!inactiveActors.has(d._normActor)) inactiveActors.set(d._normActor, d.actorStatus);
+                }
+            }
+            const suppressed = [];
+            const afterActor = [];
+            for (const d of afterMerge) {
+                if (d.kind === 'gravity' && d._normActor && inactiveActors.has(d._normActor) && !d.allowWhenInactive) {
+                    suppressed.push({ key: d.directiveKey || d.code || d.extensionId, source: d.extensionId, actor: d.actor, reason: `actor_${inactiveActors.get(d._normActor)}` });
+                    continue;
+                }
+                afterActor.push(d);
+            }
+
+            // C) Anti-Staleness Cooldown (gravity & style repeated across last 2 consecutive recorded turns)
+            const sKey = normStr(scopeId);
+            const scopeHist = sKey ? (historyByScope.get(sKey) || []) : [];
+            const priorHist = scopeHist.filter(h => Number(turn || 0) <= 0 || Number(h.turn) < Number(turn)).slice(-2);
+            const cooledDown = [];
+            const afterCooldown = [];
+            for (const d of afterActor) {
+                if ((d.kind === 'gravity' || d.kind === 'style') && !d.bypassCooldown && d.directiveKey && priorHist.length >= 2) {
+                    const repeated = priorHist.every(h => h.keys.has(d.directiveKey));
+                    if (repeated) {
+                        cooledDown.push({ key: d.directiveKey, source: d.extensionId, kind: d.kind, reason: 'anti_staleness_cooldown' });
+                        continue;
+                    }
+                }
+                afterCooldown.push(d);
+            }
+
+            // D) Bucket caps & Silence Budget
+            const hardAll = afterCooldown.filter(d => d.kind === 'hard');
+            const gravityAll = afterCooldown.filter(d => d.kind === 'gravity');
+            const styleAll = afterCooldown.filter(d => d.kind === 'style');
+            const pickedHard = hardAll.slice(0, capHard);
+            const pickedGravity = gravityAll.slice(0, capGravity);
+            const pickedStyle = styleAll.slice(0, capStyle);
+            const capped = [
+                ...hardAll.slice(capHard).map(d => ({ key: d.directiveKey || d.code || d.extensionId, source: d.extensionId, kind: 'hard', reason: 'cap' })),
+                ...gravityAll.slice(capGravity).map(d => ({ key: d.directiveKey || d.code || d.extensionId, source: d.extensionId, kind: 'gravity', reason: 'cap' })),
+                ...styleAll.slice(capStyle).map(d => ({ key: d.directiveKey || d.code || d.extensionId, source: d.extensionId, kind: 'style', reason: 'cap' }))
+            ];
+
+            let directiveBlock = '';
+            if (pickedHard.length || pickedGravity.length || pickedStyle.length) {
+                const parts = [`${i18n.header}\n${i18n.autonomy}`];
+                if (pickedHard.length) parts.push(`${i18n.sections.hard}\n${pickedHard.map(d => `- ${d.text}`).join('\n')}`);
+                if (pickedGravity.length) parts.push(`${i18n.sections.gravity}\n${pickedGravity.map(d => `- ${d.text}`).join('\n')}`);
+                if (pickedStyle.length) parts.push(`${i18n.sections.style}\n${pickedStyle.map(d => `- ${d.text}`).join('\n')}`);
+                directiveBlock = parts.join('\n\n');
+            }
+
+            // E) Facts deduplication & cap
+            const dedupedFacts = [];
+            const seenFactKeys = new Set();
+            const seenFactTexts = new Set();
+            const sortedFacts = rawFacts
+                .map(f => ({ ...f, text: normStr(f?.text), _key: normKey(f?.key || '') }))
+                .filter(f => Boolean(f.text))
+                .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0));
+            for (const f of sortedFacts) {
+                const nt = f.text.replace(/\s+/g, ' ').trim().toLowerCase();
+                if (f._key && seenFactKeys.has(f._key)) continue;
+                if (seenFactTexts.has(nt)) continue;
+                if (f._key) seenFactKeys.add(f._key);
+                seenFactTexts.add(nt);
+                dedupedFacts.push(f);
+            }
+            const pickedFacts = dedupedFacts.slice(0, capFacts);
+            const factBlock = pickedFacts.length
+                ? `${i18n.factsHeader}\n${pickedFacts.map(f => `- ${f.text}`).join('\n')}`
+                : '';
+
+            // Record emitted non-hard directive keys (per turn, idempotent on reroll of same turn)
+            if (!readOnly && sKey) {
+                const emittedKeys = new Set(
+                    [...pickedGravity, ...pickedStyle]
+                        .map(d => normStr(d.directiveKey))
+                        .filter(Boolean)
+                );
+                const tNum = Number(turn || 0);
+                const list = historyByScope.has(sKey) ? historyByScope.get(sKey).slice() : [];
+                const idx = tNum > 0 ? list.findIndex(e => e.turn === tNum) : -1;
+                if (idx >= 0) list[idx] = { turn: tNum, keys: emittedKeys };
+                else list.push({ turn: tNum > 0 ? tNum : (list.length ? list[list.length - 1].turn + 1 : 1), keys: emittedKeys });
+                while (list.length > MAX_HISTORY_TURNS) list.shift();
+                touchLru(historyByScope, sKey, list);
+            }
+
+            const report = {
+                lang: resolvedLang,
+                counts: {
+                    hard: pickedHard.length,
+                    gravity: pickedGravity.length,
+                    style: pickedStyle.length,
+                    facts: pickedFacts.length
+                },
+                selected: [...pickedHard, ...pickedGravity, ...pickedStyle].map(d => ({
+                    kind: d.kind,
+                    source: d.extensionId || d.source,
+                    key: d.directiveKey || d.code || '',
+                    actor: d.actor || '',
+                    text: d.text
+                })),
+                merged,
+                suppressed,
+                cooledDown,
+                capped
+            };
+            if (!readOnly) lastReport = report;
+
+            return {
+                lang: resolvedLang,
+                directiveBlock,
+                factBlock,
+                picked: { hard: pickedHard, gravity: pickedGravity, style: pickedStyle, facts: pickedFacts },
+                trace: report
+            };
+        };
+
+        const resetHistory = (scopeId = '') => {
+            const k = normStr(scopeId);
+            if (!k) {
+                langCache.clear();
+                historyByScope.clear();
+                lastReport = null;
+            } else {
+                langCache.delete(k);
+                historyByScope.delete(k);
+            }
+        };
+
+        return Object.freeze({
+            I18N,
+            detectStoryLang,
+            renderCode,
+            extractCoreSignals,
+            compile,
+            resetHistory,
+            getLastReport: () => lastReport
+        });
+    })();
+
     const RequestPipeline = (() => {
-        const extDisplayName = (extId = '') => ExtensionKernel.get(extId)?.manifest?.name || String(extId || '');
+        const extDisplayName = (extId = '') => ExtensionKernel.get(extId)?.name || ExtensionKernel.get(extId)?.manifest?.name || String(extId || '');
 
         const buildInjectionSnapshot = ({
             scope = null,
@@ -19949,6 +20498,10 @@
             memStatic = '',
             memDynamic = '',
             inlineGuide = '',
+            factBlock = '',
+            directiveBlock = '',
+            directivesReport = null,
+            storyLang = '',
             staticBlock = '',
             liveBlock = '',
             userText = '',
@@ -19959,21 +20512,39 @@
             extra = {}
         } = {}) => {
             const selected = Array.isArray(picked?.selected) ? picked.selected : [];
-            const extSource = (item, tier) => ({
-                id: `ext:${item.extensionId}:${item.key}`,
-                source: 'extension',
-                ext: item.extensionId,
-                name: extDisplayName(item.extensionId),
-                label: item.label || item.key,
-                key: item.key,
-                tier,
-                priority: item.priority || 'conditional',
-                mustInclude: Boolean(item.mustInclude),
-                trimmed: Boolean(item.trimmed),
-                chars: item.text.length,
-                tokens: estimatePromptTokens(item.text),
-                text: item.text
-            });
+            const signalSummaryOf = (item) => {
+                const lines = [];
+                for (const f of (item?.facts || [])) {
+                    const t = String(f?.text || '').trim();
+                    if (t) lines.push(`[fact] ${t}`);
+                }
+                for (const d of (item?.directives || [])) {
+                    const t = String(d?.text || d?.params?.text || d?.params?.beat || d?.params?.label || d?.params?.rule || d?.code || '').trim();
+                    if (t) lines.push(`[${d?.kind || 'gravity'}] ${t}`);
+                }
+                return lines.join('\n');
+            };
+            const effectiveItemText = (item) => String(item?.text || '').trim() || signalSummaryOf(item);
+            const extSource = (item, tier) => {
+                const previewText = effectiveItemText(item);
+                const sigSummary = signalSummaryOf(item);
+                const totalChars = (item.text ? item.text.length : 0) + (sigSummary ? sigSummary.length : 0);
+                return {
+                    id: `ext:${item.extensionId}:${item.key}`,
+                    source: 'extension',
+                    ext: item.extensionId,
+                    name: extDisplayName(item.extensionId),
+                    label: item.label || item.key,
+                    key: item.key,
+                    tier,
+                    priority: item.priority || 'conditional',
+                    mustInclude: Boolean(item.mustInclude),
+                    trimmed: Boolean(item.trimmed),
+                    chars: totalChars,
+                    tokens: estimatePromptTokens(previewText),
+                    text: item.text || (sigSummary ? `(실행 지시 컴파일러 제출 시그널)\n${sigSummary}` : '')
+                };
+            };
             const sources = [];
             if (memStatic) {
                 sources.push({
@@ -20010,7 +20581,41 @@
                     text: memDynamic
                 });
             }
-            for (const item of selected.filter(i => i.tier !== 'archive')) sources.push(extSource(item, 'live'));
+            for (const item of selected.filter(i => i.tier !== 'archive' && (i.text || i.directives?.length || i.facts?.length))) sources.push(extSource(item, 'live'));
+            if (factBlock) {
+                sources.push({
+                    id: 'core.directives:facts',
+                    source: 'memory',
+                    ext: 'core.directives',
+                    name: '현재 장면 사실',
+                    label: 'Scene Facts',
+                    key: 'core.directives:facts',
+                    tier: 'live',
+                    priority: 'required',
+                    mustInclude: false,
+                    trimmed: false,
+                    chars: factBlock.length,
+                    tokens: estimatePromptTokens(factBlock),
+                    text: factBlock
+                });
+            }
+            if (directiveBlock) {
+                sources.push({
+                    id: 'core.directives:compiled',
+                    source: 'extension',
+                    ext: 'core.directives',
+                    name: '통합 실행 지시',
+                    label: 'Turn Directives',
+                    key: 'core.directives:compiled',
+                    tier: 'live',
+                    priority: 'required',
+                    mustInclude: false,
+                    trimmed: false,
+                    chars: directiveBlock.length,
+                    tokens: estimatePromptTokens(directiveBlock),
+                    text: directiveBlock
+                });
+            }
             if (inlineGuide) {
                 sources.push({
                     id: 'memory:inline-guide',
@@ -20038,10 +20643,12 @@
                 chatKey: scope?.chatKey || '',
                 chatLabel: scope?.label || '',
                 scopeId: scope?.rawScopeId || '',
+                storyLang: storyLang || '',
+                directivesReport: directivesReport || null,
                 userText: CompatibilityLayer.sanitizeDisplayText(userText).trim().slice(0, 2000),
                 memoryChars: memStatic.length + memDynamic.length,
                 memoryStats: recall?.stats || null,
-                extensions: selected.map(i => ({ ext: i.extensionId, name: extDisplayName(i.extensionId), label: i.label || i.key, key: i.key, tier: i.tier, chars: i.text.length, tokens: estimatePromptTokens(i.text) })),
+                extensions: selected.map(i => { const txt = effectiveItemText(i); const sc = (i.directives || []).reduce((n, d) => n + String(d.text || d.code || '').length, 0) + (i.facts || []).reduce((n, f) => n + String(f.text || '').length, 0); return { ext: i.extensionId, name: extDisplayName(i.extensionId), label: i.label || i.key, key: i.key, tier: i.tier, chars: (i.text ? i.text.length : 0) + sc, tokens: estimatePromptTokens(txt) }; }),
                 skipped: rawSkipped.map(s => ({ ...s, name: s?.ext ? extDisplayName(s.ext) : '' })),
                 trimmed: rawTrimmed.map(t => ({ ...t, name: t?.ext ? extDisplayName(t.ext) : '' })),
                 extensionTokens: Number(picked?.usedTokens || 0),
@@ -20332,6 +20939,15 @@
                     turnLag: Number(recall?.stats?.turnLag || 0)
                 } : null
             };
+            const storyLang = TurnDirectiveCompiler.detectStoryLang([], {
+                historyTexts: recentAssistantTexts,
+                currentText: turnContext.userText,
+                override: CORE_CONFIG.extensions.directiveLang,
+                scopeId: scope.rawScopeId,
+                readOnly: false
+            });
+            turnContext.storyLang = storyLang;
+            turnContext.directiveCompiler = CORE_CONFIG.extensions.directiveCompilerEnabled !== false;
             if (ExtensionKernel.wantsHostPrompt()) {
                 // What RisuAI is about to send (its lorebook entries included), before LIBRA adds its own blocks.
                 const hostTexts = outgoingBase.map(m => Utils.getMessageText(m)).filter(Boolean);
@@ -20347,10 +20963,22 @@
             const memStatic = String(recall?.split ? recall.staticBlock : '').trim();
             const memDynamic = String(recall?.split ? recall.dynamicBlock : (recall?.block || '')).trim();
             if (memStatic) archiveParts.push(memStatic);
-            for (const item of picked.selected.filter(i => i.tier === 'archive')) archiveParts.push(item.text);
+            for (const item of picked.selected.filter(i => i.tier === 'archive' && i.text)) archiveParts.push(item.text);
             if (memDynamic) liveParts.push(memDynamic);
-            for (const item of picked.selected.filter(i => i.tier !== 'archive')) liveParts.push(item.text);
+            for (const item of picked.selected.filter(i => i.tier !== 'archive' && i.text)) liveParts.push(item.text);
             if (sanitizedReq?.liftedStatusNote) liveParts.push(sanitizedReq.liftedStatusNote);
+            const compiledDirectives = CORE_CONFIG.extensions.directiveCompilerEnabled !== false
+                ? TurnDirectiveCompiler.compile({
+                    scopeId: scope.rawScopeId,
+                    turn: turnContext.turn,
+                    lang: storyLang,
+                    coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, { lang: storyLang }),
+                    extensionItems: picked.selected,
+                    readOnly: false
+                })
+                : null;
+            if (compiledDirectives?.factBlock) liveParts.push(compiledDirectives.factBlock);
+            if (compiledDirectives?.directiveBlock) liveParts.push(compiledDirectives.directiveBlock);
             const inlineGuide = (CORE_CONFIG.memory.enabled && CORE_CONFIG.memory.packetMode === 'inline')
                 ? LibraDbMemoryEngine.buildInlinePacketGuide(CORE_CONFIG.memory, recall?.openHooks || [])
                 : '';
@@ -20436,6 +21064,10 @@
                 memStatic,
                 memDynamic,
                 inlineGuide,
+                factBlock: compiledDirectives?.factBlock || '',
+                directiveBlock: compiledDirectives?.directiveBlock || '',
+                directivesReport: compiledDirectives?.trace || null,
+                storyLang,
                 staticBlock,
                 liveBlock,
                 userText: turnContext.userText,
@@ -20652,6 +21284,16 @@
                 } : null,
                 preview: true
             };
+            const pvAssist = outgoingBase.filter(m => m && (m.role === 'char' || m.role === 'assistant')).slice(-6).map(m => String(Utils.getMessageText(m) || '')).filter(Boolean);
+            const storyLang = TurnDirectiveCompiler.detectStoryLang([], {
+                historyTexts: pvAssist,
+                currentText: turnContext.userText,
+                override: CORE_CONFIG.extensions.directiveLang,
+                scopeId: scope.rawScopeId,
+                readOnly: true
+            });
+            turnContext.storyLang = storyLang;
+            turnContext.directiveCompiler = CORE_CONFIG.extensions.directiveCompilerEnabled !== false;
             if (ExtensionKernel.wantsHostPrompt()) {
                 const hostPrompt = outgoingBase.map(m => Utils.getMessageText(m)).filter(Boolean).join('\n\n');
                 turnContext.hostPrompt = hostPrompt.length > 1500000 ? hostPrompt.slice(0, 1500000) : hostPrompt;
@@ -20663,10 +21305,22 @@
             const memStatic = String(recall?.split ? recall.staticBlock : '').trim();
             const memDynamic = String(recall?.split ? recall.dynamicBlock : (recall?.block || '')).trim();
             if (memStatic) archiveParts.push(memStatic);
-            for (const item of picked.selected.filter(i => i.tier === 'archive')) archiveParts.push(item.text);
+            for (const item of picked.selected.filter(i => i.tier === 'archive' && i.text)) archiveParts.push(item.text);
             if (memDynamic) liveParts.push(memDynamic);
-            for (const item of picked.selected.filter(i => i.tier !== 'archive')) liveParts.push(item.text);
+            for (const item of picked.selected.filter(i => i.tier !== 'archive' && i.text)) liveParts.push(item.text);
             if (sanitizedReq?.liftedStatusNote) liveParts.push(sanitizedReq.liftedStatusNote);
+            const compiledDirectives = CORE_CONFIG.extensions.directiveCompilerEnabled !== false
+                ? TurnDirectiveCompiler.compile({
+                    scopeId: scope.rawScopeId,
+                    turn: turnContext.turn,
+                    lang: storyLang,
+                    coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, { lang: storyLang }),
+                    extensionItems: picked.selected,
+                    readOnly: true
+                })
+                : null;
+            if (compiledDirectives?.factBlock) liveParts.push(compiledDirectives.factBlock);
+            if (compiledDirectives?.directiveBlock) liveParts.push(compiledDirectives.directiveBlock);
             const inlineGuide = (CORE_CONFIG.memory.enabled && CORE_CONFIG.memory.packetMode === 'inline')
                 ? LibraDbMemoryEngine.buildInlinePacketGuide(CORE_CONFIG.memory, recall?.openHooks || [])
                 : '';
@@ -20683,6 +21337,10 @@
                     memStatic,
                     memDynamic,
                     inlineGuide,
+                    factBlock: compiledDirectives?.factBlock || '',
+                    directiveBlock: compiledDirectives?.directiveBlock || '',
+                    directivesReport: compiledDirectives?.trace || null,
+                    storyLang,
                     staticBlock,
                     liveBlock,
                     userText: turnContext.userText,
@@ -21279,7 +21937,12 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 llmRouting: CORE_CONFIG.llmRouting,
                 embed: CORE_CONFIG.embed,
                 memory: CORE_CONFIG.memory,
-                extensions: { promptBudgetTokens: CORE_CONFIG.extensions.promptBudgetTokens, hookTimeoutMs: CORE_CONFIG.extensions.hookTimeoutMs }
+                extensions: {
+                    promptBudgetTokens: CORE_CONFIG.extensions.promptBudgetTokens,
+                    hookTimeoutMs: CORE_CONFIG.extensions.hookTimeoutMs,
+                    directiveCompilerEnabled: CORE_CONFIG.extensions.directiveCompilerEnabled !== false,
+                    directiveLang: CORE_CONFIG.extensions.directiveLang || 'auto'
+                }
             });
             f.memory.sourceIgnoreTags = (CORE_CONFIG.memory.sourceIgnoreTags || []).join('\n');
             return f;
@@ -21292,7 +21955,12 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         };
         const isDirty = (sectionKey) => (SECTIONS[sectionKey] || []).some((k) => {
             const live = k === 'extensions'
-                ? { promptBudgetTokens: CORE_CONFIG.extensions.promptBudgetTokens, hookTimeoutMs: CORE_CONFIG.extensions.hookTimeoutMs }
+                ? {
+                    promptBudgetTokens: CORE_CONFIG.extensions.promptBudgetTokens,
+                    hookTimeoutMs: CORE_CONFIG.extensions.hookTimeoutMs,
+                    directiveCompilerEnabled: CORE_CONFIG.extensions.directiveCompilerEnabled !== false,
+                    directiveLang: CORE_CONFIG.extensions.directiveLang || 'auto'
+                }
                 : CORE_CONFIG[k];
             if (k === 'llmRouting') {
                 // Nested ext map: compare sorted, with a missing entry meaning 'auto'.
@@ -22249,6 +22917,16 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                                     <pre class="lb-prompt-pre">${escapeHtml(src.text || '')}</pre>
                                 </div>
                             </details>`).join('')}</div>` : '<div class="lb-card"><div class="lb-empty">선택한 조건에 해당하는 주입 블록이 없습니다.</div></div>'}
+                        ${snap?.directivesReport ? `<div class="lb-card" style="margin-top:14px">
+                            <div class="lb-card-head"><h3>실행 지시 컴파일 트레이스</h3>${pill(`언어: ${String(snap.directivesReport.lang || 'ko').toUpperCase()}`, 'blue')}</div>
+                            <div class="lb-sub">채택: 절대 제약 <b>${Number(snap.directivesReport.counts?.hard || 0)}</b> · 장면 압력 <b>${Number(snap.directivesReport.counts?.gravity || 0)}</b> · 문체 주의 <b>${Number(snap.directivesReport.counts?.style || 0)}</b> · 장면 사실 <b>${Number(snap.directivesReport.counts?.facts || 0)}</b></div>
+                            ${(snap.directivesReport.merged?.length || snap.directivesReport.suppressed?.length || snap.directivesReport.cooledDown?.length || snap.directivesReport.capped?.length) ? `<div style="display:grid;gap:4px;margin-top:8px">
+                                ${(snap.directivesReport.merged || []).map(x => `<div class="lb-sub">· 병합: <span class="lb-mono">${escapeHtml(x.source || '')}</span> (${escapeHtml(x.conflictGroup || x.key || '')})</div>`).join('')}
+                                ${(snap.directivesReport.suppressed || []).map(x => `<div class="lb-sub">· 교차 억제: <b>${escapeHtml(x.actor || '')}</b> <span class="lb-mono">${escapeHtml(x.key || '')}</span> (${escapeHtml(x.reason || '')})</div>`).join('')}
+                                ${(snap.directivesReport.cooledDown || []).map(x => `<div class="lb-sub">· 반복 쿨다운: <span class="lb-mono">${escapeHtml(x.key || '')}</span></div>`).join('')}
+                                ${(snap.directivesReport.capped || []).map(x => `<div class="lb-sub">· 상한 제외: <span class="lb-mono">${escapeHtml(x.key || '')}</span> (${escapeHtml(x.kind || '')})</div>`).join('')}
+                            </div>` : '<div class="lb-help" style="margin-top:6px">병합·억제·쿨다운으로 제외된 항목 없음</div>'}
+                        </div>` : ''}
                         ${(skipped.length || trimmed.length) ? `<div class="lb-card" style="margin-top:14px">
                             <div class="lb-card-head"><h3>예산·중복으로 조정된 확장 (${skipped.length + trimmed.length}건)</h3>${pill('확인 필요', 'warn')}</div>
                             <div style="display:grid;gap:6px">
@@ -22428,6 +23106,10 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 <div class="lb-card lb-form"><div class="lb-row">
                     ${fieldText('extensions.promptBudgetTokens', '확장 프롬프트 예산 (토큰)', { type: 'number', min: 0, max: 100000, step: 500, help: '서브 플러그인 전체가 나눠 쓰는 총예산입니다. 비어 있거나 적게 쓰는 확장의 남은 몫은 더 필요한 확장에 자동 재분배됩니다.' })}
                     ${fieldText('extensions.hookTimeoutMs', '확장 응답 대기 (ms)', { type: 'number', min: 200, max: 15000, step: 100, help: '시간 안에 답하지 않은 확장은 이번 응답에서 건너뜁니다' })}
+                </div>
+                <div class="lb-row" style="margin-top:10px">
+                    ${fieldSwitch('extensions.directiveCompilerEnabled', '중앙 실행 지시 컴파일러', '장기기억 사실은 유지한 채 제약·압력·주의사항만 중복 없이 단일 블록으로 컴파일합니다')}
+                    ${fieldSelect('extensions.directiveLang', '실행 지시 언어', [{ value: 'auto', label: '이야기 언어 자동 (추천)' }, { value: 'ko', label: '한국어 고정' }, { value: 'ja', label: '일본어 고정' }, { value: 'en', label: '영어 고정' }], { help: '자동 모드에서는 최근 대화 턴 비율로 언어를 판별해 혼재를 막습니다' })}
                 </div>
                 <div class="lb-help" style="margin-top:6px">현재 총예산 <b>${Number(state.form.extensions?.promptBudgetTokens ?? CORE_CONFIG.extensions.promptBudgetTokens ?? 0).toLocaleString()}토큰</b> (한국어 약 ${Math.floor(Number(state.form.extensions?.promptBudgetTokens ?? CORE_CONFIG.extensions.promptBudgetTokens ?? 0) * 1.25).toLocaleString()}자 · 영문 약 ${Math.floor(Number(state.form.extensions?.promptBudgetTokens ?? CORE_CONFIG.extensions.promptBudgetTokens ?? 0) * 2.8).toLocaleString()}자) · 프롬프트 활성 확장 <b>${ExtensionKernel.list().filter(e => e.enabled !== false && (e.capabilities || []).some(c => c === 'prompt:live' || c === 'prompt:archive')).length}개</b> · 실제 토큰 밀도에 맞춰 자동 배분·재분배됩니다.</div>
                 </div>
@@ -25590,6 +26272,13 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             Permissions: LibraPermissions,
             GUI: Object.freeze({ open: (page) => LibraGUI.open({ page }), close: () => LibraGUI.close(), isOpen: () => LibraGUI.isOpen() }),
             Activity: Object.freeze({ list: (n) => ActivityLog.list(n), getWorkSnapshot: () => WorkMonitor.snapshot() }),
+            Directives: Object.freeze({
+                compile: (opts) => TurnDirectiveCompiler.compile(opts),
+                detectStoryLang: (texts, opts) => TurnDirectiveCompiler.detectStoryLang(texts, opts),
+                extractCoreSignals: (cs, opts) => TurnDirectiveCompiler.extractCoreSignals(cs, opts),
+                resetHistory: (scopeId) => TurnDirectiveCompiler.resetHistory(scopeId),
+                getLastReport: () => TurnDirectiveCompiler.getLastReport()
+            }),
             CacheLanes: Object.freeze({
                 snapshot: () => LaneCacheMonitor.snapshot(),
                 report: () => LaneCacheMonitor.buildReport(),
@@ -25603,7 +26292,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             }),
             SelfCheck: runSelfCheck,
             DbMemoryEngine: LibraDbMemoryEngine,
-            _internal: Object.freeze({ CompatibilityLayer, ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, WorkMonitor, LaneCacheMonitor, MainCacheDiagnostics, FetchLogUsage, PromptCacheGuard, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
+            _internal: Object.freeze({ CompatibilityLayer, ExtensionKernel, LinkBridge, RequestPipeline, TurnDirectiveCompiler, MemorySync, WorkMonitor, LaneCacheMonitor, MainCacheDiagnostics, FetchLogUsage, PromptCacheGuard, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
         });
 
         await LibraPermissions.requestAll({ force: false }).catch((err) => {

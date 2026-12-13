@@ -2,7 +2,7 @@
 //@display-name LIBRA Entity Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.9.0
+//@version 2.10.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_entity_core.js
 //@allowed-ipc libra_world_manager
 
@@ -567,6 +567,26 @@
               } else v = String(v ?? '');
               return { ok: true, field: f, value: v };
           };
+          const makeDirective = (spec = {}) => ({
+              kind: ['hard', 'gravity', 'style'].includes(spec.kind) ? spec.kind : 'gravity',
+              priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : (spec.kind === 'hard' ? 80 : (spec.kind === 'style' ? 50 : 60)),
+              conflictGroup: String(spec.conflictGroup || '').trim(),
+              directiveKey: String(spec.directiveKey || spec.code || '').trim(),
+              actor: String(spec.actor || '').trim(),
+              actorStatus: ['gone', 'asleep'].includes(String(spec.actorStatus || '')) ? String(spec.actorStatus) : '',
+              code: String(spec.code || '').trim(),
+              params: (spec.params && typeof spec.params === 'object' && !Array.isArray(spec.params)) ? spec.params : null,
+              text: String(spec.text || '').trim(),
+              bypassCooldown: Boolean(spec.bypassCooldown) || spec.kind === 'hard',
+              allowWhenInactive: Boolean(spec.allowWhenInactive),
+              source: String(spec.source || '').trim()
+          });
+          const makeFact = (spec = {}) => ({
+              key: String(spec.key || '').trim(),
+              category: String(spec.category || 'scene').trim(),
+              priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : 50,
+              text: String(spec.text || '').trim()
+          });
 
           return Object.freeze({
               text: Object.freeze({
@@ -585,6 +605,9 @@
               }),
               host: Object.freeze({
                   getHostApi, getDoc, resolveScope, scopeOf, cosine, toTransferable, makeError
+              }),
+              directives: Object.freeze({
+                  makeDirective, makeFact
               }),
               ui: Object.freeze({
                   settingControlHtml, settingFromPayload
@@ -1799,7 +1822,7 @@
 
   const PLUGIN_ID = 'libra.entity.core';
   const PLUGIN_NAME = 'LIBRA Entity Core';
-  const PLUGIN_VERSION = '2.9.0';
+  const PLUGIN_VERSION = '2.10.0';
   const STATE_KEY = 'state';
   const CARDS_KEY = 'cards';
   const TURN_ID_MEMORY = 240;
@@ -8426,9 +8449,11 @@
       lines.push(`- [정사] ${item.title}: ${item.body}`);
     }
     for (const item of (readings?.relsim || []).slice(0, 5)) lines.push(`- [연애] ${item.title}: ${item.body}`);
-    for (const item of (readings?.mixedHeart || []).slice(0, 2)) lines.push(`- [마음(행동으로만 드러냄)] ${item.title}: ${item.body}`);
-    for (const item of (readings?.guides || []).slice(0, 2)) lines.push(`- [묘사지침] ${item.body}`);
-    for (const item of (readings?.living || []).slice(0, 3)) lines.push(`- [${item.kind === 'arc' ? '전환점' : '일과'}] ${item.title}: ${item.body}`);
+    if (!opts?.omitPromotedDirectives) {
+      for (const item of (readings?.mixedHeart || []).slice(0, 2)) lines.push(`- [마음(행동으로만 드러냄)] ${item.title}: ${item.body}`);
+      for (const item of (readings?.guides || []).slice(0, 2)) lines.push(`- [묘사지침] ${item.body}`);
+      for (const item of (readings?.living || []).slice(0, 3)) lines.push(`- [${item.kind === 'arc' ? '전환점' : '일과'}] ${item.title}: ${item.body}`);
+    }
     for (const item of (readings?.longAffinity || []).slice(0, 3)) lines.push(`- [장기호감] ${item.title}: ${item.body}`);
     for (const item of (readings?.world || []).slice(0, 5)) {
       if (isFalsePositiveWorldDynamic(item)) continue;
@@ -8790,7 +8815,7 @@
       ? `Body Behavior [ACTIVE]: ${bodyBeh.tags.join(' · ')} (컨디션 ${bodyBeh.conditionScore}) — ${compactText(bodyBeh.directive, 140)}`
       : '';
     const statusNow = activeStatusOf(state?.reader, e.name);
-    const statusLine = statusNow.length && !slRow?.asleep
+    const statusLine = (!opts?.omitPromotedStatusEffects && statusNow.length && !slRow?.asleep)
       ? `Status Effect [TEMPORARY]: ${statusNow.map(ef => `${STATUS_EFFECT_BY_ID[ef.id].label} (~T${ef.untilTurn}) — ${STATUS_EFFECT_BY_ID[ef.id].directive}`).join(' / ')}${isPersonaKey(e.key, persona)
         ? ' · 주인공: 겉으로 드러나는 징후만 주변 묘사로 보여 주고 유저의 행동·대사·감정은 대신 쓰지 않는다'
         : ' · 이번 턴에 자연스럽게 한 번 이상 드러내되 설명조로 말하지 않는다. 인물의 핵심 성격과 관계는 그대로'}`
@@ -8982,7 +9007,7 @@
     const focus = selectFocusEntities(state, cfg, userText, persona);
     const archiveEntities = selectArchiveEntities(state, cfg, persona);
     const personaBlock = personaBlockOf(state, edits, persona, userText);
-    if (!focus.length && !archiveEntities.length && !personaBlock) return { archive: '', live: '', focus: [], liveIntimacyKeys: [], clipped: false };
+    if (!focus.length && !archiveEntities.length && !personaBlock) return { archive: '', live: '', focus: [], focusEntities: [], liveIntimacyKeys: [], clipped: false };
     const budget = Math.max(400, Number(budgetOverride > 0 ? budgetOverride : (cfg.promptBudgetChars || 7500)));
     const ignored = ignoredSetOf(cfg);
     const archiveRes = archiveEntities.length ? fitBlocksInfo('[Entity Core Archive]\nStable identity. Core Mind, drives and Continuity Locks fix WHY a character acts and must not drift; they do not fix HOW. Vary tone, tactics, humor and initiative within Expression Range, and never replay the previous turn\'s reaction formula. An unexpected move is in character when it can be traced back to the core.', archiveEntities.map(e => archiveRowOf(state, e)), Math.floor(budget * 0.45)) : { text: '', clipped: false };
@@ -9034,7 +9059,157 @@
       guardClipped = true;
     }
     const live = baseParts.join('\n\n');
-    return { archive, live, focus: focus.map(e => e.name), liveIntimacyKeys, clipped: Boolean(archiveRes.clipped || liveRes.clipped || personaClipped || guardClipped) };
+    return { archive, live, focus: focus.map(e => e.name), focusEntities: focus, liveIntimacyKeys, clipped: Boolean(archiveRes.clipped || liveRes.clipped || personaClipped || guardClipped) };
+  };
+
+  const buildEntitySignals = (state, cfg = {}, edits = null, persona = null, turnContext = {}, focusEntities = null) => {
+    const { makeDirective, makeFact } = LibraLink.utils.directives;
+    const userText = String(turnContext?.userText || '');
+    const storyLang = ['ko', 'ja', 'en'].includes(turnContext?.storyLang) ? turnContext.storyLang : 'ko';
+    const focus = Array.isArray(focusEntities) && focusEntities.length
+      ? focusEntities
+      : selectFocusEntities(state, cfg, userText, persona);
+    const redressed = isUserRedressedTurn(userText);
+    const directives = [];
+    const facts = [];
+
+    // Neutral present cast fact
+    const presentNames = focus.map(e => e.name).filter(Boolean);
+    if (presentNames.length) {
+      const castText = storyLang === 'ja'
+        ? `同席人物: ${presentNames.join(', ')}`
+        : (storyLang === 'en' ? `Present cast: ${presentNames.join(', ')}` : `동석 인물: ${presentNames.join(', ')}`);
+      facts.push(makeFact({ key: 'entity:cast', category: 'entity', priority: 76, text: castText }));
+    }
+
+    // Hard boundaries: asleep, removed wardrobe, speech register
+    let speechCount = 0;
+    let statusCount = 0;
+    for (const e of focus) {
+      const sl = readerGaugeOf(state, 'sleep', e.name);
+      if (sl?.asleep && !isPersonaKey(e.key, persona)) {
+        directives.push(makeDirective({
+          kind: 'hard',
+          priority: 86,
+          bypassCooldown: true,
+          code: 'entity.asleep',
+          actor: e.name,
+          actorStatus: 'asleep',
+          conflictGroup: `actor:${e.key}:asleep`,
+          directiveKey: `ec:asleep:${e.key}`,
+          params: { actor: e.name },
+          source: PLUGIN_ID,
+        }));
+      }
+      if (!redressed) {
+        const removed = activeRemovedWardrobeOf(e, state);
+        if (removed.length) {
+          directives.push(makeDirective({
+            kind: 'hard',
+            priority: 84,
+            bypassCooldown: true,
+            code: 'entity.wardrobe',
+            actor: e.name,
+            conflictGroup: `actor:${e.key}:wardrobe`,
+            directiveKey: `ec:wardrobe:${e.key}`,
+            params: { actor: e.name, items: removed.join(', ') },
+            source: PLUGIN_ID,
+          }));
+        }
+      }
+      if (speechCount < 2 && !isPersonaKey(e.key, persona)) {
+        const pinSpeech = edits?.pins?.[e.key]?.fields?.speech || edits?.pins?.[e.key]?.speech || '';
+        const speech = textOf(pinSpeech || e.profile?.speech || '');
+        if (speech) {
+          speechCount += 1;
+          directives.push(makeDirective({
+            kind: 'hard',
+            priority: 83,
+            bypassCooldown: true,
+            code: 'entity.speech',
+            actor: e.name,
+            conflictGroup: `actor:${e.key}:speech`,
+            directiveKey: `ec:speech:${e.key}`,
+            params: { actor: e.name, style: compactText(speech, 60) },
+            source: PLUGIN_ID,
+          }));
+        }
+      }
+      if (statusCount < 2 && !sl?.asleep) {
+        const statusNow = activeStatusOf(state?.reader, e.name);
+        if (statusNow.length) {
+          statusCount += 1;
+          const ef = statusNow[0];
+          const meta = STATUS_EFFECT_BY_ID[ef.id];
+          if (meta) {
+            directives.push(makeDirective({
+              kind: 'gravity',
+              priority: 64,
+              code: 'entity.status',
+              actor: e.name,
+              directiveKey: `ec:status:${e.key}:${ef.id}`,
+              params: { actor: e.name, label: `${meta.label} (${compactText(meta.directive, 80)})` },
+              source: PLUGIN_ID,
+            }));
+          }
+        }
+      }
+    }
+
+    // Scene gravity: mixedHeart, living (routines/arcs), accuracyGuides
+    const readings = state?.reader?.readings || {};
+    ensureArray(readings.mixedHeart).slice(0, 2).forEach((item, idx) => {
+      const actor = textOf(item?.person || '');
+      directives.push(makeDirective({
+        kind: 'gravity',
+        priority: 68,
+        code: 'entity.mixed_heart',
+        actor,
+        directiveKey: `ec:mh:${entityKey(actor || item?.title || String(idx))}`,
+        params: { actor: actor || textOf(item?.title || ''), clash: compactText(item?.title || '', 60), mask: compactText(item?.body || '', 110) },
+        source: PLUGIN_ID,
+      }));
+    });
+    ensureArray(readings.living).slice(0, 2).forEach((item, idx) => {
+      const actor = textOf(item?.name || item?.person || '');
+      if (item?.kind === 'arc') {
+        directives.push(makeDirective({
+          kind: 'gravity',
+          priority: 66,
+          code: 'entity.arc',
+          actor,
+          directiveKey: `ec:arc:${entityKey(actor || item?.title || String(idx))}`,
+          params: { actor: actor || textOf(item?.title || ''), stage: textOf(item?.stage || ''), note: compactText(item?.body || '', 110) },
+          source: PLUGIN_ID,
+        }));
+      } else {
+        directives.push(makeDirective({
+          kind: 'gravity',
+          priority: 60,
+          code: 'entity.routine',
+          actor,
+          directiveKey: `ec:routine:${entityKey(actor || item?.title || String(idx))}`,
+          params: { actor: actor || textOf(item?.title || ''), habit: compactText(item?.body || '', 110) },
+          source: PLUGIN_ID,
+        }));
+      }
+    });
+    ensureArray(readings.guides).slice(0, 2).forEach((item, idx) => {
+      const actor = textOf(item?.person || '');
+      const hint = compactText(item?.body || '', 120);
+      if (!hint) return;
+      directives.push(makeDirective({
+        kind: 'gravity',
+        priority: 62,
+        code: 'entity.guide',
+        actor,
+        directiveKey: `ec:guide:${textOf(item?.id || '') || entityKey(hint.slice(0, 24)) || idx}`,
+        params: { actor, hint },
+        source: PLUGIN_ID,
+      }));
+    });
+
+    return { directives, facts };
   };
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -12280,23 +12455,39 @@
         const totalBudget = Number(turnContext?.budgetChars || 0);
         let usedChars = 0;
         let liveIntimacyKeys = [];
+        const useCompiler = turnContext?.directiveCompiler === true;
+        let promotedSig = { directives: [], facts: [] };
+        let focusEntities = [];
         if (cfg.promptInjection !== false) {
           const coreBudget = totalBudget > 0 ? Math.max(800, Math.floor(totalBudget * (cfg.readerEnabled !== false ? 0.72 : 1))) : 0;
-          const blocks = buildPromptBlocks(st, cfg, turnContext?.userText || '', edits, persona, cards, coreBudget, { turnLag: Number(turnContext?.continuityState?.turnLag || 0) });
+          const blocks = buildPromptBlocks(st, cfg, turnContext?.userText || '', edits, persona, cards, coreBudget, { turnLag: Number(turnContext?.continuityState?.turnLag || 0), omitPromotedStatusEffects: useCompiler });
           liveIntimacyKeys = blocks.liveIntimacyKeys || [];
+          focusEntities = blocks.focusEntities || [];
           if (blocks.archive) {
             out.push({ id: `${PLUGIN_ID}:archive`, tier: 'archive', label: 'entityCoreArchive', priority: 'required', relevance: 0.9, weightBoost: 0.1, clipped: Boolean(blocks.clipped), text: blocks.archive });
             usedChars += blocks.archive.length;
           }
+          if (useCompiler) {
+            promotedSig = buildEntitySignals(st, cfg, edits, persona, turnContext, focusEntities);
+          }
           if (blocks.live) {
-            out.push({ id: `${PLUGIN_ID}:live`, tier: 'live', label: 'entityCoreLive', priority: 'required', relevance: 0.86, weightBoost: 0.08, clipped: Boolean(blocks.clipped), text: blocks.live });
+            const liveItem = { id: `${PLUGIN_ID}:live`, tier: 'live', label: 'entityCoreLive', priority: 'required', relevance: 0.86, weightBoost: 0.08, clipped: Boolean(blocks.clipped), text: blocks.live };
+            if (useCompiler && (promotedSig.directives.length || promotedSig.facts.length)) {
+              liveItem.directives = promotedSig.directives;
+              liveItem.facts = promotedSig.facts;
+              promotedSig = { directives: [], facts: [] };
+            }
+            out.push(liveItem);
             usedChars += blocks.live.length;
           }
+        }
+        if (useCompiler && !promotedSig.directives.length && !promotedSig.facts.length && cfg.promptInjection === false) {
+          promotedSig = buildEntitySignals(st, cfg, edits, persona, turnContext, []);
         }
         if (cfg.readerEnabled !== false) {
           const remainingAfterCore = totalBudget > 0 ? Math.max(320, totalBudget - usedChars) : 0;
           const readingsBudget = totalBudget > 0 ? Math.max(320, Math.floor(remainingAfterCore * 0.78)) : 0;
-          const readingsRes = buildReadingsLivePromptTextInfo(st.reader?.readings, st.reader?.lastTurnIdx || 0, readingsBudget, { skipIntimacyPersons: liveIntimacyKeys });
+          const readingsRes = buildReadingsLivePromptTextInfo(st.reader?.readings, st.reader?.lastTurnIdx || 0, readingsBudget, { skipIntimacyPersons: liveIntimacyKeys, omitPromotedDirectives: useCompiler });
           if (readingsRes.text) {
             out.push({ id: `${PLUGIN_ID}:readings`, tier: 'live', label: 'entityCoreReadings', priority: 'conditional', relevance: 0.78, clipped: Boolean(readingsRes.clipped), text: readingsRes.text });
             usedChars += readingsRes.text.length;
@@ -12306,6 +12497,9 @@
           if (cardsRes.text) {
             out.push({ id: `${PLUGIN_ID}:cards`, tier: 'archive', label: 'entityCoreCards', priority: 'optional', relevance: 0.62, clipped: Boolean(cardsRes.clipped), text: cardsRes.text });
           }
+        }
+        if (useCompiler && (promotedSig.directives.length || promotedSig.facts.length)) {
+          out.push({ id: `${PLUGIN_ID}:directives`, tier: 'live', label: 'entityCoreDirectives', priority: 'conditional', relevance: 0.8, text: '', directives: promotedSig.directives, facts: promotedSig.facts });
         }
         return out;
       },

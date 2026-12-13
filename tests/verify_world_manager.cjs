@@ -281,13 +281,14 @@ const test = async (name, fn) => {
         assert.strictEqual(r2.dispatched, 0, 'watermarks keep onTurnAnalyzed idempotent');
         const out = await net.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
         const liveBlock = out.find(m => String(m.content).startsWith('[LIBRA Live Context'));
-        assert.ok(liveBlock && liveBlock.content.includes('[World Core Live]'), 'world core live contribution must be injected');
+        assert.ok(liveBlock && (liveBlock.content.includes('[현재 장면 사실]') || liveBlock.content.includes('[이번 턴 실행 지시]')), 'world core live contribution must be injected via compiler');
         const inj = NET._internal.MemoryState.lastInjection;
         assert.ok(inj.extensions.some(e => e.ext === 'libra.world.core' && e.tier === 'live'));
         await NET.Config.update({});
         await kernelOf(net).setEnabled('libra.world.core', false);
         const off = await net.runBeforeRequest([{ role: 'user', content: '다시' }], 'model');
-        assert.ok(!off.some(m => String(m.content).includes('[World Core Live]')), 'disabled extension contributes nothing');
+        assert.ok(!NET._internal.MemoryState.lastInjection.extensions.some(e => e.ext === 'libra.world.core'), 'disabled extension contributes nothing');
+        assert.ok(!off.some(m => String(m.content).includes('장면 현황:')), 'disabled world core emits no scene fact');
         await kernelOf(net).setEnabled('libra.world.core', true);
     });
 
@@ -553,7 +554,7 @@ const test = async (name, fn) => {
         assert.strictEqual(kernelOf(host).get('libra.world.core').transport, 'local');
         await libraOf(host).Memory.syncNow();
         const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: 'u' }], 'model');
-        assert.ok(out.some(m => String(m.content).includes('[World Core Live]')));
+        assert.ok(out.some(m => String(m.content).includes('[현재 장면 사실]') || String(m.content).includes('[이번 턴 실행 지시]')));
     });
 
     await test('18. Unload cleans up globals, link bridge and pending work', async () => {
@@ -620,10 +621,10 @@ const test = async (name, fn) => {
         const staticBlock = String(out.find(m => String(m.content).startsWith('[LIBRA Static Context'))?.content || '');
         const liveBlock = String(out.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
         for (const marker of ['[Entity Core Archive]', '[World Core Codex]']) assert.ok(staticBlock.includes(marker), `${marker} in Static Context`);
-        for (const marker of ['[Story Author Plan]', '[Director]', '[Story Ledger Hints]', '[Entity Core Live]', '[Entity Core Readings', '[World Core Live]']) assert.ok(liveBlock.includes(marker), `${marker} in Live Context`);
+        for (const marker of ['[Entity Core Live]', '[Entity Core Readings', '[현재 장면 사실]', '[이번 턴 실행 지시]']) assert.ok(liveBlock.includes(marker), `${marker} in Live Context`);
         assert.ok(staticBlock.includes('Core Mind: 약속한 기한을 지켜 종탑을 연다'), 'entity AI profile is injected');
         assert.ok(staticBlock.includes('Law: 종탑 광장은 야간 출입이 제한된다'), 'world AI codex is injected');
-        assert.ok(liveBlock.includes('Pressure Clock: 종탑 문 개방'), 'pressure clock is injected');
+        assert.ok(liveBlock.includes('종탑 문 개방'), 'pressure clock is compiled into directives');
         assert.ok(!liveBlock.includes('Off-screen:'), 'World Core no longer injects off-screen actor lines');
         const inj = L._internal.MemoryState.lastInjection;
         for (const c of PORTED_CORES) {
@@ -710,7 +711,7 @@ const test = async (name, fn) => {
             // A real chat request while the extension call is pending still gets memory and extension blocks.
             const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑으로 가자' }], 'model');
             const liveBlock = String(out.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
-            assert.ok(liveBlock.includes('[World Core Live]'), 'extension contributions survive a concurrent extension AI call');
+            assert.ok(liveBlock.includes('[현재 장면 사실]') || liveBlock.includes('[이번 턴 실행 지시]'), 'extension contributions survive a concurrent extension AI call');
             assert.ok(L._internal.MemoryState.lastInjection.extensions.some(e => e.ext === 'libra.world.core'));
             // The extension's own request, if it is routed through RisuAI, is still left untouched.
             const own = [{ role: 'system', content: 'EXT_SLOW background analysis system' }, { role: 'user', content: 'EXT_SLOW background analysis input' }];
@@ -723,7 +724,7 @@ const test = async (name, fn) => {
         const res = await pending;
         assert.strictEqual(String(res?.content || '').trim(), 'OK');
         const after = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '다시' }], 'model');
-        assert.ok(after.some(m => String(m.content).includes('[World Core Live]')));
+        assert.ok(after.some(m => String(m.content).includes('[LIBRA Live Context') && (String(m.content).includes('[현재 장면 사실]') || String(m.content).includes('[이번 턴 실행 지시]'))));
     });
 
     await test('22. RisuAI auxiliary model (ARAYA-style runLLMModel): modes, staticModel, allowPlugins, stream/think extraction, fail, timeout, self-call guard, memory sync & extension llm:aux', async () => {
@@ -839,7 +840,7 @@ const test = async (name, fn) => {
             assert.ok(!selfOut.some(m => String(m.content).startsWith('[LIBRA ')), 're-entrant runLLMModel request must pass through untouched');
 
             const userOut = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑?' }], 'model');
-            assert.ok(userOut.some(m => String(m.content).includes('[World Core Live]')), 'concurrent user request still gets LIBRA injection');
+            assert.ok(userOut.some(m => String(m.content).includes('[LIBRA Live Context') && (String(m.content).includes('[현재 장면 사실]') || String(m.content).includes('[이번 턴 실행 지시]'))), 'concurrent user request still gets LIBRA injection');
         } finally {
             releaseSlow('DONE');
         }
@@ -1556,12 +1557,12 @@ const test = async (name, fn) => {
 
         await api.addPin('에리스는 아직 열쇠 출처를 밝히지 않는다', { scopeId: 'chat-main-01' });
         const rpOut = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '에리스에게 말을 건다.' }], 'model');
-        const liveMsg = rpOut.find(m => String(m.content).includes('[OOC Director Notes]'));
-        assert.ok(liveMsg && liveMsg.content.includes('아직 열쇠 출처를 밝히지 않는다'), 'pinned directive injected in normal RP turn');
+        const liveMsg = rpOut.find(m => String(m.content).includes('[이번 턴 실행 지시]'));
+        assert.ok(liveMsg && liveMsg.content.includes('■ 절대 제약') && liveMsg.content.includes('아직 열쇠 출처를 밝히지 않는다'), 'pinned directive compiled into hard boundary in normal RP turn');
 
         // Core OOC auto-silence suppresses directive injection when OOC mode is active
         const oocOut = await host.runBeforeRequest([{ role: 'system', content: 'S\n[LIBRARIAN_OOC_MODE:ACTIVE]' }, { role: 'user', content: '잠깐 설정 상의하자' }], 'model');
-        assert.ok(!oocOut.some(m => String(m.content).includes('[OOC Director Notes]')), 'silenced in OOC mode');
+        assert.ok(!oocOut.some(m => String(m.content).includes('아직 열쇠 출처를 밝히지 않는다')), 'silenced in OOC mode');
 
         const ui = await kernelOf(host).openUiApp('libra.ooc.assistant', { scopeId: 'chat-main-01' });
         assert.strictEqual(ui.ok, true);
@@ -1609,7 +1610,7 @@ const test = async (name, fn) => {
         assert.ok(aRes.foreignLeaks.length >= 1, 'CJK leak detected');
 
         const rpOut = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '계속' }], 'model');
-        assert.ok(rpOut.some(m => String(m.content).includes('[Pattern Guard]')), 'pattern guard injected for repetitive AI history');
+        assert.ok(rpOut.some(m => String(m.content).includes('[이번 턴 실행 지시]') && String(m.content).includes('반복 패턴 회피')), 'pattern guard compiled into style caution for repetitive AI history');
 
         // afterRequest replacer cleans entity particles + secret markup
         const sanitizedOut = await host.runAfterRequest('에리스이 [[비밀]]비밀내용[[/비밀]]문 앞에 섰다.', 'model');
@@ -3917,15 +3918,15 @@ const test = async (name, fn) => {
         await api.addPin('에리스는 열쇠 출처를 아직 밝히지 않는다', scope);
         const out = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '에리스에게 말을 건다.' }], 'model');
         const all = out.map(m => String(m.content)).join('\n');
-        assert.ok(all.includes('[OOC Side-Chat Agreements]') && all.includes('Q: 다음 장면은 차분하게 가자') && all.includes('차분한 톤으로 이어 갑니다'), 'checked conversation injected');
+        assert.ok(all.includes('[이번 턴 실행 지시]') && all.includes('Q: 다음 장면은 차분하게 가자') && all.includes('차분한 톤으로 이어 갑니다'), 'checked conversation compiled into directives');
         assert.ok(!all.includes('품에 넣어 두었습니다') && !all.includes('끝까지 존댓말'), 'unchecked ones are not');
-        assert.ok(all.includes('[OOC Director Notes]') && all.includes('열쇠 출처를 아직 밝히지 않는다'), 'OOC 고정 지침 still injected');
+        assert.ok(all.includes('■ 절대 제약') && all.includes('열쇠 출처를 아직 밝히지 않는다'), 'OOC 고정 지침 compiled into hard boundary');
         const preview = await api.buildInjection(scope);
-        assert.ok(preview.includes('[OOC Director Notes]') && preview.includes('[OOC Side-Chat Agreements]'), 'preview shows both');
+        assert.ok(preview.includes('[OOC Director Notes]') && preview.includes('[OOC Side-Chat Agreements]'), 'standalone preview keeps both headers');
 
         // Not sent while the user is in OOC mode.
         const oocOut = await host.runBeforeRequest([{ role: 'system', content: 'S\n[LIBRARIAN_OOC_MODE:ACTIVE]' }, { role: 'user', content: '잠깐 상의하자' }], 'model');
-        assert.ok(!oocOut.some(m => String(m.content).includes('[OOC Side-Chat Agreements]')), 'silenced in OOC mode');
+        assert.ok(!oocOut.some(m => String(m.content).includes('다음 장면은 차분하게 가자')), 'silenced in OOC mode');
 
         // Kept: trimming and 대화 비우기 leave checked conversations alone.
         await kernelOf(host).updateSettings('libra.ooc.assistant', { maxThreadEntries: 5 });
@@ -3976,7 +3977,7 @@ const test = async (name, fn) => {
         const node = { dataset: { id: e1.id }, getAttribute: k => (k === 'data-ext-change' ? 'ooc-inject-entry' : null), closest: () => null };
         await overlay4.dispatch('change', { target: { type: 'checkbox', checked: false, closest: sel => (sel === '[data-ext-change]' ? node : null) } });
         const after = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '에리스에게 말을 건다.' }], 'model');
-        assert.ok(!after.some(m => String(m.content).includes('[OOC Side-Chat Agreements]')), 'unchecked: no longer sent');
+        assert.ok(!after.some(m => String(m.content).includes('다음 장면은 차분하게 가자')), 'unchecked: no longer sent');
         st = plain(await api.removeThreadEntry(e1.id, scope));
         assert.strictEqual(st.thread.length, 0);
 
@@ -5386,7 +5387,7 @@ const test = async (name, fn) => {
         // 2-pass dynamic surplus redistribution boosts active Story Author budget when Entity Core & OOC are idle
         const out6k = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '종탑 열쇠를 찾는다.' }], 'model');
         const combined6k = out6k.map(m => String(m.content || '')).join('\n');
-        assert.ok(combined6k.includes('[Story Author Plan]') && combined6k.includes('[Director]'), 'Story Author plan and director injected');
+        assert.ok(combined6k.includes('[이번 턴 실행 지시]') && combined6k.includes('서사 방향:'), 'Story Author plan and director compiled into Turn Directives');
         const alloc = kernel.getBudgetAllocation();
         assert.ok(alloc && alloc.shares['libra.story.author'].effectiveChars >= alloc.shares['libra.story.author'].initialChars, 'Pass-2 preserves or boosts Story Author budget from idle siblings');
 
@@ -5394,7 +5395,7 @@ const test = async (name, fn) => {
         await L.Config.update({ extensions: { promptBudgetTokens: 1300 } });
         const outTight = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '세령에게 시간을 묻는다.' }], 'model');
         const combinedTight = outTight.map(m => String(m.content || '')).join('\n');
-        assert.ok(combinedTight.includes('[Story Author Plan]') || combinedTight.includes('[Director]'), 'required Story Author block preserved under tight budget');
+        assert.ok(combinedTight.includes('[이번 턴 실행 지시]') && L.Prompt.getLast().extensions.some(e => e.ext === 'libra.story.author'), 'required Story Author contribution preserved under tight budget');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
@@ -5745,7 +5746,7 @@ const test = async (name, fn) => {
         ], 'model');
         const snapDefault = L.Prompt.getLast();
         assert.strictEqual(snapDefault.skipped.filter(s => s.reason === 'budget').length, 0, `no budget skips under default 20k budget: ${JSON.stringify(snapDefault.skipped)}`);
-        for (const reqLabel of ['entityCoreArchive', 'entityCoreLive', 'storyAuthorPlan', 'storyDirector']) {
+        for (const reqLabel of ['entityCoreArchive', 'entityCoreLive', 'storyAuthorLive']) {
             assert.ok(snapDefault.extensions.some(e => e.label === reqLabel), `default budget includes ${reqLabel}`);
         }
 
@@ -5756,11 +5757,11 @@ const test = async (name, fn) => {
             { role: 'user', content: '세령에게 1302호 창문을 닫겠다고 말한다.' }
         ], 'model');
         const snapTight = L.Prompt.getLast();
-        for (const reqLabel of ['entityCoreArchive', 'entityCoreLive', 'storyAuthorPlan', 'storyDirector']) {
+        for (const reqLabel of ['entityCoreArchive', 'entityCoreLive', 'storyAuthorLive']) {
             assert.ok(snapTight.extensions.some(e => e.label === reqLabel), `tight 3500 budget still preserves ${reqLabel}: skipped=${JSON.stringify(snapTight.skipped)}`);
         }
         const combinedTight = outTight.map(m => String(m.content || '')).join('\n\n');
-        assert.ok(combinedTight.includes('[Story Author Plan]') && combinedTight.includes('[Director]'), 'Story Author plan & director present in prompt');
+        assert.ok(combinedTight.includes('[이번 턴 실행 지시]') && combinedTight.includes('서사 방향:'), 'Story Author compiled directives present in prompt');
         assert.ok(combinedTight.includes('[Entity Core Archive]') && combinedTight.includes('[Entity Core Live]'), 'Entity Core archive & live present in prompt');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
@@ -8797,7 +8798,7 @@ const test = async (name, fn) => {
         ], 'model');
         const brLive104 = String(brOut104.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
         assert.ok(brLive104.includes('[ACTIVE SCENE]') && brLive104.includes('2026-11-08 20:26'), `[ACTIVE SCENE] synced from HUD status:\n${brLive104}`);
-        assert.ok(brLive104.includes('[World Core Live]') && brLive104.includes('2026-11-08 20:26'), `[World Core Live] Scene clock synced from HUD status:\n${brLive104}`);
+        assert.ok(brLive104.includes('[현재 장면 사실]') && brLive104.includes('2026-11-08 20:26'), `World Core scene clock synced in Scene Facts from HUD status:\n${brLive104}`);
 
         // 2) Entity Core: reunion regex + stranger guard, off-scene responder exclusion, cold+auto+미련 -> 경계, Phase 4 possessive <-> proper merge
         const S_EC104 = 'ec-104';
@@ -14816,6 +14817,311 @@ const test = async (name, fn) => {
         const eReloaded = plain(await ecApi.getState(ES));
         assert.strictEqual(eReloaded.reader.gauges.arcs?.['세령']?.stage, 'changed', 'arcs survive normalizeReaderState reload');
         assert.strictEqual(eReloaded.reader.gauges.routines?.['세령']?.timeSlot, 'morning', 'routines survive normalizeReaderState reload');
+    });
+
+    await test('157. Phase 1 TurnDirectiveCompiler: storyLang hysteresis, dedup/cross-suppression, anti-staleness cooldown, caps/silence budget, i18n & lossless live injection', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const D = L.Directives;
+        const db = L.DbMemoryEngine;
+
+        // 1) storyLang detection + hysteresis: short English line after Korean turns keeps 'ko'.
+        D.resetHistory('lang-ko');
+        assert.strictEqual(D.detectStoryLang([], {
+            historyTexts: ['세령은 창밖의 비를 바라보며 조용히 찻잔을 내려놓았다.', '방 안에는 촛불만 흔들리고 있었다.'],
+            currentText: 'OK',
+            scopeId: 'lang-ko'
+        }), 'ko', 'Korean session stays ko even on short English input');
+        assert.strictEqual(D.detectStoryLang([], {
+            historyTexts: ['Wait what happens next in this alley?'],
+            currentText: 'Keep going forward.',
+            scopeId: 'lang-en'
+        }), 'en', 'English session detects en');
+        assert.strictEqual(D.detectStoryLang([], {
+            historyTexts: ['セレスは静かに紅茶を差し出した。'],
+            currentText: 'ありがとう。',
+            scopeId: 'lang-ja'
+        }), 'ja', 'Japanese session detects ja');
+        assert.strictEqual(D.detectStoryLang([], {
+            historyTexts: ['한국어 본문입니다.'],
+            currentText: '응 계속해.',
+            override: 'en',
+            scopeId: 'lang-ko'
+        }), 'en', 'explicit override wins');
+
+        // 2) Core signal extraction + conflictGroup merge + actor cross-suppression + Anti-Staleness + bucket caps + Silence Budget
+        D.resetHistory('scope-157');
+        const cs = {
+            status: 'ok',
+            characters: [
+                {
+                    name: '민수',
+                    state: { 상태: '사망', 위치: '폐허' },
+                    fieldEvidence: { 상태: { tier: 'observed' }, 위치: { tier: 'locked' } }
+                },
+                {
+                    name: '에리스',
+                    state: { 비밀: '열쇠 소지' },
+                    fieldEvidence: { 비밀: { tier: 'inferred', qualifier: '미확인' } }
+                }
+            ]
+        };
+        const coreSig = D.extractCoreSignals(cs, { lang: 'ko' });
+        assert.ok(coreSig.directives.some(d => d.code === 'core.gone' && d.actor === '민수'), 'gone actor emits hard boundary');
+        assert.ok(coreSig.directives.some(d => d.code === 'core.locked'), 'locked field emits hard boundary');
+        assert.ok(coreSig.facts.some(f => f.category === 'inferred' && f.text.includes('[추정·단정 금지]')), 'inferred emits fact');
+
+        const makeTurnInput = (turn) => ({
+            scopeId: 'scope-157',
+            turn,
+            lang: 'ko',
+            coreSignals: coreSig,
+            extensionItems: [{
+                extensionId: 'libra.entity.core',
+                directives: [
+                    // Duplicate gone conflictGroup -> should be merged in favor of Core (higher priority)
+                    { kind: 'hard', priority: 70, conflictGroup: 'actor:민수:gone', directiveKey: 'ent:gone:민수', actor: '민수', actorStatus: 'gone', text: '민수 부재' },
+                    // Gravity for gone actor 민수 -> should be cross-suppressed
+                    { kind: 'gravity', priority: 75, directiveKey: 'ent:mood:민수', actor: '민수', text: '민수가 긴장한 눈치를 보인다.' },
+                    // Active gravity signals (5 items, gravity cap=4)
+                    { kind: 'gravity', priority: 85, directiveKey: 'g:steady', text: '서사 방향: 서재 단서 추궁' },
+                    { kind: 'gravity', priority: 70, directiveKey: 'g:2', text: '에리스는 경계심을 풀지 않는다.' },
+                    { kind: 'gravity', priority: 65, directiveKey: 'g:3', text: '찬바람 압력이 남아 있다.' },
+                    { kind: 'gravity', priority: 60, directiveKey: 'g:4', text: '기한 임박 긴장이 흐른다.' },
+                    { kind: 'gravity', priority: 40, directiveKey: 'g:5', text: '예산 상한에 걸리는 5번째 압력' },
+                    // Style signal
+                    { kind: 'style', priority: 60, directiveKey: 'st:echo', text: '유저 표현 그대로 반복 금지' }
+                ],
+                facts: [{ key: 'scene:loc', category: 'scene', priority: 80, text: '장소: 폐허 서재' }]
+            }]
+        });
+
+        const t1 = D.compile(makeTurnInput(1));
+        assert.strictEqual(t1.trace.counts.gravity, 4, 'gravity strictly capped at 4');
+        assert.strictEqual(t1.trace.merged.length, 1, 'duplicate gone merged');
+        assert.ok(t1.trace.suppressed.some(s => s.actor === '민수' && s.reason === 'actor_gone'), 'gone actor gravity cross-suppressed');
+        assert.ok(t1.trace.capped.some(c => c.key === 'g:5'), '5th gravity item capped');
+        assert.ok(t1.directiveBlock.includes('[이번 턴 실행 지시]') && t1.directiveBlock.includes('■ 절대 제약') && t1.directiveBlock.includes('■ 장면 압력'), 'localized ko directive sections emitted');
+        assert.ok(t1.factBlock.includes('[현재 장면 사실]') && t1.factBlock.includes('장소: 폐허 서재'), 'factBlock emitted separately');
+
+        // Same turn reroll must NOT trip 2-turn cooldown
+        const t1Reroll = D.compile(makeTurnInput(1));
+        assert.strictEqual(t1Reroll.trace.cooledDown.length, 0, 'rerolling same turn does not accumulate cooldown');
+
+        // Turn 2 emits g:steady again; Turn 3 triggers Anti-Staleness cooldown for g:steady & g:2..4 & st:echo, while hard remains!
+        const t2 = D.compile(makeTurnInput(2));
+        assert.strictEqual(t2.trace.cooledDown.length, 0);
+        const t3 = D.compile(makeTurnInput(3));
+        assert.ok(t3.trace.cooledDown.some(c => c.key === 'g:steady'), 'anti-staleness cools down gravity repeated 2 consecutive turns');
+        assert.ok(t3.trace.cooledDown.some(c => c.key === 'st:echo'), 'anti-staleness cools down style repeated 2 consecutive turns');
+        assert.strictEqual(t3.picked.hard.some(h => h.code === 'core.gone'), true, 'hard boundary bypasses cooldown forever');
+
+        // Silence Budget: empty turn produces empty directiveBlock
+        const calm = D.compile({ scopeId: 'scope-calm', turn: 1, lang: 'en', coreSignals: null, extensionItems: [] });
+        assert.strictEqual(calm.directiveBlock, '', 'calm turn with 0 triggers omits directiveBlock cleanly');
+        assert.strictEqual(calm.factBlock, '', 'empty facts omits factBlock cleanly');
+
+        // ja/en i18n parity without Korean leakage
+        const tJa = D.compile({ scopeId: 'scope-ja', turn: 1, lang: 'ja', coreSignals: { directives: [{ extensionId: 'core.memory', kind: 'hard', priority: 95, conflictGroup: 'actor:ce:gone', directiveKey: 'core:gone:ce', actor: 'セレス', actorStatus: 'gone', code: 'core.gone', params: { actor: 'セレス', state: '不在' } }], facts: [] }, extensionItems: [] });
+        assert.ok(tJa.directiveBlock.includes('[今ターンの実行指示]') && tJa.directiveBlock.includes('■ 絶対制約') && !/[가-힣]/.test(tJa.directiveBlock), 'ja template uses Japanese chrome');
+        const tEn = D.compile({ scopeId: 'scope-en', turn: 1, lang: 'en', coreSignals: { directives: [{ extensionId: 'ext', kind: 'gravity', priority: 70, code: 'world.clock', params: { label: 'Midnight bell' } }], facts: [] }, extensionItems: [] });
+        assert.ok(tEn.directiveBlock.includes('[Turn Execution Directives]') && tEn.directiveBlock.includes('Midnight bell') && !tEn.directiveBlock.includes('■ 절대 제약'), 'en template uses English sections');
+
+        // 3) Live request + preview E2E: archive unchanged, memory lossless, custom extension structured directives compiled, readOnly preview doesn't pollute cooldown
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        const { store, rawScopeId } = await db.resolveStoreForOptions({});
+        const rec = [...store.recordsById.values()][0];
+        rec.packet = db.parseFlatPacket([
+            'S: 서재 조사',
+            'LOC: 서재 | TIME: 밤 11시',
+            'CAST: 에리스, 민수',
+            'E: 에리스.기분 | 경계심 (미확인)',
+            'E: 민수.상태 | 사망'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        await db.addStateCorrection(store, { domain: 'character', targetName: '민수', field: '상태', value: '사망', anchorTurn: 1 }, 'test157-gone');
+
+        L.Extensions.define({
+            id: 'test.phase1.directives',
+            name: 'Test Phase1 Directives',
+            version: '1.0.0',
+            capabilities: ['prompt:live', 'prompt:archive']
+        }, () => ({
+            contributePrompt(ctx) {
+                return {
+                    id: 'p1',
+                    priority: 'required',
+                    tier: 'live',
+                    text: '',
+                    directives: [
+                        { kind: 'gravity', directiveKey: 'p1:pressure', priority: 70, text: `[언어:${ctx.storyLang}] 문맥 기반 압력 테스트` }
+                    ],
+                    facts: [
+                        { key: 'p1:wear', category: 'scene', priority: 70, text: '에리스는 검은 망토를 걸치고 있다.' }
+                    ]
+                };
+            }
+        }));
+
+        const pv = plain(await L.Prompt.preview({ queryText: '에리스에게 말을 건다.' }));
+        assert.ok(pv.liveBlock.includes('[CURRENT CONTINUITY STATE') && pv.liveBlock.includes('- 에리스:') && pv.liveBlock.includes('기분=경계심'), `existing lossless memory state preserved:\n${pv.liveBlock}`);
+        assert.ok(pv.liveBlock.includes('[현재 장면 사실]') && pv.liveBlock.includes('에리스는 검은 망토를 걸치고 있다.'), 'structured fact injected');
+        assert.ok(pv.liveBlock.includes('[이번 턴 실행 지시]') && pv.liveBlock.includes('[언어:ko] 문맥 기반 압력 테스트'), 'storyLang propagated and compiled into directiveBlock');
+        assert.ok(pv.directivesReport && pv.directivesReport.lang === 'ko', 'preview reports compile trace');
+
+        const outMsgs = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '에리스에게 말을 건다.' }], 'model');
+        const lastSnap = plain(L.Prompt.getLast());
+        assert.strictEqual(lastSnap.storyLang, 'ko');
+        assert.ok(lastSnap.directivesReport.counts.hard >= 1 && lastSnap.directivesReport.counts.gravity >= 1);
+        assert.ok(outMsgs.some(m => String(m.content || '').includes('[이번 턴 실행 지시]')), 'live prompt sent to model includes compiled directives');
+
+        // Hub render check (extensions settings & prompt trace card)
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'prompt' });
+        const promptHtml = gui._root().innerHTML;
+        assert.ok(promptHtml.includes('실행 지시 컴파일 트레이스'), 'Hub prompt view shows compile trace');
+        await gui.open({ page: 'extensions' });
+        const extHtml = gui._root().innerHTML;
+        assert.ok(extHtml.includes('중앙 실행 지시 컴파일러') && extHtml.includes('실행 지시 언어'), 'Hub extensions view renders directive compiler settings');
+        gui.close();
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('158. Phase 2+3 End-to-End Directive Compilation: all 5 extensions + Core conflict resolution, lossless memory, zero duplication, anti-staleness, language purity & archive invariance', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'e2e-u-1', data: '세령과 카페에 마주 앉아 종탑 열쇠에 대해 묻는다.' },
+            { role: 'char', chatId: 'e2e-a-1', data: '세령은 안경을 고쳐 쓰고 한숨을 내쉬며 창밖을 보았다. 민수는 이미 지난주에 사망한 상태였다. "아직 말씀드리기 어렵습니다."' },
+            { role: 'user', chatId: 'e2e-u-2', data: '민수 이야기는 꺼내지 마.' },
+            { role: 'char', chatId: 'e2e-a-2', data: '세령은 다시 안경을 고쳐 쓰며 고개를 끄덕였다. "네, 알겠습니다."' }
+        ];
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(WORLD);
+        host.install(STORY);
+        host.install(GUARD);
+        host.install(OOC);
+        await waitFor(() => [
+            'libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.output.guard', 'libra.ooc.assistant'
+        ].every(id => linkedIds(host).includes(id)), 7000, 'all 5 extensions linked');
+
+        const db = L.DbMemoryEngine;
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        const { store } = await db.resolveStoreForOptions({});
+        const rec = [...store.recordsById.values()][0];
+        rec.packet = db.parseFlatPacket([
+            'S: 카페 밀담',
+            'LOC: 북촌 카페 | TIME: 2026-11-09 21:30',
+            'CAST: 세령, 민수',
+            'E: 세령.기분 | 경계하며 아낌',
+            'E: 민수.상태 | 사망',
+            'W: 북촌 카페 | 비가 내리는 밤',
+            'P: 열쇠 행방 | 자정 전 확인'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        await db.addStateCorrection(store, { domain: 'character', targetName: '민수', field: '상태', value: '사망', anchorTurn: 1 }, 'e2e-gone');
+
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        const ogApi = host.sandboxOf('libra_output_guard').LIBRA_OutputGuardAPI;
+        const oocApi = host.sandboxOf('libra_ooc_assistant').LIBRA_OocAssistantAPI;
+
+        const scopeId = (await L.Memory.resolveScope(false)).rawScopeId;
+        await ecApi.analyzeTurnNow({
+            scopeId,
+            turn: {
+                id: 'ec-e2e-1', turnIdx: 1,
+                cleanU: '세령과 카페에서 대화한다.',
+                cleanA: '세령은 걱정하면서도 속내를 숨기고 거리를 두었다.',
+                packet: { s: '카페 밀담', loc: '북촌 카페', time: '2026-11-09 21:30', cast: ['세령'], axes: { E: [{ key: '세령.기분', text: '경계심' }] } }
+            }
+        });
+        await ecApi.applyStatusEffect(scopeId, '세령', 'cold', 8);
+        await wcApi.analyzeTurnNow({
+            scopeId,
+            turn: {
+                id: 'wc-e2e-1', turnIdx: 3,
+                cleanU: '창문이 깨졌다.',
+                cleanA: '세찬 비바람에 북촌 카페의 창문이 파괴되며 찬바람이 들이쳤다.',
+                packet: { s: '창문 파괴', loc: '북촌 카페', time: '2026-11-09 21:30', cast: ['세령'], axes: { W: [{ key: '북촌 카페.손상', text: '창문 파괴로 찬바람 유입' }] } }
+            }
+        });
+        // Seed Story Author with a beat targeting gone actor 민수 (should be cross-suppressed by Core!) + an active beat
+        await saApi.whenIdle(5000);
+        const saKey = [...host.storageMap.keys()].find(k => k.includes('libra.story.author') && k.includes('state'));
+        const saState = JSON.parse(host.storageMap.get(saKey));
+        saState.author = {
+            ...saState.author,
+            lastUpdated: Date.now(),
+            lastPlanTurn: 1,
+            currentArc: '열쇠 추적',
+            nextBeats: ['민수가 직접 카페 문을 열고 걸어 들어와 열쇠를 건넨다.'],
+            doNotResolveYet: ['열쇠의 진짜 주인']
+        };
+        saState.director = {
+            ...saState.director,
+            lastUpdated: Date.now(),
+            lastTurn: 1,
+            sceneMandate: '세령은 열쇠의 단서를 슬쩍 흘리되 확답은 피한다.'
+        };
+        host.storageMap.set(saKey, JSON.stringify(saState));
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId });
+
+        // Output Guard records 민수 contradiction too -> tests 3-way gone dedup (Core + Output Guard)
+        await ogApi.onAfterRequest?.('민수가 환하게 웃으며 문을 열고 들어왔다.', { scopeId, characterName: '세령' });
+        await host.runAfterRequest('민수가 카페 문을 열고 자리에 앉았다.', 'model');
+        await oocApi.addPin('대화는 차분한 추리 톤을 유지한다', { scopeId });
+
+        const out1 = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '열쇠를 보여달라고 말한다.' }], 'model');
+        const static1 = String(out1.find(m => String(m.content).startsWith('[LIBRA Static Context'))?.content || '');
+        const live1 = String(out1.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
+        const snap1 = plain(L.Prompt.getLast());
+
+        // 1) Lossless memory & archive invariance
+        assert.ok(static1.includes('[Entity Core Archive]') && static1.includes('[World Core Codex]') || static1.includes('[MEMORY RULES]'), 'Static archive intact');
+        assert.ok(live1.includes('[CURRENT CONTINUITY STATE') && live1.includes('[현재 장면 사실]'), 'lossless continuity state + scene facts present');
+        assert.ok(live1.includes('북촌 카페') && (live1.includes('2026-11-10') || live1.includes('2026-11-09')) && live1.includes('열쇠의 진짜 주인'), 'location, clock, and unresolved arc preserved in facts');
+
+        // 2) Zero duplicate legacy wrapper blocks & no promoted reading duplication
+        for (const legacyHdr of ['[Output Guard]', '[Style Caution]', '[Continuity Caution]', '[OOC Director Notes]', '[World Core Live]', '[Story Author Plan]', '[Director]', '[Story Ledger Hints]', 'Status Effect [TEMPORARY]']) {
+            assert.ok(!live1.includes(legacyHdr), `no duplicate/legacy block in compiled live mode: ${legacyHdr}`);
+        }
+
+        // 3) 3-way gone merge + gone actor beat cross-suppression + OOC top priority
+        assert.ok(snap1.directivesReport.merged.some(m => String(m.conflictGroup || '').includes('gone')), `Output Guard gone contradiction merged with Core: ${JSON.stringify(snap1.directivesReport.merged)}`);
+        assert.ok(snap1.directivesReport.suppressed.some(s => s.actor === '민수' && s.reason === 'actor_gone'), `Story Author beat on gone actor 민수 suppressed: ${JSON.stringify(snap1.directivesReport.suppressed)}`);
+        assert.ok(live1.includes('■ 절대 제약') && live1.includes('대화는 차분한 추리 톤을 유지한다'), 'OOC pin placed in hard boundaries');
+        assert.ok(live1.includes('감기 기운') && live1.includes('창문'), 'Entity status effect & World ripple compiled into gravity');
+
+        // 4) Anti-Staleness on repeated turn across advancing turns (T2 -> T3 -> T4) + Language override purity ('en')
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'e2e-u-3', data: '세령의 찻잔을 바라본다.' },
+            { role: 'char', chatId: 'e2e-a-3', data: '세령은 촛불 그림자를 살피며 짧게 숨을 골랐다.' }
+        );
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '계속 말한다.' }], 'model');
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'e2e-u-4', data: '다시 열쇠 이야기를 꺼낸다.' },
+            { role: 'char', chatId: 'e2e-a-4', data: '세령은 조용히 손끝으로 탁자를 두드렸다.' }
+        );
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '다시 묻는다.' }], 'model');
+        const snap3 = plain(L.Prompt.getLast());
+        assert.ok(snap3.directivesReport.cooledDown.length >= 1, `repeated gravity directives cooled down on turn 3: ${JSON.stringify(snap3.directivesReport.cooledDown)}`);
+        assert.ok(snap3.liveBlock.includes('대화는 차분한 추리 톤을 유지한다'), 'OOC hard boundary never cooled down');
+
+        // Language override -> 'en'
+        await L.Config.update({ extensions: { directiveLang: 'en' } });
+        L.Directives.resetHistory(scopeId);
+        const outEn = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: 'Ask about the key.' }], 'model');
+        const liveEn = String(outEn.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
+        assert.ok(liveEn.includes('[Turn Execution Directives]') && liveEn.includes('■ Hard Boundaries') && !liveEn.includes('[이번 턴 실행 지시]'), `en override cleanly switches directive chrome:\n${liveEn}`);
+
+        // 5) Fallback toggle: directiveCompilerEnabled = false restores legacy blocks cleanly
+        await L.Config.update({ extensions: { directiveCompilerEnabled: false, directiveLang: 'auto' } });
+        const outLegacy = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '열쇠를 본다.' }], 'model');
+        const liveLegacy = String(outLegacy.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
+        assert.ok(liveLegacy.includes('[OOC Director Notes]') && liveLegacy.includes('[World Core Live]') && !liveLegacy.includes('[이번 턴 실행 지시]'), 'disabling compiler cleanly restores legacy blocks');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
     const failed = results.filter(r => !r.ok);

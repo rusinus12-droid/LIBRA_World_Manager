@@ -552,6 +552,26 @@ const LibraLink = (() => {
             } else v = String(v ?? '');
             return { ok: true, field: f, value: v };
         };
+        const makeDirective = (spec = {}) => ({
+            kind: ['hard', 'gravity', 'style'].includes(spec.kind) ? spec.kind : 'gravity',
+            priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : (spec.kind === 'hard' ? 80 : (spec.kind === 'style' ? 50 : 60)),
+            conflictGroup: String(spec.conflictGroup || '').trim(),
+            directiveKey: String(spec.directiveKey || spec.code || '').trim(),
+            actor: String(spec.actor || '').trim(),
+            actorStatus: ['gone', 'asleep'].includes(String(spec.actorStatus || '')) ? String(spec.actorStatus) : '',
+            code: String(spec.code || '').trim(),
+            params: (spec.params && typeof spec.params === 'object' && !Array.isArray(spec.params)) ? spec.params : null,
+            text: String(spec.text || '').trim(),
+            bypassCooldown: Boolean(spec.bypassCooldown) || spec.kind === 'hard',
+            allowWhenInactive: Boolean(spec.allowWhenInactive),
+            source: String(spec.source || '').trim()
+        });
+        const makeFact = (spec = {}) => ({
+            key: String(spec.key || '').trim(),
+            category: String(spec.category || 'scene').trim(),
+            priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : 50,
+            text: String(spec.text || '').trim()
+        });
 
         return Object.freeze({
             text: Object.freeze({
@@ -570,6 +590,9 @@ const LibraLink = (() => {
             }),
             host: Object.freeze({
                 getHostApi, getDoc, resolveScope, scopeOf, cosine, toTransferable, makeError
+            }),
+            directives: Object.freeze({
+                makeDirective, makeFact
             }),
             ui: Object.freeze({
                 settingControlHtml, settingFromPayload

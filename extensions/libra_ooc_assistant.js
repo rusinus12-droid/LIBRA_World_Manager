@@ -2,7 +2,7 @@
 //@display-name LIBRA OOC Assistant
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.3.2
+//@version 1.4.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_ooc_assistant.js
 //@allowed-ipc libra_world_manager
 
@@ -567,6 +567,26 @@
               } else v = String(v ?? '');
               return { ok: true, field: f, value: v };
           };
+          const makeDirective = (spec = {}) => ({
+              kind: ['hard', 'gravity', 'style'].includes(spec.kind) ? spec.kind : 'gravity',
+              priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : (spec.kind === 'hard' ? 80 : (spec.kind === 'style' ? 50 : 60)),
+              conflictGroup: String(spec.conflictGroup || '').trim(),
+              directiveKey: String(spec.directiveKey || spec.code || '').trim(),
+              actor: String(spec.actor || '').trim(),
+              actorStatus: ['gone', 'asleep'].includes(String(spec.actorStatus || '')) ? String(spec.actorStatus) : '',
+              code: String(spec.code || '').trim(),
+              params: (spec.params && typeof spec.params === 'object' && !Array.isArray(spec.params)) ? spec.params : null,
+              text: String(spec.text || '').trim(),
+              bypassCooldown: Boolean(spec.bypassCooldown) || spec.kind === 'hard',
+              allowWhenInactive: Boolean(spec.allowWhenInactive),
+              source: String(spec.source || '').trim()
+          });
+          const makeFact = (spec = {}) => ({
+              key: String(spec.key || '').trim(),
+              category: String(spec.category || 'scene').trim(),
+              priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : 50,
+              text: String(spec.text || '').trim()
+          });
 
           return Object.freeze({
               text: Object.freeze({
@@ -585,6 +605,9 @@
               }),
               host: Object.freeze({
                   getHostApi, getDoc, resolveScope, scopeOf, cosine, toTransferable, makeError
+              }),
+              directives: Object.freeze({
+                  makeDirective, makeFact
               }),
               ui: Object.freeze({
                   settingControlHtml, settingFromPayload
@@ -1780,7 +1803,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.ooc.assistant';
-  const PLUGIN_VERSION = '1.3.2';
+  const PLUGIN_VERSION = '1.4.0';
   const OA_CSS = `
     .oa-shell{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:#0d1017}
     .oa-toolbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid #232836;background:#131722}
@@ -2536,6 +2559,55 @@
         const scopeId = turnContext.scopeId || turnContext.scope?.scopeId || (await resolveScope({}));
         const st = await loadState(scopeId);
         const oocRes = resolveOocBudgets(st, cfg, Number(turnContext?.budgetChars || 0));
+        if (turnContext?.directiveCompiler === true) {
+          const directives = [];
+          const { makeDirective } = LibraLink.utils.directives;
+          if (oocRes.pinText) {
+            const pinLines = oocRes.pinText.split(/\r?\n/).slice(2).map(l => l.replace(/^-\s*/, '').trim()).filter(Boolean);
+            pinLines.forEach((line, idx) => {
+              directives.push(makeDirective({
+                kind: 'hard',
+                priority: 100,
+                bypassCooldown: true,
+                code: 'ooc.directive',
+                conflictGroup: `ooc:pin:${idx}`,
+                directiveKey: `ooc:pin:${idx}`,
+                params: { text: line },
+                text: line,
+                source: PLUGIN_ID,
+              }));
+            });
+          }
+          if (oocRes.threadText) {
+            const body = oocRes.threadText.split(/\r?\n/).slice(2).join('\n').trim();
+            const entries = body.split(/\n---\n/).map(s => s.replace(/\s*\n\s*/g, ' / ').trim()).filter(Boolean);
+            entries.forEach((summary, idx) => {
+              directives.push(makeDirective({
+                kind: 'hard',
+                priority: 96,
+                bypassCooldown: true,
+                code: 'ooc.directive',
+                conflictGroup: `ooc:agree:${idx}`,
+                directiveKey: `ooc:agree:${idx}`,
+                params: { text: summary },
+                text: summary,
+                source: PLUGIN_ID,
+              }));
+            });
+          }
+          if (!directives.length) return [];
+          return [{
+            id: `${PLUGIN_ID}:live`,
+            tier: 'live',
+            label: 'oocDirectorNotes',
+            priority: 'required',
+            mustInclude: true,
+            relevance: 0.9,
+            clipped: Boolean(oocRes.clipped),
+            text: '',
+            directives,
+          }];
+        }
         const out = [];
         if (oocRes.pinText) out.push({ id: `${PLUGIN_ID}:live`, tier: 'live', label: 'oocDirectorNotes', priority: 'conditional', relevance: 0.85, clipped: Boolean(oocRes.clipped), text: oocRes.pinText });
         if (oocRes.threadText) out.push({ id: `${PLUGIN_ID}:thread`, tier: 'live', label: 'oocSideChat', priority: 'conditional', relevance: 0.84, clipped: Boolean(oocRes.clipped), text: oocRes.threadText });
