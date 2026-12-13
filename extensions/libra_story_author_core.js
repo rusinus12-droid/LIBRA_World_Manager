@@ -3916,7 +3916,6 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (!opts.force && hasPlan && (before.meta.lastTurnIdx - before.author.lastPlanTurn) < interval) return { ok: true, skipped: 'interval' };
       const snapshot = await sdk.memory.getSnapshot({ scopeId, turnLimit: 24, episodeLimit: 64 }).catch(() => null);
       const personaName = await resolveStoryPersonaName(snapshot);
-      const personaKey = normalizeKey(personaName);
       const payload = buildPlannerPayload(before, snapshot, personaName);
       const prevAuthorClean = sanitizePlanForNpcOnly(before.author, personaName, payload.lang, payload.focusCharacters);
       const userLabel = personaName || 'user';

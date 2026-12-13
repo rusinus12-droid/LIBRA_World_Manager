@@ -29,7 +29,6 @@
      */
     const LIBRA_CORE_VERSION = '4.8.0';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
-    const PLUGIN_NAME = 'LIBRA World Manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
     const LIBRA_RAW_BASE = `https://raw.githubusercontent.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}/${LIBRA_REPO.branch}/`;
     const LIBRA_REPO_URL = `https://github.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}`;
@@ -187,7 +186,6 @@
         }
         return out;
     };
-    const LIBRA_PACK_MANAGED_LORE_CONTAINERS = true;
     const getLibraApiBridge = () => (
         (typeof Risuai !== 'undefined')
             ? Risuai
@@ -213,7 +211,6 @@
         const charScope = String(char?.id || char?.chaId || char?._id || char?.name || '__char__').trim() || '__char__';
         return `${charScope}::${chatScope}`;
     };
-    const sleep = (ms) => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
     const withTimeout = (promise, ms, label = 'timeout') => new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new LIBRAError(label, 'TIMEOUT')), Math.max(1, Number(ms) || 1));
         Promise.resolve(promise).then(
@@ -234,33 +231,7 @@
     // ══════════════════════════════════════════════════════════════
 
     const LibraLoreConsolidator = (() => {
-        const CATEGORIES = [
-            'lmai_memory',
-            'lmai_old_memory',
-            'lmai_previous',
-            'lmai_observation',
-            'lmai_fact',
-            'lmai_event',
-            'lmai_lore_cache',
-            'lmai_narrative',
-            'lmai_char_states',
-            'lmai_world_states',
-            'lmai_time_engine',
-            'lmai_story_author',
-            'lmai_director',
-            'lmai_user',
-            'lmai_world_graph',
-            'lmai_entity_relations'
-        ];
-        const ENTITY_RELATION_COMMENTS = new Set(['lmai_entity', 'lmai_relation']);
         const CONTAINER_MEMO = 'LIBRA_CONTAINER';
-        const cloneEntry = (entry) => {
-            try {
-                return JSON.parse(JSON.stringify(entry));
-            } catch {
-                return { ...entry };
-            }
-        };
 
         const isContainer = (entry) => {
             if (entry?.memo === CONTAINER_MEMO) return true;
@@ -292,51 +263,7 @@
             return [...regular, ...unpacked];
         };
 
-        const classify = (entry) => {
-            const comment = String(entry?.comment || '');
-            if (ENTITY_RELATION_COMMENTS.has(comment)) return 'lmai_entity_relations';
-            return CATEGORIES.find(category => comment === category || comment.startsWith(`${category}_`)) || null;
-        };
-
-        const pack = (entries) => {
-            if (!Array.isArray(entries)) return [];
-            const validEntries = entries
-                .filter(entry => entry && typeof entry === 'object')
-                .map(cloneEntry);
-            if (!LIBRA_PACK_MANAGED_LORE_CONTAINERS) {
-                return validEntries;
-            }
-
-            const buckets = new Map(CATEGORIES.map(category => [category, []]));
-            const others = [];
-            for (const entry of validEntries) {
-                if (isContainer(entry)) continue;
-                const category = classify(entry);
-                if (category) buckets.get(category).push(entry);
-                else others.push(entry);
-            }
-            const packed = CATEGORIES.map((category) => {
-                const bucketEntries = buckets.get(category) || [];
-                if (!bucketEntries.length) return null;
-                return {
-                    key: `LIBRA_DATA_${category.toUpperCase()}`,
-                    comment: category,
-                    memo: CONTAINER_MEMO,
-                    content: JSON.stringify({
-                        version: '1.0',
-                        category,
-                        lastUpdate: Date.now(),
-                        entries: bucketEntries
-                    }),
-                    mode: 'constant',
-                    insertorder: 1,
-                    alwaysActive: false
-                };
-            }).filter(Boolean);
-            return [...packed, ...others];
-        };
-
-        return { unpack, pack, isContainer };
+        return { unpack, isContainer };
     })();
 
     // ══════════════════════════════════════════════════════════════
@@ -544,14 +471,6 @@
             }
         }
     };
-    const cloneForMutation = (value) => {
-        const cloned = safeClone(value);
-        if (cloned !== value || value == null || typeof value !== 'object') return cloned;
-        if (Array.isArray(value)) {
-            return value.map(item => safeClone(item));
-        }
-        return { ...value };
-    };
     const safeJsonParse = (raw, fallback = null) => {
         if (raw == null) return fallback;
         if (typeof raw === 'object') return raw;
@@ -669,7 +588,6 @@
         const balanced = findBalancedJsonObject(cleaned);
         return parseCandidate(balanced) || tryRepairTruncatedJson(balanced) || null;
     };
-    const extractStructuredJson = (text) => extractJson(text) || parseLooseJson(text);
     const parseLooseJson = (text) => {
         if (!text || typeof text !== 'string') return null;
         const cleaned = Utils.stripLLMThinkingTags(text).trim();
@@ -4942,29 +4860,6 @@
             return h;
         };
 
-        const getSafeMapKey = (text) => {
-            const t = text || "";
-            return `${simpleHash(t)}_${t.slice(0, 8)}_${t.slice(-4)}`;
-        };
-
-        const tokenize = (t) =>
-            (t || "").toLowerCase()
-                .replace(/[^\w가-힣\s]/g, ' ')
-                .split(/\s+/)
-                .filter(w => w.length > 1);
-
-        const getIndexKey = (text) => {
-            const tokens = tokenize(text);
-            const textLen = text.length;
-            let combined;
-            if (tokens.length <= 8) {
-                combined = tokens.join("_");
-            } else {
-                combined = [...tokens.slice(0, 5), ...tokens.slice(-3)].join("_");
-            }
-            return simpleHash(`${combined}_${textLen}`);
-        };
-
         const estimateTokens = (text, type = 'simple') => {
             if (!text) return 0;
             const s = String(text);
@@ -4976,7 +4871,7 @@
             return Math.max(1, Math.ceil(cjkCount * cjkRatio + nonCjkNonWs * asciiRatio + wsCount * 0.15));
         };
 
-        return { simpleHash, tokenize, getIndexKey, getSafeMapKey, estimateTokens };
+        return { simpleHash, estimateTokens };
     })();
     const EmbeddingQueue = (() => {
         const q = [];
@@ -4999,7 +4894,6 @@
                 q.push({ task, resolve: res, reject: rej });
                 run();
             }),
-            get queueLength() { return q.length; },
             get activeCount() { return active; }
         };
     })();
@@ -5054,11 +4948,6 @@
         const profile = wanted === 'aux' && auxReady ? 'aux' : 'primary';
         return { task: key, mode, wanted, profile, pinned: mode !== 'auto', fallback: wanted === 'aux' && profile !== 'aux' };
     };
-    const areLLMProfileRoutesEquivalent = (config, leftProfile = 'primary', rightProfile = 'aux') => {
-        const left = getLLMProfileConfig(config, leftProfile);
-        const right = getLLMProfileConfig(config, rightProfile);
-        return buildLLMRouteFingerprint(left?.config?.llm) === buildLLMRouteFingerprint(right?.config?.llm);
-    };
     const describeDualLLMTopology = (config = null) => {
         const snapshot = buildDualLLMTopologySnapshot(config);
         return {
@@ -5071,39 +4960,6 @@
                     ? 'dual-shared'
                     : (snapshot.primaryConfigured ? 'single-primary' : 'disabled')
         };
-    };
-    const resolveAuxExecutionPlan = (config = null, options = {}) => {
-        const activeConfig = config && typeof config === 'object' ? config : {};
-        const reason = String(options?.reason || '').trim() || 'aux-task';
-        const topology = describeDualLLMTopology(activeConfig);
-        const reliabilityGate = (options?.reliabilityGate && typeof options.reliabilityGate === 'object')
-            ? options.reliabilityGate
-            : ReliabilityGate.handleFailures([], activeConfig, { reason });
-        const allowShared = options?.allowShared === true || options?.force === true;
-        const allowPrimaryFallback = options?.allowPrimaryFallback === true;
-        const respectReliability = options?.respectReliability !== false;
-        if (!activeConfig?.useLLM) {
-            return { enabled: false, profile: 'primary', reason: 'llm-disabled', topology, reliabilityGate };
-        }
-        if (respectReliability && reliabilityGate?.skipAuxPlanner) {
-            return { enabled: false, profile: 'aux', reason: 'reliability-guard', topology, reliabilityGate };
-        }
-        if (topology.distinctAux) {
-            return { enabled: true, profile: 'aux', reason: 'distinct-aux', topology, reliabilityGate };
-        }
-        if (topology.transportLaneSplit) {
-            return { enabled: true, profile: 'aux', reason: 'shared-backend-split-lanes', topology, reliabilityGate };
-        }
-        if (topology.auxConfigured && allowShared) {
-            return { enabled: true, profile: 'aux', reason: 'shared-aux', topology, reliabilityGate };
-        }
-        if (topology.auxConfigured) {
-            return { enabled: false, profile: 'aux', reason: 'shared-route', topology, reliabilityGate };
-        }
-        if (allowPrimaryFallback && topology.primaryConfigured) {
-            return { enabled: true, profile: 'primary', reason: 'primary-fallback', fallback: true, topology, reliabilityGate };
-        }
-        return { enabled: false, profile: 'aux', reason: 'aux-unavailable', topology, reliabilityGate };
     };
     const resolveStreamingFallbackProfilePlan = (config = null, options = {}) => {
         const activeConfig = config && typeof config === 'object' ? config : {};
@@ -5789,11 +5645,7 @@
         return {
             call,
             isConfigured: isLLMProfileConfigured,
-            resolveTaskRoute: resolveLlmTaskRoute,
-            resolveAuxPlan: resolveAuxExecutionPlan,
-            areProfilesEquivalent: areLLMProfileRoutesEquivalent,
             describeTopology: describeDualLLMTopology,
-            snapshotTopology: buildDualLLMTopologySnapshot,
             listModels: listProviderModels,
             testConnection: testLLMConnection,
             testEmbeddingConnection
@@ -6735,7 +6587,6 @@
         const CHUNK_SIZE = 25;
         const MAX_DORMANT_RECORDS = 200;
         const AXES = ['E', 'W', 'N', 'P'];
-        const CHAR_TTL_MS = 60000;
         const DAY_MIN = 1440;
         const DEFAULT_YEAR = 2000;
         const STALE_PKT_RE = LEGACY_COMPAT_PATTERNS.stalePacketRe;
@@ -9755,11 +9606,6 @@
                 }
                 return score;
             });
-        };
-
-        const bm25ScoreDocs = (queryText, docs = []) => {
-            if (!docs?.length) return [];
-            return scoreBm25Query(queryText, prepareBm25Corpus(docs));
         };
 
         const getBm25CacheStats = () => ({ size: bm25DocCache.size, maxSize: MAX_BM25_DOC_CACHE });
@@ -13019,36 +12865,6 @@
             };
         };
 
-        const buildCoreMemorySnapshotFromStore = (store, options = {}) => {
-            const dLimit = Math.max(1, Number(options?.limit || 8));
-            const aLimit = Math.max(1, Number(options?.archivedLimit || 4));
-            const active = getActiveRecords(store).slice(-dLimit);
-            const eps = getActiveEpisodes(store).slice(-aLimit);
-            return {
-                memoryLayerMode: 'db-sync',
-                memoryEntries: active.map(r => `[T${r.turnIdx}] ${r.packet?.s || (r.cleanA || r.cleanU || '').slice(0, 220)}`),
-                archivedEntries: eps.map(e => `[EP${e.seq}] ${e.packet?.s || ''}`),
-                directCount: getActiveRecords(store).length,
-                previousCount: getActiveEpisodes(store).length
-            };
-        };
-
-        const syncCurrentChat = async (options = {}) => {
-            const scope = await resolveCurrentChatScope(true);
-            const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
-            const lore = scope.char && scope.chat ? MemoryEngine.getLorebook(scope.char, scope.chat) : null;
-            const res = await syncLiveChat(store, scope.chat, scope.label, { lore });
-            const active = getActiveRecords(store);
-            return {
-                ok: true,
-                chatKey: scope.chatKey,
-                scopeId: scope.rawScopeId,
-                activeTurns: res.liveTurns.length,
-                recordsCount: active.length,
-                episodesCount: getActiveEpisodes(store).length
-            };
-        };
-
         const saveManualPacket = async (chatKey, targetId, rawPacketText, isEp = false, label = '') => {
             const parsed = parseFlatPacket(rawPacketText, { source: 'manual', allowBare: true });
             if (!hasValidPacket(parsed)) throw new Error('Invalid packet format');
@@ -14143,9 +13959,6 @@
             extractMessageRole,
             extractMessageText,
             resolveYumiChatPayload: CompatibilityLayer.yumi.resolveChat,
-            resolveYumiText: CompatibilityLayer.yumi.resolveText,
-            hasPendingTailYumiMetadata: CompatibilityLayer.yumi.hasPendingTailMetadata,
-            stripYumiMarkerComments: CompatibilityLayer.yumi.stripMarkers,
             invalidateTurnForUpgrade,
             stripProviderTraces,
             cleanSourceText,
@@ -14180,27 +13993,14 @@
             getActiveEpisodes,
             liveTurnBaseOf,
             syncLiveChat,
-            syncCurrentChat,
             analyzeTurnWithLlm,
             generateEpisodeForTurns,
             embedRecords,
             embedEpisodes,
             classifyRecallQueryIntent,
-            bm25ScoreDocs,
             getBm25CacheStats,
             buildRecallContext,
             getEvidenceBundle,
-            buildCoreMemorySnapshot: async (options = {}) => {
-                const { store } = await resolveStoreForOptions(options);
-                return buildCoreMemorySnapshotFromStore(store, options);
-            },
-            buildCoreMemorySnapshotSync: (options = {}) => {
-                const ck = makeChatKey(options?.char || null, options?.chat || null, 0, 0, options?.scopeId || options?.chatId || 'global');
-                const store = chatsCache.get(ck);
-                return store ? buildCoreMemorySnapshotFromStore(store, options) : { memoryLayerMode: 'db-sync', memoryEntries: [], archivedEntries: [], directCount: 0, previousCount: 0 };
-            },
-            getDirectEntries: async (options = {}) => (await getEvidenceBundle(options)).directEntries,
-            getPreviousEntries: async (options = {}) => (await getEvidenceBundle(options)).previousEntries,
             saveManualPacket,
             getViewerSnapshot,
             toggleRecordFlag,
@@ -14250,7 +14050,6 @@
             estimateCutterTokens,
             buildInlinePacketGuide,
             detectLeavePromptCompat: CompatibilityLayer.leaveWm.detect,
-            reconcileFooterContractMessages: CompatibilityLayer.leaveWm.reconcileFooter,
             sanitizeOutgoingMessages,
             extractStatusClockTime,
             isPromptMetaUserMessage,
@@ -18542,7 +18341,6 @@
         if (!cleanedText) return { cleanedText: text, extracted: [] };
         return { cleanedText, extracted: spans.map(s => s.text) };
     };
-    const looksLikeLorebookMessage = (text = '') => matchActiveLorebook(text).matched;
     const buildChatClassifier = (list = [], opts = {}) => {
         const roleOf = (m) => String(m?.role || '').trim().toLowerCase();
         const textOfMsg = (m) => Utils.getMessageText(m);
@@ -21750,7 +21548,6 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         };
 
         // ── Pages ──
-        const statusDot = (ready) => `<span class="lb-dot ${ready ? 'ok' : 'warn'}"></span>`;
         const renderSidebar = () => {
             const ai = AIConnection.getStatus();
             const exts = ExtensionKernel.list();

@@ -2787,7 +2787,6 @@
     if (ma !== null && mb !== null) return mb > ma ? tb : ta;
     return ta || tb;
   };
-  const fitLines = (header, lines, maxChars) => fitLinesInfo(header, lines, maxChars).text;
   const buildPromptBlocks = (state, cfg = {}, ctx = {}) => {
     const n = MODE_LIMITS[cfg.promptMode] || MODE_LIMITS.balanced;
     const budget = Math.max(300, Number(ctx?.budgetChars > 0 ? ctx.budgetChars : (cfg.promptBudgetChars || 5500)));

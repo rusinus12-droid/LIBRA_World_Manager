@@ -4156,7 +4156,6 @@
   const BODY_STATE_SLEEP_AWAKE_ACTION_RE = /말했|대답했|물었|웃으며|미소\s*지|걸어\s*(?:나왔|들어왔|갔|왔)|문을\s*열|일어나\s*(?:앉|섰|걸)|고개를\s*끄덕|눈을\s*마주|시선을\s*맞|대화를/i;
   const BODY_STATE_SLEEP_STILL_ASLEEP_RE = /잠꼬대|잠결|꿈속|잠든|자고\s*있|잠들어|곯아떨어|수면\s*(?:중|상태)|숨소리|미간|뒤척|눈을\s*감/i;
   const SLEEP_OTHER_PERSON_NOUN_RE = /^(?:\s*(?:있는|있던|있을|채|모습의))?\s*(?:여동생|동생|언니|누나|오빠|형|아이|소녀|소년|여자|남자|사람|그녀|그가|친구|엄마|아빠|상대|남편|아내)/;
-  const SLEEP_ADNOMINAL_RE = /(?:잠든|잠들어\s*있|자고\s*있|곯아떨어진)\s*(?:는|은)?$/i;
   const BODY_STATE_SLEEP_WAKE_ATTEMPT_RE = /깨우려|깨우려고|흔들어\s*깨|어깨를\s*흔들|이름을\s*불|볼을\s*두드|try\s*to\s*wake|shake.*wake/i;
   const BODY_STATE_SLEEP_AID_RE = /수면제|수면유도제|알코올|술(?:을|에)?\s*(?:마시|취)|소주|와인|위스키|만취|약기운|sleeping\s*pill|alcohol|drunk/i;
   const BODY_STATE_SLEEP_MAX_DEPTH = 200;
@@ -4170,7 +4169,6 @@
   const WARDROBE_PULLDOWN_SAFE_RE = /(?:소매|팔소매|옷자락|고개|시선|눈|목소리|손|커튼|창문)를?\s*내(?:렸|려)/i;
   const WARDROBE_LOWER_GARMENT_RE = /(?:팬티|속옷|바지|청바지|슬랙스|치마|스커트|스타킹|레깅스|브라|지퍼|panties|pants|zipper)/i;
   const WARDROBE_FOOTWEAR_RE = /^(?:신발|구두|운동화|부츠|슬리퍼|로퍼|샌들|shoes?|boots?|sneakers?)$/i;
-  const WARDROBE_REMOVE_RE = /(?:벗었|벗어|벗고|벗겨|벗기|탈의|풀었|풀어|끌렀|끌러|내렸|내려(?!다|놓|앉|가|오|치|꽂)|\btook\s*off\b|\btake\s*off\b|\bslip(?:ped)?\s*off\b|\bremoved\b|\bundress|\bunbutton|\bunzip)/i;
   const WARDROBE_WEAR_RE = /(?:입었|입고|걸쳤|걸치고|신었|신고|신는|신어|착용|썼|쓰고|챙겨\s*입|다시\s*입|put\s*on|wore|wearing)/i;
   const WARDROBE_NEGATED_REMOVE_RE = /(?:안\s*벗|벗지\s*않|안\s*풀|풀지\s*않|벗을\s*수\s*없|그대로\s*(?:입|두)|won'?t\s+take\s+off|not\s+taking\s+off|refus(?:ed|es)?\s+to\s+(?:take\s+off|remove))/i;
   const WARDROBE_BRA_INDIRECT_RE = /(?:(?:브라|브래지어)\s*(?:끈|후크|클라스프)|어깨끈이\s*(?:미끄러져|흘러내려|미끄러졌|흘러내렸)|(?:후크|클라스프)[를을]?\s*(?:풀|끌|열|벗)|(?:unhook(?:ed)?|unclasp(?:ed)?)\s+(?:her\s+)?bra)/i;
@@ -8450,14 +8448,6 @@
   // Prompt rendering
   // ══════════════════════════════════════════════════════════════════════════
   const latestOf = (list = []) => ensureArray(list).slice().sort((a, b) => Number(b.turnIdx || 0) - Number(a.turnIdx || 0))[0] || null;
-  const branchLineOf = (entity) => {
-    const p = entity.profile || {};
-    const parts = BRANCH_ORDER.map((b) => {
-      const text = textOf(p[b] || '') || textOf(latestOf(entity.branches[b])?.text || '');
-      return text ? `${b}=${compactText(text, 90)}` : '';
-    }).filter(Boolean);
-    return parts.join('; ');
-  };
   const archiveBranchLineOf = (entity) => {
     const p = entity.profile || {};
     const parts = BRANCH_ORDER.map((b) => {
@@ -8917,7 +8907,6 @@
     }
     return { text: picked.length ? `${header}\n\n${picked.join('\n\n')}` : '', clipped };
   };
-  const fitBlocks = (header, rows, maxChars) => fitBlocksInfo(header, rows, maxChars).text;
   const personaBlockOf = (state, edits, persona = null, userText = '') => {
     if (!persona?.key) return '';
     const e = state.entities[persona.key] || null;
@@ -12225,11 +12214,6 @@
         case 'rebuild': {
           const res = await rebuild(scopeId);
           return { ok: true, toast: `🔄 재구축 완료 (${Number(res?.turns || 0)}턴 · 인물 ${Number(res?.entities || 0)})` };
-        }
-        case 'toggle-reader': {
-          const next = !(settings().readerEnabled !== false);
-          await sdk.settings.set('readerEnabled', next);
-          return { ok: true, toast: `🔎 6대 도메인 판독 ${next ? '켜짐' : '꺼짐'}` };
         }
         case 'clear-scope': {
           await clearScope(scopeId);

@@ -2727,12 +2727,6 @@
       if (typeof el.setTextContent === 'function') await el.setTextContent(str);
       else el.textContent = str;
     };
-    const setElStyleAttr = async (el, css) => {
-      if (!el) return;
-      const str = String(css ?? '');
-      if (typeof el.setStyleAttribute === 'function') await el.setStyleAttribute(str);
-      else if (typeof el.setAttribute === 'function') await el.setAttribute('style', str);
-    };
     const setElStyle = async (el, prop, val) => {
       if (!el) return;
       if (typeof el.setStyle === 'function') await el.setStyle(prop, val);
@@ -5333,10 +5327,6 @@
         return `<div class="ltb-img-wrap is-loading" data-ltb-pending-kind="${escHtml(item.kind)}" data-ltb-pending-ref="${escHtml(pendingRef)}"${blur ? ' data-ltb-reveal="1"' : ''}><img class="ltb-img" alt="${safeAlt}">${veil}</div>`;
       });
     };
-
-    const formatBookTurnHtml = (rawText, stealthMode, bookCtx = null, msgIdx = 0) => (
-      renderPreparedBookTurnHtml(prepareBookTurn(rawText, bookCtx, msgIdx), stealthMode)
-    );
 
     const buildBookPreparedTurns = (messages, bookCtx = null) => {
       if (bookCtx && bookCtx.baseVars) {

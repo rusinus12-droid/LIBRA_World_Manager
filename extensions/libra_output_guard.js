@@ -3259,11 +3259,6 @@
           lastSandboxOutput = { sanitized: r.text, fixes: r.fixes, audit: audit(r.text, { allowedTerms: entities }) };
           return { ok: true, toast: r.fixes.length ? `✏️ ${r.fixes.length}가지를 고쳤습니다.` : '🛡 고칠 것이 없습니다.' };
         }
-        if (action === 'og-save-entities') {
-          await sdk.settings.set('extraEntityNames', String(payload.extraEntityNames || ''));
-          await gatherEntityNames(scopeId);
-          return { ok: true, toast: '🏷️ 조사를 고칠 이름을 저장했습니다.' };
-        }
         if (action === 'og-add-entity') {
           const added = String(payload.newName || '').split(/[\n,]+/).map(cleanEntityName).filter(Boolean);
           if (!added.length) return { ok: false, refresh: false, toast: '추가할 이름을 입력하세요.' };

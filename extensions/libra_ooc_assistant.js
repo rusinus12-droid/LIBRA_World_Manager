@@ -1844,7 +1844,6 @@
     if (!raw) return 'OOC 메모';
     return raw.length > 44 ? `${raw.slice(0, 43)}…` : raw;
   };
-  const cloneObj = (v) => { try { return JSON.parse(JSON.stringify(v)); } catch (_) { return v; } };
 
   const manifest = {
     id: PLUGIN_ID,
