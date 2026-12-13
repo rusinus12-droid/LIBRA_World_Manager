@@ -2,7 +2,7 @@
 //@display-name LIBRA Output Guard
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.3.0
+//@version 1.4.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_output_guard.js
 //@allowed-ipc libra_world_manager
 
@@ -1780,7 +1780,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.output.guard';
-  const PLUGIN_VERSION = '1.3.0';
+  const PLUGIN_VERSION = '1.4.0';
   const OG_CSS = `
     .og-wrap{display:flex;flex-direction:column;gap:12px}
     .og-area{width:100%;min-height:90px;padding:10px 12px;border-radius:11px;border:1px solid #2e3545;background:#0b0e15;color:#e8eaf0;font:inherit;font-size:13px;line-height:1.5;resize:vertical;outline:none}
@@ -2571,6 +2571,216 @@
     return { score, prompt, flaggedCliches, bannedPhrases };
   };
 
+  // ── Quirk Guard (Dusk quirks.js concept: detect actual repetition + 4-turn cooldown, never pre-list banned words) ──
+  const QUIRK_WINDOW = 6;
+  const QUIRK_MIN_HITS = 2;
+  const QUIRK_MIN_SPREAD = 2;
+  const QUIRK_REST_TURNS = 4;
+  const QUIRK_MAX_LINES = 3;
+  const QUIRK_ECHO_LEN = 18;
+  const QUIRK_ECHO_COVER = 0.35;
+  const QUIRK_ORDER_RUN = 3;
+  const MODERN_SETTING_RE = /스마트폰|휴대폰|인터넷|SNS|유튜브|편의점|지하철|아파트|컴퓨터|smartphone|internet|modern/i;
+  const DEFAULT_QUIRK_RULES = Object.freeze([
+    { id: 'glasses', name: '안경 올리기', pattern: '안경을\\s*(?:치켜|밀어|고쳐|추켜)', hint: '지적인 인상은 안경 동작 대신 인물의 관찰이나 말투로 드러내세요.' },
+    { id: 'tablet', name: '태블릿·데이터 분석', pattern: '태블릿|데이터를?\\s*분석|분석\\s*결과', hint: '태블릿이나 데이터 분석 표현 대신 자연스러운 대사와 추론으로 풀어내세요.' },
+    { id: 'tail', name: '꼬리 과장', pattern: '꼬리.{0,12}?(?:프로펠러|붕붕|살랑|흔들)|꼬리가\\s*있었다면', hint: '흥분이나 기쁨은 꼬리 과장 대신 다른 구체적인 몸짓이나 호흡으로 표현하세요.' },
+    { id: 'sofa', name: '옆자리 팡팡', pattern: '(?:소파|옆자리|침대)[를을]?\\s*(?:팡팡|톡톡|두드)', hint: '자리를 두드리는 동작 대신 시선이나 말로 가까워짐을 유도하세요.' },
+    { id: 'meme_modern', name: '현대 인터넷 밈', meme: true, pattern: '현기증\\s*(?:난다|나요|이)|킹받|어질어질|뇌정지', hint: '현대 인터넷 밈 표현을 피하고 세계관에 어울리는 문체로 쓰세요.' },
+  ]);
+  const parseCustomQuirks = (raw = '') => {
+    const out = [];
+    for (const line0 of String(raw || '').split(/\r?\n/)) {
+      const line = line0.trim();
+      if (!line) continue;
+      const parts = line.split('|').map(s => s.trim());
+      if (parts.length < 3 || !parts[1] || !parts[2]) continue;
+      try {
+        new RegExp(parts[1], 'gi');
+        out.push({ id: `custom_${out.length + 1}`, name: parts[0].slice(0, 32) || '사용자 버릇', pattern: parts[1], hint: parts[2].slice(0, 200) });
+      } catch (_) {}
+    }
+    return out;
+  };
+  const squashQuirkText = (s = '') => String(s || '').replace(/\s+/g, '').toLowerCase();
+  const detectUserEchoQuirk = (userText = '', aiText = '') => {
+    const uClean = squashQuirkText(String(userText || '').replace(/"[^"\n]*"|“[^”\n]*”/g, ''));
+    const aClean = squashQuirkText(String(aiText || '').replace(/"[^"\n]*"|“[^”\n]*”/g, ''));
+    if (uClean.length < 15 || aClean.length < 15) return false;
+    for (let i = 0; i <= uClean.length - QUIRK_ECHO_LEN; i += 3) {
+      if (aClean.includes(uClean.slice(i, i + QUIRK_ECHO_LEN))) return true;
+    }
+    const grams = new Set();
+    for (let i = 0; i <= uClean.length - 4; i += 1) grams.add(uClean.slice(i, i + 4));
+    if (!grams.size) return false;
+    let hit = 0;
+    for (const g of grams) if (aClean.includes(g)) hit += 1;
+    return (hit / grams.size) >= QUIRK_ECHO_COVER;
+  };
+  const detectOrderLockQuirk = (aiTexts = []) => {
+    if (aiTexts.length < QUIRK_ORDER_RUN) return false;
+    const sigs = aiTexts.slice(-QUIRK_ORDER_RUN).map((t) => {
+      const paras = String(t || '').split(/\n{2,}/).map(p => p.trim()).filter(Boolean);
+      if (paras.length < 2) return '';
+      return paras.slice(0, 3).map((p) => {
+        if (/^["“「『]/.test(p)) return 'Q';
+        const m = /^([가-힣A-Za-z0-9_]{1,12})/.exec(p);
+        return m ? `N:${m[1]}` : 'N';
+      }).join('>');
+    });
+    return Boolean(sigs[0]) && sigs.every(s => s === sigs[0]);
+  };
+  const detectQuirks = (messages = [], opts = {}) => {
+    const list = Array.isArray(messages) ? messages : [];
+    const aiTexts = list
+      .filter((m) => {
+        if (!m || m.disabled || m.isComment) return false;
+        const r = String(m.role || '').toLowerCase();
+        return r === 'assistant' || r === 'ai' || r === 'model' || r === 'bot' || r === 'char' || r === 'character';
+      })
+      .map(m => stripAuxBlocks(String(m.data ?? m.content ?? '')).trim())
+      .filter(t => t && !isOocText(t))
+      .slice(-QUIRK_WINDOW);
+    const cooldowns = opts.cooldowns && typeof opts.cooldowns === 'object' ? { ...opts.cooldowns } : {};
+    if (!aiTexts.length) return { triggered: [], lines: [], prompt: '', nextCooldowns: cooldowns };
+    const turnIdx = Number(opts.turnIdx || 0);
+    const inCooldown = (id) => cooldowns[id] != null && (turnIdx - Number(cooldowns[id])) < QUIRK_REST_TURNS;
+    const modernCtx = MODERN_SETTING_RE.test(`${opts.loreText || ''}\n${aiTexts.slice(-2).join('\n')}\n${opts.userText || ''}`);
+    const rules = [...DEFAULT_QUIRK_RULES, ...parseCustomQuirks(opts.customQuirks || '')];
+    const candidates = [];
+    for (const rule of rules) {
+      if (rule.meme && modernCtx) continue;
+      if (inCooldown(rule.id)) continue;
+      let re;
+      try { re = new RegExp(rule.pattern, 'gi'); } catch (_) { continue; }
+      let hits = 0;
+      let spread = 0;
+      let latestHits = 0;
+      aiTexts.forEach((t, idx) => {
+        re.lastIndex = 0;
+        const m = t.match(re);
+        const c = m ? m.length : 0;
+        if (c > 0) {
+          hits += c;
+          spread += 1;
+          if (idx + 1 === aiTexts.length) latestHits = c;
+        }
+      });
+      if ((hits >= QUIRK_MIN_HITS && spread >= QUIRK_MIN_SPREAD) || latestHits >= 3) {
+        candidates.push({ id: rule.id, name: rule.name, hint: rule.hint, score: hits + spread });
+      }
+    }
+    const lastUser = String(opts.userText || [...list].reverse().find(m => String(m?.role || '').toLowerCase() === 'user')?.data || '');
+    const latestAi = aiTexts[aiTexts.length - 1] || '';
+    if (!inCooldown('user_echo') && detectUserEchoQuirk(lastUser, latestAi)) {
+      candidates.push({ id: 'user_echo', name: '입력 메아리', hint: '사용자가 방금 쓴 지문·대사 문구를 그대로 되풀이하지 말고 인물의 반응으로만 이어가세요.', score: 5 });
+    }
+    if (!inCooldown('order_lock') && detectOrderLockQuirk(aiTexts)) {
+      candidates.push({ id: 'order_lock', name: '문단 순서 고정', hint: '최근 응답마다 문단·발화 순서가 똑같이 고정되었습니다. 장면 시작 방식이나 화자 순서를 바꾸세요.', score: 4 });
+    }
+    const picked = candidates.sort((a, b) => b.score - a.score).slice(0, QUIRK_MAX_LINES);
+    const nextCooldowns = { ...cooldowns };
+    for (const p of picked) nextCooldowns[p.id] = turnIdx;
+    const lines = picked.map(p => `- ${p.hint}`);
+    const prompt = lines.length ? `[Style Quirk Check]\n${lines.join('\n')}` : '';
+    return { triggered: picked, lines, prompt, nextCooldowns };
+  };
+
+  // ── Zero-LLM Continuity Contradiction Detector (gone-character reappearance + speech register flip) ──
+  const CONTR_GONE_RE = /(?:사망|죽었|죽음|숨졌|전사|처형|살해|소멸|실종|행방불명|떠났|추방|\b(?:dead|died|killed|deceased|missing|gone)\b)/i;
+  const CONTR_GONE_CANCEL_RE = /(?:회복|살아|생존|귀환|돌아|부활|되살|\b(?:alive|returned|revived|recovered)\b)/i;
+  const CONTR_FLASHBACK_RE = /(?:회상|기억\s*속|꿈\s*속|사진|초상화|과거|예전|생전|유품|유언|flashback|memory|remembered)/i;
+  const CONTR_REVIVE_CUE_RE = /(?:되살아|부활|살아\s*돌아|생존해|재등장|revived|returned\s+alive)/i;
+  const CONTR_REGISTER_CUE_RE = /(?:말을\s*놓|반말[로을]|존댓말[로을]|말투를?\s*바꾸|말투가\s*바뀌)/i;
+  const classifyDialogueRegister = (line = '') => {
+    const t = String(line || '').replace(/["“”「」『』.!?…~\s]+$/g, '').trim();
+    if (!t || t.length < 3) return '';
+    const nidaMatch = /([가-힣])니다$/.exec(t);
+    if (nidaMatch && ((nidaMatch[1].charCodeAt(0) - 0xAC00) % 28 === 17)) return 'polite';
+    if (/(?:요|습니다|세요|시오|드릴게요|군요|네요|까요|나요|인가요)$/.test(t)) return 'polite';
+    if (/(?:야|어|아|지|냐|니|잖아|거든|란다|한다|했다|이다|군|네|라구|라고|춰|줘|봐|와|해|가|서|돼|마|라|자|다)$/.test(t)) return 'casual';
+    return '';
+  };
+  const extractAttributedDialogues = (text = '', names = []) => {
+    const out = new Map();
+    const clean = stripAuxBlocks(text);
+    const list = (Array.isArray(names) ? names : []).filter(n => n && n.length >= 2);
+    if (!clean || !list.length) return out;
+    for (const para of clean.split(/\r?\n+/)) {
+      const quotes = [...para.matchAll(/["“「]([^"”」\n]{3,160})["”」]/g)].map(m => m[1]);
+      if (!quotes.length) continue;
+      const hits = list.filter(n => para.includes(n));
+      if (hits.length !== 1) continue;
+      const who = hits[0];
+      for (const q of quotes) {
+        for (const sub of q.split(/[.!?。\n]+/)) {
+          const reg = classifyDialogueRegister(sub);
+          if (!reg) continue;
+          if (!out.has(who)) out.set(who, []);
+          out.get(who).push(reg);
+        }
+      }
+    }
+    return out;
+  };
+  const detectContinuityContradictions = (text = '', opts = {}) => {
+    const clean = stripAuxBlocks(text);
+    if (!clean.trim()) return { ok: true, issues: [] };
+    const issues = [];
+    const chars = Array.isArray(opts?.continuityState?.characters) ? opts.continuityState.characters : [];
+    const sents = clean.split(/(?<=[.!?。\n])\s+/).map(s => s.trim()).filter(Boolean);
+    const activeNames = [];
+    for (const c of chars) {
+      const name = cleanEntityName(c?.name || '');
+      if (!name || name.length < 2) continue;
+      activeNames.push(name);
+      const vals = Object.values(c?.state || {}).map(v => String(v || '')).join(' ');
+      if (!vals || !CONTR_GONE_RE.test(vals) || CONTR_GONE_CANCEL_RE.test(vals)) continue;
+      if (CONTR_REVIVE_CUE_RE.test(clean)) continue;
+      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const actorRe = new RegExp(`(?:^|[^가-힣A-Za-z0-9_])${esc}(?:이|가|은|는|의\\s*(?:목소리|손|눈)|[,:\\s]+["“「])`);
+      const liveHit = sents.some(s => !CONTR_FLASHBACK_RE.test(s) && actorRe.test(s));
+      if (liveHit) {
+        issues.push({
+          kind: 'gone_character',
+          name,
+          detail: `${name}: 사망·이탈 상태로 기록된 인물이 현재 장면에 직접 등장함`,
+        });
+      }
+    }
+    const prevTexts = Array.isArray(opts?.previousAssistantTexts) ? opts.previousAssistantTexts.slice(-2) : [];
+    if (prevTexts.length >= 1 && !CONTR_REGISTER_CUE_RE.test(clean)) {
+      const checkNames = [...new Set([...activeNames, ...(Array.isArray(opts?.entityNames) ? opts.entityNames : [])])].filter(n => n && n.length >= 2);
+      const curMap = extractAttributedDialogues(clean, checkNames);
+      if (curMap.size) {
+        const prevMap = new Map();
+        for (const pt of prevTexts) {
+          for (const [k, regs] of extractAttributedDialogues(pt, checkNames).entries()) {
+            if (!prevMap.has(k)) prevMap.set(k, []);
+            prevMap.get(k).push(...regs);
+          }
+        }
+        for (const [who, curRegs] of curMap.entries()) {
+          const prevRegs = prevMap.get(who) || [];
+          if (prevRegs.length < 2 || curRegs.length < 1) continue;
+          const prevAllPolite = prevRegs.every(r => r === 'polite');
+          const prevAllCasual = prevRegs.every(r => r === 'casual');
+          if (!prevAllPolite && !prevAllCasual) continue;
+          const prevReg = prevAllPolite ? 'polite' : 'casual';
+          const curFlip = curRegs.every(r => r !== prevReg);
+          if (curFlip) {
+            issues.push({
+              kind: 'register_flip',
+              name: who,
+              detail: `${who}: 직전(${prevReg === 'polite' ? '존댓말' : '반말'})과 반대 말투(${prevReg === 'polite' ? '반말' : '존댓말'})로 급변함`,
+            });
+          }
+        }
+      }
+    }
+    return { ok: issues.length === 0, issues };
+  };
+
   const manifest = {
     id: PLUGIN_ID,
     name: 'Output Guard',
@@ -2591,8 +2801,11 @@
       { key: 'repairNarrativeSpacing', type: 'boolean', defaultValue: true, label: '붙어 버린 한국어 띄어쓰기 보정', description: '마침표 뒤나 부정 보조용언("멈추지않았다" → "멈추지 않았다")처럼 붙은 공백을 보호 단어 손상 없이 다듬습니다.', section: '응답에서 고치는 것' },
       { key: 'preventEnglishLeak', type: 'boolean', defaultValue: true, label: '한국어 출력 중 뜬금없는 영어 섞임 방지', description: '한국어 대화에서는 영어 단어·문장이 불쑥 끼어들지 않도록 매 턴 AI에게 알리고, 응답 속 불필요한 영어 괄호 병기("침묵(silence)" → "침묵")를 정리합니다.', section: 'AI에게 알리는 것' },
       { key: 'patternGuard', type: 'boolean', defaultValue: true, label: '같은 표현이 되풀이되면 AI에게 알리기', description: '최근 응답들의 첫머리나 문장이 겹치면 다음 응답 때 피하라고 알려 줍니다. AI를 따로 부르지 않습니다.', section: 'AI에게 알리는 것' },
+      { key: 'quirkGuard', type: 'boolean', defaultValue: true, label: '반복 버릇·클리셰 감지 교정 (쿨다운)', description: '최근 응답에서 실제로 반복된 클리셰·현대 밈·문단 순서 고정·입력 메아리만 감지해 다음 턴 대체 지시를 보냅니다(4턴 쿨다운).', section: 'AI에게 알리는 것' },
+      { key: 'customQuirks', type: 'text', defaultValue: '', label: '사용자 버릇 사전 (이름|정규식|대체 지시)', description: '한 줄에 하나씩 추가합니다. 예: 턱 괴기|턱을\\s*괴|턱을 괴는 대신 시선이나 호흡으로 생각을 드러내세요', wide: true, section: 'AI에게 알리는 것' },
       { key: 'auditForeignLeaks', type: 'boolean', defaultValue: true, label: '한국어 문장에 섞인 한자·가나·영어 서술어 찾기', description: '한국어 응답에 섞인 영어 단어·문장·한자·가나를 찾아 기록하고, 다음 응답 때 피하도록 알립니다.', section: '기록만 하는 것' },
       { key: 'auditDiagnosticFormula', type: 'boolean', defaultValue: true, label: '심리 진단처럼 쓴 번역투 찾기', description: '예: "그건 두려움을 감추는 방어기제였다". 고치지 않고 기록에만 남깁니다.', section: '기록만 하는 것' },
+      { key: 'contradictionGuard', type: 'boolean', defaultValue: true, label: '무호출 모순 감지 (사망·이탈 재등장 / 말투 급변)', description: 'AI 호출 없이 응답이 기억의 사망/이탈 상태나 직전 말투(존댓말/반말)와 어긋나는지 검사해 기록하고 경고합니다.', section: '기록만 하는 것' },
       { key: 'stripReasoningHeader', type: 'boolean', defaultValue: false, label: '응답 앞 추론 머리말 지우기', description: '"Thinking Process:" 같은 머리말 한 줄을 지웁니다. 사용 중인 RP 프리셋에서 이미 같은 후처리를 한다면 꺼 두세요.', section: '프리셋 자체 후처리가 없을 때만' },
       { key: 'fixCounterSpacing', type: 'boolean', defaultValue: false, label: '숫자와 단위 띄어쓰기 고치기', description: '예: "3 명" → "3명". 사용 중인 RP 프리셋에서 이미 같은 후처리를 한다면 꺼 두세요.', section: '프리셋 자체 후처리가 없을 때만' },
     ],
@@ -2604,6 +2817,7 @@
     let lastEntitySource = 'manual';
     let lastEntityMeta = { source: 'manual', count: 0, names: [] };
     const lastAuditByScope = new Map();
+    const quirkCooldownsByScope = new Map();
     let lastSandboxInput = '';
     let lastSandboxOutput = null;
 
@@ -2852,11 +3066,24 @@
       return Array.isArray(raw) ? raw : [];
     };
 
+    const loadQuirkCooldowns = async (scopeId) => {
+      if (quirkCooldownsByScope.has(scopeId)) return quirkCooldownsByScope.get(scopeId);
+      const raw = await sdk.storage.getItem('quirk-cooldowns', scopeId).catch(() => null);
+      const map = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+      quirkCooldownsByScope.set(scopeId, map);
+      return map;
+    };
+    const saveQuirkCooldowns = async (scopeId, map) => {
+      quirkCooldownsByScope.set(scopeId, { ...(map || {}) });
+      await sdk.storage.setItem('quirk-cooldowns', quirkCooldownsByScope.get(scopeId), scopeId).catch(() => false);
+    };
+
     const onAfterRequest = async (content, type) => {
       if (stopped || settings().enabled === false) return content;
       const t = String(type || '').toLowerCase();
       if (t && !['model', 'normal', 'continue', 'reroll', 'chat'].includes(t)) return content;
       try {
+        const cfg = settings();
         const scopeId = await resolveScope({});
         const msgs = await readLiveChatMessages();
         const lastUser = [...msgs].reverse().find(m => String(m?.role || '').toLowerCase() === 'user');
@@ -2865,14 +3092,34 @@
         const rawEllipsis = detectExcessiveEllipses(content);
         const res = sanitizeDetailed(content, { userText, entityNames: entities });
         const auditRes = audit(res.text, { userText, allowedTerms: entities });
-        lastAuditByScope.set(scopeId, { ...auditRes, ellipsisOveruse: Boolean(rawEllipsis.excessive) });
+        let contradictions = [];
+        if (cfg.contradictionGuard !== false) {
+          const snap = await sdk.memory.getSnapshot({ scopeId }).catch(() => null);
+          const prevAi = msgs
+            .filter(m => ['assistant', 'ai', 'model', 'bot', 'char', 'character'].includes(String(m?.role || '').toLowerCase()))
+            .map(m => String(m.data ?? m.content ?? ''))
+            .filter(Boolean)
+            .slice(-3, -1);
+          const contr = detectContinuityContradictions(res.text, {
+            continuityState: snap?.continuityState || null,
+            previousAssistantTexts: prevAi,
+            entityNames: entities,
+          });
+          contradictions = contr.issues;
+        }
+        const fullAudit = {
+          ...auditRes,
+          contradictions,
+          ok: auditRes.ok && !contradictions.length,
+        };
+        lastAuditByScope.set(scopeId, { ...fullAudit, ellipsisOveruse: Boolean(rawEllipsis.excessive) });
         if (lastAuditByScope.size > 24) {
           const oldest = lastAuditByScope.keys().next().value;
           if (oldest !== undefined) lastAuditByScope.delete(oldest);
         }
-        if (res.fixes.length || !auditRes.ok) {
+        if (res.fixes.length || !fullAudit.ok) {
           const log = await loadAuditLog(scopeId);
-          log.push({ ...auditRes, fixes: res.fixes });
+          log.push({ ...fullAudit, fixes: res.fixes });
           await sdk.storage.setItem('audit-log', log.slice(-30), scopeId);
         }
         return res.text;
@@ -2896,7 +3143,7 @@
       order: 50,
       getBadge: async (ctx = {}) => {
         const log = await loadAuditLog(await resolveScope(ctx));
-        const warns = log.filter(x => (x.foreignLeaks || []).length || (x.diagnosticFormulas || []).length).length;
+        const warns = log.filter(x => (x.foreignLeaks || []).length || (x.diagnosticFormulas || []).length || (x.contradictions || []).length).length;
         const fixes = log.filter(x => (x.fixes || []).length).length;
         return warns ? `경고 ${warns}` : (fixes ? `교정 ${fixes}` : '정상');
       },
@@ -2907,7 +3154,7 @@
         const entities = await gatherEntityNames(scopeId);
         const livePg = buildPatternGuard(await readLiveChatMessages());
         const fixCount = log.filter(x => (x.fixes || []).length).length;
-        const warnCount = log.filter(x => (x.foreignLeaks || []).length || (x.diagnosticFormulas || []).length).length;
+        const warnCount = log.filter(x => (x.foreignLeaks || []).length || (x.diagnosticFormulas || []).length || (x.contradictions || []).length).length;
         const pgOn = cfg.patternGuard !== false && cfg.enabled !== false;
         const pgTone = livePg.score >= 7 ? 'is-bad' : (livePg.score >= 4 ? 'is-warn' : 'is-ok');
         const fixLine = f => `<div class="og-fix">✏️ ${escHtml(f.label)}${(f.changes || []).length
@@ -2916,10 +3163,11 @@
         const warnLines = x => [
           (x.foreignLeaks || []).length ? `<div class="og-warn">⚠️ 외국어 섞임: ${escHtml(x.foreignLeaks.join(', '))}</div>` : '',
           (x.diagnosticFormulas || []).length ? `<div class="og-warn">⚠️ 진단형 번역투: ${escHtml(x.diagnosticFormulas.join(' / '))}</div>` : '',
+          (x.contradictions || []).length ? `<div class="og-warn">⚠️ 모순 의심: ${escHtml(x.contradictions.map(c => c.detail || c.name).join(' / '))}</div>` : '',
         ].join('');
         const logItem = x => {
           const fixes = Array.isArray(x.fixes) ? x.fixes : [];
-          const w = ((x.foreignLeaks || []).length ? 1 : 0) + ((x.diagnosticFormulas || []).length ? 1 : 0);
+          const w = ((x.foreignLeaks || []).length ? 1 : 0) + ((x.diagnosticFormulas || []).length ? 1 : 0) + ((x.contradictions || []).length ? 1 : 0);
           return `<div class="og-item${w ? ' has-warn' : (fixes.length ? ' has-fix' : '')}"><div class="og-when">${escHtml(fmtTime(x.at) || '시간 기록 없음')}${fixes.length ? ` · 교정 ${fixes.length}` : ''}${w ? ` · 경고 ${w}` : ''}</div>${fixes.map(fixLine).join('')}${warnLines(x)}</div>`;
         };
 
@@ -2931,6 +3179,8 @@
           ['redactSecretMarkup', '비밀 표시 정리', cfg.redactSecretMarkup !== false],
           ['repairNarrativeSpacing', '띄어쓰기 보정', cfg.repairNarrativeSpacing !== false],
           ['patternGuard', '반복 줄이기', cfg.patternGuard !== false],
+          ['quirkGuard', '버릇 교정', cfg.quirkGuard !== false],
+          ['contradictionGuard', '모순 감지', cfg.contradictionGuard !== false],
           ['auditForeignLeaks', '외국어 감시', cfg.auditForeignLeaks !== false],
         ];
         const sourceChip = lastEntitySource === 'entityCore'
@@ -3042,6 +3292,10 @@
       sanitizeDetailed,
       audit,
       buildPatternGuard,
+      detectQuirks,
+      parseCustomQuirks,
+      detectContinuityContradictions,
+      DEFAULT_QUIRK_RULES,
       normalizeKoreanEntityParticles,
       repairKoreanNarrativeSpacing,
       trimExcessiveEllipses,
@@ -3067,6 +3321,7 @@
       entityNameCache.scopeId = '';
       entityNameCache.names = [];
       lastAuditByScope.clear();
+      quirkCooldownsByScope.clear();
       const api = getHostApi();
       if (typeof api?.removeRisuReplacer === 'function') {
         try { api.removeRisuReplacer('afterRequest', onAfterRequest); } catch (_) {}
@@ -3102,12 +3357,28 @@
           parts.push(`[Output Guard]\n${proactiveLines.join('\n')}`);
         }
 
-        if (cfg.patternGuard !== false) {
-          const msgs = recentTexts
+        const msgsForGuards = (cfg.patternGuard !== false || cfg.quirkGuard !== false)
+          ? (recentTexts
             ? recentTexts.map(data => ({ role: 'char', data }))
-            : await readLiveChatMessages();
-          const pg = buildPatternGuard(msgs);
+            : await readLiveChatMessages())
+          : [];
+        if (cfg.patternGuard !== false) {
+          const pg = buildPatternGuard(msgsForGuards);
           if (pg.prompt) parts.push(pg.prompt);
+        }
+        if (cfg.quirkGuard !== false && msgsForGuards.length) {
+          const cooldowns = await loadQuirkCooldowns(scopeId);
+          const qRes = detectQuirks(msgsForGuards, {
+            cooldowns,
+            turnIdx: Number(turnContext.turn || 0),
+            userText: turnContext.userText || '',
+            loreText: turnContext.hostPrompt || '',
+            customQuirks: cfg.customQuirks || '',
+          });
+          if (qRes.prompt) {
+            parts.push(qRes.prompt);
+            await saveQuirkCooldowns(scopeId, qRes.nextCooldowns);
+          }
         }
 
         const lastAudit = lastAuditByScope.get(scopeId) || null;
@@ -3121,6 +3392,7 @@
         const activeForeignLeaks = lastAudit ? (lastAudit.foreignLeaks || []) : historyLeaks;
         const activeEllipsisOveruse = lastAudit ? Boolean(lastAudit.ellipsisOveruse) : historyEllipsis;
         const activeDiagnostics = lastAudit ? (lastAudit.diagnosticFormulas || []) : [];
+        const activeContradictions = lastAudit ? (lastAudit.contradictions || []) : [];
 
         if (activeForeignLeaks.length || activeEllipsisOveruse || activeDiagnostics.length) {
           const notes = [];
@@ -3139,6 +3411,9 @@
             notes.push('Show subtext through action, gaze, and silence instead of diagnostic psycho-translation formulas.');
           }
           if (notes.length) parts.push(`[Style Caution]\n${notes.join(' ')}`);
+        }
+        if (activeContradictions.length) {
+          parts.push(`[Continuity Caution]\n${activeContradictions.map(c => `- ${c.detail}`).join('\n')}`);
         }
         if (!parts.length) return [];
         return [{

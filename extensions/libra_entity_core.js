@@ -2,7 +2,7 @@
 //@display-name LIBRA Entity Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.8.0
+//@version 2.9.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_entity_core.js
 //@allowed-ipc libra_world_manager
 
@@ -1799,7 +1799,7 @@
 
   const PLUGIN_ID = 'libra.entity.core';
   const PLUGIN_NAME = 'LIBRA Entity Core';
-  const PLUGIN_VERSION = '2.8.0';
+  const PLUGIN_VERSION = '2.9.0';
   const STATE_KEY = 'state';
   const CARDS_KEY = 'cards';
   const TURN_ID_MEMORY = 240;
@@ -1854,6 +1854,11 @@
       { key: 'enableRelSim', type: 'boolean', defaultValue: true, label: '연애 · 억결 · 관계 시뮬레이터', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableLibidoEngine', type: 'boolean', defaultValue: true, label: '성욕 · 몸상태 · 로어 행동 시뮬레이션 엔진', description: '성욕 게이지와 월경·피로·통증 등 몸상태(증상)를 로어 기반 행동 시뮬레이션으로 계산해 인물 엔진으로 밀어줍니다.', section: '채팅 판독 (6대 도메인)' },
       { key: 'enableDialogue', type: 'boolean', defaultValue: true, label: '화술 · 대화 스캔', section: '채팅 판독 (6대 도메인)' },
+      { key: 'enableMixedHeart', type: 'boolean', defaultValue: true, label: '마음 충돌 (겉과 속 행동 지시)', description: 'AI 호출 없이 호감·신뢰·긴장·타인 시선·피로도에서 반대 충동을 계산해 감정 이름 대신 행동 한 줄을 제안합니다.', section: '채팅 판독 (6대 도메인)' },
+      { key: 'enableAccuracyGuides', type: 'boolean', defaultValue: true, label: '심리·생리 묘사 정확도 지침', description: '현재 몸/수면/긴장 상태에 맞는 심리·생리 지침 1~2개만 골라 과장이나 통속적 묘사를 줄입니다.', section: '채팅 판독 (6대 도메인)' },
+      { key: 'customAccuracyGuides', type: 'text', defaultValue: '', label: '사용자 묘사 지침 추가 (키워드정규식|지침)', description: '한 줄에 하나씩 추가합니다. 예: 고소공포|높은 곳에 서면 설명 대신 손끝의 경직과 시선 고정으로 보여 주세요', wide: true, section: '채팅 판독 (6대 도메인)' },
+      { key: 'enableRoutines', type: 'boolean', defaultValue: true, label: '인물 일과 추적 (재회·시간 이동 시 반영)', description: '반복적인 생활 습관·일과를 기억했다가 시간이 바뀌거나 다시 만났을 때 힌트로 넣습니다.', section: '채팅 판독 (6대 도메인)' },
+      { key: 'enableCharacterArc', type: 'boolean', defaultValue: true, label: '좌절·전환점 추적', description: '사건으로 인한 성격 변화(CRACKED→CHANGING→CHANGED)를 여러 턴 근거로 신중히 추적합니다.', section: '채팅 판독 (6대 도메인)' },
       {
         key: 'sceneVariance',
         type: 'select',
@@ -3306,7 +3311,12 @@
       sexHistory: {},
       sceneVarianceHistory: { lastCategory: '', lastIndex: -1, consecutiveCount: 0 },
       dialogueHistory: { recentTurns: [] },
-      status: {}
+      status: {},
+      longAffinity: {},
+      mixedHeart: {},
+      guideCooldowns: {},
+      routines: {},
+      arcs: {}
     },
     readings: {
       banner: null,
@@ -3316,7 +3326,11 @@
       intimacy: [],
       relsim: [],
       knowledge: [],
-      dialogue: []
+      dialogue: [],
+      longAffinity: [],
+      mixedHeart: [],
+      guides: [],
+      living: []
     }
   });
   const normalizeReaderState = (raw = {}) => {
@@ -3355,7 +3369,15 @@
         status: Object.fromEntries(Object.entries(gauges.status && typeof gauges.status === 'object' ? gauges.status : {})
           .filter(([, v]) => v && typeof v === 'object')
           .slice(0, 40)
-          .map(([k, v]) => [k, { ...v, effects: ensureArray(v.effects).filter(ef => ef && STATUS_EFFECT_BY_ID[ef.id]).slice(0, STATUS_EFFECT_MAX_ACTIVE + 1) }]))
+          .map(([k, v]) => [k, { ...v, effects: ensureArray(v.effects).filter(ef => ef && STATUS_EFFECT_BY_ID[ef.id]).slice(0, STATUS_EFFECT_MAX_ACTIVE + 1) }])),
+        longAffinity: Object.fromEntries(Object.entries(gauges.longAffinity && typeof gauges.longAffinity === 'object' ? gauges.longAffinity : {})
+          .filter(([, v]) => v && typeof v === 'object')
+          .slice(0, 80)
+          .map(([k, v]) => [k, { name: textOf(v.name || k), value: Number(v.value || 0), lastUpdatedTurn: Math.max(0, Number(v.lastUpdatedTurn || 0)) }])),
+        mixedHeart: gauges.mixedHeart && typeof gauges.mixedHeart === 'object' ? { ...gauges.mixedHeart } : {},
+        guideCooldowns: gauges.guideCooldowns && typeof gauges.guideCooldowns === 'object' ? { ...gauges.guideCooldowns } : {},
+        routines: gauges.routines && typeof gauges.routines === 'object' ? { ...gauges.routines } : {},
+        arcs: gauges.arcs && typeof gauges.arcs === 'object' ? { ...gauges.arcs } : {}
       },
       readings: {
         banner: readings.banner && typeof readings.banner === 'object' ? readings.banner : null,
@@ -3367,7 +3389,11 @@
         knowledge: Array.isArray(readings.knowledge) ? readings.knowledge : [],
         dialogue: Array.isArray(readings.dialogue)
           ? readings.dialogue.filter(r => !(r?.title === '대사 어미 반복 감지' && /~[^']*[^가-힣a-zA-Z']/.test(String(r.body || ''))))
-          : []
+          : [],
+        longAffinity: Array.isArray(readings.longAffinity) ? readings.longAffinity : [],
+        mixedHeart: Array.isArray(readings.mixedHeart) ? readings.mixedHeart : [],
+        guides: Array.isArray(readings.guides) ? readings.guides : [],
+        living: Array.isArray(readings.living) ? readings.living : []
       }
     };
   };
@@ -4361,7 +4387,56 @@
     return RELSIM_PERSONA_PRONOUN_RE.test(line) || RELSIM_NARRATOR_SELF_RE.test(stripQuotedSpeech(line));
   });
 
+  // Extended stage system with sub-stages for more granular relationship tracking.
   const RELSIM_STAGES = Object.freeze(['stranger', 'aware', 'tension', 'expressed', 'settled']);
+  // Sub-stages within "tension" for more nuanced relationship states.
+  const RELSIM_TENSION_SUBSTAGES = Object.freeze([
+    { key: 'uneasy', label: '미묘', threshold: 0, desc: '미묘한 긴장 — 아직 명확하지 않은 감정' },
+    { key: 'guarded', label: '경계', threshold: 25, desc: '경계심 — 상대를 경계하며 거리를 둠' },
+    { key: 'rivalry', label: '대립', threshold: 50, desc: '명확한 대립 — 경쟁이나 갈등이 표출됨' },
+    { key: 'hostile', label: '적대', threshold: 75, desc: '적대 — 강한 부정, 명시적 갈등' }
+  ]);
+  // Stage transition thresholds based on affinity/trust/tension.
+  const RELSIM_STAGE_THRESHOLDS = Object.freeze({
+    aware: { minAffinity: 45, minTrust: 40, maxTension: 65, desc: '상대를 인식하며 관심을 가짐' },
+    tension: { minAffinity: 55, minTrust: 45, maxTension: 65, desc: '감정 고조 — 서로를 의식하며 관계가 흔들림' },
+    expressed: { minAffinity: 65, minTrust: 55, maxTension: 60, desc: '감정 표출 — 마음을 밝히고 관계 발전 시도' },
+    settled: { minAffinity: 75, minTrust: 65, maxTension: 35, desc: '관계 정착 — 안정적인 애착 형성' }
+  });
+  // Check if a pair can advance to the next stage based on thresholds.
+  const canAdvanceStage = (pair, thresholds, actKey = '') => {
+    if (!thresholds) return false;
+    const affinity = Number(pair?.affinity ?? 0);
+    const trust = Number(pair?.trust ?? 0);
+    const tension = Number(pair?.tension ?? 0);
+    const stage = String(pair?.stage || 'stranger');
+
+    if (stage === 'stranger') {
+      return affinity >= thresholds.aware.minAffinity && trust >= thresholds.aware.minTrust && tension <= thresholds.aware.maxTension;
+    }
+    if (stage === 'aware') {
+      return affinity >= thresholds.tension.minAffinity && trust >= thresholds.tension.minTrust && tension <= thresholds.tension.maxTension;
+    }
+    if (stage === 'tension') {
+      const milestone = ['confession', 'reunion', 'proposal'].includes(actKey);
+      return trust >= 50 && tension <= thresholds.expressed.maxTension && (milestone || (affinity >= thresholds.expressed.minAffinity && trust >= thresholds.expressed.minTrust));
+    }
+    if (stage === 'expressed') {
+      return affinity >= thresholds.settled.minAffinity && trust >= thresholds.settled.minTrust && tension <= thresholds.settled.maxTension;
+    }
+    return false; // settled is the max stage.
+  };
+  // Resolve sub-stage within "tension" based on affinity/trust/tension.
+  const resolveTensionSubstage = (pair) => {
+    const affinity = Number(pair?.affinity || 0);
+    const trust = Number(pair?.trust || 0);
+    const tension = Number(pair?.tension || 0);
+    // Higher tension + lower affinity → more hostile sub-stage.
+    if (tension >= 75 && affinity < 30) return 'hostile';
+    if (tension >= 50 && affinity < 45) return 'rivalry';
+    if (tension >= 25 || affinity < 50) return 'guarded';
+    return 'uneasy';
+  };
   const RELSIM_STAGE_KO = Object.freeze({
     stranger: '낯섦',
     aware: '의식',
@@ -4402,6 +4477,132 @@
     conflict_reconcile: [t => `${t}의 마음이 풀리며 화해를 받아들인다`, t => `${koJosa(t, '이/가')} 경계를 풀지 않아 갈등이 남는다`],
     confide_secret: [t => `${koJosa(t, '이/가')} 신뢰로 비밀을 받아들인다`, t => `${koJosa(t, '이/가')} 충격을 받으며 거리를 둔다`]
   });
+
+  // ── Long-term Affinity Derivation (Dusk affinityderive.js port) ──
+  // Derives a long-term emotional affinity (-100~300) from accumulated emotional states,
+  // separate from the scene-by-scene RELSIM pair affinity (0~100).
+  // This tracks the "deep emotional bond" that persists across scenes, not just immediate reactions.
+  const LONG_AFFINITY_WARM_RE = /호감|좋은|좋아|믿음|믿을|신뢰|든든|다정|친절|따뜻|귀엽|귀여|멋지|멋진|반했|설레|끌리|매력|고마|편안|편한|기대|존경|착한|괜찮은|friendly|kind|trust|like|warm|cute|charming|attractive/i;
+  const LONG_AFFINITY_COLD_RE = /경계|불쾌|수상|의심|싫|짜증|무섭|두려|위험|거슬|불편|못마땅|한심|건방|재수|역겨|냉담|차갑|적대|무례|낯설고 불|suspicious|annoying|creepy|dangerous|rude|cold|hostile|distrust/i;
+  const LONG_AFFINITY_MIN = -100;
+  const LONG_AFFINITY_MAX = 300;
+  // Pure: emotional/intimacy/first-impression tags → long-term affinity score.
+  const firstToneOf = (text) => {
+    const t = String(text ?? '').trim();
+    if (!t) return 0;
+    const w = LONG_AFFINITY_WARM_RE.test(t);
+    const c = LONG_AFFINITY_COLD_RE.test(t);
+    return w && !c ? 1 : c && !w ? -1 : 0;
+  };
+  const deriveLongAffinity = (options = {}) => {
+    const affection = Number(options.affection || 0);
+    const attraction = Number(options.attraction || 0);
+    const trust = Number(options.trust || 0);
+    const hostility = Number(options.hostility || 0);
+    const fear = Number(options.fear || 0);
+    const intim = Number(options.intim || 0);
+    const first = Number(options.first || 0);
+    // Warm signals: affection + attraction + trust + intimacy (each 0~10, total 0~10).
+    const warm = 0.45 * affection + 0.2 * attraction + 0.15 * trust + 0.2 * intim;
+    // First impression: ±30 initially, fading toward 0 as intimacy grows.
+    const firstBias = first * 30 * (1 - Math.min(10, intim) / 10);
+    // Penalty: hostility/fear reduce affinity, but warmth (0~10) reduces the penalty up to 60%.
+    const penalty = (hostility * 15 + fear * 5) * (1 - 0.6 * Math.min(10, warm) / 10);
+    const v = warm * 30 + firstBias - penalty;
+    return Math.max(LONG_AFFINITY_MIN, Math.min(LONG_AFFINITY_MAX, Math.round(v)));
+  };
+  // Extract emotional tags from a text field. Returns { tags, has } or null.
+  const extractLongAffinityTags = (text) => {
+    const t = String(text ?? '').trim();
+    if (!t) return null;
+    // Split by common separators, look for emotional keywords.
+    const parts = t.split(/[,;\n·•]|\s{2,}/).map(s => s.trim()).filter(Boolean);
+    const tags = { affection: 0, attraction: 0, trust: 0, hostility: 0, fear: 0 };
+    let has = false;
+    for (const part of parts) {
+      const low = part.toLowerCase();
+      if (/호감|좋아|favorite|like/i.test(low)) { tags.affection = Math.max(tags.affection, 7); has = true; }
+      if (/attraction|섹시|섹쉬|sexually|관심/i.test(low)) { tags.attraction = Math.max(tags.attraction, 6); has = true; }
+      if (/신뢰|믿음|믿을|trust|의지/i.test(low)) { tags.trust = Math.max(tags.trust, 8); has = true; }
+      if (/적대|hostile|싫|unfriendly|짜증/i.test(low)) { tags.hostility = Math.max(tags.hostility, 6); has = true; }
+      if (/두려|무섭|fear|scared|무서/i.test(low)) { tags.fear = Math.max(tags.fear, 5); has = true; }
+      if (/다정|따뜻|affectionate|kind|친절/i.test(low)) { tags.affection = Math.max(tags.affection, 8); has = true; }
+      if (/냉담|cold|무심|indifferent/i.test(low)) { tags.hostility = Math.max(tags.hostility, 4); has = true; }
+    }
+    return has ? { tags, has } : null;
+  };
+  // Sync long-term affinity for a character based on their continuity state emotional fields.
+  // Returns { changed: [{name, from, to}] } and updates the state in place.
+  const syncLongAffinity = (state, persona = null, continuityState = null) => {
+    const changed = [];
+    const rState = state?.reader || (state.reader = DEFAULT_READER_STATE());
+    if (!rState.gauges || typeof rState.gauges !== 'object') rState.gauges = DEFAULT_READER_STATE().gauges;
+    if (!rState.gauges.longAffinity || typeof rState.gauges.longAffinity !== 'object') rState.gauges.longAffinity = {};
+    const longAffinityGauges = rState.gauges.longAffinity;
+    const personaName = textOf(persona?.name || '');
+    const contCharacters = Array.isArray(continuityState?.characters) ? continuityState.characters : [];
+    
+    for (const row of contCharacters) {
+      if (!row || typeof row !== 'object') continue;
+      const name = String(row.name || '').trim();
+      if (!name) continue;
+      // Skip persona if it's the user.
+      if (personaName && entityKey(name) === entityKey(personaName)) continue;
+      // Find their emotional state (감정/emotion/mood field).
+      const stateFields = row.state && typeof row.state === 'object' ? row.state : {};
+      let emotionText = '';
+      for (const k of Object.keys(stateFields)) {
+        const low = k.toLowerCase();
+        if (/감정|기분|emotion|mood/i.test(k) || low === '감정' || low === 'emotion') {
+          emotionText = String(stateFields[k] || '').trim();
+          break;
+        }
+      }
+      const fe = extractLongAffinityTags(emotionText);
+      if (!fe) continue; // No emotional record → skip.
+      // Derive intimacy from relationship rows with persona.
+      let intim = 0;
+      let first = 0;
+      if (personaName) {
+        const rels = (Array.isArray(continuityState?.relationships) ? continuityState.relationships : [])
+          .filter(r => {
+            const sub = entityKey(String(r?.subjectName || ''));
+            const tgt = entityKey(String(r?.targetName || ''));
+            const n = entityKey(name);
+            const p = entityKey(personaName);
+            return (sub === n && tgt === p) || (sub === p && tgt === n);
+          });
+        for (const r of rels) {
+          const dim = String(r?.dimension || '').toLowerCase();
+          const val = String(r?.state?.value || '').toLowerCase();
+          if (/신뢰|친밀|closeness|trust|intimacy/i.test(dim) || /가까|가까이|closeness/i.test(val)) intim = Math.max(intim, 8);
+          else if (/첫인상|first impression/i.test(dim)) {
+            first = firstToneOf(String(r?.state?.value || ''));
+          }
+        }
+      }
+      const to = deriveLongAffinity({
+        affection: fe.tags.affection,
+        attraction: fe.tags.attraction,
+        trust: fe.tags.trust,
+        hostility: fe.tags.hostility,
+        fear: fe.tags.fear,
+        intim,
+        first
+      });
+      const key = entityKey(name);
+      const prev = longAffinityGauges[key]?.value;
+      if (prev === to) continue;
+      if (!longAffinityGauges[key] || typeof longAffinityGauges[key] !== 'object') {
+        longAffinityGauges[key] = { name, value: to, lastUpdatedTurn: Math.max(0, Number(continuityState?.reviewedThroughTurn || 0)) };
+      } else {
+        longAffinityGauges[key].value = to;
+        longAffinityGauges[key].lastUpdatedTurn = Math.max(Number(longAffinityGauges[key].lastUpdatedTurn || 0), Number(continuityState?.reviewedThroughTurn || 0));
+      }
+      changed.push({ name, from: prev, to });
+    }
+    return { changed };
+  };
 
   const collectKnownCharacters = (combinedText = '', cards = {}, continuityState = null, entities = null, cast = []) => {
     const names = [];
@@ -5898,7 +6099,12 @@
       stimulatedParts: ensureArray(raw?.stimulatedParts),
       impulsePlan: raw?.impulsePlan && typeof raw.impulsePlan === 'object' ? raw.impulsePlan : null,
       userTurn: raw?.userTurn ?? null,
-      lastUpdatedTurn: Number(raw?.lastUpdatedTurn ?? turnIdx)
+      lastUpdatedTurn: Number(raw?.lastUpdatedTurn ?? turnIdx),
+      // Emotional-affective independence: track whether intimacy is physically driven vs emotionally bonded.
+      // "physicallyIntimate" = sexual act occurred, "emotionallyConnected" = RELSIM affinity supports it.
+      physicallyIntimate: Boolean(raw?.physicallyIntimate),
+      emotionallyConnected: Boolean(raw?.emotionallyConnected),
+      affectiveGap: Number(raw?.affectiveGap ?? 0) // positive = body closer than heart, negative = heart closer than body
     };
   };
 
@@ -6521,6 +6727,24 @@
         prev.impulsePlan = null;
       }
 
+      // Emotional-affective independence: compare physical intimacy with RELSIM affinity.
+      // Track whether sexual acts are emotionally bonded or physically driven.
+      if (cfg.enableAffectiveIndependence !== false && !isPersonaKey(target, persona)) {
+        const physicalAct = prev.climaxTriggered || prev.ejaculationTriggered || prev.climax > 50 || prev.ejaculation > 50;
+        prev.physicallyIntimate = physicalAct || prev.physicallyIntimate;
+        const relsimAffinity = relPair?.affinity != null ? Number(relPair.affinity) : null;
+        prev.emotionallyConnected = relsimAffinity != null && relsimAffinity >= 65;
+        if (relsimAffinity == null) {
+          prev.affectiveGap = Math.round(prev.affectiveGap * 0.8);
+        } else if (physicalAct && relsimAffinity < 40) {
+          prev.affectiveGap = Math.max(prev.affectiveGap, 20);
+        } else if (relsimAffinity >= 65 && !prev.physicallyIntimate) {
+          prev.affectiveGap = Math.min(prev.affectiveGap, -20);
+        } else {
+          prev.affectiveGap = Math.round(prev.affectiveGap * 0.8);
+        }
+      }
+
       if (!bystanderToOtherIntimacy && (targetIntimate || targetTeasing || isP)) {
         activePeers.push({ name: target, gender, isP });
       }
@@ -6533,6 +6757,18 @@
       if (prev.impulsePlan && prev.impulsePlan.triggerTier !== 'idle') {
         const lf = libidoFindingOf(target, prev);
         if (lf) findings.push(lf);
+      }
+      // Affective independence finding: report significant emotional-physical gap without spamming calm non-intimate scenes.
+      const showAffectiveFinding = prev.affectiveGap >= 15
+        || (prev.affectiveGap <= -15 && (targetIntimate || targetTeasing || prev.excitement > 0));
+      if (cfg.enableAffectiveIndependence !== false && !isPersonaKey(target, persona) && showAffectiveFinding) {
+        const gapLabel = prev.affectiveGap > 0 ? '몸은 가깝지만 마음은 멀다' : '마음은 가깝지만 몸은 멀다';
+        findings.push({
+          kind: 'affective',
+          name: target,
+          title: `${target} · 감정-신체 간격`,
+          body: `${gapLabel} (간격: ${prev.affectiveGap > 0 ? '+' : ''}${prev.affectiveGap})`
+        });
       }
     }
 
@@ -6832,15 +7068,28 @@
       const userAnchor = Number.isFinite(Number(prevPair.anchorAffinity)) ? Number(prevPair.anchorAffinity) : null;
       const restTarget = userAnchor != null ? userAnchor : restAffinity;
       const declaredHate = /증오|경멸|원한|적의/.test(bondTones.join(' ')) && Boolean(userBond);
+      // Differential emotional decay: acute tension cools fastest, grievances ease slowly,
+      // affinity drifts gently toward restTarget, and trust recovers slowly below neutral without passively inflating.
       const settle = () => {
-        const before = `${prevPair.affinity}|${prevPair.trust}|${prevPair.tension}`;
+        const before = `${prevPair.affinity}|${prevPair.trust}|${prevPair.tension}|${prevPair.grievance || 0}`;
         prevPair.calmTurns = Math.min(99, Number(prevPair.calmTurns || 0) + 1);
-        if (prevPair.tension > RELSIM_DEFAULT_TENSION) prevPair.tension = clamp(prevPair.tension - 3, RELSIM_DEFAULT_TENSION, 100, prevPair.tension);
+        if (prevPair.tension > RELSIM_DEFAULT_TENSION) {
+          const coolStep = prevPair.calmTurns >= 3 ? 5 : 4;
+          prevPair.tension = clamp(prevPair.tension - coolStep, RELSIM_DEFAULT_TENSION, 100, prevPair.tension);
+        }
+        if (Number(prevPair.grievance || 0) > 0 && prevPair.calmTurns % 4 === 0 && !declaredHate) {
+          prevPair.grievance = Math.max(0, Number(prevPair.grievance) - 1);
+        }
         if (prevPair.calmTurns >= 2 && !declaredHate) {
           if (prevPair.affinity < restTarget) prevPair.affinity = Math.min(restTarget, prevPair.affinity + 1);
-          if (prevPair.trust < RELSIM_NEUTRAL_TRUST) prevPair.trust = Math.min(RELSIM_NEUTRAL_TRUST, prevPair.trust + 1);
+          else if (prevPair.affinity > restTarget && prevPair.calmTurns >= 8 && prevPair.calmTurns % 4 === 0) {
+            prevPair.affinity = Math.max(restTarget, prevPair.affinity - 1);
+          }
+          if (prevPair.trust < RELSIM_NEUTRAL_TRUST && prevPair.calmTurns >= 3 && prevPair.calmTurns % 3 === 0) {
+            prevPair.trust = Math.min(RELSIM_NEUTRAL_TRUST, prevPair.trust + 1);
+          }
         }
-        return before !== `${prevPair.affinity}|${prevPair.trust}|${prevPair.tension}`;
+        return before !== `${prevPair.affinity}|${prevPair.trust}|${prevPair.tension}|${prevPair.grievance || 0}`;
       };
 
       const sceneAct = userAct ? null : actOf(aimedText);
@@ -6908,10 +7157,18 @@
           prevPair.affinity = clamp(prevPair.affinity + 7, 0, 100, prevPair.affinity);
           prevPair.trust = clamp(prevPair.trust + 5, 0, 100, prevPair.trust);
           prevPair.tension = clamp(prevPair.tension - 5, 0, 100, prevPair.tension);
-          const canAdvance = prevPair.trust >= 50 && prevPair.tension < 65 && (actKey === 'confession' || actKey === 'reunion' || prevPair.affinity >= 65);
+          // Stage advancement based on thresholds + kinship lock.
           const romanticAct = ['confession', 'reunion', 'proposal', 'intimate'].includes(actKey);
           const maxStageIdx = (kinshipLocked && romanticAct) ? 2 : (RELSIM_STAGES.length - 1);
-          if (stageIdx < maxStageIdx && canAdvance) prevPair.stage = RELSIM_STAGES[stageIdx + 1];
+          const canAdvance = RELSIM_STAGE_THRESHOLDS && canAdvanceStage(prevPair, RELSIM_STAGE_THRESHOLDS, actKey);
+          if (stageIdx < maxStageIdx && canAdvance) {
+            prevPair.stage = RELSIM_STAGES[stageIdx + 1];
+          }
+          if (prevPair.stage === 'tension') {
+            prevPair.tensionSubstage = resolveTensionSubstage(prevPair);
+          } else {
+            delete prevPair.tensionSubstage;
+          }
           prevPair.calmTurns = Math.min(99, Number(prevPair.calmTurns || 0) + 1);
         } else {
           // A turned-down date or gift is awkward, not a falling-out.
@@ -6927,9 +7184,13 @@
         prevPair.lastOutcome = { act: actKey, success, percent, roll, turnIdx };
         prevPair.lastUpdatedTurn = turnIdx;
         pairs[pairKey] = prevPair;
+        const substageMeta = prevPair.stage === 'tension' && prevPair.tensionSubstage
+          ? RELSIM_TENSION_SUBSTAGES.find(s => s.key === prevPair.tensionSubstage)
+          : null;
         const extraTags = [
           disp ? `경향 ${disp.label}` : '',
           kinshipLocked ? '혈연·정사 잠금' : '',
+          substageMeta ? `긴장결:${substageMeta.label}` : '',
           bondTones.length ? `결:${bondTones.join('+')}` : ''
         ].filter(Boolean).join(' · ');
         readings.push({ pair: pairKey, act: actKey, success, percent, roll, title: `${responder} → ${actor} · ${actKo} (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`, body: `시도: ${intentFn(actor, responder)} · ${success ? '성공' : '실패'} (${percent}%, 굴림 ${roll}) · ${beat}${extraTags ? ` [${extraTags}]` : ''}` });
@@ -7335,6 +7596,323 @@
     return findings.slice(0, 8);
   };
 
+  // ── Mixed Feelings Engine (Dusk mixedheart.js concept: opposing drives -> behavior-only cue, 0 LLM calls) ──
+  const HEART_MIN = 4;
+  const HEART_REST = 3;
+  const HEART_BEHAVIOR_LINES = Object.freeze({
+    'pull-push': {
+      direct: ['시선은 상대에게 머무는데 대답 끝은 날카롭다', '다가서려는 발걸음을 멈칫거리다 한 걸음 물러선다'],
+      suppress: ['말투는 퉁명스럽게 끊어 내면서도 자리를 먼저 뜨지 못한다', '표정을 굳힌 채 상대의 손길이나 시선을 피하지는 않는다'],
+      invert: ['괜찮다는 듯 가볍게 웃어 보이지만 손끝이 미세하게 뭉쳐 있다', '일부러 무심한 말을 던져 놓고 상대의 반응을 흘끔 살핀다'],
+      deflect: ['화제를 다른 일로 돌리며 대답을 미루지만 시선은 거두지 못한다', '가벼운 농담으로 넘기려다 어조가 반 박자 늦게 잦아든다'],
+      avoid: ['민감한 대목에서 시선을 비켜 세우고 다른 사물을 만지작거린다', '대답 대신 옷깃이나 잔을 고쳐 쥐며 한 박자 침묵한다'],
+    },
+    'hope-hurt': {
+      direct: ['기대가 앞선 나머지 말이 튀어나왔다가 곧 입을 다문다', '다정한 기색이 잠깐 스친 뒤 씁쓸하게 눈매를 내린다'],
+      suppress: ['서운함을 입 밖에 내지 않고 요구를 묵묵히 들어준다', '호흡을 고르며 담담한 척하지만 대답이 평소보다 짧다'],
+      invert: ['별로 기대하지 않았다는 듯 어깨를 으쓱해 보이지만 귀끝이 굳어 있다', '괜히 사소한 트집을 잡으며 상처받지 않은 척 굴려 한다'],
+      deflect: ['예전 이야기를 꺼내려다 말고 엉뚱한 안부로 말을 돌린다', '웃음기 섞인 말로 넘기며 눈이 마주치는 순간만 피한다'],
+      avoid: ['약속이나 기대가 걸린 화제가 나오자 발걸음을 늦추며 거리를 둔다', '고개를 돌린 채 짧은 대꾸만 남기고 대화 끝을 접으려 한다'],
+    },
+    'own-face': {
+      direct: ['주변 시선을 의식해 거리를 두려다 결국 상대 쪽을 챙긴다', '체면을 차리려 애쓰면서도 다른 사람이 끼어들면 시선이 날카로워진다'],
+      suppress: ['남들 앞에서는 예의 바른 거리를 지키지만 시선만은 상대를 놓치지 않는다', '목소리를 낮추고 표정을 지운 채 곁자리를 비우지 않는다'],
+      invert: ['일부러 다른 사람과 말을 섞으며 무관심한 척하지만 귀는 상대 쪽에 열려 있다', '남 앞이라 일부러 깍듯이 대하면서도 어조가 평소보다 차갑다'],
+      deflect: ['주변 화제로 말을 돌리며 자연스럽게 둘 사이의 간격을 조절한다', '체면을 앞세운 핑계로 상대 곁에 남을 구실을 만든다'],
+      avoid: ['여러 사람이 보는 앞에서 속내를 들킬세라 말수를 줄이고 한 발 물러선다', '시선이 쏠리는 순간 화제를 끊고 자리 정돈에 시선을 돌린다'],
+    },
+    'lean-doubt': {
+      direct: ['도움을 청하고 싶으면서도 정말 믿어도 될지 눈빛이 흔들린다', '기대려다 멈칫하고 상대 표정부터 다시 살핀다'],
+      suppress: ['의지하고 싶은 기색을 누른 채 끝까지 혼자 해내려 손을 뻗는다', '고마움을 말로 꺼내지 않고 묵묵히 곁에 남아 확인한다'],
+      invert: ['혼자서도 충분하다고 말하면서도 상대가 멀어지면 시선이 따라간다', '괜히 계산적인 조건을 붙여 기대고 싶다는 기색을 감춘다'],
+      deflect: ['농담이나 절차 이야기로 속내를 가린 채 상대의 진의를 떠본다', '결정을 바로 내리지 않고 상대가 먼저 손을 내밀지 지켜본다'],
+      avoid: ['신뢰가 시험받는 대목에서 대답을 흐리고 한 템포 늦게 반응한다', '속내를 물을 듯하면 시선을 내리고 손안의 물건만 매만진다'],
+    },
+    misread: {
+      direct: ['상대 말을 액면 그대로 받아들이고 그 전제 위에서 조심스레 반응한다', '잘못 짚은 가정 때문에 확신 섞인 어조로 다른 방향을 묻는다'],
+      suppress: ['상대 속내를 짚었다고 믿어 표정을 굳힌 채 조심스럽게 응수한다', '오해한 사정을 내색하지 않고 나름의 배려로 조용히 거리를 재단한다'],
+      invert: ['괜찮은 척 굴지만 상대가 숨긴다고 넘겨짚은 대목을 에둘러 떠본다', '사실을 모른 채 엉뚱한 확신을 바탕으로 가볍게 응수한다'],
+      deflect: ['짚이는 바가 있다는 듯 말끝을 흐리며 다른 질문으로 확인하려 든다', '오해에서 비롯된 핑계를 대며 반응을 살핀다'],
+      avoid: ['잘못 짚은 전제 때문에 불편해진 기색을 숨기며 말을 아낀다', '상대가 말하지 않은 부분을 혼자 짐작하고 조용히 비켜선다'],
+    },
+  });
+  const analyzeMixedHeart = (turn, cards = DEFAULT_CARDS(), rState, cont = null, entities = {}, persona = null, cfg = {}) => {
+    if (cfg.enableMixedHeart === false) return [];
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || turn?.turn || 0));
+    const map = rState.gauges.mixedHeart || (rState.gauges.mixedHeart = {});
+    const uText = String(turn?.userText ?? turn?.cleanU ?? '');
+    const aText = String(turn?.assistantText ?? turn?.cleanA ?? '');
+    const cast = collectKnownCharacters(
+      `${uText} ${aText}`,
+      cards,
+      cont,
+      entities,
+      ensureArray(turn?.packet?.cast)
+    ).filter(n => n && !isPersonaKey(n, persona));
+    const isPublic = cast.length >= 3 || /카페|식당|학교|회사|길거리|공원|백화점|연회|광장|복도|public/i.test(`${turn?.packet?.loc || ''} ${uText} ${aText}`);
+    const out = [];
+    for (const name of cast.slice(0, 6)) {
+      const key = entityKey(name);
+      if (!key) continue;
+      const pair = rState.gauges.relsim?.pairs?.[`@persona::${key}`] || null;
+      const bondCard = (cards?.bondCards || []).find(c => entityKey(c?.to || '') === key) || null;
+      const body = rState.gauges.body?.[key] || null;
+      const sleep = rState.gauges.sleep?.[key] || null;
+      const know = rState.gauges.knowledge?.byEntity?.[key] || null;
+      const affinity = Number(pair?.affinity ?? 50);
+      const trust = Number(pair?.trust ?? 50);
+      const tension = Number(pair?.tension ?? 20);
+      const grievance = Number(pair?.grievance || 0);
+      const bondTones = String(bondCard?.tones || '');
+      const pull = clamp(Math.round((affinity - 40) / 6), 0, 10, 0);
+      const push = clamp(Math.round((tension - 15) / 8) + grievance * 2 + (bondCard?.tone === 'cold' ? 2 : 0), 0, 10, 0);
+      const intim = clamp(Math.round((affinity + trust) / 20), 0, 10, 0);
+      const possess = /집착|독점|소유|질투|애증/.test(bondTones) ? 7 : (affinity >= 70 && tension >= 35 ? 5 : 0);
+      const doubt = clamp(Math.round((55 - trust) / 5), 0, 10, 0);
+      const hasMisread = Boolean(know && Array.isArray(know.unseenFacts) && know.unseenFacts.length > 0 && affinity >= 45 && tension >= 30);
+
+      const clashes = [
+        { k: 'pull-push', s: Math.min(pull, push) },
+        { k: 'hope-hurt', s: Math.min(intim, grievance >= 1 ? 7 : Math.round(tension / 10)) },
+        ...(isPublic ? [{ k: 'own-face', s: Math.min(possess, 7) }] : []),
+        { k: 'lean-doubt', s: Math.min(clamp(Math.round(affinity / 12), 0, 10, 0), doubt) },
+        ...(hasMisread ? [{ k: 'misread', s: 5 }] : []),
+      ].filter(c => c.s >= HEART_MIN).sort((a, b) => b.s - a.s);
+      const best = clashes[0];
+      if (!best) continue;
+
+      const lowCond = Boolean((body && conditionOf(body) < 60) || (sleep && sleep.wakefulness < 50));
+      const stage = String(pair?.stage || 'stranger');
+      const prev = map[key] || null;
+      let mask = 'suppress';
+      if (best.k === 'own-face') mask = isPublic ? 'suppress' : 'direct';
+      else if (lowCond) mask = 'direct';
+      else if (stage === 'settled' && affinity >= 75) mask = 'direct';
+      else if (tension >= 55) mask = 'invert';
+      else if (isPublic) mask = 'deflect';
+      else if (trust < 40) mask = 'avoid';
+      // Emotional inertia: keep previous outward mask while same clash continues unless 4+ turns elapsed.
+      if (prev && prev.clash === best.k && (turnIdx - Number(prev.lastTurn || 0)) < 4 && !lowCond) {
+        mask = prev.mask || mask;
+      }
+      const cooled = prev && prev.clash === best.k && prev.mask === mask && (turnIdx - Number(prev.lastInjectedTurn ?? -99)) < HEART_REST;
+      map[key] = {
+        name,
+        clash: best.k,
+        mask,
+        strength: best.s,
+        lastTurn: turnIdx,
+        lastInjectedTurn: cooled ? prev.lastInjectedTurn : turnIdx,
+      };
+      if (cooled) continue;
+      const pool = HEART_BEHAVIOR_LINES[best.k]?.[mask] || HEART_BEHAVIOR_LINES['pull-push'].suppress;
+      const lineIdx = seededRoll(`${turn?.id || turnIdx}|heart|${key}|${best.k}|${mask}`) % pool.length;
+      out.push({
+        name,
+        clash: best.k,
+        mask,
+        title: `${name} · 겉과 속 (${best.k})`,
+        body: pool[lineIdx],
+      });
+      if (out.length >= 2) break;
+    }
+    return out;
+  };
+
+  // ── Psychological & Physiological Accuracy Guides (Dusk guides.js concept: 0 LLM calls, max 2/turn, 3-turn rest) ──
+  const GUIDE_MAX = 2;
+  const GUIDE_REST = 3;
+  const ACCURACY_GUIDE_LIB = Object.freeze([
+    { id: 'sleep_deprived', area: 'body', topic: 'sleep', pri: 9, keys: /잠|수면|졸음|졸리|불면|밤샘|피곤|sleep|insomnia|exhausted/i, when: (ctx) => ctx.anyLowWake, line: '수면 부족 상태는 한 턴 만에 맑아지지 않습니다. 반응 반 박자 지연, 짧은 시선 멈춤, 문장 끝 흐림으로 드러내세요.' },
+    { id: 'injury_recovery', area: 'body', topic: 'injury', pri: 9, keys: /부상|상처|멍|골절|출혈|아프|통증|붕대|injur|wound|pain|bruise/i, when: (ctx) => ctx.anyInjured, line: '통증과 부상은 서사에 맞춰 갑자기 낫지 않습니다. 체중을 싣거나 팔을 뻗는 동작에서 움직임 제약을 유지하세요.' },
+    { id: 'fever_illness', area: 'body', topic: 'illness', pri: 9, keys: /열|감기|몸살|오한|기침|어지럼|메스꺼|구토|fever|cold|nausea|dizzy/i, when: (ctx) => ctx.anySick, line: '열이나 병증은 극적인 쓰러짐보다 초점 흐림, 체온 변화, 얕은 호흡과 말수 감소로 누적해 묘사하세요.' },
+    { id: 'intoxication', area: 'body', topic: 'alcohol', pri: 8, keys: /술|취하|취기|만취|와인|맥주|소주|위스키|drunk|alcohol|tipsy/i, when: null, line: '취기는 판단력을 단번에 무너뜨리기보다 억제가 느슨해져 평소 숨기던 버릇이나 솔직한 어조가 새어 나오는 식으로 나타납니다.' },
+    { id: 'panic_hypervent', area: 'body', topic: 'panic', pri: 8, keys: /과호흡|숨이\s*막|발작|패닉|손이\s*떨|심장이\s*미친|panic|hyperventilat|trembl/i, when: null, line: '공황·과호흡 직후에는 곧장 긴 설득이나 논리적 해명을 하기 어렵습니다. 호흡 안정과 감각 회복이 먼저입니다.' },
+    { id: 'menstrual_realism', area: 'body', topic: 'cycle', pri: 8, keys: /생리|월경|생리통|하복부|빈혈|period|menstrual|cramp/i, when: (ctx) => ctx.anyMenstrual, line: '월경통·컨디션 저하는 과도한 신음보다 허리·아랫배의 둔한 묵직함, 집중력 저하, 보온·휴식 찾기로 자연스럽게 표현하세요.' },
+    { id: 'intimacy_refractory', area: 'body', topic: 'intimacy', pri: 8, keys: /절정|사정|여운|숨을\s*고르|가쁜\s*숨|climax|afterglow|refractory/i, when: (ctx) => ctx.anyRecentClimax, line: '격렬한 신체 접촉 직후에는 즉각적인 재개보다 맥박·호흡 하강, 체온 변화, 민감해진 피부 반응과 여운의 공백을 두세요.' },
+    { id: 'mark_fading', area: 'body', topic: 'marks', pri: 7, keys: /키스마크|잇자국|흉터|손목\s*자국|멍\s*자국|hickey|bite\s*mark|scar/i, when: null, line: '피부 흔적(멍·잇자국·키스마크)은 장면이 바뀐다고 바로 지워지지 않으며, 옷차림이나 시선이 닿을 때 드러나는 연속성을 지킵니다.' },
+    { id: 'stress_fawn_freeze', area: 'psych', topic: 'stress', pri: 7, keys: /위협|추궁|공포|얼어붙|굳어|비위|눈치|threat|freeze|flinch/i, when: (ctx) => ctx.maxTension >= 55, line: '강한 압박 앞에서의 반응은 공격(투쟁)만 있지 않습니다. 얼어붙음, 시선 회피, 상대 비위 맞추기(아첨)도 현실적인 반응입니다.' },
+    { id: 'suppression_leak', area: 'psych', topic: 'suppress', pri: 7, keys: /억누르|참으|무표정|태연한\s*척|아무렇지\s*않|suppress|hold\s*back/i, when: null, line: '감정을 억누를 때는 속마음을 장황하게 설명하지 말고, 잔을 쥐는 악력·대답의 반 박자 지연·시선 고정 같은 신체 누수로 보여 주세요.' },
+    { id: 'cognitive_dissonance', area: 'psych', topic: 'dissonance', pri: 6, keys: /모순|합리화|핑계|변명|스스로|어쩔\s*수\s*없|rationaliz|excuse/i, when: null, line: '자신의 신념과 어긋난 행동을 한 인물은 곧바로 반성하기보다 스스로를 납득시키기 위한 변명·책임 전가를 먼저 거칩니다.' },
+    { id: 'nonlinear_grief', area: 'psych', topic: 'grief', pri: 8, keys: /장례|유품|죽음|떠난\s*뒤|상실|슬픔|grief|mourning|loss/i, when: null, line: '상실감은 단계를 순서대로 밟지 않습니다. 무감각과 일상적 농담, 갑작스러운 분노와 체념이 불규칙하게 교차합니다.' },
+    { id: 'trauma_avoidance', area: 'psych', topic: 'trauma', pri: 7, keys: /트라우마|악몽|기억나|플래시백|피하려|trauma|nightmare|trigger/i, when: null, line: '트라우마 촉발 장면에서는 사건을 바로 재진술하기보다 화제 전환, 물리적 거리 확보, 감각 과민으로 회피 반응이 먼저 나옵니다.' },
+    { id: 'gradual_disclosure', area: 'psych', topic: 'disclosure', pri: 6, keys: /비밀|고백|털어놓|사실은|말못할|confess|secret/i, when: (ctx) => ctx.lowTrustPresent, line: '신뢰가 덜 쌓인 상태에서 핵심 비밀을 한꺼번에 털어놓지 않습니다. 안전을 확인하는 에둘러 말하기와 상대 반응 탐색이 선행됩니다.' },
+    { id: 'reconcile_awkward', area: 'psych', topic: 'reconcile', pri: 7, keys: /사과|화해|미안|용서|서먹|apolog|forgiv|awkward/i, when: (ctx) => ctx.hasGrievance, line: '갈등 직후의 화해는 한 번의 사과로 말끔해지지 않습니다. 서먹한 어조와 이전 호칭 회복의 머뭇거림이 몇 턴 남습니다.' },
+    { id: 'crowd_masking', area: 'psych', topic: 'crowd', pri: 6, keys: /사람들|주변\s*시선|남들\s*앞|연회|공개|crowd|public/i, when: (ctx) => ctx.castCount >= 3, line: '제3자가 있는 자리에서는 친밀감과 적대감 모두 공적 체면이라는 필터를 거쳐 한 톤 절제되거나 우회적으로 표출됩니다.' },
+  ]);
+  const parseCustomGuides = (raw = '') => {
+    const out = [];
+    for (const line0 of String(raw || '').split(/\r?\n/)) {
+      const line = line0.trim();
+      if (!line) continue;
+      const idx = line.indexOf('|');
+      if (idx <= 0) continue;
+      const pat = line.slice(0, idx).trim();
+      const body = line.slice(idx + 1).trim();
+      if (!pat || !body) continue;
+      try {
+        out.push({ id: `custom_${out.length + 1}`, area: 'psych', topic: `custom_${out.length + 1}`, pri: 10, keys: new RegExp(pat, 'i'), when: null, line: body.slice(0, 220) });
+      } catch (_) {}
+    }
+    return out;
+  };
+  const selectAccuracyGuides = (turn, rState, cards, persona, cfg = {}) => {
+    if (cfg.enableAccuracyGuides === false) return [];
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || turn?.turn || 0));
+    const cdMap = rState.gauges.guideCooldowns || (rState.gauges.guideCooldowns = {});
+    const sceneText = `${turn?.userText ?? turn?.cleanU ?? ''}\n${turn?.assistantText ?? turn?.cleanA ?? ''}\n${turn?.packet?.s || ''}`.normalize('NFKC');
+    const bodyVals = Object.values(rState.gauges.body || {});
+    const sleepVals = Object.values(rState.gauges.sleep || {});
+    const intVals = Object.values(rState.gauges.intimacy || {});
+    const pairVals = Object.values(rState.gauges.relsim?.pairs || {});
+    const ctx = {
+      anyLowWake: sleepVals.some(s => Number(s?.wakefulness ?? 100) < 55 || Number(s?.depth || 0) >= 3),
+      anyInjured: bodyVals.some(b => ensureArray(b?.injuries).length > 0),
+      anySick: bodyVals.some(b => ensureArray(b?.illnesses).length > 0 || ensureArray(b?.symptoms).some(s => /열|오한|어지럼|두통|메스꺼/.test(s))),
+      anyMenstrual: bodyVals.some(b => Boolean(b?.period?.active || b?.cycle?.phase === 'menstrual')),
+      anyRecentClimax: intVals.some(i => Boolean(i?.climaxTriggered || i?.ejaculationTriggered)),
+      maxTension: pairVals.reduce((mx, p) => Math.max(mx, Number(p?.tension || 0)), 0),
+      lowTrustPresent: pairVals.some(p => Number(p?.trust ?? 50) < 42),
+      hasGrievance: pairVals.some(p => Number(p?.grievance || 0) > 0),
+      castCount: ensureArray(turn?.packet?.cast).filter(n => n && !isPersonaKey(n, persona)).length,
+    };
+    const all = [...parseCustomGuides(cfg.customAccuracyGuides || ''), ...ACCURACY_GUIDE_LIB];
+    const matched = [];
+    for (const g of all) {
+      if (cdMap[g.id] != null && (turnIdx - Number(cdMap[g.id])) < GUIDE_REST) continue;
+      const keyHit = g.keys ? g.keys.test(sceneText) : false;
+      const stateHit = typeof g.when === 'function' ? g.when(ctx) : false;
+      if (!keyHit && !stateHit) continue;
+      const score = g.pri + (keyHit && stateHit ? 3 : 0);
+      matched.push({ ...g, score });
+    }
+    matched.sort((a, b) => (b.score - a.score) || String(a.id).localeCompare(String(b.id)));
+    const picked = [];
+    const seenTopics = new Set();
+    for (const g of matched) {
+      if (seenTopics.has(g.topic)) continue;
+      seenTopics.add(g.topic);
+      cdMap[g.id] = turnIdx;
+      picked.push({ id: g.id, area: g.area, title: g.area === 'body' ? '생리·신체 지침' : '심리·행동 지침', body: g.line });
+      if (picked.length >= GUIDE_MAX) break;
+    }
+    return picked;
+  };
+
+  // ── Character Routines & Turning-Point Arcs (Dusk routine.js + arc.js concepts) ──
+  const ROUTINE_REPEAT_RE = /(?:매일|늘|항상|마다|아침마다|저녁마다|밤마다|주기적으로|습관처럼|\bevery\s+(?:morning|day|evening|night)\b|\balways\b|\broutinely\b)/i;
+  const TIME_SLOT_RES = Object.freeze([
+    ['dawn', /새벽|동틀|dawn/i],
+    ['morning', /아침|오전|morning/i],
+    ['noon', /점심|정오|낮|noon/i],
+    ['afternoon', /오후|afternoon/i],
+    ['evening', /저녁|황혼|해질녘|evening/i],
+    ['night', /밤|심야|자정|night|midnight/i],
+  ]);
+  const extractTimeSlot = (text = '') => {
+    const t = String(text || '');
+    for (const [slot, re] of TIME_SLOT_RES) if (re.test(t)) return slot;
+    return '';
+  };
+  const isCharacterGoneInCont = (name, cont) => {
+    const key = entityKey(name);
+    const row = (Array.isArray(cont?.characters) ? cont.characters : []).find(c => entityKey(c?.name) === key);
+    if (!row) return false;
+    const vals = Object.values(row.state || {}).map(v => String(v || '')).join(' ');
+    return /(?:사망|죽|숨졌|전사|실종|행방불명|떠났|dead|died|killed|deceased|missing|gone)/i.test(vals)
+      && !/(?:회복|살아|생존|귀환|돌아|alive|returned|revived)/i.test(vals);
+  };
+  const analyzeRoutines = (turn, rState, entities = {}, cont = null, persona = null, cfg = {}) => {
+    if (cfg.enableRoutines === false) return [];
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || turn?.turn || 0));
+    const map = rState.gauges.routines || (rState.gauges.routines = {});
+    const combined = `${turn?.userText ?? turn?.cleanU ?? ''}\n${turn?.assistantText ?? turn?.cleanA ?? ''}`;
+    const sents = combined.split(/(?<=[.!?。\n])\s+/).map(s => s.trim()).filter(Boolean);
+    const knownNames = collectKnownCharacters(combined, DEFAULT_CARDS(), cont, entities, ensureArray(turn?.packet?.cast))
+      .filter(n => n && !isPersonaKey(n, persona));
+
+    for (const name of knownNames) {
+      const key = entityKey(name);
+      const hitSent = sents.find(s => s.includes(name) && ROUTINE_REPEAT_RE.test(s));
+      if (hitSent) {
+        const prev = map[key] || {};
+        map[key] = {
+          name,
+          timeSlot: extractTimeSlot(hitSent) || prev.timeSlot || '',
+          text: compactText(hitSent, 90),
+          lastSeenTurn: turnIdx,
+          lastPresentTurn: turnIdx,
+          lastInjectedTurn: Number(prev.lastInjectedTurn || 0),
+        };
+      }
+    }
+
+    const curTimeText = `${turn?.packet?.time || ''} ${cont?.narrative?.sceneTime || ''} ${combined.slice(0, 240)}`;
+    const curSlot = extractTimeSlot(curTimeText);
+    const prevSlot = extractTimeSlot(rState.lastTime || '');
+    const slotChanged = Boolean(curSlot && prevSlot && prevSlot !== curSlot);
+    const castNow = new Set(ensureArray(turn?.packet?.cast).map(entityKey).filter(Boolean));
+    const out = [];
+    for (const [key, r] of Object.entries(map)) {
+      if (!r || !r.text) continue;
+      const isHere = castNow.has(key) || combined.includes(r.name);
+      if (!isHere) continue;
+      const prevPresent = Number(r.lastPresentTurn || r.lastSeenTurn || turnIdx);
+      r.lastPresentTurn = turnIdx;
+      if (!curSlot || isCharacterGoneInCont(r.name, cont)) continue;
+      const turnsAway = Math.max(0, turnIdx - prevPresent);
+      const reEntered = turnsAway >= 2;
+      const slotMatch = Boolean(r.timeSlot && r.timeSlot === curSlot && (slotChanged || reEntered));
+      const cooled = (turnIdx - Number(r.lastInjectedTurn || -99)) >= 3;
+      if (cooled && (reEntered || slotMatch)) {
+        r.lastInjectedTurn = turnIdx;
+        out.push({ kind: 'routine', name: r.name, title: `${r.name} · 일과`, body: r.text });
+        if (out.length >= 2) break;
+      }
+    }
+    return out;
+  };
+
+  const ARC_SETBACK_RE = /(?:패배|실패|좌절|배신|상실|무너졌|꺾였|참패|충격|defeat|betrayed|shattered|devastated)/i;
+  const ARC_TURNING_RE = /(?:결심|각성|다짐|다시는|더\s*이상.*않|마음을\s*바꾸|태도가\s*달라|vowed|never\s*again|changed\s*forever)/i;
+  const analyzeCharacterArc = (turn, rState, entities = {}, persona = null, cfg = {}) => {
+    if (cfg.enableCharacterArc === false) return [];
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || turn?.turn || 0));
+    const map = rState.gauges.arcs || (rState.gauges.arcs = {});
+    const combined = `${turn?.userText ?? turn?.cleanU ?? ''}\n${turn?.assistantText ?? turn?.cleanA ?? ''}`;
+    const sents = combined.split(/(?<=[.!?。\n])\s+/).map(s => s.trim()).filter(Boolean);
+    const cast = collectKnownCharacters(combined, DEFAULT_CARDS(), null, entities, ensureArray(turn?.packet?.cast))
+      .filter(n => n && !isPersonaKey(n, persona));
+    const out = [];
+    for (const name of cast.slice(0, 6)) {
+      const key = entityKey(name);
+      if (!key) continue;
+      const nameSents = sents.filter(s => s.includes(name));
+      if (!nameSents.length) continue;
+      const setbackHit = nameSents.find(s => ARC_SETBACK_RE.test(s));
+      const turningHit = nameSents.find(s => ARC_TURNING_RE.test(s));
+      if (!setbackHit && !turningHit) continue;
+      const prev = map[key] || { name, stage: 'none', setbackTurns: [], turningTurns: [], summary: '', lastTurn: 0 };
+      const setbackTurns = [...new Set([...ensureArray(prev.setbackTurns), ...(setbackHit ? [turnIdx] : [])])].slice(-6);
+      const turningTurns = [...new Set([...ensureArray(prev.turningTurns), ...(turningHit ? [turnIdx] : [])])].slice(-6);
+      let stage = prev.stage || 'none';
+      // Anti-overreaction: single setback -> cracked; multi-turn confirmation -> changing -> changed.
+      if (stage === 'none' && setbackHit) {
+        stage = 'cracked';
+      } else if (stage === 'cracked' && (setbackTurns.length >= 2 || (turningHit && setbackTurns.some(t => t < turnIdx)))) {
+        stage = 'changing';
+      } else if (stage === 'changing' && turningHit && prev.lastTurn < turnIdx) {
+        stage = 'changed';
+      }
+      const summary = compactText(turningHit || setbackHit || prev.summary, 90);
+      map[key] = { name, stage, setbackTurns, turningTurns, summary, lastTurn: turnIdx };
+      if (stage !== 'none') {
+        out.push({ kind: 'arc', name, stage, title: `${name} · 전환점 [${stage.toUpperCase()}]`, body: summary });
+      }
+    }
+    return out.slice(0, 2);
+  };
+
   const runReaderDomains = (state, turn, cards = DEFAULT_CARDS(), snapshot = null, continuityState = null, cfg = {}, loreEntries = [], persona = null) => {
     const rState = state.reader || (state.reader = DEFAULT_READER_STATE());
     const turnIdx = Math.max(0, Number(turn?.turnIdx || turn?.turn || 0));
@@ -7351,8 +7929,17 @@
     const intimacyItems = cfg.enableIntimacy !== false ? analyzeIntimacy(turn, cards, rState, cont, state.entities, loreEntries, cfg, persona, state.scopeId) : [];
     const knowledgeItems = cfg.enableKnowledgeBoundary !== false ? analyzeKnowledgeBoundary(turn, rState, state.entities, persona, cfg) : [];
     const dialogueItems = cfg.enableDialogue !== false ? analyzeDialogue(turn, rState, state.entities) : [];
+    // Long-term affinity derivation: accumulate emotional bond across scenes.
+    const longAffinityResult = cfg.enableLongAffinity !== false ? syncLongAffinity(state, persona, cont) : { changed: [] };
+    const mixedHeartItems = analyzeMixedHeart(turn, cards, rState, cont, state.entities, persona, cfg);
+    const guideItems = selectAccuracyGuides(turn, rState, cards, persona, cfg);
+    const routineItems = analyzeRoutines(turn, rState, state.entities, cont, persona, cfg);
+    const arcItems = analyzeCharacterArc(turn, rState, state.entities, persona, cfg);
 
     rState.lastTurnIdx = Math.max(rState.lastTurnIdx, turnIdx);
+    if (turn?.packet?.time || cont?.narrative?.sceneTime) {
+      rState.lastTime = textOf(turn?.packet?.time || cont?.narrative?.sceneTime || rState.lastTime);
+    }
     rState.turnsAnalyzed += 1;
     rState.readings = {
       banner: {
@@ -7367,7 +7954,17 @@
       intimacy: intimacyItems,
       relsim: relsimItems,
       knowledge: knowledgeItems,
-      dialogue: dialogueItems
+      dialogue: dialogueItems,
+      mixedHeart: mixedHeartItems,
+      guides: guideItems,
+      living: [...routineItems, ...arcItems],
+      longAffinity: longAffinityResult.changed.length > 0 ? longAffinityResult.changed.map(c => ({
+        name: c.name,
+        from: c.from,
+        to: c.to,
+        title: `${c.name} · 장기 감정 ${c.from != null ? `${c.from}→` : ''}${c.to}`,
+        body: `장기 호감도 ${c.to}`
+      })) : []
     };
     return rState.readings;
   };
@@ -7831,6 +8428,10 @@
       lines.push(`- [정사] ${item.title}: ${item.body}`);
     }
     for (const item of (readings?.relsim || []).slice(0, 5)) lines.push(`- [연애] ${item.title}: ${item.body}`);
+    for (const item of (readings?.mixedHeart || []).slice(0, 2)) lines.push(`- [마음(행동으로만 드러냄)] ${item.title}: ${item.body}`);
+    for (const item of (readings?.guides || []).slice(0, 2)) lines.push(`- [묘사지침] ${item.body}`);
+    for (const item of (readings?.living || []).slice(0, 3)) lines.push(`- [${item.kind === 'arc' ? '전환점' : '일과'}] ${item.title}: ${item.body}`);
+    for (const item of (readings?.longAffinity || []).slice(0, 3)) lines.push(`- [장기호감] ${item.title}: ${item.body}`);
     for (const item of (readings?.world || []).slice(0, 5)) {
       if (isFalsePositiveWorldDynamic(item)) continue;
       lines.push(`- [세계] ${item.title}: ${item.body}`);

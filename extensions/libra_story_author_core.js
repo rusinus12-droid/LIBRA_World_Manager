@@ -2,7 +2,7 @@
 //@display-name LIBRA Story Author
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.4.0
+//@version 2.5.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_story_author_core.js
 //@allowed-ipc libra_world_manager
 
@@ -1806,7 +1806,7 @@
 
   const PLUGIN_ID = 'libra.story.author';
   const PLUGIN_NAME = 'LIBRA Story Author';
-  const PLUGIN_VERSION = '2.4.0';
+  const PLUGIN_VERSION = '2.5.0';
   const STATE_KEY = 'state';
   const LEGACY_STATE_PREFIX = 'LIBRA_STORY_LEDGER_X_V1::';
   const LEDGER_LIMITS = Object.freeze({ conflicts: 32, consequences: 48, payoffs: 48, sceneDeltas: 24, themes: 16 });
@@ -1835,6 +1835,7 @@
       { key: 'autoAdvanceOnEmptyInput', type: 'boolean', defaultValue: true, label: '빈 입력이면 장면을 스스로 진행', section: '스토리 작가' },
       { key: 'directorEnabled', type: 'boolean', defaultValue: true, label: '감독 (연출 지시)', section: '감독' },
       { key: 'directorMode', type: 'select', defaultValue: 'strong', options: [{ value: 'light', label: '가볍게' }, { value: 'balanced', label: '균형' }, { value: 'strong', label: '강하게 (기본)' }, { value: 'absolute', label: '절대' }], label: '감독 강도', section: '감독' },
+      { key: 'factSheetEnabled', type: 'boolean', defaultValue: false, label: '정리표 주입 (인물 상태 중복 강조 · 선택)', section: '감독' },
       { key: 'ledgerEnabled', type: 'boolean', defaultValue: true, label: '스토리 원장 힌트 주입', section: '스토리 원장' },
       { key: 'guidanceMaxItems', type: 'number', defaultValue: 12, min: 1, max: 30, step: 1, label: '원장 힌트 최대 항목', section: '스토리 원장' },
       { key: 'minPriorityForPrompt', type: 'number', defaultValue: 0.25, min: 0, max: 1, step: 0.05, label: '주입 최소 우선도', section: '스토리 원장' },
@@ -1920,6 +1921,91 @@
     }
     return (hash >>> 0).toString(36);
   };
+
+  // ── Director Fact Sheet Engine (Dusk director.js port, adapted for Story Author) ──
+  // Builds a compact fact sheet from continuity state (no model call, deterministic).
+  // Injected into director prompts so the AI sees stored character truth when directing.
+  const DIRECTOR_MAX_DOCS = 8;
+  const DIRECTOR_SHEET_MAX = 6000;
+  const DIRECTOR_CUT = (v, n) => { const t = String(v ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+  const DIRECTOR_FIELD_ORDER = [
+    'location', '위치', '장소',
+    '감정', '기분', 'emotion', 'mood',
+    '행동', 'action', '현재행동',
+    '의도', 'intent', '계획',
+    '관계', 'relationship',
+    '상태', 'state', 'status', '상황'
+  ];
+  const directorFieldRank = (k) => {
+    const low = String(k || '').trim().toLowerCase();
+    const idx = DIRECTOR_FIELD_ORDER.findIndex(f => f.toLowerCase() === low);
+    return idx >= 0 ? idx : 99;
+  };
+  // Build the fact sheet from continuity state characters/relationships.
+  // Returns { text, used } — text is the full sheet; used lists the character names included.
+  const buildDirectorFactSheet = (continuityState, options = {}) => {
+    const recentText = String(options?.recentText || options?.focusText || '').trim();
+    const maxDocs = Math.max(1, Number(options?.maxDocs || DIRECTOR_MAX_DOCS));
+    const charRows = Array.isArray(continuityState?.characters) ? continuityState.characters : [];
+    const relRows = Array.isArray(continuityState?.relationships) ? continuityState.relationships : [];
+    // Rank by recent text mentions.
+    const text = normalizeKey(recentText);
+    const hit = (r) => {
+      const names = [r.name, ...(Array.isArray(r.aliases) ? r.aliases : [])]
+        .map(n => normalizeKey(String(n || '')))
+        .filter(n => n.length >= 2);
+      return names.some(n => text.includes(n)) ? 1 : 0;
+    };
+    const ranked = charRows
+      .map((r, i) => ({ r, i, hit: hit(r) }))
+      .sort((a, b) => (b.hit - a.hit) || (a.i - b.i))
+      .slice(0, maxDocs)
+      .map(x => x.r);
+    const used = ranked.map(r => r.name);
+    const out = ['[LIBRA 정리표 — 저장된 인물 기록 그대로. 최신 상태가 예전 기록보다 우선해요.]'];
+    // "지금 상태" section: characters with a state value.
+    const states = ranked.map(r => {
+      const st = r.state || {};
+      for (const k of Object.keys(st)) {
+        const low = k.toLowerCase();
+        if (/상태|상황|state|status|상황/i.test(k) || low === 'state') {
+          const v = String(st[k] || '').trim();
+          if (v) return { r, v };
+        }
+      }
+      return { r, v: '' };
+    }).filter(x => x.v);
+    if (states.length) {
+      out.push('■ 지금 상태 (가장 우선)');
+      for (const { r, v } of states) {
+        out.push(`- ${r.name}: ${v}`);
+      }
+    }
+    if (ranked.length) out.push('■ 인물');
+    for (const r of ranked) {
+      const st = r.state || {};
+      const head = Object.entries(st).length ? ` [${DIRECTOR_CUT(Object.values(st)[0] || '', 20)}]` : '';
+      out.push(`◆ ${r.name}${head}`);
+      const entries = Object.entries(st)
+        .sort((a, b) => directorFieldRank(a[0]) - directorFieldRank(b[0]));
+      for (const [k, v] of entries.slice(0, 8)) {
+        out.push(`  ${k}: ${DIRECTOR_CUT(String(v ?? ''), 200)}`);
+      }
+    }
+    // Relationships involving used characters.
+    const relatedRels = relRows
+      .filter(rel => used.includes(String(rel?.subjectName || '')) || used.includes(String(rel?.targetName || '')))
+      .slice(0, 8);
+    if (relatedRels.length) {
+      out.push('■ 관계');
+      for (const rel of relatedRels) {
+        out.push(`- ${rel.subjectName} -> ${rel.targetName} (${rel.dimension}): ${DIRECTOR_CUT(String(rel?.state?.value || ''), 60)}`);
+      }
+    }
+    out.push('■ 지킬 것', '- 위 값(상태·관계·감정)과 어긋나게 쓰지 않아요. 바뀌려면 이번 장면에서 이유가 보여야 해요.', '- 비밀은 들키는 장면이 아니면 드러내지 않아요. 인물은 자기가 보고 들은 것만 알아요.');
+    return { text: out.join('\n').slice(0, DIRECTOR_SHEET_MAX), used };
+  };
+
   const idFor = (prefix, parts = []) => `${prefix}_${simpleHash(parts.map(item => textOf(item)).join('|'))}`;
   const hostApi = () => {
     try { if (typeof risuai !== 'undefined' && risuai) return risuai; } catch (_) {}
@@ -4347,6 +4433,23 @@ details.sa-more[open] summary::before{content:"▾ "}
           if (dirRes.text) {
             out.push({ id: `${PLUGIN_ID}:director`, tier: 'live', label: 'storyDirector', priority: 'required', relevance: 0.82, weightBoost: 0.06, clipped: Boolean(dirRes.clipped), text: dirRes.text });
             usedByPlanAndDir += dirRes.text.length;
+          }
+        }
+        // Director fact sheet: opt-in injected character truth (disabled by default to avoid duplicating LIBRA continuity state).
+        if (dirActive && cfg.factSheetEnabled === true) {
+          const cont = turnContext?.continuityState || null;
+          if (cont && Array.isArray(cont.characters) && cont.characters.length) {
+            const factRes = buildDirectorFactSheet(cont, { recentText: turnContext?.userText || '' });
+            if (factRes.text) {
+              const remaining = totalBudget > 0 ? Math.max(0, totalBudget - usedByPlanAndDir) : DIRECTOR_SHEET_MAX;
+              const factBudget = totalBudget > 0 ? (remaining >= 300 ? Math.min(2400, Math.floor(remaining * 0.65)) : 0) : DIRECTOR_SHEET_MAX;
+              if (factBudget >= 300) {
+                const clipped = factRes.text.length > factBudget;
+                const text = clipped ? factRes.text.slice(0, factBudget) : factRes.text;
+                out.push({ id: `${PLUGIN_ID}:factSheet`, tier: 'live', label: 'storyDirectorFactSheet', priority: 'optional', relevance: 0.75, weightBoost: 0.04, clipped, text });
+                usedByPlanAndDir += text.length;
+              }
+            }
           }
         }
         if (cfg.ledgerEnabled !== false) {

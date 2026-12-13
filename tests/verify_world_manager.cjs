@@ -14073,6 +14073,751 @@ const test = async (name, fn) => {
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('145. Phase 1: continuity state records field status (current vs last_known superseded history)', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const r = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(r.ok, true, JSON.stringify(r));
+        assert.ok(r.summarizedL0 >= 1, 'the turn is summarized into an L0 packet');
+        const { store, rawScopeId } = await L.DbMemoryEngine.resolveStoreForOptions({});
+        const db = L.DbMemoryEngine;
+
+        // 1) The mock packet sets 에리스.태도 = 결연함. Replace the field via a correction anchored at
+        //    the only live turn and force a rebuild: the old value must survive as a last_known history row.
+        const corr = await db.addStateCorrection(store, {
+            domain: 'character', targetName: '에리스', field: '태도', value: '침착함', anchorTurn: 1
+        }, 'phase1-test');
+        assert.ok(corr && corr.id, 'correction accepted');
+        const rebuilt = db.projectLiveStateForResponse(store, { scopeId: rawScopeId });
+        const eris = rebuilt.characters.find(c => c.name === '에리스');
+        assert.strictEqual(eris?.state?.['태도'], '침착함', `corrected value wins, got ${JSON.stringify(eris?.state)}`);
+        const hist = eris?.fieldHistory?.['태도'];
+        assert.ok(hist, `superseded history row exists, got ${JSON.stringify(eris?.fieldHistory)}`);
+        assert.strictEqual(hist.status, 'last_known', 'history row is labelled last_known');
+        assert.strictEqual(hist.value, '결연함, 촛불을 들고 안내', 'previous value preserved verbatim');
+        assert.ok(Number(hist.supersededAtTurn) >= 1, 'history row records the superseding turn');
+
+        // 2) The prompt formatter prints the superseded past value as a dash-prefixed (과거) line,
+        //    while the fresh current value does NOT carry a misleading last_known tag.
+        const projected = db.projectLiveStateForResponse(store, { scopeId: rawScopeId });
+        const formatted = db.formatContinuityStateForPrompt(projected, Number(projected.reviewedThroughTurn || 0) + 2);
+        const currentLine = formatted.split(/\r?\n/).find(l => l.startsWith('- 에리스:')) || '';
+        assert.ok(currentLine.includes('태도=침착함') && !currentLine.includes('last_known'), `fresh current value must not carry last_known, got: ${currentLine}`);
+        assert.ok(formatted.includes('- (과거) 에리스.태도=결연함, 촛불을 들고 안내'), `past-value line printed, got:\n${formatted}`);
+        assert.ok(formatted.includes('대체됨'), 'past-value line carries the superseding reference');
+
+        // 3) Re-running reduce with the same basis must keep the history (no lossy round-trip).
+        const again = db.projectLiveStateForResponse(store, { scopeId: rawScopeId });
+        const eris2 = again.characters.find(c => c.name === '에리스');
+        assert.strictEqual(eris2?.fieldHistory?.['태도']?.status, 'last_known', 'history survives a second projection');
+
+        // 4) Recall usage reinforcement + sourceReanalyzePending DTO & revert clearing.
+        await db.buildRecallContext(store, [], { queryText: '에리스 촛불', focusText: '에리스 촛불', excludeRecentTurns: 0 });
+        let snap = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        assert.ok(snap.records.some(rec => rec.usage && rec.usage.usedCount >= 1), `usage exposed on viewer DTO: ${JSON.stringify(snap.records)}`);
+        const chatMsgs = host.mockChar.chats[0].message;
+        const origA = chatMsgs[1].data;
+        chatMsgs[1].data = origA + ' <!-- edited -->';
+        await L.DbMemoryEngine.syncLiveChat(store, host.mockChar.chats[0], 'Edit', { lore: [] });
+        snap = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        assert.strictEqual(snap.records[0].sourceReanalyzePending, true, 'editing source marks sourceReanalyzePending on viewer DTO');
+        chatMsgs[1].data = origA;
+        await L.DbMemoryEngine.syncLiveChat(store, host.mockChar.chats[0], 'Revert', { lore: [] });
+        snap = plain(await L.Memory.getViewerData({ fresh: false, syncLive: false }));
+        assert.strictEqual(snap.records[0].sourceReanalyzePending, false, 'reverting source back to packetSourceHash clears sourceReanalyzePending');
+    });
+
+    await test('146. Phase 2: parseFlatPacket strips trailing epistemic qualifiers and keeps them on the item', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+        const pkt = db.parseFlatPacket([
+            'S: 회상 테스트',
+            'LOC: 카페 | TIME: 밤',
+            'CAST: 에리스',
+            'E: 에리스.과거 | 예전에는 냉담했었다 (과거)',
+            'E: 에리스.기분 | 현재는 차분함',
+            'E: 에리스.의도 | 무엇인가를 숨기려는 추정',
+            'W: 카페.규칙 | 마감 후 영업 (미확인)'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        assert.strictEqual(pkt.axes.E.length, 3, `three E items parsed, got ${pkt.axes.E.length}`);
+        const past = pkt.axes.E.find(x => x.key === '에리스.과거');
+        assert.ok(past, 'past item present');
+        assert.strictEqual(past.qualifier, '과거', '과거 qualifier captured');
+        assert.strictEqual(past.text, '예전에는 냉담했었다', 'qualifier stripped from text');
+        const inferred = pkt.axes.E.find(x => x.qualifier);
+        assert.ok(inferred && ['추정', '미확인', '과거'].includes(inferred.qualifier), `inferred qualifier captured, got ${JSON.stringify(inferred)}`);
+        const plain = pkt.axes.E.find(x => x.key === '에리스.기분');
+        assert.ok(plain, 'plain item present');
+        assert.strictEqual(plain.qualifier, undefined, `plain item has no qualifier, got ${JSON.stringify(plain)}`);
+        const worldQual = pkt.axes.W[0];
+        assert.strictEqual(worldQual.qualifier, '미확인', 'W qualifier captured');
+        assert.strictEqual(worldQual.text, '마감 후 영업', 'W qualifier stripped from text');
+        // formatFlatPacket must preserve the qualifier when re-emitting.
+        const flat = db.formatFlatPacket(pkt);
+        assert.ok(flat.includes('(과거)'), `formatFlatPacket keeps qualifier, got:\n${flat}`);
+    });
+
+    await test('147. Phase 2: fieldEvidence carries the qualifier and the prompt formatter labels it', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+        const r = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(r.ok, true, JSON.stringify(r));
+        const { store, rawScopeId } = await db.resolveStoreForOptions({});
+        const rec = [...store.recordsById.values()][0];
+        assert.ok(rec, 'a live record exists');
+        rec.packet = db.parseFlatPacket([
+            'S: qualifier 테스트',
+            'LOC: 카페',
+            'CAST: 에리스',
+            'E: 에리스.태도 | 냉담했었다 (과거)',
+            'E: 에리스.비밀 | 열쇠 소지 (미확인)',
+            'E: 에리스.기분 | 차분함'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        const projected = db.projectLiveStateForResponse(store, { scopeId: rawScopeId });
+        const eris = projected.characters.find(c => c.name === '에리스');
+        assert.ok(eris, '에리스 row projected');
+        assert.strictEqual(eris.fieldEvidence?.['태도']?.qualifier, '과거', 'qualifier recorded on fieldEvidence');
+        assert.strictEqual(eris.fieldEvidence?.['비밀']?.qualifier, '미확인', '미확인 qualifier recorded on fieldEvidence');
+        assert.strictEqual(eris.fieldEvidence?.['비밀']?.tier, 'inferred', '미확인 qualifier classifies as inferred tier');
+        assert.strictEqual(eris.fieldEvidence?.['기분']?.qualifier, undefined, 'plain field has no qualifier');
+        const formatted = db.formatContinuityStateForPrompt(projected, Number(projected.reviewedThroughTurn || 0));
+        assert.ok(formatted.includes('[과거]'), `formatter labels the qualified field with [과거] tag, got:\n${formatted}`);
+        assert.ok(formatted.includes('[추정]'), `formatter labels (미확인) with [추정] tag, got:\n${formatted}`);
+    });
+
+    await test('148. Phase 3: pruning dormant records preserves packet digests in supersededState and surfaces them', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+        const r = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(r.ok, true, JSON.stringify(r));
+        const { store, rawScopeId } = await db.resolveStoreForOptions({});
+        const recs = [...store.recordsById.values()];
+        assert.ok(recs.length >= 1, 'records exist');
+        for (const rec of recs) {
+            rec.packet = db.parseFlatPacket([
+                `S: turn ${rec.turnIdx} summary`,
+                'LOC: 카페',
+                'CAST: 에리스',
+                `E: 에리스.상태 | 상태값 T${rec.turnIdx}`
+            ].join('\n'), { source: 'llm', allowBare: true });
+        }
+        // Force prune: keep zero active so every record becomes dormant and is dropped.
+        store.manifest.inheritedIds = [];
+        store.manifest.activeChain = [];
+        const dropped = await db.pruneDormantInStore(store, 0);
+        assert.ok(dropped >= 1, `prune dropped records, got ${dropped}`);
+        assert.ok(Array.isArray(store.supersededState) && store.supersededState.length > 0, 'supersededState populated');
+        const digest = store.supersededState[0];
+        assert.ok(digest && typeof digest.summary === 'string' && digest.summary.length > 0, 'digest carries a summary');
+        // The projected state must surface dormant digests.
+        const projected = db.projectLiveStateForResponse(store, { scopeId: rawScopeId });
+        assert.ok(Array.isArray(projected.supersededDigests), 'projected state carries supersededDigests');
+        assert.ok(projected.supersededDigests.length > 0, 'projected state has dormant digests');
+        const formatted = db.formatContinuityStateForPrompt(projected, 1);
+        assert.ok(formatted.includes('[DORMANT_SUMMARY]'), `formatter surfaces dormant summary, got:\n${formatted}`);
+    });
+
+    await test('149. Trust engine: tier auto-classification, prompt labels, gone-state detection and user locks', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+        const r = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(r.ok, true, JSON.stringify(r));
+        const { store, rawScopeId } = await db.resolveStoreForOptions({});
+        const rec = [...store.recordsById.values()][0];
+        assert.ok(rec, 'a live record exists');
+        rec.packet = db.parseFlatPacket([
+            'S: trust 테스트',
+            'LOC: 카페',
+            'CAST: 에리스',
+            'E: 에리스.감정 | 슬픔',
+            'E: 에리스.의도 | 무엇인가를 숨기려는 추정',
+            'E: 에리스.소속 | 예전 조직 소속'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        const projected = db.projectLiveStateForResponse(store, { scopeId: rawScopeId });
+        const eris = projected.characters.find(c => c.name === '에리스');
+        assert.ok(eris, '에리스 row projected');
+        // 1) Auto tier classification: plain → observed, 추정 → inferred, 예전 → past.
+        const evMood = eris.fieldEvidence?.['감정'];
+        const evIntent = eris.fieldEvidence?.['의도'];
+        const evOrg = eris.fieldEvidence?.['소속'];
+        assert.strictEqual(evMood?.tier, 'observed', 'plain claim is observed');
+        assert.strictEqual(evIntent?.tier, 'inferred', '추정 claim is inferred');
+        assert.strictEqual(evOrg?.tier, 'past', '예전 claim is past');
+        // 2) Prompt formatter labels inferred/past fields.
+        const formatted = db.formatContinuityStateForPrompt(projected, Number(projected.reviewedThroughTurn || 0));
+        assert.ok(formatted.includes('[추정]'), `inferred tag printed, got:\n${formatted}`);
+        assert.ok(formatted.includes('[과거]'), `past tag printed, got:\n${formatted}`);
+        // 3) trust helpers: gone-state detection.
+        assert.strictEqual(db.trust.isGoneState('사망'), true, '사망 is gone');
+        assert.strictEqual(db.trust.isGoneState('dead'), true, 'dead is gone');
+        assert.strictEqual(db.trust.isGoneState('회복함'), false, '회복함 cancels gone');
+        assert.strictEqual(db.trust.isGoneState('슬픔'), false, 'plain value not gone');
+        // 4) tierOf: explicit tier wins, missing → observed.
+        assert.strictEqual(db.trust.tierOf({ tier: 'locked' }), 'locked');
+        assert.strictEqual(db.trust.tierOf({ tier: 'inferred' }), 'inferred');
+        assert.strictEqual(db.trust.tierOf({ tier: 'past' }), 'past');
+        assert.strictEqual(db.trust.tierOf({}), 'observed');
+        assert.strictEqual(db.trust.tierOf(null), 'observed');
+        // 5) autoTier: user_correction → locked, hedged → inferred, past marker → past, else observed.
+        assert.strictEqual(db.trust.autoTier('user_correction', '슬픔'), 'locked');
+        assert.strictEqual(db.trust.autoTier('llm', '아마도 슬픔'), 'inferred');
+        assert.strictEqual(db.trust.autoTier('llm', 'looks like sadness'), 'inferred');
+        assert.strictEqual(db.trust.autoTier('llm', '과거의 슬픔'), 'past');
+        assert.strictEqual(db.trust.autoTier('llm', '슬픔'), 'observed');
+        // 6) classifyTrustChange: later turn = change, same turn = contradiction, past tier = history.
+        assert.strictEqual(db.trust.classifyTrustChange({ turnIdx: 3, tier: 'observed' }, { turnIdx: 5, tier: 'observed' }), 'change');
+        assert.strictEqual(db.trust.classifyTrustChange({ turnIdx: 5, tier: 'observed' }, { turnIdx: 5, tier: 'observed' }), 'contradiction');
+        assert.strictEqual(db.trust.classifyTrustChange({}, { turnIdx: 1, tier: 'past' }), 'history');
+        // 7) User correction locks the field; trust tags by tier.
+        const row = projected.characters.find(c => c.name === '에리스');
+        db.trust.setFieldLock(row, '감정', true);
+        assert.strictEqual(row.fieldLocks['감정'], true, 'field lock set');
+        assert.strictEqual(db.trust.trustTagForField({ tier: 'observed' }), '', 'observed has no trust tag');
+        assert.ok(db.trust.trustTagForField({ tier: 'locked' }).includes('확정·고정'), 'locked tag printed');
+        assert.ok(db.trust.trustTagForField({ tier: 'inferred' }).includes('추정'), 'inferred tag printed');
+        assert.ok(db.trust.trustTagForField({ tier: 'past' }).includes('과거'), 'past tag printed');
+        // 8) TIERS constant exported.
+        assert.deepStrictEqual(Object.keys(db.trust.TIERS).sort(), ['inferred', 'locked', 'observed', 'past']);
+
+        // 9) A subsequent past-tier claim must NOT overwrite an existing current observed value.
+        await db.addStateCorrection(store, {
+            domain: 'character', targetName: '에리스', field: '감정', value: '평온함', anchorTurn: 1
+        }, 'past-guard-current');
+        const corrState = db.projectLiveStateForResponse(store, { scopeId: rawScopeId });
+        const corrEris = corrState.characters.find(c => c.name === '에리스');
+        assert.strictEqual(corrEris?.state?.['감정'], '평온함');
+        // Add a second turn with a past-tier claim for 에리스.감정
+        rec.packet = db.parseFlatPacket([
+            'S: 과거 감정 회상',
+            'LOC: 카페',
+            'CAST: 에리스',
+            'E: 에리스.감정 | 분노했었다 (과거)'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        store.stateCorrections = [];
+        const pastFirst = db.projectLiveStateForResponse(store, { scopeId: rawScopeId });
+        const erisPastOnly = pastFirst.characters.find(c => c.name === '에리스');
+        assert.strictEqual(erisPastOnly?.fieldEvidence?.['감정']?.tier, 'past');
+        // Now simulate a current observed value followed by a past claim in a second turn.
+        const r2 = await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.strictEqual(r2.ok, true);
+        rec.packet = db.parseFlatPacket([
+            'S: 현재 감정',
+            'LOC: 카페',
+            'CAST: 에리스',
+            'E: 에리스.거주지 | 서울'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        const t2 = {
+            ...JSON.parse(JSON.stringify(rec)),
+            id: 'turn-past-guard-2',
+            turnIdx: (rec.turnIdx || 1) + 1,
+            packet: db.parseFlatPacket([
+                'S: 과거 회상',
+                'LOC: 카페',
+                'CAST: 에리스',
+                'E: 에리스.거주지 | 부산 (과거)'
+            ].join('\n'), { source: 'llm', allowBare: true })
+        };
+        store.recordsById.set(t2.id, t2);
+        store.manifest.activeChain.push(t2.id);
+        const afterPast = db.projectLiveStateForResponse(store, { scopeId: rawScopeId });
+        const erisAfterPast = afterPast.characters.find(c => c.name === '에리스');
+        assert.strictEqual(erisAfterPast?.state?.['거주지'], '서울', 'past-tier claim must not overwrite current observed value');
+        assert.strictEqual(erisAfterPast?.fieldHistory?.['거주지']?.value, '부산', 'past claim stored in fieldHistory');
+        assert.strictEqual(erisAfterPast?.fieldHistory?.['거주지']?.verdict, 'history', 'past claim recorded as history verdict');
+    });
+
+    await test('150. Entity Core runtime: stage progression with tensionSubstage, longAffinity persistence, and affectiveGap', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+
+        // 1) Warm relationship advances smoothly through stages and records tensionSubstage in tension.
+        const S = 'chat-ec-150';
+        await api.setPersona(S, '푸딩');
+        const runDate = (idx, id) => api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id,
+                turnIdx: idx,
+                cleanU: '세령과 같이 저녁 식사를 하러 가자고 했다.',
+                cleanA: '세령은 환하게 웃으며 고개를 끄덕였다.',
+                packet: { s: '저녁 식사', loc: '식당', cast: ['세령'], axes: { E: [{ key: '세령.감정', text: '다정하고 따뜻함' }] } }
+            },
+            continuityState: {
+                reviewedThroughTurn: idx,
+                characters: [{ name: '세령', state: { 감정: '다정하고 따뜻함, 신뢰' } }],
+                relationships: [{ subjectName: '세령', targetName: '푸딩', dimension: 'trust', state: { value: '신뢰하고 가까움' } }]
+            }
+        });
+        await runDate(1, 'ec150-d1');
+        // Set affinity/trust high enough to cross aware -> tension -> expressed -> settled on subsequent warm acts.
+        await api.setRelation(S, '세령', '@persona', { score: 20, trust: 55, tension: 35, stage: 'aware' });
+        let foundTensionSubstage = '';
+        let reachedExpressed = false;
+        let reachedSettled = false;
+        for (let i = 2; i <= 14; i += 1) {
+            const actText = i >= 10
+                ? '세령에게 고백하며 사랑한다고 말했다.'
+                : '세령과 같이 산책하며 데이트했다.';
+            await api.analyzeTurnNow({
+                scopeId: S,
+                turn: {
+                    id: `ec150-s${i}`,
+                    turnIdx: i,
+                    cleanU: actText,
+                    cleanA: '세령은 미소를 지으며 손을 맞잡았다.',
+                    packet: { s: '함께 걷기', loc: '공원', cast: ['세령'], axes: { E: [{ key: '세령.감정', text: '다정하고 따뜻함' }] } }
+                },
+                continuityState: {
+                    reviewedThroughTurn: i,
+                    characters: [{ name: '세령', state: { 감정: '다정하고 따뜻함, 신뢰' } }],
+                    relationships: [{ subjectName: '세령', targetName: '푸딩', dimension: 'trust', state: { value: '신뢰하고 가까움' } }]
+                }
+            });
+            const pair = plain(await api.getState(S)).reader.gauges.relsim.pairs['@persona::세령'];
+            if (pair?.stage === 'tension' && pair?.tensionSubstage) foundTensionSubstage = pair.tensionSubstage;
+            if (pair?.stage === 'expressed') reachedExpressed = true;
+            if (pair?.stage === 'settled') reachedSettled = true;
+        }
+        assert.ok(foundTensionSubstage, 'tensionSubstage recorded while in tension stage');
+        assert.ok(reachedExpressed || reachedSettled, `warm pair must not soft-lock at aware; reached expressed=${reachedExpressed} settled=${reachedSettled}`);
+
+        // 2) Long-term affinity computed, present in readings/prompt, and survives persistence round-trip.
+        const stBefore = plain(await api.getState(S));
+        assert.ok(stBefore.reader.gauges.longAffinity?.['세령']?.value > 0, `longAffinity computed: ${JSON.stringify(stBefore.reader.gauges.longAffinity)}`);
+        assert.ok(stBefore.reader.gauges.longAffinity['세령'].lastUpdatedTurn > 0, 'longAffinity lastUpdatedTurn updated');
+        const pvWarm = plain(await api.previewPrompt(S, '세령을 바라본다'));
+        assert.ok(!pvWarm.live.includes('감정-신체 간격'), `calm non-intimate scene must not spam negative affectiveGap finding:\n${pvWarm.live}`);
+
+        // Force reload from storage to verify normalizeReaderState preserves longAffinity.
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: S });
+        const stAfter = plain(await api.getState(S));
+        assert.strictEqual(stAfter.reader.gauges.longAffinity?.['세령']?.value, stBefore.reader.gauges.longAffinity['세령'].value, 'longAffinity survives normalizeReaderState reload');
+
+        // 3) Affective gap positive finding: intimate climax with low RELSIM affinity (< 40).
+        const S2 = 'chat-ec-150-gap';
+        await api.setPersona(S2, '푸딩');
+        await api.setRelation(S2, '유나', '@persona', { score: -60, trust: 20, tension: 60, stage: 'tension' });
+        await api.analyzeTurnNow({
+            scopeId: S2,
+            turn: {
+                id: 'ec150-gap-1',
+                turnIdx: 1,
+                cleanU: '유나와 얽혀 숨을 몰아쉬었다.',
+                cleanA: '유나는 입술을 깨물며 절정에 다다라 몸을 떨며 신음했다.',
+                packet: { s: '격렬한 밤', loc: '방', cast: ['유나'], axes: { E: [{ key: '유나.감정', text: '냉담함' }] } }
+            }
+        });
+        const gapState = plain(await api.getState(S2));
+        const yunaInt = gapState.reader.gauges.intimacy['유나'];
+        assert.ok(yunaInt && yunaInt.affectiveGap >= 20, `low affinity + intimate act yields positive affectiveGap: ${JSON.stringify(yunaInt)}`);
+        assert.ok(gapState.reader.readings.intimacy.some(x => x.kind === 'affective' && x.body.includes('몸은 가깝지만 마음은 멀다')), 'positive affectiveGap finding emitted');
+    });
+
+    await test('151. Story Author runtime: opt-in factSheet injection and unlimited budgetChars=0 handling', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.story.author'), 4000, 'story author linked');
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        const saScope = 'chat-sa-151';
+        await saApi.replan(saScope);
+        await saApi.whenIdle(5000);
+
+        const saKey = [...host.storageMap.keys()].find(k => k.includes('libra.story.author') && k.includes(saScope) && /:state$/.test(k))
+            || `libra:ext:v2:libra.story.author:${saScope}:state`;
+        const saState = JSON.parse(host.storageMap.get(saKey));
+        saState.director = {
+            ...(saState.director || {}),
+            sceneMandate: '대화를 이어간다.',
+            lastTurn: 5,
+            lastUpdated: Date.now()
+        };
+        host.storageMap.set(saKey, JSON.stringify(saState));
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: saScope });
+
+        const cont = {
+            characters: [{ name: '에리스', aliases: [], state: { 위치: '서재', 감정: '차분함', 상태: '조사 중' } }],
+            relationships: [{ subjectName: '에리스', targetName: '푸딩', dimension: 'trust', state: { value: '신뢰' } }]
+        };
+
+        // 1) Default factSheetEnabled=false must NOT inject storyDirectorFactSheet.
+        const defaultContrib = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: saScope, turn: 5, budgetTokens: 0, continuityState: cont, userText: '에리스에게 말을 건다.'
+        }));
+        assert.strictEqual(defaultContrib.some(x => x.label === 'storyDirectorFactSheet'), false, 'factSheetEnabled defaults to false');
+
+        // 2) Enabling factSheetEnabled injects storyDirectorFactSheet for both unlimited (budgetChars=0) and finite budgets.
+        await kernelOf(host).updateSettings('libra.story.author', { factSheetEnabled: true });
+        const unlimitedContrib = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: saScope, turn: 5, budgetTokens: 0, continuityState: cont, userText: '에리스에게 말을 건다.'
+        }));
+        const sheetUnl = unlimitedContrib.find(x => x.label === 'storyDirectorFactSheet');
+        assert.ok(sheetUnl && sheetUnl.text.includes('[LIBRA 정리표') && sheetUnl.text.includes('에리스'), `unlimited budget injects full fact sheet: ${JSON.stringify(sheetUnl)}`);
+        assert.strictEqual(sheetUnl.clipped, false, 'unlimited budget must not mark fact sheet as clipped');
+
+        const finiteContrib = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: saScope, turn: 5, budgetTokens: 2000, continuityState: cont, userText: '에리스에게 말을 건다.'
+        }));
+        const sheetFin = finiteContrib.find(x => x.label === 'storyDirectorFactSheet');
+        assert.ok(sheetFin && sheetFin.text.includes('[LIBRA 정리표') && sheetFin.text.length > 0, 'finite budget injects non-empty fact sheet');
+    });
+
+    await test('152. Stage 1A: stripProviderTraces removes thinking/tool/Sources traces without changing stored hashes', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+        const dirty = [
+            '<details data-pm-thinking="v1"><summary>Thought</summary>secret chain of thought</details>',
+            '<tool_call>{"name":"search","args":{"q":"secret"}}</tool_call>',
+            '<!-- pm:think:v1:opaque-sig -->',
+            '에리스가 조용히 찻잔을 내려놓았다.',
+            '### Sources',
+            '- [Example](https://example.com/ref)',
+            '<Thoughts>unclosed trailing reasoning leak'
+        ].join('\n');
+        const cleaned = db.stripProviderTraces(dirty);
+        assert.strictEqual(cleaned, '에리스가 조용히 찻잔을 내려놓았다.', `traces stripped cleanly, got: ${cleaned}`);
+
+        // Stored rawHash/contentHash must remain completely untouched by stripProviderTraces.
+        const chatMsgs = host.mockChar.chats[0].message;
+        chatMsgs[1].data = dirty;
+        const { store } = await db.resolveStoreForOptions({});
+        await db.syncLiveChat(store, host.mockChar.chats[0], 'Trace Test', { lore: [] });
+        const rec = [...store.recordsById.values()][0];
+        assert.ok(rec.rawA.includes('<tool_call>') && rec.rawHash, 'rawA and rawHash preserved untouched');
+    });
+
+    await test('153. Stage 1B: Output Guard quirk cooldowns and zero-LLM contradiction detection', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(GUARD);
+        await waitFor(() => linkedIds(host).includes('libra.output.guard'), 4000, 'output guard linked');
+        const api = host.sandboxOf('libra_output_guard').LIBRA_OutputGuardAPI;
+
+        // 1) Repeated cliché triggers replacement hint and then rests for 4 turns.
+        const msgs = [
+            { role: 'char', data: '그는 안경을 치켜올리며 말했다.' },
+            { role: 'char', data: '다시 안경을 밀어 올리며 미소 지었다.' }
+        ];
+        const q1 = plain(api.detectQuirks(msgs, { turnIdx: 10 }));
+        assert.ok(q1.prompt.includes('[Style Quirk Check]') && q1.triggered.some(t => t.id === 'glasses'), `glasses quirk triggered: ${JSON.stringify(q1)}`);
+        const q2 = plain(api.detectQuirks(msgs, { turnIdx: 12, cooldowns: q1.nextCooldowns }));
+        assert.strictEqual(q2.triggered.some(t => t.id === 'glasses'), false, 'glasses quirk rests during 4-turn cooldown');
+        const q3 = plain(api.detectQuirks(msgs, { turnIdx: 14, cooldowns: q1.nextCooldowns }));
+        assert.strictEqual(q3.triggered.some(t => t.id === 'glasses'), true, 'glasses quirk can fire again after 4 turns');
+
+        // 2) Modern meme ignored in modern setting, flagged in fantasy setting + custom quirk + user echo.
+        const memeMsgs = [
+            { role: 'char', data: '정말 현기증 난다. 이건 말도 안 돼.' },
+            { role: 'char', data: '또다시 현기증 난다.' }
+        ];
+        const memeModern = plain(api.detectQuirks(memeMsgs, { turnIdx: 1, loreText: '서울 아파트에서 스마트폰을 본다.' }));
+        assert.strictEqual(memeModern.triggered.some(t => t.id === 'meme_modern'), false, 'modern meme allowed in modern setting');
+        const memeFantasy = plain(api.detectQuirks(memeMsgs, { turnIdx: 1, loreText: '마탑과 드래곤의 왕국' }));
+        assert.strictEqual(memeFantasy.triggered.some(t => t.id === 'meme_modern'), true, 'modern meme flagged in fantasy setting');
+
+        const customRes = plain(api.detectQuirks(
+            [{ role: 'char', data: '그녀는 턱을 괴고 창밖을 보았다.' }, { role: 'char', data: '여전히 턱을 괴며 침묵했다.' }],
+            { turnIdx: 2, customQuirks: '턱 괴기|턱을\\s*괴|턱을 괴는 대신 시선으로 드러내세요' }
+        ));
+        assert.ok(customRes.prompt.includes('시선으로 드러내세요'), `custom quirk parsed and triggered: ${JSON.stringify(customRes)}`);
+
+        const echoRes = plain(api.detectQuirks(
+            [{ role: 'char', data: '에리스는 촛불을 들고 어두운 석조 복도 끝의 낡은 문손잡이를 조심스레 돌려보았다.' }],
+            { turnIdx: 3, userText: '어두운 석조 복도 끝의 낡은 문손잡이를 조심스레 돌려본다.' }
+        ));
+        assert.strictEqual(echoRes.triggered.some(t => t.id === 'user_echo'), true, 'user n-gram echo detected');
+
+        // 3) Zero-LLM contradiction detection: gone character reappearance (skipping flashbacks) + speech register flip.
+        const cont = { characters: [{ name: '카엘', state: { 상태: '사망 (전투 중 전사)' } }, { name: '세령', state: { 감정: '평온' } }] };
+        const contrHit = plain(api.detectContinuityContradictions('카엘이 웃으며 검을 건넸다.', { continuityState: cont }));
+        assert.strictEqual(contrHit.ok, false);
+        assert.ok(contrHit.issues.some(i => i.kind === 'gone_character' && i.name === '카엘'), `gone character flagged: ${JSON.stringify(contrHit)}`);
+
+        const contrFlashback = plain(api.detectContinuityContradictions('회상 속에서 카엘이 웃던 모습이 떠올랐다.', { continuityState: cont }));
+        assert.strictEqual(contrFlashback.issues.some(i => i.kind === 'gone_character'), false, 'flashback mention not flagged as contradiction');
+
+        const regFlip = plain(api.detectContinuityContradictions(
+            '세령이 차갑게 말했다. "너 지금 뭐 하는 거야. 당장 멈춰."',
+            {
+                continuityState: cont,
+                previousAssistantTexts: [
+                    '세령이 고개를 숙이며 말했다. "죄송합니다. 조금만 기다려 주세요."',
+                    '세령은 조용히 덧붙였다. "저는 괜찮아요."'
+                ]
+            }
+        ));
+        assert.ok(regFlip.issues.some(i => i.kind === 'register_flip' && i.name === '세령'), `register flip detected: ${JSON.stringify(regFlip)}`);
+    });
+
+    await test('154. Stage 2: Entity Core Mixed Feelings, Accuracy Guides, and differential decay', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+
+        const S = 'chat-ec-154';
+        await api.setPersona(S, '푸딩');
+        // High tension + low trust + moderate affinity triggers pull-push / lean-doubt clash + stress/injury guides.
+        await api.setRelation(S, '세령', '@persona', { score: 30, trust: 30, tension: 65, stage: 'tension' });
+        const r1 = plain(await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec154-1',
+                turnIdx: 1,
+                cleanU: '밤새 잠을 못 자고 부상당한 팔을 감싼 채 세령을 바라보았다.',
+                cleanA: '세령은 얼어붙은 듯 주먹을 쥐고 감정을 억누르며 시선을 피했다.',
+                packet: { s: '심야 대치', loc: '복도', cast: ['세령'], axes: { E: [{ key: '세령.감정', text: '긴장' }] } }
+            }
+        }));
+        assert.ok(Array.isArray(r1.mixedHeart) && r1.mixedHeart.length >= 1, `mixedHeart clash produced: ${JSON.stringify(r1)}`);
+        assert.ok(Array.isArray(r1.guides) && r1.guides.length >= 1 && r1.guides.length <= 2, `accuracy guides capped at 2: ${JSON.stringify(r1.guides)}`);
+        const contribs = plain(await kernelOf(host).collectPromptContributions({ scopeId: S, userText: '세령에게 다가간다' }));
+        const readingsLive = contribs.find(x => x.label === 'entityCoreReadings')?.text || '';
+        assert.ok(readingsLive.includes('[마음(행동으로만 드러냄)]') && readingsLive.includes('[묘사지침]'), `prompt injects mixedHeart & guides:\n${readingsLive}`);
+
+        // Immediate next turn must respect 3-turn cooldown for same clash/mask & guide IDs.
+        const r2 = plain(await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec154-2',
+                turnIdx: 2,
+                cleanU: '잠을 못 자고 부상당한 팔로 서 있었다.',
+                cleanA: '세령은 감정을 억누르며 침묵했다.',
+                packet: { s: '침묵', loc: '복도', cast: ['세령'], axes: { E: [] } }
+            }
+        }));
+        const usedIds1 = new Set((r1.guides || []).map(g => g.id));
+        assert.ok(!(r2.guides || []).some(g => usedIds1.has(g.id)), 'accuracy guides do not repeat within 3-turn cooldown');
+        assert.strictEqual((r2.mixedHeart || []).length, 0, 'mixedHeart respects 3-turn cooldown for unchanged clash/mask');
+
+        // Differential decay: tension cools fast on calm turns while trust stays capped and recovers slowly.
+        const S2 = 'chat-ec-154-decay';
+        await api.setPersona(S2, '푸딩');
+        await api.setRelation(S2, '유나', '@persona', { score: -10, trust: 35, tension: 60, stage: 'aware' });
+        for (let t = 1; t <= 4; t += 1) {
+            await api.analyzeTurnNow({
+                scopeId: S2,
+                turn: { id: `ec154-d${t}`, turnIdx: t, cleanU: '차를 마셨다.', cleanA: '유나가 창밖을 보았다.', packet: { s: '평온한 오후', loc: '거실', cast: ['유나'], axes: { E: [] } } }
+            });
+        }
+        const pair = plain(await api.getState(S2)).reader.gauges.relsim.pairs['@persona::유나'];
+        assert.ok(pair.tension <= 45, `tension cooled rapidly on calm turns, got ${pair.tension}`);
+        assert.ok(pair.trust <= 37, `trust recovered much more slowly than tension, got ${pair.trust}`);
+    });
+
+    await test('155. Stage 3A: packedChat, MainCacheDiagnostics, A->B->A archive recovery, toggle lorebooks, and MessageReviveGuard', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+
+        // 1) detectPackedChat catches >=3 collapsed messages, returns 0 for normal messages.
+        const fakeChat = {
+            message: [
+                { role: 'user', chatId: 'm1', data: '첫 번째 사용자 대화 문장입니다 길이가 충분합니다.' },
+                { role: 'char', chatId: 'm2', data: '두 번째 어시스턴트 응답 문장입니다 길이가 충분합니다.' },
+                { role: 'user', chatId: 'm3', data: '세 번째 사용자 질문 문장입니다 길이가 충분합니다.' },
+                { role: 'char', chatId: 'm4', data: '마지막 진행 중 메시지' }
+            ]
+        };
+        assert.strictEqual(L.CacheLanes.detectPackedChat([{ role: 'user', content: '첫 번째 사용자 대화 문장입니다 길이가 충분합니다.' }], fakeChat), 0);
+        const packedCount = L.CacheLanes.detectPackedChat([{
+            role: 'assistant',
+            content: [
+                '첫 번째 사용자 대화 문장입니다 길이가 충분합니다.',
+                '두 번째 어시스턴트 응답 문장입니다 길이가 충분합니다.',
+                '세 번째 사용자 질문 문장입니다 길이가 충분합니다.'
+            ].join('\n')
+        }], fakeChat);
+        assert.strictEqual(packedCount, 3, 'detectPackedChat identifies 3 collapsed messages');
+
+        // 2) MainCacheDiagnostics records verdicts and builds report.
+        const diag = L._internal.MainCacheDiagnostics;
+        diag.reset();
+        const recPack = diag.record({ chatKey: 'c1', msgCount: 4, estTokens: 6000, packedCount: 3 });
+        assert.strictEqual(recPack.verdict, 'packed_chat');
+        const recFreeze = diag.record({ chatKey: 'c1', msgCount: 5, estTokens: 6200, prefixFreezeStatus: 'frozen_with_delta' });
+        assert.strictEqual(recFreeze.verdict, 'ok_estimated');
+        assert.ok(L.CacheLanes.mainReport().includes('ok_estimated'));
+
+        // 3) stripNestedCbs recognizes toggle-wrapped keyword lorebook bodies.
+        const toggledLore = '{{#if {{? {{getglobalvar::toggle_secret}}=1}}}}왕국 지하 금고의 열쇠는 대성당 종탑 아래에 숨겨져 있으며 밤에만 열린다.{{/if}}';
+        assert.strictEqual(L.CacheLanes.stripNestedCbs(toggledLore), '왕국 지하 금고의 열쇠는 대성당 종탑 아래에 숨겨져 있으며 밤에만 열린다.');
+
+        // 4) Static prefix lock A -> B -> A slot return recovery via RequestPipeline.beforeRequest.
+        const { store } = await L.DbMemoryEngine.resolveStoreForOptions({});
+        let archiveText = '- 에리스: 위치=서재';
+        L.Extensions.define({
+            id: 'test.archive.aba',
+            name: 'ABA Probe',
+            version: '1.0.0',
+            capabilities: ['prompt:archive'],
+        }, () => ({
+            contributePrompt: () => [{ id: 'aba', tier: 'archive', label: 'abaProbe', priority: 'required', relevance: 0.9, text: archiveText }]
+        }));
+        const baseReq = [
+            { role: 'system', content: 'System prompt' },
+            { role: 'user', content: '안녕?', memo: 'u1' },
+            { role: 'assistant', content: '반가워.', memo: 'a1' },
+            { role: 'user', content: '지금 어디야?', memo: 'u2' }
+        ];
+        await host.runBeforeRequest(baseReq, 'model'); // locks A ('- 에리스: 위치=서재')
+        archiveText = '- 에리스: 위치=정원';
+        const resB = await host.runBeforeRequest(baseReq, 'model'); // B supersedes slot '- 에리스'
+        assert.ok(JSON.stringify(resB).includes('위치=정원'), 'B update emitted');
+        archiveText = '- 에리스: 위치=서재';
+        const resA2 = await host.runBeforeRequest(baseReq, 'model'); // A returns!
+        const liveMsgA2 = resA2.find(m => typeof m.content === 'string' && m.content.includes('[LIBRA Live Context'));
+        assert.ok(liveMsgA2 && liveMsgA2.content.includes('[Archive Updates]') && liveMsgA2.content.includes('위치=서재'), `returning value A re-emitted in Archive Updates: ${liveMsgA2?.content}`);
+
+        // 5) MessageReviveGuard: 2-turn drift activates revive, never revives edited/deleted msgs, flushes on batch/TTL.
+        L.CacheLanes.resetMessageReviveGuard('s-rev');
+        const chatHist = [
+            { role: 'user', chatId: 'r1', data: '원래 유저 대사 하나입니다.' },
+            { role: 'char', chatId: 'r2', data: '원래 AI 응답 하나입니다.' },
+            { role: 'user', chatId: 'r3', data: '현재 턴' }
+        ];
+        const outGood = [
+            { role: 'user', memo: 'r1', content: '원래 유저 대사 하나입니다.' },
+            { role: 'assistant', memo: 'r2', content: '원래 AI 응답 하나입니다.' },
+            { role: 'user', memo: 'r3', content: '현재 턴' }
+        ];
+        // Turn 1: baseline recorded
+        assert.strictEqual(L.CacheLanes.applyMessageReviveGuard(outGood, chatHist, { scopeKey: 's-rev', now: 1000 }).revivedCount, 0);
+        // Turn 2: regex drops r1 (drift streak = 1, not active yet)
+        const outMissingR1 = [outGood[1], outGood[2]];
+        assert.strictEqual(L.CacheLanes.applyMessageReviveGuard(outMissingR1, chatHist, { scopeKey: 's-rev', now: 2000 }).revivedCount, 0);
+        // Turn 3: regex drops r1 again (streak = 2 -> active & revives r1)
+        const rev3 = L.CacheLanes.applyMessageReviveGuard(outMissingR1, chatHist, { scopeKey: 's-rev', now: 3000 });
+        assert.strictEqual(rev3.revivedCount, 1);
+        assert.ok(rev3.messages.some(m => m.memo === 'r1' && m.content === '원래 유저 대사 하나입니다.'), 'dropped user message revived');
+        // Cold TTL flushes changes in a batch
+        const revCold = L.CacheLanes.applyMessageReviveGuard(outMissingR1, chatHist, { scopeKey: 's-rev', ttlMs: 1000, now: 5000 });
+        assert.strictEqual(revCold.flushed, true, 'cold cache flushes accumulated regex drift');
+        // Deleted message from chatHist is never revived
+        const revDeleted = L.CacheLanes.applyMessageReviveGuard(outMissingR1, chatHist.slice(1), { scopeKey: 's-rev', now: 6000 });
+        assert.strictEqual(revDeleted.revivedCount, 0, 'deleted chat message never revived');
+    });
+
+    await test('156. Stage 3B: Living World ripples (World Core) and routines + character arcs (Entity Core)', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(WORLD);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.world.core') && linkedIds(host).includes('libra.entity.core'), 5000, 'world & entity linked');
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+
+        // 1) World Core ripples: fresh -> lingering -> fading -> mended + persistence.
+        const WS = 'chat-wc-156';
+        await wcApi.analyzeTurnNow({
+            scopeId: WS,
+            turn: {
+                id: 'w1',
+                turnIdx: 1,
+                packet: { s: '시장 화재', loc: '중앙 광장', cast: ['에리스'], axes: { W: [{ key: '중앙 광장', text: '화재로 동쪽 상가가 붕괴함' }] } }
+            }
+        });
+        let wSt = plain(await wcApi.getState(WS));
+        assert.ok(wSt.ripples.length >= 1 && wSt.ripples[0].category === 'damage', `damage ripple recorded: ${JSON.stringify(wSt.ripples)}`);
+        let wPv = plain(await wcApi.previewPrompt(WS));
+        assert.ok(wPv.live.includes('Aftershock [fresh]'), `fresh stage injected:\n${wPv.live}`);
+
+        await wcApi.analyzeTurnNow({
+            scopeId: WS,
+            turn: { id: 'w7', turnIdx: 7, packet: { s: '점검', loc: '중앙 광장', cast: ['에리스'], axes: { W: [] } } }
+        });
+        wPv = plain(await wcApi.previewPrompt(WS));
+        assert.ok(wPv.live.includes('Aftershock [lingering]'), `lingering stage injected:\n${wPv.live}`);
+
+        await wcApi.analyzeTurnNow({
+            scopeId: WS,
+            turn: { id: 'w12', turnIdx: 12, packet: { s: '복구 전', loc: '중앙 광장', cast: ['에리스'], axes: { W: [] } } }
+        });
+        wPv = plain(await wcApi.previewPrompt(WS));
+        assert.ok(wPv.live.includes('Aftershock [fading]'), `fading stage injected:\n${wPv.live}`);
+
+        // Persistence round-trip
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: WS });
+        wSt = plain(await wcApi.getState(WS));
+        assert.strictEqual(wSt.ripples.length, 1, 'ripples survive normalizeState reload');
+
+        // Mending resolution
+        await wcApi.analyzeTurnNow({
+            scopeId: WS,
+            turn: { id: 'w13', turnIdx: 13, packet: { s: '재건', loc: '중앙 광장', cast: ['에리스'], axes: { W: [{ key: '중앙 광장', text: '동쪽 상가 재건 및 복구 완료' }] } } }
+        });
+        wSt = plain(await wcApi.getState(WS));
+        assert.strictEqual(wSt.ripples[0].mended, true, 'mending cue resolves ripple');
+        wPv = plain(await wcApi.previewPrompt(WS));
+        assert.ok(!wPv.live.includes('Aftershock ['), `mended ripple leaves prompt:\n${wPv.live}`);
+
+        // 2) Entity Core routines & arcs: extraction, time-slot re-entry injection, gone skip, multi-turn arc confirmation.
+        const ES = 'chat-ec-156';
+        await ecApi.setPersona(ES, '푸딩');
+        await ecApi.analyzeTurnNow({
+            scopeId: ES,
+            turn: {
+                id: 'e1',
+                turnIdx: 1,
+                cleanU: '아침 정원을 걸었다.',
+                cleanA: '세령은 매일 아침마다 정원을 순찰하며 장미를 돌본다. 세령은 오늘 패배로 큰 좌절을 겪었다.',
+                packet: { s: '아침 정원', loc: '정원', time: '아침 07:30', cast: ['세령'], axes: { E: [] } }
+            }
+        });
+        let eSt = plain(await ecApi.getState(ES));
+        assert.ok(eSt.reader.gauges.routines?.['세령']?.timeSlot === 'morning', `routine captured: ${JSON.stringify(eSt.reader.gauges.routines)}`);
+        assert.strictEqual(eSt.reader.gauges.arcs?.['세령']?.stage, 'cracked', 'single setback sets stage=cracked (no instant changed)');
+
+        // Turn 2 & 3: 세령 leaves then returns in the morning + second setback -> changing.
+        await ecApi.analyzeTurnNow({
+            scopeId: ES,
+            turn: { id: 'e2', turnIdx: 2, cleanU: '방으로 갔다.', cleanA: '푸딩은 혼자 차를 마셨다.', packet: { s: '방', loc: '방', time: '밤 22:00', cast: [], axes: { E: [] } } }
+        });
+        await ecApi.analyzeTurnNow({
+            scopeId: ES,
+            turn: { id: 'e3', turnIdx: 3, cleanU: '정원으로 나갔다.', cleanA: '세령은 또 실패를 떠올리며 다시는 지지 않겠다고 결심했다.', packet: { s: '정원', loc: '정원', time: '아침 08:00', cast: ['세령'], axes: { E: [] } } }
+        });
+        // Turn 4: later turning point confirms changed; re-entry at turn 4+ or 6 injects routine.
+        const r4 = plain(await ecApi.analyzeTurnNow({
+            scopeId: ES,
+            turn: { id: 'e4', turnIdx: 4, cleanU: '세령을 보았다.', cleanA: '세령은 마침내 태도가 달라졌음을 드러내며 다짐했다.', packet: { s: '정원', loc: '정원', time: '아침 08:10', cast: ['세령'], axes: { E: [] } } }
+        }));
+        eSt = plain(await ecApi.getState(ES));
+        assert.strictEqual(eSt.reader.gauges.arcs?.['세령']?.stage, 'changed', 'multi-turn confirmation advances cracked -> changing -> changed');
+        assert.ok((r4.living || []).some(x => x.kind === 'arc' && x.stage === 'changed'), 'changed arc reading emitted');
+
+        // Re-entry after absence emits routine, while gone continuityState suppresses routine.
+        await ecApi.analyzeTurnNow({
+            scopeId: ES,
+            turn: { id: 'e5', turnIdx: 5, cleanU: '서재에 있다.', cleanA: '조용한 오후였다.', packet: { s: '서재', loc: '서재', time: '밤 23:00', cast: [], axes: { E: [] } } }
+        });
+        const r8 = plain(await ecApi.analyzeTurnNow({
+            scopeId: ES,
+            turn: { id: 'e8', turnIdx: 8, cleanU: '아침 정원에 나갔다.', cleanA: '세령이 모습을 드러냈다.', packet: { s: '정원', loc: '정원', time: '아침 07:00', cast: ['세령'], axes: { E: [] } } }
+        }));
+        assert.ok((r8.living || []).some(x => x.kind === 'routine' && x.name === '세령'), `routine injected on re-entry/morning shift: ${JSON.stringify(r8.living)}`);
+
+        const r12Gone = plain(await ecApi.analyzeTurnNow({
+            scopeId: ES,
+            turn: { id: 'e12', turnIdx: 12, cleanU: '아침 정원.', cleanA: '빈 정원만 남아 있다.', packet: { s: '정원', loc: '정원', time: '아침 07:00', cast: ['세령'], axes: { E: [] } } },
+            continuityState: { characters: [{ name: '세령', state: { 상태: '사망' } }] }
+        }));
+        assert.strictEqual((r12Gone.living || []).some(x => x.kind === 'routine' && x.name === '세령'), false, 'gone character skips routine injection');
+
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: ES });
+        const eReloaded = plain(await ecApi.getState(ES));
+        assert.strictEqual(eReloaded.reader.gauges.arcs?.['세령']?.stage, 'changed', 'arcs survive normalizeReaderState reload');
+        assert.strictEqual(eReloaded.reader.gauges.routines?.['세령']?.timeSlot, 'morning', 'routines survive normalizeReaderState reload');
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

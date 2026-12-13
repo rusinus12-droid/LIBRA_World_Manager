@@ -2,7 +2,7 @@
 //@display-name LIBRA World Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.4.1
+//@version 2.5.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_world_core.js
 //@allowed-ipc libra_world_manager
 
@@ -1805,7 +1805,7 @@
 
   const PLUGIN_ID = 'libra.world.core';
   const PLUGIN_NAME = 'LIBRA World Core';
-  const PLUGIN_VERSION = '2.4.1';
+  const PLUGIN_VERSION = '2.5.0';
   const STATE_KEY = 'state';
   const TURN_ID_MEMORY = 240;
   const LIMITS = Object.freeze({ regions: 40, rules: 48, environment: 24, factions: 24, clocks: 24, marks: 16, conditions: 4, notes: 4, events: 16 });
@@ -1827,6 +1827,7 @@
       { key: 'promptMode', type: 'select', defaultValue: 'balanced', options: [{ value: 'light', label: '가볍게 (핵심 신호만)' }, { value: 'balanced', label: '균형 (기본)' }, { value: 'heavy', label: '강하게 (세계 압력 우선)' }], label: '세계 압력 주입 강도', section: '프롬프트' },
       { key: 'trackFactions', type: 'boolean', defaultValue: true, label: '세력 추적', section: '추적' },
       { key: 'trackGenre', type: 'boolean', defaultValue: true, label: '장르·톤 가중치 추적', section: '추적' },
+      { key: 'trackRipples', type: 'boolean', defaultValue: true, label: '사건 여파 추적 (회복 단계 자동 감쇠)', section: '추적' },
       { key: 'aiAnalysis', type: 'boolean', defaultValue: false, label: 'AI 연결로 세계 코덱스 정리', description: '본체의 AI 연결(보조 모델 우선)로 법칙·기관·세력 목표·전망을 정리합니다.', section: 'AI 분석' },
       { key: 'aiInterval', type: 'number', defaultValue: 6, min: 1, max: 40, step: 1, label: '분석 간격 (턴)', section: 'AI 분석' }
     ],
@@ -2035,6 +2036,7 @@
     factions: {},
     clocks: [],
     events: [],
+    ripples: [],
     timeline: { current: '', calendar: '', marks: [] },
     genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, horrorV: GENRE_HORROR_KW_VERSION, weights: {}, updatedTurn: 0 },
     codex: null,
@@ -2066,6 +2068,19 @@
       factions: obj(src.factions),
       clocks: ensureArray(src.clocks),
       events: ensureArray(src.events),
+      ripples: ensureArray(src.ripples)
+        .filter(r => r && typeof r === 'object' && textOf(r.text || r.subject))
+        .slice(-12)
+        .map(r => ({
+          id: String(r.id || normalizeKey(`${r.subject || ''}|${r.category || ''}`)),
+          subject: compactText(r.subject || 'World', 60),
+          category: String(r.category || 'mood'),
+          text: compactText(r.text || '', 160),
+          startTurn: Math.max(0, Number(r.startTurn || 0)),
+          durationTurns: Math.max(2, Number(r.durationTurns || 10)),
+          mended: Boolean(r.mended),
+          mendedAtTurn: Math.max(0, Number(r.mendedAtTurn || 0)),
+        })),
       timeline: { ...base.timeline, ...obj(src.timeline), marks: ensureArray(src.timeline?.marks) },
       genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, horrorV: GENRE_HORROR_KW_VERSION, weights: migratedWeights, updatedTurn: Number(rawGenre.updatedTurn || 0) },
       codex: src.codex && typeof src.codex === 'object' ? src.codex : null,
@@ -2466,6 +2481,79 @@
   };
 
   // Deterministic ingestion of one analyzed turn.
+  // ── World Ripples / Aftershocks (Dusk ripple.js concept: code-driven recovery stages, 0 LLM calls) ──
+  const RIPPLE_CATEGORIES = Object.freeze([
+    { category: 'damage', duration: 14, re: /화재|불타|붕괴|파괴|폭발|폐허|침수|무너|fire|destroy|collapse|ruin/i },
+    { category: 'supply', duration: 10, re: /부족|고갈|봉쇄|단절|기근|품귀|배급|shortage|blockade|famine|ration/i },
+    { category: 'rule', duration: 16, re: /계엄|통금|금지|폐쇄|수배|검문|추방|curfew|martial|ban|lockdown|wanted/i },
+    { category: 'gone', duration: 20, re: /사망|전사|실종|암살|처형|몰락|해체|death|assassinated|missing|fallen/i },
+    { category: 'mood', duration: 6, re: /공황|폭동|소란|불안|공포|흉흉|시위|panic|riot|unrest|fear/i },
+  ]);
+  const RIPPLE_MEND_RE = /(?:복구|재건|해제|정상화|수습|진압|종식|해결|안정화|rebuilt|restored|lifted|resolved|stabilized)/i;
+  const rippleStageOf = (r, curTurn) => {
+    if (!r || r.mended) return '';
+    const elapsed = Math.max(0, Number(curTurn || 0) - Number(r.startTurn || 0));
+    const ratio = elapsed / Math.max(2, Number(r.durationTurns || 10));
+    if (ratio >= 1.0) return '';
+    if (ratio < 0.35) return 'fresh';
+    if (ratio < 0.75) return 'lingering';
+    return 'fading';
+  };
+  const ingestRipplesFromTurn = (state, p, locName, turnIdx) => {
+    const list = ensureArray(state.ripples).slice();
+    const lines = [
+      ...ensureArray(p.W).map(i => splitLine(i.key, i.text)),
+      ...ensureArray(p.N).map(i => splitLine(i.key, i.text)),
+    ];
+    for (const { key, text } of lines) {
+      const subject = compactText(key || locName || 'World', 60);
+      const combined = `${subject} ${text}`;
+      if (!textOf(text)) continue;
+      if (RIPPLE_MEND_RE.test(combined)) {
+        const subKey = normalizeKey(subject);
+        for (const r of list) {
+          if (r.mended) continue;
+          const rKey = normalizeKey(r.subject);
+          if ((subKey && rKey && (subKey.includes(rKey) || rKey.includes(subKey))) || normalizeKey(text).includes(rKey)) {
+            r.mended = true;
+            r.mendedAtTurn = turnIdx;
+          }
+        }
+        continue;
+      }
+      const cat = RIPPLE_CATEGORIES.find(c => c.re.test(combined));
+      if (!cat) continue;
+      const id = `${normalizeKey(subject)}:${cat.category}`;
+      const prev = list.find(r => r.id === id && !r.mended);
+      if (prev) {
+        prev.text = compactText(text, 160);
+        prev.startTurn = turnIdx;
+        prev.durationTurns = cat.duration;
+      } else {
+        list.push({
+          id,
+          subject,
+          category: cat.category,
+          text: compactText(text, 160),
+          startTurn: turnIdx,
+          durationTurns: cat.duration,
+          mended: false,
+        });
+      }
+    }
+    for (const resKey of ensureArray(p.resolved)) {
+      const rk = normalizeKey(resKey);
+      if (!rk) continue;
+      for (const r of list) {
+        if (!r.mended && (normalizeKey(r.subject).includes(rk) || normalizeKey(r.text).includes(rk))) {
+          r.mended = true;
+          r.mendedAtTurn = turnIdx;
+        }
+      }
+    }
+    state.ripples = list.filter(r => !r.mended || (turnIdx - Number(r.mendedAtTurn || r.startTurn || 0)) <= 4).slice(-12);
+  };
+
   const ingestTurn = (state, turn, cfg = {}) => {
     const t = turn.turnIdx;
     const p = turn.packet;
@@ -2530,6 +2618,7 @@
       raiseClock(state, label, body, locName, t);
     });
     p.resolved.forEach(key => resolveClocks(state, key, t));
+    if (cfg.trackRipples !== false) ingestRipplesFromTurn(state, p, locName, t);
 
     // Timeline
     const time = p.time;
@@ -2748,11 +2837,23 @@
       const prefix = e.subject && (!subNorm || (!txtNorm.startsWith(subNorm) && !txtNorm.includes(subNorm))) ? `${e.subject} — ` : '';
       return `- World Event: ${prefix}${e.text} (T${e.turnIdx})`;
     });
+    const lastLocKey = normalizeKey(state.meta.lastLoc || '');
+    const rippleLines = ensureArray(state.ripples)
+      .map(r => ({ r, stage: rippleStageOf(r, last) }))
+      .filter(x => x.stage)
+      .sort((a, b) => {
+        const aLocal = lastLocKey && normalizeKey(a.r.subject).includes(lastLocKey) ? 1 : 0;
+        const bLocal = lastLocKey && normalizeKey(b.r.subject).includes(lastLocKey) ? 1 : 0;
+        return (bLocal - aLocal) || (b.r.startTurn - a.r.startTurn);
+      })
+      .slice(0, 3)
+      .map(({ r, stage }) => `- Aftershock [${stage}]: ${r.subject} — ${compactText(r.text, 120)}`);
     const liveLines = [
       state.meta.lastLoc || sceneTime ? `- Scene: ${[state.meta.lastLoc, sceneTime, state.timeline.calendar].filter(Boolean).join(' | ')} (T${last})` : '',
       ...conditions,
       ...clockLines,
       ...eventLines,
+      ...rippleLines,
       codex.forecast ? `- World Motion: ${compactText(codex.forecast, 160)}` : '',
       ...ensureArray(codex.warnings).slice(0, 4).map(w => `- Watch: ${compactText(w, 140)}`)
     ].filter(Boolean);

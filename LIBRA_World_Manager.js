@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.7.0
+//@version 4.8.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.7.0';
+    const LIBRA_CORE_VERSION = '4.8.0';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const PLUGIN_NAME = 'LIBRA World Manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
@@ -2315,6 +2315,7 @@
             recordEmbedding: (info = {}) => push('embed', info?.label || '임베딩', info),
             setStage: (label) => push('stage', label),
             fail: (label) => push('error', label),
+            warn: (label) => push('warn', label),
             complete: (label) => push('ok', label)
         };
     })();
@@ -2791,6 +2792,83 @@
             }).catch(() => undefined);
         };
         return Object.freeze({ load, setEnabled, enqueue, getState, probe, _parseResponseUsage: parseResponseUsage });
+    })();
+
+    // Main-request prompt cache diagnostics (ring buffer + warm/packed-chat/trim verdicts).
+    const MainCacheDiagnostics = (() => {
+        const MAX_ENTRIES = 24;
+        const WARM_GAP_MS = 300000;
+        const entries = [];
+        let callIndex = 0;
+        let lastAt = 0;
+        const computeVerdict = (e) => {
+            if (e.packedCount >= 3) return 'packed_chat';
+            if (e.trimmed) return 'trimmed';
+            if (e.usageFound) {
+                if (e.hitRate >= 0.5) return 'ok';
+                if (e.isWarm && e.hitRate < 0.3) return 'low_hit';
+                return 'cold';
+            }
+            if (e.prefixFreezeStatus === 'frozen_with_delta' || e.prefixFreezeStatus === 'frozen_whitespace') return 'ok_estimated';
+            if (e.revivedCount > 0) return 'revived';
+            return 'unreported';
+        };
+        const record = (info = {}) => {
+            const at = Number(info.at || Date.now());
+            callIndex += 1;
+            const gapMs = lastAt > 0 ? Math.max(0, at - lastAt) : 0;
+            lastAt = at;
+            const estTokens = Math.max(0, Number(info.estTokens || 0));
+            const trimmed = Boolean(info.trimmed);
+            const isWarm = callIndex >= 3 && gapMs > 0 && gapMs <= WARM_GAP_MS && estTokens >= 5000 && !trimmed;
+            const promptTokens = Math.max(0, Number(info.promptTokens || 0));
+            const cachedTokens = Math.max(0, Number(info.cachedTokens || 0));
+            const usageFound = Boolean(info.usageFound && promptTokens > 0);
+            const hitRate = usageFound ? (cachedTokens / promptTokens) : null;
+            const entry = {
+                at,
+                callIndex,
+                gapMs,
+                isWarm,
+                chatKey: String(info.chatKey || ''),
+                msgCount: Math.max(0, Number(info.msgCount || 0)),
+                estTokens,
+                packedCount: Math.max(0, Number(info.packedCount || 0)),
+                trimmed,
+                revivedCount: Math.max(0, Number(info.revivedCount || 0)),
+                prefixFreezeStatus: String(info.prefixFreezeStatus || ''),
+                hoistedCount: Math.max(0, Number(info.hoistedCount || 0)),
+                floatedCount: Math.max(0, Number(info.floatedCount || 0)),
+                preKeywordLoreCount: Math.max(0, Number(info.preKeywordLoreCount || 0)),
+                usageFound,
+                promptTokens,
+                cachedTokens,
+                hitRate,
+                verdict: 'unreported'
+            };
+            entry.verdict = computeVerdict(entry);
+            entries.unshift(entry);
+            if (entries.length > MAX_ENTRIES) entries.length = MAX_ENTRIES;
+            return entry;
+        };
+        const snapshot = () => ({ callIndex, lastAt, latest: entries[0] || null, entries: entries.map(e => ({ ...e })) });
+        const buildReport = () => {
+            const snap = snapshot();
+            const l = snap.latest;
+            const lines = ['[LIBRA 메인 요청 캐시 진단]'];
+            if (!l) {
+                lines.push('- 아직 기록된 메인 요청이 없습니다.');
+                return lines.join('\n');
+            }
+            const hitTxt = l.usageFound ? `${(l.hitRate * 100).toFixed(1)}% (${l.cachedTokens}/${l.promptTokens})` : '사용량 미보고';
+            lines.push(`- 최근 #${l.callIndex}: 판정=${l.verdict} · 메시지=${l.msgCount}칸 · 추정=${l.estTokens.toLocaleString()}tok · 적중=${hitTxt}`);
+            if (l.packedCount >= 3) lines.push(`- 경고: 대화 ${l.packedCount}개가 한 메시지로 합쳐진 요청(packed_chat)이 감지되었습니다.`);
+            if (l.revivedCount > 0) lines.push(`- 정규식 변형 복원: ${l.revivedCount}건`);
+            if (l.trimmed) lines.push('- 컨텍스트 커터 30% 자르기 적용됨');
+            return lines.join('\n');
+        };
+        const reset = () => { entries.length = 0; callIndex = 0; lastAt = 0; };
+        return Object.freeze({ record, snapshot, buildReport, reset, computeVerdict });
     })();
 
 
@@ -6766,6 +6844,7 @@
         const chunkKey = (chatKey, cid) => `${PREFIX}c:${chatKey}:chunk:${cid}`;
         const vecKey = (chatKey, cid) => `${PREFIX}c:${chatKey}:vec:${cid}`;
         const episodesKey = (chatKey) => `${PREFIX}c:${chatKey}:episodes`;
+        const supersededKey = (chatKey) => `${PREFIX}c:${chatKey}:superseded`;
         const epVecKey = (chatKey) => `${PREFIX}c:${chatKey}:epvec`;
         const stateKey = (chatKey) => `${PREFIX}c:${chatKey}:state`;
         const correctionsKey = (chatKey) => `${PREFIX}c:${chatKey}:corrections`;
@@ -6833,6 +6912,28 @@
                 const name = String(tag || '').toLowerCase();
                 return (!protectedSet.has(name) && (AUTO_STATUS_TAG_NAME_RE.test(name) || ignoredSet.has(name))) ? '' : m;
             });
+        };
+
+        // Strip provider-injected reasoning/search traces (Yumi details/tool_call/pm markers, Cupcake Sources,
+        // unclosed <Thoughts>, safety banners) on read copies without altering stored rawHash/contentHash/chainHash.
+        const stripProviderTraces = (raw = '') => {
+            const input = String(raw ?? '');
+            if (!input) return '';
+            let s = input
+                .replace(/<(thoughts?|think|reasoning|analysis)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi, '')
+                .replace(/<details\b[^>]*data-pm-thinking[^>]*>[\s\S]*?<\/details>/gi, '')
+                .replace(/<(tool_call|tool_result)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi, '')
+                .replace(/<!--\s*pm:(?:think|tool|sig)[\s\S]*?-->/gi, '')
+                .replace(/\[(?:Content\s+Blocked|Safety\s+Filter|Output\s+Truncated|Generation\s+Stopped)[^\]]*\]/gi, '');
+            // Unclosed trailing thinking block (when streaming/generation stopped before closing tag).
+            s = s.replace(/<(thoughts?|think|reasoning|analysis)(?:\s[^>]*)?>[\s\S]*$/i, '');
+            // Trailing Cupcake/CPM web-search Sources section containing URLs or markdown links.
+            s = s.replace(/\n+###\s*Sources\s*\n(?:[\s\S]*?(?:https?:\/\/|\[[^\]]+\]\([^)]+\))[\s\S]*)$/i, '');
+            return s
+                .replace(/\r\n?/g, '\n')
+                .replace(/[ \t]+\n/g, '\n')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
         };
 
         const cleanSourceText = (raw, rulesOrTags = null) => {
@@ -6948,7 +7049,7 @@
         };
 
         const extractStatusClockTime = (liftedStatusNote = '') => {
-            const src = String(liftedStatusNote || '');
+            const src = stripProviderTraces(String(liftedStatusNote || ''));
             if (!src) return '';
             const tagMatches = [...src.matchAll(/<sr-status\b([^>]*)>/gi)];
             for (let i = tagMatches.length - 1; i >= 0; i -= 1) {
@@ -8599,8 +8700,10 @@
             if (!key) return text;
             const nk = key.toLowerCase().replace(/[^a-z0-9가-힣]/g, '');
             const nt = text.toLowerCase().replace(/[^a-z0-9가-힣]/g, '');
-            if (nk.length >= 6 && nt.startsWith(nk)) return text;
-            return `${key} | ${text}`;
+            // Phase 2 fieldQualifiers: preserve the epistemic marker when re-emitting the item.
+            const qual = it.qualifier ? ` (${it.qualifier})` : '';
+            if (nk.length >= 6 && nt.startsWith(nk)) return `${text}${qual}`;
+            return `${key} | ${text}${qual}`;
         };
 
         const parseFlatPacket = (rawInput, opts = {}) => {
@@ -8681,7 +8784,15 @@
                                 key = val.slice(0, 24).trim();
                             }
                         }
-                        if (text) pkt.axes[axis].push({ key, text });
+                        // Phase 2 fieldQualifiers: strip a trailing epistemic marker such as (과거)/(추정)/(미확인)
+                        // from the text and carry it as a qualifier so downstream prompts can label the claim.
+                        let qualifier = '';
+                        const qualMatch = text.match(/[\s(（](과거|추정|미확인|과거값|last_known|inferred|uncertain)[)\)\s]*$/i);
+                        if (qualMatch) {
+                            qualifier = String(qualMatch[1]).toLowerCase();
+                            text = text.slice(0, qualMatch.index).trim();
+                        }
+                        if (text) pkt.axes[axis].push({ key, text, ...(qualifier ? { qualifier } : {}) });
                     }
                 }
             }
@@ -9690,6 +9801,8 @@
             episodeVectorsById: new Map(),
             continuityState: null,
             stateCorrections: [],
+            supersededState: [],
+            supersededStateDirty: false,
             dirtyChunks: new Set(),
             dirtyVecChunks: new Set(),
             manifestDirty: false,
@@ -9964,15 +10077,16 @@
                         };
                     }
                     const cids = Array.isArray(store.manifest.chunkIds) ? store.manifest.chunkIds : [];
-                    const [chunkPairs, epDoc, epVecDoc, stateDoc, corrDoc] = await Promise.all([
+                    const [chunkPairs, epDoc, epVecDoc, stateDoc, corrDoc, supDoc] = await Promise.all([
                         Promise.all(cids.map(async (cid) => [
                             await readJson(st, chunkKey(chatKey, cid)),
                             await readJson(vecSt, vecKey(chatKey, cid)) || (vecSt !== st ? await readJson(st, vecKey(chatKey, cid)) : null)
                         ])),
                         readJson(st, episodesKey(chatKey)),
-                        readJson(vecSt, epVecKey(chatKey)) || (vecSt !== st ? await readJson(st, epVecKey(chatKey)) : null),
+                        (async () => (await readJson(vecSt, epVecKey(chatKey))) || (vecSt !== st ? await readJson(st, epVecKey(chatKey)) : null))(),
                         readJson(st, stateKey(chatKey)),
-                        readJson(st, correctionsKey(chatKey))
+                        readJson(st, correctionsKey(chatKey)),
+                        readJson(st, supersededKey(chatKey))
                     ]);
                     let anySanitized = false;
                     for (const [ch, vDoc] of chunkPairs) {
@@ -10017,6 +10131,9 @@
                     }
                     if (Array.isArray(corrDoc?.corrections)) {
                         store.stateCorrections = corrDoc.corrections;
+                    }
+                    if (supDoc && supDoc.schema === 'libra.superseded_state.v1' && Array.isArray(supDoc.digests)) {
+                        store.supersededState = supDoc.digests.slice(-64);
                     }
                     if (anySanitized) {
                         if (store.recordsById.size > 0 || store.episodesById.size > 0) {
@@ -10096,6 +10213,13 @@
                         corrections: Array.isArray(store.stateCorrections) ? store.stateCorrections : []
                     });
                     store.correctionsDirty = false;
+                }
+                if (store.supersededStateDirty) {
+                    await writeJson(st, supersededKey(store.chatKey), {
+                        schema: 'libra.superseded_state.v1',
+                        digests: Array.isArray(store.supersededState) ? store.supersededState.slice(-64) : []
+                    });
+                    store.supersededStateDirty = false;
                 }
                 if (store.manifestDirty) {
                     m.updatedAt = Date.now();
@@ -10259,8 +10383,41 @@
             const activeSet = new Set([...m.inheritedIds, ...m.activeChain]);
             const dormant = [...store.recordsById.values()].filter(r => !activeSet.has(r.id));
             if (dormant.length <= maxKeep) return 0;
-            dormant.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            // DA-style: protect frequently used dormant memories - sort by lastUsedAt desc, then updatedAt desc.
+            dormant.sort((a, b) => {
+                const au = Number(a.usage?.lastUsedAt || 0), bu = Number(b.usage?.lastUsedAt || 0);
+                if (au !== bu) return bu - au;
+                return (b.updatedAt || 0) - (a.updatedAt || 0);
+            });
             const toDrop = dormant.slice(maxKeep);
+            // Librarian-System supersededState pattern: preserve a compact packet digest of every
+            // pruned record so dormant turns still contribute a last-resort fact trace instead of
+            // vanishing entirely. Bounded ring buffer — oldest digests evict first.
+            if (toDrop.length) {
+                const digests = [];
+                for (const rec of toDrop) {
+                    if (!hasValidPacket(rec.packet)) continue;
+                    const axes = [];
+                    for (const ax of AXES) {
+                        for (const it of (rec.packet.axes?.[ax] || [])) {
+                            const txt = String(it?.text || '').trim();
+                            if (txt) axes.push(`${ax}:${it?.key || ''}|${txt}`.slice(0, 160));
+                        }
+                    }
+                    digests.push({
+                        turnIdx: Number(rec.turnIdx || 0),
+                        turnId: String(rec.id || ''),
+                        summary: String(rec.packet.s || '').slice(0, 200),
+                        axes: axes.slice(0, 4)
+                    });
+                }
+                store.supersededState = Array.isArray(store.supersededState) ? store.supersededState : [];
+                for (const d of digests) {
+                    if (store.supersededState.length >= 64) store.supersededState.shift();
+                    store.supersededState.push(d);
+                }
+                store.supersededStateDirty = true;
+            }
             for (const rec of toDrop) {
                 const cid = m.recordToChunk[rec.id];
                 if (cid !== undefined) {
@@ -10453,6 +10610,7 @@
                         rec.packetSourceMode = t.sourceMode || 'standard';
                         rec.packetSourceHash = String(t.rawHash || '');
                         if (rec.yumiReanalyzePending) delete rec.yumiReanalyzePending;
+                        if (rec.sourceReanalyzePending) delete rec.sourceReanalyzePending;
                         chg = true;
                     }
                     if (rec.turnIdx !== t.turnIdx) {
@@ -10460,9 +10618,18 @@
                         chg = true;
                     }
                     if (rec.rawU !== t.rawU || rec.rawA !== t.rawA || rec.rawHash !== t.rawHash) {
+                        const sourceEdited = !rec.sourceReanalyzePending;
                         rec.rawU = t.rawU;
                         rec.rawA = t.rawA;
                         rec.rawHash = t.rawHash;
+                        if (rec.sourceReanalyzePending && rec.packetSourceHash && rec.packetSourceHash === t.rawHash) {
+                            delete rec.sourceReanalyzePending;
+                            delete rec.sourceReanalyzeAt;
+                        } else if (sourceEdited && hasValidPacket(rec.packet) && !rec.locked) {
+                            rec.sourceReanalyzePending = true;
+                            rec.sourceReanalyzeAt = now;
+                            ActivityLog.warn(`출처 변경 감지: T${Number(rec.turnIdx || 0)} 기억 재분석 예약`);
+                        }
                         chg = true;
                     }
                     if (rec.cleanU !== t.cleanU || rec.cleanA !== t.cleanA || rec.contentHash !== t.contentHash) {
@@ -10490,6 +10657,11 @@
                         chg = true;
                     }
                     if (CompatibilityLayer.yumi.evaluateReanalyzeState(rec, t, { active: yumiActive, hasValidPacket })) {
+                        chg = true;
+                    }
+                    if (rec.yumiReanalyzePending && rec.sourceReanalyzePending) {
+                        delete rec.sourceReanalyzePending;
+                        delete rec.sourceReanalyzeAt;
                         chg = true;
                     }
                     if (chg) {
@@ -10574,6 +10746,7 @@
                 'CAL: <(optional; ONLY for non-Gregorian/custom calendar) name | 월:spec | 요일:list>',
                 `E: <ExactCharacterName.Aspect | state, emotion, or relationship fact — e.g. 인물이름.감정 | 차분함; NEVER put bare aspect/category labels like 감정, 태도, 계획, 신체, 관계, 행동, 결정, 요구, 인식 as the character name${inl ? ' (0-3 lines)' : ''}>`,
                 `W: <World/Location | rule, environment, or faction change${inl ? ' (0-2 lines)' : ''}>`,
+                'Qualifier suffix (optional): append (과거) for a since-replaced fact, (추정) for an inferred/unconfirmed one, or (미확인) for an unverified claim.',
                 `N: <Narrative/Event | completed action or reveal in past tense${inl ? ' (0-2 lines)' : ''}>`,
                 `P: <OpenHook | durable unresolved goal, promise, or deadline${inl ? ' (0-2 lines)' : ''}>`,
                 'RESOLVED: <comma-separated resolved P hook keys if any>'
@@ -10645,10 +10818,10 @@
                 openHooks.length ? `[OPEN P HOOKS]\n${openHooks.slice(0, 12).map(formatHookLine).join('\n')}` : '',
                 prevAnchor ? `[PREVIOUS SCENE ANCHOR]\n${prevAnchor}` : '',
                 ...(isHypaSummary
-                    ? [`[MEMORY SUMMARY]\n${String(rec.cleanA || '').slice(0, 4000)}`]
+                    ? [`[MEMORY SUMMARY]\n${stripProviderTraces(rec.cleanA || '').slice(0, 4000)}`]
                     : [
-                        `[USER INPUT]\n${String(rec.cleanU || '').slice(0, 1800)}`,
-                        `[ASSISTANT RESPONSE]\n${String(rec.cleanA || '').slice(0, 3200)}`
+                        `[USER INPUT]\n${stripProviderTraces(rec.cleanU || '').slice(0, 1800)}`,
+                        `[ASSISTANT RESPONSE]\n${stripProviderTraces(rec.cleanA || '').slice(0, 3200)}`
                     ])
             ].filter(Boolean).join('\n\n');
             return { sys, user };
@@ -10724,7 +10897,9 @@
             rec.packetSourceMode = rec.sourceMode === 'yumi' ? 'yumi' : 'standard';
             rec.packetSourceHash = String(rec.rawHash || '');
             if (rec.yumiReanalyzePending) delete rec.yumiReanalyzePending;
+            if (rec.sourceReanalyzePending) delete rec.sourceReanalyzePending;
             rec.updatedAt = Date.now();
+            if (rec.usage) rec.usage.lastUsedAt = Date.now();
             markRecordDirty(store, rec.id, false);
             mClockRefresh(store);
             return rec;
@@ -10886,6 +11061,7 @@
                 sceneTime: ''
             },
             pendingClaims: [],
+            supersededDigests: [],
             updatedAt: Date.now()
         });
         const sanitizeStateFields = (obj = {}) => {
@@ -10898,6 +11074,56 @@
             }
             return out;
         };
+        // ── Trust engine (lightweight tier model) ──
+        // Every field value carries ONE epistemic tier: locked (user-anchored) / observed (recent
+        // direct record) / inferred (hedged wording) / past (historical claim). Writes auto-classify;
+        // user edits auto-lock. Prompts label inferred/past values. No configuration, no migration.
+        const TRUST_TIERS = Object.freeze({ locked: 'locked', observed: 'observed', inferred: 'inferred', past: 'past' });
+        const TRUST_GONE_RE = /(?:사망|죽|숨졌|전사|처형|살해|소멸|실종|행방불명|떠났|떠남|이탈|탈퇴|추방|dead|died|dies|killed|deceased|missing|gone|left)/i;
+        const TRUST_GONE_CANCEL_RE = /(?:회복|살아|생존|귀환|돌아|부활|되살|alive|returned|revived|recovered)/i;
+        // Hedged-wording detection: writes whose value reads as a guess are tier=inferred.
+        const TRUST_INFERRED_RE = /(?:~인\s*듯|인\s*듯|아마도|아마\s|추정|미확인|looks?\s+like|probably|presumably|seemingly|might\s+be|maybe)/i;
+        // Past-tense marker detection: historical claims are tier=past.
+        const TRUST_PAST_RE = /(?:과거|이전|예전|당시|\b(?:previously|earlier|formerly|in the past)\b)/i;
+        // Auto-classify a write's tier from its source and value text.
+        const autoTier = (source = '', text = '', options = {}) => {
+            const src = String(source || '').trim().toLowerCase();
+            if (src === 'user_correction' || options?.userEdit === true) return 'locked';
+            const t = String(text ?? '');
+            if (TRUST_INFERRED_RE.test(t)) return 'inferred';
+            if (TRUST_PAST_RE.test(t)) return 'past';
+            return 'observed';
+        };
+        // Resolve the effective tier of stored evidence.
+        const tierOf = (ev) => {
+            if (!ev || typeof ev !== 'object') return 'observed';
+            const tier = String(ev.tier || '').trim();
+            return TRUST_TIERS[tier] ? tier : 'observed';
+        };
+        const isGoneStateValue = (v) => TRUST_GONE_RE.test(String(v ?? '')) && !TRUST_GONE_CANCEL_RE.test(String(v ?? ''));
+        // Prompt label for a field value: only non-default tiers get tagged.
+        const trustTagForField = (ev) => {
+            if (!ev) return '';
+            const tier = tierOf(ev);
+            if (tier === 'locked') return ' [확정·고정]';
+            if (tier === 'inferred') return ' [추정]';
+            if (tier === 'past') return ' [과거]';
+            return '';
+        };
+        // Classify a same-key replacement: change (later turn) / history (past-tense claim) /
+        // contradiction (same time, different values). Tier-aware: past claims are history, not change.
+        const classifyTrustChange = (oldEv, newEv) => {
+            const newTier = tierOf(newEv);
+            const oldTier = tierOf(oldEv);
+            if (newTier === 'past') {
+                return oldTier === 'past' ? 'contradiction' : 'history';
+            }
+            if (oldTier === 'past') return 'change';
+            const a = Number(oldEv?.turnIdx ?? 0);
+            const b = Number(newEv?.turnIdx ?? 0);
+            if (b > a) return 'change';
+            return 'contradiction';
+        };
         const setEntityStateFieldWithProvenance = (row, fieldName, rawVal, evidence, options = {}) => {
             const field = normalizeStateText(fieldName).slice(0, 64);
             const low = field.toLowerCase();
@@ -10905,6 +11131,7 @@
             row.state = sanitizeStateFields(row.state);
             row.fieldEvidence = row.fieldEvidence && typeof row.fieldEvidence === 'object' ? row.fieldEvidence : {};
             row.clearedFieldEvidence = row.clearedFieldEvidence && typeof row.clearedFieldEvidence === 'object' ? row.clearedFieldEvidence : {};
+            if (!row.fieldLocks || typeof row.fieldLocks !== 'object') row.fieldLocks = {};
             const effect = String(options?.effect || '').toLowerCase();
             if (effect === 'clear' || low === 'clear') {
                 const clearTarget = effect === 'clear' ? field : normalizeStateText(rawVal);
@@ -10918,6 +11145,28 @@
             }
             const nextVal = typeof rawVal === 'string' ? normalizeStateText(rawVal).slice(0, 1200) : rawVal;
             if (nextVal === undefined || nextVal === null || nextVal === '') return false;
+            // Trust engine: auto-classify the write's tier from source, value text, and any
+            // epistemic qualifier carried from parseFlatPacket. An explicit qualifier wins.
+            const qual = String(evidence?.qualifier || '').trim().toLowerCase();
+            if (qual === '추정' || qual === '미확인' || qual === 'inferred' || qual === 'uncertain') {
+                evidence.tier = 'inferred';
+            } else if (qual === '과거' || qual === 'past' || qual === 'last_known' || qual === '과거값') {
+                evidence.tier = 'past';
+            } else {
+                evidence.tier = autoTier(evidence?.source, nextVal);
+            }
+            const isUserEdit = evidence.tier === 'locked';
+            // Locked fields (user-anchored) are never silently overwritten by automated claims.
+            if (row.fieldLocks[field] && !isUserEdit) {
+                const curEv = row.fieldEvidence?.[field];
+                row.fieldEvidence[field] = {
+                    ...(curEv || {}),
+                    disputed: true,
+                    hold: { turnIdx: Number(evidence?.turnIdx || 0), turnId: String(evidence?.turnId || ''), value: nextVal },
+                    lastHoldAt: Date.now()
+                };
+                return false;
+            }
             const prevRow = options?.prevRow;
             const existingVal = Object.prototype.hasOwnProperty.call(row.state, field) ? row.state[field] : undefined;
             if (existingVal !== undefined && stateSemanticEqual(existingVal, nextVal)) {
@@ -10928,6 +11177,37 @@
                 row.fieldEvidence[field] = safeClone(prevRow.fieldEvidence[field]);
                 return false;
             }
+            // Superseded-value retention: when a field value is replaced, keep the previous value
+            // as a last_known history row with its tier and the change classification.
+            // If an incoming past-tier claim arrives against a current non-past value, record the
+            // historical claim in fieldHistory without overwriting the current state.
+            if (existingVal !== undefined && !stateSemanticEqual(existingVal, nextVal)) {
+                row.fieldHistory = row.fieldHistory && typeof row.fieldHistory === 'object' ? row.fieldHistory : {};
+                const prevEv = row.fieldEvidence?.[field];
+                const verdict = classifyTrustChange(prevEv, evidence);
+                if (verdict === 'history') {
+                    row.fieldHistory[field] = {
+                        value: nextVal,
+                        status: 'last_known',
+                        verdict: 'history',
+                        oldTier: 'past',
+                        supersededBy: String(prevEv?.turnId || ''),
+                        supersededAtTurn: Number(prevEv?.turnIdx || evidence?.turnIdx || 0),
+                        supersededAtMs: Date.now()
+                    };
+                    return true;
+                }
+                row.fieldHistory[field] = {
+                    value: existingVal,
+                    status: 'last_known',
+                    verdict,
+                    oldTier: prevEv ? tierOf(prevEv) : null,
+                    supersededBy: String(evidence?.turnId || ''),
+                    supersededAtTurn: Number(evidence?.turnIdx || prevEv?.turnIdx || 0),
+                    supersededAtMs: Date.now()
+                };
+            }
+            if (isUserEdit) row.fieldLocks[field] = true;
             row.state[field] = nextVal;
             row.fieldEvidence[field] = evidence;
             delete row.clearedFieldEvidence[field];
@@ -10958,6 +11238,8 @@
                     aliases: [],
                     state: {},
                     fieldEvidence: {},
+                    fieldHistory: {},
+                    fieldLocks: {},
                     clearedFieldEvidence: {}
                 };
                 list.push(row);
@@ -11004,6 +11286,16 @@
             // parseFlatPacket emits {key, text}; {k, v} / {val} remain accepted for older stores and imports.
             const v = normalizeStateText(typeof rawItem === 'object' && rawItem ? (rawItem.text ?? rawItem.v ?? rawItem.val ?? '') : '');
             const evidence = { turnIdx, turnId, axis, source: claim?.source || 'packet' };
+            // Phase 2 fieldQualifiers: carry the epistemic marker onto the field evidence.
+            const itemQual = typeof rawItem === 'object' && rawItem ? String(rawItem.qualifier || '') : '';
+            if (itemQual) evidence.qualifier = itemQual;
+            // Trust engine: a trailing epistemic marker in the value text implies inferred/past tier
+            // even after parseFlatPacket stripped it into evidence.qualifier.
+            if (itemQual) {
+                const q = String(itemQual).toLowerCase();
+                if (q === '추정' || q === '미확인' || q === 'inferred' || q === 'uncertain') evidence.tier = 'inferred';
+                else if (q === '과거' || q === 'past' || q === 'last_known' || q === '과거값') evidence.tier = 'past';
+            }
             let mutated = false;
 
             if (axis === 'E') {
@@ -11027,6 +11319,7 @@
                             dimension: rel.dimension,
                             state: {},
                             fieldEvidence: {},
+                            fieldLocks: {},
                             clearedFieldEvidence: {}
                         };
                         targetState.relationships.push(relRow);
@@ -11104,7 +11397,7 @@
                 const worldId = makeWorldEntityId(worldName);
                 let wRow = targetState.world.find(w => w.id === worldId || canonicalEntitySlug(w.name) === canonicalEntitySlug(worldName));
                 if (!wRow) {
-                    wRow = { id: worldId, name: worldName, aliases: [], state: {}, fieldEvidence: {}, clearedFieldEvidence: {} };
+                    wRow = { id: worldId, name: worldName, aliases: [], state: {}, fieldEvidence: {}, fieldLocks: {}, clearedFieldEvidence: {} };
                     targetState.world.push(wRow);
                 }
                 const prevWorld = prevBaseline?.world?.find(w => w.id === worldId);
@@ -11259,7 +11552,7 @@
                     const id = corr.targetId || makeWorldEntityId(name);
                     let wRow = state.world.find(w => w.id === id || canonicalEntitySlug(w.name) === canonicalEntitySlug(name));
                     if (!wRow) {
-                        wRow = { id, name, aliases: [], state: {}, fieldEvidence: {}, clearedFieldEvidence: {} };
+                        wRow = { id, name, aliases: [], state: {}, fieldEvidence: {}, fieldLocks: {}, clearedFieldEvidence: {} };
                         state.world.push(wRow);
                     }
                     setEntityStateFieldWithProvenance(wRow, field, corr.value, ev, { effect });
@@ -11324,6 +11617,8 @@
 
             applyStateCorrectionsToHead(nextState, store.stateCorrections, latestTurn || Infinity);
             nextState.reviewedThroughTurn = reviewedTurn;
+            // Carry pruned-turn digests into the projected state so the formatter can surface them.
+            nextState.supersededDigests = Array.isArray(store.supersededState) ? store.supersededState.slice(-6) : [];
             if (prevBaseline && prevBaseline.characters.length && stateSemanticEqual(
                 { c: nextState.characters.map(c => c.state), r: nextState.relationships.map(r => r.state), w: nextState.world.map(w => w.state), n: nextState.narrative },
                 { c: prevBaseline.characters.map(c => c.state), r: prevBaseline.relationships.map(r => r.state), w: prevBaseline.world.map(w => w.state), n: prevBaseline.narrative }
@@ -11499,7 +11794,8 @@
                         aliases: (Array.isArray(c.aliases) ? c.aliases : [])
                             .filter(a => a && !UNNAMED_EXTRA_RE.test(String(a)) && !isOffSceneQualifiedCast(String(a)) && canonicalEntitySlug(stripEntityQualifier(String(a))) !== cleanSlug),
                         state: { ...(c.state || {}) },
-                        fieldEvidence: { ...(c.fieldEvidence || {}) }
+                        fieldEvidence: { ...(c.fieldEvidence || {}) },
+                        fieldHistory: { ...(c.fieldHistory || {}) }
                     };
                 });
             const absorbInto = (target, src) => {
@@ -11511,6 +11807,14 @@
                     if (!(k in target.state) || srcTurn > tgtTurn) {
                         target.state[k] = v;
                         if (srcEv) target.fieldEvidence[k] = srcEv;
+                    }
+                }
+                for (const [k, h] of Object.entries(src.fieldHistory || {})) {
+                    if (!h || h.status !== 'last_known') continue;
+                    const tgtH = target.fieldHistory?.[k];
+                    if (!tgtH || Number(h.supersededAtTurn || 0) >= Number(tgtH.supersededAtTurn || 0)) {
+                        if (!target.fieldHistory) target.fieldHistory = {};
+                        target.fieldHistory[k] = { ...h };
                     }
                 }
                 const targetSlug = canonicalEntitySlug(target.name);
@@ -11622,7 +11926,9 @@
         };
 
         const formatContinuityStateForPrompt = (projectedState, latestTurn = 0, activeLoc = '', activeTime = '') => {
-            if (!projectedState || projectedState.status === 'empty') return '';
+            // Librarian-System supersededState: keep emitting the block even when the live state is empty,
+            // as long as there are pruned-turn digests to surface as a last-resort fact trace.
+            if (!projectedState || (projectedState.status === 'empty' && !(Array.isArray(projectedState.supersededDigests) && projectedState.supersededDigests.length))) return '';
             const asOf = Number(projectedState.reviewedThroughTurn || 0);
             const refTurn = Math.max(Number(latestTurn || 0), asOf);
             const lag = Math.max(0, Number(latestTurn || 0) - asOf);
@@ -11663,13 +11969,34 @@
                     if (sceneTime && evSource !== 'user_correction' && isPastDeadlineText(String(v || ''), sceneTime)) {
                         continue;
                     }
+                    // Trust engine: a disputed field (user-locked, automated claim held back) still
+                    // injects its current value but carries its tier tag from trustTagForField.
                     const prev = bucketed.get(bucket);
                     if (!prev || evTurn >= prev.evTurn) {
                         bucketed.set(bucket, { k, v, evTurn });
                     }
                 }
-                const attrs = [...bucketed.values()].map(x => `${x.k}=${x.v}`).slice(0, 6).join('; ');
+                // Stale-field labels (Librarian-System domainStatus/last_known): only mark markedly old
+                // current fields so the model can tell stale facts from fresh ones; superseded past values
+                // are printed separately below as `- (과거) ...`. Trust engine labels ride on the suffix.
+                const attrs = [...bucketed.values()].map(x => {
+                    const fieldEv = c.fieldEvidence?.[x.k];
+                    const isStale = x.evTurn > 0 && (refTurn - x.evTurn) > 6;
+                    const labels = [];
+                    if (isStale) labels.push(`[T${x.evTurn} last_known]`);
+                    const trustTag = trustTagForField(fieldEv);
+                    if (trustTag) labels.push(trustTag.trim());
+                    const suffix = labels.length ? ` ${labels.join(' ')}` : '';
+                    return `${x.k}=${x.v}${suffix}`;
+                }).slice(0, 6).join('; ');
                 if (attrs) lines.push(`- ${c.name}: ${attrs}`);
+                // Superseded past values stay inside the state section (dash-prefixed, not a [SECTION]).
+                const histLines = Object.entries(c.fieldHistory || {})
+                    .filter(([, h]) => h && h.status === 'last_known')
+                    .sort((a, b) => Number(b[1].supersededAtTurn || 0) - Number(a[1].supersededAtTurn || 0))
+                    .slice(0, 2)
+                    .map(([k, h]) => `- (과거) ${c.name}.${k}=${h.value} (T${Number(h.supersededAtTurn || 0)}에 대체됨${h.supersededBy ? `, ${h.supersededBy}` : ''})`);
+                for (const hl of histLines) lines.push(hl);
             }
             for (const rel of (projectedState.relationships || []).slice(0, 12)) {
                 if (UNNAMED_EXTRA_RE.test(String(rel?.subjectName || '')) || UNNAMED_EXTRA_RE.test(String(rel?.targetName || ''))) continue;
@@ -11699,6 +12026,19 @@
             }
             if (projectedState.narrative?.continuityLocks?.length) {
                 lines.push(`- [Locks] ${projectedState.narrative.continuityLocks.slice(0, 8).join(' | ')}`);
+            }
+            // Librarian-System supersededState: surface a few digests of pruned (dormant) turns so the
+            // model keeps a last-resort trace of older facts instead of them silently disappearing.
+            const supList = Array.isArray(projectedState.supersededDigests) ? projectedState.supersededDigests : [];
+            if (supList.length) {
+                const supLines = supList.slice(-6).map(d => {
+                    const turn = Number(d?.turnIdx || 0);
+                    const axes = Array.isArray(d?.axes) && d.axes.length ? ` — ${d.axes.join(' | ')}` : '';
+                    return `- (과거 T${turn}) ${String(d?.summary || '').slice(0, 90)}${axes}`.trim();
+                });
+                if (supLines.length) {
+                    lines.push(`- [DORMANT_SUMMARY] ${supLines.join('\n')}`);
+                }
             }
             return lines.length > 1 ? lines.join('\n') : '';
         };
@@ -11975,8 +12315,8 @@
             };
             const candidates = active.filter(r => !r.muted && (r.favorite || isCutRecord(r) || (!recentIdSet.has(r.id) && !isAlreadyVisibleRecord(r))));
             const liveTailU = extractLatestRealUserText(null, visMessages);
-            const queryText = String(options?.queryText || liveTailU || active[active.length - 1]?.cleanU || '').trim();
-            const focusText = String(options?.focusText || liveTailU || '').trim();
+            const queryText = stripProviderTraces(options?.queryText || liveTailU || active[active.length - 1]?.cleanU || '');
+            const focusText = stripProviderTraces(options?.focusText || liveTailU || '');
 
             const explicitIntent = ['state', 'narrative', 'verbatim', 'balanced'].includes(String(options?.queryIntent || '').trim())
                 ? String(options.queryIntent).trim()
@@ -12108,7 +12448,7 @@
                         { weight: 2.2, text: `${pkt.loc || ''} ${rec.computedTime?.display || pkt.time || ''}` },
                         { weight: 1.8, text: pkt.s || '' },
                         { weight: 1.2, text: axesText },
-                        { weight: 0.7, text: `${rec.cleanU || ''} ${rec.cleanA || ''}` }
+                        { weight: 0.7, text: `${stripProviderTraces(rec.cleanU || '')} ${stripProviderTraces(rec.cleanA || '')}` }
                     ]
                 };
             });
@@ -12139,6 +12479,13 @@
             const semOrder = semScores.map((s, i) => ({ i, s })).filter(x => x.s > 0.15).sort((a, b) => b.s - a.s);
             const semRankMap = new Map(semOrder.map((x, r) => [x.i, r + 1]));
 
+            // DA-style usage reinforcement: frequently recalled memories get a small score boost when relevant.
+            const usageBoostOf = (rec) => {
+                const u = rec?.usage;
+                if (!u) return 0;
+                return 0.015 * Math.min(4, Number(u.usedCount || 0));
+            };
+
             const scoredTurns = docEntries.map((d, i) => {
                 const lex = lexScoreByIdx[i];
                 const semRank = semRankMap.get(i) || 0;
@@ -12150,7 +12497,9 @@
                 if (Number(d.rec.emo || 0) >= 0.35) emoBoost += 0.06 * Number(d.rec.emo || 0);
                 if (d.rec.emoDom && d.rec.emoDom === qEmo.dominant && qEmo.intensity >= 0.35) emoBoost += 0.04;
                 const favBoost = d.rec.favorite ? 0.5 : 0;
-                const totalScore = rrf + intentProfile.timeDecayWeight * timeDecay + emoBoost + favBoost;
+                const stalePenalty = d.rec.sourceReanalyzePending === true ? 0.35 : 0;
+                const usageBoost = (lex > 0 || semRank > 0) ? usageBoostOf(d.rec) : 0;
+                const totalScore = rrf + intentProfile.timeDecayWeight * timeDecay + emoBoost + favBoost + usageBoost - stalePenalty;
                 return { rec: d.rec, score: totalScore, sem: semScores[i], lex };
             }).sort((a, b) => b.score - a.score);
 
@@ -12484,8 +12833,8 @@
                 dParts.push([
                     '[PAST EPISODES]',
                     ...flashbackTurns.map(({ rec }) => {
-                        const cleanU = truncateAtSentenceBoundary(stripResidualMediaStatusTags(rec.cleanU || ''), intentProfile.uCap);
-                        const cleanA = truncateAtSentenceBoundary(stripResidualMediaStatusTags(rec.cleanA || ''), intentProfile.aCap);
+                        const cleanU = truncateAtSentenceBoundary(stripResidualMediaStatusTags(stripProviderTraces(rec.cleanU || '')), intentProfile.uCap);
+                        const cleanA = truncateAtSentenceBoundary(stripResidualMediaStatusTags(stripProviderTraces(rec.cleanA || '')), intentProfile.aCap);
                         const excerpt = `U: ${cleanU}\nA: ${cleanA}`.trim();
                         const recAgo = agoOf(rec.computedTime?.display || rec.packet?.time || '');
                         return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}${recAgo ? ` · ${recAgo}` : ''}]\n${excerpt}`;
@@ -12500,6 +12849,15 @@
                 if (dynamicBlock.length > maxDyn) dynamicBlock = `${dynamicBlock.slice(0, maxDyn)}\n...[trimmed]`;
             }
             const topIds = new Set(topTurns.map(t => t.rec.id));
+            // DA-style: reinforce recalled memories (usedCount + lastUsedAt) so frequently useful ones score higher next time.
+            const now = Date.now();
+            for (const t of topTurns) {
+                const r = t.rec;
+                if (!r.usage) r.usage = { usedCount: 0, lastUsedAt: 0 };
+                r.usage.usedCount = (Number(r.usage.usedCount) || 0) + 1;
+                r.usage.lastUsedAt = now;
+                markRecordDirty(store, r.id, false);
+            }
             const scoresById = Object.fromEntries(
                 scoredTurns.slice(0, 24).map(t => [t.rec.id, { score: Number(t.score || 0), selected: topIds.has(t.rec.id) }])
             );
@@ -12751,6 +13109,8 @@
                 sourceMode: r.sourceMode || 'standard',
                 packetSourceMode: r.packetSourceMode || '',
                 yumiReanalyzePending: Boolean(r.yumiReanalyzePending),
+                sourceReanalyzePending: Boolean(r.sourceReanalyzePending),
+                usage: r.usage ? safeClone(r.usage) : null,
                 packet: safeClone(r.packet || emptyPacket('none')),
                 computedTime: safeClone(r.computedTime || null),
                 favorite: Boolean(r.favorite),
@@ -13787,6 +14147,7 @@
             hasPendingTailYumiMetadata: CompatibilityLayer.yumi.hasPendingTailMetadata,
             stripYumiMarkerComments: CompatibilityLayer.yumi.stripMarkers,
             invalidateTurnForUpgrade,
+            stripProviderTraces,
             cleanSourceText,
             sameTurnUnderCurrentFilter,
             isOocMessage,
@@ -13853,6 +14214,14 @@
                 const active = getActiveRecords(store);
                 const eps = getActiveEpisodes(store);
                 const continuity = projectLiveStateForResponse(store, { scopeId: store.rawScopeId || store.chatKey });
+                const usageStats = (() => {
+                    let usedCount = 0, totalUsed = 0;
+                    for (const r of active) {
+                        const u = r.usage;
+                        if (u && Number(u.usedCount || 0) > 0) { usedCount += 1; totalUsed += Number(u.usedCount); }
+                    }
+                    return { recordsWithUsage: usedCount, totalUsageEvents: totalUsed };
+                })();
                 return {
                     chatKey: store.chatKey,
                     totalTurns: active.filter(r => r.origin === 'live').length,
@@ -13860,6 +14229,8 @@
                     missingL0: active.filter(r => r.origin === 'live' && !r.muted && !hasValidPacket(r.packet)).length,
                     yumiCompatMode: CORE_CONFIG.memory.yumiCompatMode === true,
                     yumiReanalyzePending: active.filter(r => r.origin === 'live' && !r.muted && !r.locked && r.yumiReanalyzePending === true).length,
+                    sourceReanalyzePending: active.filter(r => r.origin === 'live' && !r.muted && !r.locked && r.sourceReanalyzePending === true).length,
+                    usage: usageStats,
                     episodes: eps.length,
                     vectors: store.vectorsById.size,
                     orchestratedTurns: (store.manifest.orchestratedTurnIds || []).length,
@@ -13911,6 +14282,38 @@
             stateSemanticEqual,
             formatContinuityStateForPrompt,
             resolveStoreForOptions,
+            // Trust engine (lightweight tier model): auto-classified epistemic tiers, gone-state
+            // detection, prompt labels, and per-field user locks over the continuity state.
+            trust: Object.freeze({
+                TIERS: TRUST_TIERS,
+                isGoneState: isGoneStateValue,
+                trustTagForField,
+                tierOf,
+                autoTier,
+                classifyTrustChange,
+                lockField: async (options = {}, name, field, on = true) => {
+                    const { store, rawScopeId } = await resolveStoreForOptions(options);
+                    const projected = store.continuityState && store.continuityState.schema === CONTINUITY_STATE_SCHEMA
+                        ? store.continuityState
+                        : projectLiveStateForResponse(store, { scopeId: rawScopeId });
+                    const row = [...(projected?.characters || []), ...(projected?.world || []), ...(projected?.relationships || [])]
+                        .find(x => canonicalEntitySlug(x?.name || '') === canonicalEntitySlug(name));
+                    if (!row) return null;
+                    if (!row.fieldLocks || typeof row.fieldLocks !== 'object') row.fieldLocks = {};
+                    if (on) row.fieldLocks[field] = true;
+                    else delete row.fieldLocks[field];
+                    store.stateDirty = true;
+                    await saveChatStore(store, `trust lock ${name}.${field}`);
+                    return { locked: Boolean(row.fieldLocks[field]) };
+                },
+                setFieldLock: (row, field, on = true) => {
+                    if (!row) return false;
+                    if (!row.fieldLocks || typeof row.fieldLocks !== 'object') row.fieldLocks = {};
+                    if (on) row.fieldLocks[field] = true;
+                    else delete row.fieldLocks[field];
+                    return Boolean(row.fieldLocks[field]);
+                }
+            }),
             selfCheck,
             cleanup
         };
@@ -14084,19 +14487,22 @@
                     const liveHead = LibraDbMemoryEngine.liveTurnBaseOf(store) + activeLive.length;
                     MemoryEngine.setTurn(syncRes?.reverted ? liveHead : Math.max(MemoryEngine.getCurrentTurn(), liveHead));
 
-                    // L0: per-turn memory packets (including gradual Yumi original-text reanalysis)
+                    // L0: per-turn memory packets (including gradual Yumi original-text reanalysis and source edits)
                     let summarizedL0 = 0;
                     let reanalyzedYumi = 0;
+                    let reanalyzedSource = 0;
                     if (mem.autoSummarize && isLlmReady()) {
                         const missing = activeLive.filter(r => !LibraDbMemoryEngine.hasValidPacket(r.packet));
                         const staleYumi = mem.yumiCompatMode === true
                             ? activeLive.filter(r => LibraDbMemoryEngine.hasValidPacket(r.packet) && !r.locked && r.yumiReanalyzePending === true)
                             : [];
+                        const staleSource = activeLive.filter(r => LibraDbMemoryEngine.hasValidPacket(r.packet) && !r.locked && r.sourceReanalyzePending === true && r.yumiReanalyzePending !== true);
                         let targets = [];
                         if (forceAll) {
                             targets = [
                                 ...missing.map(rec => ({ rec, isYumiUpgrade: false })),
-                                ...staleYumi.map(rec => ({ rec, isYumiUpgrade: true }))
+                                ...staleYumi.map(rec => ({ rec, isYumiUpgrade: true })),
+                                ...staleSource.map(rec => ({ rec, isSourceEdit: true }))
                             ];
                         } else {
                             const budget = Math.max(1, Number(options?.maxTurns || mem.maxTurnsPerSync || 3));
@@ -14105,17 +14511,21 @@
                             const yumiTargets = remaining > 0
                                 ? staleYumi.slice(0, remaining).map(rec => ({ rec, isYumiUpgrade: true }))
                                 : [];
-                            targets = [...missingTargets, ...yumiTargets];
+                            const afterYumi = Math.max(0, remaining - yumiTargets.length);
+                            const sourceTargets = afterYumi > 0
+                                ? staleSource.slice(0, afterYumi).map(rec => ({ rec, isSourceEdit: true }))
+                                : [];
+                            targets = [...missingTargets, ...yumiTargets, ...sourceTargets];
                         }
                         if (targets.length) {
                             didRealWork = true;
                             ActivityLog.setStage(`기억 요약 ${targets.length}건 처리 중`);
                         }
                         for (let ti = 0; ti < targets.length; ti += 1) {
-                            const { rec, isYumiUpgrade } = targets[ti];
+                            const { rec, isYumiUpgrade, isSourceEdit } = targets[ti];
                             if (cancelled) break;
                             workJob.update({
-                                label: isYumiUpgrade ? '유미 원문 재분석 중' : '장기기억 요약 중',
+                                label: isSourceEdit ? '출처 변경 재분석 중' : isYumiUpgrade ? '유미 원문 재분석 중' : '장기기억 요약 중',
                                 detail: `T${Number(rec.turnIdx || 0)} (${ti + 1}/${targets.length})`,
                                 progress: ti / Math.max(1, targets.length)
                             });
@@ -14128,11 +14538,14 @@
                                     rec,
                                     prevRec,
                                     cfg,
-                                    isYumiUpgrade ? { task: 'memoryRework' } : {}
+                                    (isYumiUpgrade || isSourceEdit) ? { task: 'memoryRework' } : {}
                                 );
                                 if (LibraDbMemoryEngine.hasValidPacket(rec.packet)) {
                                     if (isYumiUpgrade) {
                                         reanalyzedYumi += 1;
+                                        LibraDbMemoryEngine.invalidateTurnForUpgrade(store, rec.id);
+                                    } else if (isSourceEdit) {
+                                        reanalyzedSource += 1;
                                         LibraDbMemoryEngine.invalidateTurnForUpgrade(store, rec.id);
                                     } else {
                                         summarizedL0 += 1;
@@ -14151,7 +14564,7 @@
                                 break;
                             }
                         }
-                        if (reanalyzedYumi > 0) {
+                        if (reanalyzedYumi > 0 || reanalyzedSource > 0) {
                             ExtensionKernel.resetStaticPrefixLock?.(store.chatKey);
                         }
                     }
@@ -14218,7 +14631,9 @@
                         chatKey,
                         summarizedL0,
                         reanalyzedYumi,
+                        reanalyzedSource,
                         yumiReanalyzePending: activeLive.filter(r => !r.locked && r.yumiReanalyzePending === true).length,
+                        sourceReanalyzePending: activeLive.filter(r => !r.locked && r.sourceReanalyzePending === true).length,
                         consolidatedEps,
                         embeddedCount,
                         dispatched,
@@ -14226,10 +14641,11 @@
                         at: Date.now()
                     };
                     MemoryState.lastSync = result;
-                    if (summarizedL0 || reanalyzedYumi || consolidatedEps || embeddedCount) {
+                    if (summarizedL0 || reanalyzedYumi || reanalyzedSource || consolidatedEps || embeddedCount) {
                         const yumiPart = reanalyzedYumi ? ` · 원문재분석 ${reanalyzedYumi}` : '';
-                        ActivityLog.complete(`기억 동기화 완료 · 요약 ${summarizedL0}${yumiPart} · 에피소드 ${consolidatedEps} · 벡터 ${embeddedCount}`);
-                        workJob.done(`요약 ${summarizedL0}${yumiPart} · 에피소드 ${consolidatedEps} · 벡터 ${embeddedCount}`);
+                        const sourcePart = reanalyzedSource ? ` · 출처변경 ${reanalyzedSource}` : '';
+                        ActivityLog.complete(`기억 동기화 완료 · 요약 ${summarizedL0}${yumiPart}${sourcePart} · 에피소드 ${consolidatedEps} · 벡터 ${embeddedCount}`);
+                        workJob.done(`요약 ${summarizedL0}${yumiPart}${sourcePart} · 에피소드 ${consolidatedEps} · 벡터 ${embeddedCount}`);
                         workClosed = true;
                     } else if (syncErr) {
                         workJob.fail(`기억 요약 실패: ${syncErr}`);
@@ -14319,6 +14735,7 @@
         setChatRegex: (list) => LibraDbMemoryEngine.setChatRegex(list),
         clearChatRegex: () => LibraDbMemoryEngine.clearChatRegex(),
         refreshModuleRegex: () => LibraDbMemoryEngine.refreshModuleRegex(),
+        getCacheDiagnostics: () => ({ lanes: LaneCacheMonitor.snapshot(), main: MainCacheDiagnostics.snapshot(), report: MainCacheDiagnostics.buildReport() }),
         pruneDormant: async () => {
             const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(false);
             if (!scope?.chat) return 0;
@@ -17090,23 +17507,23 @@
     // ══════════════════════════════════════════════════════════════
     const BUILTIN_REGISTRY = Object.freeze({
         schema: 1,
-        updatedAt: '2026-12-12',
+        updatedAt: '2026-12-13',
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.8.0', requiresCore: '4.0.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.9.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.4.0', requiresCore: '4.0.0',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.5.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', tier: 'core', recommended: true,
                 description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.4.1', requiresCore: '4.0.0',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.5.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
@@ -17124,7 +17541,7 @@
                 capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.3.0', requiresCore: '4.0.0',
+                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.4.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
                 description: 'AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 과도한 말줄임표(.....), 새어 나온 비밀 표시, 첫머리의 대사 되풀이, 영어 괄호 병기를 고치고, 한국어 출력 중 뜬금없는 영어 섞임과 반복·번역투를 막도록 AI에게 알립니다.',
                 capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
@@ -17941,6 +18358,17 @@
     let activeKeywordLoreBodies = [];
     const depthHoistedMsgs = new WeakSet();
     const normDepthText = (s = '') => String(s || '').replace(/\s+/g, ' ').trim();
+    // Iteratively strip innermost {{...}} CBS wrappers (e.g. {{#if {{? ...}}}} toggles) so
+    // toggle-wrapped keyword lorebook entries are still recognized for cache hoisting/floating.
+    const stripNestedCbs = (raw = '', sep = '') => {
+        let s = String(raw || '');
+        for (let pass = 0; pass < 6; pass += 1) {
+            const next = s.replace(/\{\{[^{}]*\}\}/g, sep);
+            if (next === s) break;
+            s = next;
+        }
+        return s.replace(/\{\{[\s\S]*?\}\}/g, sep).trim();
+    };
     const setActiveLorebookSnippets = (entries = [], names = {}) => {
         const out = [];
         const kwBodies = [];
@@ -17956,8 +18384,8 @@
                 && !hasDynamicStateMarkers(raw);
             const keywordOnly = e?.alwaysActive === false;
             const nonMetaLines = raw.split(/\r?\n/).filter(l => !/^\s*@@/.test(l));
-            const pickLineSnippet = (line) => line
-                .split(/\{\{[\s\S]*?\}\}|<[^>\n]{0,80}>/)
+            const pickLineSnippet = (line) => stripNestedCbs(line, '\u0000')
+                .split(/\u0000|<[^>\n]{0,80}>/)
                 .map(normDepthText)
                 .sort((a, b) => b.length - a.length)[0] || '';
             const lines = [];
@@ -17986,8 +18414,8 @@
                 let body = nonMetaLines.join('\n').replace(/\r\n?/g, '\n');
                 if (charName) body = body.replace(/\{\{char\}\}/gi, charName);
                 if (userName) body = body.replace(/\{\{user\}\}/gi, userName);
-                body = body.trim();
-                if (body.length >= 40 && !/\{\{[\s\S]*?\}\}/.test(body) && !seenKw.has(body)) {
+                body = stripNestedCbs(body);
+                if (body.length >= 40 && !seenKw.has(body)) {
                     seenKw.add(body);
                     kwBodies.push({ text: body, len: body.length });
                 }
@@ -19472,6 +19900,184 @@
         if (isInFlightRisuAuxRequest(safeMessages)) return 'risuai-aux-self';
         return '';
     };
+        // Detect when a preset/plugin collapses >=3 saved chat messages into a single outgoing cell (breaks Gemini 4 cache).
+        const detectPackedChat = (messages = [], chat = null, opts = {}) => {
+            const min = Math.max(2, Number(opts.min || 3));
+            const look = Math.max(min, Number(opts.look || 12));
+            const rawMsgs = (Array.isArray(chat?.message) ? chat.message : []).slice(0, -1).slice(-look);
+            if (rawMsgs.length < min) return 0;
+            const sq = (t) => String(t ?? '').replace(/\s+/g, '');
+            const marks = rawMsgs
+                .map(m => String(m?.data ?? m?.content ?? '').split(/\r?\n/).map(sq).filter(l => l.length >= 15).slice(0, 4).map(l => l.slice(0, 40)))
+                .filter(arr => arr.length > 0);
+            if (marks.length < min) return 0;
+            let best = 0;
+            for (const c of (Array.isArray(messages) ? messages : [])) {
+                const role = String(c?.role || '').trim().toLowerCase();
+                if ((role !== 'assistant' && role !== 'user' && role !== 'char') || typeof c.content !== 'string') continue;
+                if (c.content.startsWith('[LIBRA Static Context') || c.content.startsWith('[LIBRA Live Context')) continue;
+                if (LibraDbMemoryEngine.isPromptMetaUserMessage(c)) continue;
+                const t = sq(c.content);
+                let n = 0;
+                for (const ls of marks) if (ls.some(l => t.includes(l))) n += 1;
+                if (n > best) best = n;
+            }
+            return best >= min ? best : 0;
+        };
+
+        // Batch-restore messages altered/dropped by shifting prompt regexes (Dusk revive.js concept).
+        // Never revives messages that were deleted, disabled, edited in chat, or trimmed by Context Cutter.
+        const REVIVE_CONSECUTIVE = 2;
+        const REVIVE_BATCH = 20;
+        const REVIVE_DROP_MAX = 0.30;
+        const reviveStateByScope = new Map();
+        const getReviveScope = (scopeKey = 'global') => {
+            const k = String(scopeKey || 'global');
+            if (!reviveStateByScope.has(k)) {
+                reviveStateByScope.set(k, {
+                    sentById: new Map(),
+                    driftStreak: new Map(),
+                    active: false,
+                    pendingBatch: new Set(),
+                    lastFlushAt: 0
+                });
+            }
+            return reviveStateByScope.get(k);
+        };
+        const resetMessageReviveGuard = (scopeKey = '') => {
+            if (scopeKey) reviveStateByScope.delete(String(scopeKey));
+            else reviveStateByScope.clear();
+        };
+        const applyMessageReviveGuard = (messages = [], chatMsgs = [], opts = {}) => {
+            const list = Array.isArray(messages) ? messages : [];
+            const rawChat = Array.isArray(chatMsgs) ? chatMsgs : [];
+            if (!list.length || rawChat.length < 2) return { messages: list, revivedCount: 0, flushed: false };
+            const scopeKey = String(opts.scopeKey || 'global');
+            const ttlMs = Math.max(0, Number(opts.ttlMs ?? 1800000));
+            const now = Number(opts.now || Date.now());
+            const cutSet = opts.cutRemovedSet instanceof Set ? opts.cutRemovedSet : null;
+            const st = getReviveScope(scopeKey);
+
+            // Index unchanged saved chat messages (excluding the tail turn being formed).
+            const chatById = new Map();
+            const chatOrder = [];
+            for (const cm of rawChat.slice(0, -1)) {
+                const cid = String(cm?.chatId || cm?.memo || '').trim();
+                if (!cid || cm?.disabled) continue;
+                const rawText = String(Utils.getMessageText(cm) || '');
+                const rawHash = LibraDbMemoryEngine.fnv1a64(rawText);
+                const role = String(cm?.role || '').toLowerCase() === 'user' ? 'user' : 'assistant';
+                chatById.set(cid, { cid, role, rawHash });
+                chatOrder.push(cid);
+            }
+            // Prune entries whose chat message was deleted, disabled, edited, or context-cut.
+            for (const [cid, rec] of [...st.sentById.entries()]) {
+                const cur = chatById.get(cid);
+                if (!cur || cur.rawHash !== rec.origRawHash || (cutSet && cutSet.has(cid))) {
+                    st.sentById.delete(cid);
+                    st.driftStreak.delete(cid);
+                    st.pendingBatch.delete(cid);
+                }
+            }
+
+            const outIdxById = new Map();
+            list.forEach((m, idx) => {
+                const id = String(m?.memo || m?.chatId || '').trim();
+                if (id && typeof m?.content === 'string') outIdxById.set(id, idx);
+            });
+
+            const drifted = [];
+            for (const cid of chatOrder) {
+                const sent = st.sentById.get(cid);
+                if (!sent) continue;
+                const outIdx = outIdxById.get(cid);
+                const outMsg = outIdx !== undefined ? list[outIdx] : null;
+                const outText = outMsg ? String(outMsg.content || '') : '';
+                if (outMsg && outText === sent.content) {
+                    st.driftStreak.set(cid, 0);
+                    continue;
+                }
+                // Intentional >30% compression of an assistant reply is treated as purposeful, not regex drift.
+                if (sent.role === 'assistant' && outMsg && outText.length < sent.content.length * (1 - REVIVE_DROP_MAX)) {
+                    st.driftStreak.set(cid, 0);
+                    continue;
+                }
+                // Only revive missing user messages (never fabricate missing assistant messages).
+                if (!outMsg && sent.role !== 'assistant') {
+                    const streak = Number(st.driftStreak.get(cid) || 0) + 1;
+                    st.driftStreak.set(cid, streak);
+                    if (streak >= REVIVE_CONSECUTIVE) st.active = true;
+                    drifted.push({ cid, sent, missing: true });
+                } else if (outMsg) {
+                    const streak = Number(st.driftStreak.get(cid) || 0) + 1;
+                    st.driftStreak.set(cid, streak);
+                    if (streak >= REVIVE_CONSECUTIVE) st.active = true;
+                    drifted.push({ cid, sent, missing: false, outIdx });
+                }
+            }
+
+            let revivedCount = 0;
+            let flushed = false;
+            const nextMsgs = list.slice();
+            if (st.active && drifted.length > 0) {
+                for (const d of drifted) st.pendingBatch.add(d.cid);
+                const batchReady = st.pendingBatch.size >= REVIVE_BATCH;
+                const cacheCold = st.lastFlushAt > 0 && ttlMs > 0 && (now - st.lastFlushAt) > ttlMs;
+                if (batchReady || cacheCold) {
+                    // Flush all accumulated regex changes in a single batch boundary.
+                    for (const d of drifted) {
+                        if (d.missing) st.sentById.delete(d.cid);
+                        else {
+                            const curChat = chatById.get(d.cid);
+                            st.sentById.set(d.cid, { ...d.sent, content: String(nextMsgs[d.outIdx].content || ''), origRawHash: curChat.rawHash, at: now });
+                        }
+                        st.driftStreak.set(d.cid, 0);
+                    }
+                    st.pendingBatch.clear();
+                    st.lastFlushAt = now;
+                    flushed = true;
+                } else {
+                    const inserts = [];
+                    for (const d of drifted) {
+                        if (!d.missing) {
+                            nextMsgs[d.outIdx] = { ...nextMsgs[d.outIdx], content: d.sent.content };
+                            revivedCount += 1;
+                        } else {
+                            // Re-insert missing user message right before the first subsequent known message.
+                            const posInChat = chatOrder.indexOf(d.cid);
+                            let anchorIdx = nextMsgs.length;
+                            for (let j = posInChat + 1; j < chatOrder.length; j += 1) {
+                                const nxtIdx = outIdxById.get(chatOrder[j]);
+                                if (nxtIdx !== undefined) { anchorIdx = nxtIdx; break; }
+                            }
+                            inserts.push({ anchorIdx, msg: { role: d.sent.role, content: d.sent.content, memo: d.cid } });
+                            revivedCount += 1;
+                        }
+                    }
+                    if (inserts.length) {
+                        inserts.sort((a, b) => b.anchorIdx - a.anchorIdx);
+                        for (const ins of inserts) nextMsgs.splice(ins.anchorIdx, 0, ins.msg);
+                    }
+                }
+            }
+
+            // Record baseline of non-revived outgoing messages matching saved chat turns.
+            const revivedIds = new Set(revivedCount > 0 ? drifted.map(d => d.cid) : []);
+            for (const m of nextMsgs) {
+                const cid = String(m?.memo || m?.chatId || '').trim();
+                if (!cid || revivedIds.has(cid) || typeof m?.content !== 'string') continue;
+                const curChat = chatById.get(cid);
+                if (!curChat) continue;
+                if (!st.sentById.has(cid) || flushed) {
+                    st.sentById.set(cid, { role: curChat.role, content: m.content, origRawHash: curChat.rawHash, at: now });
+                }
+            }
+            if (!st.lastFlushAt) st.lastFlushAt = now;
+            return { messages: revivedCount > 0 ? nextMsgs : list, revivedCount, flushed };
+        };
+
+        let lastRevivedCount = 0;
+        let lastPackedCount = 0;
         const resetTurnStats = () => {
             lastFloatedDepthCount = 0;
             lastHoistedDepthCount = 0;
@@ -19481,6 +20087,8 @@
             lastTurnAnchorDedupedCount = 0;
             lastPrefixFreezeStatus = '';
             lastPrefixFreezeDiffChars = 0;
+            lastRevivedCount = 0;
+            lastPackedCount = 0;
         };
         const getStats = () => ({
             floatedDepthCount: lastFloatedDepthCount,
@@ -19490,19 +20098,26 @@
             turnAnchorReplayedCount: lastTurnAnchorReplayedCount,
             turnAnchorDedupedCount: lastTurnAnchorDedupedCount,
             prefixFreezeStatus: lastPrefixFreezeStatus,
-            prefixFreezeDiffChars: lastPrefixFreezeDiffChars
+            prefixFreezeDiffChars: lastPrefixFreezeDiffChars,
+            revivedCount: lastRevivedCount,
+            packedCount: lastPackedCount
         });
         return Object.freeze({
             estimatePromptTokens,
             selectExtensionContributions,
             collectDepthMatchLorebooks,
             setActiveLorebookSnippets,
+            stripNestedCbs,
             normDepthText,
             ensurePrefixFreezeLoaded,
             resetPrefixFreezeCache,
             persistTurnAnchorLedger,
             ensureTurnAnchorLedgerLoaded,
             resetTurnAnchorLedger,
+            detectPackedChat,
+            applyMessageReviveGuard,
+            resetMessageReviveGuard,
+            setDiagnosticsStats: ({ revivedCount = 0, packedCount = 0 } = {}) => { lastRevivedCount = revivedCount; lastPackedCount = packedCount; },
             normalizePostChatForCache,
             injectTwoTierBlocks,
             classifyRequest,
@@ -19896,7 +20511,7 @@
                 .filter(Boolean);
             const recentAssistantTexts = (await Promise.all(
                 rawAssistTexts.map(txt => CompatibilityLayer.resolveTextForContext(scope.chat, txt))
-            )).map(t => String(t || '').slice(0, 2500)).filter(Boolean);
+            )).map(t => LibraDbMemoryEngine.stripProviderTraces(String(t || '')).slice(0, 2500)).filter(Boolean);
             const turnContext = {
                 type: String(type || ''),
                 scopeId: scope.rawScopeId,
@@ -19962,22 +20577,51 @@
                 } else if (existing && !isExpired && !cutShifted && existing.block) {
                     staticBlock = existing.block;
                     ExtensionKernel.touchStaticPrefixLock?.(scope.chatKey, now);
-                    if (freshStaticBlock && freshStaticBlock !== existing.block) {
+                    if (freshStaticBlock && (freshStaticBlock !== existing.block || existing.supersededSlots?.size > 0)) {
                         const ARCHIVE_BOILERPLATE_RE = /^(?:\[LIBRA Static Context[^\]]*\]|\[MEMORY RULES\]|\[STORY ARCS\]|\[World Core Codex\]|\[Entity Core Archive\]|\[Entity Core Cards\]|\[HypaV3 Memory Archive\]|Imported long-term memories from this session's HypaV3 modal\.|Use as stable identity and locked continuity traits\.|Stable setting ontology\.|Supplementary baseline traits\.|-\s*Treat recalled DB memories|-\s*Keep each character's memories|-\s*Treat \[OPEN HOOKS\])/i;
+                        const archiveLineSlotKey = (line = '') => {
+                            const m = /^(?:-\s*)?([^:=]{2,48}?)\s*[:=]/.exec(line);
+                            return m ? m[1].replace(/\s+/g, ' ').trim().toLowerCase() : '';
+                        };
+                        if (!(existing.activeSlotValues instanceof Map)) {
+                            existing.activeSlotValues = new Map();
+                            for (const l of existing.linesSet) {
+                                const sk = archiveLineSlotKey(l);
+                                if (sk) existing.activeSlotValues.set(sk, l);
+                            }
+                        }
+                        if (!(existing.supersededSlots instanceof Set)) existing.supersededSlots = new Set();
                         const deltaLines = [];
                         for (const rawLine of freshStaticBlock.split('\n')) {
                             const t = rawLine.trim();
-                            if (!t || existing.linesSet.has(t) || ARCHIVE_BOILERPLATE_RE.test(t)) continue;
-                            deltaLines.push(t);
+                            if (!t || ARCHIVE_BOILERPLATE_RE.test(t)) continue;
+                            const slotKey = archiveLineSlotKey(t);
+                            const returnedToSuperseded = Boolean(slotKey && existing.supersededSlots.has(slotKey) && existing.activeSlotValues.get(slotKey) !== t);
+                            if (!existing.linesSet.has(t) || returnedToSuperseded) {
+                                deltaLines.push(t);
+                            }
+                            if (slotKey) {
+                                const prevSlotLine = existing.activeSlotValues.get(slotKey);
+                                if (prevSlotLine && prevSlotLine !== t) existing.supersededSlots.add(slotKey);
+                                existing.activeSlotValues.set(slotKey, t);
+                            }
                         }
                         if (deltaLines.length) {
                             liveParts.push(`[Archive Updates]\n${deltaLines.slice(0, 32).join('\n')}`);
                         }
                     }
                 } else if (freshStaticBlock && !archiveFailed) {
+                    const initLines = freshStaticBlock.split('\n').map(l => l.trim()).filter(Boolean);
+                    const initSlots = new Map();
+                    for (const l of initLines) {
+                        const m = /^(?:-\s*)?([^:=]{2,48}?)\s*[:=]/.exec(l);
+                        if (m) initSlots.set(m[1].replace(/\s+/g, ' ').trim().toLowerCase(), l);
+                    }
                     ExtensionKernel.setStaticPrefixLock?.(scope.chatKey, {
                         block: freshStaticBlock,
-                        linesSet: new Set(freshStaticBlock.split('\n').map(l => l.trim()).filter(Boolean)),
+                        linesSet: new Set(initLines),
+                        activeSlotValues: initSlots,
+                        supersededSlots: new Set(),
                         cutMarker,
                         scopeId: scope.rawScopeId,
                         lockedAt: now,
@@ -20044,22 +20688,58 @@
             const hypaFallbackStrip = hypaLinkerStripOn
                 ? stripRisuHypaV3Fallback(outgoingBase)
                 : { messages: outgoingBase, strippedCount: 0 };
-            const effectiveOutgoingBase = hypaFallbackStrip.messages;
+            const reviveRes = (CORE_CONFIG.memory.prefixCacheGuard !== false && rawChatMsgs.length >= 2)
+                ? PromptCacheGuard.applyMessageReviveGuard(hypaFallbackStrip.messages, rawChatMsgs, {
+                    scopeKey: scope.chatKey,
+                    ttlMs: ttlMsGuard,
+                    cutRemovedSet: cutInfo?.removedSet
+                })
+                : { messages: hypaFallbackStrip.messages, revivedCount: 0, flushed: false };
+            const effectiveOutgoingBase = reviveRes.messages;
+            const packedCount = PromptCacheGuard.detectPackedChat(effectiveOutgoingBase, scope.chat);
             const hypaStripLog = hypaFallbackStrip.strippedCount ? ` · HypaV3 폴백 ${hypaFallbackStrip.strippedCount}건 제거` : '';
+            const reviveLog = reviveRes.revivedCount > 0 ? ` · 변형 복원 ${reviveRes.revivedCount}건` : (reviveRes.flushed ? ' · 변형 일괄 반영' : '');
             if (!staticBlock && !liveBlock) {
                 const guarded = injectTwoTierBlocks(effectiveOutgoingBase, '', '', cacheGuardOpts);
+                PromptCacheGuard.setDiagnosticsStats?.({ revivedCount: reviveRes.revivedCount, packedCount });
                 const st = PromptCacheGuard.getStats();
-                const guardChanged = st.preKeywordLoreCount > 0 || st.turnAnchorPromotedCount > 0 || st.turnAnchorReplayedCount > 0 || st.turnAnchorDedupedCount > 0 || st.prefixFreezeStatus === 'frozen_with_delta' || st.prefixFreezeStatus === 'frozen_whitespace';
+                MainCacheDiagnostics.record({
+                    chatKey: scope.chatKey,
+                    msgCount: guarded.length,
+                    estTokens: estimatePromptTokens(guarded.map(m => String(m?.content || '')).join('\n')),
+                    packedCount,
+                    trimmed: Boolean(cutInfo?.omittedCount > 0),
+                    revivedCount: reviveRes.revivedCount,
+                    prefixFreezeStatus: st.prefixFreezeStatus,
+                    hoistedCount: st.hoistedDepthCount,
+                    floatedCount: st.floatedDepthCount,
+                    preKeywordLoreCount: st.preKeywordLoreCount
+                });
+                const guardChanged = st.preKeywordLoreCount > 0 || st.turnAnchorPromotedCount > 0 || st.turnAnchorReplayedCount > 0 || st.turnAnchorDedupedCount > 0 || st.prefixFreezeStatus === 'frozen_with_delta' || st.prefixFreezeStatus === 'frozen_whitespace' || reviveRes.revivedCount > 0;
                 const movedN = st.floatedDepthCount + st.hoistedDepthCount + st.preKeywordLoreCount;
                 if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0 || hypaFallbackStrip.strippedCount > 0 || movedN > 0 || guardChanged) {
-                    ActivityLog.push('inject', `컨텍스트 정리${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${sanitizedReq?.strippedCount ? ` · 표식 ${sanitizedReq.strippedCount}건 제거` : ''}${hypaStripLog}${depthLogText()}`);
+                    ActivityLog.push('inject', `컨텍스트 정리${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${sanitizedReq?.strippedCount ? ` · 표식 ${sanitizedReq.strippedCount}건 제거` : ''}${hypaStripLog}${reviveLog}${depthLogText()}`);
                     return rebuildRequestPayload(container, guarded);
                 }
                 return messages;
             }
             const injected = injectTwoTierBlocks(effectiveOutgoingBase, staticBlock, liveBlock, cacheGuardOpts);
             const next = CompatibilityLayer.leaveWm.reconcileFooter(injected, CORE_CONFIG.memory);
-            ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${hypaStripLog}${depthLogText()}`);
+            PromptCacheGuard.setDiagnosticsStats?.({ revivedCount: reviveRes.revivedCount, packedCount });
+            const stFinal = PromptCacheGuard.getStats();
+            MainCacheDiagnostics.record({
+                chatKey: scope.chatKey,
+                msgCount: next.length,
+                estTokens: estimatePromptTokens(next.map(m => String(m?.content || '')).join('\n')),
+                packedCount,
+                trimmed: Boolean(cutInfo?.omittedCount > 0),
+                revivedCount: reviveRes.revivedCount,
+                prefixFreezeStatus: stFinal.prefixFreezeStatus,
+                hoistedCount: stFinal.hoistedDepthCount,
+                floatedCount: stFinal.floatedDepthCount,
+                preKeywordLoreCount: stFinal.preKeywordLoreCount
+            });
+            ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${hypaStripLog}${reviveLog}${depthLogText()}`);
             return rebuildRequestPayload(container, next);
         };
 
@@ -20141,7 +20821,7 @@
                 .filter(Boolean);
             const recentAssistantTexts = (await Promise.all(
                 rawAssistTexts.map(txt => CompatibilityLayer.resolveTextForContext(scope.chat, txt))
-            )).map(t => String(t || '').slice(0, 2500)).filter(Boolean);
+            )).map(t => LibraDbMemoryEngine.stripProviderTraces(String(t || '')).slice(0, 2500)).filter(Boolean);
             const recall = CORE_CONFIG.memory.enabled
                 ? await LibraDbMemoryEngine.buildRecallContext(store, reqCleanMessages, {
                     cfg: CORE_CONFIG,
@@ -21238,6 +21918,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 (CORE_CONFIG.memory.yumiCompatMode === true && !r.muted)
                     ? (r.yumiReanalyzePending ? pill('원문 재분석 대기', 'warn') : (r.sourceMode === 'yumi' ? pill('유미 원문', 'ok') : ''))
                     : '',
+                !r.muted && r.sourceReanalyzePending ? pill('출처 변경 재분석 대기', 'warn') : '',
+                !r.muted && r.usage && Number(r.usage.usedCount || 0) > 0 ? pill(`회상 ${Number(r.usage.usedCount)}`, 'blue') : '',
                 !r.muted && sc?.selected ? pill(`주입 ${Number(sc.score || 0).toFixed(2)}`, 'ok') : '',
                 !r.muted && r.hasVector ? pill('벡터', 'blue') : '',
                 !r.muted && pkt.source === 'none' ? pill('미기억', 'warn') : (!r.muted && pkt.partial ? pill('일부만', 'warn') : '')
@@ -21592,6 +22274,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-actions">
                         ${CORE_CONFIG.memory.yumiCompatMode === true ? pill('유미 원문 모드', 'ok') : ''}
                         ${Number(state.memStatus?.yumiReanalyzePending || 0) > 0 ? pill(`원문 재분석 대기 ${Number(state.memStatus.yumiReanalyzePending)}턴`, 'warn') : ''}
+                        ${Number(state.memStatus?.sourceReanalyzePending || 0) > 0 ? pill(`출처 변경 재분석 대기 ${Number(state.memStatus.sourceReanalyzePending)}턴`, 'warn') : ''}
                     </div>
                 </div>
                 <div class="lb-grid two top">
@@ -22053,7 +22736,23 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         <span>${pill(`가중 ${pct(l.hitRate)}`, kind(l.hitRate))}</span>
                     </div>${detail}`;
             }).join('');
+            const mainSnap = MainCacheDiagnostics.snapshot();
+            const ml = mainSnap.latest;
+            const verdictBadge = (v) => {
+                if (v === 'ok' || v === 'ok_estimated') return pill(v === 'ok' ? '정상 적중' : '동결 유지(추정)', 'ok');
+                if (v === 'packed_chat') return pill('합쳐진 대화 감지', 'bad');
+                if (v === 'low_hit') return pill('낮은 적중', 'warn');
+                if (v === 'trimmed' || v === 'revived') return pill(v === 'trimmed' ? '30% 자르기' : '변형 복원', 'warn');
+                return pill('대기/미보고');
+            };
+            const mainCard = `
+                <div class="lb-card" style="margin-bottom:12px">
+                    <div class="lb-sec" style="margin-bottom:8px"><div><h3 style="margin:0">메인 요청 캐시 진단</h3><p class="lb-dim" style="margin:2px 0 0">본 채팅 요청의 프리픽스 동결·대화 합치기·변형 복원 상태를 추적합니다.</p></div>${ml ? verdictBadge(ml.verdict) : pill('기록 없음')}</div>
+                    ${ml ? `<div class="lb-dim">최근 #${ml.callIndex} · ${ml.msgCount}칸 · 약 ${ml.estTokens.toLocaleString()}tok${ml.hoistedCount ? ` · 앞쪽고정 ${ml.hoistedCount}` : ''}${ml.revivedCount ? ` · 변형복원 ${ml.revivedCount}` : ''}${ml.trimmed ? ' · 컷 발동' : ''}</div>` : '<div class="lb-help">아직 메인 채팅 요청이 없습니다.</div>'}
+                    ${ml && ml.packedCount >= 3 ? `<div class="lb-banner bad" style="margin-top:8px"><span>프리셋/플러그인이 이전 대화 ${ml.packedCount}개를 한 메시지로 합쳐 보내고 있어 프롬프트 캐시가 매 턴 깨질 수 있습니다.</span></div>` : ''}
+                </div>`;
             return `
+                ${mainCard}
                 <div class="lb-sec"><div><h2>레인별 캐시 적중</h2><p>LIBRA 내부 작업(기억 요약·에피소드·확장별 AI 호출)마다 프롬프트 캐시 적중률과, 직전 호출 대비 앞부분이 어디서 달라졌는지 보여 줍니다 · 이번 세션 ${fmtTime(snap.sessionStartedAt)}부터</p></div>
                     <div class="lb-actions">${pill(`전체 가중 ${pct(snap.totals.hitRate)}`, kind(snap.totals.hitRate))}${btn('진단 요약 복사', 'lane-cache-copy', {}, 'sm ghost')}${btn('초기화', 'lane-cache-reset', {}, 'sm ghost')}</div></div>
                 <div class="lb-card">
@@ -22348,9 +23047,9 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             'mem-settings-close': async () => { state.memSettingsOpen = false; void loadMemStatus(true); },
             close: async () => close(),
             'lane-cache-toggle': async (el) => { const id = el.dataset.id || ''; state.laneCacheOpen = state.laneCacheOpen === id ? '' : id; },
-            'lane-cache-reset': async () => { LaneCacheMonitor.reset(); state.laneCacheOpen = ''; toast('레인별 캐시 기록을 초기화했습니다', 'ok'); },
+            'lane-cache-reset': async () => { LaneCacheMonitor.reset(); MainCacheDiagnostics.reset(); state.laneCacheOpen = ''; toast('캐시 진단 기록을 초기화했습니다', 'ok'); },
             'lane-cache-copy': async () => {
-                const ok = await copyToClipboard(LaneCacheMonitor.buildReport());
+                const ok = await copyToClipboard(`${MainCacheDiagnostics.buildReport()}\n\n${LaneCacheMonitor.buildReport()}`);
                 toast(ok ? '레인별 캐시 진단 요약을 복사했습니다' : '클립보드 복사를 지원하지 않는 환경입니다', ok ? 'ok' : 'warn');
             },
             noop: async () => undefined,
@@ -25094,10 +25793,20 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             Permissions: LibraPermissions,
             GUI: Object.freeze({ open: (page) => LibraGUI.open({ page }), close: () => LibraGUI.close(), isOpen: () => LibraGUI.isOpen() }),
             Activity: Object.freeze({ list: (n) => ActivityLog.list(n), getWorkSnapshot: () => WorkMonitor.snapshot() }),
-            CacheLanes: Object.freeze({ snapshot: () => LaneCacheMonitor.snapshot(), report: () => LaneCacheMonitor.buildReport(), reset: () => LaneCacheMonitor.reset() }),
+            CacheLanes: Object.freeze({
+                snapshot: () => LaneCacheMonitor.snapshot(),
+                report: () => LaneCacheMonitor.buildReport(),
+                reset: () => { LaneCacheMonitor.reset(); MainCacheDiagnostics.reset(); },
+                mainSnapshot: () => MainCacheDiagnostics.snapshot(),
+                mainReport: () => MainCacheDiagnostics.buildReport(),
+                detectPackedChat: PromptCacheGuard.detectPackedChat,
+                stripNestedCbs: PromptCacheGuard.stripNestedCbs,
+                applyMessageReviveGuard: PromptCacheGuard.applyMessageReviveGuard,
+                resetMessageReviveGuard: PromptCacheGuard.resetMessageReviveGuard
+            }),
             SelfCheck: runSelfCheck,
             DbMemoryEngine: LibraDbMemoryEngine,
-            _internal: Object.freeze({ CompatibilityLayer, ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, WorkMonitor, LaneCacheMonitor, FetchLogUsage, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
+            _internal: Object.freeze({ CompatibilityLayer, ExtensionKernel, LinkBridge, RequestPipeline, MemorySync, WorkMonitor, LaneCacheMonitor, MainCacheDiagnostics, FetchLogUsage, PromptCacheGuard, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
         });
 
         await LibraPermissions.requestAll({ force: false }).catch((err) => {
