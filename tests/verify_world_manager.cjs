@@ -15564,6 +15564,7 @@ const test = async (name, fn) => {
         await L.Config.update({ memory: { autoEmbed: false, resumEnabled: false } });
         await L.BookDock.openMenu();
         const coreDoc = host.sandboxOf(CORE_NAME).document;
+        const menuBtn = () => coreDoc.getElementById('libra-book-dock-root')?.querySelector('[x-lbd-part="menu"]');
         const menuEl = () => coreDoc.getElementById('libra-book-dock-menu');
         const workPanel = () => menuEl()?.querySelector('[x-lbd-part="work-panel"]');
         await waitFor(() => Boolean(workPanel()), 2000, 'work panel mounted inside Dashboard');
@@ -15599,6 +15600,7 @@ const test = async (name, fn) => {
         await waitFor(() => workPanel()?.getAttribute('x-lbd-work-state') === 'cancelled', 2000, 'work panel switches to red cancelled state');
         assert.ok(workPanel().querySelector('[x-lbd-part="work-badge"]')?.textContent.includes('취소됨'), 'badge reads 취소됨');
         assert.ok(String(workPanel().getAttribute('style') || '').includes('243,124,124'), 'panel style turns red after cancel');
+        assert.strictEqual(menuBtn()?.getAttribute('x-lbd-work-err'), '0', 'dashboard button does not turn red on user cancel');
         assert.ok(Boolean(workPanel().querySelector('[x-lbd-part="work-resume"]')), '재개 button shown for user-cancelled task');
         assert.strictEqual(workPanel().querySelector('[x-lbd-part="work-retry"]'), null, '재시도 button not shown on user cancel');
 
@@ -15614,7 +15616,8 @@ const test = async (name, fn) => {
         assert.ok(!analyzedInputs.some(u => u.includes('1번 턴')), 'T1 not re-analyzed on resume');
         assert.ok(analyzedInputs.some(u => u.includes('2번 턴')) && analyzedInputs.some(u => u.includes('3번 턴')), 'T2 and T3 analyzed on resume');
 
-        // 2) Non-user failure mid-batch -> red err card with "재시도" button & explicit "실패 사유"
+        // 2) Non-user failure mid-batch -> dashboard button turns red even while closed, and red err card shows "재시도" & "실패 사유"
+        await L.BookDock.closeMenu();
         host.mockChar.chats[0].message.push(
             { role: 'user', chatId: 'd161-u4', data: '4번 턴: 종소리를 듣는다.' },
             { role: 'char', chatId: 'd161-a4', data: '종소리가 울렸다.' },
@@ -15632,18 +15635,38 @@ const test = async (name, fn) => {
         assert.strictEqual(failRes.summarizedL0, 1, 'T4 saved before T5 failure');
         assert.ok(String(failRes.error || '').includes('4-axis packet parse failed'), `error captured: ${failRes.error}`);
 
+        await waitFor(() => menuBtn()?.getAttribute('x-lbd-work-err') === '1', 2000, 'dashboard button turns red when real-time job fails while closed');
+        const closedErrStyle = String(menuBtn()?.getAttribute('style') || '');
+        assert.ok(closedErrStyle.includes('220,38,38') && closedErrStyle.includes('#f87171'), `closed dashboard button style turns red: ${closedErrStyle}`);
+
+        await L.BookDock.openMenu();
         await waitFor(() => workPanel()?.getAttribute('x-lbd-work-state') === 'err', 2000, 'work panel switches to red error state');
+        assert.strictEqual(menuBtn()?.getAttribute('x-lbd-work-err'), '1', 'dashboard button remains red while error is open');
+        assert.ok(String(menuBtn()?.getAttribute('style') || '').includes('#fca5a5'), 'open dashboard button shows active red border');
         assert.ok(workPanel().querySelector('[x-lbd-part="work-badge"]')?.textContent.includes('오류 확인'));
         assert.ok(Boolean(workPanel().querySelector('[x-lbd-part="work-retry"]')), '재시도 button shown on non-user failure');
         assert.strictEqual(workPanel().querySelector('[x-lbd-part="work-resume"]'), null, '재개 button not shown on failure');
         const errBoxText = workPanel().querySelector('[x-lbd-part="work-error"]')?.textContent || '';
         assert.ok(errBoxText.includes('실패 사유') && errBoxText.includes('4-axis packet parse failed'), `failure reason shown: ${errBoxText}`);
 
-        // Fix LLM reply and click "재시도" -> completes T5 and settles to ok
+        // Fix LLM reply and click "재시도" -> completes T5, settles to ok, and clears red dashboard button
         host.llmReply = () => ['S: T5 요약 완료', 'LOC: 종탑 꼭대기 | TIME: 자정 | CAST: 에리스', 'E: 에리스.기분 | 안도'].join('\n');
         await workPanel().querySelector('[x-lbd-part="work-retry"]').dispatch('click', {});
-        await waitFor(() => workPanel()?.getAttribute('x-lbd-work-state') === 'ok' && L.Activity.getWorkSnapshot().busy === false, 3000, 'retry finishes T5');
+        await waitFor(() => workPanel()?.getAttribute('x-lbd-work-state') === 'ok' && L.Activity.getWorkSnapshot().busy === false && menuBtn()?.getAttribute('x-lbd-work-err') === '0', 3000, 'retry finishes T5 and clears red dashboard button');
+        assert.ok(!String(menuBtn()?.getAttribute('style') || '').includes('220,38,38'), 'dashboard button returns to normal style after retry succeeds');
         assert.strictEqual((await L.Memory.getStatus()).summarizedTurns, 5, 'all 5 turns summarized after retry');
+
+        // Dismissing a failed job via ✕ also clears the red dashboard button
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'd161-u6', data: '6번 턴: 종루를 내려다본다.' },
+            { role: 'char', chatId: 'd161-a6', data: '야경이 펼쳐졌다.' }
+        );
+        host.llmReply = () => 'MALFORMED_AGAIN';
+        const failRes2 = plain(await L.Memory.syncNow({ excludeRecentTurns: 0 }));
+        assert.strictEqual(failRes2.ok, false);
+        await waitFor(() => menuBtn()?.getAttribute('x-lbd-work-err') === '1' && Boolean(workPanel()?.querySelector('[x-lbd-part="work-dismiss"]')), 2000, 'second failure turns dashboard button red with dismiss button');
+        await workPanel().querySelector('[x-lbd-part="work-dismiss"]').dispatch('click', {});
+        await waitFor(() => menuBtn()?.getAttribute('x-lbd-work-err') === '0', 2000, 'dismissing failed job clears red dashboard button');
 
         // 3) Debug task log & export (copy / download) at the bottom of 장기기억 - 설정
         await L.BookDock.closeMenu();
@@ -16148,6 +16171,140 @@ const test = async (name, fn) => {
         // Verify wardrobe tab UI renders cleanly
         await click('ec-section', { section: 'wardrobe' });
         assert.ok(html().includes('대표 썸네일') && html().includes('기본 복장') && html().includes('상황별 레퍼런스 복장') && html().includes('📍 장소: 수영장'), 'wardrobe tab renders thumbnail, default outfit, and situational preconditions');
+
+        // 5. Module assets: only active modules auto-load; inactive modules require manual toggle
+        host.dbState.modules = [
+            { id: 'mod_active', name: '활성 모듈', assets: [['dabin_active_mod', 'assets/dabin_active_mod.png', 'png']] },
+            { id: 'mod_inactive', name: '비활성 모듈', assets: [['dabin_inactive_mod', 'assets/dabin_inactive_mod.png', 'png']] }
+        ];
+        host.dbState.enabledModules = ['mod_active'];
+        for (const p of ['assets/dabin_active_mod.png', 'dabin_active_mod.png', 'assets/dabin_inactive_mod.png', 'dabin_inactive_mod.png']) {
+            host.mockAssets.set(p, new Uint8Array(pngHeader));
+        }
+
+        let modCls = plain(await api.classifyAssets(S, { force: true }));
+        let dabinNames = (modCls.byEntity['다빈'] || []).map(a => a.name);
+        assert.ok(dabinNames.includes('dabin_active_mod'), 'active module asset auto-classified');
+        assert.ok(!dabinNames.includes('dabin_inactive_mod'), 'inactive module asset excluded by default');
+        const mAct = modCls.modules.find(m => m.id === 'mod_active');
+        const mInact = modCls.modules.find(m => m.id === 'mod_inactive');
+        assert.ok(mAct?.active && mAct?.included, 'active module reported as active & included');
+        assert.ok(!mInact?.active && !mInact?.included, 'inactive module reported as inactive & excluded');
+
+        // Even when NO module is enabled (enabledModules = []), inactive modules must NOT leak in
+        host.dbState.enabledModules = [];
+        modCls = plain(await api.classifyAssets(S));
+        dabinNames = (modCls.byEntity['다빈'] || []).map(a => a.name);
+        assert.ok(!dabinNames.includes('dabin_active_mod') && !dabinNames.includes('dabin_inactive_mod'), 'when enabledModules is empty, no module assets auto-load');
+
+        // Restore active module, then manually toggle on the inactive module from UI
+        host.dbState.enabledModules = ['mod_active'];
+        await click('ec-asset-module-toggle', { moduleId: 'mod_inactive' });
+        modCls = plain(await api.classifyAssets(S));
+        dabinNames = (modCls.byEntity['다빈'] || []).map(a => a.name);
+        assert.ok(dabinNames.includes('dabin_active_mod') && dabinNames.includes('dabin_inactive_mod'), 'manually enabled inactive module asset is included');
+        await api.rebuild(S);
+        modCls = plain(await api.classifyAssets(S));
+        assert.ok((modCls.byEntity['다빈'] || []).some(a => a.name === 'dabin_inactive_mod'), 'manual module opt-in survives rebuild');
+
+        // UI bar displays active auto badge & manual toggle state, and toggles off cleanly
+        assert.ok(html().includes('활성 모듈') && html().includes('비활성 모듈') && html().includes('수동 켜짐'), 'module bar displays active auto and manual opt-in states');
+        await click('ec-asset-module-toggle', { moduleId: 'mod_inactive' });
+        modCls = plain(await api.classifyAssets(S));
+        assert.ok(!(modCls.byEntity['다빈'] || []).some(a => a.name === 'dabin_inactive_mod'), 'toggling off excludes inactive module asset again');
+
+        // 6. Asset-determined prefixes are automatically added as character aliases (and dismissal is respected)
+        let stAlias = plain(await api.getState(S));
+        assert.ok(stAlias.entities['다빈']?.aliases?.includes('dabin'), `다빈 auto-receives asset prefix alias dabin: ${JSON.stringify(stAlias.entities['다빈']?.aliases)}`);
+        assert.ok(stAlias.entities['에리스']?.aliases?.includes('eris'), `에리스 auto-receives asset prefix alias eris: ${JSON.stringify(stAlias.entities['에리스']?.aliases)}`);
+        assert.ok(html().includes('별칭 dabin'), 'hero header shows auto-added asset prefix alias');
+
+        // Turn mentioning 'dabin' folds into '다빈' rather than spawning a duplicate 'dabin' entity
+        await api.analyzeTurnNow({
+            scope: { scopeId: S },
+            turn: {
+                id: 't2',
+                turnIdx: 2,
+                userText: 'dabin 쪽을 바라보았다.',
+                assistantText: 'dabin은 가볍게 고개를 끄덕였다.',
+                packet: { s: '별칭 합치기', loc: '학교 복도', cast: ['dabin'], E: [] }
+            }
+        });
+        stAlias = plain(await api.getState(S));
+        assert.ok(!stAlias.entities['dabin'], 'dabin alias folds into 다빈 without creating duplicate entity');
+
+        // ec-prefix-save auto-registers custom prefix as alias, and ec-unmerge-alias dismisses it across re-classification
+        await click('ec-prefix-save', { key: '다빈' }, { f_asset_prefixes: 'dabin, db_nick' });
+        stAlias = plain(await api.getState(S));
+        assert.ok(stAlias.entities['다빈']?.aliases?.includes('db_nick'), 'manual prefix save adds db_nick alias');
+        await click('ec-unmerge-alias', { key: 'db_nick' });
+        stAlias = plain(await api.getState(S));
+        assert.ok(!stAlias.entities['다빈']?.aliases?.includes('db_nick'), 'unmerge removes auto asset alias');
+        await api.classifyAssets(S);
+        stAlias = plain(await api.getState(S));
+        assert.ok(!stAlias.entities['다빈']?.aliases?.includes('db_nick'), 'dismissed asset alias stays dismissed after classifyAssets');
+
+        // Manual thumbnail pick infers leading prefix ('luna') as both prefix & alias
+        await api.addEntity(S, { name: '루나' });
+        host.mockChar.additionalAssets.push(['luna_smile', 'assets/luna_smile.png', 'png']);
+        host.mockAssets.set('assets/luna_smile.png', new Uint8Array(pngHeader));
+        await api.setThumbnail(S, '루나', { name: 'luna_smile', key: 'assets/luna_smile.png', extension: 'png', sourceType: 'character' });
+        stAlias = plain(await api.getState(S));
+        const wLuna = plain(await api.getWardrobe(S, '루나'));
+        assert.ok(wLuna.assetPrefixes.includes('luna'), 'manual thumbnail infers luna prefix');
+        assert.ok(stAlias.entities['루나']?.aliases?.includes('luna'), 'manual thumbnail infers luna alias');
+
+        // 7. Intimate / nude situational outfit: auto-adds sexual situations, blocks place-only false positives, preserves model autonomy
+        host.mockChar.additionalAssets.push(['luna_nude', 'assets/luna_nude.png', 'png']);
+        host.mockAssets.set('assets/luna_nude.png', new Uint8Array(pngHeader));
+        host.llmReply = (_sys, body) => {
+            const usrMsg = (body?.messages || []).find(m => m?.role === 'user');
+            if (Array.isArray(usrMsg?.content)) {
+                return JSON.stringify({
+                    name: '누드 (착의 없음)',
+                    description: '실오라기 하나 걸치지 않은 맨몸이다.',
+                    places: ['침실', '거실 소파'],
+                    situations: ['샤워 직후']
+                });
+            }
+            return null;
+        };
+        await click('ec-sit-outfit-extract', { key: '루나', assetKey: 'assets/luna_nude.png' });
+        host.llmReply = null;
+        const wLunaSit = plain(await api.getWardrobe(S, '루나'));
+        const nudeSit = wLunaSit.situationalOutfits.find(o => o.assetKey === 'assets/luna_nude.png');
+        assert.ok(nudeSit, 'nude situational outfit extracted');
+        assert.ok(nudeSit.situations.includes('성관계') && nudeSit.situations.includes('정사') && nudeSit.situations.includes('친밀한 스킨십'), `auto-adds intimate situations: ${JSON.stringify(nudeSit.situations)}`);
+
+        // Place-only ("거실 소파" chat) must NOT trigger nude outfit
+        const sofaRes = plain(await api.resolveSceneOutfit(S, '루나', '거실 소파에 앉아 차를 마시며 대화한다'));
+        assert.notStrictEqual(sofaRes.kind, 'situational', 'nude outfit does not misfire from place alone');
+
+        // Intimate scene ("성관계") DOES match nude outfit, and prompt keeps model autonomy (non-mandatory)
+        await api.analyzeTurnNow({
+            scope: { scopeId: S },
+            turn: {
+                id: 't3',
+                turnIdx: 3,
+                userText: '루나와 침실에서 서로 껴안았다.',
+                assistantText: '루나가 숨을 고르며 고개를 끄덕였다.',
+                packet: { s: '침실 포옹', loc: '침실', cast: ['루나'], E: [] }
+            }
+        });
+        const sexPreview = plain(await api.previewPrompt(S, '침실에서 루나와 서로 안고 성관계를 맺는다'));
+        assert.ok(sexPreview.live.includes('Outfit Reference [SCENE MATCH · 누드 (착의 없음)]'), 'live injects matched intimate outfit reference');
+        assert.ok(sexPreview.live.includes('절대 강제 아님') && sexPreview.live.includes('부분 탈의') && sexPreview.live.includes('자율'), 'live prompt guarantees model autonomy for partial undress/flow');
+        assert.ok(!sexPreview.live.includes('이 복장으로 묘사할 것'), 'rigid mandatory wording removed');
+
+        const sexContrib = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: S,
+            userText: '침실에서 루나와 성관계를 맺는다',
+            budgetChars: 6000,
+            directiveCompiler: true
+        }) || []);
+        const lunaOutfitFact = sexContrib.flatMap(c => c.facts || []).find(f => f.key === 'entity:outfit:루나');
+        assert.ok(lunaOutfitFact && lunaOutfitFact.text.includes('자율 변형 가능'), 'directiveCompiler fact frames outfit as flexible reference');
+
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
@@ -16712,6 +16869,350 @@ ${SDK_SOURCE}
         assert.notStrictEqual(relAfterReset.stage, 'hostile', `ec-rel-reset removes manual relsim stage override: ${JSON.stringify(relAfterReset)}`);
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
         assert.strictEqual(h2.errors.length, 0, JSON.stringify(h2.errors.slice(0, 3)));
+    });
+
+    await test('167. Entity Core lorebook auto-classification & state-aware profile synthesis', async () => {
+        const host = configuredHost({ quiet: true });
+        host.mockChar.globalLore = [
+            { key: '다빈, dabin', secondkey: '학생회장', comment: '다빈 기본 설정', content: '다빈(여성)은 겉으로는 무뚝뚝하고 냉정하지만 사실 고양이와 단 음식을 좋아하는 학생회장이다. 네이비 세일러 교복에 검은 리본을 매고 다닌다.' },
+            { key: '다빈, 에리스', comment: '다빈과 에리스의 과거', content: '다빈과 에리스는 중학교 시절 같은 합창단에서 활동했던 구면이다.' },
+            { key: '에리스, eris', comment: '에리스 설정', content: '에리스(여성)는 왕실 마도원 출신의 붉은 머리 마법사로, 비밀 임무를 띠고 학원에 잠입했다.' },
+            { key: '제국력, 세계관', comment: '세계 연표', content: '제국력 412년에 북부 성벽이 완공되었다.' }
+        ];
+        host.mockChar.chats[0].localLore = [
+            { key: '다빈', comment: '다빈 최근 비밀', content: '다빈은 최근 학생회실 뒷정원에서 길고양이를 몰래 돌보고 있다.' }
+        ];
+
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core') && host.sandboxOf('libra_entity_core')?.LIBRA_EntityCoreAPI, 6000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-lore-synth-165';
+
+        await api.addEntity(S, { name: '다빈' });
+        await api.addEntity(S, { name: '에리스' });
+        await api.setPersona(S, '유저');
+        await api.analyzeTurnNow({
+            scope: { scopeId: S },
+            turn: {
+                id: 't1',
+                turnIdx: 1,
+                userText: '옥상에서 다빈과 단둘이 이야기를 나누며 웃었다.',
+                assistantText: '다빈이 굳었던 표정을 풀고 먼저 커피 캔을 내밀었다.',
+                packet: { s: '옥상 화해', loc: '학교 옥상', cast: ['다빈', '유저'], E: [] }
+            }
+        });
+        await api.setRelation(S, '다빈', '@persona', { score: 62, trust: 72, tension: 12, stage: 'close' });
+        await api.editEntity(S, '다빈', { coreMind: '고정된 핵심 동기: 약자를 지킨다' });
+
+        // 1. Auto lorebook classification per character (separates primary, shared, and excludes unrelated world lore)
+        const cls = plain(await api.classifyLorebook(S));
+        const dabinLore = cls.byEntity['다빈'] || [];
+        const erisLore = cls.byEntity['에리스'] || [];
+        assert.ok(dabinLore.some(h => h.title === '다빈 기본 설정' && h.role === 'primary'), `다빈 gets primary lore: ${JSON.stringify(dabinLore)}`);
+        assert.ok(dabinLore.some(h => h.title === '다빈 최근 비밀' && h.role === 'primary'), '다빈 gets local lore entry');
+        assert.ok(dabinLore.some(h => h.title === '다빈과 에리스의 과거' && h.role === 'shared'), 'shared entry classifies to 다빈 as shared');
+        assert.ok(!dabinLore.some(h => h.title === '에리스 설정' || h.title === '세계 연표'), '다빈 excludes 에리스-only & unrelated world lore');
+        assert.ok(erisLore.some(h => h.title === '에리스 설정' && h.role === 'primary') && erisLore.some(h => h.title === '다빈과 에리스의 과거' && h.role === 'shared'), '에리스 gets own + shared lore');
+
+        // 2. Open UI profileView & trigger AI synthesis combining lorebook reference + current state
+        const openRes = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'profile', entity: '다빈' });
+        assert.strictEqual(openRes.ok, true, JSON.stringify(openRes));
+        const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        const click = (action, data = {}) => overlay.dispatch('click', {
+            target: {
+                type: 'button',
+                value: '',
+                closest: sel => (sel === '[data-ext-action]' ? { dataset: { ...data }, getAttribute: k => (k === 'data-ext-action' ? action : null), closest: () => null } : null)
+            }
+        });
+
+        assert.ok(html().includes('로어북 레퍼런스 · 현재 상태 합성') && html().includes('다빈 기본 설정 · 핵심') && html().includes('ec-lore-synthesize'), 'profile view displays classified lorebook chips and synthesis button');
+        await click('ec-lore-preview-toggle');
+        assert.ok(html().includes('길고양이를 몰래 돌보고 있다'), 'lorebook preview toggle shows snippet');
+
+        let seenSys = '';
+        let seenUsr = '';
+        host.llmReply = (sys, body) => {
+            seenSys = String(sys || '');
+            const usrMsg = (body?.messages || []).find(m => m?.role === 'user');
+            seenUsr = String(usrMsg?.content || '');
+            return JSON.stringify({
+                name: '다빈',
+                gender: 'female',
+                coreMind: '규율 뒤에 다정함을 감춘 채 주변을 챙기는 학생회장',
+                range: '공석→냉정한 학생회장; 유저 앞→경계를 풀고 장난스럽게 미소',
+                agenda: '학생회실 뒤 길고양이에게 줄 간식을 챙겨 유저를 부르기',
+                selfNarrative: '책임을 다해야 하지만 유저 앞에서는 잠시 힘을 빼도 괜찮다고 여긴다.',
+                psyche: '로어의 경계심은 남았으나 옥상 대화 이후 유저에게 깊은 신뢰와 친밀감을 느낀다.',
+                persona: '무뚝뚝한 말투 뒤에 한층 누그러진 태도',
+                innerTension: '학생회장으로서의 체면과 유저에게 마음을 열고 싶은 욕구의 충돌',
+                desire: '유저와 편안히 마음을 터놓기',
+                fear: '믿었던 이에게 실망을 주는 것',
+                wound: '과거 혼자 떠안아야 했던 책임감',
+                mask: '차분하고 냉정한 학생회장 가면',
+                bond: '유저와 경계를 허물고 신뢰를 쌓는 중',
+                fixation: '단 음식과 고양이',
+                libidoImpulse: '신뢰가 쌓인 상대에게 조용히 먼저 다가가는 편',
+                goals: ['유저와 친밀한 관계 이어가기', '학생회 업무 마무리'],
+                continuityLocks: ['네이비 세일러 교복에 검은 리본 착용', '고양이와 단 음식을 좋아함', '에리스와 중학교 합창단 구면'],
+                voice: '짧고 단정한 어조지만 친밀한 상대 앞에서는 말끝이 부드러워짐',
+                defaultOutfit: { name: '세일러 교복', description: '네이비 세일러 교복에 검은 리본을 단정하게 맨 차림이다.' },
+                synthesisSummary: '로어북의 냉정한 학생회장·고양이·교복 설정을 유지하면서, 옥상 화해 이후 높아진 신뢰(72)와 친밀 단계를 현재 심리와 목표에 반영해 합성했습니다.',
+                reconciledDeltas: ['초기 냉담함 유지 대신 신뢰 72·친밀 단계 반영', '에리스와의 합창단 과거 및 교복 고정점 통합']
+            });
+        };
+
+        await click('ec-lore-synthesize', { key: '다빈' });
+        host.llmReply = null;
+
+        assert.ok(seenSys.includes('Canonical Lorebook Reference') && seenUsr.includes('LOREBOOK REFERENCE') && seenUsr.includes('CURRENT TRACKED STATE'), 'synthesis LLM prompt receives both lorebook reference and tracked state');
+        assert.ok(seenUsr.includes('다빈 기본 설정') && seenUsr.includes('trust=72') && !seenUsr.includes('제국력 412년'), 'synthesis prompt includes 다빈 lore & live gauge without unrelated world lore');
+
+        const stSyn = plain(await api.getState(S));
+        const dabinSyn = stSyn.entities['다빈'];
+        assert.strictEqual(dabinSyn.profile?.source, 'lore-synthesis', 'profile source recorded as lore-synthesis');
+        assert.ok(dabinSyn.profile?.psyche.includes('깊은 신뢰'), 'synthesized psyche reflects current relation progress');
+        assert.strictEqual(dabinSyn.profile?.coreMind, '고정된 핵심 동기: 약자를 지킨다', 'user pin continues to overlay on top of synthesis');
+        assert.strictEqual(dabinSyn.gender, 'female', 'lore gender synced onto entity');
+        const wDabinSyn = plain(await api.getWardrobe(S, '다빈'));
+        assert.strictEqual(wDabinSyn.defaultOutfit?.source, 'lore', 'synthesized default outfit stored when previously empty');
+        assert.ok(wDabinSyn.defaultOutfit?.description.includes('검은 리본'));
+
+        // Persists across rebuild & reaches prompt preview
+        await api.rebuild(S);
+        const stAfterRebuild = plain(await api.getState(S));
+        assert.strictEqual(stAfterRebuild.entities['다빈'].profile?.source, 'lore-synthesis', 'synthesized profile survives rebuild');
+        assert.ok(stAfterRebuild.entities['다빈'].profile?.loreSynthesis?.reconciledDeltas?.length === 2, 'loreSynthesis metadata survives rebuild');
+
+        const preview = plain(await api.previewPrompt(S, '옥상에서 다빈에게 말을 건다'));
+        assert.ok(preview.archive.includes('에리스와 중학교 합창단 구면') && preview.live.includes('깊은 신뢰와 친밀감'), 'synthesized lorebook & state reach archive and live prompts');
+        assert.ok(html().includes('로어북 합성') && html().includes('초기 냉담함 유지 대신 신뢰 72'), 'UI displays synthesis badge and summary');
+
+        // 3. Deterministic fallback synthesis when AI is unconfigured (graceful, zero host errors)
+        await L.Config.update({ llm: { key: '' } });
+        const fbRes = plain(await api.synthesizeEntityWithLore(S, '에리스'));
+        assert.ok(fbRes.ok && fbRes.mode === 'rule', `rule fallback succeeds cleanly: ${JSON.stringify(fbRes)}`);
+        const stFb = plain(await api.getState(S));
+        assert.strictEqual(stFb.entities['에리스'].profile?.source, 'lore-synthesis-fallback');
+        assert.strictEqual(stFb.entities['에리스'].gender, 'female', 'rule fallback infers female gender from 에리스 lore');
+        assert.ok(stFb.entities['에리스'].profile?.coreMind.includes('에리스'), 'rule fallback extracts lore core line');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('168. Audit regressions: risuai_aux 60s timeout & log model label, main FetchLogUsage waits for afterRequest, and relinked ext log suppression', async () => {
+        // 1) risuai_aux 60s timeout upgrade/defaults + log model reporting
+        // 1a) Legacy saved config with risuai_aux at 30000 upgrades once to 60000, then respects explicit values
+        const hostLegacy = createRisuHost();
+        const savedKey = 'LIBRA_Core_Config_v4';
+        hostLegacy.storageMap.set(savedKey, JSON.stringify({
+            masterEnabled: true,
+            useLLM: true,
+            llm: { provider: 'risuai_aux', model: 'gpt-4o-mini', timeout: 30000, risuMode: 'otherAx' },
+            auxLlm: { enabled: true, provider: 'risuai_aux', model: 'gpt-4o-mini', timeout: 30000, risuMode: 'translate' },
+            setup: { completed: true, budgetUpgradedV1: true, budgetUpgradedV2: true, budgetUpgradedV3: true }
+        }));
+        const LLegacy = await bootCore(hostLegacy);
+        assert.strictEqual(LLegacy._internal.CORE_CONFIG.llm.timeout, 60000, 'legacy risuai_aux primary 30000ms upgraded to 60000ms');
+        assert.strictEqual(LLegacy._internal.CORE_CONFIG.auxLlm.timeout, 60000, 'legacy risuai_aux auxLlm 30000ms upgraded to 60000ms');
+        assert.strictEqual(LLegacy._internal.CORE_CONFIG.setup.risuAuxTimeoutUpgradedV1, true, 'risuAuxTimeoutUpgradedV1 flag set');
+        await LLegacy.Config.update({ llm: { timeout: 30000 } });
+        assert.strictEqual(LLegacy._internal.CORE_CONFIG.llm.timeout, 30000, 'explicit 30000ms preserved once upgraded');
+
+        // 1b) Config.update + GUI switching (use-risu-aux & provider select) lift 30000 -> 60000 and keep higher timeouts
+        const host = configuredHost();
+        const L = await bootCore(host);
+        assert.strictEqual(L._internal.CORE_CONFIG.llm.timeout, 18000);
+        await L.Config.update({ llm: { timeout: 30000 } });
+        await L.Config.update({ llm: { provider: 'risuai_aux' } });
+        assert.strictEqual(L._internal.CORE_CONFIG.llm.timeout, 60000, 'Config.update switching from 30000 to risuai_aux lifts timeout to 60000');
+
+        await L.Config.update({ llm: { provider: 'openai', timeout: 30000 } });
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'ai' });
+        await gui._act('use-risu-aux', { profile: 'primary', base: 'llm' });
+        await gui._act('save', { section: 'ai' });
+        assert.strictEqual(L._internal.CORE_CONFIG.llm.timeout, 60000, 'use-risu-aux lifts 30000ms to 60000ms');
+
+        await L.Config.update({ llm: { provider: 'openai', timeout: 90000 } });
+        await gui.open({ page: 'ai' });
+        await gui._act('use-risu-aux', { profile: 'primary', base: 'llm' });
+        await gui._act('save', { section: 'ai' });
+        assert.strictEqual(L._internal.CORE_CONFIG.llm.timeout, 90000, 'use-risu-aux preserves custom timeout > 60000ms');
+
+        await L.Config.update({ llm: { provider: 'openai', timeout: 30000 } });
+        await gui.open({ page: 'ai' });
+        const root = gui._root();
+        const provEl = { getAttribute: (k) => (k === 'data-bind' ? 'llm.provider' : (k === 'data-rerender' ? '1' : null)), value: 'risuai_aux', type: 'select-one', parentNode: root };
+        await root.dispatch('change', { target: provEl });
+        await gui._act('save', { section: 'ai' });
+        gui.close();
+        assert.strictEqual(L._internal.CORE_CONFIG.llm.timeout, 60000, 'provider dropdown switch to risuai_aux lifts 30000ms to 60000ms');
+
+        // 1c) Error logs & debug export report risuai_aux target (not stale gpt-4o-mini)
+        await L.Config.update({ llm: { provider: 'risuai_aux', risuMode: 'otherAx', risuStaticModel: '' } });
+        host.runLlmResponder = async () => ({ type: 'fail', result: 'forced_aux_fail' });
+        await assert.rejects(() => L.AI.call('SYS_LOG_CHECK', 'USR_LOG_CHECK', { debugLabel: 'DB-Sync L0' }), /forced_aux_fail/);
+        const debugText = L.Activity.exportWorkLogText();
+        assert.ok(debugText.includes('primary=risuai_aux/otherAx'), `debug header shows risuai_aux/otherAx: ${debugText}`);
+        assert.ok(!debugText.includes('primary=risuai_aux/gpt-4o-mini'), 'debug header must not print stale gpt-4o-mini');
+        const failLine = debugText.split('\n').find(ln => ln.includes('LLM 호출 실패 (DB-Sync L0)')) || '';
+        assert.ok(failLine.includes('otherAx') && !failLine.includes('gpt-4o-mini'), `fail log uses risu target instead of gpt-4o-mini: ${failLine}`);
+        host.runLlmResponder = null;
+        host.errors = host.errors.filter(e => !JSON.stringify(e).includes('forced_aux_fail'));
+
+        // 2) Main request FetchLogUsage waits for afterRequest instead of missing slow responses
+        const FLU = L._internal.FetchLogUsage;
+        const MCD = L._internal.MainCacheDiagnostics;
+        MCD.reset();
+        await FLU.setEnabled(true);
+        host.fetchLogs = [];
+        const slowEntry = MCD.record({ chatKey: 'c168', msgCount: 4, estTokens: 8000 });
+        const sysMain = 'MAIN_SYS_168: you are a consistent roleplay narrator system prompt.';
+        const usrMain = 'MAIN_USR_168: slow narrative request content long enough to match the fetch log body.';
+        const beforeMisses = FLU.getState().missed;
+        const beforeMatches = FLU.getState().matched;
+        const waitPromise = FLU.enqueue(
+            slowEntry,
+            sysMain,
+            usrMain,
+            Date.now(),
+            (parsed) => MCD.patchUsage(slowEntry, parsed),
+            { waitForCompletion: true, probeDelays: [25], retryDelays: [20, 40], waitMaxMs: 5000 }
+        );
+        // Wait past the 25ms pre-completion probe while response is still in flight
+        await sleep(80);
+        assert.strictEqual(FLU.getState().missed, beforeMisses, 'main request waiter must not mark missed before completion');
+        assert.strictEqual(slowEntry.usageFound, false, 'usage not yet reported while fetch log absent');
+        // Now host completes main request, writes fetch log, and runs afterRequest
+        host.fetchLogs.push({
+            url: 'https://api.example/v1/chat/completions',
+            body: JSON.stringify({ model: 'deepseek-v4.1-flash', messages: [{ role: 'system', content: sysMain }, { role: 'user', content: usrMain }] }),
+            response: JSON.stringify({ choices: [{ message: { content: 'done' } }], usage: { prompt_tokens: 1200, completion_tokens: 80, prompt_cache_hit_tokens: 900 } }),
+            status: 200,
+            timestamp: Date.now()
+        });
+        await host.runAfterRequest('응답 본문 완료', 'model');
+        await waitPromise;
+        assert.strictEqual(slowEntry.usageFound, true, 'main request usage patched after afterRequest notification');
+        assert.strictEqual(MCD.snapshot().latest.usageFound, true, 'MainCacheDiagnostics updated');
+        assert.strictEqual(FLU.getState().matched, beforeMatches + 1, 'matched counter incremented');
+        assert.strictEqual(FLU.getState().missed, beforeMisses, 'missed counter stayed unchanged');
+
+        // Also test full RequestPipeline beforeRequest -> afterRequest flow
+        MCD.reset();
+        const pipeReq = [
+            { role: 'system', content: 'SYS_PIPE_168_LONG_ENOUGH_SYSTEM_PROMPT_FOR_NEEDLE_MATCHING' },
+            { role: 'user', content: 'USR_PIPE_168_LONG_ENOUGH_USER_PROMPT_FOR_NEEDLE_MATCHING', memo: 'p168-u1' }
+        ];
+        const outReq = await host.runBeforeRequest(pipeReq, 'model');
+        const outSys = outReq.find(m => m?.role === 'system')?.content || '';
+        const outUsr = [...outReq].reverse().find(m => m?.role === 'user')?.content || '';
+        host.fetchLogs.push({
+            url: 'https://api.example/v1/chat/completions',
+            body: JSON.stringify({ model: 'deepseek-v4.1-flash', messages: [{ role: 'system', content: outSys }, { role: 'user', content: outUsr }] }),
+            response: JSON.stringify({ usage: { prompt_tokens: 2000, completion_tokens: 50, prompt_cache_hit_tokens: 1500 } }),
+            status: 200,
+            timestamp: Date.now()
+        });
+        await host.runAfterRequest('파이프라인 응답', 'model');
+        await waitFor(() => MCD.snapshot().latest?.usageFound === true, 5000, 'RequestPipeline main usage patched');
+        assert.ok(Math.abs(MCD.snapshot().latest.hitRate - 0.75) < 1e-9, `expected 75% hitRate, got ${MCD.snapshot().latest.hitRate}`);
+        await FLU.setEnabled(false);
+
+        // 3) Relinked LibraLink extension does not duplicate "확장 연결됨" log
+        host.install(WORLD);
+        await waitFor(() => linkedIds(host).includes('libra.world.core'), 5000, 'world core linked');
+        await tick(30);
+        const worldConnectLogs = () => L.Activity.exportWorkLogData().logs.filter(l => String(l.label || '').includes('확장 연결됨: LIBRA World Core'));
+        assert.strictEqual(worldConnectLogs().length, 1, `expected single connect log after initial+factory relink, got ${worldConnectLogs().length}`);
+
+        // Explicit unregister + re-register logs a fresh connect entry
+        await kernelOf(host).unregister('libra.world.core', 'test-relink');
+        host.install(WORLD);
+        await waitFor(() => linkedIds(host).includes('libra.world.core'), 5000, 'world core re-linked after unregister');
+        await tick(30);
+        assert.strictEqual(worldConnectLogs().length, 2, 'fresh connect after unregister emits connect log');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('169. MaruProviderBridge (Method A IPC): handshake, aux-start/ack/end without touching prompt, and zero-overhead when MARU absent', async () => {
+        // 1) Core header allows IPC with maru-provider-hub
+        const h = parseHeader(coreSource);
+        assert.ok(h.allowedIPC.includes('maru-provider-hub'), 'core //@allowed-ipc includes maru-provider-hub');
+
+        // 2) Without MARU installed: linked stays false and risuai_aux calls finish immediately with zero errors
+        const soloHost = configuredHost();
+        const LSolo = await bootCore(soloHost);
+        await LSolo.Config.update({ llm: { provider: 'risuai_aux', risuMode: 'otherAx' } });
+        assert.strictEqual(LSolo._internal.MaruProviderBridge.getState().linked, false, 'not linked when MARU absent');
+        const soloRes = await LSolo.AI.call('SOLO_SYS', 'SOLO_USR', { task: 'memoryL0', maxTokens: 2000 });
+        assert.strictEqual(soloRes.content, 'OK_AUX_MODEL');
+        assert.strictEqual(soloHost.errors.length, 0, JSON.stringify(soloHost.errors.slice(0, 3)));
+
+        // 3) With MARU plugin installed on the same host: handshake, aux-start -> aux-ack before runLLMModel, clean prompt, and aux-end
+        const host = configuredHost();
+        const maruMockScript = `//@name maru-provider-hub
+//@display-name MARU Mock
+//@api 3.0
+//@version 0.3.1
+//@allowed-ipc libra_world_manager
+(async () => {
+  const events = [];
+  globalThis.__maruEvents = events;
+  await risuai.addPluginChannelListener('maru-libra-bridge', (msg, meta) => {
+    events.push({ sender: meta?.sender || '', msg });
+    if (msg?.type === 'libra-hello' && !msg.ack) {
+      void risuai.postPluginChannelMessage('libra_world_manager', 'maru-libra-bridge', {
+        p: 'maru-libra-bridge', v: 1, type: 'maru-hello', version: '0.3.1', ack: true
+      });
+    } else if (msg?.type === 'aux-start' && msg.id) {
+      void risuai.postPluginChannelMessage('libra_world_manager', 'maru-libra-bridge', {
+        p: 'maru-libra-bridge', v: 1, type: 'aux-ack', id: msg.id
+      });
+    }
+  });
+  void risuai.postPluginChannelMessage('libra_world_manager', 'maru-libra-bridge', {
+    p: 'maru-libra-bridge', v: 1, type: 'maru-hello', version: '0.3.1'
+  });
+})();`;
+        host.load(maruMockScript, { quiet: true });
+        const L = await bootCore(host);
+        await L.Config.update({ llm: { provider: 'risuai_aux', risuMode: 'otherAx' } });
+        await waitFor(() => L._internal.MaruProviderBridge.getState().linked === true, 3000, 'MaruProviderBridge linked');
+        assert.strictEqual(L._internal.MaruProviderBridge.getState().maruVersion, '0.3.1');
+
+        const events = () => host.sandboxOf('maru-provider-hub').__maruEvents;
+        let sawAuxStartBeforeRunLlm = false;
+        host.runLlmResponder = async (payload) => {
+            const evts = events();
+            sawAuxStartBeforeRunLlm = evts.some(e => e.msg?.type === 'aux-start' && e.msg?.task === 'memoryL0' && e.msg?.mode === 'otherAx');
+            // Prompt sent to runLLMModel must remain completely clean (no injected bridge markers)
+            assert.strictEqual(payload.messages[0].content, 'SYS_169_CLEAN_SYSTEM_PROMPT');
+            assert.strictEqual(payload.messages[1].content, 'USR_169_CLEAN_USER_CONTENT');
+            return { type: 'success', result: 'MARU_CLEAN_OK' };
+        };
+
+        const callRes = await L.AI.call('SYS_169_CLEAN_SYSTEM_PROMPT', 'USR_169_CLEAN_USER_CONTENT', {
+            task: 'memoryL0',
+            debugLabel: 'DB-Sync L0',
+            maxTokens: 2000
+        });
+        assert.strictEqual(callRes.content, 'MARU_CLEAN_OK');
+        assert.strictEqual(sawAuxStartBeforeRunLlm, true, 'aux-start was delivered and acked before runLLMModel ran');
+
+        await waitFor(() => events().some(e => e.msg?.type === 'aux-end'), 2000, 'aux-end delivered after call completion');
+        const startEvt = events().find(e => e.msg?.type === 'aux-start').msg;
+        const endEvt = events().find(e => e.msg?.type === 'aux-end').msg;
+        assert.strictEqual(startEvt.id, endEvt.id, 'aux-end matches aux-start id');
+        assert.strictEqual(startEvt.label, 'DB-Sync L0');
+        assert.strictEqual(startEvt.maxTokens, 2000);
+        assert.ok(startEvt.sysKey.includes('SYS_169_CLEAN_SYSTEM_PROMPT') && startEvt.userKey.includes('USR_169_CLEAN_USER_CONTENT'));
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
     const failed = results.filter(r => !r.ok);

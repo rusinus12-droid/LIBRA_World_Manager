@@ -1860,7 +1860,8 @@
       { key: 'personaName', type: 'string', defaultValue: '', label: '주인공(페르소나) 이름', description: '비워 두면 RisuAI 현재 페르소나를 자동 감지합니다. 인물 화면의 [★ 주인공 지정]으로도 바로 설정할 수 있습니다.', section: '일반' },
       { key: 'ignoreNames', type: 'string', defaultValue: '', label: '추적하지 않을 이름', description: '쉼표로 구분합니다. 여기 적은 이름은 목록과 프롬프트에서 제외됩니다.', section: '일반' },
       { key: 'trackVoice', type: 'boolean', defaultValue: true, label: '대사로 말투 추적', section: '일반' },
-      { key: 'enableAssetThumbnails', type: 'boolean', defaultValue: true, label: '인물 아이콘에 에셋 썸네일 표시', description: '캐릭터·활성 모듈의 에셋을 인물별로 분류해 아이콘 썸네일로 표시합니다. 썸네일을 클릭해 직접 바꿀 수 있습니다.', section: '일반' },
+      { key: 'enableAssetThumbnails', type: 'boolean', defaultValue: true, label: '인물 아이콘에 에셋 썸네일 표시', description: '캐릭터와 활성화된 모듈의 에셋을 인물별로 분류해 아이콘 썸네일로 표시합니다. 비활성 모듈은 인물 화면에서 수동으로 켤 수 있습니다.', section: '일반' },
+      { key: 'extraAssetModules', type: 'string', defaultValue: '', label: '비활성 모듈 에셋 수동 포함 (선택)', description: '활성화된 모듈의 에셋은 자동 인식합니다. 비활성화된 모듈의 에셋도 추가로 쓰려면 모듈 이름·네임스페이스·ID를 쉼표로 적거나, 인물 화면 [에셋 · 복장]에서 수동으로 켤 수 있습니다.', section: '일반' },
       { key: 'facetRotation', type: 'boolean', defaultValue: true, label: '인물 입체성 · 능동성 큐', description: '핵심 동기(왜)는 고정하고 표현(어떻게)만 바뀌도록, 장면에 있는 인물마다 이번 턴에 앞세울 동기 한 가지와 스스로 움직일 안건을 프롬프트에 넣습니다.', section: '일반' },
       { key: 'autoGenerateCards', type: 'boolean', defaultValue: true, label: '인물 카드 자동 생성 · 동기화', description: '관찰된 체질·주기·관계·친밀 신호와 로어에서 카드를 자동 생성하고, 정규 인물 정보와 충돌하지 않도록 동기화합니다.', section: '일반' },
       { key: 'promptInjection', type: 'boolean', defaultValue: true, label: '프롬프트에 인물 상태 주입', section: '프롬프트' },
@@ -2219,6 +2220,18 @@
     'Return JSON only, no prose and no markdown, using this schema:',
     '{"entities":[{"name":"exact character name","gender":"female|male|","coreMind":"one-line enduring core motivation","range":"context→behavior; context→behavior; context→behavior","agenda":"self-driven next move, independent of the user persona","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state in latest turns","persona":"current tactical stance AND where composure is starting to crack/shift (never prescribe repeating a flat deadpan pose)","innerTension":"live contradiction between two competing impulses or where composure/mask cracks","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"in-character intimate initiative pattern grounded in lore/personality","goals":["active current goal"],"continuityLocks":["stable fact that must not drift"],"voice":"baseline speech range across moods (avoid locking into monotone deadpan)"}]}',
     'Leave a field as an empty string or empty array when the evidence is silent. Keep each string under 160 characters.'
+  ].join('\n');
+  const LORE_SYNTHESIS_SYSTEM = [
+    'You are LIBRA Entity Core, synthesizing a character\'s Canonical Lorebook Reference with their Current Tracked Story State.',
+    'Goal: produce a unified, playable character profile that preserves the character\'s canonical lorebook baseline (core personality, speech style, enduring drives, canon facts, appearance/outfit) while accurately reflecting how the character has evolved, reacted, or shifted in the current story.',
+    'Synthesis Rules:',
+    '1. Enduring identity (coreMind, selfNarrative, desire, fear, wound, mask, bond, fixation, voice, range, libidoImpulse, gender, canonical continuityLocks): ground firmly in the Lorebook Reference unless major story arc events irreversibly transformed them.',
+    '2. Current phase & live state (psyche, persona, innerTension, agenda, goals, in-story continuityLocks): reflect the Current Tracked State, recent turns, location/mood/body/intimacy/relation gauges, and active conflicts. NEVER reset the character back to Turn 0 when story relationships or circumstances have progressed.',
+    '3. Resolve contradictions explicitly: if the lorebook says "cold stranger" but current story state has "high trust / affection +65", preserve the canonical guarded temperament spectrum in range/mask while updating psyche/persona/innerTension/bond to match the earned intimacy, and note this in reconciledDeltas.',
+    '4. Never erase canonical personality nuance, never invent facts unsupported by either source, and never write actions/decisions for the user persona.',
+    'Return JSON only, no prose and no markdown, using this exact schema:',
+    '{"name":"exact character name","gender":"female|male|","coreMind":"one-line enduring core motivation","range":"context->behavior; context->behavior; context->behavior","agenda":"self-driven next move grounded in both lore & current state","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state aligned with story","persona":"current outward stance blending canon demeanor and current relationship","innerTension":"live contradiction between canon instinct and current story pull","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"","goals":["active current goal"],"continuityLocks":["canon fact or current story lock"],"voice":"speech signature grounded in lore & dialogue samples","defaultOutfit":{"name":"","description":"canonical everyday outfit from lore if described, else empty"},"synthesisSummary":"1-2 concise Korean sentences explaining how lorebook canon and current story state were unified","reconciledDeltas":["specific adjustment made between canon lore and current state (0-4 items)"]}',
+    'Keep each field concise (under 180 chars) in natural Korean (or matching story language).'
   ].join('\n');
 
 
@@ -9488,7 +9501,7 @@
       })
       : [];
     const sitOutfitLine = sitSummaryItems.length
-      ? `Situational Outfits (Preconditions): ${sitSummaryItems.join('; ')}`
+      ? `Situational Outfits (Preconditions): ${sitSummaryItems.join('; ')} (시각 참고용 레퍼런스 — 장면 흐름·부분 탈의·환복에 따라 자율 조정)`
       : '';
     const lines = [
       `Name: ${e.name}`,
@@ -9731,10 +9744,13 @@
         const o = resolvedOutfit.outfit;
         const cond = [o.places.length ? `장소: ${o.places.join(', ')}` : '', o.situations.length ? `상황: ${o.situations.join(', ')}` : ''].filter(Boolean).join(' · ');
         const wearNote = hasRemovedWear ? ' · 주의: 현재 벗은 부위는 유지' : '';
-        outfitRefLine = `Outfit Reference [SCENE MATCH · ${compactText(o.name, 40)}]: ${compactText(o.description, 200)} (전제 조건: ${cond || '장면 일치'}${wearNote} — 현재 장소·상황에 맞춰 이 복장으로 묘사할 것)`;
+        const autonomyNote = isIntimateOrNudeOutfit(o)
+          ? '시각 참고용 레퍼런스이며 절대 강제 아님 — 정사·친밀 상황에서도 부분 탈의·반쯤 벗겨진 옷·착의 유지 등 실제 장면 흐름에 맞게 모델이 자율적으로 묘사'
+          : '시각 참고용 레퍼런스이며 절대 강제 아님 — 갈아입기 전후·부분 탈의 등 실제 장면 흐름에 맞게 모델이 자율적으로 조정';
+        outfitRefLine = `Outfit Reference [SCENE MATCH · ${compactText(o.name, 40)}]: ${compactText(o.description, 200)} (전제 조건: ${cond || '장면 일치'}${wearNote} · ${autonomyNote})`;
       } else if (resolvedOutfit.kind === 'default' && !opts?.inArchive) {
         const o = resolvedOutfit.outfit;
-        outfitRefLine = `Outfit Reference [기본 복장]: ${o.name ? `${compactText(o.name, 40)} — ` : ''}${compactText(o.description, 180)}`;
+        outfitRefLine = `Outfit Reference [기본 복장]: ${o.name ? `${compactText(o.name, 40)} — ` : ''}${compactText(o.description, 180)} (시각 참고용 레퍼런스 — 장면 전개·환복·탈의에 따라 자유롭게 변형 가능)`;
       }
     }
     const bgBody = readerGaugeOf(state, 'body', e.name);
@@ -9935,10 +9951,10 @@
       if (pr.kind === 'situational') {
         const o = pr.outfit;
         const cond = formatOutfitPreconditions(o);
-        lines.push(`Outfit Reference [${compactText(o.name, 36)}]: ${compactText(o.description, 180)}${cond ? ` (전제 조건: ${cond})` : ''}`);
+        lines.push(`Outfit Reference [${compactText(o.name, 36)}]: ${compactText(o.description, 180)}${cond ? ` (전제 조건: ${cond})` : ''} (시각 참고용 레퍼런스 — 장면 흐름에 따라 유연 적용)`);
       } else if (pr.kind === 'default') {
         const o = pr.outfit;
-        lines.push(`Default Outfit [${compactText(o.name, 36)}]: ${compactText(o.description, 180)}`);
+        lines.push(`Default Outfit [${compactText(o.name, 36)}]: ${compactText(o.description, 180)} (시각 참고용 레퍼런스 — 장면 흐름에 따라 유연 적용)`);
       }
     }
     if (!lines.length) return '';
@@ -10084,8 +10100,8 @@
           facts.push(makeFact({
             key: `entity:outfit:${e.key}`,
             category: 'entity',
-            priority: 73,
-            text: `${e.name} 현재 상황 복장(${compactText(o.name, 30)}): ${compactText(o.description, 120)}${cond ? ` [전제 조건: ${cond}]` : ''}`
+            priority: 62,
+            text: `${e.name} 상황 복장 참고(${compactText(o.name, 30)}): ${compactText(o.description, 120)}${cond ? ` [전제 조건: ${cond}]` : ''} (참고용 레퍼런스, 부분 탈의·장면 흐름에 따라 자율 변형 가능)`
           }));
         }
       }
@@ -10399,7 +10415,7 @@
   const PERSONA_LABEL = '주인공';
   const PIN_TEXT_FIELDS = Object.freeze(['coreMind', 'psyche', 'selfNarrative', 'persona', 'voice', ...BRANCH_ORDER]);
   const STATE_TEXT_FIELDS = Object.freeze(['location', 'mood', 'health']);
-  const DEFAULT_EDITS = () => ({ version: 1, seq: 0, personaName: '', personaCleared: false, pins: {}, relations: {}, aliases: {}, wardrobe: {}, timeline: [] });
+  const DEFAULT_EDITS = () => ({ version: 1, seq: 0, personaName: '', personaCleared: false, pins: {}, relations: {}, aliases: {}, dismissedAssetAliases: [], assetModules: [], wardrobe: {}, timeline: [] });
   const ASSET_IMAGE_EXT_RE = /^(?:png|jpe?g|webp|gif|avif)$/iu;
   const ASSET_IMAGE_SUFFIX_RE = /\.(?:png|jpe?g|webp|gif|avif|bmp|tiff?)$/iu;
   const normalizeAssetRef = (raw, defaults = {}) => {
@@ -10500,6 +10516,8 @@
       pins: { ...obj(src.pins) },
       relations: { ...obj(src.relations) },
       aliases: { ...obj(src.aliases) },
+      dismissedAssetAliases: uniqueTexts(ensureArray(src.dismissedAssetAliases).map(x => entityKey(x)).filter(Boolean), 64),
+      assetModules: uniqueTexts(ensureArray(src.assetModules).map(x => compactText(x, 120)), 64),
       wardrobe: normalizeWardrobeMap(src.wardrobe),
       timeline: ensureArray(src.timeline).filter(e => e && typeof e === 'object' && e.kind && e.key).slice(-LIMITS.timeline)
     };
@@ -10602,7 +10620,8 @@
     { id: 'onsen', label: '온천 · 전통복', tags: ['yukata', 'kimono', 'hanbok', 'bathrobe', 'towel', 'onsen', '유카타', '기모노', '한복', '목욕가운', '배스로브', '타월'], places: ['온천', '노천탕', '료칸', '욕실', '축제장'], situations: ['온천욕', '목욕', '입욕', '축제', '불꽃놀이'] },
     { id: 'winter', label: '외투 · 겨울복', tags: ['coat', 'winter', 'parka', 'trench', 'scarf', 'muffler', 'sweater', '코트', '패딩', '겨울복', '목도리', '스웨터'], places: ['야외', '거리', '눈길', '겨울 거리'], situations: ['외출', '겨울', '추운 날씨', '산책'] },
     { id: 'combat', label: '전투복 · 임무복', tags: ['armor', 'battle', 'combat', 'tactical', 'military', 'knight', '전투복', '갑옷', '전술복', '군복'], places: ['전장', '던전', '필드', '훈련장'], situations: ['전투', '탐험', '임무', '작전'] },
-    { id: 'casual', label: '사복 · 외출복', tags: ['casual', 'date', 'street', 'hoodie', 'jeans', 'cardigan', '사복', '외출복', '데이트복', '평상복'], places: ['거리', '카페', '쇼핑몰', '공원', '시내'], situations: ['외출', '데이트', '쇼핑', '산책', '일상'] }
+    { id: 'casual', label: '사복 · 외출복', tags: ['casual', 'date', 'street', 'hoodie', 'jeans', 'cardigan', '사복', '외출복', '데이트복', '평상복'], places: ['거리', '카페', '쇼핑몰', '공원', '시내'], situations: ['외출', '데이트', '쇼핑', '산책', '일상'] },
+    { id: 'intimate', label: '정사 · 탈의/속옷', tags: ['nude', 'naked', 'topless', 'bottomless', 'undressed', 'underwear', 'lingerie', 'bra', 'panties', 'sex', 'nsfw', 'intimate', '누드', '나체', '알몸', '전라', '탈의', '반탈의', '속옷', '란제리', '정사', '성관계'], places: ['침실', '욕실', '호텔', '모텔', '사적인 공간'], situations: ['성관계', '정사', '친밀한 스킨십', '애무', '탈의', '샤워·목욕 직후'] }
   ]);
   const ASSET_OUTFIT_TAG_LOOKUP = (() => {
     const m = new Map();
@@ -10624,7 +10643,8 @@
     { id: 'sportswear', label: '🏃 체육관·운동복', name: '운동복', places: ['체육관', '운동장', '헬스장', '공원'], situations: ['운동', '체육', '훈련', '조깅'] },
     { id: 'formal', label: '🥂 파티·정장/드레스', name: '정장 · 드레스', places: ['파티장', '연회장', '레스토랑'], situations: ['파티', '연회', '기념일', '만찬'] },
     { id: 'onsen', label: '♨️ 온천·유카타', name: '온천 · 유카타', places: ['온천', '노천탕', '료칸', '축제장'], situations: ['온천욕', '목욕', '축제'] },
-    { id: 'apron', label: '🍳 주방·앞치마', name: '앞치마 · 작업복', places: ['주방', '부엌', '카페'], situations: ['요리', '서빙', '청소'] }
+    { id: 'apron', label: '🍳 주방·앞치마', name: '앞치마 · 작업복', places: ['주방', '부엌', '카페'], situations: ['요리', '서빙', '청소'] },
+    { id: 'intimate', label: '🌹 정사·탈의/속옷', name: '탈의 · 친밀 상태', places: ['침실', '욕실', '호텔', '모텔'], situations: ['성관계', '정사', '친밀한 스킨십', '탈의', '샤워·목욕 직후'] }
   ]);
   const OUTFIT_CONTEXT_SYNONYMS = Object.freeze([
     ['수영장', '풀장', '해변', '바닷가', '바다', '워터파크', '수영', '물놀이', '바캉스', '해수욕', 'swimsuit', 'pool', 'beach', 'swim', 'waterpark', 'bikini'],
@@ -10636,7 +10656,8 @@
     ['온천', '노천탕', '료칸', '목욕탕', '목욕', '입욕', '유카타', 'onsen', 'hot spring', 'bath', 'ryokan', 'yukata'],
     ['전장', '던전', '전투', '싸움', '임무', '작전', '토벌', 'battle', 'combat', 'dungeon', 'mission'],
     ['데이트', '외출', '쇼핑몰', '놀이공원', '산책', 'date', 'outing', 'shopping', 'walk'],
-    ['카페', '찻집', '커피숍', 'cafe', 'coffee shop']
+    ['카페', '찻집', '커피숍', 'cafe', 'coffee shop'],
+    ['성관계', '정사', '섹스', '애무', '스킨십', '친밀', '교합', '탈의', '반탈의', '알몸', '나체', '누드', '전라', '속옷', '란제리', '샤워', '목욕', 'intimate', 'intimacy', 'sex', 'intercourse', 'lovemaking', 'foreplay', 'undress', 'nude', 'naked', 'lingerie']
   ]);
 
   const analyzeAssetFilename = (assetName = '', identityTokenLen = 0) => {
@@ -10776,30 +10797,35 @@
     const byEntity = new Map();
     const assetOwner = new Map();
     const identityLenByAsset = new Map();
-    ensureArray(entities).forEach(e => { if (e?.key) byEntity.set(e.key, []); });
+    const prefixesByEntity = new Map();
+    ensureArray(entities).forEach((e) => {
+      if (!e?.key) return;
+      byEntity.set(e.key, []);
+      prefixesByEntity.set(e.key, new Set());
+    });
 
     const scoreCandidate = (assetTokens, assetCompact, spec, stage) => {
       if (stage === 1) {
         if (!isTokenPrefixMatch(assetTokens, spec.tokens)) return null;
-        return { score: spec.tokens.length * 10000 + spec.compact.length * 10 + spec.weightBoost, idLen: spec.tokens.length };
+        return { score: spec.tokens.length * 10000 + spec.compact.length * 10 + spec.weightBoost, idLen: spec.tokens.length, prefix: spec.raw };
       }
       // Stage 2: contiguous slice anywhere in tokens, or compact prefix of first token (e.g. dabin01)
       if (spec.compact.length < 2) return null;
       const n = spec.tokens.length;
       for (let i = 0; i <= assetTokens.length - n; i += 1) {
         if (spec.tokens.every((t, j) => assetTokens[i + j] === t)) {
-          return { score: n * 4000 + spec.compact.length * 10 + spec.weightBoost - i * 100, idLen: i === 0 ? n : 0 };
+          return { score: n * 4000 + spec.compact.length * 10 + spec.weightBoost - i * 100, idLen: i === 0 ? n : 0, prefix: spec.raw };
         }
       }
       const first = assetTokens[0] || '';
       if (n === 1 && first.length > spec.compact.length && first.startsWith(spec.compact)) {
         const rest = first.slice(spec.compact.length);
         if (/^\d+$/.test(rest) || (/[a-z]/.test(spec.compact) !== /[a-z]/.test(rest))) {
-          return { score: 3000 + spec.compact.length * 10 + spec.weightBoost, idLen: 1 };
+          return { score: 3000 + spec.compact.length * 10 + spec.weightBoost, idLen: 1, prefix: spec.raw };
         }
       }
       if (n === 1 && assetCompact.startsWith(spec.compact) && spec.compact.length >= 3) {
-        return { score: 2500 + spec.compact.length * 10 + spec.weightBoost, idLen: 1 };
+        return { score: 2500 + spec.compact.length * 10 + spec.weightBoost, idLen: 1, prefix: spec.raw };
       }
       return null;
     };
@@ -10819,9 +10845,9 @@
             if (!hit) continue;
             if (hit.score > bestScore) {
               bestScore = hit.score;
-              winners = [{ ekey, idLen: hit.idLen }];
+              winners = [{ ekey, idLen: hit.idLen, prefix: hit.prefix }];
             } else if (hit.score === bestScore && !winners.some(w => w.ekey === ekey)) {
-              winners.push({ ekey, idLen: hit.idLen });
+              winners.push({ ekey, idLen: hit.idLen, prefix: hit.prefix });
             }
           }
         }
@@ -10835,6 +10861,7 @@
         byEntity.get(winner.ekey).push(asset);
         assetOwner.set(asset.key, winner.ekey);
         identityLenByAsset.set(asset.key, winner.idLen);
+        if (winner.prefix) prefixesByEntity.get(winner.ekey)?.add(winner.prefix);
       }
     }
 
@@ -10851,7 +10878,342 @@
         }
       }
     }
-    return { byEntity, assetOwner, identityLenByAsset, allAssets: ensureArray(assets) };
+    const prefixOut = new Map([...prefixesByEntity.entries()].map(([k, s]) => [k, uniqueTexts([...s], 8)]));
+    return { byEntity, assetOwner, identityLenByAsset, prefixesByEntity: prefixOut, allAssets: ensureArray(assets) };
+  };
+
+  const isSafeAssetPrefixAlias = (raw, entity, allEntities = []) => {
+    const clean = compactText(raw, 40);
+    const ak = entityKey(clean);
+    if (!clean || clean.length < 2 || /^\d+$/.test(clean) || !ak || !entity?.key || ak === entity.key) return false;
+    if (DEFAULT_IGNORED.includes(ak) || UNNAMED_EXTRA_RE.test(clean) || isOffSceneQualifiedCast(clean)) return false;
+    const low = clean.toLowerCase();
+    if (
+      LORE_ALIAS_STOPWORDS.has(low) ||
+      ASSET_EXCLUDE_TOKENS.has(low) ||
+      ASSET_CAUTION_TOKENS.has(low) ||
+      ASSET_MARKER_RANK.has(low) ||
+      ASSET_EMOTION_RANK.has(low) ||
+      ASSET_OUTFIT_TAG_LOOKUP.has(low)
+    ) return false;
+    if (ensureArray(allEntities).some(o => o && o.key !== entity.key && o.key === ak)) return false;
+    return true;
+  };
+  const inferLeadingPrefixFromAsset = (asset) => {
+    const toks = assetTokensOf(asset?.name || asset?.key || '');
+    if (toks.length < 2) return '';
+    const lead = toks[0];
+    if (!lead || lead.length < 2 || /^\d+$/.test(lead)) return '';
+    if (
+      LORE_ALIAS_STOPWORDS.has(lead) ||
+      ASSET_EXCLUDE_TOKENS.has(lead) ||
+      ASSET_CAUTION_TOKENS.has(lead) ||
+      ASSET_MARKER_RANK.has(lead) ||
+      ASSET_EMOTION_RANK.has(lead) ||
+      ASSET_OUTFIT_TAG_LOOKUP.has(lead)
+    ) return '';
+    return lead;
+  };
+  const collectMissingAssetPrefixAliases = (effState, edits, prefixesByEntity = null, persona = null, { ignoreDismissed = false } = {}) => {
+    const ents = Object.values(effState?.entities || {});
+    if (!ents.length) return [];
+    const dismissed = ignoreDismissed
+      ? new Set()
+      : new Set(ensureArray(edits?.dismissedAssetAliases).map(entityKey).filter(Boolean));
+    const prefMap = prefixesByEntity instanceof Map
+      ? prefixesByEntity
+      : new Map(Object.entries(prefixesByEntity && typeof prefixesByEntity === 'object' ? prefixesByEntity : {}));
+    const missing = [];
+    const seenPk = new Set();
+    for (const ent of ents) {
+      if (!ent?.key) continue;
+      const candPrefixes = uniqueTexts([
+        ...ensureArray(prefMap.get(ent.key)),
+        ...ensureArray(wardrobeEntryOf(edits, ent.key, persona).assetPrefixes)
+      ], 16);
+      for (const rawPref of candPrefixes) {
+        const prefix = compactText(rawPref, 40);
+        const pk = entityKey(prefix);
+        if (!pk || seenPk.has(pk) || dismissed.has(pk)) continue;
+        if (!isSafeAssetPrefixAlias(prefix, ent, ents)) continue;
+        const existingAlias = edits?.aliases?.[pk];
+        if (existingAlias && entityKey(typeof existingAlias === 'string' ? existingAlias : existingAlias.targetKey) !== ent.key) continue;
+        const alreadyInEnt = ensureArray(ent.aliases).some(a => entityKey(a) === pk);
+        if (!existingAlias || !alreadyInEnt) {
+          seenPk.add(pk);
+          missing.push({ ekey: ent.key, entName: ent.name, prefix, pk, persona: isPersonaKey(ent.key, persona) });
+        }
+      }
+    }
+    return missing;
+  };
+  const applyAssetPrefixAliases = (rawState, edits, prefixesByEntity = null, persona = null, { undismiss = false } = {}) => {
+    if (!edits || typeof edits !== 'object') return { changed: false, added: [] };
+    if (undismiss && prefixesByEntity) {
+      const supplied = prefixesByEntity instanceof Map ? [...prefixesByEntity.values()].flat() : Object.values(prefixesByEntity || {}).flat();
+      const suppliedKeys = new Set(ensureArray(supplied).map(x => entityKey(compactText(x, 40))).filter(Boolean));
+      if (suppliedKeys.size) {
+        edits.dismissedAssetAliases = ensureArray(edits.dismissedAssetAliases).filter(x => !suppliedKeys.has(entityKey(x)));
+      }
+    }
+    const eff = effectiveState(rawState, edits);
+    const items = collectMissingAssetPrefixAliases(eff, edits, prefixesByEntity, persona);
+    if (!items.length) return { changed: false, added: [] };
+    if (!edits.aliases || typeof edits.aliases !== 'object') edits.aliases = {};
+    for (const item of items) {
+      if (!edits.aliases[item.pk]) {
+        edits.aliases[item.pk] = {
+          targetKey: item.ekey,
+          sourceName: item.prefix,
+          targetName: item.entName,
+          persona: item.persona,
+          autoAsset: true,
+          mergedAt: now()
+        };
+      }
+      const rawEnt = rawState?.entities?.[item.ekey];
+      if (rawEnt) {
+        rawEnt.aliases = uniqueTexts([...ensureArray(rawEnt.aliases), item.prefix], 12);
+      }
+    }
+    return { changed: true, added: items };
+  };
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // Lorebook Auto-Classification & State-Aware Synthesis Helpers
+  // ══════════════════════════════════════════════════════════════════════════
+  const LORE_SOURCE_LABELS = Object.freeze({
+    character: '캐릭터 카드',
+    global: '글로벌 로어북',
+    local: '로컬 로어북',
+    module: '모듈 로어북',
+    persona: '페르소나'
+  });
+  const matchLoreBoundaryTerm = (hayNorm = '', term = '') => {
+    const hay = String(hayNorm || '').normalize('NFKC').toLowerCase();
+    const t = textOf(term).normalize('NFKC').toLowerCase();
+    if (!hay || !t || t.length < 2 || LORE_ALIAS_STOPWORDS.has(t)) return false;
+    if (/^[a-z0-9\s_-]+$/.test(t)) {
+      return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(t)}(?:$|[^a-z0-9])`, 'i').test(hay);
+    }
+    if (/[가-힣]/.test(t)) {
+      return new RegExp(`(?:^|[^가-힣])${escapeRegExp(t)}(?:$|[^가-힣]|(?:이|가|은|는|을|를|의|에|에서|으로|로|과|와|도|만|부터|까지|랑|이랑|에게|한테|씨|님|양|군)(?=$|[^가-힣]))`).test(hay);
+    }
+    return hay.includes(t);
+  };
+  const countLoreTermMentions = (hayNorm = '', term = '', cap = 4) => {
+    const hay = String(hayNorm || '').normalize('NFKC').toLowerCase();
+    const t = textOf(term).normalize('NFKC').toLowerCase();
+    if (!hay || !t || t.length < 2 || LORE_ALIAS_STOPWORDS.has(t)) return 0;
+    let rx;
+    if (/^[a-z0-9\s_-]+$/.test(t)) {
+      rx = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(t)}(?:$|[^a-z0-9])`, 'gi');
+    } else if (/[가-힣]/.test(t)) {
+      rx = new RegExp(`(?:^|[^가-힣])${escapeRegExp(t)}(?:$|[^가-힣]|(?:이|가|은|는|을|를|의|에|에서|으로|로|과|와|도|만|부터|까지|랑|이랑|에게|한테|씨|님|양|군)(?=$|[^가-힣]))`, 'g');
+    } else {
+      return hay.includes(t) ? 1 : 0;
+    }
+    let count = 0;
+    while (rx.exec(hay) && count < cap) count += 1;
+    return count;
+  };
+  const classifyLoreEntriesForEntities = (loreEntries = [], entities = [], edits = null, persona = null, charName = '') => {
+    const list = ensureArray(entities).filter(e => e && e.key);
+    const byEntity = new Map();
+    list.forEach(e => byEntity.set(e.key, []));
+    const seenEntry = new Set();
+    const uniqueEntries = [];
+    for (const raw of ensureArray(loreEntries)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const content = textOf(raw.content || '');
+      if (!content) continue;
+      const key = textOf(raw.key || '');
+      const secondkey = textOf(raw.secondkey || '');
+      const comment = textOf(raw.comment || '');
+      const source = textOf(raw.source || (raw.isPersona ? 'persona' : 'global'));
+      const sig = `${source}|${comment}|${key}|${content.slice(0, 80)}`;
+      if (seenEntry.has(sig)) continue;
+      seenEntry.add(sig);
+      const id = textOf(raw.id || '') || `lore_${(fnv1a32(sig) >>> 0).toString(36)}`;
+      uniqueEntries.push({ ...raw, id, key, secondkey, comment, content, source });
+    }
+    const cleanCardKey = entityKey(charName);
+    const termSpecsByEntity = new Map();
+    for (const e of list) {
+      const w = wardrobeEntryOf(edits, e.key, persona);
+      const exactTerms = uniqueTexts([
+        e.name,
+        ...ensureArray(e.aliases),
+        ...ensureArray(w.assetPrefixes)
+      ], 24).filter(t => t.length >= 2 && !LORE_ALIAS_STOPWORDS.has(t.toLowerCase()));
+      const softTerms = uniqueTexts([
+        /^[가-힣]{3}$/.test(textOf(e.name)) ? textOf(e.name).slice(1) : '',
+        ...romanizeKoreanName(e.name)
+      ], 16).filter(t => t.length >= 2 && !LORE_ALIAS_STOPWORDS.has(t.toLowerCase()) && !exactTerms.some(ex => ex.toLowerCase() === t.toLowerCase()));
+      termSpecsByEntity.set(e.key, {
+        exactTerms,
+        softTerms,
+        isPersonaEnt: isPersonaKey(e.key, persona),
+        isHostCharCard: Boolean(cleanCardKey && (e.key === cleanCardKey || ensureArray(e.aliases).some(a => entityKey(a) === cleanCardKey)))
+      });
+    }
+    for (const entry of uniqueEntries) {
+      const keyTokens = entry.key.split(/[,;\n|/]+/).map(t => textOf(t).toLowerCase()).filter(Boolean);
+      const secondTokens = entry.secondkey.split(/[,;\n|/]+/).map(t => textOf(t).toLowerCase()).filter(Boolean);
+      const commentNorm = entry.comment.normalize('NFKC').toLowerCase();
+      const contentHead = entry.content.slice(0, 80);
+      const scores = [];
+      for (const e of list) {
+        const spec = termSpecsByEntity.get(e.key);
+        if (!spec) continue;
+        if (entry.isPersona && !spec.isPersonaEnt) continue;
+        let score = 0;
+        const matchedBy = [];
+        if (entry.isPersona && spec.isPersonaEnt) {
+          score += 90;
+          matchedBy.push('페르소나 카드');
+        }
+        if (entry.source === 'character' && entry.comment !== '시나리오' && spec.isHostCharCard) {
+          score += 70;
+          matchedBy.push('캐릭터 카드');
+        }
+        const allTerms = [
+          ...spec.exactTerms.map(t => ({ term: t, mult: 1 })),
+          ...spec.softTerms.map(t => ({ term: t, mult: 0.75 }))
+        ];
+        let bestComment = 0;
+        let bestKey = 0;
+        let bestSecond = 0;
+        let bestBody = 0;
+        let bestHead = 0;
+        for (const { term, mult } of allTerms) {
+          const low = term.normalize('NFKC').toLowerCase();
+          if (commentNorm && matchLoreBoundaryTerm(commentNorm, term)) {
+            const pts = Math.round(60 * mult);
+            if (pts > bestComment) { bestComment = pts; }
+          }
+          if (keyTokens.some(kt => kt === low || matchLoreBoundaryTerm(kt, term))) {
+            const pts = Math.round(55 * mult);
+            if (pts > bestKey) { bestKey = pts; }
+          }
+          if (secondTokens.some(st => st === low || matchLoreBoundaryTerm(st, term))) {
+            const pts = Math.round(25 * mult);
+            if (pts > bestSecond) { bestSecond = pts; }
+          }
+          const bodyHits = countLoreTermMentions(entry.content, term, 4);
+          if (bodyHits > 0) {
+            const pts = Math.round(bodyHits * 8 * mult);
+            if (pts > bestBody) { bestBody = pts; }
+            if (matchLoreBoundaryTerm(contentHead, term)) {
+              const hPts = Math.round(15 * mult);
+              if (hPts > bestHead) { bestHead = hPts; }
+            }
+          }
+        }
+        if (bestComment) { score += bestComment; matchedBy.push('제목'); }
+        if (bestKey) { score += bestKey; matchedBy.push('키워드'); }
+        if (bestSecond) { score += bestSecond; matchedBy.push('보조키'); }
+        if (bestBody) { score += bestBody; matchedBy.push('본문'); }
+        if (bestHead) { score += bestHead; }
+        if (entry.comment === '시나리오' && score > 0) score -= 25;
+        if (score >= 30) scores.push({ ekey: e.key, score, matchedBy: uniqueTexts(matchedBy, 4) });
+      }
+      if (!scores.length) continue;
+      scores.sort((a, b) => b.score - a.score);
+      const top = scores[0];
+      const second = scores[1];
+      const title = compactText(entry.comment || entry.key.split(/[,;\n|/]+/)[0] || '로어 항목', 60);
+      if (top.score >= 40 && (!second || top.score >= second.score * 1.35 || (top.score - second.score) >= 25)) {
+        byEntity.get(top.ekey)?.push({
+          id: entry.id,
+          title,
+          source: entry.source,
+          role: 'primary',
+          score: top.score,
+          matchedBy: top.matchedBy,
+          entry
+        });
+      } else if (top.score >= 45) {
+        for (const s of scores) {
+          if (s.score < 45) continue;
+          byEntity.get(s.ekey)?.push({
+            id: entry.id,
+            title,
+            source: entry.source,
+            role: 'shared',
+            score: s.score,
+            matchedBy: s.matchedBy,
+            entry
+          });
+        }
+      }
+    }
+    for (const [ekey, hits] of byEntity.entries()) {
+      hits.sort((a, b) => ((a.role === 'primary' ? 0 : 1) - (b.role === 'primary' ? 0 : 1)) || (b.score - a.score) || (a.title.length - b.title.length));
+      byEntity.set(ekey, hits);
+    }
+    return { byEntity, totalEntries: uniqueEntries.length };
+  };
+  const buildLoreSynthesisFallback = (e, effState, loreHits = [], cards = null, persona = null) => {
+    const prev = e?.profile && typeof e.profile === 'object' ? e.profile : {};
+    const primaryHits = loreHits.filter(h => h.role === 'primary');
+    const sourceHits = primaryHits.length ? primaryHits : loreHits;
+    const rawTexts = sourceHits.map(h => textOf(h.entry?.content || '')).filter(Boolean);
+    const sentences = rawTexts.flatMap(t => String(t).split(/[\n.!?。]+/).map(textOf).filter(s => s.length >= 6));
+    const coreSeed = compactText(sentences[0] || '', 170);
+    const selfSeed = compactText(sentences[1] || '', 170);
+    const branchSeeds = {};
+    BRANCH_ORDER.forEach((b) => {
+      const hitSent = sentences.find(s => BRANCH_REGISTRY[b].some(kw => s.toLowerCase().includes(kw)));
+      branchSeeds[b] = textOf(prev[b] || '') || textOf(latestOf(e?.branches?.[b])?.text || '') || compactText(hitSent || '', 160);
+    });
+    const combinedLoreText = rawTexts.join('\n');
+    const inferredGender = normalizeGender(e?.gender || prev.gender || inferEntityGender(e, '', cards, combinedLoreText, false, { isPersona: isPersonaKey(e?.key, persona) }));
+    const livePsyche = textOf(prev.psyche || '') || (e?.mood ? `현재 기분·상태: ${compactText(e.mood, 120)}` : '');
+    const liveGoals = uniqueTexts([
+      ...ensureArray(e?.goals).slice().reverse().map(g => compactText(g?.text || g, 140)),
+      ...ensureArray(prev.goals)
+    ], 4);
+    const canonLocks = uniqueTexts([
+      ...sentences.filter(s => /(?:비밀|금기|약속|계약|가족|소속|직업|특징|버릇|말투|좋아|싫어|트라우마|상처|능력)/.test(s)).slice(0, 2).map(s => compactText(s, 130)),
+      ...ensureArray(prev.continuityLocks),
+      ...ensureArray(e?.locks)
+    ], LIMITS.locks);
+    const rels = relationsFrom(effState, e, 2).map(r => `${r.to}(${r.dimension})`);
+    const deltas = [];
+    if (e?.location || e?.mood) deltas.push(`현재 상태 반영 (${[e.location && `위치:${e.location}`, e.mood && `기분:${e.mood}`].filter(Boolean).join(', ')})`);
+    if (rels.length) deltas.push(`현재 관계 반영 (${rels.join(', ')})`);
+    const loreTitles = uniqueTexts(loreHits.map(h => h.title), 8);
+    const summary = `AI 연결 없이 로어북 ${loreHits.length}건(${loreTitles.slice(0, 3).join(', ')})의 핵심 설정과 현재 상태·관계를 규칙 기반으로 결합했습니다.`;
+    const turnIdx = Number(effState?.meta?.lastTurnIdx || e?.lastSeen || 0);
+    const profile = {
+      turnIdx,
+      at: now(),
+      source: 'lore-synthesis-fallback',
+      coreMind: textOf(prev.coreMind || '') || coreSeed,
+      selfNarrative: textOf(prev.selfNarrative || '') || selfSeed,
+      psyche: livePsyche,
+      persona: textOf(prev.persona || ''),
+      innerTension: textOf(prev.innerTension || ''),
+      range: textOf(prev.range || ''),
+      agenda: textOf(prev.agenda || '') || (liveGoals[0] || ''),
+      voice: textOf(prev.voice || '') || (Number(e?.voice?.count || 0) >= 2 ? voiceSummaryOf(e) : ''),
+      libidoImpulse: textOf(prev.libidoImpulse || ''),
+      ...branchSeeds,
+      gender: inferredGender,
+      goals: liveGoals,
+      continuityLocks: canonLocks,
+      loreSynthesis: {
+        at: now(),
+        turnIdx,
+        loreCount: loreHits.length,
+        loreTitles,
+        summary,
+        reconciledDeltas: uniqueTexts(deltas, 4),
+        mode: 'rule'
+      }
+    };
+    return { profile, summary, reconciledDeltas: profile.loreSynthesis.reconciledDeltas, defaultOutfit: null };
   };
 
   const wardrobeKeyCandidates = (key, persona = null) => {
@@ -10905,6 +11267,13 @@
     terms.forEach(t => out.delete(textOf(t).normalize('NFKC').toLowerCase()));
     return [...out];
   };
+  const INTIMATE_OUTFIT_RE = /(?:누드|나체|전라|알몸|맨몸|착의\s*없음|완전\s*탈의|반탈의|탈의|속옷|란제리|브래지어|팬티|정사|성관계|친밀한\s*스킨십|nude|naked|topless|bottomless|lingerie|underwear|undress|nsfw)/i;
+  const SCENE_INTIMATE_SIGNAL_RE = /(?:성관계|정사|섹스|애무|삽입|옷을\s*벗|벗겼|벗겨|탈의|반탈의|알몸|나체|누드|샤워|목욕|욕조|스킨십|관계(?:를\s*맺|를\s*가졌|를\s*갖)|sex|intercourse|lovemaking|foreplay|undress|naked|nude|shower|bath)/i;
+  const isIntimateOrNudeOutfit = (o) => {
+    if (!o || typeof o !== 'object') return false;
+    const hay = [o.name, o.description, o.assetName, ...ensureArray(o.situations)].filter(Boolean).join(' ');
+    return INTIMATE_OUTFIT_RE.test(hay);
+  };
   const resolveSceneOutfitForEntity = (e, wardrobeEntry, state = null, userText = '') => {
     const w = normalizeWardrobeEntry(wardrobeEntry);
     const activeSit = w.situationalOutfits.filter(o => o.enabled !== false && o.description);
@@ -10913,29 +11282,49 @@
     const ctxParts = [e?.mood, ...ensureArray(e?.goals).slice(-2).map(g => g?.text || g), state?.reader?.lastTime].filter(Boolean);
     const asleep = Boolean(readerGaugeOf(state, 'sleep', e?.name || '')?.asleep);
     if (asleep) ctxParts.push('취침 수면 잠');
+    const ig = readerGaugeOf(state, 'intimacy', e?.name || '');
+    const projIg = ig ? projectIntimacyForTurn(ig, userText, normalizeGender(ig.gender || e?.gender || '')) : null;
+    const removedWear = activeRemovedWardrobeOf(e, state);
+    const igActive = Boolean(projIg && (Number(projIg.excitement || 0) >= 25 || projIg.position || projIg.climaxPending || projIg.ejaculationPending));
+    const textIntimate = SCENE_INTIMATE_SIGNAL_RE.test(uNorm);
+    if (igActive) ctxParts.push('성관계 정사 친밀 스킨십');
+    if (removedWear.length > 0) ctxParts.push('탈의 반탈의');
     const ctxNorm = ctxParts.join(' ').normalize('NFKC').toLowerCase();
 
     let best = null;
     activeSit.forEach((outfit, idx) => {
-      let score = 0;
+      let placeScore = 0;
+      let sitScore = 0;
       const matchedBy = [];
       for (const pl of outfit.places) {
-        if (matchOutfitTerm(uNorm, pl)) { score += 42; matchedBy.push(`입력 장소:${pl}`); }
-        if (matchOutfitTerm(locNorm, pl)) { score += 32; matchedBy.push(`현재 위치:${pl}`); }
-        if (matchOutfitTerm(ctxNorm, pl)) { score += 14; matchedBy.push(`맥락:${pl}`); }
+        if (matchOutfitTerm(uNorm, pl)) { placeScore += 42; matchedBy.push(`입력 장소:${pl}`); }
+        if (matchOutfitTerm(locNorm, pl)) { placeScore += 32; matchedBy.push(`현재 위치:${pl}`); }
+        if (matchOutfitTerm(ctxNorm, pl)) { placeScore += 14; matchedBy.push(`맥락:${pl}`); }
       }
       for (const sit of outfit.situations) {
-        if (matchOutfitTerm(uNorm, sit)) { score += 38; matchedBy.push(`입력 상황:${sit}`); }
-        if (matchOutfitTerm(locNorm, sit)) { score += 20; matchedBy.push(`위치 맥락:${sit}`); }
-        if (matchOutfitTerm(ctxNorm, sit)) { score += 16; matchedBy.push(`현재 상황:${sit}`); }
+        if (matchOutfitTerm(uNorm, sit)) { sitScore += 38; matchedBy.push(`입력 상황:${sit}`); }
+        if (matchOutfitTerm(locNorm, sit)) { sitScore += 20; matchedBy.push(`위치 맥락:${sit}`); }
+        if (matchOutfitTerm(ctxNorm, sit)) { sitScore += 16; matchedBy.push(`현재 상황:${sit}`); }
       }
-      if (score === 0) {
-        const syns = expandOutfitSynonyms([...outfit.places, ...outfit.situations]);
-        for (const s of syns) {
-          if (matchOutfitTerm(uNorm, s)) { score += 22; matchedBy.push(`유사 맥락:${s}`); break; }
-          if (matchOutfitTerm(locNorm, s)) { score += 20; matchedBy.push(`위치 유사:${s}`); break; }
+      if (isIntimateOrNudeOutfit(outfit) && (igActive || textIntimate)) {
+        sitScore += 30;
+        matchedBy.push(igActive ? '친밀·정사 게이지' : '친밀·정사 상황');
+      }
+      if (placeScore + sitScore === 0) {
+        const sitSyns = expandOutfitSynonyms(outfit.situations);
+        for (const s of sitSyns) {
+          if (matchOutfitTerm(uNorm, s)) { sitScore += 22; matchedBy.push(`유사 상황:${s}`); break; }
+          if (matchOutfitTerm(locNorm, s)) { sitScore += 20; matchedBy.push(`위치 유사 상황:${s}`); break; }
+        }
+        const placeSyns = expandOutfitSynonyms(outfit.places);
+        for (const s of placeSyns) {
+          if (matchOutfitTerm(uNorm, s)) { placeScore += 22; matchedBy.push(`유사 장소:${s}`); break; }
+          if (matchOutfitTerm(locNorm, s)) { placeScore += 20; matchedBy.push(`위치 유사:${s}`); break; }
         }
       }
+      // False-positive guard: nude/intimate outfits must not trigger from place alone (e.g. sitting on a sofa or chatting in a bedroom).
+      if (isIntimateOrNudeOutfit(outfit) && sitScore === 0) return;
+      const score = placeScore + sitScore;
       if (score >= 20) {
         if (!best || score > best.score || (score === best.score && (outfit.priority > best.outfit.priority || (outfit.priority === best.outfit.priority && idx < best.idx)))) {
           best = { kind: 'situational', outfit, score, matchedBy: uniqueTexts(matchedBy, 4), idx };
@@ -11393,6 +11782,13 @@
       const srcEnt = st.entities[srcKey];
       const dstEnt = st.entities[dstKey];
       if (srcEnt && dstEnt) mergeEntityIntoPrimary(st, dstEnt, srcEnt, { intoPersona: Boolean(entry && typeof entry === 'object' && entry.persona) });
+      else if (dstEnt) {
+        const srcName = textOf(entry?.sourceName || rawSrc);
+        const srcNameKey = entityKey(srcName);
+        if (srcName && srcNameKey && srcNameKey !== dstEnt.key && !ensureArray(dstEnt.aliases).some(a => entityKey(a) === srcNameKey)) {
+          dstEnt.aliases = uniqueTexts([...ensureArray(dstEnt.aliases), srcName], 12);
+        }
+      }
     });
     Object.entries(ed.pins || {}).forEach(([key, pin]) => {
       if (!pin || typeof pin !== 'object') return;
@@ -11790,6 +12186,11 @@
 .ec-preset-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
 .ec-preset-chip{appearance:none;border:1px solid #2a3142;background:#141923;color:#c9cfdb;border-radius:999px;padding:3px 9px;font:inherit;font-size:11px;cursor:pointer}
 .ec-preset-chip:hover{border-color:var(--ext-accent);color:#fff}
+.ec-mod-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px;padding:8px 10px;border-radius:9px;border:1px solid #1e2432;background:#0e121a}
+.ec-mod-chip{appearance:none;border:1px solid #2a3142;background:#141923;color:#9aa2b3;border-radius:999px;padding:3px 9px;font:inherit;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.ec-mod-chip:hover{border-color:var(--ext-accent);color:#fff}
+.ec-mod-chip.is-auto{cursor:default;border-color:rgba(74,222,128,.35);background:rgba(74,222,128,.08);color:#86efac}
+.ec-mod-chip.is-active{border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.12);color:#7dd3fc}
 .ec-dot{flex:none;width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.16)}
 .ec-sep{height:1px;background:#1b202a;margin:6px 4px 8px}
 .ec-main{min-width:0;min-height:0;overflow:auto;padding:18px 20px 28px}
@@ -12230,42 +12631,49 @@
             ].map(textOf), 8);
             if (pChunks.length) {
               dbBindEntries = {
+                id: `lore_persona_${(fnv1a32(`${pName}|${pChunks.join('|').slice(0, 80)}`) >>> 0).toString(36)}`,
                 key: pName,
+                secondkey: '',
                 comment: `${pName || '주인공'} 페르소나 카드`,
                 content: pChunks.join('\n'),
                 charName: pName,
+                source: 'persona',
                 isPersona: true,
                 alwaysActive: false
               };
             }
           }
         }
-        sig = `${scopeId}|${ci}|${textOf(ch?.name || '')}|${pName}:${pChunks.join('|').length}`;
+        sig = `${scopeId}|${ci}|${textOf(ch?.name || '')}|${pName}:${pChunks.join('|').length}|${ensureArray(ch?.globalLore).length}:${ensureArray(ch?.lorebook).length}:${ensureArray(chatObj?.localLore).length}`;
         if (loreCache.at > 0 && loreCache.scopeId === scopeId && loreCache.sig === sig && (now() - loreCache.at) < 15000) {
           return loreCache.entries;
         }
         if (dbBindEntries) entries.push(dbBindEntries);
         if (ch) {
           const charName = textOf(ch.name || '');
-          const pushRaw = (list) => {
+          const pushRaw = (list, source = 'global') => {
             for (const item of ensureArray(list)) {
               const content = textOf(item?.content || '');
               if (!content) continue;
-              entries.push({ key: textOf(item?.key || ''), comment: textOf(item?.comment || ''), content, charName, alwaysActive: Boolean(item?.alwaysActive) });
+              const key = textOf(item?.key || '');
+              const secondkey = textOf(item?.secondkey || '');
+              const comment = textOf(item?.comment || '');
+              const id = `lore_${(fnv1a32(`${source}|${comment}|${key}|${content.slice(0, 80)}`) >>> 0).toString(36)}`;
+              entries.push({ id, key, secondkey, comment, content, charName, source, alwaysActive: Boolean(item?.alwaysActive) });
             }
           };
-          if (ch.description) entries.push({ key: charName, comment: `${charName} 설정`, content: textOf(ch.description), charName, alwaysActive: false });
-          if (ch.personality) entries.push({ key: charName, comment: `${charName} 성격`, content: textOf(ch.personality), charName, alwaysActive: false });
-          if (ch.scenario) entries.push({ key: charName, comment: '시나리오', content: textOf(ch.scenario), charName, alwaysActive: false });
-          pushRaw(ch.globalLore);
-          pushRaw(ch.lorebook);
-          pushRaw(chatObj?.localLore);
+          if (ch.description) entries.push({ id: `lore_${(fnv1a32(`character|${charName} 설정|${textOf(ch.description).slice(0, 80)}`) >>> 0).toString(36)}`, key: charName, secondkey: '', comment: `${charName} 설정`, content: textOf(ch.description), charName, source: 'character', alwaysActive: false });
+          if (ch.personality) entries.push({ id: `lore_${(fnv1a32(`character|${charName} 성격|${textOf(ch.personality).slice(0, 80)}`) >>> 0).toString(36)}`, key: charName, secondkey: '', comment: `${charName} 성격`, content: textOf(ch.personality), charName, source: 'character', alwaysActive: false });
+          if (ch.scenario) entries.push({ id: `lore_${(fnv1a32(`character|시나리오|${textOf(ch.scenario).slice(0, 80)}`) >>> 0).toString(36)}`, key: charName, secondkey: '', comment: '시나리오', content: textOf(ch.scenario), charName, source: 'character', alwaysActive: false });
+          pushRaw(ch.globalLore, 'global');
+          pushRaw(ch.lorebook, 'global');
+          pushRaw(chatObj?.localLore, 'local');
         }
       } catch (_) {}
       loreCache.at = now();
       loreCache.scopeId = scopeId;
       loreCache.sig = sig;
-      loreCache.entries = entries.slice(0, 64);
+      loreCache.entries = entries.slice(0, 128);
       return loreCache.entries;
     };
 
@@ -12435,11 +12843,13 @@
       await Promise.all(Array.from({ length: Math.min(concurrency, missing.length) }, worker));
       return out;
     };
-    const loadAssetCatalog = async (scopeId = '', { force = false } = {}) => {
-      const empty = { charName: '', assets: [], personaAsset: null, moduleLore: [] };
+    const loadAssetCatalog = async (scopeId = '', { force = false, edits = null, cfg = null } = {}) => {
+      const empty = { charName: '', assets: [], personaAsset: null, moduleLore: [], modules: [] };
       try {
         const api = getHostApi();
         if (!api) return empty;
+        const curEdits = edits || (scopeId ? await loadEdits(scopeId) : DEFAULT_EDITS());
+        const curCfg = cfg || settings();
         const ci = typeof api.getCurrentCharacterIndex === 'function' ? await api.getCurrentCharacterIndex().catch(() => 0) : 0;
         const ch = typeof api.getCharacterFromIndex === 'function'
           ? await api.getCharacterFromIndex(ci).catch(() => null)
@@ -12447,11 +12857,24 @@
         const chi = typeof api.getCurrentChatIndex === 'function' ? await api.getCurrentChatIndex().catch(() => Number(ch?.chatPage || 0)) : Number(ch?.chatPage || 0);
         const chatObj = ch ? (typeof api.getChatFromIndex === 'function' ? await api.getChatFromIndex(ci, chi).catch(() => null) : ch.chats?.[chi]) : null;
         const db = typeof api.getDatabase === 'function'
-          ? await api.getDatabase(['modules', 'enabledModules', 'personas', 'selectedPersona']).catch(() => null)
+          ? await api.getDatabase(['modules', 'enabledModules', 'moduleIntergration', 'moduleIntegration', 'personas', 'selectedPersona']).catch(() => null)
           : null;
+        const activeModIds = new Set(uniqueTexts([
+          ...ensureArray(db?.enabledModules),
+          ...String(db?.moduleIntergration ?? db?.moduleIntegration ?? '').split(',').map(textOf),
+          ...ensureArray(ch?.attachedModuleIds),
+          ...ensureArray(ch?.modules),
+          ...String(ch?.moduleIntergration ?? ch?.moduleIntegration ?? '').split(',').map(textOf),
+          ...ensureArray(chatObj?.modules)
+        ], 128));
+        const manualModSet = new Set(
+          uniqueTexts([...ensureArray(curEdits?.assetModules), ...listOf(curCfg?.extraAssetModules || '')], 128)
+            .map(x => textOf(x).toLowerCase())
+            .filter(Boolean)
+        );
         const addCount = ensureArray(ch?.additionalAssets).length;
         const emoCount = ensureArray(ch?.emotionImages).length;
-        const modSig = ensureArray(db?.enabledModules).join(',') + '|' + ensureArray(ch?.modules).join(',');
+        const modSig = `${[...activeModIds].sort().join(',')}|${[...manualModSet].sort().join(',')}|${ensureArray(db?.modules).length}`;
         const sig = `${scopeId}|${ci}|${textOf(ch?.name || '')}|${addCount}|${emoCount}|${modSig}`;
         if (!force && assetCatalogCache.data && assetCatalogCache.scopeId === scopeId && assetCatalogCache.sig === sig && (now() - assetCatalogCache.at) < 15000) {
           return assetCatalogCache.data;
@@ -12470,26 +12893,48 @@
           if (ch.image) pushAsset({ name: textOf(ch.name || 'portrait'), key: ch.image, sourceType: 'character-portrait' }, { sourceType: 'character-portrait' });
         }
         const moduleLore = [];
+        const modulesList = [];
         if (db && Array.isArray(db.modules)) {
-          const activeModIds = new Set(uniqueTexts([
-            ...ensureArray(db.enabledModules),
-            ...ensureArray(ch?.attachedModuleIds),
-            ...ensureArray(ch?.modules),
-            ...String(ch?.moduleIntergration ?? ch?.moduleIntegration ?? '').split(',').map(textOf),
-            ...ensureArray(chatObj?.modules)
-          ], 64));
           for (const mod of db.modules) {
             if (!mod || typeof mod !== 'object') continue;
-            const modKeys = [mod.id, mod.namespace, mod.name].map(textOf).filter(Boolean);
-            if (activeModIds.size && !modKeys.some(k => activeModIds.has(k))) continue;
             const mId = textOf(mod.id || mod.namespace || mod.name || 'module');
-            const mName = textOf(mod.name || mod.namespace || mId);
+            const mNs = textOf(mod.namespace || '');
+            const mName = textOf(mod.name || mNs || mId);
+            const activeKeys = [mod.id, mod.namespace].map(textOf).filter(Boolean);
+            const isActive = activeKeys.some(k => activeModIds.has(k));
+            const manualKeys = [mod.id, mod.namespace, mod.name].map(x => textOf(x).toLowerCase()).filter(Boolean);
+            const isManualOn = manualModSet.size > 0 && manualKeys.some(k => manualModSet.has(k));
+            const validAssets = ensureArray(mod.assets)
+              .map(a => normalizeAssetRef(a, { sourceType: 'module', moduleId: mId, moduleName: mName }))
+              .filter(Boolean);
+            if (validAssets.length > 0 || isManualOn) {
+              modulesList.push({
+                id: mId,
+                namespace: mNs,
+                name: mName,
+                assetCount: validAssets.length,
+                active: isActive,
+                manualOn: isManualOn,
+                included: isActive || isManualOn
+              });
+            }
+            if (!(isActive || isManualOn)) continue;
             ensureArray(mod.assets).forEach(a => pushAsset(a, { sourceType: 'module', moduleId: mId, moduleName: mName }));
             ensureArray(mod.lorebook).forEach((lb) => {
               if (!lb || typeof lb !== 'object' || !textOf(lb.content)) return;
-              moduleLore.push({ key: textOf(lb.key || ''), secondkey: textOf(lb.secondkey || ''), comment: textOf(lb.comment || ''), content: textOf(lb.content), charName: mName });
+              const lKey = textOf(lb.key || '');
+              const lComment = textOf(lb.comment || '');
+              const lContent = textOf(lb.content);
+              const lId = `lore_${(fnv1a32(`module|${mId}|${lComment}|${lKey}|${lContent.slice(0, 80)}`) >>> 0).toString(36)}`;
+              moduleLore.push({ id: lId, key: lKey, secondkey: textOf(lb.secondkey || ''), comment: lComment, content: lContent, charName: mName, source: 'module' });
             });
           }
+          modulesList.sort((a, b) => {
+            const ao = a.active ? 0 : (a.manualOn ? 1 : 2);
+            const bo = b.active ? 0 : (b.manualOn ? 1 : 2);
+            if (ao !== bo) return ao - bo;
+            return a.name.localeCompare(b.name, 'ko');
+          });
         }
         let personaAsset = null;
         if (db && Array.isArray(db.personas)) {
@@ -12507,7 +12952,7 @@
             }, { sourceType: 'risu-persona' });
           }
         }
-        const result = { charName: textOf(ch?.name || ''), assets, personaAsset, moduleLore };
+        const result = { charName: textOf(ch?.name || ''), assets, personaAsset, moduleLore, modules: modulesList };
         assetCatalogCache.at = now();
         assetCatalogCache.scopeId = scopeId;
         assetCatalogCache.sig = sig;
@@ -12561,6 +13006,8 @@
         `에셋 파일명: ${asset?.name || asset?.key || '(없음)'}`,
         spec ? `파일명 단서: ${spec.label}` : '',
         relatedLore ? `로어 참고:\n${relatedLore}` : '',
+        mode === 'situational' ? 'situations에는 이 복장/상태가 실제로 나타나는 구체적인 서사 상황을 적으세요. 누드·반탈의·속옷·란제리 등 노출/친밀 상태라면 완곡한 일상 대화 대신 성관계, 정사, 친밀한 스킨십, 탈의, 샤워·목욕 직후 같은 직접적 상황을 반드시 포함하고, places에는 거실 소파 같은 일상 공용 공간은 피하세요.' : '',
+        '이 복장 정보는 절대 강제가 아닌 시각 참고 레퍼런스입니다.',
         `다음 JSON 형식으로만 답하세요:\n${buildJsonShape}`
       ].filter(Boolean).join('\n');
 
@@ -12617,6 +13064,12 @@
       const oName = compactText(parsed.name || spec?.label || (mode === 'default' ? '기본 복장' : '상황별 복장'), 60);
       const oDesc = compactText(parsed.description || parsed.outfit || '', 400);
       if (!oDesc) return fallbackOutfit(fallbackReason || '복장 설명 없음');
+      const parsedPlaces = uniqueTexts([...ensureArray(parsed.places), ...(!ensureArray(parsed.places).length && spec?.places ? spec.places : [])], 12);
+      const baseSituations = uniqueTexts([...ensureArray(parsed.situations), ...(!ensureArray(parsed.situations).length && spec?.situations ? spec.situations : [])], 12);
+      const isIntimate = isIntimateOrNudeOutfit({ name: oName, description: oDesc, assetName: asset?.name || asset?.key || '', situations: baseSituations });
+      const outSituations = (mode === 'situational' && isIntimate)
+        ? uniqueTexts([...baseSituations, '성관계', '정사', '친밀한 스킨십'], 12)
+        : baseSituations;
       return {
         ok: true,
         source: (visionImg && !fallbackReason) ? 'vision' : 'filename',
@@ -12624,8 +13077,8 @@
         outfit: {
           name: oName,
           description: oDesc,
-          places: uniqueTexts([...ensureArray(parsed.places), ...(!ensureArray(parsed.places).length && spec?.places ? spec.places : [])], 12),
-          situations: uniqueTexts([...ensureArray(parsed.situations), ...(!ensureArray(parsed.situations).length && spec?.situations ? spec.situations : [])], 12),
+          places: parsedPlaces,
+          situations: outSituations,
           assetKey: asset?.key || '',
           assetName: asset?.name || ''
         }
@@ -12675,15 +13128,19 @@
         if (valid.length) grounded.set(k, uniqueTexts(valid, 8));
       }
       if (!grounded.size) return { ok: true, updated: 0 };
-      await mutateEdits(scopeId, (_st, ed) => {
+      await mutateEdits(scopeId, async (st, ed) => {
         if (!ed.wardrobe || typeof ed.wardrobe !== 'object') ed.wardrobe = {};
         for (const [k, prefs] of grounded.entries()) {
           const cur = normalizeWardrobeEntry(ed.wardrobe[k]);
           ed.wardrobe[k] = { ...cur, assetPrefixes: uniqueTexts([...cur.assetPrefixes, ...prefs], 16) };
         }
+        applyAssetPrefixAliases(st, ed, grounded, await personaFor(scopeId, st, ed), { undismiss: true });
       });
       return { ok: true, updated: grounded.size };
     };
+    const syncAssetPrefixAliases = async (scopeId, prefixesByEntity, persona = null, opts = {}) => (
+      mutateEdits(scopeId, (state, edits) => applyAssetPrefixAliases(state, edits, prefixesByEntity, persona, opts))
+    );
 
     // Paginate forward across arbitrarily large sessions (>400 turns) so early turns are never dropped on rebuild.
     const fetchAllTurns = (scopeId, pageSize = 200, maxPages = 25) => LibraLink.utils.async.fetchAllTurns(sdk.memory, scopeId, { pageSize, maxPages });
@@ -12869,6 +13326,173 @@
           : (mergedParsed.truncated ? `프로필 분석: 응답이 중간에 끊겨 ${applied}명만 반영했습니다` : '');
         return { ok: true, applied, truncated: Boolean(mergedParsed.truncated), chunks: chunks.length, entities: targets.map(e => e.name), rotated: rotation.map(e => e.name) };
       });
+    };
+
+    const synthesizeEntityWithLore = async (scopeId, keyOrName, opts = {}) => {
+      if (stopped) return { ok: false, reason: 'stopped' };
+      const [{ st: eff, edits, persona }, cards, loreEntries, catalog, rawTurns, rawEpisodes] = await Promise.all([
+        viewOf(scopeId),
+        loadCards(scopeId),
+        loadLoreIndex(scopeId),
+        loadAssetCatalog(scopeId),
+        sdk.memory.getTurns({ scopeId, limit: 40 }).catch(() => []),
+        sdk.memory.getEpisodes({ scopeId, limit: 24 }).catch(() => [])
+      ]);
+      const targetKey = resolveExistingEntityKey(eff, keyOrName, edits) || entityKey(keyOrName);
+      const e = eff.entities?.[targetKey] || null;
+      if (!e) return { ok: false, reason: 'not_found' };
+      if (isPersonaKey(e.key, persona)) return { ok: false, reason: 'persona_readonly' };
+      const allLore = [...ensureArray(loreEntries), ...ensureArray(catalog?.moduleLore)];
+      const ents = sortedEntities(eff);
+      const classified = classifyLoreEntriesForEntities(allLore, ents, edits, persona, catalog?.charName || '');
+      const loreHits = classified.byEntity.get(e.key) || [];
+      if (!loreHits.length) return { ok: false, reason: 'no_lore', loreCount: 0, name: e.name };
+
+      const loreChunks = [];
+      let loreBudget = 4200;
+      for (const h of loreHits) {
+        const header = `[${h.title} | ${h.role === 'primary' ? '핵심' : '공유'} | ${LORE_SOURCE_LABELS[h.source] || h.source}]`;
+        const body = compactText(h.entry?.content || '', 900);
+        const piece = `${header}\n${body}`;
+        if (loreChunks.length && loreBudget - piece.length < 0) break;
+        loreChunks.push(piece);
+        loreBudget -= piece.length;
+      }
+      const turns = ensureArray(rawTurns).map(turnViewOf);
+      const episodes = ensureArray(rawEpisodes);
+      const ignored = ignoredSetOf(settings());
+      const relWithPersona = persona ? relationGauge(eff, edits, e.key, PERSONA_KEY, ignored, persona) : null;
+      const bodyRow = readerGaugeOf(eff, 'body', e.name);
+      const sleepRow = readerGaugeOf(eff, 'sleep', e.name);
+      const igRow = readerGaugeOf(eff, 'intimacy', e.name);
+      const w = wardrobeEntryOf(edits, e.key, persona);
+      const userPins = Object.keys(edits?.pins?.[e.key]?.fields || {});
+      const stateLines = [
+        `Target: ${e.name}${ensureArray(e.aliases).length ? ` (aliases: ${e.aliases.join(', ')})` : ''}`,
+        `Gender: ${normalizeGender(e.gender || e.profile?.gender || '') || 'unknown'}`,
+        `Current State: ${[e.location && `location=${e.location}`, e.mood && `mood=${e.mood}`, e.health && `condition=${e.health}`].filter(Boolean).join('; ') || 'none'}`,
+        relWithPersona ? `Relation to Persona: score=${relWithPersona.score}, trust=${relWithPersona.trust ?? '?'}, tension=${relWithPersona.tension ?? '?'}, stage=${relWithPersona.stage || 'none'}` : '',
+        (bodyRow || sleepRow || igRow) ? `Live Gauges: ${[bodyRow && `conditionScore=${bodyRow.behavior?.conditionScore ?? '?'}`, sleepRow?.asleep && `asleep=${sleepRow.tier}`, igRow && `libido=${igRow.libido}, excitement=${igRow.excitement}`].filter(Boolean).join('; ')}` : '',
+        w.defaultOutfit ? `Existing Default Outfit: ${w.defaultOutfit.name} — ${w.defaultOutfit.description}` : '',
+        userPins.length ? `User-pinned fields (will stay pinned by user overlay): ${userPins.join(', ')}` : '',
+        evidenceOf(eff, e, turns, episodes)
+      ].filter(Boolean).join('\n');
+
+      const userPrompt = [
+        `Target Character: ${e.name}`,
+        `=== LOREBOOK REFERENCE (${loreHits.length} matched entries) ===\n${loreChunks.join('\n\n')}`,
+        `=== CURRENT TRACKED STATE ===\n${stateLines}`,
+        `Current Turn: ${eff.meta?.lastTurnIdx || 0}`
+      ].join('\n\n');
+
+      let parsed = null;
+      let mode = 'ai';
+      let llmRes = null;
+      try {
+        llmRes = await sdk.llm.call(LORE_SYNTHESIS_SYSTEM, userPrompt, {
+          maxTokens: 2200,
+          stripThinkingTags: true,
+          label: 'entity-core:lore-synthesis',
+          domain: 'entityCore',
+          title: `${e.name} 로어북·상태 합성`
+        });
+      } catch (err) {
+        const msg = String(err?.message || err || '');
+        if (stopped || /WORK_CANCELLED|AbortError|취소|cancel|timeout|timed out|LINK_STOPPED/i.test(msg)) {
+          return { ok: false, reason: 'cancelled' };
+        }
+      }
+      if (stopped) return { ok: false, reason: 'cancelled' };
+      if (llmRes && !llmRes.skipped) {
+        const rawText = typeof llmRes === 'string' ? llmRes : String(llmRes?.content ?? llmRes?.text ?? '');
+        parsed = rawText.trim() ? (parseSalvageJson(rawText) || parseLooseJson(rawText)) : null;
+        if (parsed && Array.isArray(parsed.entities) && parsed.entities[0]) parsed = parsed.entities[0];
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        if (opts.requireAi === true) {
+          return { ok: false, reason: llmRes?.reason || 'ai_unavailable' };
+        }
+        mode = 'rule';
+      }
+
+      const turnIdx = Number(eff.meta?.lastTurnIdx || e.lastSeen || 0);
+      const loreTitles = uniqueTexts(loreHits.map(h => h.title), 8);
+      let synthesizedProfile = null;
+      let defaultOutfitSpec = null;
+
+      if (mode === 'rule') {
+        const fb = buildLoreSynthesisFallback(e, eff, loreHits, cards, persona);
+        synthesizedProfile = fb.profile;
+      } else {
+        const prev = e.profile && typeof e.profile === 'object' ? e.profile : {};
+        synthesizedProfile = { turnIdx, at: now(), source: 'lore-synthesis' };
+        PROFILE_FIELDS.forEach((f) => {
+          const v = compactText(parsed?.[f] || '', 180);
+          synthesizedProfile[f] = v || compactText(prev[f] || '', 180);
+        });
+        const g = normalizeGender(parsed?.gender || '') || normalizeGender(e.gender || prev.gender || '');
+        if (g) synthesizedProfile.gender = g;
+        synthesizedProfile.goals = uniqueTexts([
+          ...ensureArray(parsed?.goals).map(x => compactText(x, 140)),
+          ...(!ensureArray(parsed?.goals).length ? ensureArray(prev.goals) : [])
+        ], 4);
+        synthesizedProfile.continuityLocks = uniqueTexts([
+          ...ensureArray(parsed?.continuityLocks).map(x => compactText(x, 140)),
+          ...ensureArray(e.locks)
+        ], LIMITS.locks);
+        const deltas = uniqueTexts(ensureArray(parsed?.reconciledDeltas).map(x => compactText(x, 140)), 4);
+        const summary = compactText(parsed?.synthesisSummary || `로어북 ${loreHits.length}건과 현재 상태(T${turnIdx})를 통합 합성했습니다.`, 240);
+        synthesizedProfile.loreSynthesis = {
+          at: now(),
+          turnIdx,
+          loreCount: loreHits.length,
+          loreTitles,
+          summary,
+          reconciledDeltas: deltas,
+          mode: 'ai'
+        };
+        if (parsed?.defaultOutfit && typeof parsed.defaultOutfit === 'object' && textOf(parsed.defaultOutfit.description || '')) {
+          defaultOutfitSpec = {
+            name: compactText(parsed.defaultOutfit.name || '기본 복장', 60),
+            description: compactText(parsed.defaultOutfit.description || '', 400),
+            source: 'lore',
+            updatedAt: now()
+          };
+        }
+      }
+
+      let defaultOutfitUpdated = false;
+      await mutateEdits(scopeId, async (st, ed) => {
+        const pNow = await personaFor(scopeId, st, ed);
+        const target = st.entities?.[e.key];
+        if (!target) return;
+        target.profile = synthesizedProfile;
+        if (synthesizedProfile.gender && !target.gender) target.gender = synthesizedProfile.gender;
+        target.locks = uniqueTexts([...ensureArray(synthesizedProfile.continuityLocks), ...ensureArray(target.locks)], LIMITS.locks);
+        if (defaultOutfitSpec) {
+          const wk = wardrobeWriteKeyOf(e.key, pNow);
+          if (!ed.wardrobe || typeof ed.wardrobe !== 'object') ed.wardrobe = {};
+          const curW = normalizeWardrobeEntry(ed.wardrobe[wk]);
+          if (!curW.defaultOutfit) {
+            curW.defaultOutfit = normalizeDefaultOutfit(defaultOutfitSpec);
+            ed.wardrobe[wk] = curW;
+            defaultOutfitUpdated = Boolean(curW.defaultOutfit);
+          }
+        }
+      });
+
+      return {
+        ok: true,
+        key: e.key,
+        name: e.name,
+        mode,
+        loreCount: loreHits.length,
+        loreTitles,
+        summary: synthesizedProfile.loreSynthesis?.summary || '',
+        reconciledDeltas: ensureArray(synthesizedProfile.loreSynthesis?.reconciledDeltas),
+        defaultOutfitUpdated,
+        profile: cloneValue(synthesizedProfile, null)
+      };
     };
 
     // Background queue: AI passes never run inside the core's turn hook.
@@ -13225,10 +13849,18 @@
       }
       return { ok: true, sourceKey: srcKey, targetKey: dstKey, sourceName: srcName, targetName: dstName, persona: intoPersona, cardPatch };
     };
-    const unmergeAliasOp = (edits, sourceKey) => {
+    const unmergeAliasOp = (edits, sourceKey, state = null) => {
       const srcKey = entityKey(sourceKey);
       if (!srcKey || !edits?.aliases?.[srcKey]) return { ok: false };
+      const prev = edits.aliases[srcKey];
       delete edits.aliases[srcKey];
+      if (prev && typeof prev === 'object' && prev.autoAsset) {
+        edits.dismissedAssetAliases = uniqueTexts([...ensureArray(edits.dismissedAssetAliases), srcKey], 64);
+        const tk = entityKey(prev.targetKey);
+        if (tk && state?.entities?.[tk]?.aliases) {
+          state.entities[tk].aliases = ensureArray(state.entities[tk].aliases).filter(a => entityKey(a) !== srcKey);
+        }
+      }
       return { ok: true };
     };
     const saveProfileOp = (state, edits, key, payload = {}, turnIdx = 0) => {
@@ -13578,7 +14210,21 @@
         if (!ed.wardrobe || typeof ed.wardrobe !== 'object') ed.wardrobe = {};
         const cur = normalizeWardrobeEntry(ed.wardrobe[wk]);
         cur.thumbnail = asset ? normalizeAssetRef(asset) : null;
-        ed.wardrobe[wk] = cur;
+        if (cur.thumbnail) {
+          const inferred = inferLeadingPrefixFromAsset(cur.thumbnail);
+          const eff = effectiveState(st, ed);
+          const entKey = wardrobeKeyCandidates(keyOrName, persona).find(k => eff.entities[k]) || entityKey(keyOrName);
+          const ent = eff.entities[entKey];
+          if (inferred && ent && isSafeAssetPrefixAlias(inferred, ent, Object.values(eff.entities)) && !ensureArray(ed.dismissedAssetAliases).includes(entityKey(inferred))) {
+            cur.assetPrefixes = uniqueTexts([...cur.assetPrefixes, inferred], 16);
+            ed.wardrobe[wk] = cur;
+            applyAssetPrefixAliases(st, ed, new Map([[ent.key, [inferred]]]), persona);
+          } else {
+            ed.wardrobe[wk] = cur;
+          }
+        } else {
+          ed.wardrobe[wk] = cur;
+        }
         return { ok: true, key: wk, thumbnail: cloneValue(cur.thumbnail, null) };
       }),
       setDefaultOutfit: async (scopeId = 'global', keyOrName = '', spec = null) => mutateEdits(scopeId, async (st, ed) => {
@@ -13603,18 +14249,40 @@
         ed.wardrobe[wk] = normalizeWardrobeEntry(cur);
         return { ok: true, key: wk, outfit: cloneValue(next, null) };
       }),
+      setExtraAssetModules: async (scopeId = 'global', moduleIds = []) => mutateEdits(scopeId, (_st, ed) => {
+        ed.assetModules = uniqueTexts(ensureArray(moduleIds).map(x => compactText(x, 120)), 64);
+        assetCatalogCache.at = 0;
+        return { ok: true, assetModules: [...ed.assetModules] };
+      }),
+      toggleExtraAssetModule: async (scopeId = 'global', moduleId = '') => {
+        const clean = compactText(moduleId, 120);
+        if (!clean) return { ok: false, reason: 'missing_module' };
+        return mutateEdits(scopeId, (_st, ed) => {
+          const cur = uniqueTexts(ensureArray(ed.assetModules).map(x => compactText(x, 120)), 64);
+          const low = clean.toLowerCase();
+          const exists = cur.some(x => x.toLowerCase() === low);
+          ed.assetModules = exists ? cur.filter(x => x.toLowerCase() !== low) : [...cur, clean];
+          assetCatalogCache.at = 0;
+          return { ok: true, enabled: !exists, moduleId: clean, assetModules: [...ed.assetModules] };
+        });
+      },
       classifyAssets: async (scopeId = 'global', opts = {}) => {
-        const [{ st, edits, persona }, loreEntries, catalog] = await Promise.all([
+        const [{ st, edits, persona }, loreEntries] = await Promise.all([
           viewOf(scopeId),
-          loadLoreIndex(scopeId),
-          loadAssetCatalog(scopeId, { force: Boolean(opts.force) })
+          loadLoreIndex(scopeId)
         ]);
+        const catalog = await loadAssetCatalog(scopeId, { force: Boolean(opts.force), edits });
         const ents = sortedEntities(st);
         const allLore = [...loreEntries, ...ensureArray(catalog.moduleLore)];
         const classified = classifyAssetsForEntities(catalog.assets, ents, edits, allLore, persona, catalog.charName);
+        if (collectMissingAssetPrefixAliases(st, edits, classified.prefixesByEntity, persona).length > 0) {
+          await syncAssetPrefixAliases(scopeId, classified.prefixesByEntity, persona);
+        }
         return {
           charName: catalog.charName,
           totalAssets: catalog.assets.length,
+          modules: ensureArray(catalog.modules).map(m => ({ ...m })),
+          prefixesByEntity: Object.fromEntries([...classified.prefixesByEntity.entries()].map(([k, list]) => [k, [...list]])),
           byEntity: Object.fromEntries([...classified.byEntity.entries()].map(([k, list]) => [k, list.map(a => ({ ...a }))]))
         };
       },
@@ -13624,6 +14292,35 @@
         const e = st.entities[k] || { key: k, name: textOf(keyOrName), location: st.meta?.lastLoc || '' };
         return resolveSceneOutfitForEntity(e, wardrobeEntryOf(edits, k, persona), st, userText);
       },
+      classifyLorebook: async (scopeId = 'global', keyOrName = '') => {
+        const [{ st, edits, persona }, loreEntries, catalog] = await Promise.all([
+          viewOf(scopeId),
+          loadLoreIndex(scopeId),
+          loadAssetCatalog(scopeId)
+        ]);
+        const ents = sortedEntities(st);
+        const allLore = [...loreEntries, ...ensureArray(catalog?.moduleLore)];
+        const classified = classifyLoreEntriesForEntities(allLore, ents, edits, persona, catalog?.charName || '');
+        const simplify = (list = []) => list.map(h => ({
+          id: h.id,
+          title: h.title,
+          source: h.source,
+          role: h.role,
+          score: h.score,
+          matchedBy: [...h.matchedBy],
+          key: h.entry?.key || '',
+          content: h.entry?.content || ''
+        }));
+        if (keyOrName) {
+          const k = resolveExistingEntityKey(st, keyOrName, edits) || entityKey(keyOrName);
+          return { totalEntries: classified.totalEntries, entries: simplify(classified.byEntity.get(k) || []) };
+        }
+        return {
+          totalEntries: classified.totalEntries,
+          byEntity: Object.fromEntries([...classified.byEntity.entries()].map(([k, list]) => [k, simplify(list)]))
+        };
+      },
+      synthesizeEntityWithLore,
       sceneHeadTextOf,
       analyzeWorldDynamics,
       pruneSupersededGoals,
@@ -13648,6 +14345,7 @@
       assetZoomKey: '',
       assetPickMode: 'thumb',
       galleryOpen: false,
+      lorePreviewOpen: false,
       sitDraft: null
     };
     const resolveAppScope = async (ctx = {}) => {
@@ -13727,7 +14425,7 @@
       const avatar = `<button type="button" class="ec-av-btn" data-ext-action="ec-asset-picker" data-key="${escHtml(e.key)}" data-mode="thumb" title="클릭하여 대표 썸네일 에셋 변경">${rawAv}<span class="ec-av-badge" aria-hidden="true">🖼</span></button>`;
       const subText = isUser
         ? `유저 페르소나 · AI 인물 분석 및 NPC 주도 연출에서 제외 (읽기 전용 참조)${e.mentions ? ` · T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장` : ''}`
-        : `${isPureManual ? `T${e.firstSeen}에 직접 추가` : `T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장`}${e.profile?.source === 'ai' ? ` · AI 프로필 T${e.profile.turnIdx}` : ''}`;
+        : `${isPureManual ? `T${e.firstSeen}에 직접 추가` : `T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장`}${e.profile?.source === 'lore-synthesis' ? ` · 🧬 로어북 합성 T${e.profile.turnIdx}` : (e.profile?.source === 'lore-synthesis-fallback' ? ` · 🧬 로어북 결합(규칙) T${e.profile.turnIdx}` : (e.profile?.source === 'ai' ? ` · AI 프로필 T${e.profile.turnIdx}` : ''))}`;
       const actBtns = isUser
         ? `${mergeBtn}<button type="button" class="ext-app-btn" data-ext-action="ec-clear-persona" title="주인공(페르소나) 지정을 해제하고 일반 인물로 돌립니다.">★ 주인공 해제</button>`
         : `<button type="button" class="ext-app-btn" data-ext-action="ec-set-persona" data-key="${escHtml(e.key)}" data-name="${escHtml(e.name)}" title="이 인물을 유저 주인공(페르소나)으로 지정해 NPC 목록·AI 분석에서 분리합니다.">★ 주인공 지정</button>${mergeBtn}${isPureManual ? confirmButtons(`delete:${e.key}`, 'ec-delete', '삭제', { key: e.key }) : `<button type="button" class="ext-app-btn" data-ext-action="ec-hide" data-key="${escHtml(e.key)}" title="목록과 프롬프트에서 뺍니다. 설정에서 되살릴 수 있습니다.">🙈 숨기기</button>`}`;
@@ -13759,13 +14457,14 @@
     };
     const segHtml = () => `<div class="ec-seg">${SECTIONS.map(([id, label]) => `<button type="button" class="${ui.section === id ? 'is-on' : ''}" data-ext-action="ec-section" data-section="${id}">${label}</button>`).join('')}</div>`;
 
-    const profileView = (st, edits, e, persona = null) => {
+    const profileView = (st, edits, e, persona = null, loreHits = []) => {
       const f = fieldValuesOf(e);
       const pins = edits.pins[e.key]?.fields || {};
       const marks = stateMarksOf(edits, e);
       const box = (field, value, o = {}) => boxHtml(FIELD_LABELS[field], value, { key: e.key, field, pinned: Object.prototype.hasOwnProperty.call(pins, field), stateMark: marks[field], ...o });
       const locksPinned = Array.isArray(edits.pins[e.key]?.locks);
-      const hintText = isPersonaKey(e.key, persona)
+      const isUser = isPersonaKey(e.key, persona);
+      const hintText = isUser
         ? '유저 주인공(페르소나)입니다. NPC AI 인물 분석에서는 제외되며, 성별·상태·메모는 읽기 전용(user_reference) 참조로만 프롬프트에 들어갑니다.'
         : 'AI와 판독이 틀렸다면 고쳐 주세요. 고친 값은 프롬프트에도 그대로 들어갑니다.';
       const w = wardrobeEntryOf(edits, e.key, persona);
@@ -13774,8 +14473,21 @@
         return `<span class="ec-tag" title="${escHtml(o.description)}">${escHtml(o.name)}${cond ? ` (${escHtml(cond)})` : ''}</span>`;
       }).join('');
       const wardrobeSummaryCard = `<div class="ext-app-card"><div class="ec-h">👗 복장 · 레퍼런스<span class="ec-h-act"><button type="button" class="ext-app-btn" data-ext-action="ec-default-outfit-extract" data-key="${escHtml(e.key)}" title="대표 에셋에서 기본 복장을 추출합니다">✨ 기본 복장 추출</button><button type="button" class="ext-app-btn" data-ext-action="ec-section" data-section="wardrobe">에셋·복장 관리 →</button></span></div>
-        ${w.defaultOutfit ? `<div class="ec-box"><div class="ec-box-label"><span>👕 기본 복장 · ${escHtml(w.defaultOutfit.name)}</span><span class="ec-spacer"></span><span class="ec-box-hint">${escHtml(w.defaultOutfit.source === 'vision' ? '이미지 추출' : (w.defaultOutfit.source === 'filename' ? '파일명·로어 추정' : '직접 입력'))}</span></div><div class="ec-box-val">${escHtml(w.defaultOutfit.description)}</div></div>` : '<div class="ec-muted">아직 추출된 기본 복장이 없습니다. 에셋에서 추출하거나 [에셋 · 복장] 탭에서 직접 입력하세요.</div>'}
+        ${w.defaultOutfit ? `<div class="ec-box"><div class="ec-box-label"><span>👕 기본 복장 · ${escHtml(w.defaultOutfit.name)}</span><span class="ec-spacer"></span><span class="ec-box-hint">${escHtml(w.defaultOutfit.source === 'vision' ? '이미지 추출' : (w.defaultOutfit.source === 'filename' ? '파일명·로어 추정' : (w.defaultOutfit.source === 'lore' ? '로어북 합성' : '직접 입력')))}</span></div><div class="ec-box-val">${escHtml(w.defaultOutfit.description)}</div></div>` : '<div class="ec-muted">아직 추출된 기본 복장이 없습니다. 에셋에서 추출하거나 [에셋 · 복장] 탭에서 직접 입력하세요.</div>'}
         ${sitBadges ? `<div class="ec-sub-h">🎭 상황별 복장 (${w.situationalOutfits.length}종)</div><div class="ec-tags">${sitBadges}</div>` : ''}
+      </div>`;
+      const loreSyn = e.profile?.loreSynthesis || null;
+      const loreBadges = ensureArray(loreHits).slice(0, 6).map(h => `<span class="ec-tag" title="${escHtml(compactText(h.entry?.content || '', 120))}">${escHtml(h.title)} · ${h.role === 'primary' ? '핵심' : '공유'}</span>`).join('');
+      const lorePreviewHtml = ui.lorePreviewOpen && ensureArray(loreHits).length
+        ? `<div class="ec-outfit-list" style="margin-top:8px">${loreHits.slice(0, 8).map(h => `<div class="ec-box"><div class="ec-box-label"><span>${escHtml(h.title)}</span><span class="ec-spacer"></span><span class="ec-box-hint">${h.role === 'primary' ? '핵심 일치' : '공유'} · ${escHtml(LORE_SOURCE_LABELS[h.source] || h.source)}</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(compactText(h.entry?.content || '', 260))}</div></div>`).join('')}</div>`
+        : '';
+      const loreSynthesisCard = `<div class="ext-app-card"><div class="ec-h">📚 로어북 레퍼런스 · 현재 상태 합성<span class="ec-h-act">
+        ${ensureArray(loreHits).length ? `<button type="button" class="ext-app-btn" data-ext-action="ec-lore-preview-toggle">${ui.lorePreviewOpen ? '로어북 접기' : `로어북 보기 (${loreHits.length})`}</button>` : ''}
+        ${!isUser ? `<button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-lore-synthesize" data-key="${escHtml(e.key)}" title="이 인물의 로어북 설정과 현재 추적된 상태·관계를 함께 분석해 합성 프로필을 생성합니다">🧬 로어북·상태 합성</button>` : ''}
+      </span></div>
+        ${ensureArray(loreHits).length ? `<div class="ec-tags">${loreBadges}${loreHits.length > 6 ? `<span class="ec-tag">+${loreHits.length - 6}건</span>` : ''}</div>` : '<div class="ec-muted">이 인물에 자동 분류된 로어북 항목이 아직 없습니다. 로어북 제목이나 키워드에 인물 이름(또는 별칭)을 포함하면 자동으로 분류됩니다.</div>'}
+        ${loreSyn ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🧬 최근 합성 (${loreSyn.mode === 'rule' ? '규칙 결합' : 'AI 합성'} · T${loreSyn.turnIdx})</span><span class="ec-spacer"></span><span class="ec-box-hint">로어 ${loreSyn.loreCount}건 반영</span></div><div class="ec-box-val">${escHtml(loreSyn.summary || '')}</div>${ensureArray(loreSyn.reconciledDeltas).length ? `<div class="ec-tags" style="margin-top:6px">${loreSyn.reconciledDeltas.map(d => `<span class="ec-tag">${escHtml(d)}</span>`).join('')}</div>` : ''}</div>` : ''}
+        ${lorePreviewHtml}
       </div>`;
       return `
         <div class="ec-toolbar"><span class="ec-hint">${hintText}</span><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-edit" data-target="profile:${escHtml(e.key)}">✎ 정보 편집</button></div>
@@ -13784,6 +14496,7 @@
           <div class="ec-sub-h">🎯 목표${marks.goals ? `<span class="ec-mark">✎ T${marks.goals.t}</span>` : ''}</div>
           ${f.goals.length ? `<ul class="ec-ul">${f.goals.map(g => `<li>${escHtml(g)}</li>`).join('')}</ul>` : '<div class="ec-muted">기록된 목표가 없습니다.</div>'}
         </div>
+        ${loreSynthesisCard}
         ${wardrobeSummaryCard}
         <div class="ext-app-card"><div class="ec-h">🧠 심리 · 말투</div>
           <div class="ec-grid-2">${box('coreMind', f.coreMind)}${box('psyche', f.psyche)}${box('selfNarrative', f.selfNarrative)}${box('persona', f.persona)}</div>
@@ -14224,6 +14937,17 @@
       }
       return entityAssetMap;
     };
+    const assetModulesBarHtml = (catalog) => {
+      const mods = ensureArray(catalog?.modules);
+      if (!mods.length) return '';
+      const chips = mods.map((m) => {
+        if (m.active) {
+          return `<span class="ec-mod-chip is-auto" title="활성화된 모듈은 자동으로 인식됩니다">✓ ${escHtml(m.name)} (${m.assetCount}) · 활성 자동</span>`;
+        }
+        return `<button type="button" class="ec-mod-chip${m.manualOn ? ' is-active' : ''}" data-ext-action="ec-asset-module-toggle" data-module-id="${escHtml(m.id)}" title="${m.manualOn ? '클릭하면 이 비활성 모듈의 에셋 인식을 끕니다' : '클릭하면 이 비활성 모듈의 에셋을 수동으로 인식합니다'}">${m.manualOn ? '☑' : '☐'} ${escHtml(m.name)} (${m.assetCount})${m.manualOn ? ' · 수동 켜짐' : ''}</button>`;
+      }).join('');
+      return `<div class="ec-mod-bar"><span class="ec-muted" style="flex:none">모듈 에셋</span>${chips}<span class="ec-muted" style="font-size:10.5px;margin-left:auto">활성 모듈만 자동 인식 · 비활성 모듈은 수동 토글</span></div>`;
+    };
     const assetPickerHtml = (e, edits, catalog, classified, urlMap, persona = null, { inline = false } = {}) => {
       const w = wardrobeEntryOf(edits, e.key, persona);
       const charAssets = classified?.byEntity?.get(e.key) || [];
@@ -14298,6 +15022,7 @@
           ${ui.assetQuery ? '<button type="button" class="ext-app-btn" data-ext-action="ec-asset-search" data-clear="1">초기화</button>' : ''}
           <button type="button" class="ext-app-btn" data-ext-action="ec-asset-refresh" title="캐릭터·모듈 에셋 다시 읽기">🔄</button>
         </div>
+        ${assetModulesBarHtml(catalog)}
         ${zoomHtml}
         ${tilesHtml}
         ${totalPages > 1 ? `<div class="ec-form-actions" style="justify-content:center;margin-top:10px"><button type="button" class="ext-app-btn" data-ext-action="ec-asset-page" data-page="${Math.max(0, page - 1)}"${page <= 0 ? ' disabled' : ''}>◀ 이전</button><span class="ec-muted" style="align-self:center">${page + 1} / ${totalPages} (${filtered.length}개)</span><button type="button" class="ext-app-btn" data-ext-action="ec-asset-page" data-page="${Math.min(totalPages - 1, page + 1)}"${page >= totalPages - 1 ? ' disabled' : ''}>다음 ▶</button></div>` : ''}
@@ -14325,7 +15050,7 @@
       const val = draft || existing || { name: '', description: '', places: [], situations: [], priority: 50, assetKey: '', assetName: '', enabled: true };
       const presetsHtml = `<div class="ec-preset-chips">${OUTFIT_PRESETS.map(p => `<button type="button" class="ec-preset-chip" data-ext-action="ec-sit-outfit-preset" data-key="${escHtml(e.key)}" data-outfit-id="${escHtml(editTargetId)}" data-preset-id="${escHtml(p.id)}">${escHtml(p.label)}</button>`).join('')}</div>`;
       return `<div class="ec-form" data-ext-form="sit-outfit" style="margin-top:10px;border-top:1px dashed #232836;padding-top:10px">
-        <div class="ec-sub-h">${existing ? '✎ 상황별 복장 수정' : '＋ 새 상황별 복장 등록'} <span class="ec-hint-inline">장소·상황 전제 조건과 맞으면 자동으로 이 복장이 전달됩니다</span></div>
+        <div class="ec-sub-h">${existing ? '✎ 상황별 복장 수정' : '＋ 새 상황별 복장 등록'} <span class="ec-hint-inline">장소·상황 전제 조건과 맞으면 시각 참고용 레퍼런스로 전달됩니다 (절대 강제 아님 · 부분 탈의 등 모델 자율성 보장)</span></div>
         <div class="ec-hint" style="margin-top:0;margin-bottom:6px">빠른 전제 조건 채우기: ${presetsHtml}</div>
         <div class="ec-form-grid">
           ${formField('복장 이름', inputCtl('f_sit_name', val.name || '', '예: 수영복, 잠옷, 파티 드레스'))}
@@ -14380,7 +15105,9 @@
             </div>
           </div>
         </div>
-        ${ui.galleryOpen && ui.editing !== `thumb-picker:${e.key}` ? `<div style="margin-top:12px">${assetPickerHtml(e, edits, catalog, classified, urlMap, persona, { inline: false })}</div>` : ''}
+        ${ui.galleryOpen && ui.editing !== `thumb-picker:${e.key}`
+          ? `<div style="margin-top:12px">${assetPickerHtml(e, edits, catalog, classified, urlMap, persona, { inline: false })}</div>`
+          : (ensureArray(catalog?.modules).length ? `<div style="margin-top:10px">${assetModulesBarHtml(catalog)}</div>` : '')}
       </div>`;
 
       const defaultCard = `<div class="ext-app-card">
@@ -14529,7 +15256,7 @@
         </div>
         ${sections.map(sec => `<div class="ext-app-card"><div class="ec-h">⚙ ${escHtml(sec.name)}</div>${sec.fields.map(f => `<div class="ec-set-row"><div><div class="ec-set-label">${escHtml(f.label || f.key)}</div>${f.description ? `<div class="ec-set-desc">${escHtml(f.description)}</div>` : ''}</div><div>${settingControlHtml(f, cfg[f.key])}</div></div>`).join('')}</div>`).join('')}
         <div class="ext-app-card"><div class="ec-h">🙈 숨긴 인물</div>${hidden.length ? `<div class="ec-kv">${hidden.map(([k, p]) => `<span class="k">${escHtml(p.name || k)}</span><span class="v"></span><span class="m"><button type="button" class="ec-x" data-ext-action="ec-unhide" data-key="${escHtml(k)}">되살리기</button></span>`).join('')}</div>` : '<div class="ec-muted">숨긴 인물이 없습니다.</div>'}</div>
-        <div class="ext-app-card"><div class="ec-h">🔗 흡수한 별칭</div>${aliasEntries.length ? `<div class="ec-kv">${aliasEntries.map(([k, a]) => `<span class="k">${escHtml(a?.sourceName || k)}</span><span class="v">→ ${escHtml(a?.targetName || a?.targetKey || '')}${a?.persona ? ' ★ 주인공' : ''}</span><span class="m"><button type="button" class="ec-x" data-ext-action="ec-unmerge-alias" data-key="${escHtml(k)}">해제</button></span>`).join('')}</div>` : '<div class="ec-muted">직접 흡수한 별칭이 없습니다.</div>'}</div>
+        <div class="ext-app-card"><div class="ec-h">🔗 흡수한 별칭</div>${aliasEntries.length ? `<div class="ec-kv">${aliasEntries.map(([k, a]) => `<span class="k">${escHtml(a?.sourceName || k)}</span><span class="v">→ ${escHtml(a?.targetName || a?.targetKey || '')}${a?.persona ? ' ★ 주인공' : ''}${a?.autoAsset ? ' · 🖼 에셋 접두사' : ''}</span><span class="m"><button type="button" class="ec-x" data-ext-action="ec-unmerge-alias" data-key="${escHtml(k)}">해제</button></span>`).join('')}</div>` : '<div class="ec-muted">직접 흡수한 별칭이 없습니다.</div>'}</div>
         <div class="ext-app-card"><div class="ec-h">📎 주입 미리보기</div>${previewText ? `<pre class="ec-pre">${escHtml(previewText)}</pre>` : '<div class="ec-muted">지금 주입할 내용이 없습니다.</div>'}</div>
       </div>`;
     };
@@ -14541,7 +15268,7 @@
       let [{ raw, edits, st, persona, cards }, loreEntries, catalog] = await Promise.all([
         viewOf(scopeId),
         loadLoreIndex(scopeId),
-        cfg.enableAssetThumbnails !== false ? loadAssetCatalog(scopeId) : Promise.resolve({ charName: '', assets: [], personaAsset: null, moduleLore: [] })
+        cfg.enableAssetThumbnails !== false ? loadAssetCatalog(scopeId) : Promise.resolve({ charName: '', assets: [], personaAsset: null, moduleLore: [], modules: [] })
       ]);
       const hasAutoTargets = cfg.autoGenerateCards !== false && (
         ensureArray(raw.reader?.gauges?.proposals).length > 0
@@ -14564,9 +15291,9 @@
         }
       }
       const ignored = ignoredSetOf(cfg);
-      const ents = sortedEntities(st);
-      const npcs = ents.filter(e => !isPersonaKey(e.key, persona));
-      const focus = new Set(selectFocusEntities(st, cfg, '', persona).map(e => e.key));
+      let ents = sortedEntities(st);
+      let npcs = ents.filter(e => !isPersonaKey(e.key, persona));
+      let focus = new Set(selectFocusEntities(st, cfg, '', persona).map(e => e.key));
       const validSel = ui.selected === SCENE_KEY || Boolean(st.entities[ui.selected]) || isPersonaKey(ui.selected, persona);
       if (!validSel) ui.selected = npcs[0]?.key || persona?.key || SCENE_KEY;
       const headerBadges = [`채팅 ${scopeId}`, `T${raw.meta.lastTurnIdx}`, `인물 ${npcs.length}`, ...(persona?.name ? [`★ ${persona.name}`] : []), `판독 ${readingCount(raw)}건`, cfg.aiAnalysis === true ? 'AI 분석 켜짐' : '결정론'];
@@ -14575,9 +15302,16 @@
         return { headerBadges, headerActions, bodyHtml: `<style>${EC_CSS}</style>${await settingsView(scopeId, raw, st, edits, cards, cfg, persona)}` };
       }
       const allLore = [...loreEntries, ...ensureArray(catalog?.moduleLore)];
-      const classified = cfg.enableAssetThumbnails !== false
+      let classified = cfg.enableAssetThumbnails !== false
         ? classifyAssetsForEntities(catalog.assets, ents, edits, allLore, persona, catalog.charName)
-        : { byEntity: new Map(), assetOwner: new Map(), identityLenByAsset: new Map(), allAssets: [] };
+        : { byEntity: new Map(), assetOwner: new Map(), identityLenByAsset: new Map(), prefixesByEntity: new Map(), allAssets: [] };
+      if (cfg.enableAssetThumbnails !== false && collectMissingAssetPrefixAliases(st, edits, classified.prefixesByEntity, persona).length > 0) {
+        await syncAssetPrefixAliases(scopeId, classified.prefixesByEntity, persona);
+        ({ raw, edits, st, persona, cards } = await viewOf(scopeId));
+        ents = sortedEntities(st);
+        npcs = ents.filter(e => !isPersonaKey(e.key, persona));
+        focus = new Set(selectFocusEntities(st, cfg, '', persona).map(e => e.key));
+      }
       const entityAssetMap = cfg.enableAssetThumbnails !== false
         ? resolveAssetThumbPlan(ents, edits, catalog, classified, persona)
         : new Map();
@@ -14616,11 +15350,15 @@
       else {
         const e = activeEntity;
         const section = ui.section;
+        const loreClassified = section === 'profile'
+          ? classifyLoreEntriesForEntities(allLore, ents, edits, persona, catalog?.charName || '')
+          : null;
+        const loreHits = loreClassified?.byEntity?.get(e.key) || [];
         const body = section === 'relations' ? relationsView(st, edits, e, ignored, cards, persona, resolvedThumbs)
           : section === 'wardrobe' ? wardrobeView(st, edits, e, catalog, classified, resolvedThumbs, persona)
             : section === 'gauges' ? gaugesView(st, edits, e, ignored, cards, persona)
               : section === 'cards' ? cardsView(st, e, cards)
-                : (ui.editing === `profile:${e.key}` ? profileForm(st, edits, e) : profileView(st, edits, e, persona));
+                : (ui.editing === `profile:${e.key}` ? profileForm(st, edits, e) : profileView(st, edits, e, persona, loreHits));
         const mergeCard = ui.editing === `merge:${e.key}` ? mergeFormHtml(st, e, persona) : '';
         const pickerCard = ui.editing === `thumb-picker:${e.key}` ? assetPickerHtml(e, edits, catalog, classified, assetUrlMap, persona, { inline: true }) : '';
         main = `<div class="ec-main" data-ext-scroll="ec-main:${escHtml(e.key)}:${section}">${heroHtml(st, edits, e, focus, persona, resolvedThumbs)}${pickerCard}${mergeCard}${segHtml()}${body}</div>`;
@@ -14750,7 +15488,7 @@
           return { ok: true, toast: res.persona ? `🔗 ${res.sourceName}을(를) 주인공 ${res.targetName}의 별칭으로 흡수했습니다` : `🔗 ${res.targetName}이(가) ${res.sourceName}을(를) 흡수했습니다` };
         }
         case 'ec-unmerge-alias': {
-          await mutateEdits(scopeId, (_st, ed) => unmergeAliasOp(ed, key));
+          await mutateEdits(scopeId, (st, ed) => unmergeAliasOp(ed, key, st));
           return { ok: true, toast: '🔗 별칭 흡수를 해제했습니다.' };
         }
         case 'ec-delete': {
@@ -15219,6 +15957,13 @@
           ui.galleryOpen = !ui.galleryOpen;
           return { ok: true };
         }
+        case 'ec-asset-module-toggle': {
+          const modId = textOf(payload.moduleId || '');
+          const res = await api.toggleExtraAssetModule(scopeId, modId);
+          if (!res?.ok) return { ok: false, refresh: false };
+          ui.assetPage = 0;
+          return { ok: true, toast: res.enabled ? `📦 비활성 모듈 에셋 수동 켜짐: ${modId}` : `📦 비활성 모듈 에셋 수동 꺼짐: ${modId}` };
+        }
         case 'ec-thumb-set': {
           const ak = textOf(payload.assetKey || '');
           if (!ak) return { ok: false, refresh: false };
@@ -15235,13 +15980,31 @@
         }
         case 'ec-prefix-save': {
           const prefs = uniqueTexts(String(payload.f_asset_prefixes || '').split(/[,;\n]+/).map(x => compactText(x, 40)), 16);
-          await mutateEdits(scopeId, (_st, ed) => {
+          await mutateEdits(scopeId, (st, ed) => {
             const wk = wardrobeWriteKeyOf(key, persona);
             if (!ed.wardrobe || typeof ed.wardrobe !== 'object') ed.wardrobe = {};
             const cur = normalizeWardrobeEntry(ed.wardrobe[wk]);
+            const nextKeys = new Set(prefs.map(entityKey).filter(Boolean));
+            const eff = effectiveState(st, ed);
+            const entKey = wardrobeKeyCandidates(key, persona).find(k => eff.entities[k]) || entityKey(key);
+            for (const oldPref of ensureArray(cur.assetPrefixes)) {
+              const opk = entityKey(oldPref);
+              if (!opk || nextKeys.has(opk)) continue;
+              const entry = ed.aliases?.[opk];
+              if (entry && typeof entry === 'object' && entry.autoAsset && entityKey(entry.targetKey) === entKey) {
+                delete ed.aliases[opk];
+                ed.dismissedAssetAliases = uniqueTexts([...ensureArray(ed.dismissedAssetAliases), opk], 64);
+                if (st.entities?.[entKey]?.aliases) {
+                  st.entities[entKey].aliases = ensureArray(st.entities[entKey].aliases).filter(a => entityKey(a) !== opk);
+                }
+              }
+            }
             ed.wardrobe[wk] = normalizeWardrobeEntry({ ...cur, assetPrefixes: prefs });
+            if (prefs.length && entKey) {
+              applyAssetPrefixAliases(st, ed, new Map([[entKey, prefs]]), persona, { undismiss: true });
+            }
           });
-          return { ok: true, toast: prefs.length ? `🏷 파일명 분류 접두사 저장 (${prefs.join(', ')})` : '🏷 파일명 분류 접두사를 비웠습니다.' };
+          return { ok: true, toast: prefs.length ? `🏷 파일명 분류 접두사·별칭 저장 (${prefs.join(', ')})` : '🏷 파일명 분류 접두사를 비웠습니다.' };
         }
         case 'ec-asset-ground': {
           const [loreEntries, catalog] = await Promise.all([loadLoreIndex(scopeId), loadAssetCatalog(scopeId)]);
@@ -15453,6 +16216,22 @@
             added += 1;
           }
           return { ok: true, toast: added ? `✨ 상황별 복장 ${added}종을 스캔해 등록했습니다.` : '이미 모든 복장 계열이 등록되어 있습니다.' };
+        }
+        case 'ec-lore-preview-toggle': {
+          ui.lorePreviewOpen = !ui.lorePreviewOpen;
+          return { ok: true };
+        }
+        case 'ec-lore-synthesize': {
+          const res = await synthesizeEntityWithLore(scopeId, key);
+          if (!res?.ok) {
+            const msg = res?.reason === 'no_lore'
+              ? '⚠️ 이 인물로 자동 분류된 로어북 항목이 없습니다.'
+              : (res?.reason === 'persona_readonly' ? '⚠️ 주인공(페르소나)은 로어북 합성 대상에서 제외됩니다.' : `⚠️ 합성 실패: ${res?.reason || '알 수 없는 오류'}`);
+            return { ok: false, toast: msg };
+          }
+          const outfitNote = res.defaultOutfitUpdated ? ' · 기본 복장 반영' : '';
+          const modeNote = res.mode === 'rule' ? '규칙 결합' : 'AI 합성';
+          return { ok: true, toast: `🧬 ${res.name}: 로어북 ${res.loreCount}건 + 현재 상태 ${modeNote} 완료${outfitNote}` };
         }
         case 'ec-setting': {
           const res = settingFromPayload(payload);

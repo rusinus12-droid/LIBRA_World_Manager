@@ -6,7 +6,7 @@
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
-//@allowed-ipc libra_hand_summary
+//@allowed-ipc libra_hand_summary maru-provider-hub
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -49,12 +49,14 @@
         'libra_chat_journal',
         'libra_voice_director',
         'libra_hypav3_linker',
-        'libra_hand_summary'
+        'libra_hand_summary',
+        'maru-provider-hub'
     ]);
 
     // Centralized operational limits, z-layers, local provider defaults & compatibility patterns.
     const CORE_LIMITS = Object.freeze({
         defaultLlmTimeoutMs: 30000,
+        defaultRisuAuxTimeoutMs: 60000,
         defaultEmbedTimeoutMs: 30000,
         hookTimeoutMs: 3500,
         lifecycleHookTimeoutMs: 60000,
@@ -305,6 +307,12 @@
         const mode = resolveRisuLlmMode(llmCfg);
         const staticModel = String(llmCfg?.risuStaticModel || '').trim();
         return staticModel ? `${mode} · ${staticModel}` : mode;
+    };
+    const describeLlmLogModel = (llmCfg = {}) => {
+        if (canonicalProvider(llmCfg?.provider) === 'risuai_aux') {
+            return describeRisuLlmTarget(llmCfg);
+        }
+        return String(llmCfg?.model || '');
     };
     const DIRECT_LLM_PROVIDER_REGISTRY = Object.freeze({
         deepseek: Object.freeze({ label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', chatPath: '/chat/completions', modelsPath: '/models', responsesPath: '' }),
@@ -1855,7 +1863,8 @@
             pendingInstall: [],
             budgetUpgradedV1: false,
             budgetUpgradedV2: false,
-            budgetUpgradedV3: false
+            budgetUpgradedV3: false,
+            risuAuxTimeoutUpgradedV1: false
         }
     });
 
@@ -1866,13 +1875,17 @@
     };
     const normalizeLlmProfile = (raw = {}, base = DEFAULT_LLM_PROFILE()) => {
         const rawRisuMode = String(raw?.risuMode ?? base.risuMode ?? 'otherAx').trim() || 'otherAx';
+        const provider = String(raw?.provider ?? base.provider ?? 'openai').trim() || 'openai';
+        const defaultTimeout = canonicalProvider(provider) === 'risuai_aux'
+            ? CORE_LIMITS.defaultRisuAuxTimeoutMs
+            : base.timeout;
         return {
-            provider: String(raw?.provider ?? base.provider ?? 'openai').trim() || 'openai',
+            provider,
             url: String(raw?.url ?? base.url ?? '').trim(),
             key: String(raw?.key ?? base.key ?? '').trim(),
             model: String(raw?.model ?? base.model ?? '').trim(),
             temp: clampNumber(raw?.temp, 0, 2, base.temp),
-            timeout: clampNumber(raw?.timeout, 1000, 600000, base.timeout),
+            timeout: clampNumber(raw?.timeout, 1000, 600000, defaultTimeout),
             reasoningPreset: String(raw?.reasoningPreset ?? base.reasoningPreset ?? 'auto').trim() || 'auto',
             reasoningEffort: String(raw?.reasoningEffort ?? base.reasoningEffort ?? 'none').trim() || 'none',
             reasoningBudgetTokens: clampNumber(raw?.reasoningBudgetTokens, 0, 200000, base.reasoningBudgetTokens),
@@ -1984,7 +1997,8 @@
                 pendingInstall: Array.isArray(setup.pendingInstall) ? setup.pendingInstall.map(String).filter(Boolean) : [],
                 budgetUpgradedV1: setup.budgetUpgradedV1 === true,
                 budgetUpgradedV2: setup.budgetUpgradedV2 === true,
-                budgetUpgradedV3: setup.budgetUpgradedV3 === true
+                budgetUpgradedV3: setup.budgetUpgradedV3 === true,
+                risuAuxTimeoutUpgradedV1: setup.risuAuxTimeoutUpgradedV1 === true
             }
         };
     };
@@ -2125,6 +2139,17 @@
             dst.setup = { ...(dst.setup && typeof dst.setup === 'object' ? dst.setup : {}), budgetUpgradedV3: true };
             changed = true;
         }
+        if (saved?.setup?.risuAuxTimeoutUpgradedV1 !== true) {
+            const dst = ensureNext();
+            for (const key of ['llm', 'auxLlm']) {
+                const prof = dst[key];
+                if (prof && typeof prof === 'object' && canonicalProvider(prof.provider) === 'risuai_aux' && Number(prof.timeout) === CORE_LIMITS.defaultLlmTimeoutMs) {
+                    prof.timeout = CORE_LIMITS.defaultRisuAuxTimeoutMs;
+                }
+            }
+            dst.setup = { ...(dst.setup && typeof dst.setup === 'object' ? dst.setup : {}), risuAuxTimeoutUpgradedV1: true };
+            changed = true;
+        }
         return { next: changed ? next : saved, changed };
     };
 
@@ -2138,7 +2163,7 @@
                 return { source: 'v4' };
             }
             const { config, hadLegacy } = await migrateLegacyConfig();
-            config.setup = { ...(config.setup || {}), budgetUpgradedV1: true, budgetUpgradedV2: true, budgetUpgradedV3: true };
+            config.setup = { ...(config.setup || {}), budgetUpgradedV1: true, budgetUpgradedV2: true, budgetUpgradedV3: true, risuAuxTimeoutUpgradedV1: true };
             applyCoreConfig(config);
             if (hadLegacy) await this.save();
             return { source: hadLegacy ? 'migrated-v3' : 'defaults' };
@@ -2160,7 +2185,21 @@
                 }
                 return target;
             };
-            applyCoreConfig(deepMerge(merged, patch));
+            const patched = deepMerge(merged, patch);
+            for (const key of ['llm', 'auxLlm']) {
+                const p = patch?.[key];
+                if (
+                    p && typeof p === 'object'
+                    && p.provider !== undefined
+                    && canonicalProvider(p.provider) === 'risuai_aux'
+                    && canonicalProvider(CORE_CONFIG[key]?.provider) !== 'risuai_aux'
+                    && p.timeout === undefined
+                    && Number(CORE_CONFIG[key]?.timeout) === CORE_LIMITS.defaultLlmTimeoutMs
+                ) {
+                    patched[key].timeout = CORE_LIMITS.defaultRisuAuxTimeoutMs;
+                }
+            }
+            applyCoreConfig(patched);
             await this.save();
             try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(''); } catch (_) {}
             return CORE_CONFIG;
@@ -2598,7 +2637,7 @@
             const mem = cfg?.memory || {};
             const safeLlm = (p = {}) => ({
                 provider: String(p?.provider || ''),
-                model: String(p?.model || ''),
+                model: describeLlmLogModel(p),
                 useLLM: p?.useLLM !== false
             });
             const chatKey = String(extra?.memStatus?.chatKey || (typeof MemoryState !== 'undefined' ? MemoryState?.lastSync?.chatKey : '') || '');
@@ -2969,9 +3008,38 @@
     const FetchLogUsage = (() => {
         const STORAGE_KEY = 'libra:core:lane-cache-fetchlogs:v1';
         const RETRY_DELAYS = [400, 1500, 4000, 9000];
+        const MAIN_PROBE_DELAYS = [1500, 6000];
+        const MAIN_WAIT_MAX_MS = 180000;
         const state = { enabled: false, denied: false, loaded: false, lastError: '', matched: 0, missed: 0 };
         let loadPromise = null;
         let explicitSet = false;
+        const pendingMainWaiters = [];
+        const sleepTracked = (ms) => {
+            let resolved = false;
+            let resolveFn = null;
+            let handle = null;
+            const finish = () => {
+                if (resolved) return;
+                resolved = true;
+                if (handle != null) {
+                    clearTrackedTimeout(handle);
+                    handle = null;
+                }
+                resolveFn?.();
+            };
+            const promise = new Promise((resolve) => {
+                resolveFn = resolve;
+                handle = trackTimeout(finish, ms);
+                handle?.unref?.();
+            });
+            return { promise, cancel: finish };
+        };
+        const notifyMainComplete = () => {
+            const waiters = pendingMainWaiters.splice(0);
+            for (const w of waiters) {
+                try { w.wake(); } catch (_) {}
+            }
+        };
         const load = async () => {
             if (state.loaded) return state;
             if (!loadPromise) {
@@ -3006,6 +3074,7 @@
             state.enabled = Boolean(on);
             state.denied = false;
             state.lastError = '';
+            if (!state.enabled) notifyMainComplete();
             await writeStorageJson(STORAGE_KEY, { enabled: state.enabled }).catch(() => false);
             return state.enabled ? probe() : { ok: true, count: 0, ...getState() };
         };
@@ -3053,37 +3122,98 @@
             }
             return null;
         };
-        const resolveJob = async (job) => {
-            for (let k = 0; k < RETRY_DELAYS.length; k += 1) {
-                await new Promise(r => setTimeout(r, RETRY_DELAYS[k]));
-                if (!state.enabled || state.denied) return;
-                const logs = await getLogs();
-                if (!logs) return;
-                const log = findLog(logs, job);
-                if (!log) continue;
-                const parsed = parseResponseUsage(log.response);
-                const isLast = k === RETRY_DELAYS.length - 1;
-                if (!LaneCacheMonitor.normalizeUsage(parsed || {}).found && !isLast) continue;
-                let model = '';
-                try { model = String(JSON.parse(typeof log.body === 'string' ? log.body : JSON.stringify(log.body))?.model || ''); } catch (_) {}
-                if (typeof log === 'object') claimed.add(log);
-                const patched = typeof job.onUsage === 'function'
-                    ? job.onUsage(parsed || {}, model)
-                    : LaneCacheMonitor.patchUsage(job.entry, parsed || {}, model);
-                if (patched) state.matched += 1;
-                else state.missed += 1;
-                return;
-            }
-            state.missed += 1;
+        const tryMatchOnce = async (job, isLast = false) => {
+            if (!state.enabled || state.denied) return 'stop';
+            if (job.entry?.usageFound) return 'done';
+            const logs = await getLogs();
+            if (!logs) return 'stop';
+            const log = findLog(logs, job);
+            if (!log) return 'retry';
+            const parsed = parseResponseUsage(log.response);
+            if (!LaneCacheMonitor.normalizeUsage(parsed || {}).found && !isLast) return 'retry';
+            let model = '';
+            try { model = String(JSON.parse(typeof log.body === 'string' ? log.body : JSON.stringify(log.body))?.model || ''); } catch (_) {}
+            if (typeof log === 'object') claimed.add(log);
+            const patched = typeof job.onUsage === 'function'
+                ? job.onUsage(parsed || {}, model)
+                : LaneCacheMonitor.patchUsage(job.entry, parsed || {}, model);
+            if (patched) state.matched += 1;
+            else state.missed += 1;
+            return 'done';
         };
-        const enqueue = (entry, systemPrompt, userContent, startedAt, onUsage = null) => {
+        const resolveJob = async (job) => {
+            if (job.waitForCompletion === true) {
+                let completed = false;
+                let wakeFn = null;
+                const completionPromise = new Promise((resolve) => {
+                    wakeFn = () => {
+                        if (completed) return;
+                        completed = true;
+                        resolve();
+                    };
+                });
+                const waiter = { wake: wakeFn, job };
+                pendingMainWaiters.push(waiter);
+                while (pendingMainWaiters.length > 4) {
+                    const oldest = pendingMainWaiters.shift();
+                    try { oldest?.wake(); } catch (_) {}
+                }
+                const waitMaxMs = Math.max(1000, Number(job.waitMaxMs || MAIN_WAIT_MAX_MS));
+                const waitTimer = sleepTracked(waitMaxMs);
+                waitTimer.promise.then(() => wakeFn());
+                const cleanupWaiter = () => {
+                    waitTimer.cancel();
+                    const idx = pendingMainWaiters.indexOf(waiter);
+                    if (idx >= 0) pendingMainWaiters.splice(idx, 1);
+                };
+                try {
+                    const probeDelays = Array.isArray(job.probeDelays) ? job.probeDelays : MAIN_PROBE_DELAYS;
+                    for (let k = 0; k < probeDelays.length; k += 1) {
+                        if (completed || !state.enabled || state.denied || job.entry?.usageFound) break;
+                        const stepSleep = sleepTracked(probeDelays[k]);
+                        await Promise.race([completionPromise, stepSleep.promise]);
+                        stepSleep.cancel();
+                        if (completed || !state.enabled || state.denied || job.entry?.usageFound) break;
+                        const status = await tryMatchOnce(job, false);
+                        if (status === 'done' || status === 'stop') return;
+                    }
+                    if (!completed && state.enabled && !state.denied && !job.entry?.usageFound) {
+                        await completionPromise;
+                    }
+                } finally {
+                    cleanupWaiter();
+                }
+                if (!state.enabled || state.denied || job.entry?.usageFound) return;
+            }
+            const delays = Array.isArray(job.retryDelays) && job.retryDelays.length ? job.retryDelays : RETRY_DELAYS;
+            for (let k = 0; k < delays.length; k += 1) {
+                const stepSleep = sleepTracked(delays[k]);
+                await stepSleep.promise;
+                const status = await tryMatchOnce(job, k === delays.length - 1);
+                if (status === 'done' || status === 'stop') return;
+            }
+            if (!job.entry?.usageFound && state.enabled && !state.denied) {
+                state.missed += 1;
+            }
+        };
+        const enqueue = (entry, systemPrompt, userContent, startedAt, onUsage = null, options = null) => {
             if (!entry || entry.usageFound) return null;
             return load().then(() => {
                 if (!state.enabled || state.denied) return undefined;
-                return resolveJob({ entry, systemPrompt, userContent, startedAt: Number(startedAt) || Date.now(), onUsage });
+                return resolveJob({
+                    entry,
+                    systemPrompt,
+                    userContent,
+                    startedAt: Number(startedAt) || Date.now(),
+                    onUsage,
+                    waitForCompletion: Boolean(options?.waitForCompletion),
+                    waitMaxMs: options?.waitMaxMs,
+                    probeDelays: options?.probeDelays,
+                    retryDelays: options?.retryDelays
+                });
             }).catch(() => undefined);
         };
-        return Object.freeze({ load, setEnabled, enqueue, getState, probe, _parseResponseUsage: parseResponseUsage });
+        return Object.freeze({ load, setEnabled, enqueue, notifyMainComplete, getState, probe, _parseResponseUsage: parseResponseUsage });
     })();
 
     // Main-request prompt cache diagnostics (ring buffer + warm/packed-chat/trim verdicts).
@@ -3146,11 +3276,11 @@
         const patchUsage = (entry, rawUsage = {}) => {
             if (!entry) return false;
             const u = LaneCacheMonitor.normalizeUsage(rawUsage);
-            if (!u.found || u.inputTokens <= 0) return false;
+            if (!u.found || u.prompt <= 0) return false;
             entry.usageFound = true;
-            entry.promptTokens = u.inputTokens;
-            entry.cachedTokens = u.cachedTokens;
-            entry.hitRate = u.cachedTokens / u.inputTokens;
+            entry.promptTokens = u.prompt;
+            entry.cachedTokens = u.cached;
+            entry.hitRate = u.cached / u.prompt;
             entry.verdict = computeVerdict(entry);
             return true;
         };
@@ -3440,6 +3570,112 @@
         isInFlightRisuAuxRequest,
         extractRisuLlmText
     } = RisuAuxBridge;
+
+    // ── [MOD] Official MARU Provider Hub Bridge (Method A IPC) ──
+    const MaruProviderBridge = (() => {
+        const MARU_PLUGIN_NAME = 'maru-provider-hub';
+        const MARU_BRIDGE_CHANNEL = 'maru-libra-bridge';
+        let linked = false;
+        let maruVersion = '';
+        let started = false;
+        let seq = 0;
+        const pendingAcks = new Map();
+        let listener = null;
+
+        const normalizeKey = (text, fromEnd = false) => {
+            const s = String(text ?? '').replace(/\s+/g, ' ').trim();
+            return fromEnd ? s.slice(-160) : s.slice(0, 160);
+        };
+        const post = (msg = {}) => {
+            try {
+                const api = getLibraApiBridge();
+                if (typeof api?.postPluginChannelMessage !== 'function') return false;
+                return api.postPluginChannelMessage(MARU_PLUGIN_NAME, MARU_BRIDGE_CHANNEL, {
+                    p: MARU_BRIDGE_CHANNEL,
+                    v: 1,
+                    ...msg
+                });
+            } catch (_) {
+                return false;
+            }
+        };
+        const settleAllAcks = () => {
+            for (const entry of pendingAcks.values()) {
+                if (entry?.timer != null) clearTrackedTimeout(entry.timer);
+                try { entry?.resolve?.(); } catch (_) {}
+            }
+            pendingAcks.clear();
+        };
+        const start = async () => {
+            if (started) return true;
+            const api = getLibraApiBridge();
+            if (typeof api?.addPluginChannelListener !== 'function') return false;
+            listener = (msg, meta = {}) => {
+                if (!msg || typeof msg !== 'object' || msg.p !== MARU_BRIDGE_CHANNEL) return;
+                if (meta?.sender && meta.sender !== MARU_PLUGIN_NAME) return;
+                if (msg.type === 'maru-hello') {
+                    linked = true;
+                    maruVersion = String(msg.version || '');
+                    if (!msg.ack) void post({ type: 'libra-hello', version: LIBRA_CORE_VERSION, ack: true });
+                } else if (msg.type === 'maru-bye') {
+                    linked = false;
+                    settleAllAcks();
+                } else if (msg.type === 'aux-ack' && msg.id) {
+                    const entry = pendingAcks.get(String(msg.id));
+                    if (entry) {
+                        pendingAcks.delete(String(msg.id));
+                        if (entry.timer != null) clearTrackedTimeout(entry.timer);
+                        try { entry.resolve(); } catch (_) {}
+                    }
+                }
+            };
+            await api.addPluginChannelListener(MARU_BRIDGE_CHANNEL, listener);
+            started = true;
+            void post({ type: 'libra-hello', version: LIBRA_CORE_VERSION });
+            return true;
+        };
+        const beginAuxCall = async (systemPrompt, userContent, meta = {}) => {
+            if (!linked) return () => {};
+            const id = `la-${++seq}-${Date.now().toString(36)}`;
+            const userKey = normalizeKey(userContent, true);
+            const sysKey = normalizeKey(systemPrompt, false);
+            await new Promise((resolve) => {
+                let settled = false;
+                const done = () => {
+                    if (settled) return;
+                    settled = true;
+                    pendingAcks.delete(id);
+                    resolve();
+                };
+                const timer = trackTimeout(done, 150);
+                timer?.unref?.();
+                pendingAcks.set(id, { resolve: done, timer });
+                void post({
+                    type: 'aux-start',
+                    id,
+                    userKey,
+                    sysKey,
+                    task: String(meta?.task || ''),
+                    label: String(meta?.label || ''),
+                    mode: String(meta?.mode || ''),
+                    maxTokens: Number(meta?.maxTokens || 0) || 0,
+                    temp: Number.isFinite(Number(meta?.temp)) ? Number(meta.temp) : null,
+                    at: Date.now()
+                });
+            });
+            return () => { void post({ type: 'aux-end', id }); };
+        };
+        const stop = async () => {
+            if (linked) void post({ type: 'libra-bye' });
+            settleAllAcks();
+            linked = false;
+            started = false;
+            listener = null;
+            try { await getLibraApiBridge()?.removePluginChannelListener?.(MARU_BRIDGE_CHANNEL); } catch (_) {}
+        };
+        const getState = () => ({ linked, maruVersion, started });
+        return Object.freeze({ start, stop, beginAuxCall, getState });
+    })();
 
     // ── [MOD] Provider Adapters & Reasoning Normalization ──
     const ProviderAdapters = (() => {
@@ -5253,7 +5489,7 @@
             const mode = resolveRisuLlmMode(llmCfg, options);
             const staticModel = String(options?.staticModel ?? llmCfg.risuStaticModel ?? '').trim();
             const allowPlugins = options?.allowPlugins !== undefined ? Boolean(options.allowPlugins) : Boolean(llmCfg.allowPlugins);
-            const baseTimeoutMs = clampNumber(llmCfg.timeout, 5000, 300000, 60000);
+            const baseTimeoutMs = clampNumber(llmCfg.timeout, 5000, 300000, CORE_LIMITS.defaultRisuAuxTimeoutMs);
             const timeoutMs = options?.timeoutMs !== undefined
                 ? clampNumber(options.timeoutMs, 10, 300000, baseTimeoutMs)
                 : baseTimeoutMs;
@@ -5266,6 +5502,13 @@
                 const payload = { messages, mode, allowPlugins };
                 if (staticModel) payload.staticModel = staticModel;
                 const untrack = trackRisuAuxCall(systemPrompt, userContent);
+                const endMaruBridge = await MaruProviderBridge.beginAuxCall(systemPrompt, userContent, {
+                    task: String(options?.task || ''),
+                    label: String(options?.debugLabel || options?.label || ''),
+                    mode,
+                    maxTokens: Number(options?.maxTokens || 0) || 0,
+                    temp: Number.isFinite(Number(options?.temperature)) ? Number(options.temperature) : null
+                });
                 try {
                     const res = await withTimeout(
                         Promise.resolve().then(() => api.runLLMModel(payload)),
@@ -5280,6 +5523,7 @@
                         streamMeta: this._buildDirectResponseMeta('risuai_aux', `risuai-${mode}`)
                     };
                 } finally {
+                    endMaruBridge();
                     untrack();
                 }
             });
@@ -5855,7 +6099,7 @@
                     const startAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
                     if (attemptConfig.debug) {
                         console.log(
-                            `[LIBRA][LLM] start | label=${attemptLabel} | profile=${attemptResolved.profile} | provider=${providerName} | model=${attemptConfig.llm.model || ''} | url=${attemptConfig.llm.url || ''} | mode=${attemptOptions.forceNonStreaming ? 'nonstream' : 'stream'} | reason=${lockedStreaming.reason || attemptStreamingMode.reason || 'default'} | systemChars=${String(systemPrompt || '').length} | userChars=${String(userContent || '').length}`
+                            `[LIBRA][LLM] start | label=${attemptLabel} | profile=${attemptResolved.profile} | provider=${providerName} | model=${describeLlmLogModel(attemptConfig.llm)} | url=${attemptConfig.llm.url || ''} | mode=${attemptOptions.forceNonStreaming ? 'nonstream' : 'stream'} | reason=${lockedStreaming.reason || attemptStreamingMode.reason || 'default'} | systemChars=${String(systemPrompt || '').length} | userChars=${String(userContent || '').length}`
                         );
                     }
                     let result = null;
@@ -5874,7 +6118,7 @@
                                 category: 'llm',
                                 source: `${providerName}/${attemptResolved.profile}`,
                                 label: `LLM 호출 취소 (${attemptLabel})`,
-                                detail: attemptConfig.llm.model || '',
+                                detail: describeLlmLogModel(attemptConfig.llm),
                                 durationMs: errDurationMs,
                                 error: String(attemptError?.message || '사용자가 작업을 취소했습니다')
                             });
@@ -5885,7 +6129,7 @@
                             category: 'llm',
                             source: `${providerName}/${attemptResolved.profile}`,
                             label: `LLM 호출 실패 (${attemptLabel})`,
-                            detail: `${attemptConfig.llm.model || ''} · ${attemptMode}`,
+                            detail: `${describeLlmLogModel(attemptConfig.llm)} · ${attemptMode}`,
                             durationMs: errDurationMs,
                             error: String(attemptError?.message || attemptError || 'llm_failed')
                         });
@@ -6053,7 +6297,7 @@
                     const fallbackInfo = e?.__libraDualLlmFallback;
                     const modeFailureInfo = e?.__libraModeFailure;
                     console.warn(
-                        `[LIBRA][LLM] fail | profile=${requestedResolved.profile} | provider=${requestedConfig.llm?.provider || 'openai'} | model=${requestedConfig.llm?.model || ''} | url=${requestedConfig.llm?.url || ''} | error=${e?.message || e}${fallbackInfo?.attempted ? ` | fallback=${fallbackInfo.fromProfile}->${fallbackInfo.toProfile} (${fallbackInfo.reason})` : ''}${modeFailureInfo ? ` | mode=${modeFailureInfo.mode} failures=${modeFailureInfo.count}/${modeFailureInfo.limit}${modeFailureInfo.suspended ? ' suspended' : ''}` : ''}`
+                        `[LIBRA][LLM] fail | profile=${requestedResolved.profile} | provider=${requestedConfig.llm?.provider || 'openai'} | model=${describeLlmLogModel(requestedConfig.llm)} | url=${requestedConfig.llm?.url || ''} | error=${e?.message || e}${fallbackInfo?.attempted ? ` | fallback=${fallbackInfo.fromProfile}->${fallbackInfo.toProfile} (${fallbackInfo.reason})` : ''}${modeFailureInfo ? ` | mode=${modeFailureInfo.mode} failures=${modeFailureInfo.count}/${modeFailureInfo.limit}${modeFailureInfo.suspended ? ' suspended' : ''}` : ''}`
                     );
                 }
                 try {
@@ -6077,7 +6321,9 @@
                         failed: true,
                         error: e?.message || String(e),
                         provider: requestedConfig.llm?.provider || '',
-                        model: canonicalProvider(requestedConfig.llm?.provider || '') === 'risuai_aux' ? 'RisuAI 보조 모델' : (requestedConfig.llm?.model || ''),
+                        model: canonicalProvider(requestedConfig.llm?.provider || '') === 'risuai_aux'
+                            ? `RisuAI 보조 모델${requestedConfig.llm?.risuStaticModel ? ` · ${requestedConfig.llm.risuStaticModel}` : ''}`
+                            : (requestedConfig.llm?.model || ''),
                         profile: requestedResolved.profile
                     });
                 } catch {}
@@ -17110,6 +17356,12 @@
             if (prev && prev.transport === 'link' && prev.pluginName && prev.pluginName !== sender) {
                 throw new LIBRAError(`Extension id ${manifest.id} is already owned by ${prev.pluginName}`, 'LINK_ID_CONFLICT');
             }
+            const isSameRelink = Boolean(
+                prev
+                && prev.transport === 'link'
+                && prev.pluginName === sender
+                && prev.manifest?.version === manifest.version
+            );
             if (prev) {
                 await teardownRecord(prev, 'relinked');
                 records.delete(manifest.id);
@@ -17149,7 +17401,9 @@
             }
             records.set(manifest.id, rec);
             await rememberLinkedPlugin(rec);
-            ActivityLog.push('ext', `확장 연결됨: ${manifest.name} v${manifest.version}`);
+            if (!isSameRelink) {
+                ActivityLog.push('ext', `확장 연결됨: ${manifest.name} v${manifest.version}`);
+            }
             notifyChange('link', manifest.id);
             return {
                 ok: true,
@@ -22839,7 +23093,7 @@
                 });
                 const sys0 = guarded.find(m => m?.role === 'system' && typeof m?.content === 'string')?.content || '';
                 const usr0 = [...guarded].reverse().find(m => m?.role === 'user' && typeof m?.content === 'string')?.content || '';
-                FetchLogUsage.enqueue(mainEntry0, sys0, usr0, Date.now(), (parsed) => MainCacheDiagnostics.patchUsage(mainEntry0, parsed));
+                FetchLogUsage.enqueue(mainEntry0, sys0, usr0, Date.now(), (parsed) => MainCacheDiagnostics.patchUsage(mainEntry0, parsed), { waitForCompletion: true });
                 const guardChanged = st.preKeywordLoreCount > 0 || st.turnAnchorPromotedCount > 0 || st.turnAnchorReplayedCount > 0 || st.turnAnchorDedupedCount > 0 || st.prefixFreezeStatus === 'frozen_with_delta' || st.prefixFreezeStatus === 'frozen_whitespace' || reviveRes.revivedCount > 0;
                 const movedN = st.floatedDepthCount + st.hoistedDepthCount + st.preKeywordLoreCount;
                 if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0 || hypaFallbackStrip.strippedCount > 0 || movedN > 0 || guardChanged) {
@@ -22866,7 +23120,7 @@
             });
             const sys1 = next.find(m => m?.role === 'system' && typeof m?.content === 'string')?.content || '';
             const usr1 = [...next].reverse().find(m => m?.role === 'user' && typeof m?.content === 'string')?.content || '';
-            FetchLogUsage.enqueue(mainEntry, sys1, usr1, Date.now(), (parsed) => MainCacheDiagnostics.patchUsage(mainEntry, parsed));
+            FetchLogUsage.enqueue(mainEntry, sys1, usr1, Date.now(), (parsed) => MainCacheDiagnostics.patchUsage(mainEntry, parsed), { waitForCompletion: true });
             ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${hypaStripLog}${reviveLog}${depthLogText()}`);
             return rebuildRequestPayload(container, next);
         };
@@ -22883,6 +23137,9 @@
 
         const afterRequest = async (content, type) => {
             try {
+                if (!libraMainUnloaded && Utils.isNarrativeRequestType(type)) {
+                    FetchLogUsage.notifyMainComplete();
+                }
                 if (CORE_CONFIG.memory.oocAutoSilence !== false) {
                     const recentOoc = MemoryState.lastRequestOoc?.active === true
                         && (Date.now() - Number(MemoryState.lastRequestOoc.at || 0)) <= CORE_LIMITS.oocWindowMs;
@@ -25328,7 +25585,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     ...(base === 'auxLlm' ? { enabled: true } : {}),
                     provider: 'risuai_aux',
                     risuMode: prev.risuMode || 'otherAx',
-                    timeout: Math.max(5000, Number(prev.timeout || 60000))
+                    timeout: Math.max(CORE_LIMITS.defaultRisuAuxTimeoutMs, Number(prev.timeout || 0))
                 };
                 delete state.results[`llm:${profile}`];
             },
@@ -25902,6 +26159,16 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                             setPath(state.form, 'embed.url', '');
                         }
                     }
+                } else if (path === 'llm.provider' || path === 'auxLlm.provider') {
+                    const prevProv = canonicalProvider(prevVal);
+                    const nextProv = canonicalProvider(nextVal);
+                    if (prevProv !== 'risuai_aux' && nextProv === 'risuai_aux') {
+                        const baseKey = path.slice(0, -'.provider'.length);
+                        const curTimeout = Number(getPath(state.form, `${baseKey}.timeout`) || 0);
+                        if (!curTimeout || curTimeout === CORE_LIMITS.defaultLlmTimeoutMs) {
+                            setPath(state.form, `${baseKey}.timeout`, CORE_LIMITS.defaultRisuAuxTimeoutMs);
+                        }
+                    }
                 }
                 return;
             }
@@ -26328,6 +26595,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         const BTN_PRIMARY_STYLE = 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:9px;border:1px solid transparent;background:linear-gradient(135deg,#c99f54,#a87c35);color:#171008;font:inherit;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;line-height:1.2;flex:none;';
         const BTN_ACTIVE_STYLE = 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:9px;border:1px solid #d9b26a;background:rgba(217,178,106,.2);color:#f6e7c4;font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1.2;box-shadow:0 0 0 1px rgba(217,178,106,.32);flex:none;';
         const BTN_DANGER_STYLE = 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:9px;border:1px solid rgba(248,113,113,.55);background:rgba(127,29,29,.22);color:#fecaca;font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1.2;flex:none;';
+        const BTN_ERR_STYLE = 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:9px;border:1px solid #f87171;background:rgba(220,38,38,.38);color:#fecaca;font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1.2;box-shadow:0 0 0 1px rgba(248,113,113,.42),0 0 8px rgba(239,68,68,.35);flex:none;';
+        const BTN_ERR_ACTIVE_STYLE = 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:5px 9px;border-radius:9px;border:1px solid #fca5a5;background:rgba(220,38,38,.52);color:#fff1f2;font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1.2;box-shadow:0 0 0 1.5px rgba(248,113,113,.65),0 0 10px rgba(239,68,68,.45);flex:none;';
         const BTN_SQUARE = 'width:34px;height:30px;padding:0;justify-content:center;';
         const FOLD_STYLE = 'appearance:none;padding:4px 6px;border:0;border-radius:7px;background:transparent;color:#b89e72;cursor:pointer;font-size:12px;line-height:1.2;flex:none;';
         const CHIP_BTN_STYLE = 'appearance:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:#f3eadb;font:inherit;font-size:13px;line-height:1;cursor:pointer;flex:none;';
@@ -26478,6 +26747,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
         let unsubWork = null;
         let unsubActivity = null;
         let lastWorkBusy = false;
+        let lastWorkErr = false;
         let menuWorkTimer = null;
         let refreshTimer = null;
         let bootRetryTimer = null;
@@ -26757,9 +27027,19 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             return `left:calc(100% - ${inset}px);top:${alongPos};right:auto;bottom:auto;transform:translate(-100%,-${pct}%);`;
         };
         const GLIDE = 'transition:left .22s cubic-bezier(.2,.8,.3,1),top .22s cubic-bezier(.2,.8,.3,1),transform .22s cubic-bezier(.2,.8,.3,1);';
+        const menuBtnStyle = (orient, open, err) => {
+            const base = err
+                ? (open ? BTN_ERR_ACTIVE_STYLE : BTN_ERR_STYLE)
+                : (open ? BTN_ACTIVE_STYLE : BTN_BASE_STYLE);
+            return orient === 'v' ? `${base}${BTN_SQUARE}` : base;
+        };
         const barBaseCss = (model) => {
             if (prefs.minimized) {
-                const ring = model?.busy ? `border:2px solid ${model.busy.accent || DEFAULT_ACCENT};` : '';
+                const ring = model?.busy
+                    ? `border:2px solid ${model.busy.accent || DEFAULT_ACCENT};`
+                    : (model?.work?.state === 'err'
+                        ? 'border:2px solid #f87171;background:rgba(153,27,27,.82);box-shadow:0 0 0 2px rgba(248,113,113,.38),0 4px 12px rgba(0,0,0,.42);'
+                        : '');
                 return `${BAR_MINI_STYLE}${ring}`;
             }
             return model?.orient === 'h' ? BAR_H_STYLE : BAR_V_STYLE;
@@ -27039,7 +27319,8 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             const placement = barStyle(model);
             const bar = await mk(doc, 'div', { css: placement, attrs, id: BAR_ID });
             if (!bar) return null;
-            const refs = { placement, edge: prefs.edge, menuBtn: null, menuBtnOn: menuOpen, chips: new Map() };
+            const hasWorkErr = model.work?.state === 'err';
+            const refs = { placement, edge: prefs.edge, menuBtn: null, menuBtnOn: menuOpen, menuBtnErr: hasWorkErr, chips: new Map() };
 
             if (prefs.minimized) {
                 const mini = await mk(doc, 'button', {
@@ -27068,7 +27349,13 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 mk(doc, 'button', { css: btnCss(BTN_PRIMARY_STYLE), text: v ? '📖' : '📖 책장', attrs: [['x-lbd-part', 'launch'], ['x-lbd-btn', '1']], cls: 'lb-dock-btn is-primary', title: '책장 런치패드 펼치기' }),
                 mk(doc, 'span', { css: v ? SPINE_V_STYLE : SPINE_H_STYLE, attrs: [['x-lbd-part', 'spine']], cls: 'lb-dock-spine' }),
                 mk(doc, 'button', { css: btnCss(BTN_BASE_STYLE), text: '⚖️', attrs: [['x-lbd-part', 'hub'], ['x-lbd-btn', '1']], cls: 'lb-dock-btn', title: 'LIBRA 허브 열기' }),
-                mk(doc, 'button', { css: btnCss(menuOpen ? BTN_ACTIVE_STYLE : BTN_BASE_STYLE), text: '🎛', attrs: [['x-lbd-part', 'menu'], ['x-lbd-btn', '1']], cls: 'lb-dock-btn', title: 'LIBRA 대시보드 열기/닫기' }),
+                mk(doc, 'button', {
+                    css: menuBtnStyle(orient, menuOpen, hasWorkErr),
+                    text: '🎛',
+                    attrs: [['x-lbd-part', 'menu'], ['x-lbd-btn', '1'], ['x-lbd-work-err', hasWorkErr ? '1' : '0']],
+                    cls: `lb-dock-btn${menuOpen ? ' is-active' : ''}${hasWorkErr ? ' is-error' : ''}`,
+                    title: hasWorkErr ? 'LIBRA 대시보드 열기/닫기 (실시간 작업 실패)' : 'LIBRA 대시보드 열기/닫기'
+                }),
                 mk(doc, 'button', { css: FOLD_STYLE, text: '−', attrs: [['x-lbd-part', 'fold'], ['x-lbd-btn', '1']], cls: 'lb-dock-fold', title: '최소화 (작은 아이콘으로 접기)' }),
                 ...model.buttons.map(b => mk(doc, 'button', {
                     css: btnCss(b.active ? BTN_ACTIVE_STYLE : BTN_BASE_STYLE),
@@ -27106,9 +27393,14 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 barRefs.edge = prefs.edge;
                 ops.push(safeSetAttr(barEl, 'x-lbd-edge', prefs.edge));
             }
-            if (barRefs.menuBtn && barRefs.menuBtnOn !== menuOpen) {
+            const hasWorkErr = model.work?.state === 'err';
+            if (barRefs.menuBtn && (barRefs.menuBtnOn !== menuOpen || barRefs.menuBtnErr !== hasWorkErr)) {
                 barRefs.menuBtnOn = menuOpen;
-                ops.push(setStyleAttr(barRefs.menuBtn, `${menuOpen ? BTN_ACTIVE_STYLE : BTN_BASE_STYLE}${model.orient === 'v' ? BTN_SQUARE : ''}`));
+                barRefs.menuBtnErr = hasWorkErr;
+                ops.push(setStyleAttr(barRefs.menuBtn, menuBtnStyle(model.orient, menuOpen, hasWorkErr)));
+                ops.push(safeSetAttr(barRefs.menuBtn, 'x-lbd-work-err', hasWorkErr ? '1' : '0'));
+                ops.push(safeSetAttr(barRefs.menuBtn, 'class', `lb-dock-btn${menuOpen ? ' is-active' : ''}${hasWorkErr ? ' is-error' : ''}`));
+                ops.push(safeSetAttr(barRefs.menuBtn, 'title', hasWorkErr ? 'LIBRA 대시보드 열기/닫기 (실시간 작업 실패)' : 'LIBRA 대시보드 열기/닫기'));
             }
             for (const w of model.live) {
                 const ref = barRefs.chips.get(w.key);
@@ -27141,6 +27433,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             // Never rebuild under the user's finger; the drop calls back here.
             if (dragState) return Boolean(barEl);
             const model = buildModel();
+            lastWorkErr = model.work?.state === 'err';
             const sig = barStructSig(model);
             if (!options?.force && barEl && lastBarSig === sig) {
                 const alive = barEl.isConnected === true || Boolean(await safeQuery(doc, `[${BAR_ATTR}="root"]`));
@@ -27902,8 +28195,8 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                     scheduleRefresh();
                 }
             });
-            if (!unsubActivity) unsubActivity = ActivityLog.subscribe(() => {
-                if (menuOpen) scheduleRefresh();
+            if (!unsubActivity) unsubActivity = ActivityLog.subscribe((entry) => {
+                if (menuOpen || entry?.kind === 'error' || lastWorkErr) scheduleRefresh();
             });
             const ok = await syncBar();
             if (!ok && prefs.enabled) scheduleBootRetry();
@@ -27922,6 +28215,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             unsubKernel = null;
             unsubWork = null;
             unsubActivity = null;
+            lastWorkErr = false;
             closeLaunchpad({ keepContainer: true });
             try { pluginDoc()?.getElementById?.(LAUNCHPAD_STYLE_ID)?.remove?.(); } catch (_) {}
             await removeHostStyleAndBar();
@@ -28028,6 +28322,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
         try { MemorySync.cancelAll(); } catch (_) {}
         try { LibraGUI.close(); } catch (_) {}
         try { await LinkBridge.stop(reason); } catch (_) {}
+        try { await MaruProviderBridge.stop(); } catch (_) {}
         try { await LibraBookDock.destroy(); } catch (_) {}
         try { WorkMonitor.clear(); } catch (_) {}
         try { await ExtensionKernel.cleanupAll({ reason }); } catch (_) {}
@@ -28157,7 +28452,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             }),
             SelfCheck: runSelfCheck,
             DbMemoryEngine: LibraDbMemoryEngine,
-            _internal: Object.freeze({ CompatibilityLayer, ExtensionKernel, LinkBridge, RequestPipeline, TurnDirectiveCompiler, MemorySync, WorkMonitor, LaneCacheMonitor, MainCacheDiagnostics, FetchLogUsage, PromptCacheGuard, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
+            _internal: Object.freeze({ CompatibilityLayer, ExtensionKernel, LinkBridge, MaruProviderBridge, RequestPipeline, TurnDirectiveCompiler, MemorySync, WorkMonitor, LaneCacheMonitor, MainCacheDiagnostics, FetchLogUsage, PromptCacheGuard, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
         });
 
         await LibraPermissions.requestAll({ force: false }).catch((err) => {
@@ -28171,6 +28466,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
         await api?.addRisuReplacer?.('afterRequest', afterRequestReplacer);
 
         await LinkBridge.start();
+        await MaruProviderBridge.start().catch(() => false);
         await ExtensionKernel.bootPending();
         void Installer.getCustomIpcSyncStatus().then((st) => {
             if (st?.needed) ActivityLog.push('info', `외부 확장 IPC 재적용 필요: ${st.missing.join(', ')} (허브 → 확장 → 본체 헤더 재적용)`);
