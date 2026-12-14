@@ -1766,7 +1766,9 @@
               pending.clear();
               queued.splice(0).forEach(e => { clearTimeout(e.timer); e.reject(makeError('LibraLink stopped', 'LINK_STOPPED')); });
               for (const fn of unloads.slice().reverse()) { try { await fn({ reason }); } catch (_) {} }
-              try { await hooks?.cleanup?.(); } catch (_) {}
+              if (typeof hooks?.cleanup === 'function' && !unloads.includes(hooks.cleanup)) {
+                  try { await hooks.cleanup(); } catch (_) {}
+              }
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
               dockWidgets.clear();
@@ -1798,7 +1800,7 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.0.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.6.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
@@ -2562,13 +2564,20 @@
         if (turnContext?.directiveCompiler === true) {
           const directives = [];
           const { makeDirective } = LibraLink.utils.directives;
+          let compilerClipped = false;
           const compactOoc = (v, max = 180) => {
             const s = String(v || '').replace(/\s+/g, ' ').trim();
-            return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
+            if (s.length > max) {
+              compilerClipped = true;
+              return `${s.slice(0, max - 1).trimEnd()}…`;
+            }
+            return s;
           };
-          const activePins = (Array.isArray(st?.pins) ? st.pins : [])
-            .map(p => (p && p.active !== false ? String(p.text || '').replace(/\s+/g, ' ').trim() : ''))
-            .filter(Boolean);
+          const activePins = (cfg.injectPinnedDirectives !== false && turnContext?.ooc?.readOnly !== true)
+            ? (Array.isArray(st?.pins) ? st.pins : [])
+                .map(p => (p && p.active !== false ? String(p.text || '').replace(/\s+/g, ' ').trim() : ''))
+                .filter(Boolean)
+            : [];
           if (activePins.length) {
             const firstPin = compactOoc(activePins[0], 180);
             directives.push(makeDirective({
@@ -2597,9 +2606,10 @@
               }));
             }
           }
-          const checkedEntries = (Array.isArray(st?.thread) ? st.thread : [])
-            .filter(e => e && e.inject === true && (e.answer || e.question))
-            .slice(-2);
+          const allCheckedEntries = (Array.isArray(st?.thread) ? st.thread : [])
+            .filter(e => e && e.inject === true && (e.answer || e.question));
+          if (allCheckedEntries.length > 2) compilerClipped = true;
+          const checkedEntries = allCheckedEntries.slice(-2);
           checkedEntries.forEach((e, idx) => {
             const rawSum = e.question && e.answer
               ? `Q: ${e.question} / A: ${e.answer}`
@@ -2626,7 +2636,7 @@
             priority: 'required',
             mustInclude: true,
             relevance: 0.9,
-            clipped: Boolean(oocRes.clipped),
+            clipped: compilerClipped,
             text: '',
             directives,
           }];

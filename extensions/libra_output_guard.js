@@ -1766,7 +1766,9 @@
               pending.clear();
               queued.splice(0).forEach(e => { clearTimeout(e.timer); e.reject(makeError('LibraLink stopped', 'LINK_STOPPED')); });
               for (const fn of unloads.slice().reverse()) { try { await fn({ reason }); } catch (_) {} }
-              try { await hooks?.cleanup?.(); } catch (_) {}
+              if (typeof hooks?.cleanup === 'function' && !unloads.includes(hooks.cleanup)) {
+                  try { await hooks.cleanup(); } catch (_) {}
+              }
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
               dockWidgets.clear();
@@ -1798,7 +1800,7 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.0.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.6.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
@@ -2980,8 +2982,6 @@
         if (entityNameCache.scopeId === scopeId) {
           entityNameCache.names.forEach(addClean);
           if (entityNameCache.source === 'entityCore') source = 'entityCore';
-        } else {
-          cachedEntityNames.forEach(addClean);
         }
       } else {
         const ec = await readEntityCoreNames(scopeId);
@@ -3522,8 +3522,9 @@
           // 3) Pattern guard
           if (pg.prompt) {
             const banned = (pg.bannedPhrases || []).filter(Boolean).slice(0, 3).join(' / ');
+            const koCliches = (pg.flaggedCliches || []).map(c => CLICHE_LABEL[c] || c).filter(Boolean).join(', ');
             const pgText = storyLang === 'ko'
-              ? `반복 패턴 회피(${pg.flaggedCliches.join(', ') || '표현 반복'}): 문장 시작과 리듬을 바꾸세요.${banned ? ` 피할 구절: ${banned}` : ''}`
+              ? `반복 패턴 회피(${koCliches || '표현 반복'}): 문장 시작과 리듬을 바꾸세요.${banned ? ` 피할 구절: ${banned}` : ''}`
               : (storyLang === 'ja'
                 ? `反復パターンの回避: 文頭やリズムを変えて描写してください。${banned ? ` 回避: ${banned}` : ''}`
                 : `Avoid prose repetition (${pg.flaggedCliches.join('; ') || 'loop'}): vary sentence openings and rhythm.${banned ? ` Avoid: ${banned}` : ''}`);
@@ -3641,15 +3642,39 @@
       async onTurnReverted(payload = {}) {
         const sid = String(payload?.scopeId || payload?.scope?.scopeId || (await resolveScope(payload)));
         lastAuditByScope.delete(sid);
-        const nextLen = Number(payload?.nextLength);
+        const nextTurn = Number(payload?.nextTurn ?? payload?.nextLength);
         const cooldowns = await loadQuirkCooldowns(sid);
         const cleaned = {};
-        if (Number.isFinite(nextLen) && nextLen >= 0) {
+        if (Number.isFinite(nextTurn) && nextTurn >= 0) {
           for (const [k, v] of Object.entries(cooldowns)) {
-            if (Number(v) <= nextLen) cleaned[k] = v;
+            if (Number(v) <= nextTurn) cleaned[k] = v;
           }
         }
         await saveQuirkCooldowns(sid, cleaned);
+      },
+      onChatBranched: ({ scopeId } = {}) => {
+        if (!scopeId) return;
+        const sid = String(scopeId);
+        lastAuditByScope.delete(sid);
+        quirkCooldownsByScope.delete(sid);
+        if (entityNameCache.scopeId === sid) {
+          entityNameCache.at = 0;
+          entityNameCache.scopeId = '';
+          entityNameCache.names = [];
+          cachedEntityNames = [];
+        }
+      },
+      onChatCopied: ({ scopeId } = {}) => {
+        if (!scopeId) return;
+        const sid = String(scopeId);
+        lastAuditByScope.delete(sid);
+        quirkCooldownsByScope.delete(sid);
+        if (entityNameCache.scopeId === sid) {
+          entityNameCache.at = 0;
+          entityNameCache.scopeId = '';
+          entityNameCache.names = [];
+          cachedEntityNames = [];
+        }
       },
       selfCheck,
       cleanup,

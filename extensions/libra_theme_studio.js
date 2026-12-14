@@ -1766,7 +1766,9 @@
               pending.clear();
               queued.splice(0).forEach(e => { clearTimeout(e.timer); e.reject(makeError('LibraLink stopped', 'LINK_STOPPED')); });
               for (const fn of unloads.slice().reverse()) { try { await fn({ reason }); } catch (_) {} }
-              try { await hooks?.cleanup?.(); } catch (_) {}
+              if (typeof hooks?.cleanup === 'function' && !unloads.includes(hooks.cleanup)) {
+                  try { await hooks.cleanup(); } catch (_) {}
+              }
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
               dockWidgets.clear();
@@ -1798,7 +1800,7 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.0.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.6.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 

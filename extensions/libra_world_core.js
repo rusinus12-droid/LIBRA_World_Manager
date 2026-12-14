@@ -1766,7 +1766,9 @@
               pending.clear();
               queued.splice(0).forEach(e => { clearTimeout(e.timer); e.reject(makeError('LibraLink stopped', 'LINK_STOPPED')); });
               for (const fn of unloads.slice().reverse()) { try { await fn({ reason }); } catch (_) {} }
-              try { await hooks?.cleanup?.(); } catch (_) {}
+              if (typeof hooks?.cleanup === 'function' && !unloads.includes(hooks.cleanup)) {
+                  try { await hooks.cleanup(); } catch (_) {}
+              }
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
               dockWidgets.clear();
@@ -1798,7 +1800,7 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.0.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.6.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
@@ -2888,7 +2890,13 @@
       ? fitLinesInfo('[World Core Live]\nCurrent world pressure around the scene. Current user input outranks this block.', liveLines, liveBudget)
       : { text: '', clipped: false };
     const live = liveRes.text;
-    return { archive, live, clipped: Boolean(archiveRes.clipped || liveRes.clipped) };
+    return {
+      archive,
+      live,
+      archiveClipped: Boolean(archiveRes.clipped),
+      liveClipped: Boolean(liveRes.clipped),
+      clipped: Boolean(archiveRes.clipped || liveRes.clipped)
+    };
   };
 
   const buildWorldSignals = (state, cfg = {}, ctx = {}) => {
@@ -3202,9 +3210,13 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
     let stopped = false;
 
     const withLock = (scopeId, fn) => {
-      const prev = locks.get(scopeId) || Promise.resolve();
+      const sid = String(scopeId || '');
+      const prev = locks.get(sid) || Promise.resolve();
       const run = prev.catch(() => undefined).then(fn);
-      locks.set(scopeId, run.catch(() => undefined));
+      const tail = run.catch(() => undefined).finally(() => {
+        if (locks.get(sid) === tail) locks.delete(sid);
+      });
+      locks.set(sid, tail);
       return run;
     };
     const load = async (scopeId) => {
@@ -3728,7 +3740,7 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
         const blocks = buildPromptBlocks(st, cfg, turnContext);
         const heavy = cfg.promptMode === 'heavy';
         const out = [];
-        if (blocks.archive) out.push({ id: `${PLUGIN_ID}:archive`, tier: 'archive', label: 'worldCoreArchive', priority: heavy ? 'conditional' : 'optional', relevance: 0.6, clipped: Boolean(blocks.clipped), text: blocks.archive });
+        if (blocks.archive) out.push({ id: `${PLUGIN_ID}:archive`, tier: 'archive', label: 'worldCoreArchive', priority: heavy ? 'conditional' : 'optional', relevance: 0.6, clipped: Boolean(blocks.archiveClipped), text: blocks.archive });
         if (turnContext?.directiveCompiler === true) {
           const sig = buildWorldSignals(st, cfg, turnContext);
           if (sig.directives.length || sig.facts.length) {

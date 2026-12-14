@@ -1766,7 +1766,9 @@
               pending.clear();
               queued.splice(0).forEach(e => { clearTimeout(e.timer); e.reject(makeError('LibraLink stopped', 'LINK_STOPPED')); });
               for (const fn of unloads.slice().reverse()) { try { await fn({ reason }); } catch (_) {} }
-              try { await hooks?.cleanup?.(); } catch (_) {}
+              if (typeof hooks?.cleanup === 'function' && !unloads.includes(hooks.cleanup)) {
+                  try { await hooks.cleanup(); } catch (_) {}
+              }
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
               dockWidgets.clear();
@@ -1798,7 +1800,7 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.0.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.6.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
@@ -3660,7 +3662,7 @@
       .replace(/\{\{[^{}\r\n]{1,180}\}\}/g, ' ')
       .replace(/<((?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar|stat|stats|telemetry|metadata|meta|system|ooc|memory|infoblock|lore)|thoughts?|thinking|reasoning|analysis|details|summary|style|script|lb-[a-z0-9_-]+|libra-[a-z0-9_-]+|sot-[a-z0-9_-]+)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
     for (let i = 0; i < 2; i += 1) {
-      txt = txt.replace(/\{[^{}]*"[^"\r\n]{1,48}"\s*:\s*(?:"[^"\r\n]*"|\d+|true|false|null|\[[^\[\]]*\])[^{}]*\}/g, ' ');
+      txt = txt.replace(/\{[^{}]{0,600}"[^"\r\n]{1,48}"\s*:\s*(?:"[^"\r\n]*"|\d+|true|false|null|\[[^\[\]]{0,400}\])[^{}]{0,600}\}/g, ' ');
     }
     return txt
       .replace(/<\/?[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[^<>]*)?\/?>/g, ' ')
@@ -3707,10 +3709,10 @@
   const extractQuotes = (text = '') => {
     const clean = stripNonDialogueMarkup(text);
     const out = [];
-    const re = /["“「『]([^"“”「」『』\r\n]{2,220})["”」』]/g;
+    const re = /"([^"\r\n]{2,220})"|“([^”\r\n]{2,220})”|「([^」\r\n]{2,220})」|『([^』\r\n]{2,220})』/g;
     let m;
     while ((m = re.exec(clean))) {
-      const q = textOf(m[1]);
+      const q = textOf(m[1] ?? m[2] ?? m[3] ?? m[4] ?? '');
       if (!isPlausibleDialogueQuote(q, clean, m.index, m.index + m[0].length)) continue;
       out.push({ quote: q, index: m.index, endIndex: m.index + m[0].length, cleanText: clean });
     }
@@ -3728,7 +3730,7 @@
   const OBJECT_TAIL_RE = /^(?:(?:\s*(?:씨|님|선배|언니|오빠|형|누나|군|양|팀장님?|선생님?|교수님?|사장님?|부장님?|과장님?))?\s*|이)(?:을|를|에게서?(?:는|도|만)?|한테서?(?:는|도|만)?|께(?![서])|보고|더러|와|과|랑|이랑|보다|처럼|같이|쪽(?:으로|을|에)?|향해|앞에서?|옆에서?|곁에서?|뒤에서?)(?=$|[\s,.!?…~])/;
   const SUBJECT_TAIL_RE = /^(?:(?:\s*(?:씨|님|선배|언니|오빠|형|누나|군|양|팀장님?|선생님?|교수님?|사장님?|부장님?|과장님?))?\s*(?:이|가|은|는|께서|께서는)|이(?:가|는))(?=$|[\s,.!?…~])/;
   const EN_SUBJECT_TAIL_RE = /^\s*(?:said|asked|whispered|replied|answered|muttered|murmured|exclaimed|shouted|called|added|continued|spoke|sighed)\b/i;
-  const JA_SUBJECT_TAIL_RE = /^(?:が|は|も)(?=$|[\s、。！？「『])/;
+  const JA_SUBJECT_TAIL_RE = /^(?:が|は|も)(?=$|[\s、。！？「『\u3040-\u30FF\u4E00-\u9FFF])/;
   const COPULA_TAIL_RE = /^(?:이었|였|이?(?:다|지|라))(?=$|[\s,.!?…~])/;
   const CLEFT_HEAD_RE = /(?:말한|대답한|대꾸한|물은|속삭인|중얼거린|외친|입을\s*연|목소리의\s*주인)\s*(?:것은|건|이는|쪽은|사람은)\s*$/;
   const ADNOMINAL_MODIFIER_TAIL_RE = /^\s+(?:[가-힣]{1,6}\s+)?[가-힣]+(?:는|은|ㄴ|던)\s+[가-힣]+(?:을|를|에|에서|의)(?=$|[\s,.!?…~])/;
@@ -3887,8 +3889,9 @@
 
     for (const entry of registry.termEntries) {
       const { term, candidate, isAscii } = entry;
-      const hay = isAscii ? lowerClause : clause;
-      const needle = isAscii ? term.toLowerCase() : term;
+      const singleAscii = isAscii && term.length === 1;
+      const hay = (isAscii && !singleAscii) ? lowerClause : clause;
+      const needle = (isAscii && !singleAscii) ? term.toLowerCase() : term;
       let from = 0;
       while (from <= hay.length - needle.length) {
         const pos = hay.indexOf(needle, from);
@@ -3903,11 +3906,21 @@
         if (/[가-힣]/.test(firstCh) && /[가-힣]/.test(prevCh)) continue;
         if (/[A-Za-z0-9]/.test(firstCh) && /[A-Za-z0-9_]/.test(prevCh)) continue;
         if (/[A-Za-z0-9]/.test(lastCh) && /[A-Za-z0-9_]/.test(nextCh)) continue;
+        if (/[\u3040-\u309F]/.test(firstCh) && /[\u3040-\u309F]/.test(prevCh)) continue;
+        if (/[\u30A0-\u30FF]/.test(firstCh) && /[\u30A0-\u30FF]/.test(prevCh)) continue;
+        if (/[\u4E00-\u9FFF]/.test(firstCh) && /[\u4E00-\u9FFF]/.test(prevCh)) continue;
+        if (/[\u30A0-\u30FF]/.test(lastCh) && /[\u30A0-\u30FF]/.test(nextCh)) continue;
+        if (/[\u4E00-\u9FFF]/.test(lastCh) && /[\u4E00-\u9FFF]/.test(nextCh)) continue;
 
         const tail = clause.slice(endPos);
         const head = clause.slice(0, pos);
-        if (term.length === 1 && /[가-힣]/.test(term)) {
-          if (KO_PRONOUN_SINGLE.has(term) || !KO_SINGLE_CHAR_SUFFIX_RE.test(tail)) continue;
+        if (singleAscii) {
+          if (!EN_SUBJECT_TAIL_RE.test(tail) && !/^\s*[:：]/.test(tail)) continue;
+        } else if (term.length === 1 && /[가-힣]/.test(term)) {
+          if (KO_PRONOUN_SINGLE.has(term)) continue;
+          const okSingleTail = KO_SINGLE_CHAR_SUFFIX_RE.test(tail)
+            || (hasSpeechVerb && (POSS_SPEECH_TAIL_RE.test(tail) || OBJECT_TAIL_RE.test(tail)));
+          if (!okSingleTail) continue;
           if (!hasSpeechVerb && !/^\s*[:：]/.test(tail)) continue;
         } else if (/[가-힣]/.test(lastCh) || (nextCh && /[가-힣]/.test(nextCh))) {
           if (!KO_BOUNDARY_SUFFIX_RE.test(tail)) continue;
@@ -3992,7 +4005,7 @@
     const out = new Set();
     let q = String(quote || '').trim();
     if (!q || /^(?:나|저|내\s*이름은?|제\s*이름은?)\s+/.test(q)) return out;
-    q = q.replace(VOCATIVE_INTERJECTION_RE, '').trim();
+    q = q.replace(VOCATIVE_INTERJECTION_RE, '').replace(/^(?:hey|wait|excuse\s+me|ねえ|おい|あの|ちょっと)\s*[,!?…、.\s]+/i, '').trim();
     if (!q) return out;
     const lowerQ = q.toLowerCase();
     for (const entry of registry.termEntries) {
@@ -4002,8 +4015,8 @@
       if (!hit) continue;
       const tail = q.slice(term.length);
       if (
-        /^(?:[아야]|\s*(?:씨|님|선배|언니|오빠|형|누나|군|양|팀장님?|선생님?))(?:\s|[,.!?….~]|$)/.test(tail)
-        || /^이?\s*[,!?….~]/.test(tail)
+        /^(?:[아야]|\s*(?:씨|님|선배|언니|오빠|형|누나|군|양|팀장님?|선생님?|さん|ちゃん|くん|様))(?:\s|[,.!?….~、。]|$)/.test(tail)
+        || /^이?\s*[,!?….~、。]/.test(tail)
         || /^이?$/.test(tail)
       ) {
         out.add(candidate.key);
@@ -4173,7 +4186,7 @@
             foundSubjInLast = scored.hasSubject;
             beforeSubjectCand = scored.chosenSubject;
             for (const item of scored.scores.values()) {
-              const finalSc = capForPrevConsume ? Math.min(62, item.score) : item.score;
+              const finalSc = capForPrevConsume ? (item.score > 0 ? Math.max(0, item.score - 25) : item.score) : item.score;
               if (finalSc > beforeScoreMax) beforeScoreMax = finalSc;
               addScore(item.candidate, finalSc);
             }
@@ -4184,7 +4197,7 @@
           const scoredPrev = scoreClauseForQuote(sents[lastIdx - 1], prevMentions, 'before', false);
           if (!beforeSubjectCand) beforeSubjectCand = scoredPrev.chosenSubject;
           for (const item of scoredPrev.scores.values()) {
-            const finalSc = capForPrevConsume ? Math.min(62, item.score) : item.score;
+            const finalSc = capForPrevConsume ? (item.score > 0 ? Math.max(0, item.score - 25) : item.score) : item.score;
             if (finalSc > beforeScoreMax) beforeScoreMax = finalSc;
             addScore(item.candidate, finalSc);
           }
@@ -4228,7 +4241,7 @@
           addScore(item.candidate, val);
         }
         if (sameLineAfter.trim() && afterBestStrong >= 45) {
-          nextConsumedEnd = q.endIndex + (firstSentM ? firstSentM[0].length : firstSent.length);
+          nextConsumedEnd = q.endIndex + (firstSentM ? firstSentM[0].length : Math.min(afterBlock.length, 96));
         }
         if (!scoredAfter.hasSubject && beforeSubjectCand && ANON_AFTER_SPEECH_RE.test(firstSent)) {
           const prevEntry = candidateScores.get(beforeSubjectCand.key);
@@ -10622,7 +10635,8 @@
     ['주방', '부엌', '요리', '조리', '베이킹', '설거지', '앞치마', 'kitchen', 'cooking', 'baking', 'apron'],
     ['온천', '노천탕', '료칸', '목욕탕', '목욕', '입욕', '유카타', 'onsen', 'hot spring', 'bath', 'ryokan', 'yukata'],
     ['전장', '던전', '전투', '싸움', '임무', '작전', '토벌', 'battle', 'combat', 'dungeon', 'mission'],
-    ['데이트', '외출', '카페', '쇼핑몰', '놀이공원', '산책', 'date', 'outing', 'cafe', 'shopping', 'walk']
+    ['데이트', '외출', '쇼핑몰', '놀이공원', '산책', 'date', 'outing', 'shopping', 'walk'],
+    ['카페', '찻집', '커피숍', 'cafe', 'coffee shop']
   ]);
 
   const analyzeAssetFilename = (assetName = '', identityTokenLen = 0) => {
@@ -10861,12 +10875,18 @@
     return normalizeWardrobeEntry(null);
   };
 
+  const SINGLE_CHAR_OUTFIT_TERMS = new Set(['집', '방', '밤']);
   const matchOutfitTerm = (haystackNorm = '', term = '') => {
     const hay = String(haystackNorm || '').normalize('NFKC').toLowerCase();
     const t = textOf(term).normalize('NFKC').toLowerCase();
-    if (!hay || t.length < 2) return false;
+    if (!hay || !t) return false;
+    if (t.length < 2 && !SINGLE_CHAR_OUTFIT_TERMS.has(t)) return false;
     if (/^[a-z0-9\s_-]+$/.test(t)) {
       const rx = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(t)}(?:$|[^a-z0-9])`, 'i');
+      return rx.test(hay);
+    }
+    if (/[가-힣]/.test(t)) {
+      const rx = new RegExp(`(?:^|[^가-힣])${escapeRegExp(t)}(?:$|[^가-힣]|(?:이|가|은|는|을|를|의|에|에서|으로|로|과|와|도|만|부터|까지|쪽|안|속|앞|뒤|옆)(?=$|[^가-힣]))`);
       return rx.test(hay);
     }
     return hay.includes(t);
@@ -11183,7 +11203,26 @@
       ['affinity', 'trust', 'tension'].forEach((f) => { if (p[f] != null && Number.isFinite(Number(p[f]))) next[f] = Math.round(clamp(p[f], 0, 100, prev[f])); });
       // A hand-set affinity becomes where the pair rests on quiet turns (a chosen rival stays a rival).
       if (p.affinity != null && Number.isFinite(Number(p.affinity))) next.anchorAffinity = next.affinity;
-      if (RELSIM_STAGES.includes(p.stage)) next.stage = p.stage;
+      if (RELSIM_STAGES.includes(p.stage)) {
+        next.stage = p.stage;
+        if (next.stage === 'tension') next.tensionSubstage = resolveTensionSubstage(next);
+        else delete next.tensionSubstage;
+        if (p.affinity == null && p.trust == null && p.tension == null) {
+          const bands = {
+            guarded: { maxAff: 38, minTens: 45 },
+            defensive: { maxAff: 30, maxTrust: 40, minTens: 58 },
+            hostile: { maxAff: 20, maxTrust: 26, minTens: 72 },
+            broken: { maxAff: 12, maxTrust: 18, minTens: 84 }
+          };
+          const band = bands[next.stage];
+          if (band) {
+            next.affinity = Math.min(Number(next.affinity ?? RELSIM_NEUTRAL_AFFINITY), band.maxAff);
+            if (band.maxTrust != null) next.trust = Math.min(Number(next.trust ?? RELSIM_NEUTRAL_TRUST), band.maxTrust);
+            next.tension = Math.max(Number(next.tension ?? RELSIM_DEFAULT_TENSION), band.minTens);
+            next.anchorAffinity = next.affinity;
+          }
+        }
+      }
       next.calmTurns = 0;
       next.userTurn = t;
       next.lastUpdatedTurn = Math.max(Number(prev.lastUpdatedTurn || 0), t);
@@ -11317,7 +11356,11 @@
     } else if (kind === 'secret') {
       const kept = ensureArray(r.knowledge).filter(it => it?.kind !== 'secret');
       const activeSecrets = ensureArray(rs.gauges?.knowledge?.secrets).slice().reverse().filter(s => s && !s.revealed);
-      const npcs = Object.values(state.entities || {}).filter(e => e && e.name && !isPersonaKey(e.key, persona));
+      const focusNpcs = selectFocusEntities(state, {}, '', persona).filter(e => e && e.name && !isPersonaKey(e.key, persona));
+      const castSet = new Set(ensureArray(state.meta?.lastCast).map(entityKey).filter(Boolean));
+      const npcs = focusNpcs.length
+        ? focusNpcs
+        : Object.values(state.entities || {}).filter(e => e && e.name && !isPersonaKey(e.key, persona) && (!castSet.size || castSet.has(e.key)));
       const secRows = [];
       for (const npc of npcs) {
         for (const sec of activeSecrets) {
@@ -11941,17 +11984,20 @@
     const locks = new Map();
     let stopped = false;
 
-    const syncSecretTurnTags = async (scopeId, state) => {
+    const syncSecretTurnTags = async (scopeId, state, opts = {}) => {
       if (stopped || !scopeId || !state) return;
+      const edits = opts?.edits || null;
+      const persona = opts?.persona || (state.meta?.personaName ? { key: entityKey(state.meta.personaName), name: state.meta.personaName } : null);
       const kn = state.reader?.gauges?.knowledge;
       const secrets = ensureArray(kn?.secrets);
-      const allNpcs = Object.values(state.entities || {}).filter(e => e && e.name);
+      const allNpcs = Object.values(state.entities || {}).filter(e => e && e.name && !isPersonaKey(e.key, persona) && !edits?.pins?.[e.key]?.hidden);
       const activeByTurn = new Map();
       for (const sec of secrets) {
         if (!sec || sec.revealed || !sec.turnId) continue;
         const knownSet = new Set(ensureArray(sec.knownBy).map(entityKey).filter(Boolean));
-        const hiddenList = ensureArray(sec.hiddenFrom).length
-          ? ensureArray(sec.hiddenFrom)
+        const rawHidden = ensureArray(sec.hiddenFrom).filter(n => !isPersonaKey(n, persona));
+        const hiddenList = rawHidden.length
+          ? rawHidden
           : allNpcs.filter(e => !nameMatchesList(e, sec.knownBy) && !knownSet.has(e.key)).map(e => e.name).slice(0, 4);
         const cur = activeByTurn.get(sec.turnId) || { label: compactText(sec.text, 90), hiddenFrom: [], knownBy: [], revealed: false };
         cur.hiddenFrom = uniqueTexts([...cur.hiddenFrom, ...hiddenList], 8);
@@ -11963,14 +12009,20 @@
       for (const [tid, sb] of activeByTurn.entries()) {
         const payload = { secretBoundary: sb };
         const sig = JSON.stringify(payload);
-        nextMap.set(tid, sig);
         if (prevMap.get(tid) !== sig) {
-          await sdk.memory.setTurnTag(tid, payload, { scopeId }).catch(() => false);
+          const ok = await sdk.memory.setTurnTag(tid, payload, { scopeId }).catch(() => false);
+          if (ok) nextMap.set(tid, sig);
+          else if (prevMap.has(tid)) nextMap.set(tid, prevMap.get(tid));
+        } else {
+          nextMap.set(tid, sig);
         }
       }
       const clearIds = new Set(prevMap.keys());
       for (const sec of secrets) {
         if (sec?.revealed && sec.turnId) clearIds.add(sec.turnId);
+      }
+      for (const tid of ensureArray(opts?.extraClearTurnIds)) {
+        if (textOf(tid)) clearIds.add(textOf(tid));
       }
       for (const tid of clearIds) {
         if (activeByTurn.has(tid)) continue;
@@ -12542,7 +12594,10 @@
       if (!llmRes || llmRes.skipped) {
         if (!visionImg && !fallbackReason) fallbackReason = '이미지를 읽지 못해 파일명·로어로 추정';
         else if (llmRes?.skipped) fallbackReason = llmRes.reason || 'AI 연결 없음';
-        if (!llmRes || llmRes.skipped || /VISION_UNSUPPORTED_PROVIDER/i.test(fallbackReason) || fallbackReason) {
+        const isCancelledOrTimeout = stopped || /WORK_CANCELLED|AbortError|취소|cancel|timeout|timed out|LINK_STOPPED/i.test(fallbackReason);
+        if (isCancelledOrTimeout) return { ...fallbackOutfit(fallbackReason || '취소됨'), cancelled: true };
+        const shouldTextFallback = !visionImg || isRisuAuxRoute || /VISION_UNSUPPORTED_PROVIDER|vision|image|multimodal/i.test(fallbackReason);
+        if (shouldTextFallback) {
           try {
             const textRes = await sdk.llm.call(OUTFIT_EXTRACT_SYSTEM, userPrompt, {
               maxTokens: 700,
@@ -12701,6 +12756,8 @@
     const runAnalysis = async (scopeId, opts = {}) => {
       const cfg = settings();
       if (stopped || cfg.enabled === false) return { ok: false, reason: 'disabled' };
+      const analysisGen = opts._gen != null ? opts._gen : aiQueue.currentGen(scopeId);
+      const isStaleRun = () => stopped || !aiQueue.isCurrent(scopeId, analysisGen);
       if (!opts.force && cfg.aiAnalysis !== true) return { ok: true, skipped: 'ai-off' };
       const { raw: before, st: eff, persona } = await viewOf(scopeId);
       const interval = Math.max(1, Number(cfg.aiInterval || 4));
@@ -12769,6 +12826,7 @@
         recordItems(parsed ? ensureArray(parsed.entities || parsed.characters) : []);
         let missing = chunk.filter(e => !matchedKeys.has(e.key));
         if (!parsed || parsed.truncated) {
+          if (isStaleRun()) return { ok: false, reason: 'cancelled' };
           const retryTargets = missing.length ? missing : chunk;
           const retryTokens = Math.min(12000, Math.round(profileTokenBudget(retryTargets.length) * 1.6));
           const retryRes = await sdk.llm.call(ENTITY_ANALYSIS_SYSTEM, buildUser(retryTargets), {
@@ -12797,10 +12855,12 @@
         }
         allEntities.push(...byKey.values(), ...unmatched);
       }
+      if (isStaleRun()) return { ok: false, reason: 'cancelled' };
       if (!sawNonEmpty) throw new Error('프로필 분석: AI 응답이 비어 있습니다');
       if (!sawValidJson) throw new Error('프로필 분석: AI 응답에서 JSON을 읽지 못했습니다');
       const mergedParsed = { entities: allEntities, truncated: stillTruncated };
       return mutate(scopeId, (st) => {
+        if (isStaleRun()) return { ok: false, reason: 'cancelled' };
         const applied = applyProfiles(st, mergedParsed, st.meta.lastTurnIdx, targets.map(e => e.key), persona);
         st.meta.aiRuns += 1;
         st.meta.lastAiTurn = st.meta.lastTurnIdx;
@@ -12815,20 +12875,35 @@
     const aiQueue = (() => {
       const timers = new Map();
       const pending = new Map();
+      const genByScope = new Map();
       let chain = Promise.resolve();
       let active = 0;
+      const currentGen = (scopeId) => Number(genByScope.get(String(scopeId || '')) || 0);
+      const isCurrent = (scopeId, gen) => currentGen(scopeId) === Number(gen || 0);
+      const cancelScope = (scopeId) => {
+        const sid = String(scopeId || '');
+        if (!sid) return;
+        genByScope.set(sid, currentGen(sid) + 1);
+        if (timers.has(sid)) {
+          clearTimeout(timers.get(sid));
+          timers.delete(sid);
+        }
+        pending.delete(sid);
+      };
       const schedule = (scopeId, opts = {}, delayMs = 120) => {
-        const merged = { ...(pending.get(scopeId) || {}), ...opts, force: Boolean(opts.force || pending.get(scopeId)?.force) };
-        pending.set(scopeId, merged);
-        clearTimeout(timers.get(scopeId));
-        timers.set(scopeId, setTimeout(() => {
-          timers.delete(scopeId);
-          const runOpts = pending.get(scopeId) || {};
-          pending.delete(scopeId);
+        const sid = String(scopeId || '');
+        const merged = { ...(pending.get(sid) || {}), ...opts, force: Boolean(opts.force || pending.get(sid)?.force) };
+        pending.set(sid, merged);
+        clearTimeout(timers.get(sid));
+        timers.set(sid, setTimeout(() => {
+          timers.delete(sid);
+          const runOpts = pending.get(sid) || {};
+          pending.delete(sid);
+          const gen = currentGen(sid);
           active += 1;
           chain = chain.catch(() => undefined)
-            .then(() => (stopped ? null : runAnalysis(scopeId, runOpts)))
-            .catch(err => mutate(scopeId, (st) => { st.meta.lastError = String(err?.message || err); }).catch(() => undefined))
+            .then(() => ((stopped || !isCurrent(sid, gen)) ? null : runAnalysis(sid, { ...runOpts, _gen: gen })))
+            .catch(err => (isCurrent(sid, gen) ? mutate(sid, (st) => { st.meta.lastError = String(err?.message || err); }).catch(() => undefined) : undefined))
             .finally(() => { active -= 1; });
         }, delayMs));
       };
@@ -12837,8 +12912,13 @@
         while ((timers.size || active > 0) && now() - start < timeoutMs) await sleep(15);
         await chain.catch(() => undefined);
       };
-      const cancel = () => { timers.forEach(t => clearTimeout(t)); timers.clear(); pending.clear(); };
-      return { schedule, whenIdle, cancel };
+      const cancel = () => {
+        timers.forEach(t => clearTimeout(t));
+        timers.clear();
+        pending.clear();
+        for (const k of genByScope.keys()) genByScope.set(k, currentGen(k) + 1);
+      };
+      return { schedule, whenIdle, cancel, cancelScope, currentGen, isCurrent };
     })();
 
     const handleTurn = async ({ scope, turn, continuityState } = {}) => {
@@ -12882,6 +12962,16 @@
     };
 
     const clearScope = (scopeId) => withLock(scopeId, async () => {
+      aiQueue.cancelScope(scopeId);
+      const prevSt = cache.get(scopeId) || await sdk.storage.getItem(STATE_KEY, scopeId).catch(() => null);
+      const clearIds = uniqueTexts([
+        ...ensureArray(prevSt?.reader?.gauges?.knowledge?.secrets).map(s => s?.turnId),
+        ...Array.from(secretTagSyncMap.get(scopeId)?.keys() || [])
+      ], 64);
+      for (const tid of clearIds) {
+        await sdk.memory.setTurnTag(tid, null, { scopeId }).catch(() => false);
+      }
+      secretTagSyncMap.delete(scopeId);
       cache.delete(scopeId);
       editsCache.delete(scopeId);
       cardsCache.delete(scopeId);
@@ -12890,6 +12980,45 @@
       await sdk.storage.removeItem(EDITS_KEY, scopeId).catch(() => false);
       return { ok: true, scopeId };
     });
+
+    const rewriteSecretRecord = (sec, matchKey, nextName = '', intoPersona = false, removeBoth = false) => {
+      if (!sec || typeof sec !== 'object') return sec;
+      const mapList = (list, drop = false) => {
+        const out = [];
+        for (const raw of ensureArray(list)) {
+          const n = textOf(raw);
+          if (!n) continue;
+          if (entityKey(n) === matchKey) {
+            if (!drop && nextName) out.push(nextName);
+          } else {
+            out.push(n);
+          }
+        }
+        return uniqueTexts(out, 16);
+      };
+      const nextSubject = sec.subject && entityKey(sec.subject) === matchKey
+        ? (removeBoth ? '' : (nextName || sec.subject))
+        : sec.subject;
+      return {
+        ...sec,
+        subject: nextSubject,
+        knownBy: mapList(sec.knownBy, removeBoth),
+        hiddenFrom: mapList(sec.hiddenFrom, !nextName || intoPersona || removeBoth)
+      };
+    };
+    const rewriteStateSecretsForEntity = (state, edits, matchKey, nextName = '', intoPersona = false, removeBoth = false) => {
+      if (!matchKey) return;
+      const secrets = state?.reader?.gauges?.knowledge?.secrets;
+      if (Array.isArray(secrets)) {
+        state.reader.gauges.knowledge.secrets = secrets.map(s => rewriteSecretRecord(s, matchKey, nextName, intoPersona, removeBoth));
+      }
+      if (Array.isArray(edits?.timeline)) {
+        edits.timeline = edits.timeline.map((item) => {
+          if (!item || item.kind !== 'secret' || !item.patch || typeof item.patch !== 'object') return item;
+          return { ...item, patch: rewriteSecretRecord(item.patch, matchKey, nextName, intoPersona, removeBoth) };
+        });
+      }
+    };
 
     // ── Edit operations (shared by the app and the API) ──
     const keyOfName = (name, ignored = ignoredSetOf(settings()), persona = null) => sideKeyOf(name, ignored, persona);
@@ -12932,6 +13061,7 @@
       delete edits.pins[key];
       if (edits.wardrobe && typeof edits.wardrobe === 'object') delete edits.wardrobe[key];
       edits.timeline = edits.timeline.filter(x => !(x.kind === 'entity' && x.key === key));
+      rewriteStateSecretsForEntity(state, edits, key, '', false, true);
       Object.keys(edits.relations).forEach((rk) => {
         const [a, b] = rk.split('->');
         if (a === key || b === key) delete edits.relations[rk];
@@ -13028,9 +13158,10 @@
         if (entityKey(item.key) !== srcKey) return item;
         return { ...item, key: dstKey, name: dstName };
       });
+      rewriteStateSecretsForEntity(state, edits, srcKey, dstName, intoPersona, false);
       if (edits.wardrobe && typeof edits.wardrobe === 'object' && edits.wardrobe[srcKey]) {
         const srcW = normalizeWardrobeEntry(edits.wardrobe[srcKey]);
-        const dstW = normalizeWardrobeEntry(edits.wardrobe[dstKey]);
+        const dstW = wardrobeEntryOf(edits, dstKey, intoPersona ? persona : null);
         const mergedSit = [...dstW.situationalOutfits];
         for (const so of srcW.situationalOutfits) {
           if (!mergedSit.some(x => (so.assetKey && x.assetKey === so.assetKey) || entityKey(x.name) === entityKey(so.name))) {
@@ -13044,6 +13175,7 @@
           situationalOutfits: mergedSit
         });
         delete edits.wardrobe[srcKey];
+        if (intoPersona && dstKey !== PERSONA_KEY && edits.wardrobe[PERSONA_KEY]) delete edits.wardrobe[PERSONA_KEY];
       }
       let cardPatch = null;
       if (cards && typeof cards === 'object') {
@@ -13203,14 +13335,19 @@
       mergeEntities: async (scopeId = 'global', sourceName = '', targetName = '') => {
         const curCards = await loadCards(scopeId);
         let cardPatch = null;
+        let savedSt = null;
+        let savedPersona = null;
+        let savedEdits = null;
         const res = await mutateEdits(scopeId, async (st, ed) => {
           const persona = await personaFor(scopeId, st, ed);
           const dst = String(targetName || '').trim() === PERSONA_KEY ? PERSONA_KEY : entityKey(targetName);
           const out = mergeEntitiesOp(st, ed, entityKey(sourceName), dst, curCards, persona);
           if (out.ok && out.cardPatch) cardPatch = out.cardPatch;
+          if (out.ok) { savedSt = st; savedPersona = persona; savedEdits = ed; }
           return out;
         });
         if (res?.ok && cardPatch) await saveCards(scopeId, cardPatch);
+        if (res?.ok && savedSt) await syncSecretTurnTags(scopeId, savedSt, { persona: savedPersona, edits: savedEdits });
         return res;
       },
       // values: { score -100..100, trust 0..100, tension 0..100, stage (주인공 → 인물 only) }
@@ -13231,7 +13368,10 @@
       setPersona: async (scopeId = 'global', name = '') => {
         const clean = textOf(name);
         const detected = clean ? '' : await detectHostPersonaName(scopeId);
-        return mutateEdits(scopeId, (st, ed) => {
+        let savedSt = null;
+        let savedPersona = null;
+        let savedEdits = null;
+        const res = await mutateEdits(scopeId, (st, ed) => {
           if (clean) {
             ed.personaName = clean;
             ed.personaCleared = false;
@@ -13242,8 +13382,14 @@
           }
           const persona = resolvePersona(st, ed, settings(), detected);
           prunePersonaSelfRelSim(st, persona);
+          if (persona?.key) rewriteStateSecretsForEntity(st, ed, persona.key, persona.name, true, false);
+          savedSt = st;
+          savedPersona = persona;
+          savedEdits = ed;
           return { ok: true, persona };
         });
+        if (savedSt) await syncSecretTurnTags(scopeId, savedSt, { persona: savedPersona, edits: savedEdits });
+        return res;
       },
       getPersona: async (scopeId = 'global') => {
         const { persona } = await viewOf(scopeId);
@@ -13343,7 +13489,7 @@
           const entry = normalizeSecretEntry({
             id: spec.id,
             turnIdx: t,
-            turnId: textOf(spec.turnId || ''),
+            turnId: textOf(spec.turnId || st.meta?.turnIds?.[String(t)] || ''),
             text: txt,
             subject: textOf(spec.subject || ''),
             knownBy: Array.isArray(spec.knownBy) ? spec.knownBy : String(spec.knownBy || '').split(',').map(textOf).filter(Boolean),
@@ -13351,9 +13497,9 @@
             source: 'user'
           }, t);
           timelineOp(st, ed, { kind: 'secret', key: entry.id, name: entry.subject || '비밀', patch: { op: 'add', ...entry } }, t, loreEntries, cards, persona);
-          return { ok: true, secret: cloneValue(entry, null), st };
+          return { ok: true, secret: cloneValue(entry, null), st, persona, edits: ed };
         });
-        if (out.ok && out.st) await syncSecretTurnTags(scopeId, out.st);
+        if (out.ok && out.st) await syncSecretTurnTags(scopeId, out.st, { persona: out.persona, edits: out.edits });
         return { ok: out.ok, secret: out.secret };
       },
       setSecretRevealed: async (scopeId = 'global', secretId = '', revealed = true) => {
@@ -13376,10 +13522,12 @@
         const out = await mutateEdits(scopeId, (st, ed) => {
           const persona = resolvePersona(st, ed, settings(), detected);
           const t = Math.max(Number(st.meta?.lastTurnIdx || 0), Number(st.reader?.lastTurnIdx || 0));
+          const prevSec = ensureArray(st.reader?.gauges?.knowledge?.secrets).find(s => s?.id === sid);
+          const deletedTurnId = textOf(prevSec?.turnId || '');
           const applied = timelineOp(st, ed, { kind: 'secret', key: sid, name: '비밀', patch: { op: 'delete' } }, t, loreEntries, cards, persona);
-          return { ok: Boolean(applied), st };
+          return { ok: Boolean(applied), st, persona, edits: ed, deletedTurnId };
         });
-        if (out.ok && out.st) await syncSecretTurnTags(scopeId, out.st);
+        if (out.ok && out.st) await syncSecretTurnTags(scopeId, out.st, { extraClearTurnIds: out.deletedTurnId ? [out.deletedTurnId] : [], persona: out.persona, edits: out.edits });
         return { ok: out.ok };
       },
       acceptProposal: async (scopeId = 'global', proposalId = '') => {
@@ -13718,7 +13866,7 @@
         .map(r => `${escHtml(r.from)} → ${escHtml(r.to)} · ${escHtml(r.dimension)}: ${escHtml(compactText(r.value, 90))} (T${r.turnIdx})`);
       const outcome = viewingPersona ? ba.pair?.lastOutcome : ab.pair?.lastOutcome;
       if ((isPersona || viewingPersona) && outcome) ev.unshift(`최근 판정: ${escHtml(relsimActKo(outcome.act))} ${outcome.success ? '성공' : '실패'} (${outcome.percent}%, 굴림 ${outcome.roll}) · T${outcome.turnIdx}`);
-      const canReset = ab.offsetEdited || ba.offsetEdited;
+      const canReset = ab.offsetEdited || ba.offsetEdited || isUserHeld(ab.pair) || isUserHeld(ba.pair);
       const stageTarget = viewingPersona ? c : (isPersona ? e : null);
       const stageGauge = viewingPersona ? ba : ab;
       return `<div class="ext-app-card">
@@ -14543,13 +14691,21 @@
         case 'ec-set-persona': {
           const name = textOf(payload.name || '') || (await nameIn(key));
           if (!name) return { ok: false, refresh: false };
+          let savedSt = null;
+          let savedPersona = null;
+          let savedEdits = null;
           await mutateEdits(scopeId, (st, ed) => {
             ed.personaName = name;
             ed.personaCleared = false;
             st.meta.personaName = name;
             const nextPersona = resolvePersona(st, ed, cfg, '');
             prunePersonaSelfRelSim(st, nextPersona);
+            if (nextPersona?.key) rewriteStateSecretsForEntity(st, ed, nextPersona.key, nextPersona.name, true, false);
+            savedSt = st;
+            savedPersona = nextPersona;
+            savedEdits = ed;
           });
+          if (savedSt) await syncSecretTurnTags(scopeId, savedSt, { persona: savedPersona, edits: savedEdits });
           return { ok: true, toast: `★ ${name}을(를) 주인공(페르소나)으로 지정했습니다.` };
         }
         case 'ec-clear-persona': {
@@ -14575,14 +14731,19 @@
           if (!sourceKey || sourceKey === key) return { ok: false, refresh: false, toast: '⚠️ 흡수할 인물을 고르세요.' };
           const curCards = await loadCards(scopeId);
           let cardPatch = null;
+          let savedSt = null;
+          let savedPersona = null;
+          let savedEdits = null;
           const res = await mutateEdits(scopeId, async (st, ed) => {
             const persona = await personaFor(scopeId, st, ed);
             const out = mergeEntitiesOp(st, ed, sourceKey, key, curCards, persona);
             if (out.ok && out.cardPatch) cardPatch = out.cardPatch;
+            if (out.ok) { savedSt = st; savedPersona = persona; savedEdits = ed; }
             return out;
           });
           if (!res?.ok) return { ok: false, refresh: false, toast: res?.reason === 'persona_source' ? '⚠️ 주인공은 다른 인물에 흡수할 수 없습니다.' : '⚠️ 흡수하지 못했습니다.' };
           if (cardPatch) await saveCards(scopeId, cardPatch);
+          if (savedSt) await syncSecretTurnTags(scopeId, savedSt, { persona: savedPersona, edits: savedEdits });
           ui.selected = res.targetKey;
           ui.editing = '';
           ui.confirm = '';
@@ -14594,7 +14755,14 @@
         }
         case 'ec-delete': {
           const name = await nameIn(key);
-          await mutateEdits(scopeId, (st, ed) => deleteManualOp(st, ed, key));
+          let savedSt = null;
+          let savedEdits = null;
+          await mutateEdits(scopeId, (st, ed) => {
+            deleteManualOp(st, ed, key);
+            savedSt = st;
+            savedEdits = ed;
+          });
+          if (savedSt) await syncSecretTurnTags(scopeId, savedSt, { persona, edits: savedEdits });
           ui.selected = '';
           ui.confirm = '';
           return { ok: true, toast: `🗑 ${name} 삭제됨` };
@@ -14668,12 +14836,20 @@
           const to = String(payload.to || '');
           const fNorm = isPersonaKey(from, persona) ? PERSONA_KEY : from;
           const tNorm = isPersonaKey(to, persona) ? PERSONA_KEY : to;
+          const relTargetKey = fNorm === PERSONA_KEY ? entityKey(to) : (tNorm === PERSONA_KEY ? entityKey(from) : '');
+          let clearedRelsimTimeline = false;
           await mutateEdits(scopeId, (st, ed) => {
             delete ed.relations[`${from}->${to}`];
             delete ed.relations[`${to}->${from}`];
             delete ed.relations[`${fNorm}->${tNorm}`];
             delete ed.relations[`${tNorm}->${fNorm}`];
+            if (relTargetKey && Array.isArray(ed.timeline)) {
+              const beforeLen = ed.timeline.length;
+              ed.timeline = ed.timeline.filter(x => !(x && x.kind === 'relsim' && entityKey(x.key) === relTargetKey));
+              if (ed.timeline.length !== beforeLen) clearedRelsimTimeline = true;
+            }
           });
+          if (clearedRelsimTimeline) await rebuild(scopeId, persona?.name || '');
           return { ok: true, toast: '↺ 관계를 자동값으로 되돌렸습니다.' };
         }
         case 'ec-gauge-set': {
@@ -14854,14 +15030,18 @@
           const hiddenFrom = String(payload.f_secret_hidden || '').split(',').map(textOf).filter(Boolean);
           const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId), detectHostPersonaName(scopeId)]);
           let savedSt = null;
+          let savedPersona = null;
+          let savedEdits = null;
           await mutateEdits(scopeId, (st, ed) => {
             const persona = resolvePersona(st, ed, settings(), detected);
             const t = Math.max(Number(st.meta?.lastTurnIdx || 0), Number(st.reader?.lastTurnIdx || 0));
-            const entry = normalizeSecretEntry({ turnIdx: t, text, knownBy, hiddenFrom, source: 'user' }, t);
+            const entry = normalizeSecretEntry({ turnIdx: t, turnId: textOf(st.meta?.turnIds?.[String(t)] || ''), text, knownBy, hiddenFrom, source: 'user' }, t);
             timelineOp(st, ed, { kind: 'secret', key: entry.id, name: '비밀', patch: { op: 'add', ...entry } }, t, loreEntries, cards, persona);
             savedSt = st;
+            savedPersona = persona;
+            savedEdits = ed;
           });
-          if (savedSt) await syncSecretTurnTags(scopeId, savedSt);
+          if (savedSt) await syncSecretTurnTags(scopeId, savedSt, { persona: savedPersona, edits: savedEdits });
           return { ok: true, toast: '🔒 비밀을 등록했습니다.' };
         }
         case 'ec-secret-reveal':
@@ -14885,13 +15065,20 @@
           if (!sid) return { ok: false, refresh: false };
           const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId), detectHostPersonaName(scopeId)]);
           let savedSt = null;
+          let savedPersona = null;
+          let savedEdits = null;
+          let deletedTurnId = '';
           await mutateEdits(scopeId, (st, ed) => {
             const persona = resolvePersona(st, ed, settings(), detected);
             const t = Math.max(Number(st.meta?.lastTurnIdx || 0), Number(st.reader?.lastTurnIdx || 0));
+            const prevSec = ensureArray(st.reader?.gauges?.knowledge?.secrets).find(s => s?.id === sid);
+            deletedTurnId = textOf(prevSec?.turnId || '');
             timelineOp(st, ed, { kind: 'secret', key: sid, name: '비밀', patch: { op: 'delete' } }, t, loreEntries, cards, persona);
             savedSt = st;
+            savedPersona = persona;
+            savedEdits = ed;
           });
-          if (savedSt) await syncSecretTurnTags(scopeId, savedSt);
+          if (savedSt) await syncSecretTurnTags(scopeId, savedSt, { extraClearTurnIds: deletedTurnId ? [deletedTurnId] : [], persona: savedPersona, edits: savedEdits });
           return { ok: true, toast: '🗑 비밀을 삭제했습니다.' };
         }
         case 'ec-card-new': {
@@ -15246,8 +15433,10 @@
           const existingKeys = new Set(w.situationalOutfits.map(o => o.assetKey).filter(Boolean));
           let added = 0;
           for (const fam of families) {
+            if (stopped) break;
             if (existingKeys.has(fam.asset.key)) continue;
             const extracted = await extractOutfitFromAsset(scopeId, e, fam.asset, 'situational', allLore);
+            if (extracted?.cancelled || stopped) break;
             await api.upsertSituationalOutfit(scopeId, key, {
               id: `sit_${fam.spec.id}`,
               name: extracted.outfit.name || fam.spec.label,
@@ -15333,6 +15522,7 @@
       editsCache.clear();
       cardsCache.clear();
       secretTagSyncMap.clear();
+      locks.clear();
       loreCache.at = 0;
       loreCache.scopeId = '';
       assetCatalogCache.at = 0;
@@ -15411,9 +15601,13 @@
         return res;
       },
       onReanalyze: (payload = {}) => rebuild(scopeOf(payload)),
-      onTurnReverted: (payload = {}) => rebuild(scopeOf(payload), textOf(payload?.scope?.personaName || ''), { isRevert: true }),
-      onChatBranched: ({ scopeId } = {}) => { if (scopeId) { cache.delete(String(scopeId)); editsCache.delete(String(scopeId)); cardsCache.delete(String(scopeId)); loreCache.at = 0; loreCache.scopeId = ''; } },
-      onChatCopied: ({ scopeId } = {}) => { if (scopeId) { cache.delete(String(scopeId)); editsCache.delete(String(scopeId)); cardsCache.delete(String(scopeId)); loreCache.at = 0; loreCache.scopeId = ''; } },
+      onTurnReverted: (payload = {}) => {
+        const sid = scopeOf(payload);
+        aiQueue.cancelScope(sid);
+        return rebuild(sid, textOf(payload?.scope?.personaName || ''), { isRevert: true });
+      },
+      onChatBranched: ({ scopeId } = {}) => { if (scopeId) { const sid = String(scopeId); cache.delete(sid); editsCache.delete(sid); cardsCache.delete(sid); secretTagSyncMap.delete(sid); loreCache.at = 0; loreCache.scopeId = ''; assetCatalogCache.at = 0; assetCatalogCache.scopeId = ''; assetCatalogCache.data = null; } },
+      onChatCopied: ({ scopeId } = {}) => { if (scopeId) { const sid = String(scopeId); cache.delete(sid); editsCache.delete(sid); cardsCache.delete(sid); secretTagSyncMap.delete(sid); loreCache.at = 0; loreCache.scopeId = ''; assetCatalogCache.at = 0; assetCatalogCache.scopeId = ''; assetCatalogCache.data = null; } },
       selfCheck,
       cleanup
     };

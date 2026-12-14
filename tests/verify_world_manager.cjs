@@ -8196,11 +8196,13 @@ const test = async (name, fn) => {
         };
         const cjPlugin = host.plugins.get('libra_chat_journal');
         const origGetChat = cjPlugin.api.getChatFromIndex;
+        const origSetChat = cjPlugin.api.setChatToIndex;
         const origGetChar = cjPlugin.api.getCharacter;
         const origSetChar = cjPlugin.api.setCharacter;
         let savedCharPayload = null;
         cjPlugin.api.getCharacter = async () => JSON.parse(JSON.stringify(backingChar));
         cjPlugin.api.getChatFromIndex = async (_ci, chi) => JSON.parse(JSON.stringify(backingChar.chats[chi]));
+        cjPlugin.api.setChatToIndex = async (_ci, chi, chat) => { backingChar.chats[chi] = JSON.parse(JSON.stringify(chat)); return true; };
         cjPlugin.api.setCharacter = async (ch) => { savedCharPayload = ch; return true; };
         await cjApi.recordSnapshot({ scopeId: 'chat-clone-101' });
         backingChar.chats[0].message = backingChar.chats[0].message.slice(0, 1);
@@ -8212,6 +8214,7 @@ const test = async (name, fn) => {
         assert.strictEqual(savedCharPayload?.chats?.[0]?.message?.length, 2, 'disconnected clone updated ch.chats[chi].message before setCharacter');
         assert.strictEqual(savedCharPayload?.chats?.[0]?.message?.[1]?.time, 2222, 'restore preserves message metadata fields like time');
         cjPlugin.api.getChatFromIndex = origGetChat;
+        cjPlugin.api.setChatToIndex = origSetChat;
         cjPlugin.api.getCharacter = origGetChar;
         cjPlugin.api.setCharacter = origSetChar;
 
@@ -15541,7 +15544,7 @@ const test = async (name, fn) => {
         // Revert Turn 3 -> manual secret added at Turn 3 rolls back.
         e2eHost.mockChar.chats[0].message.splice(-2, 2);
         await e2eL.Memory.syncNow({ excludeRecentTurns: 0 });
-        await kernelOf(e2eHost).broadcastLifecycle('turn-reverted', { scopeId: e2eScope, turnIdx: 2 });
+        await kernelOf(e2eHost).broadcastLifecycle('turn-reverted', { scopeId: e2eScope, chatKey: e2eScope, revertedIds: [], prevLength: 2, nextLength: 1, nextTurn: 1 });
         const secretsAfterRevert = await ecApi.getSecrets(e2eScope);
         assert.ok(!secretsAfterRevert.some(s => s.id === added.secret.id), 'secret added on reverted turn rolls back');
         assert.strictEqual(e2eHost.errors.length, 0, JSON.stringify(e2eHost.errors.slice(0, 3)));
@@ -16427,6 +16430,288 @@ const test = async (name, fn) => {
         await click('ec-rel-stage', { key: '세령', stage: 'aware' });
         assert.ok(html().includes('is-neg-track is-dim'), 'negative track dims when current stage is positive');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('166. Audit regressions: Journal setChatToIndex/revert, OOC injectPinnedDirectives, Guard ko/scope/cooldown, Core readOnly/setTurnTag/hooks/locks/images/compiler, Entity vision-cancel/secrets/relsim/quotes/outfits, Voice legacy switch & SDK single cleanup', async () => {
+        // 1) Core unit & pipeline checks
+        const host = configuredHost();
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'a166-u1', data: '세령과 종탑에서 만났다.' },
+            { role: 'char', chatId: 'a166-a1', data: '세령은 창밖을 바라보며 조용히 고개를 끄덕였다.' }
+        ];
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        const { store, rawScopeId } = await db.resolveStoreForOptions({});
+        const rec1 = [...store.recordsById.values()][0];
+        rec1.packet = db.parseFlatPacket([
+            'S: 종탑 회동',
+            'LOC: 종탑 | TIME: 밤',
+            'CAST: 세령',
+            'P: 첫 번째 단서 조사 필요; 두 번째 열쇠 회수 필요'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        await db.saveChatStore(store);
+
+        // @기억 readOnly does not mutate usage count
+        await host.runBeforeRequest([
+            { role: 'system', content: 'S' },
+            { role: 'user', content: '@기억 종탑에서 누구를 만났지?' }
+        ], 'model');
+        assert.strictEqual(Number(rec1.usage?.usedCount || 0), 0, '@기억 OOC query must not increment recall usedCount');
+
+        // Multi-clause P hook closure check (closed via hid)
+        const lc1 = db.buildMemoryLifecycle([rec1], []);
+        assert.strictEqual(lc1.allOpenHooks.length, 2, 'multi-clause P splits into 2 open hooks');
+        const rec2 = {
+            id: 'r166-2', turnIdx: 2, origin: 'live', cleanU: '조사 완료', cleanA: '열쇠 회수',
+            packet: db.bindResolvedHookIds(db.parseFlatPacket([
+                'S: 단서와 열쇠 해결',
+                'LOC: 종탑 | TIME: 밤',
+                'CAST: 세령',
+                `RESOLVED: ${lc1.allOpenHooks[0].id} ${lc1.allOpenHooks[0].key}`,
+                `RESOLVED: ${lc1.allOpenHooks[1].id} ${lc1.allOpenHooks[1].key}`
+            ].join('\n'), { source: 'llm', allowBare: true }), lc1.allOpenHooks)
+        };
+        const lc = db.buildMemoryLifecycle([rec1, rec2], []);
+        assert.strictEqual(lc.isClosedHook(rec1.id, '첫 번째 단서 조사 필요; 두 번째 열쇠 회수 필요', '첫 번째 단서 조사 필요; 두 번째 열쇠 회수 필요', rec1.turnIdx), true, 'multi-clause P hook is marked closed when all clauses resolve');
+
+        // consolidateContinuityCharacters (via formatContinuityStateForPrompt) preserves fieldLocks
+        const stateLockBlock = db.formatContinuityStateForPrompt({
+            status: 'ready',
+            reviewedThroughTurn: 5,
+            characters: [
+                { id: 'c1', name: '한세령', aliases: [], state: { 의상: '검은 코트' }, fieldEvidence: { 의상: { turnIdx: 1, tier: 'locked' } }, fieldHistory: {}, fieldLocks: { 의상: true } },
+                { id: 'c2', name: '세령', aliases: [], state: { 의상: '붉은 드레스' }, fieldEvidence: { 의상: { turnIdx: 5, tier: 'observed' } }, fieldHistory: {}, fieldLocks: {} }
+            ],
+            relationships: [],
+            world: [],
+            narrative: { openThreads: [], resolvedThreads: [], recentEvents: [], activeArcs: [], continuityLocks: [] },
+            pendingClaims: []
+        }, 5, '종탑', '밤', {});
+        assert.ok(stateLockBlock.includes('의상=검은 코트') && !stateLockBlock.includes('붉은 드레스'), `locked field on primary character must not be overwritten by newer unlocked alias row: ${stateLockBlock}`);
+
+        // Single cleanup() execution, version 1.6.0, setTurnTag missing turnId, & RisuAuxiliaryProvider failure exemption
+        let cleanupCount = 0;
+        const probeCode = `//@name libra_theme_studio
+//@display-name CleanupProbe
+//@api 3.0
+//@version 0.0.1
+//@allowed-ipc libra_world_manager
+(() => {
+${SDK_SOURCE}
+  globalThis.__sdkVersion = LibraLink.version;
+  globalThis.__probeCleanup = () => { globalThis.__cleanups = (globalThis.__cleanups || 0) + 1; };
+  LibraLink.define({ id: 'test.cleanup.probe', name: 'CleanupProbe', version: '0.0.1', capabilities: ['memory:read', 'memory:annotate', 'llm:aux'] }, (sdk) => {
+    globalThis.__probeSdk = sdk;
+    sdk.onUnload(globalThis.__probeCleanup);
+    return { cleanup: globalThis.__probeCleanup };
+  }, { pluginName: 'libra_theme_studio', launcher: false });
+})();`;
+        host.load(probeCode, { quiet: true });
+        await waitFor(() => linkedIds(host).includes('test.cleanup.probe') && host.sandboxOf('libra_theme_studio').__probeSdk, 4000, 'cleanup probe linked');
+        const probeSb = host.sandboxOf('libra_theme_studio');
+        assert.strictEqual(probeSb.__sdkVersion, '1.6.0', 'LibraLink.version must match 1.6.0');
+        // setTurnTag on missing turnId returns false without phantom cache
+        const tagMissingOk = await probeSb.__probeSdk.memory.setTurnTag('non-existent-turn-id', { test: 1 });
+        assert.strictEqual(tagMissingOk, false, 'setTurnTag returns false for unknown turnId');
+        const tagMissingRead = await probeSb.__probeSdk.memory.getTurnTags('non-existent-turn-id');
+        assert.strictEqual(tagMissingRead, null, 'unknown turnId must not pollute memoryTagCache');
+
+        // RisuAuxiliaryProvider failure exemption (VISION_UNSUPPORTED_PROVIDER must not suspend mode)
+        await L.Config.update({ llm: { provider: 'risuai_aux', risuMode: 'otherAx' } });
+        for (let k = 0; k < 11; k += 1) {
+            await assert.rejects(
+                () => probeSb.__probeSdk.llm.call('sys', 'usr', { images: [{ mimeType: 'image/avif', base64: 'AAAA' }] }),
+                (err) => /VISION_UNSUPPORTED_PROVIDER|이미지 분석을 지원하지 않습니다/.test(String(err?.code || err?.message || ''))
+            );
+        }
+        // Normal text call on risuai_aux must still work (not suspended)
+        host.errors.length = 0;
+        host.runLlmResponder = () => ({ type: 'success', result: 'ok-after-vision-errors' });
+        const auxTextRes = await probeSb.__probeSdk.llm.call('sys', 'usr', {});
+        assert.strictEqual(auxTextRes.content, 'ok-after-vision-errors', 'VISION_UNSUPPORTED_PROVIDER must not trip LLMModeFailureTracker');
+        host.runLlmResponder = null;
+
+        // TurnDirectiveCompiler: capHard before actor cross-suppression + Turn 1 vs Turn 2 non-collision
+        const D = L._internal.TurnDirectiveCompiler;
+        const capTest = D.compile({
+            scopeId: 't166-cap',
+            turn: 1,
+            lang: 'ko',
+            caps: { hard: 1 },
+            coreSignals: { directives: [], facts: [] },
+            extensionItems: [{
+                id: 'ext:live', tier: 'live',
+                directives: [
+                    { kind: 'hard', priority: 100, directiveKey: 'h1', text: '절대 규칙 1', extensionId: 'ext' },
+                    { kind: 'hard', priority: 50, actor: '민수', actorStatus: 'gone', directiveKey: 'h2', text: '민수 사망', extensionId: 'ext' },
+                    { kind: 'gravity', priority: 80, actor: '민수', directiveKey: 'g1', text: '민수의 행동 유도', extensionId: 'ext' }
+                ]
+            }]
+        });
+        assert.strictEqual(capTest.trace.counts.gravity, 1, 'dropped hard directive must not suppress gravity directive for same actor');
+        D.compile({ scopeId: 't166-turns', turn: 1, lang: 'ko', coreSignals: { directives: [], facts: [] }, extensionItems: [{ id: 'x', tier: 'live', directives: [{ kind: 'gravity', priority: 70, directiveKey: 'rep:k', text: '반복 지시', extensionId: 'x' }] }] });
+        D.compile({ scopeId: 't166-turns', turn: 2, lang: 'ko', coreSignals: { directives: [], facts: [] }, extensionItems: [{ id: 'x', tier: 'live', directives: [{ kind: 'gravity', priority: 70, directiveKey: 'rep:k', text: '반복 지시', extensionId: 'x' }] }] });
+        const t3Cool = D.compile({ scopeId: 't166-turns', turn: 3, lang: 'ko', coreSignals: { directives: [], facts: [] }, extensionItems: [{ id: 'x', tier: 'live', directives: [{ kind: 'gravity', priority: 70, directiveKey: 'rep:k', text: '반복 지시', extensionId: 'x' }] }] });
+        assert.strictEqual(t3Cool.trace.counts.gravity, 0, 'turn 1 + turn 2 history triggers anti-staleness cooldown on turn 3');
+
+        host.unload('libra_theme_studio');
+        await sleep(50);
+        assert.strictEqual(probeSb.__cleanups, 1, `cleanup() must execute once on unload, got ${probeSb.__cleanups}`);
+        cleanupCount += probeSb.__cleanups;
+        assert.strictEqual(cleanupCount, 1);
+
+        // 2) Extensions regression suite (Entity Core, OOC, Output Guard, Chat Journal, Voice Director)
+        const h2 = configuredHost();
+        h2.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'e166-u1', data: '세령과 집에서 대화를 나눴다.' },
+            { role: 'char', chatId: 'e166-a1', data: '“에리스가 "바보"라고 말했다” 세령이 웃으며 머뭇거리다 고개를 저었다.' }
+        ];
+        const L2 = await bootCore(h2);
+        h2.install(ENTITY);
+        h2.install(OOC);
+        h2.install(GUARD);
+        h2.install(JOURNAL);
+        h2.install(VOICE);
+        await waitFor(() => [
+            'libra.entity.core', 'libra.ooc.assistant', 'libra.output.guard', 'libra.chat.journal', 'libra.voice.director'
+        ].every(id => linkedIds(h2).includes(id)), 7000, 'all 5 extensions linked');
+
+        // Chat Journal: setChatToIndex persistence & onTurnReverted clears truncationAlert
+        const cjApi = h2.sandboxOf('libra_chat_journal').LIBRA_ChatJournalAPI;
+        let toIndexCalls = 0;
+        const hostBridge = h2.plugins.get('libra_chat_journal').api;
+        const origSetChatToIndex = hostBridge.setChatToIndex;
+        const origSetCharacter = hostBridge.setCharacter;
+        hostBridge.setChatToIndex = async (...args) => { toIndexCalls += 1; return origSetChatToIndex(...args); };
+        hostBridge.setCharacter = undefined;
+        await cjApi.recordSnapshot({});
+        h2.mockChar.chats[0].message.splice(1, 1);
+        await cjApi.recordSnapshot({});
+        const cjRestore = await cjApi.restoreMissingTail({});
+        assert.strictEqual(cjRestore.ok, true, `Chat Journal restores missing tail via setChatToIndex: ${JSON.stringify(cjRestore)}`);
+        assert.ok(toIndexCalls >= 1 && h2.mockChar.chats[0].message.length === 2, 'setChatToIndex called and tail restored');
+        hostBridge.setCharacter = origSetCharacter;
+        // Intentional revert clears truncationAlert via onTurnReverted
+        h2.mockChar.chats[0].message.splice(1, 1);
+        await cjApi.recordSnapshot({});
+        assert.ok((await cjApi.getState({})).truncationAlert, 'truncationAlert raised before revert notification');
+        const scope2 = (await L2.DbMemoryEngine.resolveStoreForOptions({})).rawScopeId;
+        await kernelOf(h2).broadcastLifecycle('turn-reverted', { scopeId: scope2, nextLength: 1, nextTurn: 1 });
+        assert.strictEqual((await cjApi.getState({})).truncationAlert, null, 'onTurnReverted clears false truncationAlert');
+
+        // OOC Assistant: injectPinnedDirectives === false disables pin directives under directiveCompiler
+        const oocApi = h2.sandboxOf('libra_ooc_assistant').LIBRA_OocAssistantAPI;
+        await oocApi.addPin(scope2, '테스트 금지 지침 999');
+        await kernelOf(h2).updateSettings('libra.ooc.assistant', { injectPinnedDirectives: false });
+        const oocOffMsgs = await h2.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '안녕' }], 'model');
+        assert.ok(!oocOffMsgs.some(m => String(m.content || '').includes('테스트 금지 지침 999')), 'injectPinnedDirectives: false prevents pin directive injection');
+
+        // Output Guard: Korean pattern guard uses Korean CLICHE_LABEL (no English cliche keys) & no cross-scope entity bleed
+        await kernelOf(h2).updateSettings('libra.output.guard', { preventEnglishLeak: false, trimExcessiveEllipses: false });
+        h2.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'og1', data: '안녕' },
+            { role: 'char', chatId: 'og2', data: '세령은 창밖을 보았다. 세령은 한숨을 쉬었다. 세령은 고개를 저었다.' },
+            { role: 'user', chatId: 'og3', data: '계속' },
+            { role: 'char', chatId: 'og4', data: '세령은 창밖을 보았다. 세령은 한숨을 쉬었다. 세령은 손을 내밀었다.' },
+            { role: 'user', chatId: 'og5', data: '다음' },
+            { role: 'char', chatId: 'og6', data: '세령은 창밖을 보았다. 세령은 한숨을 쉬었다. 세령은 말을 이었다.' }
+        ];
+        await h2.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '세령에게 말을 건다.' }], 'model');
+        const ogSnap = plain(L2.Prompt.getLast());
+        const ogDirText = String(ogSnap.sources?.find(s => s.id === 'core.directives:compiled')?.text || '');
+        assert.ok(!/same opening cadence|reused sentence pattern|tight reaction loop/i.test(ogDirText), `Korean pattern guard must not leak English cliche keys: ${ogDirText}`);
+
+        // Voice Director: legacy 'openai' config can switch to 'openai_compat_cloud'
+        await kernelOf(h2).updateSettings('libra.voice.director', { provider: 'openai' });
+        const openVd = await kernelOf(h2).openUiApp('libra.voice.director', { scopeId: scope2 });
+        assert.strictEqual(openVd.ok, true);
+        const vdOverlay = h2.plugins.get('libra_voice_director').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        await vdOverlay.dispatch('change', {
+            target: {
+                type: 'select', value: 'openai_compat_cloud',
+                closest: sel => (sel === '[data-ext-change]' ? { dataset: { key: 'provider' }, getAttribute: () => 'vd-set', closest: () => null } : null)
+            }
+        });
+        assert.strictEqual(kernelOf(h2).getSettings('libra.voice.director').provider, 'openai_compat_cloud', 'legacy openai switches to openai_compat_cloud');
+
+        // Entity Core: nested quote extraction, Korean outfit boundary, manual secret turnId & delete cleanup, RelSim stage clamp + reset
+        const ecApi = h2.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await ecApi.addEntity(scope2, { name: '세령' });
+        await ecApi.addEntity(scope2, { name: '에리스' });
+        const quotesTurn = await ecApi.analyzeTurnNow({
+            scopeId: scope2,
+            turn: {
+                id: 'q166-t1', turnIdx: 1,
+                cleanU: '에리스에게 물었다.',
+                cleanA: '세령이 웃으며 “에리스가 "바보"라고 말했다”라고 전했다.',
+                packet: { s: '전언', loc: '집', cast: ['세령', '에리스'], axes: { E: [] } }
+            }
+        });
+        const ecState = plain(await ecApi.getState(scope2));
+        assert.ok((ecState.entities['세령']?.voice?.samples || []).some(s => String(s?.text || s).includes('에리스가 "바보"라고 말했다')), `nested quote extracted intact: ${JSON.stringify(ecState.entities['세령']?.voice?.samples)}`);
+
+        // Manual secret gets turnId & syncs to Core; deleteSecret clears Core tag
+        await L2.Memory.syncNow({ excludeRecentTurns: 0 });
+        const stBeforeSec = plain(await ecApi.getState(scope2));
+        const liveTurnId = Object.values(stBeforeSec.meta?.turnIds || {})[0];
+        assert.ok(liveTurnId, 'turnIds populated in Entity Core state');
+        const manSec = await ecApi.addSecret(scope2, { text: '다락방 열쇠 위치', knownBy: ['세령'], hiddenFrom: ['에리스'] });
+        assert.ok(manSec.ok && manSec.secret?.turnId, 'manual addSecret populates turnId automatically');
+        const tagAfterAdd = await kernelOf(h2).getTurnTags?.(manSec.secret.turnId, { scopeId: scope2 })
+            ?? (await L2.DbMemoryEngine.resolveStoreForOptions({ scopeId: scope2 })).store.recordsById.get(manSec.secret.turnId)?.extTags?.['libra.entity.core'];
+        assert.ok(tagAfterAdd?.secretBoundary?.label?.includes('다락방 열쇠 위치'), 'manual secret synced to Core extTags');
+        await ecApi.deleteSecret(scope2, manSec.secret.id);
+        const tagAfterDel = (await L2.DbMemoryEngine.resolveStoreForOptions({ scopeId: scope2 })).store.recordsById.get(manSec.secret.turnId)?.extTags?.['libra.entity.core'];
+        assert.strictEqual(tagAfterDel || null, null, 'deleteSecret clears Core extTags');
+
+        // RelSim manual negative stage clamps metrics so calm turns don't immediately bounce back + ec-rel-reset clears relsim timeline
+        await ecApi.setPersona(scope2, '주인공');
+        await ecApi.setRelation(scope2, '세령', '@persona', { score: 80, trust: 75, tension: 15, stage: 'settled' });
+        await ecApi.setRelation(scope2, '세령', '@persona', { stage: 'hostile' });
+        for (let t = 2; t <= 4; t += 1) {
+            await ecApi.analyzeTurnNow({
+                scopeId: scope2,
+                turn: { id: `calm-${t}`, turnIdx: t, cleanU: '차를 마셨다.', cleanA: '조용한 시간이 흘렀다.', packet: { s: '차', loc: '집', cast: ['세령'], axes: { E: [] } } }
+            });
+        }
+        const relAfterCalm = plain(await ecApi.getRelation(scope2, '세령', '@persona'));
+        assert.strictEqual(relAfterCalm.stage, 'hostile', `manual negative stage survives 3 calm turns instead of bouncing back: ${JSON.stringify(relAfterCalm)}`);
+
+        // Outfit scan Vision cancellation must NOT fire a 2nd text LLM call & ec-rel-reset clears relsim timeline
+        h2.mockChar.additionalAssets = [['세령_swimsuit_pool', 'assets/sr_swim.png', 'png']];
+        h2.mockAssets.set('assets/sr_swim.png', new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13, 10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]));
+        const ecOpen = await kernelOf(h2).openUiApp('libra.entity.core', { scopeId: scope2, tab: 'wardrobe', entity: '세령' });
+        assert.strictEqual(ecOpen.ok, true);
+        const ecOverlay = h2.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        let llmCalls = 0;
+        await L2.Config.update({ llm: { provider: 'openai', url: 'https://api.openai.com/v1', key: 'sk-test', model: 'gpt-4o-mini' } });
+        h2.llmReply = () => {
+            llmCalls += 1;
+            throw Object.assign(new Error('사용자가 작업을 취소했습니다'), { code: 'WORK_CANCELLED' });
+        };
+        const cls166 = plain(await ecApi.classifyAssets(scope2));
+        assert.ok((cls166.byEntity['세령'] || []).length >= 1, `세령 asset must classify: ${JSON.stringify(cls166)}`);
+        await ecOverlay.dispatch('click', {
+            target: {
+                type: 'button', value: '',
+                closest: sel => (sel === '[data-ext-action]' ? { dataset: { key: '세령' }, getAttribute: k => (k === 'data-ext-action' ? 'ec-sit-outfit-scan' : null), closest: () => null } : null)
+            }
+        });
+        h2.llmReply = null;
+        assert.strictEqual(llmCalls, 1, `cancelled Vision outfit scan must not fire a 2nd text LLM call (got ${llmCalls})`);
+
+        // ec-rel-reset clears relsim timeline override
+        await ecOverlay.dispatch('click', {
+            target: {
+                type: 'button', value: '',
+                closest: sel => (sel === '[data-ext-action]' ? { dataset: { from: '세령', to: '@persona' }, getAttribute: k => (k === 'data-ext-action' ? 'ec-rel-reset' : null), closest: () => null } : null)
+            }
+        });
+        const relAfterReset = plain(await ecApi.getRelation(scope2, '세령', '@persona'));
+        assert.notStrictEqual(relAfterReset.stage, 'hostile', `ec-rel-reset removes manual relsim stage override: ${JSON.stringify(relAfterReset)}`);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+        assert.strictEqual(h2.errors.length, 0, JSON.stringify(h2.errors.slice(0, 3)));
     });
 
     const failed = results.filter(r => !r.ok);

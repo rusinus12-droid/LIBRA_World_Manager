@@ -1766,7 +1766,9 @@
               pending.clear();
               queued.splice(0).forEach(e => { clearTimeout(e.timer); e.reject(makeError('LibraLink stopped', 'LINK_STOPPED')); });
               for (const fn of unloads.slice().reverse()) { try { await fn({ reason }); } catch (_) {} }
-              try { await hooks?.cleanup?.(); } catch (_) {}
+              if (typeof hooks?.cleanup === 'function' && !unloads.includes(hooks.cleanup)) {
+                  try { await hooks.cleanup(); } catch (_) {}
+              }
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
               dockWidgets.clear();
@@ -1798,7 +1800,7 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.0.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.6.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
@@ -1905,6 +1907,7 @@
   const factory = (sdk) => {
     let stopped = false;
     let exportJsonPreview = '';
+    let afterReqTimer = null;
     const settings = () => sdk.settings.getAll();
     const resolveScope = async (ctx = {}) => {
       if (ctx?.scopeId) return String(ctx.scopeId);
@@ -2018,10 +2021,10 @@
       }
       let persisted = false;
       let lastSaveErr = null;
-      const hasPersistApi = Boolean(typeof api?.setChatFromIndex === 'function' || (ch && typeof api?.setCharacter === 'function'));
-      if (typeof api?.setChatFromIndex === 'function') {
+      const hasPersistApi = Boolean(typeof api?.setChatToIndex === 'function' || (ch && typeof api?.setCharacter === 'function'));
+      if (typeof api?.setChatToIndex === 'function') {
         try {
-          const res = await api.setChatFromIndex(ci, chi, chatObj);
+          const res = await api.setChatToIndex(ci, chi, chatObj);
           if (res !== false) persisted = true;
         } catch (err) {
           lastSaveErr = err;
@@ -2050,7 +2053,11 @@
 
     const onAfterRequest = async (content) => {
       if (!stopped && settings().enabled !== false && settings().autoRecord !== false) {
-        setTimeout(() => { if (!stopped) void recordSnapshot({}).catch(() => {}); }, 800);
+        if (afterReqTimer) clearTimeout(afterReqTimer);
+        afterReqTimer = setTimeout(() => {
+          afterReqTimer = null;
+          if (!stopped) void recordSnapshot({}).catch(() => {});
+        }, 800);
       }
       return content;
     };
@@ -2200,6 +2207,7 @@
 
     const cleanup = () => {
       stopped = true;
+      if (afterReqTimer) { clearTimeout(afterReqTimer); afterReqTimer = null; }
       const api = getHostApi();
       if (typeof api?.removeRisuReplacer === 'function') {
         try { api.removeRisuReplacer('afterRequest', onAfterRequest); } catch (_) {}
@@ -2210,11 +2218,42 @@
     };
     sdk.onUnload(cleanup);
 
+    const resetJournalBaseline = async (payload = {}) => {
+      const scopeId = await resolveScope(payload);
+      const liveMessages = cloneMsgs((await readLiveChat()).messages);
+      const st = await loadState(scopeId);
+      const tailDigest = liveMessages.length ? messageDigest(liveMessages[liveMessages.length - 1]) : 'empty';
+      const maxSnaps = Math.max(3, Math.min(40, Number(settings().maxSnapshots || 12)));
+      const snap = {
+        id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        scopeId,
+        at: Date.now(),
+        count: liveMessages.length,
+        tailDigest,
+        messages: liveMessages,
+      };
+      st.snapshots = [...st.snapshots, snap].slice(-maxSnaps);
+      st.truncationAlert = null;
+      await saveState(scopeId, st);
+    };
+
+    const clearJournalAlert = async (payload = {}) => {
+      const scopeId = await resolveScope(payload);
+      const st = await loadState(scopeId);
+      if (st.truncationAlert) {
+        st.truncationAlert = null;
+        await saveState(scopeId, st);
+      }
+    };
+
     return {
       async onTurnAnalyzed({ scope } = {}) {
         if (settings().enabled === false || settings().autoRecord === false) return;
         await recordSnapshot({ scopeId: scope?.scopeId || scope?.rawScopeId }).catch(() => {});
       },
+      onTurnReverted: (payload = {}) => resetJournalBaseline(payload).catch(() => {}),
+      onChatBranched: (payload = {}) => clearJournalAlert(payload).catch(() => {}),
+      onChatCopied: (payload = {}) => clearJournalAlert(payload).catch(() => {}),
       selfCheck,
       cleanup,
     };

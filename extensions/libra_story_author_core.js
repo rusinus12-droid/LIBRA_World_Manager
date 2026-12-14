@@ -1766,7 +1766,9 @@
               pending.clear();
               queued.splice(0).forEach(e => { clearTimeout(e.timer); e.reject(makeError('LibraLink stopped', 'LINK_STOPPED')); });
               for (const fn of unloads.slice().reverse()) { try { await fn({ reason }); } catch (_) {} }
-              try { await hooks?.cleanup?.(); } catch (_) {}
+              if (typeof hooks?.cleanup === 'function' && !unloads.includes(hooks.cleanup)) {
+                  try { await hooks.cleanup(); } catch (_) {}
+              }
               try { await appShell.close(); } catch (_) {}
               dockButtons.clear();
               dockWidgets.clear();
@@ -1798,7 +1800,7 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.0.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.6.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
@@ -4422,10 +4424,13 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (cfg.enabled === false) return [];
         const scopeId = scopeOf(turnContext);
         const st = await load(scopeId);
+        const storyLang = ['ko', 'ja', 'en'].includes(turnContext?.storyLang)
+          ? turnContext.storyLang
+          : (['ko', 'ja', 'en'].includes(st.meta?.lang) ? st.meta.lang : 'ko');
         const personaName = textOf(turnContext?.scope?.personaName || turnContext?.personaName || st.meta?.personaName || '') || (await resolveStoryPersonaName(null, turnContext));
-        const safeAuthor = sanitizePlanForNpcOnly(st.author, personaName, st.meta?.lang || 'ko');
+        const safeAuthor = sanitizePlanForNpcOnly(st.author, personaName, storyLang);
         const userWantsExit = USER_EXIT_OR_OPEN_RE.test(String(turnContext?.userText || ''));
-        const safeDirRaw = sanitizeDirectiveForNpcOnly(st.director, personaName, st.meta?.lang || 'ko');
+        const safeDirRaw = sanitizeDirectiveForNpcOnly(st.director, personaName, storyLang);
         const safeDirector = (st.meta?.doorLockActive === false || userWantsExit)
           ? stripFalseDoorLockFromDirective(safeDirRaw, false)
           : safeDirRaw;
@@ -4456,7 +4461,6 @@ details.sa-more[open] summary::before{content:"▾ "}
             const matched = contChars.filter(nm => bt.includes(nm));
             return matched.length === 1 ? matched[0] : '';
           };
-          const storyLang = ['ko', 'ja', 'en'].includes(turnContext?.storyLang) ? turnContext.storyLang : 'ko';
 
           const isPlanLagged = Boolean(curTurn > 0 && planTurn > 0 && curTurn > planTurn);
           const planLocChanged = Boolean(safeAuthor.planLoc && curLoc && normalizeKey(safeAuthor.planLoc) !== normalizeKey(curLoc));

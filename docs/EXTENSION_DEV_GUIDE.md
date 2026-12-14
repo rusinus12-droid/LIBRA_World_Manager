@@ -1,7 +1,7 @@
 # LIBRA V4 서브 플러그인 설계 · 개발 안내서
 
 > [!NOTE]
-> 이 문서는 **LIBRA V4** (`LIBRA_World_Manager.js`, `@api 3.0` + `LibraLink SDK v1.4.0`) 위에서 동작하는 **독립 서브 플러그인(확장)**을 설계·구현·테스트·배포하기 위한 공식 설계 안내서입니다.
+> 이 문서는 **LIBRA V4** (`LIBRA_World_Manager.js`, `@api 3.0` + `LibraLink SDK v1.6.0`) 위에서 동작하는 **독립 서브 플러그인(확장)**을 설계·구현·테스트·배포하기 위한 공식 설계 안내서입니다.
 
 ---
 
@@ -38,7 +38,7 @@ flowchart LR
 
 1. **무과금 결정론(Zero-LLM) 우선**
    규칙·휴리스틱·로컬 데이터·BM25/정규식만으로 해결 가능한 기능은 LLM 호출을 사용하지 마세요. 응답 지연과 토큰 비용이 사라집니다.
-   *(참고 구현: `libra_lore_reranker.js`, `libra_output_guard.js`, `libra_theme_studio.js`, `libra_chat_journal.js`)*
+   *(참고 구현: `libra_output_guard.js`, `libra_theme_studio.js`, `libra_chat_journal.js`)*
 2. **비차단(Non-blocking) LLM & 우아한 폴백(Fallback)**
    `llm:aux`가 꼭 필요하다면 **절대 응답 생성 경로(`contributePrompt`)에서 호출하지 마세요.** 대신 `onTurnAnalyzed`, `onEpisodeConsolidated`, 또는 사용자의 전용 화면 버튼 클릭(`onAction`)에서 비동기로 실행하세요. 본체 AI 연결이 꺼져 있거나 실패해도 기능이 멈추지 않도록 규칙 기반 폴백을 두는 것이 권장됩니다.
    *(참고 구현: `libra_entity_core.js`, `libra_world_core.js`, `libra_story_author_core.js`, `libra_input_writer.js`)*
@@ -57,7 +57,7 @@ flowchart LR
 
 | 유형 | 핵심 훅 / API | 설계 요령 | 저장소 내 레퍼런스 |
 |---|---|---|---|
-| **① 프롬프트 기여형**<br>(Context Injector) | `contributePrompt`, `memory:read`, `prompt:archive` / `prompt:live` | 정적 정보는 `archive`, 매 턴 변하는 정보는 `live`로 분리. 타임아웃(`3500ms`)을 넘기지 않게 사전 계산 결과만 반환 | `libra_lore_reranker.js` (무과금 BM25F)<br>`libra_ooc_assistant.js` (`@기억` · OOC 지시어)<br>`libra_persona_linker.js` (유저 페르소나 연동) |
+| **① 프롬프트 기여형**<br>(Context Injector) | `contributePrompt`, `memory:read`, `prompt:archive` / `prompt:live` | 정적 정보는 `archive`, 매 턴 변하는 정보는 `live`로 분리. 타임아웃(`3500ms`)을 넘기지 않게 사전 계산 결과만 반환 | `libra_hypav3_linker.js` (HypaV3 기억 동기화)<br>`libra_ooc_assistant.js` (`@기억` · OOC 지시어)<br>`libra_persona_linker.js` (유저 페르소나 연동) |
 | **② 턴 · 기억 분석형**<br>(Memory Analyzer) | `onTurnAnalyzed`, `onEpisodeConsolidated`, `storage:scoped`, `llm:aux` | 본체 워터마크로 턴당 1회만 호출되므로 직전 턴과 diff만 증분 분석해 채팅별 저장소에 구조화 저장. 사용자 수동 편집 보호(`재구축` 시 유지) | `libra_entity_core.js` (인물·관계·6대 도메인)<br>`libra_story_author_core.js` (비트·갈등·떡밥)<br>`libra_world_core.js` (지역·세력·기한) |
 | **③ 출력 감시 · 생명주기 보호형**<br>(Output / Lifecycle Guard) | `onTurnAnalyzed`, `addRisuReplacer`, `onChatCopied`, `onChatBranched`, `onTurnReverted` | AI 호출 없이 패턴·반복·조사·유실 여부를 즉시 탐지. 파괴적 복구 전 `data-ext-confirm`으로 안전장치 제공 | `libra_output_guard.js` (반복·조사·번역투 가드)<br>`libra_chat_journal.js` (스냅샷·유실 복구) |
 | **④ UI · 테마 · 미디어 도구형**<br>(Studio / Helper Tool) | `sdk.ui.registerApp`, `getRootDocument`, `sdk.llm.call`, `sdk.onUnload` | RisuAI Host DOM(`SafeDocument`)은 비동기/동기 이중 호환 래퍼로 접근. `onUnload`에서 스타일·리스너·타이머 완전 정리 | `libra_theme_studio.js` (테마 10종·미니바)<br>`libra_input_writer.js` (입력 초안 확장)<br>`libra_voice_director.js` (대사/서술 분리 TTS) |
@@ -103,7 +103,7 @@ RisuAI `@api 3.0` 플러그인 채널 IPC에는 와일드카드(`*`)가 없으�
 
 ### 3.3 `LibraLink` SDK 내장 영역 & 이중 실행 모드
 
-* **내장 마커**: `// <libra-link-sdk version="1.4.0">` ~ `// </libra-link-sdk>` 사이에 `sdk/libra-link.js` 전체 코드를 수정 없이 넣습니다.
+* **내장 마커**: `// <libra-link-sdk version="1.6.0">` ~ `// </libra-link-sdk>` 사이에 `sdk/libra-link.js` 전체 코드를 수정 없이 넣습니다.
 * **이중 실행 모드**: `LibraLink.define(manifest, factory, { pluginName })`는 실행 환경을 자동 판별합니다.
   * **로컬 모드 (`local`)**: 테스트 하네스 등 동일 JS realm에서 `globalThis.LIBRA_ExtensionKernel`이 보이면 직접 커널에 등록 (`options.forceLink: true`로 IPC 모드 강제 테스트 가능).
   * **링크 모드 (`link`)**: 실제 RisuAI `@api 3.0` 환경에서는 `libra-link` IPC 채널로 본체(`libra_world_manager`)에 자동 등록되며, 본체가 나중에 로드되거나 재시작되어도 `core.ready` 신호를 받아 자동 재연결합니다.
@@ -207,7 +207,7 @@ return [{
 
 ## 6. `sdk` API & 라이프사이클 훅 완전 레퍼런스
 
-`factory(sdk)`에 전달되는 `sdk` 표면과 반환 가능한 훅 목록입니다 (`sdk/libra-link.js` v1.4.0 기준).
+`factory(sdk)`에 전달되는 `sdk` 표면과 반환 가능한 훅 목록입니다 (`sdk/libra-link.js` v1.6.0 기준).
 
 ### 6.1 `sdk` API 요약
 
@@ -373,7 +373,7 @@ LIBRA의 모든 화면(허브 · 처음 시작하기 · 확인 대화상자 · �
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.4.0">
+  // <libra-link-sdk version="1.6.0">
   // (여기에 sdk/libra-link.js 파일 전체 내용을 수정 없이 붙여넣으세요)
   // </libra-link-sdk>
 

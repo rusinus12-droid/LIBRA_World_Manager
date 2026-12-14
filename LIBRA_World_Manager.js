@@ -2504,8 +2504,12 @@
                 },
                 done: (summary = '', opts = {}) => finish('done', summary, '', opts),
                 cancel: (reason = '사용자가 작업을 취소했습니다', opts = {}) => {
+                    if (finished) return;
                     cancelledFlag = true;
                     try { ctrl.abort(); } catch (_) {}
+                    if (onCancel) {
+                        try { onCancel(reason); } catch (_) {}
+                    }
                     finish('cancelled', '', reason, opts);
                 },
                 fail: (err = '', opts = {}) => finish('failed', '', err, opts)
@@ -2546,10 +2550,18 @@
                 ? (handlers?.onResume || null)
                 : (handlers?.onRetry || handlers?.onResume || null);
             if (typeof fn === 'function') {
-                return await fn();
+                try {
+                    return await fn();
+                } catch (err) {
+                    return { ok: false, error: String(err?.message || err || 'rerun_failed') };
+                }
             }
             if (item.sourceId === 'core.memory' && typeof LongTermMemory !== 'undefined' && LongTermMemory?.syncNow) {
-                return await LongTermMemory.syncNow({ reason: mode === 'resume' ? 'dashboard-resume' : 'dashboard-retry' });
+                try {
+                    return await LongTermMemory.syncNow({ reason: mode === 'resume' ? 'dashboard-resume' : 'dashboard-retry' });
+                } catch (err) {
+                    return { ok: false, error: String(err?.message || err || 'sync_failed') };
+                }
             }
             return { ok: false, reason: 'no_handler' };
         };
@@ -3989,7 +4001,8 @@
 
         async _fetch(url, headers, body, timeoutMs = 30000, retryOptions = {}) {
             if (MemoryEngine.CONFIG?.debug) {
-                console.warn("[LIBRA Debug] API Request Payload:", JSON.stringify(body, null, 2));
+                const safeBodyJson = JSON.stringify(body, (_k, v) => (typeof v === 'string' && v.length > 256 && /^(?:data:image\/|[A-Za-z0-9+/=]{256,})/.test(v) ? `[redacted_media:${v.length}chars]` : v), 2);
+                console.warn("[LIBRA Debug] API Request Payload:", safeBodyJson);
             }
             const response = await this._fetchWithRetry(url, {
                 method: 'POST',
@@ -4017,7 +4030,8 @@
 
         async _fetchStream(url, headers, body, timeoutMs = 30000, provider = 'openai', streamOptions = {}) {
             if (MemoryEngine.CONFIG?.debug) {
-                console.warn(`[LIBRA Debug] API Request (Stream) [${provider}] Payload:`, JSON.stringify(body, null, 2));
+                const safeBodyJson = JSON.stringify(body, (_k, v) => (typeof v === 'string' && v.length > 256 && /^(?:data:image\/|[A-Za-z0-9+/=]{256,})/.test(v) ? `[redacted_media:${v.length}chars]` : v), 2);
+                console.warn(`[LIBRA Debug] API Request (Stream) [${provider}] Payload:`, safeBodyJson);
             }
             const response = await this._fetchWithRetry(url, {
                 method: 'POST',
@@ -4418,18 +4432,24 @@
 
     const normalizeLlmImages = (raw) => {
         if (!Array.isArray(raw) || !raw.length) return [];
+        const MAX_IMAGE_CHARS = 8_000_000;
+        const MAX_TOTAL_CHARS = 16_000_000;
         const out = [];
+        let totalChars = 0;
         for (const item of raw) {
             if (!item || typeof item !== 'object') continue;
             let mimeType = String(item.mimeType || item.mediaType || '').trim().toLowerCase();
             let base64 = String(item.base64 || item.data || '').trim();
-            const dataUrlMatch = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/is.exec(base64);
+            const dataUrlMatch = /^data:(image\/[a-z0-9.+-]+)(?:;[^;,]+)*;base64,([\s\S]+)$/i.exec(base64);
             if (dataUrlMatch) {
                 if (!mimeType) mimeType = dataUrlMatch[1].toLowerCase();
-                base64 = dataUrlMatch[2].trim();
+                base64 = dataUrlMatch[2];
             }
+            base64 = base64.replace(/\s+/g, '');
             if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
-            if (!/^image\/(?:png|jpeg|webp|gif|avif)$/i.test(mimeType) || !base64) continue;
+            if (!/^image\/(?:png|jpeg|webp|gif)$/i.test(mimeType) || !base64) continue;
+            if (base64.length > MAX_IMAGE_CHARS || (totalChars + base64.length) > MAX_TOTAL_CHARS) continue;
+            totalChars += base64.length;
             const detail = ['low', 'high', 'auto'].includes(String(item.detail || '').toLowerCase())
                 ? String(item.detail).toLowerCase()
                 : 'low';
@@ -4545,7 +4565,7 @@
             if (wantsResponsesApi && /\/responses(?:\?|$)/i.test(url)) {
                 const inputContent = [{ type: 'input_text', text: String(userContent || '') }];
                 for (const img of images) {
-                    inputContent.push({ type: 'input_image', image_url: `data:${img.mimeType};base64,${img.base64}` });
+                    inputContent.push({ type: 'input_image', image_url: `data:${img.mimeType};base64,${img.base64}`, detail: img.detail });
                 }
                 const respBody = {
                     model: modelName,
@@ -4782,7 +4802,7 @@
             };
         }
 
-        async getEmbedding(config, text) {
+        async getEmbedding(config, text, opts = {}) {
             const provider = canonicalProvider(config.embed.provider || 'openai');
             if (!providerAllowsEmptyKey(provider) && provider !== 'custom') {
                 this._checkKey(config.embed.key);
@@ -4792,15 +4812,16 @@
             if (String(config.embed.key || '').trim()) {
                 headers['Authorization'] = `Bearer ${String(config.embed.key).trim()}`;
             }
+            const fetchOpts = opts?.signal ? { signal: opts.signal } : {};
             if (provider === 'cohere') {
                 const url = joinProviderEndpoint(baseUrl || 'https://api.cohere.com', '/v2/embed');
                 const body = { model: config.embed.model, texts: [text], input_type: 'search_document', embedding_types: ['float'], truncate: 'NONE' };
-                const data = await this._fetch(url, headers, body, config.embed.timeout);
+                const data = await this._fetch(url, headers, body, config.embed.timeout, fetchOpts);
                 return data?.embeddings?.float?.[0] || data?.embeddings?.[0];
             }
             const url = this._normalizeUrl(baseUrl, '/v1/embeddings');
             const body = { input: [text], model: config.embed.model };
-            const data = await this._fetch(url, headers, body, config.embed.timeout);
+            const data = await this._fetch(url, headers, body, config.embed.timeout, fetchOpts);
             return data?.data?.[0]?.embedding;
         }
     }
@@ -4934,7 +4955,7 @@
             };
         }
 
-        async getEmbedding(config, text) {
+        async getEmbedding(config, text, opts = {}) {
             this._checkKey(config.embed.key);
             const url = normalizeGeminiApiEndpoint(config.embed.url, config.embed.model, 'embedContent');
             this._checkUrl(url, 'Embedding API URL');
@@ -4942,7 +4963,8 @@
                 model: `models/${config.embed.model}`,
                 content: { parts: [{ text: text }] }
             };
-            const data = await this._fetch(url, { 'Content-Type': 'application/json', 'x-goog-api-key': config.embed.key }, body, config.embed.timeout);
+            const fetchOpts = opts?.signal ? { signal: opts.signal } : {};
+            const data = await this._fetch(url, { 'Content-Type': 'application/json', 'x-goog-api-key': config.embed.key }, body, config.embed.timeout, fetchOpts);
             return data?.embedding?.values;
         }
     }
@@ -5028,7 +5050,7 @@
             };
         }
 
-        async getEmbedding(config, text) {
+        async getEmbedding(config, text, opts = {}) {
             const baseUrl = resolveProviderBaseUrl(config?.embed?.provider || 'ollama', config?.embed?.url, 'embed') || LOCAL_PROVIDER_DEFAULTS.ollama.embedUrl;
             const headers = { 'Content-Type': 'application/json' };
             if (String(config?.embed?.key || '').trim() && !isProbablyLocalNetworkUrl(baseUrl)) {
@@ -5036,11 +5058,12 @@
             }
             const normalizedOllamaBase = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/(?:v1\/(?:chat\/completions|embeddings|models)|v1|api\/(?:embeddings|embed|chat|generate))$/i, '');
             const embedUrl = joinProviderEndpoint(normalizedOllamaBase, '/api/embed');
+            const fetchOpts = opts?.signal ? { signal: opts.signal } : {};
             try {
                 const data = await this._fetch(embedUrl, headers, {
                     model: String(config?.embed?.model || '').trim() || LOCAL_PROVIDER_DEFAULTS.ollama.defaultEmbedModel,
                     input: text
-                }, config?.embed?.timeout || CORE_LIMITS.defaultEmbedTimeoutMs);
+                }, config?.embed?.timeout || CORE_LIMITS.defaultEmbedTimeoutMs, fetchOpts);
                 if (Array.isArray(data?.embeddings?.[0])) return data.embeddings[0];
                 if (Array.isArray(data?.embedding)) return data.embedding;
             } catch (err) {
@@ -5049,7 +5072,7 @@
                     const legacy = await this._fetch(legacyUrl, headers, {
                         model: String(config?.embed?.model || '').trim() || 'nomic-embed-text',
                         prompt: text
-                    }, config?.embed?.timeout || 30000);
+                    }, config?.embed?.timeout || 30000, fetchOpts);
                     return legacy?.embedding || legacy?.embeddings?.[0];
                 }
                 throw err;
@@ -5200,7 +5223,7 @@
             };
         }
 
-        async getEmbedding(config, text) {
+        async getEmbedding(config, text, opts = {}) {
             this._checkKey(config.embed.key);
             this._checkUrl(config.embed.url, 'Embedding API URL');
             const accessToken = await VertexAIProvider._getAccessToken(config.embed.key);
@@ -5209,7 +5232,8 @@
                 parameters: { autoTruncate: true }
             };
             const headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${accessToken}` };
-            const data = await this._fetch(config.embed.url, headers, body, config.embed.timeout);
+            const fetchOpts = opts?.signal ? { signal: opts.signal } : {};
+            const data = await this._fetch(config.embed.url, headers, body, config.embed.timeout, fetchOpts);
             return data?.predictions?.[0]?.embeddings?.values
                 || data?.embedding?.values
                 || data?.embeddings?.[0]?.values;
@@ -5218,8 +5242,7 @@
 
     class RisuAuxiliaryProvider extends BaseProvider {
         async callLLM(config, systemPrompt, userContent, options = {}) {
-            const images = normalizeLlmImages(options?.images);
-            if (images.length > 0) {
+            if (Array.isArray(options?.images) && options.images.length > 0) {
                 throw new LIBRAError('RisuAI 보조 모델(runLLMModel)은 이미지 분석을 지원하지 않습니다. 직접 연결 비전 모델을 사용하거나 텍스트/파일명 기반 추출로 폴백합니다.', 'VISION_UNSUPPORTED_PROVIDER');
             }
             const api = resolveRisuRunLlmApi();
@@ -5354,8 +5377,12 @@
 
         const run = () => {
             while (q.length > 0 && active < MAX_CONCURRENT) {
+                const { task, resolve, reject, signal } = q.shift();
+                if (signal?.aborted) {
+                    reject(createCancelError());
+                    continue;
+                }
                 active++;
-                const { task, resolve, reject } = q.shift();
                 task().then(resolve, reject).finally(() => {
                     active--;
                     run();
@@ -5364,8 +5391,13 @@
         };
 
         return {
-            enqueue: (task) => new Promise((res, rej) => {
-                q.push({ task, resolve: res, reject: rej });
+            enqueue: (task, opts = {}) => new Promise((res, rej) => {
+                const signal = opts?.signal || null;
+                if (signal?.aborted) {
+                    rej(createCancelError());
+                    return;
+                }
+                q.push({ task, resolve: res, reject: rej, signal });
                 run();
             }),
             get activeCount() { return active; }
@@ -5857,7 +5889,9 @@
                             durationMs: errDurationMs,
                             error: String(attemptError?.message || attemptError || 'llm_failed')
                         });
-                        const nextFailure = LLMModeFailureTracker.reportFailure(attemptMode, routeFingerprint, attemptError);
+                        const nextFailure = attemptError?.code === 'VISION_UNSUPPORTED_PROVIDER'
+                            ? { count: 0, limit: LLM_MODE_FAILURE_LIMIT, resetAt: 0 }
+                            : LLMModeFailureTracker.reportFailure(attemptMode, routeFingerprint, attemptError);
                         throw attachLibraLlmModeFailureMeta(attemptError, {
                             ...nextFailure,
                             mode: attemptMode,
@@ -6267,7 +6301,8 @@
         const inFlightEmbeddings = new Map();
         const isValidVector = (vec) => Array.isArray(vec) && vec.length > 0 && vec.every(n => typeof n === 'number' && Number.isFinite(n));
         return {
-            getEmbedding: async (text) => {
+            getEmbedding: async (text, opts = {}) => {
+                if (opts?.signal?.aborted) throw createCancelError();
                 debugStats.totalCalls += 1;
                 const cache = embeddingVectorCache;
                 const cacheKey = `${TokenizerEngine.simpleHash(buildEmbedRuntimeSignature())}::${String(text || '')}`;
@@ -6284,10 +6319,11 @@
                     return Promise.resolve(cachedVec);
                 }
                 const sigKey = `${buildEmbedRuntimeSignature()}::${TokenizerEngine.simpleHash(String(text || ''))}`;
-                if (inFlightEmbeddings.has(sigKey)) {
+                if (!opts?.signal && inFlightEmbeddings.has(sigKey)) {
                     return inFlightEmbeddings.get(sigKey);
                 }
                 const task = EmbeddingQueue.enqueue(async () => {
+                    if (opts?.signal?.aborted) throw createCancelError();
                     const m = CORE_CONFIG.embed || {};
                     const provKey = canonicalProvider(m.provider || 'openai');
                     const resolvedUrl = resolveProviderBaseUrl(provKey, m.url, 'embed');
@@ -6330,7 +6366,7 @@
                                 `[LIBRA][EMBED] start | provider=${providerName} | model=${m.model || ''} | url=${m.url || ''} | chars=${String(text || '').length} | queuePending=${EmbeddingQueue.pendingCount || 0}`
                             );
                         }
-                        const rawVec = await provider.getEmbedding(CORE_CONFIG, text);
+                        const rawVec = await provider.getEmbedding(CORE_CONFIG, text, { signal: opts?.signal });
                         const vec = isValidVector(rawVec) ? rawVec : null;
 
                         if (vec) cache.set(cacheKey, vec);
@@ -6347,6 +6383,7 @@
                         }
                         return vec;
                     } catch (e) {
+                        if (isCancelError(e) || opts?.signal?.aborted) throw createCancelError(e?.message);
                         const message = String(e?.message || e || '');
                         let authDisabled = false;
                         if (/provided api key is invalid|invalid api key|401\b/i.test(message)) {
@@ -6387,12 +6424,12 @@
                         if (CORE_CONFIG.debug) console.warn('[LIBRA] Embedding Error:', e?.message || e);
                         return null;
                     }
-                });
-                inFlightEmbeddings.set(sigKey, task);
+                }, { signal: opts?.signal });
+                if (!opts?.signal) inFlightEmbeddings.set(sigKey, task);
                 try {
                     return await task;
                 } finally {
-                    inFlightEmbeddings.delete(sigKey);
+                    if (!opts?.signal) inFlightEmbeddings.delete(sigKey);
                 }
             },
             getDebugSnapshot: () => ({ ...debugStats, cacheSize: embeddingVectorCache.cache.size }),
@@ -10196,12 +10233,23 @@
                 latestTurnByClause,
                 scheduledPMap,
                 // For a P line outside the open-hook list (recall's axis summary): closed by id or bound key?
-                isClosedHook: (recId, key, text, turnIdx) => isClosedById({
-                    id: itemIds.get(`${recId}\u0000${normalizeIdToken(key || text)}`) || '',
-                    key,
-                    text,
-                    turnIdx
-                })
+                isClosedHook: (recId, key, text, turnIdx) => {
+                    const parts = splitPSemiClauses(text || key || '');
+                    if (parts.length > 1) {
+                        return parts.every(sp => isClosedById({
+                            id: itemIds.get(`${recId}\u0000${normalizeIdToken(sp)}`) || '',
+                            key: sp,
+                            text: sp,
+                            turnIdx
+                        }));
+                    }
+                    return isClosedById({
+                        id: itemIds.get(`${recId}\u0000${normalizeIdToken(key || text)}`) || '',
+                        key,
+                        text,
+                        turnIdx
+                    });
+                }
             };
         };
 
@@ -10995,6 +11043,7 @@
                 delete m.recordToChunk[rec.id];
                 store.recordsById.delete(rec.id);
                 store.vectorsById.delete(rec.id);
+                try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.clearMemoryTagCache?.(store.chatKey, rec.id); } catch (_) {}
             }
             for (const [eid, ep] of [...store.episodesById.entries()]) {
                 if (ep.origin !== 'inherited' && !(ep.turnIds || []).every(id => activeSet.has(id))) {
@@ -11646,7 +11695,7 @@
                 if (opts?.signal?.aborted) throw createCancelError();
                 const txt = `${formatFlatPacket(rec.packet)}\n${(rec.cleanU || '').slice(0, 400)}\n${(rec.cleanA || '').slice(0, 600)}`.trim().slice(0, 1800);
                 if (!txt) continue;
-                const vec = await raceWithSignal(MemoryEngine.EmbeddingEngine.getEmbedding(txt), opts?.signal);
+                const vec = await raceWithSignal(MemoryEngine.EmbeddingEngine.getEmbedding(txt, { signal: opts?.signal }), opts?.signal);
                 if (Array.isArray(vec) && vec.length) {
                     const q = quantizeVector(vec);
                     store.vectorsById.set(rec.id, { profileKey: prof, ...q });
@@ -11666,7 +11715,7 @@
                 if (!ep || !hasValidPacket(ep.packet)) continue;
                 const txt = formatFlatPacket(ep.packet).trim().slice(0, 1800);
                 if (!txt) continue;
-                const vec = await raceWithSignal(MemoryEngine.EmbeddingEngine.getEmbedding(txt), opts?.signal);
+                const vec = await raceWithSignal(MemoryEngine.EmbeddingEngine.getEmbedding(txt, { signal: opts?.signal }), opts?.signal);
                 if (Array.isArray(vec) && vec.length) {
                     const q = quantizeVector(vec);
                     store.episodeVectorsById.set(ep.id, { profileKey: prof, ...q });
@@ -12554,18 +12603,26 @@
                             .filter(a => a && !UNNAMED_EXTRA_RE.test(String(a)) && !isOffSceneQualifiedCast(String(a)) && canonicalEntitySlug(stripEntityQualifier(String(a))) !== cleanSlug),
                         state: { ...(c.state || {}) },
                         fieldEvidence: { ...(c.fieldEvidence || {}) },
-                        fieldHistory: { ...(c.fieldHistory || {}) }
+                        fieldHistory: { ...(c.fieldHistory || {}) },
+                        fieldLocks: { ...(c.fieldLocks || {}) }
                     };
                 });
             const absorbInto = (target, src) => {
                 for (const [k, v] of Object.entries(src.state || {})) {
                     const srcEv = src.fieldEvidence?.[k];
                     const tgtEv = target.fieldEvidence?.[k];
+                    const srcLocked = Boolean(src.fieldLocks?.[k] || srcEv?.tier === 'locked');
+                    const tgtLocked = Boolean(target.fieldLocks?.[k] || tgtEv?.tier === 'locked');
+                    if (tgtLocked && !srcLocked) continue;
                     const srcTurn = Number(srcEv?.turnIdx || 0);
                     const tgtTurn = Number(tgtEv?.turnIdx || 0);
-                    if (!(k in target.state) || srcTurn > tgtTurn) {
+                    if (!(k in target.state) || (srcLocked && !tgtLocked) || srcTurn > tgtTurn) {
                         target.state[k] = v;
                         if (srcEv) target.fieldEvidence[k] = srcEv;
+                        if (srcLocked) {
+                            if (!target.fieldLocks) target.fieldLocks = {};
+                            target.fieldLocks[k] = true;
+                        }
                     }
                 }
                 for (const [k, h] of Object.entries(src.fieldHistory || {})) {
@@ -14086,6 +14143,12 @@
             target.updatedAt = Date.now();
             if (isEp) store.episodesDirty = true;
             else {
+                if (packetHasHookIdToken(parsed)) {
+                    const orderedActive = getActiveRecords(store);
+                    const idx = orderedActive.findIndex(r => r.id === target.id);
+                    const lc = buildMemoryLifecycle(idx >= 0 ? orderedActive.slice(0, idx) : orderedActive, getActiveEpisodes(store), { pruneStaleHooks: CORE_CONFIG.memory.postPruneStaleHooks !== false });
+                    bindResolvedHookIds(parsed, lc.allOpenHooks || []);
+                }
                 markRecordDirty(store, target.id, false);
                 mClockRefresh(store);
             }
@@ -14217,6 +14280,7 @@
             if (m.recordToChunk) delete m.recordToChunk[targetId];
             store.recordsById.delete(targetId);
             store.vectorsById.delete(targetId);
+            try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.clearMemoryTagCache?.(store.chatKey, targetId); } catch (_) {}
             m.inheritedIds = (m.inheritedIds || []).filter(id => id !== targetId);
             m.activeChain = (m.activeChain || []).filter(id => id !== targetId);
             m.orchestratedTurnIds = (m.orchestratedTurnIds || []).filter(id => id !== targetId);
@@ -14320,6 +14384,7 @@
             if (!payload || !Array.isArray(payload.records)) throw new Error('Invalid DB memory backup payload');
             const report = (p) => { try { options?.onProgress?.(p); } catch (_) {} };
             const { store } = await resolveStoreForOptions(options);
+            try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.clearMemoryTagCache?.(store.chatKey); } catch (_) {}
             const m = store.manifest;
             const now = Date.now();
             const isMig = mode !== 'restore';
@@ -15575,7 +15640,8 @@
                 chatKey: store.chatKey,
                 revertedIds: Array.isArray(syncResult.revertedIds) ? syncResult.revertedIds.slice() : [],
                 prevLength: Number(syncResult.prevChainLength || 0),
-                nextLength: Number(syncResult.nextChainLength || 0)
+                nextLength: Number(syncResult.nextChainLength || 0),
+                nextTurn: LibraDbMemoryEngine.liveTurnBaseOf(store) + Number(syncResult.nextChainLength || 0)
             }).catch(() => 0);
             return true;
         };
@@ -15585,9 +15651,15 @@
             let scope = await LibraDbMemoryEngine.resolveCurrentChatScope(true);
             const chatKey = scope.chatKey;
             if (!scope.chat) return { ok: true, skipped: true, reason: 'no_active_chat' };
+            const isDashboardRerun = options?.reason === 'dashboard-resume' || options?.reason === 'dashboard-retry';
+            if (isDashboardRerun) backoff.delete(chatKey);
             if (inFlight.has(chatKey)) {
-                pending.set(chatKey, options);
-                return inFlight.get(chatKey);
+                if (isDashboardRerun) {
+                    await inFlight.get(chatKey).catch(() => {});
+                } else {
+                    pending.set(chatKey, options);
+                    return inFlight.get(chatKey);
+                }
             }
             const job = (async () => {
                 const cfg = CORE_CONFIG;
@@ -15817,7 +15889,9 @@
                             turns: activeLive,
                             episodes: LibraDbMemoryEngine.getActiveEpisodes(store),
                             continuityState,
-                            consolidatedEps
+                            consolidatedEps,
+                            signal: workJob.signal,
+                            isCancelled: isJobCancelled
                         }).catch(() => 0);
                     }
                     await LibraDbMemoryEngine.saveChatStore(store, scope.label);
@@ -16134,6 +16208,19 @@
         const services = new Map();
         const settingsValues = new Map();
         const memoryTagCache = new Map();
+        const MEMORY_TAG_CACHE_MAX = 512;
+        const clearMemoryTagCache = (chatKey = '', turnId = null) => {
+            const ck = String(chatKey || '');
+            if (!ck) { memoryTagCache.clear(); return; }
+            if (turnId !== null && turnId !== undefined) {
+                memoryTagCache.delete(`${ck}:${String(turnId)}`);
+                return;
+            }
+            const prefix = `${ck}:`;
+            for (const k of [...memoryTagCache.keys()]) {
+                if (k.startsWith(prefix)) memoryTagCache.delete(k);
+            }
+        };
         const ipcListenersByExt = new Map();
         const pendingStorageWrites = new Map();
         const inFlightStorageReads = new Map();
@@ -16225,7 +16312,9 @@
         };
         const normalizeManifest = (raw = {}, extra = {}) => {
             const id = String(raw?.id || '').trim();
-            if (!id) throw new LIBRAError('Extension manifest.id is required', 'INVALID_MANIFEST');
+            if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') {
+                throw new LIBRAError('Extension manifest.id is invalid', 'INVALID_MANIFEST');
+            }
             const bucketRaw = String(raw?.order?.bucket || '').toLowerCase();
             const bucket = Object.prototype.hasOwnProperty.call(BUCKET_RANK, bucketRaw) ? bucketRaw : 'normal';
             const priority = Number.isFinite(Number(raw?.order?.priority)) ? Number(raw.order.priority) : 100;
@@ -16620,16 +16709,26 @@
                 setTurnTag: async (turnId, data, options = {}) => {
                     requireCap('memory:annotate');
                     const { store } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+                    if (!LibraDbMemoryEngine.setRecordExtTag(store, turnId, extId, data)) return false;
                     const fullKey = `${store.chatKey}:${String(turnId)}`;
                     if (data === null || data === undefined) {
                         memoryTagCache.get(fullKey)?.delete(extId);
                     } else {
-                        if (!memoryTagCache.has(fullKey)) memoryTagCache.set(fullKey, new Map());
+                        if (memoryTagCache.has(fullKey)) {
+                            const existing = memoryTagCache.get(fullKey);
+                            memoryTagCache.delete(fullKey);
+                            memoryTagCache.set(fullKey, existing);
+                        } else {
+                            while (memoryTagCache.size >= MEMORY_TAG_CACHE_MAX) {
+                                const oldestKey = memoryTagCache.keys().next().value;
+                                if (oldestKey === undefined) break;
+                                memoryTagCache.delete(oldestKey);
+                            }
+                            memoryTagCache.set(fullKey, new Map());
+                        }
                         memoryTagCache.get(fullKey).set(extId, safeClone(data));
                     }
-                    if (LibraDbMemoryEngine.setRecordExtTag(store, turnId, extId, data)) {
-                        await LibraDbMemoryEngine.saveChatStore(store);
-                    }
+                    await LibraDbMemoryEngine.saveChatStore(store);
                     return true;
                 },
                 getTurnTags: async (turnId, options = {}) => {
@@ -16648,35 +16747,59 @@
                     const untrack = trackExtensionCall(systemPrompt, userContent);
                     try {
                         // Tracked for the live analysis panel of this extension's app (in-realm overlay).
-                        return await aiActivityOf(extId).track(opts, async (signal) => {
+                        return await aiActivityOf(extId).track(opts, async (wmSignal) => {
                             // The user's per-task routing always wins over an extension's configOverride.
                             const effectiveConfig = opts.configOverride && typeof opts.configOverride === 'object'
                                 ? { ...CORE_CONFIG, ...opts.configOverride, llmRouting: CORE_CONFIG.llmRouting }
                                 : CORE_CONFIG;
-                            const res = await LLMProvider.call(effectiveConfig, systemPrompt, userContent, {
-                                ...opts,
-                                ...(signal ? { signal } : {}),
-                                maxTokens: Math.max(256, parseInt(opts.maxTokens, 10) || 3000),
-                                stripThinkingTags: opts.stripThinkingTags !== false,
-                                configOverride: undefined,
-                                title: undefined,
-                                profile: opts.profile === 'primary' ? 'primary' : 'aux',
-                                // The routing task comes from the trusted manifest id, never from the caller.
-                                task: `ext:${extId}`,
-                                domain: opts.domain || `ext:${extId}`,
-                                label: opts.label || `ext:${extId}`,
-                                cacheLane: (() => {
-                                    // Stable lane key: explicit lane > label without retry suffix > title head (titles may carry names).
-                                    const titleHead = String(opts.title || '').split(' · ')[0].trim();
-                                    const labelKey = String(opts.label || '').replace(/:retry\b.*$/i, '').trim();
-                                    const key = String(opts.lane || labelKey || titleHead || 'AI 호출').slice(0, 60);
-                                    // Lane name is fixed by the first call of the lane, so retry titles don't rename it.
-                                    const name = String(opts.lane || titleHead || labelKey || 'AI 호출').slice(0, 60);
-                                    return { laneId: `ext:${extId}|${key}`, laneName: `${manifest.name} · ${name}`, source: 'ext', extId };
-                                })()
-                            });
-                            ActivityLog.recordLLM({ label: `${manifest.name} · ${opts.title ? String(opts.title).slice(0, 60) : 'AI 호출'}`, extId });
-                            return res;
+                            const callerSignal = opts.signal || null;
+                            let linkedCtrl = null;
+                            let effectiveSignal = wmSignal || callerSignal || null;
+                            let onCallerAbort = null;
+                            let onWmAbort = null;
+                            if (callerSignal && wmSignal && callerSignal !== wmSignal) {
+                                linkedCtrl = createWorkAbortController();
+                                effectiveSignal = linkedCtrl.signal;
+                                if (callerSignal.aborted || wmSignal.aborted) {
+                                    linkedCtrl.abort();
+                                } else {
+                                    onCallerAbort = () => linkedCtrl.abort();
+                                    onWmAbort = () => linkedCtrl.abort();
+                                    try { callerSignal.addEventListener?.('abort', onCallerAbort, { once: true }); } catch (_) {}
+                                    try { wmSignal.addEventListener?.('abort', onWmAbort, { once: true }); } catch (_) {}
+                                }
+                            }
+                            try {
+                                const res = await LLMProvider.call(effectiveConfig, systemPrompt, userContent, {
+                                    ...opts,
+                                    ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+                                    maxTokens: Math.max(256, parseInt(opts.maxTokens, 10) || 3000),
+                                    stripThinkingTags: opts.stripThinkingTags !== false,
+                                    configOverride: undefined,
+                                    title: undefined,
+                                    profile: opts.profile === 'primary' ? 'primary' : 'aux',
+                                    // The routing task comes from the trusted manifest id, never from the caller.
+                                    task: `ext:${extId}`,
+                                    domain: opts.domain || `ext:${extId}`,
+                                    label: opts.label || `ext:${extId}`,
+                                    cacheLane: (() => {
+                                        // Stable lane key: explicit lane > label without retry suffix > title head (titles may carry names).
+                                        const titleHead = String(opts.title || '').split(' · ')[0].trim();
+                                        const labelKey = String(opts.label || '').replace(/:retry\b.*$/i, '').trim();
+                                        const key = String(opts.lane || labelKey || titleHead || 'AI 호출').slice(0, 60);
+                                        // Lane name is fixed by the first call of the lane, so retry titles don't rename it.
+                                        const name = String(opts.lane || titleHead || labelKey || 'AI 호출').slice(0, 60);
+                                        return { laneId: `ext:${extId}|${key}`, laneName: `${manifest.name} · ${name}`, source: 'ext', extId };
+                                    })()
+                                });
+                                ActivityLog.recordLLM({ label: `${manifest.name} · ${opts.title ? String(opts.title).slice(0, 60) : 'AI 호출'}`, extId });
+                                return res;
+                            } finally {
+                                if (linkedCtrl) {
+                                    if (onCallerAbort) try { callerSignal.removeEventListener?.('abort', onCallerAbort); } catch (_) {}
+                                    if (onWmAbort) try { wmSignal.removeEventListener?.('abort', onWmAbort); } catch (_) {}
+                                }
+                            }
                         });
                     } finally {
                         untrack();
@@ -16713,13 +16836,14 @@
                     if (!targetCaps.has('ipc:receive') || !(target.manifest.allowedIpc.includes('*') || target.manifest.allowedIpc.includes(extId))) {
                         throw new LIBRAError(`IPC denied by target allowlist (${extId} -> ${tid})`, 'IPC_DENIED');
                     }
+                    const ch = String(channel || '').trim();
                     if (target.transport === 'link') {
-                        const res = await LinkBridge.request(target.pluginName, 'ipc.deliver', [{ from: extId, channel, payload: toTransferable(payload) }], 5000);
+                        const res = await LinkBridge.request(target.pluginName, 'ipc.deliver', [{ from: extId, channel: ch, payload: toTransferable(payload) }], 5000);
                         return { ok: true, delivered: Number(res?.delivered || 0), results: res?.results || [] };
                     }
-                    const handlers = ipcListenersByExt.get(tid)?.get(String(channel || '')) || [];
+                    const handlers = ipcListenersByExt.get(tid)?.get(ch) || [];
                     const results = [];
-                    for (const h of handlers) results.push(await h({ from: extId, channel, payload: safeClone(payload) }));
+                    for (const h of handlers) results.push(await h({ from: extId, channel: ch, payload: safeClone(payload) }));
                     return { ok: true, delivered: handlers.length, results };
                 },
                 on: (channel, handler) => {
@@ -17468,8 +17592,10 @@
             summary: String(rec?.packet?.s || ''),
             messageIds: Array.isArray(rec?.msgChatIds) ? rec.msgChatIds.slice() : []
         });
-        const dispatchTurnsAnalyzed = async ({ store, scope, turns = [], episodes = [], continuityState = null, consolidatedEps = 0 } = {}) => {
+        const dispatchTurnsAnalyzed = async ({ store, scope, turns = [], episodes = [], continuityState = null, consolidatedEps = 0, signal = null, isCancelled = null } = {}) => {
             if (!store) return 0;
+            const checkCancelled = () => Boolean(isCancelled?.() || signal?.aborted);
+            if (checkCancelled()) return 0;
             if (!store.manifest.extWatermarks || typeof store.manifest.extWatermarks !== 'object') store.manifest.extWatermarks = {};
             const scopeView = {
                 scopeId: scope?.rawScopeId || store.rawScopeId || store.chatKey,
@@ -17481,6 +17607,7 @@
             const BULK_CATCHUP_THRESHOLD = CORE_LIMITS.bulkCatchupThreshold;
             let invoked = 0;
             for (const rec of activeRecords()) {
+                if (checkCancelled()) break;
                 const extId = rec.manifest.id;
                 const prevIds = new Set(Array.isArray(store.manifest.extWatermarks[extId]) ? store.manifest.extWatermarks[extId] : []);
                 const unseen = turns.filter(t => t?.id && !prevIds.has(t.id));
@@ -17488,37 +17615,40 @@
                     const startedAt = Date.now();
                     const hookName = hasHook(rec, 'onColdStart') ? 'onColdStart' : 'onReanalyze';
                     try {
-                        await invokeHook(rec, hookName, {
+                        await raceWithSignal(invokeHook(rec, hookName, {
                             scope: scopeView,
                             scopeId: scopeView.scopeId,
                             reason: 'bulk-catchup',
                             unseenCount: unseen.length
-                        }, { timeoutMs: rec.transport === 'link' ? 90000 : 45000 });
+                        }, { timeoutMs: rec.transport === 'link' ? 90000 : 45000 }), signal);
                         unseen.forEach(t => prevIds.add(t.id));
                         invoked += 1;
                         rec.status.lastError = '';
                         rec.status.lastSeen = Date.now();
                         pushLedger(rec, { hook: 'bulk-catchup', turn: unseen[unseen.length - 1]?.turnIdx || 0, durationMs: Date.now() - startedAt, error: '' });
                     } catch (err) {
+                        if (isCancelError(err) || checkCancelled()) break;
                         rec.status.lastError = String(err?.message || err);
                         pushLedger(rec, { hook: 'bulk-catchup', turn: unseen[unseen.length - 1]?.turnIdx || 0, durationMs: Date.now() - startedAt, error: rec.status.lastError });
                     }
                 } else if (unseen.length > 0 && hasHook(rec, 'onTurnAnalyzed')) {
                     for (const t of unseen) {
+                        if (checkCancelled()) break;
                         const startedAt = Date.now();
                         try {
-                            await invokeHook(rec, 'onTurnAnalyzed', {
+                            await raceWithSignal(invokeHook(rec, 'onTurnAnalyzed', {
                                 scope: scopeView,
                                 turn: buildTurnView(t),
                                 continuityState,
                                 episodes: rec.transport === 'link' ? episodes.slice(-8) : episodes
-                            }, { timeoutMs: rec.transport === 'link' ? 90000 : 30000 });
+                            }, { timeoutMs: rec.transport === 'link' ? 90000 : 30000 }), signal);
                             prevIds.add(t.id);
                             invoked += 1;
                             rec.status.lastError = '';
                             rec.status.lastSeen = Date.now();
                             pushLedger(rec, { hook: 'onTurnAnalyzed', turn: t.turnIdx, durationMs: Date.now() - startedAt, error: '' });
                         } catch (err) {
+                            if (isCancelError(err) || checkCancelled()) break;
                             rec.status.lastError = String(err?.message || err);
                             pushLedger(rec, { hook: 'onTurnAnalyzed', turn: t.turnIdx, durationMs: Date.now() - startedAt, error: rec.status.lastError });
                             break; // keep order: retry the remaining turns on the next sync
@@ -17527,8 +17657,12 @@
                 } else {
                     unseen.forEach(t => prevIds.add(t.id));
                 }
+                if (checkCancelled()) break;
                 if (consolidatedEps > 0 && episodes.length > 0 && hasHook(rec, 'onEpisodeConsolidated')) {
-                    await invokeHook(rec, 'onEpisodeConsolidated', { scope: scopeView, episode: episodes[episodes.length - 1], continuityState }, { timeoutMs: 30000 }).catch(() => undefined);
+                    await raceWithSignal(
+                        invokeHook(rec, 'onEpisodeConsolidated', { scope: scopeView, episode: episodes[episodes.length - 1], continuityState }, { timeoutMs: 30000 }),
+                        signal
+                    ).catch(() => undefined);
                 }
                 const nextList = [...prevIds].slice(-CORE_LIMITS.extWatermarkCap);
                 if (JSON.stringify(store.manifest.extWatermarks[extId] || []) !== JSON.stringify(nextList)) {
@@ -17866,6 +18000,7 @@
                 const id = ++seq;
                 const title = String(o?.title || o?.label || 'AI 분석').slice(0, 80);
                 const rec = records.get(String(extId || ''));
+                const canRetry = Boolean(rec && hasHook(rec, 'onReanalyze'));
                 const wmJob = WorkMonitor.start({
                     source: 'extension',
                     sourceId: String(extId || ''),
@@ -17873,8 +18008,7 @@
                     icon: rec?.app?.icon || '🧠',
                     label: title,
                     detail: 'AI 응답 대기 중',
-                    onResume: triggerExtensionRetry,
-                    onRetry: triggerExtensionRetry
+                    ...(canRetry ? { onResume: triggerExtensionRetry, onRetry: triggerExtensionRetry } : {})
                 });
                 active.set(id, { id, title, startedAt: Date.now() });
                 emit();
@@ -18577,6 +18711,7 @@
             getBudgetAllocation: () => (lastBudgetAllocation ? JSON.parse(JSON.stringify(lastBudgetAllocation)) : null),
             wantsHostPrompt,
             dispatchTurnsAnalyzed,
+            clearMemoryTagCache,
             broadcastLifecycle,
             collectUiSlots,
             listUiApps,
@@ -18796,7 +18931,7 @@
     // ══════════════════════════════════════════════════════════════
     const BUILTIN_REGISTRY = Object.freeze({
         schema: 1,
-        updatedAt: '2026-12-13',
+        updatedAt: '2026-12-14',
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
@@ -21858,16 +21993,22 @@
                 afterMerge.push(d);
             }
 
-            // B) Actor cross-suppression (hard gone/asleep suppresses active gravity for same actor)
+            // B) Bucket caps on hard first so dropped hard directives do not suppress gravity directives, then actor cross-suppression & anti-staleness cooldown
+            const sKey = normStr(scopeId);
+            const scopeHist = sKey ? (historyByScope.get(sKey) || []) : [];
+            const priorHist = scopeHist.filter(h => Number(turn || 0) <= 0 || Number(h.turn) < Number(turn)).slice(-2);
+            const hardAll = afterMerge.filter(d => d.kind === 'hard');
+            const pickedHard = hardAll.slice(0, capHard);
             const inactiveActors = new Map();
-            for (const d of afterMerge) {
-                if (d.kind === 'hard' && d._normActor && (d.actorStatus === 'gone' || d.actorStatus === 'asleep')) {
+            for (const d of pickedHard) {
+                if (d._normActor && (d.actorStatus === 'gone' || d.actorStatus === 'asleep')) {
                     if (!inactiveActors.has(d._normActor)) inactiveActors.set(d._normActor, d.actorStatus);
                 }
             }
             const suppressed = [];
             const afterActor = [];
             for (const d of afterMerge) {
+                if (d.kind === 'hard') continue;
                 if (d.kind === 'gravity' && d._normActor && inactiveActors.has(d._normActor) && !d.allowWhenInactive) {
                     suppressed.push({ key: d.directiveKey || d.code || d.extensionId, source: d.extensionId, actor: d.actor, reason: `actor_${inactiveActors.get(d._normActor)}` });
                     continue;
@@ -21876,9 +22017,6 @@
             }
 
             // C) Anti-Staleness Cooldown (gravity & style repeated across last 2 consecutive recorded turns)
-            const sKey = normStr(scopeId);
-            const scopeHist = sKey ? (historyByScope.get(sKey) || []) : [];
-            const priorHist = scopeHist.filter(h => Number(turn || 0) <= 0 || Number(h.turn) < Number(turn)).slice(-2);
             const cooledDown = [];
             const afterCooldown = [];
             for (const d of afterActor) {
@@ -21892,11 +22030,9 @@
                 afterCooldown.push(d);
             }
 
-            // D) Bucket caps & Silence Budget
-            const hardAll = afterCooldown.filter(d => d.kind === 'hard');
+            // D) Gravity/Style bucket caps & Silence Budget
             const gravityAll = afterCooldown.filter(d => d.kind === 'gravity');
             const styleAll = afterCooldown.filter(d => d.kind === 'style');
-            const pickedHard = hardAll.slice(0, capHard);
             const pickedGravity = gravityAll.slice(0, capGravity);
             const pickedStyle = styleAll.slice(0, capStyle);
             const capped = [
@@ -22324,7 +22460,8 @@
                         focusText: ooc.queryText,
                         excludeRecentTurns: 0,
                         totalBudgetChars: CORE_CONFIG.memory.recallBudgetChars,
-                        cutInfo
+                        cutInfo,
+                        readOnly: true
                     });
                 }
                 const turnContext = {
@@ -22502,7 +22639,7 @@
             const compiledDirectives = CORE_CONFIG.extensions.directiveCompilerEnabled !== false
                 ? TurnDirectiveCompiler.compile({
                     scopeId: scope.rawScopeId,
-                    turn: turnContext.turn,
+                    turn: Number(turnContext.turn || 0) + 1,
                     lang: storyLang,
                     coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, { lang: storyLang }),
                     extensionItems: picked.selected,
@@ -22873,7 +23010,7 @@
             const compiledDirectives = CORE_CONFIG.extensions.directiveCompilerEnabled !== false
                 ? TurnDirectiveCompiler.compile({
                     scopeId: scope.rawScopeId,
-                    turn: turnContext.turn,
+                    turn: Number(turnContext.turn || 0) + 1,
                     lang: storyLang,
                     coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, { lang: storyLang }),
                     extensionItems: picked.selected,
@@ -24980,6 +25117,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             if (!state.open || !root) return;
             const scroller = root.querySelector('[data-scroll="1"], .lb-wiz');
             const scrollTop = scroller ? scroller.scrollTop : 0;
+            const workLogView = root.querySelector('[data-work-log-view="1"]');
+            const workLogScrollTop = workLogView ? workLogView.scrollTop : 0;
             const memScroller = root.querySelector('[data-mem-scroll="1"]');
             const memScrollTop = state.memView.resetScroll ? 0 : (memScroller ? memScroller.scrollTop : 0);
             const goBottom = Boolean(state.memView.scrollToBottom);
@@ -24996,6 +25135,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             if (nextMain) { nextMain.scrollTop = 0; nextMain.scrollLeft = 0; }
             const nextScroller = root.querySelector('[data-scroll="1"], .lb-wiz');
             if (nextScroller) nextScroller.scrollTop = scrollTop;
+            const nextWorkLogView = root.querySelector('[data-work-log-view="1"]');
+            if (nextWorkLogView) nextWorkLogView.scrollTop = workLogScrollTop;
             const nextMemScroller = root.querySelector('[data-mem-scroll="1"]');
             if (nextMemScroller) nextMemScroller.scrollTop = goBottom ? (nextMemScroller.scrollHeight || 0) : memScrollTop;
             if (focusPath) {
@@ -25063,30 +25204,27 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         };
         const draftConfig = () => ({ ...CORE_CONFIG, llm: coerceForm('llm'), auxLlm: coerceForm('auxLlm'), embed: coerceForm('embed') });
         const downloadJson = (fileName, data) => {
-            const d = doc();
-            const blob = new (d?.defaultView?.Blob || Blob)([JSON.stringify(data, null, 2)], { type: 'application/json' });
-            const URL_ = d?.defaultView?.URL || URL;
-            const href = URL_.createObjectURL(blob);
-            const a = d.createElement('a');
-            a.href = href;
-            a.download = fileName;
-            d.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL_.revokeObjectURL(href), 4000);
+            return downloadText(fileName, JSON.stringify(data, null, 2), 'application/json');
         };
         const downloadText = (fileName, text, mimeType = 'text/plain;charset=utf-8') => {
-            const d = doc();
-            const blob = new (d?.defaultView?.Blob || Blob)([String(text || '')], { type: mimeType });
-            const URL_ = d?.defaultView?.URL || URL;
-            const href = URL_.createObjectURL(blob);
-            const a = d.createElement('a');
-            a.href = href;
-            a.download = fileName;
-            d.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL_.revokeObjectURL(href), 4000);
+            try {
+                const d = doc();
+                const BlobCtor = d?.defaultView?.Blob || (typeof Blob !== 'undefined' ? Blob : null);
+                const URL_ = d?.defaultView?.URL || (typeof URL !== 'undefined' ? URL : null);
+                if (!d?.createElement || !d?.body?.appendChild || !BlobCtor || !URL_?.createObjectURL) return false;
+                const blob = new BlobCtor([String(text || '')], { type: mimeType });
+                const href = URL_.createObjectURL(blob);
+                const a = d.createElement('a');
+                a.href = href;
+                a.download = fileName;
+                d.body.appendChild(a);
+                a.click();
+                a.remove?.();
+                setTimeout(() => { try { URL_.revokeObjectURL?.(href); } catch (_) {} }, 4000);
+                return true;
+            } catch (_) {
+                return false;
+            }
         };
 
         const ACTIONS = {
@@ -25159,9 +25297,11 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 const text = WorkMonitor.buildDebugLogText({ memStatus: state.memStatus });
                 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
                 const fileName = `libra-task-log-${stamp}.txt`;
-                downloadText(fileName, text);
-                state.results.workLog = { ok: true, text: `${fileName} (${WorkMonitor.getLogs().length}건) 다운로드를 시작했습니다.` };
-                toast('작업 로그 파일을 다운로드했습니다', 'ok');
+                const ok = downloadText(fileName, text);
+                state.results.workLog = ok
+                    ? { ok: true, text: `${fileName} (${WorkMonitor.getLogs().length}건) 다운로드를 시작했습니다.` }
+                    : { ok: false, text: '파일 다운로드를 지원하지 않는 환경입니다.' };
+                toast(ok ? '작업 로그 파일을 다운로드했습니다' : '파일 다운로드를 지원하지 않는 환경입니다', ok ? 'ok' : 'warn');
             },
             'work-log-clear': async () => {
                 WorkMonitor.clearLogs();
@@ -27130,7 +27270,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 mk(doc, 'button', { css: WORK_MINI_BTN_STYLE, text: '📜 프롬프트', attrs: [['x-lbd-btn', '1'], ['x-lbd-part', 'work-prompt']], title: '최종 주입 프롬프트 보기' })
             ]);
             await Promise.all([
-                listen(syncBtn, 'click', () => { void LongTermMemory.syncNow({ reason: 'dashboard-sync' }); }),
+                listen(syncBtn, 'click', () => { void LongTermMemory.syncNow({ reason: 'dashboard-sync' }).catch(() => {}); }),
                 listen(promptBtn, 'click', () => { void closeMenu(); void LibraGUI.open({ page: 'prompt' }); }),
                 appendInOrder(head, [wTitle, badge, syncBtn, promptBtn])
             ]);
@@ -27210,7 +27350,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                     appendInOrder(topRow, [dot, rTitle, rTime]),
                     appendInOrder(actionRow, [actionBtn, dismissBtn]),
                     appendInOrder(metaRow, [rDetail, actionRow]),
-                    listen(actionBtn, 'click', () => { void (isCancelled ? WorkMonitor.resume(st.id) : WorkMonitor.retry(st.id)); }),
+                    listen(actionBtn, 'click', () => { void (isCancelled ? WorkMonitor.resume(st.id) : WorkMonitor.retry(st.id)).catch(() => {}); }),
                     listen(dismissBtn, 'click', () => { WorkMonitor.dismiss(st.id); }),
                     appendInOrder(track, [barFill]),
                     appendInOrder(row, [topRow, metaRow, reasonEl, track])
