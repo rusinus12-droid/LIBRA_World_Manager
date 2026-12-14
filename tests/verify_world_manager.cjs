@@ -18600,6 +18600,237 @@ ${SDK_SOURCE}
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('177. Progressive age decay for old unresolved items: Story Author exponential decay, echo anti-refresh, manualOpen, UI fading, formatPacketPair & Core openHooks salience', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.story.author'), 6000, 'story author link');
+        const db = L.DbMemoryEngine;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+
+        // 1) Story Author exponential decay: T123 outranks T116; T112 fades below minPriorityForPrompt before dormantAfter=12
+        const S1 = 'chat-177-sa';
+        const ck1 = db.makeChatKey(null, null, 0, 0, S1);
+        const store1 = await db.loadChatStore(ck1, S1);
+        const t112 = {
+            id: 'd177-112', turnIdx: 112, origin: 'live', cleanU: '봉투를 주웠다', cleanA: '계단에서 발소리가 들렸다', rawU: 'u112', rawA: 'a112',
+            packet: {
+                source: 'llm', s: '봉투와 계단 발소리', loc: '복도', cast: ['아라야', '세령'],
+                axes: {
+                    E: [], W: [],
+                    N: [{ key: '계단 위 감시 갈등', text: '발신인과 감시자 사이의 대립 갈등' }],
+                    P: [
+                        { key: '봉투의 발신인 정체', text: '봉투의 발신인 정체' },
+                        { key: '수갑의 출처와 소재', text: '수갑의 출처와 소재' }
+                    ]
+                },
+                resolved: []
+            }
+        };
+        const t116 = {
+            id: 'd177-116', turnIdx: 116, origin: 'live', cleanU: '문 앞을 보았다', cleanA: '봉투가 놓여 있었다', rawU: 'u116', rawA: 'a116',
+            packet: {
+                source: 'llm', s: '문 앞 봉투 확인', loc: '현관', cast: ['아라야', '세령'],
+                axes: {
+                    E: [], W: [], N: [],
+                    P: [{ key: '세령이 문 앞 봉투를 나중에 열어볼지', text: '세령이 문 앞 봉투를 나중에 열어볼지' }]
+                },
+                resolved: []
+            }
+        };
+        const t123 = {
+            id: 'd177-123', turnIdx: 123, origin: 'live', cleanU: '지금 상황을 물었다', cleanA: '혜연이 상황을 설명했다', rawU: 'u123', rawA: 'a123',
+            packet: {
+                source: 'llm', s: '실종 신고 전개와 경고', loc: '거실', cast: ['아라야', '혜연', '푸딩'],
+                axes: {
+                    E: [], W: [],
+                    N: [{ key: '현재 거실 대립', text: '혜연의 경고로 긴장과 대립이 커짐' }],
+                    P: [
+                        { key: '혜연의 실종 신고와 경찰 케이스가 이후 어떻', text: '혜연의 실종 신고와 경찰 케이스가 이후 어떻게 전개될지' },
+                        { key: '푸딩이 혜연의 경고에 어떻게 대응할지', text: '푸딩이 혜연의 경고에 어떻게 대응할지' }
+                    ]
+                },
+                resolved: []
+            }
+        };
+        [t112, t116, t123].forEach(r => store1.recordsById.set(r.id, r));
+        store1.manifest.activeChain = [t112.id, t116.id, t123.id];
+        db.reduceContinuityState(store1, { force: true });
+        await db.saveChatStore(store1, S1);
+
+        await kernelOf(host).updateSettings('libra.story.author', { useAI: false, minPriorityForPrompt: 0.25, dormantAfterTurns: 12, expireAfterTurns: 36 });
+        await kernelOf(host).dispatchTurnsAnalyzed({ store: store1, scope: { rawScopeId: S1 }, turns: [t112, t116, t123], episodes: [] });
+        await saApi.whenIdle(5000);
+
+        let st1 = plain(await saApi.getState(S1));
+        const pHyeyeon = st1.ledger.payoffTracker.find(p => p.label.includes('혜연의 실종 신고와 경찰 케이스'));
+        const pSender = st1.ledger.payoffTracker.find(p => p.label === '봉투의 발신인 정체');
+        const pEnv = st1.ledger.payoffTracker.find(p => p.label.includes('세령이 문 앞 봉투'));
+        const cStair = st1.ledger.conflictTraces.find(c => c.label.includes('계단 위 감시 갈등'));
+        assert.strictEqual(pHyeyeon?.label, '혜연의 실종 신고와 경찰 케이스가 이후 어떻게 전개될지', 'formatPacketPair drops truncated-key prefix duplication');
+        assert.strictEqual(pSender?.status, 'open', 'T112 remains status=open at T123 (age 11 < dormantAfter 12)');
+        assert.ok(pSender?.decay > 0.65, `T112 records progressive decay factor (got ${pSender?.decay})`);
+        assert.ok(pEnv?.turnIndex === 116 && pHyeyeon?.turnIndex === 123);
+
+        // Prompt injection & buildPlannerPayload filter out decayed T112 items and order T123 before T116
+        host.mockChar.chats[0].id = S1;
+        const pv123 = plain(await L._internal.RequestPipeline.previewInjection({ userText: '계속 이야기한다' }));
+        const live123 = String(pv123.combinedPrompt || '');
+        assert.ok(live123.includes('혜연의 실종 신고와 경찰 케이스가 이후 어떻게 전개될지'), 'fresh T123 payoff surfaced in prompt');
+        assert.ok(!live123.includes('봉투의 발신인 정체'), `decayed T112 payoff excluded from prompt:\n${live123}`);
+        assert.ok(!live123.includes('계단 위 감시 갈등'), 'decayed T112 conflict excluded from prompt');
+        const snap1 = await kernelOf(host).handleLinkCall('libra_story_author_core', 'memory.getSnapshot', [{ scopeId: S1, turnLimit: 24, episodeLimit: 16 }]);
+        const payload1 = plain(saApi.buildPlannerPayload(st1, snap1, '아라야'));
+        assert.ok(!payload1.ledgerText.includes('봉투의 발신인 정체'), 'buildPlannerPayload excludes decayed T112 payoff from ledgerText');
+        assert.ok(!payload1.openThreads.some(t => t.includes('봉투의 발신인 정체')), 'buildPlannerPayload softens unmentioned old cs.narrative.openThreads');
+
+        // 2) Planner echo anti-refresh vs real packet re-mention
+        host.llmReply = (sys, body) => {
+            const usr = String((body?.messages || []).filter(m => m?.role !== 'system').map(m => m?.content || '').join('\n'));
+            if (usr.includes('[STAGE: LIBRA Story Author]')) {
+                return JSON.stringify({
+                    currentArc: '거실 대치',
+                    narrativeGoal: '혜연과 대화를 이어간다.',
+                    scenePhase: 'escalation',
+                    activeTensions: ['계단 위 감시 갈등 — 발신인과 감시자 사이의 대립 갈등', '현재 거실 대립'],
+                    primaryTension: '현재 거실 대립',
+                    openQuestions: ['봉투의 발신인 정체'],
+                    payoffCandidates: [],
+                    recommendedBeatType: 'dialogue',
+                    nextBeats: ['혜연이 한 걸음 다가선다.'],
+                    beatReason: '긴장 유지',
+                    escalationDelta: 0,
+                    guardrails: [],
+                    doNotResolveYet: [],
+                    relationStateSignals: [],
+                    environmentPressures: [],
+                    focusCharacters: ['혜연'],
+                    recentDecisions: [],
+                    userIntentAlignment: '진행'
+                });
+            }
+            if (usr.includes('[STAGE: LIBRA Director]')) {
+                return JSON.stringify({
+                    sceneMandate: '대치를 유지한다.',
+                    executionMode: 'balanced',
+                    beatTypeToExecute: 'dialogue',
+                    requiredOutcomes: ['혜연이 말한다.'],
+                    forbiddenMoves: [],
+                    emphasis: [],
+                    stagingInstructions: [],
+                    dialogueInstructions: [],
+                    pacingInstructions: [],
+                    continuityLocks: [],
+                    authorPlanInputs: [],
+                    targetPacing: 'steady',
+                    pressureLevel: 'medium',
+                    focusCharacters: ['혜연'],
+                    endingRequirement: '대사로 끝낸다.'
+                });
+            }
+            return '{}';
+        };
+        await kernelOf(host).updateSettings('libra.story.author', { useAI: true, planInterval: 1 });
+        await saApi.replan(S1);
+        st1 = plain(await saApi.getState(S1));
+        assert.strictEqual(st1.ledger.payoffTracker.find(p => p.label === '봉투의 발신인 정체')?.turnIndex, 112, 'planner echo must NOT refresh payoff turnIndex');
+        assert.strictEqual(st1.ledger.conflictTraces.find(c => c.label.includes('계단 위 감시 갈등'))?.lastTurnIndex, 112, 'planner echo must NOT refresh conflict lastTurnIndex');
+
+        // Real packet.P re-mention at T124 refreshes age and clears decay
+        const t124 = {
+            id: 'd177-124', turnIdx: 124, origin: 'live', cleanU: '봉투 발신인을 다시 확인했다', cleanA: '그 이름이 떠올랐다', rawU: 'u124', rawA: 'a124',
+            packet: {
+                source: 'llm', s: '발신인 정체 재부각', loc: '거실', cast: ['아라야', '혜연'],
+                axes: { E: [], W: [], N: [], P: [{ key: '봉투의 발신인 정체', text: '봉투의 발신인 정체' }] },
+                resolved: []
+            }
+        };
+        store1.recordsById.set(t124.id, t124);
+        store1.manifest.activeChain.push(t124.id);
+        db.reduceContinuityState(store1, { force: true });
+        await db.saveChatStore(store1, S1);
+        await kernelOf(host).dispatchTurnsAnalyzed({ store: store1, scope: { rawScopeId: S1 }, turns: [t124], episodes: [] });
+        await saApi.whenIdle(5000);
+        st1 = plain(await saApi.getState(S1));
+        const refreshedSender = st1.ledger.payoffTracker.find(p => p.label === '봉투의 발신인 정체');
+        assert.strictEqual(refreshedSender?.turnIndex, 124, 'real packet re-mention refreshes turnIndex to T124');
+        assert.strictEqual(refreshedSender?.decay, 0, 'refreshed payoff decay resets to 0');
+
+        // 3) Manual 'open' mark protects old payoff from decay; T116 at T124 (age=8) shows faded UI styling
+        await saApi.mark(S1, 'payoff', '수갑의 출처와 소재', 'open');
+        st1 = plain(await saApi.getState(S1));
+        const manualCuff = st1.ledger.payoffTracker.find(p => p.label === '수갑의 출처와 소재');
+        assert.strictEqual(manualCuff?.manualOpen, true, 'manual open mark sets manualOpen protection');
+        assert.strictEqual(st1.ledger.payoffTracker.find(p => p.label.includes('세령이 문 앞 봉투'))?.status, 'open', 'T116 still open at age 8 < 12');
+
+        const openUi = await kernelOf(host).openUiApp('libra.story.author', { scopeId: S1 });
+        assert.strictEqual(openUi.ok, true);
+        const overlay = host.plugins.get('libra_story_author_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const uiHtml = overlay.innerHTML;
+        const pos124 = uiHtml.indexOf('봉투의 발신인 정체');
+        const pos123 = uiHtml.indexOf('혜연의 실종 신고와 경찰 케이스');
+        const pos116 = uiHtml.indexOf('세령이 문 앞 봉투를 나중에 열어볼지');
+        assert.ok(pos124 >= 0 && pos123 >= 0 && pos116 >= 0 && pos124 < pos116 && pos123 < pos116, 'UI orders fresher items above faded T116 item');
+        assert.ok(uiHtml.includes('is-fading') && uiHtml.includes('희미함 · T116'), 'UI visually dims faded items below minPriorityForPrompt');
+
+        // 4) Core [OPEN HOOKS] & [AXIS SUMMARY][P] progressive decay (non-dormant age 12 < 20)
+        const coreStore = await db.loadChatStore(db.makeChatKey(null, null, 0, 0, 'chat-177-core'), 'chat-177-core');
+        const c1 = {
+            id: 'c177-1', turnIdx: 1, origin: 'live', favorite: true, cleanU: '오래된 봉투 얘기', cleanA: '발신인 이야기를 했다', rawU: 'cu1', rawA: 'ca1',
+            packet: {
+                source: 'llm', s: '봉투 발신인 의문과 밤 약속', loc: '복도', cast: ['아라야'],
+                axes: {
+                    E: [], W: [], N: [],
+                    P: [
+                        { key: '봉투 발신인 정체', text: '오래전 문 앞 봉투의 발신인 정체 추적' },
+                        { key: '저녁 약속', text: '2026-11-08 21:00 까지 현관 복귀 약속' }
+                    ]
+                },
+                resolved: []
+            }
+        };
+        const coreRecs = [c1];
+        for (let t = 2; t <= 12; t += 1) {
+            coreRecs.push({
+                id: `c177-${t}`, turnIdx: t, origin: 'live', cleanU: `일상 대화 ${t}`, cleanA: `차를 마셨다 ${t}`, rawU: `u${t}`, rawA: `a${t}`,
+                packet: { source: 'llm', s: `일상 ${t}`, loc: '거실', cast: ['아라야'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+            });
+        }
+        coreRecs.push({
+            id: 'c177-13', turnIdx: 13, origin: 'live', cleanU: '잠금장치 확인', cleanA: '현관을 살폈다', rawU: 'u13', rawA: 'a13',
+            packet: { source: 'llm', s: '현관 잠금 확인', loc: '현관', cast: ['아라야'], axes: { E: [], W: [], N: [], P: [{ key: '현관 잠금 확인', text: '열쇠 위치 확인 필요' }] }, resolved: [] }
+        });
+        coreRecs.forEach(r => coreStore.recordsById.set(r.id, r));
+        coreStore.manifest.activeChain = coreRecs.map(r => r.id);
+        const lcCore = db.buildMemoryLifecycle(coreRecs, [], { durableHookCoolTurns: 20 });
+        const envelopeHook = lcCore.activeOpenHooks.find(h => String(h.key || '').includes('봉투 발신인 정체'));
+        assert.ok(envelopeHook && envelopeHook.age === 12 && envelopeHook.salience < 0.42, `non-dormant age=12 hook stays active with decayed salience (${envelopeHook?.salience})`);
+
+        const unqueriedCore = await db.buildRecallContext(coreStore, [], {
+            queryText: '오늘 저녁 식사 메뉴 뭐야',
+            focusText: '오늘 저녁 식사 메뉴 뭐야',
+            excludeRecentTurns: 0,
+            readOnly: true,
+            currentSceneTime: '2026-11-08 19:00'
+        });
+        assert.ok(!unqueriedCore.dynamicBlock.includes('봉투 발신인 정체'), `decayed 12-turn hook hidden from unqueried [OPEN HOOKS]/[AXIS SUMMARY]:\n${unqueriedCore.dynamicBlock}`);
+        assert.ok(unqueriedCore.dynamicBlock.includes('현관 잠금 확인'), 'fresh T13 open hook stays visible');
+        assert.ok(unqueriedCore.dynamicBlock.includes('2026-11-08 21:00'), 'future-scheduled hook exempt from progressive fade');
+
+        const queriedCore = await db.buildRecallContext(coreStore, [], {
+            queryText: '그때 봉투 발신인 정체 알아냈어?',
+            focusText: '봉투 발신인 정체',
+            excludeRecentTurns: 0,
+            readOnly: true,
+            currentSceneTime: '2026-11-08 19:00'
+        });
+        assert.ok(queriedCore.dynamicBlock.includes('봉투 발신인 정체'), 'explicit query rescues faded non-dormant hook');
+
+        host.llmReply = null;
+        void cStair;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

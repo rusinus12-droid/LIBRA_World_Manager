@@ -2107,6 +2107,15 @@
     return 0;
   };
 
+  const formatPacketPair = (key = '', text = '') => {
+    const k = textOf(key);
+    const t = textOf(text);
+    if (!t || t === k) return k;
+    if (!k) return t;
+    if (k.length >= 6 && t.startsWith(k)) return t;
+    if (t.length >= 6 && k.startsWith(t)) return k;
+    return `${k} — ${t}`;
+  };
   function normalizeConflict(item = {}) {
     const label = compactText(item?.label || item?.text || item?.summary || '', 180);
     const type = ['internal', 'relationship', 'world', 'secret', 'deadline', 'unknown'].includes(item?.type) ? item.type : 'unknown';
@@ -2127,6 +2136,7 @@
       decay: Math.max(0, Number(item?.decay || 0)),
       unresolvedBecause: compactText(item?.unresolvedBecause || '', 220),
       doNotResolveYet: item?.doNotResolveYet === true,
+      manualOpen: item?.manualOpen === true,
       resolvedReason: compactText(item?.resolvedReason || '', 160),
       sourceMessageIds: normalizeSourceIds(item?.sourceMessageIds || [])
     };
@@ -2151,6 +2161,7 @@
       lastTurnIndex: turnIdx,
       createdAt: Number(item?.createdAt || now()),
       lastTouchedAt: Number(item?.lastTouchedAt || now()),
+      manualOpen: item?.manualOpen === true,
       resolvedReason: compactText(item?.resolvedReason || '', 160),
       source: textOf(item?.source || 'fallback') || 'fallback',
       sourceMessageIds: normalizeSourceIds(item?.sourceMessageIds || [])
@@ -2171,6 +2182,7 @@
       lastTurnIndex: turnIdx,
       firstSeenAt: Number(item?.firstSeenAt || now()),
       lastSeenAt: Number(item?.lastSeenAt || now()),
+      manualOpen: item?.manualOpen === true,
       resolvedReason: compactText(item?.resolvedReason || '', 160),
       source: textOf(item?.source || 'storyAuthor') || 'storyAuthor',
       sourceMessageIds: normalizeSourceIds(item?.sourceMessageIds || [])
@@ -2240,17 +2252,21 @@
     return found;
   };
   const mergeConflict = (target, incoming) => {
+    const isPacketSource = String(incoming.source || '').startsWith('packet');
     if (target.status === 'resolved' && incoming.status !== 'resolved') {
-      const canReopen = incoming.source === 'packet' && Number(incoming.lastTurnIndex || 0) > Number(target.lastTurnIndex || 0);
+      const canReopen = isPacketSource && Number(incoming.lastTurnIndex || 0) > Number(target.lastTurnIndex || 0);
       if (!canReopen) return;
       target.resolvedReason = '';
     }
+    if (target.status === 'dormant' && !isPacketSource) return;
     target.primary = target.primary || incoming.primary;
     target.pressure = Math.max(Number(target.pressure || 0), Number(incoming.pressure || 0));
-    target.seenCount = Math.max(1, Number(target.seenCount || 1)) + 1;
-    target.lastSeenAt = now();
-    target.lastTurnIndex = Math.max(Number(target.lastTurnIndex || 0), Number(incoming.lastTurnIndex || 0));
-    target.decay = 0;
+    if (isPacketSource || !Number(target.lastTurnIndex || 0)) {
+      target.seenCount = Math.max(1, Number(target.seenCount || 1)) + 1;
+      target.lastSeenAt = now();
+      target.lastTurnIndex = Math.max(Number(target.lastTurnIndex || 0), Number(incoming.lastTurnIndex || 0));
+      target.decay = 0;
+    }
     if (incoming.status === 'resolved') {
       target.status = 'resolved';
       if (incoming.resolvedReason) target.resolvedReason = incoming.resolvedReason;
@@ -2265,12 +2281,15 @@
     target.sourceMessageIds = mergeSourceIds(target.sourceMessageIds, incoming.sourceMessageIds);
   };
   const mergeConsequence = (target, incoming) => {
+    const isPacketSource = String(incoming.source || '').startsWith('packet');
     target.immediateResult = target.immediateResult || incoming.immediateResult;
     target.cost = target.cost || incoming.cost;
     target.delayedEffect = target.delayedEffect || incoming.delayedEffect;
     target.priority = Math.max(Number(target.priority || 0), Number(incoming.priority || 0));
-    target.turnIndex = Math.max(Number(target.turnIndex || 0), Number(incoming.turnIndex || 0));
-    target.lastTurnIndex = target.turnIndex;
+    if (isPacketSource || !Number(target.turnIndex || 0)) {
+      target.turnIndex = Math.max(Number(target.turnIndex || 0), Number(incoming.turnIndex || 0));
+      target.lastTurnIndex = target.turnIndex;
+    }
     if (incoming.status === 'paid' || incoming.status === 'expired') target.status = incoming.status;
     else if (target.status !== 'paid' && target.status !== 'expired' && incoming.status === 'active') target.status = 'active';
     target.lastTouchedAt = now();
@@ -2279,12 +2298,15 @@
     target.sourceMessageIds = mergeSourceIds(target.sourceMessageIds, incoming.sourceMessageIds);
   };
   const mergePayoff = (target, incoming) => {
+    const isPacketSource = String(incoming.source || '').startsWith('packet');
     if (target.status === 'paid') return;
-    if (target.status === 'dormant' && incoming.source !== 'packet') return;
+    if (target.status === 'dormant' && !isPacketSource) return;
     target.kind = target.kind === 'doNotResolveYet' ? target.kind : incoming.kind;
     target.priority = Math.max(Number(target.priority || 0), Number(incoming.priority || 0));
-    target.turnIndex = Math.max(Number(target.turnIndex || 0), Number(incoming.turnIndex || 0));
-    target.lastTurnIndex = target.turnIndex;
+    if (isPacketSource || !Number(target.turnIndex || 0)) {
+      target.turnIndex = Math.max(Number(target.turnIndex || 0), Number(incoming.turnIndex || 0));
+      target.lastTurnIndex = target.turnIndex;
+    }
     if (incoming.status === 'paid') {
       target.status = 'paid';
       if (incoming.resolvedReason) target.resolvedReason = incoming.resolvedReason;
@@ -2359,7 +2381,7 @@
     const worldLines = pkt.W.map(w => `${w.key}: ${w.text}`);
     const conflicts = [];
     [...pkt.N, ...pkt.P].forEach((item) => {
-      const line = item.text && item.text !== item.key ? `${item.key} — ${item.text}` : item.key;
+      const line = formatPacketPair(item.key, item.text);
       if (!CONFLICT_SIGNAL.test(`${item.key} ${item.text}`)) return;
       conflicts.push(normalizeConflict({
         label: line,
@@ -2390,7 +2412,7 @@
       });
     }).filter(item => (item.decision || item.immediateResult) && !isBareActorArrow(item.decision || item.immediateResult));
     const payoffs = pkt.P.map((item) => {
-      const label = item.text && item.text !== item.key ? `${item.key} — ${item.text}` : item.key;
+      const label = formatPacketPair(item.key, item.text);
       const kind = LOCK_SIGNAL.test(label) ? 'continuityLock' : 'openQuestion';
       return normalizePayoff({ label, kind, source: 'packet.P', status: 'open', priority: scorePayoff(kind), turnIndex, sourceMessageIds });
     }).filter(item => item.label);
@@ -2571,15 +2593,57 @@
     }
     return removed;
   };
-  const trimLedger = (ledger) => {
+  const getLedgerCurrentTurn = (ledger, turnOverride = 0) => Math.max(0, Math.floor(Number(turnOverride || ledger?.stats?.lastTurnIndex || 0)) || 0);
+  const computeDecayHalfLife = (item, kind, cfg = {}) => {
+    const dormantAfter = Math.max(2, Number(cfg?.dormantAfterTurns || 12));
+    const isSlow = (kind === 'payoff' && (item?.kind === 'doNotResolveYet' || item?.kind === 'continuityLock'))
+      || (kind === 'conflict' && (item?.primary === true || item?.type === 'deadline'));
+    return Math.max(2, Math.round(dormantAfter * (isSlow ? 0.85 : 0.5)));
+  };
+  const computeDecayFactor = (age, halfLife) => (age <= 0 ? 1 : Math.pow(0.5, age / Math.max(1, halfLife)));
+  const effectiveConflictPressure = (item, currentTurn = 0, cfg = {}) => {
+    const base = clamp(item?.pressure, 0, 1);
+    if (item?.manualOpen === true) return base;
+    const lastT = Number(item?.lastTurnIndex || 0);
+    const age = currentTurn > 0 && lastT > 0 ? Math.max(0, currentTurn - lastT) : 0;
+    return clamp(base * computeDecayFactor(age, computeDecayHalfLife(item, 'conflict', cfg)), 0, 1);
+  };
+  const effectivePayoffPriority = (item, currentTurn = 0, cfg = {}) => {
+    const base = clamp(item?.priority, 0, 1);
+    if (item?.manualOpen === true) return base;
+    const lastT = Number(item?.lastTurnIndex || item?.turnIndex || 0);
+    const age = currentTurn > 0 && lastT > 0 ? Math.max(0, currentTurn - lastT) : 0;
+    return clamp(base * computeDecayFactor(age, computeDecayHalfLife(item, 'payoff', cfg)), 0, 1);
+  };
+  const effectiveConsequencePriority = (item, currentTurn = 0, cfg = {}) => {
+    const base = clamp(item?.priority, 0, 1);
+    if (item?.manualOpen === true) return base;
+    const lastT = Number(item?.lastTurnIndex || item?.turnIndex || 0);
+    const age = currentTurn > 0 && lastT > 0 ? Math.max(0, currentTurn - lastT) : 0;
+    return clamp(base * computeDecayFactor(age, computeDecayHalfLife(item, 'consequence', cfg)), 0, 1);
+  };
+  const trimLedger = (ledger, cfg = {}) => {
+    const curTurn = getLedgerCurrentTurn(ledger);
+    const isOpenC = c => !['resolved', 'dormant'].includes(c.status);
+    const isOpenQ = q => ['pending', 'active'].includes(q.status);
+    const isOpenP = p => ['open', 'seeded', 'ready'].includes(p.status);
     ledger.conflictTraces = ledger.conflictTraces
-      .sort((a, b) => Number(b.pressure || 0) - Number(a.pressure || 0) || Number(b.lastSeenAt || 0) - Number(a.lastSeenAt || 0))
+      .sort((a, b) => (Number(isOpenC(b)) - Number(isOpenC(a)))
+        || (effectiveConflictPressure(b, curTurn, cfg) - effectiveConflictPressure(a, curTurn, cfg))
+        || Number(b.lastTurnIndex || 0) - Number(a.lastTurnIndex || 0)
+        || Number(b.lastSeenAt || 0) - Number(a.lastSeenAt || 0))
       .slice(0, LEDGER_LIMITS.conflicts);
     ledger.consequenceLedger = ledger.consequenceLedger
-      .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0) || Number(b.lastTouchedAt || 0) - Number(a.lastTouchedAt || 0))
+      .sort((a, b) => (Number(isOpenQ(b)) - Number(isOpenQ(a)))
+        || (effectiveConsequencePriority(b, curTurn, cfg) - effectiveConsequencePriority(a, curTurn, cfg))
+        || Number(b.turnIndex || 0) - Number(a.turnIndex || 0)
+        || Number(b.lastTouchedAt || 0) - Number(a.lastTouchedAt || 0))
       .slice(0, LEDGER_LIMITS.consequences);
     ledger.payoffTracker = ledger.payoffTracker
-      .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0) || Number(b.lastSeenAt || 0) - Number(a.lastSeenAt || 0))
+      .sort((a, b) => (Number(isOpenP(b)) - Number(isOpenP(a)))
+        || (effectivePayoffPriority(b, curTurn, cfg) - effectivePayoffPriority(a, curTurn, cfg))
+        || Number(b.turnIndex || 0) - Number(a.turnIndex || 0)
+        || Number(b.lastSeenAt || 0) - Number(a.lastSeenAt || 0))
       .slice(0, LEDGER_LIMITS.payoffs);
     ledger.sceneDeltaLog = ledger.sceneDeltaLog
       .sort((a, b) => Number(b.turnIndex || 0) - Number(a.turnIndex || 0) || Number(b.createdAt || 0) - Number(a.createdAt || 0))
@@ -2589,43 +2653,59 @@
       .slice(0, LEDGER_LIMITS.themes);
     return ledger;
   };
-  const applyDecay = (ledger, turnIndex, settings) => {
-    const currentTurn = Math.max(0, Math.floor(Number(turnIndex || ledger?.stats?.lastTurnIndex || 0)) || 0);
+  const applyDecay = (ledger, turnIndex, settings = {}) => {
+    const currentTurn = getLedgerCurrentTurn(ledger, turnIndex);
     const dormantAfter = Math.max(1, Number(settings.dormantAfterTurns || 12));
     const expireAfter = Math.max(dormantAfter + 1, Number(settings.expireAfterTurns || 36));
     ledger.conflictTraces.forEach((item) => {
-      const age = Math.max(0, currentTurn - Number(item.lastTurnIndex || 0));
-      item.decay = Math.max(Number(item.decay || 0), Math.floor(age / dormantAfter));
-      if (item.status !== 'resolved' && item.status !== 'dormant') {
+      const lastT = Number(item.lastTurnIndex || 0);
+      const age = currentTurn > 0 && lastT > 0 ? Math.max(0, currentTurn - lastT) : 0;
+      const factor = computeDecayFactor(age, computeDecayHalfLife(item, 'conflict', settings));
+      item.decay = item.manualOpen === true ? 0 : Number((1 - factor).toFixed(3));
+      if (item.manualOpen !== true && item.status !== 'resolved' && item.status !== 'dormant') {
         if ((item.seenCount <= 1 && age >= dormantAfter) || age >= expireAfter) item.status = 'dormant';
       }
     });
     ledger.consequenceLedger.forEach((item) => {
-      const age = Math.max(0, currentTurn - Number(item.turnIndex || 0));
-      if (item.status === 'pending' && age >= dormantAfter) item.status = 'active';
-      if (item.status !== 'paid' && age >= expireAfter) item.status = 'expired';
+      const lastT = Number(item.lastTurnIndex || item.turnIndex || 0);
+      const age = currentTurn > 0 && lastT > 0 ? Math.max(0, currentTurn - lastT) : 0;
+      const factor = computeDecayFactor(age, computeDecayHalfLife(item, 'consequence', settings));
+      item.decay = item.manualOpen === true ? 0 : Number((1 - factor).toFixed(3));
+      if (item.manualOpen !== true) {
+        if (item.status === 'pending' && age >= dormantAfter) item.status = 'active';
+        if (item.status !== 'paid' && age >= expireAfter) item.status = 'expired';
+      }
     });
     ledger.payoffTracker.forEach((item) => {
-      const age = Math.max(0, currentTurn - Number(item.turnIndex || 0));
-      if (item.status === 'open' && age >= dormantAfter) item.status = 'dormant';
-      else if ((item.status === 'seeded' || item.status === 'ready') && age >= (item.kind === 'doNotResolveYet' ? expireAfter : Math.min(expireAfter, dormantAfter * 2))) {
-        item.status = 'dormant';
+      const lastT = Number(item.lastTurnIndex || item.turnIndex || 0);
+      const age = currentTurn > 0 && lastT > 0 ? Math.max(0, currentTurn - lastT) : 0;
+      const factor = computeDecayFactor(age, computeDecayHalfLife(item, 'payoff', settings));
+      item.decay = item.manualOpen === true ? 0 : Number((1 - factor).toFixed(3));
+      if (item.manualOpen !== true) {
+        if (item.status === 'open' && age >= dormantAfter) item.status = 'dormant';
+        else if ((item.status === 'seeded' || item.status === 'ready') && age >= (item.kind === 'doNotResolveYet' ? expireAfter : Math.min(expireAfter, dormantAfter * 2))) {
+          item.status = 'dormant';
+        }
       }
     });
     return ledger;
   };
-  const buildGuidanceItems = (ledger, settings) => {
+  const buildGuidanceItems = (ledger, settings = {}, turnOverride = 0) => {
     const minPriority = Number(settings.minPriorityForPrompt || 0);
+    const currentTurn = getLedgerCurrentTurn(ledger, turnOverride);
     return {
       unresolvedTensions: ledger.conflictTraces
-        .filter(item => !['resolved', 'dormant'].includes(item.status) && Number(item.pressure || 0) >= minPriority)
-        .sort((a, b) => Number(b.pressure || 0) - Number(a.pressure || 0)).slice(0, 4),
+        .filter(item => !['resolved', 'dormant'].includes(item.status) && effectiveConflictPressure(item, currentTurn, settings) >= minPriority)
+        .sort((a, b) => (effectiveConflictPressure(b, currentTurn, settings) - effectiveConflictPressure(a, currentTurn, settings)) || Number(b.lastTurnIndex || 0) - Number(a.lastTurnIndex || 0))
+        .slice(0, 4),
       pendingConsequences: ledger.consequenceLedger
-        .filter(item => !String(item.source || '').startsWith('director.') && ['pending', 'active'].includes(item.status) && Number(item.priority || 0) >= minPriority)
-        .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0)).slice(0, 4),
+        .filter(item => !String(item.source || '').startsWith('director.') && ['pending', 'active'].includes(item.status) && effectiveConsequencePriority(item, currentTurn, settings) >= minPriority)
+        .sort((a, b) => (effectiveConsequencePriority(b, currentTurn, settings) - effectiveConsequencePriority(a, currentTurn, settings)) || Number(b.turnIndex || 0) - Number(a.turnIndex || 0))
+        .slice(0, 4),
       openPayoffs: ledger.payoffTracker
-        .filter(item => item.source !== 'director' && ['open', 'seeded', 'ready'].includes(item.status) && Number(item.priority || 0) >= minPriority)
-        .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0)).slice(0, 4),
+        .filter(item => item.source !== 'director' && ['open', 'seeded', 'ready'].includes(item.status) && effectivePayoffPriority(item, currentTurn, settings) >= minPriority)
+        .sort((a, b) => (effectivePayoffPriority(b, currentTurn, settings) - effectivePayoffPriority(a, currentTurn, settings)) || Number(b.turnIndex || 0) - Number(a.turnIndex || 0))
+        .slice(0, 4),
       recentSceneDeltas: ledger.sceneDeltaLog.slice()
         .sort((a, b) => Number(b.turnIndex || 0) - Number(a.turnIndex || 0) || Number(b.createdAt || 0) - Number(a.createdAt || 0)).slice(0, 2),
       themeMotifHints: ledger.themeMotifTrace
@@ -3387,6 +3467,7 @@ details.sa-more[open] summary::before{content:"▾ "}
 .sa-group-h{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#c9cfdb;margin-bottom:2px}
 .sa-group-h small{font-weight:400;color:#7d8597}
 .sa-pay{display:flex;align-items:flex-start;gap:6px;padding:4px 0;font-size:13px;line-height:1.5}
+.sa-pay.is-fading,.sa-item.is-fading{opacity:.58}
 .sa-pay .sa-item-label{font-size:13px}
 .sa-pay .sa-age{flex:none;font-size:11px;color:#5f677a;padding-top:2px}
 .sa-empty{padding:14px 4px;text-align:center;color:#7d8597;font-size:12.5px;line-height:1.6}
@@ -3486,17 +3567,24 @@ details.sa-more[open] summary::before{content:"▾ "}
     ledger.conflictTraces = ledger.conflictTraces.filter(c => markOf('c', c) !== 'hidden');
     ledger.conflictTraces.forEach((c) => {
       const m = markOf('c', c);
+      c.manualOpen = m === 'open';
       if (m === 'resolved') c.status = 'resolved';
       else if (m === 'open' && ['resolved', 'dormant'].includes(c.status)) { c.status = 'active'; c.decay = 0; }
     });
     ledger.payoffTracker = ledger.payoffTracker.filter(p => markOf('p', p) !== 'hidden');
     ledger.payoffTracker.forEach((p) => {
       const m = markOf('p', p);
+      p.manualOpen = m === 'open';
       if (m === 'paid') p.status = 'paid';
-      else if (m === 'open' && ['paid', 'dormant'].includes(p.status)) p.status = 'open';
+      else if (m === 'open' && ['paid', 'dormant'].includes(p.status)) { p.status = 'open'; p.decay = 0; }
     });
     ledger.consequenceLedger = ledger.consequenceLedger.filter(q => markOf('q', q) !== 'hidden');
-    ledger.consequenceLedger.forEach((q) => { if (markOf('q', q) === 'paid') q.status = 'paid'; });
+    ledger.consequenceLedger.forEach((q) => {
+      const m = markOf('q', q);
+      q.manualOpen = m === 'open';
+      if (m === 'paid') q.status = 'paid';
+      else if (m === 'open' && ['paid', 'expired'].includes(q.status)) { q.status = 'active'; q.decay = 0; }
+    });
     return ledger;
   };
   const normalizeMarks = (raw) => {
@@ -3569,7 +3657,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       state.ledger.stats.lastTurnIndex = Math.max(Number(state.ledger.stats.lastTurnIndex || 0), turn.turnIdx);
       state.ledger.stats.lastSourceMessageIds = mergeSourceIds(state.ledger.stats.lastSourceMessageIds, turn.messageIds);
       applyDecay(state.ledger, turn.turnIdx, cfg);
-      trimLedger(state.ledger);
+      trimLedger(state.ledger, cfg);
       applyAuditResolutions(state.ledger, state.auditResolutions, state.marks);
       applyMarks(state.ledger, state.marks);
       state.meta.lastTurnIdx = Math.max(state.meta.lastTurnIdx, turn.turnIdx);
@@ -3636,7 +3724,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       }
       applyLedgerItems(state.ledger, extracted);
       applyDecay(state.ledger, state.meta.lastTurnIdx, cfg);
-      trimLedger(state.ledger);
+      trimLedger(state.ledger, cfg);
       applyAuditResolutions(state.ledger, state.auditResolutions, state.marks);
       applyMarks(state.ledger, state.marks);
     };
@@ -4010,16 +4098,24 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (globalClosedMatcher && globalClosedMatcher(hookText)) return true;
         return resolvedByTurn.some(r => r.turnIdx >= Number(hookTurn || 0) && r.matcher(hookText));
       };
-      const openThreads = dedupeContained([
+      const SCHED_THREAD_RE = /\b\d{4}-\d{2}-\d{2}\b|\b(?:[01]?\d|2[0-3]):[0-5]\d\b|기한|마감|시한|자정|전까지|까지|deadline|timer/i;
+      const cfg = settings();
+      const softFadeTurns = Math.max(4, Math.round(Number(cfg?.dormantAfterTurns || 12) * 0.75));
+      const manualOpenLabels = ensureArray(state?.ledger?.payoffTracker).filter(p => p?.manualOpen === true).map(p => p.label).filter(Boolean);
+      const manualOpenMatcher = manualOpenLabels.length ? buildResolvedKeyMatcher(manualOpenLabels) : null;
+      const threadCandidates = [
         ...ensureArray(cs?.narrative?.openThreads)
-          .map(t => ({ txt: (t?.text && t.text !== t.key ? `${t.key} — ${t.text}` : textOf(t?.key || t)), turnIdx: Number(t?.turnIdx || 0) }))
-          .filter(x => x.txt && !isTurnHookAlreadyClosed(x.txt, x.turnIdx))
-          .map(x => x.txt),
+          .map(t => ({ txt: formatPacketPair(t?.key || t, t?.text || ''), turnIdx: Number(t?.turnIdx || 0) })),
         ...anchoredRecentTurns.flatMap(t => t.packet.P
-          .map(p => (p.text !== p.key ? `${p.key} — ${p.text}` : p.key))
-          .filter(txt => txt && !isTurnHookAlreadyClosed(txt, t.turnIdx)))
-      ], 14);
-      const rawGroups = buildGuidanceItems(state.ledger, { ...settings(), minPriorityForPrompt: 0 });
+          .map(p => ({ txt: formatPacketPair(p.key, p.text), turnIdx: Number(t.turnIdx || 0) })))
+      ].filter((x) => {
+        if (!x.txt || isTurnHookAlreadyClosed(x.txt, x.turnIdx)) return false;
+        if (manualOpenMatcher && manualOpenMatcher(x.txt)) return true;
+        if (latestTurnIdx > 0 && x.turnIdx > 0 && (latestTurnIdx - x.turnIdx) >= softFadeTurns && !SCHED_THREAD_RE.test(x.txt)) return false;
+        return true;
+      }).sort((a, b) => Number(b.turnIdx || 0) - Number(a.turnIdx || 0));
+      const openThreads = dedupeContained(threadCandidates.map(x => x.txt), 10);
+      const rawGroups = buildGuidanceItems(state.ledger, cfg, latestTurnIdx);
       const cleanPersona = textOf(personaName || state.meta?.personaName || '');
       const ledgerGroups = cleanPersona ? {
         ...rawGroups,
@@ -4788,19 +4884,23 @@ details.sa-more[open] summary::before{content:"▾ "}
         ${notes.length ? `<details class="sa-more"><summary>연출 메모 ${notes.length}</summary><div class="sa-notes">${notes.map(([k, v]) => `<span>${k}</span><span>${escHtml(v)}</span>`).join('')}</div></details>` : ''}
       </section>`;
     };
-    const conflictsHtml = (L) => {
-      const all = L.conflictTraces.slice().sort((a, b) => Number(b.pressure || 0) - Number(a.pressure || 0) || Number(b.lastTurnIndex || 0) - Number(a.lastTurnIndex || 0));
+    const conflictsHtml = (L, cfg = {}, currentTurn = 0) => {
+      const curT = getLedgerCurrentTurn(L, currentTurn);
+      const minP = Number(cfg?.minPriorityForPrompt ?? 0.25);
+      const all = L.conflictTraces.slice().sort((a, b) => (effectiveConflictPressure(b, curT, cfg) - effectiveConflictPressure(a, curT, cfg)) || Number(b.lastTurnIndex || 0) - Number(a.lastTurnIndex || 0));
       const open = all.filter(isOpenConflict);
       const closed = all.filter(c => !isOpenConflict(c));
-      const causes = storyConsequences(L).filter(q => ['pending', 'active'].includes(q.status)).sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0));
+      const causes = storyConsequences(L).filter(q => ['pending', 'active'].includes(q.status)).sort((a, b) => (effectiveConsequencePriority(b, curT, cfg) - effectiveConsequencePriority(a, curT, cfg)) || Number(b.turnIndex || 0) - Number(a.turnIndex || 0));
       const { linked, loose } = linkConsequences(open, causes);
       const causeLine = q => `<div class="sa-cause">${escHtml(q.decision)}${q.immediateResult && q.immediateResult !== q.decision ? ` <em>→</em> ${escHtml(q.immediateResult)}` : ''}${q.cost ? ` <em>· 대가</em> ${escHtml(q.cost)}` : ''}${q.delayedEffect ? ` <em>· 나중에</em> ${escHtml(q.delayedEffect)}` : ''} <em>· ${SA_CONSEQ_STATUS[q.status] || q.status} T${q.turnIndex}</em></div>`;
       const item = (c) => {
         const [ko, tone] = SA_CONFLICT_STATUS[c.status] || [c.status, '#94a3b8'];
-        const pct = Math.round(clamp(c.pressure, 0, 1) * 100);
+        const eff = effectiveConflictPressure(c, curT, cfg);
+        const fading = eff < minP || eff < Number(c.pressure || 0) * 0.55;
+        const pct = Math.round(clamp(eff, 0, 1) * 100);
         const mine = linked.get(c.id) || [];
-        return `<div class="sa-item"><div class="sa-item-top"><span title="${SA_CONFLICT_TYPE_KO[c.type] || ''}">${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}</span><span class="sa-state" style="--tone:${tone}">${ko}</span>${markBtn('c', c, 'resolved', '✓', '해결로 표시', 'is-ok')}${markBtn('c', c, 'hidden', '✕', '원장에서 빼기')}</div>
-          <div class="sa-bar" style="--tone:${tone};--pct:${pct}%"><span>압력</span><div><i></i></div><span>${pct}% · T${c.lastTurnIndex}${c.seenCount > 1 ? ` · ${c.seenCount}회` : ''}</span></div>
+        return `<div class="sa-item${fading ? ' is-fading' : ''}"><div class="sa-item-top"><span title="${SA_CONFLICT_TYPE_KO[c.type] || ''}">${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}</span><span class="sa-state" style="--tone:${tone}">${ko}</span>${markBtn('c', c, 'resolved', '✓', '해결로 표시', 'is-ok')}${markBtn('c', c, 'hidden', '✕', '원장에서 빼기')}</div>
+          <div class="sa-bar" style="--tone:${tone};--pct:${pct}%"><span>압력</span><div><i></i></div><span>${pct}%${fading ? ' · 희미함' : ''} · T${c.lastTurnIndex}${c.seenCount > 1 ? ` · ${c.seenCount}회` : ''}</span></div>
           ${mine.slice(0, 2).map(causeLine).join('')}${mine.length > 2 ? `<div class="sa-cause"><em>… 인과 ${mine.length - 2}건 더</em></div>` : ''}</div>`;
       };
       return `<section class="ext-app-card">
@@ -4811,11 +4911,17 @@ details.sa-more[open] summary::before{content:"▾ "}
         ${closed.length ? `<details class="sa-more"><summary>해결 · 휴면 ${closed.length}</summary>${closed.slice(0, 8).map(c => `<div class="sa-pay"><span>${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}${c.resolvedReason ? ` <small class="sa-muted">(${escHtml(c.resolvedReason)})</small>` : ''}</span><span class="sa-state" style="--tone:${(SA_CONFLICT_STATUS[c.status] || [])[1] || '#64748b'}">${(SA_CONFLICT_STATUS[c.status] || [c.status])[0]}</span>${markBtn('c', c, 'open', '↺', '다시 미결로')}</div>`).join('')}</details>` : ''}
       </section>`;
     };
-    const payoffsHtml = (L) => {
-      const pays = storyPayoffs(L).slice().sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0) || Number(b.turnIndex || 0) - Number(a.turnIndex || 0));
+    const payoffsHtml = (L, cfg = {}, currentTurn = 0) => {
+      const curT = getLedgerCurrentTurn(L, currentTurn);
+      const minP = Number(cfg?.minPriorityForPrompt ?? 0.25);
+      const pays = storyPayoffs(L).slice().sort((a, b) => (effectivePayoffPriority(b, curT, cfg) - effectivePayoffPriority(a, curT, cfg)) || Number(b.turnIndex || 0) - Number(a.turnIndex || 0));
       const open = pays.filter(isOpenPayoff);
       const paid = pays.filter(p => !isOpenPayoff(p));
-      const row = p => `<div class="sa-pay"><span class="sa-item-label">${escHtml(p.label)}</span><span class="sa-age">${p.status === 'ready' ? '회수 준비 · ' : ''}T${p.turnIndex}</span>${markBtn('p', p, 'paid', '✓', '회수됨으로 표시', 'is-ok')}${markBtn('p', p, 'hidden', '✕', '원장에서 빼기')}</div>`;
+      const row = (p) => {
+        const eff = effectivePayoffPriority(p, curT, cfg);
+        const fading = eff < minP;
+        return `<div class="sa-pay${fading ? ' is-fading' : ''}"><span class="sa-item-label">${escHtml(p.label)}</span><span class="sa-age">${fading ? '희미함 · ' : ''}${p.status === 'ready' ? '회수 준비 · ' : ''}T${p.turnIndex}</span>${markBtn('p', p, 'paid', '✓', '회수됨으로 표시', 'is-ok')}${markBtn('p', p, 'hidden', '✕', '원장에서 빼기')}</div>`;
+      };
       const group = (key, icon, title, hint) => {
         const list = open.filter(p => payoffGroupOf(p) === key);
         return list.length ? `<div class="sa-group"><div class="sa-group-h">${icon} ${title} <small>${list.length} · ${hint}</small></div>${list.slice(0, 5).map(row).join('')}${list.length > 5 ? `<details class="sa-more"><summary>${list.length - 5}건 더</summary>${list.slice(5).map(row).join('')}</details>` : ''}</div>` : '';
@@ -4846,7 +4952,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       const preview = [
         st.author.lastUpdated ? formatPlanForPrompt(st.author, cfg, '') : '',
         st.director.lastUpdated ? formatDirectorForPrompt(st.director, cfg) : '',
-        buildLedgerPromptText(buildGuidanceItems(st.ledger, cfg), cfg)
+        buildLedgerPromptText(buildGuidanceItems(st.ledger, cfg, st.meta.lastTurnIdx), cfg)
       ].filter(Boolean).join('\n\n');
       const marks = Object.entries(st.marks || {});
       const markKo = { resolved: '해결', paid: '회수·정산', hidden: '뺌', open: '다시 엶' };
@@ -4912,7 +5018,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         const headerActions = [{ action: 'sa-view', label: '⚙ 설정', active: ui.view === 'settings', data: { view: ui.view === 'settings' ? 'main' : 'settings' }, title: '설정 · 동작 · 주입 미리보기' }];
         const body = ui.view === 'settings'
           ? settingsHtml(scopeId, st, cfg)
-          : `<div class="sa">${nowHtml(st.author)}<div class="sa-grid">${authorHtml(st.author, cfg)}${directorHtml(st.director, cfg)}${conflictsHtml(st.ledger)}${payoffsHtml(st.ledger)}</div></div>`;
+          : `<div class="sa">${nowHtml(st.author)}<div class="sa-grid">${authorHtml(st.author, cfg)}${directorHtml(st.director, cfg)}${conflictsHtml(st.ledger, cfg, st.meta.lastTurnIdx)}${payoffsHtml(st.ledger, cfg, st.meta.lastTurnIdx)}</div></div>`;
         return { headerBadges, headerActions, bodyHtml: `<style>${SA_CSS}</style>${body}` };
       },
       onAction: async (action, payload = {}, ctx = {}) => {
@@ -5233,7 +5339,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           }
 
           if (cfg.ledgerEnabled !== false) {
-            const groups = buildGuidanceItems(st.ledger, cfg);
+            const groups = buildGuidanceItems(st.ledger, cfg, curTurn);
             const excludeSet = new Set();
             if (planActive) {
               for (const x of [safeAuthor.currentArc, safeAuthor.narrativeGoal, safeAuthor.primaryTension, ...ensureArray(safeAuthor.activeTensions), ...ensureArray(safeAuthor.doNotResolveYet), ...ensureArray(safeAuthor.payoffCandidates), ...ensureArray(safeAuthor.nextBeats)]) {
@@ -5255,21 +5361,24 @@ details.sa-more[open] summary::before{content:"▾ "}
               if (ledgerFactCount >= 4) break;
               const lbl = compactText(item?.label || '', 140);
               if (!lbl || isExcludedLedgerText(lbl, excludeSet)) continue;
-              facts.push(makeFact({ key: `ledger:tension:${ledgerFactCount}`, category: 'story', priority: 57, text: storyLang === 'ja' ? `未解決葛藤: ${lbl}` : (storyLang === 'en' ? `Unresolved tension: ${lbl}` : `미해결 갈등: ${lbl}`) }));
+              const pri = 54 + Math.round(effectiveConflictPressure(item, curTurn, cfg) * 5);
+              facts.push(makeFact({ key: `ledger:tension:${ledgerFactCount}`, category: 'story', priority: pri, text: storyLang === 'ja' ? `未解決葛藤: ${lbl}` : (storyLang === 'en' ? `Unresolved tension: ${lbl}` : `미해결 갈등: ${lbl}`) }));
               ledgerFactCount += 1;
             }
             for (const item of ensureArray(groups.pendingConsequences)) {
               if (ledgerFactCount >= 4) break;
               const body = compactText(textOf(item?.decision || item?.immediateResult || ''), 140);
               if (!body || hasBrokenLedgerFragment(body) || isExcludedLedgerText(body, excludeSet)) continue;
-              facts.push(makeFact({ key: `ledger:conseq:${ledgerFactCount}`, category: 'story', priority: 56, text: storyLang === 'ja' ? `保留結果: ${body}` : (storyLang === 'en' ? `Pending consequence: ${body}` : `보류 후폭풍: ${body}`) }));
+              const pri = 53 + Math.round(effectiveConsequencePriority(item, curTurn, cfg) * 5);
+              facts.push(makeFact({ key: `ledger:conseq:${ledgerFactCount}`, category: 'story', priority: pri, text: storyLang === 'ja' ? `保留結果: ${body}` : (storyLang === 'en' ? `Pending consequence: ${body}` : `보류 후폭풍: ${body}`) }));
               ledgerFactCount += 1;
             }
             for (const item of ensureArray(groups.openPayoffs)) {
               if (ledgerFactCount >= 4) break;
               const lbl = compactText(item?.label || '', 140);
               if (!lbl || isExcludedLedgerText(lbl, excludeSet)) continue;
-              facts.push(makeFact({ key: `ledger:payoff:${ledgerFactCount}`, category: 'story', priority: 55, text: storyLang === 'ja' ? `未回収伏線: ${lbl}` : (storyLang === 'en' ? `Open payoff: ${lbl}` : `미회수 떡밥: ${lbl}`) }));
+              const pri = 52 + Math.round(effectivePayoffPriority(item, curTurn, cfg) * 5);
+              facts.push(makeFact({ key: `ledger:payoff:${ledgerFactCount}`, category: 'story', priority: pri, text: storyLang === 'ja' ? `未回収伏線: ${lbl}` : (storyLang === 'en' ? `Open payoff: ${lbl}` : `미회수 떡밥: ${lbl}`) }));
               ledgerFactCount += 1;
             }
           }
@@ -5335,7 +5444,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           }
         }
         if (cfg.ledgerEnabled !== false) {
-          const groups = buildGuidanceItems(st.ledger, cfg);
+          const groups = buildGuidanceItems(st.ledger, cfg, curTurn);
           const excludeSet = new Set();
           if (planActive) {
             for (const x of [safeAuthor.currentArc, safeAuthor.narrativeGoal, safeAuthor.primaryTension, ...ensureArray(safeAuthor.activeTensions), ...ensureArray(safeAuthor.doNotResolveYet), ...ensureArray(safeAuthor.payoffCandidates), ...ensureArray(safeAuthor.nextBeats)]) {
@@ -5367,7 +5476,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (summary) {
           await mutate(scopeId, (st) => {
             upsertByLabel(st.ledger.themeMotifTrace, normalizeTheme({ label: compactText(summary, 80), motif: summary, strength: 0.24, source: 'episode' }), normalizeTheme, mergeTheme);
-            trimLedger(st.ledger);
+            trimLedger(st.ledger, settings());
           });
         }
         planQueue.schedule(scopeId, { force: true });

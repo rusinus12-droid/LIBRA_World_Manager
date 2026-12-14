@@ -11084,10 +11084,13 @@
             const activeOpenHooks = [];
             const dormantHooks = [];
             for (const h of dedupedHooks) {
-                const age = maxTurnIdx - Number(h.turnIdx || 0);
+                const age = Math.max(0, maxTurnIdx - Number(h.turnIdx || 0));
                 const hasExplicitSchedule = P_SCHED_TS_RE.test(`${h?.key || ''} ${h?.text || ''}`);
-                if (pruneStale && durableCoolTurns > 0 && age >= durableCoolTurns && !hasExplicitSchedule) dormantHooks.push(h);
-                else activeOpenHooks.push(h);
+                const hookHalfLife = hasExplicitSchedule ? 24 : Math.max(4, Math.round((durableCoolTurns > 0 ? durableCoolTurns : 20) * 0.4));
+                const salience = age <= 0 ? 1 : Number(Math.pow(0.5, age / hookHalfLife).toFixed(4));
+                const enriched = { ...h, age, salience };
+                if (pruneStale && durableCoolTurns > 0 && age >= durableCoolTurns && !hasExplicitSchedule) dormantHooks.push(enriched);
+                else activeOpenHooks.push(enriched);
             }
             const dormantKeySet = new Set();
             for (const h of dormantHooks) {
@@ -14783,6 +14786,21 @@
                     return hookBigramDice(kn, normStr) >= threshold;
                 });
             };
+            const queryTokenSet = new Set(
+                `${focusText || ''} ${queryText || ''}`.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []
+            );
+            const matchedTurnIds = new Set(
+                scoredTurns.filter(s => s.sem >= 0.35).map(s => s.rec.id)
+            );
+            const hookQueryOverlap = (text = '', tokens = queryTokenSet) => {
+                if (!tokens || !tokens.size) return false;
+                const lower = String(text || '').normalize('NFKC').toLowerCase();
+                if (!lower) return false;
+                for (const tok of tokens) {
+                    if (tok.length >= 2 && lower.includes(tok)) return true;
+                }
+                return false;
+            };
             const formatOpenHookBody = (h) => {
                 const { key: rk, text: rt } = repairSplitAxisPair(h.key, h.text);
                 const nk = normalizeIdToken(rk);
@@ -14806,6 +14824,10 @@
                             if (lifecycle.resolvedSet && isHookResolved(nk, nt, lifecycle.resolvedSet)) continue;
                             if (lifecycle.isClosedHook?.(stItem.rec.id, rk, rt, itemTurn)) continue;
                             if (lifecycle.isDormantHook?.(stItem.rec.id, rk, rt, itemTurn) && !(stItem.lex > 0 || stItem.sem >= 0.35)) continue;
+                            const pAge = Math.max(0, maxRecTurn - itemTurn);
+                            const pHasSched = P_SCHED_TS_RE.test(`${rk || ''} ${rt || ''}`);
+                            const pSalience = pAge <= 0 ? 1 : Math.pow(0.5, pAge / (pHasSched ? 24 : 8));
+                            if (pruneStale && !pHasSched && pAge >= 10 && pSalience < 0.42 && !(stItem.sem >= 0.35 || hookQueryOverlap(`${rk || ''} ${rt || ''}`))) continue;
                             const latestMatch = nk && lifecycle.latestHookByKey?.get(nk);
                             if (latestMatch && Number(latestMatch.turnIdx || 0) > itemTurn) continue;
                             if (isScheduledPSuperseded(`${rk} ${rt}`, itemTurn, lifecycle.scheduledPMap)) continue;
@@ -14897,11 +14919,26 @@
                 if (matchesAnyHookNorm(hNorm, emittedPNorms, 0.52)) return false;
                 return true;
             }));
-            if (dedupOpenHooks.length) {
-                // oldest hook first to go
-                pushDynamicSection('[OPEN HOOKS]', dedupOpenHooks.map((h, i) => ({
+            const scoredOpenHooks = dedupOpenHooks.map((h) => {
+                const age = Math.max(0, maxRecTurn - Number(h.turnIdx || 0));
+                const hasSched = P_SCHED_TS_RE.test(`${h.key || ''} ${h.text || ''}`);
+                const salience = typeof h.salience === 'number'
+                    ? h.salience
+                    : (age <= 0 ? 1 : Math.pow(0.5, age / (hasSched ? 24 : 8)));
+                const body = h._body || formatOpenHookBody(h);
+                const queryHit = Boolean((h.recId && matchedTurnIds.has(h.recId)) || hookQueryOverlap(body));
+                return { ...h, _effScore: salience + (queryHit ? 0.45 : 0), _age: age, _hasSched: hasSched, _salience: salience, _queryHit: queryHit };
+            }).filter(h => !(pruneStale && !h._hasSched && h._age >= 10 && !h._queryHit && h._salience < 0.42));
+            const topOpenHooks = scoredOpenHooks
+                .slice()
+                .sort((a, b) => (b._effScore - a._effScore) || (Number(b.turnIdx || 0) - Number(a.turnIdx || 0)))
+                .slice(0, 6)
+                .sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0));
+            if (topOpenHooks.length) {
+                // Lowest effective salience goes first on budget pressure
+                pushDynamicSection('[OPEN HOOKS]', topOpenHooks.map(h => ({
                     text: `- [T${h.turnIdx}] ${h._body || formatOpenHookBody(h)}`,
-                    drop: dedupOpenHooks.length - i
+                    drop: Math.round((1.5 - Math.min(1.5, h._effScore)) * 1000)
                 })));
             }
             const recentClosedHooks = Array.isArray(lifecycle.recentResolvedHooks) ? lifecycle.recentResolvedHooks : [];
