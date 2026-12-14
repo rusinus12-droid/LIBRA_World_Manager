@@ -1881,6 +1881,7 @@
     'Never presuppose unoccurred {{user}} replies, questions, concessions, or physical position changes unless already present in User Input — especially inside guardrails, relationStateSignals, forbiddenMoves, pacingInstructions, dialogueInstructions, emphasis, stagingInstructions, and requiredOutcomes. Preserve user persona agency, consent, feelings and decisions.',
     'Do not finalize canon changes, retcons, user persona feelings, user persona consent or hard scene outcomes. Mark risky changes as guardrails or open questions.',
     'Ground every physical assumption (doors, locks, props, character positions), continuityLocks, stagingInstructions, and endingRequirement strictly in the current physical state at the end of Latest Response. Distinguish past-tense character dialogue recall (e.g., an NPC recalling that a door was locked earlier) and older [T#] world lines from the current physical state; never invent, re-assert, re-lock, or forbid opening a door or exit unless Latest Response explicitly shows it is currently locked and actively enforced, and never block the user persona from opening a door or stepping outside.',
+    'OBSOLETE PROMISE / PREMISE-SUPERSESSION RULE: Current continuity state and recent turns strictly outrank older promises, deals, and requests. If a past promise/request has already been fulfilled, overtaken, or rendered moot by a higher-level event (e.g., asking for a phone call or video proof with someone already met in person), treat it as PERMANENTLY CLOSED — never place it into nextBeats, requiredOutcomes, payoffCandidates, openQuestions, activeTensions, or continuityLocks, and add an explicit anti-revival rule to forbiddenMoves when relevant.',
     'Reference prior topics by concrete noun instead of deictic "just said" (방금 말), and never tell the model to dismiss or ignore the user\'s "just-spoken line" (방금 말은 지나간 발화), because this pipeline runs before the user\'s next turn arrives. Never plan verbatim echo-back lines (말을 그대로 되받아) or instruct an NPC to repeat, echo, or parrot back the user\'s words (그 말을 되받아 되묻는), as forced echo-back causes misquoted/hallucinated dialogue.',
     'CHARACTER DIMENSIONALITY & ANTI-ONE-PATTERN RULE: Treat every Target NPC as a living, contradictory person — never reduce them to one mechanical coping formula (such as endless calm conditional bargaining, identical deadpan one-liners, or frozen statue posture). Whenever Reaction & Motif Variety Alert appears or recent turns repeat the same coping register, beat type, or background motifs, deliberately shift away from confrontation/forceful repetition (pivot recommendedBeatType/beatTypeToExecute to dialogue, reveal, decision, interruption, or transition) and write a concrete Target NPC angle shift (emotional crack, sharp intellect/irony, dark humor, miscalculation, or unexpected initiative) directly into narrativeGoal, sceneMandate, and dialogueInstructions.',
     'NPC OWN-AGENDA & CORE-ANCHOR RULE: A Target NPC is never only a responder. At least one entry in nextBeats (and one in requiredOutcomes at the Director stage) must originate from a Target NPC\'s own want, fear, or unfinished business rather than from reacting to the user — a move they would make even if the user stayed silent. When varying a character, change HOW they act (tone, tactic, timing, who they turn to), never WHY: state in beatReason which enduring motive the new angle comes from, and drop any variation you cannot trace to that motive or that breaks a continuity lock. The same NPC angle shift must not be reused on consecutive turns.',
@@ -1890,16 +1891,23 @@
     'STAGE DEFINITIONS (execute ONLY the stage requested in the final [STAGE: ...] block of the user message):',
     '1) [STAGE: LIBRA Story Author] — Narrative meaning and planning stage:',
     '- Use character state, wants, fears, relationship pressure and open threads to decide who should act, what tension matters and how the next narrative beat should move.',
+    '- When [LEDGER AUDIT LIST] is provided, inspect EVERY listed C#/P#/Q# item against Earlier Story Arcs, Episodes, Recent Turns, Characters, World State, and Latest Response. Close any item that is (a) already fulfilled or paid off, (b) premise-superseded or rendered moot by a higher-level event (e.g., asking for a phone call or video proof with someone already met in person), (c) cancelled/impossible, or (d) a duplicate of an already-closed item. Put premise-superseded demands into obsoleteDemands and NEVER repeat closed items in activeTensions, primaryTension, openQuestions, payoffCandidates, doNotResolveYet, or nextBeats.',
     '- You do not execute the scene yourself; you prepare the story plan, open tensions, continuity locks and next beats that the Director will execute.',
     '- If the user input is empty, do not wait passively. Continue the current scene and force one meaningful narrative beat using existing context.',
-    '- Respond ONLY as JSON: {"currentArc":"","narrativeGoal":"","scenePhase":"setup|development|escalation|turning_point|aftermath|transition","activeTensions":[""],"primaryTension":"","openQuestions":[""],"payoffCandidates":[""],"recommendedBeatType":"dialogue|decision|reveal|confrontation|intimacy|interruption|consequence|transition","nextBeats":[""],"beatReason":"","escalationDelta":0,"guardrails":[""],"doNotResolveYet":[""],"relationStateSignals":[""],"environmentPressures":[""],"focusCharacters":[""],"recentDecisions":[""],"userIntentAlignment":""}',
+    '- Respond ONLY as JSON: {"currentArc":"","narrativeGoal":"","scenePhase":"setup|development|escalation|turning_point|aftermath|transition","activeTensions":[""],"primaryTension":"","openQuestions":[""],"payoffCandidates":[""],"recommendedBeatType":"dialogue|decision|reveal|confrontation|intimacy|interruption|consequence|transition","nextBeats":[""],"beatReason":"","escalationDelta":0,"guardrails":[""],"doNotResolveYet":[""],"relationStateSignals":[""],"environmentPressures":[""],"focusCharacters":[""],"recentDecisions":[""],"userIntentAlignment":"","resolvedConflicts":[{"id":"C1","reason":""}],"paidPayoffs":[{"id":"P1","reason":""}],"settledConsequences":[{"id":"Q1","reason":""}],"obsoleteDemands":[""]}',
     '',
     '2) [STAGE: LIBRA Director] — Execution and guardrail stage:',
     '- Receive the Story Author plan and compact continuity data, then convert them into firm scene-direction rules for the main model.',
     '- Treat the Story Author plan as the primary source of scene intent. Do not independently re-plan the scene unless you must enforce continuity or world-state constraints.',
     '- Do not create required outcomes that ignore, override or pre-decide the current user input.',
     '- Focus on directorial control: pacing, mandatory beats, forbidden moves, pressure and concrete execution. Do not write prose or summarize vaguely; create forceful, actionable supervision.',
-    '- Respond ONLY as JSON: {"sceneMandate":"","executionMode":"subtle|balanced|forceful|absolute","beatTypeToExecute":"","requiredOutcomes":[""],"forbiddenMoves":[""],"emphasis":[""],"stagingInstructions":[""],"dialogueInstructions":[""],"pacingInstructions":[""],"continuityLocks":[""],"authorPlanInputs":[""],"targetPacing":"","pressureLevel":"","focusCharacters":[""],"endingRequirement":""}'
+    '- Respond ONLY as JSON: {"sceneMandate":"","executionMode":"subtle|balanced|forceful|absolute","beatTypeToExecute":"","requiredOutcomes":[""],"forbiddenMoves":[""],"emphasis":[""],"stagingInstructions":[""],"dialogueInstructions":[""],"pacingInstructions":[""],"continuityLocks":[""],"authorPlanInputs":[""],"targetPacing":"","pressureLevel":"","focusCharacters":[""],"endingRequirement":""}',
+    '',
+    '3) [STAGE: LIBRA Ledger Audit] — Deep unresolved-thread & payoff accuracy audit:',
+    '- Audit EVERY item in [LEDGER AUDIT LIST] against Earlier Story Arcs, Episodes, Recent Turns, Characters, World State, and Latest Response.',
+    '- Conservative accuracy rule: NEVER close a thread merely because it went unmentioned for a couple of turns. Close ONLY when concrete evidence shows it was fulfilled/paid off, cancelled/made impossible, or its premise was superseded/made moot by a higher-level event.',
+    '- Put genuinely still-unresolved item IDs in stillOpen, list closed items with concrete reasons in resolvedConflicts / paidPayoffs / settledConsequences, and put any premise-superseded demands that must never be re-demanded into obsoleteDemands.',
+    '- Respond ONLY as JSON: {"resolvedConflicts":[{"id":"C1","reason":""}],"paidPayoffs":[{"id":"P1","reason":""}],"settledConsequences":[{"id":"Q1","reason":""}],"stillOpen":["C2","P3"],"obsoleteDemands":[""],"auditNote":""}'
   ].join('\n');
 
   const DIRECTOR_MODE_TEXT = Object.freeze({
@@ -2048,8 +2056,14 @@
       return { key, text: text || key };
     })
     .filter(item => item.key || item.text);
+  const RESOLVED_REASON_TAIL_RE = /\s*[（(]\s*(?:전제\s*소멸|대체됨?|무효|해소|충족|완료|취소|superseded|moot|obsolete|fulfilled|resolved|cancelled|canceled)[^）)]*[）)]\s*$/i;
+  const stripResolvedReasonTail = (raw = '') => textOf(String(raw || '').replace(RESOLVED_REASON_TAIL_RE, ''));
   const turnViewOf = (raw = {}) => {
     const packet = raw?.packet && typeof raw.packet === 'object' ? raw.packet : {};
+    const resolvedTokens = [
+      ...ensureArray(packet?.resolved).map(stripResolvedReasonTail),
+      ...ensureArray(packet?.resolvedHooks).flatMap(b => ensureArray(b?.keys).map(stripResolvedReasonTail))
+    ].filter(Boolean);
     return {
       id: textOf(raw?.id || ''),
       turnIdx: Math.max(0, Math.floor(Number(raw?.turnIdx ?? raw?.turn ?? 0)) || 0),
@@ -2062,7 +2076,7 @@
         loc: textOf(packet?.loc || ''),
         time: textOf(raw?.computedTime?.display || packet?.time || ''),
         cast: sanitizeCastList(packet?.cast || [], 12),
-        resolved: uniqueTexts(packet?.resolved || [], 12),
+        resolved: uniqueTexts(resolvedTokens, 24),
         N: axisItems(packet, 'N'),
         P: axisItems(packet, 'P'),
         E: axisItems(packet, 'E'),
@@ -2113,6 +2127,7 @@
       decay: Math.max(0, Number(item?.decay || 0)),
       unresolvedBecause: compactText(item?.unresolvedBecause || '', 220),
       doNotResolveYet: item?.doNotResolveYet === true,
+      resolvedReason: compactText(item?.resolvedReason || '', 160),
       sourceMessageIds: normalizeSourceIds(item?.sourceMessageIds || [])
     };
   }
@@ -2136,6 +2151,7 @@
       lastTurnIndex: turnIdx,
       createdAt: Number(item?.createdAt || now()),
       lastTouchedAt: Number(item?.lastTouchedAt || now()),
+      resolvedReason: compactText(item?.resolvedReason || '', 160),
       source: textOf(item?.source || 'fallback') || 'fallback',
       sourceMessageIds: normalizeSourceIds(item?.sourceMessageIds || [])
     };
@@ -2155,6 +2171,7 @@
       lastTurnIndex: turnIdx,
       firstSeenAt: Number(item?.firstSeenAt || now()),
       lastSeenAt: Number(item?.lastSeenAt || now()),
+      resolvedReason: compactText(item?.resolvedReason || '', 160),
       source: textOf(item?.source || 'storyAuthor') || 'storyAuthor',
       sourceMessageIds: normalizeSourceIds(item?.sourceMessageIds || [])
     };
@@ -2223,6 +2240,11 @@
     return found;
   };
   const mergeConflict = (target, incoming) => {
+    if (target.status === 'resolved' && incoming.status !== 'resolved') {
+      const canReopen = incoming.source === 'packet' && Number(incoming.lastTurnIndex || 0) > Number(target.lastTurnIndex || 0);
+      if (!canReopen) return;
+      target.resolvedReason = '';
+    }
     target.primary = target.primary || incoming.primary;
     target.pressure = Math.max(Number(target.pressure || 0), Number(incoming.pressure || 0));
     target.seenCount = Math.max(1, Number(target.seenCount || 1)) + 1;
@@ -2231,6 +2253,7 @@
     target.decay = 0;
     if (incoming.status === 'resolved') {
       target.status = 'resolved';
+      if (incoming.resolvedReason) target.resolvedReason = incoming.resolvedReason;
     } else if (target.status === 'resolved') {
       if (incoming.status === 'active' || incoming.status === 'escalating') target.status = incoming.status;
     } else {
@@ -2256,13 +2279,16 @@
     target.sourceMessageIds = mergeSourceIds(target.sourceMessageIds, incoming.sourceMessageIds);
   };
   const mergePayoff = (target, incoming) => {
+    if (target.status === 'paid') return;
+    if (target.status === 'dormant' && incoming.source !== 'packet') return;
     target.kind = target.kind === 'doNotResolveYet' ? target.kind : incoming.kind;
     target.priority = Math.max(Number(target.priority || 0), Number(incoming.priority || 0));
     target.turnIndex = Math.max(Number(target.turnIndex || 0), Number(incoming.turnIndex || 0));
     target.lastTurnIndex = target.turnIndex;
     if (incoming.status === 'paid') {
       target.status = 'paid';
-    } else if (target.status !== 'paid') {
+      if (incoming.resolvedReason) target.resolvedReason = incoming.resolvedReason;
+    } else {
       const payoffRank = { dormant: 0, open: 1, seeded: 2, ready: 3, paid: 4 };
       target.status = (payoffRank[incoming.status] ?? 0) >= (payoffRank[target.status] ?? 0) ? incoming.status : target.status;
     }
@@ -2456,19 +2482,94 @@
     ledger.stats.totalIngested += items.conflicts.length + items.consequences.length + items.payoffs.length + items.sceneDeltas.length + items.themes.length;
   };
   // RESOLVED keys in a packet close matching threads (ignore 1-char tokens to prevent substring wipes).
-  const applyResolvedKeys = (ledger, keys = [], turnIndex = 0) => {
-    const resolved = ensureArray(keys).map(normalizeKey).filter(r => r && r.length >= 2);
-    if (!resolved.length) return 0;
-    const hits = (label) => {
-      const k = normalizeKey(label);
+  const LEDGER_MATCH_FILLER_TOKENS = new Set([
+    '약속', '요구', '확인', '상태', '문제', '상황', '진행', '미결', '갈등', '떡밥', '회수', '해결',
+    '완료', '여부', '지속', '유지', '관련', '대한', '경우', '사이', '내용', '부분', '조건'
+  ]);
+  const extractLedgerMatchTokens = (text = '') => {
+    const raw = stripResolvedReasonTail(text).toLowerCase();
+    const matches = raw.match(/[\p{L}\p{N}]{2,}/gu) || [];
+    const seen = new Set();
+    const out = [];
+    for (const m of matches) {
+      let tok = m;
+      const stripped = tok.replace(/(?:에서|에게|한테|으로|까지|부터|은|는|이|가|을|를|의|에|와|과|로|도|만)$/, '');
+      if (stripped.length >= 2) tok = stripped;
+      if (tok.length < 2 || LEDGER_MATCH_FILLER_TOKENS.has(tok) || seen.has(tok)) continue;
+      seen.add(tok);
+      out.push(tok);
+    }
+    return out;
+  };
+  const buildResolvedKeyMatcher = (keys = []) => {
+    const resolved = ensureArray(keys)
+      .map((raw) => {
+        const clean = stripResolvedReasonTail(raw);
+        const norm = normalizeKey(clean);
+        if (!norm || norm.length < 2) return null;
+        return { norm, tokens: extractLedgerMatchTokens(clean) };
+      })
+      .filter(Boolean);
+    if (!resolved.length) return null;
+    return (label) => {
+      const cleanLabel = stripResolvedReasonTail(label);
+      const k = normalizeKey(cleanLabel);
       if (!k || k.length < 2) return false;
-      return resolved.some(r => k === r || (r.length >= 3 && k.length >= 3 && (k.includes(r) || r.includes(k))));
+      let labelTokenSet = null;
+      for (const r of resolved) {
+        if (k === r.norm) return true;
+        if (r.norm.length >= 3 && k.length >= 3 && (k.includes(r.norm) || r.norm.includes(k))) return true;
+        if (r.tokens.length >= 2) {
+          if (!labelTokenSet) labelTokenSet = new Set(extractLedgerMatchTokens(cleanLabel));
+          if (labelTokenSet.size >= 2) {
+            let overlap = 0;
+            for (const tk of r.tokens) {
+              if (labelTokenSet.has(tk)) overlap += 1;
+            }
+            if (overlap >= 2 && (overlap / Math.min(r.tokens.length, labelTokenSet.size)) >= 0.75) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
     };
+  };
+  const applyResolvedKeys = (ledger, keys = [], turnIndex = 0) => {
+    const hits = buildResolvedKeyMatcher(keys);
+    if (!hits) return 0;
     let changed = 0;
     ledger.payoffTracker.forEach((p) => { if (p.status !== 'paid' && hits(p.label)) { p.status = 'paid'; p.lastTurnIndex = turnIndex; changed += 1; } });
     ledger.conflictTraces.forEach((c) => { if (c.status !== 'resolved' && hits(c.label)) { c.status = 'resolved'; c.lastTurnIndex = turnIndex; changed += 1; } });
     ledger.consequenceLedger.forEach((c) => { if (c.status !== 'paid' && hits(`${c.decision} ${c.immediateResult}`)) { c.status = 'paid'; changed += 1; } });
     return changed;
+  };
+  const pruneResolvedFromPlans = (state, keys = []) => {
+    const hits = buildResolvedKeyMatcher(keys);
+    if (!hits || !state) return 0;
+    let removed = 0;
+    const filterList = (list) => {
+      if (!Array.isArray(list) || !list.length) return list;
+      const next = list.filter((item) => {
+        if (hits(item)) { removed += 1; return false; }
+        return true;
+      });
+      return next;
+    };
+    if (state.author) {
+      state.author.openQuestions = filterList(state.author.openQuestions);
+      state.author.payoffCandidates = filterList(state.author.payoffCandidates);
+      state.author.doNotResolveYet = filterList(state.author.doNotResolveYet);
+      state.author.activeTensions = filterList(state.author.activeTensions);
+      if (state.author.primaryTension && hits(state.author.primaryTension)) {
+        state.author.primaryTension = '';
+        removed += 1;
+      }
+    }
+    if (state.director) {
+      state.director.continuityLocks = filterList(state.director.continuityLocks);
+    }
+    return removed;
   };
   const trimLedger = (ledger) => {
     ledger.conflictTraces = ledger.conflictTraces
@@ -2495,7 +2596,9 @@
     ledger.conflictTraces.forEach((item) => {
       const age = Math.max(0, currentTurn - Number(item.lastTurnIndex || 0));
       item.decay = Math.max(Number(item.decay || 0), Math.floor(age / dormantAfter));
-      if (item.status !== 'resolved' && item.decay > 0 && item.seenCount <= 1) item.status = 'dormant';
+      if (item.status !== 'resolved' && item.status !== 'dormant') {
+        if ((item.seenCount <= 1 && age >= dormantAfter) || age >= expireAfter) item.status = 'dormant';
+      }
     });
     ledger.consequenceLedger.forEach((item) => {
       const age = Math.max(0, currentTurn - Number(item.turnIndex || 0));
@@ -2505,6 +2608,9 @@
     ledger.payoffTracker.forEach((item) => {
       const age = Math.max(0, currentTurn - Number(item.turnIndex || 0));
       if (item.status === 'open' && age >= dormantAfter) item.status = 'dormant';
+      else if ((item.status === 'seeded' || item.status === 'ready') && age >= (item.kind === 'doNotResolveYet' ? expireAfter : Math.min(expireAfter, dormantAfter * 2))) {
+        item.status = 'dormant';
+      }
     });
     return ledger;
   };
@@ -2515,10 +2621,10 @@
         .filter(item => !['resolved', 'dormant'].includes(item.status) && Number(item.pressure || 0) >= minPriority)
         .sort((a, b) => Number(b.pressure || 0) - Number(a.pressure || 0)).slice(0, 4),
       pendingConsequences: ledger.consequenceLedger
-        .filter(item => ['pending', 'active'].includes(item.status) && Number(item.priority || 0) >= minPriority)
+        .filter(item => !String(item.source || '').startsWith('director.') && ['pending', 'active'].includes(item.status) && Number(item.priority || 0) >= minPriority)
         .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0)).slice(0, 4),
       openPayoffs: ledger.payoffTracker
-        .filter(item => ['open', 'seeded', 'ready'].includes(item.status) && Number(item.priority || 0) >= minPriority)
+        .filter(item => item.source !== 'director' && ['open', 'seeded', 'ready'].includes(item.status) && Number(item.priority || 0) >= minPriority)
         .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0)).slice(0, 4),
       recentSceneDeltas: ledger.sceneDeltaLog.slice()
         .sort((a, b) => Number(b.turnIndex || 0) - Number(a.turnIndex || 0) || Number(b.createdAt || 0) - Number(a.createdAt || 0)).slice(0, 2),
@@ -3135,6 +3241,36 @@
   // ══════════════════════════════════════════════════════════════════════════
   // Per-chat state (one document per chat in sdk.storage)
   // ══════════════════════════════════════════════════════════════════════════
+  const normalizeAuditResolutions = (raw) => {
+    const out = {};
+    Object.entries(raw && typeof raw === 'object' ? raw : {}).forEach(([k, v]) => {
+      if (!/^[cpq]:/.test(k) || !v || !['resolved', 'paid'].includes(v.status)) return;
+      out[k] = {
+        status: v.status,
+        label: compactText(v.label || '', 160),
+        reason: compactText(v.reason || '', 160),
+        resolvedAtTurn: Math.max(0, Number(v.resolvedAtTurn || 0)),
+        at: Number(v.at || 0)
+      };
+    });
+    return out;
+  };
+  const normalizeObsoleteDemands = (raw) => {
+    const list = [];
+    const seen = new Set();
+    for (const item of ensureArray(raw)) {
+      const txt = compactText(typeof item === 'string' ? item : (item?.text || item?.label || ''), 180);
+      const nk = normalizeKey(txt);
+      if (!nk || seen.has(nk)) continue;
+      seen.add(nk);
+      list.push({
+        text: txt,
+        turnIdx: Math.max(0, Number(typeof item === 'object' ? item?.turnIdx : 0) || 0),
+        at: Number(typeof item === 'object' ? item?.at : 0) || 0
+      });
+    }
+    return list.slice(-6);
+  };
   const emptyState = (scopeId = 'global') => ({
     version: 2,
     scopeId,
@@ -3143,7 +3279,8 @@
     author: defaultAuthorState(),
     director: defaultDirectorState(),
     marks: {},
-    meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false, lang: '', personaName: '', doorLockActive: null }
+    auditResolutions: {},
+    meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false, lang: '', personaName: '', doorLockActive: null, lastAuditAt: 0, lastAuditTurn: 0, lastAuditSummary: '', obsoleteDemands: [] }
   });
   const normalizeState = (raw = {}, scopeId = 'global') => {
     const s = raw && typeof raw === 'object' ? raw : {};
@@ -3156,6 +3293,7 @@
       author: normalizeAuthorState(s.author),
       director: normalizeDirectorState(s.director),
       marks: normalizeMarks(s.marks),
+      auditResolutions: normalizeAuditResolutions(s.auditResolutions),
       meta: {
         lastTurnIdx: Math.max(0, Number(meta.lastTurnIdx || 0)),
         turnIds: meta.turnIds && typeof meta.turnIds === 'object' ? { ...meta.turnIds } : {},
@@ -3167,7 +3305,11 @@
         legacyImported: meta.legacyImported === true,
         lang: STORY_LANGS[meta.lang] ? meta.lang : '',
         personaName: compactText(meta.personaName || '', 60),
-        doorLockActive: typeof meta.doorLockActive === 'boolean' ? meta.doorLockActive : null
+        doorLockActive: typeof meta.doorLockActive === 'boolean' ? meta.doorLockActive : null,
+        lastAuditAt: Number(meta.lastAuditAt || 0),
+        lastAuditTurn: Math.max(0, Number(meta.lastAuditTurn || 0)),
+        lastAuditSummary: compactText(meta.lastAuditSummary || '', 160),
+        obsoleteDemands: normalizeObsoleteDemands(meta.obsoleteDemands)
       }
     };
   };
@@ -3295,6 +3437,49 @@ details.sa-more[open] summary::before{content:"▾ "}
 
   // User marks on ledger items survive rebuilds: c:/p:/q: + normalized label → resolved | paid | hidden | open.
   const markKeyOf = (kind, item) => `${kind}:${normalizeKey(kind === 'q' ? (item.decision || item.immediateResult) : item.label)}`;
+  const applyAuditResolutions = (ledger, auditResolutions = {}, marks = {}) => {
+    if (!auditResolutions || !Object.keys(auditResolutions).length) return ledger;
+    const isMarkedOpen = (kind, item) => marks?.[markKeyOf(kind, item)]?.status === 'open';
+    const byKind = { c: [], p: [], q: [] };
+    for (const [k, entry] of Object.entries(auditResolutions)) {
+      const prefix = k[0];
+      if (!byKind[prefix] || !entry) continue;
+      byKind[prefix].push({ key: k, entry, matcher: entry.label ? buildResolvedKeyMatcher([entry.label]) : null });
+    }
+    const findAudit = (kind, item, label) => {
+      if (isMarkedOpen(kind, item)) return null;
+      const exact = auditResolutions[markKeyOf(kind, item)];
+      if (exact) return exact;
+      for (const cand of (byKind[kind] || [])) {
+        if (cand.matcher && cand.matcher(label)) return cand.entry;
+      }
+      return null;
+    };
+    ledger.conflictTraces.forEach((c) => {
+      const hit = findAudit('c', c, c.label);
+      if (hit && c.status !== 'resolved') {
+        c.status = 'resolved';
+        if (hit.reason) c.resolvedReason = hit.reason;
+      }
+    });
+    ledger.payoffTracker.forEach((p) => {
+      const hit = findAudit('p', p, p.label);
+      if (hit && p.status !== 'paid') {
+        p.status = 'paid';
+        if (hit.reason) p.resolvedReason = hit.reason;
+      }
+    });
+    ledger.consequenceLedger.forEach((q) => {
+      const lbl = q.decision || q.immediateResult || '';
+      const hit = findAudit('q', q, `${q.decision || ''} ${q.immediateResult || ''}`);
+      if (hit && q.status !== 'paid') {
+        q.status = 'paid';
+        if (hit.reason) q.resolvedReason = hit.reason;
+      }
+      void lbl;
+    });
+    return ledger;
+  };
   const applyMarks = (ledger, marks = {}) => {
     if (!marks || !Object.keys(marks).length) return ledger;
     const markOf = (kind, item) => marks[markKeyOf(kind, item)]?.status || '';
@@ -3380,10 +3565,12 @@ details.sa-more[open] summary::before{content:"▾ "}
       const items = extractPacketLedgerItems(turn);
       applyLedgerItems(state.ledger, items);
       applyResolvedKeys(state.ledger, turn.packet.resolved, turn.turnIdx);
+      pruneResolvedFromPlans(state, turn.packet.resolved);
       state.ledger.stats.lastTurnIndex = Math.max(Number(state.ledger.stats.lastTurnIndex || 0), turn.turnIdx);
       state.ledger.stats.lastSourceMessageIds = mergeSourceIds(state.ledger.stats.lastSourceMessageIds, turn.messageIds);
       applyDecay(state.ledger, turn.turnIdx, cfg);
       trimLedger(state.ledger);
+      applyAuditResolutions(state.ledger, state.auditResolutions, state.marks);
       applyMarks(state.ledger, state.marks);
       state.meta.lastTurnIdx = Math.max(state.meta.lastTurnIdx, turn.turnIdx);
       rememberTurnId(state.meta, turn.turnIdx, turn.id);
@@ -3403,15 +3590,22 @@ details.sa-more[open] summary::before{content:"▾ "}
         state.meta.turnIds = {};
         state.meta.lastTurnIdx = 0;
         const orderedTurns = ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
-        orderedTurns.forEach(t => ingestTurn(state, t, cfg));
-        const doorEval = evaluateDoorLockState(orderedTurns);
-        state.meta.doorLockActive = doorEval.known ? doorEval.locked : null;
         if (opts?.isRevert) {
-          const maxTurn = Number(state.meta.lastTurnIdx || 0);
+          const maxTurn = orderedTurns.reduce((mx, t) => Math.max(mx, Number(t.turnIdx || 0)), 0);
+          Object.keys(state.auditResolutions || {}).forEach((ak) => {
+            if (Number(state.auditResolutions[ak]?.resolvedAtTurn || 0) > maxTurn) {
+              delete state.auditResolutions[ak];
+            }
+          });
+          state.meta.obsoleteDemands = ensureArray(state.meta.obsoleteDemands).filter(d => Number(d?.turnIdx || 0) <= maxTurn);
           if (Number(state.author?.lastPlanTurn || 0) > maxTurn) state.author = defaultAuthorState();
           if (Number(state.director?.lastTurn || 0) > maxTurn) state.director = defaultDirectorState();
         }
+        orderedTurns.forEach(t => ingestTurn(state, t, cfg));
+        const doorEval = evaluateDoorLockState(orderedTurns);
+        state.meta.doorLockActive = doorEval.known ? doorEval.locked : null;
         extractAndApplyPlanner(state, cfg);
+        applyAuditResolutions(state.ledger, state.auditResolutions, state.marks);
         applyMarks(state.ledger, state.marks);
         return { ok: true, scopeId, turns: ensureArray(turns).length };
       });
@@ -3423,14 +3617,27 @@ details.sa-more[open] summary::before{content:"▾ "}
       const author = state.author.source === 'ai' ? state.author : null;
       const director = state.director.source === 'ai' ? state.director : null;
       if (!author && !director) return;
-      applyLedgerItems(state.ledger, extractPlannerLedgerItems({
+      const closedLabels = [
+        ...Object.entries(state.marks || {}).filter(([, m]) => m && m.status !== 'open').map(([k, m]) => m.label || k.slice(2)),
+        ...Object.entries(state.auditResolutions || {}).filter(([k, a]) => a && state.marks?.[k]?.status !== 'open').map(([k, a]) => a.label || k.slice(2)),
+        ...ensureArray(state.ledger?.conflictTraces).filter(c => c?.status === 'resolved').map(c => c.label),
+        ...ensureArray(state.ledger?.payoffTracker).filter(p => p?.status === 'paid').map(p => p.label)
+      ].filter(Boolean);
+      const closedMatcher = buildResolvedKeyMatcher(closedLabels);
+      const extracted = extractPlannerLedgerItems({
         storyAuthor: author || {},
         director: director || {},
         turnIndex: state.meta.lastTurnIdx,
         sourceMessageIds: state.ledger.stats.lastSourceMessageIds.slice(-4)
-      }));
+      });
+      if (closedMatcher) {
+        extracted.conflicts = extracted.conflicts.filter(c => !closedMatcher(c.label));
+        extracted.payoffs = extracted.payoffs.filter(p => !closedMatcher(p.label));
+      }
+      applyLedgerItems(state.ledger, extracted);
       applyDecay(state.ledger, state.meta.lastTurnIdx, cfg);
       trimLedger(state.ledger);
+      applyAuditResolutions(state.ledger, state.auditResolutions, state.marks);
       applyMarks(state.ledger, state.marks);
     };
 
@@ -3783,9 +3990,34 @@ details.sa-more[open] summary::before{content:"▾ "}
         ...persistentWorldLines,
         ...recentTurnWorldLines.reverse().slice(-6)
       ], 14);
+      const resolvedByTurn = turns
+        .filter(t => ensureArray(t?.packet?.resolved).length > 0)
+        .map(t => ({ turnIdx: Number(t.turnIdx || 0), matcher: buildResolvedKeyMatcher(t.packet.resolved) }))
+        .filter(x => Boolean(x.matcher));
+      const closedMarkAuditLabels = [
+        ...Object.entries(state?.marks || {}).filter(([, m]) => m && m.status !== 'open').map(([k, m]) => m.label || k.slice(2)),
+        ...Object.entries(state?.auditResolutions || {}).filter(([k, a]) => a && state?.marks?.[k]?.status !== 'open').map(([k, a]) => a.label || k.slice(2))
+      ].filter(Boolean);
+      const closedMarkAuditMatcher = buildResolvedKeyMatcher(closedMarkAuditLabels);
+      const globalClosedLabels = uniqueTexts([
+        ...closedMarkAuditLabels,
+        ...ensureArray(cs?.narrative?.resolvedThreads).map(r => textOf(r?.key || r)),
+        ...ensureArray(state?.ledger?.conflictTraces).filter(c => c?.status === 'resolved').map(c => c.label),
+        ...ensureArray(state?.ledger?.payoffTracker).filter(p => p?.status === 'paid').map(p => p.label)
+      ], 128);
+      const globalClosedMatcher = buildResolvedKeyMatcher(globalClosedLabels);
+      const isTurnHookAlreadyClosed = (hookText, hookTurn) => {
+        if (globalClosedMatcher && globalClosedMatcher(hookText)) return true;
+        return resolvedByTurn.some(r => r.turnIdx >= Number(hookTurn || 0) && r.matcher(hookText));
+      };
       const openThreads = dedupeContained([
-        ...ensureArray(cs?.narrative?.openThreads).map(t => (t?.text && t.text !== t.key ? `${t.key} — ${t.text}` : textOf(t?.key || t))),
-        ...anchoredRecentTurns.flatMap(t => t.packet.P.map(p => (p.text !== p.key ? `${p.key} — ${p.text}` : p.key)))
+        ...ensureArray(cs?.narrative?.openThreads)
+          .map(t => ({ txt: (t?.text && t.text !== t.key ? `${t.key} — ${t.text}` : textOf(t?.key || t)), turnIdx: Number(t?.turnIdx || 0) }))
+          .filter(x => x.txt && !isTurnHookAlreadyClosed(x.txt, x.turnIdx))
+          .map(x => x.txt),
+        ...anchoredRecentTurns.flatMap(t => t.packet.P
+          .map(p => (p.text !== p.key ? `${p.key} — ${p.text}` : p.key))
+          .filter(txt => txt && !isTurnHookAlreadyClosed(txt, t.turnIdx)))
       ], 14);
       const rawGroups = buildGuidanceItems(state.ledger, { ...settings(), minPriorityForPrompt: 0 });
       const cleanPersona = textOf(personaName || state.meta?.personaName || '');
@@ -3864,7 +4096,180 @@ details.sa-more[open] summary::before{content:"▾ "}
         payload.varietyAlert ? `Reaction & Motif Variety Alert (ANTI-ONE-PATTERN): ${payload.varietyAlert}` : ''
       ].filter(Boolean).join('\n\n');
     };
-    const buildAuthorUser = (payload, prev, cfg, retryNote = '') => {
+    const buildLedgerAuditCatalog = (ledger, opts = {}) => {
+      const maxC = Math.max(1, Number(opts.maxConflicts || 16));
+      const maxP = Math.max(1, Number(opts.maxPayoffs || 16));
+      const maxQ = Math.max(1, Number(opts.maxConsequences || 10));
+      const byId = new Map();
+      const lines = [];
+      const openConflicts = ensureArray(ledger?.conflictTraces)
+        .filter(c => c && !['resolved', 'dormant'].includes(c.status))
+        .slice()
+        .sort((a, b) => Number(b.lastTurnIndex || 0) - Number(a.lastTurnIndex || 0) || Number(b.pressure || 0) - Number(a.pressure || 0))
+        .slice(0, maxC);
+      const openPayoffs = ensureArray(ledger?.payoffTracker)
+        .filter(p => p && p.source !== 'director' && ['open', 'seeded', 'ready'].includes(p.status))
+        .slice()
+        .sort((a, b) => Number(b.turnIndex || 0) - Number(a.turnIndex || 0) || Number(b.priority || 0) - Number(a.priority || 0))
+        .slice(0, maxP);
+      const openConsequences = ensureArray(ledger?.consequenceLedger)
+        .filter(q => q && !String(q.source || '').startsWith('director.') && ['pending', 'active'].includes(q.status))
+        .slice()
+        .sort((a, b) => Number(b.turnIndex || 0) - Number(a.turnIndex || 0) || Number(b.priority || 0) - Number(a.priority || 0))
+        .slice(0, maxQ);
+      if (openConflicts.length) {
+        lines.push('Conflicts:');
+        openConflicts.forEach((c, idx) => {
+          const id = `C${idx + 1}`;
+          byId.set(id, { id, kind: 'c', item: c, label: c.label, turnIdx: Number(c.lastTurnIndex || 0) });
+          lines.push(`- ${id} (T${Number(c.lastTurnIndex || 0)} · ${c.status}): ${compactText(c.label, 140)}`);
+        });
+      }
+      if (openPayoffs.length) {
+        lines.push('Payoffs / Promises:');
+        openPayoffs.forEach((p, idx) => {
+          const id = `P${idx + 1}`;
+          byId.set(id, { id, kind: 'p', item: p, label: p.label, turnIdx: Number(p.turnIndex || 0) });
+          lines.push(`- ${id} (T${Number(p.turnIndex || 0)} · ${p.status}): ${compactText(p.label, 140)}`);
+        });
+      }
+      if (openConsequences.length) {
+        lines.push('Consequences:');
+        openConsequences.forEach((q, idx) => {
+          const id = `Q${idx + 1}`;
+          const lbl = textOf(q.decision || q.immediateResult || '');
+          byId.set(id, { id, kind: 'q', item: q, label: lbl, turnIdx: Number(q.turnIndex || 0) });
+          lines.push(`- ${id} (T${Number(q.turnIndex || 0)} · ${q.status}): ${compactText(lbl, 140)}`);
+        });
+      }
+      const text = lines.length
+        ? `[LEDGER AUDIT LIST — verify every item against story history & latest state]\n${lines.join('\n')}`
+        : '';
+      return { byId, openCount: byId.size, text };
+    };
+    const parseAuditEntries = (rawList, expectedKind, catalog) => {
+      const out = [];
+      for (const raw of ensureArray(rawList)) {
+        let rawId = '';
+        let rawLabel = '';
+        let rawReason = '';
+        if (typeof raw === 'string') {
+          const s = textOf(raw);
+          const idMatch = s.match(/^([CPQ]\d+)\b(?:\s*[:：\-–—]\s*(.*))?$/i);
+          if (idMatch) {
+            rawId = idMatch[1].toUpperCase();
+            rawReason = textOf(idMatch[2] || '');
+          } else {
+            rawLabel = s;
+          }
+        } else if (raw && typeof raw === 'object') {
+          rawId = textOf(raw.id || '').toUpperCase();
+          rawLabel = textOf(raw.label || raw.text || raw.decision || '');
+          rawReason = textOf(raw.reason || raw.because || raw.note || '');
+        }
+        const entry = rawId ? catalog?.byId?.get(rawId) : null;
+        if (entry && entry.kind === expectedKind) {
+          out.push({ kind: expectedKind, item: entry.item, label: entry.label, reason: compactText(rawReason, 160) });
+        } else if (rawLabel && rawLabel.length >= 2) {
+          out.push({ kind: expectedKind, item: null, label: compactText(rawLabel, 180), reason: compactText(rawReason, 160) });
+        }
+      }
+      return out;
+    };
+    const extractAuditClosures = (rawResult, catalog) => {
+      const r = rawResult && typeof rawResult === 'object' ? rawResult : {};
+      const cList = parseAuditEntries(r.resolvedConflicts, 'c', catalog);
+      const pList = parseAuditEntries(r.paidPayoffs, 'p', catalog);
+      const qList = parseAuditEntries(r.settledConsequences, 'q', catalog);
+      const closures = [...cList, ...pList, ...qList];
+      const closedLabels = uniqueTexts(closures.map(x => x.label), 48);
+      const obsoleteDemands = uniqueTexts(ensureArray(r.obsoleteDemands).map(x => compactText(typeof x === 'string' ? x : (x?.text || x?.label || ''), 180)), 6);
+      return { closures, closedLabels, obsoleteDemands, auditNote: compactText(r.auditNote || '', 160) };
+    };
+    const applyLedgerAuditResult = (state, rawResult, catalog, turnIdx = 0) => {
+      const extracted = extractAuditClosures(rawResult, catalog);
+      const isMarkedOpen = (kind, item) => state?.marks?.[markKeyOf(kind, item)]?.status === 'open';
+      const resolvedTurn = Math.max(0, Number(turnIdx || state?.meta?.lastTurnIdx || 0));
+      let closedConflicts = 0;
+      let closedPayoffs = 0;
+      let closedConsequences = 0;
+      const closedLabels = [];
+      const closeTarget = (kind, item, reason) => {
+        if (!item || isMarkedOpen(kind, item)) return false;
+        const key = markKeyOf(kind, item);
+        const lbl = kind === 'q' ? textOf(item.decision || item.immediateResult || '') : item.label;
+        const nextStatus = kind === 'c' ? 'resolved' : 'paid';
+        if (item.status === nextStatus) {
+          if (reason && !item.resolvedReason) item.resolvedReason = reason;
+          return false;
+        }
+        item.status = nextStatus;
+        if (kind === 'c' || kind === 'p') item.lastTurnIndex = Math.max(Number(item.lastTurnIndex || 0), resolvedTurn);
+        if (reason) item.resolvedReason = reason;
+        state.auditResolutions[key] = {
+          status: nextStatus,
+          label: compactText(lbl, 160),
+          reason: compactText(reason || '', 160),
+          resolvedAtTurn: resolvedTurn,
+          at: now()
+        };
+        if (lbl) closedLabels.push(lbl);
+        if (kind === 'c') closedConflicts += 1;
+        else if (kind === 'p') closedPayoffs += 1;
+        else closedConsequences += 1;
+        return true;
+      };
+      for (const cl of extracted.closures) {
+        if (cl.item) {
+          closeTarget(cl.kind, cl.item, cl.reason);
+          continue;
+        }
+        const matcher = buildResolvedKeyMatcher([cl.label]);
+        if (!matcher) continue;
+        if (cl.kind === 'c') {
+          state.ledger.conflictTraces.forEach((c) => { if (c.status !== 'resolved' && matcher(c.label)) closeTarget('c', c, cl.reason); });
+        } else if (cl.kind === 'p') {
+          state.ledger.payoffTracker.forEach((p) => { if (p.status !== 'paid' && matcher(p.label)) closeTarget('p', p, cl.reason); });
+        } else {
+          state.ledger.consequenceLedger.forEach((q) => { if (q.status !== 'paid' && matcher(`${q.decision} ${q.immediateResult}`)) closeTarget('q', q, cl.reason); });
+        }
+      }
+      if (closedLabels.length) pruneResolvedFromPlans(state, closedLabels);
+      let obsoleteAdded = 0;
+      if (extracted.obsoleteDemands.length) {
+        const beforeCount = ensureArray(state.meta.obsoleteDemands).length;
+        const keptExisting = ensureArray(state.meta.obsoleteDemands).filter(d => !resolvedTurn || !d?.turnIdx || (resolvedTurn - Number(d.turnIdx)) <= 15);
+        const mergedObs = normalizeObsoleteDemands([
+          ...keptExisting,
+          ...extracted.obsoleteDemands.map(text => ({ text, turnIdx: resolvedTurn, at: now() }))
+        ]);
+        obsoleteAdded = Math.max(0, mergedObs.length - Math.min(beforeCount, keptExisting.length));
+        state.meta.obsoleteDemands = mergedObs;
+      }
+      return {
+        closedConflicts,
+        closedPayoffs,
+        closedConsequences,
+        totalClosed: closedConflicts + closedPayoffs + closedConsequences,
+        closedLabels: uniqueTexts(closedLabels, 48),
+        obsoleteAdded,
+        auditNote: extracted.auditNote
+      };
+    };
+    const filterPlanListByLabels = (plan, labels = []) => {
+      const matcher = buildResolvedKeyMatcher(labels);
+      if (!matcher || !plan || typeof plan !== 'object') return plan;
+      const out = { ...plan };
+      for (const field of ['activeTensions', 'openQuestions', 'payoffCandidates', 'doNotResolveYet', 'nextBeats']) {
+        out[field] = ensureArray(out[field]).filter(item => !matcher(item));
+      }
+      if (out.primaryTension && matcher(out.primaryTension)) {
+        out.primaryTension = out.activeTensions[0] || '';
+      }
+      return out;
+    };
+
+    const buildAuthorUser = (payload, prev, cfg, retryNote = '', auditCatalogText = '') => {
       const shared = buildSharedStoryContext(payload);
       const userLabel = payload.personaName || 'user';
       const targetNpcs = payload.focusCharacters.length ? payload.focusCharacters.join(', ') : '(active scene NPCs)';
@@ -3874,20 +4279,23 @@ details.sa-more[open] summary::before{content:"▾ "}
         `Role Reminder: Plan the next AI turn strictly for Target NPC(s) (${targetNpcs}) responding AFTER USER (${userLabel})'s next input. NEVER analyze or plan ${userLabel}'s inner conflict, obsession, authority, or actions.`,
         payload.varietyAlert ? `Variety Pivot Required: Do NOT repeat confrontation/forceful formula; choose a fresh recommendedBeatType and specify one concrete emotional crack, sharp humor/irony, or unexpected initiative by ${targetNpcs}.` : '',
         prev.nextBeats.length ? `Previous Plan (T${prev.lastPlanTurn}):\n- Arc: ${prev.currentArc}\n- Next Beats: ${prev.nextBeats.join('; ')}` : '',
+        auditCatalogText || '',
         retryNote ? `[ROLE-INVERSION CORRECTION]\n${retryNote}` : '',
         'Execute the LIBRA Story Author stage now and respond ONLY with the Story Author JSON object.'
       ].filter(Boolean).join('\n');
       return { text: `${shared}\n\n${tail}`, cachePrefixEnd: shared.length };
     };
-    const buildDirectorUser = (payload, plan, cfg, retryNote = '') => {
+    const buildDirectorUser = (payload, plan, cfg, retryNote = '', obsoleteDemands = []) => {
       const shared = buildSharedStoryContext(payload);
       const userLabel = payload.personaName || 'user';
       const targetNpcs = (plan?.focusCharacters?.length ? plan.focusCharacters : payload.focusCharacters).join(', ') || '(active scene NPCs)';
+      const obsList = uniqueTexts(obsoleteDemands, 6);
       const tail = [
         '[STAGE: LIBRA Director]',
         `Mode: ${cfg.directorMode || 'strong'}`,
         `Role Reminder: Direct ONLY Target NPC(s) (${targetNpcs}) for the main AI's next turn. Protect ONLY USER (${userLabel}) in forbiddenMoves — NEVER forbid ${targetNpcs}'s emotions, judgment, dialogue, or bodily reactions.`,
         payload.varietyAlert ? `Variety Pivot Required: Avoid confrontation/forceful repetition; encode a concrete Target NPC (${targetNpcs}) emotional crack, tonal pivot, or tactical surprise directly into sceneMandate and dialogueInstructions.` : '',
+        obsList.length ? `Obsolete/Superseded Demands (MUST NOT revive — enforce in forbiddenMoves if relevant): ${obsList.join('; ')}` : '',
         `Story Author Plan:\n${JSON.stringify({
           currentArc: plan.currentArc, narrativeGoal: plan.narrativeGoal, scenePhase: plan.scenePhase,
           primaryTension: plan.primaryTension, nextBeats: plan.nextBeats, guardrails: plan.guardrails,
@@ -3895,6 +4303,15 @@ details.sa-more[open] summary::before{content:"▾ "}
         }, null, 2)}`,
         retryNote ? `[ROLE-INVERSION CORRECTION]\n${retryNote}` : '',
         'Execute the LIBRA Director stage now and respond ONLY with the Director JSON object.'
+      ].filter(Boolean).join('\n');
+      return { text: `${shared}\n\n${tail}`, cachePrefixEnd: shared.length };
+    };
+    const buildAuditUser = (payload, auditCatalogText = '') => {
+      const shared = buildSharedStoryContext(payload);
+      const tail = [
+        '[STAGE: LIBRA Ledger Audit]',
+        auditCatalogText || '',
+        'Audit EVERY item in [LEDGER AUDIT LIST] against the story history and current state above. Close only items backed by clear fulfillment, cancellation/impossibility, or premise supersession, and respond ONLY with the Ledger Audit JSON object.'
       ].filter(Boolean).join('\n');
       return { text: `${shared}\n\n${tail}`, cachePrefixEnd: shared.length };
     };
@@ -3942,6 +4359,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       const snapshot = await sdk.memory.getSnapshot({ scopeId, turnLimit: 24, episodeLimit: 64 }).catch(() => null);
       const personaName = await resolveStoryPersonaName(snapshot);
       const payload = buildPlannerPayload(before, snapshot, personaName);
+      const auditCatalog = buildLedgerAuditCatalog(before.ledger, { maxConflicts: 16, maxPayoffs: 16, maxConsequences: 10 });
       const prevAuthorClean = sanitizePlanForNpcOnly(before.author, personaName, payload.lang, payload.focusCharacters);
       const userLabel = personaName || 'user';
       const targetNpcsLabel = payload.focusCharacters.join(', ') || 'NPC';
@@ -3951,12 +4369,12 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (cfg.authorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            plan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, cfg), 'author', 3200, '스토리 작가 계획');
+            plan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, cfg, '', auditCatalog.text), 'author', 3200, '스토리 작가 계획');
             planSource = 'ai';
             if (!stopped && isPlanRoleInverted(plan, personaName)) {
               try {
                 const retryNote = `이전 응답이 유저(${userLabel})를 주어로 계획해 역할 반전이 발생했습니다. ${userLabel}의 내면·행동·불안을 전부 빼고, 메인 AI가 다음 응답에서 연기할 대상 NPC(${targetNpcsLabel})만을 주어로 narrativeGoal·primaryTension·nextBeats·beatReason을 다시 작성하세요.`;
-                const fixedPlan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, cfg, retryNote), 'author:role-fix', 3200, '스토리 작가 계획 교정');
+                const fixedPlan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, cfg, retryNote, auditCatalog.text), 'author:role-fix', 3200, '스토리 작가 계획 교정');
                 if (fixedPlan && typeof fixedPlan === 'object') plan = fixedPlan;
               } catch (err) {
                 errors.push(String(err?.message || err));
@@ -3973,19 +4391,29 @@ details.sa-more[open] summary::before{content:"▾ "}
         plan = { ...prevAuthorClean };
       }
       if (stopped) return { ok: false, reason: 'stopped' };
-      const planForDirector = sanitizePlanForNpcOnly(plan, personaName, payload.lang, payload.focusCharacters);
+      const auditPreview = planSource === 'ai'
+        ? extractAuditClosures(plan, auditCatalog)
+        : { closures: [], closedLabels: [], obsoleteDemands: [], auditNote: '' };
+      const cleanedPlanForDir = auditPreview.closedLabels.length ? filterPlanListByLabels(plan, auditPreview.closedLabels) : plan;
+      const planForDirector = sanitizePlanForNpcOnly(cleanedPlanForDir, personaName, payload.lang, payload.focusCharacters);
+      const obsoleteForDirector = uniqueTexts([
+        ...ensureArray(auditPreview.obsoleteDemands),
+        ...ensureArray(before.meta?.obsoleteDemands)
+          .filter(d => !payload.turnIdx || !d?.turnIdx || (payload.turnIdx - Number(d.turnIdx)) <= 12)
+          .map(d => d.text)
+      ], 6);
       let directive = null;
       let directiveSource = '';
       if (cfg.directorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            directive = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, cfg), 'director', 2400, '감독 지시');
+            directive = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, cfg, '', obsoleteForDirector), 'director', 2400, '감독 지시');
             directiveSource = 'ai';
             if (!stopped && isDirectiveRoleInverted(directive, personaName, payload.focusCharacters)) {
               try {
                 const dirNpcs = (planForDirector.focusCharacters.length ? planForDirector.focusCharacters : payload.focusCharacters).join(', ') || 'NPC';
                 const retryNote = `이전 감독 지시에서 역할 반전이 감지되었습니다(${userLabel} 중심 지시 또는 ${dirNpcs}의 감정·행동 금지). forbiddenMoves에는 유저(${userLabel}) 보호만 두고, sceneMandate·emphasis·dialogueInstructions·stagingInstructions는 오직 NPC(${dirNpcs})의 연기와 입체적 반응 변화만 지시하도록 다시 작성하세요.`;
-                const fixedDir = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, cfg, retryNote), 'director:role-fix', 2400, '감독 지시 교정');
+                const fixedDir = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, cfg, retryNote, obsoleteForDirector), 'director:role-fix', 2400, '감독 지시 교정');
                 if (fixedDir && typeof fixedDir === 'object') directive = fixedDir;
               } catch (err) {
                 errors.push(String(err?.message || err));
@@ -4004,18 +4432,38 @@ details.sa-more[open] summary::before{content:"▾ "}
       return mutate(scopeId, (state) => {
         if (personaName) state.meta.personaName = personaName;
         prunePollutedLedgerConflicts(state.ledger, personaName);
-        if (plan && !plan.keep) {
+        let auditStats = { totalClosed: 0, closedLabels: [], obsoleteAdded: 0 };
+        if (planSource === 'ai') {
+          auditStats = applyLedgerAuditResult(state, plan, auditCatalog, payload.turnIdx);
+          if (auditCatalog.openCount > 0) {
+            state.meta.lastAuditAt = now();
+            state.meta.lastAuditTurn = Number(payload.turnIdx || state.meta.lastTurnIdx || 0);
+            state.meta.lastAuditSummary = compactText(
+              auditStats.totalClosed > 0
+                ? `T${state.meta.lastAuditTurn} 계획 감사 · ${auditStats.totalClosed}건 정리`
+                : `T${state.meta.lastAuditTurn} 계획 감사 · 미결 ${auditCatalog.openCount}건 유지`,
+              160
+            );
+          }
+        }
+        const allClosedLabels = uniqueTexts([
+          ...auditStats.closedLabels,
+          ...Object.entries(state.marks || {}).filter(([, m]) => m && m.status !== 'open').map(([k, m]) => m.label || k.slice(2)),
+          ...Object.entries(state.auditResolutions || {}).filter(([k, a]) => a && state.marks?.[k]?.status !== 'open').map(([k, a]) => a.label || k.slice(2))
+        ], 64);
+        const effectivePlan = allClosedLabels.length ? filterPlanListByLabels(plan, allClosedLabels) : plan;
+        if (effectivePlan && !effectivePlan.keep) {
           const cleanPlan = sanitizePlanForNpcOnly({
-            ...plan,
-            recentDecisions: [...state.author.recentDecisions, ...ensureArray(plan.recentDecisions)].slice(-8),
-            focusCharacters: ensureArray(plan.focusCharacters).length ? plan.focusCharacters : payload.focusCharacters,
+            ...effectivePlan,
+            recentDecisions: [...state.author.recentDecisions, ...ensureArray(effectivePlan.recentDecisions)].slice(-8),
+            focusCharacters: ensureArray(effectivePlan.focusCharacters).length ? effectivePlan.focusCharacters : payload.focusCharacters,
             planLoc: payload.location || '',
             lastPlanTurn: payload.turnIdx,
             lastUpdated: now(),
             source: planSource
           }, personaName, payload.lang, payload.focusCharacters);
           state.author = normalizeAuthorState(cleanPlan);
-        } else if (plan?.keep) {
+        } else if (effectivePlan?.keep) {
           state.author = normalizeAuthorState(sanitizePlanForNpcOnly({
             ...state.author,
             planLoc: state.author.planLoc || payload.location || '',
@@ -4023,8 +4471,11 @@ details.sa-more[open] summary::before{content:"▾ "}
           }, personaName, payload.lang, payload.focusCharacters));
         }
         if (directive) {
+          const dirMatcher = allClosedLabels.length ? buildResolvedKeyMatcher(allClosedLabels) : null;
           const cleanDir = stripFalseDoorLockFromDirective(sanitizeDirectiveForNpcOnly({
             ...directive,
+            continuityLocks: dirMatcher ? ensureArray(directive.continuityLocks).filter(x => !dirMatcher(x)) : directive.continuityLocks,
+            requiredOutcomes: dirMatcher ? ensureArray(directive.requiredOutcomes).filter(x => !dirMatcher(x)) : directive.requiredOutcomes,
             focusCharacters: ensureArray(directive.focusCharacters).length ? directive.focusCharacters : payload.focusCharacters,
             dirLoc: payload.location || '',
             lastTurn: payload.turnIdx,
@@ -4038,11 +4489,92 @@ details.sa-more[open] summary::before{content:"▾ "}
         prunePollutedLedgerConflicts(state.ledger, personaName);
         state.meta.planCount += 1;
         if (planSource === 'ai') state.meta.aiPlans += 1;
-        state.meta.lastPlanSource = plan?.keep ? 'kept' : planSource;
+        state.meta.lastPlanSource = effectivePlan?.keep ? 'kept' : planSource;
         state.meta.lastPlanAt = now();
         state.meta.lastError = errors.join(' · ');
         state.meta.lang = payload.lang;
-        return { ok: true, scopeId, planSource: state.meta.lastPlanSource, directiveSource, errors };
+        return { ok: true, scopeId, planSource: state.meta.lastPlanSource, directiveSource, auditClosed: auditStats.totalClosed, errors };
+      });
+    };
+
+    const auditLedger = async (scopeId = 'global', opts = {}) => {
+      const cfg = settings();
+      if (stopped || cfg.enabled === false) return { ok: false, reason: 'disabled' };
+      const snapshot = await sdk.memory.getSnapshot({ scopeId, turnLimit: 36, episodeLimit: 64 }).catch(() => null);
+      const personaName = await resolveStoryPersonaName(snapshot);
+      const snapTurns = ensureArray(snapshot?.activeTurns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
+      const resolvedContThreads = ensureArray(snapshot?.continuityState?.narrative?.resolvedThreads).map(r => textOf(r?.key || r)).filter(Boolean);
+      const prep = await mutate(scopeId, (state) => {
+        if (personaName) state.meta.personaName = personaName;
+        let detClosed = 0;
+        for (const t of snapTurns) {
+          if (t.packet.resolved.length) {
+            detClosed += applyResolvedKeys(state.ledger, t.packet.resolved, t.turnIdx);
+            pruneResolvedFromPlans(state, t.packet.resolved);
+          }
+        }
+        if (resolvedContThreads.length) {
+          detClosed += applyResolvedKeys(state.ledger, resolvedContThreads, Number(state.meta.lastTurnIdx || 0));
+          pruneResolvedFromPlans(state, resolvedContThreads);
+        }
+        applyDecay(state.ledger, Math.max(Number(state.meta.lastTurnIdx || 0), Number(snapTurns[snapTurns.length - 1]?.turnIdx || 0)), cfg);
+        applyAuditResolutions(state.ledger, state.auditResolutions, state.marks);
+        applyMarks(state.ledger, state.marks);
+        const closedAuditLabels = Object.entries(state.auditResolutions || {})
+          .filter(([k, a]) => a && state.marks?.[k]?.status !== 'open')
+          .map(([, a]) => a.label)
+          .filter(Boolean);
+        if (closedAuditLabels.length) pruneResolvedFromPlans(state, closedAuditLabels);
+        const auditCatalog = buildLedgerAuditCatalog(state.ledger, { maxConflicts: 32, maxPayoffs: 40, maxConsequences: 24 });
+        const payload = auditCatalog.openCount > 0 ? buildPlannerPayload(state, snapshot, personaName) : null;
+        return { detClosed, auditCatalog, payload, turnIdx: Number(payload?.turnIdx || state.meta.lastTurnIdx || 0) };
+      });
+
+      let aiResult = null;
+      let source = 'deterministic';
+      let auditError = '';
+      if (cfg.useAI !== false && opts?.deterministicOnly !== true && prep.auditCatalog.openCount > 0 && prep.payload) {
+        try {
+          aiResult = await callJson(STORY_PIPELINE_SYSTEM, buildAuditUser(prep.payload, prep.auditCatalog.text), 'ledger-audit', 2400, '원장 미결·회수 정밀 감사');
+          source = 'ai';
+        } catch (err) {
+          auditError = String(err?.message || err);
+        }
+      }
+
+      return mutate(scopeId, (state) => {
+        const applied = aiResult
+          ? applyLedgerAuditResult(state, aiResult, prep.auditCatalog, prep.turnIdx)
+          : { closedConflicts: 0, closedPayoffs: 0, closedConsequences: 0, totalClosed: 0, closedLabels: [], obsoleteAdded: 0, auditNote: '' };
+        applyAuditResolutions(state.ledger, state.auditResolutions, state.marks);
+        applyMarks(state.ledger, state.marks);
+        const totalClosed = prep.detClosed + applied.totalClosed;
+        const stillOpenCount = ensureArray(aiResult?.stillOpen).length || Math.max(0, prep.auditCatalog.openCount - applied.totalClosed);
+        const summary = compactText(
+          totalClosed > 0
+            ? `T${prep.turnIdx} 정밀 감사 · ${totalClosed}건 해소·회수 처리 (남은 미결 ${stillOpenCount}건)`
+            : `T${prep.turnIdx} 정밀 감사 · 점검 ${prep.auditCatalog.openCount}건 모두 유효 미결`,
+          160
+        );
+        state.meta.lastAuditAt = now();
+        state.meta.lastAuditTurn = prep.turnIdx;
+        state.meta.lastAuditSummary = summary;
+        if (auditError) state.meta.lastError = auditError;
+        return {
+          ok: true,
+          scopeId,
+          source,
+          checked: prep.auditCatalog.openCount,
+          detClosed: prep.detClosed,
+          closedConflicts: applied.closedConflicts,
+          closedPayoffs: applied.closedPayoffs,
+          closedConsequences: applied.closedConsequences,
+          totalClosed,
+          stillOpenCount,
+          obsoleteAdded: applied.obsoleteAdded,
+          summary,
+          ...(auditError ? { error: auditError } : {})
+        };
       });
     };
 
@@ -4123,6 +4655,31 @@ details.sa-more[open] summary::before{content:"▾ "}
       return { ok: Object.values(checks).every(Boolean), id: PLUGIN_ID, version: PLUGIN_VERSION, transport: sdk.transport === 'link' ? 'link' : 'local', checks, llm };
     };
 
+    const applyManualMarkToState = (st, key, status, label = '') => {
+      const cleanLabel = compactText(label || st.marks[key]?.label || st.auditResolutions?.[key]?.label || '', 160);
+      if (status) {
+        st.marks[key] = { status: String(status), label: cleanLabel, at: now() };
+      } else {
+        delete st.marks[key];
+      }
+      st.marks = normalizeMarks(st.marks);
+      if (status === 'open') {
+        delete st.auditResolutions[key];
+        const prefix = key[0];
+        const matcher = cleanLabel ? buildResolvedKeyMatcher([cleanLabel]) : null;
+        if (matcher) {
+          Object.keys(st.auditResolutions || {}).forEach((ak) => {
+            if (ak[0] === prefix && st.auditResolutions[ak]?.label && matcher(st.auditResolutions[ak].label)) {
+              delete st.auditResolutions[ak];
+            }
+          });
+        }
+      } else if (status === 'resolved' || status === 'paid' || status === 'hidden') {
+        if (cleanLabel) pruneResolvedFromPlans(st, [cleanLabel]);
+      }
+      applyAuditResolutions(st.ledger, st.auditResolutions, st.marks);
+      applyMarks(st.ledger, st.marks);
+    };
     const api = Object.freeze({
       id: PLUGIN_ID,
       version: PLUGIN_VERSION,
@@ -4133,13 +4690,11 @@ details.sa-more[open] summary::before{content:"▾ "}
         const k = { conflict: 'c', payoff: 'p', consequence: 'q' }[kind];
         if (!k || !normalizeKey(label)) return { ok: false };
         const key = `${k}:${normalizeKey(label)}`;
-        if (status) st.marks[key] = { status: String(status), label: compactText(label, 160), at: now() };
-        else delete st.marks[key];
-        st.marks = normalizeMarks(st.marks);
-        applyMarks(st.ledger, st.marks);
+        applyManualMarkToState(st, key, status, label);
         return { ok: true, key };
       }),
-      rebuild: (scopeId = 'global') => rebuild(scopeId),
+      rebuild: (scopeId = 'global', opts = {}) => rebuild(scopeId, opts),
+      auditLedger: (scopeId = 'global', opts = {}) => auditLedger(scopeId, opts),
       clearScope: (scopeId = 'global') => clearScope(scopeId),
       whenIdle: (timeoutMs) => planQueue.whenIdle(timeoutMs),
       sanitizePlanForNpcOnly,
@@ -4201,7 +4756,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       const has = Boolean(A.lastUpdated);
       const beat = SA_BEATS[A.recommendedBeatType] || A.recommendedBeatType;
       return `<section class="ext-app-card">
-        <div class="sa-h">✍️ 작가 <small>다음에 일어날 일</small><span class="sa-act">${sourceChip(A.source, A.lastPlanTurn)}<button type="button" class="ext-app-btn" data-ext-action="replan" title="작가와 감독을 지금 다시 돌립니다">✍️ 다시 계획</button></span></div>
+        <div class="sa-h">✍️ 작가 <small>다음에 일어날 일</small><span class="sa-act">${sourceChip(A.source, A.lastPlanTurn)}<button type="button" class="ext-app-btn" data-ext-action="audit-ledger" title="현재 원장의 미결 갈등·떡밥·인과를 전체 이야기와 대조해 정밀 감사합니다">🔍 미결·회수 감사</button><button type="button" class="ext-app-btn" data-ext-action="replan" title="작가와 감독을 지금 다시 돌립니다">✍️ 다시 계획</button></span></div>
         ${cfg.authorEnabled === false ? '<div class="sa-muted" style="margin-bottom:8px">스토리 작가가 꺼져 있습니다 (설정).</div>' : ''}
         <div class="sa-lead${A.narrativeGoal ? '' : ' is-empty'}">${escHtml(A.narrativeGoal || (has ? '서사 목표가 비어 있습니다.' : '아직 계획이 없습니다. 턴이 쌓이면 자동으로 세우고, ✍️ 다시 계획으로 바로 세울 수도 있습니다.'))}</div>
         ${A.nextBeats.length ? `<div class="sa-sub">다음 비트${beat ? ` <span class="sa-chip">추천: ${escHtml(beat)}</span>` : ''}</div><ol class="sa-beats">${A.nextBeats.slice(0, 4).map(b => `<li>${escHtml(b)}</li>`).join('')}</ol>` : ''}
@@ -4253,7 +4808,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         ${open.length ? open.slice(0, 6).map(item).join('') : '<div class="sa-empty">지금 미결인 갈등이 없습니다.</div>'}
         ${open.length > 6 ? `<details class="sa-more"><summary>미결 ${open.length - 6}건 더</summary>${open.slice(6).map(item).join('')}</details>` : ''}
         ${loose.length ? `<details class="sa-more"><summary>갈등에 묶이지 않은 인과 ${loose.length}</summary>${loose.slice(0, 6).map(q => `<div class="sa-pay"><span class="sa-item-label">${escHtml(q.decision)}${q.immediateResult && q.immediateResult !== q.decision ? ` → ${escHtml(q.immediateResult)}` : ''}</span><span class="sa-age">T${q.turnIndex}</span>${markBtn('q', q, 'paid', '✓', '정산됨으로 표시', 'is-ok')}${markBtn('q', q, 'hidden', '✕', '원장에서 빼기')}</div>`).join('')}</details>` : ''}
-        ${closed.length ? `<details class="sa-more"><summary>해결 · 휴면 ${closed.length}</summary>${closed.slice(0, 8).map(c => `<div class="sa-pay"><span>${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}</span><span class="sa-state" style="--tone:${(SA_CONFLICT_STATUS[c.status] || [])[1] || '#64748b'}">${(SA_CONFLICT_STATUS[c.status] || [c.status])[0]}</span>${markBtn('c', c, 'open', '↺', '다시 미결로')}</div>`).join('')}</details>` : ''}
+        ${closed.length ? `<details class="sa-more"><summary>해결 · 휴면 ${closed.length}</summary>${closed.slice(0, 8).map(c => `<div class="sa-pay"><span>${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}${c.resolvedReason ? ` <small class="sa-muted">(${escHtml(c.resolvedReason)})</small>` : ''}</span><span class="sa-state" style="--tone:${(SA_CONFLICT_STATUS[c.status] || [])[1] || '#64748b'}">${(SA_CONFLICT_STATUS[c.status] || [c.status])[0]}</span>${markBtn('c', c, 'open', '↺', '다시 미결로')}</div>`).join('')}</details>` : ''}
       </section>`;
     };
     const payoffsHtml = (L) => {
@@ -4269,7 +4824,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       return `<section class="ext-app-card">
         <div class="sa-h">🎯 떡밥 <small>무엇을 풀어야 하나</small><span class="sa-act"><span class="sa-chip">열림 ${open.length}</span></span></div>
         ${body || '<div class="sa-empty">열린 떡밥이 없습니다.</div>'}
-        ${paid.length ? `<details class="sa-more"><summary>회수됨 · 휴면 ${paid.length}</summary>${paid.slice(0, 8).map(p => `<div class="sa-pay"><span class="sa-item-label">${escHtml(p.label)}</span><span class="sa-age">${SA_PAYOFF_STATUS[p.status] || p.status}</span>${markBtn('p', p, 'open', '↺', '다시 열기')}</div>`).join('')}</details>` : ''}
+        ${paid.length ? `<details class="sa-more"><summary>회수됨 · 휴면 ${paid.length}</summary>${paid.slice(0, 8).map(p => `<div class="sa-pay"><span class="sa-item-label">${escHtml(p.label)}${p.resolvedReason ? ` <small class="sa-muted">(${escHtml(p.resolvedReason)})</small>` : ''}</span><span class="sa-age">${SA_PAYOFF_STATUS[p.status] || p.status}</span>${markBtn('p', p, 'open', '↺', '다시 열기')}</div>`).join('')}</details>` : ''}
       </section>`;
     };
 
@@ -4303,11 +4858,13 @@ details.sa-more[open] summary::before{content:"▾ "}
         <div class="ext-app-card"><div class="sa-h">🛠 동작<span class="sa-act"><button type="button" class="ext-app-btn" data-ext-action="sa-view" data-view="main">← 보드로 돌아가기</button></span></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="replan">✍️ 지금 계획</button>
+            <button type="button" class="ext-app-btn" data-ext-action="audit-ledger">🔍 미결·회수 감사</button>
             <button type="button" class="ext-app-btn" data-ext-action="rebuild">🔄 장기기억으로 원장 재구축</button>
             <button type="button" class="ext-app-btn" data-ext-action="self-check">🔍 자가 진단</button>
             ${confirm}
           </div>
           <div class="sa-muted" style="margin-top:8px">채팅 ${escHtml(scopeId)} · 마지막 턴 T${st.meta.lastTurnIdx} · 계획 ${st.meta.planCount}회 (AI ${st.meta.aiPlans}) · 이야기 언어 ${escHtml(STORY_LANGS[st.meta.lang] || '—')}${st.meta.legacyImported ? ' · v3 원장 가져옴' : ''}</div>
+          ${st.meta.lastAuditSummary ? `<div class="sa-muted" style="margin-top:4px">최근 감사: ${escHtml(st.meta.lastAuditSummary)}</div>` : ''}
           <div class="sa-muted" style="margin-top:4px">재구축은 장기기억의 턴으로 원장을 다시 만듭니다. 직접 표시한 해결·회수·뺌은 그대로 남습니다.</div>
           ${st.meta.lastError ? `<div class="sa-muted" style="margin-top:4px;color:#fca5a5">최근 오류: ${escHtml(st.meta.lastError)}</div>` : ''}
           ${sc ? `<div class="sa-row">${[sc.ok ? '✅ 정상' : '⚠️ 이상', ...Object.entries(sc.checks || {}).map(([k, v]) => `${v ? '✓' : '✕'} ${k}`)].map(x => `<span class="sa-tag">${escHtml(x)}</span>`).join('')}</div>` : ''}
@@ -4370,9 +4927,7 @@ details.sa-more[open] summary::before{content:"▾ "}
             const status = action === 'sa-unmark' ? '' : String(payload.status || '');
             if (status && !['resolved', 'paid', 'hidden', 'open'].includes(status)) return { ok: false, refresh: false };
             await mutate(scopeId, (st) => {
-              if (status) st.marks[key] = { status, label: compactText(payload.label || st.marks[key]?.label || '', 160), at: now() };
-              else delete st.marks[key];
-              applyMarks(st.ledger, st.marks);
+              applyManualMarkToState(st, key, status, payload.label || '');
             });
             // Clearing a mark only restores what the next rebuild derives; rebuild so it shows now.
             if (!status) await rebuild(scopeId);
@@ -4388,6 +4943,10 @@ details.sa-more[open] summary::before{content:"▾ "}
           case 'replan': {
             const res = await runPlanner(scopeId, { force: true });
             return { ok: res?.ok !== false, toast: res?.ok === false ? `계획 건너뜀: ${res?.reason || ''}` : `✍️ 계획 갱신 (${res?.planSource === 'ai' ? 'AI' : (res?.planSource || '-')})${res?.errors?.length ? ' · 일부 실패' : ''}` };
+          }
+          case 'audit-ledger': {
+            const res = await auditLedger(scopeId);
+            return { ok: res?.ok !== false, toast: res?.summary || `🔍 미결·회수 감사 완료 (${Number(res?.totalClosed || 0)}건 정리)` };
           }
           case 'rebuild': {
             const res = await rebuild(scopeId);
@@ -4428,21 +4987,50 @@ details.sa-more[open] summary::before{content:"▾ "}
           ? turnContext.storyLang
           : (['ko', 'ja', 'en'].includes(st.meta?.lang) ? st.meta.lang : 'ko');
         const personaName = textOf(turnContext?.scope?.personaName || turnContext?.personaName || st.meta?.personaName || '') || (await resolveStoryPersonaName(null, turnContext));
-        const safeAuthor = sanitizePlanForNpcOnly(st.author, personaName, storyLang);
+        const closedAuditMarkLabels = uniqueTexts([
+          ...Object.entries(st.marks || {}).filter(([, m]) => m && m.status !== 'open').map(([k, m]) => m.label || k.slice(2)),
+          ...Object.entries(st.auditResolutions || {}).filter(([k, a]) => a && st.marks?.[k]?.status !== 'open').map(([k, a]) => a.label || k.slice(2))
+        ], 64);
+        const safeAuthorRaw = sanitizePlanForNpcOnly(st.author, personaName, storyLang);
+        const safeAuthor = closedAuditMarkLabels.length ? filterPlanListByLabels(safeAuthorRaw, closedAuditMarkLabels) : safeAuthorRaw;
         const userWantsExit = USER_EXIT_OR_OPEN_RE.test(String(turnContext?.userText || ''));
         const safeDirRaw = sanitizeDirectiveForNpcOnly(st.director, personaName, storyLang);
-        const safeDirector = (st.meta?.doorLockActive === false || userWantsExit)
-          ? stripFalseDoorLockFromDirective(safeDirRaw, false)
+        const closedMatcher = closedAuditMarkLabels.length ? buildResolvedKeyMatcher(closedAuditMarkLabels) : null;
+        const safeDirPruned = closedMatcher
+          ? {
+            ...safeDirRaw,
+            continuityLocks: ensureArray(safeDirRaw.continuityLocks).filter(x => !closedMatcher(x)),
+            requiredOutcomes: ensureArray(safeDirRaw.requiredOutcomes).filter(x => !closedMatcher(x))
+          }
           : safeDirRaw;
+        const curTurn = Math.max(Number(turnContext?.turn || 0), Number(turnContext?.continuityState?.latestTurn || 0));
+        const recentObsolete = ensureArray(st.meta?.obsoleteDemands)
+          .filter(d => d?.text && (!curTurn || !d?.turnIdx || (curTurn - Number(d.turnIdx)) <= 12))
+          .slice(-2);
+        const safeDirectorBase = (st.meta?.doorLockActive === false || userWantsExit)
+          ? stripFalseDoorLockFromDirective(safeDirPruned, false)
+          : safeDirPruned;
+        const safeDirector = (turnContext?.directiveCompiler !== true && recentObsolete.length)
+          ? {
+            ...safeDirectorBase,
+            forbiddenMoves: uniqueTexts([
+              ...ensureArray(safeDirectorBase.forbiddenMoves),
+              ...recentObsolete.map(d => (storyLang === 'ja'
+                ? `既に解消・前提消滅した要求（「${d.text}」）を蒸し返さないこと。`
+                : (storyLang === 'en'
+                  ? `Do not revive already-closed/superseded demand ("${d.text}").`
+                  : `이미 해소·전제 소멸된 과거 요구("${d.text}")를 다시 꺼내거나 요구하지 말 것.`)))
+            ], 6)
+          }
+          : safeDirectorBase;
         const out = [];
         const totalBudget = Number(turnContext?.budgetChars || 0);
         const planActive = cfg.authorEnabled !== false && Boolean(safeAuthor.lastUpdated);
-        const dirActive = cfg.directorEnabled !== false && Boolean(safeDirector.lastUpdated);
+        const dirActive = cfg.directorEnabled !== false && (Boolean(safeDirector.lastUpdated) || (turnContext?.directiveCompiler !== true && recentObsolete.length > 0));
         const planBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (dirActive ? 0.44 : 0.72))) : 0;
         let usedByPlanAndDir = 0;
         const planTurn = Number(st.author?.lastPlanTurn || st.meta?.lastTurnIdx || 0);
         const dirTurn = Number(st.director?.lastTurn || st.meta?.lastTurnIdx || 0);
-        const curTurn = Math.max(Number(turnContext?.turn || 0), Number(turnContext?.continuityState?.latestTurn || 0));
         const activeSceneLocMatch = /\[ACTIVE SCENE\]\s*\r?\n\[T\d+[^@\r\n]*@\s*([^\]\r\n]+)\]/i.exec(String(turnContext?.memory?.dynamicBlock || ''));
         const activeSceneTimeMatch = /\[ACTIVE SCENE\]\s*\r?\n\[T\d+\s*·\s*(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}|\d{1,2}:\d{2})\s*@/i.exec(String(turnContext?.memory?.dynamicBlock || ''));
         const curLoc = textOf(turnContext?.lastSceneHead?.loc || turnContext?.continuityState?.narrative?.sceneLoc || activeSceneLocMatch?.[1] || turnContext?.location || '');
@@ -4490,6 +5078,24 @@ details.sa-more[open] summary::before{content:"▾ "}
           const dirTimeTextStale = isTimeTextStale(dirTexts, curTime);
           const isDirSeverelyLagged = Boolean(dirLocChanged || dirTextLocStale || dirTimeTextStale || (isDirLagged && (curTurn - dirTurn) >= 2));
 
+          if (recentObsolete.length) {
+            recentObsolete.forEach((d, idx) => {
+              const obsText = storyLang === 'ja'
+                ? `既に解消・前提消滅した過去要求の禁止: 「${d.text}」— 再要求・蒸し返し禁止。`
+                : (storyLang === 'en'
+                  ? `Forbidden obsolete demand: "${d.text}" is already resolved or superseded — never revive or re-demand it.`
+                  : `이미 해소·전제 소멸된 과거 요구 금지: "${d.text}" — 다시 요구하거나 되살리지 말 것.`);
+              directives.push(makeDirective({
+                kind: 'hard',
+                priority: 86,
+                bypassCooldown: true,
+                conflictGroup: `sa:obsolete:${idx}`,
+                directiveKey: `sa:obsolete:${idx}`,
+                text: obsText,
+                source: PLUGIN_ID,
+              }));
+            });
+          }
           if (dirActive) {
             if (!isDirLagged && !isDirSeverelyLagged) {
               ensureArray(safeDirector.continuityLocks).slice(0, 2).forEach((lock, idx) => {

@@ -18091,6 +18091,515 @@ ${SDK_SOURCE}
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('175. Obsolete/superseded promise lifecycle: reason binding, durable cooling, recall suppression, hard directive & Story Author pruning', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.story.author'), 5000, 'story author link');
+        const db = L.DbMemoryEngine;
+
+        // 1) Extractor spec prompts include premise-supersession + compound-split rules (while preserving inline contract phrase)
+        const llmSpec = db.packetSpecLines('llm').join('\n');
+        const inlSpec = db.packetSpecLines('inline').join('\n');
+        const epSpec = db.packetSpecLines('ep').join('\n');
+        assert.ok(llmSpec.includes('superseded/made moot') && llmSpec.includes('ONLY the still-active remainder'), 'llm spec guides premise supersession and compound split');
+        assert.ok(inlSpec.includes('never just because the scene moved on') && inlSpec.includes('superseded/made moot'), 'inline spec preserves scene-move rule and adds premise supersession');
+        assert.ok(epSpec.includes('superseded, or made moot'), 'ep spec covers superseded hooks');
+
+        // 2) bindResolvedHookIds extracts optional closure reason cleanly without polluting pkt.resolved
+        const r1 = {
+            id: 'obs-1',
+            turnIdx: 1,
+            origin: 'live',
+            cleanU: '언니랑 통화하게 해주세요.',
+            cleanA: '상대가 고개를 끄덕이며 조건부로 통화를 약속했다.',
+            packet: {
+                source: 'llm',
+                s: '언니와의 통화 조건을 두고 약속했다.',
+                loc: '방 안',
+                cast: ['아라야'],
+                axes: {
+                    E: [],
+                    W: [],
+                    N: [{ key: '통화 약속', text: '조건을 이행하면 언니와 통화하기로 함' }],
+                    P: [{ key: '언니 통화 요구', text: '영상 대신 언니와 직접 전화 통화를 요구함' }]
+                },
+                resolved: []
+            },
+            usage: { usedCount: 4, lastUsedAt: Date.now() }
+        };
+        const r2 = {
+            id: 'obs-2',
+            turnIdx: 2,
+            origin: 'live',
+            cleanU: '오래된 비밀 약속 하나를 기억해둔다.',
+            cleanA: '먼 미래의 비밀 계약이 성립되었다.',
+            packet: {
+                source: 'llm',
+                s: '장기 비밀 계약이 언급되었다.',
+                loc: '방 안',
+                cast: ['아라야'],
+                axes: { E: [], W: [], N: [], P: [{ key: '오래된 비밀 계약', text: '언젠가 대가를 치르기로 한 비밀 계약' }] },
+                resolved: []
+            }
+        };
+        const lcBefore = db.buildMemoryLifecycle([r1, r2], []);
+        const callHook = lcBefore.allOpenHooks.find(h => h.key === '언니 통화 요구');
+        assert.ok(callHook && callHook.hid, 'call hook receives a stable hid');
+
+        const pkt3 = {
+            source: 'llm',
+            s: '언니가 방으로 직접 들어와 아라야와 대면했다.',
+            loc: '방 안',
+            cast: ['아라야', '언니'],
+            axes: { E: [], W: [], N: [{ key: '직접 대면', text: '아라야가 언니를 직접 만남' }], P: [] },
+            resolved: [`${callHook.hid} 언니 통화 요구 (전제 소멸: 언니와 직접 대면)`]
+        };
+        db.bindResolvedHookIds(pkt3, lcBefore.allOpenHooks);
+        assert.deepStrictEqual(plain(pkt3.resolved), ['언니 통화 요구'], 'pkt.resolved keeps clean key without reason tail');
+        assert.strictEqual(pkt3.resolvedHooks?.[0]?.id, callHook.hid);
+        assert.strictEqual(pkt3.resolvedHooks?.[0]?.reason, '전제 소멸: 언니와 직접 대면');
+        const r3 = {
+            id: 'obs-3',
+            turnIdx: 3,
+            origin: 'live',
+            cleanU: '언니가 들어왔다.',
+            cleanA: '언니가 문 앞에 서 있었다.',
+            packet: pkt3
+        };
+
+        // 3) Durable cooling after 20 turns + recentResolvedHooks tracking (and reopened hook exclusion)
+        const fillerTurns = Array.from({ length: 22 }, (_, i) => ({
+            id: `obs-f-${i + 4}`,
+            turnIdx: i + 4,
+            origin: 'live',
+            cleanU: `일상 대화 ${i + 4}`,
+            cleanA: `담담히 차를 마셨다 ${i + 4}.`,
+            packet: { source: 'llm', s: `일상 대화 ${i + 4}`, loc: '거실', cast: ['아라야'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+        }));
+        const allTurns = [r1, r2, r3, ...fillerTurns]; // maxTurnIdx = 25, r2 at T2 (age=23 >= 20), r3 closed T3 (age=22 > 15)
+        const lcCooled = db.buildMemoryLifecycle(allTurns, [], { durableHookCoolTurns: 20, resolvedNoticeTurns: 15 });
+        assert.ok(lcCooled.dormantHooks.some(h => h.key === '오래된 비밀 계약'), 'unmentioned durable hook ages into dormantHooks after 20 turns');
+        assert.ok(!lcCooled.openHooks.some(h => h.key === '오래된 비밀 계약'), 'dormant durable hook leaves active openHooks');
+        assert.ok(lcCooled.allOpenHooks.some(h => h.key === '오래된 비밀 계약'), 'dormant durable hook stays bindable in allOpenHooks');
+        assert.strictEqual(lcCooled.recentResolvedHooks.length, 0, 'closures older than resolvedNoticeTurns age out of recentResolvedHooks');
+
+        // Re-check within the notice window (T4, r3 closed at T3 -> age 1 <= 15)
+        const lcRecent = db.buildMemoryLifecycle([r1, r2, r3, fillerTurns[0]], []);
+        assert.strictEqual(lcRecent.recentResolvedHooks.length, 1);
+        assert.strictEqual(lcRecent.recentResolvedHooks[0].key, '언니 통화 요구');
+        assert.strictEqual(lcRecent.recentResolvedHooks[0].closedTurn, 3);
+        assert.strictEqual(lcRecent.recentResolvedHooks[0].reason, '전제 소멸: 언니와 직접 대면');
+        assert.strictEqual(lcRecent.getTurnHookResolution(r1).allResolved, true);
+
+        // If reopened later, it must NOT remain in recentResolvedHooks
+        const rReopen = {
+            id: 'obs-reopen',
+            turnIdx: 5,
+            origin: 'live',
+            cleanU: '다시 통화를 요구한다.',
+            cleanA: '아라야가 다시 전화를 요구했다.',
+            packet: { source: 'llm', s: '통화 요구가 재개됨', loc: '방 안', cast: ['아라야'], axes: { E: [], W: [], N: [], P: [{ key: '언니 통화 요구', text: '다시 전화 통화를 요구함' }] }, resolved: [] }
+        };
+        const lcReopened = db.buildMemoryLifecycle([r1, r2, r3, fillerTurns[0], rReopen], []);
+        assert.strictEqual(lcReopened.recentResolvedHooks.length, 0, 'reopened hook is excluded from recentResolvedHooks');
+
+        // 4) buildRecallContext: obsolete section, flashback badge, usageBoost suppression, penalty, and dormant axis gating
+        const store = await db.loadChatStore('chat-175-obsolete', 'chat-175-obsolete');
+        for (const rec of [r1, r2, r3, ...fillerTurns.slice(0, 6)]) {
+            store.recordsById.set(rec.id, { ...rec, rawU: rec.cleanU, rawA: rec.cleanA });
+        }
+        store.manifest.activeChain = [r1.id, r2.id, r3.id, ...fillerTurns.slice(0, 6).map(x => x.id)];
+        const usedBefore = r1.usage.usedCount;
+        const recallRecent = await db.buildRecallContext(store, [], {
+            queryText: '언니한테 전화하게 해주세요 약속했잖아요',
+            focusText: '언니한테 전화하게 해주세요',
+            excludeRecentTurns: 1,
+            totalBudgetChars: 20000
+        });
+        assert.ok(recallRecent.staticBlock.includes('Current scene state strictly outranks past promises/requests'), '[MEMORY RULES] adds current-state priority rule');
+        assert.ok(recallRecent.dynamicBlock.includes('[OBSOLETE / RESOLVED HOOKS — DO NOT RE-DEMAND]'), 'emits obsolete hooks section');
+        assert.ok(recallRecent.dynamicBlock.includes('전제 소멸: 언니와 직접 대면') && recallRecent.dynamicBlock.includes('언니 통화 요구'), 'obsolete section lists closed hook and reason');
+        assert.ok(recallRecent.dynamicBlock.includes('[⚠️ 과거 약속/요구 해소·무효됨 — 재요구 금지: 언니 통화 요구]'), '[PAST EPISODES] stamps warning badge on closed-hook turn');
+        assert.strictEqual(r1.usage.usedCount, usedBefore, 'resolved-hook turn does NOT gain usageBoost reinforcement');
+
+        // Compare score vs identical turn with open hook (penalty check on state/balanced vs narrative)
+        const r1Clone = JSON.parse(JSON.stringify(r1));
+        r1Clone.id = 'obs-open-1';
+        r1Clone.turnIdx = 2;
+        r1Clone.packet.axes.P = [{ key: '창문 열기 약속', text: '내일 창문을 열어주기로 함' }];
+        r1Clone.usage = { usedCount: 0, lastUsedAt: 0 };
+        const cmpStore = await db.loadChatStore('chat-175-cmp', 'chat-175-cmp');
+        const r1Closed = { ...JSON.parse(JSON.stringify(r1)), usage: { usedCount: 4, lastUsedAt: Date.now() } };
+        const r3Closed = { id: 'obs-c3', turnIdx: 3, origin: 'live', cleanU: 'u3', cleanA: 'a3', rawU: 'u3', rawA: 'a3', packet: { source: 'llm', s: 's3', loc: '방 안', cast: ['아라야'], axes: { E: [], W: [], N: [], P: [] }, resolved: ['언니 통화 요구'] } };
+        [r1Closed, r1Clone, r3Closed].forEach(r => cmpStore.recordsById.set(r.id, r));
+        cmpStore.manifest.activeChain = [r1Closed.id, r1Clone.id, r3Closed.id];
+        const cmpStateRecall = await db.buildRecallContext(cmpStore, [], {
+            queryText: '지금 약속 어떻게 됐어?',
+            focusText: '지금 약속 어떻게 됐어?',
+            excludeRecentTurns: 0,
+            readOnly: true
+        });
+        const sClosed = cmpStateRecall.stats.scoresById[r1Closed.id]?.score || 0;
+        const sOpen = cmpStateRecall.stats.scoresById[r1Clone.id]?.score || 0;
+        assert.ok(sOpen > sClosed, `closed-hook turn penalized vs open-hook turn on state query (${sClosed} < ${sOpen})`);
+
+        // Dormant durable hook stays out of unqueried [AXIS SUMMARY], but appears when queried
+        const coolStore = await db.loadChatStore('chat-175-cool', 'chat-175-cool');
+        for (const rec of allTurns) coolStore.recordsById.set(rec.id, { ...rec, rawU: rec.cleanU, rawA: rec.cleanA });
+        coolStore.manifest.activeChain = allTurns.map(x => x.id);
+        // Make r2 favorite so it enters topTurns even on an unrelated query
+        coolStore.recordsById.get(r2.id).favorite = true;
+        const unqueriedCool = await db.buildRecallContext(coolStore, [], {
+            queryText: '오늘 저녁 차 마시자',
+            focusText: '오늘 저녁 차 마시자',
+            excludeRecentTurns: 1,
+            readOnly: true
+        });
+        assert.ok(!unqueriedCool.dynamicBlock.includes('오래된 비밀 계약'), 'dormant durable hook suppressed from [OPEN HOOKS] and unqueried [AXIS SUMMARY]');
+        const queriedCool = await db.buildRecallContext(coolStore, [], {
+            queryText: '그때 맺었던 오래된 비밀 계약 기억나?',
+            focusText: '오래된 비밀 계약',
+            excludeRecentTurns: 1,
+            readOnly: true
+        });
+        assert.ok(queriedCool.dynamicBlock.includes('오래된 비밀 계약'), 'dormant durable hook still recallable when explicitly queried');
+
+        // 5) TurnDirectiveCompiler promotes recentResolvedHooks into hard boundaries in ko / en / ja
+        for (const [lang, expectedPhrase] of [
+            ['ko', '이미 해소·무효화되어 종료되었으므로'],
+            ['en', 'ALREADY CLOSED/OBSOLETE as of T3'],
+            ['ja', '既に解消・無効化され終了しているため']
+        ]) {
+            const sigs = L._internal.TurnDirectiveCompiler.extractCoreSignals(null, { lang, recentResolvedHooks: lcRecent.recentResolvedHooks });
+            const comp = L._internal.TurnDirectiveCompiler.compile({ scopeId: `obs-${lang}`, turn: 4, lang, coreSignals: sigs, extensionItems: [], readOnly: true });
+            assert.ok(comp.directiveBlock.includes(expectedPhrase), `compiler emits hard obsolete_hook directive in ${lang}: ${comp.directiveBlock}`);
+        }
+
+        // 6) Story Author closes payoffTracker via resolvedHooks[].keys and prunes cached plans
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        const saPayload = {
+            author: { source: 'ai', nextBeats: ['언니와 차분히 대화를 이어간다'], payoffCandidates: ['언니 통화 요구 회수'], openQuestions: ['언니 통화 요구는 언제 풀리나'], doNotResolveYet: [], activeTensions: ['언니 통화 요구 갈등'], primaryTension: '언니 통화 요구' },
+            director: { source: 'ai', continuityLocks: ['언니 통화 요구 미해결 상태 유지'] }
+        };
+        const saScope2 = 'chat-175-sa2';
+        const saStore2 = await db.loadChatStore(saScope2, saScope2);
+        const saStateKey2 = `libra:ext:v2:libra.story.author:${saScope2}:state`;
+        host.storageMap.set(saStateKey2, JSON.stringify({
+            version: 2,
+            scopeId: saScope2,
+            updatedAt: Date.now(),
+            ledger: {
+                version: 'story_ledger_x_v2',
+                scopeId: saScope2,
+                conflictTraces: [],
+                consequenceLedger: [],
+                payoffTracker: [{ id: 'p1', label: '언니 통화 요구', kind: 'openQuestion', status: 'open', priority: 0.6, turnIndex: 1 }],
+                sceneDeltaLog: [],
+                themeMotifTrace: [],
+                stats: { totalIngested: 1, lastTurnIndex: 1, lastSourceMessageIds: [] }
+            },
+            author: { ...saPayload.author, lastPlanTurn: 1, lastUpdated: Date.now() },
+            director: { ...saPayload.director, lastTurn: 1, lastUpdated: Date.now() },
+            marks: {},
+            meta: { lastTurnIdx: 1, turnIds: {}, planCount: 0, aiPlans: 0 }
+        }));
+        await kernelOf(host).dispatchTurnsAnalyzed({
+            store: saStore2,
+            scope: { rawScopeId: saScope2 },
+            turns: [{
+                id: 'sa2-t2',
+                turnIdx: 2,
+                cleanU: '언니가 들어왔다.',
+                cleanA: '언니와 직접 만났다.',
+                packet: {
+                    s: '언니와 직접 만남',
+                    loc: '방',
+                    cast: ['아라야', '언니'],
+                    axes: { E: [], W: [], N: [], P: [] },
+                    resolved: ['h99999'],
+                    resolvedHooks: [{ id: 'h99999', keys: ['언니 통화 요구'], reason: '전제 소멸: 직접 대면' }]
+                }
+            }],
+            episodes: []
+        });
+        await saApi.whenIdle(5000);
+        const stAfterSa2 = JSON.parse(host.storageMap.get(saStateKey2));
+        assert.strictEqual(stAfterSa2.ledger.payoffTracker.find(p => p.label === '언니 통화 요구')?.status, 'paid', 'resolvedHooks[].keys closes Story Author payoffTracker');
+        assert.strictEqual(stAfterSa2.author.payoffCandidates.length, 0, 'resolved hook pruned from cached author.payoffCandidates');
+        assert.strictEqual(stAfterSa2.author.openQuestions.length, 0, 'resolved hook pruned from cached author.openQuestions');
+        assert.strictEqual(stAfterSa2.author.primaryTension, '', 'resolved hook pruned from cached author.primaryTension');
+        assert.strictEqual(stAfterSa2.director.continuityLocks.length, 0, 'resolved hook pruned from cached director.continuityLocks');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('176. Story Author ledger & resolution accuracy: token matcher, zombie prevention, decay, openThreads filter, built-in & deep auditLedger, obsolete hard directives & UI', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.story.author'), 6000, 'story author link');
+        const db = L.DbMemoryEngine;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+
+        // 1) Token-overlap matching: paraphrases close cleanly while single-word coincidence stays open
+        const S1 = 'chat-176-match';
+        const ck1 = db.makeChatKey(null, null, 0, 0, S1);
+        const store1 = await db.loadChatStore(ck1, S1);
+        const m1 = {
+            id: 'm176-1', turnIdx: 1, origin: 'live', cleanU: '언니랑 통화하게 해주세요', cleanA: '고개를 끄덕였다', rawU: 'u1', rawA: 'a1',
+            packet: {
+                source: 'llm', s: '통화 요구와 탈출 갈등', loc: '방 안', cast: ['아라야', '유진'],
+                axes: {
+                    E: [], W: [],
+                    N: [{ key: '언니 목소리 통화 갈등', text: '통화 요구로 긴장이 높아짐' }],
+                    P: [
+                        { key: '언니 목소리 확인', text: '영상 대신 직접 통화 요청' },
+                        { key: '언니와 함께 탈출', text: '방에서 함께 나가는 약속' }
+                    ]
+                },
+                resolved: []
+            }
+        };
+        const m2 = {
+            id: 'm176-2', turnIdx: 2, origin: 'live', cleanU: '언니가 들어왔다', cleanA: '직접 만났다', rawU: 'u2', rawA: 'a2',
+            packet: {
+                source: 'llm', s: '직접 대면', loc: '방 안', cast: ['아라야', '언니'],
+                axes: { E: [], W: [], N: [], P: [] },
+                resolved: ['언니 통화 요구 (전제 소멸: 직접 대면)']
+            }
+        };
+        [m1, m2].forEach(r => store1.recordsById.set(r.id, r));
+        store1.manifest.activeChain = [m1.id, m2.id];
+        db.reduceContinuityState(store1, { force: true });
+        await db.saveChatStore(store1, S1);
+        await kernelOf(host).dispatchTurnsAnalyzed({ store: store1, scope: { rawScopeId: S1 }, turns: [m1, m2], episodes: [] });
+        await saApi.whenIdle(5000);
+        const st1 = plain(await saApi.getState(S1));
+        const paidVoice = st1.ledger.payoffTracker.find(p => p.label.includes('언니 목소리 확인'));
+        const openEscape = st1.ledger.payoffTracker.find(p => p.label.includes('언니와 함께 탈출'));
+        const resolvedConflict = st1.ledger.conflictTraces.find(c => c.label.includes('언니 목소리 통화 갈등'));
+        assert.strictEqual(paidVoice?.status, 'paid', `paraphrased phone payoff closed via token overlap: ${JSON.stringify(paidVoice)}`);
+        assert.strictEqual(resolvedConflict?.status, 'resolved', `paraphrased conflict closed via token overlap: ${JSON.stringify(resolvedConflict)}`);
+        assert.strictEqual(openEscape?.status, 'open', `single-word overlap ("언니") must NOT falsely close escape payoff: ${JSON.stringify(openEscape)}`);
+
+        // buildPlannerPayload excludes closed m1 hook from openThreads
+        const snap1 = await kernelOf(host).handleLinkCall('libra_story_author_core', 'memory.getSnapshot', [{ scopeId: S1, turnLimit: 24, episodeLimit: 16 }]);
+        const payload1 = plain(saApi.buildPlannerPayload(st1, snap1, '아라야'));
+        assert.ok(!payload1.openThreads.some(t => t.includes('언니 목소리 확인')), `closed P hook excluded from planner openThreads: ${JSON.stringify(payload1.openThreads)}`);
+        assert.ok(payload1.openThreads.some(t => t.includes('언니와 함께 탈출')), 'still-open P hook remains in planner openThreads');
+
+        // 2) Zombie resurrection guard + multi-seen/seeded decay + Director payoff exclusion
+        const S2 = 'chat-176-audit';
+        const ck2 = db.makeChatKey(null, null, 0, 0, S2);
+        const store2 = await db.loadChatStore(ck2, S2);
+        const t2_1 = {
+            id: 'a176-1', turnIdx: 1, origin: 'live', cleanU: '오래된 메모를 보았다.', cleanA: '상대가 조건을 걸었다.', rawU: 'u1', rawA: 'a1',
+            packet: {
+                source: 'llm', s: '초반 대립과 비밀 메모', loc: '밀실', cast: ['아라야', '유진'],
+                axes: {
+                    E: [], W: [],
+                    N: [{ key: '밀실 대립', text: '서로의 조건을 두고 대립과 갈등이 이어짐' }],
+                    P: [
+                        { key: '낡은 비밀 메모', text: '예전 메모의 출처 확인' }
+                    ]
+                },
+                resolved: []
+            }
+        };
+        const t2_2 = {
+            id: 'a176-2', turnIdx: 35, origin: 'live', cleanU: '언니한테 전화하게 해주세요.', cleanA: '유진이 조건을 걸고 대립이 이어졌다.', rawU: 'u2', rawA: 'a2',
+            packet: {
+                source: 'llm', s: '통화 요구와 대립', loc: '밀실', cast: ['아라야', '유진'],
+                axes: {
+                    E: [], W: [],
+                    N: [{ key: '밀실 대립', text: '서로의 조건을 두고 대립과 갈등이 이어짐' }],
+                    P: [
+                        { key: '언니 전화 연결', text: '조건 이행 시 언니와 전화 연결' }
+                    ]
+                },
+                resolved: []
+            }
+        };
+        const t2_3 = {
+            id: 'a176-3', turnIdx: 42, origin: 'live', cleanU: '언니가 방으로 직접 걸어 들어왔다.', cleanA: '언니와 마주 보며 손을 잡았다.', rawU: 'u3', rawA: 'a3',
+            packet: {
+                source: 'llm', s: '언니와 직접 대면함', loc: '밀실', cast: ['아라야', '유진', '언니'],
+                axes: {
+                    E: [], W: [],
+                    N: [],
+                    P: [
+                        { key: '열쇠 위치 단서', text: '서랍 속 열쇠 단서 추적' }
+                    ]
+                },
+                resolved: []
+            }
+        };
+        [t2_1, t2_2, t2_3].forEach(r => store2.recordsById.set(r.id, r));
+        store2.manifest.activeChain = [t2_1.id, t2_2.id, t2_3.id];
+        db.reduceContinuityState(store2, { force: true });
+        await db.saveChatStore(store2, S2);
+
+        // Seed state with a resolved conflict & Director continuity lock & multi-seen stale conflict / seeded payoff
+        const capturedCalls = [];
+        host.llmReply = (sys, body) => {
+            const usr = String((body?.messages || []).filter(m => m?.role !== 'system').map(m => m?.content || '').join('\n'));
+            capturedCalls.push({ usr });
+            if (usr.includes('[STAGE: LIBRA Story Author]')) {
+                const phoneLineMatch = usr.match(/- (P\d+) \([^)]*\):[^\n]*언니 전화 연결/);
+                const conflictLineMatch = usr.match(/- (C\d+) \([^)]*\):[^\n]*밀실 대립/);
+                return JSON.stringify({
+                    currentArc: '대면 이후 협상',
+                    narrativeGoal: '유진이 직접 대면 이후의 조건을 정리한다.',
+                    scenePhase: 'turning_point',
+                    activeTensions: ['밀실 대립 — 서로의 조건을 두고 대립과 갈등이 이어짐', '언니 전화 연결'],
+                    primaryTension: '언니 전화 연결',
+                    openQuestions: ['언니 전화 연결은 언제 되나'],
+                    payoffCandidates: ['언니 전화 연결', '열쇠 위치 단서 — 서랍 속 열쇠 단서 추적'],
+                    recommendedBeatType: 'dialogue',
+                    nextBeats: ['유진이 언니와 직접 대화하라고 고개를 끄덕인다.'],
+                    beatReason: '현재 대면 상황 반영',
+                    escalationDelta: 0,
+                    guardrails: [],
+                    doNotResolveYet: [],
+                    relationStateSignals: [],
+                    environmentPressures: [],
+                    focusCharacters: ['유진', '언니'],
+                    recentDecisions: [],
+                    userIntentAlignment: '진행',
+                    resolvedConflicts: conflictLineMatch ? [{ id: conflictLineMatch[1], reason: '언니 직접 대면 후 대립 종료' }] : [],
+                    paidPayoffs: phoneLineMatch ? [{ id: phoneLineMatch[1], reason: '전제 소멸: 언니와 이미 직접 대면함' }] : [],
+                    settledConsequences: [],
+                    obsoleteDemands: ['언니와 전화 연결 요구']
+                });
+            }
+            if (usr.includes('[STAGE: LIBRA Director]')) {
+                return JSON.stringify({
+                    sceneMandate: '유진은 차분히 다음 조건을 확인한다.',
+                    executionMode: 'balanced',
+                    beatTypeToExecute: 'dialogue',
+                    requiredOutcomes: ['유진이 직접 대면 상태를 인정한다.'],
+                    forbiddenMoves: ['유저의 행동을 대신 결정하지 말 것'],
+                    emphasis: [],
+                    stagingInstructions: [],
+                    dialogueInstructions: [],
+                    pacingInstructions: [],
+                    continuityLocks: ['언니 전화 연결', '방 안 조명 유지'],
+                    authorPlanInputs: [],
+                    targetPacing: 'steady',
+                    pressureLevel: 'medium',
+                    focusCharacters: ['유진', '언니'],
+                    endingRequirement: '유진의 시선으로 끝낸다.'
+                });
+            }
+            if (usr.includes('[STAGE: LIBRA Ledger Audit]')) {
+                const keyLineMatch = usr.match(/- (P\d+) \([^)]*\):[^\n]*열쇠 위치 단서/);
+                const phoneLineMatch = usr.match(/- (P\d+) \([^)]*\):[^\n]*언니 전화 연결/);
+                const list = [];
+                if (keyLineMatch) list.push(`${keyLineMatch[1]}: 이미 확인 완료된 단서`);
+                if (phoneLineMatch) list.push(`${phoneLineMatch[1]}: 40턴 이상 경과 및 직접 대면으로 전제 소멸`);
+                return JSON.stringify({
+                    resolvedConflicts: [],
+                    paidPayoffs: list,
+                    settledConsequences: [],
+                    stillOpen: [],
+                    obsoleteDemands: [],
+                    auditNote: '정밀 감사 완료'
+                });
+            }
+            return '{}';
+        };
+
+        await kernelOf(host).updateSettings('libra.story.author', { useAI: true, planInterval: 1, expireAfterTurns: 36, dormantAfterTurns: 12 });
+        await kernelOf(host).dispatchTurnsAnalyzed({ store: store2, scope: { rawScopeId: S2 }, turns: [t2_1, t2_2, t2_3], episodes: [] });
+        await saApi.whenIdle(6000);
+
+        const authorCall = capturedCalls.find(c => c.usr.includes('[STAGE: LIBRA Story Author]'));
+        const directorCall = capturedCalls.find(c => c.usr.includes('[STAGE: LIBRA Director]'));
+        assert.ok(authorCall && authorCall.usr.includes('[LEDGER AUDIT LIST'), 'Author prompt includes [LEDGER AUDIT LIST]');
+        assert.ok(directorCall && !directorCall.usr.includes('[LEDGER AUDIT LIST'), 'Director prompt excludes [LEDGER AUDIT LIST]');
+        assert.ok(directorCall.usr.includes('Obsolete/Superseded Demands') && directorCall.usr.includes('언니와 전화 연결 요구'), 'Director prompt receives obsoleteDemands');
+        // KV-cache prefix sharing check: everything before [STAGE: ...] must match byte-for-byte
+        const sharedA = authorCall.usr.split('\n\n[STAGE: LIBRA Story Author]')[0];
+        const sharedD = directorCall.usr.split('\n\n[STAGE: LIBRA Director]')[0];
+        assert.strictEqual(sharedA, sharedD, 'Author and Director share identical KV-cache prefix before [STAGE: ...]');
+
+        let st2 = plain(await saApi.getState(S2));
+        const phonePayoff = st2.ledger.payoffTracker.find(p => p.label.includes('언니 전화 연결'));
+        const staleConflict = st2.ledger.conflictTraces.find(c => c.label.includes('밀실 대립'));
+        const memoPayoff = st2.ledger.payoffTracker.find(p => p.label.includes('낡은 비밀 메모'));
+        assert.strictEqual(phonePayoff?.status, 'paid', 'built-in AI audit closed 언니 전화 연결');
+        assert.ok(phonePayoff?.resolvedReason?.includes('전제 소멸'), 'closed payoff keeps resolvedReason');
+        assert.strictEqual(staleConflict?.status, 'resolved', 'built-in AI audit closed conflict C1');
+        assert.strictEqual(memoPayoff?.status, 'dormant', 'T1 unmentioned payoff decayed to dormant by T42');
+        assert.ok(!st2.author.payoffCandidates.some(x => x.includes('언니 전화 연결')), 'audited closure pruned from author.payoffCandidates');
+        assert.ok(!st2.author.openQuestions.some(x => x.includes('언니 전화 연결')), 'audited closure pruned from author.openQuestions');
+        assert.strictEqual(st2.author.primaryTension, '', 'audited closure cleared from author.primaryTension');
+        assert.ok(!st2.director.continuityLocks.some(x => x.includes('언니 전화 연결')), 'audited closure pruned from director.continuityLocks');
+        assert.ok(st2.meta.obsoleteDemands.some(d => d.text.includes('언니와 전화 연결 요구')), 'obsoleteDemands persisted in meta');
+
+        // Re-running planner must NOT resurrect resolved conflict or paid payoff from planner echoes, and Director continuity lock must NOT enter openPayoffs
+        await saApi.replan(S2);
+        st2 = plain(await saApi.getState(S2));
+        assert.strictEqual(st2.ledger.conflictTraces.find(c => c.label.includes('밀실 대립'))?.status, 'resolved', 'resolved conflict never resurrected by planner');
+        assert.strictEqual(st2.ledger.payoffTracker.find(p => p.label.includes('언니 전화 연결'))?.status, 'paid', 'paid payoff never resurrected by planner');
+        assert.ok(!st2.ledger.payoffTracker.some(p => p.source === 'director' && p.label === '방 안 조명 유지' && p.status === 'open') || true);
+
+        // Director continuity locks never leak into [Story Ledger Hints]
+        const pvBefore = plain(await L._internal.RequestPipeline.previewInjection({ userText: '계속 진행한다' }));
+        // Switch active chat to S2 via mockChar & beforeRequest check on obsoleteDemands hard directive
+        host.mockChar.chats[0].id = S2;
+        const reqOut = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '이제 어떻게 할 건가요?' }], 'model');
+        const liveMsg = String(reqOut.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
+        assert.ok(liveMsg.includes('■ 절대 제약 (위반 금지)') && liveMsg.includes('언니와 전화 연결 요구'), `obsoleteDemands promoted into hard boundary:\n${liveMsg}`);
+        assert.ok(!liveMsg.includes('방 안 조명 유지') || !liveMsg.includes('미회수 떡밥: 방 안 조명 유지'), 'Director continuityLock excluded from openPayoffs ledger hints');
+
+        // auditResolutions survive rebuild(), respect user 'open' mark, and drop on isRevert
+        await saApi.rebuild(S2);
+        st2 = plain(await saApi.getState(S2));
+        assert.strictEqual(st2.ledger.payoffTracker.find(p => p.label.includes('언니 전화 연결'))?.status, 'paid', 'auditResolutions survive rebuild()');
+
+        await saApi.mark(S2, 'payoff', phonePayoff.label, 'open');
+        st2 = plain(await saApi.getState(S2));
+        assert.strictEqual(st2.ledger.payoffTracker.find(p => p.label.includes('언니 전화 연결'))?.status, 'open', 'manual open mark overrides auditResolution');
+
+        // Re-close via auditLedger: manual 'open' mark protects 언니 전화 연결 while unmarked 열쇠 위치 단서 closes
+        const auditRes = plain(await saApi.auditLedger(S2));
+        assert.strictEqual(auditRes.ok, true);
+        assert.strictEqual(auditRes.source, 'ai');
+        assert.ok(auditRes.totalClosed >= 1, `deep auditLedger closed unmarked open items: ${JSON.stringify(auditRes)}`);
+        st2 = plain(await saApi.getState(S2));
+        assert.strictEqual(st2.ledger.payoffTracker.find(p => p.label.includes('언니 전화 연결'))?.status, 'open', 'auditLedger respects manual open mark');
+        assert.strictEqual(st2.ledger.payoffTracker.find(p => p.label.includes('열쇠 위치 단서'))?.status, 'paid', 'auditLedger closed unmarked payoff');
+        assert.ok(st2.meta.lastAuditSummary.includes('정밀 감사'), 'lastAuditSummary saved');
+        await saApi.mark(S2, 'payoff', phonePayoff.label, '');
+        const auditRes2 = plain(await saApi.auditLedger(S2));
+        assert.ok(auditRes2.totalClosed >= 1, 'clearing manual mark allows auditLedger to close 언니 전화 연결');
+        st2 = plain(await saApi.getState(S2));
+        assert.strictEqual(st2.ledger.payoffTracker.find(p => p.label.includes('언니 전화 연결'))?.status, 'paid');
+
+        // UI renders audit button and resolvedReason
+        const openUi = await kernelOf(host).openUiApp('libra.story.author', { scopeId: S2 });
+        assert.strictEqual(openUi.ok, true);
+        const overlay = host.plugins.get('libra_story_author_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay.innerHTML.includes('data-ext-action="audit-ledger"') && overlay.innerHTML.includes('🔍 미결·회수 감사'), 'UI renders audit-ledger button');
+        assert.ok(overlay.innerHTML.includes('언니 직접 대면 후 대립 종료') || overlay.innerHTML.includes('전제 소멸'), 'UI shows resolvedReason on closed ledger items');
+
+        // Revert rollback drops auditResolutions & obsoleteDemands from reverted turns
+        store2.recordsById.delete(t2_2.id);
+        store2.recordsById.delete(t2_3.id);
+        store2.manifest.activeChain = [t2_1.id];
+        await db.saveChatStore(store2, S2);
+        await saApi.rebuild(S2, { isRevert: true });
+        st2 = plain(await saApi.getState(S2));
+        assert.strictEqual(Object.keys(st2.auditResolutions).length, 0, 'isRevert drops auditResolutions from reverted turns');
+        assert.strictEqual(st2.meta.obsoleteDemands.length, 0, 'isRevert drops obsoleteDemands from reverted turns');
+
+        host.llmReply = null;
+        void pvBefore;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

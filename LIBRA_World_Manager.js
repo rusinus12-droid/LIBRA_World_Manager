@@ -10662,9 +10662,18 @@
         // prefix so key matching still receives the clean key, while plain English h-words stay intact).
         const HOOK_ID_SPACE = 60466176; // 36^5
         const HOOK_ID_TOKEN_RE = /^[\[(#\s]*(h[0-9a-z]{5})(?![0-9a-z])[\])\s]*[:：\-–—]?\s*(.*)$/i;
+        const RESOLVED_REASON_TAIL_RE = /\s*[（(]\s*((?:전제\s*소멸|대체됨?|무효(?:화)?|해소됨?|충족됨?|완료됨?|취소됨?|포기|종료|직접\s*대면|superseded|moot|obsolete|fulfilled|resolved|cancelled|canceled)[^）)]*)\s*[）)]\s*$/i;
         const hookIdOf = (sig, salt = 0) => {
             const hx = fnv1a64(salt ? `${sig}\u0001${salt}` : sig);
             return `h${(parseInt(hx.slice(0, 8), 16) % HOOK_ID_SPACE).toString(36).padStart(5, '0')}`;
+        };
+        const splitResolvedReason = (raw = '') => {
+            const str = String(raw || '').trim();
+            const m = str.match(RESOLVED_REASON_TAIL_RE);
+            if (!m) return { clean: str, reason: '' };
+            const clean = str.slice(0, m.index).trim();
+            const reason = String(m[1] || '').trim().slice(0, 60);
+            return clean ? { clean, reason } : { clean: str, reason: '' };
         };
         const parseHookIdToken = (token) => {
             const m = String(token || '').trim().match(HOOK_ID_TOKEN_RE);
@@ -10709,12 +10718,19 @@
             const byId = new Map(list.map(h => [h.hid, h]));
             const resolved = [];
             const bound = [];
-            const bindTarget = (target, fallbackToken) => {
+            const plainReasons = {};
+            const bindTarget = (target, fallbackToken, reason = '') => {
                 resolved.push(String(target.key || target.text || '').trim() || fallbackToken);
                 const keys = new Set((Array.isArray(target.memberKeys) ? target.memberKeys : []).filter(Boolean));
                 const headKey = normalizeIdToken(target.key || target.text);
                 if (headKey) keys.add(headKey);
-                bound.push({ id: target.hid, keys: [...keys] });
+                bound.push({ id: target.hid, keys: [...keys], ...(reason ? { reason } : {}) });
+            };
+            const pushPlainResolved = (label, reason = '') => {
+                const clean = String(label || '').trim();
+                if (!clean) return;
+                resolved.push(clean);
+                if (reason) plainReasons[clean] = reason;
             };
             const bestHookForLabel = (label, exclude = null) => {
                 let best = null;
@@ -10730,22 +10746,23 @@
                 return { best, bestScore };
             };
             for (const token of pkt.resolved) {
-                const parsed = parseHookIdToken(token);
+                const { clean: cleanToken, reason } = splitResolvedReason(token);
+                const parsed = parseHookIdToken(cleanToken);
                 const named = parsed ? byId.get(parsed.id) : null;
                 if (!named) {
-                    if (!parsed || !parsed.label || list.some(h => hookExactKeyMatch(token, h))) {
-                        resolved.push(token);
+                    if (!parsed || !parsed.label || list.some(h => hookExactKeyMatch(cleanToken, h))) {
+                        pushPlainResolved(cleanToken, reason);
                         continue;
                     }
-                    const explicitId = /\d/.test(parsed.id) || /^[\[(#]/.test(String(token || '').trim());
+                    const explicitId = /\d/.test(parsed.id) || /^[\[(#]/.test(String(cleanToken || '').trim());
                     if (explicitId) {
                         const { best, bestScore } = bestHookForLabel(parsed.label);
-                        if (best && bestScore >= 0.5) bindTarget(best, token);
-                        else resolved.push(parsed.label);
+                        if (best && bestScore >= 0.5) bindTarget(best, cleanToken, reason);
+                        else pushPlainResolved(parsed.label, reason);
                     } else {
                         const exact = list.find(h => hookExactKeyMatch(parsed.label, h));
-                        if (exact) bindTarget(exact, token);
-                        else resolved.push(token);
+                        if (exact) bindTarget(exact, cleanToken, reason);
+                        else pushPlainResolved(cleanToken, reason);
                     }
                     continue;
                 }
@@ -10755,11 +10772,13 @@
                     const { best: other, bestScore: otherScore } = bestHookForLabel(parsed.label, named);
                     if (other && otherScore >= 0.5 && otherScore > own) target = other;
                 }
-                bindTarget(target, token);
+                bindTarget(target, cleanToken, reason);
             }
             pkt.resolved = [...new Set(resolved.filter(Boolean))];
             if (bound.length) pkt.resolvedHooks = bound;
             else delete pkt.resolvedHooks;
+            if (Object.keys(plainReasons).length) pkt.resolvedReasons = plainReasons;
+            else delete pkt.resolvedReasons;
             pkt.resolvedBound = true;
             return pkt;
         };
@@ -10796,19 +10815,28 @@
             }
             return map;
         };
-        const isScheduledPSuperseded = (fullText = '', turnIdx = 0, schedMap = null) => {
-            if (!schedMap) return false;
+        const getScheduledPSupersedeTurn = (fullText = '', turnIdx = 0, schedMap = null) => {
+            if (!schedMap) return 0;
             const tsM = P_SCHED_TS_RE.exec(fullText);
-            if (!tsM) return false;
+            if (!tsM) return 0;
             const curToks = pSchedTopicTokens(fullText);
             const curAccompanied = /(?:데리고|함께|같이|둘이)/.test(fullText);
             const schedList = schedMap.get(tsM[1]) || [];
-            return schedList.some(entry =>
-                entry.turnIdx > Number(turnIdx || 0)
-                && curToks.some(tk => entry.tokens.includes(tk))
-                && (entry.cancelled || (curAccompanied && entry.soloReversal))
-            );
+            let earliest = 0;
+            for (const entry of schedList) {
+                if (
+                    entry.turnIdx > Number(turnIdx || 0)
+                    && curToks.some(tk => entry.tokens.includes(tk))
+                    && (entry.cancelled || (curAccompanied && entry.soloReversal))
+                ) {
+                    if (!earliest || entry.turnIdx < earliest) earliest = entry.turnIdx;
+                }
+            }
+            return earliest;
         };
+        const isScheduledPSuperseded = (fullText = '', turnIdx = 0, schedMap = null) => (
+            getScheduledPSupersedeTurn(fullText, turnIdx, schedMap) > 0
+        );
         const splitPSemiClauses = (text = '') => {
             const parts = String(text || '').split(/\s*[;；]\s*/).map(s => s.trim()).filter(Boolean);
             return (parts.length > 1 && parts.filter(s => s.length >= 8).length >= 2) ? parts : [String(text || '').trim()].filter(Boolean);
@@ -10818,16 +10846,37 @@
             const openHooks = [];
             const resolvedSet = new Set();
             const pruneStale = opts?.pruneStaleHooks !== false;
+            const durableCoolTurns = Number.isFinite(Number(opts?.durableHookCoolTurns)) ? Number(opts.durableHookCoolTurns) : 20;
+            const resolvedNoticeTurns = Number.isFinite(Number(opts?.resolvedNoticeTurns)) ? Number(opts.resolvedNoticeTurns) : 15;
             const maxTurnIdx = records.reduce((mx, r) => Math.max(mx, Number(r?.turnIdx || 0)), 0);
             const scheduledPMap = collectScheduledPReversals(records);
             // Id closures: normalized key / hook id -> the latest turn that closed it.
             const keyClosedAt = new Map();
             const idClosedAt = new Map();
+            const keyClosedReason = new Map();
+            const idClosedReason = new Map();
+            const resolvedKeyMeta = new Map();
             const idOwner = new Map();
             const idKeyById = new Map();
             const itemIds = new Map();
-            const closeAt = (map, k, turn) => {
-                if (k && !(Number(map.get(k)) >= turn)) map.set(k, turn);
+            const closeAt = (map, k, turn, reasonMap = null, reason = '') => {
+                if (!k) return;
+                const prev = Number(map.get(k));
+                if (!(prev >= turn)) {
+                    map.set(k, turn);
+                    if (reasonMap && reason) reasonMap.set(k, reason);
+                } else if (reasonMap && reason && prev === turn && !reasonMap.get(k)) {
+                    reasonMap.set(k, reason);
+                }
+            };
+            const recordResolvedMeta = (nk, turn, reason = '') => {
+                if (!nk) return;
+                const prev = resolvedKeyMeta.get(nk);
+                if (!prev || turn > prev.turnIdx) {
+                    resolvedKeyMeta.set(nk, { turnIdx: turn, reason: reason || prev?.reason || '' });
+                } else if (reason && !prev.reason) {
+                    prev.reason = reason;
+                }
             };
             const assignHookId = (recId, key) => {
                 const nk = normalizeIdToken(key);
@@ -10849,25 +10898,29 @@
                 const recTurn = Number(rec?.turnIdx || 0);
                 const boundKeys = new Set();
                 for (const b of (Array.isArray(rec?.packet?.resolvedHooks) ? rec.packet.resolvedHooks : [])) {
+                    const bReason = String(b?.reason || '').trim();
                     for (const k of (Array.isArray(b?.keys) ? b.keys : [])) {
                         const nk = normalizeIdToken(k);
                         if (!nk) continue;
                         boundKeys.add(nk);
-                        closeAt(keyClosedAt, nk, recTurn);
+                        closeAt(keyClosedAt, nk, recTurn, keyClosedReason, bReason);
                     }
-                    if (b?.id) closeAt(idClosedAt, String(b.id).toLowerCase(), recTurn);
+                    if (b?.id) closeAt(idClosedAt, String(b.id).toLowerCase(), recTurn, idClosedReason, bReason);
                 }
                 for (const r of (rec?.packet?.resolved || [])) {
-                    const nr = normalizeIdToken(r);
+                    const { clean: rClean, reason: rInlineReason } = splitResolvedReason(r);
+                    const rReason = String(rInlineReason || rec?.packet?.resolvedReasons?.[r] || rec?.packet?.resolvedReasons?.[rClean] || '').trim();
+                    const nr = normalizeIdToken(rClean);
                     if (boundKeys.has(nr)) continue;
                     // An id nobody bound (a hand-edited packet): it closes the hook it names, if one was opened before.
-                    const parsed = parseHookIdToken(r);
+                    const parsed = parseHookIdToken(rClean);
                     if (parsed && idKeyById.has(parsed.id)) {
-                        closeAt(idClosedAt, parsed.id, recTurn);
-                        closeAt(keyClosedAt, idKeyById.get(parsed.id), recTurn);
+                        closeAt(idClosedAt, parsed.id, recTurn, idClosedReason, rReason);
+                        closeAt(keyClosedAt, idKeyById.get(parsed.id), recTurn, keyClosedReason, rReason);
                         continue;
                     }
                     resolvedSet.add(nr);
+                    recordResolvedMeta(nr, recTurn, rReason);
                 }
                 for (const ax of ['E', 'W', 'N']) {
                     for (const it of (rec?.packet?.axes?.[ax] || [])) {
@@ -10900,27 +10953,77 @@
                     }
                 }
             });
-            // Closed by id or by a bound key at or after the turn the hook was opened.
-            const isClosedById = (h) => {
-                const turn = Number(h?.turnIdx || 0);
-                const byId = h?.id ? idClosedAt.get(h.id) : undefined;
-                if (Number(byId) >= turn) return true;
-                for (const k of [normalizeIdToken(h?.key), normalizeIdToken(h?.text)]) {
-                    if (k && Number(keyClosedAt.get(k)) >= turn) return true;
-                }
-                return false;
-            };
             for (const ep of episodes) {
+                const epTurn = Number(ep?.endTurnIdx || ep?.startTurnIdx || maxTurnIdx);
                 for (const r of (ep?.packet?.resolved || [])) {
-                    resolvedSet.add(normalizeIdToken(r));
+                    const { clean: rClean, reason: rInlineReason } = splitResolvedReason(r);
+                    const rReason = String(rInlineReason || ep?.packet?.resolvedReasons?.[r] || ep?.packet?.resolvedReasons?.[rClean] || '').trim();
+                    const nr = normalizeIdToken(rClean);
+                    if (!nr) continue;
+                    resolvedSet.add(nr);
+                    recordResolvedMeta(nr, epTurn, rReason);
                 }
             }
+            const getHookClosureInfo = (h) => {
+                const turn = Number(h?.turnIdx || 0);
+                const byId = h?.id ? idClosedAt.get(h.id) : undefined;
+                if (Number(byId) >= turn) {
+                    return { closedTurn: Number(byId), reason: idClosedReason.get(h.id) || '', via: 'id' };
+                }
+                const nk = normalizeIdToken(h?.key);
+                const nt = normalizeIdToken(h?.text);
+                for (const k of [nk, nt]) {
+                    if (k && Number(keyClosedAt.get(k)) >= turn) {
+                        return { closedTurn: Number(keyClosedAt.get(k)), reason: keyClosedReason.get(k) || '', via: 'bound_key' };
+                    }
+                }
+                for (const [res, meta] of resolvedKeyMeta.entries()) {
+                    if (!res) continue;
+                    const hit = (nk && (nk.includes(res) || res.includes(nk))) || (nt && (nt.includes(res) || res.includes(nt)));
+                    if (hit && Number(meta?.turnIdx || 0) >= turn) {
+                        return { closedTurn: Number(meta.turnIdx || turn), reason: meta?.reason || '', via: 'resolved_key' };
+                    }
+                }
+                const schedTurn = getScheduledPSupersedeTurn(`${h?.key || ''} ${h?.text || ''}`, turn, scheduledPMap);
+                if (schedTurn > 0) {
+                    return { closedTurn: schedTurn, reason: '일정 변경/취소로 대체됨', via: 'scheduled_reversal' };
+                }
+                return null;
+            };
+            // Closed by id, bound key, resolved key, or scheduled reversal at or after the turn the hook was opened.
+            const isClosedById = (h) => Boolean(getHookClosureInfo(h));
+            const turnHookStats = new Map();
+            const closedHooksRaw = [];
             const unresolvedHooks = openHooks.filter((h) => {
-                const nk = normalizeIdToken(h.key);
-                const nt = normalizeIdToken(h.text);
-                if (isClosedById(h)) return false;
-                if (isHookResolved(nk, nt, resolvedSet)) return false;
-                if (isScheduledPSuperseded(`${h.key} ${h.text}`, h.turnIdx, scheduledPMap)) return false;
+                if (h?.recId) {
+                    let st = turnHookStats.get(h.recId);
+                    if (!st) {
+                        st = { total: 0, closed: 0, closedLabels: new Set() };
+                        turnHookStats.set(h.recId, st);
+                    }
+                    st.total += 1;
+                }
+                const closure = getHookClosureInfo(h);
+                if (closure) {
+                    if (h?.recId) {
+                        const st = turnHookStats.get(h.recId);
+                        if (st) {
+                            st.closed += 1;
+                            const lbl = String(h.key || h.text || '').trim();
+                            if (lbl) st.closedLabels.add(lbl);
+                        }
+                    }
+                    if (closure.via !== 'scheduled_reversal') {
+                        closedHooksRaw.push({
+                            ...h,
+                            openedTurn: Number(h.turnIdx || 0),
+                            closedTurn: closure.closedTurn,
+                            reason: closure.reason,
+                            via: closure.via
+                        });
+                    }
+                    return false;
+                }
                 if (pruneStale && (maxTurnIdx - Number(h.turnIdx || 0)) >= 3) {
                     const combined = `${h.key} ${h.text}`;
                     if (TRANSIENT_P_RE.test(combined) && !DURABLE_P_RE.test(combined)) return false;
@@ -10978,6 +11081,59 @@
                     dedupMap.set(targetKey || dk, { ...h, hid, firstTurn, memberKeys: [...memberKeys] });
                 });
             const dedupedHooks = [...dedupMap.values()];
+            const activeOpenHooks = [];
+            const dormantHooks = [];
+            for (const h of dedupedHooks) {
+                const age = maxTurnIdx - Number(h.turnIdx || 0);
+                const hasExplicitSchedule = P_SCHED_TS_RE.test(`${h?.key || ''} ${h?.text || ''}`);
+                if (pruneStale && durableCoolTurns > 0 && age >= durableCoolTurns && !hasExplicitSchedule) dormantHooks.push(h);
+                else activeOpenHooks.push(h);
+            }
+            const dormantKeySet = new Set();
+            for (const h of dormantHooks) {
+                const nk = normalizeIdToken(h.key);
+                const nt = normalizeIdToken(h.text);
+                if (nk) dormantKeySet.add(nk);
+                if (nt) dormantKeySet.add(nt);
+                for (const mk of (Array.isArray(h.memberKeys) ? h.memberKeys : [])) {
+                    const nmk = normalizeIdToken(mk);
+                    if (nmk) dormantKeySet.add(nmk);
+                }
+            }
+            const activeOpenNormSet = new Set();
+            for (const h of dedupedHooks) {
+                const nk = normalizeIdToken(h.key);
+                const nt = normalizeIdToken(h.text);
+                if (nk) activeOpenNormSet.add(nk);
+                if (nt) activeOpenNormSet.add(nt);
+                for (const mk of (Array.isArray(h.memberKeys) ? h.memberKeys : [])) {
+                    const nmk = normalizeIdToken(mk);
+                    if (nmk) activeOpenNormSet.add(nmk);
+                }
+            }
+            const closedDedupMap = new Map();
+            for (const ch of closedHooksRaw) {
+                const nk = normalizeIdToken(ch.key);
+                const nt = normalizeIdToken(ch.text);
+                if ((nk && activeOpenNormSet.has(nk)) || (nt && activeOpenNormSet.has(nt))) continue;
+                const ck = nk || nt;
+                if (!ck) continue;
+                const prev = closedDedupMap.get(ck);
+                if (!prev) {
+                    closedDedupMap.set(ck, ch);
+                } else {
+                    closedDedupMap.set(ck, {
+                        ...ch,
+                        openedTurn: Math.min(Number(prev.openedTurn || 0), Number(ch.openedTurn || 0)),
+                        closedTurn: Math.max(Number(prev.closedTurn || 0), Number(ch.closedTurn || 0)),
+                        reason: ch.reason || prev.reason || ''
+                    });
+                }
+            }
+            const recentResolvedHooks = [...closedDedupMap.values()]
+                .filter(ch => resolvedNoticeTurns <= 0 || (maxTurnIdx - Number(ch.closedTurn || 0)) <= resolvedNoticeTurns)
+                .sort((a, b) => (Number(a.closedTurn || 0) - Number(b.closedTurn || 0)) || (Number(a.openedTurn || 0) - Number(b.openedTurn || 0)))
+                .slice(-6);
             const latestHookByKey = new Map();
             for (const h of dedupedHooks) {
                 const dk = normalizeIdToken(h.key);
@@ -10985,12 +11141,35 @@
             }
             return {
                 latestAxisPos,
-                openHooks: dedupedHooks.slice(-10),
+                openHooks: activeOpenHooks.slice(-10),
+                activeOpenHooks,
+                dormantHooks,
                 allOpenHooks: dedupedHooks,
+                recentResolvedHooks,
                 resolvedSet,
                 latestHookByKey,
                 latestTurnByClause,
                 scheduledPMap,
+                getTurnHookResolution: (rec) => {
+                    const st = rec?.id ? turnHookStats.get(rec.id) : null;
+                    if (!st) return { total: 0, closed: 0, allResolved: false, someResolved: false, closedLabels: [] };
+                    return {
+                        total: st.total,
+                        closed: st.closed,
+                        allResolved: st.total > 0 && st.closed >= st.total,
+                        someResolved: st.closed > 0 && st.closed < st.total,
+                        closedLabels: [...st.closedLabels].filter(Boolean)
+                    };
+                },
+                isDormantHook: (recId, key, text) => {
+                    if (!dormantKeySet.size) return false;
+                    const parts = splitPSemiClauses(text || key || '');
+                    const keys = parts.length > 1 ? parts : [key, text];
+                    return keys.some((raw) => {
+                        const n = normalizeIdToken(raw);
+                        return Boolean(n && dormantKeySet.has(n));
+                    });
+                },
                 // For a P line outside the open-hook list (recall's axis summary): closed by id or bound key?
                 isClosedHook: (recId, key, text, turnIdx) => {
                     const parts = splitPSemiClauses(text || key || '');
@@ -12195,7 +12374,7 @@
                     'W: <Persistent world/setting shifts>',
                     'N: <Major plot events completed>',
                     'P: <Unresolved hooks carried forward>',
-                    'RESOLVED: <hook keys resolved in this episode>'
+                    'RESOLVED: <hook keys resolved, superseded, or made moot in this episode>'
                 ];
             }
             return [
@@ -12207,17 +12386,17 @@
                 'Qualifier suffix (optional): append (과거) for a since-replaced fact, (추정) for an inferred/unconfirmed one, or (미확인) for an unverified claim.',
                 `N: <Narrative/Event | completed action or reveal in past tense${inl ? ' (0-2 lines)' : ''}>`,
                 `P: <OpenHook | durable unresolved goal, promise, or deadline${inl ? ' (0-2 lines)' : ''}>`,
-                'RESOLVED: <for each open P hook this turn closed: its id from the open-hook list, then its key, e.g. h3k9x 마녀의 의뢰; comma-separated. A hook not in the list: its key alone>',
+                'RESOLVED: <for each open P hook this turn closed or superseded: its id from the open-hook list, then its key, and optional short reason in parens if superseded/moot, e.g. h3k9x 언니 통화 요구 (전제 소멸: 직접 대면); comma-separated. A hook not in the list: its key alone>',
                 ...(inl
                     ? [
                         'For transfers/exchanges of items, money, or promises, state explicitly who gave and who received; keep enduring identity (정체/소속) separate from current state (위치/몸/차림/소지).',
-                        'Close a hook only when this turn shows it done, cancelled or impossible; never just because the scene moved on. Standing rules and long-term goals stay open.'
+                        'Close a hook when this turn shows it done, cancelled, impossible, or superseded/made moot because a higher-level event already fulfilled or invalidated its premise (e.g., asking to call someone after meeting them in person); optionally append a short reason like (전제 소멸: 직접 대면); never just because the scene moved on. If only part of a compound promise/request is closed or moot, close the old hook in RESOLVED and restate only the remaining part as a new P line. Standing rules and long-term goals stay open.'
                     ]
                     : [
                         'For transfers/exchanges of items, money, or promises, state explicitly who gave and who received (e.g. A가 B에게 X를 건넴). Preserve explicit conditions, limits, and instructions.',
                         'When updating a character state shown in CURRENT KNOWN STATE, keep still-valid details instead of dropping them, and omit unchanged facts.',
-                        'Close a hook only when this turn shows it done, cancelled, refused, failed or made impossible. A scene change, a time skip or the hook going unmentioned does not close it.',
-                        'Standing rules, long-term goals and ongoing relationships stay open. A hook with several parts closes only when every part is done; if some remain, leave it open and restate what remains as a P line.'
+                        'Close a hook when this turn shows it done, cancelled, refused, failed, made impossible, OR superseded/made moot because its premise was fulfilled or overtaken at a higher level (e.g., demanding a phone call or video proof after meeting the person directly). A scene change, a time skip or the hook going unmentioned does not close it.',
+                        'Standing rules, long-term goals and ongoing relationships stay open. If a compound promise/request has parts that are now done or superseded while another part remains active, close the old hook id in RESOLVED and write a new P line containing ONLY the still-active remainder (never leave a superseded part open).'
                     ])
             ];
         };
@@ -12446,7 +12625,7 @@
             const idx = curActive.indexOf(rec);
             const priorActive = idx > 0 ? curActive.slice(0, idx) : [];
             const lc = priorActive.length ? buildMemoryLifecycle(priorActive, getActiveEpisodes(store), { pruneStaleHooks: cfg?.memory?.postPruneStaleHooks !== false }) : null;
-            const openHooks = lc ? selectCacheStableOpenHooks(lc.allOpenHooks || lc.openHooks) : [];
+            const openHooks = lc ? selectCacheStableOpenHooks(lc.activeOpenHooks || lc.openHooks) : [];
             const knownStateLines = priorActive.length ? buildL0KnownStateLines(priorActive, rec, prevRec) : [];
             const identityHints = {
                 personaName: scope?.personaName || store?.manifest?.personaName || '',
@@ -14369,7 +14548,9 @@
             const fusedTurns = semRankMap.size > 0;
 
             // DA-style usage reinforcement: frequently recalled memories get a small score boost when relevant.
+            // Turns whose P hooks are all closed/superseded do not receive reinforcement so stale promises don't self-amplify.
             const usageBoostOf = (rec) => {
+                if (lifecycle.getTurnHookResolution?.(rec)?.allResolved) return 0;
                 const u = rec?.usage;
                 if (!u) return 0;
                 return 0.015 * Math.min(4, Number(u.usedCount || 0));
@@ -14386,8 +14567,12 @@
                 if (d.rec.emoDom && d.rec.emoDom === qEmo.dominant && qEmo.intensity >= 0.35) emoBoost += 0.04;
                 const favBoost = d.rec.favorite ? 0.5 : 0;
                 const stalePenalty = d.rec.sourceReanalyzePending === true ? 0.35 : 0;
+                const hookRes = lifecycle.getTurnHookResolution?.(d.rec);
+                const resolvedHookPenalty = (qIntent !== 'narrative' && qIntent !== 'verbatim')
+                    ? (hookRes?.allResolved ? 0.12 : (hookRes?.someResolved ? 0.06 : 0))
+                    : 0;
                 const usageBoost = (lex > 0 || semRank > 0) ? usageBoostOf(d.rec) : 0;
-                const totalScore = rrf + intentProfile.timeDecayWeight * timeDecay + emoBoost + favBoost + usageBoost - stalePenalty;
+                const totalScore = rrf + intentProfile.timeDecayWeight * timeDecay + emoBoost + favBoost + usageBoost - stalePenalty - resolvedHookPenalty;
                 return { rec: d.rec, score: totalScore, sem: semScores[i], lex };
             }).sort((a, b) => b.score - a.score);
 
@@ -14490,6 +14675,7 @@
                 '- Treat recalled DB memories strictly as established past canon unless overridden by the latest user turn; follow visible recent dialogue/HUD clock over delayed relative timestamps in memory.',
                 `- Keep each character's memories, traits, and history strictly isolated to that entity; never project ${charLabel} or past-actor traits onto other/new NPCs, and preserve actor/target roles.`,
                 '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.',
+                '- Current scene state strictly outranks past promises/requests: if the current continuity state, [OBSOLETE / RESOLVED HOOKS], or recent dialogue shows an older deal, request, or condition in [PAST EPISODES] or chat history has already been fulfilled, superseded, or rendered moot by a later event (e.g., requesting a call after meeting the person directly), NEVER revive or re-demand it.',
                 '- When recalling a past event, state its exact date/time from memory and judge how long ago it was from the current story time in [TIME AWARENESS]; never call an older event "yesterday", "the other day" or "recently" unless the dates really are that close.'
             ].join('\n'));
             if (pickedEps.length) {
@@ -14619,6 +14805,7 @@
                             if (activeSceneTime && isPastDeadlineText(`${rk || ''} ${rt || ''}`, activeSceneTime, { includeScheduledTimes: true })) continue;
                             if (lifecycle.resolvedSet && isHookResolved(nk, nt, lifecycle.resolvedSet)) continue;
                             if (lifecycle.isClosedHook?.(stItem.rec.id, rk, rt, itemTurn)) continue;
+                            if (lifecycle.isDormantHook?.(stItem.rec.id, rk, rt, itemTurn) && !(stItem.lex > 0 || stItem.sem >= 0.35)) continue;
                             const latestMatch = nk && lifecycle.latestHookByKey?.get(nk);
                             if (latestMatch && Number(latestMatch.turnIdx || 0) > itemTurn) continue;
                             if (isScheduledPSuperseded(`${rk} ${rt}`, itemTurn, lifecycle.scheduledPMap)) continue;
@@ -14717,6 +14904,19 @@
                     drop: dedupOpenHooks.length - i
                 })));
             }
+            const recentClosedHooks = Array.isArray(lifecycle.recentResolvedHooks) ? lifecycle.recentResolvedHooks : [];
+            if (recentClosedHooks.length) {
+                pushDynamicSection('[OBSOLETE / RESOLVED HOOKS — DO NOT RE-DEMAND]', [
+                    {
+                        text: 'Past promises/requests below are ALREADY CLOSED or SUPERSEDED by later events. NEVER revive or re-demand them as unfulfilled.',
+                        keep: true
+                    },
+                    ...recentClosedHooks.map((h, i) => ({
+                        text: `- [T${h.openedTurn || h.turnIdx} -> closed T${h.closedTurn}${h.reason ? ` · ${h.reason}` : ''}] ${formatOpenHookBody(h)}`,
+                        drop: recentClosedHooks.length - i
+                    }))
+                ]);
+            }
             if (recalledOlderEps.length) {
                 // shown in story order, dropped weakest match first
                 pushDynamicSection('[RECALLED ARCS]', recalledOlderEps.map((ep, i) => ({
@@ -14766,7 +14966,14 @@
                     const recAgo = agoOf(rec.computedTime?.display || rec.packet?.time || '');
                     const sb = secretByRecId.get(rec.id);
                     const secBadge = sb ? ` ${formatSecretBoundaryBadge(sb)}` : '';
-                    return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}${recAgo ? ` · ${recAgo}` : ''}]${secBadge}\n${excerpt}`;
+                    const hookRes = lifecycle.getTurnHookResolution?.(rec);
+                    const labelPreview = hookRes?.closedLabels?.slice(0, 2).join(', ') || '';
+                    const resolvedBadge = hookRes?.closed > 0
+                        ? (hookRes.allResolved
+                            ? ` [⚠️ 과거 약속/요구 해소·무효됨 — 재요구 금지${labelPreview ? `: ${labelPreview}` : ''}]`
+                            : ` [⚠️ 일부 과거 약속 해소됨${labelPreview ? `: ${labelPreview}` : ''}]`)
+                        : '';
+                    return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}${recAgo ? ` · ${recAgo}` : ''}]${secBadge}${resolvedBadge}\n${excerpt}`;
                 }));
             }
 
@@ -14810,6 +15017,7 @@
                 const now = Date.now();
                 for (const t of topTurns) {
                     const r = t.rec;
+                    if (lifecycle.getTurnHookResolution?.(r)?.allResolved) continue;
                     if (!r.usage) r.usage = { usedCount: 0, lastUsedAt: 0 };
                     r.usage.usedCount = (Number(r.usage.usedCount) || 0) + 1;
                     r.usage.lastUsedAt = now;
@@ -14850,6 +15058,8 @@
                 block: [staticBlock, dynamicBlock].filter(Boolean).join('\n\n'),
                 split: Boolean(splitMode && staticBlock && dynamicBlock),
                 openHooks: lifecycle.openHooks,
+                recentResolvedHooks: lifecycle.recentResolvedHooks || [],
+                dormantHooks: lifecycle.dormantHooks || [],
                 continuityState: projectedState,
                 results,
                 stats: {
@@ -22616,6 +22826,7 @@
                     'core.locked': (p) => `확정 사실(${p.subject}): "${p.value}" — 임의로 바꾸지 말 것.`,
                     'core.inferred': (p) => `[추정·단정 금지] ${p.subject}: ${p.value}`,
                     'core.past': (p) => `${p.subject}(${p.value})${koJosa(p.subject, '은', '는')} 과거 사실이므로 현재 상태처럼 쓰지 말 것.`,
+                    'core.obsolete_hook': (p) => `과거 약속·요구("${p.hook}")${koJosa(p.hook, '은', '는')} ${p.reason ? `[${p.reason}] ` : ''}T${p.closedTurn}에 이미 해소·무효화되어 종료되었으므로 미이행 약속처럼 다시 요구하거나 되살리지 말 것.`,
                     'entity.asleep': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} 현재 수면 중이므로 깨어나기 전까지 능동적인 행동이나 대화를 진행하지 말 것.`,
                     'entity.unconscious': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} ${p.reason || '컨디션 고갈로 의식을 잃고 실신한 상태'}이므로 깨어나기 전까지 스스로 말하거나 움직이거나 능동적으로 행동하지 말 것.`,
                     'entity.exhausted': (p) => p.context === 'intimacy' ? `${p.actor}${koJosa(p.actor, '은', '는')} 정사 중 컨디션이 바닥나 극심하게 탈진해 몸을 가누지 못한다(${p.detail || '움직임 불가·실신 직전'}) — 능동적 움직임·체위 유지·주도 행동을 금지하고, 힘없이 무너지거나 실신 직전 상태로 묘사할 것.` : `${p.actor}${koJosa(p.actor, '은', '는')} 컨디션이 바닥나 손가락 까딱하기도 힘들 정도로 극심하게 탈진했다(${p.detail || '바닥에 주저앉음·실신 위험'}) — 서 있거나 격한 행동·정상 이동을 금지하고, 주저앉거나 기대어 겨우 숨을 고르며 무리하면 즉시 실신하는 상태로 묘사할 것.`,
@@ -22652,6 +22863,7 @@
                     'core.locked': (p) => `確定事実（${p.subject}）: 「${p.value}」— 勝手に改変しないこと。`,
                     'core.inferred': (p) => `[推測・断定禁止] ${p.subject}: ${p.value}`,
                     'core.past': (p) => `${p.subject}（${p.value}）は過去の事実のため、現在の状態として描かないこと。`,
+                    'core.obsolete_hook': (p) => `過去の約束・要求（「${p.hook}」）は${p.reason ? `（${p.reason}）` : ''}T${p.closedTurn}時点で既に解消・無効化され終了しているため、未履行の約束として再要求したり蒸し返したりしないこと。`,
                     'entity.asleep': (p) => `${p.actor}は現在眠っているため、目を覚ますまで能動的な行動や会話をさせないこと。`,
                     'entity.unconscious': (p) => `${p.actor}は${p.reason || 'コンディション枯渇で意識を失い気絶した状態'}のため、目を覚ますまで自ら話したり動いたり能動的に行動させないこと。`,
                     'entity.exhausted': (p) => p.context === 'intimacy' ? `${p.actor}は性交中にコンディションが底をつき極度に消耗して体を支えられない（${p.detail || '動作不能・失神寸前'}）— 能動的な動きや体位維持を禁じ、力なく崩れ落ちるか気絶寸前の状態で描くこと。` : `${p.actor}はコンディションが底をつき指一本動かすのも辛いほど極度に消耗している（${p.detail || '床にへたり込み・失神の危険'}）— 立ち歩きや激しい行動を禁じ、へたり込むか寄りかかって息を整え、無理をすれば即座に失神する状態で描くこと。`,
@@ -22688,6 +22900,7 @@
                     'core.locked': (p) => `Locked fact (${p.subject}): "${p.value}" — do not alter or contradict.`,
                     'core.inferred': (p) => `[Inferred · do not state as certain] ${p.subject}: ${p.value}`,
                     'core.past': (p) => `${p.subject} (${p.value}) is a past state; do not depict it as active in the present.`,
+                    'core.obsolete_hook': (p) => `Past promise/request ("${p.hook}") is ALREADY CLOSED/OBSOLETE as of T${p.closedTurn}${p.reason ? ` (${p.reason})` : ''} — NEVER revive, enforce, or re-demand it as unfulfilled.`,
                     'entity.asleep': (p) => `${p.actor} is currently asleep; do not depict them acting or speaking until visibly woken.`,
                     'entity.unconscious': (p) => `${p.actor} has fainted and is unconscious (${p.reason || 'critical condition exhaustion'}); do not depict them speaking, moving, or acting until visibly revived.`,
                     'entity.exhausted': (p) => p.context === 'intimacy' ? `${p.actor}'s physical condition has bottomed out mid-intimacy (${p.detail || 'immobile exhaustion, brink of fainting'}) — forbid active movement, posture holding, or initiative; depict them limp, spent, or on the verge of passing out.` : `${p.actor}'s physical condition has bottomed out (${p.detail || 'barely able to lift a finger, slumping to the floor, risk of sudden fainting'}) — forbid normal walking or strenuous action; depict them slumped/leaning, barely breathing, and prone to fainting if pushed.`,
@@ -22731,9 +22944,11 @@
         const extractCoreSignals = (continuityState, opts = {}) => {
             const directives = [];
             const facts = [];
-            if (!continuityState || continuityState.status === 'empty') return { directives, facts };
+            const recentClosed = Array.isArray(opts?.recentResolvedHooks) ? opts.recentResolvedHooks : [];
+            const hasState = Boolean(continuityState && continuityState.status !== 'empty');
+            if (!hasState && !recentClosed.length) return { directives, facts };
             const lang = ['ko', 'ja', 'en'].includes(opts?.lang) ? opts.lang : 'ko';
-            const chars = Array.isArray(continuityState.characters) ? continuityState.characters : [];
+            const chars = hasState && Array.isArray(continuityState.characters) ? continuityState.characters : [];
             let lockedCount = 0;
             let inferredCount = 0;
 
@@ -22799,6 +23014,43 @@
                             });
                         }
                     }
+                }
+            }
+            if (recentClosed.length) {
+                const prioritized = recentClosed.slice().sort((a, b) => {
+                    const ar = a?.reason ? 1 : 0;
+                    const br = b?.reason ? 1 : 0;
+                    if (ar !== br) return br - ar;
+                    return Number(b?.closedTurn || 0) - Number(a?.closedTurn || 0);
+                });
+                const seenObsolete = new Set();
+                for (const h of prioritized) {
+                    if (seenObsolete.size >= 2) break;
+                    const rk = normStr(h?.key);
+                    const rt = normStr(h?.text);
+                    let body = '';
+                    if (!rk || !rt || normKey(rk) === normKey(rt) || (rk.length >= 4 && rt.startsWith(rk))) body = rt || rk;
+                    else body = `${rk}: ${rt}`;
+                    if (!body) continue;
+                    if (body.length > 90) body = `${body.slice(0, 89).trim()}…`;
+                    const hKey = normKey(rk || body);
+                    if (!hKey || seenObsolete.has(hKey)) continue;
+                    seenObsolete.add(hKey);
+                    directives.push({
+                        extensionId: 'core.memory',
+                        kind: 'hard',
+                        priority: 88,
+                        conflictGroup: `core:obsolete_hook:${hKey}`,
+                        directiveKey: `core:obsolete_hook:${hKey}`,
+                        actor: '',
+                        actorStatus: '',
+                        code: 'core.obsolete_hook',
+                        params: { hook: body, closedTurn: Number(h?.closedTurn || 0), reason: normStr(h?.reason) },
+                        text: '',
+                        bypassCooldown: true,
+                        allowWhenInactive: true,
+                        source: 'core'
+                    });
                 }
             }
             return { directives, facts };
@@ -23533,7 +23785,10 @@
                     scopeId: scope.rawScopeId,
                     turn: Number(turnContext.turn || 0) + 1,
                     lang: storyLang,
-                    coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, { lang: storyLang }),
+                    coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, {
+                        lang: storyLang,
+                        recentResolvedHooks: recall?.recentResolvedHooks || []
+                    }),
                     extensionItems: picked.selected,
                     readOnly: false
                 })
@@ -23919,7 +24174,10 @@
                     scopeId: scope.rawScopeId,
                     turn: Number(turnContext.turn || 0) + 1,
                     lang: storyLang,
-                    coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, { lang: storyLang }),
+                    coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, {
+                        lang: storyLang,
+                        recentResolvedHooks: recall?.recentResolvedHooks || []
+                    }),
                     extensionItems: picked.selected,
                     readOnly: true
                 })
