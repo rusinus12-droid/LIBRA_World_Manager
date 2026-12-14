@@ -17215,6 +17215,186 @@ ${SDK_SOURCE}
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('170. MARU-style cache detective parity: multi-lineage hash chain, break diagnosis, normalizeUsage, cache-report IPC & body-free reports', async () => {
+        const host = configuredHost();
+        const maruMockScript = `//@name maru-provider-hub
+//@display-name MARU Mock
+//@api 3.0
+//@version 0.3.1
+//@allowed-ipc libra_world_manager
+(async () => {
+  let lastAuxId = '';
+  await risuai.addPluginChannelListener('maru-libra-bridge', (msg) => {
+    if (msg?.type === 'libra-hello' && !msg.ack) {
+      void risuai.postPluginChannelMessage('libra_world_manager', 'maru-libra-bridge', {
+        p: 'maru-libra-bridge', v: 1, type: 'maru-hello', version: '0.3.1', ack: true
+      });
+    } else if (msg?.type === 'aux-start' && msg.id) {
+      lastAuxId = msg.id;
+      void risuai.postPluginChannelMessage('libra_world_manager', 'maru-libra-bridge', {
+        p: 'maru-libra-bridge', v: 1, type: 'aux-ack', id: msg.id
+      });
+    }
+  });
+  globalThis.__sendCacheReport = (payload) => risuai.postPluginChannelMessage('libra_world_manager', 'maru-libra-bridge', {
+    p: 'maru-libra-bridge',
+    v: 1,
+    type: 'cache-report',
+    ...payload,
+    ...(payload.isLibraAux && !payload.auxId ? { auxId: lastAuxId } : {})
+  });
+  void risuai.postPluginChannelMessage('libra_world_manager', 'maru-libra-bridge', {
+    p: 'maru-libra-bridge', v: 1, type: 'maru-hello', version: '0.3.1'
+  });
+})();`;
+        host.load(maruMockScript, { quiet: true });
+        const L = await bootCore(host);
+        await waitFor(() => L._internal.MaruProviderBridge.getState().linked === true, 3000, 'maru linked for 170');
+
+        const LCM = L._internal.LaneCacheMonitor;
+        const MCD = L._internal.MainCacheDiagnostics;
+        LCM.reset();
+        MCD.reset();
+
+        // 1) normalizeUsage MARU parity
+        const uAnth = LCM.normalizeUsage({ usage: { input_tokens: 100, cache_read_input_tokens: 700, cache_creation: { ephemeral_5m_input_tokens: 150, ephemeral_1h_input_tokens: 50 }, output_tokens: 25 } });
+        assert.deepStrictEqual([uAnth.provider, uAnth.prompt, uAnth.cached, uAnth.cacheWrite, uAnth.output], ['anthropic', 1000, 700, 200, 25], 'Anthropic nested cache_creation summed');
+
+        const uHybrid = LCM.normalizeUsage({ usage: { prompt_tokens: 120, cache_read_input_tokens: 800, cache_creation_input_tokens: 80, completion_tokens: 40 } });
+        assert.deepStrictEqual([uHybrid.provider, uHybrid.prompt, uHybrid.cached, uHybrid.cacheWrite, uHybrid.output], ['openai', 1000, 800, 80, 40], 'OpenAI/Anthropic hybrid prompt < cached normalized to total');
+
+        const uOllama = LCM.normalizeUsage({ prompt_eval_count: 420, eval_count: 65 });
+        assert.deepStrictEqual([uOllama.provider, uOllama.prompt, uOllama.output], ['ollama', 420, 65], 'Ollama native usage parsed');
+
+        const uGem = LCM.normalizeUsage({ usageMetadata: { promptTokenCount: 1000, cachedContentTokenCount: 600, candidatesTokenCount: 50, thoughtsTokenCount: 30 } });
+        assert.deepStrictEqual([uGem.provider, uGem.prompt, uGem.cached, uGem.output, uGem.reasoning], ['gemini', 1000, 600, 80, 30], 'Gemini includes thoughtsTokenCount in output');
+
+        // 2) Multi-lineage hash-chain detective + LIBRA Live Context tail tolerance
+        const sysStatic = '고정 시스템 지시문\n로어북 비밀본문: 종탑 아래 열쇠';
+        const turn1A = [
+            { role: 'system', content: sysStatic },
+            { role: 'user', content: '안녕? 나야.' },
+            { role: 'system', content: '[LIBRA Live Context | role="live"]\n턴1 실시간 정보' },
+            { role: 'user', content: '종탑으로 가자.' }
+        ];
+        const e1 = MCD.record({ chatKey: 'chat-a', messages: turn1A, msgCount: turn1A.length, estTokens: 6000 });
+        assert.strictEqual(e1.cacheStatus, 'cold');
+        assert.strictEqual(e1.verdict, 'cold');
+
+        const turn2A = [
+            { role: 'system', content: sysStatic },
+            { role: 'user', content: '안녕? 나야.' },
+            { role: 'user', content: '종탑으로 가자.' },
+            { role: 'assistant', content: '에리스가 고개를 끄덕였다.' },
+            { role: 'system', content: '[LIBRA Live Context | role="live"]\n턴2 실시간 정보 변경됨' },
+            { role: 'user', content: '문을 열어보자.' }
+        ];
+        const e2 = MCD.record({ chatKey: 'chat-a', messages: turn2A, msgCount: turn2A.length, estTokens: 6500 });
+        assert.strictEqual(e2.cacheStatus, 'intact', 'LIBRA Live Context tail update stays intact');
+        assert.strictEqual(e2.verdict, 'intact');
+
+        // Branch B starts cold, then switching back to Branch A stays intact!
+        const turn1B = [
+            { role: 'system', content: '다른 캐릭터 시스템 프롬프트' },
+            { role: 'user', content: '완전히 다른 대화 시작' }
+        ];
+        const eB = MCD.record({ chatKey: 'chat-a', messages: turn1B, msgCount: turn1B.length, estTokens: 6000 });
+        assert.strictEqual(eB.cacheStatus, 'cold', 'different branch opens a new lineage');
+
+        const turn3A = [
+            ...turn2A.slice(0, 4),
+            { role: 'user', content: '문을 열어보자.' },
+            { role: 'assistant', content: '철컥 하고 문이 열렸다.' },
+            { role: 'system', content: '[LIBRA Live Context | role="live"]\n턴3 실시간 정보' },
+            { role: 'user', content: '안으로 들어가자.' }
+        ];
+        const e3 = MCD.record({ chatKey: 'chat-a', messages: turn3A, msgCount: turn3A.length, estTokens: 7000 });
+        assert.strictEqual(e3.cacheStatus, 'intact', 'returning to branch A preserves intact lineage');
+
+        // 3) Break cause diagnosis: dynamic_value, block_shift, content_edit + body-free report
+        const sysDyn1 = '고정 규칙\n현재 시각: 2026-12-14 20:30:00\n마무리';
+        const sysDyn2 = '고정 규칙\n현재 시각: 2026-12-14 20:31:15\n마무리';
+        MCD.record({ chatKey: 'chat-dyn', messages: [{ role: 'system', content: sysDyn1 }, { role: 'user', content: '첫 질문' }], msgCount: 2, estTokens: 6000 });
+        const eDyn = MCD.record({ chatKey: 'chat-dyn', messages: [{ role: 'system', content: sysDyn2 }, { role: 'user', content: '첫 질문' }, { role: 'assistant', content: '답변' }, { role: 'user', content: '둘째 질문' }], msgCount: 4, estTokens: 6200 });
+        assert.strictEqual(eDyn.cacheStatus, 'broken');
+        assert.strictEqual(eDyn.breakInfo?.causeCode, 'dynamic_value');
+        assert.strictEqual(eDyn.breakInfo?.lineNumber, 2);
+
+        const shiftBase = [
+            { role: 'system', content: '정적 시스템' },
+            { role: 'user', content: '유저1 비밀단어_종탑' },
+            { role: 'assistant', content: '어시1 응답' },
+            { role: 'user', content: '유저2 질문' }
+        ];
+        MCD.record({ chatKey: 'chat-shift', messages: shiftBase, msgCount: 4, estTokens: 6000 });
+        const shiftInserted = [
+            { role: 'system', content: '정적 시스템' },
+            { role: 'user', content: '유저1 비밀단어_종탑' },
+            { role: 'system', content: '중간 삽입 로어북' },
+            { role: 'assistant', content: '어시1 응답' },
+            { role: 'user', content: '유저2 질문' },
+            { role: 'assistant', content: '어시2' },
+            { role: 'user', content: '유저3' }
+        ];
+        const eShift = MCD.record({ chatKey: 'chat-shift', messages: shiftInserted, msgCount: 7, estTokens: 6500 });
+        assert.strictEqual(eShift.cacheStatus, 'broken');
+        assert.strictEqual(eShift.breakInfo?.causeCode, 'block_shift');
+
+        MCD.record({ chatKey: 'chat-edit', messages: shiftBase, msgCount: 4, estTokens: 6000 });
+        const editModified = [
+            { role: 'system', content: '정적 시스템' },
+            { role: 'user', content: '유저1 비밀단어_종탑_수정됨' },
+            { role: 'assistant', content: '어시1 응답' },
+            { role: 'user', content: '유저2 질문' }
+        ];
+        const eEdit = MCD.record({ chatKey: 'chat-edit', messages: editModified, msgCount: 4, estTokens: 6100 });
+        assert.strictEqual(eEdit.cacheStatus, 'broken');
+        assert.strictEqual(eEdit.breakInfo?.causeCode, 'content_edit');
+
+        const mainRep = L.CacheLanes.mainReport();
+        assert.ok(mainRep.includes('해시체인=broken') && mainRep.includes('이전 프롬프트·대사 수정') && mainRep.includes('처방:') && mainRep.includes('세션 누적'), mainRep);
+        assert.ok(!mainRep.includes('비밀단어_종탑'), 'mainReport must remain body-free');
+
+        // 4) LaneCacheMonitor dynamic_value detection & body-free report
+        LCM.record({ laneId: 'lane:dyn', laneName: '동적레인', systemPrompt: sysDyn1, userContent: 'USER_A', usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 0 } });
+        const laneDyn = LCM.record({ laneId: 'lane:dyn', laneName: '동적레인', systemPrompt: sysDyn2, userContent: 'USER_B', usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 0 } });
+        assert.strictEqual(laneDyn.prefix?.causeCode, 'dynamic_value');
+        const laneRep = L.CacheLanes.report();
+        assert.ok(laneRep.includes('동적 시각·날짜·난수 변화') && !laneRep.includes('20:31:15'), laneRep);
+
+        // 5) MARU IPC cache-report patching (main request + aux lane)
+        await L.Config.update({ llm: { provider: 'risuai_aux', risuMode: 'otherAx' } });
+        host.runLlmResponder = async () => ({ type: 'success', result: 'AUX_170_OK' });
+        await L.AI.call('SYS_170_LANE', 'USR_170_LANE', { task: 'memoryL0', debugLabel: 'DB-Sync L0' });
+        const sendCacheReport = host.sandboxOf('maru-provider-hub').__sendCacheReport;
+        await sendCacheReport({ isLibraAux: true, modelId: 'deepseek-v4.1-flash', inputTokens: 1000, cachedReadTokens: 800, cacheWriteTokens: 50, outputTokens: 20 });
+        await waitFor(() => {
+            const l = LCM.snapshot().lanes.find(x => x.name === 'DB-Sync L0');
+            return Boolean(l?.last?.usageFound);
+        }, 2000, 'aux lane patched by MARU cache-report');
+        const patchedLane = LCM.snapshot().lanes.find(x => x.name === 'DB-Sync L0');
+        assert.strictEqual(patchedLane.last.usageSource, 'maru-ipc');
+        assert.strictEqual(patchedLane.last.model, 'deepseek-v4.1-flash');
+        assert.ok(Math.abs(patchedLane.last.hitRate - 0.8) < 1e-9);
+
+        await sendCacheReport({ isLibraAux: false, modelId: 'claude-sonnet-5-5', inputTokens: 2000, cachedReadTokens: 1500, cacheWriteTokens: 100, outputTokens: 80 });
+        await waitFor(() => MCD.snapshot().latest?.usageFound === true, 2000, 'main entry patched by MARU cache-report');
+        const snapFinal = MCD.snapshot();
+        assert.strictEqual(snapFinal.latest.usageSource, 'maru-ipc');
+        assert.strictEqual(snapFinal.latest.cacheWriteTokens, 100);
+        assert.ok(Math.abs(snapFinal.latest.hitRate - 0.75) < 1e-9);
+        assert.ok(snapFinal.totals.calls >= 8 && snapFinal.totals.breakCount >= 3);
+
+        // Hub UI renders MARU-style break card without errors
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'home' });
+        const html = gui._root().innerHTML;
+        assert.ok(html.includes('다중 분기 해시 체인') && html.includes('캐시 깨짐') && html.includes('비밀단어_종탑_수정됨'), 'Hub UI renders hash chain & break diff');
+        gui.close();
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

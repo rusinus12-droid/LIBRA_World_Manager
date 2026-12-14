@@ -2746,6 +2746,45 @@
     // The v3 LLM call governor belonged to the narrative planner; the core never throttles extension calls.
     const NarrativeCacheKeeper = { approveLlmCall: () => ({ approved: true }) };
 
+    // Shared MARU-style hash-chain cache detective & break-cause diagnoser (body-free reports).
+    const CACHE_DYNAMIC_VALUE_RE = /(?:\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
+    const cacheFastHash = (str) => {
+        const s = String(str ?? '');
+        let h = 2166136261;
+        for (let i = 0; i < s.length; i += 1) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0).toString(16).padStart(8, '0');
+    };
+    const diagnoseCacheBreakCause = (prevBlocks, curBlocks, breakIdx, beforeLine, afterLine) => {
+        const strippedOld = String(beforeLine || '').replace(CACHE_DYNAMIC_VALUE_RE, '<DYN>').replace(/\d{4,}/g, '<NUM>');
+        const strippedNew = String(afterLine || '').replace(CACHE_DYNAMIC_VALUE_RE, '<DYN>').replace(/\d{4,}/g, '<NUM>');
+        if (strippedOld === strippedNew && beforeLine !== afterLine) {
+            return {
+                code: 'dynamic_value',
+                badge: '⏰ 동적 시각·날짜·난수 변화',
+                advice: '프롬프트 앞부분에 매 턴 바뀌는 시각·날짜·UUID/난수가 포함되어 그 줄부터 캐시가 깨집니다. 동적 변수는 마지막 유저 턴 근처로 옮겨 주세요.'
+            };
+        }
+        if (Array.isArray(prevBlocks) && Array.isArray(curBlocks)) {
+            const nextMatchInCur = curBlocks.slice(breakIdx + 1, breakIdx + 4).some(b => b && b.hash === prevBlocks[breakIdx]?.hash);
+            const nextMatchInPrev = prevBlocks.slice(breakIdx + 1, breakIdx + 4).some(b => b && b.hash === curBlocks[breakIdx]?.hash);
+            if (nextMatchInCur || nextMatchInPrev) {
+                return {
+                    code: 'block_shift',
+                    badge: '📚 중간 로어북·노트 삽입/밀림',
+                    advice: '대화 앞·중간에 로어북이나 메모 블록이 끼어들거나 빠져 뒤쪽 블록 위치가 밀렸습니다. 변동 블록은 최근 턴 직전으로 배치해 주세요.'
+                };
+            }
+        }
+        return {
+            code: 'content_edit',
+            badge: '✏️ 이전 프롬프트·대사 수정',
+            advice: '시스템 지시문이나 이전 대화 턴 본문이 수정되어 해당 위치부터 새 캐시를 작성했습니다.'
+        };
+    };
+
     // ── Lane cache monitor ──
     // Per internal work lane (DB-Sync L0, episode resum, each extension's AI task…) prompt-cache hit tracking.
     // Usage parsing follows 캐시 감시관 안쨩 (Gemini usageMetadata / Gemini Interactions / Anthropic / OpenAI·DeepSeek·
@@ -2772,10 +2811,11 @@
                 const pt = num(um.promptTokenCount ?? um.prompt_token_count);
                 const ct = num(um.cachedContentTokenCount ?? um.cached_content_token_count);
                 const ot = num(um.candidatesTokenCount ?? um.candidates_token_count);
-                if (pt || ct || ot) {
+                const rt = num(um.thoughtsTokenCount ?? um.thoughts_token_count);
+                if (pt || ct || ot || rt) {
                     acc.found = true; acc.provider = 'gemini';
-                    acc.prompt = pt || 0; acc.cached = ct || 0; acc.output = ot || 0;
-                    acc.reasoning = num(um.thoughtsTokenCount ?? um.thoughts_token_count) || 0;
+                    acc.prompt = pt || 0; acc.cached = ct || 0; acc.output = (ot || 0) + (rt || 0);
+                    acc.reasoning = rt || 0;
                     return acc;
                 }
             }
@@ -2800,7 +2840,10 @@
             if (anthropicShape) {
                 const inp = num(u.input_tokens) || 0;
                 const cr = num(u.cache_read_input_tokens) || 0;
-                const cc = num(u.cache_creation_input_tokens) || 0;
+                const ccFlat = num(u.cache_creation_input_tokens);
+                const cc = ccFlat !== null
+                    ? ccFlat
+                    : ((num(u.cache_creation?.ephemeral_5m_input_tokens) || 0) + (num(u.cache_creation?.ephemeral_1h_input_tokens) || 0));
                 const out = num(u.output_tokens) || 0;
                 if (inp || cr || cc || out) {
                     acc.found = true; acc.provider = 'anthropic';
@@ -2816,10 +2859,22 @@
                 ?? u.prompt_cache_hit_tokens ?? u.cached_tokens ?? u.cache_read_input_tokens);
             const cWrite = num(u.cache_creation_input_tokens ?? u.prompt_tokens_details?.cache_write_tokens ?? u.input_tokens_details?.cache_write_tokens);
             const ot = num(u.completion_tokens ?? u.output_tokens);
+            if (u.cache_read_input_tokens !== undefined && u.cache_read_input_tokens !== null && pt !== null && cached !== null && pt < cached) {
+                pt = pt + cached + (cWrite || 0);
+            }
             if (pt || ot || cached) {
                 acc.found = true; acc.provider = 'openai';
                 acc.prompt = pt || 0; acc.cached = cached || 0; acc.cacheWrite = cWrite || 0; acc.output = ot || 0;
                 acc.reasoning = num(u.completion_tokens_details?.reasoning_tokens ?? u.output_tokens_details?.reasoning_tokens) || 0;
+                return acc;
+            }
+            if (u.prompt_eval_count !== undefined || u.eval_count !== undefined) {
+                const pe = num(u.prompt_eval_count) || 0;
+                const ev = num(u.eval_count) || 0;
+                if (pe || ev) {
+                    acc.found = true; acc.provider = 'ollama';
+                    acc.prompt = pe; acc.output = ev;
+                }
             }
             return acc;
         };
@@ -2847,13 +2902,26 @@
             const identical = idx === curText.length && idx === prev.text.length;
             const inSystem = idx < cur.sysLen;
             const userOffset = idx <= cur.sysLen ? 0 : Math.max(0, idx - cur.sysLen - 3);
+            const line = identical ? '' : lineAt(curText, idx);
+            const prevLine = identical ? '' : lineAt(prev.text, idx);
+            let lineNumber = 0;
+            if (!identical) {
+                const partStart = inSystem ? 0 : (cur.sysLen + 3);
+                const slice = curText.slice(partStart, Math.max(partStart, idx));
+                lineNumber = slice.split('\n').length;
+            }
+            const diag = identical ? null : diagnoseCacheBreakCause(null, null, 0, prevLine, line);
             return {
                 rate: curText.length ? idx / curText.length : 1,
                 identical,
                 part: identical ? '' : (inSystem ? 'system' : 'user'),
                 offset: identical ? 0 : (inSystem ? idx : userOffset),
-                line: identical ? '' : lineAt(curText, idx),
-                prevLine: identical ? '' : lineAt(prev.text, idx)
+                lineNumber,
+                line,
+                prevLine,
+                causeCode: diag ? diag.code : '',
+                causeBadge: diag ? diag.badge : '',
+                causeAdvice: diag ? diag.advice : ''
             };
         };
         const emit = () => listeners.forEach((fn) => { try { fn(); } catch (_) {} });
@@ -2966,20 +3034,22 @@
                 const last = l.last;
                 const pfx = last?.prefix;
                 const pfxText = !pfx ? '기준 호출' : (pfx.identical ? '완전 동일' : `${pct(pfx.rate)} · 분기 ${pfx.part}@${pfx.offset}자`);
-                lines.push(`  ${i + 1}. ${l.name} -> ${l.calls}회 · 가중 ${pct(l.hitRate)} · 최근 ${last?.usageFound ? `${pct(last.hitRate)} (${last.cached.toLocaleString()}/${last.prompt.toLocaleString()})` : (last?.ok === false ? `오류 (${last.error.slice(0, 60)})` : '사용량 미보고')} · 프리픽스 ${pfxText}${crossText(last)}${last?.model ? ` · ${last.model}` : ''}`);
+                const causePart = (pfx && !pfx.identical && pfx.causeCode === 'dynamic_value' && pfx.causeBadge) ? ` · ${pfx.causeBadge}` : '';
+                const writePart = l.sumCacheWrite > 0 ? ` · 쓰기 ${l.sumCacheWrite.toLocaleString()}` : '';
+                lines.push(`  ${i + 1}. ${l.name} -> ${l.calls}회 · 가중 ${pct(l.hitRate)}${writePart} · 최근 ${last?.usageFound ? `${pct(last.hitRate)} (${last.cached.toLocaleString()}/${last.prompt.toLocaleString()})` : (last?.ok === false ? `오류 (${last.error.slice(0, 60)})` : '사용량 미보고')} · 프리픽스 ${pfxText}${causePart}${crossText(last)}${last?.model ? ` · ${last.model}` : ''}`);
             });
             return lines.join('\n');
         };
         const reset = () => { lanes.clear(); sessionStartedAt = Date.now(); lastGlobal = null; emit(); };
-        // Late usage (e.g. RisuAI auxiliary route: runLLMModel returns text only, usage is read back from fetch logs).
-        const patchUsage = (entry, rawUsage, model = '') => {
+        // Late usage (e.g. RisuAI auxiliary route: runLLMModel returns text only, usage is read back from fetch logs or MARU IPC).
+        const patchUsage = (entry, rawUsage, model = '', usageSource = 'fetchlog') => {
             if (!entry || entry.usageFound || !entry.ok) return false;
             const lane = lanes.get(entry.laneId);
             const usage = normalizeUsage(rawUsage);
             if (model) entry.model = String(model).slice(0, 80);
             if (!usage.found) { if (model) emit(); return false; }
             entry.usageFound = true;
-            entry.usageSource = 'fetchlog';
+            entry.usageSource = String(usageSource || 'fetchlog');
             entry.prompt = usage.prompt;
             entry.cached = usage.cached;
             entry.cacheWrite = usage.cacheWrite;
@@ -3216,23 +3286,196 @@
         return Object.freeze({ load, setEnabled, enqueue, notifyMainComplete, getState, probe, _parseResponseUsage: parseResponseUsage });
     })();
 
-    // Main-request prompt cache diagnostics (ring buffer + warm/packed-chat/trim verdicts).
+    // Main-request prompt cache diagnostics (MARU-style multi-lineage hash-chain detective + warm/packed-chat/trim verdicts).
     const MainCacheDiagnostics = (() => {
         const MAX_ENTRIES = 24;
+        const MAX_LINEAGES = 6;
         const WARM_GAP_MS = 300000;
         const entries = [];
+        const lineagePoolByChat = new Map();
         let callIndex = 0;
         let lastAt = 0;
+
+        const extractMsgText = (m) => {
+            if (!m) return '';
+            const c = m.content ?? m.text ?? m.data ?? '';
+            if (typeof c === 'string') return c;
+            if (Array.isArray(c)) {
+                return c.map(p => (typeof p === 'string' ? p : String(p?.text ?? p?.content ?? p?.value ?? ''))).join('\n');
+            }
+            return String(c || '');
+        };
+        const buildHashBlocks = (messages = []) => {
+            if (!Array.isArray(messages) || !messages.length) return [];
+            const leadingSys = [];
+            const blocks = [];
+            let passedLeading = false;
+            let turnNum = 0;
+            for (const m of messages) {
+                if (!m) continue;
+                const rawRole = String(m.role || '').trim().toLowerCase();
+                const text = extractMsgText(m);
+                const isSysLike = rawRole === 'system' || rawRole === 'developer';
+                if (isSysLike && !passedLeading) {
+                    if (text.trim()) leadingSys.push(text);
+                    continue;
+                }
+                if (!passedLeading && leadingSys.length) {
+                    const sysText = leadingSys.join('\n\n');
+                    blocks.push({
+                        idx: -1,
+                        role: 'system',
+                        label: '시스템 프롬프트',
+                        hash: cacheFastHash(`sys:${sysText}`),
+                        text: sysText,
+                        isLiveBlock: false
+                    });
+                }
+                passedLeading = true;
+                const role = (rawRole === 'assistant' || rawRole === 'char' || rawRole === 'bot')
+                    ? 'assistant'
+                    : (isSysLike ? 'system' : 'user');
+                const isLiveBlock = text.startsWith('[LIBRA Live Context');
+                turnNum += 1;
+                const roleLabel = role === 'assistant' ? '어시스턴트' : (role === 'system' ? '시스템' : '유저');
+                blocks.push({
+                    idx: blocks.length,
+                    role,
+                    label: isLiveBlock ? 'LIBRA 실시간 컨텍스트' : `#${turnNum}번 턴 (${roleLabel})`,
+                    hash: cacheFastHash(`${role}:${text}`),
+                    text,
+                    isLiveBlock
+                });
+            }
+            if (!passedLeading && leadingSys.length) {
+                const sysText = leadingSys.join('\n\n');
+                blocks.push({
+                    idx: -1,
+                    role: 'system',
+                    label: '시스템 프롬프트',
+                    hash: cacheFastHash(`sys:${sysText}`),
+                    text: sysText,
+                    isLiveBlock: false
+                });
+            }
+            return blocks;
+        };
+        const analyzeHashChain = (chatKey, messages) => {
+            const curBlocks = buildHashBlocks(messages);
+            if (!curBlocks.length) {
+                return { cacheStatus: '', matchedBlocks: 0, totalBlocks: 0, reusableBlocks: 0, breakInfo: null };
+            }
+            const scopeKey = String(chatKey || 'default');
+            const pool = lineagePoolByChat.get(scopeKey) || [];
+            let bestLineage = null;
+            let bestMatched = -1;
+            let bestShared = -1;
+            for (const lin of pool) {
+                let prefix = 0;
+                const minLen = Math.min(lin.blocks.length, curBlocks.length);
+                while (prefix < minLen && lin.blocks[prefix].hash === curBlocks[prefix].hash) prefix += 1;
+                const prevHashes = new Set(lin.blocks.map(b => b.hash));
+                let shared = 0;
+                for (const cb of curBlocks) {
+                    if (prevHashes.has(cb.hash)) shared += 1;
+                }
+                if (prefix > bestMatched || (prefix === bestMatched && shared > bestShared)) {
+                    bestMatched = prefix;
+                    bestShared = shared;
+                    bestLineage = lin;
+                }
+            }
+            const isSameConversation = Boolean(
+                bestLineage
+                && (
+                    bestMatched > 0
+                    || bestShared >= Math.max(1, Math.min(bestLineage.blocks.length, curBlocks.length) - 2)
+                    || (pool.length === 1 && curBlocks.length <= 3 && bestLineage.blocks.length <= 3)
+                )
+            );
+            let cacheStatus = 'cold';
+            let matchedBlocks = 0;
+            let reusableBlocks = 0;
+            let breakInfo = null;
+            if (isSameConversation && bestLineage) {
+                const prevBlocks = bestLineage.blocks;
+                matchedBlocks = bestMatched;
+                reusableBlocks = Math.max(0, prevBlocks.length - 1);
+                const tailFloor = Math.max(0, prevBlocks.length - 4);
+                for (let idx = prevBlocks.length - 1; idx >= tailFloor; idx -= 1) {
+                    if (prevBlocks[idx]?.isLiveBlock) {
+                        reusableBlocks = Math.min(reusableBlocks, idx);
+                    }
+                }
+                if (matchedBlocks >= reusableBlocks) {
+                    cacheStatus = 'intact';
+                } else {
+                    cacheStatus = 'broken';
+                    const bIdx = matchedBlocks;
+                    const oldText = prevBlocks[bIdx]?.text || '';
+                    const newText = curBlocks[bIdx]?.text || '';
+                    const oldLines = oldText.split('\n');
+                    const newLines = newText.split('\n');
+                    let diffLine = 1;
+                    for (let ln = 0; ln < Math.max(oldLines.length, newLines.length); ln += 1) {
+                        if (oldLines[ln] !== newLines[ln]) {
+                            diffLine = ln + 1;
+                            break;
+                        }
+                    }
+                    let charOffset = 0;
+                    const minChars = Math.min(oldText.length, newText.length);
+                    while (charOffset < minChars && oldText.charCodeAt(charOffset) === newText.charCodeAt(charOffset)) {
+                        charOffset += 1;
+                    }
+                    const beforeRaw = (oldLines[diffLine - 1] ?? '(빈 줄)').slice(0, 160);
+                    const afterRaw = (newLines[diffLine - 1] ?? '(빈 줄)').slice(0, 160);
+                    const diag = diagnoseCacheBreakCause(prevBlocks, curBlocks, bIdx, beforeRaw, afterRaw);
+                    breakInfo = {
+                        brokenAtBlock: curBlocks[bIdx]?.label || `#${bIdx + 1}`,
+                        blockIndex: bIdx,
+                        lineNumber: diffLine,
+                        charOffset,
+                        causeCode: diag.code,
+                        causeBadge: diag.badge,
+                        causeAdvice: diag.advice,
+                        beforeLine: beforeRaw,
+                        afterLine: afterRaw
+                    };
+                }
+                bestLineage.blocks = curBlocks;
+                bestLineage.updatedAt = Date.now();
+            } else {
+                cacheStatus = 'cold';
+                matchedBlocks = 0;
+                pool.unshift({
+                    id: `lin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    updatedAt: Date.now(),
+                    blocks: curBlocks
+                });
+                if (pool.length > MAX_LINEAGES) {
+                    pool.sort((a, b) => b.updatedAt - a.updatedAt);
+                    pool.length = MAX_LINEAGES;
+                }
+                lineagePoolByChat.set(scopeKey, pool);
+            }
+            return { cacheStatus, matchedBlocks, totalBlocks: curBlocks.length, reusableBlocks, breakInfo };
+        };
+
         const computeVerdict = (e) => {
             if (e.packedCount >= 3) return 'packed_chat';
             if (e.trimmed) return 'trimmed';
             if (e.usageFound) {
                 if (e.hitRate >= 0.5) return 'ok';
                 if (e.isWarm && e.hitRate < 0.3) return 'low_hit';
+                if (e.cacheStatus === 'broken') return 'broken';
                 return 'cold';
             }
+            if (e.cacheStatus === 'broken') return 'broken';
+            if (e.cacheStatus === 'intact') return 'intact';
             if (e.prefixFreezeStatus === 'frozen_with_delta' || e.prefixFreezeStatus === 'frozen_whitespace') return 'ok_estimated';
             if (e.revivedCount > 0) return 'revived';
+            if (e.cacheStatus === 'cold') return 'cold';
             return 'unreported';
         };
         const record = (info = {}) => {
@@ -3245,8 +3488,19 @@
             const isWarm = callIndex >= 3 && gapMs > 0 && gapMs <= WARM_GAP_MS && estTokens >= 5000 && !trimmed;
             const promptTokens = Math.max(0, Number(info.promptTokens || 0));
             const cachedTokens = Math.max(0, Number(info.cachedTokens || 0));
+            const cacheWriteTokens = Math.max(0, Number(info.cacheWriteTokens || 0));
+            const outputTokens = Math.max(0, Number(info.outputTokens || 0));
             const usageFound = Boolean(info.usageFound && promptTokens > 0);
             const hitRate = usageFound ? (cachedTokens / promptTokens) : null;
+            const chain = Array.isArray(info.messages) && info.messages.length > 0
+                ? analyzeHashChain(info.chatKey, info.messages)
+                : {
+                    cacheStatus: String(info.cacheStatus || ''),
+                    matchedBlocks: Math.max(0, Number(info.matchedBlocks || 0)),
+                    totalBlocks: Math.max(0, Number(info.totalBlocks || 0)),
+                    reusableBlocks: Math.max(0, Number(info.reusableBlocks || 0)),
+                    breakInfo: info.breakInfo ? { ...info.breakInfo } : null
+                };
             const entry = {
                 at,
                 callIndex,
@@ -3262,10 +3516,19 @@
                 hoistedCount: Math.max(0, Number(info.hoistedCount || 0)),
                 floatedCount: Math.max(0, Number(info.floatedCount || 0)),
                 preKeywordLoreCount: Math.max(0, Number(info.preKeywordLoreCount || 0)),
+                cacheStatus: chain.cacheStatus,
+                matchedBlocks: chain.matchedBlocks,
+                totalBlocks: chain.totalBlocks,
+                reusableBlocks: chain.reusableBlocks,
+                breakInfo: chain.breakInfo,
                 usageFound,
                 promptTokens,
                 cachedTokens,
+                cacheWriteTokens,
+                outputTokens,
                 hitRate,
+                model: String(info.model || ''),
+                usageSource: String(info.usageSource || ''),
                 verdict: 'unreported'
             };
             entry.verdict = computeVerdict(entry);
@@ -3273,18 +3536,65 @@
             if (entries.length > MAX_ENTRIES) entries.length = MAX_ENTRIES;
             return entry;
         };
-        const patchUsage = (entry, rawUsage = {}) => {
+        const patchUsage = (entry, rawUsage = {}, meta = {}) => {
             if (!entry) return false;
+            const modelStr = typeof meta === 'string' ? meta : String(meta?.model || '');
+            const sourceStr = typeof meta === 'object' && meta ? String(meta.usageSource || '') : '';
+            if (modelStr && !entry.model) entry.model = modelStr.slice(0, 80);
             const u = LaneCacheMonitor.normalizeUsage(rawUsage);
             if (!u.found || u.prompt <= 0) return false;
             entry.usageFound = true;
             entry.promptTokens = u.prompt;
             entry.cachedTokens = u.cached;
+            entry.cacheWriteTokens = u.cacheWrite || 0;
+            entry.outputTokens = u.output || 0;
             entry.hitRate = u.cached / u.prompt;
+            if (modelStr) entry.model = modelStr.slice(0, 80);
+            if (sourceStr) entry.usageSource = sourceStr;
             entry.verdict = computeVerdict(entry);
             return true;
         };
-        const snapshot = () => ({ callIndex, lastAt, latest: entries[0] || null, entries: entries.map(e => ({ ...e })) });
+        const patchLatestFromMaru = (report = {}) => {
+            if (!report || typeof report !== 'object') return false;
+            const now = Date.now();
+            const target = entries.find(e => !e.usageFound && (now - Number(e.at || 0)) <= 300000)
+                || (entries[0] && !entries[0].usageFound ? entries[0] : null);
+            if (!target) return false;
+            const inTok = Math.max(0, Number(report.inputTokens || 0));
+            const cachedTok = Math.max(0, Number(report.cachedReadTokens || 0));
+            const writeTok = Math.max(0, Number(report.cacheWriteTokens || 0));
+            const outTok = Math.max(0, Number(report.outputTokens || 0));
+            return patchUsage(target, {
+                usage: {
+                    prompt_tokens: inTok,
+                    prompt_tokens_details: { cached_tokens: cachedTok, cache_write_tokens: writeTok },
+                    completion_tokens: outTok
+                }
+            }, { model: String(report.modelId || ''), usageSource: 'maru-ipc' });
+        };
+        const copyMainEntry = (e) => ({ ...e, breakInfo: e.breakInfo ? { ...e.breakInfo } : null });
+        const snapshot = () => {
+            const totals = entries.reduce((acc, e) => {
+                acc.calls += 1;
+                if (e.usageFound) {
+                    acc.usageCalls += 1;
+                    acc.promptTokens += Number(e.promptTokens || 0);
+                    acc.cachedTokens += Number(e.cachedTokens || 0);
+                    acc.cacheWriteTokens += Number(e.cacheWriteTokens || 0);
+                    acc.outputTokens += Number(e.outputTokens || 0);
+                }
+                if (e.cacheStatus === 'broken' || e.breakInfo) acc.breakCount += 1;
+                return acc;
+            }, { calls: 0, usageCalls: 0, promptTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, breakCount: 0 });
+            totals.hitRate = totals.promptTokens > 0 ? totals.cachedTokens / totals.promptTokens : null;
+            return {
+                callIndex,
+                lastAt,
+                latest: entries[0] ? copyMainEntry(entries[0]) : null,
+                entries: entries.map(copyMainEntry),
+                totals
+            };
+        };
         const buildReport = () => {
             const snap = snapshot();
             const l = snap.latest;
@@ -3293,15 +3603,28 @@
                 lines.push('- 아직 기록된 메인 요청이 없습니다.');
                 return lines.join('\n');
             }
-            const hitTxt = l.usageFound ? `${(l.hitRate * 100).toFixed(1)}% (${l.cachedTokens}/${l.promptTokens})` : '사용량 미보고';
-            lines.push(`- 최근 #${l.callIndex}: 판정=${l.verdict} · 메시지=${l.msgCount}칸 · 추정=${l.estTokens.toLocaleString()}tok · 적중=${hitTxt}`);
+            const hitTxt = l.usageFound ? `${(l.hitRate * 100).toFixed(1)}% (${l.cachedTokens.toLocaleString()}/${l.promptTokens.toLocaleString()})` : '사용량 미보고';
+            const chainTxt = l.cacheStatus ? ` · 해시체인=${l.cacheStatus} (${l.matchedBlocks}/${l.totalBlocks})` : '';
+            const writeTxt = l.cacheWriteTokens > 0 ? ` · 쓰기=${l.cacheWriteTokens.toLocaleString()}` : '';
+            const modelTxt = l.model ? ` · ${l.model}` : '';
+            lines.push(`- 최근 #${l.callIndex}: 판정=${l.verdict}${chainTxt} · 메시지=${l.msgCount}칸 · 추정=${l.estTokens.toLocaleString()}tok · 적중=${hitTxt}${writeTxt}${modelTxt}`);
+            if (l.breakInfo) {
+                lines.push(`- 캐시 깨짐: ${l.breakInfo.brokenAtBlock} ${l.breakInfo.lineNumber}번째 줄 (${l.breakInfo.charOffset}자) · ${l.breakInfo.causeBadge} | 처방: ${l.breakInfo.causeAdvice}`);
+            }
             if (l.packedCount >= 3) lines.push(`- 경고: 대화 ${l.packedCount}개가 한 메시지로 합쳐진 요청(packed_chat)이 감지되었습니다.`);
             if (l.revivedCount > 0) lines.push(`- 정규식 변형 복원: ${l.revivedCount}건`);
             if (l.trimmed) lines.push('- 컨텍스트 커터 30% 자르기 적용됨');
+            if (snap.totals.calls >= 2) {
+                const avgTxt = snap.totals.hitRate !== null
+                    ? `${(snap.totals.hitRate * 100).toFixed(1)}% (${snap.totals.cachedTokens.toLocaleString()}/${snap.totals.promptTokens.toLocaleString()})`
+                    : '사용량 미보고';
+                const totWriteTxt = snap.totals.cacheWriteTokens > 0 ? ` · 쓰기=${snap.totals.cacheWriteTokens.toLocaleString()}` : '';
+                lines.push(`- 세션 누적 (${snap.totals.calls}회): 평균 적중=${avgTxt}${totWriteTxt} · 깨짐 ${snap.totals.breakCount}회`);
+            }
             return lines.join('\n');
         };
-        const reset = () => { entries.length = 0; callIndex = 0; lastAt = 0; };
-        return Object.freeze({ record, patchUsage, snapshot, buildReport, reset, computeVerdict });
+        const reset = () => { entries.length = 0; lineagePoolByChat.clear(); callIndex = 0; lastAt = 0; };
+        return Object.freeze({ record, patchUsage, patchLatestFromMaru, snapshot, buildReport, reset, computeVerdict });
     })();
 
 
@@ -3580,7 +3903,43 @@
         let started = false;
         let seq = 0;
         const pendingAcks = new Map();
+        const laneEntryByAuxId = new Map();
+        const pendingLaneReports = new Map();
         let listener = null;
+
+        const capMap = (map, max = 24) => {
+            while (map.size > max) {
+                const firstKey = map.keys().next().value;
+                if (firstKey === undefined) break;
+                map.delete(firstKey);
+            }
+        };
+        const buildRawUsageFromMaru = (report = {}) => ({
+            usage: {
+                prompt_tokens: Math.max(0, Number(report.inputTokens || 0)),
+                prompt_tokens_details: {
+                    cached_tokens: Math.max(0, Number(report.cachedReadTokens || 0)),
+                    cache_write_tokens: Math.max(0, Number(report.cacheWriteTokens || 0))
+                },
+                completion_tokens: Math.max(0, Number(report.outputTokens || 0))
+            }
+        });
+        const applyLaneReport = (laneEntry, report) => {
+            if (!laneEntry || !report) return false;
+            return LaneCacheMonitor.patchUsage(laneEntry, buildRawUsageFromMaru(report), String(report.modelId || ''), 'maru-ipc');
+        };
+        const bindLaneEntry = (auxId, laneEntry) => {
+            const id = String(auxId || '').trim();
+            if (!id || !laneEntry) return false;
+            laneEntryByAuxId.set(id, laneEntry);
+            capMap(laneEntryByAuxId);
+            const queued = pendingLaneReports.get(id);
+            if (queued) {
+                pendingLaneReports.delete(id);
+                return applyLaneReport(laneEntry, queued);
+            }
+            return false;
+        };
 
         const normalizeKey = (text, fromEnd = false) => {
             const s = String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -3627,6 +3986,18 @@
                         if (entry.timer != null) clearTrackedTimeout(entry.timer);
                         try { entry.resolve(); } catch (_) {}
                     }
+                } else if (msg.type === 'cache-report') {
+                    if (msg.isLibraAux && msg.auxId) {
+                        const auxId = String(msg.auxId);
+                        const laneEntry = laneEntryByAuxId.get(auxId);
+                        if (laneEntry) applyLaneReport(laneEntry, msg);
+                        else {
+                            pendingLaneReports.set(auxId, msg);
+                            capMap(pendingLaneReports);
+                        }
+                    } else {
+                        MainCacheDiagnostics.patchLatestFromMaru(msg);
+                    }
                 }
             };
             await api.addPluginChannelListener(MARU_BRIDGE_CHANNEL, listener);
@@ -3663,18 +4034,22 @@
                     at: Date.now()
                 });
             });
-            return () => { void post({ type: 'aux-end', id }); };
+            const endFn = () => { void post({ type: 'aux-end', id }); };
+            endFn.auxId = id;
+            return endFn;
         };
         const stop = async () => {
             if (linked) void post({ type: 'libra-bye' });
             settleAllAcks();
+            laneEntryByAuxId.clear();
+            pendingLaneReports.clear();
             linked = false;
             started = false;
             listener = null;
             try { await getLibraApiBridge()?.removePluginChannelListener?.(MARU_BRIDGE_CHANNEL); } catch (_) {}
         };
         const getState = () => ({ linked, maruVersion, started });
-        return Object.freeze({ start, stop, beginAuxCall, getState });
+        return Object.freeze({ start, stop, beginAuxCall, bindLaneEntry, getState });
     })();
 
     // ── [MOD] Provider Adapters & Reasoning Normalization ──
@@ -5520,7 +5895,10 @@
                     return {
                         content: verifiedContent,
                         usage: res?.usage || {},
-                        streamMeta: this._buildDirectResponseMeta('risuai_aux', `risuai-${mode}`)
+                        streamMeta: {
+                            ...this._buildDirectResponseMeta('risuai_aux', `risuai-${mode}`),
+                            ...(endMaruBridge?.auxId ? { auxId: endMaruBridge.auxId } : {})
+                        }
                     };
                 } finally {
                     endMaruBridge();
@@ -6279,6 +6657,9 @@
                         profile: attemptInfo.resolved.profile,
                         durationMs: attemptInfo.durationMs
                     });
+                    if (laneEntry && result?.streamMeta?.auxId) {
+                        MaruProviderBridge.bindLaneEntry?.(result.streamMeta.auxId, laneEntry);
+                    }
                     if (laneEntry && !laneEntry.usageFound) {
                         FetchLogUsage.enqueue(laneEntry, systemPrompt, userContent, Date.now() - Number(attemptInfo.durationMs || 0));
                     }
@@ -23081,6 +23462,7 @@
                 const st = PromptCacheGuard.getStats();
                 const mainEntry0 = MainCacheDiagnostics.record({
                     chatKey: scope.chatKey,
+                    messages: guarded,
                     msgCount: guarded.length,
                     estTokens: estimatePromptTokens(guarded.map(m => String(m?.content || '')).join('\n')),
                     packedCount,
@@ -23093,7 +23475,7 @@
                 });
                 const sys0 = guarded.find(m => m?.role === 'system' && typeof m?.content === 'string')?.content || '';
                 const usr0 = [...guarded].reverse().find(m => m?.role === 'user' && typeof m?.content === 'string')?.content || '';
-                FetchLogUsage.enqueue(mainEntry0, sys0, usr0, Date.now(), (parsed) => MainCacheDiagnostics.patchUsage(mainEntry0, parsed), { waitForCompletion: true });
+                FetchLogUsage.enqueue(mainEntry0, sys0, usr0, Date.now(), (parsed, model) => MainCacheDiagnostics.patchUsage(mainEntry0, parsed, { model, usageSource: 'fetchlog' }), { waitForCompletion: true });
                 const guardChanged = st.preKeywordLoreCount > 0 || st.turnAnchorPromotedCount > 0 || st.turnAnchorReplayedCount > 0 || st.turnAnchorDedupedCount > 0 || st.prefixFreezeStatus === 'frozen_with_delta' || st.prefixFreezeStatus === 'frozen_whitespace' || reviveRes.revivedCount > 0;
                 const movedN = st.floatedDepthCount + st.hoistedDepthCount + st.preKeywordLoreCount;
                 if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0 || hypaFallbackStrip.strippedCount > 0 || movedN > 0 || guardChanged) {
@@ -23108,6 +23490,7 @@
             const stFinal = PromptCacheGuard.getStats();
             const mainEntry = MainCacheDiagnostics.record({
                 chatKey: scope.chatKey,
+                messages: next,
                 msgCount: next.length,
                 estTokens: estimatePromptTokens(next.map(m => String(m?.content || '')).join('\n')),
                 packedCount,
@@ -23120,7 +23503,7 @@
             });
             const sys1 = next.find(m => m?.role === 'system' && typeof m?.content === 'string')?.content || '';
             const usr1 = [...next].reverse().find(m => m?.role === 'user' && typeof m?.content === 'string')?.content || '';
-            FetchLogUsage.enqueue(mainEntry, sys1, usr1, Date.now(), (parsed) => MainCacheDiagnostics.patchUsage(mainEntry, parsed), { waitForCompletion: true });
+            FetchLogUsage.enqueue(mainEntry, sys1, usr1, Date.now(), (parsed, model) => MainCacheDiagnostics.patchUsage(mainEntry, parsed, { model, usageSource: 'fetchlog' }), { waitForCompletion: true });
             ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${hypaStripLog}${reviveLog}${depthLogText()}`);
             return rebuildRequestPayload(container, next);
         };
@@ -25204,7 +25587,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-log" style="margin:6px 0 10px">${l.history.map(h => `
                         <div class="lb-log-item" style="grid-template-columns:56px 1fr">
                             <time>${fmtTime(h.at)}</time>
-                            <span>${h.ok ? (h.usageFound ? `적중 ${pct(h.hitRate)} (${h.cached.toLocaleString()}/${h.prompt.toLocaleString()})` : '사용량 미보고') : `오류 · ${escapeHtml(h.error)}`} · 프리픽스 ${escapeHtml(prefixText(h.prefix))}${crossBadge(h)}${h.prefix && !h.prefix.identical && h.prefix.line ? `<br><span class="lb-dim">이전: ${escapeHtml(h.prefix.prevLine || '(없음)')}<br>이번: ${escapeHtml(h.prefix.line)}</span>` : ''}${h.model ? ` <span class="lb-dim">· ${escapeHtml(h.model)}</span>` : ''}</span>
+                            <span>${h.ok ? (h.usageFound ? `적중 ${pct(h.hitRate)} (${h.cached.toLocaleString()}/${h.prompt.toLocaleString()})${h.cacheWrite > 0 ? ` · 쓰기 ${h.cacheWrite.toLocaleString()}` : ''}` : '사용량 미보고') : `오류 · ${escapeHtml(h.error)}`} · 프리픽스 ${escapeHtml(prefixText(h.prefix))}${h.prefix && !h.prefix.identical && h.prefix.causeCode === 'dynamic_value' && h.prefix.causeBadge ? ` · ${escapeHtml(h.prefix.causeBadge)}` : ''}${crossBadge(h)}${h.prefix && !h.prefix.identical && h.prefix.line ? `<br><span class="lb-dim">이전: ${escapeHtml(h.prefix.prevLine || '(없음)')}<br>이번: ${escapeHtml(h.prefix.line)}${h.prefix.causeCode === 'dynamic_value' && h.prefix.causeAdvice ? `<br>처방: ${escapeHtml(h.prefix.causeAdvice)}` : ''}</span>` : ''}${h.model ? ` <span class="lb-dim">· ${escapeHtml(h.model)}</span>` : ''}</span>
                         </div>`).join('')}</div>` : '';
                 return `
                     <div class="lb-log-item" style="grid-template-columns:1fr auto;cursor:pointer" data-action="lane-cache-toggle" data-id="${escapeHtml(l.id)}">
@@ -25214,17 +25597,40 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             }).join('');
             const mainSnap = MainCacheDiagnostics.snapshot();
             const ml = mainSnap.latest;
+            const mt = mainSnap.totals;
             const verdictBadge = (v) => {
-                if (v === 'ok' || v === 'ok_estimated') return pill(v === 'ok' ? '정상 적중' : '동결 유지(추정)', 'ok');
-                if (v === 'packed_chat') return pill('합쳐진 대화 감지', 'bad');
+                if (v === 'ok' || v === 'intact' || v === 'ok_estimated') {
+                    return pill(v === 'ok' ? '정상 적중' : (v === 'intact' ? '해시 체인 유지' : '동결 유지(추정)'), 'ok');
+                }
+                if (v === 'packed_chat' || v === 'broken') return pill(v === 'broken' ? '캐시 깨짐' : '합쳐진 대화 감지', 'bad');
                 if (v === 'low_hit') return pill('낮은 적중', 'warn');
                 if (v === 'trimmed' || v === 'revived') return pill(v === 'trimmed' ? '30% 자르기' : '변형 복원', 'warn');
+                if (v === 'cold') return pill('첫 적재');
                 return pill('대기/미보고');
             };
+            const mainChainHtml = ml?.cacheStatus
+                ? (ml.cacheStatus === 'cold'
+                    ? ' · 해시 체인 첫 적재'
+                    : ` · 해시 체인 ${ml.matchedBlocks}/${ml.totalBlocks} 블록`)
+                : '';
+            const mainHitHtml = ml?.usageFound
+                ? ` · 적중 ${pct(ml.hitRate)} (${ml.cachedTokens.toLocaleString()}/${ml.promptTokens.toLocaleString()})${ml.cacheWriteTokens > 0 ? ` · 쓰기 ${ml.cacheWriteTokens.toLocaleString()}` : ''}`
+                : '';
+            const mainModelHtml = ml?.model ? ` · ${escapeHtml(ml.model)}` : '';
+            const mainTotalsHtml = mt && mt.calls >= 2
+                ? `<div class="lb-dim" style="margin-top:4px">세션 누적 ${mt.calls}회${mt.hitRate !== null ? ` · 평균 적중 ${pct(mt.hitRate)} (${mt.cachedTokens.toLocaleString()}/${mt.promptTokens.toLocaleString()})` : ''}${mt.cacheWriteTokens > 0 ? ` · 쓰기 ${mt.cacheWriteTokens.toLocaleString()}` : ''} · 깨짐 ${mt.breakCount}회</div>`
+                : '';
+            const mainBreakHtml = ml?.breakInfo ? `
+                <div class="lb-banner bad" style="margin-top:8px;display:block">
+                    <div><b>캐시 깨짐 · ${escapeHtml(ml.breakInfo.brokenAtBlock)} ${ml.breakInfo.lineNumber}번째 줄 (${ml.breakInfo.charOffset}자 지점)</b>${ml.breakInfo.causeBadge ? ` · ${pill(ml.breakInfo.causeBadge, 'warn')}` : ''}</div>
+                    <div class="lb-dim lb-mono" style="margin-top:4px">− 이전: ${escapeHtml(ml.breakInfo.beforeLine)}<br>+ 현재: ${escapeHtml(ml.breakInfo.afterLine)}</div>
+                    ${ml.breakInfo.causeAdvice ? `<div class="lb-help" style="margin-top:4px"><b>처방</b> · ${escapeHtml(ml.breakInfo.causeAdvice)}</div>` : ''}
+                </div>` : '';
             const mainCard = `
                 <div class="lb-card" style="margin-bottom:12px">
-                    <div class="lb-sec" style="margin-bottom:8px"><div><h3 style="margin:0">메인 요청 캐시 진단</h3><p class="lb-dim" style="margin:2px 0 0">본 채팅 요청의 프리픽스 동결·대화 합치기·변형 복원 상태를 추적합니다.</p></div>${ml ? verdictBadge(ml.verdict) : pill('기록 없음')}</div>
-                    ${ml ? `<div class="lb-dim">최근 #${ml.callIndex} · ${ml.msgCount}칸 · 약 ${ml.estTokens.toLocaleString()}tok${ml.hoistedCount ? ` · 앞쪽고정 ${ml.hoistedCount}` : ''}${ml.revivedCount ? ` · 변형복원 ${ml.revivedCount}` : ''}${ml.trimmed ? ' · 컷 발동' : ''}</div>` : '<div class="lb-help">아직 메인 채팅 요청이 없습니다.</div>'}
+                    <div class="lb-sec" style="margin-bottom:8px"><div><h3 style="margin:0">메인 요청 캐시 진단</h3><p class="lb-dim" style="margin:2px 0 0">본 채팅 요청의 다중 분기 해시 체인·깨짐 원인·프리픽스 동결 상태를 추적합니다.</p></div>${ml ? verdictBadge(ml.verdict) : pill('기록 없음')}</div>
+                    ${ml ? `<div class="lb-dim">최근 #${ml.callIndex} · ${ml.msgCount}칸 · 약 ${ml.estTokens.toLocaleString()}tok${mainChainHtml}${mainHitHtml}${ml.hoistedCount ? ` · 앞쪽고정 ${ml.hoistedCount}` : ''}${ml.revivedCount ? ` · 변형복원 ${ml.revivedCount}` : ''}${ml.trimmed ? ' · 컷 발동' : ''}${mainModelHtml}</div>${mainTotalsHtml}` : '<div class="lb-help">아직 메인 채팅 요청이 없습니다.</div>'}
+                    ${mainBreakHtml}
                     ${ml && ml.packedCount >= 3 ? `<div class="lb-banner bad" style="margin-top:8px"><span>프리셋/플러그인이 이전 대화 ${ml.packedCount}개를 한 메시지로 합쳐 보내고 있어 프롬프트 캐시가 매 턴 깨질 수 있습니다.</span></div>` : ''}
                 </div>`;
             return `
