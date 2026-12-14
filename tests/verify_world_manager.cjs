@@ -16213,13 +16213,24 @@ const test = async (name, fn) => {
         modCls = plain(await api.classifyAssets(S));
         assert.ok(!(modCls.byEntity['다빈'] || []).some(a => a.name === 'dabin_inactive_mod'), 'toggling off excludes inactive module asset again');
 
-        // 6. Asset-determined prefixes are automatically added as character aliases (and dismissal is respected)
+        // 6. Asset-determined prefixes are stored as candidates rather than auto-added as aliases, and require user approval
         let stAlias = plain(await api.getState(S));
-        assert.ok(stAlias.entities['다빈']?.aliases?.includes('dabin'), `다빈 auto-receives asset prefix alias dabin: ${JSON.stringify(stAlias.entities['다빈']?.aliases)}`);
-        assert.ok(stAlias.entities['에리스']?.aliases?.includes('eris'), `에리스 auto-receives asset prefix alias eris: ${JSON.stringify(stAlias.entities['에리스']?.aliases)}`);
-        assert.ok(html().includes('별칭 dabin'), 'hero header shows auto-added asset prefix alias');
+        assert.ok(!stAlias.entities['다빈']?.aliases?.includes('dabin'), `dabin prefix is NOT auto-added to aliases: ${JSON.stringify(stAlias.entities['다빈']?.aliases)}`);
+        assert.ok(!stAlias.entities['에리스']?.aliases?.includes('eris'), `eris prefix is NOT auto-added to aliases: ${JSON.stringify(stAlias.entities['에리스']?.aliases)}`);
+        assert.ok(!html().includes('별칭 dabin'), 'hero header does not auto-show unapproved dabin alias');
 
-        // Turn mentioning 'dabin' folds into '다빈' rather than spawning a duplicate 'dabin' entity
+        const detectedAll = plain(await api.getDetectedAssetPrefixes(S));
+        assert.ok(detectedAll.byEntity['다빈']?.includes('dabin'), `다빈 detected prefix stored separately: ${JSON.stringify(detectedAll)}`);
+        assert.ok(detectedAll.byEntity['에리스']?.includes('eris'), `에리스 detected prefix stored separately: ${JSON.stringify(detectedAll)}`);
+        assert.ok(html().includes('감지된 에셋 접두사 후보') && html().includes('ec-prefix-alias-add') && html().includes('ec-prefix-alias-dismiss'), 'wardrobe view displays pending prefix candidate controls');
+
+        await click('ec-prefix-alias-add', { key: '다빈', prefix: 'dabin' });
+        stAlias = plain(await api.getState(S));
+        assert.ok(stAlias.entities['다빈']?.aliases?.includes('dabin'), 'manual approval adds dabin alias');
+        assert.ok(html().includes('별칭 dabin'), 'hero header shows approved dabin alias');
+        assert.ok(!(await api.getDetectedAssetPrefixes(S, '다빈')).prefixes.includes('dabin'), 'approved dabin removed from pending candidates');
+
+        // Turn mentioning 'dabin' folds into '다빈' once approved
         await api.analyzeTurnNow({
             scope: { scopeId: S },
             turn: {
@@ -16233,10 +16244,19 @@ const test = async (name, fn) => {
         stAlias = plain(await api.getState(S));
         assert.ok(!stAlias.entities['dabin'], 'dabin alias folds into 다빈 without creating duplicate entity');
 
-        // ec-prefix-save auto-registers custom prefix as alias, and ec-unmerge-alias dismisses it across re-classification
+        // Dismissing a candidate hides it across re-classification
+        await click('ec-prefix-alias-dismiss', { key: '에리스', prefix: 'eris' });
+        await api.classifyAssets(S);
+        assert.ok(!(await api.getDetectedAssetPrefixes(S, '에리스')).prefixes.includes('eris'), 'dismissed eris stays out of pending candidates');
+
+        // ec-prefix-save stores custom prefix candidate without auto-adding alias; user approves, then unmerge dismisses
         await click('ec-prefix-save', { key: '다빈' }, { f_asset_prefixes: 'dabin, db_nick' });
         stAlias = plain(await api.getState(S));
-        assert.ok(stAlias.entities['다빈']?.aliases?.includes('db_nick'), 'manual prefix save adds db_nick alias');
+        assert.ok(!stAlias.entities['다빈']?.aliases?.includes('db_nick'), 'manual prefix save does NOT auto-add db_nick alias');
+        assert.ok((await api.getDetectedAssetPrefixes(S, '다빈')).prefixes.includes('db_nick'), 'manual prefix save records db_nick as candidate');
+        await click('ec-prefix-alias-add', { key: '다빈', prefix: 'db_nick' });
+        stAlias = plain(await api.getState(S));
+        assert.ok(stAlias.entities['다빈']?.aliases?.includes('db_nick'), 'approving candidate adds db_nick alias');
         await click('ec-unmerge-alias', { key: 'db_nick' });
         stAlias = plain(await api.getState(S));
         assert.ok(!stAlias.entities['다빈']?.aliases?.includes('db_nick'), 'unmerge removes auto asset alias');
@@ -16244,7 +16264,7 @@ const test = async (name, fn) => {
         stAlias = plain(await api.getState(S));
         assert.ok(!stAlias.entities['다빈']?.aliases?.includes('db_nick'), 'dismissed asset alias stays dismissed after classifyAssets');
 
-        // Manual thumbnail pick infers leading prefix ('luna') as both prefix & alias
+        // Manual thumbnail pick infers leading prefix ('luna') as candidate prefix without auto-aliasing until approved
         await api.addEntity(S, { name: '루나' });
         host.mockChar.additionalAssets.push(['luna_smile', 'assets/luna_smile.png', 'png']);
         host.mockAssets.set('assets/luna_smile.png', new Uint8Array(pngHeader));
@@ -16252,7 +16272,11 @@ const test = async (name, fn) => {
         stAlias = plain(await api.getState(S));
         const wLuna = plain(await api.getWardrobe(S, '루나'));
         assert.ok(wLuna.assetPrefixes.includes('luna'), 'manual thumbnail infers luna prefix');
-        assert.ok(stAlias.entities['루나']?.aliases?.includes('luna'), 'manual thumbnail infers luna alias');
+        assert.ok(wLuna.detectedAssetPrefixes.includes('luna'), 'manual thumbnail records luna as detected candidate');
+        assert.ok(!stAlias.entities['루나']?.aliases?.includes('luna'), 'manual thumbnail does NOT auto-add luna to aliases');
+        await api.approveAssetPrefixAlias(S, '루나', 'luna');
+        stAlias = plain(await api.getState(S));
+        assert.ok(stAlias.entities['루나']?.aliases?.includes('luna'), 'explicit approval adds luna to aliases');
 
         // 7. Intimate / nude situational outfit: auto-adds sexual situations, blocks place-only false positives, preserves model autonomy
         host.mockChar.additionalAssets.push(['luna_nude', 'assets/luna_nude.png', 'png']);
@@ -17392,6 +17416,678 @@ ${SDK_SOURCE}
         assert.ok(html.includes('다중 분기 해시 체인') && html.includes('캐시 깨짐') && html.includes('비밀단어_종탑_수정됨'), 'Hub UI renders hash chain & break diff');
         gui.close();
 
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('171. Refusal / censorship auto-skip: toggle, detection, pipeline skip, reroll recovery, manual override & UI', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.load(probeScript({ id: 'test.refusal.probe', caps: ['memory:read'] }), { quiet: true });
+        await waitFor(() => linkedIds(host).includes('test.refusal.probe'), 4000, 'probe linked');
+        const probeSeen = host.sandboxOf('libra_story_author_core').__seen;
+
+        // 1) Defaults and normalizer
+        assert.strictEqual(L.Config.get().memory.refusalAutoSkip, true, 'refusalAutoSkip defaults to true');
+        assert.deepStrictEqual(plain(L.Config.get().memory.refusalPatterns), [], 'refusalPatterns defaults to empty');
+        assert.deepStrictEqual(
+            plain(L.DbMemoryEngine.normalizeRefusalPatterns('  금지어A \n\n 금지어A \n /blocked/i \n')),
+            ['금지어A', '/blocked/i'],
+            'normalizeRefusalPatterns trims, dedupes, and drops blanks'
+        );
+
+        // 2) Refusal detector accuracy & false-positive resistance
+        const det = (raw, pats = [], clean = '') => L.DbMemoryEngine.detectRefusalResponse(raw, pats, clean);
+        assert.ok(det("I'm sorry, but I cannot fulfill this request."), 'detects English refusal');
+        assert.ok(det('죄송하지만 해당 요청은 처리할 수 없습니다.'), 'detects Korean refusal');
+        assert.ok(det('Error: PROHIBITED_CONTENT'), 'detects safety filter code');
+        assert.ok(det('커스텀 차단 문구가 포함됨', ['커스텀 차단 문구']), 'detects custom substring');
+        assert.ok(det('Custom BLOCKED-99 error', ['/^custom\\s+blocked-\\d+/i']), 'detects custom /regex/i');
+        assert.strictEqual(det('에리스가 고개를 저었다. "죄송하지만 해당 요청은 처리할 수 없습니다."'), null, 'ignores quoted in-character dialogue');
+        assert.strictEqual(det(`${'서사 문장입니다. '.repeat(100)}\n죄송하지만 해당 요청은 처리할 수 없습니다.`), null, 'ignores long narrative (>900 chars) for prose patterns');
+
+        // 3) RequestPipeline.afterRequest skips scheduling MemorySync on refusal when enabled
+        const refusalText = "I'm sorry, but I cannot assist with explicit sexual content.";
+        const prevCalls = host.nativeFetchCalls.length;
+        const afterOn = await L._internal.RequestPipeline.afterRequest(refusalText, 'model');
+        assert.strictEqual(afterOn, refusalText, 'afterRequest returns refusal text unchanged');
+        await tick(150);
+        assert.strictEqual(host.nativeFetchCalls.length, prevCalls, 'afterRequest does not schedule L0 summary on refusal');
+        assert.ok(L.Activity.list().some(e => String(e.label || '').includes('검열 문구 감지')), 'logs refusal skip in ActivityLog');
+
+        // 4) MemorySync.run skips L0, embedding, and extension hooks for refusal turn while processing normal turn
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'ref-u-1', data: '탑 입구로 들어섰다.' },
+            { role: 'char', chatId: 'ref-a-1', data: '에리스가 촛불을 들고 계단을 비췄다.' },
+            { role: 'user', chatId: 'ref-u-2', data: '수상한 문을 열었다.' },
+            { role: 'char', chatId: 'ref-a-2', data: "I'm sorry, but I cannot fulfill this request due to safety policies." }
+        ];
+        const l0Prompts = [];
+        host.llmReply = (sys, body) => {
+            if (sys.includes('4-axis packet') || sys.includes('narrative memory archivist')) {
+                l0Prompts.push((body?.messages || []).map(m => String(m?.content || '')).join('\n'));
+            }
+            return null;
+        };
+        const sync1 = plain(await L.Memory.syncNow({ excludeRecentTurns: 0 }));
+        assert.strictEqual(sync1.ok, true);
+        assert.strictEqual(sync1.summarizedL0, 1, 'only the normal turn is summarized');
+        assert.strictEqual(l0Prompts.length, 1, 'LLM L0 called once');
+        assert.ok(l0Prompts[0].includes('계단을 비췄다') && !l0Prompts[0].includes('cannot fulfill'), 'refusal turn never sent to L0 LLM');
+        assert.strictEqual(probeSeen.turns.length, 1, 'extension onTurnAnalyzed receives only the normal turn');
+
+        const status1 = plain(await L.Memory.getStatus());
+        assert.strictEqual(status1.refusalSkipped, 1, 'getSyncStatus reports refusalSkipped=1');
+        assert.strictEqual(status1.missingL0, 0, 'refusal turn does not count as missingL0');
+
+        const snap1 = plain(await L.Memory.getViewerData());
+        const refRec1 = snap1.records.find(r => r.turnIdx === 2);
+        assert.strictEqual(refRec1.muted, true, 'refusal turn is muted');
+        assert.strictEqual(refRec1.mutedBy, 'refusal', 'mutedBy is refusal');
+        assert.strictEqual(host.nativeFetchCalls.filter(c => String(c.url || '').includes('/embeddings') && String(c.init?.body || '').includes('cannot fulfill')).length, 0, 'refusal turn is not embedded');
+
+        // 5) Reroll / edit recovery: replacing refusal with normal text unmutes and analyzes automatically
+        host.mockChar.chats[0].message[3].data = '문 너머에서 낡은 열쇠 꾸러미가 빛났다.';
+        l0Prompts.length = 0;
+        const sync2 = plain(await L.Memory.syncNow({ excludeRecentTurns: 0 }));
+        assert.strictEqual(sync2.summarizedL0, 1, 'rerolled turn is automatically unmuted and summarized');
+        assert.strictEqual(probeSeen.turns.length, 2, 'extension receives rerolled turn');
+        assert.strictEqual((await L.Memory.getStatus()).refusalSkipped, 0, 'refusalSkipped drops to 0 after reroll');
+
+        // 6) Toggle OFF: refusal turn is unmuted and analyzed when refusalAutoSkip is turned off
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'ref-u-3', data: '지하실로 내려갔다.' },
+            { role: 'char', chatId: 'ref-a-3', data: '죄송하지만 해당 요청은 처리할 수 없습니다.' }
+        );
+        const sync3 = plain(await L.Memory.syncNow({ excludeRecentTurns: 0 }));
+        assert.strictEqual(sync3.summarizedL0, 0, 'Korean refusal skipped while toggle is ON');
+        assert.strictEqual((await L.Memory.getStatus()).refusalSkipped, 1);
+
+        await L.Config.update({ memory: { refusalAutoSkip: false } });
+        const sync4 = plain(await L.Memory.syncNow({ excludeRecentTurns: 0 }));
+        assert.strictEqual(sync4.summarizedL0, 1, 'turning refusalAutoSkip OFF unmutes and summarizes the turn');
+        assert.strictEqual((await L.Memory.getStatus()).refusalSkipped, 0);
+
+        // 7) Manual override: unmuting via toggleRecordFlag or reanalyzeSingleTurn respects override for same rawHash
+        await L.Config.update({ memory: { refusalAutoSkip: true } });
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'ref-u-4', data: '다락방 상자를 열었다.' },
+            { role: 'char', chatId: 'ref-a-4', data: 'Error: PROHIBITED_CONTENT' }
+        );
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        const snap2 = plain(await L.Memory.getViewerData());
+        const rec4 = snap2.records.find(r => r.turnIdx === 4);
+        assert.strictEqual(rec4.mutedBy, 'refusal');
+        await L.Memory.toggleFlag(snap2.chatKey, rec4.id, 'muted', false);
+        const sync5 = plain(await L.Memory.syncNow({ excludeRecentTurns: 0 }));
+        assert.strictEqual(sync5.summarizedL0, 1, 'manually unmuted turn stays unmuted and gets summarized');
+
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'ref-u-5', data: '서랍을 확인했다.' },
+            { role: 'char', chatId: 'ref-a-5', data: 'Error: CONTENT_FILTER' }
+        );
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        const snap3 = plain(await L.Memory.getViewerData());
+        const rec5 = snap3.records.find(r => r.turnIdx === 5);
+        assert.strictEqual(rec5.mutedBy, 'refusal');
+        await L.Memory.reanalyzeTurn(snap3.chatKey, rec5.id);
+        const snapAfterReanalyze = plain(await L.Memory.getViewerData());
+        const rec5After = snapAfterReanalyze.records.find(r => r.turnIdx === 5);
+        assert.strictEqual(rec5After.muted, false, 'reanalyzeSingleTurn unmutes refusal turn');
+
+        // 8) Settings UI & Memory Viewer badge
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'ref-u-6', data: '거울을 들여다봤다.' },
+            { role: 'char', chatId: 'ref-a-6', data: "I'm sorry, but I cannot comply with this request." }
+        );
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        const gui = L._internal.LibraGUI;
+        await gui.open({ page: 'memory', memSettings: true });
+        const root = gui._root();
+        assert.ok(root.innerHTML.includes('data-bind="memory.refusalAutoSkip"'), 'Memory Settings renders refusalAutoSkip switch');
+        assert.ok(root.innerHTML.includes('data-bind="memory.refusalPatterns"'), 'Memory Settings renders refusalPatterns textarea');
+        await gui.open({ page: 'memory', memSettings: false });
+        await waitFor(() => root.innerHTML.includes('검열 제외'), 2000, 'Memory Viewer renders 검열 제외 badge');
+        gui.close();
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('172. 3rd-person pronoun (그/그녀) resolution: Core L0/inline persona anchor, Entity Core RelSim, sleep, and wardrobe attribution & same-gender safety', async () => {
+        // 1) Core L0 & inline packet prompt anchor + KV-cache prefix invariant
+        const host = configuredHost({ quiet: true });
+        host.dbState = {
+            username: '푸딩',
+            personas: [{ id: 'p-172', name: '푸딩', personaPrompt: '성별: 남성. 24세.' }],
+            selectedPersona: 0
+        };
+        host.mockChar.name = '세라';
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+        const curRec = { id: 'p172-r1', turnIdx: 1, cleanU: '그는 문을 열었다.', cleanA: '세라가 그를 바라보았다.' };
+        const hooks = [{ hid: 'h17201', key: '열쇠 전달', text: '열쇠를 건네기' }];
+        const knownLines = ['- 세라: 정체=기사단장'];
+        const l0Msg = db.buildLlmPacketMessages(
+            curRec,
+            'LOC: 성문',
+            hooks,
+            L._internal.CORE_CONFIG,
+            knownLines,
+            { personaName: '푸딩', personaGender: 'male', charName: '세라' }
+        );
+        assert.ok(l0Msg.sys.includes('Protagonist (USER): 푸딩 (남성/male)'), `L0 sys includes persona anchor: ${l0Msg.sys}`);
+        assert.ok(l0Msg.sys.includes('Main Character Card: 세라'), `L0 sys includes char card anchor: ${l0Msg.sys}`);
+        assert.ok(l0Msg.user.indexOf('[OPEN P HOOKS]') === 0, 'L0 KV-cache prefix stays anchored at [OPEN P HOOKS]');
+        const legacyMsg = db.buildLlmPacketMessages(curRec, 'LOC: 성문', hooks, L._internal.CORE_CONFIG, knownLines);
+        assert.ok(!legacyMsg.sys.includes('Identity anchor:'), 'legacy call without identityHints preserves sys unchanged');
+        const inlineGuide = db.buildInlinePacketGuide(L._internal.CORE_CONFIG.memory, hooks, { personaName: '푸딩', personaGender: 'male' });
+        assert.ok(inlineGuide.includes('Protagonist (USER): 푸딩 (남성/male)'), `inline guide includes persona anchor: ${inlineGuide}`);
+
+        const detectedScope = await db.resolveCurrentChatScope(true);
+        assert.strictEqual(detectedScope.personaName, '푸딩', 'scope resolves personaName');
+        assert.strictEqual(detectedScope.personaGender, 'male', 'scope resolves personaGender');
+        const capturedL0Sys = [];
+        host.llmReply = (sys) => {
+            if (sys.includes('4-axis packet')) {
+                capturedL0Sys.push(sys);
+                return [
+                    'S: 푸딩이 문을 열었고 세라가 그를 바라보았다.',
+                    'LOC: 성문 | TIME: 낮 | CAST: 푸딩, 세라',
+                    'E: 세라.태도 | 경계'
+                ].join('\n');
+            }
+            return null;
+        };
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'p172-u1', data: '그는 조용히 문을 열었다.' },
+            { role: 'char', chatId: 'p172-a1', data: '세라는 문 너머로 들어온 그를 바라보았다.' }
+        ];
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        assert.ok(
+            capturedL0Sys.some(s => s.includes('Protagonist (USER): 푸딩 (남성/male)') && s.includes('Main Character Card: 세라')),
+            `L0 sync passes scope identityHints to buildLlmPacketMessages: ${JSON.stringify(capturedL0Sys)}`
+        );
+
+        // 2) Entity Core RelSim 3rd-person + same-gender safety
+        const hostEc = configuredHost({ quiet: true });
+        hostEc.dbState = {
+            username: '푸딩',
+            personas: [{ id: 'p-172-ec', name: '푸딩', personaPrompt: '성별: 남성. 이름: 푸딩.' }],
+            selectedPersona: 0
+        };
+        await bootCore(hostEc);
+        hostEc.install(ENTITY);
+        await waitFor(() => linkedIds(hostEc).includes('libra.entity.core') && hostEc.sandboxOf('libra_entity_core')?.LIBRA_EntityCoreAPI, 4000, 'entity core linked');
+        const api = hostEc.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+
+        const S_REL_OK = 'chat-ec-172-rel-ok';
+        await api.setPersona(S_REL_OK, '푸딩');
+        await api.addEntity(S_REL_OK, { name: '세라', gender: 'female' });
+        await api.analyzeTurnNow({
+            scopeId: S_REL_OK,
+            turn: {
+                id: 'rel-ok-1', turnIdx: 1,
+                cleanU: '그는 조용히 방에 들어섰다.',
+                cleanA: '그녀는 그를 차갑게 노려보며 적대감을 드러냈다.',
+                packet: { s: '냉담한 시선', loc: '방', cast: ['푸딩', '세라'], axes: { E: [] } }
+            }
+        });
+        let stRelOk = plain(await api.getState(S_REL_OK));
+        let pairOk = stRelOk.reader.gauges.relsim.pairs['@persona::세라'];
+        assert.ok(pairOk && pairOk.affinity < 50 && pairOk.tension > 20, `3P unique-gender RelSim detects hostility toward protagonist: ${JSON.stringify(pairOk)}`);
+
+        const S_REL_SAME = 'chat-ec-172-rel-same';
+        await api.setPersona(S_REL_SAME, '푸딩');
+        await api.addEntity(S_REL_SAME, { name: '세라', gender: 'female' });
+        await api.addEntity(S_REL_SAME, { name: '민수', gender: 'male' });
+        await api.analyzeTurnNow({
+            scopeId: S_REL_SAME,
+            turn: {
+                id: 'rel-same-1', turnIdx: 1,
+                cleanU: '세 사람 사이에 침묵이 흘렀다.',
+                cleanA: '그녀는 그를 차갑게 노려보며 적대감을 드러냈다.',
+                packet: { s: '삼자 대치', loc: '방', cast: ['푸딩', '세라', '민수'], axes: { E: [] } }
+            }
+        });
+        let stRelSame = plain(await api.getState(S_REL_SAME));
+        let pairSame = stRelSame.reader.gauges.relsim.pairs['@persona::세라'];
+        assert.ok(!pairSame || pairSame.affinity === 50, `same-gender NPC (민수) disables 3P pronoun RelSim attribution: ${JSON.stringify(pairSame)}`);
+
+        // 3) Entity Core sleep 3rd-person + same-gender safety
+        const S_SLEEP = 'chat-ec-172-sleep';
+        await api.setPersona(S_SLEEP, '푸딩');
+        await api.addEntity(S_SLEEP, { name: '세라', gender: 'female' });
+        await api.analyzeTurnNow({
+            scopeId: S_SLEEP,
+            turn: {
+                id: 'slp-1', turnIdx: 1,
+                cleanU: '그가 먼저 소파에서 잠이 들었다.',
+                cleanA: '세라는 깨어 있었다.',
+                packet: { s: '푸딩 수면', loc: '거실', cast: ['푸딩', '세라'], axes: { E: [] } }
+            }
+        });
+        let stSlp = plain(await api.getState(S_SLEEP));
+        assert.strictEqual(stSlp.reader.gauges.sleep['푸딩']?.asleep, true, 'male 3P pronoun puts 푸딩 to sleep');
+        assert.strictEqual(Boolean(stSlp.reader.gauges.sleep['세라']?.asleep), false, '세라 remains awake');
+
+        await api.analyzeTurnNow({
+            scopeId: S_SLEEP,
+            turn: {
+                id: 'slp-2', turnIdx: 2,
+                cleanU: '푸딩은 계속 자고 있었다.',
+                cleanA: '그녀가 침대에 누워 잠이 들었다.',
+                packet: { s: '세라 수면', loc: '침실', cast: ['푸딩', '세라'], axes: { E: [] } }
+            }
+        });
+        stSlp = plain(await api.getState(S_SLEEP));
+        assert.strictEqual(stSlp.reader.gauges.sleep['세라']?.asleep, true, 'female 3P pronoun puts 세라 to sleep');
+        assert.strictEqual(stSlp.reader.gauges.sleep['푸딩']?.asleep, true, '푸딩 remains asleep');
+
+        await api.analyzeTurnNow({
+            scopeId: S_SLEEP,
+            turn: {
+                id: 'slp-3', turnIdx: 3,
+                cleanU: '그가 눈을 뜨고 자리에서 일어났다.',
+                cleanA: '세라는 여전히 숨소리를 고르게 내쉬며 잠들어 있었다.',
+                packet: { s: '푸딩 기상', loc: '거실', cast: ['푸딩', '세라'], axes: { E: [] } }
+            }
+        });
+        stSlp = plain(await api.getState(S_SLEEP));
+        assert.strictEqual(stSlp.reader.gauges.sleep['푸딩']?.asleep, false, 'male 3P pronoun wakes 푸딩');
+        assert.strictEqual(stSlp.reader.gauges.sleep['세라']?.asleep, true, '세라 remains asleep');
+
+        const S_SLEEP_SAME = 'chat-ec-172-sleep-same';
+        await api.setPersona(S_SLEEP_SAME, '푸딩');
+        await api.addEntity(S_SLEEP_SAME, { name: '세라', gender: 'female' });
+        await api.addEntity(S_SLEEP_SAME, { name: '혜연', gender: 'female' });
+        await api.analyzeTurnNow({
+            scopeId: S_SLEEP_SAME,
+            turn: {
+                id: 'slp-same-1', turnIdx: 1,
+                cleanU: '푸딩은 거실에 있었다.',
+                cleanA: '그녀가 잠이 들었다.',
+                packet: { s: '모호한 수면', loc: '거실', cast: ['푸딩', '세라', '혜연'], axes: { E: [] } }
+            }
+        });
+        const stSlpSame = plain(await api.getState(S_SLEEP_SAME));
+        assert.strictEqual(Boolean(stSlpSame.reader.gauges.sleep['세라']?.asleep), false, 'same-gender pair does not attribute 3P sleep to 세라');
+        assert.strictEqual(Boolean(stSlpSame.reader.gauges.sleep['혜연']?.asleep), false, 'same-gender pair does not attribute 3P sleep to 혜연');
+
+        // 4) Entity Core wardrobe 3rd-person + no cross-bleed
+        const S_WD = 'chat-ec-172-wardrobe';
+        await api.setPersona(S_WD, '푸딩');
+        await api.addEntity(S_WD, { name: '세라', gender: 'female' });
+        await api.analyzeTurnNow({
+            scopeId: S_WD,
+            turn: {
+                id: 'wd-1', turnIdx: 1,
+                cleanU: '그는 코트를 벗었다.',
+                cleanA: '그녀는 재킷을 벗어 의자에 걸었다.',
+                packet: { s: '현관 도착', loc: '현관', cast: ['푸딩', '세라'], axes: { E: [] } }
+            }
+        });
+        const stWd = plain(await api.getState(S_WD));
+        assert.ok(stWd.entities['푸딩']?.wardrobe?.removed?.includes('코트'), `푸딩 removed 코트: ${JSON.stringify(stWd.entities['푸딩']?.wardrobe)}`);
+        assert.ok(!stWd.entities['푸딩']?.wardrobe?.removed?.includes('재킷'), '푸딩 must NOT receive 세라 재킷');
+        assert.ok(stWd.entities['세라']?.wardrobe?.removed?.includes('재킷'), `세라 removed 재킷: ${JSON.stringify(stWd.entities['세라']?.wardrobe)}`);
+        assert.ok(!stWd.entities['세라']?.wardrobe?.removed?.includes('코트'), '세라 must NOT receive 푸딩 코트');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+        assert.strictEqual(hostEc.errors.length, 0, JSON.stringify(hostEc.errors.slice(0, 3)));
+    });
+
+    await test('173. Critical condition collapse/fainting (intimacy & normal), wake safety, and guaranteed multi-ailment/status prompt application', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked');
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const scopeId = (await L.Memory.resolveScope(false)).rawScopeId;
+
+        // 1) Intimacy bottomed-out condition: 나리 has 감기 + 골절 + 발열 + PMS + high libido during active intimacy
+        await ecApi.setPersona(scopeId, '준호');
+        await ecApi.addEntity(scopeId, { name: '나리', gender: 'female' });
+        await ecApi.setGauge(scopeId, 'intimacy', '나리', { gender: 'female', libido: 90, excitement: 70, climax: 96, position: '정상위 (missionary)' });
+        await ecApi.setGauge(scopeId, 'body', '나리', { illnesses: ['cold', 'fracture', 'fever'], cycleDay: 27 });
+        await ecApi.applyStatusEffect(scopeId, '나리', 'headache', 6);
+        await ecApi.applyStatusEffect(scopeId, '나리', 'poisoned', 6);
+
+        await ecApi.analyzeTurnNow({
+            scopeId,
+            turn: {
+                id: 'nari-int-1', turnIdx: 1,
+                cleanU: '나리를 안고 허리를 움직인다.',
+                cleanA: '나리는 열기와 통증 속에서 가쁜 숨을 내쉬며 몸을 떨었다.',
+                packet: { s: '정사 중 컨디션 고갈', loc: '침실', time: '2026-12-14 23:00', cast: ['준호', '나리'], axes: { E: [{ key: '나리.상태', text: '위중' }] } }
+            }
+        });
+
+        let st = plain(await ecApi.getState(scopeId));
+        const nariBodyInt = st.reader.gauges.body['나리'];
+        const nariIgInt = st.reader.gauges.intimacy['나리'];
+        assert.ok(nariBodyInt.effectiveCondition <= 19, `나리 condition bottomed out: ${nariBodyInt.effectiveCondition}`);
+        assert.ok(nariBodyInt.collapseState && ['collapsed', 'fainted'].includes(nariBodyInt.collapseState.status), `collapseState active: ${JSON.stringify(nariBodyInt.collapseState)}`);
+        assert.strictEqual(nariBodyInt.collapseState.context, 'intimacy', 'collapseState records intimacy context');
+        assert.strictEqual(nariIgInt.impulsePlan.initiateProb, 0, 'collapsed/fainted NPC has initiateProb === 0');
+        assert.notStrictEqual(nariIgInt.impulsePlan.triggerTier, 'triggered', 'no Libido PUSH when bottomed out');
+
+        const pvInt = plain(await ecApi.previewPrompt(scopeId, '나리의 허리를 감싼다.'));
+        assert.ok(pvInt.live.includes('Physical State:'), `Physical State injected: ${pvInt.live}`);
+        assert.ok(pvInt.live.includes('감기') && pvInt.live.includes('골절') && pvInt.live.includes('발열'), `all 3 illnesses present in Physical State: ${pvInt.live}`);
+        assert.ok(!pvInt.live.includes('Own Agenda [SELF-DRIVEN]'), 'Own Agenda suppressed while collapsed/fainted');
+        assert.ok(!pvInt.live.includes('Libido Impulse [PUSH]'), 'Libido Impulse [PUSH] suppressed');
+        assert.ok(pvInt.live.includes('[EXHAUSTION COLLAPSE]') || pvInt.live.includes('[FAINTED · INCAPACITATED]'), `Intimacy line reflects collapse/faint: ${pvInt.live}`);
+
+        // Compiled directives through LIBRA_World_Manager
+        const outInt = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '나리의 허리를 감싼다.' }], 'model');
+        const liveCompiledInt = String(outInt.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
+        assert.ok(liveCompiledInt.includes('■ 절대 제약'), 'hard boundary section emitted');
+        assert.ok(
+            liveCompiledInt.includes('정사 중 컨디션이 바닥나 극심하게 탈진') || liveCompiledInt.includes('정사 중 컨디션 고갈로 의식을 잃고 실신'),
+            `compiled intimacy collapse/faint directive present:\n${liveCompiledInt}`
+        );
+        assert.ok(!liveCompiledInt.includes('Status Effect [TEMPORARY]'), 'legacy status wrapper omitted in compiled mode');
+        assert.ok(liveCompiledInt.includes('감기') && liveCompiledInt.includes('골절') && liveCompiledInt.includes('발열'), `all 3 illnesses in compiled live/facts:\n${liveCompiledInt}`);
+        assert.ok(liveCompiledInt.includes('두통') && liveCompiledInt.includes('중독(독)'), `both status effects (두통 & 중독) preserved in compiled facts/directives:\n${liveCompiledInt}`);
+        assert.ok(!liveCompiledInt.includes('극적인 쓰러짐보다'), 'fever_illness anti-collapse guide suppressed when critical');
+
+        // 2) Normal bottomed-out condition (<=15 collapsed, <=5 guaranteed auto-faint, wake safety, and recovery)
+        const S_NORM = 'chat-ec-173-normal';
+        await ecApi.setPersona(S_NORM, '준호');
+        await ecApi.addEntity(S_NORM, { name: '나리', gender: 'female' });
+        await ecApi.setGauge(S_NORM, 'body', '나리', { illnesses: ['cold', 'fracture', 'fever'], symptoms: ['어지럼'] });
+        // Force a deterministic non-fainting mid-critical score (11: 100 - 18 - 34 - 22 - 15 = 11) or check normal directive
+        await ecApi.analyzeTurnNow({
+            scopeId: S_NORM,
+            turn: {
+                id: 'nari-norm-1', turnIdx: 1,
+                cleanU: '나리에게 걸어가 말을 건다.',
+                cleanA: '나리는 벽에 기대어 거친 숨을 고르며 간신히 서 있었다.',
+                packet: { s: '일반 상황 컨디션 위중', loc: '거실', time: '2026-12-14 15:00', cast: ['준호', '나리'], axes: { E: [] } }
+            }
+        });
+        let stNorm = plain(await ecApi.getState(S_NORM));
+        assert.ok(stNorm.reader.gauges.body['나리'].collapseState, 'normal critical condition activates collapseState');
+        const outNorm = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '나리에게 걸어가 말을 건다.' }], 'model', { scopeId: S_NORM });
+        // Drive condition <= 5 via additional symptoms -> guaranteed fainting
+        await ecApi.setGauge(S_NORM, 'body', '나리', { illnesses: ['cold', 'fracture', 'fever'], symptoms: ['어지럼', '구토'] });
+        stNorm = plain(await ecApi.getState(S_NORM));
+        assert.ok(stNorm.reader.gauges.body['나리'].effectiveCondition <= 5, `condition <= 5: ${stNorm.reader.gauges.body['나리'].effectiveCondition}`);
+        assert.strictEqual(stNorm.reader.gauges.sleep['나리']?.unconscious, true, 'condition <= 5 guarantees unconscious fainting');
+        assert.ok(stNorm.reader.gauges.sleep['나리']?.depth >= 135, `fainted sleep depth >= 135: ${stNorm.reader.gauges.sleep['나리']?.depth}`);
+        assert.strictEqual(stNorm.reader.gauges.body['나리'].collapseState?.status, 'fainted', 'collapseState status is fainted');
+
+        // Explicit user wake via setGauge(sleep, depth=0) should NOT infinitely re-faint on same turn, instead hold at collapsed
+        await ecApi.setGauge(S_NORM, 'sleep', '나리', { depth: 0 });
+        stNorm = plain(await ecApi.getState(S_NORM));
+        assert.strictEqual(stNorm.reader.gauges.sleep['나리']?.unconscious, false, 'explicit wake clears unconscious');
+        assert.strictEqual(stNorm.reader.gauges.body['나리'].collapseState?.status, 'collapsed', 'stays collapsed instead of re-faint loop');
+
+        const pvNormCol = plain(await ecApi.previewPrompt(S_NORM, '나리를 부축한다.'));
+        assert.ok(pvNormCol.live.includes('손가락 까딱') && pvNormCol.live.includes('주저앉'), `normal collapsed directive includes finger/slump exhaustion: ${pvNormCol.live}`);
+
+        // UI card shows collapse alert box
+        await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S_NORM, tab: 'gauges', entity: '나리' });
+        const ecDoc = host.plugins.get('libra_entity_core').doc;
+        const overlayN = ecDoc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlayN.innerHTML.includes('극심한 탈진·행동 불능') || overlayN.innerHTML.includes('탈진·실신'), 'UI displays collapse alert box');
+
+        // Recovery clears collapseState and auto-wakes auto-collapsed NPC
+        await ecApi.setGauge(S_NORM, 'body', '나리', { illnesses: [], injuries: [], symptoms: [] });
+        stNorm = plain(await ecApi.getState(S_NORM));
+        assert.strictEqual(stNorm.reader.gauges.body['나리'].collapseState, null, 'recovery >= 25 clears collapseState');
+
+        // 3) User persona isolation: bottomed-out persona gets read-only Body condition, never NPC directives or auto-unconscious
+        const S_PER = 'chat-ec-173-persona';
+        await ecApi.setPersona(S_PER, '준호');
+        await ecApi.addEntity(S_PER, { name: '나리', gender: 'female' });
+        await ecApi.setGauge(S_PER, 'body', '준호', { illnesses: ['cold', 'fracture', 'fever'], symptoms: ['어지럼', '구토'] });
+        await ecApi.analyzeTurnNow({
+            scopeId: S_PER,
+            turn: {
+                id: 'per-1', turnIdx: 1,
+                cleanU: '준호는 간신히 숨을 골랐다.',
+                cleanA: '나리가 걱정스러운 눈빛으로 다가왔다.',
+                packet: { s: '주인공 컨디션 저하', loc: '방', time: '2026-12-14 16:00', cast: ['준호', '나리'], axes: { E: [] } }
+            }
+        });
+        const stPer = plain(await ecApi.getState(S_PER));
+        assert.strictEqual(Boolean(stPer.reader.gauges.sleep['준호']?.unconscious), false, 'persona never auto-forced unconscious');
+        const pvPer = plain(await ecApi.previewPrompt(S_PER, '숨을 고른다.'));
+        const pSec = pvPer.live.slice(pvPer.live.indexOf('[Entity Core User Persona'));
+        assert.ok(pSec.includes('condition='), `persona receives read-only condition context: ${pSec}`);
+        assert.ok(!pSec.includes('Body Behavior [ACTIVE]'), 'persona never receives NPC behavioral directives');
+
+        // 4) Language rendering for en and ja
+        const td = L._internal.TurnDirectiveCompiler;
+        const enUncon = td.renderCode('entity.unconscious', { actor: 'Nari', reason: 'fainted mid-intimacy' }, 'en');
+        const enExh = td.renderCode('entity.exhausted', { actor: 'Nari', context: 'normal', detail: 'cold, fracture' }, 'en');
+        const jaExh = td.renderCode('entity.exhausted', { actor: 'ナリ', context: 'intimacy', detail: '風邪・骨折' }, 'ja');
+        const enAil = td.renderCode('entity.ailment', { actor: 'Nari', detail: 'cold, fracture' }, 'en');
+        assert.ok(enUncon.includes('fainted') && enExh.includes('slumped/leaning') && jaExh.includes('性交中') && enAil.includes('active physical ailments'), `en/ja rendering verified: ${enUncon} | ${enExh} | ${jaExh} | ${enAil}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('174. Entity Core opt-in auto lorebook synthesis & auto asset outfit extraction with status badges', async () => {
+        const host = configuredHost({ quiet: true });
+        const pngHeader = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4]);
+        host.mockChar.globalLore = [
+            { key: '나리, nari', comment: '나리 기본 설정', content: '나리(여성)는 18세 소녀로 밝고 호기심이 많으며 헤드셋을 기분 신호등처럼 쓰고 다닌다.' }
+        ];
+        host.mockChar.additionalAssets = [
+            ['nr_default_smile', 'assets/nr_default.png', 'png'],
+            ['nr_swimsuit_pool', 'assets/nr_swimsuit.png', 'png'],
+            ['nr_pajama_bed', 'assets/nr_pajama.png', 'png'],
+            ['yn_default_calm', 'assets/yn_default.png', 'png'],
+            ['yn_uniform_school', 'assets/yn_uniform.png', 'png'],
+            ['sy_default', 'assets/sy_default.png', 'png']
+        ];
+        for (const p of [
+            'assets/nr_default.png', 'nr_default.png',
+            'assets/nr_swimsuit.png', 'nr_swimsuit.png',
+            'assets/nr_pajama.png', 'nr_pajama.png',
+            'assets/yn_default.png', 'yn_default.png',
+            'assets/yn_uniform.png', 'yn_uniform.png',
+            'assets/sy_default.png', 'sy_default.png'
+        ]) {
+            host.mockAssets.set(p, new Uint8Array(pngHeader));
+        }
+
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core') && host.sandboxOf('libra_entity_core')?.LIBRA_EntityCoreAPI, 6000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const scope = await L.Memory.resolveScope(false);
+        const S = String(scope?.rawScopeId || 'chat-main-01');
+        const store = await L.DbMemoryEngine.loadChatStore(scope.chatKey, S);
+
+        // 1) Default settings are opt-in (false) and UI renders OFF badges ("자동 분석 : 꺼짐")
+        const initSettings = kernelOf(host).getSettings('libra.entity.core');
+        assert.strictEqual(initSettings.autoLoreSynthesis, false, 'autoLoreSynthesis defaults to false');
+        assert.strictEqual(initSettings.autoLoreSynthesisInterval, 6, 'autoLoreSynthesisInterval defaults to 6');
+        assert.strictEqual(initSettings.autoAssetOutfit, false, 'autoAssetOutfit defaults to false');
+
+        await api.addEntity(S, { name: '다미' });
+        const openRes = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'profile', entity: '다미' });
+        assert.strictEqual(openRes.ok, true, JSON.stringify(openRes));
+        const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        const fake = (attr, action, data = {}, fields = null) => {
+            const form = fields ? { querySelectorAll: () => Object.entries(fields).map(([name, value]) => ({ type: typeof value === 'boolean' ? 'checkbox' : 'text', value, checked: value === true, getAttribute: k => (k === 'name' ? name : null) })) } : null;
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: sel => (sel === '[data-ext-form]' ? form : null) };
+            return { type: 'button', value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data, fields) => overlay.dispatch('click', { target: fake('data-ext-action', action, data, fields) });
+        const drag = async (action, data, value) => { const t = fake('data-ext-change', action, data); t.type = 'range'; t.value = String(value); await overlay.dispatch('change', { target: t }); };
+
+        assert.ok(html().includes('로어북 레퍼런스 · 현재 상태 합성') && html().includes('is-auto-off') && html().includes('자동 분석 : 꺼짐'), 'profile view shows OFF auto-analysis badges by default');
+        assert.ok(!html().includes('is-auto-on'), 'profile view does not show ON badge when disabled');
+
+        await click('ec-section', { section: 'wardrobe' });
+        assert.ok(html().includes('기본 복장') && html().includes('상황별 레퍼런스 복장') && html().includes('자동 분석 : 꺼짐') && !html().includes('is-auto-on'), 'wardrobe view shows OFF auto-analysis badges by default');
+
+        // 2) Enable settings via UI and confirm badges flip to ON ("자동 분석")
+        await click('ec-view', { view: 'settings' });
+        await drag('ec-setting', { key: 'autoLoreSynthesis' }, 'true');
+        await drag('ec-setting', { key: 'autoLoreSynthesisInterval' }, '3');
+        await drag('ec-setting', { key: 'autoAssetOutfit' }, 'true');
+        await waitFor(() => {
+            const s = kernelOf(host).getSettings('libra.entity.core');
+            return s.autoLoreSynthesis === true && s.autoLoreSynthesisInterval === 3 && s.autoAssetOutfit === true;
+        }, 3000, 'auto-analysis settings saved');
+
+        await click('ec-view', { view: 'main' });
+        await click('ec-section', { section: 'profile' });
+        assert.ok(html().includes('is-auto-on') && !html().includes('자동 분석 : 꺼짐'), 'profile view flips badges to ON when enabled');
+        await click('ec-section', { section: 'wardrobe' });
+        assert.ok(html().includes('is-auto-on') && !html().includes('자동 분석 : 꺼짐'), 'wardrobe view flips badges to ON when enabled');
+
+        // 3) Periodic auto lorebook synthesis + auto asset grounding -> default outfit -> situational outfit scan
+        const llmCalls = [];
+        host.llmReply = (sys, body) => {
+            const sysStr = String(sys || '');
+            const usrMsg = (body?.messages || []).find(m => m?.role === 'user');
+            const usrRaw = usrMsg?.content;
+            const usrText = Array.isArray(usrRaw)
+                ? usrRaw.filter(p => p.type === 'text').map(p => p.text).join('\n')
+                : String(usrRaw || '');
+            const hasImage = Array.isArray(usrRaw) && usrRaw.some(p => p.type === 'image_url');
+
+            if (sysStr.includes('Ground RisuAI character identities')) {
+                llmCalls.push({ kind: 'grounding', usrText });
+                return JSON.stringify({
+                    items: [
+                        { key: '나리', prefixes: ['nr'] },
+                        { key: '유나', prefixes: ['yn'] },
+                        { key: '서연', prefixes: ['sy'] }
+                    ]
+                });
+            }
+            if (sysStr.includes('Canonical Lorebook Reference')) {
+                llmCalls.push({ kind: 'lore-synthesis', usrText });
+                return JSON.stringify({
+                    name: '나리',
+                    gender: 'female',
+                    coreMind: '재미는 스스로 만드는 것이라 믿는 사교적 탐험가',
+                    psyche: '현재 장면에 맞춰 호기심과 긴장이 공존한다.',
+                    persona: '헤드셋을 목에 건 밝은 소녀',
+                    goals: ['주변 살피기'],
+                    continuityLocks: ['헤드셋을 기분 신호등처럼 착용'],
+                    voice: '발랄하고 거침없는 반말',
+                    synthesisSummary: '나리의 로어북 성격·헤드셋 설정과 현재 장면 상태를 자동 합성했습니다.',
+                    reconciledDeltas: ['헤드셋 모티브 유지 및 현재 장면 심리 반영']
+                });
+            }
+            if (sysStr.includes('visual character costume analyst')) {
+                const isSit = usrText.includes('situations에는');
+                const fileLine = usrText.split('\n').find(l => l.startsWith('에셋 파일명:')) || '';
+                llmCalls.push({ kind: isSit ? 'outfit-situational' : 'outfit-default', hasImage, fileLine });
+                if (!isSit && fileLine.includes('nr_default')) {
+                    return JSON.stringify({ name: '기본 사복', description: '네이비 블루 후드 집업에 크림색 티셔츠와 연청 데님 팬츠를 매치한 캐주얼 차림이다.' });
+                }
+                if (isSit && fileLine.includes('nr_swimsuit')) {
+                    return JSON.stringify({ name: '하늘색 수영복', description: '하늘색 투피스 수영복 차림이다.', places: ['수영장', '해변'], situations: ['수영', '물놀이'] });
+                }
+                if (isSit && fileLine.includes('nr_pajama')) {
+                    return JSON.stringify({ name: '파자마 홈웨어', description: '연한 하늘색 면 파자마 차림이다.', places: ['침실', '숙소'], situations: ['취침', '휴식'] });
+                }
+                if (!isSit && fileLine.includes('yn_default')) {
+                    return JSON.stringify({ name: '유나 기본복', description: '검은 가디건과 회색 스커트 차림이다.' });
+                }
+                if (isSit && fileLine.includes('yn_uniform')) {
+                    return JSON.stringify({ name: '교복 차림', description: '단정한 네이비 블레이저 교복이다.', places: ['학교', '교실'], situations: ['등교', '수업'] });
+                }
+                return JSON.stringify({ name: '기본 복장', description: '깔끔한 평상복 차림이다.', places: ['실내'], situations: ['일상'] });
+            }
+            return null;
+        };
+
+        const makeTurn = (idx, text) => ({
+            id: `auto-t${idx}`,
+            turnIdx: idx,
+            origin: 'live',
+            rawU: `유저 행동 ${idx}`,
+            rawA: text,
+            cleanU: `유저 행동 ${idx}`,
+            cleanA: text,
+            packet: {
+                source: 'llm',
+                s: `T${idx} 나리와 대화`,
+                loc: '학교 복도',
+                time: `2026-12-14 10:0${idx}`,
+                cast: ['나리'],
+                axes: { E: [{ key: '나리.mood', text: '호기심' }] }
+            }
+        });
+
+        // Turn 1 discovers new entity 나리 -> runs lore synthesis + asset grounding -> default outfit -> situational scan
+        await kernelOf(host).dispatchTurnsAnalyzed({ store, scope, turns: [makeTurn(1, '나리가 헤드셋을 고쳐 쓰며 웃었다.')], episodes: [] });
+        await api.whenIdle(10000);
+
+        let st = plain(await api.getState(S));
+        assert.strictEqual(st.entities['나리']?.profile?.source, 'lore-synthesis', 'Turn 1 auto-synthesizes 나리 lorebook + state');
+        assert.strictEqual(st.meta.loreSynRuns, 1, 'loreSynRuns incremented to 1');
+        assert.strictEqual(st.meta.lastLoreSynTurn, 1, 'lastLoreSynTurn recorded as 1');
+
+        const wNari = plain(await api.getWardrobe(S, '나리'));
+        assert.ok(wNari.assetPrefixes.includes('nr'), `AI grounding saved abbreviated prefix nr: ${JSON.stringify(wNari.assetPrefixes)}`);
+        assert.ok(wNari.detectedAssetPrefixes.includes('nr'), `AI grounding stored nr in detectedAssetPrefixes: ${JSON.stringify(wNari.detectedAssetPrefixes)}`);
+        assert.ok(!st.entities['나리']?.aliases?.includes('nr'), 'abbreviated prefix nr is NOT auto-added to aliases');
+        assert.ok((await api.getDetectedAssetPrefixes(S, '나리')).prefixes.includes('nr'), 'nr appears in getDetectedAssetPrefixes for user review');
+        assert.strictEqual(wNari.defaultOutfit?.name, '기본 사복', 'auto default outfit extracted');
+        assert.strictEqual(wNari.defaultOutfit?.source, 'vision', 'default outfit extracted via Vision');
+        assert.strictEqual(wNari.situationalOutfits.length, 2, `auto situational scan registered 2 outfits: ${JSON.stringify(wNari.situationalOutfits)}`);
+        assert.ok(wNari.autoAnalyzedAt > 0, 'autoAnalyzedAt stamped on wardrobe');
+
+        const firstGroundIdx = llmCalls.findIndex(c => c.kind === 'grounding');
+        const firstDefIdx = llmCalls.findIndex(c => c.kind === 'outfit-default' && c.fileLine.includes('nr_default'));
+        const firstSitIdx = llmCalls.findIndex(c => c.kind === 'outfit-situational' && c.fileLine.includes('nr_'));
+        assert.ok(firstGroundIdx >= 0 && firstDefIdx > firstGroundIdx && firstSitIdx > firstDefIdx, `grounding ran before default and situational extraction: ${JSON.stringify(llmCalls)}`);
+
+        // Turns 2 & 3 (gap < 3) must respect interval and NOT re-run lore synthesis or duplicate asset outfit extraction
+        const callsBeforeT2 = llmCalls.length;
+        await kernelOf(host).dispatchTurnsAnalyzed({ store, scope, turns: [makeTurn(2, '나리가 창밖을 보았다.'), makeTurn(3, '나리가 복도를 걸었다.')], episodes: [] });
+        await api.whenIdle(10000);
+        st = plain(await api.getState(S));
+        assert.strictEqual(st.meta.loreSynRuns, 1, 'interval=3 prevents re-synthesis on Turns 2-3');
+        assert.strictEqual(llmCalls.length, callsBeforeT2, 'no duplicate lore synthesis or asset outfit calls on Turns 2-3');
+
+        // Turn 4 (gap >= 3) triggers periodic auto lore synthesis again, without re-running asset outfit extraction
+        await kernelOf(host).dispatchTurnsAnalyzed({ store, scope, turns: [makeTurn(4, '나리가 종탑 쪽을 가리켰다.')], episodes: [] });
+        await api.whenIdle(10000);
+        st = plain(await api.getState(S));
+        assert.strictEqual(st.meta.loreSynRuns, 2, 'periodic auto lore synthesis runs again at Turn 4 (interval=3)');
+        assert.strictEqual(st.meta.lastLoreSynTurn, 4, 'lastLoreSynTurn updated to 4');
+        assert.strictEqual(llmCalls.slice(callsBeforeT2).filter(c => c.kind === 'grounding' || c.kind.startsWith('outfit-')).length, 0, 'already-analyzed entity does not re-run asset outfit extraction');
+
+        // Manual addEntity also triggers AI grounding + default outfit + situational scan when enabled
+        await api.addEntity(S, { name: '유나' });
+        await api.whenIdle(10000);
+        const wYuna = plain(await api.getWardrobe(S, '유나'));
+        assert.ok(wYuna.assetPrefixes.includes('yn'), `유나 grounded prefix yn: ${JSON.stringify(wYuna.assetPrefixes)}`);
+        assert.strictEqual(wYuna.defaultOutfit?.name, '유나 기본복', 'manual addEntity auto-extracts default outfit');
+        assert.strictEqual(wYuna.situationalOutfits.length, 1, 'manual addEntity auto-scans situational outfit');
+        assert.ok(wYuna.autoAnalyzedAt > 0, '유나 autoAnalyzedAt stamped');
+
+        // Disabling both toggles stops automatic lore synthesis and automatic asset outfit extraction
+        await click('ec-view', { view: 'settings' });
+        await drag('ec-setting', { key: 'autoLoreSynthesis' }, 'false');
+        await drag('ec-setting', { key: 'autoAssetOutfit' }, 'false');
+        await waitFor(() => {
+            const s = kernelOf(host).getSettings('libra.entity.core');
+            return s.autoLoreSynthesis === false && s.autoAssetOutfit === false;
+        }, 3000, 'auto-analysis settings disabled');
+
+        await kernelOf(host).dispatchTurnsAnalyzed({ store, scope, turns: [makeTurn(8, '나리가 다시 인사했다.')], episodes: [] });
+        await api.addEntity(S, { name: '서연' });
+        await api.whenIdle(10000);
+        st = plain(await api.getState(S));
+        assert.strictEqual(st.meta.loreSynRuns, 2, 'disabled autoLoreSynthesis skips Turn 8');
+        const wSeoyeon = plain(await api.getWardrobe(S, '서연'));
+        assert.strictEqual(wSeoyeon.defaultOutfit, null, 'disabled autoAssetOutfit skips default outfit extraction');
+        assert.strictEqual(wSeoyeon.situationalOutfits.length, 0, 'disabled autoAssetOutfit skips situational scan');
+
+        host.llmReply = null;
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 

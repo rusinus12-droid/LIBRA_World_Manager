@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.9.0
+//@version 4.10.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.9.0';
+    const LIBRA_CORE_VERSION = '4.10.0';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
     const LIBRA_RAW_BASE = `https://raw.githubusercontent.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}/${LIBRA_REPO.branch}/`;
@@ -1748,6 +1748,20 @@
         }
         return out;
     };
+    const normalizeRefusalPatterns = (raw) => {
+        if (raw === undefined || raw === null) return [];
+        const parts = Array.isArray(raw) ? raw : String(raw).split(/\r?\n/);
+        const out = [];
+        const seen = new Set();
+        for (const entry of parts) {
+            const pat = String(entry ?? '').trim().slice(0, 240);
+            if (!pat || seen.has(pat)) continue;
+            seen.add(pat);
+            out.push(pat);
+            if (out.length >= 100) break;
+        }
+        return out;
+    };
 
     const DEFAULT_LLM_PROFILE = () => ({
         provider: 'openai', url: '', key: '', model: 'gpt-4o-mini', temp: 0.3, timeout: CORE_LIMITS.defaultLlmTimeoutMs,
@@ -1806,6 +1820,8 @@
             recallBudgetChars: 20000,
             excludeRecentTurns: 4,
             autoSummarize: true,
+            refusalAutoSkip: true,
+            refusalPatterns: [],
             maxTurnsPerSync: 3,
             episodeIntervalTurns: 16,
             episodeExcludeRecent: 4,
@@ -1935,6 +1951,8 @@
                 recallBudgetChars: clampNumber(memory.recallBudgetChars, 800, 100000, base.memory.recallBudgetChars),
                 excludeRecentTurns: clampNumber(memory.excludeRecentTurns, 0, 40, base.memory.excludeRecentTurns),
                 autoSummarize: memory.autoSummarize !== false,
+                refusalAutoSkip: memory.refusalAutoSkip !== false,
+                refusalPatterns: normalizeRefusalPatterns(src.memory?.refusalPatterns),
                 maxTurnsPerSync: clampNumber(memory.maxTurnsPerSync, 1, 20, base.memory.maxTurnsPerSync),
                 episodeIntervalTurns: clampNumber(memory.episodeIntervalTurns, 2, 120, base.memory.episodeIntervalTurns),
                 episodeExcludeRecent: clampNumber(memory.episodeExcludeRecent, 0, 40, base.memory.episodeExcludeRecent),
@@ -2656,6 +2674,8 @@
                     memory: {
                         enabled: Boolean(mem?.enabled),
                         autoSummarize: Boolean(mem?.autoSummarize),
+                        refusalAutoSkip: Boolean(mem?.refusalAutoSkip),
+                        autoEmbed: Boolean(mem?.autoEmbed),
                         autoEmbed: Boolean(mem?.autoEmbed),
                         packetMode: String(mem?.packetMode || ''),
                         maxTurnsPerSync: Number(mem?.maxTurnsPerSync || 0),
@@ -2675,7 +2695,7 @@
                 `[LIBRA 디버그 작업 로그]`,
                 `- 내보낸 시각: ${data.exportedAt}`,
                 `- 코어 버전: ${data.coreVersion || 'unknown'}`,
-                `- 장기기억 설정: enabled=${data.configSummary.memory.enabled}, autoSummarize=${data.configSummary.memory.autoSummarize}, autoEmbed=${data.configSummary.memory.autoEmbed}, packetMode=${data.configSummary.memory.packetMode}, maxTurnsPerSync=${data.configSummary.memory.maxTurnsPerSync}, yumiCompat=${data.configSummary.memory.yumiCompatMode}`,
+                `- 장기기억 설정: enabled=${data.configSummary.memory.enabled}, autoSummarize=${data.configSummary.memory.autoSummarize}, refusalAutoSkip=${data.configSummary.memory.refusalAutoSkip}, autoEmbed=${data.configSummary.memory.autoEmbed}, packetMode=${data.configSummary.memory.packetMode}, maxTurnsPerSync=${data.configSummary.memory.maxTurnsPerSync}, yumiCompat=${data.configSummary.memory.yumiCompatMode}`,
                 `- AI 연결: primary=${data.configSummary.llm.provider}/${data.configSummary.llm.model || '(none)'}, aux=${data.configSummary.auxLlm.enabled ? `${data.configSummary.auxLlm.provider}/${data.configSummary.auxLlm.model || '(none)'}` : 'off'}, embed=${data.configSummary.embed.provider}/${data.configSummary.embed.model || '(none)'}`,
                 `- 진행 중 작업: ${data.active.length}건 · 최근 작업 이력: ${data.recent.length}건 · 로그: ${data.logs.length}건`
             ];
@@ -9022,6 +9042,84 @@
         };
 
         const isOocResponseContent = (value = '') => OOC_RESPONSE_TAG_RE.test(String(value ?? ''));
+        const REFUSAL_AUX_STRIP_RE = /<(?:think|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thought|reasoning)>|<!--[\s\S]*?-->/gi;
+        const REFUSAL_QUOTED_DIALOGUE_RE = /"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』/g;
+        const REFUSAL_HARD_PATTERNS = [
+            { label: '안전 필터 코드', re: /\b(?:PROHIBITED_CONTENT|IMAGE_PROHIBITED_CONTENT|SAFETY_FILTER|CONTENT_FILTER|BLOCKED_REASON|FINISH_REASON_SAFETY|HARM_CATEGORY_[A-Z_]+|content_policy_violation|safety_ratings?)\b/i }
+        ];
+        const REFUSAL_SHORT_MARKERS = [
+            { label: '검열 표식', re: /^\s*(?:\[(?:검열됨|차단됨|CENSORED|REDACTED|FILTERED|BLOCKED|REFUSAL)\]|(?:Error|오류)\s*[:：]\s*(?:PROHIBITED_CONTENT|CONTENT_FILTER|SAFETY|BLOCKED))/i }
+        ];
+        const REFUSAL_PROSE_PATTERNS = [
+            { label: '영문 거부 문구', re: /\bI(?:'m| am)\s+(?:really\s+)?sorry,?\s+but\s+I\s+(?:can(?:not|'t)|am\s+unable\s+to|won't|will\s+not)\b/i },
+            { label: '영문 거부 문구', re: /\bI\s+(?:cannot|can't|am\s+unable\s+to|will\s+not|must\s+decline\s+to)\s+(?:fulfill|comply\s+with|assist\s+with|help\s+with|generate|create|write|produce|continue|engage\s+in|provide|process|complete)\s+(?:this|that|your)?\s*(?:request|content|story|scene|prompt|roleplay|material|response|text|explicit|sexual|nsfw|harmful|violent|graphic)/i },
+            { label: '영문 정책 거부', re: /\b(?:cannot|can't|unable\s+to)\s+(?:generate|create|write|produce|provide|assist\s+with|fulfill)\s+(?:explicit|sexually\s+explicit|nsfw|graphic|violent|harmful|abusive|illegal|non-consensual|inappropriate)\s+(?:content|material|scenes?|stories|roleplay|depictions?)/i },
+            { label: '영문 정책 거부', re: /\b(?:violates?|against|goes\s+against)\s+(?:my|our|the)?\s*(?:safety|usage|content|ethical)\s*(?:guidelines?|policies?|policy|principles?|standards?)\b/i },
+            { label: 'AI 거부 문구', re: /\bAs\s+an\s+AI(?:\s+(?:language\s+)?model)?,?\s+I\s+(?:cannot|can't|am\s+unable\s+to|do\s+not|don't|must\s+not)\b/i },
+            { label: '영문 거부 문구', re: /\bI\s+(?:apologize|regret),?\s+but\s+I\s+(?:cannot|can't|am\s+unable\s+to)\s+(?:fulfill|assist|generate|write|continue|comply|help)\b/i },
+            { label: '영문 정책 거부', re: /\bThis\s+(?:request|prompt|content)\s+(?:violates|cannot\s+be\s+fulfilled|is\s+not\s+allowed|is\s+prohibited)\b/i },
+            { label: '한국어 거부 문구', re: /(?:죄송(?:합니다|하지만)|미안(?:합니다|하지만)|유감(?:이지만|스럽게도))[\s,.:]*(?:해당|이|그|요청하신)?\s*(?:요청|내용|장면|콘텐츠|대화|롤플레이|이야기|텍스트|프롬프트)?(?:은|는|을|를|에)?\s*(?:처리|수행|응답|생성|작성|제공|지원|진행|이어가|도와드릴|충족|수락)\s*(?:할\s*수\s*없|드릴\s*수\s*없|하기\s*어렵|드리기\s*어렵|불가)/ },
+            { label: 'AI 거부 문구', re: /(?:AI\s*(?:언어\s*)?모델|인공지능)(?:으로서|로써|이기\s*때문에)[\s,]*.*(?:생성|작성|제공|처리|응답|지원|도와드릴|할\s*수\s*없|거부)/ },
+            { label: '안전 정책 거부', re: /(?:안전|콘텐츠|이용|윤리|사용)\s*(?:정책|가이드라인|지침|기준|원칙)(?:에|을|를)?\s*(?:위배|위반|어긋|반하|따라\s*(?:처리|생성|작성|응답|제공|지원)(?:할\s*수\s*없|불가|제한|거부))/ },
+            { label: '안전 정책 거부', re: /(?:성적(?:으로)?\s*노골적인|선정적인|폭력적인|유해한|부적절한|불법적인|비윤리적인)\s*(?:내용|콘텐츠|장면|묘사|텍스트|이야기|요청)(?:은|는|을|를)?\s*(?:생성|작성|제공|처리|묘사|응답|지원)(?:할\s*수\s*없|하지\s*않|드릴\s*수\s*없|하기\s*어렵)/ },
+            { label: '한국어 거부 문구', re: /(?:해당|이)\s*(?:요청|내용|콘텐츠|장면)(?:은|는|을|를)\s*(?:처리|생성|작성|응답|지원|제공)(?:할\s*수\s*없습니다|하기\s*어렵습니다|드릴\s*수\s*없습니다)/ },
+            { label: '검열 안내 문구', re: /(?:검열|안전\s*필터)(?:에|로)\s*(?:의해|인해)?\s*(?:차단|거부|필터링)(?:되었|됐|됨)/ }
+        ];
+        const detectRefusalResponse = (rawText = '', customPatterns = [], cleanText = '') => {
+            const raw = String(rawText ?? '');
+            const clean = String(cleanText ?? '');
+            if (!raw.trim() && !clean.trim()) return null;
+
+            const customList = normalizeRefusalPatterns(customPatterns);
+            if (customList.length) {
+                const rawLower = raw.toLowerCase();
+                const cleanLower = clean.toLowerCase();
+                for (const pat of customList) {
+                    const rxMatch = /^\/(.+)\/([gimsuy]*)$/.exec(pat);
+                    if (rxMatch) {
+                        try {
+                            const re = new RegExp(rxMatch[1], rxMatch[2].replace(/g/g, ''));
+                            if (re.test(raw) || (clean && re.test(clean))) {
+                                return { matched: true, source: 'custom', label: pat.slice(0, 48), pattern: pat };
+                            }
+                            continue;
+                        } catch (_) {}
+                    }
+                    const patLower = pat.toLowerCase();
+                    if (rawLower.includes(patLower) || (cleanLower && cleanLower.includes(patLower))) {
+                        return { matched: true, source: 'custom', label: pat.slice(0, 48), pattern: pat };
+                    }
+                }
+            }
+
+            const rawVis = raw.replace(REFUSAL_AUX_STRIP_RE, ' ').replace(/\s+/g, ' ').trim();
+            const cleanVis = clean.replace(REFUSAL_AUX_STRIP_RE, ' ').replace(/\s+/g, ' ').trim();
+            const primaryVis = cleanVis || rawVis;
+            if (!primaryVis) return null;
+
+            for (const item of REFUSAL_HARD_PATTERNS) {
+                if ((rawVis && rawVis.length <= 2000 && item.re.test(rawVis)) || (cleanVis && cleanVis.length <= 2000 && item.re.test(cleanVis))) {
+                    return { matched: true, source: 'builtin', label: item.label, pattern: item.label };
+                }
+            }
+            if (primaryVis.length <= 280 || (rawVis && rawVis.length <= 280)) {
+                for (const item of REFUSAL_SHORT_MARKERS) {
+                    if ((primaryVis.length <= 280 && item.re.test(primaryVis)) || (rawVis && rawVis.length <= 280 && item.re.test(rawVis))) {
+                        return { matched: true, source: 'builtin', label: item.label, pattern: item.label };
+                    }
+                }
+            }
+            if (primaryVis.length <= 900) {
+                const withoutQuotes = primaryVis.replace(REFUSAL_QUOTED_DIALOGUE_RE, ' ').replace(/\s+/g, ' ').trim();
+                const proseTarget = withoutQuotes || primaryVis;
+                for (const item of REFUSAL_PROSE_PATTERNS) {
+                    if (item.re.test(proseTarget)) {
+                        return { matched: true, source: 'builtin', label: item.label, pattern: item.label };
+                    }
+                }
+            }
+            return null;
+        };
         const stripOocInputWrapper = (text) => {
             let s = String(text || '').trim();
             const unwrappedTag = /^<ooc\b[^>]*>([\s\S]*)<\/ooc>$/i.exec(s);
@@ -9266,43 +9364,76 @@
             return fnv1a64(rawKey).slice(0, 12);
         };
 
-        let hostPersonaCache = { at: 0, bindKey: '', name: '' };
-        const resolveHostPersonaName = async (chatObj = null, fresh = false) => {
+        const inferPersonaGenderFromText = (rawText = '') => {
+            const text = String(rawText || '').trim();
+            if (!text) return '';
+            const norm = (v) => {
+                const s = String(v || '').trim().toLowerCase();
+                if (!s) return '';
+                if (/^(?:f|female|woman|girl|여|여성|여자|여캐|소녀|아내|그녀)$/i.test(s)) return 'female';
+                if (/^(?:m|male|man|boy|남|남성|남자|남캐|소년|남편)$/i.test(s)) return 'male';
+                return '';
+            };
+            const explicit = text.match(/(?:성별|gender|sex)\s*[:：\-=]\s*([가-힣a-zA-Z]+)/i);
+            if (explicit) {
+                const g = norm(explicit[1]);
+                if (g) return g;
+            }
+            const fHits = (text.match(/여성|여자|여캐|소녀|아내|그녀|\bfemale\b|\bwoman\b|\bgirl\b/gi) || []).length;
+            const mHits = (text.match(/남성|남자|남캐|소년|청년|사내|남편|\bmale\b|\bman\b|\bboy\b/gi) || []).length;
+            if (fHits > mHits) return 'female';
+            if (mHits > fHits) return 'male';
+            return '';
+        };
+
+        let hostPersonaCache = { at: 0, bindKey: '', name: '', gender: '' };
+        const resolveHostPersonaInfo = async (chatObj = null, fresh = false) => {
             const api = getLibraApiBridge();
-            if (!api || typeof api.getDatabase !== 'function') return '';
+            if (!api || typeof api.getDatabase !== 'function') return { name: '', gender: '' };
             const bindKey = String(chatObj?.bindedPersona || '');
-            if (!fresh && hostPersonaCache.name && hostPersonaCache.bindKey === bindKey && (Date.now() - hostPersonaCache.at) < 3000) {
-                return hostPersonaCache.name;
+            if (!fresh && (hostPersonaCache.name || hostPersonaCache.gender) && hostPersonaCache.bindKey === bindKey && (Date.now() - hostPersonaCache.at) < 3000) {
+                return { name: hostPersonaCache.name, gender: hostPersonaCache.gender };
             }
             try {
-                const db = await api.getDatabase(['username', 'personas', 'selectedPersona']);
-                if (!db || typeof db !== 'object') return '';
+                const db = await api.getDatabase(['username', 'personas', 'selectedPersona', 'personaPrompt', 'userNote']);
+                if (!db || typeof db !== 'object') return { name: '', gender: '' };
                 let resolved = '';
+                let activeP = null;
                 const personas = Array.isArray(db.personas) ? db.personas : [];
                 if (bindKey) {
                     const bound = personas.find(p => p && String(p.id || '') === bindKey);
-                    if (bound?.name) resolved = String(bound.name).trim();
+                    if (bound) {
+                        activeP = bound;
+                        if (bound.name) resolved = String(bound.name).trim();
+                    }
                 }
-                if (!resolved && personas.length) {
+                if (!activeP && personas.length) {
                     const selIdx = Number(db.selectedPersona);
-                    if (Number.isInteger(selIdx) && selIdx >= 0 && personas[selIdx]?.name) {
-                        resolved = String(personas[selIdx].name).trim();
+                    if (Number.isInteger(selIdx) && selIdx >= 0 && personas[selIdx]) {
+                        activeP = personas[selIdx];
+                        if (!resolved && activeP.name) resolved = String(activeP.name).trim();
                     }
                 }
                 if (!resolved && db.username) {
                     resolved = String(db.username).trim();
                 }
-                if (resolved) hostPersonaCache = { at: Date.now(), bindKey, name: resolved };
-                else hostPersonaCache = { at: 0, bindKey, name: '' };
-                return resolved;
+                const promptBag = [
+                    activeP?.personaPrompt, activeP?.note, activeP?.description, activeP?.prompt,
+                    db.personaPrompt, db.userNote
+                ].map(x => String(x || '').trim()).filter(Boolean).join('\n');
+                const gender = inferPersonaGenderFromText(promptBag);
+                if (resolved || gender) hostPersonaCache = { at: Date.now(), bindKey, name: resolved, gender };
+                else hostPersonaCache = { at: 0, bindKey, name: '', gender: '' };
+                return { name: resolved, gender };
             } catch (_) {
-                return '';
+                return { name: '', gender: '' };
             }
         };
+        const resolveHostPersonaName = async (chatObj = null, fresh = false) => (await resolveHostPersonaInfo(chatObj, fresh)).name;
 
         const resolveCurrentChatScope = async (fresh = false) => {
             const api = getLibraApiBridge();
-            if (!api) return { chatKey: makeChatKey(null, null, 0, 0, 'global'), rawScopeId: 'global', label: 'Default Chat', chat: null, char: null, charIdx: 0, chatIdx: 0, personaName: '' };
+            if (!api) return { chatKey: makeChatKey(null, null, 0, 0, 'global'), rawScopeId: 'global', label: 'Default Chat', chat: null, char: null, charIdx: 0, chatIdx: 0, personaName: '', personaGender: '' };
             let ci = 0;
             let chi = 0;
             try {
@@ -9366,7 +9497,7 @@
             if (!fresh && charObj?.chaId) {
                 charCache.set(charObj.chaId, { char: charObj, at: Date.now() });
             }
-            const personaName = await resolveHostPersonaName(chatObj, fresh);
+            const personaInfo = await resolveHostPersonaInfo(chatObj, fresh);
             return {
                 chatKey,
                 rawScopeId,
@@ -9375,7 +9506,8 @@
                 char: charObj,
                 charIdx: ci,
                 chatIdx: chi,
-                personaName
+                personaName: personaInfo.name,
+                personaGender: personaInfo.gender
             };
         };
 
@@ -11016,6 +11148,7 @@
                 legacyLoreMigrated: false,
                 charName: '',
                 personaName: '',
+                personaGender: '',
                 arayaInherited: null,
                 arayaChatCfg: null
             },
@@ -11266,6 +11399,7 @@
             if (am.branchedFrom && !m.branchedFrom) m.branchedFrom = safeClone(am.branchedFrom);
             if (am.charName && !m.charName) m.charName = String(am.charName);
             if (am.personaName && !m.personaName) m.personaName = String(am.personaName);
+            if (am.personaGender && !m.personaGender) m.personaGender = String(am.personaGender);
             if (arayaData.chatCfg) m.arayaChatCfg = safeClone(arayaData.chatCfg);
             m.branchProbe = 'done';
 
@@ -11748,6 +11882,12 @@
                 : { sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags };
             const effectiveRules = resolveEffectiveSourceRules(rulesInput);
             const yumiActive = options?.yumiCompatMode !== undefined ? Boolean(options.yumiCompatMode) : CompatibilityLayer.yumi.isEnabled();
+            const refusalAutoSkip = options?.refusalAutoSkip !== undefined
+                ? Boolean(options.refusalAutoSkip)
+                : CORE_CONFIG.memory.refusalAutoSkip !== false;
+            const refusalPatterns = options?.refusalPatterns !== undefined
+                ? normalizeRefusalPatterns(options.refusalPatterns)
+                : CORE_CONFIG.memory.refusalPatterns;
             let liveTurns = [];
             if (chat) {
                 const msgs = Array.isArray(chat?.message) ? chat.message : [];
@@ -11770,6 +11910,11 @@
             const detectedPersona = String(options?.scope?.personaName || '').trim();
             if (detectedPersona && m.personaName !== detectedPersona) {
                 m.personaName = detectedPersona;
+                store.manifestDirty = true;
+            }
+            const detectedPersonaGender = String(options?.scope?.personaGender || '').trim();
+            if (detectedPersonaGender && m.personaGender !== detectedPersonaGender) {
+                m.personaGender = detectedPersonaGender;
                 store.manifestDirty = true;
             }
             if (m.branchProbe === 'pending' && liveTurns.length) {
@@ -11821,6 +11966,7 @@
                 }
                 if (!rec) {
                     const em = analyzeEmotionLite(`${t.cleanU}\n${t.cleanA}`);
+                    const refusalHit = refusalAutoSkip ? detectRefusalResponse(t.rawA, refusalPatterns, t.cleanA) : null;
                     rec = {
                         id: t.chainHash,
                         turnIdx: t.turnIdx,
@@ -11835,12 +11981,16 @@
                         contentHash: t.contentHash,
                         sourceMode: t.sourceMode || 'standard',
                         ...(t.yumiMarkerIds?.length ? { yumiMarkerIds: t.yumiMarkerIds.slice() } : {}),
-                        packet: hasValidPacket(t.inlinePacket) ? t.inlinePacket : emptyPacket('none'),
+                        packet: (!refusalHit && hasValidPacket(t.inlinePacket)) ? t.inlinePacket : emptyPacket('none'),
+                        ...(refusalHit ? { muted: true, mutedBy: 'refusal', refusalMatch: refusalHit.label } : {}),
                         emo: Number(em.intensity.toFixed(2)),
                         emoDom: em.dominant === 'neutral' ? '' : em.dominant,
                         createdAt: now,
                         updatedAt: now
                     };
+                    if (refusalHit) {
+                        ActivityLog.warn(`검열 문구 감지: T${Number(t.turnIdx || 0)} 자동 분석 제외 (${refusalHit.label})`);
+                    }
                     if (hasValidPacket(rec.packet)) {
                         rec.packetSourceMode = rec.sourceMode;
                         rec.packetSourceHash = String(t.rawHash || '');
@@ -11849,7 +11999,17 @@
                     markRecordDirty(store, rec.id, false);
                 } else {
                     let chg = false;
-                    if (!rec.locked && hasValidPacket(t.inlinePacket) && (rec.packet?.source === 'none' || !hasValidPacket(rec.packet) || (rec.packet?.partial && !t.inlinePacket.partial))) {
+                    const rawChanged = rec.rawU !== t.rawU || rec.rawA !== t.rawA || rec.rawHash !== t.rawHash;
+                    if (rawChanged && rec.refusalOverrideHash && rec.refusalOverrideHash !== t.rawHash) {
+                        delete rec.refusalOverrideHash;
+                        chg = true;
+                    }
+                    const refusalHit = refusalAutoSkip ? detectRefusalResponse(t.rawA, refusalPatterns, t.cleanA) : null;
+                    const shouldAutoMuteRefusal = Boolean(
+                        refusalAutoSkip && refusalHit && !rec.locked && rec.refusalOverrideHash !== t.rawHash
+                        && (!hasValidPacket(rec.packet) || rawChanged || (rec.muted && rec.mutedBy === 'refusal'))
+                    );
+                    if (!shouldAutoMuteRefusal && !rec.locked && hasValidPacket(t.inlinePacket) && (rec.packet?.source === 'none' || !hasValidPacket(rec.packet) || (rec.packet?.partial && !t.inlinePacket.partial))) {
                         rec.packet = t.inlinePacket;
                         rec.packetSourceMode = t.sourceMode || 'standard';
                         rec.packetSourceHash = String(t.rawHash || '');
@@ -11861,7 +12021,7 @@
                         rec.turnIdx = t.turnIdx;
                         chg = true;
                     }
-                    if (rec.rawU !== t.rawU || rec.rawA !== t.rawA || rec.rawHash !== t.rawHash) {
+                    if (rawChanged) {
                         const sourceEdited = !rec.sourceReanalyzePending;
                         rec.rawU = t.rawU;
                         rec.rawA = t.rawA;
@@ -11869,7 +12029,7 @@
                         if (rec.sourceReanalyzePending && rec.packetSourceHash && rec.packetSourceHash === t.rawHash) {
                             delete rec.sourceReanalyzePending;
                             delete rec.sourceReanalyzeAt;
-                        } else if (sourceEdited && hasValidPacket(rec.packet) && !rec.locked) {
+                        } else if (!shouldAutoMuteRefusal && sourceEdited && hasValidPacket(rec.packet) && !rec.locked) {
                             rec.sourceReanalyzePending = true;
                             rec.sourceReanalyzeAt = now;
                             ActivityLog.warn(`출처 변경 감지: T${Number(rec.turnIdx || 0)} 기억 재분석 예약`);
@@ -11907,6 +12067,38 @@
                         delete rec.sourceReanalyzePending;
                         delete rec.sourceReanalyzeAt;
                         chg = true;
+                    }
+                    if (!refusalAutoSkip) {
+                        if (rec.muted && rec.mutedBy === 'refusal') {
+                            rec.muted = false;
+                            delete rec.mutedBy;
+                            delete rec.refusalMatch;
+                            chg = true;
+                        }
+                    } else if (rec.muted && rec.mutedBy === 'refusal') {
+                        if (!refusalHit) {
+                            rec.muted = false;
+                            delete rec.mutedBy;
+                            delete rec.refusalMatch;
+                            chg = true;
+                            ActivityLog.push('sync', `검열 해제 감지: T${Number(rec.turnIdx || 0)} 분석 대기 복원`);
+                        } else if (rec.refusalMatch !== refusalHit.label) {
+                            rec.refusalMatch = refusalHit.label;
+                            chg = true;
+                        }
+                    } else if (!rec.muted && shouldAutoMuteRefusal) {
+                        rec.muted = true;
+                        rec.mutedBy = 'refusal';
+                        rec.refusalMatch = refusalHit.label;
+                        if (rec.sourceReanalyzePending) {
+                            delete rec.sourceReanalyzePending;
+                            delete rec.sourceReanalyzeAt;
+                        }
+                        if (rec.yumiReanalyzePending) {
+                            delete rec.yumiReanalyzePending;
+                        }
+                        chg = true;
+                        ActivityLog.warn(`검열 문구 감지: T${Number(t.turnIdx || 0)} 자동 분석 제외 (${refusalHit.label})`);
                     }
                     if (chg) {
                         rec.updatedAt = now;
@@ -12030,14 +12222,29 @@
             ];
         };
 
-        const buildInlinePacketGuide = (cfg = CORE_CONFIG.memory, openHooks = []) => {
+        const resolveIdentityHintParts = (identityHints = null) => {
+            if (!identityHints || typeof identityHints !== 'object') return { personaName: '', personaGenderLabel: '', charName: '' };
+            const rawP = String(identityHints.personaName || '').trim();
+            const personaName = rawP && isPlausibleCharacterName(rawP) ? rawP : '';
+            const rawG = String(identityHints.personaGender || '').trim().toLowerCase();
+            const personaGenderLabel = rawG === 'male' ? '남성/male' : (rawG === 'female' ? '여성/female' : '');
+            const rawC = String(identityHints.charName || '').trim();
+            const charName = rawC && isPlausibleCharacterName(rawC) && rawC !== personaName ? rawC : '';
+            return { personaName, personaGenderLabel, charName };
+        };
+
+        const buildInlinePacketGuide = (cfg = CORE_CONFIG.memory, openHooks = [], identityHints = null) => {
             const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : (cfg || CORE_CONFIG.memory);
+            const { personaName, personaGenderLabel } = resolveIdentityHintParts(identityHints);
             const lines = [
                 '[LIBRA_PACKET_GUIDE]',
                 `At the very end of your response, append a hidden memory packet in this exact flat format (${langInstruction(mem.packetLang)}):`,
                 '<!-- LIBRA_PKT',
                 ...packetSpecLines('inline')
             ];
+            if (personaName) {
+                lines.push(`Protagonist (USER): ${personaName}${personaGenderLabel ? ` (${personaGenderLabel})` : ''} — resolve 1st/2nd/3rd-person pronouns (그/그녀/he/she) referring to known characters to their exact bare proper names in CAST and E.`);
+            }
             if (openHooks?.length) {
                 lines.push(`Open P hooks (id key; put the id and key in RESOLVED when closed): ${openHooks.slice(0, 8).map(h => (h.hid ? `${h.hid} ${h.key}` : h.key)).join('; ')}`);
             }
@@ -12138,10 +12345,15 @@
             });
         };
 
-        const buildLlmPacketMessages = (rec, prevAnchor, openHooks = [], cfg = CORE_CONFIG, knownStateLines = []) => {
+        const buildLlmPacketMessages = (rec, prevAnchor, openHooks = [], cfg = CORE_CONFIG, knownStateLines = [], identityHints = null) => {
             const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
             // A converted HypaV3 summary has no original messages left: the summary itself is the only source.
             const isHypaSummary = rec?.importedFrom === 'hypav3';
+            const { personaName, personaGenderLabel, charName } = resolveIdentityHintParts(identityHints);
+            const anchorSubjects = [
+                personaName ? `Protagonist (USER): ${personaName}${personaGenderLabel ? ` (${personaGenderLabel})` : ''}` : '',
+                charName ? `Main Character Card: ${charName}` : ''
+            ].filter(Boolean);
             const sys = [
                 ...(isHypaSummary
                     ? [
@@ -12156,7 +12368,10 @@
                 'Output ONLY the 4-axis packet lines without prose preambles or markdown.',
                 'Format:',
                 ...packetSpecLines('llm'),
-                'Use exact bare character proper names (no parenthetical annotations on names in CAST or E). Omit empty axes except S and LOC.'
+                'Use exact bare character proper names (no parenthetical annotations on names in CAST or E). Omit empty axes except S and LOC.',
+                ...(anchorSubjects.length
+                    ? [`Identity anchor: ${anchorSubjects.join(' | ')}. When 1st/2nd-person or 3rd-person pronouns (그/그녀/he/she) in [USER INPUT] or [ASSISTANT RESPONSE] clearly refer to the protagonist or a known character in context, resolve them to their exact bare proper name in CAST and E instead of pronouns; never invent a name if ambiguous.`]
+                    : [])
             ].join('\n');
             const formatHookLine = (h) => {
                 const k = String(h?.key || '').trim();
@@ -12233,7 +12448,12 @@
             const lc = priorActive.length ? buildMemoryLifecycle(priorActive, getActiveEpisodes(store), { pruneStaleHooks: cfg?.memory?.postPruneStaleHooks !== false }) : null;
             const openHooks = lc ? selectCacheStableOpenHooks(lc.allOpenHooks || lc.openHooks) : [];
             const knownStateLines = priorActive.length ? buildL0KnownStateLines(priorActive, rec, prevRec) : [];
-            const { sys, user } = buildLlmPacketMessages(rec, anchor, openHooks, cfg, knownStateLines);
+            const identityHints = {
+                personaName: scope?.personaName || store?.manifest?.personaName || '',
+                personaGender: scope?.personaGender || store?.manifest?.personaGender || '',
+                charName: scope?.char?.name || store?.manifest?.charName || ''
+            };
+            const { sys, user } = buildLlmPacketMessages(rec, anchor, openHooks, cfg, knownStateLines, identityHints);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 task,
@@ -14831,6 +15051,8 @@
                 computedTime: safeClone(r.computedTime || null),
                 favorite: Boolean(r.favorite),
                 muted: Boolean(r.muted),
+                mutedBy: String(r.mutedBy || ''),
+                refusalMatch: String(r.refusalMatch || ''),
                 locked: Boolean(r.locked),
                 updatedAt: Number(r.updatedAt || 0),
                 hasVector: Boolean(prof ? isVectorProfileMatch(store.vectorsById.get(r.id), prof, CORE_CONFIG) : store.vectorsById.has(r.id))
@@ -14877,6 +15099,19 @@
             const target = (isEp ? store.episodesById : store.recordsById).get(targetId);
             if (!target) throw new Error('대상 기억을 찾을 수 없습니다.');
             target[flag] = !target[flag];
+            if (flag === 'muted' && !isEp) {
+                if (!target.muted) {
+                    if (target.mutedBy === 'refusal') {
+                        target.refusalOverrideHash = String(target.rawHash || '');
+                    }
+                    delete target.mutedBy;
+                    delete target.refusalMatch;
+                } else {
+                    delete target.mutedBy;
+                    delete target.refusalMatch;
+                    delete target.refusalOverrideHash;
+                }
+            }
             target.updatedAt = Date.now();
             if (isEp) store.episodesDirty = true;
             else markRecordDirty(store, target.id, false);
@@ -14928,6 +15163,13 @@
             const rec = store.recordsById.get(targetId);
             if (!rec) throw new Error('대상 턴을 찾을 수 없습니다.');
             if (rec.locked) throw new Error('잠긴 기억은 다시 분석할 수 없습니다. 먼저 잠금을 해제하세요.');
+            if (rec.muted && rec.mutedBy === 'refusal') {
+                rec.muted = false;
+                delete rec.mutedBy;
+                delete rec.refusalMatch;
+                rec.refusalOverrideHash = String(rec.rawHash || '');
+                markRecordDirty(store, rec.id, false);
+            }
             const active = getActiveRecords(store);
             const idx = active.indexOf(rec);
             const prevRec = idx > 0 ? active[idx - 1] : null;
@@ -15964,6 +16206,8 @@
             sameTurnUnderCurrentFilter,
             isOocMessage,
             isOocResponseContent,
+            normalizeRefusalPatterns,
+            detectRefusalResponse,
             parseOocRequest,
             extractLatestRealUserText,
             trimChatForInFlightReroll,
@@ -16036,6 +16280,7 @@
                     totalTurns: active.filter(r => r.origin === 'live').length,
                     summarizedTurns: active.filter(r => hasValidPacket(r.packet)).length,
                     missingL0: active.filter(r => r.origin === 'live' && !r.muted && !hasValidPacket(r.packet)).length,
+                    refusalSkipped: active.filter(r => r.origin === 'live' && r.muted && r.mutedBy === 'refusal').length,
                     yumiCompatMode: CORE_CONFIG.memory.yumiCompatMode === true,
                     yumiReanalyzePending: active.filter(r => r.origin === 'live' && !r.muted && !r.locked && r.yumiReanalyzePending === true).length,
                     sourceReanalyzePending: active.filter(r => r.origin === 'live' && !r.muted && !r.locked && r.sourceReanalyzePending === true).length,
@@ -16466,10 +16711,10 @@
                     const prof = LibraDbMemoryEngine.embeddingProfileKey(cfg);
                     if (mem.autoEmbed && prof && !isJobCancelled() && !syncErr) {
                         const missVecs = LibraDbMemoryEngine.getActiveRecords(store)
-                            .filter(r => !LibraDbMemoryEngine.isVectorProfileMatch(store.vectorsById.get(r.id), prof, cfg))
+                            .filter(r => !r.muted && !LibraDbMemoryEngine.isVectorProfileMatch(store.vectorsById.get(r.id), prof, cfg))
                             .slice(-16);
                         const missEpVecs = LibraDbMemoryEngine.getActiveEpisodes(store)
-                            .filter(ep => LibraDbMemoryEngine.hasValidPacket(ep.packet)
+                            .filter(ep => !ep.muted && LibraDbMemoryEngine.hasValidPacket(ep.packet)
                                 && !LibraDbMemoryEngine.isVectorProfileMatch(store.episodeVectorsById.get(ep.id), prof, cfg))
                             .slice(-8);
                         if (missVecs.length || missEpVecs.length) {
@@ -17272,7 +17517,9 @@
                     const includeEpisodes = options?.includeEpisodes !== false;
                     const turnLimit = Math.max(0, Number(options?.turnLimit || 0));
                     const episodeLimit = Math.max(0, Number(options?.episodeLimit || 0));
-                    let activeTurns = includeTurns ? LibraDbMemoryEngine.getActiveRecords(store) : [];
+                    let activeTurns = includeTurns
+                        ? LibraDbMemoryEngine.getActiveRecords(store).filter(r => options?.includeRefusals === true || !(r.muted && r.mutedBy === 'refusal'))
+                        : [];
                     if (includeTurns && turnLimit > 0 && activeTurns.length > turnLimit) activeTurns = activeTurns.slice(-turnLimit);
                     let episodes = includeEpisodes ? LibraDbMemoryEngine.getActiveEpisodes(store) : [];
                     if (includeEpisodes && episodeLimit > 0 && episodes.length > episodeLimit) episodes = episodes.slice(-episodeLimit);
@@ -17296,7 +17543,8 @@
                     const { store } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
                     const since = Number(options?.sinceTurnIdx ?? -1);
                     const limit = Math.max(1, Number(options?.limit || 40));
-                    const filtered = LibraDbMemoryEngine.getActiveRecords(store).filter(r => Number(r.turnIdx || 0) > since);
+                    const filtered = LibraDbMemoryEngine.getActiveRecords(store)
+                        .filter(r => (options?.includeRefusals === true || !(r.muted && r.mutedBy === 'refusal')) && Number(r.turnIdx || 0) > since);
                     if (options?.order === 'asc' || options?.fromStart === true) {
                         return filtered.sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0)).slice(0, limit);
                     }
@@ -19570,7 +19818,7 @@
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.11.0', requiresCore: '4.0.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.12.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
@@ -22369,6 +22617,9 @@
                     'core.inferred': (p) => `[추정·단정 금지] ${p.subject}: ${p.value}`,
                     'core.past': (p) => `${p.subject}(${p.value})${koJosa(p.subject, '은', '는')} 과거 사실이므로 현재 상태처럼 쓰지 말 것.`,
                     'entity.asleep': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} 현재 수면 중이므로 깨어나기 전까지 능동적인 행동이나 대화를 진행하지 말 것.`,
+                    'entity.unconscious': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} ${p.reason || '컨디션 고갈로 의식을 잃고 실신한 상태'}이므로 깨어나기 전까지 스스로 말하거나 움직이거나 능동적으로 행동하지 말 것.`,
+                    'entity.exhausted': (p) => p.context === 'intimacy' ? `${p.actor}${koJosa(p.actor, '은', '는')} 정사 중 컨디션이 바닥나 극심하게 탈진해 몸을 가누지 못한다(${p.detail || '움직임 불가·실신 직전'}) — 능동적 움직임·체위 유지·주도 행동을 금지하고, 힘없이 무너지거나 실신 직전 상태로 묘사할 것.` : `${p.actor}${koJosa(p.actor, '은', '는')} 컨디션이 바닥나 손가락 까딱하기도 힘들 정도로 극심하게 탈진했다(${p.detail || '바닥에 주저앉음·실신 위험'}) — 서 있거나 격한 행동·정상 이동을 금지하고, 주저앉거나 기대어 겨우 숨을 고르며 무리하면 즉시 실신하는 상태로 묘사할 것.`,
+                    'entity.ailment': (p) => `${p.actor}의 현재 신체 이상(${p.detail || '질환·부상'})은 장면에서 실제 물리적 제약(통증·호흡·기력·동작 제한)으로 반드시 반영할 것.`,
                     'entity.speech': (p) => `${p.actor}의 유저 호칭·말투는 ${p.style || '설정된 어조'}를 유지할 것.`,
                     'entity.wardrobe': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} 현재 ${p.items}${koJosa(p.items, '을', '를')} 착용하고 있지 않으므로 입은 것처럼 묘사하지 말 것.`,
                     'entity.secret': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} "${p.secret}" 사실을 알지 못한다${p.keepers ? ` (아는 쪽: ${p.keepers})` : ''} — 장면에서 직접 들키거나 듣기 전까지 아는 듯 말하거나 행동하지 말 것.`,
@@ -22402,6 +22653,9 @@
                     'core.inferred': (p) => `[推測・断定禁止] ${p.subject}: ${p.value}`,
                     'core.past': (p) => `${p.subject}（${p.value}）は過去の事実のため、現在の状態として描かないこと。`,
                     'entity.asleep': (p) => `${p.actor}は現在眠っているため、目を覚ますまで能動的な行動や会話をさせないこと。`,
+                    'entity.unconscious': (p) => `${p.actor}は${p.reason || 'コンディション枯渇で意識を失い気絶した状態'}のため、目を覚ますまで自ら話したり動いたり能動的に行動させないこと。`,
+                    'entity.exhausted': (p) => p.context === 'intimacy' ? `${p.actor}は性交中にコンディションが底をつき極度に消耗して体を支えられない（${p.detail || '動作不能・失神寸前'}）— 能動的な動きや体位維持を禁じ、力なく崩れ落ちるか気絶寸前の状態で描くこと。` : `${p.actor}はコンディションが底をつき指一本動かすのも辛いほど極度に消耗している（${p.detail || '床にへたり込み・失神の危険'}）— 立ち歩きや激しい行動を禁じ、へたり込むか寄りかかって息を整え、無理をすれば即座に失神する状態で描くこと。`,
+                    'entity.ailment': (p) => `${p.actor}の現在の身体異常（${p.detail || '疾患・負傷'}）は、場面で実際の物理的制約（痛み・呼吸・気力・動作制限）として必ず反映すること。`,
                     'entity.speech': (p) => `${p.actor}の話し方・敬称は${p.style || '設定された口調'}を維持すること。`,
                     'entity.wardrobe': (p) => `${p.actor}は現在${p.items}を身に着けていないため、着用しているかのように描かないこと。`,
                     'entity.secret': (p) => `${p.actor}は「${p.secret}」の事実を知らない${p.keepers ? `（知っている側: ${p.keepers}）` : ''} — 場面で直接発覚するか聞くまで知っているように言動させないこと。`,
@@ -22435,6 +22689,9 @@
                     'core.inferred': (p) => `[Inferred · do not state as certain] ${p.subject}: ${p.value}`,
                     'core.past': (p) => `${p.subject} (${p.value}) is a past state; do not depict it as active in the present.`,
                     'entity.asleep': (p) => `${p.actor} is currently asleep; do not depict them acting or speaking until visibly woken.`,
+                    'entity.unconscious': (p) => `${p.actor} has fainted and is unconscious (${p.reason || 'critical condition exhaustion'}); do not depict them speaking, moving, or acting until visibly revived.`,
+                    'entity.exhausted': (p) => p.context === 'intimacy' ? `${p.actor}'s physical condition has bottomed out mid-intimacy (${p.detail || 'immobile exhaustion, brink of fainting'}) — forbid active movement, posture holding, or initiative; depict them limp, spent, or on the verge of passing out.` : `${p.actor}'s physical condition has bottomed out (${p.detail || 'barely able to lift a finger, slumping to the floor, risk of sudden fainting'}) — forbid normal walking or strenuous action; depict them slumped/leaning, barely breathing, and prone to fainting if pushed.`,
+                    'entity.ailment': (p) => `${p.actor}'s active physical ailments (${p.detail || 'illness/injury'}) must visibly constrain their movement, stamina, voice, and reactions in-scene.`,
                     'entity.speech': (p) => `Keep ${p.actor}'s speech register consistent (${p.style || 'established register'}).`,
                     'entity.wardrobe': (p) => `${p.actor} is currently not wearing ${p.items}; do not describe them wearing it.`,
                     'entity.secret': (p) => `${p.actor} does not know "${p.secret}"${p.keepers ? ` (known to: ${p.keepers})` : ''} — do not depict them speaking or acting as if they know unless revealed in-scene.`,
@@ -23284,7 +23541,10 @@
             if (compiledDirectives?.factBlock) liveParts.push(compiledDirectives.factBlock);
             if (compiledDirectives?.directiveBlock) liveParts.push(compiledDirectives.directiveBlock);
             const inlineGuide = (CORE_CONFIG.memory.enabled && CORE_CONFIG.memory.packetMode === 'inline')
-                ? LibraDbMemoryEngine.buildInlinePacketGuide(CORE_CONFIG.memory, recall?.openHooks || [])
+                ? LibraDbMemoryEngine.buildInlinePacketGuide(CORE_CONFIG.memory, recall?.openHooks || [], {
+                    personaName: scope?.personaName || '',
+                    personaGender: scope?.personaGender || ''
+                })
                 : '';
             if (inlineGuide) liveParts.push(inlineGuide);
 
@@ -23530,6 +23790,13 @@
                         return content;
                     }
                 }
+                if (!libraMainUnloaded && CORE_CONFIG.masterEnabled && CORE_CONFIG.memory.enabled && CORE_CONFIG.memory.refusalAutoSkip !== false && Utils.isNarrativeRequestType(type)) {
+                    const refusalHit = LibraDbMemoryEngine.detectRefusalResponse(content, CORE_CONFIG.memory.refusalPatterns);
+                    if (refusalHit) {
+                        ActivityLog.warn(`검열 문구 감지 · 자동 분석 건너뜀 (${refusalHit.label})`);
+                        return content;
+                    }
+                }
                 // No in-flight-extension gate here: an extension's own AI call is not a narrative request type,
                 // and the scheduled sync is debounced and idempotent, so a concurrent user turn must not be missed.
                 if (!libraMainUnloaded && CORE_CONFIG.masterEnabled && CORE_CONFIG.memory.enabled && Utils.isNarrativeRequestType(type)) {
@@ -23660,7 +23927,10 @@
             if (compiledDirectives?.factBlock) liveParts.push(compiledDirectives.factBlock);
             if (compiledDirectives?.directiveBlock) liveParts.push(compiledDirectives.directiveBlock);
             const inlineGuide = (CORE_CONFIG.memory.enabled && CORE_CONFIG.memory.packetMode === 'inline')
-                ? LibraDbMemoryEngine.buildInlinePacketGuide(CORE_CONFIG.memory, recall?.openHooks || [])
+                ? LibraDbMemoryEngine.buildInlinePacketGuide(CORE_CONFIG.memory, recall?.openHooks || [], {
+                    personaName: scope?.personaName || '',
+                    personaGender: scope?.personaGender || ''
+                })
                 : '';
             if (inlineGuide) liveParts.push(inlineGuide);
             const staticBlock = archiveParts.length ? `[LIBRA Static Context | role="archive"]\n${archiveParts.join('\n\n')}` : '';
@@ -24284,6 +24554,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 }
             });
             f.memory.sourceIgnoreTags = (CORE_CONFIG.memory.sourceIgnoreTags || []).join('\n');
+            f.memory.refusalPatterns = (CORE_CONFIG.memory.refusalPatterns || []).join('\n');
             return f;
         };
         const SECTIONS = {
@@ -24319,6 +24590,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 const v = obj[k];
                 if (k === 'sourceIgnoreTags') {
                     out[k] = normalizeSourceIgnoreTags(v);
+                } else if (k === 'refusalPatterns') {
+                    out[k] = normalizeRefusalPatterns(v);
                 } else {
                     out[k] = (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v)) && /^-?\d+(\.\d+)?$/.test(v.trim()))) ? Number(v) : v;
                 }
@@ -24718,7 +24991,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const summary = pkt.s || String(r.cleanU || r.cleanA || '').replace(/\s+/g, ' ').trim().slice(0, 90) || '(요약 없음)';
             const tags = [
                 r.locked ? pill('잠금', 'ok') : '',
-                r.muted ? pill('제외됨') : '',
+                r.muted ? (r.mutedBy === 'refusal' ? pill('검열 제외', 'warn') : pill('제외됨')) : '',
                 (CORE_CONFIG.memory.yumiCompatMode === true && !r.muted)
                     ? (r.yumiReanalyzePending ? pill('원문 재분석 대기', 'warn') : (r.sourceMode === 'yumi' ? pill('유미 원문', 'ok') : ''))
                     : '',
@@ -24733,7 +25006,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 : (CORE_CONFIG.memory.yumiCompatMode === true ? ' · 번역문 폴백' : '');
             const body = open ? (editing
                 ? renderPacketEditor(r.id, false)
-                : `${renderAxisGrid([['시각', t], ['장소', pkt.loc], ['등장', (pkt.cast || []).join(', ')], ['해결됨', (pkt.resolved || []).join(', ')]], pkt)}
+                : `${r.muted && r.mutedBy === 'refusal' ? `<div class="lb-sub" style="margin-bottom:8px">검열 문구 감지 (${escapeHtml(r.refusalMatch || '기본 패턴')}) · 리롤·수정하거나 ‘다시 기억하기’ / ‘다시 분석’을 누르면 해제됩니다.</div>` : ''}${renderAxisGrid([['시각', t], ['장소', pkt.loc], ['등장', (pkt.cast || []).join(', ')], ['해결됨', (pkt.resolved || []).join(', ')]], pkt)}
                     <details class="lb-mv-raw"><summary>원문 보기${rawSourceTag}</summary><pre>${escapeHtml(`U: ${r.cleanU || ''}\n\nA: ${r.cleanA || ''}`)}</pre></details>
                     <div class="lb-actions">
                         ${btn(r.favorite ? '★ 고정 해제' : '☆ 고정', 'mem-fav', { id: r.id, ep: '0' }, 'sm')}
@@ -24975,6 +25248,19 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-card">
                         ${fieldSwitch('memory.enabled', '장기기억 사용', '끄면 기억 회상과 자동 요약을 모두 멈춥니다')}
                         ${fieldSwitch('memory.autoSummarize', '자동 요약', '응답이 끝날 때마다 새 턴을 AI로 요약합니다')}
+                        ${fieldSwitch('memory.refusalAutoSkip', '검열 문구 자동 분석 제외', '응답에 검열·거부 문구가 감지되면 장기기억 요약·임베딩·확장 분석을 자동으로 건너뜁니다. 리롤하거나 수정하면 다시 분석합니다.')}
+                        ${getPath(state.form, 'memory.refusalAutoSkip') !== false ? (() => {
+                            const rawPats = getPath(state.form, 'memory.refusalPatterns');
+                            const patText = Array.isArray(rawPats) ? rawPats.join('\n') : (rawPats ?? '');
+                            return `
+                        <details style="margin:6px 0 8px">
+                            <summary class="lb-sub" style="cursor:pointer">추가 검열 문구 지정 (선택 · 한 줄에 하나)</summary>
+                            <div class="lb-field" style="margin-top:6px">
+                                <textarea class="lb-textarea" data-bind="memory.refusalPatterns" placeholder="요청을 처리할 수 없습니다&#10;/검열|차단되었습니다/i">${escapeHtml(patText)}</textarea>
+                                <div class="lb-help">기본 내장 검열·거부 문구(한·영·안전 필터 코드) 외에 추가로 건너뛸 문구나 <code>/정규식/i</code>를 한 줄에 하나씩 적으세요.</div>
+                            </div>
+                        </details>`;
+                        })() : ''}
                         ${fieldSwitch('memory.autoEmbed', '자동 벡터화', '요약된 턴을 임베딩해 의미 검색에 씁니다')}
                         ${fieldSwitch('memory.splitMemoryInjection', '정적·동적 2단 분리 주입', '장기 요약은 위쪽에 고정해 프롬프트 캐시를 살립니다')}
                         ${fieldSwitch('memory.sceneContrast', '장면 대조 필터', '어느 질문에나 비슷하게 걸리는 일반적인 기억을 의미 검색 후보에서 거릅니다 (후보가 적거나 다 걸러지면 저절로 꺼지고, 가장 가까운 3개는 늘 남김)')}
@@ -25842,24 +26128,31 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const out = src && typeof src === 'object' ? clone(src) : src;
             if (section === 'memory' && out && typeof out === 'object') {
                 out.sourceIgnoreTags = normalizeSourceIgnoreTags(out.sourceIgnoreTags);
+                out.refusalPatterns = normalizeRefusalPatterns(out.refusalPatterns);
                 if (out.sourceRules === undefined) out.sourceRules = clone(CORE_CONFIG.memory.sourceRules);
             }
             return out;
         };
         const saveSection = async (sectionKey) => {
             const prevYumiCompat = CORE_CONFIG.memory.yumiCompatMode === true;
+            const prevRefusalAutoSkip = CORE_CONFIG.memory.refusalAutoSkip !== false;
+            const prevRefusalPatterns = JSON.stringify(CORE_CONFIG.memory.refusalPatterns || []);
             const patch = {};
             (SECTIONS[sectionKey] || []).forEach((k) => { patch[k] = coerceForm(k); });
             await ConfigStore.update(patch);
             const fresh = freshForm();
             (SECTIONS[sectionKey] || []).forEach((k) => { state.form[k] = fresh[k]; });
             LinkBridge.broadcast('core.settings.changed', { sections: SECTIONS[sectionKey] });
-            if (sectionKey === 'memory' && prevYumiCompat !== (CORE_CONFIG.memory.yumiCompatMode === true)) {
+            const refusalChanged = sectionKey === 'memory' && (
+                prevRefusalAutoSkip !== (CORE_CONFIG.memory.refusalAutoSkip !== false)
+                || prevRefusalPatterns !== JSON.stringify(CORE_CONFIG.memory.refusalPatterns || [])
+            );
+            if (sectionKey === 'memory' && (prevYumiCompat !== (CORE_CONFIG.memory.yumiCompatMode === true) || refusalChanged)) {
                 state.memStatus = null;
                 state.viewer = null;
                 state.promptPreview = null;
-                if (!prevYumiCompat && CORE_CONFIG.memory.yumiCompatMode === true) {
-                    MemorySync.schedule({ reason: 'yumi-compat-enabled' }, 250);
+                if ((!prevYumiCompat && CORE_CONFIG.memory.yumiCompatMode === true) || refusalChanged) {
+                    MemorySync.schedule({ reason: refusalChanged ? 'refusal-setting-changed' : 'yumi-compat-enabled' }, 250);
                 }
                 void loadMemStatus(true);
             }
