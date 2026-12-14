@@ -2562,39 +2562,62 @@
         if (turnContext?.directiveCompiler === true) {
           const directives = [];
           const { makeDirective } = LibraLink.utils.directives;
-          if (oocRes.pinText) {
-            const pinLines = oocRes.pinText.split(/\r?\n/).slice(2).map(l => l.replace(/^-\s*/, '').trim()).filter(Boolean);
-            pinLines.forEach((line, idx) => {
+          const compactOoc = (v, max = 180) => {
+            const s = String(v || '').replace(/\s+/g, ' ').trim();
+            return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
+          };
+          const activePins = (Array.isArray(st?.pins) ? st.pins : [])
+            .map(p => (p && p.active !== false ? String(p.text || '').replace(/\s+/g, ' ').trim() : ''))
+            .filter(Boolean);
+          if (activePins.length) {
+            const firstPin = compactOoc(activePins[0], 180);
+            directives.push(makeDirective({
+              kind: 'hard',
+              priority: 100,
+              bypassCooldown: true,
+              code: 'ooc.directive',
+              conflictGroup: 'ooc:pin:0',
+              directiveKey: 'ooc:pin:0',
+              params: { text: firstPin },
+              text: firstPin,
+              source: PLUGIN_ID,
+            }));
+            if (activePins.length > 1) {
+              const restPins = compactOoc(activePins.slice(1).join(' · '), 180);
               directives.push(makeDirective({
                 kind: 'hard',
-                priority: 100,
+                priority: 99,
                 bypassCooldown: true,
                 code: 'ooc.directive',
-                conflictGroup: `ooc:pin:${idx}`,
-                directiveKey: `ooc:pin:${idx}`,
-                params: { text: line },
-                text: line,
+                conflictGroup: 'ooc:pin:1',
+                directiveKey: 'ooc:pin:1',
+                params: { text: restPins },
+                text: restPins,
                 source: PLUGIN_ID,
               }));
-            });
+            }
           }
-          if (oocRes.threadText) {
-            const body = oocRes.threadText.split(/\r?\n/).slice(2).join('\n').trim();
-            const entries = body.split(/\n---\n/).map(s => s.replace(/\s*\n\s*/g, ' / ').trim()).filter(Boolean);
-            entries.forEach((summary, idx) => {
-              directives.push(makeDirective({
-                kind: 'hard',
-                priority: 96,
-                bypassCooldown: true,
-                code: 'ooc.directive',
-                conflictGroup: `ooc:agree:${idx}`,
-                directiveKey: `ooc:agree:${idx}`,
-                params: { text: summary },
-                text: summary,
-                source: PLUGIN_ID,
-              }));
-            });
-          }
+          const checkedEntries = (Array.isArray(st?.thread) ? st.thread : [])
+            .filter(e => e && e.inject === true && (e.answer || e.question))
+            .slice(-2);
+          checkedEntries.forEach((e, idx) => {
+            const rawSum = e.question && e.answer
+              ? `Q: ${e.question} / A: ${e.answer}`
+              : String(e.answer || e.question || '');
+            const summary = compactOoc(rawSum, 280);
+            if (!summary) return;
+            directives.push(makeDirective({
+              kind: 'gravity',
+              priority: 95,
+              bypassCooldown: true,
+              code: 'ooc.directive',
+              conflictGroup: `ooc:agree:${idx}`,
+              directiveKey: `ooc:agree:${idx}`,
+              params: { text: summary },
+              text: summary,
+              source: PLUGIN_ID,
+            }));
+          });
           if (!directives.length) return [];
           return [{
             id: `${PLUGIN_ID}:live`,

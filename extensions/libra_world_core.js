@@ -2506,13 +2506,14 @@
   // Deterministic ingestion of one analyzed turn.
   // ── World Ripples / Aftershocks (Dusk ripple.js concept: code-driven recovery stages, 0 LLM calls) ──
   const RIPPLE_CATEGORIES = Object.freeze([
-    { category: 'damage', duration: 14, re: /화재|불타|붕괴|파괴|폭발|폐허|침수|무너|fire|destroy|collapse|ruin/i },
-    { category: 'supply', duration: 10, re: /부족|고갈|봉쇄|단절|기근|품귀|배급|shortage|blockade|famine|ration/i },
-    { category: 'rule', duration: 16, re: /계엄|통금|금지|폐쇄|수배|검문|추방|curfew|martial|ban|lockdown|wanted/i },
-    { category: 'gone', duration: 20, re: /사망|전사|실종|암살|처형|몰락|해체|death|assassinated|missing|fallen/i },
-    { category: 'mood', duration: 6, re: /공황|폭동|소란|불안|공포|흉흉|시위|panic|riot|unrest|fear/i },
+    { category: 'damage', duration: 14, re: /화재|불타|붕괴|파괴|폭발|폐허|침수|무너|\b(?:fire|destroy(?:ed)?|collapse[ds]?|ruin(?:ed|s)?)\b/i },
+    { category: 'supply', duration: 10, re: /부족|고갈|봉쇄|단절|기근|품귀|배급|\b(?:shortage|blockade|famine|ration(?:s|ed)?)\b/i },
+    { category: 'rule', duration: 16, re: /계엄|통금|금지|폐쇄|수배|검문|추방|\b(?:curfew|martial|ban(?:ned)?|lockdown|wanted)\b/i },
+    { category: 'gone', duration: 20, re: /사망|전사했|전사함|전사한|전사자|실종|암살|처형|몰락|해체|\b(?:death|assassinated|missing|fallen)\b/i },
+    { category: 'mood', duration: 6, re: /공황|폭동|소란|불안|공포|흉흉|시위|\b(?:panic|riot(?:s|ed)?|unrest|fear)\b/i },
   ]);
   const RIPPLE_MEND_RE = /(?:복구|재건|해제|정상화|수습|진압|종식|해결|안정화|rebuilt|restored|lifted|resolved|stabilized)/i;
+  const RIPPLE_GONE_MEND_RE = /(?:귀환|생존|부활|발견|돌아|\b(?:returned|found|alive|revived)\b)/i;
   const rippleStageOf = (r, curTurn) => {
     if (!r || r.mended) return '';
     const elapsed = Math.max(0, Number(curTurn || 0) - Number(r.startTurn || 0));
@@ -2534,8 +2535,10 @@
       if (!textOf(text)) continue;
       if (RIPPLE_MEND_RE.test(combined)) {
         const subKey = normalizeKey(subject);
+        const allowMendGone = RIPPLE_GONE_MEND_RE.test(combined);
         for (const r of list) {
           if (r.mended) continue;
+          if (r.category === 'gone' && !allowMendGone) continue;
           const rKey = normalizeKey(r.subject);
           if ((subKey && rKey && (subKey.includes(rKey) || rKey.includes(subKey))) || normalizeKey(text).includes(rKey)) {
             r.mended = true;
@@ -2860,7 +2863,7 @@
       return `- World Event: ${prefix}${e.text} (T${e.turnIdx})`;
     });
     const lastLocKey = normalizeKey(state.meta.lastLoc || '');
-    const rippleLines = ensureArray(state.ripples)
+    const rippleLines = cfg.trackRipples === false ? [] : ensureArray(state.ripples)
       .map(r => ({ r, stage: rippleStageOf(r, last) }))
       .filter(x => x.stage)
       .sort((a, b) => {
@@ -2947,7 +2950,7 @@
       }));
     });
     const lastLocKey = normalizeKey(state.meta.lastLoc || '');
-    ensureArray(state.ripples)
+    if (cfg.trackRipples !== false) ensureArray(state.ripples)
       .map(r => ({ r, stage: rippleStageOf(r, last) }))
       .filter(x => x.stage)
       .sort((a, b) => {
@@ -3735,7 +3738,7 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
               label: 'worldCoreLive',
               priority: cfg.promptMode === 'light' ? 'optional' : 'conditional',
               relevance: heavy ? 0.72 : 0.64,
-              clipped: Boolean(blocks.clipped),
+              clipped: false,
               text: '',
               directives: sig.directives,
               facts: sig.facts,

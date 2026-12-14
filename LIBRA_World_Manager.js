@@ -1810,6 +1810,7 @@
             packetLang: 'source',
             splitMemoryInjection: true,
             queryAdaptiveRecall: true,
+            sceneContrast: true,
             maxItemsPerAxis: 6,
             contextTurns: 4,
             maxExcerptChars: 3000,
@@ -1936,6 +1937,7 @@
                 packetLang: ['source', 'ko', 'en', 'ja', 'zh'].includes(String(memory.packetLang || '').trim()) ? String(memory.packetLang).trim() : base.memory.packetLang,
                 splitMemoryInjection: memory.splitMemoryInjection !== false,
                 queryAdaptiveRecall: memory.queryAdaptiveRecall !== false,
+                sceneContrast: memory.sceneContrast !== false,
                 maxItemsPerAxis: clampNumber(memory.maxItemsPerAxis, 1, 24, base.memory.maxItemsPerAxis),
                 contextTurns: clampNumber(memory.contextTurns, 1, 12, base.memory.contextTurns),
                 maxExcerptChars: clampNumber(memory.maxExcerptChars, 240, 12000, base.memory.maxExcerptChars),
@@ -2216,6 +2218,61 @@
         setTurn: (turn) => { MemoryState.currentTurn = Math.max(0, Number(turn) || 0); }
     };
 
+    const createCancelError = (message = '사용자가 작업을 취소했습니다') => new LIBRAError(String(message || '사용자가 작업을 취소했습니다'), 'WORK_CANCELLED');
+    const isCancelError = (err) => Boolean(err && (err.code === 'WORK_CANCELLED' || err.name === 'AbortError'));
+    const createWorkAbortController = () => {
+        if (typeof AbortController !== 'undefined') return new AbortController();
+        const listeners = new Set();
+        const signal = {
+            aborted: false,
+            addEventListener: (type, fn) => { if (type === 'abort' && typeof fn === 'function') listeners.add(fn); },
+            removeEventListener: (type, fn) => { listeners.delete(fn); }
+        };
+        return {
+            signal,
+            abort: () => {
+                if (signal.aborted) return;
+                signal.aborted = true;
+                listeners.forEach((fn) => { try { fn(); } catch (_) {} });
+                listeners.clear();
+            }
+        };
+    };
+    const raceWithSignal = (promise, signal = null, message = '사용자가 작업을 취소했습니다') => {
+        if (!signal) return promise;
+        if (signal.aborted) {
+            Promise.resolve(promise).catch(() => {});
+            return Promise.reject(createCancelError(message));
+        }
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            const onAbort = () => {
+                if (settled) return;
+                settled = true;
+                try { signal.removeEventListener?.('abort', onAbort); } catch (_) {}
+                Promise.resolve(promise).catch(() => {});
+                reject(createCancelError(message));
+            };
+            try { signal.addEventListener?.('abort', onAbort, { once: true }); } catch (_) {
+                try { signal.addEventListener?.('abort', onAbort); } catch (_) {}
+            }
+            Promise.resolve(promise).then(
+                (val) => {
+                    if (settled) return;
+                    settled = true;
+                    try { signal.removeEventListener?.('abort', onAbort); } catch (_) {}
+                    resolve(val);
+                },
+                (err) => {
+                    if (settled) return;
+                    settled = true;
+                    try { signal.removeEventListener?.('abort', onAbort); } catch (_) {}
+                    reject(err);
+                }
+            );
+        });
+    };
+
     // ── Activity log (replaces the v3 activity dashboard; feeds the GUI "최근 활동" panel) ──
     const ActivityLog = (() => {
         const MAX = 80;
@@ -2226,6 +2283,16 @@
             entries.push(entry);
             if (entries.length > MAX) entries.splice(0, entries.length - MAX);
             listeners.forEach((fn) => { try { fn(entry); } catch (_) {} });
+            if (!detail?.fromWorkMonitor && typeof WorkMonitor !== 'undefined' && WorkMonitor?.recordLog) {
+                const lvl = entry.kind === 'error' ? 'error' : (entry.kind === 'warn' ? 'warn' : (entry.kind === 'ok' ? 'ok' : 'info'));
+                WorkMonitor.recordLog({
+                    level: lvl,
+                    category: `activity:${entry.kind}`,
+                    source: detail?.extId ? String(detail.extId) : 'LIBRA',
+                    label: entry.label,
+                    detail: ''
+                });
+            }
             return entry;
         };
         return {
@@ -2245,11 +2312,16 @@
 
     // ── Unified real-time work monitor (core sync/summarization/embedding + extension AI calls) ──
     const WorkMonitor = (() => {
-        const MAX_RECENT = 8;
+        const MAX_RECENT = 12;
+        const MAX_LOGS = 300;
         const active = new Map();
+        const activeControls = new Map();
         const recent = [];
+        const handlersById = new Map();
+        const logs = [];
         const listeners = new Set();
         let seq = 0;
+        let logSeq = 0;
         const emit = (kind, payload = null) => {
             listeners.forEach((fn) => {
                 try { fn(kind, payload); } catch (_) {}
@@ -2260,8 +2332,31 @@
             const n = Number(p);
             return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null;
         };
+        const recordLog = (entry = {}) => {
+            const rec = {
+                seq: ++logSeq,
+                at: Number(entry?.at || Date.now()),
+                level: String(entry?.level || 'info'),
+                category: String(entry?.category || 'work'),
+                jobId: String(entry?.jobId || ''),
+                source: String(entry?.source || 'LIBRA').slice(0, 64),
+                sourceId: String(entry?.sourceId || '').slice(0, 64),
+                label: String(entry?.label || '').slice(0, 160),
+                detail: String(entry?.detail || '').slice(0, 200),
+                progress: entry?.progress === null || entry?.progress === undefined ? null : normProg(entry.progress),
+                durationMs: Number.isFinite(Number(entry?.durationMs)) ? Math.max(0, Math.round(Number(entry.durationMs))) : null,
+                error: String(entry?.error || '').slice(0, 300),
+                meta: entry?.meta && typeof entry.meta === 'object' ? { ...entry.meta } : null
+            };
+            logs.push(rec);
+            if (logs.length > MAX_LOGS) logs.splice(0, logs.length - MAX_LOGS);
+            emit('log', rec);
+            return rec;
+        };
         const start = (spec = {}) => {
             const id = `work:${++seq}`;
+            const ctrl = createWorkAbortController();
+            const cancellable = spec?.cancellable !== false;
             const entry = {
                 id,
                 source: String(spec?.source || 'core'),
@@ -2271,55 +2366,299 @@
                 label: String(spec?.label || '작업 실행 중').slice(0, 120),
                 detail: String(spec?.detail || '').slice(0, 160),
                 progress: normProg(spec?.progress),
-                startedAt: Date.now()
+                startedAt: Date.now(),
+                cancellable,
+                status: 'running'
             };
-            active.set(id, entry);
-            emit('start', entry);
+            let onCancel = typeof spec?.onCancel === 'function' ? spec.onCancel : null;
+            let onResume = typeof spec?.onResume === 'function' ? spec.onResume : null;
+            let onRetry = typeof spec?.onRetry === 'function' ? spec.onRetry : null;
             let finished = false;
-            const finish = (ok, summary = '', err = '', opts = {}) => {
+            let cancelledFlag = false;
+            let lastStepKey = `${entry.label}|${entry.detail}`;
+
+            active.set(id, entry);
+            recordLog({
+                level: 'info',
+                category: 'work',
+                jobId: id,
+                source: entry.sourceName,
+                sourceId: entry.sourceId,
+                label: entry.label,
+                detail: entry.detail,
+                progress: entry.progress,
+                meta: { event: 'start', reason: String(spec?.reason || '') }
+            });
+            emit('start', entry);
+
+            const finish = (status, summary = '', err = '', opts = {}) => {
                 if (finished) return;
                 finished = true;
                 const cur = active.get(id) || entry;
                 active.delete(id);
+                activeControls.delete(id);
+                const finalLabel = opts?.label !== undefined ? String(opts.label || '').slice(0, 120) : cur.label;
+                const finalDetail = opts?.detail !== undefined ? String(opts.detail || '').slice(0, 160) : cur.detail;
+                const finalProgress = opts?.progress !== undefined ? normProg(opts.progress) : cur.progress;
+                const endedAt = Date.now();
+                const ms = Math.max(0, endedAt - cur.startedAt);
+                const isOk = status === 'done';
+                const isCancelled = status === 'cancelled';
+                const errMsg = isOk
+                    ? ''
+                    : String(err || (isCancelled ? '사용자가 작업을 취소했습니다' : '알 수 없는 오류')).slice(0, 260);
+                const msg = String(isOk ? (summary || finalLabel) : errMsg).slice(0, 260);
+
                 if (!opts?.silent) {
-                    const msg = String(ok ? (summary || cur.label) : (err || '실패')).slice(0, 160);
-                    recent.unshift({
+                    const recentEntry = {
                         id: cur.id,
                         source: cur.source,
                         sourceId: cur.sourceId,
                         sourceName: cur.sourceName,
                         icon: cur.icon,
-                        label: cur.label,
+                        label: finalLabel,
+                        detail: finalDetail,
+                        progress: finalProgress,
                         summary: msg,
-                        error: ok ? '' : msg,
-                        ok: Boolean(ok),
+                        error: errMsg,
+                        status,
+                        ok: isOk,
+                        cancelled: isCancelled,
                         startedAt: cur.startedAt,
-                        endedAt: Date.now(),
-                        ms: Math.max(0, Date.now() - cur.startedAt)
-                    });
-                    if (recent.length > MAX_RECENT) recent.length = MAX_RECENT;
+                        endedAt,
+                        ms,
+                        canResume: isCancelled && Boolean(onResume || cur.sourceId === 'core.memory'),
+                        canRetry: status === 'failed' && Boolean(onRetry || onResume || cur.sourceId === 'core.memory'),
+                        dismissed: false
+                    };
+                    recent.unshift(recentEntry);
+                    while (recent.length > MAX_RECENT) {
+                        const evicted = recent.pop();
+                        if (evicted?.id) handlersById.delete(evicted.id);
+                    }
+                    if (!isOk && (onResume || onRetry)) {
+                        handlersById.set(cur.id, { onResume, onRetry });
+                    }
                 }
-                emit(ok ? 'done' : 'fail', cur);
+                if (!(opts?.silent && isOk)) {
+                    recordLog({
+                        level: isOk ? 'ok' : (isCancelled ? 'cancel' : 'error'),
+                        category: 'work',
+                        jobId: cur.id,
+                        source: cur.sourceName,
+                        sourceId: cur.sourceId,
+                        label: isOk ? (summary || finalLabel) : finalLabel,
+                        detail: finalDetail,
+                        progress: finalProgress,
+                        durationMs: ms,
+                        error: errMsg,
+                        meta: { event: status }
+                    });
+                }
+                emit(isOk ? 'done' : (isCancelled ? 'cancel' : 'fail'), cur);
             };
+
+            const cancelJob = (reason = '사용자가 작업을 취소했습니다', opts = {}) => {
+                if (finished) return false;
+                cancelledFlag = true;
+                try { ctrl.abort(); } catch (_) {}
+                if (onCancel) {
+                    try { onCancel(reason); } catch (_) {}
+                }
+                finish('cancelled', '', reason, opts);
+                return true;
+            };
+            activeControls.set(id, { cancel: cancelJob, entry });
+
             return {
                 id,
+                signal: ctrl.signal,
+                isCancelled: () => cancelledFlag || Boolean(ctrl.signal?.aborted),
+                setHandlers: (h = {}) => {
+                    if (typeof h.onCancel === 'function') onCancel = h.onCancel;
+                    if (typeof h.onResume === 'function') onResume = h.onResume;
+                    if (typeof h.onRetry === 'function') onRetry = h.onRetry;
+                },
                 update: (patch = {}) => {
                     if (finished || !active.has(id)) return;
                     const cur = active.get(id);
                     if (patch.label !== undefined) cur.label = String(patch.label || '').slice(0, 120);
                     if (patch.detail !== undefined) cur.detail = String(patch.detail || '').slice(0, 160);
                     if (patch.progress !== undefined) cur.progress = normProg(patch.progress);
+                    const stepKey = `${cur.label}|${cur.detail}`;
+                    if (stepKey !== lastStepKey) {
+                        lastStepKey = stepKey;
+                        recordLog({
+                            level: 'step',
+                            category: 'work',
+                            jobId: id,
+                            source: cur.sourceName,
+                            sourceId: cur.sourceId,
+                            label: cur.label,
+                            detail: cur.detail,
+                            progress: cur.progress,
+                            meta: { event: 'update' }
+                        });
+                    }
                     emit('update', cur);
                 },
-                done: (summary = '', opts = {}) => finish(true, summary, '', opts),
-                fail: (err = '', opts = {}) => finish(false, '', err, opts)
+                done: (summary = '', opts = {}) => finish('done', summary, '', opts),
+                cancel: (reason = '사용자가 작업을 취소했습니다', opts = {}) => {
+                    cancelledFlag = true;
+                    try { ctrl.abort(); } catch (_) {}
+                    finish('cancelled', '', reason, opts);
+                },
+                fail: (err = '', opts = {}) => finish('failed', '', err, opts)
             };
+        };
+        const cancel = (id = '', reason = '사용자가 작업을 취소했습니다') => {
+            const targetId = id || [...activeControls.keys()][0] || '';
+            const ctl = targetId ? activeControls.get(targetId) : null;
+            if (!ctl) return { ok: false, reason: 'not_found' };
+            const cur = ctl.entry;
+            const ok = ctl.cancel(reason);
+            if (ok && cur) {
+                ActivityLog.warn(`작업 취소됨: ${cur.sourceName} · ${cur.label}`, { fromWorkMonitor: true });
+            }
+            return { ok, id: targetId };
+        };
+        const rerunStopped = async (mode, id = '') => {
+            const wantStatus = mode === 'resume' ? 'cancelled' : 'failed';
+            const item = id
+                ? recent.find(r => r.id === id)
+                : recent.find(r => !r.dismissed && r.status === wantStatus);
+            if (!item) return { ok: false, reason: 'not_found' };
+            item.dismissed = true;
+            const handlers = handlersById.get(item.id) || null;
+            handlersById.delete(item.id);
+            emit('dismiss', item);
+            recordLog({
+                level: 'info',
+                category: 'work',
+                jobId: item.id,
+                source: item.sourceName,
+                sourceId: item.sourceId,
+                label: mode === 'resume' ? `작업 재개: ${item.label}` : `작업 재시도: ${item.label}`,
+                detail: item.detail,
+                meta: { event: mode, previousStatus: item.status }
+            });
+            const fn = mode === 'resume'
+                ? (handlers?.onResume || null)
+                : (handlers?.onRetry || handlers?.onResume || null);
+            if (typeof fn === 'function') {
+                return await fn();
+            }
+            if (item.sourceId === 'core.memory' && typeof LongTermMemory !== 'undefined' && LongTermMemory?.syncNow) {
+                return await LongTermMemory.syncNow({ reason: mode === 'resume' ? 'dashboard-resume' : 'dashboard-retry' });
+            }
+            return { ok: false, reason: 'no_handler' };
+        };
+        const resume = (id = '') => rerunStopped('resume', id);
+        const retry = (id = '') => rerunStopped('retry', id);
+        const dismiss = (id = '') => {
+            const item = id ? recent.find(r => r.id === id) : recent[0];
+            if (!item) return false;
+            item.dismissed = true;
+            handlersById.delete(item.id);
+            emit('dismiss', item);
+            return true;
         };
         const snapshot = () => ({
             active: [...active.values()].map(a => ({ ...a })),
             recent: recent.map(r => ({ ...r })),
             busy: active.size > 0
         });
+        const getLogs = (limit = MAX_LOGS) => {
+            const cap = Math.max(1, Math.min(MAX_LOGS, Number(limit) || MAX_LOGS));
+            return logs.slice(-cap).map(l => ({ ...l, meta: l.meta ? { ...l.meta } : null }));
+        };
+        const clearLogs = () => {
+            logs.length = 0;
+            emit('log', null);
+        };
+        const formatLogStamp = (ts) => {
+            const d = new Date(Number(ts || Date.now()));
+            const pad = (n, w = 2) => String(n).padStart(w, '0');
+            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+        };
+        const buildDebugLogData = (extra = {}) => {
+            const cfg = typeof CORE_CONFIG !== 'undefined' ? CORE_CONFIG : {};
+            const mem = cfg?.memory || {};
+            const safeLlm = (p = {}) => ({
+                provider: String(p?.provider || ''),
+                model: String(p?.model || ''),
+                useLLM: p?.useLLM !== false
+            });
+            const chatKey = String(extra?.memStatus?.chatKey || (typeof MemoryState !== 'undefined' ? MemoryState?.lastSync?.chatKey : '') || '');
+            const bo = (chatKey && typeof MemorySync !== 'undefined' && MemorySync?.getBackoffState)
+                ? MemorySync.getBackoffState(chatKey)
+                : null;
+            return {
+                exportedAt: new Date().toISOString(),
+                coreVersion: typeof LIBRA_CORE_VERSION !== 'undefined' ? LIBRA_CORE_VERSION : '',
+                active: [...active.values()].map(a => ({ ...a })),
+                recent: recent.map(r => ({ ...r })),
+                lastSync: typeof MemoryState !== 'undefined' && MemoryState?.lastSync ? { ...MemoryState.lastSync } : null,
+                backoff: bo ? { ...bo } : null,
+                configSummary: {
+                    masterEnabled: Boolean(cfg?.masterEnabled),
+                    memory: {
+                        enabled: Boolean(mem?.enabled),
+                        autoSummarize: Boolean(mem?.autoSummarize),
+                        autoEmbed: Boolean(mem?.autoEmbed),
+                        packetMode: String(mem?.packetMode || ''),
+                        maxTurnsPerSync: Number(mem?.maxTurnsPerSync || 0),
+                        yumiCompatMode: Boolean(mem?.yumiCompatMode),
+                        leaveCompatMode: String(mem?.leaveCompatMode || '')
+                    },
+                    llm: safeLlm(cfg?.llm),
+                    auxLlm: { enabled: Boolean(cfg?.auxLlm?.enabled), ...safeLlm(cfg?.auxLlm) },
+                    embed: { provider: String(cfg?.embed?.provider || ''), model: String(cfg?.embed?.model || '') }
+                },
+                logs: getLogs(MAX_LOGS)
+            };
+        };
+        const buildDebugLogText = (extra = {}) => {
+            const data = buildDebugLogData(extra);
+            const lines = [
+                `[LIBRA 디버그 작업 로그]`,
+                `- 내보낸 시각: ${data.exportedAt}`,
+                `- 코어 버전: ${data.coreVersion || 'unknown'}`,
+                `- 장기기억 설정: enabled=${data.configSummary.memory.enabled}, autoSummarize=${data.configSummary.memory.autoSummarize}, autoEmbed=${data.configSummary.memory.autoEmbed}, packetMode=${data.configSummary.memory.packetMode}, maxTurnsPerSync=${data.configSummary.memory.maxTurnsPerSync}, yumiCompat=${data.configSummary.memory.yumiCompatMode}`,
+                `- AI 연결: primary=${data.configSummary.llm.provider}/${data.configSummary.llm.model || '(none)'}, aux=${data.configSummary.auxLlm.enabled ? `${data.configSummary.auxLlm.provider}/${data.configSummary.auxLlm.model || '(none)'}` : 'off'}, embed=${data.configSummary.embed.provider}/${data.configSummary.embed.model || '(none)'}`,
+                `- 진행 중 작업: ${data.active.length}건 · 최근 작업 이력: ${data.recent.length}건 · 로그: ${data.logs.length}건`
+            ];
+            if (data.backoff && (data.backoff.failStreak || data.backoff.lastError)) {
+                lines.push(`- 백오프 상태: failStreak=${data.backoff.failStreak}, pausedUntil=${data.backoff.pausedUntil || 0}, lastError=${data.backoff.lastError || ''}`);
+            }
+            if (data.recent.length) {
+                lines.push('', '[최근 작업 결과]');
+                for (const r of data.recent.slice(0, 8)) {
+                    const pct = r.progress !== null && r.progress !== undefined ? ` (${Math.round(r.progress * 100)}%)` : '';
+                    const errPart = r.error ? ` | 사유: ${r.error}` : '';
+                    lines.push(`- [${formatLogStamp(r.endedAt)}] [${String(r.status || (r.ok ? 'done' : 'failed')).toUpperCase()}] ${r.sourceName} · ${r.label}${r.detail ? ` (${r.detail})` : ''}${pct} · ${r.ms}ms${errPart}`);
+                }
+            }
+            lines.push('', '[상세 작업 로그]');
+            if (!data.logs.length) {
+                lines.push('(기록된 작업 로그가 없습니다)');
+            } else {
+                for (const l of data.logs) {
+                    const parts = [
+                        `[${formatLogStamp(l.at)}]`,
+                        `[${String(l.level || 'info').toUpperCase()}]`,
+                        `[${l.source || 'LIBRA'}]`,
+                        l.label || ''
+                    ];
+                    if (l.detail) parts.push(`· ${l.detail}`);
+                    if (l.progress !== null && l.progress !== undefined) parts.push(`· ${Math.round(l.progress * 100)}%`);
+                    if (l.durationMs !== null && l.durationMs !== undefined) parts.push(`· ${l.durationMs}ms`);
+                    if (l.error) parts.push(`| 사유: ${l.error}`);
+                    lines.push(parts.filter(Boolean).join(' '));
+                }
+            }
+            return lines.join('\n');
+        };
         const subscribe = (fn) => {
             if (typeof fn !== 'function') return () => {};
             listeners.add(fn);
@@ -2327,10 +2666,26 @@
         };
         const clear = () => {
             active.clear();
+            activeControls.clear();
             recent.length = 0;
+            handlersById.clear();
             emit('clear', null);
         };
-        return Object.freeze({ start, snapshot, subscribe, clear });
+        return Object.freeze({
+            start,
+            cancel,
+            resume,
+            retry,
+            dismiss,
+            snapshot,
+            recordLog,
+            getLogs,
+            clearLogs,
+            buildDebugLogData,
+            buildDebugLogText,
+            subscribe,
+            clear
+        });
     })();
     const ReliabilityGate = {
         reportFailure: (domain, message) => { ActivityLog.push('error', `[${domain}] ${String(message || '').slice(0, 200)}`); },
@@ -2700,17 +3055,20 @@
                 let model = '';
                 try { model = String(JSON.parse(typeof log.body === 'string' ? log.body : JSON.stringify(log.body))?.model || ''); } catch (_) {}
                 if (typeof log === 'object') claimed.add(log);
-                if (LaneCacheMonitor.patchUsage(job.entry, parsed || {}, model)) state.matched += 1;
+                const patched = typeof job.onUsage === 'function'
+                    ? job.onUsage(parsed || {}, model)
+                    : LaneCacheMonitor.patchUsage(job.entry, parsed || {}, model);
+                if (patched) state.matched += 1;
                 else state.missed += 1;
                 return;
             }
             state.missed += 1;
         };
-        const enqueue = (entry, systemPrompt, userContent, startedAt) => {
+        const enqueue = (entry, systemPrompt, userContent, startedAt, onUsage = null) => {
             if (!entry || entry.usageFound) return null;
             return load().then(() => {
                 if (!state.enabled || state.denied) return undefined;
-                return resolveJob({ entry, systemPrompt, userContent, startedAt: Number(startedAt) || Date.now() });
+                return resolveJob({ entry, systemPrompt, userContent, startedAt: Number(startedAt) || Date.now(), onUsage });
             }).catch(() => undefined);
         };
         return Object.freeze({ load, setEnabled, enqueue, getState, probe, _parseResponseUsage: parseResponseUsage });
@@ -2773,6 +3131,17 @@
             if (entries.length > MAX_ENTRIES) entries.length = MAX_ENTRIES;
             return entry;
         };
+        const patchUsage = (entry, rawUsage = {}) => {
+            if (!entry) return false;
+            const u = LaneCacheMonitor.normalizeUsage(rawUsage);
+            if (!u.found || u.inputTokens <= 0) return false;
+            entry.usageFound = true;
+            entry.promptTokens = u.inputTokens;
+            entry.cachedTokens = u.cachedTokens;
+            entry.hitRate = u.cachedTokens / u.inputTokens;
+            entry.verdict = computeVerdict(entry);
+            return true;
+        };
         const snapshot = () => ({ callIndex, lastAt, latest: entries[0] || null, entries: entries.map(e => ({ ...e })) });
         const buildReport = () => {
             const snap = snapshot();
@@ -2790,7 +3159,7 @@
             return lines.join('\n');
         };
         const reset = () => { entries.length = 0; callIndex = 0; lastAt = 0; };
-        return Object.freeze({ record, snapshot, buildReport, reset, computeVerdict });
+        return Object.freeze({ record, patchUsage, snapshot, buildReport, reset, computeVerdict });
     })();
 
 
@@ -3487,7 +3856,12 @@
 
         async _fetchRaw(url, requestInit, timeoutMs = 25000) {
             const effectiveTimeoutMs = Math.max(3000, Number(timeoutMs) || 30000);
+            const externalSignal = requestInit?.signal || null;
+            if (externalSignal?.aborted) {
+                throw createCancelError();
+            }
             let timeoutId = null;
+            let onExternalAbort = null;
             const bridgeApi = getLibraApiBridge();
             const fetchFn = (typeof bridgeApi?.nativeFetch === 'function' && bridgeApi.nativeFetch.bind(bridgeApi))
                 || (typeof risuai?.nativeFetch === 'function' && risuai.nativeFetch.bind(risuai))
@@ -3495,7 +3869,7 @@
                 || (typeof risuai?.risuFetch === 'function' && risuai.risuFetch.bind(risuai))
                 || null;
             const useNativeFetch = typeof fetchFn === 'function';
-            const controller = (!useNativeFetch && typeof AbortController !== 'undefined' && !requestInit?.signal)
+            const controller = (!useNativeFetch && typeof AbortController !== 'undefined')
                 ? new AbortController()
                 : null;
             const timeoutPromise = new Promise((_, reject) => {
@@ -3504,6 +3878,21 @@
                     reject(new LIBRAError('API Request timed out', 'TIMEOUT'));
                 }, effectiveTimeoutMs);
             });
+            const abortPromise = externalSignal
+                ? new Promise((_, reject) => {
+                    onExternalAbort = () => {
+                        try { controller?.abort?.(); } catch {}
+                        reject(createCancelError());
+                    };
+                    if (externalSignal.aborted) {
+                        onExternalAbort();
+                    } else {
+                        try { externalSignal.addEventListener?.('abort', onExternalAbort, { once: true }); } catch (_) {
+                            try { externalSignal.addEventListener?.('abort', onExternalAbort); } catch (_) {}
+                        }
+                    }
+                })
+                : null;
 
             const fetchPromise = (async () => {
                 let targetUrl = url;
@@ -3535,15 +3924,20 @@
             })();
             fetchPromise.catch(() => {});
             try {
-                return await Promise.race([fetchPromise, timeoutPromise]);
+                const racers = abortPromise ? [fetchPromise, timeoutPromise, abortPromise] : [fetchPromise, timeoutPromise];
+                return await Promise.race(racers);
             } finally {
                 if (timeoutId != null && typeof clearTimeout === 'function') {
                     clearTimeout(timeoutId);
+                }
+                if (externalSignal && onExternalAbort) {
+                    try { externalSignal.removeEventListener?.('abort', onExternalAbort); } catch {}
                 }
             }
         }
 
         async _fetchWithRetry(url, requestInit, timeoutMs = 30000, retryOptions = {}) {
+            const signal = retryOptions?.signal || requestInit?.signal || null;
             const maxRetries = Math.max(0, Math.min(3, Number(retryOptions?.retries ?? 2)));
             let routeKey = String(retryOptions?.routeKey || '').trim();
             if (!routeKey) {
@@ -3552,22 +3946,28 @@
             const deadlineAt = Date.now() + Math.max(5000, Number(timeoutMs || 30000)) * (maxRetries + 1);
             let attempt = 0;
             while (true) {
-                const release = await ProviderConcurrencyGate.acquire(routeKey, Math.min(15000, Number(timeoutMs || 30000)));
+                if (signal?.aborted) throw createCancelError();
+                const release = await raceWithSignal(
+                    ProviderConcurrencyGate.acquire(routeKey, Math.min(15000, Number(timeoutMs || 30000))),
+                    signal
+                );
                 let response = null;
                 try {
-                    response = await this._fetchRaw(url, requestInit, timeoutMs);
+                    response = await this._fetchRaw(url, signal ? { ...(requestInit || {}), signal } : requestInit, timeoutMs);
                 } catch (err) {
                     release();
+                    if (isCancelError(err) || signal?.aborted) throw createCancelError(err?.message);
                     const isTransient = err?.code === 'TIMEOUT' || /network|fetch|reset|econn/i.test(String(err?.message || ''));
                     if (attempt >= maxRetries || !isTransient || Date.now() + 300 >= deadlineAt) {
                         throw err;
                     }
                     attempt += 1;
                     const backoffMs = Math.min(4000, (350 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 200));
-                    await new Promise(r => setTimeout(r, backoffMs));
+                    await raceWithSignal(new Promise(r => setTimeout(r, backoffMs)), signal);
                     continue;
                 }
                 release();
+                if (signal?.aborted) throw createCancelError();
                 if (response && response.ok) {
                     ProviderConcurrencyGate.reportSuccess(routeKey, response.headers);
                     return response;
@@ -3579,7 +3979,7 @@
                     attempt += 1;
                     const backoffMs = Math.min(8000, Math.max(resetHint, 350 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 250));
                     if (Date.now() + backoffMs < deadlineAt) {
-                        await new Promise(r => setTimeout(r, backoffMs));
+                        await raceWithSignal(new Promise(r => setTimeout(r, backoffMs)), signal);
                         continue;
                     }
                 }
@@ -3594,7 +3994,8 @@
             const response = await this._fetchWithRetry(url, {
                 method: 'POST',
                 headers: headers,
-                body: JSON.stringify(body)
+                body: JSON.stringify(body),
+                ...(retryOptions?.signal ? { signal: retryOptions.signal } : {})
             }, timeoutMs, retryOptions);
             if (!response || !response.ok) {
                 const status = response?.status || 'Unknown';
@@ -3621,8 +4022,9 @@
             const response = await this._fetchWithRetry(url, {
                 method: 'POST',
                 headers: headers,
-                body: JSON.stringify(body)
-            }, timeoutMs, { retries: streamOptions?.retries ?? 1, routeKey: streamOptions?.routeKey || '' });
+                body: JSON.stringify(body),
+                ...(streamOptions?.signal ? { signal: streamOptions.signal } : {})
+            }, timeoutMs, { retries: streamOptions?.retries ?? 1, routeKey: streamOptions?.routeKey || '', signal: streamOptions?.signal || null });
 
             if (!response || !response.ok) {
                 const status = response?.status || 'Unknown';
@@ -4014,6 +4416,29 @@
         return `${baseUrl}/api/${normalizedAction}`;
     };
 
+    const normalizeLlmImages = (raw) => {
+        if (!Array.isArray(raw) || !raw.length) return [];
+        const out = [];
+        for (const item of raw) {
+            if (!item || typeof item !== 'object') continue;
+            let mimeType = String(item.mimeType || item.mediaType || '').trim().toLowerCase();
+            let base64 = String(item.base64 || item.data || '').trim();
+            const dataUrlMatch = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/is.exec(base64);
+            if (dataUrlMatch) {
+                if (!mimeType) mimeType = dataUrlMatch[1].toLowerCase();
+                base64 = dataUrlMatch[2].trim();
+            }
+            if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+            if (!/^image\/(?:png|jpeg|webp|gif|avif)$/i.test(mimeType) || !base64) continue;
+            const detail = ['low', 'high', 'auto'].includes(String(item.detail || '').toLowerCase())
+                ? String(item.detail).toLowerCase()
+                : 'low';
+            out.push({ mimeType, base64, detail });
+            if (out.length >= 4) break;
+        }
+        return out;
+    };
+
     class OpenAIProvider extends BaseProvider {
         async _getCopilotBearerToken(rawToken) {
             const sourceToken = String(rawToken || '').replace(/[^\x20-\x7E]/g, '').trim();
@@ -4115,11 +4540,17 @@
                 || Number(config.llm.reasoningBudgetTokens || 0) >= 1024
                 || String(config.llm.reasoningPreset || 'auto').toLowerCase() !== 'auto';
 
+            const images = normalizeLlmImages(options?.images);
+
             if (wantsResponsesApi && /\/responses(?:\?|$)/i.test(url)) {
+                const inputContent = [{ type: 'input_text', text: String(userContent || '') }];
+                for (const img of images) {
+                    inputContent.push({ type: 'input_image', image_url: `data:${img.mimeType};base64,${img.base64}` });
+                }
                 const respBody = {
                     model: modelName,
                     instructions: String(systemPrompt || '').trim() || undefined,
-                    input: [{ role: 'user', content: [{ type: 'input_text', text: String(userContent || '') }] }],
+                    input: [{ role: 'user', content: inputContent }],
                     max_output_tokens: resolveProviderOutputBudget(requestedTokens, 0, configuredMaxCompletionTokens),
                     stream: !useNonStreaming
                 };
@@ -4142,11 +4573,18 @@
                 };
             }
 
+            const openAiUserContent = images.length
+                ? [
+                    { type: 'text', text: String(userContent || '') },
+                    ...images.map(img => ({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.base64}`, detail: img.detail } }))
+                ]
+                : userContent;
+
             const body = {
                 model: modelName,
                 messages: [
                     { role: 'system', content: systemPrompt },
-                    { role: 'user', content: userContent }
+                    { role: 'user', content: openAiUserContent }
                 ],
                 temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.3,
                 max_tokens: requestedTokens,
@@ -4388,13 +4826,20 @@
             const thinkingBudget = (config.llm.reasoningBudgetTokens || 0) >= 1024
                 ? Math.max(1024, parseInt(config.llm.reasoningBudgetTokens, 10) || 1024)
                 : 0;
+            const images = normalizeLlmImages(options?.images);
             const splitAt = Number(options?.cachePrefixEnd || 0);
-            const userBlocks = (typeof userContent === 'string' && splitAt > 0 && splitAt < userContent.length)
+            const baseUserBlocks = (typeof userContent === 'string' && splitAt > 0 && splitAt < userContent.length)
                 ? [
                     { type: 'text', text: userContent.slice(0, splitAt), cache_control: { type: 'ephemeral' } },
                     { type: 'text', text: userContent.slice(splitAt) }
                 ]
-                : userContent;
+                : (images.length ? [{ type: 'text', text: String(userContent || '') }] : userContent);
+            const userBlocks = images.length
+                ? [
+                    ...images.map(img => ({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data: img.base64 } })),
+                    ...(Array.isArray(baseUserBlocks) ? baseUserBlocks : [{ type: 'text', text: String(baseUserBlocks || '') }])
+                ]
+                : baseUserBlocks;
             const body = {
                 model: config.llm.model,
                 ...(String(systemPrompt || '').trim()
@@ -4454,9 +4899,13 @@
             const maxOutputTokens = isThinkingModel
                 ? resolveProviderOutputBudget(requestedTokens, thinkingBudget, configuredMaxCompletionTokens || requestedTokens)
                 : requestedTokens;
+            const images = normalizeLlmImages(options?.images);
+            const geminiParts = images.length
+                ? [...images.map(img => ({ inlineData: { mimeType: img.mimeType, data: img.base64 } })), { text: userContent }]
+                : [{ text: userContent }];
             const parsedTemp = Number(config.llm.temp);
             const body = {
-                contents: [{ role: "user", parts: [{ text: userContent }] }],
+                contents: [{ role: "user", parts: geminiParts }],
                 generationConfig: {
                     temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.3,
                     maxOutputTokens: maxOutputTokens
@@ -4517,11 +4966,24 @@
                 configuredMaxCompletionTokens || requestedTokens,
                 requestedTokens
             ));
+            const images = normalizeLlmImages(options?.images);
             const messages = [];
             if (String(systemPrompt || '').trim()) {
                 messages.push({ role: 'system', content: systemPrompt });
             }
-            messages.push({ role: 'user', content: userContent });
+            if (images.length && useOpenAICompatibleEndpoint) {
+                messages.push({
+                    role: 'user',
+                    content: [
+                        { type: 'text', text: String(userContent || '') },
+                        ...images.map(img => ({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${img.base64}`, detail: img.detail } }))
+                    ]
+                });
+            } else if (images.length) {
+                messages.push({ role: 'user', content: userContent, images: images.map(img => img.base64) });
+            } else {
+                messages.push({ role: 'user', content: userContent });
+            }
             const body = useOpenAICompatibleEndpoint
                 ? {
                     model: String(config.llm.model || '').trim(),
@@ -4695,9 +5157,13 @@
             const maxOutputTokens = isThinkingModel
                 ? Math.max(requestedTokens, configuredMaxCompletionTokens || 8192)
                 : requestedTokens;
+            const images = normalizeLlmImages(options?.images);
+            const vertexParts = images.length
+                ? [...images.map(img => ({ inlineData: { mimeType: img.mimeType, data: img.base64 } })), { text: userContent }]
+                : [{ text: userContent }];
             const parsedTemp = Number(config.llm.temp);
             const body = {
-                contents: [{ role: "user", parts: [{ text: userContent }] }],
+                contents: [{ role: "user", parts: vertexParts }],
                 generationConfig: { temperature: Number.isFinite(parsedTemp) ? parsedTemp : 0.3, maxOutputTokens: maxOutputTokens }
             };
             if (systemPrompt) {
@@ -4752,6 +5218,10 @@
 
     class RisuAuxiliaryProvider extends BaseProvider {
         async callLLM(config, systemPrompt, userContent, options = {}) {
+            const images = normalizeLlmImages(options?.images);
+            if (images.length > 0) {
+                throw new LIBRAError('RisuAI 보조 모델(runLLMModel)은 이미지 분석을 지원하지 않습니다. 직접 연결 비전 모델을 사용하거나 텍스트/파일명 기반 추출로 폴백합니다.', 'VISION_UNSUPPORTED_PROVIDER');
+            }
             const api = resolveRisuRunLlmApi();
             if (!api || typeof api.runLLMModel !== 'function') {
                 throw new LIBRAError('현재 호스트 환경에서 risuai.runLLMModel을 사용할 수 없습니다.', 'RISUAI_RUNLLM_UNAVAILABLE');
@@ -5271,6 +5741,9 @@
                     ...(taskRoute.pinned ? { allowStreamingProfileFallback: false } : {})
                 }
                 : rawOptions;
+            if (options?.signal?.aborted) {
+                throw createCancelError();
+            }
             const requestedProfile = String(options?.profile || 'primary').trim().toLowerCase() === 'aux' ? 'aux' : 'primary';
             const requestedResolved = getLLMProfileConfig(config, requestedProfile);
             const requestedConfig = requestedResolved.config;
@@ -5355,9 +5828,35 @@
                     }
                     let result = null;
                     try {
-                        result = await provider.callLLM(attemptConfig, systemPrompt, userContent, attemptOptions);
+                        result = await raceWithSignal(
+                            provider.callLLM(attemptConfig, systemPrompt, userContent, attemptOptions),
+                            attemptOptions.signal
+                        );
                         LLMModeFailureTracker.reportSuccess(attemptMode, routeFingerprint);
                     } catch (attemptError) {
+                        const endAtErr = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+                        const errDurationMs = Math.max(0, Math.round(endAtErr - startAt));
+                        if (isCancelError(attemptError) || attemptOptions.signal?.aborted) {
+                            WorkMonitor.recordLog({
+                                level: 'cancel',
+                                category: 'llm',
+                                source: `${providerName}/${attemptResolved.profile}`,
+                                label: `LLM 호출 취소 (${attemptLabel})`,
+                                detail: attemptConfig.llm.model || '',
+                                durationMs: errDurationMs,
+                                error: String(attemptError?.message || '사용자가 작업을 취소했습니다')
+                            });
+                            throw createCancelError(attemptError?.message);
+                        }
+                        WorkMonitor.recordLog({
+                            level: 'error',
+                            category: 'llm',
+                            source: `${providerName}/${attemptResolved.profile}`,
+                            label: `LLM 호출 실패 (${attemptLabel})`,
+                            detail: `${attemptConfig.llm.model || ''} · ${attemptMode}`,
+                            durationMs: errDurationMs,
+                            error: String(attemptError?.message || attemptError || 'llm_failed')
+                        });
                         const nextFailure = LLMModeFailureTracker.reportFailure(attemptMode, routeFingerprint, attemptError);
                         throw attachLibraLlmModeFailureMeta(attemptError, {
                             ...nextFailure,
@@ -5385,6 +5884,9 @@
                 try {
                     attemptInfo = await invokeAttempt(requestedProfile);
                 } catch (initialError) {
+                    if (isCancelError(initialError) || options?.signal?.aborted) {
+                        throw initialError;
+                    }
                     primaryAttemptError = initialError;
                     const lockedFallbackSource = enforceLibraProfileStreamingMode(requestedProfile, baseEffectiveOptions);
                     const fallbackPlan = resolveStreamingFallbackProfilePlan(config, {
@@ -5510,6 +6012,9 @@
                 }
                 return result;
             } catch (e) {
+                if (isCancelError(e) || options?.signal?.aborted) {
+                    throw isCancelError(e) ? e : createCancelError();
+                }
                 if (requestedConfig.debug) {
                     const fallbackInfo = e?.__libraDualLlmFallback;
                     const modeFailureInfo = e?.__libraModeFailure;
@@ -8642,7 +9147,7 @@
                         // Phase 2 fieldQualifiers: strip a trailing epistemic marker such as (과거)/(추정)/(미확인)
                         // from the text and carry it as a qualifier so downstream prompts can label the claim.
                         let qualifier = '';
-                        const qualMatch = text.match(/[\s(（](과거|추정|미확인|과거값|last_known|inferred|uncertain)[)\)\s]*$/i);
+                        const qualMatch = text.match(/\s*[(（](과거|추정|미확인|과거값|last_known|inferred|uncertain)[)）]\s*$/i);
                         if (qualMatch) {
                             qualifier = String(qualMatch[1]).toLowerCase();
                             text = text.slice(0, qualMatch.index).trim();
@@ -9346,6 +9851,123 @@
         };
 
         // ── Lifecycle (Superseding + Open Hook Resolution + Stale Pruning) ──
+        // ── Hook ids ──
+        // Every open P hook has a short id: a hash of the record that opened it and its key. Nothing is
+        // stored for it, so hooks saved before ids existed get theirs the first time they are listed.
+        // The extractor is shown the ids and closes a hook by writing its id in RESOLVED. Then:
+        //   - bindResolvedHookIds (when a packet is saved) turns the id into the hook's key, so
+        //     packet.resolved keeps holding keys for the continuity state and extensions, and keeps
+        //     the closed group's keys in packet.resolvedHooks;
+        //   - buildMemoryLifecycle closes exactly those keys (no substring match), and only hooks
+        //     opened at or before the closing turn, so a hook raised again later is open again.
+        // Ids are checked, never trusted alone: when the words written beside an id clearly name another
+        // open hook, the words win (a model copies an id wrongly more often than it names one); an
+        // unknown id with a label binds to the matching open hook (or strips an explicit bogus id
+        // prefix so key matching still receives the clean key, while plain English h-words stay intact).
+        const HOOK_ID_SPACE = 60466176; // 36^5
+        const HOOK_ID_TOKEN_RE = /^[\[(#\s]*(h[0-9a-z]{5})(?![0-9a-z])[\])\s]*[:：\-–—]?\s*(.*)$/i;
+        const hookIdOf = (sig, salt = 0) => {
+            const hx = fnv1a64(salt ? `${sig}\u0001${salt}` : sig);
+            return `h${(parseInt(hx.slice(0, 8), 16) % HOOK_ID_SPACE).toString(36).padStart(5, '0')}`;
+        };
+        const parseHookIdToken = (token) => {
+            const m = String(token || '').trim().match(HOOK_ID_TOKEN_RE);
+            return m ? { id: m[1].toLowerCase(), label: String(m[2] || '').trim() } : null;
+        };
+        const hookMatchNorm = (s = '') => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+        const hookLabelScore = (label, hook) => {
+            const nl = hookMatchNorm(label);
+            if (!nl || !hook) return 0;
+            let best = 0;
+            for (const raw of [hook.key, hook.text, ...(Array.isArray(hook.memberKeys) ? hook.memberKeys : [])]) {
+                const c = hookMatchNorm(raw);
+                if (!c) continue;
+                if (c === nl) return 1;
+                if (Math.min(c.length, nl.length) >= 2 && (c.includes(nl) || nl.includes(c))) best = Math.max(best, 0.9);
+                if (c.length >= 2 && nl.length >= 2) {
+                    const ga = new Set();
+                    const gb = new Set();
+                    for (let i = 0; i + 1 < c.length; i += 1) ga.add(c.slice(i, i + 2));
+                    for (let i = 0; i + 1 < nl.length; i += 1) gb.add(nl.slice(i, i + 2));
+                    let inter = 0;
+                    for (const g of ga) if (gb.has(g)) inter += 1;
+                    best = Math.max(best, (2 * inter) / (ga.size + gb.size));
+                }
+            }
+            return best;
+        };
+        const hookExactKeyMatch = (label, hook) => {
+            const nl = hookMatchNorm(label);
+            if (!nl || !hook) return false;
+            for (const raw of [hook.key, ...(Array.isArray(hook.memberKeys) ? hook.memberKeys : [])]) {
+                if (hookMatchNorm(raw) === nl) return true;
+            }
+            return false;
+        };
+        const packetHasHookIdToken = (pkt) => (Array.isArray(pkt?.resolved) ? pkt.resolved : []).some(t => Boolean(parseHookIdToken(t)));
+
+        // Bind the ids in pkt.resolved against the open hooks the writer was shown (lifecycle.allOpenHooks).
+        const bindResolvedHookIds = (pkt, hooks = []) => {
+            if (!pkt || !Array.isArray(pkt.resolved) || !pkt.resolved.length) return pkt;
+            const list = (Array.isArray(hooks) ? hooks : []).filter(h => h && h.hid);
+            const byId = new Map(list.map(h => [h.hid, h]));
+            const resolved = [];
+            const bound = [];
+            const bindTarget = (target, fallbackToken) => {
+                resolved.push(String(target.key || target.text || '').trim() || fallbackToken);
+                const keys = new Set((Array.isArray(target.memberKeys) ? target.memberKeys : []).filter(Boolean));
+                const headKey = normalizeIdToken(target.key || target.text);
+                if (headKey) keys.add(headKey);
+                bound.push({ id: target.hid, keys: [...keys] });
+            };
+            const bestHookForLabel = (label, exclude = null) => {
+                let best = null;
+                let bestScore = 0;
+                for (const h of list) {
+                    if (h === exclude) continue;
+                    const s = hookLabelScore(label, h);
+                    if (s > bestScore) {
+                        bestScore = s;
+                        best = h;
+                    }
+                }
+                return { best, bestScore };
+            };
+            for (const token of pkt.resolved) {
+                const parsed = parseHookIdToken(token);
+                const named = parsed ? byId.get(parsed.id) : null;
+                if (!named) {
+                    if (!parsed || !parsed.label || list.some(h => hookExactKeyMatch(token, h))) {
+                        resolved.push(token);
+                        continue;
+                    }
+                    const explicitId = /\d/.test(parsed.id) || /^[\[(#]/.test(String(token || '').trim());
+                    if (explicitId) {
+                        const { best, bestScore } = bestHookForLabel(parsed.label);
+                        if (best && bestScore >= 0.5) bindTarget(best, token);
+                        else resolved.push(parsed.label);
+                    } else {
+                        const exact = list.find(h => hookExactKeyMatch(parsed.label, h));
+                        if (exact) bindTarget(exact, token);
+                        else resolved.push(token);
+                    }
+                    continue;
+                }
+                let target = named;
+                if (parsed.label) {
+                    const own = hookLabelScore(parsed.label, named);
+                    const { best: other, bestScore: otherScore } = bestHookForLabel(parsed.label, named);
+                    if (other && otherScore >= 0.5 && otherScore > own) target = other;
+                }
+                bindTarget(target, token);
+            }
+            pkt.resolved = [...new Set(resolved.filter(Boolean))];
+            if (bound.length) pkt.resolvedHooks = bound;
+            else delete pkt.resolvedHooks;
+            pkt.resolvedBound = true;
+            return pkt;
+        };
+
         const isHookResolved = (nk, nt, resolvedSet) => {
             for (const res of resolvedSet) {
                 if (!res) continue;
@@ -9402,10 +10024,54 @@
             const pruneStale = opts?.pruneStaleHooks !== false;
             const maxTurnIdx = records.reduce((mx, r) => Math.max(mx, Number(r?.turnIdx || 0)), 0);
             const scheduledPMap = collectScheduledPReversals(records);
+            // Id closures: normalized key / hook id -> the latest turn that closed it.
+            const keyClosedAt = new Map();
+            const idClosedAt = new Map();
+            const idOwner = new Map();
+            const idKeyById = new Map();
+            const itemIds = new Map();
+            const closeAt = (map, k, turn) => {
+                if (k && !(Number(map.get(k)) >= turn)) map.set(k, turn);
+            };
+            const assignHookId = (recId, key) => {
+                const nk = normalizeIdToken(key);
+                const sig = `${recId}\u0000${nk}`;
+                if (itemIds.has(sig)) return itemIds.get(sig);
+                let salt = 0;
+                let id = hookIdOf(sig);
+                while (idOwner.has(id) && idOwner.get(id) !== sig && salt < 16) {
+                    salt += 1;
+                    id = hookIdOf(sig, salt);
+                }
+                idOwner.set(id, sig);
+                idKeyById.set(id, nk);
+                itemIds.set(sig, id);
+                return id;
+            };
 
             records.forEach((rec, idx) => {
+                const recTurn = Number(rec?.turnIdx || 0);
+                const boundKeys = new Set();
+                for (const b of (Array.isArray(rec?.packet?.resolvedHooks) ? rec.packet.resolvedHooks : [])) {
+                    for (const k of (Array.isArray(b?.keys) ? b.keys : [])) {
+                        const nk = normalizeIdToken(k);
+                        if (!nk) continue;
+                        boundKeys.add(nk);
+                        closeAt(keyClosedAt, nk, recTurn);
+                    }
+                    if (b?.id) closeAt(idClosedAt, String(b.id).toLowerCase(), recTurn);
+                }
                 for (const r of (rec?.packet?.resolved || [])) {
-                    resolvedSet.add(normalizeIdToken(r));
+                    const nr = normalizeIdToken(r);
+                    if (boundKeys.has(nr)) continue;
+                    // An id nobody bound (a hand-edited packet): it closes the hook it names, if one was opened before.
+                    const parsed = parseHookIdToken(r);
+                    if (parsed && idKeyById.has(parsed.id)) {
+                        closeAt(idClosedAt, parsed.id, recTurn);
+                        closeAt(keyClosedAt, idKeyById.get(parsed.id), recTurn);
+                        continue;
+                    }
+                    resolvedSet.add(nr);
                 }
                 for (const ax of ['E', 'W', 'N']) {
                     for (const it of (rec?.packet?.axes?.[ax] || [])) {
@@ -9420,6 +10086,7 @@
                     if (semiParts.length > 1) {
                         for (const sp of semiParts) {
                             openHooks.push({
+                                id: assignHookId(rec.id, sp),
                                 recId: rec.id,
                                 turnIdx: rec.turnIdx,
                                 key: sp,
@@ -9428,6 +10095,7 @@
                         }
                     } else {
                         openHooks.push({
+                            id: assignHookId(rec.id, repaired.key || repaired.text),
                             recId: rec.id,
                             turnIdx: rec.turnIdx,
                             key: repaired.key,
@@ -9436,6 +10104,16 @@
                     }
                 }
             });
+            // Closed by id or by a bound key at or after the turn the hook was opened.
+            const isClosedById = (h) => {
+                const turn = Number(h?.turnIdx || 0);
+                const byId = h?.id ? idClosedAt.get(h.id) : undefined;
+                if (Number(byId) >= turn) return true;
+                for (const k of [normalizeIdToken(h?.key), normalizeIdToken(h?.text)]) {
+                    if (k && Number(keyClosedAt.get(k)) >= turn) return true;
+                }
+                return false;
+            };
             for (const ep of episodes) {
                 for (const r of (ep?.packet?.resolved || [])) {
                     resolvedSet.add(normalizeIdToken(r));
@@ -9444,6 +10122,7 @@
             const unresolvedHooks = openHooks.filter((h) => {
                 const nk = normalizeIdToken(h.key);
                 const nt = normalizeIdToken(h.text);
+                if (isClosedById(h)) return false;
                 if (isHookResolved(nk, nt, resolvedSet)) return false;
                 if (isScheduledPSuperseded(`${h.key} ${h.text}`, h.turnIdx, scheduledPMap)) return false;
                 if (pruneStale && (maxTurnIdx - Number(h.turnIdx || 0)) >= 3) {
@@ -9482,12 +10161,25 @@
                             }
                         }
                     }
+                    // A merged group keeps the id of its earliest hook, so the id shown stays the same while
+                    // the hook is restated, and memberKeys lists every key that closing the id must close.
+                    const prev = targetKey ? dedupMap.get(targetKey) : null;
+                    let hid = prev?.hid || h.id;
+                    let firstTurn = prev ? Number(prev.firstTurn || 0) : tIdx;
+                    const memberKeys = new Set(prev?.memberKeys || []);
                     for (const [ek, ev] of [...dedupMap.entries()]) {
                         if (ek !== targetKey && matchesHook(ek, ev)) {
+                            for (const k of (ev.memberKeys || [])) memberKeys.add(k);
+                            if (Number(ev.firstTurn || 0) < firstTurn) {
+                                firstTurn = Number(ev.firstTurn || 0);
+                                hid = ev.hid;
+                            }
                             dedupMap.delete(ek);
                         }
                     }
-                    dedupMap.set(targetKey || dk, h);
+                    if (nk) memberKeys.add(nk);
+                    else if (nt) memberKeys.add(nt);
+                    dedupMap.set(targetKey || dk, { ...h, hid, firstTurn, memberKeys: [...memberKeys] });
                 });
             const dedupedHooks = [...dedupMap.values()];
             const latestHookByKey = new Map();
@@ -9502,7 +10194,14 @@
                 resolvedSet,
                 latestHookByKey,
                 latestTurnByClause,
-                scheduledPMap
+                scheduledPMap,
+                // For a P line outside the open-hook list (recall's axis summary): closed by id or bound key?
+                isClosedHook: (recId, key, text, turnIdx) => isClosedById({
+                    id: itemIds.get(`${recId}\u0000${normalizeIdToken(key || text)}`) || '',
+                    key,
+                    text,
+                    turnIdx
+                })
             };
         };
 
@@ -9681,6 +10380,22 @@
             store.dirtyChunks.add(cid);
             if (vectorDirty) store.dirtyVecChunks.add(cid);
             store.manifestDirty = true;
+        };
+
+        const setRecordExtTag = (store, turnId, extId, data) => {
+            const rec = store?.recordsById?.get(String(turnId || ''));
+            if (!rec || !extId) return false;
+            if (data === null || data === undefined) {
+                if (rec.extTags && Object.prototype.hasOwnProperty.call(rec.extTags, extId)) {
+                    delete rec.extTags[extId];
+                    if (!Object.keys(rec.extTags).length) delete rec.extTags;
+                    markRecordDirty(store, rec.id, false);
+                }
+                return true;
+            }
+            rec.extTags = { ...(rec.extTags && typeof rec.extTags === 'object' ? rec.extTags : {}), [extId]: safeClone(data) };
+            markRecordDirty(store, rec.id, false);
+            return true;
         };
 
         const normalizePacketFromExternal = (rawPkt) => {
@@ -10246,6 +10961,7 @@
             if (toDrop.length) {
                 const digests = [];
                 for (const rec of toDrop) {
+                    if (rec.muted === true || rec.reverted === true) continue;
                     if (!hasValidPacket(rec.packet)) continue;
                     const axes = [];
                     for (const ax of AXES) {
@@ -10261,12 +10977,14 @@
                         axes: axes.slice(0, 4)
                     });
                 }
-                store.supersededState = Array.isArray(store.supersededState) ? store.supersededState : [];
-                for (const d of digests) {
-                    if (store.supersededState.length >= 64) store.supersededState.shift();
-                    store.supersededState.push(d);
+                if (digests.length) {
+                    store.supersededState = Array.isArray(store.supersededState) ? store.supersededState : [];
+                    for (const d of digests) {
+                        if (store.supersededState.length >= 64) store.supersededState.shift();
+                        store.supersededState.push(d);
+                    }
+                    store.supersededStateDirty = true;
                 }
-                store.supersededStateDirty = true;
             }
             for (const rec of toDrop) {
                 const cid = m.recordToChunk[rec.id];
@@ -10526,8 +11244,22 @@
                 store.manifestDirty = true;
             }
             const newSet = new Set(newChain);
+            for (const id of newChain) {
+                const rec = store.recordsById.get(id);
+                if (rec?.reverted) {
+                    delete rec.reverted;
+                    markRecordDirty(store, id, false);
+                }
+            }
             const reverted = prevChain.length > 0 && (newChain.length < prevChain.length || prevChain.some((id, i) => newChain[i] !== id));
             const revertedIds = reverted ? prevChain.filter(id => !newSet.has(id)) : [];
+            for (const id of revertedIds) {
+                const rec = store.recordsById.get(id);
+                if (rec && !rec.reverted) {
+                    rec.reverted = true;
+                    markRecordDirty(store, id, false);
+                }
+            }
             const activeSet = new Set([...m.inheritedIds, ...newChain]);
             const dormantCount = [...store.recordsById.keys()].filter(id => !activeSet.has(id)).length;
             if (m.dormantCount !== dormantCount) {
@@ -10535,6 +11267,14 @@
                 store.manifestDirty = true;
             }
             const orderedActive = getActiveRecords(store);
+            // Inline packets close hooks by id too: bind them once, against the hooks open before that turn.
+            orderedActive.forEach((rec, idx) => {
+                const pkt = rec?.packet;
+                if (!pkt || pkt.resolvedBound || rec.locked || !packetHasHookIdToken(pkt)) return;
+                const lc = buildMemoryLifecycle(orderedActive.slice(0, idx), getActiveEpisodes(store), { pruneStaleHooks: CORE_CONFIG.memory.postPruneStaleHooks !== false });
+                bindResolvedHookIds(pkt, lc.allOpenHooks || []);
+                markRecordDirty(store, rec.id, false);
+            });
             m.storyClock = computeStoryTimeline(orderedActive, CORE_CONFIG.memory.storyAnchorDate, m.storyClockSeed, CORE_CONFIG.memory.storyCalendar);
             for (const ep of getActiveEpisodes(store)) {
                 if (ep.origin !== 'inherited' && Array.isArray(ep.turnIds)) {
@@ -10594,12 +11334,23 @@
                 'S: <1-2 sentence grounded summary>',
                 `LOC: <scene location> | TIME: <in-story timestamp or shift${inl ? ' e.g. 밤, 14:30, 다음날 아침, 유지' : ''}> | CAST: <comma-separated physically present bare character names ONLY — never attach parenthetical location/channel/role tags like (문 밖), (전화), (단역); record off-scene or adjacent positions in E: Name.위치 or W:>`,
                 'CAL: <(optional; ONLY for non-Gregorian/custom calendar) name | 월:spec | 요일:list>',
-                `E: <ExactCharacterName.Aspect | state, emotion, or relationship fact — e.g. 인물이름.감정 | 차분함; NEVER put bare aspect/category labels like 감정, 태도, 계획, 신체, 관계, 행동, 결정, 요구, 인식 as the character name${inl ? ' (0-3 lines)' : ''}>`,
+                `E: <ExactCharacterName.Aspect | state, emotion, identity, or relationship fact — e.g. 인물이름.감정 | 차분함; separate enduring identity/affiliation (정체, 소속) from transient state (위치, 몸, 차림, 소지); NEVER put bare aspect/category labels like 감정, 태도, 계획, 신체, 관계, 행동, 결정, 요구, 인식 as the character name${inl ? ' (0-3 lines)' : ''}>`,
                 `W: <World/Location | rule, environment, or faction change${inl ? ' (0-2 lines)' : ''}>`,
                 'Qualifier suffix (optional): append (과거) for a since-replaced fact, (추정) for an inferred/unconfirmed one, or (미확인) for an unverified claim.',
                 `N: <Narrative/Event | completed action or reveal in past tense${inl ? ' (0-2 lines)' : ''}>`,
                 `P: <OpenHook | durable unresolved goal, promise, or deadline${inl ? ' (0-2 lines)' : ''}>`,
-                'RESOLVED: <comma-separated resolved P hook keys if any>'
+                'RESOLVED: <for each open P hook this turn closed: its id from the open-hook list, then its key, e.g. h3k9x 마녀의 의뢰; comma-separated. A hook not in the list: its key alone>',
+                ...(inl
+                    ? [
+                        'For transfers/exchanges of items, money, or promises, state explicitly who gave and who received; keep enduring identity (정체/소속) separate from current state (위치/몸/차림/소지).',
+                        'Close a hook only when this turn shows it done, cancelled or impossible; never just because the scene moved on. Standing rules and long-term goals stay open.'
+                    ]
+                    : [
+                        'For transfers/exchanges of items, money, or promises, state explicitly who gave and who received (e.g. A가 B에게 X를 건넴). Preserve explicit conditions, limits, and instructions.',
+                        'When updating a character state shown in CURRENT KNOWN STATE, keep still-valid details instead of dropping them, and omit unchanged facts.',
+                        'Close a hook only when this turn shows it done, cancelled, refused, failed or made impossible. A scene change, a time skip or the hook going unmentioned does not close it.',
+                        'Standing rules, long-term goals and ongoing relationships stay open. A hook with several parts closes only when every part is done; if some remain, leave it open and restate what remains as a P line.'
+                    ])
             ];
         };
 
@@ -10612,7 +11363,7 @@
                 ...packetSpecLines('inline')
             ];
             if (openHooks?.length) {
-                lines.push(`Open P keys (copy into RESOLVED if completed/cancelled): ${openHooks.slice(0, 8).map(h => h.key).join(', ')}`);
+                lines.push(`Open P hooks (id key; put the id and key in RESOLVED when closed): ${openHooks.slice(0, 8).map(h => (h.hid ? `${h.hid} ${h.key}` : h.key)).join('; ')}`);
             }
             lines.push('-->', '[/LIBRA_PACKET_GUIDE]');
             return lines.join('\n');
@@ -10637,7 +11388,81 @@
             return [...durableWindow, ...transientTail].slice(0, maxTotal);
         };
 
-        const buildLlmPacketMessages = (rec, prevAnchor, openHooks = [], cfg = CORE_CONFIG) => {
+        const buildL0KnownStateLines = (priorActive = [], rec = null, prevRec = null, maxChars = 6) => {
+            if (!Array.isArray(priorActive) || !priorActive.length) return [];
+            const byName = new Map();
+            const getEntry = (rawName) => {
+                const name = stripEntityQualifier(String(rawName || '').trim());
+                if (!name || UNNAMED_EXTRA_RE.test(name) || !isPlausibleCharacterName(name)) return null;
+                const slug = canonicalEntitySlug(name);
+                if (!slug) return null;
+                let entry = byName.get(slug);
+                if (!entry) {
+                    entry = { name, buckets: new Map(), lastTurn: 0 };
+                    byName.set(slug, entry);
+                }
+                return entry;
+            };
+            const ordered = priorActive.slice().sort((a, b) => Number(a?.turnIdx || 0) - Number(b?.turnIdx || 0));
+            for (const r of ordered) {
+                if (!hasValidPacket(r?.packet)) continue;
+                const tIdx = Number(r.turnIdx || 0);
+                const loc = normalizeStateText(r.packet.loc || '');
+                if (loc && Array.isArray(r.packet.cast)) {
+                    for (const rawCast of r.packet.cast) {
+                        const rawStr = String(rawCast || '').trim();
+                        if (isOffSceneQualifiedCast(rawStr) || (REMOTE_CHANNEL_QUALIFIER_RE.test(rawStr) && !COMPANION_CHANNEL_NOTE_RE.test(rawStr))) continue;
+                        const entry = getEntry(rawStr);
+                        if (!entry) continue;
+                        entry.buckets.set('__location__', { k: '위치', v: loc, turnIdx: tIdx, isIdentity: false });
+                        entry.lastTurn = Math.max(entry.lastTurn, tIdx);
+                    }
+                }
+                for (const it of (Array.isArray(r.packet.axes?.E) ? r.packet.axes.E : [])) {
+                    const rawKey = normalizeStateText(typeof it === 'string' ? it : (it?.key || it?.k || ''));
+                    if (!rawKey || rawKey.includes('->')) continue;
+                    const dotIdx = rawKey.indexOf('.');
+                    if (dotIdx <= 0) continue;
+                    const aspect = normalizeStateText(rawKey.slice(dotIdx + 1));
+                    const val = normalizeStateText(typeof it === 'object' && it ? (it.text ?? it.v ?? it.val ?? '') : '');
+                    const qual = String(it?.qualifier || '').trim().toLowerCase();
+                    if (!aspect || !val || CONTINUITY_FORBIDDEN_KEYS.has(aspect.toLowerCase())) continue;
+                    if (qual === '과거' || qual === 'past' || qual === 'last_known' || qual === '과거값') continue;
+                    const entry = getEntry(rawKey.slice(0, dotIdx));
+                    if (!entry) continue;
+                    const bucket = CHAR_FIELD_SYNONYM_BUCKET(aspect);
+                    entry.buckets.set(bucket, { k: aspect, v: val, turnIdx: tIdx, isIdentity: bucket === '__identity__' });
+                    entry.lastTurn = Math.max(entry.lastTurn, tIdx);
+                }
+            }
+            if (!byName.size) return [];
+            const turnText = normalizeIdToken(`${rec?.cleanU || rec?.rawU || ''} ${rec?.cleanA || rec?.rawA || ''}`);
+            const prevCastSet = new Set((Array.isArray(prevRec?.packet?.cast) ? prevRec.packet.cast : [])
+                .map(c => normalizeIdToken(stripEntityQualifier(String(c || ''))))
+                .filter(Boolean));
+            const matched = [];
+            for (const entry of byName.values()) {
+                if (!entry.buckets.size) continue;
+                const normName = normalizeIdToken(entry.name);
+                const shortNorm = normalizeIdToken(getKoreanShortName(entry.name));
+                const inTurn = Boolean(turnText && ((normName.length >= 2 && turnText.includes(normName)) || (shortNorm.length >= 2 && turnText.includes(shortNorm))));
+                const inPrev = Boolean((normName && prevCastSet.has(normName)) || (shortNorm && prevCastSet.has(shortNorm)));
+                if (!inTurn && !inPrev) continue;
+                matched.push({ entry, inTurn, lastTurn: entry.lastTurn });
+            }
+            matched.sort((a, b) => (Number(b.inTurn) - Number(a.inTurn)) || (b.lastTurn - a.lastTurn));
+            return matched.slice(0, Math.max(1, maxChars)).map(({ entry }) => {
+                const fields = [...entry.buckets.values()]
+                    .sort((a, b) => (Number(b.isIdentity) - Number(a.isIdentity)) || (b.turnIdx - a.turnIdx))
+                    .slice(0, 5)
+                    .map(x => `${x.k}=${x.v}`)
+                    .join('; ');
+                const line = `- ${entry.name}: ${fields}`;
+                return line.length > 180 ? `${line.slice(0, 177).trimEnd()}…` : line;
+            });
+        };
+
+        const buildLlmPacketMessages = (rec, prevAnchor, openHooks = [], cfg = CORE_CONFIG, knownStateLines = []) => {
             const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
             // A converted HypaV3 summary has no original messages left: the summary itself is the only source.
             const isHypaSummary = rec?.importedFrom === 'hypav3';
@@ -10660,13 +11485,18 @@
             const formatHookLine = (h) => {
                 const k = String(h?.key || '').trim();
                 const t = String(h?.text || '').trim();
-                if (!t || t === k || (k && t.startsWith(k) && t.length > k.length + 2)) return `- ${t || k}`;
-                return `- ${k}: ${t}`;
+                const tag = h?.hid ? `[${h.hid}] ` : '';
+                if (!t || t === k || (k && t.startsWith(k) && t.length > k.length + 2)) return `- ${tag}${t || k}`;
+                return `- ${tag}${k}: ${t}`;
             };
+            const stateBlock = Array.isArray(knownStateLines) && knownStateLines.length
+                ? `[CURRENT KNOWN STATE]\n${knownStateLines.join('\n')}`
+                : '';
             const user = [
                 // Prompt-cache order: anchored durable open hooks first, transient hooks & per-turn anchor last.
                 openHooks.length ? `[OPEN P HOOKS]\n${openHooks.slice(0, 12).map(formatHookLine).join('\n')}` : '',
                 prevAnchor ? `[PREVIOUS SCENE ANCHOR]\n${prevAnchor}` : '',
+                stateBlock,
                 ...(isHypaSummary
                     ? [`[MEMORY SUMMARY]\n${stripProviderTraces(rec.cleanA || '').slice(0, 4000)}`]
                     : [
@@ -10726,7 +11556,8 @@
             const priorActive = idx > 0 ? curActive.slice(0, idx) : [];
             const lc = priorActive.length ? buildMemoryLifecycle(priorActive, getActiveEpisodes(store), { pruneStaleHooks: cfg?.memory?.postPruneStaleHooks !== false }) : null;
             const openHooks = lc ? selectCacheStableOpenHooks(lc.allOpenHooks || lc.openHooks) : [];
-            const { sys, user } = buildLlmPacketMessages(rec, anchor, openHooks, cfg);
+            const knownStateLines = priorActive.length ? buildL0KnownStateLines(priorActive, rec, prevRec) : [];
+            const { sys, user } = buildLlmPacketMessages(rec, anchor, openHooks, cfg, knownStateLines);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 task,
@@ -10736,13 +11567,15 @@
                 domain: 'db_sync',
                 governorApproved: true,
                 reason: 'db-sync-l0',
-                label: 'DB-Sync L0'
+                label: 'DB-Sync L0',
+                ...(opts?.signal ? { signal: opts.signal } : {})
             });
             if (out?.skipped) return rec;
             const parsed = parseFlatPacket(out?.content || '', { source: 'llm', allowBare: true });
             if (!hasValidPacket(parsed)) {
                 throw new Error('4-axis packet parse failed');
             }
+            if (lc) bindResolvedHookIds(parsed, lc.allOpenHooks || []);
             rec.packet = parsed;
             rec.packetSourceMode = rec.sourceMode === 'yumi' ? 'yumi' : 'standard';
             rec.packetSourceHash = String(rec.rawHash || '');
@@ -10777,7 +11610,8 @@
                 domain: 'db_sync',
                 governorApproved: true,
                 reason: 'db-sync-l1',
-                label: 'DB-Sync L1'
+                label: 'DB-Sync L1',
+                ...(opts?.signal ? { signal: opts.signal } : {})
             });
             if (out?.skipped) return null;
             const parsed = parseFlatPacket(out?.content || '', { source: 'llm', allowBare: true });
@@ -10804,14 +11638,15 @@
             return ep;
         };
 
-        const embedRecords = async (store, records = [], cfg = MemoryEngine.CONFIG) => {
+        const embedRecords = async (store, records = [], cfg = MemoryEngine.CONFIG, opts = {}) => {
             const prof = embeddingProfileKey(cfg);
             if (!prof || !records.length) return 0;
             let count = 0;
             for (const rec of records) {
+                if (opts?.signal?.aborted) throw createCancelError();
                 const txt = `${formatFlatPacket(rec.packet)}\n${(rec.cleanU || '').slice(0, 400)}\n${(rec.cleanA || '').slice(0, 600)}`.trim().slice(0, 1800);
                 if (!txt) continue;
-                const vec = await MemoryEngine.EmbeddingEngine.getEmbedding(txt);
+                const vec = await raceWithSignal(MemoryEngine.EmbeddingEngine.getEmbedding(txt), opts?.signal);
                 if (Array.isArray(vec) && vec.length) {
                     const q = quantizeVector(vec);
                     store.vectorsById.set(rec.id, { profileKey: prof, ...q });
@@ -10822,15 +11657,16 @@
             return count;
         };
 
-        const embedEpisodes = async (store, episodes = [], cfg = MemoryEngine.CONFIG) => {
+        const embedEpisodes = async (store, episodes = [], cfg = MemoryEngine.CONFIG, opts = {}) => {
             const prof = embeddingProfileKey(cfg);
             if (!prof || !episodes.length) return 0;
             let count = 0;
             for (const ep of episodes) {
+                if (opts?.signal?.aborted) throw createCancelError();
                 if (!ep || !hasValidPacket(ep.packet)) continue;
                 const txt = formatFlatPacket(ep.packet).trim().slice(0, 1800);
                 if (!txt) continue;
-                const vec = await MemoryEngine.EmbeddingEngine.getEmbedding(txt);
+                const vec = await raceWithSignal(MemoryEngine.EmbeddingEngine.getEmbedding(txt), opts?.signal);
                 if (Array.isArray(vec) && vec.length) {
                     const q = quantizeVector(vec);
                     store.episodeVectorsById.set(ep.id, { profileKey: prof, ...q });
@@ -10885,9 +11721,11 @@
         const computeStateBasisFingerprint = (store) => {
             const active = getActiveRecords(store);
             const eps = getActiveEpisodes(store);
+            const sup = Array.isArray(store?.supersededState) ? store.supersededState.slice(-6).map(d => `${d.turnId}:${d.turnIdx}`).join(',') : '';
             const sig = [
                 active.map(r => `${r.id}:${r.turnIdx}:${hasValidPacket(r.packet) ? fnv1a64(formatFlatPacket(r.packet)) : 'none'}`).join(','),
-                eps.map(e => `${e.id}:${e.seq}:${e.updatedAt || 0}`).join(',')
+                eps.map(e => `${e.id}:${e.seq}:${e.updatedAt || 0}`).join(','),
+                sup
             ].join('|');
             return fnv1a64(sig);
         };
@@ -10929,7 +11767,7 @@
         // direct record) / inferred (hedged wording) / past (historical claim). Writes auto-classify;
         // user edits auto-lock. Prompts label inferred/past values. No configuration, no migration.
         const TRUST_TIERS = Object.freeze({ locked: 'locked', observed: 'observed', inferred: 'inferred', past: 'past' });
-        const TRUST_GONE_RE = /(?:사망|죽|숨졌|전사|처형|살해|소멸|실종|행방불명|떠났|떠남|이탈|탈퇴|추방|dead|died|dies|killed|deceased|missing|gone|left)/i;
+        const TRUST_GONE_RE = /(?:사망|죽었|죽음|죽임|죽은|숨졌|전사했|전사함|전사한|전사자|처형|살해|소멸|실종|행방불명|떠났|떠남|이탈|탈퇴|추방|\b(?:dead|died|dies|killed|deceased|missing|gone|left)\b)/i;
         const TRUST_GONE_CANCEL_RE = /(?:회복|살아|생존|귀환|돌아|부활|되살|alive|returned|revived|recovered)/i;
         // Hedged-wording detection: writes whose value reads as a guess are tier=inferred.
         const TRUST_INFERRED_RE = /(?:~인\s*듯|인\s*듯|아마도|아마\s|추정|미확인|looks?\s+like|probably|presumably|seemingly|might\s+be|maybe)/i;
@@ -11006,6 +11844,11 @@
                 evidence.tier = autoTier(evidence?.source, nextVal);
             }
             const isUserEdit = evidence.tier === 'locked';
+            const prevRow = options?.prevRow;
+            const existingVal = Object.prototype.hasOwnProperty.call(row.state, field) ? row.state[field] : undefined;
+            if (existingVal !== undefined && stateSemanticEqual(existingVal, nextVal)) {
+                return false; // No-op suppression: preserve original evidence & changedThroughTurn
+            }
             // Locked fields (user-anchored) are never silently overwritten by automated claims.
             if (row.fieldLocks[field] && !isUserEdit) {
                 const curEv = row.fieldEvidence?.[field];
@@ -11016,11 +11859,6 @@
                     lastHoldAt: Date.now()
                 };
                 return false;
-            }
-            const prevRow = options?.prevRow;
-            const existingVal = Object.prototype.hasOwnProperty.call(row.state, field) ? row.state[field] : undefined;
-            if (existingVal !== undefined && stateSemanticEqual(existingVal, nextVal)) {
-                return false; // No-op suppression: preserve original evidence & changedThroughTurn
             }
             if (prevRow?.state && Object.prototype.hasOwnProperty.call(prevRow.state, field) && stateSemanticEqual(prevRow.state[field], nextVal) && prevRow.fieldEvidence?.[field]) {
                 row.state[field] = nextVal;
@@ -11340,8 +12178,21 @@
                 const items = Array.isArray(pkt.axes?.[ax]) ? pkt.axes[ax] : [];
                 for (const item of items) claims.push({ axis: ax, item, source: sourceTag });
             }
+            const resolvedSlugs = new Set();
+            const pushResolvedClaim = (rk) => {
+                const raw = String(rk || '').trim();
+                const slug = canonicalEntitySlug(raw);
+                if (!raw || !slug || resolvedSlugs.has(slug)) return;
+                resolvedSlugs.add(slug);
+                claims.push({ axis: 'RESOLVED', item: { k: raw }, source: sourceTag });
+            };
             for (const rKey of (Array.isArray(pkt.resolved) ? pkt.resolved : [])) {
-                claims.push({ axis: 'RESOLVED', item: { k: rKey }, source: sourceTag });
+                pushResolvedClaim(rKey);
+            }
+            for (const b of (Array.isArray(pkt.resolvedHooks) ? pkt.resolvedHooks : [])) {
+                for (const mk of (Array.isArray(b?.keys) ? b.keys : [])) {
+                    pushResolvedClaim(mk);
+                }
             }
 
             const rawSource = `${String(sourceRecord?.cleanU || sourceRecord?.rawU || '')}\n${String(sourceRecord?.cleanA || sourceRecord?.rawA || '')}`.trim();
@@ -11448,6 +12299,64 @@
             const nextState = createEmptyContinuityState(store, options.scopeId || store.rawScopeId || store.chatKey);
             nextState.basisFingerprint = nextBasis;
             let lastChangedTurn = prevBaseline?.basisFingerprint === nextBasis ? Number(prevBaseline.changedThroughTurn || 0) : 0;
+
+            // Preserve user-locked fields across state rebuilds so automated packet replay never overwrites or drops them.
+            const carryLockedFields = (prevList, nextList, ensureRowFn) => {
+                if (!Array.isArray(prevList)) return;
+                for (const prevRow of prevList) {
+                    const locks = prevRow?.fieldLocks && typeof prevRow.fieldLocks === 'object' ? prevRow.fieldLocks : null;
+                    if (!locks) continue;
+                    const lockedKeys = Object.keys(locks).filter((k) => {
+                        if (locks[k] !== true) return false;
+                        const prevEv = prevRow.fieldEvidence?.[k];
+                        // Locks originating solely from user_correction belong to store.stateCorrections and vanish if cleared.
+                        if (prevEv?.source === 'user_correction' && !prevEv?._explicitLock) return false;
+                        return true;
+                    });
+                    if (!lockedKeys.length) continue;
+                    let row = nextList.find(r => r.id === prevRow.id);
+                    if (!row && ensureRowFn) row = ensureRowFn(prevRow);
+                    if (!row) continue;
+                    if (!row.fieldLocks || typeof row.fieldLocks !== 'object') row.fieldLocks = {};
+                    if (!row.fieldEvidence || typeof row.fieldEvidence !== 'object') row.fieldEvidence = {};
+                    row.state = sanitizeStateFields(row.state);
+                    for (const f of lockedKeys) {
+                        row.fieldLocks[f] = true;
+                        if (Object.prototype.hasOwnProperty.call(prevRow.state || {}, f)) {
+                            row.state[f] = safeClone(prevRow.state[f]);
+                            const ev = prevRow.fieldEvidence?.[f]
+                                ? safeClone(prevRow.fieldEvidence[f])
+                                : { source: 'user_lock', turnIdx: Number(prevBaseline?.reviewedThroughTurn || 0) };
+                            ev.tier = 'locked';
+                            row.fieldEvidence[f] = ev;
+                        }
+                    }
+                }
+            };
+            if (prevBaseline) {
+                carryLockedFields(prevBaseline.characters, nextState.characters, (pr) => upsertStateEntityRow(nextState.characters, pr.id, pr.name, aliasIndex));
+                carryLockedFields(prevBaseline.world, nextState.world, (pr) => {
+                    const w = { id: pr.id, name: pr.name, aliases: safeClone(pr.aliases || []), state: {}, fieldEvidence: {}, fieldLocks: {}, clearedFieldEvidence: {} };
+                    nextState.world.push(w);
+                    return w;
+                });
+                carryLockedFields(prevBaseline.relationships, nextState.relationships, (pr) => {
+                    const rel = {
+                        id: pr.id,
+                        subjectId: pr.subjectId,
+                        targetId: pr.targetId,
+                        subjectName: pr.subjectName,
+                        targetName: pr.targetName,
+                        dimension: pr.dimension || 'other',
+                        state: {},
+                        fieldEvidence: {},
+                        fieldLocks: {},
+                        clearedFieldEvidence: {}
+                    };
+                    nextState.relationships.push(rel);
+                    return rel;
+                });
+            }
 
             for (const ep of activeEps) {
                 if (ep?.packet?.s) {
@@ -11767,6 +12676,9 @@
         };
         const CHAR_FIELD_SYNONYM_BUCKET = (rawKey = '') => {
             const low = String(rawKey || '').trim().toLowerCase();
+            if (/^(?:정체|신분|본모습|본명|가명|소속|직업|종족|역할|호칭|정체성|identity|affiliation|occupation|species|role|alias|true[_\s-]?name)$/i.test(low)) return '__identity__';
+            if (/^(?:차림|복장|의상|옷|외형|옷차림|착용|outfit|clothing|attire|clothes|wearing|appearance)$/i.test(low)) return '__outfit__';
+            if (/^(?:소지|소지품|지참|휴대|장비|무기|물건|아이템|inventory|items|possessions|carrying|held|gear|equipment)$/i.test(low)) return '__inventory__';
             if (/^(?:행동|action|activity|doing|현재행동)$/.test(low)) return '__action__';
             if (/^(?:기분|감정|emotion|mood|feeling|심리)$/.test(low)) return '__mood__';
             if (/^(?:위치|장소|location|place|whereabouts)$/.test(low)) return '__location__';
@@ -11775,7 +12687,53 @@
             return low;
         };
 
-        const formatContinuityStateForPrompt = (projectedState, latestTurn = 0, activeLoc = '', activeTime = '') => {
+        // The continuity state shows at most STATE_CHARACTER_CAP people. With more people than that,
+        // the ones the input names (then the active cast) are moved up so they are not cut, but only
+        // into the places after the first STATE_CHARACTER_HEAD_KEEP of the stored order: the people
+        // the chat has kept first are never pushed out by side characters an input happens to name.
+        // With STATE_CHARACTER_CAP people or fewer nothing moves.
+        const STATE_CHARACTER_CAP = 14;
+        const STATE_CHARACTER_HEAD_KEEP = 7;
+        const orderStateCharactersForFocus = (characters = [], focus = {}, cap = STATE_CHARACTER_CAP, headKeep = STATE_CHARACTER_HEAD_KEEP) => {
+            const list = Array.isArray(characters) ? characters : [];
+            if (list.length <= cap) return list.slice();
+            const text = normalizeIdToken(String(focus?.text || ''));
+            const castSet = new Set((Array.isArray(focus?.cast) ? focus.cast : [])
+                .map(c => normalizeIdToken(stripEntityQualifier(String(c || ''))))
+                .filter(Boolean));
+            const namesOf = (c) => {
+                const out = [];
+                for (const raw of [c?.name, ...(Array.isArray(c?.aliases) ? c.aliases : [])]) {
+                    const n = normalizeIdToken(stripEntityQualifier(String(raw || '')));
+                    if (n && n.length >= 2) out.push(n);
+                    const short = normalizeIdToken(getKoreanShortName(String(raw || '').trim()));
+                    if (short && short.length >= 2) out.push(short);
+                }
+                return out;
+            };
+            // the earliest place in the input any of its names starts at (Infinity: not named)
+            const inputAt = (c) => {
+                if (!text) return Infinity;
+                let at = Infinity;
+                for (const n of namesOf(c)) {
+                    const i = text.indexOf(n);
+                    if (i >= 0 && i < at) at = i;
+                }
+                return at;
+            };
+            const head = list.slice(0, headKeep);
+            const rest = list.slice(headKeep);
+            const room = Math.max(0, cap - head.length);
+            const scored = rest.map((c, pos) => ({ c, pos, at: inputAt(c), cast: namesOf(c).some(n => castSet.has(n)) }));
+            const promoted = scored
+                .filter(x => x.at !== Infinity || x.cast)
+                .sort((a, b) => (a.at - b.at) || (Number(b.cast) - Number(a.cast)) || (a.pos - b.pos))
+                .slice(0, room);
+            const promotedSet = new Set(promoted.map(x => x.c));
+            const fill = rest.filter(c => !promotedSet.has(c));
+            return [...head, ...promoted.map(x => x.c), ...fill].slice(0, cap);
+        };
+        const formatContinuityStateForPrompt = (projectedState, latestTurn = 0, activeLoc = '', activeTime = '', focus = {}) => {
             // Librarian-System supersededState: keep emitting the block even when the live state is empty,
             // as long as there are pruned-turn digests to surface as a last-resort fact trace.
             if (!projectedState || (projectedState.status === 'empty' && !(Array.isArray(projectedState.supersededDigests) && projectedState.supersededDigests.length))) return '';
@@ -11787,8 +12745,12 @@
             if (lag >= 1) {
                 lines.push(`(Lagging ${lag}t behind visible chat — trust latest visible turn for current body/pose/door/position changes.)`);
             }
-            for (const c of consolidateContinuityCharacters(projectedState.characters || [], projectedState.relationships || []).slice(0, 14)) {
-                if (UNNAMED_EXTRA_RE.test(String(c?.name || ''))) continue;
+            const stateCharacters = orderStateCharactersForFocus(
+                consolidateContinuityCharacters(projectedState.characters || [], projectedState.relationships || [])
+                    .filter(c => !UNNAMED_EXTRA_RE.test(String(c?.name || ''))),
+                focus
+            );
+            for (const c of stateCharacters) {
                 let locTurn = 0;
                 for (const lk of Object.keys(c.state || {})) {
                     if (CHAR_FIELD_SYNONYM_BUCKET(lk) === '__location__') {
@@ -11801,44 +12763,48 @@
                     const evTurn = Number(ev?.turnIdx || 0);
                     const evSource = String(ev?.source || '');
                     const bucket = CHAR_FIELD_SYNONYM_BUCKET(k);
-                    if (lag >= 1 && evSource !== 'user_correction' && (bucket === '__action__' || bucket === '__body__' || EPHEMERAL_SPEECH_FIELD_RE.test(k))) {
-                        continue;
-                    }
-                    if (locTurn > 0 && evTurn > 0 && evTurn < locTurn && evSource !== 'user_correction' && (bucket === '__body__' || bucket === '__action__')) {
-                        continue;
-                    }
-                    if (EPHEMERAL_SPEECH_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 1 && evSource !== 'user_correction') {
-                        continue;
-                    }
-                    if (TRANSIENT_CHAR_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 4 && evSource !== 'user_correction') {
-                        continue;
-                    }
-                    if (STALE_STATE_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 6 && evSource !== 'user_correction') {
-                        continue;
-                    }
-                    if (sceneTime && evSource !== 'user_correction' && isPastDeadlineText(String(v || ''), sceneTime)) {
-                        continue;
+                    const isIdentity = bucket === '__identity__';
+                    if (!isIdentity) {
+                        if (lag >= 1 && evSource !== 'user_correction' && (bucket === '__action__' || bucket === '__body__' || EPHEMERAL_SPEECH_FIELD_RE.test(k))) {
+                            continue;
+                        }
+                        if (locTurn > 0 && evTurn > 0 && evTurn < locTurn && evSource !== 'user_correction' && (bucket === '__body__' || bucket === '__action__')) {
+                            continue;
+                        }
+                        if (EPHEMERAL_SPEECH_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 1 && evSource !== 'user_correction') {
+                            continue;
+                        }
+                        if (TRANSIENT_CHAR_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 4 && evSource !== 'user_correction') {
+                            continue;
+                        }
+                        if (STALE_STATE_FIELD_RE.test(k) && evTurn > 0 && (refTurn - evTurn) > 6 && evSource !== 'user_correction') {
+                            continue;
+                        }
+                        if (sceneTime && evSource !== 'user_correction' && isPastDeadlineText(String(v || ''), sceneTime)) {
+                            continue;
+                        }
                     }
                     // Trust engine: a disputed field (user-locked, automated claim held back) still
                     // injects its current value but carries its tier tag from trustTagForField.
                     const prev = bucketed.get(bucket);
                     if (!prev || evTurn >= prev.evTurn) {
-                        bucketed.set(bucket, { k, v, evTurn });
+                        bucketed.set(bucket, { k, v, evTurn, isIdentity });
                     }
                 }
                 // Stale-field labels (Librarian-System domainStatus/last_known): only mark markedly old
                 // current fields so the model can tell stale facts from fresh ones; superseded past values
                 // are printed separately below as `- (과거) ...`. Trust engine labels ride on the suffix.
-                const attrs = [...bucketed.values()].map(x => {
+                const orderedBuckets = [...bucketed.values()].sort((a, b) => Number(Boolean(b.isIdentity)) - Number(Boolean(a.isIdentity)));
+                const attrs = orderedBuckets.map(x => {
                     const fieldEv = c.fieldEvidence?.[x.k];
-                    const isStale = x.evTurn > 0 && (refTurn - x.evTurn) > 6;
+                    const isStale = !x.isIdentity && x.evTurn > 0 && (refTurn - x.evTurn) > 6;
                     const labels = [];
                     if (isStale) labels.push(`[T${x.evTurn} last_known]`);
                     const trustTag = trustTagForField(fieldEv);
                     if (trustTag) labels.push(trustTag.trim());
                     const suffix = labels.length ? ` ${labels.join(' ')}` : '';
                     return `${x.k}=${x.v}${suffix}`;
-                }).slice(0, 6).join('; ');
+                }).slice(0, 7).join('; ');
                 if (attrs) lines.push(`- ${c.name}: ${attrs}`);
                 // Superseded past values stay inside the state section (dash-prefixed, not a [SECTION]).
                 const histLines = Object.entries(c.fieldHistory || {})
@@ -12127,6 +13093,123 @@
             return { intent, scores };
         };
 
+        // Competition ranks (1, 1, 3) of the entries whose score passes `include`; the rest get no rank.
+        // Equal scores share a rank, so the input order (oldest first) never breaks a tie: ranking
+        // zero-score entries by position gave older records up to ~0.3 more than newer ones.
+        const sharedRanks = (scores = [], include = (s) => s > 0) => {
+            const order = [];
+            for (let i = 0; i < scores.length; i += 1) {
+                if (include(scores[i], i)) order.push(i);
+            }
+            order.sort((a, b) => scores[b] - scores[a]);
+            const ranks = new Map();
+            let rank = 0;
+            order.forEach((idx, pos) => {
+                if (pos === 0 || scores[idx] !== scores[order[pos - 1]]) rank = pos + 1;
+                ranks.set(idx, rank);
+            });
+            return ranks;
+        };
+
+        // One entry's hybrid score. When the call has any semantic rank, every entry is on the same RRF
+        // scale: a list the entry is missing from counts as that list's last place (floorRank), as a
+        // missing lexical rank always did, and an entry in neither list scores 0. (Before, an entry
+        // under the semantic threshold scored lex/topLex instead, so a word-only match reached 1.0 and
+        // beat the best semantic match.) Without any semantic rank the lexical score alone ranks.
+        const hybridRecallScore = ({ semRank = 0, lexRank = 0, lex = 0, topLex = 1, fused = false, floorRank = 1 } = {}) => {
+            if (!fused) return lex / Math.max(1e-9, topLex);
+            if (!semRank && !lexRank) return 0;
+            const floor = Math.max(1, Number(floorRank) || 1);
+            return ((1 / (60 + (semRank || floor))) + (1 / (60 + (lexRank || floor)))) * 30.5;
+        };
+
+        // Scene contrast (Archive Center 2's leave-one-out centering): each candidate's similarity to
+        // the query once what all the other candidates share is taken out,
+        //   c_k = (u_k - m_k) · (q - m_k),   u = unit vectors, m_k = mean of the other candidates.
+        // A record close to the query only because it is close to everything (a generic "they
+        // talked" summary) scores <= 0. Only norms are kept: vectors are read twice, never copied.
+        // scores[k] is null for an entry without a usable vector.
+        const SCENE_CONTRAST_MIN_DOCS = 12;
+        const SCENE_CONTRAST_RESCUE_TOP = 3;
+        const sceneContrastScores = (qVec, vectors = []) => {
+            const dim = qVec && qVec.length ? qVec.length : 0;
+            const scores = new Array(vectors.length).fill(null);
+            if (!dim) return { scores, count: 0 };
+            let qn = 0;
+            for (let i = 0; i < dim; i += 1) qn += qVec[i] * qVec[i];
+            if (!(qn > 0) || !Number.isFinite(qn)) return { scores, count: 0 };
+            qn = Math.sqrt(qn);
+            const norms = new Float64Array(vectors.length);
+            const sum = new Float64Array(dim);
+            let count = 0;
+            vectors.forEach((v, k) => {
+                if (!v || v.length !== dim) return;
+                let n = 0;
+                for (let i = 0; i < dim; i += 1) n += v[i] * v[i];
+                if (!(n > 0) || !Number.isFinite(n)) return;
+                n = Math.sqrt(n);
+                norms[k] = n;
+                count += 1;
+                for (let i = 0; i < dim; i += 1) sum[i] += v[i] / n;
+            });
+            if (count < 2) return { scores, count };
+            const others = count - 1;
+            vectors.forEach((v, k) => {
+                const n = norms[k];
+                if (!n) return;
+                let s = 0;
+                for (let i = 0; i < dim; i += 1) {
+                    const u = v[i] / n;
+                    const mean = (sum[i] - u) / others;
+                    s += (u - mean) * ((qVec[i] / qn) - mean);
+                }
+                scores[k] = s;
+            });
+            return { scores, count };
+        };
+
+        // Which candidates enter the semantic ranking. Without contrast: cosine > 0.15, as before.
+        // With it, contrast only removes (never adds) from that set, under three guards:
+        //   - too few candidates with vectors (< SCENE_CONTRAST_MIN_DOCS): the mean is noise, so off;
+        //   - contrast keeps nothing: off for this call, so semantic recall is never emptied (Archive
+        //     Center 2 1.1 shipped that failure). A query on the chat's own mean (a one-topic chat asked
+        //     about its topic) is not this case: there every contrast is small but positive, so all stay;
+        //   - the SCENE_CONTRAST_RESCUE_TOP closest by plain cosine always stay, so the core records of
+        //     a one-topic chat, which sit on the mean themselves, are not lost.
+        // Lexical ranks, favorites, state, hooks and episodes are untouched, so a record that names
+        // what the input names still scores through its lexical rank.
+        const selectSemanticEntries = (semScores = [], vectors = [], qVec = null, enabled = true, minSim = 0.15) => {
+            const rawPass = [];
+            for (let i = 0; i < semScores.length; i += 1) {
+                if (semScores[i] > minSim) rawPass.push(i);
+            }
+            const stats = { applied: false, reason: enabled ? 'no_query' : 'off', considered: rawPass.length, removed: 0, rescued: 0 };
+            const plain = new Set(rawPass);
+            if (!enabled || !qVec || !rawPass.length) return { eligible: plain, stats };
+            const { scores: contrast, count } = sceneContrastScores(qVec, vectors);
+            if (count < SCENE_CONTRAST_MIN_DOCS) {
+                stats.reason = 'few_vectors';
+                return { eligible: plain, stats };
+            }
+            const kept = rawPass.filter(i => Number(contrast[i]) > 1e-9);
+            if (!kept.length) {
+                stats.reason = 'none_kept';
+                return { eligible: plain, stats };
+            }
+            const eligible = new Set(kept);
+            const rescue = rawPass.slice().sort((a, b) => semScores[b] - semScores[a]).slice(0, SCENE_CONTRAST_RESCUE_TOP);
+            for (const i of rescue) {
+                if (!eligible.has(i)) {
+                    eligible.add(i);
+                    stats.rescued += 1;
+                }
+            }
+            stats.applied = true;
+            stats.reason = 'ok';
+            stats.removed = rawPass.length - eligible.size;
+            return { eligible, stats, contrast };
+        };
+
         // ── Hybrid Recall (BM25F + Int8 RRF + 2-Tier Split + Intent Adaptive + L1 Episode Search) ──
         const buildRecallContext = async (store, messages = [], options = {}) => {
             const cfg = options?.cfg || MemoryEngine.CONFIG;
@@ -12238,7 +13321,10 @@
             if (activeSceneTime && projectedState?.narrative && activeSceneTime !== projectedState.narrative.sceneTime) {
                 projectedState.narrative.sceneTime = activeSceneTime;
             }
-            const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, store?.manifest?.lastSceneHead?.loc || '', activeSceneTime);
+            const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, store?.manifest?.lastSceneHead?.loc || '', activeSceneTime, {
+                text: focusText || queryText,
+                cast: Array.isArray(store?.manifest?.lastSceneHead?.cast) ? store.manifest.lastSceneHead.cast : []
+            });
             if (!candidates.length && !activeEps.length && !statePromptBlock) {
                 return { staticBlock: '', dynamicBlock: '', block: '', split: false, openHooks: [], continuityState: projectedState, results: [], stats: { matchedTurns: 0, matchedEpisodes: 0, matchedOlderEpisodes: 0, queryIntent: qIntent, bm25CacheHits: 0, bm25CacheMisses: 0, mode: 'empty' } };
             }
@@ -12311,23 +13397,72 @@
             const cMax = Math.max(1, ...cScores);
             const fMax = Math.max(3, ...fScores);
             const lexScoreByIdx = new Float64Array(docEntries.length);
-            const lexRankOrder = docEntries.map((_, i) => {
-                const lex = ((fScores[i] / fMax) * 2.4) + (cScores[i] / cMax);
-                lexScoreByIdx[i] = lex;
-                return { i, lex };
-            }).sort((a, b) => b.lex - a.lex);
-            const lexRankMap = new Map(lexRankOrder.map((x, r) => [x.i, r + 1]));
-            const topLex = Math.max(1, lexRankOrder[0]?.lex || 1);
+            for (let i = 0; i < docEntries.length; i += 1) {
+                lexScoreByIdx[i] = ((fScores[i] / fMax) * 2.4) + (cScores[i] / cMax);
+            }
+            const lexRankMap = sharedRanks(lexScoreByIdx, s => s > 0);
+            const topLex = Math.max(1, ...lexScoreByIdx);
 
-            const semScores = docEntries.map((d) => {
+            const semVectors = new Array(docEntries.length).fill(null);
+            const semScores = docEntries.map((d, i) => {
                 if (!qVec) return 0;
                 const ve = store.vectorsById.get(d.rec.id);
                 if (!isVectorProfileMatch(ve, prof, cfg, qVec.length)) return 0;
                 const rv = decodeCachedVector(store.chatKey, d.rec.id, ve);
+                semVectors[i] = rv || null;
                 return rv ? cosineSimilarity(qVec, rv) : 0;
             });
-            const semOrder = semScores.map((s, i) => ({ i, s })).filter(x => x.s > 0.15).sort((a, b) => b.s - a.s);
-            const semRankMap = new Map(semOrder.map((x, r) => [x.i, r + 1]));
+            const secretBoundaryOf = (rec) => {
+                const tags = rec?.extTags;
+                if (!tags || typeof tags !== 'object') return null;
+                const labels = [];
+                const hiddenFrom = [];
+                const knownBy = [];
+                const pushUniq = (arr, vals) => {
+                    for (const v of (Array.isArray(vals) ? vals : [])) {
+                        const s = String(v || '').trim();
+                        if (s && !arr.includes(s)) arr.push(s);
+                    }
+                };
+                let active = false;
+                for (const tag of Object.values(tags)) {
+                    const raw = tag?.secretBoundary;
+                    const items = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? [raw] : []);
+                    for (const sb of items) {
+                        if (!sb || sb.revealed === true) continue;
+                        active = true;
+                        if (sb.label) pushUniq(labels, [sb.label]);
+                        pushUniq(hiddenFrom, sb.hiddenFrom);
+                        pushUniq(knownBy, sb.knownBy);
+                    }
+                }
+                return active ? { labels, hiddenFrom, knownBy } : null;
+            };
+            const formatSecretBoundaryBadge = (sb) => {
+                if (!sb) return '';
+                if (sb.hiddenFrom.length) return `[비밀경계: ${sb.hiddenFrom.slice(0, 3).join(', ')} 모름]`;
+                if (sb.knownBy.length) return `[비밀경계: ${sb.knownBy.slice(0, 3).join(', ')}만 앎]`;
+                return '[비밀경계: 비공개]';
+            };
+            const secretByRecId = new Map();
+            docEntries.forEach((d) => {
+                const sb = secretBoundaryOf(d.rec);
+                if (sb) secretByRecId.set(d.rec.id, sb);
+            });
+            const contrastEnabled = options?.sceneContrast !== undefined ? options.sceneContrast !== false : (cfg?.memory?.sceneContrast !== false);
+            const semSelection = selectSemanticEntries(semScores, semVectors, qVec, contrastEnabled);
+            if (semSelection.stats.applied && secretByRecId.size) {
+                for (let i = 0; i < docEntries.length; i += 1) {
+                    if (semScores[i] > 0.15 && secretByRecId.has(docEntries[i].rec.id) && !semSelection.eligible.has(i)) {
+                        semSelection.eligible.add(i);
+                        semSelection.stats.rescued += 1;
+                        semSelection.stats.removed = Math.max(0, semSelection.stats.removed - 1);
+                    }
+                }
+            }
+            const semOrder = semScores.map((s, i) => ({ i, s })).filter(x => semSelection.eligible.has(x.i)).sort((a, b) => b.s - a.s);
+            const semRankMap = sharedRanks(semScores, (s, i) => semSelection.eligible.has(i));
+            const fusedTurns = semRankMap.size > 0;
 
             // DA-style usage reinforcement: frequently recalled memories get a small score boost when relevant.
             const usageBoostOf = (rec) => {
@@ -12339,8 +13474,7 @@
             const scoredTurns = docEntries.map((d, i) => {
                 const lex = lexScoreByIdx[i];
                 const semRank = semRankMap.get(i) || 0;
-                const lexRank = lexRankMap.get(i) || docEntries.length;
-                const rrf = semRank ? ((1 / (60 + semRank) + 1 / (60 + lexRank)) * 30.5) : (lex / topLex);
+                const rrf = hybridRecallScore({ semRank, lexRank: lexRankMap.get(i) || 0, lex, topLex, fused: fusedTurns, floorRank: docEntries.length });
                 const age = Math.max(0, active.length - (d.rec.turnIdx || 0));
                 const timeDecay = 1 / Math.sqrt(1 + age / 120);
                 let emoBoost = 0;
@@ -12372,6 +13506,7 @@
 
             // Score older L1 episodes excluded from static [STORY ARCS] (injected into live dynamicBlock)
             let recalledOlderEps = [];
+            const recalledRankById = new Map(); // match rank (0 = best) of each recalled episode
             if (olderEps.length > 0 && (focusText || queryText)) {
                 const epDocEntries = olderEps.map((ep) => {
                     const pkt = ep.packet || {};
@@ -12396,13 +13531,11 @@
                 const epCMax = Math.max(1, ...epCScores);
                 const epFMax = Math.max(3, ...epFScores);
                 const epLexByIdx = new Float64Array(epDocEntries.length);
-                const epLexOrder = epDocEntries.map((_, i) => {
-                    const lex = ((epFScores[i] / epFMax) * 2.4) + (epCScores[i] / epCMax);
-                    epLexByIdx[i] = lex;
-                    return { i, lex };
-                }).sort((a, b) => b.lex - a.lex);
-                const epLexRankMap = new Map(epLexOrder.map((x, r) => [x.i, r + 1]));
-                const epTopLex = Math.max(1, epLexOrder[0]?.lex || 1);
+                for (let i = 0; i < epDocEntries.length; i += 1) {
+                    epLexByIdx[i] = ((epFScores[i] / epFMax) * 2.4) + (epCScores[i] / epCMax);
+                }
+                const epLexRankMap = sharedRanks(epLexByIdx, s => s > 0);
+                const epTopLex = Math.max(1, ...epLexByIdx);
 
                 const epSemScores = epDocEntries.map((d) => {
                     if (!qVec) return 0;
@@ -12411,17 +13544,15 @@
                     const rv = decodeCachedVector(store.chatKey, `ep:${d.ep.id}`, ve);
                     return rv ? cosineSimilarity(qVec, rv) : 0;
                 });
-                const epSemOrder = epSemScores.map((s, i) => ({ i, s })).filter(x => x.s > 0.22).sort((a, b) => b.s - a.s);
-                const epSemRankMap = new Map(epSemOrder.map((x, r) => [x.i, r + 1]));
+                const epSemRankMap = sharedRanks(epSemScores, s => s > 0.22);
+                const fusedEps = epSemRankMap.size > 0;
 
                 const matchedEpCandidates = [];
                 for (let i = 0; i < epDocEntries.length; i += 1) {
                     const lex = epLexByIdx[i];
                     const sem = epSemScores[i];
                     if (lex <= 0 && sem <= 0.22) continue;
-                    const semRank = epSemRankMap.get(i) || 0;
-                    const lexRank = epLexRankMap.get(i) || epDocEntries.length;
-                    const rrf = semRank ? ((1 / (60 + semRank) + 1 / (60 + lexRank)) * 30.5) : (lex / epTopLex);
+                    const rrf = hybridRecallScore({ semRank: epSemRankMap.get(i) || 0, lexRank: epLexRankMap.get(i) || 0, lex, topLex: epTopLex, fused: fusedEps, floorRank: epDocEntries.length });
                     const ep = epDocEntries[i].ep;
                     const ageEps = Math.max(0, activeEps.length - Number(ep.seq || 0));
                     const epDecay = 1 / Math.sqrt(1 + ageEps / 20);
@@ -12436,6 +13567,7 @@
                         if (topEpScore > 0 && matchedEpCandidates[k].score < topEpScore * intentProfile.recalledEpsGate) break;
                         gated.push(matchedEpCandidates[k]);
                     }
+                    gated.forEach((x, rank) => recalledRankById.set(x.ep.id, rank));
                     recalledOlderEps = gated.map(x => x.ep).sort((a, b) => {
                         const ta = epChronoMs(a);
                         const tb = epChronoMs(b);
@@ -12463,10 +13595,37 @@
                 ].join('\n'));
             }
 
-            // Dynamic sections
-            const dParts = [];
+            // Dynamic sections. Each keeps its entries apart, so a recall over its budget drops whole
+            // entries (later sections first, a section's weakest entry first) instead of cutting the
+            // text mid-line. An entry's drop value orders that: the higher, the earlier it goes.
+            const dSections = [];
+            const pushDynamicSection = (head, entries = [], opts = {}) => {
+                const list = (Array.isArray(entries) ? entries : []).map((e, i) => (
+                    e && typeof e === 'object'
+                        ? { text: String(e.text ?? ''), group: String(e.group || ''), drop: Number.isFinite(e.drop) ? e.drop : i, keep: Boolean(e.keep) }
+                        : { text: String(e ?? ''), group: '', drop: i, keep: false }
+                ));
+                dSections.push({ head: String(head || ''), entries: list, initial: list.length, keepAll: Boolean(opts.keepAll) });
+            };
+            const renderDynamicSection = (sec) => {
+                const lines = [sec.head];
+                let group = '';
+                for (const e of sec.entries) {
+                    if (e.group && e.group !== group) {
+                        lines.push(e.group);
+                        group = e.group;
+                    }
+                    lines.push(e.text);
+                }
+                return lines.join('\n');
+            };
+            const renderDynamicBlock = () => dSections
+                .filter(sec => sec.entries.length > 0 || sec.initial === 0)
+                .map(renderDynamicSection)
+                .join('\n\n');
             if (statePromptBlock) {
-                dParts.push(statePromptBlock);
+                const stateLines = statePromptBlock.split('\n');
+                pushDynamicSection(stateLines[0], stateLines.slice(1));
             }
             const head = store.manifest.lastSceneHead;
             if (head && (head.s || head.loc)) {
@@ -12475,7 +13634,7 @@
                 const headBody = headLag >= 1
                     ? `(lagging ${headLag}t — follow latest visible turn for current positions/actions)`
                     : (head.s || '');
-                dParts.push(`[ACTIVE SCENE]\n[T${head.turnIdx}${headTime ? ` · ${headTime}` : ''}${head.loc ? ` @ ${head.loc}` : ''}] ${headBody}`.trim());
+                pushDynamicSection('[ACTIVE SCENE]', [`[T${head.turnIdx}${headTime ? ` · ${headTime}` : ''}${head.loc ? ` @ ${head.loc}` : ''}] ${headBody}`.trim()], { keepAll: true });
             }
             // Time awareness: dynamic only (changes every turn), so the cached static prefix is untouched.
             const nowTimeText = String(activeSceneTime || store.manifest?.storyClock?.display || '').trim();
@@ -12486,7 +13645,11 @@
                     .filter(x => x.ago)
                     .slice(-8)
                     .map(x => `- EP${x.ep.seq} (${String(x.ep.timeRange).replace(/\s*~.*$/, '').trim()}): ${x.ago}`);
-                dParts.push(['[TIME AWARENESS]', `Now (story time): ${nowTimeText}`, ...agoLines].join('\n'));
+                pushDynamicSection('[TIME AWARENESS]', [
+                    { text: `Now (story time): ${nowTimeText}`, keep: true },
+                    // the oldest episode's line goes first
+                    ...agoLines.map((text, i) => ({ text, drop: agoLines.length - i }))
+                ]);
             }
             const activeCast = Array.isArray(head?.cast)
                 ? [...new Set(head.cast
@@ -12496,7 +13659,7 @@
                     .filter(Boolean))].slice(0, 10)
                 : [];
             if (activeCast.length) {
-                dParts.push(`[ACTIVE CAST]\n${activeCast.join(', ')}\n[CHARACTER ISOLATION] Keep memories, speech habits, and history strictly bound to each named character above; do not transfer them to new or unnamed NPCs.`);
+                pushDynamicSection('[ACTIVE CAST]', [`${activeCast.join(', ')}\n[CHARACTER ISOLATION] Keep memories, speech habits, and history strictly bound to each named character above; do not transfer them to new or unnamed NPCs.`], { keepAll: true });
             }
 
             const topTurns = scoredTurns.slice(0, 12);
@@ -12551,6 +13714,7 @@
                             const itemTurn = Number(stItem.rec.turnIdx || 0);
                             if (activeSceneTime && isPastDeadlineText(`${rk || ''} ${rt || ''}`, activeSceneTime, { includeScheduledTimes: true })) continue;
                             if (lifecycle.resolvedSet && isHookResolved(nk, nt, lifecycle.resolvedSet)) continue;
+                            if (lifecycle.isClosedHook?.(stItem.rec.id, rk, rt, itemTurn)) continue;
                             const latestMatch = nk && lifecycle.latestHookByKey?.get(nk);
                             if (latestMatch && Number(latestMatch.turnIdx || 0) > itemTurn) continue;
                             if (isScheduledPSuperseded(`${rk} ${rt}`, itemTurn, lifecycle.scheduledPMap)) continue;
@@ -12582,15 +13746,20 @@
                             if (matchesAnyHookNorm(axisNorm, seenAxisNorms, 0.68)) continue;
                             if (axisNorm) seenAxisNorms.push(axisNorm);
                         }
-                        items.push(`- [T${stItem.rec.turnIdx}] ${formattedItem}`);
+                        const sb = secretByRecId.get(stItem.rec.id);
+                        const secBadge = sb ? ` ${formatSecretBoundaryBadge(sb)}` : '';
+                        items.push(`- [T${stItem.rec.turnIdx}] ${formattedItem}${secBadge}`);
                         if (items.length >= axLimit) break;
                     }
                     if (items.length >= axLimit) break;
                 }
-                if (items.length) axisLines.push(`[${ax}]\n${items.join('\n')}`);
+                // Over budget the axes shrink evenly: every axis loses its weakest item before any
+                // axis loses its second weakest.
+                const axIdx = AXES.indexOf(ax);
+                items.forEach((text, i) => axisLines.push({ text, group: `[${ax}]`, drop: i * AXES.length + (AXES.length - axIdx) }));
             }
             if (axisLines.length) {
-                dParts.push(`[AXIS SUMMARY]\n${axisLines.join('\n')}`);
+                pushDynamicSection('[AXIS SUMMARY]', axisLines);
             }
             const dedupeNearOpenHooks = (list = []) => {
                 const kept = [];
@@ -12638,12 +13807,17 @@
                 return true;
             }));
             if (dedupOpenHooks.length) {
-                dParts.push(`[OPEN HOOKS]\n${dedupOpenHooks.map(h => `- [T${h.turnIdx}] ${h._body || formatOpenHookBody(h)}`).join('\n')}`);
+                // oldest hook first to go
+                pushDynamicSection('[OPEN HOOKS]', dedupOpenHooks.map((h, i) => ({
+                    text: `- [T${h.turnIdx}] ${h._body || formatOpenHookBody(h)}`,
+                    drop: dedupOpenHooks.length - i
+                })));
             }
             if (recalledOlderEps.length) {
-                dParts.push([
-                    '[RECALLED ARCS]',
-                    ...recalledOlderEps.map((ep) => {
+                // shown in story order, dropped weakest match first
+                pushDynamicSection('[RECALLED ARCS]', recalledOlderEps.map((ep, i) => ({
+                    drop: recalledRankById.has(ep.id) ? recalledRankById.get(ep.id) : i,
+                    text: (() => {
                         const epAgo = agoOf(ep.timeRange);
                         let line = `- [EP${ep.seq}${ep.timeRange ? ` · ${ep.timeRange}` : ''}${epAgo ? ` · ${epAgo}` : ''}] ${ep.packet?.s || ''}`;
                         if (intentProfile.includeEpHighlights) {
@@ -12657,8 +13831,8 @@
                             }
                         }
                         return line;
-                    })
-                ].join('\n'));
+                    })()
+                })));
             }
             const headSummaryNorm = normalizeIdToken(head?.s || '');
             const flashbackCands = topTurns
@@ -12680,33 +13854,63 @@
                 }
             }
             if (flashbackTurns.length) {
-                dParts.push([
-                    '[PAST EPISODES]',
-                    ...flashbackTurns.map(({ rec }) => {
-                        const cleanU = truncateAtSentenceBoundary(stripResidualMediaStatusTags(stripProviderTraces(rec.cleanU || '')), intentProfile.uCap);
-                        const cleanA = truncateAtSentenceBoundary(stripResidualMediaStatusTags(stripProviderTraces(rec.cleanA || '')), intentProfile.aCap);
-                        const excerpt = `U: ${cleanU}\nA: ${cleanA}`.trim();
-                        const recAgo = agoOf(rec.computedTime?.display || rec.packet?.time || '');
-                        return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}${recAgo ? ` · ${recAgo}` : ''}]\n${excerpt}`;
-                    })
-                ].join('\n'));
+                // in rank order: the lowest-ranked excerpt goes first
+                pushDynamicSection('[PAST EPISODES]', flashbackTurns.map(({ rec }) => {
+                    const cleanU = truncateAtSentenceBoundary(stripResidualMediaStatusTags(stripProviderTraces(rec.cleanU || '')), intentProfile.uCap);
+                    const cleanA = truncateAtSentenceBoundary(stripResidualMediaStatusTags(stripProviderTraces(rec.cleanA || '')), intentProfile.aCap);
+                    const excerpt = `U: ${cleanU}\nA: ${cleanA}`.trim();
+                    const recAgo = agoOf(rec.computedTime?.display || rec.packet?.time || '');
+                    const sb = secretByRecId.get(rec.id);
+                    const secBadge = sb ? ` ${formatSecretBoundaryBadge(sb)}` : '';
+                    return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}${recAgo ? ` · ${recAgo}` : ''}]${secBadge}\n${excerpt}`;
+                }));
             }
 
             let staticBlock = sParts.length ? sParts.join('\n\n') : '';
-            let dynamicBlock = dParts.length ? dParts.join('\n\n') : '';
+            let dynamicBlock = renderDynamicBlock();
+            let budgetDroppedEntries = 0;
             if (staticBlock.length + dynamicBlock.length > totalBudget && dynamicBlock.length > 0) {
                 const maxDyn = Math.max(400, totalBudget - Math.min(staticBlock.length, Math.floor(totalBudget * 0.45)));
-                if (dynamicBlock.length > maxDyn) dynamicBlock = `${dynamicBlock.slice(0, maxDyn)}\n...[trimmed]`;
+                if (dynamicBlock.length > maxDyn) {
+                    // Whole entries go, the latest section's weakest first, so what the budget
+                    // keeps is never cut mid-sentence (the earlier char slice cut the last
+                    // [PAST EPISODES] excerpt wherever the budget ran out).
+                    const queue = [];
+                    dSections.forEach((sec, si) => {
+                        if (sec.keepAll) return;
+                        for (const e of sec.entries) {
+                            if (!e.keep) queue.push({ sec, e, si });
+                        }
+                    });
+                    queue.sort((a, b) => (b.si - a.si) || (b.e.drop - a.e.drop));
+                    for (const q of queue) {
+                        if (dynamicBlock.length <= maxDyn) break;
+                        const at = q.sec.entries.indexOf(q.e);
+                        if (at < 0) continue;
+                        q.sec.entries.splice(at, 1);
+                        budgetDroppedEntries += 1;
+                        dynamicBlock = renderDynamicBlock();
+                    }
+                    if (dynamicBlock.length > maxDyn) {
+                        // Only protected lines are left and still over: keep whole lines.
+                        const cut = dynamicBlock.lastIndexOf('\n', maxDyn);
+                        dynamicBlock = cut > 0
+                            ? `${dynamicBlock.slice(0, cut).trimEnd()}\n...[trimmed]`
+                            : `${truncateAtSentenceBoundary(dynamicBlock, maxDyn)}\n...[trimmed]`;
+                    }
+                }
             }
             const topIds = new Set(topTurns.map(t => t.rec.id));
             // DA-style: reinforce recalled memories (usedCount + lastUsedAt) so frequently useful ones score higher next time.
-            const now = Date.now();
-            for (const t of topTurns) {
-                const r = t.rec;
-                if (!r.usage) r.usage = { usedCount: 0, lastUsedAt: 0 };
-                r.usage.usedCount = (Number(r.usage.usedCount) || 0) + 1;
-                r.usage.lastUsedAt = now;
-                markRecordDirty(store, r.id, false);
+            if (options?.readOnly !== true) {
+                const now = Date.now();
+                for (const t of topTurns) {
+                    const r = t.rec;
+                    if (!r.usage) r.usage = { usedCount: 0, lastUsedAt: 0 };
+                    r.usage.usedCount = (Number(r.usage.usedCount) || 0) + 1;
+                    r.usage.lastUsedAt = now;
+                    markRecordDirty(store, r.id, false);
+                }
             }
             const scoresById = Object.fromEntries(
                 scoredTurns.slice(0, 24).map(t => [t.rec.id, { score: Number(t.score || 0), selected: topIds.has(t.rec.id) }])
@@ -12758,6 +13962,8 @@
                     latestTurn: latestTurnNum,
                     reviewedThroughTurn: Number(projectedState?.reviewedThroughTurn || 0),
                     turnLag: Math.max(0, latestTurnNum - Number(projectedState?.reviewedThroughTurn || 0)),
+                    budgetDroppedEntries,
+                    sceneContrast: semSelection.stats,
                     scoresById
                 }
             };
@@ -13662,7 +14868,7 @@
                         const idx = active.indexOf(rec);
                         const prevRec = idx > 0 ? active[idx - 1] : null;
                         try {
-                            await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg);
+                            await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, options?.signal ? { signal: options.signal } : {});
                             if (hasValidPacket(rec.packet) && rec.packet.source !== 'hypav3_import') {
                                 delete rec.hypaPacketPending;
                                 markRecordDirty(store, rec.id, false);
@@ -13670,6 +14876,10 @@
                                 failStreak = 0;
                             }
                         } catch (err) {
+                            if (isCancelError(err) || isCancelled()) {
+                                cancelled = true;
+                                break;
+                            }
                             failed += 1;
                             failStreak += 1;
                             lastError = String(err?.message || err || 'hypa_analyze_failed');
@@ -13723,7 +14933,7 @@
                             .filter(ep => ep.importedFrom === 'hypav3' && Number(ep.endTurnIdx || 0) < Number(groups[gi][0].turnIdx || 0))
                             .sort((a, b) => Number(a.startTurnIdx || 0) - Number(b.startTurnIdx || 0));
                         try {
-                            const ep = await generateEpisodeForTurns(store, groups[gi], prevEps, cfg, scope.label);
+                            const ep = await generateEpisodeForTurns(store, groups[gi], prevEps, cfg, scope.label, options?.signal ? { signal: options.signal } : {});
                             if (ep) {
                                 ep.origin = 'inherited';
                                 ep.importedFrom = 'hypav3';
@@ -13731,6 +14941,10 @@
                                 episodes += 1;
                             }
                         } catch (err) {
+                            if (isCancelError(err) || isCancelled()) {
+                                cancelled = true;
+                                break;
+                            }
                             lastError = String(err?.message || err || 'hypa_episode_failed');
                         }
                     }
@@ -13808,30 +15022,81 @@
             await syncLiveChat(store, scope.chat, scope.label, { scope, char: scope.char });
             const active = getActiveRecords(store).filter(r => r.origin === 'live' && !r.muted && !r.locked);
             const recentCount = Number(options?.recentCount || 0);
-            const targets = recentCount > 0 ? active.slice(-recentCount) : active;
+            const targetIdSet = Array.isArray(options?.targetIds) && options.targetIds.length ? new Set(options.targetIds.map(String)) : null;
+            const targets = targetIdSet
+                ? active.filter(r => targetIdSet.has(r.id))
+                : (recentCount > 0 ? active.slice(-recentCount) : active);
             const cfg = options?.cfg || CORE_CONFIG;
+            const job = WorkMonitor.start({
+                source: 'core',
+                sourceId: 'core.memory.reanalyze',
+                sourceName: '장기기억',
+                icon: '❖',
+                label: '기억 일괄 재분석 중',
+                detail: targets.length ? `0/${targets.length}` : '',
+                progress: targets.length ? 0 : null,
+                onResume: () => reanalyzeBatch({ ...options, targetIds: targets.map(r => r.id) }),
+                onRetry: () => reanalyzeBatch({ ...options, targetIds: targets.map(r => r.id) })
+            });
             let updated = 0;
-            for (const rec of targets) {
-                const idx = active.indexOf(rec);
-                const prevRec = idx > 0 ? active[idx - 1] : null;
-                const prevPacketMode = rec.packetSourceMode || '';
-                try {
-                    await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework' });
-                    if (hasValidPacket(rec.packet)) {
-                        updated += 1;
-                        if (prevPacketMode !== 'yumi' && rec.packetSourceMode === 'yumi') {
-                            invalidateTurnForUpgrade(store, rec.id);
+            let userCancelled = false;
+            let lastErr = '';
+            try {
+                for (let ti = 0; ti < targets.length; ti += 1) {
+                    const rec = targets[ti];
+                    if (job.isCancelled()) { userCancelled = true; break; }
+                    const remainingIds = targets.slice(ti).map(r => r.id);
+                    job.setHandlers({
+                        onResume: () => reanalyzeBatch({ ...options, targetIds: remainingIds }),
+                        onRetry: () => reanalyzeBatch({ ...options, targetIds: remainingIds })
+                    });
+                    job.update({
+                        label: '기억 일괄 재분석 중',
+                        detail: `T${Number(rec.turnIdx || 0)} (${ti + 1}/${targets.length})`,
+                        progress: ti / Math.max(1, targets.length)
+                    });
+                    const idx = active.indexOf(rec);
+                    const prevRec = idx > 0 ? active[idx - 1] : null;
+                    const prevPacketMode = rec.packetSourceMode || '';
+                    try {
+                        await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework', signal: job.signal });
+                        if (hasValidPacket(rec.packet)) {
+                            updated += 1;
+                            if (prevPacketMode !== 'yumi' && rec.packetSourceMode === 'yumi') {
+                                invalidateTurnForUpgrade(store, rec.id);
+                            }
                         }
+                    } catch (err) {
+                        if (job.isCancelled() || isCancelError(err)) {
+                            userCancelled = true;
+                        } else {
+                            lastErr = String(err?.message || err || 'reanalyze_failed');
+                        }
+                        break;
                     }
-                } catch (_) {
-                    break;
                 }
+                if (updated > 0) {
+                    try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(store.chatKey); } catch (_) {}
+                }
+                await saveChatStore(store, scope.label);
+                if (userCancelled || job.isCancelled()) {
+                    job.cancel('사용자가 작업을 취소했습니다');
+                    return { ok: false, cancelled: true, reason: 'cancelled', updated, total: targets.length };
+                }
+                if (lastErr) {
+                    job.fail(lastErr);
+                    return { ok: false, error: lastErr, updated, total: targets.length };
+                }
+                job.done(`재분석 ${updated}/${targets.length}건 완료`);
+                return { ok: true, updated, total: targets.length };
+            } catch (err) {
+                if (job.isCancelled() || isCancelError(err)) {
+                    job.cancel('사용자가 작업을 취소했습니다');
+                    return { ok: false, cancelled: true, reason: 'cancelled', updated, total: targets.length };
+                }
+                job.fail(String(err?.message || err || 'reanalyze_failed'));
+                throw err;
             }
-            if (updated > 0) {
-                try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(store.chatKey); } catch (_) {}
-            }
-            await saveChatStore(store, scope.label);
-            return { ok: true, updated, total: targets.length };
         };
 
         const resummarizePendingEpisodes = async (options = {}) => {
@@ -13842,16 +15107,54 @@
             const cfg = options?.cfg || CORE_CONFIG;
             const interval = Math.max(2, Number(options?.episodeIntervalTurns || cfg?.memory?.episodeIntervalTurns || 16));
             const excl = Math.max(0, Number(options?.excludeRecentTurns ?? cfg?.memory?.episodeExcludeRecent ?? 4));
+            const job = WorkMonitor.start({
+                source: 'core',
+                sourceId: 'core.memory.episode',
+                sourceName: '장기기억',
+                icon: '❖',
+                label: '에피소드 통합 중',
+                detail: `${interval}턴 단위`,
+                onResume: () => resummarizePendingEpisodes(options),
+                onRetry: () => resummarizePendingEpisodes(options)
+            });
             let created = 0;
-            while (true) {
-                const covered = new Set(getActiveEpisodes(store).flatMap(e => e.turnIds || []));
-                const eligible = active.slice(0, Math.max(0, active.length - excl)).filter(r => !covered.has(r.id) && hasValidPacket(r.packet));
-                if (eligible.length < interval) break;
-                const ep = await generateEpisodeForTurns(store, eligible.slice(0, interval), getActiveEpisodes(store), cfg, scope.label, { task: 'memoryRework' }).catch(() => null);
-                if (!ep) break;
-                created += 1;
+            let userCancelled = false;
+            let lastErr = '';
+            try {
+                while (true) {
+                    if (job.isCancelled()) { userCancelled = true; break; }
+                    const covered = new Set(getActiveEpisodes(store).flatMap(e => e.turnIds || []));
+                    const eligible = active.slice(0, Math.max(0, active.length - excl)).filter(r => !covered.has(r.id) && hasValidPacket(r.packet));
+                    if (eligible.length < interval) break;
+                    try {
+                        const ep = await generateEpisodeForTurns(store, eligible.slice(0, interval), getActiveEpisodes(store), cfg, scope.label, { task: 'memoryRework', signal: job.signal });
+                        if (!ep) break;
+                        created += 1;
+                        job.update({ detail: `${created}개 생성됨` });
+                    } catch (err) {
+                        if (job.isCancelled() || isCancelError(err)) userCancelled = true;
+                        else lastErr = String(err?.message || err || 'episode_failed');
+                        break;
+                    }
+                }
+                if (userCancelled || job.isCancelled()) {
+                    job.cancel('사용자가 작업을 취소했습니다');
+                    return { ok: false, cancelled: true, reason: 'cancelled', created };
+                }
+                if (lastErr) {
+                    job.fail(lastErr);
+                    return { ok: false, error: lastErr, created };
+                }
+                job.done(created ? `에피소드 ${created}개 생성` : '묶을 에피소드 없음', created ? {} : { silent: true });
+                return { ok: true, created };
+            } catch (err) {
+                if (job.isCancelled() || isCancelError(err)) {
+                    job.cancel('사용자가 작업을 취소했습니다');
+                    return { ok: false, cancelled: true, reason: 'cancelled', created };
+                }
+                job.fail(String(err?.message || err || 'episode_failed'));
+                throw err;
             }
-            return { ok: true, created };
         };
 
         const clearEmbeddingCache = async (options = {}) => {
@@ -13988,8 +15291,11 @@
             computeEpisodeTimeRange,
             buildEntityAliasIndex,
             buildMemoryLifecycle,
+            bindResolvedHookIds,
+            parseHookIdToken,
             loadChatStore,
             saveChatStore,
+            setRecordExtTag,
             inheritBranchMemory,
             migrateLegacyLoreMemoriesOnce,
             pruneDormantInStore,
@@ -13997,11 +15303,18 @@
             getActiveEpisodes,
             liveTurnBaseOf,
             syncLiveChat,
+            packetSpecLines,
+            buildL0KnownStateLines,
+            buildLlmPacketMessages,
             analyzeTurnWithLlm,
             generateEpisodeForTurns,
             embedRecords,
             embedEpisodes,
             classifyRecallQueryIntent,
+            sharedRanks,
+            hybridRecallScore,
+            sceneContrastScores,
+            selectSemanticEntries,
             getBm25CacheStats,
             buildRecallContext,
             getEvidenceBundle,
@@ -14083,7 +15396,9 @@
             projectLiveStateForResponse,
             addStateCorrection,
             stateSemanticEqual,
+            CHAR_FIELD_SYNONYM_BUCKET,
             formatContinuityStateForPrompt,
+            orderStateCharactersForFocus,
             resolveStoreForOptions,
             // Trust engine (lightweight tier model): auto-classified epistemic tiers, gone-state
             // detection, prompt labels, and per-field user locks over the continuity state.
@@ -14094,27 +15409,49 @@
                 tierOf,
                 autoTier,
                 classifyTrustChange,
-                lockField: async (options = {}, name, field, on = true) => {
-                    const { store, rawScopeId } = await resolveStoreForOptions(options);
-                    const projected = store.continuityState && store.continuityState.schema === CONTINUITY_STATE_SCHEMA
-                        ? store.continuityState
-                        : projectLiveStateForResponse(store, { scopeId: rawScopeId });
-                    const row = [...(projected?.characters || []), ...(projected?.world || []), ...(projected?.relationships || [])]
-                        .find(x => canonicalEntitySlug(x?.name || '') === canonicalEntitySlug(name));
-                    if (!row) return null;
-                    if (!row.fieldLocks || typeof row.fieldLocks !== 'object') row.fieldLocks = {};
-                    if (on) row.fieldLocks[field] = true;
-                    else delete row.fieldLocks[field];
-                    store.stateDirty = true;
-                    await saveChatStore(store, `trust lock ${name}.${field}`);
-                    return { locked: Boolean(row.fieldLocks[field]) };
-                },
                 setFieldLock: (row, field, on = true) => {
                     if (!row) return false;
                     if (!row.fieldLocks || typeof row.fieldLocks !== 'object') row.fieldLocks = {};
-                    if (on) row.fieldLocks[field] = true;
-                    else delete row.fieldLocks[field];
+                    if (!row.fieldEvidence || typeof row.fieldEvidence !== 'object') row.fieldEvidence = {};
+                    const prevEv = row.fieldEvidence[field];
+                    if (on) {
+                        row.fieldLocks[field] = true;
+                        if (prevEv && typeof prevEv === 'object') {
+                            if (prevEv.tier !== 'locked' && !prevEv._preLockTier) prevEv._preLockTier = prevEv.tier || 'observed';
+                            prevEv.tier = 'locked';
+                            prevEv._explicitLock = true;
+                        } else if (row.state && Object.prototype.hasOwnProperty.call(row.state, field)) {
+                            row.fieldEvidence[field] = { source: 'user_lock', tier: 'locked', _explicitLock: true, _preLockTier: autoTier('llm', row.state[field]) };
+                        }
+                    } else {
+                        delete row.fieldLocks[field];
+                        if (prevEv && typeof prevEv === 'object') {
+                            if (prevEv.tier === 'locked') {
+                                prevEv.tier = prevEv._preLockTier || autoTier(prevEv.source, row.state?.[field]);
+                            }
+                            delete prevEv._preLockTier;
+                            delete prevEv._explicitLock;
+                            delete prevEv.disputed;
+                            delete prevEv.hold;
+                        }
+                    }
                     return Boolean(row.fieldLocks[field]);
+                },
+                lockField: async (options = {}, name, field, on = true) => {
+                    const { store, rawScopeId } = await resolveStoreForOptions(options);
+                    const projected = (store.continuityState && store.continuityState.schema === CONTINUITY_STATE_SCHEMA)
+                        ? store.continuityState
+                        : reduceContinuityState(store, { scopeId: rawScopeId });
+                    const targetSlug = canonicalEntitySlug(name);
+                    const row = [...(projected?.characters || []), ...(projected?.world || []), ...(projected?.relationships || [])]
+                        .find(x => (targetSlug && canonicalEntitySlug(x?.name || '') === targetSlug)
+                            || x?.id === name
+                            || (x?.subjectName && x?.targetName && targetSlug && canonicalEntitySlug(`${x.subjectName}->${x.targetName}`) === targetSlug));
+                    if (!row) return null;
+                    const locked = LibraDbMemoryEngine.trust.setFieldLock(row, field, on);
+                    store.stateDirty = true;
+                    await saveChatStore(store, `trust lock ${name}.${field}`);
+                    return { locked };
                 }
             }),
             selfCheck,
@@ -14216,9 +15553,12 @@
                 const srcStore = await LibraDbMemoryEngine.loadChatStore(src.chatKey).catch(() => null);
                 sourceScopeId = String(srcStore?.manifest?.rawScopeId || srcStore?.rawScopeId || src.chatKey);
             }
+            const nextScopeId = String(scope?.rawScopeId || store.rawScopeId || store.chatKey);
+            PromptCacheGuard.resetMessageReviveGuard?.(store.chatKey);
+            TurnDirectiveCompiler.resetHistory?.(nextScopeId);
             await ExtensionKernel.broadcastLifecycle('chat-branched', {
                 sourceScopeId,
-                scopeId: String(scope?.rawScopeId || store.rawScopeId || store.chatKey),
+                scopeId: nextScopeId,
                 sourceChatKey: src.chatKey,
                 chatKey: store.chatKey
             }).catch(() => 0);
@@ -14228,6 +15568,8 @@
         const notifyTurnRevertedIfNeeded = async (store, scope, syncResult = null) => {
             if (!syncResult?.reverted || !store) return false;
             const scopeId = String(scope?.rawScopeId || store.rawScopeId || store.chatKey || 'global');
+            PromptCacheGuard.resetMessageReviveGuard?.(store.chatKey);
+            TurnDirectiveCompiler.resetHistory?.(scopeId);
             await ExtensionKernel.broadcastLifecycle('turn-reverted', {
                 scopeId,
                 chatKey: store.chatKey,
@@ -14268,14 +15610,24 @@
                         return { ok: true, skipped: true, reason: 'yumi_metadata_pending', chatKey };
                     }
                 }
+                let userCancelled = false;
+                let failedMeta = null;
                 const workJob = WorkMonitor.start({
                     source: 'core',
                     sourceId: 'core.memory',
                     sourceName: '장기기억',
                     icon: '❖',
                     label: '기억 동기화 확인 중',
-                    detail: scope?.label || ''
+                    detail: scope?.label || '',
+                    reason: String(options?.reason || 'sync'),
+                    onCancel: () => {
+                        userCancelled = true;
+                        pending.delete(chatKey);
+                    },
+                    onResume: () => run({ ...options, reason: 'dashboard-resume', forceAll: options?.forceAll !== false }),
+                    onRetry: () => run({ ...options, reason: 'dashboard-retry', forceAll: options?.forceAll !== false })
                 });
+                const isJobCancelled = () => cancelled || userCancelled || workJob.isCancelled();
                 let workClosed = false;
                 let didRealWork = false;
                 let syncErr = '';
@@ -14294,7 +15646,7 @@
                     let summarizedL0 = 0;
                     let reanalyzedYumi = 0;
                     let reanalyzedSource = 0;
-                    if (mem.autoSummarize && isLlmReady()) {
+                    if (mem.autoSummarize && isLlmReady() && !isJobCancelled()) {
                         const missing = activeLive.filter(r => !LibraDbMemoryEngine.hasValidPacket(r.packet));
                         const staleYumi = mem.yumiCompatMode === true
                             ? activeLive.filter(r => LibraDbMemoryEngine.hasValidPacket(r.packet) && !r.locked && r.yumiReanalyzePending === true)
@@ -14326,11 +15678,14 @@
                         }
                         for (let ti = 0; ti < targets.length; ti += 1) {
                             const { rec, isYumiUpgrade, isSourceEdit } = targets[ti];
-                            if (cancelled) break;
+                            if (isJobCancelled()) break;
+                            const curLabel = isSourceEdit ? '출처 변경 재분석 중' : isYumiUpgrade ? '유미 원문 재분석 중' : '장기기억 요약 중';
+                            const curDetail = `T${Number(rec.turnIdx || 0)} (${ti + 1}/${targets.length})`;
+                            const curProgress = ti / Math.max(1, targets.length);
                             workJob.update({
-                                label: isSourceEdit ? '출처 변경 재분석 중' : isYumiUpgrade ? '유미 원문 재분석 중' : '장기기억 요약 중',
-                                detail: `T${Number(rec.turnIdx || 0)} (${ti + 1}/${targets.length})`,
-                                progress: ti / Math.max(1, targets.length)
+                                label: curLabel,
+                                detail: curDetail,
+                                progress: curProgress
                             });
                             const idx = activeLive.indexOf(rec);
                             const prevRec = idx > 0 ? activeLive[idx - 1] : null;
@@ -14341,7 +15696,10 @@
                                     rec,
                                     prevRec,
                                     cfg,
-                                    (isYumiUpgrade || isSourceEdit) ? { task: 'memoryRework' } : {}
+                                    {
+                                        ...((isYumiUpgrade || isSourceEdit) ? { task: 'memoryRework' } : {}),
+                                        signal: workJob.signal
+                                    }
                                 );
                                 if (LibraDbMemoryEngine.hasValidPacket(rec.packet)) {
                                     if (isYumiUpgrade) {
@@ -14358,9 +15716,14 @@
                                 bo.pausedUntil = 0;
                                 bo.lastError = '';
                             } catch (err) {
+                                if (isJobCancelled() || isCancelError(err)) {
+                                    userCancelled = true;
+                                    break;
+                                }
                                 bo.failStreak += 1;
                                 bo.lastError = String(err?.message || err || 'l0_failed');
                                 syncErr = bo.lastError;
+                                failedMeta = { label: curLabel, detail: curDetail, progress: curProgress };
                                 if (bo.failStreak >= 2) bo.pausedUntil = Date.now() + 180000;
                                 backoff.set(chatKey, bo);
                                 ActivityLog.fail(`기억 요약 실패: ${bo.lastError}`);
@@ -14374,7 +15737,7 @@
 
                     // L1: episode consolidation
                     let consolidatedEps = 0;
-                    if (mem.resumEnabled !== false && mem.autoSummarize && isLlmReady() && !cancelled && (bo.pausedUntil || 0) <= Date.now()) {
+                    if (mem.resumEnabled !== false && mem.autoSummarize && isLlmReady() && !isJobCancelled() && !syncErr && (bo.pausedUntil || 0) <= Date.now()) {
                         const intervalTurns = Math.max(2, Number(options?.episodeIntervalTurns || mem.episodeIntervalTurns || 16));
                         const exclRecent = Math.max(0, Number(options?.excludeRecentTurns ?? mem.episodeExcludeRecent ?? 4));
                         const covered = new Set(LibraDbMemoryEngine.getActiveEpisodes(store).flatMap(e => e.turnIds || []));
@@ -14382,18 +15745,27 @@
                             .filter(r => !covered.has(r.id) && LibraDbMemoryEngine.hasValidPacket(r.packet));
                         if (eligible.length >= intervalTurns) {
                             didRealWork = true;
-                            workJob.update({ label: '에피소드 묶는 중', detail: `${intervalTurns}턴 통합`, progress: null });
+                            const epDetail = `${intervalTurns}턴 통합`;
+                            workJob.update({ label: '에피소드 묶는 중', detail: epDetail, progress: null });
                             try {
-                                const ep = await LibraDbMemoryEngine.generateEpisodeForTurns(store, eligible.slice(0, intervalTurns), LibraDbMemoryEngine.getActiveEpisodes(store), cfg, scope.label);
+                                const ep = await LibraDbMemoryEngine.generateEpisodeForTurns(store, eligible.slice(0, intervalTurns), LibraDbMemoryEngine.getActiveEpisodes(store), cfg, scope.label, { signal: workJob.signal });
                                 if (ep) consolidatedEps += 1;
-                            } catch (_) {}
+                            } catch (err) {
+                                if (isJobCancelled() || isCancelError(err)) {
+                                    userCancelled = true;
+                                } else {
+                                    syncErr = String(err?.message || err || 'episode_failed');
+                                    failedMeta = { label: '에피소드 묶는 중', detail: epDetail, progress: null };
+                                    ActivityLog.fail(`에피소드 통합 실패: ${syncErr}`);
+                                }
+                            }
                         }
                     }
 
                     // Vectors backfill
                     let embeddedCount = 0;
                     const prof = LibraDbMemoryEngine.embeddingProfileKey(cfg);
-                    if (mem.autoEmbed && prof && !cancelled) {
+                    if (mem.autoEmbed && prof && !isJobCancelled() && !syncErr) {
                         const missVecs = LibraDbMemoryEngine.getActiveRecords(store)
                             .filter(r => !LibraDbMemoryEngine.isVectorProfileMatch(store.vectorsById.get(r.id), prof, cfg))
                             .slice(-16);
@@ -14403,12 +15775,33 @@
                             .slice(-8);
                         if (missVecs.length || missEpVecs.length) {
                             didRealWork = true;
-                            workJob.update({ label: '임베딩 벡터 생성 중', detail: `${missVecs.length + missEpVecs.length}건`, progress: null });
+                            const vecDetail = `${missVecs.length + missEpVecs.length}건`;
+                            workJob.update({ label: '임베딩 벡터 생성 중', detail: vecDetail, progress: null });
                             if (missVecs.length) {
-                                try { embeddedCount += await LibraDbMemoryEngine.embedRecords(store, missVecs, cfg); } catch (_) {}
+                                try {
+                                    embeddedCount += await LibraDbMemoryEngine.embedRecords(store, missVecs, cfg, { signal: workJob.signal });
+                                } catch (err) {
+                                    if (isJobCancelled() || isCancelError(err)) {
+                                        userCancelled = true;
+                                    } else {
+                                        syncErr = String(err?.message || err || 'embed_failed');
+                                        failedMeta = { label: '임베딩 벡터 생성 중', detail: vecDetail, progress: null };
+                                        ActivityLog.fail(`임베딩 벡터 실패: ${syncErr}`);
+                                    }
+                                }
                             }
-                            if (missEpVecs.length && !cancelled) {
-                                try { embeddedCount += await LibraDbMemoryEngine.embedEpisodes(store, missEpVecs, cfg); } catch (_) {}
+                            if (missEpVecs.length && !isJobCancelled() && !syncErr) {
+                                try {
+                                    embeddedCount += await LibraDbMemoryEngine.embedEpisodes(store, missEpVecs, cfg, { signal: workJob.signal });
+                                } catch (err) {
+                                    if (isJobCancelled() || isCancelError(err)) {
+                                        userCancelled = true;
+                                    } else {
+                                        syncErr = String(err?.message || err || 'embed_failed');
+                                        failedMeta = { label: '임베딩 벡터 생성 중', detail: vecDetail, progress: null };
+                                        ActivityLog.fail(`에피소드 임베딩 실패: ${syncErr}`);
+                                    }
+                                }
                             }
                         }
                     }
@@ -14416,7 +15809,7 @@
                     // Hand the confirmed memory to extensions (idempotent per extension via watermarks).
                     const continuityState = LibraDbMemoryEngine.reduceContinuityState(store, { scopeId: scope.rawScopeId || chatKey });
                     let dispatched = 0;
-                    if (!cancelled) {
+                    if (!isJobCancelled() && !syncErr) {
                         if (didRealWork) workJob.update({ label: '확장 동기화 중', detail: `${activeLive.length}턴 전달`, progress: null });
                         dispatched = await ExtensionKernel.dispatchTurnsAnalyzed({
                             store,
@@ -14429,8 +15822,10 @@
                     }
                     await LibraDbMemoryEngine.saveChatStore(store, scope.label);
                     const result = {
-                        ok: true,
-                        reason: String(options?.reason || 'sync'),
+                        ok: !isJobCancelled() && !syncErr,
+                        reason: isJobCancelled() ? 'cancelled' : String(options?.reason || 'sync'),
+                        ...(isJobCancelled() ? { cancelled: true } : {}),
+                        ...(syncErr ? { error: syncErr } : {}),
                         chatKey,
                         summarizedL0,
                         reanalyzedYumi,
@@ -14444,14 +15839,17 @@
                         at: Date.now()
                     };
                     MemoryState.lastSync = result;
-                    if (summarizedL0 || reanalyzedYumi || reanalyzedSource || consolidatedEps || embeddedCount) {
+                    if (isJobCancelled()) {
+                        workJob.cancel('사용자가 작업을 취소했습니다');
+                        workClosed = true;
+                    } else if (syncErr) {
+                        workJob.fail(syncErr, failedMeta || {});
+                        workClosed = true;
+                    } else if (summarizedL0 || reanalyzedYumi || reanalyzedSource || consolidatedEps || embeddedCount) {
                         const yumiPart = reanalyzedYumi ? ` · 원문재분석 ${reanalyzedYumi}` : '';
                         const sourcePart = reanalyzedSource ? ` · 출처변경 ${reanalyzedSource}` : '';
                         ActivityLog.complete(`기억 동기화 완료 · 요약 ${summarizedL0}${yumiPart}${sourcePart} · 에피소드 ${consolidatedEps} · 벡터 ${embeddedCount}`);
                         workJob.done(`요약 ${summarizedL0}${yumiPart}${sourcePart} · 에피소드 ${consolidatedEps} · 벡터 ${embeddedCount}`);
-                        workClosed = true;
-                    } else if (syncErr) {
-                        workJob.fail(`기억 요약 실패: ${syncErr}`);
                         workClosed = true;
                     } else if (dispatched > 0) {
                         workJob.done(`확장 ${dispatched}건 동기화`);
@@ -14462,6 +15860,11 @@
                     }
                     return result;
                 } catch (err) {
+                    if (isJobCancelled() || isCancelError(err)) {
+                        workJob.cancel('사용자가 작업을 취소했습니다');
+                        workClosed = true;
+                        return { ok: false, cancelled: true, reason: 'cancelled', chatKey };
+                    }
                     workJob.fail(err?.message || err || '기억 동기화 실패');
                     workClosed = true;
                     throw err;
@@ -14605,11 +16008,15 @@
                 sourceName: '장기기억',
                 icon: '❖',
                 label: 'HypaV3 고아 기억 변환 준비 중',
-                detail: ''
+                detail: '',
+                onResume: () => LongTermMemory.convertHypaMemory(options),
+                onRetry: () => LongTermMemory.convertHypaMemory(options)
             });
             try {
                 const res = await LibraDbMemoryEngine.convertHypaMemory({
                     ...options,
+                    signal: job.signal,
+                    isCancelled: () => Boolean(options?.isCancelled?.()) || job.isCancelled(),
                     onProgress: (p = {}) => job.update({
                         label: p.phase === 'episode' ? 'HypaV3 고아 기억 에피소드 묶는 중' : 'HypaV3 고아 기억 분석 중',
                         detail: `${Number(p.done || 0) + 1}/${Number(p.total || 0)}`,
@@ -14625,10 +16032,15 @@
                         reason: 'hypa-convert'
                     }).catch(() => 0);
                 }
-                if (res?.ok) job.done(`HypaV3 고아 기억 ${res.converted}건 변환 · 분석 ${res.analyzed} · 에피소드 ${res.episodes}`);
+                if (res?.cancelled || job.isCancelled()) job.cancel('사용자가 작업을 취소했습니다');
+                else if (res?.ok) job.done(`HypaV3 고아 기억 ${res.converted}건 변환 · 분석 ${res.analyzed} · 에피소드 ${res.episodes}`);
                 else job.fail(res?.reason || 'HypaV3 고아 기억 변환 실패');
                 return res;
             } catch (err) {
+                if (job.isCancelled() || isCancelError(err)) {
+                    job.cancel('사용자가 작업을 취소했습니다');
+                    return { ok: false, cancelled: true, reason: 'cancelled' };
+                }
                 job.fail(String(err?.message || err || 'HypaV3 고아 기억 변환 실패'));
                 throw err;
             }
@@ -15197,7 +16609,8 @@
                         queryText: String(options?.query || ''),
                         focusText: String(options?.focus || options?.query || ''),
                         excludeRecentTurns: options?.excludeRecentTurns !== undefined ? Number(options.excludeRecentTurns) : 0,
-                        totalBudgetChars: Math.max(800, Number(options?.budgetChars || 8000))
+                        totalBudgetChars: Math.max(800, Number(options?.budgetChars || 8000)),
+                        readOnly: options?.readOnly !== false
                     });
                     if (res && Array.isArray(res.results)) {
                         return { ...res, results: res.results.slice(0, topK) };
@@ -15208,14 +16621,24 @@
                     requireCap('memory:annotate');
                     const { store } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
                     const fullKey = `${store.chatKey}:${String(turnId)}`;
-                    if (!memoryTagCache.has(fullKey)) memoryTagCache.set(fullKey, new Map());
-                    memoryTagCache.get(fullKey).set(extId, safeClone(data));
+                    if (data === null || data === undefined) {
+                        memoryTagCache.get(fullKey)?.delete(extId);
+                    } else {
+                        if (!memoryTagCache.has(fullKey)) memoryTagCache.set(fullKey, new Map());
+                        memoryTagCache.get(fullKey).set(extId, safeClone(data));
+                    }
+                    if (LibraDbMemoryEngine.setRecordExtTag(store, turnId, extId, data)) {
+                        await LibraDbMemoryEngine.saveChatStore(store);
+                    }
                     return true;
                 },
                 getTurnTags: async (turnId, options = {}) => {
                     requireCap('memory:read');
                     const { store } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
-                    return safeClone(memoryTagCache.get(`${store.chatKey}:${String(turnId)}`)?.get(extId) || null);
+                    const cached = memoryTagCache.get(`${store.chatKey}:${String(turnId)}`)?.get(extId);
+                    if (cached !== undefined) return safeClone(cached);
+                    const rec = store?.recordsById?.get(String(turnId || ''));
+                    return safeClone(rec?.extTags?.[extId] ?? null);
                 }
             };
             const llm = {
@@ -15225,13 +16648,14 @@
                     const untrack = trackExtensionCall(systemPrompt, userContent);
                     try {
                         // Tracked for the live analysis panel of this extension's app (in-realm overlay).
-                        return await aiActivityOf(extId).track(opts, async () => {
+                        return await aiActivityOf(extId).track(opts, async (signal) => {
                             // The user's per-task routing always wins over an extension's configOverride.
                             const effectiveConfig = opts.configOverride && typeof opts.configOverride === 'object'
                                 ? { ...CORE_CONFIG, ...opts.configOverride, llmRouting: CORE_CONFIG.llmRouting }
                                 : CORE_CONFIG;
                             const res = await LLMProvider.call(effectiveConfig, systemPrompt, userContent, {
                                 ...opts,
+                                ...(signal ? { signal } : {}),
                                 maxTokens: Math.max(256, parseInt(opts.maxTokens, 10) || 3000),
                                 stripThinkingTags: opts.stripThinkingTags !== false,
                                 configOverride: undefined,
@@ -16425,6 +17849,19 @@
             let seq = 0;
             let stale = false;
             const emit = () => listeners.forEach((fn) => { try { fn(); } catch (_) {} });
+            const triggerExtensionRetry = async () => {
+                const rec = records.get(String(extId || ''));
+                const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(false).catch(() => null);
+                const scopeId = String(scope?.rawScopeId || scope?.chatKey || '');
+                if (rec && hasHook(rec, 'onReanalyze')) {
+                    return await invokeHook(rec, 'onReanalyze', {
+                        scope: { scopeId, chatKey: scope?.chatKey || '', label: scope?.label || '' },
+                        scopeId,
+                        reason: 'dashboard-retry'
+                    }, { timeoutMs: rec.transport === 'link' ? 90000 : 45000 });
+                }
+                return await LongTermMemory.syncNow({ reason: 'dashboard-ext-retry' });
+            };
             const start = (o = {}) => {
                 const id = ++seq;
                 const title = String(o?.title || o?.label || 'AI 분석').slice(0, 80);
@@ -16435,26 +17872,32 @@
                     sourceName: rec?.manifest?.name || extId || '확장',
                     icon: rec?.app?.icon || '🧠',
                     label: title,
-                    detail: 'AI 응답 대기 중'
+                    detail: 'AI 응답 대기 중',
+                    onResume: triggerExtensionRetry,
+                    onRetry: triggerExtensionRetry
                 });
                 active.set(id, { id, title, startedAt: Date.now() });
                 emit();
-                return (ok, err) => {
+                const end = (ok, err) => {
                     const it = active.get(id);
                     if (!it) return;
                     active.delete(id);
-                    recent.unshift({ ...it, ok: Boolean(ok), ms: Date.now() - it.startedAt, endedAt: Date.now(), error: ok ? '' : String(err?.message || err || '실패').slice(0, 140) });
+                    const cancelled = !ok && (wmJob.isCancelled() || isCancelError(err));
+                    const errText = ok ? '' : (cancelled ? '사용자가 작업을 취소했습니다' : String(err?.message || err || '실패').slice(0, 140));
+                    recent.unshift({ ...it, ok: Boolean(ok), cancelled, ms: Date.now() - it.startedAt, endedAt: Date.now(), error: errText });
                     if (recent.length > 6) recent.length = 6;
                     stale = true;
                     if (ok) wmJob.done(`${title} 완료`);
+                    else if (cancelled) wmJob.cancel(errText);
                     else wmJob.fail(err?.message || err || '실패');
                     emit();
                 };
+                return { end, wmJob };
             };
             const track = async (o, run) => {
-                const end = start(o);
+                const { end, wmJob } = start(o);
                 try {
-                    const res = await run();
+                    const res = await run(wmJob.signal);
                     end(true);
                     return res;
                 } catch (err) {
@@ -17357,10 +18800,10 @@
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.10.0', requiresCore: '4.0.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.11.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
-                capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
+                capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
                 id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.6.0', requiresCore: '4.0.0',
@@ -17390,7 +18833,7 @@
                 id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.5.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
                 description: 'AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 과도한 말줄임표(.....), 새어 나온 비밀 표시, 첫머리의 대사 되풀이, 영어 괄호 병기를 고치고, 한국어 출력 중 뜬금없는 영어 섞임과 반복·번역투를 막도록 AI에게 알립니다.',
-                capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot']
+                capabilities: ['memory:read', 'prompt:read', 'prompt:live', 'storage:scoped', 'ui:slot']
             },
             {
                 id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.2.3', requiresCore: '4.0.0',
@@ -18014,6 +19457,33 @@
         const seenText = new Set();
         const mustUsedByExt = new Map();
         let used = 0;
+        const trimStructuredItemToBudget = (item, allowTokens) => {
+            const dirs = Array.isArray(item.directives) ? item.directives.slice() : [];
+            const facts = Array.isArray(item.facts) ? item.facts.slice() : [];
+            const kRank = { hard: 0, gravity: 1, style: 2 };
+            dirs.sort((a, b) => ((kRank[a?.kind] ?? 1) - (kRank[b?.kind] ?? 1)) || (Number(b?.priority || 0) - Number(a?.priority || 0)));
+            facts.sort((a, b) => Number(b?.priority || 0) - Number(a?.priority || 0));
+            const keptDirs = [];
+            const keptFacts = [];
+            let usedTok = 0;
+            for (const d of dirs) {
+                const tok = Math.max(1, estimatePromptTokens(String(d?.text || d?.code || '')));
+                if (usedTok + tok > allowTokens) continue;
+                keptDirs.push(d);
+                usedTok += tok;
+            }
+            for (const f of facts) {
+                const tok = Math.max(1, estimatePromptTokens(String(f?.text || '')));
+                if (usedTok + tok > allowTokens) continue;
+                keptFacts.push(f);
+                usedTok += tok;
+            }
+            if (!keptDirs.length && !keptFacts.length) return null;
+            return {
+                item: { ...item, directives: keptDirs, facts: keptFacts, trimmed: true },
+                cost: Math.max(1, usedTok)
+            };
+        };
         for (const item of ranked) {
             const hasStructured = Boolean((item.directives && item.directives.length) || (item.facts && item.facts.length));
             const structuredBlob = hasStructured
@@ -18023,9 +19493,10 @@
                 ? item.text.replace(/\s+/g, ' ').trim()
                 : `structured:${item.extensionId}:${item.key}:${structuredBlob.replace(/\s+/g, ' ').trim()}`;
             if (seenText.has(norm)) { skipped.push({ ext: String(item.extensionId || ''), key: item.key, label: String(item.label || item.key || ''), tier: item.tier || 'live', reason: 'duplicate' }); continue; }
+            const structCost = structuredBlob ? Math.max(1, estimatePromptTokens(structuredBlob)) : 0;
             const cost = item.text
-                ? estimatePromptTokens(item.text) + (structuredBlob ? Math.max(1, estimatePromptTokens(structuredBlob)) : 0)
-                : Math.max(1, estimatePromptTokens(structuredBlob));
+                ? estimatePromptTokens(item.text) + structCost
+                : structCost;
             if (item.mustInclude) {
                 const extId = String(item.extensionId || item.key || '');
                 const extUsed = mustUsedByExt.get(extId) || 0;
@@ -18035,21 +19506,34 @@
                     selected.push(item);
                     used += cost;
                     mustUsedByExt.set(extId, extUsed + cost);
-                } else if (item.text && allowTokens >= 60) {
+                } else if (item.text && (allowTokens - structCost) >= 60) {
+                    const textAllow = allowTokens - structCost;
                     const suffix = '\n…[예산 상한으로 생략됨]';
-                    let maxChars = Math.max(80, Math.floor(allowTokens * 3) - suffix.length);
+                    let maxChars = Math.max(80, Math.floor(textAllow * 3) - suffix.length);
                     let trimmedText = `${item.text.slice(0, maxChars).trimEnd()}${suffix}`;
-                    let trimmedCost = estimatePromptTokens(trimmedText);
-                    if (trimmedCost > allowTokens && trimmedCost > 0) {
-                        maxChars = Math.max(40, Math.floor(maxChars * (allowTokens / trimmedCost) * 0.9));
+                    let trimmedTextCost = estimatePromptTokens(trimmedText);
+                    if (trimmedTextCost > textAllow && trimmedTextCost > 0) {
+                        maxChars = Math.max(40, Math.floor(maxChars * (textAllow / trimmedTextCost) * 0.9));
                         trimmedText = `${item.text.slice(0, maxChars).trimEnd()}${suffix}`;
-                        trimmedCost = Math.min(allowTokens, estimatePromptTokens(trimmedText));
+                        trimmedTextCost = Math.min(textAllow, estimatePromptTokens(trimmedText));
                     }
+                    const trimmedCost = trimmedTextCost + structCost;
                     seenText.add(norm);
                     selected.push({ ...item, text: trimmedText, trimmed: true });
                     trimmed.push({ key: item.key, ext: extId, label: String(item.label || item.key || ''), tier: item.tier || 'live', originalCost: cost, cost: trimmedCost });
                     used += trimmedCost;
                     mustUsedByExt.set(extId, extUsed + trimmedCost);
+                } else if (!item.text && hasStructured && allowTokens >= 24) {
+                    const fit = trimStructuredItemToBudget(item, allowTokens);
+                    if (fit) {
+                        seenText.add(norm);
+                        selected.push(fit.item);
+                        trimmed.push({ key: item.key, ext: extId, label: String(item.label || item.key || ''), tier: item.tier || 'live', originalCost: cost, cost: fit.cost });
+                        used += fit.cost;
+                        mustUsedByExt.set(extId, extUsed + fit.cost);
+                    } else {
+                        skipped.push({ ext: extId, key: item.key, label: String(item.label || item.key || ''), tier: item.tier || 'live', reason: 'budget', cost });
+                    }
                 } else {
                     skipped.push({ ext: String(item.extensionId || ''), key: item.key, label: String(item.label || item.key || ''), tier: item.tier || 'live', reason: 'budget', cost });
                 }
@@ -18058,27 +19542,38 @@
             if (used + cost > totalCap) {
                 const extId = String(item.extensionId || item.key || '');
                 const allowTokens = totalCap - used;
-                if (item.priority === 'required' && allowTokens >= 180) {
+                if (item.text && item.priority === 'required' && (allowTokens - structCost) >= 120) {
+                    const textAllow = allowTokens - structCost;
                     const suffix = '\n…[예산 상한으로 일부 생략됨]';
                     const lines = String(item.text || '').split('\n');
                     const pickedLines = [];
                     for (const line of lines) {
                         const cand = [...pickedLines, line, suffix.trimStart()].join('\n');
-                        if (pickedLines.length >= 1 && estimatePromptTokens(cand) > allowTokens) break;
+                        if (pickedLines.length >= 1 && estimatePromptTokens(cand) > textAllow) break;
                         pickedLines.push(line);
                     }
                     let trimmedText = pickedLines.length ? `${pickedLines.join('\n').trimEnd()}${suffix}` : '';
-                    let trimmedCost = trimmedText ? estimatePromptTokens(trimmedText) : 0;
-                    while (trimmedCost > allowTokens && pickedLines.length > 1) {
+                    let trimmedTextCost = trimmedText ? estimatePromptTokens(trimmedText) : 0;
+                    while (trimmedTextCost > textAllow && pickedLines.length > 1) {
                         pickedLines.pop();
                         trimmedText = `${pickedLines.join('\n').trimEnd()}${suffix}`;
-                        trimmedCost = estimatePromptTokens(trimmedText);
+                        trimmedTextCost = estimatePromptTokens(trimmedText);
                     }
-                    if (trimmedText && trimmedCost <= allowTokens) {
+                    if (trimmedText && trimmedTextCost <= textAllow) {
+                        const trimmedCost = trimmedTextCost + structCost;
                         seenText.add(norm);
                         selected.push({ ...item, text: trimmedText, trimmed: true });
                         trimmed.push({ key: item.key, ext: extId, label: String(item.label || item.key || ''), tier: item.tier || 'live', originalCost: cost, cost: trimmedCost });
                         used += trimmedCost;
+                        continue;
+                    }
+                } else if (!item.text && hasStructured && item.priority === 'required' && allowTokens >= 24) {
+                    const fit = trimStructuredItemToBudget(item, allowTokens);
+                    if (fit) {
+                        seenText.add(norm);
+                        selected.push(fit.item);
+                        trimmed.push({ key: item.key, ext: extId, label: String(item.label || item.key || ''), tier: item.tier || 'live', originalCost: cost, cost: fit.cost });
+                        used += fit.cost;
                         continue;
                     }
                 }
@@ -19801,6 +21296,7 @@
             if (scopeKey) reviveStateByScope.delete(String(scopeKey));
             else reviveStateByScope.clear();
         };
+        ExtensionKernel.onStaticPrefixLockReset?.(resetMessageReviveGuard);
         const applyMessageReviveGuard = (messages = [], chatMsgs = [], opts = {}) => {
             const list = Array.isArray(messages) ? messages : [];
             const rawChat = Array.isArray(chatMsgs) ? chatMsgs : [];
@@ -19903,12 +21399,12 @@
                                 const nxtIdx = outIdxById.get(chatOrder[j]);
                                 if (nxtIdx !== undefined) { anchorIdx = nxtIdx; break; }
                             }
-                            inserts.push({ anchorIdx, msg: { role: d.sent.role, content: d.sent.content, memo: d.cid } });
+                            inserts.push({ anchorIdx, posInChat, msg: { role: d.sent.role, content: d.sent.content, memo: d.cid } });
                             revivedCount += 1;
                         }
                     }
                     if (inserts.length) {
-                        inserts.sort((a, b) => b.anchorIdx - a.anchorIdx);
+                        inserts.sort((a, b) => (b.anchorIdx - a.anchorIdx) || (b.posInChat - a.posInChat));
                         for (const ins of inserts) nextMsgs.splice(ins.anchorIdx, 0, ins.msg);
                     }
                 }
@@ -20062,9 +21558,24 @@
             if (total < 10) return fallback;
 
             let detected = fallback;
-            if (ko >= 4 && ko >= ja * 1.5) detected = 'ko';
-            else if (ja >= 4) detected = 'ja';
-            else if (en >= 8 && ko < 2 && ja < 2) detected = 'en';
+            if (ko >= 4 && ko >= ja * 1.5 && ko >= en * 0.25) detected = 'ko';
+            else if (ja >= 4 && ja >= ko * 1.5 && ja >= en * 0.25) detected = 'ja';
+            else if (en >= 8 && en > (ko + ja) * 3) detected = 'en';
+
+            // True hysteresis: switching away from established story language requires stronger evidence.
+            const established = ['ko', 'ja', 'en'].includes(opts?.prevLang) ? opts.prevLang : cached;
+            if (established && detected !== established) {
+                if (established === 'ko' && ko >= 4) {
+                    if (detected === 'en' && !(en > ko * 5 && en >= 20)) detected = 'ko';
+                    else if (detected === 'ja' && !(ja >= ko * 2 && ja >= 8)) detected = 'ko';
+                } else if (established === 'ja' && ja >= 4) {
+                    if (detected === 'en' && !(en > ja * 5 && en >= 20)) detected = 'ja';
+                    else if (detected === 'ko' && !(ko >= ja * 2 && ko >= 8)) detected = 'ja';
+                } else if (established === 'en' && en >= 8) {
+                    if (detected === 'ko' && !(ko >= 8 && ko >= en * 0.4)) detected = 'en';
+                    else if (detected === 'ja' && !(ja >= 8 && ja >= en * 0.4)) detected = 'en';
+                }
+            }
 
             if (scopeId && opts?.readOnly !== true) {
                 touchLru(langCache, scopeId, detected);
@@ -20090,6 +21601,7 @@
                     'entity.asleep': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} 현재 수면 중이므로 깨어나기 전까지 능동적인 행동이나 대화를 진행하지 말 것.`,
                     'entity.speech': (p) => `${p.actor}의 유저 호칭·말투는 ${p.style || '설정된 어조'}를 유지할 것.`,
                     'entity.wardrobe': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} 현재 ${p.items}${koJosa(p.items, '을', '를')} 착용하고 있지 않으므로 입은 것처럼 묘사하지 말 것.`,
+                    'entity.secret': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} "${p.secret}" 사실을 알지 못한다${p.keepers ? ` (아는 쪽: ${p.keepers})` : ''} — 장면에서 직접 들키거나 듣기 전까지 아는 듯 말하거나 행동하지 말 것.`,
                     'entity.mixed_heart': (p) => `${p.actor}의 내면은 ${p.clash || '엇갈리는 감정'} 상태이며 표면 태도는 ${p.mask || '감정 절제'} 쪽으로 기운다(구체적 표현은 문맥에 위임).`,
                     'entity.guide': (p) => `${p.actor ? p.actor + ' 장면 단서: ' : ''}${p.hint || ''}`,
                     'entity.routine': (p) => `${p.actor}에게는 ${p.habit || '익숙한 일과'} 습관이 자연스럽게 배어 있다.`,
@@ -20122,6 +21634,7 @@
                     'entity.asleep': (p) => `${p.actor}は現在眠っているため、目を覚ますまで能動的な行動や会話をさせないこと。`,
                     'entity.speech': (p) => `${p.actor}の話し方・敬称は${p.style || '設定された口調'}を維持すること。`,
                     'entity.wardrobe': (p) => `${p.actor}は現在${p.items}を身に着けていないため、着用しているかのように描かないこと。`,
+                    'entity.secret': (p) => `${p.actor}は「${p.secret}」の事実を知らない${p.keepers ? `（知っている側: ${p.keepers}）` : ''} — 場面で直接発覚するか聞くまで知っているように言動させないこと。`,
                     'entity.mixed_heart': (p) => `${p.actor}の内面には${p.clash || '揺れる感情'}があり、表面上は${p.mask || '感情を抑える態度'}に傾いている（表現は文脈に委ねる）。`,
                     'entity.guide': (p) => `${p.actor ? p.actor + 'の描写手がかり: ' : ''}${p.hint || ''}`,
                     'entity.routine': (p) => `${p.actor}には${p.habit || '普段の習慣'}が自然ににじみ出る。`,
@@ -20154,6 +21667,7 @@
                     'entity.asleep': (p) => `${p.actor} is currently asleep; do not depict them acting or speaking until visibly woken.`,
                     'entity.speech': (p) => `Keep ${p.actor}'s speech register consistent (${p.style || 'established register'}).`,
                     'entity.wardrobe': (p) => `${p.actor} is currently not wearing ${p.items}; do not describe them wearing it.`,
+                    'entity.secret': (p) => `${p.actor} does not know "${p.secret}"${p.keepers ? ` (known to: ${p.keepers})` : ''} — do not depict them speaking or acting as if they know unless revealed in-scene.`,
                     'entity.mixed_heart': (p) => `${p.actor} holds conflicted feelings (${p.clash || 'mixed feelings'}) while leaning toward a composed outer stance (${p.mask || 'guarded'}) — express organically.`,
                     'entity.guide': (p) => `${p.actor ? p.actor + ' cue: ' : ''}${p.hint || ''}`,
                     'entity.routine': (p) => `${p.actor}'s ingrained routine (${p.habit || 'habit'}) subtly shows.`,
@@ -20265,13 +21779,16 @@
 
         const KIND_RANK = { hard: 0, gravity: 1, style: 2 };
         const SOURCE_RANK = (extId = '', src = '') => {
-            const s = `${extId} ${src}`.toLowerCase();
+            const eid = String(extId || '').toLowerCase();
+            const srcLow = String(src || '').toLowerCase();
+            const s = `${eid} ${srcLow}`;
             if (s.includes('ooc')) return 0;
-            if (s.includes('core')) return 1;
+            if (eid === 'core.memory' || srcLow === 'core') return 1;
             if (s.includes('guard') || s.includes('output')) return 2;
             if (s.includes('entity')) return 3;
             if (s.includes('world')) return 4;
             if (s.includes('story')) return 5;
+            if (s.includes('core')) return 1;
             return 6;
         };
 
@@ -20426,7 +21943,8 @@
                         .filter(Boolean)
                 );
                 const tNum = Number(turn || 0);
-                const list = historyByScope.has(sKey) ? historyByScope.get(sKey).slice() : [];
+                const prevList = historyByScope.has(sKey) ? historyByScope.get(sKey) : [];
+                const list = tNum > 0 ? prevList.filter(e => e.turn <= tNum) : prevList.slice();
                 const idx = tNum > 0 ? list.findIndex(e => e.turn === tNum) : -1;
                 if (idx >= 0) list[idx] = { turn: tNum, keys: emittedKeys };
                 else list.push({ turn: tNum > 0 ? tNum : (list.length ? list[list.length - 1].turn + 1 : 1), keys: emittedKeys });
@@ -20917,6 +22435,19 @@
             const recentAssistantTexts = (await Promise.all(
                 rawAssistTexts.map(txt => CompatibilityLayer.resolveTextForContext(scope.chat, txt))
             )).map(t => LibraDbMemoryEngine.stripProviderTraces(String(t || '')).slice(0, 2500)).filter(Boolean);
+            const prevUserText = (() => {
+                let lastAiIdx = -1;
+                for (let i = outgoingBase.length - 1; i >= 0; i -= 1) {
+                    const r = String(outgoingBase[i]?.role || '').toLowerCase();
+                    if (r === 'char' || r === 'assistant') { lastAiIdx = i; break; }
+                }
+                for (let i = lastAiIdx - 1; i >= 0; i -= 1) {
+                    if (String(outgoingBase[i]?.role || '').toLowerCase() === 'user') {
+                        return String(Utils.getMessageText(outgoingBase[i]) || '').slice(0, 6000);
+                    }
+                }
+                return '';
+            })();
             const turnContext = {
                 type: String(type || ''),
                 scopeId: scope.rawScopeId,
@@ -20926,6 +22457,7 @@
                     scope.chat,
                     LibraDbMemoryEngine.extractLatestRealUserText(CORE_CONFIG.memory.enabled ? scope.chat : null, outgoingBase) || ''
                 )).slice(0, 6000),
+                prevUserText,
                 recentAssistantTexts,
                 turn: Math.max(MemoryEngine.getCurrentTurn(), Number(recall?.stats?.latestTurn || 0)),
                 memory: recall ? {
@@ -20990,6 +22522,22 @@
             const cutMarker = `${cutInfo?.cutIndex ?? -1}:${cutInfo?.omittedCount || 0}`;
             const archiveFailed = Boolean(ExtensionKernel.getLastCollectMeta?.()?.archiveFailed);
             let staticBlock = freshStaticBlock;
+            const archiveLineSlotKey = (line = '') => {
+                const m = /^(?:-\s*)?([^:=]{2,48}?)\s*[:=]/.exec(line);
+                return m ? m[1].replace(/\s+/g, ' ').trim().toLowerCase() : '';
+            };
+            const collectMultiRowSlots = (lines = []) => {
+                const counts = new Map();
+                for (const l of lines) {
+                    const sk = archiveLineSlotKey(String(l || '').trim());
+                    if (sk) counts.set(sk, (counts.get(sk) || 0) + 1);
+                }
+                const multi = new Set();
+                for (const [k, c] of counts.entries()) {
+                    if (c >= 2) multi.add(k);
+                }
+                return multi;
+            };
             if (chatMsgCount >= 2 && ttlMs > 0) {
                 await ExtensionKernel.ensureStaticPrefixLocksLoaded?.();
                 const now = Date.now();
@@ -21005,28 +22553,33 @@
                     ExtensionKernel.touchStaticPrefixLock?.(scope.chatKey, now);
                     if (freshStaticBlock && (freshStaticBlock !== existing.block || existing.supersededSlots?.size > 0)) {
                         const ARCHIVE_BOILERPLATE_RE = /^(?:\[LIBRA Static Context[^\]]*\]|\[MEMORY RULES\]|\[STORY ARCS\]|\[World Core Codex\]|\[Entity Core Archive\]|\[Entity Core Cards\]|\[HypaV3 Memory Archive\]|Imported long-term memories from this session's HypaV3 modal\.|Use as stable identity and locked continuity traits\.|Stable setting ontology\.|Supplementary baseline traits\.|-\s*Treat recalled DB memories|-\s*Keep each character's memories|-\s*Treat \[OPEN HOOKS\])/i;
-                        const archiveLineSlotKey = (line = '') => {
-                            const m = /^(?:-\s*)?([^:=]{2,48}?)\s*[:=]/.exec(line);
-                            return m ? m[1].replace(/\s+/g, ' ').trim().toLowerCase() : '';
-                        };
+                        const freshLines = freshStaticBlock.split('\n').map(l => l.trim()).filter(l => l && !ARCHIVE_BOILERPLATE_RE.test(l));
+                        const freshMultiSlots = collectMultiRowSlots(freshLines);
+                        if (!(existing.multiRowSlots instanceof Set)) {
+                            existing.multiRowSlots = collectMultiRowSlots([...existing.linesSet]);
+                        }
+                        for (const mk of freshMultiSlots) existing.multiRowSlots.add(mk);
                         if (!(existing.activeSlotValues instanceof Map)) {
                             existing.activeSlotValues = new Map();
                             for (const l of existing.linesSet) {
                                 const sk = archiveLineSlotKey(l);
-                                if (sk) existing.activeSlotValues.set(sk, l);
+                                if (sk && !existing.multiRowSlots.has(sk)) existing.activeSlotValues.set(sk, l);
                             }
                         }
                         if (!(existing.supersededSlots instanceof Set)) existing.supersededSlots = new Set();
+                        for (const mk of existing.multiRowSlots) {
+                            existing.activeSlotValues.delete(mk);
+                            existing.supersededSlots.delete(mk);
+                        }
                         const deltaLines = [];
-                        for (const rawLine of freshStaticBlock.split('\n')) {
-                            const t = rawLine.trim();
-                            if (!t || ARCHIVE_BOILERPLATE_RE.test(t)) continue;
+                        for (const t of freshLines) {
                             const slotKey = archiveLineSlotKey(t);
-                            const returnedToSuperseded = Boolean(slotKey && existing.supersededSlots.has(slotKey) && existing.activeSlotValues.get(slotKey) !== t);
+                            const isSingleton = Boolean(slotKey && !existing.multiRowSlots.has(slotKey));
+                            const returnedToSuperseded = Boolean(isSingleton && existing.supersededSlots.has(slotKey) && existing.activeSlotValues.get(slotKey) !== t);
                             if (!existing.linesSet.has(t) || returnedToSuperseded) {
                                 deltaLines.push(t);
                             }
-                            if (slotKey) {
+                            if (isSingleton) {
                                 const prevSlotLine = existing.activeSlotValues.get(slotKey);
                                 if (prevSlotLine && prevSlotLine !== t) existing.supersededSlots.add(slotKey);
                                 existing.activeSlotValues.set(slotKey, t);
@@ -21038,15 +22591,17 @@
                     }
                 } else if (freshStaticBlock && !archiveFailed) {
                     const initLines = freshStaticBlock.split('\n').map(l => l.trim()).filter(Boolean);
+                    const initMultiSlots = collectMultiRowSlots(initLines);
                     const initSlots = new Map();
                     for (const l of initLines) {
-                        const m = /^(?:-\s*)?([^:=]{2,48}?)\s*[:=]/.exec(l);
-                        if (m) initSlots.set(m[1].replace(/\s+/g, ' ').trim().toLowerCase(), l);
+                        const sk = archiveLineSlotKey(l);
+                        if (sk && !initMultiSlots.has(sk)) initSlots.set(sk, l);
                     }
                     ExtensionKernel.setStaticPrefixLock?.(scope.chatKey, {
                         block: freshStaticBlock,
                         linesSet: new Set(initLines),
                         activeSlotValues: initSlots,
+                        multiRowSlots: initMultiSlots,
                         supersededSlots: new Set(),
                         cutMarker,
                         scopeId: scope.rawScopeId,
@@ -21133,7 +22688,7 @@
                 const guarded = injectTwoTierBlocks(effectiveOutgoingBase, '', '', cacheGuardOpts);
                 PromptCacheGuard.setDiagnosticsStats?.({ revivedCount: reviveRes.revivedCount, packedCount });
                 const st = PromptCacheGuard.getStats();
-                MainCacheDiagnostics.record({
+                const mainEntry0 = MainCacheDiagnostics.record({
                     chatKey: scope.chatKey,
                     msgCount: guarded.length,
                     estTokens: estimatePromptTokens(guarded.map(m => String(m?.content || '')).join('\n')),
@@ -21145,6 +22700,9 @@
                     floatedCount: st.floatedDepthCount,
                     preKeywordLoreCount: st.preKeywordLoreCount
                 });
+                const sys0 = guarded.find(m => m?.role === 'system' && typeof m?.content === 'string')?.content || '';
+                const usr0 = [...guarded].reverse().find(m => m?.role === 'user' && typeof m?.content === 'string')?.content || '';
+                FetchLogUsage.enqueue(mainEntry0, sys0, usr0, Date.now(), (parsed) => MainCacheDiagnostics.patchUsage(mainEntry0, parsed));
                 const guardChanged = st.preKeywordLoreCount > 0 || st.turnAnchorPromotedCount > 0 || st.turnAnchorReplayedCount > 0 || st.turnAnchorDedupedCount > 0 || st.prefixFreezeStatus === 'frozen_with_delta' || st.prefixFreezeStatus === 'frozen_whitespace' || reviveRes.revivedCount > 0;
                 const movedN = st.floatedDepthCount + st.hoistedDepthCount + st.preKeywordLoreCount;
                 if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0 || hypaFallbackStrip.strippedCount > 0 || movedN > 0 || guardChanged) {
@@ -21157,7 +22715,7 @@
             const next = CompatibilityLayer.leaveWm.reconcileFooter(injected, CORE_CONFIG.memory);
             PromptCacheGuard.setDiagnosticsStats?.({ revivedCount: reviveRes.revivedCount, packedCount });
             const stFinal = PromptCacheGuard.getStats();
-            MainCacheDiagnostics.record({
+            const mainEntry = MainCacheDiagnostics.record({
                 chatKey: scope.chatKey,
                 msgCount: next.length,
                 estTokens: estimatePromptTokens(next.map(m => String(m?.content || '')).join('\n')),
@@ -21169,6 +22727,9 @@
                 floatedCount: stFinal.floatedDepthCount,
                 preKeywordLoreCount: stFinal.preKeywordLoreCount
             });
+            const sys1 = next.find(m => m?.role === 'system' && typeof m?.content === 'string')?.content || '';
+            const usr1 = [...next].reverse().find(m => m?.role === 'user' && typeof m?.content === 'string')?.content || '';
+            FetchLogUsage.enqueue(mainEntry, sys1, usr1, Date.now(), (parsed) => MainCacheDiagnostics.patchUsage(mainEntry, parsed));
             ActivityLog.push('inject', `컨텍스트 주입 · 기억 ${memStatic.length + memDynamic.length}자 · 확장 ${picked.selected.length}건${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${hypaStripLog}${reviveLog}${depthLogText()}`);
             return rebuildRequestPayload(container, next);
         };
@@ -21261,7 +22822,8 @@
                     totalBudgetChars: CORE_CONFIG.memory.recallBudgetChars,
                     charName: scope?.char?.name || '',
                     cutInfo,
-                    liftedStatusTime: LibraDbMemoryEngine.extractStatusClockTime(sanitizedReq?.liftedStatusClockRaw || sanitizedReq?.liftedStatusNote || '')
+                    liftedStatusTime: LibraDbMemoryEngine.extractStatusClockTime(sanitizedReq?.liftedStatusClockRaw || sanitizedReq?.liftedStatusNote || ''),
+                    readOnly: true
                 })
                 : null;
             const turnContext = {
@@ -21284,9 +22846,8 @@
                 } : null,
                 preview: true
             };
-            const pvAssist = outgoingBase.filter(m => m && (m.role === 'char' || m.role === 'assistant')).slice(-6).map(m => String(Utils.getMessageText(m) || '')).filter(Boolean);
             const storyLang = TurnDirectiveCompiler.detectStoryLang([], {
-                historyTexts: pvAssist,
+                historyTexts: recentAssistantTexts,
                 currentText: turnContext.userText,
                 override: CORE_CONFIG.extensions.directiveLang,
                 scopeId: scope.rawScopeId,
@@ -21914,6 +23475,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         let unsubKernel = null;
         let unsubLog = null;
         let unsubLaneCache = null;
+        let unsubWork = null;
         let renderQueued = false;
         let memPendingForce = false;
 
@@ -22638,6 +24200,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         ${fieldSwitch('memory.autoSummarize', '자동 요약', '응답이 끝날 때마다 새 턴을 AI로 요약합니다')}
                         ${fieldSwitch('memory.autoEmbed', '자동 벡터화', '요약된 턴을 임베딩해 의미 검색에 씁니다')}
                         ${fieldSwitch('memory.splitMemoryInjection', '정적·동적 2단 분리 주입', '장기 요약은 위쪽에 고정해 프롬프트 캐시를 살립니다')}
+                        ${fieldSwitch('memory.sceneContrast', '장면 대조 필터', '어느 질문에나 비슷하게 걸리는 일반적인 기억을 의미 검색 후보에서 거릅니다 (후보가 적거나 다 걸러지면 저절로 꺼지고, 가장 가까운 3개는 늘 남김)')}
                         ${fieldSwitch('memory.queryAdaptiveRecall', '질의 의도별 회상 배분', '현재 상태·과거 경위·원문 발언 질의에 맞춰 회상 비중을 자동 조절합니다')}
                     </div>
                     <div class="lb-card lb-form">
@@ -22849,6 +24412,46 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         ${resultBox('hypa')}
                     </div>
                 </div>
+
+                ${(() => {
+                    const workLogs = WorkMonitor.getLogs(120).slice().reverse();
+                    const fmtLogTime = (ts) => {
+                        const d = new Date(Number(ts || 0));
+                        const pad = (n) => String(n).padStart(2, '0');
+                        return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+                    };
+                    const logLinesHtml = workLogs.length
+                        ? workLogs.map((l) => {
+                            const lvl = String(l.level || 'info').toUpperCase();
+                            const color = l.level === 'error' || l.level === 'cancel'
+                                ? 'var(--lb-bad)'
+                                : (l.level === 'ok' ? 'var(--lb-ok)' : (l.level === 'warn' ? 'var(--lb-warn)' : 'inherit'));
+                            const parts = [
+                                `[${fmtLogTime(l.at)}]`,
+                                `[${lvl}]`,
+                                `[${l.source || 'LIBRA'}]`,
+                                l.label || ''
+                            ];
+                            if (l.detail) parts.push(`· ${l.detail}`);
+                            if (l.progress !== null && l.progress !== undefined) parts.push(`· ${Math.round(l.progress * 100)}%`);
+                            if (l.durationMs !== null && l.durationMs !== undefined) parts.push(`· ${l.durationMs}ms`);
+                            if (l.error) parts.push(`| 사유: ${l.error}`);
+                            return `<div style="color:${color};padding:2px 0;border-bottom:1px solid rgba(255,255,255,.04)">${escapeHtml(parts.filter(Boolean).join(' '))}</div>`;
+                        }).join('')
+                        : '<div class="lb-sub">기록된 작업 로그가 없습니다.</div>';
+                    return `
+                        <div class="lb-sec" data-work-log-sec="1">
+                            <div><h2>작업 로그 · 디버그</h2><p>실시간 작업 실행, 취소, 실패 사유 및 디버그 이력을 확인하고 내보냅니다 (API 키 제외)</p></div>
+                            <div class="lb-actions">${pill(`로그 ${workLogs.length}건`)}${btn('새로고침', 'work-log-refresh', {}, 'ghost sm')}${btn('로그 비우기', 'work-log-clear', {}, 'danger ghost sm')}</div>
+                        </div>
+                        <div class="lb-card">
+                            <h3>작업 로그 내보내기</h3>
+                            <p class="lb-sub">디버그 리포트(설정 요약·진행/중단 상태·실패 사유·상세 로그)를 클립보드에 복사하거나 텍스트 파일로 다운로드합니다.</p>
+                            <div class="lb-actions" style="margin-bottom:10px">${btn('복사', 'work-log-copy', {}, 'primary sm')}${btn('다운로드', 'work-log-download', {}, 'sm')}</div>
+                            ${resultBox('workLog')}
+                            <div class="lb-mono" data-work-log-view="1" style="margin-top:8px;padding:10px;border-radius:8px;background:rgba(0,0,0,.22);border:1px solid rgba(255,255,255,.08);font-size:11.5px;line-height:1.45;max-height:240px;overflow:auto;word-break:break-word">${logLinesHtml}</div>
+                        </div>`;
+                })()}
                 ${savebar('memory')}`;
         };
 
@@ -23472,6 +25075,19 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             a.remove();
             setTimeout(() => URL_.revokeObjectURL(href), 4000);
         };
+        const downloadText = (fileName, text, mimeType = 'text/plain;charset=utf-8') => {
+            const d = doc();
+            const blob = new (d?.defaultView?.Blob || Blob)([String(text || '')], { type: mimeType });
+            const URL_ = d?.defaultView?.URL || URL;
+            const href = URL_.createObjectURL(blob);
+            const a = d.createElement('a');
+            a.href = href;
+            a.download = fileName;
+            d.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL_.revokeObjectURL(href), 4000);
+        };
 
         const ACTIONS = {
             nav: async (el) => {
@@ -23530,6 +25146,30 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             'lane-cache-copy': async () => {
                 const ok = await copyToClipboard(`${MainCacheDiagnostics.buildReport()}\n\n${LaneCacheMonitor.buildReport()}`);
                 toast(ok ? '레인별 캐시 진단 요약을 복사했습니다' : '클립보드 복사를 지원하지 않는 환경입니다', ok ? 'ok' : 'warn');
+            },
+            'work-log-copy': async () => {
+                const text = WorkMonitor.buildDebugLogText({ memStatus: state.memStatus });
+                const ok = await copyToClipboard(text);
+                state.results.workLog = ok
+                    ? { ok: true, text: `작업 로그 ${WorkMonitor.getLogs().length}건 (${text.length}자)을 클립보드에 복사했습니다.` }
+                    : { ok: false, text: '클립보드 복사를 지원하지 않는 환경입니다.' };
+                toast(ok ? '작업 로그를 클립보드에 복사했습니다' : '클립보드 복사를 지원하지 않는 환경입니다', ok ? 'ok' : 'warn');
+            },
+            'work-log-download': async () => {
+                const text = WorkMonitor.buildDebugLogText({ memStatus: state.memStatus });
+                const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+                const fileName = `libra-task-log-${stamp}.txt`;
+                downloadText(fileName, text);
+                state.results.workLog = { ok: true, text: `${fileName} (${WorkMonitor.getLogs().length}건) 다운로드를 시작했습니다.` };
+                toast('작업 로그 파일을 다운로드했습니다', 'ok');
+            },
+            'work-log-clear': async () => {
+                WorkMonitor.clearLogs();
+                state.results.workLog = { ok: true, text: '작업 로그를 비웠습니다.' };
+                toast('작업 로그를 비웠습니다', 'ok');
+            },
+            'work-log-refresh': async () => {
+                delete state.results.workLog;
             },
             noop: async () => undefined,
             reveal: async (el) => { const p = el.dataset.path; state.reveal[p] = !state.reveal[p]; },
@@ -23591,7 +25231,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             'mem-refresh': async () => { state.memStatus = null; state.viewer = null; state.araya = null; state.hypa = null; await loadMemStatus(true); },
             'mem-sync': async () => withBusy('mem-sync:', async () => {
                 const r = await LongTermMemory.syncNow().catch(err => ({ ok: false, error: String(err?.message || err) }));
-                if (r?.ok === false) toast(`동기화 실패 · ${r.error || r.reason}`, 'bad');
+                if (r?.cancelled) toast('동기화를 취소했습니다', 'warn');
+                else if (r?.ok === false) toast(`동기화 실패 · ${r.error || r.reason}`, 'bad');
                 else if (r?.skipped) toast(r.reason === 'no_active_chat' ? '열린 채팅이 없습니다' : `건너뜀 · ${r.reason}`);
                 else toast(`동기화 완료 · 요약 ${r?.summarizedL0 || 0} · 에피소드 ${r?.consolidatedEps || 0}`, 'ok');
                 state.memStatus = null;
@@ -24461,6 +26102,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             if (!unsubKernel) unsubKernel = ExtensionKernel.subscribe(() => requestRender());
             if (!unsubLog) unsubLog = ActivityLog.subscribe(() => { if (state.page === 'home' && state.mode === 'hub') requestRender(); });
             if (!unsubLaneCache) unsubLaneCache = LaneCacheMonitor.subscribe(() => { if (state.page === 'home' && state.mode === 'hub') requestRender(); });
+            if (!unsubWork) unsubWork = WorkMonitor.subscribe(() => { if (state.page === 'memory' && state.memSettingsOpen && state.mode === 'hub') requestRender(); });
             state.memStatus = null;
             state.viewer = null;
             state.hypa = null;
@@ -24475,9 +26117,11 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             try { unsubKernel?.(); } catch (_) {}
             try { unsubLog?.(); } catch (_) {}
             try { unsubLaneCache?.(); } catch (_) {}
+            try { unsubWork?.(); } catch (_) {}
             unsubKernel = null;
             unsubLog = null;
             unsubLaneCache = null;
+            unsubWork = null;
             const d = doc();
             if (root) {
                 try { root.removeEventListener('click', onClick); root.removeEventListener('input', onInput); root.removeEventListener('change', onChange); root.removeEventListener('scroll', onScroll, true); } catch (_) {}
@@ -24568,23 +26212,35 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         const MENU_FOOT_BTN_SHAPE = 'flex:1;justify-content:center;';
         const WORK_BOX_STYLE = 'display:flex;flex-direction:column;gap:6px;padding:8px 9px;border-radius:10px;background:rgba(255,244,224,.04);border:1px solid rgba(217,178,106,.24);';
         const WORK_BOX_RUN_STYLE = `${WORK_BOX_STYLE}border-color:rgba(73,210,155,.45);background:rgba(73,210,155,.06);`;
-        const WORK_BOX_ERR_STYLE = `${WORK_BOX_STYLE}border-color:rgba(243,124,124,.45);background:rgba(243,124,124,.06);`;
+        const WORK_BOX_ERR_STYLE = `${WORK_BOX_STYLE}border-color:rgba(243,124,124,.55);background:rgba(243,124,124,.09);`;
+        const WORK_BOX_CANCEL_STYLE = `${WORK_BOX_STYLE}border-color:rgba(243,124,124,.55);background:rgba(243,124,124,.09);`;
         const WORK_HEAD_STYLE = 'display:flex;align-items:center;gap:6px;min-width:0;';
         const WORK_LABEL_STYLE = 'font-size:11px;font-weight:700;color:#e8d9bd;letter-spacing:.03em;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
         const WORK_BADGE_BASE = 'padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:700;white-space:nowrap;flex:none;';
         const WORK_BADGE_BY_STATE = {
             run: `${WORK_BADGE_BASE}color:#49d29b;background:rgba(73,210,155,.16);border:1px solid rgba(73,210,155,.45);`,
             ok: `${WORK_BADGE_BASE}color:#86efac;background:rgba(73,210,155,.12);border:1px solid rgba(73,210,155,.35);`,
-            err: `${WORK_BADGE_BASE}color:#fca5a5;background:rgba(243,124,124,.15);border:1px solid rgba(243,124,124,.45);`,
+            err: `${WORK_BADGE_BASE}color:#fca5a5;background:rgba(243,124,124,.18);border:1px solid rgba(243,124,124,.5);`,
+            cancelled: `${WORK_BADGE_BASE}color:#fca5a5;background:rgba(243,124,124,.18);border:1px solid rgba(243,124,124,.5);`,
             idle: `${WORK_BADGE_BASE}color:#bfae8e;background:rgba(255,244,224,.06);border:1px solid rgba(217,178,106,.24);`
         };
         const WORK_MINI_BTN_STYLE = 'appearance:none;padding:2px 7px;border-radius:7px;border:1px solid rgba(217,178,106,.28);background:rgba(255,244,224,.06);color:#f3eadb;font:inherit;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1.3;flex:none;';
+        const WORK_CANCEL_BTN_STYLE = 'appearance:none;padding:2px 8px;border-radius:7px;border:1px solid rgba(248,113,113,.55);background:rgba(127,29,29,.28);color:#fecaca;font:inherit;font-size:10.5px;font-weight:700;cursor:pointer;white-space:nowrap;line-height:1.3;flex:none;';
+        const WORK_RESUME_BTN_STYLE = 'appearance:none;padding:2px 8px;border-radius:7px;border:1px solid rgba(217,178,106,.55);background:rgba(217,178,106,.22);color:#f6e7c4;font:inherit;font-size:10.5px;font-weight:700;cursor:pointer;white-space:nowrap;line-height:1.3;flex:none;';
+        const WORK_RETRY_BTN_STYLE = 'appearance:none;padding:2px 8px;border-radius:7px;border:1px solid rgba(217,178,106,.55);background:rgba(217,178,106,.22);color:#f6e7c4;font:inherit;font-size:10.5px;font-weight:700;cursor:pointer;white-space:nowrap;line-height:1.3;flex:none;';
+        const WORK_DISMISS_BTN_STYLE = 'appearance:none;padding:2px 6px;border-radius:7px;border:1px solid rgba(243,124,124,.32);background:transparent;color:#fca5a5;font:inherit;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1.3;flex:none;';
         const WORK_ROW_STYLE = 'display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:8px;background:rgba(12,9,7,.5);border:1px solid rgba(217,178,106,.16);';
+        const WORK_ROW_ERR_STYLE = 'display:flex;flex-direction:column;gap:4px;padding:6px 8px;border-radius:8px;background:rgba(48,14,14,.42);border:1px solid rgba(243,124,124,.36);';
         const WORK_ROW_TOP_STYLE = 'display:flex;align-items:center;gap:6px;min-width:0;';
+        const WORK_META_ROW_STYLE = 'display:flex;align-items:center;gap:6px;min-width:0;';
+        const WORK_ACTION_ROW_STYLE = 'display:flex;align-items:center;gap:5px;flex:none;';
         const WORK_DOT_STYLE = 'width:6px;height:6px;border-radius:50%;background:#49d29b;flex:none;';
+        const WORK_DOT_ERR_STYLE = 'width:6px;height:6px;border-radius:50%;background:#f37c7c;flex:none;';
         const WORK_ROW_TITLE_STYLE = 'flex:1;min-width:0;font-size:11.5px;font-weight:650;color:#f3eadb;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
         const WORK_TIME_STYLE = 'font-size:10.5px;color:#86efac;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none;';
-        const WORK_DETAIL_STYLE = 'font-size:11px;color:#bfae8e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+        const WORK_TIME_ERR_STYLE = 'font-size:10.5px;color:#fca5a5;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none;';
+        const WORK_DETAIL_STYLE = 'flex:1;min-width:0;font-size:11px;color:#bfae8e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+        const WORK_ERR_REASON_STYLE = 'font-size:11px;line-height:1.4;color:#fecaca;background:rgba(127,29,29,.24);border:1px solid rgba(243,124,124,.28);border-radius:6px;padding:4px 6px;white-space:normal;word-break:break-word;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;';
         const WORK_TRACK_STYLE = 'position:relative;height:3px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;';
         const WORK_INDET_STYLE = 'position:absolute;top:0;bottom:0;left:0;width:36%;border-radius:999px;background:#49d29b;will-change:transform;';
         const WORK_SUMMARY_STYLE = 'font-size:11.5px;color:#d8c7a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
@@ -24894,24 +26550,32 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                     label: w.status || '실행 중',
                     detail: w.detail || '',
                     progress: w.progress,
-                    startedAt: 0
+                    startedAt: 0,
+                    cancellable: false
                 }));
             const active = [...wm.active, ...widgetActive];
             const nowTs = Date.now();
             const recentJob = wm.recent[0] || null;
             const lastAct = ActivityLog.list(1)[0] || null;
+            const stopped = (active.length === 0 && recentJob && !recentJob.dismissed
+                && (recentJob.status === 'cancelled' || recentJob.status === 'failed')
+                && (nowTs - recentJob.endedAt) < 30 * 60000)
+                ? recentJob
+                : null;
             let latest = null;
-            if (recentJob && (!lastAct || recentJob.endedAt >= lastAct.at)) {
+            if (recentJob && !recentJob.dismissed && (!lastAct || recentJob.endedAt >= lastAct.at)) {
                 latest = {
                     ok: recentJob.ok,
+                    cancelled: Boolean(recentJob.cancelled),
                     title: `${recentJob.sourceName} · ${recentJob.summary || recentJob.label}`,
                     ms: recentJob.ms,
                     at: recentJob.endedAt,
                     error: recentJob.error
                 };
-            } else if (lastAct) {
+            } else if (lastAct && (!recentJob?.dismissed || lastAct.at > recentJob.endedAt)) {
                 latest = {
                     ok: lastAct.kind !== 'error',
+                    cancelled: false,
                     title: lastAct.label,
                     ms: 0,
                     at: lastAct.at,
@@ -24920,9 +26584,10 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             }
             let state = 'idle';
             if (active.length > 0) state = 'run';
+            else if (stopped) state = stopped.status === 'cancelled' ? 'cancelled' : 'err';
             else if (latest && latest.ok === false && (nowTs - latest.at) < 10 * 60000) state = 'err';
             else if (latest && latest.ok === true && (nowTs - latest.at) < 2 * 60000) state = 'ok';
-            return { state, active: active.slice(0, 3), totalActive: active.length, latest };
+            return { state, active: active.slice(0, 3), totalActive: active.length, stopped, latest };
         };
         const buildModel = () => {
             const orient = orientOf(prefs.edge);
@@ -25388,7 +27053,10 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
         const menuStructSig = (model) => JSON.stringify({
             wk: [
                 model.work?.state || 'idle',
-                (model.work?.active || []).map(a => [a.id, a.progress === null ? 0 : 1, a.detail ? 1 : 0])
+                (model.work?.active || []).map(a => [a.id, a.progress === null ? 0 : 1, a.detail ? 1 : 0, a.cancellable !== false ? 1 : 0]),
+                model.work?.stopped
+                    ? [model.work.stopped.id, model.work.stopped.status, model.work.stopped.canResume ? 1 : 0, model.work.stopped.canRetry ? 1 : 0, model.work.stopped.detail ? 1 : 0, model.work.stopped.error ? 1 : 0]
+                    : null
             ],
             w: model.widgets.map(w => [
                 w.key, w.icon, w.title, w.accent, w.detail ? 1 : 0, w.progress === null ? 0 : 1,
@@ -25432,7 +27100,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
 
         const workBadgeText = (work) => (work.state === 'run'
             ? `진행 중 ${work.totalActive}건`
-            : (work.state === 'err' ? '오류 확인' : (work.state === 'ok' ? '최근 완료' : '대기 중')));
+            : (work.state === 'cancelled' ? '취소됨' : (work.state === 'err' ? '오류 확인' : (work.state === 'ok' ? '최근 완료' : '대기 중'))));
         const workSummaryText = (work) => {
             const lt = work?.latest;
             if (!lt) return '현재 실행 중인 작업이 없습니다 · 대기 중';
@@ -25443,8 +27111,8 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             if (ago) parts.push(ago);
             return parts.join(' · ');
         };
-        const workFillStyle = (progress) => `height:100%;width:${Math.round((progress || 0) * 100)}%;background:#49d29b;border-radius:999px;transition:width .25s ease-out;`;
-        const workPanelStyle = (st) => (st === 'run' ? WORK_BOX_RUN_STYLE : (st === 'err' ? WORK_BOX_ERR_STYLE : WORK_BOX_STYLE));
+        const workFillStyle = (progress, isErr = false) => `height:100%;width:${Math.round((progress || 0) * 100)}%;background:${isErr ? '#f37c7c' : '#49d29b'};border-radius:999px;transition:width .25s ease-out;`;
+        const workPanelStyle = (st) => (st === 'run' ? WORK_BOX_RUN_STYLE : (st === 'cancelled' ? WORK_BOX_CANCEL_STYLE : (st === 'err' ? WORK_BOX_ERR_STYLE : WORK_BOX_STYLE)));
 
         const buildWorkPanel = async (doc, work) => {
             const panel = await mk(doc, 'div', {
@@ -25475,22 +27143,29 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                     const rowTitleText = `${item.icon || '⚙️'} ${item.sourceName} · ${item.label}`;
                     const timeText = item.startedAt ? fmtElapsed(Date.now() - item.startedAt) : '실행 중';
                     const hasProg = item.progress !== null;
-                    const [row, topRow, dot, rTitle, rTime, rDetail, track, barFill] = await Promise.all([
+                    const canCancel = item.cancellable !== false && item.source !== 'widget';
+                    const [row, topRow, dot, rTitle, rTime, metaRow, rDetail, cancelBtn, track, barFill] = await Promise.all([
                         mk(doc, 'div', { css: WORK_ROW_STYLE, attrs: [['x-lbd-part', 'work-item'], ['x-lbd-work-id', item.id]] }),
                         mk(doc, 'div', { css: WORK_ROW_TOP_STYLE }),
                         mk(doc, 'span', { css: WORK_DOT_STYLE, attrs: [['x-lbd-part', 'work-dot']] }),
                         mk(doc, 'span', { css: WORK_ROW_TITLE_STYLE, text: rowTitleText, attrs: [['x-lbd-part', 'work-title']] }),
                         mk(doc, 'span', { css: WORK_TIME_STYLE, text: timeText, attrs: [['x-lbd-part', 'work-time']] }),
+                        (item.detail || canCancel) ? mk(doc, 'div', { css: WORK_META_ROW_STYLE }) : Promise.resolve(null),
                         item.detail ? mk(doc, 'div', { css: WORK_DETAIL_STYLE, text: item.detail, attrs: [['x-lbd-part', 'work-detail']] }) : Promise.resolve(null),
+                        canCancel
+                            ? mk(doc, 'button', { css: WORK_CANCEL_BTN_STYLE, text: '취소', attrs: [['x-lbd-btn', '1'], ['x-lbd-part', 'work-cancel'], ['x-lbd-work-id', item.id]], title: '진행 중인 작업 취소' })
+                            : Promise.resolve(null),
                         mk(doc, 'div', { css: WORK_TRACK_STYLE }),
                         hasProg
-                            ? mk(doc, 'div', { css: workFillStyle(item.progress), attrs: [['x-lbd-part', 'work-progress']] })
+                            ? mk(doc, 'div', { css: workFillStyle(item.progress, false), attrs: [['x-lbd-part', 'work-progress']] })
                             : mk(doc, 'div', { css: WORK_INDET_STYLE, attrs: [['x-lbd-part', 'work-indet']] })
                     ]);
                     await Promise.all([
                         appendInOrder(topRow, [dot, rTitle, rTime]),
+                        metaRow ? appendInOrder(metaRow, [rDetail || await mk(doc, 'span', { css: WORK_DETAIL_STYLE, text: '' }), cancelBtn]) : Promise.resolve(),
+                        cancelBtn ? listen(cancelBtn, 'click', () => { WorkMonitor.cancel(item.id); }) : Promise.resolve(),
                         appendInOrder(track, [barFill]),
-                        appendInOrder(row, [topRow, rDetail, track])
+                        appendInOrder(row, [topRow, metaRow, track])
                     ]);
                     children.push(row);
                     itemsMap.set(item.id, {
@@ -25501,9 +27176,46 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                         title: rowTitleText,
                         time: timeText,
                         detail: item.detail || '',
-                        fill: hasProg ? workFillStyle(item.progress) : ''
+                        fill: hasProg ? workFillStyle(item.progress, false) : ''
                     });
                 }
+            } else if (work.stopped) {
+                const st = work.stopped;
+                const isCancelled = st.status === 'cancelled';
+                const rowTitleText = `${st.icon || '⚙️'} ${st.sourceName} · ${st.label}`;
+                const timeText = fmtElapsed(st.ms);
+                const detailText = st.detail || (isCancelled ? '사용자가 작업을 취소했습니다' : '');
+                const reasonText = isCancelled
+                    ? `중단 사유: ${st.error || '사용자가 작업을 취소했습니다'}`
+                    : `실패 사유: ${st.error || '알 수 없는 오류'}`;
+                const fillPct = st.progress !== null && st.progress !== undefined ? st.progress : 1;
+                const [row, topRow, dot, rTitle, rTime, metaRow, rDetail, actionRow, actionBtn, dismissBtn, reasonEl, track, barFill] = await Promise.all([
+                    mk(doc, 'div', { css: WORK_ROW_ERR_STYLE, attrs: [['x-lbd-part', 'work-item'], ['x-lbd-work-id', st.id]] }),
+                    mk(doc, 'div', { css: WORK_ROW_TOP_STYLE }),
+                    mk(doc, 'span', { css: WORK_DOT_ERR_STYLE, attrs: [['x-lbd-part', 'work-dot-stopped']] }),
+                    mk(doc, 'span', { css: WORK_ROW_TITLE_STYLE, text: rowTitleText, attrs: [['x-lbd-part', 'work-title']] }),
+                    mk(doc, 'span', { css: WORK_TIME_ERR_STYLE, text: timeText, attrs: [['x-lbd-part', 'work-time']] }),
+                    mk(doc, 'div', { css: WORK_META_ROW_STYLE }),
+                    mk(doc, 'div', { css: WORK_DETAIL_STYLE, text: detailText, attrs: [['x-lbd-part', 'work-detail']] }),
+                    mk(doc, 'div', { css: WORK_ACTION_ROW_STYLE }),
+                    isCancelled
+                        ? mk(doc, 'button', { css: WORK_RESUME_BTN_STYLE, text: '재개', attrs: [['x-lbd-btn', '1'], ['x-lbd-part', 'work-resume'], ['x-lbd-work-id', st.id]], title: '중단된 작업 이어서 재개' })
+                        : mk(doc, 'button', { css: WORK_RETRY_BTN_STYLE, text: '재시도', attrs: [['x-lbd-btn', '1'], ['x-lbd-part', 'work-retry'], ['x-lbd-work-id', st.id]], title: '실패한 작업 다시 시도' }),
+                    mk(doc, 'button', { css: WORK_DISMISS_BTN_STYLE, text: '✕', attrs: [['x-lbd-btn', '1'], ['x-lbd-part', 'work-dismiss'], ['x-lbd-work-id', st.id]], title: '알림 닫기' }),
+                    mk(doc, 'div', { css: WORK_ERR_REASON_STYLE, text: reasonText, attrs: [['x-lbd-part', 'work-error']] }),
+                    mk(doc, 'div', { css: WORK_TRACK_STYLE }),
+                    mk(doc, 'div', { css: workFillStyle(fillPct, true), attrs: [['x-lbd-part', 'work-progress']] })
+                ]);
+                await Promise.all([
+                    appendInOrder(topRow, [dot, rTitle, rTime]),
+                    appendInOrder(actionRow, [actionBtn, dismissBtn]),
+                    appendInOrder(metaRow, [rDetail, actionRow]),
+                    listen(actionBtn, 'click', () => { void (isCancelled ? WorkMonitor.resume(st.id) : WorkMonitor.retry(st.id)); }),
+                    listen(dismissBtn, 'click', () => { WorkMonitor.dismiss(st.id); }),
+                    appendInOrder(track, [barFill]),
+                    appendInOrder(row, [topRow, metaRow, reasonEl, track])
+                ]);
+                children.push(row);
             } else {
                 summaryText = workSummaryText(work);
                 summaryEl = await mk(doc, 'div', { css: WORK_SUMMARY_STYLE, text: summaryText, attrs: [['x-lbd-part', 'work-summary']] });
@@ -26042,9 +27754,11 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             await loadPrefs();
             if (!unsubKernel) unsubKernel = ExtensionKernel.subscribe(() => scheduleRefresh());
             if (!unsubWork) unsubWork = WorkMonitor.subscribe(() => {
-                const nowBusy = WorkMonitor.snapshot().busy;
-                if (menuOpen || nowBusy !== lastWorkBusy) {
-                    lastWorkBusy = nowBusy;
+                const snap = WorkMonitor.snapshot();
+                const top = snap.recent[0];
+                const workKey = `${snap.busy ? 1 : 0}:${top?.id || ''}:${top?.status || ''}:${top?.dismissed ? 1 : 0}`;
+                if (menuOpen || workKey !== lastWorkBusy) {
+                    lastWorkBusy = workKey;
                     scheduleRefresh();
                 }
             });
@@ -26271,7 +27985,18 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             BookDock: LibraBookDock,
             Permissions: LibraPermissions,
             GUI: Object.freeze({ open: (page) => LibraGUI.open({ page }), close: () => LibraGUI.close(), isOpen: () => LibraGUI.isOpen() }),
-            Activity: Object.freeze({ list: (n) => ActivityLog.list(n), getWorkSnapshot: () => WorkMonitor.snapshot() }),
+            Activity: Object.freeze({
+                list: (n) => ActivityLog.list(n),
+                getWorkSnapshot: () => WorkMonitor.snapshot(),
+                cancelWork: (id, reason) => WorkMonitor.cancel(id, reason),
+                resumeWork: (id) => WorkMonitor.resume(id),
+                retryWork: (id) => WorkMonitor.retry(id),
+                dismissWork: (id) => WorkMonitor.dismiss(id),
+                getWorkLogs: (limit) => WorkMonitor.getLogs(limit),
+                clearWorkLogs: () => WorkMonitor.clearLogs(),
+                exportWorkLogText: (extra) => WorkMonitor.buildDebugLogText(extra),
+                exportWorkLogData: (extra) => WorkMonitor.buildDebugLogData(extra)
+            }),
             Directives: Object.freeze({
                 compile: (opts) => TurnDirectiveCompiler.compile(opts),
                 detectStoryLang: (texts, opts) => TurnDirectiveCompiler.detectStoryLang(texts, opts),

@@ -2616,11 +2616,16 @@
     for (const line0 of String(raw || '').split(/\r?\n/)) {
       const line = line0.trim();
       if (!line) continue;
-      const parts = line.split('|').map(s => s.trim());
-      if (parts.length < 3 || !parts[1] || !parts[2]) continue;
+      const firstIdx = line.indexOf('|');
+      const lastIdx = line.lastIndexOf('|');
+      if (firstIdx < 0 || lastIdx <= firstIdx) continue;
+      const name = line.slice(0, firstIdx).trim();
+      const pattern = line.slice(firstIdx + 1, lastIdx).trim();
+      const hint = line.slice(lastIdx + 1).trim();
+      if (!pattern || !hint) continue;
       try {
-        new RegExp(parts[1], 'gi');
-        out.push({ id: `custom_${out.length + 1}`, name: parts[0].slice(0, 32) || '사용자 버릇', pattern: parts[1], hint: parts[2].slice(0, 200) });
+        new RegExp(pattern, 'gi');
+        out.push({ id: `custom_${out.length + 1}`, name: name.slice(0, 32) || '사용자 버릇', pattern, hint: hint.slice(0, 200) });
       } catch (_) {}
     }
     return out;
@@ -2667,7 +2672,7 @@
     const cooldowns = opts.cooldowns && typeof opts.cooldowns === 'object' ? { ...opts.cooldowns } : {};
     if (!aiTexts.length) return { triggered: [], lines: [], prompt: '', nextCooldowns: cooldowns };
     const turnIdx = Number(opts.turnIdx || 0);
-    const inCooldown = (id) => cooldowns[id] != null && (turnIdx - Number(cooldowns[id])) < QUIRK_REST_TURNS;
+    const inCooldown = (id) => cooldowns[id] != null && turnIdx >= Number(cooldowns[id]) && (turnIdx - Number(cooldowns[id])) < QUIRK_REST_TURNS;
     const modernCtx = MODERN_SETTING_RE.test(`${opts.loreText || ''}\n${aiTexts.slice(-2).join('\n')}\n${opts.userText || ''}`);
     const rules = [...DEFAULT_QUIRK_RULES, ...parseCustomQuirks(opts.customQuirks || '')];
     const candidates = [];
@@ -2693,7 +2698,30 @@
         candidates.push({ id: rule.id, name: rule.name, hint: rule.hint, score: hits + spread });
       }
     }
-    const lastUser = String(opts.userText || [...list].reverse().find(m => String(m?.role || '').toLowerCase() === 'user')?.data || '');
+    let lastAiIdx = -1;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const m = list[i];
+      if (!m || m.disabled || m.isComment) continue;
+      const r = String(m.role || '').toLowerCase();
+      if (r === 'assistant' || r === 'ai' || r === 'model' || r === 'bot' || r === 'char' || r === 'character') {
+        const txt = stripAuxBlocks(String(m.data ?? m.content ?? '')).trim();
+        if (txt && !isOocText(txt)) { lastAiIdx = i; break; }
+      }
+    }
+    let prevUserInList = '';
+    if (lastAiIdx > 0) {
+      for (let i = lastAiIdx - 1; i >= 0; i -= 1) {
+        const m = list[i];
+        if (!m || m.disabled || m.isComment) continue;
+        if (String(m.role || '').toLowerCase() === 'user') {
+          prevUserInList = String(m.data ?? m.content ?? '');
+          break;
+        }
+      }
+    }
+    const lastUser = opts.prevUserText !== undefined
+      ? String(opts.prevUserText || '')
+      : (prevUserInList || String(opts.userText || ''));
     const latestAi = aiTexts[aiTexts.length - 1] || '';
     if (!inCooldown('user_echo') && detectUserEchoQuirk(lastUser, latestAi)) {
       candidates.push({ id: 'user_echo', name: '입력 메아리', hint: '사용자가 방금 쓴 지문·대사 문구를 그대로 되풀이하지 말고 인물의 반응으로만 이어가세요.', score: 5 });
@@ -2710,7 +2738,7 @@
   };
 
   // ── Zero-LLM Continuity Contradiction Detector (gone-character reappearance + speech register flip) ──
-  const CONTR_GONE_RE = /(?:사망|죽었|죽음|숨졌|전사|처형|살해|소멸|실종|행방불명|떠났|추방|\b(?:dead|died|killed|deceased|missing|gone)\b)/i;
+  const CONTR_GONE_RE = /(?:사망|죽었|죽음|숨졌|전사했|전사함|전사한|전사자|처형|살해|소멸|실종|행방불명|떠났|추방|\b(?:dead|died|killed|deceased|missing|gone)\b)/i;
   const CONTR_GONE_CANCEL_RE = /(?:회복|살아|생존|귀환|돌아|부활|되살|\b(?:alive|returned|revived|recovered)\b)/i;
   const CONTR_FLASHBACK_RE = /(?:회상|기억\s*속|꿈\s*속|사진|초상화|과거|예전|생전|유품|유언|flashback|memory|remembered)/i;
   const CONTR_REVIVE_CUE_RE = /(?:되살아|부활|살아\s*돌아|생존해|재등장|revived|returned\s+alive)/i;
@@ -2809,7 +2837,7 @@
     name: 'Output Guard',
     version: PLUGIN_VERSION,
     description: 'AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 과도한 말줄임표(.....), 새어 나온 비밀 표시, 첫머리의 대사 되풀이, 영어 괄호 병기를 고치고, 한국어 출력 중 뜬금없는 영어 섞임과 반복·번역투를 막도록 AI에게 알립니다.',
-    capabilities: ['memory:read', 'prompt:live', 'storage:scoped', 'ui:slot'],
+    capabilities: ['memory:read', 'prompt:read', 'prompt:live', 'storage:scoped', 'ui:slot'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '페르소나·최근 채팅 문체 분석 조회' },
       { id: 'replacer', label: '요청/응답 훅', reason: 'AI 응답 직후 반복·조사·어투 자동 감시' }
@@ -3118,11 +3146,14 @@
         let contradictions = [];
         if (cfg.contradictionGuard !== false) {
           const snap = await sdk.memory.getSnapshot({ scopeId }).catch(() => null);
-          const prevAi = msgs
+          const allAi = msgs
             .filter(m => ['assistant', 'ai', 'model', 'bot', 'char', 'character'].includes(String(m?.role || '').toLowerCase()))
             .map(m => String(m.data ?? m.content ?? ''))
-            .filter(Boolean)
-            .slice(-3, -1);
+            .filter(Boolean);
+          const rawTrim = String(content || '').trim();
+          const prevAi = (allAi.length && allAi[allAi.length - 1].trim() === rawTrim)
+            ? allAi.slice(0, -1).slice(-2)
+            : allAi.slice(-2);
           const contr = detectContinuityContradictions(res.text, {
             continuityState: snap?.continuityState || null,
             previousAssistantTexts: prevAi,
@@ -3361,23 +3392,48 @@
         const useCompiler = turnContext?.directiveCompiler === true;
         const storyLang = ['ko', 'ja', 'en'].includes(turnContext?.storyLang) ? turnContext.storyLang : (koreanCtx ? 'ko' : 'en');
 
-        const msgsForGuards = (cfg.patternGuard !== false || cfg.quirkGuard !== false)
+        const needQuirk = cfg.quirkGuard !== false;
+        const needPattern = cfg.patternGuard !== false;
+        const liveMsgs = ((needQuirk || needPattern) && !recentTexts) ? await readLiveChatMessages() : [];
+        const msgsForGuards = (needPattern || needQuirk)
           ? (recentTexts
             ? recentTexts.map(data => ({ role: 'char', data }))
-            : await readLiveChatMessages())
+            : liveMsgs)
           : [];
-        const pg = (cfg.patternGuard !== false) ? buildPatternGuard(msgsForGuards) : { score: 0, prompt: '', flaggedCliches: [], bannedPhrases: [] };
+        const pg = needPattern ? buildPatternGuard(msgsForGuards) : { score: 0, prompt: '', flaggedCliches: [], bannedPhrases: [] };
         let qRes = { triggered: [], lines: [], prompt: '', nextCooldowns: null };
-        if (cfg.quirkGuard !== false && msgsForGuards.length) {
+        if (needQuirk && msgsForGuards.length) {
           const cooldowns = await loadQuirkCooldowns(scopeId);
+          let prevUserForLastAi = '';
+          if (liveMsgs.length) {
+            let lastAiPos = -1;
+            for (let i = liveMsgs.length - 1; i >= 0; i -= 1) {
+              const r = String(liveMsgs[i]?.role || '').toLowerCase();
+              if (r === 'char' || r === 'assistant' || r === 'ai' || r === 'model' || r === 'bot' || r === 'character') {
+                const txt = stripAuxBlocks(String(liveMsgs[i]?.data ?? liveMsgs[i]?.content ?? '')).trim();
+                if (txt && !isOocText(txt)) { lastAiPos = i; break; }
+              }
+            }
+            if (lastAiPos > 0) {
+              for (let i = lastAiPos - 1; i >= 0; i -= 1) {
+                if (String(liveMsgs[i]?.role || '').toLowerCase() === 'user') {
+                  prevUserForLastAi = String(liveMsgs[i]?.data ?? liveMsgs[i]?.content ?? '');
+                  break;
+                }
+              }
+            }
+          }
           qRes = detectQuirks(msgsForGuards, {
             cooldowns,
             turnIdx: Number(turnContext.turn || 0),
             userText: turnContext.userText || '',
+            prevUserText: turnContext?.prevUserText !== undefined
+              ? String(turnContext.prevUserText || '')
+              : (liveMsgs.length ? prevUserForLastAi : ''),
             loreText: turnContext.hostPrompt || '',
             customQuirks: cfg.customQuirks || '',
           });
-          if (qRes.prompt && turnContext?.preview !== true) {
+          if (qRes.prompt && turnContext?.preview !== true && turnContext?.ooc?.readOnly !== true) {
             await saveQuirkCooldowns(scopeId, qRes.nextCooldowns);
           }
         }
@@ -3400,11 +3456,24 @@
           const { makeDirective } = LibraLink.utils.directives;
           const actorKeyOf = (v) => String(v || '').replace(/\s+/g, '').toLowerCase();
 
-          // 1) Hard continuity contradictions
+          // 1) Hard continuity contradictions (language-pure)
           for (const c of activeContradictions) {
             const actor = String(c?.name || '').trim();
             const isGone = c?.kind === 'gone_character';
-            const cText = String(c?.detail || '').trim();
+            let cText = String(c?.detail || '').trim();
+            if (storyLang === 'en') {
+              cText = isGone
+                ? `${actor || 'Character'}: recorded as dead/gone — do not depict them appearing directly in the live scene (mentions or flashbacks only).`
+                : (c?.kind === 'register_flip'
+                  ? `${actor || 'Character'}: keep dialogue speech register consistent with prior turns unless explicitly prompted.`
+                  : cText);
+            } else if (storyLang === 'ja') {
+              cText = isGone
+                ? `${actor || '人物'}: 死亡・不在として記録されているため、現在の場面に直接登場させないでください（回想・言及のみ可）。`
+                : (c?.kind === 'register_flip'
+                  ? `${actor || '人物'}: 明確な理由なく会話の口調・敬語を急に変えないでください。`
+                  : cText);
+            }
             if (!cText) continue;
             directives.push(makeDirective({
               kind: 'hard',
@@ -3424,7 +3493,7 @@
           // 2) Reactive style cautions (language-pure)
           const enLeaks = activeForeignLeaks.filter(t => /[A-Za-z]/.test(t));
           const cjkLeaks = activeForeignLeaks.filter(t => /[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]/.test(t));
-          if (enLeaks.length) {
+          if (enLeaks.length && storyLang !== 'en') {
             const sample = enLeaks.slice(0, 4).join(', ');
             const msg = storyLang === 'ja'
               ? `直前の応答に不要な英語（${sample}）が混入しました。今回の描写・セリフは自然な日本語のみで書いてください。`
@@ -3461,27 +3530,40 @@
             directives.push(makeDirective({ kind: 'style', priority: 66, bypassCooldown: true, directiveKey: 'og:pattern-guard', text: pgText, source: PLUGIN_ID }));
           }
 
-          // 4) Quirk guard (already cooldown-managed inside detectQuirks)
-          if (qRes.lines?.length) {
-            const qText = qRes.lines.map(l => String(l || '').replace(/^-\s*/, '').trim()).filter(Boolean).join(' ');
+          // 4) Quirk guard (already cooldown-managed inside detectQuirks, language-pure)
+          if (qRes.triggered?.length) {
+            const pickedQ = qRes.triggered.filter((t) => {
+              if (storyLang === 'ko') return true;
+              return t.id === 'user_echo' || t.id === 'order_lock' || String(t.id || '').startsWith('custom_');
+            });
+            const qText = pickedQ.map((t) => {
+              if (storyLang === 'ja') {
+                if (t.id === 'user_echo') return 'ユーザーの直前の描写・セリフをそのまま繰り返さず、キャラクターの反応として描写を続けてください。';
+                if (t.id === 'order_lock') return '直近の応答で段落・発話の順番が固定化しています。場面の入り方や話者の順番を変えてください。';
+              } else if (storyLang === 'en') {
+                if (t.id === 'user_echo') return 'Do not echo the user\'s phrasing verbatim; continue cleanly through the character\'s reaction.';
+                if (t.id === 'order_lock') return 'Paragraph and speaker ordering has locked into a fixed loop; vary scene openings and beat sequence.';
+              }
+              return String(t.hint || '').trim();
+            }).filter(Boolean).join(' ');
             if (qText) {
               directives.push(makeDirective({
                 kind: 'style',
                 priority: 64,
                 bypassCooldown: true,
-                directiveKey: `og:quirk:${qRes.triggered.map(t => t.id).join(',')}`,
+                directiveKey: `og:quirk:${pickedQ.map(t => t.id).join(',')}`,
                 text: qText,
                 source: PLUGIN_ID,
               }));
             }
           }
 
-          // 5) Proactive rules
+          // 5) Proactive rules (subject to compiler anti-staleness cooldown & silence budget)
           if (cfg.preventEnglishLeak !== false && storyLang === 'ko' && koreanCtx) {
             directives.push(makeDirective({
               kind: 'style',
               priority: 52,
-              bypassCooldown: true,
+              bypassCooldown: false,
               directiveKey: 'og:proactive-ko',
               text: '본문·대사·속마음은 자연스러운 한국어로만 작성하고 문장 중간에 뜬금없는 영어·괄호 병기를 섞지 마세요(고유명사·태그 제외).',
               source: PLUGIN_ID,
@@ -3493,7 +3575,7 @@
               : (storyLang === 'ja'
                 ? '三点リーダー（…）を4点以上連ねず、応答全体で1〜2回以内に抑えてください。'
                 : 'Avoid excessive ellipses (...); never use 4+ dots or repeat mid-dialogue ellipses.');
-            directives.push(makeDirective({ kind: 'style', priority: 50, bypassCooldown: true, directiveKey: 'og:proactive-ellipsis', text: elMsg, source: PLUGIN_ID }));
+            directives.push(makeDirective({ kind: 'style', priority: 50, bypassCooldown: false, directiveKey: 'og:proactive-ellipsis', text: elMsg, source: PLUGIN_ID }));
           }
 
           if (!directives.length) return [];
@@ -3555,6 +3637,19 @@
           relevance: 0.7,
           text: parts.join('\n\n'),
         }];
+      },
+      async onTurnReverted(payload = {}) {
+        const sid = String(payload?.scopeId || payload?.scope?.scopeId || (await resolveScope(payload)));
+        lastAuditByScope.delete(sid);
+        const nextLen = Number(payload?.nextLength);
+        const cooldowns = await loadQuirkCooldowns(sid);
+        const cleaned = {};
+        if (Number.isFinite(nextLen) && nextLen >= 0) {
+          for (const [k, v] of Object.entries(cooldowns)) {
+            if (Number(v) <= nextLen) cleaned[k] = v;
+          }
+        }
+        await saveQuirkCooldowns(sid, cleaned);
       },
       selfCheck,
       cleanup,

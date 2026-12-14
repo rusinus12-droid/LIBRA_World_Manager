@@ -10075,8 +10075,11 @@ const test = async (name, fn) => {
         await L.DbMemoryEngine.analyzeTurnWithLlm('chat-l0-cache', l0Store, t12, t11);
         assert.strictEqual(l0UserPrompts.length, 2);
         assert.ok(l0UserPrompts[0].includes('[OPEN P HOOKS]') && l0UserPrompts[1].includes('[OPEN P HOOKS]'), 'L0 includes open hooks');
-        assert.strictEqual(l0UserPrompts[1].indexOf('- 기한2:'), l0UserPrompts[0].indexOf('- 기한2:'), 're-mentioned hook keeps original slot offset in [OPEN P HOOKS]');
-        assert.ok(l0UserPrompts[1].indexOf('- 기한2:') >= 0 && l0UserPrompts[1].indexOf('- 기한2:') < l0UserPrompts[1].indexOf('- 기한3:'), 're-mentioned hook stays before later hooks');
+        const hookLineAt = (prompt, key) => prompt.search(new RegExp('- \\[h[0-9a-z]{5}\\] ' + key + ':'));
+        const hookIdOf = (prompt, key) => (prompt.match(new RegExp('- \\[(h[0-9a-z]{5})\\] ' + key + ':')) || [])[1] || '';
+        assert.strictEqual(hookLineAt(l0UserPrompts[1], '기한2'), hookLineAt(l0UserPrompts[0], '기한2'), 're-mentioned hook keeps original slot offset in [OPEN P HOOKS]');
+        assert.ok(hookIdOf(l0UserPrompts[0], '기한2') && hookIdOf(l0UserPrompts[1], '기한2') === hookIdOf(l0UserPrompts[0], '기한2'), 're-mentioned hook keeps its id');
+        assert.ok(hookLineAt(l0UserPrompts[1], '기한2') >= 0 && hookLineAt(l0UserPrompts[1], '기한2') < hookLineAt(l0UserPrompts[1], '기한3'), 're-mentioned hook stays before later hooks');
         const l0Div = commonPrefix(l0UserPrompts[0], l0UserPrompts[1]);
         assert.ok(l0Div > 150, `DB-Sync L0 durable [OPEN P HOOKS] prefix must not diverge at char 17 (diverged at ${l0Div})`);
 
@@ -15121,6 +15124,1308 @@ const test = async (name, fn) => {
         const outLegacy = await host.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '열쇠를 본다.' }], 'model');
         const liveLegacy = String(outLegacy.find(m => String(m.content).startsWith('[LIBRA Live Context'))?.content || '');
         assert.ok(liveLegacy.includes('[OOC Director Notes]') && liveLegacy.includes('[World Core Live]') && !liveLegacy.includes('[이번 턴 실행 지시]'), 'disabling compiler cleanly restores legacy blocks');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('159. Recall accuracy: whole-entry budget trim, one-scale RRF with shared ranks, scene contrast with rescue, input-named state characters, hook ids', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+        const eqJ = (a, b, msg) => assert.strictEqual(JSON.stringify(a), JSON.stringify(b), msg);
+
+        // 1) Shared ranks: equal scores share a rank, scores that fail the test get none.
+        const ranks = db.sharedRanks([0, 2, 0, 2, 1, 0], s => s > 0);
+        eqJ([...ranks.entries()].sort((a, b) => a[0] - b[0]), [[1, 1], [3, 1], [4, 3]]);
+
+        // 2) One scale: a word-only #1 no longer beats the meaning #1; in neither list scores 0.
+        const N = 200;
+        const semTop = db.hybridRecallScore({ semRank: 1, lexRank: 0, lex: 0, topLex: 3, fused: true, floorRank: N });
+        const lexTop = db.hybridRecallScore({ semRank: 0, lexRank: 1, lex: 3, topLex: 3, fused: true, floorRank: N });
+        const both = db.hybridRecallScore({ semRank: 2, lexRank: 2, lex: 2, topLex: 3, fused: true, floorRank: N });
+        assert.ok(Math.abs(semTop - lexTop) < 1e-12, `meaning-only #1 and word-only #1 tie: ${semTop} vs ${lexTop}`);
+        assert.ok(both > semTop, 'ranked in both lists beats either alone');
+        assert.strictEqual(db.hybridRecallScore({ semRank: 0, lexRank: 0, lex: 0, topLex: 3, fused: true, floorRank: N }), 0);
+        assert.strictEqual(db.hybridRecallScore({ lex: 1.5, topLex: 3, fused: false }), 0.5, 'no semantic ranks: lexical score alone, as before');
+
+        // 3) Scene contrast: records close to every query leave the semantic ranking, with guards.
+        const dim = 8;
+        const vec = (pairs) => {
+            const v = new Float32Array(dim);
+            for (const [i, x] of pairs) v[i] = x;
+            return v;
+        };
+        const cos = (a, b) => {
+            let d = 0;
+            let na = 0;
+            let nb = 0;
+            for (let i = 0; i < dim; i += 1) {
+                d += a[i] * b[i];
+                na += a[i] * a[i];
+                nb += b[i] * b[i];
+            }
+            return d / Math.sqrt(na * nb);
+        };
+        const vectors = [];
+        for (let i = 0; i < 8; i += 1) vectors.push(vec([[0, 1]]));              // generic ("they talked")
+        vectors.push(vec([[1, 1], [0, 0.3]]), vec([[1, 1], [0, 0.3]]));          // about the asked topic
+        for (let t = 2; t <= 5; t += 1) vectors.push(vec([[t, 1], [0, 0.3]]));   // other topics
+        const q = vec([[0, 0.6], [1, 0.8]]);
+        const sems = vectors.map(v => cos(q, v));
+        assert.ok(sems.every(s => s > 0.15), 'all pass the plain cosine threshold');
+        const sel = db.selectSemanticEntries(sems, vectors, q, true);
+        assert.strictEqual(sel.stats.applied, true, JSON.stringify(sel.stats));
+        assert.ok(sel.eligible.has(8) && sel.eligible.has(9), 'records about the asked topic stay');
+        assert.ok([10, 11, 12, 13].every(i => !sel.eligible.has(i)), 'records about other topics leave');
+        assert.strictEqual([...sel.eligible].filter(i => i < 8).length, 1, 'of the generic records only the rescued one stays');
+        assert.strictEqual(sel.stats.rescued, 1);
+        assert.strictEqual(sel.stats.removed, 11);
+        const few = db.selectSemanticEntries(sems.slice(0, 10), vectors.slice(0, 10), q, true);
+        assert.strictEqual(few.stats.reason, 'few_vectors');
+        assert.strictEqual(few.eligible.size, 10, 'too few vectors: plain threshold');
+        const same = Array.from({ length: 12 }, () => vec([[0, 1], [1, 0.5]]));
+        const sameSel = db.selectSemanticEntries(same.map(v => cos(q, v)), same, q, true);
+        assert.strictEqual(sameSel.stats.reason, 'none_kept');
+        assert.strictEqual(sameSel.eligible.size, 12, 'contrast that keeps nothing turns itself off');
+        assert.strictEqual(db.selectSemanticEntries(sems, vectors, q, false).eligible.size, 14, 'switch off: plain threshold');
+
+        // 4) Continuity state: input-named people survive the 14-person cap; the first 7 never move.
+        const names = ['유세령', '서지훈', '에리스', '한도윤', '박민재', '최유나', '강태오', '윤하린', '임채원', '오세진',
+            '장민호', '신다은', '문지아', '배현우', '조은서', '권나래', '홍시우', '한서윤', '남궁현', '백아린'];
+        const chars = names.map(name => ({ name, aliases: [] }));
+        const ordered = db.orderStateCharactersForFocus(chars, { text: '서윤에게 백아린이 뭐라고 했는지 묻는다', cast: ['권나래'] });
+        assert.strictEqual(ordered.length, 14);
+        eqJ(ordered.slice(0, 7).map(c => c.name), names.slice(0, 7), 'first 7 of the stored order stay in place');
+        eqJ(ordered.slice(7, 10).map(c => c.name), ['한서윤', '백아린', '권나래'], 'input order (short name too), then active cast');
+        eqJ(ordered.slice(10).map(c => c.name), ['윤하린', '임채원', '오세진', '장민호'], 'the rest keep stored order');
+        const ten = chars.slice(0, 10);
+        eqJ(db.orderStateCharactersForFocus(ten, { text: '오세진' }).map(c => c.name), names.slice(0, 10), '14 or fewer: nothing moves');
+        // Unnamed extras are filtered out before the 14-person cap so they never consume real slots.
+        const extraProjected = {
+            status: 'ready',
+            reviewedThroughTurn: 1,
+            characters: [
+                { id: 'ex-1', name: '낯선 남자', aliases: [], state: { 위치: '광장' }, fieldEvidence: {}, fieldHistory: {}, fieldLocks: {} },
+                { id: 'ex-2', name: '지나가는 행인', aliases: [], state: { 위치: '광장' }, fieldEvidence: {}, fieldHistory: {}, fieldLocks: {} },
+                ...names.slice(0, 14).map((name, idx) => ({
+                    id: `ch-${idx}`,
+                    name,
+                    aliases: [],
+                    state: { 위치: '광장' },
+                    fieldEvidence: { 위치: { turnIdx: 1 } },
+                    fieldHistory: {},
+                    fieldLocks: {}
+                }))
+            ],
+            relationships: [],
+            world: [],
+            narrative: { openThreads: [], resolvedThreads: [], recentEvents: [], activeArcs: [], continuityLocks: [] },
+            pendingClaims: []
+        };
+        const stateBlock = db.formatContinuityStateForPrompt(extraProjected, 1, '광장', '낮', {});
+        for (const nm of names.slice(0, 14)) {
+            assert.ok(stateBlock.includes(`- ${nm}:`), `unnamed extras must not push ${nm} out of the 14-person cap`);
+        }
+
+        // 5) Hook ids
+        const mkRec = (id, turnIdx, P = [], resolved = []) => ({ id, turnIdx, packet: { source: 'llm', s: 's', loc: 'l', cast: [], axes: { E: [], W: [], N: [], P }, resolved } });
+        const r1 = mkRec('hk-1', 1, [{ key: '마녀 의뢰', text: '마녀의 약초 세 가지를 구해 오기' }]);
+        const r2 = mkRec('hk-2', 2, [{ key: '귀환 약속', text: '해가 지기 전에 마을로 돌아오기' }]);
+        const r3 = mkRec('hk-3', 3, [{ key: '마녀 의뢰', text: '약초 두 가지를 더 구해야 함' }]);
+        let lc = db.buildMemoryLifecycle([r1, r2, r3], []);
+        const witch = lc.allOpenHooks.find(h => h.key === '마녀 의뢰');
+        const home = lc.allOpenHooks.find(h => h.key === '귀환 약속');
+        assert.ok(/^h[0-9a-z]{5}$/.test(witch.hid) && /^h[0-9a-z]{5}$/.test(home.hid) && witch.hid !== home.hid);
+        assert.strictEqual(witch.hid, db.buildMemoryLifecycle([r1, r2], []).allOpenHooks.find(h => h.key === '마녀 의뢰').hid, 'a restated hook keeps the id of its first mention');
+        assert.strictEqual(witch.text, '약초 두 가지를 더 구해야 함', 'latest wording still wins');
+        const guide = db.buildInlinePacketGuide(L._internal.CORE_CONFIG.memory, lc.openHooks);
+        assert.ok(guide.includes(`${witch.hid} 마녀 의뢰`) && guide.includes('never just because the scene moved on'), guide);
+
+        const p4 = { resolved: [`${witch.hid} 마녀 의뢰`] };
+        db.bindResolvedHookIds(p4, lc.allOpenHooks);
+        eqJ(p4.resolved, ['마녀 의뢰'], 'packet.resolved keeps keys for the state and extensions');
+        assert.strictEqual(p4.resolvedHooks[0].id, witch.hid);
+        const r4 = mkRec('hk-4', 4, [], p4.resolved);
+        r4.packet.resolvedHooks = p4.resolvedHooks;
+        lc = db.buildMemoryLifecycle([r1, r2, r3, r4], []);
+        eqJ(lc.allOpenHooks.map(h => h.key), ['귀환 약속'], 'the id closes the whole group and nothing else');
+        const r5 = mkRec('hk-5', 5, [{ key: '마녀 의뢰', text: '마녀가 새 약초를 또 부탁함' }]);
+        lc = db.buildMemoryLifecycle([r1, r2, r3, r4, r5], []);
+        assert.ok(lc.allOpenHooks.some(h => h.key === '마녀 의뢰' && h.turnIdx === 5), 'a closed hook raised again later is open again');
+
+        lc = db.buildMemoryLifecycle([r1, r2, r3], []);
+        const p6 = { resolved: [`${witch.hid} 귀환 약속`] };
+        db.bindResolvedHookIds(p6, lc.allOpenHooks);
+        eqJ(p6.resolved, ['귀환 약속'], 'wrong id, words naming another open hook: the words win');
+        assert.strictEqual(p6.resolvedHooks[0].id, home.hid);
+        const p7 = { resolved: ['hzzzzz 귀환 약속', '마녀 의뢰'] };
+        db.bindResolvedHookIds(p7, lc.allOpenHooks);
+        eqJ(p7.resolved, ['귀환 약속', '마녀 의뢰'], 'unknown id with exact label binds to the matching open hook');
+        assert.strictEqual(p7.resolvedHooks?.[0]?.id, home.hid);
+        const p7b = { resolved: ['h9k2x1 없는 약속'] };
+        db.bindResolvedHookIds(p7b, lc.allOpenHooks);
+        eqJ(p7b.resolved, ['없는 약속'], 'explicit unknown id with no matching hook strips bogus id prefix');
+        assert.strictEqual(p7b.resolvedHooks, undefined);
+        const p7c = { resolved: ['h9k2x1 귀환의 약속'] };
+        db.bindResolvedHookIds(p7c, lc.allOpenHooks);
+        eqJ(p7c.resolved, ['귀환 약속'], 'explicit unknown id with fuzzy label binds to matching hook');
+        assert.strictEqual(p7c.resolvedHooks?.[0]?.id, home.hid);
+        const dealOpen = db.buildMemoryLifecycle([mkRec('hk-deal', 1, [{ key: 'weapon deal', text: 'smuggle weapons out of port' }])], []).allOpenHooks;
+        const p7d = { resolved: ['harbor deal'] };
+        db.bindResolvedHookIds(p7d, dealOpen);
+        eqJ(p7d.resolved, ['harbor deal'], 'plain English 6-letter h-word is not corrupted or falsely bound');
+        assert.strictEqual(p7d.resolvedHooks, undefined);
+
+        // Merged hook group closed by id also clears all member key variants from continuityState.openThreads.
+        const mergedStore = await db.loadChatStore('chat-159-merged-hooks', 'chat-159-merged-hooks');
+        const m1 = { id: 'mh-1', turnIdx: 1, origin: 'live', cleanU: 'u1', cleanA: 'a1', packet: { source: 'llm', s: 's1', loc: '숲', cast: ['마녀'], axes: { E: [], W: [], N: [], P: [{ key: '마녀 의뢰', text: '마녀의 약초 세 가지를 구해 오기' }] }, resolved: [] } };
+        const m2 = { id: 'mh-2', turnIdx: 2, origin: 'live', cleanU: 'u2', cleanA: 'a2', packet: { source: 'llm', s: 's2', loc: '숲', cast: ['마녀'], axes: { E: [], W: [], N: [], P: [{ key: '마녀의 의뢰', text: '마녀의 약초 세 가지를 구해 오기 (계속)' }] }, resolved: [] } };
+        const mergedLc = db.buildMemoryLifecycle([m1, m2], []);
+        assert.strictEqual(mergedLc.allOpenHooks.length, 1, 'variant keys sharing hook text merge into one group');
+        const mergedPkt3 = { source: 'llm', s: 's3', loc: '숲', cast: ['마녀'], axes: { E: [], W: [], N: [], P: [] }, resolved: [`${mergedLc.allOpenHooks[0].hid} 마녀의 의뢰`] };
+        db.bindResolvedHookIds(mergedPkt3, mergedLc.allOpenHooks);
+        const m3 = { id: 'mh-3', turnIdx: 3, origin: 'live', cleanU: 'u3', cleanA: 'a3', packet: mergedPkt3 };
+        [m1, m2, m3].forEach(r => mergedStore.recordsById.set(r.id, { ...r, rawU: r.cleanU, rawA: r.cleanA }));
+        mergedStore.manifest.activeChain = [m1.id, m2.id, m3.id];
+        const mergedState = db.reduceContinuityState(mergedStore, { force: true });
+        eqJ(mergedState.narrative.openThreads, [], 'closing merged hook group by id clears every variant key from openThreads');
+        const r8 = mkRec('hk-8', 4, [], [home.hid]);
+        lc = db.buildMemoryLifecycle([r1, r2, r3, r8], []);
+        assert.ok(!lc.allOpenHooks.some(h => h.key === '귀환 약속') && lc.allOpenHooks.some(h => h.key === '마녀 의뢰'), 'an id no one bound (hand edit) still closes the hook it names');
+
+        // Inline packets are bound at sync time.
+        const chat = { id: 'chat-159-hooks', name: 'Hooks', localLore: [], message: [
+            { role: 'user', chatId: 'h-u-1', data: '마녀에게 간다.' },
+            { role: 'char', chatId: 'h-a-1', data: '마녀가 약초를 부탁했다.\n<!-- LIBRA_PKT\nS: 마녀가 약초 세 가지를 부탁했다.\nLOC: 숲 | TIME: 낮 | CAST: 마녀\nP: 마녀 의뢰 | 마녀의 약초 세 가지를 구해 오기\n-->' }
+        ] };
+        const hookStore = await db.loadChatStore('chat-159-hooks', chat.id);
+        await db.syncLiveChat(hookStore, chat, 'Hooks', { lore: [] });
+        const inlineHid = db.buildMemoryLifecycle(db.getActiveRecords(hookStore), []).allOpenHooks[0].hid;
+        chat.message.push(
+            { role: 'user', chatId: 'h-u-2', data: '약초를 건넨다.' },
+            { role: 'char', chatId: 'h-a-2', data: `마녀가 약초를 받았다.\n<!-- LIBRA_PKT\nS: 약초를 전달했다.\nLOC: 숲 | TIME: 저녁 | CAST: 마녀\nRESOLVED: ${inlineHid} 마녀 의뢰\n-->` }
+        );
+        await db.syncLiveChat(hookStore, chat, 'Hooks', { lore: [] });
+        const hookRecs = db.getActiveRecords(hookStore);
+        eqJ(hookRecs[1].packet.resolved, ['마녀 의뢰'], JSON.stringify(hookRecs[1].packet));
+        assert.strictEqual(hookRecs[1].packet.resolvedHooks?.[0]?.id, inlineHid);
+        assert.strictEqual(db.buildMemoryLifecycle(hookRecs, []).allOpenHooks.length, 0);
+
+        // 6) Budget trim drops whole entries instead of cutting a line in half.
+        const trimStore = await db.loadChatStore('chat-159-trim', 'chat-159-trim');
+        const trimRecs = Array.from({ length: 24 }, (_, i) => ({
+            id: `tr-${i + 1}`,
+            turnIdx: i + 1,
+            origin: 'live',
+            cleanU: `등대 ${i + 1}번째 질문`,
+            cleanA: `등대지기가 ${i + 1}번째 밤에 불을 밝혔다.`,
+            packet: {
+                source: 'llm',
+                s: `등대지기가 ${i + 1}번째 밤 등대 불빛과 항로 기록을 점검했다.`,
+                loc: '등대',
+                cast: ['등대지기'],
+                axes: {
+                    E: [{ key: '등대지기.상태', text: `${i + 1}번째 밤 피곤하지만 불을 지킴` }],
+                    W: [{ key: '등대', text: `${i + 1}번째 밤 렌즈 청소 완료, 항로 표식 재정비` }],
+                    N: [{ key: `점검${i + 1}`, text: `등대지기가 ${i + 1}번째 밤 항로 기록을 남김` }],
+                    P: []
+                },
+                resolved: []
+            }
+        }));
+        trimRecs.forEach(r => trimStore.recordsById.set(r.id, { ...r, rawU: r.cleanU, rawA: r.cleanA }));
+        trimStore.manifest.activeChain = trimRecs.map(r => r.id);
+        const trimCfg = { ...L._internal.CORE_CONFIG, memory: { ...L._internal.CORE_CONFIG.memory, excludeRecentTurns: 0 } };
+        const q6 = [{ role: 'user', content: '등대지기가 항로 기록을 남긴 밤들을 떠올려 봐' }];
+        const full = await db.buildRecallContext(trimStore, q6, { cfg: trimCfg, excludeRecentTurns: 0, totalBudgetChars: 100000 });
+        const tight = await db.buildRecallContext(trimStore, q6, { cfg: trimCfg, excludeRecentTurns: 0, totalBudgetChars: 800 });
+        assert.ok(full.dynamicBlock.length > tight.dynamicBlock.length, `${full.dynamicBlock.length} > ${tight.dynamicBlock.length}`);
+        assert.ok(tight.stats.budgetDroppedEntries > 0, JSON.stringify(tight.stats.budgetDroppedEntries));
+        assert.ok(!tight.dynamicBlock.includes('[trimmed]'), tight.dynamicBlock);
+        const fullLines = new Set(full.dynamicBlock.split('\n'));
+        for (const line of tight.dynamicBlock.split('\n')) assert.ok(fullLines.has(line), `whole lines only: "${line}"`);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('160. Stage 1 & 2 accuracy: identity protection, L0 known state, persistent secret tags, secret-aware recall, entity.secret directive & Entity Core secret ledger', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+
+        // 1) Stage 1A: identity/outfit/inventory buckets + identity survival across lag/age
+        assert.strictEqual(db.CHAR_FIELD_SYNONYM_BUCKET('정체'), '__identity__');
+        assert.strictEqual(db.CHAR_FIELD_SYNONYM_BUCKET('소속'), '__identity__');
+        assert.strictEqual(db.CHAR_FIELD_SYNONYM_BUCKET('차림'), '__outfit__');
+        assert.strictEqual(db.CHAR_FIELD_SYNONYM_BUCKET('소지품'), '__inventory__');
+        const stState = {
+            status: 'ready',
+            reviewedThroughTurn: 12,
+            characters: [{
+                id: 'c-sera',
+                name: '세라',
+                aliases: [],
+                state: { 정체: '황실 첩자', 차림: '검은 망토', 위치: '광장', 행동: '서성임' },
+                fieldEvidence: {
+                    정체: { turnIdx: 1, source: 'turn_l0' },
+                    차림: { turnIdx: 10, source: 'turn_l0' },
+                    위치: { turnIdx: 12, source: 'turn_l0' },
+                    행동: { turnIdx: 10, source: 'turn_l0' }
+                },
+                fieldHistory: {},
+                fieldLocks: {}
+            }],
+            relationships: [],
+            world: [],
+            narrative: { openThreads: [], resolvedThreads: [], recentEvents: [], activeArcs: [], continuityLocks: [] },
+            pendingClaims: []
+        };
+        const stBlock = db.formatContinuityStateForPrompt(stState, 14, '광장', '밤', {});
+        assert.ok(stBlock.includes('정체=황실 첩자'), 'identity survives lag and age');
+        assert.ok(!stBlock.includes('정체=황실 첩자 [T1 last_known]'), 'identity is never marked stale');
+        assert.ok(!stBlock.includes('행동=서성임'), 'lag >= 1 still drops transient action');
+
+        // 2) Stage 1B: L0 packet rules + [CURRENT KNOWN STATE] placed after [OPEN P HOOKS]
+        const llmSpec = db.packetSpecLines('llm').join('\n');
+        assert.ok(llmSpec.includes('who gave and who received') && llmSpec.includes('CURRENT KNOWN STATE'), llmSpec);
+        const priorRec = {
+            id: 'l0-p1',
+            turnIdx: 1,
+            packet: {
+                source: 'llm',
+                s: '세라가 여관에 머물렀다.',
+                loc: '여관',
+                cast: ['세라'],
+                axes: { E: [{ key: '세라.정체', text: '황실 첩자' }, { key: '세라.차림', text: '여행자 복장' }], W: [], N: [], P: [] },
+                resolved: []
+            }
+        };
+        const curRec = { id: 'l0-p2', turnIdx: 2, cleanU: '세라에게 지도를 건넨다.', cleanA: '세라가 지도를 받아 들었다.' };
+        const knownLines = db.buildL0KnownStateLines([priorRec], curRec, priorRec);
+        assert.ok(knownLines.length === 1 && knownLines[0].includes('세라:') && knownLines[0].includes('정체=황실 첩자'), JSON.stringify(knownLines));
+        const l0Msg = db.buildLlmPacketMessages(curRec, 'LOC: 여관', [{ hid: 'h12345', key: '지도 전달', text: '지도를 건네기' }], L._internal.CORE_CONFIG, knownLines);
+        assert.ok(l0Msg.user.indexOf('[OPEN P HOOKS]') === 0 && l0Msg.user.indexOf('[CURRENT KNOWN STATE]') > l0Msg.user.indexOf('[PREVIOUS SCENE ANCHOR]'), 'KV-cache prefix stays anchored at [OPEN P HOOKS]');
+
+        // 3) Stage 2A: persistent extTags, scene contrast rescue for secrets, secret recall badges, and TurnDirectiveCompiler entity.secret
+        const secStore = await db.loadChatStore('chat-160-sec', 'chat-160-sec');
+        const dim = 8;
+        const vec = (pairs) => {
+            const v = new Float32Array(dim);
+            for (const [i, x] of pairs) v[i] = x;
+            return v;
+        };
+        const prof = db.embeddingProfileKey(L._internal.CORE_CONFIG);
+        const mkRec = (idx, s, u, a, eList = []) => ({
+            id: `srec-${idx}`,
+            turnIdx: idx,
+            origin: 'live',
+            rawU: u,
+            rawA: a,
+            cleanU: u,
+            cleanA: a,
+            packet: { source: 'llm', s, loc: '성채', cast: ['세라', '도현'], axes: { E: eList, W: [], N: [{ key: `사건${idx}`, text: s }], P: [] }, resolved: [] }
+        });
+        for (let i = 1; i <= 12; i += 1) {
+            const isSecret = i === 12;
+            const r = mkRec(
+                i,
+                isSecret ? '세라가 비밀 금고를 열었다.' : `성채 회랑에서 일상적인 대화 ${i}를 나눴다.`,
+                `질문 ${i}`,
+                isSecret ? '세라는 도현 몰래 비밀 금고에서 밀서를 꺼냈다.' : `일상 응답 ${i}`,
+                isSecret ? [{ key: '세라.비밀', text: '도현 몰래 비밀 금고에서 밀서를 꺼냄' }] : []
+            );
+            secStore.recordsById.set(r.id, r);
+            secStore.manifest.activeChain.push(r.id);
+            secStore.vectorsById.set(r.id, { profile: prof, q: db.quantizeVector(vec([[0, 1]])), dim });
+        }
+        assert.strictEqual(db.setRecordExtTag(secStore, 'srec-12', 'libra.entity.core', {
+            secretBoundary: { label: '밀서', hiddenFrom: ['도현'], knownBy: ['세라'], revealed: false }
+        }), true);
+        await db.saveChatStore(secStore);
+        // Clear in-memory cache and reload to prove chunk persistence.
+        const reloadedSecStore = await db.loadChatStore('chat-160-sec', 'chat-160-sec');
+        assert.strictEqual(reloadedSecStore.recordsById.get('srec-12').extTags?.['libra.entity.core']?.secretBoundary?.hiddenFrom?.[0], '도현');
+        const qRes = await db.buildRecallContext(reloadedSecStore, [{ role: 'user', content: '밀서와 비밀 금고 이야기' }], {
+            cfg: { ...L._internal.CORE_CONFIG, memory: { ...L._internal.CORE_CONFIG.memory, excludeRecentTurns: 0, sceneContrast: true } },
+            excludeRecentTurns: 0,
+            queryVector: vec([[0, 0.8], [1, 0.6]])
+        });
+        assert.ok(qRes.dynamicBlock.includes('[비밀경계: 도현 모름]'), `recalled memory carries secret boundary badge:\n${qRes.dynamicBlock}`);
+
+        for (const lang of ['ko', 'ja', 'en']) {
+            const compiled = L._internal.TurnDirectiveCompiler.compile({
+                scopeId: `sec-lang-${lang}`,
+                turn: 1,
+                lang,
+                extensionItems: [{
+                    id: 'libra.entity.core:live',
+                    directives: [{
+                        extensionId: 'libra.entity.core',
+                        kind: 'hard',
+                        priority: 85,
+                        bypassCooldown: true,
+                        code: 'entity.secret',
+                        actor: '도현',
+                        conflictGroup: 'actor:도현:secret:s1',
+                        directiveKey: 'ec:secret:도현:s1',
+                        params: { actor: '도현', secret: '세라의 밀서', keepers: '세라' }
+                    }]
+                }]
+            });
+            assert.ok(compiled.directiveBlock.includes('도현') && compiled.directiveBlock.includes('세라의 밀서'), `entity.secret renders in ${lang}`);
+        }
+
+        // 4) Stage 2B: End-to-end Entity Core secret ledger + Core setTurnTag + TurnDirectiveCompiler + reveal + rebuild/revert
+        const e2eHost = configuredHost();
+        const l0Replies = [
+            'S: 세라와 도현이 성채 서재에 모였다.\nLOC: 성채 서재 | TIME: 밤 | CAST: 세라, 도현\nE: 세라.기분 | 경계심\nE: 도현.기분 | 평온함',
+            'S: 세라가 황실 첩자 신분을 도현에게 숨겼다.\nLOC: 성채 서재 | TIME: 밤 | CAST: 세라, 도현\nE: 세라.비밀 | 황실 첩자 신분을 도현에게 숨기고 있다',
+            'S: 도현이 세라의 정체를 알게 되었다.\nLOC: 성채 서재 | TIME: 밤 | CAST: 세라, 도현\nN: 도현이 세라가 황실 첩자라는 비밀을 알게 됐다'
+        ];
+        e2eHost.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'sec-u-1', data: '세라와 도현이 서재에 들어왔다.' },
+            { role: 'char', chatId: 'sec-a-1', data: '도현은 촛불을 켰고 세라는 창가에 섰다.' },
+            { role: 'user', chatId: 'sec-u-2', data: '세라의 속내를 살핀다.' },
+            { role: 'char', chatId: 'sec-a-2', data: '세라는 자신의 황실 첩자 신분을 도현에게 숨기고 태연하게 대답했다.' }
+        ];
+        const e2eL = await bootCore(e2eHost);
+        e2eHost.llmReply = (sys, body) => {
+            if (!String(sys || '').includes('4-axis packet')) return null;
+            const usr = String((body?.messages || []).find(m => m?.role === 'user')?.content || '');
+            if (usr.includes('밀서를 책상')) return l0Replies[2];
+            if (usr.includes('속내를 살핀다')) return l0Replies[1];
+            return l0Replies[0];
+        };
+        e2eHost.install(ENTITY);
+        await waitFor(() => linkedIds(e2eHost).includes('libra.entity.core'), 6000, 'entity core linked');
+
+        await e2eL.Memory.syncNow({ excludeRecentTurns: 0 });
+        const ecApi = e2eHost.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const e2eScope = (await e2eL.Memory.resolveScope(false)).rawScopeId;
+        const secretsAfterT2 = await ecApi.getSecrets(e2eScope);
+        assert.strictEqual(secretsAfterT2.length, 1, JSON.stringify(secretsAfterT2));
+        assert.strictEqual(secretsAfterT2[0].revealed, false);
+        assert.ok(secretsAfterT2[0].hiddenFrom.includes('도현'), JSON.stringify(secretsAfterT2[0]));
+
+        // Core store record for T2 received persistent secretBoundary tag from Entity Core.
+        const { store: e2eStore } = await e2eL.DbMemoryEngine.resolveStoreForOptions({});
+        const t2Rec = e2eL.DbMemoryEngine.getActiveRecords(e2eStore).find(r => r.turnIdx === 2);
+        assert.strictEqual(t2Rec.extTags?.['libra.entity.core']?.secretBoundary?.revealed, false);
+        assert.ok(t2Rec.extTags['libra.entity.core'].secretBoundary.hiddenFrom.includes('도현'));
+
+        // beforeRequest emits entity.secret hard directive without duplicating the row in [Entity Core Readings].
+        await e2eHost.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '도현에게 말을 건넨다.' }], 'model');
+        const snapT2 = plain(e2eL.Prompt.getLast());
+        const dirT2 = String(snapT2.sources?.find(s => s.id === 'core.directives:compiled')?.text || '');
+        assert.ok(dirT2.includes('도현') && dirT2.includes('황실 첩자') && dirT2.includes('■ 절대 제약'), dirT2);
+        assert.ok(!snapT2.liveBlock.includes('[지식경계] 도현 · 비밀 경계'), 'promoted secret directive must not duplicate in readings');
+
+        // Turn 3 reveals the secret to 도현 -> secret becomes revealed, directive stops, tag clears.
+        e2eHost.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'sec-u-3', data: '밀서를 책상 위에 내려놓는다.' },
+            { role: 'char', chatId: 'sec-a-3', data: '도현이 밀서를 읽고 세라가 황실 첩자라는 비밀을 알게 됐다.' }
+        );
+        await e2eL.Memory.syncNow({ excludeRecentTurns: 0 });
+        const secretsAfterT3 = await ecApi.getSecrets(e2eScope);
+        assert.strictEqual(secretsAfterT3[0].revealed, true, JSON.stringify(secretsAfterT3[0]));
+        assert.strictEqual(t2Rec.extTags?.['libra.entity.core'], undefined, 'revealed secret clears Core turn tag');
+        await e2eHost.runBeforeRequest([{ role: 'system', content: 'S' }, { role: 'user', content: '도현을 바라본다.' }], 'model');
+        const snapT3 = plain(e2eL.Prompt.getLast());
+        const dirT3 = String(snapT3.sources?.find(s => s.id === 'core.directives:compiled')?.text || '');
+        assert.ok(!dirT3.includes('황실 첩자'), `revealed secret directive no longer fires: ${dirT3}`);
+
+        // Manual secret survives rebuild, and rolls back when reverting the turn it was added on.
+        const added = await ecApi.addSecret(e2eScope, { text: '서재 지하에 비밀 통로가 있다', knownBy: ['세라'], hiddenFrom: ['도현'] });
+        assert.ok(added.ok && added.secret?.id);
+        await ecApi.rebuild(e2eScope);
+        assert.ok((await ecApi.getSecrets(e2eScope)).some(s => s.id === added.secret.id && !s.revealed), 'manual secret survives rebuild');
+
+        // Revert Turn 3 -> manual secret added at Turn 3 rolls back.
+        e2eHost.mockChar.chats[0].message.splice(-2, 2);
+        await e2eL.Memory.syncNow({ excludeRecentTurns: 0 });
+        await kernelOf(e2eHost).broadcastLifecycle('turn-reverted', { scopeId: e2eScope, turnIdx: 2 });
+        const secretsAfterRevert = await ecApi.getSecrets(e2eScope);
+        assert.ok(!secretsAfterRevert.some(s => s.id === added.secret.id), 'secret added on reverted turn rolls back');
+        assert.strictEqual(e2eHost.errors.length, 0, JSON.stringify(e2eHost.errors.slice(0, 3)));
+    });
+
+    await test('161. Dashboard task cancel/resume/retry with red state & failure reason + Memory Settings debug task log export (copy/download)', async () => {
+        const host = configuredHost();
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'd161-u1', data: '1번 턴: 종탑 광장에 도착했다.' },
+            { role: 'char', chatId: 'd161-a1', data: '에리스가 랜턴을 들었다.' },
+            { role: 'user', chatId: 'd161-u2', data: '2번 턴: 열쇠를 찾는다.' },
+            { role: 'char', chatId: 'd161-a2', data: '돌계단 아래에서 열쇠를 발견했다.' },
+            { role: 'user', chatId: 'd161-u3', data: '3번 턴: 종탑 문을 연다.' },
+            { role: 'char', chatId: 'd161-a3', data: '자물쇠가 철컥 열렸다.' }
+        ];
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { autoEmbed: false, resumEnabled: false } });
+        await L.BookDock.openMenu();
+        const coreDoc = host.sandboxOf(CORE_NAME).document;
+        const menuEl = () => coreDoc.getElementById('libra-book-dock-menu');
+        const workPanel = () => menuEl()?.querySelector('[x-lbd-part="work-panel"]');
+        await waitFor(() => Boolean(workPanel()), 2000, 'work panel mounted inside Dashboard');
+
+        // 1) User cancels mid-sync at Turn 2 -> green panel switches to red cancelled card with "재개" button
+        let releaseTurn2;
+        const analyzedInputs = [];
+        host.llmGateMatch = /2번 턴/;
+        host.llmGate = new Promise((resolve) => { releaseTurn2 = resolve; });
+        host.llmReply = (sys, body) => {
+            if (!String(sys || '').includes('4-axis packet')) return null;
+            const usr = (body?.messages || []).filter(m => m?.role !== 'system').map(m => String(m?.content || '')).join('\n');
+            analyzedInputs.push(usr);
+            return ['S: 요약 완료', 'LOC: 종탑 | TIME: 밤 | CAST: 에리스', 'E: 에리스.기분 | 침착함'].join('\n');
+        };
+
+        const syncPromise = L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await waitFor(() => workPanel()?.getAttribute('x-lbd-work-state') === 'run'
+            && Boolean(workPanel()?.querySelector('[x-lbd-part="work-cancel"]'))
+            && String(workPanel()?.querySelector('[x-lbd-part="work-detail"]')?.textContent || '').includes('T2 (2/3)'),
+        3000, 'running work panel shows cancel button at T2');
+
+        await workPanel().querySelector('[x-lbd-part="work-cancel"]').dispatch('click', {});
+        const cancelRes = plain(await syncPromise);
+        assert.strictEqual(cancelRes.ok, false, 'cancelled sync returns ok:false');
+        assert.strictEqual(cancelRes.cancelled, true, 'cancelled sync marks cancelled:true');
+        assert.strictEqual(cancelRes.summarizedL0, 1, 'T1 summarized before cancel at T2');
+
+        releaseTurn2();
+        host.llmGate = null;
+        host.llmGateMatch = null;
+
+        await waitFor(() => workPanel()?.getAttribute('x-lbd-work-state') === 'cancelled', 2000, 'work panel switches to red cancelled state');
+        assert.ok(workPanel().querySelector('[x-lbd-part="work-badge"]')?.textContent.includes('취소됨'), 'badge reads 취소됨');
+        assert.ok(String(workPanel().getAttribute('style') || '').includes('243,124,124'), 'panel style turns red after cancel');
+        assert.ok(Boolean(workPanel().querySelector('[x-lbd-part="work-resume"]')), '재개 button shown for user-cancelled task');
+        assert.strictEqual(workPanel().querySelector('[x-lbd-part="work-retry"]'), null, '재시도 button not shown on user cancel');
+
+        // Verify T1 was persisted and clicking "재개" continues from T2 without re-analyzing T1
+        const stBeforeResume = plain(await L.Memory.getStatus());
+        assert.strictEqual(stBeforeResume.summarizedTurns, 1, 'T1 persisted on cancel');
+        analyzedInputs.length = 0;
+
+        await workPanel().querySelector('[x-lbd-part="work-resume"]').dispatch('click', {});
+        await waitFor(() => workPanel()?.getAttribute('x-lbd-work-state') === 'ok' && L.Activity.getWorkSnapshot().busy === false, 3000, 'resumed sync finishes remaining turns');
+        const stAfterResume = plain(await L.Memory.getStatus());
+        assert.strictEqual(stAfterResume.summarizedTurns, 3, 'all 3 turns summarized after resume');
+        assert.ok(!analyzedInputs.some(u => u.includes('1번 턴')), 'T1 not re-analyzed on resume');
+        assert.ok(analyzedInputs.some(u => u.includes('2번 턴')) && analyzedInputs.some(u => u.includes('3번 턴')), 'T2 and T3 analyzed on resume');
+
+        // 2) Non-user failure mid-batch -> red err card with "재시도" button & explicit "실패 사유"
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'd161-u4', data: '4번 턴: 종소리를 듣는다.' },
+            { role: 'char', chatId: 'd161-a4', data: '종소리가 울렸다.' },
+            { role: 'user', chatId: 'd161-u5', data: '5번 턴: 탑 꼭대기로 오른다.' },
+            { role: 'char', chatId: 'd161-a5', data: '계단을 올라갔다.' }
+        );
+        host.llmReply = (sys, body) => {
+            if (!String(sys || '').includes('4-axis packet')) return null;
+            const usr = (body?.messages || []).filter(m => m?.role !== 'system').map(m => String(m?.content || '')).join('\n');
+            if (usr.includes('5번 턴')) return 'MALFORMED_NOT_A_PACKET';
+            return ['S: T4 요약', 'LOC: 종탑 | TIME: 밤 | CAST: 에리스', 'E: 에리스.기분 | 집중'].join('\n');
+        };
+        const failRes = plain(await L.Memory.syncNow({ excludeRecentTurns: 0 }));
+        assert.strictEqual(failRes.ok, false, 'partial failure returns ok:false');
+        assert.strictEqual(failRes.summarizedL0, 1, 'T4 saved before T5 failure');
+        assert.ok(String(failRes.error || '').includes('4-axis packet parse failed'), `error captured: ${failRes.error}`);
+
+        await waitFor(() => workPanel()?.getAttribute('x-lbd-work-state') === 'err', 2000, 'work panel switches to red error state');
+        assert.ok(workPanel().querySelector('[x-lbd-part="work-badge"]')?.textContent.includes('오류 확인'));
+        assert.ok(Boolean(workPanel().querySelector('[x-lbd-part="work-retry"]')), '재시도 button shown on non-user failure');
+        assert.strictEqual(workPanel().querySelector('[x-lbd-part="work-resume"]'), null, '재개 button not shown on failure');
+        const errBoxText = workPanel().querySelector('[x-lbd-part="work-error"]')?.textContent || '';
+        assert.ok(errBoxText.includes('실패 사유') && errBoxText.includes('4-axis packet parse failed'), `failure reason shown: ${errBoxText}`);
+
+        // Fix LLM reply and click "재시도" -> completes T5 and settles to ok
+        host.llmReply = () => ['S: T5 요약 완료', 'LOC: 종탑 꼭대기 | TIME: 자정 | CAST: 에리스', 'E: 에리스.기분 | 안도'].join('\n');
+        await workPanel().querySelector('[x-lbd-part="work-retry"]').dispatch('click', {});
+        await waitFor(() => workPanel()?.getAttribute('x-lbd-work-state') === 'ok' && L.Activity.getWorkSnapshot().busy === false, 3000, 'retry finishes T5');
+        assert.strictEqual((await L.Memory.getStatus()).summarizedTurns, 5, 'all 5 turns summarized after retry');
+
+        // 3) Debug task log & export (copy / download) at the bottom of 장기기억 - 설정
+        await L.BookDock.closeMenu();
+        await L.GUI.open('memory');
+        await L._internal.LibraGUI._act('mem-settings-toggle', {});
+        const guiRoot = L._internal.LibraGUI._root();
+        const html = guiRoot.innerHTML;
+        assert.ok(html.includes('data-work-log-sec="1"') && html.includes('작업 로그'), 'debug task log section rendered in Memory Settings');
+        assert.ok(html.includes('data-action="work-log-copy"') && html.includes('data-action="work-log-download"'), 'copy & download buttons rendered');
+        const secIdx = html.indexOf('data-work-log-sec="1"');
+        const migIdx = html.indexOf('데이터 마이그레이션');
+        assert.ok(secIdx > migIdx && migIdx > 0, 'debug task log placed at bottom of Memory Settings below migration section');
+
+        const logText = L.Activity.exportWorkLogText();
+        assert.ok(logText.includes('[LIBRA 디버그 작업 로그]') && logText.includes('4-axis packet parse failed') && logText.includes('CANCEL'), 'exported debug log captures failure reason & cancel event');
+        assert.ok(!logText.includes('sk-test-main-key') && !logText.includes('sk-test-embed-key'), 'debug log never leaks API keys');
+
+        const sandbox = host.sandboxOf(CORE_NAME);
+        let copiedText = '';
+        let downloadedParts = null;
+        let clickedDownloadName = '';
+        sandbox.navigator = { clipboard: { writeText: async (t) => { copiedText = String(t); } } };
+        sandbox.Blob = class { constructor(parts, o) { downloadedParts = parts; this.type = o?.type; } };
+        sandbox.URL = class extends URL { static createObjectURL() { return 'blob:libra-task-log'; } static revokeObjectURL() {} };
+        const origCreateEl = coreDoc.createElement.bind(coreDoc);
+        coreDoc.createElement = (tag) => {
+            const el = origCreateEl(tag);
+            if (String(tag).toLowerCase() === 'a') {
+                el.click = () => { clickedDownloadName = String(el.download || ''); };
+            }
+            return el;
+        };
+
+        await L._internal.LibraGUI._act('work-log-copy', {});
+        assert.ok(copiedText.includes('[LIBRA 디버그 작업 로그]') && copiedText.includes('4-axis packet parse failed'), 'copy button writes full debug log to clipboard');
+        await L._internal.LibraGUI._act('work-log-download', {});
+        assert.ok(clickedDownloadName.startsWith('libra-task-log-') && clickedDownloadName.endsWith('.txt'), `downloaded filename: ${clickedDownloadName}`);
+        assert.ok(Array.isArray(downloadedParts) && String(downloadedParts[0] || '').includes('[LIBRA 디버그 작업 로그]'), 'download button writes debug log text');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('162. Audit patch regressions: StaticPrefixLock multi-row, supersededState filter, trust lock rebuild, readOnly recall, qualifiers, gone RE, revive order, compiler & extensions', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+        const D = L.Directives;
+
+        // 1) parseFlatPacket requires parens for qualifiers; bare trailing word stays in text.
+        const pktQual = db.parseFlatPacket([
+            'S: 수식어 테스트',
+            'LOC: 카페 | CAST: 에리스',
+            'E: 에리스.상태 | 건강함 (과거)',
+            'E: 에리스.생각 | 무엇인가를 숨기려는 추정'
+        ].join('\n'), { source: 'llm', allowBare: true });
+        assert.strictEqual(pktQual.axes.E[0].qualifier, '과거');
+        assert.strictEqual(pktQual.axes.E[0].text, '건강함');
+        assert.strictEqual(pktQual.axes.E[1].qualifier, undefined, 'bare trailing 추정 is not stripped without parens');
+        assert.strictEqual(pktQual.axes.E[1].text, '무엇인가를 숨기려는 추정');
+
+        // 2) TRUST_GONE_RE boundary precision
+        assert.strictEqual(db.trust.isGoneState('전사'), false, 'warrior 전사 is not gone');
+        assert.strictEqual(db.trust.isGoneState('따뜻한 죽'), false, 'porridge 죽 is not gone');
+        assert.strictEqual(db.trust.isGoneState('studied carefully'), false, 'studied does not match died');
+        assert.strictEqual(db.trust.isGoneState('cleft palate'), false, 'cleft does not match left');
+        assert.strictEqual(db.trust.isGoneState('전투 중 전사함'), true, '전사함 is gone');
+
+        // 3) supersededState excludes reverted/muted records + trust.lockField persists across reduceContinuityState rebuilds + readOnly buildRecallContext
+        host.mockChar.chats[0].message = [
+            { role: 'user', chatId: 'a162-u1', data: '에리스와 카페에서 만났다.' },
+            { role: 'char', chatId: 'a162-a1', data: '에리스는 차분히 고개를 끄덕였다.' },
+            { role: 'user', chatId: 'a162-u2', data: '에리스와 서점으로 이동했다.' },
+            { role: 'char', chatId: 'a162-a2', data: '서점 창밖으로 비가 내렸다.' },
+            { role: 'user', chatId: 'a162-u3', data: '마지막 턴' },
+            { role: 'char', chatId: 'a162-a3', data: '조용히 대화가 이어졌다.' }
+        ];
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        const { store, rawScopeId } = await db.resolveStoreForOptions({});
+        const recs162 = [...store.recordsById.values()].sort((a, b) => a.turnIdx - b.turnIdx);
+        assert.ok(recs162.length >= 3, '3 records created');
+        recs162[0].packet = db.parseFlatPacket('S: 카페 만남\nLOC: 카페 | CAST: 에리스\nE: 에리스.기분 | 차분함', { source: 'llm', allowBare: true });
+        recs162[1].packet = db.parseFlatPacket('S: 되돌린 턴\nLOC: 서점 | CAST: 에리스\nE: 에리스.기분 | 들뜸', { source: 'llm', allowBare: true });
+        recs162[2].packet = db.parseFlatPacket('S: 음소거 턴\nLOC: 광장 | CAST: 에리스\nE: 에리스.기분 | 분노', { source: 'llm', allowBare: true });
+
+        // Lock 에리스.기분 on real store continuityState -> verify rebuild preserves locked value + disputed hold + unlock restores
+        db.reduceContinuityState(store, { scopeId: rawScopeId, force: true });
+        const lockRes = await db.trust.lockField({ scopeId: rawScopeId }, '에리스', '기분', true);
+        assert.strictEqual(lockRes?.locked, true, 'lockField locks 에리스.기분 on real store');
+        const lockedRec = recs162[0];
+        lockedRec.packet = db.parseFlatPacket('S: 카페 만남\nLOC: 카페 | CAST: 에리스\nE: 에리스.기분 | 완전히 바뀐 감정', { source: 'llm', allowBare: true });
+        const rebuiltLocked = db.reduceContinuityState(store, { scopeId: rawScopeId, force: true });
+        const lockedEris = rebuiltLocked.characters.find(c => c.name === '에리스');
+        assert.strictEqual(lockedEris?.fieldLocks?.['기분'], true, 'fieldLocks persists across reduceContinuityState rebuild');
+        assert.strictEqual(lockedEris?.fieldEvidence?.['기분']?.tier, 'locked', 'locked tier preserved');
+        assert.strictEqual(lockedEris?.fieldEvidence?.['기분']?.disputed, true, 'conflicting automated packet flagged as disputed');
+        assert.notStrictEqual(lockedEris?.state?.['기분'], '완전히 바뀐 감정', 'locked value not overwritten');
+        await db.trust.lockField({ scopeId: rawScopeId }, '에리스', '기분', false);
+        const erisUnlocked = store.continuityState.characters.find(c => c.name === '에리스');
+        assert.strictEqual(Boolean(erisUnlocked?.fieldLocks?.['기분']), false, 'unlock clears fieldLocks');
+
+        // readOnly buildRecallContext must not bump rec.usage.usedCount
+        const beforeUsed = Number(recs162[0].usage?.usedCount || 0);
+        await db.buildRecallContext(store, [], { queryText: '카페 에리스', excludeRecentTurns: 0, readOnly: true });
+        assert.strictEqual(Number(recs162[0].usage?.usedCount || 0), beforeUsed, 'readOnly recall skips usage increment');
+
+        // Prune dormant: mark T2 reverted, T3 muted -> only T1 digest enters supersededState
+        recs162[1].reverted = true;
+        recs162[2].muted = true;
+        store.supersededState = [];
+        store.manifest.inheritedIds = [];
+        store.manifest.activeChain = [];
+        await db.pruneDormantInStore(store, 0);
+        assert.strictEqual(store.supersededState.length, 1, `only non-reverted, non-muted dormant digest saved: ${JSON.stringify(store.supersededState)}`);
+        assert.strictEqual(store.supersededState[0].turnId, recs162[0].id);
+
+        // 4) MessageReviveGuard revives 2 adjacent missing user messages at the same anchor in chronological order
+        L.CacheLanes.resetMessageReviveGuard('s-162-order');
+        const ch162 = [
+            { role: 'user', chatId: 'o1', data: '첫 번째 유저 질문입니다.' },
+            { role: 'user', chatId: 'o2', data: '두 번째 유저 질문입니다.' },
+            { role: 'char', chatId: 'o3', data: '세 번째 어시스턴트 응답입니다.' },
+            { role: 'user', chatId: 'o4', data: '현재 턴' }
+        ];
+        const good162 = [
+            { role: 'user', memo: 'o1', content: '첫 번째 유저 질문입니다.' },
+            { role: 'user', memo: 'o2', content: '두 번째 유저 질문입니다.' },
+            { role: 'assistant', memo: 'o3', content: '세 번째 어시스턴트 응답입니다.' },
+            { role: 'user', memo: 'o4', content: '현재 턴' }
+        ];
+        const miss162 = [good162[2], good162[3]];
+        L.CacheLanes.applyMessageReviveGuard(good162, ch162, { scopeKey: 's-162-order', now: 1000 });
+        L.CacheLanes.applyMessageReviveGuard(miss162, ch162, { scopeKey: 's-162-order', now: 2000 });
+        const revOrder = L.CacheLanes.applyMessageReviveGuard(miss162, ch162, { scopeKey: 's-162-order', now: 3000 });
+        assert.strictEqual(revOrder.revivedCount, 2);
+        assert.deepStrictEqual(revOrder.messages.slice(0, 2).map(m => m.memo), ['o1', 'o2'], 'revived multi-inserts preserve chronological order');
+
+        // 5) selectExtensionContributions does not corrupt structured-only required items on tight budget
+        const tightSel = L._internal.RequestPipeline.selectExtensionContributions([
+            { extensionId: 'ext.fill', key: 'fill', priority: 'required', mustInclude: false, relevance: 0.99, weightBoost: 0, text: 'X'.repeat(600) },
+            { extensionId: 'ext.struct', key: 'struct', priority: 'required', mustInclude: false, relevance: 0.5, weightBoost: 0, text: '', directives: [{ kind: 'gravity', priority: 70, text: 'Structured beat keeps clean without phantom text' }], facts: [] }
+        ], 260);
+        const structPicked = tightSel.selected.find(x => x.extensionId === 'ext.struct');
+        if (structPicked) {
+            assert.strictEqual(structPicked.text, '', 'structured-only item must never gain synthetic text on budget trim');
+        }
+
+        // 6) TurnDirectiveCompiler: detectStoryLang keeps 'en' when English prose includes a Korean name, and SOURCE_RANK puts core.memory before libra.entity.core
+        D.resetHistory('s-162-lang');
+        assert.strictEqual(D.detectStoryLang([], {
+            historyTexts: ['Wait until 에리스 opens the heavy oak door at midnight and looks outside into the rain.'],
+            currentText: 'Ask what happened earlier.',
+            scopeId: 's-162-lang'
+        }), 'en', 'English prose with 1 Korean name stays en');
+        D.resetHistory('s-162-rank');
+        const rankOut = D.compile({
+            scopeId: 's-162-rank',
+            turn: 1,
+            lang: 'ko',
+            coreSignals: {
+                directives: [{ extensionId: 'core.memory', kind: 'hard', priority: 90, conflictGroup: 'same-cg', text: 'CORE_WINS', source: 'core' }],
+                facts: []
+            },
+            extensionItems: [{
+                extensionId: 'libra.entity.core',
+                directives: [{ extensionId: 'libra.entity.core', kind: 'hard', priority: 90, conflictGroup: 'same-cg', text: 'ENTITY_LOSES', source: 'libra.entity.core' }],
+                facts: []
+            }]
+        });
+        assert.ok(rankOut.directiveBlock.includes('CORE_WINS') && !rankOut.directiveBlock.includes('ENTITY_LOSES'), 'core.memory beats libra.entity.core at equal priority');
+
+        // 7) Static Prefix Lock A->B->A: multi-row `- Law:` never triggers false Archive Updates, while singleton slot still does
+        L.Extensions.resetStaticPrefixLocks?.();
+        let lawVariant = 'Law 1\n- Law: Law 2';
+        let locVariant = '서재';
+        L.Extensions.define({
+            id: 'test.archive.multirow162',
+            name: 'MultiRow Archive',
+            version: '1.0.0',
+            capabilities: ['prompt:archive'],
+        }, () => ({
+            contributePrompt: () => [{
+                id: 'mr',
+                tier: 'archive',
+                label: 'multiRowProbe',
+                priority: 'required',
+                relevance: 0.9,
+                text: `[World Core Codex]\n- Law: ${lawVariant}\n- 에리스: 위치=${locVariant}`
+            }]
+        }));
+        const mrReq = [
+            { role: 'system', content: 'Sys' },
+            { role: 'user', content: '1', memo: 'm1' },
+            { role: 'assistant', content: '2', memo: 'm2' },
+            { role: 'user', content: '3', memo: 'm3' }
+        ];
+        await host.runBeforeRequest(mrReq, 'model'); // initialize lock with 2 `- Law:` lines + singleton `- 에리스`
+        locVariant = '정원';
+        await host.runBeforeRequest(mrReq, 'model'); // change singleton only
+        locVariant = '서재';
+        const resMr = await host.runBeforeRequest(mrReq, 'model');
+        const mrLive = String(resMr.find(m => typeof m.content === 'string' && m.content.includes('[LIBRA Live Context'))?.content || '');
+        const mrUpdates = mrLive.includes('[Archive Updates]') ? mrLive.slice(mrLive.indexOf('[Archive Updates]')) : '';
+        assert.ok(mrUpdates.includes('위치=서재'), 'singleton A->B->A still recovered');
+        assert.ok(!mrUpdates.includes('- Law:'), `multi-row - Law: must NOT falsely re-emit in Archive Updates:\n${mrUpdates}`);
+
+        // 8) Extensions regressions (Entity Core, Output Guard, World Core, Story Author, OOC)
+        host.install(ENTITY);
+        host.install(WORLD);
+        host.install(STORY);
+        host.install(GUARD);
+        host.install(OOC);
+        await waitFor(() => [
+            'libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.output.guard', 'libra.ooc.assistant'
+        ].every(id => linkedIds(host).includes(id)), 7000, 'all 5 extensions linked for test 162');
+
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const ogApi = host.sandboxOf('libra_output_guard').LIBRA_OutputGuardAPI;
+        const oocApi = host.sandboxOf('libra_ooc_assistant').LIBRA_OocAssistantAPI;
+
+        // Entity Core: analyzeRoutines slotChanged fires despite analyzeIntimacy running first
+        const ecScope = 'chat-ec-162';
+        await ecApi.analyzeTurnNow({
+            scopeId: ecScope,
+            turn: {
+                id: 'ec162-t1', turnIdx: 1,
+                cleanU: '아침이다.',
+                cleanA: '유나는 늘 아침마다 정원에서 물을 주곤 했다.',
+                packet: { s: '아침 정원', loc: '정원', time: '2026-11-09 08:00 (아침)', cast: ['유나'], axes: { E: [{ key: '유나.기분', text: '차분함' }] } }
+            }
+        });
+        const ecR2 = plain(await ecApi.analyzeTurnNow({
+            scopeId: ecScope,
+            turn: {
+                id: 'ec162-t2', turnIdx: 2,
+                cleanU: '저녁이 되었다.',
+                cleanA: '유나가 창밖을 내다보았다.',
+                packet: { s: '저녁 거실', loc: '거실', time: '2026-11-09 08:00 (아침)', cast: ['유나'], axes: { E: [] } }
+            }
+        }));
+        const ecR3 = plain(await ecApi.analyzeTurnNow({
+            scopeId: ecScope,
+            turn: {
+                id: 'ec162-t3', turnIdx: 3,
+                cleanU: '다시 아침이다.',
+                cleanA: '유나가 정원으로 나왔다.',
+                packet: { s: '다음날 아침', loc: '정원', time: '2026-11-10 08:00 (아침)', cast: ['유나'], axes: { E: [] } }
+            }
+        }));
+        // Make time transition 저녁 -> 아침 explicitly to fire slotChanged!
+        await ecApi.analyzeTurnNow({
+            scopeId: ecScope,
+            turn: {
+                id: 'ec162-t4', turnIdx: 4,
+                cleanU: '해가 저문 저녁이다.',
+                cleanA: '유나가 차를 마셨다.',
+                packet: { s: '저녁', loc: '거실', time: '2026-11-10 19:00 (저녁)', cast: ['유나'], axes: { E: [] } }
+            }
+        });
+        const ecR5 = plain(await ecApi.analyzeTurnNow({
+            scopeId: ecScope,
+            turn: {
+                id: 'ec162-t5', turnIdx: 5,
+                cleanU: '다음 날 아침이 밝았다.',
+                cleanA: '유나가 정원에 서 있다.',
+                packet: { s: '아침', loc: '정원', time: '2026-11-11 08:00 (아침)', cast: ['유나'], axes: { E: [] } }
+            }
+        }));
+        assert.ok(Array.isArray(ecR5.living) && ecR5.living.some(x => x.kind === 'routine' && x.name === '유나'), `routine slotChanged fired after evening->morning transition: ${JSON.stringify(ecR5.living)}`);
+        assert.ok(plain(await ecApi.selfCheck()).ok);
+
+        // Output Guard: capability parity, parseCustomQuirks regex pipe, en language purity
+        assert.ok(L.Extensions.get('libra.output.guard').capabilities.includes('prompt:read'), 'Output Guard has prompt:read capability');
+        const pq = plain(ogApi.parseCustomQuirks('버릇|안경|렌즈|줄이세요'));
+        assert.strictEqual(pq.length, 1);
+        assert.strictEqual(pq[0].pattern, '안경|렌즈', 'parseCustomQuirks preserves regex | alternation');
+
+        const ogEnContribs = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: 'og-en-162',
+            storyLang: 'en',
+            directiveCompiler: true,
+            userText: 'Say something.',
+            recentAssistantTexts: ['He glanced at the café table briefly.', 'She answered with a quiet sigh.'],
+        }));
+        const ogEnItem = ogEnContribs.find(x => x.extensionId === 'libra.output.guard');
+        if (ogEnItem?.directives?.length) {
+            for (const dir of ogEnItem.directives) {
+                assert.ok(!/[가-힣]/.test(dir.text || ''), `Output Guard emits no Korean text in en storyLang: ${dir.text}`);
+            }
+        }
+
+        // World Core: warrior '전사' doesn't create gone ripple, '복구' doesn't mend gone ripple
+        const wcScope = 'chat-wc-162';
+        await wcApi.analyzeTurnNow({
+            scopeId: wcScope,
+            turn: {
+                id: 'wc162-1', turnIdx: 1,
+                cleanU: '용감한 전사가 마을에 왔다.',
+                cleanA: '전사는 광장에 섰다.',
+                packet: { s: '전사 도착', loc: '광장', cast: ['전사'], axes: { W: [{ key: '전사.소문', text: '이름난 전사가 도착했다' }] } }
+            }
+        });
+        await wcApi.analyzeTurnNow({
+            scopeId: wcScope,
+            turn: {
+                id: 'wc162-2', turnIdx: 2,
+                cleanU: '카엘은 실종되었다.',
+                cleanA: '카엘의 자취가 사라졌다.',
+                packet: { s: '실종', loc: '광장', cast: [], axes: { W: [{ key: '카엘.상태', text: '실종 상태' }] } }
+            }
+        });
+        await wcApi.analyzeTurnNow({
+            scopeId: wcScope,
+            turn: {
+                id: 'wc162-3', turnIdx: 3,
+                cleanU: '성벽 복구가 끝났다.',
+                cleanA: '성벽과 카엘 주변 구역 복구가 마무리되었다.',
+                packet: { s: '성벽 복구', loc: '광장', cast: [], axes: { W: [{ key: '카엘.구역', text: '복구 완료' }] } }
+            }
+        });
+        const wcState = plain(await wcApi.getState(wcScope));
+        assert.strictEqual(wcState.ripples.some(r => r.category === 'gone' && String(r.subject).includes('전사')), false, 'warrior 전사 does not create gone ripple');
+        const goneKael = wcState.ripples.find(r => r.category === 'gone' && String(r.subject).includes('카엘'));
+        assert.ok(goneKael && !goneKael.mended, `physical 복구 must not mend gone ripple: ${JSON.stringify(goneKael)}`);
+
+        // OOC Assistant: 4 active pins -> compiler mode emits <=2 hard directives and routes threads to gravity directives
+        const oocScope = 'chat-ooc-162';
+        await oocApi.addPin('핀 규칙 1번', { scopeId: oocScope });
+        await oocApi.addPin('핀 규칙 2번', { scopeId: oocScope });
+        await oocApi.addPin('핀 규칙 3번', { scopeId: oocScope });
+        await oocApi.addPin('핀 규칙 4번', { scopeId: oocScope });
+        await oocApi.saveThreadEntry({ question: '속도는?', answer: '천천히 전개하자', inject: true }, { scopeId: oocScope });
+        const oocContribs = plain(await kernelOf(host).collectPromptContributions({ scopeId: oocScope, directiveCompiler: true }));
+        const oocItem = oocContribs.find(x => x.extensionId === 'libra.ooc.assistant');
+        assert.ok(oocItem, 'OOC live item emitted');
+        assert.ok(oocItem.directives.filter(d => d.kind === 'hard').length <= 2, `OOC hard directives capped at <= 2, got ${oocItem.directives.length}`);
+        assert.ok(oocItem.directives.some(d => d.kind === 'gravity' && d.text.includes('천천히 전개하자')), 'OOC checked thread emitted as gravity directive');
+
+        // Story Author: severely lagged turn in compiler mode suppresses stale continuityLocks & nextBeats
+        const saScope = 'chat-sa-162';
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        await saApi.replan(saScope);
+        await saApi.whenIdle(5000);
+        const saKey = [...host.storageMap.keys()].find(k => k.includes('libra.story.author') && k.includes(saScope) && k.includes('state'));
+        assert.ok(saKey, 'Story Author state key exists');
+        const saSeed = JSON.parse(host.storageMap.get(saKey));
+        saSeed.author = { ...saSeed.author, lastUpdated: Date.now(), lastPlanTurn: 1, currentArc: '아크 유지', nextBeats: ['낡은 다음 비트'] };
+        saSeed.director = { ...saSeed.director, lastUpdated: Date.now(), lastTurn: 1, continuityLocks: ['낡은 잠금'], sceneMandate: '낡은 연출 지시' };
+        host.storageMap.set(saKey, JSON.stringify(saSeed));
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: saScope });
+        const saContribs = plain(await kernelOf(host).collectPromptContributions({ scopeId: saScope, turn: 5, directiveCompiler: true, storyLang: 'ko' }));
+        const saLive = saContribs.find(x => x.extensionId === 'libra.story.author');
+        assert.ok(saLive, 'Story Author returns facts for severely lagged turn');
+        assert.strictEqual(saLive.directives.some(d => d.text.includes('낡은 잠금') || d.text.includes('낡은 다음 비트') || d.text.includes('낡은 연출 지시')), false, `stale locks/beats suppressed on severe lag: ${JSON.stringify(saLive.directives)}`);
+        assert.ok(saLive.facts.some(f => f.text.includes('아크 유지')), 'high-level currentArc fact preserved on severe lag');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('163. Entity Core asset thumbnails, manual override, Vision outfit extraction & situational outfit prompt matching', async () => {
+        const host = configuredHost({ quiet: true });
+        const pngHeader = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4]);
+        host.mockChar.globalLore = [
+            { key: '다빈, dabin', comment: '다빈 설정', content: '다빈은 네이비 세일러 교복을 즐겨 입는다.' }
+        ];
+        host.mockChar.additionalAssets = [
+            ['dabin_nsfw_ahegao', 'assets/dabin_nsfw.png', 'png'],
+            ['dabin_default_smile', 'assets/dabin_default.png', 'png'],
+            ['dabin_swimsuit_pool', 'assets/dabin_swim.png', 'png'],
+            ['eris_default', 'assets/eris_def.png', 'png']
+        ];
+        for (const p of ['assets/dabin_nsfw.png', 'dabin_nsfw.png', 'assets/dabin_default.png', 'dabin_default.png', 'assets/dabin_swim.png', 'dabin_swim.png', 'assets/eris_def.png', 'eris_def.png']) {
+            host.mockAssets.set(p, new Uint8Array(pngHeader));
+        }
+
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core') && host.sandboxOf('libra_entity_core')?.LIBRA_EntityCoreAPI, 4000, 'entity core boot');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-asset-outfit-1';
+
+        await api.addEntity(S, { name: '다빈' });
+        await api.addEntity(S, { name: '에리스' });
+        await api.analyzeTurnNow({
+            scope: { scopeId: S },
+            turn: {
+                id: 't1',
+                turnIdx: 1,
+                userText: '학교 복도에서 다빈과 에리스가 인사했다.',
+                assistantText: '다빈이 웃으며 손을 흔들었고 에리스도 고개를 끄덕였다.',
+                packet: { s: '학교 복도 조우', loc: '학교 복도', cast: ['다빈', '에리스'], E: [] }
+            }
+        });
+
+        // 1. Auto classification & portrait-suitability ranking (excludes NSFW, selects default)
+        const cls = plain(await api.classifyAssets(S));
+        assert.strictEqual(cls.byEntity['다빈'].length, 3, 'all 3 dabin_* assets classified under 다빈');
+        assert.strictEqual(cls.byEntity['에리스'].length, 1, 'eris_default classified under 에리스');
+
+        const openRes = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'profile', entity: '다빈' });
+        assert.strictEqual(openRes.ok, true, JSON.stringify(openRes));
+        const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        const fake = (attr, action, data = {}, fields = null) => {
+            const form = fields ? { querySelectorAll: () => Object.entries(fields).map(([name, value]) => ({ type: typeof value === 'boolean' ? 'checkbox' : 'text', value, checked: value === true, getAttribute: k => (k === 'name' ? name : null) })) } : null;
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: sel => (sel === '[data-ext-form]' ? form : null) };
+            return { type: 'button', value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data, fields) => overlay.dispatch('click', { target: fake('data-ext-action', action, data, fields) });
+
+        assert.ok(html().includes('class="ec-av-img" src="data:image/png;base64,'), 'character avatar renders thumbnail image');
+        assert.ok(html().includes('data-ext-action="ec-asset-picker"'), 'hero thumbnail is clickable to pick asset');
+        assert.ok(html().includes('data-section="wardrobe"'), 'wardrobe tab present');
+
+        // 2. Manual thumbnail picker, override, rebuild persistence, and reset
+        await click('ec-asset-picker', { key: '다빈', mode: 'thumb' });
+        assert.ok(html().includes('dabin_default_smile') && html().includes('dabin_swimsuit_pool') && html().includes('전체 에셋 (4)'), 'inline asset picker shows classified assets');
+        await click('ec-thumb-set', { key: '다빈', assetKey: 'assets/dabin_swim.png' });
+        let wDabin = plain(await api.getWardrobe(S, '다빈'));
+        assert.strictEqual(wDabin.thumbnail?.key, 'assets/dabin_swim.png', 'manual thumbnail pinned');
+        await api.rebuild(S);
+        wDabin = plain(await api.getWardrobe(S, '다빈'));
+        assert.strictEqual(wDabin.thumbnail?.key, 'assets/dabin_swim.png', 'pinned thumbnail survives rebuild');
+        await click('ec-thumb-reset', { key: '다빈' });
+        assert.strictEqual(plain(await api.getWardrobe(S, '다빈')).thumbnail, null, 'thumbnail reset clears pin');
+
+        // 3. Vision multimodal default outfit extraction + risuai_aux fallback
+        let capturedVisionBody = null;
+        host.llmReply = (_sys, body) => {
+            const usrMsg = (body?.messages || []).find(m => m?.role === 'user');
+            if (Array.isArray(usrMsg?.content)) {
+                capturedVisionBody = usrMsg.content;
+                return JSON.stringify({
+                    name: '네이비 교복',
+                    description: '흰 블라우스에 네이비 세일러 카라와 남색 플리츠 스커트, 검은 로퍼 차림.'
+                });
+            }
+            return null;
+        };
+        await click('ec-default-outfit-extract', { key: '다빈' });
+        assert.ok(Array.isArray(capturedVisionBody) && capturedVisionBody.some(p => p.type === 'image_url' && String(p.image_url?.url || '').startsWith('data:image/png;base64,')), 'Vision LLM call sends base64 image_url part');
+        wDabin = plain(await api.getWardrobe(S, '다빈'));
+        assert.strictEqual(wDabin.defaultOutfit?.source, 'vision');
+        assert.ok(wDabin.defaultOutfit?.description.includes('네이비 세일러 카라'));
+        host.llmReply = null;
+
+        const basePreview = plain(await api.previewPrompt(S, '복도에서 인사한다'));
+        assert.ok(basePreview.archive.includes('Default Outfit: 네이비 교복 — 흰 블라우스에 네이비 세일러 카라'), 'Archive includes extracted default outfit');
+
+        // Fallback when provider is risuai_aux (text-only runLLMModel)
+        await L.Config.update({ llm: { provider: 'risuai_aux' } });
+        host.runLlmResponder = () => ({
+            result: JSON.stringify({ name: '검은 코트', description: '어두운 롱코트와 흰 셔츠 차림.' })
+        });
+        await click('ec-default-outfit-extract', { key: '에리스' });
+        const wEris = plain(await api.getWardrobe(S, '에리스'));
+        assert.strictEqual(wEris.defaultOutfit?.source, 'filename', 'risuai_aux gracefully falls back to text/filename extraction');
+        assert.ok(wEris.defaultOutfit?.description.includes('어두운 롱코트'));
+        await L.Config.update({ llm: { provider: 'openai' } });
+        host.runLlmResponder = null;
+
+        // 4. Situational outfits with preconditions & scene-triggered prompt injection
+        await api.upsertSituationalOutfit(S, '다빈', {
+            id: 'sit_swim',
+            name: '수영복',
+            description: '하늘색 원피스 수영복 위에 얇은 흰 시스루 비치가운을 걸쳤다.',
+            places: ['수영장', '해변'],
+            situations: ['수영', '물놀이'],
+            priority: 80,
+            assetKey: 'assets/dabin_swim.png',
+            assetName: 'dabin_swimsuit_pool',
+            source: 'user',
+            enabled: true
+        });
+        await api.upsertSituationalOutfit(S, '다빈', {
+            id: 'sit_pajama',
+            name: '잠옷',
+            description: '연분홍 면 투피스 파자마 차림.',
+            places: ['침실'],
+            situations: ['취침'],
+            priority: 50,
+            enabled: true
+        });
+
+        const poolPreview = plain(await api.previewPrompt(S, '다빈아, 오늘 같이 수영장에 가자!'));
+        assert.ok(poolPreview.archive.includes('Situational Outfits (Preconditions): 수영복 [장소:수영장,해변 / 상황:수영,물놀이]'), 'Archive lists situational outfit preconditions');
+        assert.ok(poolPreview.live.includes('Outfit Reference [SCENE MATCH · 수영복]') && poolPreview.live.includes('하늘색 원피스 수영복') && poolPreview.live.includes('장소: 수영장, 해변'), 'Live injects matched swimwear outfit when going to pool');
+
+        const cafePreview = plain(await api.previewPrompt(S, '카페에서 커피 마시자'));
+        assert.ok(!cafePreview.live.includes('SCENE MATCH · 수영복'), 'unrelated scene does not inject swimwear');
+        assert.ok(cafePreview.archive.includes('Default Outfit: 네이비 교복'), 'default outfit remains in Archive');
+
+        // Verify directiveCompiler fact emission
+        const contrib = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: S,
+            userText: '다빈아 수영장 가자',
+            budgetChars: 6000,
+            directiveCompiler: true
+        }) || []);
+        const allFacts = contrib.flatMap(c => c.facts || []);
+        assert.ok(allFacts.some(f => f.key === 'entity:outfit:다빈' && String(f.text).includes('수영복') && String(f.text).includes('전제 조건')), 'directiveCompiler emits situational outfit fact');
+
+        // Verify wardrobe tab UI renders cleanly
+        await click('ec-section', { section: 'wardrobe' });
+        assert.ok(html().includes('대표 썸네일') && html().includes('기본 복장') && html().includes('상황별 레퍼런스 복장') && html().includes('📍 장소: 수영장'), 'wardrobe tab renders thumbnail, default outfit, and situational preconditions');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('164. Entity Core dialogue speaker attribution: alternating lines, subject vs object/possessive, persona/pronoun/extra blockers, given-name & substring boundary, vocatives, and non-dialogue quote filtering', async () => {
+        const host = configuredHost({ quiet: true });
+        host.dbState.personas = [
+            { id: 'p-pudding', name: '푸딩', personaPrompt: '이름: 푸딩. 남성.' }
+        ];
+        host.dbState.selectedPersona = 0;
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core') && host.sandboxOf('libra_entity_core')?.LIBRA_EntityCoreAPI, 6000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-speaker-attr-164';
+
+        const samplesOf = (st, name) => (st.entities[name]?.voice?.samples || []).map(s => s.text || s);
+
+        // 1. Back-and-forth exchange: pre-quote A + post-quote B, post-quote A + bare reply, intro + bare back-to-back
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 't1', turnIdx: 1,
+                cleanU: '고개를 끄덕였다.',
+                cleanA: [
+                    '민수가 말했다. "열다섯이면 애는 아니지."',
+                    '"그 나이면 애야." 지은이 피식 웃으며 대답했다.'
+                ].join('\n'),
+                packet: { s: '티키타카 1', loc: '거실', cast: ['민수', '지은', '푸딩'], axes: { E: [] } }
+            }
+        });
+        let st = plain(await api.getState(S));
+        assert.deepStrictEqual(samplesOf(st, '민수'), ['열다섯이면 애는 아니지.'], '민수 gets only line 1');
+        assert.deepStrictEqual(samplesOf(st, '지은'), ['그 나이면 애야.'], '지은 gets only line 2');
+
+        const S2 = 'chat-speaker-attr-164-bare';
+        await api.analyzeTurnNow({
+            scopeId: S2,
+            turn: {
+                id: 't1', turnIdx: 1,
+                cleanU: '바라보았다.',
+                cleanA: [
+                    '"열다섯이면 애는 아니지." 민수가 말했다.',
+                    '"그 나이면 애야."'
+                ].join('\n'),
+                packet: { s: '후행+무표기 응답', loc: '거실', cast: ['민수'], axes: { E: [] } }
+            }
+        });
+        st = plain(await api.getState(S2));
+        assert.deepStrictEqual(samplesOf(st, '민수'), ['열다섯이면 애는 아니지.'], 'post-quote speaker does not bleed into bare reply on next line');
+
+        const S3 = 'chat-speaker-attr-164-intro';
+        await api.analyzeTurnNow({
+            scopeId: S3,
+            turn: {
+                id: 't1', turnIdx: 1,
+                cleanU: '들었다.',
+                cleanA: [
+                    '민수가 입을 열었다.',
+                    '"열다섯이면 애는 아니지."',
+                    '"그 나이면 애야."'
+                ].join('\n'),
+                packet: { s: '선행 도입 + 연속 무표기', loc: '거실', cast: ['민수'], axes: { E: [] } }
+            }
+        });
+        st = plain(await api.getState(S3));
+        assert.deepStrictEqual(samplesOf(st, '민수'), ['열다섯이면 애는 아니지.'], 'intro line attributes first quote only, not bare follow-up');
+
+        // 2. Subject vs Object / Listener / Possessive
+        const S4 = 'chat-speaker-attr-164-roles';
+        await api.analyzeTurnNow({
+            scopeId: S4,
+            turn: {
+                id: 't1', turnIdx: 1,
+                cleanU: '지켜보았다.',
+                cleanA: [
+                    '민수가 지은을 바라보며 말했다. "너 먼저 가."',
+                    '민수가 지은에게 물었다. "괜찮아?"',
+                    '민수의 말을 끊으며 지은이 말했다. "그만해."',
+                    '지은의 목소리가 낮게 깔렸다. "조용히 해."'
+                ].join('\n'),
+                packet: { s: '문장 성분 구분', loc: '복도', cast: ['민수', '지은'], axes: { E: [] } }
+            }
+        });
+        st = plain(await api.getState(S4));
+        assert.deepStrictEqual(samplesOf(st, '민수'), ['너 먼저 가.', '괜찮아?'], '민수 gets object/listener-directed lines');
+        assert.deepStrictEqual(samplesOf(st, '지은'), ['그만해.', '조용히 해.'], '지은 gets interrupt & possessive-speech lines');
+
+        // 3. Persona / 1st-person / 2nd-person / Gendered pronoun / Unnamed extra blockers in single-NPC scene
+        const S5 = 'chat-speaker-attr-164-blockers';
+        await api.addEntity(S5, { name: '세령', gender: 'female' });
+        await api.analyzeTurnNow({
+            scopeId: S5,
+            turn: {
+                id: 't1', turnIdx: 1,
+                cleanU: '대화를 나눴다.',
+                cleanA: [
+                    '세령이 차분하게 말했다. "잠시만요."',
+                    '푸딩이 대답했다. "그 나이면 애야."',
+                    '내가 대답했다. "그래도 조심해야 해."',
+                    '당신이 웃으며 말했다. "그렇군."',
+                    '그가 고개를 저었다. "안 돼."',
+                    '점원이 인사했다. "어서 오세요."',
+                    '박철호가 소리쳤다. "비켜!"',
+                    '"세령 씨, 괜찮아요?"'
+                ].join('\n'),
+                packet: { s: '차단기 점검', loc: '카페', cast: ['세령', '푸딩'], axes: { E: [] } }
+            }
+        });
+        st = plain(await api.getState(S5));
+        assert.deepStrictEqual(samplesOf(st, '세령'), ['잠시만요.'], 'persona, 1st/2nd person, male pronoun, extra, unknown name, and vocative all blocked from leaking into female NPC 세령');
+
+        // 4. Given-name resolution & substring collision protection
+        const S6 = 'chat-speaker-attr-164-names';
+        await api.addEntity(S6, { name: '김서연' });
+        await api.addEntity(S6, { name: '유리' });
+        await api.addEntity(S6, { name: '철수' });
+        await api.analyzeTurnNow({
+            scopeId: S6,
+            turn: {
+                id: 't1', turnIdx: 1,
+                cleanU: '창밖을 보았다.',
+                cleanA: [
+                    '서연이 웃으며 대답했다. "좋아."',
+                    '철수가 유리창 밖을 보며 말했다. "비 온다."'
+                ].join('\n'),
+                packet: { s: '이름 경계 및 성 제외', loc: '교실', cast: ['김서연', '유리', '철수'], axes: { E: [] } }
+            }
+        });
+        st = plain(await api.getState(S6));
+        assert.deepStrictEqual(samplesOf(st, '김서연'), ['좋아.'], 'given name 서연 resolves to 김서연');
+        assert.deepStrictEqual(samplesOf(st, '철수'), ['비 온다.'], '철수 wins over substring 유리 inside 유리창');
+        assert.deepStrictEqual(samplesOf(st, '유리'), [], '유리창 does not match 유리');
+
+        // 5. Same-line split quote, same-line two speakers, script-style label & scare-quote / inner-thought filtering
+        const S7 = 'chat-speaker-attr-164-sameline';
+        await api.analyzeTurnNow({
+            scopeId: S7,
+            turn: {
+                id: 't1', turnIdx: 1,
+                cleanU: '대화했다.',
+                cleanA: [
+                    '"열다섯이면 애는 아니지." 민수가 웃으며 말했다. "그러니까 걱정 마."',
+                    '"먼저 갈게." 민수가 말했다. "조심해서 가." 지은이 대답했다.',
+                    '에리스: "이제 열린다."',
+                    '지은은 "약속"이라는 단어에 멈칫했다.',
+                    '지은은 "비밀 통로"를 찾았다.',
+                    '지은은 속으로 "큰일이다."라고 생각했다.'
+                ].join('\n'),
+                packet: { s: '동일줄 분리 및 비대사 필터', loc: '도서관', cast: ['민수', '지은', '에리스'], axes: { E: [] } }
+            }
+        });
+        st = plain(await api.getState(S7));
+        assert.deepStrictEqual(samplesOf(st, '민수'), ['열다섯이면 애는 아니지.', '그러니까 걱정 마.', '먼저 갈게.'], 'split quote stays on 민수 and same-line exchange gives line 1 to 민수');
+        assert.deepStrictEqual(samplesOf(st, '지은'), ['조심해서 가.'], '지은 gets only her reply, not scare-quotes or inner thought');
+        assert.deepStrictEqual(samplesOf(st, '에리스'), ['이제 열린다.'], 'script-style label 에리스: "대사" is recognized');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('165. Entity Core RelSim negative stages (경계/방어/적대/파탄), direct drop from upper positive stages, step-by-step recovery, and 2-row branched UI', async () => {
+        const host = configuredHost({ quiet: true });
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core') && host.sandboxOf('libra_entity_core')?.LIBRA_EntityCoreAPI, 4000, 'entity core boot');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+
+        // 1) Direct drop from settled (결실) without resetting to stranger (낯섦)
+        const S1 = 'chat-ec-165-drop';
+        await api.setPersona(S1, '푸딩');
+        await api.addEntity(S1, { name: '예주' });
+        await api.setRelation(S1, '예주', '@persona', { score: 60, trust: 70, tension: 20, stage: 'settled' });
+        const dropStages = [];
+        for (let t = 1; t <= 8; t += 1) {
+            await api.analyzeTurnNow({
+                scopeId: S1,
+                turn: {
+                    id: `drop-${t}`,
+                    turnIdx: t,
+                    cleanU: '억지로 예주를 밀어붙이며 강제로 입을 맞췄다.',
+                    cleanA: '예주는 싫다고 거부하며 증오와 적의를 드러냈다. 예주는 푸딩을 용서하지 않겠다고 차갑게 선을 그었다.',
+                    packet: {
+                        s: '강압과 파열',
+                        loc: '복도',
+                        cast: ['예주'],
+                        axes: { E: [{ key: '예주 -> 푸딩 (hostility)', text: '증오와 적대' }] }
+                    }
+                }
+            });
+            const p = plain(await api.getState(S1)).reader.gauges.relsim.pairs['@persona::예주'];
+            dropStages.push(p?.stage);
+        }
+        assert.ok(!dropStages.includes('stranger'), `upper positive stage must drop directly without resetting to stranger: ${JSON.stringify(dropStages)}`);
+        assert.ok(dropStages.some(s => ['tension', 'defensive', 'hostile', 'broken'].includes(s)), `drop hits negative/tension path: ${JSON.stringify(dropStages)}`);
+        assert.strictEqual(dropStages[dropStages.length - 1], 'broken', `repeated severe coercion/hostility reaches broken (파탄): ${JSON.stringify(dropStages)}`);
+
+        // 2) Progressive downward path from stranger -> guarded -> ... -> broken + prompt reflection
+        const S2 = 'chat-ec-165-neg';
+        await api.setPersona(S2, '푸딩');
+        await api.addEntity(S2, { name: '세령' });
+        const negStages = [];
+        for (let t = 1; t <= 9; t += 1) {
+            await api.analyzeTurnNow({
+                scopeId: S2,
+                turn: {
+                    id: `neg-${t}`,
+                    turnIdx: t,
+                    cleanU: '세령에게 비아냥거리며 몰아붙였다.',
+                    cleanA: '세령은 경계하며 거리를 두고, 이내 혐오와 적대감을 드러내며 돌아섰다.',
+                    packet: {
+                        s: '관계 악화',
+                        loc: '거실',
+                        cast: ['세령'],
+                        axes: { E: [{ key: '세령 -> 푸딩 (hostility)', text: '경계와 적대' }] }
+                    }
+                }
+            });
+            const p = plain(await api.getState(S2)).reader.gauges.relsim.pairs['@persona::세령'];
+            negStages.push(p?.stage);
+        }
+        assert.ok(negStages.some(s => ['guarded', 'defensive', 'hostile', 'broken'].includes(s)), `negative path descends below stranger: ${JSON.stringify(negStages)}`);
+        assert.strictEqual(negStages[negStages.length - 1], 'broken', `sustained hostility descends to broken: ${JSON.stringify(negStages)}`);
+        const pvNeg = plain(await api.previewPrompt(S2, '세령을 바라본다'));
+        assert.ok(pvNeg.live.includes('stage 파탄') || pvNeg.readingsLive.includes('파탄'), `prompt/readings reflect Korean negative stage 파탄: live=${pvNeg.live}`);
+
+        // 3) Step-by-step recovery: broken -> hostile -> defensive -> guarded -> stranger (no multi-stage skipping per turn)
+        const S3 = 'chat-ec-165-rec';
+        await api.setPersona(S3, '푸딩');
+        await api.addEntity(S3, { name: '유나' });
+        await api.setRelation(S3, '유나', '@persona', { score: -90, trust: 8, tension: 85, stage: 'broken' });
+        const order = ['broken', 'hostile', 'defensive', 'guarded', 'stranger'];
+        const recPath = ['broken'];
+        for (let t = 1; t <= 35; t += 1) {
+            const cur = plain(await api.getState(S3)).reader.gauges.relsim.pairs['@persona::유나']?.stage;
+            if (cur === 'stranger') break;
+            await api.analyzeTurnNow({
+                scopeId: S3,
+                turn: {
+                    id: `rec-${t}`,
+                    turnIdx: t,
+                    cleanU: '진심으로 사과하며 미안하다고 화해를 청했다. 다친 곳을 정성껏 돌봐주었다.',
+                    cleanA: '유나는 다정한 보살핌에 조금씩 마음을 풀고 고맙다고 고개를 끄덕였다.',
+                    packet: {
+                        s: '사과와 돌봄',
+                        loc: '병실',
+                        cast: ['유나'],
+                        axes: { E: [{ key: '유나 -> 푸딩 (affection)', text: '다정함과 호감, 신뢰' }] }
+                    }
+                }
+            });
+            const nextStage = plain(await api.getState(S3)).reader.gauges.relsim.pairs['@persona::유나']?.stage;
+            if (nextStage && nextStage !== recPath[recPath.length - 1]) {
+                const prevRank = order.indexOf(recPath[recPath.length - 1]);
+                const nextRank = order.indexOf(nextStage);
+                assert.strictEqual(nextRank, prevRank + 1, `recovery must advance 1 step at a time (${recPath[recPath.length - 1]} -> ${nextStage}), path=${JSON.stringify(recPath)}`);
+                recPath.push(nextStage);
+            }
+        }
+        assert.deepStrictEqual(recPath, order, `recovery follows exact step-by-step order: ${JSON.stringify(recPath)}`);
+
+        // 4) 2-row branched UI rendering & manual negative stage click
+        const openRes = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S2, tab: 'relations', entity: '세령' });
+        assert.strictEqual(openRes.ok, true, JSON.stringify(openRes));
+        const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        const fake = (attr, action, data = {}) => {
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: () => null };
+            return { type: 'button', value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data) => overlay.dispatch('click', { target: fake('data-ext-action', action, data) });
+
+        assert.ok(html().includes('is-pos-track') && html().includes('is-neg-track'), 'renders both positive and negative stage tracks');
+        for (const label of ['낯섦', '의식', '긴장', '표출', '결실', '경계', '방어', '적대', '파탄']) {
+            assert.ok(html().includes(label), `2-row branched UI includes stage label: ${label}`);
+        }
+        await click('ec-rel-stage', { key: '세령', stage: 'hostile' });
+        const updatedRel = plain(await api.getRelation(S2, '세령', '@persona'));
+        assert.strictEqual(updatedRel.stage, 'hostile', 'manual click sets negative stage to hostile');
+        assert.ok(html().includes('is-on is-neg-hostile'), 'active negative stage renders is-neg-hostile class');
+        assert.ok(html().includes('is-pos-track is-dim'), 'positive track dims when current stage is negative');
+
+        await click('ec-rel-stage', { key: '세령', stage: 'aware' });
+        assert.ok(html().includes('is-neg-track is-dim'), 'negative track dims when current stage is positive');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 

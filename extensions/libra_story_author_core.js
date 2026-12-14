@@ -4458,56 +4458,119 @@ details.sa-more[open] summary::before{content:"▾ "}
           };
           const storyLang = ['ko', 'ja', 'en'].includes(turnContext?.storyLang) ? turnContext.storyLang : 'ko';
 
+          const isPlanLagged = Boolean(curTurn > 0 && planTurn > 0 && curTurn > planTurn);
+          const planLocChanged = Boolean(safeAuthor.planLoc && curLoc && normalizeKey(safeAuthor.planLoc) !== normalizeKey(curLoc));
+          const planTexts = [
+            safeAuthor.narrativeGoal,
+            ...ensureArray(safeAuthor.nextBeats),
+            ...ensureArray(safeAuthor.guardrails),
+            ...ensureArray(safeAuthor.doNotResolveYet),
+            ...ensureArray(safeAuthor.environmentPressures)
+          ];
+          const planTextLocStale = isLocationTextStale(planTexts, curLoc);
+          const planTimeTextStale = isTimeTextStale(planTexts, curTime);
+          const isPlanSeverelyLagged = Boolean(planLocChanged || planTextLocStale || planTimeTextStale || (isPlanLagged && (curTurn - planTurn) >= 2));
+
+          const isDirLagged = Boolean(curTurn > 0 && dirTurn > 0 && curTurn > dirTurn);
+          const dirLocChanged = Boolean(safeDirector.dirLoc && curLoc && normalizeKey(safeDirector.dirLoc) !== normalizeKey(curLoc));
+          const dirTexts = [
+            safeDirector.sceneMandate,
+            ...ensureArray(safeDirector.requiredOutcomes),
+            ...ensureArray(safeDirector.forbiddenMoves),
+            ...ensureArray(safeDirector.continuityLocks),
+            ...ensureArray(safeDirector.stagingInstructions),
+            ...ensureArray(safeDirector.pacingInstructions),
+            safeDirector.targetPacing
+          ];
+          const dirTextLocStale = isLocationTextStale(dirTexts, curLoc);
+          const dirTimeTextStale = isTimeTextStale(dirTexts, curTime);
+          const isDirSeverelyLagged = Boolean(dirLocChanged || dirTextLocStale || dirTimeTextStale || (isDirLagged && (curTurn - dirTurn) >= 2));
+
           if (dirActive) {
-            ensureArray(safeDirector.continuityLocks).slice(0, 2).forEach((lock, idx) => {
-              const txt = compactText(lock, 150);
-              if (txt) {
+            if (!isDirLagged && !isDirSeverelyLagged) {
+              ensureArray(safeDirector.continuityLocks).slice(0, 2).forEach((lock, idx) => {
+                const txt = compactText(lock, 150);
+                if (txt) {
+                  directives.push(makeDirective({
+                    kind: 'hard',
+                    priority: 85,
+                    bypassCooldown: true,
+                    conflictGroup: `sa:lock:${idx}`,
+                    directiveKey: `sa:lock:${idx}`,
+                    text: txt,
+                    source: PLUGIN_ID,
+                  }));
+                }
+              });
+            }
+            if (!isDirSeverelyLagged) {
+              ensureArray(safeDirector.forbiddenMoves).slice(0, 2).forEach((move, idx) => {
+                const txt = compactText(move, 150);
+                if (txt) {
+                  const banText = storyLang === 'ja'
+                    ? `禁止展開: ${txt}`
+                    : (storyLang === 'en' ? `Forbidden move: ${txt}` : `금지 전개: ${txt}`);
+                  directives.push(makeDirective({
+                    kind: 'hard',
+                    priority: 82,
+                    bypassCooldown: true,
+                    conflictGroup: `sa:ban:${idx}`,
+                    directiveKey: `sa:ban:${idx}`,
+                    text: banText,
+                    source: PLUGIN_ID,
+                  }));
+                }
+              });
+              const dirBeats = uniqueTexts([
+                safeDirector.sceneMandate,
+                ...ensureArray(safeDirector.requiredOutcomes),
+                ...ensureArray(safeDirector.emphasis),
+              ], 2);
+              dirBeats.forEach((rawBeat, idx) => {
+                const beat = compactText(rawBeat, 150);
+                if (!beat) return;
                 directives.push(makeDirective({
-                  kind: 'hard',
-                  priority: 85,
-                  bypassCooldown: true,
-                  conflictGroup: `sa:lock:${idx}`,
-                  directiveKey: `sa:lock:${idx}`,
-                  text: txt,
+                  kind: 'gravity',
+                  priority: idx === 0 ? 74 : 61,
+                  code: 'story.beat',
+                  actor: inferBeatActor(beat),
+                  directiveKey: `sa:dir:${dirTurn}:${idx}`,
+                  params: { beat },
+                  text: beat,
                   source: PLUGIN_ID,
                 }));
-              }
-            });
-            const dirBeats = uniqueTexts([
-              safeDirector.sceneMandate,
-              ...ensureArray(safeDirector.requiredOutcomes),
-              ...ensureArray(safeDirector.emphasis),
-            ], 2);
-            dirBeats.forEach((rawBeat, idx) => {
-              const beat = compactText(rawBeat, 150);
-              if (!beat) return;
-              directives.push(makeDirective({
-                kind: 'gravity',
-                priority: idx === 0 ? 74 : 61,
-                code: 'story.beat',
-                actor: inferBeatActor(beat),
-                directiveKey: `sa:dir:${dirTurn}:${idx}`,
-                params: { beat },
-                text: beat,
-                source: PLUGIN_ID,
-              }));
-            });
+              });
+            }
           }
 
           if (planActive) {
-            const planBeat = textOf(ensureArray(safeAuthor.nextBeats)[0] || safeAuthor.narrativeGoal || safeAuthor.primaryTension || '');
-            if (planBeat) {
-              const beat = compactText(planBeat, 150);
-              directives.push(makeDirective({
-                kind: 'gravity',
-                priority: 72,
-                code: 'story.beat',
-                actor: inferBeatActor(beat),
-                directiveKey: `sa:plan:${planTurn}`,
-                params: { beat },
-                text: beat,
-                source: PLUGIN_ID,
-              }));
+            if (!isPlanSeverelyLagged) {
+              const planBeat = textOf(ensureArray(safeAuthor.nextBeats)[0] || safeAuthor.narrativeGoal || safeAuthor.primaryTension || '');
+              if (planBeat) {
+                const beat = compactText(planBeat, 150);
+                directives.push(makeDirective({
+                  kind: 'gravity',
+                  priority: 72,
+                  code: 'story.beat',
+                  actor: inferBeatActor(beat),
+                  directiveKey: `sa:plan:${planTurn}`,
+                  params: { beat },
+                  text: beat,
+                  source: PLUGIN_ID,
+                }));
+              }
+              ensureArray(safeAuthor.guardrails).slice(0, 2).forEach((rail, idx) => {
+                const txt = compactText(rail, 140);
+                if (txt) {
+                  directives.push(makeDirective({
+                    kind: 'gravity',
+                    priority: 70,
+                    directiveKey: `sa:guard:${planTurn}:${idx}`,
+                    text: txt,
+                    source: PLUGIN_ID,
+                  }));
+                }
+              });
             }
             if (safeAuthor.currentArc) {
               const arc = compactText(safeAuthor.currentArc, 140);
@@ -4540,6 +4603,23 @@ details.sa-more[open] summary::before{content:"▾ "}
                 }));
               }
             });
+          }
+
+          if (cfg.autoAdvanceOnEmptyInput !== false && !textOf(turnContext?.userText)) {
+            const autoBeat = storyLang === 'ja'
+              ? 'ユーザー入力が空のため、NPC・環境の行動で現在の場面を少なくとも1ビート自然に前進させること。'
+              : (storyLang === 'en'
+                ? 'User input is empty: advance the current scene by at least one meaningful NPC/environment beat.'
+                : '유저 입력이 비어 있으므로 NPC·환경 반응으로 현재 장면을 최소 한 비트 자연스럽게 진행할 것.');
+            directives.push(makeDirective({
+              kind: 'gravity',
+              priority: 71,
+              code: 'story.beat',
+              directiveKey: `sa:empty-input:${curTurn}`,
+              params: { beat: autoBeat },
+              text: autoBeat,
+              source: PLUGIN_ID,
+            }));
           }
 
           if (cfg.ledgerEnabled !== false) {

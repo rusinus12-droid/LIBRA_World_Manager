@@ -12,7 +12,7 @@
       "id": "libra.entity.core",
       "pluginName": "libra_entity_core",
       "name": "Entity Core",
-      "version": "2.10.0",
+      "version": "2.11.0",
       "path": "extensions/libra_entity_core.js",
       "icon": "👥",
       "category": "world",
@@ -21,7 +21,7 @@
       "recommended": true,
       "requiresCore": "4.0.0",
       "description": "인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.",
-      "capabilities": ["memory:read", "memory:query", "prompt:archive", "prompt:live", "llm:aux", "storage:scoped", "ipc:send", "ipc:receive", "ui:slot"]
+      "capabilities": ["memory:read", "memory:query", "memory:annotate", "prompt:archive", "prompt:live", "llm:aux", "storage:scoped", "ipc:send", "ipc:receive", "ui:slot"]
     },
     {
       "id": "libra.story.author",
@@ -93,7 +93,7 @@
       "recommended": false,
       "requiresCore": "4.0.0",
       "description": "AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 과도한 말줄임표(.....), 새어 나온 비밀 표시, 첫머리의 대사 되풀이, 영어 괄호 병기를 고치고, 한국어 출력 중 뜬금없는 영어 섞임과 반복·번역투를 막도록 AI에게 알립니다.",
-      "capabilities": ["memory:read", "prompt:live", "storage:scoped", "ui:slot"]
+      "capabilities": ["memory:read", "prompt:read", "prompt:live", "storage:scoped", "ui:slot"]
     },
     {
       "id": "libra.input.writer",
