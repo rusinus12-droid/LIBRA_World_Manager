@@ -19234,6 +19234,119 @@ ${SDK_SOURCE}
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('181. Persona attribution: the protagonist\'s acts are not absorbed by a same-gender character (subject-only ownership, pronoun ambiguity, host persona gender, packet & profile prompts)', async () => {
+        // 1) Entity Core internals on a hooked copy: the eight absorption paths, same gender vs controls
+        const ecSrc = fs.readFileSync(path.join(ROOT, ENTITY), 'utf8');
+        const marker = "  LibraLink.define(manifest, factory, { pluginName: 'libra_entity_core' });";
+        assert.ok(ecSrc.includes(marker), 'Entity Core define marker');
+        const hooked = ecSrc.replace(marker, `  globalThis.__EC181 = { ingestTurn, emptyState, normalizeState, resolvePersona, turnViewOf, analyzeBodyAndSleep, analyzeCharacterArc, normalizeReaderState, DEFAULT_CARDS, evidenceOf, protagonistLineOf, ENTITY_ANALYSIS_SYSTEM, LORE_SYNTHESIS_SYSTEM };\n${marker}`);
+        const ecHost = createRisuHost();
+        ecHost.load(hooked, { quiet: true });
+        const EC = ecHost.sandboxOf('libra_entity_core').__EC181;
+        const lore = (pG, nG) => [
+            { isPersona: true, charName: '준호', content: `준호는 ${pG === 'male' ? '20대 남성' : pG === 'female' ? '20대 여성' : '평범한 대학생'}이다.` },
+            { key: '민준', charName: '민준', content: `민준은 ${nG === 'male' ? '남성' : '여성'} 경호원이다. 성별: ${nG === 'male' ? '남성' : '여성'}` }
+        ];
+        const run = (pG, nG, t, opts = {}) => {
+            const st = EC.normalizeState(EC.emptyState('t181'), 't181');
+            if (opts.hostGender) st.meta.personaGender = opts.hostGender;
+            const persona = EC.resolvePersona(st, null, { personaName: '준호' }, '');
+            const view = EC.turnViewOf({
+                id: 't1', turnIdx: 1, cleanU: t.user || '', cleanA: t.assistant || '',
+                packet: { s: t.s || '', loc: '거실', cast: t.cast, axes: { E: (t.E || []).map(([k, v]) => ({ key: k, text: v })) } }
+            });
+            EC.ingestTurn(st, view, {}, persona, null, lore(pG, nG), null);
+            const rs = EC.normalizeReaderState({});
+            EC.analyzeBodyAndSleep(view, EC.DEFAULT_CARDS(), rs, null, st.entities, lore(pG, nG), 't181', persona);
+            const arcs = plain(EC.analyzeCharacterArc(view, rs, st.entities, persona, {}));
+            const m = st.entities['민준'] ? plain(st.entities['민준']) : null;
+            const branchText = m ? Object.values(m.branches).flat().map(x => x.text).join(' / ') : '';
+            return { st, m, rs: plain(rs), arcs, branchText };
+        };
+        const QUOTE = '"다시는 그런 짓 하지 마."';
+        // ③ dialogue: "X가 …자 그가 말했다" — the protagonist is a candidate for 그
+        let r = run('male', 'male', { cast: ['준호', '민준'], assistant: `민준이 고개를 숙이자 그가 낮게 말했다. ${QUOTE}` });
+        assert.deepStrictEqual(r.m.voice.samples, [], 'same gender: "그가" after naming the NPC stays ambiguous');
+        r = run('', 'male', { cast: ['준호', '민준'], assistant: `민준이 고개를 숙였다.\n\n그가 낮게 말했다. ${QUOTE}` });
+        assert.deepStrictEqual(r.m.voice.samples, [], 'unknown protagonist gender: "그가" is not the lone male NPC');
+        r = run('female', 'male', { cast: ['준호', '민준'], assistant: `민준이 고개를 숙이자 그가 낮게 말했다. ${QUOTE}` });
+        assert.ok(r.m.voice.samples.some(v => v.text.includes('다시는 그런 짓')), 'control: female protagonist, "그가" is the male NPC');
+        r = run('', 'male', { cast: ['준호', '민준'], assistant: `민준이 고개를 숙이자 그가 낮게 말했다. ${QUOTE}` }, { hostGender: 'female' });
+        assert.ok(r.m.voice.samples.some(v => v.text.includes('다시는 그런 짓')), 'host persona gender (from the core) settles the pronoun when lore is silent');
+        // ④ narration evidence: the NPC as object is not the one vowing; as subject it still counts
+        r = run('male', 'male', { cast: ['준호', '민준'], assistant: '그는 민준을 지키겠다고 다짐했다. 민준은 숨을 헐떡였다.' });
+        assert.ok(!r.branchText.includes('지키겠다고'), `object NPC gets no drive evidence: ${r.branchText}`);
+        assert.ok(r.m.body.some(b => b.text.includes('숨을 헐떡였다')), 'subject NPC keeps its own body evidence');
+        // ⑤ E axis: a pronoun in the name slot, or a value naming the NPC only as object, is not the NPC's
+        r = run('male', 'male', { cast: ['민준'], E: [['그.행동', '칼을 뽑아 민준을 겨눔'], ['그.목표', '민준에게서 진실을 알아내기']] });
+        assert.ok(!r.m || (!r.m.attributes['행동'] && !r.m.goals.length), `pronoun-named E lines are not the NPC's: ${JSON.stringify(r.m?.attributes)}`);
+        r = run('male', 'male', { cast: ['민준'], E: [['행동', '칼을 뽑아 민준을 겨눔']] });
+        assert.ok(!r.m || !r.m.attributes['행동'], 'bare aspect naming the lone NPC as object is not theirs');
+        r = run('male', 'male', { cast: ['민준'], E: [['목표', '민준이 배후를 밝혀내려 함']] });
+        assert.ok(r.m.goals.some(g => g.text.includes('배후를 밝혀내려')), 'bare aspect naming the NPC as subject is theirs');
+        // ⑥ wardrobe: the recipient is not the one undressing; a causative undresses the possessor
+        r = run('male', 'male', { cast: ['준호', '민준'], assistant: '그는 셔츠를 벗어 민준에게 덮어 주었다.' });
+        assert.deepStrictEqual(r.m.wardrobe.removed, [], 'same gender: recipient NPC keeps its shirt');
+        r = run('female', 'male', { cast: ['준호', '민준'], assistant: '그는 셔츠를 벗어 그녀에게 덮어 주었다.' });
+        assert.ok(r.m.wardrobe.removed.includes('셔츠'), 'control: "그는" is the only male, the NPC');
+        r = run('male', 'male', { cast: ['준호', '민준'], assistant: '준호는 민준의 셔츠를 벗겼다.' });
+        assert.ok(r.m.wardrobe.removed.includes('셔츠'), 'causative: the possessor is undressed');
+        // ⑦ body: the protagonist's injury (named, or first person in the user input) stays theirs
+        r = run('male', 'male', { cast: ['준호', '민준'], assistant: '준호는 칼날에 팔을 베였다. 피가 바닥에 떨어졌다. 민준은 멀리서 그 장면을 지켜보았다.' });
+        const bodyOf = (rs, name) => Object.values(rs.gauges.body || {}).find(b => b.name === name) || { injuries: [] };
+        assert.strictEqual(bodyOf(r.rs, '민준').injuries.length, 0, `NPC not injured by the protagonist's wound: ${JSON.stringify(r.rs.gauges.body)}`);
+        assert.ok(bodyOf(r.rs, '준호').injuries.length >= 1, 'protagonist injured');
+        r = run('male', 'male', { cast: ['준호', '민준'], user: '나는 계단에서 굴러 발목을 다쳤다.', assistant: '민준이 달려왔다.' });
+        assert.strictEqual(bodyOf(r.rs, '민준').injuries.length, 0, 'user first-person injury is not the NPC\'s');
+        assert.ok(bodyOf(r.rs, '준호').injuries.some(i => i.text.includes('다쳤')), `user first-person injury is the protagonist's: ${JSON.stringify(r.rs.gauges.body)}`);
+        // ⑧ arcs: a vow made in front of the NPC is not the NPC's turning point
+        r = run('male', 'male', { cast: ['준호', '민준'], assistant: '그는 민준 앞에서 다시는 물러서지 않겠다고 다짐했다.' });
+        assert.ok(!r.arcs.length && !(r.rs.gauges.arcs || {})['민준'], `no NPC arc from the protagonist's vow: ${JSON.stringify(r.rs.gauges.arcs)}`);
+        r = run('male', 'male', { cast: ['준호', '민준'], assistant: '민준은 다시는 물러서지 않겠다고 다짐했다.' });
+        assert.ok((r.rs.gauges.arcs || {})['민준']?.turningTurns?.includes(1), `NPC's own vow is a turning point: ${JSON.stringify(r.rs.gauges.arcs)}`);
+        // ② profile prompts: who the protagonist is, and lines where the character was only present
+        r = run('male', 'male', { cast: ['준호', '민준'], assistant: '민준은 숨을 헐떡였다.' });
+        const pLine = EC.protagonistLineOf(r.st, EC.resolvePersona(r.st, null, { personaName: '준호' }, ''));
+        assert.ok(pLine.startsWith('Protagonist (user persona; context only, never profiled): 준호'), pLine);
+        const ev = EC.evidenceOf(r.st, r.st.entities['민준'], [
+            { turnIdx: 3, summary: '준호가 배후를 쫓기로 결심함', packet: { cast: ['준호', '민준'] } },
+            { turnIdx: 4, summary: '민준이 경호를 맡음', packet: { cast: ['민준'] } }
+        ], []);
+        assert.ok(ev.includes('T3 (present): 준호가 배후를 쫓기로 결심함') && ev.includes('T4: 민준이 경호를 맡음'), ev);
+        assert.ok(EC.ENTITY_ANALYSIS_SYSTEM.includes('The "Protagonist" line names the user persona') && EC.ENTITY_ANALYSIS_SYSTEM.includes('(present)'), 'analysis system prompt rules');
+        assert.ok(EC.LORE_SYNTHESIS_SYSTEM.includes('The "Protagonist" line names the user persona'), 'lore synthesis system prompt rule');
+
+        // 2) Core packet prompts: user input is the protagonist's; pronouns resolved in S/N too
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 5000, 'entity core linked');
+        const db = L.DbMemoryEngine;
+        const cfg = L._internal.CORE_CONFIG;
+        const rec = { id: 'r181', turnIdx: 1, cleanU: '민준의 손을 잡았다.', cleanA: '그는 고개를 끄덕였다.' };
+        const hints = { personaName: '준호', personaGender: 'male', charName: '민준' };
+        const l0 = db.buildLlmPacketMessages(rec, '', [], cfg, [], hints);
+        assert.ok(l0.sys.includes('Attribution: actions, decisions and words in [USER INPUT] belong to the protagonist (준호)') && l0.sys.includes('in CAST, E, S and N') && l0.sys.includes("shares the protagonist's gender (남성/male)"), l0.sys);
+        assert.ok(!db.buildLlmPacketMessages(rec, '', [], cfg, []).sys.includes('Attribution:'), 'no persona known: no attribution lines');
+        const ep = db.buildEpisodeResumMessages([rec], [], cfg, hints);
+        assert.ok(ep.sys.includes('Identity anchor: Protagonist (USER): 준호 (남성/male) | Main Character Card: 민준') && ep.sys.includes('Attribution:'), ep.sys);
+        assert.ok(!db.buildEpisodeResumMessages([rec], [], cfg).sys.includes('Identity anchor'), 'episode prompt unchanged without a persona');
+        assert.ok(db.buildInlinePacketGuide(cfg.memory, [], hints).includes("The user's own input is the protagonist's action"), 'inline guide attribution note');
+
+        // 3) The host persona gender reaches Entity Core with the analyzed turns
+        const ES = 'chat-181-ec';
+        const store = await db.loadChatStore(db.makeChatKey(null, null, 0, 0, ES), ES);
+        const t1 = { id: 'e181-1', turnIdx: 1, origin: 'live', cleanU: '민준을 본다.', cleanA: '민준은 고개를 숙였다.', rawU: 'u', rawA: 'a', packet: { source: 'llm', s: '만남', loc: '거실', cast: ['민준'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] } };
+        store.recordsById.set(t1.id, t1);
+        store.manifest.activeChain = [t1.id];
+        await db.saveChatStore(store, ES);
+        await kernelOf(host).dispatchTurnsAnalyzed({ store, scope: { rawScopeId: ES, personaGender: 'female' }, turns: [t1], episodes: [] });
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await waitFor(async () => plain(await ecApi.getState(ES))?.meta?.personaGender === 'female', 4000, 'persona gender stored by Entity Core');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+        assert.strictEqual(ecHost.errors.length, 0, JSON.stringify(ecHost.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

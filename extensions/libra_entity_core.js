@@ -2196,13 +2196,19 @@
         out.push({ name: rn, aspect: f.aspect, value: val, explicitDot: f.explicitDot, attributed: false });
         continue;
       }
+      // A pronoun in the name slot ("그.행동") is usually the protagonist, who is rarely named:
+      // guessing a character from the value or the cast would hand the protagonist's act to them.
+      if (isPronounName(rn)) continue;
       if (pool.length) {
         const probeVal = val || ra;
-        const castHits = validCast.filter(c => isEntityNameBoundToSource(c, probeVal));
-        const poolHits = castHits.length ? castHits : pool.filter(c => isEntityNameBoundToSource(c, probeVal));
+        // A name in the value counts only where it could be the actor, not as its object or recipient.
+        const actsIn = c => isEntityNameBoundToSource(c, probeVal) && nameActsIn(c, probeVal);
+        const castHits = validCast.filter(actsIn);
+        const poolHits = castHits.length ? castHits : pool.filter(actsIn);
+        const namedAsObject = validCast.length === 1 && isEntityNameBoundToSource(validCast[0], probeVal) && !nameActsIn(validCast[0], probeVal);
         if (poolHits.length === 1) {
           out.push({ name: poolHits[0], aspect: canonAspect(ra || rn), value: val, explicitDot: true, attributed: true });
-        } else if (validCast.length === 1) {
+        } else if (validCast.length === 1 && !namedAsObject) {
           out.push({ name: validCast[0], aspect: canonAspect(ra || rn), value: val, explicitDot: true, attributed: true });
         }
       }
@@ -2216,6 +2222,8 @@
     'You read tracked character evidence from long-term roleplay memory and condense each character into a multi-dimensional continuity profile.',
     'Ground every field in the evidence. Do not invent backstory, secrets or relationships that the evidence does not support.',
     'Never write actions or decisions for the user persona.',
+    'The "Protagonist" line names the user persona. What the protagonist does, wants, decides or suffers is context for the profiled character, never their own act, goal, wound or lock — even when a memory line names the profiled character as its object or witness.',
+    'A Memory or Episode line marked (present) only shows the profiled character was in that scene; credit them with nothing in it unless the line names them doing it.',
     'Keep enduring fields (coreMind, selfNarrative, desire, fear, wound, mask, voice) timeless AND multi-faceted — NEVER freeze temporary crisis/defensive coping postures (such as deadpan expressionlessness, terse refusal, or mechanical conditional bargaining) into permanent identity or fixed speech habit; instead describe the character\'s broader temperament spectrum (baseline intellect, humor, pride, or warmth vs. how stress shifts it).',
     'Keep live fields (psyche, persona, innerTension, goals) grounded in the CURRENT phase (latest turns), capturing live contradiction between outward composure and shifting inner impulses so the character can improvise and crack naturally instead of repeating one flat deadpan formula.',
     'CORE vs RANGE: coreMind/desire/fear/wound say WHY the character acts and must stay stable. "range" says HOW that same core surfaces differently by context — write 2-3 contrasting faces as "context→behavior" pairs (e.g. at ease / cornered / with someone trusted), each traceable to the same core, at least one of which would surprise someone who only knows the character\'s label. Never list adjectives, and never contradict continuityLocks.',
@@ -2232,6 +2240,7 @@
     '2. Current phase & live state (psyche, persona, innerTension, agenda, goals, in-story continuityLocks): reflect the Current Tracked State, recent turns, location/mood/body/intimacy/relation gauges, and active conflicts. NEVER reset the character back to Turn 0 when story relationships or circumstances have progressed.',
     '3. Resolve contradictions explicitly: if the lorebook says "cold stranger" but current story state has "high trust / affection +65", preserve the canonical guarded temperament spectrum in range/mask while updating psyche/persona/innerTension/bond to match the earned intimacy, and note this in reconciledDeltas.',
     '4. Never erase canonical personality nuance, never invent facts unsupported by either source, and never write actions/decisions for the user persona.',
+    '5. The "Protagonist" line names the user persona: the protagonist\'s acts, goals and injuries in the tracked state are context, never the target\'s own. A memory line marked (present) only shows the target was in the scene.',
     'Return JSON only, no prose and no markdown, using this exact schema:',
     '{"name":"exact character name","gender":"female|male|","coreMind":"one-line enduring core motivation","range":"context->behavior; context->behavior; context->behavior","agenda":"self-driven next move grounded in both lore & current state","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state aligned with story","persona":"current outward stance blending canon demeanor and current relationship","innerTension":"live contradiction between canon instinct and current story pull","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"","goals":["active current goal"],"continuityLocks":["canon fact or current story lock"],"voice":"speech signature grounded in lore & dialogue samples","defaultOutfit":{"name":"","description":"canonical everyday outfit from lore if described, else empty"},"synthesisSummary":"1-2 concise Korean sentences explaining how lorebook canon and current story state were unified","reconciledDeltas":["specific adjustment made between canon lore and current state (0-4 items)"]}',
     'Keep each field concise (under 180 chars) in natural Korean (or matching story language).'
@@ -3799,7 +3808,7 @@
         name: persona.name || '',
         kind: 'persona',
         inCast: true,
-        gender: normalizeGender(pEnt?.gender || pEnt?.profile?.gender || (typeof genderResolver === 'function' ? genderResolver(pEnt || pFallback, true) : '') || ''),
+        gender: normalizeGender(pEnt?.gender || pEnt?.profile?.gender || (typeof genderResolver === 'function' ? genderResolver(pEnt || pFallback, true) : '') || state?.meta?.personaGender || ''),
         directTerms: pTerms,
         terms: []
       };
@@ -3881,12 +3890,25 @@
       recentUnique.push(c);
     }
     const recentExact = recentUnique.filter(c => c.gender === targetGender);
-    if (recentExact.length >= 1) return recentExact[0];
+    // The protagonist shows up as 그/그녀 or an omitted subject, almost never by name, so it is never
+    // the "last named" one. When it could be this gender (same, or unknown), a same-gender character
+    // named just before is not enough to pick: the pronoun stays ambiguous.
+    const pc = registry.personaCand;
+    const personaCouldBe = Boolean(pc && (pc.key || pc.name) && (!pc.gender || pc.gender === targetGender));
+    if (recentExact.length >= 1) {
+      if (recentExact[0].kind === 'persona' || !personaCouldBe) return recentExact[0];
+      return { kind: 'other', key: `__ambig_${targetGender}__`, name: targetGender };
+    }
     const inCast = allCands.filter(c => c.inCast);
+    // A protagonist of unknown gender could be the one this pronoun means, so a lone match is not unique.
+    const personaUnknownHere = Boolean(pc && (pc.key || pc.name) && !pc.gender);
+    const uniqueOrAmbig = (hit) => ((hit && hit.kind === 'npc' && personaUnknownHere)
+      ? { kind: 'other', key: `__ambig_${targetGender}__`, name: targetGender }
+      : hit);
     const castExact = checkList(inCast);
-    if (castExact) return castExact;
+    if (castExact) return uniqueOrAmbig(castExact);
     const allExact = checkList(allCands);
-    if (allExact) return allExact;
+    if (allExact) return uniqueOrAmbig(allExact);
     const opposite = targetGender === 'male' ? 'female' : 'male';
     const hasUnknownNpc = registry.npcs.some(c => c.inCast && !c.gender);
     const personaUnknown = registry.personaCand && !registry.personaCand.gender;
@@ -4019,6 +4041,77 @@
 
     mentions.sort((a, b) => a.pos - b.pos);
     return mentions;
+  };
+
+  // ── Clause ownership ──
+  // Whose act a clause records, for evidence that belongs to one character (drives, garments,
+  // injuries, turning points). A name is the actor only as the grammatical subject (X가/X는/X께서,
+  // or X도/X만 when nothing else is the subject); X를/X에게/X와 is the object or partner. A 그/그녀
+  // subject resolves by gender with the protagonist always a candidate (resolvePronounCandidate).
+  // With no subject: the user's own input is the protagonist's; a lone possessor ("X의 눈빛이
+  // 흔들렸다") owns it; narration with the protagonist in the scene is unclear, and only without the
+  // protagonist does a lone character in the cast take it (unless it is named there as an object).
+  // owner null + ambiguous: a subject was there but could not be pinned, so record nothing;
+  // owner null + !ambiguous: the clause has no cue at all, so a caller may look at its sentence.
+  const resolveClauseOwner = (clause, registry, opts = {}) => {
+    const none = { owner: null, ambiguous: false, mentions: [] };
+    if (!registry || !textOf(clause)) return none;
+    const fromUser = opts.src === 'user';
+    const mentions = scanClauseMentions(clause, registry, { isAssistant: !fromUser });
+    const strong = new Set(['subject', 'copula_speaker', 'poss_speech']);
+    let subjects = mentions.filter(m => strong.has(m.role));
+    if (!subjects.length) subjects = mentions.filter(m => m.role === 'weak' && !m.isPronoun && m.candidate.kind !== 'other');
+    const distinct = new Map();
+    subjects.forEach(m => distinct.set(m.candidate.key, m.candidate));
+    if (distinct.size > 1) return { owner: null, ambiguous: true, mentions };
+    if (distinct.size === 1) {
+      const c = [...distinct.values()][0];
+      return (c.kind === 'npc' || c.kind === 'persona') ? { owner: c, ambiguous: false, mentions } : { owner: null, ambiguous: true, mentions };
+    }
+    if (fromUser) return { owner: registry.personaCand || null, ambiguous: !registry.personaCand, mentions };
+    const named = mentions.filter(m => !m.isPronoun && (m.candidate.kind === 'npc' || m.candidate.kind === 'persona'));
+    const possessors = [...new Set(named.filter(m => m.role === 'poss_other').map(m => m.candidate.key))];
+    if (possessors.length === 1 && named.every(m => m.candidate.key === possessors[0])) {
+      return { owner: named[0].candidate, ambiguous: false, mentions };
+    }
+    if (opts.personaInScene) return { owner: null, ambiguous: named.length > 0, mentions };
+    const castNpcs = registry.npcs.filter(c => c.inCast);
+    if (castNpcs.length !== 1) return { owner: null, ambiguous: named.length > 0, mentions };
+    const only = castNpcs[0];
+    if (named.some(m => m.candidate.key === only.key)) return { owner: null, ambiguous: true, mentions };
+    return { owner: only, ambiguous: false, mentions };
+  };
+  // The protagonist counts as present when the cast lists them or the turn names them.
+  const personaInSceneOf = (registry, castNames = [], text = '', persona = null) => {
+    const pc = registry?.personaCand;
+    if (!pc || !(persona?.key || persona?.name)) return false;
+    if (ensureArray(castNames).some(n => isPersonaKey(n, persona))) return true;
+    const src = String(text || '');
+    return ensureArray(pc.terms).some(term => term && term.length >= 2 && src.includes(term));
+  };
+  // A pronoun or a bare first/second/third-person word is never a character name to fall back on.
+  const PRONOUN_NAME_RE = /^(?:그|그녀|그놈|그년|그애|그분|그들|그녀들|나|너|저|난|넌|내|네|당신|자네|그대|자신|본인|우리|저희|he|him|his|she|her|they|them|i|me|you)$/i;
+  const isPronounName = (name = '') => PRONOUN_NAME_RE.test(textOf(name).replace(/\s+/g, ''));
+  // Whether a name in this text could be the one acting: not when every mention of it is an
+  // object, partner, recipient or possessor (X를/X에게/X와/X의).
+  const nameActsIn = (name = '', text = '') => {
+    const n = textOf(name);
+    const src = String(text || '');
+    if (!n || !src.includes(n)) return false;
+    let from = 0;
+    let seen = false;
+    while (from <= src.length - n.length) {
+      const pos = src.indexOf(n, from);
+      if (pos < 0) break;
+      from = pos + 1;
+      const prev = pos > 0 ? src[pos - 1] : '';
+      if (/[가-힣]/.test(n[0]) && /[가-힣]/.test(prev)) continue;
+      seen = true;
+      const tail = src.slice(pos + n.length);
+      if (OBJECT_TAIL_RE.test(tail) || POSS_OTHER_TAIL_RE.test(tail) || POSS_SPEECH_TAIL_RE.test(tail)) continue;
+      return true;
+    }
+    return !seen;
   };
 
   const vocativeKeysInQuote = (quote = '', registry) => {
@@ -4477,27 +4570,24 @@
       });
     });
 
-    // Narration sentences that name exactly one tracked character are that character's evidence.
     const entitiesList = Object.values(state.entities).filter(e => e?.name);
-    const names = entitiesList.map(e => e.name);
-    const hitEntitiesIn = (sentence) => {
-      const hits = [];
-      const seen = new Set();
-      for (const e of entitiesList) {
-        if (seen.has(e.key)) continue;
-        if (entityMatchNames(e).some(term => sentence.includes(term))) {
-          seen.add(e.key);
-          hits.push(e);
-        }
-      }
-      return hits;
-    };
     if (entitiesList.length) {
+      // Who each clause is about (see resolveClauseOwner): the subject, with the protagonist always
+      // a candidate, rather than whichever character the clause happens to name.
+      const ownerRegistry = buildSpeakerRegistry(state, entitiesList, cast, persona, edits, resolveGenderForIngest);
+      const personaInScene = personaInSceneOf(ownerRegistry, cast, rawSource, persona);
+      const entOfCand = (c) => {
+        if (!c) return null;
+        if (c.kind === 'persona') return (persona?.key && state.entities[persona.key]) || null;
+        return state.entities[c.key] || null;
+      };
       const perEntity = new Map();
       sentencesOf(turn.assistantText).slice(0, 60).forEach((sentence) => {
-        const hits = hitEntitiesIn(sentence);
-        if (hits.length !== 1 || isPersonaKey(hits[0].key, persona)) return;
-        const e = hits[0];
+        // Only a character the sentence names (or a pronoun that resolves to one) — no cast guess here.
+        const { owner } = resolveClauseOwner(sentence, ownerRegistry, { src: 'narration', personaInScene: true });
+        if (!owner || owner.kind !== 'npc' || isPersonaKey(owner.key, persona)) return;
+        const e = state.entities[owner.key];
+        if (!e) return;
         const used = perEntity.get(e.key) || 0;
         if (used >= 3) return;
         const branches = classifyBranches(sentence);
@@ -4539,32 +4629,6 @@
       }
       // Track explicit per-character garment removals/restorations across summary + narration clauses.
       const WARDROBE_GARMENT_GLOBAL_RE = new RegExp(WARDROBE_GARMENT_RE.source, 'gi');
-      const personaEnt = (persona?.key && state.entities[persona.key]) ? state.entities[persona.key] : null;
-      const sceneWardrobeEnts = [];
-      const seenWardrobeKeys = new Set();
-      for (const cname of cast) {
-        const ck = resolveExistingEntityKey(state, cname, edits);
-        const ce = ck ? state.entities[ck] : null;
-        if (ce && !seenWardrobeKeys.has(ce.key)) {
-          seenWardrobeKeys.add(ce.key);
-          sceneWardrobeEnts.push({ key: ce.key, ent: ce, gender: resolveGenderForIngest(ce, isPersonaKey(ce.key, persona)) });
-        }
-      }
-      if (persona?.key && !seenWardrobeKeys.has(persona.key)) {
-        seenWardrobeKeys.add(persona.key);
-        sceneWardrobeEnts.push({
-          key: persona.key,
-          ent: personaEnt,
-          gender: resolveGenderForIngest(personaEnt || { key: persona.key, name: persona.name || '' }, true)
-        });
-      }
-      const resolveUniqueGenderEntity = (targetG) => {
-        if (!targetG || !sceneWardrobeEnts.length) return null;
-        const matches = sceneWardrobeEnts.filter(x => x.gender === targetG);
-        if (matches.length !== 1) return null;
-        if (sceneWardrobeEnts.some(x => x !== matches[0] && !x.gender)) return null;
-        return matches[0].ent || null;
-      };
       const wardrobeSources = [
         { text: turn.summary || '', src: 'summary' },
         { text: turn.userText || '', src: 'user' },
@@ -4602,38 +4666,27 @@
             );
             const worn = hasRedress || (!removed && !WARDROBE_NEGATED_REMOVE_RE.test(clause) && WARDROBE_WEAR_RE.test(clause));
             if (!removed && !worn) continue;
-            const hits = hitEntitiesIn(clause);
-            let targetEnt = hits.length === 1 ? hits[0] : null;
-            if (!targetEnt && hits.length === 0) {
-              const sentHits = hitEntitiesIn(sentence);
-              if (sentHits.length === 1) targetEnt = sentHits[0];
-            }
-            if (!targetEnt && hits.length === 0) {
-              const isCausativeOther = /(?:벗겨|벗기|풀어\s*주)/.test(clause);
-              const hasFirstPerson = src === 'user' && /(?<![가-힣])(?:나는|내가|난|저는|제가|내\s|제\s)/.test(clause);
-              if (hasFirstPerson && !isCausativeOther) {
-                targetEnt = personaEnt;
-                if (!targetEnt) continue;
-              } else {
-                const probeText = clause || sentence;
-                const hasMale3p = /(?<![가-힣])(?:그는|그가|그의)(?![가-힣])|\b(?:he|his)\b/i.test(probeText);
-                const hasFemale3p = /(?<![가-힣])(?:그녀는|그녀가|그녀의|그녀)(?![가-힣])|\b(?:she|her)\b/i.test(probeText);
-                if (hasMale3p && !hasFemale3p) {
-                  targetEnt = resolveUniqueGenderEntity('male');
-                  if (!targetEnt) continue;
-                } else if (hasFemale3p && !hasMale3p) {
-                  targetEnt = resolveUniqueGenderEntity('female');
-                  if (!targetEnt) continue;
-                } else if (hasMale3p && hasFemale3p) {
-                  continue;
-                } else if (src === 'user' && !isCausativeOther) {
-                  if (!personaEnt) continue;
-                  targetEnt = personaEnt;
-                } else {
-                  const fallbackName = npcCastSingle(cast, names, persona);
-                  if (fallbackName) targetEnt = state.entities[resolveExistingEntityKey(state, fallbackName, edits)] || null;
+            const isCausativeOther = /(?:벗겨|벗겼|벗기|풀어\s*주)/.test(clause);
+            const ownerSrc = src === 'user' ? 'user' : 'narration';
+            let targetEnt = null;
+            if (isCausativeOther) {
+              // Taking someone else's garment off: it is the garment of the one named as object or possessor.
+              const cm = scanClauseMentions(clause, ownerRegistry, { isAssistant: ownerSrc !== 'user' });
+              const objMs = cm.filter(m => !m.isPronoun && (m.role === 'object' || m.role === 'poss_other') && (m.candidate.kind === 'npc' || m.candidate.kind === 'persona'));
+              const objKeys = [...new Set(objMs.map(m => m.candidate.key))];
+              if (objKeys.length === 1) targetEnt = entOfCand(objMs[0].candidate);
+              else if (!objKeys.length) {
+                const pm = /(?<![가-힣])(그녀|그)(?:의|를)(?![가-힣])|\b(her|his|him)\b/i.exec(clause);
+                if (pm) {
+                  const pc = resolvePronounCandidate(pm[1] === '그녀' || /^her$/i.test(pm[2] || '') ? 'female' : 'male', [], ownerRegistry);
+                  if (pc && pc.kind !== 'other') targetEnt = entOfCand(pc);
                 }
               }
+            } else {
+              // The clause's subject; a clause with no cue at all looks at its whole sentence.
+              let r = resolveClauseOwner(clause, ownerRegistry, { src: ownerSrc, personaInScene });
+              if (!r.owner && !r.ambiguous && clause !== sentence) r = resolveClauseOwner(sentence, ownerRegistry, { src: ownerSrc, personaInScene });
+              targetEnt = entOfCand(r.owner);
             }
             if (!targetEnt) continue;
             if (hasRedress) {
@@ -4902,7 +4955,7 @@
   const BODY_STATE_SLEEP_MAX_DEPTH = 200;
 
   const WARDROBE_GARMENT_RE = /(코트|외투|재킷|셔츠|블라우스|스웨터|가디건|니트|원피스|치마|스커트|바지|청바지|슬랙스|속옷|브래지어|브라|팬티|스타킹|양말|신발|구두|운동화|안경|넥타이|coat|jacket|shirt|blouse|dress|skirt|pants|underwear|bra|panties|shoes|glasses)/i;
-  const WARDROBE_EXPLICIT_UNDRESS_RE = /(?:벗었|벗어|벗고|벗겨|벗기|탈의|\btook\s*off\b|\btake\s*off\b|\bslip(?:ped)?\s*off\b|\bremoved\b|\bundress(?:ed)?\b)/i;
+  const WARDROBE_EXPLICIT_UNDRESS_RE = /(?:벗었|벗어|벗고|벗겨|벗겼|벗기|탈의|\btook\s*off\b|\btake\s*off\b|\bslip(?:ped)?\s*off\b|\bremoved\b|\bundress(?:ed)?\b)/i;
   const WARDROBE_UNFASTEN_RE = /(?:풀었|풀어|끌렀|끌러|unbutton|unzip)/i;
   const WARDROBE_UNFASTEN_IDIOM_RE = /(?:긴장|숨|손|팔|마음|오해|경계|표정|힘|피로)을?\s*(?:풀|끌)/i;
   const WARDROBE_UNFASTENABLE_RE = /(?:단추|벨트|넥타이|브라|브래지어|지퍼|리본|끈|코트|셔츠|재킷|블라우스|원피스|바지|치마|스커트|속옷)/i;
@@ -6402,6 +6455,21 @@
     const targets = hasAnyPronounCue
       ? uniqueTexts([...(mentioned.length ? mentioned : names.slice(0, 1)), ...castResolved], 3)
       : (mentioned.length ? mentioned : names.slice(0, 1)).slice(0, 3);
+    // Clause owners (see resolveClauseOwner): what the protagonist does or suffers stays off the
+    // other characters' bodies, and the user's own first-person lines are the protagonist's.
+    const bodyRegistry = buildSpeakerRegistry({ entities: entities || {} }, Object.values(entities || {}).filter(e => e?.name && e?.key), castResolved, persona, null, null);
+    const bodyPersonaInScene = personaInSceneOf(bodyRegistry, castResolved, combined, persona);
+    const splitBodyLines = (txt) => String(txt || '').split(/(?<=[.!?。…\n"”」』])\s+|\n+/).map(x => textOf(x)).filter(Boolean);
+    const userBodyLines = splitBodyLines(turn?.userText || '');
+    const userBodyLineSet = new Set(userBodyLines);
+    const lineOwnerKey = (line) => resolveClauseOwner(line, bodyRegistry, { src: userBodyLineSet.has(line) ? 'user' : 'narration', personaInScene: bodyPersonaInScene }).owner?.key || '';
+    const personaUserLines = (persona?.key || persona?.name) ? userBodyLines.filter(l => lineOwnerKey(l) === PERSONA_KEY) : [];
+    if (persona?.name && personaUserLines.length && !targets.some(n => isPersonaKey(n, persona))) {
+      const pJoined = personaUserLines.join(' ');
+      const bodyHit = BODY_STATE_INJURY_RE.test(pJoined) || new RegExp(BODY_STATE_SYMPTOM_RE.source, 'i').test(pJoined)
+        || Object.values(BODY_STATE_ILLNESS).some(spec => spec.pattern.test(pJoined));
+      if (bodyHit) targets.push(persona.name);
+    }
     if (!targets.length) targets.push('주인공');
     const findings = [];
     const solo = targets.length === 1;
@@ -6425,9 +6493,15 @@
       const uniqueGender = (gender && sleepTargetMeta.every(o => o.eKey === eKey || (o.gender && o.gender !== gender))) ? gender : '';
       const otherHasMale = sleepTargetMeta.some(o => o.eKey !== eKey && o.gender === 'male');
       const otherHasFemale = sleepTargetMeta.some(o => o.eKey !== eKey && o.gender === 'female');
-      const scopeLines = sentencesMentioning(combined, entityMatchNames(ent, target));
+      // A line that names this character but is the protagonist's own act is not this character's.
+      const namedLines = sentencesMentioning(combined, entityMatchNames(ent, target))
+        .filter(l => isP || lineOwnerKey(l) !== PERSONA_KEY);
+      const scopeLines = isP ? uniqueTexts([...namedLines, ...personaUserLines], 24) : namedLines;
+      // Lines naming no other character are this one's only when their subject resolves to it:
+      // never the user's input, and never a subject-less line while the protagonist is in the scene.
+      const ownKey = ent?.key || eKey;
       const unownedNpcLines = (!isP && npcCount === 1)
-        ? combined.split(/(?<=[.!?。…\n"”」』])\s+|\n+/).map(s => textOf(s)).filter(l => l && !otherNpcNames.some(o => l.toLowerCase().includes(o.toLowerCase())))
+        ? splitBodyLines(turn?.assistantText || '').filter(l => l && !otherNpcNames.some(o => l.toLowerCase().includes(o.toLowerCase())) && lineOwnerKey(l) === ownKey)
         : [];
       const attrHealthBag = [
         textOf(ent?.health || ''),
@@ -9384,11 +9458,17 @@
     const sents = combined.split(/(?<=[.!?。\n])\s+/).map(s => s.trim()).filter(Boolean);
     const cast = collectKnownCharacters(combined, DEFAULT_CARDS(), null, entities, ensureArray(turn?.packet?.cast))
       .filter(n => n && !isPersonaKey(n, persona));
+    // A turning point is the character's own act: the sentence's subject must be them (a vow made
+    // "in front of" or "to" them is the speaker's), and the user's input is the protagonist's.
+    const arcRegistry = buildSpeakerRegistry({ entities: entities || {} }, Object.values(entities || {}).filter(e => e?.name && e?.key), ensureArray(turn?.packet?.cast), persona, null, null);
+    const userArcText = String(turn?.userText ?? turn?.cleanU ?? '');
+    const arcOwnerKey = (s) => resolveClauseOwner(s, arcRegistry, { src: userArcText.includes(s) ? 'user' : 'narration', personaInScene: true }).owner?.key || '';
     const out = [];
     for (const name of cast.slice(0, 6)) {
       const key = entityKey(name);
       if (!key) continue;
-      const nameSents = sents.filter(s => s.includes(name));
+      const ownKey = resolveExistingEntityKey({ entities: entities || {} }, name) || key;
+      const nameSents = sents.filter(s => arcOwnerKey(s) === ownKey);
       if (!nameSents.length) continue;
       const setbackHit = nameSents.find(s => ARC_SETBACK_RE.test(s));
       const turningHit = nameSents.find(s => ARC_TURNING_RE.test(s));
@@ -11153,6 +11233,14 @@
   // ══════════════════════════════════════════════════════════════════════════
   // AI profile pass
   // ══════════════════════════════════════════════════════════════════════════
+  // Who the user persona is, for the AI analysis prompts: their acts are context, not the target's.
+  const protagonistLineOf = (state, persona = null) => {
+    if (!persona?.name) return '';
+    const pEnt = persona.key ? state?.entities?.[persona.key] : null;
+    const g = normalizeGender(pEnt?.gender || pEnt?.profile?.gender || state?.meta?.personaGender || '');
+    const also = uniqueTexts([...ensureArray(persona.aliasNames), ...ensureArray(pEnt?.aliases)], 6).filter(a => a && a !== persona.name);
+    return `Protagonist (user persona; context only, never profiled): ${persona.name}${g ? ` (${g})` : ''}${also.length ? `; also called ${also.join(', ')}` : ''}`;
+  };
   const evidenceOf = (state, e, turns = [], episodes = []) => {
     const matchNames = uniqueTexts([
       ...entityMatchNames(e),
@@ -11164,10 +11252,13 @@
       const src = String(text || '');
       return Boolean(src) && matchNames.some(m => src.includes(m));
     };
+    // In the cast but not named in the summary: the character was there, the line is not about them.
+    const namedIn = (text = '') => matchNames.some(m => String(text || '').includes(m));
+    const presentTag = (text = '') => (namedIn(text) ? '' : ' (present)');
     const matchedTurns = ensureArray(turns)
       .filter(t => t.summary && matchesEntity(t.summary, t.packet?.cast));
     const mentions = anchoredTail(matchedTurns, 12, 6)
-      .map(t => `T${t.turnIdx}: ${compactText(t.summary, 240)}`);
+      .map(t => `T${t.turnIdx}${presentTag(t.summary)}: ${compactText(t.summary, 240)}`);
     const matchedEps = ensureArray(episodes)
       .filter((ep) => {
         const epSum = textOf(ep?.packet?.s || ep?.summary || '');
@@ -11176,7 +11267,7 @@
     const epHead = matchedEps.length > 10 ? matchedEps.slice(0, 2) : [];
     const epTail = anchoredTail(epHead.length ? matchedEps.slice(2) : matchedEps, 8, 4);
     const epLines = [...epHead, ...epTail]
-      .map(ep => `EP${ep?.seq ?? '?'}: ${compactText(ep?.packet?.s || ep?.summary || '', 220)}`);
+      .map(ep => `EP${ep?.seq ?? '?'}${presentTag(ep?.packet?.s || ep?.summary || '')}: ${compactText(ep?.packet?.s || ep?.summary || '', 220)}`);
     const attrs = Object.entries(e.attributes).slice(0, 16).map(([k, v]) => `${k}: ${compactText(v?.value, 160)}`);
     const branches = BRANCH_ORDER.map(b => ensureArray(e.branches[b]).length ? `${b}: ${ensureArray(e.branches[b]).slice(-4).map(x => compactText(x.text, 130)).join(' / ')}` : '').filter(Boolean);
     const rels = relationsFrom(state, e, 10).map(r => `${r.from} -> ${r.to} (${r.dimension}): ${r.value}`);
@@ -14362,6 +14453,7 @@
         fresh.meta = {
           ...fresh.meta,
           personaName: detected || meta.personaName || '',
+          personaGender: normalizeGender(meta.personaGender || ''),
           aiRuns: meta.aiRuns,
           lastAiTurn: aiStale ? 0 : meta.lastAiTurn,
           lastAiAt: aiStale ? 0 : meta.lastAiAt,
@@ -14427,7 +14519,9 @@
       const turns = rawTurns.map(turnViewOf);
       const episodes = ensureArray(rawEpisodes);
       // Prompt-cache order: character evidence first, per-turn volatile lines last.
+      const protagonistLine = protagonistLineOf(eff, persona);
       const buildUser = (chunk) => [
+        protagonistLine,
         `Characters to profile: ${chunk.map(e => e.name).join(', ')}`,
         chunk.map(e => evidenceOf(eff, e, turns, episodes)).join('\n\n'),
         `Turn: ${before.meta.lastTurnIdx}`,
@@ -14576,11 +14670,12 @@
       ].filter(Boolean).join('\n');
 
       const userPrompt = [
+        protagonistLineOf(eff, persona),
         `Target Character: ${e.name}`,
         `=== LOREBOOK REFERENCE (${loreHits.length} matched entries) ===\n${loreChunks.join('\n\n')}`,
         `=== CURRENT TRACKED STATE ===\n${stateLines}`,
         `Current Turn: ${eff.meta?.lastTurnIdx || 0}`
-      ].join('\n\n');
+      ].filter(Boolean).join('\n\n');
 
       let parsed = null;
       let mode = 'ai';
@@ -15048,6 +15143,9 @@
           loadLoreIndex(scopeId)
         ]);
         if (detected && !st.meta.personaName) st.meta.personaName = detected;
+        // The core reads the persona's gender from the host persona prompt; lore or a pin still win.
+        const hostPersonaGender = normalizeGender(scope?.personaGender || '');
+        if (hostPersonaGender) st.meta.personaGender = hostPersonaGender;
         ingestTurn(st, view, cfg, persona, edits, loreEntries, cards);
         if (cfg.readerEnabled !== false) {
           runReaderDomains(st, view, cards, snapshot, continuityState, cfg, loreEntries, persona);
@@ -15556,6 +15654,8 @@
         const readings = await mutate(scopeId, (st) => {
           const persona = resolvePersona(st, edits, cfg, detected);
           if (detected && !st.meta.personaName) st.meta.personaName = detected;
+          const hostPersonaGender = normalizeGender(payload?.scope?.personaGender || payload?.personaGender || '');
+          if (hostPersonaGender) st.meta.personaGender = hostPersonaGender;
           if (payload?.ingest !== false && (view.packet?.cast?.length || view.packet?.E?.length || view.userText || view.assistantText)) ingestTurn(st, view, cfg, persona, edits, loreEntries, cards);
           const out = runReaderDomains(st, view, cards, snapshot, payload?.continuityState || null, cfg, loreEntries, persona);
           autoCardPatch = autoRegisterCardsFromState(st, cards, persona, view, loreEntries, edits, cfg);

@@ -12434,6 +12434,17 @@
             const charName = rawC && isPlausibleCharacterName(rawC) && rawC !== personaName ? rawC : '';
             return { personaName, personaGenderLabel, charName };
         };
+        // Who did it: the protagonist usually appears as 그/그녀, "나" or an omitted subject, never by
+        // name, so "the named character did it" hands their actions to whoever else is in the scene
+        // (always visible when that character shares their gender). These rules keep them apart.
+        const protagonistAttributionLines = (personaName = '', personaGenderLabel = '') => {
+            if (!personaName) return [];
+            return [
+                `Attribution: actions, decisions and words in [USER INPUT] belong to the protagonist (${personaName}) unless another character is explicitly the grammatical subject there.`,
+                `A character named only as object, recipient or possessor (e.g. X를/X에게/X의, "to X") is not the actor. In [ASSISTANT RESPONSE], when another character shares the protagonist's gender${personaGenderLabel ? ` (${personaGenderLabel})` : ''}, 그/그녀/he/she or an omitted subject is ambiguous: credit that character only where they are named as the subject; otherwise use ${personaName} if the context makes it clear, or leave the action out of E.`,
+                'Resolve such pronouns to bare proper names in S and N as well as CAST and E; never record the protagonist\'s actions, goals or injuries under another character.'
+            ];
+        };
 
         const buildInlinePacketGuide = (cfg = CORE_CONFIG.memory, openHooks = [], identityHints = null) => {
             const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : (cfg || CORE_CONFIG.memory);
@@ -12445,7 +12456,7 @@
                 ...packetSpecLines('inline')
             ];
             if (personaName) {
-                lines.push(`Protagonist (USER): ${personaName}${personaGenderLabel ? ` (${personaGenderLabel})` : ''} — resolve 1st/2nd/3rd-person pronouns (그/그녀/he/she) referring to known characters to their exact bare proper names in CAST and E.`);
+                lines.push(`Protagonist (USER): ${personaName}${personaGenderLabel ? ` (${personaGenderLabel})` : ''} — resolve 1st/2nd/3rd-person pronouns (그/그녀/he/she) referring to known characters to their exact bare proper names in CAST, E, S and N. The user's own input is the protagonist's action; a character named only as object/recipient is not the actor, and a pronoun shared with a same-gender character counts for that character only when they are its named subject.`);
             }
             if (openHooks?.length) {
                 lines.push(`Open P hooks (id key; put the id and key in RESOLVED when closed): ${openHooks.slice(0, 8).map(h => (h.hid ? `${h.hid} ${h.key}` : h.key)).join('; ')}`);
@@ -12572,7 +12583,7 @@
                 ...packetSpecLines('llm'),
                 'Use exact bare character proper names (no parenthetical annotations on names in CAST or E). Omit empty axes except S and LOC.',
                 ...(anchorSubjects.length
-                    ? [`Identity anchor: ${anchorSubjects.join(' | ')}. When 1st/2nd-person or 3rd-person pronouns (그/그녀/he/she) in [USER INPUT] or [ASSISTANT RESPONSE] clearly refer to the protagonist or a known character in context, resolve them to their exact bare proper name in CAST and E instead of pronouns; never invent a name if ambiguous.`]
+                    ? [`Identity anchor: ${anchorSubjects.join(' | ')}. When 1st/2nd-person or 3rd-person pronouns (그/그녀/he/she) in [USER INPUT] or [ASSISTANT RESPONSE] clearly refer to the protagonist or a known character in context, resolve them to their exact bare proper name in CAST, E, S and N instead of pronouns; never invent a name if ambiguous.`, ...protagonistAttributionLines(personaName, personaGenderLabel)]
                     : [])
             ].join('\n');
             const formatHookLine = (h) => {
@@ -12600,14 +12611,21 @@
             return { sys, user };
         };
 
-        const buildEpisodeResumMessages = (turnRecs = [], prevEps = [], cfg = CORE_CONFIG) => {
+        const buildEpisodeResumMessages = (turnRecs = [], prevEps = [], cfg = CORE_CONFIG, identityHints = null) => {
             const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
             const useRaw = mem.resumInputMode === 'raw';
+            const { personaName, personaGenderLabel, charName } = resolveIdentityHintParts(identityHints);
             const sys = [
                 'You are a macro narrative archivist consolidating multiple consecutive roleplay turns into ONE concise episode memory packet.',
                 `Merge routine actions into overarching plot arcs. ${langInstruction(mem.packetLang)}`,
                 'Format:',
-                ...packetSpecLines('ep')
+                ...packetSpecLines('ep'),
+                ...(personaName
+                    ? [
+                        `Identity anchor: Protagonist (USER): ${personaName}${personaGenderLabel ? ` (${personaGenderLabel})` : ''}${charName ? ` | Main Character Card: ${charName}` : ''}. Keep each action with the character the turn packets give it to; U: lines are the protagonist's.`,
+                        ...protagonistAttributionLines(personaName, personaGenderLabel)
+                    ]
+                    : [])
             ].join('\n');
             const log = turnRecs.map((r) => {
                 if (!useRaw && hasValidPacket(r.packet)) {
@@ -12698,7 +12716,7 @@
             const task = opts?.task === 'memoryRework' ? 'memoryRework' : 'memoryL1';
             const profile = resolveSyncLlmProfile(cfg, task);
             if (!profile) return null;
-            const { sys, user } = buildEpisodeResumMessages(batch, prevEps, cfg);
+            const { sys, user } = buildEpisodeResumMessages(batch, prevEps, cfg, { personaName: store?.manifest?.personaName || '', personaGender: store?.manifest?.personaGender || '', charName: store?.manifest?.charName || '' });
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 task,
@@ -15862,7 +15880,7 @@
             const profile = resolveSyncLlmProfile(cfg, 'memoryRework');
             if (!profile) throw new Error('AI 연결이 설정되지 않았습니다.');
             const prevEps = getActiveEpisodes(store).filter(e => e.id !== ep.id && Number(e.seq || 0) < Number(ep.seq || 0));
-            const { sys, user } = buildEpisodeResumMessages(batch, prevEps, cfg);
+            const { sys, user } = buildEpisodeResumMessages(batch, prevEps, cfg, { personaName: store?.manifest?.personaName || '', personaGender: store?.manifest?.personaGender || '', charName: store?.manifest?.charName || '' });
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 task: 'memoryRework',
@@ -16907,6 +16925,7 @@
             packetSpecLines,
             buildL0KnownStateLines,
             buildLlmPacketMessages,
+            buildEpisodeResumMessages,
             analyzeTurnWithLlm,
             generateEpisodeForTurns,
             embedRecords,
@@ -18180,7 +18199,7 @@
             const memory = {
                 getScope: async () => {
                     const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(false);
-                    return { scopeId: scope.rawScopeId, chatKey: scope.chatKey, chatId: scope.chat?.id || '', label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '' };
+                    return { scopeId: scope.rawScopeId, chatKey: scope.chatKey, chatId: scope.chat?.id || '', label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '', personaGender: scope.personaGender || '' };
                 },
                 getSnapshot: async (options = {}) => {
                     requireCap('memory:read');
@@ -19157,7 +19176,9 @@
                 rawScopeId: scope?.rawScopeId || store.rawScopeId || store.chatKey,
                 chatKey: store.chatKey,
                 label: scope?.label || '',
-                characterName: scope?.char?.name || ''
+                characterName: scope?.char?.name || '',
+                // Entity Core detects the persona name itself; the persona gender is only known here.
+                personaGender: scope?.personaGender || store?.manifest?.personaGender || ''
             };
             const BULK_CATCHUP_THRESHOLD = CORE_LIMITS.bulkCatchupThreshold;
             let invoked = 0;
@@ -24100,7 +24121,7 @@
                     type: String(type || ''),
                     scopeId: scope.rawScopeId,
                     chatId: scope.chat?.id || '',
-                    scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '' },
+                    scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '', personaGender: scope.personaGender || '' },
                     userText: ooc.queryText.slice(0, 6000),
                     turn: Math.max(MemoryEngine.getCurrentTurn(), LibraDbMemoryEngine.liveTurnBaseOf(store) + LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length),
                     memory: recall ? {
@@ -24221,7 +24242,7 @@
                 type: String(type || ''),
                 scopeId: scope.rawScopeId,
                 chatId: scope.chat?.id || '',
-                scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '' },
+                scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '', personaGender: scope.personaGender || '' },
                 userText: String(await CompatibilityLayer.resolveTextForContext(
                     scope.chat,
                     LibraDbMemoryEngine.extractLatestRealUserText(CORE_CONFIG.memory.enabled ? scope.chat : null, outgoingBase) || ''
@@ -24620,7 +24641,7 @@
                 type: 'model',
                 scopeId: scope.rawScopeId,
                 chatId: scope.chat?.id || '',
-                scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '' },
+                scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '', personaGender: scope.personaGender || '' },
                 userText: String(userText || '').slice(0, 6000),
                 recentAssistantTexts,
                 turn: Math.max(MemoryEngine.getCurrentTurn(), LibraDbMemoryEngine.liveTurnBaseOf(store) + LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length, Number(recall?.stats?.latestTurn || 0)),
