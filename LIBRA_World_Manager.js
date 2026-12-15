@@ -1835,6 +1835,8 @@
             splitMemoryInjection: true,
             queryAdaptiveRecall: true,
             sceneContrast: true,
+            temporalRecall: true,
+            memoryCallbacks: true,
             maxItemsPerAxis: 6,
             contextTurns: 4,
             maxExcerptChars: 3000,
@@ -1969,6 +1971,8 @@
                 splitMemoryInjection: memory.splitMemoryInjection !== false,
                 queryAdaptiveRecall: memory.queryAdaptiveRecall !== false,
                 sceneContrast: memory.sceneContrast !== false,
+                temporalRecall: memory.temporalRecall !== false,
+                memoryCallbacks: memory.memoryCallbacks !== false,
                 maxItemsPerAxis: clampNumber(memory.maxItemsPerAxis, 1, 24, base.memory.maxItemsPerAxis),
                 contextTurns: clampNumber(memory.contextTurns, 1, 12, base.memory.contextTurns),
                 maxExcerptChars: clampNumber(memory.maxExcerptChars, 240, 12000, base.memory.maxExcerptChars),
@@ -9858,7 +9862,8 @@
             const nt = text.toLowerCase().replace(/[^a-z0-9가-힣]/g, '');
             // Phase 2 fieldQualifiers: preserve the epistemic marker when re-emitting the item.
             const qual = it.qualifier ? ` (${it.qualifier})` : '';
-            if (nk.length >= 6 && nt.startsWith(nk)) return `${text}${qual}`;
+            // a short key that is the whole text ("사과함 | 사과함") is said once
+            if ((nk && nk === nt) || (nk.length >= 6 && nt.startsWith(nk))) return `${text}${qual}`;
             return `${key} | ${text}${qual}`;
         };
 
@@ -10663,6 +10668,9 @@
         const HOOK_ID_SPACE = 60466176; // 36^5
         const HOOK_ID_TOKEN_RE = /^[\[(#\s]*(h[0-9a-z]{5})(?![0-9a-z])[\])\s]*[:：\-–—]?\s*(.*)$/i;
         const RESOLVED_REASON_TAIL_RE = /\s*[（(]\s*((?:전제\s*소멸|대체됨?|무효(?:화)?|해소됨?|충족됨?|완료됨?|취소됨?|포기|종료|직접\s*대면|superseded|moot|obsolete|fulfilled|resolved|cancelled|canceled)[^）)]*)\s*[）)]\s*$/i;
+        // Stricter than RESOLVED_REASON_TAIL_RE: the whole trailing parenthetical must be the marker,
+        // so "(종료 시각 18시)" or "(완료 후 보고)" never closes a hook by accident.
+        const SELF_CLOSED_P_TAIL_RE = /\s*[（(]\s*(해소|완료|충족|취소|무효|전제\s*소멸|대체|이행|달성|resolved|fulfilled|completed|done|cancell?ed|obsolete|superseded|moot)(?:됨|함|화|화됨)?\s*[）)]\s*$/i;
         const hookIdOf = (sig, salt = 0) => {
             const hx = fnv1a64(salt ? `${sig}\u0001${salt}` : sig);
             return `h${(parseInt(hx.slice(0, 8), 16) % HOOK_ID_SPACE).toString(36).padStart(5, '0')}`;
@@ -10930,6 +10938,18 @@
                 }
                 for (const p of (rec?.packet?.axes?.P || [])) {
                     const repaired = repairSplitAxisPair(p.key, p.text);
+                    // A P line that marks itself done ("Mina name | learned (해소)") is a closure, not a
+                    // new open hook: it closes the same key opened earlier instead of re-opening it.
+                    const selfClosed = SELF_CLOSED_P_TAIL_RE.exec(String(repaired.text || repaired.key || ''));
+                    if (selfClosed) {
+                        const reason = String(selfClosed[1] || '').trim();
+                        const cleanBody = String(repaired.text || repaired.key || '').slice(0, selfClosed.index).trim();
+                        for (const k of [repaired.key, cleanBody, repaired.key && cleanBody ? `${repaired.key}: ${cleanBody}` : '']) {
+                            const nk = normalizeIdToken(k);
+                            if (nk) closeAt(keyClosedAt, nk, recTurn, keyClosedReason, reason);
+                        }
+                        continue;
+                    }
                     const rawHookText = repaired.text || repaired.key || '';
                     const semiParts = splitPSemiClauses(rawHookText);
                     if (semiParts.length > 1) {
@@ -13893,11 +13913,18 @@
                 }).slice(0, 7).join('; ');
                 if (attrs) lines.push(`- ${c.name}: ${attrs}`);
                 // Superseded past values stay inside the state section (dash-prefixed, not a [SECTION]).
+                // A former place, pose or action is noise once it changed; durable history (look,
+                // attitude, identity) is what the model can use, so only that fills these slots.
                 const histLines = Object.entries(c.fieldHistory || {})
                     .filter(([, h]) => h && h.status === 'last_known')
+                    .filter(([hk]) => {
+                        const hb = CHAR_FIELD_SYNONYM_BUCKET(hk);
+                        return !(hb === '__location__' || hb === '__action__' || hb === '__body__' || EPHEMERAL_SPEECH_FIELD_RE.test(hk));
+                    })
                     .sort((a, b) => Number(b[1].supersededAtTurn || 0) - Number(a[1].supersededAtTurn || 0))
                     .slice(0, 2)
-                    .map(([k, h]) => `- (과거) ${c.name}.${k}=${h.value} (T${Number(h.supersededAtTurn || 0)}에 대체됨${h.supersededBy ? `, ${h.supersededBy}` : ''})`);
+                    // The superseding record id is an internal hash the model cannot use; the turn is enough.
+                    .map(([k, h]) => `- (과거) ${c.name}.${k}=${h.value} (T${Number(h.supersededAtTurn || 0)}에 대체됨)`);
                 for (const hl of histLines) lines.push(hl);
             }
             for (const rel of (projectedState.relationships || []).slice(0, 12)) {
@@ -13943,6 +13970,215 @@
                 }
             }
             return lines.length > 1 ? lines.join('\n') : '';
+        };
+
+        // ── Temporal fact reconciliation ──
+        // Recalled packets keep the value a field had at their own turn. When the continuity state
+        // holds a newer, different value for that same field, the recalled value is history: a
+        // transient one (place, pose, action, mood) is dropped, a durable one (look, attitude,
+        // identity, outfit, relationship) is shown with what it became, so the model never reads
+        // an old and a current fact side by side as two live truths. Fields whose meaning is not
+        // known to be single-valued (secrets, goals, traits, ...) are left untouched.
+        const RECON_TRANSIENT_BUCKETS = new Set(['__location__', '__action__', '__body__', '__state__', '__mood__']);
+        const RECON_DURABLE_FIELD_RE = /^(?:태도|attitude|stance|disposition|머리|머리카락|머리모양|헤어|헤어스타일|hair|hairstyle|외모|외형|appearance|차림|복장|의상|옷|옷차림|착용|outfit|clothing|attire|clothes|정체|신분|본명|가명|소속|직업|역할|identity|affiliation|occupation|role|true[_\s-]?name|호칭|말투|어조|speech[_\s-]?style|나이|age|성격|personality|거주지|사는\s*곳|residence)$/i;
+        const reconNameKeysOf = (raw = '') => {
+            const out = [];
+            const clean = stripEntityQualifier(String(raw || '').trim()) || String(raw || '').trim();
+            const n = normalizeIdToken(clean);
+            if (n) out.push(n);
+            const short = normalizeIdToken(getKoreanShortName(clean));
+            if (short && short.length >= 2 && short !== n) out.push(short);
+            return out;
+        };
+        const buildCurrentFactIndex = (projectedState) => {
+            const byName = new Map();
+            const rels = new Map();
+            if (!projectedState || typeof projectedState !== 'object') return { byName, rels, size: 0 };
+            const chars = consolidateContinuityCharacters(projectedState.characters || [], projectedState.relationships || []);
+            const isAuthoritative = (ev) => Boolean(ev && (ev.source === 'user_correction' || ev.tier === 'locked'));
+            for (const c of chars) {
+                const entry = { name: String(c.name || ''), fields: new Map(), buckets: new Map() };
+                for (const [k, v] of Object.entries(c.state || {})) {
+                    const ev = c.fieldEvidence?.[k];
+                    if (ev?.tier === 'past') continue;
+                    const valStr = normalizeStateText(typeof v === 'string' ? v : (v == null ? '' : JSON.stringify(v)));
+                    if (!valStr) continue;
+                    const fact = { field: k, value: valStr, evTurn: Number(ev?.turnIdx || 0), authoritative: isAuthoritative(ev) };
+                    entry.fields.set(normalizeIdToken(k), fact);
+                    const bucket = CHAR_FIELD_SYNONYM_BUCKET(k);
+                    const prev = entry.buckets.get(bucket);
+                    if (!prev || fact.authoritative || (!prev.authoritative && fact.evTurn >= prev.evTurn)) entry.buckets.set(bucket, fact);
+                }
+                if (!entry.fields.size) continue;
+                for (const raw of [c.name, ...(Array.isArray(c.aliases) ? c.aliases : [])]) {
+                    for (const key of reconNameKeysOf(raw)) {
+                        if (!byName.has(key)) byName.set(key, entry);
+                    }
+                }
+            }
+            const canonOf = (raw = '') => {
+                for (const key of reconNameKeysOf(raw)) {
+                    const hit = byName.get(key);
+                    if (hit) return normalizeIdToken(hit.name);
+                }
+                return normalizeIdToken(stripEntityQualifier(String(raw || '').trim()) || raw);
+            };
+            for (const r of (Array.isArray(projectedState.relationships) ? projectedState.relationships : [])) {
+                const ev = r?.fieldEvidence?.value;
+                if (!r || ev?.tier === 'past') continue;
+                const value = normalizeStateText(r.state?.value || '');
+                if (!value) continue;
+                const key = `${canonOf(r.subjectName)}->${canonOf(r.targetName)}:${String(r.dimension || 'other').toLowerCase()}`;
+                rels.set(key, { field: 'value', value, evTurn: Number(ev?.turnIdx || 0), authoritative: isAuthoritative(ev), label: `${r.subjectName} -> ${r.targetName}` });
+            }
+            return { byName, rels, canonOf, size: byName.size + rels.size };
+        };
+        // verdict: 'keep' (no claim), 'current' (same as now), 'drop' (stale transient value),
+        // 'superseded' (durable value that has since changed; carries the current value).
+        const reconcileRecalledClaim = (item, itemTurn = 0, index = null, opts = {}) => {
+            const keep = { verdict: 'keep' };
+            if (!item || !index || !index.size) return keep;
+            if (item.qualifier && /^(?:과거|past|last_known|과거값)$/i.test(String(item.qualifier))) return keep;
+            const { key: rk, text: rt } = repairSplitAxisPair(item.key, item.text);
+            const k = normalizeStateText(rk);
+            const v = normalizeStateText(rt);
+            if (!k || !v) return keep;
+            const turn = Number(itemTurn || 0);
+            const newer = (cur) => Boolean(cur && (cur.authoritative || cur.evTurn > turn));
+            const rel = parseRelClaim(k, v);
+            if (rel) {
+                if (!index.rels.size || !index.canonOf) return keep;
+                const cur = index.rels.get(`${index.canonOf(rel.subject)}->${index.canonOf(rel.target)}:${rel.dimension}`);
+                if (!newer(cur)) return keep;
+                if (stateSemanticEqual(cur.value.toLowerCase(), v.toLowerCase())) return { verdict: 'current' };
+                return { verdict: 'superseded', name: cur.label, field: '', oldValue: v, curValue: cur.value, curTurn: cur.evTurn, rel: true };
+            }
+            const dot = k.indexOf('.');
+            if (dot <= 0) return keep;
+            const rawName = k.slice(0, dot).trim();
+            const field = k.slice(dot + 1).trim();
+            if (!rawName || !field) return keep;
+            let entry = null;
+            for (const nk of reconNameKeysOf(rawName)) {
+                entry = index.byName.get(nk);
+                if (entry) break;
+            }
+            if (!entry) return keep;
+            const bucket = CHAR_FIELD_SYNONYM_BUCKET(field);
+            const transient = RECON_TRANSIENT_BUCKETS.has(bucket) || EPHEMERAL_SPEECH_FIELD_RE.test(field) || TRANSIENT_CHAR_FIELD_RE.test(field);
+            if (transient) {
+                if (opts.durableOnly) return keep;
+                const cur = bucket.startsWith('__') ? entry.buckets.get(bucket) : entry.fields.get(normalizeIdToken(field));
+                if (!newer(cur)) return keep;
+                if (stateSemanticEqual(cur.value.toLowerCase(), v.toLowerCase())) return { verdict: 'current' };
+                return { verdict: 'drop', name: entry.name, field, oldValue: v, curValue: cur.value, curTurn: cur.evTurn };
+            }
+            if (!RECON_DURABLE_FIELD_RE.test(field)) return keep;
+            const cur = entry.fields.get(normalizeIdToken(field));
+            if (!newer(cur)) return keep;
+            if (stateSemanticEqual(cur.value.toLowerCase(), v.toLowerCase())) return { verdict: 'current' };
+            return { verdict: 'superseded', name: entry.name, field, oldValue: v, curValue: cur.value, curTurn: cur.evTurn };
+        };
+        const clipReconValue = (s = '', max = 28) => {
+            const t = normalizeStateText(s);
+            return t.length > max ? `${t.slice(0, max - 1).trim()}…` : t;
+        };
+        const formatSupersededSuffix = (rc) => (rc && rc.verdict === 'superseded'
+            ? ` (과거값 → 현재${rc.curTurn > 0 ? ` T${rc.curTurn}` : ''}: ${clipReconValue(rc.curValue, 40)})`
+            : '');
+        // Durable fields a past packet recorded that have changed since: "Mina.hair long→bob".
+        const collectChangesSince = (packet, itemTurn = 0, index = null, max = 3) => {
+            const out = [];
+            if (!packet || !index || !index.size) return out;
+            const seen = new Set();
+            for (const it of (Array.isArray(packet?.axes?.E) ? packet.axes.E : [])) {
+                const rc = reconcileRecalledClaim(it, itemTurn, index, { durableOnly: true });
+                if (rc.verdict !== 'superseded') continue;
+                const label = rc.rel ? rc.name : `${rc.name}.${rc.field}`;
+                const sk = normalizeIdToken(label);
+                if (seen.has(sk)) continue;
+                seen.add(sk);
+                out.push({ label, from: rc.oldValue, to: rc.curValue, curTurn: rc.curTurn });
+                if (out.length >= max) break;
+            }
+            return out;
+        };
+        const formatChangesSince = (changes = []) => (Array.isArray(changes) && changes.length
+            ? changes.map(c => `${c.label} ${clipReconValue(c.from, 24)}→${clipReconValue(c.to, 24)}`).join('; ')
+            : '');
+        // How durable traits and relationships moved over the chat, oldest first, ending at the
+        // current value: "Mina.attitude: hostile(T1) → softened(T4) → warm(T8)". Only paths whose
+        // last point matches the current state are shown, so an arc never contradicts it.
+        const buildCharacterArcLines = (records = [], index = null, focusNames = [], opts = {}) => {
+            const maxLines = Math.max(1, Number(opts.maxLines || 4));
+            if (!index || !index.size || !Array.isArray(records) || !records.length) return [];
+            const focusKeys = new Set();
+            for (const n of (Array.isArray(focusNames) ? focusNames : [])) {
+                for (const key of reconNameKeysOf(n)) {
+                    const hit = index.byName.get(key);
+                    if (hit) focusKeys.add(normalizeIdToken(hit.name));
+                }
+            }
+            if (!focusKeys.size) return [];
+            const paths = new Map();
+            const push = (pathKey, label, ownerKey, value, turn) => {
+                if (!paths.has(pathKey)) paths.set(pathKey, { label, ownerKey, points: [] });
+                const p = paths.get(pathKey);
+                const last = p.points[p.points.length - 1];
+                if (last && stateSemanticEqual(last.value.toLowerCase(), value.toLowerCase())) return;
+                p.points.push({ value, turn });
+            };
+            const ordered = records.slice().sort((a, b) => Number(a?.turnIdx || 0) - Number(b?.turnIdx || 0));
+            for (const rec of ordered) {
+                if (!rec || rec.muted) continue;
+                const turn = Number(rec.turnIdx || 0);
+                for (const it of (Array.isArray(rec.packet?.axes?.E) ? rec.packet.axes.E : [])) {
+                    if (it?.qualifier) continue;
+                    const { key: rk, text: rt } = repairSplitAxisPair(it?.key, it?.text);
+                    const k = normalizeStateText(rk);
+                    const v = normalizeStateText(rt);
+                    if (!k || !v) continue;
+                    const rel = parseRelClaim(k, v);
+                    if (rel) {
+                        const relKey = `${index.canonOf(rel.subject)}->${index.canonOf(rel.target)}:${rel.dimension}`;
+                        const cur = index.rels.get(relKey);
+                        if (!cur) continue;
+                        push(`rel:${relKey}`, `${cur.label}${rel.dimension !== 'other' ? ` (${rel.dimension})` : ''}`, index.canonOf(rel.subject), v, turn);
+                        continue;
+                    }
+                    const dot = k.indexOf('.');
+                    if (dot <= 0) continue;
+                    const field = k.slice(dot + 1).trim();
+                    if (!RECON_DURABLE_FIELD_RE.test(field)) continue;
+                    let entry = null;
+                    for (const nk of reconNameKeysOf(k.slice(0, dot))) {
+                        entry = index.byName.get(nk);
+                        if (entry) break;
+                    }
+                    if (!entry || !entry.fields.has(normalizeIdToken(field))) continue;
+                    push(`chr:${normalizeIdToken(entry.name)}:${normalizeIdToken(field)}`, `${entry.name}.${field}`, normalizeIdToken(entry.name), v, turn);
+                }
+            }
+            const lines = [];
+            for (const [pathKey, p] of paths) {
+                if (!focusKeys.has(p.ownerKey) || p.points.length < 2) continue;
+                let cur = null;
+                if (pathKey.startsWith('rel:')) cur = index.rels.get(pathKey.slice(4));
+                else {
+                    const parts = pathKey.split(':');
+                    const entry = index.byName.get(parts[1]);
+                    cur = entry ? entry.fields.get(parts.slice(2).join(':')) : null;
+                }
+                const lastPoint = p.points[p.points.length - 1];
+                if (!cur || !stateSemanticEqual(cur.value.toLowerCase(), lastPoint.value.toLowerCase())) continue;
+                const pts = p.points.length > 5 ? [p.points[0], null, ...p.points.slice(-3)] : p.points;
+                const body = pts.map(pt => (pt ? `${clipReconValue(pt.value, 24)}(T${pt.turn})` : '…')).join(' → ');
+                lines.push({ text: `- ${p.label}: ${body}`, lastTurn: lastPoint.turn });
+            }
+            return lines
+                .sort((a, b) => b.lastTurn - a.lastTurn)
+                .slice(0, maxLines)
+                .map(l => l.text);
         };
 
         // ── Context Cutter (ARAYA v0.4 port: token threshold trim + prompt cache TTL freeze) ──
@@ -14297,6 +14533,26 @@
         };
 
         // ── Hybrid Recall (BM25F + Int8 RRF + 2-Tier Split + Intent Adaptive + L1 Episode Search) ──
+        // ── Memory callbacks (see buildRecallContext) ──
+        const MEMORY_CALLBACK_REST_TURNS = 6;
+        const MEMORY_CALLBACK_CUE_RE = /기억(?:나|해|하니|하지|하냐|났|이\s*나)|그때|그\s*때|처음\s*(?:만났|봤|본|만난)|예전에|옛날에?|지난번|저번에|추억|회상|떠올|\bremember\b|\brecall\b|back\s+then|last\s+time|that\s+time|the\s+first\s+time|覚えて|あの時|あのとき|昔|この前|思い出/i;
+        const CALLBACK_STOPWORDS = new Set(['그리고', '그런데', '그래서', '하지만', '지금', '정말', '진짜', '우리', '너무', '이제', '오늘', '여기', '거기', '저기', '뭐', '어떻게', '그냥', '조금', '많이', '같이', '다시', '계속', '말한다', '묻는다', '본다', '한다', '했다', '있다', '없다', '그때', '처음', '기억나', '기억해', 'the', 'and', 'that', 'this', 'with', 'what', 'when', 'you', 'your', 'remember']);
+        const CALLBACK_JOSA_RE = /(?:에서는|에서|에게서|에게|한테서|한테|께서|으로는|으로|로는|부터|까지|처럼|보다|이랑|이나|이라|라고|이고|하고|과|와|은|는|이|가|을|를|의|도|만|로|랑|야|아|요)$/u;
+        // Input words that can tie it to a specific past moment: names, stopwords and one-letter
+        // words removed, a trailing Korean particle stripped ("옥상에서" -> "옥상").
+        const callbackStemsOf = (text = '', nameKeys = new Set()) => {
+            const out = new Set();
+            const words = String(text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) || [];
+            for (const w of words) {
+                let stem = w;
+                if (/[가-힣]/.test(stem) && stem.length >= 3) stem = stem.replace(CALLBACK_JOSA_RE, '') || stem;
+                if (stem.length < 2 || CALLBACK_STOPWORDS.has(stem) || CALLBACK_STOPWORDS.has(w)) continue;
+                if (nameKeys.has(stem) || nameKeys.has(w)) continue;
+                out.add(stem);
+            }
+            return [...out];
+        };
+        const callbackHistoryByScope = new Map();
         const buildRecallContext = async (store, messages = [], options = {}) => {
             const cfg = options?.cfg || MemoryEngine.CONFIG;
             const totalBudget = Math.max(800, Number(options?.totalBudgetChars || cfg?.memory?.recallBudgetChars || 20000));
@@ -14411,6 +14667,11 @@
                 text: focusText || queryText,
                 cast: Array.isArray(store?.manifest?.lastSceneHead?.cast) ? store.manifest.lastSceneHead.cast : []
             });
+            // Current values per character field/relationship, used to keep recalled past values
+            // from reading as live facts (see reconcileRecalledClaim).
+            const temporalRecon = cfg?.memory?.temporalRecall !== false;
+            const factIndex = temporalRecon ? buildCurrentFactIndex(projectedState) : { byName: new Map(), rels: new Map(), size: 0 };
+            const reconStats = { dropped: 0, annotated: 0, changeBadges: 0, arcs: 0 };
             if (!candidates.length && !activeEps.length && !statePromptBlock) {
                 return { staticBlock: '', dynamicBlock: '', block: '', split: false, openHooks: [], continuityState: projectedState, results: [], stats: { matchedTurns: 0, matchedEpisodes: 0, matchedOlderEpisodes: 0, queryIntent: qIntent, bm25CacheHits: 0, bm25CacheMisses: 0, mode: 'empty' } };
             }
@@ -14571,7 +14832,11 @@
                 const favBoost = d.rec.favorite ? 0.5 : 0;
                 const stalePenalty = d.rec.sourceReanalyzePending === true ? 0.35 : 0;
                 const hookRes = lifecycle.getTurnHookResolution?.(d.rec);
-                const resolvedHookPenalty = (qIntent !== 'narrative' && qIntent !== 'verbatim')
+                // The penalty keeps scenes of closed promises from surfacing on their own; it must not
+                // hide the scene a balanced input names outright (its top word match). That scene still
+                // carries the "재요구 금지" badge and the closed hook is listed as obsolete.
+                const directHit = qIntent === 'balanced' && lexRankMap.get(i) === 1 && lex >= topLex * 0.6;
+                const resolvedHookPenalty = (qIntent !== 'narrative' && qIntent !== 'verbatim' && !directHit)
                     ? (hookRes?.allResolved ? 0.12 : (hookRes?.someResolved ? 0.06 : 0))
                     : 0;
                 const usageBoost = (lex > 0 || semRank > 0) ? usageBoostOf(d.rec) : 0;
@@ -14679,7 +14944,8 @@
                 `- Keep each character's memories, traits, and history strictly isolated to that entity; never project ${charLabel} or past-actor traits onto other/new NPCs, and preserve actor/target roles.`,
                 '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.',
                 '- Current scene state strictly outranks past promises/requests: if the current continuity state, [OBSOLETE / RESOLVED HOOKS], or recent dialogue shows an older deal, request, or condition in [PAST EPISODES] or chat history has already been fulfilled, superseded, or rendered moot by a later event (e.g., requesting a call after meeting the person directly), NEVER revive or re-demand it.',
-                '- When recalling a past event, state its exact date/time from memory and judge how long ago it was from the current story time in [TIME AWARENESS]; never call an older event "yesterday", "the other day" or "recently" unless the dates really are that close.'
+                '- When recalling a past event, state its exact date/time from memory and judge how long ago it was from the current story time in [TIME AWARENESS]; never call an older event "yesterday", "the other day" or "recently" unless the dates really are that close.',
+                ...(temporalRecon ? ['- Time precedence: the current continuity state, the archive updates and the latest visible turns describe NOW; recalled items describe the moment they were recorded. Where they differ the current value wins and the old one is history: values marked "(과거값 → 현재 …)" or "[이후 변화 …]" have already changed, so use them only for recollection or contrast, never as the present.'] : [])
             ].join('\n'));
             if (pickedEps.length) {
                 sParts.push([
@@ -14754,6 +15020,22 @@
             if (activeCast.length) {
                 pushDynamicSection('[ACTIVE CAST]', [`${activeCast.join(', ')}\n[CHARACTER ISOLATION] Keep memories, speech habits, and history strictly bound to each named character above; do not transfer them to new or unnamed NPCs.`], { keepAll: true });
             }
+            // Change history of the people in the scene (or named in the input), ending at the current
+            // value: material for natural callbacks and contrast, never a value to revert to.
+            if (factIndex.size) {
+                const focusNorm = normalizeIdToken(focusText || queryText || '');
+                const namedInInput = focusNorm
+                    ? [...factIndex.byName.entries()].filter(([k]) => k.length >= 2 && focusNorm.includes(k)).map(([, e]) => e.name)
+                    : [];
+                const arcLines = buildCharacterArcLines(active, factIndex, [...activeCast, ...namedInInput], { maxLines: 4 });
+                if (arcLines.length) {
+                    reconStats.arcs = arcLines.length;
+                    // The rule rides on the header, so it leaves with the last arc line under budget pressure.
+                    pushDynamicSection('[CHARACTER ARCS | past → current: only the last value is current; earlier ones are history to recall or contrast, never to revert to]',
+                        // the oldest-changed arc goes first on budget pressure
+                        arcLines.map((text, i) => ({ text, drop: arcLines.length - i })));
+                }
+            }
 
             const topTurns = scoredTurns.slice(0, 12);
             const axisLines = [];
@@ -14808,6 +15090,7 @@
                 if (!rk || !rt || nk === nt || (nk.length >= 6 && nt.startsWith(nk))) return rt || rk;
                 return `${rk}: ${rt}`;
             };
+            const seenSupersededFields = new Set();
             for (const ax of AXES) {
                 const axLimit = intentProfile.axisCap(ax);
                 const items = [];
@@ -14815,6 +15098,26 @@
                 for (const stItem of topTurns) {
                     const list = stItem.rec.packet?.axes?.[ax] || [];
                     for (const it of list) {
+                        // A recalled E value the continuity state has since replaced: a stale transient
+                        // value goes, a durable one is shown as history with what it became.
+                        let reconSuffix = '';
+                        if (ax === 'E' && factIndex.size) {
+                            const rc = reconcileRecalledClaim(it, Number(stItem.rec.turnIdx || 0), factIndex);
+                            if (rc.verdict === 'drop') {
+                                reconStats.dropped += 1;
+                                continue;
+                            }
+                            if (rc.verdict === 'superseded') {
+                                const fieldKey = normalizeIdToken(rc.rel ? rc.name : `${rc.name}.${rc.field}`);
+                                if (seenSupersededFields.has(fieldKey)) {
+                                    reconStats.dropped += 1;
+                                    continue;
+                                }
+                                seenSupersededFields.add(fieldKey);
+                                reconSuffix = formatSupersededSuffix(rc);
+                                reconStats.annotated += 1;
+                            }
+                        }
                         if (ax === 'P') {
                             const { key: rk, text: rt } = repairSplitAxisPair(it?.key, it?.text);
                             const nk = normalizeIdToken(rk);
@@ -14861,7 +15164,7 @@
                         }
                         const sb = secretByRecId.get(stItem.rec.id);
                         const secBadge = sb ? ` ${formatSecretBoundaryBadge(sb)}` : '';
-                        items.push(`- [T${stItem.rec.turnIdx}] ${formattedItem}${secBadge}`);
+                        items.push(`- [T${stItem.rec.turnIdx}] ${formattedItem}${reconSuffix}${secBadge}`);
                         if (items.length >= axLimit) break;
                     }
                     if (items.length >= axLimit) break;
@@ -14971,6 +15274,11 @@
                                 line += ` (${hText})`;
                             }
                         }
+                        const epChanges = formatChangesSince(collectChangesSince(ep.packet, Number(ep.endTurnIdx || ep.startTurnIdx || 0), factIndex));
+                        if (epChanges) {
+                            reconStats.changeBadges += 1;
+                            line += ` [이후 변화(현재 우선): ${epChanges}]`;
+                        }
                         return line;
                     })()
                 })));
@@ -14994,6 +15302,66 @@
                     flashbackTurns.push(flashbackCands[k]);
                 }
             }
+            const flashbackChangesById = new Map();
+            for (const { rec } of flashbackTurns) {
+                flashbackChangesById.set(rec.id, collectChangesSince(rec.packet, Number(rec.turnIdx || 0), factIndex));
+            }
+            // Memory callback: the recalled moment most tied to this input is also handed to the
+            // directive compiler, so the model is asked to use it (recollection, reference, contrast)
+            // instead of only seeing it in the memory block. It needs a real link to the input (shared
+            // specific words, a strong meaning match, or a recall cue), skips secret-bounded turns,
+            // flags a promise made there that has since closed (so it is not revived), and the same
+            // moment rests for a few turns so callbacks rotate.
+            const memoryCallbacks = [];
+            const callbacksOn = options?.memoryCallbacks !== undefined ? options.memoryCallbacks !== false : (cfg?.memory?.memoryCallbacks !== false);
+            if (callbacksOn && qIntent !== 'state' && flashbackTurns.length) {
+                const inputText = String(focusText || queryText || '');
+                const cueHit = MEMORY_CALLBACK_CUE_RE.test(inputText);
+                const nameKeys = new Set([...factIndex.byName.keys(), ...activeCast.map(c => normalizeIdToken(c)), normalizeIdToken(charLabel)]);
+                const stems = callbackStemsOf(inputText, nameKeys);
+                const scopeKey = String(store.rawScopeId || store.chatKey || '');
+                const history = callbackHistoryByScope.get(scopeKey) || new Map();
+                for (const t of flashbackTurns) {
+                    const rec = t.rec;
+                    if (secretByRecId.has(rec.id)) continue;
+                    const pkt = rec.packet || {};
+                    const recText = normalizeIdToken([
+                        pkt.s, pkt.loc, ...AXES.flatMap(a => (pkt.axes?.[a] || []).map(formatAxisItem)),
+                        stripProviderTraces(rec.cleanU || ''), stripProviderTraces(rec.cleanA || '')
+                    ].filter(Boolean).join(' ').normalize('NFKC'));
+                    const overlap = stems.filter(st => recText.includes(st)).length;
+                    // Meaning alone is not enough (cosine scales differ between embedding models):
+                    // it counts with a shared word, or when the user is reminiscing outright.
+                    const sem = Number(t.sem || 0);
+                    const strong = overlap >= 2 || (overlap >= 1 && sem >= 0.45) || (cueHit && (overlap >= 1 || sem >= 0.5));
+                    if (!strong) continue;
+                    const lastAt = history.get(rec.id);
+                    const turnNow = latestTurnNum;
+                    if (!cueHit && Number.isFinite(lastAt) && lastAt < turnNow && (turnNow - lastAt) < MEMORY_CALLBACK_REST_TURNS) continue;
+                    const when = rec.computedTime?.display || pkt.time || '';
+                    memoryCallbacks.push({
+                        kind: 'turn',
+                        id: rec.id,
+                        turnIdx: Number(rec.turnIdx || 0),
+                        time: String(when || ''),
+                        ago: agoOf(when),
+                        summary: String(pkt.s || '').trim() || truncateAtSentenceBoundary(stripProviderTraces(rec.cleanA || rec.cleanU || ''), 80),
+                        changes: formatChangesSince(flashbackChangesById.get(rec.id) || []),
+                        // a promise or request made in that moment has since been closed
+                        closedPromise: Boolean(lifecycle.getTurnHookResolution?.(rec)?.closed > 0),
+                        cue: cueHit,
+                        overlap
+                    });
+                    break;
+                }
+                if (memoryCallbacks.length && options?.readOnly !== true) {
+                    history.set(memoryCallbacks[0].id, latestTurnNum);
+                    while (history.size > 32) history.delete(history.keys().next().value);
+                    if (callbackHistoryByScope.has(scopeKey)) callbackHistoryByScope.delete(scopeKey);
+                    callbackHistoryByScope.set(scopeKey, history);
+                    while (callbackHistoryByScope.size > 64) callbackHistoryByScope.delete(callbackHistoryByScope.keys().next().value);
+                }
+            }
             if (flashbackTurns.length) {
                 // in rank order: the lowest-ranked excerpt goes first
                 pushDynamicSection('[PAST EPISODES]', flashbackTurns.map(({ rec }) => {
@@ -15010,7 +15378,12 @@
                             ? ` [⚠️ 과거 약속/요구 해소·무효됨 — 재요구 금지${labelPreview ? `: ${labelPreview}` : ''}]`
                             : ` [⚠️ 일부 과거 약속 해소됨${labelPreview ? `: ${labelPreview}` : ''}]`)
                         : '';
-                    return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}${recAgo ? ` · ${recAgo}` : ''}]${secBadge}${resolvedBadge}\n${excerpt}`;
+                    // The excerpt is a snapshot of that turn; name what has changed since so it is
+                    // read as the past (and can be contrasted with the present) rather than as now.
+                    const changes = formatChangesSince(flashbackChangesById.get(rec.id) || []);
+                    const changeBadge = changes ? ` [이후 변화(현재 우선): ${changes}]` : '';
+                    if (changeBadge) reconStats.changeBadges += 1;
+                    return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}${recAgo ? ` · ${recAgo}` : ''}]${secBadge}${resolvedBadge}${changeBadge}\n${excerpt}`;
                 }));
             }
 
@@ -15098,6 +15471,7 @@
                 recentResolvedHooks: lifecycle.recentResolvedHooks || [],
                 dormantHooks: lifecycle.dormantHooks || [],
                 continuityState: projectedState,
+                memoryCallbacks,
                 results,
                 stats: {
                     matchedTurns: topTurns.length,
@@ -15115,6 +15489,8 @@
                     turnLag: Math.max(0, latestTurnNum - Number(projectedState?.reviewedThroughTurn || 0)),
                     budgetDroppedEntries,
                     sceneContrast: semSelection.stats,
+                    temporalRecall: { ...reconStats },
+                    memoryCallbacks: memoryCallbacks.length,
                     scoresById
                 }
             };
@@ -16583,6 +16959,13 @@
             CHAR_FIELD_SYNONYM_BUCKET,
             formatContinuityStateForPrompt,
             orderStateCharactersForFocus,
+            // Temporal fact reconciliation & memory callbacks (recalled past vs current state).
+            buildCurrentFactIndex,
+            reconcileRecalledClaim,
+            collectChangesSince,
+            buildCharacterArcLines,
+            callbackStemsOf,
+            resetMemoryCallbacks: (scopeKey = '') => { if (scopeKey) callbackHistoryByScope.delete(String(scopeKey)); else callbackHistoryByScope.clear(); },
             resolveStoreForOptions,
             // Trust engine (lightweight tier model): auto-classified epistemic tiers, gone-state
             // detection, prompt labels, and per-field user locks over the continuity state.
@@ -22864,6 +23247,7 @@
                     'core.inferred': (p) => `[추정·단정 금지] ${p.subject}: ${p.value}`,
                     'core.past': (p) => `${p.subject}(${p.value})${koJosa(p.subject, '은', '는')} 과거 사실이므로 현재 상태처럼 쓰지 말 것.`,
                     'core.obsolete_hook': (p) => `과거 약속·요구("${p.hook}")${koJosa(p.hook, '은', '는')} ${p.reason ? `[${p.reason}] ` : ''}T${p.closedTurn}에 이미 해소·무효화되어 종료되었으므로 미이행 약속처럼 다시 요구하거나 되살리지 말 것.`,
+                    'core.callback': (p) => `기억 연결: 이번 장면과 이어지는 과거 [${p.when}] "${p.summary}" — 자연스러우면 인물의 회상·언급·태도 대비로 살려 쓰되 억지로 끼워 넣지 말 것${p.changes ? ` (그 뒤 바뀐 점, 현재가 우선: ${p.changes})` : ''}${p.closedPromise ? '; 그 장면의 약속·요구는 이미 끝났으니 되살리지 말 것' : ''}.`,
                     'entity.asleep': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} 현재 수면 중이므로 깨어나기 전까지 능동적인 행동이나 대화를 진행하지 말 것.`,
                     'entity.unconscious': (p) => `${p.actor}${koJosa(p.actor, '은', '는')} ${p.reason || '컨디션 고갈로 의식을 잃고 실신한 상태'}이므로 깨어나기 전까지 스스로 말하거나 움직이거나 능동적으로 행동하지 말 것.`,
                     'entity.exhausted': (p) => p.context === 'intimacy' ? `${p.actor}${koJosa(p.actor, '은', '는')} 정사 중 컨디션이 바닥나 극심하게 탈진해 몸을 가누지 못한다(${p.detail || '움직임 불가·실신 직전'}) — 능동적 움직임·체위 유지·주도 행동을 금지하고, 힘없이 무너지거나 실신 직전 상태로 묘사할 것.` : `${p.actor}${koJosa(p.actor, '은', '는')} 컨디션이 바닥나 손가락 까딱하기도 힘들 정도로 극심하게 탈진했다(${p.detail || '바닥에 주저앉음·실신 위험'}) — 서 있거나 격한 행동·정상 이동을 금지하고, 주저앉거나 기대어 겨우 숨을 고르며 무리하면 즉시 실신하는 상태로 묘사할 것.`,
@@ -22901,6 +23285,7 @@
                     'core.inferred': (p) => `[推測・断定禁止] ${p.subject}: ${p.value}`,
                     'core.past': (p) => `${p.subject}（${p.value}）は過去の事実のため、現在の状態として描かないこと。`,
                     'core.obsolete_hook': (p) => `過去の約束・要求（「${p.hook}」）は${p.reason ? `（${p.reason}）` : ''}T${p.closedTurn}時点で既に解消・無効化され終了しているため、未履行の約束として再要求したり蒸し返したりしないこと。`,
+                    'core.callback': (p) => `記憶の接続: この場面とつながる過去 [${p.when}]「${p.summary}」— 自然なら人物の回想・言及・態度の対比として活かし、無理に差し込まないこと${p.changes ? `（その後の変化、現在が優先: ${p.changes}）` : ''}${p.closedPromise ? '。その場面の約束・要求は既に終わっているので蒸し返さないこと' : ''}。`,
                     'entity.asleep': (p) => `${p.actor}は現在眠っているため、目を覚ますまで能動的な行動や会話をさせないこと。`,
                     'entity.unconscious': (p) => `${p.actor}は${p.reason || 'コンディション枯渇で意識を失い気絶した状態'}のため、目を覚ますまで自ら話したり動いたり能動的に行動させないこと。`,
                     'entity.exhausted': (p) => p.context === 'intimacy' ? `${p.actor}は性交中にコンディションが底をつき極度に消耗して体を支えられない（${p.detail || '動作不能・失神寸前'}）— 能動的な動きや体位維持を禁じ、力なく崩れ落ちるか気絶寸前の状態で描くこと。` : `${p.actor}はコンディションが底をつき指一本動かすのも辛いほど極度に消耗している（${p.detail || '床にへたり込み・失神の危険'}）— 立ち歩きや激しい行動を禁じ、へたり込むか寄りかかって息を整え、無理をすれば即座に失神する状態で描くこと。`,
@@ -22938,6 +23323,7 @@
                     'core.inferred': (p) => `[Inferred · do not state as certain] ${p.subject}: ${p.value}`,
                     'core.past': (p) => `${p.subject} (${p.value}) is a past state; do not depict it as active in the present.`,
                     'core.obsolete_hook': (p) => `Past promise/request ("${p.hook}") is ALREADY CLOSED/OBSOLETE as of T${p.closedTurn}${p.reason ? ` (${p.reason})` : ''} — NEVER revive, enforce, or re-demand it as unfulfilled.`,
+                    'core.callback': (p) => `Memory callback: a past moment tied to this scene [${p.when}] "${p.summary}" — if it fits naturally, weave it in through a character's recollection, reference or contrast; never force it${p.changes ? ` (changed since, current wins: ${p.changes})` : ''}${p.closedPromise ? '; any promise or request from that moment is already closed, do not revive it' : ''}.`,
                     'entity.asleep': (p) => `${p.actor} is currently asleep; do not depict them acting or speaking until visibly woken.`,
                     'entity.unconscious': (p) => `${p.actor} has fainted and is unconscious (${p.reason || 'critical condition exhaustion'}); do not depict them speaking, moving, or acting until visibly revived.`,
                     'entity.exhausted': (p) => p.context === 'intimacy' ? `${p.actor}'s physical condition has bottomed out mid-intimacy (${p.detail || 'immobile exhaustion, brink of fainting'}) — forbid active movement, posture holding, or initiative; depict them limp, spent, or on the verge of passing out.` : `${p.actor}'s physical condition has bottomed out (${p.detail || 'barely able to lift a finger, slumping to the floor, risk of sudden fainting'}) — forbid normal walking or strenuous action; depict them slumped/leaning, barely breathing, and prone to fainting if pushed.`,
@@ -22982,8 +23368,9 @@
             const directives = [];
             const facts = [];
             const recentClosed = Array.isArray(opts?.recentResolvedHooks) ? opts.recentResolvedHooks : [];
+            const callbacks = Array.isArray(opts?.memoryCallbacks) ? opts.memoryCallbacks : [];
             const hasState = Boolean(continuityState && continuityState.status !== 'empty');
-            if (!hasState && !recentClosed.length) return { directives, facts };
+            if (!hasState && !recentClosed.length && !callbacks.length) return { directives, facts };
             const lang = ['ko', 'ja', 'en'].includes(opts?.lang) ? opts.lang : 'ko';
             const chars = hasState && Array.isArray(continuityState.characters) ? continuityState.characters : [];
             let lockedCount = 0;
@@ -23089,6 +23476,28 @@
                         source: 'core'
                     });
                 }
+            }
+            // Memory callback: ask for the recalled moment to be used, not only shown. Gravity, so it
+            // yields to every hard boundary; an explicit recall request from the user ranks it higher.
+            for (const cb of callbacks.slice(0, 1)) {
+                const id = normStr(cb?.id);
+                let summary = normStr(cb?.summary).replace(/"/g, "'");
+                if (!id || !summary) continue;
+                if (summary.length > 90) summary = `${summary.slice(0, 89).trim()}…`;
+                const when = [`T${Number(cb?.turnIdx || 0)}`, normStr(cb?.time), normStr(cb?.ago)].filter(Boolean).join(' · ');
+                directives.push({
+                    extensionId: 'core.memory',
+                    kind: 'gravity',
+                    priority: cb?.cue ? 72 : 64,
+                    conflictGroup: 'core:callback',
+                    directiveKey: `core:callback:${id}`,
+                    actor: '',
+                    actorStatus: '',
+                    code: 'core.callback',
+                    params: { when, summary, changes: normStr(cb?.changes), closedPromise: cb?.closedPromise === true },
+                    text: '',
+                    source: 'core'
+                });
             }
             return { directives, facts };
         };
@@ -23824,7 +24233,8 @@
                     lang: storyLang,
                     coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, {
                         lang: storyLang,
-                        recentResolvedHooks: recall?.recentResolvedHooks || []
+                        recentResolvedHooks: recall?.recentResolvedHooks || [],
+                        memoryCallbacks: recall?.memoryCallbacks || []
                     }),
                     extensionItems: picked.selected,
                     readOnly: false
@@ -23910,7 +24320,9 @@
                             }
                         }
                         if (deltaLines.length) {
-                            liveParts.push(`[Archive Updates]\n${deltaLines.slice(0, 32).join('\n')}`);
+                            // The static context stays byte-identical for the prompt cache, so it can still
+                            // hold the older line; say which one is current.
+                            liveParts.push(`[Archive Updates]\n(Newer than the static context: each line replaces any older line for the same item there.)\n${deltaLines.slice(0, 32).join('\n')}`);
                         }
                     }
                 } else if (freshStaticBlock && !archiveFailed) {
@@ -24213,7 +24625,8 @@
                     lang: storyLang,
                     coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, {
                         lang: storyLang,
-                        recentResolvedHooks: recall?.recentResolvedHooks || []
+                        recentResolvedHooks: recall?.recentResolvedHooks || [],
+                        memoryCallbacks: recall?.memoryCallbacks || []
                     }),
                     extensionItems: picked.selected,
                     readOnly: true
@@ -25560,6 +25973,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         ${fieldSwitch('memory.splitMemoryInjection', '정적·동적 2단 분리 주입', '장기 요약은 위쪽에 고정해 프롬프트 캐시를 살립니다')}
                         ${fieldSwitch('memory.sceneContrast', '장면 대조 필터', '어느 질문에나 비슷하게 걸리는 일반적인 기억을 의미 검색 후보에서 거릅니다 (후보가 적거나 다 걸러지면 저절로 꺼지고, 가장 가까운 3개는 늘 남김)')}
                         ${fieldSwitch('memory.queryAdaptiveRecall', '질의 의도별 회상 배분', '현재 상태·과거 경위·원문 발언 질의에 맞춰 회상 비중을 자동 조절합니다')}
+                        ${fieldSwitch('memory.temporalRecall', '현재·과거 사실 정리', '회상된 옛 값이 지금 상태와 다르면 지난 위치·자세는 빼고, 외모·태도·관계는 "과거값 → 현재"로 바꿔 보여 줍니다. 과거 장면에는 그 뒤 바뀐 점을, 인물에는 변화 흐름을 붙입니다')}
+                        ${fieldSwitch('memory.memoryCallbacks', '기억 연결 지시', '지금 입력과 강하게 이어지는 과거 장면이 있으면, 자연스러울 때 회상·대비로 살려 쓰라는 지시를 한 줄 넣습니다 (같은 기억은 몇 턴 동안 반복하지 않음)')}
                     </div>
                     <div class="lb-card lb-form">
                         <div class="lb-row">

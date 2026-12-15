@@ -2058,11 +2058,17 @@
     .filter(item => item.key || item.text);
   const RESOLVED_REASON_TAIL_RE = /\s*[（(]\s*(?:전제\s*소멸|대체됨?|무효|해소|충족|완료|취소|superseded|moot|obsolete|fulfilled|resolved|cancelled|canceled)[^）)]*[）)]\s*$/i;
   const stripResolvedReasonTail = (raw = '') => textOf(String(raw || '').replace(RESOLVED_REASON_TAIL_RE, ''));
+  // A P line that marks itself done ("Mina name | learned (해소)") closes that thread; it is not a new
+  // open payoff. Same strict marker as the core: the whole trailing parenthetical must be the marker.
+  const SELF_CLOSED_P_TAIL_RE = /\s*[（(]\s*(?:해소|완료|충족|취소|무효|전제\s*소멸|대체|이행|달성|resolved|fulfilled|completed|done|cancell?ed|obsolete|superseded|moot)(?:됨|함|화|화됨)?\s*[）)]\s*$/i;
   const turnViewOf = (raw = {}) => {
     const packet = raw?.packet && typeof raw.packet === 'object' ? raw.packet : {};
+    const rawP = axisItems(packet, 'P');
+    const selfClosedP = rawP.filter(item => SELF_CLOSED_P_TAIL_RE.test(item.text || item.key));
     const resolvedTokens = [
       ...ensureArray(packet?.resolved).map(stripResolvedReasonTail),
-      ...ensureArray(packet?.resolvedHooks).flatMap(b => ensureArray(b?.keys).map(stripResolvedReasonTail))
+      ...ensureArray(packet?.resolvedHooks).flatMap(b => ensureArray(b?.keys).map(stripResolvedReasonTail)),
+      ...selfClosedP.map(item => (item.key && item.key !== item.text ? item.key : stripResolvedReasonTail(item.text)))
     ].filter(Boolean);
     return {
       id: textOf(raw?.id || ''),
@@ -2078,7 +2084,7 @@
         cast: sanitizeCastList(packet?.cast || [], 12),
         resolved: uniqueTexts(resolvedTokens, 24),
         N: axisItems(packet, 'N'),
-        P: axisItems(packet, 'P'),
+        P: selfClosedP.length ? rawP.filter(item => !selfClosedP.includes(item)) : rawP,
         E: axisItems(packet, 'E'),
         W: axisItems(packet, 'W')
       }
@@ -2343,6 +2349,15 @@
   };
   const CONFLICT_SIGNAL = /갈등|대립|위협|추격|싸움|다툼|충돌|협박|배신|위기|긴장|기한|마감|자정|전까지|conflict|threat|chase|fight|betray|crisis|deadline/i;
   const RELATION_KEY = /관계|신뢰|애정|호감|질투|사이|->|relation|trust|affection|bond/i;
+  // A completed event (packet N) is only a pending consequence when something can follow from it:
+  // it moved a relationship or the world, or it is a decision, exposure, harm or breach. "함께 영화를
+  // 봄" stays in the ledger but is not handed to the model as an aftermath to stage.
+  const CONSEQUENCE_SIGNAL = /결정|선택|결심|약속|맹세|거절|거부|배신|폭로|고백|들킴|들켰|들통|발각|누설|사망|죽었|죽음|부상|다쳤|파괴|부서|무너|훔쳤|도난|계약|합의|협상|선언|이별|결별|헤어졌|체포|도주|탈출|공격|싸움|다툼|폭행|위협|협박|명령|해고|퇴학|임신|비밀|드러|소문|빚|대가|처벌|징계|추방|감금|납치|실종|유출|거짓말|속였|decid|chose|promis|vow|refus|reject|betray|reveal|confess|caught|discover|expos|\bdied\b|\bdead\b|kill|injur|wound|destroy|stole|theft|contract|\bdeal\b|agree|declar|broke up|arrest|escap|attack|fight|threat|fired|secret|debt|punish|banish|kidnap|missing|leak|\blie[ds]?\b|決め|選ん|約束|拒否|拒絶|裏切|暴露|告白|バレ|発覚|死ん|怪我|破壊|盗ん|契約|逮捕|逃げ|攻撃|脅|秘密/i;
+  const isConsequentialLedgerItem = (item = {}) => {
+    if (String(item?.source || '') !== 'packet.N') return true;
+    if (ensureArray(item.affectedRelations).length || ensureArray(item.affectedWorld).length) return true;
+    return CONSEQUENCE_SIGNAL.test(`${textOf(item.decision || '')} ${textOf(item.immediateResult || '')}`);
+  };
   const EMOTION_KEY = /감정|기분|태도|심정|분위기|mood|emotion|feeling|attitude/i;
   const LOCK_SIGNAL = /유지|고정|잠금|변하지|반드시|lock|must remain|keep/i;
   const scoreConflict = (item, frame) => {
@@ -2699,7 +2714,7 @@
         .sort((a, b) => (effectiveConflictPressure(b, currentTurn, settings) - effectiveConflictPressure(a, currentTurn, settings)) || Number(b.lastTurnIndex || 0) - Number(a.lastTurnIndex || 0))
         .slice(0, 4),
       pendingConsequences: ledger.consequenceLedger
-        .filter(item => !String(item.source || '').startsWith('director.') && ['pending', 'active'].includes(item.status) && effectiveConsequencePriority(item, currentTurn, settings) >= minPriority)
+        .filter(item => !String(item.source || '').startsWith('director.') && ['pending', 'active'].includes(item.status) && isConsequentialLedgerItem(item) && effectiveConsequencePriority(item, currentTurn, settings) >= minPriority)
         .sort((a, b) => (effectiveConsequencePriority(b, currentTurn, settings) - effectiveConsequencePriority(a, currentTurn, settings)) || Number(b.turnIndex || 0) - Number(a.turnIndex || 0))
         .slice(0, 4),
       openPayoffs: ledger.payoffTracker
@@ -2735,7 +2750,7 @@
     if (!nk) return false;
     for (const ex of excludeSet) {
       if (!ex) continue;
-      if (nk === ex && nk.length >= 6) return true;
+      if (nk === ex && nk.length >= 3) return true;
       if (nk.length >= 12 && ex.length >= 12 && (nk.includes(ex) || ex.includes(nk))) return true;
     }
     return false;
@@ -5308,7 +5323,14 @@ details.sa-more[open] summary::before{content:"▾ "}
                 }));
               }
             });
-            ensureArray(safeAuthor.payoffCandidates).slice(0, 2).forEach((item, idx) => {
+            // A thread the plan holds open is not also a payoff candidate this turn: the two would
+            // tell the model to keep it closed and to pay it off at once. The hold wins.
+            const holdKeys = ensureArray(safeAuthor.doNotResolveYet).map(normLedgerDupKey).filter(k => k.length >= 2);
+            const isHeldThread = (s) => {
+              const k = normLedgerDupKey(s);
+              return Boolean(k) && holdKeys.some(h => h === k || (Math.min(h.length, k.length) >= 4 && (h.includes(k) || k.includes(h))));
+            };
+            ensureArray(safeAuthor.payoffCandidates).filter(item => !isHeldThread(item)).slice(0, 2).forEach((item, idx) => {
               const txt = compactText(item, 130);
               if (txt) {
                 facts.push(makeFact({
