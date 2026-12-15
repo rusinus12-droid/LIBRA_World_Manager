@@ -2631,6 +2631,33 @@
     if (ratio < 0.75) return 'lingering';
     return 'fading';
   };
+  // Where a ripple sits relative to the current scene. 'here': the scene's place, a room inside it or
+  // a region containing it; 'away': another known place; 'global': a person gone, or a subject that is
+  // not a known place (a faction, "the city"), which can weigh on any scene.
+  const regionChainKeys = (state, region) => {
+    const keys = [];
+    let cur = region;
+    for (let depth = 0; cur && depth < 6; depth += 1) {
+      if (keys.includes(cur.key)) break;
+      keys.push(cur.key);
+      cur = cur.parent ? regionFor(state, cur.parent) : null;
+    }
+    return keys;
+  };
+  const rippleLocality = (state, r) => {
+    if (!r || r.category === 'gone') return 'global';
+    const here = textOf(state?.meta?.lastLoc || '');
+    const subject = textOf(r.subject || '');
+    if (!here || !subject) return 'global';
+    if (samePlace(state, subject, here)) return 'here';
+    const subjRegion = regionFor(state, subject);
+    if (!subjRegion) return 'global';
+    const hereRegion = regionFor(state, here);
+    if (!hereRegion) return 'global';
+    if (regionChainKeys(state, hereRegion).includes(subjRegion.key)) return 'here';
+    if (regionChainKeys(state, subjRegion).includes(hereRegion.key)) return 'here';
+    return 'away';
+  };
   const ingestRipplesFromTurn = (state, p, locName, turnIdx) => {
     const list = ensureArray(state.ripples).slice();
     const lines = [
@@ -2971,16 +2998,17 @@
       return `- World Event: ${prefix}${e.text} (T${e.turnIdx})`;
     });
     const lastLocKey = normalizeKey(state.meta.lastLoc || '');
+    // A ripple at another place stays out of the scene's pressure; while fresh it is still news.
     const rippleLines = cfg.trackRipples === false ? [] : ensureArray(state.ripples)
-      .map(r => ({ r, stage: rippleStageOf(r, last) }))
-      .filter(x => x.stage)
+      .map(r => ({ r, stage: rippleStageOf(r, last), where: rippleLocality(state, r) }))
+      .filter(x => x.stage && (x.where !== 'away' || x.stage === 'fresh'))
       .sort((a, b) => {
         const aLocal = lastLocKey && normalizeKey(a.r.subject).includes(lastLocKey) ? 1 : 0;
         const bLocal = lastLocKey && normalizeKey(b.r.subject).includes(lastLocKey) ? 1 : 0;
-        return (bLocal - aLocal) || (b.r.startTurn - a.r.startTurn);
+        return (Number(b.where !== 'away') - Number(a.where !== 'away')) || (bLocal - aLocal) || (b.r.startTurn - a.r.startTurn);
       })
       .slice(0, 3)
-      .map(({ r, stage }) => `- Aftershock [${stage}]: ${r.subject} — ${compactText(r.text, 120)}`);
+      .map(({ r, stage, where }) => `- Aftershock${where === 'away' ? ' elsewhere' : ''} [${stage}]: ${r.subject} — ${compactText(r.text, 120)}`);
     const liveLines = [
       state.meta.lastLoc || sceneTime ? `- Scene: ${[state.meta.lastLoc, sceneTime, state.timeline.calendar].filter(Boolean).join(' | ')} (T${last})` : '',
       ...conditions,
@@ -3064,9 +3092,18 @@
       }));
     });
     const lastLocKey = normalizeKey(state.meta.lastLoc || '');
-    if (cfg.trackRipples !== false) ensureArray(state.ripples)
-      .map(r => ({ r, stage: rippleStageOf(r, last) }))
-      .filter(x => x.stage)
+    // Only ripples that can reach this scene become scene pressure ("직전 사건의 여파가 장면에 남아
+    // 있다"); a fresh one somewhere else is passed on as a plain fact about that place.
+    const rippleRows = cfg.trackRipples === false ? [] : ensureArray(state.ripples)
+      .map(r => ({ r, stage: rippleStageOf(r, last), where: rippleLocality(state, r) }))
+      .filter(x => x.stage);
+    rippleRows.filter(x => x.where === 'away' && x.stage === 'fresh').slice(0, 1).forEach(({ r }) => {
+      const body = `${r.subject} — ${compactText(r.text, 100)} (T${r.startTurn})`;
+      const text = storyLang === 'ja' ? `場面外の出来事: ${body}` : (storyLang === 'en' ? `Elsewhere: ${body}` : `장면 밖 소식: ${body}`);
+      facts.push(makeFact({ key: `world:away:${r.id || normalizeKey(r.subject)}`, category: 'world', priority: 58, text }));
+    });
+    if (cfg.trackRipples !== false) rippleRows
+      .filter(x => x.where !== 'away')
       .sort((a, b) => {
         const aLocal = lastLocKey && normalizeKey(a.r.subject).includes(lastLocKey) ? 1 : 0;
         const bLocal = lastLocKey && normalizeKey(b.r.subject).includes(lastLocKey) ? 1 : 0;

@@ -19052,6 +19052,188 @@ ${SDK_SOURCE}
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('180. Memory utilization: current-vs-past reconciliation, character arcs, memory callbacks, off-scene ripples & Story Author consequence/payoff hygiene', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(WORLD);
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.world.core') && linkedIds(host).includes('libra.story.author'), 6000, 'world & story linked');
+        const db = L.DbMemoryEngine;
+        const D = L._internal.TurnDirectiveCompiler;
+
+        // 1) A ten-turn arc: first meeting on the roof (long hair, hostile) -> lovers (short hair, warm).
+        const TX = [
+            ['세령을 학교 옥상에서 처음 만난다.', '세령은 긴 머리를 쓸어넘기며 날카롭게 노려보았다. "누구야, 너."'],
+            ['세령에게 이름을 묻는다.', '세령은 대답 대신 등을 돌렸다.'],
+            ['세령을 따라간다.', '세령은 계단을 내려가며 경계했다.'],
+            ['세령에게 사과한다.', '세령은 잠시 멈췄다.'],
+            ['세령과 함께 하교한다.', '세령은 말없이 옆을 걸었다.'],
+            ['세령의 집 앞까지 바래다준다.', '세령은 고개를 끄덕였다.'],
+            ['세령과 카페에 간다.', '세령은 처음으로 웃었다.'],
+            ['세령에게 고백한다.', '세령은 얼굴을 붉히며 손을 잡았다. "나도 좋아해."'],
+            ['세령의 새 머리를 본다.', '세령은 짧게 자른 단발머리를 만지작거렸다.'],
+            ['세령과 집에서 영화를 본다.', '세령은 어깨에 기대었다.']
+        ];
+        const PK = [
+            ['S: 옥상 첫 만남', 'LOC: 학교 옥상 | TIME: 2026-03-02 12:30', 'CAST: 세령', 'E: 세령.머리 | 긴 생머리', 'E: 세령.태도 | 적대적 경계', 'E: 세령.위치 | 학교 옥상', 'W: 학교 옥상 | 출입 금지 구역', 'N: 세령과 옥상에서 처음 마주침', 'P: 세령 이름 | 이름 알아내기'],
+            ['S: 이름 거부', 'LOC: 학교 옥상 | TIME: 2026-03-02 12:35', 'CAST: 세령', 'E: 세령.태도 | 냉담', 'N: 세령이 이름을 밝히지 않음'],
+            ['S: 계단 추격', 'LOC: 학교 계단 | TIME: 2026-03-02 12:40', 'CAST: 세령', 'E: 세령.위치 | 학교 계단', 'N: 세령을 따라감'],
+            ['S: 사과', 'LOC: 학교 복도 | TIME: 2026-03-02 12:45', 'CAST: 세령', 'E: 세령.태도 | 누그러짐', 'N: 사과함'],
+            ['S: 하교', 'LOC: 하굣길 | TIME: 2026-03-02 16:30', 'CAST: 세령', 'E: 세령.위치 | 하굣길', 'N: 함께 하교'],
+            ['S: 집 앞', 'LOC: 세령의 집 앞 | TIME: 2026-03-02 17:10', 'CAST: 세령', 'E: 세령.주소 | 은행나무길 3번지', 'N: 집 앞까지 바래다줌'],
+            ['S: 카페', 'LOC: 동네 카페 | TIME: 2026-03-09 15:00', 'CAST: 세령', 'E: 세령.태도 | 마음을 엶', 'N: 세령이 처음 웃음'],
+            ['S: 고백', 'LOC: 동네 카페 | TIME: 2026-03-09 15:40', 'CAST: 세령', 'E: 세령.관계 | 연인', 'E: 세령.태도 | 다정함', 'N: 고백이 받아들여짐', 'P: 세령 이름 | 이름 알아냄 (해소)'],
+            ['S: 단발', 'LOC: 세령의 집 | TIME: 2026-03-16 19:00', 'CAST: 세령', 'E: 세령.머리 | 짧은 단발', 'E: 세령.위치 | 세령의 집', 'N: 세령이 머리를 자름'],
+            ['S: 영화', 'LOC: 세령의 집 | TIME: 2026-03-16 21:00', 'CAST: 세령', 'E: 세령.자세 | 어깨에 기댐', 'N: 함께 영화를 봄']
+        ];
+        const S = 'chat-178-core';
+        const store = await db.loadChatStore(db.makeChatKey(null, null, 0, 0, S), S);
+        const mkRec = (i, tx, pk) => ({ id: `m178-${i}`, turnIdx: i, origin: 'live', cleanU: tx[0], cleanA: tx[1], rawU: tx[0], rawA: tx[1], packet: db.parseFlatPacket(pk.join('\n'), { source: 'llm', allowBare: true }) });
+        const recs = PK.map((pk, i) => mkRec(i + 1, TX[i], pk));
+        store.recordsById = new Map(recs.map(r => [r.id, r]));
+        store.manifest.activeChain = recs.map(r => r.id);
+        store.manifest.inheritedIds = [];
+        store.manifest.lastSceneHead = { turnIdx: 10, s: '영화', loc: '세령의 집', time: '2026-03-16 21:00', cast: ['세령'] };
+        db.reduceContinuityState(store, { force: true });
+        db.resetMemoryCallbacks();
+        const recallFor = (q, extra = {}) => {
+            const tail = [...store.manifest.activeChain].slice(-2).map(id => store.recordsById.get(id));
+            const msgs = tail.flatMap(r => [{ role: 'user', content: r.cleanU }, { role: 'assistant', content: r.cleanA }]).concat([{ role: 'user', content: q }]);
+            return db.buildRecallContext(store, msgs, { cfg: L._internal.CORE_CONFIG, queryText: q, focusText: q, excludeRecentTurns: 2, ...extra });
+        };
+        const section = (block, name) => (String(block).split(`[${name}`)[1] || '').split('\n\n')[0];
+
+        const cueQ = '학교 옥상에서 처음 만났을 때 기억나? 그때 머리 길었잖아.';
+        const r1 = await recallFor(cueQ);
+        const dyn1 = r1.dynamicBlock;
+        assert.ok(r1.staticBlock.includes('- Time precedence:') && r1.staticBlock.includes('(과거값 → 현재 …)'), `[MEMORY RULES] states time precedence:\n${r1.staticBlock}`);
+        // (past) lines carry no record hash; past whereabouts are not re-listed as history
+        const cont1 = section(dyn1, 'CURRENT CONTINUITY STATE');
+        assert.ok(cont1.includes('- (과거) 세령.머리=긴 생머리 (T9에 대체됨)'), `durable past value kept as history:\n${cont1}`);
+        assert.ok(!/\(과거\)[^\n]*#|\(과거\)[^\n]*\b[0-9a-f]{8,}\b/.test(cont1), `no record hash in (과거) lines:\n${cont1}`);
+        assert.ok(!/\(과거\) 세령\.위치=/.test(cont1), `past locations not re-listed:\n${cont1}`);
+        // [AXIS SUMMARY][E]: stale transient values dropped, durable ones annotated once with the current value
+        const axisE = (dyn1.split('[AXIS SUMMARY]')[1] || '').split('\n[W]')[0];
+        assert.ok(axisE.includes('- [T1] 세령.머리 | 긴 생머리 (과거값 → 현재 T9: 짧은 단발)'), `old hair annotated with current value:\n${axisE}`);
+        assert.ok(axisE.includes('- [T1] 세령.태도 | 적대적 경계 (과거값 → 현재 T8: 다정함)'), `old attitude annotated:\n${axisE}`);
+        assert.strictEqual((axisE.match(/세령\.태도 \|[^\n]*과거값/g) || []).length, 1, `one superseded line per field:\n${axisE}`);
+        assert.ok(!axisE.includes('세령.위치 | 학교 옥상') && !axisE.includes('세령.위치 | 학교 계단') && !axisE.includes('세령.위치 | 하굣길'), `stale locations dropped:\n${axisE}`);
+        assert.ok(axisE.includes('- [T8] 세령.태도 | 다정함') && !/세령\.태도 \| 다정함 \(과거값/.test(axisE), 'current value stays plain');
+        assert.ok(!dyn1.includes('사과함 | 사과함'), 'a key that is its whole text is said once');
+        assert.ok(r1.stats.temporalRecall.dropped >= 3 && r1.stats.temporalRecall.annotated === 2, JSON.stringify(r1.stats.temporalRecall));
+        // [CHARACTER ARCS]: past -> current trajectory, last value is current
+        const arcs = section(dyn1, 'CHARACTER ARCS');
+        assert.ok(arcs.includes('- 세령.머리: 긴 생머리(T1) → 짧은 단발(T9)'), `hair arc:\n${arcs}`);
+        assert.ok(arcs.includes('- 세령.태도: 적대적 경계(T1) → 냉담(T2) → 누그러짐(T4) → 마음을 엶(T7) → 다정함(T8)'), `attitude arc:\n${arcs}`);
+        // [PAST EPISODES]: what changed since that moment, and the closed promise
+        const past1 = section(dyn1, 'PAST EPISODES');
+        assert.ok(past1.includes('[T1 ·') && past1.includes('[이후 변화(현재 우선): 세령.머리 긴 생머리→짧은 단발; 세령.태도 적대적 경계→다정함]'), `change badge on recalled episode:\n${past1}`);
+        // self-closed P line ("(해소)") closes the T1 request instead of opening a new hook
+        assert.ok(dyn1.includes('[T1 -> closed T8 · 해소] 세령 이름: 이름 알아내기'), `self-closed P closes the hook:\n${dyn1}`);
+        assert.ok(!section(dyn1, 'OPEN HOOKS').includes('세령 이름'), 'no open hook for a self-closed P line');
+
+        // 2) Memory callback: the recalled moment becomes a gravity directive
+        assert.strictEqual(r1.memoryCallbacks.length, 1);
+        const cb = plain(r1.memoryCallbacks[0]);
+        assert.ok(cb.turnIdx === 1 && cb.cue === true && cb.closedPromise === true && cb.summary === '옥상 첫 만남' && cb.time === '2026-03-02 12:30', JSON.stringify(cb));
+        assert.strictEqual(cb.changes, '세령.머리 긴 생머리→짧은 단발; 세령.태도 적대적 경계→다정함');
+        const sig = plain(D.extractCoreSignals(null, { lang: 'ko', memoryCallbacks: r1.memoryCallbacks }));
+        const cbDir = sig.directives.find(d => d.code === 'core.callback');
+        assert.ok(cbDir && cbDir.kind === 'gravity' && cbDir.priority === 72 && cbDir.directiveKey === `core:callback:${cb.id}` && cbDir.conflictGroup === 'core:callback', JSON.stringify(sig.directives));
+        for (const [lang, phrase] of [['ko', '기억 연결:'], ['en', 'Memory callback:'], ['ja', '記憶の接続:']]) {
+            const s = D.extractCoreSignals(null, { lang, memoryCallbacks: r1.memoryCallbacks });
+            const comp = D.compile({ scopeId: `cb178-${lang}`, turn: 11, lang, coreSignals: s, extensionItems: [], readOnly: true });
+            assert.ok(comp.directiveBlock.includes(phrase) && comp.directiveBlock.includes('옥상 첫 만남') && comp.directiveBlock.includes('짧은 단발'), `callback renders in ${lang}:\n${comp.directiveBlock}`);
+        }
+        // a state question gets no callback; rerolling the same turn may repeat it
+        assert.strictEqual((await recallFor('지금 세령 머리 어때?')).memoryCallbacks.length, 0, 'state intent: no callback');
+        const plainQ = '옥상 출입 금지 구역은 왜 그런 거야?';
+        assert.strictEqual((await recallFor(plainQ)).memoryCallbacks[0]?.turnIdx, 1, 'linked by shared words without a recall cue');
+        assert.strictEqual((await recallFor(plainQ)).memoryCallbacks[0]?.turnIdx, 1, 'same-turn reroll keeps the callback');
+        // next turn: the same moment rests unless the user reminisces outright
+        const r11 = mkRec(11, ['세령과 라면을 끓인다.', '세령은 냄비를 저었다.'], ['S: 야식', 'LOC: 세령의 집 | TIME: 2026-03-16 22:00', 'CAST: 세령', 'N: 함께 야식']);
+        store.recordsById.set(r11.id, r11);
+        store.manifest.activeChain.push(r11.id);
+        store.manifest.lastSceneHead = { turnIdx: 11, s: '야식', loc: '세령의 집', time: '2026-03-16 22:00', cast: ['세령'] };
+        db.reduceContinuityState(store, { force: true });
+        assert.ok(!(await recallFor(plainQ)).memoryCallbacks.some(c => c.turnIdx === 1), 'recently used callback rests');
+        assert.strictEqual((await recallFor(cueQ)).memoryCallbacks[0]?.turnIdx, 1, 'a recall cue brings it back');
+        // toggles
+        assert.strictEqual((await recallFor(cueQ, { memoryCallbacks: false })).memoryCallbacks.length, 0, 'memoryCallbacks option off');
+        const cfgOff = { ...L._internal.CORE_CONFIG, memory: { ...L._internal.CORE_CONFIG.memory, temporalRecall: false, memoryCallbacks: false } };
+        const rOff = await recallFor(cueQ, { cfg: cfgOff });
+        assert.ok(rOff.memoryCallbacks.length === 0 && !rOff.staticBlock.includes('Time precedence') && !rOff.dynamicBlock.includes('과거값 → 현재') && !rOff.dynamicBlock.includes('[CHARACTER ARCS') && !rOff.dynamicBlock.includes('[이후 변화'), `toggles off restore plain recall:\n${rOff.dynamicBlock}`);
+        // the standalone helpers
+        const idx = db.buildCurrentFactIndex(r1.continuityState);
+        assert.strictEqual(db.reconcileRecalledClaim({ key: '세령.위치', text: '학교 옥상' }, 1, idx).verdict, 'drop');
+        assert.strictEqual(db.reconcileRecalledClaim({ key: '세령.머리', text: '긴 생머리' }, 1, idx).verdict, 'superseded');
+        assert.strictEqual(db.reconcileRecalledClaim({ key: '세령.머리', text: '짧은 단발' }, 9, idx).verdict, 'keep', 'the record that set the current value is kept as is');
+        assert.strictEqual(db.reconcileRecalledClaim({ key: '세령.머리', text: '짧은 단발' }, 2, idx).verdict, 'current', 'an older claim equal to the current value is current');
+        assert.strictEqual(db.reconcileRecalledClaim({ key: '세령.좋아하는 음식', text: '떡볶이' }, 3, idx).verdict, 'keep');
+
+        // 3) World Core: an aftershock at another place is news while fresh, not pressure on this scene
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const WS = 'chat-178-wc';
+        const wTurn = (turnIdx, loc, W = []) => wcApi.analyzeTurnNow({ scopeId: WS, turn: { id: `w178-${turnIdx}`, turnIdx, packet: { s: loc, loc, cast: ['에리스'], axes: { W } } } });
+        await wTurn(1, '중앙 광장', [{ key: '중앙 광장', text: '화재로 동쪽 상가가 붕괴함' }]);
+        await wTurn(2, '항구 창고');
+        let wLive = plain(await wcApi.previewPrompt(WS)).live;
+        assert.ok(wLive.includes('Aftershock elsewhere [fresh]: 중앙 광장'), `fresh off-scene ripple is labeled elsewhere:\n${wLive}`);
+        let wContrib = plain(await kernelOf(host).collectPromptContributions({ scopeId: WS, turn: 3, directiveCompiler: true, storyLang: 'ko' }));
+        let wItems = wContrib.filter(c => c.extensionId === 'libra.world.core');
+        assert.ok(wItems.flatMap(c => c.facts || []).some(f => String(f.text).startsWith('장면 밖 소식: 중앙 광장')), `fresh off-scene ripple is a fact:\n${JSON.stringify(wItems.flatMap(c => c.facts || []))}`);
+        assert.ok(!wItems.flatMap(c => c.directives || []).some(d => d.code === 'world.ripple'), 'no ripple pressure directive for another place');
+        await wTurn(7, '항구 창고');
+        wLive = plain(await wcApi.previewPrompt(WS)).live;
+        assert.ok(!wLive.includes('Aftershock') && !wLive.includes('붕괴'), `lingering off-scene ripple stays out of the scene:\n${wLive}`);
+        await wTurn(8, '중앙 광장');
+        wLive = plain(await wcApi.previewPrompt(WS)).live;
+        assert.ok(wLive.includes('Aftershock [lingering]: 중앙 광장'), `back at the place, the ripple weighs on the scene again:\n${wLive}`);
+        wContrib = plain(await kernelOf(host).collectPromptContributions({ scopeId: WS, turn: 9, directiveCompiler: true, storyLang: 'ko' }));
+        wItems = wContrib.filter(c => c.extensionId === 'libra.world.core');
+        assert.ok(wItems.flatMap(c => c.directives || []).some(d => d.code === 'world.ripple'), `ripple directive for the current place:\n${JSON.stringify(wItems.flatMap(c => c.directives || []))}`);
+
+        // 4) Story Author: a mundane packet event is not a pending consequence; a held thread is not also a payoff candidate
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        const SS = 'chat-178-sa';
+        await saApi.replan(SS);
+        await saApi.whenIdle(5000);
+        const saKey = [...host.storageMap.keys()].find(k => k.includes('libra.story.author') && k.includes(SS) && /:state$/.test(k))
+            || `libra:ext:v2:libra.story.author:${SS}:state`;
+        const saRaw = JSON.parse(host.storageMap.get(saKey) || '{}');
+        saRaw.meta = { ...(saRaw.meta || {}), lastTurnIdx: 10 };
+        saRaw.author = {
+            ...(saRaw.author || {}),
+            currentArc: '연인으로서의 첫 주',
+            narrativeGoal: '관계의 깊이를 보여준다',
+            doNotResolveYet: ['옥상의 비밀'],
+            payoffCandidates: ['옥상의 비밀', '은행나무길 산책 약속'],
+            nextBeats: ['세령이 옥상에 있던 이유를 살짝 흘린다'],
+            focusCharacters: ['세령'],
+            lastPlanTurn: 10,
+            lastUpdated: Date.now()
+        };
+        saRaw.ledger = {
+            ...(saRaw.ledger || {}),
+            consequenceLedger: [
+                { id: 'c_movie', status: 'pending', priority: 0.95, source: 'packet.N', turnIdx: 10, decision: '함께 영화를 봄', immediateResult: '함께 영화를 봄' },
+                { id: 'c_secret', status: 'pending', priority: 0.9, source: 'packet.N', turnIdx: 10, decision: '세령의 비밀이 드러남', immediateResult: '세령의 비밀이 드러남' },
+                { id: 'c_rel', status: 'pending', priority: 0.85, source: 'packet.N', turnIdx: 10, decision: '손을 잡고 걸었다', immediateResult: '손을 잡고 걸었다', affectedRelations: ['세령'] }
+            ]
+        };
+        host.storageMap.set(saKey, JSON.stringify(saRaw));
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: SS });
+        const saContrib = plain(await kernelOf(host).collectPromptContributions({ scopeId: SS, turn: 10, directiveCompiler: true, storyLang: 'ko' }));
+        const saFacts = saContrib.filter(c => c.extensionId === 'libra.story.author').flatMap(c => c.facts || []).map(f => String(f.text));
+        assert.ok(!saFacts.some(t => t.includes('함께 영화를 봄')), `mundane event is not a pending consequence:\n${saFacts.join('\n')}`);
+        assert.ok(saFacts.some(t => t === '보류 후폭풍: 세령의 비밀이 드러남'), `consequential event kept:\n${saFacts.join('\n')}`);
+        assert.ok(saFacts.some(t => t === '보류 후폭풍: 손을 잡고 걸었다'), `relation-affecting event kept:\n${saFacts.join('\n')}`);
+        assert.ok(saFacts.includes('보류 떡밥: 옥상의 비밀'), `held thread:\n${saFacts.join('\n')}`);
+        assert.ok(!saFacts.includes('회수 후보: 옥상의 비밀') && saFacts.includes('회수 후보: 은행나무길 산책 약속'), `held thread is not also a payoff candidate:\n${saFacts.join('\n')}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);
