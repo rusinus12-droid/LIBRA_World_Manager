@@ -2,7 +2,7 @@
 //@display-name LIBRA World Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.6.0
+//@version 2.7.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_world_core.js
 //@allowed-ipc libra_world_manager
 
@@ -1830,7 +1830,7 @@
 
   const PLUGIN_ID = 'libra.world.core';
   const PLUGIN_NAME = 'LIBRA World Core';
-  const PLUGIN_VERSION = '2.6.0';
+  const PLUGIN_VERSION = '2.7.0';
   const STATE_KEY = 'state';
   const TURN_ID_MEMORY = 240;
   const LIMITS = Object.freeze({ regions: 40, rules: 48, environment: 24, factions: 24, clocks: 24, marks: 16, conditions: 4, notes: 4, events: 16 });
@@ -2013,6 +2013,52 @@
     return best ? best.id : '';
   };
   const aspectMeta = (id = '') => COND_ASPECTS.find(a => a[0] === id) || null;
+
+  // ── Clauses of one condition line ──
+  // "가게 문이 열린 채이고, 발소리가 넘어옴; 응답 없음" holds three facts. Split at ";" and at ", "
+  // (never inside brackets) and keep each mark, so a line can lose a clause and still read whole.
+  const clausePartsOf = (text = '') => {
+    const s = String(text || '');
+    const parts = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < s.length; i += 1) {
+      const ch = s[i];
+      if (ch === '(' || ch === '（' || ch === '[') depth += 1;
+      else if (ch === ')' || ch === '）' || ch === ']') depth = Math.max(0, depth - 1);
+      else if (depth === 0 && (ch === ';' || ch === '；' || ch === '，' || (ch === ',' && /\s/.test(s[i + 1] || '')))) {
+        let j = i + 1;
+        while (j < s.length && /\s/.test(s[j])) j += 1;
+        parts.push({ text: s.slice(start, i).trim(), sep: s.slice(i, j) });
+        start = j;
+        i = j - 1;
+      }
+    }
+    parts.push({ text: s.slice(start).trim(), sep: '' });
+    return parts.filter(p => p.text);
+  };
+  // A clause that lost the clause after it ends as a note, not mid-sentence:
+  // "열린 채이고" → "열린 채", "잠겼고" → "잠겼음", "차갑고" → "차가움", "울리며" → "울림".
+  const CLAUSE_TAIL_RE = /(?:으면서|면서|으며|며|는데|은데|지만|고)$/;
+  const NOUN_GO_RE = /(?:창고|광고|최고|금고|경고|원고|재고|공고|냉장고|격납고)$/;
+  const IRREGULAR_B_RE = /[갑겁껍둡럽롭볍깝답덥춥쉽겹곱]$/;
+  const jongOf = ch => ((ch || '').charCodeAt(0) - 0xAC00) % 28;
+  const withJong = (ch, jong) => String.fromCharCode(ch.charCodeAt(0) - jongOf(ch) + jong);
+  const closeClause = (text = '') => {
+    const s = String(text || '').trim().replace(/[\s,，;；]+$/, '');
+    if (/채(?:이고|이며|이면서|로)$/.test(s)) return s.replace(/(채)(?:이고|이며|이면서|로)$/, '$1');
+    const m = CLAUSE_TAIL_RE.exec(s);
+    if (!m || NOUN_GO_RE.test(s)) return s;
+    const stem = s.slice(0, m.index);
+    const last = stem.slice(-1);
+    if (!/[가-힣]/.test(last)) return s;
+    const head = stem.slice(0, -1);
+    const jong = jongOf(last);
+    if (jong === 0) return `${head}${withJong(last, 16)}`;
+    if (jong === 8) return `${head}${withJong(last, 10)}`;
+    if (jong === 17 && IRREGULAR_B_RE.test(last)) return `${head}${withJong(last, 0)}움`;
+    return `${stem}음`;
+  };
   const classifyWorldLine = (subject = '', text = '') => {
     if (RULE_SUBJECT_RE.test(subject)) return 'rule';
     const stripped = String(text || '').replace(TRANSIENT_TIMER_LIMIT_RE, ' ');
@@ -2225,7 +2271,34 @@
     const rb = regionFor(state, b);
     return Boolean(ra && rb && ra.key === rb.key);
   };
-  const upsertRule = (state, subject, text, kind, turnIdx) => {
+  // "배추밭" is "마을 가게 뒤편 배추밭" without its qualifiers: the same last word, the rest in front.
+  // "다빈의 집 마루" is a part of "다빈의 집", not another name for it; a one-letter word ("집", "방")
+  // is too common to name one place.
+  const sameNameOf = (a = '', b = '') => {
+    const ka = normalizeKey(a);
+    const kb = normalizeKey(b);
+    if (!ka || !kb) return false;
+    if (ka === kb) return true;
+    const [long, short] = ka.length >= kb.length ? [ka, kb] : [kb, ka];
+    return short.replace(/\s+/g, '').length >= 2 && long.endsWith(` ${short}`);
+  };
+  // Conditions take one name per place: a region's (from LOC), else the name the place's
+  // conditions already go by, so one field does not show up as "배추밭" and as its full name.
+  const placeNameFor = (state, subject = '') => {
+    const name = compactText(subject, 60);
+    const key = normalizeKey(name);
+    if (!key || key === 'world' || state.regions[key]) return name;
+    const region = Object.values(state.regions)
+      .filter(r => r && r.name && normalizeKey(r.name) !== key && sameNameOf(r.name, name))
+      .sort((a, b) => Number(b.lastSeen || 0) - Number(a.lastSeen || 0))[0];
+    if (region) return compactText(region.name, 60);
+    if (state.rules.some(r => r.kind === 'condition' && normalizeKey(r.subject) === key)) return name;
+    const known = state.rules
+      .filter(r => r.kind === 'condition' && normalizeKey(r.subject) !== key && sameNameOf(r.subject, name))
+      .sort((a, b) => Number(b.turnIdx || 0) - Number(a.turnIdx || 0))[0];
+    return known ? known.subject : name;
+  };
+  const upsertRule =(state, subject, text, kind, turnIdx) => {
     if (kind === 'condition') return upsertCondition(state, subject, text, turnIdx);
     const value = compactText(text, 180);
     const key = normalizeKey(`${subject}|${value}`);
@@ -2243,13 +2316,32 @@
     state.rules.push(row);
     return row;
   };
+  // The older line without the clauses a newer line at the same place tells again: the same kind
+  // of change, or nearly the same words. Between rooms of one unit only passing weather, light,
+  // sound or smell counts as the same kind. Returns '' when nothing is left, the line itself when
+  // nothing is told again.
+  const withoutRestated = (oldText = '', fresh = [], { ambientOnly = false } = {}) => {
+    const parts = clausePartsOf(oldText);
+    if (!parts.length || !fresh.length) return oldText;
+    const keep = parts.filter((p) => {
+      const a = aspectOf(p.text);
+      if (a && (!ambientOnly || PASSING_ASPECTS.has(a)) && fresh.some(f => f.aspect === a)) return false;
+      return !fresh.some(f => sameClause(p.text, f.text));
+    });
+    if (keep.length === parts.length) return oldText;
+    if (!keep.length) return '';
+    return keep.map((p, i) => (i < keep.length - 1 ? `${p.text}${p.sep}` : (p.sep ? closeClause(p.text) : p.text))).join('');
+  };
   // A newer condition replaces older ones at the same place that describe the same kind of change
-  // (sky, light, sound…) or nearly the same thing. A fact seen three times that is not passing
+  // (sky, light, sound…) or nearly the same thing, clause by clause: "문은 닫혀 있음" told again
+  // leaves the older "벌레 소리만 남은 정적, 문은 닫혀 있음" its sound. A place goes by one name,
+  // and one line told twice in a turn is one row. A fact seen three times that is not passing
   // weather, light, sound or smell becomes a rule.
-  const upsertCondition = (state, subject, text, turnIdx) => {
+  const upsertCondition = (state, rawSubject, text, turnIdx) => {
     const value = compactText(text, 180);
-    const key = normalizeKey(`${subject}|${value}`);
     if (!normalizeKey(value)) return null;
+    const subject = placeNameFor(state, rawSubject);
+    const key = normalizeKey(`${subject}|${value}`);
     const existing = state.rules.find(r => r.key === key);
     if (existing) {
       existing.hits += 1;
@@ -2257,19 +2349,33 @@
       settleCondition(existing);
       return existing;
     }
+    const twin = state.rules.find(r => r.kind === 'condition' && Number(r.turnIdx || 0) === turnIdx
+      && samePlace(state, r.subject, subject) && nearText(r.text, value));
+    if (twin) return twin;
     const aspect = aspectOf(value);
     const subj = normalizeKey(subject);
     const subjRoot = unitRootOf(subject);
     const isAmbient = PASSING_ASPECTS.has(aspect);
-    state.rules = state.rules.filter((r) => {
+    const fresh = clausePartsOf(value).map(p => ({ text: p.text, aspect: aspectOf(p.text) }));
+    const rows = state.rules;
+    state.rules = rows.filter((r) => {
       // Only older lines are replaced; two lines of one turn describe two different things.
       if (r.kind !== 'condition' || Number(r.turnIdx || 0) >= turnIdx) return true;
       const rAspect = r.aspect ?? aspectOf(r.text);
       if (normalizeKey(r.subject) === subj && (!aspect || !rAspect || rAspect === aspect)) return false;
-      if (isAmbient && rAspect === aspect && subjRoot && subjRoot === unitRootOf(r.subject)) return false;
-      if (!samePlace(state, r.subject, subject)) return true;
-      if (aspect && rAspect === aspect) return false;
-      return !nearText(r.text, value);
+      const sameUnit = Boolean(subjRoot && subjRoot === unitRootOf(r.subject));
+      if (isAmbient && rAspect === aspect && sameUnit) return false;
+      const near = samePlace(state, r.subject, subject);
+      if (!near && !sameUnit) return true;
+      if (near && aspect && rAspect === aspect) return false;
+      if (near && nearText(r.text, value)) return false;
+      const rest = withoutRestated(r.text, fresh, { ambientOnly: !near });
+      if (rest === r.text) return true;
+      const restText = compactText(rest, 180);
+      const restKey = normalizeKey(`${r.subject}|${restText}`);
+      if (!normalizeKey(restText) || rows.some(x => x !== r && x.key === restKey)) return false;
+      Object.assign(r, { text: restText, aspect: aspectOf(restText), key: restKey });
+      return true;
     });
     const row = { key, subject: compactText(subject, 60), text: value, kind: 'condition', aspect, turnIdx, firstSeen: turnIdx, hits: 1 };
     state.rules.push(row);
@@ -2742,22 +2848,22 @@
     }
     return out;
   };
+  // Two clauses that tell the same fact: nearly the same spelling, or most word stems shared
+  // ("복도 쪽 문은 그대로 닫혀 있음" / "복도 문은 루아가 잠근 채 닫혀 있음").
+  const sameClause = (x = '', y = '') => {
+    if (nearText(x, y) || dice(bigramsOf(x), bigramsOf(y)) >= 0.45) return true;
+    const sx = stemTokensOf(x);
+    const sy = stemTokensOf(y);
+    let shared = 0;
+    sx.forEach((k) => { if (sy.has(k)) shared += 1; });
+    const minT = Math.min(sx.size, sy.size);
+    return minT >= 2 && ((shared >= 2 && shared / minT >= 0.5) || (shared >= 3 && shared / minT >= 0.35));
+  };
   const overlapsCondition = (existingText = '', candidateText = '') => {
     if (nearText(existingText, candidateText)) return true;
     const ca = String(existingText || '').split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
     const cb = String(candidateText || '').split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
-    for (const x of ca) {
-      const sx = stemTokensOf(x);
-      for (const y of cb) {
-        if (nearText(x, y) || dice(bigramsOf(x), bigramsOf(y)) >= 0.45) return true;
-        const sy = stemTokensOf(y);
-        let shared = 0;
-        sx.forEach((k) => { if (sy.has(k)) shared += 1; });
-        const minT = Math.min(sx.size, sy.size);
-        if (minT >= 2 && ((shared >= 2 && shared / minT >= 0.5) || (shared >= 3 && shared / minT >= 0.35))) return true;
-      }
-    }
-    return false;
+    return ca.some(x => cb.some(y => sameClause(x, y)));
   };
   // Conditions around the scene now: the current place's own list first, then lines from the last
   // few turns; one line per kind of change at a place, avoiding repeated or overlapping clauses.

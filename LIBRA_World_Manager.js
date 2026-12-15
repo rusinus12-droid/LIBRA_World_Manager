@@ -14550,21 +14550,39 @@
             const semRankMap = sharedRanks(semScores, (s, i) => semSelection.eligible.has(i));
             const fusedTurns = semRankMap.size > 0;
 
-            // DA-style usage reinforcement: frequently recalled memories get a small score boost when relevant.
+            // DA-style usage reinforcement: frequently recalled memories get a small score boost when relevant,
+            // decaying progressively when not recently recalled so past arcs fade instead of self-amplifying.
             // Turns whose P hooks are all closed/superseded do not receive reinforcement so stale promises don't self-amplify.
             const usageBoostOf = (rec) => {
                 if (lifecycle.getTurnHookResolution?.(rec)?.allResolved) return 0;
                 const u = rec?.usage;
                 if (!u) return 0;
-                return 0.015 * Math.min(4, Number(u.usedCount || 0));
+                const base = 0.015 * Math.min(4, Number(u.usedCount || 0));
+                if (base <= 0) return 0;
+                const lastTurn = Number(u.lastUsedTurn || 0);
+                if (lastTurn > 0 && latestTurnNum > lastTurn) {
+                    const turnsSinceUse = Math.max(0, latestTurnNum - lastTurn);
+                    return base * Math.pow(0.5, turnsSinceUse / 12);
+                }
+                const lastAt = Number(u.lastUsedAt || 0);
+                if (lastAt > 0) {
+                    const hoursSinceUse = Math.max(0, (Date.now() - lastAt) / 3600000);
+                    if (hoursSinceUse >= 1) return base * Math.pow(0.5, hoursSinceUse / 12);
+                }
+                return base;
             };
 
             const scoredTurns = docEntries.map((d, i) => {
                 const lex = lexScoreByIdx[i];
                 const semRank = semRankMap.get(i) || 0;
                 const rrf = hybridRecallScore({ semRank, lexRank: lexRankMap.get(i) || 0, lex, topLex, fused: fusedTurns, floorRank: docEntries.length });
-                const age = Math.max(0, active.length - (d.rec.turnIdx || 0));
-                const timeDecay = 1 / Math.sqrt(1 + age / 120);
+                const age = Math.max(0, latestTurnNum - (d.rec.turnIdx || 0));
+                const isStrongMatch = Boolean(d.rec.favorite || semScores[i] >= 0.45 || (lex > 0 && lex >= topLex * 0.72));
+                const timeDecay = (qIntent === 'narrative' || qIntent === 'verbatim')
+                    ? (1 / Math.sqrt(1 + age / 120))
+                    : (isStrongMatch
+                        ? Math.pow(0.5, age / 80)
+                        : Math.pow(0.5, age / (qIntent === 'state' ? 16 : 28)));
                 let emoBoost = 0;
                 if (Number(d.rec.emo || 0) >= 0.35) emoBoost += 0.06 * Number(d.rec.emo || 0);
                 if (d.rec.emoDom && d.rec.emoDom === qEmo.dominant && qEmo.intensity >= 0.35) emoBoost += 0.04;
@@ -14808,6 +14826,10 @@
                 if (!rk || !rt || nk === nt || (nk.length >= 6 && nt.startsWith(nk))) return rt || rk;
                 return `${rk}: ${rt}`;
             };
+            const VOLATILE_E_RE = /(?:자세|표정|기분|감정|태도|상태|위치|행동|복장|옷|호흡|시선|심박|체온|몸|컨디션|수면|잠|mood|emotion|pose|posture|expression|status|location|action|outfit|clothing|state|attitude)/i;
+            const DURABLE_E_RE = /(?:관계|신뢰|호감|애정|비밀|약속|계약|트라우마|정체|과거|가족|혈연|목표|성격|특성|relation|trust|bond|secret|identity|background|trauma|trait|goal)/i;
+            const VOLATILE_W_RE = /(?:문|잠금|조명|불빛|날씨|온도|분위기|소리|소음|위치|현장|창문|커튼|시간|door|lock|light|weather|atmosphere|sound|noise|room|window|scene)/i;
+            const DURABLE_W_RE = /(?:법칙|규칙|세계관|세력|조직|역사|금기|저주|계약|구조|지리|law|rule|faction|lore|history|taboo|curse|geography)/i;
             for (const ax of AXES) {
                 const axLimit = intentProfile.axisCap(ax);
                 const items = [];
@@ -14815,6 +14837,25 @@
                 for (const stItem of topTurns) {
                     const list = stItem.rec.packet?.axes?.[ax] || [];
                     for (const it of list) {
+                        if ((ax === 'E' || ax === 'W') && pruneStale && qIntent !== 'narrative' && qIntent !== 'verbatim') {
+                            const rk = String(it?.key || '').trim();
+                            const rt = String(it?.text || '').trim();
+                            const itemTurn = Number(stItem.rec.turnIdx || 0);
+                            const axAge = Math.max(0, maxRecTurn - itemTurn);
+                            const itemQueried = Boolean(stItem.sem >= 0.35 || hookQueryOverlap(`${rk} ${rt}`));
+                            const axKey = `${ax}:${normalizeIdToken(rk || rt)}`;
+                            const latestIdx = lifecycle.latestAxisPos?.get(axKey);
+                            const latestAxisTurn = Number.isInteger(latestIdx) ? Number(active[latestIdx]?.turnIdx || 0) : 0;
+                            if (latestAxisTurn > itemTurn && !itemQueried) continue;
+                            if (ax === 'E' && VOLATILE_E_RE.test(rk) && !DURABLE_E_RE.test(`${rk} ${rt}`)) {
+                                const eSalience = axAge <= 0 ? 1 : Math.pow(0.5, axAge / 6);
+                                if (axAge >= 8 && eSalience < 0.42 && !itemQueried) continue;
+                            }
+                            if (ax === 'W' && VOLATILE_W_RE.test(`${rk} ${rt}`) && !DURABLE_W_RE.test(`${rk} ${rt}`)) {
+                                const wSalience = axAge <= 0 ? 1 : Math.pow(0.5, axAge / 8);
+                                if (axAge >= 10 && wSalience < 0.42 && !itemQueried) continue;
+                            }
+                        }
                         if (ax === 'P') {
                             const { key: rk, text: rt } = repairSplitAxisPair(it?.key, it?.text);
                             const nk = normalizeIdToken(rk);
@@ -15055,9 +15096,10 @@
                 for (const t of topTurns) {
                     const r = t.rec;
                     if (lifecycle.getTurnHookResolution?.(r)?.allResolved) continue;
-                    if (!r.usage) r.usage = { usedCount: 0, lastUsedAt: 0 };
+                    if (!r.usage) r.usage = { usedCount: 0, lastUsedAt: 0, lastUsedTurn: 0 };
                     r.usage.usedCount = (Number(r.usage.usedCount) || 0) + 1;
                     r.usage.lastUsedAt = now;
+                    r.usage.lastUsedTurn = latestTurnNum;
                     markRecordDirty(store, r.id, false);
                 }
             }
@@ -20077,7 +20119,7 @@
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.6.0', requiresCore: '4.0.0',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.7.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']

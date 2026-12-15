@@ -5670,17 +5670,41 @@
       : `${barrier.label} 정황${irregNote} → 관계 밀착감 또는 조심스러운 의식 유지`;
   };
   const SECRET_ASPECT_RE = /^(?:비밀|은폐|가명|secret|hidden|disguise)$/i;
-  const SECRET_CUE_RE = /(?:비밀로|비밀을?\s*(?:지키|숨기|감추|유지)|숨기(?:고|며|려|는)|숨겼|감추(?:고|며|려)|감췄|몰래|비밀리에|정체를\s*숨|거짓말을?\s*(?:했|치|하)|속이(?:고|며|려)|속였|모르게\s*(?:하|했|움직|만나|전달)|들키지\s*않|in\s+secret|secretly|hiding\s+(?:the|a|her|his|their)\s+(?:truth|identity|secret)|conceal(?:ed|ing)?|behind\s+.{1,24}\s+back)/i;
+  const SECRET_CUE_RE = /(?:비밀로|비밀을?\s*(?:지키|숨기|감추|유지)|숨기(?:고|며|려|는)|숨겼|감추(?:고|며|려)|감췄|몰래(?!\s*(?:카메라|캠|촬영))|비밀리에|정체를\s*숨|거짓말을?\s*(?:했|치|하)|속이(?:고|며|려)|속였|모르게\s*(?:하|했|움직|만나|전달)|들키지\s*않|in\s+secret|secretly|hiding\s+(?:the|a|her|his|their)\s+(?:truth|identity|secret)|conceal(?:ed|ing)?|behind\s+.{1,24}\s+back)/i;
   const SECRET_NEG_RE = /(?:비밀이?\s*없|숨기지\s*않|감추지\s*않|거짓말이?\s*아니|no\s+secret|not\s+hiding)/i;
   const SECRET_REVEAL_RE = /(?:들켰|들키고|발각|폭로|고백했|털어놓았|털어놨|진실을\s*(?:알|밝혔|말했)|정체가\s*(?:드러|밝혀|탄로)|탄로|알게\s*됐|알아차렸|비밀이?\s*(?:드러|밝혀|새어|풀렸)|confess(?:ed)?|reveal(?:ed)?|found\s+out|discovered\s+the\s+(?:truth|secret)|exposed|unmasked)/i;
   const SECRET_PUBLIC_RE = /(?:모두에게|전원|세상에|공개적으로|everyone|publicly|all\s+of\s+them)/i;
   const SECRET_STOP_WORDS = new Set(['사실', '비밀', '숨김', '숨기', '몰래', 'secret', 'truth', 'hidden']);
+  // Hiding a bodily/emotional reaction (trembling, blush, legs, voice, "그걸") is momentary concealment, not a world secret.
+  const SECRET_BODY_RE = /(?:떨림|떨리는|떨던|다리|허벅지|무릎|얼굴|표정|목소리|숨소리|신음|눈물|홍조|붉어진|달아오른|반응|몸을?|몸의|가슴|손끝|손을|어깨|입술|흥분|부끄러움|수치심?|당혹|동요|긴장|감정|속마음|그걸|그것을?|그거|이걸|이것을?|blush|trembl\w*|shiver\w*|reaction|arousal|tears|expression|voice|(?:her|his|their)\s+(?:legs|face|body))[^.!?\n]{0,14}(?:감추|숨기|숨겼|감췄|가리|hide|hid|conceal)/i;
+  const isBodyConcealment = (txt) => SECRET_BODY_RE.test(String(txt || ''));
+  const secretKwOverlap = (aKw, bKw) => aKw.filter(w => bKw.some(x => x === w || (w.length >= 3 && x.includes(w)) || (x.length >= 3 && w.includes(x)))).length;
+  const isSimilarSecret = (a, b) => {
+    if (!a?.text || !b?.text) return false;
+    if (normalizeKey(a.text) === normalizeKey(b.text)) return true;
+    const aKw = secretKeywordsOf(a);
+    const bKw = secretKeywordsOf(b);
+    if (aKw.length < 2 || bKw.length < 2) return false;
+    const inter = secretKwOverlap(aKw, bKw);
+    const ratio = inter / Math.min(aKw.length, bKw.length);
+    return ratio >= 0.7 || (inter >= 3 && ratio >= 0.35);
+  };
+  // Newest-first list of unrevealed secrets with near-duplicates collapsed (keeps the newest of each cluster).
+  const activeSecretsOf = (secrets) => {
+    const out = [];
+    for (const s of ensureArray(secrets).slice().reverse()) {
+      if (!s || s.revealed || !s.text) continue;
+      if (out.some(o => isSimilarSecret(o, s))) continue;
+      out.push(s);
+    }
+    return out;
+  };
   const secretKeywordsOf = (sec) => {
     const raw = `${sec?.subject || ''} ${sec?.text || ''}`;
     const toks = raw.match(/[가-힣A-Za-z0-9]{2,}/g) || [];
     const out = [];
     for (const tk of toks) {
-      const stem = tk.replace(/(?:에게|한테|에서|으로|까지|부터|라는|이란|은|는|이|가|을|를|의|와|과|로|도|만)$/u, '').toLowerCase();
+      const stem = tk.replace(/(?:에게|한테|에서|으로|까지|부터|라는|이란|은|는|이|가|을|를|의|와|과|로|도|만|에)$/u, '').toLowerCase();
       if (stem.length >= 2 && !SECRET_STOP_WORDS.has(stem) && !out.includes(stem)) out.push(stem);
     }
     return out;
@@ -5713,13 +5737,19 @@
     if (Array.isArray(sec.hiddenFrom) && sec.hiddenFrom.length > 0) {
       return nameMatchesList(npc, sec.hiddenFrom);
     }
-    return true;
+    // No explicit target: user-authored secrets stay hidden from all non-keepers.
+    // Auto secrets need a keeper and must not be a momentary bodily concealment.
+    if (sec.source === 'user') return true;
+    return ensureArray(sec.knownBy).length > 0 && !isBodyConcealment(sec.text);
   };
   const analyzeKnowledgeBoundary = (turn, readerState, entities, persona = null, cfg = {}) => {
     const kn = readerState.gauges.knowledge || (readerState.gauges.knowledge = { events: [], byEntity: {}, secrets: [] });
     kn.events = ensureArray(kn.events);
     kn.byEntity = kn.byEntity && typeof kn.byEntity === 'object' ? kn.byEntity : {};
-    kn.secrets = ensureArray(kn.secrets).map(s => normalizeSecretEntry(s, s?.turnIdx || 0)).filter(s => s.text);
+    kn.secrets = ensureArray(kn.secrets).map(s => normalizeSecretEntry(s, s?.turnIdx || 0)).filter(s => s.text)
+      // Purge legacy auto entries that were only bodily concealment, and collapse near-duplicate auto entries.
+      .filter(s => !(s.source === 'auto' && !s.revealed && !s.hiddenFrom.length && isBodyConcealment(s.text)))
+      .filter((s, i, arr) => s.source === 'user' || s.revealed || !arr.slice(i + 1).some(o => !o.revealed && isSimilarSecret(s, o)));
     if (cfg.enableKnowledgeBoundary === false) return [];
     const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
     const turnId = textOf(turn?.id || '');
@@ -5756,7 +5786,7 @@
       const dot = !k.includes('->') ? k.indexOf('.') : -1;
       const subj = dot > 0 ? textOf(k.slice(0, dot)) : '';
       const aspect = dot > 0 ? textOf(k.slice(dot + 1)) : k;
-      if (SECRET_ASPECT_RE.test(aspect) || SECRET_CUE_RE.test(t)) {
+      if (SECRET_ASPECT_RE.test(aspect) || (SECRET_CUE_RE.test(t) && !isBodyConcealment(t))) {
         secretCands.push({ subject: subj, text: subj ? `${subj}: ${t}` : t });
       }
     }
@@ -5765,13 +5795,9 @@
         const k = textOf(item?.key || '');
         const t = textOf(item?.text || '');
         const full = t && k && t !== k ? `${k}: ${t}` : (t || k);
-        if (!full || SECRET_NEG_RE.test(full) || !SECRET_CUE_RE.test(full)) continue;
+        if (!full || SECRET_NEG_RE.test(full) || !SECRET_CUE_RE.test(full) || isBodyConcealment(full)) continue;
         secretCands.push({ subject: '', text: full });
       }
-    }
-    if (!secretCands.length) {
-      const hitSent = sentences.find(s => SECRET_CUE_RE.test(s) && !SECRET_NEG_RE.test(s));
-      if (hitSent) secretCands.push({ subject: '', text: hitSent });
     }
     const escRe = s => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const detectHiddenTargets = (srcText) => {
@@ -5788,17 +5814,15 @@
       }
       return uniqueTexts(hidden, 8);
     };
+    // Prose fallback only when the sentence names who the secret is kept from.
+    if (!secretCands.length) {
+      const hitSent = sentences.find(s => SECRET_CUE_RE.test(s) && !SECRET_NEG_RE.test(s) && !isBodyConcealment(s) && detectHiddenTargets(s).length > 0);
+      if (hitSent) secretCands.push({ subject: '', text: hitSent });
+    }
     for (const cand of secretCands.slice(0, 2)) {
       const candNorm = normalizeKey(cand.text);
       if (!candNorm) continue;
-      const candKw = secretKeywordsOf(cand);
-      const dup = kn.secrets.some((ex) => {
-        if (normalizeKey(ex.text) === candNorm) return true;
-        const exKw = secretKeywordsOf(ex);
-        if (candKw.length < 2 || exKw.length < 2) return false;
-        const inter = candKw.filter(w => exKw.includes(w)).length;
-        return (inter / Math.min(candKw.length, exKw.length)) >= 0.7;
-      });
+      const dup = kn.secrets.some(ex => isSimilarSecret(cand, ex));
       if (dup) continue;
       const hiddenFrom = detectHiddenTargets(cand.text);
       const hiddenKeySet = new Set(hiddenFrom.map(entityKey));
@@ -5881,7 +5905,7 @@
 
     const findings = [];
     const coveredTurnKeys = new Set();
-    const activeSecrets = kn.secrets.slice().reverse().filter(s => !s.revealed);
+    const activeSecrets = activeSecretsOf(kn.secrets);
     for (const npc of witnesses) {
       for (const sec of activeSecrets) {
         if (!isSecretHiddenFromNpc(sec, npc)) continue;
@@ -11039,7 +11063,7 @@
 
     // Hard boundaries: secret knowledge boundaries for on-stage NPCs
     if (cfg.enableKnowledgeBoundary !== false) {
-      const secrets = ensureArray(state?.reader?.gauges?.knowledge?.secrets).slice().reverse().filter(s => s && !s.revealed);
+      const secrets = activeSecretsOf(state?.reader?.gauges?.knowledge?.secrets);
       let secretDirCount = 0;
       for (const npc of focus) {
         if (secretDirCount >= 2) break;
@@ -12773,7 +12797,7 @@
       r.state = [...kept, ...activeStatusOf(rs, name).map(ef => statusFindingOf(name, ef, t))].slice(-10);
     } else if (kind === 'secret') {
       const kept = ensureArray(r.knowledge).filter(it => it?.kind !== 'secret');
-      const activeSecrets = ensureArray(rs.gauges?.knowledge?.secrets).slice().reverse().filter(s => s && !s.revealed);
+      const activeSecrets = activeSecretsOf(rs.gauges?.knowledge?.secrets);
       const focusNpcs = selectFocusEntities(state, {}, '', persona).filter(e => e && e.name && !isPersonaKey(e.key, persona));
       const castSet = new Set(ensureArray(state.meta?.lastCast).map(entityKey).filter(Boolean));
       const npcs = focusNpcs.length
@@ -16431,7 +16455,16 @@
 
       // 4. 🔒 연속성 · 지식 경계
       const knowledgeRows = readRows(mine(r.knowledge));
-      const trail = ensureArray(e.history).slice(-4).map(h => `<span class="ec-tag">T${h.turnIdx}${h.location ? ` · ${escHtml(compactText(h.location, 24))}` : ''}${h.mood ? ` · ${escHtml(compactText(h.mood, 24))}` : ''}</span>`).join('');
+      const trailGroups = [];
+      const moodSig = (m) => normalizeKey(String(m || '')).slice(0, 10);
+      for (const h of ensureArray(e.history)) {
+        const last = trailGroups[trailGroups.length - 1];
+        const sameLoc = last && normalizeKey(last.location || '') === normalizeKey(h.location || '');
+        const sameMood = last && (moodSig(last.mood) === moodSig(h.mood) || isSimilarSecret({ text: last.mood || '' }, { text: h.mood || '' }));
+        if (last && sameLoc && sameMood) { last.to = h.turnIdx; last.mood = h.mood || last.mood; }
+        else trailGroups.push({ from: h.turnIdx, to: h.turnIdx, location: h.location || '', mood: h.mood || '' });
+      }
+      const trail = trailGroups.slice(-4).map(g => `<span class="ec-tag" title="${escHtml(`${g.location || ''}${g.mood ? ` · ${g.mood}` : ''}`)}">T${g.from}${g.to !== g.from ? `~${g.to}` : ''}${g.location ? ` · ${escHtml(compactText(g.location, 24))}` : ''}${g.mood ? ` · ${escHtml(compactText(g.mood, 24))}` : ''}</span>`).join('');
       const routine = readerGaugeOf(st, 'routines', name);
       const arc = readerGaugeOf(st, 'arcs', name);
       const routineHtml = routine?.text ? `<div class="ec-read"><b>일과 습관${routine.timeSlot ? ` (${escHtml(routine.timeSlot)})` : ''}</b><span>${escHtml(routine.text)}</span></div>` : '';

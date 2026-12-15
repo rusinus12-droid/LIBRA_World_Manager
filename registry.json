@@ -42,7 +42,7 @@
       "id": "libra.world.core",
       "pluginName": "libra_world_core",
       "name": "World Core",
-      "version": "2.6.0",
+      "version": "2.7.0",
       "path": "extensions/libra_world_core.js",
       "icon": "🌍",
       "category": "world",

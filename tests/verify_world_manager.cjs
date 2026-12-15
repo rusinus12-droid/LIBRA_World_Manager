@@ -3565,7 +3565,8 @@ const test = async (name, fn) => {
         const c3 = conds(st);
         assert.deepStrictEqual(c3.map(r => [r.aspect, r.turnIdx]).sort(), [['sky', 2], ['sound', 2], ['temp', 3]], JSON.stringify(c3));
         assert.ok(c3.every(r => !r.subject.includes('—')), 'no cut line as a subject');
-        assert.deepStrictEqual(c3.find(r => r.aspect === 'sound').subject, '시계탑 기계실');
+        // The cut line is split at its own dash; "시계탑 기계실" then goes by its region's name (LOC "시계탑 > 기계실").
+        assert.deepStrictEqual(c3.find(r => r.aspect === 'sound').subject, '기계실');
         assert.deepStrictEqual(st.rules.filter(r => r.kind === 'rule').map(r => r.text), ['자정 이후에는 누구도 종을 울릴 수 없음']);
 
         // A RESOLVED key worded differently still closes the clock; a clock left alone goes quiet.
@@ -18828,6 +18829,226 @@ ${SDK_SOURCE}
 
         host.llmReply = null;
         void cStair;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('178. Selective Core long-term memory decay: recency-weighted usageBoost, intent-adaptive timeDecay, volatile E/W pruning & query/narrative rescue', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const db = L.DbMemoryEngine;
+
+        // 1) Recency-weighted usageBoost decay & lastUsedTurn update
+        const storeA = await db.loadChatStore(db.makeChatKey(null, null, 0, 0, 'chat-178-usage'), 'chat-178-usage');
+        const rStale = {
+            id: 'u178-stale', turnIdx: 2, origin: 'live', cleanU: '비밀 문서 확인', cleanA: '복도를 살폈다', rawU: 'u', rawA: 'a',
+            usage: { usedCount: 4, lastUsedAt: Date.now(), lastUsedTurn: 2 },
+            packet: { source: 'llm', s: '비밀 문서와 복도 확인', loc: '복도', cast: ['세령'], axes: { E: [], W: [], N: [{ key: '비밀 문서', text: '복도에서 문서를 봄' }], P: [] }, resolved: [] }
+        };
+        const rFresh = {
+            id: 'u178-fresh', turnIdx: 2, origin: 'live', cleanU: '비밀 문서 확인', cleanA: '복도를 살폈다', rawU: 'u', rawA: 'a',
+            usage: { usedCount: 4, lastUsedAt: Date.now(), lastUsedTurn: 29 },
+            packet: { source: 'llm', s: '비밀 문서와 복도 확인', loc: '복도', cast: ['세령'], axes: { E: [], W: [], N: [{ key: '비밀 문서', text: '복도에서 문서를 봄' }], P: [] }, resolved: [] }
+        };
+        const recsA = [rStale, rFresh];
+        for (let t = 3; t <= 30; t += 1) {
+            recsA.push({
+                id: `u178-f-${t}`, turnIdx: t, origin: 'live', cleanU: `일상 ${t}`, cleanA: `응답 ${t}`, rawU: `u${t}`, rawA: `a${t}`,
+                packet: { source: 'llm', s: `일상 대화 ${t}`, loc: '거실', cast: ['아라야'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+            });
+        }
+        recsA.forEach(r => storeA.recordsById.set(r.id, r));
+        storeA.manifest.activeChain = recsA.map(r => r.id);
+
+        const recUsageRO = await db.buildRecallContext(storeA, [], { queryText: '비밀 문서', focusText: '비밀 문서', excludeRecentTurns: 0, readOnly: true });
+        const sFresh = recUsageRO.stats.scoresById[rFresh.id]?.score || 0;
+        const sStale = recUsageRO.stats.scoresById[rStale.id]?.score || 0;
+        assert.ok(sFresh > sStale, `recently-used memory scores higher than stale-used memory (${sFresh} > ${sStale})`);
+
+        await db.buildRecallContext(storeA, [], { queryText: '비밀 문서', focusText: '비밀 문서', excludeRecentTurns: 0, readOnly: false });
+        assert.strictEqual(rFresh.usage.lastUsedTurn, 30, 'non-readOnly recall records latestTurnNum in usage.lastUsedTurn');
+
+        // 2) Intent-adaptive L0 timeDecay + favorite preservation
+        const storeB = await db.loadChatStore(db.makeChatKey(null, null, 0, 0, 'chat-178-decay'), 'chat-178-decay');
+        const bOld = {
+            id: 'b178-1', turnIdx: 1, origin: 'live', favorite: false, cleanU: '밖을 보니 안개', cleanA: '안개가 끼었다', rawU: 'u1', rawA: 'a1',
+            packet: { source: 'llm', s: '새벽 안개 관측', loc: '뜰', cast: ['아라야'], axes: { E: [], W: [], N: [{ key: '안개', text: '뜰에 옅은 안개가 낌' }], P: [] }, resolved: [] }
+        };
+        const recsB = [bOld];
+        for (let t = 2; t <= 38; t += 1) {
+            recsB.push({
+                id: `b178-${t}`, turnIdx: t, origin: 'live', cleanU: `대화 ${t}`, cleanA: `이야기 ${t}`, rawU: `u${t}`, rawA: `a${t}`,
+                packet: { source: 'llm', s: `거실 대화 ${t}`, loc: '거실', cast: ['아라야'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+            });
+        }
+        const bNew = {
+            id: 'b178-39', turnIdx: 39, origin: 'live', cleanU: '밖을 보니 안개', cleanA: '안개가 끼었다', rawU: 'u39', rawA: 'a39',
+            packet: { source: 'llm', s: '새벽 안개 관측', loc: '뜰', cast: ['아라야'], axes: { E: [], W: [], N: [{ key: '안개', text: '뜰에 옅은 안개가 낌' }], P: [] }, resolved: [] }
+        };
+        const bCur = {
+            id: 'b178-40', turnIdx: 40, origin: 'live', cleanU: '지금 시간은?', cleanA: '자정 무렵이다', rawU: 'u40', rawA: 'a40',
+            packet: { source: 'llm', s: '현재 시각 확인', loc: '거실', cast: ['아라야'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+        };
+        recsB.push(bNew, bCur);
+        recsB.forEach(r => storeB.recordsById.set(r.id, r));
+        storeB.manifest.activeChain = recsB.map(r => r.id);
+
+        const recState = await db.buildRecallContext(storeB, [], { queryText: '오늘 저녁', focusText: '안개', queryIntent: 'state', excludeRecentTurns: 0, readOnly: true });
+        const recNarr = await db.buildRecallContext(storeB, [], { queryText: '그때 안개', focusText: '안개', queryIntent: 'narrative', excludeRecentTurns: 0, readOnly: true });
+        const stateGap = (recState.stats.scoresById[bNew.id]?.score || 0) - (recState.stats.scoresById[bOld.id]?.score || 0);
+        const narrGap = (recNarr.stats.scoresById[bNew.id]?.score || 0) - (recNarr.stats.scoresById[bOld.id]?.score || 0);
+        assert.ok(stateGap > narrGap * 2, `state intent decays weak old turns much faster than narrative (${stateGap.toFixed(4)} vs ${narrGap.toFixed(4)})`);
+
+        bOld.favorite = true;
+        const recFavState = await db.buildRecallContext(storeB, [], { queryText: '오늘 저녁', focusText: '안개', queryIntent: 'state', excludeRecentTurns: 0, readOnly: true });
+        assert.ok(recFavState.results.some(r => r.id === bOld.id), 'favorite old memory still surfaces strongly in state mode');
+
+        // 3) Volatile E/W pruning + superseded E filtering vs durable E/W/N preservation & query/narrative rescue + KV-cache staticBlock invariance
+        const storeC = await db.loadChatStore(db.makeChatKey(null, null, 0, 0, 'chat-178-axis'), 'chat-178-axis');
+        const ep1 = {
+            id: 'ep178-1', seq: 1, startTurnIdx: 1, endTurnIdx: 5, timeRange: '2026-11-08 10:00 ~ 11:00',
+            packet: { source: 'llm', s: '저택 입성 에피소드', loc: '현관', cast: ['아라야', '세령'], axes: { E: [], W: [], N: [], P: [] } }
+        };
+        storeC.episodesById.set(ep1.id, ep1);
+        const c1 = {
+            id: 'c178-1', turnIdx: 1, origin: 'live', favorite: true, cleanU: '현관으로 들어섰다', cleanA: '세령과 마주쳤다', rawU: 'cu1', rawA: 'ca1',
+            packet: {
+                source: 'llm', s: '현관 첫 대면', loc: '현관', cast: ['아라야', '세령'],
+                axes: {
+                    E: [
+                        { key: '세령.표정', text: '잠깐 표정이 굳음' },
+                        { key: '세령.태도', text: '차갑게 거리를 둠' },
+                        { key: '세령.비밀', text: '숨겨둔 열쇠의 정체' }
+                    ],
+                    W: [
+                        { key: '방 조명', text: '전등이 어둡게 꺼짐' },
+                        { key: '저택 규칙', text: '자정 이후 복도 출입 금지' }
+                    ],
+                    N: [
+                        { key: '첫 대면 사건', text: '현관에서 처음 마주침' }
+                    ],
+                    P: []
+                },
+                resolved: []
+            }
+        };
+        const recsC = [c1];
+        for (let t = 2; t <= 13; t += 1) {
+            recsC.push({
+                id: `c178-${t}`, turnIdx: t, origin: 'live', cleanU: `일반 대화 ${t}`, cleanA: `일반 응답 ${t}`, rawU: `cu${t}`, rawA: `ca${t}`,
+                packet: { source: 'llm', s: `거실 대화 ${t}`, loc: '거실', cast: ['아라야'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+            });
+        }
+        recsC.push({
+            id: 'c178-14', turnIdx: 14, origin: 'live', cleanU: '세령에게 다가갔다', cleanA: '세령의 태도가 풀렸다', rawU: 'cu14', rawA: 'ca14',
+            packet: { source: 'llm', s: '세령 태도 변화', loc: '거실', cast: ['아라야', '세령'], axes: { E: [{ key: '세령.태도', text: '한결 누그러진 태도로 응답함' }], W: [], N: [], P: [] }, resolved: [] }
+        });
+        recsC.push({
+            id: 'c178-15', turnIdx: 15, origin: 'live', cleanU: '차 한 잔 마시자', cleanA: '고개를 끄덕였다', rawU: 'cu15', rawA: 'ca15',
+            packet: { source: 'llm', s: '거실 티타임', loc: '거실', cast: ['아라야', '세령'], axes: { E: [], W: [], N: [], P: [] }, resolved: [] }
+        });
+        recsC.forEach(r => storeC.recordsById.set(r.id, r));
+        storeC.manifest.activeChain = recsC.map(r => r.id);
+
+        const axisOf = (block = '') => (String(block || '').split('[AXIS SUMMARY]\n')[1] || '').split('\n\n')[0] || '';
+        const recCUnrelated = await db.buildRecallContext(storeC, [], { queryText: '오늘 차 맛 어때?', focusText: '오늘 차 맛 어때?', queryIntent: 'balanced', excludeRecentTurns: 0, readOnly: true });
+        const axUnrelated = axisOf(recCUnrelated.dynamicBlock);
+        assert.ok(!axUnrelated.includes('잠깐 표정이 굳음'), `old volatile E pruned from [AXIS SUMMARY]:\n${axUnrelated}`);
+        assert.ok(!axUnrelated.includes('차갑게 거리를 둠'), 'superseded E pruned when newer T14 update exists');
+        assert.ok(!axUnrelated.includes('전등이 어둡게 꺼짐'), 'old volatile W pruned from [AXIS SUMMARY]');
+        assert.ok(axUnrelated.includes('숨겨둔 열쇠의 정체'), 'durable E preserved');
+        assert.ok(axUnrelated.includes('자정 이후 복도 출입 금지'), 'durable W preserved');
+        assert.ok(axUnrelated.includes('현관에서 처음 마주침'), 'N axis event preserved');
+
+        const recCQueried = await db.buildRecallContext(storeC, [], { queryText: '그때 방 조명 어땠어? 세령 표정도', focusText: '방 조명 세령 표정', queryIntent: 'balanced', excludeRecentTurns: 0, readOnly: true });
+        const axQueried = axisOf(recCQueried.dynamicBlock);
+        assert.ok(axQueried.includes('잠깐 표정이 굳음') && axQueried.includes('전등이 어둡게 꺼짐'), `explicit query rescues volatile E/W items:\n${axQueried}`);
+
+        const recCNarr = await db.buildRecallContext(storeC, [], { queryText: '처음 만났을 때 이야기해줘', focusText: '처음 만났을 때', queryIntent: 'narrative', excludeRecentTurns: 0, readOnly: true });
+        const axNarr = axisOf(recCNarr.dynamicBlock);
+        assert.ok(axNarr.includes('잠깐 표정이 굳음') && axNarr.includes('전등이 어둡게 꺼짐'), `narrative intent preserves historical E/W context:\n${axNarr}`);
+        assert.strictEqual(recCUnrelated.staticBlock, recCQueried.staticBlock, 'KV-cache staticBlock stays identical across queries');
+        assert.strictEqual(recCUnrelated.staticBlock, recCNarr.staticBlock, 'KV-cache staticBlock stays identical across intents');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('179. World Core environment: one place under one name, a newer line takes the clauses it restates out of older lines, and one line told twice in a turn is one row', async () => {
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(WORLD);
+        await waitFor(() => linkedIds(host).includes('libra.world.core'), 4000, 'world core linked');
+        const api = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const S = 'chat-world-179';
+        const turn = (turnIdx, loc, W) => api.analyzeTurnNow({ scopeId: S, turn: { id: `w179-${turnIdx}`, turnIdx, packet: { loc, cast: ['나리', '루아'], axes: { W } } } });
+        const conds = st => st.rules.filter(r => r.kind === 'condition');
+        const at = (st, re) => conds(st).filter(r => re.test(r.subject));
+        const FIELD = '마을 가게 뒤편 배추밭';
+
+        // 다빈의 집: T39 tells the corridor door again, so T38 keeps only its own sound.
+        await turn(37, '다빈의 집', [{ key: '복도 쪽 닫힌 문', text: '예주의 외침이 벽에 부딪혀 울린 뒤 방이 조용해짐' }]);
+        await turn(38, '다빈의 집', [{ key: '다빈의 집 마루', text: '여름 벌레 소리만 남은 정적, 복도 쪽 문은 그대로 닫혀 있음' }]);
+        await turn(39, '다빈의 집', [{ key: '다빈의 집 현관문', text: '남자가 밖에서 닫아 잠갔고, 복도 문은 루아가 잠근 채 닫혀 있음' }]);
+        let st = plain(await api.getState(S));
+        const maru = conds(st).find(r => r.subject === '다빈의 집 마루');
+        assert.ok(maru, JSON.stringify(conds(st)));
+        assert.deepStrictEqual([maru.text, maru.aspect], ['여름 벌레 소리만 남은 정적', 'sound']);
+        assert.ok(conds(st).some(r => r.subject === '다빈의 집 현관문' && r.text.includes('루아가 잠근 채')), 'a sub-place with its own last word keeps its name');
+        assert.strictEqual(conds(st).filter(r => /복도\s*(?:쪽\s*)?문은/.test(r.text)).length, 1, 'the closed corridor door is one fact');
+
+        // The cabbage field, written under its full name and under its last word.
+        await turn(40, FIELD, [{ key: '배추밭', text: '밤이라 잎이 무덤처럼 줄지어 서 있고 잎 부딪는 소리만 사방에 울림' }]);
+        await turn(41, FIELD, [{ key: '배추밭', text: '밤 공기가 차갑고 젖은 흙·부러진 잎 냄새가 진함; 나리의 비명에도 아무 응답 없음' }]);
+        await turn(42, FIELD, [{ key: FIELD, text: '가게 문이 열린 채이고, 누군가 아스팔트를 밟는 소리가 흙길로 넘어옴' }]);
+        st = plain(await api.getState(S));
+        let field = at(st, /배추밭/);
+        assert.ok(field.every(r => r.subject === FIELD), `one name for one place: ${JSON.stringify(field)}`);
+        assert.deepStrictEqual(field.map(r => r.turnIdx).sort(), [41, 42], `the T40 sound line is told again by the T42 sound clause: ${JSON.stringify(field)}`);
+
+        // One line told twice in one turn under the two names is one row; its sound leaves the
+        // T42 line only the door, closed off as a note.
+        await turn(43, FIELD, [{ key: FIELD, text: '멀리서 개 짖는 소리가 끊김' }, { key: '배추밭', text: '멀리서 개 짖는 소리가 끊겼음' }]);
+        st = plain(await api.getState(S));
+        field = at(st, /배추밭/);
+        assert.strictEqual(field.filter(r => r.turnIdx === 43).length, 1, JSON.stringify(field));
+        assert.ok(field.some(r => r.turnIdx === 42 && r.text === '가게 문이 열린 채' && r.aspect === 'access'), JSON.stringify(field));
+        assert.ok(field.some(r => r.turnIdx === 41 && r.text.startsWith('밤 공기가 차갑고')), 'temperature and smell stay');
+
+        // A clause left without its tail ends as a note: "차갑고" → "차가움", "잠겼고" → "잠겼음".
+        await turn(45, '헛간', [{ key: '헛간', text: '바닥 판자가 차갑고, 지붕 위로 빗소리가 커짐' }]);
+        await turn(46, '헛간', [{ key: '헛간', text: '빗소리가 잦아들고 처마 끝에서 물방울만 떨어짐' }]);
+        await turn(47, '헛간', [{ key: '헛간', text: '헛간 문이 잠겼고, 등불이 흔들림' }]);
+        await turn(48, '헛간', [{ key: '헛간', text: '등불이 꺼져 어둠만 남음' }]);
+        st = plain(await api.getState(S));
+        const barn = at(st, /^헛간$/).map(r => `${r.turnIdx}|${r.text}`).sort();
+        assert.deepStrictEqual(barn, ['45|바닥 판자가 차가움', '46|빗소리가 잦아들고 처마 끝에서 물방울만 떨어짐', '47|헛간 문이 잠겼음', '48|등불이 꺼져 어둠만 남음'], JSON.stringify(barn));
+
+        const res = await kernelOf(host).openUiApp('libra.world.core', { scopeId: S, tab: 'rules' });
+        assert.strictEqual(res.ok, true, JSON.stringify(res));
+        const html = host.plugins.get('libra_world_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay').innerHTML;
+        assert.ok(!html.includes('wc-subj">배추밭<'), 'no second name chip for the field');
+
+        // State saved by an older version: the field under two names, the door fact twice.
+        const key = [...host.storageMap.keys()].find(k => k.includes('libra.world.core') && k.includes(S) && /:state$/.test(k));
+        const raw = host.storageMap.get(key);
+        const obj = typeof raw === 'string' ? JSON.parse(raw) : plain(raw);
+        const oldCond = (subject, text, turnIdx) => ({ key: `${subject}|${text}`, subject, text, kind: 'condition', turnIdx, firstSeen: turnIdx, hits: 1 });
+        obj.rules = [
+            ...obj.rules.filter(r => r.kind === 'rule'),
+            oldCond('다빈의 집 마루', '여름 벌레 소리만 남은 정적, 복도 쪽 문은 그대로 닫혀 있음', 38),
+            oldCond('다빈의 집 현관문', '남자가 밖에서 닫아 잠갔고, 복도 문은 루아가 잠근 채 닫혀 있음', 39),
+            oldCond('배추밭', '밤이라 잎이 무덤처럼 줄지어 서 있고 잎 부딪는 소리만 사방에 울림', 40),
+            oldCond('배추밭', '밤 공기가 차갑고 젖은 흙·부러진 잎 냄새가 진함; 나리의 비명에도 아무 응답 없음', 41),
+            oldCond(FIELD, '가게 문이 열린 채이고, 누군가 아스팔트를 밟는 소리가 흙길로 넘어옴', 42)
+        ];
+        host.storageMap.set(key, typeof raw === 'string' ? JSON.stringify(obj) : obj);
+        await kernelOf(host).broadcastLifecycle('chat-branched', { scopeId: S });
+        st = plain(await api.getState(S));
+        assert.deepStrictEqual(conds(st).map(r => `${r.turnIdx}|${r.subject}|${r.text}`).sort(), [
+            '38|다빈의 집 마루|여름 벌레 소리만 남은 정적',
+            '39|다빈의 집 현관문|남자가 밖에서 닫아 잠갔고, 복도 문은 루아가 잠근 채 닫혀 있음',
+            `41|${FIELD}|밤 공기가 차갑고 젖은 흙·부러진 잎 냄새가 진함; 나리의 비명에도 아무 응답 없음`,
+            `42|${FIELD}|가게 문이 열린 채이고, 누군가 아스팔트를 밟는 소리가 흙길로 넘어옴`
+        ]);
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
