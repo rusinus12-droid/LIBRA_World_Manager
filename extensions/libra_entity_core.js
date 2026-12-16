@@ -11542,8 +11542,12 @@
       }))
       .filter(x => x.text && x.turnIdx > 0)
       .sort((a, b) => b.turnIdx - a.turnIdx);
-    const liveAttrOf = (re) => {
-      const matches = liveAttrs.filter(x => re.test(x.key));
+    const isStaleActionBlob = (s = '') => {
+      const t = String(s || '').trim();
+      return Boolean(t && (/["“”]/.test(t) || (t.includes(';') && t.length > 36)));
+    };
+    const liveAttrOf = (re, { rejectActionBlob = false } = {}) => {
+      const matches = liveAttrs.filter(x => re.test(x.key) && (!rejectActionBlob || !isStaleActionBlob(x.text)));
       if (!matches.length) return null;
       if (!lastTurnIdx) return matches[0];
       const recent = matches.find(x => x.turnIdx >= lastTurnIdx - LIVE_ATTR_RECENT_TURNS);
@@ -11581,10 +11585,11 @@
       }
     }
     const moodStale = moodTurn > 0 && lastTurnIdx > 0 && (lastTurnIdx - moodTurn) > LIVE_MOOD_STALE_TURNS;
+    const moodIsStaleBeat = Boolean(cleanMood && moodTurn > 0 && lastTurnIdx > 0 && moodTurn < lastTurnIdx && isStaleActionBlob(cleanMood));
     const stateBits = [
       gender ? `gender=${GENDER_LABEL_KO[gender]}` : '',
       e.location ? `location=${e.location}` : '',
-      cleanMood ? `mood=${cleanMood}${moodStale ? ` (T${moodTurn} 기준)` : ''}` : '',
+      (cleanMood && !moodIsStaleBeat) ? `mood=${cleanMood}${moodStale ? ` (T${moodTurn} 기준)` : ''}` : '',
       showHealth ? `condition=${e.health}` : ''
     ].filter(Boolean);
     const goals = pruneSupersededGoals(uniqueTexts([...rawStateGoals, ...rawProfileGoals], 6)).slice(0, 3);
@@ -11600,6 +11605,20 @@
       const restraintActive = BODY_RESTRAINT_TERMS_RE.test(body) && ensureArray(bgBody?.symptoms).includes(BODY_RESTRAINT_SYMPTOM);
       if (!restraintActive && lastTurnIdx > 0 && bodyTurn > 0 && (lastTurnIdx - bodyTurn) > LIVE_BODY_SIGNAL_MAX_AGE_TURNS) body = '';
       else if (BODY_RESTRAINT_TERMS_RE.test(body) && !ensureArray(bgBody?.symptoms).includes(BODY_RESTRAINT_SYMPTOM)) body = '';
+      else if (!restraintActive && lastTurnIdx > 0 && bodyTurn > 0 && bodyTurn < lastTurnIdx) {
+        const bodyLocRow = ensureArray(e.history).find(h => Number(h?.turnIdx || 0) === bodyTurn);
+        const bodyLoc = normalizeKey(stripJoinedFactBlob(bodyLocRow?.location || ''));
+        const curLoc = normalizeKey(stripJoinedFactBlob(e.location || ''));
+        const movedSinceBody = Boolean(bodyLoc && curLoc && bodyLoc !== curLoc);
+        if (movedSinceBody || isStaleActionBlob(body)) body = '';
+      }
+      // If a multi-clause action/dialogue log leaked into e.body (even on the latest turn),
+      // keep only pure somatic clauses without dialogue quotes so entrance/document beats never replay.
+      if (body && !restraintActive && isStaleActionBlob(body)) {
+        const somaticClauses = body.split(/\s*;\s*/).map(c => c.trim())
+          .filter(c => c && !/["“”]/.test(c) && hasBodySignal(c) && !/(?:서류|돌아와|문을\s*(?:열|닫)|잠금쇠|건넨|내려놓|복도|직원)/.test(c));
+        body = somaticClauses.slice(0, 2).join('; ');
+      }
     }
     const slRow = readerGaugeOf(state, 'sleep', e.name);
     const ig = projectIntimacyForTurn(readerGaugeOf(state, 'intimacy', e.name), isOnStage ? userText : '', gender);
@@ -11792,7 +11811,16 @@
     // Only state changes are worth a trail: collapse consecutive identical entries and do not
     // repeat an unchanged mood on every turn (location moved, reaction stayed the same).
     const recent = ensureArray(e.history)
-      .map(h => ({ t: h.turnIdx, location: stripJoinedFactBlob(h.location || ''), mood: stripJoinedFactBlob(h.mood || '') }))
+      .map(h => {
+        const ht = Number(h?.turnIdx || 0);
+        const isPast = ht > 0 && lastTurnIdx > 0 && ht < lastTurnIdx;
+        let loc = stripJoinedFactBlob(h.location || '');
+        // Past turns in Recent States only need the venue name, not transient doorway/pose clauses (", 문틈으로 몸이 보임").
+        if (isPast && loc.includes(',')) loc = loc.split(',')[0].trim();
+        const rawMood = stripJoinedFactBlob(h.mood || '');
+        const cleanHistMood = (isPast && isStaleActionBlob(rawMood)) ? '' : rawMood;
+        return { t: h.turnIdx, location: loc, mood: cleanHistMood };
+      })
       .reduce((acc, h) => {
         const prev = acc[acc.length - 1];
         const mood = prev && prev.mood === h.mood ? '' : h.mood;
@@ -11806,9 +11834,11 @@
     const autoVoice = !textOf(p.voice || '') && Number(e?.voice?.count || 0) >= 2 ? voiceSummaryOf(e) : '';
     const personaPinned = Boolean(edits?.pins?.[e.key]?.fields?.persona || edits?.pins?.[e.key]?.persona);
     const psychePinned = Boolean(edits?.pins?.[e.key]?.fields?.psyche || edits?.pins?.[e.key]?.psyche);
-    const livePsycheAttr = profileLag > 0 ? liveAttrOf(/(?:태도|감정|기분|심리|현재|반응|행동|attitude|mood|emotion|reaction)/i) : null;
-    const livePersonaAttr = profileLag > 0 ? liveAttrOf(/(?:태도|행동|자세|말투|표정|persona|stance|demeanor|attitude)/i) : null;
-    const liveAgendaAttr = profileLag > 0 ? liveAttrOf(/(?:목표|의도|결심|행동|agenda|goal|intent)/i) : null;
+    // Never pull completed turn action logs (행동) into Psyche/Persona/Own Agenda —
+    // doing so tells the model to repeat the previous turn's already-finished action as this turn's agenda.
+    const livePsycheAttr = profileLag > 0 ? liveAttrOf(/(?:감정|기분|심리|내면|emotion|mood|psyche|feeling)/i, { rejectActionBlob: true }) : null;
+    const livePersonaAttr = profileLag > 0 ? liveAttrOf(/(?:태도|자세|말투|표정|persona|stance|demeanor|attitude)/i, { rejectActionBlob: true }) : null;
+    const liveAgendaAttr = profileLag > 0 ? liveAttrOf(/(?:목표|의도|결심|계획|agenda|goal|intent|plan)/i, { rejectActionBlob: true }) : null;
     // A lagging profile is a snapshot, not a reason to blank the lines: prefer the newest live
     // attribute, otherwise fall back to the profile value stamped with the turn it was written.
     const profileStamp = profileTurn > 0 && profileLag > 0 ? ` (T${profileTurn} 스냅샷)` : '';

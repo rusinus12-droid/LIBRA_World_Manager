@@ -19754,6 +19754,192 @@ ${SDK_SOURCE}
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('186. turnLag>=1 live continuity hygiene: suppress stale doorway location, action-log attitude, pre-lag world/P axes & misleading arc header', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const eng = L.DbMemoryEngine;
+        const scope = 'test-186-turnlag-hygiene';
+        const store = await eng.loadChatStore(scope, scope);
+        store.recordsById = new Map();
+        store.manifest.activeChain = [];
+
+        const addRec = (id, turnIdx, packet, cleanU = '계속', cleanA = '응답') => {
+            store.recordsById.set(id, { id, turnIdx, origin: 'live', cleanU, cleanA, packet });
+            store.manifest.activeChain.push(id);
+        };
+        addRec('t41', 41, {
+            source: 'llm',
+            s: '직원이 문 앞에 서류를 두고 감',
+            loc: '구관 2층 Wee클래스 상담실',
+            time: '2025-03-03 17:10',
+            cast: ['푸딩', '박유나', '강소희'],
+            axes: {
+                E: [
+                    { key: '강소희.태도', text: '푸딩 위에 올라탄 자세로 굳어 있다가 "지금 상담 중이라서요. 서류는 문 앞에 두고 가 주세요"라고 말함' },
+                    { key: '강소희.차림', text: '셔츠 단추가 잘못 끼워진 그대로' },
+                    { key: '박유나.태도', text: '소희를 걱정함' }
+                ],
+                W: [{ key: '구관 2층 Wee클래스 상담실.condition', text: '문 앞에 직원이 둔 서류가 놓여 있고, 확인 후 서명해 교무실로 보내야 함' }],
+                N: [],
+                P: [{ key: '서류 전달', text: '문 앞에 놓인 서류를 확인·서명해 교무실로 보내야 하는 일이 남아 있음.' }]
+            },
+            resolved: []
+        });
+        addRec('t42', 42, {
+            source: 'llm',
+            s: '강소희가 문 밖으로 나가 바닥의 서류를 집어 듦',
+            loc: '구관 2층 Wee클래스 상담실',
+            time: '2025-03-03 17:14',
+            cast: ['푸딩', '박유나', '강소희'],
+            axes: {
+                E: [
+                    { key: '강소희.위치', text: '상담실 문 밖 복도, 문틈으로 몸이 보임' },
+                    { key: '강소희.태도', text: '문 밖 직원에게 "지금, 확인하고 있어요. 서명해서, 보내 드릴게요"라고 답함; 문을 열고 나감; 바닥의 서류 뭉치를 집어 듦' },
+                    { key: '푸딩.태도', text: '유나에게 "소희가 돌아오기 전에, 하나만 더"라며 상자에서 다른 도구를 꺼냄' },
+                    { key: '박유나.태도', text: '소희를 안쓰러워함' }
+                ],
+                W: [{ key: '구관 2층 복도.condition', text: '직원이 복도 끝 벤치 쪽에서 기다리며 서류 확인을 기다리는 상태' }],
+                N: [],
+                P: [{ key: '서류 서명', text: '강소희가 서류를 서명해 직원에게 건네고 돌아오기 전까지의 시간이 남아 있음.' }]
+            },
+            resolved: []
+        });
+        // T43 already happened in visible chat (Sohee finished signing and came back inside),
+        // but L0 packet extraction has not completed yet -> turnLag = 1.
+        addRec('t43', 43, null, '서류 다 됐어?', '"서류, 받았어요. 확인하고 서명해서, 직원한테 줬어요." 소희가 서류 뭉치를 협탁 위에 내려놓았다.');
+        store.manifest.lastSceneHead = {
+            id: 't42', turnIdx: 42,
+            s: '강소희가 문 밖으로 나가 바닥의 서류를 집어 듦',
+            loc: '구관 2층 Wee클래스 상담실',
+            time: '2025-03-03 17:14',
+            cast: ['푸딩', '박유나', '강소희']
+        };
+        eng.reduceContinuityState(store, { force: true, scopeId: scope });
+
+        const recall = await eng.buildRecallContext(store, [{ role: 'user', content: '마셔.' }], { excludeRecentTurns: 0 });
+        const dyn = String(recall.dynamicBlock || '');
+        const cont = (dyn.split('[CURRENT CONTINUITY STATE')[1] || '').split('\n[ACTIVE SCENE]')[0];
+        const arcs = (dyn.split('[CHARACTER ARCS')[1] || '').split('\n\n[')[0];
+        const axis = (dyn.split('[AXIS SUMMARY]')[1] || '').split('\n\n[')[0];
+
+        assert.ok(cont.includes('asOfTurn=T42 | latestTurn=T43 | turnLag=1'), `turnLag=1 reported:\n${cont}`);
+        assert.ok(!cont.includes('상담실 문 밖 복도'), `lagging micro/off-scene location suppressed:\n${cont}`);
+        assert.ok(!cont.includes('문 밖 직원에게') && !cont.includes('문을 열고 나감') && !cont.includes('소희가 돌아오기 전에'), `lagging action-log attitudes suppressed:\n${cont}`);
+        assert.ok(!cont.includes('서류는 문 앞에 두고 가 주세요'), `lagging action-log history suppressed:\n${cont}`);
+        assert.ok(!cont.includes('문 앞에 직원이 둔 서류가') && !cont.includes('직원이 복도 끝 벤치 쪽에서 기다리며'), `lagging transient world conditions suppressed:\n${cont}`);
+        assert.ok(cont.includes('차림=셔츠 단추가 잘못 끼워진 그대로'), `durable outfit preserved on lag:\n${cont}`);
+        assert.ok(cont.includes('location=구관 2층 Wee클래스 상담실'), `macro scene location preserved on lag:\n${cont}`);
+        assert.ok(!arcs.includes('only the last value is current'), `arc header must not claim lagging T42 is current:\n${arcs}`);
+        assert.ok(!arcs.includes('문 밖 직원에게'), `action-log attitude arc suppressed on lag:\n${arcs}`);
+        assert.ok(!axis.includes('상담실 문 밖 복도') && !axis.includes('문 밖 직원에게'), `unverified pre-lag E doorway/action suppressed in AXIS SUMMARY:\n${axis}`);
+        assert.ok(!axis.includes('직원이 복도 끝 벤치 쪽에서 기다리며'), `unverified pre-lag W suppressed in AXIS SUMMARY:\n${axis}`);
+        assert.ok(!axis.includes('강소희가 서류를 서명해 직원에게 건네고') && !axis.includes('문 앞에 놓인 서류를 확인·서명해'), `unverified pre-lag P suppressed in AXIS SUMMARY:\n${axis}`);
+
+        // Part 2: Once T43 packet IS extracted (turnLag=0) with 강소희.행동 / 푸딩.행동 (different key from T42 태도),
+        // stale T42 action-log 태도, (과거) action-log 태도, stale T34 dialogue 감정, and off-scene waiting [World] must NOT survive!
+        store.recordsById.set('t43', {
+            id: 't43', turnIdx: 43, origin: 'live',
+            cleanU: '서류 다 됐어?',
+            cleanA: '"서류, 받았어요. 확인하고 서명해서, 직원한테 줬어요." 소희가 서류 뭉치를 협탁 위에 내려놓았다.',
+            packet: {
+                source: 'llm',
+                s: '강소희가 서류를 서명해 직원에게 건네고 상담실로 돌아와 문을 잠금',
+                loc: '구관 2층 Wee클래스 상담실',
+                time: '2025-03-03 17:18',
+                cast: ['푸딩', '박유나', '강소희'],
+                axes: {
+                    E: [
+                        { key: '강소희.행동', text: '서류 뭉치를 받아 확인·서명해 직원에게 건넨 뒤 상담실로 돌아와 문을 닫고 잠금쇠를 걸고 서류 뭉치를 협탁 위에 내려놓음; "서류, 받았어요. 확인하고 서명해서, 직원한테 줬어요."라고 보고함' },
+                        { key: '푸딩.행동', text: '박유나의 턱을 잡아 입을 벌리고 병의 액체를 흘려 넣어 삼키게 함; 강소희에게 "이제, 네 차례야"라고 말함' },
+                        { key: '박유나.인식', text: "'도움을 받는다'는 개념이 익숙하지 않았으나 스스로 깨달음" }
+                    ],
+                    W: [],
+                    N: [],
+                    P: []
+                },
+                resolved: ['서류 전달', '서류 서명'],
+                resolvedHooks: [{ keys: ['서류 전달'], text: '문 앞에 놓인 서류를 확인·서명해 교무실로 보내야 하는 일이 남아 있음.' }]
+            }
+        });
+        store.manifest.lastSceneHead = {
+            id: 't43', turnIdx: 43,
+            s: '강소희가 서류를 서명해 직원에게 건네고 상담실로 돌아와 문을 잠금',
+            loc: '구관 2층 Wee클래스 상담실',
+            time: '2025-03-03 17:18',
+            cast: ['푸딩', '박유나', '강소희']
+        };
+        eng.reduceContinuityState(store, { force: true, scopeId: scope });
+        const recallLag0 = await eng.buildRecallContext(store, [{ role: 'user', content: '마셔.' }], { excludeRecentTurns: 0 });
+        const dyn0 = String(recallLag0.dynamicBlock || '');
+        const cont0 = (dyn0.split('[CURRENT CONTINUITY STATE')[1] || '').split('\n[ACTIVE SCENE]')[0];
+
+        assert.ok(cont0.includes('asOfTurn=T43 | latestTurn=T43 | turnLag=0'), `turnLag=0 reported:\n${cont0}`);
+        assert.ok(cont0.includes('서류 뭉치를 받아 확인·서명해 직원에게 건넨 뒤 상담실로 돌아와'), `current T43 행동 kept:\n${cont0}`);
+        assert.ok(cont0.includes('location=구관 2층 Wee클래스 상담실'), `current T43 location kept:\n${cont0}`);
+        assert.ok(cont0.includes("'도움을 받는다'는 개념"), `durable single-quoted cognitive 인식 kept:\n${cont0}`);
+        assert.ok(!cont0.includes('문 밖 직원에게 "지금, 확인하고 있어요'), `stale T42 action-log 태도 must not coexist with T43 행동:\n${cont0}`);
+        assert.ok(!cont0.includes('소희가 돌아오기 전에, 하나만 더'), `stale T42 푸딩 action-log 태도 must not coexist with T43 행동:\n${cont0}`);
+        assert.ok(!cont0.includes('서류는 문 앞에 두고 가 주세요'), `stale (과거) action-log 태도 suppressed at turnLag=0:\n${cont0}`);
+        assert.ok(!cont0.includes('직원이 복도 끝 벤치 쪽에서 기다리며'), `off-scene waiting world condition pruned at turnLag=0:\n${cont0}`);
+
+        const arcs0 = (dyn0.split('[CHARACTER ARCS')[1] || '').split('\n\n[')[0];
+        const axis0 = (dyn0.split('[AXIS SUMMARY]')[1] || '').split('\n\n[')[0];
+        assert.ok(!arcs0.includes('문 밖 직원에게'), `stale T42 action-log arc suppressed at turnLag=0:\n${arcs0}`);
+        assert.ok(!axis0.includes('직원이 복도 끝 벤치 쪽에서 기다리며'), `off-scene waiting W pruned from AXIS SUMMARY at turnLag=0:\n${axis0}`);
+        assert.ok(!axis0.includes('문 앞에 직원이 둔 서류가 놓여 있고'), `resolved T41 W pruned from AXIS SUMMARY at turnLag=0:\n${axis0}`);
+
+        // Part 3: Entity Core Live suppresses stale T42 Active Body Signal AND never copies completed T43 행동 into Own Agenda / Psyche / Persona / Body
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked for 186');
+        const ecApi186 = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const ecScope186 = 'ec-186-stale-body';
+        await ecApi186.analyzeTurnNow({
+            scopeId: ecScope186,
+            turn: {
+                id: 'ec186-42', turnIdx: 42,
+                cleanU: '서류 받아 와.',
+                cleanA: '강소희는 무릎이 흔들리고 손가락이 떨려 팬츠를 입는 데 실패하다 문을 열고 복도로 나갔다.',
+                packet: {
+                    s: '강소희가 복도로 나감', loc: '상담실 문 밖 복도', cast: ['강소희'],
+                    axes: {
+                        E: [
+                            { key: '강소희.위치', text: '상담실 문 밖 복도' },
+                            { key: '강소희.태도', text: '문 밖 직원에게 "지금, 확인하고 있어요. 서명해서, 보내 드릴게요"라고 답함; 무릎이 흔들리고 손가락이 떨려 팬츠를 입는 데 여러 번 실패함' }
+                        ]
+                    }
+                }
+            }
+        });
+        await ecApi186.analyzeTurnNow({
+            scopeId: ecScope186,
+            turn: {
+                id: 'ec186-43', turnIdx: 43,
+                cleanU: '들어와.',
+                cleanA: '강소희가 상담실로 돌아와 문을 잠갔다.',
+                packet: {
+                    s: '강소희가 상담실로 돌아옴', loc: '구관 2층 Wee클래스 상담실', cast: ['강소희'],
+                    axes: {
+                        E: [
+                            { key: '강소희.위치', text: '구관 2층 Wee클래스 상담실' },
+                            { key: '강소희.행동', text: '서류 뭉치를 들고 돌아와 문을 닫고 잠금쇠를 걸고 협탁 위에 내려놓음; 문에 등을 대고 숨을 몰아쉼; "선생님. 이건."이라고 말하다 끊김' },
+                            { key: '강소희.감정', text: '얼굴이 굳음' }
+                        ]
+                    }
+                }
+            }
+        });
+        const ecContrib186 = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: ecScope186,
+            turn: 43,
+            userText: '마셔.',
+            continuityState: { turnLag: 0 }
+        }));
+        const ecLive186 = ecContrib186.find(x => x.label === 'entityCoreLive')?.text || '';
+        assert.ok(!ecLive186.includes('문 밖 직원에게'), `stale T42 hallway/dialogue suppressed at T43:\n${ecLive186}`);
+        assert.ok(!ecLive186.includes('서류 뭉치를 들고 돌아와'), `completed T43 행동 must NEVER be copied into Own Agenda / Psyche / Persona / Body:\n${ecLive186}`);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

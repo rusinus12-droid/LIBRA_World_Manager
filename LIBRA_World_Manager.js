@@ -13697,7 +13697,22 @@
         const EPHEMERAL_SPEECH_FIELD_RE = /^(?:발화|대사|말|언급|발언|speech|utterance|dialogue|quote|line|remark)$/i;
         const STALE_STATE_FIELD_RE = /^(?:state|status|상태|계획)$/i;
         const TRANSIENT_WORLD_FIELD_RE = /^(?:condition|상황|분위기|atmosphere|activity|ambient)$/i;
-        const EPHEMERAL_WORLD_VAL_RE = /식사\s*중|재생되고|시청|드라마|끓고|먹고|켜져|대화\s*중|웃고/i;
+        const EPHEMERAL_WORLD_VAL_RE = /식사\s*중|재생되고|시청|드라마|끓고|먹고|켜져|대화\s*중|웃고|기다리|대기\s*중|노크|발소리|\bwaiting\b|\bknocking\b/i;
+        // Micro-positions/doorways and turn-by-turn action/dialogue logs stored under
+        // location/attitude/mood are ephemeral turn beats, not durable traits. Keeping an
+        // older turn's beat log alongside a newer turn's action (e.g. T42 태도 vs T43 행동)
+        // makes the model replay an already-completed transition.
+        const LAG_TRANSIENT_LOCATION_RE = /(?:문\s*밖|문\s*앞|문틈|문지방|복도|현관|창가|베란다|발코니|화장실\s*밖|방\s*밖|밖으로|나감|나간|나와|들어가|들어옴|돌아오|기다리|보임|서\s*있|앉아|누워|엎드|기대|outside|doorway|hallway|corridor|threshold|standing|sitting)/i;
+        const LAG_ACTION_BEAT_VERB_RE = /(?:답함|말함|물음|되물음|지시함|명령함|외침|속삭임|나감|들어감|들어옴|열고|닫고|집어\s*듦|집어\s*들|꺼냄|내려놓|움직임|건넴|돌아감|돌아봄|돌아옴|일어남|일어서|앉음|누움|걸어감|다가감|뛰어감|떠남|사라짐|잡음|악묾|내려옴|걸침|넣고|실패함|들렸다|붙들었다|열었|닫았|나갔|들어왔|말했|답했|멈춤|벗음|보임|\b(?:said|replied|asked|opened|closed|walked|stepped|left|entered|grabbed|pulled)\b)/i;
+        const DURABLE_COGNITIVE_FIELD_RE = /^(?:인식|관점|생각|신념|목표|비밀|약속|관계|성격|특성|belief|goal|secret|trait|personality|perception)$/i;
+        const isLagEphemeralActionValue = (val = '') => {
+            const s = String(val || '').trim();
+            if (!s) return false;
+            if (/["“”]/.test(s)) return true;
+            if (s.includes(';') && s.length > 36) return true;
+            if (LAG_ACTION_BEAT_VERB_RE.test(s)) return true;
+            return false;
+        };
         const KO_SURNAME_1CHAR_RE = /^[김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구라민진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용]$/;
         // Single source of truth: the same parser that resolves "YYYY-MM-DD 밤" for elapsed
         // labels also drives scene-clock comparison and deadline checks.
@@ -14018,6 +14033,7 @@
                     .filter(c => !UNNAMED_EXTRA_RE.test(String(c?.name || ''))),
                 focus
             );
+            const normActiveLocForLag = normalizeIdToken(activeLoc || '');
             for (const c of stateCharacters) {
                 let locTurn = 0;
                 for (const lk of Object.keys(c.state || {})) {
@@ -14033,7 +14049,25 @@
                     const bucket = CHAR_FIELD_SYNONYM_BUCKET(k);
                     const isIdentity = bucket === '__identity__';
                     if (!isIdentity) {
-                        if (lag >= 1 && evSource !== 'user_correction' && (bucket === '__action__' || bucket === '__body__' || EPHEMERAL_SPEECH_FIELD_RE.test(k))) {
+                        if (lag >= 1 && evSource !== 'user_correction') {
+                            if (bucket === '__action__' || bucket === '__body__' || bucket === '__state__' || EPHEMERAL_SPEECH_FIELD_RE.test(k)) {
+                                continue;
+                            }
+                            if (bucket === '__location__') {
+                                const valStr = String(v || '');
+                                const valNorm = normalizeIdToken(valStr);
+                                if ((normActiveLocForLag && valNorm && valNorm !== normActiveLocForLag) || LAG_TRANSIENT_LOCATION_RE.test(valStr)) {
+                                    continue;
+                                }
+                            }
+                            if (bucket !== '__outfit__' && bucket !== '__inventory__' && !DURABLE_COGNITIVE_FIELD_RE.test(k) && isLagEphemeralActionValue(v)) {
+                                continue;
+                            }
+                        }
+                        // Even at turnLag=0, a turn-by-turn action/dialogue log stored under a
+                        // non-action key (e.g. T42 태도 when T43 updated 행동) is past action
+                        // history once refTurn has moved on, not current standing state.
+                        if (evTurn > 0 && evTurn < refTurn && evSource !== 'user_correction' && bucket !== '__outfit__' && bucket !== '__inventory__' && !DURABLE_COGNITIVE_FIELD_RE.test(k) && isLagEphemeralActionValue(v)) {
                             continue;
                         }
                         if (locTurn > 0 && evTurn > 0 && evTurn < locTurn && evSource !== 'user_correction' && (bucket === '__body__' || bucket === '__action__')) {
@@ -14079,9 +14113,11 @@
                 // attitude, identity) is what the model can use, so only that fills these slots.
                 const histLines = Object.entries(c.fieldHistory || {})
                     .filter(([, h]) => h && h.status === 'last_known')
-                    .filter(([hk]) => {
+                    .filter(([hk, h]) => {
                         const hb = CHAR_FIELD_SYNONYM_BUCKET(hk);
-                        return !(hb === '__location__' || hb === '__action__' || hb === '__body__' || EPHEMERAL_SPEECH_FIELD_RE.test(hk));
+                        if (hb === '__location__' || hb === '__action__' || hb === '__body__' || EPHEMERAL_SPEECH_FIELD_RE.test(hk)) return false;
+                        if (hb !== '__outfit__' && hb !== '__inventory__' && !DURABLE_COGNITIVE_FIELD_RE.test(hk) && isLagEphemeralActionValue(h?.value)) return false;
+                        return true;
                     })
                     .sort((a, b) => Number(b[1].supersededAtTurn || 0) - Number(a[1].supersededAtTurn || 0))
                     .slice(0, 2)
@@ -14094,15 +14130,22 @@
                 lines.push(`- ${rel.subjectName} -> ${rel.targetName} (${rel.dimension}): ${rel.state?.value || ''}`);
             }
             const normActiveLoc = normalizeIdToken(activeLoc || '');
+            const stripKoParticle = (tok = '') => {
+                const stripped = String(tok || '').replace(/(?:에서|에게|으로|까지|부터|은|는|이|가|을|를|에|로|와|과|의|도|만)$/, '');
+                return stripped.length >= 2 ? stripped : tok;
+            };
+            const tokenizeWorldOverlap = (text = '') => [...new Set(
+                (String(text || '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []).map(stripKoParticle)
+            )];
             const resolvedHookTokens = (Array.isArray(focus?.resolvedHooks) ? focus.resolvedHooks : []).map((h) => {
                 const text = `${String(h?.key || '')} ${String(h?.text || '')}`.trim();
-                const toks = [...new Set((text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []))];
+                const toks = tokenizeWorldOverlap(text);
                 return { toks, closedTurn: Number(h?.closedTurn || 0) };
-            }).filter(x => x.toks.length >= 3);
-            const isSupersededWorldCondition = (valStr = '', evTurn = 0) => {
+            }).filter(x => x.toks.length >= 2);
+            const isSupersededWorldCondition = (valStr = '', evTurn = 0, offScene = false) => {
                 if (!resolvedHookTokens.length || !valStr) return false;
-                const valToks = [...new Set((String(valStr).toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []))];
-                if (valToks.length < 3) return false;
+                const valToks = tokenizeWorldOverlap(valStr);
+                if (valToks.length < 2) return false;
                 const valSet = new Set(valToks);
                 for (const rh of resolvedHookTokens) {
                     if (rh.closedTurn > 0 && evTurn > rh.closedTurn) continue;
@@ -14112,6 +14155,7 @@
                     }
                     const minLen = Math.min(valToks.length, rh.toks.length);
                     if (hit >= 3 && (hit / minLen) >= 0.5) return true;
+                    if (offScene && hit >= 2) return true;
                 }
                 return false;
             };
@@ -14124,13 +14168,16 @@
                     const evSource = String(ev?.source || '');
                     if (evTurn > 0 && evSource !== 'user_correction') {
                         const age = refTurn - evTurn;
-                        if (isOffSceneLoc && age > 2 && TRANSIENT_WORLD_FIELD_RE.test(k)) {
+                        if (lag >= 1 && TRANSIENT_WORLD_FIELD_RE.test(k) && (evTurn >= asOf - Math.max(2, lag) || isOffSceneLoc)) {
+                            continue;
+                        }
+                        if (isOffSceneLoc && age >= 1 && TRANSIENT_WORLD_FIELD_RE.test(k) && (age > 2 || EPHEMERAL_WORLD_VAL_RE.test(String(v || '')))) {
                             continue;
                         }
                         if (age > 8 && TRANSIENT_WORLD_FIELD_RE.test(k) && (EPHEMERAL_WORLD_VAL_RE.test(String(v || '')) || age > 12)) {
                             continue;
                         }
-                        if (TRANSIENT_WORLD_FIELD_RE.test(k) && isSupersededWorldCondition(String(v || ''), evTurn)) {
+                        if (TRANSIENT_WORLD_FIELD_RE.test(k) && isSupersededWorldCondition(String(v || ''), evTurn, isOffSceneLoc)) {
                             continue;
                         }
                     }
@@ -14365,6 +14412,8 @@
                 }
                 const lastPoint = p.points[p.points.length - 1];
                 if (!cur || !stateSemanticEqual(cur.value.toLowerCase(), lastPoint.value.toLowerCase())) continue;
+                const latestTurnOpt = Number(opts?.latestTurn || 0);
+                if (isLagEphemeralActionValue(lastPoint.value) && (Number(opts?.turnLag || 0) >= 1 || (latestTurnOpt > 0 && lastPoint.turn < latestTurnOpt))) continue;
                 const pts = p.points.length > 5 ? [p.points[0], null, ...p.points.slice(-3)] : p.points;
                 const body = pts.map(pt => (pt ? `${clipReconValue(pt.value, 24)}(T${pt.turn})` : '…')).join(' → ');
                 lines.push({ text: `- ${p.label}: ${body}`, lastTurn: lastPoint.turn });
@@ -15233,6 +15282,8 @@
             if (activeCast.length) {
                 pushDynamicSection('[ACTIVE CAST]', [`${activeCast.join(', ')}\n[CHARACTER ISOLATION] Keep memories, speech habits, and history strictly bound to each named character above; do not transfer them to new or unnamed NPCs.`], { keepAll: true });
             }
+            const stateAsOfTurn = Number(projectedState?.reviewedThroughTurn || 0);
+            const stateTurnLag = Math.max(0, latestTurnNum - stateAsOfTurn);
             // Change history of the people in the scene (or named in the input), ending at the current
             // value: material for natural callbacks and contrast, never a value to revert to.
             if (factIndex.size) {
@@ -15240,11 +15291,14 @@
                 const namedInInput = focusNorm
                     ? [...factIndex.byName.entries()].filter(([k]) => k.length >= 2 && focusNorm.includes(k)).map(([, e]) => e.name)
                     : [];
-                const arcLines = buildCharacterArcLines(active, factIndex, [...activeCast, ...namedInInput], { maxLines: 4 });
+                const arcLines = buildCharacterArcLines(active, factIndex, [...activeCast, ...namedInInput], { maxLines: 4, turnLag: stateTurnLag, latestTurn: latestTurnNum });
                 if (arcLines.length) {
                     reconStats.arcs = arcLines.length;
                     // The rule rides on the header, so it leaves with the last arc line under budget pressure.
-                    pushDynamicSection('[CHARACTER ARCS | past → current: only the last value is current; earlier ones are history to recall or contrast, never to revert to]',
+                    const arcHeader = stateTurnLag >= 1
+                        ? `[CHARACTER ARCS | past → T${stateAsOfTurn} (lagging ${stateTurnLag}t behind T${latestTurnNum}): trust latest visible turn for current state; earlier ones are history]`
+                        : '[CHARACTER ARCS | past → current: only the last value is current; earlier ones are history to recall or contrast, never to revert to]';
+                    pushDynamicSection(arcHeader,
                         // the oldest-changed arc goes first on budget pressure
                         arcLines.map((text, i) => ({ text, drop: arcLines.length - i })));
                 }
@@ -15344,6 +15398,23 @@
                         // (stItem.sem) or shared character names must not resurrect it; only an explicit
                         // recall request in the query does.
                         if (pruneStale && ax !== 'P' && maxRecTurn - Number(stItem.rec.turnIdx || 0) >= AXIS_STALE_AGE && !explicitPastRecall) continue;
+                        if (stateTurnLag >= 1 && (ax === 'E' || ax === 'W')) {
+                            const lagItemTurn = Number(stItem.rec.turnIdx || 0);
+                            if (lagItemTurn > 0 && lagItemTurn >= stateAsOfTurn - Math.max(1, stateTurnLag)) {
+                                const lagRk = String(it?.key || '').trim();
+                                const lagRt = String(it?.text || '').trim();
+                                if (ax === 'W' && !DURABLE_W_RE.test(`${lagRk} ${lagRt}`)) continue;
+                                if (ax === 'E') {
+                                    const dot = lagRk.indexOf('.');
+                                    const lagField = dot > 0 ? lagRk.slice(dot + 1).trim() : lagRk;
+                                    const lagBucket = CHAR_FIELD_SYNONYM_BUCKET(lagField);
+                                    const normActLoc = normalizeIdToken(store?.manifest?.lastSceneHead?.loc || '');
+                                    if (lagBucket === '__action__' || lagBucket === '__body__' || lagBucket === '__state__' || EPHEMERAL_SPEECH_FIELD_RE.test(lagField)) continue;
+                                    if (lagBucket === '__location__' && ((normActLoc && normalizeIdToken(lagRt) && normalizeIdToken(lagRt) !== normActLoc) || LAG_TRANSIENT_LOCATION_RE.test(lagRt))) continue;
+                                    if (lagBucket !== '__identity__' && lagBucket !== '__outfit__' && lagBucket !== '__inventory__' && isLagEphemeralActionValue(lagRt)) continue;
+                                }
+                            }
+                        }
                         if ((ax === 'E' || ax === 'W') && pruneStale && qIntent !== 'narrative' && qIntent !== 'verbatim') {
                             const rk = String(it?.key || '').trim();
                             const rt = String(it?.text || '').trim();
@@ -15358,9 +15429,38 @@
                                 const eSalience = axAge <= 0 ? 1 : Math.pow(0.5, axAge / 6);
                                 if (axAge >= 8 && eSalience < 0.42 && !itemQueried) continue;
                             }
-                            if (ax === 'W' && VOLATILE_W_RE.test(`${rk} ${rt}`) && !DURABLE_W_RE.test(`${rk} ${rt}`)) {
-                                const wSalience = axAge <= 0 ? 1 : Math.pow(0.5, axAge / 8);
-                                if (axAge >= 10 && wSalience < 0.42 && !itemQueried) continue;
+                            if (ax === 'W' && !DURABLE_W_RE.test(`${rk} ${rt}`)) {
+                                const normActLocW = normalizeIdToken(store?.manifest?.lastSceneHead?.loc || '');
+                                const isOffSceneW = Boolean(normActLocW && normalizeIdToken(rk) && normalizeIdToken(rk) !== normActLocW);
+                                if (isOffSceneW && axAge >= 1 && EPHEMERAL_WORLD_VAL_RE.test(rt)) continue;
+                                // Prune [W] items whose condition was already closed by a later resolved hook
+                                // (e.g. T41 "문 앞에 직원이 둔 서류가 놓여 있고..." closed at T43).
+                                const closedHookList = Array.isArray(lifecycle?.recentResolvedHooks) ? lifecycle.recentResolvedHooks : [];
+                                if (closedHookList.length && rt) {
+                                    const stripP = (tok = '') => {
+                                        const s = String(tok || '').replace(/(?:에서|에게|으로|까지|부터|은|는|이|가|을|를|에|로|와|과|의|도|만)$/, '');
+                                        return s.length >= 2 ? s : tok;
+                                    };
+                                    const tokOf = (txt = '') => [...new Set((String(txt || '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []).map(stripP))];
+                                    const wToks = tokOf(rt);
+                                    if (wToks.length >= 3) {
+                                        const wSet = new Set(wToks);
+                                        const wResolved = closedHookList.some((ch) => {
+                                            const ct = Number(ch?.closedTurn || 0);
+                                            if (ct > 0 && itemTurn > ct) return false;
+                                            const cToks = tokOf(`${ch?.key || ''} ${ch?.text || ''}`);
+                                            if (cToks.length < 2) return false;
+                                            let hit = 0;
+                                            for (const t of cToks) if (wSet.has(t)) hit += 1;
+                                            return (hit >= 3 && (hit / Math.min(wToks.length, cToks.length)) >= 0.5) || (isOffSceneW && hit >= 2);
+                                        });
+                                        if (wResolved) continue;
+                                    }
+                                }
+                                if (VOLATILE_W_RE.test(`${rk} ${rt}`)) {
+                                    const wSalience = axAge <= 0 ? 1 : Math.pow(0.5, axAge / 8);
+                                    if (axAge >= 10 && wSalience < 0.42 && !itemQueried) continue;
+                                }
                             }
                         }
                         // A recalled E value the continuity state has since replaced: a stale transient
@@ -15379,7 +15479,9 @@
                                     continue;
                                 }
                                 seenSupersededFields.add(fieldKey);
-                                reconSuffix = formatSupersededSuffix(rc);
+                                reconSuffix = (isLagEphemeralActionValue(rc.curValue) && (stateTurnLag >= 1 || (latestTurnNum > 0 && Number(rc.curTurn || 0) < latestTurnNum)))
+                                    ? ` (과거값 · T${rc.curTurn} 이전)`
+                                    : formatSupersededSuffix(rc);
                                 reconStats.annotated += 1;
                             }
                         }
@@ -15388,6 +15490,7 @@
                             const nk = normalizeIdToken(rk);
                             const nt = normalizeIdToken(rt);
                             const itemTurn = Number(stItem.rec.turnIdx || 0);
+                            if (stateTurnLag >= 1 && itemTurn > 0 && itemTurn >= stateAsOfTurn - Math.max(1, stateTurnLag)) continue;
                             if (activeSceneTime && isPastDeadlineText(`${rk || ''} ${rt || ''}`, activeSceneTime, { includeScheduledTimes: true })) continue;
                             if (lifecycle.resolvedSet && isHookResolved(nk, nt, lifecycle.resolvedSet)) continue;
                             if (lifecycle.isClosedHook?.(stItem.rec.id, rk, rt, itemTurn)) continue;
