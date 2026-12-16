@@ -10360,6 +10360,40 @@
             return lat ? { display: lat.display, st: lat.st, lastSt: lat.st, weekday: resolveWeekday(lat.st, cal, wdA), calendar: cal, wdAnchor: wdA, anchorDate: anc, updatedAt: Date.now() } : null;
         };
 
+        // Part-of-day words carry an approximate clock. Resolving them matters for the
+        // "how long ago" label: a late-night event a few hours before an early-morning
+        // clock is not "yesterday" just because the calendar date rolled over.
+        // [pattern, defaultHour, defaultMinute, clockMode] — clockMode adjusts an explicit
+        // hour written after the word ("밤 10시" -> 22:00, "오전 9시" -> 09:00).
+        const STORY_PART_OF_DAY = Object.freeze([
+            [/(?:\uC790\uC815|\bmidnight\b)/i, 0, 0, 'night'],
+            [/(?:\uC2EC\uC57C|\blate\s*night\b)/i, 1, 0, 'night'],
+            [/(?:\uC0C8\uBCBD|\bdawn\b)/i, 3, 0, ''],
+            [/(?:\uC544\uCE68|\bmorning\b)/i, 7, 0, ''],
+            [/(?:\uC624\uC804|\bam\b)/i, 9, 0, 'am'],
+            [/(?:\uC810\uC2EC|\uC815\uC624|\bnoon\b)/i, 12, 0, ''],
+            [/(?:\uC624\uD6C4|\bpm\b)/i, 14, 0, 'pm'],
+            [/(?:\uC800\uB141|\bevening\b|\bdusk\b|\bsunset\b)/i, 18, 0, 'pm'],
+            [/(?:\uBC24|\bnight\b)/i, 21, 0, 'night']
+        ]);
+        // An explicit clock written after the date or the part-of-day word ("밤 10:30", "오전 9시 30분").
+        const storyTailClock = (tail = '') => {
+            const m = String(tail || '').match(/(?:^|[\s,.])?(\d{1,2})\s*(?::\s*(\d{2})|\uC2DC(?!\uAC04)(?:\s*(\d{1,2})\s*\uBD84)?)/);
+            if (!m) return null;
+            const hour = Number(m[1]);
+            const minute = Number(m[2] ?? m[3] ?? 0);
+            if (!Number.isFinite(hour) || !Number.isFinite(minute) || hour > 23 || minute > 59) return null;
+            return { hour, minute };
+        };
+        const applyStoryClockMode = (hour, minute, mode = '') => {
+            let h = Number(hour);
+            const mi = Number(minute);
+            if (!Number.isFinite(h) || !Number.isFinite(mi) || h > 23 || mi > 59) return null;
+            if (mode === 'am') { if (h === 12) h = 0; }
+            else if (mode === 'pm') { if (h >= 1 && h <= 11) h += 12; }
+            else if (mode === 'night') { if (h === 12) h = 0; else if (h >= 6 && h <= 11) h += 12; }
+            return { hour: h, minute: mi };
+        };
         const parseStoryDate = (text) => {
             const s = String(text || '');
             const re = /(\d{4})[-./년]\s*(\d{1,2})[-./월]\s*(\d{1,2})일?(?:[\sT]+(\d{1,2}):(\d{2}))?/g;
@@ -10367,10 +10401,56 @@
             let m;
             while ((m = re.exec(s))) last = m;
             if (!last) return null;
-            const hasTime = last[4] !== undefined;
-            const ms = Date.UTC(+last[1], +last[2] - 1, +last[3], hasTime ? +last[4] : 0, hasTime ? +last[5] : 0);
+            const hasMainTime = last[4] !== undefined;
+            const tail = s.slice(last.index + last[0].length, last.index + last[0].length + 24);
+            const part = hasMainTime ? null : (STORY_PART_OF_DAY.find(([re]) => re.test(tail)) || null);
+            const tailClock = hasMainTime ? null : storyTailClock(tail);
+            let hour = 0;
+            let minute = 0;
+            let hasTime = false;
+            let approx = false;
+            if (hasMainTime) {
+                hour = +last[4];
+                minute = +last[5];
+                hasTime = true;
+            } else if (part) {
+                const resolved = tailClock
+                    ? applyStoryClockMode(tailClock.hour, tailClock.minute, part[3])
+                    : applyStoryClockMode(part[1], part[2], '');
+                if (resolved) {
+                    hour = resolved.hour;
+                    minute = resolved.minute;
+                    hasTime = true;
+                    approx = !tailClock;
+                }
+            } else if (tailClock) {
+                hour = tailClock.hour;
+                minute = tailClock.minute;
+                hasTime = true;
+            }
+            const ms = Date.UTC(+last[1], +last[2] - 1, +last[3], hour, minute);
             if (!Number.isFinite(ms)) return null;
-            return { ms, hasTime, day: Math.floor(Date.UTC(+last[1], +last[2] - 1, +last[3]) / 86400000) };
+            return { ms, hasTime, approx, day: Math.floor(Date.UTC(+last[1], +last[2] - 1, +last[3]) / 86400000) };
+        };
+        // Prefer the newer story timestamp. An explicit clock beats a coarse part-of-day label
+        // on the same date ("밤" 21:00 packet clock vs 23:40 continuity clock), while a later
+        // calendar day always wins so a cross-midnight part-of-day still reads as hours ago.
+        const pickNewerStoryTime = (a = '', b = '') => {
+            const ta = String(a || '').trim();
+            const tb = String(b || '').trim();
+            if (!ta) return tb;
+            if (!tb) return ta;
+            const pa = parseStoryDate(ta);
+            const pb = parseStoryDate(tb);
+            if (!pa) return pb ? tb : ta;
+            if (!pb) return ta;
+            if (pa.day === pb.day) {
+                if (!pa.hasTime && pb.hasTime) return tb;
+                if (pa.hasTime && !pb.hasTime) return ta;
+                if (pa.approx !== pb.approx) return pa.approx ? tb : ta;
+                return pb.ms > pa.ms ? tb : ta;
+            }
+            return pb.ms > pa.ms ? tb : ta;
         };
         // Calendar-aware "how long ago" label between two in-story timestamps ('' when either has no full date).
         const describeElapsed = (pastText, nowText) => {
@@ -10381,10 +10461,13 @@
             if (days < 0) return '';
             if (p.hasTime && n.hasTime) {
                 const min = Math.round((n.ms - p.ms) / 60000);
-                if (min < 0) return '';
-                if (min < 2) return '\uBC29\uAE08';
-                if (min < 60) return min + '\uBD84 \uC804';
-                if (min < 360) return Math.floor(min / 60) + '\uC2DC\uAC04 \uC804';
+                if (min >= 0) {
+                    if (min < 2) return '\uBC29\uAE08';
+                    if (min < 60) return min + '\uBD84 \uC804';
+                    if (min < 360) return Math.floor(min / 60) + '\uC2DC\uAC04 \uC804';
+                } else if (p.approx && days === 0) {
+                    return '\uC624\uB298';
+                }
             }
             if (days === 0) return '\uC624\uB298';
             if (days === 1) return '\uC5B4\uC81C';
@@ -12885,6 +12968,8 @@
         const TRUST_TIERS = Object.freeze({ locked: 'locked', observed: 'observed', inferred: 'inferred', past: 'past' });
         const TRUST_GONE_RE = /(?:사망|죽었|죽음|죽임|죽은|숨졌|전사했|전사함|전사한|전사자|처형|살해|소멸|실종|행방불명|떠났|떠남|이탈|탈퇴|추방|\b(?:dead|died|dies|killed|deceased|missing|gone|left)\b)/i;
         const TRUST_GONE_CANCEL_RE = /(?:회복|살아|생존|귀환|돌아|부활|되살|alive|returned|revived|recovered)/i;
+        // Idioms that merely contain a gone stem ("숨을 죽임", "떠날 준비") are not an absence.
+        const TRUST_GONE_NEG_RE = /(?:숨을?\s*죽|죽은\s*듯|죽을\s*(?:힘|만|맛|때|각)|죽기\s*살기|죽어도|떠날\s*(?:준비|채비|생각|마음)|떠나려|이탈\s*(?:시도|하려|직전|준비)|추방\s*(?:당할|될|명령|위협)|사망\s*(?:소문|오해|신고)|살해\s*(?:협박|위협)|자살\s*(?:소동|시도))/;
         // Hedged-wording detection: writes whose value reads as a guess are tier=inferred.
         const TRUST_INFERRED_RE = /(?:~인\s*듯|인\s*듯|아마도|아마\s|추정|미확인|looks?\s+like|probably|presumably|seemingly|might\s+be|maybe)/i;
         // Past-tense marker detection: historical claims are tier=past.
@@ -12904,7 +12989,7 @@
             const tier = String(ev.tier || '').trim();
             return TRUST_TIERS[tier] ? tier : 'observed';
         };
-        const isGoneStateValue = (v) => TRUST_GONE_RE.test(String(v ?? '')) && !TRUST_GONE_CANCEL_RE.test(String(v ?? ''));
+        const isGoneStateValue = (v) => TRUST_GONE_RE.test(String(v ?? '')) && !TRUST_GONE_CANCEL_RE.test(String(v ?? '')) && !TRUST_GONE_NEG_RE.test(String(v ?? ''));
         // Prompt label for a field value: only non-default tiers get tagged.
         const trustTagForField = (ev) => {
             if (!ev) return '';
@@ -12927,6 +13012,18 @@
             const b = Number(newEv?.turnIdx ?? 0);
             if (b > a) return 'change';
             return 'contradiction';
+        };
+        const CHAR_FIELD_SYNONYM_BUCKET = (rawKey = '') => {
+            const low = String(rawKey || '').trim().toLowerCase();
+            if (/^(?:정체|신분|본모습|본명|가명|소속|직업|종족|역할|호칭|정체성|identity|affiliation|occupation|species|role|alias|true[_\s-]?name)$/i.test(low)) return '__identity__';
+            if (/^(?:차림|복장|의상|옷|외형|옷차림|착용|outfit|clothing|attire|clothes|wearing|appearance)$/i.test(low)) return '__outfit__';
+            if (/^(?:소지|소지품|지참|휴대|장비|무기|물건|아이템|inventory|items|possessions|carrying|held|gear|equipment)$/i.test(low)) return '__inventory__';
+            if (/^(?:행동|action|activity|doing|현재행동)$/.test(low)) return '__action__';
+            if (/^(?:기분|감정|emotion|mood|feeling|심리)$/.test(low)) return '__mood__';
+            if (/^(?:위치|장소|location|place|whereabouts)$/.test(low)) return '__location__';
+            if (/^(?:body|신체|몸|몸상태|체위|자세|posture|pose)$/.test(low)) return '__body__';
+            if (/^(?:state|status|상태|상황|situation)$/.test(low)) return '__state__';
+            return low;
         };
         const setEntityStateFieldWithProvenance = (row, fieldName, rawVal, evidence, options = {}) => {
             const field = normalizeStateText(fieldName).slice(0, 64);
@@ -12962,21 +13059,43 @@
             const isUserEdit = evidence.tier === 'locked';
             const prevRow = options?.prevRow;
             const existingVal = Object.prototype.hasOwnProperty.call(row.state, field) ? row.state[field] : undefined;
-            if (existingVal !== undefined && stateSemanticEqual(existingVal, nextVal)) {
+            const incomingBucket = CHAR_FIELD_SYNONYM_BUCKET(field);
+            const incomingTurn = Number(evidence?.turnIdx || 0);
+            const curFieldTurn = Number(row.fieldEvidence?.[field]?.turnIdx || 0);
+            const bucketSiblings = [];
+            if (incomingBucket && incomingBucket !== low) {
+                for (const sibKey of Object.keys(row.state)) {
+                    if (sibKey === field) continue;
+                    if (CHAR_FIELD_SYNONYM_BUCKET(sibKey) !== incomingBucket) continue;
+                    bucketSiblings.push({
+                        key: sibKey,
+                        val: row.state[sibKey],
+                        ev: row.fieldEvidence?.[sibKey],
+                        turn: Number(row.fieldEvidence?.[sibKey]?.turnIdx || 0),
+                        locked: Boolean(row.fieldLocks[sibKey])
+                    });
+                }
+            }
+            const hasCompetingBucketSibling = bucketSiblings.some(
+                s => s.turn >= curFieldTurn && !stateSemanticEqual(s.val, nextVal)
+            );
+            if (existingVal !== undefined && stateSemanticEqual(existingVal, nextVal) && !hasCompetingBucketSibling) {
                 return false; // No-op suppression: preserve original evidence & changedThroughTurn
             }
             // Locked fields (user-anchored) are never silently overwritten by automated claims.
-            if (row.fieldLocks[field] && !isUserEdit) {
-                const curEv = row.fieldEvidence?.[field];
-                row.fieldEvidence[field] = {
+            const lockedSibling = !isUserEdit ? bucketSiblings.find(s => s.locked) : null;
+            if ((row.fieldLocks[field] || lockedSibling) && !isUserEdit) {
+                const lockKey = row.fieldLocks[field] ? field : lockedSibling.key;
+                const curEv = row.fieldEvidence?.[lockKey];
+                row.fieldEvidence[lockKey] = {
                     ...(curEv || {}),
                     disputed: true,
-                    hold: { turnIdx: Number(evidence?.turnIdx || 0), turnId: String(evidence?.turnId || ''), value: nextVal },
+                    hold: { turnIdx: incomingTurn, turnId: String(evidence?.turnId || ''), value: nextVal },
                     lastHoldAt: Date.now()
                 };
                 return false;
             }
-            if (prevRow?.state && Object.prototype.hasOwnProperty.call(prevRow.state, field) && stateSemanticEqual(prevRow.state[field], nextVal) && prevRow.fieldEvidence?.[field]) {
+            if (!hasCompetingBucketSibling && prevRow?.state && Object.prototype.hasOwnProperty.call(prevRow.state, field) && stateSemanticEqual(prevRow.state[field], nextVal) && prevRow.fieldEvidence?.[field]) {
                 row.state[field] = nextVal;
                 row.fieldEvidence[field] = safeClone(prevRow.fieldEvidence[field]);
                 return false;
@@ -13010,6 +13129,28 @@
                     supersededAtTurn: Number(evidence?.turnIdx || prevEv?.turnIdx || 0),
                     supersededAtMs: Date.now()
                 };
+            }
+            // Supersede stale synonym-bucket siblings (e.g. T42 '위치'=복도 replaced by T43 'location'=상담실)
+            // so an older alias key can never outlive a newer turn's canonical update.
+            if (bucketSiblings.length && evidence.tier !== 'past') {
+                for (const sib of bucketSiblings) {
+                    if (sib.locked) continue;
+                    if (incomingTurn > 0 && sib.turn > incomingTurn) continue;
+                    if (!stateSemanticEqual(sib.val, nextVal)) {
+                        row.fieldHistory = row.fieldHistory && typeof row.fieldHistory === 'object' ? row.fieldHistory : {};
+                        row.fieldHistory[sib.key] = {
+                            value: sib.val,
+                            status: 'last_known',
+                            verdict: classifyTrustChange(sib.ev, evidence),
+                            oldTier: sib.ev ? tierOf(sib.ev) : null,
+                            supersededBy: String(evidence?.turnId || ''),
+                            supersededAtTurn: Number(evidence?.turnIdx || sib.turn || 0),
+                            supersededAtMs: Date.now()
+                        };
+                    }
+                    delete row.state[sib.key];
+                    delete row.fieldEvidence[sib.key];
+                }
             }
             if (isUserEdit) row.fieldLocks[field] = true;
             row.state[field] = nextVal;
@@ -13558,18 +13699,21 @@
         const TRANSIENT_WORLD_FIELD_RE = /^(?:condition|상황|분위기|atmosphere|activity|ambient)$/i;
         const EPHEMERAL_WORLD_VAL_RE = /식사\s*중|재생되고|시청|드라마|끓고|먹고|켜져|대화\s*중|웃고/i;
         const KO_SURNAME_1CHAR_RE = /^[김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구라민진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국어은편용]$/;
+        // Single source of truth: the same parser that resolves "YYYY-MM-DD 밤" for elapsed
+        // labels also drives scene-clock comparison and deadline checks.
         const parseSceneClock = (raw = '') => {
-            const m = String(raw || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[\sT]+(\d{1,2}):(\d{2}))?/);
+            const parsed = parseStoryDate(raw);
+            if (!parsed) return null;
+            const m = String(raw || '').trim().match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
             if (!m) return null;
             const year = Number(m[1]);
             const month = Number(m[2]);
             const day = Number(m[3]);
-            const hasTime = m[4] != null;
-            const hour = hasTime ? Number(m[4]) : 0;
-            const minute = hasTime ? Number(m[5]) : 0;
             if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null;
-            const epochMin = Math.floor(Date.UTC(year, month - 1, day, hour, minute) / 60000);
-            return { year, month, day, hour, minute, hasTime, minuteOfDay: hour * 60 + minute, epochMin };
+            const hour = Math.floor(parsed.ms / 3600000) % 24;
+            const minute = Math.floor(parsed.ms / 60000) % 60;
+            const epochMin = Math.floor(parsed.ms / 60000);
+            return { year, month, day, hour, minute, hasTime: parsed.hasTime, approx: Boolean(parsed.approx), minuteOfDay: hour * 60 + minute, epochMin };
         };
         const pickNewerSceneTime = (baseTime = '', hudTime = '') => {
             const baseStr = String(baseTime || '').trim();
@@ -13578,8 +13722,10 @@
             const hudClk = parseSceneClock(hudStr);
             if (!hudClk || !hudClk.hasTime) return baseStr;
             const baseClk = parseSceneClock(baseStr);
-            if (!baseClk || !baseClk.hasTime || hudClk.epochMin > baseClk.epochMin) return hudStr;
-            return baseStr;
+            if (!baseClk || !baseClk.hasTime) return hudStr;
+            const sameDay = baseClk.year === hudClk.year && baseClk.month === hudClk.month && baseClk.day === hudClk.day;
+            if (sameDay && baseClk.approx !== hudClk.approx) return baseClk.approx ? hudStr : baseStr;
+            return hudClk.epochMin > baseClk.epochMin ? hudStr : baseStr;
         };
         const resolvePeriodClock = (periodWord = '', rawHour = null, rawMin = null) => {
             const p = String(periodWord || '').trim();
@@ -13587,11 +13733,13 @@
                 let h = Number(rawHour);
                 const min = rawMin != null && rawMin !== '' ? Number(rawMin) : 0;
                 if (!Number.isFinite(h) || !Number.isFinite(min)) return null;
-                if (/^(?:오후|저녁|밤)$/.test(p) && h >= 1 && h <= 11) h += 12;
-                if (p === '새벽' && h === 12) h = 0;
+                if (/^(?:오후|저녁)$/.test(p) && h >= 1 && h <= 11) h += 12;
+                if (/^(?:밤|심야)$/.test(p)) { if (h === 12) h = 0; else if (h >= 6 && h <= 11) h += 12; }
+                if (/^(?:자정|새벽|오전)$/.test(p) && h === 12) h = 0;
                 return { hour: h, minute: min };
             }
-            const defaults = { 새벽: [5, 0], 아침: [9, 0], 오전: [11, 59], 정오: [12, 0], 낮: [15, 0], 오후: [17, 59], 저녁: [20, 0], 밤: [23, 0] };
+            // Matches STORY_PART_OF_DAY defaults so "밤" means 21:00 in every code path.
+            const defaults = { 자정: [0, 0], 심야: [1, 0], 새벽: [3, 0], 아침: [7, 0], 오전: [9, 0], 정오: [12, 0], 낮: [12, 0], 오후: [14, 0], 저녁: [18, 0], 밤: [21, 0] };
             const d = defaults[p];
             return d ? { hour: d[0], minute: d[1] } : null;
         };
@@ -13798,18 +13946,7 @@
             }
             return clones.filter(c => !c._merged);
         };
-        const CHAR_FIELD_SYNONYM_BUCKET = (rawKey = '') => {
-            const low = String(rawKey || '').trim().toLowerCase();
-            if (/^(?:정체|신분|본모습|본명|가명|소속|직업|종족|역할|호칭|정체성|identity|affiliation|occupation|species|role|alias|true[_\s-]?name)$/i.test(low)) return '__identity__';
-            if (/^(?:차림|복장|의상|옷|외형|옷차림|착용|outfit|clothing|attire|clothes|wearing|appearance)$/i.test(low)) return '__outfit__';
-            if (/^(?:소지|소지품|지참|휴대|장비|무기|물건|아이템|inventory|items|possessions|carrying|held|gear|equipment)$/i.test(low)) return '__inventory__';
-            if (/^(?:행동|action|activity|doing|현재행동)$/.test(low)) return '__action__';
-            if (/^(?:기분|감정|emotion|mood|feeling|심리)$/.test(low)) return '__mood__';
-            if (/^(?:위치|장소|location|place|whereabouts)$/.test(low)) return '__location__';
-            if (/^(?:body|신체|몸|몸상태|체위|자세|posture|pose)$/.test(low)) return '__body__';
-            if (/^(?:state|status|상태|상황|situation)$/.test(low)) return '__state__';
-            return low;
-        };
+        // CHAR_FIELD_SYNONYM_BUCKET is defined above setEntityStateFieldWithProvenance.
 
         // The continuity state shows at most STATE_CHARACTER_CAP people. With more people than that,
         // the ones the input names (then the active cast) are moved up so they are not cut, but only
@@ -13857,6 +13994,13 @@
             const fill = rest.filter(c => !promotedSet.has(c));
             return [...head, ...promoted.map(x => x.c), ...fill].slice(0, cap);
         };
+        // A turn this many turns in the past is history, not a current fact/axis.
+        const STALE_TURN_AGE = 24;
+        const DORMANT_SUMMARY_MAX_AGE_TURNS = STALE_TURN_AGE;
+        const DORMANT_SUMMARY_MAX_ROWS = 2;
+        const DORMANT_SUMMARY_MAX_AXES = 2;
+        const DORMANT_SUMMARY_AXIS_CHARS = 70;
+        const DORMANT_SUMMARY_MAX_CHARS = 90;
         const formatContinuityStateForPrompt = (projectedState, latestTurn = 0, activeLoc = '', activeTime = '', focus = {}) => {
             // Librarian-System supersededState: keep emitting the block even when the live state is empty,
             // as long as there are pruned-turn digests to surface as a last-resort fact trace.
@@ -13950,6 +14094,27 @@
                 lines.push(`- ${rel.subjectName} -> ${rel.targetName} (${rel.dimension}): ${rel.state?.value || ''}`);
             }
             const normActiveLoc = normalizeIdToken(activeLoc || '');
+            const resolvedHookTokens = (Array.isArray(focus?.resolvedHooks) ? focus.resolvedHooks : []).map((h) => {
+                const text = `${String(h?.key || '')} ${String(h?.text || '')}`.trim();
+                const toks = [...new Set((text.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []))];
+                return { toks, closedTurn: Number(h?.closedTurn || 0) };
+            }).filter(x => x.toks.length >= 3);
+            const isSupersededWorldCondition = (valStr = '', evTurn = 0) => {
+                if (!resolvedHookTokens.length || !valStr) return false;
+                const valToks = [...new Set((String(valStr).toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []))];
+                if (valToks.length < 3) return false;
+                const valSet = new Set(valToks);
+                for (const rh of resolvedHookTokens) {
+                    if (rh.closedTurn > 0 && evTurn > rh.closedTurn) continue;
+                    let hit = 0;
+                    for (const t of rh.toks) {
+                        if (valSet.has(t)) hit += 1;
+                    }
+                    const minLen = Math.min(valToks.length, rh.toks.length);
+                    if (hit >= 3 && (hit / minLen) >= 0.5) return true;
+                }
+                return false;
+            };
             for (const w of (projectedState.world || []).slice(0, 8)) {
                 const isOffSceneLoc = Boolean(normActiveLoc && normalizeIdToken(w?.name || '') && normalizeIdToken(w.name) !== normActiveLoc);
                 const kept = [];
@@ -13965,6 +14130,9 @@
                         if (age > 8 && TRANSIENT_WORLD_FIELD_RE.test(k) && (EPHEMERAL_WORLD_VAL_RE.test(String(v || '')) || age > 12)) {
                             continue;
                         }
+                        if (TRANSIENT_WORLD_FIELD_RE.test(k) && isSupersededWorldCondition(String(v || ''), evTurn)) {
+                            continue;
+                        }
                     }
                     kept.push(`${k}=${v}`);
                 }
@@ -13977,11 +14145,19 @@
             // Librarian-System supersededState: surface a few digests of pruned (dormant) turns so the
             // model keeps a last-resort trace of older facts instead of them silently disappearing.
             const supList = Array.isArray(projectedState.supersededDigests) ? projectedState.supersededDigests : [];
-            if (supList.length) {
-                const supLines = supList.slice(-6).map(d => {
+            const freshSupList = supList
+                .filter(d => {
+                    const t = Number(d?.turnIdx || 0);
+                    return !refTurn || !t || (refTurn - t) <= DORMANT_SUMMARY_MAX_AGE_TURNS;
+                })
+                .slice(-DORMANT_SUMMARY_MAX_ROWS);
+            if (freshSupList.length) {
+                const supLines = freshSupList.map(d => {
                     const turn = Number(d?.turnIdx || 0);
-                    const axes = Array.isArray(d?.axes) && d.axes.length ? ` — ${d.axes.join(' | ')}` : '';
-                    return `- (과거 T${turn}) ${String(d?.summary || '').slice(0, 90)}${axes}`.trim();
+                    const axes = Array.isArray(d?.axes) && d.axes.length
+                        ? ` — ${d.axes.slice(0, DORMANT_SUMMARY_MAX_AXES).map(a => String(a || '').slice(0, DORMANT_SUMMARY_AXIS_CHARS)).join(' | ')}`
+                        : '';
+                    return `- (과거 T${turn}) ${String(d?.summary || '').slice(0, DORMANT_SUMMARY_MAX_CHARS)}${axes}`.trim();
                 });
                 if (supLines.length) {
                     lines.push(`- [DORMANT_SUMMARY] ${supLines.join('\n')}`);
@@ -14681,9 +14857,11 @@
             if (activeSceneTime && projectedState?.narrative && activeSceneTime !== projectedState.narrative.sceneTime) {
                 projectedState.narrative.sceneTime = activeSceneTime;
             }
+            const lifecycle = buildMemoryLifecycle(active, activeEps, { pruneStaleHooks: pruneStale });
             const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, store?.manifest?.lastSceneHead?.loc || '', activeSceneTime, {
                 text: focusText || queryText,
-                cast: Array.isArray(store?.manifest?.lastSceneHead?.cast) ? store.manifest.lastSceneHead.cast : []
+                cast: Array.isArray(store?.manifest?.lastSceneHead?.cast) ? store.manifest.lastSceneHead.cast : [],
+                resolvedHooks: lifecycle.recentResolvedHooks || []
             });
             // Current values per character field/relationship, used to keep recalled past values
             // from reading as live facts (see reconcileRecalledClaim).
@@ -14722,7 +14900,6 @@
             const staticEpIds = new Set(pickedEps.map(e => e.id));
             const olderEps = activeEps.filter(e => !e.muted && !staticEpIds.has(e.id) && hasValidPacket(e.packet));
 
-            const lifecycle = buildMemoryLifecycle(active, activeEps, { pruneStaleHooks: pruneStale });
             const qEmo = analyzeEmotionLite(focusText || queryText);
             const prof = embeddingProfileKey(cfg);
             let qVec = null;
@@ -15039,7 +15216,7 @@
                     .map(ep => ({ ep, ago: agoOf(ep.timeRange) }))
                     .filter(x => x.ago)
                     .slice(-8)
-                    .map(x => `- EP${x.ep.seq} (${String(x.ep.timeRange).replace(/\s*~.*$/, '').trim()}): ${x.ago}`);
+                    .map(x => `- EP${x.ep.seq} (${String(x.ep.timeRange).trim()}): ${x.ago}`);
                 pushDynamicSection('[TIME AWARENESS]', [
                     { text: `Now (story time): ${nowTimeText}`, keep: true },
                     // the oldest episode's line goes first
@@ -15074,6 +15251,28 @@
             }
 
             const topTurns = scoredTurns.slice(0, 12);
+            // Score-ranked recall can push the newest turns out of the axis pool; keep them as
+            // fallback entries so pruning old axes never empties [AXIS SUMMARY] of the live scene.
+            const AXIS_RECENT_TURNS = 3;
+            const recentAxisById = new Map();
+            const noteRecentAxisTurn = (rec, scored = null) => {
+              if (!rec || !rec.id) return;
+              const t = Number(rec.turnIdx || 0);
+              if (latestTurnNum <= 0 || t <= 0 || (latestTurnNum - t) >= AXIS_RECENT_TURNS) return;
+              if (!recentAxisById.has(rec.id)) recentAxisById.set(rec.id, scored || { rec, sem: 0, lex: 0 });
+            };
+            for (const s of scoredTurns) noteRecentAxisTurn(s.rec, s);
+            // The newest turns may be excluded from the recall corpus; pull them straight from the store.
+            for (const id of (Array.isArray(store?.manifest?.activeChain) ? store.manifest.activeChain.slice().reverse() : [])) {
+              const rec = store?.recordsById?.get?.(id);
+              if (!rec) continue;
+              noteRecentAxisTurn(rec, scoredTurns.find(s => s.rec.id === rec.id) || null);
+              if (recentAxisById.size >= AXIS_RECENT_TURNS) break;
+            }
+            const recentAxisTurns = [...recentAxisById.values()]
+              .sort((a, b) => Number(b.rec.turnIdx || 0) - Number(a.rec.turnIdx || 0));
+            const topTurnIds = new Set(topTurns.map(s => s.rec.id));
+            const axisTurns = [...topTurns, ...recentAxisTurns.filter(s => !topTurnIds.has(s.rec.id))];
             const axisLines = [];
             const seenPKeys = new Set();
             const emittedPFullNormSet = new Set();
@@ -15131,13 +15330,20 @@
             const VOLATILE_W_RE = /(?:문|잠금|조명|불빛|날씨|온도|분위기|소리|소음|위치|현장|창문|커튼|시간|door|lock|light|weather|atmosphere|sound|noise|room|window|scene)/i;
             const DURABLE_W_RE = /(?:법칙|규칙|세계관|세력|조직|역사|금기|저주|계약|구조|지리|law|rule|faction|lore|history|taboo|curse|geography)/i;
             const seenSupersededFields = new Set();
+            const explicitPastRecall = /(?:그때|그\s*때|예전|과거|기억|생각나|되짚|회상|그날|당시|remember|recall|back\s+then|that\s+time|used\s+to)/i
+                .test(`${focusText || ''} ${queryText || ''}`);
+            const AXIS_STALE_AGE = STALE_TURN_AGE;
             for (const ax of AXES) {
                 const axLimit = intentProfile.axisCap(ax);
                 const items = [];
                 const seenAxisNorms = [];
-                for (const stItem of topTurns) {
+                for (const stItem of axisTurns) {
                     const list = stItem.rec.packet?.axes?.[ax] || [];
                     for (const it of list) {
+                        // A month of turns ago is history, not a current axis. Turn-level similarity
+                        // (stItem.sem) or shared character names must not resurrect it; only an explicit
+                        // recall request in the query does.
+                        if (pruneStale && ax !== 'P' && maxRecTurn - Number(stItem.rec.turnIdx || 0) >= AXIS_STALE_AGE && !explicitPastRecall) continue;
                         if ((ax === 'E' || ax === 'W') && pruneStale && qIntent !== 'narrative' && qIntent !== 'verbatim') {
                             const rk = String(it?.key || '').trim();
                             const rt = String(it?.text || '').trim();
@@ -15189,6 +15395,7 @@
                             const pAge = Math.max(0, maxRecTurn - itemTurn);
                             const pHasSched = P_SCHED_TS_RE.test(`${rk || ''} ${rt || ''}`);
                             const pSalience = pAge <= 0 ? 1 : Math.pow(0.5, pAge / (pHasSched ? 24 : 8));
+                            if (pruneStale && !pHasSched && pAge >= AXIS_STALE_AGE && !explicitPastRecall) continue;
                             if (pruneStale && !pHasSched && pAge >= 10 && pSalience < 0.42 && !(stItem.sem >= 0.35 || hookQueryOverlap(`${rk || ''} ${rt || ''}`))) continue;
                             const latestMatch = nk && lifecycle.latestHookByKey?.get(nk);
                             if (latestMatch && Number(latestMatch.turnIdx || 0) > itemTurn) continue;
@@ -23436,6 +23643,29 @@
             if (!hasState && !recentClosed.length && !callbacks.length) return { directives, facts };
             const lang = ['ko', 'ja', 'en'].includes(opts?.lang) ? opts.lang : 'ko';
             const chars = hasState && Array.isArray(continuityState.characters) ? continuityState.characters : [];
+            const GONE_MIN_ALIAS_LEN = 2;
+            const GONE_MIN_CONTAIN_LEN = 3;
+            const castKeys = (Array.isArray(opts?.currentCast) ? opts.currentCast : [])
+                .map((raw) => {
+                    const s = String(raw || '').trim();
+                    const m = s.match(/^(.*?)\s*[\(（]([^()（）]*)[\)）]\s*$/);
+                    if (m && /(?:전화|통화|카톡|문자|메신저|연락|화상|phone|call|text|chat|remote|off-?scene|radio)/i.test(m[2])) return '';
+                    return normKey((m ? m[1] : s).trim());
+                })
+                .filter(Boolean);
+            const GONE_STATE_FIELD_RE = /(?:위치|소재|장소|상태|행방|생사|존재|현재|location|status|whereabouts|alive|life)/i;
+            // The continuity record uses full names while the scene cast uses short
+            // short names, so compare by containment as well as exact key. Inner containment
+            // needs more characters so short role nouns cannot match unrelated actors.
+            const actorOnStage = (name = '') => {
+                const nk = normKey(name);
+                if (!nk) return false;
+                return castKeys.some((ck) => ck === nk
+                    || (ck.length >= GONE_MIN_ALIAS_LEN && nk.length >= GONE_MIN_ALIAS_LEN
+                        && (ck.endsWith(nk) || nk.endsWith(ck)))
+                    || (ck.length >= GONE_MIN_CONTAIN_LEN && nk.length >= GONE_MIN_CONTAIN_LEN
+                        && (ck.includes(nk) || nk.includes(ck))));
+            };
             let lockedCount = 0;
             let inferredCount = 0;
 
@@ -23445,11 +23675,13 @@
                 const state = c?.state && typeof c.state === 'object' ? c.state : {};
                 const ev = c?.fieldEvidence && typeof c.fieldEvidence === 'object' ? c.fieldEvidence : {};
                 let emittedGone = false;
+                const onStageNow = actorOnStage(name);
                 for (const [field, val] of Object.entries(state)) {
                     const tier = String(ev?.[field]?.tier || 'observed');
                     const valStr = normStr(val);
                     if (!valStr) continue;
-                    if (!emittedGone && tier !== 'past' && LibraDbMemoryEngine.trust?.isGoneState?.(valStr)) {
+                    const fatalGone = /(?:사망|죽었|죽음|죽은|숨졌|전사|처형|살해|\b(?:dead|died|killed|deceased)\b)/i.test(valStr);
+                    if (!emittedGone && !(onStageNow && !fatalGone) && tier !== 'past' && GONE_STATE_FIELD_RE.test(field) && LibraDbMemoryEngine.trust?.isGoneState?.(valStr)) {
                         emittedGone = true;
                         const aKey = normKey(name);
                         directives.push({
@@ -23703,13 +23935,32 @@
                 directiveBlock = parts.join('\n\n');
             }
 
-            // E) Facts deduplication & cap
+            // E) Facts deduplication & cap (also drop world condition facts already closed by obsolete_hook)
+            const closedHookTokSets = pickedHard
+                .filter(d => d.code === 'core.obsolete_hook' && d.params?.hook)
+                .map(d => [...new Set((String(d.params.hook).toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []))])
+                .filter(toks => toks.length >= 3);
+            const matchesClosedHookFact = (fact) => {
+                if (!closedHookTokSets.length) return false;
+                if (!/^world:cond:/i.test(String(fact?.key || ''))) return false;
+                const fToks = [...new Set((String(fact?.text || '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []))];
+                if (fToks.length < 3) return false;
+                const fSet = new Set(fToks);
+                for (const hToks of closedHookTokSets) {
+                    let hit = 0;
+                    for (const t of hToks) {
+                        if (fSet.has(t)) hit += 1;
+                    }
+                    if (hit >= 3 && (hit / Math.min(fToks.length, hToks.length)) >= 0.5) return true;
+                }
+                return false;
+            };
             const dedupedFacts = [];
             const seenFactKeys = new Set();
             const seenFactTexts = new Set();
             const sortedFacts = rawFacts
                 .map(f => ({ ...f, text: normStr(f?.text), _key: normKey(f?.key || '') }))
-                .filter(f => Boolean(f.text))
+                .filter(f => Boolean(f.text) && !matchesClosedHookFact(f))
                 .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0));
             for (const f of sortedFacts) {
                 const nt = f.text.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -24297,7 +24548,8 @@
                     coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, {
                         lang: storyLang,
                         recentResolvedHooks: recall?.recentResolvedHooks || [],
-                        memoryCallbacks: recall?.memoryCallbacks || []
+                        memoryCallbacks: recall?.memoryCallbacks || [],
+                        currentCast: Array.isArray(store?.manifest?.lastSceneHead?.cast) ? store.manifest.lastSceneHead.cast : []
                     }),
                     extensionItems: picked.selected,
                     readOnly: false
@@ -24689,7 +24941,8 @@
                     coreSignals: TurnDirectiveCompiler.extractCoreSignals(turnContext.continuityState, {
                         lang: storyLang,
                         recentResolvedHooks: recall?.recentResolvedHooks || [],
-                        memoryCallbacks: recall?.memoryCallbacks || []
+                        memoryCallbacks: recall?.memoryCallbacks || [],
+                        currentCast: Array.isArray(store?.manifest?.lastSceneHead?.cast) ? store.manifest.lastSceneHead.cast : []
                     }),
                     extensionItems: picked.selected,
                     readOnly: true

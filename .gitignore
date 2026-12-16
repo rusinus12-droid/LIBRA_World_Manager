@@ -5,3 +5,4 @@ Thumbs.db
 *.tmp
 *.bak
 .vscode/
+.claude/

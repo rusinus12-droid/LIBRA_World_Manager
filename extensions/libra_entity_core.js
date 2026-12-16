@@ -444,6 +444,40 @@
               return out;
           };
 
+          // Part-of-day words carry an approximate clock. Resolving them matters for the
+          // "how long ago" label: a late-night event a few hours before an early-morning
+          // clock is not "yesterday" just because the calendar date rolled over.
+          // [pattern, defaultHour, defaultMinute, clockMode] — clockMode adjusts an explicit
+          // hour written after the word ("밤 10시" -> 22:00, "오전 9시" -> 09:00).
+          const STORY_PART_OF_DAY = Object.freeze([
+              [/(?:\uC790\uC815|\bmidnight\b)/i, 0, 0, 'night'],
+              [/(?:\uC2EC\uC57C|\blate\s*night\b)/i, 1, 0, 'night'],
+              [/(?:\uC0C8\uBCBD|\bdawn\b)/i, 3, 0, ''],
+              [/(?:\uC544\uCE68|\bmorning\b)/i, 7, 0, ''],
+              [/(?:\uC624\uC804|\bam\b)/i, 9, 0, 'am'],
+              [/(?:\uC810\uC2EC|\uC815\uC624|\bnoon\b)/i, 12, 0, ''],
+              [/(?:\uC624\uD6C4|\bpm\b)/i, 14, 0, 'pm'],
+              [/(?:\uC800\uB141|\bevening\b|\bdusk\b|\bsunset\b)/i, 18, 0, 'pm'],
+              [/(?:\uBC24|\bnight\b)/i, 21, 0, 'night']
+          ]);
+          // An explicit clock written after the date or the part-of-day word ("밤 10:30", "오전 9시 30분").
+          const storyTailClock = (tail = '') => {
+              const m = String(tail || '').match(/(?:^|[\s,.])?(\d{1,2})\s*(?::\s*(\d{2})|\uC2DC(?!\uAC04)(?:\s*(\d{1,2})\s*\uBD84)?)/);
+              if (!m) return null;
+              const hour = Number(m[1]);
+              const minute = Number(m[2] ?? m[3] ?? 0);
+              if (!Number.isFinite(hour) || !Number.isFinite(minute) || hour > 23 || minute > 59) return null;
+              return { hour, minute };
+          };
+          const applyStoryClockMode = (hour, minute, mode = '') => {
+              let h = Number(hour);
+              const mi = Number(minute);
+              if (!Number.isFinite(h) || !Number.isFinite(mi) || h > 23 || mi > 59) return null;
+              if (mode === 'am') { if (h === 12) h = 0; }
+              else if (mode === 'pm') { if (h >= 1 && h <= 11) h += 12; }
+              else if (mode === 'night') { if (h === 12) h = 0; else if (h >= 6 && h <= 11) h += 12; }
+              return { hour: h, minute: mi };
+          };
           const parseStoryDate = (text) => {
               const s = String(text || '');
               const re = /(\d{4})[-./년]\s*(\d{1,2})[-./월]\s*(\d{1,2})일?(?:[\sT]+(\d{1,2}):(\d{2}))?/g;
@@ -451,10 +485,56 @@
               let m;
               while ((m = re.exec(s))) last = m;
               if (!last) return null;
-              const hasTime = last[4] !== undefined;
-              const ms = Date.UTC(+last[1], +last[2] - 1, +last[3], hasTime ? +last[4] : 0, hasTime ? +last[5] : 0);
+              const hasMainTime = last[4] !== undefined;
+              const tail = s.slice(last.index + last[0].length, last.index + last[0].length + 24);
+              const part = hasMainTime ? null : (STORY_PART_OF_DAY.find(([re]) => re.test(tail)) || null);
+              const tailClock = hasMainTime ? null : storyTailClock(tail);
+              let hour = 0;
+              let minute = 0;
+              let hasTime = false;
+              let approx = false;
+              if (hasMainTime) {
+                  hour = +last[4];
+                  minute = +last[5];
+                  hasTime = true;
+              } else if (part) {
+                  const resolved = tailClock
+                      ? applyStoryClockMode(tailClock.hour, tailClock.minute, part[3])
+                      : applyStoryClockMode(part[1], part[2], '');
+                  if (resolved) {
+                      hour = resolved.hour;
+                      minute = resolved.minute;
+                      hasTime = true;
+                      approx = !tailClock;
+                  }
+              } else if (tailClock) {
+                  hour = tailClock.hour;
+                  minute = tailClock.minute;
+                  hasTime = true;
+              }
+              const ms = Date.UTC(+last[1], +last[2] - 1, +last[3], hour, minute);
               if (!Number.isFinite(ms)) return null;
-              return { ms, hasTime, day: Math.floor(Date.UTC(+last[1], +last[2] - 1, +last[3]) / 86400000) };
+              return { ms, hasTime, approx, day: Math.floor(Date.UTC(+last[1], +last[2] - 1, +last[3]) / 86400000) };
+          };
+          // Prefer the newer story timestamp. An explicit clock beats a coarse part-of-day label
+          // on the same date ("밤" 21:00 packet clock vs 23:40 continuity clock), while a later
+          // calendar day always wins so a cross-midnight part-of-day still reads as hours ago.
+          const pickNewerStoryTime = (a = '', b = '') => {
+              const ta = String(a || '').trim();
+              const tb = String(b || '').trim();
+              if (!ta) return tb;
+              if (!tb) return ta;
+              const pa = parseStoryDate(ta);
+              const pb = parseStoryDate(tb);
+              if (!pa) return pb ? tb : ta;
+              if (!pb) return ta;
+              if (pa.day === pb.day) {
+                  if (!pa.hasTime && pb.hasTime) return tb;
+                  if (pa.hasTime && !pb.hasTime) return ta;
+                  if (pa.approx !== pb.approx) return pa.approx ? tb : ta;
+                  return pb.ms > pa.ms ? tb : ta;
+              }
+              return pb.ms > pa.ms ? tb : ta;
           };
           // Calendar-aware "how long ago" label between two in-story timestamps ('' when either has no full date).
           const describeElapsed = (pastText, nowText) => {
@@ -465,10 +545,13 @@
               if (days < 0) return '';
               if (p.hasTime && n.hasTime) {
                   const min = Math.round((n.ms - p.ms) / 60000);
-                  if (min < 0) return '';
-                  if (min < 2) return '\uBC29\uAE08';
-                  if (min < 60) return min + '\uBD84 \uC804';
-                  if (min < 360) return Math.floor(min / 60) + '\uC2DC\uAC04 \uC804';
+                  if (min >= 0) {
+                      if (min < 2) return '\uBC29\uAE08';
+                      if (min < 60) return min + '\uBD84 \uC804';
+                      if (min < 360) return Math.floor(min / 60) + '\uC2DC\uAC04 \uC804';
+                  } else if (p.approx && days === 0) {
+                      return '\uC624\uB298';
+                  }
               }
               if (days === 0) return '\uC624\uB298';
               if (days === 1) return '\uC5B4\uC81C';
@@ -599,7 +682,7 @@
                   UNNAMED_EXTRA_RE, ENTITY_QUALIFIER_TAIL_RE, COMPANION_CHANNEL_NOTE_RE, OFF_SCENE_QUALIFIER_INNER_RE,
                   stripEntityQualifier, isOffSceneQualifiedCast, sanitizeCastList
               }),
-              time: Object.freeze({ parseStoryDate, describeElapsed }),
+              time: Object.freeze({ parseStoryDate, describeElapsed, pickNewer: pickNewerStoryTime }),
               async: Object.freeze({
                   now, sleep, createScopeLock, anchoredTail, fetchAllTurns, fetchAllEpisodes
               }),
@@ -1879,6 +1962,7 @@
       { key: 'readerEnabled', type: 'boolean', defaultValue: true, label: '통합 도메인 채팅 판독 사용', description: 'AI 호출 없이 결정론적 규칙으로 몸/수면·관계/심리·친밀/정사·연속성을 판독합니다.', section: '채팅 판독 (통합 도메인)' },
       { key: 'enablePrevious', type: 'boolean', defaultValue: true, label: '기억 · PREVIOUS 가드레일 (호환)', section: '호환 · 보조 판독' },
       { key: 'enableBodyState', type: 'boolean', defaultValue: true, label: '몸 상태 · 수면 게이지', section: '도메인 1 · 몸/수면/상태이상' },
+      { key: 'enableAbilitySystem', type: 'boolean', defaultValue: true, label: '능력 · 에너지 체계 추적 (판타지/무협/헌터/SF)', description: '단전·진기, 마력·회로, 헌터 등급·초능력, 사이버 출력과 선천 재능·그릇 한계 돌파 여부를 인물별로 추적합니다. 능력 신호가 없는 일반 일상 캐릭터에는 주입하지 않습니다.', section: '도메인 1 · 몸/수면/상태이상' },
       { key: 'enableKnowledgeBoundary', type: 'boolean', defaultValue: true, label: '지식 경계 (정보 누설 방지)', description: '장면에 없던 인물이 다른 장면의 사건을 아는 듯 말하지 못하도록 지식 경로를 관리합니다.', section: '도메인 4 · 연속성/지식경계' },
       { key: 'enableReproductionSim', type: 'boolean', defaultValue: false, label: '생식 · 임신 자동 판정 (고정 시드)', description: '비피임 성교와 가임기 조합 시 고정 시드로 임신 여부와 초기 미자각 타임라인을 추적합니다. 기본 꺼짐.', section: '도메인 3 · 친밀/정사' },
       { key: 'enableWorldDynamics', type: 'boolean', defaultValue: true, label: '세계 · 장면 밖 움직임 (호환 · 세계 코어 보조)', section: '호환 · 보조 판독' },
@@ -1923,10 +2007,12 @@
         type: 'select',
         defaultValue: 'auto',
         options: [
-          { value: 'auto', label: '자동 (판타지 세계면 판타지 효과 포함)' },
+          { value: 'auto', label: '자동 (인물 능력·세계관에 맞춰 판타지/SF/무협 포함)' },
           { value: 'daily', label: '일상 효과만' },
-          { value: 'all', label: '일상 + 판타지' },
-          { value: 'fantasy', label: '판타지 효과만' }
+          { value: 'all', label: '일상 + 판타지/SF/무협 전체' },
+          { value: 'fantasy', label: '판타지 효과만' },
+          { value: 'sf', label: 'SF 효과만' },
+          { value: 'murim', label: '무협 효과만' }
         ],
         label: '상태 이상 종류',
         section: '도메인 1 · 몸/수면/상태이상'
@@ -2452,6 +2538,438 @@
     return '';
   };
 
+  // ── Species, Age, Life-Stage, Aging/Rejuvenation & Construct Biology Engine ──
+  const ENTITY_SPECIES_PROFILES = Object.freeze({
+    human: Object.freeze({ id: 'human', label: '인간', inorganic: false, canMenstruate: true, canConceive: true, menarcheAge: 12, adultAge: 18, menopauseAge: 51, cycleLength: 28, periodDuration: 5, gestationWeeks: 40, fertilityMod: 1.0, fantasy: false }),
+    cyborg: Object.freeze({ id: 'cyborg', label: '사이보그·의체 개조', inorganic: false, cybernetic: true, canMenstruate: true, canConceive: true, menarcheAge: 12, adultAge: 18, menopauseAge: 55, cycleLength: 28, periodDuration: 5, gestationWeeks: 40, fertilityMod: 0.9, fantasy: false, sf: true }),
+    construct: Object.freeze({ id: 'construct', label: '로봇·인공물 (임신 불가)', inorganic: true, cybernetic: true, canMenstruate: false, canConceive: false, menarcheAge: 0, adultAge: 0, menopauseAge: 0, cycleLength: 0, periodDuration: 0, gestationWeeks: 0, fertilityMod: 0, fantasy: false, sf: true }),
+    construct_fertile: Object.freeze({ id: 'construct_fertile', label: '로봇·인공물 (임신 가능)', inorganic: true, cybernetic: true, canMenstruate: false, canConceive: true, syntheticFertile: true, menarcheAge: 0, adultAge: 0, menopauseAge: 0, cycleLength: 28, periodDuration: 0, gestationWeeks: 40, fertilityMod: 0.85, fantasy: false, sf: true }),
+    dragon: Object.freeze({ id: 'dragon', label: '드래곤', inorganic: false, canMenstruate: true, canConceive: true, menarcheAge: 80, adultAge: 100, menopauseAge: 2500, cycleLength: 180, periodDuration: 7, gestationWeeks: 52, fertilityMod: 0.35, fantasy: true }),
+    elf: Object.freeze({ id: 'elf', label: '엘프', inorganic: false, canMenstruate: true, canConceive: true, menarcheAge: 40, adultAge: 60, menopauseAge: 700, cycleLength: 90, periodDuration: 4, gestationWeeks: 60, fertilityMod: 0.45, fantasy: true }),
+    dwarf: Object.freeze({ id: 'dwarf', label: '드워프', inorganic: false, canMenstruate: true, canConceive: true, menarcheAge: 25, adultAge: 35, menopauseAge: 280, cycleLength: 35, periodDuration: 5, gestationWeeks: 44, fertilityMod: 0.85, fantasy: true }),
+    siren: Object.freeze({ id: 'siren', label: '세이렌', inorganic: false, canMenstruate: true, canConceive: true, menarcheAge: 16, adultAge: 22, menopauseAge: 180, cycleLength: 29, periodDuration: 4, gestationWeeks: 40, fertilityMod: 0.75, fantasy: true }),
+    mermaid: Object.freeze({ id: 'mermaid', label: '인어', inorganic: false, canMenstruate: true, canConceive: true, menarcheAge: 16, adultAge: 20, menopauseAge: 150, cycleLength: 30, periodDuration: 4, gestationWeeks: 36, fertilityMod: 0.8, fantasy: true }),
+    fairy: Object.freeze({ id: 'fairy', label: '페어리', inorganic: false, canMenstruate: true, canConceive: true, menarcheAge: 14, adultAge: 18, menopauseAge: 300, cycleLength: 60, periodDuration: 3, gestationWeeks: 24, fertilityMod: 0.65, fantasy: true }),
+    beastkin: Object.freeze({ id: 'beastkin', label: '수인', inorganic: false, canMenstruate: true, canConceive: true, menarcheAge: 12, adultAge: 17, menopauseAge: 65, cycleLength: 45, periodDuration: 4, gestationWeeks: 32, fertilityMod: 1.0, fantasy: true }),
+    demon: Object.freeze({ id: 'demon', label: '마족', inorganic: false, canMenstruate: true, canConceive: true, menarcheAge: 25, adultAge: 40, menopauseAge: 800, cycleLength: 60, periodDuration: 5, gestationWeeks: 44, fertilityMod: 0.6, fantasy: true }),
+    undead: Object.freeze({ id: 'undead', label: '언데드·영체', inorganic: true, canMenstruate: false, canConceive: false, menarcheAge: 0, adultAge: 0, menopauseAge: 0, cycleLength: 0, periodDuration: 0, gestationWeeks: 0, fertilityMod: 0, fantasy: true })
+  });
+  const ENTITY_SPECIES_OPTIONS = Object.freeze([
+    ['', '자동 추정'],
+    ['human', '인간'],
+    ['cyborg', '사이보그·의체 개조'],
+    ['construct', '로봇·인공물 (임신 불가)'],
+    ['construct_fertile', '로봇·인공물 (임신 가능 · 인공자궁)'],
+    ['dragon', '드래곤'],
+    ['elf', '엘프'],
+    ['dwarf', '드워프'],
+    ['siren', '세이렌'],
+    ['mermaid', '인어'],
+    ['fairy', '페어리'],
+    ['beastkin', '수인'],
+    ['demon', '마족'],
+    ['undead', '언데드·영체']
+  ]);
+  const AGING_PROFILE_LABELS = Object.freeze({
+    normal: '일반 노화',
+    slow_aging: '노화 지연 (장수·고수)',
+    rejuvenated: '회춘 · 환골탈태 (반로환동)',
+    ageless: '불로장생 · 영생'
+  });
+  const AGING_PROFILE_OPTIONS = Object.freeze([
+    ['', '자동 (종족·로어 기준)'],
+    ['normal', '일반 노화'],
+    ['slow_aging', '노화 지연 (고수·각성자)'],
+    ['rejuvenated', '회춘 · 환골탈태 (반로환동)'],
+    ['ageless', '불로장생 · 영생']
+  ]);
+  const REPRO_STATE_LABELS = Object.freeze({
+    fertile: '가임 (정상 주기)',
+    menopause: '폐경',
+    pre_menarche: '초경 전',
+    infertile: '임신 불가',
+    fertile_synthetic: '인공자궁 (임신 가능)',
+    male: '남성'
+  });
+  const REPRO_STATE_OPTIONS = Object.freeze([
+    ['', '자동 (나이·종족 기준)'],
+    ['fertile', '가임 (정상 주기)'],
+    ['menopause', '폐경'],
+    ['infertile', '임신 불가'],
+    ['fertile_synthetic', '임신 가능 (특수·인공자궁)']
+  ]);
+  // Standardized life-stage capabilities (human-equivalent baseline + species overrides).
+  const LIFE_STAGE_DEFAULTS = Object.freeze({
+    child: Object.freeze({
+      humanEq: '인간 0~11세 상당',
+      isAdult: false,
+      can: '기초 학습·호기심·민첩한 소형 움직임',
+      cannot: '성인급 완력·장시간 강행군·고위 술법/무공·성인 생식 불가'
+    }),
+    adolescent: Object.freeze({
+      humanEq: '인간 12~17세 상당',
+      isAdult: false,
+      can: '급성장기·체격과 목소리 등 신체 발달 진행·기초~중급 수련 및 모험 입문',
+      cannot: '완숙한 성인 체력·대규모 마력/내공 장기 유지·성인 생식 제한'
+    }),
+    young_adult: Object.freeze({
+      humanEq: '인간 18~34세 상당',
+      isAdult: true,
+      can: '신체 전성기·높은 기동력과 회복력·전투·모험·고난도 수련·가임 가능',
+      cannot: ''
+    }),
+    adult: Object.freeze({
+      humanEq: '인간 35~50세 상당',
+      isAdult: true,
+      can: '완숙한 신체·숙련된 기술과 정신적 안정·가임 유지',
+      cannot: ''
+    }),
+    middle_aged: Object.freeze({
+      humanEq: '인간 51~64세 상당',
+      isAdult: true,
+      can: '노련한 경험·전략적 판단과 숙련된 기량',
+      cannot: '급격한 체력 소모 후 회복 둔화·종족 기준 폐경 진입'
+    }),
+    elder: Object.freeze({
+      humanEq: '인간 65세+ 상당',
+      isAdult: true,
+      can: '깊은 경륜·원숙한 지혜와 정신력',
+      cannot: '신체 노쇠·장시간 격렬한 육체 활동 제한·폐경'
+    })
+  });
+  // Species-specific age brackets [stageId, maxAge, speciesTitle, optionalCan, optionalCannot].
+  const SPECIES_LIFE_STAGES = Object.freeze({
+    human: Object.freeze([
+      ['child', 11, '유년기 (어린이)'],
+      ['adolescent', 17, '성장기 (청소년)'],
+      ['young_adult', 34, '청년기'],
+      ['adult', 50, '장년기'],
+      ['middle_aged', 64, '중년기'],
+      ['elder', Infinity, '노년기']
+    ]),
+    cyborg: Object.freeze([
+      ['child', 11, '유년기 (어린이)'],
+      ['adolescent', 17, '성장기 (의체 적응기)'],
+      ['young_adult', 38, '청년기'],
+      ['adult', 54, '장년기'],
+      ['middle_aged', 74, '중년기'],
+      ['elder', Infinity, '노년기']
+    ]),
+    dragon: Object.freeze([
+      ['child', 25, '해츨링 (Hatchling)', '소형 화염·서리 뿜기·짧은 활공·빠른 감각 습득', '대규모 브레스·장거리 비행·완전 폴리모프·성룡급 위압 불가'],
+      ['adolescent', 99, '유룡 (성장기 · Young)', '비늘·날개 급성장·중형 브레스·초급 폴리모프·모험 입문', '고위 용언·장시간 대전투·완숙한 성룡 위압 미흡'],
+      ['young_adult', 499, '청년룡 (Sub-adult)', '완전 비행·강력한 브레스·자유 폴리모프·가임 가능', ''],
+      ['adult', 1499, '성룡 (Adult)', '대규모 브레스·용언 마법·압도적 신체와 마력', ''],
+      ['middle_aged', 2499, '장로룡 (Elder)', '고위 용언·광역 지배·원숙한 지혜', '격렬한 육체 소모 후 긴 휴식·동면 필요'],
+      ['elder', Infinity, '고룡 (에인션트 · Ancient)', '전설급 마력·용언·압도적 경륜과 위압', '장시간 육체 이동 시 피로 누적·폐경 및 동면 주기 증가']
+    ]),
+    elf: Object.freeze([
+      ['child', 24, '유아 엘프'],
+      ['adolescent', 59, '성장기 엘프 (수련기)', '활·정령 감응 입문·민첩한 숲 이동', '고위 정령술·성인급 마력 장기 유지 미흡'],
+      ['young_adult', 249, '청년 엘프'],
+      ['adult', 499, '성숙 엘프'],
+      ['middle_aged', 699, '장로 엘프'],
+      ['elder', Infinity, '고대 엘프']
+    ]),
+    dwarf: Object.freeze([
+      ['child', 15, '어린 드워프'],
+      ['adolescent', 34, '견습 드워프 (성장기)', '대장간·채굴 기초·튼튼한 골격 발달', '전설급 단조·성인급 주량 및 중갑 장기전 미흡'],
+      ['young_adult', 119, '청년 드워프'],
+      ['adult', 219, '숙련 드워프'],
+      ['middle_aged', 279, '원로 드워프'],
+      ['elder', Infinity, '장로 드워프']
+    ]),
+    siren: Object.freeze([
+      ['child', 12, '어린 세이렌'],
+      ['adolescent', 21, '성장기 세이렌 (변성·음률기)', '기초 매혹 음률·수중 유영', '광역 매혹 노래·장시간 고음 마력 유지 미흡'],
+      ['young_adult', 89, '청년 세이렌'],
+      ['adult', 149, '성숙 세이렌'],
+      ['middle_aged', 179, '원로 세이렌'],
+      ['elder', Infinity, '고대 세이렌']
+    ]),
+    mermaid: Object.freeze([
+      ['child', 12, '어린 인어'],
+      ['adolescent', 19, '성장기 인어 (지느러미 성장기)', '빠른 유영·수중 감각 발달', '장시간 육지 보행·심해 수압 장기 적응 미흡'],
+      ['young_adult', 79, '청년 인어'],
+      ['adult', 124, '성숙 인어'],
+      ['middle_aged', 149, '원로 인어'],
+      ['elder', Infinity, '고대 인어']
+    ]),
+    fairy: Object.freeze([
+      ['child', 9, '새싹 페어리 (유생기)', '짧은 부유·기초 요정 가루', '장거리 비행·복잡한 환술 불가'],
+      ['adolescent', 17, '성장기 페어리 (날개 발달기)', '자유 비행·소형 환술 입문', '고위 자연 마법·장시간 마력 방출 미흡'],
+      ['young_adult', 119, '청년 페어리'],
+      ['adult', 229, '성숙 페어리'],
+      ['middle_aged', 299, '원로 페어리'],
+      ['elder', Infinity, '고대 페어리']
+    ]),
+    beastkin: Object.freeze([
+      ['child', 10, '어린 수인'],
+      ['adolescent', 16, '성장기 수인 (야성 발달기)', '예민한 후각·청각·민첩한 도약', '완전 수인화 제어·성인급 완력 미흡'],
+      ['young_adult', 39, '청년 수인'],
+      ['adult', 54, '장년 수인'],
+      ['middle_aged', 64, '중년 수인'],
+      ['elder', Infinity, '노년 수인']
+    ]),
+    demon: Object.freeze([
+      ['child', 19, '어린 마족'],
+      ['adolescent', 39, '성장기 마족 (뿔·마기 각성기)', '기초 마기 운용·신체 급성장', '고위 흑마법·완전 마인화 제어 미흡'],
+      ['young_adult', 299, '청년 마족'],
+      ['adult', 599, '성숙 마족'],
+      ['middle_aged', 799, '원로 마족'],
+      ['elder', Infinity, '고대 마족']
+    ])
+  });
+
+  const CONSTRUCT_FERTILE_CUE_RE = /인공\s*자궁|임신\s*가능|생식\s*모듈|생식\s*기능|출산\s*가능|바이오\s*자궁|자궁\s*모듈|artificial\s*womb|fertile\s*(?:android|robot|gynoid|unit)|reproductive\s*module|capable\s+of\s+(?:pregnancy|conceiving)/i;
+  const CONSTRUCT_INFERTILE_CUE_RE = /임신\s*불가|생식\s*불가|출산\s*불가|자궁\s*없|불임|non-?fertile|cannot\s*conceive|unable\s+to\s+conceive|infertile/i;
+  const SPECIES_CYBORG_RE = /사이보그|의체\s*개조|기계화\s*인간|반인반수\s*기계|강화\s*의체|cyborg|augmented\s+human|bionic/i;
+  const SPECIES_CONSTRUCT_RE = /로봇|안드로이드|기계\s*인형|오토마톤|골렘|인조\s*인간|무기물|인공물|기계\s*몸|인공지능\s*소체|가이노이드|메카|robot|android|gynoid|automaton|golem|construct|synthetic\s+being|inorganic|clockwork/i;
+  const SPECIES_UNDEAD_RE = /언데드|스켈레톤|좀비|유령|고스트|리치|사령|망령|강시|혈시|undead|skeleton|ghost|wraith|lich|phantom/i;
+  const SPECIES_DRAGON_RE = /드래곤|용족|블루\s*드래곤|레드\s*드래곤|화이트\s*드래곤|블랙\s*드래곤|그린\s*드래곤|골드\s*드래곤|빙룡|화룡|청룡|적룡|흑룡|백룡|고룡|성룡|유룡|해츨링|헤츨링|dragon|wyrm|drake|hatchling/i;
+  const SPECIES_ELF_RE = /엘프|하이\s*엘프|다크\s*엘프|우드\s*엘프|하프\s*엘프|\b(?:high\s+|dark\s+|wood\s+|half[- ]?)?elf\b|\belven\b/i;
+  const SPECIES_DWARF_RE = /드워프|난쟁이족|\bdwarf\b|\bdwarven\b/i;
+  const SPECIES_SIREN_RE = /세이렌|사이렌|\bsiren\b/i;
+  const SPECIES_MERMAID_RE = /인어|머메이드|머맨|\bmermaid\b|\bmerfolk\b|\bmerman\b/i;
+  const SPECIES_FAIRY_RE = /페어리|요정|픽시|실프|\bfairy\b|\bfae\b|\bpixie\b|\bsylph\b/i;
+  const SPECIES_BEASTKIN_RE = /수인|늑대인간|여우\s*수인|고양이\s*수인|토끼\s*수인|용인|웨어울프|키츠네|요수|영물|beastkin|therian|werewolf|kitsune|nekomimi|kemonomimi/i;
+  const SPECIES_DEMON_RE = /마족|악마|서큐버스|인큐버스|마왕|\bdemon\b|\bsuccubus\b|\bincubus\b|\bdevil\b/i;
+  const AGING_REJUVENATED_RE = /환골탈태|반로환동|회춘|젊음을\s*되찾|젊은\s*육체|신체\s*연령\s*20대|rejuvenat/i;
+  const AGING_AGELESS_RE = /불로장생|불로불사|영생|늙지\s*않|노화가\s*멈|신선|선인|반선|ageless|immortal\s+youth|eternal\s+youth/i;
+  const AGING_SLOW_RE = /노화\s*지연|천천히\s*늙|장수\s*체질|화경|현경|생사경|자연경|절세\s*고수|slow\s+aging/i;
+  const MENOPAUSE_CUE_RE = /폐경|완경|갱년기\s*이후|생리가\s*(?:끊겼|끊긴|끝났|없어진)|menopaus|post-?menopaus/i;
+  const ELDERLY_FEMALE_CUE_RE = /할머니|노파|노모|칠순|팔순|구순|노인|백발\s*노|고령|grandmother|grandma|elderly\s+(?:woman|lady)|old\s+(?:woman|lady)/i;
+  const CHILD_AGE_CUE_RE = /유아|어린아이|어린이|꼬마|초등학생|소녀\s*이전|toddler|young\s+child/i;
+
+  const normalizeSpecies = (raw = '') => {
+    const s = textOf(raw).toLowerCase();
+    if (!s) return '';
+    if (ENTITY_SPECIES_PROFILES[s]) return s;
+    if (SPECIES_CYBORG_RE.test(s)) return 'cyborg';
+    if (SPECIES_CONSTRUCT_RE.test(s)) return CONSTRUCT_FERTILE_CUE_RE.test(s) && !CONSTRUCT_INFERTILE_CUE_RE.test(s) ? 'construct_fertile' : 'construct';
+    if (SPECIES_UNDEAD_RE.test(s)) return 'undead';
+    if (SPECIES_DRAGON_RE.test(s)) return 'dragon';
+    if (SPECIES_ELF_RE.test(s)) return 'elf';
+    if (SPECIES_DWARF_RE.test(s)) return 'dwarf';
+    if (SPECIES_SIREN_RE.test(s)) return 'siren';
+    if (SPECIES_MERMAID_RE.test(s)) return 'mermaid';
+    if (SPECIES_FAIRY_RE.test(s)) return 'fairy';
+    if (SPECIES_BEASTKIN_RE.test(s)) return 'beastkin';
+    if (SPECIES_DEMON_RE.test(s)) return 'demon';
+    if (/인간|사람|human|mortal/i.test(s)) return 'human';
+    return '';
+  };
+
+  const resolveLifeStage = (species = 'human', age = null, textBag = '', agingProfile = 'normal') => {
+    const sp = SPECIES_LIFE_STAGES[species] ? species : 'human';
+    const table = SPECIES_LIFE_STAGES[sp];
+    let stageId = '';
+    if (sp === 'dragon') {
+      if (/해츨링|헤츨링|hatchling/i.test(textBag)) stageId = 'child';
+      else if (/유룡|어린\s*드래곤|young\s*dragon/i.test(textBag)) stageId = 'adolescent';
+      else if (/고룡|에인션트\s*드래곤|ancient\s*dragon/i.test(textBag)) stageId = 'elder';
+      else if (/장로룡|elder\s*dragon/i.test(textBag)) stageId = 'middle_aged';
+      else if (/성룡|adult\s*dragon/i.test(textBag)) stageId = 'adult';
+    }
+    if (!stageId && age != null) {
+      const effectiveAge = agingProfile === 'slow_aging' ? Math.round(age * 0.5) : age;
+      const row = table.find(([, maxAge]) => effectiveAge <= maxAge) || table[table.length - 1];
+      stageId = row[0];
+    }
+    if (!stageId) return null;
+    const chronoRow = table.find(([id]) => id === stageId) || table[2];
+    const effectiveStageId = (agingProfile === 'rejuvenated' || agingProfile === 'ageless') && (stageId === 'middle_aged' || stageId === 'elder')
+      ? 'young_adult'
+      : stageId;
+    const effRow = table.find(([id]) => id === effectiveStageId) || chronoRow;
+    const baseDef = LIFE_STAGE_DEFAULTS[effectiveStageId] || LIFE_STAGE_DEFAULTS.young_adult;
+    return {
+      id: effectiveStageId,
+      chronoId: stageId,
+      label: effRow[2],
+      chronoLabel: chronoRow[2],
+      humanEq: baseDef.humanEq,
+      isAdult: Boolean(baseDef.isAdult),
+      can: effRow[3] || baseDef.can,
+      cannot: effRow[4] !== undefined ? effRow[4] : baseDef.cannot
+    };
+  };
+
+  const inferDragonElement = (name = '', text = '') => {
+    const bag = `${name || ''} ${text || ''}`;
+    if (/블루\s*드래곤|빙룡|얼음|냉기|서리|빙결|화이트\s*드래곤|백룡|blue\s*dragon|ice\s*dragon|frost\s*dragon|cold\s*breath/i.test(bag)) return '냉기';
+    if (/레드\s*드래곤|화룡|적룡|화염|불꽃|red\s*dragon|fire\s*dragon|flame\s*breath/i.test(bag)) return '화염';
+    if (/청룡|뇌룡|번개|뇌전|폭풍|lightning\s*dragon|storm\s*dragon|thunder/i.test(bag)) return '뇌전';
+    if (/그린\s*드래곤|독룡|산성|독기|green\s*dragon|poison\s*dragon|acid/i.test(bag)) return '독기';
+    if (/블랙\s*드래곤|흑룡|어둠|암흑|black\s*dragon|shadow\s*dragon/i.test(bag)) return '어둠';
+    if (/골드\s*드래곤|금룡|성룡|빛|신성|gold\s*dragon|holy\s*dragon/i.test(bag)) return '빛';
+    return '';
+  };
+
+  const extractAgeNumber = (text = '') => {
+    const src = String(text || '');
+    if (!src) return null;
+    const explicit = src.match(/(?:나이|연령|age)\s*[:：\-=]?\s*(?:약\s*)?(\d{1,5})\s*(?:세|살|years?)?/i);
+    if (explicit) {
+      const n = Number(explicit[1]);
+      if (Number.isFinite(n) && n >= 0 && n <= 99999) return n;
+    }
+    const ko = src.match(/(?:^|[\s,([·])(\d{1,5})\s*(?:세|살)(?=$|[\s,.)\]·의는은이가을를로])/);
+    if (ko) {
+      const n = Number(ko[1]);
+      if (Number.isFinite(n) && n >= 0 && n <= 99999) return n;
+    }
+    const en = src.match(/\b(\d{1,5})\s*(?:years?\s*old|y\/o|yo)\b/i);
+    if (en) {
+      const n = Number(en[1]);
+      if (Number.isFinite(n) && n >= 0 && n <= 99999) return n;
+    }
+    if (/구순/.test(src)) return 90;
+    if (/팔순/.test(src)) return 80;
+    if (/칠순/.test(src)) return 70;
+    if (/환갑|육순/.test(src)) return 60;
+    return null;
+  };
+
+  const inferEntityBiology = (entity, cards = null, loreText = '', combinedText = '', opts = {}) => {
+    const name = textOf(opts?.name || entity?.name || '');
+    const eKey = entityKey(name);
+    const bodyCard = opts?.bodyCard || ensureArray(cards?.bodyCards).find(c => entityKey(c?.name || '') === eKey) || null;
+    const gender = normalizeGender(opts?.gender || entity?.gender || '');
+    const attrEntries = Object.entries(entity?.attributes || {});
+    let attrSpecies = '';
+    let attrAge = null;
+    let attrBag = '';
+    for (const [k, v] of attrEntries) {
+      const val = textOf(typeof v === 'string' ? v : v?.value || '');
+      if (!val) continue;
+      attrBag += ` ${k}: ${val}`;
+      if (!attrSpecies && /종족|종|species|race|유형|type|정체|체질/i.test(k)) {
+        attrSpecies = normalizeSpecies(val);
+      }
+      if (attrAge == null && /나이|연령|age/i.test(k)) {
+        const parsed = Number(val.replace(/[^\d]/g, ''));
+        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 99999) attrAge = parsed;
+      }
+    }
+    const cardBag = `${bodyCard?.constitution || ''} ${bodyCard?.baselineNotes || ''}`;
+    const scopedScene = name ? sentencesMentioning(combinedText, entityMatchNames(entity, name)).join(' ') : '';
+    const fullBag = `${name} ${cardBag} ${attrBag} ${loreText || ''} ${scopedScene}`;
+
+    const prevBio = opts?.prevBio && typeof opts.prevBio === 'object' ? opts.prevBio : null;
+    let species = normalizeSpecies(bodyCard?.species || '') || attrSpecies || normalizeSpecies(cardBag) || normalizeSpecies(`${name} ${loreText || ''}`) || normalizeSpecies(scopedScene) || (prevBio?.species && prevBio.species !== 'human' ? prevBio.species : '') || 'human';
+    if (species === 'construct' && CONSTRUCT_FERTILE_CUE_RE.test(fullBag) && !CONSTRUCT_INFERTILE_CUE_RE.test(fullBag) && bodyCard?.species !== 'construct') {
+      species = 'construct_fertile';
+    }
+    const profile = ENTITY_SPECIES_PROFILES[species] || ENTITY_SPECIES_PROFILES.human;
+
+    let age = null;
+    if (bodyCard?.age != null && String(bodyCard.age).trim() !== '' && Number.isFinite(Number(bodyCard.age))) {
+      age = Math.max(0, Math.round(Number(bodyCard.age)));
+    } else if (attrAge != null) {
+      age = attrAge;
+    } else {
+      age = extractAgeNumber(`${cardBag} ${loreText || ''}`) ?? extractAgeNumber(scopedScene);
+    }
+    if (age == null && species === 'human') {
+      if (ELDERLY_FEMALE_CUE_RE.test(`${name} ${cardBag} ${loreText || ''} ${scopedScene}`)) age = 75;
+      else if (CHILD_AGE_CUE_RE.test(`${name} ${cardBag} ${loreText || ''}`)) age = 8;
+    }
+
+    const explicitAging = String(bodyCard?.agingProfile || '').trim();
+    let agingProfile = 'normal';
+    if (explicitAging && AGING_PROFILE_LABELS[explicitAging]) {
+      agingProfile = explicitAging;
+    } else if (AGING_REJUVENATED_RE.test(fullBag)) {
+      agingProfile = 'rejuvenated';
+    } else if (AGING_AGELESS_RE.test(fullBag)) {
+      agingProfile = 'ageless';
+    } else if (AGING_SLOW_RE.test(fullBag)) {
+      agingProfile = 'slow_aging';
+    } else if (prevBio?.agingProfile && prevBio.agingProfile !== 'normal' && AGING_PROFILE_LABELS[prevBio.agingProfile]) {
+      agingProfile = prevBio.agingProfile;
+    }
+
+    const lifeStage = profile.inorganic ? null : resolveLifeStage(species, age, fullBag, agingProfile);
+    const effectiveMenopauseAge = (agingProfile === 'rejuvenated' || agingProfile === 'ageless')
+      ? 0
+      : (agingProfile === 'slow_aging' && profile.menopauseAge > 0 ? Math.round(profile.menopauseAge * 2) : profile.menopauseAge);
+
+    const explicitRepro = String(bodyCard?.reproState || '').trim();
+    let reproState = '';
+    if (gender === 'male') {
+      reproState = 'male';
+    } else if (explicitRepro && REPRO_STATE_LABELS[explicitRepro]) {
+      reproState = explicitRepro;
+    } else if (species === 'construct_fertile') {
+      reproState = 'fertile_synthetic';
+    } else if (profile.inorganic || !profile.canConceive) {
+      reproState = 'infertile';
+    } else if (lifeStage && !lifeStage.isAdult) {
+      reproState = 'pre_menarche';
+    } else if (MENOPAUSE_CUE_RE.test(fullBag)) {
+      reproState = 'menopause';
+    } else if (CONSTRUCT_INFERTILE_CUE_RE.test(`${cardBag} ${loreText || ''}`)) {
+      reproState = 'infertile';
+    } else if (age != null && effectiveMenopauseAge > 0 && age >= effectiveMenopauseAge) {
+      reproState = 'menopause';
+    } else if (age != null && profile.menarcheAge > 0 && age < profile.menarcheAge) {
+      reproState = 'pre_menarche';
+    } else {
+      reproState = 'fertile';
+    }
+
+    const canMenstruate = gender !== 'male' && !profile.inorganic && reproState === 'fertile' && profile.canMenstruate && (!lifeStage || lifeStage.isAdult);
+    const canConceive = gender !== 'male' && (reproState === 'fertile' || reproState === 'fertile_synthetic') && (!lifeStage || lifeStage.isAdult);
+    const cycleLength = canMenstruate
+      ? clamp(bodyCard?.cycleLengthDays, 21, 365, profile.cycleLength || 28)
+      : (reproState === 'fertile_synthetic' ? 28 : 0);
+    const periodDuration = canMenstruate
+      ? clamp(bodyCard?.periodDurationDays, 2, 14, profile.periodDuration || 5)
+      : 0;
+    const gestationWeeks = canConceive ? (profile.gestationWeeks || 40) : 0;
+    const element = species === 'dragon' ? inferDragonElement(name, `${cardBag} ${loreText || ''} ${scopedScene}`) : '';
+
+    return {
+      species,
+      speciesLabel: profile.label,
+      profile,
+      age,
+      agingProfile,
+      agingLabel: AGING_PROFILE_LABELS[agingProfile] || '',
+      lifeStage,
+      inorganic: Boolean(profile.inorganic),
+      cybernetic: Boolean(profile.cybernetic),
+      reproState,
+      reproLabel: REPRO_STATE_LABELS[reproState] || '',
+      canMenstruate,
+      canConceive,
+      canHaveBiologicalStatus: !profile.inorganic,
+      cycleLength,
+      periodDuration,
+      gestationWeeks,
+      fertilityMod: canConceive ? Number(profile.fertilityMod ?? 1) : 0,
+      element
+    };
+  };
+  const compactBioSummary = (bio) => (bio ? {
+    species: bio.species,
+    speciesLabel: bio.speciesLabel,
+    age: bio.age,
+    agingProfile: bio.agingProfile || 'normal',
+    agingLabel: bio.agingLabel || '',
+    lifeStage: bio.lifeStage ? { ...bio.lifeStage } : null,
+    inorganic: Boolean(bio.inorganic),
+    cybernetic: Boolean(bio.cybernetic),
+    reproState: bio.reproState,
+    reproLabel: bio.reproLabel,
+    canMenstruate: Boolean(bio.canMenstruate),
+    canConceive: Boolean(bio.canConceive),
+    gestationWeeks: Number(bio.gestationWeeks || 0),
+    fertilityMod: Number(bio.fertilityMod ?? 1),
+    element: bio.element || ''
+  } : null);
+
   const entityKey = (name) => normalizeKey(name);
   const entityMatchNames = (ent, fallbackName = '') => uniqueTexts([ent?.name || fallbackName, ...ensureArray(ent?.aliases)], 16).filter(Boolean);
   const entityMentionedInText = (name, text = '', entities = null) => {
@@ -2461,8 +2979,8 @@
     return entityMatchNames(ent, name).some(t => src.includes(t));
   };
   const KR_COMP_SUR_RE = /^(?:남궁|황보|제갈|사공|선우|서문|독고|동방)/;
-  const PUBLIC_TRANSIT_LOC_RE = /카페|베이커리|빵집|식당|레스토랑|역|거리|길|공원|학교|대학|회사|사무실|마트|백화점|편의점|병원|도서관|서점|광장|로비|cafe|bakery|station|street|park|restaurant|mall|office|library/i;
-  const PRIVATE_ROOM_LOC_RE = /침실|욕실|화장실|침대|욕조|샤워|방\b|\d{3,4}호|bedroom|bathroom|shower|tub/i;
+  const PUBLIC_TRANSIT_LOC_RE = /카페|베이커리|빵집|식당|레스토랑|역|거리|길|공원|학교|대학|회사|사무실|마트|백화점|편의점|병원|도서관|서점|광장|로비|선술집|여관|길드|성채|신전|마탑|객잔|주루|연무장|문파|산채|함교|격납고|우주정거장|정거장|의료실|에어록|cafe|bakery|station|street|park|restaurant|mall|office|library|tavern|inn|guild|temple|bridge|hangar|airlock|medbay/i;
+  const PRIVATE_ROOM_LOC_RE = /침실|욕실|화장실|침대|욕조|샤워|침소|내실|폐관실|선실|숙소|방\b|\d{3,4}호|bedroom|bathroom|shower|tub|cabin|quarters/i;
   const KO_RELATIONAL_ROLES = new Set([
     '언니', '오빠', '형', '누나', '동생', '여동생', '남동생', '쌍둥이',
     '엄마', '어머니', '아빠', '아버지', '부모', '부모님',
@@ -2472,7 +2990,8 @@
     '친구', '절친', '소꿉친구', '선배', '후배', '동기', '동료', '이웃', '룸메이트', '집주인',
     '상사', '부하', '비서', '집사', '메이드', '시녀', '호위', '기사', '주인',
     '스승', '제자', '선생님', '교수님', '담임', '의사', '주치의', '간호사', '변호사', '형사',
-    '사장', '대표', '회장', '팀장', '부장', '과장', '점장', '매니저', '코치', '감독'
+    '사장', '대표', '회장', '팀장', '부장', '과장', '점장', '매니저', '코치', '감독',
+    '사부', '사형', '사저', '사매', '사제', '문주', '장문인', '교주', '단장', '영주', '공작', '성녀', '함장', '부함장', '오퍼레이터', '박사'
   ]);
   const EN_RELATIONAL_ROLES = new Set([
     'sister', 'brother', 'mother', 'mom', 'father', 'dad', 'parent',
@@ -2871,7 +3390,8 @@
             [...ensureArray(priGauge.effects), ...ensureArray(secGauge.effects)].forEach((ef) => {
               if (ef?.id && (!byId.has(ef.id) || Number(ef.untilTurn || 0) > Number(byId.get(ef.id).untilTurn || 0))) byId.set(ef.id, ef);
             });
-            mergedGauge.effects = [...byId.values()].slice(0, STATUS_EFFECT_MAX_ACTIVE + 1);
+            mergedGauge.effects = [...byId.values()].slice(0, STATUS_EFFECT_MAX_MANUAL);
+            if (priGauge.autoLocked || secGauge.autoLocked) mergedGauge.autoLocked = true;
           }
           map[priGaugeKey] = mergedGauge;
           if (secGaugeKey !== priGaugeKey) delete map[secGaugeKey];
@@ -3353,6 +3873,7 @@
   };
   const DEFAULT_CARDS = () => ({
     bodyCards: [],
+    abilityCards: [],
     bondCards: [],
     intimacyCards: [],
     relsimProfiles: [],
@@ -3362,6 +3883,7 @@
     const src = raw && typeof raw === 'object' ? raw : {};
     return {
       bodyCards: Array.isArray(src.bodyCards) ? src.bodyCards.filter(Boolean).slice(0, 24) : [],
+      abilityCards: Array.isArray(src.abilityCards) ? src.abilityCards.filter(Boolean).slice(0, 24) : [],
       bondCards: Array.isArray(src.bondCards) ? src.bondCards.filter(Boolean).slice(0, 24) : [],
       intimacyCards: Array.isArray(src.intimacyCards) ? src.intimacyCards.filter(Boolean).slice(0, 24) : [],
       relsimProfiles: Array.isArray(src.relsimProfiles) ? src.relsimProfiles.filter(Boolean).slice(0, 24) : [],
@@ -3376,6 +3898,7 @@
     gauges: {
       sleep: {},
       body: {},
+      ability: {},
       intimacy: {},
       relsim: { pairs: {} },
       worldDynamics: [],
@@ -3421,6 +3944,7 @@
       gauges: {
         sleep: gauges.sleep && typeof gauges.sleep === 'object' ? { ...gauges.sleep } : {},
         body: gauges.body && typeof gauges.body === 'object' ? { ...gauges.body } : {},
+        ability: gauges.ability && typeof gauges.ability === 'object' ? { ...gauges.ability } : {},
         intimacy: gauges.intimacy && typeof gauges.intimacy === 'object' ? { ...gauges.intimacy } : {},
         relsim: {
           pairs: gauges.relsim?.pairs && typeof gauges.relsim.pairs === 'object' ? { ...gauges.relsim.pairs } : {}
@@ -3445,7 +3969,7 @@
         status: Object.fromEntries(Object.entries(gauges.status && typeof gauges.status === 'object' ? gauges.status : {})
           .filter(([, v]) => v && typeof v === 'object')
           .slice(0, 40)
-          .map(([k, v]) => [k, { ...v, effects: ensureArray(v.effects).filter(ef => ef && STATUS_EFFECT_BY_ID[ef.id]).slice(0, STATUS_EFFECT_MAX_ACTIVE + 1) }])),
+          .map(([k, v]) => [k, { ...v, autoLocked: Boolean(v.autoLocked), effects: ensureArray(v.effects).filter(ef => ef && STATUS_EFFECT_BY_ID[ef.id]).slice(0, STATUS_EFFECT_MAX_MANUAL) }])),
         longAffinity: Object.fromEntries(Object.entries(gauges.longAffinity && typeof gauges.longAffinity === 'object' ? gauges.longAffinity : {})
           .filter(([, v]) => v && typeof v === 'object')
           .slice(0, 80)
@@ -4554,9 +5078,11 @@
             const sharesUserWord = uTxt && value.split(/[\s,·]+/).some(w => w.length >= 2 && uTxt.includes(w));
             if (uTxt && !mentionsOther && !looksProse && (value.length <= 24 || sharesUserWord)) {
               e.mood = compactText(value, 80);
+              e.moodTurnIdx = t;
             }
           } else {
             e.mood = compactText(value, 80);
+            e.moodTurnIdx = t;
           }
         }
         if (GOAL_ASPECT_RE.test(aspect) && !(targetIsPersona && attributed)) e.goals = pushTimed(e.goals, value, t, LIMITS.goals);
@@ -4839,6 +5365,31 @@
   const BODY_FATIGUE_RE = /피곤|피로|무기력|기력|지쳤|지친|지침|탈진|기진맥진|졸리|졸음|나른|fatigue|tired|exhaust|drowsy|letharg/i;
   const BODY_PAIN_RE = /통증|아프|두통|편두통|생리통|월경통|복통|쑤시|저리|결리|폭행|구속|pain|ache|cramp|migraine/i;
   const BODY_ILLNESS_SYM_RE = /열이|발열|미열|고열|오한|몸살|기침|어지러|어지럼|메스꺼|구토|fever|chill|dizzy|nausea|cough/i;
+  const BODY_RESTRAINT_TERMS_RE = /수갑|철봉|결박|밧줄|포박|묶(?:여|인|였)|벨트|handcuff|shackle|rope|restrain/i;
+  // A release sentence frees the target: "결박이 풀린", "수갑을 풀어", "벗어났다", "untied".
+  const BODY_STATE_RELEASE_RE = /(?:결박|수갑|밧줄|포박|구속|손목|발목|묶(?:인|였|여\s*있))[^.!?\n]{0,24}(?:풀(?:려|린|렸|어|어\s*주|어\s*줬|림)|벗어|해제|끊|열(?:렸|어|림)|자유)|(?:풀(?:어|어\s*주|어\s*줬|린|렸|림)|해제|벗겨)[^.!?\n]{0,16}(?:결박|수갑|밧줄|포박|손목|발목|묶)|(?:restrain\w*|handcuff\w*|binding\w*|rope\w*)[^.!?\n]{0,24}(?:released|removed|undone|off|loose)|untied|set\s+free/i;
+  const BODY_RESTRAINT_SYMPTOM = '구속';
+  // Continuity fields that describe a character's own physical presence (not acts they did to others).
+  const BODY_BINDING_STATE_FIELD_RE = /(?:신체|몸|상태|위치|구속|결박|posture|pose|body|status|location|bind)/i;
+  // Does this turn's text bind this specific character (possessive/passive), not merely mention them
+  // while they tie someone else?
+  const bindingSentenceFor = (name, text) => {
+    const raw = textOf(name);
+    const src = textOf(text);
+    if (!raw || !src) return false;
+    const esc = raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(
+      `(?:${esc}\\s*(?:의|이|가|은|는)?\\s*(?:손목|발목|몸|팔|양손|양발)?\\s*(?:이|가|은|는)?\\s*(?:벨트|이불|밧줄|수갑|결박|포박|구속)[^.!?\\n]{0,24}(?:묶|조이|감기|채우|차|걸)|`
+      + `${esc}\\s*(?:이|가|은|는)?\\s*(?:결박|수갑|밧줄|벨트|이불)[^.!?\\n]{0,12}(?:묶(?:여|였|인|혀)|결박(?:됐|되었|당|된)|조여|감겨|차)|`
+      + `${esc}\\s*의\\s*(?:손목|발목|몸|팔)[^.!?\\n]{0,16}(?:묶|조이|감기|결박|수갑))`, 'i');
+    return re.test(src);
+  };
+  // Freshness windows for per-turn Live fields (in story turns).
+  const LIVE_ATTR_RECENT_TURNS = 3;
+  const LIVE_ATTR_BAG_FRESH_TURNS = 1;
+  const LIVE_HEALTH_FRESH_TURNS = 2;
+  const LIVE_MOOD_STALE_TURNS = 1;
+  const LIVE_BODY_SIGNAL_MAX_AGE_TURNS = 1;
   const normalizeBodySymptom = (raw = '') => {
     const s = textOf(raw).toLowerCase();
     if (!s) return '';
@@ -4888,6 +5439,8 @@
       const periodPain = s === '생리통' && body.period?.active;
       const heavy = BODY_HEAVY_SYMPTOMS.has(s);
       const ttl = at.user ? BODY_SYMPTOM_TTL_TURNS * 3 : (heavy ? BODY_SYMPTOM_TTL_TURNS * 2 : BODY_SYMPTOM_TTL_TURNS);
+      // Restraint lasts until a release event clears it (see BODY_STATE_RELEASE_RE); only the
+      // normal long TTL catches a restraint the story silently dropped without narrating release.
       if (!periodPain && (turnGap > ttl || dayGap >= (heavy ? 2 : 1))) { changed = true; continue; }
       keep.push(s);
     }
@@ -4914,7 +5467,7 @@
     }
     return changed;
   };
-  const BODY_STATE_MEDICATION_RE = /약을|복용|진통제|해열제|처방|병원|치료|붕대|깁스|medicine|\bpill\b|bandage|\b(?:plaster|arm|leg|in\s+a)\s+cast\b/i;
+  const BODY_STATE_MEDICATION_RE = /약을|복용|진통제|해열제|처방|병원|치료|붕대|깁스|포션|치유\s*마법|엘릭서|금창약|영약|단약|탕약|운기조식|침술|메드베드|나노\s*치료|재생\s*젤|스팀팩|medicine|\bpill\b|bandage|potion|elixir|medbay|stimpack|\b(?:plaster|arm|leg|in\s+a)\s+cast\b/i;
   const BODY_STATE_PERIOD_START_RE = /생리(?:를|가|는)?\s*(?:시작|터졌|왔|나왔)|월경(?:을|이)?\s*(?:시작|터졌|왔)|生理(?:が|を)?(?:始ま|きた|来た|なっ)|period\s+(?:started|began)/i;
   const BODY_STATE_PERIOD_ONGOING_RE = /생리\s*중|생리\s*(?:[1-7]|[일이삼사오육칠])\s*일\s*(?:째|차)|생리대|탐폰|생리통|월경\s*중|월경통|그날(?:이라|이|중)|아랫배가\s*묵직|menstruat(?:ing|ion)|on\s+(?:her|my|their)\s+period/i;
   const BODY_STATE_PERIOD_ENDED_RE = /생리(?:가|는|도)?\s*(?:끝났|끝나|멈췄|멎었|지났)|월경(?:이|은)?\s*(?:끝났|끝나|멈췄|지났)|period\s+(?:ended|finished|stopped|is\s+over)/i;
@@ -4935,8 +5488,8 @@
     condom_slip_risk: Object.freeze({ label: '콘돔 이탈 위험', pattern: /콘돔(?:이|가)?\s*(?:빠졌|벗겨|흘러내렸|미끄러)|condom\s+(?:slipped|came off)/i }),
     withdrawal: Object.freeze({ label: '질외사정', pattern: /질외|밖으로\s*뺐|밖에\s*쌌|배\s*위에\s*쌌|얼굴에\s*쌌|입안에?\s*쌌|허벅지에\s*쌌|pulled out|withdrawal/i }),
     emergency_pill: Object.freeze({ label: '사후피임약', pattern: /사후\s*피임약|응급\s*피임약|morning[\s-]after|plan\s*b/i }),
-    pill: Object.freeze({ label: '경구피임약', pattern: /피임약|경구\s*피임|birth control pill/i }),
-    iud: Object.freeze({ label: '루프·피임시술', pattern: /루프|자궁내\s*피임|미레나|임플라논|피임\s*시술|\biud\b|contraceptive implant/i }),
+    pill: Object.freeze({ label: '경구피임약', pattern: /피임약|경구\s*피임|피임\s*약초|피임탕|피임\s*탕약|생식\s*억제제|birth control pill/i }),
+    iud: Object.freeze({ label: '루프·피임시술', pattern: /루프|자궁내\s*피임|미레나|임플라논|피임\s*시술|피임\s*마법|피임\s*칩|피임\s*임플란트|\biud\b|contraceptive implant/i }),
     condom: Object.freeze({ label: '콘돔', pattern: /콘돔|라텍스|피임\s*기구|condom/i })
   });
   const BODY_STATE_CONTRACEPTION_MATCH_ORDER = Object.freeze(['condom_failed', 'condom_slip_risk', 'emergency_pill', 'withdrawal', 'pill', 'iud', 'none', 'condom']);
@@ -4954,7 +5507,7 @@
   const BODY_STATE_SLEEP_DEPRIVED_RE = /밤(?:을|새)\s*(?:새|꼬박|지새)|뜬눈으로|잠(?:을|도)?\s*(?:못\s*자|설쳤|이루지\s*못)|며칠째\s*(?:못\s*자|잠)|수면\s*부족|불면|insomnia|sleepless|sleep\s*depriv/i;
   const BODY_STATE_SLEEP_MAX_DEPTH = 200;
 
-  const WARDROBE_GARMENT_RE = /(코트|외투|재킷|셔츠|블라우스|스웨터|가디건|니트|원피스|치마|스커트|바지|청바지|슬랙스|속옷|브래지어|브라|팬티|스타킹|양말|신발|구두|운동화|안경|넥타이|coat|jacket|shirt|blouse|dress|skirt|pants|underwear|bra|panties|shoes|glasses)/i;
+  const WARDROBE_GARMENT_RE = /(코트|외투|재킷|셔츠|블라우스|스웨터|가디건|니트|원피스|치마|스커트|바지|청바지|슬랙스|속옷|브래지어|브라|팬티|스타킹|양말|신발|구두|운동화|안경|넥타이|갑옷|투구|망토|로브|튜닉|코르셋|건틀릿|도포|무복|장삼|속적삼|비단옷|요대|면사|우주복|파일럿\s*슈트|강화복|파워\s*아머|바디슈트|전술복|바이저|coat|jacket|shirt|blouse|dress|skirt|pants|underwear|bra|panties|shoes|glasses|armor|cloak|robe|tunic|corset|spacesuit|bodysuit|visor)/i;
   const WARDROBE_EXPLICIT_UNDRESS_RE = /(?:벗었|벗어|벗고|벗겨|벗겼|벗기|탈의|\btook\s*off\b|\btake\s*off\b|\bslip(?:ped)?\s*off\b|\bremoved\b|\bundress(?:ed)?\b)/i;
   const WARDROBE_UNFASTEN_RE = /(?:풀었|풀어|끌렀|끌러|unbutton|unzip)/i;
   const WARDROBE_UNFASTEN_IDIOM_RE = /(?:긴장|숨|손|팔|마음|오해|경계|표정|힘|피로)을?\s*(?:풀|끌)/i;
@@ -6159,18 +6712,21 @@
   };
 
   const computeCyclePhase = (cycleDay = 1, cycleLength = 28, periodDuration = 5, special = '', irregular = false, baseCycleLength = 28) => {
-    const len = clamp(cycleLength, 21, irregular ? 50 : 40, 28);
-    const dur = clamp(periodDuration, 3, 8, 5);
+    if (special === 'menopause') return { phase: 'menopause', label: '폐경', fertile: false, riskWeight: 0 };
+    if (special === 'synthetic_fertile') return { phase: 'synthetic_fertile', label: '인공자궁 (임신 가능)', fertile: true, riskWeight: 0.45 };
+    const maxLen = Math.max(irregular ? 50 : 40, Math.min(365, Number(cycleLength || 28)));
+    const len = clamp(cycleLength, 21, maxLen, 28);
+    const dur = clamp(periodDuration, 0, 14, 5);
     const day = clamp(cycleDay, 1, len, 1);
-    const baseLen = clamp(baseCycleLength || 28, 21, 40, 28);
+    const baseLen = clamp(baseCycleLength || 28, 21, 365, 28);
     if (special === 'pregnant') return { phase: 'pregnant', label: '임신', fertile: false, riskWeight: 0 };
     if (special === 'delayed') {
       return irregular
         ? { phase: 'delayed', label: '월경 지연 (생리불순)', fertile: false, riskWeight: 0.3 }
         : { phase: 'delayed', label: '월경 지연', fertile: false, riskWeight: 0 };
     }
-    const ovulationDay = Math.max(dur + 4, len - 14);
-    if (day <= dur) {
+    const ovulationDay = len > 45 ? Math.max(dur + 4, Math.round(len * 0.5)) : Math.max(dur + 4, len - 14);
+    if (dur > 0 && day <= dur) {
       return {
         phase: 'menstrual',
         label: irregular ? `월경기 (${day}일차 · 불규칙)` : `월경기 (${day}일차)`,
@@ -6236,13 +6792,16 @@
     luteal: '#f472b6',
     follicular: '#94a3b8',
     pregnant: '#a855f7',
-    delayed: '#f59e0b'
+    delayed: '#f59e0b',
+    menopause: '#64748b',
+    synthetic_fertile: '#38bdf8'
   });
 
   const cycleScaleFor = (cycleLength = 28, periodDuration = 5, special = '', irregular = false, baseCycleLength = 28) => {
-    const len = clamp(cycleLength, 21, irregular ? 50 : 40, 28);
-    const dur = clamp(periodDuration, 3, 8, 5);
-    if (special === 'pregnant' || special === 'delayed') {
+    const maxLen = Math.max(irregular ? 50 : 40, Math.min(365, Number(cycleLength || 28)));
+    const len = clamp(cycleLength, 21, maxLen, 28);
+    const dur = clamp(periodDuration, 0, 14, 5);
+    if (special === 'pregnant' || special === 'delayed' || special === 'menopause' || special === 'synthetic_fertile') {
       const info = computeCyclePhase(1, len, dur, special, irregular, baseCycleLength);
       return [[1, info.label, CYCLE_PHASE_TONES[info.phase] || '#f472b6']];
     }
@@ -6258,14 +6817,15 @@
 
   const syncCycleAndPeriod = (body, cycleDay, cycleLength, periodDuration, special, storyDay, seeded = false, opts = {}) => {
     const irregular = opts.irregular !== undefined ? Boolean(opts.irregular) : Boolean(body.cycle?.irregular);
-    const baseLen = clamp(opts.baseCycleLength ?? body.cycle?.baseCycleLength ?? 28, 21, 40, 28);
-    const len = clamp(cycleLength, 21, irregular ? 50 : 40, baseLen);
-    const dur = clamp(periodDuration, 3, 8, 5);
+    const baseLen = clamp(opts.baseCycleLength ?? body.cycle?.baseCycleLength ?? 28, 21, 365, 28);
+    const maxLen = Math.max(irregular ? 50 : 40, Math.min(365, Number(cycleLength || baseLen)));
+    const len = clamp(cycleLength, 21, maxLen, baseLen);
+    const dur = clamp(periodDuration, 0, 14, 5);
     const day = clamp(cycleDay, 1, len, 1);
     const cycleIndex = Math.max(0, Number(opts.cycleIndex ?? body.cycle?.cycleIndex ?? 0));
     const irregularReason = irregular ? textOf(opts.irregularReason ?? body.cycle?.irregularReason ?? '') : '';
     const info = computeCyclePhase(day, len, dur, special, irregular, baseLen);
-    const isMenstrual = !special && day <= dur;
+    const isMenstrual = !special && dur > 0 && day <= dur;
     body.period = isMenstrual
       ? { active: true, day, startedTurn: body.period?.active ? (body.period.startedTurn || 0) : (body.lastUpdatedTurn || 0) }
       : { active: false, day: 0, startedTurn: body.period?.startedTurn || 0 };
@@ -6503,13 +7063,23 @@
       const unownedNpcLines = (!isP && npcCount === 1)
         ? splitBodyLines(turn?.assistantText || '').filter(l => l && !otherNpcNames.some(o => l.toLowerCase().includes(o.toLowerCase())) && lineOwnerKey(l) === ownKey)
         : [];
+      const freshAttrText = (k) => {
+        const v = ent?.attributes?.[k];
+        if (!v) return '';
+        const vt = Number(v.turnIdx || 0);
+        if (vt > 0 && turnIdx > 0 && (turnIdx - vt) > LIVE_ATTR_BAG_FRESH_TURNS) return '';
+        return textOf(typeof v === 'string' ? v : v.value);
+      };
+      const freshHealth = (ent?.health && (!ent?.healthTurnIdx || !turnIdx || (turnIdx - Number(ent.healthTurnIdx || 0)) <= LIVE_HEALTH_FRESH_TURNS))
+        ? textOf(ent.health)
+        : '';
       const attrHealthBag = [
-        textOf(ent?.health || ''),
-        textOf(ent?.attributes?.['컨디션']?.value || ''),
-        textOf(ent?.attributes?.['체력']?.value || ''),
-        textOf(ent?.attributes?.['피로']?.value || ''),
-        textOf(ent?.attributes?.['부상']?.value || ''),
-        textOf(ent?.attributes?.['상태']?.value || '')
+        freshHealth,
+        freshAttrText('컨디션'),
+        freshAttrText('체력'),
+        freshAttrText('피로'),
+        freshAttrText('부상'),
+        freshAttrText('상태')
       ].filter(Boolean).join(' ');
       const scopeTextBase = scopeLines.length ? scopeLines.join(' ') : (solo ? combined : '');
       const scopeText = [scopeTextBase, unownedNpcLines.join(' '), attrHealthBag].filter(Boolean).join(' ');
@@ -6517,11 +7087,31 @@
         ? { ...readerState.gauges.body[key] }
         : { name: target, gender: '', illnesses: [], injuries: [], symptoms: [], period: { active: false, day: 0, startedTurn: 0 }, cycle: null, contraception: '', recovered: [], strain: 0, lastUpdatedTurn: turnIdx };
 
+      // Check explicit female menstrual/pregnancy cues on target (never cross-attribute when another character is in the sentence).
+      const exclusiveCycleLines = scopeLines.filter(line => !otherNames.some(o => line.toLowerCase().includes(o.toLowerCase())));
+      const cycleCueText = exclusiveCycleLines.length ? exclusiveCycleLines.join(' ') : ((solo && !isP && !otherNames.length) ? combined : '');
+      const hasFemaleCycleCue = Boolean(cycleCueText) && (
+        BODY_STATE_PERIOD_START_RE.test(cycleCueText) || BODY_STATE_PERIOD_ONGOING_RE.test(cycleCueText) || BODY_STATE_PERIOD_ENDED_RE.test(cycleCueText)
+        || BODY_STATE_OVULATION_RE.test(cycleCueText) || BODY_STATE_FERTILE_RE.test(cycleCueText) || BODY_STATE_PMS_RE.test(cycleCueText)
+        || BODY_STATE_DELAYED_RE.test(cycleCueText) || BODY_STATE_IRREGULAR_RE.test(cycleCueText)
+        || (BODY_STATE_PREGNANT_RE.test(cycleCueText) && !BODY_STATE_PREGNANCY_NEG_RE.test(cycleCueText))
+      );
+      if (!gender && hasFemaleCycleCue && !(isP && otherNames.length > 0)) gender = 'female';
+      if (ent && gender && (isP ? gender !== ent.gender : !ent.gender)) ent.gender = gender;
+      prevBody.gender = gender;
+
+      const bio = inferEntityBiology(ent, cards, genderLore, combined, { name: target, bodyCard: card, gender, prevBio: prevBody.bio });
+      prevBody.bio = compactBioSummary(bio);
+
       const turnDay = extractStoryDay(turn, combined, prevBody.cycle?.lastStoryDay ?? null);
-      for (const [illKey, spec] of Object.entries(BODY_STATE_ILLNESS)) {
-        if (scopeText && spec.pattern.test(scopeText) && !prevBody.illnesses.find(i => i.key === illKey)) {
-          prevBody.illnesses.push({ key: illKey, label: spec.label, days: spec.days, signs: spec.signs, startedTurn: turnIdx, startedDay: turnDay.storyDay });
+      if (!bio.inorganic) {
+        for (const [illKey, spec] of Object.entries(BODY_STATE_ILLNESS)) {
+          if (scopeText && spec.pattern.test(scopeText) && !prevBody.illnesses.find(i => i.key === illKey)) {
+            prevBody.illnesses.push({ key: illKey, label: spec.label, days: spec.days, signs: spec.signs, startedTurn: turnIdx, startedDay: turnDay.storyDay });
+          }
         }
+      } else {
+        prevBody.illnesses = [];
       }
       if (scopeText && BODY_STATE_INJURY_RE.test(scopeText)) {
         const m = scopeText.match(BODY_STATE_INJURY_RE);
@@ -6535,7 +7125,19 @@
         attrHealthBag
       ].filter(l => l && !RELSIM_THIRD_PARTY_RE.test(l)).join(' ');
       const symRe = new RegExp(`${BODY_STATE_SYMPTOM_RE.source}|${BODY_ASSAULT_RE.source}`, 'gi');
-      if (symptomScanText && symRe.test(symptomScanText)) {
+      const restraintReleasedHere = Boolean(scopeText && BODY_STATE_RELEASE_RE.test(scopeText));
+      const contTarget = normalizeKey(target);
+      const contChar = (Array.isArray(continuityState?.characters) ? continuityState.characters : [])
+        .find((c) => {
+          const cn = normalizeKey(c?.name || c?.canonicalName || '');
+          return cn && contTarget && (cn === contTarget || cn.endsWith(contTarget) || contTarget.endsWith(cn));
+        });
+      const contBound = contChar
+        ? Object.entries(contChar.state && typeof contChar.state === 'object' ? contChar.state : {})
+          .some(([k, v]) => BODY_BINDING_STATE_FIELD_RE.test(k) && BODY_RESTRAINT_TERMS_RE.test(textOf(v)))
+        : false;
+      const boundNow = !restraintReleasedHere && (contBound || bindingSentenceFor(target, scopeText));
+      if (!bio.inorganic && symptomScanText && symRe.test(symptomScanText)) {
         symRe.lastIndex = 0;
         const hits = symptomScanText.match(symRe) || [];
         const nextSyms = [...ensureArray(prevBody.symptoms)];
@@ -6543,11 +7145,29 @@
         for (const h of hits) {
           const norm = normalizeBodySymptom(h);
           if (!norm) continue;
+          if (norm === BODY_RESTRAINT_SYMPTOM && !boundNow) continue;
           if (!nextSyms.includes(norm)) nextSyms.push(norm);
           seen[norm] = { turn: turnIdx, day: turnDay.storyDay };
         }
         prevBody.symptoms = nextSyms.slice(-6);
         prevBody.symptomSeen = seen;
+      } else if (bio.inorganic) {
+        prevBody.symptoms = ensureArray(prevBody.symptoms).filter(s => s === BODY_RESTRAINT_SYMPTOM);
+      }
+      if (boundNow) {
+        const nextSyms = [...ensureArray(prevBody.symptoms)];
+        if (!nextSyms.includes(BODY_RESTRAINT_SYMPTOM)) nextSyms.push(BODY_RESTRAINT_SYMPTOM);
+        prevBody.symptoms = nextSyms.slice(-6);
+        prevBody.symptomSeen = { ...(prevBody.symptomSeen && typeof prevBody.symptomSeen === 'object' ? prevBody.symptomSeen : {}), [BODY_RESTRAINT_SYMPTOM]: { turn: turnIdx, day: turnDay.storyDay } };
+      } else {
+        if (ensureArray(prevBody.symptoms).includes(BODY_RESTRAINT_SYMPTOM)) {
+          prevBody.symptoms = ensureArray(prevBody.symptoms).filter(s => s !== BODY_RESTRAINT_SYMPTOM);
+          if (prevBody.symptomSeen) delete prevBody.symptomSeen[BODY_RESTRAINT_SYMPTOM];
+        }
+        if (ent && Array.isArray(ent.body)) {
+          const keptSignals = ent.body.filter(x => !BODY_RESTRAINT_TERMS_RE.test(textOf(typeof x === 'string' ? x : x?.text || '')));
+          if (keptSignals.length !== ent.body.length) ent.body = keptSignals;
+        }
       }
       if (scopeText && BODY_STATE_MEDICATION_RE.test(scopeText)) {
         const m = scopeText.match(BODY_STATE_MEDICATION_RE);
@@ -6569,19 +7189,6 @@
       }
       expireBodyConditions(prevBody, turnIdx, turnDay.storyDay);
 
-      // Check explicit female menstrual/pregnancy cues on target (never cross-attribute when another character is in the sentence).
-      const exclusiveCycleLines = scopeLines.filter(line => !otherNames.some(o => line.toLowerCase().includes(o.toLowerCase())));
-      const cycleCueText = exclusiveCycleLines.length ? exclusiveCycleLines.join(' ') : ((solo && !isP && !otherNames.length) ? combined : '');
-      const hasFemaleCycleCue = Boolean(cycleCueText) && (
-        BODY_STATE_PERIOD_START_RE.test(cycleCueText) || BODY_STATE_PERIOD_ONGOING_RE.test(cycleCueText) || BODY_STATE_PERIOD_ENDED_RE.test(cycleCueText)
-        || BODY_STATE_OVULATION_RE.test(cycleCueText) || BODY_STATE_FERTILE_RE.test(cycleCueText) || BODY_STATE_PMS_RE.test(cycleCueText)
-        || BODY_STATE_DELAYED_RE.test(cycleCueText) || BODY_STATE_IRREGULAR_RE.test(cycleCueText)
-        || (BODY_STATE_PREGNANT_RE.test(cycleCueText) && !BODY_STATE_PREGNANCY_NEG_RE.test(cycleCueText))
-      );
-      if (!gender && hasFemaleCycleCue && !(isP && otherNames.length > 0)) gender = 'female';
-      if (ent && gender && (isP ? gender !== ent.gender : !ent.gender)) ent.gender = gender;
-      prevBody.gender = gender;
-
       // Persistent contraception mention (pill / iud / emergency_pill) updates body.contraception.
       for (const bKey of ['emergency_pill', 'pill', 'iud']) {
         if (BODY_STATE_CONTRACEPTION[bKey].pattern.test(scopeText || combined)) {
@@ -6591,13 +7198,43 @@
       }
 
       const dayInfo = extractStoryDay(turn, combined, prevBody.cycle?.lastStoryDay ?? null);
-      if (gender === 'male') {
+      if (gender === 'male' || bio.reproState === 'infertile' || bio.reproState === 'pre_menarche') {
         prevBody.period = { active: false, day: 0, startedTurn: 0 };
         prevBody.cycle = null;
         prevBody.pregnancy = null;
+      } else if (bio.reproState === 'menopause') {
+        prevBody.period = { active: false, day: 0, startedTurn: 0 };
+        prevBody.pregnancy = null;
+        prevBody.lastUpdatedTurn = turnIdx;
+        syncCycleAndPeriod(prevBody, 1, 28, 0, 'menopause', dayInfo.storyDay, false, { irregular: false, baseCycleLength: 28 });
+      } else if (bio.reproState === 'fertile_synthetic') {
+        let special = 'synthetic_fertile';
+        if (BODY_STATE_PREGNANCY_END_RE.test(cycleCueText)) {
+          prevBody.pregnancy = { status: 'postpartum', recoveryStartDay: dayInfo.storyDay, conceivedTurn: turnIdx, aware: true, source: 'record' };
+        } else if (BODY_STATE_PREGNANT_RE.test(cycleCueText) && !BODY_STATE_PREGNANCY_NEG_RE.test(cycleCueText)) {
+          special = 'pregnant';
+          const wm = cycleCueText.match(/(\d{1,2})\s*주/);
+          const statedWeeks = wm ? clamp(Number(wm[1]), 1, Math.max(42, bio.gestationWeeks || 40), 4) : Number(prevBody.pregnancy?.lmpWeeks || 4);
+          const conceivedDay = prevBody.pregnancy?.conceivedDay != null ? prevBody.pregnancy.conceivedDay : (dayInfo.storyDay - Math.max(0, (statedWeeks - 2) * 7));
+          prevBody.pregnancy = { status: 'pregnant', conceivedDay, conceivedTurn: prevBody.pregnancy?.conceivedTurn || turnIdx, aware: true, source: 'record', lmpWeeks: statedWeeks, gestationWeeks: bio.gestationWeeks || 40 };
+        }
+        if (prevBody.pregnancy?.status === 'pregnant') {
+          special = 'pregnant';
+          const elapsedDays = Math.max(0, dayInfo.storyDay - Number(prevBody.pregnancy.conceivedDay ?? dayInfo.storyDay));
+          const lmpWeeks = prevBody.pregnancy.source === 'record' && prevBody.pregnancy.lmpWeeks && elapsedDays === 0
+            ? prevBody.pregnancy.lmpWeeks
+            : Math.floor(elapsedDays / 7) + 2;
+          const aware = prevBody.pregnancy.source === 'record' || elapsedDays >= 21;
+          prevBody.pregnancy = { ...prevBody.pregnancy, elapsedDays, lmpWeeks, aware, gestationWeeks: bio.gestationWeeks || 40 };
+        } else if (prevBody.pregnancy?.status === 'postpartum') {
+          const recDays = Math.max(0, dayInfo.storyDay - Number(prevBody.pregnancy.recoveryStartDay ?? dayInfo.storyDay));
+          prevBody.pregnancy = recDays >= 42 ? null : { ...prevBody.pregnancy, recoveryDays: recDays };
+        }
+        prevBody.lastUpdatedTurn = turnIdx;
+        syncCycleAndPeriod(prevBody, 1, 28, 0, special, dayInfo.storyDay, false, { irregular: false, baseCycleLength: 28 });
       } else if (gender === 'female') {
-        const baseCycleLen = clamp(card?.cycleLengthDays, 21, 40, 28);
-        const periodDur = clamp(card?.periodDurationDays, 3, 8, 5);
+        const baseCycleLen = bio.cycleLength || clamp(card?.cycleLengthDays, 21, 365, 28);
+        const periodDur = bio.periodDuration || clamp(card?.periodDurationDays, 2, 14, 5);
         const loreBag = `${genderLore || ''} ${card?.constitution || ''} ${card?.baselineNotes || ''}`;
         let irregular = Boolean(prevBody.cycle?.irregular);
         let irregularReason = String(prevBody.cycle?.irregularReason || '');
@@ -6618,19 +7255,20 @@
           irregularReason = '로어/체질';
         }
         let cycleIndex = Math.max(0, Number(prevBody.cycle?.cycleIndex || 0));
-        let cycleLen = irregular
+        let cycleLen = irregular && baseCycleLen <= 40
           ? (prevBody.cycle?.irregular && prevBody.cycle?.cycleLength >= 21 && prevBody.cycle?.cycleLength <= 48
             ? prevBody.cycle.cycleLength
             : computeIrregularCycleLength(baseCycleLen, scopeId, key, cycleIndex))
           : baseCycleLen;
-        const ovDay = Math.max(periodDur + 4, cycleLen - 14);
+        const ovDay = cycleLen > 45 ? Math.max(periodDur + 4, Math.round(cycleLen * 0.5)) : Math.max(periodDur + 4, cycleLen - 14);
         const statedDay = (() => {
-          const m = cycleCueText.match(/(?:생리|월경|period)\s*(?:day\s*)?([1-7])\s*(?:일\s*(?:째|차))?/i);
-          return m ? Number(m[1]) : null;
+          const m = cycleCueText.match(/(?:생리|월경|period)\s*(?:day\s*)?([1-9]\d?)\s*(?:일\s*(?:째|차))?/i);
+          return m ? clamp(Number(m[1]), 1, Math.max(7, periodDur), 1) : null;
         })();
 
         let cycleDay = Number(prevBody.cycle?.cycleDay || 0);
         let special = String(prevBody.cycle?.special || '');
+        if (special === 'menopause' || special === 'synthetic_fertile') special = '';
         let seeded = Boolean(prevBody.cycle?.seeded);
 
         if (BODY_STATE_PREGNANCY_END_RE.test(cycleCueText)) {
@@ -6642,9 +7280,10 @@
           seeded = false;
           if (!cycleDay) cycleDay = cycleLen;
           const wm = cycleCueText.match(/(\d{1,2})\s*주/);
-          const statedWeeks = wm ? clamp(Number(wm[1]), 1, 42, 4) : Number(prevBody.pregnancy?.lmpWeeks || 4);
+          const maxW = Math.max(42, bio.gestationWeeks || 40);
+          const statedWeeks = wm ? clamp(Number(wm[1]), 1, maxW, 4) : Number(prevBody.pregnancy?.lmpWeeks || 4);
           const conceivedDay = prevBody.pregnancy?.conceivedDay != null ? prevBody.pregnancy.conceivedDay : (dayInfo.storyDay - Math.max(0, (statedWeeks - 2) * 7));
-          prevBody.pregnancy = { status: 'pregnant', conceivedDay, conceivedTurn: prevBody.pregnancy?.conceivedTurn || turnIdx, aware: true, source: 'record', lmpWeeks: statedWeeks };
+          prevBody.pregnancy = { status: 'pregnant', conceivedDay, conceivedTurn: prevBody.pregnancy?.conceivedTurn || turnIdx, aware: true, source: 'record', lmpWeeks: statedWeeks, gestationWeeks: bio.gestationWeeks || 40 };
         } else if (BODY_STATE_DELAYED_RE.test(cycleCueText)) {
           special = 'delayed';
           seeded = false;
@@ -6681,7 +7320,7 @@
         } else if (cycleDay > 0) {
           if (dayInfo.delta > 0 && special !== 'pregnant' && prevBody.pregnancy?.status !== 'pregnant') {
             const rawNext = cycleDay - 1 + dayInfo.delta;
-            if (irregular && rawNext >= cycleLen) {
+            if (irregular && baseCycleLen <= 40 && rawNext >= cycleLen) {
               cycleIndex += Math.floor(rawNext / cycleLen);
               cycleLen = computeIrregularCycleLength(baseCycleLen, scopeId, key, cycleIndex);
               cycleDay = (rawNext % cycleLen) + 1;
@@ -6703,7 +7342,7 @@
             ? prevBody.pregnancy.lmpWeeks
             : Math.floor(elapsedDays / 7) + 2;
           const aware = prevBody.pregnancy.source === 'record' || elapsedDays >= 21;
-          prevBody.pregnancy = { ...prevBody.pregnancy, elapsedDays, lmpWeeks, aware };
+          prevBody.pregnancy = { ...prevBody.pregnancy, elapsedDays, lmpWeeks, aware, gestationWeeks: bio.gestationWeeks || 40 };
         } else if (prevBody.pregnancy?.status === 'postpartum') {
           const recDays = Math.max(0, dayInfo.storyDay - Number(prevBody.pregnancy.recoveryStartDay ?? dayInfo.storyDay));
           prevBody.pregnancy = recDays >= 42 ? null : { ...prevBody.pregnancy, recoveryDays: recDays };
@@ -6723,12 +7362,13 @@
       for (const ill of prevBody.illnesses) findings.push(illnessFindingOf(target, ill, dayInfo.storyDay));
       for (const inj of prevBody.injuries) findings.push(injuryFindingOf(target, inj, dayInfo.storyDay));
       if (prevBody.pregnancy?.status === 'pregnant') {
+        const gestNote = prevBody.pregnancy.gestationWeeks && prevBody.pregnancy.gestationWeeks !== 40 ? ` / ${prevBody.pregnancy.gestationWeeks}주 기준` : '';
         findings.push({
           person: target,
           title: `${target} · 임신 ${prevBody.pregnancy.lmpWeeks}주차 (${prevBody.pregnancy.aware ? '본인 인지' : '초기 미자각'})`,
           body: prevBody.pregnancy.aware
-            ? `의사식 임신 ${prevBody.pregnancy.lmpWeeks}주 (수정 +2주 기준) — 몸 변화·피로 반영`
-            : `고정 시드 판정 (${prevBody.pregnancy.lmpWeeks}주 · 경과 ${prevBody.pregnancy.elapsedDays || 0}일) — 아직 본인도 모름 (조기 자각 금지)`
+            ? `의사식 임신 ${prevBody.pregnancy.lmpWeeks}주 (수정 +2주 기준${gestNote}) — 몸 변화·피로 반영`
+            : `고정 시드 판정 (${prevBody.pregnancy.lmpWeeks}주 · 경과 ${prevBody.pregnancy.elapsedDays || 0}일${gestNote}) — 아직 본인도 모름 (조기 자각 금지)`
         });
       } else if (prevBody.pregnancy?.status === 'postpartum') {
         findings.push({
@@ -6744,7 +7384,7 @@
         || Number(readerState?.gauges?.intimacy?.[key]?.excitement || 0) >= 35
       );
       if (prevBody.period?.active) findings.push(periodFindingOf(target, prevBody.period, card, prevBody.cycle));
-      else if (prevBody.cycle && ((prevBody.cycle.fertile && fertileCueActive) || prevBody.cycle.special || prevBody.cycle.phase === 'pms' || prevBody.cycle.phase === 'delayed')) {
+      else if (prevBody.cycle && prevBody.cycle.phase !== 'menopause' && prevBody.cycle.phase !== 'synthetic_fertile' && ((prevBody.cycle.fertile && fertileCueActive) || prevBody.cycle.special || prevBody.cycle.phase === 'pms' || prevBody.cycle.phase === 'delayed')) {
         findings.push({
           person: target,
           title: `${target} · 주기 상태 (${prevBody.cycle.phaseLabel})`,
@@ -7210,14 +7850,15 @@
       toneParts.push(collapse.summary);
     }
 
-    const isMenstruating = normGender !== 'male' && Boolean(body?.period?.active || body?.cycle?.phase === 'menstrual');
+    const isInorganic = Boolean(body?.bio?.inorganic);
+    const isMenstruating = !isInorganic && normGender !== 'male' && Boolean(body?.period?.active || body?.cycle?.phase === 'menstrual');
     const periodDay = Number(body?.period?.day || body?.cycle?.cycleDay || 0);
-    const isIrregular = normGender !== 'male' && Boolean(body?.cycle?.irregular);
-    const isDelayed = normGender !== 'male' && !isMenstruating && body?.cycle?.phase === 'delayed';
-    const isPms = normGender !== 'male' && !isMenstruating && !isDelayed && body?.cycle?.phase === 'pms';
-    const hasPain = BODY_PAIN_RE.test(symBag) || injuries.length > 0 || ensureArray(body?.illnesses).some(i => ['migraine', 'sprain', 'fracture'].includes(i?.key));
-    const hasFatigue = BODY_FATIGUE_RE.test(symBag) || (sleep && !sleep.asleep && Number(sleep.wakefulness ?? 100) < 85) || conditionScore <= 55;
-    const hasIllness = illnesses.length > 0 || BODY_ILLNESS_SYM_RE.test(symBag);
+    const isIrregular = !isInorganic && normGender !== 'male' && Boolean(body?.cycle?.irregular);
+    const isDelayed = !isInorganic && normGender !== 'male' && !isMenstruating && body?.cycle?.phase === 'delayed';
+    const isPms = !isInorganic && normGender !== 'male' && !isMenstruating && !isDelayed && body?.cycle?.phase === 'pms';
+    const hasPain = !isInorganic && (BODY_PAIN_RE.test(symBag) || injuries.length > 0 || ensureArray(body?.illnesses).some(i => ['migraine', 'sprain', 'fracture'].includes(i?.key)));
+    const hasFatigue = !isInorganic && (BODY_FATIGUE_RE.test(symBag) || (sleep && !sleep.asleep && Number(sleep.wakefulness ?? 100) < 85) || conditionScore <= 55);
+    const hasIllness = !isInorganic && (illnesses.length > 0 || BODY_ILLNESS_SYM_RE.test(symBag));
     const awarePreg = body?.pregnancy?.status === 'pregnant' && Boolean(body?.pregnancy?.aware);
 
     if (isMenstruating) {
@@ -7833,6 +8474,26 @@
     };
   };
 
+  const storyTimeMsOf = (text = '') => {
+    const parsed = LibraLink.utils.time.parseStoryDate(textOf(text));
+    return parsed ? parsed.ms : null;
+  };
+  // The packet clock can be a coarse scene label ("YYYY-MM-DD 밤") while the continuity clock
+  // has already rolled past midnight. Read relative labels against the newer of the two,
+  // sharing the SDK parser so part-of-day words resolve identically everywhere.
+  const newerStoryTimeOf = (a = '', b = '') => {
+    const ta = textOf(a);
+    const tb = textOf(b);
+    if (!ta) return tb;
+    if (!tb) return ta;
+    const pick = LibraLink?.utils?.time?.pickNewer;
+    if (typeof pick === 'function') return pick(ta, tb);
+    const ma = storyTimeMsOf(ta);
+    const mb = storyTimeMsOf(tb);
+    if (ma === null) return tb;
+    if (mb === null) return ta;
+    return mb >= ma ? tb : ta;
+  };
   const analyzeIntimacy = (turn, cards, readerState, continuityState, entities, loreEntries = [], cfg = {}, persona = null, scopeId = 'global') => {
     const combined = `${String(turn?.userText || '')}\n${String(turn?.assistantText || '')}`;
     const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
@@ -7847,7 +8508,10 @@
     const sexEntries = [];
     const activePeers = [];
     const solo = targets.length <= 1;
-    const turnTimeStr = textOf(turn?.packet?.time || turn?.computedTime?.display || '');
+    const turnTimeStr = newerStoryTimeOf(
+      turn?.packet?.time || turn?.computedTime?.display || '',
+      continuityState?.narrative?.sceneTime || ''
+    ) || textOf(turn?.packet?.time || turn?.computedTime?.display || '');
 
     const targetMeta = targets.map((target) => {
       const key = readerKeyOf(readerState.gauges.intimacy, target);
@@ -8156,13 +8820,15 @@
           if (['pill', 'iud', 'emergency_pill'].includes(prev.barrier.state)) {
             body.contraception = prev.barrier.label;
           }
-          if (gender === 'female' && body.cycle && sexTxt && PENETRATIVE_VAGINAL_RE.test(sexTxt) && !INTIMACY_NON_VAGINAL_POSITIONS.has(prev.position)) {
+          const canConceiveNow = body.bio ? Boolean(body.bio.canConceive) : (gender === 'female');
+          if (canConceiveNow && body.cycle && body.cycle.phase !== 'menopause' && sexTxt && PENETRATIVE_VAGINAL_RE.test(sexTxt) && !INTIMACY_NON_VAGINAL_POSITIONS.has(prev.position)) {
             const bState = prev.barrier.state;
             const riskBarrier = ['none', 'condom_failed', 'condom_slip_risk', 'withdrawal'].includes(bState);
             const internalCum = /안에\s*쌌|속에\s*쌌|질내에?\s*(?:사정|쌌)|질내사정|came inside/i.test(sexTxt);
             if (riskBarrier || (internalCum && !['pill', 'iud', 'condom'].includes(bState))) {
               const bFactor = { none: 1, condom_failed: 1, condom_slip_risk: 0.7, withdrawal: 0.45, emergency_pill: 0.15, condom: 0.05, pill: 0.03, iud: 0.02 }[bState] ?? 0.85;
-              const score = Number(body.cycle.riskWeight || 0.2) * bFactor * (internalCum ? 1.25 : 0.85);
+              const fertilityMod = body.bio ? clamp(body.bio.fertilityMod ?? 1, 0, 1.5, 1) : 1;
+              const score = Number(body.cycle.riskWeight || 0.2) * bFactor * (internalCum ? 1.25 : 0.85) * fertilityMod;
               const level = score >= 0.65 ? '매우 높음' : (score >= 0.35 ? '높음' : (score >= 0.15 ? '보통' : '낮음'));
               const note = internalCum ? '질내 사정 정황 반영' : '비피임 삽입 정황 반영';
               body.cycle.lastRisk = { turnIdx, level, score: Number(score.toFixed(2)), barrierState: bState, barrierLabel: prev.barrier.label, note };
@@ -8181,6 +8847,7 @@
                     aware: false,
                     lmpWeeks: 2,
                     elapsedDays: 0,
+                    gestationWeeks: Number(body.bio?.gestationWeeks || 40),
                     source: 'seeded'
                   };
                 }
@@ -9012,11 +9679,219 @@
   };
 
   // ══════════════════════════════════════════════════════════════════════════
+  // Ability & Energy System (v2.13.0): per-character energy systems (mana/qi/esper/divine/cyber),
+  // rank/tier, vessel size, innate talent, growth ceiling & limit-break — designed so fusion/mixed
+  // worlds (modern fantasy, hunter, murim+fantasy, SF) never cross-contaminate characters.
+  // ══════════════════════════════════════════════════════════════════════════
+  const ABILITY_SYSTEMS = Object.freeze({
+    mana: Object.freeze({ id: 'mana', label: '마력 · 마나', unit: '마력', genre: 'fantasy', cue: /마력|마나|마법|마력\s*회로|서클|영창|주문|마도|오러|소드\s*마스터|아크메이지|mana|magic\s*circuit|spell|circle/i }),
+    qi: Object.freeze({ id: 'qi', label: '단전 · 진기 (내공)', unit: '진기', genre: 'murim', cue: /단전|진기|내공|경맥|운기조식|무공|초식|검기|검강|호신강기|경공|무림|강호|화경|현경|초절정|절정\s*고수|심법|주화입마|dantian|qi|martial\s*arts|internal\s*energy/i }),
+    esper: Object.freeze({ id: 'esper', label: '초능력 · 헌터 (각성)', unit: '이능 에너지', genre: 'fantasy', cue: /각성자|헌터|초능력|이능|에스퍼|가이드|게이트|던전\s*브레이크|국가권력급|(?:EX|SSS|SS|S|A|B|C|D|E|F)\s*급\s*(?:헌터|각성자|능력자|에스퍼|스킬)|esper|hunter|awakened|ability\s*user/i }),
+    divine: Object.freeze({ id: 'divine', label: '신성력 · 정령력', unit: '신성/정령력', genre: 'fantasy', cue: /신성력|성력|정령력|정령술|축복|성녀|성기사|사제|divine\s*power|holy\s*power|spirit\s*power/i }),
+    cyber: Object.freeze({ id: 'cyber', label: '사이버 · 의체/사이오닉', unit: '코어 출력', genre: 'sf', cue: /의체|임플란트|신경\s*링크|사이버네틱|사이오닉|나노머신|코어\s*출력|강화복|파워\s*아머|오버클럭|cybernetic|implant|neural\s*link|psionic|nanomachine/i })
+  });
+  const ABILITY_SYSTEM_OPTIONS = Object.freeze([
+    ['', '자동 추정'],
+    ['mana', '마력 · 마나 (판타지)'],
+    ['qi', '단전 · 진기 (무협)'],
+    ['esper', '초능력 · 헌터 (각성)'],
+    ['divine', '신성력 · 정령력'],
+    ['cyber', '사이버 · 의체/사이오닉 (SF)'],
+    ['mana+qi', '복합: 마력 + 진기 (퓨전)'],
+    ['mana+esper', '복합: 마력 + 초능력'],
+    ['qi+esper', '복합: 진기 + 초능력'],
+    ['none', '비능력자 (없음)']
+  ]);
+  const ABILITY_VESSEL_LABELS = Object.freeze({
+    small: '소형 (좁은 그릇)',
+    standard: '표준',
+    large: '대용량 (넓은 그릇)',
+    massive: '초대형 (규격 외·재해급)'
+  });
+  const ABILITY_VESSEL_OPTIONS = Object.freeze([
+    ['', '자동 / 미지정'],
+    ['small', '소형 (좁은 그릇)'],
+    ['standard', '표준'],
+    ['large', '대용량 (넓은 그릇)'],
+    ['massive', '초대형 (규격 외·재해급)']
+  ]);
+  const ABILITY_TALENT_LABELS = Object.freeze({
+    none: '무재 (無才)',
+    ordinary: '범재',
+    gifted: '수재 · 기재',
+    genius: '천재',
+    transcendent: '만년일우 · 규격 외'
+  });
+  const ABILITY_TALENT_OPTIONS = Object.freeze([
+    ['', '미지정'],
+    ['none', '무재 (無才)'],
+    ['ordinary', '범재'],
+    ['gifted', '수재 · 기재'],
+    ['genius', '천재'],
+    ['transcendent', '만년일우 · 규격 외']
+  ]);
+  const ABILITY_LIMIT_BREAK_LABELS = Object.freeze({
+    fixed: '그릇 고정 (선천 한계 돌파 불가)',
+    expandable: '후천 확장 가능 (수련·영약으로 확장)',
+    breakable: '그릇 돌파 가능 (각성·환골탈태·초월)',
+    broken: '한계 돌파 완료 (기존 그릇 초월)'
+  });
+  const ABILITY_LIMIT_BREAK_OPTIONS = Object.freeze([
+    ['', '미지정'],
+    ['fixed', '그릇 고정 (돌파 불가)'],
+    ['expandable', '후천 확장 가능 (수련·영약)'],
+    ['breakable', '그릇 깨기 가능 (각성·환골탈태)'],
+    ['broken', '한계 돌파 완료 (초월)']
+  ]);
+  const ABILITY_RANK_RE = /(?:국가권력급|(?:EX|SSS|SS|S|A|B|C|D|E|F)\s*급|\d{1,2}\s*서클|소드\s*마스터|그랜드\s*마스터|대현자|아크메이지|자연경|생사경|현경|화경|초절정|절정|일류|이류|삼류)/i;
+  const ABILITY_SPEND_RE = /시전|영창|발동|방출|초식|검기|검강|브레스|필살|폭발|전력\s*투구|오버클럭|마력을\s*(?:쏟|소모|끌어)|진기를\s*(?:쏟|소모|끌어)|기력이\s*빠|능력을\s*(?:쓰|사용|발동)|cast(?:ing)?\s+spell|unleashed/i;
+  const ABILITY_RECOVER_RE = /운기조식|명상|마력\s*회복|마나\s*회복|진기\s*회복|포션|마나\s*포션|영약|단약|충전|휴식|숙면|푹\s*잤|meditat|recharge|mana\s*potion/i;
+
+  const parseAbilitySystemsField = (raw = '') => {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s || s === 'none') return [];
+    const out = [];
+    for (const part of s.split(/[+,/\s]+/)) {
+      if (ABILITY_SYSTEMS[part] && !out.includes(part)) out.push(part);
+    }
+    return out;
+  };
+  const inferEntityAbility = (entity, cards = null, loreText = '', combinedText = '', opts = {}) => {
+    const name = textOf(opts?.name || entity?.name || '');
+    const eKey = entityKey(name);
+    const abilityCard = opts?.abilityCard || ensureArray(cards?.abilityCards).find(c => entityKey(c?.name || '') === eKey) || null;
+    if (abilityCard?.system === 'none') {
+      return { hasAbility: false, systems: [], systemLabels: [], rank: '', vesselScale: '', innateTalent: '', growthCeiling: '', limitBreak: '', skills: '' };
+    }
+    let attrBag = '';
+    let attrRank = '';
+    for (const [k, v] of Object.entries(entity?.attributes || {})) {
+      const val = textOf(typeof v === 'string' ? v : v?.value || '');
+      if (!val) continue;
+      attrBag += ` ${k}: ${val}`;
+      if (!attrRank && /등급|경지|서클|랭크|급수|능력|rank|tier|realm/i.test(k)) {
+        const rm = val.match(ABILITY_RANK_RE);
+        if (rm) attrRank = rm[0].replace(/\s+/g, '');
+        else if (val.length <= 24) attrRank = val;
+      }
+    }
+    const cardBag = `${abilityCard?.rank || ''} ${abilityCard?.growthCeiling || ''} ${abilityCard?.skills || ''}`;
+    const otherNames = ensureArray(opts?.otherNames).map(n => textOf(n).toLowerCase()).filter(Boolean);
+    const nameTerms = entityMatchNames(entity, name).map(t => t.toLowerCase()).filter(Boolean);
+    const scopedScene = name
+      ? String(combinedText || '')
+        .split(/(?<=[.!?。…\n"”」』])\s+|\n+|,\s+/)
+        .map(s => textOf(s))
+        .filter((cl) => {
+          if (!cl) return false;
+          const low = cl.toLowerCase();
+          if (!nameTerms.some(t => low.includes(t))) return false;
+          if (otherNames.some(o => low.includes(o))) return false;
+          return true;
+        })
+        .join(' ')
+      : '';
+    const fullBag = `${cardBag} ${attrBag} ${loreText || ''} ${scopedScene}`;
+
+    let systems = parseAbilitySystemsField(abilityCard?.system || '');
+    if (!systems.length) {
+      for (const [id, spec] of Object.entries(ABILITY_SYSTEMS)) {
+        if (spec.cue.test(fullBag)) systems.push(id);
+      }
+    }
+    const explicitRank = textOf(abilityCard?.rank || '') || attrRank || (fullBag.match(ABILITY_RANK_RE)?.[0]?.replace(/\s+/g, '') || '');
+    const vesselScale = String(abilityCard?.vesselScale || '').trim()
+      || (/규격\s*외|재해급|무한대|바다\s*같은\s*(?:마력|진기)|초대형/.test(fullBag) ? 'massive'
+        : (/방대한|넘치는|대용량|넓은\s*(?:단전|그릇|마력\s*회로)/.test(fullBag) ? 'large'
+          : (/좁은\s*(?:단전|그릇|마력\s*회로)|미약한\s*(?:마력|진기)/.test(fullBag) ? 'small' : '')));
+    const innateTalent = String(abilityCard?.innateTalent || '').trim()
+      || (/만년일우|전무후무|신동/.test(fullBag) ? 'transcendent'
+        : (/천재|절세\s*기재/.test(fullBag) ? 'genius'
+          : (/기재|수재|재능이?\s*뛰어/.test(fullBag) ? 'gifted'
+            : (/무재|재능이?\s*없|삼류\s*그릇/.test(fullBag) ? 'none' : ''))));
+    const growthCeiling = textOf(abilityCard?.growthCeiling || '');
+    const limitBreak = String(abilityCard?.limitBreak || '').trim()
+      || (/한계\s*돌파\s*완료|그릇을?\s*(?:깼|깨뜨렸|부쉈)|초월자/.test(fullBag) ? 'broken'
+        : (/그릇을?\s*깰|한계\s*돌파\s*가능|환골탈태|각성\s*가능/.test(fullBag) ? 'breakable'
+          : (/후천\s*확장|단전\s*확장|마력\s*회로\s*확장/.test(fullBag) ? 'expandable' : '')));
+    const skills = textOf(abilityCard?.skills || '');
+    const hasAbility = Boolean(systems.length || explicitRank || vesselScale || innateTalent || growthCeiling || limitBreak || skills);
+    return {
+      hasAbility,
+      systems,
+      systemLabels: systems.map(id => ABILITY_SYSTEMS[id]?.label || id),
+      rank: explicitRank,
+      vesselScale,
+      vesselLabel: ABILITY_VESSEL_LABELS[vesselScale] || '',
+      innateTalent,
+      talentLabel: ABILITY_TALENT_LABELS[innateTalent] || '',
+      growthCeiling,
+      limitBreak,
+      limitBreakLabel: ABILITY_LIMIT_BREAK_LABELS[limitBreak] || '',
+      skills
+    };
+  };
+
+  const analyzeAbility = (turn, cards, readerState, continuityState, entities, loreEntries = [], persona = null) => {
+    const g = readerState?.gauges;
+    if (!g) return [];
+    if (!g.ability || typeof g.ability !== 'object') g.ability = {};
+    const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
+    const combined = `${String(turn?.userText || '')}\n${String(turn?.assistantText || '')}`;
+    const names = collectKnownCharacters(combined, cards, continuityState, entities, turn?.packet?.cast);
+    const mentioned = names.filter(n => entityMentionedInText(n, combined, entities)).slice(0, 5);
+    const findings = [];
+    for (const target of mentioned) {
+      const eKey = entityKey(target);
+      const ent = entities?.[eKey] || null;
+      const key = readerKeyOf(g.ability, target);
+      const prev = g.ability[key] && typeof g.ability[key] === 'object' ? { ...g.ability[key] } : null;
+      const loreTxt = loreTextForEntity(target, loreEntries, ent, cards).rawText;
+      const otherNames = mentioned.filter(n => entityKey(n) !== eKey);
+      const info = inferEntityAbility(ent, cards, loreTxt, combined, { name: target, otherNames });
+      if (!info.hasAbility && !prev) continue;
+      const scope = sentencesMentioning(combined, entityMatchNames(ent, target)).join(' ');
+      let energy = prev?.energy != null ? Number(prev.energy) : 100;
+      const spent = Boolean(scope && ABILITY_SPEND_RE.test(scope));
+      const recovered = Boolean(scope && ABILITY_RECOVER_RE.test(scope));
+      if (spent) energy = clamp(energy - 18, 0, 100, 80);
+      if (recovered) energy = clamp(energy + 30, 0, 100, 100);
+      if (!spent && !recovered && prev && Number(prev.lastUpdatedTurn || 0) < turnIdx && energy < 100) {
+        energy = clamp(energy + 6, 0, 100, 100);
+      }
+      const next = {
+        name: target,
+        systems: info.systems.length ? info.systems : ensureArray(prev?.systems),
+        systemLabels: info.systemLabels.length ? info.systemLabels : ensureArray(prev?.systemLabels),
+        rank: info.rank || prev?.rank || '',
+        energy: Math.round(energy),
+        vesselScale: info.vesselScale || prev?.vesselScale || '',
+        innateTalent: info.innateTalent || prev?.innateTalent || '',
+        growthCeiling: info.growthCeiling || prev?.growthCeiling || '',
+        limitBreak: info.limitBreak || prev?.limitBreak || '',
+        skills: info.skills || prev?.skills || '',
+        lastUpdatedTurn: turnIdx
+      };
+      g.ability[key] = next;
+      if (next.energy <= 25 && next.systems.length) {
+        const unit = ABILITY_SYSTEMS[next.systems[0]]?.unit || '에너지';
+        findings.push({
+          person: target,
+          title: `${target} · ${unit} 부족 (${next.energy}%)`,
+          body: `${next.systemLabels.join(' + ')}${next.rank ? ` · ${next.rank}` : ''} — 잔량 저하로 고위 시전·연속 사용 제약`
+        });
+      }
+    }
+    return findings.slice(0, 4);
+  };
+
+  // ══════════════════════════════════════════════════════════════════════════
   // Random status effects (v2.8.0): a small, seeded chance each turn that someone on stage catches a
   // passing condition (a cold, hiccups, a good mood, a curse in fantasy worlds). Seeds come from the
   // turn id, so a rebuild replays the same results and a reroll of the reply rolls again.
   // ══════════════════════════════════════════════════════════════════════════
   const STATUS_EFFECT_CATALOG = Object.freeze([
+    // Physical (몸)
     { id: 'cold', label: '감기 기운', kind: 'physical', tone: 'bad', turns: [4, 8], cond: -10, rel: 0, weight: 3, cure: /감기약|약을\s*먹|푹\s*자고|나았|다\s*나|회복/, directive: '코맹맹이 목소리와 잦은 재채기, 조금만 움직여도 금방 지친다' },
     { id: 'headache', label: '두통', kind: 'physical', tone: 'bad', turns: [2, 4], cond: -8, rel: -2, weight: 3, cure: /진통제|두통약|두통이\s*(?:가셨|사라|나았)/, directive: '관자놀이를 누르며 말수가 줄고 큰 소리에 예민하다' },
     { id: 'sprain', label: '발목 삠', kind: 'physical', tone: 'bad', turns: [4, 8], cond: -8, rel: 0, weight: 2, cure: /붕대|부목|파스|치료|다\s*나았/, directive: '한쪽 다리를 살짝 절며 뛰거나 격하게 움직이는 일을 피한다' },
@@ -9025,6 +9900,15 @@
     { id: 'hiccups', label: '딸꾹질', kind: 'physical', tone: 'mixed', turns: [1, 2], cond: 0, rel: 0, weight: 2, cure: /딸꾹질이\s*(?:멎|멈|그쳤)/, directive: '말 중간중간 딸꾹질이 끼어든다 (가볍게, 과장 없이)' },
     { id: 'sneezy', label: '알레르기', kind: 'physical', tone: 'bad', turns: [2, 4], cond: -4, rel: 0, weight: 2, cure: /약을\s*먹|가라앉/, directive: '눈이 가렵고 코를 훌쩍이며, 원인이 될 만한 것에서 슬쩍 멀어진다' },
     { id: 'energetic', label: '컨디션 최상', kind: 'physical', tone: 'good', turns: [2, 4], cond: 8, rel: 2, weight: 2, directive: '몸이 가볍고 의욕이 넘쳐 먼저 나서서 움직인다' },
+    { id: 'fatigue', label: '만성 피로', kind: 'physical', tone: 'bad', turns: [3, 6], cond: -12, rel: -1, weight: 3, cure: /푹\s*쉬|휴식|기력을\s*회복|원기|회복/, directive: '조금만 움직여도 다리가 풀려 틈만 나면 주저앉거나 드러눕고 싶어한다' },
+    { id: 'fever', label: '미열·몸살', kind: 'physical', tone: 'bad', turns: [3, 6], cond: -14, rel: 0, weight: 2, cure: /해열제|열이\s*내|약을\s*먹|간호|회복/, directive: '볼이 붉게 달아오르고 으슬으슬 떨며 자꾸 기대거나 눕고 싶어한다' },
+    { id: 'soreThroat', label: '목 잠김', kind: 'physical', tone: 'bad', turns: [2, 5], cond: -4, rel: 0, weight: 2, cure: /따뜻한\s*차|목캔디|목이\s*풀|나았/, directive: '목소리가 쉬고 갈라져 크게 말하거나 노래·영창을 하려다 켁켁거린다' },
+    { id: 'muscleAche', label: '근육통', kind: 'physical', tone: 'bad', turns: [2, 5], cond: -8, rel: 0, weight: 2, cure: /마사지|파스|온천|목욕|풀렸/, directive: '팔다리가 뻐근해 일어설 때마다 신음이 새고 동작이 뻣뻣하다' },
+    { id: 'dizzy', label: '어지럼증', kind: 'physical', tone: 'bad', turns: [2, 4], cond: -10, rel: 0, weight: 2, cure: /물을\s*마|쉬고|앉아\s*쉬|진정|가라앉/, directive: '갑자기 일어서면 시야가 핑 돌아 벽이나 상대를 붙잡고 잠시 멈춘다' },
+    { id: 'tipsy', label: '알딸딸함·취기', kind: 'physical', tone: 'mixed', turns: [2, 4], cond: -4, rel: 3, weight: 2, cure: /술이\s*깨|해장|찬물|정신이\s*들/, directive: '볼이 발그레하고 말투가 평소보다 풀리며 작은 일에도 웃음이 난다' },
+    { id: 'chilled', label: '한기·몸 떨림', kind: 'physical', tone: 'bad', turns: [2, 4], cond: -6, rel: 0, weight: 2, cure: /따뜻|난로|담요|모닥불|몸이\s*녹/, directive: '손끝이 시리고 어깨를 움츠리며 따뜻한 곳이나 온기를 찾는다' },
+    { id: 'indigestion', label: '체함·속 쓰림', kind: 'physical', tone: 'bad', turns: [2, 4], cond: -6, rel: -1, weight: 2, cure: /소화제|매실|속이\s*편|나았/, directive: '명치가 답답해 음식 냄새만 맡아도 인상을 찌푸리고 천천히 숨을 고른다' },
+    // Mental (마음)
     { id: 'elated', label: '들뜸', kind: 'mental', tone: 'good', turns: [2, 5], cond: 0, rel: 4, weight: 3, directive: '괜히 기분이 좋아 말이 많아지고 잘 웃는다' },
     { id: 'irritable', label: '예민함', kind: 'mental', tone: 'bad', turns: [2, 4], cond: 0, rel: -4, weight: 3, cure: /기분이\s*풀|화가\s*풀|진정/, directive: '사소한 일에 날이 서 있고 말끝이 짧다 (상대를 미워해서가 아니다)' },
     { id: 'melancholy', label: '울적함', kind: 'mental', tone: 'bad', turns: [3, 6], cond: -3, rel: -2, weight: 2, cure: /기운을\s*(?:차|냈)|기분이\s*나아|웃음을\s*되찾/, directive: '이유 모를 울적함에 창밖을 오래 보거나 대답이 짧아진다' },
@@ -9033,56 +9917,139 @@
     { id: 'clumsy', label: '덜렁거림', kind: 'mental', tone: 'mixed', turns: [2, 3], cond: 0, rel: 0, weight: 2, directive: '자주 부딪히고 손에 든 것을 떨어뜨린다 (다치지 않을 정도로)' },
     { id: 'confident', label: '자신감 충만', kind: 'mental', tone: 'good', turns: [2, 4], cond: 0, rel: 2, weight: 2, directive: '평소보다 대담하게 의견을 말하고 먼저 제안한다' },
     { id: 'flustered', label: '안절부절', kind: 'mental', tone: 'mixed', turns: [2, 3], cond: 0, rel: 1, weight: 2, directive: '괜히 상대를 의식해 시선을 피하거나 말을 더듬는다' },
+    { id: 'spacedOut', label: '멍때림', kind: 'mental', tone: 'mixed', turns: [2, 4], cond: 0, rel: 0, weight: 2, cure: /정신을\s*차|번쩍|집중/, directive: '초점이 흐릿해 불러도 한 박자 늦게 돌아보고 방금 들은 말을 되묻는다' },
+    { id: 'stubborn', label: '고집불통', kind: 'mental', tone: 'mixed', turns: [2, 4], cond: 0, rel: -2, weight: 2, cure: /납득|수긍|고집을\s*꺾/, directive: '사소한 의견도 쉽게 굽히지 않고 팔짱을 낀 채 자기 방식을 밀어붙인다' },
+    { id: 'clingy', label: '어리광·의지', kind: 'mental', tone: 'mixed', turns: [2, 4], cond: 0, rel: 3, weight: 2, cure: /진정|혼자서도|기운을\s*차/, directive: '평소보다 곁에 바짝 붙어 있고 싶어하며 작은 칭찬이나 손길에 약해진다' },
+    { id: 'overthinking', label: '과잉 고민', kind: 'mental', tone: 'bad', turns: [2, 4], cond: -2, rel: -1, weight: 2, cure: /안심|괜찮다|마음을\s*놓/, directive: '작은 말 한마디에도 속뜻을 곱씹으며 혼자 심각한 표정을 짓는다' },
+    { id: 'mischievous', label: '장난기 폭발', kind: 'mental', tone: 'good', turns: [2, 4], cond: 0, rel: 2, weight: 2, cure: /진지해|그만둬|장난을\s*멈/, directive: '눈을 반짝이며 상대를 슬쩍 놀리거나 짓궂은 농담을 던지고 싶어한다' },
+    { id: 'hyperfocus', label: '과몰입', kind: 'mental', tone: 'mixed', turns: [2, 4], cond: 2, rel: 0, weight: 2, cure: /고개를\s*들|끝냈다|잠시\s*멈/, directive: '눈앞의 일에 지나치게 빠져들어 주변에서 부르는 소리를 자주 놓친다' },
+    // Fantasy / Hunter (판타지 · 헌터)
     { id: 'poisoned', label: '중독(독)', kind: 'fantasy', tone: 'bad', turns: [3, 5], cond: -15, rel: -2, weight: 2, cure: /해독|해독제|정화|치유\s*마법|힐/, directive: '안색이 창백하고 식은땀이 흐르며, 해독하기 전엔 기력이 계속 떨어진다' },
     { id: 'silenced', label: '침묵 저주', kind: 'fantasy', tone: 'bad', turns: [2, 4], cond: 0, rel: -1, weight: 2, cure: /저주가\s*풀|해주|정화|디스펠/, directive: '목소리가 잘 나오지 않아 몸짓이나 필담으로 뜻을 전한다 (주문 영창 불가)' },
     { id: 'manaDrain', label: '마력 고갈', kind: 'fantasy', tone: 'bad', turns: [2, 5], cond: -10, rel: 0, weight: 2, cure: /마력을\s*회복|포션|마나\s*회복|명상/, directive: '마력이 바닥나 마법을 쓰지 못하고 쉽게 숨이 찬다' },
     { id: 'charmed', label: '매혹', kind: 'fantasy', tone: 'mixed', turns: [1, 3], cond: 0, rel: 5, weight: 1, cure: /매혹이\s*풀|정신을\s*차|정화/, directive: '판단이 흐려 상대 말에 쉽게 끌려간다 (원래 성격의 핵심과 금지선은 그대로)' },
     { id: 'blessed', label: '축복', kind: 'fantasy', tone: 'good', turns: [2, 4], cond: 6, rel: 1, weight: 2, directive: '몸이 가볍고 운이 따라 작은 일들이 순조롭게 풀린다' },
-    { id: 'numb', label: '가벼운 마비', kind: 'fantasy', tone: 'bad', turns: [1, 3], cond: -6, rel: 0, weight: 1, cure: /마비가\s*풀|해독|치유/, directive: '손발 끝이 저려 섬세한 동작이 서툴다' }
+    { id: 'numb', label: '가벼운 마비', kind: 'fantasy', tone: 'bad', turns: [1, 3], cond: -6, rel: 0, weight: 1, cure: /마비가\s*풀|해독|치유/, directive: '손발 끝이 저려 섬세한 동작이 서툴다' },
+    { id: 'breathMisfire', label: '브레스·마력 엇나감', kind: 'fantasy', tone: 'mixed', turns: [2, 5], cond: -6, rel: 0, weight: 2, cure: /마력을\s*안정|정화|진정|가라앉/, directive: '고유 능력이나 브레스·주문을 쓰려다 기침이나 재채기와 함께 엉뚱하게 튀거나 김이 빠진다' },
+    { id: 'manaOverflow', label: '마력 과잉', kind: 'fantasy', tone: 'mixed', turns: [2, 4], cond: 4, rel: 1, weight: 2, cure: /마력을\s*방출|안정|명상/, directive: '몸 주변에 마력 불꽃·서리·빛가루가 통제 없이 새어 나와 작은 물건이 들썩인다' },
+    { id: 'petrifyCreep', label: '미세 석화', kind: 'fantasy', tone: 'bad', turns: [2, 4], cond: -10, rel: 0, weight: 1, cure: /석화\s*해제|정화|해독|치유/, directive: '손끝이나 어깨가 돌처럼 뻣뻣하게 굳어 관절이 무겁고 움직임이 둔하다' },
+    { id: 'dehydrated', label: '수분 부족·건조', kind: 'fantasy', tone: 'bad', turns: [2, 5], cond: -10, rel: -1, weight: 2, speciesOnly: ['mermaid', 'siren', 'fairy', 'dragon'], cure: /물을\s*마|바다|목욕|수분|적셨/, directive: '피부·비늘·목이 바짝 말라 기력이 급격히 떨어지고 물가나 수분을 간절히 찾는다' },
+    { id: 'scaleShedding', label: '탈피·비늘 간지러움', kind: 'fantasy', tone: 'mixed', turns: [3, 6], cond: -5, rel: -2, weight: 2, speciesOnly: ['dragon', 'mermaid', 'siren'], cure: /탈피가\s*끝|가라앉|진정/, directive: '비늘이나 날개·귀 주변이 근질거리고 예민해져 자주 몸을 비비거나 신경질을 낸다' },
+    { id: 'truthSpell', label: '진실의 저주', kind: 'fantasy', tone: 'mixed', turns: [1, 3], cond: 0, rel: 2, weight: 1, cure: /저주가\s*풀|해주|디스펠|정화/, directive: '거짓말을 하려다 속마음이 그대로 튀어나와 당황하며 입을 틀어막는다' },
+    { id: 'luckCurse', label: '불운 저주', kind: 'fantasy', tone: 'bad', turns: [2, 4], cond: -2, rel: 0, weight: 2, cure: /저주가\s*풀|정화|축복|디스펠/, directive: '발이 걸리거나 타이밍이 어긋나는 등 사소한 불운이 연달아 따라붙는다' },
+    { id: 'moonFever', label: '월광·야성 감응', kind: 'fantasy', tone: 'mixed', turns: [2, 4], cond: 2, rel: 3, weight: 2, cure: /진정|해가\s*뜨|아침|가라앉/, directive: '달빛이나 마력 파동에 감각이 날카로워지고 본능적인 충동·호기심이 강해진다' },
+    { id: 'awakeningRecoil', label: '이능 반동·과부하', kind: 'fantasy', tone: 'bad', turns: [2, 4], cond: -10, rel: -1, weight: 2, cure: /가이딩|안정제|휴식|진정/, directive: '각성 능력 반동으로 관자놀이가 욱신거리고 미세한 파동이 튀어 연속 사용이 어렵다' },
+    // Murim (무협)
+    { id: 'qiDrain', label: '진기 고갈', kind: 'murim', tone: 'bad', turns: [2, 5], cond: -10, rel: 0, weight: 3, cure: /운기조식|단약|영약|진기를\s*회복|내공을\s*회복/, directive: '단전이 텅 비어 내공·경공을 쓰기 어렵고 숨이 쉽게 가빠진다' },
+    { id: 'internalInjury', label: '내상', kind: 'murim', tone: 'bad', turns: [3, 6], cond: -16, rel: -1, weight: 2, cure: /운기조식|영약|단약|치료|내상이\s*나았/, directive: '가슴 안쪽이 묵직하게 울리며 무리하게 기를 끌어올리면 기침이나 피비린내가 올라온다' },
+    { id: 'qiDeviation', label: '주화입마 전조', kind: 'murim', tone: 'bad', turns: [2, 4], cond: -12, rel: -3, weight: 1, cure: /운기조식|심법|진정|혈도를\s*풀/, directive: '경맥의 기류가 엇갈려 열기와 냉기가 교차하고 사소한 자극에도 살기·조급함이 튀어나온다' },
+    { id: 'acupointSealed', label: '점혈·혈도 봉쇄', kind: 'murim', tone: 'bad', turns: [1, 3], cond: -8, rel: 0, weight: 2, cure: /해혈|혈도를\s*풀|점혈이\s*풀/, directive: '혈도가 막혀 팔다리 일부가 뻣뻣하거나 진기 순환이 끊겨 움직임이 둔하다' },
+    { id: 'qiBacklash', label: '기혈 역류', kind: 'murim', tone: 'bad', turns: [2, 4], cond: -10, rel: -1, weight: 2, cure: /운기조식|호흡을\s*가다듬|진정/, directive: '기혈이 거꾸로 치밀어 얼굴이 달아오르며 숨을 깊게 고르기 전엔 정밀한 초식이 흐트러진다' },
+    { id: 'innerDemon', label: '심마', kind: 'murim', tone: 'bad', turns: [2, 4], cond: -4, rel: -3, weight: 1, cure: /평정심|마음을\s*다잡|운기조식|깨달/, directive: '과거의 집착이나 불안이 환청·의심처럼 스쳐 눈빛이 잠시 날카롭게 흔들린다' },
+    // SF (사이버 · 우주)
+    { id: 'neuralOverload', label: '신경 과부하', kind: 'sf', tone: 'bad', turns: [2, 4], cond: -10, rel: -2, weight: 2, cure: /링크\s*해제|신경\s*안정제|재부팅|휴식/, directive: '신경 링크 과부하로 시야에 노이즈가 스치고 소음에 예민하며 반응이 미세하게 튄다' },
+    { id: 'implantGlitch', label: '의체·임플란트 오류', kind: 'sf', tone: 'bad', turns: [2, 5], cond: -8, rel: 0, weight: 2, cure: /정비|수리|리셋|재부팅|패치/, directive: '의체나 보조 모듈에서 간헐적 진동·지연이 발생해 정밀 동작이 삐걱거린다' },
+    { id: 'empInterference', label: 'EMP 간섭', kind: 'sf', tone: 'bad', turns: [1, 3], cond: -6, rel: 0, weight: 2, cure: /차폐|재부팅|복구/, directive: '전자 장비·센서·통신에 잡음이 끼어 시각 보조나 원격 연동이 잠시 먹통이 된다' },
+    { id: 'zeroGSickness', label: '무중력·가속 멀미', kind: 'sf', tone: 'bad', turns: [2, 4], cond: -8, rel: -1, weight: 2, cure: /멀미약|안정제|적응|중력/, directive: '평형 감각이 흔들려 속이 울렁거리고 급격한 방향 전환을 피한다' },
+    { id: 'powerLow', label: '코어·배터리 저하', kind: 'sf', tone: 'bad', turns: [2, 4], cond: -10, rel: 0, weight: 2, cure: /충전|배터리\s*교체|전력\s*공급/, directive: '출력 절전 모드로 전환되어 동작이 느려지고 에너지 소모가 큰 기능을 자제한다' },
+    { id: 'nanoReject', label: '나노머신 거부반응', kind: 'sf', tone: 'bad', turns: [2, 4], cond: -12, rel: -1, weight: 1, cure: /억제제|면역\s*조절|치료/, directive: '미열과 함께 피하 감각이 따끔거려 집중력이 떨어지고 안정제를 찾는다' }
   ]);
   const STATUS_EFFECT_BY_ID = Object.freeze(Object.fromEntries(STATUS_EFFECT_CATALOG.map(s => [s.id, s])));
   const STATUS_EFFECT_CHANCE = Object.freeze({ off: 0, low: 4, normal: 8, high: 15 });
   const STATUS_EFFECT_MAX_ACTIVE = 2;
+  const STATUS_EFFECT_MAX_MANUAL = 5;
   const STATUS_EFFECT_COOLDOWN = 3;
-  const STATUS_FANTASY_CUE_RE = /마법|마력|마나|마왕|마족|마물|던전|길드|모험가|기사단|성기사|엘프|드워프|수인|용사|정령|주문|영창|스킬|레벨|포션|저주|신성력|이세계|magic|mana|dungeon|guild|adventurer|elf|dwarf|spell|potion|curse|isekai/i;
+  const STATUS_FANTASY_CUE_RE = /마법|마력|마나|마왕|마족|마물|던전|길드|모험가|기사단|성기사|드래곤|용족|엘프|드워프|세이렌|인어|페어리|요정|수인|용사|정령|주문|영창|스킬|레벨|포션|저주|신성력|이세계|헌터|각성자|게이트|magic|mana|dungeon|guild|adventurer|dragon|elf|dwarf|siren|mermaid|fairy|spell|potion|curse|isekai|hunter/i;
+  const STATUS_MURIM_CUE_RE = /무림|강호|문파|단전|진기|내공|경맥|운기조식|무공|초식|검기|검강|경공|주화입마|혈도|점혈|화경|현경|초절정|정파|사파|마교|객잔|dantian|murim|wuxia|qi/i;
+  const STATUS_SF_CUE_RE = /우주선|우주정거장|함교|사이보그|안드로이드|임플란트|신경\s*링크|나노머신|레이저|플라즈마|워프|아광속|행성|사이버펑크|메카|강화복|파워\s*아머|emp|spaceship|cybernetic|implant|nanomachine|psionic/i;
   const statusMapOf = (readerState) => {
     const g = readerState?.gauges;
     if (!g) return {};
     if (!g.status || typeof g.status !== 'object') g.status = {};
     return g.status;
   };
-  const activeStatusOf = (readerState, name = '') => {
+  const statusRowOf = (readerState, name = '') => {
     const map = readerState?.gauges?.status || {};
-    const row = map[readerKeyOf(map, name)];
+    return map[readerKeyOf(map, name)] || null;
+  };
+  const isStatusAutoLocked = (readerState, name = '') => Boolean(statusRowOf(readerState, name)?.autoLocked);
+  const activeStatusOf = (readerState, name = '') => {
+    const row = statusRowOf(readerState, name);
     return ensureArray(row?.effects).filter(ef => ef && STATUS_EFFECT_BY_ID[ef.id]);
+  };
+  // Species-flavored directive so a blue dragon with a cold coughs up frost breath, a mermaid dehydrates, etc.
+  const statusDirectiveFor = (spec, bio = null) => {
+    if (!spec) return '';
+    const sp = String(bio?.species || '');
+    const id = spec.id;
+    if (sp === 'dragon') {
+      const el = bio?.element || '브레스';
+      const breathTxt = el === '브레스' ? '브레스' : `${el} 브레스`;
+      if (id === 'cold') return `코맹맹이 목소리와 잦은 재채기 — ${breathTxt}를 쏘려다 켁켁거리며 기운이 엉뚱하게 새어 나온다`;
+      if (id === 'soreThroat') return `목이 잠겨 포효나 ${breathTxt}를 내려다 켁켁거리며 김이 빠진다`;
+      if (id === 'breathMisfire') return `${breathTxt}를 쏘려다 기침·재채기와 함께 엇나가거나 엉뚱한 방향으로 튄다`;
+      if (id === 'fatigue' || id === 'sleepy') return '강대한 용족답지 않게 모험·비행 도중 기력이 꺾여 자꾸 주저앉거나 드러눕는다';
+      if (id === 'hiccups') return `딸꾹질할 때마다 입가에서 작은 ${el === '브레스' ? '마력' : el} 기운이 툭툭 새어 나온다`;
+    } else if (sp === 'siren') {
+      if (id === 'cold' || id === 'soreThroat' || id === 'silenced') return '매혹적인 노랫소리가 갈라지거나 켁켁거려 음정이 엇나가고 민망해한다';
+      if (id === 'dehydrated') return '바다 기운이 말라 목소리가 잠기고 수분을 간절히 찾는다';
+    } else if (sp === 'mermaid') {
+      if (id === 'dehydrated' || id === 'fatigue') return '비늘과 지느러미가 건조해져 기력이 급격히 빠지고 물가나 휴식을 간절히 찾는다';
+      if (id === 'sprain' || id === 'muscleAche') return '육지 다리에 무리가 가 걸음걸이가 비틀거리고 자주 멈춰 선다';
+    } else if (sp === 'fairy') {
+      if (id === 'fatigue' || id === 'manaDrain') return '날갯짓이 힘없이 처져 공중에 오래 떠 있지 못하고 어깨나 바닥에 주저앉는다';
+      if (id === 'cold' || id === 'hiccups') return '재채기나 딸꾹질 때마다 반짝이는 요정 가루가 사방으로 흩날린다';
+    } else if (sp === 'elf') {
+      if (id === 'manaDrain' || id === 'fatigue') return '자연·마력 감응이 흐려져 평소 우아한 태도가 무너지고 쉽게 기대어 쉰다';
+      if (id === 'sneezy') return '숲의 일족인데도 꽃가루·먼지에 코를 훌쩍이며 당황한다';
+    } else if (sp === 'dwarf') {
+      if (id === 'tipsy') return '술고래 드워프답지 않게 취기가 올라 호탕하게 웃으며 말이 거침없어진다';
+      if (id === 'muscleAche' || id === 'fatigue') return '강철 같은 체력에도 피로가 쌓여 장비를 내려놓고 앓는 소리를 낸다';
+    }
+    return spec.directive;
   };
   // What active effects add to a relationship roll for this character (moods carry over, illness drags).
   const statusRelMod = (readerState, name = '') => clamp(activeStatusOf(readerState, name)
     .reduce((sum, ef) => sum + Number(STATUS_EFFECT_BY_ID[ef.id]?.rel || 0) + Math.round(Math.min(0, Number(STATUS_EFFECT_BY_ID[ef.id]?.cond || 0)) / 5), 0), -10, 10, 0);
   const statusCondMod = (readerState, name = '') => activeStatusOf(readerState, name)
     .reduce((sum, ef) => sum + Number(STATUS_EFFECT_BY_ID[ef.id]?.cond || 0), 0);
-  const statusEffectEntry = (spec, turnIdx, turns, source = 'random') => ({
+  const statusEffectEntry = (spec, turnIdx, turns, source = 'random', locked = false) => ({
     id: spec.id,
     label: spec.label,
     kind: spec.kind,
     startedTurn: turnIdx,
     untilTurn: turnIdx + Math.max(1, Number(turns || spec.turns[0])),
-    source
+    source,
+    ...(locked ? { locked: true } : {})
   });
-  const statusFindingOf = (name, ef, turnIdx, fresh = false) => {
+  const statusFindingOf = (name, ef, turnIdx, fresh = false, bio = null) => {
     const spec = STATUS_EFFECT_BY_ID[ef.id];
     const left = Math.max(0, Number(ef.untilTurn || 0) - turnIdx);
+    const dir = statusDirectiveFor(spec, bio);
+    const timeTxt = ef.locked ? '🔒 잠금(유지)' : (left > 0 ? `${left}턴 남음` : '이번 턴까지');
     return {
       person: name,
       title: `${name} · 상태 이상: ${spec?.label || ef.label}${fresh ? ' (새로 걸림)' : ''}`,
-      body: `${spec?.directive || ''} · ${left > 0 ? `${left}턴 남음` : '이번 턴까지'}${ef.source === 'user' ? ' · 직접 부여' : ''}`
+      body: `${dir} · ${timeTxt}${ef.source === 'user' ? ' · 직접 부여' : ''}`
     };
   };
-  const statusPoolOf = (cfg = {}, fantasyWorld = false) => {
+  const statusPoolOf = (cfg = {}, worldCtx = false, bio = null, ability = null) => {
     const pool = String(cfg.statusEffectPool || 'auto');
+    const sp = String(bio?.species || '');
+    const worldFlags = typeof worldCtx === 'object' && worldCtx !== null
+      ? worldCtx
+      : { fantasy: Boolean(worldCtx), sf: false, murim: false };
+    const sysSet = new Set(ensureArray(ability?.systems));
+    const allowFantasy = Boolean(worldFlags.fantasy || bio?.profile?.fantasy || sysSet.has('mana') || sysSet.has('esper') || sysSet.has('divine'));
+    const allowMurim = Boolean(worldFlags.murim || sysSet.has('qi'));
+    const allowSf = Boolean(worldFlags.sf || bio?.cybernetic || sysSet.has('cyber'));
     return STATUS_EFFECT_CATALOG.filter((s) => {
-      if (s.kind !== 'fantasy') return pool !== 'fantasy';
-      return pool === 'fantasy' || pool === 'all' || (pool === 'auto' && fantasyWorld);
+      if (Array.isArray(s.speciesOnly) && (!sp || !s.speciesOnly.includes(sp))) return false;
+      if (s.kind === 'physical' || s.kind === 'mental') return !['fantasy', 'sf', 'murim'].includes(pool);
+      if (s.kind === 'fantasy') return pool === 'fantasy' || pool === 'all' || (pool === 'auto' && allowFantasy);
+      if (s.kind === 'murim') return pool === 'murim' || pool === 'all' || (pool === 'auto' && allowMurim);
+      if (s.kind === 'sf') return pool === 'sf' || pool === 'all' || (pool === 'auto' && allowSf);
+      return false;
     });
   };
   const pickStatusEffect = (pool, seed, exclude = new Set()) => {
@@ -9102,6 +10069,15 @@
   };
   const isFantasyWorld = (loreEntries = [], text = '') => STATUS_FANTASY_CUE_RE.test(text)
     || ensureArray(loreEntries).slice(0, 80).some(en => STATUS_FANTASY_CUE_RE.test(`${en?.comment || ''} ${String(en?.content || '').slice(0, 600)}`));
+  const isMurimWorld = (loreEntries = [], text = '') => STATUS_MURIM_CUE_RE.test(text)
+    || ensureArray(loreEntries).slice(0, 80).some(en => STATUS_MURIM_CUE_RE.test(`${en?.comment || ''} ${String(en?.content || '').slice(0, 600)}`));
+  const isSfWorld = (loreEntries = [], text = '') => STATUS_SF_CUE_RE.test(text)
+    || ensureArray(loreEntries).slice(0, 80).some(en => STATUS_SF_CUE_RE.test(`${en?.comment || ''} ${String(en?.content || '').slice(0, 600)}`));
+  const detectWorldGenres = (loreEntries = [], text = '') => ({
+    fantasy: isFantasyWorld(loreEntries, text),
+    murim: isMurimWorld(loreEntries, text),
+    sf: isSfWorld(loreEntries, text)
+  });
 
   // Expire, cure and (by chance) add status effects for the characters in this turn's scene.
   const analyzeStatusEffects = (turn, cards, readerState, continuityState, entities, persona = null, loreEntries = [], cfg = {}, scopeId = 'global') => {
@@ -9109,7 +10085,14 @@
     const turnIdx = Math.max(0, Number(turn?.turnIdx || 0));
     const combined = `${String(turn?.userText || '')}\n${String(turn?.assistantText || '')}`;
     const findings = [];
-    // 1. Time and the story both end effects: past untilTurn, or a cure written into the scene.
+    const bioFor = (targetName) => {
+      const bodyRow = readerGaugeOf({ reader: readerState }, 'body', targetName);
+      if (bodyRow?.bio) return bodyRow.bio;
+      const ent = entities?.[entityKey(targetName)] || null;
+      const loreTxt = loreTextForEntity(targetName, loreEntries, ent, cards).rawText;
+      return inferEntityBiology(ent, cards, loreTxt, combined, { name: targetName });
+    };
+    // 1. Time and the story both end effects: past untilTurn, or a cure written into the scene (locked effects never auto-expire or auto-cure).
     for (const [key, row] of Object.entries(map)) {
       if (!row || typeof row !== 'object') { delete map[key]; continue; }
       const name = row.name || key;
@@ -9118,6 +10101,10 @@
       for (const ef of ensureArray(row.effects)) {
         const spec = STATUS_EFFECT_BY_ID[ef?.id];
         if (!spec) continue;
+        if (ef.locked) {
+          kept.push(ef);
+          continue;
+        }
         const cured = Boolean(spec.cure && scope && Number(ef.startedTurn || 0) < turnIdx && spec.cure.test(scope));
         if (cured || Number(ef.untilTurn || 0) < turnIdx) {
           row.lastEndedTurn = turnIdx;
@@ -9127,8 +10114,8 @@
         kept.push(ef);
       }
       row.effects = kept;
-      // An empty row stays only while its cooldown runs.
-      if (!kept.length && (!row.lastEndedTurn || turnIdx - Number(row.lastEndedTurn) >= STATUS_EFFECT_COOLDOWN)) delete map[key];
+      // An empty row stays only while its cooldown runs or autoLocked is enabled.
+      if (!kept.length && !row.autoLocked && (!row.lastEndedTurn || turnIdx - Number(row.lastEndedTurn) >= STATUS_EFFECT_COOLDOWN)) delete map[key];
     }
     // 2. A chance roll for each character on stage.
     const chance = STATUS_EFFECT_CHANCE[String(cfg.statusEffects || 'off')] || 0;
@@ -9137,12 +10124,15 @@
       const onStage = names.filter(n => entityMentionedInText(n, combined, entities))
         .filter(n => cfg.statusEffectPersona === true || !isPersonaKey(n, persona))
         .slice(0, 4);
-      const pool = statusPoolOf(cfg, isFantasyWorld(loreEntries, combined));
+      const worldGenres = detectWorldGenres(loreEntries, combined);
       let added = 0;
       for (const name of onStage) {
         if (added >= 1) break;
+        const bio = bioFor(name);
+        if (bio?.inorganic) continue;
         const key = readerKeyOf(map, name);
         const row = map[key] || { name, effects: [], lastEndedTurn: 0 };
+        if (row.autoLocked) continue;
         const effects = ensureArray(row.effects);
         if (effects.length >= STATUS_EFFECT_MAX_ACTIVE) continue;
         if (effects.some(ef => Number(ef.startedTurn) === turnIdx)) continue;
@@ -9150,19 +10140,22 @@
         if (readerGaugeOf({ reader: readerState }, 'sleep', name)?.asleep) continue;
         const seed = `${scopeId}|${turn?.id || turnIdx}|${turnIdx}|status|${entityKey(name)}`;
         if (seededRoll(seed) >= chance) continue;
+        const abil = readerGaugeOf({ reader: readerState }, 'ability', name);
+        const pool = statusPoolOf(cfg, worldGenres, bio, abil);
         const spec = pickStatusEffect(pool, seed, new Set(effects.map(ef => ef.id)));
         if (!spec) continue;
         const ef = statusEffectEntry(spec, turnIdx, statusDurationOf(spec, seed), 'random');
         map[key] = { ...row, name: row.name || name, effects: [...effects, ef] };
-        findings.push(statusFindingOf(name, ef, turnIdx, true));
+        findings.push(statusFindingOf(name, ef, turnIdx, true, bio));
         added += 1;
       }
     }
     // 3. Still-running effects stay visible in the readings.
     for (const row of Object.values(map)) {
+      const bio = bioFor(row.name);
       for (const ef of ensureArray(row?.effects)) {
         if (Number(ef.startedTurn) === turnIdx && ef.source === 'random') continue;
-        findings.push(statusFindingOf(row.name, ef, turnIdx));
+        findings.push(statusFindingOf(row.name, ef, turnIdx, false, bio));
       }
     }
     return findings.slice(0, 8);
@@ -9725,6 +10718,7 @@
       ? analyzePreviousAndVariance(turn, snapshot, rState, cfg.sceneVariance || 'low', cont)
       : { items: [], variance: null };
     const stateItems = cfg.enableBodyState !== false ? analyzeBodyAndSleep(turn, cards, rState, cont, state.entities, loreEntries, state.scopeId, persona) : [];
+    const abilityItems = cfg.enableAbilitySystem !== false ? analyzeAbility(turn, cards, rState, cont, state.entities, loreEntries, persona) : [];
     // Status effects run before the relationship rolls that read them; manual ones expire even with the dice off.
     const statusItems = analyzeStatusEffects(turn, cards, rState, cont, state.entities, persona, loreEntries, cfg, state.scopeId);
     const worldItems = cfg.enableWorldDynamics !== false ? analyzeWorldDynamics(turn, rState) : [];
@@ -9733,7 +10727,7 @@
     const intimacyItems = cfg.enableIntimacy !== false ? analyzeIntimacy(turn, cards, rState, cont, state.entities, loreEntries, cfg, persona, state.scopeId) : [];
     const collapseItems = syncCrossDomainGauges(state, rState, cards, loreEntries, persona, turn);
     const mergedStateItems = (() => {
-      const merged = [...stateItems, ...statusItems];
+      const merged = [...stateItems, ...abilityItems, ...statusItems];
       for (const cf of ensureArray(collapseItems)) {
         if (String(cf.title || '').includes('수면 게이지')) {
           const pk = entityKey(cf.person || '');
@@ -9757,7 +10751,8 @@
 
     rState.lastTurnIdx = Math.max(rState.lastTurnIdx, turnIdx);
     if (turn?.packet?.time || cont?.narrative?.sceneTime) {
-      rState.lastTime = textOf(turn?.packet?.time || cont?.narrative?.sceneTime || rState.lastTime);
+      rState.lastTime = newerStoryTimeOf(rState.lastTime,
+        newerStoryTimeOf(turn?.packet?.time, cont?.narrative?.sceneTime)) || rState.lastTime;
     }
     rState.turnsAnalyzed += 1;
     rState.readings = {
@@ -9938,7 +10933,7 @@
           rowChanged = true;
         }
       }
-      if (!next.constitution && !next.cycleLengthDays && !next.periodDurationDays && !next.cycleRegularity && !next.baselineNotes) {
+      if (!next.constitution && !next.species && next.age == null && !next.reproState && !next.cycleLengthDays && !next.periodDurationDays && !next.cycleRegularity && !next.baselineNotes) {
         bodies.splice(i, 1);
         bodiesChanged = true;
       } else if (rowChanged) {
@@ -9955,8 +10950,9 @@
       const ent = state.entities?.[bKey] || null;
       const lore = loreTextForEntity(bName, loreEntries, ent, cards);
       const constitution = extractBaselineConstitution(ent, lore.rawText);
-      const cycleTracked = cg === 'female' && Boolean(body.cycle && (body.period?.active || Number(body.period?.startedTurn || 0) > 0 || body.cycle.cycleDay > 0));
-      const irregularCycle = cg === 'female' && Boolean(body.cycle?.irregular || BODY_STATE_IRREGULAR_RE.test(lore.rawText));
+      const bioSpecialCycle = body.cycle?.phase === 'menopause' || body.cycle?.phase === 'synthetic_fertile' || body.bio?.canMenstruate === false;
+      const cycleTracked = cg === 'female' && !bioSpecialCycle && Boolean(body.cycle && (body.period?.active || Number(body.period?.startedTurn || 0) > 0 || body.cycle.cycleDay > 0));
+      const irregularCycle = cg === 'female' && !bioSpecialCycle && Boolean(body.cycle?.irregular || BODY_STATE_IRREGULAR_RE.test(lore.rawText));
       const persistentContra = /경구피임약|루프|피임시술|사후피임약/.test(String(body.contraception || '')) ? body.contraception : '';
       const notesParts = [persistentContra ? `피임: ${persistentContra}` : ''].filter(Boolean);
       const existingIdx = bodies.findIndex(c => resolveExistingEntityKey(state, c?.name) === bKey);
@@ -9966,8 +10962,8 @@
           name: bName,
           ...(constitution ? { constitution } : {}),
           ...(cycleTracked ? {
-            cycleLengthDays: clamp(body.cycle?.baseCycleLength ?? body.cycle?.cycleLength, 21, 40, 28),
-            periodDurationDays: clamp(body.cycle?.periodDuration, 3, 8, 5),
+            cycleLengthDays: clamp(body.cycle?.baseCycleLength ?? body.cycle?.cycleLength, 21, 365, 28),
+            periodDurationDays: clamp(body.cycle?.periodDuration, 2, 14, 5),
           } : {}),
           ...(irregularCycle ? { cycleRegularity: 'irregular' } : {}),
           ...(notesParts.length ? { baselineNotes: compactText(notesParts.join(' · '), 120) } : {}),
@@ -9979,8 +10975,8 @@
         let rowChanged = false;
         if (constitution && !cur.constitution) { cur.constitution = constitution; rowChanged = true; }
         if (cycleTracked && !cur.cycleLengthDays) {
-          cur.cycleLengthDays = clamp(body.cycle?.baseCycleLength ?? body.cycle?.cycleLength, 21, 40, 28);
-          cur.periodDurationDays = clamp(body.cycle?.periodDuration, 3, 8, 5);
+          cur.cycleLengthDays = clamp(body.cycle?.baseCycleLength ?? body.cycle?.cycleLength, 21, 365, 28);
+          cur.periodDurationDays = clamp(body.cycle?.periodDuration, 2, 14, 5);
           rowChanged = true;
         }
         if (irregularCycle && cur.cycleRegularity !== 'irregular') {
@@ -10513,8 +11509,14 @@
   });
   const facetCandidatesOf = (e) => {
     const p = e?.profile || {};
+    const profileTurn = Number(p.turnIdx || 0);
     return BRANCH_ORDER
-      .map(b => ({ branch: b, text: textOf(p[b] || '') || textOf(latestOf(e?.branches?.[b])?.text || '') }))
+      .map((b) => {
+        const latest = latestOf(e?.branches?.[b]);
+        const branchText = textOf(latest?.text || '');
+        const branchFresh = branchText && Number(latest?.turnIdx || 0) > profileTurn;
+        return { branch: b, text: branchFresh ? branchText : (textOf(p[b] || '') || branchText) };
+      })
       .filter(x => x.text);
   };
   const facetCueOf = (e, turnIdx = 0) => {
@@ -10527,6 +11529,27 @@
     const p = e.profile || {};
     const gender = normalizeGender(e.gender || p.gender || '');
     const lastTurnIdx = Number(state?.meta?.lastTurnIdx || 0);
+    const profileTurn = Number(p.turnIdx || 0);
+    const profileLag = lastTurnIdx > 0 && profileTurn > 0 ? lastTurnIdx - profileTurn : 0;
+    // The synthesized profile is a snapshot from one turn; the per-turn E axes are the live
+    // record. When the profile lags the scene, derive the psychological lines from the newest
+    // on-stage attribute instead of replaying an already-finished beat as the present.
+    const liveAttrs = Object.entries(e.attributes && typeof e.attributes === 'object' ? e.attributes : {})
+      .map(([key, value]) => ({
+        key,
+        text: textOf(typeof value === 'string' ? value : value?.value),
+        turnIdx: Number(typeof value === 'string' ? 0 : value?.turnIdx || 0)
+      }))
+      .filter(x => x.text && x.turnIdx > 0)
+      .sort((a, b) => b.turnIdx - a.turnIdx);
+    const liveAttrOf = (re) => {
+      const matches = liveAttrs.filter(x => re.test(x.key));
+      if (!matches.length) return null;
+      if (!lastTurnIdx) return matches[0];
+      const recent = matches.find(x => x.turnIdx >= lastTurnIdx - LIVE_ATTR_RECENT_TURNS);
+      if (recent) return recent;
+      return profileTurn > 0 ? (matches.find(x => x.turnIdx > profileTurn) || null) : null;
+    };
     const rawStateGoals = ensureArray(e.goals)
       .slice()
       .reverse()
@@ -10541,11 +11564,27 @@
     const healthPinned = Boolean(edits?.pins?.[e.key]?.health);
     const chronicHealth = /골절|입원|임신|중상|불치|만성|장애|실명|화상|수술|fracture|pregnan|chronic/i.test(String(e.health || ''));
     const showHealth = Boolean(e.health) && (healthPinned || chronicHealth || (healthTurn > 0 ? (lastTurnIdx - healthTurn) <= 8 : lastTurnIdx < 12));
-    const cleanMood = stripJoinedFactBlob(e.mood || '');
+    let cleanMood = stripJoinedFactBlob(e.mood || '');
+    let moodTurn = Number(e.moodTurnIdx || 0);
+    if (!cleanMood || moodTurn > 0) {
+      for (const h of ensureArray(e.history)) {
+        const ht = Number(h?.turnIdx || 0);
+        const hm = stripJoinedFactBlob(h?.mood || '');
+        if (hm && ht > moodTurn) { cleanMood = hm; moodTurn = ht; }
+      }
+    } else if (cleanMood) {
+      // Mood recorded before turn tracking existed: its age is when this unchanged mood began,
+      // not the latest history row that merely repeats it.
+      for (const h of ensureArray(e.history)) {
+        const ht = Number(h?.turnIdx || 0);
+        if (ht > 0 && stripJoinedFactBlob(h?.mood || '') === cleanMood && (!moodTurn || ht < moodTurn)) moodTurn = ht;
+      }
+    }
+    const moodStale = moodTurn > 0 && lastTurnIdx > 0 && (lastTurnIdx - moodTurn) > LIVE_MOOD_STALE_TURNS;
     const stateBits = [
       gender ? `gender=${GENDER_LABEL_KO[gender]}` : '',
       e.location ? `location=${e.location}` : '',
-      cleanMood ? `mood=${cleanMood}` : '',
+      cleanMood ? `mood=${cleanMood}${moodStale ? ` (T${moodTurn} 기준)` : ''}` : '',
       showHealth ? `condition=${e.health}` : ''
     ].filter(Boolean);
     const goals = pruneSupersededGoals(uniqueTexts([...rawStateGoals, ...rawProfileGoals], 6)).slice(0, 3);
@@ -10553,8 +11592,15 @@
     const co = rels.length ? [] : copresenceOf(state, e);
     const lastCastSet = new Set(ensureArray(state?.meta?.lastCast).map(entityKey));
     const isOnStage = !lastCastSet.size || lastCastSet.has(e.key) || (Boolean(e.name) && String(userText || '').includes(e.name));
-    const body = Number(opts?.turnLag || 0) >= 1 ? '' : stripJoinedFactBlob(latestOf(e.body)?.text || '');
     const bgBody = readerGaugeOf(state, 'body', e.name);
+    const latestBody = latestOf(e.body);
+    let body = Number(opts?.turnLag || 0) >= 1 ? '' : stripJoinedFactBlob(latestBody?.text || '');
+    if (body) {
+      const bodyTurn = Number(latestBody?.turnIdx || 0);
+      const restraintActive = BODY_RESTRAINT_TERMS_RE.test(body) && ensureArray(bgBody?.symptoms).includes(BODY_RESTRAINT_SYMPTOM);
+      if (!restraintActive && lastTurnIdx > 0 && bodyTurn > 0 && (lastTurnIdx - bodyTurn) > LIVE_BODY_SIGNAL_MAX_AGE_TURNS) body = '';
+      else if (BODY_RESTRAINT_TERMS_RE.test(body) && !ensureArray(bgBody?.symptoms).includes(BODY_RESTRAINT_SYMPTOM)) body = '';
+    }
     const slRow = readerGaugeOf(state, 'sleep', e.name);
     const ig = projectIntimacyForTurn(readerGaugeOf(state, 'intimacy', e.name), isOnStage ? userText : '', gender);
     const collapse = evaluateConditionCollapse({ target: e.name, body: bgBody, sleep: slRow, intimacy: ig, readerState: state?.reader, userText });
@@ -10642,7 +11688,7 @@
       }
     }
     const pregLine = bgBody?.pregnancy?.status === 'pregnant'
-      ? `Pregnancy: ${bgBody.pregnancy.lmpWeeks}주차 (${bgBody.pregnancy.aware ? '본인 인지' : '초기 미자각 — 조기 자각 금지 (본인이 아는 듯 말하거나 행동하지 말 것)'})`
+      ? `Pregnancy: ${bgBody.pregnancy.lmpWeeks}주차${bgBody.pregnancy.gestationWeeks && bgBody.pregnancy.gestationWeeks !== 40 ? `/${bgBody.pregnancy.gestationWeeks}주` : ''} (${bgBody.pregnancy.aware ? '본인 인지' : '초기 미자각 — 조기 자각 금지 (본인이 아는 듯 말하거나 행동하지 말 것)'})`
       : '';
     const sleepLine = (!opts?.omitPromotedStatusEffects && slRow?.asleep) ? `Sleep: ${slRow.tier} (${slRow.depth}/${BODY_STATE_SLEEP_MAX_DEPTH}${slRow.wakeChance != null ? `, wake chance ${slRow.wakeChance}%` : ''}${slRow.autonomicArousal ? ', autonomic arousal' : ''})` : '';
     const behRawLore = `${p.coreMind || ''} ${p.desire || ''} ${p.fixation || ''} ${p.libidoImpulse || ''}`;
@@ -10694,9 +11740,48 @@
     const bodyBehaviorLine = bodyBeh?.active && (!slRow?.asleep || slRow?.unconscious || collapse.level === 'fainted')
       ? `Body Behavior [ACTIVE]: ${bodyBeh.tags.join(' · ')} (컨디션 ${bodyBeh.conditionScore}) — ${compactText(bodyBeh.directive, collapse.level === 'collapsed' || collapse.level === 'fainted' ? 240 : 140)}`
       : '';
+    const lifeStageLine = (() => {
+      const bio = bgBody?.bio;
+      const ls = bio?.lifeStage;
+      if (!bio || !ls) return '';
+      const notable = !ls.isAdult || ls.id === 'elder' || ls.id === 'middle_aged' || bio.agingProfile === 'rejuvenated' || bio.agingProfile === 'ageless' || (bio.species && bio.species !== 'human');
+      if (!notable) return '';
+      const agePart = bio.age != null ? `${bio.age}세` : '';
+      const agingPart = bio.agingProfile && bio.agingProfile !== 'normal' ? ` · ${bio.agingLabel}` : '';
+      const caps = [ls.can ? `가능: ${ls.can}` : '', ls.cannot ? `제한: ${ls.cannot}` : ''].filter(Boolean).join(' / ');
+      return `Life Stage: ${bio.speciesLabel} · ${ls.label}${agePart ? ` (${agePart}, ${ls.humanEq}${agingPart})` : ` (${ls.humanEq}${agingPart})`}${caps ? ` — ${caps}` : ''}`;
+    })();
+    const abilityLine = (() => {
+      if (opts?.enableAbilitySystem === false) return '';
+      const abGauge = readerGaugeOf(state, 'ability', e.name);
+      const abCard = ensureArray(cards?.abilityCards).find(c => entityKey(c?.name || '') === e.key);
+      if (abCard?.system === 'none') return '';
+      if (!abGauge && !abCard) return '';
+      const systems = ensureArray(abGauge?.systemLabels).length
+        ? abGauge.systemLabels
+        : parseAbilitySystemsField(abCard?.system || '').map(id => ABILITY_SYSTEMS[id]?.label || id);
+      const rank = abGauge?.rank || abCard?.rank || '';
+      const vessel = ABILITY_VESSEL_LABELS[abGauge?.vesselScale || abCard?.vesselScale || ''] || '';
+      const talent = ABILITY_TALENT_LABELS[abGauge?.innateTalent || abCard?.innateTalent || ''] || '';
+      const ceiling = abGauge?.growthCeiling || abCard?.growthCeiling || '';
+      const lb = ABILITY_LIMIT_BREAK_LABELS[abGauge?.limitBreak || abCard?.limitBreak || ''] || '';
+      const skills = abGauge?.skills || abCard?.skills || '';
+      const energy = abGauge?.energy != null ? `잔량 ${abGauge.energy}%` : '';
+      const parts = [
+        systems.length ? systems.join(' + ') : '',
+        rank ? `등급/경지: ${rank}` : '',
+        energy,
+        vessel ? `그릇: ${vessel}` : '',
+        talent ? `재능: ${talent}` : '',
+        ceiling ? `상한: ${ceiling}` : '',
+        lb,
+        skills ? `고유: ${compactText(skills, 80)}` : ''
+      ].filter(Boolean);
+      return parts.length ? `Ability: ${compactText(parts.join(' | '), 260)}` : '';
+    })();
     const statusNow = activeStatusOf(state?.reader, e.name);
     const statusLine = (!opts?.omitPromotedStatusEffects && statusNow.length && !slRow?.asleep)
-      ? `Status Effect [TEMPORARY]: ${statusNow.map(ef => `${STATUS_EFFECT_BY_ID[ef.id].label} (~T${ef.untilTurn}) — ${STATUS_EFFECT_BY_ID[ef.id].directive}`).join(' / ')}${isPersonaKey(e.key, persona)
+      ? `Status Effect [TEMPORARY]: ${statusNow.map(ef => `${STATUS_EFFECT_BY_ID[ef.id].label} (${ef.locked ? '잠금' : `~T${ef.untilTurn}`}) — ${statusDirectiveFor(STATUS_EFFECT_BY_ID[ef.id], bgBody?.bio)}`).join(' / ')}${isPersonaKey(e.key, persona)
         ? ' · 주인공: 겉으로 드러나는 징후만 주변 묘사로 보여 주고 유저의 행동·대사·감정은 대신 쓰지 않는다'
         : ' · 이번 턴에 자연스럽게 한 번 이상 드러내되 설명조로 말하지 않는다. 인물의 핵심 성격과 관계는 그대로'}`
       : '';
@@ -10704,22 +11789,45 @@
     const relMetaLine = relPair && (relPair.kinshipLocked || relPair.bondTones?.length || relPair.grievance > 0)
       ? `Bond Constraints: ${[relPair.kinshipLocked ? '혈연·정사 잠금(연애 승격·호칭 변경 금지)' : '', relPair.bondTones?.length ? `결=${relPair.bondTones.join('+')}` : '', relPair.limits ? `금지선=${relPair.limits}` : '', relPair.grievance > 0 ? `서운함 ${relPair.grievance}/3` : ''].filter(Boolean).join(' · ')}`
       : '';
-    // Only state changes are worth a trail: collapse consecutive identical location/mood entries.
+    // Only state changes are worth a trail: collapse consecutive identical entries and do not
+    // repeat an unchanged mood on every turn (location moved, reaction stayed the same).
     const recent = ensureArray(e.history)
-      .map(h => ({ t: h.turnIdx, s: [h.location, stripJoinedFactBlob(h.mood || '')].filter(Boolean).join(', ') || '-' }))
-      .filter((h, i, arr) => i === 0 || h.s !== arr[i - 1].s)
+      .map(h => ({ t: h.turnIdx, location: stripJoinedFactBlob(h.location || ''), mood: stripJoinedFactBlob(h.mood || '') }))
+      .reduce((acc, h) => {
+        const prev = acc[acc.length - 1];
+        const mood = prev && prev.mood === h.mood ? '' : h.mood;
+        const s = [h.location, mood].filter(Boolean).join(', ') || '-';
+        if (prev && s === prev.s) return acc;
+        acc.push({ t: h.t, mood: h.mood, s });
+        return acc;
+      }, [])
       .slice(-3)
       .map(h => `T${h.t}: ${h.s}`);
     const autoVoice = !textOf(p.voice || '') && Number(e?.voice?.count || 0) >= 2 ? voiceSummaryOf(e) : '';
     const personaPinned = Boolean(edits?.pins?.[e.key]?.fields?.persona || edits?.pins?.[e.key]?.persona);
     const psychePinned = Boolean(edits?.pins?.[e.key]?.fields?.psyche || edits?.pins?.[e.key]?.psyche);
-    const showPsyche = Boolean(p.psyche) && (!profileStale || psychePinned);
-    const showPersona = Boolean(p.persona) && (!profileStale || personaPinned)
-      && !(hasReactionStagnation && !personaPinned && (RIGID_PERSONA_MODE_RE.test(String(p.persona || '')) || hasReactionStagnation));
+    const livePsycheAttr = profileLag > 0 ? liveAttrOf(/(?:태도|감정|기분|심리|현재|반응|행동|attitude|mood|emotion|reaction)/i) : null;
+    const livePersonaAttr = profileLag > 0 ? liveAttrOf(/(?:태도|행동|자세|말투|표정|persona|stance|demeanor|attitude)/i) : null;
+    const liveAgendaAttr = profileLag > 0 ? liveAttrOf(/(?:목표|의도|결심|행동|agenda|goal|intent)/i) : null;
+    // A lagging profile is a snapshot, not a reason to blank the lines: prefer the newest live
+    // attribute, otherwise fall back to the profile value stamped with the turn it was written.
+    const profileStamp = profileTurn > 0 && profileLag > 0 ? ` (T${profileTurn} 스냅샷)` : '';
+    const profilePsyche = textOf(p.psyche);
+    const profilePersona = textOf(p.persona || p.mask || '');
+    const showProfilePsyche = profilePsyche && (psychePinned || !profileStale);
+    const showProfilePersona = profilePersona && (personaPinned || !profileStale);
+    const psycheText = textOf(livePsycheAttr?.text || '') || (showProfilePsyche ? profilePsyche + (psychePinned ? '' : profileStamp) : '');
+    const personaText = textOf(livePersonaAttr?.text || '') || (showProfilePersona ? profilePersona + (personaPinned ? '' : profileStamp) : '');
+    const showPsyche = Boolean(psycheText);
+    const showPersona = Boolean(personaText)
+      && !(hasReactionStagnation && !personaPinned && (RIGID_PERSONA_MODE_RE.test(personaText) || hasReactionStagnation));
     const showInnerTension = Boolean(p.innerTension) && !profileStale;
     const isIncapacitated = Boolean(slRow?.asleep || slRow?.unconscious || collapse.level === 'fainted' || collapse.level === 'collapsed');
     const cueOn = opts?.facetCue !== false && isOnStage && !isIncapacitated && !behCoerced;
-    const agendaText = textOf(p.agenda || '') && !profileStale ? textOf(p.agenda) : (goals[0] || '');
+    const profileAgenda = textOf(p.agenda || '');
+    const freshProfileAgenda = (profileAgenda && !profileStale) ? profileAgenda : '';
+    const agendaText = textOf(liveAgendaAttr?.text || '')
+      || (profileLag > 0 ? (goals[0] || freshProfileAgenda) : (freshProfileAgenda || goals[0] || ''));
     const agendaLine = cueOn && agendaText
       ? `Own Agenda [SELF-DRIVEN]: ${compactText(agendaText, 120)} — 유저가 묻지 않아도 이번 턴에 이 안건으로 한 걸음 움직인다(제안·질문·준비·거절 등). 유저의 행동·선택은 대신 쓰지 않는다.`
       : '';
@@ -10736,6 +11844,8 @@
       outfitRefLine,
       sleepLine,
       pregLine,
+      lifeStageLine,
+      abilityLine,
       physicalStateLine,
       bodyBehaviorLine,
       statusLine,
@@ -10743,14 +11853,14 @@
       intimacyLine,
       libidoLine,
       autoVoice ? `Voice Signature: ${autoVoice}` : '',
-      showPsyche ? `Current Psyche: ${compactText(p.psyche, 140)}` : '',
+      showPsyche ? `Current Psyche: ${compactText(psycheText, 140)}` : '',
       showInnerTension ? `Inner Tension: ${compactText(p.innerTension, 150)}` : '',
       agendaLine,
       facetLine,
       goals.length ? `Goal Layers: ${goals.map(g => compactText(g, 90)).join('; ')}` : '',
       rels.length ? `Relation Focus: ${rels.join('; ')}` : (co.length ? `Often With: ${co.join('; ')}` : ''),
       body ? `Active Body Signal: ${compactText(body, 120)}` : '',
-      showPersona ? `Current Persona Mode: ${compactText(p.persona, 100)}` : '',
+      showPersona ? `Current Persona Mode: ${compactText(personaText, 100)}` : '',
       recent.length > 1 ? `Recent States: ${recent.join(' → ')}` : ''
     ].filter(Boolean);
     return lines.length > 1 ? lines.join('\n') : '';
@@ -10919,7 +12029,8 @@
         ...opts,
         facetCue: cfg.facetRotation !== false,
         inArchive: archiveKeySet.has(e.key),
-        injectOutfitReference: cfg.injectOutfitReference !== false
+        injectOutfitReference: cfg.injectOutfitReference !== false,
+        enableAbilitySystem: cfg.enableAbilitySystem !== false
       });
       return { key: e.key, name: e.name, hasIntimacy: /(?:^|\n)Intimacy\s+(?:\[|Live:)/.test(text), text };
     });
@@ -11120,7 +12231,8 @@
           .filter(x => Boolean(x.meta));
         if (statusNow.length) {
           statusCount += 1;
-          const combinedLabel = statusNow.map(({ meta }) => `${meta.label} (${compactText(meta.directive, 70)})`).join(' / ');
+          const bgBio = readerGaugeOf(state, 'body', e.name)?.bio || null;
+          const combinedLabel = statusNow.map(({ ef, meta }) => `${meta.label}${ef.locked ? '[잠금]' : ''} (${compactText(statusDirectiveFor(meta, bgBio), 70)})`).join(' / ');
           const combinedKey = statusNow.map(({ ef }) => ef.id).join('+');
           directives.push(makeDirective({
             kind: 'gravity',
@@ -12757,26 +13869,40 @@
       refreshEntityBehaviorAndImpulse(state, name, loreEntries, cards, persona, t);
       return true;
     }
+    if (edit.kind === 'ability') {
+      if (!g.ability || typeof g.ability !== 'object') g.ability = {};
+      const key = readerKeyOf(g.ability, name);
+      const prev = g.ability[key] && typeof g.ability[key] === 'object' ? { ...g.ability[key] } : { name, systems: [], systemLabels: [], rank: '', energy: 100 };
+      const next = { ...prev, name: prev.name || name };
+      if (p.energy != null && Number.isFinite(Number(p.energy))) next.energy = Math.round(clamp(p.energy, 0, 100, 100));
+      next.userTurn = t;
+      next.lastUpdatedTurn = Math.max(Number(prev.lastUpdatedTurn || 0), t);
+      g.ability[key] = next;
+      return true;
+    }
     if (edit.kind === 'status') {
-      // The patch carries the whole list, so merged edits on one turn stay consistent.
-      if (!Array.isArray(p.effects)) return false;
+      // The patch carries the whole list (and/or autoLocked), so merged edits on one turn stay consistent.
+      if (!Array.isArray(p.effects) && typeof p.autoLocked !== 'boolean') return false;
       const map = statusMapOf(rs);
       const key = readerKeyOf(map, name);
-      const effects = p.effects
-        .filter(ef => ef && STATUS_EFFECT_BY_ID[ef.id])
-        .slice(0, STATUS_EFFECT_MAX_ACTIVE + 1)
-        .map(ef => ({
-          ...statusEffectEntry(STATUS_EFFECT_BY_ID[ef.id], Math.max(0, Number(ef.startedTurn ?? t)), 1, ef.source === 'random' ? 'random' : 'user'),
-          untilTurn: Math.max(t, Math.round(Number(ef.untilTurn) || t + 1))
-        }));
       const prev = map[key] || { name, effects: [], lastEndedTurn: 0 };
-      if (!effects.length) {
-        if (ensureArray(prev.effects).length) map[key] = { ...prev, name: prev.name || name, effects: [], lastEndedTurn: t, userTurn: t };
+      const autoLocked = typeof p.autoLocked === 'boolean' ? p.autoLocked : Boolean(prev.autoLocked);
+      const effects = Array.isArray(p.effects)
+        ? p.effects
+          .filter(ef => ef && STATUS_EFFECT_BY_ID[ef.id])
+          .slice(0, STATUS_EFFECT_MAX_MANUAL)
+          .map(ef => ({
+            ...statusEffectEntry(STATUS_EFFECT_BY_ID[ef.id], Math.max(0, Number(ef.startedTurn ?? t)), 1, ef.source === 'random' ? 'random' : 'user', Boolean(ef.locked)),
+            untilTurn: Math.max(t, Math.round(Number(ef.untilTurn) || t + 1))
+          }))
+        : ensureArray(prev.effects);
+      if (!effects.length && !autoLocked) {
+        if (ensureArray(prev.effects).length) map[key] = { ...prev, name: prev.name || name, effects: [], autoLocked: false, lastEndedTurn: t, userTurn: t };
         else delete map[key];
         refreshEntityBehaviorAndImpulse(state, name, loreEntries, cards, persona, t);
         return true;
       }
-      map[key] = { ...prev, name: prev.name || name, effects, userTurn: t };
+      map[key] = { ...prev, name: prev.name || name, effects, autoLocked, userTurn: t };
       refreshEntityBehaviorAndImpulse(state, name, loreEntries, cards, persona, t);
       return true;
     }
@@ -12885,7 +14011,8 @@
     } else if (kind === 'status') {
       const t = Number(rs.lastTurnIdx || 0);
       const kept = ensureArray(r.state).filter(it => !(mine(it) && /상태 이상/.test(String(it.title || ''))));
-      r.state = [...kept, ...activeStatusOf(rs, name).map(ef => statusFindingOf(name, ef, t))].slice(-10);
+      const bio = readerGaugeOf(state, 'body', name)?.bio || null;
+      r.state = [...kept, ...activeStatusOf(rs, name).map(ef => statusFindingOf(name, ef, t, false, bio))].slice(-10);
     } else if (kind === 'secret') {
       const kept = ensureArray(r.knowledge).filter(it => it?.kind !== 'secret');
       const activeSecrets = activeSecretsOf(rs.gauges?.knowledge?.secrets);
@@ -13204,26 +14331,45 @@
     const g = rs.gauges || (rs.gauges = DEFAULT_READER_STATE().gauges);
     const eKey = entityKey(cleanName);
     const ent = st.entities?.[eKey] || null;
-    if (cat === 'bodyCards' && cardObj && (cardObj.cycleLengthDays != null || cardObj.periodDurationDays != null || cardObj.cycleRegularity !== undefined)) {
+    if (cat === 'bodyCards' && cardObj && (cardObj.cycleLengthDays != null || cardObj.periodDurationDays != null || cardObj.cycleRegularity !== undefined || cardObj.species !== undefined || cardObj.age != null || cardObj.agingProfile !== undefined || cardObj.reproState !== undefined)) {
       const curGender = normalizeGender(ent?.gender || g.intimacy?.[readerKeyOf(g.intimacy, cleanName)]?.gender || g.body?.[readerKeyOf(g.body, cleanName)]?.gender || '');
-      if (curGender !== 'male') {
-        const bKey = readerKeyOf(g.body, cleanName);
-        if (!g.body[bKey]) {
-          g.body[bKey] = { name: cleanName, gender: curGender || 'female', illnesses: [], injuries: [], symptoms: [], period: { active: false, day: 0, startedTurn: 0 }, cycle: null, contraception: '', recovered: [], lastUpdatedTurn: t };
-        }
-        const bRow = g.body[bKey];
+      const bKey = readerKeyOf(g.body, cleanName);
+      if (!g.body[bKey]) {
+        g.body[bKey] = { name: cleanName, gender: curGender || '', illnesses: [], injuries: [], symptoms: [], period: { active: false, day: 0, startedTurn: 0 }, cycle: null, contraception: '', recovered: [], lastUpdatedTurn: t };
+      }
+      const bRow = g.body[bKey];
+      const loreTxt = loreTextForEntity(cleanName, loreEntries, ent, allCards).rawText;
+      const bio = inferEntityBiology(ent, allCards, loreTxt, '', { name: cleanName, bodyCard: cardObj, gender: curGender });
+      bRow.bio = compactBioSummary(bio);
+      if (bio.inorganic) {
+        bRow.illnesses = [];
+        bRow.symptoms = ensureArray(bRow.symptoms).filter(s => s === BODY_RESTRAINT_SYMPTOM);
+      }
+      if (curGender === 'male' || bio.reproState === 'infertile' || bio.reproState === 'pre_menarche') {
+        bRow.period = { active: false, day: 0, startedTurn: 0 };
+        bRow.cycle = null;
+        bRow.pregnancy = null;
+      } else if (bio.reproState === 'menopause') {
+        bRow.period = { active: false, day: 0, startedTurn: 0 };
+        bRow.pregnancy = null;
+        syncCycleAndPeriod(bRow, 1, 28, 0, 'menopause', bRow.cycle?.lastStoryDay ?? 0, false, { irregular: false, baseCycleLength: 28 });
+      } else if (bio.reproState === 'fertile_synthetic') {
+        bRow.period = { active: false, day: 0, startedTurn: 0 };
+        syncCycleAndPeriod(bRow, 1, 28, 0, bRow.pregnancy?.status === 'pregnant' ? 'pregnant' : 'synthetic_fertile', bRow.cycle?.lastStoryDay ?? 0, false, { irregular: false, baseCycleLength: 28 });
+      } else if (curGender !== 'male') {
         if (!bRow.cycle) {
-          bRow.cycle = { cycleDay: 1, cycleLength: 28, periodDuration: 5, baseCycleLength: 28, irregular: false, phase: 'follicular', lastStoryDay: 0, seeded: false };
+          bRow.cycle = { cycleDay: 1, cycleLength: bio.cycleLength || 28, periodDuration: bio.periodDuration || 5, baseCycleLength: bio.cycleLength || 28, irregular: false, phase: 'follicular', lastStoryDay: 0, seeded: false };
         }
         const irreg = cardObj.cycleRegularity === 'irregular' ? true : (cardObj.cycleRegularity === 'regular' ? false : Boolean(bRow.cycle.irregular));
-        const baseLen = clamp(cardObj.cycleLengthDays, 21, 40, bRow.cycle.baseCycleLength || bRow.cycle.cycleLength || 28);
-        const cLen = irreg
+        const baseLen = bio.cycleLength || clamp(cardObj.cycleLengthDays, 21, 365, bRow.cycle.baseCycleLength || bRow.cycle.cycleLength || 28);
+        const cLen = irreg && baseLen <= 40
           ? (bRow.cycle.irregular && bRow.cycle.cycleLength >= 21 && bRow.cycle.cycleLength <= 48
             ? bRow.cycle.cycleLength
             : computeIrregularCycleLength(baseLen, scopeId, bKey, bRow.cycle.cycleIndex || 0))
           : baseLen;
-        const pDur = clamp(cardObj.periodDurationDays, 3, 8, bRow.cycle.periodDuration || 5);
-        syncCycleAndPeriod(bRow, clamp(bRow.cycle.cycleDay || 1, 1, cLen, 1), cLen, pDur, bRow.cycle.special || '', bRow.cycle.lastStoryDay ?? 0, Boolean(bRow.cycle.seeded), {
+        const pDur = bio.periodDuration || clamp(cardObj.periodDurationDays, 2, 14, bRow.cycle.periodDuration || 5);
+        const curSpecial = (bRow.cycle.special === 'menopause' || bRow.cycle.special === 'synthetic_fertile') ? '' : (bRow.cycle.special || '');
+        syncCycleAndPeriod(bRow, clamp(bRow.cycle.cycleDay || 1, 1, cLen, 1), cLen, pDur, curSpecial, bRow.cycle.lastStoryDay ?? 0, Boolean(bRow.cycle.seeded), {
           irregular: irreg,
           baseCycleLength: baseLen,
           cycleIndex: bRow.cycle.cycleIndex || 0,
@@ -13232,6 +14378,32 @@
       }
       refreshEntityBehaviorAndImpulse(st, cleanName, loreEntries, allCards, persona, t);
       refreshReadingsFor(st, 'body', cleanName, eKey, persona);
+      return;
+    }
+    if (cat === 'abilityCards' && cardObj) {
+      if (!g.ability || typeof g.ability !== 'object') g.ability = {};
+      const aKey = readerKeyOf(g.ability, cleanName);
+      const loreTxt = loreTextForEntity(cleanName, loreEntries, ent, allCards).rawText;
+      const info = inferEntityAbility(ent, allCards, loreTxt, '', { name: cleanName, abilityCard: cardObj });
+      if (!info.hasAbility) {
+        delete g.ability[aKey];
+      } else {
+        const prev = g.ability[aKey] || {};
+        g.ability[aKey] = {
+          ...prev,
+          name: cleanName,
+          systems: info.systems,
+          systemLabels: info.systemLabels,
+          rank: info.rank,
+          energy: prev.energy != null ? prev.energy : 100,
+          vesselScale: info.vesselScale,
+          innateTalent: info.innateTalent,
+          growthCeiling: info.growthCeiling,
+          limitBreak: info.limitBreak,
+          skills: info.skills,
+          lastUpdatedTurn: t
+        };
+      }
       return;
     }
     if (cat === 'intimacyCards' && cardObj) {
@@ -13374,15 +14546,18 @@
       const strain = Number(opts.strain ?? body.strain ?? 0);
       if (strain > 0) score -= clamp(strain, 0, 45, 0);
     }
+    const isInorganic = Boolean(body?.bio?.inorganic);
     const sl = opts.sleep || null;
-    if (sl) {
-      if (sl.unconscious) score = Math.min(score, 42);
-      else if (!sl.asleep && Number(sl.wakefulness ?? 100) < 85) {
-        score -= Math.round((85 - Number(sl.wakefulness)) * 0.35);
+    if (!isInorganic) {
+      if (sl) {
+        if (sl.unconscious) score = Math.min(score, 42);
+        else if (!sl.asleep && Number(sl.wakefulness ?? 100) < 85) {
+          score -= Math.round((85 - Number(sl.wakefulness)) * 0.35);
+        }
+      } else if (!hasCustomCtx && body) {
+        if (body._unconscious) score = Math.min(score, 42);
+        else if (Number(body._sleepPenalty || 0) > 0) score -= Number(body._sleepPenalty);
       }
-    } else if (!hasCustomCtx && body) {
-      if (body._unconscious) score = Math.min(score, 42);
-      else if (Number(body._sleepPenalty || 0) > 0) score -= Number(body._sleepPenalty);
     }
     if (rs && name) {
       const syms = new Set(ensureArray(body?.symptoms));
@@ -13603,7 +14778,8 @@
   const CYCLE_REGULARITY_LABELS = Object.freeze({ regular: '규칙적', irregular: '불규칙 (생리불순)' });
   const CYCLE_REGULARITY_OPTIONS = Object.freeze([['', '규칙적 (기본)'], ['regular', '규칙적'], ['irregular', '불규칙 (생리불순)']]);
   const CARD_TYPES = Object.freeze({
-    bodyCards: { icon: '🩺', label: '체질 카드', nameField: 'name', hint: '체질·주기 같은 몸의 기준값', fields: [['constitution', '체질', 'text'], ['cycleLengthDays', '주기 (일)', 'number'], ['periodDurationDays', '월경 기간 (일)', 'number'], ['cycleRegularity', '생리 규칙성', 'cycleRegularity'], ['baselineNotes', '기본 메모', 'area']] },
+    bodyCards: { icon: '🩺', label: '체질 카드', nameField: 'name', hint: '종족·나이·노화/회춘·생식 상태·주기 기준값', fields: [['species', '종족 · 유형', 'species'], ['age', '나이', 'number', '예: 24, 80, 350'], ['agingProfile', '노화 · 회춘', 'agingProfile'], ['reproState', '생식 상태', 'reproState'], ['constitution', '체질', 'text'], ['cycleLengthDays', '주기 (일)', 'number'], ['periodDurationDays', '월경 기간 (일)', 'number'], ['cycleRegularity', '생리 규칙성', 'cycleRegularity'], ['baselineNotes', '기본 메모', 'area']] },
+    abilityCards: { icon: '⚡', label: '능력 카드', nameField: 'name', hint: '단전·마력·헌터 등급·선천 재능·그릇 한계 돌파 설정', fields: [['system', '에너지 체계', 'abilitySystem'], ['rank', '등급 · 경지', 'text', '예: S급, 초절정, 7서클'], ['vesselScale', '에너지 그릇 크기', 'abilityVessel'], ['innateTalent', '선천적 재능', 'abilityTalent'], ['growthCeiling', '후천 성장 상한', 'text', '예: A급 상한, 화경 가능'], ['limitBreak', '그릇 돌파 여부', 'abilityLimitBreak'], ['skills', '고유 능력 · 무공 · 스킬', 'area', '예: 냉기 브레스, 화산검법, 시간 정지']] },
     bondCards: { icon: '💞', label: '유대 카드', nameField: 'to', hint: '주인공과의 관계 단계·복합 결·금지선', fields: [['stage', '관계 단계', 'stage'], ['tone', '톤', 'tone'], ['tones', '복합 결', 'text', '애증, 집착'], ['limits', '금지선', 'text', '육체 진전 없음'], ['notes', '메모', 'area']] },
     npcDispositions: { icon: '🧭', label: 'NPC 반응 경향성', nameField: 'name', hint: '페르소나를 향한 NPC 태도의 고정 방향 (장면으로 풀리지 않음)', fields: [['level', '반응 단계', 'disposition'], ['note', '연출 참고 메모', 'area']] },
     relsimProfiles: { icon: '💌', label: '연애 선호 · 기념일', nameField: 'name', hint: '연애 방식·공개 범위·첫 연애일·서운함 표현', fields: [['loveStyle', '연애 방식', 'loveStyle'], ['disclosure', '공개 범위', 'disclosure'], ['datingSince', '첫 연애일', 'text', '3월 1일'], ['likedDates', '선호 장소·데이트', 'text'], ['dislikedDates', '비선호 장소·상황', 'text'], ['sulkStyle', '서운함 표현', 'area', '로어 근거']] },
@@ -15673,9 +16849,9 @@
         const { st } = await viewOf(scopeId);
         const map = st.reader?.gauges?.status || {};
         const rows = name ? [map[readerKeyOf(map, name)]].filter(Boolean) : Object.values(map);
-        return cloneValue(rows.filter(r => ensureArray(r?.effects).length).map(r => ({ name: r.name, effects: r.effects })), []);
+        return cloneValue(rows.filter(r => ensureArray(r?.effects).length).map(r => ({ name: r.name, autoLocked: Boolean(r.autoLocked), effects: r.effects })), []);
       },
-      applyStatusEffect: async (scopeId = 'global', name = '', effectId = '', turns = 0) => {
+      applyStatusEffect: async (scopeId = 'global', name = '', effectId = '', turns = 0, opts = {}) => {
         const spec = STATUS_EFFECT_BY_ID[String(effectId || '')];
         if (!spec || !textOf(name)) return { ok: false, reason: spec ? 'name' : 'effect' };
         const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId), detectHostPersonaName(scopeId)]);
@@ -15686,10 +16862,94 @@
           const t = Math.max(Number(st.meta?.lastTurnIdx || 0), Number(st.reader?.lastTurnIdx || 0));
           const current = activeStatusOf(st.reader, targetName).filter(ef => ef.id !== spec.id);
           const len = Number(turns) > 0 ? Math.min(30, Math.round(Number(turns))) : statusDurationOf(spec, `${scopeId}|api|${key}|${Date.now()}`);
-          const ef = statusEffectEntry(spec, t, len, 'user');
-          timelineOp(st, ed, { kind: 'status', key, name: targetName, patch: { effects: [...current, ef].slice(-(STATUS_EFFECT_MAX_ACTIVE + 1)) } }, t, loreEntries, cards, persona);
+          const ef = statusEffectEntry(spec, t, len, 'user', Boolean(opts?.locked));
+          timelineOp(st, ed, { kind: 'status', key, name: targetName, patch: { effects: [...current, ef].slice(-STATUS_EFFECT_MAX_MANUAL) } }, t, loreEntries, cards, persona);
           return { ok: true, effect: cloneValue(ef, null) };
         });
+      },
+      lockStatusEffect: async (scopeId = 'global', name = '', effectId = '', locked = true) => {
+        if (!textOf(name) || !textOf(effectId)) return { ok: false, reason: 'args' };
+        const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId), detectHostPersonaName(scopeId)]);
+        return mutateEdits(scopeId, (st, ed) => {
+          const persona = resolvePersona(st, ed, settings(), detected);
+          const key = entityKey(name);
+          const targetName = effectiveState(st, ed).entities[key]?.name || textOf(name);
+          const t = Math.max(Number(st.meta?.lastTurnIdx || 0), Number(st.reader?.lastTurnIdx || 0));
+          const current = activeStatusOf(st.reader, targetName);
+          if (!current.some(ef => ef.id === effectId)) return { ok: false, reason: 'none' };
+          const next = current.map(ef => (ef.id === effectId ? { ...ef, locked: Boolean(locked) } : { ...ef }));
+          timelineOp(st, ed, { kind: 'status', key, name: targetName, patch: { effects: next } }, t, loreEntries, cards, persona);
+          return { ok: true, locked: Boolean(locked) };
+        });
+      },
+      setStatusAutoLock: async (scopeId = 'global', name = '', locked = true) => {
+        if (!textOf(name)) return { ok: false, reason: 'name' };
+        const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId), detectHostPersonaName(scopeId)]);
+        return mutateEdits(scopeId, (st, ed) => {
+          const persona = resolvePersona(st, ed, settings(), detected);
+          const key = entityKey(name);
+          const targetName = effectiveState(st, ed).entities[key]?.name || textOf(name);
+          const t = Math.max(Number(st.meta?.lastTurnIdx || 0), Number(st.reader?.lastTurnIdx || 0));
+          const current = activeStatusOf(st.reader, targetName);
+          timelineOp(st, ed, { kind: 'status', key, name: targetName, patch: { effects: current, autoLocked: Boolean(locked) } }, t, loreEntries, cards, persona);
+          return { ok: true, autoLocked: Boolean(locked) };
+        });
+      },
+      getEntityBiology: async (scopeId = 'global', name = '') => {
+        if (!textOf(name)) return null;
+        const [{ st, cards }, loreEntries] = await Promise.all([viewOf(scopeId), loadLoreIndex(scopeId)]);
+        const key = entityKey(name);
+        const ent = st.entities?.[key] || null;
+        const targetName = ent?.name || textOf(name);
+        const bodyRow = readerGaugeOf(st, 'body', targetName);
+        const loreTxt = loreTextForEntity(targetName, loreEntries, ent, cards).rawText;
+        const bio = inferEntityBiology(ent, cards, loreTxt, '', { name: targetName, gender: ent?.gender || bodyRow?.gender || '', prevBio: bodyRow?.bio });
+        return cloneValue({
+          name: targetName,
+          species: bio.species,
+          speciesLabel: bio.speciesLabel,
+          age: bio.age,
+          agingProfile: bio.agingProfile,
+          agingLabel: bio.agingLabel,
+          lifeStage: bio.lifeStage,
+          inorganic: bio.inorganic,
+          cybernetic: bio.cybernetic,
+          reproState: bio.reproState,
+          reproLabel: bio.reproLabel,
+          canMenstruate: bio.canMenstruate,
+          canConceive: bio.canConceive,
+          cycleLength: bio.cycleLength,
+          periodDuration: bio.periodDuration,
+          gestationWeeks: bio.gestationWeeks,
+          fertilityMod: bio.fertilityMod,
+          element: bio.element
+        }, null);
+      },
+      getEntityAbility: async (scopeId = 'global', name = '') => {
+        if (!textOf(name)) return null;
+        const [{ st, cards }, loreEntries] = await Promise.all([viewOf(scopeId), loadLoreIndex(scopeId)]);
+        const key = entityKey(name);
+        const ent = st.entities?.[key] || null;
+        const targetName = ent?.name || textOf(name);
+        const abGauge = readerGaugeOf(st, 'ability', targetName);
+        const loreTxt = loreTextForEntity(targetName, loreEntries, ent, cards).rawText;
+        const info = inferEntityAbility(ent, cards, loreTxt, '', { name: targetName });
+        return cloneValue({
+          name: targetName,
+          hasAbility: Boolean(info.hasAbility || abGauge),
+          systems: abGauge?.systems?.length ? abGauge.systems : info.systems,
+          systemLabels: abGauge?.systemLabels?.length ? abGauge.systemLabels : info.systemLabels,
+          rank: abGauge?.rank || info.rank,
+          energy: abGauge?.energy != null ? abGauge.energy : (info.hasAbility ? 100 : null),
+          vesselScale: abGauge?.vesselScale || info.vesselScale,
+          vesselLabel: ABILITY_VESSEL_LABELS[abGauge?.vesselScale || info.vesselScale || ''] || '',
+          innateTalent: abGauge?.innateTalent || info.innateTalent,
+          talentLabel: ABILITY_TALENT_LABELS[abGauge?.innateTalent || info.innateTalent || ''] || '',
+          growthCeiling: abGauge?.growthCeiling || info.growthCeiling,
+          limitBreak: abGauge?.limitBreak || info.limitBreak,
+          limitBreakLabel: ABILITY_LIMIT_BREAK_LABELS[abGauge?.limitBreak || info.limitBreak || ''] || '',
+          skills: abGauge?.skills || info.skills
+        }, null);
       },
       clearStatusEffect: async (scopeId = 'global', name = '', effectId = '') => {
         const [cards, loreEntries, detected] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId), detectHostPersonaName(scopeId)]);
@@ -16385,6 +17645,13 @@
           if (type === 'loveStyle') v = LOVE_STYLE_LABELS[v] || v;
           if (type === 'disclosure') v = DISCLOSURE_LABELS[v] || v;
           if (type === 'gender') v = GENDER_LABEL_KO[normalizeGender(v)] || v;
+          if (type === 'species') v = ENTITY_SPECIES_PROFILES[v]?.label || v;
+          if (type === 'agingProfile') v = AGING_PROFILE_LABELS[v] || v;
+          if (type === 'reproState') v = REPRO_STATE_LABELS[v] || v;
+          if (type === 'abilitySystem') v = (ABILITY_SYSTEM_OPTIONS.find(([val]) => val === String(v || '')) || [])[1] || v;
+          if (type === 'abilityVessel') v = ABILITY_VESSEL_LABELS[v] || v;
+          if (type === 'abilityTalent') v = ABILITY_TALENT_LABELS[v] || v;
+          if (type === 'abilityLimitBreak') v = ABILITY_LIMIT_BREAK_LABELS[v] || v;
           if (type === 'cycleRegularity') v = CYCLE_REGULARITY_LABELS[v] || v;
           return v !== undefined && v !== null && String(v) !== '' ? `<span class="k">${escHtml(label)}</span><span class="v">${escHtml(v)}</span><span class="m"></span>` : '';
         }).join('');
@@ -16398,7 +17665,7 @@
       const rs = st.reader || DEFAULT_READER_STATE();
       const r = rs.readings || {};
       const mine = list => ensureArray(list).filter(it => entityKey(it.person || '') === e.key || String(it.title || '').startsWith(`${e.name} `));
-      const filter = ['all', 'relations', 'body', 'intimacy', 'continuity'].includes(ui.gaugeFilter) ? ui.gaugeFilter : 'all';
+      const filter = ['all', 'relations', 'body', 'ability', 'intimacy', 'continuity'].includes(ui.gaugeFilter) ? ui.gaugeFilter : 'all';
       const showSec = sec => filter === 'all' || filter === sec;
       const sl = sleepGaugeOf(st, e);
       const slFound = readerGaugeOf(st, 'sleep', name);
@@ -16417,7 +17684,7 @@
         ...(isUser || listedCps.has(PERSONA_KEY) ? [] : [[PERSONA_KEY, pOptLabel]]),
         ...sortedEntities(st).filter(o => o.key !== e.key && !isPersonaKey(o.key, persona) && !listedCps.has(o.key)).map(o => [o.key, o.name])
       ];
-      const filterBar = `<div class="ec-mod-bar" style="margin-bottom:10px">${[['all', '전체'], ['relations', '💞 관계'], ['body', '🩺 몸·수면'], ['intimacy', '💕 친밀·정사'], ['continuity', '🔒 경계·연속성']].map(([fk, fl]) => `<button type="button" class="ec-mod-chip${filter === fk ? ' is-active' : ''}" data-ext-action="ec-gauge-filter" data-filter="${fk}">${fl}</button>`).join('')}<span class="ec-spacer"></span>${relOptions.length ? `<span class="ec-inline" data-ext-form="rel-add"><select class="ext-app-select" name="f_rel_target">${relOptions.map(([k, n]) => `<option value="${escHtml(k)}">${escHtml(n)}</option>`).join('')}</select><button type="button" class="ext-app-btn" data-ext-action="ec-rel-add" data-key="${escHtml(e.key)}">＋ 관계 추가</button></span>` : ''}</div>`;
+      const filterBar = `<div class="ec-mod-bar" style="margin-bottom:10px">${[['all', '전체'], ['relations', '💞 관계'], ['body', '🩺 몸·수면'], ['ability', '⚡ 능력'], ['intimacy', '💕 친밀·정사'], ['continuity', '🔒 경계·연속성']].map(([fk, fl]) => `<button type="button" class="ec-mod-chip${filter === fk ? ' is-active' : ''}" data-ext-action="ec-gauge-filter" data-filter="${fk}">${fl}</button>`).join('')}<span class="ec-spacer"></span>${relOptions.length ? `<span class="ec-inline" data-ext-form="rel-add"><select class="ext-app-select" name="f_rel_target">${relOptions.map(([k, n]) => `<option value="${escHtml(k)}">${escHtml(n)}</option>`).join('')}</select><button type="button" class="ext-app-btn" data-ext-action="ec-rel-add" data-key="${escHtml(e.key)}">＋ 관계 추가</button></span>` : ''}</div>`;
 
       // AI relation proposals banner
       const proposals = ensureArray(rs.gauges?.proposals).filter(p => entityKey(p.to) === e.key);
@@ -16441,55 +17708,68 @@
         ${otherRelCards}</div>`;
 
       // 2. 🩺 몸 상태 · 수면 · 체질
+      const bioInfo = body?.bio || inferEntityBiology(e, cards, '', '', { name, gender });
       const isIrreg = Boolean(body?.cycle?.irregular);
-      const baseCycleLen = clamp(body?.cycle?.baseCycleLength ?? 28, 21, 40, 28);
-      const cycleLen = clamp(body?.cycle?.cycleLength, 21, isIrreg ? 50 : 40, 28);
-      const periodDur = clamp(body?.cycle?.periodDuration, 3, 8, 5);
-      const ovDay = Math.max(periodDur + 4, cycleLen - 14);
+      const baseCycleLen = clamp(body?.cycle?.baseCycleLength ?? bioInfo.cycleLength ?? 28, 21, 365, 28);
+      const cycleLen = clamp(body?.cycle?.cycleLength, 21, Math.max(isIrreg ? 50 : 40, baseCycleLen), baseCycleLen);
+      const periodDur = clamp(body?.cycle?.periodDuration, 0, 14, bioInfo.periodDuration ?? 5);
+      const ovDay = cycleLen > 45 ? Math.max(periodDur + 4, Math.round(cycleLen * 0.5)) : Math.max(periodDur + 4, cycleLen - 14);
       const cycleSpecial = String(body?.cycle?.special || '');
-      const periodControls = gender === 'male'
-        ? ''
-        : (() => {
-          const cy = body?.cycle || null;
-          const activePeriod = Boolean(body?.period?.active && Number(body?.period?.day || 0) > 0);
-          const numText = cy
-            ? (activePeriod ? `월경 ${body.period.day}/${periodDur}일 · D${cy.cycleDay}/${cycleLen}` : `D${cy.cycleDay}/${cycleLen}`)
-            : '—';
-          const subParts = [];
-          if (!cy) {
-            subParts.push('이야기 날짜(시간) 진행에 따라 자동 계산 · 끌어서 주기를 지정할 수 있습니다');
-          } else if (body?.pregnancy?.status === 'pregnant') {
-            subParts.push(`임신 ${body.pregnancy.lmpWeeks || 4}주차 (${body.pregnancy.aware ? '본인 인지' : '초기 미자각'})`);
-          } else if (activePeriod) {
-            subParts.push(`월경 진행 중 (${body.period.day}/${periodDur}일차)${isIrreg ? ' · 생리불순(불규칙)' : ''} · 예민·신경질/피로 영향`);
-          } else if (cy.phase === 'delayed') {
-            subParts.push(`${isIrreg ? '생리불순 · ' : ''}월경 지연${cy.cycleDay > baseCycleLen ? ` (+${cy.cycleDay - baseCycleLen}일)` : ''} · 기분 기복·불안 주의`);
-          } else if (cy.phase === 'pms') {
-            subParts.push(`${isIrreg ? '생리불순 · ' : ''}생리 직전 (PMS) · 기분 기복·예민함 주의`);
-          } else if (isIrreg) {
-            subParts.push(`생리불순(불규칙 · 기본 ${baseCycleLen}일) · 배란 추정 D${ovDay} (예측 어려움)`);
-          } else {
-            subParts.push(`월경기 D1~D${periodDur} · 배란 예정 D${ovDay}`);
-          }
-          if (cy?.lastRisk) subParts.push(`임신 위험 ${cy.lastRisk.level}`);
-          return gaugeHtml({
-            name: '생리 주기 · 월경',
-            value: Number(cy?.cycleDay || 1),
-            min: 1,
-            max: cycleLen,
-            scale: cy ? cycleScaleFor(cycleLen, periodDur, cycleSpecial, isIrreg, baseCycleLen) : undefined,
-            state: cy ? undefined : '미추적',
-            tone: cy ? undefined : '#94a3b8',
-            fmt: 'of',
-            labelPos: 'left',
-            action: 'ec-gauge-set',
-            data: set('body', 'cycleDay'),
-            mark: isUserHeld(body),
-            numText,
-            ends: [`D1 월경`, isIrreg ? `추정 D${ovDay}` : `배란 D${ovDay}`, `D${cycleLen}`],
-            sub: subParts.join(' · ')
-          });
-        })();
+      const bioTags = [
+        bioInfo.species && bioInfo.species !== 'human' ? bioInfo.speciesLabel : '',
+        bioInfo.age != null ? `${bioInfo.age}세` : '',
+        bioInfo.lifeStage?.label ? `${bioInfo.lifeStage.label} (${bioInfo.lifeStage.humanEq})` : '',
+        bioInfo.agingProfile && bioInfo.agingProfile !== 'normal' ? bioInfo.agingLabel : '',
+        bioInfo.reproState === 'menopause' ? '폐경' : (bioInfo.reproState === 'fertile_synthetic' ? '인공자궁(임신 가능)' : (bioInfo.inorganic ? '무기물 · 자동 상태 이상 제외' : ''))
+      ].filter(Boolean);
+      const periodControls = (gender === 'male' || bioInfo.reproState === 'infertile' || bioInfo.reproState === 'pre_menarche')
+        ? (bioInfo.inorganic ? `<div class="ec-muted" style="font-size:11.5px;margin-top:4px">🤖 ${escHtml(bioInfo.speciesLabel)} — 생리·자연 질병·피로 대상 제외</div>` : '')
+        : (bioInfo.reproState === 'menopause' || cycleSpecial === 'menopause')
+          ? `<div class="ec-box" style="margin-top:6px"><div class="ec-box-label"><span>생리 주기 · 월경</span><span class="ec-spacer"></span><span class="ec-tag">폐경</span></div><div class="ec-muted" style="font-size:11.5px">연령·체질 기준 폐경 상태입니다 (월경·임신 자동 판정 제외). 체질 카드에서 변경할 수 있습니다.</div></div>`
+          : (bioInfo.reproState === 'fertile_synthetic' || cycleSpecial === 'synthetic_fertile')
+            ? `<div class="ec-box" style="margin-top:6px"><div class="ec-box-label"><span>🤖 인공자궁 · 생식 모듈</span><span class="ec-spacer"></span><span class="ec-tag">${body?.pregnancy?.status === 'pregnant' ? `임신 ${body.pregnancy.lmpWeeks || 4}주차` : '임신 가능 (월경 없음)'}</span></div><div class="ec-muted" style="font-size:11.5px">${body?.pregnancy?.status === 'pregnant' ? `임신 ${body.pregnancy.lmpWeeks || 4}주차 (${body.pregnancy.aware ? '본인 인지' : '초기 미자각'})` : '임신 가능 특수 로봇 — 월경·생리통은 없으며 임신 판정만 활성화됩니다.'}</div></div>`
+            : (() => {
+              const cy = body?.cycle || null;
+              const activePeriod = Boolean(body?.period?.active && Number(body?.period?.day || 0) > 0);
+              const numText = cy
+                ? (activePeriod ? `월경 ${body.period.day}/${periodDur}일 · D${cy.cycleDay}/${cycleLen}` : `D${cy.cycleDay}/${cycleLen}`)
+                : '—';
+              const subParts = [];
+              if (!cy) {
+                subParts.push('이야기 날짜(시간) 진행에 따라 자동 계산 · 끌어서 주기를 지정할 수 있습니다');
+              } else if (body?.pregnancy?.status === 'pregnant') {
+                const gestNote = body.pregnancy.gestationWeeks && body.pregnancy.gestationWeeks !== 40 ? ` / ${body.pregnancy.gestationWeeks}주 기준` : '';
+                subParts.push(`임신 ${body.pregnancy.lmpWeeks || 4}주차 (${body.pregnancy.aware ? '본인 인지' : '초기 미자각'}${gestNote})`);
+              } else if (activePeriod) {
+                subParts.push(`월경 진행 중 (${body.period.day}/${periodDur}일차)${isIrreg ? ' · 생리불순(불규칙)' : ''} · 예민·신경질/피로 영향`);
+              } else if (cy.phase === 'delayed') {
+                subParts.push(`${isIrreg ? '생리불순 · ' : ''}월경 지연${cy.cycleDay > baseCycleLen ? ` (+${cy.cycleDay - baseCycleLen}일)` : ''} · 기분 기복·불안 주의`);
+              } else if (cy.phase === 'pms') {
+                subParts.push(`${isIrreg ? '생리불순 · ' : ''}생리 직전 (PMS) · 기분 기복·예민함 주의`);
+              } else if (isIrreg) {
+                subParts.push(`생리불순(불규칙 · 기본 ${baseCycleLen}일) · 배란 추정 D${ovDay} (예측 어려움)`);
+              } else {
+                subParts.push(`월경기 D1~D${periodDur} · 배란 예정 D${ovDay}`);
+              }
+              if (cy?.lastRisk) subParts.push(`임신 위험 ${cy.lastRisk.level}`);
+              return gaugeHtml({
+                name: '생리 주기 · 월경',
+                value: Number(cy?.cycleDay || 1),
+                min: 1,
+                max: cycleLen,
+                scale: cy ? cycleScaleFor(cycleLen, periodDur, cycleSpecial, isIrreg, baseCycleLen) : undefined,
+                state: cy ? undefined : '미추적',
+                tone: cy ? undefined : '#94a3b8',
+                fmt: 'of',
+                labelPos: 'left',
+                action: 'ec-gauge-set',
+                data: set('body', 'cycleDay'),
+                mark: isUserHeld(body),
+                numText,
+                ends: [`D1 월경`, isIrreg ? `추정 D${ovDay}` : `배란 D${ovDay}`, `D${cycleLen}`],
+                sub: subParts.join(' · ')
+              });
+            })();
       const bodyBeh = !isUser && body
         ? (body.behavior && typeof body.behavior === 'object'
           ? body.behavior
@@ -16499,17 +17779,25 @@
         ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🧠 로어 · 몸상태 행동 영향</span><span class="ec-spacer"></span><span class="ec-tag">시뮬레이션 반영</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(bodyBeh.behaviorTone)}${bodyBeh.directive ? `\n→ ${escHtml(bodyBeh.directive)}` : ''}</div>${bodyBeh.tags?.length ? `<div class="ec-tags">${bodyBeh.tags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}</div>`
         : '';
       const statusNow = activeStatusOf(rs, name);
+      const statusAutoLocked = isStatusAutoLocked(rs, name);
       const statusTurn = Math.max(Number(rs.lastTurnIdx || 0), Number(st.meta?.lastTurnIdx || 0));
       const statusMode = String(settings().statusEffects || 'off');
-      const statusBox = `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🎲 상태 이상</span><span class="ec-spacer"></span><span class="ec-tag">${statusMode === 'off' ? '자동 꺼짐 (설정에서 켜기)' : `자동 · 턴당 ${STATUS_EFFECT_CHANCE[statusMode] || 0}%`}</span></div>
+      const statusAutoBadge = bioInfo.inorganic
+        ? '무기물 · 자동 부여 제외'
+        : (statusAutoLocked
+          ? '🔒 자동 부여 잠김'
+          : (statusMode === 'off' ? '자동 꺼짐 (설정에서 켜기)' : `자동 · 턴당 ${STATUS_EFFECT_CHANCE[statusMode] || 0}%`));
+      const statusBox = `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🎲 상태 이상</span><span class="ec-spacer"></span><span class="ec-tag">${statusAutoBadge}</span>${bioInfo.inorganic ? '' : `<button type="button" class="ext-app-btn${statusAutoLocked ? ' is-active' : ''}" style="padding:2px 7px;font-size:11px" data-ext-action="ec-status-autolock" data-key="${escHtml(e.key)}" title="이 인물의 무작위 자동 상태 이상 부여를 잠그거나 허용합니다">${statusAutoLocked ? '🔒 자동 잠김' : '🔓 자동 허용'}</button>`}</div>
         ${statusNow.length
           ? `<div class="ec-tags">${statusNow.map((ef) => {
             const spec = STATUS_EFFECT_BY_ID[ef.id];
+            const dir = statusDirectiveFor(spec, bioInfo);
             const left = Math.max(0, Number(ef.untilTurn || 0) - statusTurn);
-            return `<span class="ec-tag" title="${escHtml(spec.directive)}">${escHtml(spec.label)} · ${left > 0 ? `${left}턴 남음` : '이번 턴까지'}${ef.source === 'user' ? ' · 직접' : ''} <button type="button" class="ec-x" data-ext-action="ec-status-clear" data-key="${escHtml(e.key)}" data-effect="${escHtml(ef.id)}" aria-label="${escHtml(spec.label)} 풀기">✕</button></span>`;
-          }).join('')}</div>${statusNow.map(ef => `<div class="ec-muted" style="font-size:11.5px">· ${escHtml(STATUS_EFFECT_BY_ID[ef.id].label)}: ${escHtml(STATUS_EFFECT_BY_ID[ef.id].directive)}</div>`).join('')}`
+            const timeLabel = ef.locked ? '🔒 잠금' : (left > 0 ? `${left}턴 남음` : '이번 턴까지');
+            return `<span class="ec-tag" title="${escHtml(dir)}">${escHtml(spec.label)} · ${timeLabel}${ef.source === 'user' ? ' · 직접' : ''} <button type="button" class="ec-x" data-ext-action="ec-status-lock" data-key="${escHtml(e.key)}" data-effect="${escHtml(ef.id)}" aria-label="${escHtml(spec.label)} ${ef.locked ? '잠금 해제' : '잠금'}" title="${ef.locked ? '잠금 해제 (시간 경과/치유 허용)' : '잠금 (해소되지 않고 유지)'}">${ef.locked ? '🔒' : '🔓'}</button><button type="button" class="ec-x" data-ext-action="ec-status-clear" data-key="${escHtml(e.key)}" data-effect="${escHtml(ef.id)}" aria-label="${escHtml(spec.label)} 풀기">✕</button></span>`;
+          }).join('')}</div>${statusNow.map(ef => `<div class="ec-muted" style="font-size:11.5px">· ${escHtml(STATUS_EFFECT_BY_ID[ef.id].label)}${ef.locked ? ' [잠금]' : ''}: ${escHtml(statusDirectiveFor(STATUS_EFFECT_BY_ID[ef.id], bioInfo))}</div>`).join('')}`
           : '<div class="ec-muted">걸린 상태 이상이 없습니다.</div>'}
-        <div class="ec-form" data-ext-form="status" style="margin-top:6px"><div class="ec-form-actions" style="justify-content:flex-start;flex-wrap:wrap"><select class="ext-app-select" name="f_effect" style="width:auto;padding:3px 8px;font-size:11.5px" aria-label="걸 상태 이상">${['physical', 'mental', 'fantasy'].map(kind => `<optgroup label="${{ physical: '몸', mental: '마음', fantasy: '판타지' }[kind]}">${STATUS_EFFECT_CATALOG.filter(sp => sp.kind === kind).map(sp => `<option value="${escHtml(sp.id)}">${escHtml(sp.label)}</option>`).join('')}</optgroup>`).join('')}</select><button type="button" class="ext-app-btn" data-ext-action="ec-status-add" data-key="${escHtml(e.key)}">걸기</button><button type="button" class="ext-app-btn" data-ext-action="ec-status-roll" data-key="${escHtml(e.key)}">🎲 무작위로 걸기</button>${statusNow.length ? `<button type="button" class="ext-app-btn" data-ext-action="ec-status-clear" data-key="${escHtml(e.key)}" data-effect="*">모두 풀기</button>` : ''}</div></div></div>`;
+        <div class="ec-form" data-ext-form="status" style="margin-top:6px"><div class="ec-form-actions" style="justify-content:flex-start;flex-wrap:wrap"><select class="ext-app-select" name="f_effect" style="width:auto;padding:3px 8px;font-size:11.5px" aria-label="걸 상태 이상">${['physical', 'mental', 'fantasy', 'murim', 'sf'].map(kind => `<optgroup label="${{ physical: '몸', mental: '마음', fantasy: '판타지·헌터', murim: '무협', sf: 'SF' }[kind]}">${STATUS_EFFECT_CATALOG.filter(sp => sp.kind === kind).map(sp => `<option value="${escHtml(sp.id)}">${escHtml(sp.label)}</option>`).join('')}</optgroup>`).join('')}</select><select class="ext-app-select" name="f_duration" style="width:auto;padding:3px 7px;font-size:11.5px" aria-label="지속 시간"><option value="">기본 턴</option><option value="3">3턴</option><option value="6">6턴</option><option value="12">12턴</option><option value="lock">🔒 잠금 유지</option></select><button type="button" class="ext-app-btn" data-ext-action="ec-status-add" data-key="${escHtml(e.key)}">걸기</button><button type="button" class="ext-app-btn" data-ext-action="ec-status-roll" data-key="${escHtml(e.key)}">🎲 무작위로 걸기</button>${statusNow.length ? `<button type="button" class="ext-app-btn" data-ext-action="ec-status-clear" data-key="${escHtml(e.key)}" data-effect="*">모두 풀기</button>` : ''}</div></div></div>`;
       const sleepSub = sl.unconscious
         ? '의식 소실 (기절) · 외부 각성 자극 필요'
         : `각성도 ${sl.wakefulness}% · ${sl.asleep ? '자는 중' : '깨어 있음'} (0이면 각성)`;
@@ -16518,8 +17806,9 @@
       const collapseAlertBox = collapseNow.level !== 'none'
         ? `<div class="ec-box" style="margin-top:8px;border-color:${collapseNow.level === 'fainted' || collapseNow.level === 'collapsed' ? '#ef4444' : '#f97316'}"><div class="ec-box-label"><span>⚠️ ${escHtml(collapseNow.label)}</span><span class="ec-spacer"></span><span class="ec-tag">컨디션 ${effCondition}/100</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(collapseNow.summary)}</div></div>`
         : '';
-      const condSources = ['질환·부상·증상', ...(statusNow.length ? ['상태 이상'] : []), ...((sl.unconscious || (!sl.asleep && Number(sl.wakefulness ?? 100) < 85)) ? ['각성·피로'] : []), ...(Number(body?.strain || 0) > 0 ? ['긴장·정사 부하'] : [])];
+      const condSources = ['질환·부상·증상', ...(statusNow.length ? ['상태 이상'] : []), ...((!bioInfo.inorganic && (sl.unconscious || (!sl.asleep && Number(sl.wakefulness ?? 100) < 85))) ? ['각성·피로'] : []), ...(Number(body?.strain || 0) > 0 ? ['긴장·정사 부하'] : [])];
       const bodySleepCard = `<div class="ext-app-card"><div class="ec-h">🩺 몸 상태 · 수면<span class="ec-h-act">${ui.editing === `body:${e.key}` ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="body:${escHtml(e.key)}">✎ 편집</button>`}</span></div>
+        ${bioTags.length ? `<div class="ec-tags" style="margin-bottom:6px">${bioTags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}
         ${gaugeHtml({ name: '수면 깊이', value: sl.depth, max: BODY_STATE_SLEEP_MAX_DEPTH, scale: 'sleep', fmt: 'of', labelPos: 'left', action: 'ec-gauge-set', data: set('sleep', 'depth'), mark: isUserHeld(slFound), sub: sleepSub })}
         ${gaugeHtml({ name: '컨디션', value: effCondition, scale: 'condition', labelPos: 'left', mark: isUserHeld(body), sub: `${condSources.join('·')}으로 계산합니다` })}
         ${periodControls}
@@ -16572,9 +17861,30 @@
       const hasCont = Boolean(knowledgeRows || trail || routineHtml || arcHtml);
       const continuityCard = `<div class="ext-app-card"><div class="ec-h">🔒 연속성 · 지식 경계</div>${hasCont ? `${knowledgeRows}${routineHtml}${arcHtml}${trail ? `<div class="ec-box-label" style="margin-top:8px"><span>최근 상태 흐름</span></div><div class="ec-tags">${trail}</div>` : ''}` : '<div class="ec-muted">이 인물의 지식 경계·일과·전환점 기록이 없습니다.</div>'}</div>`;
 
+      // 2.5 ⚡ 능력 · 에너지 (판타지·무협·헌터·SF 복합 대응)
+      const abGauge = readerGaugeOf(st, 'ability', name);
+      const abInfo = inferEntityAbility(e, cards, '', '', { name });
+      const abSystems = ensureArray(abGauge?.systemLabels).length ? abGauge.systemLabels : abInfo.systemLabels;
+      const abRank = abGauge?.rank || abInfo.rank || '';
+      const abEnergy = abGauge?.energy != null ? Number(abGauge.energy) : (abInfo.hasAbility ? 100 : null);
+      const abTags = [
+        ...abSystems,
+        abRank ? `등급/경지: ${abRank}` : '',
+        ABILITY_VESSEL_LABELS[abGauge?.vesselScale || abInfo.vesselScale || ''] ? `그릇: ${ABILITY_VESSEL_LABELS[abGauge?.vesselScale || abInfo.vesselScale || '']}` : '',
+        ABILITY_TALENT_LABELS[abGauge?.innateTalent || abInfo.innateTalent || ''] ? `재능: ${ABILITY_TALENT_LABELS[abGauge?.innateTalent || abInfo.innateTalent || '']}` : '',
+        ABILITY_LIMIT_BREAK_LABELS[abGauge?.limitBreak || abInfo.limitBreak || ''] || ''
+      ].filter(Boolean);
+      const abilityCardHtml = `<div class="ext-app-card"><div class="ec-h">⚡ 능력 · 에너지<span class="ec-h-act ec-muted">마력 · 진기 · 초능력 · 그릇 돌파</span></div>
+        ${abTags.length ? `<div class="ec-tags" style="margin-bottom:6px">${abTags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}
+        ${abEnergy != null
+          ? gaugeHtml({ name: '에너지 잔량', value: abEnergy, max: 100, scale: 'condition', labelPos: 'left', action: 'ec-gauge-set', data: set('ability', 'energy'), mark: isUserHeld(abGauge), sub: abGauge?.growthCeiling || abInfo.growthCeiling ? `성장 상한: ${abGauge?.growthCeiling || abInfo.growthCeiling}` : '시전·초식 사용 시 소모, 명상·운기조식·포션·충전 시 회복' })
+          : '<div class="ec-muted">감지된 능력·에너지 체계가 없습니다. 능력 카드를 추가해 마력·단전/진기·헌터 등급·그릇 한계를 설정할 수 있습니다.</div>'}
+        ${inlineCardHtml(cards, e, 'abilityCards')}</div>`;
+
       const visibleCards = [
         ...(showSec('relations') ? [relsimCard] : []),
         ...(showSec('body') ? [bodySleepCard] : []),
+        ...(showSec('ability') ? [abilityCardHtml] : []),
         ...(showSec('intimacy') ? [intimacyCard] : []),
         ...(showSec('continuity') ? [continuityCard] : [])
       ];
@@ -16594,6 +17904,13 @@
         if (type === 'loveStyle') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${LOVE_STYLE_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v) === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
         if (type === 'disclosure') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${DISCLOSURE_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v) === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
         if (type === 'gender') return formField(label, genderSelectHtml(`f_card_${field}`, v));
+        if (type === 'species') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${ENTITY_SPECIES_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || '') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        if (type === 'agingProfile') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${AGING_PROFILE_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || '') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        if (type === 'reproState') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${REPRO_STATE_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || '') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        if (type === 'abilitySystem') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${ABILITY_SYSTEM_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || '') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        if (type === 'abilityVessel') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${ABILITY_VESSEL_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || '') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        if (type === 'abilityTalent') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${ABILITY_TALENT_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || '') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
+        if (type === 'abilityLimitBreak') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${ABILITY_LIMIT_BREAK_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || '') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
         if (type === 'cycleRegularity') return formField(label, `<select class="ext-app-select" name="f_card_${field}">${CYCLE_REGULARITY_OPTIONS.map(([val, lbl]) => `<option value="${val}"${String(v || '') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`);
         return formField(label, inputCtl(`f_card_${field}`, v, ph));
       };
@@ -17091,7 +18408,7 @@
           const nextSec = TAB_ALIASES[payload.section] || payload.section;
           ui.section = SECTIONS.some(([id]) => id === nextSec) ? nextSec : 'profile';
           if (ui.section === 'gauges' && payload.filter) {
-            ui.gaugeFilter = ['all', 'relations', 'body', 'intimacy', 'continuity'].includes(payload.filter) ? payload.filter : 'all';
+            ui.gaugeFilter = ['all', 'relations', 'body', 'ability', 'intimacy', 'continuity'].includes(payload.filter) ? payload.filter : 'all';
           }
           ui.editing = '';
           ui.confirm = '';
@@ -17099,7 +18416,7 @@
           return { ok: true };
         }
         case 'ec-gauge-filter': {
-          ui.gaugeFilter = ['all', 'relations', 'body', 'intimacy', 'continuity'].includes(payload.filter) ? payload.filter : 'all';
+          ui.gaugeFilter = ['all', 'relations', 'body', 'ability', 'intimacy', 'continuity'].includes(payload.filter) ? payload.filter : 'all';
           return { ok: true };
         }
         case 'ec-view': ui.view = ['main', 'settings', 'add'].includes(payload.view) ? payload.view : 'main'; ui.editing = ''; ui.confirm = ''; return { ok: true };
@@ -17310,7 +18627,7 @@
         case 'ec-gauge-set': {
           const kind = String(payload.kind || '');
           const field = String(payload.field || '');
-          const allowed = { sleep: ['depth'], body: ['periodDay', 'cycleDay', 'irregular'], intimacy: ['gender', 'libido', 'excitement', 'lubrication', 'climax', 'ejaculation', 'position', 'barrier'] };
+          const allowed = { sleep: ['depth'], body: ['periodDay', 'cycleDay', 'irregular'], ability: ['energy'], intimacy: ['gender', 'libido', 'excitement', 'lubrication', 'climax', 'ejaculation', 'position', 'barrier'] };
           if (!allowed[kind]?.includes(field)) return { ok: false, refresh: false };
           const value = ['gender', 'position', 'barrier'].includes(field)
             ? String(payload.value || '')
@@ -17334,33 +18651,59 @@
         }
         case 'ec-status-add':
         case 'ec-status-roll':
-        case 'ec-status-clear': {
+        case 'ec-status-clear':
+        case 'ec-status-lock':
+        case 'ec-status-autolock': {
           const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId)]);
           let toast = '';
           let ok = false;
           await mutateEdits(scopeId, (st, ed) => {
-            const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
+            const eff = effectiveState(st, ed);
+            const targetName = eff.entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
             const t = Math.max(Number(st.meta?.lastTurnIdx || 0), Number(st.reader?.lastTurnIdx || 0));
             const current = activeStatusOf(st.reader, targetName).map(ef => ({ ...ef }));
             let next = current;
-            if (action === 'ec-status-clear') {
+            let patch = null;
+            if (action === 'ec-status-autolock') {
+              const nextLock = !isStatusAutoLocked(st.reader, targetName);
+              patch = { effects: current, autoLocked: nextLock };
+              toast = nextLock ? `🔒 ${targetName}의 자동 무작위 상태 이상 부여를 잠갔습니다.` : `🔓 ${targetName}의 자동 무작위 상태 이상 부여를 허용했습니다.`;
+            } else if (action === 'ec-status-lock') {
+              const which = String(payload.effect || '');
+              const targetEf = current.find(ef => ef.id === which);
+              if (!targetEf) return;
+              const nextLocked = !Boolean(targetEf.locked);
+              next = current.map(ef => (ef.id === which ? { ...ef, locked: nextLocked } : ef));
+              patch = { effects: next };
+              toast = nextLocked ? `🔒 ${STATUS_EFFECT_BY_ID[which]?.label || which} 상태를 잠갔습니다.` : `🔓 ${STATUS_EFFECT_BY_ID[which]?.label || which} 잠금을 해제했습니다.`;
+            } else if (action === 'ec-status-clear') {
               const which = String(payload.effect || '');
               next = which === '*' ? [] : current.filter(ef => ef.id !== which);
               if (next.length === current.length) return;
+              patch = { effects: next };
               toast = which === '*' ? '🎲 상태 이상을 모두 풀었습니다.' : `🎲 ${STATUS_EFFECT_BY_ID[which]?.label || which}을(를) 풀었습니다.`;
             } else {
               const seed = `${scopeId}|manual|${key}|${Date.now()}`;
               const have = new Set(current.map(ef => ef.id));
+              const bodyRow = readerGaugeOf(st, 'body', targetName);
+              const bio = bodyRow?.bio || inferEntityBiology(eff.entities[key] || null, cards, loreTextForEntity(targetName, loreEntries, eff.entities[key] || null, cards).rawText, '', { name: targetName });
+              const abil = readerGaugeOf(st, 'ability', targetName);
               const spec = action === 'ec-status-add'
                 ? STATUS_EFFECT_BY_ID[String(payload.f_effect || payload.effect || '')]
-                : pickStatusEffect(statusPoolOf(cfg, isFantasyWorld(loreEntries, '')), seed, have);
+                : pickStatusEffect(statusPoolOf(cfg, detectWorldGenres(loreEntries, ''), bio, abil), seed, have);
               if (!spec) { toast = '⚠️ 걸 수 있는 상태 이상이 없습니다.'; return; }
               if (have.has(spec.id)) { toast = `이미 ${spec.label} 상태입니다.`; return; }
-              const ef = statusEffectEntry(spec, t, statusDurationOf(spec, seed), 'user');
-              next = [...current, ef].slice(-(STATUS_EFFECT_MAX_ACTIVE + 1));
-              toast = `🎲 ${targetName}에게 ${spec.label} (${ef.untilTurn - t}턴)을 걸었습니다.`;
+              const durChoice = String(payload.f_duration || '');
+              const isLocked = durChoice === 'lock' || payload.locked === true || payload.locked === 'true';
+              const turnsVal = !isLocked && Number(durChoice) > 0 ? Math.min(30, Math.round(Number(durChoice))) : statusDurationOf(spec, seed);
+              const ef = statusEffectEntry(spec, t, turnsVal, 'user', isLocked);
+              next = [...current, ef].slice(-STATUS_EFFECT_MAX_MANUAL);
+              patch = { effects: next };
+              toast = isLocked
+                ? `🔒 ${targetName}에게 ${spec.label} (잠금 유지)을 걸었습니다.`
+                : `🎲 ${targetName}에게 ${spec.label} (${ef.untilTurn - t}턴)을 걸었습니다.`;
             }
-            timelineOp(st, ed, { kind: 'status', key, name: targetName, patch: { effects: next } }, t, loreEntries, cards, persona);
+            timelineOp(st, ed, { kind: 'status', key, name: targetName, patch }, t, loreEntries, cards, persona);
             ok = true;
           });
           return { ok, refresh: ok, toast: toast || undefined };
@@ -17550,7 +18893,7 @@
               st.reader.gauges.dismissedProposals = ensureArray(st.reader.gauges.dismissedProposals).filter(id => !clearSet.has(id));
             }
           });
-          const CARD_FILTER = { bodyCards: 'body', bondCards: 'relations', npcDispositions: 'relations', relsimProfiles: 'relations', intimacyCards: 'intimacy' };
+          const CARD_FILTER = { bodyCards: 'body', abilityCards: 'ability', bondCards: 'relations', npcDispositions: 'relations', relsimProfiles: 'relations', intimacyCards: 'intimacy' };
           if (ui.gaugeFilter !== 'all' && CARD_FILTER[cat] && ui.gaugeFilter !== CARD_FILTER[cat]) ui.gaugeFilter = CARD_FILTER[cat];
           ui.editing = `card:${cat}:${list.length - 1}`;
           return { ok: true };

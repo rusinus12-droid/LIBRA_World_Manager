@@ -429,6 +429,40 @@ const LibraLink = (() => {
             return out;
         };
 
+        // Part-of-day words carry an approximate clock. Resolving them matters for the
+        // "how long ago" label: a late-night event a few hours before an early-morning
+        // clock is not "yesterday" just because the calendar date rolled over.
+        // [pattern, defaultHour, defaultMinute, clockMode] — clockMode adjusts an explicit
+        // hour written after the word ("밤 10시" -> 22:00, "오전 9시" -> 09:00).
+        const STORY_PART_OF_DAY = Object.freeze([
+            [/(?:\uC790\uC815|\bmidnight\b)/i, 0, 0, 'night'],
+            [/(?:\uC2EC\uC57C|\blate\s*night\b)/i, 1, 0, 'night'],
+            [/(?:\uC0C8\uBCBD|\bdawn\b)/i, 3, 0, ''],
+            [/(?:\uC544\uCE68|\bmorning\b)/i, 7, 0, ''],
+            [/(?:\uC624\uC804|\bam\b)/i, 9, 0, 'am'],
+            [/(?:\uC810\uC2EC|\uC815\uC624|\bnoon\b)/i, 12, 0, ''],
+            [/(?:\uC624\uD6C4|\bpm\b)/i, 14, 0, 'pm'],
+            [/(?:\uC800\uB141|\bevening\b|\bdusk\b|\bsunset\b)/i, 18, 0, 'pm'],
+            [/(?:\uBC24|\bnight\b)/i, 21, 0, 'night']
+        ]);
+        // An explicit clock written after the date or the part-of-day word ("밤 10:30", "오전 9시 30분").
+        const storyTailClock = (tail = '') => {
+            const m = String(tail || '').match(/(?:^|[\s,.])?(\d{1,2})\s*(?::\s*(\d{2})|\uC2DC(?!\uAC04)(?:\s*(\d{1,2})\s*\uBD84)?)/);
+            if (!m) return null;
+            const hour = Number(m[1]);
+            const minute = Number(m[2] ?? m[3] ?? 0);
+            if (!Number.isFinite(hour) || !Number.isFinite(minute) || hour > 23 || minute > 59) return null;
+            return { hour, minute };
+        };
+        const applyStoryClockMode = (hour, minute, mode = '') => {
+            let h = Number(hour);
+            const mi = Number(minute);
+            if (!Number.isFinite(h) || !Number.isFinite(mi) || h > 23 || mi > 59) return null;
+            if (mode === 'am') { if (h === 12) h = 0; }
+            else if (mode === 'pm') { if (h >= 1 && h <= 11) h += 12; }
+            else if (mode === 'night') { if (h === 12) h = 0; else if (h >= 6 && h <= 11) h += 12; }
+            return { hour: h, minute: mi };
+        };
         const parseStoryDate = (text) => {
             const s = String(text || '');
             const re = /(\d{4})[-./년]\s*(\d{1,2})[-./월]\s*(\d{1,2})일?(?:[\sT]+(\d{1,2}):(\d{2}))?/g;
@@ -436,10 +470,56 @@ const LibraLink = (() => {
             let m;
             while ((m = re.exec(s))) last = m;
             if (!last) return null;
-            const hasTime = last[4] !== undefined;
-            const ms = Date.UTC(+last[1], +last[2] - 1, +last[3], hasTime ? +last[4] : 0, hasTime ? +last[5] : 0);
+            const hasMainTime = last[4] !== undefined;
+            const tail = s.slice(last.index + last[0].length, last.index + last[0].length + 24);
+            const part = hasMainTime ? null : (STORY_PART_OF_DAY.find(([re]) => re.test(tail)) || null);
+            const tailClock = hasMainTime ? null : storyTailClock(tail);
+            let hour = 0;
+            let minute = 0;
+            let hasTime = false;
+            let approx = false;
+            if (hasMainTime) {
+                hour = +last[4];
+                minute = +last[5];
+                hasTime = true;
+            } else if (part) {
+                const resolved = tailClock
+                    ? applyStoryClockMode(tailClock.hour, tailClock.minute, part[3])
+                    : applyStoryClockMode(part[1], part[2], '');
+                if (resolved) {
+                    hour = resolved.hour;
+                    minute = resolved.minute;
+                    hasTime = true;
+                    approx = !tailClock;
+                }
+            } else if (tailClock) {
+                hour = tailClock.hour;
+                minute = tailClock.minute;
+                hasTime = true;
+            }
+            const ms = Date.UTC(+last[1], +last[2] - 1, +last[3], hour, minute);
             if (!Number.isFinite(ms)) return null;
-            return { ms, hasTime, day: Math.floor(Date.UTC(+last[1], +last[2] - 1, +last[3]) / 86400000) };
+            return { ms, hasTime, approx, day: Math.floor(Date.UTC(+last[1], +last[2] - 1, +last[3]) / 86400000) };
+        };
+        // Prefer the newer story timestamp. An explicit clock beats a coarse part-of-day label
+        // on the same date ("밤" 21:00 packet clock vs 23:40 continuity clock), while a later
+        // calendar day always wins so a cross-midnight part-of-day still reads as hours ago.
+        const pickNewerStoryTime = (a = '', b = '') => {
+            const ta = String(a || '').trim();
+            const tb = String(b || '').trim();
+            if (!ta) return tb;
+            if (!tb) return ta;
+            const pa = parseStoryDate(ta);
+            const pb = parseStoryDate(tb);
+            if (!pa) return pb ? tb : ta;
+            if (!pb) return ta;
+            if (pa.day === pb.day) {
+                if (!pa.hasTime && pb.hasTime) return tb;
+                if (pa.hasTime && !pb.hasTime) return ta;
+                if (pa.approx !== pb.approx) return pa.approx ? tb : ta;
+                return pb.ms > pa.ms ? tb : ta;
+            }
+            return pb.ms > pa.ms ? tb : ta;
         };
         // Calendar-aware "how long ago" label between two in-story timestamps ('' when either has no full date).
         const describeElapsed = (pastText, nowText) => {
@@ -450,10 +530,13 @@ const LibraLink = (() => {
             if (days < 0) return '';
             if (p.hasTime && n.hasTime) {
                 const min = Math.round((n.ms - p.ms) / 60000);
-                if (min < 0) return '';
-                if (min < 2) return '\uBC29\uAE08';
-                if (min < 60) return min + '\uBD84 \uC804';
-                if (min < 360) return Math.floor(min / 60) + '\uC2DC\uAC04 \uC804';
+                if (min >= 0) {
+                    if (min < 2) return '\uBC29\uAE08';
+                    if (min < 60) return min + '\uBD84 \uC804';
+                    if (min < 360) return Math.floor(min / 60) + '\uC2DC\uAC04 \uC804';
+                } else if (p.approx && days === 0) {
+                    return '\uC624\uB298';
+                }
             }
             if (days === 0) return '\uC624\uB298';
             if (days === 1) return '\uC5B4\uC81C';
@@ -584,7 +667,7 @@ const LibraLink = (() => {
                 UNNAMED_EXTRA_RE, ENTITY_QUALIFIER_TAIL_RE, COMPANION_CHANNEL_NOTE_RE, OFF_SCENE_QUALIFIER_INNER_RE,
                 stripEntityQualifier, isOffSceneQualifiedCast, sanitizeCastList
             }),
-            time: Object.freeze({ parseStoryDate, describeElapsed }),
+            time: Object.freeze({ parseStoryDate, describeElapsed, pickNewer: pickNewerStoryTime }),
             async: Object.freeze({
                 now, sleep, createScopeLock, anchoredTail, fetchAllTurns, fetchAllEpisodes
             }),

@@ -639,7 +639,7 @@ const test = async (name, fn) => {
             // Story Author: one board (author · director · conflicts · hooks) and a settings view.
             'libra.story.author': { main: '종소리의 여파를 구체적 사건으로 보여준다', settings: '📎 주입 미리보기' },
             // Entity Core: one character at a time (tab = section), plus the scene page, the add form and settings.
-            'libra.entity.core': { profile: '약속한 기한을 지켜 종탑을 연다', relations: 'data-ext-change="ec-rel-set"', domains: '대사 · 종결어미', gauges: '수면 깊이', cards: '어깨 상처 흔적', scene: '세계 오프신 동태', add: 'data-ext-action="ec-add-entity"', settings: '📎 주입 미리보기' },
+            'libra.entity.core': { profile: '약속한 기한을 지켜 종탑을 연다', relations: 'data-ext-change="ec-rel-set"', domains: '🔒 연속성 · 지식 경계', gauges: '수면 깊이', cards: '어깨 상처 흔적', scene: '세계 오프신 동태', add: 'data-ext-action="ec-add-entity"', settings: '📎 주입 미리보기' },
             // World Core: a status window with region cards, a one-screen world dashboard, and settings (with the prompt preview).
             'libra.world.core': { map: '📍 지금 있는 곳', rules: '기한 압력', settings: '📎 주입 미리보기' }
         };
@@ -2971,12 +2971,12 @@ const test = async (name, fn) => {
         const openF = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'gauges', entity: '세령' });
         assert.strictEqual(openF.ok, true);
         const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
-        assert.ok(overlay.innerHTML.includes('📊 판독 · 게이지') && !overlay.innerHTML.includes('🔎 6대 도메인 판독'), 'domains and gauges tabs merged into one unified tab');
+        assert.ok(overlay.innerHTML.includes('📊 관계 · 판독 · 게이지') && !overlay.innerHTML.includes('🔎 6대 도메인 판독'), 'domains and gauges tabs merged into one unified tab');
         assert.ok(overlay.innerHTML.includes('절정 (오호고에)'), 'female UI renders 절정 (오호고에)');
         assert.ok(overlay.innerHTML.includes('윤활'), 'female UI renders 윤활');
         assert.ok(!overlay.innerHTML.includes('절정 (사정)'), 'female UI hides male 사정 gauge');
         assert.ok(overlay.innerHTML.includes('체위 (20종)') && overlay.innerHTML.includes('들박 / 대면들박 (standing carry)') && overlay.innerHTML.includes('역기승위 (reverse cowgirl)'), 'UI renders all 20 positions');
-        assert.ok(overlay.innerHTML.includes('기억 · 장면 흐름') && overlay.innerHTML.includes('대사 · 종결어미') && overlay.innerHTML.includes('세계 오프신 동태'), 'unified tab includes all domain readings alongside gauges');
+        assert.ok(overlay.innerHTML.includes('💞 관계 · 유대') && overlay.innerHTML.includes('🩺 몸 상태 · 수면') && overlay.innerHTML.includes('💕 친밀 · 정사') && overlay.innerHTML.includes('🔒 연속성 · 지식 경계'), 'unified tab includes all gauge sections alongside domain readings');
         const openDomainsAlias = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'domains', entity: '세령' });
         assert.strictEqual(openDomainsAlias.ok, true);
         const overlayAlias = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
@@ -5869,7 +5869,8 @@ const test = async (name, fn) => {
             ],
             dialogueInstructions: [
                 '푸딩의 "여섯 시까지예요"는 단정적으로 끊는다',
-                '세령의 어조는 평평하게 유지하되 사용자 페르소나의 선택 영역은 침범하지 않는다'
+                '세령의 어조는 평평하게 유지하되 사용자 페르소나의 선택 영역은 침범하지 않는다',
+                '세령의 어조는 평평하게 유지하고 말끝을 짧게 끊는다'
             ],
             pacingInstructions: [
                 '푸딩의 움직임 정지와 \'여섯 시까지예요\' 발화 뒤 한 박자 정적을 둔다',
@@ -5885,7 +5886,7 @@ const test = async (name, fn) => {
         assert.ok(!cleanDir.sceneMandate.includes('푸딩이'), 'persona-scripted sceneMandate replaced');
         assert.deepStrictEqual(cleanDir.requiredOutcomes, ['세령이 담요를 쥔 채 흔들림을 억누른다']);
         assert.deepStrictEqual(cleanDir.stagingInstructions, ['욕실 문 틈으로 새는 차가운 공기와 타일 바닥의 물기']);
-        assert.strictEqual(cleanDir.dialogueInstructions.length, 1, 'persona dialogue scripting stripped, guardrail kept');
+        assert.deepStrictEqual(cleanDir.dialogueInstructions, ['세령의 어조는 평평하게 유지하고 말끝을 짧게 끊는다'], 'persona dialogue scripting & explicit non-impersonation rule stripped, NPC dialogue instruction kept');
         assert.deepStrictEqual(cleanDir.pacingInstructions, ['세령의 호흡 정리로 장면 전환을 준비한다']);
         assert.deepStrictEqual(cleanDir.emphasis, ['세령의 젖은 손끝과 고른 시선']);
         assert.ok(!cleanDir.endingRequirement.includes('푸딩이'), 'persona-scripted endingRequirement replaced cleanly');
@@ -11019,18 +11020,19 @@ const test = async (name, fn) => {
             focusCharacters: ['유세령'],
             guardrails: [
                 '세령의 동의·감정·신체 반응을 대신 결정하거나 서술하지 않는다',
-                '푸딩의 동의와 감정은 대신 결정하지 않는다'
+                '푸딩의 동의와 감정은 대신 결정하지 않는다',
+                '벽장 위쪽 상자의 정체는 아직 드러내지 않는다'
             ],
             nextBeats: ['유세령이 조건 대신 역공을 건넨다']
         }, '푸딩', 'ko');
-        assert.strictEqual(cleanPlan.guardrails.length, 1, `NPC-agency inversion removed from guardrails while user guardrail kept: ${JSON.stringify(cleanPlan.guardrails)}`);
-        assert.ok(cleanPlan.guardrails[0].includes('푸딩의'), 'legitimate user guardrail preserved');
+        assert.deepStrictEqual(plain(cleanPlan.guardrails), ['벽장 위쪽 상자의 정체는 아직 드러내지 않는다'], `NPC-agency inversion & explicit user anti-impersonation stripped while lore guardrail kept: ${JSON.stringify(cleanPlan.guardrails)}`);
 
         const cleanDir = saApi.sanitizeDirectiveForNpcOnly({
             focusCharacters: ['유세령'],
             forbiddenMoves: [
                 '세령의 동의·감정·신체 반응을 대신 결정하거나 서술하지 않는다',
-                '푸딩의 감정을 대신 결정하지 않는다'
+                '푸딩의 감정을 대신 결정하지 않는다',
+                '이미 끝난 과거 약속을 다시 꺼내는 전개'
             ],
             stagingInstructions: [
                 '현관 쪽을 향해 서 있는 것으로 고정하고, 그 앞을 막거나 지나가는 푸딩의 동선만 조정한다.',
@@ -11042,7 +11044,7 @@ const test = async (name, fn) => {
                 '세령의 짧은 비꼼 뒤 정적을 남긴다.'
             ]
         }, '푸딩', 'ko');
-        assert.deepStrictEqual(cleanDir.forbiddenMoves, ['푸딩의 감정을 대신 결정하지 않는다'], `Director forbiddenMoves strips NPC inversion: ${JSON.stringify(cleanDir.forbiddenMoves)}`);
+        assert.deepStrictEqual(plain(cleanDir.forbiddenMoves), ['이미 끝난 과거 약속을 다시 꺼내는 전개'], `Director forbiddenMoves strips NPC inversion & explicit user anti-impersonation while keeping plot bans: ${JSON.stringify(cleanDir.forbiddenMoves)}`);
         assert.deepStrictEqual(cleanDir.stagingInstructions, ['세령이 벽에서 한 발 비켜서며 자세를 푼다.'], `Director staging strips frozen pose & motif repeat: ${JSON.stringify(cleanDir.stagingInstructions)}`);
         assert.deepStrictEqual(cleanDir.pacingInstructions, ['세령의 짧은 비꼼 뒤 정적을 남긴다.'], `Director pacing strips modifier-padded user scripting: ${JSON.stringify(cleanDir.pacingInstructions)}`);
 
@@ -11338,7 +11340,7 @@ const test = async (name, fn) => {
             ],
             targetPacing: '푸딩의 태도 균열과 함께 빠르게 진행'
         }, '푸딩', 'ko', ['유세령']));
-        assert.deepStrictEqual(cleanDir107.forbiddenMoves, ['푸딩의 감정을 대신 결정하지 않는다']);
+        assert.deepStrictEqual(cleanDir107.forbiddenMoves, []);
         assert.deepStrictEqual(cleanDir107.emphasis, ['세령의 자조 섞인 비꼼']);
         assert.strictEqual(cleanDir107.targetPacing, '');
 
@@ -11350,8 +11352,8 @@ const test = async (name, fn) => {
         assert.ok(stAfter.author.narrativeGoal.includes('세령이 수동적 조건 제시를 깨고'), `Author state recovered from role inversion:\n${stAfter.author.narrativeGoal}`);
         assert.ok(stAfter.director.sceneMandate.includes('세령이 짧은 자조 섞인 비꼼을 던지고'), `Director state recovered from role inversion:\n${stAfter.director.sceneMandate}`);
         assert.ok(!stAfter.ledger.conflictTraces.some(c => String(c.label || '').includes('푸딩이 CCTV')), 'No user-centered conflict polluted ledger');
-        assert.ok(capturedPrompts.some(p => p.includes('USER PERSONA') && p.includes('AI-CONTROLLED TARGET NPCs')),
-            'Shared Story Context renders paired USER PERSONA and AI-CONTROLLED TARGET NPCs headers');
+        assert.ok(capturedPrompts.some(p => p.includes('USER PERSONA') && p.includes('TARGET NPCs')),
+            'Shared Story Context renders paired USER PERSONA and TARGET NPCs headers');
 
         host.llmReply = prevReply;
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
@@ -19345,6 +19347,411 @@ ${SDK_SOURCE}
         await waitFor(async () => plain(await ecApi.getState(ES))?.meta?.personaGender === 'female', 4000, 'persona gender stored by Entity Core');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
         assert.strictEqual(ecHost.errors.length, 0, JSON.stringify(ecHost.errors.slice(0, 3)));
+    });
+
+    await test('182. Unified story-clock parsing and gone-state hardening: part-of-day clock, explicit-clock precedence, idiom false positives', async () => {
+        const sdkSrc = fs.readFileSync(path.join(ROOT, 'sdk', 'libra-link.js'), 'utf8');
+        const Link = new Function(`${sdkSrc}\nreturn LibraLink;`)();
+        const T = Link.utils.time;
+        const ago = (a, b) => T.describeElapsed(a, b);
+        // A late-night event a few hours before an early-morning clock is hours ago, not "yesterday".
+        assert.strictEqual(ago('2026-12-08 밤', '2026-12-09 00:21'), '3시간 전');
+        assert.strictEqual(ago('2026-12-08 밤', '2026-12-09'), '어제');
+        assert.strictEqual(ago('2026-11-08 09:00', '2026-11-08 20:00'), '오늘');
+        const nightClock = T.parseStoryDate('2026-12-08 밤 10:30');
+        assert.strictEqual(nightClock.hasTime, true);
+        assert.strictEqual(nightClock.approx, false, 'explicit clock after part-of-day is exact');
+        assert.strictEqual(new Date(nightClock.ms).getUTCHours(), 22);
+        assert.strictEqual(new Date(nightClock.ms).getUTCMinutes(), 30);
+        const amClock = T.parseStoryDate('2026-12-08 오전 9시 30분');
+        assert.strictEqual(new Date(amClock.ms).getUTCHours(), 9);
+        assert.strictEqual(new Date(amClock.ms).getUTCMinutes(), 30);
+        const approx = T.parseStoryDate('2026-12-08 밤');
+        assert.strictEqual(approx.hasTime, true);
+        assert.strictEqual(approx.approx, true);
+        assert.strictEqual(new Date(approx.ms).getUTCHours(), 21);
+        assert.strictEqual(T.parseStoryDate('2026-12-08 3시간 후').hasTime, false, 'duration is not a clock');
+        assert.strictEqual(T.pickNewer('2026-12-08 밤', '2026-12-09 00:21'), '2026-12-09 00:21', 'later day wins');
+        assert.strictEqual(T.pickNewer('2026-12-08 밤', '2026-12-08 20:00'), '2026-12-08 20:00', 'explicit clock beats coarse label on the same day');
+
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const D = L._internal.TurnDirectiveCompiler;
+        const sig = (characters, currentCast = []) => D.extractCoreSignals({ status: 'ok', characters }, { lang: 'ko', currentCast });
+        const idiom = sig([{
+            name: '유혜연',
+            state: { 신체: '벽에 등을 대고 서 있음; 화면을 귀에 붙인 채 숨을 죽임', 상태: '숨을 죽임' },
+            fieldEvidence: { 신체: { tier: 'observed' }, 상태: { tier: 'observed' } }
+        }]);
+        assert.ok(!idiom.directives.some(d => d.code === 'core.gone'), 'idiom "숨을 죽임" must not mark an on-stage actor as gone');
+        const history = sig([{
+            name: '유혜연',
+            state: { 이탈: '카페를 나감' },
+            fieldEvidence: { 이탈: { tier: 'observed' } }
+        }], ['혜연']);
+        assert.ok(!history.directives.some(d => d.code === 'core.gone'), 'one-off action field is history, not a standing absence');
+        const absent = sig([{
+            name: '유혜연',
+            state: { 위치: '행방불명' },
+            fieldEvidence: { 위치: { tier: 'observed' } }
+        }]);
+        assert.ok(absent.directives.some(d => d.code === 'core.gone' && d.actor === '유혜연'), 'real absence still emits the hard boundary');
+        const onStage = sig([{
+            name: '유혜연',
+            state: { 위치: '행방불명' },
+            fieldEvidence: { 위치: { tier: 'observed' } }
+        }], ['유혜연(현관)']);
+        assert.ok(!onStage.directives.some(d => d.code === 'core.gone'), 'actor listed in the current cast is not suppressed as gone');
+        const deathOnCast = sig([{
+            name: '유혜연',
+            state: { 상태: '사망' },
+            fieldEvidence: { 상태: { tier: 'observed' } }
+        }], ['혜연']);
+        assert.ok(deathOnCast.directives.some(d => d.code === 'core.gone'), 'an explicit death still overrides a stale cast entry');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('183. Entity Core biology (age/menopause, inorganic constructs vs fertile androids, fantasy species cycles/flavor) and status effect locks & expanded catalog', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core') && host.sandboxOf('libra_entity_core')?.LIBRA_EntityCoreAPI, 4000, 'entity core boot');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-183-bio-status';
+        await api.setPersona(S, '모험가');
+
+        // 1) Expanded status catalog (>= 40 effects across physical, mental, fantasy)
+        const catalog = api.getStatusCatalog();
+        assert.ok(catalog.length >= 40, `expected >= 40 status effects, got ${catalog.length}`);
+        assert.ok(catalog.some(c => c.id === 'fatigue') && catalog.some(c => c.id === 'breathMisfire') && catalog.some(c => c.id === 'dehydrated'), 'new physical & fantasy effects registered');
+
+        // 2) 80세 할머니 → menopause (no active menstruation, cannot conceive)
+        const grannyTurn = {
+            id: 'ec183-t1', turnIdx: 1,
+            cleanU: '80세 할머니 순자는 무릎이 쑤신다며 마루에 앉았다.',
+            cleanA: '순자는 80세 고령의 여성으로 평온하게 차를 마셨다.',
+            packet: { s: '대화', loc: '마루', time: 'Day 1', cast: ['순자'], axes: { E: ['순자.나이=80세', '순자.성별=여성'] } }
+        };
+        await api.analyzeTurnNow({ scopeId: S, turn: grannyTurn });
+        const grannyBio = plain(await api.getEntityBiology(S, '순자'));
+        assert.strictEqual(grannyBio.species, 'human');
+        assert.strictEqual(grannyBio.age, 80);
+        assert.strictEqual(grannyBio.reproState, 'menopause');
+        assert.strictEqual(grannyBio.canMenstruate, false);
+        assert.strictEqual(grannyBio.canConceive, false);
+        const st1 = plain(await api.getState(S));
+        const grannyBody = Object.values(st1.reader.gauges.body).find(b => b.name === '순자');
+        assert.strictEqual(grannyBody.period.active, false);
+        assert.strictEqual(grannyBody.cycle.phase, 'menopause');
+
+        // 3) Inorganic robot (임신 불가) → no biological illness/fatigue, no menstrual cycle, no auto random status effects
+        await kernelOf(host).updateSettings('libra.entity.core', { statusEffects: 'high' });
+        for (let i = 2; i <= 25; i += 1) {
+            await api.analyzeTurnNow({
+                scopeId: S,
+                turn: {
+                    id: `ec183-r${i}`, turnIdx: i,
+                    cleanU: '안드로이드 로봇 알파가 감기에 걸려 피곤하다며 기침한다.',
+                    cleanA: '로봇 알파는 임신 불가 무기물 기계 인형으로 차갑게 응답했다.',
+                    packet: { s: '점검', loc: '연구소', time: `Day ${i}`, cast: ['알파'], axes: { E: ['알파.종족=로봇', '알파.성별=여성'] } }
+                }
+            });
+        }
+        const robotBio = plain(await api.getEntityBiology(S, '알파'));
+        assert.strictEqual(robotBio.species, 'construct');
+        assert.strictEqual(robotBio.inorganic, true);
+        assert.strictEqual(robotBio.canMenstruate, false);
+        assert.strictEqual(robotBio.canConceive, false);
+        const st2 = plain(await api.getState(S));
+        const robotBody = Object.values(st2.reader.gauges.body).find(b => b.name === '알파');
+        assert.deepStrictEqual(robotBody.illnesses, [], 'inorganic robot never catches biological illnesses');
+        assert.deepStrictEqual(robotBody.symptoms, [], 'inorganic robot never gets biological fatigue/cough symptoms');
+        assert.strictEqual(robotBody.cycle, null, 'infertile robot has no menstrual cycle');
+        assert.deepStrictEqual(plain(await api.getStatusEffects(S, '알파')), [], 'inorganic robot receives zero random status effects even at high rate');
+
+        // 4) Fertile synthetic robot (인공자궁 탑재 임신 가능 로봇) → inorganic (no cold/period) but canConceive === true & synthetic_fertile
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec183-f1', turnIdx: 26,
+                cleanU: '인공자궁이 탑재된 임신 가능 안드로이드 베타가 감기에 걸려 피곤하다고 했다.',
+                cleanA: '베타는 생식 모듈을 갖춘 특수 로봇 여성이다.',
+                packet: { s: '점검', loc: '연구소', time: 'Day 26', cast: ['베타'], axes: { E: ['베타.종족=인공자궁 로봇', '베타.성별=여성'] } }
+            }
+        });
+        const fertileRobotBio = plain(await api.getEntityBiology(S, '베타'));
+        assert.strictEqual(fertileRobotBio.species, 'construct_fertile');
+        assert.strictEqual(fertileRobotBio.inorganic, true);
+        assert.strictEqual(fertileRobotBio.canMenstruate, false);
+        assert.strictEqual(fertileRobotBio.canConceive, true);
+        const st3 = plain(await api.getState(S));
+        const fertileRobotBody = Object.values(st3.reader.gauges.body).find(b => b.name === '베타');
+        assert.strictEqual(fertileRobotBody.period.active, false);
+        assert.strictEqual(fertileRobotBody.cycle.phase, 'synthetic_fertile');
+        assert.deepStrictEqual(fertileRobotBody.illnesses, [], 'fertile robot is still inorganic for biological colds');
+
+        // 5) Fantasy species (블루드래곤, 엘프, 드워프, 세이렌, 인어, 페어리) cycles, gestation, and species-flavored status directives
+        await kernelOf(host).updateSettings('libra.entity.core', { statusEffects: 'off' });
+        const speciesFixtures = [
+            { name: '아줄', spec: '블루드래곤', age: '320세', expectedSpecies: 'dragon', expectedCycle: 180, expectedGest: 52, element: '냉기' },
+            { name: '리엘', spec: '엘프', age: '210세', expectedSpecies: 'elf', expectedCycle: 90, expectedGest: 60 },
+            { name: '브룬', spec: '드워프', age: '95세', expectedSpecies: 'dwarf', expectedCycle: 35, expectedGest: 44 },
+            { name: '세라', spec: '세이렌', age: '60세', expectedSpecies: 'siren', expectedCycle: 29, expectedGest: 40 },
+            { name: '마린', spec: '인어', age: '45세', expectedSpecies: 'mermaid', expectedCycle: 30, expectedGest: 36 },
+            { name: '티아', spec: '페어리', age: '80세', expectedSpecies: 'fairy', expectedCycle: 60, expectedGest: 24 }
+        ];
+        let turnNo = 27;
+        for (const f of speciesFixtures) {
+            await api.analyzeTurnNow({
+                scopeId: S,
+                turn: {
+                    id: `ec183-sp-${turnNo}`, turnIdx: turnNo,
+                    cleanU: `${f.spec} ${f.name}와 모험을 떠났다.`,
+                    cleanA: `${f.name}는 ${f.age} ${f.spec} 여성으로 일행과 함께 걸었다.`,
+                    packet: { s: '모험', loc: '숲', time: `Day ${turnNo}`, cast: [f.name], axes: { E: [`${f.name}.종족=${f.spec}`, `${f.name}.나이=${f.age}`, `${f.name}.성별=여성`] } }
+                }
+            });
+            const b = plain(await api.getEntityBiology(S, f.name));
+            assert.strictEqual(b.species, f.expectedSpecies, `${f.name} species`);
+            assert.strictEqual(b.cycleLength, f.expectedCycle, `${f.name} cycle length`);
+            assert.strictEqual(b.gestationWeeks, f.expectedGest, `${f.name} gestation weeks`);
+            assert.strictEqual(b.reproState, 'fertile', `${f.name} should be fertile at ${f.age} (not human menopause!)`);
+            if (f.element) assert.strictEqual(b.element, f.element, 'blue dragon frost element inferred');
+            turnNo += 1;
+        }
+
+        // Blue dragon with cold & fatigue gets species-flavored directives in prompt!
+        await api.applyStatusEffect(S, '아줄', 'cold', 4);
+        await api.applyStatusEffect(S, '아줄', 'fatigue', 4);
+        const dragonPrompt = plain(await api.previewPrompt(S, '아줄을 본다'));
+        assert.ok(dragonPrompt.live.includes('냉기 브레스') && dragonPrompt.live.includes('켁켁'), `blue dragon cold flavor in prompt:\n${dragonPrompt.live}`);
+        assert.ok(dragonPrompt.live.includes('주저앉거나 드러눕는다'), `dragon fatigue flavor in prompt:\n${dragonPrompt.live}`);
+
+        // 6) Locking a status effect prevents expiry AND story cure; stacking up to 4 manual effects works
+        await api.applyStatusEffect(S, '아줄', 'hiccups', 2, { locked: true });
+        await api.applyStatusEffect(S, '아줄', 'elated', 2);
+        const lockedRes = plain(await api.lockStatusEffect(S, '아줄', 'cold', true));
+        assert.strictEqual(lockedRes.ok, true);
+        assert.strictEqual(plain(await api.getStatusEffects(S, '아줄'))[0].effects.length, 4, 'user can stack 4 status effects');
+        // Advance 6 turns with explicit cold cure text: locked cold & hiccups must remain, unlocked fatigue & elated must expire!
+        for (let k = 0; k < 6; k += 1) {
+            await api.analyzeTurnNow({
+                scopeId: S,
+                turn: {
+                    id: `ec183-lk-${turnNo}`, turnIdx: turnNo,
+                    cleanU: '아줄은 감기약을 먹고 푹 쉬었다. 딸꾹질이 멎었다.',
+                    cleanA: '아줄은 다 나았다고 말했다.',
+                    packet: { s: '휴식', loc: '여관', time: `Day ${turnNo}`, cast: ['아줄'], axes: { E: [] } }
+                }
+            });
+            turnNo += 1;
+        }
+        const afterLock = plain(await api.getStatusEffects(S, '아줄'))[0].effects.map(e => e.id).sort();
+        assert.deepStrictEqual(afterLock, ['cold', 'hiccups'], 'locked effects survive both expiry and cure text');
+
+        // 7) Per-character auto-lock prevents random status assignment while allowing manual assignment
+        await api.clearStatusEffect(S, '리엘');
+        const al = plain(await api.setStatusAutoLock(S, '리엘', true));
+        assert.strictEqual(al.ok, true);
+        assert.strictEqual(al.autoLocked, true);
+        await kernelOf(host).updateSettings('libra.entity.core', { statusEffects: 'high' });
+        for (let k = 0; k < 25; k += 1) {
+            await api.analyzeTurnNow({
+                scopeId: S,
+                turn: {
+                    id: `ec183-al-${turnNo}`, turnIdx: turnNo,
+                    cleanU: '리엘과 길을 걷는다.',
+                    cleanA: '리엘이 조용히 걸었다.',
+                    packet: { s: '이동', loc: '숲', time: `Day ${turnNo}`, cast: ['리엘'], axes: { E: [] } }
+                }
+            });
+            turnNo += 1;
+        }
+        assert.deepStrictEqual(plain(await api.getStatusEffects(S, '리엘')), [], 'autoLocked character receives zero random status effects');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('184. Species life stages (해츨링/고룡/성장기), Murim rejuvenation/ageless agingProfile, Cyborg vs Construct, and fusion-safe Ability category', async () => {
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core') && host.sandboxOf('libra_entity_core')?.LIBRA_EntityCoreAPI, 4000, 'entity core boot');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-184-stages-ability';
+        await api.setPersona(S, '주인공');
+
+        // 1) Status catalog includes SF & Murim effects (>= 55 total)
+        const cat = api.getStatusCatalog();
+        assert.ok(cat.length >= 55, `expected >= 55 status effects, got ${cat.length}`);
+        assert.ok(cat.some(c => c.id === 'qiDrain' && c.kind === 'murim'), 'murim qiDrain registered');
+        assert.ok(cat.some(c => c.id === 'neuralOverload' && c.kind === 'sf'), 'sf neuralOverload registered');
+
+        // 2) Dragon Hatchling (12세 해츨링) vs Ancient Dragon (3000세 고룡)
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec184-t1', turnIdx: 1,
+                cleanU: '12세 블루드래곤 해츨링 피코가 작은 서리를 뿜었다.',
+                cleanA: '피코는 아직 어린 해츨링 여성 드래곤으로 날개를 파닥였다.',
+                packet: { s: '비행 연습', loc: '초원', time: 'Day 1', cast: ['피코'], axes: { E: ['피코.종족=블루드래곤', '피코.나이=12세', '피코.성별=여성'] } }
+            }
+        });
+        const picoBio = plain(await api.getEntityBiology(S, '피코'));
+        assert.strictEqual(picoBio.species, 'dragon');
+        assert.strictEqual(picoBio.lifeStage.id, 'child');
+        assert.ok(picoBio.lifeStage.label.includes('해츨링'), `expected 해츨링, got ${picoBio.lifeStage.label}`);
+        assert.strictEqual(picoBio.lifeStage.isAdult, false);
+        assert.strictEqual(picoBio.canMenstruate, false);
+        assert.strictEqual(picoBio.canConceive, false);
+        const picoPrompt = plain(await api.previewPrompt(S, '피코를 본다'));
+        assert.ok(picoPrompt.live.includes('Life Stage: 드래곤 · 해츨링') && picoPrompt.live.includes('제한:'), `hatchling life stage in prompt:\n${picoPrompt.live}`);
+
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec184-t2', turnIdx: 2,
+                cleanU: '3000세 고룡 발라스가 동굴에서 깨어났다.',
+                cleanA: '발라스는 고룡 여성 드래곤이다.',
+                packet: { s: '대면', loc: '동굴', time: 'Day 2', cast: ['발라스'], axes: { E: ['발라스.종족=드래곤', '발라스.나이=3000세', '발라스.성별=여성'] } }
+            }
+        });
+        const ancientBio = plain(await api.getEntityBiology(S, '발라스'));
+        assert.strictEqual(ancientBio.lifeStage.id, 'elder');
+        assert.ok(ancientBio.lifeStage.label.includes('고룡'));
+        assert.strictEqual(ancientBio.reproState, 'menopause');
+
+        // 3) Murim rejuvenation (85세 환골탈태 여협) vs ordinary 85세 할머니 + Cyborg separation
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec184-t3', turnIdx: 3,
+                cleanU: '85세 환골탈태한 초절정 고수 설화가 단전의 진기를 끌어올려 검강을 방출했다.',
+                cleanA: '설화는 환골탈태로 젊은 육체를 되찾은 무림 여성 고수이며 그릇을 깰 수 있는 천재다.',
+                packet: { s: '수련', loc: '연무장', time: 'Day 3', cast: ['설화'], axes: { E: ['설화.나이=85세', '설화.성별=여성', '설화.경지=초절정'] } }
+            }
+        });
+        const seolBio = plain(await api.getEntityBiology(S, '설화'));
+        assert.strictEqual(seolBio.agingProfile, 'rejuvenated');
+        assert.strictEqual(seolBio.lifeStage.id, 'young_adult');
+        assert.strictEqual(seolBio.reproState, 'fertile', 'rejuvenated 85yo martial artist is NOT forced into menopause');
+
+        const seolAb = plain(await api.getEntityAbility(S, '설화'));
+        assert.strictEqual(seolAb.hasAbility, true);
+        assert.ok(seolAb.systems.includes('qi'), `expected qi system, got ${JSON.stringify(seolAb.systems)}`);
+        assert.strictEqual(seolAb.rank, '초절정');
+        assert.strictEqual(seolAb.innateTalent, 'genius');
+        assert.strictEqual(seolAb.limitBreak, 'breakable');
+        assert.ok(seolAb.energy < 100, `casting 검강 should spend energy, got ${seolAb.energy}`);
+
+        // Recovery via 운기조식
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec184-t4', turnIdx: 4,
+                cleanU: '설화는 가부좌를 틀고 운기조식으로 진기를 회복했다.',
+                cleanA: '설화의 단전이 다시 차올랐다.',
+                packet: { s: '운기조식', loc: '연무장', time: 'Day 3', cast: ['설화'], axes: { E: [] } }
+            }
+        });
+        const seolAbAfter = plain(await api.getEntityAbility(S, '설화'));
+        assert.ok(seolAbAfter.energy > seolAb.energy, `운기조식 should recover energy (${seolAb.energy} -> ${seolAbAfter.energy})`);
+
+        // 4) Fusion world isolation: Hunter S급 + Cyborg + Ordinary person (no Ability line for ordinary person!)
+        await api.analyzeTurnNow({
+            scopeId: S,
+            turn: {
+                id: 'ec184-t5', turnIdx: 5,
+                cleanU: 'S급 헌터 각성자 강현과 사이보그 의체 개조 요원 카일라가 카페에서 민수를 만났다.',
+                cleanA: '강현은 만년일우의 재능을 지닌 S급 각성자이고, 카일라는 신경 링크를 쓰는 사이보그 여성이다. 민수는 평범한 점원이다.',
+                packet: { s: '만남', loc: '카페', time: 'Day 4', cast: ['강현', '카일라', '민수'], axes: { E: ['강현.등급=S급', '카일라.종족=사이보그', '카일라.성별=여성'] } }
+            }
+        });
+        const kangAb = plain(await api.getEntityAbility(S, '강현'));
+        assert.ok(kangAb.systems.includes('esper') && !kangAb.systems.includes('qi'), `hunter has esper without qi leak: ${JSON.stringify(kangAb.systems)}`);
+        assert.strictEqual(kangAb.rank, 'S급');
+        assert.strictEqual(kangAb.innateTalent, 'transcendent');
+
+        const kylaBio = plain(await api.getEntityBiology(S, '카일라'));
+        assert.strictEqual(kylaBio.species, 'cyborg');
+        assert.strictEqual(kylaBio.inorganic, false, 'cyborg is organic-based, not pure inorganic construct');
+        assert.strictEqual(kylaBio.cybernetic, true);
+        const kylaAb = plain(await api.getEntityAbility(S, '카일라'));
+        assert.ok(kylaAb.systems.includes('cyber'), `cyborg has cyber system: ${JSON.stringify(kylaAb.systems)}`);
+
+        const minsuAb = plain(await api.getEntityAbility(S, '민수'));
+        assert.strictEqual(minsuAb.hasAbility, false, 'ordinary cafe worker has no ability system');
+        const fusionPrompt = plain(await api.previewPrompt(S, '설화와 강현과 민수를 본다'));
+        assert.ok(fusionPrompt.live.includes('Ability: 단전 · 진기'), `murim ability in prompt:\n${fusionPrompt.live}`);
+        assert.ok(fusionPrompt.live.includes('Ability: 초능력 · 헌터'), `hunter ability in prompt:\n${fusionPrompt.live}`);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('185. Continuity state synonym-bucket supersede (location vs 위치) & resolved-hook world condition pruning', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const eng = L.DbMemoryEngine;
+        assert.ok(eng && typeof eng.formatContinuityStateForPrompt === 'function', 'formatContinuityStateForPrompt exposed');
+
+        const scope = 'chat-185-synonym-loc';
+        const store = await eng.loadChatStore(scope, scope);
+        store.manifest.charName = '박유나';
+        store.manifest.lastSceneHead = { loc: '구관 2층 Wee클래스 상담실', cast: ['푸딩', '박유나', '강소희'], time: '2025-03-03 17:18' };
+        const addRec = (id, turnIdx, packet) => {
+            store.recordsById.set(id, { id, origin: 'live', turnIdx, rolePair: true, cleanU: '', cleanA: '', packet: { source: 'llm', cal: '', resolved: [], ...packet } });
+            store.manifest.activeChain.push(id);
+        };
+        addRec('t1', 1, {
+            s: '상담실 입장',
+            loc: '구관 2층 Wee클래스 상담실',
+            time: '2025-03-03 16:00',
+            cast: ['푸딩', '박유나', '강소희'],
+            axes: { E: [{ key: '강소희.태도', text: '상담실 안에 서 있음' }], W: [], N: [], P: [] }
+        });
+        addRec('t2', 2, {
+            s: '소희가 문 밖 복도로 나감',
+            loc: '구관 2층 Wee클래스 상담실',
+            time: '2025-03-03 17:10',
+            cast: ['푸딩', '박유나', '강소희'],
+            axes: {
+                E: [{ key: '강소희.위치', text: '상담실 문 밖 복도, 문틈으로 몸이 보임' }],
+                W: [{ key: '구관 2층 Wee클래스 상담실.condition', text: '문 앞에 직원이 둔 서류가 놓여 있고, 확인 후 서명해 교무실로 보내야 함' }],
+                N: [],
+                P: [{ key: '서류 전달', text: '문 앞에 놓인 서류를 확인·서명해 교무실로 보내야 하는 일이 남아 있음.' }]
+            }
+        });
+        addRec('t3', 3, {
+            s: '소희가 서류를 들고 방 안으로 돌아와 문을 닫음',
+            loc: '구관 2층 Wee클래스 상담실',
+            time: '2025-03-03 17:18',
+            cast: ['푸딩', '박유나', '강소희'],
+            axes: {
+                E: [{ key: '강소희.태도', text: '문을 닫고 잠금' }],
+                W: [{ key: '상담실 문.condition', text: '강소희가 닫고 잠금쇠를 걸어 잠김' }],
+                N: [],
+                P: []
+            },
+            resolved: ['서류 전달'],
+            resolvedHooks: [{ keys: ['서류 전달'], text: '문 앞에 놓인 서류를 확인·서명해 교무실로 보내야 하는 일이 남아 있음.' }]
+        });
+
+        const reduced = plain(eng.reduceContinuityState(store, { force: true, scopeId: scope }));
+        const sohee = (reduced.characters || []).find(c => c.name === '강소희');
+        assert.ok(sohee, '강소희 row exists');
+        assert.strictEqual(sohee.state.location, '구관 2층 Wee클래스 상담실', `T3 return must update location: ${JSON.stringify(sohee.state)}`);
+        assert.strictEqual(sohee.state['위치'], undefined, `stale T2 위치 key must be superseded: ${JSON.stringify(sohee.state)}`);
+        assert.strictEqual(Number(sohee.fieldEvidence.location?.turnIdx), 3, 'location evidence turnIdx advances to T3');
+
+        const formatted = eng.formatContinuityStateForPrompt(reduced, 3, '구관 2층 Wee클래스 상담실', '2025-03-03 17:18', {
+            cast: ['푸딩', '박유나', '강소희'],
+            resolvedHooks: [{ key: '서류 전달', text: '문 앞에 놓인 서류를 확인·서명해 교무실로 보내야 하는 일이 남아 있음.', closedTurn: 3 }]
+        });
+        assert.ok(!formatted.includes('상담실 문 밖 복도'), `formatted continuity must not show stale hallway:\n${formatted}`);
+        assert.ok(formatted.includes('location=구관 2층 Wee클래스 상담실'), `formatted continuity shows room location:\n${formatted}`);
+        assert.ok(!formatted.includes('문 앞에 직원이 둔 서류가 놓여 있고'), `resolved world condition must be pruned:\n${formatted}`);
+        assert.ok(formatted.includes('상담실 문: condition=강소희가 닫고 잠금쇠를 걸어 잠김'), `active world condition remains:\n${formatted}`);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
     const failed = results.filter(r => !r.ok);

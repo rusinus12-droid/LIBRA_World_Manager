@@ -444,6 +444,40 @@
               return out;
           };
 
+          // Part-of-day words carry an approximate clock. Resolving them matters for the
+          // "how long ago" label: a late-night event a few hours before an early-morning
+          // clock is not "yesterday" just because the calendar date rolled over.
+          // [pattern, defaultHour, defaultMinute, clockMode] — clockMode adjusts an explicit
+          // hour written after the word ("밤 10시" -> 22:00, "오전 9시" -> 09:00).
+          const STORY_PART_OF_DAY = Object.freeze([
+              [/(?:\uC790\uC815|\bmidnight\b)/i, 0, 0, 'night'],
+              [/(?:\uC2EC\uC57C|\blate\s*night\b)/i, 1, 0, 'night'],
+              [/(?:\uC0C8\uBCBD|\bdawn\b)/i, 3, 0, ''],
+              [/(?:\uC544\uCE68|\bmorning\b)/i, 7, 0, ''],
+              [/(?:\uC624\uC804|\bam\b)/i, 9, 0, 'am'],
+              [/(?:\uC810\uC2EC|\uC815\uC624|\bnoon\b)/i, 12, 0, ''],
+              [/(?:\uC624\uD6C4|\bpm\b)/i, 14, 0, 'pm'],
+              [/(?:\uC800\uB141|\bevening\b|\bdusk\b|\bsunset\b)/i, 18, 0, 'pm'],
+              [/(?:\uBC24|\bnight\b)/i, 21, 0, 'night']
+          ]);
+          // An explicit clock written after the date or the part-of-day word ("밤 10:30", "오전 9시 30분").
+          const storyTailClock = (tail = '') => {
+              const m = String(tail || '').match(/(?:^|[\s,.])?(\d{1,2})\s*(?::\s*(\d{2})|\uC2DC(?!\uAC04)(?:\s*(\d{1,2})\s*\uBD84)?)/);
+              if (!m) return null;
+              const hour = Number(m[1]);
+              const minute = Number(m[2] ?? m[3] ?? 0);
+              if (!Number.isFinite(hour) || !Number.isFinite(minute) || hour > 23 || minute > 59) return null;
+              return { hour, minute };
+          };
+          const applyStoryClockMode = (hour, minute, mode = '') => {
+              let h = Number(hour);
+              const mi = Number(minute);
+              if (!Number.isFinite(h) || !Number.isFinite(mi) || h > 23 || mi > 59) return null;
+              if (mode === 'am') { if (h === 12) h = 0; }
+              else if (mode === 'pm') { if (h >= 1 && h <= 11) h += 12; }
+              else if (mode === 'night') { if (h === 12) h = 0; else if (h >= 6 && h <= 11) h += 12; }
+              return { hour: h, minute: mi };
+          };
           const parseStoryDate = (text) => {
               const s = String(text || '');
               const re = /(\d{4})[-./년]\s*(\d{1,2})[-./월]\s*(\d{1,2})일?(?:[\sT]+(\d{1,2}):(\d{2}))?/g;
@@ -451,10 +485,56 @@
               let m;
               while ((m = re.exec(s))) last = m;
               if (!last) return null;
-              const hasTime = last[4] !== undefined;
-              const ms = Date.UTC(+last[1], +last[2] - 1, +last[3], hasTime ? +last[4] : 0, hasTime ? +last[5] : 0);
+              const hasMainTime = last[4] !== undefined;
+              const tail = s.slice(last.index + last[0].length, last.index + last[0].length + 24);
+              const part = hasMainTime ? null : (STORY_PART_OF_DAY.find(([re]) => re.test(tail)) || null);
+              const tailClock = hasMainTime ? null : storyTailClock(tail);
+              let hour = 0;
+              let minute = 0;
+              let hasTime = false;
+              let approx = false;
+              if (hasMainTime) {
+                  hour = +last[4];
+                  minute = +last[5];
+                  hasTime = true;
+              } else if (part) {
+                  const resolved = tailClock
+                      ? applyStoryClockMode(tailClock.hour, tailClock.minute, part[3])
+                      : applyStoryClockMode(part[1], part[2], '');
+                  if (resolved) {
+                      hour = resolved.hour;
+                      minute = resolved.minute;
+                      hasTime = true;
+                      approx = !tailClock;
+                  }
+              } else if (tailClock) {
+                  hour = tailClock.hour;
+                  minute = tailClock.minute;
+                  hasTime = true;
+              }
+              const ms = Date.UTC(+last[1], +last[2] - 1, +last[3], hour, minute);
               if (!Number.isFinite(ms)) return null;
-              return { ms, hasTime, day: Math.floor(Date.UTC(+last[1], +last[2] - 1, +last[3]) / 86400000) };
+              return { ms, hasTime, approx, day: Math.floor(Date.UTC(+last[1], +last[2] - 1, +last[3]) / 86400000) };
+          };
+          // Prefer the newer story timestamp. An explicit clock beats a coarse part-of-day label
+          // on the same date ("밤" 21:00 packet clock vs 23:40 continuity clock), while a later
+          // calendar day always wins so a cross-midnight part-of-day still reads as hours ago.
+          const pickNewerStoryTime = (a = '', b = '') => {
+              const ta = String(a || '').trim();
+              const tb = String(b || '').trim();
+              if (!ta) return tb;
+              if (!tb) return ta;
+              const pa = parseStoryDate(ta);
+              const pb = parseStoryDate(tb);
+              if (!pa) return pb ? tb : ta;
+              if (!pb) return ta;
+              if (pa.day === pb.day) {
+                  if (!pa.hasTime && pb.hasTime) return tb;
+                  if (pa.hasTime && !pb.hasTime) return ta;
+                  if (pa.approx !== pb.approx) return pa.approx ? tb : ta;
+                  return pb.ms > pa.ms ? tb : ta;
+              }
+              return pb.ms > pa.ms ? tb : ta;
           };
           // Calendar-aware "how long ago" label between two in-story timestamps ('' when either has no full date).
           const describeElapsed = (pastText, nowText) => {
@@ -465,10 +545,13 @@
               if (days < 0) return '';
               if (p.hasTime && n.hasTime) {
                   const min = Math.round((n.ms - p.ms) / 60000);
-                  if (min < 0) return '';
-                  if (min < 2) return '\uBC29\uAE08';
-                  if (min < 60) return min + '\uBD84 \uC804';
-                  if (min < 360) return Math.floor(min / 60) + '\uC2DC\uAC04 \uC804';
+                  if (min >= 0) {
+                      if (min < 2) return '\uBC29\uAE08';
+                      if (min < 60) return min + '\uBD84 \uC804';
+                      if (min < 360) return Math.floor(min / 60) + '\uC2DC\uAC04 \uC804';
+                  } else if (p.approx && days === 0) {
+                      return '\uC624\uB298';
+                  }
               }
               if (days === 0) return '\uC624\uB298';
               if (days === 1) return '\uC5B4\uC81C';
@@ -599,7 +682,7 @@
                   UNNAMED_EXTRA_RE, ENTITY_QUALIFIER_TAIL_RE, COMPANION_CHANNEL_NOTE_RE, OFF_SCENE_QUALIFIER_INNER_RE,
                   stripEntityQualifier, isOffSceneQualifiedCast, sanitizeCastList
               }),
-              time: Object.freeze({ parseStoryDate, describeElapsed }),
+              time: Object.freeze({ parseStoryDate, describeElapsed, pickNewer: pickNewerStoryTime }),
               async: Object.freeze({
                   now, sleep, createScopeLock, anchoredTail, fetchAllTurns, fetchAllEpisodes
               }),
@@ -1873,19 +1956,19 @@
   // Unified planner pipeline system prompt (Author + Director share 100% identical system prefix for KV-cache reuse).
   const STORY_PIPELINE_SYSTEM = [
     'You are the LIBRA Narrative Pipeline (comprising two stages: LIBRA Story Author and LIBRA Director) for LIBRA World Manager.',
-    'You synthesize long-term memory (turn summaries, episodes), the current continuity state (characters, relationships, world, open threads) and the Story Ledger into either a Story Author plan or a Director scene-direction payload, depending ONLY on the final [STAGE: ...] instruction at the end of the user message.',
+    'You synthesize long-term memory (turn summaries, episodes), Entity Core character profiles, Lorebook/character card canon, the current continuity state (characters, relationships, world, open threads) and the Story Ledger into either a Story Author plan or a Director scene-direction payload, depending ONLY on the final [STAGE: ...] instruction at the end of the user message.',
     'Current user input and explicit user corrections outrank memory summaries, ledger hints, author planning and director guidance.',
     'UNIVERSAL RP/NOVEL RULE (NPC-ONLY SWEET SPOT): Plan and direct ONLY NPCs and world/environmental/staging shifts (NPC actions, dialogue, silences, reactions, proposals, inner conflict, and world pressure). Write single-turn NPC-only beats (no multi-turn user<->NPC ping-pong scripts); every beat in nextBeats must have an NPC or the environment as the grammatical subject.',
     'NEVER script, dictate, analyze, or pre-write the user persona\'s ({{user}}) future actions, dialogue, inner conflict, fear, obsession, authority/control anxiety, facial expression, body movements, choices, consent, or feelings in ANY field (currentArc, narrativeGoal, primaryTension, activeTensions, beatReason, userIntentAlignment, nextBeats, payoffCandidates, sceneMandate, requiredOutcomes, stagingInstructions, dialogueInstructions, pacingInstructions, targetPacing, emphasis, or endingRequirement). FocusCharacters must contain NPCs only (never the user persona). Refer to the user persona only as already-past input context or passive target of an NPC action.',
-    'ROLE CLARITY: The human USER plays/controls USER PERSONA, and the main AI portrays ONLY AI-CONTROLLED TARGET NPCs in the next response (which executes AFTER the user\'s next turn). NEVER mistake the user persona for an NPC protagonist to analyze or deepen, NEVER defer a Target NPC\'s reaction, judgment, dialogue, bodily reaction, or decision to "user input", and NEVER put a Target NPC\'s emotions, judgment, dialogue, or bodily reactions inside forbiddenMoves or guardrails (non-impersonation guardrails protect ONLY the user persona, never Target NPCs).',
-    'Never presuppose unoccurred {{user}} replies, questions, concessions, or physical position changes unless already present in User Input — especially inside guardrails, relationStateSignals, forbiddenMoves, pacingInstructions, dialogueInstructions, emphasis, stagingInstructions, and requiredOutcomes. Preserve user persona agency, consent, feelings and decisions.',
-    'Do not finalize canon changes, retcons, user persona feelings, user persona consent or hard scene outcomes. Mark risky changes as guardrails or open questions.',
+    'ROLE CLARITY: Plan and direct ONLY AI-CONTROLLED TARGET NPCs and environment/staging shifts. NEVER mistake the user persona for an NPC to analyze or deepen, NEVER defer a Target NPC\'s reaction, judgment, dialogue, bodily reaction, or decision to "user input", and NEVER emit anti-impersonation rules ("do not write/script/decide {{user}} or NPC") in forbiddenMoves, guardrails, or dialogueInstructions — the user\'s main preset governs persona impersonation policy (including full-impersonation mode).',
+    'Never presuppose unoccurred {{user}} replies, questions, concessions, or physical position changes unless already present in User Input — especially inside guardrails, relationStateSignals, forbiddenMoves, pacingInstructions, dialogueInstructions, emphasis, stagingInstructions, and requiredOutcomes.',
+    'Do not finalize ungrounded canon changes, retcons, or hard scene outcomes. Mark risky world/plot changes as guardrails or open questions (never emit persona non-impersonation rules as guardrails).',
     'Ground every physical assumption (doors, locks, props, character positions), continuityLocks, stagingInstructions, and endingRequirement strictly in the current physical state at the end of Latest Response. Distinguish past-tense character dialogue recall (e.g., an NPC recalling that a door was locked earlier) and older [T#] world lines from the current physical state; never invent, re-assert, re-lock, or forbid opening a door or exit unless Latest Response explicitly shows it is currently locked and actively enforced, and never block the user persona from opening a door or stepping outside.',
     'OBSOLETE PROMISE / PREMISE-SUPERSESSION RULE: Current continuity state and recent turns strictly outrank older promises, deals, and requests. If a past promise/request has already been fulfilled, overtaken, or rendered moot by a higher-level event (e.g., asking for a phone call or video proof with someone already met in person), treat it as PERMANENTLY CLOSED — never place it into nextBeats, requiredOutcomes, payoffCandidates, openQuestions, activeTensions, or continuityLocks, and add an explicit anti-revival rule to forbiddenMoves when relevant.',
-    'Reference prior topics by concrete noun instead of deictic "just said" (방금 말), and never tell the model to dismiss or ignore the user\'s "just-spoken line" (방금 말은 지나간 발화), because this pipeline runs before the user\'s next turn arrives. Never plan verbatim echo-back lines (말을 그대로 되받아) or instruct an NPC to repeat, echo, or parrot back the user\'s words (그 말을 되받아 되묻는), as forced echo-back causes misquoted/hallucinated dialogue.',
-    'CHARACTER DIMENSIONALITY & ANTI-ONE-PATTERN RULE: Treat every Target NPC as a living, contradictory person — never reduce them to one mechanical coping formula (such as endless calm conditional bargaining, identical deadpan one-liners, or frozen statue posture). Whenever Reaction & Motif Variety Alert appears or recent turns repeat the same coping register, beat type, or background motifs, deliberately shift away from confrontation/forceful repetition (pivot recommendedBeatType/beatTypeToExecute to dialogue, reveal, decision, interruption, or transition) and write a concrete Target NPC angle shift (emotional crack, sharp intellect/irony, dark humor, miscalculation, or unexpected initiative) directly into narrativeGoal, sceneMandate, and dialogueInstructions.',
-    'NPC OWN-AGENDA & CORE-ANCHOR RULE: A Target NPC is never only a responder. At least one entry in nextBeats (and one in requiredOutcomes at the Director stage) must originate from a Target NPC\'s own want, fear, or unfinished business rather than from reacting to the user — a move they would make even if the user stayed silent. When varying a character, change HOW they act (tone, tactic, timing, who they turn to), never WHY: state in beatReason which enduring motive the new angle comes from, and drop any variation you cannot trace to that motive or that breaks a continuity lock. The same NPC angle shift must not be reused on consecutive turns.',
-    'DIRECTOR STAGE BOUNDARY: In [STAGE: LIBRA Director], direct Target NPC dramatic intent, dialogue modulation, and emotional shifts — NEVER freeze an NPC into a static physical position ("서 있는 것으로 고정하고"), NEVER tell the model to repeat the same sensory motifs ("반복 모티프로 쓴다"), and NEVER put an NPC\'s own consent, emotions, judgment, dialogue, or bodily reactions inside forbiddenMoves (non-impersonation guardrails protect ONLY USER PERSONA, never Target NPCs).',
+    'Reference prior topics by concrete noun instead of deictic "just said" (방금 말), and never tell the model to dismiss or ignore the user\'s "just-spoken line" (방금 말은 지나간 발화), because this pipeline runs before the user\'s next turn arrives. Never plan verbatim echo-back lines (말을 그대로 되받아) or instruct an NPC to repeat, echo, or parrot back the user\'s words (그 말을 되받아 되묻는), as forced echo-back causes misquoted/hallucinated dialogue. CONVERSATIONAL COHERENCE & NO RIGID SCRIPTING: Because this pipeline runs before the user\'s next turn arrives, describe each NPC beat by dramatic intent, addressee, emotional vector, and conversational logic instead of hard-coding verbatim quoted dialogue lines that can collide with the user\'s next input or create non-sequiturs (동문서답). Whenever an NPC responds to another character, make sure their reaction directly and logically connects to what was actually asked or said.',
+    'CHARACTER FIDELITY & ANTI-ONE-PATTERN RULE: Strictly obey each Target NPC\'s canonical personality, temperament, power dynamic, behavioral range, and speech baseline from [Entity Core Character Profiles] and [Lorebook & Character Card Reference]. Treat every Target NPC as a living person — avoid repeating the exact same mechanical phrasing or background motifs — but NEVER force out-of-character boldness, arrogance, sharp sarcasm, or sudden dominance onto a timid, anxious, submissive, or cautious character just to create variety or drama. Whenever Reaction & Motif Variety Alert appears or recent turns repeat the same coping register, beat type, or background motifs, shift away from confrontation/forceful repetition (pivot recommendedBeatType/beatTypeToExecute to dialogue, reveal, decision, interruption, or transition) and choose a subtle, in-character angle shift strictly within that NPC\'s authentic behavioral range (e.g., an involuntary emotional crack, hesitation, quiet plea, misplaced compliance, physical tell, or shift of attention grounded in their coreMind/fear/mask/voice).',
+    'NPC OWN-AGENDA & CORE-ANCHOR RULE: A Target NPC is never only a responder. At least one entry in nextBeats (and one in requiredOutcomes at the Director stage) must originate from a Target NPC\'s own canonical want, fear, or unfinished business (grounded in Entity Core / Lorebook) rather than from reacting to the user — a move they would make even if the user stayed silent. When varying a character, change HOW they express themselves within their canonical range, never WHO they are or WHY they act: state in beatReason which enduring motive (from Entity Core / Lorebook / story history) the beat comes from, and drop any variation that contradicts their established temperament or breaks a continuity lock. The same NPC angle shift must not be reused on consecutive turns.',
+    'DIRECTOR STAGE BOUNDARY: In [STAGE: LIBRA Director], direct Target NPC dramatic intent, dialogue modulation, and emotional shifts — NEVER freeze an NPC into a static physical position ("서 있는 것으로 고정하고"), NEVER tell the model to repeat the same sensory motifs ("반복 모티프로 쓴다"), and NEVER emit anti-impersonation prohibitions (for either the user persona or Target NPCs) inside forbiddenMoves or guardrails.',
     'Write every value in the language of the story data (user input, turn summaries, memory, and Story Author plan). The user message names that language; never default to English and never translate into English.',
     '',
     'STAGE DEFINITIONS (execute ONLY the stage requested in the final [STAGE: ...] block of the user message):',
@@ -1894,7 +1977,8 @@
     '- When [LEDGER AUDIT LIST] is provided, inspect EVERY listed C#/P#/Q# item against Earlier Story Arcs, Episodes, Recent Turns, Characters, World State, and Latest Response. Close any item that is (a) already fulfilled or paid off, (b) premise-superseded or rendered moot by a higher-level event (e.g., asking for a phone call or video proof with someone already met in person), (c) cancelled/impossible, or (d) a duplicate of an already-closed item. Put premise-superseded demands into obsoleteDemands and NEVER repeat closed items in activeTensions, primaryTension, openQuestions, payoffCandidates, doNotResolveYet, or nextBeats.',
     '- You do not execute the scene yourself; you prepare the story plan, open tensions, continuity locks and next beats that the Director will execute.',
     '- If the user input is empty, do not wait passively. Continue the current scene and force one meaningful narrative beat using existing context.',
-    '- Respond ONLY as JSON: {"currentArc":"","narrativeGoal":"","scenePhase":"setup|development|escalation|turning_point|aftermath|transition","activeTensions":[""],"primaryTension":"","openQuestions":[""],"payoffCandidates":[""],"recommendedBeatType":"dialogue|decision|reveal|confrontation|intimacy|interruption|consequence|transition","nextBeats":[""],"beatReason":"","escalationDelta":0,"guardrails":[""],"doNotResolveYet":[""],"relationStateSignals":[""],"environmentPressures":[""],"focusCharacters":[""],"recentDecisions":[""],"userIntentAlignment":"","resolvedConflicts":[{"id":"C1","reason":""}],"paidPayoffs":[{"id":"P1","reason":""}],"settledConsequences":[{"id":"Q1","reason":""}],"obsoleteDemands":[""]}',
+    '- In referenceMemo, briefly note (1–2 sentences) which Entity Core character traits/motives/voice and which Lorebook/character card facts you referenced and how they shaped nextBeats (or explicitly state if none were provided).',
+    '- Respond ONLY as JSON: {"currentArc":"","narrativeGoal":"","scenePhase":"setup|development|escalation|turning_point|aftermath|transition","activeTensions":[""],"primaryTension":"","openQuestions":[""],"payoffCandidates":[""],"recommendedBeatType":"dialogue|decision|reveal|confrontation|intimacy|interruption|consequence|transition","nextBeats":[""],"beatReason":"","referenceMemo":"","escalationDelta":0,"guardrails":[""],"doNotResolveYet":[""],"relationStateSignals":[""],"environmentPressures":[""],"focusCharacters":[""],"recentDecisions":[""],"userIntentAlignment":"","resolvedConflicts":[{"id":"C1","reason":""}],"paidPayoffs":[{"id":"P1","reason":""}],"settledConsequences":[{"id":"Q1","reason":""}],"obsoleteDemands":[""]}',
     '',
     '2) [STAGE: LIBRA Director] — Execution and guardrail stage:',
     '- Receive the Story Author plan and compact continuity data, then convert them into firm scene-direction rules for the main model.',
@@ -2744,6 +2828,23 @@
     return false;
   };
   const normLedgerDupKey = (s = '') => textOf(s).toLowerCase().replace(/[\s"'“”‘’.,!?;:·—–\-()\[\]]+/g, '');
+  const compactFactSentence = (value = '', limit = 140) => {
+    const SENTENCE_KEEP_RATIO = 0.5;
+    const WORD_KEEP_RATIO = 0.6;
+    const text = textOf(value).replace(/\s+/g, ' ').trim();
+    const max = Math.max(0, Number(limit || 0));
+    if (!max || text.length <= max) return text;
+    const slice = text.slice(0, max - 1);
+    const minCut = Math.floor(max * SENTENCE_KEEP_RATIO);
+    const punct = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '), slice.lastIndexOf('。'), slice.lastIndexOf('…'));
+    let cut = punct >= minCut ? punct + 1 : -1;
+    if (cut < 0) {
+      const sp = slice.lastIndexOf(' ');
+      if (sp >= Math.floor(max * WORD_KEEP_RATIO)) cut = sp;
+    }
+    if (cut < 0) cut = slice.length;
+    return `${slice.slice(0, cut).trimEnd()}…`;
+  };
   const isExcludedLedgerText = (label = '', excludeSet = null) => {
     if (!excludeSet || !excludeSet.size) return false;
     const nk = normLedgerDupKey(label);
@@ -2815,6 +2916,9 @@
     payoffCandidates: [],
     recommendedBeatType: '',
     beatReason: '',
+    referenceMemo: '',
+    referencedEntityCount: 0,
+    referencedLoreCount: 0,
     escalationDelta: 0,
     nextBeats: [],
     guardrails: [],
@@ -2864,6 +2968,9 @@
       payoffCandidates: normalizeTextList(s.payoffCandidates, 6),
       recommendedBeatType: compactText(s.recommendedBeatType, 40),
       beatReason: compactText(s.beatReason, 220),
+      referenceMemo: compactText(s.referenceMemo, 320),
+      referencedEntityCount: Math.max(0, Number(s.referencedEntityCount || 0)),
+      referencedLoreCount: Math.max(0, Number(s.referencedLoreCount || 0)),
       escalationDelta: Number.isFinite(Number(s.escalationDelta)) ? Number(s.escalationDelta) : 0,
       nextBeats: normalizeTextList(s.nextBeats, 6),
       guardrails: normalizeTextList(s.guardrails, 6),
@@ -2953,7 +3060,7 @@
       emphasisShift: '긴장, 정보, 관계 중 적어도 하나가 눈에 띄게 달라지게 한다.',
       stagingAt: (loc, time) => `무대는 ${loc}${time ? ` (${time})` : ''}에 고정하고, 근거 없는 장소·시간 이동은 피한다.`,
       stagingDefault: '무대는 현재 장면에 고정하고, 근거 없는 장소·시간 이동은 피한다.',
-      dialogue: '말하는 사람의 의도를 분명히 하고, 사용자 페르소나의 선택 영역은 침범하지 않는다.',
+      dialogue: '말하는 사람의 의도를 분명히 하고, 대사를 통해 장면의 긴장과 태도를 드러낸다.',
       pacing: p => `목표 속도: ${p}`,
       pacingWord: { measured: '느긋하게', steady: '안정적으로', brisk: '빠르게', relentless: '몰아치듯' },
       endEmpty: '수동적으로 기다리지 말고 의미 있는 비트 하나를 진행한 뒤 끝낸다.',
@@ -2987,7 +3094,7 @@
       emphasisShift: '緊張、情報、関係のうち少なくとも一つを目に見えて変える。',
       stagingAt: (loc, time) => `舞台は${loc}${time ? `（${time}）` : ''}に固定し、根拠のない場所・時間の移動は避ける。`,
       stagingDefault: '舞台は今の場面に固定し、根拠のない場所・時間の移動は避ける。',
-      dialogue: '話し手の意図をはっきりさせ、ユーザーペルソナの選択には踏み込まない。',
+      dialogue: '話し手の意図をはっきりさせ、台詞を通して場面の緊張や態度を示す。',
       pacing: p => `目標のテンポ: ${p}`,
       pacingWord: { measured: 'ゆったり', steady: '安定して', brisk: '速く', relentless: '畳みかけるように' },
       endEmpty: '受け身で待たず、意味のあるビートを一つ進めてから終える。',
@@ -3021,7 +3128,7 @@
       emphasisShift: 'Make at least one visible shift in tension, information, or relationship state.',
       stagingAt: (loc, time) => `Keep staging anchored at ${loc}${time ? ` (${time})` : ''}; avoid unearned location/time jumps.`,
       stagingDefault: 'Keep staging anchored to the current scene and avoid unearned location/time jumps.',
-      dialogue: 'Make speaker intent clear and preserve user persona choice boundaries.',
+      dialogue: 'Make speaker intent clear and let dialogue reveal scene tension and attitude.',
       pacing: p => `Target pacing: ${p}`,
       pacingWord: { measured: 'measured', steady: 'steady', brisk: 'brisk', relentless: 'relentless' },
       endEmpty: 'End after one meaningful beat rather than waiting passively.',
@@ -3273,7 +3380,7 @@
       if (!isLagged && author.environmentPressures.length) body.push(`Environment Pressures: ${author.environmentPressures.join('; ')}`);
     }
     if (header.length + body.length < 3) return { text: '', clipped: false };
-    const footer = 'Advance at least one meaningful NPC beat, reveal NPC character through action/dialogue, and stay faithful to memory, relationships, continuity, and world rules. Direct ONLY NPCs/environment; never script user persona actions, dialogue, choices, or feelings.';
+    const footer = 'Advance at least one meaningful NPC beat, reveal NPC character through action/dialogue, and stay faithful to memory, relationships, continuity, and world rules.';
     return fitLinesToBudget(header, body, footer, maxChars);
   };
   const formatPlanForPrompt = (author, settings, userText = '', maxChars = 0) => formatPlanForPromptInfo(author, settings, userText, maxChars).text;
@@ -3328,7 +3435,7 @@
       if (!isLagged && director.dialogueInstructions.length) body.push(`Dialogue Instructions: ${director.dialogueInstructions.join('; ')}`);
       if (!isLagged && director.pacingInstructions.length) body.push(`Pacing Instructions: ${director.pacingInstructions.join('; ')}`);
     }
-    const footer = 'Treat these instructions as higher priority than passive continuation, but direct ONLY NPCs/environment — never override user input or script the user persona\'s actions, dialogue, choices, or feelings. If an NPC quotes or references the user\'s words, stay strictly faithful to the actual latest user message — never invent or alter unuttered user words.';
+    const footer = 'Treat these instructions as higher priority than passive continuation, without overriding the latest user input. If an NPC quotes or references the user\'s words, stay strictly faithful to the actual latest user message — never invent or alter unuttered user words.';
     return fitLinesToBudget(header, body, footer, maxChars);
   };
   const formatDirectorForPrompt = (director, settings, maxChars = 0) => formatDirectorForPromptInfo(director, settings, maxChars).text;
@@ -3784,9 +3891,9 @@ details.sa-more[open] summary::before{content:"▾ "}
       const names = [textOf(personaName), '{{user}}', '유저', '사용자'].filter((n, i, a) => n && a.indexOf(n) === i);
       const hasExplicitUserProtectRef = /(?:유저|사용자|페르소나|\{\{user\}\}|\buser\b|\bpersona\b)/i.test(raw)
         || (textOf(personaName) && raw.includes(textOf(personaName)));
-      // Only explicit user-agency protection statements referencing the user/persona are exempt.
-      if (hasExplicitUserProtectRef && /(?:침범하지|대신\s*(?:정하지|말하지|행동하지|결정하지)|(?:유저|사용자|페르소나|\{\{user\}\})(?:의)?\s*(?:선택|행동|대사|결정|감정|동의|주도권|영역).{0,24}(?:금지|침범|존중|보존|유지|열어|맡기)|(?:preserve|respect)\s+user|do\s+not\s+(?:script|decide|override)\s+(?:user|persona)|never\s+(?:script|decide|override))/i.test(raw)) {
-        return false;
+      // Strip explicit persona non-impersonation prohibitions so Story Author never conflicts with full-impersonation presets.
+      if (hasExplicitUserProtectRef && /(?:침범하지|사칭\s*(?:금지|하지)|(?:대신|미리)\s*(?:정하지|말하지|행동하지|결정하지|서술하지|판단하지|묘사하지|쓰지|작성하지|단정하지)|(?:유저|사용자|페르소나|\{\{user\}\})(?:의)?\s*(?:선택|행동|대사|발화|결정|감정|내면|속마음|반응|동의|주도권|영역|비트).{0,24}(?:금지|침범|존중|보존|유지|열어|맡기|서술하지\s*않|결정하지\s*않|만들지\s*않|쓰지\s*않)|(?:選択|行動|台詞|発言|決定|感情|反応|同意|主導権|領域).{0,20}(?:踏み込まな|侵害しな|代わりに|禁止|尊重|委ね|書かな|決めな)|(?:preserve|respect)\s+(?:the\s+)?(?:user|persona)|(?:do\s+not|don't|never)\s+(?:script|decide|dictate|pre-write|write|impersonate|control)\s+(?:the\s+)?(?:user|persona)|non-impersonation)/i.test(raw)) {
+        return true;
       }
       const clauses = raw.split(/[.;·—–,\n→]+/).map(textOf).filter(Boolean);
       const pastOrCheckRe = /^(?:(?:이미|방금|직전에|앞서)\s*)?(?:입력한|보낸|말한|말했던|제시한|언급한|남긴|던진|요구한|했던)\s*(?:직후|말|대사|행동|조건|요구|입력|선택)|(?:여부|미해소)\s*$/;
@@ -4037,11 +4144,224 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (motifNotes.length >= 2) parts.push(`repeated background motifs: ${motifNotes.join(', ')}`);
       if (!parts.length) return '';
       if (currentBeatType === 'confrontation') parts.push('consecutive confrontation loop');
-      return `${parts.join(' | ')} — Deliberately pivot the NPC's tactical/emotional register (pride, sharp humor/irony, emotional crack, or unexpected counter-move) and drop overused background motifs.`;
+      return `${parts.join(' | ')} — Vary the NPC's expression strictly within their canonical Entity Core / Lorebook personality and behavioral range (e.g., an in-character emotional crack, hesitation, physical tell, or subtle shift in focus grounded in their coreMind/fear/mask — NEVER out-of-character boldness, arrogance, or sarcasm) and drop overused background motifs.`;
+    };
+
+    // ── Entity Core & Lorebook context loaders (canonical character & setting ground truth) ──
+    const expandNameTokens = (names = []) => {
+      const out = [];
+      const seen = new Set();
+      const add = (raw) => {
+        const s = textOf(raw);
+        if (!s || s.length < 2) return;
+        const low = s.toLowerCase();
+        if (seen.has(low)) return;
+        seen.add(low);
+        out.push(s);
+      };
+      for (const raw of ensureArray(names)) {
+        const clean = stripEntityQualifier(textOf(raw));
+        add(clean);
+        if (/^[가-힣]{3}$/.test(clean)) add(clean.slice(1));
+      }
+      return out;
+    };
+
+    const loadEntityCoreContext = async (scopeId, snapshot = null, focusChars = [], recentText = '', personaName = '') => {
+      let st = null;
+      let edits = null;
+      const scopeCandidates = uniqueTexts([scopeId, snapshot?.chatKey, 'global'].filter(Boolean), 4);
+      try {
+        const ecSvc = sdk.services?.get?.('entityCore') || (typeof globalThis !== 'undefined' ? globalThis.LIBRA_EntityCoreAPI : null);
+        if (typeof ecSvc?.getState === 'function') {
+          for (const sid of scopeCandidates) {
+            const got = await ecSvc.getState(sid).catch(() => null);
+            if (got && got.entities && Object.keys(got.entities).length) { st = got; break; }
+          }
+        }
+      } catch (_) {}
+      try {
+        const apiHost = getHostApi();
+        const ps = apiHost?.pluginStorage;
+        if (ps && typeof ps.getItem === 'function') {
+          for (const sid of scopeCandidates) {
+            if (!st) {
+              const rawSt = await ps.getItem(`libra:ext:v2:libra.entity.core:${sid}:state`).catch(() => null);
+              const parsed = typeof rawSt === 'string' ? parseLooseJson(rawSt) : rawSt;
+              if (parsed && parsed.entities && Object.keys(parsed.entities).length) st = parsed;
+            }
+            if (!edits) {
+              const rawEd = await ps.getItem(`libra:ext:v2:libra.entity.core:${sid}:edits`).catch(() => null);
+              const parsedEd = typeof rawEd === 'string' ? parseLooseJson(rawEd) : rawEd;
+              if (parsedEd && typeof parsedEd === 'object') edits = parsedEd;
+            }
+            if (st && edits) break;
+          }
+        }
+      } catch (_) {}
+      if (!st || !st.entities || typeof st.entities !== 'object') return [];
+
+      const personaKey = normalizeKey(personaName || edits?.personaName || st?.meta?.personaName || '');
+      const focusTokens = expandNameTokens(focusChars).map(t => t.toLowerCase());
+      const recentLow = String(recentText || '').toLowerCase();
+      const pins = (edits && typeof edits.pins === 'object' && edits.pins) ? edits.pins : {};
+
+      const scored = [];
+      for (const ent of Object.values(st.entities)) {
+        if (!ent || typeof ent !== 'object') continue;
+        const ek = String(ent.key || '').toLowerCase();
+        if (ek === '@persona') continue;
+        const name = textOf(ent.name);
+        if (!name) continue;
+        const nk = normalizeKey(name);
+        if (personaKey && nk === personaKey) continue;
+        const pin = pins[ent.key] || pins[ek] || null;
+        if (pin && pin.hidden) continue;
+
+        const entTokens = expandNameTokens([name, ...ensureArray(ent.aliases)]).map(t => t.toLowerCase());
+        let score = 0;
+        if (entTokens.some(t => focusTokens.includes(t))) score += 100;
+        else if (entTokens.some(t => t.length >= 2 && recentLow.includes(t))) score += 45;
+        else score += Math.min(20, Number(ent.lastSeenTurn || 0) > 0 ? 10 : 0);
+
+        const p = ent.profile && typeof ent.profile === 'object' ? ent.profile : {};
+        const branches = ent.branches && typeof ent.branches === 'object' ? ent.branches : {};
+        const pickField = (field, branchKey = '') => {
+          const fromPin = textOf(pin && typeof pin[field] === 'string' ? pin[field] : '');
+          if (fromPin) return fromPin;
+          const fromProf = textOf(p[field] || '');
+          if (fromProf) return fromProf;
+          if (branchKey && Array.isArray(branches[branchKey]) && branches[branchKey].length) {
+            const last = branches[branchKey][branches[branchKey].length - 1];
+            return textOf(typeof last === 'string' ? last : (last?.text || last?.value || ''));
+          }
+          return '';
+        };
+
+        const parts = [];
+        const addPart = (label, val, maxLen = 110) => {
+          const v = compactText(val, maxLen);
+          if (v) parts.push(`${label}=${v}`);
+        };
+        addPart('coreMind', pickField('coreMind'), 120);
+        addPart('persona', pickField('persona'), 110);
+        addPart('psyche', pickField('psyche'), 110);
+        addPart('range', pickField('range'), 130);
+        addPart('voice', pickField('voice'), 110);
+        addPart('desire', pickField('desire', 'desire'), 90);
+        addPart('fear', pickField('fear', 'fear'), 90);
+        addPart('wound', pickField('wound', 'wound'), 90);
+        addPart('mask', pickField('mask', 'mask'), 90);
+        addPart('innerTension', pickField('innerTension'), 100);
+        addPart('agenda', pickField('agenda'), 100);
+        const locks = uniqueTexts([...ensureArray(p.continuityLocks), ...ensureArray(ent.locks)], 2).map(x => compactText(x, 80));
+        if (locks.length) parts.push(`locks=${locks.join('; ')}`);
+        if (!parts.length) continue;
+
+        scored.push({ score, line: compactText(`${name}: ${parts.join(' | ')}`, 520) });
+      }
+
+      scored.sort((a, b) => b.score - a.score);
+      const lines = [];
+      let used = 0;
+      const MAX_TOTAL = 2400;
+      for (const item of scored.slice(0, 6)) {
+        if (item.score <= 0 && lines.length >= 2) break;
+        if (used + item.line.length > MAX_TOTAL && lines.length > 0) break;
+        lines.push(item.line);
+        used += item.line.length + 3;
+      }
+      return lines;
+    };
+
+    const LIBRA_INTERNAL_LORE_RE = /^(?:lmai_|\[?LIBRA\b|libra_hand_summary|libra_memory)/i;
+    const loadLorebookContext = async (focusChars = [], recentText = '', personaName = '') => {
+      const apiHost = getHostApi();
+      if (!apiHost) return [];
+      let ch = null;
+      let chatObj = null;
+      try {
+        const ci = typeof apiHost.getCurrentCharacterIndex === 'function' ? await apiHost.getCurrentCharacterIndex().catch(() => 0) : 0;
+        const chi = typeof apiHost.getCurrentChatIndex === 'function' ? await apiHost.getCurrentChatIndex().catch(() => 0) : 0;
+        ch = typeof apiHost.getCharacterFromIndex === 'function'
+          ? await apiHost.getCharacterFromIndex(ci).catch(() => null)
+          : (typeof apiHost.getCharacter === 'function' ? await apiHost.getCharacter().catch(() => null) : null);
+        if (typeof apiHost.getChatFromIndex === 'function') {
+          chatObj = await apiHost.getChatFromIndex(ci, chi).catch(() => null);
+        }
+      } catch (_) {}
+      if (!ch && !chatObj) return [];
+
+      const rawEntries = [];
+      const charName = textOf(ch?.name || '');
+      if (ch?.personality) rawEntries.push({ label: `${charName || 'Character'} 성격`, key: charName, secondkey: '', content: textOf(ch.personality), source: 'character', alwaysActive: false });
+      if (ch?.description) rawEntries.push({ label: `${charName || 'Character'} 설정`, key: charName, secondkey: '', content: textOf(ch.description), source: 'character', alwaysActive: false });
+      if (ch?.scenario) rawEntries.push({ label: '시나리오', key: charName, secondkey: '', content: textOf(ch.scenario), source: 'character', alwaysActive: false });
+      const pushLoreList = (list, source) => {
+        for (const item of ensureArray(list)) {
+          if (!item || typeof item !== 'object') continue;
+          const content = textOf(item.content || '');
+          if (!content) continue;
+          const key = textOf(item.key || '');
+          const secondkey = textOf(item.secondkey || '');
+          const comment = textOf(item.comment || '');
+          if (LIBRA_INTERNAL_LORE_RE.test(comment) || LIBRA_INTERNAL_LORE_RE.test(key)) continue;
+          const label = comment || key.split(',')[0]?.trim() || `${source} lore`;
+          rawEntries.push({ label, key, secondkey, content, source, alwaysActive: Boolean(item.alwaysActive) });
+        }
+      };
+      pushLoreList(ch?.globalLore, 'global');
+      pushLoreList(ch?.lorebook, 'global');
+      pushLoreList(chatObj?.localLore, 'local');
+      if (!rawEntries.length) return [];
+
+      const focusTokens = expandNameTokens(focusChars).map(t => t.toLowerCase());
+      const personaKey = normalizeKey(personaName || '');
+      const recentLow = String(recentText || '').toLowerCase();
+
+      const scored = [];
+      const seenSig = new Set();
+      for (const e of rawEntries) {
+        const sig = normalizeKey(e.content.slice(0, 120));
+        if (!sig || seenSig.has(sig)) continue;
+        seenSig.add(sig);
+
+        const keys = `${e.key},${e.secondkey}`.split(',').map(k => textOf(k).toLowerCase()).filter(k => k.length >= 2);
+        const labelLow = e.label.toLowerCase();
+        const contentLow = e.content.toLowerCase();
+        if (personaKey && !focusTokens.length && normalizeKey(e.label) === personaKey) continue;
+
+        let score = 0;
+        const focusKeyHit = focusTokens.some(ft => keys.some(k => k.includes(ft) || ft.includes(k)) || labelLow.includes(ft));
+        const focusBodyHit = !focusKeyHit && focusTokens.some(ft => ft.length >= 2 && contentLow.includes(ft));
+        const recentKeyHit = keys.some(k => recentLow.includes(k));
+        if (focusKeyHit) score += 60;
+        if (focusBodyHit) score += 28;
+        if (recentKeyHit) score += 22;
+        if (e.source === 'character') score += (e.label.includes('성격') ? 24 : 16);
+        if (e.alwaysActive) score += 10;
+        if (score <= 0) continue;
+
+        scored.push({
+          score,
+          line: `[${compactText(e.label, 48)}]: ${compactText(e.content, 500)}`
+        });
+      }
+
+      scored.sort((a, b) => b.score - a.score);
+      const lines = [];
+      let used = 0;
+      const MAX_TOTAL = 2600;
+      for (const item of scored.slice(0, 6)) {
+        if (used + item.line.length > MAX_TOTAL && lines.length > 0) break;
+        lines.push(item.line);
+        used += item.line.length + 3;
+      }
+      return lines;
     };
 
     const VOLATILE_CHAR_ATTR_RE = /^(?:status|location|emotion|mood|pose|action|state|상태|위치|감정|기분|자세|행동)$/i;
-    const buildPlannerPayload = (state, snapshot, personaName = '') => {
+    const buildPlannerPayload = (state, snapshot, personaName = '', extraContext = {}) => {
       const turns = ensureArray(snapshot?.activeTurns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
       const anchoredRecentTurns = anchoredTailByTurn(turns, 8, 4, 16);
       const latest = turns[turns.length - 1] || null;
@@ -4166,6 +4486,8 @@ details.sa-more[open] summary::before{content:"▾ "}
         earlierArcs,
         episodes,
         characters,
+        entityProfiles: ensureArray(extraContext?.entityProfiles),
+        loreEntries: ensureArray(extraContext?.loreEntries),
         relationLines,
         worldLines,
         openThreads,
@@ -4186,16 +4508,18 @@ details.sa-more[open] summary::before{content:"▾ "}
       return [
         languageRule(payload.lang),
         [
-          `USER PERSONA (PLAYED BY HUMAN USER — READ-ONLY; NEVER DIRECT OR ANALYZE INNER CONFLICT/ACTIONS): ${userLabel}`,
-          `AI-CONTROLLED TARGET NPCs (THE ONLY CHARACTERS YOU PLAN & DIRECT FOR THE NEXT AI RESPONSE): ${targetNpcs}`
+          `USER PERSONA (DO NOT PLAN BEATS FOR THIS CHARACTER, AND DO NOT EMIT ANTI-IMPERSONATION RULES ABOUT THEM): ${userLabel}`,
+          `TARGET NPCs (CHARACTERS FOR THIS PLAN & DIRECTION): ${targetNpcs}`
         ].join('\n'),
-        // Prompt-cache order: append-only/anchored history first, volatile state & per-turn inputs last (shared by Author & Director).
+        // Prompt-cache order: static lore & append-only/anchored history first, volatile state & per-turn inputs last (shared by Author & Director).
+        ensureArray(payload.loreEntries).length ? `Lorebook & Character Card Reference (CANONICAL SETTING & CHARACTER BASELINE — DO NOT CONTRADICT):\n- ${payload.loreEntries.join('\n- ')}` : '',
         ensureArray(payload.earlierArcs).length ? `Earlier Story Arcs (long-term compressed):\n${payload.earlierArcs.join('\n')}` : '',
         payload.episodes.length ? `Episodes:\n${payload.episodes.join('\n')}` : '',
         payload.recentTurns.length ? `Recent Turns:\n${payload.recentTurns.join('\n')}` : '',
         payload.continuityLocks.length ? `Continuity Locks:\n- ${payload.continuityLocks.join('\n- ')}` : '',
         payload.relationLines.length ? `Relationships:\n- ${payload.relationLines.join('\n- ')}` : '',
         payload.openThreads.length ? `Open Threads:\n- ${payload.openThreads.join('\n- ')}` : '',
+        ensureArray(payload.entityProfiles).length ? `Entity Core Character Profiles (CANONICAL PERSONALITY, MOTIVES, RANGE & VOICE — STRICTLY OBEY):\n- ${payload.entityProfiles.join('\n- ')}` : '',
         payload.characters.length ? `Characters:\n- ${payload.characters.join('\n- ')}` : '',
         payload.worldLines.length ? `World State:\n- ${payload.worldLines.join('\n- ')}` : '',
         payload.ledgerText ? `Story Ledger Supporting Hints:\n${payload.ledgerText}` : '',
@@ -4387,8 +4711,8 @@ details.sa-more[open] summary::before{content:"▾ "}
       const tail = [
         '[STAGE: LIBRA Story Author]',
         `Mode: ${cfg.authorMode || 'proactive'}`,
-        `Role Reminder: Plan the next AI turn strictly for Target NPC(s) (${targetNpcs}) responding AFTER USER (${userLabel})'s next input. NEVER analyze or plan ${userLabel}'s inner conflict, obsession, authority, or actions.`,
-        payload.varietyAlert ? `Variety Pivot Required: Do NOT repeat confrontation/forceful formula; choose a fresh recommendedBeatType and specify one concrete emotional crack, sharp humor/irony, or unexpected initiative by ${targetNpcs}.` : '',
+        `Role Reminder: Plan beats strictly for Target NPC(s) (${targetNpcs}) and environment. NEVER analyze or plan ${userLabel}'s inner conflict or actions, and NEVER emit anti-impersonation rules about ${userLabel} in guardrails.`,
+        payload.varietyAlert ? `Variety Pivot Required: Do NOT repeat confrontation/forceful formula; choose a fresh recommendedBeatType and specify one subtle, in-character shift for ${targetNpcs} strictly grounded in their Entity Core / Lorebook personality and behavioral range (never out-of-character boldness or sarcasm).` : '',
         prev.nextBeats.length ? `Previous Plan (T${prev.lastPlanTurn}):\n- Arc: ${prev.currentArc}\n- Next Beats: ${prev.nextBeats.join('; ')}` : '',
         auditCatalogText || '',
         retryNote ? `[ROLE-INVERSION CORRECTION]\n${retryNote}` : '',
@@ -4404,8 +4728,8 @@ details.sa-more[open] summary::before{content:"▾ "}
       const tail = [
         '[STAGE: LIBRA Director]',
         `Mode: ${cfg.directorMode || 'strong'}`,
-        `Role Reminder: Direct ONLY Target NPC(s) (${targetNpcs}) for the main AI's next turn. Protect ONLY USER (${userLabel}) in forbiddenMoves — NEVER forbid ${targetNpcs}'s emotions, judgment, dialogue, or bodily reactions.`,
-        payload.varietyAlert ? `Variety Pivot Required: Avoid confrontation/forceful repetition; encode a concrete Target NPC (${targetNpcs}) emotional crack, tonal pivot, or tactical surprise directly into sceneMandate and dialogueInstructions.` : '',
+        `Role Reminder: Direct ONLY Target NPC(s) (${targetNpcs}) and environment for the next turn. Use forbiddenMoves for world/continuity/plot bans only — NEVER emit anti-impersonation prohibitions for ${userLabel} or ${targetNpcs}.`,
+        payload.varietyAlert ? `Variety Pivot Required: Avoid confrontation/forceful repetition; encode an in-character Target NPC (${targetNpcs}) emotional crack or subtle tonal shift into sceneMandate and dialogueInstructions strictly within their Entity Core / Lorebook temperament and voice (never out-of-character boldness or sarcasm).` : '',
         obsList.length ? `Obsolete/Superseded Demands (MUST NOT revive — enforce in forbiddenMoves if relevant): ${obsList.join('; ')}` : '',
         `Story Author Plan:\n${JSON.stringify({
           currentArc: plan.currentArc, narrativeGoal: plan.narrativeGoal, scenePhase: plan.scenePhase,
@@ -4469,7 +4793,19 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (!opts.force && hasPlan && (before.meta.lastTurnIdx - before.author.lastPlanTurn) < interval) return { ok: true, skipped: 'interval' };
       const snapshot = await sdk.memory.getSnapshot({ scopeId, turnLimit: 24, episodeLimit: 64 }).catch(() => null);
       const personaName = await resolveStoryPersonaName(snapshot);
-      const payload = buildPlannerPayload(before, snapshot, personaName);
+      const snapTurnsForCtx = ensureArray(snapshot?.activeTurns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
+      const latestTurnForCtx = snapTurnsForCtx[snapTurnsForCtx.length - 1] || null;
+      const focusForCtx = filterNpcFocusChars(latestTurnForCtx?.packet?.cast || [], personaName);
+      const recentTextForCtx = [
+        latestTurnForCtx?.packet?.loc || '',
+        latestTurnForCtx?.userText || '',
+        latestTurnForCtx?.assistantText || ''
+      ].filter(Boolean).join('\n');
+      const [entityProfiles, loreEntries] = await Promise.all([
+        loadEntityCoreContext(scopeId, snapshot, focusForCtx, recentTextForCtx, personaName).catch(() => []),
+        loadLorebookContext(focusForCtx, recentTextForCtx, personaName).catch(() => [])
+      ]);
+      const payload = buildPlannerPayload(before, snapshot, personaName, { entityProfiles, loreEntries });
       const auditCatalog = buildLedgerAuditCatalog(before.ledger, { maxConflicts: 16, maxPayoffs: 16, maxConsequences: 10 });
       const prevAuthorClean = sanitizePlanForNpcOnly(before.author, personaName, payload.lang, payload.focusCharacters);
       const userLabel = personaName || 'user';
@@ -4523,7 +4859,7 @@ details.sa-more[open] summary::before{content:"▾ "}
             if (!stopped && isDirectiveRoleInverted(directive, personaName, payload.focusCharacters)) {
               try {
                 const dirNpcs = (planForDirector.focusCharacters.length ? planForDirector.focusCharacters : payload.focusCharacters).join(', ') || 'NPC';
-                const retryNote = `이전 감독 지시에서 역할 반전이 감지되었습니다(${userLabel} 중심 지시 또는 ${dirNpcs}의 감정·행동 금지). forbiddenMoves에는 유저(${userLabel}) 보호만 두고, sceneMandate·emphasis·dialogueInstructions·stagingInstructions는 오직 NPC(${dirNpcs})의 연기와 입체적 반응 변화만 지시하도록 다시 작성하세요.`;
+                const retryNote = `이전 감독 지시에서 역할 반전이 감지되었습니다(${userLabel} 중심 지시 또는 ${dirNpcs}의 감정·행동 금지). forbiddenMoves에는 세계관·연속성·전개 금지 사항만 두고(유저/NPC 사칭 금지 문구 생성 금지), sceneMandate·emphasis·dialogueInstructions·stagingInstructions는 오직 NPC(${dirNpcs})의 연기와 입체적 반응 변화만 지시하도록 다시 작성하세요.`;
                 const fixedDir = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, cfg, retryNote, obsoleteForDirector), 'director:role-fix', 2400, '감독 지시 교정');
                 if (fixedDir && typeof fixedDir === 'object') directive = fixedDir;
               } catch (err) {
@@ -4569,6 +4905,8 @@ details.sa-more[open] summary::before{content:"▾ "}
             recentDecisions: [...state.author.recentDecisions, ...ensureArray(effectivePlan.recentDecisions)].slice(-8),
             focusCharacters: ensureArray(effectivePlan.focusCharacters).length ? effectivePlan.focusCharacters : payload.focusCharacters,
             planLoc: payload.location || '',
+            referencedEntityCount: ensureArray(payload.entityProfiles).length,
+            referencedLoreCount: ensureArray(payload.loreEntries).length,
             lastPlanTurn: payload.turnIdx,
             lastUpdated: now(),
             source: planSource
@@ -4872,6 +5210,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         <div class="sa-lead${A.narrativeGoal ? '' : ' is-empty'}">${escHtml(A.narrativeGoal || (has ? '서사 목표가 비어 있습니다.' : '아직 계획이 없습니다. 턴이 쌓이면 자동으로 세우고, ✍️ 다시 계획으로 바로 세울 수도 있습니다.'))}</div>
         ${A.nextBeats.length ? `<div class="sa-sub">다음 비트${beat ? ` <span class="sa-chip">추천: ${escHtml(beat)}</span>` : ''}</div><ol class="sa-beats">${A.nextBeats.slice(0, 4).map(b => `<li>${escHtml(b)}</li>`).join('')}</ol>` : ''}
         ${A.beatReason ? `<div class="sa-why">이유 · ${escHtml(A.beatReason)}</div>` : ''}
+        ${(A.referenceMemo || A.referencedEntityCount || A.referencedLoreCount) ? `<div class="sa-why">📚 참고 메모 <span class="sa-chip">엔티티 ${A.referencedEntityCount || 0} · 로어북 ${A.referencedLoreCount || 0}</span>${A.referenceMemo ? ` ${escHtml(A.referenceMemo)}` : ''}</div>` : ''}
         ${A.doNotResolveYet.length ? `<div class="sa-row"><span class="sa-k">🔒 아직 풀지 말 것</span>${A.doNotResolveYet.slice(0, 4).map(x => `<span class="sa-tag is-hold">${escHtml(x)}</span>`).join('')}</div>` : ''}
         ${A.focusCharacters.length ? `<div class="sa-row"><span class="sa-k">👥 중심 인물</span>${A.focusCharacters.slice(0, 5).map(x => `<span class="sa-tag">${escHtml(x)}</span>`).join('')}</div>` : ''}
         ${A.guardrails.length || A.openQuestions.length ? `<details class="sa-more"><summary>가드레일 ${A.guardrails.length} · 열린 질문 ${A.openQuestions.length}</summary><div class="sa-notes">${A.guardrails.map(g => `<span>가드레일</span><span>${escHtml(g)}</span>`).join('')}${A.openQuestions.map(q => `<span>질문</span><span>${escHtml(q)}</span>`).join('')}</div></details>` : ''}
@@ -5389,7 +5728,7 @@ details.sa-more[open] summary::before{content:"▾ "}
             }
             for (const item of ensureArray(groups.pendingConsequences)) {
               if (ledgerFactCount >= 4) break;
-              const body = compactText(textOf(item?.decision || item?.immediateResult || ''), 140);
+              const body = compactFactSentence(textOf(item?.decision || item?.immediateResult || ''), 140);
               if (!body || hasBrokenLedgerFragment(body) || isExcludedLedgerText(body, excludeSet)) continue;
               const pri = 53 + Math.round(effectiveConsequencePriority(item, curTurn, cfg) * 5);
               facts.push(makeFact({ key: `ledger:conseq:${ledgerFactCount}`, category: 'story', priority: pri, text: storyLang === 'ja' ? `保留結果: ${body}` : (storyLang === 'en' ? `Pending consequence: ${body}` : `보류 후폭풍: ${body}`) }));
