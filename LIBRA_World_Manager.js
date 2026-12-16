@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.10.0
+//@version 4.11.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.10.0';
+    const LIBRA_CORE_VERSION = '4.11.0';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
     const LIBRA_RAW_BASE = `https://raw.githubusercontent.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}/${LIBRA_REPO.branch}/`;
@@ -13705,6 +13705,7 @@
         const LAG_TRANSIENT_LOCATION_RE = /(?:문\s*밖|문\s*앞|문틈|문지방|복도|현관|창가|베란다|발코니|화장실\s*밖|방\s*밖|밖으로|나감|나간|나와|들어가|들어옴|돌아오|기다리|보임|서\s*있|앉아|누워|엎드|기대|outside|doorway|hallway|corridor|threshold|standing|sitting)/i;
         const LAG_ACTION_BEAT_VERB_RE = /(?:답함|말함|물음|되물음|지시함|명령함|외침|속삭임|나감|들어감|들어옴|열고|닫고|집어\s*듦|집어\s*들|꺼냄|내려놓|움직임|건넴|돌아감|돌아봄|돌아옴|일어남|일어서|앉음|누움|걸어감|다가감|뛰어감|떠남|사라짐|잡음|악묾|내려옴|걸침|넣고|실패함|들렸다|붙들었다|열었|닫았|나갔|들어왔|말했|답했|멈춤|벗음|보임|\b(?:said|replied|asked|opened|closed|walked|stepped|left|entered|grabbed|pulled)\b)/i;
         const DURABLE_COGNITIVE_FIELD_RE = /^(?:인식|관점|생각|신념|목표|비밀|약속|관계|성격|특성|belief|goal|secret|trait|personality|perception)$/i;
+        const OUTFIT_CHANGE_IN_BODY_RE = /(?:알몸|나체|전라|맨몸|완전\s*탈의|탈의|벗어|벗고|벗음|벗겨|팬츠를\s*내|바지를\s*내|속옷만|브래지어만|\b(?:naked|nude|undressed|stripped)\b)/i;
         const isLagEphemeralActionValue = (val = '') => {
             const s = String(val || '').trim();
             if (!s) return false;
@@ -14036,9 +14037,15 @@
             const normActiveLocForLag = normalizeIdToken(activeLoc || '');
             for (const c of stateCharacters) {
                 let locTurn = 0;
-                for (const lk of Object.keys(c.state || {})) {
-                    if (CHAR_FIELD_SYNONYM_BUCKET(lk) === '__location__') {
-                        locTurn = Math.max(locTurn, Number(c.fieldEvidence?.[lk]?.turnIdx || 0));
+                let outfitSupersededTurn = 0;
+                for (const [lk, lv] of Object.entries(c.state || {})) {
+                    const lb = CHAR_FIELD_SYNONYM_BUCKET(lk);
+                    const lt = Number(c.fieldEvidence?.[lk]?.turnIdx || 0);
+                    if (lb === '__location__') {
+                        locTurn = Math.max(locTurn, lt);
+                    }
+                    if ((lb === '__body__' || lb === '__action__' || lb === '__state__') && lt > 0 && OUTFIT_CHANGE_IN_BODY_RE.test(String(lv || ''))) {
+                        outfitSupersededTurn = Math.max(outfitSupersededTurn, lt);
                     }
                 }
                 const bucketed = new Map();
@@ -14068,6 +14075,9 @@
                         // non-action key (e.g. T42 태도 when T43 updated 행동) is past action
                         // history once refTurn has moved on, not current standing state.
                         if (evTurn > 0 && evTurn < refTurn && evSource !== 'user_correction' && bucket !== '__outfit__' && bucket !== '__inventory__' && !DURABLE_COGNITIVE_FIELD_RE.test(k) && isLagEphemeralActionValue(v)) {
+                            continue;
+                        }
+                        if (bucket === '__outfit__' && outfitSupersededTurn > 0 && evTurn > 0 && evTurn < outfitSupersededTurn && evSource !== 'user_correction') {
                             continue;
                         }
                         if (locTurn > 0 && evTurn > 0 && evTurn < locTurn && evSource !== 'user_correction' && (bucket === '__body__' || bucket === '__action__')) {
@@ -14239,14 +14249,24 @@
             const isAuthoritative = (ev) => Boolean(ev && (ev.source === 'user_correction' || ev.tier === 'locked'));
             for (const c of chars) {
                 const entry = { name: String(c.name || ''), fields: new Map(), buckets: new Map() };
+                let outfitSupersededTurn = 0;
+                for (const [lk, lv] of Object.entries(c.state || {})) {
+                    const lb = CHAR_FIELD_SYNONYM_BUCKET(lk);
+                    const lt = Number(c.fieldEvidence?.[lk]?.turnIdx || 0);
+                    if ((lb === '__body__' || lb === '__action__' || lb === '__state__') && lt > 0 && OUTFIT_CHANGE_IN_BODY_RE.test(String(lv || ''))) {
+                        outfitSupersededTurn = Math.max(outfitSupersededTurn, lt);
+                    }
+                }
                 for (const [k, v] of Object.entries(c.state || {})) {
                     const ev = c.fieldEvidence?.[k];
                     if (ev?.tier === 'past') continue;
+                    const bucket = CHAR_FIELD_SYNONYM_BUCKET(k);
+                    const evTurn = Number(ev?.turnIdx || 0);
+                    if (bucket === '__outfit__' && outfitSupersededTurn > 0 && evTurn > 0 && evTurn < outfitSupersededTurn && !isAuthoritative(ev)) continue;
                     const valStr = normalizeStateText(typeof v === 'string' ? v : (v == null ? '' : JSON.stringify(v)));
                     if (!valStr) continue;
-                    const fact = { field: k, value: valStr, evTurn: Number(ev?.turnIdx || 0), authoritative: isAuthoritative(ev) };
+                    const fact = { field: k, value: valStr, evTurn, authoritative: isAuthoritative(ev) };
                     entry.fields.set(normalizeIdToken(k), fact);
-                    const bucket = CHAR_FIELD_SYNONYM_BUCKET(k);
                     const prev = entry.buckets.get(bucket);
                     if (!prev || fact.authoritative || (!prev.authoritative && fact.evTurn >= prev.evTurn)) entry.buckets.set(bucket, fact);
                 }
@@ -20817,17 +20837,17 @@
     // ══════════════════════════════════════════════════════════════
     const BUILTIN_REGISTRY = Object.freeze({
         schema: 1,
-        updatedAt: '2026-12-14',
+        updatedAt: '2026-12-17',
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.12.0', requiresCore: '4.0.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.13.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.6.0', requiresCore: '4.0.0',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.7.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', tier: 'core', recommended: true,
                 description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']

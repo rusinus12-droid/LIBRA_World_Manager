@@ -2,7 +2,7 @@
 //@display-name LIBRA Entity Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.12.0
+//@version 2.13.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_entity_core.js
 //@allowed-ipc libra_world_manager
 
@@ -1907,7 +1907,7 @@
 
   const PLUGIN_ID = 'libra.entity.core';
   const PLUGIN_NAME = 'LIBRA Entity Core';
-  const PLUGIN_VERSION = '2.12.0';
+  const PLUGIN_VERSION = '2.13.0';
   const STATE_KEY = 'state';
   const CARDS_KEY = 'cards';
   const TURN_ID_MEMORY = 240;
@@ -4958,10 +4958,16 @@
     const v = entity?.voice || {};
     if (!Number(v.count || 0)) return '';
     const avg = v.chars / Math.max(1, v.count);
-    const length = avg < 16 ? 'short' : (avg > 44 ? 'long' : 'medium');
-    const register = v.formal > v.casual * 1.5 ? 'polite/formal (존댓말)' : (v.casual > v.formal * 1.5 ? 'casual (반말)' : 'mixed register');
     const address = Object.keys(v.addressing || {}).slice(0, 3);
     const sample = ensureArray(v.samples).slice(-1)[0]?.text || '';
+    const isKo = /[가-힣]/.test(`${entity?.name || ''} ${sample} ${address.join(' ')}`);
+    if (isKo) {
+      const length = avg < 16 ? '짧은 대사' : (avg > 44 ? '긴 대사' : '보통 호흡');
+      const register = v.formal > v.casual * 1.5 ? '존댓말' : (v.casual > v.formal * 1.5 ? '반말' : '존댓말·반말 혼용');
+      return [`${register}, ${length}`, address.length ? `호칭: ${address.join('/')}` : '', sample ? `예: "${compactText(sample, 70)}"` : ''].filter(Boolean).join(' · ');
+    }
+    const length = avg < 16 ? 'short' : (avg > 44 ? 'long' : 'medium');
+    const register = v.formal > v.casual * 1.5 ? 'polite/formal' : (v.casual > v.formal * 1.5 ? 'casual' : 'mixed register');
     return [`${register}, ${length} lines`, address.length ? `addresses others as ${address.join('/')}` : '', sample ? `e.g. "${compactText(sample, 70)}"` : ''].filter(Boolean).join('; ');
   };
 
@@ -5184,13 +5190,16 @@
             }
             const indirectBra = WARDROBE_BRA_INDIRECT_RE.test(clause) && !WARDROBE_NEGATED_REMOVE_RE.test(clause);
             if (indirectBra && !items.some(x => /^(?:브라|브래지어|bra)$/i.test(x))) items.push('브라');
+            const explicitNude = WARDROBE_FULL_NUDE_RE.test(clause) && !WARDROBE_NEGATED_REMOVE_RE.test(clause);
+            if (explicitNude && !items.length) items.push('옷 전체');
             const uniqueItems = uniqueTexts(items, 8);
             if (!uniqueItems.length && !hasRedress) continue;
             const removed = !hasRedress && (
               uniqueItems.some(g => isWardrobeRemovedSentence(clause, g))
               || indirectBra
+              || explicitNude
             );
-            const worn = hasRedress || (!removed && !WARDROBE_NEGATED_REMOVE_RE.test(clause) && WARDROBE_WEAR_RE.test(clause));
+            const worn = hasRedress || (!removed && !WARDROBE_NEGATED_REMOVE_RE.test(clause) && WARDROBE_WEAR_RE.test(clause) && !WARDROBE_DRAPE_OBJECT_RE.test(clause));
             if (!removed && !worn) continue;
             const isCausativeOther = /(?:벗겨|벗겼|벗기|풀어\s*주)/.test(clause);
             const ownerSrc = src === 'user' ? 'user' : 'narration';
@@ -5507,16 +5516,18 @@
   const BODY_STATE_SLEEP_DEPRIVED_RE = /밤(?:을|새)\s*(?:새|꼬박|지새)|뜬눈으로|잠(?:을|도)?\s*(?:못\s*자|설쳤|이루지\s*못)|며칠째\s*(?:못\s*자|잠)|수면\s*부족|불면|insomnia|sleepless|sleep\s*depriv/i;
   const BODY_STATE_SLEEP_MAX_DEPTH = 200;
 
-  const WARDROBE_GARMENT_RE = /(코트|외투|재킷|셔츠|블라우스|스웨터|가디건|니트|원피스|치마|스커트|바지|청바지|슬랙스|속옷|브래지어|브라|팬티|스타킹|양말|신발|구두|운동화|안경|넥타이|갑옷|투구|망토|로브|튜닉|코르셋|건틀릿|도포|무복|장삼|속적삼|비단옷|요대|면사|우주복|파일럿\s*슈트|강화복|파워\s*아머|바디슈트|전술복|바이저|coat|jacket|shirt|blouse|dress|skirt|pants|underwear|bra|panties|shoes|glasses|armor|cloak|robe|tunic|corset|spacesuit|bodysuit|visor)/i;
+  const WARDROBE_GARMENT_RE = /(코트|외투|재킷|블레이저|교복|셔츠|블라우스|스웨터|가디건|니트|원피스|치마|스커트|바지|팬츠|반바지|청바지|슬랙스|속옷|브래지어|브라|팬티|스타킹|양말|신발|구두|운동화|안경|넥타이|갑옷|투구|망토|로브|튜닉|코르셋|건틀릿|도포|무복|장삼|속적삼|비단옷|요대|면사|우주복|파일럿\s*슈트|강화복|파워\s*아머|바디슈트|전술복|바이저|coat|jacket|blazer|shirt|blouse|dress|skirt|pants|shorts|underwear|bra|panties|shoes|glasses|armor|cloak|robe|tunic|corset|spacesuit|bodysuit|visor)/i;
   const WARDROBE_EXPLICIT_UNDRESS_RE = /(?:벗었|벗어|벗고|벗겨|벗겼|벗기|탈의|\btook\s*off\b|\btake\s*off\b|\bslip(?:ped)?\s*off\b|\bremoved\b|\bundress(?:ed)?\b)/i;
+  const WARDROBE_FULL_NUDE_RE = /(?:알몸(?:으로|인\s*채)?|나체(?:로|인\s*채)?|전라(?:로|인\s*채)?|\b(?:completely\s+)?(?:naked|nude)\b)/i;
   const WARDROBE_UNFASTEN_RE = /(?:풀었|풀어|끌렀|끌러|unbutton|unzip)/i;
   const WARDROBE_UNFASTEN_IDIOM_RE = /(?:긴장|숨|손|팔|마음|오해|경계|표정|힘|피로)을?\s*(?:풀|끌)/i;
-  const WARDROBE_UNFASTENABLE_RE = /(?:단추|벨트|넥타이|브라|브래지어|지퍼|리본|끈|코트|셔츠|재킷|블라우스|원피스|바지|치마|스커트|속옷)/i;
-  const WARDROBE_PULLDOWN_RE = /(?:내렸|내려)(?!다|놓|앉|가|오|치|꽂)/i;
+  const WARDROBE_UNFASTENABLE_RE = /(?:단추|벨트|넥타이|브라|브래지어|지퍼|리본|끈|코트|셔츠|재킷|블레이저|블라우스|원피스|바지|팬츠|치마|스커트|속옷)/i;
+  const WARDROBE_PULLDOWN_RE = /(?:내렸|내려(?!다|놓|앉|가|오|치|꽂))/i;
   const WARDROBE_PULLDOWN_SAFE_RE = /(?:소매|팔소매|옷자락|고개|시선|눈|목소리|손|커튼|창문)를?\s*내(?:렸|려)/i;
-  const WARDROBE_LOWER_GARMENT_RE = /(?:팬티|속옷|바지|청바지|슬랙스|치마|스커트|스타킹|레깅스|브라|지퍼|panties|pants|zipper)/i;
+  const WARDROBE_LOWER_GARMENT_RE = /(?:팬티|속옷|바지|팬츠|반바지|청바지|슬랙스|치마|스커트|스타킹|레깅스|브라|지퍼|panties|pants|shorts|zipper)/i;
   const WARDROBE_FOOTWEAR_RE = /^(?:신발|구두|운동화|부츠|슬리퍼|로퍼|샌들|shoes?|boots?|sneakers?)$/i;
   const WARDROBE_WEAR_RE = /(?:입었|입고|걸쳤|걸치고|신었|신고|신는|신어|착용|썼|쓰고|챙겨\s*입|다시\s*입|put\s*on|wore|wearing)/i;
+  const WARDROBE_DRAPE_OBJECT_RE = /(?:협탁|의자|소파|침대|바닥|테이블|책상|옷걸이|난간|벽|위)\s*에\s*걸(?:쳤|치)/i;
   const WARDROBE_NEGATED_REMOVE_RE = /(?:안\s*벗|벗지\s*않|안\s*풀|풀지\s*않|벗을\s*수\s*없|그대로\s*(?:입|두)|won'?t\s+take\s+off|not\s+taking\s+off|refus(?:ed|es)?\s+to\s+(?:take\s+off|remove))/i;
   const WARDROBE_BRA_INDIRECT_RE = /(?:(?:브라|브래지어)\s*(?:끈|후크|클라스프)|어깨끈이\s*(?:미끄러져|흘러내려|미끄러졌|흘러내렸)|(?:후크|클라스프)[를을]?\s*(?:풀|끌|열|벗)|(?:unhook(?:ed)?|unclasp(?:ed)?)\s+(?:her\s+)?bra)/i;
   const isWardrobeRemovedSentence = (sentence = '', garment = '') => {
@@ -10288,10 +10299,10 @@
   const GUIDE_MAX = 2;
   const GUIDE_REST = 3;
   const ACCURACY_GUIDE_LIB = Object.freeze([
-    { id: 'sleep_deprived', area: 'body', topic: 'sleep', pri: 9, keys: /잠|수면|졸음|졸리|불면|밤샘|피곤|sleep|insomnia|exhausted/i, when: (ctx) => ctx.anyLowWake, line: '수면 부족 상태는 한 턴 만에 맑아지지 않습니다. 반응 반 박자 지연, 짧은 시선 멈춤, 문장 끝 흐림으로 드러내세요.' },
+    { id: 'sleep_deprived', area: 'body', topic: 'sleep', pri: 9, keys: /(?<![가-힣])잠(?:을\s*못|이\s*(?:오지|안|덜|부족)|들|들었|들려|깨|결에|투정|자고|잤|자려|[을이가은는에\s.,!?]|$)|수면|졸음|졸리|불면|밤샘|피곤|\bsleep\b|\binsomnia\b|\bexhausted\b/i, when: (ctx) => ctx.anyLowWake, line: '수면 부족 상태는 한 턴 만에 맑아지지 않습니다. 반응 반 박자 지연, 짧은 시선 멈춤, 문장 끝 흐림으로 드러내세요.' },
     { id: 'injury_recovery', area: 'body', topic: 'injury', pri: 9, keys: /부상|상처|멍|골절|출혈|아프|통증|붕대|injur|wound|pain|bruise/i, when: (ctx) => ctx.anyInjured, line: '통증과 부상은 서사에 맞춰 갑자기 낫지 않습니다. 체중을 싣거나 팔을 뻗는 동작에서 움직임 제약을 유지하세요.' },
-    { id: 'fever_illness', area: 'body', topic: 'illness', pri: 9, keys: /열|감기|몸살|오한|기침|어지럼|메스꺼|구토|fever|cold|nausea|dizzy/i, when: (ctx) => ctx.anySick, line: '열이나 병증은 극적인 쓰러짐보다 초점 흐림, 체온 변화, 얕은 호흡과 말수 감소로 누적해 묘사하세요.' },
-    { id: 'intoxication', area: 'body', topic: 'alcohol', pri: 8, keys: /술|취하|취기|만취|와인|맥주|소주|위스키|drunk|alcohol|tipsy/i, when: null, line: '취기는 판단력을 단번에 무너뜨리기보다 억제가 느슨해져 평소 숨기던 버릇이나 솔직한 어조가 새어 나오는 식으로 나타납니다.' },
+    { id: 'fever_illness', area: 'body', topic: 'illness', pri: 9, keys: /(?<![가-힣])열(?:이\s*(?:나|오르|펄펄|끓)|감|[이가은는도만\s.,!?])|발열|감기|몸살|오한|기침|어지럼|메스꺼|구토|\bfever\b|\bcold\b|\bnausea\b|\bdizzy\b/i, when: (ctx) => ctx.anySick, line: '열이나 병증은 극적인 쓰러짐보다 초점 흐림, 체온 변화, 얕은 호흡과 말수 감소로 누적해 묘사하세요.' },
+    { id: 'intoxication', area: 'body', topic: 'alcohol', pri: 8, keys: /(?<![가-힣])술(?:[을이가은는에의도만\s.,!?]|잔|병|기운|냄새|자리|집|취|$)|취하|취기|만취|와인|맥주|소주|위스키|\bdrunk\b|\balcohol\b|\btipsy\b/i, when: null, line: '취기는 판단력을 단번에 무너뜨리기보다 억제가 느슨해져 평소 숨기던 버릇이나 솔직한 어조가 새어 나오는 식으로 나타납니다.' },
     { id: 'panic_hypervent', area: 'body', topic: 'panic', pri: 8, keys: /과호흡|숨이\s*막|발작|패닉|손이\s*떨|심장이\s*미친|panic|hyperventilat|trembl/i, when: null, line: '공황·과호흡 직후에는 곧장 긴 설득이나 논리적 해명을 하기 어렵습니다. 호흡 안정과 감각 회복이 먼저입니다.' },
     { id: 'menstrual_realism', area: 'body', topic: 'cycle', pri: 8, keys: /생리|월경|생리통|하복부|빈혈|period|menstrual|cramp/i, when: (ctx) => ctx.anyMenstrual, line: '월경통·컨디션 저하는 과도한 신음보다 허리·아랫배의 둔한 묵직함, 집중력 저하, 보온·휴식 찾기로 자연스럽게 표현하세요.' },
     { id: 'intimacy_refractory', area: 'body', topic: 'intimacy', pri: 8, keys: /절정|사정|여운|숨을\s*고르|가쁜\s*숨|climax|afterglow|refractory/i, when: (ctx) => ctx.anyRecentClimax, line: '격렬한 신체 접촉 직후에는 즉각적인 재개보다 맥박·호흡 하강, 체온 변화, 민감해진 피부 반응과 여운의 공백을 두세요.' },
@@ -11513,7 +11524,9 @@
     return BRANCH_ORDER
       .map((b) => {
         const latest = latestOf(e?.branches?.[b]);
-        const branchText = textOf(latest?.text || '');
+        const rawBranch = textOf(latest?.text || '');
+        const isRawActionBranch = /^(?:태도|행동|감정|몸|상태):/.test(rawBranch) && (/["“”]/.test(rawBranch) || rawBranch.includes(';'));
+        const branchText = isRawActionBranch ? '' : rawBranch;
         const branchFresh = branchText && Number(latest?.turnIdx || 0) > profileTurn;
         return { branch: b, text: branchFresh ? branchText : (textOf(p[b] || '') || branchText) };
       })

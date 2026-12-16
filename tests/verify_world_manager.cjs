@@ -19940,6 +19940,71 @@ ${SDK_SOURCE}
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('187. Undressing supersedes stale outfit in Core & Entity Core wardrobe tracks 팬츠/재킷/셔츠 without furniture-drape false wear', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const eng = L.DbMemoryEngine;
+        const scope = 'test-187-outfit-supersede';
+        const store = await eng.loadChatStore(scope, scope);
+        store.recordsById = new Map();
+        store.manifest.activeChain = [];
+
+        const addRec = (id, turnIdx, packet) => {
+            store.recordsById.set(id, { id, turnIdx, origin: 'live', cleanU: '진행', cleanA: '응답', packet });
+            store.manifest.activeChain.push(id);
+        };
+        addRec('t21', 21, {
+            source: 'llm', s: '셔츠 단추 풀림', loc: '구관 2층 Wee클래스 상담실', time: '2025-03-03 16:00', cast: ['강소희'],
+            axes: { E: [{ key: '강소희.차림', text: '크롭 재킷 단추 하나 풀림, 하늘색 셔츠' }], W: [], N: [], P: [] }, resolved: []
+        });
+        addRec('t35', 35, {
+            source: 'llm', s: '재킷 걸침', loc: '구관 2층 Wee클래스 상담실', time: '2025-03-03 16:40', cast: ['강소희'],
+            axes: { E: [{ key: '강소희.차림', text: '셔츠 단추가 잘못 끼워진 그대로, 재킷 자락이 한쪽 어깨에서 흘러내림' }], W: [], N: [], P: [] }, resolved: []
+        });
+        addRec('t44', 44, {
+            source: 'llm', s: '강소희가 알몸으로 문 앞에 섬', loc: '구관 2층 Wee클래스 상담실', time: '2025-03-03 17:26', cast: ['강소희'],
+            axes: { E: [{ key: '강소희.몸', text: '재킷·셔츠·팬츠를 벗어 알몸으로 문 앞에 서 있음' }], W: [], N: [], P: [] }, resolved: []
+        });
+        store.manifest.lastSceneHead = { id: 't44', turnIdx: 44, s: '강소희가 알몸으로 문 앞에 섬', loc: '구관 2층 Wee클래스 상담실', time: '2025-03-03 17:26', cast: ['강소희'] };
+        eng.reduceContinuityState(store, { force: true, scopeId: scope });
+
+        const recall = await eng.buildRecallContext(store, [{ role: 'user', content: '문 밖 직원 돌려보내.' }], { excludeRecentTurns: 0 });
+        const dyn = String(recall.dynamicBlock || '');
+        const cont = (dyn.split('[CURRENT CONTINUITY STATE')[1] || '').split('\n[ACTIVE SCENE]')[0];
+        const arcs = (dyn.split('[CHARACTER ARCS')[1] || '').split('\n\n[')[0];
+
+        assert.ok(cont.includes('재킷·셔츠·팬츠를 벗어 알몸으로'), `T44 naked body state shown:\n${cont}`);
+        assert.ok(!cont.includes('차림=셔츠 단추가 잘못 끼워진 그대로'), `stale T35 outfit suppressed once T44 undressed:\n${cont}`);
+        assert.ok(!arcs.includes('강소희.차림:'), `stale T35 outfit arc suppressed once T44 undressed:\n${arcs}`);
+
+        // Entity Core: 재킷을 벗어 협탁 위에 걸쳤다 + 셔츠를 벗어 + 팬츠를 내렸다 + 알몸
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked for 187');
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const ecScope = 'ec-187-wardrobe';
+        await ecApi.analyzeTurnNow({
+            scopeId: ecScope,
+            turn: {
+                id: 'ec187-44', turnIdx: 44,
+                cleanU: '옷 벗어.',
+                cleanA: '잠금쇠가 걸리고 문이 열렸다. 강소희는 입술이 떨린 채 재킷을 벗어, 협탁 위에 걸쳤다. 그녀는 셔츠를 벗어 재킷 위에 얹고, 팬츠를 내렸다. 그녀는 알몸으로 문 앞에 서 있었다. "선생님, 이제 저는 뭘 해야 해요." "선생님, 죄송해요."',
+                packet: {
+                    s: '강소희 탈의', loc: '구관 2층 Wee클래스 상담실', cast: ['강소희'],
+                    axes: { E: [{ key: '강소희.몸', text: '재킷·셔츠·팬츠를 벗어 알몸으로 문 앞에 서 있음' }] }
+                }
+            }
+        });
+        const ecContrib = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: ecScope, turn: 44, userText: '돌려보내.', continuityState: { turnLag: 0 }
+        }));
+        const ecLive = ecContrib.find(x => x.label === 'entityCoreLive')?.text || '';
+        const allEcText = ecContrib.map(x => `${x.text || ''} ${(x.directives || []).map(d => d.text || '').join(' ')}`).join('\n');
+        assert.ok(ecLive.includes('재킷') && ecLive.includes('셔츠') && ecLive.includes('팬츠'), `Wardrobe tracks 재킷/셔츠/팬츠 as removed:\n${ecLive}`);
+        assert.ok(!allEcText.includes('수면 부족 상태는') && !allEcText.includes('취기는 판단력을'), `잠금쇠/입술 must NOT trigger sleep_deprived or intoxication guides:\n${allEcText}`);
+        assert.ok(!allEcText.includes('polite/formal') && !allEcText.includes('addresses others as'), `Korean entity Voice Signature must not leak English phrasing:\n${allEcText}`);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);
