@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-17",
+  "updatedAt": "2026-12-18",
   "core": {
     "pluginName": "libra_world_manager",
     "name": "LIBRA World Manager",
-    "version": "4.11.0",
+    "version": "4.11.1",
     "path": "LIBRA_World_Manager.js"
   },
   "extensions": [
@@ -12,7 +12,7 @@
       "id": "libra.entity.core",
       "pluginName": "libra_entity_core",
       "name": "Entity Core",
-      "version": "2.13.0",
+      "version": "2.13.1",
       "path": "extensions/libra_entity_core.js",
       "icon": "👥",
       "category": "world",
@@ -42,7 +42,7 @@
       "id": "libra.world.core",
       "pluginName": "libra_world_core",
       "name": "World Core",
-      "version": "2.7.0",
+      "version": "2.7.1",
       "path": "extensions/libra_world_core.js",
       "icon": "🌍",
       "category": "world",
