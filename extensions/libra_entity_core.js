@@ -2806,6 +2806,8 @@
     return '';
   };
 
+  const AGE_GENERATIONAL_PREFIX_RE = /(?:재벌|부자|부잣집|금수저|명문가|가문|오너|대기업|창업주|정치인|연예인|권력자|유력자|왕실|황실|귀족|왕|황제|여왕|국왕|대제|교황|선대|초대|후계자)\s*$/;
+  const AGE_PAST_SUFFIX_RE = /^\s*(?:때|무렵|시절|적|당시|전|무렵에|때에|때부터|부터|까지)/;
   const extractAgeNumber = (text = '') => {
     const src = String(text || '');
     if (!src) return null;
@@ -2814,14 +2816,21 @@
       const n = Number(explicit[1]);
       if (Number.isFinite(n) && n >= 0 && n <= 99999) return n;
     }
-    const ko = src.match(/(?:^|[\s,([·])(\d{1,5})\s*(?:세|살)(?=$|[\s,.)\]·의는은이가을를로])/);
-    if (ko) {
-      const n = Number(ko[1]);
+    for (const m of src.matchAll(/(?:^|[\s,([·])(\d{1,5})\s*(?:세|살)(?=$|[\s,.)\]·의는은이가을를로에인])/g)) {
+      const idx = m.index ?? 0;
+      const leadLen = m[0].length - m[0].replace(/^[\s,([·]+/, '').length;
+      const before = src.slice(Math.max(0, idx + leadLen - 16), idx + leadLen);
+      const after = src.slice(idx + m[0].length);
+      if (AGE_GENERATIONAL_PREFIX_RE.test(before) || AGE_PAST_SUFFIX_RE.test(after)) continue;
+      const n = Number(m[1]);
       if (Number.isFinite(n) && n >= 0 && n <= 99999) return n;
     }
-    const en = src.match(/\b(\d{1,5})\s*(?:years?\s*old|y\/o|yo)\b/i);
-    if (en) {
-      const n = Number(en[1]);
+    for (const m of src.matchAll(/\b(\d{1,5})\s*(?:years?\s*old|y\/o|yo)\b/gi)) {
+      const idx = m.index ?? 0;
+      const before = src.slice(Math.max(0, idx - 24), idx);
+      const after = src.slice(idx + m[0].length);
+      if (/\bwhen\s+(?:he|she|they|i)\s+was\s+$/i.test(before) || /^\s*(?:ago|back|then)\b/i.test(after)) continue;
+      const n = Number(m[1]);
       if (Number.isFinite(n) && n >= 0 && n <= 99999) return n;
     }
     if (/구순/.test(src)) return 90;
@@ -2848,8 +2857,14 @@
         attrSpecies = normalizeSpecies(val);
       }
       if (attrAge == null && /나이|연령|age/i.test(k)) {
-        const parsed = Number(val.replace(/[^\d]/g, ''));
-        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 99999) attrAge = parsed;
+        const extracted = extractAgeNumber(val);
+        if (extracted != null) {
+          attrAge = extracted;
+        } else {
+          const m = val.match(/\d{1,5}/);
+          const parsed = m ? Number(m[0]) : NaN;
+          if (Number.isFinite(parsed) && parsed > 0 && parsed <= 99999) attrAge = parsed;
+        }
       }
     }
     const cardBag = `${bodyCard?.constitution || ''} ${bodyCard?.baselineNotes || ''}`;
@@ -17608,13 +17623,24 @@
       return `${coreBars.join('')}${simBox}`;
     };
 
-    const bodyFormHtml = (e, body, gender = '') => {
+    const bodyFormHtml = (e, body, gender = '', bioInfo = null, bodyCard = null) => {
       const ills = new Set(ensureArray(body?.illnesses).map(i => i.key));
       const irregCheck = gender === 'male'
         ? ''
         : `<div class="ec-checks" style="margin-top:8px"><label><input type="checkbox" name="f_irregular"${body?.cycle?.irregular ? ' checked' : ''}> 생리불순 (불규칙 월경)</label></div>`;
+      const ageVal = bodyCard?.age ?? bioInfo?.age ?? '';
+      const speciesVal = String(bodyCard?.species || '');
+      const agingVal = String(bodyCard?.agingProfile || '');
+      const reproVal = String(bodyCard?.reproState || '');
       return `<div class="ec-form" data-ext-form="body" style="margin-top:10px">
-        <div class="ec-sub-h">질환</div>
+        <div class="ec-sub-h">체질 · 나이</div>
+        <div class="ec-form-grid">
+          ${formField('나이 (세)', inputCtl('f_age', ageVal, '비우면 자동 추정', 'number'))}
+          ${formField('종족 · 유형', `<select class="ext-app-select" name="f_species">${ENTITY_SPECIES_OPTIONS.map(([val, lbl]) => `<option value="${escHtml(val)}"${speciesVal === val ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select>`)}
+          ${formField('노화 · 회춘', `<select class="ext-app-select" name="f_agingProfile">${AGING_PROFILE_OPTIONS.map(([val, lbl]) => `<option value="${escHtml(val)}"${agingVal === val ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select>`)}
+          ${formField('생식 상태', `<select class="ext-app-select" name="f_reproState">${REPRO_STATE_OPTIONS.map(([val, lbl]) => `<option value="${escHtml(val)}"${reproVal === val ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select>`)}
+        </div>
+        <div class="ec-sub-h" style="margin-top:10px">질환</div>
         <div class="ec-checks">${Object.entries(BODY_STATE_ILLNESS).map(([k, spec]) => `<label><input type="checkbox" name="f_ill_${k}"${ills.has(k) ? ' checked' : ''}> ${escHtml(spec.label)}</label>`).join('')}</div>
         ${irregCheck}
         <div class="ec-form-grid" style="margin-top:10px">${formField('부상', areaCtl('f_injuries', ensureArray(body?.injuries).map(i => i.text).join('\n'), '한 줄에 하나'))}${formField('증상', areaCtl('f_symptoms', ensureArray(body?.symptoms).join('\n'), '한 줄에 하나'))}</div>
@@ -17859,7 +17885,7 @@
         ${collapseAlertBox}
         ${bodyBehaviorBox}
         ${statusBox}
-        ${ui.editing === `body:${e.key}` ? bodyFormHtml(e, body, gender) : ''}
+        ${ui.editing === `body:${e.key}` ? bodyFormHtml(e, body, gender, bioInfo, ensureArray(cards?.bodyCards).find(c => entityKey(c?.name || '') === e.key) || null) : ''}
         ${inlineCardHtml(cards, e, 'bodyCards')}
         ${readRows(mine(r.state).filter(it => !/상태 이상: /.test(String(it.title || '')) || /새로 걸림/.test(String(it.title || ''))))}</div>`;
 
@@ -18765,10 +18791,57 @@
           const patch = { illnesses, injuries: linesOf(payload.f_injuries), symptoms: listOf(payload.f_symptoms), contraception: textOf(payload.f_contra || '') };
           if (payload.f_irregular !== undefined) patch.irregular = payload.f_irregular === true || payload.f_irregular === 'true';
           const [cards, loreEntries] = await Promise.all([loadCards(scopeId), loadLoreIndex(scopeId)]);
+          let nextCardsToSave = null;
+          let savedBioCard = null;
+          let savedTargetName = '';
           await mutateEdits(scopeId, (st, ed) => {
-            const targetName = effectiveState(st, ed).entities[key]?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
+            const eff = effectiveState(st, ed);
+            const ent = eff.entities[key] || null;
+            const targetName = ent?.name || (isPersonaKey(key, persona) ? persona?.name : '') || key;
+            savedTargetName = targetName;
             timelineOp(st, ed, { kind: 'body', key, name: targetName, patch }, st.meta.lastTurnIdx, loreEntries, cards, persona);
+
+            const hasBioInputs = payload.f_age !== undefined || payload.f_species !== undefined || payload.f_agingProfile !== undefined || payload.f_reproState !== undefined;
+            if (hasBioInputs) {
+              const list = ensureArray(cards?.bodyCards).slice();
+              const eKey = entityKey(targetName);
+              const idx = list.findIndex(c => entityKey(c?.name || '') === eKey);
+              const existing = idx >= 0 ? list[idx] : null;
+              const bKey = readerKeyOf(st.reader?.gauges?.body || {}, targetName);
+              const prevBioAge = st.reader?.gauges?.body?.[bKey]?.bio?.age ?? null;
+
+              const rawAge = textOf(payload.f_age ?? '');
+              const parsedAge = rawAge !== '' && Number.isFinite(Number(rawAge)) ? Math.max(0, Math.round(Number(rawAge))) : null;
+              const rawSpecies = textOf(payload.f_species ?? '');
+              const rawAging = textOf(payload.f_agingProfile ?? '');
+              const rawRepro = textOf(payload.f_reproState ?? '');
+
+              const ageChanged = rawAge === ''
+                ? existing?.age != null
+                : (parsedAge != null && (existing ? existing.age !== parsedAge : parsedAge !== prevBioAge));
+              const bioChanged = ageChanged
+                || (existing ? (rawSpecies !== String(existing.species || '') || rawAging !== String(existing.agingProfile || '') || rawRepro !== String(existing.reproState || '')) : Boolean(rawSpecies || rawAging || rawRepro));
+
+              if (bioChanged) {
+                const nextCard = existing ? { ...existing } : { name: targetName };
+                delete nextCard.auto;
+                if (rawAge === '') delete nextCard.age;
+                else if (parsedAge != null) nextCard.age = parsedAge;
+                if (rawSpecies) nextCard.species = rawSpecies; else delete nextCard.species;
+                if (rawAging) nextCard.agingProfile = rawAging; else delete nextCard.agingProfile;
+                if (rawRepro) nextCard.reproState = rawRepro; else delete nextCard.reproState;
+
+                if (idx >= 0) list[idx] = nextCard;
+                else if (list.length < 24) list.push(nextCard);
+                nextCardsToSave = { ...cards, bodyCards: list };
+                savedBioCard = nextCard;
+                syncCardToLiveState(st, ed, scopeId, 'bodyCards', nextCard, targetName, loreEntries, nextCardsToSave, persona);
+              }
+            }
           });
+          if (nextCardsToSave && savedBioCard) {
+            await saveCards(scopeId, { bodyCards: nextCardsToSave.bodyCards });
+          }
           ui.editing = '';
           return { ok: true, toast: '🩺 몸 상태를 저장했습니다.' };
         }

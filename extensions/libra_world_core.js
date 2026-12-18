@@ -1958,14 +1958,15 @@
   const PASSING_ASPECTS = new Set(['sky', 'light', 'temp', 'sound', 'smell']);
   const NON_SETTLING_ASPECTS = new Set([...PASSING_ASPECTS, 'access', 'crowd']);
   const TRANSIENT_TIMER_LIMIT_RE = /(?:\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|십|몇)\s*(?:초|분)\s*(?:의\s*)?(?:시간\s*)?제한|시간\s*제한(?:이\s*생|을\s*받|을\s*둠|으로)|\b\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?)\s+time\s+limit\b/gi;
-  const EPHEMERAL_DOOR_EVENT_RE = /(?:(?:화장실|방|출입|현관|칸막이)?\s*문[은이가을]\s*[^.;]{0,28}(?:열렸|열림|열려|닫혔|닫힘|닫혀|잠겼|잠김|잠겨|반쯤)|(?:나간|들어온|떠난)\s*뒤\s*(?:닫힘|닫혔|열림|열렸)|카운터\s*옆에서\s*대기\s*중|문\s*밖에서\s*(?:대기|기다)|(?:\bdoor\s+(?:closed|opened|shut|swung\s+shut)\s+after\b))/i;
+  const EPHEMERAL_DOOR_EVENT_RE = /(?:(?:화장실|방|출입|현관|칸막이|상담실)?\s*문[은이가을]\s*[^.;]{0,28}(?:열렸|열림|열려|열리고|닫혔|닫힘|닫혀|닫히고|잠겼|잠김|잠겨|잠기고|잠금쇠가\s*걸|반쯤)|잠금쇠가\s*걸(?:려|린|렸)|(?:나간|들어온|떠난)\s*뒤\s*(?:닫힘|닫혔|열림|열렸)|카운터\s*옆에서\s*대기\s*중|문\s*밖에서\s*(?:대기|기다)|(?:\bdoor\s+(?:closed|opened|shut|swung\s+shut|locked)\s+(?:after|from)\b))/i;
   const isTransientSceneCondition = (subject = '', text = '') => {
     const subj = textOf(subject);
     const val = textOf(text);
     if (!val || RULE_SUBJECT_RE.test(subj)) return false;
+    if (EPHEMERAL_DOOR_EVENT_RE.test(val)) return true;
     const stripped = val.replace(TRANSIENT_TIMER_LIMIT_RE, ' ');
     if (RULE_RE.test(stripped)) return false;
-    return stripped !== val || EPHEMERAL_DOOR_EVENT_RE.test(val);
+    return stripped !== val;
   };
   const CLOCK_QUIET_TURNS = 12;
   const CONDITIONS_PER_PLACE = 5;
@@ -3044,7 +3045,9 @@
       .sort((a, b) => (Number(a.firstSeen || a.turnIdx || 0) - Number(b.firstSeen || b.turnIdx || 0)) || String(a.key || '').localeCompare(String(b.key || '')));
     const lawLines = uniqueTexts([
       ...ensureArray(codex.laws).filter(l => !isTransientSceneCondition('', l)),
-      ...rules.map(r => (normalizeKey(r.subject) && !normalizeKey(r.text).includes(normalizeKey(r.subject)) ? `${r.subject}: ${r.text}` : r.text))
+      ...rules
+        .filter(r => !isTransientSceneCondition(r.subject, r.text))
+        .map(r => (normalizeKey(r.subject) && !normalizeKey(r.text).includes(normalizeKey(r.subject)) ? `${r.subject}: ${r.text}` : r.text))
     ], n + 1).map(l => `- Law: ${compactText(l, 160)}`);
     const institutionLines = ensureArray(codex.institutions).slice(0, 4).map(i => (i?.name ? `- Institution (${compactText(i.name, 40)}): ${compactText(i.summary, 140)}` : '')).filter(Boolean);
     const codexFactions = new Map(ensureArray(codex.factions).filter(f => f?.name).map(f => [normalizeKey(f.name), f]));

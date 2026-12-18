@@ -20005,6 +20005,71 @@ ${SDK_SOURCE}
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
+    await test('188. World Core transient door-lock Law guard & Core recall query bridges previous assistant turn tail', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const eng = L.DbMemoryEngine;
+        const scope = 'test-188-prev-turn-query';
+        const store = await eng.loadChatStore(scope, scope);
+        store.recordsById = new Map();
+        store.manifest.activeChain = [];
+
+        const addRec = (id, turnIdx, cleanU, cleanA, packet) => {
+            store.recordsById.set(id, { id, turnIdx, origin: 'live', cleanU, cleanA, packet });
+            store.manifest.activeChain.push(id);
+        };
+        addRec('t1', 1, '금고 비밀번호는?', '캐비닛 안 은색 상자에는 진동 도구와 미약 병이 보관되어 있었다.', {
+            source: 'llm', s: '캐비닛 은색 상자에 미약 병과 진동 도구가 보관되어 있음', loc: '상담실', time: '2025-03-03 15:00', cast: ['푸딩', '강소희'],
+            axes: { E: [], W: [{ key: '상담실 캐비닛', text: '은색 상자 안에 진동 도구와 미약 병이 보관되어 있음' }], N: ['캐비닛 안 은색 상자에 진동 도구와 미약 병이 보관되어 있었다.'], P: [] }, resolved: []
+        });
+        addRec('t2', 2, '점심 뭐 먹었어?', '급식실에서 미역국을 먹었다.', {
+            source: 'llm', s: '급식실 점심 식사', loc: '급식실', time: '2025-03-03 12:30', cast: ['푸딩'],
+            axes: { E: [], W: [{ key: '급식실', text: '오늘 점심 메뉴는 미역국' }], N: ['급식실에서 미역국을 먹었다.'], P: [] }, resolved: []
+        });
+        store.manifest.lastSceneHead = { id: 't2', turnIdx: 2, s: '상담실 대치', loc: '상담실', time: '2025-03-03 17:20', cast: ['푸딩', '강소희'] };
+        eng.reduceContinuityState(store, { force: true, scopeId: scope });
+
+        // User sends a terse input ("마셔.") right after an assistant turn mentioning the silver box / cabinet bottle.
+        // Recall query must include the previous assistant turn's tail so T1 (캐비닛 은색 상자 / 미약 병) is recalled!
+        const recall = await eng.buildRecallContext(store, [
+            { role: 'assistant', content: '푸딩은 캐비닛에서 꺼낸 은색 상자 속 작은 미약 병을 강소희 앞에 내밀었다.' },
+            { role: 'user', content: '마셔.' }
+        ], { excludeRecentTurns: 0 });
+        const dyn = String(recall.dynamicBlock || '');
+        assert.ok(dyn.includes('은색 상자') && dyn.includes('진동 도구'), `terse user input must still recall prior-turn topic via previous assistant tail:\n${dyn}`);
+
+        // World Core: transient door-lock event must NOT appear as a permanent Law in [World Core Codex]
+        host.install(WORLD);
+        await waitFor(() => linkedIds(host).includes('libra.world.core'), 6000, 'world core linked for 188');
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const wcScope = 'wc-188-door-law';
+        await wcApi.analyzeTurnNow({
+            scopeId: wcScope,
+            turn: {
+                id: 'wc188-1', turnIdx: 1,
+                cleanU: '문 잠가.',
+                cleanA: '강소희가 문을 닫고 잠금쇠를 걸었다.',
+                packet: {
+                    s: '문 잠금', loc: '구관 2층 Wee클래스 상담실', cast: ['강소희'],
+                    axes: { W: [{ key: '구관 2층 Wee클래스 상담실', text: '문이 닫히고 잠금쇠가 걸려 방 안에서 열 수 없는 상태' }] }
+                }
+            }
+        });
+        // Even if an older stored state had a rule with transient door-lock text, buildPromptBlocks must filter it out
+        const wcSt = await wcApi.getState(wcScope);
+        wcSt.rules = wcSt.rules || [];
+        wcSt.rules.push({
+            key: 'door-lock-rule', kind: 'rule', subject: '구관 2층 Wee클래스 상담실',
+            text: '문이 닫히고 잠금쇠가 걸려 방 안에서 열 수 없는 상태', firstSeen: 1, turnIdx: 1, hits: 3
+        });
+        const wcContrib = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: wcScope, turn: 2, userText: '계속', continuityState: { turnLag: 0 }
+        }));
+        const wcArchive = wcContrib.find(x => x.label === 'worldCoreArchive')?.text || '';
+        assert.ok(!wcArchive.includes('문이 닫히고 잠금쇠가 걸려'), `transient door-lock event must not be emitted as World Core Law:\n${wcArchive}`);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
     const failed = results.filter(r => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} passed`);
     process.exit(failed.length ? 1 : 0);

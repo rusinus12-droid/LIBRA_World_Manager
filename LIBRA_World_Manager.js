@@ -14853,7 +14853,23 @@
             };
             const candidates = active.filter(r => !r.muted && (r.favorite || isCutRecord(r) || (!recentIdSet.has(r.id) && !isAlreadyVisibleRecord(r))));
             const liveTailU = extractLatestRealUserText(null, visMessages);
-            const queryText = stripProviderTraces(options?.queryText || liveTailU || active[active.length - 1]?.cleanU || '');
+            // Include the terminal beat of the previous assistant turn in the recall search query
+            // so terse user inputs ("마셔.", "계속") still bridge smoothly from the previous turn's state.
+            // Keep focusText strictly bound to the user's own input for intent & explicit-recall checks.
+            const livePrevA = (() => {
+                const list = Array.isArray(visMessages) ? visMessages : [];
+                for (let i = list.length - 1; i >= 0; i -= 1) {
+                    const m = list[i];
+                    if (!m || m.role !== 'assistant' || isPromptMetaUserMessage(m)) continue;
+                    const txt = stripProviderTraces(stripResidualMediaStatusTags(extractMessageText(m))).replace(/\s+/g, ' ').trim();
+                    if (txt) return txt.length > 280 ? txt.slice(-280).trim() : txt;
+                }
+                return '';
+            })();
+            const rawBaseQuery = stripProviderTraces(options?.queryText || liveTailU || active[active.length - 1]?.cleanU || '');
+            const queryText = (!options?.queryText && livePrevA && !rawBaseQuery.includes(livePrevA.slice(0, 40)))
+                ? [rawBaseQuery, livePrevA].filter(Boolean).join('\n')
+                : rawBaseQuery;
             const focusText = stripProviderTraces(options?.focusText || liveTailU || '');
 
             const explicitIntent = ['state', 'narrative', 'verbatim', 'balanced'].includes(String(options?.queryIntent || '').trim())
@@ -15405,7 +15421,7 @@
             const DURABLE_W_RE = /(?:법칙|규칙|세계관|세력|조직|역사|금기|저주|계약|구조|지리|law|rule|faction|lore|history|taboo|curse|geography)/i;
             const seenSupersededFields = new Set();
             const explicitPastRecall = /(?:그때|그\s*때|예전|과거|기억|생각나|되짚|회상|그날|당시|remember|recall|back\s+then|that\s+time|used\s+to)/i
-                .test(`${focusText || ''} ${queryText || ''}`);
+                .test(`${focusText || ''} ${options?.queryText || ''}`);
             const AXIS_STALE_AGE = STALE_TURN_AGE;
             for (const ax of AXES) {
                 const axLimit = intentProfile.axisCap(ax);
