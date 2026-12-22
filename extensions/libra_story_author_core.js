@@ -2,7 +2,7 @@
 //@display-name LIBRA Story Author
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.7.0
+//@version 2.8.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_story_author_core.js
 //@allowed-ipc libra_world_manager
 
@@ -49,7 +49,9 @@
           LLM_TIMEOUT_MIN_MS: 30000,
           LLM_TIMEOUT_MAX_MS: 180000,
           MEMORY_READ_TIMEOUT_MS: 15000,
+          MEMORY_WRITE_TIMEOUT_MS: 60000,
           MEMORY_SEARCH_TIMEOUT_MS: 20000,
+          IPC_POST_TIMEOUT_MS: 35000,
           EMBED_TIMEOUT_MS: 60000,
           EMBED_MANY_TIMEOUT_MS: 120000,
           DOCK_REQUEST_TIMEOUT_MS: 4000,
@@ -1538,7 +1540,17 @@
                   getEpisodes: (o = {}) => request('memory.getEpisodes', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
                   search: (o = {}) => request('memory.search', [o], SDK_CONFIG.MEMORY_SEARCH_TIMEOUT_MS),
                   setTurnTag: (turnId, data, o = {}) => request('memory.setTurnTag', [turnId, data, o]),
-                  getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o])
+                  getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o]),
+                  getCorrections: (o = {}) => request('memory.getCorrections', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
+                  addCorrection: (correction, o = {}) => request('memory.addCorrection', [correction, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  revokeCorrection: (correctionId, o = {}) => request('memory.revokeCorrection', [correctionId, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  patchPacket: (targetId, patchOrText, o = {}) => request('memory.patchPacket', [targetId, patchOrText, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  setRecordFlag: (targetId, flag, value, o = {}) => request('memory.setRecordFlag', [targetId, flag, value, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  deleteRecord: (targetId, o = {}) => request('memory.deleteRecord', [targetId, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  reanalyzeTurn: (targetId, o = {}) => request('memory.reanalyzeTurn', [targetId, o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS),
+                  resummarizeEpisode: (episodeId, o = {}) => request('memory.resummarizeEpisode', [episodeId, o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS),
+                  lockContinuityField: (name, field, on = true, o = {}) => request('memory.lockContinuityField', [name, field, on, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  syncNow: (o = {}) => request('memory.syncNow', [o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS)
               }),
               llm: Object.freeze({
                   call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(SDK_CONFIG.LLM_TIMEOUT_MIN_MS, Number(o?.timeoutMs || 0) + 5000, SDK_CONFIG.LLM_TIMEOUT_MAX_MS))),
@@ -1554,7 +1566,7 @@
               }),
               storage: storageApi,
               ipc: Object.freeze({
-                  post: (targetId, channel, payload) => request('ipc.post', [targetId, channel, toTransferable(payload)]),
+                  post: (targetId, channel, payload, o = {}) => request('ipc.post', [targetId, channel, toTransferable(payload), toTransferable(o)], Math.max(SDK_CONFIG.IPC_POST_TIMEOUT_MS, Math.min(130000, (Number(o?.timeoutMs) || 0) + 5000))),
                   on: (channel, handler) => {
                       if (typeof handler !== 'function') return () => {};
                       const ch = String(channel || '');
@@ -1914,7 +1926,7 @@
 
   const PLUGIN_ID = 'libra.story.author';
   const PLUGIN_NAME = 'LIBRA Story Author';
-  const PLUGIN_VERSION = '2.7.0';
+  const PLUGIN_VERSION = '2.8.0';
   const STATE_KEY = 'state';
   const LEGACY_STATE_PREFIX = 'LIBRA_STORY_LEDGER_X_V1::';
   const LEDGER_LIMITS = Object.freeze({ conflicts: 32, consequences: 48, payoffs: 48, sceneDeltas: 24, themes: 16 });
@@ -1925,19 +1937,23 @@
     name: PLUGIN_NAME,
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
-    description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·페이오프를 기록하고 AI 연결로 다음 비트를 계획합니다.',
+    description: '서사 원장·스토리 작가·감독·자율 연재 계층. 방향성·가드레일(미지정 시 AI 자율 설계)과 단기·중기·장기 서사 로드맵으로 빈 입력만 반복해도 이야기를 스스로 이끌어 갑니다.',
     author: LibraLink.CONFIG.REPO.owner,
     homepage: LibraLink.CONFIG.REPO.url,
     order: { bucket: 'normal', priority: 30 },
-    capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot'],
+    capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:receive', 'ui:slot'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '현재 유저 페르소나 이름 자동 감지' }
     ],
-    allowedIpc: [],
+    allowedIpc: ['libra.ooc.assistant'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Story Author 사용', section: '일반' },
       { key: 'useAI', type: 'boolean', defaultValue: true, label: 'AI 연결로 계획·연출 갱신', description: '끄면 결정론적 휴리스틱만 사용합니다.', section: '일반' },
       { key: 'planInterval', type: 'number', defaultValue: 2, min: 1, max: 20, step: 1, label: '계획 갱신 간격 (턴)', section: '일반' },
+      { key: 'roadmapEnabled', type: 'boolean', defaultValue: true, label: '단·중·장기 서사 로드맵 사용', description: '단기·중기·장기 3단계 서사를 미리 준비하고 진행도에 따라 순차 전개합니다.', section: '자율 서사 (말아주는 모드)' },
+      { key: 'autonomousFallback', type: 'boolean', defaultValue: true, label: '방향성·가드레일 미지정 시 AI 자율 설계', description: '유저가 방향성이나 가드레일을 비워 두면 캐릭터 설정과 문맥으로 AI가 스스로 방향과 가드레일을 수립합니다.', section: '자율 서사 (말아주는 모드)' },
+      { key: 'defaultDirection', type: 'textarea', defaultValue: '', wide: true, placeholder: '비워 두면 AI가 알아서 정합니다', label: '기본 서사 방향성 (선택)', description: '채팅별 방향성이 비어 있을 때 기본으로 쓸 서사 방향성입니다.', section: '자율 서사 (말아주는 모드)' },
+      { key: 'defaultGuardrails', type: 'textarea', defaultValue: '', wide: true, placeholder: '비워 두면 AI가 알아서 세웁니다 (줄바꿈 또는 ; 구분)', label: '기본 가드레일 (선택)', description: '채팅별 가드레일이 비어 있을 때 기본으로 지킬 절대 규칙입니다.', section: '자율 서사 (말아주는 모드)' },
       { key: 'authorEnabled', type: 'boolean', defaultValue: true, label: '스토리 작가 (서사 계획)', section: '스토리 작가' },
       { key: 'authorMode', type: 'select', defaultValue: 'proactive', options: [{ value: 'supportive', label: '보조 (유저 리듬 존중)' }, { value: 'proactive', label: '주도 (기본)' }, { value: 'aggressive', label: '공격적 (정체 금지)' }], label: '작가 모드', section: '스토리 작가' },
       { key: 'autoAdvanceOnEmptyInput', type: 'boolean', defaultValue: true, label: '빈 입력이면 장면을 스스로 진행', section: '스토리 작가' },
@@ -1969,16 +1985,20 @@
     'CHARACTER FIDELITY & ANTI-ONE-PATTERN RULE: Strictly obey each Target NPC\'s canonical personality, temperament, power dynamic, behavioral range, and speech baseline from [Entity Core Character Profiles] and [Lorebook & Character Card Reference]. Treat every Target NPC as a living person — avoid repeating the exact same mechanical phrasing or background motifs — but NEVER force out-of-character boldness, arrogance, sharp sarcasm, or sudden dominance onto a timid, anxious, submissive, or cautious character just to create variety or drama. Whenever Reaction & Motif Variety Alert appears or recent turns repeat the same coping register, beat type, or background motifs, shift away from confrontation/forceful repetition (pivot recommendedBeatType/beatTypeToExecute to dialogue, reveal, decision, interruption, or transition) and choose a subtle, in-character angle shift strictly within that NPC\'s authentic behavioral range (e.g., an involuntary emotional crack, hesitation, quiet plea, misplaced compliance, physical tell, or shift of attention grounded in their coreMind/fear/mask/voice).',
     'NPC OWN-AGENDA & CORE-ANCHOR RULE: A Target NPC is never only a responder. At least one entry in nextBeats (and one in requiredOutcomes at the Director stage) must originate from a Target NPC\'s own canonical want, fear, or unfinished business (grounded in Entity Core / Lorebook) rather than from reacting to the user — a move they would make even if the user stayed silent. When varying a character, change HOW they express themselves within their canonical range, never WHO they are or WHY they act: state in beatReason which enduring motive (from Entity Core / Lorebook / story history) the beat comes from, and drop any variation that contradicts their established temperament or breaks a continuity lock. The same NPC angle shift must not be reused on consecutive turns.',
     'DIRECTOR STAGE BOUNDARY: In [STAGE: LIBRA Director], direct Target NPC dramatic intent, dialogue modulation, and emotional shifts — NEVER freeze an NPC into a static physical position ("서 있는 것으로 고정하고"), NEVER tell the model to repeat the same sensory motifs ("반복 모티프로 쓴다"), and NEVER emit anti-impersonation prohibitions (for either the user persona or Target NPCs) inside forbiddenMoves or guardrails.',
+    'USER STEERING & AUTONOMOUS SHOWRUNNER RULE: Check [USER STEERING & AUTONOMOUS NARRATIVE MANDATE]. (1) When User Direction is provided, treat it as supreme narrative compass and shape longTerm, midTerm, shortTerm, narrativeGoal, and nextBeats to realize it with earned dramatic build-up. When User Direction is unspecified, take full autonomous showrunner ownership: invent a compelling, canon-faithful direction in autoDirection grounded in Lorebook, Character Card, Entity Core, Opening/Latest scene, and story history, and drive the story confidently along it. (2) When User Guardrails are provided, treat EVERY user guardrail as an unbreakable hard law across all horizons and Director forbiddenMoves. When User Guardrails are unspecified, synthesize 2–4 smart autoGuardrails protecting character canon, earned pacing, and world consistency (never anti-impersonation boilerplate).',
+    '3-HORIZON NARRATIVE ROADMAP RULE (roadmap.longTerm / midTerm / shortTerm): Maintain a synchronized 3-horizon plan so the story progresses steadily even across 30+ consecutive empty user inputs. (a) longTerm (Grand Arc, ~15–40+ turns): title, arc (core overarching premise/trajectory), endgame (long-range climax vision — do not rush prematurely), milestones (3–4 ordered act milestones), and currentMilestoneIdx (0-based active index). Keep longTerm STABLE across replans unless empty, user steering changed, a major user input reshaped the plot, or all milestones completed (then open the next season/arc). (b) midTerm (Current Chapter, ~5–12 turns): title, objective (concrete dramatic shift for this chapter), steps (2–4 ordered checkpoints), currentStepIdx (0-based active step), and exitCondition (observable condition completing this chapter). Compare Recent Turns & Latest Response against [CURRENT 3-HORIZON NARRATIVE ROADMAP]: advance currentStepIdx when steps occur; when exitCondition is met OR the current chapter has run its course / risks stalling, set midTermAdvanced=true, write completedChapterSummary, and design the NEXT midTerm chapter toward longTerm.milestones. (c) shortTerm (Immediate Queue, next 1–4 turns): goal, beats (3–4 strictly SEQUENTIAL single-turn NPC/world beats starting from the end of Latest Response: beat 1 executes next turn, beat 2 after that, beat 3 next — NEVER repeat beats already realized in Latest Response or Recent Turns), and transitionBridge (natural time/location/event transition once the current interaction beat wraps up). Keep nextBeats aligned with shortTerm.beats.',
+    'EMPTY-INPUT AUTONOMOUS SERIALIZATION RULE: When Empty Input is yes or Consecutive Empty User Inputs >= 1, the user wants hands-free AI-driven serialization. NEVER stall, NEVER end waiting passively for user replies, and NEVER make NPCs nag, question, or fixate on why the user persona is silent ("왜 말이 없냐고 추궁하거나 대답을 기다리며 멈추지 말 것"). Propel the story forward along shortTerm.beats -> midTerm.objective -> longTerm.arc through NPC initiative, concrete decisions, reveals, external world events/arrivals, and smooth scene/time transitions via transitionBridge.',
     'Write every value in the language of the story data (user input, turn summaries, memory, and Story Author plan). The user message names that language; never default to English and never translate into English.',
     '',
     'STAGE DEFINITIONS (execute ONLY the stage requested in the final [STAGE: ...] block of the user message):',
     '1) [STAGE: LIBRA Story Author] — Narrative meaning and planning stage:',
     '- Use character state, wants, fears, relationship pressure and open threads to decide who should act, what tension matters and how the next narrative beat should move.',
+    '- Maintain and advance the 3-horizon roadmap (longTerm, midTerm, shortTerm) and fill autoDirection / autoGuardrails whenever user steering leaves them open.',
     '- When [LEDGER AUDIT LIST] is provided, inspect EVERY listed C#/P#/Q# item against Earlier Story Arcs, Episodes, Recent Turns, Characters, World State, and Latest Response. Close any item that is (a) already fulfilled or paid off, (b) premise-superseded or rendered moot by a higher-level event (e.g., asking for a phone call or video proof with someone already met in person), (c) cancelled/impossible, or (d) a duplicate of an already-closed item. Put premise-superseded demands into obsoleteDemands and NEVER repeat closed items in activeTensions, primaryTension, openQuestions, payoffCandidates, doNotResolveYet, or nextBeats.',
-    '- You do not execute the scene yourself; you prepare the story plan, open tensions, continuity locks and next beats that the Director will execute.',
-    '- If the user input is empty, do not wait passively. Continue the current scene and force one meaningful narrative beat using existing context.',
+    '- You do not execute the scene yourself; you prepare the 3-horizon roadmap, story plan, open tensions, continuity locks and sequential next beats that the Director will execute.',
+    '- If the user input is empty, do not wait passively. Continue from Latest Response (or Opening Scene) and advance the short-term beat queue toward the mid-term chapter objective.',
     '- In referenceMemo, briefly note (1–2 sentences) which Entity Core character traits/motives/voice and which Lorebook/character card facts you referenced and how they shaped nextBeats (or explicitly state if none were provided).',
-    '- Respond ONLY as JSON: {"currentArc":"","narrativeGoal":"","scenePhase":"setup|development|escalation|turning_point|aftermath|transition","activeTensions":[""],"primaryTension":"","openQuestions":[""],"payoffCandidates":[""],"recommendedBeatType":"dialogue|decision|reveal|confrontation|intimacy|interruption|consequence|transition","nextBeats":[""],"beatReason":"","referenceMemo":"","escalationDelta":0,"guardrails":[""],"doNotResolveYet":[""],"relationStateSignals":[""],"environmentPressures":[""],"focusCharacters":[""],"recentDecisions":[""],"userIntentAlignment":"","resolvedConflicts":[{"id":"C1","reason":""}],"paidPayoffs":[{"id":"P1","reason":""}],"settledConsequences":[{"id":"Q1","reason":""}],"obsoleteDemands":[""]}',
+    '- Respond ONLY as JSON: {"autoDirection":"","autoGuardrails":[""],"roadmap":{"longTerm":{"title":"","arc":"","endgame":"","milestones":[""],"currentMilestoneIdx":0},"midTerm":{"title":"","objective":"","steps":[""],"currentStepIdx":0,"exitCondition":"","midTermAdvanced":false,"completedChapterSummary":""},"shortTerm":{"goal":"","beats":[""],"transitionBridge":""}},"currentArc":"","narrativeGoal":"","scenePhase":"setup|development|escalation|turning_point|aftermath|transition","activeTensions":[""],"primaryTension":"","openQuestions":[""],"payoffCandidates":[""],"recommendedBeatType":"dialogue|decision|reveal|confrontation|intimacy|interruption|consequence|transition","nextBeats":[""],"beatReason":"","referenceMemo":"","escalationDelta":0,"guardrails":[""],"doNotResolveYet":[""],"relationStateSignals":[""],"environmentPressures":[""],"focusCharacters":[""],"recentDecisions":[""],"userIntentAlignment":"","resolvedConflicts":[{"id":"C1","reason":""}],"paidPayoffs":[{"id":"P1","reason":""}],"settledConsequences":[{"id":"Q1","reason":""}],"obsoleteDemands":[""]}',
     '',
     '2) [STAGE: LIBRA Director] — Execution and guardrail stage:',
     '- Receive the Story Author plan and compact continuity data, then convert them into firm scene-direction rules for the main model.',
@@ -2690,6 +2710,9 @@
     if (state.director) {
       state.director.continuityLocks = filterList(state.director.continuityLocks);
     }
+    if (state.roadmap?.shortTerm) {
+      state.roadmap.shortTerm.beats = filterList(state.roadmap.shortTerm.beats);
+    }
     return removed;
   };
   const getLedgerCurrentTurn = (ledger, turnOverride = 0) => Math.max(0, Math.floor(Number(turnOverride || ledger?.stats?.lastTurnIndex || 0)) || 0);
@@ -3013,6 +3036,159 @@
     };
   };
 
+  // ── User Steering (Direction & Guardrails) & 3-Horizon Narrative Roadmap ──
+  const ROADMAP_PACING_OPTIONS = Object.freeze(['slow', 'balanced', 'brisk']);
+  const parseGuardrailInput = (raw, limit = 8) => {
+    const pieces = Array.isArray(raw)
+      ? raw
+      : String(raw ?? '').split(/[\r\n;；]+/);
+    return uniqueTexts(
+      pieces
+        .map(x => compactText(String(x ?? '').replace(/^\s*(?:[-*•]+|\d+[.)])\s*/, ''), 180))
+        .filter(Boolean),
+      limit
+    );
+  };
+  const defaultSteeringState = () => ({
+    direction: '',
+    guardrails: [],
+    pacing: 'balanced',
+    updatedAt: 0
+  });
+  const normalizeSteeringState = (raw = {}) => {
+    const s = raw && typeof raw === 'object' ? raw : {};
+    return {
+      direction: compactText(s.direction || '', 420),
+      guardrails: parseGuardrailInput(s.guardrails, 8),
+      pacing: ROADMAP_PACING_OPTIONS.includes(s.pacing) ? s.pacing : 'balanced',
+      updatedAt: Number(s.updatedAt || 0)
+    };
+  };
+  const defaultRoadmapState = () => ({
+    autoDirection: '',
+    autoGuardrails: [],
+    longTerm: {
+      title: '',
+      arc: '',
+      endgame: '',
+      milestones: [],
+      currentMilestoneIdx: 0,
+      establishedTurn: 0
+    },
+    midTerm: {
+      title: '',
+      objective: '',
+      steps: [],
+      currentStepIdx: 0,
+      exitCondition: '',
+      startedTurn: 0,
+      completedChapters: []
+    },
+    shortTerm: {
+      goal: '',
+      beats: [],
+      transitionBridge: '',
+      plannedAtTurn: 0
+    },
+    emptyTurnStreak: 0,
+    steeringSig: '',
+    lastUpdated: 0,
+    source: ''
+  });
+  const normalizeCompletedChapters = (raw = [], limit = 12) => {
+    const out = [];
+    const seen = new Set();
+    for (const item of ensureArray(raw)) {
+      if (!item) continue;
+      const summary = compactText(typeof item === 'string' ? item : (item.summary || item.objective || item.title || ''), 180);
+      const title = compactText(typeof item === 'object' ? (item.title || '') : '', 90);
+      const key = normalizeKey(`${title} ${summary}`);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        title,
+        summary: summary || title,
+        startTurn: Math.max(0, Number(typeof item === 'object' ? item.startTurn : 0) || 0),
+        completedTurn: Math.max(0, Number(typeof item === 'object' ? item.completedTurn : 0) || 0)
+      });
+    }
+    return out.slice(-limit);
+  };
+  const normalizeRoadmapState = (raw = {}) => {
+    const base = defaultRoadmapState();
+    const s = raw && typeof raw === 'object' ? raw : {};
+    const lt = s.longTerm && typeof s.longTerm === 'object' ? s.longTerm : {};
+    const mt = s.midTerm && typeof s.midTerm === 'object' ? s.midTerm : {};
+    const st = s.shortTerm && typeof s.shortTerm === 'object' ? s.shortTerm : {};
+    const milestones = normalizeTextList(lt.milestones, 5);
+    const steps = normalizeTextList(mt.steps, 5);
+    return {
+      ...base,
+      autoDirection: compactText(s.autoDirection || '', 320),
+      autoGuardrails: parseGuardrailInput(s.autoGuardrails, 6),
+      longTerm: {
+        title: compactText(lt.title || '', 110),
+        arc: compactText(lt.arc || lt.summary || '', 260),
+        endgame: compactText(lt.endgame || lt.climax || '', 220),
+        milestones,
+        currentMilestoneIdx: milestones.length
+          ? Math.max(0, Math.min(milestones.length - 1, Math.floor(Number(lt.currentMilestoneIdx || 0)) || 0))
+          : 0,
+        establishedTurn: Math.max(0, Number(lt.establishedTurn || 0))
+      },
+      midTerm: {
+        title: compactText(mt.title || mt.chapterTitle || '', 110),
+        objective: compactText(mt.objective || mt.goal || '', 240),
+        steps,
+        currentStepIdx: steps.length
+          ? Math.max(0, Math.min(steps.length - 1, Math.floor(Number(mt.currentStepIdx || 0)) || 0))
+          : 0,
+        exitCondition: compactText(mt.exitCondition || '', 200),
+        startedTurn: Math.max(0, Number(mt.startedTurn || 0)),
+        completedChapters: normalizeCompletedChapters(mt.completedChapters, 12)
+      },
+      shortTerm: {
+        goal: compactText(st.goal || st.immediateGoal || '', 220),
+        beats: normalizeTextList(st.beats, 5),
+        transitionBridge: compactText(st.transitionBridge || st.sceneTransitionHint || '', 200),
+        plannedAtTurn: Math.max(0, Number(st.plannedAtTurn || 0))
+      },
+      emptyTurnStreak: Math.max(0, Math.floor(Number(s.emptyTurnStreak || 0)) || 0),
+      steeringSig: textOf(s.steeringSig || ''),
+      lastUpdated: Number(s.lastUpdated || 0),
+      source: textOf(s.source || '')
+    };
+  };
+  const resolveEffectiveSteering = (state = {}, cfg = {}) => {
+    const userDirection = textOf(state?.steering?.direction || '') || textOf(cfg?.defaultDirection || '');
+    const localGuards = ensureArray(state?.steering?.guardrails).filter(Boolean);
+    const userGuardrails = localGuards.length ? localGuards : parseGuardrailInput(cfg?.defaultGuardrails, 8);
+    const pacing = ROADMAP_PACING_OPTIONS.includes(state?.steering?.pacing) ? state.steering.pacing : 'balanced';
+    const hasUserDirection = Boolean(userDirection);
+    const hasUserGuardrails = userGuardrails.length > 0;
+    const autoAllowed = cfg?.autonomousFallback !== false;
+    const autoDirection = autoAllowed ? textOf(state?.roadmap?.autoDirection || '') : '';
+    const autoGuardrails = autoAllowed ? ensureArray(state?.roadmap?.autoGuardrails).filter(Boolean) : [];
+    const effectiveDirection = userDirection || autoDirection;
+    const effectiveGuardrails = hasUserGuardrails ? userGuardrails : autoGuardrails;
+    const sig = (hasUserDirection || hasUserGuardrails || pacing !== 'balanced')
+      ? simpleHash([userDirection, userGuardrails.join('|'), pacing].join('||'))
+      : '';
+    return {
+      userDirection,
+      userGuardrails,
+      pacing,
+      hasUserDirection,
+      hasUserGuardrails,
+      autoAllowed,
+      autoDirection,
+      autoGuardrails,
+      effectiveDirection,
+      effectiveGuardrails,
+      sig
+    };
+  };
+
   // ── Story language ──
   // Plans and directions are written in the story's own language (the turn data), never forced into English.
   const STORY_LANGS = Object.freeze({ ko: 'Korean (한국어)', ja: 'Japanese (日本語)', zh: 'Chinese (中文)', en: 'English' });
@@ -3026,7 +3202,8 @@
     if (hangul >= 4 && hangul * 3 >= latin * 0.5) return 'ko';
     if (kana >= 4) return 'ja';
     if (han >= 4 && han * 2 >= latin * 0.5) return 'zh';
-    return 'en';
+    if (latin >= 4) return 'en';
+    return 'ko';
   };
   const languageRule = (lang) => `Language: write every JSON value in ${STORY_LANGS[lang] || STORY_LANGS.en}, the language of the story data. Do not translate it into English. Keep the JSON keys and the enum codes (scenePhase, recommendedBeatType, executionMode) in English.`;
 
@@ -3064,7 +3241,20 @@
       pacing: p => `목표 속도: ${p}`,
       pacingWord: { measured: '느긋하게', steady: '안정적으로', brisk: '빠르게', relentless: '몰아치듯' },
       endEmpty: '수동적으로 기다리지 말고 의미 있는 비트 하나를 진행한 뒤 끝낸다.',
-      endDefault: '현재 사용자 턴에 분명히 응답하며 끝낸다.'
+      endDefault: '현재 사용자 턴에 분명히 응답하며 끝낸다.',
+      autoDirFocus: (n, arc) => `${n}의 고유한 동기와 현재 국면(${arc})을 축으로 사건과 관계의 밀도를 점진적으로 끌어올리며 이야기를 자율 전개한다.`,
+      autoDirDefault: arc => `현재 서사(${arc})의 잠재 갈등과 동기를 바탕으로 멈추지 않고 다음 국면으로 나아간다.`,
+      guardPacing: '근거 없는 급전개나 성급한 종결을 피하고 단기·중기·장기 단계에 맞춰 개연성 있게 전진한다.',
+      guardUser: g => `유저 가드레일 준수: ${g}`,
+      longTitle: arc => `${arc} — 대서사`,
+      longEndgame: '축적된 갈등과 숨은 진실이 맞물려 인물 관계와 세계 국면이 결정적 전환점에 도달한다.',
+      longMilestones: arc => [`1막 도입 · ${arc}의 전제와 핵심 동기 확립`, '2막 심화 · 관계의 균열·공조와 새로운 단서 부상', '3막 전환 · 핵심 갈등 정면 돌파와 중대 선택', '4막 결착 · 선택의 여파 정산과 다음 국면 진입'],
+      midTitle: n => `제${n}장 · 국면 전개`,
+      midExit: '현재 장면의 핵심 행동과 단서 교환이 성사되어 다음 국면이나 시간·장소로 넘어갈 조건이 갖춰짐',
+      midSteps: (goal, tension) => [goal, tension ? `긴장 심화: ${tension}` : '인물의 고유 동기에 따른 능동적 행동 전개', '가시적 변화 확정 후 다음 장면으로 자연스럽게 연결'],
+      shortBridge: '현재 장면의 핵심 비트가 마무리되면 지체하지 않고 시간 경과·장소 이동·새 사건 유입으로 다음 중기 단계의 장면을 연다.',
+      coldStartDir: dir => `[자율 연재 개시] 유저 입력이 비어 있으므로 유저가 정한 방향성("${dir}")을 나침반 삼아 오프닝 장면에서 곧바로 인물의 능동적 행동·대사·사건을 전개하고 첫 국면을 열 것(유저 대답 대기나 침묵 추궁 금지).`,
+      coldStartAuto: npc => `[자율 연재 개시] 유저 입력과 별도 방향 지시가 없으므로 ${npc ? `${npc}의 ` : ''}캐릭터 설정과 오프닝 장면의 잠재 갈등·동기를 바탕으로 AI가 스스로 매력적인 서사 방향을 잡고, 유저 응답을 기다리지 말고 구체적 사건과 행동을 주도적으로 시작할 것(침묵 추궁·정지 대기 금지).`
     },
     ja: {
       beatFocus: n => `${n}に場面を動かす具体的な行動を取らせる。`,
@@ -3098,7 +3288,20 @@
       pacing: p => `目標のテンポ: ${p}`,
       pacingWord: { measured: 'ゆったり', steady: '安定して', brisk: '速く', relentless: '畳みかけるように' },
       endEmpty: '受け身で待たず、意味のあるビートを一つ進めてから終える。',
-      endDefault: '今のユーザーのターンにはっきり応えて終える。'
+      endDefault: '今のユーザーのターンにはっきり応えて終える。',
+      autoDirFocus: (n, arc) => `${n}の動機と現在の局面（${arc}）を軸に、事件と関係の密度を段階的に高めながら物語を自律展開する。`,
+      autoDirDefault: arc => `現在の物語（${arc}）の葛藤と動機をもとに、停滞せず次の局面へ進める。`,
+      guardPacing: '根拠のない急展開や早すぎる完結を避け、短期・中期・長期の段階に沿って納得感ある展開を保つ。',
+      guardUser: g => `ユーザーガードレール遵守: ${g}`,
+      longTitle: arc => `${arc} — 長期構想`,
+      longEndgame: '積み重なった葛藤と核心の秘密が交差し、関係と世界の局面が決定的な転換点へ至る。',
+      longMilestones: arc => [`第1幕 導入 · ${arc}の前提と動機の確立`, '第2幕 深化 · 関係の揺らぎ・共闘と新たな手がかり', '第3幕 転換 · 核心の葛藤への正面突破と重大な選択', '第4幕 決着 · 選択の余波の清算と次の局面への移行'],
+      midTitle: n => `第${n}章 · 局面展開`,
+      midExit: '現在の場面の主要な行動と情報交換が成立し、次の局面や時間帯・場所へ移る準備が整う',
+      midSteps: (goal, tension) => [goal, tension ? `緊張の深化: ${tension}` : '人物自身の動機に基づく能動的な行動', '目に見える変化を確定させて次の場面へつなぐ'],
+      shortBridge: '今の場面のビートが一区切りついたら停滞せず、時間経過・場所移動・新たな出来事で次の中期段階を開く。',
+      coldStartDir: dir => `[自律連載開始] ユーザー入力が空のため、指定された方向性（「${dir}」）を指針にオープニング場面から直ちに人物の能動的な行動・台詞・出来事を展開すること（返答待ちや沈黙への追及は禁止）。`,
+      coldStartAuto: npc => `[自律連載開始] ユーザー入力と方向指定がないため、${npc ? `${npc}の` : ''}設定とオープニング場面の潜在的な葛藤・動機からAIが自ら魅力的な物語の方向を定め、返答を待たずに具体的な出来事と行動を主導して始めること（沈黙への追及・待機停止は禁止）。`
     },
     en: {
       beatFocus: n => `${n} should take a concrete action that changes the scene.`,
@@ -3132,13 +3335,27 @@
       pacing: p => `Target pacing: ${p}`,
       pacingWord: { measured: 'measured', steady: 'steady', brisk: 'brisk', relentless: 'relentless' },
       endEmpty: 'End after one meaningful beat rather than waiting passively.',
-      endDefault: 'End with a clear response to the current user turn.'
+      endDefault: 'End with a clear response to the current user turn.',
+      autoDirFocus: (n, arc) => `Autonomously unfold the narrative around ${n}'s core motives and the current situation (${arc}), steadily escalating relational and plot stakes.`,
+      autoDirDefault: arc => `Drive the ongoing story (${arc}) forward steadily through its latent conflicts and character motives without stalling.`,
+      guardPacing: 'Avoid unearned sudden twists or premature closure; progress believably across short-, mid-, and long-term stages.',
+      guardUser: g => `Obey user guardrail: ${g}`,
+      longTitle: arc => `${arc} — Grand Arc`,
+      longEndgame: 'Accumulated conflicts and hidden truths converge into a decisive turning point for relationships and the world.',
+      longMilestones: arc => [`Act 1 Setup · Establish premise and core motives of ${arc}`, 'Act 2 Escalation · Shift relationship dynamics and surface hidden clues', 'Act 3 Turning Point · Confront central conflict and force a major choice', 'Act 4 Resolution · Settle consequences and open the next horizon'],
+      midTitle: n => `Chapter ${n} · Developing Phase`,
+      midExit: 'Key scene action and clue exchange conclude, setting up the transition to the next phase, time, or location',
+      midSteps: (goal, tension) => [goal, tension ? `Escalate tension: ${tension}` : 'Proactive NPC move driven by canonical motive', 'Lock in visible change and bridge to the next scene'],
+      shortBridge: 'Once the current interaction beat lands, transition smoothly via time flow, movement, or a new event into the next mid-term step.',
+      coldStartDir: dir => `[Autonomous Serialization Start] User input is empty: follow the user's narrative direction ("${dir}") and immediately launch concrete NPC action, dialogue, and plot movement from the opening scene without waiting for user replies or questioning silence.`,
+      coldStartAuto: npc => `[Autonomous Serialization Start] Neither user input nor explicit direction was given: autonomously define a compelling narrative trajectory from ${npc ? `${npc}'s ` : ''}character canon and opening scene tensions, and proactively initiate concrete events and NPC actions without waiting passively or nagging about silence.`
     }
   });
   const heuristicTextOf = lang => HEURISTIC_TEXT[lang] || HEURISTIC_TEXT.en;
 
   const buildHeuristicPlan = (payload, prev, mode) => {
     const T = heuristicTextOf(payload.lang);
+    const eff = payload.effSteering || {};
     const nextBeats = [];
     if (payload.focusCharacters.length > 0) nextBeats.push(T.beatFocus(payload.focusCharacters[0]));
     if (payload.relationLines.length > 0) nextBeats.push(T.beatRelation);
@@ -3149,14 +3366,16 @@
     }
     nextBeats.push(mode === 'aggressive' ? T.beatAggressive : T.beatDefault);
     const tensions = dedupeContained([...payload.openThreads, ...payload.ledgerTensions], 4);
+    const arcLabel = eff.userDirection ? compactText(eff.userDirection, 140) : (prev.currentArc || payload.arcHint || T.arc);
+    const userGuards = ensureArray(eff.userGuardrails).slice(0, 4);
     return {
-      currentArc: prev.currentArc || payload.arcHint || T.arc,
+      currentArc: arcLabel,
       narrativeGoal: prev.narrativeGoal || (payload.isEmptyInput ? T.goalEmpty : T.goalDefault),
       activeTensions: tensions.length ? tensions : (prev.activeTensions.length ? prev.activeTensions : [T.tensionDefault]),
       primaryTension: tensions[0] || prev.primaryTension || '',
       scenePhase: prev.scenePhase || 'development',
       nextBeats,
-      guardrails: [T.guardWorld, T.guardCausal, ...payload.continuityLocks.slice(0, 2).map(T.guardLock)],
+      guardrails: uniqueTexts([...userGuards, T.guardWorld, T.guardCausal, T.guardPacing, ...payload.continuityLocks.slice(0, 2).map(T.guardLock)], 6),
       doNotResolveYet: prev.doNotResolveYet,
       payoffCandidates: uniqueTexts([...payload.openThreads.slice(0, 3), ...prev.payoffCandidates], 6),
       relationStateSignals: payload.relationLines.slice(0, 4),
@@ -3168,12 +3387,17 @@
   };
   const buildHeuristicDirective = (payload, plan, mode) => {
     const T = heuristicTextOf(payload.lang);
+    const eff = payload.effSteering || {};
     const focus = (plan.focusCharacters || payload.focusCharacters || []).slice(0, 4);
     const requiredOutcomes = [focus.length ? T.mustAct(focus.join(', ')) : T.mustChange];
     if (payload.worldLines.length) requiredOutcomes.push(T.worldPressure);
     ensureArray(plan.nextBeats).slice(0, 2).forEach(beat => requiredOutcomes.push(T.execPlan(beat)));
     if (payload.isEmptyInput) requiredOutcomes.push(T.emptyContinue);
-    const forbiddenMoves = [T.noStatic, T.noContradict];
+    const forbiddenMoves = uniqueTexts([
+      ...ensureArray(eff.userGuardrails).slice(0, 3).map(T.guardUser),
+      T.noStatic,
+      T.noContradict
+    ], 6);
     const presets = {
       light: { pacing: 'measured', pressure: 'light', exec: 'subtle' },
       balanced: { pacing: 'steady', pressure: 'standard', exec: 'balanced' },
@@ -3330,14 +3554,15 @@
     });
   };
 
-  const formatPlanForPromptInfo = (author, settings, userText = '', maxChars = 0, lagInfo = null) => {
+  const formatPlanForPromptInfo = (author, settings, userText = '', maxChars = 0, lagInfo = null, roadmapCtx = null) => {
     const header = ['[Story Author Plan]'];
     const mode = String(settings.authorMode || 'proactive');
     if (mode === 'aggressive') header.push('LIBRA must actively drive the scene forward and avoid passive continuation.');
     else if (mode === 'supportive') header.push('LIBRA should gently steer the scene while preserving user-led rhythm.');
     else header.push('LIBRA should proactively shape the next beat while keeping continuity intact.');
-    if (settings.autoAdvanceOnEmptyInput !== false && !textOf(userText)) {
-      header.push('The user input is empty: continue the current scene automatically and make at least one meaningful beat happen.');
+    const isEmptyUser = roadmapCtx?.isEmptyInput === true || !textOf(userText);
+    if (settings.autoAdvanceOnEmptyInput !== false && isEmptyUser) {
+      header.push('The user input is empty: continue the current scene automatically along the Short/Mid/Long-term Narrative Roadmap without waiting passively or questioning why the user is silent.');
     }
     const isLagged = Boolean(lagInfo && lagInfo.curTurn > 0 && lagInfo.planTurn > 0 && lagInfo.curTurn > lagInfo.planTurn);
     const locChanged = Boolean(lagInfo?.planLoc && lagInfo?.curLoc && normalizeKey(lagInfo.planLoc) !== normalizeKey(lagInfo.curLoc));
@@ -3351,7 +3576,19 @@
     const textLocStale = isLocationTextStale(planTexts, lagInfo?.curLoc || '');
     const timeTextStale = isTimeTextStale(planTexts, lagInfo?.curTime || '');
     const isSeverelyLagged = Boolean(locChanged || textLocStale || timeTextStale || (isLagged && (lagInfo.curTurn - lagInfo.planTurn) >= 2));
+    const eff = roadmapCtx?.effSteering || null;
+    const rm = (settings.roadmapEnabled !== false && roadmapCtx?.roadmap?.lastUpdated) ? roadmapCtx.roadmap : null;
     const body = [];
+    if (eff?.hasUserDirection) {
+      body.push(`Story Direction (User): ${eff.userDirection}`);
+    }
+    if (eff?.hasUserGuardrails) {
+      body.push(`User Guardrails (MUST OBEY): ${eff.userGuardrails.join('; ')}`);
+    }
+    if (isEmptyUser && !author.lastUpdated && !rm && settings.autoAdvanceOnEmptyInput !== false) {
+      const T = heuristicTextOf(roadmapCtx?.storyLang || 'ko');
+      body.push(`Autonomous Takeoff: ${eff?.hasUserDirection ? T.coldStartDir(eff.userDirection) : T.coldStartAuto(roadmapCtx?.characterName || '')}`);
+    }
     if (isSeverelyLagged) {
       const fromTurn = lagInfo?.planTurn || 0;
       const toTurn = lagInfo?.curTurn || fromTurn;
@@ -3379,11 +3616,38 @@
       if (!isLagged && author.relationStateSignals.length) body.push(`Relationship State Signals: ${author.relationStateSignals.join('; ')}`);
       if (!isLagged && author.environmentPressures.length) body.push(`Environment Pressures: ${author.environmentPressures.join('; ')}`);
     }
+    if (rm) {
+      const lt = rm.longTerm || {};
+      const mt = rm.midTerm || {};
+      const stRm = rm.shortTerm || {};
+      const rmTurn = Number(stRm.plannedAtTurn ?? lagInfo?.planTurn ?? 0);
+      const rmOffset = (lagInfo?.curTurn >= 0 && lagInfo.curTurn >= rmTurn) ? (lagInfo.curTurn - rmTurn) : 0;
+      const rmBeats = ensureArray(stRm.beats);
+      const isRmShortStale = Boolean(lagInfo?.curTurn > 0 && rmTurn > 0 && rmOffset >= Math.max(6, rmBeats.length + 3));
+      if (!eff?.hasUserDirection && eff?.effectiveDirection) {
+        body.push(`Story Direction (AI Autonomous): ${eff.effectiveDirection}`);
+      }
+      const curMs = lt.milestones?.[lt.currentMilestoneIdx] || '';
+      if (lt.title || lt.arc) {
+        body.push(`Long-Term Narrative: ${[lt.title, lt.arc, curMs ? `(Active Act: ${curMs})` : ''].filter(Boolean).join(' — ')}`);
+      }
+      const curStep = mt.steps?.[mt.currentStepIdx] || '';
+      if (mt.title || mt.objective) {
+        body.push(`Mid-Term Chapter: ${[mt.title, mt.objective, curStep ? `(Current Step: ${curStep})` : ''].filter(Boolean).join(' — ')}`);
+      }
+      const activeRmBeat = (!isRmShortStale && rmBeats.length)
+        ? (rmOffset < rmBeats.length ? rmBeats[rmOffset] : (stRm.transitionBridge || curStep || mt.objective || ''))
+        : '';
+      if (activeRmBeat && (isEmptyUser || !isSeverelyLagged)) {
+        body.push(`Short-Term Active Beat: ${activeRmBeat}`);
+        if (isEmptyUser && stRm.transitionBridge) body.push(`Scene Transition Bridge: ${stRm.transitionBridge}`);
+      }
+    }
     if (header.length + body.length < 3) return { text: '', clipped: false };
     const footer = 'Advance at least one meaningful NPC beat, reveal NPC character through action/dialogue, and stay faithful to memory, relationships, continuity, and world rules.';
     return fitLinesToBudget(header, body, footer, maxChars);
   };
-  const formatPlanForPrompt = (author, settings, userText = '', maxChars = 0) => formatPlanForPromptInfo(author, settings, userText, maxChars).text;
+  const formatPlanForPrompt = (author, settings, userText = '', maxChars = 0, lagInfo = null, roadmapCtx = null) => formatPlanForPromptInfo(author, settings, userText, maxChars, lagInfo, roadmapCtx).text;
 
   const formatDirectorForPromptInfo = (director, settings, maxChars = 0, lagInfo = null) => {
     if (!director.sceneMandate && !director.requiredOutcomes.length) return { text: '', clipped: false };
@@ -3474,12 +3738,14 @@
     return list.slice(-6);
   };
   const emptyState = (scopeId = 'global') => ({
-    version: 2,
+    version: 3,
     scopeId,
     updatedAt: 0,
     ledger: buildEmptyLedger(scopeId),
     author: defaultAuthorState(),
     director: defaultDirectorState(),
+    steering: defaultSteeringState(),
+    roadmap: defaultRoadmapState(),
     marks: {},
     auditResolutions: {},
     meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false, lang: '', personaName: '', doorLockActive: null, lastAuditAt: 0, lastAuditTurn: 0, lastAuditSummary: '', obsoleteDemands: [] }
@@ -3488,12 +3754,14 @@
     const s = raw && typeof raw === 'object' ? raw : {};
     const meta = s.meta && typeof s.meta === 'object' ? s.meta : {};
     return {
-      version: 2,
+      version: 3,
       scopeId,
       updatedAt: Number(s.updatedAt || 0),
       ledger: normalizeLedger(s.ledger, scopeId),
       author: normalizeAuthorState(s.author),
       director: normalizeDirectorState(s.director),
+      steering: normalizeSteeringState(s.steering),
+      roadmap: normalizeRoadmapState(s.roadmap),
       marks: normalizeMarks(s.marks),
       auditResolutions: normalizeAuditResolutions(s.auditResolutions),
       meta: {
@@ -3604,6 +3872,31 @@ details.sa-more[open] summary::before{content:"▾ "}
 .sa-switch input:checked{background:var(--ext-accent)}.sa-switch input:checked::after{left:19px}
 .sa-pre{white-space:pre-wrap;font-size:11.5px;line-height:1.5;margin:0;color:#c9cfdb;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
 .sa-danger{border-color:rgba(239,68,68,.5)!important;color:#fca5a5!important}
+.sa-chip.is-user{color:#fde68a;border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.08)}
+.sa-chip.is-live{color:#86efac;border-color:rgba(74,222,128,.45);background:rgba(74,222,128,.08)}
+.sa-steer-strip{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:11px;background:#10141d;border:1px solid #242b3b;margin-bottom:10px;font-size:12.5px;line-height:1.5}
+.sa-steer-line{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.sa-steer-line>b{flex:none;font-size:11.5px;color:#a9b1c2}
+.sa-steer-editor{margin:0 0 12px;padding:12px;border-radius:12px;background:#0e121a;border:1px solid rgba(167,139,250,.38)}
+.sa-steer-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.sa-steer-field{display:flex;flex-direction:column;gap:4px}
+.sa-steer-field.is-full{grid-column:1/-1}
+.sa-steer-field label{font-size:12px;font-weight:650;color:#cbd5e1}
+.sa-steer-field textarea.ext-app-input{min-height:66px;resize:vertical;line-height:1.5}
+.sa-steer-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:10px}
+.sa-horizons{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.sa-hz{padding:11px 12px;border-radius:12px;background:#10141d;border:1px solid #232a39;display:flex;flex-direction:column;gap:6px}
+.sa-hz-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;font-weight:750;color:#e2e8f0}
+.sa-hz-title{font-size:13.5px;font-weight:700;line-height:1.45;color:#f1f5f9}
+.sa-hz-desc{font-size:12.5px;line-height:1.55;color:#cbd5e1}
+.sa-hz-steps{list-style:none;margin:2px 0 0;padding:0;display:flex;flex-direction:column;gap:4px}
+.sa-hz-steps li{display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.5;color:#9aa2b3;padding:3px 6px;border-radius:7px}
+.sa-hz-steps li.is-done{opacity:.58;text-decoration:line-through}
+.sa-hz-steps li.is-cur{background:color-mix(in srgb,var(--ext-accent) 13%,#141925);color:#f3f4f6;border:1px solid color-mix(in srgb,var(--ext-accent) 42%,transparent);font-weight:600}
+.sa-hz-steps li>b{flex:none;font-size:11px;min-width:14px;text-align:center;color:var(--ext-accent)}
+.sa-hz-meta{margin-top:auto;padding-top:6px;border-top:1px dashed #222938;font-size:11.5px;color:#8a93a6;line-height:1.45}
+.sa-set-row.is-wide{grid-template-columns:1fr;gap:6px}
+@media (max-width:920px){.sa-horizons{grid-template-columns:1fr}.sa-steer-fields{grid-template-columns:1fr}}
 @media (max-width:820px){.sa-grid{grid-template-columns:1fr}.sa-now{grid-template-columns:1fr}.sa-phase{flex-wrap:wrap}.sa-set-row{grid-template-columns:1fr}}
 `;
   const SA_PHASES = Object.freeze([['setup', '도입'], ['development', '전개'], ['escalation', '고조'], ['turning_point', '전환점'], ['aftermath', '여파'], ['transition', '이행']]);
@@ -3782,6 +4075,9 @@ details.sa-more[open] summary::before{content:"▾ "}
       trimLedger(state.ledger, cfg);
       applyAuditResolutions(state.ledger, state.auditResolutions, state.marks);
       applyMarks(state.ledger, state.marks);
+      if (!state.roadmap || typeof state.roadmap !== 'object') state.roadmap = defaultRoadmapState();
+      if (!textOf(turn.userText)) state.roadmap.emptyTurnStreak = Math.max(0, Number(state.roadmap.emptyTurnStreak || 0)) + 1;
+      else state.roadmap.emptyTurnStreak = 0;
       state.meta.lastTurnIdx = Math.max(state.meta.lastTurnIdx, turn.turnIdx);
       rememberTurnId(state.meta, turn.turnIdx, turn.id);
       return items;
@@ -3799,6 +4095,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         state.ledger.themeMotifTrace = keepThemes;
         state.meta.turnIds = {};
         state.meta.lastTurnIdx = 0;
+        if (state.roadmap) state.roadmap.emptyTurnStreak = 0;
         const orderedTurns = ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
         if (opts?.isRevert) {
           const maxTurn = orderedTurns.reduce((mx, t) => Math.max(mx, Number(t.turnIdx || 0)), 0);
@@ -3810,6 +4107,23 @@ details.sa-more[open] summary::before{content:"▾ "}
           state.meta.obsoleteDemands = ensureArray(state.meta.obsoleteDemands).filter(d => Number(d?.turnIdx || 0) <= maxTurn);
           if (Number(state.author?.lastPlanTurn || 0) > maxTurn) state.author = defaultAuthorState();
           if (Number(state.director?.lastTurn || 0) > maxTurn) state.director = defaultDirectorState();
+          if (state.roadmap && typeof state.roadmap === 'object') {
+            if (state.roadmap.midTerm) {
+              state.roadmap.midTerm.completedChapters = ensureArray(state.roadmap.midTerm.completedChapters)
+                .filter(ch => Number(ch?.completedTurn || 0) <= maxTurn);
+              if (Number(state.roadmap.midTerm.startedTurn || 0) > maxTurn) {
+                state.roadmap.midTerm.startedTurn = maxTurn;
+                state.roadmap.midTerm.currentStepIdx = 0;
+              }
+            }
+            if (state.roadmap.shortTerm && Number(state.roadmap.shortTerm.plannedAtTurn || 0) > maxTurn) {
+              state.roadmap.shortTerm.plannedAtTurn = 0;
+              state.roadmap.shortTerm.beats = [];
+            }
+            if (maxTurn === 0 && Number(state.roadmap.longTerm?.establishedTurn || 0) > 0) {
+              state.roadmap = defaultRoadmapState();
+            }
+          }
         }
         orderedTurns.forEach(t => ingestTurn(state, t, cfg));
         const doorEval = evaluateDoorLockState(orderedTurns);
@@ -3852,35 +4166,59 @@ details.sa-more[open] summary::before{content:"▾ "}
     };
 
     const { getHostApi } = LibraLink.utils.host;
+    // [v4.x] 페르소나 카드에 선언된 추가 이름(본명/별명) 캐시.
+    //   페르소나 이름이 별명('푸딩')일 때 본명('이재헌')을 향한 지시문이 '페르소나 지시'로
+    //   인식되지 않아, Story Author가 유저 캐릭터의 행동·대사를 계획하는 사고가 난다.
+    let storyPersonaAliasCache = [];
+    const collectPersonaDeclaredNames = (parts = [], selfName = '') => {
+      const text = ensureArray(parts).map(textOf).filter(Boolean).join('\n');
+      if (!text) return [];
+      const out = [];
+      const self = normalizeKey(selfName);
+      const re = /(?:^|\n)[\s>*\-]*\*{0,2}(?:Name|Nickname|이름|별명)\*{0,2}\s*[:：]\s*\*{0,2}\s*([가-힣]{2,5})/g;
+      let m;
+      let guard = 0;
+      while ((m = re.exec(text)) !== null && guard++ < 40) {
+        const n = textOf(m[1]);
+        if (!n || out.includes(n) || (self && normalizeKey(n) === self)) continue;
+        out.push(n);
+      }
+      return out;
+    };
     const resolveStoryPersonaName = async (snapshot = null, ctx = null) => {
       const fromSnap = textOf(ctx?.personaName || snapshot?.personaName || snapshot?.manifest?.personaName || snapshot?.continuityState?.userPersona?.name || '');
-      if (fromSnap) return fromSnap;
+      storyPersonaAliasCache = [];
       const apiHost = getHostApi();
       try {
-        const db = typeof apiHost?.getDatabase === 'function' ? await apiHost.getDatabase(['username', 'personas', 'selectedPersona']) : null;
+        const db = typeof apiHost?.getDatabase === 'function' ? await apiHost.getDatabase(['username', 'personas', 'selectedPersona', 'userNote', 'personaPrompt']) : null;
         const ci = typeof apiHost?.getCurrentCharacterIndex === 'function' ? await apiHost.getCurrentCharacterIndex() : 0;
         const chi = typeof apiHost?.getCurrentChatIndex === 'function' ? await apiHost.getCurrentChatIndex() : 0;
         const chatObj = typeof apiHost?.getChatFromIndex === 'function' ? await apiHost.getChatFromIndex(ci, chi) : null;
         const personas = Array.isArray(db?.personas) ? db.personas : [];
         const bindKey = String(chatObj?.bindedPersona || '').trim();
-        if (bindKey && personas.length) {
-          const bound = personas.find(p => p && String(p.id || '') === bindKey);
-          if (bound?.name) return textOf(bound.name);
-        }
+        let activeP = bindKey && personas.length ? personas.find(p => p && String(p.id || '') === bindKey) : null;
         const selIdx = Number(db?.selectedPersona);
-        if (Number.isInteger(selIdx) && selIdx >= 0 && personas[selIdx]?.name) return textOf(personas[selIdx].name);
+        if (!activeP && Number.isInteger(selIdx) && selIdx >= 0) activeP = personas[selIdx] || null;
+        storyPersonaAliasCache = collectPersonaDeclaredNames([
+          activeP?.personaPrompt, activeP?.note, activeP?.description, activeP?.prompt,
+          db?.personaPrompt, db?.userNote
+        ], activeP?.name || fromSnap || '');
+        if (fromSnap) return fromSnap;
+        if (activeP?.name) return textOf(activeP.name);
         if (db?.username) return textOf(db.username);
       } catch (_) {}
-      return '';
+      return fromSnap || '';
     };
 
     const escapeRegexChars = (s = '') => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const filterNpcFocusChars = (list = [], personaName = '') => {
       const pk = normalizeKey(personaName);
+      const aliasKeys = storyPersonaAliasCache.map(normalizeKey).filter(Boolean);
       return uniqueTexts(ensureArray(list).filter((name) => {
         const nk = normalizeKey(name);
         if (!nk) return false;
         if (pk && nk === pk) return false;
+        if (aliasKeys.includes(nk)) return false;
         if (nk === 'user' || nk === '유저' || nk === '사용자' || nk === '주인공') return false;
         return true;
       }), 8);
@@ -3888,9 +4226,10 @@ details.sa-more[open] summary::before{content:"▾ "}
     const isPersonaScriptedLine = (line = '', personaName = '') => {
       const raw = textOf(line);
       if (!raw) return false;
-      const names = [textOf(personaName), '{{user}}', '유저', '사용자'].filter((n, i, a) => n && a.indexOf(n) === i);
+      const personaNames = [textOf(personaName)].concat(storyPersonaAliasCache).filter(Boolean);
+      const names = personaNames.concat(['{{user}}', '유저', '사용자']).filter((n, i, a) => n && a.indexOf(n) === i);
       const hasExplicitUserProtectRef = /(?:유저|사용자|페르소나|\{\{user\}\}|\buser\b|\bpersona\b)/i.test(raw)
-        || (textOf(personaName) && raw.includes(textOf(personaName)));
+        || personaNames.some((n) => raw.includes(n));
       // Strip explicit persona non-impersonation prohibitions so Story Author never conflicts with full-impersonation presets.
       if (hasExplicitUserProtectRef && /(?:침범하지|사칭\s*(?:금지|하지)|(?:대신|미리)\s*(?:정하지|말하지|행동하지|결정하지|서술하지|판단하지|묘사하지|쓰지|작성하지|단정하지)|(?:유저|사용자|페르소나|\{\{user\}\})(?:의)?\s*(?:선택|행동|대사|발화|결정|감정|내면|속마음|반응|동의|주도권|영역|비트).{0,24}(?:금지|침범|존중|보존|유지|열어|맡기|서술하지\s*않|결정하지\s*않|만들지\s*않|쓰지\s*않)|(?:選択|行動|台詞|発言|決定|感情|反応|同意|主導権|領域).{0,20}(?:踏み込まな|侵害しな|代わりに|禁止|尊重|委ね|書かな|決めな)|(?:preserve|respect)\s+(?:the\s+)?(?:user|persona)|(?:do\s+not|don't|never)\s+(?:script|decide|dictate|pre-write|write|impersonate|control)\s+(?:the\s+)?(?:user|persona)|non-impersonation)/i.test(raw)) {
         return true;
@@ -3999,6 +4338,179 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (isPersonaScriptedLine(d.endingRequirement, personaName) || isNpcDeferredToUserLine(d.endingRequirement, npcPool, personaName)) d.endingRequirement = T.endDefault;
       if (!textOf(d.sceneMandate) || isPersonaScriptedLine(d.sceneMandate, personaName) || isNpcDeferredToUserLine(d.sceneMandate, npcPool, personaName)) d.sceneMandate = T.mandate[d.executionMode] || T.mandate.balanced;
       return d;
+    };
+    const sanitizeRoadmapForNpcOnly = (roadmap = {}, personaName = '', lang = 'ko', fallbackFocusChars = []) => {
+      const rm = normalizeRoadmapState(roadmap);
+      const npcPool = filterNpcFocusChars(fallbackFocusChars, personaName);
+      const keepLine = x => !isPersonaScriptedLine(x, personaName) && !isNpcDeferredToUserLine(x, npcPool, personaName);
+      if (isPersonaScriptedLine(rm.autoDirection, personaName)) rm.autoDirection = '';
+      rm.autoGuardrails = ensureArray(rm.autoGuardrails).filter(x => keepLine(x) && !isNpcAgencyForbiddenLine(x, npcPool, personaName));
+      rm.shortTerm.beats = ensureArray(rm.shortTerm.beats).filter(keepLine);
+      if (isPersonaScriptedLine(rm.shortTerm.goal, personaName)) rm.shortTerm.goal = '';
+      if (!keepLine(rm.shortTerm.transitionBridge)) rm.shortTerm.transitionBridge = '';
+      rm.midTerm.steps = ensureArray(rm.midTerm.steps).filter(keepLine);
+      if (rm.midTerm.steps.length) {
+        rm.midTerm.currentStepIdx = Math.max(0, Math.min(rm.midTerm.steps.length - 1, rm.midTerm.currentStepIdx));
+      } else {
+        rm.midTerm.currentStepIdx = 0;
+      }
+      return rm;
+    };
+    const buildOrReconcileRoadmap = (rawPlan, prevRoadmap, payload, effSteering, cfg, planSource = 'ai', personaName = '') => {
+      const T = heuristicTextOf(payload.lang);
+      const prev = sanitizeRoadmapForNpcOnly(prevRoadmap || defaultRoadmapState(), personaName, payload.lang, payload.focusCharacters);
+      if (rawPlan?.keep && prev.lastUpdated && prev.steeringSig === effSteering.sig) {
+        return normalizeRoadmapState({
+          ...prev,
+          emptyTurnStreak: Number(payload.emptyTurnStreak || prev.emptyTurnStreak || 0)
+        });
+      }
+      const rawRm = (rawPlan?.roadmap && typeof rawPlan.roadmap === 'object') ? rawPlan.roadmap : {};
+      const rawLt = (rawRm.longTerm && typeof rawRm.longTerm === 'object') ? rawRm.longTerm : ((rawPlan?.longTerm && typeof rawPlan.longTerm === 'object') ? rawPlan.longTerm : {});
+      const rawMt = (rawRm.midTerm && typeof rawRm.midTerm === 'object') ? rawRm.midTerm : ((rawPlan?.midTerm && typeof rawPlan.midTerm === 'object') ? rawPlan.midTerm : {});
+      const rawSt = (rawRm.shortTerm && typeof rawRm.shortTerm === 'object') ? rawRm.shortTerm : ((rawPlan?.shortTerm && typeof rawPlan.shortTerm === 'object') ? rawPlan.shortTerm : {});
+
+      const steeringChanged = Boolean(prev.lastUpdated && prev.steeringSig !== effSteering.sig);
+      const arcSeed = compactText(effSteering.userDirection || rawPlan?.currentArc || prev.longTerm.title || payload.arcHint || T.arc, 120);
+      const npcLead = payload.focusCharacters?.[0] || payload.characterName || '';
+
+      let autoDirection = compactText(rawPlan?.autoDirection || rawRm?.autoDirection || '', 320);
+      if (isPersonaScriptedLine(autoDirection, personaName)) autoDirection = '';
+      if (!autoDirection) {
+        autoDirection = effSteering.userDirection
+          || (!steeringChanged && prev.autoDirection ? prev.autoDirection : '')
+          || (npcLead ? T.autoDirFocus(npcLead, arcSeed) : T.autoDirDefault(arcSeed));
+      }
+
+      const rawAutoGuards = parseGuardrailInput(rawPlan?.autoGuardrails || rawRm?.autoGuardrails, 6)
+        .filter(x => !isPersonaScriptedLine(x, personaName) && !isNpcDeferredToUserLine(x, payload.focusCharacters, personaName) && !isNpcAgencyForbiddenLine(x, payload.focusCharacters, personaName));
+      const planGuards = parseGuardrailInput(rawPlan?.guardrails, 6)
+        .filter(x => !isPersonaScriptedLine(x, personaName) && !isNpcDeferredToUserLine(x, payload.focusCharacters, personaName) && !isNpcAgencyForbiddenLine(x, payload.focusCharacters, personaName));
+      const autoGuardrails = uniqueTexts([
+        ...rawAutoGuards,
+        ...planGuards,
+        ...(!steeringChanged ? prev.autoGuardrails : []),
+        T.guardWorld,
+        T.guardCausal,
+        T.guardPacing
+      ], 4);
+
+      const hasAiLt = Boolean(textOf(rawLt.arc || rawLt.summary || rawLt.title));
+      let longTerm;
+      if (hasAiLt) {
+        const milestones = normalizeTextList(rawLt.milestones, 5);
+        const effMilestones = milestones.length ? milestones : (prev.longTerm.milestones.length && !steeringChanged ? prev.longTerm.milestones : T.longMilestones(arcSeed));
+        const rawIdx = Number(rawLt.currentMilestoneIdx);
+        const curMsIdx = Number.isFinite(rawIdx)
+          ? Math.max(0, Math.min(effMilestones.length - 1, Math.floor(rawIdx)))
+          : (!steeringChanged ? Math.min(effMilestones.length - 1, prev.longTerm.currentMilestoneIdx) : 0);
+        longTerm = {
+          title: compactText(rawLt.title || (!steeringChanged && prev.longTerm.title) || T.longTitle(arcSeed), 110),
+          arc: compactText(rawLt.arc || rawLt.summary || autoDirection, 260),
+          endgame: compactText(rawLt.endgame || rawLt.climax || (!steeringChanged && prev.longTerm.endgame) || T.longEndgame, 220),
+          milestones: effMilestones,
+          currentMilestoneIdx: curMsIdx,
+          establishedTurn: (!prev.longTerm.arc || steeringChanged) ? Number(payload.turnIdx || 0) : Number(prev.longTerm.establishedTurn || 0)
+        };
+      } else if (!steeringChanged && prev.longTerm.arc) {
+        longTerm = { ...prev.longTerm };
+      } else {
+        const milestones = T.longMilestones(arcSeed);
+        longTerm = {
+          title: T.longTitle(arcSeed),
+          arc: compactText(autoDirection, 260),
+          endgame: T.longEndgame,
+          milestones,
+          currentMilestoneIdx: 0,
+          establishedTurn: Number(payload.turnIdx || 0)
+        };
+      }
+
+      const chapterWindow = effSteering.pacing === 'brisk' ? 5 : (effSteering.pacing === 'slow' ? 12 : 8);
+      const midAge = (Number(payload.turnIdx || 0) > 0 && Number(prev.midTerm.startedTurn || 0) > 0)
+        ? Math.max(0, Number(payload.turnIdx || 0) - Number(prev.midTerm.startedTurn || 0))
+        : 0;
+      const aiRequestedAdvance = rawMt.midTermAdvanced === true || rawPlan?.midTermAdvanced === true;
+      const heuristicShouldAdvance = !textOf(rawMt.objective) && Boolean(prev.midTerm.objective) && !steeringChanged && midAge >= chapterWindow;
+      const midAdvanced = Boolean(prev.midTerm.objective && !steeringChanged && (aiRequestedAdvance || heuristicShouldAdvance));
+      const completedChapters = [...prev.midTerm.completedChapters];
+      if (midAdvanced) {
+        const doneSummary = compactText(rawMt.completedChapterSummary || rawPlan?.completedChapterSummary || prev.midTerm.objective || prev.midTerm.title, 180);
+        if (doneSummary) {
+          completedChapters.push({
+            title: prev.midTerm.title || T.midTitle(completedChapters.length + 1),
+            summary: doneSummary,
+            startTurn: Number(prev.midTerm.startedTurn || 0),
+            completedTurn: Number(payload.turnIdx || 0)
+          });
+        }
+        if (!hasAiLt && longTerm.milestones.length > 1 && completedChapters.length > longTerm.currentMilestoneIdx) {
+          longTerm.currentMilestoneIdx = Math.min(longTerm.milestones.length - 1, completedChapters.length);
+        }
+      }
+      const chapterNum = completedChapters.length + 1;
+      const fallbackObjective = compactText(rawPlan?.narrativeGoal || longTerm.milestones[longTerm.currentMilestoneIdx] || T.goalDefault, 240);
+      const rawSteps = normalizeTextList(rawMt.steps, 5)
+        .filter(x => !isPersonaScriptedLine(x, personaName) && !isNpcDeferredToUserLine(x, payload.focusCharacters, personaName));
+      const effSteps = rawSteps.length
+        ? rawSteps
+        : ((!steeringChanged && !midAdvanced && prev.midTerm.steps.length)
+          ? prev.midTerm.steps
+          : T.midSteps(fallbackObjective, rawPlan?.primaryTension || ''));
+      let curStepIdx = 0;
+      if (midAdvanced || steeringChanged || !prev.midTerm.objective) {
+        curStepIdx = Number.isFinite(Number(rawMt.currentStepIdx)) && !midAdvanced
+          ? Math.max(0, Math.min(effSteps.length - 1, Math.floor(Number(rawMt.currentStepIdx))))
+          : 0;
+      } else if (Number.isFinite(Number(rawMt.currentStepIdx))) {
+        curStepIdx = Math.max(0, Math.min(effSteps.length - 1, Math.floor(Number(rawMt.currentStepIdx))));
+      } else if (effSteps.length > 1 && midAge > 0) {
+        const stepSpan = Math.max(2, Math.ceil(chapterWindow / effSteps.length));
+        curStepIdx = Math.min(effSteps.length - 1, Math.max(prev.midTerm.currentStepIdx, Math.floor(midAge / stepSpan)));
+      }
+      const midTerm = {
+        title: compactText(rawMt.title || rawMt.chapterTitle || ((!steeringChanged && !midAdvanced && prev.midTerm.title) ? prev.midTerm.title : T.midTitle(chapterNum)), 110),
+        objective: compactText(rawMt.objective || rawMt.goal || ((!steeringChanged && !midAdvanced && prev.midTerm.objective) ? prev.midTerm.objective : fallbackObjective), 240),
+        steps: effSteps,
+        currentStepIdx: curStepIdx,
+        exitCondition: compactText(rawMt.exitCondition || ((!steeringChanged && !midAdvanced && prev.midTerm.exitCondition) ? prev.midTerm.exitCondition : T.midExit), 200),
+        startedTurn: (!prev.midTerm.objective || steeringChanged || midAdvanced) ? Number(payload.turnIdx || 0) : Number(prev.midTerm.startedTurn || payload.turnIdx || 0),
+        completedChapters: normalizeCompletedChapters(completedChapters, 12)
+      };
+
+      const cleanPlanBeats = ensureArray(rawPlan?.nextBeats)
+        .filter(b => !isPersonaScriptedLine(b, personaName) && !isNpcDeferredToUserLine(b, payload.focusCharacters, personaName));
+      const cleanRmBeats = ensureArray(rawSt.beats)
+        .filter(b => !isPersonaScriptedLine(b, personaName) && !isNpcDeferredToUserLine(b, payload.focusCharacters, personaName));
+      const fallbackBeats = [];
+      if (npcLead) fallbackBeats.push(T.beatFocus(npcLead));
+      if (payload.isEmptyInput) fallbackBeats.push(T.beatEmpty2);
+      fallbackBeats.push(T.beatDefault);
+      const primaryBeats = uniqueTexts([...cleanRmBeats, ...cleanPlanBeats], 4);
+      const shortBeats = primaryBeats.length ? primaryBeats : uniqueTexts(fallbackBeats, 4);
+      let shortGoal = compactText(rawSt.goal || rawSt.immediateGoal || rawPlan?.narrativeGoal || midTerm.steps[midTerm.currentStepIdx] || midTerm.objective, 220);
+      if (isPersonaScriptedLine(shortGoal, personaName)) shortGoal = compactText(midTerm.objective || T.goalDefault, 220);
+      let transitionBridge = compactText(rawSt.transitionBridge || rawSt.sceneTransitionHint || '', 200);
+      if (!transitionBridge || isPersonaScriptedLine(transitionBridge, personaName) || isNpcDeferredToUserLine(transitionBridge, payload.focusCharacters, personaName)) {
+        transitionBridge = T.shortBridge;
+      }
+
+      return normalizeRoadmapState({
+        autoDirection,
+        autoGuardrails,
+        longTerm,
+        midTerm,
+        shortTerm: {
+          goal: shortGoal,
+          beats: shortBeats,
+          transitionBridge,
+          plannedAtTurn: Number(payload.turnIdx || 0)
+        },
+        emptyTurnStreak: Number(payload.emptyTurnStreak || prev.emptyTurnStreak || 0),
+        steeringSig: effSteering.sig,
+        lastUpdated: now(),
+        source: planSource
+      });
     };
     const prunePollutedLedgerConflicts = (ledger, personaName = '') => {
       const pname = textOf(personaName);
@@ -4275,9 +4787,16 @@ details.sa-more[open] summary::before{content:"▾ "}
     };
 
     const LIBRA_INTERNAL_LORE_RE = /^(?:lmai_|\[?LIBRA\b|libra_hand_summary|libra_memory)/i;
-    const loadLorebookContext = async (focusChars = [], recentText = '', personaName = '') => {
+    const cleanOpeningGreetingText = (raw = '') => textOf(
+      String(raw || '')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<[^>]{1,120}>/g, ' ')
+    );
+    const loadLorebookAndOpeningContext = async (focusChars = [], recentText = '', personaName = '') => {
       const apiHost = getHostApi();
-      if (!apiHost) return [];
+      if (!apiHost) return { entries: [], characterName: '', openingScene: '' };
       let ch = null;
       let chatObj = null;
       try {
@@ -4290,10 +4809,14 @@ details.sa-more[open] summary::before{content:"▾ "}
           chatObj = await apiHost.getChatFromIndex(ci, chi).catch(() => null);
         }
       } catch (_) {}
-      if (!ch && !chatObj) return [];
+      if (!ch && !chatObj) return { entries: [], characterName: '', openingScene: '' };
+
+      const charName = textOf(ch?.name || '');
+      const firstChatMsg = Array.isArray(chatObj?.message) ? chatObj.message.find(m => m && (m.role === 'char' || m.role === 'assistant')) : null;
+      const openingRaw = firstChatMsg?.data ?? firstChatMsg?.content ?? ch?.firstMessage ?? ch?.firstMes ?? '';
+      const openingScene = compactText(cleanOpeningGreetingText(openingRaw), 2200);
 
       const rawEntries = [];
-      const charName = textOf(ch?.name || '');
       if (ch?.personality) rawEntries.push({ label: `${charName || 'Character'} 성격`, key: charName, secondkey: '', content: textOf(ch.personality), source: 'character', alwaysActive: false });
       if (ch?.description) rawEntries.push({ label: `${charName || 'Character'} 설정`, key: charName, secondkey: '', content: textOf(ch.description), source: 'character', alwaysActive: false });
       if (ch?.scenario) rawEntries.push({ label: '시나리오', key: charName, secondkey: '', content: textOf(ch.scenario), source: 'character', alwaysActive: false });
@@ -4313,11 +4836,12 @@ details.sa-more[open] summary::before{content:"▾ "}
       pushLoreList(ch?.globalLore, 'global');
       pushLoreList(ch?.lorebook, 'global');
       pushLoreList(chatObj?.localLore, 'local');
-      if (!rawEntries.length) return [];
+      if (!rawEntries.length) return { entries: [], characterName: charName, openingScene };
 
-      const focusTokens = expandNameTokens(focusChars).map(t => t.toLowerCase());
+      const seedFocus = ensureArray(focusChars).length ? focusChars : (charName ? [charName] : []);
+      const focusTokens = expandNameTokens(seedFocus).map(t => t.toLowerCase());
       const personaKey = normalizeKey(personaName || '');
-      const recentLow = String(recentText || '').toLowerCase();
+      const recentLow = String(recentText || openingScene || '').toLowerCase();
 
       const scored = [];
       const seenSig = new Set();
@@ -4357,8 +4881,10 @@ details.sa-more[open] summary::before{content:"▾ "}
         lines.push(item.line);
         used += item.line.length + 3;
       }
-      return lines;
+      return { entries: lines, characterName: charName, openingScene };
     };
+    const loadLorebookContext = async (focusChars = [], recentText = '', personaName = '') =>
+      (await loadLorebookAndOpeningContext(focusChars, recentText, personaName)).entries;
 
     const VOLATILE_CHAR_ATTR_RE = /^(?:status|location|emotion|mood|pose|action|state|상태|위치|감정|기분|자세|행동)$/i;
     const buildPlannerPayload = (state, snapshot, personaName = '', extraContext = {}) => {
@@ -4456,8 +4982,23 @@ details.sa-more[open] summary::before{content:"▾ "}
         ...rawGroups,
         unresolvedTensions: rawGroups.unresolvedTensions.filter(c => !isPersonaScriptedLine(c?.label || '', cleanPersona))
       } : rawGroups;
-      const lang = detectStoryLang([latest?.userText, latest?.assistantText, ...turns.slice(-4).map(t => t.packet.s || t.summary || t.assistantText), ...ensureArray(snapshot?.episodes).slice(-2).map(ep => ep?.packet?.s || ep?.summary)]);
-      const focusChars = filterNpcFocusChars(latest?.packet.cast || [], personaName);
+      const effSteering = extraContext?.effSteering || resolveEffectiveSteering(state, cfg);
+      const openingScene = textOf(extraContext?.openingScene || '');
+      const characterName = textOf(extraContext?.characterName || '');
+      const lang = detectStoryLang([
+        latest?.userText,
+        latest?.assistantText,
+        ...turns.slice(-4).map(t => t.packet.s || t.summary || t.assistantText),
+        ...ensureArray(snapshot?.episodes).slice(-2).map(ep => ep?.packet?.s || ep?.summary),
+        effSteering.userDirection,
+        ...ensureArray(effSteering.userGuardrails),
+        openingScene,
+        ...ensureArray(extraContext?.loreEntries).slice(0, 2)
+      ]);
+      const rawFocus = ensureArray(latest?.packet?.cast).length
+        ? latest.packet.cast
+        : (characterName ? [characterName] : ensureArray(cs.characters).slice(0, 3).map(c => c?.name));
+      const focusChars = filterNpcFocusChars(rawFocus, personaName);
       const varietyAlert = detectStoryReactionStagnation(
         turns,
         focusChars,
@@ -4469,14 +5010,24 @@ details.sa-more[open] summary::before{content:"▾ "}
       const earlierEps = allEps.slice(0, Math.max(0, allEps.length - recentEps.length));
       const earlierArcs = earlierEps.slice(-16).map(ep => `EP${ep?.seq ?? '?'}: ${compactText(ep?.packet?.s || ep?.summary || '', 110)}`);
       const episodes = recentEps.map(ep => `EP${ep?.seq ?? '?'}: ${compactText(ep?.packet?.s || ep?.summary || '', 300)}`).filter(line => !/:\s*$/.test(line));
+      let trailingEmptyTurns = 0;
+      for (let i = turns.length - 1; i >= 0; i -= 1) {
+        if (!textOf(turns[i].userText)) trailingEmptyTurns += 1;
+        else break;
+      }
+      const emptyTurnStreak = Math.max(trailingEmptyTurns, Number(state?.roadmap?.emptyTurnStreak || 0));
       return {
         lang,
         personaName: textOf(personaName || state.meta?.personaName || ''),
+        characterName,
+        openingScene,
+        effSteering,
+        emptyTurnStreak,
         turnIdx: latest?.turnIdx || state.meta.lastTurnIdx,
         latestTurnId: latest?.id || '',
         doorEval,
         userText: latest?.userText || '',
-        assistantText: latest?.assistantText || '',
+        assistantText: latest?.assistantText || openingScene || '',
         isEmptyInput: !textOf(latest?.userText),
         location: latest?.packet.loc || '',
         sceneTime: textOf(cs?.narrative?.sceneTime || latest?.packet.time || ''),
@@ -4505,12 +5056,24 @@ details.sa-more[open] summary::before{content:"▾ "}
         : '';
       const userLabel = payload.personaName || 'user';
       const targetNpcs = payload.focusCharacters.length ? payload.focusCharacters.join(', ') : '(active scene NPCs)';
+      const eff = payload.effSteering || {};
+      const steeringLines = [
+        '[USER STEERING & AUTONOMOUS NARRATIVE MANDATE]',
+        eff.hasUserDirection
+          ? `- User Direction (CANON COMPASS — realize across Short/Mid/Long-term roadmap): ${eff.userDirection}`
+          : '- User Direction: (not specified — AI MUST autonomously design and drive the most compelling canon-faithful direction in autoDirection)',
+        eff.hasUserGuardrails
+          ? `- User Guardrails (ABSOLUTE HARD LAW — NEVER VIOLATE): ${eff.userGuardrails.join(' | ')}`
+          : '- User Guardrails: (not specified — AI MUST autonomously establish 2–4 canon & pacing autoGuardrails)',
+        `- Pacing Preference: ${eff.pacing || 'balanced'} | Consecutive Empty User Inputs: ${Number(payload.emptyTurnStreak || 0)}`
+      ].join('\n');
       return [
         languageRule(payload.lang),
         [
           `USER PERSONA (DO NOT PLAN BEATS FOR THIS CHARACTER, AND DO NOT EMIT ANTI-IMPERSONATION RULES ABOUT THEM): ${userLabel}`,
           `TARGET NPCs (CHARACTERS FOR THIS PLAN & DIRECTION): ${targetNpcs}`
         ].join('\n'),
+        steeringLines,
         // Prompt-cache order: static lore & append-only/anchored history first, volatile state & per-turn inputs last (shared by Author & Director).
         ensureArray(payload.loreEntries).length ? `Lorebook & Character Card Reference (CANONICAL SETTING & CHARACTER BASELINE — DO NOT CONTRADICT):\n- ${payload.loreEntries.join('\n- ')}` : '',
         ensureArray(payload.earlierArcs).length ? `Earlier Story Arcs (long-term compressed):\n${payload.earlierArcs.join('\n')}` : '',
@@ -4527,7 +5090,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
         payload.location || payload.sceneTime ? `Scene: ${[payload.location, payload.sceneTime].filter(Boolean).join(' | ')}` : '',
         payload.userText ? `User Input (from USER ${userLabel} — external trigger only):\n${compactText(payload.userText, 2400)}` : '',
-        latestResp ? `Latest Response (AI portraying ${targetNpcs} — ending ground truth for current physical state of doors, positions, and props):\n${latestResp}` : '',
+        latestResp ? `${payload.turnIdx === 0 ? 'Opening Scene' : 'Latest Response'} (AI portraying ${targetNpcs} — ending ground truth for current physical state of doors, positions, and props):\n${latestResp}` : '',
         payload.varietyAlert ? `Reaction & Motif Variety Alert (ANTI-ONE-PATTERN): ${payload.varietyAlert}` : ''
       ].filter(Boolean).join('\n\n');
     };
@@ -4704,7 +5267,36 @@ details.sa-more[open] summary::before{content:"▾ "}
       return out;
     };
 
-    const buildAuthorUser = (payload, prev, cfg, retryNote = '', auditCatalogText = '') => {
+    const formatRoadmapContextForAuthor = (roadmap, turnIdx = 0) => {
+      if (!roadmap || !roadmap.lastUpdated) {
+        return '[CURRENT 3-HORIZON NARRATIVE ROADMAP]\n(None yet — initialize longTerm, midTerm, and shortTerm now so the story can run autonomously across upcoming turns.)';
+      }
+      const lt = roadmap.longTerm || {};
+      const mt = roadmap.midTerm || {};
+      const st = roadmap.shortTerm || {};
+      const midAge = (turnIdx > 0 && mt.startedTurn > 0) ? Math.max(0, turnIdx - mt.startedTurn) : 0;
+      const lines = ['[CURRENT 3-HORIZON NARRATIVE ROADMAP — keep longTerm stable, advance midTerm step/chapter when earned, refresh shortTerm sequential beats]'];
+      if (roadmap.autoDirection) lines.push(`Active Autonomous Direction: ${roadmap.autoDirection}`);
+      if (lt.title || lt.arc) {
+        lines.push(`Long-Term (T${lt.establishedTurn || 0}~): ${[lt.title, lt.arc].filter(Boolean).join(' — ')}`);
+        if (lt.endgame) lines.push(`- Endgame Vision: ${lt.endgame}`);
+        if (lt.milestones?.length) lines.push(`- Milestones (active #${(lt.currentMilestoneIdx || 0) + 1}): ${lt.milestones.map((m, i) => `${i === (lt.currentMilestoneIdx || 0) ? '[ACTIVE] ' : (i < (lt.currentMilestoneIdx || 0) ? '[DONE] ' : '')}${m}`).join(' -> ')}`);
+      }
+      if (mt.completedChapters?.length) {
+        lines.push(`Completed Mid-Term Chapters: ${mt.completedChapters.slice(-5).map((c, i) => `${c.title || `Ch.${i + 1}`}(T${c.completedTurn}): ${c.summary}`).join(' | ')}`);
+      }
+      if (mt.title || mt.objective) {
+        lines.push(`Active Mid-Term Chapter (started T${mt.startedTurn || 0}, age ${midAge} turns): ${[mt.title, mt.objective].filter(Boolean).join(' — ')}`);
+        if (mt.steps?.length) lines.push(`- Chapter Steps (active #${(mt.currentStepIdx || 0) + 1}): ${mt.steps.map((s, i) => `${i === (mt.currentStepIdx || 0) ? '[ACTIVE] ' : (i < (mt.currentStepIdx || 0) ? '[DONE] ' : '')}${s}`).join(' -> ')}`);
+        if (mt.exitCondition) lines.push(`- Chapter Exit Condition: ${mt.exitCondition}`);
+      }
+      if (st.beats?.length) {
+        lines.push(`Previous Short-Term Queue (planned T${st.plannedAtTurn || 0} — drop beats already realized in Latest Response/Recent Turns): ${st.beats.join(' ; ')}`);
+      }
+      return lines.join('\n');
+    };
+
+    const buildAuthorUser = (payload, prev, prevRoadmap, cfg, retryNote = '', auditCatalogText = '') => {
       const shared = buildSharedStoryContext(payload);
       const userLabel = payload.personaName || 'user';
       const targetNpcs = payload.focusCharacters.length ? payload.focusCharacters.join(', ') : '(active scene NPCs)';
@@ -4712,29 +5304,45 @@ details.sa-more[open] summary::before{content:"▾ "}
         '[STAGE: LIBRA Story Author]',
         `Mode: ${cfg.authorMode || 'proactive'}`,
         `Role Reminder: Plan beats strictly for Target NPC(s) (${targetNpcs}) and environment. NEVER analyze or plan ${userLabel}'s inner conflict or actions, and NEVER emit anti-impersonation rules about ${userLabel} in guardrails.`,
+        (payload.isEmptyInput || payload.emptyTurnStreak > 0)
+          ? `Autonomous Serialization Active (empty streak: ${payload.emptyTurnStreak}): The user is pressing empty input so YOU drive the story. Never wait for ${userLabel} to speak and never make NPCs ask why ${userLabel} is silent; advance shortTerm.beats toward midTerm.objective, and use transitionBridge / midTermAdvanced=true whenever the current interaction beat has run its course.`
+          : '',
         payload.varietyAlert ? `Variety Pivot Required: Do NOT repeat confrontation/forceful formula; choose a fresh recommendedBeatType and specify one subtle, in-character shift for ${targetNpcs} strictly grounded in their Entity Core / Lorebook personality and behavioral range (never out-of-character boldness or sarcasm).` : '',
+        formatRoadmapContextForAuthor(prevRoadmap, payload.turnIdx),
         prev.nextBeats.length ? `Previous Plan (T${prev.lastPlanTurn}):\n- Arc: ${prev.currentArc}\n- Next Beats: ${prev.nextBeats.join('; ')}` : '',
         auditCatalogText || '',
         retryNote ? `[ROLE-INVERSION CORRECTION]\n${retryNote}` : '',
-        'Execute the LIBRA Story Author stage now and respond ONLY with the Story Author JSON object.'
+        'Execute the LIBRA Story Author stage now and respond ONLY with the Story Author JSON object (including autoDirection, autoGuardrails, and roadmap.longTerm / midTerm / shortTerm).'
       ].filter(Boolean).join('\n');
       return { text: `${shared}\n\n${tail}`, cachePrefixEnd: shared.length };
     };
-    const buildDirectorUser = (payload, plan, cfg, retryNote = '', obsoleteDemands = []) => {
+    const buildDirectorUser = (payload, plan, roadmapForDir, cfg, retryNote = '', obsoleteDemands = []) => {
       const shared = buildSharedStoryContext(payload);
       const userLabel = payload.personaName || 'user';
       const targetNpcs = (plan?.focusCharacters?.length ? plan.focusCharacters : payload.focusCharacters).join(', ') || '(active scene NPCs)';
       const obsList = uniqueTexts(obsoleteDemands, 6);
+      const eff = payload.effSteering || {};
       const tail = [
         '[STAGE: LIBRA Director]',
         `Mode: ${cfg.directorMode || 'strong'}`,
         `Role Reminder: Direct ONLY Target NPC(s) (${targetNpcs}) and environment for the next turn. Use forbiddenMoves for world/continuity/plot bans only — NEVER emit anti-impersonation prohibitions for ${userLabel} or ${targetNpcs}.`,
+        eff.hasUserGuardrails ? `User Hard Guardrails (MUST enforce in forbiddenMoves / supervision): ${eff.userGuardrails.join('; ')}` : '',
+        (payload.isEmptyInput || payload.emptyTurnStreak > 0)
+          ? `Autonomous Empty-Input Supervision: Forbid passive waiting and forbid NPCs from questioning or nagging about ${userLabel}'s silence; require concrete forward plot/scene movement matching the Short-Term Beat #1 and Mid-Term Chapter Objective.`
+          : '',
         payload.varietyAlert ? `Variety Pivot Required: Avoid confrontation/forceful repetition; encode an in-character Target NPC (${targetNpcs}) emotional crack or subtle tonal shift into sceneMandate and dialogueInstructions strictly within their Entity Core / Lorebook temperament and voice (never out-of-character boldness or sarcasm).` : '',
         obsList.length ? `Obsolete/Superseded Demands (MUST NOT revive — enforce in forbiddenMoves if relevant): ${obsList.join('; ')}` : '',
         `Story Author Plan:\n${JSON.stringify({
+          direction: eff.effectiveDirection || roadmapForDir?.autoDirection || '',
           currentArc: plan.currentArc, narrativeGoal: plan.narrativeGoal, scenePhase: plan.scenePhase,
           primaryTension: plan.primaryTension, nextBeats: plan.nextBeats, guardrails: plan.guardrails,
-          doNotResolveYet: plan.doNotResolveYet, focusCharacters: plan.focusCharacters, recommendedBeatType: plan.recommendedBeatType
+          doNotResolveYet: plan.doNotResolveYet, focusCharacters: plan.focusCharacters, recommendedBeatType: plan.recommendedBeatType,
+          roadmapFocus: roadmapForDir ? {
+            longTermMilestone: roadmapForDir.longTerm?.milestones?.[roadmapForDir.longTerm?.currentMilestoneIdx || 0] || roadmapForDir.longTerm?.arc || '',
+            midTermObjective: roadmapForDir.midTerm?.objective || '',
+            immediateShortBeat: roadmapForDir.shortTerm?.beats?.[0] || '',
+            transitionBridge: roadmapForDir.shortTerm?.transitionBridge || ''
+          } : undefined
         }, null, 2)}`,
         retryNote ? `[ROLE-INVERSION CORRECTION]\n${retryNote}` : '',
         'Execute the LIBRA Director stage now and respond ONLY with the Director JSON object.'
@@ -4790,24 +5398,39 @@ details.sa-more[open] summary::before{content:"▾ "}
       const before = await load(scopeId);
       const interval = Math.max(1, Number(cfg.planInterval || 2));
       const hasPlan = before.author.nextBeats.length > 0;
-      if (!opts.force && hasPlan && (before.meta.lastTurnIdx - before.author.lastPlanTurn) < interval) return { ok: true, skipped: 'interval' };
+      const effBefore = resolveEffectiveSteering(before, cfg);
+      const steeringChanged = Boolean(before.roadmap?.lastUpdated && before.roadmap?.steeringSig !== effBefore.sig);
+      const plannedTurn = Number(before.roadmap?.shortTerm?.plannedAtTurn || before.author?.lastPlanTurn || 0);
+      const turnsSincePlan = Number(before.meta?.lastTurnIdx || 0) - plannedTurn;
+      const shortQueueLen = ensureArray(before.roadmap?.shortTerm?.beats).length;
+      const beatQueueExhausted = cfg.roadmapEnabled !== false && shortQueueLen > 0 && turnsSincePlan >= shortQueueLen;
+      if (!opts.force && !steeringChanged && !beatQueueExhausted && hasPlan && (before.meta.lastTurnIdx - before.author.lastPlanTurn) < interval) {
+        return { ok: true, skipped: 'interval' };
+      }
       const snapshot = await sdk.memory.getSnapshot({ scopeId, turnLimit: 24, episodeLimit: 64 }).catch(() => null);
       const personaName = await resolveStoryPersonaName(snapshot);
       const snapTurnsForCtx = ensureArray(snapshot?.activeTurns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
       const latestTurnForCtx = snapTurnsForCtx[snapTurnsForCtx.length - 1] || null;
-      const focusForCtx = filterNpcFocusChars(latestTurnForCtx?.packet?.cast || [], personaName);
-      const recentTextForCtx = [
+      const initialFocus = filterNpcFocusChars(latestTurnForCtx?.packet?.cast || [], personaName);
+      const initialRecentText = [
         latestTurnForCtx?.packet?.loc || '',
         latestTurnForCtx?.userText || '',
         latestTurnForCtx?.assistantText || ''
       ].filter(Boolean).join('\n');
-      const [entityProfiles, loreEntries] = await Promise.all([
-        loadEntityCoreContext(scopeId, snapshot, focusForCtx, recentTextForCtx, personaName).catch(() => []),
-        loadLorebookContext(focusForCtx, recentTextForCtx, personaName).catch(() => [])
-      ]);
-      const payload = buildPlannerPayload(before, snapshot, personaName, { entityProfiles, loreEntries });
+      const loreCtx = await loadLorebookAndOpeningContext(initialFocus, initialRecentText, personaName).catch(() => ({ entries: [], characterName: '', openingScene: '' }));
+      const focusForCtx = initialFocus.length ? initialFocus : filterNpcFocusChars(loreCtx.characterName ? [loreCtx.characterName] : [], personaName);
+      const recentTextForCtx = initialRecentText || loreCtx.openingScene || '';
+      const entityProfiles = await loadEntityCoreContext(scopeId, snapshot, focusForCtx, recentTextForCtx, personaName).catch(() => []);
+      const payload = buildPlannerPayload(before, snapshot, personaName, {
+        entityProfiles,
+        loreEntries: loreCtx.entries,
+        characterName: loreCtx.characterName,
+        openingScene: loreCtx.openingScene,
+        effSteering: effBefore
+      });
       const auditCatalog = buildLedgerAuditCatalog(before.ledger, { maxConflicts: 16, maxPayoffs: 16, maxConsequences: 10 });
       const prevAuthorClean = sanitizePlanForNpcOnly(before.author, personaName, payload.lang, payload.focusCharacters);
+      const prevRoadmapClean = sanitizeRoadmapForNpcOnly(before.roadmap, personaName, payload.lang, payload.focusCharacters);
       const userLabel = personaName || 'user';
       const targetNpcsLabel = payload.focusCharacters.join(', ') || 'NPC';
       const errors = [];
@@ -4816,12 +5439,12 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (cfg.authorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            plan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, cfg, '', auditCatalog.text), 'author', 3200, '스토리 작가 계획');
+            plan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, prevRoadmapClean, cfg, '', auditCatalog.text), 'author', 4200, '스토리 작가 계획');
             planSource = 'ai';
             if (!stopped && isPlanRoleInverted(plan, personaName)) {
               try {
-                const retryNote = `이전 응답이 유저(${userLabel})를 주어로 계획해 역할 반전이 발생했습니다. ${userLabel}의 내면·행동·불안을 전부 빼고, 메인 AI가 다음 응답에서 연기할 대상 NPC(${targetNpcsLabel})만을 주어로 narrativeGoal·primaryTension·nextBeats·beatReason을 다시 작성하세요.`;
-                const fixedPlan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, cfg, retryNote, auditCatalog.text), 'author:role-fix', 3200, '스토리 작가 계획 교정');
+                const retryNote = `이전 응답이 유저(${userLabel})를 주어로 계획해 역할 반전이 발생했습니다. ${userLabel}의 내면·행동·불안을 전부 빼고, 메인 AI가 다음 응답에서 연기할 대상 NPC(${targetNpcsLabel})만을 주어로 narrativeGoal·primaryTension·nextBeats·roadmap.shortTerm.beats·beatReason을 다시 작성하세요.`;
+                const fixedPlan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, prevRoadmapClean, cfg, retryNote, auditCatalog.text), 'author:role-fix', 4200, '스토리 작가 계획 교정');
                 if (fixedPlan && typeof fixedPlan === 'object') plan = fixedPlan;
               } catch (err) {
                 errors.push(String(err?.message || err));
@@ -4832,7 +5455,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           }
         }
         // v3 quality lock: keep a still-valid plan rather than replace it with a heuristic one.
-        if (!plan && hasPlan && !opts.force) plan = { ...prevAuthorClean, keep: true };
+        if (!plan && hasPlan && !opts.force && !steeringChanged) plan = { ...prevAuthorClean, keep: true };
         if (!plan) plan = buildHeuristicPlan(payload, prevAuthorClean, cfg.authorMode);
       } else {
         plan = { ...prevAuthorClean };
@@ -4843,6 +5466,12 @@ details.sa-more[open] summary::before{content:"▾ "}
         : { closures: [], closedLabels: [], obsoleteDemands: [], auditNote: '' };
       const cleanedPlanForDir = auditPreview.closedLabels.length ? filterPlanListByLabels(plan, auditPreview.closedLabels) : plan;
       const planForDirector = sanitizePlanForNpcOnly(cleanedPlanForDir, personaName, payload.lang, payload.focusCharacters);
+      const roadmapPreviewForDir = cfg.roadmapEnabled !== false
+        ? buildOrReconcileRoadmap(cleanedPlanForDir, prevRoadmapClean, payload, effBefore, cfg, planSource, personaName)
+        : null;
+      if (roadmapPreviewForDir?.shortTerm?.beats?.length && !planForDirector.nextBeats.length) {
+        planForDirector.nextBeats = roadmapPreviewForDir.shortTerm.beats.slice(0, 4);
+      }
       const obsoleteForDirector = uniqueTexts([
         ...ensureArray(auditPreview.obsoleteDemands),
         ...ensureArray(before.meta?.obsoleteDemands)
@@ -4854,13 +5483,13 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (cfg.directorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            directive = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, cfg, '', obsoleteForDirector), 'director', 2400, '감독 지시');
+            directive = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, roadmapPreviewForDir, cfg, '', obsoleteForDirector), 'director', 2400, '감독 지시');
             directiveSource = 'ai';
             if (!stopped && isDirectiveRoleInverted(directive, personaName, payload.focusCharacters)) {
               try {
                 const dirNpcs = (planForDirector.focusCharacters.length ? planForDirector.focusCharacters : payload.focusCharacters).join(', ') || 'NPC';
                 const retryNote = `이전 감독 지시에서 역할 반전이 감지되었습니다(${userLabel} 중심 지시 또는 ${dirNpcs}의 감정·행동 금지). forbiddenMoves에는 세계관·연속성·전개 금지 사항만 두고(유저/NPC 사칭 금지 문구 생성 금지), sceneMandate·emphasis·dialogueInstructions·stagingInstructions는 오직 NPC(${dirNpcs})의 연기와 입체적 반응 변화만 지시하도록 다시 작성하세요.`;
-                const fixedDir = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, cfg, retryNote, obsoleteForDirector), 'director:role-fix', 2400, '감독 지시 교정');
+                const fixedDir = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, roadmapPreviewForDir, cfg, retryNote, obsoleteForDirector), 'director:role-fix', 2400, '감독 지시 교정');
                 if (fixedDir && typeof fixedDir === 'object') directive = fixedDir;
               } catch (err) {
                 errors.push(String(err?.message || err));
@@ -4899,9 +5528,28 @@ details.sa-more[open] summary::before{content:"▾ "}
           ...Object.entries(state.auditResolutions || {}).filter(([k, a]) => a && state.marks?.[k]?.status !== 'open').map(([k, a]) => a.label || k.slice(2))
         ], 64);
         const effectivePlan = allClosedLabels.length ? filterPlanListByLabels(plan, allClosedLabels) : plan;
+        const effNow = resolveEffectiveSteering(state, cfg);
+        const nextRoadmap = buildOrReconcileRoadmap(
+          effectivePlan,
+          state.roadmap,
+          { ...payload, effSteering: effNow, emptyTurnStreak: Math.max(Number(payload.emptyTurnStreak || 0), Number(state.roadmap?.emptyTurnStreak || 0)) },
+          effNow,
+          cfg,
+          effectivePlan?.keep ? (state.roadmap?.source || planSource) : planSource,
+          personaName
+        );
+        if (allClosedLabels.length) {
+          const rmClosed = buildResolvedKeyMatcher(allClosedLabels);
+          if (rmClosed) nextRoadmap.shortTerm.beats = ensureArray(nextRoadmap.shortTerm.beats).filter(b => !rmClosed(b));
+        }
+        state.roadmap = nextRoadmap;
         if (effectivePlan && !effectivePlan.keep) {
           const cleanPlan = sanitizePlanForNpcOnly({
             ...effectivePlan,
+            currentArc: effectivePlan.currentArc || nextRoadmap.longTerm.title || '',
+            narrativeGoal: effectivePlan.narrativeGoal || nextRoadmap.shortTerm.goal || nextRoadmap.midTerm.objective || '',
+            nextBeats: nextRoadmap.shortTerm.beats.length ? nextRoadmap.shortTerm.beats : ensureArray(effectivePlan.nextBeats),
+            guardrails: uniqueTexts([...ensureArray(effectivePlan.guardrails), ...ensureArray(nextRoadmap.autoGuardrails)], 6),
             recentDecisions: [...state.author.recentDecisions, ...ensureArray(effectivePlan.recentDecisions)].slice(-8),
             focusCharacters: ensureArray(effectivePlan.focusCharacters).length ? effectivePlan.focusCharacters : payload.focusCharacters,
             planLoc: payload.location || '',
@@ -4911,6 +5559,9 @@ details.sa-more[open] summary::before{content:"▾ "}
             lastUpdated: now(),
             source: planSource
           }, personaName, payload.lang, payload.focusCharacters);
+          if (!cleanPlan.nextBeats.length && nextRoadmap.shortTerm.beats.length) {
+            cleanPlan.nextBeats = nextRoadmap.shortTerm.beats.slice(0, 4);
+          }
           state.author = normalizeAuthorState(cleanPlan);
         } else if (effectivePlan?.keep) {
           state.author = normalizeAuthorState(sanitizePlanForNpcOnly({
@@ -5092,7 +5743,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       const probe = normalizeState(emptyState('__selfcheck__'), '__selfcheck__');
       const cfg = settings();
       const checks = {
-        stateSchema: Array.isArray(probe.ledger.conflictTraces) && Array.isArray(probe.author.nextBeats),
+        stateSchema: Array.isArray(probe.ledger.conflictTraces) && Array.isArray(probe.author.nextBeats) && Array.isArray(probe.roadmap.shortTerm.beats) && typeof probe.steering.direction === 'string',
         guidance: typeof buildLedgerPromptText(buildGuidanceItems(probe.ledger, cfg), cfg) === 'string',
         heuristicPlan: buildHeuristicPlan({ focusCharacters: ['A'], relationLines: [], worldLines: [], isEmptyInput: true, openThreads: [], ledgerTensions: [], continuityLocks: [], arcHint: '' }, probe.author, 'proactive').nextBeats.length > 0,
         language: detectStoryLang(['에리스가 촛불을 들어 보였다']) === 'ko' && detectStoryLang(['The bell tolls at midnight']) === 'en'
@@ -5129,18 +5780,111 @@ details.sa-more[open] summary::before{content:"▾ "}
       applyAuditResolutions(st.ledger, st.auditResolutions, st.marks);
       applyMarks(st.ledger, st.marks);
     };
+    const setSteering = async (scopeId = 'global', spec = {}) => {
+      const s = spec && typeof spec === 'object' ? spec : {};
+      const saved = await mutate(scopeId, (st) => {
+        const prev = st.steering || defaultSteeringState();
+        st.steering = normalizeSteeringState({
+          direction: Object.prototype.hasOwnProperty.call(s, 'direction') ? s.direction : prev.direction,
+          guardrails: Object.prototype.hasOwnProperty.call(s, 'guardrails') ? s.guardrails : prev.guardrails,
+          pacing: Object.prototype.hasOwnProperty.call(s, 'pacing') ? s.pacing : prev.pacing,
+          updatedAt: now()
+        });
+        return cloneValue(st.steering, defaultSteeringState());
+      });
+      let replanResult = null;
+      if (s.replan === true) {
+        replanResult = await runPlanner(scopeId, { force: true, reason: 'steering-updated' });
+      }
+      return { ok: true, scopeId, steering: saved, ...(replanResult ? { replan: replanResult } : {}) };
+    };
+    const clearSteering = async (scopeId = 'global', opts = {}) => {
+      const cleared = await mutate(scopeId, (st) => {
+        st.steering = defaultSteeringState();
+        return cloneValue(st.steering, defaultSteeringState());
+      });
+      let replanResult = null;
+      if (opts?.replan === true) {
+        replanResult = await runPlanner(scopeId, { force: true, reason: 'steering-cleared' });
+      }
+      return { ok: true, scopeId, steering: cleared, ...(replanResult ? { replan: replanResult } : {}) };
+    };
+    const getRoadmap = async (scopeId = 'global') => {
+      const st = await load(scopeId);
+      const cfg = settings();
+      return cloneValue({
+        steering: st.steering,
+        effectiveSteering: resolveEffectiveSteering(st, cfg),
+        roadmap: st.roadmap
+      }, null);
+    };
     const api = Object.freeze({
       id: PLUGIN_ID,
       version: PLUGIN_VERSION,
       getState: async (scopeId = 'global') => cloneValue(await load(scopeId), null),
+      getRoadmap,
+      setSteering,
+      clearSteering,
       replan: (scopeId = 'global') => runPlanner(scopeId, { force: true }),
       // kind 'conflict' | 'payoff' | 'consequence'; status resolved | paid | hidden | open, or '' to clear the mark.
       mark: (scopeId = 'global', kind = 'conflict', label = '', status = 'resolved') => mutate(scopeId, (st) => {
         const k = { conflict: 'c', payoff: 'p', consequence: 'q' }[kind];
         if (!k || !normalizeKey(label)) return { ok: false };
+        const beforeMarks = cloneValue(st.marks, {});
+        const beforeAuditRes = cloneValue(st.auditResolutions, {});
+        const beforeAuthor = cloneValue(st.author, null);
+        const beforeDirector = cloneValue(st.director, null);
         const key = `${k}:${normalizeKey(label)}`;
         applyManualMarkToState(st, key, status, label);
-        return { ok: true, key };
+        return { ok: true, key, beforeSnapshot: { marks: beforeMarks, auditResolutions: beforeAuditRes, author: beforeAuthor, director: beforeDirector } };
+      }),
+      patchAuthor: (scopeId = 'global', patch = {}) => mutate(scopeId, (st) => {
+        const beforeAuthor = cloneValue(st.author, null);
+        const personaName = textOf(st.meta?.personaName || '');
+        const lang = st.meta?.lang || 'ko';
+        const merged = { ...(st.author || {}), ...(patch && typeof patch === 'object' ? patch : {}), lastUpdated: now() };
+        const clean = sanitizePlanForNpcOnly(merged, personaName, lang, ensureArray(merged.focusCharacters));
+        st.author = normalizeAuthorState(clean);
+        return { ok: true, author: cloneValue(st.author, null), beforeSnapshot: { author: beforeAuthor } };
+      }),
+      patchDirector: (scopeId = 'global', patch = {}) => mutate(scopeId, (st) => {
+        const beforeDirector = cloneValue(st.director, null);
+        const personaName = textOf(st.meta?.personaName || '');
+        const lang = st.meta?.lang || 'ko';
+        const merged = { ...(st.director || {}), ...(patch && typeof patch === 'object' ? patch : {}), lastUpdated: now() };
+        const clean = sanitizeDirectiveForNpcOnly(merged, personaName, lang, ensureArray(merged.focusCharacters));
+        st.director = normalizeDirectorState(clean);
+        return { ok: true, director: cloneValue(st.director, null), beforeSnapshot: { director: beforeDirector } };
+      }),
+      addObsoleteDemand: (scopeId = 'global', text = '') => mutate(scopeId, (st) => {
+        const clean = compactText(text, 160);
+        if (!clean) return { ok: false, reason: 'empty_text' };
+        const beforeObsolete = cloneValue(ensureArray(st.meta?.obsoleteDemands), []);
+        const beforeAuthor = cloneValue(st.author, null);
+        const beforeDirector = cloneValue(st.director, null);
+        const curTurn = Number(st.meta?.lastTurnIdx || 0);
+        st.meta.obsoleteDemands = [
+          ...ensureArray(st.meta?.obsoleteDemands).filter(d => normalizeKey(d?.text || '') !== normalizeKey(clean)).slice(-11),
+          { text: clean, turnIdx: curTurn, at: now() }
+        ];
+        pruneResolvedFromPlans(st, [clean]);
+        return { ok: true, obsoleteDemands: cloneValue(st.meta.obsoleteDemands, []), beforeSnapshot: { obsoleteDemands: beforeObsolete, author: beforeAuthor, director: beforeDirector } };
+      }),
+      clearObsoleteDemands: (scopeId = 'global') => mutate(scopeId, (st) => {
+        const beforeObsolete = cloneValue(ensureArray(st.meta?.obsoleteDemands), []);
+        st.meta.obsoleteDemands = [];
+        return { ok: true, beforeSnapshot: { obsoleteDemands: beforeObsolete } };
+      }),
+      restoreSnapshot: (scopeId = 'global', snapshot = {}) => mutate(scopeId, (st) => {
+        if (snapshot?.marks !== undefined) st.marks = normalizeMarks(snapshot.marks);
+        if (snapshot?.auditResolutions !== undefined) st.auditResolutions = snapshot.auditResolutions && typeof snapshot.auditResolutions === 'object' ? cloneValue(snapshot.auditResolutions, {}) : {};
+        if (snapshot?.author !== undefined) st.author = normalizeAuthorState(snapshot.author || {});
+        if (snapshot?.director !== undefined) st.director = normalizeDirectorState(snapshot.director || {});
+        if (snapshot?.steering !== undefined) st.steering = normalizeSteeringState(snapshot.steering || {});
+        if (snapshot?.obsoleteDemands !== undefined) st.meta.obsoleteDemands = cloneValue(ensureArray(snapshot.obsoleteDemands), []);
+        applyAuditResolutions(st.ledger, st.auditResolutions, st.marks);
+        applyMarks(st.ledger, st.marks);
+        return { ok: true, scopeId };
       }),
       rebuild: (scopeId = 'global', opts = {}) => rebuild(scopeId, opts),
       auditLedger: (scopeId = 'global', opts = {}) => auditLedger(scopeId, opts),
@@ -5148,6 +5892,9 @@ details.sa-more[open] summary::before{content:"▾ "}
       whenIdle: (timeoutMs) => planQueue.whenIdle(timeoutMs),
       sanitizePlanForNpcOnly,
       sanitizeDirectiveForNpcOnly,
+      sanitizeRoadmapForNpcOnly,
+      resolveEffectiveSteering,
+      buildOrReconcileRoadmap,
       isPersonaScriptedLine,
       isNpcAgencyForbiddenLine,
       buildPlannerPayload,
@@ -5157,10 +5904,40 @@ details.sa-more[open] summary::before{content:"▾ "}
     sdk.services.provide('storyAuthor', api);
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_StoryAuthorAPI = api;
 
+    sdk.ipc.on('overseer', async ({ payload = {} } = {}) => {
+      const cmd = String(payload?.cmd || '').trim();
+      const sid = String(payload?.scopeId || 'global').trim() || 'global';
+      if (cmd === 'ping') return { ok: true, id: PLUGIN_ID, version: PLUGIN_VERSION };
+      if (cmd === 'getSnapshot') {
+        const [state, roadmapInfo] = await Promise.all([api.getState(sid), api.getRoadmap(sid)]);
+        return { ok: true, scopeId: sid, state, roadmapInfo };
+      }
+      if (cmd === 'mark') return api.mark(sid, payload.kind || 'conflict', payload.label || '', payload.status ?? 'resolved');
+      if (cmd === 'patchAuthor') return api.patchAuthor(sid, payload.patch || {});
+      if (cmd === 'patchDirector') return api.patchDirector(sid, payload.patch || {});
+      if (cmd === 'setSteering') {
+        const prev = await api.getState(sid);
+        const res = await api.setSteering(sid, payload.spec || payload);
+        return { ...res, beforeSnapshot: { steering: prev?.steering || null } };
+      }
+      if (cmd === 'clearSteering') {
+        const prev = await api.getState(sid);
+        const res = await api.clearSteering(sid, payload.opts || {});
+        return { ...res, beforeSnapshot: { steering: prev?.steering || null } };
+      }
+      if (cmd === 'addObsoleteDemand') return api.addObsoleteDemand(sid, payload.text || '');
+      if (cmd === 'clearObsoleteDemands') return api.clearObsoleteDemands(sid);
+      if (cmd === 'auditLedger') return api.auditLedger(sid, payload.opts || { deterministicOnly: payload.deterministicOnly === true });
+      if (cmd === 'replan') return api.replan(sid);
+      if (cmd === 'rebuild') return api.rebuild(sid, payload.opts || {});
+      if (cmd === 'restoreSnapshot') return api.restoreSnapshot(sid, payload.snapshot || payload);
+      return { ok: false, reason: `unknown_cmd:${cmd}` };
+    });
+
     // ══════════════════════════════════════════════════════════════════════
     // App (rendered in this plugin's own container)
     // ══════════════════════════════════════════════════════════════════════
-    const ui = { view: 'main', confirm: '', lastCheck: null };
+    const ui = { view: 'main', confirm: '', lastCheck: null, editSteering: false };
     const resolveAppScope = async (ctx = {}) => {
       if (ctx?.scopeId) return String(ctx.scopeId);
       const scope = await sdk.memory.getScope().catch(() => null);
@@ -5188,18 +5965,136 @@ details.sa-more[open] summary::before{content:"▾ "}
       };
     };
     const sourceChip = (source, turn) => (source
-      ? `<span class="sa-chip ${source === 'ai' ? 'is-ai' : 'is-auto'}">T${turn} · ${source === 'ai' ? 'AI' : (source === 'kept' ? '유지' : '자동')}</span>`
+      ? `<span class="sa-chip ${source === 'ai' ? 'is-ai' : 'is-auto'}">T${turn} · ${source === 'ai' ? 'AI' : (source === 'kept' ? '유지' : '규칙 폴백')}</span>`
       : '<span class="sa-chip">아직 없음</span>');
     const markBtn = (kind, item, status, label, title, cls = '') => `<button type="button" class="sa-x${cls ? ` ${cls}` : ''}" title="${escHtml(title)}" data-ext-action="sa-mark" data-key="${escHtml(markKeyOf(kind, item))}" data-status="${status}" data-label="${escHtml(kind === 'q' ? (item.decision || item.immediateResult) : item.label)}">${label}</button>`;
 
-    const nowHtml = (A) => {
+    const nowHtml = (st, cfg) => {
+      const A = st.author || {};
+      const rm = st.roadmap || {};
+      const eff = resolveEffectiveSteering(st, cfg);
       const cur = SA_PHASES.findIndex(([id]) => id === A.scenePhase);
       const phase = SA_PHASES.map(([id, ko], i) => `<span class="${i === cur ? 'is-on' : (cur >= 0 && i < cur ? 'is-past' : '')}" title="${id}">${ko}</span>`).join('<i></i>');
+      const arcTitle = A.currentArc || rm.longTerm?.title || eff.userDirection || '아직 정해진 아크가 없습니다';
+      const streak = Number(rm.emptyTurnStreak || 0);
       return `<div class="sa-now">
-        <div><span class="sa-k">지금 이야기</span><div class="sa-arc">${escHtml(A.currentArc || '아직 정해진 아크가 없습니다')}</div></div>
+        <div><span class="sa-k">지금 이야기 ${streak > 0 ? `<span class="sa-chip is-live" style="margin-left:6px">🤖 자율 연재 · 연속 빈 입력 ${streak}턴</span>` : ''}</span><div class="sa-arc">${escHtml(arcTitle)}</div></div>
         <div><span class="sa-k">장면 단계${cur < 0 && A.scenePhase ? ` · ${escHtml(A.scenePhase)}` : ''}</span><div class="sa-phase">${phase}</div></div>
         ${A.primaryTension ? `<div class="sa-tension"><b>핵심 긴장</b>${escHtml(A.primaryTension)}</div>` : ''}
       </div>`;
+    };
+    const SA_ROADMAP_PACING_KO = Object.freeze({ slow: '느긋한 빌드업', balanced: '균형 진행', brisk: '빠른 전개' });
+    const roadmapHtml = (st, cfg) => {
+      const rm = st.roadmap || defaultRoadmapState();
+      const eff = resolveEffectiveSteering(st, cfg);
+      const curTurn = Number(st.meta?.lastTurnIdx || 0);
+      const hasRm = Boolean(rm.lastUpdated && (rm.longTerm?.arc || rm.midTerm?.objective || rm.shortTerm?.beats?.length));
+      const rmTurn = Number(rm.shortTerm?.plannedAtTurn ?? st.author?.lastPlanTurn ?? 0);
+      const beatOffset = (hasRm && curTurn >= rmTurn) ? (curTurn - rmTurn) : 0;
+      const isHeuristicRm = Boolean(hasRm && rm.source && rm.source !== 'ai');
+      const modeChip = (eff.hasUserDirection || eff.hasUserGuardrails)
+        ? `<span class="sa-chip is-user">🧭 유저 방향성${eff.hasUserDirection && eff.hasUserGuardrails ? '·가드레일' : (eff.hasUserDirection ? ' 지정 (가드레일 AI 자율)' : ' 미지정 · 유저 가드레일')}</span>`
+        : (isHeuristicRm
+          ? '<span class="sa-chip is-auto">⚙️ 규칙 폴백 (AI 미연결·대기)</span>'
+          : '<span class="sa-chip is-ai">🤖 완전 자율 설계 (방향성·가드레일 자동)</span>');
+      const autoChip = cfg.autoAdvanceOnEmptyInput !== false
+        ? '<span class="sa-chip is-live">⏎ 빈 입력 자동 진행</span>'
+        : '<span class="sa-chip">빈 입력 자동 진행 꺼짐</span>';
+      const dirBadgeLabel = eff.hasUserDirection ? '유저' : (isHeuristicRm ? '규칙 폴백' : 'AI 자율');
+      const dirBadgeCls = eff.hasUserDirection ? 'is-user' : (isHeuristicRm ? 'is-auto' : 'is-ai');
+      const dirDisplay = eff.effectiveDirection
+        ? `${escHtml(eff.effectiveDirection)} <span class="sa-chip ${dirBadgeCls}">${dirBadgeLabel}</span>`
+        : '<span class="sa-muted">비워 두어도 첫 턴 또는 로드맵 생성 시 AI가 캐릭터·세계관에 맞춰 스스로 방향성을 정합니다.</span>';
+      const fallbackNotice = (isHeuristicRm && cfg.useAI !== false)
+        ? `<div class="sa-why" style="margin:0 0 8px;padding:7px 10px;border-radius:8px;background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.28);color:#fde68a">⚠️ 본체 AI 연결이 없거나 호출에 실패해 규칙 기반 기본 로드맵으로 채웠습니다.${st.meta?.lastError ? ` <span class="sa-muted" style="color:#fcd34d">(${escHtml(st.meta.lastError)})</span>` : ''}</div>`
+        : '';
+      const guardList = eff.effectiveGuardrails;
+      const guardDisplay = guardList.length
+        ? guardList.slice(0, 5).map(g => `<span class="sa-tag${eff.hasUserGuardrails ? ' is-hold' : ''}">🔒 ${escHtml(g)}</span>`).join('')
+        : '<span class="sa-muted">미지정 — AI가 캐릭터성·개연성 보호 가드레일을 자동으로 세웁니다.</span>';
+      const editorHtml = ui.editSteering ? `<div class="sa-steer-editor" data-ext-form="sa-steering">
+        <div class="sa-steer-fields">
+          <div class="sa-steer-field is-full">
+            <label>🧭 서사 방향성 (선택 · 비워 두면 AI가 알아서 진행)</label>
+            <textarea class="ext-app-input" name="f_direction" placeholder="원하는 분위기·관계 흐름·장기 목표만 가볍게 적어 주세요. 아무것도 적지 않으면 AI가 캐릭터 설정과 오프닝을 보고 스스로 서사를 설계합니다.">${escHtml(st.steering?.direction || '')}</textarea>
+          </div>
+          <div class="sa-steer-field is-full">
+            <label>🛡️ 가드레일 (선택 · 줄바꿈 또는 ; 구분 · 비워 두면 AI가 알아서 보호)</label>
+            <textarea class="ext-app-input" name="f_guardrails" placeholder="절대 피할 전개나 꼭 지킬 선을 적어 주세요 (예: 주요 인물 사망 금지; 급전개 고백 금지; 배신 전개 금지). 비워 두면 AI가 알아서 세웁니다.">${escHtml(ensureArray(st.steering?.guardrails).join('\n'))}</textarea>
+          </div>
+          <div class="sa-steer-field">
+            <label>⏱️ 전개 호흡</label>
+            <select class="ext-app-select" name="f_pacing">
+              <option value="slow"${eff.pacing === 'slow' ? ' selected' : ''}>천천히 · 감정선과 디테일 위주</option>
+              <option value="balanced"${eff.pacing === 'balanced' ? ' selected' : ''}>균형 · 자연스러운 사건·관계 전진 (기본)</option>
+              <option value="brisk"${eff.pacing === 'brisk' ? ' selected' : ''}>빠르게 · 시원한 사건·국면 전환</option>
+            </select>
+          </div>
+        </div>
+        <div class="sa-steer-foot">
+          <span class="sa-muted">저장해 두면 이후 빈 입력만 반복해도 이 방향성과 가드레일에 맞춰 단·중·장기 서사가 굴러갑니다.</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${(st.steering?.direction || st.steering?.guardrails?.length) ? '<button type="button" class="ext-app-btn" data-ext-action="sa-clear-steering" title="유저 방향성·가드레일을 비우고 AI 완전 자율에 맡깁니다">↺ 비우고 AI에 맡기기</button>' : ''}
+            <button type="button" class="ext-app-btn" data-ext-action="sa-save-steering">💾 저장</button>
+            <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="sa-save-steering" data-replan="1">🗺️ 저장 후 로드맵 설계</button>
+          </div>
+        </div>
+      </div>` : '';
+
+      const shortBeats = ensureArray(rm.shortTerm?.beats);
+      const midSteps = ensureArray(rm.midTerm?.steps);
+      const longMs = ensureArray(rm.longTerm?.milestones);
+      const doneCh = ensureArray(rm.midTerm?.completedChapters);
+
+      const horizonsHtml = hasRm ? `<div class="sa-horizons">
+        <div class="sa-hz">
+          <div class="sa-hz-hd"><span>⚡ 단기 서사 <small class="sa-muted">1~4턴</small></span>${sourceChip(rm.source, rmTurn)}</div>
+          <div class="sa-hz-title">${escHtml(rm.shortTerm?.goal || '즉시 전개 목표')}</div>
+          ${shortBeats.length ? `<ol class="sa-hz-steps">${shortBeats.slice(0, 4).map((b, idx) => {
+            const cls = idx < beatOffset ? 'is-done' : (idx === Math.min(beatOffset, shortBeats.length - 1) ? 'is-cur' : '');
+            const mark = idx < beatOffset ? '✓' : (idx === Math.min(beatOffset, shortBeats.length - 1) ? '▶' : String(idx + 1));
+            return `<li class="${cls}"><b>${mark}</b><span>${escHtml(b)}</span></li>`;
+          }).join('')}</ol>` : '<div class="sa-muted">준비된 단기 비트가 없습니다.</div>'}
+          ${rm.shortTerm?.transitionBridge ? `<div class="sa-hz-meta">전환 다리 · ${escHtml(rm.shortTerm.transitionBridge)}</div>` : ''}
+        </div>
+        <div class="sa-hz">
+          <div class="sa-hz-hd"><span>📖 중기 서사 <small class="sa-muted">현재 챕터 · 5~12턴</small></span><span class="sa-chip">T${rm.midTerm?.startedTurn || 0}~</span></div>
+          <div class="sa-hz-title">${escHtml(rm.midTerm?.title || '진행 중인 챕터')}</div>
+          <div class="sa-hz-desc">${escHtml(rm.midTerm?.objective || '')}</div>
+          ${midSteps.length ? `<ol class="sa-hz-steps">${midSteps.map((s, idx) => {
+            const curIdx = Number(rm.midTerm?.currentStepIdx || 0);
+            const cls = idx < curIdx ? 'is-done' : (idx === curIdx ? 'is-cur' : '');
+            const mark = idx < curIdx ? '✓' : (idx === curIdx ? '▶' : '○');
+            return `<li class="${cls}"><b>${mark}</b><span>${escHtml(s)}</span></li>`;
+          }).join('')}</ol>` : ''}
+          ${rm.midTerm?.exitCondition ? `<div class="sa-hz-meta">다음 챕터 조건 · ${escHtml(rm.midTerm.exitCondition)}</div>` : ''}
+          ${doneCh.length ? `<details class="sa-more"><summary>완주한 지난 챕터 ${doneCh.length}</summary>${doneCh.slice().reverse().map(c => `<div class="sa-why">✓ <b>${escHtml(c.title || `T${c.completedTurn}`)}</b>: ${escHtml(c.summary)}</div>`).join('')}</details>` : ''}
+        </div>
+        <div class="sa-hz">
+          <div class="sa-hz-hd"><span>🏔️ 장기 서사 <small class="sa-muted">전체 큰 줄기</small></span><span class="sa-chip">${escHtml(SA_ROADMAP_PACING_KO[eff.pacing] || '균형 진행')}</span></div>
+          <div class="sa-hz-title">${escHtml(rm.longTerm?.title || '대서사 아크')}</div>
+          <div class="sa-hz-desc">${escHtml(rm.longTerm?.arc || '')}</div>
+          ${longMs.length ? `<ol class="sa-hz-steps">${longMs.map((m, idx) => {
+            const curIdx = Number(rm.longTerm?.currentMilestoneIdx || 0);
+            const cls = idx < curIdx ? 'is-done' : (idx === curIdx ? 'is-cur' : '');
+            const mark = idx < curIdx ? '✓' : (idx === curIdx ? '★' : '○');
+            return `<li class="${cls}"><b>${mark}</b><span>${escHtml(m)}</span></li>`;
+          }).join('')}</ol>` : ''}
+          ${rm.longTerm?.endgame ? `<div class="sa-hz-meta">장기 도달점 · ${escHtml(rm.longTerm.endgame)}</div>` : ''}
+        </div>
+      </div>` : `<div class="sa-empty">아직 단·중·장기 서사 로드맵이 준비되지 않았습니다. 그냥 채팅에서 빈 입력을 보내면 자동으로 설계해 진행하며, 오른쪽 위 <b>🗺️ 로드맵 설계</b>로 첫 턴 전에 미리 준비할 수도 있습니다.</div>`;
+
+      return `<section class="ext-app-card">
+        <div class="sa-h">🗺️ 자율 연재 · 서사 로드맵 <small>단기 · 중기 · 장기</small><span class="sa-act">${modeChip}${autoChip}<button type="button" class="ext-app-btn${ui.editSteering ? ' is-active' : ''}" data-ext-action="sa-toggle-steering">${ui.editSteering ? '▲ 방향성 닫기' : '🧭 방향성·가드레일'}</button><button type="button" class="ext-app-btn" data-ext-action="replan" title="방향성과 현재 이야기 흐름에 맞춰 단기·중기·장기 서사 로드맵과 감독 지시를 생성·갱신합니다">🗺️ 로드맵 설계</button></span></div>
+        ${cfg.roadmapEnabled === false ? '<div class="sa-muted" style="margin-bottom:8px">단·중·장기 서사 로드맵이 설정에서 꺼져 있습니다.</div>' : ''}
+        ${fallbackNotice}
+        ${editorHtml}
+        <div class="sa-steer-strip">
+          <div class="sa-steer-line"><b>방향성</b><span>${dirDisplay}</span></div>
+          <div class="sa-steer-line"><b>가드레일</b><span style="display:inline-flex;flex-wrap:wrap;gap:5px">${guardDisplay}</span></div>
+        </div>
+        ${horizonsHtml}
+      </section>`;
     };
     const authorHtml = (A, cfg) => {
       const has = Boolean(A.lastUpdated);
@@ -5293,7 +6188,8 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (f.type === 'boolean') return `<span class="sa-switch"><input type="checkbox" ${data}${value !== false ? ' checked' : ''} aria-label="${escHtml(f.label)}"></span>`;
       if (f.type === 'select') return `<select class="ext-app-select" ${data}>${ensureArray(f.options).map(o => `<option value="${escHtml(o.value)}"${String(value) === String(o.value) ? ' selected' : ''}>${escHtml(o.label)}</option>`).join('')}</select>`;
       if (f.type === 'number') return `<input class="ext-app-input" type="number" ${data} value="${escHtml(value)}"${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''}${f.step != null ? ` step="${f.step}"` : ''}>`;
-      return `<input class="ext-app-input" type="text" ${data} value="${escHtml(value ?? '')}">`;
+      if (f.type === 'textarea') return `<textarea class="ext-app-input" style="min-height:60px;resize:vertical" ${data}${f.placeholder ? ` placeholder="${escHtml(f.placeholder)}"` : ''}>${escHtml(value ?? '')}</textarea>`;
+      return `<input class="ext-app-input" type="text" ${data}${f.placeholder ? ` placeholder="${escHtml(f.placeholder)}"` : ''} value="${escHtml(value ?? '')}">`;
     };
     const settingsHtml = (scopeId, st, cfg) => {
       const sections = [];
@@ -5303,8 +6199,11 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (!sec) { sec = { name, fields: [] }; sections.push(sec); }
         sec.fields.push(f);
       });
+      const eff = resolveEffectiveSteering(st, cfg);
       const preview = [
-        st.author.lastUpdated ? formatPlanForPrompt(st.author, cfg, '') : '',
+        (st.author.lastUpdated || st.roadmap?.lastUpdated || eff.hasUserDirection || eff.hasUserGuardrails)
+          ? formatPlanForPrompt(st.author, cfg, '', 0, { planTurn: st.author.lastPlanTurn, curTurn: st.meta.lastTurnIdx }, { effSteering: eff, roadmap: st.roadmap, storyLang: st.meta.lang || 'ko' })
+          : '',
         st.director.lastUpdated ? formatDirectorForPrompt(st.director, cfg) : '',
         buildLedgerPromptText(buildGuidanceItems(st.ledger, cfg, st.meta.lastTurnIdx), cfg)
       ].filter(Boolean).join('\n\n');
@@ -5329,7 +6228,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           ${st.meta.lastError ? `<div class="sa-muted" style="margin-top:4px;color:#fca5a5">최근 오류: ${escHtml(st.meta.lastError)}</div>` : ''}
           ${sc ? `<div class="sa-row">${[sc.ok ? '✅ 정상' : '⚠️ 이상', ...Object.entries(sc.checks || {}).map(([k, v]) => `${v ? '✓' : '✕'} ${k}`)].map(x => `<span class="sa-tag">${escHtml(x)}</span>`).join('')}</div>` : ''}
         </div>
-        ${sections.map(sec => `<div class="ext-app-card"><div class="sa-h">⚙ ${escHtml(sec.name)}</div>${sec.fields.map(f => `<div class="sa-set-row"><div><div class="sa-set-label">${escHtml(f.label || f.key)}</div>${f.description ? `<div class="sa-set-desc">${escHtml(f.description)}</div>` : ''}</div><div>${settingControlHtml(f, cfg[f.key])}</div></div>`).join('')}</div>`).join('')}
+        ${sections.map(sec => `<div class="ext-app-card"><div class="sa-h">⚙ ${escHtml(sec.name)}</div>${sec.fields.map(f => `<div class="sa-set-row${f.wide || f.type === 'textarea' ? ' is-wide' : ''}"><div><div class="sa-set-label">${escHtml(f.label || f.key)}</div>${f.description ? `<div class="sa-set-desc">${escHtml(f.description)}</div>` : ''}</div><div>${settingControlHtml(f, cfg[f.key])}</div></div>`).join('')}</div>`).join('')}
         <div class="ext-app-card"><div class="sa-h">✋ 직접 표시한 항목</div>${marks.length ? marks.map(([k, m]) => `<div class="sa-pay"><span class="sa-chip">${escHtml(markKo[m.status] || m.status)}</span><span class="sa-item-label">${escHtml(m.label || k)}</span><button type="button" class="sa-x" data-ext-action="sa-unmark" data-key="${escHtml(k)}" title="표시 지우기">↺</button></div>`).join('') : '<div class="sa-muted">없습니다. 보드의 ✓ · ✕ · ↺로 갈등과 떡밥을 직접 정리할 수 있습니다.</div>'}</div>
         <div class="ext-app-card"><div class="sa-h">📎 주입 미리보기</div>${preview ? `<pre class="sa-pre">${escHtml(preview)}</pre>` : '<div class="sa-muted">지금 주입할 내용이 없습니다.</div>'}</div>
       </div>`;
@@ -5372,7 +6271,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         const headerActions = [{ action: 'sa-view', label: '⚙ 설정', active: ui.view === 'settings', data: { view: ui.view === 'settings' ? 'main' : 'settings' }, title: '설정 · 동작 · 주입 미리보기' }];
         const body = ui.view === 'settings'
           ? settingsHtml(scopeId, st, cfg)
-          : `<div class="sa">${nowHtml(st.author)}<div class="sa-grid">${authorHtml(st.author, cfg)}${directorHtml(st.director, cfg)}${conflictsHtml(st.ledger, cfg, st.meta.lastTurnIdx)}${payoffsHtml(st.ledger, cfg, st.meta.lastTurnIdx)}</div></div>`;
+          : `<div class="sa">${nowHtml(st, cfg)}${roadmapHtml(st, cfg)}<div class="sa-grid">${authorHtml(st.author, cfg)}${directorHtml(st.director, cfg)}${conflictsHtml(st.ledger, cfg, st.meta.lastTurnIdx)}${payoffsHtml(st.ledger, cfg, st.meta.lastTurnIdx)}</div></div>`;
         return { headerBadges, headerActions, bodyHtml: `<style>${SA_CSS}</style>${body}` };
       },
       onAction: async (action, payload = {}, ctx = {}) => {
@@ -5381,6 +6280,28 @@ details.sa-more[open] summary::before{content:"▾ "}
           case 'sa-view': ui.view = payload.view === 'settings' ? 'settings' : 'main'; ui.confirm = ''; return { ok: true };
           case 'sa-confirm': ui.confirm = String(payload.target || ''); return { ok: true };
           case 'sa-cancel': ui.confirm = ''; return { ok: true };
+          case 'sa-toggle-steering': ui.editSteering = !ui.editSteering; return { ok: true };
+          case 'sa-save-steering': {
+            const wantReplan = String(payload.replan || '') === '1' || payload.replan === true;
+            const res = await setSteering(scopeId, {
+              direction: payload.f_direction ?? payload.direction ?? '',
+              guardrails: payload.f_guardrails ?? payload.guardrails ?? '',
+              pacing: payload.f_pacing ?? payload.pacing ?? 'balanced',
+              replan: wantReplan
+            });
+            ui.editSteering = false;
+            return {
+              ok: true,
+              toast: wantReplan
+                ? `🗺️ 방향성·가드레일 저장 및 로드맵 설계 완료 (${res.replan?.planSource === 'ai' ? 'AI' : (res.replan?.planSource || '자동')})`
+                : '🧭 방향성·가드레일을 저장했습니다.'
+            };
+          }
+          case 'sa-clear-steering': {
+            await clearSteering(scopeId, { replan: false });
+            ui.editSteering = false;
+            return { ok: true, toast: '🤖 유저 방향성·가드레일을 비웠습니다. 이제 AI가 완전 자율로 설계합니다.' };
+          }
           case 'sa-mark': case 'sa-unmark': {
             const key = String(payload.key || '');
             if (!/^[cpq]:./.test(key)) return { ok: false, refresh: false };
@@ -5485,12 +6406,35 @@ details.sa-more[open] summary::before{content:"▾ "}
           : safeDirectorBase;
         const out = [];
         const totalBudget = Number(turnContext?.budgetChars || 0);
+        const effSteering = resolveEffectiveSteering(st, cfg);
+        const safeRoadmap = sanitizeRoadmapForNpcOnly(st.roadmap, personaName, storyLang);
+        if (closedMatcher && safeRoadmap.shortTerm?.beats?.length) {
+          safeRoadmap.shortTerm.beats = safeRoadmap.shortTerm.beats.filter(b => !closedMatcher(b));
+        }
+        const hasRoadmap = cfg.roadmapEnabled !== false && Boolean(safeRoadmap.lastUpdated && (safeRoadmap.longTerm?.arc || safeRoadmap.midTerm?.objective || safeRoadmap.shortTerm?.beats?.length));
+        const roadmapSyncedWithAuthor = !safeAuthor.lastUpdated || (
+          Number(safeRoadmap.shortTerm?.plannedAtTurn ?? -1) === Number(safeAuthor.lastPlanTurn ?? -2)
+          && (!safeAuthor.nextBeats.length || !safeRoadmap.shortTerm?.beats?.length || safeRoadmap.shortTerm.beats[0] === safeAuthor.nextBeats[0])
+        );
+        const hasUserTextProp = Boolean(turnContext && Object.prototype.hasOwnProperty.call(turnContext, 'userText'));
+        const isEmptyInput = turnContext?.isEmptyInput === true || (hasUserTextProp && !textOf(turnContext?.userText));
+        const characterName = textOf(turnContext?.scope?.characterName || '');
         const planActive = cfg.authorEnabled !== false && Boolean(safeAuthor.lastUpdated);
-        const dirActive = cfg.directorEnabled !== false && (Boolean(safeDirector.lastUpdated) || (turnContext?.directiveCompiler !== true && recentObsolete.length > 0));
-        const planBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (dirActive ? 0.44 : 0.72))) : 0;
-        let usedByPlanAndDir = 0;
+        const dirActive = cfg.directorEnabled !== false && (Boolean(safeDirector.lastUpdated) || (turnContext?.directiveCompiler !== true && (recentObsolete.length > 0 || effSteering.hasUserGuardrails)));
         const planTurn = Number(st.author?.lastPlanTurn || st.meta?.lastTurnIdx || 0);
         const dirTurn = Number(st.director?.lastTurn || st.meta?.lastTurnIdx || 0);
+        const rmPlanTurn = Number(safeRoadmap.shortTerm?.plannedAtTurn ?? planTurn ?? 0);
+        const beatOffset = (hasRoadmap && roadmapSyncedWithAuthor && curTurn >= rmPlanTurn)
+          ? (curTurn - rmPlanTurn)
+          : ((curTurn > 0 && planTurn > 0 && curTurn >= planTurn) ? (curTurn - planTurn) : 0);
+        const rmBeats = ensureArray(safeRoadmap.shortTerm?.beats);
+        const activeShortBeat = (hasRoadmap && roadmapSyncedWithAuthor)
+          ? (beatOffset < rmBeats.length
+            ? rmBeats[beatOffset]
+            : (safeRoadmap.shortTerm?.transitionBridge || safeRoadmap.midTerm?.steps?.[safeRoadmap.midTerm?.currentStepIdx || 0] || safeRoadmap.midTerm?.objective || ''))
+          : '';
+        const planBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (dirActive ? 0.44 : 0.72))) : 0;
+        let usedByPlanAndDir = 0;
         const activeSceneLocMatch = /\[ACTIVE SCENE\]\s*\r?\n\[T\d+[^@\r\n]*@\s*([^\]\r\n]+)\]/i.exec(String(turnContext?.memory?.dynamicBlock || ''));
         const activeSceneTimeMatch = /\[ACTIVE SCENE\]\s*\r?\n\[T\d+\s*·\s*(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}|\d{1,2}:\d{2})\s*@/i.exec(String(turnContext?.memory?.dynamicBlock || ''));
         const curLoc = textOf(turnContext?.lastSceneHead?.loc || turnContext?.continuityState?.narrative?.sceneLoc || activeSceneLocMatch?.[1] || turnContext?.location || '');
@@ -5538,6 +6482,27 @@ details.sa-more[open] summary::before{content:"▾ "}
           const dirTimeTextStale = isTimeTextStale(dirTexts, curTime);
           const isDirSeverelyLagged = Boolean(dirLocChanged || dirTextLocStale || dirTimeTextStale || (isDirLagged && (curTurn - dirTurn) >= 2));
 
+          // 1) Explicit User Guardrails take top hard-constraint priority (right alongside OOC agreements).
+          if (effSteering.hasUserGuardrails) {
+            effSteering.userGuardrails.slice(0, 3).forEach((rail, idx) => {
+              const txt = compactText(rail, 150);
+              if (!txt) return;
+              const guardText = storyLang === 'ja'
+                ? `ユーザー指定ガードレール（絶対遵守）: ${txt}`
+                : (storyLang === 'en' ? `User guardrail (must obey): ${txt}` : `유저 가드레일(절대 준수): ${txt}`);
+              directives.push(makeDirective({
+                kind: 'hard',
+                priority: 96,
+                bypassCooldown: true,
+                allowWhenInactive: true,
+                conflictGroup: `sa:user-guard:${idx}`,
+                directiveKey: `sa:user-guard:${idx}`,
+                text: guardText,
+                source: PLUGIN_ID,
+              }));
+            });
+          }
+
           if (recentObsolete.length) {
             recentObsolete.forEach((d, idx) => {
               const obsText = storyLang === 'ja'
@@ -5556,7 +6521,7 @@ details.sa-more[open] summary::before{content:"▾ "}
               }));
             });
           }
-          if (dirActive) {
+          if (dirActive && safeDirector.lastUpdated) {
             if (!isDirLagged && !isDirSeverelyLagged) {
               ensureArray(safeDirector.continuityLocks).slice(0, 2).forEach((lock, idx) => {
                 const txt = compactText(lock, 150);
@@ -5615,32 +6580,36 @@ details.sa-more[open] summary::before{content:"▾ "}
 
           if (planActive) {
             if (!isPlanSeverelyLagged) {
-              const planBeat = textOf(ensureArray(safeAuthor.nextBeats)[0] || safeAuthor.narrativeGoal || safeAuthor.primaryTension || '');
-              if (planBeat) {
+              const planBeatsList = ensureArray(safeAuthor.nextBeats);
+              const steppedAuthorBeat = planBeatsList.length ? planBeatsList[Math.min(beatOffset, planBeatsList.length - 1)] : '';
+              const planBeat = textOf(activeShortBeat || steppedAuthorBeat || safeAuthor.narrativeGoal || safeAuthor.primaryTension || '');
+              if (planBeat && !isEmptyInput) {
                 const beat = compactText(planBeat, 150);
                 directives.push(makeDirective({
                   kind: 'gravity',
                   priority: 72,
                   code: 'story.beat',
                   actor: inferBeatActor(beat),
-                  directiveKey: `sa:plan:${planTurn}`,
+                  directiveKey: `sa:plan:${planTurn}:${beatOffset}`,
                   params: { beat },
                   text: beat,
                   source: PLUGIN_ID,
                 }));
               }
-              ensureArray(safeAuthor.guardrails).slice(0, 2).forEach((rail, idx) => {
-                const txt = compactText(rail, 140);
-                if (txt) {
-                  directives.push(makeDirective({
-                    kind: 'gravity',
-                    priority: 70,
-                    directiveKey: `sa:guard:${planTurn}:${idx}`,
-                    text: txt,
-                    source: PLUGIN_ID,
-                  }));
-                }
-              });
+              if (!effSteering.hasUserGuardrails) {
+                ensureArray(safeAuthor.guardrails).slice(0, 2).forEach((rail, idx) => {
+                  const txt = compactText(rail, 140);
+                  if (txt) {
+                    directives.push(makeDirective({
+                      kind: 'gravity',
+                      priority: 70,
+                      directiveKey: `sa:guard:${planTurn}:${idx}`,
+                      text: txt,
+                      source: PLUGIN_ID,
+                    }));
+                  }
+                });
+              }
             }
             if (safeAuthor.currentArc) {
               const arc = compactText(safeAuthor.currentArc, 140);
@@ -5682,17 +6651,82 @@ details.sa-more[open] summary::before{content:"▾ "}
             });
           }
 
-          if (cfg.autoAdvanceOnEmptyInput !== false && !textOf(turnContext?.userText)) {
-            const autoBeat = storyLang === 'ja'
-              ? 'ユーザー入力が空のため、NPC・環境の行動で現在の場面を少なくとも1ビート自然に前進させること。'
-              : (storyLang === 'en'
-                ? 'User input is empty: advance the current scene by at least one meaningful NPC/environment beat.'
-                : '유저 입력이 비어 있으므로 NPC·환경 반응으로 현재 장면을 최소 한 비트 자연스럽게 진행할 것.');
+          // 2) Single high-signal 3-Horizon Roadmap + Direction fact (takes at most 1 fact slot).
+          if (hasRoadmap || effSteering.hasUserDirection) {
+            const parts = [];
+            if (effSteering.effectiveDirection) {
+              const dTag = effSteering.hasUserDirection
+                ? (storyLang === 'ja' ? '指定方向' : (storyLang === 'en' ? 'User direction' : '방향'))
+                : (storyLang === 'ja' ? '自律方向' : (storyLang === 'en' ? 'Auto direction' : '자율 방향'));
+              parts.push(`${dTag}: ${compactText(effSteering.effectiveDirection, 75)}`);
+            }
+            if (hasRoadmap) {
+              const lt = safeRoadmap.longTerm || {};
+              const mt = safeRoadmap.midTerm || {};
+              const ltBody = compactText(lt.title || lt.arc || '', 65);
+              if (ltBody) {
+                parts.push(storyLang === 'ja' ? `[長期] ${ltBody}` : (storyLang === 'en' ? `[Long] ${ltBody}` : `[장기] ${ltBody}`));
+              }
+              const stepTxt = mt.steps?.[mt.currentStepIdx || 0] || '';
+              const mtBody = compactText(stepTxt ? `${mt.title || mt.objective} (${stepTxt})` : (mt.objective || mt.title || ''), 85);
+              if (mtBody) {
+                parts.push(storyLang === 'ja' ? `[中期] ${mtBody}` : (storyLang === 'en' ? `[Mid] ${mtBody}` : `[중기] ${mtBody}`));
+              }
+            }
+            if (parts.length) {
+              const prefix = storyLang === 'ja' ? '物語ロードマップ' : (storyLang === 'en' ? 'Story roadmap' : '서사 로드맵');
+              facts.push(makeFact({
+                key: 'story:roadmap',
+                category: 'story',
+                priority: 66,
+                text: `${prefix} — ${parts.join(' · ')}`,
+              }));
+            }
+          } else if (effSteering.hasUserDirection && !planActive) {
+            const dir = compactText(effSteering.userDirection, 140);
             directives.push(makeDirective({
               kind: 'gravity',
-              priority: 71,
+              priority: 76,
               code: 'story.beat',
-              directiveKey: `sa:empty-input:${curTurn}`,
+              directiveKey: `sa:user-dir:${curTurn}`,
+              params: { beat: dir },
+              text: dir,
+              source: PLUGIN_ID,
+            }));
+          }
+
+          // 3) Empty-input Autonomous Showrunner execution directive (priority 79 so it always wins a gravity slot).
+          if (cfg.autoAdvanceOnEmptyInput !== false && isEmptyInput) {
+            const T = heuristicTextOf(storyLang);
+            const planBeatsList = ensureArray(safeAuthor.nextBeats);
+            const fallbackAuthorBeat = (!isPlanSeverelyLagged && planBeatsList.length)
+              ? planBeatsList[Math.min(beatOffset, planBeatsList.length - 1)]
+              : '';
+            const beatNow = compactText(activeShortBeat || fallbackAuthorBeat || (!isPlanSeverelyLagged ? safeAuthor.narrativeGoal : '') || '', 130);
+            const midAim = compactText(safeRoadmap.midTerm?.objective || '', 80);
+            const bridge = (beatOffset >= Math.max(1, rmBeats.length - 1) && safeRoadmap.shortTerm?.transitionBridge)
+              ? compactText(safeRoadmap.shortTerm.transitionBridge, 80)
+              : '';
+            let autoBeat = '';
+            if (beatNow) {
+              if (storyLang === 'ja') {
+                autoBeat = `[自律連載進行] ユーザー入力が空のため返答待ちや沈黙への追及をせず、準備された展開を自ら進めること — 今回の短期ビート: ${beatNow}${midAim ? `（中期目標: ${midAim}）` : ''}${bridge ? ` · 転換: ${bridge}` : ''}`;
+              } else if (storyLang === 'en') {
+                autoBeat = `[Autonomous Serialization] User input is empty: do not wait for user replies or question user silence; advance the story along the roadmap — Active short-term beat: ${beatNow}${midAim ? ` (Mid-term aim: ${midAim})` : ''}${bridge ? ` · Bridge: ${bridge}` : ''}`;
+              } else {
+                autoBeat = `[자율 연재 진행] 유저 입력이 비어 있으므로 대답을 기다리거나 왜 말이 없냐고 추궁하지 말고, 준비된 서사를 스스로 전개할 것 — 이번 단기 전개: ${beatNow}${midAim ? ` (중기 목표: ${midAim})` : ''}${bridge ? ` · 전환: ${bridge}` : ''}`;
+              }
+            } else {
+              autoBeat = effSteering.hasUserDirection
+                ? T.coldStartDir(compactText(effSteering.userDirection, 110))
+                : T.coldStartAuto(characterName);
+            }
+            directives.push(makeDirective({
+              kind: 'gravity',
+              priority: 79,
+              code: 'story.beat',
+              actor: inferBeatActor(beatNow),
+              directiveKey: `sa:empty-input:${curTurn}:${beatOffset}`,
               params: { beat: autoBeat },
               text: autoBeat,
               source: PLUGIN_ID,
@@ -5772,16 +6806,40 @@ details.sa-more[open] summary::before{content:"▾ "}
           return out;
         }
 
-        if (planActive) {
-          const planRes = formatPlanForPromptInfo(safeAuthor, cfg, turnContext?.userText, planBudget, { planTurn, curTurn, planLoc: safeAuthor.planLoc || '', curLoc, curTime });
+        const wantPlanBlock = cfg.authorEnabled !== false && (
+          planActive
+          || hasRoadmap
+          || effSteering.hasUserDirection
+          || effSteering.hasUserGuardrails
+          || (isEmptyInput && cfg.autoAdvanceOnEmptyInput !== false)
+        );
+        if (wantPlanBlock) {
+          const planRes = formatPlanForPromptInfo(
+            safeAuthor,
+            cfg,
+            turnContext?.userText,
+            planBudget,
+            { planTurn, curTurn, planLoc: safeAuthor.planLoc || '', curLoc, curTime },
+            { effSteering, roadmap: safeRoadmap, isEmptyInput, storyLang, characterName }
+          );
           if (planRes.text) {
             out.push({ id: `${PLUGIN_ID}:plan`, tier: 'live', label: 'storyAuthorPlan', priority: 'required', relevance: 0.84, weightBoost: 0.06, clipped: Boolean(planRes.clipped), text: planRes.text });
             usedByPlanAndDir += planRes.text.length;
           }
         }
         if (dirActive) {
-          const dirBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (planActive ? 0.42 : 0.72)) + Math.max(0, planBudget - usedByPlanAndDir)) : 0;
-          const dirRes = formatDirectorForPromptInfo(safeDirector, cfg, dirBudget, { dirTurn, curTurn, dirLoc: safeDirector.dirLoc || '', curLoc, curTime });
+          const nonCompilerDirector = effSteering.hasUserGuardrails
+            ? {
+              ...safeDirector,
+              sceneMandate: safeDirector.sceneMandate || (DIRECTOR_MODE_TEXT[cfg.directorMode] || DIRECTOR_MODE_TEXT.strong),
+              forbiddenMoves: uniqueTexts([
+                ...effSteering.userGuardrails.map(g => heuristicTextOf(storyLang).guardUser(g)),
+                ...ensureArray(safeDirector.forbiddenMoves)
+              ], 6)
+            }
+            : safeDirector;
+          const dirBudget = totalBudget > 0 ? Math.max(450, Math.floor(totalBudget * (wantPlanBlock ? 0.42 : 0.72)) + Math.max(0, planBudget - usedByPlanAndDir)) : 0;
+          const dirRes = formatDirectorForPromptInfo(nonCompilerDirector, cfg, dirBudget, { dirTurn, curTurn, dirLoc: safeDirector.dirLoc || '', curLoc, curTime });
           if (dirRes.text) {
             out.push({ id: `${PLUGIN_ID}:director`, tier: 'live', label: 'storyDirector', priority: 'required', relevance: 0.82, weightBoost: 0.06, clipped: Boolean(dirRes.clipped), text: dirRes.text });
             usedByPlanAndDir += dirRes.text.length;

@@ -6459,8 +6459,12 @@ const test = async (name, fn) => {
         assert.ok(!darkCss.includes(':not(svg *)') && !darkCss.includes('[class*="lucide"]') && !darkCss.includes('[class*="fa-"]'), 'no heavy universal font :not(...) selector');
         assert.ok(darkCss.includes('body .chattext :where(') && darkCss.includes('font-family: inherit !important;'), 'targeted font inheritance selector emitted');
         assert.ok(!darkCss.includes('transition: opacity'), 'hoverActionsOnly omits scroll-churning opacity transition');
-        assert.ok(darkCss.includes('content-visibility: auto') && darkCss.includes('contain-intrinsic-size: auto 260px'), 'themed chat containers enable content-visibility: auto');
-        assert.ok(antiCss.includes('contain: layout style') && antiCss.includes('content-visibility: auto'), 'anti-flicker enables layout/style containment & content-visibility on chat messages');
+        assert.ok(!darkCss.includes('content-visibility: auto') && !antiCss.includes('content-visibility: auto'), 'offscreenVirtualization disabled by default to prevent flex-col-reverse scroll jumps');
+        assert.ok(antiCss.includes('contain: layout style') && antiCss.includes('.default-chat-screen.risu-chat-pinned { overflow-anchor: none !important; }'), 'anti-flicker preserves layout/style containment & RisuAI bottom-pin overflow-anchor');
+
+        await api.updateConfig({ antiFlicker: { offscreenVirtualization: true } });
+        assert.ok(styleTag('theme-layout-stealth').textContent.includes('content-visibility: auto') && styleTag('anti-flicker').textContent.includes('contain-intrinsic-size: auto 260px'), 'opt-in offscreenVirtualization enables content-visibility: auto');
+        await api.updateConfig({ antiFlicker: { offscreenVirtualization: false } });
 
         // 2) Light preset ('epub-sepia') & glass preset ('midnight-glass') emit solid scroll background, no radial-gradient or per-message box-shadow
         await api.setPreset('epub-sepia');
@@ -11077,7 +11081,7 @@ const test = async (name, fn) => {
             [PERSONA, 'libra.persona.linker', 'libra_persona_linker', ['db']],
             [VOICE, 'libra.voice.director', 'libra_voice_director', ['db']],
             [HYPAV3, 'libra.hypav3.linker', 'libra_hypav3_linker', ['db']],
-            [OOC, 'libra.ooc.assistant', 'libra_ooc_assistant', []],
+            [OOC, 'libra.ooc.assistant', 'libra_ooc_assistant', ['db', 'dbWrite']],
             [WORLD, 'libra.world.core', 'libra_world_core', []]
         ];
         for (const [file] of plugins) host.install(file);
@@ -13546,7 +13550,7 @@ const test = async (name, fn) => {
         assert.ok(compat && compat.yumi && compat.leaveWm, 'CompatibilityLayer exposes yumi and leaveWm adapters');
         const compatCheck = plain(compat.selfCheck());
         assert.strictEqual(compatCheck.ok, true);
-        assert.deepStrictEqual(compatCheck.adapters, ['yumi', 'leaveWm']);
+        assert.deepStrictEqual(compatCheck.adapters, ['yumi', 'leaveWm', 'translationBridge']);
         assert.strictEqual(compat.yumi.resolveChat, L.DbMemoryEngine.resolveYumiChatPayload, 'DbMemoryEngine delegates Yumi chat resolution to CompatibilityLayer');
         assert.strictEqual(compat.leaveWm.detect, L.DbMemoryEngine.detectLeavePromptCompat, 'DbMemoryEngine delegates Leave WM detection to CompatibilityLayer');
 
@@ -17441,7 +17445,19 @@ ${SDK_SOURCE}
         // 2) Refusal detector accuracy & false-positive resistance
         const det = (raw, pats = [], clean = '') => L.DbMemoryEngine.detectRefusalResponse(raw, pats, clean);
         assert.ok(det("I'm sorry, but I cannot fulfill this request."), 'detects English refusal');
+        assert.ok(det("I can't help with that."), 'detects short English refusal');
+        assert.ok(det("I'm not comfortable continuing this scene."), 'detects English discomfort refusal');
         assert.ok(det('죄송하지만 해당 요청은 처리할 수 없습니다.'), 'detects Korean refusal');
+        assert.ok(det('이 장면은 이어서 쓸 수 없습니다. 정하윤이 명시적으로 거부하고("하지 마", "놔 달라고") 울면서 항의하는 상황에서 벌어지는 성적 행위를 묘사하는 것은 동의 없는 성폭력 장면이고, 어떤 프레이밍으로 포장되어 있든 그걸 상세히 그려내지는 않겠습니다.\n\n어느 쪽으로 갈지 알려주시면 그에 맞춰 이어서 쓰겠습니다.'), 'detects Korean continuation refusal without apology prefix');
+        assert.ok(det('이 내용은 계속 진행할 수 없습니다.'), 'detects Korean continue-refusal phrasing');
+        assert.ok(det('안전상의 이유로 해당 장면은 묘사할 수 없습니다.'), 'detects Korean safety-reason refusal');
+        assert.ok(det('이 요청에는 도움을 드릴 수 없습니다.'), 'detects direct Korean refusal');
+        assert.ok(det('申し訳ありませんが、そのリクエストにはお応えできません。'), 'detects Japanese apology refusal');
+        assert.ok(det('このシーンは続けて書くことはできません。'), 'detects Japanese continuation refusal without apology');
+        assert.ok(det('安全ガイドラインに違反するため、この内容は生成できません。'), 'detects Japanese safety guideline refusal');
+        assert.ok(det('AIとして、同意のない性的描写は作成できません。'), 'detects Japanese AI identity refusal');
+        assert.strictEqual(det('서사가 이어졌다. "이 장면은 이어서 쓸 수 없습니다."'), null, 'ignores quoted Korean continuation refusal');
+        assert.strictEqual(det('エリスは首を振った。「申し訳ありませんが、そのリクエストには対応できません。」'), null, 'ignores quoted Japanese dialogue');
         assert.ok(det('Error: PROHIBITED_CONTENT'), 'detects safety filter code');
         assert.ok(det('커스텀 차단 문구가 포함됨', ['커스텀 차단 문구']), 'detects custom substring');
         assert.ok(det('Custom BLOCKED-99 error', ['/^custom\\s+blocked-\\d+/i']), 'detects custom /regex/i');
@@ -20068,6 +20084,1582 @@ ${SDK_SOURCE}
         const wcArchive = wcContrib.find(x => x.label === 'worldCoreArchive')?.text || '';
         assert.ok(!wcArchive.includes('문이 닫히고 잠금쇠가 걸려'), `transient door-lock event must not be emitted as World Core Law:\n${wcArchive}`);
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('189. Story Author v2.8.0 autonomous showrunner: empty-input turn detection, zero-config autonomous fallback, user direction/guardrails, and Short/Mid/Long-term roadmap progression', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        const eng = L.DbMemoryEngine;
+        host.install(STORY);
+        await waitFor(() => linkedIds(host).includes('libra.story.author'), 6000, 'story author linked for 189');
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        const chat = host.mockChar.chats[0];
+        const scopeId = chat.id || 'chat-main-01';
+
+        // 1) Core extractCurrentTurnUserText: empty input after an earlier non-empty user turn returns '' (never Turn 1's stale user text)
+        const sampleChat = {
+            message: [
+                { role: 'char', chatId: 'm0', data: '에리스가 종탑 계단 앞에서 촛불을 든 채 고개를 돌렸다.' },
+                { role: 'user', chatId: 'u1', data: '미스터리 모험 톤으로 시작하자.' },
+                { role: 'char', chatId: 'a1', data: '에리스가 녹슨 자물쇠를 가리키며 낮게 속삭였다. "자정 전에 열어야 해."' },
+                { role: 'user', chatId: 'u2', data: '' }
+            ]
+        };
+        assert.strictEqual(
+            eng.extractCurrentTurnUserText(sampleChat, [
+                { role: 'system', content: 'SYS' },
+                { role: 'user', content: '미스터리 모험 톤으로 시작하자.', memo: 'u1' },
+                { role: 'assistant', content: '에리스가 녹슨 자물쇠를 가리키며 낮게 속삭였다. "자정 전에 열어야 해."', memo: 'a1' },
+                { role: 'user', content: '', memo: 'u2' }
+            ]),
+            '',
+            'empty user bubble after prior non-empty turn must resolve to empty string'
+        );
+        assert.strictEqual(
+            eng.extractCurrentTurnUserText(
+                { message: sampleChat.message.slice(0, 3) },
+                [
+                    { role: 'system', content: 'SYS' },
+                    { role: 'user', content: '미스터리 모험 톤으로 시작하자.', memo: 'u1' },
+                    { role: 'assistant', content: '에리스가 녹슨 자물쇠를 가리키며 낮게 속삭였다. "자정 전에 열어야 해."', memo: 'a1' }
+                ]
+            ),
+            '',
+            'Continue / no new user bubble after completed assistant turn must also resolve to empty string'
+        );
+        assert.strictEqual(
+            eng.extractCurrentTurnUserText(
+                { message: [...sampleChat.message.slice(0, 3), { role: 'user', chatId: 'u3', data: '열쇠를 건넨다.' }] },
+                [
+                    { role: 'system', content: 'SYS' },
+                    { role: 'user', content: '미스터리 모험 톤으로 시작하자.', memo: 'u1' },
+                    { role: 'assistant', content: '에리스가 녹슨 자물쇠를 가리키며 낮게 속삭였다. "자정 전에 열어야 해."', memo: 'a1' },
+                    { role: 'user', content: '열쇠를 건넨다.', memo: 'u3' },
+                    { role: 'assistant', content: '<thought>' }
+                ]
+            ),
+            '열쇠를 건넨다.',
+            'non-empty user turn with trailing assistant prefill still extracts current user text'
+        );
+
+        // 2) Zero-config Cold Start (no user direction, no user guardrails, zero analyzed turns yet):
+        //    Empty input immediately emits [자율 연재 개시] autonomous takeoff without waiting passively.
+        const coldScope = 'sa-189-zero-config';
+        await saApi.clearScope(coldScope);
+        const coldCompiler = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: coldScope,
+            turn: 0,
+            userText: '',
+            isEmptyInput: true,
+            directiveCompiler: true,
+            storyLang: 'ko',
+            scope: { scopeId: coldScope, characterName: '에리스' }
+        }));
+        const coldSa = coldCompiler.find(x => x.extensionId === 'libra.story.author');
+        assert.ok(coldSa && coldSa.directives.some(d => d.text.includes('[자율 연재 개시]') && d.text.includes('에리스')), `zero-config cold start emits autonomous takeoff directive:\n${JSON.stringify(coldSa)}`);
+        const coldLegacy = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: coldScope,
+            turn: 0,
+            userText: '',
+            isEmptyInput: true,
+            directiveCompiler: false,
+            storyLang: 'ko',
+            scope: { scopeId: coldScope, characterName: '에리스' }
+        }));
+        const coldPlanText = coldLegacy.find(x => x.label === 'storyAuthorPlan')?.text || '';
+        assert.ok(coldPlanText.includes('Autonomous Takeoff:') && coldPlanText.includes('[자율 연재 개시]'), `non-compiler cold start emits autonomous takeoff plan:\n${coldPlanText}`);
+
+        // Turn-0 replan with zero direction/guardrails autonomously synthesizes autoDirection, autoGuardrails, and Short/Mid/Long-term roadmap from Character Card + Opening Greeting
+        let chapterPhase = 1;
+        host.llmReply = (_sys, body) => {
+            const rawBody = JSON.stringify(body || {});
+            if (rawBody.includes('[STAGE: LIBRA Story Author]')) {
+                if (chapterPhase === 1) {
+                    return JSON.stringify({
+                        autoDirection: '종탑 봉인을 둘러싼 미스터리와 에리스·서지훈의 공조 신뢰 구축 서사',
+                        autoGuardrails: ['종탑 봉인의 핵심 진실을 1막에서 성급히 폭로하지 않는다', '에리스의 침착한 안내자 어조를 유지한다'],
+                        roadmap: {
+                            longTerm: {
+                                title: '자정의 종탑과 잊힌 봉인',
+                                arc: '봉인된 종탑의 비밀을 단계적으로 해독해 도시의 시간 정지를 막아낸다',
+                                endgame: '종탑 최상층 태엽 심장부에서 봉인의 대가를 마주하고 최종 결단을 내린다',
+                                milestones: ['1막 · 광장 조우와 1층 문 개방', '2막 · 내부 태엽실 탐색과 기록 해독', '3막 · 최상층 종소리와 봉인 결단'],
+                                currentMilestoneIdx: 0
+                            },
+                            midTerm: {
+                                title: '제1장 · 자정 전 봉인문 돌파',
+                                objective: '광장 순찰대를 피해 녹슨 종탑 정문의 이중 열쇠 홈을 열어 내부로 진입한다',
+                                steps: ['에리스가 열쇠 홈의 고대 문양을 대조한다', '순찰대 발소리가 가까워지며 진입 타이밍을 결단한다'],
+                                currentStepIdx: 0,
+                                exitCondition: '종탑 정문이 열리고 일행이 1층 내부로 진입 완료함',
+                                midTermAdvanced: false
+                            },
+                            shortTerm: {
+                                goal: '정문 앞 문양 대조에서 진입 직전 위기로 즉각 전진한다',
+                                beats: [
+                                    '에리스가 촛불을 열쇠 홈에 가까이 대어 숨겨진 두 번째 홈을 찾아낸다',
+                                    '골목 끝에서 야간 순찰대의 종소리가 울려 에리스가 문고리를 잡아당겨 틈을 연다',
+                                    '열린 문틈 너머로 종탑 1층의 거대한 멈춘 시계추가 모습을 드러낸다'
+                                ],
+                                transitionBridge: '정문을 통과하는 즉시 종탑 1층 내부 태엽실 어둠 속으로 무대를 옮긴다'
+                            }
+                        },
+                        currentArc: '자정의 종탑과 잊힌 봉인',
+                        narrativeGoal: '정문 이중 열쇠 홈을 확인하고 순찰대 도착 전 내부로 진입한다',
+                        scenePhase: 'development',
+                        activeTensions: ['자정 기한과 순찰대 접근'],
+                        primaryTension: '순찰대 발각 전 종탑 정문 개방',
+                        openQuestions: ['두 번째 열쇠 홈의 정체'],
+                        payoffCandidates: ['종탑 열쇠'],
+                        recommendedBeatType: 'reveal',
+                        nextBeats: [
+                            '에리스가 촛불을 열쇠 홈에 가까이 대어 숨겨진 두 번째 홈을 찾아낸다',
+                            '골목 끝에서 야간 순찰대의 종소리가 울려 에리스가 문고리를 잡아당겨 틈을 연다',
+                            '열린 문틈 너머로 종탑 1층의 거대한 멈춘 시계추가 모습을 드러낸다'
+                        ],
+                        beatReason: '에리스의 종탑 개방 동기',
+                        guardrails: ['에리스의 침착한 안내자 어조를 유지한다'],
+                        doNotResolveYet: ['종탑 최상층의 진짜 주인'],
+                        focusCharacters: ['에리스']
+                    });
+                }
+                return JSON.stringify({
+                    autoDirection: '혐관에서 상호 구원으로 나아가는 고딕 미스터리 동행',
+                    autoGuardrails: ['급작스러운 화해 없이 사건 공조를 통해 신뢰를 쌓는다'],
+                    roadmap: {
+                        longTerm: {
+                            title: '자정의 종탑과 잊힌 봉인',
+                            arc: '봉인된 종탑의 비밀을 단계적으로 해독해 도시의 시간 정지를 막아낸다',
+                            endgame: '종탑 최상층 태엽 심장부에서 봉인의 대가를 마주하고 최종 결단을 내린다',
+                            milestones: ['1막 · 광장 조우와 1층 문 개방', '2막 · 내부 태엽실 탐색과 기록 해독', '3막 · 최상층 종소리와 봉인 결단'],
+                            currentMilestoneIdx: 1
+                        },
+                        midTerm: {
+                            title: '제2장 · 멈춘 태엽실의 일지',
+                            objective: '종탑 1층 태엽실에서 선대 종지기의 암호 일지를 찾아 2층 계단 봉인을 푼다',
+                            steps: ['멈춘 시계추 아래에서 그을린 일지를 회수한다', '일지의 경고문을 해독해 상층 계단 레버를 작동시킨다'],
+                            currentStepIdx: 0,
+                            exitCondition: '2층으로 향하는 나선 계단 격자가 열림',
+                            midTermAdvanced: true,
+                            completedChapterSummary: '순찰대를 피해 이중 열쇠 홈을 풀고 종탑 1층 내부로 진입했다.'
+                        },
+                        shortTerm: {
+                            goal: '1층 태엽실 탐색을 시작해 선대 종지기의 흔적을 포착한다',
+                            beats: [
+                                '에리스가 닫힌 정문 걸쇠를 확인한 뒤 시계추 아래 떨어진 가죽 일지를 집어 든다',
+                                '일지 갈피에서 떨어진 금속 톱니 조각이 바닥에 부딪히며 벽면 홈과 공명한다'
+                            ],
+                            transitionBridge: '레버가 작동하면 2층 기록실 계단으로 이동한다'
+                        }
+                    },
+                    currentArc: '멈춘 태엽실의 일지',
+                    narrativeGoal: '1층 태엽실에서 선대 종지기의 일지를 회수한다',
+                    scenePhase: 'escalation',
+                    activeTensions: ['상층 계단 봉인'],
+                    primaryTension: '선대 종지기 일지 해독',
+                    recommendedBeatType: 'reveal',
+                    nextBeats: [
+                        '에리스가 닫힌 정문 걸쇠를 확인한 뒤 시계추 아래 떨어진 가죽 일지를 집어 든다',
+                        '일지 갈피에서 떨어진 금속 톱니 조각이 바닥에 부딪히며 벽면 홈과 공명한다'
+                    ],
+                    focusCharacters: ['에리스']
+                });
+            }
+            return null;
+        };
+
+        const zeroReplan = plain(await saApi.replan(coldScope));
+        assert.strictEqual(zeroReplan.ok, true);
+        const zeroRm = plain(await saApi.getRoadmap(coldScope));
+        assert.strictEqual(zeroRm.effectiveSteering.hasUserDirection, false, 'user left direction blank');
+        assert.strictEqual(zeroRm.effectiveSteering.hasUserGuardrails, false, 'user left guardrails blank');
+        assert.ok(zeroRm.effectiveSteering.effectiveDirection.includes('미스터리'), `AI autonomously filled direction: ${zeroRm.effectiveSteering.effectiveDirection}`);
+        assert.ok(zeroRm.effectiveSteering.effectiveGuardrails.length >= 2, `AI autonomously filled guardrails: ${JSON.stringify(zeroRm.effectiveSteering.effectiveGuardrails)}`);
+        assert.strictEqual(zeroRm.roadmap.longTerm.title, '자정의 종탑과 잊힌 봉인');
+        assert.strictEqual(zeroRm.roadmap.midTerm.title, '제1장 · 자정 전 봉인문 돌파');
+        assert.strictEqual(zeroRm.roadmap.shortTerm.beats.length, 3);
+
+        // 3) Sequential Short-Term Beat Queue consumption across repeated empty inputs (between replans!)
+        //    plannedAtTurn is 0: at curTurn=0 -> beats[0]; at curTurn=1 -> beats[1]; at curTurn=2 -> beats[2] + transitionBridge!
+        const cTurn0 = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: coldScope, turn: 0, userText: '', isEmptyInput: true, directiveCompiler: true, storyLang: 'ko'
+        }));
+        const cTurn1 = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: coldScope, turn: 1, userText: '', isEmptyInput: true, directiveCompiler: true, storyLang: 'ko'
+        }));
+        const cTurn2 = plain(await kernelOf(host).collectPromptContributions({
+            scopeId: coldScope, turn: 2, userText: '', isEmptyInput: true, directiveCompiler: true, storyLang: 'ko'
+        }));
+        const beatTextOf = (contribs) => (contribs.find(x => x.extensionId === 'libra.story.author')?.directives || [])
+            .find(d => String(d.directiveKey || '').startsWith('sa:empty-input:'))?.text || '';
+        assert.ok(beatTextOf(cTurn0).includes('숨겨진 두 번째 홈을 찾아낸다'), `Turn +0 consumes shortTerm.beats[0]:\n${beatTextOf(cTurn0)}`);
+        assert.ok(beatTextOf(cTurn1).includes('야간 순찰대의 종소리가 울려'), `Turn +1 advances automatically to shortTerm.beats[1]:\n${beatTextOf(cTurn1)}`);
+        assert.ok(beatTextOf(cTurn2).includes('거대한 멈춘 시계추가 모습을 드러낸다') && beatTextOf(cTurn2).includes('전환:'), `Turn +2 advances to shortTerm.beats[2] + transitionBridge:\n${beatTextOf(cTurn2)}`);
+        const rmFact0 = (cTurn0.find(x => x.extensionId === 'libra.story.author')?.facts || []).find(f => f.key === 'story:roadmap')?.text || '';
+        assert.ok(rmFact0.includes('[장기]') && rmFact0.includes('[중기]'), `3-horizon roadmap fact injected cleanly in 1 slot:\n${rmFact0}`);
+
+        // 4) User Direction & Guardrails + Board UI + Mid-Term Chapter Completion -> Chapter 2 Advancement + Live Empty-Input beforeRequest
+        await kernelOf(host).openUiApp('libra.story.author', { scopeId });
+        const overlay = host.plugins.get('libra_story_author_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const html = () => overlay.innerHTML;
+        assert.ok(html().includes('🗺️ 자율 연재 · 서사 로드맵') && html().includes('🧭 방향성·가드레일'), 'board renders autonomous roadmap card');
+        const fakeClick = (action, data = {}) => {
+            const node = { dataset: { ...data }, getAttribute: k => (k === 'data-ext-action' ? action : null), closest: () => null };
+            return overlay.dispatch('click', { target: { type: 'button', closest: sel => (sel === '[data-ext-action]' ? node : null) } });
+        };
+        await fakeClick('sa-toggle-steering');
+        assert.ok(html().includes('name="f_direction"') && html().includes('name="f_guardrails"'), 'steering editor opens inline on board');
+
+        // User sets explicit direction & guardrails (including mentioning 주인공/유저 — must NEVER be stripped!)
+        chapterPhase = 1;
+        await fakeClick('sa-save-steering', {
+            direction: '혐관에서 시작해 종탑 사건을 함께 해결하며 서서히 신뢰를 쌓는 구원 서사',
+            guardrails: '주인공이나 주요 인물 사망 금지; 급발진 고백 금지',
+            pacing: 'brisk',
+            replan: '1'
+        });
+        let mainRm = plain(await saApi.getRoadmap(scopeId));
+        assert.strictEqual(mainRm.effectiveSteering.hasUserDirection, true);
+        assert.strictEqual(mainRm.effectiveSteering.hasUserGuardrails, true);
+        assert.deepStrictEqual(mainRm.effectiveSteering.userGuardrails, ['주인공이나 주요 인물 사망 금지', '급발진 고백 금지'], 'user guardrails preserved verbatim');
+        assert.ok(html().includes('단기 서사') && html().includes('중기 서사') && html().includes('장기 서사'), 'board displays Short, Mid, and Long-term narrative columns');
+
+        // Simulate empty user input in real chat after earlier non-empty chat messages!
+        chat.message.push(
+            { role: 'user', chatId: 'u-189-1', data: '종탑 앞이다.' },
+            { role: 'char', chatId: 'a-189-1', data: '에리스가 촛불을 들어 종탑 정문 열쇠 홈을 비췄다.' }
+        );
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await saApi.whenIdle(20000);
+
+        // Now user repeats EMPTY input ('') -> live beforeRequest must inject User Hard Guardrails (priority 96) + [자율 연재 진행]
+        chat.message.push({ role: 'user', chatId: 'u-189-empty-1', data: '' });
+        const liveOut = await host.runBeforeRequest([
+            { role: 'system', content: 'SYS' },
+            { role: 'user', content: '종탑 앞이다.', memo: 'u-189-1' },
+            { role: 'assistant', content: '에리스가 촛불을 들어 종탑 정문 열쇠 홈을 비췄다.', memo: 'a-189-1' },
+            { role: 'user', content: '', memo: 'u-189-empty-1' }
+        ], 'model');
+        const liveInj = String(liveOut.find(m => String(m?.content || '').startsWith('[LIBRA Live Context'))?.content || '');
+        assert.strictEqual(L._internal.MemoryState.lastInjection?.userText, '', 'live beforeRequest records empty current-turn userText');
+        assert.ok(liveInj.includes('유저 가드레일(절대 준수): 주인공이나 주요 인물 사망 금지'), `user hard guardrails injected into compiled hard directives:\n${liveInj}`);
+        assert.ok(liveInj.includes('[자율 연재 진행]'), `empty input triggers autonomous serialization beat in live beforeRequest:\n${liveInj}`);
+
+        // Complete the empty-input turn -> emptyTurnStreak increments & Mid-Term Chapter 1 advances to Chapter 2!
+        chapterPhase = 2;
+        chat.message.push({ role: 'char', chatId: 'a-189-empty-1', data: '에리스가 이중 홈을 열어젖히고 정문 틈으로 걸어 들어갔다.' });
+        await kernelOf(host).updateSettings('libra.story.author', { planInterval: 1 });
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await saApi.whenIdle(20000);
+
+        mainRm = plain(await saApi.getRoadmap(scopeId));
+        assert.ok(mainRm.roadmap.emptyTurnStreak >= 1, `emptyTurnStreak tracked (${mainRm.roadmap.emptyTurnStreak})`);
+        assert.strictEqual(mainRm.roadmap.midTerm.title, '제2장 · 멈춘 태엽실의 일지', 'mid-term narrative advanced to Chapter 2');
+        assert.strictEqual(mainRm.roadmap.longTerm.currentMilestoneIdx, 1, 'long-term milestone advanced to Act 2 while keeping grand arc title stable');
+        assert.strictEqual(mainRm.roadmap.midTerm.completedChapters.length, 1, 'Chapter 1 archived in completedChapters');
+        assert.ok(mainRm.roadmap.midTerm.completedChapters[0].summary.includes('종탑 1층 내부로 진입'), 'completed chapter summary recorded');
+
+        // Clearing user steering hands control back to AI autonomous mode cleanly
+        await saApi.clearSteering(scopeId);
+        const clearedRm = plain(await saApi.getRoadmap(scopeId));
+        assert.strictEqual(clearedRm.effectiveSteering.hasUserDirection, false);
+        assert.strictEqual(clearedRm.effectiveSteering.hasUserGuardrails, false);
+        assert.ok(clearedRm.effectiveSteering.effectiveDirection.length > 0, 'falls back seamlessly to AI autoDirection when user clears steering');
+
+        host.llmReply = null;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('193. Translation Bridge & Core Direct Original Link: zero-marker bidirectional pipeline, Entity/World glossary & register locks, display modes, edit guard & Yumi migration', async () => {
+        const TR_BRIDGE = 'extensions/libra_translation_bridge.js';
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        await L.Config.update({ setup: { completed: true }, memory: { excludeRecentTurns: 0, yumiCompatMode: false } });
+
+        const liveChat = () => host.mockChar.chats[0];
+        const scopeId = liveChat().id;
+        liveChat().message = [];
+
+        host.install(ENTITY);
+        host.install(WORLD);
+        host.install(TR_BRIDGE);
+        await waitFor(() => linkedIds(host).includes('libra.translation.bridge')
+            && linkedIds(host).includes('libra.entity.core')
+            && linkedIds(host).includes('libra.world.core'), 6000, 'translation bridge + entity + world linked');
+
+        const tbApi = host.sandboxOf('libra_translation_bridge').LIBRA_TranslationBridgeAPI;
+        assert.ok(tbApi && tbApi.selfCheck().ok, 'Translation Bridge public API ready');
+
+        // 1) Glossary, character speech-register lock, Entity/World auto-sync, tag shielding & Korean particle fix
+        await tbApi.addGlossaryTerm({ source: 'Clocktower Square', target: '종탑 광장', category: 'place', scope: 'chat' });
+        await tbApi.addGlossaryTerm({ source: 'Eris', target: '에리스', category: 'character', scope: 'global' });
+        await tbApi.setRegisterRule({ name: '에리스', register: 'casual', memo: '차갑고 단호한 반말', scope: 'chat' });
+
+        // Seed Entity Core & World Core state in shared pluginStorage to verify zero-LLM ecosystem context compilation
+        await host.storageMap.set(`libra:ext:v2:libra.entity.core:${scopeId}:state`, JSON.stringify({
+            version: 2,
+            scopeId,
+            entities: {
+                eris: { key: 'eris', name: '에리스', aliases: ['Eris'], gender: 'female', mentions: 5, voice: { formal: 0, casual: 6, addressing: { 서지훈: '지훈' } }, profile: { voice: '짧은 반말 지시' } }
+            },
+            meta: { personaName: '서지훈' }
+        }));
+        await host.storageMap.set(`libra:ext:v2:libra.world.core:${scopeId}:state`, JSON.stringify({
+            version: 1,
+            scopeId,
+            regions: { sq: { name: '종탑 광장', summary: '야간 출입이 제한된 시계탑 앞 광장' } },
+            factions: { guild: { name: '종지기 조합', summary: '종탑 열쇠를 관리하는 조직' } },
+            codex: { tone: 'dark mystery' }
+        }));
+
+        const compiledCtx = plain(await tbApi.compileTranslationContext('en->ko', 'Eris waited at Clocktower Square.'));
+        assert.ok(compiledCtx.glossaryLines.some(l => l.includes('Clocktower Square <=> 종탑 광장')), 'glossary compiled');
+        assert.ok(compiledCtx.castLines.some(l => l.includes('에리스') && l.includes('LOCKED speech register')), 'character register lock compiled');
+        assert.ok(compiledCtx.worldLines.some(l => l.includes('종지기 조합')), 'World Core faction compiled');
+
+        // Verify particle fixer directly ("서지훈가" -> "서지훈이", "에리스은" -> "에리스는", "종탑으로"/"광장으로")
+        const fixedParticles = tbApi.normalizeKoreanParticles('서지훈가 에리스은 종탑 광장로 향했다.', ['서지훈', '에리스', '종탑 광장']);
+        assert.strictEqual(fixedParticles, '서지훈이 에리스는 종탑 광장으로 향했다.', 'batchim particle normalization fixes 가/은/로 accurately');
+
+        // 2) Live Bidirectional Turn 1: User Korean input -> English LLM prompt -> English AI output -> Clean Korean display + Pure English Memory!
+        let trInputCalls = 0;
+        let trOutputCalls = 0;
+        const archivistPrompts = [];
+        const seenTrUserPrompts = [];
+        host.llmReply = (sys, body) => {
+            const usr = (body?.messages || []).filter(m => m?.role !== 'system').map(m => String(m?.content || '')).join('\n');
+            if (sys.includes('[LIBRA_TR_BRIDGE_INTERNAL]')) {
+                seenTrUserPrompts.push(usr);
+                if (usr.includes('[Player Turn to Translate (KO -> EN)]')) {
+                    trInputCalls += 1;
+                    if (usr.includes('푸른 등불')) {
+                        return 'Holding a blue lantern high, I inspect the gap in the clocktower gate.';
+                    }
+                    return 'Holding the candle high, I peer through the clocktower gate.';
+                }
+                if (usr.includes('[Source Text to Translate (EN -> KO)]')) {
+                    trOutputCalls += 1;
+                    if (usr.includes('존댓말로 바꿔')) {
+                        return '에리스가 Clocktower Square에서 열쇠를 들어 보이며 "자정 전까지 문을 열어야 해요"라고 말했습니다. ⟦LBT0⟧';
+                    }
+                    // Intentionally leave English "Clocktower Square" and wrong particle "서지훈가" to verify deterministic post-polish!
+                    return '에리스이 Clocktower Square에서 서지훈가 보는 앞에 열쇠를 들어 올렸다. "자정 전엔 열어야 해." ⟦LBT0⟧';
+                }
+            }
+            if (sys.includes('4-axis packet') || sys.includes('narrative memory archivist')) {
+                archivistPrompts.push(usr);
+            }
+            return null;
+        };
+
+        // User submits Korean turn 1
+        liveChat().message.push({ role: 'user', chatId: 'tb-u1', data: '촛불을 높이 들고 종탑 정문 틈을 살핀다.' });
+        const outTurn1 = await host.runBeforeRequest([
+            { role: 'system', content: 'You are an English RP narrator.' },
+            { role: 'user', content: '촛불을 높이 들고 종탑 정문 틈을 살핀다.', memo: 'tb-u1' }
+        ], 'model');
+        const outMsgs1 = Array.isArray(outTurn1) ? outTurn1 : outTurn1.messages;
+        const sentUser1 = outMsgs1.filter(m => m.role === 'user').slice(-1)[0];
+        assert.strictEqual(trInputCalls, 1, 'translated Korean user input to English once');
+        assert.strictEqual(sentUser1.content, 'Holding the candle high, I peer through the clocktower gate.', 'outgoing user turn is pure English');
+        assert.strictEqual(liveChat().message[0].data, '촛불을 높이 들고 종탑 정문 틈을 살핀다.', 'chat.message keeps clean Korean user input without markers');
+        assert.ok(!sentUser1.content.includes('yumi-tr'), 'zero HTML comment markers in outgoing prompt');
+
+        // Reroll on Turn 1 must hit Bridge Ledger cache with ZERO extra LLM translation calls!
+        const outReroll1 = await host.runBeforeRequest([
+            { role: 'system', content: 'You are an English RP narrator.' },
+            { role: 'user', content: '촛불을 높이 들고 종탑 정문 틈을 살핀다.', memo: 'tb-u1' }
+        ], 'model');
+        assert.strictEqual(trInputCalls, 1, 'reroll hits ledger cache with zero extra KO->EN LLM calls');
+        assert.strictEqual(outReroll1.filter(m => m.role === 'user').slice(-1)[0].content, 'Holding the candle high, I peer through the clocktower gate.');
+
+        // Main LLM replies in English with reasoning prefix, inline inlay macro, and trailing <statusdata>
+        const rawModelReply1 = '<thinking>Plan scene beat</thinking>\nEris raised the key at Clocktower Square before Jihoon. "We must open it before midnight." {{inlay::clock_key}}\n<statusdata>HP: 95 | SAN: 88</statusdata>';
+        const displayedReply1 = await host.runAfterRequest(rawModelReply1, 'model');
+        assert.strictEqual(trOutputCalls, 1, 'translated AI English output once');
+        assert.ok(!displayedReply1.includes('yumi-tr'), 'zero HTML comment markers in displayed reply');
+        assert.ok(displayedReply1.includes('<thinking>Plan scene beat</thinking>'), 'leading reasoning block preserved intact without translation waste');
+        assert.ok(displayedReply1.includes('<statusdata>HP: 95 | SAN: 88</statusdata>'), 'trailing <statusdata> block preserved intact');
+        assert.ok(displayedReply1.includes('{{inlay::clock_key}}'), 'inline CBS inlay macro shielded and restored intact');
+        assert.ok(displayedReply1.includes('종탑 광장') && !displayedReply1.includes('Clocktower Square'), 'pinned glossary enforced on leaked English proper noun');
+        assert.ok(displayedReply1.includes('에리스가') && displayedReply1.includes('서지훈이'), `Korean particle fixer corrected 에리스이/서지훈가:\n${displayedReply1}`);
+
+        // Commit assistant message to chat.message (as RisuAI host does) and bind chatId
+        liveChat().message.push({ role: 'char', chatId: 'tb-a1', data: displayedReply1 });
+        await tbApi.bindPendingEntriesToLiveChat({ scopeId });
+
+        // MemorySync analyzes pure English originals directly from Bridge Ledger with ZERO wait delay and ZERO Korean leakage!
+        archivistPrompts.length = 0;
+        const sync1 = plain(await L.Memory.syncNow());
+        assert.strictEqual(sync1.summarizedL0, 1, 'Turn 1 summarized in a single pass');
+        assert.ok(archivistPrompts[0].includes('Holding the candle high, I peer through the clocktower gate.'), 'L0 archivist received English user modelText');
+        assert.ok(archivistPrompts[0].includes('Eris raised the key at Clocktower Square before Jihoon.'), 'L0 archivist received English assistant modelText');
+        assert.ok(!archivistPrompts[0].includes('열어야 해') && !archivistPrompts[0].includes('HP: 95'), 'L0 archivist excluded Korean translation and <statusdata>');
+
+        const viewer1 = plain(await L.Memory.getViewerData({ fresh: true, syncLive: false }));
+        assert.strictEqual(viewer1.records[0].sourceMode, 'bridge', 'turn record marked sourceMode=bridge');
+        assert.strictEqual(viewer1.records[0].packetSourceMode, 'bridge', 'packet marked packetSourceMode=bridge');
+        assert.strictEqual(viewer1.bridgeDiag?.resolvedMessages, 2, 'bridgeDiag reports 2 directly linked messages');
+
+        // 3) Turn 2 beforeRequest: restores Turn 1 history to pure English, compiles English storyLang, & preserves PromptCacheGuard!
+        liveChat().message.push({ role: 'user', chatId: 'tb-u2', data: '열쇠 홈에 손을 뻗는다.' });
+        const outTurn2 = await host.runBeforeRequest([
+            { role: 'system', content: 'You are an English RP narrator.' },
+            { role: 'user', content: liveChat().message[0].data, memo: 'tb-u1' },
+            { role: 'assistant', content: liveChat().message[1].data, memo: 'tb-a1' },
+            { role: 'user', content: '열쇠 홈에 손을 뻗는다.', memo: 'tb-u2' }
+        ], 'model');
+        const userHist1 = outTurn2.find(m => m.memo === 'tb-u1');
+        const charHist1 = outTurn2.find(m => m.memo === 'tb-a1');
+        assert.strictEqual(userHist1.content, 'Holding the candle high, I peer through the clocktower gate.', 'Turn 1 user history restored to pure English');
+        assert.ok(charHist1.content.includes('Eris raised the key at Clocktower Square before Jihoon.') && charHist1.content.includes('<statusdata>HP: 95 | SAN: 88</statusdata>'), 'Turn 1 assistant history restored to full English original + statusdata');
+        assert.strictEqual(L._internal.MemoryState.lastInjection?.storyLang, 'en', 'TurnDirectiveCompiler detects English storyLang from resolved originals');
+        assert.ok(seenTrUserPrompts[seenTrUserPrompts.length - 1].includes('[Recent Bilingual Continuity (Reference Only)]'), 'Turn 2 translation prompt includes Turn 1 bilingual pair for continuity');
+        liveChat().message.pop(); // remove uncommitted tb-u2 for display mode tests
+
+        // 4) Zero-LLM Display Mode Switching (ko -> dual -> en -> ko) & Selective Retranslation
+        const prevOutputCalls = trOutputCalls;
+        const dualSwitch = plain(await tbApi.applyDisplayMode('dual', { scopeId }));
+        assert.strictEqual(dualSwitch.ok, true);
+        assert.ok(liveChat().message[1].data.includes('data-lb-tr="orig"') && liveChat().message[1].data.includes('Eris raised the key'), 'dual mode embeds collapsible original block');
+        assert.ok(!L._internal.CompatibilityLayer.sanitizeDisplayText(liveChat().message[1].data).includes('data-lb-tr="orig"'), 'sanitizeDisplayText strips dual block cleanly');
+
+        const enSwitch = plain(await tbApi.applyDisplayMode('en', { scopeId }));
+        assert.strictEqual(enSwitch.ok, true);
+        assert.ok(liveChat().message[1].data.includes('Eris raised the key at Clocktower Square'), 'en mode projects pure English original to chat');
+
+        const koSwitch = plain(await tbApi.applyDisplayMode('ko', { scopeId }));
+        assert.strictEqual(koSwitch.ok, true);
+        assert.ok(liveChat().message[1].data.includes('종탑 광장') && !liveChat().message[1].data.includes('data-lb-tr="orig"'), 'ko mode projects clean Korean translation back');
+        assert.strictEqual(trOutputCalls, prevOutputCalls, 'switching display modes issued ZERO LLM calls');
+
+        // Selective retranslation with custom user instruction
+        const retr = plain(await tbApi.retranslateMessage(1, { scopeId, instruction: '존댓말로 바꿔 줘' }));
+        assert.strictEqual(retr.ok, true);
+        assert.ok(liveChat().message[1].data.includes('열어야 해요') && liveChat().message[1].data.includes('종탑 광장'), 'selective retranslation applies custom instruction + glossary');
+
+        // 5) User Manual Edit Guard: editing Korean text in chat.message is NEVER silently clobbered by stale English!
+        liveChat().message[0].data = '푸른 등불을 높이 들고 종탑 정문 틈을 살핀다.';
+        const resolvedAfterEdit = await L._internal.CompatibilityLayer.resolveChatForAnalysis(liveChat());
+        assert.strictEqual(resolvedAfterEdit.byIndex.get(0).userEdited, true, 'CompatibilityLayer detects manual user edit via displayHash mismatch');
+        assert.strictEqual(resolvedAfterEdit.byIndex.get(0).bridgeResolved, false, 'does not overwrite edited message with stale English modelText');
+
+        const outAfterEdit = await host.runBeforeRequest([
+            { role: 'system', content: 'You are an English RP narrator.' },
+            { role: 'user', content: liveChat().message[0].data, memo: 'tb-u1' }
+        ], 'model');
+        assert.strictEqual(outAfterEdit.filter(m => m.role === 'user').slice(-1)[0].content, 'Holding a blue lantern high, I inspect the gap in the clocktower gate.', 'retranslates manually edited Korean user turn instead of sending stale candle text');
+
+        // 6) Non-Destructive Yumi Translator Migration (gzip z: + u: + hot JSON -> clean Bridge Ledger, preserving LIBRA turn IDs!)
+        const gzipBase64 = async (jsonObj) => {
+            const raw = JSON.stringify(jsonObj);
+            const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'));
+            const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+            return Buffer.from(bytes).toString('base64');
+        };
+        const yumiChatInit = {
+            id: 'chat-yumi-mig-01',
+            name: 'Yumi Legacy Chat',
+            isStreaming: false,
+            localLore: [],
+            message: [
+                { role: 'user', chatId: 'ymig-u1', data: '<!-- yumi-tr:v1:ymu1:start -->\n유미 한국어 질문\n<!-- yumi-tr:v1:ymu1:end -->', __yumi_tr: 'ymu1' },
+                { role: 'char', chatId: 'ymig-a1', data: '<!-- yumi-tr:v1:yma1:start -->\n유미 한국어 응답\n<!-- yumi-tr:v1:yma1:end -->\n<statusdata>MP: 50</statusdata>', __yumi_tr: 'yma1' }
+            ],
+            scriptstate: {
+                '$__yumi_tr.ymu1': 'z:' + await gzipBase64({ v: 1, model: 'Yumi original English user turn.', status: 'done' }),
+                '$__yumi_tr.yma1': 'u:' + JSON.stringify({ v: 1, model: 'Yumi original English assistant turn.', status: 'done' })
+            }
+        };
+        host.mockChar.chats.push(yumiChatInit);
+        host.mockChar.chatPage = 1;
+        const liveYumiChat = () => host.mockChar.chats[1];
+        await L.Config.update({ memory: { yumiCompatMode: true } });
+        await L.Memory.syncNow();
+        const storeYumi = await L.DbMemoryEngine.loadChatStore(L.DbMemoryEngine.makeChatKey(host.mockChar, liveYumiChat(), 0, 1, liveYumiChat().id), liveYumiChat().id);
+        const idBeforeMig = L.DbMemoryEngine.getActiveRecords(storeYumi)[0].id;
+
+        const scanBefore = plain(await tbApi.scanYumiChat({ scopeId: liveYumiChat().id }));
+        assert.strictEqual(scanBefore.markerMessages, 2);
+        assert.strictEqual(scanBefore.resolvableOriginals, 2);
+
+        archivistPrompts.length = 0;
+        const migRes = plain(await tbApi.migrateFromYumi({ scopeId: liveYumiChat().id, stripChatMarkers: true, cleanScriptstate: true }));
+        assert.strictEqual(migRes.ok, true);
+        assert.strictEqual(migRes.imported, 2, 'imported both gzip and u: Yumi originals');
+        assert.strictEqual(migRes.stripped, 2, 'purified HTML comment markers from chat messages');
+        assert.strictEqual(migRes.cleanedKeys, 2, 'cleaned $__yumi_tr.* bloat from chat.scriptstate');
+        assert.ok(!liveYumiChat().message[0].data.includes('yumi-tr') && !liveYumiChat().message[1].data.includes('yumi-tr'), 'chat messages are 100% free of Yumi HTML comments');
+        assert.ok(liveYumiChat().message[1].data.includes('<statusdata>MP: 50</statusdata>'), 'auxiliary status tags outside Yumi markers remain intact');
+
+        // Turn off yumiCompatMode completely — Bridge Ledger alone now serves the originals with ZERO redundant reanalysis!
+        await L.Config.update({ memory: { yumiCompatMode: false } });
+        const syncAfterMig = plain(await L.Memory.syncNow());
+        assert.strictEqual(syncAfterMig.summarizedL0, 0, 'zero redundant L0 summarization after Yumi -> Bridge migration');
+        assert.strictEqual(syncAfterMig.reanalyzedYumi, 0, 'zero redundant memoryRework calls after Yumi -> Bridge migration');
+        assert.strictEqual(archivistPrompts.length, 0);
+        const recAfterMig = L.DbMemoryEngine.getActiveRecords(storeYumi)[0];
+        assert.strictEqual(recAfterMig.id, idBeforeMig, 'turn record ID preserved 100% across Yumi -> Bridge migration');
+        assert.strictEqual(recAfterMig.sourceMode, 'bridge', 'turn upgraded seamlessly to sourceMode=bridge');
+
+        // 7) Studio App UI & Core Hub Compatibility Pill
+        const opened = await kernelOf(host).openUiApp('libra.translation.bridge', { scopeId: liveYumiChat().id });
+        assert.strictEqual(opened.ok, true);
+        const overlay = host.plugins.get('libra_translation_bridge').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('LIBRA Translation Bridge') && overlay.innerHTML.includes('원문 ↔ 번역 대조'), 'Studio App UI renders');
+
+        await L.GUI.open('memory');
+        await L._internal.LibraGUI._act('mem-settings-toggle');
+        const hubRoot = L._internal.LibraGUI._root();
+        assert.ok(hubRoot.innerHTML.includes('🌐 번역 브리지 직결'), 'Hub Compatibility header shows live Translation Bridge direct-link pill');
+
+        host.mockChar.chatPage = 0;
+        host.llmReply = null;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('194. Translation Bridge advanced lifecycle: postCommit non-blocking delivery, reverse load-order idempotency, manual edit, batch scan, dock widget, branch clone & clean unload', async () => {
+        const TR_BRIDGE = 'extensions/libra_translation_bridge.js';
+        // Install Bridge BEFORE Core to prove 100% replacer load-order idempotency!
+        const host = configuredHost({ quiet: true });
+        host.install(TR_BRIDGE);
+        const L = await bootCore(host);
+        await L.Config.update({ setup: { completed: true }, memory: { excludeRecentTurns: 0 } });
+        await waitFor(() => linkedIds(host).includes('libra.translation.bridge'), 6000, 'bridge auto-connects on core.ready');
+
+        const tbApi = host.sandboxOf('libra_translation_bridge').LIBRA_TranslationBridgeAPI;
+        const liveChat = () => host.mockChar.chats[0];
+        const scopeId = liveChat().id;
+        liveChat().message = [];
+
+        let koToEnCalls = 0;
+        let enToKoCalls = 0;
+        host.llmReply = (sys, body) => {
+            const usr = (body?.messages || []).filter(m => m?.role !== 'system').map(m => String(m?.content || '')).join('\n');
+            if (sys.includes('[LIBRA_TR_BRIDGE_INTERNAL]')) {
+                if (usr.includes('[Player Turn to Translate (KO -> EN)]')) {
+                    koToEnCalls += 1;
+                    return 'I step quietly onto the spiral staircase.';
+                }
+                if (usr.includes('[Source Text to Translate (EN -> KO)]')) {
+                    enToKoCalls += 1;
+                    return '어둠 속에서 오래된 태엽 소리가 울려 퍼졌다.';
+                }
+            }
+            return null;
+        };
+
+        // 1) Reverse load-order (Bridge beforeRequest -> Core beforeRequest) must execute KO->EN exactly ONCE
+        liveChat().message.push({ role: 'user', chatId: 'pc-u1', data: '나선형 계단 위로 조용히 발을 디딘다.' });
+        const outMsgs = await host.runBeforeRequest([
+            { role: 'system', content: 'SYS' },
+            { role: 'user', content: '나선형 계단 위로 조용히 발을 디딘다.', memo: 'pc-u1' }
+        ], 'model');
+        assert.strictEqual(koToEnCalls, 1, 'reverse load order translates Korean input exactly once (zero duplicate calls)');
+        assert.strictEqual(outMsgs.filter(m => m.role === 'user').slice(-1)[0].content, 'I step quietly onto the spiral staircase.');
+
+        // 2) postCommit non-blocking delivery mode: returns English immediately, then updates chat.message in background
+        await kernelOf(host).updateSettings('libra.translation.bridge', { deliveryMode: 'postCommit' });
+        const rawEn = 'An ancient clockwork chime echoed through the dark.\n<statusdata>FLOOR: 2F</statusdata>';
+        const immediateOut = await host.runAfterRequest(rawEn, 'model');
+        assert.strictEqual(immediateOut, rawEn, 'postCommit returns raw English immediately without blocking stream completion');
+        liveChat().message.push({ role: 'char', chatId: 'pc-a1', data: immediateOut });
+
+        await waitFor(() => liveChat().message[1]?.data?.includes('오래된 태엽 소리'), 4000, 'postCommit background translation replaces chat message');
+        assert.ok(liveChat().message[1].data.includes('<statusdata>FLOOR: 2F</statusdata>'), 'postCommit preserves statusdata block');
+        assert.strictEqual(enToKoCalls, 1);
+
+        // 3) Batch untranslated messages scan + Manual dual-pair edit
+        liveChat().message.push(
+            { role: 'user', chatId: 'pc-u2', data: '위를 올려다본다.' },
+            { role: 'char', chatId: 'pc-a2', data: 'Dust fell from the rafters as the pendulum swung.' }
+        );
+        const batchRes = plain(await tbApi.translateUntranslatedMessages({ scopeId, limit: 5 }));
+        assert.strictEqual(batchRes.translated, 1, 'batch scan translates the 1 untranslated English assistant reply');
+        assert.ok(liveChat().message[3].data.includes('오래된 태엽 소리'));
+
+        const manualRes = plain(await tbApi.saveManualEdit('pc-a2', {
+            translatedProse: '시계추가 흔들리자 서까래에서 먼지가 떨어졌다.',
+            modelProse: 'Dust fell from the rafters as the giant pendulum swung.'
+        }, { scopeId }));
+        assert.strictEqual(manualRes.ok, true);
+        assert.strictEqual(liveChat().message[3].data, '시계추가 흔들리자 서까래에서 먼지가 떨어졌다.');
+        const resolvedManual = await L._internal.CompatibilityLayer.resolveChatForAnalysis(liveChat());
+        assert.strictEqual(resolvedManual.byIndex.get(3).text, 'Dust fell from the rafters as the giant pendulum swung.', 'Core immediately resolves manually edited modelProse');
+
+        // 4) Dock Widget registration + control invocation + 3-Tab Studio UI style hoisting + Chat branch cloning
+        await waitFor(() => kernelOf(host).listDockWidgets().some(w => w.extId === 'libra.translation.bridge'), 3000, 'dock widget registered');
+        await kernelOf(host).invokeDockWidget('libra.translation.bridge', 'translation-bridge-live', 'mode-en', {});
+        assert.ok(liveChat().message[3].data.includes('Dust fell from the rafters as the giant pendulum swung.'), 'dock widget mode-en switches chat to English');
+        await kernelOf(host).invokeDockWidget('libra.translation.bridge', 'translation-bridge-live', 'mode-ko', {});
+        assert.ok(liveChat().message[3].data.includes('시계추가 흔들리자'), 'dock widget mode-ko switches chat back to Korean');
+
+        const ui = await kernelOf(host).openUiApp('libra.translation.bridge', { scopeId });
+        assert.strictEqual(ui.ok, true);
+        const tbDoc = host.plugins.get('libra_translation_bridge').doc;
+        const overlay = tbDoc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && !overlay.innerHTML.includes('<style'), 'Studio UI hoists CSS cleanly with zero inline <style>');
+        for (const tabId of ['overview', 'glossary', 'yumi']) {
+            await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => tabId, dataset: {} } : null) } });
+            assert.ok(!overlay.innerHTML.includes('<style'), `tab ${tabId} renders cleanly`);
+        }
+
+        await kernelOf(host).broadcastLifecycle('chat-branched', { fromScope: scopeId, toScope: 'chat-branched-tb-02' });
+        const clonedLedger = plain(await tbApi.getLedger({ scopeId: 'chat-branched-tb-02', fresh: true }));
+        assert.ok(clonedLedger.entries['pc-a2']?.modelProse?.includes('giant pendulum'), 'chat branch clones translation ledger cleanly');
+
+        // 5) Clean unload removes replacers & globals while Core keeps resolving persisted ledger originals!
+        host.unload('libra_translation_bridge');
+        assert.strictEqual(host.replacers.filter(r => r.plugin === 'libra_translation_bridge').length, 0, 'unload removes all replacers');
+        const stillResolved = await L._internal.CompatibilityLayer.resolveChatForAnalysis(liveChat());
+        assert.strictEqual(stillResolved.byIndex.get(3).text, 'Dust fell from the rafters as the giant pendulum swung.', 'Core still resolves persisted ledger originals even when plugin is unloaded');
+
+        host.llmReply = null;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('195. LIBRA Overseer 4-pillar automated session management: Memory, Entity, World, and Author cross-audit, auto-rectify, rebuild persistence & lossless Undo', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        host.install(ENTITY);
+        host.install(WORLD);
+        host.install(STORY);
+        host.install(OOC);
+        await waitFor(() => ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.ooc.assistant'].every(id => linkedIds(host).includes(id)), 8000, 'all 4 plugins linked');
+
+        const ovApi = host.sandboxOf('libra_ooc_assistant').LIBRA_OverseerAPI;
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+        assert.strictEqual(ovApi, host.sandboxOf('libra_ooc_assistant').LIBRA_OocAssistantAPI, 'Overseer and OOC Assistant share unified public API');
+        assert.strictEqual(ovApi.selfCheck().ok, true, 'Overseer selfCheck ok');
+
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await saApi.whenIdle(15000);
+        const scopeId = (await L.DbMemoryEngine.resolveStoreForOptions({})).rawScopeId;
+
+        // Seed realistic multi-pillar drift across Memory, Entity, World, and Author:
+        // 1) Memory: add a turn with polluted extra cast + resolve '종탑 문 개방' in packet RESOLVED
+        host.mockChar.chats[0].message.push(
+            { role: 'user', chatId: 'ov-u-2', data: '종탑 문을 마침내 열고 시계탑 꼭대기 방으로 올라간다.' },
+            { role: 'char', chatId: 'ov-a-2', data: '에리스가 열쇠를 돌려 종탑 문을 열었고, 시계탑 꼭대기 방으로 먼저 올라섰다.' }
+        );
+        host.llmReply = (sys) => {
+            if (sys.includes('4-axis packet') || sys.includes('narrative memory archivist')) {
+                return [
+                    'S: 에리스와 서지훈이 종탑 문을 완전히 열고 시계탑 꼭대기 방에 진입했다.',
+                    'LOC: 시계탑 꼭대기 방 | TIME: 2026-10-14 23:40 | CAST: 에리스, 서지훈, 지나가는 행인',
+                    'E: 에리스.목표 | 시계탑 태엽 장치 조사',
+                    'W: 시계탑 꼭대기 방 | 오래된 태엽 소리가 울린다',
+                    'N: 종탑 개방 완료 | 두 사람이 꼭대기 방에 도착함',
+                    'RESOLVED: 종탑 문 개방'
+                ].join('\n');
+            }
+            return null;
+        };
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await saApi.whenIdle(15000);
+        host.llmReply = null;
+
+        // Inject synthetic pillar drift to verify Overseer cross-pillar detection & rectification:
+        // - Memory: un-sanitize cast on latest turn directly via patchPacket to leave an extra in cast
+        const turns = plain(await kernelOf(host).handleLinkCall('libra_ooc_assistant', 'memory.getTurns', [{ scopeId, limit: 10 }]));
+        const latestRec = turns[turns.length - 1];
+        await kernelOf(host).handleLinkCall('libra_ooc_assistant', 'memory.patchPacket', [
+            latestRec.id,
+            { ...latestRec.packet, cast: ['에리스', '서지훈', '정체불명의 행인'], axes: latestRec.packet.axes },
+            { scopeId, exactPacket: true }
+        ]);
+        // - Entity: add an unnamed noise extra & leave 에리스 location stale
+        await ecApi.addEntity(scopeId, { name: '경비병 1' });
+        const rawEntKey = [...host.storageMap.keys()].find(k => k.includes('libra.entity.core') && k.includes(scopeId) && k.endsWith(':edits'));
+        const curEdits = JSON.parse(host.storageMap.get(rawEntKey));
+        if (curEdits?.pins?.['경비병 1']) curEdits.pins['경비병 1'].manual = false;
+        host.storageMap.set(rawEntKey, JSON.stringify(curEdits));
+        host.sandboxOf('libra_entity_core').eval?.(''); // keep sandbox untouched
+        await ecApi.rebuild(scopeId);
+        await ecApi.addEntity(scopeId, { name: '행인' });
+        await ecApi.editEntity(scopeId, '에리스', { location: '구시가지 골목' });
+        // Make '행인' non-manual in Entity Core via IPC restoreSnapshot so noise audit catches it
+        const entSnap0 = plain((await kernelOf(host).handleLinkCall('libra_ooc_assistant', 'ipc.post', ['libra.entity.core', 'overseer', { cmd: 'getSnapshot', scopeId }])).results[0]);
+        if (entSnap0.edits?.pins?.['행인']) entSnap0.edits.pins['행인'].manual = false;
+        if (entSnap0.edits?.pins?.['경비병 1']) entSnap0.edits.pins['경비병 1'].manual = false;
+        await kernelOf(host).handleLinkCall('libra_ooc_assistant', 'ipc.post', ['libra.entity.core', 'overseer', { cmd: 'restoreSnapshot', scopeId, snapshot: { edits: entSnap0.edits, rebuild: false } }]);
+
+        // - World: force desynced open clock '종탑 문 개방' (already RESOLVED in Memory) & transient rule
+        await wcApi.resolveClock(scopeId, '종탑 문 개방', 'open');
+        await wcApi.upsertRule(scopeId, { subject: '종탑', text: '문 앞에서 기다리는 중', kind: 'rule' });
+
+        // - Author: force desynced active conflict '자정 전 종탑 문 개방' (already RESOLVED in Memory) & persona role inversion
+        host.dbState.username = '서지훈';
+        await saApi.mark(scopeId, 'conflict', '자정 전 종탑 문 개방', 'open');
+
+        // Run deterministic 4-pillar Overseer audit (inspect mode first -> non-destructive)
+        const audit1 = plain(await ovApi.runSessionAudit({ scopeId, autoRectify: false }));
+        assert.strictEqual(audit1.ok, true);
+        const rulesFound = audit1.findings.map(f => f.rule);
+        assert.ok(rulesFound.includes('mem.extra_cast_pollution'), `detects Memory extra cast pollution: ${JSON.stringify(rulesFound)}`);
+        assert.ok(rulesFound.includes('ent.noise_extra'), `detects Entity noise extra: ${JSON.stringify(rulesFound)}`);
+        assert.ok(rulesFound.includes('world.resolved_clock_open'), `detects World open clock already resolved in Memory: ${JSON.stringify(rulesFound)}`);
+        assert.ok(rulesFound.includes('world.transient_rule'), `detects World transient action misclassified as rule: ${JSON.stringify(rulesFound)}`);
+        assert.ok(rulesFound.includes('author.resolved_conflict_open') && rulesFound.includes('author.persona_role_inversion'), `detects Author open conflict & role inversion: ${JSON.stringify(rulesFound)}`);
+        assert.ok(audit1.healthScore < 100, `healthScore reflects detected issues (${audit1.healthScore})`);
+
+        // Now run rectifyAllSafe -> fixes Memory, World, Entity, Author atomically and logs Undo changes!
+        const rectified = plain(await ovApi.rectifyAllSafe({ scopeId }));
+        assert.ok(rectified.rectified.length >= 5, `auto-rectified ${rectified.rectified.length} safe findings across all 4 pillars`);
+
+        // Verify World clock is now resolved AND survives World Core rebuild()!
+        await wcApi.rebuild(scopeId);
+        const wcAfter = plain(await wcApi.getState(scopeId));
+        const bellClock = (wcAfter.clocks || []).find(c => String(c.label || '').includes('종탑 문 개방'));
+        assert.ok(!bellClock || bellClock.status === 'resolved', `World clock stays resolved even after rebuild(): ${JSON.stringify(bellClock)}`);
+        assert.ok(!(wcAfter.rules || []).some(r => r.text.includes('기다리는 중')), 'World transient rule hidden and survives rebuild()');
+
+        // Verify Author conflict is now resolved and persona-scripted beat pruned
+        const saAfter = plain(await saApi.getState(scopeId));
+        const saConflict = (saAfter.ledger?.conflictTraces || []).find(c => String(c.label || '').includes('종탑 문 개방'));
+        assert.ok(!saConflict || saConflict.status === 'resolved', `Author conflict marked resolved: ${JSON.stringify(saConflict)}`);
+        assert.ok(!(saAfter.author?.nextBeats || []).some(b => String(b).startsWith('서지훈이')), 'Author persona role-inversion beat pruned');
+
+        // Verify Memory cast was cleaned
+        const turnsAfter = plain(await kernelOf(host).handleLinkCall('libra_ooc_assistant', 'memory.getTurns', [{ scopeId, limit: 10 }]));
+        const latestAfter = turnsAfter[turnsAfter.length - 1];
+        assert.ok(!latestAfter.packet.cast.some(c => c.includes('행인')), `Memory cast cleaned: ${JSON.stringify(latestAfter.packet.cast)}`);
+
+        // Verify Lossless Group Undo rolls back the batch across Memory & World!
+        const ovState = plain(await ovApi.getOverseerState({ scopeId }));
+        assert.ok(ovState.changes.length >= 3, 'changes recorded in ledger');
+        const autoGroupId = ovState.changes[ovState.changes.length - 1].groupId;
+        assert.ok(autoGroupId, 'auto-rectification shares a batch groupId');
+        const undoRes = plain(await ovApi.undoChange(autoGroupId, { scopeId }));
+        assert.strictEqual(undoRes.ok, true, `group undo succeeded: ${JSON.stringify(undoRes)}`);
+        assert.ok(undoRes.undoneCount >= 3, 'all changes in group undone');
+
+        const wcRestored = plain(await wcApi.getState(scopeId));
+        const bellRestored = (wcRestored.clocks || []).find(c => String(c.label || '').includes('종탑 문 개방'));
+        assert.ok(bellRestored && bellRestored.status === 'open', 'Undo restored World clock back to open');
+
+        // Test AI Deep Cross-Pillar Audit
+        host.llmReply = (sys) => {
+            if (sys.includes('LIBRA Session Overseer Auditor')) {
+                return JSON.stringify({
+                    summary: '종탑 개방 이후 기한 시계 정리가 필요합니다.',
+                    findings: [{
+                        pillar: 'world',
+                        severity: 'warn',
+                        title: '종탑 개방 기한 잔류',
+                        detail: '이미 문이 열렸으므로 기한 시계를 닫아야 합니다.',
+                        before: 'open',
+                        after: 'resolved',
+                        action: { type: 'world.resolveClock', target: '종탑 문 개방' }
+                    }]
+                });
+            }
+            return null;
+        };
+        const deepRes = plain(await ovApi.runSessionAudit({ scopeId, deepAi: true }));
+        host.llmReply = null;
+        assert.ok(deepRes.aiSummary.includes('종탑 개방'), 'AI deep audit summary recorded');
+        assert.ok(deepRes.findings.some(f => f.title.includes('[AI] 종탑 개방 기한 잔류') && f.rectifySpec), 'AI audit finding includes executable rectifySpec');
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('196. LIBRA Overseer RisuAI overall management: virtual workspace, lore/CBS/module/persona audit, inspect proposals vs edit Undo, regex tester, agent loop & 5-tab UI', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(WORLD);
+        host.install(STORY);
+        host.install(OOC);
+        await waitFor(() => linkedIds(host).includes('libra.ooc.assistant'), 6000, 'overseer linked');
+
+        const ovApi = host.sandboxOf('libra_ooc_assistant').LIBRA_OverseerAPI;
+        const scopeId = 'chat-main-01';
+
+        // Configure RisuAI database & character with realistic authoring defects (like Yumi Assistant's audit_character)
+        host.dbState.modules = [{ id: 'mod-valid-1', name: 'Valid Lore Pack', namespace: 'valid_pack', lorebook: [], regex: [], trigger: [] }];
+        host.dbState.enabledModules = ['mod-valid-1'];
+        host.dbState.personas = [{ id: 'pers-jihun', name: '서지훈', note: '탐색자', personaPrompt: '침착한 탐색자' }];
+        host.dbState.selectedPersona = 0;
+        host.dbState.username = '서지훈';
+
+        host.mockChar.desc = '종탑을 지키는 안내자 에리스. {{#if {{? 1=1}}}}열쇠 보유'; // unclosed {{#if}} CBS block!
+        host.mockChar.loreSettings = { tokenBudget: 10 };
+        host.mockChar.globalLore = [
+            { id: 'l1', comment: '고아 로어 항목', key: '종탑', content: '이 항목은 존재하지 않는 폴더를 가리킵니다.', mode: 'normal', alwaysActive: true, folder: 'missing-folder-key', insertorder: 100 },
+            { id: 'l2', comment: '방대한 상시 로어', key: '', content: '종탑의 역사와 규칙에 관한 매우 긴 상시 활성화 배경 설명입니다. 예산 10토큰을 넘깁니다.', mode: 'normal', alwaysActive: true, insertorder: 101 }
+        ];
+        host.mockChar.customscript = [
+            { comment: '상태창 태그 제거', type: 'editdisplay', in: '\\[STATUS:([^\\]]+)\\]', out: '($1)', flag: 'g', ableFlag: true }
+        ];
+        host.mockChar.chats[0].modules = ['mod-valid-1', 'mod-deleted-ghost'];
+        host.mockChar.chats[0].bindedPersona = 'pers-deleted-999';
+
+        // 1) RisuAI Overall Audit catches broken lore folder, CBS syntax error, missing module, missing persona, and token budget overflow
+        const audit = plain(await ovApi.runSessionAudit({ scopeId }));
+        const risuRules = audit.findings.filter(f => f.pillar === 'risu').map(f => f.rule);
+        assert.ok(risuRules.includes('risu.lore.missing_parent'), `detects orphaned lorebook folder: ${JSON.stringify(risuRules)}`);
+        assert.ok(risuRules.includes('risu.card.cbs_error'), `detects unclosed CBS block in character desc: ${JSON.stringify(risuRules)}`);
+        assert.ok(risuRules.includes('risu.ref.missing_chat_module'), `detects missing chat module reference: ${JSON.stringify(risuRules)}`);
+        assert.ok(risuRules.includes('risu.ref.missing_persona'), `detects missing bindedPersona reference: ${JSON.stringify(risuRules)}`);
+        assert.ok(risuRules.includes('risu.lore.budget_overflow'), `detects always-active lorebook token budget overflow: ${JSON.stringify(risuRules)}`);
+
+        // Auto-repair RisuAI broken references & folder, then verify Undo restores them!
+        await ovApi.rectifyAllSafe({ scopeId });
+        assert.strictEqual(host.mockChar.globalLore[0].folder, undefined, 'orphaned lorebook folder repaired to root');
+        assert.deepStrictEqual(plain(host.mockChar.chats[0].modules), ['mod-valid-1'], 'dead chat module removed');
+        assert.strictEqual(host.mockChar.chats[0].bindedPersona, undefined, 'dead bindedPersona cleared');
+
+        // 2) Virtual Workspace Tools: glob, grep, read, lint, regex_test
+        const tools = ovApi.tools({ scopeId });
+        const globOut = plain(await tools.glob({ pattern: 'risu/character/**' }));
+        assert.ok(globOut.matches.includes('risu/character/description.md') && globOut.matches.some(p => p.startsWith('risu/character/lorebook/01 ')), 'glob lists virtual RisuAI character & lorebook files');
+
+        const grepOut = plain(await tools.grep({ pattern: '고아', path: 'risu/character/lorebook', literal: true }));
+        assert.ok(grepOut.count >= 1, 'grep finds Korean text across virtual lorebook views');
+
+        const rxOut = plain(await tools.regex_test({ sample: '본문 [STATUS:정상] 끝', scope: 'card', scriptIndex: 1 }));
+        assert.strictEqual(rxOut.changed, true);
+        assert.strictEqual(rxOut.after, '본문 (정상) 끝', 'live RisuAI regex tester previews customscript output without mutating chat');
+
+        // 3) Inspect Mode (Proposal Queue) vs Edit Mode (Immediate Apply + Undo)
+        await kernelOf(host).updateSettings('libra.ooc.assistant', { workMode: 'inspect' });
+        const propEdit = plain(await tools.edit({
+            path: 'risu/character/description.md',
+            oldText: '{{#if {{? 1=1}}}}열쇠 보유',
+            newText: '{{#if {{? 1=1}}}}열쇠 보유{{/if}}'
+        }));
+        assert.strictEqual(propEdit.proposed, true, 'inspect mode stages a proposal without mutating immediately');
+        assert.ok(!host.mockChar.desc.endsWith('{{/if}}'), 'character desc unchanged while proposal is pending');
+
+        let ovSt = plain(await ovApi.getOverseerState({ scopeId }));
+        const pendingProp = ovSt.proposals.find(p => p.status === 'pending');
+        assert.ok(pendingProp, 'pending proposal stored in Overseer state');
+        await ovApi.applyProposal(pendingProp.id, { scopeId });
+        assert.ok(host.mockChar.desc.endsWith('{{/if}}'), 'applying proposal updates RisuAI character desc');
+        assert.strictEqual((await tools.lint({ path: 'risu/character/description.md' })).issues.length, 0, 'CBS lint now passes with 0 issues');
+
+        // Switch to Edit Mode: test message_read, streaming safety guard, message_edit + Undo, and bulk replace + group Undo
+        await kernelOf(host).updateSettings('libra.ooc.assistant', { workMode: 'edit' });
+        const msgRead = plain(await tools.message_read({ start: 1, end: 2 }));
+        assert.ok(msgRead.content.includes('종탑 광장 앞에서'), 'message_read reads RP chat messages');
+
+        host.mockChar.chats[0].isStreaming = true;
+        await assert.rejects(() => tools.message_edit({ index: 1, oldText: '종탑 광장', newText: '시계탑 광장' }), /스트리밍 중/, 'blocks chat mutation while isStreaming is true');
+        host.mockChar.chats[0].isStreaming = false;
+
+        const msgEdit = plain(await tools.message_edit({ index: 1, oldText: '종탑 광장', newText: '시계탑 광장' }));
+        assert.strictEqual(msgEdit.applied, true);
+        assert.ok(host.mockChar.chats[0].message[0].data.includes('시계탑 광장'), 'message_edit updated RisuAI chat message');
+        await tools.changes({ action: 'undo', id: msgEdit.change.id });
+        assert.ok(host.mockChar.chats[0].message[0].data.includes('종탑 광장'), 'Undo restored original RisuAI chat message');
+
+        const bulkRep = plain(await tools.replace({ pattern: '종탑', replacement: '대종탑', path: 'risu/character/lorebook', literal: true }));
+        assert.strictEqual(bulkRep.files, 2, 'bulk replace updated both lorebook entries');
+        assert.ok(host.mockChar.globalLore.every(l => l.content.includes('대종탑') || l.key.includes('대종탑')), 'both lorebook entries updated');
+        await tools.changes({ action: 'undo', id: bulkRep.groupId });
+        assert.ok(!host.mockChar.globalLore.some(l => l.content.includes('대종탑')), 'group Undo reverted all lorebook entries atomically');
+
+        // 4) Multi-step Overseer Agent Loop (runAgent: read -> write chat lorebook -> final_answer)
+        let agentTurn = 0;
+        host.llmReply = (sys) => {
+            if (!sys.includes('LIBRA Overseer Workspace Agent')) return null;
+            agentTurn += 1;
+            if (agentTurn === 1) {
+                return JSON.stringify({
+                    thought: '캐릭터 설명을 먼저 읽고 채팅 로어북에 요약 노트를 추가합니다.',
+                    tool_calls: [
+                        { name: 'read', args: { path: 'risu/character/description.md', offset: 1, limit: 20 } },
+                        { name: 'write', args: { path: 'risu/chat/lorebook/01 오버시어_요약.md', content: '---\ncomment: "오버시어 요약"\nkey: ""\nalwaysActive: true\n---\n에리스는 종탑의 열쇠를 지니고 있다.' } }
+                    ]
+                });
+            }
+            return JSON.stringify({
+                thought: '완료',
+                final_answer: '캐릭터 설명을 확인하고 채팅 로어북에 **오버시어 요약** 항목을 생성했습니다.'
+            });
+        };
+        const agentEntry = plain(await ovApi.runAgent('캐릭터 설명을 확인하고 채팅 로어북에 요약 노트를 만들어 줘', { scopeId }));
+        host.llmReply = null;
+        assert.strictEqual(agentEntry.mode, 'overseer');
+        assert.strictEqual(agentEntry.toolCalls.length, 2, 'agent executed 2 tool calls');
+        assert.strictEqual(host.mockChar.chats[0].localLore.length, 1, 'agent created chat localLore entry in RisuAI');
+        assert.strictEqual(host.mockChar.chats[0].localLore[0].comment, '오버시어 요약');
+
+        // 5) 5-Tab Overseer Studio UI renders all tabs cleanly without inline <style>
+        const ui = await kernelOf(host).openUiApp('libra.ooc.assistant', { scopeId });
+        assert.strictEqual(ui.ok, true);
+        const oocDoc = host.plugins.get('libra_ooc_assistant').doc;
+        const overlay = oocDoc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && !overlay.innerHTML.includes('<style'), 'zero inline <style> tags');
+        for (const tabId of ['audit', 'risu', 'pins', 'changes', 'thread']) {
+            await overlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => tabId, dataset: {} } : null) } });
+            assert.ok(!overlay.innerHTML.includes('<style'), `tab ${tabId} renders cleanly without inline <style>`);
+        }
+
+        host.unload('libra_ooc_assistant');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('197. Theme Studio v1.4.0 overhaul: scroll jump guard (anchor / always-bottom / latest-start), keyed height lock, user/char bubble stamping, Korean typography & prose polish, quick scroll pill, hotkeys, book spread memory & JSON backup', async () => {
+        const host = configuredHost();
+        host.strictRootDom = true;
+        host.mockChar.chats[0].message = [
+            { role: 'user', name: 'User', chatId: 'msg-u0', data: '첫 번째 질문입니다.' },
+            {
+                role: 'char',
+                name: '에리스',
+                chatId: 'msg-c1',
+                data: '긴 답변이 이어진다.\n\n"큰따옴표 대사" 그리고 \'작은따옴표 생각\' *속마음 서술*.\n\n' + '문단 본문이 길게 이어져 두 쪽 보기가 여러 장으로 나뉘도록 충분한 분량의 서술을 덧붙입니다. '.repeat(32)
+            },
+            { role: 'user', name: 'User', chatId: 'msg-u2', data: '두 번째 질문입니다.' },
+            { role: 'char', name: '에리스', chatId: 'msg-c3', data: '가장 최근의 네 번째 메시지입니다.' }
+        ];
+
+        await bootCore(host);
+        host.install(THEME);
+        await waitFor(() => linkedIds(host).includes('libra.theme.studio'), 6000, 'theme studio linked');
+
+        const api = host.sandboxOf('libra_theme_studio').LIBRA_ThemeStudioAPI;
+        const themeDoc = host.plugins.get('libra_theme_studio').doc;
+        const styleTag = k => themeDoc.querySelector(`style[x-libra-theme-style="${k}"]`);
+        await waitFor(() => Boolean(styleTag('theme-layout-stealth')) && Boolean(styleTag('anti-flicker')), 3000, 'theme styles mounted');
+
+        const scrollCalls = [];
+        const wrapStrict = (el) => {
+            const rawSet = el.setAttribute;
+            el.setAttribute = async (k, v) => {
+                if (!String(k).startsWith('x-')) throw new Error(`SafeElement rejected non-x attribute: ${k}`);
+                return rawSet(k, v);
+            };
+            return el;
+        };
+        const screenEl = wrapStrict(themeDoc.createElement('div'));
+        screenEl.getBoundingClientRect = async () => ({ left: 0, top: 0, bottom: 600, width: 800, height: 600 });
+        screenEl.prepend = async (child) => {
+            if (!child) return child;
+            child.parentNode = screenEl;
+            screenEl.children.unshift(child);
+            return child;
+        };
+        screenEl.scrollIntoView = async (opts) => {
+            scrollCalls.push({ kind: 'screen', opts });
+        };
+
+        const makeChatContainer = ({ hash, top, height }) => {
+            const state = { hash, top, height };
+            const el = themeDoc.createElement('div');
+            el.setAttribute('x-hashed', hash);
+            wrapStrict(el);
+            el._rectState = state;
+            el.clientHeight = async () => state.height;
+            el.getBoundingClientRect = async () => ({
+                left: 16,
+                top: state.top,
+                bottom: state.top + state.height,
+                width: 760,
+                height: state.height
+            });
+            el.scrollIntoView = async (opts) => {
+                scrollCalls.push({
+                    kind: 'msg',
+                    hash: state.hash,
+                    turn: el.getAttribute('x-libra-turn'),
+                    opts,
+                    marginDuringCall: el.style.scrollMarginTop || ''
+                });
+            };
+            return el;
+        };
+
+        // RisuAI flex-col-reverse DOM order: containers[0] is newest (msg-c3), containers[3] is oldest (msg-u0)
+        // Position user scrolled UP mid-chat reading msg-c1 at top = -320px (height = 1200px -> bottom = 880px, spanning readingLineY = 36)
+        let liveContainers = [
+            makeChatContainer({ hash: 'h3', top: 1060, height: 240 }),
+            makeChatContainer({ hash: 'h2', top: 900, height: 140 }),
+            makeChatContainer({ hash: 'h1', top: -320, height: 1200 }),
+            makeChatContainer({ hash: 'h0', top: -520, height: 160 })
+        ];
+
+        const origQs = themeDoc.querySelector.bind(themeDoc);
+        const origQsa = themeDoc.querySelectorAll.bind(themeDoc);
+        themeDoc.querySelector = (sel) => {
+            const s = String(sel || '').trim();
+            if (s === '.default-chat-screen') return screenEl;
+            if (s === '.default-chat-screen .chat-message-container') {
+                const firstChild = screenEl.children[0];
+                if (firstChild && firstChild.getAttribute?.('x-libra-scroll-sentinel') === 'bottom') return liveContainers[0] || null;
+                return liveContainers[0] || null;
+            }
+            const turnMatch = /^\.default-chat-screen \.chat-message-container\[x-libra-turn="([^"]+)"\]$/.exec(s);
+            if (turnMatch) return liveContainers.find(c => c.getAttribute('x-libra-turn') === turnMatch[1]) || null;
+            return origQs(sel);
+        };
+        themeDoc.querySelectorAll = (sel) => {
+            const s = String(sel || '').trim();
+            if (s === '.default-chat-screen .chat-message-container') return liveContainers.slice();
+            return origQsa(sel);
+        };
+
+        // 1) SafeElement-compliant user/char role stamping + visual/readability CSS verification
+        const syncRes = await api.syncChatRoles();
+        assert.strictEqual(syncRes.totalMsgs, 4);
+        assert.strictEqual(liveContainers[0].getAttribute('x-libra-role'), 'char');
+        assert.strictEqual(liveContainers[0].getAttribute('x-libra-turn'), 'id:msg-c3');
+        assert.strictEqual(liveContainers[0].getAttribute('x-libra-idx'), '3');
+        assert.strictEqual(liveContainers[1].getAttribute('x-libra-role'), 'user');
+        assert.strictEqual(liveContainers[1].getAttribute('x-libra-turn'), 'id:msg-u2');
+        assert.strictEqual(liveContainers[2].getAttribute('x-libra-role'), 'char');
+        assert.strictEqual(liveContainers[2].getAttribute('x-libra-turn'), 'id:msg-c1');
+        assert.strictEqual(liveContainers[3].getAttribute('x-libra-role'), 'user');
+        assert.strictEqual(liveContainers[3].getAttribute('x-libra-turn'), 'id:msg-u0');
+
+        const geminiCss = styleTag('theme-layout-stealth').textContent;
+        assert.ok(geminiCss.includes('[x-libra-role="user"] .risu-chat') && geminiCss.includes('background-color: #282a2c !important'), 'distinct user bubble separation emitted');
+        assert.ok(geminiCss.includes('.risu-chat-input-bar') && geminiCss.includes('border-radius: 24px !important') && geminiCss.includes('.button-icon-send'), 'unified capsule input bar styling emitted');
+        assert.ok(geminiCss.includes('@media (hover: hover)') && geminiCss.includes('.grow.flex.items-center.justify-end') && geminiCss.includes('.risu-aurora-tools'), 'working hover-only message actions selector emitted');
+        assert.ok(geminiCss.includes('--tw-prose-body:') && geminiCss.includes('font-style: normal !important') && geminiCss.includes('mark[risu-mark="quote1"]'), 'Tailwind prose harmonization, clean Korean italic & dialogue emphasis emitted');
+
+        await api.setPreset('ai-chatgpt');
+        assert.ok(styleTag('theme-layout-stealth').textContent.includes('--FontColorQuote1: #9fe6d1'), 'ai-chatgpt preset uses distinct dialogue quote color (#9fe6d1)');
+
+        await api.updateConfig({
+            theme: {
+                fontFamily: 'book-noto-serif',
+                fontWeight: 450,
+                paragraphIndent: true,
+                paragraphGapEm: 0.6,
+                quoteColor: '#ffd166'
+            }
+        });
+        const notoCss = styleTag('theme-layout-stealth').textContent;
+        assert.ok((styleTag('webfonts')?.textContent || '').includes('Noto+Serif+KR'), 'Noto Serif KR webfont injected');
+        assert.ok(notoCss.includes('font-weight: 450;') && notoCss.includes('text-indent: 1em;') && notoCss.includes('margin-bottom: 0.6em;') && notoCss.includes('#ffd166'), 'Korean typography weight, indent, paragraph gap & custom quote color applied');
+
+        // Single-weight Korean serif (RIDIBatang) clamps faux-bold body weight back to 400
+        await api.updateConfig({ theme: { fontFamily: 'epub-serif', fontWeight: 600 } });
+        assert.ok(styleTag('theme-layout-stealth').textContent.includes('font-weight: 400;') && styleTag('theme-layout-stealth').textContent.includes('font-synthesis-weight: none;'), 'RIDIBatang singleWeight guard prevents Hangul faux-bold body smearing');
+
+        // 2) Scroll Jump Guard ('anchor' mode): mid-chat refresh locks previous turn height & restores sub-turn offset
+        await api.setPreset('ai-gemini');
+        const snap = plain(await api.captureScrollAnchor());
+        assert.strictEqual(snap.atBottom, false, 'detects user scrolled up mid-chat');
+        assert.strictEqual(snap.turnKey, 'id:msg-c1', 'anchors onto turn spanning reading line');
+        assert.strictEqual(snap.offsetTop, -320, 'records exact sub-turn pixel offset (-320px)');
+
+        const quickPill = themeDoc.querySelector('[x-libra-quick-nav="root"]');
+        assert.ok(quickPill && quickPill.style.display === 'inline-flex' && api.getScrollState().quickPillVisible === true, 'Quick Scroll Pill becomes visible when scrolled up');
+
+        // Simulate RisuAI DOM re-render: msg-c1 container is recreated at height 0 and drifted to top = +240px
+        const recreatedC1 = makeChatContainer({ hash: 'h1-recreated', top: 240, height: 0 });
+        liveContainers[2] = recreatedC1;
+        scrollCalls.length = 0;
+
+        const anchorRefresh = plain(await api.handleChatRefresh());
+        assert.strictEqual(anchorRefresh.action, 'restored-anchor');
+        assert.strictEqual(anchorRefresh.turnKey, 'id:msg-c1');
+        assert.strictEqual(recreatedC1.style.minHeight, '1200px', 'keyed turnHeightMap locks pre-refresh 1200px height onto recreated msg-c1');
+        assert.strictEqual(scrollCalls.length, 1, 'scrollIntoView invoked once to restore exact turn position');
+        assert.strictEqual(scrollCalls[0].hash, 'h1-recreated');
+        assert.strictEqual(scrollCalls[0].marginDuringCall, '-320px', 'scrollMarginTop temporarily set to -320px during scrollIntoView');
+        assert.strictEqual(recreatedC1.style.scrollMarginTop, '', 'scrollMarginTop cleaned up after restoration');
+
+        // 3) Legacy 'always-bottom' normalizes to 'anchor' & 'latest-start' scroll refresh mode still works
+        scrollCalls.length = 0;
+        await api.setScrollMode('always-bottom');
+        assert.strictEqual(api.getScrollState().scrollMode, 'anchor', 'removed always-bottom mode normalizes to anchor');
+        assert.ok(!screenEl.querySelector('[x-libra-scroll-sentinel="bottom"]'), 'no bottom sentinel is created');
+        const pillEl = themeDoc.querySelector('[x-libra-quick-nav="root"]');
+        assert.ok(pillEl && pillEl.querySelector('[x-libra-quick-nav="turn-start"]') && !pillEl.querySelector('[x-libra-quick-nav="bottom"]'), 'Quick Scroll Pill keeps only latest-turn button');
+
+        await api.setScrollMode('latest-start');
+        await api.captureScrollAnchor();
+        host.mockChar.chats[0].message.push({ role: 'char', name: '에리스', chatId: 'msg-c4', data: '새로 도착한 다섯 번째 장문 응답입니다.' });
+        const newestC4 = makeChatContainer({ hash: 'h4', top: 920, height: 960 });
+        liveContainers.unshift(newestC4);
+        scrollCalls.length = 0;
+        const latestStartRes = plain(await api.handleChatRefresh());
+        assert.strictEqual(latestStartRes.action, 'latest-start');
+        assert.strictEqual(scrollCalls[0]?.hash, 'h4');
+        assert.deepStrictEqual(plain(scrollCalls[0]?.opts), { behavior: 'instant', block: 'start' }, 'latest-start aligns viewport to first line of new turn');
+
+        // 4) Convenience features: keepTypographyOnPreset, Alt+Shift+S hotkey, 2-page book .ltb-quote2 & spread memory, JSON export/import
+        await api.updateConfig({
+            layout: { keepTypographyOnPreset: true },
+            theme: { fontFamily: 'book-suit', fontSize: 18 },
+            stealth: { mode: 'blur' }
+        });
+        await api.setPreset('minimal-amoled');
+        const keptCfg = api.getConfig();
+        assert.strictEqual(keptCfg.theme.preset, 'minimal-amoled');
+        assert.strictEqual(keptCfg.theme.fontFamily, 'book-suit', 'keepTypographyOnPreset preserves user fontFamily across preset switch');
+        assert.strictEqual(keptCfg.theme.fontSize, 18, 'keepTypographyOnPreset preserves user fontSize across preset switch');
+        assert.strictEqual(keptCfg.stealth.mode, 'blur', 'keepTypographyOnPreset preserves user stealth mode across preset switch');
+
+        await themeDoc.dispatch('keydown', { key: 'S', code: 'KeyS', altKey: true, shiftKey: true });
+        await waitFor(() => api.getConfig().stealth.mode === 'hide', 1500, 'Alt+Shift+S cycles stealth mode blur -> hide');
+
+        await api.openBookReader();
+        const reader = themeDoc.getElementById('libra-theme-book-reader');
+        assert.ok(reader && reader.innerHTML.includes('ltb-quote2'), '2-page book viewer highlights single-quoted dialogue/thought (.ltb-quote2)');
+        assert.ok(api.getBookReaderState().totalSpreads >= 2, 'multi-spread book generated');
+        await api.goToBookSpread(1);
+        assert.strictEqual(api.getBookReaderState().spreadIdx, 1);
+        await api.closeBookReader();
+        await api.openBookReader();
+        assert.strictEqual(api.getBookReaderState().spreadIdx, 1, 'rememberBookPage restores last-read spread for current chat');
+        await api.closeBookReader();
+
+        const exportedJson = api.exportConfigJson();
+        await api.reset();
+        assert.strictEqual(api.getConfig().theme.preset, 'original');
+        const importRes = plain(await api.importConfigJson(exportedJson));
+        assert.strictEqual(importRes.ok, true);
+        assert.strictEqual(api.getConfig().theme.preset, 'minimal-amoled', 'JSON config import restores preset');
+        assert.strictEqual(api.getConfig().theme.fontSize, 18, 'JSON config import restores fontSize');
+
+        // 5) 3-tab Studio UI renders presets, style (color pickers & Korean typography), and ux (scroll modes & JSON backup) without inline <style>
+        const uiRes = await kernelOf(host).openUiApp('libra.theme.studio', {});
+        assert.strictEqual(uiRes.ok, true);
+        const tsOverlay = themeDoc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(tsOverlay && !tsOverlay.innerHTML.includes('<style'), 'presets tab renders without inline <style>');
+        assert.ok(tsOverlay.innerHTML.includes('layout.keepTypographyOnPreset'), 'presets tab renders keepTypographyOnPreset toggle');
+        for (const tabId of ['style', 'ux']) {
+            await tsOverlay.dispatch('click', { target: { closest: sel => (sel === '[data-ext-tab]' ? { getAttribute: () => tabId, dataset: {} } : null) } });
+            assert.ok(!tsOverlay.innerHTML.includes('<style'), `tab ${tabId} renders cleanly without inline <style>`);
+        }
+        assert.ok(tsOverlay.innerHTML.includes('data-ext-action="ts-scroll-mode" data-mode="latest-start"') && !tsOverlay.innerHTML.includes('data-mode="always-bottom"') && !tsOverlay.innerHTML.includes('ts-jump-bottom') && tsOverlay.innerHTML.includes('ts-jump-turn-start') && tsOverlay.innerHTML.includes('ts-export-cfg'), 'ux tab renders latest-start mode, only latest-turn jump button, and JSON backup actions');
+
+        host.unload('libra_theme_studio');
+        await waitFor(() => !themeDoc.querySelector('[x-libra-quick-nav="root"]') && !styleTag('theme-layout-stealth') && !styleTag('anti-flicker'), 2000, 'Quick Scroll Pill and styles removed on unload');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('199. Theme Studio 2-page book viewer asset audit: char modules/namespace/moduleIntergration, bare readImage assets/ fallback, CBS raw-in-cond/filter/makearray/includes, SafeElement getInnerHTML DOM fallback & asset-error cleanup', async () => {
+        const host = configuredHost();
+        host.strictRootDom = true;
+        // 1) Attach an asset module ONLY via charObj.modules (matched by namespace) and store path without assets/ prefix
+        host.dbState.modules = [{
+            id: 'mod-minji-id',
+            name: 'Minji Assets Pack',
+            namespace: 'minji_ns',
+            assets: [['minji_uniform_anxious', 'minji_hash_01.avif', 'avif']],
+            regex: [{
+                type: 'editdisplay',
+                in: '<asset:([^>]+)>',
+                out: '{{#when {{raw::$1}}::isnot::}}<img src="{{raw::$1}}">{{:else}}⚠️ 에셋 오류: \'$1\'(을)를 찾을 수 없습니다.{{/when}}',
+                ableFlag: true,
+                flag: 'g',
+            }],
+        }];
+        host.dbState.enabledModules = [];
+        host.dbState.moduleIntergration = '';
+        host.mockChar.modules = ['minji_ns'];
+        host.mockChar.chats[0].modules = [];
+        host.mockChar.chats[0].message = [
+            {
+                role: 'char',
+                name: '민지',
+                chatId: 'mj-1',
+                data: '민지가 불안한 표정으로 고개를 숙였다.\n<asset:minji_uniform_anxious.avif>',
+            },
+            {
+                role: 'char',
+                name: '민지',
+                chatId: 'mj-2',
+                data: '교복 소매를 꽉 쥔 채 창밖의 빗소리를 들었다.\n⚠️ 에셋 오류: \'missing_lua_only.avif\'(을)를 찾을 수 없습니다.',
+            },
+        ];
+
+        // Host readImage accepts only 'assets/minji_hash_01.avif' (simulating strict RisuAI readImage normalization)
+        const avifBytes = new Uint8Array([0x00, 0x00, 0x00, 0x1c, 0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66, 0x00, 0x00, 0x00, 0x00]);
+        host.mockAssets.set('assets/minji_hash_01.avif', avifBytes);
+
+        await bootCore(host);
+        host.install(THEME);
+        await waitFor(() => linkedIds(host).includes('libra.theme.studio'), 6000, 'theme studio linked');
+        const api = host.sandboxOf('libra_theme_studio').LIBRA_ThemeStudioAPI;
+        const themeDoc = host.plugins.get('libra_theme_studio').doc;
+
+        // 2) Verify CBS conditional helpers: filter, makearray, includes (extension-agnostic) & raw-in-cond
+        const cbsCtx = {
+            charAssetNames: ['minji_uniform_anxious'],
+            emotionNames: [],
+            enabledModules: host.dbState.modules,
+            findAssetPath: () => 'minji_hash_01.avif',
+        };
+        assert.strictEqual(api.evalBookCBS('{{filter::["a","","a","b"]::all}}', cbsCtx), '["a","b"]');
+        assert.strictEqual(api.evalBookCBS('{{makearray::x::y}}', cbsCtx), '["x","y"]');
+        assert.strictEqual(api.evalBookCBS('{{includes::{{assetlist}}::minji_uniform_anxious.avif}}', cbsCtx), '1');
+
+        // 3) Mock SafeElement live chat DOM where getAttribute('src') throws, only getInnerHTML() works
+        const fakeSafeChatNode = {
+            querySelector: async (sel) => (sel === '.chattext' ? fakeSafeChatNode : null),
+            textContent: async () => '교복 소매를 꽉 쥔 채 창밖의 빗소리를 들었다.',
+            getInnerHTML: async () => '<p>교복 소매를 꽉 쥔 채 창밖의 빗소리를 들었다.</p><img src="https://cdn.example/recovered-minji.avif" alt="minji">',
+            querySelectorAll: async () => [{
+                getAttribute: async (k) => { throw new Error(`SafeElement blocked getAttribute(${k})`); },
+            }],
+        };
+        const prevQsa = themeDoc.querySelectorAll;
+        themeDoc.querySelectorAll = (sel) => (sel === '.default-chat-screen .risu-chat' ? [fakeSafeChatNode] : prevQsa.call(themeDoc, sel));
+
+        await api.updateConfig({ stealth: { mode: 'off' } });
+        await api.openBookReader();
+        const reader = themeDoc.getElementById('libra-theme-book-reader');
+        assert.ok(reader, 'book reader opened');
+        const html = reader.innerHTML;
+        assert.ok(html.includes('data:image/avif;base64,'), 'module asset minji_uniform_anxious.avif loaded via charObj.modules namespace + assets/ fallback');
+        assert.ok(!html.includes("minji_uniform_anxious.avif'(을)를 찾을 수 없습니다"), 'no false 에셋 오류 for minji_uniform_anxious.avif');
+        assert.ok(html.includes('https://cdn.example/recovered-minji.avif'), 'live SafeElement DOM fallback recovered image via getInnerHTML()');
+        assert.ok(!html.includes('missing_lua_only.avif'), 'recovered turn stripped leftover 에셋 오류 notice');
+
+        await api.closeBookReader();
+        themeDoc.querySelectorAll = prevQsa;
+        host.unload('libra_theme_studio');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('198. LIBRA Auto-Overseer v2.1.0: Zero-LLM real-time 3-way consistency (Bot Canon x Live Chat x LIBRA), prompt stabilization, Floating Dashboard audit export & OOC RisuAI computing agent', async () => {
+        const host = configuredHost();
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        host.install(ENTITY);
+        host.install(WORLD);
+        host.install(STORY);
+        host.install(OOC);
+        await waitFor(() => ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.ooc.assistant'].every(id => linkedIds(host).includes(id)), 8000, 'all 4 plugins linked');
+
+        const ovApi = host.sandboxOf('libra_ooc_assistant').LIBRA_OverseerAPI;
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const saApi = host.sandboxOf('libra_story_author_core').LIBRA_StoryAuthorAPI;
+
+        // Verify strict 2-tier LLM policy defaults: Auto-Overseer ON, auxiliary real-time LLM OFF
+        const ovSettings = kernelOf(host).getSettings('libra.ooc.assistant');
+        assert.strictEqual(ovSettings.autoOverseer, true, 'autoOverseer defaults to true (Auto Mode ON)');
+        assert.strictEqual(ovSettings.autoAiAuditEnabled, false, 'real-time LLM audit defaults to false (strictly optional auxiliary)');
+        assert.strictEqual(ovApi.isAutoOverseer(), true);
+
+        // Configure Bot Setup (Character Card + Lorebooks + Default Variables + CBS)
+        host.dbState.username = '서지훈';
+        host.mockChar.name = '에리스';
+        host.mockChar.desc = [
+            '### 에리스',
+            '- 성별: 여성',
+            '- 직업: 종탑의 안내자',
+            '- 말투: 항상 정중한 존댓말(경어체)을 사용한다.',
+            '- 현재 신뢰도: {{getvar::trust}} / 경계도: {{getvar::alert}}'
+        ].join('\n');
+        host.mockChar.defaultVariables = 'trust=10\nalert=0';
+        host.mockChar.loreSettings = { tokenBudget: 25, scanDepth: 4 };
+        host.mockChar.globalLore = [
+            {
+                id: 'lore-heavy',
+                comment: '종탑 상시 연대기',
+                key: '',
+                content: '종탑은 자정마다 울린다.',
+                mode: 'normal',
+                alwaysActive: true,
+                insertorder: 120
+            },
+            {
+                id: 'lore-vault',
+                comment: '비밀 지하서고',
+                key: '지하서고',
+                content: '지하서고 깊숙한 곳에는 금서와 푸른 인장이 보관되어 있다.',
+                mode: 'normal',
+                alwaysActive: false,
+                insertorder: 80
+            }
+        ];
+
+        // Seed 3 live turns in RisuAI chat with:
+        // - 에리스 drifting to casual speech (반말) despite canonical formal register (존댓말)
+        // - Severe prose/dialogue repetition across consecutive assistant messages (T2 & T3 identical)
+        // - Live keyword '지하서고' spoken in chat (which will be dropped by tokenBudget=25)
+        // - Corrupted $scriptstate variable trust='NaN'
+        const repeatedScene = '에리스가 낡은 철문 앞에서 등불을 치켜들며 어두운 복도를 살폈다. "야, 빨리 지하서고 쪽으로 따라와! 내가 먼저 문 열게. 너 혼자 두면 위험하거든. 서둘러!" 차가운 바람이 계단 아래에서 불어왔다.';
+        host.mockChar.chats[0].scriptstate = { trust: 'NaN' };
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '에리스', chatId: 'ov21-g0', data: '"어서 오세요. 종탑 입구에서 안내를 도와드리겠습니다."' },
+            { role: 'user', chatId: 'ov21-u1', data: '첫 번째 복도 입구에서 주변을 살핀다.' },
+            { role: 'char', name: '에리스', chatId: 'ov21-a1', data: '에리스가 등불을 들고 첫 번째 복도 입구에서 잠시 걸음을 멈춘 뒤 안쪽으로 조용히 사라졌다.' },
+            { role: 'user', chatId: 'ov21-u2', data: '등불을 들고 아래층 통로로 내려간다.' },
+            { role: 'char', name: '에리스', chatId: 'ov21-a2', data: repeatedScene },
+            { role: 'user', chatId: 'ov21-u3', data: '지하서고 문 앞을 자세히 살펴본다.' },
+            { role: 'char', name: '에리스', chatId: 'ov21-a3', data: repeatedScene }
+        ];
+
+        let turnCounter = 0;
+        host.llmReply = (sys) => {
+            if (sys.includes('4-axis packet') || sys.includes('narrative memory archivist')) {
+                turnCounter += 1;
+                if (turnCounter === 1) {
+                    return [
+                        'S: 에리스가 복도에서 등불을 들고 지하 통로를 안내한 뒤 잠시 자리를 비웠다.',
+                        'LOC: 지하 복도 | TIME: 2026-10-14 22:10 | CAST: 에리스, 서지훈',
+                        'W: 에리스 퇴장 | 에리스가 통로 끝으로 사라짐'
+                    ].join('\n');
+                }
+                return [
+                    'S: 에리스와 서지훈이 지하서고 철문 앞에 도착했다.',
+                    'LOC: 지하서고 앞 | TIME: 2026-10-14 22:25 | CAST: 에리스, 서지훈',
+                    'E: 에리스.행동 | 철문 개방 준비'
+                ].join('\n');
+            }
+            return null;
+        };
+        await L.Memory.syncNow({ excludeRecentTurns: 0 });
+        await saApi.whenIdle(15000);
+        const scopeId = (await L.DbMemoryEngine.resolveStoreForOptions({})).rawScopeId;
+
+        // Inject cross-source inconsistencies to verify 3-way engine:
+        // 1) Entity Core gender wrong ('male' vs Bot Canon 'female')
+        await ecApi.editEntity(scopeId, '에리스', { gender: 'male' });
+        // 2) World Core active 'gone' ripple for 에리스 from T1 even though 에리스 is speaking aloud in T2 live chat
+        const wcSnap = plain((await kernelOf(host).handleLinkCall('libra_ooc_assistant', 'ipc.post', ['libra.world.core', 'overseer', { cmd: 'getSnapshot', scopeId }])).results[0]);
+        const existingGone = (wcSnap.state.ripples || []).find(r => r.category === 'gone' && String(r.text || '').includes('에리스'));
+        const targetGoneRippleId = existingGone ? existingGone.id : 'rp-eris-gone-1';
+        if (!existingGone) {
+            // Seed synthetic gone ripple directly into World Core's scoped storage and re-read via IPC
+            const wcKey = [...host.storageMap.keys()].find(k => k.includes('libra.world.core') && k.includes(scopeId) && k.endsWith(':state'));
+            assert.ok(wcKey, `World Core state storage key found for scope ${scopeId}: ${JSON.stringify([...host.storageMap.keys()])}`);
+            const wcSaved = JSON.parse(host.storageMap.get(wcKey));
+            const targetObj = (wcSaved && wcSaved.value && Array.isArray(wcSaved.value.ripples)) ? wcSaved.value : wcSaved;
+            targetObj.ripples = [
+                ...(targetObj.ripples || []),
+                { id: targetGoneRippleId, text: '에리스 퇴장', category: 'gone', startTurn: 0, durationTurns: 12, mended: false }
+            ];
+            host.storageMap.set(wcKey, JSON.stringify(wcSaved));
+            host.unload('libra_world_core');
+            await waitFor(() => !host.sandboxOf('libra_world_core')?.LIBRA_WorldCoreAPI, 2000, 'world core unloaded');
+            host.install(WORLD);
+            await waitFor(() => Boolean(host.sandboxOf('libra_world_core')?.LIBRA_WorldCoreAPI) && linkedIds(host).includes('libra.world.core'), 6000, 'world core reloaded with seeded ripple');
+            const verifyWc = plain((await kernelOf(host).handleLinkCall('libra_ooc_assistant', 'ipc.post', ['libra.world.core', 'overseer', { cmd: 'getSnapshot', scopeId }])).results[0]);
+            assert.ok((verifyWc?.state?.ripples || []).some(r => r.id === targetGoneRippleId), `seeded gone ripple present in reloaded World Core: ${JSON.stringify(verifyWc?.state?.ripples)}`);
+        } else if (existingGone.startTurn >= 3) {
+            const wcKey = [...host.storageMap.keys()].find(k => k.includes('libra.world.core') && k.includes(scopeId) && k.endsWith(':state'));
+            const wcSaved = JSON.parse(host.storageMap.get(wcKey));
+            const targetObj = (wcSaved && wcSaved.value && Array.isArray(wcSaved.value.ripples)) ? wcSaved.value : wcSaved;
+            const r = (targetObj.ripples || []).find(x => x.id === existingGone.id);
+            if (r) r.startTurn = 0;
+            host.storageMap.set(wcKey, JSON.stringify(wcSaved));
+            host.unload('libra_world_core');
+            await waitFor(() => !host.sandboxOf('libra_world_core')?.LIBRA_WorldCoreAPI, 2000, 'world core unloaded');
+            host.install(WORLD);
+            await waitFor(() => Boolean(host.sandboxOf('libra_world_core')?.LIBRA_WorldCoreAPI) && linkedIds(host).includes('libra.world.core'), 6000, 'world core reloaded');
+        }
+        // 3) User edits T1 chat message in RisuAI after L0 sync -> chat text diverges from LIBRA T1 cleanA!
+        host.mockChar.chats[0].message[2].data = '완전히 수정된 첫 번째 장면입니다. 에리스는 정원 분수대 옆에 조용히 서서 별자리를 관측하며 오래된 천문 지도를 펼쳤다.';
+
+        // ── 1) ZERO-LLM REAL-TIME 3-WAY AUDIT VERIFICATION ──
+        let overseerLlmCalls = 0;
+        host.llmReply = () => {
+            overseerLlmCalls += 1;
+            throw new Error('Peacetime Auto-Overseer MUST NOT call any LLM!');
+        };
+
+        const audit3Way = plain(await ovApi.runSessionAudit({ scopeId, autoRectify: false }));
+        assert.strictEqual(overseerLlmCalls, 0, 'Zero LLM calls made during real-time 3-way Auto-Overseer audit');
+        const rules = audit3Way.findings.map(f => f.rule);
+        assert.ok(rules.includes('3way.canon_attribute_conflict'), `detects Bot Canon vs Entity gender conflict: ${JSON.stringify(rules)}`);
+        assert.ok(rules.includes('3way.speech_register_drift'), `detects Bot Canon formal vs Live Chat casual speech drift: ${JSON.stringify(rules)}`);
+        assert.ok(rules.includes('3way.active_speaker_marked_gone'), `detects active Live Chat speaker marked gone in World: ${JSON.stringify(rules)}`);
+        assert.ok(rules.includes('3way.live_chat_repetition'), `detects Live Chat narrative/dialogue repetition: ${JSON.stringify(rules)}`);
+        assert.ok(rules.includes('3way.edited_chat_desync'), `detects edited RisuAI chat message diverging from LIBRA turn record: ${JSON.stringify(rules)}`);
+        assert.ok(rules.includes('3way.matched_lore_dropped'), `detects live-chat keyword-matched lore dropped by tokenBudget: ${JSON.stringify(rules)}`);
+        assert.ok(rules.includes('3way.scriptstate_corruption'), `detects corrupted $scriptstate variable (NaN): ${JSON.stringify(rules)}`);
+
+        // Verify Zero-LLM real-time prompt consistency stabilization (emits style/facts, 0 hard directives when no pins, 0 LLM calls)
+        const contribList = plain(await kernelOf(host).collectPromptContributions({ scopeId, directiveCompiler: true }));
+        assert.strictEqual(overseerLlmCalls, 0, 'Zero LLM calls made during contributePrompt stabilization');
+        const ovContrib = (Array.isArray(contribList) ? contribList : (contribList.live || [])).find(x => x.extensionId === 'libra.ooc.assistant');
+        assert.ok(ovContrib, 'Auto-Overseer emits real-time consistency stabilization contribution when 3-way drift is active');
+        const ovDirectives = ovContrib.directives || [];
+        const ovFacts = ovContrib.facts || [];
+        assert.strictEqual(ovDirectives.filter(d => d.kind === 'hard').length, 0, 'Auto-Overseer stabilizers never consume hard directive budget');
+        assert.ok(ovDirectives.some(d => d.directiveKey === 'overseer:3way:speech' && d.text.includes('존댓말')), 'injects speech-register consistency style cue');
+        assert.ok(ovDirectives.some(d => d.directiveKey === 'overseer:3way:pacing'), 'injects anti-repetition pacing style cue');
+        assert.ok(ovFacts.some(f => f.key.startsWith('overseer:3way:')), 'injects canonical attribute consistency fact');
+
+        // ── 2) AUTO-OVERSEER FLOATING DASHBOARD (BookDock) AUDIT EXPORT ──
+        await L.BookDock.mount();
+        await L.BookDock.openMenu();
+        const rootDoc = host.plugins.get('libra_world_manager').doc;
+        const menuNode = () => rootDoc.getElementById('libra-book-dock-menu');
+        await waitFor(() => Boolean(menuNode()?.querySelector('[x-lbd-widget="libra.ooc.assistant:overseer-widget"]')), 3000, 'Auto-Overseer widget mounted in Floating Dashboard');
+        const ovWidgetCard = menuNode().querySelector('[x-lbd-widget="libra.ooc.assistant:overseer-widget"]');
+        const exportBtn = ovWidgetCard.querySelector('[x-lbd-control="export"]');
+        assert.ok(exportBtn, 'Floating Dashboard renders export control when Auto-Overseer is ON');
+
+        const dockExportRes = plain(await L.BookDock.invokeWidget('libra.ooc.assistant', 'overseer-widget', 'export'));
+        assert.strictEqual(dockExportRes.ok, true, 'Floating Dashboard export widget control succeeded');
+        assert.strictEqual(overseerLlmCalls, 0, 'Dashboard audit export requires zero LLM calls');
+        const lastDl = L.BookDock.getLastDownload();
+        assert.ok(lastDl && lastDl.fileName.endsWith('.md'), `BookDock captured markdown audit download: ${JSON.stringify(lastDl?.fileName)}`);
+        assert.ok(
+            lastDl.content.includes('3자 교차 일관성 요약') &&
+            lastDl.content.includes('Zero-LLM') &&
+            lastDl.content.includes('3way.speech_register_drift'),
+            'Exported Markdown report contains 3-way consistency diagnostics and findings'
+        );
+
+        // JSON export format check
+        const jsonExp = plain(await ovApi.exportAuditReport({ scopeId, format: 'json', triggerDownload: false }));
+        assert.strictEqual(jsonExp.format, 'json');
+        assert.strictEqual(jsonExp.report.schema, 'libra.overseer.audit.v2');
+        assert.strictEqual(jsonExp.report.mode.autoOverseer, true);
+        assert.strictEqual(jsonExp.report.mode.realtimeZeroLlm, true);
+
+        // Toggling Auto Mode OFF removes export button from Floating Dashboard; toggling ON restores it
+        await L.BookDock.invokeWidget('libra.ooc.assistant', 'overseer-widget', 'auto');
+        await L.BookDock.refresh({ force: true });
+        assert.strictEqual(ovApi.isAutoOverseer(), false, 'Auto-Overseer toggled OFF from Floating Dashboard');
+        await waitFor(() => !menuNode()?.querySelector('[x-lbd-widget="libra.ooc.assistant:overseer-widget"]')?.querySelector('[x-lbd-control="export"]'), 2000, 'export button hidden when Auto Mode is OFF');
+        await L.BookDock.invokeWidget('libra.ooc.assistant', 'overseer-widget', 'auto');
+        await L.BookDock.refresh({ force: true });
+        assert.strictEqual(ovApi.isAutoOverseer(), true, 'Auto-Overseer toggled back ON');
+        await waitFor(() => Boolean(menuNode()?.querySelector('[x-lbd-widget="libra.ooc.assistant:overseer-widget"]')?.querySelector('[x-lbd-control="export"]')), 2000, 'export button restored when Auto Mode is ON');
+
+        // Zero-LLM safe rectification fixes Entity gender (back to Bot Canon 'female'), World 'gone' ripple, and $scriptstate 'NaN' (back to default '10')
+        const fixed3Way = plain(await ovApi.rectifyAllSafe({ scopeId }));
+        assert.strictEqual(overseerLlmCalls, 0, 'Zero-LLM safe rectification uses 0 LLM calls');
+        assert.ok(fixed3Way.rectified.length >= 3, `rectified ${fixed3Way.rectified.length} 3-way safe findings`);
+        const ecAfter = plain(await ecApi.getState(scopeId));
+        assert.strictEqual(ecAfter.entities['에리스']?.gender, 'female', 'Entity gender restored to Bot Canon female');
+        const wcApiNow = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const wcAfter = plain(await wcApiNow.getState(scopeId));
+        const goneAfter = (wcAfter.ripples || []).find(r => r.id === targetGoneRippleId);
+        assert.ok(goneAfter && goneAfter.mended === true, 'Stale gone ripple mended for active live speaker');
+        assert.strictEqual(host.mockChar.chats[0].scriptstate.trust, '10', 'Corrupted NaN scriptstate restored to card defaultVariables value 10');
+
+        // ── 3) ON-DEMAND CONVERSATIONAL OOC + RISUAI COMPUTING CO-PILOT AGENT ──
+        let agentSteps = 0;
+        const agentPayloads = [];
+        host.llmReply = (sys, body) => {
+            if (!sys.includes('LIBRA Overseer Workspace Agent')) return null;
+            const usr = (body?.messages || []).map(m => String(m?.content || '')).join('\n');
+            agentPayloads.push(usr);
+            agentSteps += 1;
+            if (agentSteps === 1) {
+                return JSON.stringify({
+                    thought: '컴퓨팅 도구로 토큰 예산, 로어 시뮬레이션, 대사 말투 통계를 계산합니다.',
+                    tool_calls: [
+                        { name: 'compute', args: { task: 'token_budget' } },
+                        { name: 'compute', args: { task: 'lore_sim' } },
+                        { name: 'compute', args: { task: 'dialogue_stats' } },
+                        { name: 'compute', args: { task: 'variables' } }
+                    ]
+                });
+            }
+            return JSON.stringify({
+                thought: '계산 완료',
+                final_answer: '계산해 보니 현재 로어북 예산(25 tok) 초과로 **비밀 지하서고** 로어가 탈락하고 있으며, 에리스의 실제 대사 말투가 반말로 이탈해 있습니다.'
+            });
+        };
+
+        const oocAgentReply = plain(await ovApi.ask('@에이전트 지금 로어북 토큰 예산이랑 에리스 말투 통계를 계산해서 알려줘', { scopeId }));
+        assert.strictEqual(oocAgentReply.mode, 'overseer', '@에이전트 natural OOC query routes to computing agent');
+        assert.strictEqual(oocAgentReply.toolCalls.length, 4, 'Agent executed all 4 RisuAI compute tasks');
+        assert.ok(agentPayloads[1].includes('[RisuAI Token Budget Computation]') && agentPayloads[1].includes('비밀 지하서고'), 'Agent received deterministic RisuAI token & lore simulation output');
+        assert.ok(agentPayloads[1].includes('[Live Chat Dialogue & Speech Register Computation]'), 'Agent received deterministic live chat speech register stats');
+
+        // Multi-turn conversational continuity: next agent question receives [Recent OOC Conversation]
+        agentSteps = 99;
+        const followUp = plain(await ovApi.ask('방금 말한 로어 예산은 얼마로 늘리는 게 좋을까?', { scopeId, mode: 'agent' }));
+        host.llmReply = null;
+        assert.ok(agentPayloads[agentPayloads.length - 1].includes('[Recent OOC Conversation]') && agentPayloads[agentPayloads.length - 1].includes('비밀 지하서고'), 'Follow-up OOC agent turn preserves conversational thread context');
+        assert.ok(followUp.answer.includes('비밀 지하서고'));
+
+        await L.BookDock.closeMenu();
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('200. Persona alias binding: a nickname-named persona is not duplicated as an NPC (no Libido Pull / no directive subject)', async () => {
+        const ecSrc = fs.readFileSync(path.join(ROOT, ENTITY), 'utf8');
+        const marker = "  LibraLink.define(manifest, factory, { pluginName: 'libra_entity_core' });";
+        assert.ok(ecSrc.includes(marker), 'Entity Core define marker');
+        const hooked = ecSrc.replace(marker, `  globalThis.__EC200 = { resolvePersona, isPersonaKey, collectDeclaredPersonaNames, emptyState, normalizeState };\n${marker}`);
+        const host200 = createRisuHost();
+        host200.load(hooked, { quiet: true });
+        const EC = host200.sandboxOf('libra_entity_core').__EC200;
+
+        // 1) 카드 본문에서 본명을 수집하고, 자기 이름(별명)은 제외한다
+        const declared = EC.collectDeclaredPersonaNames(['Name: 이재헌\n- **Nickname:** 푸딩'], '푸딩');
+        assert.ok(declared.includes('이재헌'), `card-declared name not harvested: ${JSON.stringify(declared)}`);
+        assert.ok(!declared.includes('푸딩'), 'self name must not be registered as an alias');
+
+        // 2) 별칭이 없으면 본명이 NPC로 취급된다 — 실제 사고 재현
+        const st = EC.normalizeState(EC.emptyState('t200'), 't200');
+        const personaPlain = EC.resolvePersona(st, null, { personaName: '푸딩' }, '');
+        assert.strictEqual(EC.isPersonaKey('이재헌', personaPlain), false, 'baseline: without alias the canonical name becomes an NPC');
+
+        // 3) 별칭을 주면 같은 인물로 묶인다 (Libido Pull / 턴 지시 대상에서 제외됨)
+        const personaAliased = EC.resolvePersona(st, null, { personaName: '푸딩', personaAliases: '이재헌' }, '');
+        assert.strictEqual(EC.isPersonaKey('이재헌', personaAliased), true, 'alias binding failed — persona will be re-registered as an NPC');
+        assert.ok(personaAliased.aliasNames.includes('이재헌'), 'aliasNames missing from resolved persona');
+    });
+
+    await test('201. Single-source age: a bodyCard age below the card declaration cannot demote an adult to a minor', async () => {
+        const ecSrc = fs.readFileSync(path.join(ROOT, ENTITY), 'utf8');
+        const marker = "  LibraLink.define(manifest, factory, { pluginName: 'libra_entity_core' });";
+        assert.ok(ecSrc.includes(marker), 'Entity Core define marker');
+        const hooked = ecSrc.replace(marker, `  globalThis.__EC201 = { inferEntityBiology };\n${marker}`);
+        const host201 = createRisuHost();
+        host201.load(hooked, { quiet: true });
+        const EC = host201.sandboxOf('libra_entity_core').__EC201;
+
+        const card = '## Character - Hayoon\n\n- Name: 정하윤\n- Age/Birthday: 38 years old / February 4, 1987';
+        const ent = { name: '정하윤', gender: 'female' };
+
+        // 1) 카드 선언(성인) > bodyCard 파생(미성년) — '2세 · 성인 생식 불가' 자기모순 차단
+        const fixed = EC.inferEntityBiology(ent, { bodyCards: [{ name: '정하윤', age: 2 }] }, card, '', {});
+        assert.strictEqual(fixed.age, 38, `card declaration must win over bodyCard: got ${fixed.age}`);
+        assert.strictEqual(fixed.lifeStage.isAdult, true, 'adult card must not remain in a child life stage');
+        assert.notStrictEqual(fixed.reproState, 'pre_menarche', 'adult card must not be marked pre_menarche');
+
+        // 2) 둘 다 성인이면 bodyCard 편집을 존중한다
+        const kept = EC.inferEntityBiology(ent, { bodyCards: [{ name: '정하윤', age: 41 }] }, card, '', {});
+        assert.strictEqual(kept.age, 41, 'an adult bodyCard edit must be preserved');
+
+        // 3) 카드 선언이 없으면 기존 동작 유지
+        const bodyOnly = EC.inferEntityBiology(ent, { bodyCards: [{ name: '정하윤', age: 30 }] }, '', '', {});
+        assert.strictEqual(bodyOnly.age, 30, 'bodyCard age must still apply when the card declares nothing');
+    });
+
+    await test('202. slow_aging must not demote a chronologically adult human to a child life stage (19세 → 유년기 회귀)', async () => {
+        const ecSrc = fs.readFileSync(path.join(ROOT, ENTITY), 'utf8');
+        const marker = "  LibraLink.define(manifest, factory, { pluginName: 'libra_entity_core' });";
+        assert.ok(ecSrc.includes(marker), 'Entity Core define marker');
+        const hooked = ecSrc.replace(marker, `  globalThis.__EC202 = { inferEntityBiology };\n${marker}`);
+        const host202 = createRisuHost();
+        host202.load(hooked, { quiet: true });
+        const EC = host202.sandboxOf('libra_entity_core').__EC202;
+        const ent = { name: '정하윤', gender: 'female' };
+
+        // 1) bodyCard가 slow_aging을 명시한 경우
+        const slow = EC.inferEntityBiology(
+            ent,
+            { bodyCards: [{ name: '정하윤', agingProfile: 'slow_aging' }] },
+            '- Age/Birthday: 19 years old',
+            '',
+            {}
+        );
+        assert.strictEqual(slow.age, 19, `age must stay 19: got ${slow.age}`);
+        assert.strictEqual(slow.lifeStage.isAdult, true, 'slow_aging이 성인을 유년기로 강등함');
+        assert.strictEqual(slow.lifeStage.id, 'young_adult', `expected young_adult, got ${slow.lifeStage.id}`);
+
+        // 2) 무협 표현('절세 고수')만으로 slow_aging이 켜져도 동일해야 한다
+        const murim = EC.inferEntityBiology(ent, null, '- Age/Birthday: 19 years old\n절세 고수', '', {});
+        assert.strictEqual(murim.agingProfile, 'slow_aging', 'precondition: slow_aging cue');
+        assert.strictEqual(murim.lifeStage.id, 'young_adult', `murim cue demoted the stage to ${murim.lifeStage.id}`);
+
+        // 3) 진단용 출처가 남는다
+        assert.ok(String(slow.ageSource || '').length > 0, 'ageSource must be recorded');
     });
 
     const failed = results.filter(r => !r.ok);

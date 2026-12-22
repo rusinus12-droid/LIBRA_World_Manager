@@ -49,7 +49,9 @@
           LLM_TIMEOUT_MIN_MS: 30000,
           LLM_TIMEOUT_MAX_MS: 180000,
           MEMORY_READ_TIMEOUT_MS: 15000,
+          MEMORY_WRITE_TIMEOUT_MS: 60000,
           MEMORY_SEARCH_TIMEOUT_MS: 20000,
+          IPC_POST_TIMEOUT_MS: 35000,
           EMBED_TIMEOUT_MS: 60000,
           EMBED_MANY_TIMEOUT_MS: 120000,
           DOCK_REQUEST_TIMEOUT_MS: 4000,
@@ -1538,7 +1540,17 @@
                   getEpisodes: (o = {}) => request('memory.getEpisodes', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
                   search: (o = {}) => request('memory.search', [o], SDK_CONFIG.MEMORY_SEARCH_TIMEOUT_MS),
                   setTurnTag: (turnId, data, o = {}) => request('memory.setTurnTag', [turnId, data, o]),
-                  getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o])
+                  getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o]),
+                  getCorrections: (o = {}) => request('memory.getCorrections', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
+                  addCorrection: (correction, o = {}) => request('memory.addCorrection', [correction, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  revokeCorrection: (correctionId, o = {}) => request('memory.revokeCorrection', [correctionId, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  patchPacket: (targetId, patchOrText, o = {}) => request('memory.patchPacket', [targetId, patchOrText, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  setRecordFlag: (targetId, flag, value, o = {}) => request('memory.setRecordFlag', [targetId, flag, value, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  deleteRecord: (targetId, o = {}) => request('memory.deleteRecord', [targetId, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  reanalyzeTurn: (targetId, o = {}) => request('memory.reanalyzeTurn', [targetId, o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS),
+                  resummarizeEpisode: (episodeId, o = {}) => request('memory.resummarizeEpisode', [episodeId, o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS),
+                  lockContinuityField: (name, field, on = true, o = {}) => request('memory.lockContinuityField', [name, field, on, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  syncNow: (o = {}) => request('memory.syncNow', [o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS)
               }),
               llm: Object.freeze({
                   call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(SDK_CONFIG.LLM_TIMEOUT_MIN_MS, Number(o?.timeoutMs || 0) + 5000, SDK_CONFIG.LLM_TIMEOUT_MAX_MS))),
@@ -1554,7 +1566,7 @@
               }),
               storage: storageApi,
               ipc: Object.freeze({
-                  post: (targetId, channel, payload) => request('ipc.post', [targetId, channel, toTransferable(payload)]),
+                  post: (targetId, channel, payload, o = {}) => request('ipc.post', [targetId, channel, toTransferable(payload), toTransferable(o)], Math.max(SDK_CONFIG.IPC_POST_TIMEOUT_MS, Math.min(130000, (Number(o?.timeoutMs) || 0) + 5000))),
                   on: (channel, handler) => {
                       if (typeof handler !== 'function') return () => {};
                       const ch = String(channel || '');
@@ -1937,7 +1949,7 @@
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '현재 페르소나·캐릭터 로어북 조회' }
     ],
-    allowedIpc: [],
+    allowedIpc: ['libra.ooc.assistant'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Entity Core 사용', section: '일반' },
       { key: 'personaName', type: 'string', defaultValue: '', label: '주인공(페르소나) 이름', description: '비워 두면 RisuAI 현재 페르소나를 자동 감지합니다. 인물 화면의 [★ 주인공 지정]으로도 바로 설정할 수 있습니다.', section: '일반' },
@@ -2772,7 +2784,14 @@
       else if (/성룡|adult\s*dragon/i.test(textBag)) stageId = 'adult';
     }
     if (!stageId && age != null) {
-      const effectiveAge = agingProfile === 'slow_aging' ? Math.round(age * 0.5) : age;
+      // [v4.x] slow_aging 반감은 '종족 수명표가 확장된' 경우에만 적용한다.
+      //   human 표(0~11 / 12~17 / 18~34 …)에 0.5를 곱하면 19세가 10세가 되어
+      //   성인 캐릭터가 '유년기(어린이) · 인간 0~11세 상당 · 성인 생식 불가'로 강등된다.
+      //   (카드에 "절세 고수"·"화경" 같은 표현만 있어도 slow_aging이 켜지므로 실제로 자주 발생)
+      const extendedLifespan = sp !== 'human';
+      const effectiveAge = (agingProfile === 'slow_aging' && extendedLifespan)
+        ? Math.round(age * 0.5)
+        : age;
       const row = table.find(([, maxAge]) => effectiveAge <= maxAge) || table[table.length - 1];
       stageId = row[0];
     }
@@ -2861,9 +2880,11 @@
         if (extracted != null) {
           attrAge = extracted;
         } else {
-          const m = val.match(/\d{1,5}/);
-          const parsed = m ? Number(m[0]) : NaN;
-          if (Number.isFinite(parsed) && parsed > 0 && parsed <= 99999) attrAge = parsed;
+          // [v4.x] 값에서 아무 숫자나 뽑으면 '2학년'→2, '1987년생'→1987이 나이로 승격된다.
+          //   숫자만 있는 값(선택적으로 세/살)일 때만 인정한다.
+          const bare = val.trim().match(/^(?:약\s*)?(\d{1,3})\s*(?:세|살)?$/);
+          const parsed = bare ? Number(bare[1]) : NaN;
+          if (Number.isFinite(parsed) && parsed > 0 && parsed <= 120) attrAge = parsed;
         }
       }
     }
@@ -2878,17 +2899,48 @@
     }
     const profile = ENTITY_SPECIES_PROFILES[species] || ENTITY_SPECIES_PROFILES.human;
 
+    // [v4.x] 나이 단일 소스 — 카드/속성에 명시된 연령이 bodyCard(자동 생성 신체 프로필)보다 우선한다.
+    //   bodyCard.age는 생성·편집 가능한 파생값이라, 카드가 '38 years old'를 선언해도 2로 어긋나면
+    //   '2세 · 성인 생식 불가' 같은 자기모순이 그대로 프롬프트에 들어간다.
+    //   위험한 방향(명시=성인 / 파생=미성년)만 덮어쓰고, 둘 다 성인이면 기존 bodyCard 편집을 존중한다.
+    const bodyAgeRaw = bodyCard?.age;
+    const bodyAge = (bodyAgeRaw != null && String(bodyAgeRaw).trim() !== '' && Number.isFinite(Number(bodyAgeRaw)))
+      ? Math.max(0, Math.round(Number(bodyAgeRaw)))
+      : null;
+    const declaredAge = extractAgeNumber(loreText || '') ?? extractAgeNumber(cardBag);
+
     let age = null;
-    if (bodyCard?.age != null && String(bodyCard.age).trim() !== '' && Number.isFinite(Number(bodyCard.age))) {
-      age = Math.max(0, Math.round(Number(bodyCard.age)));
+    let ageSource = '';
+    // 속성이 미성년인데 카드가 성인을 선언하면 카드를 믿는다('나이: 2' 같은 잔여 파생값 차단).
+    const attrContradictsCard = attrAge != null && attrAge < 18 && declaredAge != null && declaredAge >= 18;
+    if (attrAge != null && !attrContradictsCard) {
+      age = attrAge;
+      ageSource = 'attribute';
+    } else if (declaredAge != null && (bodyAge == null || (bodyAge < 18 && declaredAge >= 18))) {
+      age = declaredAge;
+      ageSource = 'card_declared';
+    } else if (bodyAge != null) {
+      age = bodyAge;
+      ageSource = 'bodyCard.age';
     } else if (attrAge != null) {
       age = attrAge;
+      ageSource = 'attribute';
     } else {
       age = extractAgeNumber(`${cardBag} ${loreText || ''}`) ?? extractAgeNumber(scopedScene);
+      if (age != null) ageSource = 'text';
     }
     if (age == null && species === 'human') {
-      if (ELDERLY_FEMALE_CUE_RE.test(`${name} ${cardBag} ${loreText || ''} ${scopedScene}`)) age = 75;
-      else if (CHILD_AGE_CUE_RE.test(`${name} ${cardBag} ${loreText || ''}`)) age = 8;
+      if (ELDERLY_FEMALE_CUE_RE.test(`${name} ${cardBag} ${loreText || ''} ${scopedScene}`)) { age = 75; ageSource = 'heuristic_elderly'; }
+      else if (CHILD_AGE_CUE_RE.test(`${name} ${cardBag} ${loreText || ''}`)) { age = 8; ageSource = 'heuristic_child'; }
+    }
+    // [v4.x] 진단 — bodyCard.age가 카드 선언으로 덮어써진 경우 출처를 남긴다.
+    //   이 로그가 없으면 "왜 38세 카드가 2세가 됐는지"를 추적할 수 없다.
+    if (ageSource === 'card_declared' && bodyAge != null && bodyAge !== age) {
+      try {
+        console.warn(
+          `[LIBRA biology] ${name}: bodyCard.age=${bodyAge} overridden by declared age=${age} (card/lore).`
+        );
+      } catch (_) {}
     }
 
     const explicitAging = String(bodyCard?.agingProfile || '').trim();
@@ -2950,6 +3002,7 @@
       speciesLabel: profile.label,
       profile,
       age,
+      ageSource,
       agingProfile,
       agingLabel: AGING_PROFILE_LABELS[agingProfile] || '',
       lifeStage,
@@ -2971,6 +3024,8 @@
     species: bio.species,
     speciesLabel: bio.speciesLabel,
     age: bio.age,
+    // [v4.x] 어느 소스가 나이를 결정했는지 남긴다(attribute / card_declared / bodyCard.age / text / heuristic_*).
+    ageSource: bio.ageSource || '',
     agingProfile: bio.agingProfile || 'normal',
     agingLabel: bio.agingLabel || '',
     lifeStage: bio.lifeStage ? { ...bio.lifeStage } : null,
@@ -4078,6 +4133,25 @@
     return resState;
   };
 
+  // [v4.x] 페르소나 별칭 캐시 — 카드 본문/설정에서 수집한 추가 이름.
+  //   페르소나 이름이 별명('푸딩')이고 본문이 본명('이재헌')을 쓰면, 같은 인물이 NPC로
+  //   중복 등록되어 Libido Pull·Story Author 지시·최근 상태 기록의 대상이 된다.
+  let hostPersonaAliasCache = { at: 0, names: [] };
+
+  const collectDeclaredPersonaNames = (text) => {
+    const s = textOf(text);
+    if (!s) return [];
+    const out = [];
+    const re = /(?:^|\n)[\s>*\-]*\*{0,2}(?:Name|Nickname|이름|별명)\*{0,2}\s*[:：]\s*\*{0,2}\s*([가-힣]{2,5})/g;
+    let m;
+    let guard = 0;
+    while ((m = re.exec(s)) !== null && guard++ < 40) {
+      const n = textOf(m[1]);
+      if (n && !out.includes(n)) out.push(n);
+    }
+    return out;
+  };
+
   const resolvePersona = (state = null, edits = null, cfg = {}, detectedName = '') => {
     let raw = '';
     if (textOf(edits?.personaName)) raw = textOf(edits.personaName);
@@ -4094,6 +4168,25 @@
         if (!sk || sk === k || aliasKeys.includes(sk) || resolveAliasTarget(sk, edits).key !== k) return;
         aliasKeys.push(sk);
         aliasNames.push(textOf(entry?.sourceName || src));
+      });
+    }
+    if (usable) {
+      // [v4.x] 설정·편집·카드 본문에서 온 추가 이름을 별칭으로 등록한다.
+      const toAliasList = (v) => {
+        if (v == null) return [];
+        if (Array.isArray(v)) return v;
+        return String(v).split(/[,，;|·]+/);
+      };
+      const extraAliases = [
+        ...toAliasList(cfg?.personaAliases),
+        ...toAliasList(edits?.personaAliasNames),
+        ...toAliasList(hostPersonaAliasCache.names)
+      ].map(textOf).filter(Boolean);
+      extraAliases.forEach((alias) => {
+        const ak = entityKey(alias);
+        if (!ak || ak === k || aliasKeys.includes(ak) || DEFAULT_IGNORED.includes(ak)) return;
+        aliasKeys.push(ak);
+        aliasNames.push(alias);
       });
     }
     return {
@@ -11691,13 +11784,22 @@
       loreText: `${p.coreMind || ''} ${p.desire || ''} ${p.fixation || ''} ${p.libidoImpulse || ''}`,
       archetype: plan?.archetype || ''
     });
+    // [v4.x] 페르소나(사용자 캐릭터)에게 Libido Pull/Push나 고정 성향을 붙이면
+    //   NPC 엔진이 유저의 행동·대사를 대신 쓰게 된다. 어떤 경로로 등록됐든 차단한다.
+    const personaLikeEntity = Boolean(
+      e?.isP === true
+      || isPersonaKey(e?.key, persona)
+      || isPersonaKey(e?.name, persona)
+      || (Array.isArray(persona?.aliasNames)
+        && persona.aliasNames.some((n) => n && textOf(e?.name).includes(textOf(n))))
+    );
     const libidoSuppressed = Boolean(
       !isOnStage
       || ig?.haltedByNpc
       || plan?.suppressedByDistress
       || coercedNow
     );
-    const libidoLine = (!isOnStage || ig?.haltedByNpc || !plan)
+    const libidoLine = (personaLikeEntity || !isOnStage || ig?.haltedByNpc || !plan)
       ? ''
       : (plan.triggerTier === 'reactive'
         ? `Intimacy Behavior [REACTIVE]: (${plan.archetype} · 관계 경계/거부 중 정사 반응) — 시뮬레이션: ${compactText(plan.simulatedAction, 110)} | 연출 방향: ${compactText(plan.enginePush, 110)}`
@@ -11709,7 +11811,7 @@
               ? `Libido Pull: 성욕 ${ig.libido}/100 (상황 ${plan.sceneLewdProb}% · ${plan.archetype}) — ${compactText(plan.simulatedAction, 100)}`
               : ''))));
     const disp = resolveNpcDisposition(e.name, cards);
-    const dispLine = disp ? `Disposition [FIXED]: ${disp.label} — ${disp.guide}${disp.note ? ` (${compactText(disp.note, 60)})` : ''}` : '';
+    const dispLine = (!personaLikeEntity && disp) ? `Disposition [FIXED]: ${disp.label} — ${disp.guide}${disp.note ? ` (${compactText(disp.note, 60)})` : ''}` : '';
     const knBox = state?.reader?.gauges?.knowledge?.byEntity?.[e.key];
     const knLine = knBox?.absentFrom?.length ? `Knowledge Boundary [UNKNOWN]: ${knBox.absentFrom.slice(-2).map(x => `T${x.turnIdx} ${compactText(x.text, 45)}`).join(' / ')} — 직접 보지 않은 사건 아는 척·단정 금지` : '';
     const removedWear = activeRemovedWardrobeOf(e, state);
@@ -15145,6 +15247,11 @@
               activeP?.personaPrompt, activeP?.note, activeP?.description, activeP?.prompt,
               db.personaPrompt, db.userNote
             ].map(textOf), 8);
+            // [v4.x] 페르소나 카드 본문에 선언된 이름/별명을 별칭으로 등록한다.
+            //   예: 이름은 '푸딩'인데 카드에 "Name: 이재헌"이 있으면 둘을 같은 인물로 묶는다.
+            const declaredPersonaNames = collectDeclaredPersonaNames(pChunks.join('\n'))
+              .filter((n) => entityKey(n) !== entityKey(pName));
+            hostPersonaAliasCache = { at: now(), names: declaredPersonaNames };
             if (pChunks.length) {
               dbBindEntries = {
                 id: `lore_persona_${(fnv1a32(`${pName}|${pChunks.join('|').slice(0, 80)}`) >>> 0).toString(36)}`,
@@ -16967,6 +17074,7 @@
           species: bio.species,
           speciesLabel: bio.speciesLabel,
           age: bio.age,
+          ageSource: bio.ageSource || '',
           agingProfile: bio.agingProfile,
           agingLabel: bio.agingLabel,
           lifeStage: bio.lifeStage,
@@ -17289,10 +17397,95 @@
       sceneHeadTextOf,
       analyzeWorldDynamics,
       pruneSupersededGoals,
+      restoreSnapshot: async (scopeId = 'global', snapshot = {}) => {
+        const sid = String(scopeId || 'global');
+        const nextEdits = normalizeEdits(snapshot?.edits || {});
+        await withLock(sid, async () => {
+          editsCache.set(sid, nextEdits);
+          await sdk.storage.setItem(EDITS_KEY, nextEdits, sid);
+          if (snapshot?.cards && typeof snapshot.cards === 'object') {
+            cardsCache.delete(sid);
+            await sdk.storage.setItem(CARDS_KEY, snapshot.cards, sid);
+          }
+        });
+        if (snapshot?.rebuild !== false) await rebuild(sid);
+        return { ok: true, scopeId: sid };
+      },
       selfCheck
     });
     sdk.services.provide('entityCore', api);
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_EntityCoreAPI = api;
+
+    sdk.ipc.on('overseer', async ({ payload = {} } = {}) => {
+      const cmd = String(payload?.cmd || '').trim();
+      const sid = String(payload?.scopeId || 'global').trim() || 'global';
+      if (cmd === 'ping') return { ok: true, id: PLUGIN_ID, version: PLUGIN_VERSION };
+      if (cmd === 'getSnapshot') {
+        const [state, rawState, edits, persona, secrets, statusEffects] = await Promise.all([
+          api.getState(sid),
+          api.getRawState(sid),
+          api.getEdits(sid),
+          api.getPersona(sid),
+          api.getSecrets(sid),
+          api.getStatusEffects(sid)
+        ]);
+        return { ok: true, scopeId: sid, state, rawState, edits, persona, secrets, statusEffects };
+      }
+      if (cmd === 'editEntity') {
+        const beforeEdits = await api.getEdits(sid);
+        const res = await api.editEntity(sid, payload.name || '', payload.patch || {});
+        return { ok: Boolean(res?.ok !== false), scopeId: sid, beforeEdits, result: res, entity: await api.getEntity(sid, payload.name || '') };
+      }
+      if (cmd === 'addEntity') {
+        const beforeEdits = await api.getEdits(sid);
+        const res = await api.addEntity(sid, payload.spec || {});
+        return { ...res, scopeId: sid, beforeEdits };
+      }
+      if (cmd === 'hideEntity') {
+        const beforeEdits = await api.getEdits(sid);
+        const res = await api.hideEntity(sid, payload.name || '', payload.hidden !== false);
+        return { ok: Boolean(res?.ok !== false), scopeId: sid, beforeEdits, result: res };
+      }
+      if (cmd === 'mergeEntities') {
+        const [beforeEdits, beforeCards] = await Promise.all([api.getEdits(sid), api.getCards(sid)]);
+        const res = await api.mergeEntities(sid, payload.sourceName || '', payload.targetName || '');
+        return { ...res, scopeId: sid, beforeEdits, beforeCards };
+      }
+      if (cmd === 'setRelation') {
+        const beforeEdits = await api.getEdits(sid);
+        const res = await api.setRelation(sid, payload.from || '', payload.to || '', payload.values || {});
+        return { ...res, scopeId: sid, beforeEdits };
+      }
+      if (cmd === 'setPersona') {
+        const beforeEdits = await api.getEdits(sid);
+        const res = await api.setPersona(sid, payload.name || '');
+        return { ...res, scopeId: sid, beforeEdits };
+      }
+      if (cmd === 'setGauge') {
+        const beforeEdits = await api.getEdits(sid);
+        const res = await api.setGauge(sid, payload.kind || '', payload.name || '', payload.patch || {});
+        return { ...res, scopeId: sid, beforeEdits };
+      }
+      if (cmd === 'clearStatusEffect') {
+        const beforeEdits = await api.getEdits(sid);
+        const res = await api.clearStatusEffect(sid, payload.name || '', payload.effectId || '');
+        return { ...res, scopeId: sid, beforeEdits };
+      }
+      if (cmd === 'lockStatusEffect') {
+        const beforeEdits = await api.getEdits(sid);
+        const res = await api.lockStatusEffect(sid, payload.name || '', payload.effectId || '', payload.locked !== false);
+        return { ...res, scopeId: sid, beforeEdits };
+      }
+      if (cmd === 'setSecretRevealed') {
+        const beforeEdits = await api.getEdits(sid);
+        const res = await api.setSecretRevealed(sid, payload.secretId || '', payload.revealed !== false);
+        return { ...res, scopeId: sid, beforeEdits };
+      }
+      if (cmd === 'analyze') return api.analyze(sid);
+      if (cmd === 'rebuild') return api.rebuild(sid);
+      if (cmd === 'restoreSnapshot') return api.restoreSnapshot(sid, payload.snapshot || payload);
+      return { ok: false, reason: `unknown_cmd:${cmd}` };
+    });
 
     // ══════════════════════════════════════════════════════════════════════
     // App (rendered in this plugin's own container)
@@ -17784,11 +17977,21 @@
       const periodDur = clamp(body?.cycle?.periodDuration, 0, 14, bioInfo.periodDuration ?? 5);
       const ovDay = cycleLen > 45 ? Math.max(periodDur + 4, Math.round(cycleLen * 0.5)) : Math.max(periodDur + 4, cycleLen - 14);
       const cycleSpecial = String(body?.cycle?.special || '');
+      const AGE_SOURCE_LABELS = Object.freeze({
+        attribute: '속성값',
+        card_declared: '카드 선언',
+        'bodyCard.age': '체질 카드',
+        text: '본문 추출',
+        heuristic_elderly: '추정(고령 단서)',
+        heuristic_child: '추정(어린이 단서)'
+      });
       const bioTags = [
         bioInfo.species && bioInfo.species !== 'human' ? bioInfo.speciesLabel : '',
         bioInfo.age != null ? `${bioInfo.age}세` : '',
         bioInfo.lifeStage?.label ? `${bioInfo.lifeStage.label} (${bioInfo.lifeStage.humanEq})` : '',
         bioInfo.agingProfile && bioInfo.agingProfile !== 'normal' ? bioInfo.agingLabel : '',
+        // [v4.x] 나이 판정 출처 — 19세가 유년기로 강등되는 문제를 눈으로 추적할 수 있게 한다.
+        bioInfo.ageSource ? `나이 출처: ${AGE_SOURCE_LABELS[bioInfo.ageSource] || bioInfo.ageSource}` : '',
         bioInfo.reproState === 'menopause' ? '폐경' : (bioInfo.reproState === 'fertile_synthetic' ? '인공자궁(임신 가능)' : (bioInfo.inorganic ? '무기물 · 자동 상태 이상 제외' : ''))
       ].filter(Boolean);
       const periodControls = (gender === 'male' || bioInfo.reproState === 'infertile' || bioInfo.reproState === 'pre_menarche')
