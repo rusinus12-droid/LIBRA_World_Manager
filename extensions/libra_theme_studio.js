@@ -2,7 +2,7 @@
 //@display-name LIBRA Theme Studio
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.4.0
+//@version 1.4.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_theme_studio.js
 //@allowed-ipc libra_world_manager
 
@@ -1900,13 +1900,12 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.theme.studio';
-  const PLUGIN_VERSION = '1.4.0';
+  const PLUGIN_VERSION = '1.4.1';
   const STORAGE_KEY = 'libra_theme_studio_v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['risustand_v1', 'risu_ultra_custom_shell_v2']);
   const STYLE_ATTR = 'x-libra-theme-style';
   const STYLE_ID_PREFIX = 'libra-theme-style-';
   const PLUGIN_WEBFONT_STYLE_ID = 'libra-theme-webfonts';
-  const QUICK_NAV_ATTR = 'x-libra-quick-nav';
 
   const FONT_STACKS = Object.freeze({
     inherit: {
@@ -1983,7 +1982,6 @@
     },
     layout: {
       showFloatingTopBar: true,
-      showQuickScrollPill: false,
       floatingCapsuleInput: true,
       distinctUserBubble: true,
       keepTypographyOnPreset: false,
@@ -2552,7 +2550,6 @@
     settings: [
       { key: 'preset', type: 'select', defaultValue: 'ai-gemini', label: '테마 프리셋', options: presetOptions, section: '테마 스킨' },
       { key: 'scrollMode', type: 'select', defaultValue: 'anchor', label: '새로고침 시 스크롤 동작', options: SCROLL_MODE_OPTIONS, section: '스텔스 · 편의' },
-      { key: 'showQuickScrollPill', type: 'boolean', defaultValue: false, label: '위로 스크롤 시 우하단 최신 턴 보조 버튼', section: '스텔스 · 편의' },
       { key: 'stealthMode', type: 'select', defaultValue: 'hide', label: '외출용 에셋 스텔스 모드', options: STEALTH_MODE_OPTIONS, section: '스텔스 · 편의' },
       { key: 'stealthEnabled', type: 'boolean', defaultValue: true, label: '외출용 에셋 가리기 (스텔스)', section: '스텔스 · 편의' },
       { key: 'showFloatingTopBar', type: 'boolean', defaultValue: true, label: 'LIBRA 플로팅바 테마 위젯 표시', section: '스텔스 · 편의' },
@@ -2796,8 +2793,6 @@
     let lastObservedContainerCount = 0;
     let lastObservedRoomKey = '';
     let cachedChatSnap = { at: 0, roomKey: 'dom', messages: [] };
-    let quickNavEl = null;
-    let quickNavVisible = false;
     const bookSpreadMemory = new Map();
     let configExportBuf = '';
     let syncingSettings = false;
@@ -2854,7 +2849,6 @@
       merged.stealth.scanBotStyles = merged.stealth.scanBotStyles !== false;
       merged.stealth.customSelectors = String(merged.stealth.customSelectors ?? '');
 
-      merged.layout.showQuickScrollPill = Boolean(merged.layout.showQuickScrollPill);
       merged.layout.distinctUserBubble = merged.layout.distinctUserBubble !== false;
       merged.layout.keepTypographyOnPreset = Boolean(merged.layout.keepTypographyOnPreset);
       merged.layout.enableHotkeys = merged.layout.enableHotkeys !== false;
@@ -2926,7 +2920,6 @@
         await sdk.settings.setMany({
           preset: config.theme.preset,
           scrollMode: normalizeScrollMode(config.antiFlicker.scrollMode),
-          showQuickScrollPill: Boolean(config.layout.showQuickScrollPill),
           stealthMode: config.stealth.mode,
           stealthEnabled: config.stealth.mode !== 'off',
           showFloatingTopBar: Boolean(config.layout.showFloatingTopBar),
@@ -3298,100 +3291,6 @@
       syncThemeDockButtons();
     };
 
-    // ── 1b. Floating Quick-Scroll Pill (SafeElement x- attribute compliant) ──
-    const quickNavEvents = [];
-    const removeQuickScrollPill = async () => {
-      while (quickNavEvents.length) {
-        await unbindDomEvent(quickNavEvents.pop());
-      }
-      if (quickNavEl) {
-        try { await quickNavEl.remove?.(); } catch (_) {}
-      }
-      if (rootDoc) {
-        try {
-          const stale = await rootDoc.querySelector?.(`[${QUICK_NAV_ATTR}="root"]`);
-          if (stale && stale !== quickNavEl) await stale.remove?.();
-        } catch (_) {}
-      }
-      quickNavEl = null;
-      quickNavVisible = false;
-    };
-
-    const buildQuickNavRootCss = (visible) => {
-      const preset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
-      const isLight = preset.scheme?.type === 'light';
-      const bg = isLight ? 'rgba(250, 248, 242, 0.94)' : 'rgba(20, 23, 31, 0.92)';
-      const fg = isLight ? (preset.scheme?.textcolor || '#1a1918') : (preset.scheme?.textcolor || '#e8eaf0');
-      const bd = config.theme.accentColor || '#8ab4f8';
-      return [
-        'position:fixed',
-        'right:18px',
-        'bottom:84px',
-        'z-index:9925',
-        `display:${visible ? 'inline-flex' : 'none'}`,
-        'align-items:center',
-        'gap:4px',
-        'padding:4px 6px',
-        'border-radius:999px',
-        `background:${bg}`,
-        `color:${fg}`,
-        `border:1px solid ${bd}66`,
-        'box-shadow:0 8px 24px rgba(0,0,0,.32)',
-        'font:600 12px/1.2 "Pretendard Variable","Pretendard",system-ui,sans-serif',
-        'user-select:none',
-      ].join(';');
-    };
-
-    const ensureQuickScrollPill = async () => {
-      const preset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
-      const doc = rootDoc || await ensureRootDocument().catch(() => null);
-      if (stopped || !doc || !config.layout.showQuickScrollPill || preset.useNativeDefault) {
-        await removeQuickScrollPill();
-        return null;
-      }
-      const screenEl = await doc.querySelector?.('.default-chat-screen');
-      if (!screenEl) {
-        await removeQuickScrollPill();
-        return null;
-      }
-      if (quickNavEl && quickNavEl.isConnected !== false) {
-        await setElStyleAttr(quickNavEl, buildQuickNavRootCss(quickNavVisible));
-        return quickNavEl;
-      }
-      await removeQuickScrollPill();
-      try {
-        const root = await doc.createElement('div');
-        const topTurnBtn = await doc.createElement('button');
-        if (!root || !topTurnBtn) return null;
-        await safeSetXAttr(root, QUICK_NAV_ATTR, 'root');
-        await safeSetXAttr(topTurnBtn, QUICK_NAV_ATTR, 'turn-start');
-        const btnBase = 'appearance:none;border:0;border-radius:999px;padding:5px 10px;background:transparent;color:inherit;font:inherit;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:3px;';
-        const accent = config.theme.accentColor || '#8ab4f8';
-        await Promise.all([
-          setElStyleAttr(root, buildQuickNavRootCss(quickNavVisible)),
-          setElStyleAttr(topTurnBtn, `${btnBase}background:${accent}26;`),
-          setElText(topTurnBtn, '⬆ 최신 턴'),
-        ]);
-        await root.appendChild(topTurnBtn);
-        const body = (await doc.querySelector?.('body')) || doc.body || doc;
-        await body.appendChild(root);
-        const r1 = await bindDomEvent(topTurnBtn, 'click', () => { void scrollToLatestTurnStart(); });
-        if (r1) quickNavEvents.push(r1);
-        quickNavEl = root;
-        return root;
-      } catch (_) {
-        return null;
-      }
-    };
-
-    const updateQuickNavVisibility = async (visible) => {
-      const next = Boolean(visible && config.layout.showQuickScrollPill && !PRESETS[config.theme.preset]?.useNativeDefault);
-      quickNavVisible = next;
-      if (!next && !quickNavEl) return;
-      const pill = await ensureQuickScrollPill();
-      if (pill) await setElStyle(pill, 'display', next ? 'inline-flex' : 'none');
-    };
-
     // ── 2. Scroll Guard, Keyed Anti-Flicker & Role Stamping Engine ──
     const buildStabilityCSS = () => {
       if (!config.antiFlicker.enabled) return '';
@@ -3600,13 +3499,11 @@
       try {
         const screenEl = await doc.querySelector?.('.default-chat-screen');
         if (!screenEl) {
-          await updateQuickNavVisibility(false);
           return anchorState;
         }
         const { containers, metas, roomKey, totalMsgs } = await syncChatDomMetadata(null, false);
         if (!containers.length) {
           anchorState = { roomKey, atBottom: true, turnKey: '', msgIdx: -1, hash: '', offsetTop: 0, totalMsgs: 0, capturedAt: Date.now() };
-          await updateQuickNavVisibility(false);
           return anchorState;
         }
 
@@ -3657,7 +3554,6 @@
         lastObservedTotalMsgs = totalMsgs;
         lastObservedContainerCount = containers.length;
         lastObservedTopHash = metas[0]?.hash || metas[0]?.turnKey || '';
-        await updateQuickNavVisibility(!atBottom);
         return anchorState;
       } catch (_) {
         return anchorState;
@@ -3993,7 +3889,7 @@
       }
 
       const scMode = normalizeScrollMode(config.antiFlicker.scrollMode);
-      const needScrollTracking = config.antiFlicker.enabled || scMode !== 'off' || config.layout.showQuickScrollPill || config.layout.distinctUserBubble;
+      const needScrollTracking = config.antiFlicker.enabled || scMode !== 'off' || config.layout.distinctUserBubble;
       if (!needScrollTracking) return;
 
       // Capture scroll anchor on scroll / scrollend (capture:true catches inner .default-chat-screen scroll on Document)
@@ -4458,7 +4354,7 @@
       }
 
       if (stealthMode !== 'off') {
-        const ownEx = `:not([x-libra-book-dock]):not([x-libra-book-dock] *):not([${QUICK_NAV_ATTR}]):not([${QUICK_NAV_ATTR}] *)`;
+        const ownEx = ':not([x-libra-book-dock]):not([x-libra-book-dock] *)';
         const mediaSel = [
           '.default-chat-screen .risu-chat :is(img, video, picture, canvas, figure, object, embed, iframe, svg:has(image))',
           '.default-chat-screen .chattext :is(img, video, picture, canvas, figure, object, embed, iframe)',
@@ -4667,7 +4563,6 @@
       await upsertStyleTag('anti-flicker', buildStabilityCSS());
       await upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
       await scanAndSyncDynamicStealthCSS();
-      await ensureQuickScrollPill();
       void syncChatDomMetadata(null, false);
       await syncTopBar();
     };
@@ -4735,14 +4630,12 @@
       config.layout = {
         ...config.layout,
         showFloatingTopBar: false,
-        showQuickScrollPill: false,
         floatingCapsuleInput: false,
         zenMode: false,
         sidebarRight: false,
         hoverActionsOnly: false,
         compactHeaders: false,
       };
-      await removeQuickScrollPill();
       await saveConfig();
       await syncQuickSettingsToCore();
       await setupAntiFlickerEngine();
@@ -7494,7 +7387,6 @@
           <div class="ts-actions" style="margin:0 0 8px">
             <button type="button" class="ext-app-btn primary" data-ext-action="ts-jump-turn-start">⬆ 최신 턴 첫 줄로 이동</button>
           </div>
-          ${switchRowHtml('위로 스크롤 시 우하단 최신 턴 보조 버튼 표시', 'LIBRA 플로팅바 상시 퀵 액션([⬆ 최신 턴]) 외에 우하단 플로팅 알약 버튼도 추가로 표시합니다.', 'ts-field', 'layout.showQuickScrollPill', Boolean(l.showQuickScrollPill))}
           ${switchRowHtml('다시 그릴 때 턴별 높이 고정 (깜빡임·붕괴 방지)', '메시지 DOM이 교체되는 짧은 순간 이전 턴 높이를 유지해 화면이 0px로 접혔다 펴지며 튀는 현상을 막습니다.', 'ts-field', 'antiFlicker.enabled', a.enabled)}
           <div class="ts-grid" style="margin-top:10px">
             ${rangeGaugeHtml({ label: '높이 고정 유지 시간', action: 'ts-field', path: 'antiFlicker.lockMs', min: 350, max: 2400, step: 50, value: a.lockMs, unit: 'ms' })}
@@ -7572,7 +7464,6 @@
         case 'layout.keepTypographyOnPreset': config.layout.keepTypographyOnPreset = bool; break;
         case 'layout.enableHotkeys': config.layout.enableHotkeys = bool; break;
         case 'layout.rememberBookPage': config.layout.rememberBookPage = bool; break;
-        case 'layout.showQuickScrollPill': config.layout.showQuickScrollPill = bool; break;
         case 'layout.zenMode': config.layout.zenMode = bool; break;
         case 'layout.sidebarRight': config.layout.sidebarRight = bool; break;
         case 'layout.hoverActionsOnly': config.layout.hoverActionsOnly = bool; break;
@@ -7827,11 +7718,9 @@
             pathStr.startsWith('antiFlicker.')
             || pathStr === 'stealth.scanBotStyles'
             || pathStr === 'layout.enableHotkeys'
-            || pathStr === 'layout.showQuickScrollPill'
             || pathStr === 'layout.distinctUserBubble'
           ) {
             await setupAntiFlickerEngine();
-            await ensureQuickScrollPill();
           }
           if (LIVE_PEEK_PATHS.has(pathStr)) {
             if (pathStr === 'theme.fontFamily') {
@@ -7846,7 +7735,6 @@
               return { ok: true, refresh: false };
             }
             await upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
-            await ensureQuickScrollPill();
             await syncTopBar();
             await syncBookReaderAppearance(false);
             return { ok: true, refresh: false };
@@ -7973,7 +7861,6 @@
         anchor: anchorState ? cloneObj(anchorState) : null,
         isLockActive,
         trackedTurns: turnHeightMap.size,
-        quickPillVisible: quickNavVisible,
       }),
       setScrollMode: setScrollRefreshMode,
       cycleScrollMode: cycleScrollRefreshMode,
@@ -8036,7 +7923,6 @@
         clearTimeout(scrollCaptureTimer);
         scrollCaptureTimer = null;
       }
-      await removeQuickScrollPill();
       await Promise.all([
         upsertStyleTag('anti-flicker', ''),
         upsertStyleTag('theme-layout-stealth', ''),
@@ -8194,10 +8080,6 @@
             config.antiFlicker.preserveScrollAnchor = nextSc === 'anchor' || nextSc === 'latest-start';
             changed = true;
           }
-        }
-        if (typeof values.showQuickScrollPill === 'boolean' && values.showQuickScrollPill !== config.layout.showQuickScrollPill) {
-          config.layout.showQuickScrollPill = values.showQuickScrollPill;
-          changed = true;
         }
         if (values.stealthMode && ['off', 'blur', 'hide'].includes(String(values.stealthMode))) {
           const nextMode = normalizeStealthMode(values.stealthMode);

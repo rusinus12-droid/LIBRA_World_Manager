@@ -21594,13 +21594,13 @@
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'embedding', 'storage:scoped', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.4.0', requiresCore: '4.0.0',
+                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.4.1', requiresCore: '4.0.0',
                 path: 'extensions/libra_theme_studio.js', icon: '🎨', category: 'ui', status: 'stable', recommended: false,
                 description: 'RisuStand 기반 테마·가독성·스텔스·스크롤 보호 스튜디오. 10종 프리셋, 한국어 가독성 조판·대사 튜닝, 새로고침 스크롤 튐 방지/하단 자동 추적, 3단계 스텔스, 두 쪽 보기 뷰어, 빠른 이동 버튼을 제공합니다.',
                 capabilities: ['ui:slot']
             },
             {
-                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'Overseer (오버시어)', version: '2.2.2', requiresCore: '4.0.0',
+                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'Overseer (오버시어)', version: '2.2.3', requiresCore: '4.0.0',
                 path: 'extensions/libra_ooc_assistant.js', icon: '👁️', category: 'utility', status: 'stable', recommended: false,
                 description: '오토 오버시어로 LLM 호출 없이 봇 설정·실제 대화·LIBRA 4대 기록(기억·엔티티·세계·작가)의 일관성을 실시간 교차 감사·유지하고 대시보드에서 감사 리포트를 내보내며, 필요할 때 OOC 대화형 에이전트와 가상 워크스페이스·되돌리기(Undo)로 RisuAI 컴퓨팅과 세션 전반을 보조합니다.',
                 capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'memory:write', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']

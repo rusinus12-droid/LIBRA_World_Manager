@@ -2,7 +2,7 @@
 //@display-name LIBRA Overseer
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.2.2
+//@version 2.2.3
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_ooc_assistant.js
 //@allowed-ipc libra_world_manager
 
@@ -1900,7 +1900,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.ooc.assistant';
-  const PLUGIN_VERSION = '2.2.2';
+  const PLUGIN_VERSION = '2.2.3';
   const OOC_STATE_KEY = 'ooc-state';
   const OVERSEER_STATE_KEY = 'overseer-state';
 
@@ -1925,6 +1925,7 @@
     .oa-chip.is-edit{border-color:rgba(73,210,155,.55);background:rgba(73,210,155,.13);color:#8de2b3}
     .oa-chip.is-inspect{border-color:rgba(134,163,255,.5);background:rgba(134,163,255,.12);color:#b8cbff}
     .oa-scroll{flex:1;min-height:0;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:10px;content-visibility:auto}
+    .oa-scroll.is-chat-bottom{flex-direction:column-reverse}
     .oa-pin-shell{flex:1;min-height:0;overflow-y:auto;width:100%;padding:16px 18px;display:flex;flex-direction:column;gap:12px;background:var(--lb-bg,#0d1017)}
     .oa-editor-box{padding:12px 14px;border-radius:14px;background:#151a24;border:1px solid rgba(217,178,106,.38);display:flex;flex-direction:column;gap:8px}
     .oa-card{padding:12px 14px;border-radius:14px;background:#121620;border:1px solid #232a38;display:flex;flex-direction:column;gap:8px;transition:border-color .15s,background .15s}
@@ -8446,6 +8447,8 @@
           </div>`;
         };
 
+        // DOM order is newest-first so `.oa-scroll.is-chat-bottom` (flex-direction: column-reverse)
+        // displays oldest at the top, newest at the bottom, and opens anchored to the latest message.
         const cardsHtml = filteredThread.length
           ? filteredThread.slice().reverse().map(({ e, num }) => {
               const qText = shownQuestion(e).trim();
@@ -8510,10 +8513,10 @@
               <button type="button" class="ext-app-btn${showAddEntry ? ' is-active' : ''}" data-ext-action="ooc-add-note">+ 디렉팅 메모</button>
             </div>
           </div>
-          <div class="oa-scroll" data-ext-scroll="oa-thread">
+          <div class="oa-scroll is-chat-bottom" data-ext-scroll="oa-thread">
             ${editorHtml}
-            ${threadNote}
             ${cardsHtml}
+            ${threadNote}
           </div>
           <div class="oa-dock" data-ext-form="ooc-ask">
             <div class="oa-playbooks">

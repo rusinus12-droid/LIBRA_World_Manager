@@ -21155,13 +21155,7 @@ ${SDK_SOURCE}
         await waitFor(() => Boolean(latestTurnBarBtn()), 2000, 'latest-turn dock button registered on floating bar');
         assert.strictEqual(latestTurnBarBtn().placement, 'bar', 'latest-turn is an always-visible floating bar quick action');
         assert.strictEqual(latestTurnBarBtn().label, '최신 턴');
-        assert.strictEqual(themeDoc.querySelector('[x-libra-quick-nav="root"]'), null, 'standalone quick scroll pill stays off by default');
-
-        // Optional standalone Quick Scroll Pill still works when explicitly enabled
-        await api.updateConfig({ layout: { showQuickScrollPill: true } });
-        await api.captureScrollAnchor();
-        const quickPill = themeDoc.querySelector('[x-libra-quick-nav="root"]');
-        assert.ok(quickPill && quickPill.style.display === 'inline-flex' && api.getScrollState().quickPillVisible === true, 'Optional Quick Scroll Pill becomes visible when explicitly enabled and scrolled up');
+        assert.strictEqual(themeDoc.querySelector('[x-libra-quick-nav="root"]'), null, 'standalone quick scroll pill is removed');
 
         // Simulate RisuAI DOM re-render: msg-c1 container is recreated at height 0 and drifted to top = +240px
         const recreatedC1 = makeChatContainer({ hash: 'h1-recreated', top: 240, height: 0 });
@@ -21182,8 +21176,7 @@ ${SDK_SOURCE}
         await api.setScrollMode('always-bottom');
         assert.strictEqual(api.getScrollState().scrollMode, 'anchor', 'removed always-bottom mode normalizes to anchor');
         assert.ok(!screenEl.querySelector('[x-libra-scroll-sentinel="bottom"]'), 'no bottom sentinel is created');
-        const pillEl = themeDoc.querySelector('[x-libra-quick-nav="root"]');
-        assert.ok(pillEl && pillEl.querySelector('[x-libra-quick-nav="turn-start"]') && !pillEl.querySelector('[x-libra-quick-nav="bottom"]'), 'Quick Scroll Pill keeps only latest-turn button');
+        assert.strictEqual(themeDoc.querySelector('[x-libra-quick-nav="root"]'), null, 'standalone quick scroll pill remains absent');
 
         await api.setScrollMode('latest-start');
         await api.captureScrollAnchor();
@@ -21244,7 +21237,7 @@ ${SDK_SOURCE}
         assert.ok(tsOverlay.innerHTML.includes('data-ext-action="ts-scroll-mode" data-mode="latest-start"') && !tsOverlay.innerHTML.includes('data-mode="always-bottom"') && !tsOverlay.innerHTML.includes('ts-jump-bottom') && tsOverlay.innerHTML.includes('ts-jump-turn-start') && tsOverlay.innerHTML.includes('ts-export-cfg'), 'ux tab renders latest-start mode, only latest-turn jump button, and JSON backup actions');
 
         host.unload('libra_theme_studio');
-        await waitFor(() => !L.BookDock.listButtons().some(b => b.extId === 'libra.theme.studio' && b.id === 'latest-turn') && !themeDoc.querySelector('[x-libra-quick-nav="root"]') && !styleTag('theme-layout-stealth') && !styleTag('anti-flicker'), 2000, 'latest-turn floating bar button, Quick Scroll Pill and styles removed on unload');
+        await waitFor(() => !L.BookDock.listButtons().some(b => b.extId === 'libra.theme.studio' && b.id === 'latest-turn') && !themeDoc.querySelector('[x-libra-quick-nav="root"]') && !styleTag('theme-layout-stealth') && !styleTag('anti-flicker'), 2000, 'latest-turn floating bar button and styles removed on unload');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
