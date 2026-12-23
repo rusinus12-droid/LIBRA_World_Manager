@@ -135,13 +135,14 @@ const manifest = {
 
 ### 4.2 사용 가능한 권한 (`VALID_CAPABILITIES`)
 
-본체 커널은 아래 **12개 권한**만 허용하며, 선언하지 않은 권한의 SDK API를 호출하면 즉시 `CAPABILITY_DENIED` 오류가 발생합니다. 꼭 필요한 최소 권한만 선언하세요(최소 권한 원칙).
+본체 커널은 아래 **13개 권한**만 허용하며, 선언하지 않은 권한의 SDK API를 호출하면 즉시 `CAPABILITY_DENIED` 오류가 발생합니다. 꼭 필요한 최소 권한만 선언하세요(최소 권한 원칙).
 
 | 권한 | 분류 | 허용되는 SDK 기능 |
 |---|---|---|
-| `memory:read` | 기억 | `sdk.memory.getScope`, `getSnapshot`, `getTurns`, `getEpisodes`, `getTurnTags` |
+| `memory:read` | 기억 | `sdk.memory.getScope`, `getSnapshot`, `getTurns`, `getEpisodes`, `getTurnTags`, `getCorrections` |
 | `memory:query` | 기억 | `sdk.memory.search` (키워드/벡터/태그 검색) |
 | `memory:annotate` | 기억 | `sdk.memory.setTurnTag` (특정 턴에 메타데이터 태깅) |
+| `memory:write` | 기억 | `sdk.memory.patchPacket`, `setRecordFlag`, `deleteRecord`, `addCorrection`, `revokeCorrection`, `lockContinuityField`, `reanalyzeTurn`, `resummarizeEpisode`, `syncNow` (오버시어 기억 감사·교정) |
 | `prompt:archive` | 프롬프트 | `tier: 'archive'` 및 `'live'` 블록 주입 (`contributePrompt`) |
 | `prompt:live` | 프롬프트 | `tier: 'live'` 블록 주입 (`contributePrompt`) |
 | `prompt:read` | 프롬프트 | `contributePrompt(turnContext)`의 `turnContext.hostPrompt`로 RisuAI가 보내려는 프롬프트 원문(로어북 포함, LIBRA 블록 제외)을 읽기. 중복 주입을 피할 때만 쓰고 저장하지 마세요 |

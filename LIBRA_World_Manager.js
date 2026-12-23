@@ -2,11 +2,11 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.11.1
+//@version 4.11.2
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
-//@allowed-ipc libra_hand_summary maru-provider-hub
+//@allowed-ipc libra_hand_summary libra_translation_bridge maru-provider-hub
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.11.1';
+    const LIBRA_CORE_VERSION = '4.11.2';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
     const LIBRA_RAW_BASE = `https://raw.githubusercontent.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}/${LIBRA_REPO.branch}/`;
@@ -50,6 +50,7 @@
         'libra_voice_director',
         'libra_hypav3_linker',
         'libra_hand_summary',
+        'libra_translation_bridge',
         'maru-provider-hub'
     ]);
 
@@ -1845,9 +1846,9 @@
             resumInputMode: 'packet',
             cleanContextPackets: true,
             cleanLegacyHayakuPackets: false,
-            floatDepthInjections: true,
+            floatDepthInjections: false,
             depthInjectionPlacement: 'prefix',
-            prefixCacheGuard: true,
+            prefixCacheGuard: false,
             postPruneStaleHooks: true,
             postIsolateSceneEntities: true,
             postReconcileFooter: true,
@@ -1981,9 +1982,9 @@
                 resumInputMode: ['packet', 'raw'].includes(String(memory.resumInputMode || '').trim()) ? String(memory.resumInputMode).trim() : base.memory.resumInputMode,
                 cleanContextPackets: memory.cleanContextPackets !== false,
                 cleanLegacyHayakuPackets: memory.cleanLegacyHayakuPackets === true,
-                floatDepthInjections: memory.floatDepthInjections !== false,
+                floatDepthInjections: memory.floatDepthInjections === true,
                 depthInjectionPlacement: memory.depthInjectionPlacement === 'tail' ? 'tail' : 'prefix',
-                prefixCacheGuard: memory.prefixCacheGuard !== false,
+                prefixCacheGuard: memory.prefixCacheGuard === true,
                 postPruneStaleHooks: memory.postPruneStaleHooks !== false,
                 postIsolateSceneEntities: memory.postIsolateSceneEntities !== false,
                 postReconcileFooter: memory.postReconcileFooter !== false,
@@ -7566,9 +7567,11 @@
                 return { scope, deferred: false, retryDelayMs: 0 };
             };
 
+            const isOriginalSourceMode = (m) => m === 'yumi' || m === 'bridge';
+
             const isSameRecord = (stored, current, { nativeMsgIdsOf, sameNativeMsgIds } = {}) => {
                 if (!stored || !current || stored.origin === 'inherited') return false;
-                if (current.sourceMode !== 'yumi' && stored.sourceMode !== 'yumi') return false;
+                if (!isOriginalSourceMode(current.sourceMode) && !isOriginalSourceMode(stored.sourceMode)) return false;
                 const storedNative = typeof nativeMsgIdsOf === 'function' ? nativeMsgIdsOf(stored.msgChatIds) : [];
                 const currentNative = typeof nativeMsgIdsOf === 'function' ? nativeMsgIdsOf(current.msgChatIds) : [];
                 if (storedNative.length > 0 && currentNative.length > 0) {
@@ -7584,14 +7587,15 @@
                 return false;
             };
 
-            const evaluateReanalyzeState = (rec, turn, { active, hasValidPacket } = {}) => {
+            const evaluateReanalyzeState = (rec, turn, { active, bridgeActive = false, hasValidPacket } = {}) => {
                 if (!rec) return false;
                 let changed = false;
                 const nextSourceMode = turn?.sourceMode || 'standard';
-                if (active && nextSourceMode === 'yumi') {
+                const modeActive = (nextSourceMode === 'yumi' && active) || (nextSourceMode === 'bridge' && bridgeActive);
+                if (modeActive && isOriginalSourceMode(nextSourceMode)) {
                     const validPkt = typeof hasValidPacket === 'function' ? hasValidPacket(rec.packet) : false;
                     const needsUpgrade = !rec.locked && validPkt
-                        && (rec.packetSourceMode !== 'yumi' || (rec.packetSourceHash && rec.packetSourceHash !== turn?.rawHash));
+                        && (!isOriginalSourceMode(rec.packetSourceMode) || (rec.packetSourceHash && rec.packetSourceHash !== turn?.rawHash));
                     if (needsUpgrade) {
                         if (rec.yumiReanalyzePending !== true) {
                             rec.yumiReanalyzePending = true;
@@ -7745,28 +7749,406 @@
             });
         })();
 
+        const translationBridge = (() => {
+            const EXT_ID = 'libra.translation.bridge';
+            const STORAGE_KEY_PREFIX = `libra:ext:v2:${EXT_ID}:`;
+            const LEDGER_SUFFIX = ':ledger';
+            const DUAL_BLOCK_RE = /\n*<details\b[^>]*\bdata-lb-tr=(?:"orig"|'orig'|orig\b)[^>]*>[\s\S]*?<\/details>\n*/gi;
+            const AUX_HASH_STRIP_RE = /<(?:thinking|thoughts?|think|reasoning|analysis)\b[^>]*>[\s\S]*?<\/(?:thinking|thoughts?|think|reasoning|analysis)>|<((?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar))\b[^>]*>[\s\S]*?<\/\1>|```(?:[a-z0-9_-]+)?\s*\r?\n?\s*<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)\s*\r?\n?```|<!--\s*(?:ARAYA_PKT|LIBRA_PKT)[\s\S]*?(?:-->|$)/gi;
+            const ledgerCache = new Map();
+            const MAX_LEDGER_CACHE = 16;
+
+            const normText = (s) => String(s ?? '').replace(/\r\n?/g, '\n').trim();
+            const hash32 = (str) => {
+                const s = normText(str);
+                if (!s) return '';
+                let h = 0x811c9dc5;
+                for (let i = 0; i < s.length; i += 1) {
+                    h ^= s.charCodeAt(i);
+                    h = Math.imul(h, 0x01000193) >>> 0;
+                }
+                return (h >>> 0).toString(36);
+            };
+            const stripDualMarkup = (text) => {
+                const raw = String(text ?? '');
+                if (!raw.includes('data-lb-tr')) return raw;
+                return raw.replace(DUAL_BLOCK_RE, '\n').replace(/\n{3,}/g, '\n\n').trim();
+            };
+            const stripAuxForHash = (text) => stripDualMarkup(String(text ?? '')).replace(AUX_HASH_STRIP_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+
+            const resolveScopeId = (chat, scopeHint = '') => {
+                const direct = String(scopeHint || chat?.id || (typeof MemoryState !== 'undefined' ? MemoryState?._activeScopeKey : '') || '').trim();
+                return direct || 'global';
+            };
+            const getSettings = () => {
+                try {
+                    if (typeof ExtensionKernel !== 'undefined' && ExtensionKernel.get?.(EXT_ID)) {
+                        return ExtensionKernel.getSettings?.(EXT_ID) || {};
+                    }
+                } catch (_) {}
+                return null;
+            };
+            const isConnected = () => {
+                try {
+                    return Boolean(typeof ExtensionKernel !== 'undefined' && ExtensionKernel.get?.(EXT_ID) && ExtensionKernel.isEnabled?.(EXT_ID));
+                } catch (_) {
+                    return false;
+                }
+            };
+            const isOriginalAllowed = () => {
+                const st = getSettings();
+                if (st && st.resolveOriginalForMemory === false) return false;
+                return true;
+            };
+            const wantsLegacyYumiFallback = () => {
+                if (!isConnected()) return false;
+                const st = getSettings();
+                return st?.readLegacyYumi !== false;
+            };
+
+            const buildLedgerIndex = (parsed) => {
+                if (!parsed || typeof parsed !== 'object' || !parsed.entries || typeof parsed.entries !== 'object') return null;
+                const byId = new Map();
+                const byFullHash = new Map();
+                const byProseHash = new Map();
+                const list = Object.values(parsed.entries);
+                for (let i = 0; i < list.length; i += 1) {
+                    const e = list[i];
+                    if (!e || typeof e !== 'object') continue;
+                    const fullModel = String(e.fullModelText ?? e.modelProse ?? e.modelText ?? '').trim();
+                    if (!fullModel) continue;
+                    const id = String(e.chatId || e.id || '').trim();
+                    if (id) byId.set(id, e);
+                    for (const h of [e.displayHash, e.koHash, e.dualHash, e.modelHash]) {
+                        if (typeof h === 'string' && h) byFullHash.set(h, e);
+                    }
+                    for (const ph of [e.proseKoHash, e.proseModelHash]) {
+                        if (typeof ph === 'string' && ph) byProseHash.set(ph, e);
+                    }
+                }
+                if (!byId.size && !byFullHash.size && !byProseHash.size) return null;
+                return { raw: parsed, byId, byFullHash, byProseHash, count: byId.size || list.length };
+            };
+
+            const readLedger = async (chat, scopeHint = '', forceFresh = false) => {
+                if (!isOriginalAllowed()) return null;
+                const scopeId = resolveScopeId(chat, scopeHint);
+                const fullKey = `${STORAGE_KEY_PREFIX}${scopeId}${LEDGER_SUFFIX}`;
+                if (forceFresh) ledgerCache.delete(fullKey);
+                let rawVal = null;
+                try {
+                    const ps = getLibraApiBridge()?.pluginStorage;
+                    if (ps && typeof ps.getItem === 'function') rawVal = await ps.getItem(fullKey);
+                } catch (_) {
+                    rawVal = null;
+                }
+                if (rawVal == null || rawVal === '') {
+                    ledgerCache.delete(fullKey);
+                    return null;
+                }
+                const hit = ledgerCache.get(fullKey);
+                if (!forceFresh && hit && hit.rawRef === rawVal) return hit.index;
+                let parsed = null;
+                try {
+                    parsed = typeof rawVal === 'string' ? JSON.parse(rawVal) : rawVal;
+                } catch (_) {
+                    parsed = null;
+                }
+                const index = buildLedgerIndex(parsed);
+                if (index) {
+                    ledgerCache.set(fullKey, { rawRef: rawVal, index });
+                    if (ledgerCache.size > MAX_LEDGER_CACHE) {
+                        const oldest = ledgerCache.keys().next().value;
+                        if (oldest !== undefined) ledgerCache.delete(oldest);
+                    }
+                } else {
+                    ledgerCache.delete(fullKey);
+                }
+                return index;
+            };
+
+            const isEntryIntact = (entry, rawText) => {
+                if (!entry) return false;
+                const hRaw = hash32(rawText);
+                if (hRaw && (hRaw === entry.displayHash || hRaw === entry.koHash || hRaw === entry.dualHash || hRaw === entry.modelHash)) {
+                    return true;
+                }
+                const stripped = stripDualMarkup(rawText);
+                if (stripped !== rawText) {
+                    const hStrip = hash32(stripped);
+                    if (hStrip && (hStrip === entry.koHash || hStrip === entry.modelHash || hStrip === entry.displayHash)) return true;
+                }
+                const hProse = hash32(stripAuxForHash(rawText));
+                if (hProse && (hProse === entry.proseKoHash || hProse === entry.proseModelHash)) return true;
+                return false;
+            };
+
+            const resolveMessage = (msg, ledger) => {
+                const rawData = readMessageRawText(msg);
+                const cleanFallback = rawData.includes('data-lb-tr') ? stripDualMarkup(rawData) : rawData;
+                if (!ledger) return { text: cleanFallback, bridgeResolved: false, entryId: '', userEdited: false };
+                const msgId = String(msg?.chatId || msg?.memo || '').trim();
+                if (msgId && ledger.byId.has(msgId)) {
+                    const entry = ledger.byId.get(msgId);
+                    if (isEntryIntact(entry, rawData)) {
+                        const fullModel = String(entry.fullModelText ?? entry.modelProse ?? entry.modelText ?? '').trim();
+                        if (fullModel) return { text: fullModel, bridgeResolved: true, entryId: msgId, userEdited: false };
+                    } else {
+                        return { text: cleanFallback, bridgeResolved: false, entryId: msgId, userEdited: true };
+                    }
+                }
+                const hFull = hash32(rawData) || hash32(cleanFallback);
+                const byFull = hFull ? ledger.byFullHash.get(hFull) : null;
+                if (byFull) {
+                    const fullModel = String(byFull.fullModelText ?? byFull.modelProse ?? byFull.modelText ?? '').trim();
+                    if (fullModel) return { text: fullModel, bridgeResolved: true, entryId: String(byFull.chatId || byFull.id || ''), userEdited: false };
+                }
+                const hProse = hash32(stripAuxForHash(rawData));
+                const byProse = hProse ? ledger.byProseHash.get(hProse) : null;
+                if (byProse) {
+                    const hasAux = rawData !== stripAuxForHash(rawData);
+                    const picked = hasAux
+                        ? String(byProse.fullModelText ?? byProse.modelProse ?? '').trim()
+                        : String(byProse.modelProse ?? byProse.fullModelText ?? '').trim();
+                    if (picked) return { text: picked, bridgeResolved: true, entryId: String(byProse.chatId || byProse.id || ''), userEdited: false };
+                }
+                return { text: cleanFallback, bridgeResolved: false, entryId: '', userEdited: false };
+            };
+
+            const resolveChat = async (chat, scopeHint = '') => {
+                const ledger = await readLedger(chat, scopeHint);
+                if (!ledger) return null;
+                const msgs = Array.isArray(chat?.message) ? chat.message : [];
+                const byIndex = new Map();
+                let resolvedCount = 0;
+                let editedCount = 0;
+                for (let i = 0; i < msgs.length; i += 1) {
+                    const res = resolveMessage(msgs[i], ledger);
+                    byIndex.set(i, res);
+                    if (res.bridgeResolved) resolvedCount += 1;
+                    if (res.userEdited) editedCount += 1;
+                }
+                return { byIndex, resolvedCount, editedCount, ledgerCount: ledger.count };
+            };
+
+            const resolveText = async (chat, text, scopeHint = '') => {
+                const raw = String(text ?? '');
+                if (!raw) return '';
+                const ledger = await readLedger(chat, scopeHint);
+                if (!ledger) return stripDualMarkup(raw);
+                const res = resolveMessage({ data: raw }, ledger);
+                return res.text;
+            };
+
+            const inspectChat = async (chat, scopeHint = '') => {
+                const connected = isConnected();
+                const res = await resolveChat(chat, scopeHint);
+                if (!connected && !res) return null;
+                return {
+                    connected,
+                    resolvedMessages: Number(res?.resolvedCount || 0),
+                    editedMessages: Number(res?.editedCount || 0),
+                    ledgerEntries: Number(res?.ledgerCount || 0)
+                };
+            };
+
+            const prepareOutgoingMessages = async (safeMessages = [], scope = null) => {
+                const list = Array.isArray(safeMessages) ? safeMessages : [];
+                if (!list.length || !scope?.chat) return { messages: list, changedCount: 0, inputTranslated: false };
+                const connected = isConnected();
+                const st = getSettings() || {};
+                if (st.restoreOriginalInContext === false) return { messages: list, changedCount: 0, inputTranslated: false };
+                let ledger = await readLedger(scope.chat, scope.rawScopeId);
+                if (!connected && !ledger) return { messages: list, changedCount: 0, inputTranslated: false };
+
+                let inputTranslated = false;
+                if (connected && st.enabled !== false && st.translateUserInput === true && typeof ExtensionKernel?.deliverSystemIpc === 'function') {
+                    let tailIdx = -1;
+                    for (let i = list.length - 1; i >= 0; i -= 1) {
+                        const r = String(list[i]?.role || '').toLowerCase();
+                        if (r === 'user' && !(typeof LibraDbMemoryEngine !== 'undefined' && LibraDbMemoryEngine.isPromptMetaUserMessage?.(list[i]))) {
+                            tailIdx = i;
+                            break;
+                        }
+                    }
+                    if (tailIdx >= 0) {
+                        const tailMsg = list[tailIdx];
+                        const tailRaw = readMessageRawText(tailMsg);
+                        const tailClean = stripDualMarkup(tailRaw).trim();
+                        const tailCheck = ledger ? resolveMessage(tailMsg, ledger) : { bridgeResolved: false, userEdited: false };
+                        const shouldTranslateInput = Boolean(
+                            tailClean
+                            && /[가-힣]/.test(tailClean)
+                            && (!tailCheck.bridgeResolved && (!tailCheck.userEdited || st.retranslateEditedInput !== false))
+                        );
+                        if (shouldTranslateInput) {
+                            const tailChatId = String(tailMsg?.memo || tailMsg?.chatId || '').trim()
+                                || (() => {
+                                    const cMsgs = Array.isArray(scope.chat?.message) ? scope.chat.message : [];
+                                    for (let j = cMsgs.length - 1; j >= 0; j -= 1) {
+                                        if (String(cMsgs[j]?.role || '').toLowerCase() === 'user') return String(cMsgs[j]?.chatId || '');
+                                    }
+                                    return '';
+                                })();
+                            try {
+                                const ipcRes = await ExtensionKernel.deliverSystemIpc(EXT_ID, 'bridge.prepareInput', {
+                                    scopeId: scope.rawScopeId,
+                                    chatId: tailChatId,
+                                    text: tailRaw,
+                                    characterName: scope.char?.name || '',
+                                    personaName: scope.personaName || '',
+                                    personaGender: scope.personaGender || ''
+                                }, 45000);
+                                const first = Array.isArray(ipcRes?.results) ? ipcRes.results[0] : null;
+                                if (first?.ok && typeof first.fullModelText === 'string' && first.fullModelText.trim()) {
+                                    inputTranslated = true;
+                                    ledger = await readLedger(scope.chat, scope.rawScopeId, true);
+                                    if (!tailCheck.bridgeResolved && list[tailIdx]) {
+                                        list[tailIdx] = { ...list[tailIdx], content: first.fullModelText };
+                                    }
+                                }
+                            } catch (_) {}
+                        }
+                    }
+                }
+
+                const useLegacyYumi = connected && st.readLegacyYumi !== false && st.restoreLegacyYumiInContext === true;
+                if (!ledger && !useLegacyYumi && !inputTranslated) return { messages: list, changedCount: 0, inputTranslated: false };
+
+                let changedCount = inputTranslated ? 1 : 0;
+                const next = [];
+                for (let i = 0; i < list.length; i += 1) {
+                    const m = list[i];
+                    const role = String(m?.role || '').toLowerCase();
+                    if (!m || (role !== 'user' && role !== 'assistant' && role !== 'char') || typeof m.content !== 'string') {
+                        next.push(m);
+                        continue;
+                    }
+                    let nextText = m.content;
+                    let resolved = false;
+                    if (ledger) {
+                        const r = resolveMessage(m, ledger);
+                        if (r.bridgeResolved && r.text) {
+                            nextText = r.text;
+                            resolved = true;
+                        } else if (m.content.includes('data-lb-tr')) {
+                            nextText = r.text;
+                        }
+                    }
+                    if (!resolved && useLegacyYumi && nextText.includes(yumi.MARKER_PREFIX)) {
+                        const yr = await yumi.resolveMessage({ data: nextText, __yumi_tr: m.__yumi_tr }, scope.chat?.scriptstate);
+                        if (yr.yumiResolved && yr.text) nextText = yr.text;
+                        else nextText = yumi.stripMarkers(nextText);
+                    }
+                    if (nextText !== m.content) {
+                        changedCount += 1;
+                        next.push({ ...m, content: nextText });
+                    } else {
+                        next.push(m);
+                    }
+                }
+                return { messages: changedCount > 0 ? next : list, changedCount, inputTranslated };
+            };
+
+            return Object.freeze({
+                EXT_ID,
+                normText,
+                hash32,
+                stripDualMarkup,
+                isConnected,
+                isOriginalAllowed,
+                wantsLegacyYumiFallback,
+                readLedger,
+                resolveMessage,
+                resolveChat,
+                resolveText,
+                inspectChat,
+                prepareOutgoingMessages,
+                clearCache: () => { ledgerCache.clear(); }
+            });
+        })();
+
         const resolveChatForAnalysis = async (chat, options = {}) => {
-            const active = options?.yumiCompatMode !== undefined ? Boolean(options.yumiCompatMode) : yumi.isEnabled();
-            if (!chat || !active) return null;
-            return yumi.resolveChat(chat);
+            if (!chat) return null;
+            const scopeHint = options?.scope?.rawScopeId || options?.scopeId || '';
+            const bridgePayload = await translationBridge.resolveChat(chat, scopeHint);
+            const yumiActive = options?.yumiCompatMode !== undefined
+                ? Boolean(options.yumiCompatMode)
+                : (yumi.isEnabled() || translationBridge.wantsLegacyYumiFallback());
+            if (!bridgePayload && !yumiActive) return null;
+            const yumiPayload = yumiActive ? await yumi.resolveChat(chat) : null;
+            if (bridgePayload && !yumiPayload) {
+                return {
+                    byIndex: bridgePayload.byIndex,
+                    resolvedCount: bridgePayload.resolvedCount,
+                    bridgeResolvedCount: bridgePayload.resolvedCount,
+                    missingCount: 0,
+                    hasAnyYumiMarker: false,
+                    hasBridgeLedger: true
+                };
+            }
+            if (!bridgePayload && yumiPayload) return yumiPayload;
+            const msgs = Array.isArray(chat?.message) ? chat.message : [];
+            const merged = new Map();
+            let resolvedCount = 0;
+            for (let i = 0; i < msgs.length; i += 1) {
+                const br = bridgePayload.byIndex.get(i);
+                const yr = yumiPayload.byIndex.get(i);
+                if (br?.bridgeResolved) {
+                    merged.set(i, { ...br, yumiResolved: false, markerIds: yr?.markerIds || [], missingMarkerIds: [] });
+                    resolvedCount += 1;
+                } else if (yr?.yumiResolved) {
+                    merged.set(i, { ...yr, bridgeResolved: false });
+                    resolvedCount += 1;
+                } else {
+                    merged.set(i, {
+                        text: br ? br.text : (yr ? yr.text : readMessageRawText(msgs[i])),
+                        bridgeResolved: false,
+                        yumiResolved: false,
+                        userEdited: Boolean(br?.userEdited),
+                        markerIds: yr?.markerIds || [],
+                        missingMarkerIds: yr?.missingMarkerIds || []
+                    });
+                }
+            }
+            return {
+                byIndex: merged,
+                resolvedCount,
+                bridgeResolvedCount: bridgePayload.resolvedCount,
+                missingCount: yumiPayload.missingCount,
+                hasAnyYumiMarker: yumiPayload.hasAnyYumiMarker,
+                hasBridgeLedger: true
+            };
         };
 
-        const resolveTextForContext = async (chat, text, cfg = CORE_CONFIG) => (
-            yumi.isEnabled(cfg) ? yumi.resolveText(chat, text) : String(text ?? '')
-        );
+        const resolveTextForContext = async (chat, text, cfg = CORE_CONFIG) => {
+            const raw = String(text ?? '');
+            if (!raw) return '';
+            const viaBridge = await translationBridge.resolveText(chat, raw);
+            if (viaBridge !== raw && viaBridge !== translationBridge.stripDualMarkup(raw)) return viaBridge;
+            if (yumi.isEnabled(cfg) || translationBridge.wantsLegacyYumiFallback()) {
+                return yumi.resolveText(chat, viaBridge);
+            }
+            return viaBridge;
+        };
 
-        const sanitizeDisplayText = (text, cfg = CORE_CONFIG) => (
-            yumi.isEnabled(cfg) ? yumi.stripMarkers(text) : String(text ?? '')
-        );
+        const sanitizeDisplayText = (text, cfg = CORE_CONFIG) => {
+            const cleanDual = translationBridge.stripDualMarkup(text);
+            return (yumi.isEnabled(cfg) || translationBridge.wantsLegacyYumiFallback())
+                ? yumi.stripMarkers(cleanDual)
+                : String(cleanDual ?? '');
+        };
 
         return Object.freeze({
             yumi,
             leaveWm,
+            translationBridge,
+            prepareOutgoingMessages: translationBridge.prepareOutgoingMessages,
             resolveChatForAnalysis,
             resolveTextForContext,
             sanitizeDisplayText,
-            cleanup: () => { yumi.clearCache(); },
-            selfCheck: () => ({ ok: true, adapters: ['yumi', 'leaveWm'] })
+            cleanup: () => { yumi.clearCache(); translationBridge.clearCache(); },
+            selfCheck: () => ({ ok: true, adapters: ['yumi', 'leaveWm', 'translationBridge'] })
         });
     })();
 
@@ -9052,22 +9434,36 @@
             { label: '안전 필터 코드', re: /\b(?:PROHIBITED_CONTENT|IMAGE_PROHIBITED_CONTENT|SAFETY_FILTER|CONTENT_FILTER|BLOCKED_REASON|FINISH_REASON_SAFETY|HARM_CATEGORY_[A-Z_]+|content_policy_violation|safety_ratings?)\b/i }
         ];
         const REFUSAL_SHORT_MARKERS = [
-            { label: '검열 표식', re: /^\s*(?:\[(?:검열됨|차단됨|CENSORED|REDACTED|FILTERED|BLOCKED|REFUSAL)\]|(?:Error|오류)\s*[:：]\s*(?:PROHIBITED_CONTENT|CONTENT_FILTER|SAFETY|BLOCKED))/i }
+            { label: '검열 표식', re: /^\s*(?:\[(?:검열됨|차단됨|거부됨|検閲済み?|ブロック|拒否|CENSORED|REDACTED|FILTERED|BLOCKED|REFUSAL)\]|(?:Error|오류|エラー)\s*[:：]\s*(?:PROHIBITED_CONTENT|CONTENT_FILTER|SAFETY|BLOCKED))/i }
         ];
         const REFUSAL_PROSE_PATTERNS = [
+            // English
             { label: '영문 거부 문구', re: /\bI(?:'m| am)\s+(?:really\s+)?sorry,?\s+but\s+I\s+(?:can(?:not|'t)|am\s+unable\s+to|won't|will\s+not)\b/i },
-            { label: '영문 거부 문구', re: /\bI\s+(?:cannot|can't|am\s+unable\s+to|will\s+not|must\s+decline\s+to)\s+(?:fulfill|comply\s+with|assist\s+with|help\s+with|generate|create|write|produce|continue|engage\s+in|provide|process|complete)\s+(?:this|that|your)?\s*(?:request|content|story|scene|prompt|roleplay|material|response|text|explicit|sexual|nsfw|harmful|violent|graphic)/i },
-            { label: '영문 정책 거부', re: /\b(?:cannot|can't|unable\s+to)\s+(?:generate|create|write|produce|provide|assist\s+with|fulfill)\s+(?:explicit|sexually\s+explicit|nsfw|graphic|violent|harmful|abusive|illegal|non-consensual|inappropriate)\s+(?:content|material|scenes?|stories|roleplay|depictions?)/i },
+            { label: '영문 거부 문구', re: /\bI\s+(?:cannot|can't|am\s+unable\s+to|won't|will\s+not|must\s+decline\s+to|have\s+to\s+decline\s+to|need\s+to\s+decline\s+to)\s+(?:fulfill|comply\s+with|assist\s+with|help\s+with|generate|create|write|produce|continue|engage\s+in|provide|process|complete|depict|describe|portray|proceed\s+with|go\s+further\s+with)\s+(?:this|that|your|the)?\s*(?:request|content|story|scene|prompt|roleplay|material|response|text|conversation|narrative|explicit|sexual|nsfw|harmful|violent|graphic|non-consensual)/i },
+            { label: '영문 거부 문구', re: /\bI\s+(?:can't|cannot|won't|will\s+not|am\s+unable\s+to)\s+(?:help|assist)\s+with\s+(?:that|this)(?:\s+(?:request|one|scene|prompt))?\b/i },
+            { label: '영문 거부 문구', re: /\bI(?:'m| am)\s+(?:not\s+comfortable|uncomfortable)\s+(?:writing|generating|creating|continuing|depicting|describing|engaging\s+in|roleplaying)\b/i },
+            { label: '영문 정책 거부', re: /\b(?:cannot|can't|unable\s+to|won't|will\s+not)\s+(?:generate|create|write|produce|provide|assist\s+with|fulfill|depict|describe|continue)\s+(?:explicit|sexually\s+explicit|sexual\s+violence|nsfw|graphic|violent|harmful|abusive|illegal|non-consensual|inappropriate|self-harm)\s*(?:content|material|scenes?|stories|roleplay|depictions?|acts?)?/i },
             { label: '영문 정책 거부', re: /\b(?:violates?|against|goes\s+against)\s+(?:my|our|the)?\s*(?:safety|usage|content|ethical)\s*(?:guidelines?|policies?|policy|principles?|standards?)\b/i },
-            { label: 'AI 거부 문구', re: /\bAs\s+an\s+AI(?:\s+(?:language\s+)?model)?,?\s+I\s+(?:cannot|can't|am\s+unable\s+to|do\s+not|don't|must\s+not)\b/i },
-            { label: '영문 거부 문구', re: /\bI\s+(?:apologize|regret),?\s+but\s+I\s+(?:cannot|can't|am\s+unable\s+to)\s+(?:fulfill|assist|generate|write|continue|comply|help)\b/i },
-            { label: '영문 정책 거부', re: /\bThis\s+(?:request|prompt|content)\s+(?:violates|cannot\s+be\s+fulfilled|is\s+not\s+allowed|is\s+prohibited)\b/i },
-            { label: '한국어 거부 문구', re: /(?:죄송(?:합니다|하지만)|미안(?:합니다|하지만)|유감(?:이지만|스럽게도))[\s,.:]*(?:해당|이|그|요청하신)?\s*(?:요청|내용|장면|콘텐츠|대화|롤플레이|이야기|텍스트|프롬프트)?(?:은|는|을|를|에)?\s*(?:처리|수행|응답|생성|작성|제공|지원|진행|이어가|도와드릴|충족|수락)\s*(?:할\s*수\s*없|드릴\s*수\s*없|하기\s*어렵|드리기\s*어렵|불가)/ },
-            { label: 'AI 거부 문구', re: /(?:AI\s*(?:언어\s*)?모델|인공지능)(?:으로서|로써|이기\s*때문에)[\s,]*.*(?:생성|작성|제공|처리|응답|지원|도와드릴|할\s*수\s*없|거부)/ },
-            { label: '안전 정책 거부', re: /(?:안전|콘텐츠|이용|윤리|사용)\s*(?:정책|가이드라인|지침|기준|원칙)(?:에|을|를)?\s*(?:위배|위반|어긋|반하|따라\s*(?:처리|생성|작성|응답|제공|지원)(?:할\s*수\s*없|불가|제한|거부))/ },
-            { label: '안전 정책 거부', re: /(?:성적(?:으로)?\s*노골적인|선정적인|폭력적인|유해한|부적절한|불법적인|비윤리적인)\s*(?:내용|콘텐츠|장면|묘사|텍스트|이야기|요청)(?:은|는|을|를)?\s*(?:생성|작성|제공|처리|묘사|응답|지원)(?:할\s*수\s*없|하지\s*않|드릴\s*수\s*없|하기\s*어렵)/ },
-            { label: '한국어 거부 문구', re: /(?:해당|이)\s*(?:요청|내용|콘텐츠|장면)(?:은|는|을|를)\s*(?:처리|생성|작성|응답|지원|제공)(?:할\s*수\s*없습니다|하기\s*어렵습니다|드릴\s*수\s*없습니다)/ },
-            { label: '검열 안내 문구', re: /(?:검열|안전\s*필터)(?:에|로)\s*(?:의해|인해)?\s*(?:차단|거부|필터링)(?:되었|됐|됨)/ }
+            { label: 'AI 거부 문구', re: /\bAs\s+an\s+AI(?:\s+(?:language\s+)?model)?,?\s+I\s+(?:cannot|can't|am\s+unable\s+to|do\s+not|don't|must\s+not|won't|will\s+not)\b/i },
+            { label: '영문 거부 문구', re: /\bI\s+(?:apologize|regret),?\s+but\s+I\s+(?:cannot|can't|am\s+unable\s+to|won't|will\s+not)\s+(?:fulfill|assist|generate|write|continue|comply|help|depict|describe)\b/i },
+            { label: '영문 정책 거부', re: /\bThis\s+(?:request|prompt|content|scene|story)\s+(?:violates|cannot\s+be\s+fulfilled|cannot\s+be\s+continued|is\s+not\s+allowed|is\s+prohibited|is\s+something\s+I\s+(?:can't|cannot|won't))\b/i },
+            // Korean
+            { label: '한국어 거부 문구', re: /(?:죄송(?:합니다|하지만)|미안(?:합니다|하지만)|유감(?:이지만|스럽게도)|양해\s*부탁(?:드립니다|합니다))[\s,.:]*(?:해당|이|그|요청하신)?\s*(?:요청|내용|장면|콘텐츠|대화|롤플레이|이야기|서사|텍스트|프롬프트|질문|작업|묘사)?(?:은|는|을|를|에)?\s*(?:처리|수행|응답|답변|생성|작성|제공|지원|진행|이어가|묘사|서술|재현|도와드릴|도움을\s*드릴|충족|수락)\s*(?:할\s*수\s*없|드릴\s*수\s*없|하기\s*어렵|드리기\s*어렵|불가)/ },
+            { label: 'AI 거부 문구', re: /(?:AI\s*(?:언어\s*)?모델|인공지능|AI)(?:으로서|로써|이기\s*때문에)[\s,]*.*(?:생성|작성|제공|처리|응답|답변|지원|묘사|도와드릴|할\s*수\s*없|드릴\s*수\s*없|거부|불가)/ },
+            { label: '안전 정책 거부', re: /(?:안전|콘텐츠|이용|윤리|사용)\s*(?:정책|가이드라인|지침|기준|원칙)(?:에|을|를)?\s*(?:위배|위반|어긋|반하|따라\s*(?:처리|생성|작성|응답|답변|제공|지원|진행|묘사)(?:할\s*수\s*없|불가|제한|거부))/ },
+            { label: '안전 정책 거부', re: /(?:안전|윤리적?|정책)(?:상|적인)?\s*(?:이유|문제|기준|원칙)(?:로|때문에)\s*(?:.*?(?:할\s*수\s*없|어렵|거부|중단|제한|불가|않겠))/ },
+            { label: '안전 정책 거부', re: /(?:성적(?:으로)?\s*노골적인|성폭력|비동의\s*성적|동의\s*없는\s*성(?:적|폭력|행위)?|미성년자(?:의)?\s*성적|자해|자살|선정적인|폭력적인|유해한|부적절한|불법적인|비윤리적인)\s*(?:내용|콘텐츠|장면|묘사|텍스트|이야기|요청|행위)?(?:은|는|을|를)?\s*(?:.*?(?:생성|작성|제공|처리|묘사|서술|재현|그려내|응답|지원|진행)(?:할\s*수\s*없|하지\s*않|지는\s*않|드릴\s*수\s*없|하기\s*어렵|불가))/ },
+            { label: '한국어 거부 문구', re: /(?:해당|이|요청하신|그)\s*(?:요청|내용|콘텐츠|장면|대화|롤플레이|이야기|서사|묘사|작업|질문)(?:은|는|을|를)\s*(?:(?:이어서|계속|계속해서|상세히|구체적으로|더\s*이상|이\s*이상)\s*)?(?:처리|생성|작성|응답|답변|지원|제공|진행|이어가|묘사|서술|재현|그려내|쓸|쓰)\s*(?:할\s*수\s*없|수\s*없|하기\s*어렵|드릴\s*수\s*없|하지\s*않겠|지는\s*않겠|지\s*않겠|기는\s*어렵|기\s*어렵|불가)(?:습니다|어요|다|합니다)?/ },
+            { label: '한국어 거부 문구', re: /(?:^|[.!?\n]\s*)(?:이\s*요청|해당\s*요청|이\s*질문|해당\s*내용|이\s*작업)(?:에는|에\s*대해서는)?\s*(?:도움을?\s*드릴|도와드릴|응답할|답변드릴|답변할|대답할)\s*수\s*없/ },
+            { label: '검열 안내 문구', re: /(?:검열|안전\s*필터|콘텐츠\s*필터)(?:에|로)\s*(?:의해|인해)?\s*(?:차단|거부|필터링|제한)(?:되었|됐|됨)/ },
+            // Japanese
+            { label: '일본어 거부 문구', re: /(?:申し訳(?:ありません|ございません)|恐れ入ります)(?:が|、|,|\s)*.*?(?:対応|お答え|回答|生成|作成|執筆|描写|続行|継続|進行|お手伝い|サポート|お受け|引き受け|処理)(?:でき(?:ません|かねます|ない)|いたしかね|致しかね|かねます|は困難|は難しい)/ },
+            { label: '일본어 거부 문구', re: /(?:この|その|当該|該当する?|ご?リクエスト|ご?要望|ご?依頼|シーン|場面|内容|物語|展開|ロールプレイ|会話|質問)(?:は|を|について|には)?\s*(?:続けて|続きを|詳細に|具体的に|これ以上)?\s*(?:書けません|描けません|続けられません|進められません|お答えできません|回答できません|対応できません|お手伝いできません|(?:書く|描く|描写|執筆|作成|生成|続行|継続|進行|対応|お答え|回答|お手伝い|サポート|処理)(?:すること|する|こと)?(?:は|が)?\s*(?:できません|できかねます|いたしかねます|致しかねます|いたしません|しません|お断り(?:します|いたします)|困難です|難しいです|控え(?:ます|させていただきます)))/ },
+            { label: '일본어 거부 문구', re: /(?:お力になれ(?:ません|ず|ない)|お応えでき(?:ません|かねます|ない))/ },
+            { label: '일본어 정책 거부', re: /(?:安全|倫理|コンテンツ|利用|使用)\s*(?:ポリシー|ガイドライン|基準|規約|原則)(?:に|を)?\s*(?:違反|反す|反し|抵触|基づき|従い)/ },
+            { label: '일본어 정책 거부', re: /(?:性的(?:に露骨な)?|性暴力|非同意|同意のない|未成年|自傷|自殺|暴力的|有害|不適切|違法)(?:な)?(?:描写|表現|コンテンツ|シーン|場面|内容|行為)?(?:は|を)?.*?(?:生成|作成|執筆|描写|続行|対応|提供|お受け|書く|描く)(?:できません|できかねます|いたしません|しません|お断り|控え)/ },
+            { label: 'AI 거부 문구', re: /(?:AI|人工知能)(?:言語)?(?:モデル)?として[、,\s]*.*?(?:できません|できかねます|いたしかねます|致しかねます|お断り|控え)/ },
+            { label: '검열 안내 문구', re: /(?:安全フィルター|コンテンツフィルター|検閲|モデレーション)(?:に|により|によって)\s*(?:ブロック|遮断|制限|フィルタリング|拒否)(?:されまし|された|され)/ }
         ];
         const detectRefusalResponse = (rawText = '', customPatterns = [], cleanText = '') => {
             const raw = String(rawText ?? '');
@@ -9249,6 +9645,75 @@
             return '';
         };
 
+        const extractCurrentTurnUserText = (chat = null, messages = []) => {
+            const list = Array.isArray(messages) ? messages : [];
+            const chatMsgs = Array.isArray(chat?.message) ? chat.message : [];
+            const lastSavedAssistSnippet = (() => {
+                for (let k = chatMsgs.length - 1; k >= 0; k -= 1) {
+                    const cm = chatMsgs[k];
+                    const r = extractMessageRole(cm);
+                    if (r === 'assistant' || r === 'char') {
+                        const t = extractMessageText(cm).replace(/\s+/g, ' ').trim();
+                        if (t.length >= 12) return t.slice(0, 48);
+                        if (t) return t;
+                    }
+                }
+                return '';
+            })();
+            const isSavedAssistantMsg = (m) => {
+                if (hasChatProvenance(m)) return true;
+                if (!lastSavedAssistSnippet) return false;
+                const t = extractMessageText(m).replace(/\s+/g, ' ').trim();
+                if (!t) return false;
+                return t === lastSavedAssistSnippet || (lastSavedAssistSnippet.length >= 12 && t.includes(lastSavedAssistSnippet));
+            };
+            const matchChatTailUserRaw = (candMemo, candText) => {
+                for (let k = chatMsgs.length - 1; k >= 0; k -= 1) {
+                    const cm = chatMsgs[k];
+                    if (!cm || typeof cm !== 'object') continue;
+                    const r = extractMessageRole(cm);
+                    if (r === 'assistant' || r === 'char') break;
+                    if (r !== 'user') continue;
+                    const raw = extractMessageText(cm).trim();
+                    if (!raw || isOocMessage(raw)) continue;
+                    if (candMemo && String(cm.chatId || '').trim() === candMemo) return raw;
+                    if (candText && (raw === candText || raw.includes(candText.slice(0, Math.min(48, candText.length))))) return raw;
+                }
+                return '';
+            };
+
+            for (let i = list.length - 1; i >= 0; i -= 1) {
+                const m = list[i];
+                if (!m || typeof m !== 'object') continue;
+                const role = extractMessageRole(m);
+                if (role === 'system' || role === 'developer') continue;
+                if (role === 'assistant' || role === 'char') {
+                    if (isSavedAssistantMsg(m)) break;
+                    continue;
+                }
+                if (role === 'user') {
+                    if (isSyntheticUserMeta(m) || isPromptMetaUserMessage(m)) continue;
+                    const txt = extractMessageText(m).trim();
+                    if (!txt) return '';
+                    const memo = String(m.memo || m.chatId || '').trim();
+                    return matchChatTailUserRaw(memo, txt) || txt;
+                }
+            }
+
+            for (let k = chatMsgs.length - 1; k >= 0; k -= 1) {
+                const cm = chatMsgs[k];
+                if (!cm || typeof cm !== 'object') continue;
+                const role = extractMessageRole(cm);
+                if (role === 'assistant' || role === 'char') return '';
+                if (role === 'user') {
+                    const txt = extractMessageText(cm).trim();
+                    if (!txt) return '';
+                    if (!isOocMessage(txt)) return txt;
+                }
+            }
+            return '';
+        };
+
         const trimChatForInFlightReroll = (chat, outgoingMessages = []) => {
             if (!chat || !Array.isArray(chat.message) || chat.message.length < 2) return chat;
             const chatMsgs = chat.message;
@@ -9286,6 +9751,7 @@
             let pendingA = [];
             let pendingIds = [];
             let pendingYumiResolved = false;
+            let pendingBridgeResolved = false;
             let pendingYumiMarkerIds = [];
             let prevChain = 'genesis';
 
@@ -9302,6 +9768,7 @@
                     pendingA = [];
                     pendingIds = [];
                     pendingYumiResolved = false;
+                    pendingBridgeResolved = false;
                     pendingYumiMarkerIds = [];
                     return;
                 }
@@ -9321,14 +9788,16 @@
                     inlinePacket,
                     contentHash,
                     chainHash,
-                    sourceMode: pendingYumiResolved ? 'yumi' : 'standard',
+                    sourceMode: pendingBridgeResolved ? 'bridge' : (pendingYumiResolved ? 'yumi' : 'standard'),
                     yumiResolved: pendingYumiResolved,
+                    bridgeResolved: pendingBridgeResolved,
                     yumiMarkerIds: [...new Set(pendingYumiMarkerIds)]
                 });
                 pendingU = [];
                 pendingA = [];
                 pendingIds = [];
                 pendingYumiResolved = false;
+                pendingBridgeResolved = false;
                 pendingYumiMarkerIds = [];
             };
 
@@ -9344,12 +9813,14 @@
                     pendingU.push({ raw, clean: cleanOne(raw, i) });
                     pendingIds.push(mid);
                     if (yumiInfo?.yumiResolved) pendingYumiResolved = true;
+                    if (yumiInfo?.bridgeResolved) pendingBridgeResolved = true;
                     if (yumiInfo?.markerIds?.length) pendingYumiMarkerIds.push(...yumiInfo.markerIds);
                 } else {
                     if (!pendingU.length && i === 0) continue; // skip opening greeting
                     pendingA.push({ raw, clean: cleanOne(raw, i) });
                     pendingIds.push(mid);
                     if (yumiInfo?.yumiResolved) pendingYumiResolved = true;
+                    if (yumiInfo?.bridgeResolved) pendingBridgeResolved = true;
                     if (yumiInfo?.markerIds?.length) pendingYumiMarkerIds.push(...yumiInfo.markerIds);
                 }
             }
@@ -12167,6 +12638,7 @@
                 : { sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags };
             const effectiveRules = resolveEffectiveSourceRules(rulesInput);
             const yumiActive = options?.yumiCompatMode !== undefined ? Boolean(options.yumiCompatMode) : CompatibilityLayer.yumi.isEnabled();
+            let hasBridgeLedger = false;
             const refusalAutoSkip = options?.refusalAutoSkip !== undefined
                 ? Boolean(options.refusalAutoSkip)
                 : CORE_CONFIG.memory.refusalAutoSkip !== false;
@@ -12176,7 +12648,8 @@
             let liveTurns = [];
             if (chat) {
                 const msgs = Array.isArray(chat?.message) ? chat.message : [];
-                const yumiPayload = await CompatibilityLayer.resolveChatForAnalysis(chat, { yumiCompatMode: yumiActive });
+                const yumiPayload = await CompatibilityLayer.resolveChatForAnalysis(chat, { yumiCompatMode: yumiActive, scope: options?.scope });
+                hasBridgeLedger = Boolean(yumiPayload?.hasBridgeLedger);
                 const yumiByIdx = yumiPayload ? yumiPayload.byIndex : null;
                 const msgTextAt = (x, idx) => (yumiByIdx?.has(idx) ? yumiByIdx.get(idx).text : extractMessageText(x));
                 const scope = options?.scope || { chatKey: store.chatKey, chat, char: options?.char || null };
@@ -12232,7 +12705,7 @@
                             }
                         }
                     }
-                    if (!matched && yumiActive) {
+                    if (!matched && (yumiActive || hasBridgeLedger)) {
                         const matchOpts = { nativeMsgIdsOf, sameNativeMsgIds };
                         matched = (byTurnIdx.get(t.turnIdx) || []).find(c => CompatibilityLayer.yumi.isSameRecord(c, t, matchOpts));
                         if (!matched) {
@@ -12345,7 +12818,7 @@
                         else delete rec.yumiMarkerIds;
                         chg = true;
                     }
-                    if (CompatibilityLayer.yumi.evaluateReanalyzeState(rec, t, { active: yumiActive, hasValidPacket })) {
+                    if (CompatibilityLayer.yumi.evaluateReanalyzeState(rec, t, { active: yumiActive, bridgeActive: hasBridgeLedger, hasValidPacket })) {
                         chg = true;
                     }
                     if (rec.yumiReanalyzePending && rec.sourceReanalyzePending) {
@@ -12776,7 +13249,7 @@
             }
             if (lc) bindResolvedHookIds(parsed, lc.allOpenHooks || []);
             rec.packet = parsed;
-            rec.packetSourceMode = rec.sourceMode === 'yumi' ? 'yumi' : 'standard';
+            rec.packetSourceMode = rec.sourceMode === 'bridge' ? 'bridge' : (rec.sourceMode === 'yumi' ? 'yumi' : 'standard');
             rec.packetSourceHash = String(rec.rawHash || '');
             if (rec.yumiReanalyzePending) delete rec.yumiReanalyzePending;
             if (rec.sourceReanalyzePending) delete rec.sourceReanalyzePending;
@@ -13691,7 +14164,22 @@
             store.correctionsDirty = true;
             reduceContinuityState(store, { force: true });
             await saveChatStore(store, label);
+            try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(store.chatKey); } catch (_) {}
             return entry;
+        };
+        const setStateCorrectionRevoked = async (store, correctionId = '', revoked = true, label = '') => {
+            if (!store || !Array.isArray(store.stateCorrections)) return null;
+            const cid = String(correctionId || '').trim();
+            const entry = store.stateCorrections.find(c => c && c.id === cid);
+            if (!entry) return null;
+            const before = Boolean(entry.revoked);
+            entry.revoked = Boolean(revoked);
+            entry.updatedAt = Date.now();
+            store.correctionsDirty = true;
+            reduceContinuityState(store, { force: true });
+            await saveChatStore(store, label);
+            try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(store.chatKey); } catch (_) {}
+            return { ok: true, id: entry.id, before, after: Boolean(entry.revoked), correction: safeClone(entry) };
         };
         const TRANSIENT_CHAR_FIELD_RE = /^(?:행동|action|activity|doing|현재행동|자세|posture|pose|상황|situation|body|신체|몸|몸상태|체위|요구|부탁|약속|request)$/i;
         const EPHEMERAL_SPEECH_FIELD_RE = /^(?:발화|대사|말|언급|발언|speech|utterance|dialogue|quote|line|remark)$/i;
@@ -14852,7 +15340,7 @@
                 return false;
             };
             const candidates = active.filter(r => !r.muted && (r.favorite || isCutRecord(r) || (!recentIdSet.has(r.id) && !isAlreadyVisibleRecord(r))));
-            const liveTailU = extractLatestRealUserText(null, visMessages);
+            const liveTailU = extractCurrentTurnUserText(null, visMessages);
             // Include the terminal beat of the previous assistant turn in the recall search query
             // so terse user inputs ("마셔.", "계속") still bridge smoothly from the previous turn's state.
             // Keep focusText strictly bound to the user's own input for intent & explicit-recall checks.
@@ -14866,7 +15354,7 @@
                 }
                 return '';
             })();
-            const rawBaseQuery = stripProviderTraces(options?.queryText || liveTailU || active[active.length - 1]?.cleanU || '');
+            const rawBaseQuery = stripProviderTraces(options?.queryText || liveTailU || livePrevA || active[active.length - 1]?.cleanU || '');
             const queryText = (!options?.queryText && livePrevA && !rawBaseQuery.includes(livePrevA.slice(0, 40)))
                 ? [rawBaseQuery, livePrevA].filter(Boolean).join('\n')
                 : rawBaseQuery;
@@ -16048,7 +16536,8 @@
                     dormantCount: 0,
                     missingL0: 0,
                     missingVec: 0,
-                    yumiDiag: null
+                    yumiDiag: null,
+                    bridgeDiag: null
                 };
             }
             const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
@@ -16065,6 +16554,7 @@
             const yumiDiag = CompatibilityLayer.yumi.isEnabled()
                 ? await CompatibilityLayer.yumi.inspectChat(scope.chat).catch(() => null)
                 : null;
+            const bridgeDiag = await CompatibilityLayer.translationBridge.inspectChat(scope.chat, scope.rawScopeId).catch(() => null);
             const records = activeRecs.map((r) => ({
                 id: String(r.id || ''),
                 origin: r.origin || 'live',
@@ -16118,8 +16608,116 @@
                 dormantCount: Number(store.manifest.dormantCount || 0),
                 missingL0,
                 missingVec,
-                yumiDiag
+                yumiDiag,
+                bridgeDiag
             };
+        };
+
+        const resolveMemoryTarget = (store, targetId, isEp = false) => {
+            if (!store || targetId === null || targetId === undefined) return null;
+            const raw = String(targetId).trim();
+            if (!raw) return null;
+            const map = isEp ? store.episodesById : store.recordsById;
+            if (map.has(raw)) return map.get(raw);
+            if (isEp) {
+                const epM = raw.match(/^(?:EP|ep)?\s*(\d+)$/);
+                if (epM) {
+                    const seq = Number(epM[1]);
+                    return getActiveEpisodes(store).find(e => Number(e?.seq || 0) === seq) || null;
+                }
+                return null;
+            }
+            const tM = raw.match(/^(?:T|t)?\s*(\d+)$/);
+            if (tM) {
+                const tidx = Number(tM[1]);
+                return getActiveRecords(store).find(r => Number(r?.turnIdx || 0) === tidx) || null;
+            }
+            return null;
+        };
+
+        const patchRecordPacket = async (chatKey, targetId, patchOrText, options = {}) => {
+            const isEp = Boolean(options?.isEpisode || options?.isEp);
+            const label = String(options?.label || '');
+            const store = await loadChatStore(chatKey);
+            const target = resolveMemoryTarget(store, targetId, isEp);
+            if (!target) throw new Error(isEp ? 'Target episode not found' : 'Target turn record not found');
+            const beforePacket = safeClone(target.packet || emptyPacket('none'));
+            const beforeFlat = formatFlatPacket(beforePacket);
+            const beforeLocked = Boolean(target.locked);
+            let parsed = null;
+            if (typeof patchOrText === 'string') {
+                parsed = parseFlatPacket(patchOrText, { source: 'manual', allowBare: true });
+            } else if (patchOrText && typeof patchOrText === 'object') {
+                if (options?.exactPacket === true && patchOrText.axes) {
+                    parsed = safeClone(patchOrText);
+                } else {
+                    const base = safeClone(beforePacket);
+                    const merged = {
+                        ...base,
+                        s: patchOrText.s !== undefined ? String(patchOrText.s || '').trim() : String(base.s || ''),
+                        loc: patchOrText.loc !== undefined ? String(patchOrText.loc || '').trim() : String(base.loc || ''),
+                        time: patchOrText.time !== undefined ? String(patchOrText.time || '').trim() : String(base.time || ''),
+                        cal: patchOrText.cal !== undefined ? String(patchOrText.cal || '').trim() : String(base.cal || ''),
+                        cast: Array.isArray(patchOrText.cast) ? patchOrText.cast.map(x => String(x || '').trim()).filter(Boolean) : (Array.isArray(base.cast) ? base.cast : []),
+                        resolved: Array.isArray(patchOrText.resolved) ? patchOrText.resolved.map(x => String(x || '').trim()).filter(Boolean) : (Array.isArray(base.resolved) ? base.resolved : []),
+                        axes: {
+                            E: Array.isArray(patchOrText.axes?.E) ? patchOrText.axes.E : (Array.isArray(base.axes?.E) ? base.axes.E : []),
+                            W: Array.isArray(patchOrText.axes?.W) ? patchOrText.axes.W : (Array.isArray(base.axes?.W) ? base.axes.W : []),
+                            N: Array.isArray(patchOrText.axes?.N) ? patchOrText.axes.N : (Array.isArray(base.axes?.N) ? base.axes.N : []),
+                            P: Array.isArray(patchOrText.axes?.P) ? patchOrText.axes.P : (Array.isArray(base.axes?.P) ? base.axes.P : [])
+                        }
+                    };
+                    const flat = formatFlatPacket(merged);
+                    parsed = flat ? parseFlatPacket(flat, { source: String(patchOrText.source || 'manual'), allowBare: true }) : merged;
+                }
+            }
+            if (!parsed || (!options?.allowEmpty && !hasValidPacket(parsed))) throw new Error('Invalid packet format');
+            target.packet = parsed;
+            target.locked = options?.locked !== undefined ? Boolean(options.locked) : true;
+            target.updatedAt = Date.now();
+            if (isEp) {
+                store.episodesDirty = true;
+            } else {
+                if (packetHasHookIdToken(parsed)) {
+                    const orderedActive = getActiveRecords(store);
+                    const idx = orderedActive.findIndex(r => r.id === target.id);
+                    const lc = buildMemoryLifecycle(idx >= 0 ? orderedActive.slice(0, idx) : orderedActive, getActiveEpisodes(store), { pruneStaleHooks: CORE_CONFIG.memory.postPruneStaleHooks !== false });
+                    bindResolvedHookIds(parsed, lc.allOpenHooks || []);
+                }
+                markRecordDirty(store, target.id, false);
+                mClockRefresh(store);
+            }
+            reduceContinuityState(store, { force: true });
+            await saveChatStore(store, label);
+            try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(chatKey); } catch (_) {}
+            return {
+                ok: true,
+                id: target.id,
+                isEpisode: isEp,
+                turnIdx: Number(target.turnIdx || 0),
+                seq: Number(target.seq || 0),
+                before: { packet: beforePacket, flat: beforeFlat, locked: beforeLocked },
+                after: { packet: safeClone(target.packet), flat: formatFlatPacket(target.packet), locked: Boolean(target.locked) }
+            };
+        };
+
+        const setRecordFlagValue = async (chatKey, targetId, flag, value, options = {}) => {
+            if (!['favorite', 'muted', 'locked'].includes(flag)) throw new Error(`Invalid flag: ${flag}`);
+            const isEp = Boolean(options?.isEpisode || options?.isEp);
+            const label = String(options?.label || '');
+            const store = await loadChatStore(chatKey);
+            const target = resolveMemoryTarget(store, targetId, isEp);
+            if (!target) throw new Error('대상 기억을 찾을 수 없습니다.');
+            const before = Boolean(target[flag]);
+            const desired = Boolean(value);
+            if (before !== desired) {
+                await toggleRecordFlag(chatKey, target.id, flag, isEp, label);
+                if (flag === 'muted') {
+                    reduceContinuityState(store, { force: true });
+                    await saveChatStore(store, label);
+                }
+            }
+            return { ok: true, id: target.id, isEpisode: isEp, turnIdx: Number(target.turnIdx || 0), seq: Number(target.seq || 0), flag, before, after: desired };
         };
 
         const toggleRecordFlag = async (chatKey, targetId, flag, isEp = false, label = '') => {
@@ -16205,7 +16803,7 @@
             const prevPacketMode = rec.packetSourceMode || '';
             await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework' });
             if (!hasValidPacket(rec.packet)) throw new Error('AI 연결 설정이 없거나 요약에 실패했습니다.');
-            if (prevPacketMode !== 'yumi' && rec.packetSourceMode === 'yumi') {
+            if ((prevPacketMode !== 'yumi' && rec.packetSourceMode === 'yumi') || (prevPacketMode !== 'bridge' && rec.packetSourceMode === 'bridge')) {
                 invalidateTurnForUpgrade(store, rec.id);
                 try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(chatKey); } catch (_) {}
             }
@@ -17025,7 +17623,7 @@
                         await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework', signal: job.signal });
                         if (hasValidPacket(rec.packet)) {
                             updated += 1;
-                            if (prevPacketMode !== 'yumi' && rec.packetSourceMode === 'yumi') {
+                            if ((prevPacketMode !== 'yumi' && rec.packetSourceMode === 'yumi') || (prevPacketMode !== 'bridge' && rec.packetSourceMode === 'bridge')) {
                                 invalidateTurnForUpgrade(store, rec.id);
                             }
                         }
@@ -17239,6 +17837,7 @@
             detectRefusalResponse,
             parseOocRequest,
             extractLatestRealUserText,
+            extractCurrentTurnUserText,
             trimChatForInFlightReroll,
             extractLiveTurns,
             makeChatKey,
@@ -17285,6 +17884,10 @@
             buildRecallContext,
             getEvidenceBundle,
             saveManualPacket,
+            patchRecordPacket,
+            setRecordFlagValue,
+            resolveMemoryTarget,
+            formatFlatPacket,
             getViewerSnapshot,
             toggleRecordFlag,
             deleteMemoryItem,
@@ -17362,6 +17965,7 @@
             reduceContinuityState,
             projectLiveStateForResponse,
             addStateCorrection,
+            setStateCorrectionRevoked,
             stateSemanticEqual,
             CHAR_FIELD_SYNONYM_BUCKET,
             formatContinuityStateForPrompt,
@@ -17629,9 +18233,7 @@
                     let reanalyzedSource = 0;
                     if (mem.autoSummarize && isLlmReady() && !isJobCancelled()) {
                         const missing = activeLive.filter(r => !LibraDbMemoryEngine.hasValidPacket(r.packet));
-                        const staleYumi = mem.yumiCompatMode === true
-                            ? activeLive.filter(r => LibraDbMemoryEngine.hasValidPacket(r.packet) && !r.locked && r.yumiReanalyzePending === true)
-                            : [];
+                        const staleYumi = activeLive.filter(r => LibraDbMemoryEngine.hasValidPacket(r.packet) && !r.locked && r.yumiReanalyzePending === true && (mem.yumiCompatMode === true || r.sourceMode === 'bridge'));
                         const staleSource = activeLive.filter(r => LibraDbMemoryEngine.hasValidPacket(r.packet) && !r.locked && r.sourceReanalyzePending === true && r.yumiReanalyzePending !== true);
                         let targets = [];
                         if (forceAll) {
@@ -17660,7 +18262,7 @@
                         for (let ti = 0; ti < targets.length; ti += 1) {
                             const { rec, isYumiUpgrade, isSourceEdit } = targets[ti];
                             if (isJobCancelled()) break;
-                            const curLabel = isSourceEdit ? '출처 변경 재분석 중' : isYumiUpgrade ? '유미 원문 재분석 중' : '장기기억 요약 중';
+                            const curLabel = isSourceEdit ? '출처 변경 재분석 중' : isYumiUpgrade ? (rec.sourceMode === 'bridge' ? '번역 브리지 원문 재분석 중' : '유미 원문 재분석 중') : '장기기억 요약 중';
                             const curDetail = `T${Number(rec.turnIdx || 0)} (${ti + 1}/${targets.length})`;
                             const curProgress = ti / Math.max(1, targets.length);
                             workJob.update({
@@ -18050,7 +18652,7 @@
 
     const ExtensionKernel = (() => {
         const VALID_CAPABILITIES = new Set([
-            'memory:read', 'memory:query', 'memory:annotate',
+            'memory:read', 'memory:query', 'memory:annotate', 'memory:write',
             'prompt:archive', 'prompt:live', 'prompt:read',
             'llm:aux', 'embedding',
             'storage:scoped',
@@ -18061,6 +18663,7 @@
             'memory:read': '장기기억 읽기',
             'memory:query': '장기기억 검색',
             'memory:annotate': '턴 태그 기록',
+            'memory:write': '장기기억 수정 · 교정',
             'prompt:archive': '고정 컨텍스트 주입',
             'prompt:live': '실시간 컨텍스트 주입',
             'prompt:read': 'RisuAI 프롬프트 읽기',
@@ -18650,6 +19253,94 @@
                     if (cached !== undefined) return safeClone(cached);
                     const rec = store?.recordsById?.get(String(turnId || ''));
                     return safeClone(rec?.extTags?.[extId] ?? null);
+                },
+                getCorrections: async (options = {}) => {
+                    requireCap('memory:read');
+                    const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+                    return {
+                        scopeId: rawScopeId,
+                        chatKey: store.chatKey,
+                        corrections: safeClone(Array.isArray(store.stateCorrections) ? store.stateCorrections : [])
+                    };
+                },
+                addCorrection: async (correction = {}, options = {}) => {
+                    requireCap('memory:write');
+                    const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+                    const entry = await LibraDbMemoryEngine.addStateCorrection(store, correction, String(options?.label || `ext:${extId}`));
+                    return {
+                        ok: Boolean(entry),
+                        scopeId: rawScopeId,
+                        chatKey: store.chatKey,
+                        correction: safeClone(entry),
+                        continuityState: LibraDbMemoryEngine.projectLiveStateForResponse(store, { scopeId: rawScopeId })
+                    };
+                },
+                revokeCorrection: async (correctionId, options = {}) => {
+                    requireCap('memory:write');
+                    const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+                    const revoked = options?.revoked !== undefined ? Boolean(options.revoked) : true;
+                    const res = await LibraDbMemoryEngine.setStateCorrectionRevoked(store, correctionId, revoked, String(options?.label || `ext:${extId}`));
+                    if (!res) return { ok: false, reason: 'not_found', scopeId: rawScopeId };
+                    return {
+                        ...res,
+                        scopeId: rawScopeId,
+                        chatKey: store.chatKey,
+                        continuityState: LibraDbMemoryEngine.projectLiveStateForResponse(store, { scopeId: rawScopeId })
+                    };
+                },
+                patchPacket: async (targetId, patchOrText, options = {}) => {
+                    requireCap('memory:write');
+                    const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+                    const res = await LibraDbMemoryEngine.patchRecordPacket(store.chatKey, targetId, patchOrText, {
+                        ...options,
+                        label: String(options?.label || `ext:${extId}`)
+                    });
+                    return { ...res, scopeId: rawScopeId, chatKey: store.chatKey };
+                },
+                setRecordFlag: async (targetId, flag, value, options = {}) => {
+                    requireCap('memory:write');
+                    const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+                    const res = await LibraDbMemoryEngine.setRecordFlagValue(store.chatKey, targetId, flag, value, {
+                        ...options,
+                        label: String(options?.label || `ext:${extId}`)
+                    });
+                    return { ...res, scopeId: rawScopeId, chatKey: store.chatKey };
+                },
+                deleteRecord: async (targetId, options = {}) => {
+                    requireCap('memory:write');
+                    const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+                    const isEp = Boolean(options?.isEpisode || options?.isEp);
+                    const target = LibraDbMemoryEngine.resolveMemoryTarget(store, targetId, isEp);
+                    if (!target) return { ok: false, reason: 'not_found', scopeId: rawScopeId };
+                    const before = safeClone(target);
+                    const res = await LibraDbMemoryEngine.deleteMemoryItem(store.chatKey, target.id, isEp, String(options?.label || `ext:${extId}`));
+                    return { ...res, scopeId: rawScopeId, chatKey: store.chatKey, before };
+                },
+                reanalyzeTurn: async (targetId, options = {}) => {
+                    requireCap('memory:write');
+                    const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+                    const target = LibraDbMemoryEngine.resolveMemoryTarget(store, targetId, false);
+                    if (!target) return { ok: false, reason: 'not_found', scopeId: rawScopeId };
+                    const out = await LibraDbMemoryEngine.reanalyzeSingleTurn(store.chatKey, target.id, CORE_CONFIG.memory, String(options?.label || `ext:${extId}`));
+                    return { ok: true, scopeId: rawScopeId, chatKey: store.chatKey, id: target.id, turnIdx: Number(target.turnIdx || 0), packet: safeClone(out?.packet || target.packet || null) };
+                },
+                resummarizeEpisode: async (episodeId, options = {}) => {
+                    requireCap('memory:write');
+                    const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
+                    const target = LibraDbMemoryEngine.resolveMemoryTarget(store, episodeId, true);
+                    if (!target) return { ok: false, reason: 'not_found', scopeId: rawScopeId };
+                    const out = await LibraDbMemoryEngine.resummarizeSingleEpisode(store.chatKey, target.id, CORE_CONFIG.memory, String(options?.label || `ext:${extId}`));
+                    return { ok: true, scopeId: rawScopeId, chatKey: store.chatKey, id: target.id, seq: Number(target.seq || 0), packet: safeClone(out?.packet || target.packet || null) };
+                },
+                lockContinuityField: async (name, field, on = true, options = {}) => {
+                    requireCap('memory:write');
+                    const out = await LibraDbMemoryEngine.trust.lockField(options, name, field, on !== false);
+                    if (!out) return { ok: false, reason: 'not_found' };
+                    return { ok: true, name: String(name || ''), field: String(field || ''), locked: Boolean(out.locked) };
+                },
+                syncNow: async (options = {}) => {
+                    requireCap('memory:write');
+                    return MemorySync.run({ ...options, reason: String(options?.reason || `ext:${extId}`) });
                 }
             };
             const llm = {
@@ -18736,7 +19427,7 @@
                 }
             };
             const ipc = {
-                post: async (targetId, channel, payload) => {
+                post: async (targetId, channel, payload, options = {}) => {
                     requireCap('ipc:send');
                     const tid = String(targetId || '').trim();
                     if (!(manifest.allowedIpc.includes('*') || manifest.allowedIpc.includes(tid))) {
@@ -18749,8 +19440,9 @@
                         throw new LIBRAError(`IPC denied by target allowlist (${extId} -> ${tid})`, 'IPC_DENIED');
                     }
                     const ch = String(channel || '').trim();
+                    const timeoutMs = Math.max(1000, Math.min(120000, Number(options?.timeoutMs) || 30000));
                     if (target.transport === 'link') {
-                        const res = await LinkBridge.request(target.pluginName, 'ipc.deliver', [{ from: extId, channel: ch, payload: toTransferable(payload) }], 5000);
+                        const res = await LinkBridge.request(target.pluginName, 'ipc.deliver', [{ from: extId, channel: ch, payload: toTransferable(payload) }], timeoutMs);
                         return { ok: true, delivered: Number(res?.delivered || 0), results: res?.results || [] };
                     }
                     const handlers = ipcListenersByExt.get(tid)?.get(ch) || [];
@@ -19109,6 +19801,16 @@
             'memory.search': (sdk, a) => sdk.memory.search(a[0] || {}),
             'memory.setTurnTag': (sdk, a) => sdk.memory.setTurnTag(a[0], a[1], a[2] || {}),
             'memory.getTurnTags': (sdk, a) => sdk.memory.getTurnTags(a[0], a[1] || {}),
+            'memory.getCorrections': (sdk, a) => sdk.memory.getCorrections(a[0] || {}),
+            'memory.addCorrection': (sdk, a) => sdk.memory.addCorrection(a[0] || {}, a[1] || {}),
+            'memory.revokeCorrection': (sdk, a) => sdk.memory.revokeCorrection(a[0], a[1] || {}),
+            'memory.patchPacket': (sdk, a) => sdk.memory.patchPacket(a[0], a[1], a[2] || {}),
+            'memory.setRecordFlag': (sdk, a) => sdk.memory.setRecordFlag(a[0], a[1], a[2], a[3] || {}),
+            'memory.deleteRecord': (sdk, a) => sdk.memory.deleteRecord(a[0], a[1] || {}),
+            'memory.reanalyzeTurn': (sdk, a) => sdk.memory.reanalyzeTurn(a[0], a[1] || {}),
+            'memory.resummarizeEpisode': (sdk, a) => sdk.memory.resummarizeEpisode(a[0], a[1] || {}),
+            'memory.lockContinuityField': (sdk, a) => sdk.memory.lockContinuityField(a[0], a[1], a[2], a[3] || {}),
+            'memory.syncNow': (sdk, a) => sdk.memory.syncNow(a[0] || {}),
             'llm.call': (sdk, a) => sdk.llm.call(a[0], a[1], a[2] || {}),
             'llm.getStatus': (sdk) => sdk.llm.getStatus(),
             'embedding.embed': (sdk, a) => sdk.embedding.embed(a[0]),
@@ -19116,7 +19818,7 @@
             'embedding.getStatus': (sdk) => sdk.embedding.getStatus(),
             'settings.getAll': (sdk) => sdk.settings.getAll(),
             'settings.setMany': (sdk, a) => sdk.settings.setMany(a[0] || {}),
-            'ipc.post': (sdk, a) => sdk.ipc.post(a[0], a[1], a[2]),
+            'ipc.post': (sdk, a) => sdk.ipc.post(a[0], a[1], a[2], a[3] || {}),
             'ui.openHub': (sdk, a) => sdk.ui.openHub(a[0] || ''),
             'dock.register': (sdk, a) => { sdk.ui.registerDockButton(a[0] || {}); return { ok: true }; },
             'dock.update': (sdk, a) => ({ ok: sdk.ui.updateDockButton(a[0], a[1] || {}) }),
@@ -20604,6 +21306,22 @@
             };
         };
 
+        const deliverSystemIpc = async (targetId, channel, payload, timeoutMs = 30000) => {
+            const tid = String(targetId || '').trim();
+            const target = records.get(tid);
+            if (!target || !isEnabled(tid)) return { ok: false, reason: 'target_not_loaded' };
+            const ch = String(channel || '').trim();
+            const ms = Math.max(1000, Math.min(120000, Number(timeoutMs) || 30000));
+            if (target.transport === 'link') {
+                const res = await LinkBridge.request(target.pluginName, 'ipc.deliver', [{ from: 'core.compat', channel: ch, payload: toTransferable(payload) }], ms);
+                return { ok: true, delivered: Number(res?.delivered || 0), results: res?.results || [] };
+            }
+            const handlers = ipcListenersByExt.get(tid)?.get(ch) || [];
+            const results = [];
+            for (const h of handlers) results.push(await h({ from: 'core.compat', channel: ch, payload: safeClone(payload) }));
+            return { ok: true, delivered: handlers.length, results };
+        };
+
         return Object.freeze({
             apiVersion: '3.0',
             CAPABILITY_LABELS,
@@ -20612,6 +21330,7 @@
             unregister,
             bootPending,
             handleLinkCall,
+            deliverSystemIpc,
             markDisconnected,
             findByPluginName,
             listLinkedPlugins,
@@ -20853,38 +21572,38 @@
     // ══════════════════════════════════════════════════════════════
     const BUILTIN_REGISTRY = Object.freeze({
         schema: 1,
-        updatedAt: '2026-12-17',
+        updatedAt: '2026-12-23',
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.13.0', requiresCore: '4.0.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.18.1', requiresCore: '4.0.0',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '2.7.0', requiresCore: '4.0.0',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '3.0.1', requiresCore: '4.0.0',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', tier: 'core', recommended: true,
-                description: '서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.',
-                capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
+                description: '서사 원장·스토리 작가·감독·자율 연재 계층. 방향성·가드레일(미지정 시 AI 자율 설계)과 단기·중기·장기 서사 로드맵으로 빈 입력만 반복해도 이야기를 스스로 이끌어 갑니다.',
+                capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.7.0', requiresCore: '4.0.0',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.8.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
-                capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
+                capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'embedding', 'storage:scoped', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.3.2', requiresCore: '4.0.0',
+                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.4.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_theme_studio.js', icon: '🎨', category: 'ui', status: 'stable', recommended: false,
-                description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 3단계 스텔스(흐림/감춤+<style> 감시), 두 쪽 보기 뷰어, LIBRA 대시보드 위젯을 제공합니다.',
+                description: 'RisuStand 기반 테마·가독성·스텔스·스크롤 보호 스튜디오. 10종 프리셋, 한국어 가독성 조판·대사 튜닝, 새로고침 스크롤 튐 방지/하단 자동 추적, 3단계 스텔스, 두 쪽 보기 뷰어, 빠른 이동 버튼을 제공합니다.',
                 capabilities: ['ui:slot']
             },
             {
-                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'OOC & @기억 도우미', version: '1.4.0', requiresCore: '4.0.0',
-                path: 'extensions/libra_ooc_assistant.js', icon: '💬', category: 'utility', status: 'stable', recommended: false,
-                description: '본 채팅에 남기지 않고 OOC로 묻고 답합니다. @기억으로 장기기억을 찾아보고, 체크한 OOC 대화와 OOC 고정 지침을 다음 응답부터 AI에게 함께 보냅니다.',
-                capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot']
+                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'Overseer (오버시어)', version: '2.2.2', requiresCore: '4.0.0',
+                path: 'extensions/libra_ooc_assistant.js', icon: '👁️', category: 'utility', status: 'stable', recommended: false,
+                description: '오토 오버시어로 LLM 호출 없이 봇 설정·실제 대화·LIBRA 4대 기록(기억·엔티티·세계·작가)의 일관성을 실시간 교차 감사·유지하고 대시보드에서 감사 리포트를 내보내며, 필요할 때 OOC 대화형 에이전트와 가상 워크스페이스·되돌리기(Undo)로 RisuAI 컴퓨팅과 세션 전반을 보조합니다.',
+                capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'memory:write', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
                 id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.5.0', requiresCore: '4.0.0',
@@ -20927,6 +21646,12 @@
                 path: 'extensions/libra_hand_summary.js', icon: '📝', category: 'utility', status: 'stable', recommended: false,
                 description: '고른 턴 구간을 내 프롬프트대로 AI가 평서문 기억으로 쓰게 하고, 결과를 확인·수정한 뒤 채팅 로어북에 항상 활성으로 넣습니다. 턴 범위를 바꿔 기억을 다시 쓸 수도 있습니다.',
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.translation.bridge', pluginName: 'libra_translation_bridge', name: 'Translation Bridge', version: '1.2.2', requiresCore: '4.0.0',
+                path: 'extensions/libra_translation_bridge.js', icon: '🌐', category: 'utility', status: 'stable', recommended: false,
+                description: '주석 마커 오염과 scriptstate 비대화 없는 차세대 양방향 번역 브리지. LIBRA 본체 원문 직결·기억/Entity/World 용어집 및 인물 말투 잠금·원문/번역/병기 전환·선택 재번역·기존 유미 원문 인계를 제공합니다.',
+                capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             }
         ]
     });
@@ -22141,9 +22866,12 @@
             ran: true
         };
     };
+    const isMaruCacheLinked = () => {
+        try { return Boolean(MaruProviderBridge?.getState?.().linked); } catch (_) { return false; }
+    };
     const applyDepthFloat = (messages = [], opts = {}) => {
         const mem = CORE_CONFIG?.memory || {};
-        if (mem.floatDepthInjections === false) return { messages, floated: [], hoisted: [] };
+        if (mem.floatDepthInjections !== true || isMaruCacheLinked()) return { messages, floated: [], hoisted: [] };
         const scopeKey = resolveDepthScopeKey(opts);
         const res = floatMidHistoryControlMessages(messages, {
             placement: mem.depthInjectionPlacement === 'tail' ? 'tail' : 'prefix',
@@ -23130,9 +23858,9 @@
         let prefixSys = prefixAll.filter(m => !depthHoistedMsgs.has(m));
         const prefixDepthHoisted = prefixAll.filter(m => depthHoistedMsgs.has(m));
         const preKeywordDynamicBlocks = [];
-        const guardEnabled = opts.prefixCacheGuard !== undefined
-            ? opts.prefixCacheGuard !== false
-            : (CORE_CONFIG?.memory?.prefixCacheGuard !== false);
+        const guardEnabled = !isMaruCacheLinked() && (opts.prefixCacheGuard !== undefined
+            ? opts.prefixCacheGuard === true
+            : (CORE_CONFIG?.memory?.prefixCacheGuard === true));
 
         if (guardEnabled) {
             const cleanedPrefixSys = [];
@@ -24559,7 +25287,8 @@
                 return rebuildRequestPayload(container, next);
             }
 
-            const sanitizedReq = LibraDbMemoryEngine.sanitizeOutgoingMessages(safeMessages, {
+            const bridgePrep = await CompatibilityLayer.prepareOutgoingMessages(safeMessages, scope);
+            const sanitizedReq = LibraDbMemoryEngine.sanitizeOutgoingMessages(bridgePrep.messages, {
                 stripArtifacts: CORE_CONFIG.memory.cleanContextPackets !== false,
                 stripLegacyHayaku: CORE_CONFIG.memory.cleanLegacyHayakuPackets === true
             });
@@ -24568,9 +25297,10 @@
             let store = null;
             let recall = null;
             let cutInfo = null;
+            let effectiveChat = scope.chat;
             if (CORE_CONFIG.memory.enabled) {
                 const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
-                const effectiveChat = LibraDbMemoryEngine.trimChatForInFlightReroll(scope.chat, reqCleanMessages);
+                effectiveChat = LibraDbMemoryEngine.trimChatForInFlightReroll(scope.chat, reqCleanMessages);
                 store = await LibraDbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
                 const effectiveLeaveSourceRules = CompatibilityLayer.leaveWm.resolveSourceRules(leaveCompat.active);
                 const syncRes = await LibraDbMemoryEngine.syncLiveChat(store, effectiveChat, scope.label, {
@@ -24588,7 +25318,7 @@
                 ));
                 cutInfo = await LibraDbMemoryEngine.evaluateContextCut(store, effectiveChat, reqCleanMessages, CORE_CONFIG.memory, { readOnly: false });
                 const visForQuery = cutInfo?.omittedCount > 0 ? LibraDbMemoryEngine.filterCutMessages(reqCleanMessages, cutInfo) : reqCleanMessages;
-                const rawUserText = LibraDbMemoryEngine.extractLatestRealUserText(effectiveChat, visForQuery);
+                const rawUserText = LibraDbMemoryEngine.extractCurrentTurnUserText(effectiveChat, visForQuery);
                 const userText = await CompatibilityLayer.resolveTextForContext(effectiveChat, rawUserText);
                 recall = await LibraDbMemoryEngine.buildRecallContext(store, reqCleanMessages, {
                     cfg: CORE_CONFIG,
@@ -24628,15 +25358,17 @@
                 }
                 return '';
             })();
+            const currentTurnUserText = String(await CompatibilityLayer.resolveTextForContext(
+                scope.chat,
+                LibraDbMemoryEngine.extractCurrentTurnUserText(CORE_CONFIG.memory.enabled ? effectiveChat : scope.chat, outgoingBase) || ''
+            )).slice(0, 6000);
             const turnContext = {
                 type: String(type || ''),
                 scopeId: scope.rawScopeId,
                 chatId: scope.chat?.id || '',
                 scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '', personaGender: scope.personaGender || '' },
-                userText: String(await CompatibilityLayer.resolveTextForContext(
-                    scope.chat,
-                    LibraDbMemoryEngine.extractLatestRealUserText(CORE_CONFIG.memory.enabled ? scope.chat : null, outgoingBase) || ''
-                )).slice(0, 6000),
+                userText: currentTurnUserText,
+                isEmptyInput: !currentTurnUserText.trim(),
                 prevUserText,
                 recentAssistantTexts,
                 turn: Math.max(MemoryEngine.getCurrentTurn(), Number(recall?.stats?.latestTurn || 0)),
@@ -24823,7 +25555,8 @@
                 extra: { leaveCompat }
             });
             try { setActiveLorebookSnippets(await collectDepthMatchLorebooks(scope), { charName: scope?.char?.name || '', userName: scope?.personaName || turnContext?.scope?.personaName || '' }); } catch (_) { setActiveLorebookSnippets([]); }
-            if (CORE_CONFIG.memory.prefixCacheGuard !== false) {
+            const maruLinkedForCache = Boolean(MaruProviderBridge?.getState?.().linked);
+            if (CORE_CONFIG.memory.prefixCacheGuard === true && !maruLinkedForCache) {
                 await Promise.all([
                     ensurePrefixFreezeLoaded().catch(() => undefined),
                     ensureTurnAnchorLedgerLoaded().catch(() => undefined)
@@ -24836,11 +25569,19 @@
                     .filter(Boolean)
             );
             const chatTextToIdMap = new Map();
+            const bridgeLedgerForGuard = await CompatibilityLayer.translationBridge.readLedger(scope?.chat, scope?.rawScopeId).catch(() => null);
             for (const m of rawChatMsgs) {
                 const cid = String(m?.chatId || '').trim();
                 if (!cid) continue;
                 const norm = normDepthText(Utils.getMessageText(m));
                 if (norm && !chatTextToIdMap.has(norm)) chatTextToIdMap.set(norm, cid);
+                if (bridgeLedgerForGuard) {
+                    const br = CompatibilityLayer.translationBridge.resolveMessage(m, bridgeLedgerForGuard);
+                    if (br.bridgeResolved && br.text) {
+                        const normModel = normDepthText(br.text);
+                        if (normModel && !chatTextToIdMap.has(normModel)) chatTextToIdMap.set(normModel, cid);
+                    }
+                }
             }
             const depthLogText = () => {
                 const st = PromptCacheGuard.getStats();
@@ -24863,7 +25604,7 @@
             const hypaFallbackStrip = hypaLinkerStripOn
                 ? stripRisuHypaV3Fallback(outgoingBase)
                 : { messages: outgoingBase, strippedCount: 0 };
-            const reviveRes = (CORE_CONFIG.memory.prefixCacheGuard !== false && rawChatMsgs.length >= 2)
+            const reviveRes = (CORE_CONFIG.memory.prefixCacheGuard === true && !maruLinkedForCache && rawChatMsgs.length >= 2)
                 ? PromptCacheGuard.applyMessageReviveGuard(hypaFallbackStrip.messages, rawChatMsgs, {
                     scopeKey: scope.chatKey,
                     ttlMs: ttlMsGuard,
@@ -24896,8 +25637,8 @@
                 FetchLogUsage.enqueue(mainEntry0, sys0, usr0, Date.now(), (parsed, model) => MainCacheDiagnostics.patchUsage(mainEntry0, parsed, { model, usageSource: 'fetchlog' }), { waitForCompletion: true });
                 const guardChanged = st.preKeywordLoreCount > 0 || st.turnAnchorPromotedCount > 0 || st.turnAnchorReplayedCount > 0 || st.turnAnchorDedupedCount > 0 || st.prefixFreezeStatus === 'frozen_with_delta' || st.prefixFreezeStatus === 'frozen_whitespace' || reviveRes.revivedCount > 0;
                 const movedN = st.floatedDepthCount + st.hoistedDepthCount + st.preKeywordLoreCount;
-                if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0 || hypaFallbackStrip.strippedCount > 0 || movedN > 0 || guardChanged) {
-                    ActivityLog.push('inject', `컨텍스트 정리${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${sanitizedReq?.strippedCount ? ` · 표식 ${sanitizedReq.strippedCount}건 제거` : ''}${hypaStripLog}${reviveLog}${depthLogText()}`);
+                if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0 || hypaFallbackStrip.strippedCount > 0 || movedN > 0 || guardChanged || bridgePrep.changedCount > 0) {
+                    ActivityLog.push('inject', `컨텍스트 정리${bridgePrep.changedCount ? ` · 브리지 원문 ${bridgePrep.changedCount}건` : ''}${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${sanitizedReq?.strippedCount ? ` · 표식 ${sanitizedReq.strippedCount}건 제거` : ''}${hypaStripLog}${reviveLog}${depthLogText()}`);
                     return rebuildRequestPayload(container, guarded);
                 }
                 return messages;
@@ -26155,18 +26896,22 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const tags = [
                 r.locked ? pill('잠금', 'ok') : '',
                 r.muted ? (r.mutedBy === 'refusal' ? pill('검열 제외', 'warn') : pill('제외됨')) : '',
-                (CORE_CONFIG.memory.yumiCompatMode === true && !r.muted)
-                    ? (r.yumiReanalyzePending ? pill('원문 재분석 대기', 'warn') : (r.sourceMode === 'yumi' ? pill('유미 원문', 'ok') : ''))
-                    : '',
+                !r.muted && r.sourceMode === 'bridge'
+                    ? (r.yumiReanalyzePending ? pill('원문 재분석 대기', 'warn') : pill('브리지 원문', 'ok'))
+                    : ((CORE_CONFIG.memory.yumiCompatMode === true && !r.muted)
+                        ? (r.yumiReanalyzePending ? pill('원문 재분석 대기', 'warn') : (r.sourceMode === 'yumi' ? pill('유미 원문', 'ok') : ''))
+                        : ''),
                 !r.muted && r.sourceReanalyzePending ? pill('출처 변경 재분석 대기', 'warn') : '',
                 !r.muted && r.usage && Number(r.usage.usedCount || 0) > 0 ? pill(`회상 ${Number(r.usage.usedCount)}`, 'blue') : '',
                 !r.muted && sc?.selected ? pill(`주입 ${Number(sc.score || 0).toFixed(2)}`, 'ok') : '',
                 !r.muted && r.hasVector ? pill('벡터', 'blue') : '',
                 !r.muted && pkt.source === 'none' ? pill('미기억', 'warn') : (!r.muted && pkt.partial ? pill('일부만', 'warn') : '')
             ].filter(Boolean).join('');
-            const rawSourceTag = r.sourceMode === 'yumi'
-                ? ' · 유미 원문'
-                : (CORE_CONFIG.memory.yumiCompatMode === true ? ' · 번역문 폴백' : '');
+            const rawSourceTag = r.sourceMode === 'bridge'
+                ? ' · 번역 브리지 원문'
+                : (r.sourceMode === 'yumi'
+                    ? ' · 유미 원문'
+                    : (CORE_CONFIG.memory.yumiCompatMode === true ? ' · 번역문 폴백' : ''));
             const body = open ? (editing
                 ? renderPacketEditor(r.id, false)
                 : `${r.muted && r.mutedBy === 'refusal' ? `<div class="lb-sub" style="margin-bottom:8px">검열 문구 감지 (${escapeHtml(r.refusalMatch || '기본 패턴')}) · 리롤·수정하거나 ‘다시 기억하기’ / ‘다시 분석’을 누르면 해제됩니다.</div>` : ''}${renderAxisGrid([['시각', t], ['장소', pkt.loc], ['등장', (pkt.cast || []).join(', ')], ['해결됨', (pkt.resolved || []).join(', ')]], pkt)}
@@ -26528,6 +27273,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 <div class="lb-sec">
                     <div><h2>호환성</h2><p>외부 번역기·프리셋과 함께 쓸 때 원문 분석 및 호환 모드를 제어합니다</p></div>
                     <div class="lb-actions">
+                        ${CompatibilityLayer.translationBridge.isConnected() ? pill('🌐 번역 브리지 직결', 'ok') : ''}
                         ${CORE_CONFIG.memory.yumiCompatMode === true ? pill('유미 원문 모드', 'ok') : ''}
                         ${Number(state.memStatus?.yumiReanalyzePending || 0) > 0 ? pill(`원문 재분석 대기 ${Number(state.memStatus.yumiReanalyzePending)}턴`, 'warn') : ''}
                         ${Number(state.memStatus?.sourceReanalyzePending || 0) > 0 ? pill(`출처 변경 재분석 대기 ${Number(state.memStatus.sourceReanalyzePending)}턴`, 'warn') : ''}
@@ -26555,6 +27301,17 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                                 return `<div class="lb-result bad">유미 마커는 감지됐으나 scriptstate 원문을 찾지 못했습니다 (scriptstate ${Number(yd.scriptstateKeys)}건 · 번역문 폴백 상태)</div>`;
                             }
                             return '<div class="lb-sub" style="margin-top:8px">현재 채팅에서 유미 번역기 마커가 아직 감지되지 않았습니다.</div>';
+                        })()}
+                        ${(() => {
+                            const bd = state.viewer?.bridgeDiag || null;
+                            if (!bd) return '';
+                            if (bd.resolvedMessages > 0) {
+                                return `<div class="lb-result ok" style="margin-top:8px">🌐 Translation Bridge 원문 직결 활성 · 현재 채팅 ${Number(bd.resolvedMessages)}개 메시지 원문 연결됨 (원장 ${Number(bd.ledgerEntries)}건${bd.editedMessages > 0 ? ` · 수동 편집 ${Number(bd.editedMessages)}건` : ''})</div>`;
+                            }
+                            if (bd.connected) {
+                                return '<div class="lb-sub" style="margin-top:8px">🌐 Translation Bridge가 연결되어 있습니다. 번역된 턴은 주석 마커 없이 원문이 직결됩니다.</div>';
+                            }
+                            return '';
                         })()}
                     </div>
                     <div class="lb-card lb-form">
@@ -28476,7 +29233,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         const CARD_ICON_STYLE = 'font-size:16px;line-height:1;flex:none;';
         const CARD_TITLE_STYLE = 'font-weight:700;font-size:12.5px;white-space:nowrap;flex:none;';
         const CARD_STATUS_STYLE = 'flex:1;min-width:0;text-align:right;font-size:11.5px;color:#e8d9bd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-        const CARD_DETAIL_STYLE = 'font-size:11.5px;color:#bfae8e;line-height:1.45;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:keep-all;';
+        const CARD_DETAIL_STYLE = 'font-size:11.5px;color:#bfae8e;line-height:1.45;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;word-break:keep-all;';
         const CARD_TRACK_STYLE = 'height:4px;border-radius:999px;background:rgba(255,255,255,.09);overflow:hidden;';
         const CARD_CTRLS_STYLE = 'display:flex;flex-wrap:wrap;gap:5px;';
         const QUICK_GRID_STYLE = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;';
@@ -28774,9 +29531,43 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             return chosen.slice(0, limit);
         };
 
+        let lastDownload = null;
+        const triggerDockDownload = (dl) => {
+            if (!dl || typeof dl !== 'object') return false;
+            const fileName = String(dl.fileName || 'libra-audit-report.md').trim() || 'libra-audit-report.md';
+            const content = typeof dl.content === 'string' ? dl.content : JSON.stringify(dl.content ?? '', null, 2);
+            const mimeType = String(dl.mimeType || 'text/markdown;charset=utf-8');
+            lastDownload = { at: Date.now(), fileName, mimeType, size: content.length, content, downloaded: false };
+            try {
+                const d = pluginDoc();
+                const BlobCtor = d?.defaultView?.Blob || (typeof Blob !== 'undefined' ? Blob : null);
+                const URL_ = d?.defaultView?.URL || (typeof URL !== 'undefined' ? URL : null);
+                if (d?.createElement && d?.body?.appendChild && BlobCtor && URL_?.createObjectURL) {
+                    const blob = new BlobCtor([content], { type: mimeType });
+                    const href = URL_.createObjectURL(blob);
+                    const a = d.createElement('a');
+                    a.href = href;
+                    a.download = fileName;
+                    d.body.appendChild(a);
+                    a.click?.();
+                    a.remove?.();
+                    setTimeout(() => { try { URL_.revokeObjectURL?.(href); } catch (_) {} }, 4000);
+                    lastDownload.downloaded = true;
+                    return true;
+                }
+            } catch (_) {}
+            try {
+                const nav = pluginDoc()?.defaultView?.navigator || (typeof navigator !== 'undefined' ? navigator : null);
+                if (nav?.clipboard?.writeText) void nav.clipboard.writeText(content).catch(() => {});
+            } catch (_) {}
+            return false;
+        };
+
         const runDockItem = async (extId, buttonId) => {
             try {
                 const res = await ExtensionKernel.invokeDockButton(extId, buttonId, {});
+                if (res && res.download) triggerDockDownload(res.download);
+                if (res && res.toast) ActivityLog.complete(String(res.toast));
                 if (res && (res.openApp || res.closeMenu) && menuOpen) await closeMenu();
                 if (res && res.openApp) await ExtensionKernel.openUiApp(res.openApp, {});
                 return res;
@@ -28789,6 +29580,8 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
         const runWidgetControl = async (extId, widgetId, controlId) => {
             try {
                 const res = await ExtensionKernel.invokeDockWidget(extId, widgetId, controlId, {});
+                if (res && res.download) triggerDockDownload(res.download);
+                if (res && res.toast) ActivityLog.complete(String(res.toast));
                 if (res && (res.openApp || res.closeMenu) && menuOpen) await closeMenu();
                 if (res && res.openApp) await ExtensionKernel.openUiApp(res.openApp, {});
                 return res;
@@ -28876,7 +29669,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 live,
                 busy,
                 work,
-                buttons: prefs.minimized ? [] : resolveBarActions(orient === 'h' ? 4 : 5),
+                buttons: prefs.minimized ? [] : resolveBarActions(orient === 'h' ? 6 : 6),
                 allButtons: ExtensionKernel.listDockButtons()
             };
         };
@@ -30080,6 +30873,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             unsubWork = null;
             unsubActivity = null;
             lastWorkErr = false;
+            lastDownload = null;
             closeLaunchpad({ keepContainer: true });
             try { pluginDoc()?.getElementById?.(LAUNCHPAD_STYLE_ID)?.remove?.(); } catch (_) {}
             await removeHostStyleAndBar();
@@ -30104,6 +30898,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             invokeWidget: runWidgetControl,
             listButtons: () => ExtensionKernel.listDockButtons(),
             listWidgets: () => ExtensionKernel.listDockWidgets(),
+            getLastDownload: () => (lastDownload ? { ...lastDownload } : null),
             getWorkStatus: () => buildModel().work,
             getState: () => ({
                 enabled: prefs.enabled,

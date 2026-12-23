@@ -2,7 +2,7 @@
 //@display-name LIBRA World Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.7.1
+//@version 2.8.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_world_core.js
 //@allowed-ipc libra_world_manager
 
@@ -49,7 +49,9 @@
           LLM_TIMEOUT_MIN_MS: 30000,
           LLM_TIMEOUT_MAX_MS: 180000,
           MEMORY_READ_TIMEOUT_MS: 15000,
+          MEMORY_WRITE_TIMEOUT_MS: 60000,
           MEMORY_SEARCH_TIMEOUT_MS: 20000,
+          IPC_POST_TIMEOUT_MS: 35000,
           EMBED_TIMEOUT_MS: 60000,
           EMBED_MANY_TIMEOUT_MS: 120000,
           DOCK_REQUEST_TIMEOUT_MS: 4000,
@@ -1538,7 +1540,17 @@
                   getEpisodes: (o = {}) => request('memory.getEpisodes', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
                   search: (o = {}) => request('memory.search', [o], SDK_CONFIG.MEMORY_SEARCH_TIMEOUT_MS),
                   setTurnTag: (turnId, data, o = {}) => request('memory.setTurnTag', [turnId, data, o]),
-                  getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o])
+                  getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o]),
+                  getCorrections: (o = {}) => request('memory.getCorrections', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
+                  addCorrection: (correction, o = {}) => request('memory.addCorrection', [correction, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  revokeCorrection: (correctionId, o = {}) => request('memory.revokeCorrection', [correctionId, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  patchPacket: (targetId, patchOrText, o = {}) => request('memory.patchPacket', [targetId, patchOrText, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  setRecordFlag: (targetId, flag, value, o = {}) => request('memory.setRecordFlag', [targetId, flag, value, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  deleteRecord: (targetId, o = {}) => request('memory.deleteRecord', [targetId, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  reanalyzeTurn: (targetId, o = {}) => request('memory.reanalyzeTurn', [targetId, o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS),
+                  resummarizeEpisode: (episodeId, o = {}) => request('memory.resummarizeEpisode', [episodeId, o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS),
+                  lockContinuityField: (name, field, on = true, o = {}) => request('memory.lockContinuityField', [name, field, on, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  syncNow: (o = {}) => request('memory.syncNow', [o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS)
               }),
               llm: Object.freeze({
                   call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(SDK_CONFIG.LLM_TIMEOUT_MIN_MS, Number(o?.timeoutMs || 0) + 5000, SDK_CONFIG.LLM_TIMEOUT_MAX_MS))),
@@ -1554,7 +1566,7 @@
               }),
               storage: storageApi,
               ipc: Object.freeze({
-                  post: (targetId, channel, payload) => request('ipc.post', [targetId, channel, toTransferable(payload)]),
+                  post: (targetId, channel, payload, o = {}) => request('ipc.post', [targetId, channel, toTransferable(payload), toTransferable(o)], Math.max(SDK_CONFIG.IPC_POST_TIMEOUT_MS, Math.min(130000, (Number(o?.timeoutMs) || 0) + 5000))),
                   on: (channel, handler) => {
                       if (typeof handler !== 'function') return () => {};
                       const ch = String(channel || '');
@@ -1888,54 +1900,63 @@
   // </libra-link-sdk>
 
   /**
-   * LIBRA World Core (LibraLink extension plugin)
+   * LIBRA World Core (LibraLink extension plugin) — v2.8.0
    *
-   * Port of the v3 "Libra World core" (World Core X) sub-plugin onto LIBRA World Manager v4.
-   * v3 read HierarchicalWorldManager / WorldStateTracker out of the old core runtime, owned
-   * the DyList background-character panel and kept its own analysis provider keys. Those
-   * layers are gone in v4, so this extension rebuilds the world continuity layer on the
-   * LibraLink SDK:
-   *
-   *   1) Region map        scene locations from LOC, visit counts, per-region conditions.
-   *   2) World rules       W-axis facts split into structural rules (laws, limits, systems)
-   *                        and environment conditions (weather, visibility, access).
-   *   3) Factions          organisation names detected by institutional suffixes.
-   *   4) Pressure clocks   P-axis hooks with deadline language, closed by RESOLVED keys.
-   *   5) Timeline          in-story time marks from TIME / computed story clock.
-   *   6) Genre weights     decayed keyword scores over summaries and world facts.
-   *   7) AI codex          optional pass through the core's AI connection (sdk.llm, llm:aux):
-   *                        laws, institutions, faction goals, forecast and warnings.
-   *
-   * Prompt routing: the stable codex (rules, factions, regions, genre) goes to the archive
-   * tier, current world pressure (conditions, clocks, forecast) to the live tier.
-   * All settings live in this manifest. State is per chat (sdk.storage, auto-cloned on copy).
+   * Port & enhancement of the v3 "Libra World core" (World Core X) onto LIBRA World Manager v4:
+   *   1) Region map & spatial graph  scene locations from LOC, visit counts, per-region conditions,
+   *                                  and bidirectional adjacency edges with story-time travel spans.
+   *   2) World rules & conditions    W-axis facts split into structural rules (laws, limits, systems)
+   *                                  and environment conditions (weather, visibility, access) with
+   *                                  morphology-aware Korean stem matching & boundary-safe place lookup.
+   *   3) Factions & dynamic stance   organisation names detected with stop-word guards, plus automatic
+   *                                  and manual stance/disposition gauges (-100..+100) & jurisdiction alerts.
+   *   4) Story-time pressure clocks  P-axis hooks with deadline language, parsed against in-story clock
+   *                                  (parseStoryDate) for real due/overdue tracking & time-aware quiet check.
+   *   5) World ripples (aftershocks) 0-LLM recovery stages (fresh/lingering/fading) across scene & 1-hop neighbors.
+   *   6) Timeline & genre weights    in-story time marks and decayed keyword scores.
+   *   7) Semantic & AI codex         optional AI codex pass (supersession-safe law updates) + optional
+   *                                  embedding/token relevance ranking when archive items exceed budget.
+   *   8) Direct in-app manipulation  inline UI controls for clocks, rules, ripples, location, and faction stance.
    */
 
   const PLUGIN_ID = 'libra.world.core';
   const PLUGIN_NAME = 'LIBRA World Core';
-  const PLUGIN_VERSION = '2.7.1';
+  const PLUGIN_VERSION = '2.8.0';
   const STATE_KEY = 'state';
   const TURN_ID_MEMORY = 240;
-  const LIMITS = Object.freeze({ regions: 40, rules: 48, environment: 24, factions: 24, clocks: 24, marks: 16, conditions: 4, notes: 4, events: 16 });
+  const PERSIST_DEBOUNCE_MS = 180;
+  const LIMITS = Object.freeze({
+    regions: 40,
+    rules: 48,
+    environment: 24,
+    factions: 24,
+    clocks: 24,
+    marks: 16,
+    conditions: 4,
+    notes: 4,
+    events: 16,
+    neighbors: 6
+  });
 
   const manifest = Object.freeze({
     id: PLUGIN_ID,
     name: PLUGIN_NAME,
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
-    description: '세계관 연속성 계층. 턴 패킷으로 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
+    description: '세계관 연속성 계층. 턴 패킷으로 지역 그래프·세계 규칙·세력 평판·스토리 시간 연동 기한·여파를 추적하고, 선택하면 AI 연결 및 시맨틱 랭킹으로 세계 코덱스를 운용합니다.',
     author: LibraLink.CONFIG.REPO.owner,
     homepage: LibraLink.CONFIG.REPO.url,
     order: { bucket: 'normal', priority: 40 },
-    capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot'],
+    capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'embedding', 'storage:scoped', 'ipc:receive', 'ui:slot'],
     permissions: [],
-    allowedIpc: [],
+    allowedIpc: ['libra.ooc.assistant', 'libra.story.author', 'libra.translation.bridge'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'World Core 사용', section: '일반' },
       { key: 'promptMode', type: 'select', defaultValue: 'balanced', options: [{ value: 'light', label: '가볍게 (핵심 신호만)' }, { value: 'balanced', label: '균형 (기본)' }, { value: 'heavy', label: '강하게 (세계 압력 우선)' }], label: '세계 압력 주입 강도', section: '프롬프트' },
-      { key: 'trackFactions', type: 'boolean', defaultValue: true, label: '세력 추적', section: '추적' },
+      { key: 'semanticArchive', type: 'boolean', defaultValue: true, label: '장면 연관도 기반 코덱스 선택', description: '보관된 규칙·지역이 한도를 넘을 때 현재 장면(임베딩 또는 어휘 연관도)과 가까운 항목을 우선 주입합니다.', section: '프롬프트' },
+      { key: 'trackFactions', type: 'boolean', defaultValue: true, label: '세력 및 평판·경계도 추적', section: '추적' },
       { key: 'trackGenre', type: 'boolean', defaultValue: true, label: '장르·톤 가중치 추적', section: '추적' },
-      { key: 'trackRipples', type: 'boolean', defaultValue: true, label: '사건 여파 추적 (회복 단계 자동 감쇠)', section: '추적' },
+      { key: 'trackRipples', type: 'boolean', defaultValue: true, label: '사건 여파 및 인접 지역 전파 추적', section: '추적' },
       { key: 'aiAnalysis', type: 'boolean', defaultValue: false, label: 'AI 연결로 세계 코덱스 정리', description: '본체의 AI 연결(보조 모델 우선)로 법칙·기관·세력 목표·전망을 정리합니다.', section: 'AI 분석' },
       { key: 'aiInterval', type: 'number', defaultValue: 6, min: 1, max: 40, step: 1, label: '분석 간격 (턴)', section: 'AI 분석' }
     ],
@@ -1943,9 +1964,7 @@
   });
 
   const RULE_RE = /(규칙|법칙|(?:법률|법규|규정|불문율|(?<![가-힣])법(?=[을를이가은는의에\s.,!?]|$))|금지|불가|허용|반드시|항상|절대|제한|계엄|통행금지|제도|규율|원칙|관습|전통|의무|처벌|벌금|허가|면허|자격|대가|제약|한계|부작용|체계|계급|신분|시스템|마법|마나|능력|저주|계약|금기|[가-힣]+야만\s|(?<![가-힣])수\s*없(?:다|음|는|어|고|으)|\b(?:cannot|can't|must|forbidden|banned|allowed|requires?|laws?|rules?|only|never|always|everyone|nobody|no\s+one|curfew|restricted|magic|system|taboo|contract|custom|tradition|penalt\w*|permit|licen[cs]e)\b)/i;
-  // A subject that names a rule makes its line a rule even when the wording does not.
   const RULE_SUBJECT_RE = /(규칙|법칙|법률|금기|제도|체계|시스템|마법|세계관|관습|규정|\brules?\b|\blaws?\b|\bmagic\b|\bsystem\b|\bcustoms?\b)/i;
-  // Kinds of environment change. A newer condition of the same kind at the same place replaces the older one.
   const COND_ASPECTS = Object.freeze([
     ['sky', '🌤', '하늘·날씨', /(?:날씨|하늘|구름|별빛|별이|별은|별들|달빛|햇빛|햇살|노을|안개|빗방울|빗줄기|빗소리|비가|폭우|소나기|눈발|함박눈|눈보라|바람|폭풍|천둥|번개|창밖|\b(?:weather|sky|clouds?|stars|moon(?:light)?|sunlight|fog|mist|rain|snow|wind|storm|thunder)\b)/i],
     ['light', '💡', '빛', /(?:조명|불빛|형광등|전등|촛불|등불|(?:욕실|천장|실내|방)\s*등|깜빡|어둠|어둡|어두|밝|그림자|\b(?:light|dark(?:ness)?|shadows?|lamps?|candles?)\b)/i],
@@ -1969,17 +1988,26 @@
     return stripped !== val;
   };
   const CLOCK_QUIET_TURNS = 12;
+  const CLOCK_AWAKE_STORY_HOURS = 18;
   const CONDITIONS_PER_PLACE = 5;
-  const FACTION_SUFFIX_RE = /(기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|경찰|군단|조직|교회|학회|상회|결사|위원회|평의회|의회|수도회|guild|order|clan|house|church|empire|kingdom|council|army|company|syndicate|cult|faction|corporation|corp)$/i;
-  const FACTION_SCAN_RE = /([\p{L}\p{N}]{2,12}(?:기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|군단|조직|교회|학회|상회|결사|위원회|평의회|의회|수도회))/gu;
-  const FACTION_KO_STOP_RE = /^(?:우리|모든|그|이|저|새|한|두|어느|어떤|각|전|타|본|해당|다른|같은|많은|여러)(?:기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|경찰|군단|조직|교회|학회|상회|결사|위원회|평의회|의회|수도회)$/u;
+
+  // Faction detection with expanded Korean generic noun / modifier stop-list & particle stripping
+  const FACTION_SUFFIX_SRC = '기사단|용병단|교단|상단|협회|연합|길드|가문|왕국|제국|공화국|정부|경찰청|경찰|군단|조직|교회|학회|상회|결사|위원회|평의회|의회|수도회';
+  const FACTION_SUFFIX_RE = new RegExp(`(${FACTION_SUFFIX_SRC}|guild|order|clan|house|church|empire|kingdom|council|army|company|syndicate|cult|faction|corporation|corp)$`, 'i');
+  const FACTION_SCAN_RE = new RegExp(`(?<![가-힣A-Za-z0-9])([가-힣A-Za-z0-9]{1,12}(?:${FACTION_SUFFIX_SRC}))(?=[을를이가은는의에로과와도만\\s.,!?)}]|$)`, 'gu');
+  const FACTION_KO_STOP_PREFIX_RE = new RegExp(`^(?:우리|모든|그|이|저|새|한|두|세|어느|어떤|각|전|타|본|해당|다른|같은|많은|여러|일부|특정|일반|기존|신규|현지|지역|동네|인근|주변|근처|외부|내부|중앙|지방|임시|비밀|암흑|지하|범죄|폭력|불법|적대|우호|상대|경쟁|하위|상위|거대|소규모|대규모|무능한|부패한|새로운|오래된)(?:${FACTION_SUFFIX_SRC})$`, 'u');
   const FACTION_SCAN_EN_RE = /\b([A-Z][A-Za-z'’-]{1,20}(?:\s+(?:of|the|and|[A-Z][A-Za-z'’-]{1,20})){0,2}\s+(?:Guild|Order|Clan|House|Church|Empire|Kingdom|Council|Army|Company|Syndicate|Cult|Faction|Corporation|League|Brotherhood|Academy|Republic))\b/g;
   const FACTION_SCAN_EN_OF_RE = /\b((?:Order|House|Guild|Council|Church|Empire|Kingdom|League|Brotherhood|Academy|Republic)\s+of\s+(?:the\s+)?[A-Z][A-Za-z'’-]{1,20}(?:\s+[A-Z][A-Za-z'’-]{1,20})?)\b/g;
-  const FACTION_EN_STOP_RE = /^(?:the|a|an|our|all|every|some|any|no|this|that|new|old)\s+/i;
+  const FACTION_EN_STOP_RE = /^(?:the|a|an|our|all|every|some|any|no|this|that|new|old|local|secret|rival|enemy)\s+/i;
+
+  const FACTION_HOSTILE_RE = /(?:적대|수배|추격|체포|습격|공격|토벌|경계|검문|감시|현상금|배신|침입|교전|처단|척살|\b(?:hostile|wanted|hunted|ambush(?:ed)?|attack(?:ed)?|bounty|betray(?:ed)?|raid(?:ed)?|arrest(?:ed)?|enemy)\b)/i;
+  const FACTION_FRIENDLY_RE = /(?:동맹|우호|협력|지원|보호|신뢰|환영|후원|인정|훈장|고용|가맹|\b(?:allied|friendly|support(?:ed)?|trusted|welcomed|protected|sponsored|honou?red)\b)/i;
+
   const NON_DEADLINE_KKAJI_RE = /(?:지금|여태|여태껏|아직|어제|여기|거기|저기|어디|끝|얼마|얼마나|어느\s*선|어느\s*정도)까지/;
   const DEADLINE_PAST_STRIP_RE = /(?:\b\d+\s*(?:days?|hours?|minutes?|seconds?|weeks?|months?|years?)\s+(?:ago|earlier|back)\b|\d+\s*(?:일|시간|분|초|주|달|년)\s*전(?![가-힣])|\b(?:met|seen|heard|known|been|done|happened|worked|lived|visited|came|went)\s+(?:(?:him|her|them|it|me|us|you|here|there)\s+)?before\b|(?:지금|여태|여태껏|아직|어제|여기|거기|저기|어디|끝|얼마|얼마나|어느\s*선|어느\s*정도)까지)/gi;
-  const DEADLINE_RE = /(?:마감|기한|시한|제한\s*시간|남은\s*시간|카운트다운|내일까지|오늘\s*밤까지|자정(?:\s*전|까지)|새벽(?:\s*전|까지)|동트기\s*전|해\s*뜨기\s*전|해\s*지기\s*전|\d+\s*(?:일|시간|분)\s*(?:이내|안에|내에|남았|남음|뒤|후)|(?:이내|까지|전까지)(?=\s|[.,!?]|$)|\b(?:deadline|countdown|time\s+limit|running\s+out\s+of\s+time|before\s+(?:dawn|dusk|midnight|noon|nightfall|sunrise|sunset|tomorrow|tonight|\d|the\s+\w+)|by\s+(?:dawn|dusk|midnight|noon|tomorrow|tonight|\d{1,2}:\d{2})|within\s+\d+\s*(?:days?|hours?|minutes?)|\d+\s*(?:days?|hours?|minutes?)\s*(?:left|remaining))\b)/i;
+  const DEADLINE_RE = /(?:마감|기한|시한|제한\s*시간|남은\s*시간|카운트다운|내일까지|모레까지|오늘\s*밤까지|자정(?:\s*전|까지)|새벽(?:\s*전|까지)|동트기\s*전|해\s*뜨기\s*전|해\s*지기\s*전|정오(?:\s*전|까지)|\d+\s*(?:일|시간|분)\s*(?:이내|안에|내에|남았|남음|뒤|후)|(?:이내|까지|전까지)(?=\s|[.,!?]|$)|\b(?:deadline|countdown|time\s+limit|running\s+out\s+of\s+time|before\s+(?:dawn|dusk|midnight|noon|nightfall|sunrise|sunset|tomorrow|tonight|\d|the\s+\w+)|by\s+(?:dawn|dusk|midnight|noon|tomorrow|tonight|\d{1,2}:\d{2})|within\s+\d+\s*(?:days?|hours?|minutes?)|\d+\s*(?:days?|hours?|minutes?)\s*(?:left|remaining))\b)/i;
   const hasDeadlineSignal = (text = '') => DEADLINE_RE.test(String(text || '').replace(DEADLINE_PAST_STRIP_RE, ' '));
+
   const GENRE_KEYWORDS = Object.freeze({
     fantasy: ['마법', '마나', '마력', '드래곤', '용족', '마법사', '엘프', '왕국', '기사단', '성기사', '마왕', '정령', '검술', '마법 주문', '주문 영창', '주문을 외', '던전', 'magic', 'dragon', 'elf', 'kingdom', 'knight', 'spell'],
     scifi: ['우주', '함선', '안드로이드', '사이버', '행성', '레이저', '로봇', '임플란트', 'spaceship', 'android', 'cyber', 'planet', 'robot', 'starship'],
@@ -2001,24 +2029,22 @@
     'You read world evidence from long-term roleplay memory (scene locations, world facts, factions, deadlines, turn summaries) and condense it into a stable world codex.',
     'Ground every entry in the evidence. Do not invent places, factions or rules that the evidence does not support.',
     'Reserve "laws" strictly for durable setting rules, institutions, or physical laws — never transient per-scene door states, temporary character waiting, or short-term scene timers (e.g., a 10-minute wait).',
-    'When Previous Codex is provided, preserve still-valid enduring laws, institutions, factions, and regions from earlier acts unless explicitly superseded or contradicted by newer evidence.',
+    'When Previous Codex is provided, return the COMPLETE updated list of currently active enduring laws: keep still-valid laws from Previous Codex and OMIT any law that newer evidence explicitly repealed, lifted, or contradicted.',
     'Return JSON only, no prose and no markdown, using this schema:',
-    '{"summary":"one-line world focus","laws":["structural rule or limit"],"institutions":[{"name":"","summary":""}],"factions":[{"name":"","goal":"","stance":""}],"regions":[{"name":"","summary":""}],"tone":"genre and tone in a few words","forecast":"likely world-level development if nothing intervenes","warnings":["continuity risk to avoid"]}',
+    '{"summary":"one-line world focus","laws":["active structural rule or limit"],"repealedLaws":["law from Previous Codex that is now repealed or invalid"],"institutions":[{"name":"","summary":""}],"factions":[{"name":"","goal":"","stance":""}],"regions":[{"name":"","summary":""}],"tone":"genre and tone in a few words","forecast":"likely world-level development if nothing intervenes","warnings":["continuity risk to avoid"]}',
     'Leave a field empty when the evidence is silent. Keep each string under 220 characters and each list under 8 entries.'
   ].join('\n');
 
   // ── Utilities ──
   const now = () => Date.now();
-  // Shared helpers come from the inlined LibraLink SDK (single source of truth: sdk/libra-link.js).
-  const { textOf, compactText, normalizeKey, ensureArray, uniqueTexts, cloneValue, escHtml, stripThinkingAndFences, parseLooseJson, repairTruncatedJsonObject, parseSalvageJson } = LibraLink.utils.text;
-  const { UNNAMED_EXTRA_RE, ENTITY_QUALIFIER_TAIL_RE, COMPANION_CHANNEL_NOTE_RE, OFF_SCENE_QUALIFIER_INNER_RE, stripEntityQualifier, isOffSceneQualifiedCast, sanitizeCastList } = LibraLink.utils.cast;
+  const { textOf, compactText, normalizeKey, ensureArray, uniqueTexts, cloneValue, clamp, escHtml, parseLooseJson, parseSalvageJson } = LibraLink.utils.text;
+  const { sanitizeCastList } = LibraLink.utils.cast;
+  const { parseStoryDate, describeElapsed } = LibraLink.utils.time;
   const { sleep, anchoredTail } = LibraLink.utils.async;
+  const { settingControlHtml: sdkSettingControlHtml, settingFromPayload: sdkSettingFromPayload } = LibraLink.utils.ui;
   const scopeOf = (ctx = {}) => textOf(ctx?.scope?.rawScopeId || ctx?.scope?.scopeId || ctx?.scopeId || ctx?.chat?.id || '') || 'global';
 
   // ── Packet line repair ──
-  // A packet line without "|" or an early ":" reaches us whole, keyed by its first 24 characters
-  // ("1302호 거실 — 탁자 위 휴" + the whole line). Split it at its own dash or colon instead;
-  // a line no longer than its key is all text with no subject.
   const SPLIT_MARK_RE = /\s+[—–-]{1,2}\s+|\s*[:：]\s+|\s*→\s*/;
   const splitLine = (key = '', text = '') => {
     const k = textOf(key);
@@ -2031,7 +2057,6 @@
     if (m && m.index >= 2) return { key: t.slice(0, m.index).trim(), text: t.slice(m.index + m[0].length).trim() };
     return k.length >= 20 ? { key: '', text: t } : { key: k, text: t };
   };
-  // A short title for a line that came without one: up to its first clause, else a word boundary.
   const shortLabel = (text = '', max = 48) => {
     const t = textOf(text);
     if (t.length <= max) return t;
@@ -2042,18 +2067,25 @@
     return `${(sp >= 8 ? cut.slice(0, sp) : cut).trim()}…`;
   };
 
-  // ── Likeness of two short texts ──
-  // Words without Korean particles, times and filler; then either most words of the shorter text
-  // recur in the other, or the spelling is nearly the same.
+  // ── Likeness & Korean morphology-safe stemming ──
   const PARTICLE_RE = /(으로서|으로써|에게서|으로|에서|에게|한테|까지|부터|처럼|보다|이랑|이나|의|이|가|은|는|을|를|에|로|과|와|도|만)$/;
-  const LIKE_STOP = new Set(['또는', '그리고', '및', '혹은', '가능성', '여부', '예정', '상황', '상태', '문제', '계속', '다시', '이번', '직접', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'for', 'with', 'by', 'before', 'until', 'possible', 'possibly']);
+  const KO_PRED_END_RE = /(?:하였(?:다|음|고|으며|지만|는데)?|되었(?:다|음|고|으며|지만|는데)?|했(?:다|음|고|으며|지만|는데)?|됐(?:다|음|고|으며|지만|는데)?|하(?:다|고|며|면서|는데|지만|여|여서|니|니까)|되(?:다|고|며|면서|는데|지만|어|어서)|이(?:다|고|며|면서|지만)|있(?:다|음|고|으며|는|던|어|어서)|없(?:다|음|고|으며|는|던|어|어서)|지(?:다|고|며|면서|는데)|졌(?:다|음|고|으며)|진(?:다)?|인(?:데)?|함|됨)$/;
+  const LIKE_STOP = new Set(['또는', '그리고', '및', '혹은', '가능성', '여부', '예정', '상황', '상태', '문제', '계속', '다시', '이번', '직접', '그대로', '채로', '있는', '없는', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'for', 'with', 'by', 'before', 'until', 'possible', 'possibly']);
   const TIME_WORD_RE = /^(?:\d+(?:[.:]\d+)?(?:일|시간|시|분|초|주|달|개월|년|days?|hours?|minutes?|h|m)?|자정|새벽|아침|정오|오전|오후|저녁|밤|내일|모레|오늘|지금|곧|midnight|dawn|dusk|noon|tonight|tomorrow)$/;
+
+  const stripKoEnding = (word = '') => {
+    let s = word;
+    if (!/[가-힣]$/.test(s)) return s;
+    const pm = s.match(PARTICLE_RE);
+    if (pm && s.length - pm[0].length >= 2) s = s.slice(0, -pm[0].length);
+    const em = s.match(KO_PRED_END_RE);
+    if (em && s.length - em[0].length >= 2) s = s.slice(0, -em[0].length);
+    return s;
+  };
   const likeTokens = (text = '') => {
     const out = new Set();
     (String(text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).forEach((w) => {
-      let t = w;
-      const m = /[가-힣]$/.test(t) ? t.match(PARTICLE_RE) : null;
-      if (m && t.length - m[0].length >= 2) t = t.slice(0, -m[0].length);
+      const t = /[가-힣]/.test(w) ? stripKoEnding(w) : w;
       if (t.length < 2 || LIKE_STOP.has(t) || TIME_WORD_RE.test(t)) return;
       out.add(t);
     });
@@ -2086,7 +2118,30 @@
     return dice(bigramsOf(a), bigramsOf(b)) >= 0.75;
   };
   const nearText = (a = '', b = '') => normalizeKey(a) === normalizeKey(b) || dice(bigramsOf(a), bigramsOf(b)) >= 0.6;
-  // The kind of environment change a text describes: the kind named earliest in it.
+
+  // Word-boundary check for Korean/Latin place & faction substrings (avoids "성문" matching inside "성문서", "복도" inside "복도식").
+  const hasBoundaryMatch = (hayKey = '', needleKey = '') => {
+    if (!hayKey || !needleKey) return -1;
+    if (hayKey === needleKey) return 0;
+    let from = 0;
+    while (from <= hayKey.length - needleKey.length) {
+      const idx = hayKey.indexOf(needleKey, from);
+      if (idx < 0) return -1;
+      const beforeOk = idx === 0 || hayKey[idx - 1] === ' ';
+      const afterPos = idx + needleKey.length;
+      const tail = hayKey.slice(afterPos);
+      let afterOk = afterPos === hayKey.length || hayKey[afterPos] === ' ';
+      if (!afterOk && needleKey.length >= 2) {
+        const nextSpace = tail.indexOf(' ');
+        const suffix = nextSpace >= 0 ? tail.slice(0, nextSpace) : tail;
+        if (PARTICLE_RE.test(suffix) && suffix.replace(PARTICLE_RE, '') === '') afterOk = true;
+      }
+      if (beforeOk && afterOk) return idx;
+      from = idx + 1;
+    }
+    return -1;
+  };
+
   const aspectOf = (text = '') => {
     const s = String(text || '');
     let best = null;
@@ -2099,8 +2154,6 @@
   const aspectMeta = (id = '') => COND_ASPECTS.find(a => a[0] === id) || null;
 
   // ── Clauses of one condition line ──
-  // "가게 문이 열린 채이고, 발소리가 넘어옴; 응답 없음" holds three facts. Split at ";" and at ", "
-  // (never inside brackets) and keep each mark, so a line can lose a clause and still read whole.
   const clausePartsOf = (text = '') => {
     const s = String(text || '');
     const parts = [];
@@ -2121,8 +2174,6 @@
     parts.push({ text: s.slice(start).trim(), sep: '' });
     return parts.filter(p => p.text);
   };
-  // A clause that lost the clause after it ends as a note, not mid-sentence:
-  // "열린 채이고" → "열린 채", "잠겼고" → "잠겼음", "차갑고" → "차가움", "울리며" → "울림".
   const CLAUSE_TAIL_RE = /(?:으면서|면서|으며|며|는데|은데|지만|고)$/;
   const NOUN_GO_RE = /(?:창고|광고|최고|금고|경고|원고|재고|공고|냉장고|격납고)$/;
   const IRREGULAR_B_RE = /[갑겁껍둡럽롭볍깝답덥춥쉽겹곱]$/;
@@ -2147,6 +2198,72 @@
     if (RULE_SUBJECT_RE.test(subject)) return 'rule';
     const stripped = String(text || '').replace(TRANSIENT_TIMER_LIMIT_RE, ' ');
     return RULE_RE.test(stripped) ? 'rule' : 'condition';
+  };
+
+  // ── Story-time deadline calculation ──
+  const KO_NUM_MAP = Object.freeze({ 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10, 하루: 1, 이틀: 2, 사흘: 3, 나흘: 4, 닷새: 5, 엿새: 6, 이레: 7 });
+  const estimateDeadlineDueMs = (deadlineText = '', openedTimeText = '') => {
+    const base = parseStoryDate(openedTimeText);
+    if (!base) return 0;
+    const clean = String(deadlineText || '').replace(DEADLINE_PAST_STRIP_RE, ' ');
+    // 1) Relative offsets ("3일 이내", "2시간 안에", "within 4 hours", "사흘 안에")
+    const relNum = clean.match(/(\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(일|시간|분|days?|hours?|minutes?)\s*(?:이내|안에|내에|남았|남음|뒤|후|까지|left|remaining)?/i);
+    if (relNum) {
+      const n = Number(KO_NUM_MAP[relNum[1]] || relNum[1]);
+      const unit = relNum[2].toLowerCase();
+      if (Number.isFinite(n) && n > 0) {
+        const mult = /^(?:일|day)/.test(unit) ? 86400000 : (/^(?:시간|hour)/.test(unit) ? 3600000 : 60000);
+        return base.ms + n * mult;
+      }
+    }
+    const koDayWord = clean.match(/(하루|이틀|사흘|나흘|닷새|엿새|이레)\s*(?:이내|안에|내에|뒤|후|까지)/);
+    if (koDayWord && KO_NUM_MAP[koDayWord[1]]) {
+      return base.ms + KO_NUM_MAP[koDayWord[1]] * 86400000;
+    }
+    // 2) Named anchors ("자정까지", "내일까지", "새벽 전", "오늘 밤까지", "before dawn", "by midnight")
+    const dayStartMs = base.day * 86400000;
+    const anchor = (dayOffset, hour, min = 0) => {
+      let target = dayStartMs + dayOffset * 86400000 + hour * 3600000 + min * 60000;
+      if (dayOffset === 0 && target <= base.ms) target += 86400000;
+      return target;
+    };
+    if (/모레까지/.test(clean)) return anchor(2, 23, 59);
+    if (/내일\s*(?:아침|오전)|tomorrow\s+morning/i.test(clean)) return anchor(1, 9, 0);
+    if (/내일\s*(?:밤|저녁)|tomorrow\s+(?:night|evening)/i.test(clean)) return anchor(1, 21, 0);
+    if (/내일까지|\b(?:by|before)\s+tomorrow\b/i.test(clean)) return anchor(1, 23, 59);
+    if (/자정(?:\s*전|까지)|\b(?:by|before)\s+midnight\b/i.test(clean)) return anchor(0, 24, 0);
+    if (/(?:새벽|동트기|해\s*뜨기)\s*(?:전|까지)|\b(?:by|before)\s+(?:dawn|sunrise)\b/i.test(clean)) return anchor(0, 5, 30);
+    if (/정오(?:\s*전|까지)|\b(?:by|before)\s+noon\b/i.test(clean)) return anchor(0, 12, 0);
+    if (/(?:해\s*지기|일몰)\s*(?:전|까지)|\b(?:by|before)\s+(?:dusk|sunset|nightfall)\b/i.test(clean)) return anchor(0, 18, 30);
+    if (/오늘\s*밤까지|\b(?:by|before)\s+tonight\b/i.test(clean)) return anchor(0, 23, 30);
+    const clockMatch = clean.match(/(?:(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분)?|(\d{1,2}):(\d{2}))\s*(?:전|까지)/);
+    if (clockMatch) {
+      const h = Number(clockMatch[1] ?? clockMatch[3]);
+      const mi = Number(clockMatch[2] ?? clockMatch[4] ?? 0);
+      if (h >= 0 && h <= 24 && mi >= 0 && mi < 60) return anchor(0, h, mi);
+    }
+    return 0;
+  };
+  const clockUrgencyOf = (clock, nowTimeText = '') => {
+    if (!clock || clock.status !== 'open') return { state: 'closed', label: '' };
+    const dueMs = Number(clock.dueMs || 0);
+    const nowParsed = parseStoryDate(nowTimeText);
+    if (!dueMs || !nowParsed) {
+      const elapsed = clock.openedTime && nowTimeText ? describeElapsed(clock.openedTime, nowTimeText) : '';
+      return { state: 'active', label: elapsed ? `경과: ${elapsed}` : '' };
+    }
+    const diffMin = Math.round((dueMs - nowParsed.ms) / 60000);
+    if (diffMin < -30) {
+      const overMin = Math.abs(diffMin);
+      const overTxt = overMin < 120 ? `${overMin}분 경과` : (overMin < 2880 ? `${Math.round(overMin / 60)}시간 초과` : `${Math.round(overMin / 1440)}일 초과`);
+      return { state: 'overdue', diffMin, label: `기한 초과 (${overTxt})` };
+    }
+    if (diffMin <= 180) {
+      const remTxt = diffMin <= 0 ? '임박 (지금)' : (diffMin < 60 ? `${diffMin}분 남음` : `약 ${(diffMin / 60).toFixed(1).replace(/\.0$/, '')}시간 남음`);
+      return { state: 'imminent', diffMin, label: `임박 · ${remTxt}` };
+    }
+    if (diffMin <= 1440) return { state: 'soon', diffMin, label: `약 ${Math.round(diffMin / 60)}시간 남음` };
+    return { state: 'scheduled', diffMin, label: `약 ${Math.round(diffMin / 1440)}일 남음` };
   };
 
   // Packet items arrive as {key, text} from the L0 parser (older records may carry {k, v}).
@@ -2182,8 +2299,129 @@
   // ══════════════════════════════════════════════════════════════════════════
   // World model
   // ══════════════════════════════════════════════════════════════════════════
+  const defaultWorldEdits = () => ({
+    clockStatus: {},
+    mendedRipples: {},
+    hiddenRules: {},
+    customRules: [],
+    regionPatches: {},
+    factionPatches: {},
+    locationOverride: null
+  });
+  const normalizeWorldEdits = (raw = {}) => {
+    const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? { ...v } : {});
+    return {
+      clockStatus: obj(src.clockStatus),
+      mendedRipples: obj(src.mendedRipples),
+      hiddenRules: obj(src.hiddenRules),
+      customRules: ensureArray(src.customRules)
+        .filter(r => r && typeof r === 'object' && textOf(r.text))
+        .slice(-32)
+        .map(r => ({
+          subject: compactText(r.subject || 'World', 60),
+          text: compactText(r.text || '', 180),
+          kind: r.kind === 'condition' ? 'condition' : 'rule',
+          key: normalizeKey(`${r.subject || 'World'}|${compactText(r.text || '', 180)}`),
+          turnIdx: Math.max(0, Number(r.turnIdx || 0)),
+          firstSeen: Math.max(0, Number(r.firstSeen ?? r.turnIdx ?? 0)),
+          hits: Math.max(1, Number(r.hits || 2))
+        })),
+      regionPatches: obj(src.regionPatches),
+      factionPatches: obj(src.factionPatches),
+      locationOverride: src.locationOverride && typeof src.locationOverride === 'object' && textOf(src.locationOverride.loc)
+        ? { loc: compactText(src.locationOverride.loc, 80), turnIdx: Math.max(0, Number(src.locationOverride.turnIdx || 0)) }
+        : null
+    };
+  };
+  const applyWorldEdits = (state) => {
+    if (!state || typeof state !== 'object') return state;
+    const ed = normalizeWorldEdits(state.edits);
+    state.edits = ed;
+    const curTurn = Math.max(0, Number(state.meta?.lastTurnIdx || 0));
+    if (Array.isArray(state.clocks) && Object.keys(ed.clockStatus).length) {
+      state.clocks = state.clocks.filter((c) => {
+        const ck = normalizeKey(c?.key || c?.label || '');
+        const status = ed.clockStatus[ck] || ed.clockStatus[normalizeKey(c?.label || '')];
+        if (status === 'hidden') return false;
+        if (status === 'resolved') {
+          c.status = 'resolved';
+          c.resolvedAt = Math.max(Number(c.resolvedAt || 0), curTurn || Number(c.lastSeen || 0));
+        } else if (status === 'open') {
+          c.status = 'open';
+          c.resolvedAt = 0;
+        }
+        return true;
+      });
+    }
+    if (Array.isArray(state.ripples) && Object.keys(ed.mendedRipples).length) {
+      state.ripples.forEach((r) => {
+        const rk = String(r?.id || '');
+        const tk = normalizeKey(r?.text || '');
+        const ov = ed.mendedRipples[rk] || (tk ? ed.mendedRipples[tk] : null);
+        if (ov && typeof ov === 'object') {
+          r.mended = Boolean(ov.mended);
+          r.mendedAtTurn = r.mended ? Math.max(Number(r.mendedAtTurn || 0), Number(ov.mendedAtTurn || curTurn)) : 0;
+        }
+      });
+    }
+    if (ensureArray(ed.customRules).length) {
+      ed.customRules.forEach((cr) => {
+        if (!cr?.key || ed.hiddenRules[cr.key]) return;
+        const existing = state.rules.find(x => x.key === cr.key || nearText(x.text, cr.text));
+        if (existing) {
+          existing.subject = cr.subject || existing.subject;
+          existing.text = cr.text;
+          existing.kind = cr.kind;
+        } else {
+          state.rules.push({ ...cr });
+        }
+      });
+    }
+    if (Object.keys(ed.hiddenRules).length) {
+      state.rules = ensureArray(state.rules).filter(r => !ed.hiddenRules[r.key] && !ed.hiddenRules[normalizeKey(r.text)]);
+      if (state.codex && Array.isArray(state.codex.laws)) {
+        state.codex.laws = state.codex.laws.filter(l => !ed.hiddenRules[normalizeKey(l)] && !ed.hiddenRules[normalizeKey(`world|${l}`)]);
+      }
+    }
+    if (state.regions && Object.keys(ed.regionPatches).length) {
+      Object.entries(ed.regionPatches).forEach(([rk, patch]) => {
+        if (!patch || typeof patch !== 'object') return;
+        if (patch.hidden) { delete state.regions[rk]; return; }
+        const cur = state.regions[rk] || { key: rk, name: compactText(patch.name || rk, 60), parent: '', firstSeen: curTurn, lastSeen: curTurn, visits: 1, conditions: [], cast: [], neighbors: {} };
+        if (patch.name) cur.name = compactText(patch.name, 60);
+        if (patch.parent !== undefined) cur.parent = compactText(patch.parent, 60);
+        if (Array.isArray(patch.cast)) cur.cast = patch.cast.map(x => compactText(x, 40)).filter(Boolean);
+        if (!cur.neighbors || typeof cur.neighbors !== 'object') cur.neighbors = {};
+        state.regions[rk] = cur;
+      });
+    }
+    if (state.factions && Object.keys(ed.factionPatches).length) {
+      Object.entries(ed.factionPatches).forEach(([fk, patch]) => {
+        if (!patch || typeof patch !== 'object') return;
+        if (patch.hidden) { delete state.factions[fk]; return; }
+        const cur = state.factions[fk] || { key: fk, name: compactText(patch.name || fk, 60), firstSeen: curTurn, lastSeen: curTurn, mentions: 1, notes: [], regions: [], disposition: 0 };
+        if (patch.name) cur.name = compactText(patch.name, 60);
+        if (patch.disposition !== undefined && Number.isFinite(Number(patch.disposition))) {
+          cur.disposition = clamp(Math.round(Number(patch.disposition)), -100, 100, 0);
+        }
+        if (patch.note) {
+          const noteText = compactText(patch.note, 160);
+          if (!ensureArray(cur.notes).some(n => normalizeKey(n?.text) === normalizeKey(noteText))) {
+            cur.notes = [...ensureArray(cur.notes).slice(-5), { text: noteText, turnIdx: curTurn }];
+          }
+        }
+        state.factions[fk] = cur;
+      });
+    }
+    if (ed.locationOverride?.loc && Number(ed.locationOverride.turnIdx || 0) >= curTurn) {
+      state.meta.lastLoc = ed.locationOverride.loc;
+    }
+    return state;
+  };
+
   const emptyState = (scopeId = 'global') => ({
-    version: 1,
+    version: 2,
     scopeId,
     updatedAt: 0,
     regions: {},
@@ -2195,7 +2433,8 @@
     timeline: { current: '', calendar: '', marks: [] },
     genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, horrorV: GENRE_HORROR_KW_VERSION, weights: {}, updatedTurn: 0 },
     codex: null,
-    meta: { lastTurnIdx: 0, turnIds: {}, lastLoc: '', aiRuns: 0, lastAiTurn: 0, lastAiAt: 0, lastError: '' }
+    edits: defaultWorldEdits(),
+    meta: { lastTurnIdx: 0, turnIds: {}, lastLoc: '', lastTime: '', aiRuns: 0, lastAiTurn: 0, lastAiAt: 0, lastError: '' }
   });
   const normalizeState = (raw = {}, scopeId = 'global') => {
     const base = emptyState(scopeId);
@@ -2208,15 +2447,12 @@
     const needsGenreKwCleanup = Number(rawGenre.kwV || 0) < GENRE_KW_VERSION;
     const needsHorrorKwCleanup = Number(rawGenre.horrorV || 0) < GENRE_HORROR_KW_VERSION;
     const migratedWeights = needsGenreMigration ? {} : { ...obj(rawGenre.weights) };
-    if (!needsGenreMigration && needsGenreKwCleanup && migratedWeights.fantasy) {
-      delete migratedWeights.fantasy;
-    }
-    if (!needsGenreMigration && needsHorrorKwCleanup && migratedWeights.horror) {
-      delete migratedWeights.horror;
-    }
+    if (!needsGenreMigration && needsGenreKwCleanup && migratedWeights.fantasy) delete migratedWeights.fantasy;
+    if (!needsGenreMigration && needsHorrorKwCleanup && migratedWeights.horror) delete migratedWeights.horror;
     const st = tidyWorld({
       ...base,
       ...rest,
+      version: 2,
       scopeId,
       regions: obj(src.regions),
       rules: ensureArray(src.rules),
@@ -2239,6 +2475,7 @@
       timeline: { ...base.timeline, ...obj(src.timeline), marks: ensureArray(src.timeline?.marks) },
       genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, horrorV: GENRE_HORROR_KW_VERSION, weights: migratedWeights, updatedTurn: Number(rawGenre.updatedTurn || 0) },
       codex: src.codex && typeof src.codex === 'object' ? src.codex : null,
+      edits: normalizeWorldEdits(src.edits),
       meta: { ...base.meta, ...metaRest, turnIds: { ...obj(src.meta?.turnIds) } }
     });
     if (needsGenreMigration && (st.rules.length || st.events.length || st.clocks.length)) {
@@ -2282,7 +2519,6 @@
     if (!s || MOVEMENT_VERB_RE.test(s)) return '';
     return s;
   };
-  // "종탑 광장 > 동쪽 계단" or "왕도/성문" → leaf "동쪽 계단", parent "종탑 광장" (never splits inside parens).
   const splitLocation = (loc = '') => {
     const raw = String(loc || '');
     const parts = [];
@@ -2307,22 +2543,94 @@
     const cleanName = sanitizeRegionName(name);
     const key = normalizeKey(cleanName);
     if (!key) return null;
-    if (!state.regions[key]) state.regions[key] = { key, name: cleanName, parent: '', firstSeen: turnIdx, lastSeen: turnIdx, visits: 0, conditions: [], cast: [] };
+    if (!state.regions[key]) {
+      state.regions[key] = { key, name: cleanName, parent: '', firstSeen: turnIdx, lastSeen: turnIdx, visits: 0, conditions: [], cast: [], neighbors: {} };
+    }
     const r = state.regions[key];
+    if (!r.neighbors || typeof r.neighbors !== 'object') r.neighbors = {};
     r.lastSeen = Math.max(Number(r.lastSeen || 0), turnIdx);
     const cleanParent = sanitizeRegionName(parent);
     if (cleanParent && normalizeKey(cleanParent) !== key && !r.parent) r.parent = cleanParent;
     return r;
   };
+  // Spatial graph edge linking two consecutive scene locations with optional story-time travel span.
+  const recordSpatialLink = (state, fromName = '', toName = '', turnIdx = 0, prevTime = '', nextTime = '') => {
+    const fk = normalizeKey(fromName);
+    const tk = normalizeKey(toName);
+    if (!fk || !tk || fk === tk) return;
+    const ra = state.regions[fk];
+    const rb = state.regions[tk];
+    if (!ra || !rb) return;
+    let travelMin = null;
+    const pa = parseStoryDate(prevTime);
+    const pb = parseStoryDate(nextTime);
+    if (pa && pb && pa.hasTime && pb.hasTime) {
+      const diff = Math.round((pb.ms - pa.ms) / 60000);
+      if (diff >= 0 && diff <= 720) travelMin = diff;
+    }
+    const touch = (src, dst) => {
+      if (!src.neighbors || typeof src.neighbors !== 'object') src.neighbors = {};
+      const cur = src.neighbors[dst.key] || { key: dst.key, name: dst.name, hops: 0, lastTurn: 0, minMinutes: null };
+      cur.name = dst.name;
+      cur.hops = Number(cur.hops || 0) + 1;
+      cur.lastTurn = Math.max(Number(cur.lastTurn || 0), turnIdx);
+      if (travelMin !== null && (cur.minMinutes === null || cur.minMinutes === undefined || travelMin < cur.minMinutes)) {
+        cur.minMinutes = travelMin;
+      }
+      src.neighbors[dst.key] = cur;
+      const entries = Object.values(src.neighbors);
+      if (entries.length > LIMITS.neighbors) {
+        src.neighbors = Object.fromEntries(
+          entries.sort((a, b) => (b.hops - a.hops) || (b.lastTurn - a.lastTurn)).slice(0, LIMITS.neighbors).map(e => [e.key, e])
+        );
+      }
+    };
+    touch(ra, rb);
+    touch(rb, ra);
+  };
+  const areNeighbors = (state, regA, regB) => {
+    if (!regA || !regB) return false;
+    return Boolean(regA.neighbors?.[regB.key] || regB.neighbors?.[regA.key]);
+  };
+
+  const sanitizeFactionName = (raw = '') => {
+    let s = compactText(raw, 40);
+    if (!s) return '';
+    const pm = /[가-힣]$/.test(s) ? s.match(PARTICLE_RE) : null;
+    if (pm && s.length - pm[0].length >= 2 && FACTION_SUFFIX_RE.test(s.slice(0, -pm[0].length))) {
+      s = s.slice(0, -pm[0].length);
+    }
+    if (FACTION_KO_STOP_PREFIX_RE.test(s)) return '';
+    return s;
+  };
   const ensureFaction = (state, name, turnIdx) => {
-    const clean = compactText(name, 40);
+    const clean = sanitizeFactionName(name);
     const key = normalizeKey(clean);
     if (!key) return null;
-    if (!state.factions[key]) state.factions[key] = { key, name: clean, firstSeen: turnIdx, lastSeen: turnIdx, mentions: 0, notes: [], regions: [] };
+    if (!state.factions[key]) {
+      state.factions[key] = { key, name: clean, firstSeen: turnIdx, lastSeen: turnIdx, mentions: 0, notes: [], regions: [], disposition: 0 };
+    }
     const f = state.factions[key];
+    if (!Number.isFinite(Number(f.disposition))) f.disposition = 0;
     f.lastSeen = Math.max(Number(f.lastSeen || 0), turnIdx);
     return f;
   };
+  const nudgeFactionDisposition = (faction, text = '') => {
+    if (!faction || !text) return;
+    const hostile = FACTION_HOSTILE_RE.test(text);
+    const friendly = FACTION_FRIENDLY_RE.test(text);
+    if (hostile && !friendly) faction.disposition = clamp(Number(faction.disposition || 0) - 18, -100, 100, 0);
+    else if (friendly && !hostile) faction.disposition = clamp(Number(faction.disposition || 0) + 15, -100, 100, 0);
+  };
+  const factionStanceLabel = (disp = 0) => {
+    const d = Number(disp || 0);
+    if (d <= -50) return '적대·수배';
+    if (d <= -18) return '경계';
+    if (d >= 50) return '동맹·신뢰';
+    if (d >= 18) return '우호';
+    return '중립';
+  };
+
   const pushTimed = (list, text, turnIdx, limit) => {
     const value = compactText(text, 160);
     const key = normalizeKey(value);
@@ -2331,17 +2639,26 @@
     next.push({ text: value, turnIdx });
     return next.sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0)).slice(-limit);
   };
-  // The region a subject names: an exact name, else the longest region name inside it, else the shortest one containing it.
+
+  // Boundary-aware region lookup: avoids 2-char places ("성문", "복도") false-matching unrelated compound nouns ("성문서", "복도식").
   const regionFor = (state, subject = '') => {
     const key = normalizeKey(subject);
     if (!key) return null;
     if (state.regions[key]) return state.regions[key];
     const all = Object.values(state.regions).filter(r => r.key.length >= 2);
-    // On a tie the later name wins: in "시계탑 기계실" the room is more specific than the tower.
-    const inside = all.filter(r => key.includes(r.key)).sort((a, b) => (b.key.length - a.key.length) || (key.lastIndexOf(b.key) - key.lastIndexOf(a.key)))[0];
-    return inside || all.filter(r => r.key.includes(key)).sort((a, b) => a.key.length - b.key.length)[0] || null;
+    const inside = all
+      .map(r => ({ r, pos: hasBoundaryMatch(key, r.key) }))
+      .filter(x => x.pos >= 0)
+      .sort((a, b) => (b.r.key.length - a.r.key.length) || (b.pos - a.pos))[0];
+    if (inside) return inside.r;
+    if (key.length >= 2) {
+      const outer = all
+        .filter(r => hasBoundaryMatch(r.key, key) >= 0)
+        .sort((a, b) => a.key.length - b.key.length)[0];
+      if (outer) return outer;
+    }
+    return null;
   };
-  // "1302호" and "1302호 거실 바닥" are the same place; so are two subjects inside one known region.
   const unitRootOf = (s = '') => {
     const m = /^(\d+호|[가-힣A-Za-z0-9]{1,8}(?:호|동|관|층))\s+/.exec(textOf(s));
     return m ? normalizeKey(m[1]) : '';
@@ -2355,9 +2672,6 @@
     const rb = regionFor(state, b);
     return Boolean(ra && rb && ra.key === rb.key);
   };
-  // "배추밭" is "마을 가게 뒤편 배추밭" without its qualifiers: the same last word, the rest in front.
-  // "다빈의 집 마루" is a part of "다빈의 집", not another name for it; a one-letter word ("집", "방")
-  // is too common to name one place.
   const sameNameOf = (a = '', b = '') => {
     const ka = normalizeKey(a);
     const kb = normalizeKey(b);
@@ -2366,8 +2680,6 @@
     const [long, short] = ka.length >= kb.length ? [ka, kb] : [kb, ka];
     return short.replace(/\s+/g, '').length >= 2 && long.endsWith(` ${short}`);
   };
-  // Conditions take one name per place: a region's (from LOC), else the name the place's
-  // conditions already go by, so one field does not show up as "배추밭" and as its full name.
   const placeNameFor = (state, subject = '') => {
     const name = compactText(subject, 60);
     const key = normalizeKey(name);
@@ -2382,12 +2694,11 @@
       .sort((a, b) => Number(b.turnIdx || 0) - Number(a.turnIdx || 0))[0];
     return known ? known.subject : name;
   };
-  const upsertRule =(state, subject, text, kind, turnIdx) => {
+  const upsertRule = (state, subject, text, kind, turnIdx) => {
     if (kind === 'condition') return upsertCondition(state, subject, text, turnIdx);
     const value = compactText(text, 180);
     const key = normalizeKey(`${subject}|${value}`);
     if (!normalizeKey(value)) return null;
-    // The same rule written again (or nearly so) counts as another sighting.
     const existing = state.rules.find(r => r.key === key)
       || state.rules.find(r => r.kind === 'rule' && nearText(r.text, value));
     if (existing) {
@@ -2400,10 +2711,6 @@
     state.rules.push(row);
     return row;
   };
-  // The older line without the clauses a newer line at the same place tells again: the same kind
-  // of change, or nearly the same words. Between rooms of one unit only passing weather, light,
-  // sound or smell counts as the same kind. Returns '' when nothing is left, the line itself when
-  // nothing is told again.
   const withoutRestated = (oldText = '', fresh = [], { ambientOnly = false } = {}) => {
     const parts = clausePartsOf(oldText);
     if (!parts.length || !fresh.length) return oldText;
@@ -2416,11 +2723,6 @@
     if (!keep.length) return '';
     return keep.map((p, i) => (i < keep.length - 1 ? `${p.text}${p.sep}` : (p.sep ? closeClause(p.text) : p.text))).join('');
   };
-  // A newer condition replaces older ones at the same place that describe the same kind of change
-  // (sky, light, sound…) or nearly the same thing, clause by clause: "문은 닫혀 있음" told again
-  // leaves the older "벌레 소리만 남은 정적, 문은 닫혀 있음" its sound. A place goes by one name,
-  // and one line told twice in a turn is one row. A fact seen three times that is not passing
-  // weather, light, sound or smell becomes a rule.
   const upsertCondition = (state, rawSubject, text, turnIdx) => {
     const value = compactText(text, 180);
     if (!normalizeKey(value)) return null;
@@ -2443,7 +2745,6 @@
     const fresh = clausePartsOf(value).map(p => ({ text: p.text, aspect: aspectOf(p.text) }));
     const rows = state.rules;
     state.rules = rows.filter((r) => {
-      // Only older lines are replaced; two lines of one turn describe two different things.
       if (r.kind !== 'condition' || Number(r.turnIdx || 0) >= turnIdx) return true;
       const rAspect = r.aspect ?? aspectOf(r.text);
       if (normalizeKey(r.subject) === subj && (!aspect || !rAspect || rAspect === aspect)) return false;
@@ -2478,7 +2779,6 @@
     }
     return row;
   };
-  // Region condition lists follow the same rule: one entry per kind of change.
   const pushCondition = (list, text, turnIdx, limit) => {
     const value = compactText(text, 160);
     if (!normalizeKey(value)) return ensureArray(list);
@@ -2488,10 +2788,7 @@
     return next.sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0)).slice(-limit);
   };
 
-  // ── Pressure clocks ──
-  // The model rewords the same pending pressure from turn to turn ("A의 재전화 또는 방문",
-  // "A의 방문 가능성"). An open clock that names the same thing takes the new wording instead
-  // of a second clock opening; the words it went by stay as aliases for RESOLVED keys.
+  // ── Story-time aware Pressure Clocks ──
   const clockNames = c => [c.label, c.key, ...ensureArray(c.aliases)].filter(Boolean);
   const clockMatches = (c, label) => clockNames(c).some(n => sameThing(n, label));
   const addAlias = (c, name) => {
@@ -2499,13 +2796,29 @@
     if (!k || k === c.key) return;
     c.aliases = [...new Set([...ensureArray(c.aliases), k])].slice(-8);
   };
-  const raiseClock = (state, label, body, region, t) => {
+  const raiseClock = (state, label, body, region, t, storyTime = '') => {
     const ck = normalizeKey(label);
     if (!ck) return null;
     const c = state.clocks.find(x => x.key === ck || ensureArray(x.aliases).includes(ck))
       || state.clocks.filter(x => x.status === 'open').sort((a, b) => b.lastSeen - a.lastSeen).find(x => clockMatches(x, label));
+    const timeNow = compactText(storyTime || state.timeline?.current || '', 60);
+    const dueCandidate = estimateDeadlineDueMs(`${label} ${body}`, timeNow);
     if (!c) {
-      const row = { key: ck, label, text: compactText(body, 160), region, openedAt: t, lastSeen: t, ticks: 1, status: 'open', resolvedAt: 0, aliases: [] };
+      const row = {
+        key: ck,
+        label,
+        text: compactText(body, 160),
+        region,
+        openedAt: t,
+        lastSeen: t,
+        openedTime: timeNow,
+        lastSeenTime: timeNow,
+        dueMs: dueCandidate || 0,
+        ticks: 1,
+        status: 'open',
+        resolvedAt: 0,
+        aliases: []
+      };
       state.clocks.push(row);
       return row;
     }
@@ -2513,6 +2826,9 @@
     c.label = label;
     if (body) c.text = compactText(body, 160);
     if (region) c.region = region;
+    if (!c.openedTime && timeNow) c.openedTime = timeNow;
+    if (timeNow) c.lastSeenTime = timeNow;
+    if (dueCandidate) c.dueMs = dueCandidate;
     if (c.status === 'resolved') { c.status = 'open'; c.resolvedAt = 0; }
     if (c.lastSeen !== t) c.ticks += 1;
     c.lastSeen = Math.max(Number(c.lastSeen || 0), t);
@@ -2528,11 +2844,27 @@
       if (hit) { c.status = 'resolved'; c.resolvedAt = t; }
     });
   };
-  const quietClock = (c, last) => c.status === 'open' && (Number(last || 0) - Number(c.lastSeen || 0)) >= CLOCK_QUIET_TURNS;
+  // Time-aware quiet check: if 12+ turns passed in slow dialogue, keep the clock awake when
+  // either its parsed deadline is imminent/overdue or fewer than 18 in-story hours elapsed since last mention.
+  const quietClock = (c, last, nowTimeText = '') => {
+    if (!c || c.status !== 'open') return false;
+    const turnGap = Number(last || 0) - Number(c.lastSeen || 0);
+    if (turnGap < CLOCK_QUIET_TURNS) return false;
+    if (nowTimeText) {
+      const urg = clockUrgencyOf(c, nowTimeText);
+      if (urg.state === 'imminent' || urg.state === 'soon' || (urg.state === 'overdue' && turnGap < CLOCK_QUIET_TURNS * 2)) {
+        return false;
+      }
+      const pSeen = parseStoryDate(c.lastSeenTime || c.openedTime || '');
+      const pNow = parseStoryDate(nowTimeText);
+      if (pSeen && pNow && pNow.ms >= pSeen.ms) {
+        const elapsedHours = (pNow.ms - pSeen.ms) / 3600000;
+        if (elapsedHours < CLOCK_AWAKE_STORY_HOURS && turnGap < CLOCK_QUIET_TURNS * 3) return false;
+      }
+    }
+    return true;
+  };
 
-  // Saved state from older versions: whole lines keyed by their first 24 characters, a new clock
-  // for every rewording, conditions that pile up per subject, and rules pushed out by conditions.
-  // Repair it in place on every load; a second pass only finds what the first one left.
   const tidyWorld = (state) => {
     const resplit = (subject, text) => {
       const { key, text: rest } = splitLine(subject, text);
@@ -2565,6 +2897,7 @@
         settleCondition(row);
       }
     });
+
     const cleanRegions = {};
     Object.values(state.regions).forEach((region) => {
       if (!region || typeof region !== 'object') return;
@@ -2575,6 +2908,20 @@
       if (normalizeKey(cleanParent) === ck) cleanParent = '';
       const conds = ensureArray(region.conditions).slice().sort((a, b) => Number(a?.turnIdx || 0) - Number(b?.turnIdx || 0))
         .reduce((list, c) => pushCondition(list, c?.text, Number(c?.turnIdx || 0), LIMITS.conditions), []);
+      const rawNeighbors = region.neighbors && typeof region.neighbors === 'object' && !Array.isArray(region.neighbors) ? region.neighbors : {};
+      const neighbors = {};
+      Object.values(rawNeighbors).forEach((nb) => {
+        const nbName = sanitizeRegionName(nb?.name || '');
+        const nbKey = normalizeKey(nbName || nb?.key || '');
+        if (!nbKey || nbKey === ck) return;
+        neighbors[nbKey] = {
+          key: nbKey,
+          name: nbName || nbKey,
+          hops: Math.max(1, Number(nb?.hops || 1)),
+          lastTurn: Math.max(0, Number(nb?.lastTurn || 0)),
+          minMinutes: nb?.minMinutes !== null && nb?.minMinutes !== undefined && Number.isFinite(Number(nb.minMinutes)) ? Number(nb.minMinutes) : null
+        };
+      });
       const existing = cleanRegions[ck];
       if (!existing) {
         cleanRegions[ck] = {
@@ -2582,7 +2929,8 @@
           key: ck,
           name: cleanName,
           parent: cleanParent,
-          conditions: conds
+          conditions: conds,
+          neighbors
         };
       } else {
         existing.visits = Number(existing.visits || 0) + Number(region.visits || 0);
@@ -2590,11 +2938,51 @@
         existing.lastSeen = Math.max(Number(existing.lastSeen || 0), Number(region.lastSeen || 0));
         if (!existing.parent && cleanParent) existing.parent = cleanParent;
         conds.forEach((c) => { existing.conditions = pushCondition(existing.conditions, c.text, Number(c.turnIdx || 0), LIMITS.conditions); });
+        Object.values(neighbors).forEach((nb) => {
+          const prevNb = existing.neighbors[nb.key];
+          if (!prevNb) existing.neighbors[nb.key] = nb;
+          else {
+            prevNb.hops += nb.hops;
+            prevNb.lastTurn = Math.max(prevNb.lastTurn, nb.lastTurn);
+            if (nb.minMinutes !== null && (prevNb.minMinutes === null || nb.minMinutes < prevNb.minMinutes)) prevNb.minMinutes = nb.minMinutes;
+          }
+        });
       }
     });
     state.regions = cleanRegions;
 
-    // Merge until nothing changes: a later wording can bridge two that did not match each other.
+    // Clean factions (strip particles & generic modifier false-positives)
+    const cleanFactions = {};
+    Object.values(state.factions || {}).forEach((fac) => {
+      if (!fac || typeof fac !== 'object') return;
+      const cleanName = sanitizeFactionName(fac.name || '');
+      const fk = normalizeKey(cleanName);
+      if (!fk) return;
+      const disp = clamp(Math.round(Number(fac.disposition || 0)), -100, 100, 0);
+      const existing = cleanFactions[fk];
+      if (!existing) {
+        cleanFactions[fk] = {
+          ...fac,
+          key: fk,
+          name: cleanName,
+          mentions: Math.max(1, Number(fac.mentions || 1)),
+          firstSeen: Number(fac.firstSeen || 0),
+          lastSeen: Number(fac.lastSeen || 0),
+          notes: ensureArray(fac.notes).slice(-LIMITS.notes),
+          regions: uniqueTexts(ensureArray(fac.regions), 4),
+          disposition: disp
+        };
+      } else {
+        existing.mentions += Math.max(1, Number(fac.mentions || 1));
+        existing.firstSeen = Math.min(existing.firstSeen, Number(fac.firstSeen || 0));
+        existing.lastSeen = Math.max(existing.lastSeen, Number(fac.lastSeen || 0));
+        ensureArray(fac.notes).forEach((n) => { existing.notes = pushTimed(existing.notes, n?.text, Number(n?.turnIdx || 0), LIMITS.notes); });
+        existing.regions = uniqueTexts([...existing.regions, ...ensureArray(fac.regions)], 4);
+        if (Math.abs(disp) > Math.abs(existing.disposition)) existing.disposition = disp;
+      }
+    });
+    state.factions = cleanFactions;
+
     let clocks = ensureArray(state.clocks).filter(c => c && typeof c === 'object' && normalizeKey(c.label || c.key))
       .filter((c) => {
         if (c.status === 'open') {
@@ -2607,7 +2995,22 @@
         const { key, text } = splitLine(textOf(c.label), textOf(c.text));
         const label = compactText(key || shortLabel(text || c.label), 80);
         const body = key ? text : (normalizeKey(text) !== normalizeKey(label) ? text : '');
-        const out = { ...c, label, text: compactText(body, 160), aliases: ensureArray(c.aliases), ticks: Math.max(1, Number(c.ticks || 1)), openedAt: Number(c.openedAt || 0), lastSeen: Number(c.lastSeen || 0), resolvedAt: Number(c.resolvedAt || 0) };
+        const openedTime = compactText(c.openedTime || '', 60);
+        const lastSeenTime = compactText(c.lastSeenTime || openedTime, 60);
+        const dueMs = Number(c.dueMs || 0) || estimateDeadlineDueMs(`${label} ${body}`, lastSeenTime || openedTime);
+        const out = {
+          ...c,
+          label,
+          text: compactText(body, 160),
+          aliases: ensureArray(c.aliases),
+          ticks: Math.max(1, Number(c.ticks || 1)),
+          openedAt: Number(c.openedAt || 0),
+          lastSeen: Number(c.lastSeen || 0),
+          openedTime,
+          lastSeenTime,
+          dueMs,
+          resolvedAt: Number(c.resolvedAt || 0)
+        };
         if (!out.key) out.key = normalizeKey(label);
         if (normalizeKey(label) !== out.key) addAlias(out, label);
         return out;
@@ -2627,6 +3030,9 @@
         into.region = newer.region || into.region;
         into.openedAt = Math.min(into.openedAt, c.openedAt);
         into.lastSeen = Math.max(into.lastSeen, c.lastSeen);
+        into.openedTime = into.openedTime || c.openedTime || '';
+        into.lastSeenTime = newer.lastSeenTime || into.lastSeenTime || c.lastSeenTime || '';
+        into.dueMs = newer.dueMs || into.dueMs || c.dueMs || 0;
         into.resolvedAt = Math.max(into.resolvedAt, c.resolvedAt);
         into.ticks += c.ticks;
         into.aliases = into.aliases.filter(x => x !== into.key);
@@ -2634,16 +3040,18 @@
       clocks = merged;
     }
     state.clocks = clocks;
+    applyWorldEdits(state);
     return state;
   };
+
   const scanFactions = (text = '') => {
     const src = String(text || '');
     const out = [];
     let m;
     FACTION_SCAN_RE.lastIndex = 0;
     while ((m = FACTION_SCAN_RE.exec(src))) {
-      const name = textOf(m[1]);
-      if (name && !FACTION_KO_STOP_RE.test(name)) out.push(name);
+      const name = sanitizeFactionName(m[1]);
+      if (name) out.push(name);
     }
     FACTION_SCAN_EN_RE.lastIndex = 0;
     while ((m = FACTION_SCAN_EN_RE.exec(src))) {
@@ -2695,8 +3103,7 @@
     return filtered.slice(0, limit).map(([g]) => g.replace(/_/g, ' ')).join(', ');
   };
 
-  // Deterministic ingestion of one analyzed turn.
-  // ── World Ripples / Aftershocks (Dusk ripple.js concept: code-driven recovery stages, 0 LLM calls) ──
+  // ── World Ripples / Aftershocks (with 1-hop spatial adjacency awareness) ──
   const RIPPLE_CATEGORIES = Object.freeze([
     { category: 'damage', duration: 14, re: /화재|불타|붕괴|파괴|폭발|폐허|침수|무너|\b(?:fire|destroy(?:ed)?|collapse[ds]?|ruin(?:ed|s)?)\b/i },
     { category: 'supply', duration: 10, re: /부족|고갈|봉쇄|단절|기근|품귀|배급|\b(?:shortage|blockade|famine|ration(?:s|ed)?)\b/i },
@@ -2715,9 +3122,6 @@
     if (ratio < 0.75) return 'lingering';
     return 'fading';
   };
-  // Where a ripple sits relative to the current scene. 'here': the scene's place, a room inside it or
-  // a region containing it; 'away': another known place; 'global': a person gone, or a subject that is
-  // not a known place (a faction, "the city"), which can weigh on any scene.
   const regionChainKeys = (state, region) => {
     const keys = [];
     let cur = region;
@@ -2740,6 +3144,7 @@
     if (!hereRegion) return 'global';
     if (regionChainKeys(state, hereRegion).includes(subjRegion.key)) return 'here';
     if (regionChainKeys(state, subjRegion).includes(hereRegion.key)) return 'here';
+    if (areNeighbors(state, hereRegion, subjRegion)) return 'nearby';
     return 'away';
   };
   const ingestRipplesFromTurn = (state, p, locName, turnIdx) => {
@@ -2802,14 +3207,22 @@
   const ingestTurn = (state, turn, cfg = {}) => {
     const t = turn.turnIdx;
     const p = turn.packet;
+    const prevLoc = state.meta.lastLoc || '';
+    const prevTime = state.meta.lastTime || state.timeline.current || '';
+    const turnTime = compactText(p.time || state.timeline.current || '', 60);
 
-    // Region map
+    // Region map & spatial graph edge
     const { name: locName, parent } = splitLocation(p.loc);
     let region = null;
     if (locName) {
       if (parent) ensureRegion(state, parent, t);
       region = ensureRegion(state, locName, t, parent);
-      if (normalizeKey(state.meta.lastLoc) !== normalizeKey(locName) || !region.visits) region.visits += 1;
+      if (normalizeKey(prevLoc) !== normalizeKey(locName) || !region.visits) {
+        region.visits += 1;
+        if (prevLoc && normalizeKey(prevLoc) !== normalizeKey(locName)) {
+          recordSpatialLink(state, prevLoc, locName, t, prevTime, turnTime);
+        }
+      }
       region.cast = p.cast.slice(0, 8);
     }
 
@@ -2824,9 +3237,12 @@
       if (target && kind === 'condition' && row?.kind === 'condition') target.conditions = pushCondition(target.conditions, value, t, LIMITS.conditions);
       if (cfg.trackFactions !== false && FACTION_SUFFIX_RE.test(subject)) {
         const f = ensureFaction(state, subject, t);
-        f.mentions += 1;
-        f.notes = pushTimed(f.notes, value, t, LIMITS.notes);
-        if (locName && !f.regions.includes(locName)) f.regions = [...f.regions, locName].slice(-4);
+        if (f) {
+          f.mentions += 1;
+          f.notes = pushTimed(f.notes, value, t, LIMITS.notes);
+          nudgeFactionDisposition(f, value);
+          if (locName && !f.regions.includes(locName)) f.regions = [...f.regions, locName].slice(-4);
+        }
       }
     });
 
@@ -2835,14 +3251,19 @@
       const factionText = [p.s, ...p.N.map(i => `${i.key} ${i.text}`), ...p.P.map(i => `${i.key} ${i.text}`), ...p.E.map(i => i.key)].join(' \n ');
       scanFactions(factionText).forEach((name) => {
         const f = ensureFaction(state, name, t);
+        if (!f) return;
         f.mentions += 1;
+        nudgeFactionDisposition(f, p.s);
         if (locName && !f.regions.includes(locName)) f.regions = [...f.regions, locName].slice(-4);
       });
       p.N.forEach(({ key, text }) => {
         if (FACTION_SUFFIX_RE.test(key)) {
           const f = ensureFaction(state, key, t);
-          f.mentions += 1;
-          f.notes = pushTimed(f.notes, text, t, LIMITS.notes);
+          if (f) {
+            f.mentions += 1;
+            f.notes = pushTimed(f.notes, text, t, LIMITS.notes);
+            nudgeFactionDisposition(f, text);
+          }
         }
       });
     }
@@ -2854,25 +3275,28 @@
       state.events = [...state.events.filter(e => normalizeKey(`${e.subject}|${e.text}`) !== normalizeKey(`${key}|${text}`)), { subject: compactText(key, 60), text: compactText(text, 160), turnIdx: t }].slice(-LIMITS.events);
     });
 
-    // Pressure clocks from deadline-bearing P hooks
-    p.P.forEach((item) => {
-      const { key, text } = splitLine(item.key, item.text);
-      const label = compactText(key || shortLabel(text), 80);
-      const body = text && normalizeKey(text) !== normalizeKey(label) ? text : '';
-      if (!hasDeadlineSignal(`${label} ${body}`)) return;
-      raiseClock(state, label, body, locName, t);
-    });
-    p.resolved.forEach(key => resolveClocks(state, key, t));
-    if (cfg.trackRipples !== false) ingestRipplesFromTurn(state, p, locName, t);
-
-    // Timeline
+    // Timeline updated before clocks so clock openedTime & dueMs anchor accurately
     const time = p.time;
-    if (time) state.timeline.current = compactText(time, 60);
+    if (time) {
+      state.timeline.current = compactText(time, 60);
+      state.meta.lastTime = state.timeline.current;
+    }
     if (p.cal) state.timeline.calendar = compactText(p.cal, 60);
     const lastMark = state.timeline.marks[state.timeline.marks.length - 1];
     if ((time || locName) && (!lastMark || lastMark.time !== time || normalizeKey(lastMark.loc) !== normalizeKey(locName))) {
       state.timeline.marks = [...state.timeline.marks.filter(m => m.turnIdx !== t), { turnIdx: t, time: compactText(time, 60), loc: locName }].slice(-LIMITS.marks);
     }
+
+    // Pressure clocks from deadline-bearing P hooks (with story-time anchoring)
+    p.P.forEach((item) => {
+      const { key, text } = splitLine(item.key, item.text);
+      const label = compactText(key || shortLabel(text), 80);
+      const body = text && normalizeKey(text) !== normalizeKey(label) ? text : '';
+      if (!hasDeadlineSignal(`${label} ${body}`)) return;
+      raiseClock(state, label, body, locName, t, state.timeline.current);
+    });
+    p.resolved.forEach(key => resolveClocks(state, key, t));
+    if (cfg.trackRipples !== false) ingestRipplesFromTurn(state, p, locName, t);
 
     if (cfg.trackGenre !== false) scoreGenre(state, [p.s, ...p.W.map(i => i.text), ...p.N.map(i => i.text)].join(' '), t);
 
@@ -2881,14 +3305,11 @@
     if (locName) state.meta.lastLoc = locName;
     rememberTurnId(state.meta, t, turn.id);
   };
-  // L1 episodes condense several turns; their structural W facts are the durable world rules.
-  // Episode conditions are history (older than the live turns), so only rules are taken.
+
   const ingestEpisode = (state, episode = {}, cfg = {}) => {
     const packet = episode?.packet && typeof episode.packet === 'object' ? episode.packet : {};
     const t = Math.max(0, Math.floor(Number(episode?.endTurnIdx ?? state.meta.lastTurnIdx ?? 0)) || 0);
     let added = 0;
-    // An episode's W lines are its persistent setting facts; only passing weather, light, sound
-    // or smell is left out.
     axisItems(packet, 'W').forEach((item) => {
       const { key, text: value } = splitLine(item.key, item.text);
       if (!value) return;
@@ -2899,14 +3320,17 @@
     });
     if (cfg.trackFactions !== false) {
       scanFactions(`${textOf(packet.s)} ${axisItems(packet, 'N').map(i => `${i.key} ${i.text}`).join(' ')}`).forEach((name) => {
-        ensureFaction(state, name, t).mentions += 1;
-        added += 1;
+        const f = ensureFaction(state, name, t);
+        if (f) {
+          f.mentions += 1;
+          added += 1;
+        }
       });
     }
     trimState(state, cfg);
     return added;
   };
-  const trimState = (state, cfg = {}) => {
+  const trimState = (state, _cfg = {}) => {
     const trimMap = (map, limit, scoreFn) => {
       const rows = Object.values(map);
       if (rows.length <= limit) return map;
@@ -2914,7 +3338,6 @@
     };
     state.regions = trimMap(state.regions, LIMITS.regions, r => Number(r.lastSeen || 0) + Number(r.visits || 0));
     state.factions = trimMap(state.factions, LIMITS.factions, f => Number(f.lastSeen || 0) + Number(f.mentions || 0));
-    // Rules and conditions have their own room, so a run of weather lines cannot push rules out.
     const ruleRows = state.rules.filter(r => r.kind === 'rule');
     const envRows = state.rules.filter(r => r.kind !== 'rule');
     if (ruleRows.length > LIMITS.rules || envRows.length > LIMITS.environment) {
@@ -2935,7 +3358,7 @@
   };
 
   // ══════════════════════════════════════════════════════════════════════════
-  // Prompt rendering
+  // Prompt rendering & scene-relevance selection
   // ══════════════════════════════════════════════════════════════════════════
   const allAspectsOf = (text = '') => {
     const s = String(text || '');
@@ -2943,32 +3366,30 @@
     COND_ASPECTS.forEach(([id, , , re]) => { if (re.test(s)) out.add(id); });
     return out;
   };
+  // Morphology-aware stem tokens: preserves full Korean noun roots instead of 2-char truncation ("경찰서" !== "경찰관").
   const stemTokensOf = (text = '') => {
     const out = new Set();
     for (const w of (String(text || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])) {
       let s = w;
       const isHangul = /[가-힣]/.test(s);
-      const m = isHangul && /[가-힣]$/.test(s) ? s.match(PARTICLE_RE) : null;
-      if (m && s.length - m[0].length >= 2) s = s.slice(0, -m[0].length);
       if (isHangul) {
-        if (s.length >= 2) out.add(s.slice(0, 2));
+        s = stripKoEnding(s);
+        if (s.length >= 2 && !LIKE_STOP.has(s)) out.add(s);
       } else {
         if (/^[a-z]{4,}$/.test(s)) s = s.replace(/(?:ing|ed|es|s)$/, '');
-        if (s.length >= 3) out.add(s);
+        if (s.length >= 3 && !LIKE_STOP.has(s)) out.add(s);
       }
     }
     return out;
   };
-  // Two clauses that tell the same fact: nearly the same spelling, or most word stems shared
-  // ("복도 쪽 문은 그대로 닫혀 있음" / "복도 문은 루아가 잠근 채 닫혀 있음").
   const sameClause = (x = '', y = '') => {
-    if (nearText(x, y) || dice(bigramsOf(x), bigramsOf(y)) >= 0.45) return true;
+    if (nearText(x, y) || dice(bigramsOf(x), bigramsOf(y)) >= 0.52) return true;
     const sx = stemTokensOf(x);
     const sy = stemTokensOf(y);
     let shared = 0;
     sx.forEach((k) => { if (sy.has(k)) shared += 1; });
     const minT = Math.min(sx.size, sy.size);
-    return minT >= 2 && ((shared >= 2 && shared / minT >= 0.5) || (shared >= 3 && shared / minT >= 0.35));
+    return minT >= 2 && ((shared >= 2 && shared / minT >= 0.6) || (shared >= 3 && shared / minT >= 0.45));
   };
   const overlapsCondition = (existingText = '', candidateText = '') => {
     if (nearText(existingText, candidateText)) return true;
@@ -2976,8 +3397,6 @@
     const cb = String(candidateText || '').split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
     return ca.some(x => cb.some(y => sameClause(x, y)));
   };
-  // Conditions around the scene now: the current place's own list first, then lines from the last
-  // few turns; one line per kind of change at a place, avoiding repeated or overlapping clauses.
   const currentConditions = (state, turnsBack = 3) => {
     const last = Number(state.meta.lastTurnIdx || 0);
     const here = state.regions[normalizeKey(state.meta.lastLoc)] || null;
@@ -3025,49 +3444,136 @@
     const tb = textOf(b);
     const pick = LibraLink?.utils?.time?.pickNewer;
     if (typeof pick === 'function') return pick(ta, tb);
-    const parseIso = (s) => {
-      const m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})[\sT]+(\d{1,2}):(\d{2})/);
-      return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])) : null;
-    };
-    const ma = parseIso(ta);
-    const mb = parseIso(tb);
-    if (ma !== null && mb !== null) return mb > ma ? tb : ta;
     return ta || tb;
   };
-  const buildPromptBlocks = (state, cfg = {}, ctx = {}) => {
+
+  // Extract scene query text from turnContext for semantic/lexical ranking when archive exceeds limits
+  const sceneQueryFromCtx = (state, ctx = {}) => {
+    const here = state.regions[normalizeKey(state.meta.lastLoc)] || null;
+    const parts = [
+      state.meta.lastLoc,
+      here?.parent,
+      ...(here?.cast || []),
+      textOf(ctx?.userInput || ctx?.input || ctx?.query || ctx?.message || ''),
+      textOf(ctx?.continuityState?.narrative?.focus || ctx?.continuityState?.narrative?.summary || ''),
+      ...state.events.slice(-2).map(e => `${e.subject} ${e.text}`)
+    ].filter(Boolean);
+    return compactText(parts.join(' '), 360);
+  };
+  const lexicalRelevance = (queryTokens, queryText, itemText) => {
+    if (!queryTokens.size || !itemText) return 0;
+    const itemTokens = stemTokensOf(itemText);
+    if (!itemTokens.size) return 0;
+    let shared = 0;
+    queryTokens.forEach((t) => { if (itemTokens.has(t)) shared += 1; });
+    const overlap = shared / Math.max(1, Math.min(queryTokens.size, itemTokens.size));
+    const bg = queryText ? dice(bigramsOf(queryText), bigramsOf(itemText)) : 0;
+    return overlap * 0.7 + bg * 0.3;
+  };
+
+  const selectArchiveSubset = (items, limit, getText, queryText, semScores = null, alwaysKeepFn = null) => {
+    if (items.length <= limit) return items;
+    const qTokens = stemTokensOf(queryText);
+    const scored = items.map((item, idx) => {
+      const txt = getText(item);
+      const sem = semScores && semScores.has(txt) ? Number(semScores.get(txt) || 0) : 0;
+      const lex = lexicalRelevance(qTokens, queryText, txt);
+      const pin = typeof alwaysKeepFn === 'function' && alwaysKeepFn(item) ? 1.5 : 0;
+      // Slight foundational bonus for early canon items so unqueried ties remain deterministic
+      const canonBonus = Math.max(0, 0.08 - idx * 0.002);
+      return { item, idx, score: pin + sem * 0.65 + lex * 0.45 + canonBonus };
+    });
+    // Pick top-N by relevance, then restore firstSeen/canonical order to preserve KV-cache prefix stability!
+    return scored
+      .sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+      .slice(0, limit)
+      .sort((a, b) => a.idx - b.idx)
+      .map(x => x.item);
+  };
+
+  // Jurisdictional factions active in the current location with non-neutral stance
+  const activeJurisdictionFactions = (state) => {
+    const loc = textOf(state.meta?.lastLoc || '');
+    if (!loc) return [];
+    const hereReg = regionFor(state, loc);
+    return Object.values(state.factions || {}).filter((f) => {
+      if (Math.abs(Number(f.disposition || 0)) < 18) return false;
+      return ensureArray(f.regions).some((rName) => {
+        if (samePlace(state, rName, loc)) return true;
+        const fReg = regionFor(state, rName);
+        return Boolean(hereReg && fReg && (regionChainKeys(state, hereReg).includes(fReg.key) || areNeighbors(state, hereReg, fReg)));
+      });
+    });
+  };
+
+  const buildPromptBlocks = (state, cfg = {}, ctx = {}, semScores = null) => {
     const n = MODE_LIMITS[cfg.promptMode] || MODE_LIMITS.balanced;
     const budget = Math.max(300, Number(ctx?.budgetChars > 0 ? ctx.budgetChars : (cfg.promptBudgetChars || 5500)));
     const codex = state.codex || {};
     const last = Number(state.meta.lastTurnIdx || 0);
+    const sceneTime = pickNewerIsoTime(state.timeline.current, ctx?.continuityState?.narrative?.sceneTime);
+    const queryText = cfg.semanticArchive !== false ? sceneQueryFromCtx(state, ctx) : '';
 
     const rules = state.rules
       .filter(r => r.kind === 'rule')
       .sort((a, b) => (Number(a.firstSeen || a.turnIdx || 0) - Number(b.firstSeen || b.turnIdx || 0)) || String(a.key || '').localeCompare(String(b.key || '')));
-    const lawLines = uniqueTexts([
+    const allLaws = uniqueTexts([
       ...ensureArray(codex.laws).filter(l => !isTransientSceneCondition('', l)),
       ...rules
         .filter(r => !isTransientSceneCondition(r.subject, r.text))
         .map(r => (normalizeKey(r.subject) && !normalizeKey(r.text).includes(normalizeKey(r.subject)) ? `${r.subject}: ${r.text}` : r.text))
-    ], n + 1).map(l => `- Law: ${compactText(l, 160)}`);
+    ], LIMITS.rules);
+    const pickedLaws = cfg.semanticArchive !== false && queryText
+      ? selectArchiveSubset(allLaws, n + 1, l => l, queryText, semScores)
+      : allLaws.slice(0, n + 1);
+    const lawLines = pickedLaws.map(l => `- Law: ${compactText(l, 160)}`);
+
     const institutionLines = ensureArray(codex.institutions).slice(0, 4).map(i => (i?.name ? `- Institution (${compactText(i.name, 40)}): ${compactText(i.summary, 140)}` : '')).filter(Boolean);
     const codexFactions = new Map(ensureArray(codex.factions).filter(f => f?.name).map(f => [normalizeKey(f.name), f]));
-    const factionLines = cfg.trackFactions === false ? [] : Object.values(state.factions)
-      .sort((a, b) => (Number(a.firstSeen || 0) - Number(b.firstSeen || 0)) || String(a.key || '').localeCompare(String(b.key || '')))
-      .slice(0, n)
-      .map((f) => {
-        const c = codexFactions.get(f.key) || {};
-        const bits = [c.goal ? `goal ${compactText(c.goal, 80)}` : '', c.stance ? `stance ${compactText(c.stance, 60)}` : '', !c.goal && !c.stance && f.notes.length ? compactText(f.notes[0].text, 90) : ''].filter(Boolean);
-        return `- Faction: ${f.name}${bits.length ? ` — ${bits.join('; ')}` : ''}`;
-      });
+    const allFactions = cfg.trackFactions === false ? [] : Object.values(state.factions)
+      .sort((a, b) => (Number(a.firstSeen || 0) - Number(b.firstSeen || 0)) || String(a.key || '').localeCompare(String(b.key || '')));
+    const pickedFactions = cfg.semanticArchive !== false && queryText
+      ? selectArchiveSubset(
+          allFactions,
+          n,
+          f => `${f.name} ${codexFactions.get(f.key)?.goal || ''} ${f.regions.join(' ')} ${f.notes.map(x => x.text).join(' ')}`,
+          queryText,
+          semScores,
+          f => Math.abs(Number(f.disposition || 0)) >= 25
+        )
+      : allFactions.slice(0, n);
+    const factionLines = pickedFactions.map((f) => {
+      const c = codexFactions.get(f.key) || {};
+      const disp = Number(f.disposition || 0);
+      const dispBit = Math.abs(disp) >= 18 ? `disposition ${factionStanceLabel(disp)} (${disp > 0 ? `+${disp}` : disp})` : '';
+      const bits = [c.goal ? `goal ${compactText(c.goal, 80)}` : '', c.stance ? `stance ${compactText(c.stance, 60)}` : '', dispBit, !c.goal && !c.stance && f.notes.length ? compactText(f.notes[0].text, 90) : ''].filter(Boolean);
+      return `- Faction: ${f.name}${bits.length ? ` — ${bits.join('; ')}` : ''}`;
+    });
+
     const codexRegions = new Map(ensureArray(codex.regions).filter(r => r?.name).map(r => [normalizeKey(r.name), r]));
-    const regionLines = Object.values(state.regions)
-      .filter(r => codexRegions.has(r.key) || r.visits >= 3 || (r.parent && r.visits >= 2))
-      .sort((a, b) => (Number(a.firstSeen || 0) - Number(b.firstSeen || 0)) || String(a.key || '').localeCompare(String(b.key || '')))
-      .slice(0, n)
-      .map((r) => {
-        const c = codexRegions.get(r.key);
-        return `- Region: ${r.name}${r.parent ? ` (in ${r.parent})` : ''}${c?.summary ? ` — ${compactText(c.summary, 110)}` : ''}`;
-      });
+    const hereKey = normalizeKey(state.meta.lastLoc || '');
+    const hereReg = state.regions[hereKey] || null;
+    const candidateRegions = Object.values(state.regions)
+      .filter(r => r.key === hereKey || codexRegions.has(r.key) || r.visits >= 2 || areNeighbors(state, hereReg, r))
+      .sort((a, b) => (Number(a.firstSeen || 0) - Number(b.firstSeen || 0)) || String(a.key || '').localeCompare(String(b.key || '')));
+    const pickedRegions = cfg.semanticArchive !== false && queryText
+      ? selectArchiveSubset(
+          candidateRegions,
+          n,
+          r => `${r.name} ${r.parent} ${codexRegions.get(r.key)?.summary || ''}`,
+          queryText,
+          semScores,
+          r => r.key === hereKey || areNeighbors(state, hereReg, r)
+        )
+      : candidateRegions.slice(0, n);
+    const regionLines = pickedRegions.map((r) => {
+      const c = codexRegions.get(r.key);
+      const nbs = Object.values(r.neighbors || {}).sort((a, b) => b.hops - a.hops).slice(0, 3)
+        .map(nb => `${nb.name}${nb.minMinutes != null ? `(~${nb.minMinutes}m)` : ''}`);
+      const linkBit = nbs.length ? ` [links: ${nbs.join(', ')}]` : '';
+      return `- Region: ${r.name}${r.parent ? ` (in ${r.parent})` : ''}${c?.summary ? ` — ${compactText(c.summary, 100)}` : ''}${linkBit}`;
+    });
+
     const tone = textOf(codex.tone || '') || (cfg.trackGenre !== false ? stableGenreLineOf(state) : '');
     const archiveLines = [...lawLines, ...institutionLines, ...factionLines, ...regionLines];
     const archiveRes = archiveLines.length
@@ -3075,31 +3581,49 @@
       : { text: '', clipped: false };
     const archive = archiveRes.text;
 
-    const sceneTime = pickNewerIsoTime(state.timeline.current, ctx?.continuityState?.narrative?.sceneTime);
     const conditions = currentConditions(state).slice(0, n).map(c => `- Condition: ${compactText(c.text, 150)}${c.subject && normalizeKey(c.subject) !== normalizeKey(state.meta.lastLoc) ? ` (${c.subject})` : ''}`);
-    const clockLines = state.clocks.filter(c => c.status === 'open' && !quietClock(c, last)).sort((a, b) => b.lastSeen - a.lastSeen).slice(0, n)
-      .map(c => `- Pressure Clock: ${c.label}${c.text ? ` — ${compactText(c.text, 120)}` : ''} (open since T${c.openedAt}${c.ticks > 1 ? `, raised ${c.ticks}×` : ''})`);
+    const clockLines = state.clocks.filter(c => c.status === 'open' && !quietClock(c, last, sceneTime)).sort((a, b) => {
+      const ua = clockUrgencyOf(a, sceneTime);
+      const ub = clockUrgencyOf(b, sceneTime);
+      const rank = { overdue: 3, imminent: 2, soon: 1 };
+      return ((rank[ub.state] || 0) - (rank[ua.state] || 0)) || (b.lastSeen - a.lastSeen);
+    }).slice(0, n).map((c) => {
+      const urg = clockUrgencyOf(c, sceneTime);
+      const urgBit = urg.label ? `, ${urg.label}` : '';
+      return `- Pressure Clock: ${c.label}${c.text ? ` — ${compactText(c.text, 120)}` : ''} (open since T${c.openedAt}${c.ticks > 1 ? `, raised ${c.ticks}×` : ''}${urgBit})`;
+    });
     const eventLines = state.events.filter(e => last - e.turnIdx <= 6).slice(-Math.max(1, n - 1)).reverse().map((e) => {
       const subNorm = normalizeKey(e.subject || '');
       const txtNorm = normalizeKey(e.text || '');
       const prefix = e.subject && (!subNorm || (!txtNorm.startsWith(subNorm) && !txtNorm.includes(subNorm))) ? `${e.subject} — ` : '';
       return `- World Event: ${prefix}${e.text} (T${e.turnIdx})`;
     });
+    const jurisdictionLines = cfg.trackFactions === false ? [] : activeJurisdictionFactions(state).slice(0, 2).map((f) => {
+      const d = Number(f.disposition || 0);
+      return `- Faction Presence: ${f.name} (${factionStanceLabel(d)}, ${d > 0 ? `+${d}` : d}) active around ${state.meta.lastLoc}`;
+    });
     const lastLocKey = normalizeKey(state.meta.lastLoc || '');
-    // A ripple at another place stays out of the scene's pressure; while fresh it is still news.
     const rippleLines = cfg.trackRipples === false ? [] : ensureArray(state.ripples)
       .map(r => ({ r, stage: rippleStageOf(r, last), where: rippleLocality(state, r) }))
-      .filter(x => x.stage && (x.where !== 'away' || x.stage === 'fresh'))
+      .filter(x => x.stage && (x.where === 'here' || x.where === 'global' || (x.where === 'nearby' && x.stage !== 'fading') || (x.where === 'away' && x.stage === 'fresh')))
       .sort((a, b) => {
+        const wRank = { here: 3, global: 2, nearby: 1, away: 0 };
         const aLocal = lastLocKey && normalizeKey(a.r.subject).includes(lastLocKey) ? 1 : 0;
         const bLocal = lastLocKey && normalizeKey(b.r.subject).includes(lastLocKey) ? 1 : 0;
-        return (Number(b.where !== 'away') - Number(a.where !== 'away')) || (bLocal - aLocal) || (b.r.startTurn - a.r.startTurn);
+        return ((wRank[b.where] || 0) - (wRank[a.where] || 0)) || (bLocal - aLocal) || (b.r.startTurn - a.r.startTurn);
       })
       .slice(0, 3)
-      .map(({ r, stage, where }) => `- Aftershock${where === 'away' ? ' elsewhere' : ''} [${stage}]: ${r.subject} — ${compactText(r.text, 120)}`);
+      .map(({ r, stage, where }) => `- Aftershock${where === 'away' ? ' elsewhere' : (where === 'nearby' ? ' nearby' : '')} [${stage}]: ${r.subject} — ${compactText(r.text, 120)}`);
+
+    const neighborHint = hereReg && Object.keys(hereReg.neighbors || {}).length
+      ? `- Connected Places: ${Object.values(hereReg.neighbors).sort((a, b) => b.hops - a.hops).slice(0, 4).map(nb => `${nb.name}${nb.minMinutes != null ? ` (~${nb.minMinutes}m)` : ''}`).join(', ')}`
+      : '';
+
     const liveLines = [
       state.meta.lastLoc || sceneTime ? `- Scene: ${[state.meta.lastLoc, sceneTime, state.timeline.calendar].filter(Boolean).join(' | ')} (T${last})` : '',
+      neighborHint,
       ...conditions,
+      ...jurisdictionLines,
       ...clockLines,
       ...eventLines,
       ...rippleLines,
@@ -3130,13 +3654,20 @@
     const directives = [];
     const facts = [];
 
-    // 1) Neutral scene facts (always kept lossless)
+    // 1) Neutral scene facts & spatial connections
     const sceneBits = [state.meta.lastLoc, sceneTime, state.timeline.calendar].filter(Boolean).join(' | ');
     if (sceneBits) {
       const sceneText = storyLang === 'ja'
         ? `場面状況: ${sceneBits} (T${last})`
         : (storyLang === 'en' ? `Scene: ${sceneBits} (T${last})` : `장면 현황: ${sceneBits} (T${last})`);
       facts.push(makeFact({ key: 'world:scene', category: 'world', priority: 82, text: sceneText }));
+    }
+    const hereReg = state.regions[normalizeKey(state.meta.lastLoc || '')] || null;
+    const nbs = Object.values(hereReg?.neighbors || {}).sort((a, b) => b.hops - a.hops).slice(0, 3);
+    if (nbs.length) {
+      const nbStr = nbs.map(nb => `${nb.name}${nb.minMinutes != null ? `(~${nb.minMinutes}분)` : ''}`).join(', ');
+      const nbText = storyLang === 'ja' ? `隣接場所: ${nbStr}` : (storyLang === 'en' ? `Connected places: ${nbStr}` : `인접 이동 경로: ${nbStr}`);
+      facts.push(makeFact({ key: 'world:neighbors', category: 'world', priority: 60, text: nbText }));
     }
     currentConditions(state).slice(0, 3).forEach((c, idx) => {
       const cText = `${compactText(c.text, 140)}${c.subject && normalizeKey(c.subject) !== normalizeKey(state.meta.lastLoc) ? ` (${c.subject})` : ''}`;
@@ -3150,7 +3681,7 @@
       facts.push(makeFact({ key: `world:evt:${e.turnIdx}:${idx}`, category: 'world', priority: 64, text: eText }));
     });
 
-    // 2) Directives (rules, clocks, ripples, forecast)
+    // 2) Directives (warnings, story-time clocks, faction jurisdiction alerts, ripples, forecast)
     ensureArray(codex.warnings).slice(0, 2).forEach((w, idx) => {
       const rule = compactText(w, 140);
       if (rule) {
@@ -3167,11 +3698,20 @@
         }));
       }
     });
-    state.clocks.filter(c => c.status === 'open' && !quietClock(c, last)).sort((a, b) => b.lastSeen - a.lastSeen).slice(0, 2).forEach((c, idx) => {
-      const label = `${c.label}${c.text ? ` — ${compactText(c.text, 90)}` : ''}`;
+
+    state.clocks.filter(c => c.status === 'open' && !quietClock(c, last, sceneTime)).sort((a, b) => {
+      const ua = clockUrgencyOf(a, sceneTime);
+      const ub = clockUrgencyOf(b, sceneTime);
+      const rank = { overdue: 3, imminent: 2, soon: 1 };
+      return ((rank[ub.state] || 0) - (rank[ua.state] || 0)) || (b.lastSeen - a.lastSeen);
+    }).slice(0, 2).forEach((c, idx) => {
+      const urg = clockUrgencyOf(c, sceneTime);
+      const urgSuffix = urg.label ? ` [${urg.label}]` : '';
+      const label = `${c.label}${c.text ? ` — ${compactText(c.text, 90)}` : ''}${urgSuffix}`;
+      const urgentBoost = (urg.state === 'overdue' || urg.state === 'imminent') ? 8 : 0;
       directives.push(makeDirective({
         kind: 'gravity',
-        priority: idx === 0 ? 68 : 60,
+        priority: (idx === 0 ? 68 : 60) + urgentBoost,
         code: 'world.clock',
         directiveKey: `wc:clock:${c.key || idx}`,
         params: { label },
@@ -3179,19 +3719,35 @@
         source: PLUGIN_ID,
       }));
     });
+
+    if (cfg.trackFactions !== false) {
+      activeJurisdictionFactions(state).slice(0, 1).forEach((f) => {
+        const d = Number(f.disposition || 0);
+        const stanceTxt = d <= -18
+          ? `${f.name} 관할 구역 경계·적대 (${d})`
+          : `${f.name} 우호·지원 영향권 (+${d})`;
+        directives.push(makeDirective({
+          kind: 'gravity',
+          priority: Math.abs(d) >= 50 ? 70 : 58,
+          directiveKey: `wc:faction:${f.key}`,
+          text: stanceTxt,
+          source: PLUGIN_ID,
+        }));
+      });
+    }
+
     const lastLocKey = normalizeKey(state.meta.lastLoc || '');
-    // Only ripples that can reach this scene become scene pressure ("직전 사건의 여파가 장면에 남아
-    // 있다"); a fresh one somewhere else is passed on as a plain fact about that place.
     const rippleRows = cfg.trackRipples === false ? [] : ensureArray(state.ripples)
       .map(r => ({ r, stage: rippleStageOf(r, last), where: rippleLocality(state, r) }))
       .filter(x => x.stage);
-    rippleRows.filter(x => x.where === 'away' && x.stage === 'fresh').slice(0, 1).forEach(({ r }) => {
+    rippleRows.filter(x => (x.where === 'away' && x.stage === 'fresh') || (x.where === 'nearby' && x.stage === 'lingering')).slice(0, 1).forEach(({ r, where }) => {
       const body = `${r.subject} — ${compactText(r.text, 100)} (T${r.startTurn})`;
-      const text = storyLang === 'ja' ? `場面外の出来事: ${body}` : (storyLang === 'en' ? `Elsewhere: ${body}` : `장면 밖 소식: ${body}`);
+      const prefixKo = where === 'nearby' ? '인접 구역 여파' : '장면 밖 소식';
+      const text = storyLang === 'ja' ? `場面外の出来事: ${body}` : (storyLang === 'en' ? `Elsewhere: ${body}` : `${prefixKo}: ${body}`);
       facts.push(makeFact({ key: `world:away:${r.id || normalizeKey(r.subject)}`, category: 'world', priority: 58, text }));
     });
     if (cfg.trackRipples !== false) rippleRows
-      .filter(x => x.where !== 'away')
+      .filter(x => x.where === 'here' || x.where === 'global' || (x.where === 'nearby' && x.stage === 'fresh'))
       .sort((a, b) => {
         const aLocal = lastLocKey && normalizeKey(a.r.subject).includes(lastLocKey) ? 1 : 0;
         const bLocal = lastLocKey && normalizeKey(b.r.subject).includes(lastLocKey) ? 1 : 0;
@@ -3226,10 +3782,9 @@
   };
 
   // ══════════════════════════════════════════════════════════════════════════
-  // AI codex pass
+  // AI codex pass (with supersession-safe law merging)
   // ══════════════════════════════════════════════════════════════════════════
   const evidenceText = (state, turns = [], episodes = []) => {
-    // Prompt-cache order: oldest-first stable codex evidence & anchored histories first, volatile per-turn lines last.
     const allEps = ensureArray(episodes);
     const anchoredEps = anchoredTail(allEps, 8, 4);
     const earlierEps = allEps.slice(0, Math.max(0, allEps.length - anchoredEps.length))
@@ -3244,11 +3799,14 @@
     const regions = Object.values(state.regions)
       .sort((a, b) => (Number(a.firstSeen || 0) - Number(b.firstSeen || 0)) || String(a.name || '').localeCompare(String(b.name || '')))
       .slice(0, 16)
-      .map(r => `${r.name}${r.parent ? ` in ${r.parent}` : ''}${r.conditions.length ? `: ${r.conditions.map(c => c.text).join(' / ')}` : ''}`);
+      .map((r) => {
+        const links = Object.values(r.neighbors || {}).slice(0, 3).map(nb => nb.name);
+        return `${r.name}${r.parent ? ` in ${r.parent}` : ''}${links.length ? ` (links: ${links.join(', ')})` : ''}${r.conditions.length ? `: ${r.conditions.map(c => c.text).join(' / ')}` : ''}`;
+      });
     const factions = Object.values(state.factions)
       .sort((a, b) => (Number(a.firstSeen || 0) - Number(b.firstSeen || 0)) || String(a.name || '').localeCompare(String(b.name || '')))
       .slice(0, 12)
-      .map(f => `${f.name}${f.notes.length ? `: ${f.notes.map(x => x.text).join(' / ')}` : ''}`);
+      .map(f => `${f.name}${f.disposition ? ` [stance ${f.disposition > 0 ? `+${f.disposition}` : f.disposition}]` : ''}${f.notes.length ? `: ${f.notes.map(x => x.text).join(' / ')}` : ''}`);
     const anchoredTurns = anchoredTail(turns, 16, 8);
     const clocks = state.clocks.slice(0, 12).map(c => `${c.label} [${c.status}]${c.text ? `: ${c.text}` : ''}`);
     const prevCodex = state.codex;
@@ -3274,27 +3832,41 @@
       state.meta.lastLoc ? `Current Scene: ${state.meta.lastLoc}${state.timeline.current ? ` | ${state.timeline.current}` : ''}` : ''
     ].filter(Boolean).join('\n\n');
   };
-  const mergeNamedCodexList = (nextList = [], prevList = [], limit = 8) => {
+  const mergeNamedCodexList = (nextList = [], prevList = [], limit = 8, hiddenMap = null) => {
     const out = [];
     const seen = new Set();
     for (const item of [...ensureArray(nextList), ...ensureArray(prevList)]) {
       const k = normalizeKey(item?.name || '');
-      if (!k || seen.has(k)) continue;
+      if (!k || seen.has(k) || (hiddenMap && hiddenMap[k]?.hidden)) continue;
       seen.add(k);
       out.push(item);
       if (out.length >= limit) break;
     }
     return out;
   };
-  const mergeCodex = (prev = {}, next = {}) => {
+  // Supersession-safe merge: since the AI prompt receives Previous Codex and is instructed to return
+  // the full valid law list (plus optional repealedLaws), non-empty next.laws replaces stale zombie laws
+  // instead of blindly appending old repealed laws back up to 8.
+  const mergeCodex = (prev = {}, next = {}, edits = null) => {
     const p = prev && typeof prev === 'object' ? prev : {};
     const n = next && typeof next === 'object' ? next : {};
+    const hiddenRules = edits?.hiddenRules || {};
+    const repealed = ensureArray(n.repealedLaws).map(l => compactText(l, 220)).filter(Boolean);
+    const isRepealedOrHidden = (law) => {
+      const lk = normalizeKey(law);
+      if (!lk || hiddenRules[lk] || hiddenRules[normalizeKey(`world|${law}`)]) return true;
+      return repealed.some(rep => sameThing(rep, law) || nearText(rep, law));
+    };
+    const nextLaws = ensureArray(n.laws).filter(l => !isTransientSceneCondition('', l) && !isRepealedOrHidden(l));
+    const mergedLaws = nextLaws.length
+      ? uniqueTexts(nextLaws, 8)
+      : uniqueTexts(ensureArray(p.laws).filter(l => !isTransientSceneCondition('', l) && !isRepealedOrHidden(l)), 8);
     return {
       summary: n.summary || p.summary || '',
-      laws: uniqueTexts([...ensureArray(n.laws), ...ensureArray(p.laws)], 8).filter(l => !isTransientSceneCondition('', l)),
+      laws: mergedLaws,
       institutions: mergeNamedCodexList(n.institutions, p.institutions, 8),
-      factions: mergeNamedCodexList(n.factions, p.factions, 8),
-      regions: mergeNamedCodexList(n.regions, p.regions, 10),
+      factions: mergeNamedCodexList(n.factions, p.factions, 8, edits?.factionPatches),
+      regions: mergeNamedCodexList(n.regions, p.regions, 10, edits?.regionPatches),
       tone: n.tone || p.tone || '',
       forecast: n.forecast || p.forecast || '',
       warnings: ensureArray(n.warnings).length ? n.warnings : ensureArray(p.warnings).slice(0, 6),
@@ -3306,6 +3878,7 @@
   const normalizeCodex = (parsed = {}, turnIdx = 0) => ({
     summary: compactText(parsed?.summary || '', 240),
     laws: uniqueTexts(ensureArray(parsed?.laws).map(l => compactText(l, 220)).filter(l => !isTransientSceneCondition('', l)), 8),
+    repealedLaws: uniqueTexts(ensureArray(parsed?.repealedLaws).map(l => compactText(l, 220)), 8),
     institutions: ensureArray(parsed?.institutions).filter(i => i && typeof i === 'object' && i.name).slice(0, 8).map(i => ({ name: compactText(i.name, 60), summary: compactText(i.summary, 200) })),
     factions: ensureArray(parsed?.factions).filter(f => f && typeof f === 'object' && f.name).slice(0, 8).map(f => ({ name: compactText(f.name, 60), goal: compactText(f.goal, 160), stance: compactText(f.stance, 120) })),
     regions: ensureArray(parsed?.regions).filter(r => r && typeof r === 'object' && r.name).slice(0, 10).map(r => ({ name: compactText(r.name, 70), summary: compactText(r.summary, 180) })),
@@ -3318,10 +3891,7 @@
   });
 
   // ══════════════════════════════════════════════════════════════════════════
-  // Extension factory
-  // ══════════════════════════════════════════════════════════════════════════
-  // ══════════════════════════════════════════════════════════════════════════
-  // App look: a status window, region cards and a one-screen world dashboard
+  // App look: status window, spatial region cards, interactive world dashboard
   // ══════════════════════════════════════════════════════════════════════════
   const WC_CSS = `
 .wc{display:flex;flex-direction:column;gap:12px}
@@ -3329,7 +3899,7 @@
 .wc-k{display:block;font-size:11px;color:#7d8597;margin-bottom:3px}
 .wc-hud{border:1px solid #2a3142;border-radius:14px;padding:14px 16px;background:linear-gradient(135deg,color-mix(in srgb,var(--ext-accent) 12%,#11151d),#11151d 62%)}
 .wc-hud-top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
-.wc-place{font-size:19px;font-weight:750;line-height:1.3}
+.wc-place{font-size:19px;font-weight:750;line-height:1.3;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .wc-path{font-size:12px;color:#8a93a6;margin-top:2px}
 .wc-clock{text-align:right}
 .wc-time{font-size:17px;font-weight:700}
@@ -3351,10 +3921,13 @@
 .wc-chip.is-now{color:#0d1016;background:var(--ext-accent);border-color:transparent;font-weight:700}
 .wc-chip.is-ai{color:#a78bfa;border-color:rgba(167,139,250,.45)}
 .wc-chip.is-hot{color:#fdba74;border-color:rgba(251,146,60,.45)}
-.wc-h{display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:14px;font-weight:700}
+.wc-chip.is-bad{color:#fca5a5;border-color:rgba(248,113,113,.5)}
+.wc-chip.is-ok{color:#6ee7b7;border-color:rgba(52,211,153,.45)}
+.wc-chip.is-link{color:#93c5fd;border-color:rgba(96,165,250,.38)}
+.wc-h{display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:14px;font-weight:700;flex-wrap:wrap}
 .wc-h small{font-weight:400;font-size:11.5px;color:#7d8597}
 .wc-h .wc-act{margin-left:auto;display:flex;gap:6px;align-items:center}
-.wc-regions{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.wc-regions{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:10px}
 .wc-region{display:flex;flex-direction:column;gap:6px;padding:12px 13px;border:1px solid #232836;border-radius:12px;background:#141821;min-width:0}
 .wc-region.is-now{border-color:color-mix(in srgb,var(--ext-accent) 65%,transparent);background:linear-gradient(160deg,color-mix(in srgb,var(--ext-accent) 10%,#141821),#141821 70%)}
 .wc-region-top{display:flex;align-items:flex-start;gap:6px}
@@ -3376,16 +3949,16 @@
 .wc-row{display:flex;align-items:flex-start;gap:8px;padding:6px 0;border-top:1px dashed #232836;font-size:13px;line-height:1.5}
 .wc-row:first-of-type{border-top:0;padding-top:0}
 .wc-row-main{flex:1;min-width:0;overflow-wrap:anywhere}
-.wc-row-meta{flex:none;font-size:11px;color:#6b7386;padding-top:2px;white-space:nowrap}
+.wc-row-meta{flex:none;display:flex;align-items:center;gap:5px;font-size:11px;color:#6b7386;padding-top:1px;white-space:nowrap}
 .wc-subj{display:inline-block;font-size:11px;color:#9aa2b3;background:#1a1f2b;border:1px solid #262c3a;border-radius:6px;padding:0 6px;margin-right:6px;vertical-align:1px}
 .wc-ck{display:flex;align-items:flex-start;gap:10px;padding:8px 0;border-top:1px dashed #232836}
 .wc-ck:first-of-type{border-top:0;padding-top:0}
 .wc-dial{flex:none;width:30px;height:30px;border-radius:50%;background:conic-gradient(var(--tone) calc(var(--pct) * 1%),#1f2431 0);display:grid;place-items:center}
 .wc-dial::after{content:"";width:18px;height:18px;border-radius:50%;background:#161a23}
-.wc-ck-label{font-size:13px;font-weight:650;line-height:1.45}
+.wc-ck-label{font-size:13px;font-weight:650;line-height:1.45;display:flex;align-items:flex-start;justify-content:space-between;gap:6px}
 .wc-ck-text{font-size:12px;color:#a9b1c2;line-height:1.45;margin-top:1px}
-.wc-ck-meta{font-size:11px;color:#7d8597;margin-top:3px}
-.wc-facs{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.wc-ck-meta{font-size:11px;color:#7d8597;margin-top:3px;display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.wc-facs{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
 .wc-fac{padding:11px 12px;border:1px solid #232836;border-radius:11px;background:#141821;display:flex;flex-direction:column;gap:5px;min-width:0}
 .wc-fac-top{display:flex;align-items:center;gap:6px}
 .wc-fac-name{flex:1;min-width:0;font-size:13.5px;font-weight:700;overflow-wrap:anywhere}
@@ -3393,6 +3966,15 @@
 .wc-fac-line em{font-style:normal;color:#7d8597;margin-right:4px}
 .wc-meter{height:4px;border-radius:3px;background:#1d2230;overflow:hidden}
 .wc-meter i{display:block;height:100%;width:var(--pct);background:var(--ext-accent)}
+.wc-disp-bar{position:relative;height:5px;border-radius:999px;background:#1b202d;overflow:hidden;margin:2px 0}
+.wc-disp-bar::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:#40485c}
+.wc-disp-bar i{position:absolute;top:0;bottom:0;border-radius:999px}
+.wc-mini-btn{appearance:none;border:1px solid #2a3142;background:#141822;color:#a9b1c2;border-radius:6px;padding:1px 6px;font:inherit;font-size:11px;line-height:1.4;cursor:pointer;white-space:nowrap}
+.wc-mini-btn:hover{background:#1d2331;color:#e8eaf0;border-color:#3b445b}
+.wc-mini-btn.is-ok:hover{border-color:rgba(52,211,153,.55);color:#6ee7b7}
+.wc-mini-btn.is-del:hover{border-color:rgba(248,113,113,.55);color:#fca5a5}
+.wc-form{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;padding-top:8px;border-top:1px dashed #232836}
+.wc-form .ext-app-input,.wc-form .ext-app-select{padding:5px 9px;font-size:12px}
 details.wc-more{margin-top:8px;border-top:1px dashed #232836;padding-top:6px}
 details.wc-more summary{cursor:pointer;font-size:12px;color:#8a93a6;list-style:none}
 details.wc-more summary::-webkit-details-marker{display:none}
@@ -3403,27 +3985,19 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
 .wc-empty-act{display:flex;flex-direction:column;align-items:center;gap:6px;margin:-4px 0 4px;text-align:center}
 .wc-asp{display:inline-block;width:1.4em;margin-right:2px;text-align:center}
 .wc-muted{font-size:12px;color:#6b7386}
-.wc-settings{max-width:820px;margin:0 auto}
-.wc-settings>.ext-app-card{margin-bottom:12px}
-.wc-set-row{display:grid;grid-template-columns:minmax(0,1fr) 210px;gap:14px;align-items:center;padding:9px 0;border-top:1px dashed #232836}
-.wc-set-row:first-of-type{border-top:0}
-.wc-set-label{font-size:13px}.wc-set-desc{font-size:11.5px;color:#6b7386;margin-top:2px}
-.wc-switch{display:flex;justify-content:flex-end}
-.wc-switch input{appearance:none;-webkit-appearance:none;width:38px;height:22px;border-radius:999px;background:#2a3040;position:relative;cursor:pointer;transition:background .15s;margin:0}
-.wc-switch input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#e8eaf0;transition:left .15s}
-.wc-switch input:checked{background:var(--ext-accent)}.wc-switch input:checked::after{left:19px}
+.wc-tools{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.wc-tools>.ext-app-card{margin:0}
 .wc-pre{white-space:pre-wrap;font-size:11.5px;line-height:1.5;margin:0;color:#c9cfdb;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
 .wc-pre-h{font-size:11.5px;font-weight:650;color:#9aa2b3;margin:10px 0 4px}
 .wc-pre-h:first-of-type{margin-top:0}
-.wc-danger{border-color:rgba(239,68,68,.5)!important;color:#fca5a5!important}
-@media (max-width:900px){.wc-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.wc-dash{grid-template-columns:1fr}.wc-genre{grid-template-columns:1fr;gap:8px}.wc-tone{text-align:left;max-width:none}.wc-set-row{grid-template-columns:1fr}}
+@media (max-width:900px){.wc-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.wc-dash{grid-template-columns:1fr}.wc-genre{grid-template-columns:1fr;gap:8px}.wc-tone{text-align:left;max-width:none}}
 `;
   const WC_GENRES = Object.freeze({
     fantasy: ['판타지', '#a78bfa'], scifi: ['SF', '#38bdf8'], horror: ['호러', '#f87171'], mystery: ['미스터리', '#fbbf24'],
     romance: ['로맨스', '#f472b6'], action: ['액션', '#fb923c'], slice_of_life: ['일상', '#4ade80'], political: ['정치', '#94a3b8']
   });
   const WC_MODE_KO = Object.freeze({ light: '가볍게', balanced: '균형', heavy: '강하게' });
-  // Genre weights as shares of 100, strongest first.
+  const WC_RIPPLE_STAGE_KO = Object.freeze({ fresh: '직후', lingering: '잔존', fading: '소강' });
   const genreShares = (state) => {
     const entries = Object.entries(state?.genre?.weights || {}).filter(([, w]) => Number(w) > 0).sort((a, b) => b[1] - a[1]);
     const total = entries.reduce((n, [, w]) => n + Number(w), 0);
@@ -3434,10 +4008,17 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
     });
   };
 
+  // ══════════════════════════════════════════════════════════════════════════
+  // Extension factory
+  // ══════════════════════════════════════════════════════════════════════════
   const factory = async (sdk) => {
     const settings = () => sdk.settings.getAll();
     const cache = new Map();
     const locks = new Map();
+    const dirtyTimers = new Map();
+    const dirtyStates = new Map();
+    const embCache = new Map();
+    let embAvailable = null;
     let stopped = false;
 
     const withLock = (scopeId, fn) => {
@@ -3458,23 +4039,94 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       cache.set(scopeId, state);
       return state;
     };
-    const persist = async (scopeId, state) => {
+    const flushPersist = async (scopeId = null) => {
+      const targets = scopeId ? (dirtyStates.has(scopeId) ? [scopeId] : []) : [...dirtyStates.keys()];
+      for (const sid of targets) {
+        clearTimeout(dirtyTimers.get(sid));
+        dirtyTimers.delete(sid);
+        const st = dirtyStates.get(sid);
+        dirtyStates.delete(sid);
+        if (st) await sdk.storage.setItem(STATE_KEY, st, sid).catch(() => {});
+      }
+    };
+    const persist = async (scopeId, state, { immediate = true } = {}) => {
       state.updatedAt = now();
       cache.set(scopeId, state);
-      await sdk.storage.setItem(STATE_KEY, state, scopeId);
+      if (immediate || stopped) {
+        clearTimeout(dirtyTimers.get(scopeId));
+        dirtyTimers.delete(scopeId);
+        dirtyStates.delete(scopeId);
+        await sdk.storage.setItem(STATE_KEY, state, scopeId);
+        return state;
+      }
+      dirtyStates.set(scopeId, state);
+      if (!dirtyTimers.has(scopeId)) {
+        dirtyTimers.set(scopeId, setTimeout(() => {
+          dirtyTimers.delete(scopeId);
+          const pendingState = dirtyStates.get(scopeId);
+          dirtyStates.delete(scopeId);
+          if (pendingState) void sdk.storage.setItem(STATE_KEY, pendingState, scopeId).catch(() => {});
+        }, PERSIST_DEBOUNCE_MS));
+      }
       return state;
     };
-    const mutate = (scopeId, fn) => withLock(scopeId, async () => {
+    const mutate = (scopeId, fn, opts = {}) => withLock(scopeId, async () => {
       const state = await load(scopeId);
       const out = await fn(state);
-      await persist(scopeId, state);
+      await persist(scopeId, state, opts);
       return out;
     });
+
+    // Optional semantic similarity map via sdk.embedding (cached in-memory per unique text, graceful lexical fallback)
+    const computeSemanticScores = async (state, cfg, ctx) => {
+      if (cfg.semanticArchive === false || !sdk.embedding) return null;
+      const n = MODE_LIMITS[cfg.promptMode] || MODE_LIMITS.balanced;
+      const ruleCount = state.rules.filter(r => r.kind === 'rule').length + ensureArray(state.codex?.laws).length;
+      const regionCount = Object.keys(state.regions).length;
+      if (ruleCount <= n + 1 && regionCount <= n) return null;
+      const query = sceneQueryFromCtx(state, ctx);
+      if (!query || query.length < 4) return null;
+      try {
+        if (embAvailable === null) {
+          const status = await Promise.race([sdk.embedding.getStatus(), sleep(800).then(() => null)]).catch(() => null);
+          embAvailable = Boolean(status && (status.ready || status.enabled || status.available || status.ok));
+        }
+        if (!embAvailable) return null;
+        const candidates = uniqueTexts([
+          ...ensureArray(state.codex?.laws),
+          ...state.rules.filter(r => r.kind === 'rule').map(r => (normalizeKey(r.subject) && !normalizeKey(r.text).includes(normalizeKey(r.subject)) ? `${r.subject}: ${r.text}` : r.text)),
+          ...Object.values(state.regions).map(r => `${r.name} ${r.parent}`),
+          ...Object.values(state.factions).map(f => `${f.name} ${f.regions.join(' ')}`)
+        ], 64);
+        const missing = [query, ...candidates].filter(t => t && !embCache.has(t));
+        if (missing.length) {
+          const vecs = await Promise.race([sdk.embedding.embedMany(missing.slice(0, 32)), sleep(1500).then(() => null)]).catch(() => null);
+          if (Array.isArray(vecs)) {
+            missing.slice(0, vecs.length).forEach((txt, i) => {
+              if (Array.isArray(vecs[i]) && vecs[i].length) {
+                if (embCache.size > 400) embCache.delete(embCache.keys().next().value);
+                embCache.set(txt, vecs[i]);
+              }
+            });
+          }
+        }
+        const qVec = embCache.get(query);
+        if (!qVec) return null;
+        const scores = new Map();
+        const { cosine } = LibraLink.utils.host;
+        for (const c of candidates) {
+          const cVec = embCache.get(c);
+          if (cVec) scores.set(c, Math.max(0, cosine(qVec, cVec)));
+        }
+        return scores;
+      } catch (_) {
+        return null;
+      }
+    };
 
     const fetchAllTurns = (scopeId, pageSize = 200, maxPages = 25) => LibraLink.utils.async.fetchAllTurns(sdk.memory, scopeId, { pageSize, maxPages });
     const fetchAllEpisodes = (scopeId, pageSize = 64, maxPages = 16) => LibraLink.utils.async.fetchAllEpisodes(sdk.memory, scopeId, { pageSize, maxPages });
 
-    // Re-derive tracked state from the core's active turns; the AI codex survives unless invalidated by a revert.
     const rebuild = async (scopeId, opts = {}) => {
       const [turns, episodes] = await Promise.all([
         fetchAllTurns(scopeId).catch(() => []),
@@ -3483,20 +4135,23 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       const cfg = settings();
       return mutate(scopeId, (state) => {
         const codex = state.codex;
+        const edits = normalizeWorldEdits(state.edits);
         const meta = state.meta;
         const fresh = emptyState(scopeId);
         fresh.meta = { ...fresh.meta, aiRuns: meta.aiRuns, lastAiTurn: meta.lastAiTurn, lastAiAt: meta.lastAiAt };
         Object.assign(state, fresh);
         state.codex = codex;
+        state.edits = edits;
         ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx).forEach(t => ingestTurn(state, t, cfg));
         ensureArray(episodes).forEach(ep => ingestEpisode(state, ep, cfg));
+        applyWorldEdits(state);
         if (opts?.isRevert && Number(meta.lastAiTurn || 0) > Number(state.meta.lastTurnIdx || 0)) {
           state.codex = emptyState(scopeId).codex;
           state.meta.lastAiTurn = 0;
           state.meta.lastAiAt = 0;
         }
         return { ok: true, scopeId, turns: ensureArray(turns).length, regions: Object.keys(state.regions).length };
-      });
+      }, { immediate: true });
     };
 
     const runAnalysis = async (scopeId, opts = {}) => {
@@ -3547,16 +4202,16 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       if (!parsed) throw new Error('codex: model did not return JSON');
       return mutate(scopeId, (st) => {
         const nextCodex = normalizeCodex(parsed, st.meta.lastTurnIdx);
-        st.codex = st.codex?.source === 'ai' ? mergeCodex(st.codex, nextCodex) : nextCodex;
+        st.codex = st.codex?.source === 'ai' ? mergeCodex(st.codex, nextCodex, st.edits) : mergeCodex({}, nextCodex, st.edits);
+        applyWorldEdits(st);
         st.meta.aiRuns += 1;
         st.meta.lastAiTurn = st.meta.lastTurnIdx;
         st.meta.lastAiAt = now();
         st.meta.lastError = '';
         return { ok: true, laws: st.codex.laws.length, factions: st.codex.factions.length };
-      });
+      }, { immediate: true });
     };
 
-    // Background queue: AI passes never run inside the core's turn hook.
     const aiQueue = (() => {
       const timers = new Map();
       const pending = new Map();
@@ -3581,6 +4236,7 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
         const start = now();
         while ((timers.size || active > 0) && now() - start < timeoutMs) await sleep(15);
         await chain.catch(() => undefined);
+        await flushPersist();
       };
       const cancel = () => { timers.forEach(t => clearTimeout(t)); timers.clear(); pending.clear(); };
       return { schedule, whenIdle, cancel };
@@ -3597,11 +4253,11 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
         if (knownId && view.id && knownId !== view.id) return 'rebuild';
         if (knownId && knownId === view.id) return 'dup';
         ingestTurn(st, view, cfg);
+        applyWorldEdits(st);
         await persist(scopeId, st);
         return 'ingested';
       });
       if (outcome === 'rebuild') {
-        // Same turn index, different record: the turn was rerolled or edited. Re-derive outside lock.
         await rebuild(scopeId);
       }
       if (outcome !== 'dup' && cfg.aiAnalysis === true) aiQueue.schedule(scopeId);
@@ -3609,6 +4265,9 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
     };
 
     const clearScope = (scopeId) => withLock(scopeId, async () => {
+      clearTimeout(dirtyTimers.get(scopeId));
+      dirtyTimers.delete(scopeId);
+      dirtyStates.delete(scopeId);
       cache.delete(scopeId);
       await sdk.storage.removeItem(STATE_KEY, scopeId);
       return { ok: true, scopeId };
@@ -3617,13 +4276,38 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
     const selfCheck = async () => {
       const probe = emptyState('__selfcheck__');
       const cfg = settings();
-      ingestTurn(probe, turnViewOf({ id: 'p1', turnIdx: 1, packet: { s: 'The guild sealed the gate.', loc: 'Old Town > Bell Square', cast: ['Eris', 'Jihun'], axes: { W: [{ key: 'Bell Square', text: 'curfew after midnight' }], P: [{ key: 'Open the gate', text: 'before midnight' }] } } }), cfg);
-      ingestTurn(probe, turnViewOf({ id: 'p2', turnIdx: 2, packet: { s: 'Eris climbs alone.', loc: 'Old Town > Bell Tower', cast: ['Eris'], axes: { W: [{ key: 'Bell Tower', text: 'thick fog' }] } } }), cfg);
+      ingestTurn(probe, turnViewOf({
+        id: 'p1',
+        turnIdx: 1,
+        packet: {
+          s: 'The guild sealed the gate.',
+          loc: 'Old Town > Bell Square',
+          time: '2026-05-10 22:00',
+          cast: ['Eris', 'Jihun'],
+          axes: {
+            W: [{ key: 'Bell Square', text: 'curfew after midnight' }],
+            P: [{ key: 'Open the gate', text: 'before midnight' }]
+          }
+        }
+      }), cfg);
+      ingestTurn(probe, turnViewOf({
+        id: 'p2',
+        turnIdx: 2,
+        packet: {
+          s: 'Eris climbs alone.',
+          loc: 'Old Town > Bell Tower',
+          time: '2026-05-10 22:15',
+          cast: ['Eris'],
+          axes: { W: [{ key: 'Bell Tower', text: 'thick fog' }] }
+        }
+      }), cfg);
       const blocks = buildPromptBlocks(probe, { promptMode: 'balanced', promptBudgetChars: 1400 }, {});
       const checks = {
         regions: Boolean(probe.regions['bell square']) && probe.regions['bell square'].parent === 'Old Town',
+        spatialGraph: Boolean(probe.regions['bell square']?.neighbors?.['bell tower']) && probe.regions['bell square'].neighbors['bell tower'].minMinutes === 15,
         rules: probe.rules.some(r => r.kind === 'rule') && probe.rules.some(r => r.kind === 'condition'),
-        clocks: probe.clocks.length === 1 && probe.clocks[0].status === 'open',
+        clocks: probe.clocks.length === 1 && probe.clocks[0].status === 'open' && probe.clocks[0].dueMs > 0,
+        stemSafety: !sameClause('경찰서 문이 닫혀 있음', '경찰관 표정이 굳어 있음'),
         prompt: blocks.live.includes('[World Core Live]'),
         connected: sdk.transport === 'link' ? sdk.isConnected() === true : true
       };
@@ -3638,36 +4322,176 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       getState: async (scopeId = 'global') => cloneValue(await load(scopeId), null),
       previewPrompt: async (scopeId = 'global') => buildPromptBlocks(await load(scopeId), settings(), {}),
       analyze: (scopeId = 'global') => runAnalysis(scopeId, { force: true }),
-      // Feed one analyzed turn ({ scopeId, turn }) as the core's turn hook would.
       analyzeTurnNow: (payload = {}) => handleTurn({ scope: { scopeId: scopeOf(payload) }, turn: payload?.turn || {} }),
       rebuild: (scopeId = 'global') => rebuild(scopeId),
       clearScope: (scopeId = 'global') => clearScope(scopeId),
       whenIdle: (timeoutMs) => aiQueue.whenIdle(timeoutMs),
+      resolveClock: (scopeId = 'global', keyOrLabel = '', status = 'resolved') => mutate(scopeId, (st) => {
+        const beforeEdits = cloneValue(normalizeWorldEdits(st.edits), defaultWorldEdits());
+        const nk = normalizeKey(keyOrLabel);
+        if (!nk) return { ok: false, reason: 'empty_key' };
+        const matched = st.clocks.find(c => normalizeKey(c.key) === nk || normalizeKey(c.label) === nk || clockMatches(c, keyOrLabel));
+        const targetKey = matched ? normalizeKey(matched.key || matched.label) : nk;
+        st.edits = normalizeWorldEdits(st.edits);
+        if (!status) delete st.edits.clockStatus[targetKey];
+        else st.edits.clockStatus[targetKey] = String(status);
+        applyWorldEdits(st);
+        return { ok: true, key: targetKey, status, beforeEdits };
+      }, { immediate: true }),
+      mendRipple: (scopeId = 'global', idOrText = '', mended = true) => mutate(scopeId, (st) => {
+        const beforeEdits = cloneValue(normalizeWorldEdits(st.edits), defaultWorldEdits());
+        const raw = textOf(idOrText);
+        if (!raw) return { ok: false, reason: 'empty_id' };
+        const nk = normalizeKey(raw);
+        const matched = st.ripples.find(r => r.id === raw || normalizeKey(r.id) === nk || normalizeKey(r.text) === nk || normalizeKey(r.subject) === nk);
+        const targetKey = matched ? String(matched.id) : raw;
+        st.edits = normalizeWorldEdits(st.edits);
+        st.edits.mendedRipples[targetKey] = { mended: Boolean(mended), mendedAtTurn: Number(st.meta?.lastTurnIdx || 0) };
+        applyWorldEdits(st);
+        return { ok: true, id: targetKey, mended: Boolean(mended), beforeEdits };
+      }, { immediate: true }),
+      upsertRule: (scopeId = 'global', spec = {}) => mutate(scopeId, (st) => {
+        const beforeEdits = cloneValue(normalizeWorldEdits(st.edits), defaultWorldEdits());
+        const subject = compactText(spec?.subject || 'World', 60);
+        const text = compactText(spec?.text || '', 180);
+        if (!text) return { ok: false, reason: 'empty_text' };
+        const kind = spec?.kind === 'condition' ? 'condition' : 'rule';
+        const key = normalizeKey(`${subject}|${text}`);
+        st.edits = normalizeWorldEdits(st.edits);
+        delete st.edits.hiddenRules[key];
+        delete st.edits.hiddenRules[normalizeKey(text)];
+        const existingIdx = st.edits.customRules.findIndex(r => r.key === key);
+        const entry = { subject, text, kind, key, turnIdx: Number(st.meta?.lastTurnIdx || 0), firstSeen: Number(st.meta?.lastTurnIdx || 0), hits: 2 };
+        if (existingIdx >= 0) st.edits.customRules[existingIdx] = entry;
+        else st.edits.customRules.push(entry);
+        applyWorldEdits(st);
+        return { ok: true, key, rule: entry, beforeEdits };
+      }, { immediate: true }),
+      hideRule: (scopeId = 'global', keyOrText = '', hidden = true) => mutate(scopeId, (st) => {
+        const beforeEdits = cloneValue(normalizeWorldEdits(st.edits), defaultWorldEdits());
+        const nk = normalizeKey(keyOrText);
+        if (!nk) return { ok: false, reason: 'empty_key' };
+        const matched = st.rules.find(r => r.key === nk || normalizeKey(r.text) === nk);
+        const targetKey = matched ? matched.key : nk;
+        st.edits = normalizeWorldEdits(st.edits);
+        if (hidden !== false) {
+          st.edits.hiddenRules[targetKey] = true;
+          st.edits.hiddenRules[nk] = true;
+        } else {
+          delete st.edits.hiddenRules[targetKey];
+          delete st.edits.hiddenRules[nk];
+        }
+        applyWorldEdits(st);
+        return { ok: true, key: targetKey, hidden: hidden !== false, beforeEdits };
+      }, { immediate: true }),
+      patchRegion: (scopeId = 'global', nameOrKey = '', patch = {}) => mutate(scopeId, (st) => {
+        const beforeEdits = cloneValue(normalizeWorldEdits(st.edits), defaultWorldEdits());
+        const rk = normalizeKey(nameOrKey || patch?.name || '');
+        if (!rk) return { ok: false, reason: 'empty_region' };
+        st.edits = normalizeWorldEdits(st.edits);
+        st.edits.regionPatches[rk] = { ...(st.edits.regionPatches[rk] || {}), ...patch, name: patch?.name || st.regions?.[rk]?.name || compactText(nameOrKey, 60) };
+        applyWorldEdits(st);
+        return { ok: true, key: rk, beforeEdits };
+      }, { immediate: true }),
+      patchFaction: (scopeId = 'global', nameOrKey = '', patch = {}) => mutate(scopeId, (st) => {
+        const beforeEdits = cloneValue(normalizeWorldEdits(st.edits), defaultWorldEdits());
+        const fk = normalizeKey(nameOrKey || patch?.name || '');
+        if (!fk) return { ok: false, reason: 'empty_faction' };
+        st.edits = normalizeWorldEdits(st.edits);
+        st.edits.factionPatches[fk] = { ...(st.edits.factionPatches[fk] || {}), ...patch, name: patch?.name || st.factions?.[fk]?.name || compactText(nameOrKey, 60) };
+        applyWorldEdits(st);
+        return { ok: true, key: fk, beforeEdits };
+      }, { immediate: true }),
+      patchCodex: (scopeId = 'global', patch = {}) => mutate(scopeId, (st) => {
+        const beforeCodex = cloneValue(st.codex, null);
+        const cur = st.codex && typeof st.codex === 'object' ? st.codex : normalizeCodex({}, st.meta?.lastTurnIdx || 0);
+        st.codex = {
+          ...normalizeCodex({ ...cur, ...patch }, st.meta?.lastTurnIdx || 0),
+          source: 'overseer'
+        };
+        return { ok: true, codex: cloneValue(st.codex, null), beforeCodex };
+      }, { immediate: true }),
+      patchLocation: (scopeId = 'global', loc = '') => mutate(scopeId, (st) => {
+        const beforeEdits = cloneValue(normalizeWorldEdits(st.edits), defaultWorldEdits());
+        const beforeLoc = String(st.meta?.lastLoc || '');
+        const clean = compactText(loc, 80);
+        st.edits = normalizeWorldEdits(st.edits);
+        st.edits.locationOverride = clean ? { loc: clean, turnIdx: Number(st.meta?.lastTurnIdx || 0) } : null;
+        if (clean) {
+          const { name: locName, parent } = splitLocation(clean);
+          if (locName) {
+            const t = Number(st.meta?.lastTurnIdx || 0);
+            if (parent) ensureRegion(st, parent, t);
+            ensureRegion(st, locName, t, parent);
+            if (beforeLoc && normalizeKey(beforeLoc) !== normalizeKey(locName)) {
+              recordSpatialLink(st, beforeLoc, locName, t, st.timeline?.current, st.timeline?.current);
+            }
+            st.meta.lastLoc = locName;
+          } else {
+            st.meta.lastLoc = clean;
+          }
+        }
+        applyWorldEdits(st);
+        return { ok: true, loc: st.meta.lastLoc, beforeLoc, beforeEdits };
+      }, { immediate: true }),
+      restoreSnapshot: async (scopeId = 'global', snapshot = {}) => {
+        const sid = String(scopeId || 'global');
+        await mutate(sid, (st) => {
+          if (snapshot?.edits !== undefined) st.edits = normalizeWorldEdits(snapshot.edits);
+          if (snapshot?.codex !== undefined) st.codex = snapshot.codex ? cloneValue(snapshot.codex, null) : null;
+          if (snapshot?.lastLoc !== undefined) st.meta.lastLoc = String(snapshot.lastLoc || '');
+          applyWorldEdits(st);
+        }, { immediate: true });
+        if (snapshot?.rebuild !== false) await rebuild(sid);
+        return { ok: true, scopeId: sid };
+      },
       selfCheck
     });
     sdk.services.provide('worldCore', api);
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_WorldCoreAPI = api;
 
+    sdk.ipc.on('overseer', async ({ payload = {} } = {}) => {
+      const cmd = String(payload?.cmd || '').trim();
+      const sid = String(payload?.scopeId || 'global').trim() || 'global';
+      if (cmd === 'ping') return { ok: true, id: PLUGIN_ID, version: PLUGIN_VERSION };
+      if (cmd === 'getSnapshot') {
+        const st = await api.getState(sid);
+        return { ok: true, scopeId: sid, state: st, edits: st?.edits || defaultWorldEdits() };
+      }
+      if (cmd === 'resolveClock') return api.resolveClock(sid, payload.keyOrLabel || payload.key || payload.label || '', payload.status ?? 'resolved');
+      if (cmd === 'mendRipple') return api.mendRipple(sid, payload.idOrText || payload.id || '', payload.mended !== false);
+      if (cmd === 'upsertRule') return api.upsertRule(sid, payload.spec || payload);
+      if (cmd === 'hideRule') return api.hideRule(sid, payload.keyOrText || payload.key || '', payload.hidden !== false);
+      if (cmd === 'patchRegion') return api.patchRegion(sid, payload.name || payload.key || '', payload.patch || {});
+      if (cmd === 'patchFaction') return api.patchFaction(sid, payload.name || payload.key || '', payload.patch || {});
+      if (cmd === 'patchCodex') return api.patchCodex(sid, payload.patch || {});
+      if (cmd === 'patchLocation') return api.patchLocation(sid, payload.loc || '');
+      if (cmd === 'analyze') return api.analyze(sid);
+      if (cmd === 'rebuild') return api.rebuild(sid);
+      if (cmd === 'restoreSnapshot') return api.restoreSnapshot(sid, payload.snapshot || payload);
+      return { ok: false, reason: `unknown_cmd:${cmd}` };
+    });
+
     // ══════════════════════════════════════════════════════════════════════
-    // App (rendered in this plugin's own container)
+    // App (Direct manipulation UI + built-in SDK settingsPage integration)
     // ══════════════════════════════════════════════════════════════════════
-    const ui = { view: 'main', confirm: '', lastCheck: null };
+    const ui = { editLoc: false, addRuleOpen: false, lastCheck: null };
     const resolveAppScope = async (ctx = {}) => {
       if (ctx?.scopeId) return String(ctx.scopeId);
       const scope = await sdk.memory.getScope().catch(() => null);
       return textOf(scope?.scopeId || '') || 'global';
     };
-    const applyOpenCtx = (ctx) => {
-      if (!ctx || typeof ctx !== 'object' || ctx.__wcApplied) return;
-      ctx.__wcApplied = true;
-      if (!ctx.tab) return;
-      ui.view = ['settings', 'controls'].includes(String(ctx.tab)) ? 'settings' : 'main';
-      ui.confirm = '';
-    };
-    // Open clocks still being raised; one not mentioned for CLOCK_QUIET_TURNS turns has gone quiet.
-    const openClocksOf = (st) => st.clocks.filter(c => c.status === 'open' && !quietClock(c, st.meta.lastTurnIdx))
-      .sort((a, b) => (b.lastSeen - a.lastSeen) || (b.ticks - a.ticks) || (a.openedAt - b.openedAt));
-    const quietClocksOf = (st) => st.clocks.filter(c => quietClock(c, st.meta.lastTurnIdx)).sort((a, b) => b.lastSeen - a.lastSeen);
+    const openClocksOf = (st) => st.clocks.filter(c => c.status === 'open' && !quietClock(c, st.meta.lastTurnIdx, st.timeline?.current))
+      .sort((a, b) => {
+        const ua = clockUrgencyOf(a, st.timeline?.current);
+        const ub = clockUrgencyOf(b, st.timeline?.current);
+        const rank = { overdue: 3, imminent: 2, soon: 1 };
+        return ((rank[ub.state] || 0) - (rank[ua.state] || 0)) || (b.lastSeen - a.lastSeen) || (b.ticks - a.ticks);
+      });
+    const quietClocksOf = (st) => st.clocks.filter(c => quietClock(c, st.meta.lastTurnIdx, st.timeline?.current)).sort((a, b) => b.lastSeen - a.lastSeen);
+    const activeRipplesOf = (st) => ensureArray(st.ripples)
+      .map(r => ({ r, stage: rippleStageOf(r, st.meta.lastTurnIdx), where: rippleLocality(st, r) }))
+      .filter(x => x.stage);
     const currentRegionOf = (st) => st.regions[normalizeKey(st.meta.lastLoc)] || null;
     const codexRegionsOf = (st) => new Map(ensureArray(st.codex?.regions).filter(r => r?.name).map(r => [normalizeKey(r.name), r]));
     const empty = (text) => `<div class="wc-empty">${text}</div>`;
@@ -3675,21 +4499,23 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       ? `<details class="wc-more"><summary>${label}</summary>${wrap ? `<div class="${wrap}">` : ''}${items.map(render).join('')}${wrap ? '</div>' : ''}</details>`
       : '');
 
-    // ── 현황: the scene right now, as a status window ──
+    // ── 현황: scene status window with inline location editor & active ripples ──
     const hudHtml = (st) => {
       const last = Number(st.meta.lastTurnIdx || 0);
       const here = currentRegionOf(st);
       const codex = st.codex || {};
       const clocks = openClocksOf(st);
-      // Conditions of the current place first, then recent ones nearby (named).
       const condList = currentConditions(st).slice(0, 2)
         .map(c => ({ text: c.text, where: !c.subject || (here && regionFor(st, c.subject)?.key === here.key) ? '' : c.subject }));
       const shares = genreShares(st);
       const tone = textOf(codex.tone || '') || shares.slice(0, 2).map(g => g.label).join(' · ');
       const stat = (label, value, sub = '') => `<div class="wc-stat"><span class="wc-k">${label}</span><div class="wc-stat-v${value ? '' : ' is-empty'}">${value || '—'}</div>${sub ? `<div class="wc-stat-sub">${sub}</div>` : ''}</div>`;
       const top = clocks[0];
+      const topUrg = top ? clockUrgencyOf(top, st.timeline.current) : null;
+      const nbs = Object.values(here?.neighbors || {}).sort((a, b) => b.hops - a.hops).slice(0, 4);
       const lines = [
         codex.summary ? ['🧭 세계 초점', escHtml(codex.summary)] : null,
+        nbs.length ? ['🛤 연결 경로', nbs.map(nb => `<button type="button" class="wc-mini-btn" data-ext-action="move-loc" data-loc="${escHtml(nb.name)}" title="이 장소로 현재 위치 전환">↪ ${escHtml(nb.name)}${nb.minMinutes != null ? ` (~${nb.minMinutes}분)` : ''}</button>`).join(' ')] : null,
         ...st.events.filter(e => last - e.turnIdx <= 6).slice(-2).reverse().map(e => ['🌐 세계 사건', `${escHtml(e.subject)} — ${escHtml(e.text)} <span class="wc-muted">T${e.turnIdx}</span>`]),
         codex.forecast ? ['🔮 전망', escHtml(codex.forecast)] : null,
         ensureArray(codex.warnings).length ? ['⚠ 주의', escHtml(codex.warnings.slice(0, 2).join(' · '))] : null
@@ -3698,15 +4524,27 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       const trail = marks.length > 1
         ? `<div class="wc-trail"><span class="wc-k">최근 흐름</span>${marks.map((m, i) => `<span class="wc-step${i === marks.length - 1 ? ' is-now' : ''}"><b>T${m.turnIdx}</b>${escHtml([m.time, m.loc].filter(Boolean).join(' · ') || '—')}</span>`).join('<span class="wc-arrow">→</span>')}</div>`
         : '';
+      const locEditor = ui.editLoc
+        ? `<div class="wc-form" data-ext-form="loc" style="margin-top:6px;border-top:0;padding-top:0">
+            <input class="ext-app-input" type="text" name="loc" value="${escHtml(st.meta.lastLoc || '')}" placeholder="예: 왕도 > 동쪽 성문" style="max-width:260px">
+            <button type="button" class="ext-app-btn primary" data-ext-action="save-loc">저장</button>
+            <button type="button" class="ext-app-btn" data-ext-action="toggle-loc-edit">취소</button>
+          </div>`
+        : '';
       return `<div class="wc-hud">
         <div class="wc-hud-top">
-          <div><span class="wc-k">📍 지금 있는 곳</span><div class="wc-place">${escHtml(st.meta.lastLoc || '아직 기록된 장소가 없습니다')}</div>${here?.parent ? `<div class="wc-path">${escHtml(here.parent)} › ${escHtml(here.name)}</div>` : ''}</div>
+          <div>
+            <span class="wc-k">📍 지금 있는 곳</span>
+            <div class="wc-place"><span>${escHtml(st.meta.lastLoc || '아직 기록된 장소가 없습니다')}</span><button type="button" class="wc-mini-btn" data-ext-action="toggle-loc-edit" title="현재 장소 수동 지정">✎ 위치 변경</button></div>
+            ${here?.parent ? `<div class="wc-path">${escHtml(here.parent)} › ${escHtml(here.name)}</div>` : ''}
+            ${locEditor}
+          </div>
           <div class="wc-clock"><span class="wc-k">🕰 장면 시간 · T${last}</span><div class="wc-time">${escHtml(st.timeline.current || '—')}</div>${st.timeline.calendar ? `<div class="wc-cal">📅 ${escHtml(st.timeline.calendar)}</div>` : ''}</div>
         </div>
         <div class="wc-stats">
           ${stat('👥 함께 있는 인물', ensureArray(here?.cast).length ? here.cast.slice(0, 6).map(n => `<span class="wc-chip">${escHtml(n)}</span>`).join('') : '')}
           ${stat('🌫 지금 환경', condList.map(c => `${escHtml(c.text)}${c.where && normalizeKey(c.where) !== 'world' ? ` <span class="wc-muted">· ${escHtml(c.where)}</span>` : ''}`).join('<br>'))}
-          ${stat('⏳ 가장 급한 기한', top ? escHtml(top.label) : '', top ? `${top.lastSeen === last ? '<span class="wc-chip is-hot">이번 턴 압박</span>' : ''}T${top.openedAt}부터${clocks.length > 1 ? ` · 외 ${clocks.length - 1}개 진행 중` : ''}` : '')}
+          ${stat('⏳ 가장 급한 기한', top ? escHtml(top.label) : '', top ? `${topUrg?.state === 'overdue' ? '<span class="wc-chip is-bad">초과</span>' : (topUrg?.state === 'imminent' || top.lastSeen === last ? '<span class="wc-chip is-hot">임박</span>' : '')}${topUrg?.label ? `${escHtml(topUrg.label)} · ` : ''}T${top.openedAt}부터${clocks.length > 1 ? ` · 외 ${clocks.length - 1}개` : ''}` : '')}
           ${stat('🎭 장르 · 톤', escHtml(tone), shares.length ? shares.slice(0, 3).map(g => `${escHtml(g.label)} ${g.pct}%`).join(' · ') : '')}
         </div>
         ${lines.length ? `<div class="wc-lines">${lines.map(([k, v]) => `<span>${k}</span><span>${v}</span>`).join('')}</div>` : ''}
@@ -3714,18 +4552,49 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       </div>`;
     };
 
-    // ── 지역: one card per place ──
+    // ── 사건 여파(Ripples) 카드 (직접 복구/해제 가능) ──
+    const ripplesHtml = (st, cfg) => {
+      if (cfg.trackRipples === false) return '';
+      const active = activeRipplesOf(st);
+      const mended = ensureArray(st.ripples).filter(r => r.mended);
+      if (!active.length && !mended.length) return '';
+      const whereKo = { here: '현재 구역', nearby: '인접 구역', global: '전역', away: '원거리' };
+      const row = ({ r, stage, where }) => `<div class="wc-row">
+        <span class="wc-row-main">
+          <span class="wc-chip ${stage === 'fresh' ? 'is-hot' : ''}">${escHtml(WC_RIPPLE_STAGE_KO[stage] || stage)}</span>
+          <span class="wc-subj">${escHtml(r.subject)}</span>${escHtml(r.text)}
+          <span class="wc-muted"> · ${escHtml(whereKo[where] || where)}</span>
+        </span>
+        <span class="wc-row-meta">
+          <span>T${r.startTurn}</span>
+          <button type="button" class="wc-mini-btn is-ok" data-ext-action="mend-ripple" data-id="${escHtml(r.id)}" title="여파 복구/수습 처리">✓ 수습</button>
+        </span>
+      </div>`;
+      return `<section class="ext-app-card">
+        <div class="wc-h">🌊 사건 여파 <small>장면과 인접 구역에 남은 후폭풍</small><span class="wc-act"><span class="wc-chip">활성 ${active.length}</span></span></div>
+        ${active.length ? active.map(row).join('') : empty('현재 남아 있는 사건 여파가 없습니다.')}
+        ${more(mended, r => `<div class="wc-row"><span class="wc-row-main"><span class="wc-subj">${escHtml(r.subject)}</span>${escHtml(r.text)}</span><span class="wc-row-meta"><span>수습 T${r.mendedAtTurn || r.startTurn}</span><button type="button" class="wc-mini-btn" data-ext-action="reopen-ripple" data-id="${escHtml(r.id)}">되살리기</button></span></div>`, `수습됨 ${mended.length}`)}
+      </section>`;
+    };
+
+    // ── 지역: spatial graph links + direct move/hide controls ──
     const regionCard = (st, r, codexRegions) => {
       const isNow = normalizeKey(st.meta.lastLoc) === r.key;
       const c = codexRegions.get(r.key);
       const cond = r.conditions[r.conditions.length - 1];
       const children = Object.values(st.regions).filter(x => normalizeKey(x.parent) === r.key).map(x => x.name);
+      const nbs = Object.values(r.neighbors || {}).sort((a, b) => b.hops - a.hops).slice(0, 3);
       const visits = Math.max(0, Number(r.visits || 0));
       return `<div class="wc-region${isNow ? ' is-now' : ''}">
-        <div class="wc-region-top"><span class="wc-region-name">${escHtml(r.name)}</span>${isNow ? '<span class="wc-chip is-now">📍 지금</span>' : ''}</div>
+        <div class="wc-region-top">
+          <span class="wc-region-name">${escHtml(r.name)}</span>
+          ${isNow ? '<span class="wc-chip is-now">📍 지금</span>' : `<button type="button" class="wc-mini-btn" data-ext-action="move-loc" data-loc="${escHtml(r.parent ? `${r.parent} > ${r.name}` : r.name)}" title="여기를 현재 위치로 지정">📍 이동</button>`}
+          <button type="button" class="wc-mini-btn is-del" data-ext-action="hide-region" data-key="${escHtml(r.key)}" data-ext-confirm="'${escHtml(r.name)}' 지역 카드를 숨길까요?" title="지역 숨김">✕</button>
+        </div>
         ${r.parent ? `<div class="wc-region-parent">› ${escHtml(r.parent)}</div>` : ''}
         ${c?.summary ? `<div class="wc-region-desc">${escHtml(c.summary)}</div>` : ''}
         ${cond ? `<div class="wc-region-cond">🌫 ${escHtml(cond.text)}</div>` : ''}
+        ${nbs.length ? `<div>${nbs.map(nb => `<span class="wc-chip is-link" title="이동 ${nb.hops}회">⇄ ${escHtml(nb.name)}${nb.minMinutes != null ? ` · ${nb.minMinutes}분` : ''}</span>`).join('')}</div>` : ''}
         ${children.length ? `<div>${children.slice(0, 4).map(n => `<span class="wc-chip">${escHtml(n)}</span>`).join('')}${children.length > 4 ? `<span class="wc-chip">+${children.length - 4}</span>` : ''}</div>` : ''}
         ${!isNow && ensureArray(r.cast).length ? `<div class="wc-muted">👥 ${escHtml(r.cast.slice(0, 4).join(', '))}</div>` : ''}
         <div class="wc-region-foot"><span>${visits ? `방문 ${visits}회` : '언급만 됨'} · T${r.firstSeen}${r.lastSeen !== r.firstSeen ? `–T${r.lastSeen}` : ''}</span><span class="wc-pips" title="방문 ${visits}회">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= visits ? 'is-on' : ''}"></i>`).join('')}</span></div>
@@ -3737,12 +4606,12 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       const list = Object.values(st.regions).sort((a, b) => ((b.key === here) - (a.key === here)) || (b.lastSeen - a.lastSeen) || (b.visits - a.visits));
       const card = r => regionCard(st, r, codexRegions);
       return `<section class="ext-app-card">
-        <div class="wc-h">🗺 지역 <small>최근에 머문 곳부터</small><span class="wc-act"><span class="wc-chip">${list.length}곳</span></span></div>
-        ${list.length ? `<div class="wc-regions">${list.slice(0, 12).map(card).join('')}</div>${more(list.slice(12), card, `${list.length - 12}곳 더`, 'wc-regions')}` : empty('아직 기록된 장소가 없습니다. 턴에 장소(LOC)가 나오면 카드가 생깁니다.')}
+        <div class="wc-h">🗺 지역 · 공간 그래프 <small>최근 머문 곳과 이동 연결망</small><span class="wc-act"><span class="wc-chip">${list.length}곳</span></span></div>
+        ${list.length ? `<div class="wc-regions">${list.slice(0, 12).map(card).join('')}</div>${more(list.slice(12), card, `${list.length - 12}곳 더`, 'wc-regions')}` : empty('아직 기록된 장소가 없습니다. 턴에 장소(LOC)가 나오면 카드와 이동 경로가 생깁니다.')}
       </section>`;
     };
 
-    // ── 세계 질서: genre strip, three tiles, faction cards ──
+    // ── 세계 질서: genre strip, interactive clocks, rules (+ add form), conditions, faction gauges ──
     const genreHtml = (st, cfg) => {
       const shares = genreShares(st);
       const tone = textOf(st.codex?.tone || '');
@@ -3755,36 +4624,58 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
     };
     const clocksHtml = (st) => {
       const last = Number(st.meta.lastTurnIdx || 0);
+      const nowTime = st.timeline?.current || '';
       const open = openClocksOf(st);
       const quiet = quietClocksOf(st);
       const done = st.clocks.filter(c => c.status !== 'open').sort((a, b) => b.resolvedAt - a.resolvedAt);
       const item = (c) => {
         const gap = last - Number(c.lastSeen || 0);
-        const tone = gap <= 0 ? '#fb923c' : (gap <= 2 ? '#facc15' : '#64748b');
-        const pct = Math.round((Math.min(4, Math.max(1, Number(c.ticks || 1))) / 4) * 100);
+        const urg = clockUrgencyOf(c, nowTime);
+        const tone = urg.state === 'overdue' ? '#f87171' : (urg.state === 'imminent' || gap <= 0 ? '#fb923c' : (gap <= 2 ? '#facc15' : '#64748b'));
+        const pct = urg.state === 'overdue' ? 100 : Math.round((Math.min(4, Math.max(1, Number(c.ticks || 1))) / 4) * 100);
         return `<div class="wc-ck"><span class="wc-dial" style="--tone:${tone};--pct:${pct}" title="압박 ${c.ticks}회"></span><div style="flex:1;min-width:0">
-          <div class="wc-ck-label">${escHtml(c.label)}</div>${c.text ? `<div class="wc-ck-text">${escHtml(c.text)}</div>` : ''}
-          <div class="wc-ck-meta">${gap <= 0 ? '<span class="wc-chip is-hot">이번 턴</span>' : ''}T${c.openedAt}부터 · 압박 ${c.ticks}회${ensureArray(c.aliases).length ? ` · 다른 표현 ${ensureArray(c.aliases).length}` : ''}${c.region ? ` · ${escHtml(c.region)}` : ''}</div></div></div>`;
+          <div class="wc-ck-label">
+            <span>${escHtml(c.label)}</span>
+            <span style="display:flex;gap:4px;flex:none">
+              <button type="button" class="wc-mini-btn is-ok" data-ext-action="clock-status" data-key="${escHtml(c.key)}" data-status="resolved" title="해결됨으로 표시">✓ 해결</button>
+              <button type="button" class="wc-mini-btn is-del" data-ext-action="clock-status" data-key="${escHtml(c.key)}" data-status="hidden" title="목록에서 숨김">✕</button>
+            </span>
+          </div>
+          ${c.text ? `<div class="wc-ck-text">${escHtml(c.text)}</div>` : ''}
+          <div class="wc-ck-meta">
+            ${urg.state === 'overdue' ? `<span class="wc-chip is-bad">${escHtml(urg.label)}</span>` : (urg.state === 'imminent' ? `<span class="wc-chip is-hot">${escHtml(urg.label)}</span>` : (urg.label ? `<span class="wc-chip">${escHtml(urg.label)}</span>` : ''))}
+            ${gap <= 0 && urg.state !== 'imminent' && urg.state !== 'overdue' ? '<span class="wc-chip is-hot">이번 턴</span>' : ''}
+            <span>T${c.openedAt}부터 · 압박 ${c.ticks}회${c.region ? ` · ${escHtml(c.region)}` : ''}</span>
+          </div></div></div>`;
       };
       return `<section class="ext-app-card">
-        <div class="wc-h">⏳ 기한 압력 <small>시간이 걸린 일</small><span class="wc-act"><span class="wc-chip">진행 ${open.length}</span></span></div>
+        <div class="wc-h">⏳ 기한 압력 <small>스토리 시계 연동</small><span class="wc-act"><span class="wc-chip">진행 ${open.length}</span></span></div>
         ${open.length ? open.slice(0, 4).map(item).join('') : empty('지금 걸린 기한이 없습니다.')}
         ${more(open.slice(4), item, `진행 중 ${open.length - 4}개 더`)}
-        ${more(quiet, c => `<div class="wc-row"><span class="wc-row-main">${escHtml(c.label)}</span><span class="wc-row-meta">마지막 T${c.lastSeen}</span></div>`, `${CLOCK_QUIET_TURNS}턴 넘게 언급 없음 ${quiet.length}`)}
-        ${more(done, c => `<div class="wc-row"><span class="wc-row-main">${escHtml(c.label)}</span><span class="wc-row-meta">해결 T${c.resolvedAt}</span></div>`, `해결됨 ${done.length}`)}
+        ${more(quiet, c => `<div class="wc-row"><span class="wc-row-main">${escHtml(c.label)}</span><span class="wc-row-meta"><span>T${c.lastSeen}</span><button type="button" class="wc-mini-btn is-ok" data-ext-action="clock-status" data-key="${escHtml(c.key)}" data-status="resolved">✓</button></span></div>`, `장기 휴면 ${quiet.length}`)}
+        ${more(done, c => `<div class="wc-row"><span class="wc-row-main">${escHtml(c.label)}</span><span class="wc-row-meta"><span>해결 T${c.resolvedAt}</span><button type="button" class="wc-mini-btn" data-ext-action="clock-status" data-key="${escHtml(c.key)}" data-status="open">재개</button></span></div>`, `해결됨 ${done.length}`)}
       </section>`;
     };
     const rulesHtml = (st, cfg) => {
-      const laws = ensureArray(st.codex?.laws).map(text => ({ ai: true, text }));
-      const lawKeys = new Set(laws.map(l => normalizeKey(l.text)));
+      const laws = ensureArray(st.codex?.laws).map(text => ({ ai: true, key: normalizeKey(text), text }));
+      const lawKeys = new Set(laws.map(l => l.key));
       const tracked = st.rules.filter(r => r.kind === 'rule' && !lawKeys.has(normalizeKey(r.text))).sort((a, b) => (b.hits - a.hits) || (b.turnIdx - a.turnIdx));
       const rows = [...laws, ...tracked];
       const row = r => (r.ai
-        ? `<div class="wc-row"><span class="wc-row-main"><span class="wc-chip is-ai">AI</span>${escHtml(r.text)}</span></div>`
-        : `<div class="wc-row"><span class="wc-row-main">${normalizeKey(r.subject) && normalizeKey(r.subject) !== 'world' && !normalizeKey(r.text).includes(normalizeKey(r.subject)) ? `<span class="wc-subj">${escHtml(r.subject)}</span>` : ''}${escHtml(r.text)}</span><span class="wc-row-meta">${r.hits > 1 ? `×${r.hits} · ` : ''}T${r.turnIdx}</span></div>`);
+        ? `<div class="wc-row"><span class="wc-row-main"><span class="wc-chip is-ai">AI</span>${escHtml(r.text)}</span><span class="wc-row-meta"><button type="button" class="wc-mini-btn is-del" data-ext-action="hide-rule" data-key="${escHtml(r.text)}" title="이 법칙 숨김">✕</button></span></div>`
+        : `<div class="wc-row"><span class="wc-row-main">${normalizeKey(r.subject) && normalizeKey(r.subject) !== 'world' && !normalizeKey(r.text).includes(normalizeKey(r.subject)) ? `<span class="wc-subj">${escHtml(r.subject)}</span>` : ''}${escHtml(r.text)}</span><span class="wc-row-meta"><span>${r.hits > 1 ? `×${r.hits} · ` : ''}T${r.turnIdx}</span><button type="button" class="wc-mini-btn is-del" data-ext-action="hide-rule" data-key="${escHtml(r.key)}" title="이 규칙 숨김">✕</button></span></div>`);
+      const addForm = ui.addRuleOpen
+        ? `<div class="wc-form" data-ext-form="add-rule">
+            <input class="ext-app-input" type="text" name="subject" placeholder="주체/장소 (선택, 예: 왕도)" style="flex:1 1 110px">
+            <input class="ext-app-input" type="text" name="text" placeholder="세계 규칙 또는 환경 조건 입력" style="flex:2 1 180px">
+            <select class="ext-app-select" name="kind" style="flex:0 0 92px"><option value="rule">규칙</option><option value="condition">환경</option></select>
+            <button type="button" class="ext-app-btn primary" data-ext-action="add-rule">추가</button>
+          </div>`
+        : '';
       return `<section class="ext-app-card">
-        <div class="wc-h">📜 세계 규칙 <small>바뀌지 않는 것</small><span class="wc-act"><span class="wc-chip">${rows.length}</span></span></div>
-        ${rows.length ? rows.slice(0, 6).map(row).join('') : `${empty('아직 규칙이 없습니다. 턴 기록에 법칙·제한·제도 같은 사실이 나오거나, 같은 사실이 세 번 이상 반복되거나, 에피소드 정리에 지속되는 설정이 나오면 생깁니다.')}<div class="wc-empty-act"><button type="button" class="ext-app-btn" data-ext-action="analyze">🤖 AI로 법칙 정리</button>${cfg?.aiAnalysis === true ? '' : '<div class="wc-muted">AI 코덱스 정리를 켜면 몇 턴마다 자동으로 정리합니다 (설정).</div>'}</div>`}
+        <div class="wc-h">📜 세계 규칙 <small>바뀌지 않는 것</small><span class="wc-act"><button type="button" class="wc-mini-btn" data-ext-action="toggle-add-rule">${ui.addRuleOpen ? '닫기' : '+ 직접 추가'}</button><span class="wc-chip">${rows.length}</span></span></div>
+        ${addForm}
+        ${rows.length ? rows.slice(0, 6).map(row).join('') : `${empty('아직 규칙이 없습니다. 턴 기록에 법칙·제한·제도 같은 사실이 나오거나 직접 추가할 수 있습니다.')}<div class="wc-empty-act"><button type="button" class="ext-app-btn" data-ext-action="analyze">🤖 AI로 법칙 정리</button>${cfg?.aiAnalysis === true ? '' : '<div class="wc-muted">AI 코덱스 정리를 켜면 주기적으로 정리합니다 (⚙ 설정).</div>'}</div>`}
         ${more(rows.slice(6), row, `${rows.length - 6}개 더`)}
       </section>`;
     };
@@ -3795,7 +4686,7 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       const row = (r) => {
         const isHere = here && (normalizeKey(r.subject) === here || regionFor(st, r.subject)?.key === here);
         const asp = aspectMeta(r.aspect ?? aspectOf(r.text));
-        return `<div class="wc-row"><span class="wc-row-main">${asp ? `<span class="wc-asp" title="${asp[2]}">${asp[1]}</span>` : ''}${normalizeKey(r.subject) && normalizeKey(r.subject) !== 'world' ? `<span class="wc-subj">${escHtml(r.subject)}</span>` : ''}${escHtml(r.text)}</span><span class="wc-row-meta">${isHere ? '<span class="wc-chip is-now">지금 여기</span>' : (last - r.turnIdx <= 0 ? '이번 턴' : `T${r.turnIdx}`)}</span></div>`;
+        return `<div class="wc-row"><span class="wc-row-main">${asp ? `<span class="wc-asp" title="${asp[2]}">${asp[1]}</span>` : ''}${normalizeKey(r.subject) && normalizeKey(r.subject) !== 'world' ? `<span class="wc-subj">${escHtml(r.subject)}</span>` : ''}${escHtml(r.text)}</span><span class="wc-row-meta">${isHere ? '<span class="wc-chip is-now">여기</span>' : `<span>${last - r.turnIdx <= 0 ? '이번 턴' : `T${r.turnIdx}`}</span>`}<button type="button" class="wc-mini-btn is-del" data-ext-action="hide-rule" data-key="${escHtml(r.key)}" title="환경 항목 제거">✕</button></span></div>`;
       };
       return `<section class="ext-app-card">
         <div class="wc-h">🌫 환경 상태 <small>지금 변하는 것</small><span class="wc-act"><span class="wc-chip">${conds.length}</span></span></div>
@@ -3811,75 +4702,70 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       const institutions = ensureArray(st.codex?.institutions).filter(i => i?.name && !trackedKeys.has(normalizeKey(i.name)));
       const top = Math.max(1, ...tracked.map(f => Number(f.mentions || 0)));
       const line = (k, v) => (v ? `<div class="wc-fac-line"><em>${k}</em>${escHtml(v)}</div>` : '');
+      const dispBar = (d) => {
+        const val = clamp(Number(d || 0), -100, 100, 0);
+        const left = val >= 0 ? 50 : 50 + val / 2;
+        const width = Math.abs(val) / 2;
+        const color = val <= -18 ? '#f87171' : (val >= 18 ? '#34d399' : '#64748b');
+        return `<div class="wc-disp-bar" title="평판·태도 ${val > 0 ? `+${val}` : val}"><i style="left:${left}%;width:${width}%;background:${color}"></i></div>`;
+      };
       const facCard = (f) => {
         const c = codexFactions.get(f.key) || {};
         const note = f.notes[f.notes.length - 1];
-        return `<div class="wc-fac"><div class="wc-fac-top"><span class="wc-fac-name">${escHtml(f.name)}</span><span class="wc-chip">${f.mentions}회</span></div>
+        const disp = clamp(Number(f.disposition || 0), -100, 100, 0);
+        const dispChipClass = disp <= -18 ? 'is-bad' : (disp >= 18 ? 'is-ok' : '');
+        return `<div class="wc-fac">
+          <div class="wc-fac-top">
+            <span class="wc-fac-name">${escHtml(f.name)}</span>
+            <span class="wc-chip ${dispChipClass}">${escHtml(factionStanceLabel(disp))} ${disp ? (disp > 0 ? `+${disp}` : disp) : ''}</span>
+            <span class="wc-chip">${f.mentions}회</span>
+          </div>
           <div class="wc-meter" style="--pct:${Math.round((Number(f.mentions || 0) / top) * 100)}%"><i></i></div>
+          ${dispBar(disp)}
           ${line('목표', c.goal)}${line('입장', c.stance)}${note ? line('최근', note.text) : ''}
           ${f.regions.length ? `<div>${f.regions.slice(-3).map(n => `<span class="wc-chip">${escHtml(n)}</span>`).join('')}</div>` : ''}
-          <div class="wc-muted">T${f.firstSeen}${f.lastSeen !== f.firstSeen ? `–T${f.lastSeen}` : ''}</div></div>`;
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:auto;padding-top:4px">
+            <span class="wc-muted">T${f.firstSeen}${f.lastSeen !== f.firstSeen ? `–T${f.lastSeen}` : ''}</span>
+            <span style="display:flex;gap:3px">
+              <button type="button" class="wc-mini-btn is-del" data-ext-action="nudge-faction" data-key="${escHtml(f.key)}" data-delta="-25" title="적대/경계 강화">−적대</button>
+              <button type="button" class="wc-mini-btn" data-ext-action="nudge-faction" data-key="${escHtml(f.key)}" data-delta="0" title="중립 초기화">0</button>
+              <button type="button" class="wc-mini-btn is-ok" data-ext-action="nudge-faction" data-key="${escHtml(f.key)}" data-delta="25" title="우호/신뢰 강화">+우호</button>
+              <button type="button" class="wc-mini-btn is-del" data-ext-action="hide-faction" data-key="${escHtml(f.key)}" title="오탐 세력 숨김">✕</button>
+            </span>
+          </div>
+        </div>`;
       };
       const aiCard = (f, kind) => `<div class="wc-fac"><div class="wc-fac-top"><span class="wc-fac-name">${escHtml(f.name)}</span><span class="wc-chip is-ai">${kind}</span></div>${kind === '기관' ? line('', f.summary) : `${line('목표', f.goal)}${line('입장', f.stance)}`}</div>`;
       const cards = [...tracked.map(facCard), ...aiOnly.map(f => aiCard(f, 'AI 세력')), ...institutions.map(i => aiCard(i, '기관'))];
       return `<section class="ext-app-card">
-        <div class="wc-h">🏛 세력 · 기관 <small>누가 세계를 움직이나</small><span class="wc-act"><span class="wc-chip">${cards.length}</span></span></div>
-        ${cards.length ? `<div class="wc-facs">${cards.slice(0, 8).join('')}</div>${more(cards.slice(8), x => x, `${cards.length - 8}개 더`, 'wc-facs')}` : empty(cfg.trackFactions === false ? '세력 추적이 꺼져 있습니다 (설정).' : '감지된 세력이 없습니다.')}
+        <div class="wc-h">🏛 세력 · 기관 <small>관할 영향력과 평판·경계도</small><span class="wc-act"><span class="wc-chip">${cards.length}</span></span></div>
+        ${cards.length ? `<div class="wc-facs">${cards.slice(0, 8).join('')}</div>${more(cards.slice(8), x => x, `${cards.length - 8}개 더`, 'wc-facs')}` : empty(cfg.trackFactions === false ? '세력 추적이 꺼져 있습니다 (⚙ 설정).' : '감지된 세력이 없습니다.')}
       </section>`;
     };
 
-    // ── 설정 ──
-    const settingControlHtml = (f, value) => {
-      const data = `data-ext-change="wc-setting" data-key="${escHtml(f.key)}"`;
-      if (f.type === 'boolean') return `<span class="wc-switch"><input type="checkbox" ${data}${value !== false ? ' checked' : ''} aria-label="${escHtml(f.label)}"></span>`;
-      if (f.type === 'select') return `<select class="ext-app-select" ${data}>${ensureArray(f.options).map(o => `<option value="${escHtml(o.value)}"${String(value) === String(o.value) ? ' selected' : ''}>${escHtml(o.label)}</option>`).join('')}</select>`;
-      if (f.type === 'number') return `<input class="ext-app-input" type="number" ${data} value="${escHtml(value)}"${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''}${f.step != null ? ` step="${f.step}"` : ''}>`;
-      return `<input class="ext-app-input" type="text" ${data} value="${escHtml(value ?? '')}">`;
-    };
-    const settingFromPayload = (payload) => {
-      const f = ensureArray(manifest.settings).find(x => x.key === payload.key);
-      if (!f) return { ok: false };
-      let v = payload.value;
-      if (f.type === 'boolean') v = v === true || v === 'true';
-      else if (f.type === 'number') {
-        const n = Number(v);
-        if (!Number.isFinite(n)) return { ok: false, field: f };
-        v = Math.min(f.max ?? Infinity, Math.max(f.min ?? -Infinity, n));
-      } else if (f.type === 'select') {
-        if (!ensureArray(f.options).some(o => String(o.value) === String(v))) return { ok: false, field: f };
-      } else v = String(v ?? '');
-      return { ok: true, field: f, value: v };
-    };
-    const settingsHtml = (scopeId, st, cfg) => {
-      const sections = [];
-      ensureArray(manifest.settings).forEach((f) => {
-        const name = f.section || '일반';
-        let sec = sections.find(s => s.name === name);
-        if (!sec) { sec = { name, fields: [] }; sections.push(sec); }
-        sec.fields.push(f);
-      });
+    // ── 관리 · 미리보기 탭 (SDK settingsPage와 중복 제거, 도구와 프롬프트 프리뷰에 집중) ──
+    const toolsTabHtml = (scopeId, st, cfg) => {
       const preview = buildPromptBlocks(st, cfg, {});
       const sc = ui.lastCheck;
-      const confirm = ui.confirm === 'clear'
-        ? '<button type="button" class="ext-app-btn wc-danger" data-ext-action="clear-scope">정말 초기화</button><button type="button" class="ext-app-btn" data-ext-action="wc-cancel">취소</button>'
-        : '<button type="button" class="ext-app-btn" data-ext-action="wc-confirm" data-target="clear">🗑 이 채팅 세계 기록 초기화</button>';
-      return `<div class="wc-settings">
-        <div class="ext-app-card"><div class="wc-h">🛠 동작<span class="wc-act"><button type="button" class="ext-app-btn" data-ext-action="wc-view" data-view="main">← 세계로 돌아가기</button></span></div>
+      const hiddenRuleCount = Object.keys(st.edits?.hiddenRules || {}).length;
+      return `<div class="wc-tools">
+        <div class="ext-app-card">
+          <div class="wc-h">🛠 코덱스 동작 · 진단</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="analyze">🤖 지금 AI 코덱스 정리</button>
+            <button type="button" class="ext-app-btn primary" data-ext-action="analyze">🤖 지금 AI 코덱스 정리</button>
             <button type="button" class="ext-app-btn" data-ext-action="rebuild">🔄 장기기억으로 재구축</button>
             <button type="button" class="ext-app-btn" data-ext-action="self-check">🔍 자가 진단</button>
-            ${confirm}
+            ${hiddenRuleCount ? `<button type="button" class="ext-app-btn" data-ext-action="unhide-all-rules">👁 숨긴 규칙 복원 (${hiddenRuleCount})</button>` : ''}
+            <button type="button" class="ext-app-btn danger" data-ext-action="clear-scope" data-ext-confirm="이 채팅의 World Core 기록과 수동 편집을 모두 초기화할까요?" data-ext-confirm-label="초기화">🗑 세계 기록 초기화</button>
           </div>
-          <div class="wc-muted" style="margin-top:8px">채팅 ${escHtml(scopeId)} · 마지막 턴 T${st.meta.lastTurnIdx} · AI 정리 ${st.meta.aiRuns}회${st.meta.lastAiTurn ? ` (마지막 T${st.meta.lastAiTurn})` : ''}</div>
-          <div class="wc-muted" style="margin-top:4px">재구축은 장기기억의 턴으로 지역·규칙·기한을 다시 만들고, AI 코덱스는 그대로 둡니다. AI 정리는 본체의 AI 연결(보조 모델 우선)을 씁니다.</div>
+          <div class="wc-muted" style="margin-top:8px">채팅 ${escHtml(scopeId)} · 마지막 턴 T${st.meta.lastTurnIdx} · AI 정리 ${st.meta.aiRuns}회${st.meta.lastAiTurn ? ` (마지막 T${st.meta.lastAiTurn})` : ''} · 세부 옵션은 우측 상단 <b>⚙ 설정</b>에서 변경합니다.</div>
           ${st.meta.lastError ? `<div class="wc-muted" style="margin-top:4px;color:#fca5a5">최근 오류: ${escHtml(st.meta.lastError)}</div>` : ''}
           ${sc ? `<div style="margin-top:8px">${[sc.ok ? '✅ 정상' : '⚠️ 이상', ...Object.entries(sc.checks || {}).map(([k, v]) => `${v ? '✓' : '✕'} ${k}`)].map(x => `<span class="wc-chip">${escHtml(x)}</span>`).join('')}</div>` : ''}
         </div>
-        ${sections.map(sec => `<div class="ext-app-card"><div class="wc-h">⚙ ${escHtml(sec.name)}</div>${sec.fields.map(f => `<div class="wc-set-row"><div><div class="wc-set-label">${escHtml(f.label || f.key)}</div>${f.description ? `<div class="wc-set-desc">${escHtml(f.description)}</div>` : ''}</div><div>${settingControlHtml(f, cfg[f.key])}</div></div>`).join('')}</div>`).join('')}
-        <div class="ext-app-card"><div class="wc-h">📎 주입 미리보기 <small>다음 응답에 들어갈 세계 블록</small></div>
+        <div class="ext-app-card">
+          <div class="wc-h">📎 주입 미리보기 <small>다음 응답에 들어갈 세계 블록</small></div>
           ${preview.archive || preview.live
-            ? `${preview.archive ? `<div class="wc-pre-h">보관 · 세계 정전</div><pre class="wc-pre">${escHtml(preview.archive)}</pre>` : ''}${preview.live ? `<div class="wc-pre-h">실시간 · 장면 주변 압력</div><pre class="wc-pre">${escHtml(preview.live)}</pre>` : ''}`
+            ? `${preview.archive ? `<div class="wc-pre-h">보관 · 세계 정전 (Archive)</div><pre class="wc-pre">${escHtml(preview.archive)}</pre>` : ''}${preview.live ? `<div class="wc-pre-h">실시간 · 장면 주변 압력 (Live)</div><pre class="wc-pre">${escHtml(preview.live)}</pre>` : ''}`
             : '<div class="wc-muted">지금 주입할 내용이 없습니다.</div>'}
         </div>
       </div>`;
@@ -3888,47 +4774,123 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA World Core',
-      subtitle: '현황 · 지역 · 세계 질서',
+      subtitle: '현황 · 공간 그래프 · 세계 질서',
       icon: '🌍',
       accent: '#34d399',
       order: 30,
+      settingsPage: true,
       getBadge: async (ctx = {}) => {
         const st = await load(await resolveAppScope(ctx));
         return `지역 ${Object.keys(st.regions).length} · 규칙 ${st.rules.filter(r => r.kind === 'rule').length} · 기한 ${openClocksOf(st).length}`;
       },
       render: async (ctx = {}) => {
-        applyOpenCtx(ctx);
         const scopeId = await resolveAppScope(ctx);
         const st = await load(scopeId);
         const cfg = settings();
-        const headerBadges = [`채팅 ${scopeId}`, `T${st.meta.lastTurnIdx}`, `지역 ${Object.keys(st.regions).length}`, `진행 중 기한 ${openClocksOf(st).length}`, `주입 ${WC_MODE_KO[cfg.promptMode] || WC_MODE_KO.balanced}`, cfg.aiAnalysis === true ? 'AI 코덱스' : '자동 추적'];
-        const headerActions = [{ action: 'wc-view', label: '⚙ 설정', active: ui.view === 'settings', data: { view: ui.view === 'settings' ? 'main' : 'settings' }, title: '설정 · 동작 · 주입 미리보기' }];
-        if (ui.view === 'settings') return { headerBadges, headerActions, bodyHtml: `<style>${WC_CSS}</style>${settingsHtml(scopeId, st, cfg)}` };
+        const headerBadges = [
+          `채팅 ${scopeId}`,
+          `T${st.meta.lastTurnIdx}`,
+          `지역 ${Object.keys(st.regions).length}`,
+          `진행 기한 ${openClocksOf(st).length}`,
+          `주입 ${WC_MODE_KO[cfg.promptMode] || WC_MODE_KO.balanced}`,
+          cfg.aiAnalysis === true ? 'AI 코덱스' : '자동 추적'
+        ];
+        const headerActions = [
+          { action: 'analyze', label: '🤖 AI 정리', title: '지금 AI 연결로 세계 코덱스를 정리합니다' }
+        ];
         return {
           headerBadges,
           headerActions,
           tabs: [
-            { id: 'map', label: '🧭 현황 · 지역', html: `<style>${WC_CSS}</style><div class="wc">${hudHtml(st)}${regionsHtml(st)}</div>` },
-            { id: 'rules', label: '📜 세계 질서', html: `<style>${WC_CSS}</style><div class="wc">${genreHtml(st, cfg)}<div class="wc-dash">${clocksHtml(st)}${rulesHtml(st, cfg)}${conditionsHtml(st)}</div>${factionsHtml(st, cfg)}</div>` }
+            { id: 'map', label: '🧭 현황 · 지역', html: `<style>${WC_CSS}</style><div class="wc">${hudHtml(st)}${ripplesHtml(st, cfg)}${regionsHtml(st)}</div>` },
+            { id: 'rules', label: '📜 세계 질서', html: `<style>${WC_CSS}</style><div class="wc">${genreHtml(st, cfg)}<div class="wc-dash">${clocksHtml(st)}${rulesHtml(st, cfg)}${conditionsHtml(st)}</div>${factionsHtml(st, cfg)}</div>` },
+            { id: 'tools', label: '🛠 관리 · 미리보기', html: `<style>${WC_CSS}</style>${toolsTabHtml(scopeId, st, cfg)}` }
           ]
         };
       },
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await resolveAppScope(ctx);
         switch (action) {
-          case 'wc-view': ui.view = payload.view === 'settings' ? 'settings' : 'main'; ui.confirm = ''; return { ok: true };
-          case 'wc-confirm': ui.confirm = String(payload.target || ''); return { ok: true };
-          case 'wc-cancel': ui.confirm = ''; return { ok: true };
-          case 'wc-setting': {
-            const res = settingFromPayload(payload);
+          case 'wc-setting':
+          case 'ext-setting': {
+            const res = sdkSettingFromPayload(manifest.settings, payload);
             if (!res.ok) return { ok: false, toast: `⚠️ ${res.field?.label || '설정'} 값을 확인하세요.` };
             await sdk.settings.set(res.field.key, res.value);
             return { ok: true, toast: `⚙ ${res.field.label}: 저장됨` };
           }
+          case 'toggle-loc-edit':
+            ui.editLoc = !ui.editLoc;
+            return { ok: true };
+          case 'save-loc':
+          case 'move-loc': {
+            const nextLoc = compactText(payload.loc || '', 80);
+            ui.editLoc = false;
+            if (!nextLoc) return { ok: false, toast: '장소 이름을 입력하세요.' };
+            await api.patchLocation(scopeId, nextLoc);
+            return { ok: true, toast: `📍 현재 위치: ${nextLoc}` };
+          }
+          case 'hide-region': {
+            if (!payload.key) return { ok: false };
+            await api.patchRegion(scopeId, payload.key, { hidden: true });
+            return { ok: true, toast: '🗺 지역 카드를 숨겼습니다.' };
+          }
+          case 'clock-status': {
+            const status = String(payload.status || 'resolved');
+            await api.resolveClock(scopeId, payload.key || '', status);
+            const msg = status === 'open' ? '⏳ 기한을 다시 열었습니다.' : (status === 'hidden' ? '⏳ 기한을 숨겼습니다.' : '✓ 기한을 해결 처리했습니다.');
+            return { ok: true, toast: msg };
+          }
+          case 'mend-ripple': {
+            await api.mendRipple(scopeId, payload.id || '', true);
+            return { ok: true, toast: '✓ 사건 여파를 수습 처리했습니다.' };
+          }
+          case 'reopen-ripple': {
+            await api.mendRipple(scopeId, payload.id || '', false);
+            return { ok: true, toast: '🌊 사건 여파를 다시 활성화했습니다.' };
+          }
+          case 'toggle-add-rule':
+            ui.addRuleOpen = !ui.addRuleOpen;
+            return { ok: true };
+          case 'add-rule': {
+            const text = compactText(payload.text || '', 180);
+            if (!text) return { ok: false, toast: '규칙 내용을 입력하세요.' };
+            const subject = compactText(payload.subject || 'World', 60) || 'World';
+            const kind = payload.kind === 'condition' ? 'condition' : 'rule';
+            await api.upsertRule(scopeId, { subject, text, kind });
+            ui.addRuleOpen = false;
+            return { ok: true, toast: kind === 'condition' ? '🌫 환경 상태를 추가했습니다.' : '📜 세계 규칙을 추가했습니다.' };
+          }
+          case 'hide-rule': {
+            await api.hideRule(scopeId, payload.key || '', true);
+            return { ok: true, toast: '항목을 숨겼습니다.' };
+          }
+          case 'unhide-all-rules': {
+            await mutate(scopeId, (st) => {
+              st.edits = normalizeWorldEdits(st.edits);
+              st.edits.hiddenRules = {};
+            }, { immediate: true });
+            await rebuild(scopeId);
+            return { ok: true, toast: '👁 숨긴 규칙을 모두 복원했습니다.' };
+          }
+          case 'nudge-faction': {
+            const fk = normalizeKey(payload.key || '');
+            if (!fk) return { ok: false };
+            const delta = Number(payload.delta || 0);
+            const curSt = await load(scopeId);
+            const curDisp = Number(curSt.factions?.[fk]?.disposition || 0);
+            const nextDisp = delta === 0 ? 0 : clamp(curDisp + delta, -100, 100, 0);
+            await api.patchFaction(scopeId, fk, { disposition: nextDisp });
+            return { ok: true, toast: `🏛 세력 태도: ${factionStanceLabel(nextDisp)} (${nextDisp > 0 ? `+${nextDisp}` : nextDisp})` };
+          }
+          case 'hide-faction': {
+            if (!payload.key) return { ok: false };
+            await api.patchFaction(scopeId, payload.key, { hidden: true });
+            return { ok: true, toast: '🏛 세력을 목록에서 숨겼습니다.' };
+          }
           case 'analyze': {
             try {
               const res = await runAnalysis(scopeId, { force: true });
-              return { ok: res?.ok !== false, toast: res?.skipped ? `정리 건너뜀: ${res.skipped === 'no-evidence' ? '아직 세계 기록이 없습니다' : res.skipped}` : `🤖 코덱스 정리 (법칙 ${Number(res?.laws || 0)} · 세력 ${Number(res?.factions || 0)})` };
+              return { ok: res?.ok !== false, toast: res?.skipped ? `정리 건너뜀: ${res.skipped === 'no-evidence' ? '아직 세계 기록이 없습니다' : (res.reason || res.skipped)}` : `🤖 코덱스 정리 완료 (법칙 ${Number(res?.laws || 0)} · 세력 ${Number(res?.factions || 0)})` };
             } catch (err) {
               await mutate(scopeId, (st) => { st.meta.lastError = String(err?.message || err); }).catch(() => undefined);
               return { ok: false, toast: `정리 실패: ${String(err?.message || err)}` };
@@ -3940,12 +4902,11 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
           }
           case 'clear-scope': {
             await clearScope(scopeId);
-            ui.confirm = '';
             return { ok: true, toast: '🗑 이 채팅의 World Core 기록을 지웠습니다.' };
           }
           case 'self-check': {
             ui.lastCheck = await selfCheck();
-            return { ok: ui.lastCheck.ok, toast: ui.lastCheck.ok ? '✅ World Core 정상' : '⚠️ 진단 이상 감지' };
+            return { ok: ui.lastCheck.ok, toast: ui.lastCheck.ok ? '✅ World Core 모든 진단 통과' : '⚠️ 진단 이상 감지' };
           }
           default:
             return { ok: false, refresh: false, toast: `알 수 없는 동작: ${action}` };
@@ -3953,10 +4914,12 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       }
     });
 
-    const cleanup = () => {
+    const cleanup = async () => {
       stopped = true;
       aiQueue.cancel();
+      await flushPersist().catch(() => {});
       cache.clear();
+      embCache.clear();
       if (typeof globalThis !== 'undefined' && globalThis.LIBRA_WorldCoreAPI === api) {
         try { delete globalThis.LIBRA_WorldCoreAPI; } catch (_) {}
       }
@@ -3967,8 +4930,11 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       async contributePrompt(turnContext = {}) {
         const cfg = settings();
         if (cfg.enabled === false) return [];
-        const st = await load(scopeOf(turnContext));
-        const blocks = buildPromptBlocks(st, cfg, turnContext);
+        const sid = scopeOf(turnContext);
+        await flushPersist(sid);
+        const st = await load(sid);
+        const semScores = await computeSemanticScores(st, cfg, turnContext);
+        const blocks = buildPromptBlocks(st, cfg, turnContext, semScores);
         const heavy = cfg.promptMode === 'heavy';
         const out = [];
         if (blocks.archive) out.push({ id: `${PLUGIN_ID}:archive`, tier: 'archive', label: 'worldCoreArchive', priority: heavy ? 'conditional' : 'optional', relevance: 0.6, clipped: Boolean(blocks.archiveClipped), text: blocks.archive });

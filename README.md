@@ -70,22 +70,23 @@ LIBRA 본체의 장기기억(L0/L1/벡터) 위에서 **인물 · 서사 · 세�
 
 | 3대 확장 코어 | 플러그인 이름 | 버전 | 상태 |
 |---|---|---|---|
-| 👥 Entity Core | `libra_entity_core` | 2.13.1 | **3대 확장 코어 (권장 설치)**. 인물 상태·동기·말투·관계 + 6대 도메인 채팅 판독·게이지·카드 통합 |
-| ✍️ Story Author | `libra_story_author_core` | 2.7.0 | **3대 확장 코어 (권장 설치)**. 스토리 작가 · 감독 · 갈등(인과 포함) · 떡밥 |
-| 🌍 World Core | `libra_world_core` | 2.7.1 | **3대 확장 코어 (권장 설치)**. 지역 · 세계 규칙 · 환경 · 세력 · 기한 압력 · 장르 |
+| 👥 Entity Core | `libra_entity_core` | 2.18.1 | **3대 확장 코어 (권장 설치)**. 인물 상태·동기·말투·관계 + 6대 도메인 채팅 판독·게이지·카드 통합 |
+| ✍️ Story Author | `libra_story_author_core` | 3.0.1 | **3대 확장 코어 (권장 설치)**. 방향성·가드레일(자율 설계 지원) · 단·중·장기 서사 로드맵 · 빈 입력 자율 연재 · 작가 · 감독 · 갈등 · 떡밥 |
+| 🌍 World Core | `libra_world_core` | 2.8.0 | **3대 확장 코어 (권장 설치)**. 지역 · 세계 규칙 · 환경 · 세력 · 기한 압력 · 장르 |
 
 ### 선택 확장
 
 | 확장 | 플러그인 이름 | 버전 | 상태 |
 |---|---|---|---|
-| 🎨 Theme Studio | `libra_theme_studio` | 1.3.2 | 사용 가능. 테마 프리셋 10종 · 레이아웃 · 캡슐 입력창 · 에셋 가리기(스텔스) · 플로팅 미니 바 |
-| 💬 OOC & @기억 도우미 | `libra_ooc_assistant` | 1.4.0 | 사용 가능. 본 채팅과 분리된 OOC 대화 · @기억 장기기억 질의 · 합의한 OOC 지침 고정 주입 |
+| 🎨 Theme Studio | `libra_theme_studio` | 1.4.0 | 사용 가능. 테마 프리셋 10종 · 한국어 가독성 조판/대사 튜닝 · 새로고침 스크롤 튐 방지/하단 자동 추적 · 통합 캡슐 입력창 · 에셋 가리기(스텔스) · 두 쪽 보기 뷰어 |
+| 👁️ Overseer (오버시어) | `libra_ooc_assistant` | 2.2.2 | 사용 가능. **오토 오버시어 (Zero-LLM 실시간 3자 일관성 검토·유지: 봇 설정 × 실제 대화 × LIBRA 4대 기록)** · 플로팅 대시보드 감사 리포트 내보내기 · RisuAI 통합 워크스페이스 · 대화형 RisuAI 컴퓨팅 보조 에이전트 & 제안/Undo · OOC & @기억 |
 | 🛡️ Output Guard | `libra_output_guard` | 1.5.0 | 사용 가능. AI 호출 없는 응답 다듬기 · 이름 조사 교정 · 과도한 말줄임표 정리 · 영어 섞임 방지 · 반복 표현 알림 · 외국어/번역투 감시 · 교정 기록 |
 | ✏️ Input Writer | `libra_input_writer` | 1.2.3 | 사용 가능. 짧은 행동 · 대사 메모를 장면 문체와 장기기억에 맞는 입력문으로 다듬어 채팅에 바로 보내기 |
 | 🪪 Persona Linker | `libra_persona_linker` | 1.1.3 | 사용 가능. 로어북과 장기기억으로 {{user}} 페르소나 생성 · 현재 채팅에 연결 · 동기화 |
 | 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.1.3 | 사용 가능. 채팅 스냅샷 보관 · 끝부분 턴이 잘리면 감지 · 한 번에 복구 |
 | 🎙️ Voice Director TTS | `libra_voice_director` | 1.3.3 | 사용 가능. 대사 · 속마음 · 서술 분리 · 화자 · 감정 정하기 · 인물별 목소리 TTS · 한 줄씩 듣기 |
 | 📝 손요약 | `libra_hand_summary` | 1.0.0 | 사용 가능. 고른 턴 구간을 내 프롬프트로 평서문 기억으로 쓰기 · 초안 확인 · 고치기 · 범위 바꿔 다시 쓰기 · 채팅 로어북에 항상 활성으로 넣기 |
+| 🌐 Translation Bridge | `libra_translation_bridge` | 1.2.2 | 사용 가능. 주석 마커 없는 원문·번역 격리 원장 · 본체 장기기억 영문 원문 직결 · Entity/World 용어집·인물 말투 잠금 양방향 번역 · 원문/번역/병기 전환 · 유미 원문 인계 |
 | 🧠 HypaV3 Linker | `libra_hypav3_linker` | 1.2.0 | 사용 가능. 기존 세션의 RisuAI HypaV3 모달 기억을 LIBRA 아카이브로 동기화·주입 · 임베딩 연동 · RisuAI 폴백 자동 제거 및 중복 방지 · 본체가 정본으로 변환한 고아 기억은 다시 주입하지 않음 |
 
 세 계층 확장은 본체의 턴 요약(L0 패킷)을 결정론적으로 읽어 상태를 만듭니다.
@@ -104,7 +105,7 @@ AI 연결은 다음처럼 씁니다.
 
 나머지 아홉 확장도 모두 허브에서 여는 전용 화면이 있습니다.
 - **AI 연결을 쓰지 않음**: Theme Studio · Output Guard · Chat Recovery Journal · HypaV3 Linker (임베딩 연결 선택). 모델을 부르지 않고 바로 동작합니다.
-- **AI 연결을 씀** (`llm:aux`): OOC & @기억 도우미 · Input Writer · Persona Linker · Voice Director TTS · 손요약.
+- **AI 연결을 씀** (`llm:aux`): Overseer (오버시어 · 평시 Zero-LLM 실시간 3자 오토 감사/일관성 유지 + 필요 시 OOC 대화형 컴퓨팅 에이전트/선택형 보조 AI 감사) · Input Writer · Persona Linker · Voice Director TTS · 손요약 · Translation Bridge.
 
 **손요약**은 기억을 사람이 직접 고르고 확인해서 남기는 도구입니다.
 - 턴 구간(예: 21~40턴)과 프롬프트를 고르면 AI가 그 구간을 기억으로 씁니다. JSON · YAML · 마크다운 같은 형식을 요구하지 않으므로, 프롬프트에 쓴 대로 평서문 기억이 나옵니다.
@@ -176,6 +177,7 @@ AI 연결은 다음처럼 씁니다.
 | `memory:read` | 장기기억 스냅샷·턴·에피소드 읽기 |
 | `memory:query` | 장기기억 검색 |
 | `memory:annotate` | 턴에 태그 기록 |
+| `memory:write` | 장기기억 패킷·플래그·상태 교정 및 동기화 |
 | `prompt:archive` / `prompt:live` | 고정 / 실시간 컨텍스트 주입 |
 | `llm:aux` | 본체의 AI 연결로 모델 호출 |
 | `embedding` | 본체의 임베딩 연결 사용 |
@@ -189,7 +191,7 @@ AI 연결은 다음처럼 씁니다.
 
 | 영역 | 기능 |
 |---|---|
-| `sdk.memory` | `getScope`, `getSnapshot`, `getTurns`, `getEpisodes`, `search`, `setTurnTag`, `getTurnTags` |
+| `sdk.memory` | `getScope`, `getSnapshot`, `getTurns`, `getEpisodes`, `search`, `setTurnTag`, `getTurnTags`, `getCorrections`, `addCorrection`, `revokeCorrection`, `patchPacket`, `setRecordFlag`, `deleteRecord`, `reanalyzeTurn`, `resummarizeEpisode`, `lockContinuityField`, `syncNow` |
 | `sdk.llm` | `call(system, user, options)` (`options.title`은 실시간 AI 분석 패널과 활동 기록에 쓰는 이름), `getStatus`, `activity` |
 | `sdk.embedding` | `embed`, `embedMany`, `similarity`, `getStatus` |
 | `sdk.storage` | `getItem`, `setItem`, `removeItem` (채팅 범위별) |

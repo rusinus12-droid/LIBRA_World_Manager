@@ -2,7 +2,7 @@
 //@display-name LIBRA Story Author
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.8.0
+//@version 3.0.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_story_author_core.js
 //@allowed-ipc libra_world_manager
 
@@ -1926,7 +1926,7 @@
 
   const PLUGIN_ID = 'libra.story.author';
   const PLUGIN_NAME = 'LIBRA Story Author';
-  const PLUGIN_VERSION = '2.8.0';
+  const PLUGIN_VERSION = '3.0.1';
   const STATE_KEY = 'state';
   const LEGACY_STATE_PREFIX = 'LIBRA_STORY_LEDGER_X_V1::';
   const LEDGER_LIMITS = Object.freeze({ conflicts: 32, consequences: 48, payoffs: 48, sceneDeltas: 24, themes: 16 });
@@ -1937,23 +1937,27 @@
     name: PLUGIN_NAME,
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
-    description: '서사 원장·스토리 작가·감독·자율 연재 계층. 방향성·가드레일(미지정 시 AI 자율 설계)과 단기·중기·장기 서사 로드맵으로 빈 입력만 반복해도 이야기를 스스로 이끌어 갑니다.',
+    description: '서사 원장·스토리 작가·감독·자율 연재 계층. 시간의 흐름(장면 고착 방지 및 며칠·한 달 후 예정)과 개연성 기반 인물 등장·상호작용을 아우르는 단·중·장기 로드맵으로 살아 숨 쉬는 이야기를 설계합니다.',
     author: LibraLink.CONFIG.REPO.owner,
     homepage: LibraLink.CONFIG.REPO.url,
     order: { bucket: 'normal', priority: 30 },
-    capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:receive', 'ui:slot'],
+    capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot'],
     permissions: [
-      { id: 'db', label: 'DB 읽기', reason: '현재 유저 페르소나 이름 자동 감지' }
+      { id: 'db', label: 'DB 읽기', reason: '현재 유저 페르소나 이름 자동 감지' },
+      { id: 'mainDom', label: 'UI 입력 보조', reason: '스토리 작가 스튜디오 입력 초안 보존 및 단축키 지원' }
     ],
-    allowedIpc: ['libra.ooc.assistant'],
+    allowedIpc: ['libra.ooc.assistant', 'libra.entity.core', 'libra.world.core'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Story Author 사용', section: '일반' },
       { key: 'useAI', type: 'boolean', defaultValue: true, label: 'AI 연결로 계획·연출 갱신', description: '끄면 결정론적 휴리스틱만 사용합니다.', section: '일반' },
       { key: 'planInterval', type: 'number', defaultValue: 2, min: 1, max: 20, step: 1, label: '계획 갱신 간격 (턴)', section: '일반' },
+      { key: 'floatingDockMode', type: 'select', defaultValue: 'dashboard', options: [{ value: 'dashboard', label: '대시보드 카드만 표시 (기본)' }, { value: 'widget', label: '플로팅 바 캡슐 + 대시보드 표시' }, { value: 'icon', label: '플로팅 바에 열기 아이콘(✍️)만 표시' }, { value: 'off', label: '표시 안 함 (LIBRA 허브에서 열기)' }], label: 'LIBRA 플로팅 바로가기 표시', description: '기본값은 LIBRA 대시보드(🎛) 안에 현재 스토리와 진행도 카드로만 표시합니다.', section: '일반' },
       { key: 'roadmapEnabled', type: 'boolean', defaultValue: true, label: '단·중·장기 서사 로드맵 사용', description: '단기·중기·장기 3단계 서사를 미리 준비하고 진행도에 따라 순차 전개합니다.', section: '자율 서사 (말아주는 모드)' },
       { key: 'autonomousFallback', type: 'boolean', defaultValue: true, label: '방향성·가드레일 미지정 시 AI 자율 설계', description: '유저가 방향성이나 가드레일을 비워 두면 캐릭터 설정과 문맥으로 AI가 스스로 방향과 가드레일을 수립합니다.', section: '자율 서사 (말아주는 모드)' },
       { key: 'defaultDirection', type: 'textarea', defaultValue: '', wide: true, placeholder: '비워 두면 AI가 알아서 정합니다', label: '기본 서사 방향성 (선택)', description: '채팅별 방향성이 비어 있을 때 기본으로 쓸 서사 방향성입니다.', section: '자율 서사 (말아주는 모드)' },
       { key: 'defaultGuardrails', type: 'textarea', defaultValue: '', wide: true, placeholder: '비워 두면 AI가 알아서 세웁니다 (줄바꿈 또는 ; 구분)', label: '기본 가드레일 (선택)', description: '채팅별 가드레일이 비어 있을 때 기본으로 지킬 절대 규칙입니다.', section: '자율 서사 (말아주는 모드)' },
+      { key: 'timeFlowIntensity', type: 'select', defaultValue: 'balanced', options: [{ value: 'off', label: '끄기 (현재 장면·시간 유지)' }, { value: 'subtle', label: '완만 (여운 중심 · 충분히 머문 뒤 경과)' }, { value: 'balanced', label: '자연 (장면 고착 방지 + 며칠·한 달 후 예정 · 기본)' }, { value: 'active', label: '적극 (빠른 장면 전환 · 시원한 시간 도약)' }], label: '시간 흐름 · 장면 전환 강도', description: '한 장면에만 너무 오래 머무는 현상을 방지하고, 다음 날·며칠 후·한 달 후의 예정과 시간 경과를 로드맵에 반영합니다.', section: '시간 흐름 · 인물 상호작용' },
+      { key: 'castInteractionIntensity', type: 'select', defaultValue: 'balanced', options: [{ value: 'off', label: '끄기 (현재 장면 인물에만 집중)' }, { value: 'subtle', label: '절제 (1:1 깊이 우선 · 간접 소식/예고 위주)' }, { value: 'balanced', label: '자연 (개연성 있는 합류 · 인물 간 상호작용 · 기본)' }, { value: 'active', label: '풍성 (적극적 동선 교차 · 입체적 다인 상호작용)' }], label: '인물 등장 · 상호작용 강도', description: '이야기 흐름에 맞는 개연성 있는 이유로 주변 인물이 자연스럽게 등장하고, 인물들이 서로 상호작용하도록 설계합니다 (억지 난입 방지).', section: '시간 흐름 · 인물 상호작용' },
       { key: 'authorEnabled', type: 'boolean', defaultValue: true, label: '스토리 작가 (서사 계획)', section: '스토리 작가' },
       { key: 'authorMode', type: 'select', defaultValue: 'proactive', options: [{ value: 'supportive', label: '보조 (유저 리듬 존중)' }, { value: 'proactive', label: '주도 (기본)' }, { value: 'aggressive', label: '공격적 (정체 금지)' }], label: '작가 모드', section: '스토리 작가' },
       { key: 'autoAdvanceOnEmptyInput', type: 'boolean', defaultValue: true, label: '빈 입력이면 장면을 스스로 진행', section: '스토리 작가' },
@@ -1986,8 +1990,11 @@
     'NPC OWN-AGENDA & CORE-ANCHOR RULE: A Target NPC is never only a responder. At least one entry in nextBeats (and one in requiredOutcomes at the Director stage) must originate from a Target NPC\'s own canonical want, fear, or unfinished business (grounded in Entity Core / Lorebook) rather than from reacting to the user — a move they would make even if the user stayed silent. When varying a character, change HOW they express themselves within their canonical range, never WHO they are or WHY they act: state in beatReason which enduring motive (from Entity Core / Lorebook / story history) the beat comes from, and drop any variation that contradicts their established temperament or breaks a continuity lock. The same NPC angle shift must not be reused on consecutive turns.',
     'DIRECTOR STAGE BOUNDARY: In [STAGE: LIBRA Director], direct Target NPC dramatic intent, dialogue modulation, and emotional shifts — NEVER freeze an NPC into a static physical position ("서 있는 것으로 고정하고"), NEVER tell the model to repeat the same sensory motifs ("반복 모티프로 쓴다"), and NEVER emit anti-impersonation prohibitions (for either the user persona or Target NPCs) inside forbiddenMoves or guardrails.',
     'USER STEERING & AUTONOMOUS SHOWRUNNER RULE: Check [USER STEERING & AUTONOMOUS NARRATIVE MANDATE]. (1) When User Direction is provided, treat it as supreme narrative compass and shape longTerm, midTerm, shortTerm, narrativeGoal, and nextBeats to realize it with earned dramatic build-up. When User Direction is unspecified, take full autonomous showrunner ownership: invent a compelling, canon-faithful direction in autoDirection grounded in Lorebook, Character Card, Entity Core, Opening/Latest scene, and story history, and drive the story confidently along it. (2) When User Guardrails are provided, treat EVERY user guardrail as an unbreakable hard law across all horizons and Director forbiddenMoves. When User Guardrails are unspecified, synthesize 2–4 smart autoGuardrails protecting character canon, earned pacing, and world consistency (never anti-impersonation boilerplate).',
-    '3-HORIZON NARRATIVE ROADMAP RULE (roadmap.longTerm / midTerm / shortTerm): Maintain a synchronized 3-horizon plan so the story progresses steadily even across 30+ consecutive empty user inputs. (a) longTerm (Grand Arc, ~15–40+ turns): title, arc (core overarching premise/trajectory), endgame (long-range climax vision — do not rush prematurely), milestones (3–4 ordered act milestones), and currentMilestoneIdx (0-based active index). Keep longTerm STABLE across replans unless empty, user steering changed, a major user input reshaped the plot, or all milestones completed (then open the next season/arc). (b) midTerm (Current Chapter, ~5–12 turns): title, objective (concrete dramatic shift for this chapter), steps (2–4 ordered checkpoints), currentStepIdx (0-based active step), and exitCondition (observable condition completing this chapter). Compare Recent Turns & Latest Response against [CURRENT 3-HORIZON NARRATIVE ROADMAP]: advance currentStepIdx when steps occur; when exitCondition is met OR the current chapter has run its course / risks stalling, set midTermAdvanced=true, write completedChapterSummary, and design the NEXT midTerm chapter toward longTerm.milestones. (c) shortTerm (Immediate Queue, next 1–4 turns): goal, beats (3–4 strictly SEQUENTIAL single-turn NPC/world beats starting from the end of Latest Response: beat 1 executes next turn, beat 2 after that, beat 3 next — NEVER repeat beats already realized in Latest Response or Recent Turns), and transitionBridge (natural time/location/event transition once the current interaction beat wraps up). Keep nextBeats aligned with shortTerm.beats.',
-    'EMPTY-INPUT AUTONOMOUS SERIALIZATION RULE: When Empty Input is yes or Consecutive Empty User Inputs >= 1, the user wants hands-free AI-driven serialization. NEVER stall, NEVER end waiting passively for user replies, and NEVER make NPCs nag, question, or fixate on why the user persona is silent ("왜 말이 없냐고 추궁하거나 대답을 기다리며 멈추지 말 것"). Propel the story forward along shortTerm.beats -> midTerm.objective -> longTerm.arc through NPC initiative, concrete decisions, reveals, external world events/arrivals, and smooth scene/time transitions via transitionBridge.',
+    '3-HORIZON NARRATIVE ROADMAP RULE (roadmap.longTerm / midTerm / shortTerm): Maintain a synchronized 3-horizon plan so the story progresses steadily even across 30+ consecutive empty user inputs. (a) longTerm (Grand Arc, ~15–40+ turns): title, timeHorizon (e.g., "한 달 후 ~ 다음 계절"), arc (core overarching premise/trajectory), endgame (long-range climax vision — do not rush prematurely), milestones (3–4 ordered act milestones), and currentMilestoneIdx (0-based active index). Keep longTerm STABLE across replans unless empty, user steering changed, a major user input reshaped the plot, or all milestones completed (then open the next season/arc). (b) midTerm (Current Chapter, ~5–12 turns): title, timeHorizon (e.g., "며칠 후 ~ 1~2주 내"), objective (concrete dramatic shift for this chapter), steps (2–4 ordered checkpoints), currentStepIdx (0-based active step), and exitCondition (observable condition completing this chapter). Compare Recent Turns & Latest Response against [CURRENT 3-HORIZON NARRATIVE ROADMAP]: advance currentStepIdx when steps occur; when exitCondition is met OR the current chapter has run its course / risks stalling, set midTermAdvanced=true, write completedChapterSummary, and design the NEXT midTerm chapter toward longTerm.milestones. (c) shortTerm (Immediate Queue, next 1–4 turns): goal, timeSpan (e.g., "현재 밤 ~ 이튿날 오전"), beats (3–4 strictly SEQUENTIAL, complete single-turn NPC/world sentences starting from the end of Latest Response: beat 1 executes next turn, beat 2 after that, beat 3 next — NEVER repeat beats already realized in Latest Response or Recent Turns, and write every beat and schedule event as a complete, self-contained phrase without trailing off), and transitionBridge (natural time/location/event transition once the current interaction beat wraps up). Keep nextBeats aligned with shortTerm.beats.',
+    'TEMPORAL FLOW, ANTI-STAGNATION & MULTI-SCALE SCHEDULE RULE (roadmap.timePlan): Obey Temporal Flow Intensity (off | subtle | balanced | active) and Current Scene Dwell in [USER STEERING & AUTONOMOUS NARRATIVE MANDATE]. (1) Anti-Stagnation: Never let a story get trapped indefinitely in a single room or micro-conversation. When Temporal Flow Intensity is not off and Scene Dwell meets/exceeds threshold (or [SCENE STAGNATION ALERT] appears, or the core point of the current conversation has already landed), do NOT stretch repetitive small-talk in the same spot — conclude the immediate exchange cleanly (without ignoring direct user input or teleporting out of an unresolved acute physical danger) and transition time & setting via shortTerm.transitionBridge and roadmap.timePlan.nextTransition (e.g., hours later, the next morning, a few days later, or a multi-week montage bridge when active). (2) Multi-Scale Future Schedule: Populate roadmap.timePlan.upcomingSchedule with 2–4 concise, complete future events spanning distinct temporal horizons — near-term ("다음 날" / "이틀 뒤"), mid-range ("며칠 후" / "다음 주"), and long-range ("한 달 후" / "계절 전환") appointments, deadlines, promised meetings, institutional schedules, festivals, or faction moves — so present scenes build organically toward upcoming dates.',
+    'ORGANIC CAST APPEARANCE & ENSEMBLE INTERACTION RULE (roadmap.castPlan — NO CONTRIVED ENTRANCES): Obey Cast Interaction Intensity (off | subtle | balanced | active). (1) Plausibility Gate (억지 등장 절대 금지): NEVER teleport an off-scene character into a scene out of nowhere or barge uninvited into a locked, private, or intimate moment for plot convenience. Every character appearance in nextBeats or roadmap.castPlan.plannedAppearances MUST satisfy ALL THREE: (a) spatial & temporal plausibility (shared/public venue, scheduled visit, duty shift, or arrival after a natural time/location transition), (b) authentic character motive (grounded in their Entity Core / Lorebook role, desire, duty, or open thread), and (c) foreshadowed bridge (if immediate entry today would feel abrupt, plant an indirect trace — message, rumor, schedule notice — now and set their physical entrance for the next day or a few days later). When Cast Interaction Intensity is off, keep focus strictly on currently present NPCs. (2) NPC-to-NPC Ensemble Dynamics: Whenever 2+ NPCs share a scene (or meet through an earned entrance), direct genuine NPC<->NPC interaction in roadmap.castPlan.activeEnsemble, nextBeats, and Director dialogueInstructions/stagingInstructions — NPCs must react to, challenge, cover for, exchange glances with, or play off EACH OTHER according to their mutual relationship and contrasting motives, never merely taking isolated 1-on-1 turns addressing only the user persona.',
+    'EMPTY-INPUT AUTONOMOUS SERIALIZATION RULE: When Empty Input is yes or Consecutive Empty User Inputs >= 1, the user wants hands-free AI-driven serialization. NEVER stall, NEVER end waiting passively for user replies, and NEVER make NPCs nag, question, or fixate on why the user persona is silent ("왜 말이 없냐고 추궁하거나 대답을 기다리며 멈추지 말 것"). Propel the story forward along shortTerm.beats -> midTerm.objective -> longTerm.arc through NPC initiative, concrete decisions, reveals, earned character crossings, external world schedules, and smooth scene/time transitions via transitionBridge.',
+    'USER-INPUT & ROADMAP HARMONIZATION RULE: When User Input is provided (Empty Input is no), NEVER steamroll over the user\'s input with a rigid pre-planned beat AND NEVER discard the roadmap. Always treat the user\'s immediate input (action, dialogue, question, detour, or emotional turn) as the primary trigger of the scene, and weave it organically into the active 3-horizon roadmap: (1) if the input aligns with shortTerm.beats, advance them seamlessly together; (2) if the input takes a detour or shifts focus, fulfill the user\'s moment authentically first, keep longTerm and midTerm intact as the narrative compass, and smoothly bend shortTerm.beats and transitionBridge so the story reconnects toward midTerm.objective over the next 1–3 turns (reshape midTerm/longTerm ONLY when a major user action fundamentally alters the plot premise). Briefly note how the user\'s input connects to the roadmap in userIntentAlignment.',
     'Write every value in the language of the story data (user input, turn summaries, memory, and Story Author plan). The user message names that language; never default to English and never translate into English.',
     '',
     'STAGE DEFINITIONS (execute ONLY the stage requested in the final [STAGE: ...] block of the user message):',
@@ -1998,7 +2005,7 @@
     '- You do not execute the scene yourself; you prepare the 3-horizon roadmap, story plan, open tensions, continuity locks and sequential next beats that the Director will execute.',
     '- If the user input is empty, do not wait passively. Continue from Latest Response (or Opening Scene) and advance the short-term beat queue toward the mid-term chapter objective.',
     '- In referenceMemo, briefly note (1–2 sentences) which Entity Core character traits/motives/voice and which Lorebook/character card facts you referenced and how they shaped nextBeats (or explicitly state if none were provided).',
-    '- Respond ONLY as JSON: {"autoDirection":"","autoGuardrails":[""],"roadmap":{"longTerm":{"title":"","arc":"","endgame":"","milestones":[""],"currentMilestoneIdx":0},"midTerm":{"title":"","objective":"","steps":[""],"currentStepIdx":0,"exitCondition":"","midTermAdvanced":false,"completedChapterSummary":""},"shortTerm":{"goal":"","beats":[""],"transitionBridge":""}},"currentArc":"","narrativeGoal":"","scenePhase":"setup|development|escalation|turning_point|aftermath|transition","activeTensions":[""],"primaryTension":"","openQuestions":[""],"payoffCandidates":[""],"recommendedBeatType":"dialogue|decision|reveal|confrontation|intimacy|interruption|consequence|transition","nextBeats":[""],"beatReason":"","referenceMemo":"","escalationDelta":0,"guardrails":[""],"doNotResolveYet":[""],"relationStateSignals":[""],"environmentPressures":[""],"focusCharacters":[""],"recentDecisions":[""],"userIntentAlignment":"","resolvedConflicts":[{"id":"C1","reason":""}],"paidPayoffs":[{"id":"P1","reason":""}],"settledConsequences":[{"id":"Q1","reason":""}],"obsoleteDemands":[""]}',
+    '- Respond ONLY as JSON: {"autoDirection":"","autoGuardrails":[""],"roadmap":{"longTerm":{"title":"","timeHorizon":"","arc":"","endgame":"","milestones":[""],"currentMilestoneIdx":0},"midTerm":{"title":"","timeHorizon":"","objective":"","steps":[""],"currentStepIdx":0,"exitCondition":"","midTermAdvanced":false,"completedChapterSummary":""},"shortTerm":{"goal":"","timeSpan":"","beats":[""],"transitionBridge":""},"timePlan":{"nextTransition":"","upcomingSchedule":[{"horizon":"","event":"","trigger":""}]},"castPlan":{"activeEnsemble":"","plannedAppearances":[{"character":"","timing":"","rationale":"","interactionHook":""}]}},"currentArc":"","narrativeGoal":"","scenePhase":"setup|development|escalation|turning_point|aftermath|transition","activeTensions":[""],"primaryTension":"","openQuestions":[""],"payoffCandidates":[""],"recommendedBeatType":"dialogue|decision|reveal|confrontation|intimacy|interruption|consequence|transition","nextBeats":[""],"beatReason":"","referenceMemo":"","escalationDelta":0,"guardrails":[""],"doNotResolveYet":[""],"relationStateSignals":[""],"environmentPressures":[""],"focusCharacters":[""],"recentDecisions":[""],"userIntentAlignment":"","resolvedConflicts":[{"id":"C1","reason":""}],"paidPayoffs":[{"id":"P1","reason":""}],"settledConsequences":[{"id":"Q1","reason":""}],"obsoleteDemands":[""]}',
     '',
     '2) [STAGE: LIBRA Director] — Execution and guardrail stage:',
     '- Receive the Story Author plan and compact continuity data, then convert them into firm scene-direction rules for the main model.',
@@ -2031,7 +2038,79 @@
   const { textOf, compactText, normalizeKey, ensureArray, uniqueTexts, cloneValue, escHtml, stripThinkingAndFences, parseLooseJson, repairTruncatedJsonObject, parseSalvageJson } = LibraLink.utils.text;
   const { UNNAMED_EXTRA_RE, ENTITY_QUALIFIER_TAIL_RE, COMPANION_CHANNEL_NOTE_RE, OFF_SCENE_QUALIFIER_INNER_RE, stripEntityQualifier, isOffSceneQualifiedCast, sanitizeCastList } = LibraLink.utils.cast;
   const { sleep, anchoredTail } = LibraLink.utils.async;
-  const normalizeTextList = (value, limit = 6) => uniqueTexts(ensureArray(value).map(v => compactText(v, 220)), limit);
+  const TRAILING_CONJ_CUTOFF_RE = /\s+(?:또는|혹은|및|그리고|하지만|그러나|그런데|따라서|그러므로|또한|반면|더불어|아울러|위해|위하여|통해|통하여|대해|대한|관해|관한|따라|따른|인해|인한|위한|비롯한|향한|의한|\b(?:and|or|but|with|from|into|toward|towards|about|between|during|without|because|while|although|if|when))\s*$/i;
+  const TRAILING_PUNCT_CUTOFF_RE = /[,:;/\\\-–—~·(\[「『“‘]\s*$/;
+  const cleanTruncatedNarrativeText = (raw = '', maxLen = 460) => {
+    let s = textOf(raw);
+    if (!s) return '';
+    // Strip dangling trailing punctuation or unclosed trailing conjunctions left by mid-stream token cutoffs
+    let guard = 0;
+    while (guard++ < 4 && s) {
+      const before = s;
+      s = s.replace(TRAILING_PUNCT_CUTOFF_RE, '').trim();
+      if (TRAILING_CONJ_CUTOFF_RE.test(s)) {
+        s = s.replace(TRAILING_CONJ_CUTOFF_RE, '').trim();
+      }
+      if (s === before) break;
+    }
+    // Balance an unclosed trailing opening parenthesis if cut off inside "(..."
+    const openParens = (s.match(/\(/g) || []).length;
+    const closeParens = (s.match(/\)/g) || []).length;
+    if (openParens > closeParens) {
+      const lastOpen = s.lastIndexOf('(');
+      if (lastOpen >= 6) s = s.slice(0, lastOpen).trim().replace(TRAILING_PUNCT_CUTOFF_RE, '').trim();
+    }
+    if (s.length < 2) return '';
+    return compactText(s, maxLen);
+  };
+  const trimIncompleteJsonTail = (raw = '') => {
+    const cleaned = stripThinkingAndFences(raw);
+    const start = cleaned.indexOf('{');
+    if (start < 0) return '';
+    const src = cleaned.slice(start);
+    let inStr = false;
+    let escCh = false;
+    const stack = [];
+    // Track comma positions where a top-level array element (e.g. inside beats:[...] or upcomingSchedule:[...]) just completed
+    let lastSafeArrayComma = -1;
+    let lastSafeObjComma = -1;
+    for (let i = 0; i < src.length; i += 1) {
+      const c = src[i];
+      if (inStr) {
+        if (escCh) escCh = false;
+        else if (c === '\\') escCh = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') {
+        inStr = true;
+      } else if (c === '{') {
+        stack.push('{');
+      } else if (c === '[') {
+        stack.push('[');
+      } else if (c === '}' || c === ']') {
+        if (stack.length) stack.pop();
+      } else if (c === ',') {
+        const top = stack[stack.length - 1];
+        if (top === '[') lastSafeArrayComma = i;
+        else if (top === '{') lastSafeObjComma = i;
+      }
+    }
+    if (!inStr && stack.length === 0) return src;
+    // If cut off inside an array element (either a string in ["a", "b... or an object in [{...}, {"horizon":"다음 주","event":"...또는),
+    // rewind to lastSafeArrayComma so the half-written trailing array item is dropped cleanly rather than salvaged half-baked!
+    if (lastSafeArrayComma > 0 && stack.includes('[')) {
+      return src.slice(0, lastSafeArrayComma);
+    }
+    if (lastSafeObjComma > 0) {
+      return src.slice(0, lastSafeObjComma);
+    }
+    return src;
+  };
+  const normalizeTextList = (value, limit = 6, maxChars = 460) => uniqueTexts(
+    ensureArray(value).map(v => cleanTruncatedNarrativeText(v, maxChars)).filter(Boolean),
+    limit
+  );
   // Drops entries whose text is contained in a longer entry ("종탑 문 개방" vs "종탑 문 개방 — 자정 전까지 …").
   const dedupeContained = (items = [], limit = 6) => {
     const list = uniqueTexts(items, 64);
@@ -2982,11 +3061,11 @@
     const s = raw && typeof raw === 'object' ? raw : {};
     return {
       ...base,
-      currentArc: compactText(s.currentArc, 160),
-      narrativeGoal: compactText(s.narrativeGoal, 220),
+      currentArc: cleanTruncatedNarrativeText(s.currentArc, 240),
+      narrativeGoal: cleanTruncatedNarrativeText(s.narrativeGoal, 420),
       scenePhase: compactText(s.scenePhase, 40),
-      activeTensions: normalizeTextList(s.activeTensions, 6),
-      primaryTension: compactText(s.primaryTension, 200),
+      activeTensions: normalizeTextList(s.activeTensions, 6, 360),
+      primaryTension: cleanTruncatedNarrativeText(s.primaryTension, 340),
       openQuestions: normalizeTextList(s.openQuestions, 6),
       payoffCandidates: normalizeTextList(s.payoffCandidates, 6),
       recommendedBeatType: compactText(s.recommendedBeatType, 40),
@@ -3014,7 +3093,7 @@
     const s = raw && typeof raw === 'object' ? raw : {};
     return {
       ...base,
-      sceneMandate: compactText(s.sceneMandate, 240),
+      sceneMandate: cleanTruncatedNarrativeText(s.sceneMandate, 420),
       executionMode: compactText(s.executionMode || base.executionMode, 24),
       beatTypeToExecute: compactText(s.beatTypeToExecute, 40),
       requiredOutcomes: normalizeTextList(s.requiredOutcomes, 6),
@@ -3036,15 +3115,45 @@
     };
   };
 
-  // ── User Steering (Direction & Guardrails) & 3-Horizon Narrative Roadmap ──
+  // ── User Steering (Direction, Guardrails, Temporal Flow & Cast Interaction) & 3-Horizon Roadmap ──
   const ROADMAP_PACING_OPTIONS = Object.freeze(['slow', 'balanced', 'brisk']);
+  const FLOW_INTENSITY_OPTIONS = Object.freeze(['off', 'subtle', 'balanced', 'active']);
+  const TIME_FLOW_DWELL_TURNS = Object.freeze({ off: 999, subtle: 8, balanced: 5, active: 3 });
+  const terminalLocationOf = (rawLoc = '') => {
+    const s = textOf(rawLoc);
+    if (!s) return '';
+    const parts = s.split(/\s*(?:→|->|⇒|▶)\s*/).map(textOf).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : s;
+  };
+  const isSameSceneLocation = (locA = '', locB = '') => {
+    const a = normalizeKey(terminalLocationOf(locA));
+    const b = normalizeKey(terminalLocationOf(locB));
+    if (!a || !b) return true;
+    if (a === b) return true;
+    if (Math.min(a.length, b.length) >= 3 && (a.includes(b) || b.includes(a))) return true;
+    return false;
+  };
+  const didStoryClockJump = (prevTime = '', nextTime = '') => {
+    const p = textOf(prevTime);
+    const n = textOf(nextTime);
+    if (!p || !n || p === n) return false;
+    const pd = LibraLink.utils.time.parseStoryDate(p);
+    const nd = LibraLink.utils.time.parseStoryDate(n);
+    if (pd && nd) {
+      if (nd.day > pd.day) return true;
+      if (pd.hasTime && nd.hasTime && (nd.ms - pd.ms) >= 3 * 3600 * 1000) return true;
+      return false;
+    }
+    const dayShiftRe = /(?:다음\s*날|이튿날|며칠\s*후|몇\s*주\s*후|한\s*달\s*후|익일|next\s+day|days?\s+later|weeks?\s+later|month\s+later|翌日|数日後|一ヶ月後)/i;
+    return dayShiftRe.test(n) && !dayShiftRe.test(p);
+  };
   const parseGuardrailInput = (raw, limit = 8) => {
     const pieces = Array.isArray(raw)
       ? raw
       : String(raw ?? '').split(/[\r\n;；]+/);
     return uniqueTexts(
       pieces
-        .map(x => compactText(String(x ?? '').replace(/^\s*(?:[-*•]+|\d+[.)])\s*/, ''), 180))
+        .map(x => cleanTruncatedNarrativeText(String(x ?? '').replace(/^\s*(?:[-*•]+|\d+[.)])\s*/, ''), 260))
         .filter(Boolean),
       limit
     );
@@ -3053,22 +3162,75 @@
     direction: '',
     guardrails: [],
     pacing: 'balanced',
+    timeFlow: '',
+    castInteraction: '',
     updatedAt: 0
   });
   const normalizeSteeringState = (raw = {}) => {
     const s = raw && typeof raw === 'object' ? raw : {};
     return {
-      direction: compactText(s.direction || '', 420),
+      direction: compactText(s.direction || '', 500),
       guardrails: parseGuardrailInput(s.guardrails, 8),
       pacing: ROADMAP_PACING_OPTIONS.includes(s.pacing) ? s.pacing : 'balanced',
+      timeFlow: FLOW_INTENSITY_OPTIONS.includes(s.timeFlow) ? s.timeFlow : '',
+      castInteraction: FLOW_INTENSITY_OPTIONS.includes(s.castInteraction) ? s.castInteraction : '',
       updatedAt: Number(s.updatedAt || 0)
     };
+  };
+  const normalizeUpcomingSchedule = (raw = [], limit = 4) => {
+    const out = [];
+    const seen = new Set();
+    for (const item of ensureArray(raw)) {
+      if (!item) continue;
+      let horizon = '';
+      let event = '';
+      let trigger = '';
+      if (typeof item === 'string') {
+        const m = textOf(item).match(/^\[?([^\]·:：\-–—]{1,32})\]?\s*[:：·\-–—]\s*(.+)$/);
+        if (m) {
+          horizon = cleanTruncatedNarrativeText(m[1], 64);
+          event = cleanTruncatedNarrativeText(m[2], 380);
+        } else {
+          event = cleanTruncatedNarrativeText(item, 380);
+        }
+      } else if (typeof item === 'object') {
+        horizon = cleanTruncatedNarrativeText(item.horizon || item.when || item.time || item.offset || '', 64);
+        event = cleanTruncatedNarrativeText(item.event || item.title || item.summary || item.label || '', 380);
+        trigger = cleanTruncatedNarrativeText(item.trigger || item.condition || item.reason || item.note || '', 300);
+      }
+      if (!event || event.length < 3) continue;
+      const key = normalizeKey(`${horizon} ${event}`);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ horizon: horizon || '예정', event, trigger });
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
+  const normalizePlannedAppearances = (raw = [], limit = 3) => {
+    const out = [];
+    const seen = new Set();
+    for (const item of ensureArray(raw)) {
+      if (!item || typeof item !== 'object') continue;
+      const character = stripEntityQualifier(compactText(item.character || item.name || item.npc || '', 60));
+      const timing = cleanTruncatedNarrativeText(item.timing || item.when || item.horizon || '', 120);
+      const rationale = cleanTruncatedNarrativeText(item.rationale || item.reason || item.why || '', 380);
+      const interactionHook = cleanTruncatedNarrativeText(item.interactionHook || item.interaction || item.hook || item.role || '', 380);
+      const ck = normalizeKey(character);
+      if (!character || !ck || UNNAMED_EXTRA_RE.test(character) || seen.has(ck)) continue;
+      if (!rationale && !interactionHook) continue;
+      seen.add(ck);
+      out.push({ character, timing, rationale, interactionHook });
+      if (out.length >= limit) break;
+    }
+    return out;
   };
   const defaultRoadmapState = () => ({
     autoDirection: '',
     autoGuardrails: [],
     longTerm: {
       title: '',
+      timeHorizon: '',
       arc: '',
       endgame: '',
       milestones: [],
@@ -3077,6 +3239,7 @@
     },
     midTerm: {
       title: '',
+      timeHorizon: '',
       objective: '',
       steps: [],
       currentStepIdx: 0,
@@ -3086,9 +3249,19 @@
     },
     shortTerm: {
       goal: '',
+      timeSpan: '',
       beats: [],
       transitionBridge: '',
       plannedAtTurn: 0
+    },
+    timePlan: {
+      stagnationNote: '',
+      nextTransition: '',
+      upcomingSchedule: []
+    },
+    castPlan: {
+      activeEnsemble: '',
+      plannedAppearances: []
     },
     emptyTurnStreak: 0,
     steeringSig: '',
@@ -3100,8 +3273,8 @@
     const seen = new Set();
     for (const item of ensureArray(raw)) {
       if (!item) continue;
-      const summary = compactText(typeof item === 'string' ? item : (item.summary || item.objective || item.title || ''), 180);
-      const title = compactText(typeof item === 'object' ? (item.title || '') : '', 90);
+      const summary = cleanTruncatedNarrativeText(typeof item === 'string' ? item : (item.summary || item.objective || item.title || ''), 300);
+      const title = cleanTruncatedNarrativeText(typeof item === 'object' ? (item.title || '') : '', 120);
       const key = normalizeKey(`${title} ${summary}`);
       if (!key || seen.has(key)) continue;
       seen.add(key);
@@ -3120,16 +3293,19 @@
     const lt = s.longTerm && typeof s.longTerm === 'object' ? s.longTerm : {};
     const mt = s.midTerm && typeof s.midTerm === 'object' ? s.midTerm : {};
     const st = s.shortTerm && typeof s.shortTerm === 'object' ? s.shortTerm : {};
-    const milestones = normalizeTextList(lt.milestones, 5);
-    const steps = normalizeTextList(mt.steps, 5);
+    const tp = s.timePlan && typeof s.timePlan === 'object' ? s.timePlan : {};
+    const cp = s.castPlan && typeof s.castPlan === 'object' ? s.castPlan : {};
+    const milestones = normalizeTextList(lt.milestones, 5, 380);
+    const steps = normalizeTextList(mt.steps, 5, 380);
     return {
       ...base,
-      autoDirection: compactText(s.autoDirection || '', 320),
+      autoDirection: cleanTruncatedNarrativeText(s.autoDirection || '', 420),
       autoGuardrails: parseGuardrailInput(s.autoGuardrails, 6),
       longTerm: {
-        title: compactText(lt.title || '', 110),
-        arc: compactText(lt.arc || lt.summary || '', 260),
-        endgame: compactText(lt.endgame || lt.climax || '', 220),
+        title: cleanTruncatedNarrativeText(lt.title || '', 150),
+        timeHorizon: cleanTruncatedNarrativeText(lt.timeHorizon || lt.horizon || '', 110),
+        arc: cleanTruncatedNarrativeText(lt.arc || lt.summary || '', 420),
+        endgame: cleanTruncatedNarrativeText(lt.endgame || lt.climax || '', 360),
         milestones,
         currentMilestoneIdx: milestones.length
           ? Math.max(0, Math.min(milestones.length - 1, Math.floor(Number(lt.currentMilestoneIdx || 0)) || 0))
@@ -3137,21 +3313,32 @@
         establishedTurn: Math.max(0, Number(lt.establishedTurn || 0))
       },
       midTerm: {
-        title: compactText(mt.title || mt.chapterTitle || '', 110),
-        objective: compactText(mt.objective || mt.goal || '', 240),
+        title: cleanTruncatedNarrativeText(mt.title || mt.chapterTitle || '', 150),
+        timeHorizon: cleanTruncatedNarrativeText(mt.timeHorizon || mt.horizon || '', 110),
+        objective: cleanTruncatedNarrativeText(mt.objective || mt.goal || '', 400),
         steps,
         currentStepIdx: steps.length
           ? Math.max(0, Math.min(steps.length - 1, Math.floor(Number(mt.currentStepIdx || 0)) || 0))
           : 0,
-        exitCondition: compactText(mt.exitCondition || '', 200),
+        exitCondition: cleanTruncatedNarrativeText(mt.exitCondition || '', 320),
         startedTurn: Math.max(0, Number(mt.startedTurn || 0)),
         completedChapters: normalizeCompletedChapters(mt.completedChapters, 12)
       },
       shortTerm: {
-        goal: compactText(st.goal || st.immediateGoal || '', 220),
-        beats: normalizeTextList(st.beats, 5),
-        transitionBridge: compactText(st.transitionBridge || st.sceneTransitionHint || '', 200),
+        goal: cleanTruncatedNarrativeText(st.goal || st.immediateGoal || '', 380),
+        timeSpan: cleanTruncatedNarrativeText(st.timeSpan || st.horizon || '', 110),
+        beats: normalizeTextList(st.beats, 5, 460),
+        transitionBridge: cleanTruncatedNarrativeText(st.transitionBridge || st.sceneTransitionHint || '', 360),
         plannedAtTurn: Math.max(0, Number(st.plannedAtTurn || 0))
+      },
+      timePlan: {
+        stagnationNote: cleanTruncatedNarrativeText(tp.stagnationNote || '', 240),
+        nextTransition: cleanTruncatedNarrativeText(tp.nextTransition || '', 380),
+        upcomingSchedule: normalizeUpcomingSchedule(tp.upcomingSchedule, 4)
+      },
+      castPlan: {
+        activeEnsemble: cleanTruncatedNarrativeText(cp.activeEnsemble || '', 380),
+        plannedAppearances: normalizePlannedAppearances(cp.plannedAppearances, 3)
       },
       emptyTurnStreak: Math.max(0, Math.floor(Number(s.emptyTurnStreak || 0)) || 0),
       steeringSig: textOf(s.steeringSig || ''),
@@ -3164,6 +3351,13 @@
     const localGuards = ensureArray(state?.steering?.guardrails).filter(Boolean);
     const userGuardrails = localGuards.length ? localGuards : parseGuardrailInput(cfg?.defaultGuardrails, 8);
     const pacing = ROADMAP_PACING_OPTIONS.includes(state?.steering?.pacing) ? state.steering.pacing : 'balanced';
+    const localTimeFlow = FLOW_INTENSITY_OPTIONS.includes(state?.steering?.timeFlow) ? state.steering.timeFlow : '';
+    const localCast = FLOW_INTENSITY_OPTIONS.includes(state?.steering?.castInteraction) ? state.steering.castInteraction : '';
+    const globalTimeFlow = FLOW_INTENSITY_OPTIONS.includes(cfg?.timeFlowIntensity) ? cfg.timeFlowIntensity : 'balanced';
+    const globalCast = FLOW_INTENSITY_OPTIONS.includes(cfg?.castInteractionIntensity) ? cfg.castInteractionIntensity : 'balanced';
+    const timeFlow = localTimeFlow || globalTimeFlow;
+    const castInteraction = localCast || globalCast;
+    const dwellThreshold = TIME_FLOW_DWELL_TURNS[timeFlow] || 5;
     const hasUserDirection = Boolean(userDirection);
     const hasUserGuardrails = userGuardrails.length > 0;
     const autoAllowed = cfg?.autonomousFallback !== false;
@@ -3171,13 +3365,19 @@
     const autoGuardrails = autoAllowed ? ensureArray(state?.roadmap?.autoGuardrails).filter(Boolean) : [];
     const effectiveDirection = userDirection || autoDirection;
     const effectiveGuardrails = hasUserGuardrails ? userGuardrails : autoGuardrails;
-    const sig = (hasUserDirection || hasUserGuardrails || pacing !== 'balanced')
-      ? simpleHash([userDirection, userGuardrails.join('|'), pacing].join('||'))
+    const hasCustomFlow = timeFlow !== 'balanced' || castInteraction !== 'balanced' || Boolean(localTimeFlow) || Boolean(localCast);
+    const sig = (hasUserDirection || hasUserGuardrails || pacing !== 'balanced' || hasCustomFlow)
+      ? simpleHash([userDirection, userGuardrails.join('|'), pacing, `tf:${timeFlow}`, `ci:${castInteraction}`].join('||'))
       : '';
     return {
       userDirection,
       userGuardrails,
       pacing,
+      timeFlow,
+      castInteraction,
+      localTimeFlow,
+      localCast,
+      dwellThreshold,
       hasUserDirection,
       hasUserGuardrails,
       autoAllowed,
@@ -3253,6 +3453,19 @@
       midExit: '현재 장면의 핵심 행동과 단서 교환이 성사되어 다음 국면이나 시간·장소로 넘어갈 조건이 갖춰짐',
       midSteps: (goal, tension) => [goal, tension ? `긴장 심화: ${tension}` : '인물의 고유 동기에 따른 능동적 행동 전개', '가시적 변화 확정 후 다음 장면으로 자연스럽게 연결'],
       shortBridge: '현재 장면의 핵심 비트가 마무리되면 지체하지 않고 시간 경과·장소 이동·새 사건 유입으로 다음 중기 단계의 장면을 연다.',
+      shortTimeSpan: mode => (mode === 'active' ? '현재 장면 매듭 → 다음 날~며칠 후' : (mode === 'subtle' ? '현재 시간대 ~ 몇 시간 후' : '현재 장면 ~ 이튿날')),
+      midTimeHorizon: mode => (mode === 'active' ? '며칠 후 ~ 2~3주 내' : (mode === 'subtle' ? '이튿날 ~ 며칠 후' : '며칠 후 ~ 1~2주 내')),
+      longTimeHorizon: mode => (mode === 'active' ? '한 달 후 ~ 계절·분기 전환' : (mode === 'subtle' ? '몇 주 ~ 한 달 후' : '한 달 후 ~ 다음 계절')),
+      timeStagnantNext: loc => `${loc ? `'${terminalLocationOf(loc)}'` : '현재 장소'} 체류가 길어졌으므로 핵심 대화·행동을 매듭짓는 즉시 자연스럽게 시간을 넘겨(다음 시간대·이튿날·예정 장소) 새 장면을 연다.`,
+      timeHoldNext: '시간 흐름 강도가 꺼져 있으므로 유저나 사건이 직접 이동을 요구하기 전까지 현재 장면의 호흡을 유지한다.',
+      schedNear: goal => ({ horizon: '다음 날', event: cleanTruncatedNarrativeText(goal || '직전 사건의 여파 확인 및 후속 행동 개시', 240), trigger: '현재 단기 비트 마무리 직후' }),
+      schedMid: obj => ({ horizon: '며칠 후', event: cleanTruncatedNarrativeText(obj || '축적된 단서·관계 변화가 맞물리는 중기 약속·대면', 240), trigger: '현재 챕터 핵심 조건 달성 시' }),
+      schedLong: end => ({ horizon: '한 달 후', event: cleanTruncatedNarrativeText(end || '장기 복선과 세력·관계 구도가 교차하는 분기점', 240), trigger: '중기 챕터 누적 및 계절·일정 도래' }),
+      ensembleMulti: names => `${names} 사이의 입장 차이와 시선·대사 교차를 살려, 유저만 바라보지 않고 인물끼리 직접 반응·견제·호응하게 연출한다.`,
+      ensembleSingle: n => `${n}의 능동적 동기와 주변 세계의 간접 흔적(연락·소문·예정된 약속)을 살려 세계의 입체감을 유지한다.`,
+      appearTiming: mode => (mode === 'active' ? '다음 장면 전환 직후 (이튿날·공용 동선)' : '며칠 후 예정된 접점 또는 자연스러운 동선 교차 시'),
+      appearReason: (name, info) => `${name}의 기존 역할·동선(${compactText(info || '연관 사건 및 관계망', 120)})과 현재 사건의 흐름이 자연스럽게 맞물리는 개연성 있는 합류(억지 난입 배제)`,
+      appearHook: (name, lead) => (lead ? `${lead}와(과) ${name}의 이해관계·시선이 교차하며 새로운 대화 구도와 긴장을 형성` : `${name} 특유의 동기와 정보로 현재 국면에 새로운 파문을 제공`),
       coldStartDir: dir => `[자율 연재 개시] 유저 입력이 비어 있으므로 유저가 정한 방향성("${dir}")을 나침반 삼아 오프닝 장면에서 곧바로 인물의 능동적 행동·대사·사건을 전개하고 첫 국면을 열 것(유저 대답 대기나 침묵 추궁 금지).`,
       coldStartAuto: npc => `[자율 연재 개시] 유저 입력과 별도 방향 지시가 없으므로 ${npc ? `${npc}의 ` : ''}캐릭터 설정과 오프닝 장면의 잠재 갈등·동기를 바탕으로 AI가 스스로 매력적인 서사 방향을 잡고, 유저 응답을 기다리지 말고 구체적 사건과 행동을 주도적으로 시작할 것(침묵 추궁·정지 대기 금지).`
     },
@@ -3300,6 +3513,19 @@
       midExit: '現在の場面の主要な行動と情報交換が成立し、次の局面や時間帯・場所へ移る準備が整う',
       midSteps: (goal, tension) => [goal, tension ? `緊張の深化: ${tension}` : '人物自身の動機に基づく能動的な行動', '目に見える変化を確定させて次の場面へつなぐ'],
       shortBridge: '今の場面のビートが一区切りついたら停滞せず、時間経過・場所移動・新たな出来事で次の中期段階を開く。',
+      shortTimeSpan: mode => (mode === 'active' ? '現在場面の区切り → 翌日〜数日後' : (mode === 'subtle' ? '現在の時間帯〜数時間後' : '現在場面〜翌日')),
+      midTimeHorizon: mode => (mode === 'active' ? '数日後〜2・3週間以内' : (mode === 'subtle' ? '翌日〜数日後' : '数日後〜1・2週間以内')),
+      longTimeHorizon: mode => (mode === 'active' ? '一ヶ月後〜季節・局面の転換' : (mode === 'subtle' ? '数週間〜一ヶ月後' : '一ヶ月後〜次の季節')),
+      timeStagnantNext: loc => `${loc ? `「${terminalLocationOf(loc)}」` : '現在の場面'}での滞在が長いため、今のやり取りに区切りをつけ次第、自然な時間経過（次の時間帯・翌日）で場面を切り替える。`,
+      timeHoldNext: '時間経過の強度がオフのため、明示的な移動理由が生じるまで現在の場面を維持する。',
+      schedNear: goal => ({ horizon: '翌日', event: cleanTruncatedNarrativeText(goal || '直前の出来事の余波と次の行動開始', 240), trigger: '短期ビート完了後' }),
+      schedMid: obj => ({ horizon: '数日後', event: cleanTruncatedNarrativeText(obj || '手がかりと関係変化が交差する中期の約束・対面', 240), trigger: '現チャプターの条件達成時' }),
+      schedLong: end => ({ horizon: '一ヶ月後', event: cleanTruncatedNarrativeText(end || '長期の伏線と関係構図が動く大きな節目', 240), trigger: '中期チャプターの積み重ねと期日到来' }),
+      ensembleMulti: names => `${names}同士の視線・立場・会話の掛け合いを生かし、ユーザー相手だけでなく人物同士が自然に反応し合うように描く。`,
+      ensembleSingle: n => `${n}自身の動機と周囲の人物の間接的な気配（連絡・噂・予定）を織り交ぜて世界の広がりを保つ。`,
+      appearTiming: mode => (mode === 'active' ? '次の場面転換・翌日の自然な動線' : '数日後の予定や動線が重なるタイミング'),
+      appearReason: (name, info) => `${name}の立場・動線（${compactText(info || '既存の縁と役割', 120)}）が物語の流れと自然に噛み合う納得感ある合流（不自然な乱入は排除）`,
+      appearHook: (name, lead) => (lead ? `${lead}と${name}の思惑が交差し、新たな掛け合いと緊張を生む` : `${name}ならではの動機と情報で局面に新しい波紋を広げる`),
       coldStartDir: dir => `[自律連載開始] ユーザー入力が空のため、指定された方向性（「${dir}」）を指針にオープニング場面から直ちに人物の能動的な行動・台詞・出来事を展開すること（返答待ちや沈黙への追及は禁止）。`,
       coldStartAuto: npc => `[自律連載開始] ユーザー入力と方向指定がないため、${npc ? `${npc}の` : ''}設定とオープニング場面の潜在的な葛藤・動機からAIが自ら魅力的な物語の方向を定め、返答を待たずに具体的な出来事と行動を主導して始めること（沈黙への追及・待機停止は禁止）。`
     },
@@ -3347,6 +3573,19 @@
       midExit: 'Key scene action and clue exchange conclude, setting up the transition to the next phase, time, or location',
       midSteps: (goal, tension) => [goal, tension ? `Escalate tension: ${tension}` : 'Proactive NPC move driven by canonical motive', 'Lock in visible change and bridge to the next scene'],
       shortBridge: 'Once the current interaction beat lands, transition smoothly via time flow, movement, or a new event into the next mid-term step.',
+      shortTimeSpan: mode => (mode === 'active' ? 'Wrap current beat -> next day / few days later' : (mode === 'subtle' ? 'Current hour -> a few hours later' : 'Current scene -> next day')),
+      midTimeHorizon: mode => (mode === 'active' ? 'A few days -> 2–3 weeks out' : (mode === 'subtle' ? 'Tomorrow -> several days out' : 'A few days -> 1–2 weeks out')),
+      longTimeHorizon: mode => (mode === 'active' ? '1 month -> seasonal turning point' : (mode === 'subtle' ? 'Several weeks -> 1 month out' : '1 month -> next season')),
+      timeStagnantNext: loc => `Extended dwell at ${terminalLocationOf(loc) || 'the current location'}: close the immediate exchange cleanly and advance time/place naturally into the next window.`,
+      timeHoldNext: 'Temporal flow push is off; hold the current scene until plot or user action moves it.',
+      schedNear: goal => ({ horizon: 'Next Day', event: cleanTruncatedNarrativeText(goal || 'Immediate aftermath and follow-up move', 240), trigger: 'Once current short-term beats conclude' }),
+      schedMid: obj => ({ horizon: 'In a Few Days', event: cleanTruncatedNarrativeText(obj || 'Scheduled meeting or mid-term confrontation', 240), trigger: 'As current chapter objective matures' }),
+      schedLong: end => ({ horizon: 'One Month Later', event: cleanTruncatedNarrativeText(end || 'Major seasonal milestone and long-term convergence', 240), trigger: 'Cumulative chapter fallout and calendar arrival' }),
+      ensembleMulti: names => `Have ${names} interact directly with each other—glances, friction, cooperation, and cross-dialogue—rather than only addressing the user one by one.`,
+      ensembleSingle: n => `Highlight ${n}'s own agenda alongside organic world traces (messages, rumors, upcoming appointments) from wider canon cast.`,
+      appearTiming: mode => (mode === 'active' ? 'Upon the next scene/day transition along shared routes' : 'A few days out when schedules and motives naturally intersect'),
+      appearReason: (name, info) => `Grounded in ${name}'s canonical role and trajectory (${compactText(info || 'established ties and duties', 120)}), avoiding contrived intrusion`,
+      appearHook: (name, lead) => (lead ? `Sparks direct chemistry/friction between ${lead} and ${name}` : `Brings ${name}'s distinct agenda into the unfolding arc`),
       coldStartDir: dir => `[Autonomous Serialization Start] User input is empty: follow the user's narrative direction ("${dir}") and immediately launch concrete NPC action, dialogue, and plot movement from the opening scene without waiting for user replies or questioning silence.`,
       coldStartAuto: npc => `[Autonomous Serialization Start] Neither user input nor explicit direction was given: autonomously define a compelling narrative trajectory from ${npc ? `${npc}'s ` : ''}character canon and opening scene tensions, and proactively initiate concrete events and NPC actions without waiting passively or nagging about silence.`
     }
@@ -3414,8 +3653,15 @@
       requiredOutcomes,
       forbiddenMoves,
       emphasis: [T.emphasisAction, T.emphasisShift],
-      stagingInstructions: [payload.location ? T.stagingAt(payload.location, payload.sceneTime) : T.stagingDefault],
-      dialogueInstructions: [T.dialogue],
+      stagingInstructions: [
+        payload.shouldAdvanceSceneNow
+          ? T.timeStagnantNext(payload.location)
+          : (payload.location ? T.stagingAt(payload.location, payload.sceneTime) : T.stagingDefault)
+      ],
+      dialogueInstructions: uniqueTexts([
+        T.dialogue,
+        (eff.castInteraction !== 'off' && focus.length >= 2) ? T.ensembleMulti(focus.join(', ')) : ''
+      ].filter(Boolean), 3),
       pacingInstructions: [T.pacing(T.pacingWord[p.pacing] || p.pacing)],
       continuityLocks: payload.continuityLocks.slice(0, 6),
       authorPlanInputs: ensureArray(plan.nextBeats).slice(0, 4),
@@ -3563,6 +3809,8 @@
     const isEmptyUser = roadmapCtx?.isEmptyInput === true || !textOf(userText);
     if (settings.autoAdvanceOnEmptyInput !== false && isEmptyUser) {
       header.push('The user input is empty: continue the current scene automatically along the Short/Mid/Long-term Narrative Roadmap without waiting passively or questioning why the user is silent.');
+    } else if (!isEmptyUser) {
+      header.push('The user provided new input: honor the user\'s input FIRST, and seamlessly harmonize it with the active Short/Mid/Long-term Narrative Roadmap (adapt immediate beats and bridge back toward the chapter objective rather than forcing a rigid pre-planned beat or discarding the roadmap).');
     }
     const isLagged = Boolean(lagInfo && lagInfo.curTurn > 0 && lagInfo.planTurn > 0 && lagInfo.curTurn > lagInfo.planTurn);
     const locChanged = Boolean(lagInfo?.planLoc && lagInfo?.curLoc && normalizeKey(lagInfo.planLoc) !== normalizeKey(lagInfo.curLoc));
@@ -3639,8 +3887,29 @@
         ? (rmOffset < rmBeats.length ? rmBeats[rmOffset] : (stRm.transitionBridge || curStep || mt.objective || ''))
         : '';
       if (activeRmBeat && (isEmptyUser || !isSeverelyLagged)) {
-        body.push(`Short-Term Active Beat: ${activeRmBeat}`);
+        const beatLabel = isEmptyUser ? 'Short-Term Active Beat' : 'Short-Term Beat (Blend with User Input)';
+        body.push(`${beatLabel}${stRm.timeSpan ? ` [${stRm.timeSpan}]` : ''}: ${activeRmBeat}`);
         if (isEmptyUser && stRm.transitionBridge) body.push(`Scene Transition Bridge: ${stRm.transitionBridge}`);
+      }
+      const tp = rm.timePlan || {};
+      if (eff?.timeFlow && eff.timeFlow !== 'off') {
+        if (roadmapCtx?.shouldAdvanceSceneNow && (tp.nextTransition || stRm.transitionBridge)) {
+          body.push(`Temporal Flow & Anti-Stagnation (${eff.timeFlow}): Scene has lingered (${roadmapCtx.sceneDwellTurns || 0} turns) — wrap the immediate exchange cleanly and advance time/setting via: ${tp.nextTransition || stRm.transitionBridge}`);
+        } else if (tp.nextTransition && isEmptyUser) {
+          body.push(`Next Time/Scene Transition (${eff.timeFlow}): ${tp.nextTransition}`);
+        }
+        if (Array.isArray(tp.upcomingSchedule) && tp.upcomingSchedule.length) {
+          body.push(`Upcoming Scheduled Horizons: ${tp.upcomingSchedule.slice(0, 4).map(s => `[${s.horizon}] ${s.event}`).join(' | ')}`);
+        }
+      }
+      const cp = rm.castPlan || {};
+      if (eff?.castInteraction && eff.castInteraction !== 'off') {
+        if (cp.activeEnsemble && !isSeverelyLagged) {
+          body.push(`NPC Ensemble Interaction (${eff.castInteraction}): ${cp.activeEnsemble}`);
+        }
+        if (Array.isArray(cp.plannedAppearances) && cp.plannedAppearances.length) {
+          body.push(`Planned Organic Appearances (plausible/foreshadowed only — never force abrupt intrusion): ${cp.plannedAppearances.slice(0, 3).map(a => `${a.character}${a.timing ? ` (${a.timing})` : ''} — ${a.rationale}`).join(' | ')}`);
+        }
       }
     }
     if (header.length + body.length < 3) return { text: '', clipped: false };
@@ -3748,7 +4017,7 @@
     roadmap: defaultRoadmapState(),
     marks: {},
     auditResolutions: {},
-    meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false, lang: '', personaName: '', doorLockActive: null, lastAuditAt: 0, lastAuditTurn: 0, lastAuditSummary: '', obsoleteDemands: [] }
+    meta: { lastTurnIdx: 0, turnIds: {}, planCount: 0, aiPlans: 0, lastPlanSource: '', lastPlanAt: 0, lastError: '', legacyImported: false, lang: '', personaName: '', doorLockActive: null, lastAuditAt: 0, lastAuditTurn: 0, lastAuditSummary: '', obsoleteDemands: [], sceneDwellTurns: 0, lastSceneLoc: '', lastSceneTime: '' }
   });
   const normalizeState = (raw = {}, scopeId = 'global') => {
     const s = raw && typeof raw === 'object' ? raw : {};
@@ -3779,7 +4048,10 @@
         lastAuditAt: Number(meta.lastAuditAt || 0),
         lastAuditTurn: Math.max(0, Number(meta.lastAuditTurn || 0)),
         lastAuditSummary: compactText(meta.lastAuditSummary || '', 160),
-        obsoleteDemands: normalizeObsoleteDemands(meta.obsoleteDemands)
+        obsoleteDemands: normalizeObsoleteDemands(meta.obsoleteDemands),
+        sceneDwellTurns: Math.max(0, Math.floor(Number(meta.sceneDwellTurns || 0)) || 0),
+        lastSceneLoc: compactText(terminalLocationOf(meta.lastSceneLoc || ''), 90),
+        lastSceneTime: compactText(meta.lastSceneTime || '', 60)
       }
     };
   };
@@ -3896,8 +4168,40 @@ details.sa-more[open] summary::before{content:"▾ "}
 .sa-hz-steps li>b{flex:none;font-size:11px;min-width:14px;text-align:center;color:var(--ext-accent)}
 .sa-hz-meta{margin-top:auto;padding-top:6px;border-top:1px dashed #222938;font-size:11.5px;color:#8a93a6;line-height:1.45}
 .sa-set-row.is-wide{grid-template-columns:1fr;gap:6px}
-@media (max-width:920px){.sa-horizons{grid-template-columns:1fr}.sa-steer-fields{grid-template-columns:1fr}}
-@media (max-width:820px){.sa-grid{grid-template-columns:1fr}.sa-now{grid-template-columns:1fr}.sa-phase{flex-wrap:wrap}.sa-set-row{grid-template-columns:1fr}}
+.sa-quickbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:10px 12px;border-radius:12px;background:#10141d;border:1px solid #232a39}
+.sa-qgroup{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
+.sa-qgroup>b{font-size:11.5px;color:#8a93a6;margin-right:2px;white-space:nowrap}
+.sa-pill{appearance:none;border:1px solid #2a3142;background:#151a26;color:#aeb6c8;border-radius:999px;padding:3px 10px;font:inherit;font-size:11.5px;cursor:pointer;transition:all .14s ease;white-space:nowrap}
+.sa-pill:hover{border-color:#434e68;color:#f1f5f9}
+.sa-pill.is-on{background:color-mix(in srgb,var(--ext-accent) 20%,#171c2b);border-color:color-mix(in srgb,var(--ext-accent) 62%,#2a3142);color:#f5f3ff;font-weight:650}
+.sa-pill.is-live-on{background:rgba(74,222,128,.12);border-color:rgba(74,222,128,.48);color:#bbf7d0;font-weight:650}
+.sa-qsep{width:1px;height:18px;background:#232a39;flex:none}
+.sa-mini-ctx{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:10px 14px;border-radius:12px;background:#10141d;border:1px solid #232a39;font-size:12.5px}
+.sa-mini-ctx-main{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.sa-mini-ctx-arc{font-weight:700;color:#f1f5f9}
+.sa-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:12px;background:#10141d;border:1px solid #232a39}
+.sa-search-wrap{display:flex;align-items:center;gap:8px;flex:1 1 220px;min-width:180px}
+.sa-search-wrap input.ext-app-input{width:100%;height:32px;padding:4px 10px;font-size:12.5px}
+.sa-filter-count{font-size:11.5px;color:#8a93a6;white-space:nowrap}
+.sa-maint-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.sa-obs-box{margin-top:10px;padding:8px 10px;border-radius:9px;background:rgba(248,113,113,.07);border:1px solid rgba(248,113,113,.25)}
+.sa-obs-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#fecaca;padding:2px 0}
+[data-sa-filter-item][hidden]{display:none!important}
+.sa-quickstack{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:#10141d;border:1px solid #232a39}
+.sa-quickrow{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.sa-flow-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}
+.sa-flow-box{padding:11px 12px;border-radius:12px;background:#10141d;border:1px solid #232a39;display:flex;flex-direction:column;gap:7px}
+.sa-flow-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12.5px;font-weight:750;color:#e2e8f0}
+.sa-sched-list{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+.sa-sched-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:start;padding:7px 9px;border-radius:9px;background:#141925;border:1px solid #222938;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}
+.sa-hz-badge{display:inline-block;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;background:rgba(167,139,250,.15);color:#ddd6fe;border:1px solid rgba(167,139,250,.35);white-space:nowrap}
+.sa-cast-card{padding:8px 10px;border-radius:9px;background:#141925;border:1px solid #222938;display:flex;flex-direction:column;gap:4px;font-size:12.5px;line-height:1.5;overflow-wrap:anywhere}
+.sa-cast-top{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.sa-cast-name{font-weight:700;color:#f1f5f9;font-size:12.5px}
+.sa-chip.is-warn{color:#fde68a;border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.1)}
+@media (max-width:860px){.sa-flow-grid{grid-template-columns:1fr}}
+@media (max-width:920px){.sa-horizons{grid-template-columns:1fr}.sa-steer-fields{grid-template-columns:1fr}.sa-qsep{display:none}}
+@media (max-width:820px){.sa-grid{grid-template-columns:1fr}.sa-now{grid-template-columns:1fr}.sa-phase{flex-wrap:wrap}.sa-set-row{grid-template-columns:1fr}.sa-toolbar{align-items:stretch}}
 `;
   const SA_PHASES = Object.freeze([['setup', '도입'], ['development', '전개'], ['escalation', '고조'], ['turning_point', '전환점'], ['aftermath', '여파'], ['transition', '이행']]);
   const SA_BEATS = Object.freeze({ dialogue: '대화', decision: '결정', reveal: '폭로', confrontation: '대결', intimacy: '친밀', interruption: '개입', consequence: '결과', transition: '전환' });
@@ -4078,6 +4382,24 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (!state.roadmap || typeof state.roadmap !== 'object') state.roadmap = defaultRoadmapState();
       if (!textOf(turn.userText)) state.roadmap.emptyTurnStreak = Math.max(0, Number(state.roadmap.emptyTurnStreak || 0)) + 1;
       else state.roadmap.emptyTurnStreak = 0;
+      const rawTurnLoc = textOf(turn.packet?.loc || '');
+      const turnLoc = terminalLocationOf(rawTurnLoc);
+      const turnTime = textOf(turn.packet?.time || '');
+      const hasExplicitMoveArrow = /(?:→|->|⇒)/.test(rawTurnLoc) && (() => {
+        const segs = rawTurnLoc.split(/\s*(?:→|->|⇒)\s*/).map(textOf).filter(Boolean);
+        return segs.length >= 2 && normalizeKey(segs[0]) !== normalizeKey(segs[segs.length - 1]);
+      })();
+      const sameLoc = !hasExplicitMoveArrow && isSameSceneLocation(state.meta.lastSceneLoc, turnLoc);
+      const clockJumped = didStoryClockJump(state.meta.lastSceneTime, turnTime);
+      if (state.meta.lastTurnIdx === 0 && !state.meta.lastSceneLoc) {
+        state.meta.sceneDwellTurns = 1;
+      } else if (sameLoc && !clockJumped) {
+        state.meta.sceneDwellTurns = Math.max(1, Number(state.meta.sceneDwellTurns || 0) + 1);
+      } else {
+        state.meta.sceneDwellTurns = 1;
+      }
+      if (turnLoc) state.meta.lastSceneLoc = compactText(turnLoc, 90);
+      if (turnTime) state.meta.lastSceneTime = compactText(turnTime, 60);
       state.meta.lastTurnIdx = Math.max(state.meta.lastTurnIdx, turn.turnIdx);
       rememberTurnId(state.meta, turn.turnIdx, turn.id);
       return items;
@@ -4095,6 +4417,9 @@ details.sa-more[open] summary::before{content:"▾ "}
         state.ledger.themeMotifTrace = keepThemes;
         state.meta.turnIds = {};
         state.meta.lastTurnIdx = 0;
+        state.meta.sceneDwellTurns = 0;
+        state.meta.lastSceneLoc = '';
+        state.meta.lastSceneTime = '';
         if (state.roadmap) state.roadmap.emptyTurnStreak = 0;
         const orderedTurns = ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
         if (opts?.isRevert) {
@@ -4342,6 +4667,15 @@ details.sa-more[open] summary::before{content:"▾ "}
     const sanitizeRoadmapForNpcOnly = (roadmap = {}, personaName = '', lang = 'ko', fallbackFocusChars = []) => {
       const rm = normalizeRoadmapState(roadmap);
       const npcPool = filterNpcFocusChars(fallbackFocusChars, personaName);
+      const pKey = normalizeKey(personaName);
+      const aliasKeys = storyPersonaAliasCache.map(normalizeKey).filter(Boolean);
+      const isUserCharName = (nm = '') => {
+        const nk = normalizeKey(nm);
+        if (!nk) return true;
+        if (pKey && nk === pKey) return true;
+        if (aliasKeys.includes(nk)) return true;
+        return ['user', '유저', '사용자', '주인공', '페르소나'].includes(nk);
+      };
       const keepLine = x => !isPersonaScriptedLine(x, personaName) && !isNpcDeferredToUserLine(x, npcPool, personaName);
       if (isPersonaScriptedLine(rm.autoDirection, personaName)) rm.autoDirection = '';
       rm.autoGuardrails = ensureArray(rm.autoGuardrails).filter(x => keepLine(x) && !isNpcAgencyForbiddenLine(x, npcPool, personaName));
@@ -4354,6 +4688,12 @@ details.sa-more[open] summary::before{content:"▾ "}
       } else {
         rm.midTerm.currentStepIdx = 0;
       }
+      if (!keepLine(rm.timePlan.nextTransition)) rm.timePlan.nextTransition = '';
+      rm.timePlan.upcomingSchedule = ensureArray(rm.timePlan.upcomingSchedule)
+        .filter(item => item && keepLine(item.event) && (!item.trigger || keepLine(item.trigger)));
+      if (!keepLine(rm.castPlan.activeEnsemble)) rm.castPlan.activeEnsemble = '';
+      rm.castPlan.plannedAppearances = ensureArray(rm.castPlan.plannedAppearances)
+        .filter(item => item && !isUserCharName(item.character) && keepLine(item.rationale) && keepLine(item.interactionHook));
       return rm;
     };
     const buildOrReconcileRoadmap = (rawPlan, prevRoadmap, payload, effSteering, cfg, planSource = 'ai', personaName = '') => {
@@ -4449,7 +4789,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         }
       }
       const chapterNum = completedChapters.length + 1;
-      const fallbackObjective = compactText(rawPlan?.narrativeGoal || longTerm.milestones[longTerm.currentMilestoneIdx] || T.goalDefault, 240);
+      const fallbackObjective = cleanTruncatedNarrativeText(rawPlan?.narrativeGoal || longTerm.milestones[longTerm.currentMilestoneIdx] || T.goalDefault, 400);
       const rawSteps = normalizeTextList(rawMt.steps, 5)
         .filter(x => !isPersonaScriptedLine(x, personaName) && !isNpcDeferredToUserLine(x, payload.focusCharacters, personaName));
       const effSteps = rawSteps.length
@@ -4469,11 +4809,11 @@ details.sa-more[open] summary::before{content:"▾ "}
         curStepIdx = Math.min(effSteps.length - 1, Math.max(prev.midTerm.currentStepIdx, Math.floor(midAge / stepSpan)));
       }
       const midTerm = {
-        title: compactText(rawMt.title || rawMt.chapterTitle || ((!steeringChanged && !midAdvanced && prev.midTerm.title) ? prev.midTerm.title : T.midTitle(chapterNum)), 110),
-        objective: compactText(rawMt.objective || rawMt.goal || ((!steeringChanged && !midAdvanced && prev.midTerm.objective) ? prev.midTerm.objective : fallbackObjective), 240),
+        title: cleanTruncatedNarrativeText(rawMt.title || rawMt.chapterTitle || ((!steeringChanged && !midAdvanced && prev.midTerm.title) ? prev.midTerm.title : T.midTitle(chapterNum)), 150),
+        objective: cleanTruncatedNarrativeText(rawMt.objective || rawMt.goal || ((!steeringChanged && !midAdvanced && prev.midTerm.objective) ? prev.midTerm.objective : fallbackObjective), 400),
         steps: effSteps,
         currentStepIdx: curStepIdx,
-        exitCondition: compactText(rawMt.exitCondition || ((!steeringChanged && !midAdvanced && prev.midTerm.exitCondition) ? prev.midTerm.exitCondition : T.midExit), 200),
+        exitCondition: cleanTruncatedNarrativeText(rawMt.exitCondition || ((!steeringChanged && !midAdvanced && prev.midTerm.exitCondition) ? prev.midTerm.exitCondition : T.midExit), 320),
         startedTurn: (!prev.midTerm.objective || steeringChanged || midAdvanced) ? Number(payload.turnIdx || 0) : Number(prev.midTerm.startedTurn || payload.turnIdx || 0),
         completedChapters: normalizeCompletedChapters(completedChapters, 12)
       };
@@ -4488,11 +4828,83 @@ details.sa-more[open] summary::before{content:"▾ "}
       fallbackBeats.push(T.beatDefault);
       const primaryBeats = uniqueTexts([...cleanRmBeats, ...cleanPlanBeats], 4);
       const shortBeats = primaryBeats.length ? primaryBeats : uniqueTexts(fallbackBeats, 4);
-      let shortGoal = compactText(rawSt.goal || rawSt.immediateGoal || rawPlan?.narrativeGoal || midTerm.steps[midTerm.currentStepIdx] || midTerm.objective, 220);
-      if (isPersonaScriptedLine(shortGoal, personaName)) shortGoal = compactText(midTerm.objective || T.goalDefault, 220);
-      let transitionBridge = compactText(rawSt.transitionBridge || rawSt.sceneTransitionHint || '', 200);
+      let shortGoal = cleanTruncatedNarrativeText(rawSt.goal || rawSt.immediateGoal || rawPlan?.narrativeGoal || midTerm.steps[midTerm.currentStepIdx] || midTerm.objective, 380);
+      if (isPersonaScriptedLine(shortGoal, personaName)) shortGoal = cleanTruncatedNarrativeText(midTerm.objective || T.goalDefault, 380);
+      let transitionBridge = cleanTruncatedNarrativeText(rawSt.transitionBridge || rawSt.sceneTransitionHint || '', 360);
       if (!transitionBridge || isPersonaScriptedLine(transitionBridge, personaName) || isNpcDeferredToUserLine(transitionBridge, payload.focusCharacters, personaName)) {
         transitionBridge = T.shortBridge;
+      }
+
+      const tfMode = effSteering.timeFlow || 'balanced';
+      const ciMode = effSteering.castInteraction || 'balanced';
+      const rawTp = (rawRm.timePlan && typeof rawRm.timePlan === 'object') ? rawRm.timePlan : ((rawPlan?.timePlan && typeof rawPlan.timePlan === 'object') ? rawPlan.timePlan : {});
+      const rawCp = (rawRm.castPlan && typeof rawRm.castPlan === 'object') ? rawRm.castPlan : ((rawPlan?.castPlan && typeof rawPlan.castPlan === 'object') ? rawPlan.castPlan : {});
+
+      longTerm.timeHorizon = cleanTruncatedNarrativeText(rawLt.timeHorizon || rawLt.horizon || (!steeringChanged && prev.longTerm.timeHorizon) || (tfMode === 'off' ? '' : T.longTimeHorizon(tfMode)), 110);
+      midTerm.timeHorizon = cleanTruncatedNarrativeText(rawMt.timeHorizon || rawMt.horizon || (!steeringChanged && !midAdvanced && prev.midTerm.timeHorizon) || (tfMode === 'off' ? '' : T.midTimeHorizon(tfMode)), 110);
+      const shortTimeSpan = cleanTruncatedNarrativeText(rawSt.timeSpan || rawSt.horizon || (tfMode === 'off' ? '' : T.shortTimeSpan(tfMode)), 110);
+
+      let nextTransition = cleanTruncatedNarrativeText(rawTp.nextTransition || '', 380);
+      if (isPersonaScriptedLine(nextTransition, personaName)) nextTransition = '';
+      if (!nextTransition) {
+        if (tfMode === 'off') nextTransition = T.timeHoldNext;
+        else if (payload.shouldAdvanceSceneNow) nextTransition = T.timeStagnantNext(payload.location);
+        else nextTransition = transitionBridge || (!steeringChanged && prev.timePlan?.nextTransition) || T.shortBridge;
+      }
+
+      const aiSchedule = normalizeUpcomingSchedule(rawTp.upcomingSchedule, 4)
+        .filter(s => !isPersonaScriptedLine(s.event, personaName));
+      let upcomingSchedule = aiSchedule;
+      if (!upcomingSchedule.length && tfMode !== 'off') {
+        if (!steeringChanged && prev.timePlan?.upcomingSchedule?.length) {
+          upcomingSchedule = prev.timePlan.upcomingSchedule;
+        } else {
+          const fallbackSched = [];
+          if (tfMode !== 'subtle') fallbackSched.push(T.schedNear(shortGoal));
+          fallbackSched.push(T.schedMid(midTerm.objective));
+          fallbackSched.push(T.schedLong(longTerm.endgame || longTerm.arc));
+          upcomingSchedule = normalizeUpcomingSchedule(fallbackSched, 4);
+        }
+      }
+      const cleanSpot = terminalLocationOf(payload.location || '');
+      const stagnationNote = tfMode === 'off'
+        ? ''
+        : (payload.shouldAdvanceSceneNow
+          ? cleanTruncatedNarrativeText(`동일 장면(${cleanSpot || '현재 위치'}) ${payload.sceneDwellTurns || 0}턴 체류 — 핵심 비트 마무리 후 시간·장면 전환 권장`, 240)
+          : (Number(payload.sceneDwellTurns || 0) > 1 ? cleanTruncatedNarrativeText(`현재 장면 ${payload.sceneDwellTurns}턴째 진행 중 (전환 기준 ${effSteering.dwellThreshold || 5}턴)`, 240) : ''));
+
+      let activeEnsemble = cleanTruncatedNarrativeText(rawCp.activeEnsemble || '', 380);
+      if (isPersonaScriptedLine(activeEnsemble, personaName)) activeEnsemble = '';
+      if (!activeEnsemble && ciMode !== 'off') {
+        if (ensureArray(payload.focusCharacters).length >= 2) {
+          activeEnsemble = T.ensembleMulti(payload.focusCharacters.slice(0, 3).join(', '));
+        } else if (!steeringChanged && prev.castPlan?.activeEnsemble) {
+          activeEnsemble = prev.castPlan.activeEnsemble;
+        } else if (npcLead) {
+          activeEnsemble = T.ensembleSingle(npcLead);
+        }
+      }
+
+      let plannedAppearances = [];
+      if (ciMode !== 'off') {
+        const aiAppear = normalizePlannedAppearances(rawCp.plannedAppearances, 3)
+          .filter(a => !isPersonaScriptedLine(a.rationale, personaName) && !isPersonaScriptedLine(a.interactionHook, personaName));
+        if (aiAppear.length) {
+          plannedAppearances = aiAppear;
+        } else if (!steeringChanged && prev.castPlan?.plannedAppearances?.length) {
+          plannedAppearances = prev.castPlan.plannedAppearances;
+        } else if (ensureArray(payload.offSceneCastItems).length) {
+          const maxFallbackCast = ciMode === 'active' ? 2 : 1;
+          plannedAppearances = normalizePlannedAppearances(
+            payload.offSceneCastItems.slice(0, maxFallbackCast).map(cand => ({
+              character: cand.name,
+              timing: T.appearTiming(ciMode),
+              rationale: T.appearReason(cand.name, cand.summary),
+              interactionHook: T.appearHook(cand.name, npcLead)
+            })),
+            3
+          );
+        }
       }
 
       return normalizeRoadmapState({
@@ -4502,9 +4914,19 @@ details.sa-more[open] summary::before{content:"▾ "}
         midTerm,
         shortTerm: {
           goal: shortGoal,
+          timeSpan: shortTimeSpan,
           beats: shortBeats,
           transitionBridge,
           plannedAtTurn: Number(payload.turnIdx || 0)
+        },
+        timePlan: {
+          stagnationNote,
+          nextTransition,
+          upcomingSchedule
+        },
+        castPlan: {
+          activeEnsemble,
+          plannedAppearances
         },
         emptyTurnStreak: Number(payload.emptyTurnStreak || prev.emptyTurnStreak || 0),
         steeringSig: effSteering.sig,
@@ -4679,7 +5101,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       return out;
     };
 
-    const loadEntityCoreContext = async (scopeId, snapshot = null, focusChars = [], recentText = '', personaName = '') => {
+    const loadEntityCoreContext = async (scopeId, snapshot = null, focusChars = [], recentText = '', personaName = '', opts = {}) => {
       let st = null;
       let edits = null;
       const scopeCandidates = uniqueTexts([scopeId, snapshot?.chatKey, 'global'].filter(Boolean), 4);
@@ -4692,6 +5114,19 @@ details.sa-more[open] summary::before{content:"▾ "}
           }
         }
       } catch (_) {}
+      if (!st && typeof sdk.ipc?.post === 'function') {
+        try {
+          for (const sid of scopeCandidates) {
+            const ipcRes = await sdk.ipc.post('libra.entity.core', 'overseer', { cmd: 'getSnapshot', scopeId: sid }, { timeoutMs: 2200 }).catch(() => null);
+            const candSt = ipcRes?.state || ipcRes?.data?.state || null;
+            if (candSt && candSt.entities && Object.keys(candSt.entities).length) {
+              st = candSt;
+              if (!edits && ipcRes?.edits && typeof ipcRes.edits === 'object') edits = ipcRes.edits;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
       try {
         const apiHost = getHostApi();
         const ps = apiHost?.pluginStorage;
@@ -4711,7 +5146,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           }
         }
       } catch (_) {}
-      if (!st || !st.entities || typeof st.entities !== 'object') return [];
+      if (!st || !st.entities || typeof st.entities !== 'object') return opts?.includeRoster ? { lines: [], offSceneCandidates: [] } : [];
 
       const personaKey = normalizeKey(personaName || edits?.personaName || st?.meta?.personaName || '');
       const focusTokens = expandNameTokens(focusChars).map(t => t.toLowerCase());
@@ -4770,7 +5205,21 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (locks.length) parts.push(`locks=${locks.join('; ')}`);
         if (!parts.length) continue;
 
-        scored.push({ score, line: compactText(`${name}: ${parts.join(' | ')}`, 520) });
+        const isOnScene = entTokens.some(t => focusTokens.includes(t));
+        const briefRole = compactText(
+          [pickField('persona') || pickField('coreMind'), pickField('agenda') || pickField('desire', 'desire'), ent.location ? `위치:${textOf(ent.location)}` : '']
+            .filter(Boolean)
+            .join(' · '),
+          160
+        );
+        scored.push({
+          score,
+          name,
+          isOnScene,
+          lastSeenTurn: Math.max(0, Number(ent.lastSeenTurn || 0)),
+          briefRole,
+          line: compactText(`${name}: ${parts.join(' | ')}`, 520)
+        });
       }
 
       scored.sort((a, b) => b.score - a.score);
@@ -4782,6 +5231,18 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (used + item.line.length > MAX_TOTAL && lines.length > 0) break;
         lines.push(item.line);
         used += item.line.length + 3;
+      }
+      if (opts?.includeRoster) {
+        const offSceneCandidates = scored
+          .filter(it => !it.isOnScene && it.briefRole)
+          .slice(0, 6)
+          .map(it => ({
+            name: it.name,
+            lastSeenTurn: it.lastSeenTurn,
+            summary: it.briefRole,
+            source: 'entityCore'
+          }));
+        return { lines, offSceneCandidates };
       }
       return lines;
     };
@@ -4796,7 +5257,7 @@ details.sa-more[open] summary::before{content:"▾ "}
     );
     const loadLorebookAndOpeningContext = async (focusChars = [], recentText = '', personaName = '') => {
       const apiHost = getHostApi();
-      if (!apiHost) return { entries: [], characterName: '', openingScene: '' };
+      if (!apiHost) return { entries: [], characterName: '', openingScene: '', loreCastCandidates: [] };
       let ch = null;
       let chatObj = null;
       try {
@@ -4809,7 +5270,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           chatObj = await apiHost.getChatFromIndex(ci, chi).catch(() => null);
         }
       } catch (_) {}
-      if (!ch && !chatObj) return { entries: [], characterName: '', openingScene: '' };
+      if (!ch && !chatObj) return { entries: [], characterName: '', openingScene: '', loreCastCandidates: [] };
 
       const charName = textOf(ch?.name || '');
       const firstChatMsg = Array.isArray(chatObj?.message) ? chatObj.message.find(m => m && (m.role === 'char' || m.role === 'assistant')) : null;
@@ -4836,7 +5297,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       pushLoreList(ch?.globalLore, 'global');
       pushLoreList(ch?.lorebook, 'global');
       pushLoreList(chatObj?.localLore, 'local');
-      if (!rawEntries.length) return { entries: [], characterName: charName, openingScene };
+      if (!rawEntries.length) return { entries: [], characterName: charName, openingScene, loreCastCandidates: [] };
 
       const seedFocus = ensureArray(focusChars).length ? focusChars : (charName ? [charName] : []);
       const focusTokens = expandNameTokens(seedFocus).map(t => t.toLowerCase());
@@ -4881,7 +5342,39 @@ details.sa-more[open] summary::before{content:"▾ "}
         lines.push(item.line);
         used += item.line.length + 3;
       }
-      return { entries: lines, characterName: charName, openingScene };
+      const CHAR_LORE_HINT_RE = /(?:이름|성명|본명|성격|역할|소속|직위|관계|특징|말투|\b(?:name|role|occupation|personality|affiliation|relationship|age)\b)\s*[:：=]/i;
+      const NON_PERSON_LABEL_RE = /(?:세계관|배경|시스템|규칙|상태창|명령어|매뉴얼|지침|장소|지역|아이템|스킬|마법|연표|역사|용어|사전|코드|변수|asset|maid|status|system|rule|world|setting|location|glossary)/i;
+      const cleanCandName = (s = '') => {
+        const stripped = stripEntityQualifier(textOf(s))
+          .replace(/^(?:등장인물|인물|캐릭터|프로필|설정|소개|character|npc)\s*[:：·\-–—]\s*/i, '')
+          .replace(/\s+(?:설정|프로필|소개|정보|시트|관계|성격)$/, '')
+          .trim();
+        if (!stripped || stripped.length < 2 || stripped.length > 18) return '';
+        if (NON_PERSON_LABEL_RE.test(stripped) || UNNAMED_EXTRA_RE.test(stripped)) return '';
+        if (!/^(?:[가-힣]{2,6}|[A-Za-z][A-Za-z\s.'-]{1,17}|[぀-ヿ一-鿿]{2,8})$/.test(stripped)) return '';
+        return stripped;
+      };
+      const loreCastCandidates = [];
+      const seenCast = new Set([...focusTokens, personaKey].filter(Boolean));
+      for (const e of rawEntries) {
+        if (e.source === 'character' || e.content.startsWith('{"')) continue;
+        if (NON_PERSON_LABEL_RE.test(e.label)) continue;
+        const bodyNameM = /(?:^|[\r\n•\-*])\s*(?:이름|성명|본명|name)\s*[:：=]\s*([가-힣]{2,6}|[A-Za-z][A-Za-z\s]{1,16})/im.exec(e.content);
+        const candName = cleanCandName(bodyNameM?.[1] || '') || (CHAR_LORE_HINT_RE.test(e.content) ? (cleanCandName(e.label) || cleanCandName(e.key.split(',')[0] || '')) : '');
+        const ck = normalizeKey(candName);
+        if (!candName || !ck || seenCast.has(ck)) continue;
+        if (focusTokens.some(ft => ft.length >= 2 && (ck.includes(ft) || ft.includes(ck)))) continue;
+        seenCast.add(ck);
+        loreCastCandidates.push({
+          name: candName,
+          lastSeenTurn: 0,
+          summary: compactText(e.content.replace(/\s+/g, ' '), 150),
+          source: 'lorebook'
+        });
+        if (loreCastCandidates.length >= 6) break;
+      }
+
+      return { entries: lines, characterName: charName, openingScene, loreCastCandidates };
     };
     const loadLorebookContext = async (focusChars = [], recentText = '', personaName = '') =>
       (await loadLorebookAndOpeningContext(focusChars, recentText, personaName)).entries;
@@ -5016,20 +5509,124 @@ details.sa-more[open] summary::before{content:"▾ "}
         else break;
       }
       const emptyTurnStreak = Math.max(trailingEmptyTurns, Number(state?.roadmap?.emptyTurnStreak || 0));
+
+      const curLoc = terminalLocationOf(latest?.packet?.loc || state?.meta?.lastSceneLoc || '');
+      let computedDwell = 0;
+      for (let i = turns.length - 1; i >= 0; i -= 1) {
+        const t = turns[i];
+        const rawTLoc = textOf(t?.packet?.loc || '');
+        const tLoc = terminalLocationOf(rawTLoc);
+        if (i < turns.length - 1) {
+          const nextT = turns[i + 1];
+          const nextRaw = textOf(nextT?.packet?.loc || '');
+          const nextMoved = /(?:→|->|⇒)/.test(nextRaw) && (() => {
+            const segs = nextRaw.split(/\s*(?:→|->|⇒)\s*/).map(textOf).filter(Boolean);
+            return segs.length >= 2 && normalizeKey(segs[0]) !== normalizeKey(segs[segs.length - 1]);
+          })();
+          if (nextMoved) break;
+          if (!isSameSceneLocation(tLoc || curLoc, terminalLocationOf(nextRaw) || curLoc)) break;
+          if (didStoryClockJump(t?.packet?.time || '', nextT?.packet?.time || '')) break;
+        }
+        computedDwell += 1;
+        const selfMoved = /(?:→|->|⇒)/.test(rawTLoc) && (() => {
+          const segs = rawTLoc.split(/\s*(?:→|->|⇒)\s*/).map(textOf).filter(Boolean);
+          return segs.length >= 2 && normalizeKey(segs[0]) !== normalizeKey(segs[segs.length - 1]);
+        })();
+        if (selfMoved) break;
+      }
+      const sceneDwellTurns = Math.max(computedDwell, (curLoc && isSameSceneLocation(curLoc, state?.meta?.lastSceneLoc)) ? Number(state?.meta?.sceneDwellTurns || 0) : 0);
+      const dwellThreshold = Number(effSteering?.dwellThreshold || TIME_FLOW_DWELL_TURNS[effSteering?.timeFlow || 'balanced'] || 5);
+      const shouldAdvanceSceneNow = effSteering?.timeFlow !== 'off' && sceneDwellTurns >= dwellThreshold;
+
+      const focusNormSet = new Set(expandNameTokens(focusChars).map(normalizeKey).filter(Boolean));
+      const personaNorm = normalizeKey(cleanPersona);
+      const isExcludedCast = (nm = '') => {
+        const nk = normalizeKey(nm);
+        if (!nk || (personaNorm && nk === personaNorm)) return true;
+        if (storyPersonaAliasCache.some(a => normalizeKey(a) === nk)) return true;
+        if (['user', '유저', '사용자', '주인공', '페르소나'].includes(nk)) return true;
+        return [...focusNormSet].some(fk => fk === nk || (Math.min(fk.length, nk.length) >= 2 && (fk.includes(nk) || nk.includes(fk))));
+      };
+      const offSceneMap = new Map();
+      const pushOffScene = (name, summary, lastSeenTurn = 0, source = '') => {
+        const cleanNm = stripEntityQualifier(textOf(name));
+        const nk = normalizeKey(cleanNm);
+        if (!cleanNm || !nk || isExcludedCast(cleanNm) || UNNAMED_EXTRA_RE.test(cleanNm)) return;
+        const prevCand = offSceneMap.get(nk);
+        const sumTxt = compactText(summary || '', 160);
+        if (!prevCand) {
+          offSceneMap.set(nk, { name: cleanNm, summary: sumTxt, lastSeenTurn: Number(lastSeenTurn || 0), source });
+        } else if (sumTxt && (!prevCand.summary || sumTxt.length > prevCand.summary.length)) {
+          prevCand.summary = sumTxt;
+          prevCand.lastSeenTurn = Math.max(prevCand.lastSeenTurn, Number(lastSeenTurn || 0));
+        }
+      };
+      ensureArray(extraContext?.offSceneEntityCandidates).forEach(c => pushOffScene(c.name, c.summary, c.lastSeenTurn, 'entityCore'));
+      ensureArray(cs.characters).forEach((c) => {
+        if (!c?.name || isExcludedCast(c.name)) return;
+        const stPairs = Object.entries(c.state || {}).slice(0, 4).map(([k, v]) => `${k}=${compactText(v, 50)}`).join('; ');
+        pushOffScene(c.name, stPairs || '이전 등장 인물', Number(c.lastTurn || 0), 'continuity');
+      });
+      ensureArray(extraContext?.loreCastCandidates).forEach(c => pushOffScene(c.name, c.summary, 0, 'lorebook'));
+
+      const relRows = ensureArray(cs.relationships);
+      for (const cand of offSceneMap.values()) {
+        const relHits = relRows
+          .filter(r => normalizeKey(r?.subjectName) === normalizeKey(cand.name) || normalizeKey(r?.targetName) === normalizeKey(cand.name))
+          .slice(0, 2)
+          .map(r => `${r.subjectName}->${r.targetName}(${r.dimension}:${compactText(r?.state?.value || '', 40)})`);
+        if (relHits.length) {
+          cand.summary = compactText(`${cand.summary ? `${cand.summary} | ` : ''}관계: ${relHits.join(', ')}`, 190);
+        }
+      }
+      const offSceneCastItems = [...offSceneMap.values()].slice(0, 6);
+      const offSceneCast = offSceneCastItems.map((c) => {
+        const absent = (latestTurnIdx > 0 && c.lastSeenTurn > 0 && latestTurnIdx >= c.lastSeenTurn)
+          ? ` (마지막 등장: T${c.lastSeenTurn}, ${latestTurnIdx - c.lastSeenTurn}턴 전)`
+          : (c.source === 'lorebook' ? ' (로어북 미등장/대기 설정 인물)' : '');
+        return `${c.name}${absent}: ${c.summary || '세계관 등장인물'}`;
+      });
+
+      const npcMutualRelations = uniqueTexts(
+        relRows
+          .filter((r) => {
+            const sKey = normalizeKey(r?.subjectName);
+            const tKey = normalizeKey(r?.targetName);
+            if (!sKey || !tKey) return false;
+            if (personaNorm && (sKey === personaNorm || tKey === personaNorm)) return false;
+            return true;
+          })
+          .map(r => `${r.subjectName} <-> ${r.targetName} (${r.dimension}): ${compactText(r?.state?.value || '', 80)}`),
+        8
+      );
+
+      const worldClockLines = uniqueTexts([
+        ...ensureArray(extraContext?.worldClockLines),
+        ...openThreads.filter(t => SCHED_THREAD_RE.test(t)),
+        ...ensureArray(state?.ledger?.conflictTraces).filter(c => c && !['resolved', 'dormant'].includes(c.status) && c.type === 'deadline').map(c => c.label)
+      ], 6);
+
       return {
         lang,
-        personaName: textOf(personaName || state.meta?.personaName || ''),
+        personaName: cleanPersona,
         characterName,
         openingScene,
         effSteering,
         emptyTurnStreak,
+        sceneDwellTurns,
+        dwellThreshold,
+        shouldAdvanceSceneNow,
+        offSceneCastItems,
+        offSceneCast,
+        npcMutualRelations,
+        worldClockLines,
         turnIdx: latest?.turnIdx || state.meta.lastTurnIdx,
         latestTurnId: latest?.id || '',
         doorEval,
         userText: latest?.userText || '',
         assistantText: latest?.assistantText || openingScene || '',
         isEmptyInput: !textOf(latest?.userText),
-        location: latest?.packet.loc || '',
+        location: curLoc || latest?.packet.loc || '',
         sceneTime: textOf(cs?.narrative?.sceneTime || latest?.packet.time || ''),
         focusCharacters: focusChars,
         varietyAlert,
@@ -5065,7 +5662,9 @@ details.sa-more[open] summary::before{content:"▾ "}
         eff.hasUserGuardrails
           ? `- User Guardrails (ABSOLUTE HARD LAW — NEVER VIOLATE): ${eff.userGuardrails.join(' | ')}`
           : '- User Guardrails: (not specified — AI MUST autonomously establish 2–4 canon & pacing autoGuardrails)',
-        `- Pacing Preference: ${eff.pacing || 'balanced'} | Consecutive Empty User Inputs: ${Number(payload.emptyTurnStreak || 0)}`
+        `- Pacing Preference: ${eff.pacing || 'balanced'} | Consecutive Empty User Inputs: ${Number(payload.emptyTurnStreak || 0)}`,
+        `- Temporal Flow Intensity: ${eff.timeFlow || 'balanced'} (dwell threshold: ${eff.timeFlow === 'off' ? 'off' : `${payload.dwellThreshold || 5} turns`}) | Current Scene Dwell: ${Number(payload.sceneDwellTurns || 0)} turn(s)${payload.location ? ` at "${payload.location}"` : ''}${payload.shouldAdvanceSceneNow ? ' -> [SCENE STAGNATION ALERT: current scene has lingered long enough; wrap immediate beat cleanly and advance time/location via transitionBridge & timePlan.nextTransition]' : ''}`,
+        `- Cast Interaction Intensity: ${eff.castInteraction || 'balanced'} | Active On-Scene NPC Count: ${payload.focusCharacters.length}${payload.focusCharacters.length >= 2 && eff.castInteraction !== 'off' ? ' -> [ENSEMBLE ACTIVE: include direct NPC<->NPC interaction, glances, friction, or cooperation]' : ''}`
       ].join('\n');
       return [
         languageRule(payload.lang),
@@ -5083,8 +5682,11 @@ details.sa-more[open] summary::before{content:"▾ "}
         payload.relationLines.length ? `Relationships:\n- ${payload.relationLines.join('\n- ')}` : '',
         payload.openThreads.length ? `Open Threads:\n- ${payload.openThreads.join('\n- ')}` : '',
         ensureArray(payload.entityProfiles).length ? `Entity Core Character Profiles (CANONICAL PERSONALITY, MOTIVES, RANGE & VOICE — STRICTLY OBEY):\n- ${payload.entityProfiles.join('\n- ')}` : '',
+        ensureArray(payload.npcMutualRelations).length ? `NPC-to-NPC Mutual Relationships (USE FOR INTER-CHARACTER DIALOGUE & ENSEMBLE CHEMISTRY):\n- ${payload.npcMutualRelations.join('\n- ')}` : '',
+        (eff.castInteraction !== 'off' && ensureArray(payload.offSceneCast).length) ? `Off-Scene Canon Cast Pool (CANDIDATES FOR EARNED FUTURE APPEARANCE — OBEY PLAUSIBILITY GATE: require natural time/location/motive fit, NEVER abrupt intrusion):\n- ${payload.offSceneCast.join('\n- ')}` : '',
         payload.characters.length ? `Characters:\n- ${payload.characters.join('\n- ')}` : '',
         payload.worldLines.length ? `World State:\n- ${payload.worldLines.join('\n- ')}` : '',
+        ensureArray(payload.worldClockLines).length ? `Active Time Anchors & Scheduled Deadlines:\n- ${payload.worldClockLines.join('\n- ')}` : '',
         payload.ledgerText ? `Story Ledger Supporting Hints:\n${payload.ledgerText}` : '',
         `Turn: ${payload.turnIdx}`,
         `Empty Input: ${payload.isEmptyInput ? 'yes' : 'no'}`,
@@ -5291,7 +5893,17 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (mt.exitCondition) lines.push(`- Chapter Exit Condition: ${mt.exitCondition}`);
       }
       if (st.beats?.length) {
-        lines.push(`Previous Short-Term Queue (planned T${st.plannedAtTurn || 0} — drop beats already realized in Latest Response/Recent Turns): ${st.beats.join(' ; ')}`);
+        lines.push(`Previous Short-Term Queue (planned T${st.plannedAtTurn || 0}${st.timeSpan ? `, span: ${st.timeSpan}` : ''} — drop beats already realized in Latest Response/Recent Turns): ${st.beats.join(' ; ')}`);
+      }
+      const tp = roadmap.timePlan || {};
+      if (tp.nextTransition) lines.push(`Planned Time/Scene Transition: ${tp.nextTransition}`);
+      if (tp.upcomingSchedule?.length) {
+        lines.push(`Upcoming Scheduled Events (advance/update as dates approach or complete): ${tp.upcomingSchedule.map(s => `[${s.horizon}] ${s.event}${s.trigger ? ` (${s.trigger})` : ''}`).join(' | ')}`);
+      }
+      const cp = roadmap.castPlan || {};
+      if (cp.activeEnsemble) lines.push(`Active NPC Ensemble Dynamic: ${cp.activeEnsemble}`);
+      if (cp.plannedAppearances?.length) {
+        lines.push(`Planned Organic Appearances: ${cp.plannedAppearances.map(a => `${a.character} @ ${a.timing || 'upcoming'} (why: ${a.rationale})`).join(' | ')}`);
       }
       return lines.join('\n');
     };
@@ -5306,13 +5918,19 @@ details.sa-more[open] summary::before{content:"▾ "}
         `Role Reminder: Plan beats strictly for Target NPC(s) (${targetNpcs}) and environment. NEVER analyze or plan ${userLabel}'s inner conflict or actions, and NEVER emit anti-impersonation rules about ${userLabel} in guardrails.`,
         (payload.isEmptyInput || payload.emptyTurnStreak > 0)
           ? `Autonomous Serialization Active (empty streak: ${payload.emptyTurnStreak}): The user is pressing empty input so YOU drive the story. Never wait for ${userLabel} to speak and never make NPCs ask why ${userLabel} is silent; advance shortTerm.beats toward midTerm.objective, and use transitionBridge / midTermAdvanced=true whenever the current interaction beat has run its course.`
-          : '',
+          : 'User-Input Harmonization Active: User input is present — honor and respond to it FIRST, then smoothly weave it into the active roadmap (shortTerm.beats -> midTerm.objective -> longTerm.arc). If the user takes a detour, bend shortTerm.beats and transitionBridge to reconnect toward midTerm.objective instead of forcing an incompatible scripted beat or discarding longTerm/midTerm (reshape them only if the premise fundamentally changed). Record the connection in userIntentAlignment.',
         payload.varietyAlert ? `Variety Pivot Required: Do NOT repeat confrontation/forceful formula; choose a fresh recommendedBeatType and specify one subtle, in-character shift for ${targetNpcs} strictly grounded in their Entity Core / Lorebook personality and behavioral range (never out-of-character boldness or sarcasm).` : '',
         formatRoadmapContextForAuthor(prevRoadmap, payload.turnIdx),
         prev.nextBeats.length ? `Previous Plan (T${prev.lastPlanTurn}):\n- Arc: ${prev.currentArc}\n- Next Beats: ${prev.nextBeats.join('; ')}` : '',
         auditCatalogText || '',
         retryNote ? `[ROLE-INVERSION CORRECTION]\n${retryNote}` : '',
-        'Execute the LIBRA Story Author stage now and respond ONLY with the Story Author JSON object (including autoDirection, autoGuardrails, and roadmap.longTerm / midTerm / shortTerm).'
+        payload.effSteering?.timeFlow !== 'off'
+          ? `Temporal Flow Mandate (${payload.effSteering?.timeFlow || 'balanced'}): ${payload.shouldAdvanceSceneNow ? `Scene has lingered ${payload.sceneDwellTurns} turns at "${payload.location || 'current spot'}" — design beat 1 to close the lingering micro-interaction naturally and move time/setting forward via shortTerm.transitionBridge & roadmap.timePlan.nextTransition.` : 'Keep time moving naturally so the story never freezes in one room.'} Populate roadmap.timePlan.upcomingSchedule with 2–4 concise, complete future horizons (e.g., next day, a few days later, next week, a month later).`
+          : 'Temporal Flow Mandate (off): Do not force artificial time skips; stay in the current scene unless the user or immediate plot requires moving.',
+        payload.effSteering?.castInteraction !== 'off'
+          ? `Cast & Interaction Mandate (${payload.effSteering?.castInteraction || 'balanced'}): ${payload.focusCharacters.length >= 2 ? `Multiple NPCs (${targetNpcs}) are present — specify direct NPC<->NPC interplay in roadmap.castPlan.activeEnsemble and nextBeats.` : 'Avoid keeping the world in a 1-on-1 vacuum forever.'} When Off-Scene Canon Cast candidates exist, schedule 1–3 plausible, story-earned future appearances in roadmap.castPlan.plannedAppearances (with concrete timing & rationale; plant indirect foreshadowing first if immediate entry would feel contrived).`
+          : 'Cast & Interaction Mandate (off): Focus strictly on the currently present character(s) without scheduling additional off-scene entrances.',
+        'Execute the LIBRA Story Author stage now and respond ONLY with a complete, valid Story Author JSON object (keep every beat and schedule event concise and self-contained so no string cuts off mid-sentence).'
       ].filter(Boolean).join('\n');
       return { text: `${shared}\n\n${tail}`, cachePrefixEnd: shared.length };
     };
@@ -5329,8 +5947,14 @@ details.sa-more[open] summary::before{content:"▾ "}
         eff.hasUserGuardrails ? `User Hard Guardrails (MUST enforce in forbiddenMoves / supervision): ${eff.userGuardrails.join('; ')}` : '',
         (payload.isEmptyInput || payload.emptyTurnStreak > 0)
           ? `Autonomous Empty-Input Supervision: Forbid passive waiting and forbid NPCs from questioning or nagging about ${userLabel}'s silence; require concrete forward plot/scene movement matching the Short-Term Beat #1 and Mid-Term Chapter Objective.`
-          : '',
+          : 'Roadmap-User Harmonization Supervision: Prioritize and react directly to the current user input FIRST, while smoothly weaving NPC reactions and scene pressure toward the active Short-Term Beat and Mid-Term Chapter Objective. Never ignore user input to force a rigid pre-planned beat, and never abandon the roadmap arc entirely.',
         payload.varietyAlert ? `Variety Pivot Required: Avoid confrontation/forceful repetition; encode an in-character Target NPC (${targetNpcs}) emotional crack or subtle tonal shift into sceneMandate and dialogueInstructions strictly within their Entity Core / Lorebook temperament and voice (never out-of-character boldness or sarcasm).` : '',
+        payload.shouldAdvanceSceneNow && eff.timeFlow !== 'off'
+          ? `Anti-Stagnation Supervision (${eff.timeFlow}): Scene has lingered ${payload.sceneDwellTurns} turns at "${payload.location || 'current location'}". Direct NPCs to wrap the immediate exchange cleanly (answering any direct user input first) and execute a smooth time/scene transition toward "${roadmapForDir?.timePlan?.nextTransition || roadmapForDir?.shortTerm?.transitionBridge || 'the next scheduled window'}" rather than dragging out repetitive room-bound dialogue.`
+          : '',
+        eff.castInteraction !== 'off' && (plan?.focusCharacters?.length >= 2 || payload.focusCharacters.length >= 2)
+          ? `Ensemble Supervision (${eff.castInteraction}): Multiple NPCs (${targetNpcs}) are in play — require direct NPC-to-NPC dialogue, glances, or friction in dialogueInstructions/requiredOutcomes, and forbid contrived unmotivated teleports of off-scene characters into private/locked spaces in forbiddenMoves.`
+          : (eff.castInteraction !== 'off' ? 'Plausibility Supervision: Forbid abrupt, unmotivated teleportation of off-scene characters into private scenes; introduce new arrivals only when timing, venue, and canonical motive align (or via indirect trace/foreshadowing first).' : ''),
         obsList.length ? `Obsolete/Superseded Demands (MUST NOT revive — enforce in forbiddenMoves if relevant): ${obsList.join('; ')}` : '',
         `Story Author Plan:\n${JSON.stringify({
           direction: eff.effectiveDirection || roadmapForDir?.autoDirection || '',
@@ -5341,7 +5965,11 @@ details.sa-more[open] summary::before{content:"▾ "}
             longTermMilestone: roadmapForDir.longTerm?.milestones?.[roadmapForDir.longTerm?.currentMilestoneIdx || 0] || roadmapForDir.longTerm?.arc || '',
             midTermObjective: roadmapForDir.midTerm?.objective || '',
             immediateShortBeat: roadmapForDir.shortTerm?.beats?.[0] || '',
-            transitionBridge: roadmapForDir.shortTerm?.transitionBridge || ''
+            transitionBridge: roadmapForDir.shortTerm?.transitionBridge || '',
+            nextTimeTransition: eff.timeFlow !== 'off' ? (roadmapForDir.timePlan?.nextTransition || '') : '',
+            upcomingSchedule: eff.timeFlow !== 'off' ? ensureArray(roadmapForDir.timePlan?.upcomingSchedule).slice(0, 3) : [],
+            activeEnsemble: eff.castInteraction !== 'off' ? (roadmapForDir.castPlan?.activeEnsemble || '') : '',
+            plannedAppearances: eff.castInteraction !== 'off' ? ensureArray(roadmapForDir.castPlan?.plannedAppearances).slice(0, 2) : []
           } : undefined
         }, null, 2)}`,
         retryNote ? `[ROLE-INVERSION CORRECTION]\n${retryNote}` : '',
@@ -5378,15 +6006,20 @@ details.sa-more[open] summary::before{content:"▾ "}
       const firstContent = typeof res === 'string' ? res : (res?.content ?? res?.text ?? '');
       const strict = parseLooseJson(firstContent);
       if (strict) return strict;
-      const retryTokens = Math.min(12000, Math.max(Number(maxTokens || 3200) * 2, 4800));
+      const salvageClean = (rawText) => {
+        if (!rawText) return null;
+        const trimmed = trimIncompleteJsonTail(rawText);
+        return (trimmed ? parseSalvageJson(trimmed) : null) || parseSalvageJson(rawText);
+      };
+      const retryTokens = Math.min(16384, Math.max(Number(maxTokens || 4096) * 2, 8192));
       const retryRes = await invoke(retryTokens, ':retry');
       if (retryRes && typeof retryRes === 'object' && retryRes.skipped) {
-        const salvaged = parseSalvageJson(firstContent);
+        const salvaged = salvageClean(firstContent);
         if (salvaged) return salvaged;
         throw new Error(`${label}: ${textOf(retryRes.reason) || 'AI skipped'}`);
       }
       const retryContent = typeof retryRes === 'string' ? retryRes : (retryRes?.content ?? retryRes?.text ?? '');
-      const parsed = parseLooseJson(retryContent) || parseSalvageJson(retryContent) || parseSalvageJson(firstContent);
+      const parsed = parseLooseJson(retryContent) || salvageClean(retryContent) || salvageClean(firstContent);
       if (!parsed) throw new Error(`${label}: model did not return JSON`);
       return parsed;
     };
@@ -5404,7 +6037,8 @@ details.sa-more[open] summary::before{content:"▾ "}
       const turnsSincePlan = Number(before.meta?.lastTurnIdx || 0) - plannedTurn;
       const shortQueueLen = ensureArray(before.roadmap?.shortTerm?.beats).length;
       const beatQueueExhausted = cfg.roadmapEnabled !== false && shortQueueLen > 0 && turnsSincePlan >= shortQueueLen;
-      if (!opts.force && !steeringChanged && !beatQueueExhausted && hasPlan && (before.meta.lastTurnIdx - before.author.lastPlanTurn) < interval) {
+      const stagnationTriggered = effBefore.timeFlow !== 'off' && Number(before.meta?.sceneDwellTurns || 0) >= Number(effBefore.dwellThreshold || 5) && turnsSincePlan >= 1;
+      if (!opts.force && !steeringChanged && !beatQueueExhausted && !stagnationTriggered && hasPlan && (before.meta.lastTurnIdx - before.author.lastPlanTurn) < interval) {
         return { ok: true, skipped: 'interval' };
       }
       const snapshot = await sdk.memory.getSnapshot({ scopeId, turnLimit: 24, episodeLimit: 64 }).catch(() => null);
@@ -5417,12 +6051,28 @@ details.sa-more[open] summary::before{content:"▾ "}
         latestTurnForCtx?.userText || '',
         latestTurnForCtx?.assistantText || ''
       ].filter(Boolean).join('\n');
-      const loreCtx = await loadLorebookAndOpeningContext(initialFocus, initialRecentText, personaName).catch(() => ({ entries: [], characterName: '', openingScene: '' }));
+      const loreCtx = await loadLorebookAndOpeningContext(initialFocus, initialRecentText, personaName).catch(() => ({ entries: [], characterName: '', openingScene: '', loreCastCandidates: [] }));
       const focusForCtx = initialFocus.length ? initialFocus : filterNpcFocusChars(loreCtx.characterName ? [loreCtx.characterName] : [], personaName);
       const recentTextForCtx = initialRecentText || loreCtx.openingScene || '';
-      const entityProfiles = await loadEntityCoreContext(scopeId, snapshot, focusForCtx, recentTextForCtx, personaName).catch(() => []);
+      const entityCtx = await loadEntityCoreContext(scopeId, snapshot, focusForCtx, recentTextForCtx, personaName, { includeRoster: true }).catch(() => ({ lines: [], offSceneCandidates: [] }));
+      const entityProfiles = Array.isArray(entityCtx) ? entityCtx : ensureArray(entityCtx?.lines);
+      const offSceneEntityCandidates = Array.isArray(entityCtx) ? [] : ensureArray(entityCtx?.offSceneCandidates);
+      let worldClockLines = [];
+      if (typeof sdk.ipc?.post === 'function') {
+        try {
+          const wSnap = await sdk.ipc.post('libra.world.core', 'overseer', { cmd: 'getSnapshot', scopeId }, { timeoutMs: 1800 }).catch(() => null);
+          const clocks = wSnap?.state?.clocks && typeof wSnap.state.clocks === 'object' ? Object.values(wSnap.state.clocks) : [];
+          worldClockLines = clocks
+            .filter(c => c && !c.completed && (c.name || c.label))
+            .slice(0, 4)
+            .map(c => `${textOf(c.name || c.label)}${c.segments ? ` (${Number(c.progress || 0)}/${Number(c.segments)})` : ''}${c.note ? `: ${compactText(c.note, 80)}` : ''}`);
+        } catch (_) {}
+      }
       const payload = buildPlannerPayload(before, snapshot, personaName, {
         entityProfiles,
+        offSceneEntityCandidates,
+        loreCastCandidates: ensureArray(loreCtx.loreCastCandidates),
+        worldClockLines,
         loreEntries: loreCtx.entries,
         characterName: loreCtx.characterName,
         openingScene: loreCtx.openingScene,
@@ -5439,12 +6089,12 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (cfg.authorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            plan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, prevRoadmapClean, cfg, '', auditCatalog.text), 'author', 4200, '스토리 작가 계획');
+            plan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, prevRoadmapClean, cfg, '', auditCatalog.text), 'author', 8192, '스토리 작가 계획');
             planSource = 'ai';
             if (!stopped && isPlanRoleInverted(plan, personaName)) {
               try {
                 const retryNote = `이전 응답이 유저(${userLabel})를 주어로 계획해 역할 반전이 발생했습니다. ${userLabel}의 내면·행동·불안을 전부 빼고, 메인 AI가 다음 응답에서 연기할 대상 NPC(${targetNpcsLabel})만을 주어로 narrativeGoal·primaryTension·nextBeats·roadmap.shortTerm.beats·beatReason을 다시 작성하세요.`;
-                const fixedPlan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, prevRoadmapClean, cfg, retryNote, auditCatalog.text), 'author:role-fix', 4200, '스토리 작가 계획 교정');
+                const fixedPlan = await callJson(STORY_PIPELINE_SYSTEM, buildAuthorUser(payload, prevAuthorClean, prevRoadmapClean, cfg, retryNote, auditCatalog.text), 'author:role-fix', 8192, '스토리 작가 계획 교정');
                 if (fixedPlan && typeof fixedPlan === 'object') plan = fixedPlan;
               } catch (err) {
                 errors.push(String(err?.message || err));
@@ -5483,13 +6133,13 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (cfg.directorEnabled !== false) {
         if (cfg.useAI !== false) {
           try {
-            directive = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, roadmapPreviewForDir, cfg, '', obsoleteForDirector), 'director', 2400, '감독 지시');
+            directive = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, roadmapPreviewForDir, cfg, '', obsoleteForDirector), 'director', 4096, '감독 지시');
             directiveSource = 'ai';
             if (!stopped && isDirectiveRoleInverted(directive, personaName, payload.focusCharacters)) {
               try {
                 const dirNpcs = (planForDirector.focusCharacters.length ? planForDirector.focusCharacters : payload.focusCharacters).join(', ') || 'NPC';
                 const retryNote = `이전 감독 지시에서 역할 반전이 감지되었습니다(${userLabel} 중심 지시 또는 ${dirNpcs}의 감정·행동 금지). forbiddenMoves에는 세계관·연속성·전개 금지 사항만 두고(유저/NPC 사칭 금지 문구 생성 금지), sceneMandate·emphasis·dialogueInstructions·stagingInstructions는 오직 NPC(${dirNpcs})의 연기와 입체적 반응 변화만 지시하도록 다시 작성하세요.`;
-                const fixedDir = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, roadmapPreviewForDir, cfg, retryNote, obsoleteForDirector), 'director:role-fix', 2400, '감독 지시 교정');
+                const fixedDir = await callJson(STORY_PIPELINE_SYSTEM, buildDirectorUser(payload, planForDirector, roadmapPreviewForDir, cfg, retryNote, obsoleteForDirector), 'director:role-fix', 4096, '감독 지시 교정');
                 if (fixedDir && typeof fixedDir === 'object') directive = fixedDir;
               } catch (err) {
                 errors.push(String(err?.message || err));
@@ -5635,7 +6285,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       let auditError = '';
       if (cfg.useAI !== false && opts?.deterministicOnly !== true && prep.auditCatalog.openCount > 0 && prep.payload) {
         try {
-          aiResult = await callJson(STORY_PIPELINE_SYSTEM, buildAuditUser(prep.payload, prep.auditCatalog.text), 'ledger-audit', 2400, '원장 미결·회수 정밀 감사');
+          aiResult = await callJson(STORY_PIPELINE_SYSTEM, buildAuditUser(prep.payload, prep.auditCatalog.text), 'ledger-audit', 4096, '원장 미결·회수 정밀 감사');
           source = 'ai';
         } catch (err) {
           auditError = String(err?.message || err);
@@ -5695,6 +6345,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           active += 1;
           chain = chain.catch(() => undefined)
             .then(() => (stopped ? null : runPlanner(scopeId, runOpts)))
+            .then((res) => { if (!stopped) void refreshDockStatus(scopeId); return res; })
             .catch(err => mutate(scopeId, (st) => { st.meta.lastError = String(err?.message || err); }).catch(() => undefined))
             .finally(() => { active -= 1; });
         }, delayMs));
@@ -5730,6 +6381,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         await rebuild(scopeId);
       }
       if (outcome !== 'dup' && (cfg.authorEnabled !== false || cfg.directorEnabled !== false)) planQueue.schedule(scopeId);
+      void refreshDockStatus(scopeId);
       return { ok: true, scopeId, turnIdx: view.turnIdx };
     };
 
@@ -5748,6 +6400,11 @@ details.sa-more[open] summary::before{content:"▾ "}
         heuristicPlan: buildHeuristicPlan({ focusCharacters: ['A'], relationLines: [], worldLines: [], isEmptyInput: true, openThreads: [], ledgerTensions: [], continuityLocks: [], arcHint: '' }, probe.author, 'proactive').nextBeats.length > 0,
         language: detectStoryLang(['에리스가 촛불을 들어 보였다']) === 'ko' && detectStoryLang(['The bell tolls at midnight']) === 'en'
           && /[\uAC00-\uD7A3]/.test(buildHeuristicDirective({ lang: 'ko', focusCharacters: ['에리스'], worldLines: [], isEmptyInput: false, location: '', sceneTime: '', continuityLocks: [] }, { nextBeats: [] }, 'strong').sceneMandate),
+        studioTabsAndDock: typeof sdk.ui?.registerDockButton === 'function' && typeof sdk.ui?.registerApp === 'function',
+        temporalAndCastFlow: Array.isArray(probe.roadmap.timePlan.upcomingSchedule)
+          && Array.isArray(probe.roadmap.castPlan.plannedAppearances)
+          && resolveEffectiveSteering(probe, cfg).dwellThreshold >= 3
+          && cleanTruncatedNarrativeText('아버지의 지역구 관련 행사 또는') === '아버지의 지역구 관련 행사',
         connected: sdk.transport === 'link' ? sdk.isConnected() === true : true
       };
       let llm = null;
@@ -5788,6 +6445,8 @@ details.sa-more[open] summary::before{content:"▾ "}
           direction: Object.prototype.hasOwnProperty.call(s, 'direction') ? s.direction : prev.direction,
           guardrails: Object.prototype.hasOwnProperty.call(s, 'guardrails') ? s.guardrails : prev.guardrails,
           pacing: Object.prototype.hasOwnProperty.call(s, 'pacing') ? s.pacing : prev.pacing,
+          timeFlow: Object.prototype.hasOwnProperty.call(s, 'timeFlow') ? s.timeFlow : prev.timeFlow,
+          castInteraction: Object.prototype.hasOwnProperty.call(s, 'castInteraction') ? s.castInteraction : prev.castInteraction,
           updatedAt: now()
         });
         return cloneValue(st.steering, defaultSteeringState());
@@ -5935,21 +6594,52 @@ details.sa-more[open] summary::before{content:"▾ "}
     });
 
     // ══════════════════════════════════════════════════════════════════════
-    // App (rendered in this plugin's own container)
+    // App Studio (3-Tab Layout + settingsPage: true) & LIBRA Floating BookDock
     // ══════════════════════════════════════════════════════════════════════
-    const ui = { view: 'main', confirm: '', lastCheck: null, editSteering: false };
+    const APP_OVERLAY_ID = 'libra-link-app-libra-story-author';
+    const ui = {
+      view: 'main',
+      tab: 'roadmap',
+      confirm: '',
+      lastCheck: null,
+      editSteering: false,
+      showInjectionPreview: false,
+      ledgerStatusFilter: 'open'
+    };
+    const uiDrafts = new Map();
+    const draftOf = (key, fallback = '') => (uiDrafts.has(key) ? String(uiDrafts.get(key) ?? '') : String(fallback ?? ''));
+    const setDraft = (key, val) => { uiDrafts.set(String(key), String(val ?? '')); };
+    const clearDraft = (...keys) => { keys.forEach(k => uiDrafts.delete(String(k))); };
+
     const resolveAppScope = async (ctx = {}) => {
       if (ctx?.scopeId) return String(ctx.scopeId);
       const scope = await sdk.memory.getScope().catch(() => null);
       return textOf(scope?.scopeId || '') || 'global';
     };
+
+    const normalizeAppTab = (rawTab = '') => {
+      const t = String(rawTab || '').trim();
+      if (t === 'direction' || t === 'author' || t === 'director') return 'direction';
+      if (t === 'ledger' || t === 'conflicts' || t === 'payoffs' || t === 'controls') return 'ledger';
+      return 'roadmap';
+    };
+
     const applyOpenCtx = (ctx) => {
       if (!ctx || typeof ctx !== 'object' || ctx.__saApplied) return;
       ctx.__saApplied = true;
       if (!ctx.tab) return;
-      ui.view = ['settings', 'controls'].includes(String(ctx.tab)) ? 'settings' : 'main';
+      const t = String(ctx.tab);
+      if (t === 'settings' || t === '@settings') {
+        ui.view = 'main';
+        ctx.tab = '@settings';
+      } else {
+        ui.view = 'main';
+        ui.tab = normalizeAppTab(t);
+        ctx.tab = ui.tab;
+      }
       ui.confirm = '';
     };
+
     const isOpenConflict = c => !['resolved', 'dormant'].includes(c.status);
     const isOpenPayoff = p => ['open', 'seeded', 'ready'].includes(p.status);
     const storyPayoffs = L => L.payoffTracker.filter(p => p.source !== 'director');
@@ -5964,6 +6654,276 @@ details.sa-more[open] summary::before{content:"▾ "}
         hold: pays.filter(p => payoffGroupOf(p) === 'hold').length
       };
     };
+
+    const SA_ROADMAP_PACING_KO = Object.freeze({ slow: '천천히', balanced: '균형', brisk: '빠르게' });
+    const SA_ROADMAP_PACING_FULL_KO = Object.freeze({ slow: '느긋한 빌드업', balanced: '균형 진행', brisk: '빠른 전개' });
+    const SA_TIME_FLOW_KO = Object.freeze({ off: '끄기', subtle: '완만', balanced: '자연', active: '적극' });
+    const SA_TIME_FLOW_FULL_KO = Object.freeze({ off: '끄기 (현재 장면 유지)', subtle: '완만 (여운 중심 경과)', balanced: '자연 (고착 방지 + 예정)', active: '적극 (시원한 시간 도약)' });
+    const SA_CAST_FLOW_KO = Object.freeze({ off: '끄기', subtle: '절제', balanced: '자연', active: '풍성' });
+    const SA_CAST_FLOW_FULL_KO = Object.freeze({ off: '끄기 (현재 인물만)', subtle: '절제 (1:1 집중 + 간접 흔적)', balanced: '자연 (개연성 등장 + 상호작용)', active: '풍성 (적극 동선 교차 + 군상극)' });
+    const SA_AUTHOR_MODE_KO = Object.freeze({ supportive: '보조', proactive: '주도', aggressive: '공격적' });
+    const SA_DIRECTOR_MODE_KO = Object.freeze({ light: '가볍게', balanced: '균형', strong: '강하게', absolute: '절대' });
+
+    const cycleOrder = (list, cur) => {
+      const idx = list.indexOf(cur);
+      return list[(idx >= 0 ? idx + 1 : 0) % list.length];
+    };
+
+    // ── LIBRA Floating (BookDock) Integration — Dashboard card by default (floatingDockMode = 'dashboard', live = false) ──
+    let disposeDockBtn = null;
+    let disposeDockWidget = null;
+
+    const buildStoryProgressSummary = (st = {}, cfg = {}, eff = {}) => {
+      const n = countsOf(st.ledger);
+      const pacingKo = SA_ROADMAP_PACING_KO[eff.pacing || 'balanced'] || '균형';
+      const timeKo = SA_TIME_FLOW_KO[eff.timeFlow || cfg.timeFlowIntensity || 'balanced'] || '자연';
+      const castKo = SA_CAST_FLOW_KO[eff.castInteraction || cfg.castInteractionIntensity || 'balanced'] || '자연';
+      const countsText = `갈등 ${n.conflicts} · 떡밥 ${n.due + n.open + n.hold}`;
+      if (cfg.enabled === false) {
+        return { status: '비활성화됨', detail: countsText, progress: null, n };
+      }
+      const rm = st.roadmap || {};
+      const mt = rm.midTerm || {};
+      const lt = rm.longTerm || {};
+      const shortTerm = rm.shortTerm || {};
+      const midSteps = ensureArray(mt.steps).filter(Boolean);
+      const longMs = ensureArray(lt.milestones).filter(Boolean);
+      const shortBeats = ensureArray(shortTerm.beats).filter(Boolean);
+      const immediateHint = compactText(
+        shortTerm.goal || shortBeats[0] || st.author?.narrativeGoal || st.author?.nextBeats?.[0] || '',
+        96
+      );
+
+      if (midSteps.length > 0) {
+        const cur = Math.max(0, Math.min(midSteps.length - 1, Math.floor(Number(mt.currentStepIdx || 0))));
+        const progress = Math.max(0, Math.min(1, (cur + 1) / midSteps.length));
+        const pct = Math.round(progress * 100);
+        const title = compactText(mt.title || lt.title || st.author?.currentArc || '진행 중인 챕터', 22);
+        const stepTxt = immediateHint || compactText(midSteps[cur], 96);
+        const detail = [stepTxt, countsText].filter(Boolean).join(' · ');
+        return { status: `${title} · ${cur + 1}/${midSteps.length} (${pct}%)`, detail, progress, n };
+      }
+      if (longMs.length > 0) {
+        const cur = Math.max(0, Math.min(longMs.length - 1, Math.floor(Number(lt.currentMilestoneIdx || 0))));
+        const progress = Math.max(0, Math.min(1, (cur + 1) / longMs.length));
+        const pct = Math.round(progress * 100);
+        const title = compactText(lt.title || st.author?.currentArc || '대서사 아크', 22);
+        const stepTxt = immediateHint || compactText(longMs[cur], 96);
+        const detail = [stepTxt, countsText].filter(Boolean).join(' · ');
+        return { status: `${title} · ${cur + 1}/${longMs.length} (${pct}%)`, detail, progress, n };
+      }
+      const fallbackTitle = compactText(mt.title || lt.title || st.author?.currentArc || '', 24);
+      const status = fallbackTitle || `호흡 ${pacingKo} · 시간 ${timeKo} · 인물 ${castKo}`;
+      const detail = [immediateHint || '아직 설계된 로드맵이 없습니다.', countsText].filter(Boolean).join(' · ');
+      return { status, detail, progress: null, n };
+    };
+
+    const buildDockControls = (cfg = {}, eff = {}) => {
+      const pacingKo = SA_ROADMAP_PACING_KO[eff.pacing || 'balanced'] || '균형';
+      const timeKo = SA_TIME_FLOW_KO[eff.timeFlow || cfg.timeFlowIntensity || 'balanced'] || '자연';
+      const castKo = SA_CAST_FLOW_KO[eff.castInteraction || cfg.castInteractionIntensity || 'balanced'] || '자연';
+      return [
+        { id: 'pacing', icon: '🧭', label: `호흡:${pacingKo}`, bar: false, title: '전개 호흡 전환' },
+        { id: 'timeFlow', icon: '⏳', label: `시간:${timeKo}`, bar: false, title: '시간 흐름 강도 전환' },
+        { id: 'castFlow', icon: '👥', label: `인물:${castKo}`, bar: false, title: '인물 등장·상호작용 강도 전환' },
+        { id: 'replan', icon: '🗺️', label: '로드맵설계', primary: true, bar: false, title: '로드맵 즉시 갱신' },
+        { id: 'open', icon: '✍️', label: '열기', bar: false, title: '스토리 작가 스튜디오 열기' }
+      ];
+    };
+
+    const refreshDockStatus = async (explicitScopeId = '') => {
+      if (stopped) return;
+      const cfg = settings();
+      const dockMode = String(cfg.floatingDockMode || 'dashboard');
+      if (dockMode === 'off') return;
+      try {
+        const sid = explicitScopeId || (await resolveAppScope({}));
+        const st = await load(sid);
+        const eff = resolveEffectiveSteering(st, cfg);
+        const summary = buildStoryProgressSummary(st, cfg, eff);
+        const n = summary.n;
+        const badge = n.due > 0 ? `🎁${n.due}` : (n.conflicts > 0 ? String(n.conflicts) : '');
+        if (disposeDockBtn) {
+          sdk.ui.updateDockButton?.('story-author-open', { badge, active: cfg.enabled !== false });
+        }
+        if (disposeDockWidget && sdk.ui.dockWidgetsSupported?.()) {
+          sdk.ui.updateDockWidget?.('story-author-widget', {
+            status: summary.status,
+            detail: summary.detail,
+            progress: summary.progress,
+            accent: cfg.enabled === false ? '#64748b' : '#a78bfa',
+            live: dockMode === 'widget' && cfg.enabled !== false,
+            controls: buildDockControls(cfg, eff)
+          });
+        }
+      } catch (_) {}
+    };
+
+    const registerDockSurface = () => {
+      if (stopped) return;
+      const cfg = settings();
+      const dockMode = String(cfg.floatingDockMode || 'dashboard');
+      try { disposeDockBtn?.(); } catch (_) {}
+      disposeDockBtn = null;
+      try { disposeDockWidget?.(); } catch (_) {}
+      disposeDockWidget = null;
+
+      if (dockMode === 'off') return;
+
+      if (dockMode === 'icon' || !sdk.ui.dockWidgetsSupported?.()) {
+        try {
+          disposeDockBtn = sdk.ui.registerDockButton({
+            id: 'story-author-open',
+            label: '스토리 작가',
+            shortLabel: '스토리 작가',
+            icon: '✍️',
+            placement: 'bar',
+            category: 'narrative',
+            order: 18,
+            badge: '',
+            active: cfg.enabled !== false,
+            title: 'LIBRA Story Author 열기',
+            onClick: () => ({ openApp: PLUGIN_ID, closeMenu: true })
+          });
+        } catch (_) {}
+        return;
+      }
+
+      try {
+        disposeDockWidget = sdk.ui.registerDockWidget({
+          id: 'story-author-widget',
+          icon: '✍️',
+          title: '스토리 작가',
+          status: cfg.enabled === false ? '비활성화됨' : '로드맵 대기 중',
+          detail: '현재 진행 스토리와 단계를 불러오는 중입니다.',
+          progress: null,
+          accent: cfg.enabled === false ? '#64748b' : '#a78bfa',
+          live: dockMode === 'widget' && cfg.enabled !== false,
+          order: 20,
+          controls: buildDockControls(cfg, { pacing: 'balanced' }),
+          onControl: async (controlId, ctx = {}) => {
+            const sid = await resolveAppScope(ctx);
+            if (controlId === 'pacing') {
+              const st = await load(sid);
+              const curEff = resolveEffectiveSteering(st, settings());
+              const nextPacing = cycleOrder(['slow', 'balanced', 'brisk'], curEff.pacing || 'balanced');
+              await setSteering(sid, { pacing: nextPacing, replan: false });
+              await refreshDockStatus(sid);
+              return { ok: true, toast: `🧭 전개 호흡: ${SA_ROADMAP_PACING_FULL_KO[nextPacing] || nextPacing}` };
+            }
+            if (controlId === 'timeFlow') {
+              const st = await load(sid);
+              const curEff = resolveEffectiveSteering(st, settings());
+              const nextTf = cycleOrder(['subtle', 'balanced', 'active', 'off'], curEff.timeFlow || 'balanced');
+              await sdk.settings.set('timeFlowIntensity', nextTf);
+              if (st.steering?.timeFlow) await setSteering(sid, { timeFlow: '' });
+              await refreshDockStatus(sid);
+              return { ok: true, toast: `⏳ 시간 흐름 강도: ${SA_TIME_FLOW_FULL_KO[nextTf] || nextTf}` };
+            }
+            if (controlId === 'castFlow') {
+              const st = await load(sid);
+              const curEff = resolveEffectiveSteering(st, settings());
+              const nextCi = cycleOrder(['subtle', 'balanced', 'active', 'off'], curEff.castInteraction || 'balanced');
+              await sdk.settings.set('castInteractionIntensity', nextCi);
+              if (st.steering?.castInteraction) await setSteering(sid, { castInteraction: '' });
+              await refreshDockStatus(sid);
+              return { ok: true, toast: `👥 인물 등장·상호작용 강도: ${SA_CAST_FLOW_FULL_KO[nextCi] || nextCi}` };
+            }
+            if (controlId === 'replan') {
+              const res = await runPlanner(sid, { force: true, reason: 'dock-replan' });
+              await refreshDockStatus(sid);
+              return { ok: res?.ok !== false, toast: `🗺️ 서사 로드맵·감독 지시 갱신 완료` };
+            }
+            return { openApp: PLUGIN_ID, closeMenu: true };
+          }
+        });
+      } catch (_) {}
+    };
+
+    registerDockSurface();
+    void refreshDockStatus();
+    const unsubStatus = sdk.onStatus?.(({ connected: isConn } = {}) => {
+      registerDockSurface();
+      if (isConn !== false) void refreshDockStatus();
+    });
+
+    // ── Scoped DOM Enhancer: Draft Preservation, Live Ledger Search & Ctrl/Cmd+Enter ──
+    let detachDomEnhancer = null;
+    const applyLiveLedgerDomFilter = (root, rawQuery = '') => {
+      if (!root) return;
+      const q = textOf(rawQuery).toLowerCase();
+      const statusMode = ui.ledgerStatusFilter || 'open';
+      const items = root.querySelectorAll?.('[data-sa-filter-item="1"]') || [];
+      let shown = 0;
+      let total = 0;
+      items.forEach((el) => {
+        total += 1;
+        const itemState = el.getAttribute?.('data-sa-filter-state') || 'open';
+        const hay = String(el.getAttribute?.('data-sa-filter-text') || el.textContent || '').toLowerCase();
+        let stateOk = true;
+        if (statusMode === 'open') stateOk = itemState !== 'closed';
+        else if (statusMode === 'due') stateOk = itemState === 'due';
+        const queryOk = !q || hay.includes(q);
+        const visible = stateOk && queryOk;
+        el.hidden = !visible;
+        if (visible) shown += 1;
+      });
+      const counter = root.querySelector?.('[data-sa-filter-count="1"]');
+      if (counter) {
+        counter.textContent = q || statusMode !== 'all' ? `표시 ${shown} / 전체 ${total}` : `전체 ${total}건`;
+      }
+    };
+
+    const attachDomEnhancer = () => {
+      const resolveDoc = async () => {
+        try {
+          const host = getHostApi();
+          if (typeof host?.getRootDocument === 'function') {
+            const rdoc = await Promise.resolve(host.getRootDocument()).catch(() => null);
+            if (rdoc && typeof rdoc.addEventListener === 'function') return rdoc;
+          }
+        } catch (_) {}
+        return typeof document !== 'undefined' && document?.addEventListener ? document : null;
+      };
+      void resolveDoc().then((doc) => {
+        if (!doc || stopped || detachDomEnhancer) return;
+        const onInput = (ev) => {
+          const t = ev?.target;
+          const root = t?.closest?.(`#${APP_OVERLAY_ID}`);
+          if (!root) return;
+          const draftKey = t?.getAttribute?.('data-sa-draft') || '';
+          if (draftKey) setDraft(draftKey, t.value ?? '');
+          if (t?.getAttribute?.('data-sa-ledger-filter') === '1') {
+            applyLiveLedgerDomFilter(root, t.value ?? '');
+          }
+        };
+        const onKeyDown = (ev) => {
+          if (!(ev?.ctrlKey || ev?.metaKey) || ev?.key !== 'Enter') return;
+          const t = ev?.target;
+          const root = t?.closest?.(`#${APP_OVERLAY_ID}`);
+          if (!root) return;
+          const steerForm = t?.closest?.('[data-ext-form="sa-steering"]');
+          if (steerForm) {
+            const submitBtn = steerForm.querySelector?.('[data-ext-action="sa-save-steering"][data-replan="1"]')
+              || steerForm.querySelector?.('[data-ext-action="sa-save-steering"]');
+            if (submitBtn) {
+              ev.preventDefault();
+              submitBtn.click();
+            }
+          }
+        };
+        doc.addEventListener('input', onInput, true);
+        doc.addEventListener('change', onInput, true);
+        doc.addEventListener('keydown', onKeyDown, true);
+        detachDomEnhancer = () => {
+          try { doc.removeEventListener('input', onInput, true); } catch (_) {}
+          try { doc.removeEventListener('change', onInput, true); } catch (_) {}
+          try { doc.removeEventListener('keydown', onKeyDown, true); } catch (_) {}
+        };
+      });
+    };
+    attachDomEnhancer();
+
     const sourceChip = (source, turn) => (source
       ? `<span class="sa-chip ${source === 'ai' ? 'is-ai' : 'is-auto'}">T${turn} · ${source === 'ai' ? 'AI' : (source === 'kept' ? '유지' : '규칙 폴백')}</span>`
       : '<span class="sa-chip">아직 없음</span>');
@@ -5983,7 +6943,71 @@ details.sa-more[open] summary::before{content:"▾ "}
         ${A.primaryTension ? `<div class="sa-tension"><b>핵심 긴장</b>${escHtml(A.primaryTension)}</div>` : ''}
       </div>`;
     };
-    const SA_ROADMAP_PACING_KO = Object.freeze({ slow: '느긋한 빌드업', balanced: '균형 진행', brisk: '빠른 전개' });
+
+    const miniContextHtml = (st, cfg) => {
+      const A = st.author || {};
+      const rm = st.roadmap || {};
+      const eff = resolveEffectiveSteering(st, cfg);
+      const phaseHit = SA_PHASES.find(([id]) => id === A.scenePhase);
+      const phaseKo = phaseHit ? phaseHit[1] : (A.scenePhase || '대기');
+      const arcTitle = A.currentArc || rm.longTerm?.title || eff.effectiveDirection || '진행 중인 서사 아크 없음';
+      return `<div class="sa-mini-ctx">
+        <div class="sa-mini-ctx-main">
+          <span class="sa-chip is-ai">단계 · ${escHtml(phaseKo)}</span>
+          <span class="sa-mini-ctx-arc">${escHtml(compactText(arcTitle, 78))}</span>
+          ${A.primaryTension ? `<span class="sa-muted">· 긴장: ${escHtml(compactText(A.primaryTension, 64))}</span>` : ''}
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <span class="sa-chip">호흡 · ${escHtml(SA_ROADMAP_PACING_KO[eff.pacing] || '균형')}</span>
+          <span class="sa-chip">작가 · ${escHtml(SA_AUTHOR_MODE_KO[cfg.authorMode] || '주도')}</span>
+          <span class="sa-chip">감독 · ${escHtml(SA_DIRECTOR_MODE_KO[cfg.directorMode] || '강하게')}</span>
+        </div>
+      </div>`;
+    };
+
+    const quickSteeringBarHtml = (st, cfg) => {
+      const eff = resolveEffectiveSteering(st, cfg);
+      const curPacing = eff.pacing || 'balanced';
+      const curTime = eff.timeFlow || 'balanced';
+      const curCast = eff.castInteraction || 'balanced';
+      const curAuthor = String(cfg.authorMode || 'proactive');
+      const curDir = String(cfg.directorMode || 'strong');
+      const autoOn = cfg.autoAdvanceOnEmptyInput !== false;
+      return `<div class="sa-quickstack">
+        <div class="sa-quickrow">
+          <div class="sa-qgroup">
+            <b title="단기·중기 챕터 전개 속도">🧭 전개 호흡</b>
+            ${[['slow', '🐢 천천히'], ['balanced', '⚖️ 균형'], ['brisk', '⚡ 빠르게']].map(([val, lbl]) => `<button type="button" class="sa-pill${curPacing === val ? ' is-on' : ''}" data-ext-action="sa-quick-pacing" data-pacing="${val}">${lbl}</button>`).join('')}
+          </div>
+          <span class="sa-qsep"></span>
+          <div class="sa-qgroup">
+            <b title="한 장면에만 고착되는 것을 막고 며칠 후·한 달 후 예정과 시간 경과를 추진하는 강도">⏳ 시간 흐름</b>
+            ${[['off', '끄기'], ['subtle', '완만'], ['balanced', '자연'], ['active', '적극']].map(([val, lbl]) => `<button type="button" class="sa-pill${curTime === val ? ' is-on' : ''}" data-ext-action="sa-quick-flow" data-axis="time" data-val="${val}">${lbl}</button>`).join('')}
+          </div>
+          <span class="sa-qsep"></span>
+          <div class="sa-qgroup">
+            <b title="이야기 개연성에 맞춘 주변 인물 등장과 인물 간 상호작용 강도 (억지 난입 방지)">👥 인물 등장·상호작용</b>
+            ${[['off', '끄기'], ['subtle', '절제'], ['balanced', '자연'], ['active', '풍성']].map(([val, lbl]) => `<button type="button" class="sa-pill${curCast === val ? ' is-on' : ''}" data-ext-action="sa-quick-flow" data-axis="cast" data-val="${val}">${lbl}</button>`).join('')}
+          </div>
+        </div>
+        <div class="sa-quickrow" style="padding-top:6px;border-top:1px dashed #1f2533">
+          <div class="sa-qgroup">
+            <b>✍️ 작가 주도성</b>
+            ${[['supportive', '보조'], ['proactive', '주도'], ['aggressive', '공격적']].map(([val, lbl]) => `<button type="button" class="sa-pill${curAuthor === val ? ' is-on' : ''}" data-ext-action="sa-quick-setting" data-key="authorMode" data-val="${val}">${lbl}</button>`).join('')}
+          </div>
+          <span class="sa-qsep"></span>
+          <div class="sa-qgroup">
+            <b>🎬 감독 강도</b>
+            ${[['light', '가볍게'], ['balanced', '균형'], ['strong', '강하게'], ['absolute', '절대']].map(([val, lbl]) => `<button type="button" class="sa-pill${curDir === val ? ' is-on' : ''}" data-ext-action="sa-quick-setting" data-key="directorMode" data-val="${val}">${lbl}</button>`).join('')}
+          </div>
+          <span class="sa-qsep"></span>
+          <div class="sa-qgroup">
+            <button type="button" class="sa-pill${autoOn ? ' is-live-on' : ''}" data-ext-action="sa-toggle-empty-advance" title="빈 입력 시 로드맵에 따라 자동으로 다음 사건을 전개합니다">${autoOn ? '⏎ 빈 입력 자율연재 ON' : '⏸ 빈 입력 자율연재 OFF'}</button>
+          </div>
+        </div>
+      </div>`;
+    };
+
     const roadmapHtml = (st, cfg) => {
       const rm = st.roadmap || defaultRoadmapState();
       const eff = resolveEffectiveSteering(st, cfg);
@@ -5997,14 +7021,11 @@ details.sa-more[open] summary::before{content:"▾ "}
         : (isHeuristicRm
           ? '<span class="sa-chip is-auto">⚙️ 규칙 폴백 (AI 미연결·대기)</span>'
           : '<span class="sa-chip is-ai">🤖 완전 자율 설계 (방향성·가드레일 자동)</span>');
-      const autoChip = cfg.autoAdvanceOnEmptyInput !== false
-        ? '<span class="sa-chip is-live">⏎ 빈 입력 자동 진행</span>'
-        : '<span class="sa-chip">빈 입력 자동 진행 꺼짐</span>';
       const dirBadgeLabel = eff.hasUserDirection ? '유저' : (isHeuristicRm ? '규칙 폴백' : 'AI 자율');
       const dirBadgeCls = eff.hasUserDirection ? 'is-user' : (isHeuristicRm ? 'is-auto' : 'is-ai');
       const dirDisplay = eff.effectiveDirection
         ? `${escHtml(eff.effectiveDirection)} <span class="sa-chip ${dirBadgeCls}">${dirBadgeLabel}</span>`
-        : '<span class="sa-muted">비워 두어도 첫 턴 또는 로드맵 생성 시 AI가 캐릭터·세계관에 맞춰 스스로 방향성을 정합니다.</span>';
+        : '<span class="sa-muted">비워 두어도 첫 턴 또는 로드맵 설계 시 AI가 캐릭터·세계관에 맞춰 스스로 방향성을 정합니다.</span>';
       const fallbackNotice = (isHeuristicRm && cfg.useAI !== false)
         ? `<div class="sa-why" style="margin:0 0 8px;padding:7px 10px;border-radius:8px;background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.28);color:#fde68a">⚠️ 본체 AI 연결이 없거나 호출에 실패해 규칙 기반 기본 로드맵으로 채웠습니다.${st.meta?.lastError ? ` <span class="sa-muted" style="color:#fcd34d">(${escHtml(st.meta.lastError)})</span>` : ''}</div>`
         : '';
@@ -6012,29 +7033,56 @@ details.sa-more[open] summary::before{content:"▾ "}
       const guardDisplay = guardList.length
         ? guardList.slice(0, 5).map(g => `<span class="sa-tag${eff.hasUserGuardrails ? ' is-hold' : ''}">🔒 ${escHtml(g)}</span>`).join('')
         : '<span class="sa-muted">미지정 — AI가 캐릭터성·개연성 보호 가드레일을 자동으로 세웁니다.</span>';
+
+      const draftDirVal = draftOf('f_direction', st.steering?.direction || '');
+      const draftGuardVal = draftOf('f_guardrails', ensureArray(st.steering?.guardrails).join('\n'));
+      const draftPacingVal = draftOf('f_pacing', eff.pacing || 'balanced') || eff.pacing || 'balanced';
+      const draftTimeFlowVal = uiDrafts.has('f_timeFlow') ? draftOf('f_timeFlow', '') : (st.steering?.timeFlow || '');
+      const draftCastFlowVal = uiDrafts.has('f_castInteraction') ? draftOf('f_castInteraction', '') : (st.steering?.castInteraction || '');
+
       const editorHtml = ui.editSteering ? `<div class="sa-steer-editor" data-ext-form="sa-steering">
         <div class="sa-steer-fields">
           <div class="sa-steer-field is-full">
-            <label>🧭 서사 방향성 (선택 · 비워 두면 AI가 알아서 진행)</label>
-            <textarea class="ext-app-input" name="f_direction" placeholder="원하는 분위기·관계 흐름·장기 목표만 가볍게 적어 주세요. 아무것도 적지 않으면 AI가 캐릭터 설정과 오프닝을 보고 스스로 서사를 설계합니다.">${escHtml(st.steering?.direction || '')}</textarea>
+            <label>🧭 서사 방향성 (선택 · 비워 두면 AI가 알아서 진행 · Ctrl+Enter 즉시 설계)</label>
+            <textarea class="ext-app-input" name="f_direction" data-sa-draft="f_direction" placeholder="원하는 분위기·관계 흐름·장기 목표만 가볍게 적어 주세요. 비워 두면 AI가 캐릭터 설정과 오프닝을 보고 스스로 서사를 설계합니다.">${escHtml(draftDirVal)}</textarea>
           </div>
           <div class="sa-steer-field is-full">
             <label>🛡️ 가드레일 (선택 · 줄바꿈 또는 ; 구분 · 비워 두면 AI가 알아서 보호)</label>
-            <textarea class="ext-app-input" name="f_guardrails" placeholder="절대 피할 전개나 꼭 지킬 선을 적어 주세요 (예: 주요 인물 사망 금지; 급전개 고백 금지; 배신 전개 금지). 비워 두면 AI가 알아서 세웁니다.">${escHtml(ensureArray(st.steering?.guardrails).join('\n'))}</textarea>
+            <textarea class="ext-app-input" name="f_guardrails" data-sa-draft="f_guardrails" placeholder="절대 피할 전개나 꼭 지킬 선을 적어 주세요 (예: 주요 인물 사망 금지; 급전개 고백 금지). 비워 두면 AI가 알아서 세웁니다.">${escHtml(draftGuardVal)}</textarea>
           </div>
           <div class="sa-steer-field">
             <label>⏱️ 전개 호흡</label>
-            <select class="ext-app-select" name="f_pacing">
-              <option value="slow"${eff.pacing === 'slow' ? ' selected' : ''}>천천히 · 감정선과 디테일 위주</option>
-              <option value="balanced"${eff.pacing === 'balanced' ? ' selected' : ''}>균형 · 자연스러운 사건·관계 전진 (기본)</option>
-              <option value="brisk"${eff.pacing === 'brisk' ? ' selected' : ''}>빠르게 · 시원한 사건·국면 전환</option>
+            <select class="ext-app-select" name="f_pacing" data-sa-draft="f_pacing">
+              <option value="slow"${draftPacingVal === 'slow' ? ' selected' : ''}>천천히 · 감정선과 디테일 위주</option>
+              <option value="balanced"${draftPacingVal === 'balanced' ? ' selected' : ''}>균형 · 자연스러운 사건·관계 전진 (기본)</option>
+              <option value="brisk"${draftPacingVal === 'brisk' ? ' selected' : ''}>빠르게 · 시원한 사건·국면 전환</option>
+            </select>
+          </div>
+          <div class="sa-steer-field">
+            <label>⏳ 이 채팅의 시간 흐름 강도</label>
+            <select class="ext-app-select" name="f_timeFlow" data-sa-draft="f_timeFlow">
+              <option value=""${draftTimeFlowVal === '' ? ' selected' : ''}>기본 설정 따름 (${escHtml(SA_TIME_FLOW_KO[cfg.timeFlowIntensity || 'balanced'] || '자연')})</option>
+              <option value="off"${draftTimeFlowVal === 'off' ? ' selected' : ''}>끄기 · 현재 장면·시간 유지</option>
+              <option value="subtle"${draftTimeFlowVal === 'subtle' ? ' selected' : ''}>완만 · 충분히 머문 뒤 시간 경과</option>
+              <option value="balanced"${draftTimeFlowVal === 'balanced' ? ' selected' : ''}>자연 · 장면 고착 방지 + 며칠/한 달 예정</option>
+              <option value="active"${draftTimeFlowVal === 'active' ? ' selected' : ''}>적극 · 빠른 장면 전환 · 시원한 시간 도약</option>
+            </select>
+          </div>
+          <div class="sa-steer-field is-full">
+            <label>👥 이 채팅의 인물 등장 · 상호작용 강도</label>
+            <select class="ext-app-select" name="f_castInteraction" data-sa-draft="f_castInteraction">
+              <option value=""${draftCastFlowVal === '' ? ' selected' : ''}>기본 설정 따름 (${escHtml(SA_CAST_FLOW_KO[cfg.castInteractionIntensity || 'balanced'] || '자연')})</option>
+              <option value="off"${draftCastFlowVal === 'off' ? ' selected' : ''}>끄기 · 현재 등장 중인 인물에만 집중</option>
+              <option value="subtle"${draftCastFlowVal === 'subtle' ? ' selected' : ''}>절제 · 1:1 깊이 우선 + 간접 흔적/예고 위주</option>
+              <option value="balanced"${draftCastFlowVal === 'balanced' ? ' selected' : ''}>자연 · 개연성 있는 합류 + 인물 간 자연스러운 상호작용</option>
+              <option value="active"${draftCastFlowVal === 'active' ? ' selected' : ''}>풍성 · 적극적 동선 교차 + 입체적 다인 군상극 (억지 난입 제외)</option>
             </select>
           </div>
         </div>
         <div class="sa-steer-foot">
-          <span class="sa-muted">저장해 두면 이후 빈 입력만 반복해도 이 방향성과 가드레일에 맞춰 단·중·장기 서사가 굴러갑니다.</span>
+          <span class="sa-muted">입력 중인 초안은 백그라운드 갱신 중에도 자동 보존됩니다 (Ctrl/Cmd+Enter로 저장 후 로드맵 설계).</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            ${(st.steering?.direction || st.steering?.guardrails?.length) ? '<button type="button" class="ext-app-btn" data-ext-action="sa-clear-steering" title="유저 방향성·가드레일을 비우고 AI 완전 자율에 맡깁니다">↺ 비우고 AI에 맡기기</button>' : ''}
+            ${(st.steering?.direction || st.steering?.guardrails?.length || uiDrafts.has('f_direction') || uiDrafts.has('f_guardrails')) ? '<button type="button" class="ext-app-btn" data-ext-action="sa-clear-steering" title="유저 방향성·가드레일을 비우고 AI 완전 자율에 맡깁니다">↺ 비우고 AI에 맡기기</button>' : ''}
             <button type="button" class="ext-app-btn" data-ext-action="sa-save-steering">💾 저장</button>
             <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="sa-save-steering" data-replan="1">🗺️ 저장 후 로드맵 설계</button>
           </div>
@@ -6046,9 +7094,42 @@ details.sa-more[open] summary::before{content:"▾ "}
       const longMs = ensureArray(rm.longTerm?.milestones);
       const doneCh = ensureArray(rm.midTerm?.completedChapters);
 
+      const dwellNow = Number(st.meta?.sceneDwellTurns || 0);
+      const dwellLim = Number(eff.dwellThreshold || 5);
+      const isDwellWarn = eff.timeFlow !== 'off' && dwellNow >= dwellLim;
+      const cleanCurSpot = terminalLocationOf(st.meta?.lastSceneLoc || '');
+      const schedList = ensureArray(rm.timePlan?.upcomingSchedule);
+      const appearList = ensureArray(rm.castPlan?.plannedAppearances);
+
+      const flowPanelsHtml = `<div class="sa-flow-grid">
+        <div class="sa-flow-box">
+          <div class="sa-flow-hd">
+            <span>⏳ 시간 흐름 · 향후 예정표</span>
+            <span style="display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap">
+              ${eff.timeFlow !== 'off' && dwellNow > 0 ? `<span class="sa-chip${isDwellWarn ? ' is-warn' : ''}" title="${escHtml(st.meta?.lastSceneLoc || '')}">${cleanCurSpot ? `${escHtml(compactText(cleanCurSpot, 24))} ` : ''}체류 ${dwellNow}턴${isDwellWarn ? ' · 전환 시점' : ` / ${dwellLim}턴`}</span>` : ''}
+              <span class="sa-chip is-ai">강도 · ${escHtml(SA_TIME_FLOW_KO[eff.timeFlow] || '자연')}</span>
+            </span>
+          </div>
+          ${eff.timeFlow === 'off'
+            ? '<div class="sa-muted">시간 흐름 강도가 <b>끄기</b>로 설정되어 있어 인위적인 시간 경과나 장면 전환을 재촉하지 않습니다.</div>'
+            : `${(rm.timePlan?.nextTransition || rm.shortTerm?.transitionBridge) ? `<div class="sa-why" style="margin-top:0;color:#cbd5e1"><b>다음 시간·장면 전환:</b> ${escHtml(rm.timePlan?.nextTransition || rm.shortTerm?.transitionBridge)}</div>` : ''}
+               ${schedList.length ? `<div class="sa-sched-list">${schedList.map(s => `<div class="sa-sched-row"><span class="sa-hz-badge">${escHtml(s.horizon || '예정')}</span><div><div style="color:#f1f5f9;font-weight:600">${escHtml(s.event)}</div>${s.trigger ? `<div class="sa-muted" style="font-size:11.5px;margin-top:2px">계기 · ${escHtml(s.trigger)}</div>` : ''}</div></div>`).join('')}</div>` : '<div class="sa-muted">로드맵 설계 시 다음 날 · 며칠 후 · 한 달 후의 예정 타임라인이 이곳에 채워집니다.</div>'}`}
+        </div>
+        <div class="sa-flow-box">
+          <div class="sa-flow-hd">
+            <span>👥 인물 등장 · 상호작용 설계</span>
+            <span class="sa-chip is-ai">강도 · ${escHtml(SA_CAST_FLOW_KO[eff.castInteraction] || '자연')}</span>
+          </div>
+          ${eff.castInteraction === 'off'
+            ? '<div class="sa-muted">인물 등장·상호작용 강도가 <b>끄기</b>로 설정되어 있어 현재 장면의 인물에만 집중합니다.</div>'
+            : `${rm.castPlan?.activeEnsemble ? `<div class="sa-why" style="margin-top:0;color:#cbd5e1"><b>현재 상호작용 구도:</b> ${escHtml(rm.castPlan.activeEnsemble)}</div>` : ''}
+               ${appearList.length ? `<div class="sa-sched-list">${appearList.map(a => `<div class="sa-cast-card"><div class="sa-cast-top"><span class="sa-cast-name">👤 ${escHtml(a.character)}</span>${a.timing ? `<span class="sa-chip">${escHtml(a.timing)}</span>` : ''}</div>${a.rationale ? `<div style="color:#cbd5e1"><b>개연성 근거:</b> ${escHtml(a.rationale)}</div>` : ''}${a.interactionHook ? `<div class="sa-muted" style="font-size:11.5px"><b>상호작용:</b> ${escHtml(a.interactionHook)}</div>` : ''}</div>`).join('')}</div>` : '<div class="sa-muted">주변 세계관 인물이 확인되면 억지 난입 없이 이야기 흐름에 맞는 등장 시점과 개연성 근거를 이곳에 설계합니다.</div>'}`}
+        </div>
+      </div>`;
+
       const horizonsHtml = hasRm ? `<div class="sa-horizons">
         <div class="sa-hz">
-          <div class="sa-hz-hd"><span>⚡ 단기 서사 <small class="sa-muted">1~4턴</small></span>${sourceChip(rm.source, rmTurn)}</div>
+          <div class="sa-hz-hd"><span>⚡ 단기 서사 <small class="sa-muted">${escHtml(rm.shortTerm?.timeSpan || '1~4턴')}</small></span>${sourceChip(rm.source, rmTurn)}</div>
           <div class="sa-hz-title">${escHtml(rm.shortTerm?.goal || '즉시 전개 목표')}</div>
           ${shortBeats.length ? `<ol class="sa-hz-steps">${shortBeats.slice(0, 4).map((b, idx) => {
             const cls = idx < beatOffset ? 'is-done' : (idx === Math.min(beatOffset, shortBeats.length - 1) ? 'is-cur' : '');
@@ -6058,7 +7139,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           ${rm.shortTerm?.transitionBridge ? `<div class="sa-hz-meta">전환 다리 · ${escHtml(rm.shortTerm.transitionBridge)}</div>` : ''}
         </div>
         <div class="sa-hz">
-          <div class="sa-hz-hd"><span>📖 중기 서사 <small class="sa-muted">현재 챕터 · 5~12턴</small></span><span class="sa-chip">T${rm.midTerm?.startedTurn || 0}~</span></div>
+          <div class="sa-hz-hd"><span>📖 중기 서사 <small class="sa-muted">${escHtml(rm.midTerm?.timeHorizon || '현재 챕터 · 5~12턴')}</small></span><span class="sa-chip">T${rm.midTerm?.startedTurn || 0}~</span></div>
           <div class="sa-hz-title">${escHtml(rm.midTerm?.title || '진행 중인 챕터')}</div>
           <div class="sa-hz-desc">${escHtml(rm.midTerm?.objective || '')}</div>
           ${midSteps.length ? `<ol class="sa-hz-steps">${midSteps.map((s, idx) => {
@@ -6071,7 +7152,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           ${doneCh.length ? `<details class="sa-more"><summary>완주한 지난 챕터 ${doneCh.length}</summary>${doneCh.slice().reverse().map(c => `<div class="sa-why">✓ <b>${escHtml(c.title || `T${c.completedTurn}`)}</b>: ${escHtml(c.summary)}</div>`).join('')}</details>` : ''}
         </div>
         <div class="sa-hz">
-          <div class="sa-hz-hd"><span>🏔️ 장기 서사 <small class="sa-muted">전체 큰 줄기</small></span><span class="sa-chip">${escHtml(SA_ROADMAP_PACING_KO[eff.pacing] || '균형 진행')}</span></div>
+          <div class="sa-hz-hd"><span>🏔️ 장기 서사 <small class="sa-muted">${escHtml(rm.longTerm?.timeHorizon || '전체 큰 줄기')}</small></span><span class="sa-chip">${escHtml(SA_ROADMAP_PACING_FULL_KO[eff.pacing] || '균형 진행')}</span></div>
           <div class="sa-hz-title">${escHtml(rm.longTerm?.title || '대서사 아크')}</div>
           <div class="sa-hz-desc">${escHtml(rm.longTerm?.arc || '')}</div>
           ${longMs.length ? `<ol class="sa-hz-steps">${longMs.map((m, idx) => {
@@ -6082,10 +7163,10 @@ details.sa-more[open] summary::before{content:"▾ "}
           }).join('')}</ol>` : ''}
           ${rm.longTerm?.endgame ? `<div class="sa-hz-meta">장기 도달점 · ${escHtml(rm.longTerm.endgame)}</div>` : ''}
         </div>
-      </div>` : `<div class="sa-empty">아직 단·중·장기 서사 로드맵이 준비되지 않았습니다. 그냥 채팅에서 빈 입력을 보내면 자동으로 설계해 진행하며, 오른쪽 위 <b>🗺️ 로드맵 설계</b>로 첫 턴 전에 미리 준비할 수도 있습니다.</div>`;
+      </div>${flowPanelsHtml}` : `<div class="sa-empty">아직 단·중·장기 서사 로드맵이 준비되지 않았습니다. 채팅에서 빈 입력을 보내면 시간의 흐름(며칠 후·한 달 후 예정)과 개연성 있는 인물 상호작용을 포함해 자동 설계하며, 상단 <b>🗺️ 로드맵 설계</b> 버튼으로 미리 준비할 수도 있습니다.</div>${flowPanelsHtml}`;
 
       return `<section class="ext-app-card">
-        <div class="sa-h">🗺️ 자율 연재 · 서사 로드맵 <small>단기 · 중기 · 장기</small><span class="sa-act">${modeChip}${autoChip}<button type="button" class="ext-app-btn${ui.editSteering ? ' is-active' : ''}" data-ext-action="sa-toggle-steering">${ui.editSteering ? '▲ 방향성 닫기' : '🧭 방향성·가드레일'}</button><button type="button" class="ext-app-btn" data-ext-action="replan" title="방향성과 현재 이야기 흐름에 맞춰 단기·중기·장기 서사 로드맵과 감독 지시를 생성·갱신합니다">🗺️ 로드맵 설계</button></span></div>
+        <div class="sa-h">🗺️ 자율 연재 · 서사 로드맵 <small>단기 · 중기 · 장기</small><span class="sa-act">${modeChip}<button type="button" class="ext-app-btn${ui.editSteering ? ' is-active' : ''}" data-ext-action="sa-toggle-steering">${ui.editSteering ? '▲ 방향성 닫기' : '🧭 방향성·가드레일 편집'}</button></span></div>
         ${cfg.roadmapEnabled === false ? '<div class="sa-muted" style="margin-bottom:8px">단·중·장기 서사 로드맵이 설정에서 꺼져 있습니다.</div>' : ''}
         ${fallbackNotice}
         ${editorHtml}
@@ -6096,22 +7177,25 @@ details.sa-more[open] summary::before{content:"▾ "}
         ${horizonsHtml}
       </section>`;
     };
+
     const authorHtml = (A, cfg) => {
       const has = Boolean(A.lastUpdated);
       const beat = SA_BEATS[A.recommendedBeatType] || A.recommendedBeatType;
       return `<section class="ext-app-card">
-        <div class="sa-h">✍️ 작가 <small>다음에 일어날 일</small><span class="sa-act">${sourceChip(A.source, A.lastPlanTurn)}<button type="button" class="ext-app-btn" data-ext-action="audit-ledger" title="현재 원장의 미결 갈등·떡밥·인과를 전체 이야기와 대조해 정밀 감사합니다">🔍 미결·회수 감사</button><button type="button" class="ext-app-btn" data-ext-action="replan" title="작가와 감독을 지금 다시 돌립니다">✍️ 다시 계획</button></span></div>
-        ${cfg.authorEnabled === false ? '<div class="sa-muted" style="margin-bottom:8px">스토리 작가가 꺼져 있습니다 (설정).</div>' : ''}
+        <div class="sa-h">✍️ 스토리 작가 <small>다음에 일어날 일</small><span class="sa-act">${sourceChip(A.source, A.lastPlanTurn)}<button type="button" class="ext-app-btn" data-ext-action="replan" title="작가와 감독을 지금 다시 돌립니다">✍️ 다시 계획</button></span></div>
+        ${cfg.authorEnabled === false ? '<div class="sa-muted" style="margin-bottom:8px">스토리 작가가 꺼져 있습니다 (우측 상단 ⚙ 설정).</div>' : ''}
         <div class="sa-lead${A.narrativeGoal ? '' : ' is-empty'}">${escHtml(A.narrativeGoal || (has ? '서사 목표가 비어 있습니다.' : '아직 계획이 없습니다. 턴이 쌓이면 자동으로 세우고, ✍️ 다시 계획으로 바로 세울 수도 있습니다.'))}</div>
         ${A.nextBeats.length ? `<div class="sa-sub">다음 비트${beat ? ` <span class="sa-chip">추천: ${escHtml(beat)}</span>` : ''}</div><ol class="sa-beats">${A.nextBeats.slice(0, 4).map(b => `<li>${escHtml(b)}</li>`).join('')}</ol>` : ''}
         ${A.beatReason ? `<div class="sa-why">이유 · ${escHtml(A.beatReason)}</div>` : ''}
         ${(A.referenceMemo || A.referencedEntityCount || A.referencedLoreCount) ? `<div class="sa-why">📚 참고 메모 <span class="sa-chip">엔티티 ${A.referencedEntityCount || 0} · 로어북 ${A.referencedLoreCount || 0}</span>${A.referenceMemo ? ` ${escHtml(A.referenceMemo)}` : ''}</div>` : ''}
         ${A.doNotResolveYet.length ? `<div class="sa-row"><span class="sa-k">🔒 아직 풀지 말 것</span>${A.doNotResolveYet.slice(0, 4).map(x => `<span class="sa-tag is-hold">${escHtml(x)}</span>`).join('')}</div>` : ''}
+        ${A.payoffCandidates?.length ? `<div class="sa-row"><span class="sa-k">🎁 회수 후보</span>${A.payoffCandidates.slice(0, 4).map(x => `<span class="sa-tag">${escHtml(x)}</span>`).join('')}</div>` : ''}
         ${A.focusCharacters.length ? `<div class="sa-row"><span class="sa-k">👥 중심 인물</span>${A.focusCharacters.slice(0, 5).map(x => `<span class="sa-tag">${escHtml(x)}</span>`).join('')}</div>` : ''}
         ${A.guardrails.length || A.openQuestions.length ? `<details class="sa-more"><summary>가드레일 ${A.guardrails.length} · 열린 질문 ${A.openQuestions.length}</summary><div class="sa-notes">${A.guardrails.map(g => `<span>가드레일</span><span>${escHtml(g)}</span>`).join('')}${A.openQuestions.map(q => `<span>질문</span><span>${escHtml(q)}</span>`).join('')}</div></details>` : ''}
       </section>`;
     };
-    const directorHtml = (D, cfg) => {
+
+    const directorHtml = (D, cfg, st) => {
       const lvl = SA_PRESSURE[String(D.pressureLevel || '').toLowerCase()] || 0;
       const tone = ['#94a3b8', '#38bdf8', '#facc15', '#fb923c', '#ef4444'][lvl];
       const pace = SA_PACING[String(D.targetPacing || '').toLowerCase()] || D.targetPacing;
@@ -6122,20 +7206,55 @@ details.sa-more[open] summary::before{content:"▾ "}
         ...D.pacingInstructions.map(x => ['속도', x]), ...D.emphasis.map(x => ['강조', x]),
         ...D.continuityLocks.map(x => ['고정', x]), ...(D.endingRequirement ? [['마무리', D.endingRequirement]] : [])
       ];
+      const obsolete = ensureArray(st?.meta?.obsoleteDemands);
       return `<section class="ext-app-card">
-        <div class="sa-h">🎬 감독 <small>이번 응답에서</small><span class="sa-act">${sourceChip(D.source, D.lastTurn)}</span></div>
-        ${cfg.directorEnabled === false ? '<div class="sa-muted" style="margin-bottom:8px">감독이 꺼져 있습니다 (설정).</div>' : ''}
+        <div class="sa-h">🎬 감독 <small>이번 응답 연출 지시</small><span class="sa-act">${sourceChip(D.source, D.lastTurn)}</span></div>
+        ${cfg.directorEnabled === false ? '<div class="sa-muted" style="margin-bottom:8px">감독이 꺼져 있습니다 (우측 상단 ⚙ 설정).</div>' : ''}
         <div class="sa-lead${D.sceneMandate ? '' : ' is-empty'}">${escHtml(D.sceneMandate || '아직 감독 지시가 없습니다.')}</div>
         ${D.lastUpdated ? `<div class="sa-meter"><span>강도</span><div class="sa-segs" style="--tone:${tone}">${[1, 2, 3, 4].map(i => `<i class="${i <= lvl ? 'is-on' : ''}"></i>`).join('')}</div><span>${escHtml(SA_PRESSURE_KO[lvl] || D.pressureLevel || '—')}</span></div>
         <div class="sa-row" style="margin:-2px 0 8px">${pace ? `<span class="sa-chip">속도 · ${escHtml(pace)}</span>` : ''}${exec ? `<span class="sa-chip">실행 · ${escHtml(exec)}</span>` : ''}${beat ? `<span class="sa-chip">비트 · ${escHtml(beat)}</span>` : ''}${D.focusCharacters.length ? `<span class="sa-chip">👥 ${escHtml(D.focusCharacters.slice(0, 3).join(', '))}</span>` : ''}</div>` : ''}
         ${D.requiredOutcomes.length ? `<div class="sa-sub">반드시</div><ul class="sa-list is-must">${D.requiredOutcomes.slice(0, 4).map(x => `<li><b>✓</b><span>${escHtml(x)}</span></li>`).join('')}</ul>` : ''}
         ${D.forbiddenMoves.length ? `<div class="sa-sub">하지 말 것</div><ul class="sa-list is-no">${D.forbiddenMoves.slice(0, 4).map(x => `<li><b>✕</b><span>${escHtml(x)}</span></li>`).join('')}</ul>` : ''}
         ${notes.length ? `<details class="sa-more"><summary>연출 메모 ${notes.length}</summary><div class="sa-notes">${notes.map(([k, v]) => `<span>${k}</span><span>${escHtml(v)}</span>`).join('')}</div></details>` : ''}
+        ${obsolete.length ? `<div class="sa-obs-box"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b style="font-size:11.5px;color:#fca5a5">🚫 재요구 차단된 소멸 요구 (${obsolete.length})</b><button type="button" class="sa-x" data-ext-action="sa-clear-obsolete" title="차단 목록 비우기">비우기</button></div>${obsolete.map(d => `<div class="sa-obs-row"><span>${escHtml(d.text)} <small class="sa-muted">(T${d.turnIdx || 0})</small></span></div>`).join('')}</div>` : ''}
       </section>`;
     };
-    const conflictsHtml = (L, cfg = {}, currentTurn = 0) => {
+
+    const buildPromptPreviewText = (st, cfg) => {
+      const eff = resolveEffectiveSteering(st, cfg);
+      return [
+        (st.author.lastUpdated || st.roadmap?.lastUpdated || eff.hasUserDirection || eff.hasUserGuardrails)
+          ? formatPlanForPrompt(st.author, cfg, '', 0, { planTurn: st.author.lastPlanTurn, curTurn: st.meta.lastTurnIdx }, { effSteering: eff, roadmap: st.roadmap, storyLang: st.meta.lang || 'ko' })
+          : '',
+        st.director.lastUpdated ? formatDirectorForPrompt(st.director, cfg) : '',
+        buildLedgerPromptText(buildGuidanceItems(st.ledger, cfg, st.meta.lastTurnIdx), cfg)
+      ].filter(Boolean).join('\n\n');
+    };
+
+    const injectionPreviewCardHtml = (st, cfg, collapsible = true) => {
+      const preview = buildPromptPreviewText(st, cfg);
+      if (collapsible) {
+        return `<section class="ext-app-card">
+          <details class="sa-more" style="margin-top:0;border-top:0;padding-top:0"${ui.showInjectionPreview ? ' open' : ''}>
+            <summary style="font-size:13px;font-weight:700;color:#e2e8f0">📎 현재 프롬프트 주입 미리보기 <small class="sa-muted" style="font-weight:400">(${preview ? `${preview.length}자` : '주입 항목 없음'})</small></summary>
+            <div style="margin-top:10px">${preview ? `<pre class="sa-pre">${escHtml(preview)}</pre>` : '<div class="sa-muted">지금 메인 프롬프트에 주입할 서사 지시 내용이 없습니다.</div>'}</div>
+          </details>
+        </section>`;
+      }
+      return `<section class="ext-app-card"><div class="sa-h">📎 프롬프트 주입 미리보기</div>${preview ? `<pre class="sa-pre">${escHtml(preview)}</pre>` : '<div class="sa-muted">지금 주입할 내용이 없습니다.</div>'}</section>`;
+    };
+
+    const matchesInitialFilter = (text, stateKind, query, statusMode) => {
+      if (statusMode === 'open' && stateKind === 'closed') return false;
+      if (statusMode === 'due' && stateKind !== 'due') return false;
+      if (query && !String(text || '').toLowerCase().includes(query)) return false;
+      return true;
+    };
+
+    const conflictsHtml = (L, cfg = {}, currentTurn = 0, filterQuery = '', statusMode = 'open') => {
       const curT = getLedgerCurrentTurn(L, currentTurn);
       const minP = Number(cfg?.minPriorityForPrompt ?? 0.25);
+      const qLow = textOf(filterQuery).toLowerCase();
       const all = L.conflictTraces.slice().sort((a, b) => (effectiveConflictPressure(b, curT, cfg) - effectiveConflictPressure(a, curT, cfg)) || Number(b.lastTurnIndex || 0) - Number(a.lastTurnIndex || 0));
       const open = all.filter(isOpenConflict);
       const closed = all.filter(c => !isOpenConflict(c));
@@ -6148,91 +7267,103 @@ details.sa-more[open] summary::before{content:"▾ "}
         const fading = eff < minP || eff < Number(c.pressure || 0) * 0.55;
         const pct = Math.round(clamp(eff, 0, 1) * 100);
         const mine = linked.get(c.id) || [];
-        return `<div class="sa-item${fading ? ' is-fading' : ''}"><div class="sa-item-top"><span title="${SA_CONFLICT_TYPE_KO[c.type] || ''}">${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}</span><span class="sa-state" style="--tone:${tone}">${ko}</span>${markBtn('c', c, 'resolved', '✓', '해결로 표시', 'is-ok')}${markBtn('c', c, 'hidden', '✕', '원장에서 빼기')}</div>
+        const searchBlob = `${c.label} ${ko} ${mine.map(m => `${m.decision} ${m.immediateResult}`).join(' ')}`;
+        const vis = matchesInitialFilter(searchBlob, 'open', qLow, statusMode);
+        return `<div class="sa-item${fading ? ' is-fading' : ''}" data-sa-filter-item="1" data-sa-filter-state="open" data-sa-filter-text="${escHtml(searchBlob)}"${vis ? '' : ' hidden'}><div class="sa-item-top"><span title="${SA_CONFLICT_TYPE_KO[c.type] || ''}">${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}</span><span class="sa-state" style="--tone:${tone}">${ko}</span>${markBtn('c', c, 'resolved', '✓', '해결로 표시', 'is-ok')}${markBtn('c', c, 'hidden', '✕', '원장에서 빼기')}</div>
           <div class="sa-bar" style="--tone:${tone};--pct:${pct}%"><span>압력</span><div><i></i></div><span>${pct}%${fading ? ' · 희미함' : ''} · T${c.lastTurnIndex}${c.seenCount > 1 ? ` · ${c.seenCount}회` : ''}</span></div>
           ${mine.slice(0, 2).map(causeLine).join('')}${mine.length > 2 ? `<div class="sa-cause"><em>… 인과 ${mine.length - 2}건 더</em></div>` : ''}</div>`;
       };
+      const showClosedBlock = statusMode === 'all' || Boolean(qLow);
       return `<section class="ext-app-card">
         <div class="sa-h">⚔️ 갈등 <small>무엇이 미결인가 · 인과 포함</small><span class="sa-act"><span class="sa-chip">미결 ${open.length}</span></span></div>
-        ${open.length ? open.slice(0, 6).map(item).join('') : '<div class="sa-empty">지금 미결인 갈등이 없습니다.</div>'}
-        ${open.length > 6 ? `<details class="sa-more"><summary>미결 ${open.length - 6}건 더</summary>${open.slice(6).map(item).join('')}</details>` : ''}
-        ${loose.length ? `<details class="sa-more"><summary>갈등에 묶이지 않은 인과 ${loose.length}</summary>${loose.slice(0, 6).map(q => `<div class="sa-pay"><span class="sa-item-label">${escHtml(q.decision)}${q.immediateResult && q.immediateResult !== q.decision ? ` → ${escHtml(q.immediateResult)}` : ''}</span><span class="sa-age">T${q.turnIndex}</span>${markBtn('q', q, 'paid', '✓', '정산됨으로 표시', 'is-ok')}${markBtn('q', q, 'hidden', '✕', '원장에서 빼기')}</div>`).join('')}</details>` : ''}
-        ${closed.length ? `<details class="sa-more"><summary>해결 · 휴면 ${closed.length}</summary>${closed.slice(0, 8).map(c => `<div class="sa-pay"><span>${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}${c.resolvedReason ? ` <small class="sa-muted">(${escHtml(c.resolvedReason)})</small>` : ''}</span><span class="sa-state" style="--tone:${(SA_CONFLICT_STATUS[c.status] || [])[1] || '#64748b'}">${(SA_CONFLICT_STATUS[c.status] || [c.status])[0]}</span>${markBtn('c', c, 'open', '↺', '다시 미결로')}</div>`).join('')}</details>` : ''}
-      </section>`;
-    };
-    const payoffsHtml = (L, cfg = {}, currentTurn = 0) => {
-      const curT = getLedgerCurrentTurn(L, currentTurn);
-      const minP = Number(cfg?.minPriorityForPrompt ?? 0.25);
-      const pays = storyPayoffs(L).slice().sort((a, b) => (effectivePayoffPriority(b, curT, cfg) - effectivePayoffPriority(a, curT, cfg)) || Number(b.turnIndex || 0) - Number(a.turnIndex || 0));
-      const open = pays.filter(isOpenPayoff);
-      const paid = pays.filter(p => !isOpenPayoff(p));
-      const row = (p) => {
-        const eff = effectivePayoffPriority(p, curT, cfg);
-        const fading = eff < minP;
-        return `<div class="sa-pay${fading ? ' is-fading' : ''}"><span class="sa-item-label">${escHtml(p.label)}</span><span class="sa-age">${fading ? '희미함 · ' : ''}${p.status === 'ready' ? '회수 준비 · ' : ''}T${p.turnIndex}</span>${markBtn('p', p, 'paid', '✓', '회수됨으로 표시', 'is-ok')}${markBtn('p', p, 'hidden', '✕', '원장에서 빼기')}</div>`;
-      };
-      const group = (key, icon, title, hint) => {
-        const list = open.filter(p => payoffGroupOf(p) === key);
-        return list.length ? `<div class="sa-group"><div class="sa-group-h">${icon} ${title} <small>${list.length} · ${hint}</small></div>${list.slice(0, 5).map(row).join('')}${list.length > 5 ? `<details class="sa-more"><summary>${list.length - 5}건 더</summary>${list.slice(5).map(row).join('')}</details>` : ''}</div>` : '';
-      };
-      const body = group('due', '🎁', '풀 차례', '회수할 만한 떡밥') + group('open', '❓', '미결 질문', '아직 답이 없는 것') + group('hold', '🔒', '보류 · 고정', '지금은 풀지 않는 것');
-      return `<section class="ext-app-card">
-        <div class="sa-h">🎯 떡밥 <small>무엇을 풀어야 하나</small><span class="sa-act"><span class="sa-chip">열림 ${open.length}</span></span></div>
-        ${body || '<div class="sa-empty">열린 떡밥이 없습니다.</div>'}
-        ${paid.length ? `<details class="sa-more"><summary>회수됨 · 휴면 ${paid.length}</summary>${paid.slice(0, 8).map(p => `<div class="sa-pay"><span class="sa-item-label">${escHtml(p.label)}${p.resolvedReason ? ` <small class="sa-muted">(${escHtml(p.resolvedReason)})</small>` : ''}</span><span class="sa-age">${SA_PAYOFF_STATUS[p.status] || p.status}</span>${markBtn('p', p, 'open', '↺', '다시 열기')}</div>`).join('')}</details>` : ''}
+        ${open.length ? open.slice(0, 10).map(item).join('') : '<div class="sa-empty">지금 미결인 갈등이 없습니다.</div>'}
+        ${open.length > 10 ? `<details class="sa-more"><summary>미결 ${open.length - 10}건 더</summary>${open.slice(10).map(item).join('')}</details>` : ''}
+        ${loose.length ? `<details class="sa-more"><summary>갈등에 묶이지 않은 인과 ${loose.length}</summary>${loose.slice(0, 8).map((q) => {
+          const blob = `${q.decision} ${q.immediateResult || ''}`;
+          const vis = matchesInitialFilter(blob, 'open', qLow, statusMode);
+          return `<div class="sa-pay" data-sa-filter-item="1" data-sa-filter-state="open" data-sa-filter-text="${escHtml(blob)}"${vis ? '' : ' hidden'}><span class="sa-item-label">${escHtml(q.decision)}${q.immediateResult && q.immediateResult !== q.decision ? ` → ${escHtml(q.immediateResult)}` : ''}</span><span class="sa-age">T${q.turnIndex}</span>${markBtn('q', q, 'paid', '✓', '정산됨으로 표시', 'is-ok')}${markBtn('q', q, 'hidden', '✕', '원장에서 빼기')}</div>`;
+        }).join('')}</details>` : ''}
+        ${closed.length ? `<details class="sa-more"${showClosedBlock ? ' open' : ''}><summary>해결 · 휴면 ${closed.length}</summary>${closed.slice(0, 12).map((c) => {
+          const blob = `${c.label} ${c.resolvedReason || ''}`;
+          const vis = matchesInitialFilter(blob, 'closed', qLow, statusMode);
+          return `<div class="sa-pay" data-sa-filter-item="1" data-sa-filter-state="closed" data-sa-filter-text="${escHtml(blob)}"${vis ? '' : ' hidden'}><span>${SA_CONFLICT_TYPE[c.type] || '⚔️'}</span><span class="sa-item-label">${escHtml(c.label)}${c.resolvedReason ? ` <small class="sa-muted">(${escHtml(c.resolvedReason)})</small>` : ''}</span><span class="sa-state" style="--tone:${(SA_CONFLICT_STATUS[c.status] || [])[1] || '#64748b'}">${(SA_CONFLICT_STATUS[c.status] || [c.status])[0]}</span>${markBtn('c', c, 'open', '↺', '다시 미결로')}</div>`;
+        }).join('')}</details>` : ''}
       </section>`;
     };
 
-    const settingControlHtml = (f, value) => {
-      const data = `data-ext-change="sa-setting" data-key="${escHtml(f.key)}"`;
-      if (f.type === 'boolean') return `<span class="sa-switch"><input type="checkbox" ${data}${value !== false ? ' checked' : ''} aria-label="${escHtml(f.label)}"></span>`;
-      if (f.type === 'select') return `<select class="ext-app-select" ${data}>${ensureArray(f.options).map(o => `<option value="${escHtml(o.value)}"${String(value) === String(o.value) ? ' selected' : ''}>${escHtml(o.label)}</option>`).join('')}</select>`;
-      if (f.type === 'number') return `<input class="ext-app-input" type="number" ${data} value="${escHtml(value)}"${f.min != null ? ` min="${f.min}"` : ''}${f.max != null ? ` max="${f.max}"` : ''}${f.step != null ? ` step="${f.step}"` : ''}>`;
-      if (f.type === 'textarea') return `<textarea class="ext-app-input" style="min-height:60px;resize:vertical" ${data}${f.placeholder ? ` placeholder="${escHtml(f.placeholder)}"` : ''}>${escHtml(value ?? '')}</textarea>`;
-      return `<input class="ext-app-input" type="text" ${data}${f.placeholder ? ` placeholder="${escHtml(f.placeholder)}"` : ''} value="${escHtml(value ?? '')}">`;
+    const payoffsHtml = (L, cfg = {}, currentTurn = 0, filterQuery = '', statusMode = 'open') => {
+      const curT = getLedgerCurrentTurn(L, currentTurn);
+      const minP = Number(cfg?.minPriorityForPrompt ?? 0.25);
+      const qLow = textOf(filterQuery).toLowerCase();
+      const pays = storyPayoffs(L).slice().sort((a, b) => (effectivePayoffPriority(b, curT, cfg) - effectivePayoffPriority(a, curT, cfg)) || Number(b.turnIndex || 0) - Number(a.turnIndex || 0));
+      const open = pays.filter(isOpenPayoff);
+      const paid = pays.filter(p => !isOpenPayoff(p));
+      const row = (p, grpKey) => {
+        const eff = effectivePayoffPriority(p, curT, cfg);
+        const fading = eff < minP;
+        const stKind = grpKey === 'due' ? 'due' : 'open';
+        const vis = matchesInitialFilter(p.label, stKind, qLow, statusMode);
+        return `<div class="sa-pay${fading ? ' is-fading' : ''}" data-sa-filter-item="1" data-sa-filter-state="${stKind}" data-sa-filter-text="${escHtml(p.label)}"${vis ? '' : ' hidden'}><span class="sa-item-label">${escHtml(p.label)}</span><span class="sa-age">${fading ? '희미함 · ' : ''}${p.status === 'ready' ? '회수 준비 · ' : ''}T${p.turnIndex}</span>${markBtn('p', p, 'paid', '✓', '회수됨으로 표시', 'is-ok')}${markBtn('p', p, 'hidden', '✕', '원장에서 빼기')}</div>`;
+      };
+      const group = (key, icon, title, hint) => {
+        const list = open.filter(p => payoffGroupOf(p) === key);
+        return list.length ? `<div class="sa-group"><div class="sa-group-h">${icon} ${title} <small>${list.length} · ${hint}</small></div>${list.slice(0, 8).map(p => row(p, key)).join('')}${list.length > 8 ? `<details class="sa-more"><summary>${list.length - 8}건 더</summary>${list.slice(8).map(p => row(p, key)).join('')}</details>` : ''}</div>` : '';
+      };
+      const body = group('due', '🎁', '풀 차례', '회수할 만한 떡밥') + group('open', '❓', '미결 질문', '아직 답이 없는 것') + group('hold', '🔒', '보류 · 고정', '지금은 풀지 않는 것');
+      const showPaidBlock = statusMode === 'all' || Boolean(qLow);
+      return `<section class="ext-app-card">
+        <div class="sa-h">🎯 떡밥 <small>무엇을 풀어야 하나</small><span class="sa-act"><span class="sa-chip">열림 ${open.length}</span></span></div>
+        ${body || '<div class="sa-empty">열린 떡밥이 없습니다.</div>'}
+        ${paid.length ? `<details class="sa-more"${showPaidBlock ? ' open' : ''}><summary>회수됨 · 휴면 ${paid.length}</summary>${paid.slice(0, 12).map((p) => {
+          const blob = `${p.label} ${p.resolvedReason || ''}`;
+          const vis = matchesInitialFilter(blob, 'closed', qLow, statusMode);
+          return `<div class="sa-pay" data-sa-filter-item="1" data-sa-filter-state="closed" data-sa-filter-text="${escHtml(blob)}"${vis ? '' : ' hidden'}><span class="sa-item-label">${escHtml(p.label)}${p.resolvedReason ? ` <small class="sa-muted">(${escHtml(p.resolvedReason)})</small>` : ''}</span><span class="sa-age">${SA_PAYOFF_STATUS[p.status] || p.status}</span>${markBtn('p', p, 'open', '↺', '다시 열기')}</div>`;
+        }).join('')}</details>` : ''}
+      </section>`;
     };
-    const settingsHtml = (scopeId, st, cfg) => {
-      const sections = [];
-      ensureArray(manifest.settings).forEach((f) => {
-        const name = f.section || '일반';
-        let sec = sections.find(s => s.name === name);
-        if (!sec) { sec = { name, fields: [] }; sections.push(sec); }
-        sec.fields.push(f);
-      });
-      const eff = resolveEffectiveSteering(st, cfg);
-      const preview = [
-        (st.author.lastUpdated || st.roadmap?.lastUpdated || eff.hasUserDirection || eff.hasUserGuardrails)
-          ? formatPlanForPrompt(st.author, cfg, '', 0, { planTurn: st.author.lastPlanTurn, curTurn: st.meta.lastTurnIdx }, { effSteering: eff, roadmap: st.roadmap, storyLang: st.meta.lang || 'ko' })
-          : '',
-        st.director.lastUpdated ? formatDirectorForPrompt(st.director, cfg) : '',
-        buildLedgerPromptText(buildGuidanceItems(st.ledger, cfg, st.meta.lastTurnIdx), cfg)
-      ].filter(Boolean).join('\n\n');
+
+    const ledgerToolbarHtml = (st) => {
+      const qVal = draftOf('ledger_query', '');
+      const mode = ui.ledgerStatusFilter || 'open';
+      return `<div class="sa-toolbar">
+        <div class="sa-search-wrap">
+          <input type="search" class="ext-app-input" name="ledger_query" data-sa-draft="ledger_query" data-sa-ledger-filter="1" placeholder="🔎 갈등 · 인과 · 떡밥 키워드 실시간 검색…" value="${escHtml(qVal)}">
+          <span class="sa-filter-count" data-sa-filter-count="1">${st.meta?.lastAuditSummary ? escHtml(compactText(st.meta.lastAuditSummary, 34)) : ''}</span>
+        </div>
+        <div class="sa-qgroup">
+          ${[['open', '미결·열림'], ['due', '🎁 풀 차례만'], ['all', '해결·회수 포함']].map(([val, lbl]) => `<button type="button" class="sa-pill${mode === val ? ' is-on' : ''}" data-ext-action="sa-ledger-filter-mode" data-mode="${val}">${lbl}</button>`).join('')}
+        </div>
+      </div>`;
+    };
+
+    const maintenanceAndMarksHtml = (scopeId, st) => {
       const marks = Object.entries(st.marks || {});
       const markKo = { resolved: '해결', paid: '회수·정산', hidden: '뺌', open: '다시 엶' };
       const sc = ui.lastCheck;
-      const confirm = ui.confirm === 'clear'
-        ? '<button type="button" class="ext-app-btn sa-danger" data-ext-action="clear-scope">정말 초기화</button><button type="button" class="ext-app-btn" data-ext-action="sa-cancel">취소</button>'
-        : '<button type="button" class="ext-app-btn" data-ext-action="sa-confirm" data-target="clear">🗑 이 채팅 원장 초기화</button>';
-      return `<div class="sa-settings">
-        <div class="ext-app-card"><div class="sa-h">🛠 동작<span class="sa-act"><button type="button" class="ext-app-btn" data-ext-action="sa-view" data-view="main">← 보드로 돌아가기</button></span></div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="replan">✍️ 지금 계획</button>
+      return `<div class="sa-grid">
+        <section class="ext-app-card">
+          <div class="sa-h">✋ 직접 표시한 항목 <small>${marks.length}건</small></div>
+          ${marks.length
+            ? marks.map(([k, m]) => `<div class="sa-pay"><span class="sa-chip">${escHtml(markKo[m.status] || m.status)}</span><span class="sa-item-label">${escHtml(m.label || k)}</span><button type="button" class="sa-x" data-ext-action="sa-unmark" data-key="${escHtml(k)}" title="표시 지우기">↺</button></div>`).join('')
+            : '<div class="sa-muted">직접 표시한 항목이 없습니다. 위 갈등·떡밥 목록의 ✓(해결/회수) · ✕(빼기) · ↺(복원) 버튼으로 원장을 정리하면 재구축 후에도 유지됩니다.</div>'}
+        </section>
+        <section class="ext-app-card">
+          <div class="sa-h">🛠 원장 유지보수 · 진단</div>
+          <div class="sa-maint-bar">
             <button type="button" class="ext-app-btn" data-ext-action="audit-ledger">🔍 미결·회수 감사</button>
-            <button type="button" class="ext-app-btn" data-ext-action="rebuild">🔄 장기기억으로 원장 재구축</button>
-            <button type="button" class="ext-app-btn" data-ext-action="self-check">🔍 자가 진단</button>
-            ${confirm}
+            <button type="button" class="ext-app-btn" data-ext-action="rebuild">🔄 장기기억으로 재구축</button>
+            <button type="button" class="ext-app-btn" data-ext-action="self-check">🩺 자가 진단</button>
+            <button type="button" class="ext-app-btn sa-danger" data-ext-action="clear-scope" data-ext-confirm="이 채팅(${escHtml(scopeId)})의 Story Author 원장, 로드맵, 직접 표시한 기록을 모두 초기화할까요?" data-ext-confirm-label="초기화">🗑 원장 초기화</button>
           </div>
-          <div class="sa-muted" style="margin-top:8px">채팅 ${escHtml(scopeId)} · 마지막 턴 T${st.meta.lastTurnIdx} · 계획 ${st.meta.planCount}회 (AI ${st.meta.aiPlans}) · 이야기 언어 ${escHtml(STORY_LANGS[st.meta.lang] || '—')}${st.meta.legacyImported ? ' · v3 원장 가져옴' : ''}</div>
+          <div class="sa-muted" style="margin-top:8px">채팅 ${escHtml(scopeId)} · 마지막 턴 T${st.meta.lastTurnIdx} · 계획 ${st.meta.planCount}회 (AI ${st.meta.aiPlans}) · 언어 ${escHtml(STORY_LANGS[st.meta.lang] || '—')}${st.meta.legacyImported ? ' · v3 원장 가져옴' : ''}</div>
           ${st.meta.lastAuditSummary ? `<div class="sa-muted" style="margin-top:4px">최근 감사: ${escHtml(st.meta.lastAuditSummary)}</div>` : ''}
-          <div class="sa-muted" style="margin-top:4px">재구축은 장기기억의 턴으로 원장을 다시 만듭니다. 직접 표시한 해결·회수·뺌은 그대로 남습니다.</div>
           ${st.meta.lastError ? `<div class="sa-muted" style="margin-top:4px;color:#fca5a5">최근 오류: ${escHtml(st.meta.lastError)}</div>` : ''}
           ${sc ? `<div class="sa-row">${[sc.ok ? '✅ 정상' : '⚠️ 이상', ...Object.entries(sc.checks || {}).map(([k, v]) => `${v ? '✓' : '✕'} ${k}`)].map(x => `<span class="sa-tag">${escHtml(x)}</span>`).join('')}</div>` : ''}
-        </div>
-        ${sections.map(sec => `<div class="ext-app-card"><div class="sa-h">⚙ ${escHtml(sec.name)}</div>${sec.fields.map(f => `<div class="sa-set-row${f.wide || f.type === 'textarea' ? ' is-wide' : ''}"><div><div class="sa-set-label">${escHtml(f.label || f.key)}</div>${f.description ? `<div class="sa-set-desc">${escHtml(f.description)}</div>` : ''}</div><div>${settingControlHtml(f, cfg[f.key])}</div></div>`).join('')}</div>`).join('')}
-        <div class="ext-app-card"><div class="sa-h">✋ 직접 표시한 항목</div>${marks.length ? marks.map(([k, m]) => `<div class="sa-pay"><span class="sa-chip">${escHtml(markKo[m.status] || m.status)}</span><span class="sa-item-label">${escHtml(m.label || k)}</span><button type="button" class="sa-x" data-ext-action="sa-unmark" data-key="${escHtml(k)}" title="표시 지우기">↺</button></div>`).join('') : '<div class="sa-muted">없습니다. 보드의 ✓ · ✕ · ↺로 갈등과 떡밥을 직접 정리할 수 있습니다.</div>'}</div>
-        <div class="ext-app-card"><div class="sa-h">📎 주입 미리보기</div>${preview ? `<pre class="sa-pre">${escHtml(preview)}</pre>` : '<div class="sa-muted">지금 주입할 내용이 없습니다.</div>'}</div>
+        </section>
       </div>`;
     };
+
+    const settingsFooterHtmlOf = (scopeId, st, cfg) => `<style>${SA_CSS}</style><div class="sa" style="margin-top:12px">${maintenanceAndMarksHtml(scopeId, st)}${injectionPreviewCardHtml(st, cfg, false)}</div>`;
 
     const settingFromPayload = (payload) => {
       const f = ensureArray(manifest.settings).find(x => x.key === payload.key);
@@ -6252,10 +7383,11 @@ details.sa-more[open] summary::before{content:"▾ "}
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA Story Author',
-      subtitle: '작가 · 감독 · 갈등 · 떡밥',
+      subtitle: '자율 연재 로드맵 · 작가 · 감독 · 갈등·떡밥 원장',
       icon: '✍️',
       accent: '#a78bfa',
       order: 10,
+      settingsPage: true,
       getBadge: async (ctx = {}) => {
         const st = await load(await resolveAppScope(ctx));
         const n = countsOf(st.ledger);
@@ -6267,12 +7399,41 @@ details.sa-more[open] summary::before{content:"▾ "}
         const st = await load(scopeId);
         const cfg = settings();
         const n = countsOf(st.ledger);
-        const headerBadges = [`채팅 ${scopeId}`, `T${st.meta.lastTurnIdx}`, `미결 갈등 ${n.conflicts}`, `풀 차례 ${n.due}`, `보류 ${n.hold}`, cfg.useAI !== false ? 'AI 계획' : '휴리스틱'];
-        const headerActions = [{ action: 'sa-view', label: '⚙ 설정', active: ui.view === 'settings', data: { view: ui.view === 'settings' ? 'main' : 'settings' }, title: '설정 · 동작 · 주입 미리보기' }];
-        const body = ui.view === 'settings'
-          ? settingsHtml(scopeId, st, cfg)
-          : `<div class="sa">${nowHtml(st, cfg)}${roadmapHtml(st, cfg)}<div class="sa-grid">${authorHtml(st.author, cfg)}${directorHtml(st.director, cfg)}${conflictsHtml(st.ledger, cfg, st.meta.lastTurnIdx)}${payoffsHtml(st.ledger, cfg, st.meta.lastTurnIdx)}</div></div>`;
-        return { headerBadges, headerActions, bodyHtml: `<style>${SA_CSS}</style>${body}` };
+        const eff = resolveEffectiveSteering(st, cfg);
+        const openHooksCount = n.due + n.open + n.hold;
+        const ledgerBadgeTotal = n.conflicts + openHooksCount;
+        const filterQuery = draftOf('ledger_query', '');
+        const statusMode = ui.ledgerStatusFilter || 'open';
+
+        const headerBadges = [
+          `채팅 ${scopeId}`,
+          `T${st.meta.lastTurnIdx}`,
+          eff.hasUserDirection ? '🧭 유저 방향성' : '🤖 AI 자율 방향',
+          `호흡:${SA_ROADMAP_PACING_KO[eff.pacing] || '균형'}`,
+          `⏳시간:${SA_TIME_FLOW_KO[eff.timeFlow] || '자연'}`,
+          `👥인물:${SA_CAST_FLOW_KO[eff.castInteraction] || '자연'}`,
+          `갈등 ${n.conflicts} · 떡밥 ${openHooksCount}`,
+          cfg.useAI !== false ? 'AI 파이프라인' : '휴리스틱'
+        ];
+        const headerActions = [
+          { action: 'replan', label: '🗺️ 로드맵 설계', primary: true, title: '현재 방향성과 대화 흐름에 맞춰 단·중·장기 로드맵과 작가·감독 지시를 갱신합니다' },
+          { action: 'audit-ledger', label: '🔍 미결·회수 감사', title: '원장의 미결 갈등·떡밥·인과를 전체 이야기와 대조해 정리합니다' }
+        ];
+
+        const roadmapTabHtml = `<style>${SA_CSS}</style><div class="sa">${nowHtml(st, cfg)}${quickSteeringBarHtml(st, cfg)}${roadmapHtml(st, cfg)}</div>`;
+        const directionTabHtml = `<style>${SA_CSS}</style><div class="sa">${miniContextHtml(st, cfg)}<div class="sa-grid">${authorHtml(st.author, cfg)}${directorHtml(st.director, cfg, st)}</div>${injectionPreviewCardHtml(st, cfg, true)}</div>`;
+        const ledgerTabHtml = `<style>${SA_CSS}</style><div class="sa">${ledgerToolbarHtml(st)}<div class="sa-grid">${conflictsHtml(st.ledger, cfg, st.meta.lastTurnIdx, filterQuery, statusMode)}${payoffsHtml(st.ledger, cfg, st.meta.lastTurnIdx, filterQuery, statusMode)}</div>${maintenanceAndMarksHtml(scopeId, st)}</div>`;
+
+        return {
+          headerBadges,
+          headerActions,
+          settingsFooterHtml: settingsFooterHtmlOf(scopeId, st, cfg),
+          tabs: [
+            { id: 'roadmap', label: '🗺️ 자율 연재 · 로드맵', html: roadmapTabHtml },
+            { id: 'direction', label: '🎬 작가 · 감독 지시', html: directionTabHtml },
+            { id: 'ledger', label: `⚔️ 갈등 · 떡밥 원장${ledgerBadgeTotal ? ` (${ledgerBadgeTotal})` : ''}`, html: ledgerTabHtml }
+          ]
+        };
       },
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await resolveAppScope(ctx);
@@ -6281,15 +7442,77 @@ details.sa-more[open] summary::before{content:"▾ "}
           case 'sa-confirm': ui.confirm = String(payload.target || ''); return { ok: true };
           case 'sa-cancel': ui.confirm = ''; return { ok: true };
           case 'sa-toggle-steering': ui.editSteering = !ui.editSteering; return { ok: true };
+          case 'sa-ledger-filter-mode': {
+            const nextMode = String(payload.mode || 'open');
+            ui.ledgerStatusFilter = ['open', 'due', 'all'].includes(nextMode) ? nextMode : 'open';
+            return { ok: true };
+          }
+          case 'sa-quick-pacing': {
+            const nextPacing = ['slow', 'balanced', 'brisk'].includes(String(payload.pacing)) ? String(payload.pacing) : 'balanced';
+            await setSteering(scopeId, { pacing: nextPacing, replan: false });
+            clearDraft('f_pacing');
+            await refreshDockStatus(scopeId);
+            return { ok: true, toast: `🧭 전개 호흡을 '${SA_ROADMAP_PACING_FULL_KO[nextPacing]}'(으)로 변경했습니다.` };
+          }
+          case 'sa-quick-flow': {
+            const axis = String(payload.axis || 'time');
+            const val = FLOW_INTENSITY_OPTIONS.includes(String(payload.val)) ? String(payload.val) : 'balanced';
+            if (axis === 'cast') {
+              await sdk.settings.set('castInteractionIntensity', val);
+              const curSt = await load(scopeId);
+              if (curSt.steering?.castInteraction) await setSteering(scopeId, { castInteraction: '' });
+              clearDraft('f_castInteraction');
+              await refreshDockStatus(scopeId);
+              return { ok: true, toast: `👥 인물 등장·상호작용 강도: ${SA_CAST_FLOW_FULL_KO[val]}` };
+            }
+            await sdk.settings.set('timeFlowIntensity', val);
+            const curSt = await load(scopeId);
+            if (curSt.steering?.timeFlow) await setSteering(scopeId, { timeFlow: '' });
+            clearDraft('f_timeFlow');
+            await refreshDockStatus(scopeId);
+            return { ok: true, toast: `⏳ 시간 흐름 강도: ${SA_TIME_FLOW_FULL_KO[val]}` };
+          }
+          case 'sa-quick-setting': {
+            const res = settingFromPayload({ key: payload.key, value: payload.val ?? payload.value });
+            if (!res.ok) return { ok: false, refresh: false, toast: '설정 값을 확인하세요.' };
+            await sdk.settings.set(res.field.key, res.value);
+            await refreshDockStatus(scopeId);
+            return { ok: true, toast: `⚙ ${res.field.label}: 변경되었습니다.` };
+          }
+          case 'sa-toggle-empty-advance': {
+            const next = !(settings().autoAdvanceOnEmptyInput !== false);
+            await sdk.settings.set('autoAdvanceOnEmptyInput', next);
+            await refreshDockStatus(scopeId);
+            return {
+              ok: true,
+              toast: next
+                ? '⏎ 빈 입력 자율 연재 ON: 빈 입력 시 준비된 단·중·장기 로드맵에 따라 진행합니다.'
+                : '⏸ 빈 입력 자율 연재 OFF'
+            };
+          }
+          case 'sa-clear-obsolete': {
+            await api.clearObsoleteDemands(scopeId);
+            return { ok: true, toast: '↺ 소멸 요구 재등장 차단 목록을 비웠습니다.' };
+          }
           case 'sa-save-steering': {
             const wantReplan = String(payload.replan || '') === '1' || payload.replan === true;
-            const res = await setSteering(scopeId, {
-              direction: payload.f_direction ?? payload.direction ?? '',
-              guardrails: payload.f_guardrails ?? payload.guardrails ?? '',
-              pacing: payload.f_pacing ?? payload.pacing ?? 'balanced',
+            const dirVal = payload.f_direction ?? payload.direction ?? draftOf('f_direction', '');
+            const guardVal = payload.f_guardrails ?? payload.guardrails ?? draftOf('f_guardrails', '');
+            const pacingVal = payload.f_pacing ?? payload.pacing ?? draftOf('f_pacing', 'balanced');
+            const tfVal = payload.f_timeFlow ?? payload.timeFlow ?? (uiDrafts.has('f_timeFlow') ? draftOf('f_timeFlow', '') : undefined);
+            const ciVal = payload.f_castInteraction ?? payload.castInteraction ?? (uiDrafts.has('f_castInteraction') ? draftOf('f_castInteraction', '') : undefined);
+            const steerPatch = {
+              direction: dirVal,
+              guardrails: guardVal,
+              pacing: pacingVal || 'balanced',
               replan: wantReplan
-            });
+            };
+            if (tfVal !== undefined) steerPatch.timeFlow = tfVal;
+            if (ciVal !== undefined) steerPatch.castInteraction = ciVal;
+            const res = await setSteering(scopeId, steerPatch);
+            clearDraft('f_direction', 'f_guardrails', 'f_pacing', 'f_timeFlow', 'f_castInteraction');
             ui.editSteering = false;
+            await refreshDockStatus(scopeId);
             return {
               ok: true,
               toast: wantReplan
@@ -6299,7 +7522,9 @@ details.sa-more[open] summary::before{content:"▾ "}
           }
           case 'sa-clear-steering': {
             await clearSteering(scopeId, { replan: false });
+            clearDraft('f_direction', 'f_guardrails', 'f_pacing', 'f_timeFlow', 'f_castInteraction');
             ui.editSteering = false;
+            await refreshDockStatus(scopeId);
             return { ok: true, toast: '🤖 유저 방향성·가드레일을 비웠습니다. 이제 AI가 완전 자율로 설계합니다.' };
           }
           case 'sa-mark': case 'sa-unmark': {
@@ -6310,8 +7535,8 @@ details.sa-more[open] summary::before{content:"▾ "}
             await mutate(scopeId, (st) => {
               applyManualMarkToState(st, key, status, payload.label || '');
             });
-            // Clearing a mark only restores what the next rebuild derives; rebuild so it shows now.
             if (!status) await rebuild(scopeId);
+            await refreshDockStatus(scopeId);
             const ko = { resolved: '✓ 해결로 표시', paid: '✓ 회수됨으로 표시', hidden: '✕ 원장에서 뺐습니다', open: '↺ 다시 열었습니다' };
             return { ok: true, toast: status ? ko[status] : '↺ 표시를 지웠습니다' };
           }
@@ -6319,23 +7544,30 @@ details.sa-more[open] summary::before{content:"▾ "}
             const res = settingFromPayload(payload);
             if (!res.ok) return { ok: false, toast: `⚠️ ${res.field?.label || '설정'} 값을 확인하세요.` };
             await sdk.settings.set(res.field.key, res.value);
+            if (res.field.key === 'floatingDockMode') registerDockSurface();
+            await refreshDockStatus(scopeId);
             return { ok: true, toast: `⚙ ${res.field.label}: 저장됨` };
           }
           case 'replan': {
             const res = await runPlanner(scopeId, { force: true });
+            await refreshDockStatus(scopeId);
             return { ok: res?.ok !== false, toast: res?.ok === false ? `계획 건너뜀: ${res?.reason || ''}` : `✍️ 계획 갱신 (${res?.planSource === 'ai' ? 'AI' : (res?.planSource || '-')})${res?.errors?.length ? ' · 일부 실패' : ''}` };
           }
           case 'audit-ledger': {
             const res = await auditLedger(scopeId);
+            await refreshDockStatus(scopeId);
             return { ok: res?.ok !== false, toast: res?.summary || `🔍 미결·회수 감사 완료 (${Number(res?.totalClosed || 0)}건 정리)` };
           }
           case 'rebuild': {
             const res = await rebuild(scopeId);
+            await refreshDockStatus(scopeId);
             return { ok: true, toast: `🔄 원장 재구축 완료 (${Number(res?.turns || 0)}턴)` };
           }
           case 'clear-scope': {
             await clearScope(scopeId);
             ui.confirm = '';
+            clearDraft('f_direction', 'f_guardrails', 'f_pacing', 'ledger_query');
+            await refreshDockStatus(scopeId);
             return { ok: true, toast: '🗑 이 채팅의 Story Author 상태를 지웠습니다.' };
           }
           case 'self-check': {
@@ -6351,6 +7583,14 @@ details.sa-more[open] summary::before{content:"▾ "}
     const cleanup = () => {
       stopped = true;
       planQueue.cancel();
+      try { unsubStatus?.(); } catch (_) {}
+      try { disposeDockBtn?.(); } catch (_) {}
+      try { disposeDockWidget?.(); } catch (_) {}
+      disposeDockBtn = null;
+      disposeDockWidget = null;
+      try { detachDomEnhancer?.(); } catch (_) {}
+      detachDomEnhancer = null;
+      uiDrafts.clear();
       cache.clear();
       if (typeof globalThis !== 'undefined' && globalThis.LIBRA_StoryAuthorAPI === api) {
         try { delete globalThis.LIBRA_StoryAuthorAPI; } catch (_) {}
@@ -6651,26 +7891,73 @@ details.sa-more[open] summary::before{content:"▾ "}
             });
           }
 
-          // 2) Single high-signal 3-Horizon Roadmap + Direction fact (takes at most 1 fact slot).
+          // 2) Temporal Anti-Stagnation & Ensemble Interaction Directives + Multi-Scale Schedule Fact
+          const curDwellTurns = (curLoc && isSameSceneLocation(curLoc, st.meta?.lastSceneLoc))
+            ? Math.max(1, Number(st.meta?.sceneDwellTurns || 1))
+            : Number(st.meta?.sceneDwellTurns || 0);
+          const dwellLimit = Number(effSteering.dwellThreshold || 5);
+          const timeStagnantNow = effSteering.timeFlow !== 'off' && !userWantsExit && curDwellTurns >= dwellLimit;
+          if (timeStagnantNow && hasRoadmap) {
+            const bridgeTxt = compactText(safeRoadmap.timePlan?.nextTransition || safeRoadmap.shortTerm?.transitionBridge || heuristicTextOf(storyLang).shortBridge, 180);
+            const tfDirective = storyLang === 'ja'
+              ? `[時間経過・場面停滞防止] 同じ場面で${curDwellTurns}ターン経過。直前のやり取りに自然な区切りをつけ、時間帯や場面を前へ進めること: ${bridgeTxt}`
+              : (storyLang === 'en'
+                ? `[Temporal Flow & Anti-Stagnation] Scene has lingered ${curDwellTurns} turns: conclude the immediate exchange naturally and advance time/setting: ${bridgeTxt}`
+                : `[시간 흐름 · 장면 고착 방지] 같은 장면에 ${curDwellTurns}턴째 머물렀으므로 현재 대화·행동의 핵심만 자연스럽게 매듭짓고 시간·장면을 전환할 것: ${bridgeTxt}`);
+            directives.push(makeDirective({
+              kind: 'gravity',
+              priority: effSteering.timeFlow === 'active' ? 77 : 73,
+              code: 'story.beat',
+              directiveKey: `sa:time-flow:${curTurn}`,
+              params: { beat: tfDirective },
+              text: tfDirective,
+              source: PLUGIN_ID,
+            }));
+          }
+
+          const activeCastList = filterNpcFocusChars(
+            ensureArray(safeDirector.focusCharacters).length ? safeDirector.focusCharacters : safeAuthor.focusCharacters,
+            personaName
+          );
+          if (effSteering.castInteraction !== 'off' && hasRoadmap && !isPlanSeverelyLagged) {
+            const ensembleNote = compactText(safeRoadmap.castPlan?.activeEnsemble || '', 180);
+            if (ensembleNote && (activeCastList.length >= 2 || effSteering.castInteraction === 'active')) {
+              const ensText = storyLang === 'ja'
+                ? `[人物間相互作用] ${ensembleNote}`
+                : (storyLang === 'en' ? `[Character Interaction] ${ensembleNote}` : `[인물 간 상호작용] ${ensembleNote}`);
+              directives.push(makeDirective({
+                kind: 'gravity',
+                priority: effSteering.castInteraction === 'active' ? 73 : 68,
+                code: 'story.beat',
+                directiveKey: `sa:cast-ensemble:${planTurn}:${curTurn}`,
+                params: { beat: ensText },
+                text: ensText,
+                source: PLUGIN_ID,
+              }));
+            }
+          }
+
           if (hasRoadmap || effSteering.hasUserDirection) {
             const parts = [];
             if (effSteering.effectiveDirection) {
               const dTag = effSteering.hasUserDirection
                 ? (storyLang === 'ja' ? '指定方向' : (storyLang === 'en' ? 'User direction' : '방향'))
                 : (storyLang === 'ja' ? '自律方向' : (storyLang === 'en' ? 'Auto direction' : '자율 방향'));
-              parts.push(`${dTag}: ${compactText(effSteering.effectiveDirection, 75)}`);
+              parts.push(`${dTag}: ${compactText(effSteering.effectiveDirection, 80)}`);
             }
             if (hasRoadmap) {
               const lt = safeRoadmap.longTerm || {};
               const mt = safeRoadmap.midTerm || {};
-              const ltBody = compactText(lt.title || lt.arc || '', 65);
+              const ltBody = compactText(lt.title || lt.arc || '', 70);
               if (ltBody) {
-                parts.push(storyLang === 'ja' ? `[長期] ${ltBody}` : (storyLang === 'en' ? `[Long] ${ltBody}` : `[장기] ${ltBody}`));
+                const ltHz = lt.timeHorizon ? `(${compactText(lt.timeHorizon, 26)}) ` : '';
+                parts.push(storyLang === 'ja' ? `[長期] ${ltHz}${ltBody}` : (storyLang === 'en' ? `[Long] ${ltHz}${ltBody}` : `[장기] ${ltHz}${ltBody}`));
               }
               const stepTxt = mt.steps?.[mt.currentStepIdx || 0] || '';
-              const mtBody = compactText(stepTxt ? `${mt.title || mt.objective} (${stepTxt})` : (mt.objective || mt.title || ''), 85);
+              const mtBody = compactText(stepTxt ? `${mt.title || mt.objective} (${stepTxt})` : (mt.objective || mt.title || ''), 90);
               if (mtBody) {
-                parts.push(storyLang === 'ja' ? `[中期] ${mtBody}` : (storyLang === 'en' ? `[Mid] ${mtBody}` : `[중기] ${mtBody}`));
+                const mtHz = mt.timeHorizon ? `(${compactText(mt.timeHorizon, 24)}) ` : '';
+                parts.push(storyLang === 'ja' ? `[中期] ${mtHz}${mtBody}` : (storyLang === 'en' ? `[Mid] ${mtHz}${mtBody}` : `[중기] ${mtHz}${mtBody}`));
               }
             }
             if (parts.length) {
@@ -6681,6 +7968,34 @@ details.sa-more[open] summary::before{content:"▾ "}
                 priority: 66,
                 text: `${prefix} — ${parts.join(' · ')}`,
               }));
+            }
+            if (hasRoadmap) {
+              const schedParts = [];
+              if (effSteering.timeFlow !== 'off' && ensureArray(safeRoadmap.timePlan?.upcomingSchedule).length) {
+                const rawSched = ensureArray(safeRoadmap.timePlan?.upcomingSchedule);
+                const pickedSched = rawSched.length <= 3
+                  ? rawSched
+                  : [rawSched[0], rawSched[Math.floor(rawSched.length / 2)], rawSched[rawSched.length - 1]];
+                const schedStr = pickedSched
+                  .map(s => `[${compactText(s.horizon, 20)}] ${compactText(s.event, 60)}`)
+                  .join(' / ');
+                if (schedStr) schedParts.push(storyLang === 'ja' ? `今後の予定: ${schedStr}` : (storyLang === 'en' ? `Upcoming: ${schedStr}` : `향후 예정: ${schedStr}`));
+              }
+              if (effSteering.castInteraction !== 'off' && ensureArray(safeRoadmap.castPlan?.plannedAppearances).length) {
+                const castStr = safeRoadmap.castPlan.plannedAppearances
+                  .slice(0, 2)
+                  .map(a => `${a.character}${a.timing ? `(${compactText(a.timing, 26)})` : ''}`)
+                  .join(', ');
+                if (castStr) schedParts.push(storyLang === 'ja' ? `合流予定(自然な契機のみ): ${castStr}` : (storyLang === 'en' ? `Planned entrances (earned only): ${castStr}` : `등장 예정(개연성 충족 시): ${castStr}`));
+              }
+              if (schedParts.length) {
+                facts.push(makeFact({
+                  key: 'story:schedule_cast',
+                  category: 'story',
+                  priority: 63,
+                  text: schedParts.join(' · '),
+                }));
+              }
             }
           } else if (effSteering.hasUserDirection && !planActive) {
             const dir = compactText(effSteering.userDirection, 140);
@@ -6814,13 +8129,17 @@ details.sa-more[open] summary::before{content:"▾ "}
           || (isEmptyInput && cfg.autoAdvanceOnEmptyInput !== false)
         );
         if (wantPlanBlock) {
+          const stdDwellTurns = (curLoc && isSameSceneLocation(curLoc, st.meta?.lastSceneLoc))
+            ? Math.max(1, Number(st.meta?.sceneDwellTurns || 1))
+            : Number(st.meta?.sceneDwellTurns || 0);
+          const stdShouldAdvance = effSteering.timeFlow !== 'off' && !userWantsExit && stdDwellTurns >= Number(effSteering.dwellThreshold || 5);
           const planRes = formatPlanForPromptInfo(
             safeAuthor,
             cfg,
             turnContext?.userText,
             planBudget,
             { planTurn, curTurn, planLoc: safeAuthor.planLoc || '', curLoc, curTime },
-            { effSteering, roadmap: safeRoadmap, isEmptyInput, storyLang, characterName }
+            { effSteering, roadmap: safeRoadmap, isEmptyInput, storyLang, characterName, sceneDwellTurns: stdDwellTurns, shouldAdvanceSceneNow: stdShouldAdvance }
           );
           if (planRes.text) {
             out.push({ id: `${PLUGIN_ID}:plan`, tier: 'live', label: 'storyAuthorPlan', priority: 'required', relevance: 0.84, weightBoost: 0.06, clipped: Boolean(planRes.clipped), text: planRes.text });
@@ -6910,8 +8229,9 @@ details.sa-more[open] summary::before{content:"▾ "}
       },
       onReanalyze: (payload = {}) => rebuild(scopeOf(payload)),
       onTurnReverted: (payload = {}) => rebuild(scopeOf(payload), { isRevert: true }),
-      onChatBranched: ({ scopeId } = {}) => { if (scopeId) cache.delete(String(scopeId)); },
-      onChatCopied: ({ scopeId } = {}) => { if (scopeId) cache.delete(String(scopeId)); },
+      onChatBranched: ({ scopeId } = {}) => { if (scopeId) cache.delete(String(scopeId)); void refreshDockStatus(); },
+      onChatCopied: ({ scopeId } = {}) => { if (scopeId) cache.delete(String(scopeId)); void refreshDockStatus(); },
+      onSettingsChanged: () => { registerDockSurface(); void refreshDockStatus(); },
       selfCheck,
       cleanup
     };

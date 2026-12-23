@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-18",
+  "updatedAt": "2026-12-23",
   "core": {
     "pluginName": "libra_world_manager",
     "name": "LIBRA World Manager",
-    "version": "4.11.1",
+    "version": "4.11.2",
     "path": "LIBRA_World_Manager.js"
   },
   "extensions": [
@@ -12,7 +12,7 @@
       "id": "libra.entity.core",
       "pluginName": "libra_entity_core",
       "name": "Entity Core",
-      "version": "2.13.1",
+      "version": "2.18.1",
       "path": "extensions/libra_entity_core.js",
       "icon": "👥",
       "category": "world",
@@ -27,7 +27,7 @@
       "id": "libra.story.author",
       "pluginName": "libra_story_author_core",
       "name": "Story Author",
-      "version": "2.7.0",
+      "version": "3.0.1",
       "path": "extensions/libra_story_author_core.js",
       "icon": "✍️",
       "category": "narrative",
@@ -35,14 +35,14 @@
       "tier": "core",
       "recommended": true,
       "requiresCore": "4.0.0",
-      "description": "서사 원장·스토리 작가·감독 계층. 턴 패킷으로 갈등·인과·떡밥을 기록하고 AI 연결로 다음 비트와 연출을 계획합니다.",
-      "capabilities": ["memory:read", "prompt:archive", "prompt:live", "llm:aux", "storage:scoped", "ui:slot"]
+      "description": "서사 원장·스토리 작가·감독·자율 연재 계층. 방향성·가드레일(미지정 시 AI 자율 설계)과 단기·중기·장기 서사 로드맵으로 빈 입력만 반복해도 이야기를 스스로 이끌어 갑니다.",
+      "capabilities": ["memory:read", "prompt:archive", "prompt:live", "llm:aux", "storage:scoped", "ipc:send", "ipc:receive", "ui:slot"]
     },
     {
       "id": "libra.world.core",
       "pluginName": "libra_world_core",
       "name": "World Core",
-      "version": "2.7.1",
+      "version": "2.8.0",
       "path": "extensions/libra_world_core.js",
       "icon": "🌍",
       "category": "world",
@@ -51,35 +51,35 @@
       "recommended": true,
       "requiresCore": "4.0.0",
       "description": "세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.",
-      "capabilities": ["memory:read", "prompt:archive", "prompt:live", "llm:aux", "storage:scoped", "ui:slot"]
+      "capabilities": ["memory:read", "prompt:archive", "prompt:live", "llm:aux", "embedding", "storage:scoped", "ipc:receive", "ui:slot"]
     },
     {
       "id": "libra.theme.studio",
       "pluginName": "libra_theme_studio",
       "name": "Theme Studio",
-      "version": "1.3.2",
+      "version": "1.4.0",
       "path": "extensions/libra_theme_studio.js",
       "icon": "🎨",
       "category": "ui",
       "status": "stable",
       "recommended": false,
       "requiresCore": "4.0.0",
-      "description": "RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 3단계 스텔스(흐림/감춤+<style> 감시), 두 쪽 보기 뷰어, LIBRA 대시보드 위젯을 제공합니다.",
+      "description": "RisuStand 기반 테마·가독성·스텔스·스크롤 보호 스튜디오. 10종 프리셋, 한국어 가독성 조판·대사 튜닝, 새로고침 스크롤 튐 방지/하단 자동 추적, 3단계 스텔스, 두 쪽 보기 뷰어, 빠른 이동 버튼을 제공합니다.",
       "capabilities": ["ui:slot"]
     },
     {
       "id": "libra.ooc.assistant",
       "pluginName": "libra_ooc_assistant",
-      "name": "OOC & @기억 도우미",
-      "version": "1.4.0",
+      "name": "Overseer (오버시어)",
+      "version": "2.2.2",
       "path": "extensions/libra_ooc_assistant.js",
-      "icon": "💬",
+      "icon": "👁️",
       "category": "utility",
       "status": "stable",
       "recommended": false,
       "requiresCore": "4.0.0",
-      "description": "본 채팅에 남기지 않고 OOC로 묻고 답합니다. @기억으로 장기기억을 찾아보고, 체크한 OOC 대화와 OOC 고정 지침을 다음 응답부터 AI에게 함께 보냅니다.",
-      "capabilities": ["memory:read", "memory:query", "prompt:live", "llm:aux", "storage:scoped", "ui:slot"]
+      "description": "오토 오버시어로 LLM 호출 없이 봇 설정·실제 대화·LIBRA 4대 기록(기억·엔티티·세계·작가)의 일관성을 실시간 교차 감사·유지하고 대시보드에서 감사 리포트를 내보내며, 필요할 때 OOC 대화형 에이전트와 가상 워크스페이스·되돌리기(Undo)로 RisuAI 컴퓨팅과 세션 전반을 보조합니다.",
+      "capabilities": ["memory:read", "memory:query", "memory:annotate", "memory:write", "prompt:live", "llm:aux", "storage:scoped", "ipc:send", "ipc:receive", "ui:slot"]
     },
     {
       "id": "libra.output.guard",
@@ -178,6 +178,20 @@
       "requiresCore": "4.0.0",
       "description": "고른 턴 구간을 내 프롬프트대로 AI가 평서문 기억으로 쓰게 하고, 결과를 확인·수정한 뒤 채팅 로어북에 항상 활성으로 넣습니다. 턴 범위를 바꿔 기억을 다시 쓸 수도 있습니다.",
       "capabilities": ["memory:read", "llm:aux", "storage:scoped", "ui:slot"]
+    },
+    {
+      "id": "libra.translation.bridge",
+      "pluginName": "libra_translation_bridge",
+      "name": "Translation Bridge",
+      "version": "1.2.2",
+      "path": "extensions/libra_translation_bridge.js",
+      "icon": "🌐",
+      "category": "utility",
+      "status": "stable",
+      "recommended": false,
+      "requiresCore": "4.0.0",
+      "description": "주석 마커 오염과 scriptstate 비대화 없는 차세대 양방향 번역 브리지. LIBRA 본체 원문 직결·기억/Entity/World 용어집 및 인물 말투 잠금·원문/번역/병기 전환·선택 재번역·기존 유미 원문 인계를 제공합니다.",
+      "capabilities": ["memory:read", "llm:aux", "storage:scoped", "ipc:send", "ipc:receive", "ui:slot"]
     }
   ]
 }

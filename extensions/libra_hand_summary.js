@@ -49,7 +49,9 @@
           LLM_TIMEOUT_MIN_MS: 30000,
           LLM_TIMEOUT_MAX_MS: 180000,
           MEMORY_READ_TIMEOUT_MS: 15000,
+          MEMORY_WRITE_TIMEOUT_MS: 60000,
           MEMORY_SEARCH_TIMEOUT_MS: 20000,
+          IPC_POST_TIMEOUT_MS: 35000,
           EMBED_TIMEOUT_MS: 60000,
           EMBED_MANY_TIMEOUT_MS: 120000,
           DOCK_REQUEST_TIMEOUT_MS: 4000,
@@ -1538,7 +1540,17 @@
                   getEpisodes: (o = {}) => request('memory.getEpisodes', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
                   search: (o = {}) => request('memory.search', [o], SDK_CONFIG.MEMORY_SEARCH_TIMEOUT_MS),
                   setTurnTag: (turnId, data, o = {}) => request('memory.setTurnTag', [turnId, data, o]),
-                  getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o])
+                  getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o]),
+                  getCorrections: (o = {}) => request('memory.getCorrections', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
+                  addCorrection: (correction, o = {}) => request('memory.addCorrection', [correction, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  revokeCorrection: (correctionId, o = {}) => request('memory.revokeCorrection', [correctionId, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  patchPacket: (targetId, patchOrText, o = {}) => request('memory.patchPacket', [targetId, patchOrText, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  setRecordFlag: (targetId, flag, value, o = {}) => request('memory.setRecordFlag', [targetId, flag, value, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  deleteRecord: (targetId, o = {}) => request('memory.deleteRecord', [targetId, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  reanalyzeTurn: (targetId, o = {}) => request('memory.reanalyzeTurn', [targetId, o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS),
+                  resummarizeEpisode: (episodeId, o = {}) => request('memory.resummarizeEpisode', [episodeId, o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS),
+                  lockContinuityField: (name, field, on = true, o = {}) => request('memory.lockContinuityField', [name, field, on, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  syncNow: (o = {}) => request('memory.syncNow', [o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS)
               }),
               llm: Object.freeze({
                   call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(SDK_CONFIG.LLM_TIMEOUT_MIN_MS, Number(o?.timeoutMs || 0) + 5000, SDK_CONFIG.LLM_TIMEOUT_MAX_MS))),
@@ -1554,7 +1566,7 @@
               }),
               storage: storageApi,
               ipc: Object.freeze({
-                  post: (targetId, channel, payload) => request('ipc.post', [targetId, channel, toTransferable(payload)]),
+                  post: (targetId, channel, payload, o = {}) => request('ipc.post', [targetId, channel, toTransferable(payload), toTransferable(o)], Math.max(SDK_CONFIG.IPC_POST_TIMEOUT_MS, Math.min(130000, (Number(o?.timeoutMs) || 0) + 5000))),
                   on: (channel, handler) => {
                       if (typeof handler !== 'function') return () => {};
                       const ch = String(channel || '');

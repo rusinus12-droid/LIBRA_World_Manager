@@ -20430,14 +20430,14 @@ ${SDK_SOURCE}
             const usr = (body?.messages || []).filter(m => m?.role !== 'system').map(m => String(m?.content || '')).join('\n');
             if (sys.includes('[LIBRA_TR_BRIDGE_INTERNAL]')) {
                 seenTrUserPrompts.push(usr);
-                if (usr.includes('[Player Turn to Translate (KO -> EN)]')) {
+                if (usr.includes('<player_turn from="Korean" to="English">')) {
                     trInputCalls += 1;
                     if (usr.includes('푸른 등불')) {
                         return 'Holding a blue lantern high, I inspect the gap in the clocktower gate.';
                     }
                     return 'Holding the candle high, I peer through the clocktower gate.';
                 }
-                if (usr.includes('[Source Text to Translate (EN -> KO)]')) {
+                if (usr.includes('<source_text from="English" to="Korean">')) {
                     trOutputCalls += 1;
                     if (usr.includes('존댓말로 바꿔')) {
                         return '에리스가 Clocktower Square에서 열쇠를 들어 보이며 "자정 전까지 문을 열어야 해요"라고 말했습니다. ⟦LBT0⟧';
@@ -20514,7 +20514,7 @@ ${SDK_SOURCE}
         assert.strictEqual(userHist1.content, 'Holding the candle high, I peer through the clocktower gate.', 'Turn 1 user history restored to pure English');
         assert.ok(charHist1.content.includes('Eris raised the key at Clocktower Square before Jihoon.') && charHist1.content.includes('<statusdata>HP: 95 | SAN: 88</statusdata>'), 'Turn 1 assistant history restored to full English original + statusdata');
         assert.strictEqual(L._internal.MemoryState.lastInjection?.storyLang, 'en', 'TurnDirectiveCompiler detects English storyLang from resolved originals');
-        assert.ok(seenTrUserPrompts[seenTrUserPrompts.length - 1].includes('[Recent Bilingual Continuity (Reference Only)]'), 'Turn 2 translation prompt includes Turn 1 bilingual pair for continuity');
+        assert.ok(seenTrUserPrompts[seenTrUserPrompts.length - 1].includes('<recent_continuity>'), 'Turn 2 translation prompt includes Turn 1 bilingual pair for continuity');
         liveChat().message.pop(); // remove uncommitted tb-u2 for display mode tests
 
         // 4) Zero-LLM Display Mode Switching (ko -> dual -> en -> ko) & Selective Retranslation
@@ -20637,11 +20637,11 @@ ${SDK_SOURCE}
         host.llmReply = (sys, body) => {
             const usr = (body?.messages || []).filter(m => m?.role !== 'system').map(m => String(m?.content || '')).join('\n');
             if (sys.includes('[LIBRA_TR_BRIDGE_INTERNAL]')) {
-                if (usr.includes('[Player Turn to Translate (KO -> EN)]')) {
+                if (usr.includes('<player_turn from="Korean" to="English">')) {
                     koToEnCalls += 1;
                     return 'I step quietly onto the spiral staircase.';
                 }
-                if (usr.includes('[Source Text to Translate (EN -> KO)]')) {
+                if (usr.includes('<source_text from="English" to="Korean">')) {
                     enToKoCalls += 1;
                     return '어둠 속에서 오래된 태엽 소리가 울려 퍼졌다.';
                 }
@@ -21019,7 +21019,7 @@ ${SDK_SOURCE}
             { role: 'char', name: '에리스', chatId: 'msg-c3', data: '가장 최근의 네 번째 메시지입니다.' }
         ];
 
-        await bootCore(host);
+        const L = await bootCore(host);
         host.install(THEME);
         await waitFor(() => linkedIds(host).includes('libra.theme.studio'), 6000, 'theme studio linked');
 
@@ -21150,8 +21150,18 @@ ${SDK_SOURCE}
         assert.strictEqual(snap.turnKey, 'id:msg-c1', 'anchors onto turn spanning reading line');
         assert.strictEqual(snap.offsetTop, -320, 'records exact sub-turn pixel offset (-320px)');
 
+        // 'latest-turn' quick action is always registered on the LIBRA floating bar while Theme Studio is loaded
+        const latestTurnBarBtn = () => L.BookDock.listButtons().find(b => b.extId === 'libra.theme.studio' && b.id === 'latest-turn');
+        await waitFor(() => Boolean(latestTurnBarBtn()), 2000, 'latest-turn dock button registered on floating bar');
+        assert.strictEqual(latestTurnBarBtn().placement, 'bar', 'latest-turn is an always-visible floating bar quick action');
+        assert.strictEqual(latestTurnBarBtn().label, '최신 턴');
+        assert.strictEqual(themeDoc.querySelector('[x-libra-quick-nav="root"]'), null, 'standalone quick scroll pill stays off by default');
+
+        // Optional standalone Quick Scroll Pill still works when explicitly enabled
+        await api.updateConfig({ layout: { showQuickScrollPill: true } });
+        await api.captureScrollAnchor();
         const quickPill = themeDoc.querySelector('[x-libra-quick-nav="root"]');
-        assert.ok(quickPill && quickPill.style.display === 'inline-flex' && api.getScrollState().quickPillVisible === true, 'Quick Scroll Pill becomes visible when scrolled up');
+        assert.ok(quickPill && quickPill.style.display === 'inline-flex' && api.getScrollState().quickPillVisible === true, 'Optional Quick Scroll Pill becomes visible when explicitly enabled and scrolled up');
 
         // Simulate RisuAI DOM re-render: msg-c1 container is recreated at height 0 and drifted to top = +240px
         const recreatedC1 = makeChatContainer({ hash: 'h1-recreated', top: 240, height: 0 });
@@ -21234,7 +21244,7 @@ ${SDK_SOURCE}
         assert.ok(tsOverlay.innerHTML.includes('data-ext-action="ts-scroll-mode" data-mode="latest-start"') && !tsOverlay.innerHTML.includes('data-mode="always-bottom"') && !tsOverlay.innerHTML.includes('ts-jump-bottom') && tsOverlay.innerHTML.includes('ts-jump-turn-start') && tsOverlay.innerHTML.includes('ts-export-cfg'), 'ux tab renders latest-start mode, only latest-turn jump button, and JSON backup actions');
 
         host.unload('libra_theme_studio');
-        await waitFor(() => !themeDoc.querySelector('[x-libra-quick-nav="root"]') && !styleTag('theme-layout-stealth') && !styleTag('anti-flicker'), 2000, 'Quick Scroll Pill and styles removed on unload');
+        await waitFor(() => !L.BookDock.listButtons().some(b => b.extId === 'libra.theme.studio' && b.id === 'latest-turn') && !themeDoc.querySelector('[x-libra-quick-nav="root"]') && !styleTag('theme-layout-stealth') && !styleTag('anti-flicker'), 2000, 'latest-turn floating bar button, Quick Scroll Pill and styles removed on unload');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 

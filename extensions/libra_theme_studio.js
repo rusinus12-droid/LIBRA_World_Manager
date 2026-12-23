@@ -2,7 +2,7 @@
 //@display-name LIBRA Theme Studio
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.3.2
+//@version 1.4.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_theme_studio.js
 //@allowed-ipc libra_world_manager
 
@@ -49,7 +49,9 @@
           LLM_TIMEOUT_MIN_MS: 30000,
           LLM_TIMEOUT_MAX_MS: 180000,
           MEMORY_READ_TIMEOUT_MS: 15000,
+          MEMORY_WRITE_TIMEOUT_MS: 60000,
           MEMORY_SEARCH_TIMEOUT_MS: 20000,
+          IPC_POST_TIMEOUT_MS: 35000,
           EMBED_TIMEOUT_MS: 60000,
           EMBED_MANY_TIMEOUT_MS: 120000,
           DOCK_REQUEST_TIMEOUT_MS: 4000,
@@ -1538,7 +1540,17 @@
                   getEpisodes: (o = {}) => request('memory.getEpisodes', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
                   search: (o = {}) => request('memory.search', [o], SDK_CONFIG.MEMORY_SEARCH_TIMEOUT_MS),
                   setTurnTag: (turnId, data, o = {}) => request('memory.setTurnTag', [turnId, data, o]),
-                  getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o])
+                  getTurnTags: (turnId, o = {}) => request('memory.getTurnTags', [turnId, o]),
+                  getCorrections: (o = {}) => request('memory.getCorrections', [o], SDK_CONFIG.MEMORY_READ_TIMEOUT_MS),
+                  addCorrection: (correction, o = {}) => request('memory.addCorrection', [correction, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  revokeCorrection: (correctionId, o = {}) => request('memory.revokeCorrection', [correctionId, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  patchPacket: (targetId, patchOrText, o = {}) => request('memory.patchPacket', [targetId, patchOrText, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  setRecordFlag: (targetId, flag, value, o = {}) => request('memory.setRecordFlag', [targetId, flag, value, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  deleteRecord: (targetId, o = {}) => request('memory.deleteRecord', [targetId, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  reanalyzeTurn: (targetId, o = {}) => request('memory.reanalyzeTurn', [targetId, o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS),
+                  resummarizeEpisode: (episodeId, o = {}) => request('memory.resummarizeEpisode', [episodeId, o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS),
+                  lockContinuityField: (name, field, on = true, o = {}) => request('memory.lockContinuityField', [name, field, on, o], SDK_CONFIG.MEMORY_WRITE_TIMEOUT_MS),
+                  syncNow: (o = {}) => request('memory.syncNow', [o], SDK_CONFIG.LLM_TIMEOUT_MAX_MS)
               }),
               llm: Object.freeze({
                   call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(SDK_CONFIG.LLM_TIMEOUT_MIN_MS, Number(o?.timeoutMs || 0) + 5000, SDK_CONFIG.LLM_TIMEOUT_MAX_MS))),
@@ -1554,7 +1566,7 @@
               }),
               storage: storageApi,
               ipc: Object.freeze({
-                  post: (targetId, channel, payload) => request('ipc.post', [targetId, channel, toTransferable(payload)]),
+                  post: (targetId, channel, payload, o = {}) => request('ipc.post', [targetId, channel, toTransferable(payload), toTransferable(o)], Math.max(SDK_CONFIG.IPC_POST_TIMEOUT_MS, Math.min(130000, (Number(o?.timeoutMs) || 0) + 5000))),
                   on: (channel, handler) => {
                       if (typeof handler !== 'function') return () => {};
                       const ch = String(channel || '');
@@ -1888,12 +1900,13 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.theme.studio';
-  const PLUGIN_VERSION = '1.3.2';
+  const PLUGIN_VERSION = '1.4.0';
   const STORAGE_KEY = 'libra_theme_studio_v1';
   const LEGACY_STORAGE_KEYS = Object.freeze(['risustand_v1', 'risu_ultra_custom_shell_v2']);
   const STYLE_ATTR = 'x-libra-theme-style';
   const STYLE_ID_PREFIX = 'libra-theme-style-';
   const PLUGIN_WEBFONT_STYLE_ID = 'libra-theme-webfonts';
+  const QUICK_NAV_ATTR = 'x-libra-quick-nav';
 
   const FONT_STACKS = Object.freeze({
     inherit: {
@@ -1904,8 +1917,15 @@
     'epub-serif': {
       label: '전자책 명조 (리디바탕 / 본명조 계열)',
       shortLabel: '전자책 명조',
-      css: '"RIDIBatang", "KoPub Batang", "AppleMyungjo", "Batang", "바탕", "NanumMyungjo", "Noto Serif KR", Georgia, serif',
+      css: '"RIDIBatang", "KoPub Batang", "Noto Serif KR", "AppleMyungjo", "Batang", "바탕", "NanumMyungjo", Georgia, serif',
       fontFace: "@font-face{font-family:'RIDIBatang';src:url('https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_twelve@1.0/RIDIBatang.woff') format('woff');font-weight:normal;font-style:normal;font-display:swap;}",
+      singleWeight: true,
+    },
+    'book-noto-serif': {
+      label: '본명조 · 정통 출판 명조 (멀티 굵기)',
+      shortLabel: '본명조',
+      css: '"Noto Serif KR", "Source Han Serif KR", "KoPub Batang", "RIDIBatang", "AppleMyungjo", Georgia, serif',
+      importUrl: 'https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;500;600;700&display=swap',
     },
     'book-gowun': {
       label: '고운바탕 · 감성 명조',
@@ -1920,21 +1940,27 @@
       importUrl: 'https://hangeul.pstatic.net/hangeul_static/css/maru-buri.css',
     },
     'epub-sans': {
-      label: '깔끔한 산세리프 (프리텐다드 / 맑은 고딕)',
-      shortLabel: '산세리프',
-      css: '"Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Noto Sans KR", system-ui, sans-serif',
-      importUrl: 'https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard-dynamic-subset.min.css',
+      label: '깔끔한 산세리프 (프리텐다드 가변 / 맑은 고딕)',
+      shortLabel: '프리텐다드',
+      css: '"Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", "Noto Sans KR", system-ui, sans-serif',
+      importUrl: 'https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css',
+    },
+    'book-suit': {
+      label: '수트(SUIT) · 단정한 모던 고딕',
+      shortLabel: '수트 고딕',
+      css: '"SUIT Variable", "SUIT", "Pretendard Variable", "Pretendard", "Noto Sans KR", system-ui, sans-serif',
+      importUrl: 'https://cdn.jsdelivr.net/gh/sun-typeface/SUIT@2/fonts/variable/woff2/SUIT-Variable.css',
     },
     'book-gothic': {
       label: '나눔스퀘어 · 부드러운 고딕',
       shortLabel: '부드러운 고딕',
-      css: '"NanumSquareNeo", "Noto Sans KR", "Pretendard", "Malgun Gothic", "맑은 고딕", sans-serif',
+      css: '"NanumSquareNeo", "Noto Sans KR", "Pretendard Variable", "Pretendard", "Malgun Gothic", "맑은 고딕", sans-serif',
       importUrl: 'https://hangeul.pstatic.net/hangeul_static/css/nanum-square-neo.css',
     },
     'epub-clean': {
       label: '모던 시스템 UI (공홈 스타일)',
       shortLabel: '시스템 UI',
-      css: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", "맑은 고딕", Roboto, sans-serif',
+      css: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", Roboto, sans-serif',
     },
   });
 
@@ -1942,7 +1968,10 @@
     antiFlicker: {
       enabled: true,
       lockMs: 850,
-      preserveScrollAnchor: false,
+      scrollMode: 'anchor', // 'anchor' | 'latest-start' | 'off'
+      preserveScrollAnchor: true,
+      offscreenVirtualization: false,
+      bottomThresholdPx: 120,
       smoothFade: true,
     },
     stealth: {
@@ -1954,7 +1983,12 @@
     },
     layout: {
       showFloatingTopBar: true,
+      showQuickScrollPill: false,
       floatingCapsuleInput: true,
+      distinctUserBubble: true,
+      keepTypographyOnPreset: false,
+      enableHotkeys: true,
+      rememberBookPage: true,
       zenMode: false,
       sidebarRight: false,
       hoverActionsOnly: true,
@@ -1969,6 +2003,12 @@
       preset: 'ai-gemini',
       bubbleStyle: 'chatbot', // 'default' | 'card' | 'glass' | 'flat' | 'epub' | 'chatbot'
       fontFamily: 'epub-clean',
+      fontWeight: 400,
+      letterSpacingEm: -0.01,
+      paragraphGapEm: 0, // 0 = auto per bubbleStyle
+      paragraphIndent: false,
+      cleanKoreanItalic: true,
+      dialogueEmphasis: true,
       justifyText: false,
       bubbleRadius: 24,
       chatMaxWidth: 780,
@@ -1976,6 +2016,8 @@
       lineHeight: 1.75,
       accentColor: '#8ab4f8',
       quoteColor: '#a8c7fa',
+      quote2Color: '',
+      italicColor: '',
       surfaceAlpha: 0,
       customCSS: '',
     },
@@ -2141,10 +2183,10 @@
       textTheme: {
         FontColorStandard: '#ececec',
         FontColorBold: '#ffffff',
-        FontColorItalic: '#bdbdbd',
-        FontColorItalicBold: '#e0e0e0',
-        FontColorQuote1: '#ececec',
-        FontColorQuote2: '#d4d4d4',
+        FontColorItalic: '#c2c7cf',
+        FontColorItalicBold: '#e4e7ec',
+        FontColorQuote1: '#9fe6d1',
+        FontColorQuote2: '#bfd6f6',
       },
       defaults: {
         bubbleStyle: 'chatbot',
@@ -2155,7 +2197,7 @@
         fontSize: 15,
         lineHeight: 1.75,
         accentColor: '#10a37f',
-        quoteColor: '#ececec',
+        quoteColor: '#9fe6d1',
         surfaceAlpha: 0,
       },
       stealthDefaults: { mode: 'hide', hideSidebarAvatars: true },
@@ -2448,8 +2490,8 @@
       textTheme: {
         FontColorStandard: '#ececef',
         FontColorBold: '#ffffff',
-        FontColorItalic: '#9d9da8',
-        FontColorItalicBold: '#c7c7d1',
+        FontColorItalic: '#b2b2c0',
+        FontColorItalicBold: '#d2d2dc',
         FontColorQuote1: '#f5d08a',
         FontColorQuote2: '#9ecbff',
       },
@@ -2481,11 +2523,25 @@
     { value: 'hide', label: '🙈 감추기 (완전 숨김)' },
   ]);
 
+  const SCROLL_MODE_OPTIONS = Object.freeze([
+    { value: 'anchor', label: '📌 스마트 턴 고정 (보고 있던 턴 유지)' },
+    { value: 'latest-start', label: '📖 새 응답 시 최신 턴 첫 줄로 맞춤 (그 외 현재 턴 고정)' },
+    { value: 'off', label: '⏸️ 스크롤 보정 끔 (RisuAI 기본 동작)' },
+  ]);
+
+  const normalizeScrollMode = (mode, legacyPreserve = true) => {
+    const m = String(mode || '').trim().toLowerCase();
+    if (m === 'latest-start' || m === 'turn-start' || m === 'top') return 'latest-start';
+    if (m === 'off' || m === 'none' || m === 'disabled') return 'off';
+    if (m === 'anchor' || m === 'preserve' || m === 'smart' || m === 'always-bottom' || m === 'bottom' || m === 'follow') return 'anchor';
+    return legacyPreserve === false ? 'off' : 'anchor';
+  };
+
   const manifest = {
     id: PLUGIN_ID,
     name: 'Theme Studio',
     version: PLUGIN_VERSION,
-    description: 'RisuStand 기반 테마·레이아웃·스텔스 스튜디오. 10종 프리셋(공홈 위장·EPUB·다크), 3단계 스텔스(흐림/감춤+<style> 감시), 두 쪽 보기 뷰어, 깜빡임 완화를 제공합니다.',
+    description: 'RisuStand 기반 테마·가독성·스텔스·스크롤 보호 스튜디오. 10종 프리셋, 한국어 가독성 조판·대사 튜닝, 새로고침 스크롤 튐 방지, 3단계 스텔스, 두 쪽 보기 뷰어, 최신 턴 빠른 이동 버튼을 제공합니다.',
     capabilities: ['ui:slot'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '캐릭터·채팅·모듈 설정 조회' },
@@ -2495,45 +2551,60 @@
     ],
     settings: [
       { key: 'preset', type: 'select', defaultValue: 'ai-gemini', label: '테마 프리셋', options: presetOptions, section: '테마 스킨' },
+      { key: 'scrollMode', type: 'select', defaultValue: 'anchor', label: '새로고침 시 스크롤 동작', options: SCROLL_MODE_OPTIONS, section: '스텔스 · 편의' },
+      { key: 'showQuickScrollPill', type: 'boolean', defaultValue: false, label: '위로 스크롤 시 우하단 최신 턴 보조 버튼', section: '스텔스 · 편의' },
       { key: 'stealthMode', type: 'select', defaultValue: 'hide', label: '외출용 에셋 스텔스 모드', options: STEALTH_MODE_OPTIONS, section: '스텔스 · 편의' },
       { key: 'stealthEnabled', type: 'boolean', defaultValue: true, label: '외출용 에셋 가리기 (스텔스)', section: '스텔스 · 편의' },
       { key: 'showFloatingTopBar', type: 'boolean', defaultValue: true, label: 'LIBRA 플로팅바 테마 위젯 표시', section: '스텔스 · 편의' },
       { key: 'zenMode', type: 'boolean', defaultValue: false, label: '젠(Zen) 집중 모드 (사이드바 숨김)', section: '레이아웃' },
-      { key: 'antiFlickerEnabled', type: 'boolean', defaultValue: true, label: '다시 그릴 때 높이 고정 (깜빡임 완화)', section: '스텔스 · 편의' },
+      { key: 'antiFlickerEnabled', type: 'boolean', defaultValue: true, label: '다시 그릴 때 높이 고정 (깜빡임·스크롤 튐 방지)', section: '스텔스 · 편의' },
     ],
   };
 
   const TS_CSS = `
     .ts-wrap{display:flex;flex-direction:column;gap:14px}
-    .ts-banner{padding:10px 13px;border-radius:11px;font-size:12.5px;line-height:1.5;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+    .ts-banner{padding:10px 13px;border-radius:var(--lb-r-md,11px);font-size:12.5px;line-height:1.5;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
     .ts-banner.ok{background:rgba(73,210,155,.10);border:1px solid rgba(73,210,155,.28);color:#bbf7d0}
     .ts-banner.warn{background:rgba(241,194,91,.10);border:1px solid rgba(241,194,91,.34);color:#fde68a}
-    .ts-presets{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
-    .ts-card{position:relative;text-align:left;background:#0c0f15;border:1px solid #2e3545;border-radius:13px;padding:8px 8px 11px;color:#e8eaf0;cursor:pointer;display:flex;flex-direction:column;font:inherit;transition:transform 140ms ease,border-color 140ms ease,box-shadow 140ms ease}
-    .ts-card:hover{transform:translateY(-2px);border-color:#4b556b}
+    .ts-presets-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;padding:9px 12px;border-radius:var(--lb-r-md,10px);background:var(--lb-panel2,#161a23);border:1px solid var(--lb-line2,#262c3a)}
+    .ts-presets{display:grid;grid-template-columns:repeat(auto-fill,minmax(192px,1fr));gap:10px}
+    .ts-card{position:relative;text-align:left;background:var(--lb-field,#0c0f15);border:1px solid var(--lb-line2,#2e3545);border-radius:var(--lb-r,13px);padding:8px 8px 11px;color:var(--lb-text,#e8eaf0);cursor:pointer;display:flex;flex-direction:column;font:inherit;transition:transform 140ms ease,border-color 140ms ease,box-shadow 140ms ease}
+    .ts-card:hover{transform:translateY(-2px);border-color:var(--lb-line3,#4b556b)}
     .ts-card.is-active{border-color:var(--ext-accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ext-accent) 28%,transparent)}
-    .ts-pv{position:relative;height:72px;border-radius:8px;overflow:hidden;margin-bottom:9px;border:1px solid rgba(255,255,255,.10);display:flex;flex-direction:column;gap:5px;padding:9px 10px}
-    .ts-pv-user{align-self:flex-end;height:12px;width:46%;border-radius:6px}
+    .ts-pv{position:relative;height:76px;border-radius:9px;overflow:hidden;margin-bottom:9px;border:1px solid rgba(255,255,255,.10);display:flex;flex-direction:column;gap:5px;padding:9px 10px}
+    .ts-pv-user{align-self:flex-end;height:12px;width:48%;border-radius:999px;border:1px solid rgba(128,128,128,.2)}
     .ts-pv-row{display:flex;align-items:center;gap:6px}
     .ts-pv-av{width:10px;height:10px;border-radius:50%;flex-shrink:0}
-    .ts-pv-line{height:5px;border-radius:3px;opacity:.62}
-    .ts-pv-input{position:absolute;left:9px;right:9px;bottom:6px;height:10px;border-radius:999px;border:1px solid;display:flex;justify-content:flex-end;padding:1px 2px}
+    .ts-pv-line{height:5px;border-radius:3px;opacity:.68}
+    .ts-pv-quote{height:5px;border-radius:3px;opacity:.92}
+    .ts-pv-input{position:absolute;left:9px;right:9px;bottom:6px;height:11px;border-radius:999px;border:1px solid;display:flex;align-items:center;justify-content:flex-end;padding:1px 3px}
     .ts-pv-input i{width:6px;height:6px;border-radius:50%;display:block}
     .ts-check{position:absolute;top:13px;right:13px;width:18px;height:18px;border-radius:50%;background:var(--ext-accent);color:#151008;font-size:11px;font-weight:900;display:none;align-items:center;justify-content:center;z-index:1}
     .ts-card.is-active .ts-check{display:flex}
     .ts-pill{position:absolute;top:6px;left:7px;z-index:1;font-size:10px;font-weight:800;padding:2px 6px;border-radius:999px;background:rgba(74,222,128,.16);color:#86efac;border:1px solid rgba(74,222,128,.3)}
     .ts-pill.is-epub{background:rgba(245,158,11,.16);color:#fcd34d;border-color:rgba(245,158,11,.34)}
     .ts-title{font-size:13px;font-weight:700;padding:0 3px;margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .ts-desc{font-size:11.5px;color:#9aa2b3;line-height:1.45;padding:0 3px}
+    .ts-desc{font-size:11.5px;color:var(--lb-muted,#9aa2b3);line-height:1.45;padding:0 3px}
     .ts-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
-    .ts-field{display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#9aa2b3}
+    .ts-field{display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--lb-muted,#9aa2b3)}
     .ts-field-lbl{display:flex;justify-content:space-between;gap:8px;font-weight:600}
-    .ts-field-lbl strong{color:#e8eaf0;font-variant-numeric:tabular-nums}
-    .ts-font-preview{margin-top:2px;padding:7px 10px;border-radius:8px;border:1px solid #232836;background:#0c0f15;color:#d6dce8;font-size:13.5px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .ts-switch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px dashed #232836;font-size:13px}
+    .ts-field-lbl strong{color:var(--lb-text,#e8eaf0);font-variant-numeric:tabular-nums}
+    .ts-font-preview{margin-top:2px;padding:9px 11px;border-radius:9px;border:1px solid var(--lb-line2,#232836);background:var(--lb-field,#0c0f15);color:var(--lb-text,#d6dce8);font-size:14px;line-height:1.65;word-break:keep-all}
+    .ts-color-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-top:6px}
+    .ts-color-box{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;background:var(--lb-field,#0c0f15);border:1px solid var(--lb-line2,#262c3a);font-size:12.5px;color:var(--lb-text,#e8eaf0)}
+    .ts-color-box small{display:block;font-size:11px;color:var(--lb-muted,#9aa2b3);font-family:var(--lb-mono,monospace)}
+    .ts-color-inp{width:34px;height:28px;padding:0;border:1px solid rgba(255,255,255,.22);border-radius:7px;background:transparent;cursor:pointer;flex-shrink:0}
+    .ts-mode-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:8px;margin:8px 0 10px}
+    .ts-mode-btn{text-align:left;padding:10px 11px;border-radius:11px;border:1px solid var(--lb-line2,#2e3545);background:var(--lb-field,#0c0f15);color:var(--lb-text,#e8eaf0);cursor:pointer;font:inherit;display:flex;flex-direction:column;gap:4px;transition:border-color 140ms ease,background-color 140ms ease}
+    .ts-mode-btn:hover{border-color:var(--lb-line3,#4b556b)}
+    .ts-mode-btn.is-active{border-color:var(--ext-accent);background:color-mix(in srgb,var(--ext-accent) 12%,var(--lb-field,#0c0f15))}
+    .ts-mode-btn strong{font-size:12.5px;font-weight:700;display:flex;align-items:center;gap:5px}
+    .ts-mode-btn span{font-size:11.5px;color:var(--lb-muted,#9aa2b3);line-height:1.42;word-break:keep-all}
+    .ts-kbd{display:inline-block;padding:1px 6px;border-radius:5px;border:1px solid var(--lb-line3,#3c4459);background:var(--lb-panel2,#161a23);color:var(--lb-text,#e8eaf0);font:11px/1.4 var(--lb-mono,monospace)}
+    .ts-switch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px dashed var(--lb-line,#232836);font-size:13px;color:var(--lb-text,#e8eaf0)}
     .ts-switch-row:last-child{border-bottom:0}
-    .ts-switch-row small{display:block;color:#9aa2b3;font-size:11.5px;margin-top:2px}
-    .ts-area{width:100%;min-height:84px;padding:8px 10px;border-radius:9px;border:1px solid #2e3545;background:#0c0f15;color:#e8eaf0;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;resize:vertical}
+    .ts-switch-row small{display:block;color:var(--lb-muted,#9aa2b3);font-size:11.5px;margin-top:2px;line-height:1.42;word-break:keep-all}
+    .ts-area{width:100%;min-height:84px;padding:8px 10px;border-radius:9px;border:1px solid var(--lb-line2,#2e3545);background:var(--lb-field,#0c0f15);color:var(--lb-text,#e8eaf0);font:12.5px/1.5 var(--lb-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);resize:vertical}
     .ts-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
     .ts-range{width:100%;accent-color:var(--ext-accent);cursor:pointer}
     .libra-ext-app-overlay.is-ts-peek{background:transparent !important;backdrop-filter:none !important;-webkit-backdrop-filter:none !important}
@@ -2707,15 +2778,28 @@
     let config = cloneObj(DEFAULT_CONFIG);
     let rootDoc = null;
     let domPermissionGranted = false;
-    let pointerListenerId = null;
+    let boundDomEvents = [];
+    let hotkeyEventRec = null;
     let mutationObserver = null;
     let lockReleaseTimer = null;
-    let reapplyDebounceTimer = null;
+    let refreshDebounceTimer = null;
+    let scrollCaptureTimer = null;
     let lastSnapshotAt = 0;
     let isLockActive = false;
-    let lastKnownHeights = [];
-    let lastAnchorIndex = -1;
+    let isApplyingScrollRestore = false;
     let lockedEls = [];
+    const turnHeightMap = new Map();
+    const hashMetaCache = new Map();
+    let anchorState = null;
+    let lastObservedTopHash = '';
+    let lastObservedTotalMsgs = 0;
+    let lastObservedContainerCount = 0;
+    let lastObservedRoomKey = '';
+    let cachedChatSnap = { at: 0, roomKey: 'dom', messages: [] };
+    let quickNavEl = null;
+    let quickNavVisible = false;
+    const bookSpreadMemory = new Map();
+    let configExportBuf = '';
     let syncingSettings = false;
     const styleElCache = new Map();
     const styleTextCache = new Map();
@@ -2737,6 +2821,11 @@
       bookCreatedObjectUrls.clear();
     };
 
+    const normalizeHexColor = (val, fallback = '') => {
+      const s = String(val || '').trim();
+      return /^#[0-9a-f]{3,8}$/i.test(s) ? s : fallback;
+    };
+
     const mergeConfig = (saved) => {
       if (!saved || typeof saved !== 'object') return cloneObj(DEFAULT_CONFIG);
       const merged = {
@@ -2745,6 +2834,18 @@
         layout: { ...DEFAULT_CONFIG.layout, ...(saved.layout || {}) },
         theme: { ...DEFAULT_CONFIG.theme, ...(saved.theme || {}) },
       };
+      const hasExplicitScrollMode = Boolean(saved.antiFlicker && saved.antiFlicker.scrollMode);
+      const legacyPreserve = saved.antiFlicker && typeof saved.antiFlicker.preserveScrollAnchor === 'boolean'
+        ? saved.antiFlicker.preserveScrollAnchor
+        : true;
+      merged.antiFlicker.scrollMode = hasExplicitScrollMode
+        ? normalizeScrollMode(saved.antiFlicker.scrollMode, legacyPreserve)
+        : 'anchor';
+      merged.antiFlicker.preserveScrollAnchor = merged.antiFlicker.scrollMode === 'anchor' || merged.antiFlicker.scrollMode === 'latest-start';
+      merged.antiFlicker.offscreenVirtualization = Boolean(merged.antiFlicker.offscreenVirtualization);
+      const bth = Number(merged.antiFlicker.bottomThresholdPx);
+      merged.antiFlicker.bottomThresholdPx = Number.isFinite(bth) ? Math.max(40, Math.min(360, Math.round(bth))) : 120;
+
       if (saved.stealth && typeof saved.stealth.hideChatAssets === 'boolean' && !saved.stealth.mode) {
         merged.stealth.mode = saved.stealth.hideChatAssets ? 'hide' : 'off';
       }
@@ -2752,14 +2853,35 @@
       merged.stealth.hoverReveal = merged.stealth.hoverReveal !== false;
       merged.stealth.scanBotStyles = merged.stealth.scanBotStyles !== false;
       merged.stealth.customSelectors = String(merged.stealth.customSelectors ?? '');
+
+      merged.layout.showQuickScrollPill = Boolean(merged.layout.showQuickScrollPill);
+      merged.layout.distinctUserBubble = merged.layout.distinctUserBubble !== false;
+      merged.layout.keepTypographyOnPreset = Boolean(merged.layout.keepTypographyOnPreset);
+      merged.layout.enableHotkeys = merged.layout.enableHotkeys !== false;
+      merged.layout.rememberBookPage = merged.layout.rememberBookPage !== false;
       merged.layout.assetFit = merged.layout.assetFit === 'compact' ? 'compact' : 'original';
       const sc = Number(merged.layout.assetScale);
       merged.layout.assetScale = Number.isFinite(sc) ? Math.max(50, Math.min(150, Math.round(sc))) : 100;
       merged.layout.bookPaper = ['auto', 'sepia', 'night', 'theme'].includes(merged.layout.bookPaper) ? merged.layout.bookPaper : 'auto';
       merged.layout.bookFont = (merged.layout.bookFont === 'auto' || FONT_STACKS[merged.layout.bookFont]) ? merged.layout.bookFont : 'auto';
+
       if (merged.theme.preset === 'epub-sepia-scroll' || merged.theme.preset === 'epub-2p-day') merged.theme.preset = 'epub-sepia';
       if (merged.theme.preset === 'epub-night-scroll' || merged.theme.preset === 'epub-2p-night') merged.theme.preset = 'epub-night';
       if (!PRESETS[merged.theme.preset]) merged.theme.preset = 'ai-gemini';
+      if (!FONT_STACKS[merged.theme.fontFamily]) merged.theme.fontFamily = 'inherit';
+      const fw = Number(merged.theme.fontWeight);
+      merged.theme.fontWeight = [400, 450, 500, 600].includes(fw) ? fw : 400;
+      const ls = Number(merged.theme.letterSpacingEm);
+      merged.theme.letterSpacingEm = Number.isFinite(ls) ? Math.max(-0.04, Math.min(0.08, Math.round(ls * 1000) / 1000)) : -0.01;
+      const pg = Number(merged.theme.paragraphGapEm);
+      merged.theme.paragraphGapEm = Number.isFinite(pg) ? Math.max(0, Math.min(1.6, Math.round(pg * 100) / 100)) : 0;
+      merged.theme.paragraphIndent = Boolean(merged.theme.paragraphIndent);
+      merged.theme.cleanKoreanItalic = merged.theme.cleanKoreanItalic !== false;
+      merged.theme.dialogueEmphasis = merged.theme.dialogueEmphasis !== false;
+      merged.theme.accentColor = normalizeHexColor(merged.theme.accentColor, PRESETS[merged.theme.preset]?.defaults?.accentColor || '#8ab4f8');
+      merged.theme.quoteColor = normalizeHexColor(merged.theme.quoteColor, PRESETS[merged.theme.preset]?.defaults?.quoteColor || '#a8c7fa');
+      merged.theme.quote2Color = normalizeHexColor(merged.theme.quote2Color, '');
+      merged.theme.italicColor = normalizeHexColor(merged.theme.italicColor, '');
       return merged;
     };
 
@@ -2803,6 +2925,8 @@
       try {
         await sdk.settings.setMany({
           preset: config.theme.preset,
+          scrollMode: normalizeScrollMode(config.antiFlicker.scrollMode),
+          showQuickScrollPill: Boolean(config.layout.showQuickScrollPill),
           stealthMode: config.stealth.mode,
           stealthEnabled: config.stealth.mode !== 'off',
           showFloatingTopBar: Boolean(config.layout.showFloatingTopBar),
@@ -2829,6 +2953,16 @@
     };
 
     // Dual-compatible DOM helpers (RisuAI SafeDocument async API + sync DOM mock)
+    const getElText = async (el) => {
+      if (!el) return '';
+      try {
+        if (typeof el.getTextContent === 'function') return String((await el.getTextContent()) ?? '');
+        if (typeof el.textContent === 'function') return String((await el.textContent()) ?? '');
+        return String((await el.textContent) ?? '');
+      } catch (_) {
+        return '';
+      }
+    };
     const setElText = async (el, txt) => {
       if (!el) return;
       const str = String(txt ?? '');
@@ -2837,21 +2971,78 @@
     };
     const setElStyle = async (el, prop, val) => {
       if (!el) return;
-      if (typeof el.setStyle === 'function') await el.setStyle(prop, val);
-      else if (el.style) el.style[prop] = val;
+      try {
+        if (typeof el.setStyle === 'function') await el.setStyle(prop, val);
+        else if (el.style) el.style[prop] = val;
+      } catch (_) {}
+    };
+    const setElStyleAttr = async (el, cssText) => {
+      if (!el) return;
+      const s = String(cssText ?? '');
+      try {
+        if (typeof el.setStyleAttribute === 'function') await el.setStyleAttribute(s);
+        else if (typeof el.setAttribute === 'function') await el.setAttribute('style', s);
+      } catch (_) {}
+    };
+    const safeGetXAttr = async (el, attrName) => {
+      if (!el || !String(attrName || '').startsWith('x-') || typeof el.getAttribute !== 'function') return '';
+      try {
+        return String((await el.getAttribute(attrName)) || '');
+      } catch (_) {
+        return '';
+      }
+    };
+    const safeSetXAttr = async (el, attrName, val) => {
+      if (!el || !String(attrName || '').startsWith('x-') || typeof el.setAttribute !== 'function') return;
+      try {
+        await el.setAttribute(attrName, String(val ?? ''));
+      } catch (_) {}
+    };
+    const bindDomEvent = async (target, type, fn, opts) => {
+      if (!target || typeof target.addEventListener !== 'function') return null;
+      try {
+        const id = await target.addEventListener(type, fn, opts);
+        return { target, type, fn, id, opts };
+      } catch (_) {
+        return null;
+      }
+    };
+    const unbindDomEvent = async (rec) => {
+      if (!rec?.target || typeof rec.target.removeEventListener !== 'function') return;
+      try {
+        await rec.target.removeEventListener(rec.type, rec.id !== undefined && rec.id !== null ? rec.id : rec.fn, rec.opts);
+      } catch (_) {}
     };
     const getElHeight = async (el) => {
       if (!el) return 0;
-      if (typeof el.clientHeight === 'function') return Number(await el.clientHeight()) || 0;
-      return Number(el.clientHeight || 0);
+      try {
+        if (typeof el.clientHeight === 'function') return Number(await el.clientHeight()) || 0;
+        const ch = Number(el.clientHeight || 0);
+        if (ch > 0) return ch;
+        if (typeof el.getBoundingClientRect === 'function') {
+          const r = await el.getBoundingClientRect();
+          if (r && Number.isFinite(Number(r.height))) return Number(r.height) || 0;
+          if (r && Number.isFinite(Number(r.bottom)) && Number.isFinite(Number(r.top))) return Math.max(0, Number(r.bottom) - Number(r.top));
+        }
+      } catch (_) {}
+      return 0;
     };
     const getElRect = async (el) => {
-      if (!el) return { left: 16, top: 10, bottom: 50 };
-      if (typeof el.getBoundingClientRect === 'function') {
-        const r = await el.getBoundingClientRect();
-        return r || { left: 16, top: 10, bottom: 50 };
-      }
-      return { left: 16, top: 10, bottom: 50 };
+      if (!el) return { left: 16, top: 0, bottom: 600, width: 800, height: 600 };
+      try {
+        if (typeof el.getBoundingClientRect === 'function') {
+          const r = await el.getBoundingClientRect();
+          if (r) {
+            const top = Number.isFinite(Number(r.top)) ? Number(r.top) : 0;
+            const bottom = Number.isFinite(Number(r.bottom)) ? Number(r.bottom) : (top + (Number(r.height) || 0));
+            const left = Number.isFinite(Number(r.left)) ? Number(r.left) : 0;
+            const height = Number.isFinite(Number(r.height)) ? Number(r.height) : Math.max(0, bottom - top);
+            const width = Number.isFinite(Number(r.width)) ? Number(r.width) : 800;
+            return { left, top, bottom, width, height };
+          }
+        }
+      } catch (_) {}
+      return { left: 16, top: 0, bottom: 600, width: 800, height: 600 };
     };
 
     const findStyleEl = async (doc, styleKey) => {
@@ -2960,7 +3151,7 @@
       }
     };
 
-    // ── 1. LIBRA Floating Bar Widget ──
+    // ── 1. LIBRA Floating Bar Widget & Scroll Helpers ──
     const openStudio = async () => {
       try { await sdk.ui.openApp(PLUGIN_ID); } catch (_) {}
     };
@@ -2970,13 +3161,43 @@
       unregisterThemeWidget = null;
     };
 
-    const scrollToLatestChat = async () => {
+    const scrollToLatestTurnStart = async () => {
       const doc = rootDoc || await ensureRootDocument().catch(() => null);
-      if (!doc) return;
+      if (!doc || stopped) return false;
+      isApplyingScrollRestore = true;
       try {
         const latestMsg = await doc.querySelector?.('.default-chat-screen .chat-message-container');
-        if (latestMsg?.scrollIntoView) await latestMsg.scrollIntoView({ behavior: 'smooth', block: 'end' });
-      } catch (_) {}
+        if (latestMsg?.scrollIntoView) {
+          await latestMsg.scrollIntoView({ behavior: 'instant', block: 'start' });
+          setTimeout(() => { void captureScrollAnchor(); }, 80);
+          return true;
+        }
+      } catch (_) {
+      } finally {
+        setTimeout(() => { isApplyingScrollRestore = false; }, 60);
+      }
+      return false;
+    };
+
+    const setScrollRefreshMode = async (mode) => {
+      const next = normalizeScrollMode(mode);
+      config.antiFlicker.scrollMode = next;
+      config.antiFlicker.preserveScrollAnchor = next === 'anchor' || next === 'latest-start';
+      await saveConfig();
+      await syncQuickSettingsToCore();
+      await upsertStyleTag('anti-flicker', buildStabilityCSS());
+      await syncTopBar();
+      if (next === 'anchor' || next === 'latest-start') {
+        await captureScrollAnchor();
+      }
+      return { ok: true, scrollMode: next };
+    };
+
+    const cycleScrollRefreshMode = async () => {
+      const order = ['anchor', 'latest-start', 'off'];
+      const cur = normalizeScrollMode(config.antiFlicker.scrollMode);
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      return setScrollRefreshMode(next);
     };
 
     const setStealthMode = async (mode) => {
@@ -3007,6 +3228,17 @@
       return { ok: true, zenMode: config.layout.zenMode };
     };
 
+    const scrollModeShortLabel = (m) => {
+      if (m === 'latest-start') return '최신 첫줄';
+      if (m === 'off') return '스크롤 끔';
+      return '턴 고정';
+    };
+    const scrollModeIcon = (m) => {
+      if (m === 'latest-start') return '📖';
+      if (m === 'off') return '⏸️';
+      return '📌';
+    };
+
     const buildThemeWidgetSpec = () => {
       const preset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
       if (stopped || !config.layout.showFloatingTopBar || preset.useNativeDefault) return null;
@@ -3015,9 +3247,12 @@
       const stealthText = sMode === 'blur' ? '흐림' : (sMode === 'hide' ? '감춤' : '표시');
       const stealthIcon = sMode === 'blur' ? '🌫️' : (sMode === 'hide' ? '🙈' : '👁️');
       const zenOn = Boolean(config.layout.zenMode);
+      const scMode = normalizeScrollMode(config.antiFlicker.scrollMode);
+      const scLabel = scrollModeShortLabel(scMode);
       const detailParts = [
         `스텔스 ${stealthText}`,
-        zenOn ? '집중 ON' : '집중 OFF',
+        `스크롤 ${scLabel}`,
+        zenOn ? '집중 ON' : '',
         config.layout.floatingCapsuleInput ? '캡슐 입력창' : '',
       ].filter(Boolean);
       const accent = /^#[0-9a-f]{3,8}$/i.test(String(config.theme.accentColor || '')) ? config.theme.accentColor : '#8ab4f8';
@@ -3034,16 +3269,16 @@
         order: 30,
         controls: [
           { id: 'stealth', icon: stealthIcon, label: stealthText, active: stealthOn },
+          { id: 'scroll-mode', icon: scrollModeIcon(scMode), label: scLabel, active: scMode !== 'off' },
           { id: 'zen', icon: '🧘', label: zenOn ? '집중 ON' : '집중', active: zenOn },
           { id: 'book', icon: '📖', label: '두 쪽 보기' },
-          { id: 'bottom', icon: '⬇', label: '맨 아래로' },
           { id: 'studio', icon: '🎨', label: '테마 설정' },
         ],
         onControl: async (controlId) => {
           if (controlId === 'stealth') return toggleStealthMode();
+          if (controlId === 'scroll-mode') return cycleScrollRefreshMode();
           if (controlId === 'zen') return toggleZenMode();
           if (controlId === 'book') { await openBookReader(); return { ok: true, closeMenu: true }; }
-          if (controlId === 'bottom') { await scrollToLatestChat(); return { ok: true }; }
           if (controlId === 'studio') { await openStudio(); return { ok: true, closeMenu: true }; }
           return { ok: false, reason: 'unknown_control' };
         },
@@ -3063,130 +3298,551 @@
       syncThemeDockButtons();
     };
 
-    // ── 2. Anti-Flicker Engine ──
+    // ── 1b. Floating Quick-Scroll Pill (SafeElement x- attribute compliant) ──
+    const quickNavEvents = [];
+    const removeQuickScrollPill = async () => {
+      while (quickNavEvents.length) {
+        await unbindDomEvent(quickNavEvents.pop());
+      }
+      if (quickNavEl) {
+        try { await quickNavEl.remove?.(); } catch (_) {}
+      }
+      if (rootDoc) {
+        try {
+          const stale = await rootDoc.querySelector?.(`[${QUICK_NAV_ATTR}="root"]`);
+          if (stale && stale !== quickNavEl) await stale.remove?.();
+        } catch (_) {}
+      }
+      quickNavEl = null;
+      quickNavVisible = false;
+    };
+
+    const buildQuickNavRootCss = (visible) => {
+      const preset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
+      const isLight = preset.scheme?.type === 'light';
+      const bg = isLight ? 'rgba(250, 248, 242, 0.94)' : 'rgba(20, 23, 31, 0.92)';
+      const fg = isLight ? (preset.scheme?.textcolor || '#1a1918') : (preset.scheme?.textcolor || '#e8eaf0');
+      const bd = config.theme.accentColor || '#8ab4f8';
+      return [
+        'position:fixed',
+        'right:18px',
+        'bottom:84px',
+        'z-index:9925',
+        `display:${visible ? 'inline-flex' : 'none'}`,
+        'align-items:center',
+        'gap:4px',
+        'padding:4px 6px',
+        'border-radius:999px',
+        `background:${bg}`,
+        `color:${fg}`,
+        `border:1px solid ${bd}66`,
+        'box-shadow:0 8px 24px rgba(0,0,0,.32)',
+        'font:600 12px/1.2 "Pretendard Variable","Pretendard",system-ui,sans-serif',
+        'user-select:none',
+      ].join(';');
+    };
+
+    const ensureQuickScrollPill = async () => {
+      const preset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
+      const doc = rootDoc || await ensureRootDocument().catch(() => null);
+      if (stopped || !doc || !config.layout.showQuickScrollPill || preset.useNativeDefault) {
+        await removeQuickScrollPill();
+        return null;
+      }
+      const screenEl = await doc.querySelector?.('.default-chat-screen');
+      if (!screenEl) {
+        await removeQuickScrollPill();
+        return null;
+      }
+      if (quickNavEl && quickNavEl.isConnected !== false) {
+        await setElStyleAttr(quickNavEl, buildQuickNavRootCss(quickNavVisible));
+        return quickNavEl;
+      }
+      await removeQuickScrollPill();
+      try {
+        const root = await doc.createElement('div');
+        const topTurnBtn = await doc.createElement('button');
+        if (!root || !topTurnBtn) return null;
+        await safeSetXAttr(root, QUICK_NAV_ATTR, 'root');
+        await safeSetXAttr(topTurnBtn, QUICK_NAV_ATTR, 'turn-start');
+        const btnBase = 'appearance:none;border:0;border-radius:999px;padding:5px 10px;background:transparent;color:inherit;font:inherit;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:3px;';
+        const accent = config.theme.accentColor || '#8ab4f8';
+        await Promise.all([
+          setElStyleAttr(root, buildQuickNavRootCss(quickNavVisible)),
+          setElStyleAttr(topTurnBtn, `${btnBase}background:${accent}26;`),
+          setElText(topTurnBtn, '⬆ 최신 턴'),
+        ]);
+        await root.appendChild(topTurnBtn);
+        const body = (await doc.querySelector?.('body')) || doc.body || doc;
+        await body.appendChild(root);
+        const r1 = await bindDomEvent(topTurnBtn, 'click', () => { void scrollToLatestTurnStart(); });
+        if (r1) quickNavEvents.push(r1);
+        quickNavEl = root;
+        return root;
+      } catch (_) {
+        return null;
+      }
+    };
+
+    const updateQuickNavVisibility = async (visible) => {
+      const next = Boolean(visible && config.layout.showQuickScrollPill && !PRESETS[config.theme.preset]?.useNativeDefault);
+      quickNavVisible = next;
+      if (!next && !quickNavEl) return;
+      const pill = await ensureQuickScrollPill();
+      if (pill) await setElStyle(pill, 'display', next ? 'inline-flex' : 'none');
+    };
+
+    // ── 2. Scroll Guard, Keyed Anti-Flicker & Role Stamping Engine ──
     const buildStabilityCSS = () => {
       if (!config.antiFlicker.enabled) return '';
       const fadeRule = config.antiFlicker.smoothFade
         ? '.default-chat-screen .chat-message-container .chattext { transition: opacity 140ms ease-out; }'
         : '';
+      const virtRule = config.antiFlicker.offscreenVirtualization
+        ? 'content-visibility: auto; contain-intrinsic-size: auto 260px;'
+        : '';
+      const anchorRule = `
+        .default-chat-screen { overflow-anchor: auto; scroll-behavior: auto; }
+        .default-chat-screen.risu-chat-pinned { overflow-anchor: none !important; }
+      `;
       return `
-        .default-chat-screen { overflow-anchor: auto !important; scroll-behavior: auto; }
-        .default-chat-screen .chat-message-container { overflow-anchor: auto; contain: layout style; content-visibility: auto; contain-intrinsic-size: auto 260px; }
+        ${anchorRule}
+        .default-chat-screen .chat-message-container { position: relative; overflow-anchor: auto; contain: layout style; ${virtRule} }
         ${fadeRule}
       `;
+    };
+
+    const readActiveChatLight = async (force = false) => {
+      const now = Date.now();
+      if (!force && now - cachedChatSnap.at < 150) return cachedChatSnap;
+      const api = getHostApi();
+      try {
+        const ci = typeof api?.getCurrentCharacterIndex === 'function' ? await api.getCurrentCharacterIndex() : 0;
+        const chi = typeof api?.getCurrentChatIndex === 'function' ? await api.getCurrentChatIndex() : 0;
+        if (Number(ci) < 0) {
+          cachedChatSnap = { at: now, roomKey: 'none', messages: [] };
+          return cachedChatSnap;
+        }
+        let chatObj = null;
+        if (typeof api?.getChatFromIndex === 'function') {
+          chatObj = await api.getChatFromIndex(ci, chi);
+        } else if (typeof api?.getCharacterFromIndex === 'function') {
+          const c = await api.getCharacterFromIndex(ci);
+          chatObj = c?.chats?.[Number(chi) || 0] || null;
+        } else if (typeof api?.getCharacter === 'function') {
+          const c = await api.getCharacter();
+          chatObj = c?.chats?.[Number(chi) || 0] || null;
+        }
+        const messages = Array.isArray(chatObj?.message) ? chatObj.message : [];
+        const roomKey = `${ci}:${chi}:${String(chatObj?.id || chatObj?.name || '')}`;
+        cachedChatSnap = { at: now, roomKey, messages };
+        return cachedChatSnap;
+      } catch (_) {
+        cachedChatSnap = { at: now, roomKey: 'dom', messages: [] };
+        return cachedChatSnap;
+      }
+    };
+
+    const rememberTurnHeight = (turnKey, h) => {
+      if (!turnKey || !(h >= 44)) return;
+      if (turnHeightMap.size >= 320 && !turnHeightMap.has(turnKey)) {
+        const oldest = turnHeightMap.keys().next().value;
+        if (oldest !== undefined) turnHeightMap.delete(oldest);
+      }
+      turnHeightMap.set(turnKey, Math.round(h));
+    };
+
+    // Maps reversed RisuAI `.chat-message-container` elements (containers[0] = newest) to DB turns,
+    // and stamps SafeElement-compliant `x-libra-role`, `x-libra-turn`, `x-libra-idx`.
+    const syncChatDomMetadata = async (providedContainers = null, forceChatRead = false) => {
+      const doc = rootDoc || await ensureRootDocument().catch(() => null);
+      if (!doc || stopped) return { containers: [], metas: [], roomKey: 'dom', totalMsgs: 0 };
+      const containers = providedContainers || await unwrapArray(await doc.querySelectorAll?.('.default-chat-screen .chat-message-container'));
+      const chatSnap = await readActiveChatLight(forceChatRead);
+      const messages = chatSnap.messages || [];
+      if (!containers.length) {
+        return { containers: [], metas: [], roomKey: chatSnap.roomKey, totalMsgs: messages.length };
+      }
+
+      const hashes = await Promise.all(containers.map(el => safeGetXAttr(el, 'x-hashed')));
+      let loadStart = messages.length - 1;
+      if (messages.length > 0 && typeof containers[0]?.querySelector === 'function') {
+        let matched = false;
+        try {
+          matched = Boolean(await containers[0].querySelector(`[data-chat-index="${loadStart}"]`));
+        } catch (_) {}
+        if (!matched) {
+          const upper = messages.length - 1;
+          const lower = Math.max(0, upper - 24);
+          for (let probe = upper - 1; probe >= lower; probe -= 1) {
+            try {
+              if (await containers[0].querySelector(`[data-chat-index="${probe}"]`)) {
+                loadStart = probe;
+                matched = true;
+                break;
+              }
+            } catch (_) { break; }
+          }
+        }
+      }
+
+      const metas = [];
+      const stampJobs = [];
+      for (let j = 0; j < containers.length; j += 1) {
+        const el = containers[j];
+        const hash = hashes[j] || '';
+        const cached = hash ? hashMetaCache.get(hash) : null;
+        const msgIdx = messages.length > 0 ? (loadStart - j) : (containers.length - 1 - j);
+        const msg = (msgIdx >= 0 && msgIdx < messages.length) ? messages[msgIdx] : null;
+        let role = msg
+          ? (String(msg.role || '').toLowerCase() === 'user' ? 'user' : 'char')
+          : (cached?.role || '');
+        if (!role && typeof el?.querySelector === 'function') {
+          try {
+            if (await el.querySelector('.risu-aurora-user')) role = 'user';
+            else if (await el.querySelector('.risu-aurora-char')) role = 'char';
+          } catch (_) {}
+        }
+        const turnKey = msg?.chatId
+          ? `id:${msg.chatId}`
+          : (cached?.turnKey || `idx:${msgIdx}`);
+        const meta = { turnKey, msgIdx, role: role || 'char', hash };
+        metas.push(meta);
+
+        if (!cached || !el._libraStampedHash || el._libraStampedHash !== (hash || turnKey)) {
+          el._libraStampedHash = hash || turnKey;
+          if (hash) {
+            if (hashMetaCache.size >= 400 && !hashMetaCache.has(hash)) {
+              const first = hashMetaCache.keys().next().value;
+              if (first !== undefined) hashMetaCache.delete(first);
+            }
+            hashMetaCache.set(hash, meta);
+          }
+          stampJobs.push(
+            safeSetXAttr(el, 'x-libra-turn', turnKey),
+            safeSetXAttr(el, 'x-libra-idx', String(msgIdx)),
+            safeSetXAttr(el, 'x-libra-role', meta.role)
+          );
+        }
+      }
+      // Stamp greeting message (idx = -1, direct child .risu-chat outside .chat-message-container)
+      try {
+        const greetingEl = await doc.querySelector?.('.default-chat-screen > .risu-chat[data-chat-index="-1"]');
+        if (greetingEl && !greetingEl._libraGreetingStamped) {
+          greetingEl._libraGreetingStamped = true;
+          stampJobs.push(safeSetXAttr(greetingEl, 'x-libra-role', 'char'), safeSetXAttr(greetingEl, 'x-libra-idx', '-1'));
+        }
+      } catch (_) {}
+      if (stampJobs.length) await Promise.all(stampJobs);
+      return { containers, metas, roomKey: chatSnap.roomKey, totalMsgs: messages.length || containers.length };
+    };
+
+    const detectChatAtBottom = async (screenEl, latestContainer, screenRect = null) => {
+      if (!screenEl) return true;
+      try {
+        if (typeof screenEl.hasClass === 'function' && await screenEl.hasClass('risu-chat-pinned')) {
+          return true;
+        }
+      } catch (_) {}
+      if (!latestContainer) return true;
+      const sRect = screenRect || await getElRect(screenEl);
+      const lRect = await getElRect(latestContainer);
+      const threshold = Math.max(40, Number(config.antiFlicker.bottomThresholdPx) || 120);
+      return lRect.bottom <= sRect.bottom + threshold;
+    };
+
+    const restoreElementAtOffset = async (targetEl, desiredOffsetTop, knownHeight = 0) => {
+      if (!targetEl || typeof targetEl.scrollIntoView !== 'function') return false;
+      isApplyingScrollRestore = true;
+      try {
+        let px = Math.round(Number(desiredOffsetTop) || 0);
+        if (px < 0) {
+          const h = knownHeight > 0 ? knownHeight : await getElHeight(targetEl);
+          if (h > 32) px = Math.max(-(h - 24), px);
+        }
+        await setElStyle(targetEl, 'scrollMarginTop', `${px}px`);
+        await targetEl.scrollIntoView({ behavior: 'instant', block: 'start' });
+        await setElStyle(targetEl, 'scrollMarginTop', '');
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        setTimeout(() => { isApplyingScrollRestore = false; }, 60);
+      }
+    };
+
+    const findAnchorContainer = async (doc, containers, metas, targetAnchor) => {
+      if (!targetAnchor || !containers.length) return { el: null, idx: -1, meta: null };
+      for (let i = 0; i < metas.length; i += 1) {
+        if (metas[i].turnKey === targetAnchor.turnKey) return { el: containers[i], idx: i, meta: metas[i] };
+      }
+      if (targetAnchor.hash) {
+        for (let i = 0; i < metas.length; i += 1) {
+          if (metas[i].hash && metas[i].hash === targetAnchor.hash) return { el: containers[i], idx: i, meta: metas[i] };
+        }
+      }
+      if (Number.isInteger(targetAnchor.msgIdx)) {
+        for (let i = 0; i < metas.length; i += 1) {
+          if (metas[i].msgIdx === targetAnchor.msgIdx) return { el: containers[i], idx: i, meta: metas[i] };
+        }
+      }
+      try {
+        const direct = await doc.querySelector?.(`.default-chat-screen .chat-message-container[x-libra-turn="${targetAnchor.turnKey}"]`);
+        if (direct) return { el: direct, idx: -1, meta: { turnKey: targetAnchor.turnKey, msgIdx: targetAnchor.msgIdx } };
+      } catch (_) {}
+      return { el: null, idx: -1, meta: null };
+    };
+
+    const captureScrollAnchor = async () => {
+      if (stopped || isApplyingScrollRestore) return anchorState;
+      const doc = rootDoc || await ensureRootDocument().catch(() => null);
+      if (!doc) return anchorState;
+      try {
+        const screenEl = await doc.querySelector?.('.default-chat-screen');
+        if (!screenEl) {
+          await updateQuickNavVisibility(false);
+          return anchorState;
+        }
+        const { containers, metas, roomKey, totalMsgs } = await syncChatDomMetadata(null, false);
+        if (!containers.length) {
+          anchorState = { roomKey, atBottom: true, turnKey: '', msgIdx: -1, hash: '', offsetTop: 0, totalMsgs: 0, capturedAt: Date.now() };
+          await updateQuickNavVisibility(false);
+          return anchorState;
+        }
+
+        const screenRect = await getElRect(screenEl);
+        const rects = await Promise.all(containers.map(el => getElRect(el)));
+        for (let i = 0; i < containers.length; i += 1) {
+          const h = rects[i].height || (rects[i].bottom - rects[i].top);
+          if (h >= 44) rememberTurnHeight(metas[i].turnKey, h);
+        }
+
+        const latestRect = rects[0];
+        let pinned = false;
+        try {
+          if (typeof screenEl.hasClass === 'function') pinned = Boolean(await screenEl.hasClass('risu-chat-pinned'));
+        } catch (_) {}
+        const threshold = Math.max(40, Number(config.antiFlicker.bottomThresholdPx) || 120);
+        const atBottom = pinned || (latestRect.bottom <= screenRect.bottom + threshold);
+
+        const readingLineY = screenRect.top + 36;
+        let bestIdx = 0;
+        let bestScore = Infinity;
+        for (let i = 0; i < rects.length; i += 1) {
+          const r = rects[i];
+          const h = r.height || (r.bottom - r.top);
+          if (h < 24 && containers.length > 1) continue;
+          if (r.bottom <= screenRect.top + 8 || r.top >= screenRect.bottom - 8) continue;
+          const spansReadingLine = r.top <= readingLineY && r.bottom > readingLineY;
+          const score = spansReadingLine ? -10000 + Math.abs(readingLineY - r.top) * 0.01 : Math.abs(r.top - readingLineY);
+          if (score < bestScore) {
+            bestScore = score;
+            bestIdx = i;
+          }
+        }
+
+        const chosenMeta = metas[bestIdx] || metas[0];
+        const chosenRect = rects[bestIdx] || rects[0];
+        anchorState = {
+          roomKey,
+          atBottom,
+          turnKey: chosenMeta.turnKey,
+          msgIdx: chosenMeta.msgIdx,
+          hash: chosenMeta.hash,
+          offsetTop: Math.round(chosenRect.top - screenRect.top),
+          totalMsgs,
+          capturedAt: Date.now(),
+        };
+        lastObservedRoomKey = roomKey;
+        lastObservedTotalMsgs = totalMsgs;
+        lastObservedContainerCount = containers.length;
+        lastObservedTopHash = metas[0]?.hash || metas[0]?.turnKey || '';
+        await updateQuickNavVisibility(!atBottom);
+        return anchorState;
+      } catch (_) {
+        return anchorState;
+      }
     };
 
     const releaseMessageHeightLocks = async () => {
       isLockActive = false;
       lockReleaseTimer = null;
-      if (reapplyDebounceTimer) {
-        clearTimeout(reapplyDebounceTimer);
-        reapplyDebounceTimer = null;
-      }
       const toUnlock = lockedEls.splice(0);
-      if (!rootDoc) return;
+      const doc = rootDoc;
+      if (!doc) return;
       try {
         if (toUnlock.length) {
           await Promise.all(toUnlock.map(el => setElStyle(el, 'minHeight', '')));
         }
-        if (config.antiFlicker.preserveScrollAnchor && lastAnchorIndex >= 0) {
-          const containersSafe = await rootDoc.querySelectorAll?.('.default-chat-screen .chat-message-container');
-          const containers = await unwrapArray(containersSafe);
-          if (lastAnchorIndex < containers.length) {
-            const screenEl = await rootDoc.querySelector?.('.default-chat-screen');
-            if (screenEl) {
-              const screenRect = await getElRect(screenEl);
-              const anchorRect = await getElRect(containers[lastAnchorIndex]);
-              if (anchorRect.bottom < screenRect.top + 20 || anchorRect.top > screenRect.bottom - 20) {
-                await containers[lastAnchorIndex].scrollIntoView?.({ behavior: 'instant', block: 'nearest' });
-              }
+        const scMode = normalizeScrollMode(config.antiFlicker.scrollMode);
+        if (scMode === 'off' || !anchorState) return;
+        const screenEl = await doc.querySelector?.('.default-chat-screen');
+        if (!screenEl) return;
+        if (!anchorState.atBottom && anchorState.turnKey) {
+          const { containers, metas, roomKey } = await syncChatDomMetadata(null, false);
+          if (roomKey !== anchorState.roomKey) return;
+          const found = await findAnchorContainer(doc, containers, metas, anchorState);
+          if (found.el) {
+            const screenRect = await getElRect(screenEl);
+            const curRect = await getElRect(found.el);
+            if (Math.abs((curRect.top - screenRect.top) - anchorState.offsetTop) > 6) {
+              await restoreElementAtOffset(found.el, anchorState.offsetTop);
             }
           }
         }
       } catch (_) {}
     };
 
-    const reapplyLocksToNewNodes = async () => {
-      if (!isLockActive || !config.antiFlicker.enabled || !rootDoc || !lastKnownHeights.length) return;
-      try {
-        const containersSafe = await rootDoc.querySelectorAll?.('.default-chat-screen .chat-message-container');
-        const allContainers = await unwrapArray(containersSafe);
-        const containers = allContainers.length <= 12 ? allContainers : allContainers.slice(-12);
-        const jobs = [];
-        for (let i = 0; i < containers.length && i < lastKnownHeights.length; i += 1) {
-          if (lastKnownHeights[i] >= 48) {
-            jobs.push(setElStyle(containers[i], 'minHeight', `${lastKnownHeights[i]}px`));
-            if (!lockedEls.includes(containers[i])) lockedEls.push(containers[i]);
-          }
-        }
-        if (jobs.length) await Promise.all(jobs);
-      } catch (_) {}
-    };
-
-    const scheduleReapplyLocks = () => {
-      if (!isLockActive || reapplyDebounceTimer || stopped) return;
-      reapplyDebounceTimer = setTimeout(async () => {
-        reapplyDebounceTimer = null;
-        await reapplyLocksToNewNodes();
-      }, 120);
+    const armLockReleaseTimer = () => {
+      isLockActive = true;
+      if (lockReleaseTimer) clearTimeout(lockReleaseTimer);
+      const lockDuration = Math.max(300, Math.min(3000, Number(config.antiFlicker.lockMs) || 850));
+      lockReleaseTimer = setTimeout(() => { void releaseMessageHeightLocks(); }, lockDuration);
     };
 
     const snapshotAndLockMessageHeights = async () => {
       if (!config.antiFlicker.enabled || !rootDoc || stopped) return;
       const now = Date.now();
-      if (isLockActive || now - lastSnapshotAt < 600) return;
+      if (now - lastSnapshotAt < 280) return;
       lastSnapshotAt = now;
-
       try {
-        const containersSafe = await rootDoc.querySelectorAll?.('.default-chat-screen .chat-message-container');
-        const allContainers = await unwrapArray(containersSafe);
-        if (!allContainers.length) return;
-        const targetContainers = allContainers.length <= 12
-          ? allContainers
-          : [...allContainers.slice(0, 6), ...allContainers.slice(-6)];
-
-        const measured = await Promise.all(targetContainers.map(el => getElHeight(el)));
-        const heights = measured.map((h, i) => (h >= 48 ? h : (lastKnownHeights[i] || 0)));
-
+        await captureScrollAnchor();
+        const { containers, metas } = await syncChatDomMetadata(null, false);
+        if (!containers.length) return;
+        const sampleCount = Math.min(containers.length, 14);
+        const sliceEls = containers.slice(0, sampleCount);
+        const measured = await Promise.all(sliceEls.map(el => getElHeight(el)));
         const writeJobs = [];
-        const nextLocked = [];
-        for (let i = 0; i < targetContainers.length; i += 1) {
-          if (heights[i] >= 48) {
-            writeJobs.push(setElStyle(targetContainers[i], 'minHeight', `${heights[i]}px`));
-            nextLocked.push(targetContainers[i]);
+        for (let i = 0; i < sliceEls.length; i += 1) {
+          const turnKey = metas[i].turnKey;
+          const h = measured[i] >= 44 ? measured[i] : (turnHeightMap.get(turnKey) || 0);
+          if (h >= 48) {
+            rememberTurnHeight(turnKey, h);
+            writeJobs.push(setElStyle(sliceEls[i], 'minHeight', `${h}px`));
+            if (!lockedEls.includes(sliceEls[i])) lockedEls.push(sliceEls[i]);
           }
         }
-        lockedEls = nextLocked;
-        if (writeJobs.length) await Promise.all(writeJobs);
+        if (writeJobs.length) {
+          await Promise.all(writeJobs);
+          armLockReleaseTimer();
+        }
+      } catch (_) {}
+    };
 
-        if (config.antiFlicker.preserveScrollAnchor) {
-          const screenEl = await rootDoc.querySelector?.('.default-chat-screen');
-          if (screenEl) {
-            const screenRect = await getElRect(screenEl);
-            const rects = await Promise.all(targetContainers.map(el => getElRect(el)));
-            let bestIdx = -1;
-            let bestScore = Infinity;
-            for (let i = 0; i < rects.length; i += 1) {
-              if (measured[i] < 48) continue;
-              const rect = rects[i];
-              if (rect.bottom > screenRect.top && rect.top < screenRect.bottom) {
-                const dist = Math.abs(screenRect.bottom - rect.bottom);
-                if (dist < bestScore) {
-                  bestScore = dist;
-                  bestIdx = i;
-                }
+    const handleChatDomRefresh = async () => {
+      if (stopped || !rootDoc) return { ok: false, reason: 'no_dom' };
+      try {
+        const screenEl = await rootDoc.querySelector?.('.default-chat-screen');
+        if (!screenEl) return { ok: false, reason: 'no_chat_screen' };
+        const { containers, metas, roomKey, totalMsgs } = await syncChatDomMetadata(null, true);
+        if (!containers.length) return { ok: true, action: 'empty' };
+
+        const roomChanged = Boolean(lastObservedRoomKey && roomKey !== lastObservedRoomKey);
+        const prevTotal = lastObservedTotalMsgs;
+        const prevContainerCount = lastObservedContainerCount;
+        const prevTopHash = lastObservedTopHash;
+        const curTopHash = metas[0]?.hash || metas[0]?.turnKey || '';
+        const newTurnAdded = !roomChanged && prevTotal > 0 && totalMsgs > prevTotal;
+        const onlyHistoryLoadedAbove = !roomChanged
+          && !newTurnAdded
+          && prevContainerCount > 0
+          && containers.length > prevContainerCount
+          && Boolean(prevTopHash)
+          && curTopHash === prevTopHash
+          && !(anchorState && anchorState.atBottom);
+
+        lastObservedRoomKey = roomKey;
+        lastObservedTotalMsgs = totalMsgs;
+        lastObservedContainerCount = containers.length;
+        lastObservedTopHash = curTopHash;
+
+        if (roomChanged) {
+          anchorState = null;
+          await captureScrollAnchor();
+          return { ok: true, action: 'room-reset' };
+        }
+
+        // 1) Re-apply keyed height locks to newly recreated turn containers whose async markdown hasn't expanded yet
+        if (config.antiFlicker.enabled) {
+          const checkSlice = containers.slice(0, Math.min(containers.length, 16));
+          const curHeights = await Promise.all(checkSlice.map(el => getElHeight(el)));
+          const lockJobs = [];
+          for (let i = 0; i < checkSlice.length; i += 1) {
+            const tk = metas[i].turnKey;
+            const curH = curHeights[i];
+            if (curH >= 48) {
+              rememberTurnHeight(tk, curH);
+            } else {
+              const savedH = turnHeightMap.get(tk) || 0;
+              if (savedH >= 48) {
+                lockJobs.push(setElStyle(checkSlice[i], 'minHeight', `${savedH}px`));
+                if (!lockedEls.includes(checkSlice[i])) lockedEls.push(checkSlice[i]);
               }
             }
-            if (bestIdx !== -1) lastAnchorIndex = bestIdx;
+          }
+          if (lockJobs.length) {
+            await Promise.all(lockJobs);
+            armLockReleaseTimer();
           }
         }
 
-        if (heights.some(v => v >= 48)) lastKnownHeights = heights;
-        isLockActive = true;
-        if (lockReleaseTimer) clearTimeout(lockReleaseTimer);
-        const lockDuration = Math.max(300, Math.min(3000, Number(config.antiFlicker.lockMs) || 850));
-        lockReleaseTimer = setTimeout(() => { void releaseMessageHeightLocks(); }, lockDuration);
-      } catch (_) {}
+        // 2) Enforce configured scroll mode so refresh never jumps to an unrelated turn
+        const scMode = normalizeScrollMode(config.antiFlicker.scrollMode);
+        if (scMode === 'off') return { ok: true, action: 'off' };
+
+        if (scMode === 'latest-start' && newTurnAdded) {
+          await scrollToLatestTurnStart();
+          return { ok: true, action: 'latest-start' };
+        }
+
+        if (!anchorState || anchorState.roomKey !== roomKey) {
+          await captureScrollAnchor();
+          return { ok: true, action: 'captured-initial' };
+        }
+
+        if (anchorState.turnKey) {
+          const found = await findAnchorContainer(rootDoc, containers, metas, anchorState);
+          if (found.el) {
+            const savedH = turnHeightMap.get(found.meta?.turnKey || anchorState.turnKey) || 0;
+            if (config.antiFlicker.enabled && savedH >= 48) {
+              const curAnchorH = await getElHeight(found.el);
+              if (curAnchorH < 48) {
+                await setElStyle(found.el, 'minHeight', `${savedH}px`);
+                if (!lockedEls.includes(found.el)) lockedEls.push(found.el);
+                armLockReleaseTimer();
+              }
+            }
+            const screenRect = await getElRect(screenEl);
+            const curRect = await getElRect(found.el);
+            const drift = (curRect.top - screenRect.top) - anchorState.offsetTop;
+            if (Math.abs(drift) > 6) {
+              await restoreElementAtOffset(found.el, anchorState.offsetTop, savedH);
+              return { ok: true, action: 'restored-anchor', turnKey: anchorState.turnKey, offsetTop: anchorState.offsetTop };
+            }
+            return { ok: true, action: 'anchor-stable', turnKey: anchorState.turnKey };
+          }
+        }
+        return { ok: true, action: 'noop' };
+      } catch (_) {
+        return { ok: false, reason: 'refresh_error' };
+      }
+    };
+
+    const scheduleChatDomRefresh = () => {
+      if (stopped || refreshDebounceTimer) return;
+      refreshDebounceTimer = setTimeout(() => {
+        refreshDebounceTimer = null;
+        void handleChatDomRefresh();
+      }, 32);
+    };
+
+    const scheduleCaptureScrollAnchor = () => {
+      if (stopped || isApplyingScrollRestore) return;
+      if (scrollCaptureTimer) clearTimeout(scrollCaptureTimer);
+      scrollCaptureTimer = setTimeout(() => {
+        scrollCaptureTimer = null;
+        if (!isLockActive && !isApplyingScrollRestore) void captureScrollAnchor();
+      }, 95);
     };
 
     const collectHostStyleTextList = async (doc) => {
@@ -3205,10 +3861,10 @@
       const texts = [];
       for (const el of styleEls) {
         try {
-          const ownAttr = typeof el.getAttribute === 'function' ? await el.getAttribute(STYLE_ATTR) : '';
-          const dockAttr = typeof el.getAttribute === 'function' ? await el.getAttribute('x-libra-book-dock') : '';
+          const ownAttr = await safeGetXAttr(el, STYLE_ATTR);
+          const dockAttr = await safeGetXAttr(el, 'x-libra-book-dock');
           if (ownAttr || dockAttr) continue;
-          const raw = typeof el.getTextContent === 'function' ? await el.getTextContent() : el.textContent;
+          const raw = await getElText(el);
           if (raw && String(raw).trim()) texts.push(String(raw));
         } catch (_) {}
       }
@@ -3284,14 +3940,34 @@
       }, 450);
     };
 
+    const syncHostHotkeys = async () => {
+      if (hotkeyEventRec) {
+        await unbindDomEvent(hotkeyEventRec);
+        hotkeyEventRec = null;
+      }
+      if (stopped || !rootDoc || !config.layout.enableHotkeys) return;
+      hotkeyEventRec = await bindDomEvent(rootDoc, 'keydown', (ev) => {
+        if (stopped || !config.layout.enableHotkeys) return;
+        if (!ev?.altKey || !ev?.shiftKey || ev?.ctrlKey || ev?.metaKey || ev?.repeat) return;
+        const code = String(ev?.code || '').toLowerCase();
+        const key = String(ev?.key || '').toLowerCase();
+        if (code === 'keys' || key === 's') {
+          void cycleStealthMode();
+        } else if (code === 'keyb' || key === 'b') {
+          void scrollToLatestTurnStart();
+        } else if (code === 'keyz' || key === 'z') {
+          void toggleZenMode();
+        }
+      });
+    };
+
     const setupAntiFlickerEngine = async () => {
       if (stopped) return;
       await upsertStyleTag('anti-flicker', buildStabilityCSS());
       if (!rootDoc) return;
 
-      if (pointerListenerId && typeof rootDoc.removeEventListener === 'function') {
-        try { await rootDoc.removeEventListener('pointerdown', pointerListenerId); } catch (_) {}
-        pointerListenerId = null;
+      while (boundDomEvents.length) {
+        await unbindDomEvent(boundDomEvents.pop());
       }
       if (mutationObserver && typeof mutationObserver.disconnect === 'function') {
         try { await mutationObserver.disconnect(); } catch (_) {}
@@ -3301,6 +3977,7 @@
         try { await stealthObserver.disconnect(); } catch (_) {}
         stealthObserver = null;
       }
+      await syncHostHotkeys();
 
       const api = getHostApi();
       if (normalizeStealthMode(config.stealth.mode) !== 'off' && config.stealth.scanBotStyles !== false && typeof api?.createMutationObserver === 'function') {
@@ -3315,33 +3992,35 @@
         } catch (_) {}
       }
 
-      if (!config.antiFlicker.enabled) return;
+      const scMode = normalizeScrollMode(config.antiFlicker.scrollMode);
+      const needScrollTracking = config.antiFlicker.enabled || scMode !== 'off' || config.layout.showQuickScrollPill || config.layout.distinctUserBubble;
+      if (!needScrollTracking) return;
 
-      if (typeof rootDoc.addEventListener === 'function') {
-        pointerListenerId = await rootDoc.addEventListener('pointerdown', async (ev) => {
-          if (ev?.pointerType === 'touch') return;
-          const tgt = ev?.target;
-          if (tgt) {
-            const tag = typeof tgt.tagName === 'string' ? tgt.tagName.toUpperCase() : '';
-            const isBtn = tag === 'BUTTON' || (typeof tgt.closest === 'function' && Boolean(tgt.closest('button, [role="button"]')));
-            if (!isBtn) return;
-          }
-          await snapshotAndLockMessageHeights();
-        }, { capture: true });
-      }
+      // Capture scroll anchor on scroll / scrollend (capture:true catches inner .default-chat-screen scroll on Document)
+      const sRec = await bindDomEvent(rootDoc, 'scroll', () => {
+        scheduleCaptureScrollAnchor();
+      }, { capture: true, passive: true });
+      if (sRec) boundDomEvents.push(sRec);
+      const seRec = await bindDomEvent(rootDoc, 'scrollend', () => {
+        if (!isLockActive && !isApplyingScrollRestore) void captureScrollAnchor();
+      }, { capture: true, passive: true });
+      if (seRec) boundDomEvents.push(seRec);
 
       if (typeof api?.createMutationObserver === 'function') {
         try {
           mutationObserver = await api.createMutationObserver(() => {
-            if (isLockActive) scheduleReapplyLocks();
+            scheduleChatDomRefresh();
             if (normalizeStealthMode(config.stealth.mode) !== 'off') scheduleStealthScan();
           });
-          const targetEl = (await rootDoc.querySelector?.('.default-chat-screen')) || (await rootDoc.querySelector?.('body'));
+          // Observe with subtree:true so Chats.svelte's nested <div class="flex flex-col-reverse"> swaps are caught!
+          const targetEl = (await rootDoc.querySelector?.('.default-chat-screen')) || (await rootDoc.querySelector?.('body')) || rootDoc.body;
           if (targetEl && mutationObserver?.observe) {
-            await mutationObserver.observe(targetEl, { childList: true, subtree: false });
+            await mutationObserver.observe(targetEl, { childList: true, subtree: true });
           }
         } catch (_) {}
       }
+
+      void captureScrollAnchor();
     };
 
     // ── 3. Layout + Stealth + Theme CSS Engine ──
@@ -3351,20 +4030,31 @@
       const s = config.stealth;
       const preset = PRESETS[t.preset] || PRESETS['ai-gemini'];
       const stealthMode = normalizeStealthMode(s.mode);
-      const fontStack = (FONT_STACKS[t.fontFamily] || FONT_STACKS.inherit).css;
+      const fontSpec = FONT_STACKS[t.fontFamily] || FONT_STACKS.inherit;
+      const fontStack = fontSpec.css;
       if (preset.useNativeDefault && fontStack === 'inherit' && !String(t.customCSS || '').trim() && !l.zenMode && !l.sidebarRight && stealthMode === 'off' && l.assetFit !== 'compact') {
         return '';
       }
 
+      const isLight = preset.scheme?.type === 'light';
       const rgb = preset.cardBgRgb || '20, 27, 46';
       const alpha = Math.max(0, Math.min(1, Number(t.surfaceAlpha)));
       const radius = Math.max(0, Math.min(28, Number(t.bubbleRadius)));
       const maxWidth = Math.max(560, Math.min(1200, Number(t.chatMaxWidth) || 780));
       const fontSize = Math.max(12, Math.min(22, Number(t.fontSize) || 15));
       const lineHeight = Math.max(1.2, Math.min(2.4, Number(t.lineHeight) || 1.75));
-      const accent = t.accentColor || '#8ab4f8';
-      const borderCol = preset.borderColor || 'rgba(255, 255, 255, 0.10)';
-      const dividerCol = preset.dividerColor || 'rgba(128, 128, 128, 0.12)';
+      const rawWeight = [400, 450, 500, 600].includes(Number(t.fontWeight)) ? Number(t.fontWeight) : 400;
+      const fontWeight = fontSpec.singleWeight ? 400 : rawWeight;
+      const accent = normalizeHexColor(t.accentColor, preset.defaults?.accentColor || '#8ab4f8');
+      const quote1Col = normalizeHexColor(t.quoteColor, preset.textTheme?.FontColorQuote1 || '#a8c7fa');
+      const quote2Col = normalizeHexColor(t.quote2Color, preset.textTheme?.FontColorQuote2 || quote1Col);
+      const italicCol = normalizeHexColor(t.italicColor, preset.textTheme?.FontColorItalic || (isLight ? '#57544d' : '#b8c0cf'));
+      const boldCol = preset.textTheme?.FontColorBold || (isLight ? '#0f0e0d' : '#ffffff');
+      const stdCol = preset.textTheme?.FontColorStandard || preset.scheme?.textcolor || (isLight ? '#1a1918' : '#e3e3e3');
+      const subCol = preset.scheme?.textcolor2 || (isLight ? '#6b6860' : '#9aa0a6');
+      const borderCol = preset.borderColor || (isLight ? 'rgba(26, 25, 24, 0.12)' : 'rgba(255, 255, 255, 0.10)');
+      const dividerCol = preset.dividerColor || (isLight ? 'rgba(26, 25, 24, 0.08)' : 'rgba(255, 255, 255, 0.06)');
+      const userBubbleBg = preset.userBubbleBg || preset.scheme?.selected || `rgba(${rgb}, 0.94)`;
       const badgeBg = preset.badgeBg || accent;
       const isEpub = t.bubbleStyle === 'epub';
       const isChatbot = t.bubbleStyle === 'chatbot';
@@ -3379,39 +4069,83 @@
       }
 
       if (l.floatingCapsuleInput && !preset.useNativeDefault) {
-        const inBg = preset.inputBg || `rgba(${rgb}, 0.92)`;
+        const inBg = preset.inputBg || `rgba(${rgb}, 0.94)`;
         const inBorder = preset.inputBorder || borderCol;
+        const capsuleRadius = Math.max(radius, 22);
+        const sendFg = isLight ? '#ffffff' : '#111318';
         css += `
+          .default-chat-screen > .risu-chat-input-bar,
           .default-chat-screen > div:first-child {
             max-width: ${maxWidth}px !important;
             width: calc(100% - 28px) !important;
             margin: 10px auto 16px auto !important;
             padding: 6px 8px !important;
-            background: ${inBg} !important;
+            background-color: ${inBg} !important;
             border: 1px solid ${inBorder} !important;
-            border-radius: ${Math.max(radius, 22)}px !important;
+            border-radius: ${capsuleRadius}px !important;
             align-items: center !important;
+            gap: 4px !important;
+            box-shadow: ${isLight ? '0 8px 24px rgba(20, 18, 14, 0.08)' : '0 10px 28px rgba(0, 0, 0, 0.34)'} !important;
           }
+          .default-chat-screen > .risu-chat-input-bar.sticky {
+            bottom: 10px !important;
+          }
+          .default-chat-screen > .risu-chat-input-bar:focus-within,
+          .default-chat-screen > div:first-child:focus-within {
+            border-color: ${accent} !important;
+          }
+          .default-chat-screen > .risu-chat-input-bar .text-input-area,
           .default-chat-screen > div:first-child .text-input-area {
             border: none !important;
             background: transparent !important;
             margin-left: 6px !important;
             padding: 8px 10px !important;
             font-size: 15px !important;
+            line-height: 1.55 !important;
             box-shadow: none !important;
+          }
+          .default-chat-screen > .risu-chat-input-bar > button,
+          .default-chat-screen > .risu-chat-input-bar > div:not(.risu-chat-menu) {
+            border: none !important;
+            border-radius: 999px !important;
+            margin-right: 0 !important;
+            background-color: transparent !important;
+          }
+          .default-chat-screen > .risu-chat-input-bar > button:hover,
+          .default-chat-screen > .risu-chat-input-bar > div:not(.risu-chat-menu):hover {
+            background-color: ${accent}22 !important;
+            color: ${stdCol} !important;
+          }
+          .default-chat-screen > .risu-chat-input-bar > .button-icon-send {
+            background-color: ${accent} !important;
+            color: ${sendFg} !important;
+          }
+          .default-chat-screen > .risu-chat-input-bar > .button-icon-send:hover {
+            opacity: 0.9 !important;
           }
         `;
       }
 
       if (l.hoverActionsOnly) {
         css += `
-          .default-chat-screen .risu-chat .button-icon-tray,
-          .default-chat-screen .risu-chat button.text-textcolor2 {
-            opacity: 0.12;
-          }
-          .default-chat-screen .risu-chat:hover .button-icon-tray,
-          .default-chat-screen .risu-chat:hover button.text-textcolor2 {
-            opacity: 1;
+          @media (hover: hover) {
+            .default-chat-screen .risu-chat .chat-width > .grow.flex.items-center.justify-end,
+            .default-chat-screen .risu-chat .risu-aurora-tools,
+            .default-chat-screen .risu-chat .button-icon-tray,
+            .default-chat-screen .risu-chat button.text-textcolor2 {
+              opacity: 0.14;
+            }
+            .default-chat-screen .chat-message-container:first-of-type .risu-chat .chat-width > .grow.flex.items-center.justify-end,
+            .default-chat-screen .chat-message-container:first-of-type .risu-chat .risu-aurora-tools {
+              opacity: 0.46;
+            }
+            .default-chat-screen .risu-chat:hover .chat-width > .grow.flex.items-center.justify-end,
+            .default-chat-screen .risu-chat:focus-within .chat-width > .grow.flex.items-center.justify-end,
+            .default-chat-screen .risu-chat:hover .risu-aurora-tools,
+            .default-chat-screen .risu-chat:hover .button-icon-tray,
+            .default-chat-screen .risu-chat:hover button.text-textcolor2 {
+              opacity: 1;
+            }
           }
         `;
       }
@@ -3432,7 +4166,10 @@
         css += `.default-chat-screen { background-color: ${scrollBg} !important; background-image: none !important; }\n`;
       }
       if (!preset.useNativeDefault) {
-        css += '.default-chat-screen .chat-message-container { contain: layout style; content-visibility: auto; contain-intrinsic-size: auto 260px; }\n';
+        const virtCss = config.antiFlicker.offscreenVirtualization
+          ? ' content-visibility: auto; contain-intrinsic-size: auto 260px;'
+          : '';
+        css += `.default-chat-screen .chat-message-container { position: relative; contain: layout style;${virtCss} }\n`;
       }
 
       if (isChatbot) {
@@ -3444,11 +4181,27 @@
             border-radius: 0 !important;
             box-shadow: none !important;
             margin: 0 auto !important;
-            padding: 18px 20px !important;
+            padding: 18px 22px !important;
             max-width: ${maxWidth}px !important;
             width: 100% !important;
           }
         `;
+        if (l.distinctUserBubble) {
+          css += `
+            .default-chat-screen .chat-message-container[x-libra-role="user"] .risu-chat {
+              background-color: ${userBubbleBg} !important;
+              border: 1px solid ${borderCol} !important;
+              border-radius: ${Math.max(16, radius)}px !important;
+              margin: 10px auto !important;
+              padding: 14px 20px !important;
+              width: calc(100% - 24px) !important;
+            }
+            html.risu-aurora .default-chat-screen .risu-aurora-user .risu-aurora-bubble {
+              background-color: ${userBubbleBg} !important;
+              border: 1px solid ${borderCol} !important;
+            }
+          `;
+        }
       } else if (isEpub) {
         const epubBg = alpha >= 0.94 ? `rgb(${rgb})` : `rgba(${rgb}, ${Math.max(alpha, 0.94)})`;
         css += `
@@ -3459,7 +4212,7 @@
             border-bottom: 1px solid ${dividerCol} !important;
             border-radius: 0 !important;
             margin: 0 auto !important;
-            padding: 22px 40px !important;
+            padding: 22px 42px !important;
             max-width: ${maxWidth}px !important;
             width: calc(100% - 24px) !important;
           }
@@ -3467,50 +4220,90 @@
             .default-chat-screen .risu-chat { padding: 18px 20px !important; width: 100% !important; }
           }
         `;
+        if (l.distinctUserBubble) {
+          css += `
+            .default-chat-screen .chat-message-container[x-libra-role="user"] .risu-chat {
+              background-color: ${userBubbleBg} !important;
+              border-left: 3px solid ${accent} !important;
+            }
+          `;
+        }
       } else if (t.bubbleStyle === 'glass') {
+        const glassAlpha = alpha > 0 ? Math.max(0.72, Math.min(0.95, alpha)) : 0.86;
+        const topEdge = isLight ? 'rgba(255, 255, 255, 0.65)' : `${accent}52`;
         css += `
           .default-chat-screen .risu-chat {
-            background: rgba(${rgb}, ${Math.max(alpha, 0.88)}) !important;
+            background-color: rgba(${rgb}, ${glassAlpha}) !important;
             border: 1px solid ${borderCol} !important;
+            border-top-color: ${topEdge} !important;
             border-radius: ${radius}px !important;
-            margin: 10px auto !important;
-            padding: 18px 22px !important;
+            margin: 11px auto !important;
+            padding: 18px 24px !important;
             max-width: ${maxWidth}px !important;
             width: calc(100% - 24px) !important;
           }
         `;
+        if (l.distinctUserBubble) {
+          css += `
+            .default-chat-screen .chat-message-container[x-libra-role="user"] .risu-chat {
+              background-color: ${userBubbleBg} !important;
+              border-color: ${accent}48 !important;
+            }
+          `;
+        }
       } else if (t.bubbleStyle === 'card') {
+        const cardAlpha = alpha > 0 ? Math.max(0.88, alpha) : 0.96;
         css += `
           .default-chat-screen .risu-chat {
-            background: rgba(${rgb}, ${Math.max(alpha, 0.85)}) !important;
+            background-color: rgba(${rgb}, ${cardAlpha}) !important;
             border: 1px solid ${borderCol} !important;
             border-radius: ${radius}px !important;
-            margin: 10px auto !important;
-            padding: 18px 22px !important;
+            margin: 12px auto !important;
+            padding: 19px 24px !important;
             max-width: ${maxWidth}px !important;
             width: calc(100% - 24px) !important;
           }
         `;
+        if (l.distinctUserBubble) {
+          css += `
+            .default-chat-screen .chat-message-container[x-libra-role="user"] .risu-chat {
+              background-color: ${userBubbleBg} !important;
+              border-left: 3px solid ${accent} !important;
+            }
+          `;
+        }
       } else if (t.bubbleStyle === 'flat') {
+        const flatAlpha = alpha > 0.05 ? alpha : 0.72;
         css += `
           .default-chat-screen .risu-chat {
-            background: rgba(${rgb}, ${alpha}) !important;
+            background-color: rgba(${rgb}, ${flatAlpha}) !important;
+            border: 1px solid ${dividerCol} !important;
             border-left: 3px solid ${accent} !important;
             border-radius: ${radius}px !important;
             margin: 8px auto !important;
-            padding: 14px 20px !important;
+            padding: 15px 22px !important;
             max-width: ${maxWidth}px !important;
             width: calc(100% - 24px) !important;
           }
         `;
+        if (l.distinctUserBubble) {
+          css += `
+            .default-chat-screen .chat-message-container[x-libra-role="user"] .risu-chat {
+              background-color: ${userBubbleBg} !important;
+              border-left-color: ${quote1Col} !important;
+            }
+          `;
+        }
       }
 
       if (l.compactHeaders) {
         css += `
-          .default-chat-screen .risu-chat .chat-width.text-xl {
-            font-size: 0.86rem !important;
+          .default-chat-screen .risu-chat .chat-width.text-xl,
+          .default-chat-screen .risu-chat .risu-aurora-name {
+            font-size: 0.85rem !important;
             font-weight: 600 !important;
-            opacity: 0.72;
+            letter-spacing: -0.01em;
+            opacity: 0.78;
             margin-bottom: 4px !important;
           }
         `;
@@ -3537,29 +4330,135 @@
 
       if (!preset.useNativeDefault) {
         const fontRule = fontStack !== 'inherit' ? `font-family: ${fontStack} !important;` : '';
+        const synthRule = fontSpec.singleWeight ? 'font-synthesis-weight: none;' : '';
         const justifyRule = t.justifyText ? 'text-align: justify; text-justify: inter-word;' : '';
-        const pGap = isEpub ? '0.9em' : isChatbot ? '0.72em' : '0.55em';
+        const customLs = Number.isFinite(Number(t.letterSpacingEm)) ? Number(t.letterSpacingEm) : (isEpub ? -0.015 : -0.01);
+        const autoPGap = isEpub ? 0.92 : isChatbot ? 0.74 : 0.6;
+        const pGapVal = Number(t.paragraphGapEm) > 0 ? Number(t.paragraphGapEm) : autoPGap;
+        const codeBg = isLight ? 'rgba(26, 25, 24, 0.06)' : 'rgba(255, 255, 255, 0.07)';
+        const italicStyleRule = t.cleanKoreanItalic
+          ? `font-style: normal !important; color: ${italicCol} !important;`
+          : `color: ${italicCol} !important;`;
+        const quoteWeightRule = (t.dialogueEmphasis && !fontSpec.singleWeight)
+          ? `font-weight: ${Math.min(600, fontWeight >= 500 ? 600 : 500)};`
+          : '';
+        const strongWeight = fontSpec.singleWeight ? 600 : 700;
 
         css += `
+          .default-chat-screen {
+            --FontColorStandard: ${stdCol};
+            --FontColorBold: ${boldCol};
+            --FontColorItalic: ${italicCol};
+            --FontColorQuote1: ${quote1Col};
+            --FontColorQuote2: ${quote2Col};
+          }
           .default-chat-screen .chattext {
             ${fontRule}
+            ${synthRule}
             font-size: ${fontSize}px !important;
+            font-weight: ${fontWeight};
             line-height: ${lineHeight} !important;
-            letter-spacing: ${isEpub ? '-0.015em' : '-0.01em'};
+            letter-spacing: ${customLs}em;
             word-break: keep-all;
+            line-break: strict;
+            text-wrap: pretty;
+            font-kerning: normal;
             overflow-wrap: break-word;
             -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            color: ${stdCol};
+            --tw-prose-body: ${stdCol};
+            --tw-prose-headings: ${boldCol};
+            --tw-prose-bold: ${boldCol};
+            --tw-prose-quotes: ${italicCol};
+            --tw-prose-quote-borders: ${accent};
+            --tw-prose-bullets: ${subCol};
+            --tw-prose-counters: ${subCol};
+            --tw-prose-hr: ${dividerCol};
+            --tw-prose-th-borders: ${borderCol};
+            --tw-prose-td-borders: ${dividerCol};
+            --tw-prose-code: ${quote1Col};
+            --tw-prose-pre-bg: ${codeBg};
+            --tw-prose-pre-code: ${stdCol};
           }
           .default-chat-screen .chattext p {
-            margin-top: ${pGap};
-            margin-bottom: ${pGap};
+            margin-top: ${pGapVal}em;
+            margin-bottom: ${pGapVal}em;
+            color: ${stdCol};
             ${justifyRule}
           }
+          .default-chat-screen .chattext p:first-child {
+            margin-top: 0.2em;
+          }
+          .default-chat-screen .chattext p:last-child {
+            margin-bottom: 0.2em;
+          }
+          .default-chat-screen .chattext :is(li, td, th) {
+            color: ${stdCol};
+            line-height: ${lineHeight};
+          }
+          .default-chat-screen .chattext :is(strong, b) {
+            color: ${boldCol};
+            font-weight: ${strongWeight};
+          }
+          .default-chat-screen .chattext :is(em, i) {
+            ${italicStyleRule}
+          }
+          .default-chat-screen .chattext mark[risu-mark="quote1"] {
+            background-color: transparent;
+            color: ${quote1Col} !important;
+            ${quoteWeightRule}
+          }
+          .default-chat-screen .chattext mark[risu-mark="quote2"] {
+            background-color: transparent;
+            color: ${quote2Col} !important;
+          }
+          .default-chat-screen .chattext blockquote {
+            border-left: 3px solid ${accent} !important;
+            background-color: ${codeBg};
+            padding: 0.55em 1em;
+            margin: ${pGapVal}em 0;
+            border-radius: 0 8px 8px 0;
+            color: ${italicCol};
+            font-style: normal;
+          }
+          .default-chat-screen .chattext hr {
+            border: 0;
+            border-top: 1px solid ${dividerCol};
+            margin: 1.15em 0;
+          }
+          .default-chat-screen .chattext :not(pre) > code {
+            background-color: ${codeBg};
+            color: ${quote1Col};
+            padding: 0.14em 0.42em;
+            border-radius: 6px;
+            font-size: 0.9em;
+          }
+          .default-chat-screen .chattext pre {
+            background-color: ${codeBg};
+            border: 1px solid ${borderCol};
+            border-radius: 10px;
+            padding: 0.85em 1.05em;
+          }
         `;
+        if (t.paragraphIndent) {
+          css += `
+            .default-chat-screen .chattext p + p {
+              text-indent: 1em;
+            }
+          `;
+        }
+        if (t.justifyText) {
+          css += `
+            @media (max-width: 540px) {
+              .default-chat-screen .chattext p { text-align: left; }
+            }
+          `;
+        }
       }
 
       if (stealthMode !== 'off') {
-        const ownEx = ':not([x-libra-book-dock]):not([x-libra-book-dock] *)';
+        const ownEx = `:not([x-libra-book-dock]):not([x-libra-book-dock] *):not([${QUICK_NAV_ATTR}]):not([${QUICK_NAV_ATTR}] *)`;
         const mediaSel = [
           '.default-chat-screen .risu-chat :is(img, video, picture, canvas, figure, object, embed, iframe, svg:has(image))',
           '.default-chat-screen .chattext :is(img, video, picture, canvas, figure, object, embed, iframe)',
@@ -3754,7 +4653,9 @@
           if (preset.textTheme && typeof api?.setCustomTextTheme === 'function') {
             await api.setCustomTextTheme({
               ...preset.textTheme,
-              FontColorQuote1: t.quoteColor || preset.textTheme.FontColorQuote1,
+              FontColorQuote1: normalizeHexColor(t.quoteColor, preset.textTheme.FontColorQuote1),
+              FontColorQuote2: normalizeHexColor(t.quote2Color, preset.textTheme.FontColorQuote2),
+              FontColorItalic: normalizeHexColor(t.italicColor, preset.textTheme.FontColorItalic),
             });
           }
         }
@@ -3763,8 +4664,11 @@
       }
 
       await syncWebFonts();
+      await upsertStyleTag('anti-flicker', buildStabilityCSS());
       await upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
       await scanAndSyncDynamicStealthCSS();
+      await ensureQuickScrollPill();
+      void syncChatDomMetadata(null, false);
       await syncTopBar();
     };
 
@@ -3772,12 +4676,34 @@
       const p = PRESETS[key];
       if (!p) return false;
       const wasNative = Boolean(PRESETS[config.theme.preset]?.useNativeDefault);
-      config.theme = { ...config.theme, preset: key, ...p.defaults };
-      if (p.stealthDefaults) {
-        const nextStealthMode = normalizeStealthMode(p.stealthDefaults.mode);
-        config.stealth = { ...config.stealth, ...p.stealthDefaults, mode: nextStealthMode };
+      const keepTypo = Boolean(config.layout.keepTypographyOnPreset && !p.useNativeDefault);
+      if (keepTypo) {
+        config.theme = {
+          ...config.theme,
+          preset: key,
+          bubbleStyle: p.defaults.bubbleStyle,
+          bubbleRadius: p.defaults.bubbleRadius,
+          accentColor: p.defaults.accentColor,
+          quoteColor: p.defaults.quoteColor,
+          quote2Color: '',
+          italicColor: '',
+          surfaceAlpha: p.defaults.surfaceAlpha,
+        };
+      } else {
+        config.theme = {
+          ...config.theme,
+          preset: key,
+          ...p.defaults,
+          quote2Color: '',
+          italicColor: '',
+          letterSpacingEm: p.isEpub ? -0.015 : -0.01,
+        };
+        if (p.stealthDefaults) {
+          const nextStealthMode = normalizeStealthMode(p.stealthDefaults.mode);
+          config.stealth = { ...config.stealth, ...p.stealthDefaults, mode: nextStealthMode };
+        }
+        if (p.layoutDefaults) config.layout = { ...config.layout, ...p.layoutDefaults };
       }
-      if (p.layoutDefaults) config.layout = { ...config.layout, ...p.layoutDefaults };
       if (p.useNativeDefault) {
         config.layout.showFloatingTopBar = false;
         config.layout.zenMode = false;
@@ -3791,19 +4717,32 @@
       return true;
     };
 
+    const resetPresetColors = async () => {
+      const p = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
+      config.theme.accentColor = p.defaults?.accentColor || '#8ab4f8';
+      config.theme.quoteColor = p.defaults?.quoteColor || p.textTheme?.FontColorQuote1 || '#a8c7fa';
+      config.theme.quote2Color = '';
+      config.theme.italicColor = '';
+      await saveConfig();
+      await applyAll();
+      return true;
+    };
+
     const resetToOriginal = async () => {
       config = cloneObj(DEFAULT_CONFIG);
-      config.theme = { ...config.theme, preset: 'original', ...PRESETS.original.defaults, customCSS: '' };
+      config.theme = { ...config.theme, preset: 'original', ...PRESETS.original.defaults, customCSS: '', quote2Color: '', italicColor: '' };
       config.stealth = { ...DEFAULT_CONFIG.stealth, ...PRESETS.original.stealthDefaults, customSelectors: '' };
       config.layout = {
         ...config.layout,
         showFloatingTopBar: false,
+        showQuickScrollPill: false,
         floatingCapsuleInput: false,
         zenMode: false,
         sidebarRight: false,
         hoverActionsOnly: false,
         compactHeaders: false,
       };
+      await removeQuickScrollPill();
       await saveConfig();
       await syncQuickSettingsToCore();
       await setupAntiFlickerEngine();
@@ -3844,6 +4783,8 @@
       #${BOOK_OVERLAY_ID} .ltb-columns p{margin:0 0 0.72em}
       #${BOOK_OVERLAY_ID} .ltb-columns h1,#${BOOK_OVERLAY_ID} .ltb-columns h2,#${BOOK_OVERLAY_ID} .ltb-columns h3{break-after:avoid;margin:0.6em 0 0.35em;font-size:1.08em}
       #${BOOK_OVERLAY_ID} .ltb-quote{color:var(--ltb-quote);font-weight:500}
+      #${BOOK_OVERLAY_ID} .ltb-quote2{color:var(--ltb-quote2,var(--ltb-sub))}
+      #${BOOK_OVERLAY_ID}[data-clean-italic="1"] .ltb-columns em{font-style:normal;color:var(--ltb-sub)}
       #${BOOK_OVERLAY_ID} .ltb-turn-tag{font-family:var(--ltb-ui-font);font-size:11px;color:var(--ltb-accent);margin-bottom:6px;font-weight:700;letter-spacing:.04em;break-after:avoid}
       #${BOOK_OVERLAY_ID} .ltb-user-block{background:var(--ltb-user-bg);color:var(--ltb-user-text);padding:10px 14px;border-radius:8px;border-left:3px solid var(--ltb-accent);margin:8px 0 14px;text-align:left;break-inside:avoid}
       #${BOOK_OVERLAY_ID} .ltb-char-block{margin:4px 0 18px}
@@ -3957,27 +4898,40 @@
       const cacheKey = `asset:${key}`;
       if (bookAssetUrlCache.has(cacheKey)) return bookAssetUrlCache.get(cacheKey);
       if (typeof api?.readImage !== 'function') return null;
-      try {
-        const raw = await api.readImage(key);
-        if (typeof raw === 'string' && isSafeBookImgUrl(raw)) {
-          cacheBookAssetUrl(cacheKey, raw);
-          return raw;
+      const candidates = [key];
+      const noLead = key.replace(/^\.?\//, '');
+      if (noLead && !candidates.includes(noLead)) candidates.push(noLead);
+      if (noLead.startsWith('assets/')) {
+        const bare = noLead.slice(7);
+        if (bare && !bare.includes('/') && !bare.includes('\\') && !candidates.includes(bare)) {
+          candidates.push(bare);
         }
-        const bytes = bytesToBookUint8(raw);
-        if (!bytes || !bytes.length) return null;
-        const mime = detectBookImageMime(bytes, key);
-        let url = '';
-        if (bytes.length > 262144 && typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
-          url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-          bookCreatedObjectUrls.add(url);
-        } else {
-          url = `data:${mime};base64,${uint8ToBookBase64(bytes)}`;
-        }
-        cacheBookAssetUrl(cacheKey, url);
-        return url;
-      } catch (_) {
-        return null;
+      } else if (noLead && !noLead.includes('/') && !noLead.includes('\\')) {
+        candidates.push(`assets/${noLead}`);
       }
+      for (const cand of candidates) {
+        try {
+          const raw = await api.readImage(cand);
+          if (typeof raw === 'string' && isSafeBookImgUrl(raw)) {
+            cacheBookAssetUrl(cacheKey, raw);
+            return raw;
+          }
+          const bytes = bytesToBookUint8(raw);
+          if (bytes && bytes.length) {
+            const mime = detectBookImageMime(bytes, cand);
+            let url = '';
+            if (bytes.length > 262144 && typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
+              url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+              bookCreatedObjectUrls.add(url);
+            } else {
+              url = `data:${mime};base64,${uint8ToBookBase64(bytes)}`;
+            }
+            cacheBookAssetUrl(cacheKey, url);
+            return url;
+          }
+        } catch (_) {}
+      }
+      return null;
     };
 
     const loadBookInlayUrl = async (inlayId, api = getHostApi()) => {
@@ -4078,10 +5032,21 @@
       };
       const addList = charObj?.additionalAssets;
       const emoList = charObj?.emotionImages;
+      const modFuzzy = [];
+      const pushModList = (list) => {
+        for (const item of list || []) {
+          const rawName = Array.isArray(item) ? item[0] : (item?.name || item?.key || '');
+          const rawPath = Array.isArray(item) ? item[1] : (item?.path || item?.key || '');
+          const ext = Array.isArray(item) ? item[2] : (item?.ext || '');
+          if (!rawName || !rawPath) continue;
+          pushEntry(false, rawName, rawPath, ext);
+          modFuzzy.push({ t: trimBookAssetKey(String(rawName).trim().toLowerCase()), p: String(rawPath).trim() });
+        }
+      };
       pushList(addList, true);
       pushList(emoList, !(Array.isArray(addList) && addList.length));
       for (const mod of enabledModules || []) {
-        if (mod && Array.isArray(mod.assets)) pushList(mod.assets, false);
+        if (mod && Array.isArray(mod.assets)) pushModList(mod.assets);
       }
       const cache = new Map();
       const lookup = (rawName) => {
@@ -4093,19 +5058,22 @@
         const key = decoded.toLowerCase();
         if (cache.has(key)) return cache.get(key);
         let found = exact.get(key) || noExt.get(stripBookMediaExt(key)) || null;
-        if (!found && fuzzy.length) {
+        if (!found && (fuzzy.length || modFuzzy.length)) {
           const target = trimBookAssetKey(key);
-          let best = null;
-          let bestDist = Infinity;
-          for (const it of fuzzy) {
-            const d = bookAssetEditDist(target, it.t, Math.min(bestDist, 5));
-            if (d < bestDist) {
-              bestDist = d;
-              best = it.p;
-              if (d === 0) break;
+          const scanFuzzy = (arr) => {
+            let best = null;
+            let bestDist = Infinity;
+            for (const it of arr) {
+              const d = bookAssetEditDist(target, it.t, Math.min(bestDist, 5));
+              if (d < bestDist) {
+                bestDist = d;
+                best = it.p;
+                if (d === 0) break;
+              }
             }
-          }
-          if (best && bestDist <= 4) found = best;
+            return (best && bestDist <= 4) ? best : null;
+          };
+          found = scanFuzzy(fuzzy) || scanFuzzy(modFuzzy);
         }
         cache.set(key, found);
         return found;
@@ -4496,6 +5464,7 @@
           else if (op === '==' || op === '===' || op === 'eq') res = lhs === rhs || (both && ln === rn);
           else if (op === 'isnot' || op === 'notequal' || op === 'not_equal') res = lhs !== rhs;
           else if (op === '!=' || op === '!==' || op === 'neq') res = lhs !== rhs && !(both && ln === rn);
+          else if (op === 'contains' || op === 'includes') res = lhs.includes(rhs);
           else if (op === '>' || op === 'gt' || op === 'greater' || op === 'greaterthan' || op === 'greater_than') res = both ? ln > rn : false;
           else if (op === '<' || op === 'lt' || op === 'less' || op === 'lessthan' || op === 'less_than') res = both ? ln < rn : false;
           else if (op === '>=' || op === 'gte' || op === 'greater_equal' || op === 'greaterequal' || op === 'greater_than_equal' || op === 'greaterthanequal') res = both ? ln >= rn : false;
@@ -4600,7 +5569,11 @@
         if (!inner || inner.startsWith('//')) return '';
         const assetM = /^(img|image|asset|emotion|raw|path|inlay|inlayed|inlayeddata)::([\s\S]+)$/i.exec(inner);
         if (assetM) {
+          const macroName = assetM[1].toLowerCase();
           const argVal = evalBookCBS(assetM[2], ctx, depth + 1);
+          if (ctx.evalAssetsForCond && (macroName === 'raw' || macroName === 'path')) {
+            return String(ctx.findAssetPath?.(argVal) || '');
+          }
           const tok = `\uE000LTMACRO_${preservedMacros.length}\uE001`;
           preservedMacros.push(`{{${assetM[1]}::${argVal}}}`);
           return tok;
@@ -4684,9 +5657,33 @@
           }
           return JSON.stringify(outList);
         }
+        if (cmd === 'makearray' || cmd === 'array' || cmd === 'a') {
+          return JSON.stringify(args.map(v => String(v ?? '').replace(/::/g, '\\u003A\\u003A')));
+        }
+        if (cmd === 'filter') {
+          let arr = [];
+          const rawArr = a0.trim();
+          try { const parsed = JSON.parse(rawArr); arr = Array.isArray(parsed) ? parsed.map(x => String(x ?? '')) : rawArr.split('§'); }
+          catch (_) { arr = rawArr ? rawArr.split('§') : []; }
+          const mode = a1.trim().toLowerCase();
+          if (mode === 'nonempty') arr = arr.filter(v => v !== '');
+          else if (mode === 'unique') arr = arr.filter((v, idx) => idx === arr.indexOf(v));
+          else arr = arr.filter((v, idx) => v !== '' && idx === arr.indexOf(v));
+          return JSON.stringify(arr);
+        }
         if (cmd === 'includes' || cmd === 'contains') {
           if (cmd === 'includes' && a0.trim().startsWith('[')) {
-            try { const a = JSON.parse(a0.trim()); if (Array.isArray(a)) return a.some(x => String(x) === a1) ? '1' : '0'; } catch (_) {}
+            try {
+              const a = JSON.parse(a0.trim());
+              if (Array.isArray(a)) {
+                const target = a1.trim();
+                const targetBare = stripBookMediaExt(target).toLowerCase();
+                return a.some(x => {
+                  const sx = String(x ?? '').replace(/\\u003A\\u003A/gi, '::');
+                  return sx === a1 || sx.toLowerCase() === target.toLowerCase() || (targetBare && stripBookMediaExt(sx).toLowerCase() === targetBare);
+                }) ? '1' : '0';
+              }
+            } catch (_) {}
           }
           return a0.includes(a1) ? '1' : '0';
         }
@@ -4897,12 +5894,18 @@
                 chosen = br.body;
                 break;
               }
-              if (tagType === 'when') {
-                const wr = evalBookWhenDetail(condExpr, ctx, depth);
-                if (wr.matched) { chosen = br.body; keepNl = wr.keep; break; }
-              } else if (isBookCbsTruthy(evalBookCBS(condExpr, ctx, depth + 1))) {
-                chosen = br.body;
-                break;
+              const prevCondFlag = ctx.evalAssetsForCond;
+              ctx.evalAssetsForCond = true;
+              try {
+                if (tagType === 'when') {
+                  const wr = evalBookWhenDetail(condExpr, ctx, depth);
+                  if (wr.matched) { chosen = br.body; keepNl = wr.keep; break; }
+                } else if (isBookCbsTruthy(evalBookCBS(condExpr, ctx, depth + 1))) {
+                  chosen = br.body;
+                  break;
+                }
+              } finally {
+                ctx.evalAssetsForCond = prevCondFlag;
               }
             }
             if (chosen) {
@@ -4998,15 +6001,41 @@
       } catch (_) {}
       if (typeof api?.getDatabase === 'function') {
         try {
-          db = await api.getDatabase(['username', 'personas', 'selectedPersona', 'modules', 'enabledModules', 'customscript', 'globalChatVariables']);
+          db = await api.getDatabase(['username', 'personas', 'selectedPersona', 'modules', 'enabledModules', 'moduleIntergration', 'customscript', 'globalChatVariables']);
         } catch (_) {
           db = null;
         }
       }
       const userName = resolveBookPersonaName(db, chatObj);
+      const personas = Array.isArray(db?.personas) ? db.personas : [];
+      const bindKey = String(chatObj?.bindedPersona || '').trim();
+      const boundPersona = bindKey ? personas.find(p => p && String(p.id || '') === bindKey) : null;
+      const selIdx = Number(db?.selectedPersona);
+      const activePersona = boundPersona || (Number.isInteger(selIdx) && selIdx >= 0 ? personas[selIdx] : null);
       const allMods = Array.isArray(db?.modules) ? db.modules : [];
-      const enabledSet = new Set([...(Array.isArray(db?.enabledModules) ? db.enabledModules : []), ...(Array.isArray(chatObj?.modules) ? chatObj.modules : [])]);
-      const enabledModules = allMods.filter(m => m && (enabledSet.has(m.id) || enabledSet.has(m.name)));
+      const integrationIds = typeof db?.moduleIntergration === 'string'
+        ? db.moduleIntergration.split(',').map(s => s.trim()).filter(Boolean)
+        : [];
+      const enabledSet = new Set([
+        ...(Array.isArray(db?.enabledModules) ? db.enabledModules : []),
+        ...(Array.isArray(chatObj?.modules) ? chatObj.modules : []),
+        ...(Array.isArray(charObj?.modules) ? charObj.modules : []),
+        ...(activePersona?.embeddedModule?.id ? [activePersona.embeddedModule.id] : []),
+        ...integrationIds,
+      ].filter(Boolean));
+      const seenModIds = new Set();
+      const enabledModules = [];
+      for (const m of allMods) {
+        if (!m) continue;
+        const matched = enabledSet.has(m.id) || (m.namespace && enabledSet.has(m.namespace)) || (m.name && enabledSet.has(m.name));
+        if (matched && !seenModIds.has(m.id)) {
+          seenModIds.add(m.id);
+          enabledModules.push(m);
+        }
+      }
+      if (activePersona?.embeddedModule && !seenModIds.has(activePersona.embeddedModule.id)) {
+        enabledModules.push(activePersona.embeddedModule);
+      }
       const displayScripts = collectBookDisplayScripts(db, enabledModules, charObj);
       const findAssetPath = buildBookAssetLookup(charObj, enabledModules);
       const charAssetNames = (Array.isArray(charObj?.additionalAssets) ? charObj.additionalAssets : [])
@@ -5142,6 +6171,7 @@
           enabledModules: bookCtx.enabledModules || [],
           charAssetNames: bookCtx.charAssetNames || [],
           emotionNames: bookCtx.emotionNames || [],
+          findAssetPath: bookCtx.findAssetPath || null,
         };
         if (txt.includes('{{')) txt = evalBookCBS(txt, cCtx);
         if (cCtx.displayScripts.length) txt = applyBookDisplayRegex(txt, cCtx);
@@ -5391,6 +6421,8 @@
         s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
         s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
         s = s.replace(/(&quot;[^&\n]{1,240}?&quot;|“[^”\n]{1,240}?”)/g, '<span class="ltb-quote">$1</span>');
+        s = s.replace(/(‘[^’\n]{1,240}?’)/g, '<span class="ltb-quote2">$1</span>');
+        s = s.replace(/(^|[\s(])(&#39;[^&\n]{1,200}?&#39;)(?=$|[\s.,!?…)])/g, '$1<span class="ltb-quote2">$2</span>');
         return s;
       };
 
@@ -5674,15 +6706,12 @@
     const collectLiveDomChatImages = async () => {
       const doc = rootDoc || await ensureRootDocument().catch(() => null);
       if (!doc) return [];
-      const readText = async (el) => {
-        if (!el) return '';
-        try {
-          if (typeof el.getTextContent === 'function') return String((await el.getTextContent()) || '');
-        } catch (_) {}
-        return String(el.textContent || '');
-      };
+      const readText = (el) => getElText(el);
       const readAttr = async (el, k) => {
         if (!el) return '';
+        if (k === 'style' && typeof el.getStyleAttribute === 'function') {
+          try { return String((await el.getStyleAttribute()) || ''); } catch (_) {}
+        }
         try {
           if (typeof el.getAttribute === 'function') return String((await el.getAttribute(k)) || '');
         } catch (_) {}
@@ -5699,6 +6728,17 @@
         }
         return urls;
       };
+      const extractHtmlImgUrls = (htmlStr) => {
+        const found = [];
+        const s = String(htmlStr || '');
+        const imgRx = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
+        let m;
+        while ((m = imgRx.exec(s)) !== null) {
+          const u = String(m[1] ?? m[2] ?? m[3] ?? '').trim();
+          if (u && isSafeBookImgUrl(u)) found.push(u);
+        }
+        return found;
+      };
       let chatEls = await unwrapArray(await doc.querySelectorAll?.('.default-chat-screen .risu-chat'));
       if (!chatEls.length) {
         chatEls = await unwrapArray(await doc.querySelectorAll?.('.default-chat-screen .chat-message-container'));
@@ -5713,14 +6753,26 @@
           const pushUrl = (u) => {
             if (u && isSafeBookImgUrl(u) && !seenUrl.has(u)) { seenUrl.add(u); urls.push(u); }
           };
-          const imgNodes = await unwrapArray(await textNode.querySelectorAll?.('img'));
-          for (const im of imgNodes) {
-            pushUrl(await readAttr(im, 'src') || String(im.src || ''));
+          // RisuAI SafeElement blocks getAttribute('src'), so prefer getInnerHTML() first.
+          if (typeof textNode.getInnerHTML === 'function') {
+            try {
+              const rawHtml = String((await textNode.getInnerHTML()) || '');
+              if (rawHtml) {
+                for (const u of extractHtmlImgUrls(rawHtml)) pushUrl(u);
+                for (const u of extractStyleImgUrls(rawHtml)) pushUrl(u);
+              }
+            } catch (_) {}
           }
-          const styledNodes = await unwrapArray(await textNode.querySelectorAll?.('[style*="url("], [style*="background-image"]'));
-          for (const sn of styledNodes) {
-            const stAttr = await readAttr(sn, 'style');
-            for (const u of extractStyleImgUrls(stAttr)) pushUrl(u);
+          if (!urls.length) {
+            const imgNodes = await unwrapArray(await textNode.querySelectorAll?.('img'));
+            for (const im of imgNodes) {
+              pushUrl(await readAttr(im, 'src') || String(im.src || ''));
+            }
+            const styledNodes = await unwrapArray(await textNode.querySelectorAll?.('[style*="url("], [style*="background-image"]'));
+            for (const sn of styledNodes) {
+              const stAttr = await readAttr(sn, 'style');
+              for (const u of extractStyleImgUrls(stAttr)) pushUrl(u);
+            }
           }
           if (norm.length >= 8 && urls.length) {
             out.push({ norm, head: norm.slice(0, 32), tail: norm.slice(-28), urls });
@@ -5782,6 +6834,9 @@
     const closeBookReader = async () => {
       if (!bookState) return true;
       const st = bookState;
+      if (st.memKey && Number.isFinite(st.spreadIdx)) {
+        bookSpreadMemory.set(st.memKey, { spreadIdx: st.spreadIdx, messageCount: st.messageCount });
+      }
       bookState = null;
       st.hydrateSeq += 1;
       if (st.flipTimer) clearTimeout(st.flipTimer);
@@ -5808,6 +6863,7 @@
       const sMode = normalizeStealthMode(config.stealth.mode);
       root.setAttribute?.('data-paper', paper);
       root.setAttribute?.('data-stealth', sMode);
+      root.setAttribute?.('data-clean-italic', config.theme.cleanKoreanItalic ? '1' : '0');
       const setCssVar = (k, v) => {
         if (root.style?.setProperty) root.style.setProperty(k, v);
         else if (root.style) root.style[k] = v;
@@ -5939,12 +6995,14 @@
       const bookCtx = await readActiveChatForBook();
       const { charName, chatName, messages } = bookCtx;
       const preparedTurns = buildBookPreparedTurns(messages, bookCtx);
-      if (preparedTurns.some(p => !p.imgs.length)) {
+      const hasAssetErr = (s) => /에셋\s*오류|찾을\s*수\s*없습니다/.test(String(s || ''));
+      if (preparedTurns.some(p => !p.imgs.length || hasAssetErr(p.cleanText))) {
         const domImgs = await collectLiveDomChatImages().catch(() => []);
         if (domImgs.length) {
           for (let ti = 0; ti < preparedTurns.length; ti += 1) {
             const prep = preparedTurns[ti];
-            if (prep.imgs.length) continue;
+            const errTurn = hasAssetErr(prep.cleanText);
+            if (prep.imgs.length && !errTurn) continue;
             const normTurn = String(prep.cleanText || '').replace(/\s+/g, '');
             if (normTurn.length < 12) continue;
             const hit = domImgs.find((d) => {
@@ -5960,7 +7018,10 @@
                 prep.imgs.push({ kind: 'url', ref: u, assetPath: '', alt: '' });
                 return `\uE000LTBIMG_${idx}\uE001`;
               });
-              prep.cleanText = `${prep.cleanText ? `${prep.cleanText}\n\n` : ''}${tokens.join('\n')}`;
+              const cleaned = errTurn
+                ? prep.cleanText.replace(/⚠️?\s*에셋\s*오류[^\n]*/g, '').trim()
+                : prep.cleanText;
+              prep.cleanText = `${cleaned ? `${cleaned}\n\n` : ''}${tokens.join('\n')}`;
             }
           }
         }
@@ -6008,12 +7069,21 @@
       });
       wrap.innerHTML = renderShellHtml(columnsHtml, sMode, paper);
 
+      const memKey = `${charName}::${chatName}`;
+      const remembered = (opts.spread === undefined && config.layout.rememberBookPage)
+        ? bookSpreadMemory.get(memKey)
+        : null;
+      const initialPendingJump = opts.spread !== undefined
+        ? Number(opts.spread)
+        : (remembered && remembered.messageCount === messages.length ? remembered.spreadIdx : 'end');
+
       bookState = {
         el: wrap,
+        memKey,
         renderShellHtml,
         paper,
         spreadIdx: 0,
-        pendingJump: opts.spread !== undefined ? Number(opts.spread) : 'end',
+        pendingJump: initialPendingJump,
         hasMeasuredLayout: false,
         colOffsets: [],
         totalPages: 1,
@@ -6200,8 +7270,9 @@
       try { await getHostApi()?.showContainer?.('fullscreen'); } catch (_) {}
       if (!bookState || bookState.el !== wrap) return { ok: false, reason: 'closed' };
 
-      layoutBookSpreads(opts.spread === undefined);
+      layoutBookSpreads(initialPendingJump === 'end');
       if (opts.spread !== undefined) goToBookSpread(Number(opts.spread), false);
+      else if (typeof initialPendingJump === 'number') goToBookSpread(initialPendingJump, false);
       if (sMode !== 'hide') void hydrateBookPendingAssets();
 
       const settlePass = () => {
@@ -6232,6 +7303,7 @@
       const pvText = p.scheme ? p.scheme.textcolor : '#d4d4d8';
       const pvSub = p.scheme ? p.scheme.textcolor2 : '#71717a';
       const pvAccent = p.defaults.accentColor;
+      const pvQuote = p.textTheme?.FontColorQuote1 || pvAccent;
       const pvUser = p.userBubbleBg || (p.scheme ? p.scheme.selected : '#2a2a30');
       const pvAvatar = p.badgeBg || pvAccent;
       const pvInputBg = p.inputBg || pvUser;
@@ -6244,8 +7316,8 @@
         <div class="ts-pv" style="background:${escHtml(pvBg)}">
           ${tag}
           <div class="ts-pv-user" style="background:${escHtml(pvUser)}"></div>
-          <div class="ts-pv-row"><span class="ts-pv-av" style="background:${escHtml(pvAvatar)}"></span><span class="ts-pv-line" style="background:${escHtml(pvText)};width:62%"></span></div>
-          <div class="ts-pv-row"><span class="ts-pv-av" style="background:transparent"></span><span class="ts-pv-line" style="background:${escHtml(pvSub)};width:44%"></span></div>
+          <div class="ts-pv-row"><span class="ts-pv-av" style="background:${escHtml(pvAvatar)}"></span><span class="ts-pv-line" style="background:${escHtml(pvText)};width:60%"></span></div>
+          <div class="ts-pv-row"><span class="ts-pv-av" style="background:transparent"></span><span class="ts-pv-quote" style="background:${escHtml(pvQuote)};width:48%"></span></div>
           <div class="ts-pv-input" style="background:${escHtml(pvInputBg)};border-color:${escHtml(pvInputBorder)}"><i style="background:${escHtml(pvAccent)}"></i></div>
         </div>
         <div class="ts-title">${escHtml(p.label)}</div>
@@ -6267,15 +7339,27 @@
       </label>
     `;
 
+    const colorBoxHtml = (title, pathStr, hexVal) => `
+      <label class="ts-color-box" data-ts-live-item="1">
+        <span>${escHtml(title)}<small>${escHtml(hexVal)}</small></span>
+        <input class="ts-color-inp" type="color" value="${escHtml(hexVal.slice(0, 7))}" data-ext-change="ts-field" data-path="${escHtml(pathStr)}">
+      </label>
+    `;
+
     const presetsTabHtml = () => {
       const permBanner = domPermissionGranted
-        ? '<div class="ts-banner ok">RisuAI 화면 접근이 허용되어 테마·스텔스·미니 바가 바로 적용되고 있습니다.</div>'
+        ? '<div class="ts-banner ok">RisuAI 화면 접근이 허용되어 테마·가독성·스텔스·스크롤 보호가 바로 적용되고 있습니다.</div>'
         : `<div class="ts-banner warn"><span>RisuAI 화면 접근이 허용되지 않아 기본 색상만 적용됩니다. 버튼을 눌러 허용해 주세요.</span><button type="button" class="ext-app-btn" data-ext-action="ts-req-perm">화면 접근 허용</button></div>`;
+      const keepOn = Boolean(config.layout.keepTypographyOnPreset);
       return `<div class="ts-wrap">
         ${permBanner}
         <div class="ext-app-card">
           <h4>🎨 RisuAI 메인 화면 테마 프리셋 (${Object.keys(PRESETS).length}종)</h4>
-          <p class="ext-app-sub" style="margin:0 0 12px">원래 RisuAI 채팅창과 봇 메뉴를 유지한 채 공홈 위장·EPUB 전자책·감성 다크 스킨을 적용합니다.</p>
+          <p class="ext-app-sub" style="margin:0 0 10px">원래 RisuAI 채팅창과 봇 메뉴를 유지한 채 공홈 위장·EPUB 전자책·감성 다크 스킨을 적용합니다.</p>
+          <label class="ts-presets-top">
+            <span style="font-size:12.5px;color:var(--lb-text,#e8eaf0)"><strong>🔒 내 글꼴·크기·스텔스 설정 유지하고 테마만 바꾸기</strong><span style="display:block;font-size:11.5px;color:var(--lb-muted,#9aa2b3);margin-top:2px">켜 두면 프리셋 카드를 눌러도 맞춰 놓은 글꼴, 글자 크기, 줄 간격, 본문 너비, 스텔스 모드가 초기화되지 않습니다.</span></span>
+            <input type="checkbox" data-ext-change="ts-field" data-path="layout.keepTypographyOnPreset"${keepOn ? ' checked' : ''}>
+          </label>
           <div class="ts-presets">${renderPresetCardsHtml()}</div>
         </div>
       </div>`;
@@ -6284,13 +7368,27 @@
     const styleTabHtml = () => {
       const t = config.theme;
       const l = config.layout;
+      const preset = PRESETS[t.preset] || PRESETS['ai-gemini'];
+      const isLight = preset.scheme?.type === 'light';
+      const effAccent = normalizeHexColor(t.accentColor, preset.defaults?.accentColor || '#8ab4f8');
+      const effQuote1 = normalizeHexColor(t.quoteColor, preset.textTheme?.FontColorQuote1 || '#a8c7fa');
+      const effQuote2 = normalizeHexColor(t.quote2Color, preset.textTheme?.FontColorQuote2 || effQuote1);
+      const effItalic = normalizeHexColor(t.italicColor, preset.textTheme?.FontColorItalic || (isLight ? '#57544d' : '#b8c0cf'));
+      const effStd = preset.textTheme?.FontColorStandard || preset.scheme?.textcolor || '#e3e3e3';
+      const effBg = preset.pageBg || preset.scheme?.bgcolor || '#131314';
       const bubbles = [
-        ['chatbot', '🤖 AI 챗봇 공홈'],
-        ['epub', '📖 EPUB 전자책'],
-        ['glass', '글래스 톤 카드'],
-        ['card', '솔리드 카드'],
-        ['flat', '플랫 액센트 바'],
+        ['chatbot', '🤖 AI 챗봇 공홈 (유저 캡슐 · AI 오픈 캔버스)'],
+        ['epub', '📖 EPUB 전자책 (종이 지면)'],
+        ['glass', '✨ 글래스 톤 카드 (상단 하이라이트)'],
+        ['card', '🗂️ 솔리드 카드'],
+        ['flat', '▍ 플랫 액센트 바'],
         ['default', '기본 레이아웃'],
+      ];
+      const weights = [
+        [400, '400 · 기본 (가벼움)'],
+        [450, '450 · 선명함 (가변 글꼴 권장)'],
+        [500, '500 · 또렷함 (장시간 가독성)'],
+        [600, '600 · 굵직함'],
       ];
       return `<div class="ts-wrap">
         <div class="ext-app-card">
@@ -6303,26 +7401,52 @@
               </select>
             </div>
             <div class="ts-field" data-ts-live-item="1">
+              <div class="ts-field-lbl"><span>본문 글자 굵기</span></div>
+              <select class="ext-app-select" data-ext-change="ts-field" data-path="theme.fontWeight">
+                ${weights.map(([w, lbl]) => `<option value="${w}"${Number(t.fontWeight || 400) === w ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="ts-field" data-ts-live-item="1" style="grid-column:1 / -1">
               <div class="ts-field-lbl"><span>본문 글꼴 (웹폰트 자동 적용)</span></div>
               <select class="ext-app-select" data-ext-change="ts-field" data-path="theme.fontFamily">
                 ${Object.entries(FONT_STACKS).map(([k, f]) => `<option value="${k}"${t.fontFamily === k ? ' selected' : ''}>${escHtml(f.label)}</option>`).join('')}
               </select>
-              <div class="ts-font-preview" data-ts-font-preview="1" style="font-family:${escHtml((FONT_STACKS[t.fontFamily] || FONT_STACKS.inherit).css)}">가나다라 · “대사와 서술이 이 글꼴로 표시됩니다.” 1234</div>
+              <div class="ts-font-preview" data-ts-font-preview="1" style="background:${escHtml(effBg)};color:${escHtml(effStd)};font-family:${escHtml((FONT_STACKS[t.fontFamily] || FONT_STACKS.inherit).css)};font-weight:${Number(t.fontWeight || 400)};line-height:${Number(t.lineHeight || 1.75)};letter-spacing:${Number(t.letterSpacingEm ?? -0.01)}em">
+                차분한 밤공기 사이로 목소리가 스며들었다. <span style="color:${escHtml(effQuote1)};font-weight:${t.dialogueEmphasis ? 500 : 'inherit'}">“가독성이 좋아야 긴 서사도 눈이 편안하니까.”</span> <span style="color:${escHtml(effItalic)};font-style:${t.cleanKoreanItalic ? 'normal' : 'italic'}">‘속마음과 대사가 한눈에 구분된다.’</span>
+              </div>
             </div>
             ${rangeGaugeHtml({ label: '본문 최대 너비', action: 'ts-field', path: 'theme.chatMaxWidth', min: 580, max: 1160, step: 20, value: t.chatMaxWidth, unit: 'px', liveItem: true })}
-            ${rangeGaugeHtml({ label: '글자 크기', action: 'ts-field', path: 'theme.fontSize', min: 13, max: 21, step: 1, value: t.fontSize, unit: 'px', liveItem: true })}
+            ${rangeGaugeHtml({ label: '글자 크기', action: 'ts-field', path: 'theme.fontSize', min: 13, max: 22, step: 1, value: t.fontSize, unit: 'px', liveItem: true })}
             ${rangeGaugeHtml({ label: '줄 간격', action: 'ts-field', path: 'theme.lineHeight', min: 1.3, max: 2.3, step: 0.05, value: t.lineHeight, liveItem: true })}
+            ${rangeGaugeHtml({ label: '자간 (글자 간격)', action: 'ts-field', path: 'theme.letterSpacingEm', min: -0.03, max: 0.06, step: 0.005, value: t.letterSpacingEm ?? -0.01, unit: 'em', liveItem: true })}
+            ${rangeGaugeHtml({ label: '문단 간격 (0=자동)', action: 'ts-field', path: 'theme.paragraphGapEm', min: 0, max: 1.4, step: 0.05, value: t.paragraphGapEm ?? 0, unit: 'em', liveItem: true })}
             ${rangeGaugeHtml({ label: '말풍선 둥글기', action: 'ts-field', path: 'theme.bubbleRadius', min: 0, max: 28, step: 1, value: t.bubbleRadius, unit: 'px', liveItem: true })}
           </div>
         </div>
         <div class="ext-app-card">
+          <h4>🎨 대사 · 속마음 색상 & 한국어 가독성 보정</h4>
+          <div class="ts-color-grid">
+            ${colorBoxHtml('포인트 강조색', 'theme.accentColor', effAccent)}
+            ${colorBoxHtml('큰따옴표 대사 (“…”)', 'theme.quoteColor', effQuote1)}
+            ${colorBoxHtml('작은따옴표 (‘…’)', 'theme.quote2Color', effQuote2)}
+            ${colorBoxHtml('기울임 · 속마음 (*…*)', 'theme.italicColor', effItalic)}
+          </div>
+          <div class="ts-actions" style="margin:8px 0 6px" data-ts-live-hide="1">
+            <button type="button" class="ext-app-btn" data-ext-action="ts-reset-colors">↺ 현재 프리셋 기본 색상으로 복원</button>
+          </div>
+          ${switchRowHtml('유저 메시지와 AI 메시지 시각 분리', '프리셋별 유저 전용 배경(캡슐/북마크 틴트)을 적용해 내 입력과 AI 응답이 섞여 보이지 않게 합니다.', 'ts-field', 'layout.distinctUserBubble', l.distinctUserBubble !== false, true)}
+          ${switchRowHtml('대사 가독성 강조', '큰따옴표 대사에 미세한 중량감과 선명한 색 대비를 주어 긴 지문 속에서도 대사가 또렷이 읽힙니다.', 'ts-field', 'theme.dialogueEmphasis', t.dialogueEmphasis !== false, true)}
+          ${switchRowHtml('한글 기울임 번짐 방지 (정체 보정)', '한글 폰트에 브라우저 강제 기울임(합성 이탤릭)이 걸려 획이 자글거리는 현상을 막고 전용 색상으로 깔끔히 구분합니다.', 'ts-field', 'theme.cleanKoreanItalic', t.cleanKoreanItalic !== false, true)}
+          ${switchRowHtml('전자책 문단 첫 줄 들여쓰기 (1em)', '연속된 서술 문단의 첫머리를 한 글자 들여써 종이 소설책 호흡을 만듭니다.', 'ts-field', 'theme.paragraphIndent', Boolean(t.paragraphIndent), true)}
+        </div>
+        <div class="ext-app-card">
           <h4>🎛️ 화면 배치 옵션</h4>
-          ${switchRowHtml('문단 양쪽 정렬', '서술 문단을 책처럼 좌우 균등 정렬합니다.', 'ts-field', 'theme.justifyText', t.justifyText, true)}
-          ${switchRowHtml('입력창을 중앙 캡슐 도크 형태로 변환', '공홈 AI 챗봇처럼 둥근 플로팅 입력창을 적용합니다.', 'ts-field', 'layout.floatingCapsuleInput', l.floatingCapsuleInput, true)}
+          ${switchRowHtml('문단 양쪽 정렬', '서술 문단을 책처럼 좌우 균등 정렬합니다 (좁은 모바일 폭에서는 공백 벌어짐을 자동 완화).', 'ts-field', 'theme.justifyText', t.justifyText, true)}
+          ${switchRowHtml('입력창을 중앙 캡슐 도크 형태로 변환', '공홈 AI 챗봇처럼 전송·메뉴 버튼까지 일체화된 둥근 플로팅 입력창을 적용합니다.', 'ts-field', 'layout.floatingCapsuleInput', l.floatingCapsuleInput, true)}
           ${switchRowHtml('젠(Zen) 집중 모드 — 사이드바 숨김', '사이드바를 감추고 본문에만 집중합니다.', 'ts-field', 'layout.zenMode', l.zenMode, true)}
           ${switchRowHtml('사이드바 좌↔우 반전 배치', '채팅 목록 사이드바를 오른쪽으로 옮깁니다.', 'ts-field', 'layout.sidebarRight', l.sidebarRight, true)}
-          ${switchRowHtml('메시지 수정/삭제 버튼 호버 시에만 표시', '평소엔 버튼을 흐리게 숨겨 읽기 몰입감을 높입니다.', 'ts-field', 'layout.hoverActionsOnly', l.hoverActionsOnly, true)}
-          ${switchRowHtml('화자 이름 작게', '메시지 위 이름을 작게 줄여 본문을 더 보여 줍니다.', 'ts-field', 'layout.compactHeaders', l.compactHeaders, true)}
+          ${switchRowHtml('메시지 수정/삭제 버튼 호버 시에만 표시', '평소엔 상단 도구 아이콘을 은은히 숨겨 읽기 몰입감을 높입니다 (터치 화면 자동 예외).', 'ts-field', 'layout.hoverActionsOnly', l.hoverActionsOnly, true)}
+          ${switchRowHtml('화자 이름 작게', '메시지 위 이름을 단정하게 줄여 본문에 시선을 모아 줍니다.', 'ts-field', 'layout.compactHeaders', l.compactHeaders, true)}
           <div class="ts-grid" style="margin-top:12px">
             <div class="ts-field" data-ts-live-item="1">
               <div class="ts-field-lbl"><span>에셋(삽화) 크기 맞춤</span></div>
@@ -6349,9 +7473,37 @@
       const sMode = normalizeStealthMode(s.mode);
       const l = config.layout;
       const a = config.antiFlicker;
+      const scMode = normalizeScrollMode(a.scrollMode);
+      const scrollCards = [
+        ['anchor', '📌 스마트 턴 고정 (권장)', '위쪽 턴을 읽거나 상태창·수정·리롤을 누를 때 보고 있던 바로 그 턴·문단 위치에 고정합니다.'],
+        ['latest-start', '📖 새 응답 시 최신 턴 첫 줄로', '새 응답이 도착하면 해당 턴 첫 문단으로 맞춰 주고, 일반 새로고침에서는 읽던 턴 위치를 지킵니다.'],
+        ['off', '⏸️ 스크롤 보정 끔', '플러그인이 스크롤 위치에 개입하지 않고 RisuAI 순정 스크롤 동작만 사용합니다.'],
+      ];
       return `<div class="ts-wrap">
+        <div class="ext-app-card">
+          <h4>📌 채팅 새로고침 스크롤 보호 · 최신 턴 이동</h4>
+          <p class="ext-app-sub" style="margin:0 0 6px">스트리밍 완료·번역·리롤·봇 상태창 클릭 등으로 DOM이 다시 그려질 때 스크롤이 엉뚱한 턴으로 튀는 현상을 막습니다.</p>
+          <div class="ts-mode-cards">
+            ${scrollCards.map(([val, title, desc]) => `
+              <button type="button" class="ts-mode-btn${scMode === val ? ' is-active' : ''}" data-ext-action="ts-scroll-mode" data-mode="${escHtml(val)}" aria-pressed="${scMode === val ? 'true' : 'false'}">
+                <strong>${escHtml(title)}</strong>
+                <span>${escHtml(desc)}</span>
+              </button>
+            `).join('')}
+          </div>
+          <div class="ts-actions" style="margin:0 0 8px">
+            <button type="button" class="ext-app-btn primary" data-ext-action="ts-jump-turn-start">⬆ 최신 턴 첫 줄로 이동</button>
+          </div>
+          ${switchRowHtml('위로 스크롤 시 우하단 최신 턴 보조 버튼 표시', 'LIBRA 플로팅바 상시 퀵 액션([⬆ 최신 턴]) 외에 우하단 플로팅 알약 버튼도 추가로 표시합니다.', 'ts-field', 'layout.showQuickScrollPill', Boolean(l.showQuickScrollPill))}
+          ${switchRowHtml('다시 그릴 때 턴별 높이 고정 (깜빡임·붕괴 방지)', '메시지 DOM이 교체되는 짧은 순간 이전 턴 높이를 유지해 화면이 0px로 접혔다 펴지며 튀는 현상을 막습니다.', 'ts-field', 'antiFlicker.enabled', a.enabled)}
+          <div class="ts-grid" style="margin-top:10px">
+            ${rangeGaugeHtml({ label: '높이 고정 유지 시간', action: 'ts-field', path: 'antiFlicker.lockMs', min: 350, max: 2400, step: 50, value: a.lockMs, unit: 'ms' })}
+            ${rangeGaugeHtml({ label: '하단 밀착 판정 범위', action: 'ts-field', path: 'antiFlicker.bottomThresholdPx', min: 60, max: 320, step: 20, value: a.bottomThresholdPx ?? 120, unit: 'px' })}
+          </div>
+          ${switchRowHtml('고급: 화면 밖 메시지 가상화 (content-visibility)', '초장문 로그에서 렌더링 부하를 줄이지만, 역순 채팅창에서 장문 턴 스크롤 튐을 유발할 수 있어 기본 해제를 권장합니다.', 'ts-field', 'antiFlicker.offscreenVirtualization', Boolean(a.offscreenVirtualization))}
+        </div>
         <div class="ext-app-card" data-ext-form="stealth-cfg">
-          <h4>🕶️ 3단계 외출용 에셋 스텔스</h4>
+          <h4>🕶️ 3단계 외출용 에셋 스텔스 & 빠른 편의</h4>
           <p class="ext-app-sub" style="margin:0 0 10px">이미지 태그뿐 아니라 인라인 <code>background: url(...)</code>·봇 <code>&lt;style&gt;</code> 배경·아바타까지 함께 제어합니다.</p>
           <div class="ts-actions" style="margin:0 0 10px">
             <button type="button" class="ext-app-btn${sMode === 'off' ? ' is-active' : ''}" data-ext-action="ts-stealth-mode" data-mode="off">🖼️ 표시 (꺼짐)</button>
@@ -6360,6 +7512,9 @@
           </div>
           ${switchRowHtml('흐림 모드에서 마우스 올리면 원본 보기', '가리기(흐림) 상태일 때 이미지에 마우스를 올리면 일시적으로 선명하게 보여 줍니다.', 'ts-field', 'stealth.hoverReveal', s.hoverReveal !== false)}
           ${switchRowHtml('봇 스타일(<style>) 배경 이미지 자동 감지·차단', '봇이 CSS 클래스 background-image / url()로 띄우는 배경·CG·스탠딩도 자동으로 찾아 숨깁니다.', 'ts-field', 'stealth.scanBotStyles', s.scanBotStyles !== false)}
+          ${switchRowHtml('빠른 단축키 사용 (스텔스 · 최신 턴 · 집중 모드)', '채팅 화면에서 Alt+Shift+S(스텔스 전환) · Alt+Shift+B(최신 턴) · Alt+Shift+Z(집중 모드) 단축키를 사용합니다.', 'ts-field', 'layout.enableHotkeys', l.enableHotkeys !== false)}
+          ${switchRowHtml('두 쪽 종이책 뷰어 읽던 쪽수 기억', '새 메시지가 추가되지 않았다면 두 쪽 뷰어를 다시 열 때 이전에 읽던 펼침 쪽수로 바로 이어서 엽니다.', 'ts-field', 'layout.rememberBookPage', l.rememberBookPage !== false)}
+          ${switchRowHtml('LIBRA 플로팅바 테마 위젯 표시', 'LIBRA 본체 플로팅바 대시보드(🎛)에 빠른 스텔스·스크롤 모드·집중·두 쪽 보기 위젯을 표시합니다.', 'ts-field', 'layout.showFloatingTopBar', l.showFloatingTopBar)}
           <div style="margin-top:10px">
             <div class="ts-field-lbl" style="margin-bottom:6px"><span>추가로 숨길 CSS 선택자 (쉼표/줄바꿈 구분)</span></div>
             <textarea class="ts-area" name="customSelectors" style="min-height:56px" data-ext-change="ts-field" data-path="stealth.customSelectors" placeholder=".my-custom-cg, #special-banner">${escHtml(s.customSelectors || '')}</textarea>
@@ -6368,17 +7523,13 @@
             </div>
           </div>
         </div>
-        <div class="ext-app-card">
-          <h4>🎛️ LIBRA 플로팅바 위젯 · 깜빡임 완화</h4>
-          ${switchRowHtml('LIBRA 플로팅바 테마 위젯 표시', 'LIBRA 본체 플로팅바 대시보드(🎛)에 빠른 스텔스·집중·두 쪽 보기·테마 위젯을 표시합니다.', 'ts-field', 'layout.showFloatingTopBar', l.showFloatingTopBar)}
-          ${switchRowHtml('다시 그릴 때 높이 고정', 'RisuAI가 메시지를 다시 그리는 동안 높이를 잠시 고정해 스크롤 튐과 깜빡임을 줄입니다.', 'ts-field', 'antiFlicker.enabled', a.enabled)}
-          <div class="ts-grid" style="margin-top:12px">
-            ${rangeGaugeHtml({ label: '높이 고정 시간 (밀리초)', action: 'ts-field', path: 'antiFlicker.lockMs', min: 350, max: 2400, step: 50, value: a.lockMs, unit: 'ms' })}
-          </div>
-        </div>
-        <div class="ext-app-card">
-          <h4>🛠️ 초기화 및 권한</h4>
-          <div class="ts-actions" style="margin-top:0">
+        <div class="ext-app-card" data-ext-form="backup-cfg">
+          <h4>💾 테마 설정 백업 · 복원 및 초기화</h4>
+          <p class="ext-app-sub" style="margin:0 0 8px">맞춰 놓은 프리셋·색상·가독성 조판·스크롤 보호·스텔스 설정을 JSON으로 내보내거나 붙여넣어 복원할 수 있습니다.</p>
+          <textarea class="ts-area" name="f_configJson" style="min-height:72px" placeholder="‘설정 JSON 내보내기’를 누르면 여기에 현재 설정이 표시됩니다. 복원할 JSON을 붙여넣고 ‘불러와 적용’을 누르세요.">${escHtml(configExportBuf || '')}</textarea>
+          <div class="ts-actions">
+            <button type="button" class="ext-app-btn" data-ext-action="ts-export-cfg">📋 설정 JSON 내보내기</button>
+            <button type="button" class="ext-app-btn primary" data-ext-action="ts-import-cfg">📥 JSON 불러와 적용</button>
             <button type="button" class="ext-app-btn danger" data-ext-action="ts-reset" data-ext-confirm="테마 프리셋, 레이아웃·글꼴, 스텔스 설정을 모두 RisuAI 원본 상태로 되돌립니다. 지금 설정은 남지 않습니다." data-ext-confirm-label="원본으로 되돌리기">기본값(원본) 복원</button>
             ${!domPermissionGranted ? '<button type="button" class="ext-app-btn primary" data-ext-action="ts-req-perm">화면 접근 허용</button>' : ''}
           </div>
@@ -6392,13 +7543,36 @@
       switch (pathStr) {
         case 'theme.bubbleStyle': config.theme.bubbleStyle = String(rawValue || 'chatbot'); break;
         case 'theme.fontFamily': config.theme.fontFamily = FONT_STACKS[rawValue] ? String(rawValue) : 'inherit'; break;
+        case 'theme.fontWeight': if ([400, 450, 500, 600].includes(num)) config.theme.fontWeight = num; break;
+        case 'theme.letterSpacingEm': if (Number.isFinite(num)) config.theme.letterSpacingEm = Math.max(-0.04, Math.min(0.08, Math.round(num * 1000) / 1000)); break;
+        case 'theme.paragraphGapEm': if (Number.isFinite(num)) config.theme.paragraphGapEm = Math.max(0, Math.min(1.6, Math.round(num * 100) / 100)); break;
+        case 'theme.paragraphIndent': config.theme.paragraphIndent = bool; break;
+        case 'theme.cleanKoreanItalic': config.theme.cleanKoreanItalic = bool; break;
+        case 'theme.dialogueEmphasis': config.theme.dialogueEmphasis = bool; break;
         case 'theme.justifyText': config.theme.justifyText = bool; break;
         case 'theme.chatMaxWidth': if (Number.isFinite(num)) config.theme.chatMaxWidth = Math.max(560, Math.min(1200, num)); break;
         case 'theme.fontSize': if (Number.isFinite(num)) config.theme.fontSize = Math.max(12, Math.min(22, num)); break;
         case 'theme.lineHeight': if (Number.isFinite(num)) config.theme.lineHeight = Math.max(1.2, Math.min(2.4, num)); break;
         case 'theme.bubbleRadius': if (Number.isFinite(num)) config.theme.bubbleRadius = Math.max(0, Math.min(28, num)); break;
+        case 'theme.accentColor': {
+          const c = normalizeHexColor(rawValue, '');
+          if (c) config.theme.accentColor = c;
+          break;
+        }
+        case 'theme.quoteColor': {
+          const c = normalizeHexColor(rawValue, '');
+          if (c) config.theme.quoteColor = c;
+          break;
+        }
+        case 'theme.quote2Color': config.theme.quote2Color = normalizeHexColor(rawValue, ''); break;
+        case 'theme.italicColor': config.theme.italicColor = normalizeHexColor(rawValue, ''); break;
         case 'theme.customCSS': config.theme.customCSS = String(rawValue ?? ''); break;
         case 'layout.floatingCapsuleInput': config.layout.floatingCapsuleInput = bool; break;
+        case 'layout.distinctUserBubble': config.layout.distinctUserBubble = bool; break;
+        case 'layout.keepTypographyOnPreset': config.layout.keepTypographyOnPreset = bool; break;
+        case 'layout.enableHotkeys': config.layout.enableHotkeys = bool; break;
+        case 'layout.rememberBookPage': config.layout.rememberBookPage = bool; break;
+        case 'layout.showQuickScrollPill': config.layout.showQuickScrollPill = bool; break;
         case 'layout.zenMode': config.layout.zenMode = bool; break;
         case 'layout.sidebarRight': config.layout.sidebarRight = bool; break;
         case 'layout.hoverActionsOnly': config.layout.hoverActionsOnly = bool; break;
@@ -6417,20 +7591,61 @@
         case 'stealth.customSelectors': config.stealth.customSelectors = String(rawValue ?? ''); break;
         case 'antiFlicker.enabled': config.antiFlicker.enabled = bool; break;
         case 'antiFlicker.lockMs': if (Number.isFinite(num)) config.antiFlicker.lockMs = Math.max(300, Math.min(3000, num)); break;
+        case 'antiFlicker.scrollMode': {
+          const sm = normalizeScrollMode(rawValue);
+          config.antiFlicker.scrollMode = sm;
+          config.antiFlicker.preserveScrollAnchor = sm === 'anchor' || sm === 'latest-start';
+          break;
+        }
+        case 'antiFlicker.bottomThresholdPx': if (Number.isFinite(num)) config.antiFlicker.bottomThresholdPx = Math.max(40, Math.min(360, Math.round(num))); break;
+        case 'antiFlicker.offscreenVirtualization': config.antiFlicker.offscreenVirtualization = bool; break;
         default: return false;
       }
       return true;
     };
 
+    const importConfigFromJson = async (rawJson) => {
+      const txt = String(rawJson || '').trim();
+      if (!txt) return { ok: false, reason: 'empty_json' };
+      let parsed = null;
+      try {
+        parsed = JSON.parse(txt);
+      } catch (err) {
+        return { ok: false, reason: 'invalid_json', message: err?.message || String(err) };
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, reason: 'not_object' };
+      }
+      config = mergeConfig(parsed);
+      configExportBuf = JSON.stringify(config, null, 2);
+      await saveConfig();
+      await syncQuickSettingsToCore();
+      await setupAntiFlickerEngine();
+      await applyAll();
+      if (typeof syncBookReaderAppearance === 'function') await syncBookReaderAppearance(false);
+      return { ok: true, config: cloneObj(config) };
+    };
+
     const LIVE_PEEK_PATHS = new Set([
       'theme.bubbleStyle',
       'theme.fontFamily',
+      'theme.fontWeight',
+      'theme.letterSpacingEm',
+      'theme.paragraphGapEm',
+      'theme.paragraphIndent',
+      'theme.cleanKoreanItalic',
+      'theme.dialogueEmphasis',
       'theme.justifyText',
       'theme.chatMaxWidth',
       'theme.fontSize',
       'theme.lineHeight',
       'theme.bubbleRadius',
+      'theme.accentColor',
+      'theme.quoteColor',
+      'theme.quote2Color',
+      'theme.italicColor',
       'layout.floatingCapsuleInput',
+      'layout.distinctUserBubble',
       'layout.zenMode',
       'layout.sidebarRight',
       'layout.hoverActionsOnly',
@@ -6486,7 +7701,8 @@
       const resolveLiveItem = (t) => t?.closest?.('[data-ts-live-item]') || t?.closest?.('[data-ext-gauge-box]') || null;
       overlay.addEventListener?.('pointerdown', (ev) => {
         const t = ev?.target;
-        if (String(t?.type || '') !== 'range') return;
+        const tp = String(t?.type || '');
+        if (tp !== 'range' && tp !== 'color') return;
         const item = resolveLiveItem(t);
         if (!item) return;
         peekState.dragging = true;
@@ -6494,13 +7710,14 @@
       });
       overlay.addEventListener?.('input', (ev) => {
         const t = ev?.target;
-        if (String(t?.type || '') !== 'range') return;
+        const tp = String(t?.type || '');
+        if (tp !== 'range' && tp !== 'color') return;
         const pathStr = String(t?.dataset?.path || t?.getAttribute?.('data-path') || '');
         if (!LIVE_PEEK_PATHS.has(pathStr)) return;
         const item = resolveLiveItem(t);
         if (!item) return;
         setByFieldPath(pathStr, t.value);
-        enterLivePeek(overlay, item, 0);
+        enterLivePeek(overlay, item, tp === 'color' ? 1100 : 0);
         flushLiveThemeCss();
       });
       overlay.addEventListener?.('focusin', (ev) => {
@@ -6523,8 +7740,9 @@
         const t = ev?.target;
         const pathStr = String(t?.dataset?.path || t?.getAttribute?.('data-path') || '');
         if (!LIVE_PEEK_PATHS.has(pathStr)) return;
-        const isToggleOrSelect = String(t?.type || '') === 'checkbox' || String(t?.tagName || '').toLowerCase() === 'select';
-        if (!isToggleOrSelect) return;
+        const tp = String(t?.type || '');
+        const isToggleSelectOrColor = tp === 'checkbox' || tp === 'color' || String(t?.tagName || '').toLowerCase() === 'select';
+        if (!isToggleSelectOrColor) return;
         const item = resolveLiveItem(t);
         if (item) enterLivePeek(overlay, item, 1300);
       });
@@ -6562,7 +7780,7 @@
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA Theme Studio',
-      subtitle: 'RisuStand 기반 테마 · 스텔스 · 레이아웃',
+      subtitle: '테마 · 한국어 가독성 · 스텔스 · 스크롤 보호',
       icon: '🎨',
       accent: '#8ab4f8',
       order: 40,
@@ -6571,9 +7789,10 @@
         scheduleBindStyleLivePeek();
         void syncWebFonts();
         const curPreset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
-        // Stealth state is shown once, on its toggle; the full reset sits in the 스텔스 · 편의 tab.
+        const scMode = normalizeScrollMode(config.antiFlicker.scrollMode);
         const headerBadges = [
           curPreset.label,
+          `${scrollModeIcon(scMode)} ${scrollModeShortLabel(scMode)}`,
           config.layout.zenMode ? '🧘 집중 모드' : '',
         ].filter(Boolean);
         const sMode = normalizeStealthMode(config.stealth.mode);
@@ -6595,7 +7814,7 @@
         if (action === 'ts-preset') {
           const ok = await applyPresetByKey(String(payload.preset || ''));
           return ok
-            ? { ok: true, toast: `🎨 프리셋 적용: ${PRESETS[config.theme.preset].label}` }
+            ? { ok: true, toast: `🎨 프리셋 적용: ${PRESETS[config.theme.preset].label}${config.layout.keepTypographyOnPreset ? ' (내 글꼴·스텔스 유지)' : ''}` }
             : { ok: false, refresh: false, toast: '알 수 없는 프리셋입니다.' };
         }
         if (action === 'ts-field') {
@@ -6604,7 +7823,16 @@
           if (!ok) return { ok: false, refresh: false, toast: '지원하지 않는 설정 항목입니다.' };
           await saveConfig();
           await syncQuickSettingsToCore();
-          if (pathStr.startsWith('antiFlicker.') || pathStr === 'stealth.scanBotStyles') await setupAntiFlickerEngine();
+          if (
+            pathStr.startsWith('antiFlicker.')
+            || pathStr === 'stealth.scanBotStyles'
+            || pathStr === 'layout.enableHotkeys'
+            || pathStr === 'layout.showQuickScrollPill'
+            || pathStr === 'layout.distinctUserBubble'
+          ) {
+            await setupAntiFlickerEngine();
+            await ensureQuickScrollPill();
+          }
           if (LIVE_PEEK_PATHS.has(pathStr)) {
             if (pathStr === 'theme.fontFamily') {
               await syncWebFonts();
@@ -6613,13 +7841,49 @@
                 if (prevEl?.style) prevEl.style.fontFamily = (FONT_STACKS[config.theme.fontFamily] || FONT_STACKS.inherit).css;
               } catch (_) {}
             }
+            if (pathStr === 'theme.quoteColor' || pathStr === 'theme.quote2Color' || pathStr === 'theme.italicColor') {
+              await applyAll();
+              return { ok: true, refresh: false };
+            }
             await upsertStyleTag('theme-layout-stealth', buildLayoutAndThemeCSS());
+            await ensureQuickScrollPill();
             await syncTopBar();
             await syncBookReaderAppearance(false);
             return { ok: true, refresh: false };
           }
           await applyAll();
           return { ok: true };
+        }
+        if (action === 'ts-reset-colors') {
+          await resetPresetColors();
+          return { ok: true, toast: '🎨 현재 프리셋의 기본 색상으로 복원했습니다.' };
+        }
+        if (action === 'ts-scroll-mode') {
+          const res = await setScrollRefreshMode(payload.mode);
+          const msgMap = {
+            anchor: '📌 스마트 턴 고정: 읽던 턴·문단 위치를 지킵니다.',
+            'latest-start': '📖 새 응답 시 최신 턴 첫 줄로 이동합니다.',
+            off: '⏸️ 스크롤 보정을 껐습니다.',
+          };
+          return { ok: true, toast: msgMap[res.scrollMode] || '스크롤 모드를 변경했습니다.' };
+        }
+        if (action === 'ts-jump-turn-start') {
+          await scrollToLatestTurnStart();
+          return { ok: true, refresh: false, toast: '⬆ 최신 턴 시작 위치로 이동했습니다.' };
+        }
+        if (action === 'ts-export-cfg') {
+          configExportBuf = JSON.stringify(config, null, 2);
+          try {
+            if (typeof navigator !== 'undefined' && navigator?.clipboard?.writeText) {
+              await navigator.clipboard.writeText(configExportBuf);
+            }
+          } catch (_) {}
+          return { ok: true, toast: '📋 현재 테마 설정 JSON을 내보냈습니다.' };
+        }
+        if (action === 'ts-import-cfg') {
+          const res = await importConfigFromJson(payload.f_configJson);
+          if (!res.ok) return { ok: false, refresh: false, toast: '⚠️ 올바른 설정 JSON을 붙여넣어 주세요.' };
+          return { ok: true, toast: '📥 설정 JSON을 불러와 적용했습니다.' };
         }
         if (action === 'ts-save-css') {
           config.theme.customCSS = String(payload.customCSS ?? '');
@@ -6671,6 +7935,7 @@
         domAccess: domPermissionGranted,
         presetValid: Boolean(PRESETS[config.theme.preset]),
         cssBuilt: config.theme.preset === 'original' || buildLayoutAndThemeCSS().length > 0,
+        scrollMode: normalizeScrollMode(config.antiFlicker.scrollMode),
         topBarActive: Boolean(!config.layout.showFloatingTopBar || PRESETS[config.theme.preset]?.useNativeDefault || Boolean(unregisterThemeWidget)),
       },
     });
@@ -6679,6 +7944,7 @@
       getConfig: () => cloneObj(config),
       listPresets: () => Object.keys(PRESETS),
       setPreset: applyPresetByKey,
+      resetPresetColors,
       updateConfig: async (patch = {}) => {
         config = mergeConfig({
           antiFlicker: { ...config.antiFlicker, ...(patch.antiFlicker || {}) },
@@ -6693,6 +7959,8 @@
         if (typeof syncBookReaderAppearance === 'function') await syncBookReaderAppearance(false);
         return cloneObj(config);
       },
+      exportConfigJson: () => JSON.stringify(config, null, 2),
+      importConfigJson: importConfigFromJson,
       reset: resetToOriginal,
       applyAll,
       buildCSS: buildLayoutAndThemeCSS,
@@ -6700,6 +7968,19 @@
       scanStealthStyles: scanAndSyncDynamicStealthCSS,
       setStealthMode,
       cycleStealthMode,
+      getScrollState: () => ({
+        scrollMode: normalizeScrollMode(config.antiFlicker.scrollMode),
+        anchor: anchorState ? cloneObj(anchorState) : null,
+        isLockActive,
+        trackedTurns: turnHeightMap.size,
+        quickPillVisible: quickNavVisible,
+      }),
+      setScrollMode: setScrollRefreshMode,
+      cycleScrollMode: cycleScrollRefreshMode,
+      captureScrollAnchor,
+      handleChatRefresh: handleChatDomRefresh,
+      scrollToLatestTurnStart,
+      syncChatRoles: () => syncChatDomMetadata(null, true),
       openBookReader,
       closeBookReader,
       flipBookPage,
@@ -6747,10 +8028,15 @@
         clearTimeout(lockReleaseTimer);
         lockReleaseTimer = null;
       }
-      if (reapplyDebounceTimer) {
-        clearTimeout(reapplyDebounceTimer);
-        reapplyDebounceTimer = null;
+      if (refreshDebounceTimer) {
+        clearTimeout(refreshDebounceTimer);
+        refreshDebounceTimer = null;
       }
+      if (scrollCaptureTimer) {
+        clearTimeout(scrollCaptureTimer);
+        scrollCaptureTimer = null;
+      }
+      await removeQuickScrollPill();
       await Promise.all([
         upsertStyleTag('anti-flicker', ''),
         upsertStyleTag('theme-layout-stealth', ''),
@@ -6761,12 +8047,16 @@
       lastRootWebFontCss = '';
       lastDynamicStealthCss = '';
       styleTextCache.clear();
+      turnHeightMap.clear();
+      hashMetaCache.clear();
+      bookSpreadMemory.clear();
       try { pluginDoc()?.getElementById?.(PLUGIN_WEBFONT_STYLE_ID)?.remove?.(); } catch (_) {}
-      if (rootDoc) {
-        if (pointerListenerId && typeof rootDoc.removeEventListener === 'function') {
-          try { await rootDoc.removeEventListener('pointerdown', pointerListenerId); } catch (_) {}
-          pointerListenerId = null;
-        }
+      while (boundDomEvents.length) {
+        await unbindDomEvent(boundDomEvents.pop());
+      }
+      if (hotkeyEventRec) {
+        await unbindDomEvent(hotkeyEventRec);
+        hotkeyEventRec = null;
       }
       if (mutationObserver && typeof mutationObserver.disconnect === 'function') {
         try { await mutationObserver.disconnect(); } catch (_) {}
@@ -6781,7 +8071,7 @@
       }
       try { unsubStatus?.(); } catch (_) {}
       removeThemeWidget();
-      try { unregisterStealthDock?.(); unregisterThemeDock?.(); unregisterBookDock?.(); unregisterHamburgerBtn?.(); } catch (_) {}
+      try { unregisterStealthDock?.(); unregisterThemeDock?.(); unregisterBookDock?.(); unregisterLatestTurnDock?.(); unregisterHamburgerBtn?.(); } catch (_) {}
       unregisterHamburgerBtn = null;
       const hostApi = getHostApi();
       if (hostApi) {
@@ -6797,6 +8087,7 @@
     let unregisterStealthDock = null;
     let unregisterThemeDock = null;
     let unregisterBookDock = null;
+    let unregisterLatestTurnDock = null;
     let unregisterHamburgerBtn = null;
     function syncThemeDockButtons() {
       const sMode = normalizeStealthMode(config.stealth.mode);
@@ -6841,6 +8132,20 @@
       order: 42,
       onClick: openBookReader
     });
+    unregisterLatestTurnDock = sdk.ui.registerDockButton?.({
+      id: 'latest-turn',
+      placement: 'bar',
+      icon: '⬆',
+      label: '최신 턴',
+      shortLabel: '최신 턴',
+      category: '테마',
+      order: 25,
+      title: '최신 턴 첫 줄로 이동 (Alt+Shift+B)',
+      onClick: async () => {
+        await scrollToLatestTurnStart();
+        return { ok: true };
+      }
+    });
 
     // Boot initialization
     const bootReady = (async () => {
@@ -6881,6 +8186,18 @@
         if (values.preset && PRESETS[values.preset] && values.preset !== config.theme.preset) {
           await applyPresetByKey(String(values.preset));
           return;
+        }
+        if (values.scrollMode && ['anchor', 'latest-start', 'off'].includes(String(values.scrollMode))) {
+          const nextSc = normalizeScrollMode(values.scrollMode);
+          if (nextSc !== config.antiFlicker.scrollMode) {
+            config.antiFlicker.scrollMode = nextSc;
+            config.antiFlicker.preserveScrollAnchor = nextSc === 'anchor' || nextSc === 'latest-start';
+            changed = true;
+          }
+        }
+        if (typeof values.showQuickScrollPill === 'boolean' && values.showQuickScrollPill !== config.layout.showQuickScrollPill) {
+          config.layout.showQuickScrollPill = values.showQuickScrollPill;
+          changed = true;
         }
         if (values.stealthMode && ['off', 'blur', 'hide'].includes(String(values.stealthMode))) {
           const nextMode = normalizeStealthMode(values.stealthMode);
