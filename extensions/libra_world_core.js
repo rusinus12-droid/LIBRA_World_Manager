@@ -2,7 +2,7 @@
 //@display-name LIBRA World Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.8.0
+//@version 2.8.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_world_core.js
 //@allowed-ipc libra_world_manager
 
@@ -1904,7 +1904,7 @@
   // </libra-link-sdk>
 
   /**
-   * LIBRA World Core (LibraLink extension plugin) — v2.8.0
+   * LIBRA World Core (LibraLink extension plugin) — v2.8.1
    *
    * Port & enhancement of the v3 "Libra World core" (World Core X) onto LIBRA World Manager v4:
    *   1) Region map & spatial graph  scene locations from LOC, visit counts, per-region conditions,
@@ -1925,7 +1925,7 @@
 
   const PLUGIN_ID = 'libra.world.core';
   const PLUGIN_NAME = 'LIBRA World Core';
-  const PLUGIN_VERSION = '2.8.0';
+  const PLUGIN_VERSION = '2.8.1';
   const STATE_KEY = 'state';
   const TURN_ID_MEMORY = 240;
   const PERSIST_DEBOUNCE_MS = 180;
@@ -1953,7 +1953,7 @@
     order: { bucket: 'normal', priority: 40 },
     capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'embedding', 'storage:scoped', 'ipc:receive', 'ui:slot'],
     permissions: [],
-    allowedIpc: ['libra.ooc.assistant', 'libra.story.author', 'libra.translation.bridge'],
+    allowedIpc: ['libra.ooc.assistant', 'libra.story.author', 'libra.translation.bridge', 'libra.expanded.universe'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'World Core 사용', section: '일반' },
       { key: 'promptMode', type: 'select', defaultValue: 'balanced', options: [{ value: 'light', label: '가볍게 (핵심 신호만)' }, { value: 'balanced', label: '균형 (기본)' }, { value: 'heavy', label: '강하게 (세계 압력 우선)' }], label: '세계 압력 주입 강도', section: '프롬프트' },
@@ -4474,6 +4474,32 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       if (cmd === 'rebuild') return api.rebuild(sid);
       if (cmd === 'restoreSnapshot') return api.restoreSnapshot(sid, payload.snapshot || payload);
       return { ok: false, reason: `unknown_cmd:${cmd}` };
+    });
+
+    sdk.ipc.on('eu:canonize', async ({ payload = {} } = {}) => {
+      const sid = String(payload?.scopeId || 'global').trim() || 'global';
+      const entry = payload?.entry && typeof payload.entry === 'object' ? payload.entry : {};
+      const category = String(entry.category || 'world').trim().toLowerCase();
+      const subject = compactText(entry.subject || 'World', 60) || 'World';
+      const title = compactText(entry.title || '', 80);
+      const content = compactText(entry.content || '', 180);
+      if (!content) return { ok: false, reason: 'empty_content' };
+      const ruleText = title ? compactText(`${title}: ${content}`, 180) : content;
+      const applied = [];
+      if (category === 'place' && normalizeKey(subject) !== 'world') {
+        await api.patchRegion(sid, subject, { name: subject });
+        applied.push('region');
+      } else if (normalizeKey(subject) !== 'world') {
+        const st = await load(sid);
+        const sk = normalizeKey(subject);
+        if (st.factions?.[sk] || FACTION_SUFFIX_RE.test(subject)) {
+          await api.patchFaction(sid, subject, { name: subject, note: ruleText });
+          applied.push('faction');
+        }
+      }
+      await api.upsertRule(sid, { subject, text: ruleText, kind: 'rule' });
+      applied.push('rule');
+      return { ok: true, target: 'worldCore', scopeId: sid, applied };
     });
 
     // ══════════════════════════════════════════════════════════════════════

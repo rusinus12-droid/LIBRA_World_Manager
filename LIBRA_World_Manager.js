@@ -21778,19 +21778,19 @@
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
-                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.18.1', requiresCore: '4.0.0',
+                id: 'libra.entity.core', pluginName: 'libra_entity_core', name: 'Entity Core', version: '2.18.2', requiresCore: '4.0.0',
                 path: 'extensions/libra_entity_core.js', icon: '👥', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '인물 연속성·채팅 판독 통합 계층. 인물 상태·동기·말투·관계와 6대 판독 도메인(기억·몸/수면·세계·정사·연애·화술)·게이지·카드를 추적하고, 선택하면 AI 연결로 인물 프로필을 분석합니다.',
                 capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '3.0.1', requiresCore: '4.0.0',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '3.0.2', requiresCore: '4.0.0',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', tier: 'core', recommended: true,
                 description: '서사 원장·스토리 작가·감독·자율 연재 계층. 방향성·가드레일(미지정 시 AI 자율 설계)과 단기·중기·장기 서사 로드맵으로 빈 입력만 반복해도 이야기를 스스로 이끌어 갑니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.8.0', requiresCore: '4.0.0',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.8.1', requiresCore: '4.0.0',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'embedding', 'storage:scoped', 'ipc:receive', 'ui:slot']
@@ -21856,9 +21856,9 @@
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.expanded.universe', pluginName: 'libra_expanded_universe', name: 'Expanded Universe (EU)', version: '1.0.0', requiresCore: '4.0.0',
+                id: 'libra.expanded.universe', pluginName: 'libra_expanded_universe', name: 'Expanded Universe (EU)', version: '2.3.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_expanded_universe.js', icon: '🌌', category: 'world', status: 'stable', recommended: false,
-                description: '오버시어·엔티티·월드·스토리 작가 코어를 연계해 인물과 세계관의 확장 설정을 제안하고, 활성화 키가 달린 채팅 로어북 항목으로 반영해 RisuAI가 필요할 때만 주입하게 합니다.',
+                description: '4대 코어(Entity·World·Story·Overseer) 및 기존 정사 로어북과 연계해 추가 설정집과 1회성 사건·이벤트를 제안하고, 사용자 지정 턴 주기 자동 제안·자동 반영·키워드 자동 보정·정사 승격·채팅방 간 백업/복원을 지원합니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ui:slot']
             }
         ]

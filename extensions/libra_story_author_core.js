@@ -2,7 +2,7 @@
 //@display-name LIBRA Story Author
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.0.1
+//@version 3.0.2
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_story_author_core.js
 //@allowed-ipc libra_world_manager
 
@@ -1930,7 +1930,7 @@
 
   const PLUGIN_ID = 'libra.story.author';
   const PLUGIN_NAME = 'LIBRA Story Author';
-  const PLUGIN_VERSION = '3.0.1';
+  const PLUGIN_VERSION = '3.0.2';
   const STATE_KEY = 'state';
   const LEGACY_STATE_PREFIX = 'LIBRA_STORY_LEDGER_X_V1::';
   const LEDGER_LIMITS = Object.freeze({ conflicts: 32, consequences: 48, payoffs: 48, sceneDeltas: 24, themes: 16 });
@@ -1950,7 +1950,7 @@
       { id: 'db', label: 'DB 읽기', reason: '현재 유저 페르소나 이름 자동 감지' },
       { id: 'mainDom', label: 'UI 입력 보조', reason: '스토리 작가 스튜디오 입력 초안 보존 및 단축키 지원' }
     ],
-    allowedIpc: ['libra.ooc.assistant', 'libra.entity.core', 'libra.world.core'],
+    allowedIpc: ['libra.ooc.assistant', 'libra.entity.core', 'libra.world.core', 'libra.expanded.universe'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Story Author 사용', section: '일반' },
       { key: 'useAI', type: 'boolean', defaultValue: true, label: 'AI 연결로 계획·연출 갱신', description: '끄면 결정론적 휴리스틱만 사용합니다.', section: '일반' },

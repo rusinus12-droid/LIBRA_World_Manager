@@ -2,7 +2,7 @@
 //@display-name LIBRA Entity Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.18.1
+//@version 2.18.2
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_entity_core.js
 //@allowed-ipc libra_world_manager
 
@@ -1923,7 +1923,7 @@
 
   const PLUGIN_ID = 'libra.entity.core';
   const PLUGIN_NAME = 'LIBRA Entity Core';
-  const PLUGIN_VERSION = '2.18.1';
+  const PLUGIN_VERSION = '2.18.2';
   const STATE_KEY = 'state';
   const CARDS_KEY = 'cards';
   const TURN_ID_MEMORY = 240;
@@ -1953,7 +1953,7 @@
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '현재 페르소나·캐릭터 로어북 조회' }
     ],
-    allowedIpc: ['libra.ooc.assistant', 'libra.story.author', 'libra.translation.bridge'],
+    allowedIpc: ['libra.ooc.assistant', 'libra.story.author', 'libra.translation.bridge', 'libra.expanded.universe'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Entity Core 사용', section: '일반' },
       {
@@ -21692,6 +21692,28 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       if (cmd === 'rebuild') return api.rebuild(sid);
       if (cmd === 'restoreSnapshot') return api.restoreSnapshot(sid, payload.snapshot || payload);
       return { ok: false, reason: `unknown_cmd:${cmd}` };
+    });
+
+    sdk.ipc.on('eu:canonize', async ({ payload = {} } = {}) => {
+      const sid = String(payload?.scopeId || 'global').trim() || 'global';
+      const entry = payload?.entry && typeof payload.entry === 'object' ? payload.entry : {};
+      const subject = compactText(entry.subject || '', 60);
+      const title = compactText(entry.title || 'EU 설정', 36) || 'EU 설정';
+      const content = compactText(entry.content || '', 160);
+      if (!subject || !content) return { ok: false, reason: 'missing_subject_or_content' };
+      const existing = await api.getEntity(sid, subject);
+      let targetName = existing?.name || '';
+      if (!targetName) {
+        const st = await api.getState(sid);
+        const list = Array.isArray(st?.entities) ? st.entities : Object.values(st?.entities || {});
+        const subLow = subject.toLowerCase();
+        const fuzzy = list.find(e => e && !e.hidden && (String(e.name || '').toLowerCase() === subLow || String(e.name || '').toLowerCase().includes(subLow)));
+        targetName = fuzzy?.name || '';
+      }
+      if (!targetName) return { ok: false, reason: 'entity_not_found' };
+      const attrKey = compactText(`EU:${title}`, 40);
+      const res = await api.editEntity(sid, targetName, { custom: { [attrKey]: content } });
+      return { ok: Boolean(res?.ok !== false), target: 'entityCore', scopeId: sid, entity: targetName, attrKey };
     });
 
     // ══════════════════════════════════════════════════════════════════════

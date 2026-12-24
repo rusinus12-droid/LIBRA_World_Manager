@@ -21742,9 +21742,94 @@ ${SDK_SOURCE}
         const st6 = await api.getState(scopeId);
         assert.strictEqual(st6.entries.length, 0);
 
-        // 6) App UI opens cleanly
+        // 6) App UI opens cleanly (3 streamlined tabs)
         const opened = await kernelOf(host).openUiApp('libra.expanded.universe', scopeId);
         assert.strictEqual(opened.ok, true, 'EU app opens');
+
+        // 7) autoFixEntrySpec cleans risky keys, adds selective secondary keys for bare entity names, and replaces persona real name
+        const fixed = api.autoFixEntrySpec(
+            { category: 'character', subject: '세라', key: '비,세라', secondkey: '', selective: false, content: '민수가 세라의 비밀을 알았다.' },
+            { entities: [{ name: '세라' }], canon: { userName: '민수' } }
+        );
+        assert.strictEqual(fixed.patch.key, '세라', 'risky 1-char key removed');
+        assert.strictEqual(fixed.patch.selective, true, 'bare entity name gets selective AND');
+        assert.ok(fixed.patch.secondkey.length > 0, 'safe secondary keys populated');
+        assert.strictEqual(fixed.patch.content, '{{user}}가 세라의 비밀을 알았다.', 'persona name replaced with {{user}}');
+
+        // 8) 4-core IPC & eu:canonize end-to-end with World Core + Entity Core
+        const WC = 'extensions/libra_world_core.js';
+        const EC = 'extensions/libra_entity_core.js';
+        host.load(fs.readFileSync(path.join(ROOT, WC), 'utf8'), { quiet: true });
+        host.load(fs.readFileSync(path.join(ROOT, EC), 'utf8'), { quiet: true });
+        await waitFor(() => linkedIds(host).includes('libra.world.core') && linkedIds(host).includes('libra.entity.core'), 6000, 'WC & EC linked');
+        const wcApi = host.sandboxOf('libra_world_core').LIBRA_WorldCoreAPI;
+        const ecApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await wcApi.patchLocation(scopeId, '왕도 > 종탑 광장');
+        await ecApi.addEntity(scopeId, { name: '세라', role: '기사' });
+        const wCtx = await api.collectWorldContext(scopeId, { fresh: true });
+        assert.strictEqual(wCtx.cores.world, true, 'EU reads World Core snapshot over allowedIpc');
+        assert.strictEqual(wCtx.cores.entity, true, 'EU reads Entity Core snapshot over allowedIpc');
+        assert.strictEqual(wCtx.world.location, '종탑 광장', 'summarizeWorld reads World Core meta.lastLoc');
+        assert.ok(!String(wCtx.world.tone || '').includes('[object Object]'), 'summarizeWorld never produces [object Object] for tone');
+
+        const worldAdd = await api.addManualEntry(scopeId, {
+            category: 'world',
+            subject: '종탑 광장',
+            title: '야간 통행 금기',
+            key: '종탑 광장',
+            content: '자정 이후 종탑 광장에서는 불을 켜지 않는 암묵적 관습이 있다.'
+        });
+        assert.strictEqual(worldAdd.ok, true);
+        const canonWorld = await api.promoteToCanon(scopeId, worldAdd.entry.id);
+        assert.strictEqual(canonWorld.ok, true);
+        assert.strictEqual(canonWorld.coreAck, true, 'World Core acknowledges eu:canonize');
+        const wcStateAfter = await wcApi.getState(scopeId);
+        assert.ok((wcStateAfter.rules || []).some(r => String(r.text || '').includes('야간 통행 금기')), 'canonized world entry persisted into World Core rules');
+
+        const charAdd = await api.addManualEntry(scopeId, {
+            category: 'character',
+            subject: '세라',
+            title: '옛 흉터',
+            key: '세라',
+            secondkey: '흉터,빗소리',
+            selective: true,
+            content: '비가 오면 왼쪽 손목의 옛 흉터를 감추는 버릇이 있다.'
+        });
+        assert.strictEqual(charAdd.ok, true);
+        const canonChar = await api.promoteToCanon(scopeId, charAdd.entry.id);
+        assert.strictEqual(canonChar.ok, true);
+        assert.strictEqual(canonChar.coreAck, true, 'Entity Core acknowledges eu:canonize');
+
+        // 9) Auto-suggest & auto-apply with safety lint guardrail
+        const autoRes = await api.generateProposals(scopeId, {
+            focus: '세라',
+            forceHeuristic: true,
+            limit: 2,
+            autoApply: true,
+            allowHeuristicAutoApply: true,
+            isAutoRun: true
+        });
+        assert.strictEqual(autoRes.ok, true);
+        assert.ok(autoRes.autoApplied >= 1, 'autoApply promotes valid entries directly into entries & localLore');
+        assert.ok(autoRes.entries.every(e => e.autoApplied === true), 'auto-applied entries are tagged autoApplied');
+        const stAuto = await api.getState(scopeId);
+        assert.ok(stAuto.lastAutoRun && stAuto.lastAutoRun.at > 0, 'lastAutoRun metadata recorded');
+        const loreWithAuto = plain(host.mockChar.chats[0].localLore).filter(e => String(e.id || '').startsWith('libra-eu:'));
+        assert.ok(loreWithAuto.length >= autoRes.autoApplied, 'auto-applied entries synced to chat.localLore');
+        assert.ok(loreWithAuto.every(e => e.alwaysActive === false), 'auto-applied entries remain keyword-activated only');
+
+        // 10) Strict category isolation (Codex) & strict triggerMode isolation (Event Studio)
+        const placeOnly = await api.generateProposals(scopeId, { category: 'place', focus: '종탑 광장', forceHeuristic: true, limit: 3 });
+        assert.strictEqual(placeOnly.ok, true);
+        assert.ok(placeOnly.proposals.every(p => p.category === 'place'), 'category-locked proposal returns only place items');
+
+        const condEvents = await api.generateEvents(scopeId, { triggerMode: 'conditional', focus: '세라', forceHeuristic: true, limit: 2 });
+        assert.strictEqual(condEvents.ok, true);
+        assert.ok(condEvents.events.length >= 1 && condEvents.events.every(ev => ev.triggerMode === 'conditional'), 'triggerMode-locked event returns only conditional items');
+
+        const armedEvents = await api.generateEvents(scopeId, { triggerMode: 'armed', focus: '종탑 광장', forceHeuristic: true, limit: 2 });
+        assert.strictEqual(armedEvents.ok, true);
+        assert.ok(armedEvents.events.length >= 1 && armedEvents.events.every(ev => ev.triggerMode === 'armed'), 'triggerMode-locked event returns only armed items');
     });
 
     await test('204. Translation Bridge reasoning option (추론 포함 / 추론 미포함): exclude keeps reasoning blocks verbatim while include translates leading & inline reasoning and preserves original model text', async () => {

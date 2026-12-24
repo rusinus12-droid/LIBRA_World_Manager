@@ -2,7 +2,7 @@
 //@display-name LIBRA Expanded Universe (EU)
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.1.0
+//@version 2.3.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_expanded_universe.js
 //@allowed-ipc libra_world_manager
 
@@ -1903,7 +1903,7 @@
   })();
   // </libra-link-sdk>
 
-  // LIBRA Expanded Universe (EU) v1.1.0
+  // LIBRA Expanded Universe (EU) v2.3.0
   // Proposes layered character & world lore entries by reading Entity Core, World Core,
   // Story Author, Overseer, long-term memory, and existing RisuAI canon/lorebook context.
   // Approved entries are written ONLY into this chat's RisuAI lorebook (chat.localLore)
@@ -1912,7 +1912,7 @@
 
   const PLUGIN_ID = 'libra.expanded.universe';
   const PLUGIN_NAME = 'libra_expanded_universe';
-  const PLUGIN_VERSION = '2.1.0';
+  const PLUGIN_VERSION = '2.3.0';
   const STORAGE_KEY = 'state_v1';
   const LORE_ID_PREFIX = 'libra-eu:';
   const EVENT_LORE_PREFIX = 'libra-eu:ev:';
@@ -2005,6 +2005,12 @@
     .eu-file-btn input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer}
     .eu-details summary{cursor:pointer;font-size:var(--lb-fs-xs);color:var(--lb-muted);margin-top:6px}
     .eu-pre{margin:6px 0 0;white-space:pre-wrap;background:var(--lb-field);border:1px solid var(--lb-line);border-radius:var(--lb-r-sm);padding:10px 12px;font:var(--lb-fs-xs)/1.55 var(--lb-font);color:var(--lb-text);max-height:240px;overflow:auto}
+    .eu-quick-bar{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+    .eu-quick-chip{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:999px;font-size:var(--lb-fs-xs);border:1px solid color-mix(in srgb,var(--ext-accent) 45%,var(--lb-line2));background:color-mix(in srgb,var(--ext-accent) 10%,var(--lb-field));color:var(--lb-text);cursor:pointer}
+    .eu-quick-chip:hover{border-color:var(--ext-accent);background:color-mix(in srgb,var(--ext-accent) 20%,var(--lb-field))}
+    .eu-quick-chip.is-active{border-color:var(--ext-accent);background:var(--ext-accent);color:#0d1016;font-weight:600}
+    .eu-auto-box{margin-top:10px;padding:10px 12px;border-radius:var(--lb-r-md);border:1px solid var(--lb-line2);background:var(--lb-field);display:flex;flex-direction:column;gap:8px}
+    .eu-auto-box.is-on{border-color:color-mix(in srgb,var(--ext-accent) 50%,var(--lb-line2));background:color-mix(in srgb,var(--ext-accent) 7%,var(--lb-field))}
     @media (max-width:640px){.eu-grid2,.eu-grid3,.eu-filterbar{grid-template-columns:1fr}}
   `;
 
@@ -2274,21 +2280,94 @@
     return issues;
   };
 
+  const DEFAULT_SAFE_SECONDKEYS = Object.freeze({
+    character: '과거,비밀,버릇,약속,진심',
+    relation: '태도,신뢰,거리감,호감,경계',
+    world: '규칙,관습,소문,거래,금기'
+  });
+
+  const autoFixEntrySpec = (item, worldCtx = null) => {
+    const changes = [];
+    const useRegex = Boolean(item?.useRegex);
+    let primary = splitKeys(item?.key);
+    let secondary = item?.selective ? splitKeys(item?.secondkey) : [];
+    const stripCbsKey = (list) => list.map(k => k.replace(/\{\{[^}]+\}\}/g, '').trim()).filter(Boolean);
+    const cleanedPrimary = stripCbsKey(primary);
+    const cleanedSecondary = stripCbsKey(secondary);
+    if (cleanedPrimary.length !== primary.length || cleanedSecondary.length !== secondary.length) {
+      primary = cleanedPrimary;
+      secondary = cleanedSecondary;
+      changes.push('키워드 내 CBS 제거');
+    }
+    if (!useRegex && primary.length) {
+      const safePrimary = primary.filter(k => k.length > 1 && !COMMON_SUBSTRING_RISKS.has(k.toLowerCase()));
+      if (safePrimary.length !== primary.length) {
+        if (safePrimary.length) {
+          primary = safePrimary;
+          changes.push('오발동 위험 주키 제거');
+        } else if (item?.subject && String(item.subject).trim().length >= 2) {
+          primary = [String(item.subject).trim()];
+          changes.push('위험 주키를 대상 이름으로 대체');
+        }
+      }
+    }
+    let selective = Boolean(item?.selective);
+    if (!secondary.length && worldCtx?.entities?.length) {
+      const entityNames = new Set(worldCtx.entities.map(e => String(e.name || '').trim().toLowerCase()).filter(Boolean));
+      const hasBareEntity = primary.some(k => entityNames.has(k.toLowerCase()));
+      const cat = validCat(item?.category);
+      if (hasBareEntity && cat !== 'place') {
+        secondary = splitKeys(DEFAULT_SAFE_SECONDKEYS[cat] || DEFAULT_SAFE_SECONDKEYS.character);
+        selective = true;
+        changes.push('인물 단독 발동 방지 보조키(AND) 추가');
+      }
+    }
+    if (selective && !secondary.length) {
+      selective = false;
+      changes.push('빈 보조키(AND) 옵션 해제');
+    }
+    let content = String(item?.content || '');
+    let sceneInsight = String(item?.sceneInsight || '');
+    const personaName = String(worldCtx?.canon?.userName || '').trim();
+    if (personaName && personaName.length >= 2) {
+      const escRe = personaName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const reTest = new RegExp(escRe, 'i');
+      const reReplace = new RegExp(escRe, 'gi');
+      if (reTest.test(content)) {
+        content = content.replace(reReplace, '{{user}}');
+        changes.push('본문 페르소나 실명 → {{user}} 치환');
+      }
+      if (sceneInsight && reTest.test(sceneInsight)) {
+        sceneInsight = sceneInsight.replace(reReplace, '{{user}}');
+      }
+    }
+    const patch = {
+      key: normalizeKeys(primary),
+      secondkey: selective ? normalizeKeys(secondary) : '',
+      selective: Boolean(selective && secondary.length),
+      content,
+      sceneInsight
+    };
+    return { patch, changes };
+  };
+
   const manifest = {
     id: PLUGIN_ID,
     name: 'Expanded Universe (EU)',
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
-    description: '오버시어·엔티티·월드·스토리 작가 코어 및 기존 정사 로어북을 연계해 확장 설정을 제안하고, 키워드 품질 검증·발동 시뮬레이션·정사 승격(Lifecycle)까지 지원하는 채팅 로어북 확장 관리자입니다.',
+    description: '오버시어·엔티티·월드·스토리 작가 코어 및 기존 정사 로어북을 연계해 확장 설정을 제안하고, 키워드 자동 보정·발동 시뮬레이션·정사 승격(Lifecycle)까지 지원하는 채팅 로어북 확장 관리자입니다.',
     order: { bucket: 'late', priority: 140 },
     capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ui:slot'],
+    allowedIpc: ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.ooc.assistant'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '채팅 로어북, 캐릭터 기본 설정 및 토큰 예산 확인' },
       { id: 'dbWrite', label: 'DB 쓰기', reason: '승인된 EU 설정을 채팅 로어북(키워드 발동)에 저장' }
     ],
     settings: [
-      { key: 'autoSuggest', type: 'boolean', defaultValue: false, label: '백그라운드 주기 제안', description: '켜 두면 일정 턴마다 새 확장 설정을 대기열에 제안합니다. 로어북 반영은 승인 후에만 이뤄집니다.', section: '제안' },
-      { key: 'suggestInterval', type: 'number', defaultValue: 6, min: 2, max: 30, step: 1, label: '자동 제안 주기 (턴)', description: '백그라운드 제안이 켜져 있을 때 몇 턴마다 실행할지 정합니다.', section: '제안' },
+      { key: 'autoSuggest', type: 'boolean', defaultValue: false, label: '주기 자동 제안 사용', description: '켜 두면 지정한 턴 주기마다 백그라운드에서 새 확장 설정을 자동으로 제안합니다.', section: '자동화' },
+      { key: 'autoApply', type: 'boolean', defaultValue: false, label: '자동 제안 시 로어북 자동 반영', description: '켜 두면 주기 자동 제안(AI 생성) 중 안전 검증을 통과한 항목을 대기열을 거치지 않고 즉시 채팅 로어북(alwaysActive: false)에 반영합니다. 오류가 있는 항목은 대기열에 남습니다.', section: '자동화' },
+      { key: 'suggestInterval', type: 'number', defaultValue: 6, min: 1, max: 50, step: 1, label: '자동화 실행 주기 (턴)', description: '몇 턴마다 자동 제안(및 자동 반영)을 실행할지 정합니다 (1~50턴).', section: '자동화' },
       { key: 'maxProposalsPerRun', type: 'number', defaultValue: 4, min: 1, max: 8, step: 1, label: '회당 최대 제안 수', section: '제안' },
       { key: 'maxPendingProposals', type: 'number', defaultValue: 12, min: 3, max: 40, step: 1, label: '대기열 최대 보관 수', section: '제안' },
       { key: 'defaultSelective', type: 'boolean', defaultValue: true, label: '보조 키(selective) 우선 제안', description: '흔한 이름만으로 매 턴 발동되는 것을 막기 위해 인물명 + 상황 키워드 조합을 우선 제안합니다.', section: '활성화 키' },
@@ -2311,6 +2390,7 @@
     dismissed: [],
     lastTurnIdx: 0,
     lastAutoTurnIdx: 0,
+    lastAutoRun: { at: 0, turnIdx: 0, added: 0, autoApplied: 0, queued: 0, skippedDup: 0, source: '' },
     lore: { syncedAt: 0, sig: '', count: 0, written: {}, lastError: '', lastErrorAt: 0 }
   });
 
@@ -2346,6 +2426,7 @@
     if (isEntry) {
       base.enabled = r.enabled !== false;
       base.edited = Boolean(r.edited);
+      base.autoApplied = Boolean(r.autoApplied);
       base.lifecycle = validLifecycle(r.lifecycle);
       base.triggerCount = Math.max(0, toInt(r.triggerCount, 0));
       base.lastTriggeredTurn = Math.max(0, toInt(r.lastTriggeredTurn, 0));
@@ -2411,6 +2492,15 @@
       })).filter(x => x.title),
       lastTurnIdx: toInt(s.lastTurnIdx, 0),
       lastAutoTurnIdx: toInt(s.lastAutoTurnIdx, 0),
+      lastAutoRun: {
+        at: Number(s.lastAutoRun?.at) || 0,
+        turnIdx: toInt(s.lastAutoRun?.turnIdx, 0),
+        added: toInt(s.lastAutoRun?.added, 0),
+        autoApplied: toInt(s.lastAutoRun?.autoApplied, 0),
+        queued: toInt(s.lastAutoRun?.queued, 0),
+        skippedDup: toInt(s.lastAutoRun?.skippedDup, 0),
+        source: String(s.lastAutoRun?.source || '')
+      },
       lore: {
         syncedAt: Number(l.syncedAt) || 0,
         sig: String(l.sig || ''),
@@ -2600,14 +2690,40 @@
     const summarizeWorld = (snap) => {
       const st = snap?.state || {};
       const asList = (v) => (Array.isArray(v) ? v : (v && typeof v === 'object' ? Object.values(v) : []));
+      let tone = '';
+      if (typeof st?.codex?.tone === 'string' && st.codex.tone.trim()) tone = compact(st.codex.tone, 48);
+      else if (typeof st?.tone === 'string' && st.tone.trim()) tone = compact(st.tone, 48);
+      else if (typeof st?.genre === 'string' && st.genre.trim()) tone = compact(st.genre, 48);
+      else if (st?.genre?.weights && typeof st.genre.weights === 'object') {
+        const topGenres = Object.entries(st.genre.weights)
+          .filter(([, w]) => Number(w) > 0)
+          .sort((a, b) => Number(b[1]) - Number(a[1]))
+          .slice(0, 2)
+          .map(([g]) => g.replace(/_/g, ' '));
+        tone = compact(topGenres.join(', '), 48);
+      }
+      const factionRows = asList(st?.factions).slice(0, 6);
+      const factions = factionRows.map(f => {
+        const name = compact(f?.name || f?.label || (typeof f === 'string' ? f : ''), 42);
+        if (!name) return '';
+        const disp = Number(f?.disposition || 0);
+        if (Math.abs(disp) >= 18) return `${name} (${disp > 0 ? `+${disp}` : disp})`;
+        return name;
+      }).filter(Boolean);
+      const ripples = asList(st?.ripples)
+        .filter(r => r && !r.mended && (r.text || r.subject))
+        .slice(0, 4)
+        .map(r => compact(`${r.subject ? `${r.subject}: ` : ''}${r.text || ''}`, 70))
+        .filter(Boolean);
       return {
-        location: compact(st?.location || st?.currentLocation || st?.scene?.location || '', 60),
-        time: compact(st?.time || st?.scene?.time || '', 40),
-        tone: compact(st?.tone || st?.genre || '', 40),
-        regions: asList(st?.regions).slice(0, 5).map(r => compact(r?.name || r?.label || r, 40)).filter(Boolean),
-        factions: asList(st?.factions).slice(0, 6).map(f => compact(f?.name || f?.label || f, 50)).filter(Boolean),
-        rules: asList(st?.rules).filter(r => !r?.hidden).slice(0, 5).map(r => compact(r?.text || r?.rule || r?.name || r, 70)).filter(Boolean),
-        clocks: asList(st?.clocks).filter(c => c?.status !== 'resolved').slice(0, 4).map(c => compact(c?.label || c?.name || c, 60)).filter(Boolean)
+        location: compact(st?.meta?.lastLoc || st?.location || st?.currentLocation || st?.scene?.location || '', 60),
+        time: compact(st?.timeline?.current || st?.meta?.lastTime || st?.time || st?.scene?.time || '', 40),
+        tone,
+        regions: asList(st?.regions).slice(0, 6).map(r => compact(r?.name || r?.label || (typeof r === 'string' ? r : ''), 40)).filter(Boolean),
+        factions,
+        rules: asList(st?.rules).filter(r => !r?.hidden && r?.kind !== 'condition').slice(0, 6).map(r => compact(r?.text || r?.rule || r?.name || (typeof r === 'string' ? r : ''), 70)).filter(Boolean),
+        clocks: asList(st?.clocks).filter(c => c?.status !== 'resolved').slice(0, 4).map(c => compact(c?.label || c?.name || (typeof c === 'string' ? c : ''), 60)).filter(Boolean),
+        ripples
       };
     };
 
@@ -2731,7 +2847,7 @@
       lastScene: '',
       turnCount: 0,
       entities: [],
-      world: { location: '', time: '', tone: '', regions: [], factions: [], rules: [], clocks: [] },
+      world: { location: '', time: '', tone: '', regions: [], factions: [], rules: [], clocks: [], ripples: [] },
       places: [],
       story: { beat: '', director: '', conflicts: [], threads: [] },
       overseer: null,
@@ -3219,8 +3335,39 @@
         });
       }
 
-      const filtered = prefCat ? out.filter(x => x.category === prefCat) : out;
-      return (filtered.length ? filtered : out).slice(0, maxN).map(x => normalizeEntry(x, false));
+      if (prefCat) {
+        const filtered = out.filter(x => x.category === prefCat);
+        if (!filtered.length && prefCat === 'place') {
+          const placeSubj = focus || '주요 거점';
+          filtered.push({
+            category: 'place',
+            subject: placeSubj,
+            title: `${placeSubj} — 장소 개요·명물·세부 스팟`,
+            content: `${placeSubj}은 지역 특유의 분위기와 명물로 알려진 공간이다. 중심 구역 외에도 인적이 드문 뒤뜰 쉼터, 전망이 트인 자리, 단골만 아는 작은 가게 같은 세부 스팟이 이어져 있다.`,
+            sceneInsight: `${placeSubj}의 중심부와 인적 드문 세부 스팟을 대비해 공개 대화와 은밀한 밀회 장면을 자연스럽게 구분할 수 있다.`,
+            key: placeSubj,
+            secondkey: '',
+            selective: false,
+            reason: `지정 카테고리(place) 기준 "${placeSubj}" 장소 디테일 기본 설정`,
+            source: 'heuristic'
+          });
+        } else if (!filtered.length && prefCat === 'world') {
+          const worldSubj = focus || '지역 사회';
+          filtered.push({
+            category: 'world',
+            subject: worldSubj,
+            title: `${worldSubj}의 비공식 관습과 생활 규칙`,
+            content: `${worldSubj}에는 공식 규정 외에 암묵적으로 지켜지는 관습과 비공식 거래 질서가 자리 잡고 있다. 이를 알고 따르느냐에 따라 주변 인물들의 태도와 협조 수준이 확연히 달라진다.`,
+            key: worldSubj,
+            secondkey: useSelective ? '규칙,관습,소문,거래,금기' : '',
+            selective: useSelective,
+            reason: `지정 카테고리(world) 기준 "${worldSubj}" 세계 규칙 기본 설정`,
+            source: 'heuristic'
+          });
+        }
+        return filtered.slice(0, maxN).map(x => normalizeEntry(x, false));
+      }
+      return out.slice(0, maxN).map(x => normalizeEntry(x, false));
     };
 
     // ── AI Proposal Generator (with Canon/Lorebook + Overseer Findings + Follow-up Layer) ──
@@ -3240,26 +3387,31 @@
         ...st.dismissed.map(d => d.title)
       ].filter(Boolean).slice(0, 24);
 
+      const catRoleLines = {
+        character: '- character (인물 심층·과거사): 인물의 내면·가치관·약점·역린과 그 원인이 된 개인 과거사·사연 있는 소품을 "과거 원인 → 현재 성향"으로 통합 서술.',
+        relation: '- relation (관계·접촉 역학): {{user}}의 특성·입장·인연에 대해 {{char}}/주변 인물이 품는 감정(호감·애정·신뢰·호기심 / 경멸·실망·경계·질투 등)과 지속적 접촉·거리감 행동 원리, 호칭·마찰선.',
+        place: '- place (장소·지명 디테일): 고유 지명의 ① 기본 성격·분위기, ② 유명한 명물·특색·소문, ③ 내부 세부 스팟 2~3곳과 장면 활용 인사이트(고유 지명은 selective: false 권장).',
+        world: '- world (세력·세계 규칙): 세력·조직의 내부 구조와 이해관계, 생활 규칙, 비공식 금기, 소문, 사연 있는 오브젝트.'
+      };
+      const schemaCat = catId || 'character|relation|place|world';
       const sys = [
         '당신은 "LIBRA Expanded Universe (EU)" 추가 설정집(Codex) 편찬자입니다.',
         'EU의 역할은 1회성 사건을 하드코딩하는 대본집이 아니라, 기존 캐릭터 카드와 정사(Canon)를 보완·확장하는 "추가 설정집"입니다.',
         '중요: 각 항목은 항상 활성화되지 않고, RisuAI가 활성화 키(key / secondkey)가 대화에 등장할 때만 주입합니다.',
         '반드시 JSON 객체 하나만 출력하세요. 마크다운 코드펜스나 앞뒤 설명을 쓰지 마세요.',
         '',
-        '응답 스키마 (추가 설정집 4대 축):',
-        '{ "proposals": [ { "category": "character|relation|place|world", "subject": "대상 이름(인물명 또는 지명·세력명)", "title": "짧은 제목", "content": "RisuAI 추가 설정집 로어북 본문(2~5문장, CBS 활용 가능, 다양한 장면에서 반복 적용되는 지속적 설정·인과 원리)", "sceneInsight": "AI가 이 설정·장소를 여러 장면에서 자연스럽게 반복 활용할 수 있는 범용 연출 팁 1~2문장 (고정 대사·1회성 대본 금지)", "key": "주키워드1,주키워드2", "secondkey": "보조키워드1,보조키워드2", "selective": true, "activationPercent": 100, "reason": "이 설정집 항목이 어떤 서사적·감정적 동력을 보강하는지 1줄" } ] }',
+        catId ? `응답 스키마 (단일 지정 카테고리: ${catId} 전용):` : '응답 스키마 (추가 설정집 4대 축):',
+        `{ "proposals": [ { "category": "${schemaCat}", "subject": "대상 이름(인물명 또는 지명·세력명)", "title": "짧은 제목", "content": "RisuAI 추가 설정집 로어북 본문(2~5문장, CBS 활용 가능, 다양한 장면에서 반복 적용되는 지속적 설정·인과 원리)", "sceneInsight": "AI가 이 설정·장소를 여러 장면에서 자연스럽게 반복 활용할 수 있는 범용 연출 팁 1~2문장 (고정 대사·1회성 대본 금지)", "key": "주키워드1,주키워드2", "secondkey": "보조키워드1,보조키워드2", "selective": ${catId === 'place' ? 'false' : 'true'}, "activationPercent": 100, "reason": "이 설정집 항목이 어떤 서사적·감정적 동력을 보강하는지 1줄" } ] }`,
         '',
-        '추가 설정집 4대 카테고리 역할 (1회성 사건은 별도 이벤트 기능에서 다루므로 여기서는 영구 설정만 작성):',
-        '- character (인물 심층·과거사): 인물의 내면·가치관·약점·역린과 그 원인이 된 개인 과거사·사연 있는 소품을 "과거 원인 → 현재 성향"으로 통합 서술.',
-        '- relation (관계·접촉 역학): {{user}}의 특성·입장·인연에 대해 {{char}}/주변 인물이 품는 감정(호감·애정·신뢰·호기심 / 경멸·실망·경계·질투 등)과 지속적 접촉·거리감 행동 원리, 호칭·마찰선.',
-        '- place (장소·지명 디테일): 고유 지명의 ① 기본 성격·분위기, ② 유명한 명물·특색·소문, ③ 내부 세부 스팟 2~3곳과 장면 활용 인사이트(고유 지명은 selective: false 권장).',
-        '- world (세력·세계 규칙): 세력·조직의 내부 구조와 이해관계, 생활 규칙, 비공식 금기, 소문, 사연 있는 오브젝트.',
+        catId
+          ? `필수 단일 카테고리 제약 (절대 준수 — 타 카테고리 생성 금지):\n- 사용자가 [${catId} (${catMeta(catId).label})] 카테고리만 단독 지정했습니다. proposals 배열의 모든 항목은 반드시 "category": "${catId}"로만 작성하세요. 다른 카테고리 항목은 단 1개도 생성하지 마세요.\n${catRoleLines[catId]}`
+          : `추가 설정집 4대 카테고리 역할 (1회성 사건은 별도 이벤트 기능에서 다루므로 여기서는 영구 설정만 작성):\n${Object.values(catRoleLines).join('\n')}`,
         '',
         '추가 설정집 작성 대원칙 (하드코딩된 1회성 사건·대본 절대 금지 — 매우 중요):',
         '- 로어북은 1회성 장면 대본이나 특정 에피소드 요약이 아니라, 앞으로 어떤 장면에서도 반복 적용되는 "지속적 설정"이어야 합니다.',
         '- 금지: 편협한 1회성 시나리오나 고정 대사를 하드코딩하지 마세요 (나쁜 예: "바위 뒤에서 일행에게 목격되면 발이 미끄러져서라고 변명한다", "키스 후 손목을 잡는다").',
         '- 금지: {{user}}의 실시간 행동·대사·감정을 대본처럼 고정하거나 조종하지 마세요. {{user}}는 성향·입장·평판·특징·과거 맥락으로만 참조하고, 실제 태도와 행동 패턴의 주체는 {{char}} 또는 주변 인물로 서술하세요.',
-        '- 권장 구조(relation): "[{{user}}의 어떤 면모·특성·입장] 때문에 → [인물이 어떤 인식·가치관·감정을 품고] → [{{user}}에게 어떤 식으로 끊임없이 접촉하거나 거리를 두며 행동하는가]" 형태의 재사용 가능한 설정으로 작성하세요.',
+        (!catId || catId === 'relation') ? '- 권장 구조(relation): "[{{user}}의 어떤 면모·특성·입장] 때문에 → [인물이 어떤 인식·가치관·감정을 품고] → [{{user}}에게 어떤 식으로 끊임없이 접촉하거나 거리를 두며 행동하는가]" 형태의 재사용 가능한 설정으로 작성하세요.' : '',
         '',
         'RisuAI CBS (Curly Braced Syntaxes) 정확한 활용 규칙 (매우 중요):',
         '- 페르소나({{user}}) 절대 원칙: 아래 "# 사용자 페르소나"에 표시된 이름은 런타임에 {{user}}로 치환되는 사용자 본인입니다. 페르소나를 NPC처럼 착각해 페르소나 자체의 캐릭터 설정을 만들지 말고, 본문에서 사용자를 가리킬 때는 절대 페르소나 실명을 쓰지 말고 반드시 {{user}}만 사용하세요.',
@@ -3273,9 +3425,9 @@
         '- 유틸리티(선택): {{pick::A::B::C}}(메시지 내 일관된 변주) 등은 장소의 날씨·분위기·소문처럼 자연스러운 변주가 필요할 때만 절제해 사용하세요.',
         '- 키(key / secondkey)에는 CBS({{user}}, {{char}}, {{getvar}} 등)를 넣지 말고 실제 대화에 등장하는 평문 키워드만 넣으세요.',
         '',
-        '균형 제안 규칙:',
-        '- 카테고리 지정이 없으면 character · relation · place(등장 장소가 있을 때) · world를 균형 있게 섞어 제안하세요(특히 relation은 최소 1개 이상 포함 권장).',
-        '- 기존 로어북에 이미 등록된 장소(place)라면 해당 로어를 기준으로 모순 없이 세부 스팟과 연출 인사이트를 보강하세요.',
+        catId
+          ? `단일 카테고리 집중 규칙:\n- 오직 "${catId}" 카테고리 영역만 깊이 분석해 서로 다른 각도의 항목을 최대 ${maxN}개 제안하세요.${catId === 'place' ? '\n- 기존 로어북에 이미 등록된 장소라면 해당 로어를 기준으로 모순 없이 세부 스팟과 연출 인사이트를 보강하세요.' : ''}`
+          : '균형 제안 규칙:\n- 카테고리 지정이 없으면 character · relation · place(등장 장소가 있을 때) · world를 균형 있게 섞어 제안하세요(특히 relation은 최소 1개 이상 포함 권장).\n- 기존 로어북에 이미 등록된 장소(place)라면 해당 로어를 기준으로 모순 없이 세부 스팟과 연출 인사이트를 보강하세요.',
         '',
         '키워드 품질 규칙 (매우 중요):',
         '- RisuAI는 부분 문자열 매칭을 사용합니다. 한국어 1글자 단어(비, 밤, 눈, 손, 문 등)나 너무 흔한 단어(시선, 기억, 생각, 사람 등)를 주키(key)에 넣지 마세요.',
@@ -3290,18 +3442,29 @@
 
       const canon = worldCtx.canon || {};
       const allLore = Array.isArray(canon.allNonEuLore) && canon.allNonEuLore.length ? canon.allNonEuLore : (canon.nonEuLore || []);
-      const cueTerms = [focus, ...worldCtx.entities.map(e => e.name), ...(worldCtx.places || []).map(p => p.name)].map(x => String(x || '').trim().toLowerCase()).filter(x => x.length >= 2);
+      const primaryTerms = catId === 'place'
+        ? [focus, worldCtx.world.location, ...(worldCtx.places || []).map(p => p.name), ...(worldCtx.world.regions || [])]
+        : (catId === 'world'
+          ? [focus, ...(worldCtx.world.factions || []).map(f => String(f).replace(/\s*\([+-]?\d+\)$/, '')), ...(worldCtx.world.regions || []), worldCtx.world.location]
+          : (catId === 'character' || catId === 'relation'
+            ? [focus, canon.charName, ...worldCtx.entities.map(e => e.name)]
+            : [focus, ...worldCtx.entities.map(e => e.name), ...(worldCtx.places || []).map(p => p.name)]));
+      const cueTerms = primaryTerms.map(x => String(x || '').trim().toLowerCase()).filter(x => x.length >= 2);
       const rankedLore = [...allLore].sort((a, b) => {
         const scoreOf = (l) => {
           const blob = `${l.comment} ${l.key} ${l.summary}`.toLowerCase();
           let s = 0;
-          for (const t of cueTerms) if (blob.includes(t)) s += (focus && t === focus.toLowerCase() ? 5 : 1);
+          for (const t of cueTerms) if (blob.includes(t)) s += (focus && t === focus.toLowerCase() ? 5 : 2);
           return s;
         };
         return scoreOf(b) - scoreOf(a);
       });
       const detailedLore = rankedLore.slice(0, 32);
       const indexOnlyLore = rankedLore.slice(32, 110);
+      const includeEntities = !catId || catId === 'character' || catId === 'relation';
+      const includePlaces = !catId || catId === 'place' || catId === 'world';
+      const includeWorldDetail = !catId || catId === 'place' || catId === 'world';
+      const includeStory = !catId || catId === 'relation' || catId === 'world';
       const lines = [
         '# 현재 장면 요약',
         worldCtx.lastScene || '(요약 없음)',
@@ -3320,24 +3483,24 @@
         indexOnlyLore.length
           ? `\n# 기타 기존 RisuAI 로어북 색인 (${indexOnlyLore.length}개 — 이미 등록된 주제이므로 중복 금지)\n${indexOnlyLore.map(l => `${l.comment || '(무제)'}[${l.key || ''}]`).join(', ')}`
           : '',
-        worldCtx.entities.length ? `\n# 주요 주변 인물 / NPC (Entity Core — {{user}} 제외됨)\n${worldCtx.entities.map(e => `- ${e.name}${e.role ? ` (${e.role})` : ''}: ${e.summary}${e.motive ? ` / 동기: ${e.motive}` : ''}${e.speech ? ` / 말투: ${e.speech}` : ''}`).join('\n')}` : '',
-        worldCtx.places?.length
+        (includeEntities && worldCtx.entities.length) ? `\n# 주요 주변 인물 / NPC (Entity Core — {{user}} 제외됨)\n${worldCtx.entities.map(e => `- ${e.name}${e.role ? ` (${e.role})` : ''}: ${e.summary}${e.motive ? ` / 동기: ${e.motive}` : ''}${e.speech ? ` / 말투: ${e.speech}` : ''}`).join('\n')}` : '',
+        (includePlaces && worldCtx.places?.length)
           ? `\n# 등장 장소·지명 목록 (로어 기준 확장 대상)\n${worldCtx.places.map(p => `- ${p.name}: ${p.fromLore ? `[기존 로어 있음 · ${p.loreComment || '로어북'}] ${p.loreSummary}` : '[신규 지명 — 기본 성격·유명한 것·세부 스팟·연출 인사이트 구축 가능]'}`).join('\n')}`
           : '',
-        (worldCtx.world.location || worldCtx.world.factions.length || worldCtx.world.rules.length)
-          ? `\n# 세계관 상태 (World Core)\n- 위치: ${worldCtx.world.location || '미상'} / 시간: ${worldCtx.world.time || '미상'} / 톤: ${worldCtx.world.tone || '미상'}\n- 세력: ${worldCtx.world.factions.join(', ') || '없음'}\n- 규칙: ${worldCtx.world.rules.join(' | ') || '없음'}\n- 기한: ${worldCtx.world.clocks.join(' | ') || '없음'}`
-          : '',
-        (worldCtx.story.beat || worldCtx.story.conflicts.length || worldCtx.story.threads.length)
+        (includeWorldDetail && (worldCtx.world.location || worldCtx.world.factions.length || worldCtx.world.rules.length || worldCtx.world.ripples?.length))
+          ? `\n# 세계관 상태 (World Core)\n- 위치: ${worldCtx.world.location || '미상'} / 시간: ${worldCtx.world.time || '미상'} / 톤: ${worldCtx.world.tone || '미상'}\n- 세력: ${worldCtx.world.factions.join(', ') || '없음'}\n- 규칙: ${worldCtx.world.rules.join(' | ') || '없음'}\n- 기한: ${worldCtx.world.clocks.join(' | ') || '없음'}${worldCtx.world.ripples?.length ? `\n- 진행 중 여파: ${worldCtx.world.ripples.join(' | ')}` : ''}`
+          : (!includeWorldDetail && worldCtx.world.location ? `\n# 현재 배경 참고\n- 위치: ${worldCtx.world.location}${worldCtx.world.tone ? ` / 톤: ${worldCtx.world.tone}` : ''}` : ''),
+        (includeStory && (worldCtx.story.beat || worldCtx.story.conflicts.length || worldCtx.story.threads.length))
           ? `\n# 서사 흐름 (Story Author)\n- 다음 비트: ${worldCtx.story.beat || '없음'}\n- 갈등: ${worldCtx.story.conflicts.join(' | ') || '없음'}\n- 떡밥: ${worldCtx.story.threads.join(' | ') || '없음'}`
           : '',
-        worldCtx.overseer
+        (!catId && worldCtx.overseer)
           ? `\n# 오버시어 상태 및 서사 공백\n- 일관성 점수: ${worldCtx.overseer.healthScore} / 미해결 점검: ${worldCtx.overseer.openFindings}건${worldCtx.overseer.findings?.length ? `\n- 구체적 점검 항목:\n${worldCtx.overseer.findings.map(f => `  * ${f}`).join('\n')}` : ''}`
           : '',
         existingEntriesSummary.length ? `\n# 이미 승인된 EU 로어북 (중복·모순 금지)\n${existingEntriesSummary.join('\n')}` : '',
         existingTitles.length ? `\n# 대기 중이거나 기각된 제목 (중복 금지)\n${existingTitles.map(t => `- ${t}`).join('\n')}` : '',
         parentEntry ? `\n# 심화 후속(2단계) 기준 설정\n아래 설정이 대화에서 이미 드러났거나 확정되었습니다. 이 설정의 여파·숨은 이면·후속 인연으로 이어지는 다음 단계 EU 설정을 제안하세요.\n- 대상: ${parentEntry.subject || '미상'}\n- 제목: ${parentEntry.title}\n- 내용: ${parentEntry.content}` : '',
         focus ? `\n# 집중 대상: ${focus}` : '',
-        catId ? `# 선호 카테고리: ${catId} (${catMeta(catId).label})` : '',
+        catId ? `# 필수 생성 카테고리 (단독 지정 — 타 카테고리 생성 금지): ${catId} (${catMeta(catId).label})` : '',
         note ? `# 사용자 요청: ${note}` : ''
       ].filter(Boolean).join('\n');
 
@@ -3362,13 +3525,15 @@
         let usedSource = 'heuristic';
         let llmError = '';
 
+        const reqCat = opts.category && CAT_MAP[opts.category] ? opts.category : '';
         if (opts.forceHeuristic !== true) {
           const { sys, user } = buildPrompt(worldCtx, snapSt, opts);
           try {
+            const catTag = reqCat ? ` [${catMeta(reqCat).label}]` : '';
             const resp = await sdk.llm.call(sys, user, {
               title: opts.parentEntry
                 ? `EU 심화 후속 제안 (${compact(opts.parentEntry.title, 18)})`
-                : (opts.focus ? `EU 확장 설정 제안 (${compact(opts.focus, 20)})` : 'EU 확장 설정 제안'),
+                : (opts.focus ? `EU 확장 설정 제안${catTag} (${compact(opts.focus, 18)})` : `EU 확장 설정 제안${catTag}`),
               maxTokens: 2800,
               temperature: 0.75
             });
@@ -3380,6 +3545,7 @@
               candidates = arr
                 .map(x => normalizeEntry({ ...x, source: 'ai', parentId: opts.parentEntry?.id || '' }, false))
                 .filter(x => x.title && x.content && x.key)
+                .filter(x => !reqCat || x.category === reqCat)
                 .filter(x => !userLow || String(x.subject || '').trim().toLowerCase() !== userLow);
               if (candidates.length) usedSource = 'ai';
             }
@@ -3395,33 +3561,90 @@
 
         // Atomic merge under the unified scope lock so concurrent UI edits are never overwritten
         const allExistingLore = worldCtx.canon?.allNonEuLore || worldCtx.canon?.nonEuLore || [];
+        const shouldAutoApply = Boolean(opts.autoApply) && (usedSource === 'ai' || opts.allowHeuristicAutoApply === true);
         let skippedDup = 0;
-        const added = await withLock(scopeId, async () => {
+        const mergeRes = await withLock(scopeId, async () => {
           const latest = await loadState(scopeId);
           const existingAll = [...latest.entries, ...latest.proposals, ...latest.dismissed];
           const accepted = [];
+          const autoAppliedEntries = [];
+          const queuedProposals = [];
           for (const c of candidates) {
             if (isDuplicateCandidate(c, [...existingAll, ...accepted], allExistingLore)) {
               skippedDup += 1;
               continue;
             }
             accepted.push(c);
+            if (shouldAutoApply) {
+              const { patch } = autoFixEntrySpec(c, worldCtx);
+              const fixedCand = normalizeEntry({ ...c, ...patch }, false);
+              const issues = lintEntryKeys(fixedCand, worldCtx);
+              const hasError = issues.some(i => i.level === 'error');
+              if (!hasError && fixedCand.title && fixedCand.content && fixedCand.key) {
+                autoAppliedEntries.push(normalizeEntry({
+                  ...fixedCand,
+                  id: makeId('e'),
+                  enabled: true,
+                  autoApplied: true,
+                  lifecycle: 'dormant',
+                  triggerCount: 0,
+                  lastTriggeredTurn: 0,
+                  createdAt: now(),
+                  updatedAt: now()
+                }, true));
+              } else {
+                queuedProposals.push(fixedCand);
+              }
+            } else {
+              queuedProposals.push(c);
+            }
             if (accepted.length >= maxN) break;
           }
-          if (accepted.length) {
-            latest.proposals = [...accepted, ...latest.proposals].slice(0, maxPending);
-            await saveState(scopeId, latest);
+          let dirty = false;
+          if (autoAppliedEntries.length) {
+            latest.entries = [...autoAppliedEntries, ...latest.entries];
+            dirty = true;
           }
-          return accepted;
+          if (queuedProposals.length) {
+            latest.proposals = [...queuedProposals, ...latest.proposals].slice(0, maxPending);
+            dirty = true;
+          }
+          if (opts.isAutoRun) {
+            latest.lastAutoRun = {
+              at: now(),
+              turnIdx: latest.lastTurnIdx,
+              added: accepted.length,
+              autoApplied: autoAppliedEntries.length,
+              queued: queuedProposals.length,
+              skippedDup,
+              source: usedSource
+            };
+            dirty = true;
+          }
+          if (dirty) await saveState(scopeId, latest);
+          return { accepted, autoAppliedEntries, queuedProposals };
         });
+
+        let lore = null;
+        if (mergeRes.autoAppliedEntries.length) {
+          lore = await afterEntryChange(scopeId);
+          if (opts.isAutoRun) {
+            widgetFeedback = `🤖 자동 반영 ${mergeRes.autoAppliedEntries.length}건 완료${mergeRes.queuedProposals.length ? ` (대기 ${mergeRes.queuedProposals.length}건)` : ''}`;
+            scheduleDockWidgetSync(scopeId);
+          }
+        }
 
         return {
           ok: true,
-          added: added.length,
+          added: mergeRes.accepted.length,
+          autoApplied: mergeRes.autoAppliedEntries.length,
+          queued: mergeRes.queuedProposals.length,
           skippedDup,
-          proposals: added,
+          proposals: mergeRes.queuedProposals,
+          entries: mergeRes.autoAppliedEntries,
           source: usedSource,
           llmError,
+          lore,
           cores: worldCtx.cores
         };
       } finally {
@@ -3753,7 +3976,9 @@
     const buildHeuristicEvents = (worldCtx, opts = {}) => {
       const maxN = clamp(toInt(opts.limit ?? 2, 2), 1, 4, 2);
       const focus = compact(opts.focus || '', 48);
-      const mode = opts.triggerMode && EVENT_MODE_MAP[opts.triggerMode] ? opts.triggerMode : 'conditional';
+      const explicitMode = opts.triggerMode && EVENT_MODE_MAP[opts.triggerMode] ? opts.triggerMode : '';
+      const mode1 = explicitMode || 'conditional';
+      const mode2 = explicitMode || 'random';
       const primaryEntity = focus
         ? (worldCtx.entities.find(e => e.name.includes(focus)) || { name: focus })
         : (worldCtx.entities[0] || (worldCtx.canon?.charName ? { name: worldCtx.canon.charName } : null));
@@ -3764,15 +3989,15 @@
       out.push({
         title: loc ? `${loc}의 예기치 않은 돌발 변수` : '예기치 않은 오해와 긴급 요청',
         subject: primaryEntity?.name || loc || '현장',
-        triggerMode: mode,
+        triggerMode: mode1,
         lifecycle: 'draft',
         premise: `${loc ? `${loc}에서 ` : ''}갑작스러운 외부 변수(예기치 않은 제3자의 등장, 연락 두절, 혹은 잘못 전해진 소문)가 발생해 ${charRef}가 평소보다 당황하거나 급하게 {{user}}의 판단을 구해야 하는 상황에 놓인다.`,
         branches: `① {{user}}가 적극적으로 개입해 수습하면 ${charRef}의 신뢰와 의지가 크게 깊어진다. ② {{user}}가 거리를 두거나 냉정하게 선을 그으면 ${charRef}가 혼자 떠안으려 하며 묘한 실망과 긴장감이 남는다. ③ {{user}}가 제3의 조건을 제시하면 새로운 거래나 비밀 공유로 이어진다.`,
         aftermath: `이 사건의 결말에 따라 ${charRef}가 {{user}}를 대하는 거리감과 신뢰 기준이 뚜렷하게 달라지며, 이후 대화에서도 이 일의 여파가 은근히 언급된다.`,
-        key: primaryEntity?.name || loc || '소문,연락',
-        secondkey: mode === 'armed' ? '' : '갑자기,문제,연락,소문,오해,당황',
-        selective: mode !== 'armed',
-        activationPercent: mode === 'random' ? 40 : 100,
+        key: mode1 === 'armed' ? '' : (primaryEntity?.name || loc || '소문,연락'),
+        secondkey: mode1 === 'armed' ? '' : '갑자기,문제,연락,소문,오해,당황',
+        selective: mode1 !== 'armed',
+        activationPercent: mode1 === 'random' ? 40 : 100,
         cbsCondition: '',
         autoResolve: true,
         source: 'heuristic'
@@ -3781,15 +4006,15 @@
         out.push({
           title: '우연한 단서 발견과 숨겨진 이면',
           subject: primaryEntity?.name || '주변 인물',
-          triggerMode: mode === 'conditional' ? 'random' : mode,
+          triggerMode: mode2,
           lifecycle: 'draft',
           premise: `${charRef}가 미처 챙기지 못한 작은 물건·메모·또는 제3자의 지나가는 한마디가 {{user}}의 시야에 들어오면서, 그동안 드러나지 않았던 사정이나 숨긴 감정의 실마리가 자연스럽게 노출된다.`,
           branches: `① {{user}}가 직접 물어보면 ${charRef}가 잠시 망설이다 속내의 일부를 털어놓거나 화제를 돌린다. ② {{user}}가 모른 척 넘어가면 ${charRef}가 안도하면서도 {{user}}가 눈치챘는지 계속 의식하게 된다.`,
           aftermath: `드러난 단서와 {{user}}의 태도가 둘 사이의 새로운 비밀 또는 미묘한 긴장 축으로 자리 잡는다.`,
-          key: primaryEntity?.name || '단서,메모',
-          secondkey: mode === 'armed' ? '' : '물건,메모,비밀,우연히,발견,숨기',
-          selective: mode !== 'armed',
-          activationPercent: 35,
+          key: mode2 === 'armed' ? '' : (primaryEntity?.name || '단서,메모'),
+          secondkey: mode2 === 'armed' ? '' : '물건,메모,비밀,우연히,발견,숨기',
+          selective: mode2 !== 'armed',
+          activationPercent: mode2 === 'random' ? 35 : 100,
           cbsCondition: '',
           autoResolve: true,
           source: 'heuristic'
@@ -3805,22 +4030,31 @@
       const mode = opts.triggerMode && EVENT_MODE_MAP[opts.triggerMode] ? opts.triggerMode : '';
       const canon = worldCtx.canon || {};
       const existingEventTitles = (st.events || []).map(e => e.title).filter(Boolean).slice(0, 16);
+      const modeGuides = {
+        conditional: '- conditional (키워드·CBS 조건 발동): activationPercent는 반드시 100으로 설정하고, 대화에 실제로 등장할 구체적 key/secondkey(및 적합한 채팅 변수가 있을 때만 cbsCondition)를 지정하세요.',
+        random: '- random (돌발 확률 발동): activationPercent는 25~50 사이로 설정하고, 일상 대화 중 자연스럽게 돌발할 수 있는 key/secondkey를 지정하세요.',
+        armed: '- armed (다음 턴 즉시 투입): 지금 현재 장면에 곧바로 터뜨릴 1회성 사건으로 설계하고, activationPercent는 100, key와 secondkey와 cbsCondition은 빈 문자열("")로 두세요.'
+      };
+      const schemaMode = mode || 'conditional|random|armed';
       const sys = [
         '당신은 "LIBRA Expanded Universe (EU)" 사건·이벤트 기획자입니다.',
         '영구 설정집(Codex)과 달리, 여기서는 대화 중 특정 조건이나 시점에 1회성으로 터뜨려 서사를 흔드는 "사건·이벤트"를 설계합니다.',
         '반드시 JSON 객체 하나만 출력하세요. 마크다운 코드펜스나 앞뒤 설명을 쓰지 마세요.',
         '',
-        '응답 스키마:',
-        '{ "events": [ { "title": "짧은 사건 제목", "subject": "관련 인물 또는 장소명", "triggerMode": "conditional|random|armed", "premise": "사건의 발단 상황(2~3문장, 외부 변수와 주변 인물 움직임만 서술, {{user}} 행동 강제 절대 금지)", "branches": "{{user}}의 선택에 따른 2~3갈래 전개 분기(① ... ② ...)", "aftermath": "사건 이후 남는 여파·관계 변화 1~2문장", "key": "주키워드1,주키워드2", "secondkey": "보조키워드1,보조키워드2", "selective": true, "activationPercent": 100, "cbsCondition": "선택 CBS 조건식(예: {{greater_equal::{{getvar::변수명}}::50}} — 실제 채팅 변수가 없으면 빈 문자열)" } ] }',
+        mode ? `응답 스키마 (단일 지정 발동 방식: ${mode} 전용):` : '응답 스키마:',
+        `{ "events": [ { "title": "짧은 사건 제목", "subject": "관련 인물 또는 장소명", "triggerMode": "${schemaMode}", "premise": "사건의 발단 상황(2~3문장, 외부 변수와 주변 인물 움직임만 서술, {{user}} 행동 강제 절대 금지)", "branches": "{{user}}의 선택에 따른 2~3갈래 전개 분기(① ... ② ...)", "aftermath": "사건 이후 남는 여파·관계 변화 1~2문장", "key": "${mode === 'armed' ? '' : '주키워드1,주키워드2'}", "secondkey": "${mode === 'armed' ? '' : '보조키워드1,보조키워드2'}", "selective": ${mode === 'armed' ? 'false' : 'true'}, "activationPercent": ${mode === 'random' ? 35 : 100}, "cbsCondition": "${mode === 'armed' ? '' : '선택 CBS 조건식(예: {{greater_equal::{{getvar::변수명}}::50}} — 실제 채팅 변수가 없으면 빈 문자열)'}" } ] }`,
+        '',
+        mode
+          ? `필수 발동 방식 제약 (절대 준수 — 타 발동 방식 생성 금지):\n- 사용자가 [${mode} (${eventModeMeta(mode).label})] 발동 방식만 단독 지정했습니다. events 배열의 모든 항목은 반드시 "triggerMode": "${mode}"로만 작성하세요. 다른 발동 방식은 단 1개도 생성하지 마세요.\n${modeGuides[mode]}`
+          : `발동 방식 안내:\n${Object.values(modeGuides).join('\n')}`,
         '',
         '사건·이벤트 작성 규칙 (매우 중요):',
         '- {{user}}의 대사·행동·감정을 절대 강제하지 마세요. 오직 외부에서 벌어지는 발단 상황(premise)과 {{user}}의 대응에 따른 주변 인물({{char}}/NPC)의 반응 갈래(branches)만 작성하세요.',
         '- 페르소나 실명을 하드코딩하지 말고 반드시 {{user}}를 사용하세요. 범용 메인 캐릭터는 {{char}}, 특정 조연은 고유명을 사용하세요.',
-        '- cbsCondition은 아래 "# 현재 채팅 CBS 변수"에 실제로 존재하는 변수명만 사용하세요. 적합한 변수가 없으면 반드시 빈 문자열("")로 두세요.',
-        '- triggerMode 안내: conditional(키워드·CBS 조건 발동, activationPercent: 100), random(돌발 확률 발동, activationPercent: 25~50), armed(다음 턴 즉시 투입, key/secondkey 비워도 됨).',
-        '- key/secondkey에는 CBS({{user}} 등)나 한국어 1글자·흔한 단어를 넣지 마세요.',
+        mode !== 'armed' ? '- cbsCondition은 아래 "# 현재 채팅 CBS 변수"에 실제로 존재하는 변수명만 사용하세요. 적합한 변수가 없으면 반드시 빈 문자열("")로 두세요.' : '',
+        mode !== 'armed' ? '- key/secondkey에는 CBS({{user}} 등)나 한국어 1글자·흔한 단어를 넣지 마세요.' : '',
         `- 최대 ${maxN}개의 사건·이벤트를 제안하세요.`
-      ].join('\n');
+      ].filter(Boolean).join('\n');
       const lines = [
         '# 현재 장면 요약',
         worldCtx.lastScene || '(요약 없음)',
@@ -3830,9 +4064,11 @@
         canon.userName
           ? `\n# 사용자 페르소나 ({{user}})\n- 이름: ${canon.userName} (본문에서는 반드시 {{user}} 사용)`
           : '',
-        canon.chatVars?.length
-          ? `\n# 현재 채팅 CBS 변수 (scriptstate)\n${canon.chatVars.map(v => `- ${v.name} = ${v.value || '(빈값)'}${v.isNumeric ? ' (숫자)' : ''}`).join('\n')}`
-          : '\n# 현재 채팅 CBS 변수 (scriptstate)\n- (없음 — cbsCondition은 빈 문자열로 둘 것)',
+        mode !== 'armed'
+          ? (canon.chatVars?.length
+            ? `\n# 현재 채팅 CBS 변수 (scriptstate)\n${canon.chatVars.map(v => `- ${v.name} = ${v.value || '(빈값)'}${v.isNumeric ? ' (숫자)' : ''}`).join('\n')}`
+            : '\n# 현재 채팅 CBS 변수 (scriptstate)\n- (없음 — cbsCondition은 빈 문자열로 둘 것)')
+          : '',
         worldCtx.entities.length ? `\n# 주요 주변 인물 / NPC\n${worldCtx.entities.map(e => `- ${e.name}${e.role ? ` (${e.role})` : ''}: ${e.summary}`).join('\n')}` : '',
         worldCtx.places?.length ? `\n# 등장 장소\n${worldCtx.places.map(p => `- ${p.name}`).join('\n')}` : '',
         (worldCtx.story.beat || worldCtx.story.conflicts.length || worldCtx.story.threads.length)
@@ -3840,7 +4076,7 @@
           : '',
         existingEventTitles.length ? `\n# 이미 작성된 이벤트 (중복 금지)\n${existingEventTitles.map(t => `- ${t}`).join('\n')}` : '',
         focus ? `\n# 집중 대상: ${focus}` : '',
-        mode ? `# 선호 발동 방식: ${mode} (${eventModeMeta(mode).label})` : '',
+        mode ? `# 필수 발동 방식 (단독 지정 — 타 방식 생성 금지): ${mode} (${eventModeMeta(mode).label})` : '',
         note ? `# 사용자 이벤트 아이디어: ${note}` : ''
       ].filter(Boolean).join('\n');
       return { sys, user: lines };
@@ -3855,14 +4091,16 @@
         const snapSt = await withLock(scopeId, () => loadState(scopeId));
         const worldCtx = await collectWorldContext(scopeId, { fresh: true });
         const maxN = clamp(toInt(opts.limit ?? 2, 2), 1, 4, 2);
+        const reqMode = opts.triggerMode && EVENT_MODE_MAP[opts.triggerMode] ? opts.triggerMode : '';
         let candidates = [];
         let usedSource = 'heuristic';
         let llmError = '';
         if (opts.forceHeuristic !== true) {
           const { sys, user } = buildEventPrompt(worldCtx, snapSt, opts);
           try {
+            const modeTag = reqMode ? ` [${eventModeMeta(reqMode).label}]` : '';
             const resp = await sdk.llm.call(sys, user, {
-              title: opts.focus ? `EU 사건·이벤트 기획 (${compact(opts.focus, 18)})` : 'EU 사건·이벤트 기획',
+              title: opts.focus ? `EU 사건·이벤트 기획${modeTag} (${compact(opts.focus, 16)})` : `EU 사건·이벤트 기획${modeTag}`,
               maxTokens: 2400,
               temperature: 0.8
             });
@@ -3872,7 +4110,8 @@
             if (arr.length) {
               candidates = arr
                 .map(x => normalizeEvent({ ...x, lifecycle: 'draft', source: 'ai' }))
-                .filter(x => x.title && x.premise);
+                .filter(x => x.title && x.premise)
+                .filter(x => !reqMode || x.triggerMode === reqMode);
               if (candidates.length) usedSource = 'ai';
             }
           } catch (err) {
@@ -4354,6 +4593,7 @@
             </div>
             <div class="eu-row">
               <button type="button" class="ext-app-btn primary" data-ext-action="approveProposal" data-id="${esc(p.id)}">✓ 승인 · 로어북 반영</button>
+              ${issues.length ? `<button type="button" class="ext-app-btn" data-ext-action="autoFixProposal" data-id="${esc(p.id)}" title="키워드·페르소나 경고를 자동으로 보정합니다">⚡ 자동 다듬기</button>` : ''}
               <button type="button" class="ext-app-btn" data-ext-action="testTrigger" data-kind="proposal" data-id="${esc(p.id)}">🔍 발동 테스트</button>
               <button type="button" class="ext-app-btn" data-ext-action="toggleEditProposal" data-id="${esc(p.id)}">${isEditing ? '편집 닫기' : '✎ 수정'}</button>
               <button type="button" class="ext-app-btn" data-ext-action="holdProposal" data-id="${esc(p.id)}" data-hold="${p.status === 'held' ? '0' : '1'}">${p.status === 'held' ? '대기열로' : '보류'}</button>
@@ -4389,6 +4629,17 @@
         </div>`;
       };
 
+      const cfg = settings();
+      const autoOn = cfg.autoSuggest === true;
+      const autoApplyOn = cfg.autoApply === true;
+      const interval = clamp(toInt(cfg.suggestInterval, 6), 1, 50, 6);
+      const curTurn = Math.max(0, toInt(st.lastTurnIdx, 0));
+      const lastAuto = Math.max(0, toInt(st.lastAutoTurnIdx, 0));
+      const nextAutoTurn = lastAuto + interval;
+      const remainTurns = Math.max(0, nextAutoTurn - curTurn);
+      const lastRun = st.lastAutoRun && st.lastAutoRun.at ? st.lastAutoRun : null;
+      const intervalPresets = [3, 5, 6, 8, 10, 15];
+
       return `<div class="eu-wrap">
         <div class="ext-app-card">
           <h4>연결된 코어 & 로어북 상태</h4>
@@ -4400,6 +4651,29 @@
             <div class="eu-kpi"><b>${info.estTokens}</b><span>최대 예상 토큰${info.budget?.tokens ? ` / ${info.budget.tokens}` : ''}</span></div>
             <div class="eu-kpi"><b>${info.inSync ? '일치' : '대기'}</b><span>RisuAI 동기화</span></div>
           </div>
+          <div class="eu-auto-box${autoOn ? ' is-on' : ''}">
+            <div class="eu-card-hd" style="margin-bottom:0">
+              <div class="eu-row">
+                <b style="font-size:var(--lb-fs-sm)">🤖 주기 자동화</b>
+                <span class="eu-chip ${autoOn ? 'is-ok' : ''}">${autoOn ? `ON · 매 ${interval}턴${autoApplyOn ? ' · 자동 반영' : ' · 대기열 제안'}` : 'OFF'}</span>
+                ${autoOn ? `<span class="eu-chip is-accent">${remainTurns === 0 ? '다음 턴 즉시 실행' : `다음 실행 #${nextAutoTurn}턴 (${remainTurns}턴 남음)`}</span>` : ''}
+              </div>
+            </div>
+            <div class="eu-row">
+              <label class="eu-toggle"><input type="checkbox" data-ext-setting="autoSuggest" ${autoOn ? 'checked' : ''} /> 주기 자동 제안 켜기</label>
+              <label class="eu-toggle" title="AI가 생성한 제안 중 안전 검증(오류 0건)을 통과한 항목을 즉시 채팅 로어북(alwaysActive: false)에 반영합니다"><input type="checkbox" data-ext-setting="autoApply" ${autoApplyOn ? 'checked' : ''} /> 자동 로어북 반영</label>
+              <span class="eu-row" style="gap:5px">
+                <span class="eu-meta">주기</span>
+                <input class="ext-app-input" type="number" min="1" max="50" step="1" style="width:68px;padding:3px 7px" data-ext-setting="suggestInterval" value="${interval}" />
+                <span class="eu-meta">턴마다</span>
+              </span>
+            </div>
+            <div class="eu-quick-bar" style="margin-top:0">
+              <span class="eu-meta" style="align-self:center">빠른 주기:</span>
+              ${intervalPresets.map(n => `<button type="button" class="eu-quick-chip${interval === n ? ' is-active' : ''}" data-ext-action="setAutoInterval" data-interval="${n}">${n}턴</button>`).join('')}
+            </div>
+            ${lastRun ? `<div class="eu-meta">최근 자동 실행 (#${lastRun.turnIdx}턴 · ${esc(fmtDate(lastRun.at))}): 자동 반영 ${lastRun.autoApplied}건 · 대기열 ${lastRun.queued}건${lastRun.skippedDup ? ` · 중복 제외 ${lastRun.skippedDup}건` : ''}</div>` : ''}
+          </div>
           ${loreStatusBannerHtml(st, info)}
           ${lastNotice ? `<div class="eu-warn is-ok">${esc(lastNotice)}</div>` : ''}
         </div>
@@ -4407,6 +4681,21 @@
         <div class="ext-app-card" data-ext-form="eu-gen">
           <h4>새 확장 설정 제안 받기</h4>
           <p class="eu-meta">LIBRA가 프롬프트에 직접 주입하지 않고, RisuAI가 키워드로만 켜는 <b>alwaysActive: false</b> 채팅 로어북 항목을 제안합니다.</p>
+          ${(() => {
+            const chips = [];
+            const curLoc = worldCtx.world?.location || worldCtx.places?.[0]?.name || '';
+            if (curLoc) chips.push({ icon: '🗺️', label: `${compact(curLoc, 16)} 디테일 확장`, focus: curLoc, category: 'place', note: '' });
+            (worldCtx.entities || []).slice(0, 2).forEach((ent, idx) => {
+              chips.push({ icon: idx === 0 ? '🧲' : '🎭', label: `${compact(ent.name, 14)} ${idx === 0 ? '관계 역학' : '심층·과거사'}`, focus: ent.name, category: idx === 0 ? 'relation' : 'character', note: '' });
+            });
+            const facRaw = String(worldCtx.world?.factions?.[0] || '').replace(/\s*\([+-]?\d+\)$/, '').trim();
+            if (facRaw) chips.push({ icon: '🏛️', label: `${compact(facRaw, 16)} 규칙·세력`, focus: facRaw, category: 'world', note: '' });
+            if (worldCtx.overseer?.openFindings > 0) {
+              chips.push({ icon: '👁️', label: `오버시어 공백 보완 (${worldCtx.overseer.openFindings})`, focus: '', category: '', note: '오버시어가 지적한 서사 공백과 설정 빈틈을 메우는 추가 설정을 우선 제안해 줘' });
+            }
+            if (!chips.length) return '';
+            return `<div class="eu-quick-bar"><span class="eu-meta" style="align-self:center">원클릭 빠른 제안:</span>${chips.map(ch => `<button type="button" class="eu-quick-chip" data-ext-action="quickGenerate" data-focus="${esc(ch.focus)}" data-category="${esc(ch.category)}" data-note="${esc(ch.note)}">${ch.icon} ${esc(ch.label)}</button>`).join('')}</div>`;
+          })()}
           <div class="eu-grid2 eu-gap">
             <label class="eu-field">집중 대상 (선택)
               <input class="ext-app-input" name="f_focus" list="eu-entity-list" value="${esc(memo.focus)}" placeholder="인물·장소·세력 이름 (비우면 자동)" />
@@ -4434,8 +4723,9 @@
               <button type="button" class="ext-app-btn danger" data-ext-action="deleteAllProposals" data-ext-confirm="대기열의 제안 ${pending.length + held.length}건(보류 포함)을 기각 기록에 남기지 않고 모두 삭제할까요?\n(승인된 로어북 항목은 유지됩니다.)" data-ext-confirm-label="대기열 삭제">🗑 대기열 비우기</button>
             </div>` : ''}
           </div>
-          ${pending.length ? pending.map(renderPropCard).join('') : '<p class="eu-note">대기 중인 제안이 없습니다. 위에서 새 확장 설정을 제안받거나 [확장 로어북] 탭에서 직접 추가하세요.</p>'}
+          ${pending.length ? pending.map(renderPropCard).join('') : '<p class="eu-note">대기 중인 제안이 없습니다. 위 원클릭 칩으로 바로 제안받거나 [확장 로어북] 탭에서 직접 추가하세요.</p>'}
           ${held.length ? `<details class="eu-details eu-gap"><summary>보류한 제안 ${held.length}개 보기</summary>${held.map(renderPropCard).join('')}</details>` : ''}
+          ${st.dismissed.length ? `<details class="eu-details eu-gap"><summary>기각 기록 ${st.dismissed.length}건 보기 (중복 제안 차단 목록)</summary>${renderHistoryTab(st)}</details>` : ''}
         </div>
       </div>`;
     };
@@ -4468,9 +4758,11 @@
               ${e.subject ? `<span class="eu-chip">${esc(e.subject)}</span>` : ''}
               <span class="eu-chip ${e.enabled !== false && e.lifecycle !== 'canonized' ? 'is-ok' : ''}">${e.lifecycle === 'canonized' ? '정사 승격(비활성)' : (e.enabled !== false ? '활성(키워드 발동)' : '꺼짐')}</span>
               <span class="eu-chip ${lc.chipClass}">${esc(lc.label)}${e.triggerCount ? ` · ${e.triggerCount}회` : ''}</span>
+              ${e.autoApplied ? '<span class="eu-chip is-accent">🤖 자동 반영</span>' : ''}
               <div class="eu-card-title eu-gap">${esc(e.title)}</div>
             </div>
             <div class="eu-row">
+              ${issues.length ? `<button type="button" class="ext-app-btn" data-ext-action="autoFixEntry" data-id="${esc(e.id)}" title="키워드·페르소나 경고를 자동으로 보정하고 로어북에 반영합니다">⚡ 자동 다듬기</button>` : ''}
               <button type="button" class="ext-app-btn" data-ext-action="testTrigger" data-kind="entry" data-id="${esc(e.id)}">🔍 테스트</button>
               ${e.lifecycle !== 'canonized' ? `<button type="button" class="ext-app-btn" data-ext-action="promoteCanon" data-id="${esc(e.id)}" data-ext-confirm="이 설정이 대화에 충분히 드러났나요?\n정사로 승격하면 EU 로어북에서 꺼지고(중복 주입 방지) 코어에 승격 기록을 전달합니다." data-ext-confirm-label="정사 승격">⬆ 정사 승격</button>` : ''}
               <button type="button" class="ext-app-btn" data-ext-action="generateFollowUp" data-id="${esc(e.id)}">✦ 심화 제안</button>
@@ -4509,9 +4801,9 @@
 
       const built = buildLoreEntries(st.entries);
       return `<div class="eu-wrap">
-        <div class="ext-app-card" data-ext-form="eu-manual">
-          <h4>EU 로어북 항목 직접 추가</h4>
-          <div class="eu-grid2">
+        <details class="ext-app-card eu-details" data-ext-form="eu-manual"${st.entries.length ? '' : ' open'}>
+          <summary style="font-size:var(--lb-fs-md);font-weight:600;color:var(--lb-text)">+ EU 로어북 항목 직접 추가하기</summary>
+          <div class="eu-grid2 eu-gap">
             <label class="eu-field">대상 이름<input class="ext-app-input" name="f_subject" placeholder="예: 세라" /></label>
             <label class="eu-field">카테고리<select class="ext-app-select" name="f_category">${catOptionsHtml('character')}</select></label>
           </div>
@@ -4528,7 +4820,7 @@
             <label class="eu-toggle"><input type="checkbox" name="f_useRegex" /> 정규식(Regex)</label>
             <button type="button" class="ext-app-btn primary" data-ext-action="addManual">+ 추가 및 로어북 반영</button>
           </div>
-        </div>
+        </details>
 
         <div class="ext-app-card">
           <div class="eu-card-hd">
@@ -4612,7 +4904,8 @@
             <div>
               <span class="eu-chip">${modeMeta.icon} ${esc(modeMeta.label)}</span>
               ${ev.subject ? `<span class="eu-chip">${esc(ev.subject)}</span>` : ''}
-              <span class="eu-chip ${lc.chipClass}">${esc(lc.label)}${ev.triggerCount ? ` · ${ev.triggerCount}회` : ''}</span>
+              <span class="eu-chip ${lc.chipClass}">${esc(lc.label)}${ev.triggerCount ? ` · 키워드 ${ev.triggerCount}회` : ''}</span>
+              ${ev.lifecycle === 'armed' && ev.triggerCount > 0 && (ev.triggerMode === 'random' || ev.cbsCondition) ? '<span class="eu-chip is-warn">조건·확률 확인 대기</span>' : ''}
               ${ev.autoResolve !== false ? '<span class="eu-chip">1회 자동종료</span>' : ''}
               <div class="eu-card-title eu-gap">${esc(ev.title)}</div>
             </div>
@@ -4797,15 +5090,17 @@
           withTimeout(collectWorldContext(scopeId, { fast: true }), 1300, emptyWorldContext(scopeId)),
           withTimeout(inspectLore(scopeId, { fast: true }), 1300, emptyInfo)
         ]);
+        const cfg = settings();
         const activeCount = st.entries.filter(e => e.enabled !== false && e.lifecycle !== 'canonized').length;
         const pendingCount = st.proposals.filter(p => p.status !== 'held').length;
+        const interval = clamp(toInt(cfg.suggestInterval, 6), 1, 50, 6);
         return {
           title: 'LIBRA Expanded Universe (EU)',
           headerBadges: [
             ctx?.characterName ? `캐릭터: ${ctx.characterName}` : `범위: ${scopeId}`,
             `대기 ${pendingCount}건`,
             `EU 로어북 ${activeCount}개`,
-            '키워드 발동 전용'
+            cfg.autoSuggest === true ? `🤖 자동 ${interval}턴${cfg.autoApply === true ? '·반영' : ''}` : '키워드 발동 전용'
           ],
           headerActions: [
             { action: 'syncLore', label: '↻ 로어북 동기화', primary: !info.inSync && info.expected > 0 }
@@ -4813,12 +5108,11 @@
           tabs: [
             { id: 'proposals', label: `제안 큐 (${pendingCount})`, html: `<style>${EU_CSS}</style>${renderProposalsTab(scopeId, st, worldCtx, info)}` },
             { id: 'lorebook', label: `확장 로어북 (${st.entries.length})`, html: `<style>${EU_CSS}</style>${renderLorebookTab(scopeId, st, worldCtx, info)}` },
-            { id: 'events', label: `사건 · 이벤트 (${(st.events || []).length})`, html: `<style>${EU_CSS}</style>${renderEventsTab(scopeId, st, worldCtx, info)}` },
-            { id: 'backup', label: '백업 · 복원', html: `<style>${EU_CSS}</style>${renderBackupTab(st, info)}` },
-            { id: 'history', label: `기각 기록 (${st.dismissed.length})`, html: `<style>${EU_CSS}</style>${renderHistoryTab(st)}` }
+            { id: 'events', label: `사건 · 이벤트 (${(st.events || []).length})`, html: `<style>${EU_CSS}</style>${renderEventsTab(scopeId, st, worldCtx, info)}` }
           ],
-          settingsFooterHtml: `<div class="ext-set" style="margin-top:16px">
-            <div class="ext-app-card" style="border-color:color-mix(in srgb,var(--lb-bad) 40%,var(--lb-line))">
+          settingsFooterHtml: `<style>${EU_CSS}</style><div class="ext-set" style="margin-top:16px">
+            ${renderBackupTab(st, info)}
+            <div class="ext-app-card" style="margin-top:12px;border-color:color-mix(in srgb,var(--lb-bad) 40%,var(--lb-line))">
               <h4 style="color:var(--lb-bad)">위험 구역 · 현재 채팅 EU 초기화</h4>
               <p class="ext-app-sub" style="margin:0 0 12px">이 채팅의 EU 제안 대기열, 승인된 EU 로어북 항목, 기각 기록을 모두 지우고 RisuAI 채팅 로어북에서도 EU 항목(<code>libra-eu:</code>)을 제거합니다. 기존 로어북과 다른 채팅의 EU 데이터, 위 설정값은 유지됩니다.</p>
               <button type="button" class="ext-app-btn danger"
@@ -4827,12 +5121,47 @@
                 data-ext-confirm-label="모두 비우기">현재 채팅 EU 전체 비우기</button>
             </div>
           </div>`,
-          footerHtml: '<span>EU는 프롬프트에 직접 주입하지 않으며, 승인된 항목을 채팅 로어북(alwaysActive: false)에 저장해 RisuAI가 키워드로 발동시킵니다.</span>'
+          footerHtml: '<span>EU는 프롬프트에 직접 주입하지 않으며, 승인된 항목을 채팅 로어북(alwaysActive: false)에 저장해 RisuAI가 키워드로 발동시킵니다. 백업·복원은 우측 상단 ⚙ 설정에서 이용할 수 있습니다.</span>'
         };
       },
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await resolveScope(ctx);
         lastNotice = '';
+        if (action === 'setAutoInterval') {
+          const n = clamp(toInt(payload.interval, 6), 1, 50, 6);
+          await sdk.settings.set('suggestInterval', n);
+          if (settings().autoSuggest !== true) {
+            await sdk.settings.set('autoSuggest', true);
+            return { toast: `🤖 주기 자동 제안을 켜고 ${n}턴 주기로 설정했습니다.`, refresh: true };
+          }
+          return { toast: `🤖 자동화 주기를 ${n}턴으로 변경했습니다.`, refresh: true };
+        }
+        if (action === 'quickGenerate') {
+          const focus = String(payload.focus || '').trim();
+          const category = String(payload.category || '').trim();
+          const note = String(payload.note || '').trim();
+          formMemo.set(scopeId, { focus, category, note });
+          const res = await generateProposals(scopeId, { focus, category, note });
+          if (res.busy) return { toast: res.message, refresh: false };
+          const dupNote = res.skippedDup > 0 ? ` (중복 ${res.skippedDup}건 제외)` : '';
+          lastNotice = res.added > 0
+            ? `원클릭 맞춤 제안 ${res.added}건을 추가했습니다.${dupNote}`
+            : (res.skippedDup > 0 ? `생성된 제안 ${res.skippedDup}건이 모두 기존 설정과 겹쳐 제외되었습니다.` : '새로 추가할 중복 없는 제안이 없었습니다.');
+          return { toast: lastNotice, refresh: true };
+        }
+        if (action === 'autoFixProposal' || action === 'autoFixEntry') {
+          const id = String(payload.id || '');
+          const [st, worldCtx] = await Promise.all([loadState(scopeId), collectWorldContext(scopeId, { fast: true })]);
+          const item = action === 'autoFixProposal' ? st.proposals.find(x => x.id === id) : st.entries.find(x => x.id === id);
+          if (!item) return { toast: '대상을 찾지 못했습니다.', refresh: false };
+          const { patch, changes } = autoFixEntrySpec(item, worldCtx);
+          if (!changes.length) return { toast: '자동으로 보정할 경고 항목이 없습니다.', refresh: false };
+          const res = action === 'autoFixProposal'
+            ? await updateProposal(scopeId, id, patch)
+            : await updateEntry(scopeId, id, patch);
+          if (!res.ok) return { toast: res.message || '자동 보정에 실패했습니다.', refresh: false };
+          return { toast: `⚡ 자동 다듬기 완료: ${changes.join(', ')}`, refresh: true };
+        }
         if (action === 'generate' || action === 'generateHeuristic') {
           const focus = String(payload.f_focus || '').trim();
           const category = String(payload.f_category || '').trim();
@@ -5184,6 +5513,9 @@
     const buildWidgetSpec = (scopeId, st) => {
       const pending = (st?.proposals || []).filter(p => p.status !== 'held');
       const activeCount = (st?.entries || []).filter(e => e.enabled !== false && e.lifecycle !== 'canonized').length;
+      const triggeredEntries = (st?.entries || []).filter(e => e.enabled !== false && e.lifecycle === 'triggered');
+      const armedEvents = (st?.events || []).filter(ev => ev.lifecycle === 'armed');
+      const armedSuffix = armedEvents.length ? ` · ⚡장전 ${armedEvents.length}` : '';
       const busy = inFlightGen.size > 0;
       const onControl = async (controlId, ctx = {}) => {
         const sid = await resolveScope(ctx?.scopeId ? ctx : { scopeId: scopeId || lastWidgetScope });
@@ -5208,6 +5540,24 @@
           return { ok: true };
         }
         const curSt = await loadState(sid);
+        if (controlId === 'promote_triggered') {
+          const trig = curSt.entries.find(e => e.enabled !== false && e.lifecycle === 'triggered');
+          if (!trig) { await syncDockWidget(sid); return { ok: false, reason: 'empty' }; }
+          const res = await promoteToCanon(sid, trig.id);
+          widgetFeedback = res.ok
+            ? (res.coreAck ? `⬆ "${compact(trig.title, 22)}" 정사 승격 · 코어 반영` : `⬆ "${compact(trig.title, 22)}" 정사 승격 완료`)
+            : (res.message || '정사 승격 실패');
+          await syncDockWidget(sid);
+          return { ok: Boolean(res.ok) };
+        }
+        if (controlId === 'resolve_armed') {
+          const armed = (curSt.events || []).find(ev => ev.lifecycle === 'armed');
+          if (!armed) { await syncDockWidget(sid); return { ok: false, reason: 'empty' }; }
+          const res = await setEventLifecycle(sid, armed.id, 'resolved');
+          widgetFeedback = res.ok ? `✓ 이벤트 "${compact(armed.title, 22)}" 종료 처리` : (res.message || '종료 실패');
+          await syncDockWidget(sid);
+          return { ok: Boolean(res.ok) };
+        }
         const curPending = curSt.proposals.filter(p => p.status !== 'held');
         if (!curPending.length) {
           await syncDockWidget(sid);
@@ -5250,13 +5600,55 @@
           id: WIDGET_ID,
           icon: '🌌',
           title: 'Expanded Universe (EU)',
-          status: busy ? '제안 생성 중…' : `대기 ${pending.length}건 · EU ${activeCount}개`,
+          status: busy ? '제안 생성 중…' : `대기 ${pending.length}건 · EU ${activeCount}개${armedSuffix}`,
           detail: `${line1}\n${line2}`,
           accent: '#86a3ff',
           live: false,
           busy,
           order: 68,
           controls,
+          onControl
+        };
+      }
+
+      if (triggeredEntries.length) {
+        const trig = triggeredEntries[0];
+        return {
+          id: WIDGET_ID,
+          icon: '🌌',
+          title: 'Expanded Universe (EU)',
+          status: busy ? '제안 생성 중…' : `대화 감지 ${triggeredEntries.length}건 · EU ${activeCount}개${armedSuffix}`,
+          detail: `✨ 대화 발동됨: ${trig.subject ? `[${trig.subject}] ` : ''}${compact(trig.title, 38)}\n${widgetFeedback || '충분히 드러났다면 정사로 승격해 코어에 반영하세요.'}`,
+          accent: '#86a3ff',
+          live: false,
+          busy,
+          order: 68,
+          controls: [
+            { id: 'promote_triggered', icon: '⬆', label: '정사 승격', primary: true },
+            { id: 'generate', icon: '✦', label: '제안받기' },
+            { id: 'detail', icon: '🔎', label: '상세 보기' }
+          ],
+          onControl
+        };
+      }
+
+      if (armedEvents.length) {
+        const armed = armedEvents[0];
+        return {
+          id: WIDGET_ID,
+          icon: '🌌',
+          title: 'Expanded Universe (EU)',
+          status: busy ? '제안 생성 중…' : `⚡ 이벤트 장전 ${armedEvents.length}건 · EU ${activeCount}개`,
+          detail: `⚡ 장전 중: ${compact(armed.title, 40)}\n${widgetFeedback || '발동이 끝났다면 종료 처리로 로어북에서 내릴 수 있습니다.'}`,
+          accent: '#86a3ff',
+          live: false,
+          busy,
+          order: 68,
+          controls: [
+            { id: 'resolve_armed', icon: '✓', label: '이벤트 종료' },
+            { id: 'generate', icon: '✦', label: '제안받기', primary: true },
+            { id: 'detail', icon: '🔎', label: '상세 보기' }
+          ],
           onControl
         };
       }
@@ -5354,6 +5746,7 @@
       importLoreEdits,
       buildLoreEntries,
       lintEntryKeys,
+      autoFixEntrySpec,
       matchEntryAgainstText,
       simulateEntryMatch,
       exportPack,
@@ -5396,6 +5789,7 @@
         if (!turnIdx) return;
         const cfg = settings();
         const turnText = normText([turn?.cleanU || turn?.userText || '', turn?.cleanA || turn?.assistantText || '', turn?.summary || turn?.s || turn?.text || ''].filter(Boolean).join('\n'));
+        const turnAssistantText = normText([turn?.cleanA || turn?.assistantText || '', turn?.summary || turn?.s || ''].filter(Boolean).join('\n'));
         let shouldAutoSuggest = false;
         let shouldSyncLore = false;
 
@@ -5424,22 +5818,34 @@
           for (const ev of (st.events || [])) {
             if (ev.lifecycle !== 'armed') continue;
             if (ev.lastTriggeredTurn === turnIdx) continue;
-            const matched = ev.triggerMode === 'armed' || (turnText && matchEntryAgainstText(ev, turnText, { caseSensitive }).matched);
+            const isImmediate = ev.triggerMode === 'armed';
+            const matched = isImmediate || (turnText && matchEntryAgainstText(ev, turnText, { caseSensitive }).matched);
             if (matched) {
               ev.triggerCount = Math.max(0, toInt(ev.triggerCount, 0)) + 1;
               ev.lastTriggeredTurn = turnIdx;
-              if (ev.autoResolve !== false) {
+              const uncertainInjection = !isImmediate && (ev.triggerMode === 'random' || Boolean(ev.cbsCondition));
+              const confirmedInOutput = !uncertainInjection || Boolean(
+                turnAssistantText && ev.premise && (
+                  bigramContainment(ev.premise, turnAssistantText) >= 0.24 ||
+                  tokenContainment(ev.premise, turnAssistantText) >= 0.26
+                )
+              );
+              if (ev.autoResolve !== false && confirmedInOutput) {
                 ev.lifecycle = 'resolved';
                 ev.resolvedAt = now();
                 shouldSyncLore = true;
-              } else {
+              } else if (!uncertainInjection) {
                 ev.lifecycle = 'triggered';
               }
               dirty = true;
             }
           }
+          if (turnIdx < st.lastAutoTurnIdx) {
+            st.lastAutoTurnIdx = Math.max(0, turnIdx - 1);
+            dirty = true;
+          }
           if (cfg.autoSuggest === true) {
-            const interval = clamp(toInt(cfg.suggestInterval, 6), 2, 30, 6);
+            const interval = clamp(toInt(cfg.suggestInterval, 6), 1, 50, 6);
             if (turnIdx - st.lastAutoTurnIdx >= interval) {
               st.lastAutoTurnIdx = turnIdx;
               dirty = true;
@@ -5453,7 +5859,11 @@
           syncLore(scopeId).catch(() => {});
         }
         if (shouldAutoSuggest) {
-          generateProposals(scopeId, { limit: cfg.maxProposalsPerRun }).catch(() => {});
+          generateProposals(scopeId, {
+            limit: cfg.maxProposalsPerRun,
+            autoApply: cfg.autoApply === true,
+            isAutoRun: true
+          }).catch(() => {});
         }
       },
       async onChatCopied(payload = {}) {
