@@ -1643,7 +1643,7 @@ const test = async (name, fn) => {
 
         // Clean Entity Core name resolution & raw bot-title stripping ("세령, 휴학 중" -> "세령")
         host.mockChar.name = '세령, 휴학 중';
-        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩' }];
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '성별: 남성. 주인공.' }];
         host.dbState.selectedPersona = 0;
         const fallbackClean = plain(await api.gatherEntityNames('chat-fresh-og-33'));
         assert.ok(fallbackClean.includes('세령') && !fallbackClean.includes('세령, 휴학 중'), `fallback strips bot status subtitle: ${JSON.stringify(fallbackClean)}`);
@@ -11081,7 +11081,7 @@ const test = async (name, fn) => {
             [PERSONA, 'libra.persona.linker', 'libra_persona_linker', ['db']],
             [VOICE, 'libra.voice.director', 'libra_voice_director', ['db']],
             [HYPAV3, 'libra.hypav3.linker', 'libra_hypav3_linker', ['db']],
-            [OOC, 'libra.ooc.assistant', 'libra_ooc_assistant', ['db', 'dbWrite']],
+            [OOC, 'libra.ooc.assistant', 'libra_ooc_assistant', ['db', 'dbWrite', 'replacer']],
             [WORLD, 'libra.world.core', 'libra_world_core', []]
         ];
         for (const [file] of plugins) host.install(file);
@@ -21663,6 +21663,871 @@ ${SDK_SOURCE}
 
         // 3) 진단용 출처가 남는다
         assert.ok(String(slow.ageSource || '').length > 0, 'ageSource must be recorded');
+    });
+
+    await test('203. LIBRA Expanded Universe (EU): keyword-only chat lorebook sync, proposal queue, no prompt:* capability', async () => {
+        const EU = 'extensions/libra_expanded_universe.js';
+        const host = createRisuHost();
+        const scopeId = host.mockChar.chats[0].id || 'chat-eu-1';
+        host.mockChar.chats[0].id = scopeId;
+        host.mockChar.chats[0].localLore = [
+            { id: 'keep-me', key: '고정', comment: '기존 항목', content: '건드리면 안 되는 설정', alwaysActive: true }
+        ];
+        host.load(fs.readFileSync(path.join(ROOT, EU), 'utf8'), { quiet: true });
+        await bootCore(host);
+        await waitFor(() => linkedIds(host).includes('libra.expanded.universe'), 6000, 'EU linked');
+
+        const api = host.sandboxOf('libra_expanded_universe').LIBRA_ExpandedUniverseAPI;
+        assert.ok(api, 'LIBRA_ExpandedUniverseAPI exposed');
+        const extMeta = kernelOf(host).list().find(x => x.id === 'libra.expanded.universe');
+        assert.ok(extMeta, 'EU registered in ExtensionKernel');
+        assert.ok(!extMeta.capabilities.includes('prompt:archive') && !extMeta.capabilities.includes('prompt:live'),
+            'EU must NOT declare prompt:archive or prompt:live');
+
+        // 1) Free heuristic proposals work without LLM or installed cores
+        const gen1 = await api.generateProposals(scopeId, { focus: '세라', forceHeuristic: true, limit: 3 });
+        assert.strictEqual(gen1.ok, true);
+        assert.ok(gen1.added >= 1, 'at least one heuristic proposal added');
+        const st1 = await api.getState(scopeId);
+        const firstProp = st1.proposals[0];
+        assert.ok(firstProp && firstProp.key, 'proposal includes activation key');
+
+        // 2) Approve writes to chat.localLore with alwaysActive: false and preserves existing lore
+        const appr = await api.approveProposal(scopeId, firstProp.id, {
+            key: '세라,Sera',
+            secondkey: '비,빗소리',
+            selective: true
+        });
+        assert.strictEqual(appr.ok, true);
+        assert.strictEqual(appr.lore.ok, true);
+        const loreAfter = plain(host.mockChar.chats[0].localLore);
+        assert.ok(loreAfter.some(e => e.id === 'keep-me' && e.content === '건드리면 안 되는 설정'), 'existing lore untouched');
+        const euEntry = loreAfter.find(e => String(e.id || '').startsWith('libra-eu:'));
+        assert.ok(euEntry, 'EU entry written into chat.localLore');
+        assert.strictEqual(euEntry.alwaysActive, false, 'EU entry must be keyword-activated, never alwaysActive');
+        assert.strictEqual(euEntry.selective, true, 'EU selective flag set when secondkey provided');
+        assert.strictEqual(euEntry.key, '세라,Sera');
+        assert.strictEqual(euEntry.secondkey, '비,빗소리');
+        assert.ok(euEntry.content.includes('EU 확장설정'), 'canon tag prepended by default');
+
+        // 3) Dismissed item is not re-proposed on duplicate run; can be restored
+        const st2 = await api.getState(scopeId);
+        if (st2.proposals.length) {
+            const p2 = st2.proposals[0];
+            await api.dismissProposal(scopeId, p2.id);
+            const genDup = await api.generateProposals(scopeId, { focus: '세라', forceHeuristic: true, limit: 3 });
+            const st3 = await api.getState(scopeId);
+            assert.ok(!st3.proposals.some(x => x.title === p2.title && x.subject === p2.subject), 'dismissed proposal not re-added');
+            assert.ok(genDup.ok, 'duplicate run ok');
+            const dismissed = st3.dismissed.find(d => d.title === p2.title);
+            assert.ok(dismissed, 'dismissed recorded');
+            await api.restoreDismissed(scopeId, dismissed.id);
+            const st4 = await api.getState(scopeId);
+            assert.ok(st4.proposals.some(x => x.title === p2.title), 'dismissed proposal restored');
+        }
+
+        // 4) Hand-edit in RisuAI localLore can be imported back
+        const liveIdx = host.mockChar.chats[0].localLore.findIndex(e => String(e.id || '').startsWith('libra-eu:'));
+        host.mockChar.chats[0].localLore[liveIdx].content = '[EU 확장설정 · 기존 정사와 충돌 시 정사 우선]\n수정된 EU 설정 본문';
+        const imp = await api.importLoreEdits(scopeId);
+        assert.strictEqual(imp.ok, true);
+        assert.strictEqual(imp.imported, 1);
+        const st5 = await api.getState(scopeId);
+        assert.strictEqual(st5.entries[0].content, '수정된 EU 설정 본문');
+
+        // 5) Toggle off removes from chat.localLore; deleting cleans state
+        await api.setEntryEnabled(scopeId, st5.entries[0].id, false);
+        assert.strictEqual(plain(host.mockChar.chats[0].localLore).filter(e => String(e.id || '').startsWith('libra-eu:')).length, 0, 'disabled entry removed from localLore');
+        await api.deleteEntry(scopeId, st5.entries[0].id);
+        const st6 = await api.getState(scopeId);
+        assert.strictEqual(st6.entries.length, 0);
+
+        // 6) App UI opens cleanly
+        const opened = await kernelOf(host).openUiApp('libra.expanded.universe', scopeId);
+        assert.strictEqual(opened.ok, true, 'EU app opens');
+    });
+
+    await test('204. Translation Bridge reasoning option (추론 포함 / 추론 미포함): exclude keeps reasoning blocks verbatim while include translates leading & inline reasoning and preserves original model text', async () => {
+        const TR_BRIDGE = 'extensions/libra_translation_bridge.js';
+        const host = configuredHost();
+        const L = await bootCore(host);
+        host.install(TR_BRIDGE);
+        await waitFor(() => linkedIds(host).includes('libra.translation.bridge'), 5000, 'translation bridge linked');
+
+        const tbApi = host.sandboxOf('libra_translation_bridge').LIBRA_TranslationBridgeAPI;
+        assert.strictEqual(tbApi.getLanguageConfig().translateReasoning, 'exclude', 'defaults to exclude (추론 미포함)');
+
+        let llmCalls = [];
+        host.llmReply = (_url, body) => {
+            const usr = body?.messages?.map(m => m.content).join('\n') || '';
+            llmCalls.push(usr);
+            if (usr.includes('Build tension slowly')) return '서서히 긴장감을 높여야 한다.';
+            if (usr.includes('Check pacing note')) return '전개 속도 점검 메모.';
+            if (usr.includes('She paused by the doorway.')) return '그녀는 문가에서 걸음을 멈췄다.';
+            return '기본 번역 응답.';
+        };
+
+        const scopeId = host.mockChar.chats[0].id;
+        const sampleMsg = '<Thoughts>\nBuild tension slowly.\n</Thoughts>\nShe paused by the doorway.\n<thinking>Check pacing note.</thinking>';
+
+        // 1) Default exclude (추론 미포함): only prose is translated; leading & inline reasoning stay original
+        const exRes = await tbApi.translateText(sampleMsg, { sourceLang: 'en', targetLang: 'ko', scopeId });
+        assert.strictEqual(exRes.ok, true);
+        assert.strictEqual(exRes.translatedLeadingPrefix, '', 'exclude mode leaves translatedLeadingPrefix empty');
+        assert.ok(exRes.fullOutput.includes('<Thoughts>\nBuild tension slowly.\n</Thoughts>'), 'exclude mode keeps leading reasoning untranslated');
+        assert.ok(exRes.fullOutput.includes('그녀는 문가에서 걸음을 멈췄다.'), 'exclude mode translates main prose');
+        assert.ok(exRes.fullOutput.includes('<thinking>Check pacing note.</thinking>'), 'exclude mode keeps inline reasoning untranslated');
+        assert.strictEqual(llmCalls.length, 1, 'exclude mode makes only 1 LLM call for prose');
+
+        // 2) Switch to include (추론 포함): leading & inline reasoning blocks are translated with tags preserved
+        llmCalls = [];
+        await tbApi.setTranslateReasoning('include');
+        assert.strictEqual(tbApi.getLanguageConfig().translateReasoning, 'include', 'setting updated to include');
+
+        const afterReplacer = host.replacers.find(r => r.plugin === 'libra_translation_bridge' && r.type === 'afterRequest');
+        assert.ok(afterReplacer, 'afterRequest replacer registered');
+        const rendered = await afterReplacer.fn(sampleMsg, 'normal');
+        assert.ok(rendered.includes('<Thoughts>\n서서히 긴장감을 높여야 한다.\n</Thoughts>'), 'include mode translates leading reasoning preserving tags');
+        assert.ok(rendered.includes('그녀는 문가에서 걸음을 멈췄다.'), 'include mode translates main prose');
+        assert.ok(rendered.includes('<thinking>전개 속도 점검 메모.</thinking>'), 'include mode translates inline reasoning preserving tags');
+
+        // 3) Original model text in ledger still retains untranslated reasoning for main AI & LIBRA memory
+        const ledger = plain(await tbApi.getLedger({ scopeId, fresh: true }));
+        const latestId = ledger.order[ledger.order.length - 1];
+        const entry = ledger.entries[latestId];
+        assert.ok(entry.fullModelText.includes('<Thoughts>\nBuild tension slowly.\n</Thoughts>'), 'ledger fullModelText preserves original reasoning');
+        assert.ok(entry.fullKoText.includes('<Thoughts>\n서서히 긴장감을 높여야 한다.\n</Thoughts>'), 'ledger fullKoText stores translated reasoning');
+
+        // 4) Studio UI renders 추론 포함 badge/button and dock widget toggles back to 추론 미포함
+        const ui = await kernelOf(host).openUiApp('libra.translation.bridge', { scopeId });
+        assert.strictEqual(ui.ok, true);
+        const overlay = host.plugins.get('libra_translation_bridge').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay && overlay.innerHTML.includes('추론 포함'), 'Studio UI displays 추론 포함 state');
+
+        await waitFor(() => kernelOf(host).listDockWidgets().some(w => w.extId === 'libra.translation.bridge'), 3000, 'dock widget registered');
+        await kernelOf(host).invokeDockWidget('libra.translation.bridge', 'translation-bridge-live', 'toggle-reasoning', {});
+        assert.strictEqual(tbApi.getLanguageConfig().translateReasoning, 'exclude', 'dock widget toggles back to exclude (추론 미포함)');
+
+        host.llmReply = null;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('205. Translation Bridge delete translations: single message, per-turn, and delete-all restore originals and clean ledger', async () => {
+        const TR_BRIDGE = 'extensions/libra_translation_bridge.js';
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(TR_BRIDGE);
+        await waitFor(() => linkedIds(host).includes('libra.translation.bridge'), 5000, 'translation bridge linked');
+
+        const tbApi = host.sandboxOf('libra_translation_bridge').LIBRA_TranslationBridgeAPI;
+        const liveChat = () => host.mockChar.chats[0];
+        const scopeId = liveChat().id;
+
+        host.llmReply = (_url, body) => {
+            const usr = body?.messages?.map(m => m.content).join('\n') || '';
+            const srcSlice = usr.slice(usr.lastIndexOf('<source_text'));
+            const turnSlice = usr.slice(usr.lastIndexOf('<player_turn'));
+            if (usr.includes('<source_text') && srcSlice.includes('The lantern flickered once.')) return '등불이 한 번 깜빡였다.';
+            if (usr.includes('<source_text') && srcSlice.includes('She stepped into the rain.')) return '그녀가 빗속으로 발을 내디뎠다.';
+            if (usr.includes('<player_turn') && turnSlice.includes('문을 열었다')) return 'I opened the heavy oak door.';
+            return '기본 번역.';
+        };
+
+        liveChat().message = [
+            { role: 'user', chatId: 'del-u1', data: '나는 무거운 참나무 문을 열었다.' },
+            { role: 'char', chatId: 'del-a1', data: 'The lantern flickered once.' },
+            { role: 'char', chatId: 'del-a2', data: 'She stepped into the rain.' }
+        ];
+
+        // Translate user turn 1, assistant 1, assistant 2
+        const rU1 = await tbApi.retranslateMessage(0, { scopeId });
+        const rA1 = await tbApi.retranslateMessage(1, { scopeId });
+        const rA2 = await tbApi.retranslateMessage(2, { scopeId });
+        assert.strictEqual(rU1.ok, true);
+        assert.strictEqual(rA1.ok, true);
+        assert.strictEqual(rA2.ok, true);
+        assert.strictEqual(liveChat().message[1].data, '등불이 한 번 깜빡였다.');
+        assert.strictEqual(liveChat().message[2].data, '그녀가 빗속으로 발을 내디뎠다.');
+
+        // Studio UI shows delete buttons (개별 번역 삭제, 턴 번역 삭제, 전체 번역 삭제)
+        const ui = await kernelOf(host).openUiApp('libra.translation.bridge', { scopeId });
+        assert.strictEqual(ui.ok, true);
+        const overlay = host.plugins.get('libra_translation_bridge').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay.innerHTML.includes('tb-delete-tr'), 'per-message delete button rendered');
+        assert.ok(overlay.innerHTML.includes('tb-delete-turn-tr'), 'per-turn delete button rendered');
+        assert.ok(overlay.innerHTML.includes('tb-delete-all-tr'), 'delete-all header button rendered');
+        assert.ok(!overlay.innerHTML.includes('tb-clear-ledger') && !overlay.innerHTML.includes('원장 비우기'), 'redundant clear-ledger header button removed');
+
+        // 1) Delete single assistant message translation -> restores original English & removes entry
+        const del1 = await tbApi.deleteMessageTranslation(2, { scopeId });
+        assert.strictEqual(del1.ok, true);
+        assert.strictEqual(del1.deleted, 1);
+        assert.strictEqual(del1.restored, true);
+        assert.strictEqual(liveChat().message[2].data, 'She stepped into the rain.', 'assistant message restored to original English');
+        let ledger = plain(await tbApi.getLedger({ scopeId, fresh: true }));
+        assert.ok(!ledger.entries['del-a2'], 'del-a2 removed from ledger');
+        assert.ok(ledger.entries['del-a1'], 'del-a1 still in ledger');
+
+        // 2) Delete remaining turn #1 translation -> restores del-a1 to English, keeps del-u1 as Korean user original, removes both from ledger
+        await tbApi.applyDisplayMode('en', { scopeId });
+        assert.strictEqual(liveChat().message[0].data, 'I opened the heavy oak door.', 'user message currently showing English in en mode');
+        const delTurn = await tbApi.deleteTurnTranslation(1, { scopeId });
+        assert.strictEqual(delTurn.ok, true);
+        assert.strictEqual(delTurn.deleted, 2);
+        assert.strictEqual(liveChat().message[0].data, '나는 무거운 참나무 문을 열었다.', 'user message restored to Korean original');
+        assert.strictEqual(liveChat().message[1].data, 'The lantern flickered once.', 'assistant message restored to English original');
+        ledger = plain(await tbApi.getLedger({ scopeId, fresh: true }));
+        assert.strictEqual(ledger.order.length, 0, 'turn entries removed from ledger');
+
+        // 3) Re-translate and test deleteAllTranslations
+        await tbApi.applyDisplayMode('ko', { scopeId });
+        await tbApi.retranslateMessage(1, { scopeId });
+        await tbApi.retranslateMessage(2, { scopeId });
+        assert.strictEqual(liveChat().message[1].data, '등불이 한 번 깜빡였다.');
+        const delAll = await tbApi.deleteAllTranslations({ scopeId });
+        assert.strictEqual(delAll.ok, true);
+        assert.strictEqual(delAll.deleted, 2);
+        assert.strictEqual(delAll.restored, 2);
+        assert.strictEqual(liveChat().message[1].data, 'The lantern flickered once.');
+        assert.strictEqual(liveChat().message[2].data, 'She stepped into the rain.');
+        ledger = plain(await tbApi.getLedger({ scopeId, fresh: true }));
+        assert.strictEqual(ledger.order.length, 0, 'all ledger entries cleared');
+
+        host.llmReply = null;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('206. Entity Core RELSIM: romantic/everyday idioms (뺨을 어루만지다, 부끄러움이 덮쳐, 억지로 시선을 돌렸다, 강요할 생각은 없다) must not false-trigger coercion drop', async () => {
+        const host = configuredHost();
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '성별: 남성. 주인공.' }];
+        host.dbState.selectedPersona = 0;
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-relsim-fp';
+
+        // 1) Affectionate cheek touch + figurative blush/gaze idiom + non-coercion reassurance
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'fp-t1', turnIdx: 1,
+                cleanU: '지원 씨의 뺨을 부드럽게 어루만지며 말했다. "강요할 생각은 없어요. 편한 대로 해요."',
+                cleanA: '이지원은 부끄러움이 덮쳐 억지로 시선을 돌렸지만, 이내 푸딩을 향해 다정하게 미소 지었다.',
+                packet: {
+                    s: '지원과의 다정한 대화', loc: '카페', time: 'Day 1', cast: ['이지원', '푸딩'],
+                    axes: { E: [{ key: '이지원.기분', text: '수줍음' }] }
+                }
+            }
+        });
+        let rel = plain(await api.getRelation(S, '이지원', '@persona'));
+        assert.ok(rel.score > 0, `affectionate cheek touch & warm response must raise affinity above 0, got ${rel.score}`);
+        assert.ok(rel.trust >= 50, `trust must not drop below neutral, got ${rel.trust}`);
+        assert.notStrictEqual(rel.stage, 'guarded', `stage must not drop to guarded, got ${rel.stage}`);
+
+        // 2) Playful tap + gentle kiss metaphor ("입술을 덮치듯") must not trigger coercion
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'fp-t2', turnIdx: 2,
+                cleanU: '입술을 덮치듯 부드럽게 키스했다.',
+                cleanA: '이지원은 푸딩의 어깨를 가볍게 때렸지만, 곧 따뜻하게 웃으며 받아들였다.',
+                packet: {
+                    s: '부드러운 입맞춤', loc: '공원', time: 'Day 1', cast: ['이지원', '푸딩'],
+                    axes: { E: [{ key: '이지원.기분', text: '설렘' }] }
+                }
+            }
+        });
+        rel = plain(await api.getRelation(S, '이지원', '@persona'));
+        assert.ok(rel.score >= 0, `gentle romantic kiss must not trigger coercion penalty, got ${rel.score}`);
+        assert.ok(rel.trust >= 50, `trust must remain >= 50, got ${rel.trust}`);
+        assert.notStrictEqual(rel.stage, 'guarded', `stage must not drop to guarded, got ${rel.stage}`);
+
+        // 2b) Distance/caution packet ("경계하며 의심함") & everyday "억지로 괜찮은 척" must NOT drop affinity/trust into hostile conflict
+        const scoreBeforeCaution = rel.score;
+        const trustBeforeCaution = rel.trust;
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'fp-t2b', turnIdx: 3,
+                cleanU: '지원 씨, 오늘 많이 피곤해 보이네요.',
+                cleanA: '이지원은 당혹감이 덮쳐 억지로 괜찮은 척하며 고개를 끄덕였다.',
+                packet: {
+                    s: '서먹한 안부 인사', loc: '사무실', time: 'Day 1', cast: ['이지원', '푸딩'],
+                    axes: { E: [{ key: '이지원 -> 푸딩 (distance)', text: '아직은 조심스럽고 경계하며 의심함' }] }
+                }
+            }
+        });
+        rel = plain(await api.getRelation(S, '이지원', '@persona'));
+        assert.strictEqual(rel.score, scoreBeforeCaution, `caution/distance packet must not drop affinity, got ${rel.score} vs ${scoreBeforeCaution}`);
+        assert.strictEqual(rel.trust, trustBeforeCaution, `caution/distance packet must not drop trust, got ${rel.trust} vs ${trustBeforeCaution}`);
+        assert.notStrictEqual(rel.stage, 'guarded', `caution/distance packet must not drop stage to guarded, got ${rel.stage}`);
+
+        // 2c) Solo 1-on-1 warm dialogue with custom calling ("재헌 씨") & omitted names still raises affinity and advances stranger -> aware
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'fp-t2c', turnIdx: 4,
+                cleanU: '지원 씨, 커피 사 왔어요.',
+                cleanA: '"재헌 씨, 정말 고마워요." 볼이 살짝 붉어지며 환하게 웃었다.',
+                packet: {
+                    s: '커피를 건네며 다정한 대화', loc: '사무실', time: 'Day 2', cast: ['이지원', '푸딩'],
+                    axes: { E: [{ key: '이지원.기분', text: '편안하고 반가움' }] }
+                }
+            }
+        });
+        rel = plain(await api.getRelation(S, '이지원', '@persona'));
+        assert.ok(rel.score > scoreBeforeCaution, `solo warm turn with custom calling must raise affinity, got ${rel.score} vs ${scoreBeforeCaution}`);
+        assert.ok(['aware', 'tension', 'expressed', 'settled'].includes(rel.stage), `repeated warm interactions must advance stage from stranger, got ${rel.stage}`);
+
+        // 3) Genuine violence (뺨을 때렸다) must still trigger coercion drop
+        const scoreBeforeSlap = rel.score;
+        const trustBeforeSlap = rel.trust;
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'fp-t3', turnIdx: 5,
+                cleanU: '나는 화가 나서 이지원의 뺨을 때렸다.',
+                cleanA: '이지원은 충격을 받아 뒤로 물러서며 푸딩을 경멸의 눈으로 노려보았다.',
+                packet: {
+                    s: '폭력 충돌', loc: '복도', time: 'Day 1', cast: ['이지원', '푸딩'],
+                    axes: { E: [{ key: '이지원 -> 푸딩 (hostility)', text: '충격과 경멸' }] }
+                }
+            }
+        });
+        rel = plain(await api.getRelation(S, '이지원', '@persona'));
+        assert.ok(rel.score <= scoreBeforeSlap - 15, `genuine slap must sharply drop affinity, got ${rel.score} vs ${scoreBeforeSlap}`);
+        assert.ok(rel.trust < trustBeforeSlap, `genuine slap must drop trust, got ${rel.trust} vs ${trustBeforeSlap}`);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('207. Entity Core RELSIM dual tracks: same-sex defaults to non-romantic trust track when allowSameSexRomance=false, and switches to romantic when enabled', async () => {
+        const host = configuredHost();
+        host.mockChar.lorebook = [
+            { comment: '푸딩 설정', key: '푸딩', content: '성별: 남성. 주인공.' },
+            { comment: '정현석 설정', key: '정현석', content: '성별: 남성. 동아리 선배.' },
+            { comment: '이지원 설정', key: '이지원', content: '성별: 여성. 동아리 운영진.' }
+        ];
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '성별: 남성. 주인공.' }];
+        host.dbState.selectedPersona = 0;
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-relsim-track';
+
+        // 1) Default (allowSameSexRomance=false): male persona <-> male NPC uses trust (non-romantic) track
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'tr-t1', turnIdx: 1,
+                cleanU: '현석 형, 같이 식사하러 갈까요? 고마워요.',
+                cleanA: '정현석은 푸딩의 어깨를 두드리며 든든하게 웃었다. "좋지, 같이 가자."',
+                packet: {
+                    s: '푸딩과 정현석이 함께 식사하러 감', loc: '식당', time: 'Day 1', cast: ['푸딩', '정현석'],
+                    axes: { E: [{ key: '정현석.태도', text: '푸딩에게 신뢰와 친근함을 보임' }] }
+                }
+            }
+        });
+        let relMale = plain(await api.getRelation(S, '정현석', '@persona'));
+        assert.strictEqual(relMale.track, 'trust', `same-sex pair must default to trust track, got ${relMale.track}`);
+        assert.ok(relMale.trust > 50, `trust track must raise trust on warm interaction, got ${relMale.trust}`);
+
+        // Romantic act ("고백") must not fire romantic confession on trust track
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'tr-t2', turnIdx: 2,
+                cleanU: '형한테 사실 고백할 게 있어요.',
+                cleanA: '정현석은 푸딩의 말을 차분히 들으며 고개를 끄덕였다.',
+                packet: {
+                    s: '푸딩이 정현석에게 고민을 털어놓음', loc: '식당', time: 'Day 1', cast: ['푸딩', '정현석'],
+                    axes: { E: [{ key: '정현석.태도', text: '푸딩을 믿고 들어줌' }] }
+                }
+            }
+        });
+        relMale = plain(await api.getRelation(S, '정현석', '@persona'));
+        assert.strictEqual(relMale.track, 'trust', 'remains trust track');
+        assert.notStrictEqual(relMale.lastAct, 'confession', 'romantic confession act must not trigger on trust track');
+
+        // 2) Opposite-sex pair (male persona <-> female NPC) stays on romantic track
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'tr-t3', turnIdx: 3,
+                cleanU: '지원 씨, 같이 산책할까요?',
+                cleanA: '이지원은 푸딩을 향해 부드럽게 미소 지으며 고개를 끄덕였다.',
+                packet: {
+                    s: '푸딩과 이지원이 함께 산책함', loc: '공원', time: 'Day 1', cast: ['푸딩', '이지원'],
+                    axes: { E: [{ key: '이지원.감정', text: '설렘과 호감' }] }
+                }
+            }
+        });
+        const relFemale = plain(await api.getRelation(S, '이지원', '@persona'));
+        assert.strictEqual(relFemale.track, 'romantic', `opposite-sex pair must use romantic track, got ${relFemale.track}`);
+
+        // 3) Enabling allowSameSexRomance switches same-sex pair to romantic track on next turn
+        const kernel = kernelOf(host);
+        await kernel.updateSettings('libra.entity.core', { allowSameSexRomance: true });
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'tr-t4', turnIdx: 4,
+                cleanU: '현석 형, 사실 좋아해요. 고백할게요.',
+                cleanA: '정현석은 놀란 듯 멈칫하다가 푸딩을 보며 조용히 미소 지었다.',
+                packet: {
+                    s: '푸딩이 정현석에게 고백함', loc: '공원', time: 'Day 2', cast: ['푸딩', '정현석'],
+                    axes: { E: [{ key: '정현석.감정', text: '호감과 설렘' }] }
+                }
+            }
+        });
+        relMale = plain(await api.getRelation(S, '정현석', '@persona'));
+        assert.strictEqual(relMale.track, 'romantic', `allowSameSexRomance=true must enable romantic track for same-sex pair, got ${relMale.track}`);
+        assert.strictEqual(relMale.lastAct, 'confession', 'romantic confession act triggers when allowSameSexRomance=true');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('208. Entity Core modular KO/EN/JA lexicon & AI relDelta persistence across rebuild', async () => {
+        const host = configuredHost();
+        host.mockChar.lorebook = [
+            { comment: '유나 설정', key: '유나', content: '성별: 여성.' }
+        ];
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '성별: 남성.' }];
+        host.dbState.selectedPersona = 0;
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-ai-reldelta';
+
+        // 1) Japanese & English warm romantic gestures via modular RELSIM_LEXICON
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'ml-t1', turnIdx: 1,
+                cleanU: '寒くない？',
+                cleanA: '유나は頬を染めて微笑み、マフラーをプディングの首に一緒に巻いてくれた。',
+                packet: { s: '유나가 푸딩과 목도리를 함께 두름', loc: '역 앞', time: 'Day 1', cast: ['푸딩', '유나'], axes: { E: [] } }
+            }
+        });
+        let rel = plain(await api.getRelation(S, '유나', '@persona'));
+        assert.ok(rel.score > 0, `Japanese romantic gesture must raise affinity, got ${rel.score}`);
+
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'ml-t2', turnIdx: 2,
+                cleanU: 'Here, stay under the umbrella.',
+                cleanA: '유나 smiled warmly and shared an umbrella with 푸딩, holding his hand gently.',
+                packet: { s: '유나가 푸딩과 우산을 같이 씀', loc: '거리', time: 'Day 1', cast: ['푸딩', '유나'], axes: { E: [] } }
+            }
+        });
+        rel = plain(await api.getRelation(S, '유나', '@persona'));
+        const scoreBeforeAi = rel.score;
+        const trustBeforeAi = rel.trust;
+        assert.ok(scoreBeforeAi >= 8, `English romantic gesture must further raise affinity, got ${scoreBeforeAi}`);
+
+        // 2) AI profile analysis returns relDelta; verify applied & persisted across rebuild
+        await kernelOf(host).updateSettings('libra.entity.core', { aiAnalysis: true, aiInterval: 1 });
+        host.llmReply = () => JSON.stringify({
+            entities: [{
+                name: '유나',
+                gender: 'female',
+                coreMind: '조용히 곁을 챙기는 성향',
+                psyche: '푸딩과의 거리감이 크게 줄어 설렘을 느낌',
+                relDelta: { affinity: 8, trust: 6, tension: -4, reason: '목도리와 우산을 나누며 깊은 호감이 형성됨' }
+            }]
+        });
+        const runRes = plain(await api.analyze(S));
+        assert.strictEqual(runRes.ok, true, `runAnalysis should succeed: ${JSON.stringify(runRes)}`);
+        rel = plain(await api.getRelation(S, '유나', '@persona'));
+        assert.ok(rel.score >= scoreBeforeAi + 12, `AI relDelta (+8 aff = +16 score) must apply, got ${rel.score} vs ${scoreBeforeAi}`);
+        assert.ok(rel.trust >= trustBeforeAi + 6, `AI relDelta (+6 trust) must apply, got ${rel.trust} vs ${trustBeforeAi}`);
+        const scoreAfterAi = rel.score;
+        const trustAfterAi = rel.trust;
+
+        // 3) Rebuilding from memory turns must replay edits.timeline AI relDelta without losing progress
+        const scopeInfo = L.DbMemoryEngine.getCurrentScope ? L.DbMemoryEngine.getCurrentScope() : null;
+        const chatKey = scopeInfo?.chatKey || S;
+        const store = await L.DbMemoryEngine.loadChatStore(chatKey);
+        store.records = [
+            { id: 'ml-t1', turnIdx: 1, cleanU: '寒くない？', cleanA: '유나は頬を染めて微笑み、マフラーをプディングの首に一緒に巻いてくれた。', packet: { s: '유나가 푸딩과 목도리를 함께 두름', loc: '역 앞', time: 'Day 1', cast: ['푸딩', '유나'], axes: { E: [] } } },
+            { id: 'ml-t2', turnIdx: 2, cleanU: 'Here, stay under the umbrella.', cleanA: '유나 smiled warmly and shared an umbrella with 푸딩, holding his hand gently.', packet: { s: '유나가 푸딩과 우산을 같이 씀', loc: '거리', time: 'Day 1', cast: ['푸딩', '유나'], axes: { E: [] } } }
+        ];
+        store.manifest.activeChain = ['ml-t1', 'ml-t2'];
+        await L.DbMemoryEngine.saveChatStore(store, chatKey);
+        const rb = plain(await api.rebuild(S));
+        assert.ok(rb.replayedEdits >= 1, `rebuild must replay AI relDelta timeline entry, got ${JSON.stringify(rb)}`);
+        const relAfterRebuild = plain(await api.getRelation(S, '유나', '@persona'));
+        assert.ok(relAfterRebuild.score >= 16, `rebuild must preserve AI relDelta (+16 score), got ${relAfterRebuild.score}`);
+        assert.ok(relAfterRebuild.trust >= 56, `rebuild must preserve AI relDelta (+6 trust), got ${relAfterRebuild.trust}`);
+
+        host.llmReply = null;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('209. Entity Core RELSIM lexicon expansion: KO/EN/JA signals hit, everyday look-alikes miss, acts route to the right key', async () => {
+        const src = fs.readFileSync(path.join(ROOT, ENTITY), 'utf8');
+        const a = src.indexOf('const RELSIM_LEXICON = Object.freeze({');
+        const b = src.indexOf('\n  const RELSIM_COERCION_RE', a);
+        assert.ok(a > 0 && b > a, 'RELSIM_LEXICON block must exist');
+        const body = src.slice(a + 'const RELSIM_LEXICON = '.length, b).trim().replace(/;$/, '');
+        const LEX = vm.runInNewContext(`(${body})`, {});
+        const re = (...buckets) => {
+            const parts = [];
+            for (const bk of buckets) for (const l of ['ko', 'en', 'ja']) if (Array.isArray(bk[l])) parts.push(...bk[l]);
+            return new RegExp(parts.join('|'), 'i');
+        };
+        const benign = new RegExp(['ko', 'en', 'ja'].flatMap(l => LEX.coercionBenign[l]).join('|'), 'gi');
+        const strip = s => s.replace(benign, ' ');
+        const cases = {
+            warm: [re(LEX.warmEmotion, LEX.warmGesture), [
+                '그녀는 애틋한 눈으로 바라보았다', '등을 토닥여 주었다', '이마에 입 맞추며 속삭였다',
+                'She grinned and squeezed his hand.', 'He patted her head softly.', 'I missed you so much.',
+                '愛おしそうに見つめた', '涙を拭ってくれた', '膝枕をしてくれた'
+            ], ['그는 서류를 정리했다', 'He opened the door.', '彼は窓を開けた']],
+            hostility: [re(LEX.hostility), [
+                '앙심을 품고 노려봤다', '두고 보자, 반드시 갚아 주마', 'I hate you.', 'She despised him.', '殺してやる', '一生恨んでやる'
+            ], ['불이 꺼져 버렸다', 'He loved the old house.', '仇討ちの物語']],
+            distress: [re(LEX.distress), ['흐느끼며 고개를 숙였다', 'She sobbed quietly.', 'すすり泣く声'], ['그는 노래를 불렀다', 'The sun rose.']],
+            coercion: [re(LEX.coercionExplicit, LEX.coercionContextual, LEX.coercionWeak), [
+                '멱살을 잡아 끌었다', '따귀를 때렸다', 'He pinned her against the wall.', 'against her will', '力ずくで押さえた', '胸ぐらを掴んだ'
+            ], []],
+            ally: [re(LEX.ally), ['그녀가 내 편을 들어 주었다', 'He shielded her from the blast.', '盾になってくれた'], ['편지를 썼다', 'He shut the window.']]
+        };
+        for (const [name, [rx, hits, misses]] of Object.entries(cases)) {
+            for (const s of hits) assert.ok(rx.test(name === 'coercion' ? strip(s) : s), `${name} must hit: ${s}`);
+            for (const s of misses) assert.ok(!rx.test(s), `${name} must not hit: ${s}`);
+        }
+        // Benign idioms stay harmless after the expansion.
+        const force = re(LEX.coercionExplicit, LEX.coercionContextual);
+        for (const s of ['억지로 웃어 보였다', '강요할 생각은 없다', 'He forced a smile.']) assert.ok(!force.test(strip(s)), `benign idiom must not read as force: ${s}`);
+        // Act routing: first match in declared order, same as actOf().
+        const acts = Object.entries(LEX.acts).map(([k, spec]) => [k, re(spec)]);
+        const actOf = s => (acts.find(([, rx]) => rx.test(s)) || [null])[0];
+        const route = {
+            confession: ['나랑 사귀어 줄래?', 'Will you go out with me?', 'I have feelings for you.', 'ずっと好きでした', '恋人になって'],
+            reunion: ['다시 사귀어 줘', '돌아와 줘', 'Take me back.', 'Could we start over?', '戻ってきて'],
+            proposal: ['우리 결혼하자', '반지를 내밀었다', 'Be my wife.', '指輪を差し出した'],
+            date: ['놀이공원에 가자', '드라이브 갈래?', 'Let us go out for dinner.', '水族館に行こう'],
+            event: ['꽃다발을 내밀었다', 'Happy birthday!', '花束を渡した'],
+            intimate: ['볼에 뽀뽀했다', 'They hugged tightly.', '抱き寄せた'],
+            care_hospital: ['밤새 간호했다', 'He bandaged her arm.', 'お粥を作った'],
+            conflict_reconcile: ['내가 잘못했어', 'I was wrong.', '俺が悪かった'],
+            confide_secret: ['아무한테도 말 안 한 건데', 'I never told anyone this.', '誰にも言ってないけど']
+        };
+        for (const [key, lines] of Object.entries(route)) {
+            for (const s of lines) assert.strictEqual(actOf(s), key, `act for "${s}" must be ${key}, got ${actOf(s)}`);
+        }
+        for (const s of ['간호사가 들어왔다', '내가 잘못 봤나 보다', '気分が悪かった', '바다가 보였다']) {
+            const k = actOf(s);
+            assert.ok(!['care_hospital', 'conflict_reconcile', 'date'].includes(k), `everyday line must not route to ${k}: ${s}`);
+        }
+    });
+
+    await test('210. Entity Core romantic settled & datingSince require confession or commitment (not intimacy alone)', async () => {
+        const host = configuredHost();
+        host.mockChar.lorebook = [
+            { comment: '소연 설정', key: '천소연', content: '성별: 여성. 27세. 푸딩의 감정을 조용히 받아내고 혼자 고민을 참아내는 편이다.' },
+            { comment: '현석 설정', key: '정현석', content: '성별: 남성. 29세.' }
+        ];
+        host.dbState.personas = [{ id: 'p-pudding', name: '푸딩', personaPrompt: '성별: 남성.' }];
+        host.dbState.selectedPersona = 0;
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-ec-commitment-gate';
+
+        // 1) Set 천소연 to expressed with very high affinity/trust and 0 tension, then run intimate + date acts without confession.
+        await api.setRelation(S, '천소연', '@persona', { score: 80, trust: 85, tension: 0, stage: 'expressed' });
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'cg-t1', turnIdx: 1,
+                cleanU: '소연 씨를 꼭 끌어안고 입을 맞췄다.',
+                cleanA: '천소연은 푸딩의 품에 안겨 부드럽게 웃으며 키스에 응했다.',
+                packet: {
+                    s: '푸딩과 천소연이 은밀하게 입을 맞추고 껴안음', loc: '버스', time: '2027-01-16 10:41', cast: ['푸딩', '천소연'],
+                    axes: { E: [{ key: '천소연.감정', text: '깊은 호감과 편안함' }] }
+                }
+            }
+        });
+        let rel = plain(await api.getRelation(S, '천소연', '@persona'));
+        assert.strictEqual(rel.stage, 'expressed', `intimate act without confession must stay at expressed, got ${rel.stage}`);
+        let cards = plain(await api.getCards(S));
+        let prof = (cards.relsimProfiles || []).find(p => p.name === '천소연');
+        assert.ok(!prof || !prof.datingSince, `datingSince must not be auto-stamped before confession/settled: ${JSON.stringify(prof)}`);
+        assert.ok(!prof || !prof.disclosure, `disclosure must not be auto-stamped before confession/settled: ${JSON.stringify(prof)}`);
+
+        // 1b) Non-romantic "두려움을 고백" in packet.axes.E must route to confide_secret, NOT romantic confession.
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'cg-t1b', turnIdx: 2,
+                cleanU: '괜찮아, 천천히 골라 봐.',
+                cleanA: '천소연은 조심스레 숨을 내쉬며 고개를 끄덕였다.',
+                packet: {
+                    s: '천소연이 직접 고르는 것에 대한 두려움을 털어놓음', loc: '등대', time: '2027-01-16 10:41', cast: ['푸딩', '천소연'],
+                    axes: { E: [{ key: '천소연.감정', text: '처음으로 물건을 직접 고르는 것에 대한 두려움을 고백하고, 푸딩의 말을 믿기로 함' }] }
+                }
+            }
+        });
+        rel = plain(await api.getRelation(S, '천소연', '@persona'));
+        assert.strictEqual(rel.stage, 'expressed', `non-romantic "두려움을 고백" must NOT advance to settled, got ${rel.stage}`);
+        assert.notStrictEqual(rel.lastAct, 'confession', `non-romantic "두려움을 고백" must not trigger romantic confession, got ${rel.lastAct}`);
+        cards = plain(await api.getCards(S));
+        prof = (cards.relsimProfiles || []).find(p => p.name === '천소연');
+        assert.ok(!prof || !prof.datingSince, `non-romantic "두려움을 고백" must not stamp datingSince: ${JSON.stringify(prof)}`);
+
+        // 2) After an explicit confession succeeds, stage advances to settled and datingSince/disclosure are populated.
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'cg-t2', turnIdx: 3,
+                cleanU: '소연아, 좋아해. 나랑 사귀어 줄래?',
+                cleanA: '천소연은 환하게 웃으며 고개를 끄덕였다. "응, 나도 좋아해. 우리 오늘부터 사귀기로 하자."',
+                packet: {
+                    s: '푸딩이 천소연에게 고백했고 천소연이 받아들여 정식 연인이 됨', loc: '공원', time: '2027-01-20 18:30', cast: ['푸딩', '천소연'],
+                    axes: { E: [{ key: '천소연.감정', text: '행복과 애정, 고백 수락' }] }
+                }
+            }
+        });
+        rel = plain(await api.getRelation(S, '천소연', '@persona'));
+        assert.strictEqual(rel.stage, 'settled', `successful confession must advance expressed -> settled, got ${rel.stage}`);
+        cards = plain(await api.getCards(S));
+        prof = (cards.relsimProfiles || []).find(p => p.name === '천소연');
+        assert.ok(prof && prof.datingSince === '2027-01-20 18:30', `datingSince must be stamped on confession/settled turn: ${JSON.stringify(prof)}`);
+        assert.strictEqual(prof.disclosure, 'public', `disclosure must be set on settled: ${JSON.stringify(prof)}`);
+
+        // 3) Trust track (same-sex default) still advances expressed -> settled (절친) without confession and creates no relsimProfile.
+        await api.setRelation(S, '정현석', '@persona', { score: 80, trust: 85, tension: 0, stage: 'expressed', track: 'trust' });
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'cg-t3', turnIdx: 4,
+                cleanU: '형, 오늘 같이 식사하자.',
+                cleanA: '정현석은 푸딩의 어깨를 두드리며 든든하게 웃었다.',
+                packet: {
+                    s: '푸딩과 정현석이 함께 식사하며 깊은 신뢰를 나눔', loc: '식당', time: '2027-01-21 12:00', cast: ['푸딩', '정현석'],
+                    axes: { E: [{ key: '정현석.태도', text: '깊은 신뢰와 의리' }] }
+                }
+            }
+        });
+        const relTrust = plain(await api.getRelation(S, '정현석', '@persona'));
+        assert.strictEqual(relTrust.track, 'trust', 'remains trust track');
+        assert.strictEqual(relTrust.stage, 'settled', `trust track must still advance expressed -> settled (절친) without confession, got ${relTrust.stage}`);
+        cards = plain(await api.getCards(S));
+        assert.ok(!(cards.relsimProfiles || []).some(p => p.name === '정현석'), `trust track must not auto-generate relsimProfile: ${JSON.stringify(cards.relsimProfiles)}`);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('211. Entity Core floating dashboard widget shows per-turn relationship signal changes toward protagonist', async () => {
+        const host = configuredHost();
+        host.dbState.personas = [{ id: 'p-hero', name: '푸딩', personaPrompt: '성별: 남성.' }];
+        host.dbState.selectedPersona = 0;
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 6000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const getWidget = () => plain(kernelOf(host).listDockWidgets()).find(w => w.id === 'entity-core-widget');
+        await waitFor(() => Boolean(getWidget()), 3000, 'entity-core-widget registered');
+        assert.strictEqual(getWidget().title, '관계 신호');
+        const S = 'chat-ec-dock-rel-delta';
+
+        // Turn 1: Warm positive shift for 천소연 -> protagonist
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'dw-t1', turnIdx: 1,
+                cleanU: '소연아, 오늘 같이 산책하면서 카페 갈래?',
+                cleanA: '천소연은 환하게 미소 지으며 푸딩의 손을 꼭 잡았다. "좋아, 같이 가자!"',
+                packet: {
+                    s: '푸딩과 천소연이 다정하게 데이트하며 호감이 깊어짐', loc: '공원', time: '2027-02-01 14:00', cast: ['푸딩', '천소연'],
+                    axes: { E: [{ key: '천소연->푸딩(affection)', text: '따뜻한 호감과 설렘' }] }
+                }
+            }
+        });
+        await waitFor(() => String(getWidget()?.status || '').startsWith('T1 ·'), 3000, 'T1 widget update');
+        const w1 = getWidget();
+        assert.ok(w1.status.includes('천소연'), `T1 status should name 천소연: ${w1.status}`);
+        assert.ok(w1.detail.includes('천소연(') && /호감\+\d+/.test(w1.detail), `T1 detail should include affinity delta: ${w1.detail}`);
+        assert.strictEqual(w1.accent, '#34d399', `positive shift accent should be green, got ${w1.accent}`);
+
+        // Turn 2: Mixed turn — 천소연 warm (+) and 강태오 hostile (-) toward protagonist
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'dw-t2', turnIdx: 2,
+                cleanU: '소연아 괜찮아? 강태오, 당장 물러서.',
+                cleanA: '천소연은 푸딩에게 안도하며 고맙다고 미소 지었다. 강태오는 푸딩을 노려보며 적대감을 드러내고 꺼지라고 소리쳤다.',
+                packet: {
+                    s: '천소연은 푸딩에게 고마워하고 강태오는 푸딩에게 적대감을 보임', loc: '광장', time: '2027-02-01 15:00', cast: ['푸딩', '천소연', '강태오'],
+                    axes: {
+                        E: [
+                            { key: '천소연->푸딩(trust)', text: '깊은 신뢰와 고마움' },
+                            { key: '강태오->푸딩(hostility)', text: '강한 적대감과 불신' }
+                        ]
+                    }
+                }
+            }
+        });
+        await waitFor(() => String(getWidget()?.status || '').startsWith('T2 ·'), 3000, 'T2 widget update');
+        const w2 = getWidget();
+        assert.strictEqual(w2.status, 'T2 · 2명 변동', `T2 status should show 2 changed: ${w2.status}`);
+        assert.ok(w2.detail.includes('강태오(') && /호감-\d+/.test(w2.detail) && /긴장\+\d+/.test(w2.detail), `T2 detail should show 강태오 negative delta: ${w2.detail}`);
+        assert.ok(w2.detail.includes('천소연(') && /호감\+\d+/.test(w2.detail), `T2 detail should show 천소연 positive delta: ${w2.detail}`);
+        assert.strictEqual(w2.accent, '#f59e0b', `mixed shift accent should be amber, got ${w2.accent}`);
+
+        // Turn 3: Neutral turn with no direct character change (only scenery / uninvolved cast)
+        await api.analyzeTurnNow({
+            scopeId: S,
+            meta: { personaName: '푸딩' },
+            turn: {
+                id: 'dw-t3', turnIdx: 3,
+                cleanU: '혼자 창밖을 바라보며 잠시 숨을 고른다.',
+                cleanA: '고요한 오후 햇살이 빈 방 안으로 스며들었다.',
+                packet: {
+                    s: '푸딩이 홀로 창밖을 바라보며 휴식함', loc: '숙소', time: '2027-02-01 17:00', cast: ['푸딩'],
+                    axes: { E: [] }
+                }
+            }
+        });
+        await waitFor(() => String(getWidget()?.status || '').startsWith('T3 ·'), 3000, 'T3 widget update');
+        const w3 = getWidget();
+        assert.strictEqual(w3.status, 'T3 · 관계 변동 없음', `T3 status should report no change: ${w3.status}`);
+        assert.ok(w3.detail.includes('이번 턴 변동 없음'), `T3 detail should report no change this turn: ${w3.detail}`);
+        assert.strictEqual(w3.accent, '#38bdf8', `neutral accent should be sky blue, got ${w3.accent}`);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('212. Translation Bridge prevents mid-text truncation & trailing asset dumping (chunk split, truncation recovery, CG envelope, unshield dedup)', async () => {
+        const TR_BRIDGE = 'extensions/libra_translation_bridge.js';
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(TR_BRIDGE);
+        await waitFor(() => linkedIds(host).includes('libra.translation.bridge'), 5000, 'translation bridge linked');
+
+        const tbApi = host.sandboxOf('libra_translation_bridge').LIBRA_TranslationBridgeAPI;
+        const scopeId = host.mockChar.chats[0].id;
+
+        // 1) splitMessageEnvelope preserves trailing ◈CG ... ◈ status block verbatim
+        const cgBlock = [
+            '◈CG',
+            'TIME|2027.01.17(일)|09:34|휴일',
+            'LOC|영동고속도로 서울 방향|bg_car|눈',
+            '@|이지원|jiwon',
+            '◈'
+        ].join('\n');
+        const sampleScenes = [
+            '<sceneheader>2027.01.17 (Sun) · 08:12 (+3m) · National road</sceneheader>',
+            'First scene narration on the snowy highway toward Seoul. '.repeat(6).trim(),
+            '<img cmd="Jiwon_casual_serious">',
+            'Taeo woke up and rubbed his face in the back seat. '.repeat(5).trim(),
+            '<img cmd="Taeo_serious">',
+            '<sceneheader>2027.01.17 (Sun) · 08:46 (+34m) · Hongcheon rest area</sceneheader>',
+            'Hyeonseok pulled into the white parking lot behind a snowplow. '.repeat(6).trim(),
+            '<img cmd="Minji_home_default">',
+            'Sihu opened the trunk and checked the shared login timestamps. '.repeat(5).trim(),
+            '<img cmd="Sihu_casual_serious">',
+            '<sceneheader>2027.01.17 (Sun) · 09:07 (+21m) · East wall</sceneheader>',
+            'Jiwon stopped by the vending machine out of the wind. '.repeat(6).trim(),
+            '<img cmd="Jiwon_casual_worried">',
+            'She pushed the canned drink into his hand and turned back. '.repeat(5).trim(),
+            '<img cmd="Jiwon_casual_determined">',
+            '<sceneheader>2027.01.17 (Sun) · 09:34 (+27m) · Yeongdong Expressway</sceneheader>',
+            'Soyeon asked quietly if she could post the lighthouse photos. '.repeat(6).trim(),
+            '<img cmd="Soyeon_casual_shyly">',
+            'Minji put her phone down with a dry smile. '.repeat(5).trim(),
+            '<img cmd="Minji_casual_smiling">',
+            cgBlock
+        ].join('\n\n');
+
+        const env = plain(tbApi.splitMessageEnvelope(sampleScenes));
+        assert.strictEqual(env.trailingSuffix, cgBlock, '◈CG block should be isolated into trailingSuffix');
+        assert.ok(!env.prose.includes('◈CG'), 'prose should not contain ◈CG block');
+
+        // 2) detectTranslationTruncation catches unclosed <sceneheader> & missing trailing tokens
+        const { shielded, tokens } = plain(tbApi.shieldInlineMarkup(env.prose));
+        const truncatedCandidate = [
+            '<sceneheader>2027.01.17 (일) · 08:12 (+3분) · 국도</sceneheader>',
+            '첫 장면 번역입니다.',
+            '⟦LBT0⟧',
+            '⟦LBT1⟧',
+            '<sceneheader>2027.01.17 (일) · 08:46 (+34분) · 홍천휴게소</sceneheader>',
+            '두 번째 장면 번역입니다.',
+            '⟦LBT2⟧',
+            '⟦LBT3⟧',
+            '<sceneheader>2027.01.17 (일) · 09:07 (+21'
+        ].join('\n\n');
+        const truncCheck = plain(tbApi.detectTranslationTruncation(shielded, truncatedCandidate, '', tokens, 'ko'));
+        assert.strictEqual(truncCheck.truncated, true, `should detect truncation: ${JSON.stringify(truncCheck)}`);
+
+        // 3) unshieldInlineMarkup: no duplication when LLM emits raw tag, no trailing dump when appendMissing=false
+        const dedupOut = tbApi.unshieldInlineMarkup('문장 <img cmd="Jiwon_casual_serious"> 끝.', ['<img cmd="Jiwon_casual_serious">']);
+        assert.strictEqual((dedupOut.match(/Jiwon_casual_serious/g) || []).length, 1, 'raw tag must not be duplicated');
+        const noDumpOut = tbApi.unshieldInlineMarkup(truncatedCandidate, tokens, { sourceShielded: shielded, appendMissing: false });
+        assert.ok(!noDumpOut.includes('Jiwon_casual_worried'), 'truncated output must not dump untranslated assets at the bottom');
+        assert.ok(!noDumpOut.includes('Minji_casual_smiling'), 'truncated output must not dump untranslated assets at the bottom');
+
+        // 4) End-to-end auto-recovery: first full-block call truncates mid-<sceneheader>, automatic split succeeds completely
+        let llmCalls = 0;
+        host.llmReply = (_url, body) => {
+            llmCalls += 1;
+            const usr = body?.messages?.map(m => m.content).join('\n') || '';
+            const m = usr.match(/<source_text[^>]*>\n([\s\S]*?)\n<\/source_text>/);
+            const src = m ? m[1] : '';
+            // Simulate truncation whenever all 4 scenes are sent in one call
+            if (src.includes('08:12') && src.includes('09:34')) {
+                return truncatedCandidate;
+            }
+            // Translate smaller chunks faithfully, preserving all ⟦LBTn⟧ tokens in place
+            return src
+                .replace(/<sceneheader>([^<]+)<\/sceneheader>/g, '<sceneheader>[번역] $1</sceneheader>')
+                .replace(/[A-Za-z][A-Za-z0-9 ,.'-]+/g, (seg) => (/^LBT\d+$/.test(seg.trim()) ? seg : '한국어 번역 문장입니다.'));
+        };
+
+        const recovered = plain(await tbApi.translateText(sampleScenes, { scopeId, direction: 'en->ko' }));
+        assert.strictEqual(recovered.ok, true);
+        assert.strictEqual(recovered.truncated, false, 'auto split recovery should produce a complete non-truncated translation');
+        assert.ok(llmCalls >= 2, `expected split recovery calls, got ${llmCalls}`);
+        assert.ok(recovered.fullOutput.endsWith(cgBlock), 'trailing ◈CG block must be preserved at the end');
+        for (const cmd of ['Jiwon_casual_serious', 'Taeo_serious', 'Minji_home_default', 'Sihu_casual_serious', 'Jiwon_casual_worried', 'Jiwon_casual_determined', 'Soyeon_casual_shyly', 'Minji_casual_smiling']) {
+            assert.strictEqual((recovered.translatedProse.match(new RegExp(`cmd="${cmd}"`, 'g')) || []).length, 1, `asset ${cmd} must appear exactly once`);
+        }
+        // Verify assets stay in original order, not dumped together at the end
+        const idxWorried = recovered.translatedProse.indexOf('Jiwon_casual_worried');
+        const idxScene4 = recovered.translatedProse.indexOf('09:34');
+        const idxSmiling = recovered.translatedProse.indexOf('Minji_casual_smiling');
+        assert.ok(idxWorried > 0 && idxWorried < idxScene4 && idxScene4 < idxSmiling, 'assets must remain in their respective scenes');
+
+        // 5) Persistent truncation fallback: if every call still truncates, do NOT dump missing assets at the bottom
+        host.llmReply = () => truncatedCandidate;
+        const stillTrunc = plain(await tbApi.translateText(sampleScenes, { scopeId, direction: 'en->ko' }));
+        assert.strictEqual(stillTrunc.ok, true);
+        assert.strictEqual(stillTrunc.truncated, true, 'persistent truncation should be flagged');
+        assert.ok(!stillTrunc.translatedProse.includes('Jiwon_casual_worried'), 'must not append untranslated scene assets when still truncated');
+        assert.ok(!stillTrunc.translatedProse.includes('Minji_casual_smiling'), 'must not append untranslated scene assets when still truncated');
+
+        host.llmReply = null;
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
     const failed = results.filter(r => !r.ok);

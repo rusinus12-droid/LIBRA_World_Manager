@@ -79,11 +79,11 @@ LIBRA 본체의 장기기억(L0/L1/벡터) 위에서 **인물 · 서사 · 세�
 | 확장 | 플러그인 이름 | 버전 | 상태 |
 |---|---|---|---|
 | 🎨 Theme Studio | `libra_theme_studio` | 1.4.0 | 사용 가능. 테마 프리셋 10종 · 한국어 가독성 조판/대사 튜닝 · 새로고침 스크롤 튐 방지/하단 자동 추적 · 통합 캡슐 입력창 · 에셋 가리기(스텔스) · 두 쪽 보기 뷰어 |
-| 👁️ Overseer (오버시어) | `libra_ooc_assistant` | 2.2.2 | 사용 가능. **오토 오버시어 (Zero-LLM 실시간 3자 일관성 검토·유지: 봇 설정 × 실제 대화 × LIBRA 4대 기록)** · 플로팅 대시보드 감사 리포트 내보내기 · RisuAI 통합 워크스페이스 · 대화형 RisuAI 컴퓨팅 보조 에이전트 & 제안/Undo · OOC & @기억 |
-| 🛡️ Output Guard | `libra_output_guard` | 1.5.0 | 사용 가능. AI 호출 없는 응답 다듬기 · 이름 조사 교정 · 과도한 말줄임표 정리 · 영어 섞임 방지 · 반복 표현 알림 · 외국어/번역투 감시 · 교정 기록 |
+| 👁️ Overseer (오버시어) | `libra_ooc_assistant` | 2.3.0 | 사용 가능. **오토 오버시어 (Zero-LLM 실시간 3자 일관성 검토·유지: 봇 설정 × 실제 대화 × LIBRA 4대 기록)** · 응답 직후 무과금 후처리(이름 조사·비밀 마크업·말줄임표·대사 메아리·띄어쓰기) · 플로팅 대시보드 감사 리포트 내보내기 · RisuAI 통합 워크스페이스 · 대화형 보조 에이전트 & Undo · OOC & @기억 |
+| 🛡️ Output Guard | `libra_output_guard` | 1.5.0 | **퇴역 (Deprecated)**. 핵심 무과금 응답 후처리가 `Overseer (2.3.0+)`로 통합되었습니다. |
 | ✏️ Input Writer | `libra_input_writer` | 1.2.3 | 사용 가능. 짧은 행동 · 대사 메모를 장면 문체와 장기기억에 맞는 입력문으로 다듬어 채팅에 바로 보내기 |
 | 🪪 Persona Linker | `libra_persona_linker` | 1.1.3 | 사용 가능. 로어북과 장기기억으로 {{user}} 페르소나 생성 · 현재 채팅에 연결 · 동기화 |
-| 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.1.3 | 사용 가능. 채팅 스냅샷 보관 · 끝부분 턴이 잘리면 감지 · 한 번에 복구 |
+| 🛡️ Chat Recovery Journal | `libra_chat_journal` | 1.1.3 | **퇴역 (Deprecated)**. 장편 채팅 스냅샷 누적 용량 및 표시 전환 충돌 이슈로 퇴역 처리되었습니다. |
 | 🎙️ Voice Director TTS | `libra_voice_director` | 1.3.3 | 사용 가능. 대사 · 속마음 · 서술 분리 · 화자 · 감정 정하기 · 인물별 목소리 TTS · 한 줄씩 듣기 |
 | 📝 손요약 | `libra_hand_summary` | 1.0.0 | 사용 가능. 고른 턴 구간을 내 프롬프트로 평서문 기억으로 쓰기 · 초안 확인 · 고치기 · 범위 바꿔 다시 쓰기 · 채팅 로어북에 항상 활성으로 넣기 |
 | 🌐 Translation Bridge | `libra_translation_bridge` | 1.2.2 | 사용 가능. 주석 마커 없는 원문·번역 격리 원장 · 본체 장기기억 영문 원문 직결 · Entity/World 용어집·인물 말투 잠금 양방향 번역 · 원문/번역/병기 전환 · 유미 원문 인계 |

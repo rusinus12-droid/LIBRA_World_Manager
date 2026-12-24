@@ -71,28 +71,28 @@
       "id": "libra.ooc.assistant",
       "pluginName": "libra_ooc_assistant",
       "name": "Overseer (오버시어)",
-      "version": "2.2.3",
+      "version": "2.3.0",
       "path": "extensions/libra_ooc_assistant.js",
       "icon": "👁️",
       "category": "utility",
       "status": "stable",
       "recommended": false,
       "requiresCore": "4.0.0",
-      "description": "오토 오버시어로 LLM 호출 없이 봇 설정·실제 대화·LIBRA 4대 기록(기억·엔티티·세계·작가)의 일관성을 실시간 교차 감사·유지하고 대시보드에서 감사 리포트를 내보내며, 필요할 때 OOC 대화형 에이전트와 가상 워크스페이스·되돌리기(Undo)로 RisuAI 컴퓨팅과 세션 전반을 보조합니다.",
+      "description": "오토 오버시어로 LLM 호출 없이 봇 설정·실제 대화·LIBRA 4대 기록의 일관성을 실시간 교차 감사하고, 응답 직후 무과금 후처리(이름 조사·비밀 마크업·과도한 말줄임표·대사 메아리·띄어쓰기 보정)를 수행하며, 필요할 때 OOC 대화형 에이전트와 가상 워크스페이스·되돌리기(Undo)로 RisuAI 세션 전반을 보조합니다.",
       "capabilities": ["memory:read", "memory:query", "memory:annotate", "memory:write", "prompt:live", "llm:aux", "storage:scoped", "ipc:send", "ipc:receive", "ui:slot"]
     },
     {
       "id": "libra.output.guard",
       "pluginName": "libra_output_guard",
-      "name": "Output Guard",
+      "name": "Output Guard (퇴역 · Overseer 통합)",
       "version": "1.5.0",
       "path": "extensions/libra_output_guard.js",
       "icon": "🛡️",
       "category": "utility",
-      "status": "stable",
+      "status": "deprecated",
       "recommended": false,
       "requiresCore": "4.0.0",
-      "description": "AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 과도한 말줄임표(.....), 새어 나온 비밀 표시, 첫머리의 대사 되풀이, 영어 괄호 병기를 고치고, 한국어 출력 중 뜬금없는 영어 섞임과 반복·번역투를 막도록 AI에게 알립니다.",
+      "description": "[퇴역 · Deprecated] 핵심 무과금 응답 후처리(이름 조사·비밀 마크업·말줄임표·대사 메아리·띄어쓰기)가 Overseer(2.3.0+)로 통합되었습니다. 신규 설치 대신 Overseer를 사용해 주세요.",
       "capabilities": ["memory:read", "prompt:read", "prompt:live", "storage:scoped", "ui:slot"]
     },
     {
@@ -126,15 +126,15 @@
     {
       "id": "libra.chat.journal",
       "pluginName": "libra_chat_journal",
-      "name": "Chat Recovery Journal",
+      "name": "Chat Recovery Journal (퇴역)",
       "version": "1.1.3",
       "path": "extensions/libra_chat_journal.js",
       "icon": "🛡️",
       "category": "utility",
-      "status": "stable",
+      "status": "deprecated",
       "recommended": false,
       "requiresCore": "4.0.0",
-      "description": "채팅 스냅샷을 남겨 두었다가, 저장이 꼬여 채팅 끝부분이 잘리면 바로 알아채고 빠진 메시지를 되살립니다.",
+      "description": "[퇴역 · Deprecated] 장편 채팅 스냅샷 누적 용량 및 표시 전환 충돌 이슈로 퇴역 처리된 채팅 말미 복구 확장입니다.",
       "capabilities": ["memory:read", "storage:scoped", "ui:slot"]
     },
     {
@@ -183,7 +183,7 @@
       "id": "libra.translation.bridge",
       "pluginName": "libra_translation_bridge",
       "name": "Translation Bridge",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "path": "extensions/libra_translation_bridge.js",
       "icon": "🌐",
       "category": "utility",
@@ -191,7 +191,21 @@
       "recommended": false,
       "requiresCore": "4.0.0",
       "description": "주석 마커 오염과 scriptstate 비대화 없는 차세대 양방향 번역 브리지. LIBRA 본체 원문 직결·기억/Entity/World 용어집 및 인물 말투 잠금·원문/번역/병기 전환·선택 재번역·기존 유미 원문 인계를 제공합니다.",
-      "capabilities": ["memory:read", "llm:aux", "storage:scoped", "ipc:send", "ipc:receive", "ui:slot"]
+      "capabilities": ["memory:read", "prompt:live", "llm:aux", "storage:scoped", "ipc:send", "ipc:receive", "ui:slot"]
+    },
+    {
+      "id": "libra.expanded.universe",
+      "pluginName": "libra_expanded_universe",
+      "name": "Expanded Universe (EU)",
+      "version": "2.1.0",
+      "path": "extensions/libra_expanded_universe.js",
+      "icon": "🌌",
+      "category": "world",
+      "status": "stable",
+      "recommended": false,
+      "requiresCore": "4.0.0",
+      "description": "4대 추가 설정집 축(인물 심층·과거사, 관계·접촉 역학, 장소·지명 디테일, 세력·세계 규칙)과 1회성 [사건 · 이벤트] 스튜디오를 분리해 운영하며, RisuAI CBS 문법·채팅 변수 연동·자동 소진 생명주기·채팅방 간 백업/복원을 지원합니다.",
+      "capabilities": ["memory:read", "memory:query", "llm:aux", "storage:scoped", "ipc:send", "ui:slot"]
     }
   ]
 }

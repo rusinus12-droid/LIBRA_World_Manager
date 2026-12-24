@@ -1054,6 +1054,7 @@
                       }
                       if (type === 'number') return `<input class="ext-app-input" type="number" ${attr} value="${esc(v)}"${has(f.min) ? ` min="${esc(f.min)}"` : ''}${has(f.max) ? ` max="${esc(f.max)}"` : ''}${has(f.step) ? ` step="${esc(f.step)}"` : ''}>`;
                       if (type === 'textarea') return `<textarea class="ext-app-input" ${attr}${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>${esc(v)}</textarea>`;
+                      if (type === 'password') return `<input class="ext-app-input" type="password" autocomplete="off" ${attr} value="${esc(v)}"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>`;
                       return `<input class="ext-app-input" type="text" ${attr} value="${esc(v)}"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>`;
                   };
                   const wide = f => ['textarea'].includes(String(f.type || '').toLowerCase()) || f.wide === true;
@@ -1073,7 +1074,7 @@
                   }
                   return { ok: true, value: String(t?.value ?? '') };
               };
-              const winButtonsHtml = (hasSettings, settingsOpen) => `${hasSettings ? `<button type="button" class="ext-app-btn${settingsOpen ? ' is-active' : ''}" data-ext-win-action="settings" title="설정" aria-label="설정"><span class="ext-win-ico" aria-hidden="true">⚙</span><span class="ext-win-txt">⚙ 설정</span></button>` : ''}<button type="button" class="ext-app-btn" data-ext-win-action="refresh" title="새로고침" aria-label="새로고침"><span class="ext-win-ico" aria-hidden="true">↻</span><span class="ext-win-txt">새로고침</span></button><button type="button" class="ext-app-btn" data-ext-win-action="open-main" title="LIBRA 허브로" aria-label="LIBRA 허브로"><span class="ext-win-ico" aria-hidden="true">←</span><span class="ext-win-txt">← LIBRA</span></button><button type="button" class="ext-app-btn" data-ext-win-action="close" title="닫기" aria-label="닫기">✕</button>`;
+              const winButtonsHtml = (hasSettings, settingsOpen) => `${hasSettings ? `<button type="button" class="ext-app-btn${settingsOpen ? ' is-active' : ''}" data-ext-win-action="settings" title="설정" aria-label="설정"><span class="ext-win-ico" aria-hidden="true">⚙</span><span class="ext-win-txt">⚙ 설정</span></button>` : ''}<button type="button" class="ext-app-btn" data-ext-win-action="refresh" title="새로고침" aria-label="새로고침">↻</button><button type="button" class="ext-app-btn" data-ext-win-action="open-main" title="LIBRA 허브로" aria-label="LIBRA 허브로"><span class="ext-win-ico" aria-hidden="true">←</span><span class="ext-win-txt">← LIBRA</span></button><button type="button" class="ext-app-btn" data-ext-win-action="close" title="닫기" aria-label="닫기">✕</button>`;
               const settingsSchema = () => (Array.isArray(manifest.settings) ? manifest.settings : (Array.isArray(manifest.argsSchema) ? manifest.argsSchema : [])).filter(f => f && f.key);
               const hasSettingsPage = () => Boolean(appSpec?.settingsPage) && settingsSchema().length > 0;
               const actionKey = (action, node) => `${action}|${Object.entries(node?.dataset || {}).filter(([k]) => !String(k).startsWith('ext')).map(([k, v]) => `${k}=${v}`).sort().join('&')}`;
@@ -1351,6 +1352,7 @@
 
           const resolveCtxScope = async (ctx = {}) => {
               if (ctx?.scopeId) return ctx;
+              if (!connected) return { ...ctx, scopeId: currentScope };
               try {
                   const scope = await request('memory.getScope', [], 3000);
                   if (scope?.scopeId) currentScope = scope.scopeId;
@@ -1556,7 +1558,9 @@
                   call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(SDK_CONFIG.LLM_TIMEOUT_MIN_MS, Number(o?.timeoutMs || 0) + 5000, SDK_CONFIG.LLM_TIMEOUT_MAX_MS))),
                   // { active: [{ title, startedAt }], recent: [{ title, ok, ms, endedAt, error }] } for this plugin's AI calls
                   activity: () => aiActivity.snapshot(),
-                  getStatus: () => request('llm.getStatus', [])
+                  getStatus: () => request('llm.getStatus', []),
+                  test: (llmOverride = null) => request('llm.test', [llmOverride], SDK_CONFIG.LLM_TIMEOUT_MIN_MS),
+                  listModels: (llmOverride = null, o = {}) => request('llm.listModels', [llmOverride, o], SDK_CONFIG.LLM_TIMEOUT_MIN_MS)
               }),
               embedding: Object.freeze({
                   embed: (text) => request('embedding.embed', [text], SDK_CONFIG.EMBED_TIMEOUT_MS),
@@ -1961,8 +1965,8 @@
           { value: 'widget', label: '플로팅 바 캡슐 + 대시보드 표시' },
           { value: 'off', label: '표시 안 함' }
         ],
-        label: 'LIBRA 대시보드 주요 인물 위젯 표시',
-        description: 'LIBRA 플로팅 바의 대시보드(🎛)에 현재 장면·주요 인물 요약을 표시합니다.',
+        label: 'LIBRA 대시보드 관계 신호 위젯 표시',
+        description: 'LIBRA 플로팅 바의 대시보드(🎛)에 이번 턴 인물들의 주인공에 대한 관계 신호 변화를 표시합니다.',
         section: '일반'
       },
       { key: 'personaName', type: 'string', defaultValue: '', label: '주인공(페르소나) 이름', description: '비워 두면 RisuAI 현재 페르소나를 자동 감지합니다. 인물 화면의 [★ 주인공 지정]으로도 바로 설정할 수 있습니다.', section: '일반' },
@@ -2009,6 +2013,7 @@
       { key: 'enableWorldDynamics', type: 'boolean', defaultValue: true, label: '세계 · 장면 밖 움직임 (호환 · 세계 코어 보조)', section: '호환 · 보조 판독' },
       { key: 'enableIntimacy', type: 'boolean', defaultValue: true, label: '정사 · 게이지', section: '도메인 3 · 친밀/정사' },
       { key: 'enableRelSim', type: 'boolean', defaultValue: true, label: '연애 · 억결 · 관계 시뮬레이터', section: '도메인 2 · 관계/심리' },
+      { key: 'allowSameSexRomance', type: 'boolean', defaultValue: false, label: '동성 연애 트랙 허용 (BL / GL)', description: '기본 비활성: 같은 성별끼리는 연애 대신 신뢰·비신뢰 트랙(초면→안면→친근→신뢰→절친 / 경계→불신→적대→절연)으로 판정합니다. 인물별 카드에서 개별 전환도 가능합니다.', section: '도메인 2 · 관계/심리' },
       { key: 'enableLibidoEngine', type: 'boolean', defaultValue: true, label: '성욕 · 몸상태 · 로어 행동 시뮬레이션 엔진', description: '성욕 게이지와 월경·피로·통증 등 몸상태(증상)를 로어 기반 행동 시뮬레이션으로 계산해 인물 엔진으로 밀어줍니다.', section: '도메인 3 · 친밀/정사' },
       { key: 'enableAffectiveIndependence', type: 'boolean', defaultValue: true, label: '신체-감정 독립 간격 및 애프터케어 추적', description: '육체적 쾌락·접촉과 감정적 유대(호감·신뢰) 사이의 괴리, 사후 불응기, 정사 직후 애프터케어/방치 반응을 독립적으로 추적합니다.', section: '도메인 3 · 친밀/정사' },
       { key: 'enableDialogue', type: 'boolean', defaultValue: true, label: '화술 · 대화 스캔 (호환 · 출력 가드 보조)', section: '호환 · 보조 판독' },
@@ -2362,8 +2367,10 @@
     'Keep live fields (psyche, persona, innerTension, goals) grounded in the CURRENT phase (latest turns), capturing live contradiction between outward composure and shifting inner impulses so the character can improvise and crack naturally instead of repeating one flat deadpan formula.',
     'CORE vs RANGE: coreMind/desire/fear/wound say WHY the character acts and must stay stable. "range" says HOW that same core surfaces differently by context — write 2-3 contrasting faces as "context→behavior" pairs (e.g. at ease / cornered / with someone trusted), each traceable to the same core, at least one of which would surprise someone who only knows the character\'s label. Never list adjectives, and never contradict continuityLocks.',
     '"agenda" is what the character is pursuing on their own right now, independent of the user persona\'s prompting — a concrete next move they would make even if nobody asked (errand, scheme, question they want answered, thing they are avoiding). Ground it in goals/desire evidence; leave empty if unsupported.',
+    'Temporal anchoring: NEVER write bare relative-day words (어제, 어젯밤, 오늘, 내일, 다음 날, yesterday, today, tomorrow) into continuityLocks, goals, agenda, desire/fear/wound/bond/fixation, or psyche outside verbatim quotes — use neutral phrasing (그날 밤, 당시, 이전) or explicit story dates so stored profiles do not go stale on later days.',
+    'For NPCs (not the user persona), set "relDelta" to the net relationship shift toward the protagonist from recent interactions (affinity/trust/tension each integer -12..+12, 0 if unchanged), capturing subtle care, shared gestures, confessions, conflicts or betrayals regardless of phrasing or language; respect non-romantic/trust tracks (do not invent romance for platonic/same-sex bonds). Leave all zeros if no direct protagonist interaction occurred.',
     'Return JSON only, no prose and no markdown, using this schema:',
-    '{"entities":[{"name":"exact character name","gender":"female|male|","coreMind":"one-line enduring core motivation","range":"context→behavior; context→behavior; context→behavior","agenda":"self-driven next move, independent of the user persona","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state in latest turns","persona":"current tactical stance AND where composure is starting to crack/shift (never prescribe repeating a flat deadpan pose)","innerTension":"live contradiction between two competing impulses or where composure/mask cracks","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"in-character intimate initiative pattern grounded in lore/personality","goals":["active current goal"],"continuityLocks":["stable fact that must not drift"],"voice":"baseline speech range across moods (avoid locking into monotone deadpan)"}]}',
+    '{"entities":[{"name":"exact character name","gender":"female|male|","coreMind":"one-line enduring core motivation","range":"context→behavior; context→behavior; context→behavior","agenda":"self-driven next move, independent of the user persona","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state in latest turns","persona":"current tactical stance AND where composure is starting to crack/shift (never prescribe repeating a flat deadpan pose)","innerTension":"live contradiction between two competing impulses or where composure/mask cracks","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"in-character intimate initiative pattern grounded in lore/personality","goals":["active current goal"],"continuityLocks":["stable fact that must not drift"],"voice":"baseline speech range across moods (avoid locking into monotone deadpan)","relDelta":{"affinity":0,"trust":0,"tension":0,"reason":""}}]}',
     'Leave a field as an empty string or empty array when the evidence is silent. Keep each string under 160 characters.'
   ].join('\n');
   const LORE_SYNTHESIS_SYSTEM = [
@@ -2375,6 +2382,7 @@
     '3. Resolve contradictions explicitly: if the lorebook says "cold stranger" but current story state has "high trust / affection +65", preserve the canonical guarded temperament spectrum in range/mask while updating psyche/persona/innerTension/bond to match the earned intimacy, and note this in reconciledDeltas.',
     '4. Never erase canonical personality nuance, never invent facts unsupported by either source, and never write actions/decisions for the user persona.',
     '5. The "Protagonist" line names the user persona: the protagonist\'s acts, goals and injuries in the tracked state are context, never the target\'s own. A memory line marked (present) only shows the target was in the scene.',
+    '6. Temporal anchoring: NEVER write bare relative-day words (어제, 어젯밤, 오늘, 내일, 다음 날, yesterday, today, tomorrow) into continuityLocks, goals, agenda, or drives outside verbatim quotes; use explicit story dates or neutral phrasing (그날 밤, 당시, 이전).',
     'Return JSON only, no prose and no markdown, using this exact schema:',
     '{"name":"exact character name","gender":"female|male|","coreMind":"one-line enduring core motivation","range":"context->behavior; context->behavior; context->behavior","agenda":"self-driven next move grounded in both lore & current state","selfNarrative":"how the character sees themself","psyche":"current emotional/psychological state aligned with story","persona":"current outward stance blending canon demeanor and current relationship","innerTension":"live contradiction between canon instinct and current story pull","desire":"","fear":"","wound":"","mask":"","bond":"","fixation":"","libidoImpulse":"","goals":["active current goal"],"continuityLocks":["canon fact or current story lock"],"voice":"speech signature grounded in lore & dialogue samples","defaultOutfit":{"name":"","description":"canonical everyday outfit from lore if described, else empty"},"synthesisSummary":"1-2 concise Korean sentences explaining how lorebook canon and current story state were unified","reconciledDeltas":["specific adjustment made between canon lore and current state (0-4 items)"]}',
     'Keep each field concise (under 180 chars) in natural Korean (or matching story language).'
@@ -4478,7 +4486,7 @@
         },
         offsceneRoster: gauges.offsceneRoster && typeof gauges.offsceneRoster === 'object' ? { ...gauges.offsceneRoster } : {},
         proposals: Array.isArray(gauges.proposals) ? gauges.proposals.slice(-12) : [],
-        dismissedProposals: Array.isArray(gauges.dismissedProposals) ? gauges.dismissedProposals.slice(-24) : [],
+        dismissedProposals: Array.isArray(gauges.dismissedProposals) ? gauges.dismissedProposals.slice(-48) : [],
         sexHistory: Object.fromEntries(Object.entries(gauges.sexHistory && typeof gauges.sexHistory === 'object' ? gauges.sexHistory : {})
           .slice(0, 60).map(([k, v]) => [k, normalizeSexRecord(v, v?.name || k)])),
         sceneVarianceHistory: gauges.sceneVarianceHistory && typeof gauges.sceneVarianceHistory === 'object'
@@ -5519,6 +5527,40 @@
     }
     return results;
   };
+  const CONTEXTUAL_NON_IDENTITY_ADDR_RE = /^(?:그쪽|거기|저기|여기|이봐요?|어이|아무개|누구야?|뭐야|왜야|어디야|언제야|얼마야|진짜야|거짓말이야|아니야|맞아야|손님|저기요)$/;
+  const KO_NON_VOCATIVE_PRED_RE = /(?:잖아|찮아|이야|어야|아야|여야|해야|돼야|되야|거야|걸야|때야|수야|바야|지야|지마)$|^(?:좋아|싫어|맞아|같아|많아|작아|낮아|높아|짧아|얇아|밝아|맑아|넓아|좁아|깊아|아파|고파|바빠|나빠|앉아|잡아|찾아|받아|닫아|돌아|살아|남아|참아|감아|담아|달아|밟아|뽑아|쏟아|꽂아|쫓아|볶아|깎아|닦아|묶아|썩아|녹아|막아|박아|쌓아|낳아|놓아|몰라|달라|빨라|골라|올라|잘라|말라|갈라|알아|괜찮아|미안아|들어가|나가|올라가|내려가|돌아가|아니야|뭐야|왜야|어디야|언제야|얼마야|진짜야|문제야|최고야|기회야|차례야|실수야|핑계야|오해야|가야|와야|봐야|먹어야|마셔야|자야|죽어야|알아야|말아야|있어야|없어야)$/;
+  const KO_CASUAL_KIN_OR_PET_RE = /^(?:자기야|여보야|아기야|애기야|꼬마야|바보야|멍청아|강아지야|고양이야|여동생아|남동생아|동생아|친구야|형아|오빠야|언니야|누나야)$/;
+  const KO_NAME_SAFE_BATCHIM = new Set([1, 4, 8, 16, 17, 19, 21]); // ㄱ ㄴ ㄹ ㅁ ㅂ ㅅ ㅇ
+  const isPlausibleCallingToken = (tok, targetHint = null) => {
+    const clean = textOf(tok);
+    if (!clean || CONTEXTUAL_NON_IDENTITY_ADDR_RE.test(clean)) return false;
+    if (/^[가-힣]{2,5}[아야]$/.test(clean)) {
+      const stem = clean.slice(0, -1);
+      const lastChar = stem.charCodeAt(stem.length - 1);
+      if (lastChar < 0xAC00 || lastChar > 0xD7A3) return false;
+      const jong = (lastChar - 0xAC00) % 28;
+      const endsWithA = clean.endsWith('아');
+      // 1. Always allow if stem matches target's name, given name, label, or aliases (with valid Korean batchim)
+      const hintNames = targetHint
+        ? uniqueTexts([targetHint.name, targetHint.given, targetHint.label, ...ensureArray(targetHint.entity?.aliases), ...ensureArray(targetHint.aliases)].filter(Boolean), 8)
+        : [];
+      if (hintNames.some(h => h === stem || (h.length >= 2 && stem.length >= 2 && (h.endsWith(stem) || stem.endsWith(h))))) {
+        return endsWithA ? jong !== 0 : jong === 0;
+      }
+      // 2. Allow known casual kinship/endearment vocatives (e.g. 자기야, 오빠야, 꼬마야, 친구야)
+      if (KO_CASUAL_KIN_OR_PET_RE.test(clean)) return true;
+      // 3. When checking for a specific target, reject arbitrary unanchored ~아/~야 words (prevents 처음이야/다행이야/문제야/했잖아)
+      if (hintNames.length > 0) return false;
+      // 4. For targetless general lists, reject copula (~이야), predicates (~잖아/~어야/~거야), and invalid batchim
+      if (KO_NON_VOCATIVE_PRED_RE.test(clean)) return false;
+      if (endsWithA && !KO_NAME_SAFE_BATCHIM.has(jong)) return false;
+      if (!endsWithA && jong !== 0) return false;
+      if (!endsWithA && /(?:이|거|걸|때|수|바|지|해|되|돼|가|와|봐|나|다|라|마|사|자|차|카|타|파|하)$/.test(stem)) return false;
+      return true;
+    }
+    if (KO_NON_VOCATIVE_PRED_RE.test(clean)) return false;
+    return true;
+  };
   const addVoiceSample = (entity, quote, turnIdx, targetMeta = null) => {
     const v = entity.voice;
     if (!v.byTarget || typeof v.byTarget !== 'object') v.byTarget = {};
@@ -5528,11 +5570,10 @@
     const isCasual = !isFormal && CASUAL_END_RE.test(quote);
     if (isFormal) v.formal += 1;
     else if (isCasual) v.casual += 1;
-    const CONTEXTUAL_NON_IDENTITY_ADDR_RE = /^(?:그쪽|거기|저기|여기|자기야?|여보|이봐요?|어이|아무개|누구야?|뭐야|왜야|어디야|언제야|얼마야|진짜야|거짓말이야|아니야|맞아야|손님|저기요)$/;
     const foundTokens = [];
     const recordAddrToken = (tok, allowTargetKey = true) => {
       const clean = textOf(tok);
-      if (!clean || CONTEXTUAL_NON_IDENTITY_ADDR_RE.test(clean)) return;
+      if (!isPlausibleCallingToken(clean, targetMeta)) return;
       v.addressing[clean] = Number(v.addressing[clean] || 0) + 1;
       if (allowTargetKey) foundTokens.push(clean);
     };
@@ -5542,16 +5583,23 @@
       const token = `${m[1]}${m[2]}`;
       recordAddrToken(token, !isBareRoleWithHonorific(token));
     }
-    const KO_CASUAL_VOC_RE = /(?:^|[\s,!?…])([가-힣]{2,4}[아야])(?=[\s,.!?~…]|$)/g;
+    const KO_CASUAL_VOC_RE = /(^|[\s,!?…—])([가-힣]{2,4}[아야])(?=[\s,.!?~…]|$)/g;
     while ((m = KO_CASUAL_VOC_RE.exec(quote))) {
-      recordAddrToken(m[1], true);
+      const tok = m[2];
+      const afterCh = quote[m.index + m[0].length] || '';
+      if (afterCh === '.' && !KO_CASUAL_KIN_OR_PET_RE.test(tok)) {
+        const stem = tok.slice(0, -1);
+        const tNames = targetMeta ? uniqueTexts([targetMeta.label, koreanGivenNameOf(targetMeta.label || '')].filter(x => x && x.length >= 2), 4) : [];
+        if (!tNames.some(tn => tn === stem || tn.endsWith(stem))) continue;
+      }
+      recordAddrToken(tok, true);
     }
     PRONOUN_ADDRESS.forEach((p) => {
       if (new RegExp(`(^|\\s)${p}(?=[은는이가을를의도에]|\\s|$)`).test(quote)) {
         v.addressing[p] = Number(v.addressing[p] || 0) + 1;
       }
     });
-    const addrEntries = Object.entries(v.addressing).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const addrEntries = Object.entries(v.addressing).filter(([k]) => isPlausibleCallingToken(k)).sort((a, b) => b[1] - a[1]).slice(0, 8);
     v.addressing = Object.fromEntries(addrEntries);
     if (targetMeta?.key && targetMeta.key !== entity.key) {
       const tk = targetMeta.key;
@@ -5562,7 +5610,7 @@
       else if (isCasual) curT.casual = Number(curT.casual || 0) + 1;
       const tAddr = { ...(curT.addressing || {}) };
       foundTokens.forEach((tok) => { tAddr[tok] = Number(tAddr[tok] || 0) + 1; });
-      curT.addressing = Object.fromEntries(Object.entries(tAddr).sort((a, b) => b[1] - a[1]).slice(0, 5));
+      curT.addressing = Object.fromEntries(Object.entries(tAddr).filter(([k]) => isPlausibleCallingToken(k, targetMeta)).sort((a, b) => b[1] - a[1]).slice(0, 5));
       v.byTarget[tk] = curT;
       const tKeys = Object.keys(v.byTarget);
       if (tKeys.length > 8) {
@@ -5590,7 +5638,7 @@
       const isP = tk === '@persona' || (persona && isPersonaKey(tk, persona));
       const label = isP ? (persona?.label || '주인공') : (row.label || tk);
       const reg = registerLabelKoOf(Number(row.formal || 0), Number(row.casual || 0));
-      const addr = Object.keys(row.addressing || {}).slice(0, 2);
+      const addr = Object.keys(row.addressing || {}).filter(k => isPlausibleCallingToken(k, { label })).slice(0, 2);
       return { key: tk, isPersona: isP, label, register: reg, addressing: addr, count: Number(row.count || 0) };
     });
   };
@@ -5598,7 +5646,7 @@
     const v = entity?.voice || {};
     if (!Number(v.count || 0)) return '';
     const avg = v.chars / Math.max(1, v.count);
-    const address = Object.keys(v.addressing || {}).slice(0, 3);
+    const address = Object.keys(v.addressing || {}).filter(k => isPlausibleCallingToken(k)).slice(0, 3);
     const sample = ensureArray(v.samples).slice(-1)[0]?.text || '';
     const isKo = /[가-힣]/.test(`${entity?.name || ''} ${sample} ${address.join(' ')}`);
     if (isKo) {
@@ -6478,9 +6526,201 @@
   const LIBIDO_APHRODISIAC_RE = /미약|최음|발정기|히트\s*사이클|러트|페로몬|aphrodisiac|in\s*heat|\brut\b/i;
   const LIBIDO_DANGER_RE = /전투|전쟁|습격|몬스터|적군|괴물|마물|combat|battle|attack/i;
 
-  const RELSIM_COERCION_RE = /억지로|강제로|강간|덮쳐|덮치|짓누르|찍어\s*누르|움직이지\s*못하|묶어|결박|구속|제압|도망치려|뿌리치|밀쳐내|저항|발버둥|거부하|거절하|싫다고|싫어[!.\s]|하지\s*마|그만[해하]|놔[줘라]|놓아[줘라]|멈춰|멈추지\s*않|무시하고|협박|위협|강요|폭력|때렸|뺨을|목을\s*조르|forced|coerc|non-?consens|restrain|struggl|resist|stop\s*it|let\s*go|pinned\s*down/i;
-  const RELSIM_DISTRESS_HOSTILITY_RE = /증오|혐오|경멸|분노|적대|적의|살의|복수|편하게\s*두지\s*않|용서\s*못|가만두지|배신|불신|공포|두려움|무서워|떨며|눈물|오열|체념|무표정|냉담|차가운\s*눈|노려보|통증\s*호소|아프다고|비명|고통|신음.*아파|hatred|disgust|contempt|fury|hostil|revenge|betray|terror|crying|tears|glar|coldly|resigned/i;
-  const RELSIM_WARM_CONSENT_RE = /다정|부드럽게\s*안|미소|웃으며|행복|기뻐|고마워|고맙|안심|의지|따뜻|사랑해|좋아해|스스로\s*(?:안기|다가|입\s*맞)|먼저\s*(?:안|키스|입\s*맞)|허락|받아들|응해|tender|gentle|smile|happy|grateful|warm|willingly|consens|embraced\s*back/i;
+  // ── Modular Multilingual Relationship Signal Lexicon (KO / EN / JA) ──
+  const compileLexiconRe = (buckets = [], flags = 'i') => {
+    const parts = [];
+    for (const b of buckets) {
+      if (!b) continue;
+      if (Array.isArray(b)) parts.push(...b.filter(Boolean));
+      else if (typeof b === 'string') parts.push(b);
+      else if (typeof b === 'object') {
+        for (const lang of ['ko', 'en', 'ja']) {
+          if (Array.isArray(b[lang])) parts.push(...b[lang].filter(Boolean));
+        }
+      }
+    }
+    return new RegExp(parts.join('|'), flags);
+  };
+
+  const RELSIM_LEXICON = Object.freeze({
+    warmEmotion: Object.freeze({
+      ko: [
+        '다정', '미소', '웃으며', '웃었', '웃음', '행복', '기뻐', '기쁨', '고마워', '고맙', '감사',
+        '안심', '안도', '의지', '따뜻', '사랑해', '좋아해', '좋아요', '설레', '설렘', '두근', '수줍',
+        '(?:볼|뺨|얼굴|귀끝)(?:이|을)?\\s*붉', '붉어진', '반가', '반갑', '편안', '편해', '마음이?\\s*놓',
+        '호감', '호의', '보고\\s*싶', '온화', '배려', '챙겨', '챙기', '허락', '받아들', '응해',
+        '고마운', '든든', '애틋', '그리워', '그리운', '사랑스럽', '흐뭇', '포근', '상냥', '살갑', '다행이'
+      ],
+      en: [
+        '\\btender\\w*', '\\bgentl[ey]\\b', '\\bsmil(?:e|ed|ing)\\b', '\\blaugh(?:ed|ing|ter)?\\b',
+        '\\bchuckl(?:e|ed|ing)\\b', '\\bhapp(?:y|ily)\\b', '\\bgrateful\\b', '\\bthank(?:s|ed|ful)?\\b',
+        '\\bappreciat(?:e|ed|ing)\\b', '\\bwarm(?:th|ly)?\\b', '\\baffection\\w*', '\\bfond(?:ly|ness)?\\b',
+        '\\bblush(?:ed|ing)?\\b', '\\bshy(?:ly)?\\b', '\\bglad\\b', '\\brelieved\\b',
+        '\\bsoften(?:ed|ing)?\\b', '\\bpleased\\b', '\\bcomfort(?:ed|able|ing)?\\b',
+        '\\bkind(?:ly|ness)?\\b', '\\bsweet(?:ly)?\\b', '\\bwillingly\\b', '\\bconsens\\w*',
+        '\\bcherish(?:es|ed|ing)?\\b', '\\bador(?:e|es|ed|ing)\\b', '\\bgrin(?:s|ned|ning)?\\b', '\\bbeam(?:s|ed|ing)\\b', '\\bdelight(?:ed|ful)\\b', '\\bmiss(?:ed)?\\s+you\\b', '\\bsmitten\\b', '\\bflustered\\b', '\\bat\\s+ease\\b', '\\breassur(?:e|ed|ing)\\b', '\\bheart\\s+(?:raced|fluttered|skipped)\\b'
+      ],
+      ja: [
+        '優し', '微笑', '笑顔', '笑っ', '嬉し', '幸せ', 'ありがと', '感謝', '安心', '安堵',
+        '温か', '暖か', '好き', '愛してる', '照れ', '赤面', '頬が赤', '頬を染め', '耳まで赤',
+        'ドキドキ', 'ときめ', '心強い', '気遣', '嬉しそう', '受け入れ',
+        '愛しい', '愛おし', '会いたかった', '恋し', '胸が高鳴', 'はにか', 'ほっと', '頼もしい', '穏やか', '大切に'
+      ]
+    }),
+    warmGesture: Object.freeze({
+      ko: [
+        '부드럽게\\s*(?:안|웃|미소|말|건네|바라|쓰다듬|어루만)',
+        '(?:손|손가락|손등)(?:을|를|에)?\\s*(?:잡|맞잡|얽|깍지|얹|감싸|스치)',
+        '(?:머리|머리카락|볼|뺨)(?:을|를)?\\s*(?:쓰다듬|어루만|쓸어|감싸|감쌌|매만)',
+        '(?:어깨|가슴|품|팔)(?:에|으로)?\\s*(?:기대|기댔|기대어|기대며|안기|안겨)',
+        '품에\\s*안', '팔짱',
+        '목도리[^.!?\\n]{0,14}(?:두르|둘러|두름|감아|함께|나눠)',
+        '(?:겉옷|코트|담요|재킷|외투)[^.!?\\n]{0,12}(?:걸쳐|덮어|둘러|씌워|건네)',
+        '우산[^.!?\\n]{0,12}(?:같이|함께|씌워|기울)',
+        '스스로\\s*(?:안기|다가|입\\s*맞)', '먼저\\s*(?:안|키스|입\\s*맞|다가가)',
+        '이마에\\s*(?:입\\s*맞|키스|뽀뽀)', '(?:눈물|눈가)(?:을|를)?\\s*(?:닦아\\s*주|닦아\\s*줬|훔쳐\\s*주)', '(?:등|어깨)(?:을|를)?\\s*(?:토닥|다독|쓸어\\s*주)', '토닥', '다독', '손을\\s*(?:내밀|건네)', '꼭\\s*안아\\s*주', '무릎베개'
+      ],
+      en: [
+        '\\bcaress(?:ed|ing)?\\b', '\\bhold(?:s|ing)?\\s+(?:his|her|your|my)\\s+hand',
+        '\\bheld\\s+(?:his|her|your|my)\\s+hand', '\\binterlac(?:e|ed|ing)\\s+fingers\\b',
+        '\\blean(?:ed|ing)?\\s+(?:on|against)\\s+(?:his|her|your|my)\\s+shoulder\\b',
+        '\\b(?:wrap|drap)(?:ped|ping)?\\s+(?:a\\s+|his\\s+|her\\s+)?(?:scarf|coat|jacket|blanket)\\b',
+        '\\bshar(?:e|ed|ing)\\s+(?:an\\s+|a\\s+)?(?:umbrella|scarf)\\b',
+        '\\bstrok(?:e|ed|ing)\\s+(?:his|her|your|my)\\s+(?:hair|cheek)\\b',
+        '\\bembraced?\\s*back\\b',
+        '\\bpat(?:s|ted|ting)?\\s+(?:his|her|your|my)\\s+(?:head|back|shoulder)\\b', '\\bwip(?:e|ed|es|ing)\\s+(?:away\\s+)?(?:his|her|your|my)\\s+tears\\b', '\\bsnuggl(?:e|ed|es|ing)\\b', '\\bnuzzl(?:e|ed|es|ing)\\b', '\\bcuddl(?:e|ed|es|ing)\\b', '\\bsqueez(?:e|ed|es|ing)\\s+(?:his|her|your|my)\\s+hand\\b', '\\bhand\\s+in\\s+hand\\b', '\\brest(?:s|ed|ing)?\\s+(?:his|her|my)\\s+head\\s+on\\b'
+      ],
+      ja: [
+        '手を繋', '手を握', '指を絡', '頭を撫で', '髪を撫で', '頬を撫で', '頬に触れ',
+        '肩に寄り掛', '胸に飛び込', '腕を組', '寄り添っ',
+        'マフラー[^。！？\\n]{0,10}(?:巻|一緒|分け)',
+        '(?:上着|コート|ブランケット|毛布)[^。！？\\n]{0,10}(?:掛け|羽織らせ|被せ)',
+        '(?:傘[^。！？\\n]{0,10}(?:一緒|差し掛|傾け)|相合傘)',
+        '抱きしめ返し', '自ら抱き',
+        '背中をさす', '背中をぽんぽん', '頭をぽんぽん', '涙を拭', '手を差し伸べ', '寄りかか', '膝枕', 'ぎゅっと抱'
+      ]
+    }),
+    hostility: Object.freeze({
+      ko: ['증오', '혐오', '경멸', '적대', '적의', '살의', '복수', '편하게\\s*두지\\s*않', '용서\\s*못', '가만두지', '배신', '불신', '원망', '앙심', '원수\\s*같', '원수를?\\s*갚', '죽여\\s*버리겠', '두고\\s*보자', '용서\\s*(?:안\\s*해|하지\\s*않)'],
+      en: ['hatred', 'disgust', 'contempt', 'hostil', 'revenge', 'betray', 'resent', '\\bloath\\w*', '\\bdespis(?:e|es|ed|ing)\\b', '\\babhor\\w*', '\\bspiteful\\b', '\\bvengeance\\b', '\\bgrudge\\b', '\\bi\\s+hate\\s+you\\b', '\\bsneer(?:s|ed|ing)?\\b', '\\bscorn\\w*'],
+      ja: ['憎悪', '憎しみ', '嫌悪', '軽蔑', '敵意', '敵対', '殺意', '復讐', '許さない', '裏切', '不信', '恨み', '憎ん', '恨ん', '殺してやる', '覚えてろ', '仇(?:を|敵)']
+    }),
+    distress: Object.freeze({
+      ko: ['분노', '공포', '두려움', '무서워', '떨며', '눈물', '오열', '체념', '무표정', '냉담', '차가운\\s*눈', '노려보', '통증\\s*호소', '아프다고', '비명', '고통', '신음.*아파', '흐느끼', '흐느꼈', '울먹', '겁에\\s*질', '절망', '떨리는\\s*목소리'],
+      en: ['fury', 'terror', 'crying', 'tears', 'glar', 'coldly', 'resigned', '\\bsob(?:s|bed|bing)?\\b', '\\bwhimper\\w*', '\\btrembl(?:e|ed|es|ing)\\b', '\\bscream(?:s|ed|ing)?\\b', '\\bdespair\\w*', '\\bflinch(?:ed|es|ing)?\\b', '\\bterrified\\b', '\\bfrightened\\b', '\\bscared\\b'],
+      ja: ['恐怖', '怯え', '涙', '嗚咽', '諦め', '無表情', '冷淡', '冷たい目', '睨み', '悲鳴', '苦痛', '痛い', 'すすり泣', '震え声', '絶望', '泣きじゃく']
+    }),
+    coercionBenign: Object.freeze({
+      ko: [
+        '억지로\\s*(?:웃|미소|참|삼키|눈을|일어나|잠들|버티|견디|고개를|숨을|목소리를|태연|마시|먹어|시선을|표정을|입꼬리를|마음을|감정을|긴장을|화제를|말을|발걸음을|떼어|진정|다잡|내색|평정|눌러|억누르|짓누르|꺼내|잠재우|밀어내려|차분)',
+        '억지로라도',
+        '강제로\\s*(?:시선을|눈을|고개를|마음을|감정을|진정|쉬게|잠재우|웃|미소|떼어)',
+        '강제로라도',
+        '(?:머리|머리카락|긴\\s*머리|포니테일|끈|신발|리본|앞치마|허리띠|벨트|봉투|상자|짐|보따리)(?:를|을)?\\s*묶어',
+        '(?:침묵|공기|피로|졸음|부담|죄책감|압박감|현실|책임감|무게|어둠|고요|긴장감?|불안감?|감정|생각|기억|부끄러움|수치심?|열기|향기|파도|바람|고독|외로움|슬픔|시선|분위기|마음|가슴|어깨|넥타이|옷깃|칼라)(?:이|가|을|를)?\\s*(?:어깨를|가슴을|몸을|마음을|머리를|눈앞을|전신을)?\\s*(?:짓누르|덮쳐|덮치|목을\\s*조르)',
+        '(?:입술|입)(?:을|를)?\\s*(?:부드럽게|다정하게|조심스레|살며시|천천히|가볍게|자연스럽게)?\\s*덮(?:쳐|치)',
+        '(?:어깨|팔|팔뚝|등|손등|가슴)(?:를|을)?\\s*(?:가볍게|살짝|툭|장난스럽게|웃으며|살며시)\\s*때렸',
+        '(?:강요|협박|억지로|강제로)(?:는|은|를|을|가|이|도)?\\s*(?:하|한|할|하는|시킬|받는|받지)?\\s*(?:생각(?:은|이|도)?\\s*|것(?:은|이)?\\s*|건\\s*|게\\s*|필요(?:는|가)?\\s*|마음(?:은|이)?\\s*)?(?:지\\s*않|않았|않는|않을|않아|없|아니|말)',
+        '(?:폭력|강압)(?:을|은|이)?\\s*(?:쓰지\\s*않|없|금지|싫)'
+      ],
+      en: [
+        '\\bforced\\s+(?:a\\s+)?(?:smile|laugh|calm|composure|back|himself|herself|myself)\\b',
+        '\\brestrain(?:ed|ing)?\\s+(?:himself|herself|myself|a\\s+smile|laughter|tears)\\b'
+      ],
+      ja: [
+        '無理に(?:笑|微笑|我慢|飲み込|視線を|気持ちを|落ち着)',
+        '(?:強制|脅迫)(?:は|を)?(?:しない|しなかった|するつもりはない|じゃない)',
+        '(?:髪|靴紐|リボン|エプロン)を結'
+      ]
+    }),
+    coercionExplicit: Object.freeze({
+      ko: ['강간', '결박', '(?:손|발|팔|손목|발목|몸|입|눈)(?:을|를)?\\s*묶어', '협박', '폭력을', '뺨을\\s*(?:때리|때렸|후려|내리치|내리쳤|갈기|갈겼|치|쳤|올려붙)', '목을\\s*조르', '성폭행', '추행', '재갈', '따귀를?\\s*(?:때리|때렸|올려|갈기|갈겼)'],
+      en: ['non-?consens', 'pinned\\s*down', '\\brap(?:e|es|ed|ing)\\b', '\\bsexual(?:ly)?\\s+assault\\w*', '\\bmolest\\w*', '\\bblackmail\\w*', '\\bgagg(?:ed|ing)\\b', '\\bagainst\\s+(?:his|her|your|my)\\s+will\\b', '\\bslap(?:s|ped)?\\s+(?:him|her|you|me)\\b', '\\bchok(?:e|es|ed|ing)\\s+(?:him|her|you|me)\\b', '\\btied\\s+(?:him|her|you|me)\\s+up\\b'],
+      ja: ['レイプ', '強姦', '拘束', '(?:手首|足首|両手|体)を縛', '脅迫', '暴力を振る', '頬を(?:殴|叩|平手打ち)', '首を絞め', '性的暴行', '痴漢', '猿轡', '猿ぐつわ', 'ビンタ']
+    }),
+    coercionContextual: Object.freeze({
+      ko: ['억지로', '강제로', '덮쳐', '덮치', '짓누르', '찍어\\s*누르', '강요', '때렸', '강압적', '멱살', '머리채를?\\s*(?:잡|휘어|움켜)', '거칠게\\s*(?:끌어당|밀쳐|잡아\\s*끌|붙잡)'],
+      en: ['forced', 'coerc', 'restrain', '\\bforcibly\\b', '\\bpinn(?:ed|ing)\\s+(?:him|her|you|me)\\b', '\\bdragg(?:ed|ing)\\s+(?:him|her|you|me)\\b', '\\bshov(?:e|es|ed|ing)\\b'],
+      ja: ['無理やり', '強制的に', '押し倒', '押さえつけ', '強要', '力ずく', '胸ぐらを掴', '髪を掴', '引きずり', '組み伏せ']
+    }),
+    coercionWeak: Object.freeze({
+      ko: ['움직이지\\s*못하', '구속', '제압', '도망치려', '뿌리치', '밀쳐내', '저항', '발버둥', '거부하', '거절하', '싫다고', '싫어[!.\\s]', '하지\\s*마', '그만[해하]', '놔[줘라]', '놓아[줘라]', '멈춰', '멈추지\\s*않', '무시하고', '위협', '몸부림', '버둥', '빠져나가려', '애원', '울부짖', '살려\\s*줘'],
+      en: ['stop\\s*it', 'let\\s*go', 'struggl', 'resist', '\\bpleaded\\b', '\\bbegg(?:ed|ing)\\b', '\\bpush(?:es|ed|ing)?\\s+(?:him|her|you|me)\\s+away\\b', '\\bpull(?:s|ed|ing)?\\s+away\\b', '\\bdon.?t\\s+touch\\s+me\\b', '\\bthreat\\w*'],
+      ja: ['動けない', '逃げようと', '振り払', '突き飛ば', '抵抗', '拒否', '拒絶', '嫌だ', 'やめて', '離して', '止めて', '威嚇', 'もが(?:い|く|き)', '助けて', '懇願', '触らないで', '脅し', '放せ']
+    }),
+    ally: Object.freeze({
+      ko: ['함께\\s*(?:싸|맞서|막|버티|지키|달리|도망)', '나란히', '힘을\\s*합', '등을\\s*(?:맡|기대)', '엄호', '감싸', '막아\\s*(?:주|섰|서|냈)', '막아서', '구해\\s*(?:주|냈|줬)', '지켜\\s*(?:주|냈|줬|내)', '편을\\s*들', '곁을\\s*지키', '대신\\s*(?:맞|막아|싸우|나서)', '앞을\\s*막아\\s*(?:서|섰)', '뒤를\\s*맡'],
+      en: ['side\\s+by\\s+side', 'covered\\s+(?:for|you)', 'fought\\s+(?:beside|alongside)', '\\bstood\\s+(?:by|beside|with)\\s+(?:him|her|you|me)\\b', '\\bshield(?:s|ed|ing)?\\s+(?:him|her|you|me)\\b', '\\bprotect(?:s|ed|ing)?\\s+(?:him|her|you|me)\\b', '\\bcame\\s+to\\s+(?:his|her|your|my)\\s+(?:aid|rescue)\\b', '\\bsav(?:e|es|ed|ing)\\s+(?:him|her|you|me)\\b', '\\bhad\\s+(?:his|her|your|my)\\s+back\\b'],
+      ja: ['一緒に戦', '力を合わせ', '背中を預', '援護', '庇っ', '守ってくれ', '助けてくれ', '味方', '盾にな', '肩を並べ', '共闘', '救ってくれ', '加勢']
+    }),
+    acts: Object.freeze({
+      confession: Object.freeze({
+        label: '고백', basePct: 52,
+        ko: ['고백', '사랑한다', '좋아한다', '사귀자', '내\\s*사람이', '마음을\\s*(?:고백|전하)', '좋아하고\\s*있', '(?<!다시\\s{0,2})사귀어\\s*(?:줘|줄래|주세요|볼래)', '내\\s*(?:여자|남자)(?:\\s*친구)?가\\s*(?:돼|되어)'],
+        en: ['confess', 'love you', 'be mine', '\\bgo\\s+out\\s+with\\s+me\\b', '\\bbe\\s+my\\s+(?:girlfriend|boyfriend|partner)\\b', '\\bi\\s+have\\s+feelings\\s+for\\s+you\\b', '\\bi\\s+(?:really\\s+)?like\\s+you\\b'],
+        ja: ['告白', '好きだ', '愛してる', '付き合(?:って|おう)', '俺のものに', '私のものに', '好きです', '好きになっ', '惚れ(?:た|てる)', '恋人にな(?:って|ろう)', 'ずっと好き']
+      }),
+      reunion: Object.freeze({
+        label: '재결합', basePct: 48,
+        ko: ['(?:우리\\s*다시\\s*시작|다시\\s*(?:사귀|만나자|시작하(?:자|고|자고|면))|재결합|(?:내게|나에게|내\\s*곁으로|내\\s*품으로)\\s*돌아와)', '다시\\s*(?:잘\\s*해\\s*보|함께하)', '돌아와\\s*줘', '헤어지지\\s*말'],
+        en: ['get\\s+back\\s+together', '\\btake\\s+me\\s+back\\b', '\\bgive\\s+(?:us|me)\\s+(?:another|a\\s+second)\\s+chance\\b', '\\b(?:can|could)\\s+we\\s+start\\s+over\\b', '\\bcome\\s+back\\s+to\\s+me\\b'],
+        ja: ['よりを戻', '復縁', 'もう一度やり直', 'やり直そう', '戻ってきて']
+      }),
+      proposal: Object.freeze({
+        label: '청혼', basePct: 45,
+        ko: ['청혼', '결혼해', '프로포즈', '결혼하자', '평생\\s*함께', '반지를?\\s*(?:건네|내밀|끼워)', '내\\s*(?:아내|남편)이?\\s*(?:돼|되어)'],
+        en: ['marry me', 'propose', '\\bbe\\s+my\\s+(?:wife|husband)\\b', '\\bengagement\\s+ring\\b', '\\blet.?s\\s+get\\s+married\\b'],
+        ja: ['プロポーズ', '結婚(?:して|しよう)', '求婚', '嫁に来', '指輪を(?:差し出|渡)', 'ずっと一緒にいてほしい', '一生(?:一緒|そば)']
+      }),
+      date: Object.freeze({
+        label: '데이트', basePct: 68,
+        ko: ['데이트', '식사\\s*하자', '같이\\s*먹', '영화\\s*보', '함께\\s*산책', '같이\\s*산책', '카페\\s*데이트', '놀러\\s*가자', '(?:놀이공원|수족관|바다|야경|전시회)(?:에|을|를)?\\s*(?:보러\\s*)?(?:가자|갈래|가지\\s*않을래)', '드라이브\\s*(?:가자|하자|갈래)'],
+        en: ['\\bgo\\s+on\\s+a\\s+date\\b', '\\bdate\\s+night\\b', '\\bdinner\\s+together\\b', '\\bmovie\\s+date\\b', '\\bdate\\b', '\\bgo\\s+out\\s+(?:to|for)\\s+(?:dinner|lunch|a\\s+movie)\\b', '\\bpicnic\\b'],
+        ja: ['デート', '一緒に(?:食事|食べ|散歩|映画)', '遊園地に行', '水族館に行', 'ドライブ(?:に行|しよう)', '出かけよう']
+      }),
+      event: Object.freeze({
+        label: '이벤트', basePct: 65,
+        ko: ['선물', '이벤트', '기념일', '생일', '축하', '깜짝\\s*(?:선물|이벤트|파티|고백|방문)', '서프라이즈', '몰래\\s*준비', '꽃다발', '편지를?\\s*(?:건네|써)', '케이크를?\\s*(?:준비|건네)'],
+        en: ['gift', 'anniversary', '\\bsurprise\\s+(?:gift|party|date|visit)\\b', '\\bbouquet\\b', '\\bbirthday\\b', '\\bpresent(?:s|ed)?\\s+(?:him|her|you)\\s+with\\b', '\\bcelebrat(?:e|es|ed|ing)\\b'],
+        ja: ['プレゼント', '記念日', '誕生日', 'お祝い', 'サプライズ', '花束', '手紙を渡', 'ケーキを用意']
+      }),
+      intimate: Object.freeze({
+        label: '친밀·정사', basePct: 62,
+        ko: ['키스', '입맞춤', '입을?\\s*맞(?:췄|추었|추고|추며|춰|춘|출)', '입술이?\\s*(?:닿|겹)', '껴안', '품에\\s*안겨', '관계를?\\s*맺', '침대\\s*(?:위에서|로\\s*끌|에\\s*함께)', '한\\s*침대', '(?<![가-힣])정사(?=[을를의에와과\\s.,!?]|$)', '동침', '뽀뽀', '포옹', '끌어안', '안아\\s*(?:줬|주었|주며|줄게|줘)', '살을\\s*맞대', '몸을\\s*섞'],
+        en: ['kiss', 'embrace', '\\bshare\\s+a\\s+bed\\b', '\\bsleep\\s+together\\b', '\\bma(?:ke|de|king)\\s+love\\b', '\\bhug(?:s|ged|ging)?\\b', '\\bmak(?:e|ing)\\s+out\\b', '\\bmade\\s+out\\b'],
+        ja: ['キス', '口づけ', '唇が(?:触れ|重な)', '抱きしめ', '添い寝', 'ベッドを共に', '体を重ね', 'ハグ', '抱き寄せ', '抱き合', '肌を重ね', 'チュー(?:し|を)']
+      }),
+      care_hospital: Object.freeze({
+        label: '간병', basePct: 76,
+        ko: ['간병', '돌봐', '병문안', '치료해', '약\\s*챙', '간호(?!사)', '열을?\\s*재', '죽을?\\s*끓', '찜질', '붕대를?\\s*감', '상처를?\\s*(?:치료|소독|돌보)'],
+        en: ['nurse', 'care for', '\\btend(?:s|ed|ing)?\\s+to\\s+(?:his|her|your|my)\\s+wounds?\\b', '\\bbandag(?:e|es|ed|ing)\\b', '\\bvisit(?:s|ed|ing)?\\s+(?:him|her|you|me)\\s+(?:in|at)\\s+the\\s+hospital\\b', '\\btook\\s+care\\s+of\\s+(?:him|her|you|me)\\b'],
+        ja: ['看病', 'お見舞い', '手当て', '薬を(?:飲ませ|用意)', '介抱', '看護', 'お粥', '包帯を巻', '傷の手当']
+      }),
+      conflict_reconcile: Object.freeze({
+        label: '화해', basePct: 58,
+        ko: ['사과(?!\\s*(?:를|을)?\\s*(?:받지|안\\s*(?:해|받)|못|따위|하지\\s*마))', '화해(?!\\s*(?:는|따위)?\\s*(?:없|못|안))', '미안해', '용서(?!\\s*(?:못|안\\s*해|할\\s*수\\s*없|하지\\s*않|따위|는\\s*없|받지\\s*못))', '잘못했(?:어|어요|습니다|다)', '오해를?\\s*풀', '화를?\\s*풀'],
+        en: ['forgive(?!\\s*(?:you|me)?\\s*(?:never|not))', 'sorry', 'apologi[sz]e', '\\bmy\\s+(?:bad|fault)\\b', '\\bmake\\s+up\\s+with\\b', '\\bi\\s+was\\s+wrong\\b', '\\breconcil\\w*', '\\bbury\\s+the\\s+hatchet\\b'],
+        ja: ['謝罪', '仲直り', 'ごめん(?:ね|なさい)?', '謝っ', '許して', '(?:俺|私|僕|あたし)が悪かった', 'すまなかった', '和解', '申し訳(?:ない|ありません|なかった)']
+      }),
+      confide_secret: Object.freeze({
+        label: '비밀 고백', basePct: 60,
+        ko: [
+          '(?:비밀|두려움|불안|고민|약점|과거|진실|사실|트라우마|상처|속마음|잘못|죄|실수|거짓말|정체|사정|걱정)(?:을|를)?\\s*(?:털어놓|말하|고백)',
+          '(?:두렵|무섭|불안하|힘들|외롭|미안하|거짓말했|후회한|숨겨왔|속였)다고\\s*고백',
+          '사실은\\s*나', '아무(?:에게|한테)도\\s*말\\s*(?:안|못)\\s*한', '처음\\s*말하는', '털어놓'
+        ],
+        en: [
+          '\\bconfess(?:ed|es|ing)?\\s+(?:to\\s+)?(?:a\\s+|the\\s+|his\\s+|her\\s+|my\\s+|their\\s+)?(?:fear|secret|guilt|crime|sin|mistake|lie|past|anxiety|worry|truth)\\b',
+          'secret', 'confide', '\\bnever\\s+told\\s+anyone\\b', '\\bbetween\\s+you\\s+and\\s+me\\b'
+        ],
+        ja: ['秘密を(?:打ち明け|話)', '(?:不安|恐怖|過去|本当のこと|弱み)を(?:打ち明け|告白)', '実は(?:私|俺|僕)', '誰にも言ってない', '打ち明け', '初めて話す']
+      })
+    })
+  });
+
+  const RELSIM_COERCION_RE = compileLexiconRe([RELSIM_LEXICON.coercionExplicit, RELSIM_LEXICON.coercionContextual, RELSIM_LEXICON.coercionWeak], 'i');
+  const RELSIM_DISTRESS_HOSTILITY_RE = compileLexiconRe([RELSIM_LEXICON.hostility, RELSIM_LEXICON.distress], 'i');
+  const RELSIM_WARM_CONSENT_RE = compileLexiconRe([RELSIM_LEXICON.warmEmotion, RELSIM_LEXICON.warmGesture], 'i');
 
   // ── Relationship judgment (v2.8.0) ──
   // A pair starts neutral (score 0), not one step toward 경계. Only signals aimed at the protagonist move it:
@@ -6490,25 +6730,57 @@
   const RELSIM_DEFAULT_TENSION = 20;
   // Where a pair settles back to while nothing new happens, by the user's NPC disposition card.
   const RELSIM_DISPOSITION_BASE = Object.freeze({ hostile: 20, dislike: 35, acquaintance: 50, like: 62, affection: 72 });
-  // Hostility toward someone. Distress (눈물·비명·공포·떨며) is not hostility and only counts in an intimate scene.
-  const RELSIM_HOSTILITY_RE = /증오|혐오|경멸|적대|적의|살의|복수|편하게\s*두지\s*않|용서\s*못|가만두지|배신|불신|냉담|차가운\s*(?:눈|시선|목소리)|노려보|쏘아보|째려보|원망|hatred|disgust|contempt|hostil|revenge|betray|glar|coldly|resent/i;
-  // Force in itself. These count without any other cue.
-  const RELSIM_COERCION_STRONG_RE = /억지로|강제로|강간|덮쳐|덮치|짓누르|찍어\s*누르|결박|묶어|협박|강요|폭력을|때렸|뺨을|목을\s*조르|forced|coerc|non-?consens|restrain|pinned\s*down/i;
+  // Genuine hostility toward the protagonist. Everyday composed/teasing cues (차가운 목소리, 째려보, 냉담) are excluded to avoid false hostile drops.
+  const RELSIM_HOSTILITY_RE = compileLexiconRe([RELSIM_LEXICON.hostility], 'i');
+  // Force in itself. Strip harmless everyday/romantic idioms before matching.
+  const RELSIM_COERCION_BENIGN_RE = compileLexiconRe([RELSIM_LEXICON.coercionBenign], 'gi');
+  const stripBenignCoercionIdioms = (text) => String(text || '').replace(RELSIM_COERCION_BENIGN_RE, ' ');
+  const RELSIM_COERCION_EXPLICIT_RE = compileLexiconRe([RELSIM_LEXICON.coercionExplicit], 'i');
+  const RELSIM_COERCION_STRONG_RE = compileLexiconRe([RELSIM_LEXICON.coercionExplicit, RELSIM_LEXICON.coercionContextual], 'i');
   // Words that are force only next to intimacy or hostility (they are just as common in a fight or a joke).
-  const RELSIM_COERCION_WEAK_RE = /움직이지\s*못하|구속|제압|도망치려|뿌리치|밀쳐내|저항|발버둥|거부하|거절하|싫다고|싫어[!.\s]|하지\s*마|그만[해하]|놔[줘라]|놓아[줘라]|멈춰|멈추지\s*않|무시하고|위협|stop\s*it|let\s*go|struggl|resist/i;
+  const RELSIM_COERCION_WEAK_RE = compileLexiconRe([RELSIM_LEXICON.coercionWeak], 'i');
   // A third party in the sentence: the fight or threat is aimed at them, not at the protagonist.
-  const RELSIM_THIRD_PARTY_RE = /(?<![가-힣])적(?:들|군|병|진|장|국)|(?<![가-힣])적(?=의\s|을\s|에게|과\s|이\s|에\s)|몬스터|괴물|마물|마수|야수|짐승|고블린|오크|트롤|언데드|좀비|흡혈귀|드래곤|놈들|녀석들|도적|산적|해적|강도|습격자|암살자|추격자|추적자|침입자|악당|병사들|기사들|용병들|enem(?:y|ies)|monsters?|beasts?|goblins?|orcs?|trolls?|undead|zombies?|bandits?|raiders?|assassins?|intruders?|pursuers?/i;
+  const RELSIM_THIRD_PARTY_RE = /(?<![가-힣])적(?:들|군|병|진|장|국)|(?<![가-힣])적(?=의\s|을\s|에게|과\s|이\s|에\s)|몬스터|괴물|마물|마수|야수|짐승|고블린|오크|트롤|언데드|좀비|흡혈귀|드래곤|놈들|녀석들|도적|산적|해적|강도|습격자|암살자|추격자|추적자|침입자|악당|병사들|기사들|용병들|enem(?:y|ies)|monsters?|beasts?|goblins?|orcs?|trolls?|undead|zombies?|bandits?|raiders?|assassins?|intruders?|pursuers?|敵(?:兵|軍|陣)?|モンスター|魔物|魔獣|盗賊|山賊|暗殺者|侵入者/i;
   // Fighting beside or for the protagonist.
-  const RELSIM_ALLY_RE = /함께\s*(?:싸|맞서|막|버티|지키|달리|도망)|나란히|힘을\s*합|등을\s*(?:맡|기대)|엄호|감싸|막아\s*(?:주|섰|서|냈)|막아서|구해\s*(?:주|냈|줬)|지켜\s*(?:주|냈|줬|내)|side\s+by\s+side|covered\s+(?:for|you)|fought\s+(?:beside|alongside)/i;
+  const RELSIM_ALLY_RE = compileLexiconRe([RELSIM_LEXICON.ally], 'i');
   // Second person and protagonist-POV first person (outside quoted speech).
   const RELSIM_PERSONA_PRONOUN_RE = /당신|그대|자네|(?<![가-힣])(?:너(?:를|에게|한테|의|는|가|랑|와|도|만|조차)?|네가|니가|널|네게)(?![가-힣])|\byou(?:r|rs|rself)?\b/i;
   const RELSIM_NARRATOR_SELF_RE = /(?<![가-힣])(?:나(?:를|에게|한테|의|와|랑|만)|내게|날)(?![가-힣])/;
   const RELSIM_PERSONA_3P_MALE_RE = /(?<![가-힣])(?:그(?:를|에게|한테|의|와|랑|쪽(?:을|으로|에)?|앞에서?|곁에서?|옆에서?)|그가|그는)(?![가-힣])|\b(?:him|his|himself|he)\b/i;
   const RELSIM_PERSONA_3P_FEMALE_RE = /(?<![가-힣])(?:그녀(?:를|에게|한테|의|와|랑|쪽(?:을|으로|에)?|앞에서?|곁에서?|옆에서?)?|그녀가|그녀는)(?![가-힣])|\b(?:her|hers|herself|she)\b/i;
   const stripQuotedSpeech = (s = '') => String(s || '').replace(/"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』/g, ' ');
-  const relsimPersonaTermsOf = (persona = null) => [persona?.name || '', ...ensureArray(persona?.aliasNames)]
-    .map(t => textOf(t).toLowerCase())
-    .filter(t => t.length >= 2 || /[가-힣]/.test(t));
+  const relsimPersonaTermsOf = (persona = null, entities = null, relations = null) => {
+    const pEnt = persona?.key && entities ? entities[persona.key] : null;
+    const raw = [
+      persona?.name || '',
+      persona?.label || '',
+      ...ensureArray(persona?.aliasNames),
+      ...ensureArray(persona?.aliases),
+      ...ensureArray(pEnt?.aliases)
+    ];
+    if (relations && typeof relations === 'object') {
+      for (const r of Object.values(relations)) {
+        if (!r || typeof r !== 'object') continue;
+        if (isPersonaKey(r.to, persona) && r.calling) {
+          const c = textOf(r.calling);
+          if (c) {
+            raw.push(c);
+            const stem = c.replace(/\s*(?:씨|님|군|양|선배|후배|형|오빠|누나|언니|선생님|교수님|팀장님|대표님|사장님|과장님|대리님|부장님)$/, '').trim();
+            if (stem && stem !== c) raw.push(stem);
+          }
+        }
+      }
+    }
+    const expanded = [];
+    for (const item of raw) {
+      const t = textOf(item).toLowerCase();
+      if (!t) continue;
+      expanded.push(t);
+      const given = koreanGivenNameOf(t);
+      if (given && given !== t) expanded.push(given);
+    }
+    return Array.from(new Set(expanded)).filter(t => t.length >= 2 || /[가-힣]/.test(t));
+  };
   // Sentences about the responder that are aimed at the protagonist (or at nobody else in particular).
   const relsimAimedLines = (lines = [], personaTerms = [], otherTerms = [], personaUniqueGender = '') => ensureArray(lines).filter((line) => {
     const low = String(line || '').toLowerCase();
@@ -6634,6 +6906,11 @@
     } else {
       delete pair.tensionSubstage;
     }
+    if (isNegativeStage(pair.stage)) {
+      delete pair.committed;
+      delete pair.committedAct;
+      delete pair.committedTurn;
+    }
   };
   const canRecoverNegativeStage = (pair, actKey = '') => {
     const stage = String(pair?.stage || 'stranger');
@@ -6649,14 +6926,36 @@
     }
     return affinity >= rule.minAffinity && trust >= rule.minTrust && tension <= rule.maxTension;
   };
+  const RELSIM_COMMITMENT_ACTS = Object.freeze(['confession', 'reunion', 'proposal']);
+  // Explicit mutual dating / couple / spouse confirmation in narration or turn packet.
+  const RELSIM_COMMITMENT_RE = /(?:사귀기\s*로|사귀게\s*됐|연인이\s*(?:됐|되었|되기로)|정식\s*연인|교제를?\s*시작|고백을?\s*(?:받아들|수락|승낙)|연인\s*사이|부부\s*사이|결혼한\s*사이|officially\s+dating|became\s+(?:lovers|a\s+couple|boyfriend\s+and\s+girlfriend)|started\s+dating|accepted\s+(?:his|her|your|my)\s+confession|付き合うことに|恋人になっ|交際を始め)/i;
+  const RELSIM_LORE_COUPLE_RE = /(?:(?<![가-힣])(?:연인|애인|약혼자?|남자친구|여자친구|남친|여친|남편|아내|부부|배우자)(?=(?:의|이|가|은|는|을|를|와|과|랑|으로|로|에게|한테|사이|관계|임|이다)?(?:[^가-힣]|$))|\b(?:lover|fianc[eé]e?|boyfriend|girlfriend|spouse|husband|wife)\b|恋人|婚約者?|彼氏|彼女|夫婦|配偶者)/i;
+  const RELSIM_EX_COUPLE_RE = /(?:전\s*(?:남친|여친|남자친구|여자친구|연인|애인|남편|아내|배우자)|헤어진|이별한|파혼|이혼|짝사랑|전남친|전여친|(?:처럼|같은|같이|인\s*척|되고\s*싶|되길|원하|바라|아닌|아니라|아니며|없다|없는|없음|생기면|발전|가능성|후보|경험|이상형|로망)|ex-(?:boyfriend|girlfriend|lover|husband|wife|partner)|former\s+(?:lover|partner|spouse)|like\s+a\s+(?:lover|couple|wife|husband|boyfriend|girlfriend)|not\s+(?:a\s+)?(?:lover|couple|dating|married)|元(?:カレ|カノ|彼|恋人|夫|妻)|片思い|みたいに|のように|ではない)/i;
+  const hasEstablishedCoupleSignal = ({ relations = null, rKey = '', persona = null, bondCard = null, relProfile = null, sceneText = '' } = {}) => {
+    if (relProfile && !relProfile.auto && textOf(relProfile.datingSince)) return 'manual:profile';
+    if (bondCard && !bondCard.auto && bondCard.stage === 'settled') return 'manual:bond';
+    if (sceneText && RELSIM_COMMITMENT_RE.test(sceneText) && !RELSIM_EX_COUPLE_RE.test(sceneText)) return 'scene:commitment';
+    if (relations && typeof relations === 'object' && rKey) {
+      for (const r of Object.values(relations)) {
+        const fk = entityKey(r?.from);
+        const tk = entityKey(r?.to);
+        const touches = (fk === rKey && isPersonaKey(r?.to, persona)) || (tk === rKey && isPersonaKey(r?.from, persona));
+        if (!touches) continue;
+        const rv = `${r?.dimension || ''} ${r?.value || ''}`;
+        if (RELSIM_LORE_COUPLE_RE.test(rv) && !RELSIM_EX_COUPLE_RE.test(rv)) return 'relation:couple';
+      }
+    }
+    return '';
+  };
   // Check if a pair can advance to the next stage based on thresholds.
-  const canAdvanceStage = (pair, thresholds, actKey = '') => {
+  const canAdvanceStage = (pair, thresholds, actKey = '', opts = null) => {
     if (!thresholds) return false;
     const stage = String(pair?.stage || 'stranger');
     if (isNegativeStage(stage)) return canRecoverNegativeStage(pair, actKey);
     const affinity = Number(pair?.affinity ?? 0);
     const trust = Number(pair?.trust ?? 0);
     const tension = Number(pair?.tension ?? 0);
+    const isTrustTrack = pair?.track === 'trust';
 
     if (stage === 'stranger') {
       return affinity >= thresholds.aware.minAffinity && trust >= thresholds.aware.minTrust && tension <= thresholds.aware.maxTension;
@@ -6665,11 +6964,23 @@
       return affinity >= thresholds.tension.minAffinity && trust >= thresholds.tension.minTrust && tension <= thresholds.tension.maxTension;
     }
     if (stage === 'tension') {
-      const milestone = ['confession', 'reunion', 'proposal'].includes(actKey);
+      const milestone = RELSIM_COMMITMENT_ACTS.includes(actKey);
       return trust >= 50 && tension <= thresholds.expressed.maxTension && (milestone || (affinity >= thresholds.expressed.minAffinity && trust >= thresholds.expressed.minTrust));
     }
     if (stage === 'expressed') {
-      return affinity >= thresholds.settled.minAffinity && trust >= thresholds.settled.minTrust && tension <= thresholds.settled.maxTension;
+      const numericOk = affinity >= thresholds.settled.minAffinity && trust >= thresholds.settled.minTrust && tension <= thresholds.settled.maxTension;
+      if (isTrustTrack) return numericOk;
+      // On the romantic track, reaching "결실" (settled) requires a confession/reunion/proposal
+      // or an explicit mutual commitment/couple signal (not just high affinity/intimacy alone).
+      const milestone = RELSIM_COMMITMENT_ACTS.includes(actKey);
+      const committed = Boolean(pair?.committed || milestone || opts?.committed);
+      if (!committed) return false;
+      if (milestone) {
+        return affinity >= Math.max(68, thresholds.settled.minAffinity - 5)
+          && trust >= Math.max(58, thresholds.settled.minTrust - 5)
+          && tension <= Math.min(45, thresholds.settled.maxTension + 10);
+      }
+      return numericOk;
     }
     return false; // settled is the max stage.
   };
@@ -6684,17 +6995,30 @@
     expressed: '표출',
     settled: '결실'
   });
-  const RELSIM_ACT_PATTERNS = Object.freeze([
-    ['confession', /고백|사랑한다|좋아한다|사귀자|내\s*사람이|confess|love you|be mine/i, '고백', 52],
-    ['reunion', /(?:우리\s*다시\s*시작|다시\s*(?:사귀|만나자|시작하(?:자|고|자고|면))|재결합|(?:내게|나에게|내\s*곁으로|내\s*품으로)\s*돌아와|get\s+back\s+together)/i, '재결합', 48],
-    ['proposal', /청혼|결혼해|프로포즈|marry me|propose/i, '청혼', 45],
-    ['date', /데이트|식사\s*하자|같이\s*먹|영화\s*보|함께\s*산책|같이\s*산책|카페\s*데이트|\bgo\s+on\s+a\s+date\b|\bdate\s+night\b|\bdinner\s+together\b|\bmovie\s+date\b|\bdate\b/i, '데이트', 68],
-    ['event', /선물|이벤트|기념일|생일|축하|깜짝\s*(?:선물|이벤트|파티|고백|방문)|서프라이즈|몰래\s*준비|gift|anniversary|\bsurprise\s+(?:gift|party|date|visit)\b/i, '이벤트', 65],
-    ['intimate', /키스|입맞춤|입을?\s*맞(?:췄|추었|추고|추며|춰|춘|출)|껴안|침대\s*(?:위에서|로\s*끌|에\s*함께)|한\s*침대|(?<![가-힣])정사(?=[을를의에와과\s.,!?]|$)|동침|kiss|embrace|\bshare\s+a\s+bed\b|\bsleep\s+together\b/i, '친밀·정사', 62],
-    ['care_hospital', /간병|돌봐|병문안|치료해|약\s*챙|nurse|care for/i, '간병', 76],
-    ['conflict_reconcile', /사과(?!\s*(?:를|을)?\s*(?:받지|안\s*(?:해|받)|못|따위|하지\s*마))|화해(?!\s*(?:는|따위)?\s*(?:없|못|안))|미안해|용서(?!\s*(?:못|안\s*해|할\s*수\s*없|하지\s*않|따위|는\s*없|받지\s*못))|forgive(?!\s*(?:you|me)?\s*(?:never|not))|sorry|apologi[sz]e/i, '화해', 58],
-    ['confide_secret', /비밀을?\s*(?:털어놓|말하|고백)|사실은\s*나|secret|confide/i, '비밀 고백', 60]
-  ]);
+  const RELSIM_TRUST_STAGE_KO = Object.freeze({
+    broken: '절연',
+    hostile: '적대',
+    defensive: '불신',
+    guarded: '경계',
+    stranger: '초면',
+    aware: '안면',
+    tension: '친근',
+    expressed: '신뢰',
+    settled: '절친'
+  });
+  const relsimStageKoOf = (stage, track = 'romantic') => {
+    const map = track === 'trust' ? RELSIM_TRUST_STAGE_KO : RELSIM_STAGE_KO;
+    return map[stage] || stage || '';
+  };
+  const resolveRelSimTrack = ({ npcGender = '', personaGender = '', kinshipLocked = false, cfg = null, manualTrack = '' } = {}) => {
+    if (manualTrack === 'romantic' || manualTrack === 'trust') return manualTrack;
+    if (kinshipLocked) return 'trust';
+    if (cfg?.allowSameSexRomance !== true && npcGender && personaGender && npcGender === personaGender) return 'trust';
+    return 'romantic';
+  };
+  const RELSIM_ACT_PATTERNS = Object.freeze(
+    Object.entries(RELSIM_LEXICON.acts).map(([key, spec]) => Object.freeze([key, compileLexiconRe([spec], 'i'), spec.label, spec.basePct]))
+  );
   const RELSIM_ACT_INTENT_KO = Object.freeze({
     confession: (a, b) => `${koJosa(a, '이/가')} ${b}에게 마음을 말로 꺼낸다`,
     reunion: (a, b) => `${koJosa(a, '이/가')} ${b}에게 다시 시작하자고 청한다`,
@@ -7476,8 +7800,8 @@
   };
   const relsimHoldFindingOf = (pairKey, pair, actorLabel = '주인공') => ({
     pair: pairKey, act: pair.lastAct, success: pair.lastOutcome?.success, percent: pair.lastOutcome?.percent, roll: pair.lastOutcome?.roll,
-    title: `${pair.to} → ${actorLabel} · 관계 유지 (${RELSIM_STAGE_KO[pair.stage] || pair.stage})`,
-    body: `호감 ${pair.affinity} · 신뢰 ${pair.trust} · 긴장 ${pair.tension}`
+    title: `${pair.to} → ${actorLabel} · ${pair.track === 'trust' ? '신뢰·유대' : '관계 유지'} (${relsimStageKoOf(pair.stage, pair.track)})`,
+    body: `${pair.track === 'trust' ? '우호' : '호감'} ${pair.affinity} · 신뢰 ${pair.trust} · 긴장 ${pair.tension}${pair.track === 'trust' ? ' (비연애)' : ''}`
   });
   const worldReadingsOf = (list = [], currentTurn = 0) => ensureArray(list)
     .filter((entry) => {
@@ -8644,7 +8968,7 @@
     const forceLines = target && combined
       ? sentencesMentioning(combined, target).filter(l => !RELSIM_THIRD_PARTY_RE.test(l)).join(' ')
       : '';
-    const sceneCoerced = Boolean(forceLines && RELSIM_COERCION_RE.test(forceLines) && relScore <= -10 && !npcInitiating);
+    const sceneCoerced = Boolean(forceLines && RELSIM_COERCION_RE.test(stripBenignCoercionIdioms(forceLines)) && relScore <= -10 && !npcInitiating);
     const victimDistress = VICTIM_DISTRESS_RE.test(psycheMood);
     const predatorLore = NPC_LORE_PREDATOR_RE.test(String(loreText || ''));
     return Boolean(
@@ -8784,11 +9108,40 @@
   });
 
   // vary: the character is already stuck in one reaction; describe the state without naming a temperament box.
-  const evaluateBodyBehaviorProfile = ({ target = '', gender = '', body = null, sleep = null, entity = null, archetype = '헌신·다정형', loreCues = [], relScore = 0, coerced = false, vary = false, readerState = null, intimacy = null, userText = '' } = {}) => {
+  const FATIGUE_ARCHETYPE_BEHAVIOR = Object.freeze({
+    '냉정·계산형': '피로를 겉으로 숨기려 하지만 문장이 짧아지고 미세한 호흡·눈매에서 피곤함이 배어남',
+    '헌신·다정형': '괜찮다며 상대를 먼저 챙기려 하지만 동작이 한 박자 느려지고 은근히 기대고 싶은 기색이 스침',
+    '수줍·억제형': '폐를 끼칠까 봐 조심스럽게 참으며 목소리가 낮아지고 시선을 자주 내림',
+    '도발·주도형': '평소보다 여유가 줄어 말투가 짧아지고 직설적으로 휴식을 요구함',
+    '복수·도발형': '신경이 날카로워져 짧은 응대와 까칠한 반응이 섞여 나옴',
+    '순종·의존형': '기력이 빠져 상대 곁에 조용히 기대거나 판단을 맡기려 함',
+    '집착·소유형': '피로 속에서도 상대를 놓치지 않으려 시선과 거리를 더 좁히려 함'
+  });
+  const PAIN_ARCHETYPE_BEHAVIOR = Object.freeze({
+    '냉정·계산형': '통증을 내색하지 않으려 자세를 곧추세우지만 순간적인 호흡 멈춤과 경직이 드러남',
+    '헌신·다정형': '상대가 걱정할까 봐 웃어 넘기려 하지만 무리한 동작에서 움찔거림이 새어 나옴',
+    '수줍·억제형': '아픈 티를 감추려 몸을 작게 웅크리고 조심스럽게 접촉을 피함',
+    '도발·주도형': '불편함에 미간을 찌푸리며 거친 숨과 함께 동작을 짧게 끊어냄',
+    '복수·도발형': '통증 탓에 방어적이고 날 선 반응이 즉각 튀어나옴',
+    '순종·의존형': '불편함을 참지 못하고 작게 신음하거나 상대의 부축을 바람',
+    '집착·소유형': '아픔을 억누르며 상대의 시선과 손길을 계속 붙잡으려 함'
+  });
+  const CONTRADICTORY_CUES_BY_ARCH = Object.freeze({
+    '수줍·억제형': new Set(['주도적', '도발적', '공격적', '유혹적']),
+    '순종·의존형': new Set(['주도적', '도발적', '공격적']),
+    '냉정·계산형': new Set(['유혹적', '순종·의존', '헌신·다정']),
+    '헌신·다정형': new Set(['공격적', '냉담·거리'])
+  });
+  const evaluateBodyBehaviorProfile = ({ target = '', gender = '', body = null, sleep = null, entity = null, archetype = '헌신·다정형', loreCues = [], relScore = 0, coerced = false, vary = false, readerState = null, intimacy = null, userText = '', bodyCard = null } = {}) => {
     const effectiveArch = (relScore <= -25 || coerced) && (archetype === '헌신·다정형' || (coerced && archetype === '복수·도발형'))
       ? '냉정·계산형'
       : archetype;
-    const displayCues = ensureArray(loreCues).filter(c => !((relScore <= -25 || coerced) && ['헌신·다정', '유혹적', '순종·의존'].includes(c)));
+    const conflictSet = CONTRADICTORY_CUES_BY_ARCH[effectiveArch] || null;
+    const displayCues = ensureArray(loreCues).filter((c) => {
+      if ((relScore <= -25 || coerced) && ['헌신·다정', '유혹적', '순종·의존'].includes(c)) return false;
+      if (conflictSet && conflictSet.has(c)) return false;
+      return true;
+    });
     const normGender = normalizeGender(gender || body?.gender || entity?.gender || '');
     const conditionScore = conditionOf(body, { sleep, readerState, name: target });
     const collapse = evaluateConditionCollapse({ target, body, sleep, intimacy, readerState, userText });
@@ -8796,6 +9149,9 @@
     const illnesses = ensureArray(body?.illnesses).map(i => textOf(i?.label || i)).filter(Boolean);
     const illDetails = ensureArray(body?.illnesses).map(i => (i?.signs ? `${textOf(i.label || i)}(${textOf(i.signs)})` : textOf(i?.label || i))).filter(Boolean);
     const injuries = ensureArray(body?.injuries).map(i => textOf(i?.text || i)).filter(Boolean);
+    const constitution = textOf(bodyCard?.constitution || body?.constitution || '');
+    const isStrongConst = /강인한\s*체질|체력이\s*뛰어/.test(constitution);
+    const isFragileConst = /허약|약골|저혈압|빈혈|민감\s*체질/.test(constitution);
     const symBag = [
       symptoms.join(' '),
       textOf(entity?.health || ''),
@@ -8862,16 +9218,19 @@
     const isDelayed = !isInorganic && normGender !== 'male' && !isMenstruating && body?.cycle?.phase === 'delayed';
     const isPms = !isInorganic && normGender !== 'male' && !isMenstruating && !isDelayed && body?.cycle?.phase === 'pms';
     const hasPain = !isInorganic && (BODY_PAIN_RE.test(symBag) || injuries.length > 0 || ensureArray(body?.illnesses).some(i => ['migraine', 'sprain', 'fracture'].includes(i?.key)));
-    const hasFatigue = !isInorganic && (BODY_FATIGUE_RE.test(symBag) || (sleep && !sleep.asleep && Number(sleep.wakefulness ?? 100) < 85) || conditionScore <= 55);
+    const wakePct = (sleep && !sleep.asleep) ? Number(sleep.wakefulness ?? 100) : 100;
+    const hasFatigue = !isInorganic && (BODY_FATIGUE_RE.test(symBag) || wakePct < 85 || conditionScore <= 55);
+    const fatigueTier = !hasFatigue ? 'none' : ((wakePct < 45 || conditionScore <= 40) ? 'severe' : ((wakePct < 70 || conditionScore <= 55) ? 'moderate' : 'mild'));
     const hasIllness = !isInorganic && (illnesses.length > 0 || BODY_ILLNESS_SYM_RE.test(symBag));
     const awarePreg = body?.pregnancy?.status === 'pregnant' && Boolean(body?.pregnancy?.aware);
+    const constScale = isStrongConst ? 0.7 : (isFragileConst ? 1.2 : 1);
 
     if (isMenstruating) {
       const earlyOrPain = (periodDay >= 1 && periodDay <= 3) || hasPain;
       factors.push('menstrual');
       tags.push(isIrregular ? `월경 ${periodDay || 1}일차 (생리불순·예민)` : `월경 ${periodDay || 1}일차 (예민·신경질)`);
-      sceneProbDelta -= earlyOrPain ? 18 : 10;
-      initiateProbDelta -= earlyOrPain ? 22 : 12;
+      sceneProbDelta -= Math.round((earlyOrPain ? 18 : 10) * constScale);
+      initiateProbDelta -= Math.round((earlyOrPain ? 22 : 12) * constScale);
       const archDesc = MENSTRUAL_ARCHETYPE_BEHAVIOR[effectiveArch] || MENSTRUAL_ARCHETYPE_BEHAVIOR['헌신·다정형'];
       toneParts.push(`월경 ${periodDay || 1}일차${isIrregular ? '(생리불순으로 불규칙하게 시작)' : ''}로 예민해져 ${archDesc}`);
     } else if (isDelayed) {
@@ -8897,25 +9256,37 @@
 
     if (hasFatigue) {
       factors.push('fatigue');
-      tags.push('피로·기력 저하');
-      sceneProbDelta -= 10;
-      initiateProbDelta -= 16;
-      toneParts.push('피로 누적으로 기력이 떨어져 행동·반응이 느려지고 길게 응대하거나 움직이기 귀찮아함');
+      const fTag = fatigueTier === 'severe' ? '극심한 피로·탈진' : (fatigueTier === 'moderate' ? '피로·기력 저하' : '가벼운 피로·나른함');
+      tags.push(fTag);
+      const fScene = fatigueTier === 'severe' ? 14 : (fatigueTier === 'moderate' ? 10 : 5);
+      const fInit = fatigueTier === 'severe' ? 22 : (fatigueTier === 'moderate' ? 15 : 8);
+      sceneProbDelta -= Math.round(fScene * constScale);
+      initiateProbDelta -= Math.round(fInit * constScale);
+      const archFatigue = FATIGUE_ARCHETYPE_BEHAVIOR[effectiveArch] || FATIGUE_ARCHETYPE_BEHAVIOR['헌신·다정형'];
+      if (fatigueTier === 'mild') {
+        toneParts.push(`가벼운 나른함이 스며 ${archFatigue}`);
+      } else if (fatigueTier === 'severe') {
+        toneParts.push(`기력이 크게 바닥나 집중과 반응이 눈에 띄게 느려지며 ${archFatigue}`);
+      } else {
+        toneParts.push(`피로가 쌓여 ${archFatigue}`);
+      }
+      if (isFragileConst) toneParts.push(`(${constitution} 영향으로 어지럼·안색 저하 동반 가능)`);
     }
 
     if (hasPain) {
       factors.push('pain');
       tags.push(injuries.length ? `통증·부상 (${injuries.join('·')})` : '통증·불편');
-      sceneProbDelta -= 14;
-      initiateProbDelta -= 18;
-      toneParts.push('통증·불편 때문에 표정이 굳고 움직임이 위축되며 무리한 접촉·동작을 피함');
+      sceneProbDelta -= Math.round(14 * constScale);
+      initiateProbDelta -= Math.round(18 * constScale);
+      const archPain = PAIN_ARCHETYPE_BEHAVIOR[effectiveArch] || PAIN_ARCHETYPE_BEHAVIOR['헌신·다정형'];
+      toneParts.push(`통증·불편 때문에 ${archPain}`);
     }
 
     if (hasIllness) {
       factors.push('illness');
       tags.push(`질환·몸살 (${illnesses.join('·') || '신체 이상'})`);
-      sceneProbDelta -= 18;
-      initiateProbDelta -= 24;
+      sceneProbDelta -= Math.round(18 * constScale);
+      initiateProbDelta -= Math.round(24 * constScale);
       toneParts.push(illDetails.length
         ? `질환(${illDetails.join(', ')})으로 기력이 떨어지고 휴식을 우선함`
         : '컨디션 저하와 몸살 기운으로 말수가 줄고 휴식을 우선함');
@@ -8941,24 +9312,29 @@
     }
 
     const active = factors.length > 0;
-    const behaviorTone = active ? compactText(toneParts.join(' · '), collapse.level === 'collapsed' ? 200 : 150) : '';
+    const behaviorTone = active ? compactText(toneParts.join(' · '), collapse.level === 'collapsed' ? 210 : 175) : '';
     let directive = '';
     if (active) {
       const cues = [];
       if (collapse.level === 'collapsed') cues.push(collapse.directive);
       else if (collapse.level === 'severe') cues.push(collapse.directive);
-      if (isMenstruating || isPms) cues.push('예민함·짜증·날 선 말투 또는 신경질');
-      if (isDelayed) cues.push('월경 지연으로 인한 불안·초조·기분 기복 (임신 단정 금지)');
-      if (hasFatigue || hasIllness) cues.push(illDetails.length ? `질환 증상(${illDetails.join(', ')})·기력 저하·느려진 동작·짧아진 대답` : '기력 저하·느려진 동작·반응 귀찮아함·짧아진 대답');
-      if (hasPain) cues.push('통증·불편에 따른 호흡·움직임 제약이나 순간적 움찔거림·날 선 반응 (매 턴 같은 굳은 표정 반복 금지)');
-      if (awarePreg) cues.push('임신 초기 피로·몸 사림');
+      if (isMenstruating || isPms) cues.push('예민함·감정 기복');
+      if (isDelayed) cues.push('월경 지연으로 인한 초조함 (임신 단정 금지)');
+      if (hasFatigue || hasIllness) {
+        cues.push(illDetails.length
+          ? `질환 증상(${illDetails.join(', ')})·호흡과 동작의 둔화`
+          : (fatigueTier === 'mild' ? '미세한 나른함·잠깐의 호흡 고르기' : '기력 저하·한 박자 느린 응대·짧아진 문장'));
+      }
+      if (hasPain) cues.push('부위별 움직임 제약·순간적 움찔거림');
+      if (awarePreg) cues.push('몸 사림·무리한 동작 회피');
       if (collapse.level === 'collapsed') {
         const ailmentConstraint = [illDetails.length ? `질환[${illDetails.join(', ')}]` : '', injuries.length ? `부상[${injuries.join(', ')}]` : ''].filter(Boolean).join('·');
         directive = `${collapse.directive}${ailmentConstraint ? ` (${ailmentConstraint} 제약 필수 반영)` : ''}`;
-      } else if (!coerced && !vary && relScore > -25 && displayCues.length) {
-        directive = `${archetype}(${displayCues.slice(0, 2).join('·')}) 기질과 [${tags.join(', ')}] 상태를 조화시켜 ${cues.join(', ')} 등을 장면 상황에 맞게 변주해 드러낼 것 (단일 반응 고착 금지)`;
+      } else if (!coerced && !vary && relScore > -25) {
+        const cueTag = displayCues.length ? `(${displayCues.slice(0, 2).join('·')})` : '';
+        directive = `${effectiveArch}${cueTag} 기질에 맞춰 [${tags.join(', ')}] 영향을 ${cues.join(' · ')} 등으로 장면 맥락에 맞게 변주해 표현할 것 (단일 반응 반복 금지)`;
       } else {
-        directive = `인물 고유 기질·장면 맥락에 맞춰 [${tags.join(', ')}] 상태를 ${cues.join(', ')} 등으로 자연스럽게 변주해 드러낼 것 (단일 표정·고정 자세 반복 금지)`;
+        directive = `인물 고유 기질·장면 맥락에 맞춰 [${tags.join(', ')}] 영향을 ${cues.join(' · ')} 등으로 자연스럽게 변주할 것 (단일 표정·고정 자세 반복 금지)`;
       }
     }
 
@@ -8966,13 +9342,14 @@
       active,
       collapseLevel: collapse.level,
       collapseContext: collapse.context,
+      fatigueTier,
       factors,
       tags,
       conditionScore,
       sceneProbDelta,
       initiateProbDelta,
       behaviorTone,
-      directive: compactText(directive, collapse.level === 'collapsed' || collapse.level === 'severe' ? 240 : 150)
+      directive: compactText(directive, collapse.level === 'collapsed' || collapse.level === 'severe' ? 240 : 195)
     };
   };
 
@@ -9776,7 +10153,7 @@
         else if (ensureArray(body?.symptoms).some(s => BODY_FATIGUE_RE.test(s) || BODY_PAIN_RE.test(s))) delta -= 4;
         if (coercedDistress && !targetCalm && !LIBIDO_APHRODISIAC_RE.test(combined)) delta -= 12;
         const forceLines = sentencesMentioning(combined, targetTerms).filter(l => !RELSIM_THIRD_PARTY_RE.test(l)).join(' ');
-        if (forceLines && RELSIM_COERCION_RE.test(forceLines) && relScore < -10 && !/허리를\s*움직|짓누르|덮쳐/.test(forceLines)) delta -= 15;
+        if (forceLines && RELSIM_COERCION_RE.test(stripBenignCoercionIdioms(forceLines)) && relScore < -10 && !/허리를\s*움직|짓누르|덮쳐/.test(forceLines)) delta -= 15;
         prev.libido = Math.round(clamp(prev.libido + delta, 0, 100, prev.libido));
       }
 
@@ -10131,15 +10508,30 @@
     return findings.slice(0, 6);
   };
 
-  const isKinshipLocked = (responder, ent = null, lore = null, relations = {}, bondCard = null) => {
+  const isKinshipLocked = (responder, ent = null, lore = null, relations = {}, bondCard = null, persona = null) => {
     const rKey = entityKey(responder);
-    const relTxt = Object.values(relations && typeof relations === 'object' ? relations : {})
-      .filter(r => entityKey(r?.from) === rKey || entityKey(r?.to) === rKey)
+    // 1. Explicit manual bondCard limit mentioning blood kinship (ignore stale auto-generated limits)
+    if (bondCard && !bondCard.auto && /혈연/.test(String(bondCard.limits || ''))) return true;
+    // 2. Direct relation ONLY between this NPC and the protagonist (@persona), never 3rd-party siblings
+    const relToPersona = Object.values(relations && typeof relations === 'object' ? relations : {})
+      .filter((r) => {
+        const fk = entityKey(r?.from);
+        const tk = entityKey(r?.to);
+        return (fk === rKey && isPersonaKey(r?.to, persona)) || (tk === rKey && isPersonaKey(r?.from, persona));
+      })
       .map(r => `${r.dimension || ''} ${r.value || ''}`)
       .join(' ');
-    const attrTxt = Object.entries(ent?.attributes || {}).map(([k, v]) => `${k} ${v?.value || ''}`).join(' ');
-    const bag = [lore?.rawText || '', attrTxt, ent?.profile?.coreMind || '', bondCard?.notes || '', bondCard?.limits || '', relTxt].join(' ');
-    return KINSHIP_CANON_RE.test(bag);
+    if (relToPersona && KINSHIP_CANON_RE.test(relToPersona)) return true;
+    // 3. Lorebook or manual bond notes must mention BOTH a protagonist anchor AND kinship in the same sentence
+    const pNames = uniqueTexts([
+      '주인공', '유저', '플레이어', '{{user}}', 'protagonist',
+      persona?.name, persona?.label, koreanGivenNameOf(persona?.name || ''),
+      ...ensureArray(persona?.aliases)
+    ].filter(x => x && String(x).length >= 2), 10);
+    const candidateText = [lore?.rawText || '', (!bondCard?.auto ? (bondCard?.notes || '') : '')].filter(Boolean).join('\n');
+    if (!candidateText.trim()) return false;
+    const pSents = sentencesMentioning(candidateText, pNames);
+    return pSents.some(s => KINSHIP_CANON_RE.test(s));
   };
 
   const updateOffsceneRoster = (turn, readerState, entities, persona = null) => {
@@ -10204,7 +10596,21 @@
       : [];
     const candidateNames = scopedNames.length ? scopedNames : names;
     const mentioned = candidateNames.filter(n => entityMentionedInText(n, combined, entities));
-    const responders = (mentioned.length ? mentioned : candidateNames.slice(0, 1)).slice(0, 3);
+    const packetSummaryText = String(turn?.packet?.s || turn?.summary || '');
+    const packetEText = ensureArray(turn?.packet?.E).map(it => `${it?.key || ''} ${it?.text || ''}`).join('\n');
+    const responderRank = (n) => {
+      let score = 0;
+      if (userText && entityMentionedInText(n, userText, entities)) score += 4;
+      if (packetSummaryText && entityMentionedInText(n, packetSummaryText, entities)) score += 2;
+      if (packetEText && entityMentionedInText(n, packetEText, entities)) score += 1;
+      return score;
+    };
+    const responderPool = mentioned.length ? mentioned : candidateNames.slice(0, 1);
+    const responders = responderPool
+      .map((n, idx) => ({ n, idx, score: responderRank(n) }))
+      .sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+      .map(x => x.n)
+      .slice(0, 5);
     if (!responders.length) return [];
     const actor = persona?.label || '주인공';
     const pairs = readerState.gauges.relsim.pairs;
@@ -10214,16 +10620,25 @@
     const isIntimateScene = BODY_STATE_SEX_RE.test(combined) || INTIMACY_EXPLICIT_POS_RE.test(combined);
     const dayInfo = extractStoryDay(turn, combined, null);
 
+    const NON_ROMANTIC_CONFESSION_RE = /(?:(?:비밀|두려움|불안|고민|약점|과거|진실|사실|트라우마|상처|속마음|잘못|죄|범죄|실수|거짓말|정체|배신|범행|사정|고충|걱정)(?:을|를)?\s*고백|(?<!좋아한|사랑한|반했)(?:다|라|냐|자)고\s*고백|\bconfess(?:ed|es|ing)?\s+(?:to\s+)?(?:a\s+|the\s+|his\s+|her\s+|my\s+|their\s+)?(?:fear|secret|guilt|crime|sin|mistake|lie|past|anxiety|worry|truth)\b|(?:不安|恐怖|秘密|過去|罪|過ち|本当のこと|弱み)を告白)/i;
+    const EXPLICIT_ROMANTIC_CONFESSION_RE = /(?:사랑\s*고백|(?:사랑|연심|연정|호감|애정|마음)(?:을|를)?\s*고백|사랑한다|좋아한다|좋아해|좋아하고\s*있|사귀자|사귀어\s*(?:줘|줄래|주세요|볼래)|내\s*(?:사람이|(?:여자|남자)(?:\s*친구)?가\s*(?:돼|되어))|\blove\s+you\b|\bbe\s+mine\b|\bgo\s+out\s+with\s+me\b|\bbe\s+my\s+(?:girlfriend|boyfriend|partner)\b|\bi\s+have\s+feelings\s+for\s+you\b|好きだ|愛してる|付き合(?:って|おう)|恋人にな(?:って|ろう)|ずっと好き)/i;
+    const confideSecretSpec = RELSIM_ACT_PATTERNS.find(([k]) => k === 'confide_secret');
     const actOf = (text = '') => {
       if (!text) return null;
       for (const [actKey, pattern, actKo, basePct] of RELSIM_ACT_PATTERNS) {
-        if (pattern.test(text)) return { actKey, actKo, basePct };
+        if (pattern.test(text)) {
+          if (actKey === 'confession' && NON_ROMANTIC_CONFESSION_RE.test(text) && !EXPLICIT_ROMANTIC_CONFESSION_RE.test(text)) {
+            if (confideSecretSpec) return { actKey: confideSecretSpec[0], actKo: confideSecretSpec[2], basePct: confideSecretSpec[3] };
+            continue;
+          }
+          return { actKey, actKo, basePct };
+        }
       }
       return null;
     };
     // The protagonist's own move first; a scene line counts only when it is aimed at the protagonist.
     const userAct = actOf(userText);
-    const personaTerms = relsimPersonaTermsOf(persona);
+    const personaTerms = relsimPersonaTermsOf(persona, entities, relations);
     const pEntForGender = persona?.key ? entities?.[persona.key] : null;
     const pLoreForGender = persona?.name ? genderLoreForEntity(persona.name, loreEntries, pEntForGender, cards, true) : '';
     const personaGender = (persona?.name || pEntForGender)
@@ -10264,7 +10679,7 @@
       const bondCard = ensureArray(cards?.bondCards).find(c => matchCardTarget(c?.to));
       const disp = resolveNpcDisposition(ent?.name || responder, cards, entities);
       const relProfile = ensureArray(cards?.relsimProfiles).find(p => matchCardTarget(p?.name)) || null;
-      const kinshipLocked = isKinshipLocked(responder, ent, lore, relations, bondCard);
+      const kinshipLocked = isKinshipLocked(responder, ent, lore, relations, bondCard, persona);
       const rawBondTones = (bondCard?.auto && bondCard?.tone === 'cold' && String(bondCard?.tones || '').trim() === '미련')
         ? '경계'
         : String(bondCard?.tones || '');
@@ -10273,16 +10688,28 @@
       const userBond = bondCard && !bondCard.auto ? bondCard : null;
       const restAffinity = RELSIM_DISPOSITION_BASE[disp?.level]
         ?? (userBond?.tone === 'warm' ? 60 : (userBond?.tone === 'cold' ? 40 : RELSIM_NEUTRAL_AFFINITY));
-      const initNeg = !RELSIM_STAGES.includes(bondCard?.stage)
+      const initNeg = !RELSIM_STAGES.includes(userBond?.stage)
         ? resolveNegativeStage({ affinity: restAffinity, trust: RELSIM_NEUTRAL_TRUST, tension: RELSIM_DEFAULT_TENSION })
         : null;
       const prevPair = pairs[pairKey] && typeof pairs[pairKey] === 'object'
         ? { ...pairs[pairKey] }
-        : { from: '@persona', to: responder, stage: RELSIM_STAGES.includes(bondCard?.stage) ? bondCard.stage : (initNeg || 'stranger'), affinity: restAffinity, trust: RELSIM_NEUTRAL_TRUST, tension: RELSIM_DEFAULT_TENSION, activeSession: '', lastAct: '', lastOutcome: null, grievance: 0, sulkStyle: '', anniversary: null, disposition: '', kinshipLocked: false, bondTones: [], limits: '', lastUpdatedTurn: turnIdx };
+        : { from: '@persona', to: responder, stage: RELSIM_STAGES.includes(userBond?.stage) ? userBond.stage : (initNeg || 'stranger'), affinity: restAffinity, trust: RELSIM_NEUTRAL_TRUST, tension: RELSIM_DEFAULT_TENSION, activeSession: '', lastAct: '', lastOutcome: null, grievance: 0, sulkStyle: '', anniversary: null, disposition: '', kinshipLocked: false, bondTones: [], limits: '', track: 'romantic', trackManual: false, lastUpdatedTurn: turnIdx };
+      const rNpcGender = sceneNpcGenderMap.get(rKey) || normalizeGender(ent?.gender || ent?.profile?.gender || '');
+      const relManualTrack = relations?.[`${rKey}->${PERSONA_KEY}`]?.track
+        || (persona?.key ? relations?.[`${rKey}->${persona.key}`]?.track : '')
+        || (prevPair.trackManual ? prevPair.track : '');
+      const pairTrack = resolveRelSimTrack({ npcGender: rNpcGender, personaGender, kinshipLocked, cfg, manualTrack: relManualTrack });
+      const isTrustTrack = pairTrack === 'trust';
+      prevPair.track = pairTrack;
+      prevPair.trackManual = Boolean(relManualTrack);
       prevPair.disposition = disp?.level || '';
       prevPair.kinshipLocked = kinshipLocked;
       prevPair.bondTones = bondTones;
       prevPair.limits = compactText(bondCard?.limits || '', 80);
+      const stageBeforeTurn = prevPair.stage;
+      const affinityBeforeTurn = Number(prevPair.affinity ?? RELSIM_NEUTRAL_AFFINITY);
+      const trustBeforeTurn = Number(prevPair.trust ?? RELSIM_NEUTRAL_TRUST);
+      const tensionBeforeTurn = Number(prevPair.tension ?? RELSIM_DEFAULT_TENSION);
 
       // Check anniversary & secret disclosure when RelSim Profile is present.
       if (relProfile?.datingSince && dayInfo.storyDay > 0) {
@@ -10320,6 +10747,7 @@
       const packetE = ensureArray(turn?.packet?.E);
       let directSum = 0;
       let directW = 0;
+      let directHostileSignal = false;
       let moodSum = 0;
       let moodCnt = 0;
       for (const item of packetE) {
@@ -10337,6 +10765,9 @@
             const w = toProtagonist ? 1 : 0.5;
             directSum += relPolarity(rel.dimension, item.text) * w;
             directW += w;
+            if (relDimensionOf(rel.dimension) === 'hostility' || RELSIM_HOSTILITY_RE.test(item.text)) {
+              directHostileSignal = true;
+            }
           }
           continue;
         }
@@ -10393,17 +10824,52 @@
       const personaInvolved = aimedLines.length > 0 || userLines.length > 0;
       const allyHit = RELSIM_ALLY_RE.test(towardText) || RELSIM_ALLY_RE.test(rScope);
       const warmHit = RELSIM_WARM_CONSENT_RE.test(rScope) || allyHit;
-      const hostileHit = RELSIM_HOSTILITY_RE.test(aimedText) || directPol <= -0.35;
+      // Packet caution/distance (경계/의심/질투) should not be treated as active hostility on its own.
+      const hostileHit = RELSIM_HOSTILITY_RE.test(aimedText) || (directHostileSignal && directPol <= -0.6);
       const distressHit = RELSIM_DISTRESS_HOSTILITY_RE.test(rScope);
-      const strongForce = RELSIM_COERCION_STRONG_RE.test(towardText);
-      const weakForce = RELSIM_COERCION_WEAK_RE.test(towardText);
-      const isCoercive = strongForce
-        || (weakForce && (isIntimateScene || (hostileHit && !allyHit)))
+      const soloAssistPool = soloScene
+        ? (rAssistLines.length ? rAssistLines : sentencesMentioning(String(turn?.assistantText || ''), ''))
+        : [];
+      const soloAssistText = soloAssistPool
+        .filter(l => !RELSIM_THIRD_PARTY_RE.test(l) && !otherTerms.some(t => t && String(l || '').toLowerCase().includes(t)))
+        .join(' ');
+      const hasPersonaTermIn = (txt) => {
+        const low = String(txt || '').toLowerCase();
+        return personaTerms.some(t => t && low.includes(t));
+      };
+      const rPacketLines = [];
+      for (const item of packetE) {
+        const dot = String(item?.key || '').indexOf('.');
+        const itemName = dot > 0 ? String(item.key).slice(0, dot).trim() : String(item?.key || '').trim();
+        const itemText = String(item?.text || '');
+        if (!itemText || RELSIM_THIRD_PARTY_RE.test(itemText)) continue;
+        if (entityKey(itemName) === rKey) {
+          const otherHit = otherTerms.some(t => t && itemText.toLowerCase().includes(t));
+          if (hasPersonaTermIn(itemText) || (!otherHit && /(?:감정|태도|상태|행동|관계)/.test(String(item.key || '')))) {
+            rPacketLines.push(itemText);
+          }
+        } else if (isPersonaKey(itemName, persona) && rTermsLow.some(t => t && itemText.toLowerCase().includes(t))) {
+          rPacketLines.push(itemText);
+        }
+      }
+      if (packetSummaryText) {
+        for (const sLine of sentencesMentioning(packetSummaryText, rTerms)) {
+          if (RELSIM_THIRD_PARTY_RE.test(sLine)) continue;
+          if (hasPersonaTermIn(sLine)) rPacketLines.push(sLine);
+        }
+      }
+      const rPacketTargetText = rPacketLines.join(' ');
+      const warmScopeText = [aimedText, soloAssistText, rPacketTargetText].filter(Boolean).join(' ');
+      const warmAimedHit = Boolean(warmScopeText && RELSIM_WARM_CONSENT_RE.test(warmScopeText) && !hostileHit && !RELSIM_HOSTILITY_RE.test(warmScopeText) && packetPol >= -0.15);
+      const cleanedToward = stripBenignCoercionIdioms(towardText);
+      const explicitForce = RELSIM_COERCION_EXPLICIT_RE.test(cleanedToward);
+      const strongForce = RELSIM_COERCION_STRONG_RE.test(cleanedToward);
+      const weakForce = RELSIM_COERCION_WEAK_RE.test(cleanedToward);
+      const isCoercive = explicitForce
+        || (strongForce && !warmHit && (isIntimateScene || weakForce || distressHit || hostileHit))
+        || (weakForce && ((isIntimateScene && !warmHit) || (hostileHit && !allyHit)))
         || (isIntimateScene && personaInvolved && distressHit && !warmHit);
       const isHostile = hostileHit && !warmHit;
-      const stageBeforeTurn = prevPair.stage;
-      const affinityBeforeTurn = Number(prevPair.affinity ?? RELSIM_NEUTRAL_AFFINITY);
-      const trustBeforeTurn = Number(prevPair.trust ?? RELSIM_NEUTRAL_TRUST);
       const stageIdx = relsimStageIdx(prevPair.stage);
       const stageRank = relsimStageRank(prevPair.stage);
       // Established bonds bend before they break: a companion's bad day costs half as much.
@@ -10439,13 +10905,21 @@
           if (prevPair.trust < RELSIM_NEUTRAL_TRUST && prevPair.calmTurns >= 3 && prevPair.calmTurns % 3 === 0) {
             prevPair.trust = Math.min(RELSIM_NEUTRAL_TRUST, prevPair.trust + 1);
           }
+          if (prevPair.stage === 'guarded' && prevPair.affinity >= 45 && prevPair.tension <= 30) {
+            prevPair.stage = 'stranger';
+          }
         }
         return before !== `${prevPair.affinity}|${prevPair.trust}|${prevPair.tension}|${prevPair.grievance || 0}`;
       };
 
-      const sceneAct = userAct ? null : actOf(aimedText);
+      const packetActRaw = (!userAct && !actOf(aimedText)) ? actOf(rPacketTargetText) : null;
+      const packetAct = (packetActRaw && RELSIM_COMMITMENT_ACTS.includes(packetActRaw.actKey) && !hasPersonaTermIn(rPacketTargetText))
+        ? null
+        : packetActRaw;
+      const sceneAct = userAct ? null : (actOf(aimedText) || packetAct);
       const matchedAct = userAct || sceneAct;
-      const effectiveAct = (matchedAct?.actKey === 'reunion' && stageRank <= 0 && !relProfile?.datingSince && !prevPair.lastAct) ? null : matchedAct;
+      const blockedByTrustTrack = isTrustTrack && ['confession', 'proposal', 'reunion', 'intimate'].includes(matchedAct?.actKey);
+      const effectiveAct = (blockedByTrustTrack || (matchedAct?.actKey === 'reunion' && stageRank <= 0 && !relProfile?.datingSince && !prevPair.lastAct)) ? null : matchedAct;
 
       if (isCoercive && (effectiveAct?.actKey === 'intimate' || isIntimateScene)) {
         prevPair.calmTurns = 0;
@@ -10460,7 +10934,7 @@
         pairs[pairKey] = prevPair;
         readings.push({
           pair: pairKey, act: 'coercion', success: false, percent: 0, roll: 100,
-          title: `${responder} → ${actor} · 강압·충돌 (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`,
+          title: `${responder} → ${actor} · 강압·충돌 (${relsimStageKoOf(prevPair.stage, pairTrack)})`,
           body: `강압적 접촉/거부·고통 정황 감지 — 호감 ${prevPair.affinity} · 신뢰 ${prevPair.trust} · 긴장 ${prevPair.tension} (감정 악화 반영)`
         });
       } else if (isCoercive || (isHostile && (!effectiveAct || effectiveAct.actKey === 'intimate' || !userAct))) {
@@ -10480,7 +10954,7 @@
         pairs[pairKey] = prevPair;
         readings.push({
           pair: pairKey, act: 'conflict', success: false, percent: 0, roll: 100,
-          title: `${responder} → ${actor} · 갈등·적대 (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`,
+          title: `${responder} → ${actor} · 갈등·적대 (${relsimStageKoOf(prevPair.stage, pairTrack)})`,
           body: `적대/불신 정황 감지 — 호감 ${prevPair.affinity} · 신뢰 ${prevPair.trust} · 긴장 ${prevPair.tension}`
         });
       } else if (effectiveAct) {
@@ -10528,8 +11002,8 @@
         const affMin = disp?.bounds ? disp.bounds.min : 0;
         const affMax = disp?.bounds ? disp.bounds.max : 100;
         if (success) {
-          prevPair.affinity = clamp(prevPair.affinity + 7, affMin, affMax, prevPair.affinity);
-          prevPair.trust = clamp(prevPair.trust + 5, 0, 100, prevPair.trust);
+          prevPair.affinity = clamp(prevPair.affinity + (isTrustTrack ? 5 : 7), affMin, affMax, prevPair.affinity);
+          prevPair.trust = clamp(prevPair.trust + (isTrustTrack ? 7 : 5), 0, 100, prevPair.trust);
           prevPair.tension = clamp(prevPair.tension - 5, 0, 100, prevPair.tension);
           if (actKey === 'conflict_reconcile' && stageRank < 0) {
             prevPair.tension = clamp(prevPair.tension - 3, 0, 100, prevPair.tension);
@@ -10537,12 +11011,38 @@
           }
           // Stage advancement based on thresholds + kinship lock + fixed NPC disposition ceiling.
           const romanticAct = ['confession', 'reunion', 'proposal', 'intimate'].includes(actKey);
+          const isCommitmentAct = !isTrustTrack && RELSIM_COMMITMENT_ACTS.includes(actKey);
+          const establishedCouple = (!isTrustTrack && !kinshipLocked) ? hasEstablishedCoupleSignal({
+            relations,
+            rKey,
+            persona,
+            bondCard,
+            relProfile,
+            sceneText: `${towardText} ${rPacketTargetText}`
+          }) : '';
+          if (isCommitmentAct || establishedCouple) {
+            prevPair.committed = true;
+            prevPair.committedReason = isCommitmentAct ? `act:${actKey}` : establishedCouple;
+            if (isCommitmentAct) {
+              prevPair.committedAct = actKey;
+              prevPair.committedTurn = turnIdx;
+            }
+          }
           const dispMaxIdx = disp?.bounds?.maxStage ? relsimStageIdx(disp.bounds.maxStage) : (RELSIM_STAGES.length - 1);
           const kinMaxIdx = (kinshipLocked && romanticAct) ? RELSIM_STAGES.indexOf('tension') : (RELSIM_STAGES.length - 1);
           const maxStageIdx = Math.min(dispMaxIdx, kinMaxIdx);
-          const canAdvance = RELSIM_STAGE_THRESHOLDS && canAdvanceStage(prevPair, RELSIM_STAGE_THRESHOLDS, actKey);
+          const canAdvance = RELSIM_STAGE_THRESHOLDS && canAdvanceStage(prevPair, RELSIM_STAGE_THRESHOLDS, actKey, { committed: isCommitmentAct || Boolean(establishedCouple) });
           if (stageIdx < maxStageIdx && canAdvance) {
             prevPair.stage = RELSIM_STAGES[stageIdx + 1];
+          }
+          // When a real romantic commitment/settled milestone occurs, lift any earlier premature relsimProfiles deletion lock.
+          if (!isTrustTrack && (isCommitmentAct || (stageBeforeTurn !== 'settled' && prevPair.stage === 'settled'))) {
+            const liftIds = new Set([`deleted:relsimProfiles:${rKey}`, `deleted:relsimProfiles:${entityKey(responder)}`]);
+            const curDismissed = ensureArray(readerState.gauges.dismissedProposals);
+            if (curDismissed.some(id => liftIds.has(id))) {
+              readerState.gauges.dismissedProposals = curDismissed.filter(id => !liftIds.has(id));
+              liftIds.forEach(id => dismissed.delete(id));
+            }
           }
           prevPair.calmTurns = Math.min(99, Number(prevPair.calmTurns || 0) + 1);
         } else {
@@ -10563,8 +11063,13 @@
           delete prevPair.tensionSubstage;
         }
         if (['date', 'care_hospital', 'intimate'].includes(actKey)) prevPair.activeSession = actKey;
-        const intentFn = RELSIM_ACT_INTENT_KO[actKey] || ((a, b) => `${koJosa(a, '이/가')} ${b}에게 관계 행동을 한다`);
-        const outcomeFn = RELSIM_OUTCOME_TEXT_KO[actKey]?.[success ? 0 : 1];
+        const displayActKo = (isTrustTrack && actKey === 'date') ? '친목·동행' : actKo;
+        const intentFn = (isTrustTrack && actKey === 'date')
+          ? ((a, b) => `${koJosa(a, '이/가')} ${b}와(과) 함께 어울린다`)
+          : (RELSIM_ACT_INTENT_KO[actKey] || ((a, b) => `${koJosa(a, '이/가')} ${b}에게 관계 행동을 한다`));
+        const outcomeFn = (isTrustTrack && actKey === 'date')
+          ? [t => `${koJosa(t, '이/가')} 편하게 어울리며 신뢰가 쌓인다`, t => `${t}와(과)의 동행이 다소 서먹하게 끝난다`][success ? 0 : 1]
+          : RELSIM_OUTCOME_TEXT_KO[actKey]?.[success ? 0 : 1];
         const beat = outcomeFn ? outcomeFn(responder) : `${responder}의 반응이 장면에 남는다`;
         prevPair.lastAct = actKey;
         prevPair.lastOutcome = { act: actKey, success, percent, roll, turnIdx };
@@ -10574,24 +11079,39 @@
           ? RELSIM_TENSION_SUBSTAGES.find(s => s.key === prevPair.tensionSubstage)
           : null;
         const extraTags = [
+          isTrustTrack ? '신뢰·비연애' : '',
           disp ? `경향 ${disp.label}` : '',
           kinshipLocked ? '혈연·정사 잠금' : '',
-          substageMeta ? `긴장결:${substageMeta.label}` : '',
+          substageMeta && !isTrustTrack ? `긴장결:${substageMeta.label}` : '',
           bondTones.length ? `결:${bondTones.join('+')}` : ''
         ].filter(Boolean).join(' · ');
-        readings.push({ pair: pairKey, act: actKey, success, percent, roll, title: `${responder} → ${actor} · ${actKo} (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`, body: `시도: ${intentFn(actor, responder)} · ${success ? '성공' : '실패'} (${percent}%, 굴림 ${roll}) · ${beat}${extraTags ? ` [${extraTags}]` : ''}` });
-      } else if (packetPol >= 0.4 || (allyHit && personaInvolved)) {
-        // Warm packet lines, or fighting side by side with the protagonist (bounded by fixed NPC disposition).
-        const gain = Math.max(packetPol, allyHit && personaInvolved ? 0.4 : 0);
+        readings.push({ pair: pairKey, act: actKey, success, percent, roll, title: `${responder} → ${actor} · ${displayActKo} (${relsimStageKoOf(prevPair.stage, pairTrack)})`, body: `시도: ${intentFn(actor, responder)} · ${success ? '성공' : '실패'} (${percent}%, 굴림 ${roll}) · ${beat}${extraTags ? ` [${extraTags}]` : ''}` });
+      } else if (packetPol >= 0.25 || (allyHit && personaInvolved) || warmAimedHit) {
+        // Warm packet lines, fighting side by side, or warm NPC reaction aimed at the protagonist (bounded by fixed NPC disposition).
+        const gain = Math.max(packetPol, (allyHit && personaInvolved) || warmAimedHit ? 0.45 : 0);
         const affMin = disp?.bounds ? disp.bounds.min : 0;
         const affMax = disp?.bounds ? disp.bounds.max : 100;
         prevPair.calmTurns = Math.min(99, Number(prevPair.calmTurns || 0) + 1);
-        prevPair.affinity = clamp(prevPair.affinity + Math.round(gain * 5), affMin, affMax, prevPair.affinity);
-        prevPair.trust = clamp(prevPair.trust + Math.round(gain * 4), 0, 100, prevPair.trust);
+        prevPair.affinity = clamp(prevPair.affinity + Math.round(gain * (isTrustTrack ? 4 : 5)), affMin, affMax, prevPair.affinity);
+        prevPair.trust = clamp(prevPair.trust + Math.round(gain * (isTrustTrack ? 5 : 4)), 0, 100, prevPair.trust);
         prevPair.tension = clamp(prevPair.tension - 4, 0, 100, prevPair.tension);
         if (isNegativeStage(prevPair.stage) && canRecoverNegativeStage(prevPair, '')) {
           prevPair.stage = RELSIM_STAGES[relsimStageIdx(prevPair.stage) + 1];
           delete prevPair.tensionSubstage;
+        } else if (!isNegativeStage(prevPair.stage)) {
+          const dispMaxIdx = disp?.bounds?.maxStage ? relsimStageIdx(disp.bounds.maxStage) : (RELSIM_STAGES.length - 1);
+          const warmMaxIdx = Math.min(dispMaxIdx, RELSIM_STAGES.indexOf(isTrustTrack ? 'expressed' : 'tension'));
+          const curIdx = relsimStageIdx(prevPair.stage);
+          if (curIdx < warmMaxIdx) {
+            if (prevPair.stage === 'stranger' && prevPair.affinity >= 54 && prevPair.trust >= 52 && prevPair.tension <= 65) {
+              prevPair.stage = 'aware';
+            } else if (prevPair.stage === 'aware' && prevPair.affinity >= 58 && prevPair.trust >= 54 && prevPair.tension <= 65) {
+              prevPair.stage = 'tension';
+              if (!isTrustTrack) prevPair.tensionSubstage = resolveTensionSubstage(prevPair);
+            } else if (isTrustTrack && prevPair.stage === 'tension' && prevPair.affinity >= 62 && prevPair.trust >= 62 && prevPair.tension <= 55) {
+              prevPair.stage = 'expressed';
+            }
+          }
         }
         prevPair.lastUpdatedTurn = turnIdx;
         pairs[pairKey] = prevPair;
@@ -10605,7 +11125,7 @@
         pairs[pairKey] = prevPair;
         readings.push({
           pair: pairKey,
-          title: `${responder} → ${actor} · 경계·서먹함 (${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage})`,
+          title: `${responder} → ${actor} · 경계·서먹함 (${relsimStageKoOf(prevPair.stage, pairTrack)})`,
           body: `차갑거나 경계하는 기색 — 긴장 ${prevPair.tension} (호감 ${prevPair.affinity}은 그대로, 다음 행동이 관계를 정함)`
         });
       } else if (prevPair.lastOutcome) {
@@ -10629,17 +11149,33 @@
         pairs[pairKey] = prevPair;
       }
 
+      // Record per-turn relationship signal delta for the floating dashboard & diagnostics.
+      const affDelta = Number(prevPair.affinity ?? RELSIM_NEUTRAL_AFFINITY) - affinityBeforeTurn;
+      const trustDelta = Number(prevPair.trust ?? RELSIM_NEUTRAL_TRUST) - trustBeforeTurn;
+      const tensionDelta = Number(prevPair.tension ?? RELSIM_DEFAULT_TENSION) - tensionBeforeTurn;
+      const stageChanged = prevPair.stage !== stageBeforeTurn;
+      if (pairs[pairKey] && (affDelta !== 0 || trustDelta !== 0 || tensionDelta !== 0 || stageChanged)) {
+        prevPair.lastTurnDelta = {
+          turnIdx,
+          dAff: affDelta,
+          dTru: trustDelta,
+          dTen: tensionDelta,
+          stageFrom: stageBeforeTurn,
+          stageTo: prevPair.stage,
+          act: prevPair.lastOutcome?.turnIdx === turnIdx ? (prevPair.lastAct || '') : '',
+          source: 'rule'
+        };
+        pairs[pairKey] = prevPair;
+      }
+
       // Record enduring pivotal memory on stage transition, severe affinity/trust shock, or major milestone act.
       if (ent) {
-        const affDelta = Number(prevPair.affinity ?? RELSIM_NEUTRAL_AFFINITY) - affinityBeforeTurn;
-        const trustDelta = Number(prevPair.trust ?? RELSIM_NEUTRAL_TRUST) - trustBeforeTurn;
-        const stageChanged = prevPair.stage !== stageBeforeTurn;
         const milestoneAct = effectiveAct && ['confession', 'proposal', 'reunion', 'conflict_reconcile'].includes(effectiveAct.actKey) && prevPair.lastOutcome?.turnIdx === turnIdx && prevPair.lastOutcome?.success;
         const shockAct = prevPair.lastOutcome?.turnIdx === turnIdx && ['coercion', 'conflict'].includes(prevPair.lastAct);
         if (stageChanged || milestoneAct || shockAct || Math.abs(affDelta) >= 10 || Math.abs(trustDelta) >= 12) {
-          const stFromKo = RELSIM_STAGE_KO[stageBeforeTurn] || stageBeforeTurn;
-          const stToKo = RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage;
-          const deltaLabel = stageChanged ? `${stFromKo}→${stToKo}` : `${RELSIM_STAGE_KO[prevPair.stage] || prevPair.stage}`;
+          const stFromKo = relsimStageKoOf(stageBeforeTurn, pairTrack);
+          const stToKo = relsimStageKoOf(prevPair.stage, pairTrack);
+          const deltaLabel = stageChanged ? `${stFromKo}→${stToKo}` : `${relsimStageKoOf(prevPair.stage, pairTrack)}`;
           const evSummary = compactText(turn?.packet?.s || (milestoneAct ? `${actor}와의 ${effectiveAct.actKo} 성사` : (shockAct ? `${actor}와의 ${prevPair.lastAct === 'coercion' ? '강압·충돌' : '갈등·불신'} 사건` : '결정적 관계 변화')), 85);
           recordPivotalMemory(
             ent,
@@ -12480,7 +13016,7 @@
     return collapseFindings;
   };
 
-  const runReaderDomains = (state, turn, cards = DEFAULT_CARDS(), snapshot = null, continuityState = null, cfg = {}, loreEntries = [], persona = null) => {
+  const runReaderDomains = (state, turn, cards = DEFAULT_CARDS(), snapshot = null, continuityState = null, cfg = {}, loreEntries = [], persona = null, edits = null) => {
     const rState = state.reader || (state.reader = DEFAULT_READER_STATE());
     const turnIdx = Math.max(0, Number(turn?.turnIdx || turn?.turn || 0));
     const cont = continuityState || snapshot?.continuityState || null;
@@ -12494,7 +13030,8 @@
     const statusItems = analyzeStatusEffects(turn, cards, rState, cont, state.entities, persona, loreEntries, cfg, state.scopeId);
     const worldItems = cfg.enableWorldDynamics !== false ? analyzeWorldDynamics(turn, rState) : [];
     updateOffsceneRoster(turn, rState, state.entities, persona);
-    const relsimItems = cfg.enableRelSim !== false ? analyzeRelSim(turn, cards, rState, cont, state.entities, persona, loreEntries, cfg, state.scopeId, state.relations) : [];
+    const mergedRelationsForRelSim = edits?.relations ? { ...(state.relations || {}), ...(edits.relations || {}) } : state.relations;
+    const relsimItems = cfg.enableRelSim !== false ? analyzeRelSim(turn, cards, rState, cont, state.entities, persona, loreEntries, cfg, state.scopeId, mergedRelationsForRelSim) : [];
     const intimacyItems = cfg.enableIntimacy !== false ? analyzeIntimacy(turn, cards, rState, cont, state.entities, loreEntries, cfg, persona, state.scopeId, state.meta?.personaGender || '') : [];
     const collapseItems = syncCrossDomainGauges(state, rState, cards, loreEntries, persona, turn);
     const mergedStateItems = (() => {
@@ -12583,8 +13120,64 @@
     return compactText(parts.join(' · '), 120);
   };
 
-  // Promotes observed signals & queued proposals directly into saved Entity Core cards (respecting user deletions & canonical profile).
-  const autoRegisterCardsFromState = (state, cards, persona = null, turn = null, loreEntries = [], edits = null, cfg = {}) => {
+  // Extracts unique domain baseline traits from Lorebook + LIBRA main engine Long-Term Memory (episodes, profile, attributes, pivotal memories).
+  const extractBaselinesFromLoreAndLtm = (ent, loreText = '', ltmText = '') => {
+    const entText = [
+      ent?.profile?.coreMind, ent?.profile?.psyche, ent?.profile?.persona,
+      ent?.profile?.innerTension, ent?.profile?.bond, ent?.profile?.wound, ent?.profile?.fixation,
+      ...Object.entries(ent?.custom || {}).map(([k, v]) => `${k}: ${v}`),
+      ...Object.entries(ent?.attributes || {}).map(([k, v]) => `${k}: ${v?.value || v || ''}`),
+      ...ensureArray(ent?.pivotalMemories).map(m => m?.summary || '')
+    ].filter(Boolean).join('\n');
+    const corpus = [loreText, ltmText, entText].filter(Boolean).join('\n');
+    if (!corpus.trim()) return {};
+    const out = {};
+    const constHits = [];
+    const CONST_PATTERNS = [
+      [/추위(?:에|를)\s*(?:약하|잘\s*타)/, '추위에 약함'],
+      [/더위(?:에|를)\s*(?:약하|잘\s*타)/, '더위에 약함'],
+      [/저혈압/, '저혈압'], [/빈혈/, '빈혈'], [/불면증|잠을\s*잘\s*못\s*자/, '불면 경향'],
+      [/약골|허약|체력이\s*약/, '허약 체질'], [/강인한\s*체력|체력이\s*뛰어/, '강인한 체질'],
+      [/주량이\s*(?:약하|적)|술에\s*약/, '주량 약함'], [/주량이\s*(?:세|강)|술이\s*세/, '주량 강함'],
+      [/왼손잡이/, '왼손잡이'], [/알레르기/, '알레르기 있음'], [/특이\s*체질|민감한\s*체질/, '민감 체질']
+    ];
+    CONST_PATTERNS.forEach(([re, lbl]) => { if (re.test(corpus)) constHits.push(lbl); });
+    if (constHits.length) out.constitution = uniqueTexts(constHits, 3).join(', ');
+    const skillHits = [];
+    const SKILL_PATTERNS = [
+      [/요리(?:를\s*잘|가\s*특기|실력|솜씨)/, '요리'], [/응급\s*처치|의술|치료술/, '응급처치'],
+      [/검술|레이피어|도검/, '검술'], [/사격|총기|명사수/, '사격'], [/해킹|프로그래밍|보안/, '해킹·IT'],
+      [/협상|화술|설득력/, '협상·화술'], [/피아노|바이올린|기타|연주/, '악기 연주'],
+      [/운전|조종|승마/, '조종·승마'], [/암호\s*해독|고문서|속독/, '문헌·암호 해독']
+    ];
+    SKILL_PATTERNS.forEach(([re, lbl]) => { if (re.test(corpus)) skillHits.push(lbl); });
+    if (skillHits.length) out.everydaySkills = uniqueTexts(skillHits, 4).join(', ');
+    const toneHits = [];
+    [['애증', /애증/], ['집착', /집착/], ['보호', /보호\s*본능|지켜야/], ['죄책감', /죄책감|부채감/], ['미련', /미련/], ['동경', /동경/], ['경계', /깊은\s*경계|쉽게\s*믿지/]].forEach(([lbl, re]) => { if (re.test(corpus)) toneHits.push(lbl); });
+    if (toneHits.length) out.bondTones = uniqueTexts(toneHits, 3).join(', ');
+    const limitHits = [];
+    if (/육체(?:적)?\s*(?:진전|접촉)\s*(?:없음|금지|거부)/.test(corpus)) limitHits.push('육체 진전 금지');
+    if (/선(?:을)?\s*넘지\s*않|일정한\s*거리\s*유지/.test(corpus)) limitHits.push('거리 유지');
+    if (/폭력\s*금지|상처\s*주지\s*않/.test(corpus)) limitHits.push('폭력 금지');
+    if (limitHits.length) out.bondLimits = uniqueTexts(limitHits, 2).join(', ');
+    if (/절대\s*용서하지\s*않|결코\s*흔들리지\s*않|철저히\s*적대|원수\s*지간/.test(corpus)) {
+      out.disposition = 'hostile';
+    }
+    const sulkM = corpus.match(/서운하(?:면|거나|ㄹ\s*때)[^.\n]{2,36}|토라지(?:면|거나)[^.\n]{2,32}|말수가\s*줄고\s*[^.\n]{2,26}/);
+    if (sulkM) out.sulkStyle = compactText(sulkM[0], 56);
+    if (/비밀\s*연애|비밀\s*관계|숨기려/.test(corpus)) out.disclosure = 'secret';
+    const sensHits = [];
+    [['목덜미', /목덜미/], ['귓가', /귓가|귀\s*뒤/], ['허리선', /허리선|허리(?:가\s*민감|를\s*만지)/], ['쇄골', /쇄골/]].forEach(([lbl, re]) => {
+      if (re.test(corpus) && /민감|성감|약점|움찔|간지/.test(corpus)) sensHits.push(lbl);
+    });
+    if (sensHits.length) out.sensitiveZones = uniqueTexts(sensHits, 4).join(', ');
+    const boundM = corpus.match(/(?:강압|폭력|비동의|구속|트라우마)[^.\n]{0,28}(?:거부|금지|극도로\s*싫어|트라우마)/);
+    if (boundM) out.boundaries = compactText(boundM[0], 60);
+    return out;
+  };
+
+  // Promotes observed signals, Lorebook, LIBRA LTM & queued proposals into saved Entity Core baselines (respecting user deletions & canonical profile).
+  const autoRegisterCardsFromState = (state, cards, persona = null, turn = null, loreEntries = [], edits = null, cfg = {}, extra = {}) => {
     if (!state || !cards || typeof cards !== 'object' || cfg?.autoGenerateCards === false) return null;
     if (!state.reader || typeof state.reader !== 'object') state.reader = DEFAULT_READER_STATE();
     if (!state.reader.gauges || typeof state.reader.gauges !== 'object') state.reader.gauges = DEFAULT_READER_STATE().gauges;
@@ -12592,6 +13185,16 @@
     const dismissed = new Set(ensureArray(gauges.dismissedProposals));
     const pins = edits?.pins || {};
     const patch = {};
+    const ltmEpisodes = ensureArray(extra?.ltmEpisodes);
+    const ltmTextFor = (name, ent) => {
+      if (!ltmEpisodes.length || !name) return '';
+      const names = uniqueTexts([name, ...ensureArray(ent?.aliases)].filter(x => x && x.length >= 2), 5);
+      return ltmEpisodes
+        .map(ep => `${ep?.title || ''} ${ep?.summary || ''} ${ensureArray(ep?.facts).join(' ')}`)
+        .filter(txt => names.some(n => txt.includes(n)))
+        .slice(-6)
+        .join('\n');
+    };
 
     const canonGenderOf = (key, name) => normalizeGender(
       pins[key]?.gender
@@ -12666,7 +13269,9 @@
           nextTones = relScore <= -45 ? '증오' : '경계';
           pair.bondTones = [nextTones];
         }
-        const nextLimits = pair.kinshipLocked && !String(cur.limits || '').includes('혈연') ? '혈연·정사 잠금' : (cur.limits || '');
+        const nextLimits = pair.kinshipLocked
+          ? (String(cur.limits || '').includes('혈연') ? cur.limits : '혈연·정사 잠금')
+          : (String(cur.limits || '').trim() === '혈연·정사 잠금' ? '' : (cur.limits || ''));
         const curNotes = textOf(cur.notes || '');
         const hostileBond = nextTone === 'cold' || /증오|적의|경멸|원한/.test(nextTones);
         const staleNotes = (cur.tone && nextTone && cur.tone !== nextTone)
@@ -12831,33 +13436,64 @@
       if (!c?.auto) continue;
       const rKey = entityKey(c?.name);
       const rp = gauges.relsim?.pairs?.[`@persona::${rKey}`] || Object.values(gauges.relsim?.pairs || {}).find(p => entityKey(p?.to) === rKey);
-      if (rp?.kinshipLocked) {
+      if (rp?.kinshipLocked || rp?.track === 'trust') {
         profiles.splice(i, 1);
         profilesChanged = true;
-      } else if (c.disclosure === 'open') {
-        profiles[i] = { ...c, disclosure: 'public' };
-        profilesChanged = true;
+      } else {
+        const nextC = { ...c };
+        let rowChanged = false;
+        if (nextC.disclosure === 'open') {
+          nextC.disclosure = 'public';
+          rowChanged = true;
+        }
+        // Clear premature auto-stamped dating date/disclosure if the pair is not yet committed or settled.
+        if (rp && rp.stage !== 'settled' && !rp.committed) {
+          if (nextC.datingSince) { delete nextC.datingSince; rowChanged = true; }
+          if (nextC.disclosure) { delete nextC.disclosure; rowChanged = true; }
+        }
+        if (rowChanged) {
+          profiles[i] = nextC;
+          profilesChanged = true;
+        }
       }
     }
     for (const pair of Object.values(gauges.relsim?.pairs || {})) {
       const rRawName = textOf(pair?.to);
       const rKey = resolveExistingEntityKey(state, rRawName);
       const rName = state.entities?.[rKey]?.name || rRawName;
-      if (!isEligibleNpc(rKey, rName) || pair?.kinshipLocked) continue;
-      const romanticStage = ['expressed', 'settled'].includes(pair?.stage) || (pair?.stage === 'tension' && Number(pair?.affinity ?? RELSIM_NEUTRAL_AFFINITY) >= 65);
+      if (!isEligibleNpc(rKey, rName) || pair?.kinshipLocked || pair?.track === 'trust') continue;
+      const isCommittedCouple = pair?.stage === 'settled' || Boolean(pair?.committed);
+      const romanticStage = isCommittedCouple || pair?.stage === 'expressed' || (pair?.stage === 'tension' && Number(pair?.affinity ?? RELSIM_NEUTRAL_AFFINITY) >= 65);
       if (!romanticStage) continue;
-      if (dismissed.has(`deleted:relsimProfiles:${rKey}`) || profiles.some(c => resolveExistingEntityKey(state, c?.name) === rKey) || profiles.length >= 24) continue;
+      if (dismissed.has(`deleted:relsimProfiles:${rKey}`)) continue;
+      const existingIdx = profiles.findIndex(c => resolveExistingEntityKey(state, c?.name) === rKey);
       const ent = state.entities?.[rKey] || null;
       const lore = loreTextForEntity(rName, loreEntries, ent, cards);
       const bond = bonds.find(b => entityKey(b?.to) === rKey);
       const secretHit = /비밀\s*연애|비밀\s*관계|숨기|들키면|secret/i.test(`${lore.rawText}\n${bond?.notes || ''}\n${bond?.limits || ''}`);
-      const loveStyle = inferLoveStyleFromLore(lore.rawText);
       const rawTime = textOf(turn?.packet?.time || '');
-      const datingSince = rawTime ? compactText(rawTime, 20) : '';
+      const datingSince = isCommittedCouple && rawTime ? compactText(rawTime, 20) : '';
+      if (existingIdx >= 0) {
+        // Once committed/settled, fill in disclosure & first dating date on an existing auto profile.
+        if (isCommittedCouple && profiles[existingIdx]?.auto) {
+          const cur = { ...profiles[existingIdx] };
+          let rowChanged = false;
+          if (!cur.disclosure) { cur.disclosure = secretHit ? 'secret' : 'public'; rowChanged = true; }
+          if (!cur.datingSince && datingSince) { cur.datingSince = datingSince; rowChanged = true; }
+          if (!cur.sulkStyle && pair.sulkStyle) { cur.sulkStyle = compactText(pair.sulkStyle, 80); rowChanged = true; }
+          if (rowChanged) {
+            profiles[existingIdx] = cur;
+            profilesChanged = true;
+          }
+        }
+        continue;
+      }
+      if (profiles.length >= 24) continue;
+      const loveStyle = inferLoveStyleFromLore(lore.rawText);
       profiles.push({
         name: rName,
         loveStyle,
-        disclosure: secretHit ? 'secret' : 'public',
+        ...(isCommittedCouple ? { disclosure: secretHit ? 'secret' : 'public' } : {}),
         ...(datingSince ? { datingSince } : {}),
         ...(pair.sulkStyle ? { sulkStyle: compactText(pair.sulkStyle, 80) } : {}),
         auto: true
@@ -12915,6 +13551,78 @@
       patch.abilityCards = abilities;
     }
 
+    // Lorebook + LIBRA LTM automatic baseline enrichment for all eligible NPCs (fills only empty fields / auto records, never overwrites manual edits)
+    const disps = ensureArray(cards.npcDispositions).slice();
+    let dispsChanged = false;
+    for (const ent of Object.values(state.entities || {})) {
+      const eKey = ent?.key;
+      const eName = textOf(ent?.name || '');
+      if (!isEligibleNpc(eKey, eName)) continue;
+      const lore = loreTextForEntity(eName, loreEntries, ent, cards);
+      const ltmTxt = ltmTextFor(eName, ent);
+      const mined = extractBaselinesFromLoreAndLtm(ent, lore.rawText, ltmTxt);
+      if (!Object.keys(mined).length) continue;
+      if (mined.constitution && !dismissed.has(`deleted:bodyCards:${eKey}`)) {
+        const bi = bodies.findIndex(c => (resolveExistingEntityKey(state, c?.name) || entityKey(c?.name)) === eKey);
+        if (bi < 0 && bodies.length < 24) {
+          bodies.push({ name: eName, constitution: mined.constitution, auto: true });
+          bodiesChanged = true;
+        } else if (bi >= 0 && bodies[bi]?.auto && !bodies[bi].constitution) {
+          bodies[bi] = { ...bodies[bi], constitution: mined.constitution };
+          bodiesChanged = true;
+        }
+      }
+      if (mined.everydaySkills && !dismissed.has(`deleted:abilityCards:${eKey}`)) {
+        const ai = abilities.findIndex(c => (resolveExistingEntityKey(state, c?.name) || entityKey(c?.name)) === eKey);
+        if (ai < 0 && abilities.length < 24) {
+          abilities.push({ name: eName, system: 'everyday', everydaySkills: mined.everydaySkills, auto: true });
+          abilitiesChanged = true;
+        } else if (ai >= 0 && abilities[ai]?.auto && !abilities[ai].everydaySkills) {
+          abilities[ai] = { ...abilities[ai], everydaySkills: mined.everydaySkills };
+          abilitiesChanged = true;
+        }
+      }
+      if ((mined.bondTones || mined.bondLimits) && !dismissed.has(`deleted:bondCards:${eKey}`) && !dismissed.has(`prop:${eKey}`)) {
+        const bdi = bonds.findIndex(c => (resolveExistingEntityKey(state, c?.to) || entityKey(c?.to)) === eKey);
+        if (bdi >= 0 && bonds[bdi]?.auto) {
+          const cur = { ...bonds[bdi] };
+          let ch = false;
+          if (mined.bondTones && !cur.tones) { cur.tones = mined.bondTones; ch = true; }
+          if (mined.bondLimits && !cur.limits) { cur.limits = mined.bondLimits; ch = true; }
+          if (ch) { bonds[bdi] = cur; bondsChanged = true; }
+        }
+      }
+      if (mined.disposition && !dismissed.has(`deleted:npcDispositions:${eKey}`)) {
+        const di = disps.findIndex(c => (resolveExistingEntityKey(state, c?.name) || entityKey(c?.name)) === eKey);
+        if (di < 0 && disps.length < 24) {
+          disps.push({ name: eName, level: mined.disposition, note: '로어·장기기억 기반 자동 고정', auto: true });
+          dispsChanged = true;
+        }
+      }
+      if (mined.sulkStyle && !dismissed.has(`deleted:relsimProfiles:${eKey}`)) {
+        const pi = profiles.findIndex(c => (resolveExistingEntityKey(state, c?.name) || entityKey(c?.name)) === eKey);
+        if (pi >= 0 && profiles[pi]?.auto && !profiles[pi].sulkStyle) {
+          profiles[pi] = { ...profiles[pi], sulkStyle: mined.sulkStyle };
+          profilesChanged = true;
+        }
+      }
+      if ((mined.sensitiveZones || mined.boundaries) && !dismissed.has(`deleted:intimacyCards:${eKey}`)) {
+        const ii = intimacies.findIndex(c => (resolveExistingEntityKey(state, c?.name) || entityKey(c?.name)) === eKey);
+        if (ii >= 0 && intimacies[ii]?.auto) {
+          const cur = { ...intimacies[ii] };
+          let ch = false;
+          if (mined.sensitiveZones && !cur.sensitiveZones) { cur.sensitiveZones = mined.sensitiveZones; ch = true; }
+          if (mined.boundaries && !cur.boundaries) { cur.boundaries = mined.boundaries; ch = true; }
+          if (ch) { intimacies[ii] = cur; intimaciesChanged = true; }
+        }
+      }
+    }
+    if (bodiesChanged) { cards.bodyCards = bodies; patch.bodyCards = bodies; }
+    if (abilitiesChanged) { cards.abilityCards = abilities; patch.abilityCards = abilities; }
+    if (bondsChanged) { cards.bondCards = bonds; patch.bondCards = bonds; }
+    if (profilesChanged) { cards.relsimProfiles = profiles; patch.relsimProfiles = profiles; }
+    if (intimaciesChanged) { cards.intimacyCards = intimacies; patch.intimacyCards = intimacies; }
+    if (dispsChanged) { cards.npcDispositions = disps; patch.npcDispositions = disps; }
     return Object.keys(patch).length ? patch : null;
   };
 
@@ -12958,12 +13666,14 @@
       const ck = canonCardKey(c.name);
       if (seenBody.has(ck)) continue;
       const cg = canonGenderOf(c.name);
-      const spStr = c.species && ENTITY_SPECIES_PROFILES[c.species] && c.species !== 'human' ? ENTITY_SPECIES_PROFILES[c.species].label : '';
-      const ageStr = c.age != null && String(c.age).trim() !== '' ? `${c.age}세` : '';
+      const liveBody = state?.reader?.gauges?.body ? readerGaugeOf(state, 'body', state?.entities?.[ck]?.name || c.name) : null;
+      const hasLiveBio = Boolean(liveBody?.bio);
+      const spStr = (!hasLiveBio && c.species && ENTITY_SPECIES_PROFILES[c.species] && c.species !== 'human') ? ENTITY_SPECIES_PROFILES[c.species].label : '';
+      const ageStr = (!hasLiveBio && c.age != null && String(c.age).trim() !== '') ? `${c.age}세` : '';
       const agingStr = c.agingProfile && AGING_PROFILE_LABELS[c.agingProfile] && c.agingProfile !== 'normal' ? AGING_PROFILE_LABELS[c.agingProfile] : '';
       const reproStr = (cg !== 'male' && c.reproState && REPRO_STATE_LABELS[c.reproState] && c.reproState !== 'fertile') ? REPRO_STATE_LABELS[c.reproState] : '';
-      const cycleStr = (cg !== 'male' && c.cycleLengthDays) ? `주기 ${c.cycleLengthDays}일` : '';
-      const irregStr = (cg !== 'male' && c.cycleRegularity === 'irregular') ? '생리불순(불규칙 주기)' : '';
+      const cycleStr = (cg !== 'male' && !liveBody?.cycle && c.cycleLengthDays) ? `주기 ${c.cycleLengthDays}일` : '';
+      const irregStr = (cg !== 'male' && !liveBody?.cycle?.irregular && c.cycleRegularity === 'irregular') ? '생리불순(불규칙 주기)' : '';
       const detail = [spStr, ageStr, agingStr, reproStr, c.constitution, cycleStr, irregStr, c.baselineNotes].filter(Boolean).join(' · ');
       if (!detail) continue;
       seenBody.add(ck);
@@ -12974,12 +13684,13 @@
       if (skipCard(c?.name) || c?.system === 'none') continue;
       const ck = canonCardKey(c.name);
       if (seenAbility.has(ck)) continue;
-      const sysLabel = parseAbilitySystemsField(c.system || '').map(id => ABILITY_SYSTEMS[id]?.label || id).join(' + ');
+      const sysLabel = c.system === 'everyday' ? '' : parseAbilitySystemsField(c.system || '').map(id => ABILITY_SYSTEMS[id]?.label || id).join(' + ');
       const vesselLbl = ABILITY_VESSEL_LABELS[c.vesselScale || ''] || '';
       const talentLbl = ABILITY_TALENT_LABELS[c.innateTalent || ''] || '';
       const lbLbl = ABILITY_LIMIT_BREAK_LABELS[c.limitBreak || ''] || '';
       const detail = [
         sysLabel,
+        c.everydaySkills ? `특기:${compactText(c.everydaySkills, 50)}` : '',
         c.rank ? `등급/경지:${c.rank}` : '',
         vesselLbl ? `그릇:${vesselLbl}` : '',
         talentLbl ? `재능:${talentLbl}` : '',
@@ -13045,7 +13756,10 @@
       if (seenIntimacy.has(ck)) continue;
       const cg = canonGenderOf(c.name);
       const g = cg || normalizeGender(c.gender);
-      const detail = [g ? GENDER_LABEL_KO[g] : c.gender, c.baseLibido != null ? `기본 성욕 ${c.baseLibido}` : '', c.sensitiveZones ? `성감대:${c.sensitiveZones}` : '', c.dullZones ? `둔감대:${c.dullZones}` : '', c.likedPositions ? `선호체위:${c.likedPositions}` : '', c.dislikedPositions ? `기피체위:${c.dislikedPositions}` : '', c.stagePrefs, c.preferences, c.boundaries].filter(Boolean).join(' · ');
+      const liveIg = state?.reader?.gauges?.intimacy ? readerGaugeOf(state, 'intimacy', state?.entities?.[ck]?.name || c.name) : null;
+      const gStr = (!cg && g) ? GENDER_LABEL_KO[g] : '';
+      const libStr = (!liveIg && c.baseLibido != null) ? `기본 성욕 ${c.baseLibido}` : '';
+      const detail = [gStr, libStr, c.sensitiveZones ? `성감대:${c.sensitiveZones}` : '', c.dullZones ? `둔감대:${c.dullZones}` : '', c.likedPositions ? `선호체위:${c.likedPositions}` : '', c.dislikedPositions ? `기피체위:${c.dislikedPositions}` : '', c.stagePrefs, c.preferences, c.boundaries].filter(Boolean).join(' · ');
       if (!detail) continue;
       seenIntimacy.add(ck);
       lines.push(`- Intimacy Card (${state?.entities?.[ck]?.name || c.name}): ${detail}`);
@@ -13484,10 +14198,13 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     }
     return cands[(baseSeed + t) % cands.length];
   };
+  const EC_RELATIVE_DAY_WORD_RE = /(?:어제(?:저녁|아침|낮)?|어젯밤|어젯새벽|그저께|그끄저께|오늘(?:밤|아침|저녁|낮)?|내일(?:모레|아침|저녁|밤)?|모레|다음\s*날|이튿날|전날|전일|\byesterday\b|\blast\s+night\b|\btoday\b|\btonight\b|\btomorrow\b|\bnext\s+day\b)/i;
+  const hasUnquotedRelDayWord = (text = '') => EC_RELATIVE_DAY_WORD_RE.test(String(text || '').replace(/(['"“”‘’「」『』])(?:\\.|(?!\1).){1,60}\1/g, ' '));
   const trackedDetailsLineOf = (e, opts = {}) => {
     const custom = e?.custom && typeof e.custom === 'object' ? e.custom : {};
     const customCanon = new Set(Object.keys(custom).map(canonAspect));
     const omitOutfit = Boolean(opts?.hasOutfitLine);
+    const lastTurnIdx = Number(opts?.lastTurnIdx || 0);
     const entries = [];
     if (!opts?.inArchive) {
       Object.entries(custom).forEach(([k, v]) => {
@@ -13502,7 +14219,12 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const val = stripJoinedFactBlob(textOf(typeof obj === 'string' ? obj : obj?.value || ''));
       if (!val || (/["“”]/.test(val) && val.length > 48)) return;
       const pri = ACCUMULATIVE_ASPECTS.has(ck) ? 8 : ((ASPECT_GROUP_PRIORITY[aspectGroupOf(ck)] || 0) + (/^(?:신분|직업|역할|외모|특징)$/.test(ck) ? 2 : 0));
-      entries.push({ key: ck, val: compactText(val, 95), pri, turn: Number(obj?.turnIdx || 0) });
+      const attrTurn = Number(obj?.turnIdx || 0);
+      const compactVal = compactText(val, 95);
+      const stampedVal = (attrTurn > 0 && lastTurnIdx > 0 && attrTurn < lastTurnIdx && !/기준\]/.test(compactVal) && hasUnquotedRelDayWord(compactVal))
+        ? `${compactVal} [T${attrTurn} 기준]`
+        : compactVal;
+      entries.push({ key: ck, val: stampedVal, pri, turn: attrTurn });
     });
     if (!entries.length) return '';
     entries.sort((a, b) => (b.pri - a.pri) || (b.turn - a.turn));
@@ -13938,7 +14660,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     const facetLine = facet
       ? `Facet Lead (T${lastTurnIdx + 1}): ${facet.branch}=${compactText(facet.text, 80)} — ${FACET_CUE_GUIDE[facet.branch]}. 장면이 허락하는 만큼만, 직전 턴과 다른 결로.`
       : '';
-    const detailsLine = trackedDetailsLineOf(e, { inArchive: Boolean(opts?.inArchive), hasOutfitLine: Boolean(outfitRefLine), sceneMode });
+    const detailsLine = trackedDetailsLineOf(e, { inArchive: Boolean(opts?.inArchive), hasOutfitLine: Boolean(outfitRefLine), sceneMode, lastTurnIdx });
     const filteredLibidoLine = sceneMode === 'combat' ? '' : libidoLine;
     const filteredRecent = (sceneMode === 'intimate' || sceneMode === 'combat') ? recent.slice(-2) : recent;
     const lines = [
@@ -14681,8 +15403,9 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     const disp = resolveNpcDisposition(e.name, cards, state?.entities);
     if (rp || disp) {
       const rpBits = [
+        rp?.track === 'trust' ? 'track=trust(non-romantic)' : '',
         disp ? `fixedDisposition=${disp.label}` : '',
-        rp?.stage ? `stage=${RELSIM_STAGE_KO[rp.stage] || rp.stage}(${rp.stage})` : '',
+        rp?.stage ? `stage=${relsimStageKoOf(rp.stage, rp.track)}(${rp.stage})` : '',
         rp?.affinity != null ? `affinity=${rp.affinity}/100` : '',
         rp?.trust != null ? `trust=${rp.trust}/100` : '',
         rp?.tension != null ? `tension=${rp.tension}/100` : '',
@@ -14795,7 +15518,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     hits.sort((a, b) => (b.key.length - a.key.length) || (Number(focus.has(b.key)) - Number(focus.has(a.key))));
     return hits[0] || null;
   };
-  const applyProfiles = (state, parsed, turnIdx, focusKeys = [], persona = null, edits = null) => {
+  const applyProfiles = (state, parsed, turnIdx, focusKeys = [], persona = null, edits = null, cards = null) => {
     const list = ensureArray(parsed?.entities || parsed?.characters);
     let applied = 0;
     const TRANSIENT_LOCK_NOISE_RE = /(?:단추를\s*두어\s*개|차림$|옷차림$|입고\s*있|벗고\s*있|걸치고\s*있|서\s*있음$|앉아\s*있음$)/;
@@ -14829,6 +15552,22 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       e.locks = pinnedLocks
         ? profile.continuityLocks.slice()
         : filterContinuityLocks([...profile.continuityLocks, ...e.locks]);
+      // Apply AI-assessed relationship delta into edits.timeline so it persists cleanly across rebuilds.
+      const rd = raw?.relDelta && typeof raw.relDelta === 'object' ? raw.relDelta : null;
+      if (rd && edits && !isPersonaKey(e.key, persona)) {
+        const dAff = Math.round(clamp(rd.affinity ?? 0, -12, 12, 0));
+        const dTru = Math.round(clamp(rd.trust ?? 0, -12, 12, 0));
+        const dTen = Math.round(clamp(rd.tension ?? 0, -12, 12, 0));
+        const reason = compactText(rd.reason || '', 120);
+        if (dAff !== 0 || dTru !== 0 || dTen !== 0) {
+          timelineOp(state, edits, {
+            kind: 'relsim',
+            key: e.key,
+            name: e.name,
+            patch: { source: 'ai-rel-delta', deltaAffinity: dAff, deltaTrust: dTru, deltaTension: dTen, aiRelReason: reason }
+          }, turnIdx, [], cards, persona);
+        }
+      }
       applied += 1;
     });
     return applied;
@@ -16242,11 +16981,55 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const pk = found?.pairKey || `@persona::${name.toLowerCase()}`;
       const prev = pairs[pk] || { from: '@persona', to: name, stage: 'stranger', affinity: RELSIM_NEUTRAL_AFFINITY, trust: RELSIM_NEUTRAL_TRUST, tension: RELSIM_DEFAULT_TENSION, activeSession: '', lastAct: '', lastOutcome: null, lastUpdatedTurn: t };
       const next = { ...prev };
-      ['affinity', 'trust', 'tension'].forEach((f) => { if (p[f] != null && Number.isFinite(Number(p[f]))) next[f] = Math.round(clamp(p[f], 0, 100, prev[f])); });
-      // A hand-set affinity becomes where the pair rests on quiet turns (a chosen rival stays a rival).
-      if (p.affinity != null && Number.isFinite(Number(p.affinity))) next.anchorAffinity = next.affinity;
+      const affBefore = Number(prev.affinity ?? RELSIM_NEUTRAL_AFFINITY);
+      const truBefore = Number(prev.trust ?? RELSIM_NEUTRAL_TRUST);
+      const tenBefore = Number(prev.tension ?? RELSIM_DEFAULT_TENSION);
+      const stageBefore = prev.stage;
+      const isAiRelDelta = p.source === 'ai-rel-delta' || p.deltaAffinity != null || p.deltaTrust != null || p.deltaTension != null;
+      if (isAiRelDelta) {
+        const disp = cards ? resolveNpcDisposition(name, cards, state?.entities) : null;
+        const affMin = disp?.bounds ? disp.bounds.min : 0;
+        const affMax = disp?.bounds ? disp.bounds.max : 100;
+        const dAff = Math.round(clamp(p.deltaAffinity || 0, -12, 12, 0));
+        const dTru = Math.round(clamp(p.deltaTrust || 0, -12, 12, 0));
+        const dTen = Math.round(clamp(p.deltaTension || 0, -12, 12, 0));
+        if (dAff !== 0) next.affinity = Math.round(clamp((next.affinity ?? RELSIM_NEUTRAL_AFFINITY) + dAff, affMin, affMax, next.affinity ?? RELSIM_NEUTRAL_AFFINITY));
+        if (dTru !== 0) next.trust = Math.round(clamp((next.trust ?? RELSIM_NEUTRAL_TRUST) + dTru, 0, 100, next.trust ?? RELSIM_NEUTRAL_TRUST));
+        if (dTen !== 0) next.tension = Math.round(clamp((next.tension ?? RELSIM_DEFAULT_TENSION) + dTen, 0, 100, next.tension ?? RELSIM_DEFAULT_TENSION));
+        if (p.aiRelReason) next.lastAiRelReason = compactText(p.aiRelReason, 120);
+        next.lastAiRelTurn = t;
+        const dispMaxIdx = disp?.bounds?.maxStage ? relsimStageIdx(disp.bounds.maxStage) : (RELSIM_STAGES.length - 1);
+        const curIdx = relsimStageIdx(next.stage);
+        if (dAff > 0 || dTru > 0) {
+          if (isNegativeStage(next.stage) && canRecoverNegativeStage(next, '')) {
+            next.stage = RELSIM_STAGES[curIdx + 1];
+            delete next.tensionSubstage;
+          } else if (!isNegativeStage(next.stage) && curIdx < dispMaxIdx && canAdvanceStage(next, RELSIM_STAGE_THRESHOLDS, '')) {
+            next.stage = RELSIM_STAGES[curIdx + 1];
+            if (next.stage === 'tension' && next.track !== 'trust') next.tensionSubstage = resolveTensionSubstage(next);
+            else delete next.tensionSubstage;
+          }
+        } else if (dAff < 0 || dTru < 0) {
+          applyNegativeStageDrop(next, 'conflict');
+        }
+      } else {
+        ['affinity', 'trust', 'tension'].forEach((f) => { if (p[f] != null && Number.isFinite(Number(p[f]))) next[f] = Math.round(clamp(p[f], 0, 100, prev[f])); });
+        // A hand-set affinity becomes where the pair rests on quiet turns (a chosen rival stays a rival).
+        if (p.affinity != null && Number.isFinite(Number(p.affinity))) next.anchorAffinity = next.affinity;
+      }
+      if (p.track === 'trust' || p.track === 'romantic') {
+        next.track = p.track;
+        if (p.trackManual != null) next.trackManual = Boolean(p.trackManual);
+      }
       if (RELSIM_STAGES.includes(p.stage)) {
+        const wasSettled = prev.stage === 'settled';
         next.stage = p.stage;
+        if (next.stage === 'settled' && next.track !== 'trust') next.committed = true;
+        else if (wasSettled || isNegativeStage(next.stage) || next.stage === 'stranger' || next.stage === 'aware') {
+          delete next.committed;
+          delete next.committedAct;
+          delete next.committedTurn;
+        }
         if (next.stage === 'tension') next.tensionSubstage = resolveTensionSubstage(next);
         else delete next.tensionSubstage;
         if (p.affinity == null && p.trust == null && p.tension == null) {
@@ -16264,6 +17047,25 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
             next.anchorAffinity = next.affinity;
           }
         }
+      }
+      const dAffApplied = Number(next.affinity ?? RELSIM_NEUTRAL_AFFINITY) - affBefore;
+      const dTruApplied = Number(next.trust ?? RELSIM_NEUTRAL_TRUST) - truBefore;
+      const dTenApplied = Number(next.tension ?? RELSIM_DEFAULT_TENSION) - tenBefore;
+      const stageChangedApplied = next.stage !== stageBefore;
+      if (dAffApplied !== 0 || dTruApplied !== 0 || dTenApplied !== 0 || stageChangedApplied) {
+        const prevDelta = prev.lastTurnDelta && Number(prev.lastTurnDelta.turnIdx || 0) === t ? prev.lastTurnDelta : null;
+        const srcTag = isAiRelDelta ? 'ai' : 'manual';
+        next.lastTurnDelta = {
+          turnIdx: t,
+          dAff: (prevDelta ? Number(prevDelta.dAff || 0) : 0) + dAffApplied,
+          dTru: (prevDelta ? Number(prevDelta.dTru || 0) : 0) + dTruApplied,
+          dTen: (prevDelta ? Number(prevDelta.dTen || 0) : 0) + dTenApplied,
+          stageFrom: prevDelta?.stageFrom || stageBefore,
+          stageTo: next.stage,
+          act: prevDelta?.act || '',
+          reason: compactText(p.aiRelReason || prevDelta?.reason || '', 40),
+          source: prevDelta && prevDelta.source !== srcTag ? `${prevDelta.source}+${srcTag}` : srcTag
+        };
       }
       next.calmTurns = 0;
       next.userTurn = t;
@@ -16515,7 +17317,8 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
 
   const timelineOp = (state, edits, edit, turnIdx, loreEntries = [], cards = null, persona = null) => {
     const entry = { ...edit, patch: { ...(edit.patch || {}) }, turnIdx: Math.max(0, Number(turnIdx) || 0), at: now(), seq: (edits.seq = Number(edits.seq || 0) + 1) };
-    const same = edits.timeline.find(x => x.kind === entry.kind && x.key === entry.key && Number(x.turnIdx) === entry.turnIdx);
+    const isAiDeltaEntry = Boolean(entry.patch?.source === 'ai-rel-delta');
+    const same = edits.timeline.find(x => x.kind === entry.kind && x.key === entry.key && Number(x.turnIdx) === entry.turnIdx && Boolean(x.patch?.source === 'ai-rel-delta') === isAiDeltaEntry);
     if (same) {
       if (entry.kind === 'secret' && same.patch?.op === 'add' && (entry.patch?.op === 'reveal' || entry.patch?.op === 'unreveal')) {
         same.patch = { ...same.patch, revealed: entry.patch.op === 'reveal', revealedTurn: entry.patch.op === 'reveal' ? entry.turnIdx : 0 };
@@ -16647,7 +17450,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     const d = textOf(dimension).toLowerCase();
     return REL_DIM_POLARITY[d] != null ? d : (REL_DIM_ALIASES[d] || d);
   };
-  const REL_POS_RE = /(신뢰|믿|애정|사랑|좋아|호감|고마|감사|의지(?:하|했|해|할|함|가\s*되|를\s*하)|친밀|아끼|다정|지키|보호|설레|끌리|끌림|존경|우정|동료애|전우애|든든|안심|\btrust(?:s|ed|ing|ful)?\b|\blov(?:e|es|ed|ing)\b|\blik(?:es|ed)\b|\bcar(?:e|es|ed|ing)\b|\bprotect\w*|\bfond\w*|\bgrateful\b|\brespect\w*|\bfriend\w*|\ball(?:y|ies)\b|\bwarm(?:th|ly)?\b|\brel(?:y|ies|ied)\b)/gi;
+  const REL_POS_RE = /(신뢰|믿|애정|사랑|좋아|호감|호의|고마|감사|의지(?:하|했|해|할|함|가\s*되|를\s*하)|친밀|친근|아끼|다정|온화|따뜻|배려|지키|보호|설레|설렘|수줍|편안|반가|기쁨|기뻐|행복|끌리|끌림|존경|우정|동료애|전우애|든든|안심|\btrust(?:s|ed|ing|ful)?\b|\blov(?:e|es|ed|ing)\b|\blik(?:es|ed)\b|\bcar(?:e|es|ed|ing)\b|\bprotect\w*|\bfond\w*|\bgrateful\b|\brespect\w*|\bfriend\w*|\ball(?:y|ies)\b|\bwarm(?:th|ly)?\b|\brel(?:y|ies|ied)\b)/gi;
   // Words about the relationship itself (weight 1).
   const REL_NEG_RE = /(증오|혐오|미워|미움|싫어|싫다|적대|분노|원망|배신|불신|의심|경계(?!선|\s*(?:를|을|가|이)?\s*(?:넘|허물|무너|모호|흐려|없|짓|나누)|에\s*(?:서|선|있|걸|놓)|\s*(?:너머|지역|구역|근무|초소)|병)|냉담|무시(?:하|했|당)|실망|질투|경멸|복수|편하게\s*두지\s*않|가만두지|살의|적의|냉소|\bhat(?:e|es|ed|red|ing)\b|\b(?:dis|mis)trust\w*|\bsuspic\w*|\bwar(?:y|iness)\b|\banger\b|\bangry\b|\bbetray\w*|\bcold(?:ly|ness)?\b|\bresent\w*|\bcontempt\w*|\bjealous\w*|\bdislik\w*|\bdespis\w*|\bloath\w*|\bhostil\w*)/gi;
   // Words about the situation (a threat, pain, a fight): weak evidence about how two people feel (weight 0.4).
@@ -16863,21 +17666,27 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       personality
     };
   };
+  const OLDER_KIN_TERM_RE = /^(?:친)?(?:언니|누나|오빠|형)$/;
   const extractExplicitLoreCalling = (speakerMeta, targetMeta) => {
     const raw = String(speakerMeta?.loreRaw || '');
     if (!raw || !targetMeta?.name) return null;
+    const ageGap = (speakerMeta?.age != null && targetMeta?.age != null) ? (targetMeta.age - speakerMeta.age) : null;
     const tNames = uniqueTexts([targetMeta.name, targetMeta.given].filter(x => x && x.length >= 1), 4);
     for (const tn of tNames) {
       const esc = tn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(`${esc}(?:을|를|에게|한테|께|은|는|쪽을)?\\s*['"「『“‘]([^'"」』”’\\n]{1,14})['"」』”’]\\s*(?:이?라고|라)\\s*(?:부른|부르|칭한|칭하|호칭)`);
+      // Exclude subject particles (은/는) so "소연은 '언니'라고 부른다" does not invert direction
+      const re = new RegExp(`${esc}(?:을|를|에게|한테|께|쪽을)\\s*['"「『“‘]([^'"」』”’\\n]{1,14})['"」』”’]\\s*(?:이?라고|라)\\s*(?:부른|부르|칭한|칭하|호칭)`);
       const m = raw.match(re);
       if (m && m[1]) {
         const term = compactText(m[1], 16);
-        if (term) return { calling: term, register: '' };
+        if (term && !(ageGap != null && ageGap < 0 && OLDER_KIN_TERM_RE.test(term))) return { calling: term, register: '' };
       }
       const reEn = new RegExp(`calls?\\s+${esc}\\s+["'“‘]([^"'”’\\n]{1,20})["'”’]`, 'i');
       const me = raw.match(reEn);
-      if (me && me[1]) return { calling: compactText(me[1], 18), register: '' };
+      if (me && me[1]) {
+        const term = compactText(me[1], 18);
+        if (term && !(ageGap != null && ageGap < 0 && OLDER_KIN_TERM_RE.test(term))) return { calling: term, register: '' };
+      }
     }
     return null;
   };
@@ -16888,17 +17697,41 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     const ctx = `${aSentences} ${recTxt}`;
     const bSelf = `${targetMeta.loreRaw || ''} ${recTxt}`;
     if (!ctx.trim() && !bSelf.trim()) return '';
+    const ageGap = (speakerMeta?.age != null && targetMeta?.age != null) ? (targetMeta.age - speakerMeta.age) : null;
+    const bEscPat = bNames.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
     if (/(?:여보|남편|아내|부부|배우자|spouse|husband|wife)/i.test(ctx)) return 'spouse';
     if (/(?:연인|애인|약혼|남자친구|여자친구|남친|여친|lover|fianc)/i.test(ctx)) return 'lover';
-    if (/(?:친?아버지|친?아빠|친?어머니|친?엄마|부모|father|mother|parent)/i.test(ctx)) return 'parent';
-    if (/(?:친?오빠|친?형|친?언니|친?누나|older\s*(?:brother|sister))/i.test(ctx)) return 'older_sibling';
-    if (/(?:친?동생|남동생|여동생|younger\s*(?:brother|sister))/i.test(ctx)) return 'younger_sibling';
+    if (/(?:친?아버지|친?아빠|친?어머니|친?엄마|부모|father|mother|parent)/i.test(ctx)) {
+      if (ageGap == null || ageGap >= 12) return 'parent';
+    }
+    const hasOlderSib = /(?:친?오빠|친?형|친?언니|친?누나|older\s*(?:brother|sister))/i.test(ctx);
+    const hasYoungerSib = /(?:친?동생|남동생|여동생|younger\s*(?:brother|sister))/i.test(ctx);
+    if (hasOlderSib || hasYoungerSib) {
+      // Age difference is authoritative for sibling direction (positive => target is older)
+      if (ageGap != null) {
+        if (ageGap > 0) return 'older_sibling';
+        if (ageGap < 0) return 'younger_sibling';
+        return '';
+      }
+      // When ages are unknown, check Korean possessive direction: "B의 언니/오빠/형/누나" means speaker is older
+      if (bEscPat && new RegExp(`(?:${bEscPat})(?:의|에게는?)\\s*(?:친)?(?:오빠|형|언니|누나)`).test(ctx)) return 'younger_sibling';
+      if (bEscPat && new RegExp(`(?:${bEscPat})(?:의|에게는?)\\s*(?:친?동생|남동생|여동생)`).test(ctx)) return 'older_sibling';
+      return hasOlderSib ? 'older_sibling' : 'younger_sibling';
+    }
     if (/(?:주인님|주인|아가씨|도련님|전하|폐하|공주|왕자|황제|lord|lady|master|mistress)/i.test(ctx)) {
       if (/(?:아가씨|도련님|공주|왕자|황제|전하|폐하|주인)/.test(bSelf)) return 'master';
     }
     if (/(?:스승|사부|멘토|mentor|master)/i.test(ctx)) return 'mentor';
-    if (/(?:선배|senior|senpai)/i.test(ctx)) return 'senior';
-    if (/(?:후배|junior|kouhai)/i.test(ctx)) return 'junior';
+    if (/(?:선배|senior|senpai)/i.test(ctx)) {
+      if (ageGap != null && ageGap <= -4) return 'junior';
+      if (bEscPat && new RegExp(`(?:${bEscPat})(?:의|에게는?)\\s*선배`).test(ctx)) return 'junior';
+      return 'senior';
+    }
+    if (/(?:후배|junior|kouhai)/i.test(ctx)) {
+      if (ageGap != null && ageGap >= 4) return 'senior';
+      if (bEscPat && new RegExp(`(?:${bEscPat})(?:의|에게는?)\\s*후배`).test(ctx)) return 'senior';
+      return 'junior';
+    }
     if (/(?:교수|선생님|교사|담임|professor|teacher)/i.test(ctx) || /(?:교수|선생님|담임)/.test(bSelf)) return 'teacher';
     if (/(?:팀장|부장|과장|대표|회장|사장|국장|실장|단장|대장|기사단장|상사|boss|captain|chief|director)/i.test(ctx)) return 'boss';
     if (/(?:부하|제자|비서|하인|집사|메이드|subordinate|apprentice|secretary|butler|maid)/i.test(ctx)) return 'subordinate';
@@ -16920,7 +17753,9 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         ? (bt['@persona'] || (persona?.key ? bt[persona.key] : null))
         : bt[bNorm];
       if (targetVoice && typeof targetVoice === 'object') {
-        const topAddr = Object.entries(targetVoice.addressing || {}).sort((x, y) => Number(y[1] || 0) - Number(x[1] || 0))[0];
+        const topAddr = Object.entries(targetVoice.addressing || {})
+          .filter(([k]) => isPlausibleCallingToken(k, tg))
+          .sort((x, y) => Number(y[1] || 0) - Number(x[1] || 0))[0];
         const vReg = registerLabelKoOf(Number(targetVoice.formal || 0), Number(targetVoice.casual || 0));
         if (topAddr && topAddr[0]) {
           return {
@@ -17005,14 +17840,14 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       calling = (isHostile && isBluntPers) ? fullName : ((isClose && isWarmPers) ? `${given} 선배` : '선배');
       register = (isBluntPers && isClose && !isFormalPers) ? '반존대' : (isHostile && isBluntPers ? '반말' : '존댓말');
       relTag = '선배';
-    } else if (role === 'older_sibling') {
+    } else if (role === 'older_sibling' && (ageGap == null || ageGap > 0)) {
       calling = olderKinTerm();
       register = (isFormalPers && !isClose) ? '반존대' : '반말';
-      relTag = '연상(형제·자매)';
-    } else if (role === 'younger_sibling') {
+      relTag = ageGap != null ? `연상(+${ageGap}세·형제·자매)` : '연상(형제·자매)';
+    } else if (role === 'younger_sibling' || (role === 'older_sibling' && ageGap != null && ageGap < 0)) {
       calling = isFormalPers && !isClose ? givenCci : givenVoc;
       register = isFormalPers && !isClose ? '존댓말' : '반말';
-      relTag = '동생';
+      relTag = ageGap != null ? `연하(${ageGap}세·동생)` : '동생';
     } else if (role === 'lover') {
       calling = isHostile ? fullName : (isFormalPers ? givenCci : (isWarmPers ? `${givenVoc}` : (isBluntPers ? given : '자기')));
       register = isFormalPers ? '존댓말' : '반말';
@@ -17108,7 +17943,8 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     const score = Math.round(clamp(base.score + Number(off?.offset || 0), -100, 100, 0));
     const trust = base.trust == null && off?.trustOffset == null ? null : Math.round(clamp((base.trust ?? 50) + Number(off?.trustOffset || 0), 0, 100, 50));
     const tension = base.tension == null && off?.tensionOffset == null ? null : Math.round(clamp((base.tension ?? 20) + Number(off?.tensionOffset || 0), 0, 100, 20));
-    const offsetEdited = Boolean(off && (off.offset || off.trustOffset != null || off.tensionOffset != null || off.calling || off.callingRegister));
+    const metricOffsetEdited = Boolean(off && (off.offset || off.trustOffset != null || off.tensionOffset != null));
+    const offsetEdited = Boolean(metricOffsetEdited || (off && (off.calling || off.callingRegister)));
     const autoAddr = inferInterpersonalAddressing(state, edits, aNorm, bNorm, { ...base, score, trust, tension }, ignored, persona, opts);
     const manualCalling = textOf(off?.calling || '');
     const manualRegister = textOf(off?.callingRegister || '');
@@ -17117,14 +17953,24 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     const callingSource = (manualCalling || manualRegister) ? 'manual' : autoAddr.source;
     const callingBasis = (manualCalling || manualRegister) ? '직접 설정' : autoAddr.basis;
     const callingEdited = Boolean(manualCalling || manualRegister);
+    const manualTrack = (off?.track === 'romantic' || off?.track === 'trust') ? off.track : '';
+    const npcGenderForTrack = aNorm !== PERSONA_KEY ? normalizeGender(state?.entities?.[aNorm]?.gender || state?.entities?.[aNorm]?.profile?.gender || '') : '';
+    const personaGenderForTrack = normalizeGender(state?.meta?.personaGender || (persona?.key ? (state?.entities?.[persona.key]?.gender || state?.entities?.[persona.key]?.profile?.gender || '') : ''));
+    const track = manualTrack
+      || (base.pair?.track === 'trust' || base.pair?.track === 'romantic' ? base.pair.track : '')
+      || (aNorm !== PERSONA_KEY && bNorm === PERSONA_KEY
+        ? resolveRelSimTrack({ npcGender: npcGenderForTrack, personaGender: personaGenderForTrack, kinshipLocked: Boolean(base.pair?.kinshipLocked), cfg: opts?.cfg || null, manualTrack })
+        : 'romantic');
     return {
       ...base,
       score,
       trust,
       tension,
+      track,
+      trackManual: Boolean(manualTrack || base.pair?.trackManual),
       label: scaleLabel('relation', score),
       offsetEdited,
-      edited: offsetEdited || isUserHeld(base.pair),
+      edited: metricOffsetEdited || isUserHeld(base.pair),
       hasData: base.source !== 'none' || Boolean(off),
       calling,
       callingRegister,
@@ -17148,6 +17994,18 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       if (cleanVal) cur[metric] = cleanVal;
       else delete cur[metric];
       edits.relations[k] = cur;
+      return { ok: true };
+    }
+    if (metric === 'track') {
+      const nextTrack = value === 'trust' ? 'trust' : (value === 'romantic' ? 'romantic' : '');
+      const k = `${aNorm}->${bNorm}`;
+      const cur = { ...(edits.relations[k] || {}), from: nameOf(aNorm), to: nameOf(bNorm), at: now() };
+      if (nextTrack) cur.track = nextTrack;
+      else delete cur.track;
+      edits.relations[k] = cur;
+      if (aNorm !== PERSONA_KEY && bNorm === PERSONA_KEY && nextTrack) {
+        timelineOp(state, edits, { kind: 'relsim', key: aNorm, name: nameOf(aNorm), patch: { track: nextTrack, trackManual: true } }, turnIdx, [], null, persona);
+      }
       return { ok: true };
     }
     if (aNorm !== PERSONA_KEY && bNorm === PERSONA_KEY) {
@@ -17421,7 +18279,8 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         const ev = g.records[0];
         const vibePart = vibeLabel ? `, chemistry=${vibeLabel}` : '';
         const notePart = ev ? ` — ${ev.dimension}: ${compactText(ev.value, 70)}` : (np?.note ? ` — ${compactText(np.note, 65)}` : '');
-        lines.push(`${e.name} -> ${targetName}: ${g.label} (${signedNum(g.score)})${g.trust != null ? `, trust ${g.trust}` : ''}${g.tension != null && g.tension >= 48 ? `, tension ${g.tension}` : ''}${g.stage ? `, stage ${RELSIM_STAGE_KO[g.stage] || g.stage}` : ''}${addrPart}${vibePart}${notePart}`);
+        const trackPart = g.track === 'trust' && c.key === PERSONA_KEY ? ', 신뢰·비연애' : '';
+        lines.push(`${e.name} -> ${targetName}: ${g.label} (${signedNum(g.score)})${g.trust != null ? `, trust ${g.trust}` : ''}${g.tension != null && g.tension >= 48 ? `, tension ${g.tension}` : ''}${g.stage ? `, stage ${relsimStageKoOf(g.stage, g.track)}` : ''}${trackPart}${addrPart}${vibePart}${notePart}`);
       }
       if (c.key === PERSONA_KEY && lines.length < limit) {
         const pg = relationGauge(state, edits, PERSONA_KEY, e.key, ignored, persona, opts);
@@ -17502,175 +18361,256 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
   // ══════════════════════════════════════════════════════════════════════════
   // App look (character list on the left, the selected character on the right)
   // ══════════════════════════════════════════════════════════════════════════
+  const EC_ICO = Object.freeze({
+    globe: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
+    star: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+    brain: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/></svg>',
+    shirt: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/></svg>',
+    activity: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>',
+    merge: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>',
+    eyeOff: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>',
+    img: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>',
+    pin: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>',
+    search: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
+    pencil: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>',
+    compass: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>',
+    book: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>',
+    layers: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+    lock: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+    tag: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/></svg>',
+    tag: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/></svg>',
+    heart: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>',
+    pulse: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/><path d="M3.22 12H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27"/></svg>',
+    zap: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+    flame: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>',
+    shield: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg>',
+    panelLeft: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>',
+    x: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>'
+  });
   const EC_CSS = `
-.ec{display:grid;grid-template-columns:248px minmax(0,1fr);flex:1;min-height:0;width:100%}
-.ec-side{display:flex;flex-direction:column;min-height:0;border-right:1px solid #232836;background:#0e1117}
-.ec-side-hd{display:flex;align-items:center;gap:8px;padding:12px 12px 10px 16px;border-bottom:1px solid #1b202a}
-.ec-side-title{font-size:12.5px;font-weight:700;color:#c9cfdb}.ec-side-title b{margin-left:6px;color:var(--ext-accent)}
-.ec-side-hd .ext-app-btn{margin-left:auto;padding:5px 10px}
-.ec-list{flex:1;overflow:auto;padding:8px}
-.ec-item{display:flex;align-items:center;gap:10px;width:100%;padding:8px 9px;margin-bottom:2px;border:1px solid transparent;border-radius:11px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.ec-item:hover{background:#151923}
-.ec-item.is-on{background:color-mix(in srgb,var(--ext-accent) 11%,#151923);border-color:color-mix(in srgb,var(--ext-accent) 42%,transparent)}
+.ec,.ec-settings{--ec-bg:#0b0d12;--ec-surface:#11141c;--ec-surface-2:#161a24;--ec-surface-3:#1b202e;--ec-hover:#1e2433;--ec-line:rgba(255,255,255,.07);--ec-line-strong:rgba(255,255,255,.14);--ec-text:#eceff5;--ec-text-2:#9aa3b5;--ec-text-3:#646e82;--ec-accent:var(--ext-accent,#38bdf8);--ec-accent-soft:rgba(56,189,248,.12);--ec-accent-border:rgba(56,189,248,.34);--ec-ok:#52c997;--ec-ok-soft:rgba(82,201,151,.12);--ec-warn:#e9bc5f;--ec-warn-soft:rgba(233,188,95,.12);--ec-err:#ee7979;--ec-err-soft:rgba(238,121,121,.12);--ec-gold:#d9b574;--ec-pink:#f472b6;--ec-mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--ec-text);-webkit-font-smoothing:antialiased}
+.ec{display:grid;grid-template-columns:256px minmax(0,1fr);flex:1;min-height:0;width:100%;background:var(--ec-bg);position:relative}
+.ec.is-side-closed{grid-template-columns:minmax(0,1fr)}
+.ec.is-side-closed .ec-side{display:none}
+.ec.has-drawer{grid-template-columns:256px minmax(0,1fr) 410px}
+.ec.is-side-closed.has-drawer{grid-template-columns:minmax(0,1fr) 410px}
+.ec-drawer{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--ec-line-strong);background:var(--ec-surface)}
+.ec-drawer-hd{flex:none;height:48px;padding:0 16px;border-bottom:1px solid var(--ec-line);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ec-drawer-title{font-size:13.5px;font-weight:600;color:var(--ec-text);display:inline-flex;align-items:center;gap:7px}
+.ec-drawer-body{flex:1;overflow:auto;padding:16px}
+.ec-drawer-body .ec-settings{max-width:none;padding:0}
+.ec-drawer-body .ec-set-row{grid-template-columns:minmax(0,1fr) 150px;gap:10px}
+.ec-pair-row{margin-bottom:14px;align-items:stretch}
+.ec-pair-row>.ext-app-card{margin-bottom:0;height:100%}
+.ec ::-webkit-scrollbar,.ec-settings ::-webkit-scrollbar{width:6px;height:6px}
+.ec ::-webkit-scrollbar-track,.ec-settings ::-webkit-scrollbar-track{background:transparent}
+.ec ::-webkit-scrollbar-thumb,.ec-settings ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.11);border-radius:999px}
+.ec ::-webkit-scrollbar-thumb:hover,.ec-settings ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.22)}
+.ec .ext-app-card,.ec-settings .ext-app-card{background:var(--ec-surface);border:1px solid var(--ec-line);border-radius:12px;padding:16px 18px;margin-bottom:14px;box-shadow:none}
+.ec .ext-app-btn,.ec-settings .ext-app-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:28px;padding:4px 10px;border-radius:8px;border:1px solid var(--ec-line);background:var(--ec-surface-2);color:var(--ec-text-2);font-size:12px;font-weight:500;transition:background .14s,color .14s,border-color .14s}
+.ec .ext-app-btn:hover,.ec-settings .ext-app-btn:hover{background:var(--ec-hover);color:var(--ec-text);border-color:var(--ec-line-strong)}
+.ec .ext-app-btn-primary,.ec-settings .ext-app-btn-primary,.ec .ext-app-btn.is-active,.ec-settings .ext-app-btn.is-active{background:var(--ec-accent-soft);border-color:var(--ec-accent-border);color:#7dd3fc}
+.ec .ext-app-btn-primary:hover,.ec-settings .ext-app-btn-primary:hover{background:rgba(56,189,248,.2);color:#bae6fd}
+.ec .ext-app-input,.ec .ext-app-select,.ec-settings .ext-app-input,.ec-settings .ext-app-select{background:var(--ec-bg);border:1px solid var(--ec-line);border-radius:8px;color:var(--ec-text);font-size:12.5px;transition:border-color .14s}
+.ec .ext-app-input:focus,.ec .ext-app-select:focus,.ec-settings .ext-app-input:focus,.ec-settings .ext-app-select:focus{border-color:var(--ec-accent-border);outline:none}
+.ec .ext-gauge-track{height:7px;border-radius:999px;background:var(--ec-bg);border:1px solid var(--ec-line)}
+.ec .ext-gauge-num{font-family:var(--ec-mono);font-size:12px;font-weight:600}
+.ec .ext-gauge-state{font-size:11px;border-radius:999px;padding:1px 7px}
+.ec-side{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--ec-line);background:var(--ec-surface)}
+.ec-side-top{padding:12px 12px 10px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--ec-line)}
+.ext-app-btn[data-ext-win-action="refresh"] .ext-win-ico{display:inline!important;font-size:14px;line-height:1}
+.ext-app-btn[data-ext-win-action="refresh"] .ext-win-txt{display:none!important}
+.ext-app-btn[data-ext-win-action="refresh"]{min-width:30px;padding:4px 8px!important}
+.ec-side-hd{display:flex;align-items:center;gap:6px}
+.ec-side-title{font-size:12px;font-weight:600;color:var(--ec-text-2)}.ec-side-title b{margin-left:5px;color:var(--ec-accent);font-family:var(--ec-mono)}
+.ec-side-hd .ec-side-toggle-btn{margin-left:0;width:26px;min-width:26px;min-height:26px;padding:0;background:transparent;border-color:transparent;color:var(--ec-text-2)}
+.ec-side-hd .ec-side-toggle-btn:hover{background:var(--ec-surface-2);border-color:var(--ec-line);color:var(--ec-text)}
+.ec-side-hd .ec-side-add-btn{margin-left:auto;min-height:26px;padding:3px 9px;font-size:11.5px}
+.ec-side-expand-btn{position:absolute;top:12px;left:12px;z-index:15;width:28px;min-width:28px;min-height:28px;padding:0!important;background:var(--ec-surface)!important;border:1px solid var(--ec-line-strong)!important;color:var(--ec-text-2)!important;box-shadow:0 4px 12px rgba(0,0,0,.35)}
+.ec-side-expand-btn:hover{color:var(--ec-accent)!important;border-color:var(--ec-accent-border)!important}
+.ec.is-side-closed .ec-main{padding-left:48px}
+.ec-side-search-wrap{position:relative;display:flex;align-items:center}
+.ec-side-search-ico{position:absolute;left:9px;color:var(--ec-text-3);display:inline-flex;pointer-events:none}
+.ec-side-search{width:100%;height:30px;padding:0 10px 0 30px;background:var(--ec-bg);border:1px solid var(--ec-line);border-radius:8px;font-size:12px;color:var(--ec-text);outline:none;transition:border-color .14s}
+.ec-side-search:focus{border-color:var(--ec-accent-border)}
+.ec-side-group{padding:8px 8px 4px;font-size:10.5px;font-weight:600;letter-spacing:.05em;color:var(--ec-text-3);display:flex;align-items:center;justify-content:space-between}
+.ec-side-ft{flex:none;padding:9px 12px;border-top:1px solid var(--ec-line);display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--ec-text-3)}
+.ec-side-ft-st{display:inline-flex;align-items:center;gap:6px;color:var(--ec-text-2)}
+.ec-side-ft-dot{width:6px;height:6px;border-radius:50%;background:var(--ec-ok)}
+.ec-side-ft-dot.is-off{background:var(--ec-text-3)}
+.ec-list{flex:1;overflow:auto;padding:6px 8px 12px}
+.ec-item{display:flex;align-items:center;gap:10px;width:100%;padding:7px 9px;margin-bottom:2px;border:1px solid transparent;border-radius:9px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .14s,border-color .14s}
+.ec-item:hover{background:var(--ec-surface-2)}
+.ec-item.is-on{background:var(--ec-accent-soft);border-color:var(--ec-accent-border)}
 .ec-item-main{display:block;min-width:0;flex:1}
-.ec-item-name{display:block;font-size:13.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ec-item-sub{display:block;font-size:11.5px;color:#7d8597;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ec-av{flex:none;width:32px;height:32px;border-radius:10px;display:grid;place-items:center;font-weight:750;font-size:13.5px;color:#0d1016;background:var(--av,#94a3b8);overflow:hidden;position:relative;padding:0}
-.ec-av.is-lg{width:48px;height:48px;border-radius:14px;font-size:20px}.ec-av.is-sm{width:24px;height:24px;border-radius:8px;font-size:11.5px}
-.ec-av.has-img{background:#121620;border:1px solid #2a3142}
+.ec-item-name{display:block;font-size:13px;font-weight:550;color:var(--ec-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ec-item-sub{display:block;font-size:11.5px;color:var(--ec-text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ec-av{flex:none;width:32px;height:32px;border-radius:9px;display:grid;place-items:center;font-weight:700;font-size:13px;color:#0b0d12;background:var(--av,#94a3b8);overflow:hidden;position:relative;padding:0;border:1px solid rgba(255,255,255,.1)}
+.ec-av.is-lg{width:60px;height:60px;border-radius:14px;font-size:22px}.ec-av.is-sm{width:24px;height:24px;border-radius:7px;font-size:11px}
+.ec-av.has-img{background:var(--ec-surface-2);border:1px solid var(--ec-line-strong)}
 .ec-av-img{width:100%;height:100%;object-fit:cover;object-position:center 18%;display:block}
 .ec-av-btn{appearance:none;border:0;background:transparent;padding:0;margin:0;cursor:pointer;position:relative;border-radius:14px;flex:none;display:inline-flex}
-.ec-av-btn:hover .ec-av{box-shadow:0 0 0 2px var(--ext-accent)}
-.ec-av-badge{position:absolute;right:-3px;bottom:-3px;width:19px;height:19px;border-radius:999px;background:#151923;border:1px solid #33405a;color:#e8eaf0;font-size:10.5px;display:grid;place-items:center;box-shadow:0 2px 6px rgba(0,0,0,.45)}
+.ec-av-btn:hover .ec-av{box-shadow:0 0 0 2px var(--ec-accent)}
+.ec-av-badge{position:absolute;right:-3px;bottom:-3px;width:20px;height:20px;border-radius:999px;background:var(--ec-surface-3);border:1px solid var(--ec-line-strong);color:var(--ec-text-2);display:grid;place-items:center;box-shadow:0 2px 6px rgba(0,0,0,.45)}
 .ec-asset-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
 .ec-asset-toolbar .ext-app-input{flex:1;min-width:160px}
-.ec-asset-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px}
-.ec-asset-tile{display:flex;flex-direction:column;gap:5px;padding:6px;border-radius:10px;border:1px solid #232836;background:#11151d;min-width:0}
-.ec-asset-tile.is-picked{border-color:var(--ext-accent);box-shadow:inset 0 0 0 1px var(--ext-accent);background:#151b28}
-.ec-asset-thumb{position:relative;width:100%;aspect-ratio:1/1;border-radius:7px;overflow:hidden;background:#0b0e14;display:grid;place-items:center;cursor:pointer;border:0;padding:0;color:#7d8597;font-size:11px}
+.ec-asset-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:9px}
+.ec-asset-tile{display:flex;flex-direction:column;gap:5px;padding:7px;border-radius:10px;border:1px solid var(--ec-line);background:var(--ec-surface-2);min-width:0;transition:border-color .14s}
+.ec-asset-tile:hover{border-color:var(--ec-line-strong)}
+.ec-asset-tile.is-picked{border-color:var(--ec-accent-border);box-shadow:inset 0 0 0 1px var(--ec-accent-border);background:rgba(56,189,248,.07)}
+.ec-asset-thumb{position:relative;width:100%;aspect-ratio:1/1;border-radius:7px;overflow:hidden;background:var(--ec-bg);display:grid;place-items:center;cursor:pointer;border:0;padding:0;color:var(--ec-text-3);font-size:11px}
 .ec-asset-thumb img{width:100%;height:100%;object-fit:cover;object-position:center 15%;display:block}
-.ec-asset-name{font-size:11px;color:#c9cfdb;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
+.ec-asset-name{font-size:11px;font-family:var(--ec-mono);color:var(--ec-text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
 .ec-asset-meta{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
-.ec-asset-pill{font-size:10px;padding:0 5px;border-radius:5px;background:#1a1f2b;color:#8f98ab;border:1px solid #262c3a;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ec-asset-pill{font-size:10px;padding:0 5px;border-radius:5px;background:var(--ec-surface-3);color:var(--ec-text-2);border:1px solid var(--ec-line);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ec-asset-actions{display:flex;gap:4px;flex-wrap:wrap;margin-top:auto}
-.ec-asset-actions .ec-x{font-size:10.5px;padding:2px 5px;background:#171c28;border:1px solid #262d3d}
-.ec-asset-zoom{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start;padding:12px;margin-bottom:12px;border-radius:11px;background:#0b0e14;border:1px solid #2e3545}
-.ec-asset-zoom img{width:168px;max-height:220px;object-fit:contain;border-radius:8px;background:#11151d;flex:none}
+.ec-asset-actions .ec-x{font-size:10.5px;padding:2px 6px;background:var(--ec-bg);border:1px solid var(--ec-line);border-radius:6px}
+.ec-asset-zoom{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start;padding:12px;margin-bottom:12px;border-radius:11px;background:var(--ec-bg);border:1px solid var(--ec-line-strong)}
+.ec-asset-zoom img{width:168px;max-height:220px;object-fit:contain;border-radius:8px;background:var(--ec-surface);flex:none}
 .ec-outfit-list{display:flex;flex-direction:column;gap:10px}
-.ec-outfit-card{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border-radius:11px;border:1px solid #232836;background:#11151d}
-.ec-outfit-card.is-disabled{opacity:.58}
-.ec-outfit-thumb{flex:none;width:62px;height:62px;border-radius:9px;overflow:hidden;background:#0b0e14;border:1px solid #262c3a;display:grid;place-items:center;color:#6b7386;font-size:20px}
+.ec-outfit-card{display:flex;gap:12px;align-items:flex-start;padding:12px;border-radius:10px;border:1px solid var(--ec-line);background:var(--ec-surface-2)}
+.ec-outfit-card.is-disabled{opacity:.55}
+.ec-outfit-thumb{flex:none;width:62px;height:62px;border-radius:9px;overflow:hidden;background:var(--ec-bg);border:1px solid var(--ec-line);display:grid;place-items:center;color:var(--ec-text-3);font-size:20px}
 .ec-outfit-thumb img{width:100%;height:100%;object-fit:cover;object-position:center 15%;display:block}
 .ec-outfit-body{flex:1;min-width:0}
-.ec-outfit-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px}
-.ec-outfit-title{font-size:13.5px;font-weight:700;color:#e8eaf0}
-.ec-precond-place{border-color:rgba(45,212,191,.38)!important;color:#5eead4!important}
-.ec-precond-sit{border-color:rgba(244,114,182,.38)!important;color:#f9a8d4!important}
+.ec-outfit-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px}
+.ec-outfit-title{font-size:13.5px;font-weight:600;color:var(--ec-text)}
+.ec-precond-place{border-color:rgba(45,212,191,.34)!important;color:#5eead4!important}
+.ec-precond-sit{border-color:rgba(244,114,182,.34)!important;color:#f9a8d4!important}
 .ec-preset-chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
-.ec-preset-chip{appearance:none;border:1px solid #2a3142;background:#141923;color:#c9cfdb;border-radius:999px;padding:3px 9px;font:inherit;font-size:11px;cursor:pointer}
-.ec-preset-chip:hover{border-color:var(--ext-accent);color:#fff}
-.ec-mod-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px;padding:8px 10px;border-radius:9px;border:1px solid #1e2432;background:#0e121a}
-.ec-mod-chip{appearance:none;border:1px solid #2a3142;background:#141923;color:#9aa2b3;border-radius:999px;padding:3px 9px;font:inherit;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
-.ec-mod-chip:hover{border-color:var(--ext-accent);color:#fff}
-.ec-mod-chip.is-auto{cursor:default;border-color:rgba(74,222,128,.35);background:rgba(74,222,128,.08);color:#86efac}
-.ec-mod-chip.is-active{border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.12);color:#7dd3fc}
-.ec-prefix-cand-box{margin-top:10px;padding:8px 10px;border-radius:9px;border:1px dashed #2b3347;background:#0e121a}
+.ec-preset-chip{appearance:none;border:1px solid var(--ec-line);background:var(--ec-bg);color:var(--ec-text-2);border-radius:999px;padding:3px 10px;font:inherit;font-size:11px;cursor:pointer;transition:border-color .14s,color .14s}
+.ec-preset-chip:hover{border-color:var(--ec-accent-border);color:var(--ec-text)}
+.ec-mod-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px;padding:8px 10px;border-radius:9px;border:1px solid var(--ec-line);background:var(--ec-bg)}
+.ec-mod-chip{appearance:none;border:1px solid var(--ec-line);background:var(--ec-surface-2);color:var(--ec-text-2);border-radius:999px;padding:3px 9px;font:inherit;font-size:11px;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.ec-mod-chip:hover{border-color:var(--ec-accent-border);color:var(--ec-text)}
+.ec-mod-chip.is-auto{cursor:default;border-color:rgba(82,201,151,.32);background:var(--ec-ok-soft);color:var(--ec-ok)}
+.ec-mod-chip.is-active{border-color:var(--ec-accent-border);background:var(--ec-accent-soft);color:#7dd3fc}
+.ec-prefix-cand-box{margin-top:10px;padding:9px 11px;border-radius:9px;border:1px dashed var(--ec-line-strong);background:var(--ec-bg)}
 .ec-prefix-cand{display:inline-flex;align-items:center;gap:5px;padding:2px 6px 2px 8px}
-.ec-prefix-cand .ec-x{font-size:11px;padding:1px 6px;border:1px solid #2a3142;background:#141923;color:#7dd3fc}
-.ec-prefix-cand .ec-x.is-dim{color:#7d8597;border-color:transparent;background:transparent;padding:1px 4px}
-.ec-dot{flex:none;width:7px;height:7px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.16)}
-.ec-sep{height:1px;background:#1b202a;margin:6px 4px 8px}
-.ec-main{min-width:0;min-height:0;overflow:auto;padding:18px 20px 28px}
-.ec-hero{display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px 14px;margin-bottom:14px}
-.ec-hero-main{min-width:0;flex:1 1 220px}
-.ec-hero-name{font-size:19px;font-weight:750;line-height:1.3;overflow-wrap:anywhere}
-.ec-hero-sub{font-size:12.5px;color:#9aa2b3;margin-top:2px}
-.ec-hero-act{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
-.ec-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}
-.ec-chip{padding:1px 9px;border-radius:999px;font-size:11.5px;border:1px solid #2e3545;color:#9aa2b3;background:#121620}
-.ec-chip.is-live{color:#4ade80;border-color:rgba(74,222,128,.38)}.ec-chip.is-edit{color:#facc15;border-color:rgba(250,204,21,.38)}.ec-chip.is-manual{color:#38bdf8;border-color:rgba(56,189,248,.4)}.ec-chip.is-warn{color:#fb923c;border-color:rgba(251,146,60,.4)}
-.ec-chip.is-auto-on{color:#4ade80;border-color:rgba(74,222,128,.4);background:rgba(74,222,128,.1);font-weight:600;white-space:nowrap}
-.ec-chip.is-auto-off{color:#7d8597;border-color:#2a3040;background:#121620;font-weight:500;white-space:nowrap}
-.ec-seg{display:flex;gap:4px;padding:4px;margin-bottom:14px;background:#0e1117;border:1px solid #232836;border-radius:12px;overflow-x:auto}
-.ec-seg button{flex:1;appearance:none;border:0;background:transparent;color:#9aa2b3;font:inherit;font-size:12.5px;padding:7px 10px;border-radius:9px;cursor:pointer;white-space:nowrap}
-.ec-seg button:hover{color:#e8eaf0}.ec-seg button.is-on{background:#1b2130;color:#e8eaf0;box-shadow:inset 0 -2px 0 var(--ext-accent)}
-.ec-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.ec-prefix-cand .ec-x{font-size:11px;padding:1px 6px;border:1px solid var(--ec-line);background:var(--ec-surface-2);color:#7dd3fc}
+.ec-prefix-cand .ec-x.is-dim{color:var(--ec-text-3);border-color:transparent;background:transparent;padding:1px 4px}
+.ec-dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--ec-ok);box-shadow:0 0 0 3px rgba(82,201,151,.16)}
+.ec-sep{height:1px;background:var(--ec-line);margin:8px 6px}
+.ec-main{min-width:0;min-height:0;overflow:auto;padding:20px 24px 36px;background:var(--ec-bg)}
+.ec-main-inner{max-width:1060px;margin:0 auto}
+.ec-hero{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px 16px;margin-bottom:14px;padding:16px 18px;border-radius:14px;background:var(--ec-surface);border:1px solid var(--ec-line)}
+.ec-hero-main{min-width:0;flex:1 1 200px}
+.ec-hero-name{font-size:18.5px;font-weight:650;letter-spacing:-.02em;line-height:1.3;color:var(--ec-text);overflow-wrap:anywhere}
+.ec-hero-sub{font-size:12px;color:var(--ec-text-3);margin-top:3px;font-family:var(--ec-mono)}
+.ec-hero-act{display:flex;gap:5px;flex-wrap:nowrap;align-items:center;justify-content:flex-end;margin-left:auto;flex-shrink:0}
+.ec-hero-act .ext-app-btn{padding:4px 9px;font-size:12px;white-space:nowrap;flex-shrink:0;gap:4px}
+.ec-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.ec-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:500;border:1px solid var(--ec-line);color:var(--ec-text-2);background:var(--ec-surface-2)}
+.ec-chip.is-live{color:var(--ec-ok);border-color:rgba(82,201,151,.32);background:var(--ec-ok-soft)}
+.ec-chip.is-edit{color:var(--ec-warn);border-color:rgba(233,188,95,.32);background:var(--ec-warn-soft)}
+.ec-chip.is-manual{color:var(--ec-accent);border-color:var(--ec-accent-border);background:var(--ec-accent-soft)}
+.ec-chip.is-warn{color:#fb923c;border-color:rgba(251,146,60,.36);background:rgba(251,146,60,.1)}
+.ec-chip.is-auto-on{color:var(--ec-ok);border-color:rgba(82,201,151,.32);background:var(--ec-ok-soft);font-weight:600;white-space:nowrap}
+.ec-chip.is-auto-off{color:var(--ec-text-3);border-color:var(--ec-line);background:var(--ec-surface-2);font-weight:500;white-space:nowrap}
+.ec-seg{display:flex;gap:4px;margin-bottom:16px;border-bottom:1px solid var(--ec-line);overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.ec-seg::-webkit-scrollbar{display:none}
+.ec-seg button{display:inline-flex;align-items:center;justify-content:center;gap:7px;appearance:none;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ec-text-2);font:inherit;font-size:13px;font-weight:500;padding:10px 14px;margin-bottom:0;cursor:pointer;white-space:nowrap;transition:color .14s,border-color .14s}
+.ec-seg button:hover{color:var(--ec-text)}
+.ec-seg button.is-on{color:var(--ec-accent);border-bottom-color:var(--ec-accent)}
+.ec-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
 .ec-toolbar .ec-hint{flex:1;min-width:200px;margin:0}
 .ec-inline{display:flex;gap:6px;align-items:center}.ec-inline .ext-app-select{width:auto;min-width:130px}
-.ec-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ec-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .ec-grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-.ec-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.ec-cards{display:flex;flex-direction:column;gap:14px}
 .ec-cards>.ext-app-card{margin:0}
-.ec-box{background:#11151d;border:1px solid #232836;border-radius:11px;padding:9px 12px;min-width:0}
-.ec-box-label{display:flex;align-items:center;gap:6px;font-size:11.5px;color:#7d8597;margin-bottom:3px}
-.ec-box-hint{color:#525a6b}.ec-spacer{flex:1}
-.ec-box-val{font-size:13px;line-height:1.55;overflow-wrap:anywhere;white-space:pre-wrap}
-.ec-box-val.is-empty{color:#4b5263}
-.ec-mark{flex:none;font-size:10.5px;color:#facc15}
-.ec-x{appearance:none;border:0;background:transparent;color:#7d8597;cursor:pointer;font:inherit;font-size:12px;padding:0 3px;border-radius:5px}.ec-x:hover{color:#e8eaf0;background:#1d2230}
-.ec-h{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 10px;font-size:14px;font-weight:650}
-.ec-h .ec-h-act{margin-left:auto;display:flex;gap:6px;align-items:center}
+.ec-box{background:var(--ec-surface-2);border:1px solid var(--ec-line);border-radius:9px;padding:10px 12px;min-width:0}
+.ec-box-label{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--ec-text-3);margin-bottom:4px;letter-spacing:.01em}
+.ec-box-hint{color:var(--ec-text-3);font-weight:400}.ec-spacer{flex:1}
+.ec-box-val{font-size:13px;line-height:1.55;color:var(--ec-text);overflow-wrap:anywhere;white-space:pre-wrap}
+.ec-box-val.is-empty{color:var(--ec-text-3)}
+.ec-mark{flex:none;font-size:10.5px;color:var(--ec-warn)}
+.ec-x{appearance:none;border:0;background:transparent;color:var(--ec-text-3);cursor:pointer;font:inherit;font-size:12px;padding:1px 5px;border-radius:5px;transition:color .14s,background .14s}.ec-x:hover{color:var(--ec-text);background:var(--ec-surface-3)}
+.ec-h{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 12px;font-size:13.5px;font-weight:600;color:var(--ec-text)}
+.ec-h .ec-h-act{margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .ec-h .ec-muted{font-weight:400}
-.ec-sub-h{display:flex;align-items:center;gap:8px;margin:14px 0 8px;font-size:12.5px;font-weight:650;color:#c9cfdb}
-.ec-hint{font-size:11.5px;color:#6b7386;line-height:1.55;margin-top:6px}
-.ec-hint-inline{font-weight:400;font-size:11.5px;color:#6b7386}
-.ec-muted{font-size:12px;color:#6b7386}
-.ec-ul{margin:0;padding-left:18px;font-size:13px;line-height:1.65}
-.ec-kv{display:grid;grid-template-columns:minmax(80px,30%) minmax(0,1fr) auto;gap:4px 10px;font-size:13px;align-items:baseline}
-.ec-kv>.k{color:#9aa2b3;overflow-wrap:anywhere}.ec-kv>.v{overflow-wrap:anywhere;min-width:0}.ec-kv>.m{font-size:11px;color:#525a6b;white-space:nowrap}
+.ec-sub-h{display:flex;align-items:center;gap:8px;margin:14px 0 8px;font-size:12px;font-weight:600;color:var(--ec-text-2)}
+.ec-hint{font-size:11.5px;color:var(--ec-text-3);line-height:1.55;margin-top:6px}
+.ec-hint-inline{font-weight:400;font-size:11.5px;color:var(--ec-text-3)}
+.ec-muted{font-size:12px;color:var(--ec-text-3)}
+.ec-ul{margin:0;padding-left:18px;font-size:13px;line-height:1.65;color:var(--ec-text-2)}
+.ec-kv{display:grid;grid-template-columns:minmax(80px,30%) minmax(0,1fr) auto;gap:6px 10px;font-size:12.5px;align-items:baseline}
+.ec-kv>.k{color:var(--ec-text-2);font-weight:500;overflow-wrap:anywhere}.ec-kv>.v{color:var(--ec-text);overflow-wrap:anywhere;min-width:0}.ec-kv>.m{font-size:11px;color:var(--ec-text-3);white-space:nowrap}
 .ec-attrs{display:flex;flex-direction:column;gap:6px;container-type:inline-size}
-.ec-attr{--g:#7d8597;display:grid;grid-template-columns:minmax(64px,7.5em) minmax(0,1fr) auto;gap:3px 12px;align-items:baseline;padding:8px 10px 8px 11px;border:1px solid #232836;border-left:3px solid var(--g);border-radius:9px;background:#11151d}
-.ec-attr[data-g="mind"]{--g:#f472b6}.ec-attr[data-g="body"]{--g:#38bdf8}.ec-attr[data-g="bond"]{--g:#34d399}
-.ec-attr[data-g="look"]{--g:#fbbf24}.ec-attr[data-g="will"]{--g:#a78bfa}.ec-attr[data-g="place"]{--g:#2dd4bf}
-.ec-attr-k{font-size:12px;font-weight:650;color:var(--g);overflow-wrap:anywhere;line-height:1.45}
-.ec-attr-v{font-size:13px;line-height:1.55;color:#e3e6ed;overflow-wrap:anywhere;min-width:0}
-.ec-attr-m{display:flex;align-items:center;gap:4px;font-size:11px;color:#6b7386;white-space:nowrap;font-variant-numeric:tabular-nums}
-.ec-attr.is-user{background:#151a14;border-color:#2b3324;border-left-color:var(--g)}
-.ec-attr-user{padding:0 6px;border-radius:6px;background:rgba(250,204,21,.12);color:#facc15;font-size:10.5px}
+.ec-attr{--g:var(--ec-text-3);display:grid;grid-template-columns:minmax(64px,7.5em) minmax(0,1fr) auto;gap:3px 12px;align-items:baseline;padding:8px 11px;border:1px solid var(--ec-line);border-left:3px solid var(--g);border-radius:9px;background:var(--ec-surface-2)}
+.ec-attr[data-g="mind"]{--g:#f472b6}.ec-attr[data-g="body"]{--g:#38bdf8}.ec-attr[data-g="bond"]{--g:#52c997}
+.ec-attr[data-g="look"]{--g:#e9bc5f}.ec-attr[data-g="will"]{--g:#a78bfa}.ec-attr[data-g="place"]{--g:#2dd4bf}
+.ec-attr-k{font-size:12px;font-weight:600;color:var(--g);overflow-wrap:anywhere;line-height:1.45}
+.ec-attr-v{font-size:13px;line-height:1.55;color:var(--ec-text);overflow-wrap:anywhere;min-width:0}
+.ec-attr-m{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--ec-text-3);white-space:nowrap;font-family:var(--ec-mono);font-variant-numeric:tabular-nums}
+.ec-attr.is-user{background:rgba(233,188,95,.05);border-color:rgba(233,188,95,.22);border-left-color:var(--g)}
+.ec-attr-user{padding:0 6px;border-radius:6px;background:var(--ec-warn-soft);color:var(--ec-warn);font-size:10.5px}
 @container (max-width:420px){.ec-attr{grid-template-columns:minmax(0,1fr) auto}.ec-attr-v{grid-column:1/-1;grid-row:2}}
-.ec-read{display:flex;flex-direction:column;gap:2px;padding:7px 0;border-top:1px dashed #232836;font-size:12.5px}
-.ec-read b{font-weight:600;color:#d5dae4}.ec-read span{color:#9aa2b3}
-.ec-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
-.ec-tag{padding:1px 8px;border-radius:7px;font-size:11.5px;background:#1a1f2b;color:#c9cfdb;border:1px solid #262c3a}
+.ec-read{display:flex;flex-direction:column;gap:2px;padding:7px 0;border-top:1px solid var(--ec-line);font-size:12.5px}
+.ec-read b{font-weight:600;color:var(--ec-text)}.ec-read span{color:var(--ec-text-2)}
+.ec-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.ec-tag{padding:2px 9px;border-radius:999px;font-size:11.5px;background:var(--ec-surface-2);color:var(--ec-text-2);border:1px solid var(--ec-line)}
 .ec-rel-card{container-type:inline-size;min-width:0}
-.ec-rel-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.ec-rel-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .ec-rel-grid>*{min-width:0}
-.ec-calling-box{margin-top:8px;padding:7px 9px;border-radius:9px;border:1px solid #222938;background:#0f131b;display:flex;flex-direction:column;gap:5px;min-width:0}
-.ec-calling-hd{display:flex;align-items:center;gap:6px;font-size:11.5px;color:#9aa2b3;min-width:0}
-.ec-calling-hd b{color:#d5dae4;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ec-calling-src{margin-left:auto;font-size:10.5px;padding:1px 6px;border-radius:6px;background:#1a1f2b;color:#9aa2b3;border:1px solid #262c3a;white-space:nowrap}
-.ec-calling-src.is-manual{color:#38bdf8;border-color:rgba(56,189,248,.4);background:rgba(56,189,248,.08)}
-.ec-calling-src.is-voice{color:#34d399;border-color:rgba(52,211,153,.4);background:rgba(52,211,153,.08)}
-.ec-calling-src.is-lore_explicit{color:#f472b6;border-color:rgba(244,114,182,.4);background:rgba(244,114,182,.08)}
-.ec-calling-ctl{display:grid;grid-template-columns:minmax(0,1fr) 86px;gap:6px;align-items:center}
-.ec-calling-ctl .ext-app-input,.ec-calling-ctl .ext-app-select{padding:4px 7px;font-size:12px;height:28px;min-width:0}
-.ec-calling-basis{font-size:10.5px;color:#6f788a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ec-calling-box{margin-top:8px;padding:9px 10px;border-radius:9px;border:1px solid var(--ec-line);background:var(--ec-surface-2);display:flex;flex-direction:column;gap:6px;min-width:0}
+.ec-calling-hd{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ec-text-2);min-width:0}
+.ec-calling-hd b{color:var(--ec-text);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ec-calling-src{margin-left:auto;font-size:10.5px;padding:1px 7px;border-radius:999px;background:var(--ec-surface-3);color:var(--ec-text-2);border:1px solid var(--ec-line);white-space:nowrap}
+.ec-calling-src.is-manual{color:var(--ec-accent);border-color:var(--ec-accent-border);background:var(--ec-accent-soft)}
+.ec-calling-src.is-voice{color:var(--ec-ok);border-color:rgba(82,201,151,.34);background:var(--ec-ok-soft)}
+.ec-calling-src.is-lore_explicit{color:var(--ec-pink);border-color:rgba(244,114,182,.34);background:rgba(244,114,182,.1)}
+.ec-calling-ctl{display:grid;grid-template-columns:minmax(0,1fr) 88px;gap:6px;align-items:center}
+.ec-calling-ctl .ext-app-input,.ec-calling-ctl .ext-app-select{padding:4px 8px;font-size:12px;height:28px;min-width:0}
+.ec-calling-basis{font-size:10.5px;color:var(--ec-text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ec-mini{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
 .ec-mini .ext-gauge{margin:4px 0;min-width:0}
 .ec-mini .ext-gauge-top{font-size:11.5px;gap:4px;min-width:0}
 .ec-mini .ext-gauge-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @container (max-width:560px){.ec-rel-grid{grid-template-columns:1fr;gap:12px}}
 @container (max-width:300px){.ec-mini{grid-template-columns:1fr;gap:2px}}
-.ec-ev{margin-top:10px;padding-top:8px;border-top:1px dashed #232836;font-size:11.5px;color:#7d8597;line-height:1.6}
-.ec-stage-wrap{margin-top:12px}
-.ec-stage-tracks{display:flex;flex-direction:column;gap:5px}
-.ec-stage{display:flex;align-items:center;gap:4px;transition:opacity .15s}
+.ec-ev{margin-top:10px;padding-top:9px;border-top:1px solid var(--ec-line);font-size:12px;color:var(--ec-text-2);line-height:1.6}
+.ec-stage-wrap{margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--ec-surface-2);border:1px solid var(--ec-line)}
+.ec-stage-tracks{display:flex;flex-direction:column;gap:6px}
+.ec-stage{display:flex;align-items:center;gap:5px;transition:opacity .15s}
 .ec-stage.is-dim{opacity:.52}
 .ec-stage.is-dim:hover{opacity:1}
-.ec-stage-dir{width:16px;flex:0 0 16px;text-align:center;font-size:11px;font-weight:700;border-radius:5px;line-height:18px;user-select:none}
-.ec-stage-dir.is-pos{color:#f472b6;background:rgba(244,114,182,.14)}
-.ec-stage-dir.is-neg{color:#f87171;background:rgba(239,68,68,.14)}
-.ec-stage button{flex:1;appearance:none;padding:5px 4px;border-radius:8px;border:1px solid #262c3a;background:#10141c;color:#7d8597;font:inherit;font-size:12px;cursor:pointer}
-.ec-stage button.is-past{color:#c9cfdb;border-color:#33405a}
-.ec-stage.is-neg-track button.is-past{color:#fca5a5;border-color:rgba(239,68,68,.42)}
-.ec-stage button.is-on{color:#0d1016;background:#f472b6;border-color:transparent;font-weight:700}
-.ec-stage button.is-on.is-neutral{color:#0d1016;background:#cbd5e1}
-.ec-stage button.is-on.is-neg-guarded{color:#0d1016;background:#f59e0b}
-.ec-stage button.is-on.is-neg-defensive{color:#0d1016;background:#f97316}
-.ec-stage button.is-on.is-neg-hostile{color:#fff;background:#ef4444}
-.ec-stage button.is-on.is-neg-broken{color:#fff;background:#b91c1c}
-.ec-stage i{color:#3b4357;font-style:normal}
-.ec-form .ec-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9aa2b3;min-width:0}
-.ec-form .ec-field em{font-style:normal;color:#5f677a}
+.ec-stage-dir{width:18px;height:18px;flex:0 0 18px;display:grid;place-items:center;font-family:var(--ec-mono);font-size:11px;font-weight:700;border-radius:5px;user-select:none}
+.ec-stage-dir.is-pos{color:var(--ec-ok);background:var(--ec-ok-soft)}
+.ec-stage-dir.is-neg{color:var(--ec-err);background:var(--ec-err-soft)}
+.ec-stage button{flex:1;appearance:none;padding:5px 4px;border-radius:7px;border:1px solid var(--ec-line);background:var(--ec-bg);color:var(--ec-text-3);font:inherit;font-size:11.5px;cursor:pointer;transition:all .14s}
+.ec-stage button:hover{color:var(--ec-text);border-color:var(--ec-line-strong)}
+.ec-stage button.is-past{color:var(--ec-text-2);border-color:rgba(82,201,151,.22);background:rgba(82,201,151,.05)}
+.ec-stage.is-neg-track button.is-past{color:#fca5a5;border-color:rgba(238,121,121,.28);background:rgba(238,121,121,.05)}
+.ec-stage button.is-on{color:var(--ec-ok);background:var(--ec-ok-soft);border-color:rgba(82,201,151,.48);font-weight:650}
+.ec-stage button.is-on.is-neutral{color:var(--ec-text);background:var(--ec-surface-3);border-color:var(--ec-line-strong)}
+.ec-stage button.is-on.is-neg-guarded{color:var(--ec-warn);background:var(--ec-warn-soft);border-color:rgba(233,188,95,.45)}
+.ec-stage button.is-on.is-neg-defensive{color:#fb923c;background:rgba(251,146,60,.14);border-color:rgba(251,146,60,.45)}
+.ec-stage button.is-on.is-neg-hostile{color:var(--ec-err);background:var(--ec-err-soft);border-color:rgba(238,121,121,.5)}
+.ec-stage button.is-on.is-neg-broken{color:#fff;background:rgba(185,28,28,.78);border-color:rgba(239,68,68,.6)}
+.ec-stage i{color:var(--ec-text-3);opacity:.45;font-style:normal;font-size:10px}
+.ec-form .ec-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ec-text-2);min-width:0}
+.ec-form .ec-field em{font-style:normal;color:var(--ec-text-3)}
 .ec-form textarea.ext-app-input{resize:vertical;min-height:54px;line-height:1.5;font-family:inherit}
 .ec-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .ec-form-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
 .ec-kv-edit{display:grid;grid-template-columns:minmax(90px,30%) 1fr;gap:6px}
 .ec-checks{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12.5px}
 .ec-checks label{display:flex;align-items:center;gap:5px;cursor:pointer}
-.ec-empty{padding:26px 14px;text-align:center;color:#7d8597;font-size:13px;line-height:1.6}
-.ec-danger{border-color:rgba(239,68,68,.5)!important;color:#fca5a5!important}
-.ec-set-row{display:grid;grid-template-columns:minmax(0,1fr) 210px;gap:14px;align-items:center;padding:9px 0;border-top:1px dashed #232836}
+.ec-empty{padding:26px 14px;text-align:center;color:var(--ec-text-3);font-size:12.5px;line-height:1.6}
+.ec-danger{border-color:rgba(238,121,121,.4)!important;color:var(--ec-err)!important;background:var(--ec-err-soft)!important}
+.ec-set-row{display:grid;grid-template-columns:minmax(0,1fr) 210px;gap:14px;align-items:center;padding:10px 0;border-top:1px solid var(--ec-line)}
 .ec-set-row:first-of-type{border-top:0}
-.ec-set-label{font-size:13px}.ec-set-desc{font-size:11.5px;color:#6b7386;margin-top:2px}
+.ec-set-label{font-size:13px;color:var(--ec-text)}.ec-set-desc{font-size:11.5px;color:var(--ec-text-3);margin-top:2px}
 .ec-switch{display:flex;justify-content:flex-end}
-.ec-switch input{appearance:none;-webkit-appearance:none;width:38px;height:22px;border-radius:999px;background:#2a3040;position:relative;cursor:pointer;transition:background .15s;margin:0}
-.ec-switch input::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#e8eaf0;transition:left .15s}
-.ec-switch input:checked{background:var(--ext-accent)}.ec-switch input:checked::after{left:19px}
-.ec-settings{max-width:820px;margin:0 auto}
-.ec-pre{white-space:pre-wrap;font-size:11.5px;line-height:1.5;margin:0;color:#c9cfdb;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
-@media (max-width:760px){.ec{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.ec-side{border-right:0;border-bottom:1px solid #232836;max-height:32vh}.ec-grid-2,.ec-grid-3,.ec-cards,.ec-rel-grid,.ec-form-grid{grid-template-columns:1fr}.ec-set-row{grid-template-columns:1fr}}
-@media (max-width:760px){.ec-main{padding:14px 12px 24px}.ec-hero-act{flex-basis:100%;margin-left:0;justify-content:flex-start}}
+.ec-switch input{appearance:none;-webkit-appearance:none;width:36px;height:20px;border-radius:999px;background:var(--ec-surface-3);border:1px solid var(--ec-line-strong);position:relative;cursor:pointer;transition:background .15s,border-color .15s;margin:0}
+.ec-switch input::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--ec-text-2);transition:left .15s,background .15s}
+.ec-switch input:checked{background:var(--ec-accent-soft);border-color:var(--ec-accent-border)}.ec-switch input:checked::after{left:18px;background:var(--ec-accent)}
+.ec-settings{max-width:860px;margin:0 auto;padding:6px 4px 28px}
+.ec-pre{white-space:pre-wrap;font-size:11.5px;line-height:1.6;margin:0;padding:12px;border-radius:9px;background:var(--ec-bg);border:1px solid var(--ec-line);color:var(--ec-text-2);font-family:var(--ec-mono)}
+@media (max-width:1080px){.ec.has-drawer,.ec.is-side-closed.has-drawer{grid-template-columns:minmax(0,1fr)}.ec.has-drawer .ec-drawer{position:absolute;top:0;right:0;bottom:0;width:min(420px,92vw);z-index:25;box-shadow:-12px 0 32px rgba(0,0,0,.55)}}
+@media (max-width:760px){.ec{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.ec-side{border-right:0;border-bottom:1px solid var(--ec-line);max-height:32vh}.ec-grid-2,.ec-grid-3,.ec-rel-grid,.ec-form-grid{grid-template-columns:1fr}.ec-set-row{grid-template-columns:1fr}}
+@media (max-width:760px){.ec-main{padding:14px 12px 24px}.ec-hero-act{flex-basis:100%;flex-wrap:wrap;margin-left:0;justify-content:flex-start}}
 `;
 
   // A gauge: state label + name on top, a bar (draggable when `action` or `inputName` is set).
@@ -17714,7 +18654,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
   });
   const GENDER_OPTIONS = Object.freeze([['', '미지정'], ['female', '여성'], ['male', '남성']]);
   const TONE_OPTIONS = Object.freeze([['', '보통'], ['warm', '따뜻함'], ['cold', '차가움']]);
-  const SECTIONS = Object.freeze([['profile', '🧠 인물 정보'], ['wardrobe', '👗 에셋 · 복장'], ['gauges', '📊 관계 · 판독 · 게이지']]);
+  const SECTIONS = Object.freeze([['profile', `${EC_ICO.brain}<span>인물 정보</span>`], ['wardrobe', `${EC_ICO.shirt}<span>에셋 · 복장</span>`], ['gauges', `${EC_ICO.activity}<span>관계 · 판독 · 게이지</span>`]]);
   const TAB_ALIASES = Object.freeze({ entities: 'profile', profile: 'profile', wardrobe: 'wardrobe', assets: 'wardrobe', outfit: 'wardrobe', relations: 'gauges', readings: 'gauges', domains: 'gauges', gauges: 'gauges', cards: 'gauges' });
   const SCENE_KEY = '__scene__';
   const avColor = (name) => `hsl(${fnv1a32(String(name || '')) % 360} 62% 70%)`;
@@ -18714,7 +19654,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     const rebuild = async (scopeId, scopeHint = '', opts = {}) => {
       aiQueue.cancelScope(scopeId);
       const cfg = settings();
-      const [turns, cards, loreEntries, catalog, snapshot, detected] = await Promise.all([
+      const [turns, cards, loreEntries, catalog, snapshot, detected, ltmEpisodes] = await Promise.all([
         fetchAllTurns(scopeId).catch(() => []),
         loadCards(scopeId),
         loadLoreIndex(scopeId),
@@ -18722,7 +19662,8 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         cfg.readerEnabled !== false
           ? sdk.memory.getSnapshot({ scopeId, includeTurns: false, includeEpisodes: false }).catch(() => null)
           : Promise.resolve(null),
-        detectHostPersonaName(scopeId, scopeHint)
+        detectHostPersonaName(scopeId, scopeHint),
+        sdk.memory?.getEpisodes ? sdk.memory.getEpisodes({ scopeId, limit: 48 }).catch(() => []) : Promise.resolve([])
       ]);
       const allLore = [...ensureArray(loreEntries), ...ensureArray(catalog?.moduleLore)];
       const sortedTurns = ensureArray(turns).map(turnViewOf).sort((a, b) => a.turnIdx - b.turnIdx);
@@ -18732,10 +19673,12 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const res = await mutateEdits(scopeId, (state, edits) => {
         const persona = resolvePersona(state, edits, cfg, detected);
         const keep = new Map(Object.values(state.entities).map(e => [e.key, { profile: e.profile, locks: e.locks, gender: e.gender, aliases: ensureArray(e.aliases), pivotalMemories: ensureArray(e.pivotalMemories) }]));
+        const prevDismissed = uniqueTexts(ensureArray(state.reader?.gauges?.dismissedProposals), 48);
         const meta = state.meta;
         const aiStale = isRevert && Number(meta.lastAiTurn || 0) > maxTurn;
         const loreSynStale = isRevert && Number(meta.lastLoreSynTurn || 0) > maxTurn;
         const fresh = emptyState(scopeId);
+        if (prevDismissed.length) fresh.reader.gauges.dismissedProposals = prevDismissed;
         fresh.meta = {
           ...fresh.meta,
           personaName: detected || meta.personaName || '',
@@ -18763,12 +19706,15 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
           ingestTurn(state, t, cfg, persona, edits, allLore, cards);
           const turnSnap = idx === lastIdx ? snapshot : null;
           const turnCont = idx === lastIdx ? (snapshot?.continuityState || null) : null;
-          if (cfg.readerEnabled !== false) runReaderDomains(state, t, cards, turnSnap, turnCont, cfg, allLore, persona);
+          if (cfg.readerEnabled !== false) runReaderDomains(state, t, cards, turnSnap, turnCont, cfg, allLore, persona, edits);
           replayUpTo(t.turnIdx);
         });
         replayUpTo(isRevert ? maxTurn : Infinity);
+        if (prevDismissed.length) {
+          state.reader.gauges.dismissedProposals = uniqueTexts([...ensureArray(state.reader?.gauges?.dismissedProposals), ...prevDismissed], 48);
+        }
         prunePersonaSelfRelSim(state, persona);
-        autoCardPatch = autoRegisterCardsFromState(state, cards, persona, null, allLore, edits, cfg);
+        autoCardPatch = autoRegisterCardsFromState(state, cards, persona, null, allLore, edits, cfg, { ltmEpisodes });
         Object.values(state.entities).forEach((e) => {
           const prev = keep.get(e.key);
           if (prev) {
@@ -18927,9 +19873,9 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       if (!sawNonEmpty) throw new Error('프로필 분석: AI 응답이 비어 있습니다');
       if (!sawValidJson) throw new Error('프로필 분석: AI 응답에서 JSON을 읽지 못했습니다');
       const mergedParsed = { entities: allEntities, truncated: stillTruncated };
-      return mutate(scopeId, (st) => {
+      const res = await mutateEdits(scopeId, (st, ed) => {
         if (isStaleRun()) return { ok: false, reason: 'cancelled' };
-        const applied = applyProfiles(st, mergedParsed, st.meta.lastTurnIdx, targets.map(e => e.key), persona, edits);
+        const applied = applyProfiles(st, mergedParsed, st.meta.lastTurnIdx, targets.map(e => e.key), persona, ed, cards);
         st.meta.aiRuns += 1;
         st.meta.lastAiTurn = st.meta.lastTurnIdx;
         st.meta.lastAiAt = now();
@@ -18937,6 +19883,8 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
           : (mergedParsed.truncated ? `프로필 분석: 응답이 중간에 끊겨 ${applied}명만 반영했습니다` : '');
         return { ok: true, applied, truncated: Boolean(mergedParsed.truncated), chunks: chunks.length, entities: targets.map(e => e.name), rotated: rotation.map(e => e.name) };
       });
+      if (!stopped && res?.ok) void refreshDockStatus(scopeId);
+      return res;
     };
 
     const synthesizeEntityWithLore = async (scopeId, keyOrName, opts = {}) => {
@@ -19544,6 +20492,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       await sdk.storage.removeItem(STATE_KEY, scopeId);
       await sdk.storage.removeItem(CARDS_KEY, scopeId).catch(() => false);
       await sdk.storage.removeItem(EDITS_KEY, scopeId).catch(() => false);
+      void refreshDockStatus(scopeId);
       return { ok: true, scopeId };
     });
 
@@ -19797,17 +20746,53 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       }
       return { ok: true, sourceKey: srcKey, targetKey: dstKey, sourceName: srcName, targetName: dstName, persona: intoPersona, cardPatch };
     };
+    const addManualAliasOp = (state, edits, targetKey, rawInput = '', persona = null) => {
+      const dstKey = entityKey(targetKey);
+      const eff = effectiveState(state, edits);
+      const dstEnt = eff.entities[dstKey] || state?.entities?.[dstKey] || null;
+      const isUser = isPersonaKey(dstKey, persona);
+      const dstName = dstEnt?.name || (isUser ? textOf(persona?.name || '') : '');
+      if (!dstKey || !dstName) return { ok: false, reason: 'not_found' };
+      const tokens = uniqueTexts(
+        String(rawInput || '')
+          .split(/[,，/\n]+/)
+          .map(s => compactText(s, 32))
+          .filter(Boolean),
+        12
+      );
+      if (!tokens.length) return { ok: false, reason: 'empty' };
+      if (!edits.aliases || typeof edits.aliases !== 'object') edits.aliases = {};
+      const added = [];
+      for (const aliasName of tokens) {
+        const ak = entityKey(aliasName);
+        if (!ak || ak === dstKey) continue;
+        if (isPersonaKey(ak, persona) && !isUser) continue;
+        edits.aliases[ak] = {
+          targetKey: dstKey,
+          targetName: dstName,
+          sourceName: aliasName,
+          persona: isUser,
+          manual: true,
+          at: now()
+        };
+        if (state?.entities?.[dstKey]) {
+          state.entities[dstKey].aliases = uniqueTexts([...ensureArray(state.entities[dstKey].aliases), aliasName], 12);
+        }
+        added.push(aliasName);
+      }
+      return added.length ? { ok: true, added, targetKey: dstKey, targetName: dstName, persona: isUser } : { ok: false, reason: 'unchanged' };
+    };
     const unmergeAliasOp = (edits, sourceKey, state = null) => {
       const srcKey = entityKey(sourceKey);
       if (!srcKey || !edits?.aliases?.[srcKey]) return { ok: false };
       const prev = edits.aliases[srcKey];
       delete edits.aliases[srcKey];
+      const tk = entityKey(prev?.targetKey);
+      if (tk && state?.entities?.[tk]?.aliases) {
+        state.entities[tk].aliases = ensureArray(state.entities[tk].aliases).filter(a => entityKey(a) !== srcKey);
+      }
       if (prev && typeof prev === 'object' && prev.autoAsset) {
         edits.dismissedAssetAliases = uniqueTexts([...ensureArray(edits.dismissedAssetAliases), srcKey], 64);
-        const tk = entityKey(prev.targetKey);
-        if (tk && state?.entities?.[tk]?.aliases) {
-          state.entities[tk].aliases = ensureArray(state.entities[tk].aliases).filter(a => entityKey(a) !== srcKey);
-        }
       }
       return { ok: true };
     };
@@ -20132,13 +21117,16 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       getRelation: async (scopeId = 'global', from = '', to = '') => {
         const [{ st, edits, persona, cards }, loreEntries] = await Promise.all([viewOf(scopeId), loadLoreIndex(scopeId)]);
         const ignored = ignoredSetOf(settings());
-        const g = relationGauge(st, edits, keyOfName(from, ignored, persona), keyOfName(to, ignored, persona), ignored, persona, { loreEntries, cards });
+        const g = relationGauge(st, edits, keyOfName(from, ignored, persona), keyOfName(to, ignored, persona), ignored, persona, { loreEntries, cards, cfg: settings() });
         return {
           score: g.score,
           label: g.label,
           trust: g.trust,
           tension: g.tension,
           stage: g.stage,
+          track: g.track,
+          trackManual: g.trackManual,
+          lastAct: g.pair?.lastAct || '',
           source: g.source,
           edited: g.edited,
           calling: g.calling,
@@ -20215,6 +21203,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
           return out;
         });
         if (autoCardPatch) await saveCards(scopeId, autoCardPatch);
+        void refreshDockStatus(scopeId);
         return readings;
       },
       resetReader: async (scopeId = 'global') => mutate(scopeId, (st) => { st.reader = DEFAULT_READER_STATE(); return true; }),
@@ -20712,6 +21701,8 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       selected: '',
       section: 'profile',
       view: 'main',
+      sideOpen: true,
+      drawer: '',
       editing: '',
       confirm: '',
       lastCheck: null,
@@ -20740,7 +21731,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       ui.editing = '';
       ui.confirm = '';
       if (ctx.entity) { ui.selected = entityKey(ctx.entity); ui.view = 'main'; }
-      if (tab === 'settings' || tab === 'controls') ui.view = 'settings';
+      if (tab === 'settings' || tab === 'controls') ui.drawer = 'settings';
       else if (tab === 'add') ui.view = 'add';
       else if (tab === 'scene') { ui.selected = SCENE_KEY; ui.view = 'main'; }
       else if (TAB_ALIASES[tab]) {
@@ -20772,22 +21763,27 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
 
     // ── Left: character list ──
     const sideHtml = (st, ents, focus, persona = null, resolvedThumbs = null) => {
+      const cfg = settings();
       const entityThumbUrl = (k) => resolvedThumbs?.entityUrlMap?.get(k) || '';
-      const item = (key, name, sub, extra = '', av = avHtml(name, '', entityThumbUrl(key))) => `<button type="button" class="ec-item${ui.selected === key && ui.view === 'main' ? ' is-on' : ''}" data-ext-action="ec-select" data-key="${escHtml(key)}">${av}<span class="ec-item-main"><span class="ec-item-name">${escHtml(name)}</span><span class="ec-item-sub">${escHtml(sub)}</span></span>${extra}</button>`;
-      const scene = item(SCENE_KEY, '장면 · 세계', `T${st.meta.lastTurnIdx}${st.meta.lastLoc ? ` · ${st.meta.lastLoc}` : ''}`, '', '<span class="ec-av" style="--av:#334155;color:#e2e8f0">🌐</span>');
+      const item = (key, name, sub, extra = '', av = avHtml(name, '', entityThumbUrl(key)), searchHay = '') => `<button type="button" class="ec-item${ui.selected === key && ui.view === 'main' ? ' is-on' : ''}" data-ext-action="ec-select" data-key="${escHtml(key)}" data-ec-hay="${escHtml((searchHay || name).toLowerCase())}">${av}<span class="ec-item-main"><span class="ec-item-name">${escHtml(name)}</span><span class="ec-item-sub">${escHtml(sub)}</span></span>${extra}</button>`;
+      const scene = item(SCENE_KEY, '장면 · 세계', `T${st.meta.lastTurnIdx}${st.meta.lastLoc ? ` · ${st.meta.lastLoc}` : ''}`, '', `<span class="ec-av" style="--av:linear-gradient(135deg,#172554,#0284c7);color:#e2e8f0">${EC_ICO.globe}</span>`, '');
       const personaEnt = persona?.key ? ents.find(e => e.key === persona.key) : null;
       const personaThumb = persona?.key ? entityThumbUrl(persona.key) : '';
       const personaRow = persona?.key
-        ? item(persona.key, persona.name, ['주인공 · 페르소나', personaEnt?.mood].filter(Boolean).join(' · '), '', personaThumb ? avHtml(persona.name, '', personaThumb) : '<span class="ec-av" style="--av:#38bdf8;color:#082f49">★</span>')
+        ? `<div class="ec-side-group"><span>주인공 · 페르소나</span></div>${item(persona.key, persona.name, ['주인공 · 페르소나', personaEnt?.mood].filter(Boolean).join(' · '), '', personaThumb ? avHtml(persona.name, '', personaThumb) : `<span class="ec-av" style="--av:linear-gradient(135deg,#6b4f24,#d9b574);color:#fff">${EC_ICO.star}</span>`, `${persona.name} ${ensureArray(personaEnt?.aliases).join(' ')}`)}`
         : '';
       const npcs = ents.filter(e => !isPersonaKey(e.key, persona));
       const rows = npcs.map((e) => {
         const sub = [e.manual && !e.mentions ? '직접 추가' : `T${e.lastSeen} · ${e.mentions}회`, e.mood].filter(Boolean).join(' · ');
-        return item(e.key, e.name, sub, focus.has(e.key) ? '<span class="ec-dot" title="현재 장면"></span>' : '');
+        return item(e.key, e.name, sub, focus.has(e.key) ? '<span class="ec-dot" title="현재 장면"></span>' : '', avHtml(e.name, '', entityThumbUrl(e.key)), `${e.name} ${ensureArray(e.aliases).join(' ')}`);
       }).join('');
       return `<aside class="ec-side">
-        <div class="ec-side-hd"><span class="ec-side-title">인물<b>${npcs.length}</b></span><button type="button" class="ext-app-btn${ui.view === 'add' ? ' is-active' : ' ext-app-btn-primary'}" data-ext-action="ec-view" data-view="add">＋ 추가</button></div>
-        <div class="ec-list" data-ext-scroll="ec-list">${scene}${personaRow}<div class="ec-sep"></div>${rows || '<div class="ec-empty">아직 인물이 없습니다.<br>턴이 요약되면 자동으로 채워지고,<br>＋ 추가로 직접 만들 수도 있습니다.</div>'}</div>
+        <div class="ec-side-top">
+          <div class="ec-side-hd"><button type="button" class="ext-app-btn ec-side-toggle-btn" data-ext-action="ec-toggle-side" title="인물칸 접기" aria-label="인물칸 접기">${EC_ICO.panelLeft}</button><span class="ec-side-title">인물<b>${npcs.length}</b></span><button type="button" class="ext-app-btn ec-side-add-btn${ui.view === 'add' ? ' is-active' : ' ext-app-btn-primary'}" data-ext-action="ec-view" data-view="add">＋ 추가</button></div>
+          <div class="ec-side-search-wrap"><span class="ec-side-search-ico">${EC_ICO.search}</span><input type="search" class="ec-side-search" placeholder="인물 · 별칭 검색..." aria-label="인물 검색" oninput="var q=this.value.trim().toLowerCase(),list=this.closest('.ec-side').querySelectorAll('.ec-item[data-ec-hay]');list.forEach(function(el){var h=el.getAttribute('data-ec-hay')||'';el.style.display=(!q||!h||h.indexOf(q)!==-1)?'':'none';});" /></div>
+        </div>
+        <div class="ec-list" data-ext-scroll="ec-list"><div class="ec-side-group"><span>월드 · 장면</span></div>${scene}${personaRow}<div class="ec-sep"></div><div class="ec-side-group"><span>등장인물</span><span style="font-family:var(--ec-mono)">${npcs.length}</span></div>${rows || '<div class="ec-empty">아직 인물이 없습니다.<br>턴이 요약되면 자동으로 채워지고,<br>＋ 추가로 직접 만들 수도 있습니다.</div>'}</div>
+        <div class="ec-side-ft"><span class="ec-side-ft-st"><span class="ec-side-ft-dot${cfg.aiAnalysis === true ? '' : ' is-off'}"></span><span>${cfg.aiAnalysis === true ? 'AI 판독 ON' : '결정론 판독'} · T${st.meta.lastTurnIdx}</span></span><span style="font-family:var(--ec-mono)">6 도메인</span></div>
       </aside>`;
     };
 
@@ -20797,31 +21793,57 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const pinCount = ensureArray(e.pinned).length + Object.keys(stateMarksOf(edits, e)).length;
       const isPureManual = e.manual && !Number(e.mentions || 0);
       const gender = normalizeGender(e.gender || e.profile?.gender || '');
-      const genderChip = gender ? `<span class="ec-chip">${gender === 'female' ? '♀ 여성' : '♂ 남성'}</span>` : '';
+      const genderChip = gender ? `<span class="ec-chip">${gender === 'female' ? '여성' : '남성'}</span>` : '';
       const aliasList = ensureArray(e.aliases);
       const aliasChip = aliasList.length ? `<span class="ec-chip" title="같은 인물로 묶인 호칭">별칭 ${escHtml(aliasList.join(', '))}</span>` : '';
       const hasOtherNpc = sortedEntities(st).some(o => o.key !== e.key && !isPersonaKey(o.key, persona));
       const mergeTitle = isUser
         ? '장기기억에 다른 인물로 잡혔지만 사실 주인공이었던 인물을 주인공에게 흡수합니다. 그 이름은 주인공의 별칭이 됩니다.'
         : '같은 인물이 둘로 나뉘었을 때, 잘못 갈라진 인물을 이 인물로 흡수합니다.';
-      const mergeBtn = hasOtherNpc ? `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="merge:${escHtml(e.key)}" title="${escHtml(mergeTitle)}">🔗 흡수</button>` : '';
+      const mergeBtn = hasOtherNpc ? `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="merge:${escHtml(e.key)}" title="${escHtml(mergeTitle)}">${EC_ICO.merge}<span>흡수</span></button>` : '';
       const thumbUrl = resolvedThumbs?.entityUrlMap?.get(e.key) || '';
       const rawAv = thumbUrl
         ? avHtml(e.name, ' is-lg', thumbUrl)
-        : (isUser ? '<span class="ec-av is-lg" style="--av:#38bdf8;color:#082f49">★</span>' : avHtml(e.name, ' is-lg'));
-      const avatar = `<button type="button" class="ec-av-btn" data-ext-action="ec-asset-picker" data-key="${escHtml(e.key)}" data-mode="thumb" title="클릭하여 대표 썸네일 에셋 변경">${rawAv}<span class="ec-av-badge" aria-hidden="true">🖼</span></button>`;
+        : (isUser ? `<span class="ec-av is-lg" style="--av:linear-gradient(135deg,#6b4f24,#d9b574);color:#fff">${EC_ICO.star}</span>` : avHtml(e.name, ' is-lg'));
+      const avatar = `<button type="button" class="ec-av-btn" data-ext-action="ec-asset-picker" data-key="${escHtml(e.key)}" data-mode="thumb" title="클릭하여 대표 썸네일 에셋 변경">${rawAv}<span class="ec-av-badge" aria-hidden="true">${EC_ICO.img}</span></button>`;
       const subText = isUser
-        ? `유저 페르소나 · AI 인물 분석 및 NPC 주도 연출에서 제외 (읽기 전용 참조)${e.mentions ? ` · T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장` : ''}`
-        : `${isPureManual ? `T${e.firstSeen}에 직접 추가` : `T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장`}${e.profile?.source === 'lore-synthesis' ? ` · 🧬 로어북 합성 T${e.profile.turnIdx}` : (e.profile?.source === 'lore-synthesis-fallback' ? ` · 🧬 로어북 결합(규칙) T${e.profile.turnIdx}` : (e.profile?.source === 'ai' ? ` · AI 프로필 T${e.profile.turnIdx}` : ''))}`;
+        ? `유저 페르소나 · 읽기 전용 참조${e.mentions ? ` · T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장` : ''}`
+        : `${isPureManual ? `T${e.firstSeen} 직접 추가` : `T${e.firstSeen}–T${e.lastSeen} · ${e.mentions}회 등장`}${e.profile?.source === 'lore-synthesis' ? ` · 로어북 합성 T${e.profile.turnIdx}` : (e.profile?.source === 'lore-synthesis-fallback' ? ` · 로어북 결합 T${e.profile.turnIdx}` : (e.profile?.source === 'ai' ? ` · AI 프로필 T${e.profile.turnIdx}` : ''))}`;
+      const editProfileBtn = `<button type="button" class="ext-app-btn${ui.editing === `profile:${e.key}` ? ' ext-app-btn-primary' : ''}" data-ext-action="ec-edit" data-target="profile:${escHtml(e.key)}" title="이 인물의 상태·심리·말투·고정점을 편집합니다">${EC_ICO.pencil}<span>정보 편집</span></button>`;
+      const aliasBtn = `<button type="button" class="ext-app-btn${ui.editing === `alias:${e.key}` ? ' ext-app-btn-primary' : ''}" data-ext-action="ec-edit" data-target="alias:${escHtml(e.key)}" title="이 인물의 추가 호칭·별칭을 수동으로 등록하거나 삭제합니다">${EC_ICO.tag}<span>호칭·별칭</span></button>`;
       const actBtns = isUser
-        ? `${mergeBtn}<button type="button" class="ext-app-btn" data-ext-action="ec-clear-persona" title="주인공(페르소나) 지정을 해제하고 일반 인물로 돌립니다.">★ 주인공 해제</button>`
-        : `<button type="button" class="ext-app-btn" data-ext-action="ec-set-persona" data-key="${escHtml(e.key)}" data-name="${escHtml(e.name)}" title="이 인물을 유저 주인공(페르소나)으로 지정해 NPC 목록·AI 분석에서 분리합니다.">★ 주인공 지정</button>${mergeBtn}${isPureManual ? confirmButtons(`delete:${e.key}`, 'ec-delete', '삭제', { key: e.key }) : `<button type="button" class="ext-app-btn" data-ext-action="ec-hide" data-key="${escHtml(e.key)}" title="목록과 프롬프트에서 뺍니다. 설정에서 되살릴 수 있습니다.">🙈 숨기기</button>`}`;
+        ? `${editProfileBtn}${aliasBtn}${mergeBtn}<button type="button" class="ext-app-btn" data-ext-action="ec-clear-persona" title="주인공(페르소나) 지정을 해제하고 일반 인물로 돌립니다.">${EC_ICO.star}<span>주인공 해제</span></button>`
+        : `${editProfileBtn}${aliasBtn}<button type="button" class="ext-app-btn" data-ext-action="ec-set-persona" data-key="${escHtml(e.key)}" data-name="${escHtml(e.name)}" title="이 인물을 유저 주인공(페르소나)으로 지정해 NPC 목록·AI 분석에서 분리합니다.">${EC_ICO.star}<span>주인공 지정</span></button>${mergeBtn}${isPureManual ? confirmButtons(`delete:${e.key}`, 'ec-delete', '삭제', { key: e.key }) : `<button type="button" class="ext-app-btn" data-ext-action="ec-hide" data-key="${escHtml(e.key)}" title="목록과 프롬프트에서 뺍니다. 설정에서 되살릴 수 있습니다.">${EC_ICO.eyeOff}</button>`}`;
       return `<div class="ec-hero">${avatar}
         <div class="ec-hero-main"><div class="ec-hero-name">${escHtml(e.name)}</div>
           <div class="ec-hero-sub">${subText}</div>
-          <div class="ec-chips">${isUser ? '<span class="ec-chip is-live">★ 주인공 (페르소나)</span>' : (focus.has(e.key) ? '<span class="ec-chip is-live">● 현재 장면</span>' : '')}${genderChip}${aliasChip}${e.manual ? '<span class="ec-chip is-manual">직접 추가</span>' : ''}${pinCount ? `<span class="ec-chip is-edit">✎ 수정 ${pinCount}</span>` : ''}${e.location ? `<span class="ec-chip">📍 ${escHtml(compactText(e.location, 34))}</span>` : ''}</div>
+          <div class="ec-chips">${isUser ? `<span class="ec-chip is-live">${EC_ICO.star} 주인공 (페르소나)</span>` : (focus.has(e.key) ? '<span class="ec-chip is-live">● 현재 장면</span>' : '')}${genderChip}${aliasChip}${e.manual ? '<span class="ec-chip is-manual">직접 추가</span>' : ''}${pinCount ? `<span class="ec-chip is-edit">수정 ${pinCount}</span>` : ''}${e.location ? `<span class="ec-chip">${EC_ICO.pin} ${escHtml(compactText(e.location, 34))}</span>` : ''}</div>
         </div>
         <div class="ec-hero-act">${actBtns}</div>
+      </div>`;
+    };
+    const aliasFormHtml = (edits, e, persona = null) => {
+      const isUser = isPersonaKey(e.key, persona);
+      const manualEntries = Object.entries(edits?.aliases || {})
+        .filter(([, v]) => v && typeof v === 'object' && entityKey(v.targetKey) === e.key)
+        .map(([k, v]) => ({ key: k, name: textOf(v.sourceName || k), removable: true }));
+      const manualKeys = new Set(manualEntries.map(x => x.key));
+      const extraEntries = ensureArray(e.aliases)
+        .map(a => ({ key: entityKey(a), name: textOf(a), removable: false }))
+        .filter(x => x.key && !manualKeys.has(x.key));
+      const allAliases = [...manualEntries, ...extraEntries];
+      const hint = isUser
+        ? `본명·애칭·성 제외 이름 등(예: 재헌, 이재헌, 재헌 씨)을 등록하면 본문에서 해당 호칭으로 불려도 주인공 "${escHtml(e.name)}"(으)로 인식하고 관계·호감도 판정에 반영합니다. 쉼표(,)로 여러 개를 한 번에 추가할 수 있습니다.`
+        : `이 인물의 별명·직함·애칭(예: 지원, 이 대리)을 등록하면 본문에서 해당 호칭이 나와도 "${escHtml(e.name)}"(으)로 묶어 추적합니다. 쉼표(,)로 여러 개를 한 번에 추가할 수 있습니다.`;
+      return `<div class="ext-app-card ec-form" data-ext-form="alias">
+        <div class="ec-h">${EC_ICO.tag}<span>${escHtml(e.name)} 호칭 · 별칭 관리</span></div>
+        <div class="ec-hint" style="margin-bottom:8px">${hint}</div>
+        ${allAliases.length ? `<div class="ec-tags" style="margin-bottom:8px">${allAliases.map(a => `<span class="ec-tag"><span>${escHtml(a.name)}</span>${a.removable ? `<button type="button" class="ext-app-btn" style="padding:0 5px;height:20px;margin-left:4px;font-size:11px" data-ext-action="ec-remove-alias" data-key="${escHtml(e.key)}" data-alias="${escHtml(a.key)}" title="호칭 삭제">×</button>` : ''}</span>`).join('')}</div>` : '<div class="ec-muted" style="margin-bottom:8px">아직 등록된 추가 호칭·별칭이 없습니다.</div>'}
+        <div class="ec-inline">
+          <input class="ext-app-input" type="text" name="f_alias_input" placeholder="${isUser ? '예: 재헌, 이재헌, 재헌 씨' : '예: 지원, 이 대리'}" aria-label="추가 호칭 또는 별칭 입력">
+          <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-add-alias" data-key="${escHtml(e.key)}">+ 추가</button>
+          <button type="button" class="ext-app-btn" data-ext-action="ec-cancel">닫기</button>
+        </div>
       </div>`;
     };
     const mergeFormHtml = (st, e, persona = null) => {
@@ -20867,63 +21889,61 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         : '';
       const removedNow = activeRemovedWardrobeOf(e, st);
       const removedBadge = removedNow.length ? `<span class="ec-chip is-warn">탈의 유지: ${escHtml(removedNow.join(', '))}</span>` : '';
-      const wardrobeSummaryCard = `<div class="ext-app-card"><div class="ec-h">👗 복장 · 레퍼런스${autoAnalysisBadgeHtml(cfg.autoAssetOutfit === true, '인물 생성 시 AI 분류 보강 후 기본 복장 추출과 상황별 복장 자동 스캔을 실행합니다', '설정 → AI 분석에서 인물 생성 시 에셋 복장 자동 분석을 켤 수 있습니다')}${activeSceneBadge}${removedBadge}<span class="ec-h-act"><button type="button" class="ext-app-btn" data-ext-action="ec-default-outfit-extract" data-key="${escHtml(e.key)}" title="대표 에셋에서 기본 복장을 추출합니다">✨ 기본 복장 추출</button><button type="button" class="ext-app-btn" data-ext-action="ec-section" data-section="wardrobe">에셋·복장 관리 →</button></span></div>
-        ${w.defaultOutfit ? `<div class="ec-box"><div class="ec-box-label"><span>👕 기본 복장 · ${escHtml(w.defaultOutfit.name)}</span><span class="ec-spacer"></span><span class="ec-box-hint">${escHtml(w.defaultOutfit.source === 'vision' ? '이미지 추출' : (w.defaultOutfit.source === 'filename' ? '파일명·로어 추정' : (w.defaultOutfit.source === 'lore' ? '로어북 합성' : '직접 입력')))}</span></div><div class="ec-box-val">${escHtml(w.defaultOutfit.description)}</div></div>` : (observedOutfitVal ? `<div class="ec-box"><div class="ec-box-label"><span>👕 관찰된 현재 착의</span><span class="ec-spacer"></span><span class="ec-box-hint">장면 기록${e.attributes?.복장?.turnIdx ? ` · T${e.attributes.복장.turnIdx}` : ''}</span></div><div class="ec-box-val">${escHtml(observedOutfitVal)}</div></div>` : '<div class="ec-muted">아직 추출된 기본 복장이 없습니다. 에셋에서 추출하거나 [에셋 · 복장] 탭에서 직접 입력하세요.</div>')}
+      const wardrobeSummaryCard = `<div class="ext-app-card"><div class="ec-h">${EC_ICO.shirt}<span>복장 · 레퍼런스</span>${autoAnalysisBadgeHtml(cfg.autoAssetOutfit === true, '인물 생성 시 AI 분류 보강 후 기본 복장 추출과 상황별 복장 자동 스캔을 실행합니다', '설정 → AI 분석에서 인물 생성 시 에셋 복장 자동 분석을 켤 수 있습니다')}${activeSceneBadge}${removedBadge}<span class="ec-h-act"><button type="button" class="ext-app-btn" data-ext-action="ec-default-outfit-extract" data-key="${escHtml(e.key)}" title="대표 에셋에서 기본 복장을 추출합니다">복장 추출</button><button type="button" class="ext-app-btn" data-ext-action="ec-section" data-section="wardrobe">관리 →</button></span></div>
+        ${w.defaultOutfit ? `<div class="ec-box"><div class="ec-box-label"><span>기본 복장 · ${escHtml(w.defaultOutfit.name)}</span><span class="ec-spacer"></span><span class="ec-box-hint">${escHtml(w.defaultOutfit.source === 'vision' ? '이미지 추출' : (w.defaultOutfit.source === 'filename' ? '파일명·로어 추정' : (w.defaultOutfit.source === 'lore' ? '로어북 합성' : '직접 입력')))}</span></div><div class="ec-box-val">${escHtml(w.defaultOutfit.description)}</div></div>` : (observedOutfitVal ? `<div class="ec-box"><div class="ec-box-label"><span>관찰된 현재 착의</span><span class="ec-spacer"></span><span class="ec-box-hint">장면 기록${e.attributes?.복장?.turnIdx ? ` · T${e.attributes.복장.turnIdx}` : ''}</span></div><div class="ec-box-val">${escHtml(observedOutfitVal)}</div></div>` : '<div class="ec-muted">아직 추출된 기본 복장이 없습니다. 에셋에서 추출하거나 [에셋 · 복장] 탭에서 직접 입력하세요.</div>')}
         ${w.defaultOutfit && observedOutfitVal ? `<div class="ec-hint">최근 장면 관찰 착의: ${escHtml(observedOutfitVal)}${e.attributes?.복장?.turnIdx ? ` (T${e.attributes.복장.turnIdx})` : ''}</div>` : ''}
-        ${sitBadges ? `<div class="ec-sub-h">🎭 상황별 복장 (${w.situationalOutfits.length}종)</div><div class="ec-tags">${sitBadges}</div>` : ''}
+        ${sitBadges ? `<div class="ec-sub-h">상황별 복장 (${w.situationalOutfits.length}종)</div><div class="ec-tags">${sitBadges}</div>` : ''}
       </div>`;
       const loreSyn = e.profile?.loreSynthesis || null;
       const loreBadges = ensureArray(loreHits).slice(0, 6).map(h => `<span class="ec-tag" title="${escHtml(compactText(h.entry?.content || '', 120))}">${escHtml(h.title)} · ${h.role === 'primary' ? '핵심' : '공유'}</span>`).join('');
       const lorePreviewHtml = ui.lorePreviewOpen && ensureArray(loreHits).length
         ? `<div class="ec-outfit-list" style="margin-top:8px">${loreHits.slice(0, 8).map(h => `<div class="ec-box"><div class="ec-box-label"><span>${escHtml(h.title)}</span><span class="ec-spacer"></span><span class="ec-box-hint">${h.role === 'primary' ? '핵심 일치' : '공유'} · ${escHtml(LORE_SOURCE_LABELS[h.source] || h.source)}</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(compactText(h.entry?.content || '', 260))}</div></div>`).join('')}</div>`
         : '';
-      const loreSynthesisCard = `<div class="ext-app-card"><div class="ec-h">📚 로어북 레퍼런스 · 현재 상태 합성${autoAnalysisBadgeHtml(cfg.autoLoreSynthesis === true, `주기적으로 자동 로어북·상태 합성을 실행합니다 (${Math.max(1, Number(cfg.autoLoreSynthesisInterval || 6))}턴 간격)`, '설정 → AI 분석에서 로어북·현재 상태 자동 합성을 켤 수 있습니다')}<span class="ec-h-act">
-        ${ensureArray(loreHits).length ? `<button type="button" class="ext-app-btn" data-ext-action="ec-lore-preview-toggle">${ui.lorePreviewOpen ? '로어북 접기' : `로어북 보기 (${loreHits.length})`}</button>` : ''}
-        <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-lore-synthesize" data-key="${escHtml(e.key)}" title="${isUser ? '주인공(페르소나)의 로어북 설정과 현재 추적된 상태를 함께 분석해 합성 프로필을 생성합니다' : '이 인물의 로어북 설정과 현재 추적된 상태·관계를 함께 분석해 합성 프로필을 생성합니다'}">🧬 로어북·상태 합성</button>
+      const loreSynthesisCard = `<div class="ext-app-card"><div class="ec-h">${EC_ICO.book}<span>로어북 · 상태 합성</span>${autoAnalysisBadgeHtml(cfg.autoLoreSynthesis === true, `주기적으로 자동 로어북·상태 합성을 실행합니다 (${Math.max(1, Number(cfg.autoLoreSynthesisInterval || 6))}턴 간격)`, '설정 → AI 분석에서 로어북·현재 상태 자동 합성을 켤 수 있습니다')}<span class="ec-h-act">
+        ${ensureArray(loreHits).length ? `<button type="button" class="ext-app-btn" data-ext-action="ec-lore-preview-toggle">${ui.lorePreviewOpen ? '접기' : `로어북 (${loreHits.length})`}</button>` : ''}
+        <button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-lore-synthesize" data-key="${escHtml(e.key)}" title="${isUser ? '주인공(페르소나)의 로어북 설정과 현재 추적된 상태를 함께 분석해 합성 프로필을 생성합니다' : '이 인물의 로어북 설정과 현재 추적된 상태·관계를 함께 분석해 합성 프로필을 생성합니다'}">합성 실행</button>
       </span></div>
         ${ensureArray(loreHits).length ? `<div class="ec-tags">${loreBadges}${loreHits.length > 6 ? `<span class="ec-tag">+${loreHits.length - 6}건</span>` : ''}</div>` : '<div class="ec-muted">이 인물에 자동 분류된 로어북 항목이 아직 없습니다. 로어북 제목이나 키워드에 인물 이름(또는 별칭)을 포함하면 자동으로 분류됩니다.</div>'}
-        ${loreSyn ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🧬 최근 합성 (${loreSyn.mode === 'rule' ? '규칙 결합' : 'AI 합성'} · T${loreSyn.turnIdx})</span><span class="ec-spacer"></span><span class="ec-box-hint">로어 ${loreSyn.loreCount}건 반영</span></div><div class="ec-box-val">${escHtml(loreSyn.summary || '')}</div>${ensureArray(loreSyn.reconciledDeltas).length ? `<div class="ec-tags" style="margin-top:6px">${loreSyn.reconciledDeltas.map(d => `<span class="ec-tag">${escHtml(d)}</span>`).join('')}</div>` : ''}</div>` : ''}
+        ${loreSyn ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>최근 합성 (${loreSyn.mode === 'rule' ? '규칙 결합' : 'AI 합성'} · T${loreSyn.turnIdx})</span><span class="ec-spacer"></span><span class="ec-box-hint">로어 ${loreSyn.loreCount}건 반영</span></div><div class="ec-box-val">${escHtml(loreSyn.summary || '')}</div>${ensureArray(loreSyn.reconciledDeltas).length ? `<div class="ec-tags" style="margin-top:6px">${loreSyn.reconciledDeltas.map(d => `<span class="ec-tag">${escHtml(d)}</span>`).join('')}</div>` : ''}</div>` : ''}
         ${lorePreviewHtml}
       </div>`;
       const vm = voiceMetersOf(e);
-      const addr = Object.keys(e.voice?.addressing || {}).slice(0, 5);
+      const addr = Object.keys(e.voice?.addressing || {}).filter(k => isPlausibleCallingToken(k)).slice(0, 5);
       const voiceSplits = relationalVoiceSplitsOf(e, persona);
       const voiceSplitBadges = voiceSplits.map(s => `<span class="ec-tag" title="누적 ${s.count}줄">대 ${escHtml(s.label)}: ${escHtml([s.register, s.addressing.length ? `호칭 ${s.addressing.join('/')}` : ''].filter(Boolean).join(' · '))}</span>`).join('');
       const voiceSamples = ensureArray(e.voice?.samples).slice(-2).map(x => `<div class="ec-read"><span>“${escHtml(compactText(x.text, 120))}” · T${x.turnIdx}</span></div>`).join('');
       const pivotalHtml = ensureArray(f.pivotalMemories).length
-        ? `<div class="ec-sub-h">📌 관계 전환점 기억</div><ul class="ec-ul">${f.pivotalMemories.slice().reverse().map(m => `<li><b>T${Number(m.turnIdx || 0)}</b> · ${escHtml(m.summary)}</li>`).join('')}</ul>`
+        ? `<div class="ec-sub-h">관계 전환점 기억</div><ul class="ec-ul">${f.pivotalMemories.slice().reverse().map(m => `<li><b>T${Number(m.turnIdx || 0)}</b> · ${escHtml(m.summary)}</li>`).join('')}</ul>`
         : '';
       const trackedAg = !isUser ? st.reader?.gauges?.agendas?.[e.key] : null;
       const agChip = trackedAg?.text && trackedAg.status !== 'done'
-        ? `<span class="ec-chip is-manual" title="${escHtml(trackedAg.text)}">능동 안건: ${escHtml(AGENDA_STATUS_KO[trackedAg.status] || trackedAg.status)}</span>`
+        ? `<span class="ec-chip is-manual" title="${escHtml(trackedAg.text)}">능동 안건 · ${escHtml(AGENDA_STATUS_KO[trackedAg.status] || trackedAg.status)}</span>`
         : '';
       const curFacet = (!isUser && cfg.facetRotation !== false) ? facetCueOf(e, Number(st.meta?.lastTurnIdx || 0)) : null;
       const facetChip = curFacet
-        ? `<span class="ec-chip" title="${escHtml(FACET_CUE_GUIDE[curFacet.branch] || '')}">이번 턴 리드: ${escHtml(FIELD_LABELS[curFacet.branch] || curFacet.branch)}</span>`
+        ? `<span class="ec-chip is-manual" title="${escHtml(FACET_CUE_GUIDE[curFacet.branch] || '')}">이번 턴 리드 · ${escHtml(FIELD_LABELS[curFacet.branch] || curFacet.branch)}</span>`
         : '';
+      const locksCard = `<div class="ext-app-card"><div class="ec-h">${EC_ICO.lock}<span>연속성 고정점 · 전환점</span><span class="ec-muted">(${f.locks.length}/${LIMITS.locks})</span>${locksPinned ? `<span class="ec-h-act"><span class="ec-mark">고정</span><button type="button" class="ec-x" title="자동값으로 되돌리기" data-ext-action="ec-reset-field" data-key="${escHtml(e.key)}" data-field="locks">↺</button></span>` : ''}</div>
+          ${f.locks.length ? `<ul class="ec-ul">${f.locks.map(l => `<li>${escHtml(l)}</li>`).join('')}</ul>` : '<div class="ec-muted">바뀌면 안 되는 사실이 아직 없습니다.</div>'}
+          ${pivotalHtml}</div>`;
+      const fieldsCard = `<div class="ext-app-card"><div class="ec-h">${EC_ICO.tag}<span>관찰 · 커스텀 필드</span>${f.fields.length ? `<span class="ec-h-act ec-muted">${f.fields.length}개 · 중요도/최근 순</span>` : ''}</div>
+          ${f.fields.length ? `<div class="ec-attrs">${f.fields.map(x => `<div class="ec-attr${x.source === 'user' ? ' is-user' : ''}" data-g="${escHtml(x.group || 'etc')}"><div class="ec-attr-k">${escHtml(x.key)}</div><div class="ec-attr-v">${x.items ? `<div class="ec-tags" style="margin-top:0">${x.items.map(it => `<span class="ec-tag">${escHtml(it.value)}${it.turnIdx ? ` <span class="ec-muted">T${it.turnIdx}</span>` : ''}</span>`).join('')}</div>` : escHtml(x.value)}</div><div class="ec-attr-m">${x.source === 'user' ? `<span class="ec-attr-user">직접</span><button type="button" class="ec-x" title="자동값으로 되돌리기" data-ext-action="ec-reset-field" data-key="${escHtml(e.key)}" data-field="custom:${escHtml(x.key)}">↺</button>` : `<span title="${x.turnIdx}턴에 관찰">T${x.turnIdx}</span>`}</div></div>`).join('')}</div>` : '<div class="ec-muted">관찰된 필드가 없습니다. 편집에서 직접 추가할 수 있습니다.</div>'}</div>`;
       return `
-        <div class="ec-toolbar"><span class="ec-hint">${hintText}</span><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-edit" data-target="profile:${escHtml(e.key)}">✎ 정보 편집</button></div>
-        <div class="ext-app-card"><div class="ec-h">📍 지금 상태${agChip}</div>
+        <div class="ext-app-card"><div class="ec-h">${EC_ICO.compass}<span>지금 상태 · 목표</span><span class="ec-h-act">${agChip}</span></div>
           <div class="ec-grid-3">${box('location', f.location)}${box('mood', f.mood)}${box('health', f.health)}</div>
-          <div class="ec-sub-h">🎯 목표${marks.goals ? `<span class="ec-mark">✎ T${marks.goals.t}</span>` : ''}</div>
+          <div class="ec-sub-h">현재 목표${marks.goals ? `<span class="ec-mark">T${marks.goals.t}</span>` : ''}</div>
           ${f.goals.length ? `<ul class="ec-ul">${f.goals.map(g => `<li>${escHtml(g)}</li>`).join('')}</ul>` : '<div class="ec-muted">기록된 목표가 없습니다.</div>'}
         </div>
-        ${loreSynthesisCard}
-        ${wardrobeSummaryCard}
-        <div class="ext-app-card"><div class="ec-h">🧠 심리 · 입체성 · 말투</div>
+        <div class="ec-grid-2 ec-pair-row">${loreSynthesisCard}${wardrobeSummaryCard}</div>
+        <div class="ext-app-card"><div class="ec-h">${EC_ICO.brain}<span>심리 · 입체성 · 말투</span></div>
           <div class="ec-grid-2">${box('coreMind', f.coreMind)}${box('psyche', f.psyche)}${box('selfNarrative', f.selfNarrative)}${box('persona', f.persona)}${box('innerTension', f.innerTension, { hint: '겉모습과 속마음의 충돌' })}${box('agenda', f.agenda, { hint: '스스로 움직이는 다음 수' })}</div>
-          <div style="margin-top:10px">${box('range', f.range, { hint: '상황별 태도 변화 (맥락→행동)' })}</div>
-          <div style="margin-top:10px">${box('voice', f.voice || f.voiceAuto, { hint: f.voice ? '' : '대사에서 자동 요약' })}</div>
-          <div class="ec-sub-h">💬 대사 · 대상별 말씨 · 종결어미</div>${vm.lines ? `${vm.formality != null ? gaugeHtml({ name: '말씨', value: vm.formality, min: -100, max: 100, scale: 'formality', bipolar: true, labelPos: 'left', numText: `존댓말 ${e.voice.formal} · 반말 ${e.voice.casual} (${vm.lines}줄)` }) : ''}${vm.avgLength != null ? gaugeHtml({ name: '대사 길이', value: Math.min(80, vm.avgLength), max: 80, scale: 'lineLength', labelPos: 'left', numText: `평균 ${vm.avgLength}자` }) : ''}${voiceSplitBadges ? `<div class="ec-tags" style="margin-bottom:4px">${voiceSplitBadges}</div>` : ''}${addr.length ? `<div class="ec-tags">${addr.map(a => `<span class="ec-tag">호칭 ${escHtml(a)}</span>`).join('')}</div>` : ''}${voiceSamples}` : '<div class="ec-muted">대사가 쌓이면 대상별 말씨(존댓말·반말)와 평균 대사 길이를 표시합니다.</div>'}
+          <div class="ec-grid-2" style="margin-top:10px">${box('range', f.range, { hint: '상황별 태도 변화 (맥락→행동)' })}${box('voice', f.voice || f.voiceAuto, { hint: f.voice ? '' : '대사에서 자동 요약' })}</div>
+          <div class="ec-sub-h">대사 · 대상별 말씨 · 종결어미</div>${vm.lines ? `<div class="ec-grid-2">${vm.formality != null ? gaugeHtml({ name: '말씨', value: vm.formality, min: -100, max: 100, scale: 'formality', bipolar: true, labelPos: 'left', numText: `존댓말 ${e.voice.formal} · 반말 ${e.voice.casual} (${vm.lines}줄)` }) : ''}${vm.avgLength != null ? gaugeHtml({ name: '대사 길이', value: Math.min(80, vm.avgLength), max: 80, scale: 'lineLength', labelPos: 'left', numText: `평균 ${vm.avgLength}자` }) : ''}</div>${voiceSplitBadges ? `<div class="ec-tags" style="margin-bottom:4px">${voiceSplitBadges}</div>` : ''}${addr.length ? `<div class="ec-tags">${addr.map(a => `<span class="ec-tag">호칭 ${escHtml(a)}</span>`).join('')}</div>` : ''}${voiceSamples}` : '<div class="ec-muted">대사가 쌓이면 대상별 말씨(존댓말·반말)와 평균 대사 길이를 표시합니다.</div>'}
         </div>
-        <div class="ext-app-card"><div class="ec-h">🧭 동기 6가지${facetChip}</div>
+        <div class="ext-app-card"><div class="ec-h">${EC_ICO.layers}<span>동기 6가지</span><span class="ec-h-act">${facetChip}</span></div>
           <div class="ec-grid-3">${BRANCH_ORDER.map(b => box(b, f[b], { hint: BRANCH_HINTS[b] })).join('')}</div>
         </div>
-        <div class="ext-app-card"><div class="ec-h">🔒 연속성 고정점 · 전환점<span class="ec-muted">(${f.locks.length}/${LIMITS.locks})</span>${locksPinned ? `<span class="ec-h-act"><span class="ec-mark">✎ 고정</span><button type="button" class="ec-x" title="자동값으로 되돌리기" data-ext-action="ec-reset-field" data-key="${escHtml(e.key)}" data-field="locks">↺</button></span>` : ''}</div>
-          ${f.locks.length ? `<ul class="ec-ul">${f.locks.map(l => `<li>${escHtml(l)}</li>`).join('')}</ul>` : '<div class="ec-muted">바뀌면 안 되는 사실이 아직 없습니다.</div>'}
-          ${pivotalHtml}</div>
-        <div class="ext-app-card"><div class="ec-h">🏷 필드${f.fields.length ? `<span class="ec-h-act ec-muted">${f.fields.length}개 · 중요도/최근 순</span>` : ''}</div>
-          ${f.fields.length ? `<div class="ec-attrs">${f.fields.map(x => `<div class="ec-attr${x.source === 'user' ? ' is-user' : ''}" data-g="${escHtml(x.group || 'etc')}"><div class="ec-attr-k">${escHtml(x.key)}</div><div class="ec-attr-v">${x.items ? `<div class="ec-tags" style="margin-top:0">${x.items.map(it => `<span class="ec-tag">${escHtml(it.value)}${it.turnIdx ? ` <span class="ec-muted">T${it.turnIdx}</span>` : ''}</span>`).join('')}</div>` : escHtml(x.value)}</div><div class="ec-attr-m">${x.source === 'user' ? `<span class="ec-attr-user">✎ 직접</span><button type="button" class="ec-x" title="자동값으로 되돌리기" data-ext-action="ec-reset-field" data-key="${escHtml(e.key)}" data-field="custom:${escHtml(x.key)}">↺</button>` : `<span title="${x.turnIdx}턴에 관찰">T${x.turnIdx}</span>`}</div></div>`).join('')}</div>` : '<div class="ec-muted">관찰된 필드가 없습니다. 편집에서 직접 추가할 수 있습니다.</div>'}</div>`;
+        <div class="ec-grid-2 ec-pair-row">${locksCard}${fieldsCard}</div>`;
     };
 
     const formField = (label, control, hint = '') => `<label class="ec-field"><span>${escHtml(label)}${hint ? ` <em>${escHtml(hint)}</em>` : ''}</span>${control}</label>`;
@@ -20960,7 +21980,8 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const secondary = (g.trust != null || g.tension != null)
         ? `<div class="ec-mini">${g.trust != null ? gaugeHtml({ name: '신뢰', value: g.trust, scale: 'trust', labelPos: 'right', action: 'ec-rel-set', data: { ...data, metric: 'trust' } }) : '<span></span>'}${g.tension != null ? gaugeHtml({ name: '긴장', value: g.tension, scale: 'tension', labelPos: 'right', action: 'ec-rel-set', data: { ...data, metric: 'tension' } }) : ''}</div>`
         : '';
-      return `<div>${gaugeHtml({ name: `${fromName} → ${toName}`, value: g.score, min: -100, max: 100, scale: 'relation', fmt: 'signed', bipolar: true, labelPos: 'right', action: 'ec-rel-set', data: { ...data, metric: 'score' }, mark: g.edited, ends: ['증오', '평이', '애정'], sub: g.source === 'none' && !g.edited ? '기록 없음 · 끌어서 정할 수 있습니다' : '' })}${compactSecondary ? secondary : ''}</div>`;
+      const ends = g.track === 'trust' ? ['적대', '보통', '우호'] : ['증오', '평이', '애정'];
+      return `<div>${gaugeHtml({ name: `${fromName} → ${toName}`, value: g.score, min: -100, max: 100, scale: 'relation', fmt: 'signed', bipolar: true, labelPos: 'right', action: 'ec-rel-set', data: { ...data, metric: 'score' }, mark: g.edited, ends, sub: g.source === 'none' && !g.edited ? '기록 없음 · 끌어서 정할 수 있습니다' : '' })}${compactSecondary ? secondary : ''}</div>`;
     };
     const stageSelectOptionsHtml = (selected = '', includeEmpty = false) => {
       const sel = String(selected || '');
@@ -20970,18 +21991,21 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     const stageHtml = (npc, g, persona = null) => {
       const curStage = g.source === 'relsim' ? (RELSIM_STAGES.includes(g.stage) ? g.stage : 'stranger') : '';
       const rank = curStage ? relsimStageRank(curStage) : 0;
+      const track = g.track === 'trust' ? 'trust' : 'romantic';
       const posActiveIdx = curStage && rank >= 0 ? RELSIM_POSITIVE_STAGES.indexOf(curStage) : -1;
       const negActiveIdx = curStage && rank <= 0 ? RELSIM_NEGATIVE_STAGES.indexOf(curStage) : -1;
       const pLabel = persona?.label || PERSONA_LABEL;
       const posRow = RELSIM_POSITIVE_STAGES.map((s, i) => {
         const cls = i === posActiveIdx ? `is-on${s === 'stranger' ? ' is-neutral' : ''}` : (posActiveIdx > 0 && i < posActiveIdx ? 'is-past' : '');
-        return `<button type="button"${cls ? ` class="${cls}"` : ''} data-ext-action="ec-rel-stage" data-key="${escHtml(npc.key)}" data-stage="${s}">${RELSIM_STAGE_KO[s]}</button>`;
+        return `<button type="button"${cls ? ` class="${cls}"` : ''} data-ext-action="ec-rel-stage" data-key="${escHtml(npc.key)}" data-stage="${s}">${relsimStageKoOf(s, track)}</button>`;
       }).join('<i>›</i>');
       const negRow = RELSIM_NEGATIVE_STAGES.map((s, i) => {
         const cls = i === negActiveIdx ? `is-on ${s === 'stranger' ? 'is-neutral' : `is-neg-${s}`}` : (negActiveIdx > 0 && i < negActiveIdx ? 'is-past' : '');
-        return `<button type="button"${cls ? ` class="${cls}"` : ''} data-ext-action="ec-rel-stage" data-key="${escHtml(npc.key)}" data-stage="${s}">${RELSIM_STAGE_KO[s]}</button>`;
+        return `<button type="button"${cls ? ` class="${cls}"` : ''} data-ext-action="ec-rel-stage" data-key="${escHtml(npc.key)}" data-stage="${s}">${relsimStageKoOf(s, track)}</button>`;
       }).join('<i>›</i>');
-      return `<div class="ec-stage-wrap"><div class="ec-box-label"><span>관계 단계 · ${escHtml(npc.name)} → ${escHtml(pLabel)}</span></div><div class="ec-stage-tracks"><div class="ec-stage is-pos-track${curStage && rank < 0 ? ' is-dim' : ''}"><span class="ec-stage-dir is-pos" title="긍정 관계 단계">+</span>${posRow}</div><div class="ec-stage is-neg-track${curStage && rank > 0 ? ' is-dim' : ''}"><span class="ec-stage-dir is-neg" title="부정 관계 단계">−</span>${negRow}</div></div></div>`;
+      const nextTrack = track === 'trust' ? 'romantic' : 'trust';
+      const trackBadge = `<button type="button" class="ext-app-btn" style="min-height:22px;padding:1px 8px;font-size:11px;margin-left:auto" data-ext-action="ec-rel-track" data-key="${escHtml(npc.key)}" data-track="${nextTrack}" title="클릭하여 연애 트랙과 신뢰·비연애 트랙을 전환합니다">${track === 'trust' ? '🤝 신뢰·비연애' : '💕 연애 트랙'} ⇄</button>`;
+      return `<div class="ec-stage-wrap"><div class="ec-box-label" style="display:flex;align-items:center;gap:6px"><span>${track === 'trust' ? '신뢰 단계' : '관계 단계'} · ${escHtml(npc.name)} → ${escHtml(pLabel)}</span>${trackBadge}</div><div class="ec-stage-tracks"><div class="ec-stage is-pos-track${curStage && rank < 0 ? ' is-dim' : ''}"><span class="ec-stage-dir is-pos" title="긍정 관계 단계">+</span>${posRow}</div><div class="ec-stage is-neg-track${curStage && rank > 0 ? ' is-dim' : ''}"><span class="ec-stage-dir is-neg" title="부정 관계 단계">−</span>${negRow}</div></div></div>`;
     };
     const CALLING_SOURCE_LABELS = Object.freeze({
       manual: '직접 설정',
@@ -21095,19 +22119,23 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const speciesVal = String(bodyCard?.species || '');
       const agingVal = String(bodyCard?.agingProfile || '');
       const reproVal = String(bodyCard?.reproState || '');
+      const constVal = String(bodyCard?.constitution || '');
+      const notesVal = String(bodyCard?.baselineNotes || '');
       return `<div class="ec-form" data-ext-form="body" style="margin-top:10px">
-        <div class="ec-sub-h">체질 · 나이</div>
+        <div class="ec-sub-h">체질 · 나이 · 기본 기준</div>
         <div class="ec-form-grid">
           ${formField('나이 (세)', inputCtl('f_age', ageVal, '비우면 자동 추정', 'number'))}
           ${formField('종족 · 유형', `<select class="ext-app-select" name="f_species">${ENTITY_SPECIES_OPTIONS.map(([val, lbl]) => `<option value="${escHtml(val)}"${speciesVal === val ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select>`)}
           ${formField('노화 · 회춘', `<select class="ext-app-select" name="f_agingProfile">${AGING_PROFILE_OPTIONS.map(([val, lbl]) => `<option value="${escHtml(val)}"${agingVal === val ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select>`)}
           ${formField('생식 상태', `<select class="ext-app-select" name="f_reproState">${REPRO_STATE_OPTIONS.map(([val, lbl]) => `<option value="${escHtml(val)}"${reproVal === val ? ' selected' : ''}>${escHtml(lbl)}</option>`).join('')}</select>`)}
+          ${formField('체질 특징', inputCtl('f_constitution', constVal, '예: 추위에 약함, 저혈압, 왼손잡이'))}
+          ${formField('피임', inputCtl('f_contra', body?.contraception || ''))}
         </div>
+        <div style="margin-top:8px">${formField('기본 메모', areaCtl('f_baselineNotes', notesVal, '예: 어깨 흉터, 만성 피로 경향', 2))}</div>
         <div class="ec-sub-h" style="margin-top:10px">질환</div>
         <div class="ec-checks">${Object.entries(BODY_STATE_ILLNESS).map(([k, spec]) => `<label><input type="checkbox" name="f_ill_${k}"${ills.has(k) ? ' checked' : ''}> ${escHtml(spec.label)}</label>`).join('')}</div>
         ${irregCheck}
         <div class="ec-form-grid" style="margin-top:10px">${formField('부상', areaCtl('f_injuries', ensureArray(body?.injuries).map(i => i.text).join('\n'), '한 줄에 하나'))}${formField('증상', areaCtl('f_symptoms', ensureArray(body?.symptoms).join('\n'), '한 줄에 하나'))}</div>
-        <div style="margin-top:10px">${formField('피임', inputCtl('f_contra', body?.contraception || ''))}</div>
         <div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-cancel">취소</button><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-body-save" data-key="${escHtml(e.key)}">저장</button></div>
       </div>`;
     };
@@ -21161,44 +22189,78 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         </div>
       </div>`;
     };
-    const inlineCardHtml = (cards, e, cat, st = null) => {
+    const CARD_DUP_FIELDS = Object.freeze({
+      bodyCards: new Set(['species', 'age', 'agingProfile', 'reproState', 'cycleLengthDays', 'periodDurationDays', 'cycleRegularity']),
+      bondCards: new Set(['stage', 'tone']),
+      intimacyCards: new Set(['gender'])
+    });
+    const findEntityCard = (cards, e, cat, st = null) => {
       const spec = CARD_TYPES[cat];
-      const items = ensureArray(cards?.[cat]).map((c, idx) => ({ c, idx })).filter(({ c }) => {
-        const raw = c?.[spec.nameField];
+      const list = ensureArray(cards?.[cat]);
+      for (let idx = 0; idx < list.length; idx += 1) {
+        const raw = list[idx]?.[spec.nameField];
         const ck = st?.entities ? (resolveExistingEntityKey(st, raw) || entityKey(raw)) : entityKey(raw);
-        return ck === e.key;
-      });
-      if (!items.length) {
-        return `<div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="ec-muted">${spec.icon} ${spec.label} 없음</span><button type="button" class="ext-app-btn" data-ext-action="ec-card-new" data-cat="${cat}" data-key="${escHtml(e.key)}" title="${escHtml(spec.hint)}">＋ ${spec.label}</button></div>`;
+        if (ck === e.key) return { c: list[idx], idx };
       }
-      return items.map(({ c, idx }) => {
-        const editing = ui.editing === `card:${cat}:${idx}`;
-        const rows = spec.fields.map(([field, label, type]) => {
-          let v = c?.[field];
-          if (type === 'stage') v = RELSIM_STAGE_KO[v] || v;
-          if (type === 'tone') v = (TONE_OPTIONS.find(([val]) => val === String(v || '')) || [])[1] || v;
-          if (type === 'disposition') v = DISPOSITION_LEVELS[v]?.label || v;
-          if (type === 'loveStyle') v = LOVE_STYLE_LABELS[v] || v;
-          if (type === 'disclosure') v = DISCLOSURE_LABELS[v] || v;
-          if (type === 'gender') v = GENDER_LABEL_KO[normalizeGender(v)] || v;
-          if (type === 'species') v = ENTITY_SPECIES_PROFILES[v]?.label || v;
-          if (type === 'agingProfile') v = AGING_PROFILE_LABELS[v] || v;
-          if (type === 'reproState') v = REPRO_STATE_LABELS[v] || v;
-          if (type === 'abilitySystem') v = (ABILITY_SYSTEM_OPTIONS.find(([val]) => val === String(v || '')) || [])[1] || v;
-          if (type === 'abilityVessel') v = ABILITY_VESSEL_LABELS[v] || v;
-          if (type === 'abilityTalent') v = ABILITY_TALENT_LABELS[v] || v;
-          if (type === 'abilityLimitBreak') v = ABILITY_LIMIT_BREAK_LABELS[v] || v;
-          if (type === 'cycleRegularity') v = CYCLE_REGULARITY_LABELS[v] || v;
+      return null;
+    };
+    const formatCardFieldVal = (c, field, type) => {
+      let v = c?.[field];
+      if (type === 'stage') v = RELSIM_STAGE_KO[v] || v;
+      if (type === 'tone') v = (TONE_OPTIONS.find(([val]) => val === String(v || '')) || [])[1] || v;
+      if (type === 'disposition') v = DISPOSITION_LEVELS[v]?.label || v;
+      if (type === 'loveStyle') v = LOVE_STYLE_LABELS[v] || v;
+      if (type === 'disclosure') v = DISCLOSURE_LABELS[v] || v;
+      if (type === 'gender') v = GENDER_LABEL_KO[normalizeGender(v)] || v;
+      if (type === 'species') v = ENTITY_SPECIES_PROFILES[v]?.label || v;
+      if (type === 'agingProfile') v = AGING_PROFILE_LABELS[v] || v;
+      if (type === 'reproState') v = REPRO_STATE_LABELS[v] || v;
+      if (type === 'abilitySystem') v = (ABILITY_SYSTEM_OPTIONS.find(([val]) => val === String(v || '')) || [])[1] || v;
+      if (type === 'abilityVessel') v = ABILITY_VESSEL_LABELS[v] || v;
+      if (type === 'abilityTalent') v = ABILITY_TALENT_LABELS[v] || v;
+      if (type === 'abilityLimitBreak') v = ABILITY_LIMIT_BREAK_LABELS[v] || v;
+      if (type === 'cycleRegularity') v = CYCLE_REGULARITY_LABELS[v] || v;
+      return v;
+    };
+    const inlineCardHtml = (cards, e, cat, st = null, { compact = false, titleOverride = '' } = {}) => {
+      const spec = CARD_TYPES[cat];
+      const hit = findEntityCard(cards, e, cat, st);
+      if (!hit) {
+        if (compact) return '';
+        return `<div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button type="button" class="ext-app-btn" data-ext-action="ec-card-new" data-cat="${cat}" data-key="${escHtml(e.key)}" title="${escHtml(spec.hint)}">＋ ${escHtml(titleOverride || spec.label)} 설정</button></div>`;
+      }
+      const { c, idx } = hit;
+      const editing = ui.editing === `card:${cat}:${idx}`;
+      const dupSet = CARD_DUP_FIELDS[cat] || null;
+      const rows = spec.fields
+        .filter(([field]) => !dupSet || !dupSet.has(field))
+        .map(([field, label, type]) => {
+          const v = formatCardFieldVal(c, field, type);
           return v !== undefined && v !== null && String(v) !== '' ? `<span class="k">${escHtml(label)}</span><span class="v">${escHtml(v)}</span><span class="m"></span>` : '';
         }).join('');
-        return `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>${spec.icon} ${spec.label}</span>${c.auto ? '<span class="ec-chip">자동</span>' : ''}<span class="ec-spacer"></span>${editing ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="card:${cat}:${idx}">✎ 편집</button>${confirmButtons(`card:${cat}:${idx}`, 'ec-card-delete', '삭제', { cat, idx })}`}</div>${editing ? cardFormHtml(cat, idx, c) : (rows ? `<div class="ec-kv">${rows}</div>` : '<div class="ec-muted">비어 있습니다. ✎ 편집으로 채워 주세요.</div>')}</div>`;
-      }).join('');
+      if (compact && !editing && !rows) return '';
+      return `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>${escHtml(titleOverride || spec.label)}</span>${c.auto ? '<span class="ec-chip" style="font-size:10px;padding:0 6px">로어·기억 자동</span>' : ''}<span class="ec-spacer"></span>${editing ? '' : `<button type="button" class="ext-app-btn" style="min-height:24px;padding:2px 8px;font-size:11px" data-ext-action="ec-edit" data-target="card:${cat}:${idx}">${EC_ICO.pencil}<span>편집</span></button>${confirmButtons(`card:${cat}:${idx}`, 'ec-card-delete', '삭제', { cat, idx })}`}</div>${editing ? cardFormHtml(cat, idx, c) : (rows ? `<div class="ec-kv">${rows}</div>` : '<div class="ec-muted">비어 있습니다. 편집으로 기준을 채워 주세요.</div>')}</div>`;
+    };
+    const unifiedRelBaselinesHtml = (cards, e, st, track = 'romantic') => {
+      const isTrust = track === 'trust';
+      const dispHit = findEntityCard(cards, e, 'npcDispositions', st);
+      const bondHit = findEntityCard(cards, e, 'bondCards', st);
+      const relHit = isTrust ? null : findEntityCard(cards, e, 'relsimProfiles', st);
+      const btnFor = (cat, hit, lbl) => hit
+        ? `<button type="button" class="ext-app-btn${ui.editing === `card:${cat}:${hit.idx}` ? ' ext-app-btn-primary' : ''}" style="min-height:24px;padding:2px 8px;font-size:11px" data-ext-action="ec-edit" data-target="card:${cat}:${hit.idx}">${escHtml(lbl)} 편집</button>`
+        : `<button type="button" class="ext-app-btn" style="min-height:24px;padding:2px 8px;font-size:11px" data-ext-action="ec-card-new" data-cat="${cat}" data-key="${escHtml(e.key)}">＋ ${escHtml(lbl)}</button>`;
+      const blocks = [
+        inlineCardHtml(cards, e, 'npcDispositions', st, { compact: true, titleOverride: '태도 고정 (Disposition)' }),
+        inlineCardHtml(cards, e, 'bondCards', st, { compact: true, titleOverride: '복합 결 · 금지선' }),
+        isTrust ? '' : inlineCardHtml(cards, e, 'relsimProfiles', st, { compact: true, titleOverride: '연애 성향 · 기념일' })
+      ].filter(Boolean).join('');
+      return `<div class="ec-sub-h" style="justify-content:space-between"><span>관계 기준 <span class="ec-hint-inline">로어·장기기억 자동 반영</span></span><span class="ec-inline" style="flex-wrap:wrap">${btnFor('npcDispositions', dispHit, '태도 고정')}${btnFor('bondCards', bondHit, '결·금지선')}${isTrust ? '' : btnFor('relsimProfiles', relHit, '연애·기념일')}</span></div>${blocks || `<div class="ec-muted">설정된 고정 태도·금지선${isTrust ? '' : '·연애 성향'}이 없습니다.</div>`}`;
     };
     const gaugesView = (st, edits, e, ignored, cards, persona = null, resolvedThumbs = null, loreEntries = []) => {
       const name = e.name;
       const isUser = isPersonaKey(e.key, persona);
       const pLabel = persona?.label || PERSONA_LABEL;
-      const relOpts = { loreEntries, cards };
+      const relOpts = { loreEntries, cards, cfg: settings() };
       const rs = st.reader || DEFAULT_READER_STATE();
       const r = rs.readings || {};
       const mine = list => ensureArray(list).filter(it => entityKey(it.person || '') === e.key || String(it.title || '').startsWith(`${e.name} `));
@@ -21222,13 +22284,13 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         ...(isUser || listedCps.has(PERSONA_KEY) ? [] : [[PERSONA_KEY, pOptLabel]]),
         ...sortedEntities(st).filter(o => o.key !== e.key && !isPersonaKey(o.key, persona) && !listedCps.has(o.key)).map(o => [o.key, o.name])
       ];
-      const filterBar = `<div class="ec-mod-bar" style="margin-bottom:10px">${[['all', '전체'], ['relations', '💞 관계'], ['body', '🩺 몸·수면'], ['ability', '⚡ 능력'], ['intimacy', '💕 친밀·정사'], ['continuity', '🔒 경계·연속성']].map(([fk, fl]) => `<button type="button" class="ec-mod-chip${filter === fk ? ' is-active' : ''}" data-ext-action="ec-gauge-filter" data-filter="${fk}">${fl}</button>`).join('')}<span class="ec-spacer"></span>${relOptions.length ? `<span class="ec-inline" data-ext-form="rel-add"><select class="ext-app-select" name="f_rel_target">${relOptions.map(([k, n]) => `<option value="${escHtml(k)}">${escHtml(n)}</option>`).join('')}</select><button type="button" class="ext-app-btn" data-ext-action="ec-rel-add" data-key="${escHtml(e.key)}">＋ 관계 추가</button></span>` : ''}</div>`;
+      const filterBar = `<div class="ec-mod-bar" style="margin-bottom:14px">${[['all', '전체'], ['relations', `${EC_ICO.heart}<span>관계</span>`], ['body', `${EC_ICO.pulse}<span>몸 · 수면</span>`], ['ability', `${EC_ICO.zap}<span>능력</span>`], ['intimacy', `${EC_ICO.flame}<span>친밀 · 정사</span>`], ['continuity', `${EC_ICO.shield}<span>경계 · 연속성</span>`]].map(([fk, fl]) => `<button type="button" class="ec-mod-chip${filter === fk ? ' is-active' : ''}" data-ext-action="ec-gauge-filter" data-filter="${fk}">${fl}</button>`).join('')}<span class="ec-spacer"></span>${relOptions.length ? `<span class="ec-inline" data-ext-form="rel-add"><select class="ext-app-select" name="f_rel_target">${relOptions.map(([k, n]) => `<option value="${escHtml(k)}">${escHtml(n)}</option>`).join('')}</select><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-rel-add" data-key="${escHtml(e.key)}">＋ 관계 추가</button></span>` : ''}</div>`;
 
       // AI relation proposals banner
       const proposals = ensureArray(rs.gauges?.proposals).filter(p => entityKey(p.to) === e.key);
-      const propHtml = proposals.length ? proposals.map(p => `<div class="ext-app-card" style="margin-bottom:12px"><div class="ec-h">✨ AI 관계 제안 · ${escHtml(p.to)}<span class="ec-h-act"><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-proposal-accept" data-id="${escHtml(p.id)}">수락 (카드화)</button><button type="button" class="ext-app-btn" data-ext-action="ec-proposal-dismiss" data-id="${escHtml(p.id)}">무시</button></span></div><div class="ec-hint">결: ${escHtml(p.tones)} · 단계: ${escHtml(RELSIM_STAGE_KO[p.stage] || p.stage)} · ${escHtml(p.why)} (T${p.turnIdx})</div></div>`).join('') : '';
+      const propHtml = proposals.length ? proposals.map(p => `<div class="ext-app-card" style="margin-bottom:14px;border-color:var(--ec-accent-border)"><div class="ec-h">AI 관계 제안 · ${escHtml(p.to)}<span class="ec-h-act"><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-proposal-accept" data-id="${escHtml(p.id)}">수락 (카드화)</button><button type="button" class="ext-app-btn" data-ext-action="ec-proposal-dismiss" data-id="${escHtml(p.id)}">무시</button></span></div><div class="ec-hint">결: ${escHtml(p.tones)} · 단계: ${escHtml(RELSIM_STAGE_KO[p.stage] || p.stage)} · ${escHtml(p.why)} (T${p.turnIdx})</div></div>`).join('') : '';
 
-      // 1. 💞 관계 · 유대
+      // 1. 관계 · 유대
       const myMultiParty = isUser ? ensureArray(r.multiParty) : ensureArray(r.multiParty).filter(it => it?.aKey === e.key || it?.bKey === e.key);
       const relItems = [
         ...(isUser ? ensureArray(r.relsim) : ensureArray(r.relsim).filter(it => pg?.pairKey && it.pair === pg.pairKey)),
@@ -21238,14 +22300,14 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const otherRelCards = otherCps.length
         ? `<div class="ec-sub-h">${isUser ? '등장인물과의 관계' : '다른 인물과의 관계'}</div>${otherCps.map(c => relCardHtml(st, edits, e, c, ignored, persona, resolvedThumbs, relOpts)).join('')}`
         : '';
-      const relsimCard = `<div class="ext-app-card ec-rel-card"><div class="ec-h">💞 관계 · 유대<span class="ec-h-act ec-muted">호감 · 신뢰 · 긴장 · 호칭 · 유대 카드</span></div>
+      const relsimCard = `<div class="ext-app-card ec-rel-card"><div class="ec-h">${EC_ICO.heart}<span>관계 · 유대</span><span class="ec-h-act ec-muted">호감 · 신뢰 · 긴장 · 호칭 · 관계 기준</span></div>
         ${isUser
           ? (otherCps.length ? '' : '<div class="ec-muted">아직 기록된 관계가 없습니다. 위에서 ＋ 관계 추가로 직접 만들 수 있습니다.</div>')
           : `${relGaugeHtml(e.key, name, PERSONA_KEY, pLabel, pg)}<div class="ec-rel-grid">${relCallingHtml(e.key, name, PERSONA_KEY, pLabel, pg)}${relCallingHtml(PERSONA_KEY, pLabel, e.key, name, pgBack)}</div>${pg?.source === 'relsim'
             ? stageHtml(e, pg, persona)
             : `<div class="ec-form-actions" style="justify-content:flex-start;margin-top:6px"><button type="button" class="ext-app-btn" data-ext-action="ec-gauge-create" data-kind="relsim" data-key="${escHtml(e.key)}">연애 · 단계 게이지 활성화</button></div>`}`}
         ${readRows(relItems)}
-        ${isUser ? '' : `<div class="ec-sub-h">🗂 관계 기준 카드</div>${inlineCardHtml(cards, e, 'npcDispositions', st)}${inlineCardHtml(cards, e, 'bondCards', st)}${inlineCardHtml(cards, e, 'relsimProfiles', st)}`}
+        ${isUser ? '' : unifiedRelBaselinesHtml(cards, e, st, pg?.track || 'romantic')}
         ${otherRelCards}</div>`;
 
       // 2. 🩺 몸 상태 · 수면 · 체질
@@ -21324,10 +22386,10 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const bodyBeh = !isUser && body
         ? (body.behavior && typeof body.behavior === 'object'
           ? body.behavior
-          : evaluateBodyBehaviorProfile({ target: name, gender, body, sleep: sl, entity: e, archetype: ig?.impulsePlan?.archetype || '헌신·다정형', loreCues: ig?.impulsePlan?.loreCues || [] }))
+          : evaluateBodyBehaviorProfile({ target: name, gender, body, sleep: sl, entity: e, archetype: ig?.impulsePlan?.archetype || '헌신·다정형', loreCues: ig?.impulsePlan?.loreCues || [], bodyCard: ensureArray(cards?.bodyCards).find(c => entityKey(c?.name || '') === e.key) || null }))
         : null;
       const bodyBehaviorBox = bodyBeh?.active
-        ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>🧠 로어 · 몸상태 행동 영향</span><span class="ec-spacer"></span><span class="ec-tag">시뮬레이션 반영</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(bodyBeh.behaviorTone)}${bodyBeh.directive ? `\n→ ${escHtml(bodyBeh.directive)}` : ''}</div>${bodyBeh.tags?.length ? `<div class="ec-tags">${bodyBeh.tags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}</div>`
+        ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label">${EC_ICO.brain}<span>로어 · 몸상태 행동 영향</span><span class="ec-spacer"></span><span class="ec-tag">시뮬레이션 반영</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(bodyBeh.behaviorTone)}${bodyBeh.directive ? `\n→ ${escHtml(bodyBeh.directive)}` : ''}</div>${bodyBeh.tags?.length ? `<div class="ec-tags">${bodyBeh.tags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}</div>`
         : '';
       const statusNow = activeStatusOf(rs, name);
       const statusAutoLocked = isStatusAutoLocked(rs, name);
@@ -21358,17 +22420,16 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         ? `<div class="ec-box" style="margin-top:8px;border-color:${collapseNow.level === 'fainted' || collapseNow.level === 'collapsed' ? '#ef4444' : '#f97316'}"><div class="ec-box-label"><span>⚠️ ${escHtml(collapseNow.label)}</span><span class="ec-spacer"></span><span class="ec-tag">컨디션 ${effCondition}/100</span></div><div class="ec-box-val" style="font-size:12px">${escHtml(collapseNow.summary)}</div></div>`
         : '';
       const condSources = ['질환·부상·증상', ...(statusNow.length ? ['상태 이상'] : []), ...((!bioInfo.inorganic && (sl.unconscious || (!sl.asleep && Number(sl.wakefulness ?? 100) < 85))) ? ['각성·피로'] : []), ...(Number(body?.strain || 0) > 0 ? ['긴장·정사 부하'] : [])];
-      const bodySleepCard = `<div class="ext-app-card"><div class="ec-h">🩺 몸 상태 · 수면<span class="ec-h-act">${ui.editing === `body:${e.key}` ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="body:${escHtml(e.key)}">✎ 편집</button>`}</span></div>
-        ${bioTags.length ? `<div class="ec-tags" style="margin-bottom:6px">${bioTags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}
-        ${gaugeHtml({ name: '수면 깊이', value: sl.depth, max: BODY_STATE_SLEEP_MAX_DEPTH, scale: 'sleep', fmt: 'of', labelPos: 'left', action: 'ec-gauge-set', data: set('sleep', 'depth'), mark: isUserHeld(slFound), sub: sleepSub })}
-        ${gaugeHtml({ name: '컨디션', value: effCondition, scale: 'condition', labelPos: 'left', mark: isUserHeld(body), sub: `${condSources.join('·')}으로 계산합니다` })}
+      const bodySleepCard = `<div class="ext-app-card"><div class="ec-h">${EC_ICO.pulse}<span>몸 상태 · 수면 · 체질</span><span class="ec-h-act">${ui.editing === `body:${e.key}` ? '' : `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="body:${escHtml(e.key)}">${EC_ICO.pencil}<span>편집</span></button>`}</span></div>
+        ${bioTags.length ? `<div class="ec-tags" style="margin-bottom:10px">${bioTags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}
+        <div class="ec-grid-2">${gaugeHtml({ name: '수면 깊이', value: sl.depth, max: BODY_STATE_SLEEP_MAX_DEPTH, scale: 'sleep', fmt: 'of', labelPos: 'left', action: 'ec-gauge-set', data: set('sleep', 'depth'), mark: isUserHeld(slFound), sub: sleepSub })}${gaugeHtml({ name: '컨디션', value: effCondition, scale: 'condition', labelPos: 'left', mark: isUserHeld(body), sub: `${condSources.join('·')}으로 계산합니다` })}</div>
         ${periodControls}
         ${listTags('질환', ensureArray(body?.illnesses).map(i => i.label))}${listTags('부상', ensureArray(body?.injuries).map(i => i.text))}${listTags('증상', ensureArray(body?.symptoms))}${body?.contraception ? listTags('피임', [body.contraception]) : ''}
         ${collapseAlertBox}
         ${bodyBehaviorBox}
         ${statusBox}
+        ${(() => { const bc = ensureArray(cards?.bodyCards).find(c => entityKey(c?.name || '') === e.key) || null; return (bc && (bc.constitution || bc.baselineNotes) && ui.editing !== `body:${e.key}`) ? `<div class="ec-box" style="margin-top:8px"><div class="ec-box-label"><span>체질 · 기본 메모</span>${bc.auto ? '<span class="ec-chip" style="font-size:10px;padding:0 6px">로어·기억 자동</span>' : ''}</div><div class="ec-box-val" style="font-size:12.5px">${escHtml([bc.constitution, bc.baselineNotes].filter(Boolean).join(' · '))}</div></div>` : ''; })()}
         ${ui.editing === `body:${e.key}` ? bodyFormHtml(e, body, gender, bioInfo, ensureArray(cards?.bodyCards).find(c => entityKey(c?.name || '') === e.key) || null) : ''}
-        ${inlineCardHtml(cards, e, 'bodyCards', st)}
         ${readRows(mine(r.state).filter(it => !/상태 이상: /.test(String(it.title || '')) || /새로 걸림/.test(String(it.title || ''))))}</div>`;
 
       // 3. 💕 친밀 · 정사 · 성향
@@ -21380,8 +22441,12 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const hasSexRow = myIntimacyRows.some(it => String(it.title || '').includes('성경험 이력'));
       const extraSexItem = (!hasSexRow && sexRec) ? sexHistoryFindingOf(name, sexRec, rs.lastTime || '') : null;
       const intimacyReadings = readRows(extraSexItem ? [extraSexItem, ...myIntimacyRows] : myIntimacyRows);
+      const intHit = findEntityCard(cards, e, 'intimacyCards', st);
+      const intPrefBtn = intHit
+        ? `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="card:intimacyCards:${intHit.idx}">${EC_ICO.pencil}<span>성향·경계</span></button>`
+        : `<button type="button" class="ext-app-btn" data-ext-action="ec-card-new" data-cat="intimacyCards" data-key="${escHtml(e.key)}">＋ 성향·경계</button>`;
       const intimacyCard = ig
-        ? `<div class="ext-app-card"><div class="ec-h">💕 친밀 · 정사<span class="ec-h-act">${sexEditBtn}${genderCtl}</span></div>
+        ? `<div class="ext-app-card"><div class="ec-h">${EC_ICO.flame}<span>친밀 · 정사</span><span class="ec-h-act">${intPrefBtn}${sexEditBtn}${genderCtl}</span></div>
           ${intimacyGaugesBlock(e, ig, true, persona)}
           ${!gender ? '<div class="ec-hint">성별을 선택하면 여성(윤활·오호고에) / 남성(사정) 전용 게이지로 구분됩니다.</div>' : ''}
           <div class="ec-form-grid" style="margin-top:8px">
@@ -21389,9 +22454,9 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
             <label class="ec-field ec-form"><span class="ec-muted">피임${ig.barrier?.inferred ? ' (자동 추정)' : ''}</span><select class="ext-app-select" data-ext-change="ec-gauge-set" data-kind="intimacy" data-key="${escHtml(e.key)}" data-field="barrier"><option value="">—</option>${Object.entries(BODY_STATE_CONTRACEPTION).map(([k, spec]) => `<option value="${k}"${ig.barrier?.state === k ? ' selected' : ''}>${escHtml(spec.label)}</option>`).join('')}</select></label>
           </div>
           ${sexFormBlock}
-          ${inlineCardHtml(cards, e, 'intimacyCards', st)}
+          ${inlineCardHtml(cards, e, 'intimacyCards', st, { compact: true, titleOverride: '성향 · 성감대 · 경계' })}
           ${intimacyReadings}</div>`
-        : `<div class="ext-app-card"><div class="ec-h">💕 친밀 · 정사<span class="ec-h-act">${sexEditBtn}${genderCtl}</span></div><div class="ec-muted">친밀 장면 기록이 없습니다.</div><div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-gauge-create" data-kind="intimacy" data-key="${escHtml(e.key)}">게이지 만들기</button></div>${sexFormBlock}${inlineCardHtml(cards, e, 'intimacyCards', st)}${intimacyReadings}</div>`;
+        : `<div class="ext-app-card"><div class="ec-h">${EC_ICO.flame}<span>친밀 · 정사</span><span class="ec-h-act">${intPrefBtn}${sexEditBtn}${genderCtl}</span></div><div class="ec-muted">친밀 장면 기록이 없습니다.</div><div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-gauge-create" data-kind="intimacy" data-key="${escHtml(e.key)}">게이지 만들기</button></div>${sexFormBlock}${inlineCardHtml(cards, e, 'intimacyCards', st, { compact: true, titleOverride: '성향 · 성감대 · 경계' })}${intimacyReadings}</div>`;
 
       // 4. 🔒 연속성 · 지식 경계
       const knowledgeRows = readRows(mine(r.knowledge));
@@ -21420,9 +22485,9 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const routineHtml = routine?.text ? `<div class="ec-read"><b>일과 습관${routine.timeSlot ? ` (${escHtml(routine.timeSlot)})` : ''}</b><span>${escHtml(routine.text)}</span></div>` : '';
       const arcHtml = (arc && arc.stage && arc.stage !== 'none') ? `<div class="ec-read"><b>전환점 [${escHtml(String(arc.stage).toUpperCase())}]</b><span>${escHtml(arc.summary || '')}</span></div>` : '';
       const hasCont = Boolean(knowledgeRows || extraKnHtml || agendaHtml || trail || routineHtml || arcHtml);
-      const continuityCard = `<div class="ext-app-card"><div class="ec-h">🔒 연속성 · 지식 경계 · 안건</div>${hasCont ? `${agendaHtml}${knowledgeRows}${extraKnHtml}${routineHtml}${arcHtml}${trail ? `<div class="ec-box-label" style="margin-top:8px"><span>최근 상태 흐름</span></div><div class="ec-tags">${trail}</div>` : ''}` : '<div class="ec-muted">이 인물의 지식 경계·안건·일과·전환점 기록이 없습니다.</div>'}</div>`;
+      const continuityCard = `<div class="ext-app-card"><div class="ec-h">${EC_ICO.shield}<span>연속성 · 지식 경계 · 안건</span></div>${hasCont ? `${agendaHtml}${knowledgeRows}${extraKnHtml}${routineHtml}${arcHtml}${trail ? `<div class="ec-box-label" style="margin-top:8px"><span>최근 상태 흐름</span></div><div class="ec-tags">${trail}</div>` : ''}` : '<div class="ec-muted">이 인물의 지식 경계·안건·일과·전환점 기록이 없습니다.</div>'}</div>`;
 
-      // 2.5 ⚡ 능력 · 에너지 · 현실 특기 (판타지·무협·헌터·SF·일상물 통합)
+      // 2.5 능력 · 에너지 · 현실 특기 (판타지·무협·헌터·SF·일상물 통합)
       const abGauge = readerGaugeOf(st, 'ability', name);
       const abInfo = inferEntityAbility(e, cards, '', '', { name });
       const abSystems = ensureArray(abGauge?.systemLabels).length ? abGauge.systemLabels : abInfo.systemLabels;
@@ -21439,14 +22504,18 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         ...abEveryday.map(sk => `특기: ${sk} (${abGauge?.proficiency || abInfo.proficiency || '숙련'})`)
       ].filter(Boolean);
       const abClearBtn = (abGauge || abHasSuper || abEveryday.length)
-        ? `<button type="button" class="ext-app-btn danger" style="padding:2px 8px;font-size:11px" data-ext-action="ec-ability-clear" data-key="${escHtml(e.key)}" data-ext-confirm="${escHtml(e.name)}의 감지된 능력·에너지 기록을 삭제하고 비능력자로 고정할까요?" data-ext-confirm-label="능력 삭제">✕ 능력 삭제</button>`
+        ? `<button type="button" class="ext-app-btn ec-danger" style="padding:2px 8px;font-size:11px" data-ext-action="ec-ability-clear" data-key="${escHtml(e.key)}" data-ext-confirm="${escHtml(e.name)}의 감지된 능력·에너지 기록을 삭제하고 비능력자로 고정할까요?" data-ext-confirm-label="능력 삭제">능력 삭제</button>`
         : '';
-      const abilityCardHtml = `<div class="ext-app-card"><div class="ec-h">⚡ 능력 · 에너지 · 특기<span class="ec-h-act">${abClearBtn}</span></div>
-        ${abTags.length ? `<div class="ec-tags" style="margin-bottom:6px">${abTags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}
+      const abHit = findEntityCard(cards, e, 'abilityCards', st);
+      const abEditBtn = abHit
+        ? `<button type="button" class="ext-app-btn" data-ext-action="ec-edit" data-target="card:abilityCards:${abHit.idx}">${EC_ICO.pencil}<span>기준 편집</span></button>`
+        : `<button type="button" class="ext-app-btn" data-ext-action="ec-card-new" data-cat="abilityCards" data-key="${escHtml(e.key)}">＋ 능력·특기 설정</button>`;
+      const abilityCardHtml = `<div class="ext-app-card"><div class="ec-h">${EC_ICO.zap}<span>능력 · 에너지 · 특기</span><span class="ec-h-act">${abEditBtn}${abClearBtn}</span></div>
+        ${abTags.length ? `<div class="ec-tags" style="margin-bottom:8px">${abTags.map(t => `<span class="ec-tag">${escHtml(t)}</span>`).join('')}</div>` : ''}
         ${abEnergy != null
           ? gaugeHtml({ name: '에너지 잔량', value: abEnergy, max: 100, scale: 'condition', labelPos: 'left', action: 'ec-gauge-set', data: set('ability', 'energy'), mark: isUserHeld(abGauge), sub: abGauge?.growthCeiling || abInfo.growthCeiling ? `성장 상한: ${abGauge?.growthCeiling || abInfo.growthCeiling}` : '시전·초식 사용 시 소모, 명상·운기조식·포션·충전 시 회복' })
-          : (!abEveryday.length ? '<div class="ec-muted">감지된 능력·특기가 없습니다. 능력 카드를 추가해 마력·단전/진기·헌터 등급이나 현실 특기(요리·협상·악기 등)를 설정할 수 있습니다.</div>' : '')}
-        ${inlineCardHtml(cards, e, 'abilityCards', st)}</div>`;
+          : (!abEveryday.length ? '<div class="ec-muted">감지된 능력·특기가 없습니다. 로어·장기기억에서 자동 형성되거나 상단 [능력·특기 설정]으로 직접 지정할 수 있습니다.</div>' : '')}
+        ${inlineCardHtml(cards, e, 'abilityCards', st, { compact: true, titleOverride: '능력 · 특기 기준' })}</div>`;
 
       const visibleCards = [
         ...(showSec('relations') ? [relsimCard] : []),
@@ -21455,8 +22524,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         ...(showSec('intimacy') ? [intimacyCard] : []),
         ...(showSec('continuity') ? [continuityCard] : [])
       ];
-      return `<div class="ec-gauges-pane" data-ec-gauges-pane="${escHtml(e.key)}"><div class="ec-toolbar"><span class="ec-hint">관계·몸상태·정사·지식경계 게이지와 기준 카드를 한 화면에서 조정합니다. ✎ 표시는 직접 고친 값입니다.</span></div>
-        ${filterBar}${propHtml}<div class="ec-cards"${filter !== 'all' ? ' style="grid-template-columns:1fr"' : ''}>${visibleCards.join('')}</div></div>`;
+      return `<div class="ec-gauges-pane" data-ec-gauges-pane="${escHtml(e.key)}">${filterBar}${propHtml}<div class="ec-cards">${visibleCards.join('')}</div></div>`;
     };
 
     const cardFormHtml = (cat, idx, c) => {
@@ -21760,8 +22828,8 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const world = ensureArray(rs.gauges?.worldDynamics).slice().reverse();
       const offscene = offsceneWhereaboutsOf(st, null, 8);
       const co = Object.values(st.copresence).sort((a, b) => b.count - a.count).slice(0, 10);
-      return `<div class="ec-main" data-ext-scroll="ec-main:${SCENE_KEY}">
-        <div class="ec-hero"><span class="ec-av is-lg" style="--av:#334155;color:#e2e8f0">🌐</span><div class="ec-hero-main"><div class="ec-hero-name">장면 · 세계</div><div class="ec-hero-sub">T${last}${st.meta.lastLoc ? ` · ${escHtml(st.meta.lastLoc)}` : ''} · 인물 하나에 묶이지 않는 판독</div></div></div>
+      return `<div class="ec-main" data-ext-scroll="ec-main:${SCENE_KEY}"><div class="ec-main-inner">
+        <div class="ec-hero"><span class="ec-av is-lg" style="--av:linear-gradient(135deg,#172554,#0284c7);color:#e2e8f0">${EC_ICO.globe}</span><div class="ec-hero-main"><div class="ec-hero-name">장면 · 세계</div><div class="ec-hero-sub">T${last}${st.meta.lastLoc ? ` · ${escHtml(st.meta.lastLoc)}` : ''} · 인물 하나에 묶이지 않는 판독</div></div></div>
         <div class="ec-cards">
           <div class="ext-app-card"><div class="ec-h">🎬 지금 장면</div>${banner ? `${banner.arcReading ? `<div class="ec-box-val">${escHtml(banner.arcReading)}</div>` : ''}${banner.variance ? `<div class="ec-tags"><span class="ec-tag">장면 변수 · ${escHtml(banner.variance.categoryLabel)}</span></div><div class="ec-hint">${escHtml(banner.variance.text)}</div>` : ''}` : '<div class="ec-muted">아직 판독한 턴이 없습니다.</div>'}</div>
           <div class="ext-app-card"><div class="ec-h">🕰 기억 · 장면 변수</div>${general.length ? readRows(general) : '<div class="ec-muted">장면 전체에 걸친 기억 판독이 없습니다.</div>'}</div>
@@ -21777,14 +22845,14 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
               return `${rowsHtml}${knowRows}${formHtml}`;
             })()}</div>
           <div class="ext-app-card"><div class="ec-h">💬 대사 · 종결어미</div>${ensureArray(r.dialogue).length ? readRows(r.dialogue) : '<div class="ec-muted">대사 판독이 없습니다.</div>'}</div>
-          <div class="ext-app-card"><div class="ec-h">👥 함께 등장</div>${co.length ? `<div class="ec-kv">${co.map(c => `<span class="k">${escHtml(st.entities[c.a]?.name || c.a)} · ${escHtml(st.entities[c.b]?.name || c.b)}</span><span class="v">${c.count}장면</span><span class="m">T${c.lastTurn}</span>`).join('')}</div>` : '<div class="ec-muted">아직 없습니다.</div>'}</div>
-        </div></div>`;
+          <div class="ext-app-card"><div class="ec-h">함께 등장</div>${co.length ? `<div class="ec-kv">${co.map(c => `<span class="k">${escHtml(st.entities[c.a]?.name || c.a)} · ${escHtml(st.entities[c.b]?.name || c.b)}</span><span class="v">${c.count}장면</span><span class="m">T${c.lastTurn}</span>`).join('')}</div>` : '<div class="ec-muted">아직 없습니다.</div>'}</div>
+        </div></div></div>`;
     };
 
     const addView = () => {
       const blank = { coreMind: '', psyche: '', selfNarrative: '', persona: '', innerTension: '', range: '', agenda: '', voice: '', voiceAuto: '', locks: [], ...Object.fromEntries(BRANCH_ORDER.map(b => [b, ''])) };
-      return `<div class="ec-main" data-ext-scroll="ec-main:add">
-        <div class="ec-hero"><span class="ec-av is-lg" style="--av:var(--ext-accent)">＋</span><div class="ec-hero-main"><div class="ec-hero-name">인물 추가</div><div class="ec-hero-sub">직접 만든 인물도 자동으로 찾은 인물처럼 관계·게이지·카드를 갖고 프롬프트에 들어갑니다. 이야기에 등장하면 그때부터 함께 추적합니다.</div></div></div>
+      return `<div class="ec-main" data-ext-scroll="ec-main:add"><div class="ec-main-inner">
+        <div class="ec-hero"><span class="ec-av is-lg" style="--av:var(--ec-accent-soft);color:var(--ec-accent);border-color:var(--ec-accent-border)">＋</span><div class="ec-hero-main"><div class="ec-hero-name">인물 추가</div><div class="ec-hero-sub">직접 만든 인물도 자동으로 찾은 인물처럼 관계·게이지·카드를 갖고 프롬프트에 들어갑니다. 이야기에 등장하면 그때부터 함께 추적합니다.</div></div></div>
         <div class="ext-app-card ec-form" data-ext-form="add">
           <div class="ec-h">기본</div>
           <div class="ec-form-grid">${formField('이름', inputCtl('f_name', '', '필수'), '필수')}${formField('성별', genderSelectHtml('f_gender', ''))}${formField('위치', inputCtl('f_location', ''))}${formField('기분', inputCtl('f_mood', ''))}${formField('컨디션', inputCtl('f_health', ''))}</div>
@@ -21798,7 +22866,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
           <div class="ec-sub-h">카드 <span class="ec-hint-inline">비워 두면 만들지 않습니다</span></div>
           <div class="ec-form-grid">${formField('체질 카드 · 기본 메모', areaCtl('f_body_notes', ''))}${formField('친밀 카드 · 경계', areaCtl('f_boundaries', ''))}</div>
           <div class="ec-form-actions"><button type="button" class="ext-app-btn" data-ext-action="ec-view" data-view="main">취소</button><button type="button" class="ext-app-btn ext-app-btn-primary" data-ext-action="ec-add-entity">＋ 인물 추가</button></div>
-        </div></div>`;
+        </div></div></div>`;
     };
 
     const settingControlHtml = (f, value) => {
@@ -21847,10 +22915,11 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       applyOpenCtx(ctx);
       const scopeId = await resolveAppScope(ctx);
       const cfg = settings();
-      let [{ raw, edits, st, persona, cards }, loreEntries, catalog] = await Promise.all([
+      let [{ raw, edits, st, persona, cards }, loreEntries, catalog, ltmEpisodes] = await Promise.all([
         viewOf(scopeId),
         loadLoreIndex(scopeId),
-        cfg.enableAssetThumbnails !== false ? loadAssetCatalog(scopeId) : Promise.resolve({ charName: '', assets: [], personaAsset: null, moduleLore: [], modules: [] })
+        cfg.enableAssetThumbnails !== false ? loadAssetCatalog(scopeId) : Promise.resolve({ charName: '', assets: [], personaAsset: null, moduleLore: [], modules: [] }),
+        sdk.memory?.getEpisodes ? sdk.memory.getEpisodes({ scopeId, limit: 36 }).catch(() => []) : Promise.resolve([])
       ]);
       const hasAutoTargets = cfg.autoGenerateCards !== false && (
         ensureArray(raw.reader?.gauges?.proposals).length > 0
@@ -21865,7 +22934,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         await withLock(scopeId, async () => {
           const state = await load(scopeId);
           const hadProposals = ensureArray(state.reader?.gauges?.proposals).length > 0;
-          autoPatch = autoRegisterCardsFromState(state, cards, persona, null, loreEntries, edits, cfg);
+          autoPatch = autoRegisterCardsFromState(state, cards, persona, null, loreEntries, edits, cfg, { ltmEpisodes });
           if (autoPatch || hadProposals) await persist(scopeId, state);
         });
         if (autoPatch) {
@@ -21879,11 +22948,10 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       let focus = new Set(selectFocusEntities(st, cfg, '', persona).map(e => e.key));
       const validSel = ui.selected === SCENE_KEY || Boolean(st.entities[ui.selected]) || isPersonaKey(ui.selected, persona);
       if (!validSel) ui.selected = npcs[0]?.key || persona?.key || SCENE_KEY;
-      const headerBadges = [`채팅 ${scopeId}`, `T${raw.meta.lastTurnIdx}`, `인물 ${npcs.length}`, ...(persona?.name ? [`★ ${persona.name}`] : []), `판독 ${readingCount(raw)}건`, cfg.aiAnalysis === true ? 'AI 분석 켜짐' : '결정론'];
-      const headerActions = [{ action: 'ec-view', label: '⚙ 설정', active: ui.view === 'settings', data: { view: ui.view === 'settings' ? 'main' : 'settings' }, title: '설정 · 동작 · 진단' }];
-      if (ui.view === 'settings') {
-        return { headerBadges, headerActions, bodyHtml: `<style>${EC_CSS}</style>${await settingsView(scopeId, raw, st, edits, cards, cfg, persona)}` };
-      }
+      const headerBadges = [`T${raw.meta.lastTurnIdx}`, `인물 ${npcs.length}`, ...(persona?.name ? [`★ ${persona.name}`] : []), `판독 ${readingCount(raw)}건`, cfg.aiAnalysis === true ? 'AI 판독 ON' : '결정론'];
+      const headerActions = [
+        { action: 'ec-drawer', label: '설정', active: ui.drawer === 'settings', data: { drawer: 'settings' }, title: '우측 사이드패널로 설정·동작·진단 열기/닫기' }
+      ];
       const allLore = [...loreEntries, ...ensureArray(catalog?.moduleLore)];
       let classified = cfg.enableAssetThumbnails !== false
         ? classifyAssetsForEntities(catalog.assets, ents, edits, allLore, persona, catalog.charName)
@@ -21941,11 +23009,23 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         const body = section === 'wardrobe' ? wardrobeView(st, edits, e, catalog, classified, resolvedThumbs, persona)
           : (section === 'gauges' || section === 'relations' || section === 'cards') ? gaugesView(st, edits, e, ignored, cards, persona, resolvedThumbs, allLore)
             : (ui.editing === `profile:${e.key}` ? profileForm(st, edits, e, persona) : profileView(st, edits, e, persona, loreHits));
+        const aliasCard = ui.editing === `alias:${e.key}` ? aliasFormHtml(edits, e, persona) : '';
         const mergeCard = ui.editing === `merge:${e.key}` ? mergeFormHtml(st, e, persona) : '';
         const pickerCard = ui.editing === `thumb-picker:${e.key}` ? assetPickerHtml(e, edits, catalog, classified, assetUrlMap, persona, { inline: true }) : '';
-        main = `<div class="ec-main" data-ext-scroll="ec-main:${escHtml(e.key)}:${section}">${heroHtml(st, edits, e, focus, persona, resolvedThumbs)}${pickerCard}${mergeCard}${segHtml()}${body}</div>`;
+        main = `<div class="ec-main" data-ext-scroll="ec-main:${escHtml(e.key)}:${section}"><div class="ec-main-inner">${heroHtml(st, edits, e, focus, persona, resolvedThumbs)}${pickerCard}${aliasCard}${mergeCard}${segHtml()}${body}</div></div>`;
       }
-      return { headerBadges, headerActions, flush: true, bodyHtml: `<style>${EC_CSS}</style><div class="ec">${sideHtml(st, ents, focus, persona, resolvedThumbs)}${main}</div>` };
+      let drawerHtml = '';
+      if (ui.drawer === 'prompt') {
+        const preview = buildPromptBlocks(st, cfg, '', edits, persona, cards, 0, { loreEntries: loreEntries || [] });
+        const previewText = [preview.archive, buildCardsArchivePromptText(cards, st, edits, persona), preview.live, buildReadingsLivePromptText(st.reader?.readings, st.reader?.lastTurnIdx || 0, 0, { skipIntimacyPersons: preview.liveIntimacyKeys, sceneMode: preview.sceneMode })].filter(Boolean).join('\n\n');
+        const estTok = Math.round(previewText.length * 0.45);
+        drawerHtml = `<aside class="ec-drawer"><div class="ec-drawer-hd"><span class="ec-drawer-title">프롬프트 주입 미리보기 <span class="ec-chip is-manual" style="font-family:var(--ec-mono)">~${estTok} tok</span></span><button type="button" class="ext-app-btn" data-ext-action="ec-drawer" data-drawer="" title="닫기">${EC_ICO.x}</button></div><div class="ec-drawer-body" data-ext-scroll="ec-drawer:prompt">${previewText ? `<pre class="ec-pre">${escHtml(previewText)}</pre>` : '<div class="ec-muted">지금 주입할 내용이 없습니다.</div>'}</div></aside>`;
+      } else if (ui.drawer === 'settings') {
+        drawerHtml = `<aside class="ec-drawer"><div class="ec-drawer-hd"><span class="ec-drawer-title">Entity Core 설정</span><button type="button" class="ext-app-btn" data-ext-action="ec-drawer" data-drawer="" title="닫기">${EC_ICO.x}</button></div><div class="ec-drawer-body" data-ext-scroll="ec-drawer:settings">${await settingsView(scopeId, raw, st, edits, cards, cfg, persona)}</div></aside>`;
+      }
+      const rootCls = `ec${ui.sideOpen ? '' : ' is-side-closed'}${drawerHtml ? ' has-drawer' : ''}`;
+      const expandBtn = ui.sideOpen ? '' : `<button type="button" class="ext-app-btn ec-side-expand-btn" data-ext-action="ec-toggle-side" title="인물칸 펼치기" aria-label="인물칸 펼치기">${EC_ICO.panelLeft}</button>`;
+      return { headerBadges, headerActions, flush: true, bodyHtml: `<style>${EC_CSS}</style><div class="${rootCls}">${expandBtn}${sideHtml(st, ents, focus, persona, resolvedThumbs)}${main}${drawerHtml}</div>` };
     };
 
     const settingFromPayload = (payload) => {
@@ -22066,7 +23146,9 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
           const patched = await patchGaugesDomInPlace(scopeId);
           return { ok: true, ...(patched ? { refresh: false } : {}) };
         }
-        case 'ec-view': ui.view = ['main', 'settings', 'add'].includes(payload.view) ? payload.view : 'main'; ui.editing = ''; ui.confirm = ''; return { ok: true };
+        case 'ec-toggle-side': ui.sideOpen = !ui.sideOpen; return { ok: true };
+        case 'ec-drawer': { const next = String(payload.drawer || ''); ui.drawer = (!next || ui.drawer === next) ? '' : next; return { ok: true }; }
+        case 'ec-view': { const v = String(payload.view || 'main'); if (v === 'settings' || v === 'prompt') { ui.drawer = ui.drawer === v ? '' : v; } else { ui.view = ['main', 'add'].includes(v) ? v : 'main'; ui.drawer = ''; } ui.editing = ''; ui.confirm = ''; return { ok: true }; }
         case 'ec-edit': ui.editing = String(payload.target || ''); ui.confirm = ''; ui.sitDraft = null; return { ok: true };
         case 'ec-cancel': ui.editing = ''; ui.confirm = ''; ui.sitDraft = null; ui.assetZoomKey = ''; return { ok: true };
         case 'ec-confirm': ui.confirm = String(payload.target || ''); return { ok: true };
@@ -22154,6 +23236,24 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
           ui.confirm = '';
           return { ok: true, toast: res.persona ? `🔗 ${res.sourceName}을(를) 주인공 ${res.targetName}의 별칭으로 흡수했습니다` : `🔗 ${res.targetName}이(가) ${res.sourceName}을(를) 흡수했습니다` };
         }
+        case 'ec-add-alias': {
+          const rawInput = String(payload.f_alias_input || '').trim();
+          if (!rawInput) return { ok: false, refresh: false, toast: '⚠️ 추가할 호칭이나 별칭을 입력하세요.' };
+          const res = await mutateEdits(scopeId, async (st, ed) => {
+            const curPersona = await personaFor(scopeId, st, ed);
+            return addManualAliasOp(st, ed, key, rawInput, curPersona);
+          });
+          if (!res?.ok) return { ok: false, refresh: false, toast: '⚠️ 이미 등록되었거나 추가할 수 없는 호칭입니다.' };
+          ui.editing = `alias:${key}`;
+          return { ok: true, toast: `🏷 호칭·별칭 추가: ${res.added.join(', ')}` };
+        }
+        case 'ec-remove-alias': {
+          const aliasKey = String(payload.alias || '').trim();
+          if (!aliasKey) return { ok: false, refresh: false };
+          await mutateEdits(scopeId, (st, ed) => unmergeAliasOp(ed, aliasKey, st));
+          ui.editing = `alias:${key}`;
+          return { ok: true, toast: '🏷 호칭·별칭을 삭제했습니다.' };
+        }
         case 'ec-unmerge-alias': {
           await mutateEdits(scopeId, (st, ed) => unmergeAliasOp(ed, key, st));
           return { ok: true, toast: '🔗 별칭 흡수를 해제했습니다.' };
@@ -22217,6 +23317,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
           const [a, b] = await Promise.all([nameIn(String(payload.from || '')), nameIn(String(payload.to || ''))]);
           const label = metric === 'score' ? `${scaleLabel('relation', value)} (${signedNum(value)})` : `${metric === 'trust' ? '신뢰' : '긴장'} ${scaleLabel(metric, value)} (${value})`;
           const patched = await patchGaugesDomInPlace(scopeId);
+          void refreshDockStatus(scopeId);
           return { ok: true, ...(patched ? { refresh: false } : {}), toast: `${a} → ${b}: ${label}` };
         }
         case 'ec-rel-calling': {
@@ -22236,20 +23337,42 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
               : `${a} → ${b} ${field === 'calling' ? '호칭을 자동 추정으로 되돌렸습니다.' : '말투를 자동 추정으로 되돌렸습니다.'}`
           };
         }
+        case 'ec-rel-track': {
+          const nextTrack = payload.track === 'trust' ? 'trust' : 'romantic';
+          await mutateEdits(scopeId, (st, ed) => setRelationOp(st, ed, key, PERSONA_KEY, 'track', nextTrack, ignored, st.meta.lastTurnIdx, persona));
+          const patched = await patchGaugesDomInPlace(scopeId);
+          void refreshDockStatus(scopeId);
+          return { ok: true, ...(patched ? { refresh: false } : {}), toast: nextTrack === 'trust' ? '🤝 관계 트랙: 신뢰·비연애' : '💕 관계 트랙: 연애' };
+        }
         case 'ec-rel-stage': {
           const nextStage = String(payload.stage || '');
           await mutateEdits(scopeId, (st, ed) => setRelationOp(st, ed, key, PERSONA_KEY, 'stage', nextStage, ignored, st.meta.lastTurnIdx, persona));
           if (RELSIM_STAGES.includes(nextStage)) {
             const curCards = await loadCards(scopeId);
+            const cardPatch = {};
             const bonds = ensureArray(curCards.bondCards);
             const bIdx = bonds.findIndex(b => entityKey(b?.to) === key && b?.auto);
             if (bIdx >= 0) {
               const nextBonds = bonds.slice();
               nextBonds[bIdx] = { ...nextBonds[bIdx], stage: nextStage };
-              await saveCards(scopeId, { bondCards: nextBonds });
+              cardPatch.bondCards = nextBonds;
             }
+            if (nextStage !== 'settled') {
+              const profs = ensureArray(curCards.relsimProfiles);
+              const pIdx = profs.findIndex(p => entityKey(p?.name) === key && p?.auto && (p.datingSince || p.disclosure));
+              if (pIdx >= 0) {
+                const nextProfs = profs.slice();
+                const cleaned = { ...nextProfs[pIdx] };
+                delete cleaned.datingSince;
+                delete cleaned.disclosure;
+                nextProfs[pIdx] = cleaned;
+                cardPatch.relsimProfiles = nextProfs;
+              }
+            }
+            if (Object.keys(cardPatch).length) await saveCards(scopeId, cardPatch);
           }
           const patched = await patchGaugesDomInPlace(scopeId);
+          void refreshDockStatus(scopeId);
           return { ok: true, ...(patched ? { refresh: false } : {}), toast: `관계 단계: ${RELSIM_STAGE_KO[nextStage] || nextStage}` };
         }
         case 'ec-rel-add': {
@@ -22290,6 +23413,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
             }
           });
           if (clearedRelsimTimeline) await rebuild(scopeId, persona?.name || '');
+          else void refreshDockStatus(scopeId);
           const patched = await patchGaugesDomInPlace(scopeId);
           return { ok: true, ...(patched ? { refresh: false } : {}), toast: '↺ 관계를 자동값으로 되돌렸습니다.' };
         }
@@ -22404,7 +23528,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
             savedTargetName = targetName;
             timelineOp(st, ed, { kind: 'body', key, name: targetName, patch }, st.meta.lastTurnIdx, loreEntries, cards, persona);
 
-            const hasBioInputs = payload.f_age !== undefined || payload.f_species !== undefined || payload.f_agingProfile !== undefined || payload.f_reproState !== undefined;
+            const hasBioInputs = payload.f_age !== undefined || payload.f_species !== undefined || payload.f_agingProfile !== undefined || payload.f_reproState !== undefined || payload.f_constitution !== undefined || payload.f_baselineNotes !== undefined;
             if (hasBioInputs) {
               const list = ensureArray(cards?.bodyCards).slice();
               const eKey = entityKey(targetName);
@@ -22418,12 +23542,14 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
               const rawSpecies = textOf(payload.f_species ?? '');
               const rawAging = textOf(payload.f_agingProfile ?? '');
               const rawRepro = textOf(payload.f_reproState ?? '');
+              const rawConst = textOf(payload.f_constitution ?? '');
+              const rawNotes = textOf(payload.f_baselineNotes ?? '');
 
               const ageChanged = rawAge === ''
                 ? existing?.age != null
                 : (parsedAge != null && (existing ? existing.age !== parsedAge : parsedAge !== prevBioAge));
               const bioChanged = ageChanged
-                || (existing ? (rawSpecies !== String(existing.species || '') || rawAging !== String(existing.agingProfile || '') || rawRepro !== String(existing.reproState || '')) : Boolean(rawSpecies || rawAging || rawRepro));
+                || (existing ? (rawSpecies !== String(existing.species || '') || rawAging !== String(existing.agingProfile || '') || rawRepro !== String(existing.reproState || '') || (payload.f_constitution !== undefined && rawConst !== String(existing.constitution || '')) || (payload.f_baselineNotes !== undefined && rawNotes !== String(existing.baselineNotes || ''))) : Boolean(rawSpecies || rawAging || rawRepro || rawConst || rawNotes));
 
               if (bioChanged) {
                 const nextCard = existing ? { ...existing } : { name: targetName };
@@ -22433,6 +23559,8 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
                 if (rawSpecies) nextCard.species = rawSpecies; else delete nextCard.species;
                 if (rawAging) nextCard.agingProfile = rawAging; else delete nextCard.agingProfile;
                 if (rawRepro) nextCard.reproState = rawRepro; else delete nextCard.reproState;
+                if (payload.f_constitution !== undefined) { if (rawConst) nextCard.constitution = rawConst; else delete nextCard.constitution; }
+                if (payload.f_baselineNotes !== undefined) { if (rawNotes) nextCard.baselineNotes = rawNotes; else delete nextCard.baselineNotes; }
 
                 if (idx >= 0) list[idx] = nextCard;
                 else if (list.length < 24) list.push(nextCard);
@@ -23059,51 +24187,128 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       }
     });
 
-    // ── LIBRA Dashboard Widget (주요 인물 요약) ──
+    // ── LIBRA Dashboard Widget (이번 턴 인물 관계 신호 변화) ──
     let disposeDockWidget = null;
 
-    const latestAttrByRe = (entity, re) => {
-      const attrs = entity?.attributes;
-      if (!attrs || typeof attrs !== 'object') return '';
-      const hit = Object.entries(attrs)
-        .filter(([k, v]) => re.test(k) && v && textOf(v.value))
-        .sort((a, b) => Number(b[1]?.turnIdx || 0) - Number(a[1]?.turnIdx || 0))[0];
-      return hit ? textOf(hit[1].value) : '';
-    };
+    const formatSignedDelta = (n) => (n > 0 ? `+${n}` : `${n}`);
 
     const buildDockSummary = (st, cfg, persona) => {
-      const entities = Object.values(st?.entities || {}).filter(e => e?.name && !isPersonaKey(e.key, persona));
-      const totalCount = entities.length;
-      if (!totalCount) {
+      if (cfg.enabled === false) {
         return {
-          status: cfg.enabled === false ? '비활성화됨' : '기록 없음',
-          detail: '아직 추적된 주요 인물이 없습니다.'
+          status: '비활성화됨',
+          detail: 'Entity Core가 꺼져 있습니다.',
+          accent: '#64748b'
         };
       }
+      const entities = Object.values(st?.entities || {}).filter(e => e?.name && !isPersonaKey(e.key, persona));
+      const totalCount = entities.length;
       const lastTurn = Number(st?.meta?.lastTurnIdx || 0);
-      const sceneWindow = Math.max(1, Number(cfg.recentSceneTurns || 4));
-      const inSceneCount = entities.filter(e => Number(e.lastSeen || 0) >= lastTurn - sceneWindow + 1).length;
-      const focus = selectFocusEntities(st, { ...cfg, maxPromptEntities: 3 }, '', persona);
-      const snippets = focus.map((e) => {
-        const mood = compactText(latestAttrByRe(e, MOOD_ASPECT_RE), 12);
-        const loc = compactText(textOf(e.location || '') || latestAttrByRe(e, LOCATION_ASPECT_RE), 12);
+      if (!totalCount || lastTurn <= 0) {
+        return {
+          status: '기록 없음',
+          detail: '아직 추적된 인물 관계 신호가 없습니다.',
+          accent: '#38bdf8'
+        };
+      }
+
+      const relEntries = Object.values(st?.relations || {});
+      const changes = [];
+      for (const e of entities) {
         const rp = relsimPairOf(st, e.key, persona)?.pair || null;
-        const score = rp ? Math.round((Number(rp.affinity ?? RELSIM_NEUTRAL_AFFINITY) - 50) * 2) : 0;
-        const relTag = Math.abs(score) >= 15 ? (score > 0 ? `호감+${score}` : `반감${score}`) : '';
-        const tags = [mood || relTag, loc].filter(Boolean);
-        return tags.length ? `${compactText(e.name, 14)}(${tags.join('·')})` : compactText(e.name, 14);
+        const td = rp?.lastTurnDelta && Number(rp.lastTurnDelta.turnIdx || 0) === lastTurn ? rp.lastTurnDelta : null;
+        const dAff = td ? Math.round(Number(td.dAff || 0)) : 0;
+        const dTru = td ? Math.round(Number(td.dTru || 0)) : 0;
+        const dTen = td ? Math.round(Number(td.dTen || 0)) : 0;
+        const stageChanged = Boolean(td && td.stageFrom && td.stageTo && td.stageFrom !== td.stageTo);
+        const hasRelsimShift = dAff !== 0 || dTru !== 0 || dTen !== 0 || stageChanged;
+
+        // Qualitative relation signal change on this turn (character -> protagonist)
+        const directRels = relEntries.filter(r =>
+          r && entityKey(r.from || '') === e.key && isPersonaKey(r.to || '', persona)
+        );
+        let relShiftText = '';
+        let relShiftPolarity = 0;
+        for (const r of directRels) {
+          const hist = ensureArray(r.history);
+          const latest = hist[hist.length - 1];
+          if (latest && Number(latest.turnIdx || 0) === lastTurn) {
+            const prev = hist.length >= 2 ? hist[hist.length - 2] : null;
+            const val = compactText(latest.value || r.value || '', 12);
+            const prevVal = prev ? compactText(prev.value || '', 10) : '';
+            if (val) {
+              relShiftText = prevVal && prevVal !== val ? `${prevVal}→${val}` : val;
+              relShiftPolarity = relPolarity(r.dimension, latest.value || r.value || '');
+              break;
+            }
+          }
+        }
+
+        if (!hasRelsimShift && !relShiftText) continue;
+
+        const track = rp?.track || 'romantic';
+        const parts = [];
+        if (stageChanged) {
+          parts.push(`${relsimStageKoOf(td.stageFrom, track)}→${relsimStageKoOf(td.stageTo, track)}`);
+        }
+        if (dAff !== 0) parts.push(`호감${formatSignedDelta(dAff)}`);
+        if (dTru !== 0) parts.push(`신뢰${formatSignedDelta(dTru)}`);
+        if (dTen !== 0) parts.push(`긴장${formatSignedDelta(dTen)}`);
+        if (!hasRelsimShift && relShiftText) {
+          parts.push(relShiftText);
+        }
+
+        const primaryTag = stageChanged
+          ? `${relsimStageKoOf(td.stageFrom, track)}→${relsimStageKoOf(td.stageTo, track)}`
+          : (parts[0] || '');
+        const magnitude = (stageChanged ? 20 : 0) + Math.abs(dAff) + Math.abs(dTru) + Math.abs(dTen) + (relShiftText ? 3 : 0);
+        const stageDir = stageChanged ? (relsimStageRank(td.stageTo) - relsimStageRank(td.stageFrom)) : 0;
+        const netSentiment = (stageDir * 10) + dAff + dTru - Math.round(dTen * 0.7) + (hasRelsimShift ? 0 : Math.round(relShiftPolarity * 5));
+
+        changes.push({
+          key: e.key,
+          name: compactText(e.name, 12),
+          parts,
+          primaryTag,
+          magnitude,
+          netSentiment
+        });
+      }
+
+      if (changes.length > 0) {
+        changes.sort((a, b) => (b.magnitude - a.magnitude) || a.name.localeCompare(b.name));
+        const shown = changes.slice(0, 4);
+        const overflow = changes.length - shown.length;
+        const detail = shown.map(c => `${c.name}(${c.parts.join('·')})`).join(' · ')
+          + (overflow > 0 ? ` 외 ${overflow}명` : '');
+        const status = changes.length === 1
+          ? `T${lastTurn} · ${changes[0].name} ${changes[0].primaryTag}`
+          : `T${lastTurn} · ${changes.length}명 변동`;
+        const hasPos = changes.some(c => c.netSentiment > 0);
+        const hasNeg = changes.some(c => c.netSentiment < 0);
+        const accent = (hasPos && hasNeg) ? '#f59e0b' : (hasNeg ? '#f87171' : (hasPos ? '#34d399' : '#38bdf8'));
+        return { status, detail, accent };
+      }
+
+      const focus = selectFocusEntities(st, { ...cfg, maxPromptEntities: 3 }, '', persona);
+      const currentSnippets = focus.map((e) => {
+        const rp = relsimPairOf(st, e.key, persona)?.pair || null;
+        if (!rp) return '';
+        const stageKo = relsimStageKoOf(rp.stage, rp.track);
+        const aff = Math.round(Number(rp.affinity ?? RELSIM_NEUTRAL_AFFINITY));
+        const tru = Math.round(Number(rp.trust ?? RELSIM_NEUTRAL_TRUST));
+        return `${compactText(e.name, 12)}(${stageKo}·호감${aff}·신뢰${tru})`;
       }).filter(Boolean);
-      const status = cfg.enabled === false
-        ? '비활성화됨'
-        : (inSceneCount > 0 ? `장면 ${inSceneCount}명 · 총 ${totalCount}명` : `등록 ${totalCount}명`);
       return {
-        status,
-        detail: snippets.length ? snippets.join(' · ') : `총 ${totalCount}명 추적 중`
+        status: `T${lastTurn} · 관계 변동 없음`,
+        detail: currentSnippets.length
+          ? `이번 턴 변동 없음 · 현재: ${currentSnippets.join(' · ')}`
+          : `이번 턴 관계 신호 변동 없음 (추적 ${totalCount}명)`,
+        accent: '#38bdf8'
       };
     };
 
     const buildDockControls = () => ([
-      { id: 'refresh', icon: '↻', label: '갱신', bar: false, title: '주요 인물 상태 새로고침' },
+      { id: 'refresh', icon: '↻', label: '갱신', bar: false, title: '이번 턴 관계 신호 새로고침' },
       { id: 'open', icon: '👥', label: '열기', primary: true, bar: false, title: 'LIBRA Entity Core 열기' }
     ]);
 
@@ -23120,7 +24325,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         sdk.ui.updateDockWidget?.('entity-core-widget', {
           status: summary.status,
           detail: summary.detail,
-          accent: cfg.enabled === false ? '#64748b' : '#38bdf8',
+          accent: summary.accent || (cfg.enabled === false ? '#64748b' : '#38bdf8'),
           live: dockMode === 'widget' && cfg.enabled !== false,
           controls: buildDockControls()
         });
@@ -23138,9 +24343,9 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         disposeDockWidget = sdk.ui.registerDockWidget({
           id: 'entity-core-widget',
           icon: '👥',
-          title: '주요 인물',
+          title: '관계 신호',
           status: cfg.enabled === false ? '비활성화됨' : '대기 중',
-          detail: '장면 인물과 상태·위치를 불러오는 중입니다.',
+          detail: '이번 턴 인물들의 관계 신호 변화를 불러오는 중입니다.',
           accent: cfg.enabled === false ? '#64748b' : '#38bdf8',
           live: dockMode === 'widget' && cfg.enabled !== false,
           order: 19,
@@ -23149,7 +24354,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
             const sid = await resolveAppScope(ctx);
             if (controlId === 'refresh') {
               await refreshDockStatus(sid);
-              return { ok: true, toast: '👥 주요 인물 위젯을 갱신했습니다.' };
+              return { ok: true, toast: '👥 관계 신호 위젯을 갱신했습니다.' };
             }
             if (controlId === 'open') {
               return { ok: true, openApp: PLUGIN_ID, closeMenu: true };

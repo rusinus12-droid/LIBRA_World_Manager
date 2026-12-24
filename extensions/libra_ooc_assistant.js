@@ -2,7 +2,7 @@
 //@display-name LIBRA Overseer
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.2.3
+//@version 2.3.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_ooc_assistant.js
 //@allowed-ipc libra_world_manager
 
@@ -1054,6 +1054,7 @@
                       }
                       if (type === 'number') return `<input class="ext-app-input" type="number" ${attr} value="${esc(v)}"${has(f.min) ? ` min="${esc(f.min)}"` : ''}${has(f.max) ? ` max="${esc(f.max)}"` : ''}${has(f.step) ? ` step="${esc(f.step)}"` : ''}>`;
                       if (type === 'textarea') return `<textarea class="ext-app-input" ${attr}${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>${esc(v)}</textarea>`;
+                      if (type === 'password') return `<input class="ext-app-input" type="password" autocomplete="off" ${attr} value="${esc(v)}"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>`;
                       return `<input class="ext-app-input" type="text" ${attr} value="${esc(v)}"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>`;
                   };
                   const wide = f => ['textarea'].includes(String(f.type || '').toLowerCase()) || f.wide === true;
@@ -1351,6 +1352,7 @@
 
           const resolveCtxScope = async (ctx = {}) => {
               if (ctx?.scopeId) return ctx;
+              if (!connected) return { ...ctx, scopeId: currentScope };
               try {
                   const scope = await request('memory.getScope', [], 3000);
                   if (scope?.scopeId) currentScope = scope.scopeId;
@@ -1556,7 +1558,9 @@
                   call: (system, user, o = {}) => aiActivity.track(o, () => request('llm.call', [system, user, o], Math.max(SDK_CONFIG.LLM_TIMEOUT_MIN_MS, Number(o?.timeoutMs || 0) + 5000, SDK_CONFIG.LLM_TIMEOUT_MAX_MS))),
                   // { active: [{ title, startedAt }], recent: [{ title, ok, ms, endedAt, error }] } for this plugin's AI calls
                   activity: () => aiActivity.snapshot(),
-                  getStatus: () => request('llm.getStatus', [])
+                  getStatus: () => request('llm.getStatus', []),
+                  test: (llmOverride = null) => request('llm.test', [llmOverride], SDK_CONFIG.LLM_TIMEOUT_MIN_MS),
+                  listModels: (llmOverride = null, o = {}) => request('llm.listModels', [llmOverride, o], SDK_CONFIG.LLM_TIMEOUT_MIN_MS)
               }),
               embedding: Object.freeze({
                   embed: (text) => request('embedding.embed', [text], SDK_CONFIG.EMBED_TIMEOUT_MS),
@@ -1900,7 +1904,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.ooc.assistant';
-  const PLUGIN_VERSION = '2.2.3';
+  const PLUGIN_VERSION = '2.3.0';
   const OOC_STATE_KEY = 'ooc-state';
   const OVERSEER_STATE_KEY = 'overseer-state';
 
@@ -1916,101 +1920,217 @@
   const { makeDirective, makeFact } = LibraLink.utils.directives;
 
   const OA_CSS = `
-    .oa-shell{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:var(--lb-bg,#0d1017)}
-    .oa-toolbar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--lb-line,#232836);background:var(--lb-panel,#131722)}
-    .oa-filters{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-    .oa-chip{appearance:none;padding:4px 10px;border-radius:999px;border:1px solid #2a3142;background:#161b26;color:#9aa2b3;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:border-color .15s,background .15s,color .15s}
-    .oa-chip:hover{border-color:#3d475e;color:#e8eaf0}
-    .oa-chip.is-on{border-color:rgba(217,178,106,.65);background:rgba(217,178,106,.14);color:#f3d9a4}
-    .oa-chip.is-edit{border-color:rgba(73,210,155,.55);background:rgba(73,210,155,.13);color:#8de2b3}
-    .oa-chip.is-inspect{border-color:rgba(134,163,255,.5);background:rgba(134,163,255,.12);color:#b8cbff}
-    .oa-scroll{flex:1;min-height:0;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:10px;content-visibility:auto}
+    .oa-shell{--oa-bg:#0b0d12;--oa-surf:#11141c;--oa-surf2:#161a24;--oa-hover:#1b202d;--oa-line:rgba(255,255,255,.07);--oa-line2:rgba(255,255,255,.13);--oa-tx:#eceff5;--oa-tx2:#9aa3b5;--oa-tx3:#646e82;--oa-acc:#d9b574;--oa-acc-bg:rgba(217,181,116,.12);--oa-acc-bd:rgba(217,181,116,.34);--oa-ok:#52c997;--oa-ok-bg:rgba(82,201,151,.12);--oa-warn:#e9bc5f;--oa-warn-bg:rgba(233,188,95,.12);--oa-err:#ee7979;--oa-err-bg:rgba(238,121,121,.12);--oa-mono:var(--lb-mono,'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace);display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;background:var(--oa-bg);color:var(--oa-tx)}
+    .oa-shell *{box-sizing:border-box}
+    .oa-toolbar{flex:none;height:46px;padding:0 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--oa-line);background:rgba(11,13,18,.94)}
+    .oa-tb-left,.oa-tb-right{display:flex;align-items:center;gap:8px;min-width:0}
+    .oa-brand{display:inline-flex;align-items:center;gap:7px;font-weight:600;font-size:13px;letter-spacing:-.01em;color:var(--oa-tx);white-space:nowrap}
+    .oa-brand-dot{width:7px;height:7px;border-radius:999px;background:var(--oa-acc);box-shadow:0 0 9px rgba(217,181,116,.55)}
+    .oa-tb-sep{color:var(--oa-tx3);font-size:12px;user-select:none}
+    .oa-room-crumb{appearance:none;border:0;background:transparent;color:var(--oa-tx2);font:inherit;font-size:12.5px;padding:3px 7px;border-radius:7px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;transition:background .13s,color .13s}
+    .oa-room-crumb:hover{background:var(--oa-surf2);color:var(--oa-tx)}
+    .oa-icon-btn{appearance:none;border:1px solid transparent;background:transparent;color:var(--oa-tx2);width:30px;height:30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background .13s,color .13s,border-color .13s}
+    .oa-icon-btn:hover{background:var(--oa-surf2);color:var(--oa-tx)}
+    .oa-icon-btn.is-active{background:var(--oa-surf2);color:var(--oa-acc);border-color:var(--oa-acc-bd)}
+    .oa-ghost-pill{appearance:none;border:1px solid var(--oa-line);background:var(--oa-surf);color:var(--oa-tx2);height:30px;padding:0 11px;border-radius:999px;font:inherit;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap;transition:background .13s,color .13s,border-color .13s}
+    .oa-ghost-pill:hover{background:var(--oa-surf2);color:var(--oa-tx);border-color:var(--oa-line2)}
+    .oa-ghost-pill.is-active{background:var(--oa-acc-bg);color:#f3d8a3;border-color:var(--oa-acc-bd)}
+    .oa-dot{width:7px;height:7px;border-radius:999px;background:var(--oa-ok);flex:none}
+    .oa-dot.is-warn{background:var(--oa-warn)}
+    .oa-dot.is-err{background:var(--oa-err)}
+    .oa-badge-num{font-size:10.5px;font-weight:600;padding:0 5px;height:16px;line-height:16px;border-radius:999px;background:rgba(233,188,95,.18);color:var(--oa-warn);font-variant-numeric:tabular-nums}
+    .oa-app-layout{flex:1;min-height:0;display:flex;width:100%;overflow:hidden;background:var(--oa-bg)}
+    .oa-rooms-pane{flex:none;width:228px;border-right:1px solid var(--oa-line);background:#0e1017;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+    .oa-rooms-top{flex:none;padding:11px 10px 6px}
+    .oa-new-chat-btn{appearance:none;width:100%;height:35px;padding:0 11px;border-radius:10px;border:1px solid var(--oa-line2);background:var(--oa-surf);color:var(--oa-tx);font:inherit;font-size:12.5px;font-weight:500;display:flex;align-items:center;gap:7px;cursor:pointer;transition:background .13s,border-color .13s}
+    .oa-new-chat-btn:hover{background:var(--oa-surf2);border-color:var(--oa-acc-bd)}
+    .oa-rooms-sec{padding:9px 13px 4px;font-size:10.5px;font-weight:600;color:var(--oa-tx3);letter-spacing:.04em;text-transform:uppercase}
+    .oa-rooms-list{flex:1;min-height:0;overflow-y:auto;padding:3px 7px 10px;display:flex;flex-direction:column;gap:2px}
+    .oa-room-row{display:flex;align-items:center;gap:3px;border-radius:9px;padding:2px 4px 2px 2px;transition:background .12s}
+    .oa-room-row:hover{background:rgba(255,255,255,.04)}
+    .oa-room-row.is-active{background:var(--oa-surf2)}
+    .oa-room-btn{appearance:none;flex:1;min-width:0;text-align:left;padding:6px 8px;border:0;background:transparent;color:var(--oa-tx2);font:inherit;cursor:pointer;display:flex;align-items:center;gap:7px}
+    .oa-room-row.is-active .oa-room-btn{color:var(--oa-tx);font-weight:500}
+    .oa-room-title{flex:1;min-width:0;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .oa-room-inj{width:6px;height:6px;border-radius:999px;background:var(--oa-ok);flex:none}
+    .oa-room-acts{display:flex;align-items:center;gap:1px;flex:none;opacity:0;transition:opacity .12s}
+    .oa-room-row:hover .oa-room-acts,.oa-room-row.is-active .oa-room-acts{opacity:1}
+    .oa-room-icon-btn{appearance:none;border:0;background:transparent;color:var(--oa-tx3);width:23px;height:23px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;transition:background .12s,color .12s}
+    .oa-room-icon-btn:hover{background:rgba(255,255,255,.07);color:var(--oa-tx)}
+    .oa-room-icon-btn.is-danger:hover{background:var(--oa-err-bg);color:var(--oa-err)}
+    .oa-room-rename{display:flex;flex-direction:column;gap:5px;padding:6px;border-radius:9px;background:var(--oa-surf2);border:1px solid var(--oa-acc-bd)}
+    .oa-rooms-foot{flex:none;padding:9px 11px;border-top:1px solid var(--oa-line);display:flex;align-items:center;justify-content:space-between;gap:6px}
+    .oa-sentinel-mini{appearance:none;border:0;background:transparent;color:var(--oa-tx2);font:inherit;font-size:11.5px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;padding:4px 6px;border-radius:7px;transition:background .12s,color .12s}
+    .oa-sentinel-mini:hover{background:var(--oa-surf2);color:var(--oa-tx)}
+    .oa-chat-pane{flex:1;min-width:280px;display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--oa-bg)}
+    .oa-filter-strip{flex:none;padding:6px 18px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-bottom:1px solid rgba(255,255,255,.04)}
+    .oa-filters{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+    .oa-chip{appearance:none;padding:3px 9px;border-radius:999px;border:1px solid transparent;background:transparent;color:var(--oa-tx3);font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;transition:background .12s,color .12s,border-color .12s}
+    .oa-chip:hover{background:var(--oa-surf);color:var(--oa-tx2)}
+    .oa-chip.is-on{background:var(--oa-surf2);border-color:var(--oa-line2);color:var(--oa-tx)}
+    .oa-scroll{flex:1;min-height:0;overflow-y:auto;padding:20px 20px 14px;display:flex;flex-direction:column;gap:22px;content-visibility:auto}
     .oa-scroll.is-chat-bottom{flex-direction:column-reverse}
-    .oa-pin-shell{flex:1;min-height:0;overflow-y:auto;width:100%;padding:16px 18px;display:flex;flex-direction:column;gap:12px;background:var(--lb-bg,#0d1017)}
-    .oa-editor-box{padding:12px 14px;border-radius:14px;background:#151a24;border:1px solid rgba(217,178,106,.38);display:flex;flex-direction:column;gap:8px}
-    .oa-card{padding:12px 14px;border-radius:14px;background:#121620;border:1px solid #232a38;display:flex;flex-direction:column;gap:8px;transition:border-color .15s,background .15s}
-    .oa-card.is-active{border-color:rgba(108,196,147,.62);background:color-mix(in srgb,rgba(47,104,78,.18) 48%,#121620)}
-    .oa-card.is-err{border-color:rgba(243,124,124,.52);background:color-mix(in srgb,rgba(243,124,124,.10) 45%,#121620)}
-    .oa-card.is-warn{border-color:rgba(241,194,91,.48);background:color-mix(in srgb,rgba(241,194,91,.09) 45%,#121620)}
-    .oa-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-    .oa-toggle{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:#171c28;border:1px solid #2e3647;color:#a9b2c3;user-select:none;transition:background .15s,border-color .15s,color .15s}
-    .oa-toggle input{accent-color:#49d29b;width:14px;height:14px;margin:0;cursor:pointer}
-    .oa-card.is-active .oa-toggle{background:rgba(47,104,78,.28);border-color:rgba(108,196,147,.58);color:#8de2b3}
-    .oa-card-title{font-size:13.5px;font-weight:700;color:#eceff6;flex:1;min-width:140px}
-    .oa-card-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-    .oa-tag{padding:2px 8px;border-radius:999px;font-size:11px;font-weight:650;border:1px solid #2e3647;background:#171c28;color:#b8c0d0}
-    .oa-tag.is-mem{border-color:rgba(134,163,255,.4);background:rgba(134,163,255,.1);color:#b8cbff}
-    .oa-tag.is-manual{border-color:rgba(217,178,106,.45);background:rgba(217,178,106,.12);color:#f1d79c}
-    .oa-tag.is-agent{border-color:rgba(181,148,255,.5);background:rgba(181,148,255,.14);color:#dacaff}
-    .oa-tag.is-on{border-color:rgba(108,196,147,.55);background:rgba(47,104,78,.24);color:#8de2b3}
-    .oa-tag.is-err{border-color:rgba(243,124,124,.55);background:rgba(243,124,124,.15);color:#ffb4b4}
-    .oa-tag.is-warn{border-color:rgba(241,194,91,.55);background:rgba(241,194,91,.14);color:#f7d88b}
-    .oa-ts{font-size:11px;color:#7d8597;font-variant-numeric:tabular-nums}
-    .oa-q-box{font-size:12.5px;color:#c9d0de;padding:7px 11px;border-radius:9px;background:#0e121b;border-left:3px solid var(--ext-accent);white-space:pre-wrap;word-break:break-word;line-height:1.5}
-    .oa-a-body{font-size:13.5px;color:#e8ecf4;line-height:1.68;white-space:pre-wrap;word-break:break-word}
-    .oa-a-body strong{color:#f5e2b8;font-weight:700}
-    .oa-card-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px dashed #232a38;font-size:11.5px;color:#8e97aa}
-    .oa-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-    .oa-ev{font-size:11.5px;color:#9aa2b3}.oa-ev summary{cursor:pointer}.oa-ev div{margin-top:4px;color:#c4cad6;line-height:1.45}
-    .oa-note{padding:10px 13px;border-radius:12px;background:rgba(47,104,78,.14);border:1px solid rgba(108,196,147,.42);display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:#d6eee0;line-height:1.5}
-    .oa-note b{color:#8de2b3}
-    .oa-dock{flex:none;padding:10px 16px 12px;border-top:1px solid #232836;background:#141822;display:flex;flex-direction:column;gap:8px}
-    .oa-dock-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-    .oa-dock-row{display:flex;gap:8px;align-items:flex-end}
-    .oa-area{width:100%;min-height:46px;max-height:180px;padding:9px 12px;border-radius:12px;border:1px solid #2e3545;background:#0b0e15;color:#e8eaf0;font:inherit;font-size:13.5px;line-height:1.45;resize:vertical;outline:none}
-    .oa-area:focus{border-color:var(--ext-accent)}
-    .oa-area.is-code{min-height:240px;max-height:460px;font:12.5px/1.55 var(--lb-mono,ui-monospace,SFMono-Regular,Menlo,monospace)}
-    .oa-select{padding:4px 9px;border-radius:9px;border:1px solid #2e3545;background:#0d1018;color:#e8eaf0;font:inherit;font-size:12px;outline:none}
-    .oa-empty{padding:26px 14px;text-align:center;color:#8e97aa;font-size:13px;line-height:1.65;border:1px dashed #2a3142;border-radius:14px;background:#121620}
-    .oa-pin-text{font-size:13.5px;line-height:1.62;white-space:pre-wrap;color:#e8ecf4}
-    .oa-pre{margin:0;padding:10px 12px;border-radius:10px;background:#0b0e15;border:1px solid #222836;white-space:pre-wrap;word-break:break-word;font:12px/1.5 var(--lb-mono,ui-monospace,SFMono-Regular,Menlo,monospace);color:#cfd5e3;max-height:300px;overflow:auto}
-    .oa-grid5{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}
-    .oa-kpi{padding:11px 13px;border-radius:12px;background:#121620;border:1px solid #232a38;display:flex;flex-direction:column;gap:3px}
-    .oa-kpi-top{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#9aa2b3}
-    .oa-kpi-val{font-size:21px;font-weight:700;font-variant-numeric:tabular-nums;color:#eceff6}
-    .oa-kpi-val.is-ok{color:#49d29b}.oa-kpi-val.is-warn{color:#f1c25b}.oa-kpi-val.is-bad{color:#f37c7c}
-    .oa-diff{display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px}
-    .oa-diff-col{padding:8px 10px;border-radius:9px;background:#0b0e15;border:1px solid #222836;min-width:0}
-    .oa-diff-col b{display:block;font-size:11px;color:#8e97aa;margin-bottom:4px}
-    .oa-ws{display:grid;grid-template-columns:260px minmax(0,1fr);flex:1;min-height:0;overflow:hidden}
-    .oa-ws-nav{border-right:1px solid #232836;background:#10141d;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:4px}
-    .oa-ws-main{overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px;min-width:0}
-    .oa-ws-item{appearance:none;width:100%;text-align:left;padding:6px 9px;border-radius:8px;border:1px solid transparent;background:transparent;color:#b8c0d0;font:inherit;font-size:12.5px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;overflow:hidden}
-    .oa-ws-item:hover{background:#171c28;color:#eceff6}
-    .oa-ws-item.is-on{background:rgba(217,178,106,.13);border-color:rgba(217,178,106,.45);color:#f3d9a4;font-weight:600}
-    .oa-ws-sec{font-size:11px;font-weight:700;color:#7c859a;padding:8px 6px 2px;text-transform:uppercase;letter-spacing:.03em}
-    .oa-path{font:12px/1.4 var(--lb-mono,ui-monospace,monospace);color:#9aa2b3;word-break:break-all}
-    @media (max-width:760px){.oa-ws{grid-template-columns:1fr;grid-template-rows:190px minmax(0,1fr)}.oa-ws-nav{border-right:0;border-bottom:1px solid #232836}.oa-diff{grid-template-columns:1fr}}
-    .oa-sentinel-bar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 16px;border-bottom:1px solid #232a3a;background:linear-gradient(90deg,rgba(73,210,155,.08),rgba(19,23,34,.96) 52%)}
-    .oa-sentinel-bar.is-warn{background:linear-gradient(90deg,rgba(241,194,91,.11),rgba(19,23,34,.96) 55%)}
-    .oa-sentinel-bar.is-err{background:linear-gradient(90deg,rgba(243,124,124,.13),rgba(19,23,34,.96) 55%)}
-    .oa-sentinel-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
-    .oa-health-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:750;border:1px solid rgba(73,210,155,.5);background:rgba(73,210,155,.13);color:#8de2b3;font-variant-numeric:tabular-nums}
-    .oa-health-pill.is-warn{border-color:rgba(241,194,91,.55);background:rgba(241,194,91,.14);color:#f7d88b}
-    .oa-health-pill.is-bad{border-color:rgba(243,124,124,.55);background:rgba(243,124,124,.15);color:#ffb4b4}
-    .oa-playbooks{display:flex;align-items:center;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
-    .oa-playbooks::-webkit-scrollbar{display:none}
-    .oa-pb-btn{appearance:none;flex:none;display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:9px;border:1px solid #2b3346;background:#151a25;color:#cfd6e6;font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;transition:border-color .15s,background .15s,color .15s}
-    .oa-pb-btn:hover{border-color:rgba(217,178,106,.58);background:#1b2231;color:#f6e2b5}
-    .oa-agent-steps{display:flex;flex-wrap:wrap;gap:5px;padding:6px 9px;border-radius:10px;background:#0d1119;border:1px solid #202736}
-    .oa-step-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-family:var(--lb-mono,ui-monospace,monospace);border:1px solid #2a3244;background:#151a25;color:#b9c3d6}
-    .oa-step-pill.is-ok{border-color:rgba(73,210,155,.42);color:#9be7be}
-    .oa-step-pill.is-err{border-color:rgba(243,124,124,.48);color:#ffb4b4}
-    .oa-inline-changes{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:10px;background:#0e131c;border:1px solid rgba(217,178,106,.34)}
-    .oa-inline-changes.is-applied{border-color:rgba(73,210,155,.42);background:rgba(47,104,78,.11)}
-    .oa-inline-changes.is-undone{border-color:#2b3242;background:#10141d;opacity:.78}
-    .oa-inline-diff-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:#cfd6e4;padding:3px 0;border-bottom:1px dashed #202736}
-    .oa-inline-diff-row:last-child{border-bottom:0}
-    .oa-subnav{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 16px;border-bottom:1px solid #232836;background:#11151f}
-    .oa-subnav-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-    .oa-subtab{appearance:none;padding:5px 12px;border-radius:9px;border:1px solid #293042;background:#161b26;color:#9aa2b3;font:inherit;font-size:12.5px;font-weight:650;cursor:pointer}
-    .oa-subtab.is-on{border-color:var(--ext-accent);background:color-mix(in srgb,var(--ext-accent) 15%,#161b26);color:#f5dfb0}
-    .oa-ws-search{padding:6px 4px 8px;border-bottom:1px solid #202636;margin-bottom:4px;position:sticky;top:0;background:#10141d;z-index:2}
-    .oa-kbd{font-size:11px;color:#7d8597;padding:1px 6px;border-radius:5px;border:1px solid #2a3142;background:#0f131c;font-family:var(--lb-mono,monospace)}
-    @media (max-width:640px){.oa-dock-row{flex-direction:column;align-items:stretch}}
+    .oa-scroll>*{width:100%;max-width:740px;margin-left:auto;margin-right:auto}
+    .oa-empty-hero{max-width:520px;margin:7vh auto 0;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px}
+    .oa-empty-emblem{width:42px;height:42px;border-radius:13px;background:var(--oa-acc-bg);border:1px solid var(--oa-acc-bd);color:var(--oa-acc);display:flex;align-items:center;justify-content:center}
+    .oa-empty-hero h3{margin:0;font-size:18px;font-weight:600;letter-spacing:-.02em;color:var(--oa-tx)}
+    .oa-empty-hero p{margin:0;font-size:13px;color:var(--oa-tx2);line-height:1.6}
+    .oa-starter-grid{display:flex;flex-wrap:wrap;justify-content:center;gap:7px;margin-top:4px}
+    .oa-starter-chip{appearance:none;border:1px solid var(--oa-line);background:var(--oa-surf);color:var(--oa-tx2);padding:7px 12px;border-radius:999px;font:inherit;font-size:12px;cursor:pointer;transition:background .13s,border-color .13s,color .13s}
+    .oa-starter-chip:hover{background:var(--oa-surf2);border-color:var(--oa-acc-bd);color:var(--oa-tx)}
+    .oa-card{display:flex;flex-direction:column;gap:11px;padding:0;background:transparent;border:0}
+    .oa-user-wrap{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+    .oa-user-bubble{max-width:84%;padding:10px 14px;border-radius:16px 16px 4px 16px;background:var(--oa-surf2);border:1px solid var(--oa-line);color:var(--oa-tx);font-size:13.5px;line-height:1.58;white-space:pre-wrap;word-break:break-word}
+    .oa-card-atts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+    .oa-att-chip{display:inline-flex;align-items:center;gap:6px;max-width:220px;padding:4px 8px;border-radius:8px;background:var(--oa-surf);border:1px solid var(--oa-line2);font-size:11.5px;color:var(--oa-tx2)}
+    .oa-att-chip.is-img{border-color:rgba(134,163,255,.35)}
+    .oa-att-thumb{width:22px;height:22px;border-radius:4px;object-fit:cover;flex:none}
+    .oa-att-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--oa-tx);font-weight:500}
+    .oa-att-rm{appearance:none;border:0;background:transparent;color:var(--oa-tx3);cursor:pointer;padding:0 2px;display:inline-flex;align-items:center}
+    .oa-att-rm:hover{color:var(--oa-err)}
+    .oa-ai-block{display:flex;flex-direction:column;gap:9px;padding-left:2px}
+    .oa-ai-head{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--oa-tx3);flex-wrap:wrap}
+    .oa-ai-badge{display:inline-flex;align-items:center;gap:5px;color:var(--oa-tx2);font-weight:500}
+    .oa-ai-dot{width:6px;height:6px;border-radius:999px;background:var(--oa-acc)}
+    .oa-a-body{font-size:14px;color:#e4e8f1;line-height:1.72;white-space:pre-wrap;word-break:break-word}
+    .oa-a-body strong{color:#f6e1b8;font-weight:600}
+    .oa-a-body code{font-family:var(--oa-mono);font-size:12px;padding:1px 5px;border-radius:5px;background:var(--oa-surf2);color:#d6deee}
+    .oa-trace-box{border:1px solid var(--oa-line);border-radius:11px;background:rgba(17,20,28,.72);overflow:hidden}
+    .oa-trace-box.is-warn{border-color:rgba(233,188,95,.34)}
+    .oa-trace-sum{list-style:none;padding:7px 11px;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:12px;color:var(--oa-tx2);user-select:none;flex-wrap:wrap}
+    .oa-trace-sum::-webkit-details-marker{display:none}
+    .oa-trace-sum:hover{background:rgba(255,255,255,.025);color:var(--oa-tx)}
+    .oa-trace-body{padding:8px 11px 10px;border-top:1px solid var(--oa-line);display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:var(--oa-tx2)}
+    .oa-trace-step{display:flex;align-items:baseline;gap:7px;font-family:var(--oa-mono);font-size:11px;line-height:1.45}
+    .oa-trace-step .ok{color:var(--oa-ok)}.oa-trace-step .err{color:var(--oa-err)}
+    .oa-card-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;opacity:.52;transition:opacity .15s}
+    .oa-card:hover .oa-card-foot,.oa-card.is-active .oa-card-foot{opacity:1}
+    .oa-toggle{display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:11.5px;font-weight:500;padding:4px 9px;border-radius:8px;background:transparent;border:1px solid transparent;color:var(--oa-tx3);user-select:none;transition:background .13s,border-color .13s,color .13s}
+    .oa-toggle:hover{background:var(--oa-surf2);color:var(--oa-tx)}
+    .oa-toggle input{accent-color:var(--oa-ok);width:13px;height:13px;margin:0;cursor:pointer}
+    .oa-card.is-active .oa-toggle{background:var(--oa-ok-bg);border-color:rgba(82,201,151,.35);color:var(--oa-ok)}
+    .oa-subtle-btn{appearance:none;border:1px solid transparent;background:transparent;color:var(--oa-tx3);padding:4px 8px;border-radius:7px;font:inherit;font-size:11.5px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;transition:background .12s,color .12s}
+    .oa-subtle-btn:hover{background:var(--oa-surf2);color:var(--oa-tx)}
+    .oa-subtle-btn.is-del:hover{background:var(--oa-err-bg);color:var(--oa-err)}
+    .oa-note{padding:9px 12px;border-radius:11px;background:rgba(82,201,151,.09);border:1px solid rgba(82,201,151,.28);display:flex;flex-direction:column;gap:5px;font-size:12px;color:#cde9db}
+    .oa-note b{color:var(--oa-ok)}
+    .oa-dock{flex:none;padding:8px 20px 16px;background:linear-gradient(180deg,rgba(11,13,18,0),var(--oa-bg) 28%)}
+    .oa-composer{max-width:740px;margin:0 auto;border-radius:16px;background:var(--oa-surf);border:1px solid var(--oa-line2);box-shadow:0 10px 28px rgba(0,0,0,.36);padding:9px 11px 8px;display:flex;flex-direction:column;gap:7px;transition:border-color .15s}
+    .oa-composer:focus-within{border-color:var(--oa-acc-bd)}
+    .oa-att-strip{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-bottom:2px}
+    .oa-area{width:100%;min-height:42px;max-height:160px;padding:2px 4px;border:0;background:transparent;color:var(--oa-tx);font:inherit;font-size:14px;line-height:1.5;resize:vertical;outline:none}
+    .oa-area::placeholder{color:var(--oa-tx3)}
+    .oa-area.is-box{padding:9px 11px;border-radius:10px;border:1px solid var(--oa-line2);background:#090b10}
+    .oa-area.is-code{min-height:240px;max-height:460px;padding:11px;border-radius:11px;border:1px solid var(--oa-acc-bd);background:#090b10;font:12px/1.62 var(--oa-mono)}
+    .oa-composer-bar{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .oa-composer-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap;position:relative}
+    .oa-attach-wrap{position:relative;flex-shrink:0}
+    .oa-attach-btn{appearance:none;width:31px;height:31px;border-radius:9px;border:1px solid var(--oa-line2);background:var(--oa-surf2);color:var(--oa-tx);display:inline-flex;align-items:center;justify-content:center;gap:3px;cursor:pointer;font:inherit;font-size:12px;transition:border-color .13s,color .13s}
+    .oa-attach-btn:hover,.oa-attach-btn.is-open{border-color:var(--oa-acc-bd);color:var(--oa-acc)}
+    .oa-attach-menu{position:absolute;bottom:calc(100% + 9px);left:0;min-width:238px;padding:6px;border-radius:13px;background:#171b26;border:1px solid var(--oa-line2);box-shadow:0 16px 38px rgba(0,0,0,.55);z-index:40;display:flex;flex-direction:column;gap:2px}
+    .oa-attach-item{appearance:none;width:100%;text-align:left;padding:8px 10px;border-radius:9px;border:0;background:transparent;color:var(--oa-tx);font:inherit;cursor:pointer;display:flex;align-items:center;gap:9px;transition:background .12s}
+    .oa-attach-item:hover{background:rgba(255,255,255,.06)}
+    .oa-attach-item-ico{width:27px;height:27px;border-radius:8px;background:var(--oa-surf2);color:var(--oa-acc);display:inline-flex;align-items:center;justify-content:center;flex:none}
+    .oa-attach-item-txt{display:flex;flex-direction:column;gap:1px;min-width:0}
+    .oa-attach-item-txt b{font-size:12.5px;font-weight:500;color:var(--oa-tx)}
+    .oa-attach-item-txt span{font-size:11px;color:var(--oa-tx3)}
+    .oa-select{appearance:none;padding:4px 8px;height:29px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--oa-tx2);font:inherit;font-size:12px;font-weight:500;outline:none;cursor:pointer;transition:background .12s,color .12s}
+    .oa-select:hover,.oa-select:focus{background:var(--oa-surf2);color:var(--oa-tx)}
+    .oa-select option{background:#151924;color:var(--oa-tx)}
+    .oa-mode-pill{appearance:none;border:1px solid transparent;background:transparent;color:var(--oa-tx2);height:29px;padding:0 8px;border-radius:8px;font:inherit;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:5px;cursor:pointer;transition:background .12s,color .12s}
+    .oa-mode-pill:hover{background:var(--oa-surf2);color:var(--oa-tx)}
+    .oa-send-btn{appearance:none;width:33px;height:33px;border-radius:10px;border:0;background:var(--oa-acc);color:#15120c;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;transition:filter .13s,transform .12s}
+    .oa-send-btn:hover{filter:brightness(1.08)}
+    .oa-send-btn:active{transform:scale(.95)}
+    .oa-editor-box{padding:13px 14px;border-radius:13px;background:var(--oa-surf);border:1px solid var(--oa-acc-bd);display:flex;flex-direction:column;gap:8px}
+    .oa-sideview-pane{flex:none;width:430px;max-width:52vw;border-left:1px solid var(--oa-line);background:#0e1118;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+    .oa-sideview-pane.is-ws{width:580px;max-width:56vw}
+    .oa-sv-hdr{flex:none;height:46px;padding:0 12px;border-bottom:1px solid var(--oa-line);display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .oa-seg{display:inline-flex;padding:3px;border-radius:10px;background:var(--oa-bg);border:1px solid var(--oa-line);gap:2px}
+    .oa-seg-btn{appearance:none;border:0;background:transparent;color:var(--oa-tx2);padding:5px 10px;border-radius:7px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:5px;transition:background .13s,color .13s}
+    .oa-seg-btn:hover{color:var(--oa-tx)}
+    .oa-seg-btn.is-on{background:var(--oa-surf2);color:var(--oa-tx)}
+    .oa-sv-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+    .oa-sv-scroll{flex:1;min-height:0;overflow-y:auto;padding:13px;display:flex;flex-direction:column;gap:10px}
+    .oa-health-card{padding:13px;border-radius:12px;background:var(--oa-surf);border:1px solid var(--oa-line);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+    .oa-health-ring{width:46px;height:46px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;background:radial-gradient(closest-side,var(--oa-surf) 77%,transparent 79%),conic-gradient(var(--oa-ok) calc(var(--score,95)*1%),rgba(255,255,255,.08) 0);color:var(--oa-tx);flex:none}
+    .oa-health-ring.is-warn{background:radial-gradient(closest-side,var(--oa-surf) 77%,transparent 79%),conic-gradient(var(--oa-warn) calc(var(--score,75)*1%),rgba(255,255,255,.08) 0)}
+    .oa-health-ring.is-bad{background:radial-gradient(closest-side,var(--oa-surf) 77%,transparent 79%),conic-gradient(var(--oa-err) calc(var(--score,50)*1%),rgba(255,255,255,.08) 0)}
+    .oa-subtabs{display:flex;gap:14px;padding:0 13px;border-bottom:1px solid var(--oa-line);flex:none}
+    .oa-subtab{appearance:none;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--oa-tx3);padding:8px 2px;font:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:color .13s,border-color .13s}
+    .oa-subtab:hover{color:var(--oa-tx2)}
+    .oa-subtab.is-on{color:var(--oa-tx);border-bottom-color:var(--oa-acc)}
+    .oa-sv-card{padding:11px 12px;border-radius:11px;background:var(--oa-surf);border:1px solid var(--oa-line);display:flex;flex-direction:column;gap:7px}
+    .oa-sv-card.is-err{border-color:rgba(238,121,121,.34)}.oa-sv-card.is-warn{border-color:rgba(233,188,95,.32)}.oa-sv-card.is-active{border-color:rgba(82,201,151,.36)}
+    .oa-mini-btn{appearance:none;border:1px solid var(--oa-line2);background:var(--oa-surf2);color:var(--oa-tx2);padding:4px 9px;border-radius:7px;font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;gap:4px;transition:background .12s,color .12s,border-color .12s}
+    .oa-mini-btn:hover{color:var(--oa-tx);background:var(--oa-hover)}
+    .oa-mini-btn.primary{background:var(--oa-acc-bg);border-color:var(--oa-acc-bd);color:#f3d8a3}
+    .oa-mini-btn.danger:hover{background:var(--oa-err-bg);border-color:rgba(238,121,121,.4);color:var(--oa-err)}
+    .oa-ws{flex:1;min-height:0;display:flex;overflow:hidden}
+    .oa-ws-nav{flex:none;width:210px;border-right:1px solid var(--oa-line);background:#0c0f15;display:flex;flex-direction:column;min-height:0}
+    .oa-ws-nav-top{flex:none;padding:9px 9px 7px;border-bottom:1px solid var(--oa-line);display:flex;align-items:center;gap:5px}
+    .oa-ws-search-inp{flex:1;min-width:0;height:29px;padding:0 9px;border-radius:8px;border:1px solid var(--oa-line);background:var(--oa-surf);color:var(--oa-tx);font:inherit;font-size:12px;outline:none}
+    .oa-ws-search-inp:focus{border-color:var(--oa-acc-bd)}
+    .oa-ws-tree{flex:1;min-height:0;overflow-y:auto;padding:6px 6px 12px;display:flex;flex-direction:column;gap:4px}
+    .oa-ws-root-btn{appearance:none;width:100%;border:0;background:transparent;color:var(--oa-tx3);padding:5px 6px;border-radius:7px;font:inherit;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:5px;cursor:pointer;transition:background .12s,color .12s}
+    .oa-ws-root-btn:hover{background:rgba(255,255,255,.035);color:var(--oa-tx2)}
+    .oa-ws-root-left{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden}
+    .oa-ws-root-left span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .oa-ws-root-files{display:flex;flex-direction:column;gap:1px;padding-left:9px;border-left:1px solid rgba(255,255,255,.06);margin-left:10px}
+    .oa-ws-item{appearance:none;width:100%;text-align:left;padding:5px 7px;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--oa-tx2);font:11.5px/1.35 var(--oa-mono);cursor:pointer;display:flex;align-items:center;gap:6px;overflow:hidden;transition:background .12s,color .12s,border-color .12s}
+    .oa-ws-item:hover{background:rgba(255,255,255,.04);color:var(--oa-tx)}
+    .oa-ws-item.is-on{background:var(--oa-acc-bg);border-color:var(--oa-acc-bd);color:#f3d8a3}
+    .oa-ws-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .oa-ws-main{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+    .oa-ws-vbar{flex:none;padding:8px 12px;border-bottom:1px solid var(--oa-line);display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .oa-ws-crumb{display:flex;align-items:center;gap:4px;min-width:0;font:11.5px/1.3 var(--oa-mono);color:var(--oa-tx2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .oa-ws-crumb b{color:var(--oa-tx);font-weight:500}
+    .oa-pre{margin:0;padding:11px 12px;border-radius:10px;background:#090b10;border:1px solid var(--oa-line);white-space:pre-wrap;word-break:break-word;font:12px/1.6 var(--oa-mono);color:#cfd6e6;max-height:420px;overflow:auto}
+    .oa-diff{display:grid;grid-template-columns:1fr 1fr;gap:7px;font-size:11.5px}
+    .oa-diff-col{padding:7px 9px;border-radius:8px;background:#090b10;border:1px solid var(--oa-line);min-width:0;color:var(--oa-tx2)}
+    .oa-diff-col b{display:block;font-size:10.5px;color:var(--oa-tx3);margin-bottom:3px}
+    .oa-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+    .oa-ts{font-size:11px;color:var(--oa-tx3);font-variant-numeric:tabular-nums}
+    .oa-path{font:11px/1.35 var(--oa-mono);color:var(--oa-tx3);word-break:break-all}
+    .oa-tag{padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:500;border:1px solid var(--oa-line);background:var(--oa-surf2);color:var(--oa-tx2)}
+    .oa-tag.is-err{color:var(--oa-err);border-color:rgba(238,121,121,.35);background:var(--oa-err-bg)}
+    .oa-tag.is-warn{color:var(--oa-warn);border-color:rgba(233,188,95,.35);background:var(--oa-warn-bg)}
+    .oa-tag.is-on{color:var(--oa-ok);border-color:rgba(82,201,151,.35);background:var(--oa-ok-bg)}
+    .oa-ev{font-size:11.5px;color:var(--oa-tx2)}.oa-ev summary{cursor:pointer}.oa-ev div{margin-top:4px;line-height:1.45}
+    .oa-pin-text{font-size:13px;line-height:1.58;white-space:pre-wrap;color:var(--oa-tx)}
+    @media (max-width:1080px){.oa-ws-nav{width:172px}}
+    @media (max-width:860px){.oa-app-layout{flex-direction:column}.oa-rooms-pane{width:100%;max-height:170px;border-right:0;border-bottom:1px solid var(--oa-line)}.oa-sideview-pane,.oa-sideview-pane.is-ws{width:100%;max-width:none;height:52%;border-left:0;border-top:1px solid var(--oa-line)}.oa-diff{grid-template-columns:1fr}}
   `;
 
-  const formatOocBodyHtml = (text) => escHtml(String(text || '')).replace(/\*\*([^*\r\n]+)\*\*/g, '<strong>$1</strong>');
+  const OA_ICON_PATHS = Object.freeze({
+    sidebar: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    send: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+    folder: '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
+    shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+    file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+    filePlus: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/>',
+    image: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+    pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>',
+    trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+    close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    chevRight: '<path d="m9 18 6-6-6-6"/>',
+    chevDown: '<path d="m6 9 6 6 6-6"/>',
+    terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+    undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>',
+    pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+    refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+    layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+    book: '<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>',
+    braces: '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/>',
+    user: '<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>',
+    msg: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'
+  });
+  const oaIcon = (name, size = 14, color = '') => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color || 'currentColor'}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" style="flex:none;display:inline-block" aria-hidden="true">${OA_ICON_PATHS[name] || ''}</svg>`;
+
+  const formatOocBodyHtml = (text) => escHtml(String(text || ''))
+    .replace(/\*\*([^*\r\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`\r\n]+)`/g, '<code>$1</code>');
   const fmtStamp = (ts) => {
     const n = Number(ts || 0);
     if (!Number.isFinite(n) || n <= 0) return '';
@@ -2125,7 +2245,8 @@
     allowedIpc: ['*'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '캐릭터·채팅·로어북·정규식·모듈·프리셋 감사 및 조회' },
-      { id: 'dbWrite', label: 'DB 쓰기', reason: '오버시어 작업 자동화 적용 및 되돌리기(Undo)' }
+      { id: 'dbWrite', label: 'DB 쓰기', reason: '오버시어 작업 자동화 적용 및 되돌리기(Undo)' },
+      { id: 'replacer', label: '요청/응답 훅', reason: '응답 직후 이름 조사·말줄임표·비밀 마크업·대사 메아리·띄어쓰기 무과금 보정' }
     ],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: '오버시어 활성화', section: '일반 · 듀얼 엔진' },
@@ -2184,6 +2305,13 @@
         ],
         section: '정합성 수호 엔진 (역할 1)'
       },
+      { key: 'outputPostProcess', type: 'boolean', defaultValue: true, label: '응답 직후 무과금 텍스트 보정 사용', description: 'AI 호출 없이 응답 직후(afterRequest) 이름 조사·비밀 마크업·과도한 말줄임표·대사 메아리·띄어쓰기를 다듬습니다. <think> 블록은 보호하며 번역 브릿지의 외국어 원문은 자동 우회합니다.', section: '응답 후처리 (Zero-LLM)' },
+      { key: 'fixEntityParticles', type: 'boolean', defaultValue: true, label: '이름 뒤 조사 교정 (이/가·은/는·을/를)', description: '예: "에리스이" → "에리스가". Entity Core·기억 속 인물명과 아래 추가 이름에 적용합니다.', section: '응답 후처리 (Zero-LLM)' },
+      { key: 'extraEntityNames', type: 'text', defaultValue: '', label: '조사를 교정할 이름 추가 (쉼표 구분)', description: 'Entity Core·기억에 없는 인물·지명·조직 이름을 쉼표로 나눠 적습니다.', placeholder: '예: 에리스, 서윤, 카엘, 아카데미', wide: true, section: '응답 후처리 (Zero-LLM)' },
+      { key: 'redactSecretMarkup', type: 'boolean', defaultValue: true, label: '[[비밀]]·[[공개]] 마크업 제거', description: '응답에 새어 나온 비밀 표시를 지웁니다. [[비밀]]로 감싼 내용은 통째로 제거합니다.', section: '응답 후처리 (Zero-LLM)' },
+      { key: 'trimExcessiveEllipses', type: 'boolean', defaultValue: true, label: '과도한 말줄임표(.....) 정리', description: '4개 이상 이어진 점(.....·……)을 줄이고 한 응답에 과하게 반복되는 말줄임표를 정리합니다.', section: '응답 후처리 (Zero-LLM)' },
+      { key: 'stripDialogueShadow', type: 'boolean', defaultValue: true, label: '첫머리 유저 대사 메아리 제거', description: 'AI가 방금 사용자가 한 대사를 그대로 따라 적으며 시작하면 그 부분을 지웁니다.', section: '응답 후처리 (Zero-LLM)' },
+      { key: 'repairNarrativeSpacing', type: 'boolean', defaultValue: true, label: '붙어 버린 한국어 띄어쓰기 보정', description: '마침표 뒤나 부정 보조용언("멈추지않았다" → "멈추지 않았다")처럼 붙은 공백을 보호 단어 손상 없이 다듬습니다.', section: '응답 후처리 (Zero-LLM)' },
       { key: 'injectPinnedDirectives', type: 'boolean', defaultValue: true, label: 'OOC 고정 지침을 다음 응답부터 반영', description: '켜 두면 고정 지침(Pins)을 메인 AI 프롬프트에 반영합니다.', section: 'OOC · 보조 옵션' },
       { key: 'maxThreadEntries', type: 'number', defaultValue: 40, min: 5, max: 120, label: '작업 · OOC 대화 보관 수', description: '반영 체크(ON)한 항목은 자동 정리에서 항상 보호됩니다.', section: 'OOC · 보조 옵션' },
       { key: 'autoAiAuditEnabled', type: 'boolean', defaultValue: false, label: '보조 LLM 심층 서사 감사 주기 실행 (선택 · 기본 꺼짐)', description: '평시에는 꺼 두어 토큰 소모를 0으로 유지하고, 필요할 때만 켜서 주기적 AI 서사 감사를 보조 실행합니다.', section: 'OOC · 보조 옵션' },
@@ -2462,6 +2590,370 @@
     return new RegExp(src, ic ? 'giu' : 'gu');
   };
 
+  // ── Zero-LLM afterRequest Output Post-Processing (migrated from retired Output Guard) ──
+  const OP_GENERIC_NON_ENTITY_NAMES = new Set([
+    '@persona', 'persona', 'user', 'char', 'assistant', 'system', 'narrator', 'world',
+    '주인공', '유저', '사용자', '세계', '화자', '상황', '캐릭터', '모름', '없음', '미정'
+  ]);
+  const opIsOocText = (text = '') => /^\s*(?:<(?:thinking|thoughts?|think|reasoning)\b[^>]*>[\s\S]*?<\/(?:thinking|thoughts?|think|reasoning)>\s*)*<ooc\b[^>]*>[\s\S]*<\/ooc>\s*$/i.test(String(text || ''));
+  const opStripAuxBlocks = (text = '') => String(text || '')
+    .replace(/<thinking\b[^>]*>[\s\S]*?<\/thinking>/gi, ' ')
+    .replace(/<thoughts?\b[^>]*>[\s\S]*?<\/thoughts?>/gi, ' ')
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<reasoning\b[^>]*>[\s\S]*?<\/reasoning>/gi, ' ')
+    .replace(/<((?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar))\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<(?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar)\b[^>]*\/?>/gi, ' ')
+    .replace(/<(?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar)(?:\s+[^<>]*)?$/gi, ' ')
+    .replace(/<ooc\b[^>]*>[\s\S]*?<\/ooc>/gi, ' ')
+    .replace(/<lb-xnai\b[^>]*>[\s\S]*?<\/lb-xnai>/gi, ' ')
+    .trim();
+  const opMapUnprotectedSegments = (text = '', fn) => {
+    const protectedRe = /(```[\s\S]*?```|`[^`\n]+`|<((?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar))\b[^>]*>[\s\S]*?<\/\2>|<thinking\b[^>]*>[\s\S]*?<\/thinking>|<thoughts?\b[^>]*>[\s\S]*?<\/thoughts?>|<think\b[^>]*>[\s\S]*?<\/think>|<reasoning\b[^>]*>[\s\S]*?<\/reasoning>|<lb-xnai\b[^>]*>[\s\S]*?<\/lb-xnai>|<ooc\b[^>]*>[\s\S]*?<\/ooc>|<[^>]+>|<[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[^<>]*)?$|\{\{[^}]+\}\})/gi;
+    const src = String(text || '');
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = protectedRe.exec(src)) !== null) {
+      if (m.index > last) out += fn(src.slice(last, m.index));
+      out += m[0];
+      last = m.index + m[0].length;
+    }
+    if (last < src.length) out += fn(src.slice(last));
+    return out;
+  };
+  const opSplitUnprotectedParts = (text = '') => {
+    const protectedRe = /(```[\s\S]*?```|`[^`\n]+`|<((?:[a-z0-9_-]+[-_])?(?:statusdata|status|statusbar|status[-_]?bar|status[-_]?window|status[-_]?panel|status[-_]?box|hud|infobar|info[-_]?bar))\b[^>]*>[\s\S]*?<\/\2>|<thinking\b[^>]*>[\s\S]*?<\/thinking>|<thoughts?\b[^>]*>[\s\S]*?<\/thoughts?>|<think\b[^>]*>[\s\S]*?<\/think>|<reasoning\b[^>]*>[\s\S]*?<\/reasoning>|<lb-xnai\b[^>]*>[\s\S]*?<\/lb-xnai>|<ooc\b[^>]*>[\s\S]*?<\/ooc>|<[^>]+>|<[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[^<>]*)?$|\{\{[^}]+\}\}|https?:\/\/[^\s<>"'”’」』)\]}]+)/gi;
+    const src = String(text || '');
+    const parts = [];
+    let last = 0;
+    let m;
+    while ((m = protectedRe.exec(src)) !== null) {
+      if (m.index > last) parts.push({ protected: false, text: src.slice(last, m.index) });
+      parts.push({ protected: true, text: m[0] });
+      last = m.index + m[0].length;
+    }
+    if (last < src.length) parts.push({ protected: false, text: src.slice(last) });
+    return parts;
+  };
+  const opSplitLeadingClosedReasoningPrefix = (text = '') => {
+    const src = String(text || '');
+    const m = /^(\s*(?:(?:\[[A-Z0-9_:-]{2,}[^\n\]]*\][ \t]*(?:\r?\n)*)*<(thinking|thoughts?|think|reasoning|analysis)\b[^>]*>[\s\S]*?<\/\2>[ \t]*(?:\r?\n)*)+)/i.exec(src);
+    return m ? { prefix: m[1], body: src.slice(m[1].length) } : { prefix: '', body: src };
+  };
+  const opCleanEntityName = (raw = '') => {
+    let s = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    if (!s || /[:=]/.test(s)) return '';
+    for (const sep of [',', '—', '–', '/', '|', '(', '[', ' - ']) {
+      const idx = s.indexOf(sep);
+      if (idx > 0) s = s.slice(0, idx).trim();
+    }
+    s = s.replace(/^[【\[(<「『"'“]+|[】\])>」』"'”]+$/g, '').trim();
+    if (!s || s.length < 1 || s.length > 24) return '';
+    if (OP_GENERIC_NON_ENTITY_NAMES.has(s.toLowerCase())) return '';
+    if (/^\d+$/.test(s)) return '';
+    return s;
+  };
+  const opExpandEntityNames = (entityNames = []) => {
+    const specs = [];
+    const seen = new Set();
+    for (const raw of entityNames) {
+      const tr = opCleanEntityName(raw);
+      if (!tr || seen.has(tr)) continue;
+      const last = tr.charCodeAt(tr.length - 1);
+      if (last < 0xAC00 || last > 0xD7A3) continue;
+      seen.add(tr);
+      specs.push({ name: tr, hasBatchim: (last - 0xAC00) % 28 !== 0 });
+    }
+    return specs.sort((a, b) => b.name.length - a.name.length);
+  };
+  const opNormalizeKoreanEntityParticles = (text = '', entityNames = []) => {
+    const src = String(text || '');
+    if (!src || !entityNames.length || opIsOocText(src)) return src;
+    const specs = opExpandEntityNames(entityNames);
+    if (!specs.length) return src;
+    const compiled = specs.map((sp) => {
+      const esc = escapeRegExp(sp.name);
+      const wrong = sp.hasBatchim ? '(가|는|를|와|야|랑)' : '(이랑|이|은|을|과|아)';
+      return {
+        ...sp,
+        re: new RegExp(`(^|[^가-힣A-Za-z0-9_])${esc}${wrong}(?=$|[\\s.,!?…~;:'"”’」』)\\]}])`, 'g')
+      };
+    });
+    const fixWithBatchim = { 가: '이', 는: '은', 를: '을', 와: '과', 야: '아', 랑: '이랑' };
+    const fixNoBatchim = { 이랑: '랑', 이: '가', 은: '는', 을: '를', 과: '와', 아: '야' };
+    return opMapUnprotectedSegments(src, (seg) => {
+      if (!/[가-힣]/.test(seg)) return seg;
+      let cur = seg;
+      for (const item of compiled) {
+        if (!cur.includes(item.name)) continue;
+        const map = item.hasBatchim ? fixWithBatchim : fixNoBatchim;
+        cur = cur.replace(item.re, (_full, pre, p) => `${pre}${item.name}${map[p] || p}`);
+      }
+      return cur;
+    });
+  };
+  const opRedactVisibleSecretMarkup = (text = '') => {
+    const src = String(text || '');
+    if (!src || (!src.includes('[[') && !src.includes(']]')) || opIsOocText(src)) return src;
+    return opMapUnprotectedSegments(src, (seg) => {
+      if (!seg.includes('[[')) return seg;
+      return seg
+        .replace(/\[\[(?:비밀|secret)(?:[^\]]*)\]\][\s\S]*?\[\[\/\s*(?:비밀|secret)\s*\]\]/gi, '')
+        .replace(/[ \t]*\[\[(?:공개|reveal)(?:\s+[^\]]*)?\]\][ \t]*/gi, '');
+    });
+  };
+  const opNormalizeDialogueShadowLine = (value = '') => {
+    let s = String(value ?? '').replace(/^[>\-*\s"'`“”‘’「」『』]+|[>\-*\s"'`“”‘’「」『』]+$/g, '');
+    if (!s) return '';
+    s = s.replace(/^(?:user|you|human|사용자|유저|나)\s*[:：]\s*/i, '');
+    s = s.replace(/^[>\-*\s"'`“”‘’「」『』]+|[>\-*\s"'`“”‘’「」『』]+$/g, '');
+    return s.replace(/\s+/g, ' ').trim().toLowerCase();
+  };
+  const opStripLeadingDialogueShadow = (responseText = '', userText = '') => {
+    const resp = String(responseText || '');
+    const user = String(userText || '');
+    if (!resp.trim() || user.trim().length < 4 || opIsOocText(resp)) return { text: resp, stripped: false };
+    const { prefix, body } = opSplitLeadingClosedReasoningPrefix(resp);
+    if (!body.trim()) return { text: resp, stripped: false };
+    const userNorm = opNormalizeDialogueShadowLine(user);
+    if (!userNorm) return { text: resp, stripped: false };
+    const userLineNorms = user.split(/\r?\n/).map(opNormalizeDialogueShadowLine).filter(Boolean);
+    const userQuotes = new Set();
+    const quoteRe = /["“「『]([^"”」』\n]{2,140})["”」』]/g;
+    let qm;
+    while ((qm = quoteRe.exec(user)) !== null) {
+      const qn = opNormalizeDialogueShadowLine(qm[1]);
+      if (qn) userQuotes.add(qn);
+    }
+    const lines = body.split('\n');
+    let idx = 0;
+    let inspected = 0;
+    let matchedShadow = false;
+    let multiCursor = 0;
+    while (idx < lines.length && inspected < 3) {
+      const cand = lines[idx].replace(/\r$/, '').trim();
+      if (!cand) { idx += 1; inspected += 1; continue; }
+      const candNorm = opNormalizeDialogueShadowLine(cand);
+      if (candNorm && (candNorm === userNorm || (cand.length <= 160 && userQuotes.has(candNorm)))) {
+        matchedShadow = true;
+        idx += 1;
+        inspected += 1;
+        continue;
+      }
+      if (userLineNorms.length >= 2 && userLineNorms.length <= 3 && multiCursor < userLineNorms.length && candNorm === userLineNorms[multiCursor]) {
+        multiCursor += 1;
+        idx += 1;
+        inspected += 1;
+        if (multiCursor === userLineNorms.length) matchedShadow = true;
+        continue;
+      }
+      break;
+    }
+    if (!matchedShadow || idx === 0) return { text: resp, stripped: false };
+    while (idx < lines.length && !lines[idx].replace(/\r$/, '').trim()) idx += 1;
+    const remainingVisible = lines.slice(idx).join('\n').trim();
+    if (!remainingVisible || !opStripAuxBlocks(remainingVisible)) return { text: resp, stripped: false };
+    const rebuilt = prefix ? `${prefix.replace(/[ \t]+$/, '')}${remainingVisible}` : remainingVisible;
+    return { text: rebuilt, stripped: rebuilt !== resp };
+  };
+  const opRepairKoreanNarrativeSpacing = (text = '', protectedTerms = []) => {
+    const src = String(text || '');
+    if (!src || opIsOocText(src) || !/[가-힣]/.test(src)) return src;
+    const cleanTerms = [...new Set((Array.isArray(protectedTerms) ? protectedTerms : [])
+      .map(t => String(t || '').trim())
+      .filter(t => t.length >= 2 && t.length <= 64))].sort((a, b) => b.length - a.length);
+    const countOccurrences = (hay, needle) => hay.split(needle).length - 1;
+    const preservesTerms = (before, after) => cleanTerms.every((term) => {
+      const bc = countOccurrences(before, term);
+      return bc === 0 || countOccurrences(after, term) >= bc;
+    });
+    const limitReplace = (seg, re, fn, state) => {
+      if (state.count >= 16) return seg;
+      return seg.replace(re, (...args) => {
+        if (state.count >= 16) return args[0];
+        const rep = fn(...args);
+        if (rep !== args[0]) state.count += 1;
+        return rep;
+      });
+    };
+    const punctJoinRe = /([가-힣])(\.(?!\.)|[!?。！？]+)([가-힣])/g;
+    const termJoinRe = /(했다|말했다|보았다|봤다|들었다|느꼈다|알았다|생각했다|바라보았다|바라봤다|웃었다|울었다|멈췄다|멈추었다|들어갔다|나갔다|돌아섰다|되었다|있었다|없었다|숨겼다|침묵했다|깨달았다|드러냈다)(그리고|그러나|하지만|그런데|그러므로|그래서|그러자|그러면서|한편|결국|마침내|오히려|다만|그는|그녀는|나는|우리는|그가|그녀가|내가|우리가|그를|그녀를|나를)(?=$|[\s.,!?…~;:'"”’」』)\]}]|[가-힣])/g;
+    const clausePronounRe = /([가-힣]{2,16}(?:했고|였고|었고|았고|지만|는데|면서))(그는|그녀는|나는|우리는|그가|그녀가|내가|우리가|그를|그녀를|나를)(?=$|[\s.,!?…~;:'"”’」』)\]}])/g;
+    const connPronounRe = /(^|[\s.,!?…~"“'‘「『(\[{])(그리고|그러나|하지만|그런데|그러므로|그래서|그러자|그러면서|결국|마침내)(그는|그녀는|나는|우리는|그가|그녀가|내가|우리가|그를|그녀를|나를)(?=$|[\s.,!?…~;:'"”’」』)\]}])/g;
+    const negAuxRe = /(멈추지|하지|가지|오지|믿지|보지|듣지|말하지|의심하지|피하지|숨기지|드러내지|움직이지|대답하지)(않았다|않는다|않았고|않았지만|않은|못했다|못한다|못했고|못했지만)(?=$|[\s.,!?…~;:'"”’」』)\]}])/g;
+    return opMapUnprotectedSegments(src, (seg) => {
+      if (!/[가-힣]/.test(seg)) return seg;
+      const state = { count: 0 };
+      let cur = limitReplace(seg, punctJoinRe, (_m, a, b, c) => `${a}${b} ${c}`, state);
+      cur = limitReplace(cur, termJoinRe, (_m, a, b) => `${a} ${b}`, state);
+      cur = limitReplace(cur, clausePronounRe, (_m, a, b) => `${a} ${b}`, state);
+      cur = limitReplace(cur, connPronounRe, (_m, a, b, c) => `${a}${b} ${c}`, state);
+      cur = limitReplace(cur, negAuxRe, (_m, a, b) => `${a} ${b}`, state);
+      if (cur === seg) return cur;
+      return preservesTerms(seg, cur) ? cur : seg;
+    });
+  };
+  const opTrimExcessiveEllipses = (text = '') => {
+    const src = String(text || '');
+    if (!src || opIsOocText(src)) return src;
+    const parts = opSplitUnprotectedParts(src).map((p) => {
+      if (p.protected) return p;
+      const seg = p.text
+        .replace(/\.+…+[.…]*|…+\.+[.…]*|…{2,}/g, '…')
+        .replace(/\.{4,}/g, '...')
+        .replace(/(…|\.{3})(?:[ \t]+(?:…|\.{3}))+/g, '$1');
+      return { protected: false, text: seg };
+    });
+    const tokens = [];
+    let paraId = 0;
+    let sentId = 0;
+    let hangulLen = 0;
+    const sentAdvanceRe = /(?<!\.)\.(?!\.)|[!?。！？]/;
+    const countNewlines = (s) => {
+      let c = 0;
+      for (let i = 0; i < s.length; i += 1) if (s.charCodeAt(i) === 10) c += 1;
+      return c;
+    };
+    for (let partIdx = 0; partIdx < parts.length; partIdx += 1) {
+      const part = parts[partIdx];
+      if (part.protected) {
+        const nl = countNewlines(part.text);
+        if (nl > 0) { paraId += nl; sentId = 0; }
+        continue;
+      }
+      const seg = part.text;
+      hangulLen += (seg.match(/[가-힣]/g) || []).length;
+      const tokRe = /(?:…|\.{3})/g;
+      let prevEnd = 0;
+      let m;
+      while ((m = tokRe.exec(seg)) !== null) {
+        const gap = seg.slice(prevEnd, m.index);
+        if (gap.includes('\n')) {
+          paraId += countNewlines(gap);
+          sentId = 0;
+          const tail = gap.slice(gap.lastIndexOf('\n') + 1);
+          if (sentAdvanceRe.test(tail)) sentId += 1;
+        } else if (sentAdvanceRe.test(gap)) {
+          sentId += 1;
+        }
+        const start = m.index;
+        const end = start + m[0].length;
+        const lineStart = seg.lastIndexOf('\n', start - 1) + 1;
+        const nlAfter = seg.indexOf('\n', end);
+        const lineEnd = nlAfter === -1 ? seg.length : nlAfter;
+        let left = seg.slice(lineStart, start);
+        if (lineStart === 0 && partIdx > 0 && !/\n$/.test(parts[partIdx - 1].text)) {
+          const prevTxt = parts[partIdx - 1].text;
+          if (/^(?:\{\{|`)/.test(prevTxt)) left = `X${left}`;
+        }
+        const right = seg.slice(end, lineEnd);
+        const leftTrim = left.trim();
+        const rightTrim = right.trim();
+        let kind;
+        if ((/(?:["“「『'‘])[ \t]*$/.test(left) && /^[ \t]*[!?~]*["”」』'’]/.test(right))
+          || (!/[가-힣A-Za-z0-9]/.test(left) && !/[가-힣A-Za-z0-9]/.test(right))) {
+          kind = 'standalone';
+        } else if ((leftTrim === '' || /["“「『'‘(\[{.!?。！？]$/.test(leftTrim)) && /^[ \t]*[가-힣A-Za-z0-9]/.test(right)) {
+          kind = 'leading';
+        } else if (rightTrim === '' || /^[!?~]*["”」』'’)\]}]/.test(rightTrim) || /^[!?]/.test(rightTrim)) {
+          kind = 'trailing';
+        } else {
+          kind = 'mid';
+        }
+        tokens.push({ partIdx, start, end, paraId, sentKey: `${paraId}:${sentId}`, kind, stutter: false });
+        prevEnd = end;
+      }
+      const tailGap = seg.slice(prevEnd);
+      if (tailGap.includes('\n')) {
+        paraId += countNewlines(tailGap);
+        sentId = 0;
+        const tail = tailGap.slice(tailGap.lastIndexOf('\n') + 1);
+        if (sentAdvanceRe.test(tail)) sentId += 1;
+      } else if (sentAdvanceRe.test(tailGap)) {
+        sentId += 1;
+      }
+    }
+    if (!tokens.length) return parts.map(p => p.text).join('');
+    const midBySent = new Map();
+    for (const t of tokens) if (t.kind === 'mid') midBySent.set(t.sentKey, (midBySent.get(t.sentKey) || 0) + 1);
+    for (const t of tokens) if (t.kind === 'mid' && (midBySent.get(t.sentKey) || 0) >= 2) t.stutter = true;
+    const maxEllipses = Math.min(5, Math.max(3, Math.floor(hangulLen / 350) + 2));
+    const candidates = tokens.filter(t => !t.stutter);
+    const kept = new Set();
+    if (candidates.length <= maxEllipses) {
+      candidates.forEach(t => kept.add(t));
+    } else {
+      let used = 0;
+      const usedPara = new Set();
+      let keptLeading = 0;
+      let lastLeadingPara = -10;
+      let keptMid = 0;
+      for (const t of candidates) {
+        if (t.kind === 'standalone') { kept.add(t); used += 1; usedPara.add(t.paraId); }
+      }
+      for (const t of candidates) {
+        if (used >= maxEllipses) break;
+        if (t.kind === 'trailing' && !usedPara.has(t.paraId)) { kept.add(t); used += 1; usedPara.add(t.paraId); }
+      }
+      for (const t of candidates) {
+        if (used >= maxEllipses || keptLeading >= 2) break;
+        if (t.kind === 'leading' && !usedPara.has(t.paraId) && (t.paraId - lastLeadingPara) >= 2) {
+          kept.add(t); used += 1; keptLeading += 1; lastLeadingPara = t.paraId; usedPara.add(t.paraId);
+        }
+      }
+      for (let i = candidates.length - 1; i >= 0; i -= 1) {
+        if (used >= maxEllipses || keptMid >= 1) break;
+        const t = candidates[i];
+        if (t.kind === 'mid' && !usedPara.has(t.paraId)) { kept.add(t); used += 1; keptMid += 1; usedPara.add(t.paraId); }
+      }
+    }
+    const dropByPart = new Map();
+    for (const t of tokens) {
+      if (kept.has(t)) continue;
+      if (!dropByPart.has(t.partIdx)) dropByPart.set(t.partIdx, []);
+      dropByPart.get(t.partIdx).push(t);
+    }
+    for (const [partIdx, list] of dropByPart.entries()) {
+      let seg = parts[partIdx].text;
+      list.sort((a, b) => b.start - a.start);
+      for (const t of list) {
+        let wsL = t.start;
+        while (wsL > 0 && (seg[wsL - 1] === ' ' || seg[wsL - 1] === '\t')) wsL -= 1;
+        let wsR = t.end;
+        while (wsR < seg.length && (seg[wsR] === ' ' || seg[wsR] === '\t')) wsR += 1;
+        const chBefore = wsL > 0 ? seg[wsL - 1] : '';
+        const chAfter = wsR < seg.length ? seg[wsR] : '';
+        if (t.kind === 'leading') {
+          const rep = /[.!?。！？]/.test(chBefore) ? ' ' : '';
+          seg = seg.slice(0, wsL) + rep + seg.slice(wsR);
+        } else if (t.kind === 'mid') {
+          const rep = /[,;:]/.test(chAfter) ? '' : ' ';
+          seg = seg.slice(0, wsL) + rep + seg.slice(wsR);
+        } else {
+          let rep = '';
+          if (!/^[!?]/.test(chAfter) && /[가-힣A-Za-z0-9]/.test(chBefore) && !/[.!?。！？]/.test(chBefore)) rep = '.';
+          seg = seg.slice(0, wsL) + rep + seg.slice(t.end);
+        }
+      }
+      parts[partIdx].text = seg;
+    }
+    return parts.map(p => p.text).join('');
+  };
+  const opShouldBypassForForeignBridge = (text = '') => {
+    const visible = opStripAuxBlocks(text)
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`[^`\n]+`/g, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\{\{[^}]+\}\}/g, ' ');
+    const ko = (visible.match(/[가-힣]/g) || []).length;
+    const latin = (visible.match(/[A-Za-z]/g) || []).length;
+    const tbCfg = (typeof globalThis !== 'undefined' && globalThis.LIBRA_TranslationBridgeAPI?.getLanguageConfig?.()) || null;
+    const bridgeForeignActive = Boolean(tbCfg && tbCfg.autoTranslate && tbCfg.modelLang && tbCfg.modelLang !== 'ko');
+    if (bridgeForeignActive && (ko < 10 || latin > ko * 1.2)) return true;
+    if (ko < 8 && latin >= 30) return true;
+    return false;
+  };
+
   const factory = (sdk) => {
     let stopped = false;
     let editingPinId = '';
@@ -2475,8 +2967,16 @@
     let wsSearchQuery = '';
     let wsEditing = false;
     let wsCreateMode = false;
+    let wsTreeOpen = true;
+    const wsCollapsedRoots = {};
     let regexSampleText = '';
     let regexTestResult = null;
+    let roomsSidebarOpen = true;
+    let rightSideView = 'none'; // 'none' | 'workspace' | 'sentinel'
+    let attachMenuOpen = false;
+    let renamingRoomId = '';
+    let pendingAttachments = [];
+    let lastAttachToast = '';
     let canonProfileCache = { stamp: '', profile: null };
     let viewsCache = { scopeId: '', at: 0, bundle: null };
     const uiDrafts = new Map();
@@ -2507,6 +3007,16 @@
     const draftOf = (key, fallback = '') => (uiDrafts.has(key) ? uiDrafts.get(key) : fallback);
     const clearDraft = (...keys) => { keys.forEach(k => uiDrafts.delete(k)); };
     const switchAppTab = (tabId) => {
+      if (tabId === 'risu' || tabId === 'workspace') {
+        rightSideView = 'workspace';
+        return;
+      }
+      if (tabId === 'sentinel' || tabId === 'audit' || tabId === 'pins' || tabId === 'changes') {
+        rightSideView = 'sentinel';
+        if (tabId !== 'sentinel') sentinelSubTab = tabId;
+        return;
+      }
+      if (tabId === 'agent' || tabId === 'thread') return;
       const doc = getDoc();
       if (!doc) return;
       setTimeout(() => {
@@ -2516,10 +3026,205 @@
         } catch (_) {}
       }, 0);
     };
+
+    // ── File & Image Attachment Helpers (Analysis & Reflection) ──
+    const MAX_ATTACHMENTS = 6;
+    const MAX_IMAGE_ATTACHMENTS = 4;
+    const MAX_FILE_TEXT_CHARS = 140000;
+    const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
+    const IMAGE_MIME_RE = /^image\/(?:png|jpeg|jpg|webp|gif)$/i;
+
+    const formatAttachmentSize = (bytes = 0) => {
+      const n = Math.max(0, Number(bytes || 0));
+      if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)}MB`;
+      if (n >= 1024) return `${Math.round(n / 1024)}KB`;
+      return `${n}B`;
+    };
+
+    const readFileAsTextSafe = (file) => new Promise((resolve, reject) => {
+      if (typeof file?.text === 'function') {
+        file.text().then(resolve, reject);
+        return;
+      }
+      if (typeof FileReader === 'function') {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error || new Error('텍스트 파일을 읽지 못했습니다.'));
+        reader.readAsText(file);
+        return;
+      }
+      reject(new Error('이 환경에서는 파일 읽기를 지원하지 않습니다.'));
+    });
+
+    const readFileAsDataUrlSafe = (file) => new Promise((resolve, reject) => {
+      if (typeof FileReader === 'function') {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error || new Error('이미지를 읽지 못했습니다.'));
+        reader.readAsDataURL(file);
+        return;
+      }
+      reject(new Error('이 환경에서는 이미지 읽기를 지원하지 않습니다.'));
+    });
+
+    const normalizeAttachmentItem = (raw = {}) => {
+      if (!raw || typeof raw !== 'object') return null;
+      const name = String(raw.name || raw.fileName || '첨부파일').trim() || '첨부파일';
+      const rawMime = String(raw.mimeType || raw.type || '').trim().toLowerCase();
+      const isImg = raw.kind === 'image' || IMAGE_MIME_RE.test(rawMime) || /^data:image\//i.test(String(raw.dataUrl || raw.base64 || ''));
+      if (isImg) {
+        let dataUrl = String(raw.dataUrl || '');
+        let mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+        let base64 = String(raw.base64 || '');
+        const m = /^data:(image\/[a-z0-9.+-]+)(?:;[^;,]+)*;base64,([\s\S]+)$/i.exec(dataUrl || base64);
+        if (m) {
+          mimeType = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+          base64 = m[2].replace(/\s+/g, '');
+          if (!dataUrl) dataUrl = `data:${mimeType};base64,${base64}`;
+        } else if (base64 && mimeType) {
+          base64 = base64.replace(/\s+/g, '');
+          dataUrl = `data:${mimeType};base64,${base64}`;
+        }
+        if (!base64 || !IMAGE_MIME_RE.test(mimeType)) return null;
+        return {
+          id: String(raw.id || makeId('att')),
+          kind: 'image',
+          name,
+          mimeType,
+          size: Number(raw.size || Math.round(base64.length * 0.75)),
+          dataUrl,
+          base64,
+          addedAt: Number(raw.addedAt || now())
+        };
+      }
+      const text = String(raw.text ?? raw.content ?? raw.fileText ?? '').slice(0, MAX_FILE_TEXT_CHARS);
+      return {
+        id: String(raw.id || makeId('att')),
+        kind: 'file',
+        name,
+        mimeType: rawMime || 'text/plain',
+        size: Number(raw.size || text.length),
+        text,
+        addedAt: Number(raw.addedAt || now())
+      };
+    };
+
+    const normalizeAttachmentList = (list = []) => (Array.isArray(list) ? list : [])
+      .map(normalizeAttachmentItem)
+      .filter(Boolean)
+      .slice(0, MAX_ATTACHMENTS);
+
+    const ingestUploadedFiles = async (fileList, preferredKind = 'file') => {
+      const files = Array.from(fileList || []).filter(Boolean);
+      if (!files.length) return { added: 0, skipped: [] };
+      let added = 0;
+      const skipped = [];
+      for (const file of files) {
+        if (pendingAttachments.length >= MAX_ATTACHMENTS) {
+          skipped.push(`${file.name || '파일'} (최대 ${MAX_ATTACHMENTS}개 초과)`);
+          continue;
+        }
+        const fName = String(file.name || (preferredKind === 'image' ? `image-${Date.now()}.png` : 'file.txt')).trim();
+        const fType = String(file.type || '').trim().toLowerCase();
+        const isImg = preferredKind === 'image' || IMAGE_MIME_RE.test(fType) || /\.(?:png|jpe?g|webp|gif)$/i.test(fName);
+        if (isImg) {
+          const curImgCount = pendingAttachments.filter(a => a.kind === 'image').length;
+          if (curImgCount >= MAX_IMAGE_ATTACHMENTS) {
+            skipped.push(`${fName} (이미지는 최대 ${MAX_IMAGE_ATTACHMENTS}장)`);
+            continue;
+          }
+          if (Number(file.size || 0) > MAX_IMAGE_BYTES) {
+            skipped.push(`${fName} (6MB 초과)`);
+            continue;
+          }
+          try {
+            const dataUrl = await readFileAsDataUrlSafe(file);
+            const item = normalizeAttachmentItem({ kind: 'image', name: fName, mimeType: fType, size: Number(file.size || 0), dataUrl });
+            if (item) {
+              pendingAttachments.push(item);
+              added += 1;
+            } else {
+              skipped.push(`${fName} (지원하지 않는 이미지 형식)`);
+            }
+          } catch (_) {
+            skipped.push(`${fName} (읽기 실패)`);
+          }
+        } else {
+          try {
+            const rawText = await readFileAsTextSafe(file);
+            const item = normalizeAttachmentItem({ kind: 'file', name: fName, mimeType: fType || 'text/plain', size: Number(file.size || rawText.length), text: rawText });
+            if (item) {
+              pendingAttachments.push(item);
+              added += 1;
+            }
+          } catch (_) {
+            skipped.push(`${fName} (읽기 실패)`);
+          }
+        }
+      }
+      return { added, skipped };
+    };
+
+    const buildAttachmentsPromptBlock = (attachments = [], { perFileLimit = 22000 } = {}) => {
+      const list = normalizeAttachmentList(attachments);
+      if (!list.length) return '';
+      const parts = ['[Attached Files & Images]'];
+      list.forEach((att, idx) => {
+        if (att.kind === 'image') {
+          parts.push(`- Image #${idx + 1}: ${att.name} (${att.mimeType}, ${formatAttachmentSize(att.size)}) — attached visually to this request. Analyze its visual details and reflect them accurately when asked.`);
+        } else {
+          const body = String(att.text || '');
+          const clipped = body.length > perFileLimit
+            ? `${body.slice(0, perFileLimit)}\n...(truncated at ${perFileLimit} chars; use read tool on "attached/${att.name}" to inspect remaining lines)`
+            : body;
+          parts.push(`--- File #${idx + 1}: ${att.name} (${formatAttachmentSize(att.size)}, ${body.length} chars, virtual path: attached/${att.name}) ---\n${clipped}`);
+        }
+      });
+      return parts.join('\n\n');
+    };
+
+    const extractLlmImages = (attachments = []) => normalizeAttachmentList(attachments)
+      .filter(a => a.kind === 'image' && a.base64)
+      .slice(0, MAX_IMAGE_ATTACHMENTS)
+      .map(a => ({ mimeType: a.mimeType, base64: a.base64, detail: 'high' }));
+
+    const summarizeAttachmentsForStorage = (attachments = []) => normalizeAttachmentList(attachments).map(a => ({
+      id: a.id,
+      kind: a.kind,
+      name: a.name,
+      mimeType: a.mimeType,
+      size: a.size,
+      preview: a.kind === 'image'
+        ? (a.dataUrl && a.dataUrl.length <= 120000 ? a.dataUrl : '')
+        : compactText(a.text || '', 120)
+    }));
+
+    const callLlmWithAttachments = async (systemPrompt, userPayload, llmOpts = {}, attachments = []) => {
+      const images = extractLlmImages(attachments);
+      try {
+        return await sdk.llm.call(systemPrompt, userPayload, {
+          ...llmOpts,
+          ...(images.length ? { images } : {})
+        });
+      } catch (err) {
+        const msg = String(err?.message || err || '');
+        if (images.length && (err?.code === 'VISION_UNSUPPORTED_PROVIDER' || /VISION_UNSUPPORTED_PROVIDER|이미지 분석을 지원하지 않습니다/i.test(msg))) {
+          const fallbackPayload = `${userPayload}\n\n[Vision Fallback Notice]\n현재 연결된 모델은 이미지 픽셀 직접 입력을 지원하지 않아 텍스트/파일명 메타데이터만 전달되었습니다. 사용자에게 비전 지원 모델 연결 시 이미지 직접 분석이 가능함을 간단히 안내하세요.`;
+          return await sdk.llm.call(systemPrompt, fallbackPayload, llmOpts);
+        }
+        throw err;
+      }
+    };
+
     const ensureOverlayEnhancers = () => {
       if (detachDomEnhancer) return;
       const doc = getDoc();
       if (!doc || typeof doc.addEventListener !== 'function') return;
+      const triggerAttachSync = (overlay, toastMsg = '') => {
+        lastAttachToast = toastMsg;
+        const btn = overlay?.querySelector?.('[data-oa-attach-sync="1"]');
+        if (btn) btn.click?.();
+      };
       const onInputCapture = (ev) => {
         const t = ev?.target;
         if (!t || !t.closest?.(`#${OVERLAY_DOM_ID}`)) return;
@@ -2537,6 +3242,65 @@
           }
         }
       };
+      const onClickCapture = (ev) => {
+        const t = ev?.target;
+        const overlay = t?.closest?.(`#${OVERLAY_DOM_ID}`);
+        if (!overlay) return;
+        const pickBtn = t?.closest?.('[data-oa-pick-trigger]');
+        if (pickBtn) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          const kind = pickBtn.getAttribute?.('data-oa-pick-trigger') || 'file';
+          attachMenuOpen = false;
+          const menu = overlay.querySelector?.('.oa-attach-menu');
+          if (menu) menu.style.display = 'none';
+          const input = overlay.querySelector?.(`input[data-oa-file-pick="${kind}"]`);
+          if (input) input.click?.();
+          return;
+        }
+        if (attachMenuOpen && !t?.closest?.('.oa-attach-wrap')) {
+          attachMenuOpen = false;
+          const menu = overlay.querySelector?.('.oa-attach-menu');
+          if (menu) menu.style.display = 'none';
+        }
+      };
+      const onChangeCapture = (ev) => {
+        const t = ev?.target;
+        if (!t || !t.closest?.(`#${OVERLAY_DOM_ID}`)) return;
+        const pickKind = t.getAttribute?.('data-oa-file-pick');
+        if (!pickKind) return;
+        ev.stopPropagation?.();
+        const overlay = t.closest?.(`#${OVERLAY_DOM_ID}`);
+        const files = t.files ? Array.from(t.files) : [];
+        try { t.value = ''; } catch (_) {}
+        if (!files.length) return;
+        void ingestUploadedFiles(files, pickKind).then(({ added, skipped }) => {
+          attachMenuOpen = false;
+          const msg = added
+            ? `📎 ${added}개 ${pickKind === 'image' ? '이미지' : '파일'}를 첨부했습니다.${skipped.length ? ` (제외: ${skipped.join(', ')})` : ''}`
+            : `⚠️ 첨부 실패: ${skipped.join(', ') || '지원하지 않는 파일'}`;
+          triggerAttachSync(overlay, msg);
+        });
+      };
+      const onPasteCapture = (ev) => {
+        const t = ev?.target;
+        if (!t || !t.closest?.(`#${OVERLAY_DOM_ID}`)) return;
+        if (t.getAttribute?.('data-oa-draft') !== 'main_question') return;
+        const items = Array.from(ev?.clipboardData?.items || []);
+        const imgFiles = items
+          .filter(it => it && it.kind === 'file' && /^image\//i.test(String(it.type || '')))
+          .map(it => it.getAsFile?.())
+          .filter(Boolean);
+        if (!imgFiles.length) return;
+        ev.preventDefault?.();
+        const overlay = t.closest?.(`#${OVERLAY_DOM_ID}`);
+        void ingestUploadedFiles(imgFiles, 'image').then(({ added, skipped }) => {
+          const msg = added
+            ? `🖼️ 클립보드 이미지 ${added}장을 첨부했습니다.`
+            : `⚠️ 이미지 첨부 실패: ${skipped.join(', ')}`;
+          triggerAttachSync(overlay, msg);
+        });
+      };
       const onKeyDownCapture = (ev) => {
         if (!ev || !((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter')) return;
         const t = ev.target;
@@ -2550,9 +3314,15 @@
       };
       try {
         doc.addEventListener('input', onInputCapture, true);
+        doc.addEventListener('click', onClickCapture, true);
+        doc.addEventListener('change', onChangeCapture, true);
+        doc.addEventListener('paste', onPasteCapture, true);
         doc.addEventListener('keydown', onKeyDownCapture, true);
         detachDomEnhancer = () => {
           try { doc.removeEventListener('input', onInputCapture, true); } catch (_) {}
+          try { doc.removeEventListener('click', onClickCapture, true); } catch (_) {}
+          try { doc.removeEventListener('change', onChangeCapture, true); } catch (_) {}
+          try { doc.removeEventListener('paste', onPasteCapture, true); } catch (_) {}
           try { doc.removeEventListener('keydown', onKeyDownCapture, true); } catch (_) {}
           detachDomEnhancer = null;
         };
@@ -2570,25 +3340,166 @@
       return 'global';
     };
 
-    // ── OOC Thread & Pin State (100% backward compatible with 'ooc-state') ──
+    // ── OOC Multi-Room Thread & Pin State (100% backward compatible with 'ooc-state') ──
+    const DEFAULT_ROOM_TITLES = new Set(['', '기본 대화', '새 대화']);
+    const makeRoomObj = (raw = {}, fallbackThread = []) => {
+      const ts = now();
+      const id = String(raw?.id || makeId('room')).trim() || makeId('room');
+      const thread = Array.isArray(raw?.thread) ? raw.thread : (Array.isArray(fallbackThread) ? fallbackThread : []);
+      const title = String(raw?.title || '').trim() || (id === 'room-default' ? '기본 대화' : '새 대화');
+      return {
+        id,
+        title,
+        createdAt: Number(raw?.createdAt || ts),
+        updatedAt: Number(raw?.updatedAt || (thread.length ? (thread[thread.length - 1]?.updatedAt || thread[thread.length - 1]?.at || ts) : ts)),
+        thread
+      };
+    };
+    const autoTitleRoomIfDefault = (room) => {
+      if (!room || !DEFAULT_ROOM_TITLES.has(String(room.title || '').trim())) return;
+      const first = Array.isArray(room.thread) ? room.thread[0] : null;
+      if (!first) return;
+      const raw = String(first.title || first.question || first.answer || '').replace(/\s+/g, ' ').trim();
+      if (!raw) return;
+      room.title = raw.length > 26 ? `${raw.slice(0, 25)}…` : raw;
+    };
+    const normalizeState = (raw = {}) => {
+      const src = raw && typeof raw === 'object' ? raw : {};
+      const legacyThread = Array.isArray(src.thread) ? src.thread : [];
+      let rooms = Array.isArray(src.rooms) && src.rooms.length
+        ? src.rooms.filter(r => r && typeof r === 'object').map(r => makeRoomObj(r))
+        : [makeRoomObj({ id: 'room-default', title: '기본 대화' }, legacyThread)];
+      if (!rooms.length) rooms = [makeRoomObj({ id: 'room-default', title: '기본 대화' }, legacyThread)];
+      let activeRoomId = String(src.activeRoomId || '').trim();
+      let activeRoom = rooms.find(r => r.id === activeRoomId) || rooms[0];
+      activeRoomId = activeRoom.id;
+      return {
+        rooms,
+        activeRoomId,
+        thread: activeRoom.thread,
+        pins: Array.isArray(src.pins) ? src.pins : []
+      };
+    };
+    const getActiveRoom = (st) => {
+      if (!st || !Array.isArray(st.rooms) || !st.rooms.length) return null;
+      return st.rooms.find(r => r.id === st.activeRoomId) || st.rooms[0];
+    };
+    const allCheckedEntriesOf = (state) => {
+      const rooms = Array.isArray(state?.rooms) && state.rooms.length
+        ? state.rooms
+        : [{ thread: Array.isArray(state?.thread) ? state.thread : [] }];
+      const seen = new Set();
+      const out = [];
+      for (const room of rooms) {
+        for (const e of (Array.isArray(room?.thread) ? room.thread : [])) {
+          if (!e || e.inject !== true) continue;
+          const key = String(e.id || `${e.at}:${e.question}`);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push(e);
+        }
+      }
+      out.sort((a, b) => Number(a?.at || 0) - Number(b?.at || 0));
+      return out;
+    };
+
     const stateCache = new Map();
     const loadState = async (scopeId) => {
       if (stateCache.has(scopeId)) return stateCache.get(scopeId);
       const raw = await sdk.storage.getItem(OOC_STATE_KEY, scopeId).catch(() => null);
-      const state = {
-        thread: Array.isArray(raw?.thread) ? raw.thread : [],
-        pins: Array.isArray(raw?.pins) ? raw.pins : []
-      };
+      const state = normalizeState(raw);
       stateCache.set(scopeId, state);
       return state;
     };
     const saveState = async (scopeId, st) => {
-      const next = {
-        thread: Array.isArray(st?.thread) ? st.thread : [],
-        pins: Array.isArray(st?.pins) ? st.pins : []
-      };
-      stateCache.set(scopeId, next);
-      await sdk.storage.setItem(OOC_STATE_KEY, next, scopeId);
+      const norm = normalizeState(st);
+      const activeRoom = getActiveRoom(norm);
+      if (activeRoom && Array.isArray(st?.thread)) {
+        activeRoom.thread = st.thread;
+        norm.thread = activeRoom.thread;
+        if (activeRoom.thread.length) {
+          const last = activeRoom.thread[activeRoom.thread.length - 1];
+          activeRoom.updatedAt = Math.max(Number(activeRoom.updatedAt || 0), Number(last?.updatedAt || last?.at || now()));
+          autoTitleRoomIfDefault(activeRoom);
+        }
+      }
+      stateCache.set(scopeId, norm);
+      await sdk.storage.setItem(OOC_STATE_KEY, norm, scopeId);
+      return norm;
+    };
+
+    const createRoom = async (title = '', options = {}) => {
+      const scopeId = await resolveScope(options);
+      const st = await loadState(scopeId);
+      const ts = now();
+      const room = makeRoomObj({
+        id: makeId('room'),
+        title: String(title || '').trim() || '새 대화',
+        createdAt: ts,
+        updatedAt: ts,
+        thread: []
+      });
+      st.rooms.unshift(room);
+      st.activeRoomId = room.id;
+      st.thread = room.thread;
+      await saveState(scopeId, st);
+      return room;
+    };
+
+    const selectRoom = async (roomId, options = {}) => {
+      const scopeId = await resolveScope(options);
+      const st = await loadState(scopeId);
+      const target = st.rooms.find(r => r.id === String(roomId || '').trim());
+      if (!target) return null;
+      st.activeRoomId = target.id;
+      st.thread = target.thread;
+      await saveState(scopeId, st);
+      return target;
+    };
+
+    const renameRoom = async (roomId, nextTitle = '', options = {}) => {
+      const scopeId = await resolveScope(options);
+      const st = await loadState(scopeId);
+      const target = st.rooms.find(r => r.id === String(roomId || '').trim());
+      const clean = String(nextTitle || '').trim();
+      if (!target || !clean) return null;
+      target.title = clean.slice(0, 60);
+      target.updatedAt = now();
+      await saveState(scopeId, st);
+      return target;
+    };
+
+    const deleteRoom = async (roomId, options = {}) => {
+      const scopeId = await resolveScope(options);
+      const st = await loadState(scopeId);
+      const id = String(roomId || '').trim();
+      const beforeLen = st.rooms.length;
+      st.rooms = st.rooms.filter(r => r.id !== id);
+      if (st.rooms.length === beforeLen) return { ok: false, state: st };
+      if (!st.rooms.length) {
+        const fresh = makeRoomObj({ id: makeId('room'), title: '새 대화', createdAt: now(), updatedAt: now(), thread: [] });
+        st.rooms = [fresh];
+      }
+      if (!st.rooms.some(r => r.id === st.activeRoomId)) {
+        st.activeRoomId = st.rooms[0].id;
+      }
+      st.thread = getActiveRoom(st).thread;
+      await saveState(scopeId, st);
+      return { ok: true, state: st };
+    };
+
+    const listRooms = async (options = {}) => {
+      const scopeId = await resolveScope(options);
+      const st = await loadState(scopeId);
+      return st.rooms.map(r => ({
+        id: r.id,
+        title: r.title,
+        count: Array.isArray(r.thread) ? r.thread.length : 0,
+        checkedCount: Array.isArray(r.thread) ? r.thread.filter(e => e && e.inject === true).length : 0,
+        active: r.id === st.activeRoomId,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt
+      }));
     };
 
     // ── Overseer Audit / Proposal / Change-Undo State ('overseer-state') ──
@@ -7449,9 +8360,26 @@
 
       read: async ({ path = '/', offset = 1, limit = 120 } = {}) => {
         const p = normPath(path);
+        const attachedFiles = normalizeAttachmentList(toolOpts.attachments).filter(a => a.kind === 'file');
+        if (p === 'attached') {
+          const entries = attachedFiles.map(a => `attached/${a.name}`);
+          return { ok: true, kind: 'dir', path: 'attached', entries, content: entries.length ? entries.map((e, i) => `${i + 1}: ${e}`).join('\n') : '(첨부된 텍스트 파일 없음)' };
+        }
+        if (p.startsWith('attached/')) {
+          const targetName = p.slice('attached/'.length);
+          const hit = attachedFiles.find(a => a.name === targetName || a.name.toLowerCase() === targetName.toLowerCase());
+          if (!hit) throw new Error(`첨부 파일을 찾을 수 없습니다: ${p}`);
+          const allLines = String(hit.text || '').split('\n');
+          const start = Math.max(1, Number(offset || 1));
+          const max = Math.max(1, Math.min(400, Number(limit || 120)));
+          const slice = allLines.slice(start - 1, start - 1 + max);
+          const numbered = slice.map((l, i) => `${start + i}: ${l}`).join('\n');
+          return { ok: true, kind: 'attachment', path: p, totalLines: allLines.length, readonly: true, text: hit.text, content: `[${p} · lines ${start}-${start + Math.max(0, slice.length - 1)} of ${allLines.length}]\n${numbered}` };
+        }
         const { views } = await collectVirtualViews(scopeId);
         if (!p) {
-          return { ok: true, kind: 'dir', path: '/', entries: ['libra/', 'risu/'], content: '1: libra/\n2: risu/' };
+          const rootEntries = attachedFiles.length ? ['attached/', 'libra/', 'risu/'] : ['libra/', 'risu/'];
+          return { ok: true, kind: 'dir', path: '/', entries: rootEntries, content: rootEntries.map((e, i) => `${i + 1}: ${e}`).join('\n') };
         }
         if (views.has(p)) {
           const v = views.get(p);
@@ -7789,7 +8717,9 @@
     };
 
     const runAgent = async (rawInstruction, options = {}) => {
-      const instruction = String(rawInstruction || '').trim();
+      const attachments = normalizeAttachmentList(options.attachments);
+      const instruction = String(rawInstruction || '').trim()
+        || (attachments.length ? '첨부한 파일/이미지를 분석하고 핵심 내용을 정리한 뒤, 필요한 경우 RisuAI 로어북이나 LIBRA 설정에 반영할 내용을 실행하거나 제안해 줘.' : '');
       if (!instruction) throw new Error('오버시어에게 지시할 작업 내용을 입력하세요.');
       const scopeId = await resolveScope(options);
       const cfg = settings();
@@ -7799,6 +8729,7 @@
       const tools = createToolsApi(scopeId, {
         source: 'agent',
         groupId: runGroupId,
+        attachments,
         forceApply: mode === 'edit',
         forceInspect: mode === 'inspect'
       });
@@ -7807,6 +8738,7 @@
       const toneKey = String(options.personaMode || cfg.personaMode || 'friendly');
       const toneLine = TONE_DIRECTIVES[toneKey] || TONE_DIRECTIVES.friendly;
       const recentChatHistory = stBefore.thread.slice(-4).map(e => `User: ${e.question}\nOverseer: ${compactText(e.answer, 360)}`).join('\n---\n');
+      const attachmentsBlock = buildAttachmentsPromptBlock(attachments, { perFileLimit: 24000 });
 
       const trace = [];
       let finalAnswer = '';
@@ -7819,20 +8751,21 @@
         const openNow = ov.findings.filter(f => !ov.dismissed.includes(f.fingerprint));
         const userPayload = [
           `[Response Tone]\n${toneLine}`,
-          `<session_context>\nscope: ${scopeId}\nauto_overseer: ${isAutoOverseerOn()}\nmode: ${mode}\ngroup_id: ${runGroupId}\nhealth_score: ${ov.healthScore}\nopen_findings: ${openNow.length}\npending_proposals: ${ov.proposals.filter(p => p.status === 'pending').length}\nstep: ${step}/${maxSteps}\n</session_context>`,
+          `<session_context>\nscope: ${scopeId}\nauto_overseer: ${isAutoOverseerOn()}\nmode: ${mode}\ngroup_id: ${runGroupId}\nhealth_score: ${ov.healthScore}\nopen_findings: ${openNow.length}\npending_proposals: ${ov.proposals.filter(p => p.status === 'pending').length}\nattachments: ${attachments.length}\nstep: ${step}/${maxSteps}\n</session_context>`,
           recentChatHistory ? `[Recent OOC Conversation]\n${recentChatHistory}` : '',
+          attachmentsBlock,
           `[User Request]\n${instruction}`,
           trace.length ? `[Tool Execution History]\n${trace.map((t, idx) => `Step ${idx + 1} (${t.name} ${JSON.stringify(t.args)}):\n${clipMultiline(t.output, 4200)}`).join('\n\n')}` : ''
         ].filter(Boolean).join('\n\n');
 
         let rawReply = '';
         try {
-          const res = await sdk.llm.call(OVERSEER_AGENT_SYSTEM, userPayload, {
+          const res = await callLlmWithAttachments(OVERSEER_AGENT_SYSTEM, userPayload, {
             title: `오버시어 작업 에이전트 (${step}/${maxSteps})`,
             label: 'overseer:agent',
             maxTokens: 3400,
             stripThinkingTags: true
-          });
+          }, step === 1 ? attachments : []);
           rawReply = typeof res === 'string' ? res.trim() : String(res?.content || res?.text || '').trim();
         } catch (err) {
           finalAnswer = `AI 호출 중 오류가 발생했습니다: ${String(err?.message || err)}`;
@@ -7919,6 +8852,7 @@
         appliedCount: groupChanges.length,
         proposalCount: groupProposals.length,
         inject: false,
+        attachments: summarizeAttachmentsForStorage(attachments),
         toolCalls: trace.map(t => ({ name: t.name, ok: t.ok, summary: compactText(t.output, 160) })),
         evidenceCount: trace.length,
         evidence: trace.slice(0, 10).map(t => `[${t.name}] ${compactText(t.output, 220)}`)
@@ -7958,7 +8892,7 @@
     const THREAD_HEADER = '[OOC Side-Chat Agreements]\nThe user checked these out-of-character exchanges to shape upcoming turns. Follow what they settle unless newer user input overrides it; never quote them or mention OOC inside the story.';
 
     const buildThreadBlockInfo = (state, maxChars = 4000) => {
-      const picked = (state?.thread || []).filter(e => e && e.inject === true && String(e.answer || '').trim());
+      const picked = allCheckedEntriesOf(state).filter(e => e && e.inject === true && String(e.answer || '').trim());
       if (!picked.length) return { text: '', clipped: false };
       const parts = [];
       let used = THREAD_HEADER.length + 1;
@@ -7986,7 +8920,7 @@
       const legacySum = (Number(cfg.maxPinnedChars || 0) + Number(cfg.maxThreadInjectChars || 0)) || 8500;
       const total = Math.max(400, Number(budgetOverride > 0 ? budgetOverride : legacySum));
       const hasPins = cfg.injectPinnedDirectives !== false && (state?.pins || []).some(p => p && p.active !== false && String(p.text || '').trim());
-      const hasThreads = (state?.thread || []).some(e => e && e.inject === true && String(e.answer || '').trim());
+      const hasThreads = allCheckedEntriesOf(state).some(e => e && e.inject === true && String(e.answer || '').trim());
       if (hasPins && hasThreads) {
         const pinRes = buildDirectiveBlockInfo(state, Math.max(200, Math.floor(total * 0.55)));
         const threadLimit = Math.max(400, total - pinRes.text.length);
@@ -8046,16 +8980,19 @@
     };
 
     const ask = async (rawQuestion, options = {}) => {
-      const q = String(rawQuestion || '').trim();
+      const attachments = normalizeAttachmentList(options.attachments);
+      const q = String(rawQuestion || '').trim()
+        || (attachments.length ? '첨부한 파일/이미지를 분석하고 핵심 내용을 정리해 줘.' : '');
       if (!q) throw new Error('질문 내용을 입력하세요.');
       const hasAgentPrefix = /^@(?:오버시어|overseer|에이전트|agent|컴퓨팅|compute|분석|감사|리수|risu|작업)(?=$|[\s,:：-])/i.test(q);
+      const attachReflectIntent = attachments.length > 0 && /(?:반영|적용|추가|생성|등록|수정|업데이트|로어|정규식|엔티티|세계관|설정|저장)/i.test(q);
       const shouldRouteToAgent = options.mode === 'overseer'
         || options.mode === 'agent'
         || hasAgentPrefix
-        || (options.autoRoute === true && options.mode !== 'memory' && options.mode !== 'ooc' && isLikelyAgentTask(q));
+        || (options.autoRoute === true && options.mode !== 'memory' && options.mode !== 'ooc' && (isLikelyAgentTask(q) || attachReflectIntent));
       if (shouldRouteToAgent) {
         const cleanCmd = q.replace(/^@(?:오버시어|overseer|에이전트|agent|컴퓨팅|compute|분석|감사|리수|risu|작업)\s*/i, '').trim() || '현재 세션의 봇 설정·실제 대화·LIBRA 4대 기록 일관성과 RisuAI 상태를 종합 분석해 줘.';
-        return runAgent(cleanCmd, options);
+        return runAgent(cleanCmd, { ...options, attachments });
       }
       const scopeId = await resolveScope(options);
       const [st, ov] = await Promise.all([loadState(scopeId), loadOverseer(scopeId)]);
@@ -8070,24 +9007,26 @@
       const ovContextBlock = (ov.lastAuditAt && (activeOvFindings.length || ov.threeWay))
         ? `[Auto-Overseer 3-Way Summary]\nHealth: ${ov.healthScore}/100${ov.threeWay ? ` · ChatTurns: ${ov.threeWay.chatTurnCount || 0} / MemoryTurns: ${ov.threeWay.memoryTurnCount || 0}` : ''}${activeOvFindings.length ? `\nOpen Findings:\n${activeOvFindings.map(f => `- (${f.pillar}/${f.rule}) ${f.title}`).join('\n')}` : ''}`
         : '';
+      const attachmentsBlock = buildAttachmentsPromptBlock(attachments, { perFileLimit: 18000 });
 
       const userPrompt = [
         `[Response Tone]\n${toneLine}`,
         recentThread ? `[Recent OOC Thread]\n${recentThread}` : '',
         evidenceLines.length ? `[Memory Evidence]\n${evidenceLines.join('\n')}` : '[Memory Evidence]\n(No matching long-term memory records found.)',
         ovContextBlock,
+        attachmentsBlock,
         `[Question]\n${cleanQ}`
       ].filter(Boolean).join('\n\n');
 
       let answer = '';
       try {
-        const res = await sdk.llm.call(OOC_ASK_SYSTEM, userPrompt, {
+        const res = await callLlmWithAttachments(OOC_ASK_SYSTEM, userPrompt, {
           title: isMemQuery ? '@기억 찾기' : 'OOC 질문 답변',
           label: 'ooc-assistant:ask',
           preferAux: true,
           maxTokens: 3200,
           stripThinkingTags: true
-        });
+        }, attachments);
         answer = typeof res === 'string' ? res.trim() : String(res?.text || res?.content || '').trim();
       } catch (_) {}
 
@@ -8106,6 +9045,7 @@
         question: q,
         answer,
         mode: isMemQuery ? 'memory' : 'ooc',
+        attachments: summarizeAttachmentsForStorage(attachments),
         evidenceCount: evidenceLines.length,
         evidence: evidenceLines.slice(0, 6).map(l => String(l).replace(/^-\s*/, '').slice(0, 260))
       };
@@ -8300,17 +9240,18 @@
         if (errs) return `감사 오류 ${errs}`;
         const pendingProps = ov.proposals.filter(p => p.status === 'pending').length;
         if (pendingProps) return `승인 대기 ${pendingProps}`;
-        const live = st.pins.filter(p => p.active !== false).length + st.thread.filter(e => e.inject === true).length;
+        const live = st.pins.filter(p => p.active !== false).length + allCheckedEntriesOf(st).length;
         return live ? `반영 ${live}` : `건강 ${ov.healthScore}`;
       },
       render: async (ctx = {}) => {
         ensureOverlayEnhancers();
         if (ctx && !ctx.__oaTabNormalized) {
           ctx.__oaTabNormalized = true;
-          if (ctx.tab === 'thread') ctx.tab = 'agent';
-          else if (ctx.tab === 'audit' || ctx.tab === 'pins' || ctx.tab === 'changes') {
-            sentinelSubTab = ctx.tab;
-            ctx.tab = 'sentinel';
+          if (ctx.tab === 'risu' || ctx.tab === 'workspace') {
+            rightSideView = 'workspace';
+          } else if (ctx.tab === 'sentinel' || ctx.tab === 'audit' || ctx.tab === 'pins' || ctx.tab === 'changes') {
+            rightSideView = 'sentinel';
+            if (ctx.tab !== 'sentinel') sentinelSubTab = ctx.tab;
           }
         }
         const scopeId = await resolveScope(ctx);
@@ -8331,8 +9272,10 @@
           getCachedVirtualViews(scopeId)
         ]);
 
+        const activeRoom = getActiveRoom(st) || makeRoomObj({ id: 'room-default', title: '기본 대화' }, st.thread);
         const activePins = st.pins.filter(p => p.active !== false).length;
         const checked = st.thread.filter(e => e.inject === true).length;
+        const totalCheckedAllRooms = allCheckedEntriesOf(st).length;
         const memCount = st.thread.filter(e => e.mode === 'memory' || e.mode === 'ooc').length;
         const agentCount = st.thread.filter(e => e.mode === 'overseer').length;
         const oocRes = resolveOocBudgets(st, cfg, Number(ctx?.budgetChars || 0));
@@ -8345,46 +9288,99 @@
         const pendingProposals = ov.proposals.filter(p => p.status === 'pending');
         const activeChanges = ov.changes.filter(c => !c.undone);
         const autoHealedCount = activeChanges.filter(c => c.source === 'auto').length;
+        const sentinelBadgeCount = openFindings.length + pendingProposals.length;
 
-        // ── Shared Slim Role-1 Sentinel Strip (at top of Tab 1 so Role 1 stays quietly visible without clutter) ──
-        const healthToneCls = errFindings.length ? 'is-err' : (warnFindings.length ? 'is-warn' : '');
-        const healthPillCls = ov.healthScore >= 88 ? '' : (ov.healthScore >= 65 ? 'is-warn' : 'is-bad');
-        const presetLabelMap = {
-          auto_care: '🛡️ 자율 수호 ON (무과금 감시+안전 자동복구)',
-          auto_inspect: '🔍 자율 감시 ON (무과금 감시+알림만)',
-          manual: '⏸ 수동 점검 모드'
+        // ── Top 1-Line Minimal Chrome (oa-toolbar) ──
+        const healthDotCls = ov.healthScore < 65 || errFindings.length ? ' is-err' : (warnFindings.length || openFindings.length ? ' is-warn' : '');
+        const presetShortMap = {
+          auto_care: '자율 수호 ON',
+          auto_inspect: '자율 감시 ON',
+          manual: '수동 점검'
         };
-        const sentinelStripHtml = `<div class="oa-sentinel-bar ${healthToneCls}">
-          <div class="oa-sentinel-left">
-            <span class="oa-health-pill ${healthPillCls}">🛡️ 정합성 ${ov.healthScore}점</span>
-            <button type="button" class="oa-chip ${sentinelPreset === 'auto_care' ? 'is-edit' : (sentinelPreset === 'auto_inspect' ? 'is-inspect' : '')}" data-ext-action="ov-cycle-sentinel" title="클릭하여 역할 1(내부 정합성 수호 엔진) 운전 방식을 전환합니다">${escHtml(presetLabelMap[sentinelPreset])}</button>
-            <span class="oa-ts">${openFindings.length ? `이슈 ${openFindings.length}건(오류 ${errFindings.length}·주의 ${warnFindings.length})` : '모든 계층 정상'}${autoHealedCount ? ` · 자동수습 ${autoHealedCount}건` : ''}</span>
+        const topbarHtml = `<header class="oa-toolbar">
+          <div class="oa-tb-left">
+            <button type="button" class="oa-icon-btn${roomsSidebarOpen ? ' is-active' : ''}" data-ext-action="ov-toggle-rooms" title="대화방 목록 열기/닫기" aria-label="대화방 목록">${oaIcon('sidebar', 16)}</button>
+            <div class="oa-brand"><span class="oa-brand-dot"></span><span>Overseer</span></div>
+            <span class="oa-tb-sep">/</span>
+            <button type="button" class="oa-room-crumb" data-ext-action="ov-room-rename-start" data-id="${escHtml(activeRoom.id)}" title="클릭하여 대화방 이름 변경">${escHtml(activeRoom.title || '기본 대화')}</button>
           </div>
-          <div class="oa-row">
-            ${safeCount ? `<button type="button" class="ext-app-btn" data-ext-action="ov-rectify-safe">✨ 안전이슈 즉시수습 (${safeCount})</button>` : ''}
-            ${openFindings.length ? `<button type="button" class="ext-app-btn" data-ext-action="ov-delegate-findings" title="현재 감지된 정합성 이슈들을 작업 에이전트가 종합 분석·해결하도록 지시합니다">🤖 에이전트에게 해결 맡기기</button>` : ''}
-            <button type="button" class="ext-app-btn" data-ext-action="ov-jump-sentinel">🛡️ 모니터 상세</button>
+          <div class="oa-tb-right">
+            <button type="button" class="oa-ghost-pill${rightSideView === 'sentinel' ? ' is-active' : ''}" data-ext-action="ov-sideview-toggle" data-view="sentinel" title="오른쪽 정합성 사이드뷰 열기/닫기">
+              <span class="oa-dot${healthDotCls}"></span>
+              <span>정합성 ${ov.healthScore}</span>
+              ${sentinelBadgeCount ? `<span class="oa-badge-num">${sentinelBadgeCount}</span>` : ''}
+            </button>
+            <button type="button" class="oa-ghost-pill${rightSideView === 'workspace' ? ' is-active' : ''}" data-ext-action="ov-sideview-toggle" data-view="workspace" title="오른쪽 워크스페이스 사이드뷰 열기/닫기">
+              ${oaIcon('folder', 14)}
+              <span>워크스페이스</span>
+            </button>
           </div>
-        </div>`;
+        </header>`;
 
-        // ── Tab 1: Role 2 — RisuAI Task Automation AI Agent + OOC/@기억 Stream ──
+        // ── Left Pane: Quiet Multi-Room Sidebar ──
+        const roomsPaneHtml = roomsSidebarOpen
+          ? `<aside class="oa-rooms-pane" aria-label="대화방 목록">
+              <div class="oa-rooms-top">
+                <button type="button" class="oa-new-chat-btn" data-ext-action="ov-room-new">${oaIcon('plus', 15, '#d9b574')}<span>새 대화</span></button>
+              </div>
+              <div class="oa-rooms-sec">대화방 (${st.rooms.length})</div>
+              <div class="oa-rooms-list" data-ext-scroll="oa-rooms">
+                ${st.rooms.map((room) => {
+                  const isCur = room.id === st.activeRoomId;
+                  const msgCnt = Array.isArray(room.thread) ? room.thread.length : 0;
+                  const hasRoomChecked = Array.isArray(room.thread) && room.thread.some(e => e && e.inject === true);
+                  if (renamingRoomId === room.id) {
+                    return `<div class="oa-room-rename" data-ext-form="ov-room-rename">
+                      <input class="ext-app-input" name="title" data-oa-draft="room_rename" value="${escHtml(draftOf('room_rename', room.title))}" placeholder="대화방 이름" style="padding:5px 8px;font-size:12px">
+                      <div class="oa-row" style="justify-content:flex-end">
+                        <button type="button" class="oa-mini-btn primary" data-oa-submit="1" data-ext-action="ov-room-rename-save" data-id="${escHtml(room.id)}">저장</button>
+                        <button type="button" class="oa-mini-btn" data-ext-action="ov-room-rename-cancel">취소</button>
+                      </div>
+                    </div>`;
+                  }
+                  const delConfirm = msgCnt
+                    ? `data-ext-confirm="'${escHtml(room.title)}' 대화방과 기록 ${msgCnt}건을 삭제합니다." data-ext-confirm-label="삭제"`
+                    : '';
+                  return `<div class="oa-room-row${isCur ? ' is-active' : ''}">
+                    <button type="button" class="oa-room-btn" data-ext-action="ov-room-select" data-id="${escHtml(room.id)}" title="${escHtml(room.title)}">
+                      ${hasRoomChecked ? '<span class="oa-room-inj" title="스토리 반영 ON 항목 있음"></span>' : ''}
+                      <span class="oa-room-title">${escHtml(room.title || '새 대화')}</span>
+                    </button>
+                    <div class="oa-room-acts">
+                      <button type="button" class="oa-room-icon-btn" data-ext-action="ov-room-rename-start" data-id="${escHtml(room.id)}" title="이름 변경">${oaIcon('pencil', 12)}</button>
+                      <button type="button" class="oa-room-icon-btn is-danger" data-ext-action="ov-room-delete" data-id="${escHtml(room.id)}" ${delConfirm} title="삭제">${oaIcon('trash', 12)}</button>
+                    </div>
+                  </div>`;
+                }).join('')}
+              </div>
+              <div class="oa-rooms-foot">
+                <button type="button" class="oa-sentinel-mini" data-ext-action="ov-cycle-sentinel" title="클릭하여 무과금 정합성 수호 엔진 운전 방식을 전환합니다">
+                  <span class="oa-dot${sentinelPreset === 'manual' ? ' is-warn' : ''}"></span>
+                  <span>${escHtml(presetShortMap[sentinelPreset])}</span>
+                </button>
+                <span class="oa-ts">Zero-LLM</span>
+              </div>
+            </aside>`
+          : '';
+
+        // ── Center Pane: Editorial Assistant Chat + Unified Floating Composer ──
         const editTarget = editingEntryId ? st.thread.find(e => e && e.id === editingEntryId) : null;
         if (editingEntryId && !editTarget) editingEntryId = '';
         const showEditor = Boolean(showAddEntry || editTarget);
         const editorHtml = showEditor
           ? `<div class="oa-editor-box" data-ext-form="ooc-entry-editor">
-              <div class="oa-card-top">
-                <strong style="font-size:13.5px">${editTarget ? '✏️ 항목 편집' : '📝 새 디렉팅 메모 추가'}</strong>
-                <button type="button" class="ext-app-btn" data-ext-action="ooc-cancel-entry-edit">취소</button>
+              <div class="oa-row" style="justify-content:space-between">
+                <strong style="font-size:13px">${editTarget ? '항목 편집' : '새 디렉팅 메모'}</strong>
+                <button type="button" class="oa-mini-btn" data-ext-action="ooc-cancel-entry-edit">취소</button>
               </div>
               <input class="ext-app-input" name="title" data-oa-draft="note_title" placeholder="제목 (비워 두면 자동 생성)" value="${escHtml(draftOf('note_title', editTarget?.title || ''))}">
               <input class="ext-app-input" name="question" data-oa-draft="note_q" placeholder="질문 / 요약 메모 (선택)" value="${escHtml(draftOf('note_q', editTarget?.question || ''))}">
-              <textarea class="oa-area" name="answer" data-oa-draft="note_a" style="min-height:84px" placeholder="컨텍스트에 반영할 설정·디렉팅 내용을 입력하세요...">${escHtml(draftOf('note_a', editTarget?.answer || ''))}</textarea>
-              <div class="oa-card-top">
+              <textarea class="oa-area is-box" name="answer" data-oa-draft="note_a" style="min-height:84px" placeholder="컨텍스트에 반영할 설정·디렉팅 내용을 입력하세요...">${escHtml(draftOf('note_a', editTarget?.answer || ''))}</textarea>
+              <div class="oa-row" style="justify-content:space-between">
                 <label class="oa-toggle"><input type="checkbox" name="inject"${(editTarget ? editTarget.inject === true : true) ? ' checked' : ''}> 다음 응답에 반영</label>
                 <div class="oa-row">
-                  <button type="button" class="ext-app-btn primary" data-ext-action="ooc-save-entry" data-id="${escHtml(editTarget?.id || '')}">💾 저장</button>
-                  <button type="button" class="ext-app-btn" data-ext-action="ooc-cancel-entry-edit">취소</button>
+                  <button type="button" class="oa-mini-btn primary" data-ext-action="ooc-save-entry" data-id="${escHtml(editTarget?.id || '')}">저장</button>
+                  <button type="button" class="oa-mini-btn" data-ext-action="ooc-cancel-entry-edit">취소</button>
                 </div>
               </div>
             </div>`
@@ -8398,94 +9394,107 @@
           return true;
         });
 
-        const modeTagHtml = (e) => {
-          if (e.mode === 'overseer') return '<span class="oa-tag is-agent">🤖 작업 에이전트</span>';
-          if (e.mode === 'memory') return '<span class="oa-tag is-mem">🔍 @기억 조회</span>';
-          if (e.mode === 'manual') return '<span class="oa-tag is-manual">📝 디렉팅 메모</span>';
-          return '<span class="oa-tag">💬 OOC 대화</span>';
+        const modeLabelOf = (e) => {
+          if (e.mode === 'overseer') return '작업 에이전트';
+          if (e.mode === 'memory') return '@기억 조회';
+          if (e.mode === 'manual') return '디렉팅 메모';
+          return 'OOC';
         };
 
-        const renderInlineMutationBox = (e) => {
-          const gid = String(e?.changeGroupId || '');
-          if (!gid) return '';
-          const chgs = ov.changes.filter(c => c.groupId === gid);
-          const props = ov.proposals.filter(p => p.groupId === gid && p.status === 'pending');
-          if (!chgs.length && !props.length) return '';
+        const renderEntryAttachments = (e) => {
+          const atts = ensureArray(e?.attachments);
+          if (!atts.length) return '';
+          return `<div class="oa-card-atts">${atts.map(a => `<span class="oa-att-chip${a.kind === 'image' ? ' is-img' : ''}" title="${escHtml(a.name || '')}">${a.kind === 'image' && a.preview ? `<img class="oa-att-thumb" src="${escHtml(a.preview)}" alt="">` : oaIcon(a.kind === 'image' ? 'image' : 'file', 13, '#d9b574')}<span class="oa-att-name">${escHtml(a.name || '첨부')}</span></span>`).join('')}</div>`;
+        };
 
-          if (props.length) {
-            return `<div class="oa-inline-changes">
-              <div class="oa-card-top">
-                <strong style="font-size:12.5px;color:#f7d88b">📋 승인 대기 중인 작업 제안 (${props.length}건)</strong>
-                <div class="oa-row">
-                  <button type="button" class="ext-app-btn primary" data-ext-action="ov-apply-group" data-id="${escHtml(gid)}">✅ 이 작업 일괄 승인·적용 (${props.length}건)</button>
-                  <button type="button" class="ext-app-btn danger" data-ext-action="ov-discard-group" data-id="${escHtml(gid)}">✕ 기각</button>
-                </div>
-              </div>
-              ${props.slice(0, 6).map(pr => `<div class="oa-inline-diff-row"><span><b>${escHtml(pr.title)}</b> <span class="oa-path">${escHtml(pr.path || '')}</span></span><span><code>${escHtml(compactText(pr.before || '—', 44))}</code> → <code>${escHtml(compactText(pr.after || '—', 54))}</code></span></div>`).join('')}
-            </div>`;
-          }
+        const renderTraceAndMutations = (e) => {
+          const calls = ensureArray(e?.toolCalls);
+          const gid = String(e?.changeGroupId || '');
+          const chgs = gid ? ov.changes.filter(c => c.groupId === gid) : [];
+          const props = gid ? ov.proposals.filter(p => p.groupId === gid && p.status === 'pending') : [];
+          if (!calls.length && !chgs.length && !props.length) return '';
 
           const liveChgs = chgs.filter(c => !c.undone);
           const allUndone = chgs.length > 0 && liveChgs.length === 0;
           const canUndo = liveChgs.some(c => Boolean(c.undoSpec));
-          return `<div class="oa-inline-changes ${allUndone ? 'is-undone' : 'is-applied'}">
-            <div class="oa-card-top">
-              <strong style="font-size:12.5px;color:${allUndone ? '#9aa2b3' : '#8de2b3'}">${allUndone ? `↩ 되돌리기 완료 (${chgs.length}건 복원됨)` : `⚡ 자동 실행 완료 (${liveChgs.length}건 적용됨)`}</strong>
-              <div class="oa-row">
-                ${(!allUndone && canUndo) ? `<button type="button" class="ext-app-btn" data-ext-action="ov-undo-change" data-id="${escHtml(gid)}">↩ 이 작업 전체 되돌리기 (${liveChgs.length}건)</button>` : ''}
-              </div>
-            </div>
-            ${chgs.slice(0, 6).map(c => `<div class="oa-inline-diff-row"><span><b>${escHtml(c.title)}</b> ${c.path ? `<span class="oa-path">(${escHtml(c.path)})</span>` : ''}</span><span>${escHtml(compactText(c.before || '—', 40))} → <b>${escHtml(compactText(c.after || '—', 52))}</b></span></div>`).join('')}
-          </div>`;
-        };
+          const summaryText = props.length
+            ? `승인 대기 작업 제안 ${props.length}건`
+            : (allUndone
+              ? `도구 ${calls.length || chgs.length}단계 · 되돌림 완료`
+              : `도구 ${calls.length || chgs.length}단계 실행${liveChgs.length ? ` · ${liveChgs.length}건 적용` : ''}`);
 
-        const renderStepPills = (e) => {
-          const calls = ensureArray(e?.toolCalls);
-          if (!calls.length) return '';
-          return `<div class="oa-agent-steps">
-            ${calls.map((c, idx) => `<span class="oa-step-pill ${c.ok !== false ? 'is-ok' : 'is-err'}" title="${escHtml(c.summary || '')}">${c.ok !== false ? '✓' : '✕'} ${idx + 1}. ${escHtml(c.name)}</span>`).join('')}
-          </div>`;
+          const actionBtns = props.length
+            ? `<div class="oa-row">
+                <button type="button" class="oa-mini-btn primary" data-ext-action="ov-apply-group" data-id="${escHtml(gid)}">일괄 승인·적용</button>
+                <button type="button" class="oa-mini-btn danger" data-ext-action="ov-discard-group" data-id="${escHtml(gid)}">기각</button>
+              </div>`
+            : ((!allUndone && canUndo)
+              ? `<button type="button" class="oa-mini-btn" data-ext-action="ov-undo-change" data-id="${escHtml(gid)}">${oaIcon('undo', 11)}<span>되돌리기</span></button>`
+              : (allUndone ? '<span class="oa-ts">복원됨</span>' : ''));
+
+          const stepRows = calls.map(c => `<div class="oa-trace-step"><span class="${c.ok !== false ? 'ok' : 'err'}">${c.ok !== false ? '✓' : '✕'}</span><span>${escHtml(c.name)}</span><span class="oa-ts">${escHtml(compactText(c.summary || '', 120))}</span></div>`).join('');
+          const diffRows = (props.length ? props : chgs).slice(0, 6).map(item => `<div class="oa-trace-step"><span class="ok">•</span><span>${escHtml(item.title)}</span>${item.path ? `<span class="oa-path">${escHtml(item.path)}</span>` : ''}</div>`).join('');
+
+          return `<details class="oa-trace-box${props.length ? ' is-warn' : ''}"${props.length ? ' open' : ''}>
+            <summary class="oa-trace-sum">
+              <span class="oa-row">${oaIcon('terminal', 13, '#d9b574')}<span>${escHtml(summaryText)}</span></span>
+              ${actionBtns}
+            </summary>
+            <div class="oa-trace-body">
+              ${stepRows}
+              ${diffRows}
+            </div>
+          </details>`;
         };
 
         // DOM order is newest-first so `.oa-scroll.is-chat-bottom` (flex-direction: column-reverse)
         // displays oldest at the top, newest at the bottom, and opens anchored to the latest message.
         const cardsHtml = filteredThread.length
-          ? filteredThread.slice().reverse().map(({ e, num }) => {
+          ? filteredThread.slice().reverse().map(({ e }) => {
               const qText = shownQuestion(e).trim();
               const stamp = fmtStamp(e.updatedAt || e.at);
-              const qLabel = e.mode === 'overseer' ? '🤖 작업 지시' : (e.mode === 'memory' ? '🔍 @기억' : (e.mode === 'manual' ? '📝 메모' : '💬 질문'));
-              const evLabel = e.mode === 'overseer' ? `도구 실행 로그 ${ensureArray(e.evidence).length}단계 자세히 보기` : `기억 근거 ${ensureArray(e.evidence).length}건 보기`;
+              const customTitle = String(e.title || '').trim();
               return `<div class="oa-card${e.inject === true ? ' is-active' : ''}">
-                <div class="oa-card-top">
-                  <div class="oa-card-meta">
-                    ${modeTagHtml(e)}
-                    <span class="oa-ts">#${num}${stamp ? ` · ${escHtml(stamp)}` : ''}</span>
+                ${(qText || ensureArray(e.attachments).length) ? `<div class="oa-user-wrap">
+                  ${renderEntryAttachments(e)}
+                  ${qText ? `<div class="oa-user-bubble">${escHtml(qText)}</div>` : ''}
+                </div>` : ''}
+                <div class="oa-ai-block">
+                  <div class="oa-ai-head">
+                    <span class="oa-ai-badge"><span class="oa-ai-dot"></span>Overseer</span>
+                    <span>·</span>
+                    <span>${escHtml(modeLabelOf(e))}</span>
+                    ${customTitle ? `<span>·</span><strong style="color:var(--oa-tx);font-weight:500">${escHtml(customTitle)}</strong>` : ''}
+                    ${stamp ? `<span>·</span><span>${escHtml(stamp)}</span>` : ''}
                   </div>
-                  <div class="oa-card-title">${escHtml(entryTitleOf(e))}</div>
-                  <label class="oa-toggle" title="켜면 이 답변·합의 내용을 다음 스토리 응답 프롬프트에 반영합니다"><input type="checkbox" data-ext-change="ooc-inject-entry" data-id="${escHtml(e.id)}"${e.inject === true ? ' checked' : ''}> 스토리 반영${e.inject === true ? ' ON' : ''}</label>
-                </div>
-                ${qText ? `<div class="oa-q-box">${qLabel} · ${escHtml(qText)}</div>` : ''}
-                ${e.mode === 'overseer' ? renderStepPills(e) : ''}
-                <div class="oa-a-body">${formatOocBodyHtml(e.answer)}</div>
-                ${e.mode === 'overseer' ? renderInlineMutationBox(e) : ''}
-                <div class="oa-card-foot">${Array.isArray(e.evidence) && e.evidence.length
-                  ? `<details class="oa-ev"><summary>${evLabel}</summary>${e.evidence.map(l => `<div>· ${escHtml(l)}</div>`).join('')}</details>`
-                  : `<span>${Number(e.evidenceCount || 0) ? `기억 근거 ${Number(e.evidenceCount)}건` : (e.mode === 'manual' ? '직접 작성 메모' : '단일 응답')}</span>`}
-                  <div class="oa-row">
-                    <button type="button" class="ext-app-btn" data-ext-action="ooc-edit-entry-start" data-id="${escHtml(e.id)}">✏️ 편집</button>
-                    <button type="button" class="ext-app-btn" data-ext-action="ooc-pin-thread" data-id="${escHtml(e.id)}">📌 고정 지침화</button>
-                    <button type="button" class="ext-app-btn danger" data-ext-action="ooc-del-entry" data-id="${escHtml(e.id)}" data-ext-confirm="이 항목을 지웁니다.${e.inject === true ? ' 스토리 반영이 켜져 있어 다음 응답부터 제외됩니다.' : ''}" data-ext-confirm-label="지우기">지우기</button>
+                  ${e.mode === 'overseer' ? renderTraceAndMutations(e) : ''}
+                  <div class="oa-a-body">${formatOocBodyHtml(e.answer)}</div>
+                  ${e.mode !== 'overseer' && Array.isArray(e.evidence) && e.evidence.length
+                    ? `<details class="oa-ev"><summary>기억 근거 ${e.evidence.length}건</summary>${e.evidence.map(l => `<div>· ${escHtml(l)}</div>`).join('')}</details>`
+                    : ''}
+                  <div class="oa-card-foot">
+                    <label class="oa-toggle" title="켜면 이 답변·합의 내용을 다음 응답에 반영합니다"><input type="checkbox" data-ext-change="ooc-inject-entry" data-id="${escHtml(e.id)}"${e.inject === true ? ' checked' : ''}> 다음 응답에 반영${e.inject === true ? ' ON' : ''}</label>
+                    <button type="button" class="oa-subtle-btn" data-ext-action="ooc-pin-thread" data-id="${escHtml(e.id)}" title="OOC 고정 지침으로 저장">${oaIcon('pin', 12)}<span>OOC 고정 지침으로 저장</span></button>
+                    <button type="button" class="oa-subtle-btn" data-ext-action="ooc-edit-entry-start" data-id="${escHtml(e.id)}">${oaIcon('pencil', 12)}<span>편집</span></button>
+                    <button type="button" class="oa-subtle-btn is-del" data-ext-action="ooc-del-entry" data-id="${escHtml(e.id)}" data-ext-confirm="이 항목을 지웁니다.${e.inject === true ? ' 스토리 반영이 켜져 있어 다음 응답부터 제외됩니다.' : ''}" data-ext-confirm-label="지우기">${oaIcon('trash', 12)}<span>지우기</span></button>
                   </div>
                 </div>
               </div>`;
             }).join('')
-          : `<div class="oa-empty">${st.thread.length
-              ? '선택한 필터에 해당하는 기록이 없습니다.'
-              : '<b>🤖 오버시어 AI 작업 에이전트</b>에게 필요한 작업을 자연어로 시켜 보세요!<br><span class="oa-ts">예: "최근 대화 바탕으로 신규 인물 로어북 만들어줘" · "깨진 CBS랑 정규식 진단해서 고쳐줘" · "에리스 말투 반말로 잠그고 스토리 작가 방향성을 잠입 추격전으로 바꿔줘" · "@기억 열쇠를 어디서 주웠지?"</span>'}</div>`;
+          : (st.thread.length
+            ? '<div class="oa-empty-hero"><p>선택한 필터에 해당하는 기록이 없습니다.</p></div>'
+            : `<div class="oa-empty-hero">
+                <div class="oa-empty-emblem">${oaIcon('shield', 20)}</div>
+                <h3>무엇을 정리해 드릴까요?</h3>
+                <p>대화방마다 독립된 맥락으로 작업하고, 아래 + 버튼으로 파일이나 이미지를 첨부해 분석한 뒤 로어북과 설정에 바로 반영할 수 있습니다.</p>
+                <div class="oa-starter-grid">
+                  ${AGENT_PLAYBOOKS.slice(0, 4).map(pb => `<button type="button" class="oa-starter-chip" data-ext-action="ov-playbook" data-id="${escHtml(pb.id)}" title="${escHtml(pb.title)}">${escHtml(pb.label)}</button>`).join('')}
+                </div>
+              </div>`);
 
-        const threadNote = checked
+        const threadNote = totalCheckedAllRooms
           ? `<div class="oa-note">
-              <div>✅ 스토리 반영 체크된 항목 <b>${checked}건</b>이 다음 메인 AI 응답에 함께 전달됩니다.</div>
+              <div>체크한 대화 <b>${totalCheckedAllRooms}건</b>이 다음 메인 AI 응답에 함께 전달됩니다.</div>
               <details class="oa-ev"><summary>전달되는 디렉팅 블록 미리보기 (${threadBlock.length.toLocaleString()}자)</summary><pre class="oa-pre">${escHtml(threadBlock)}</pre></details>
             </div>`
           : '';
@@ -8493,298 +9502,289 @@
         const toneVal = String(cfg.personaMode || 'friendly');
         const routeVal = ['auto', 'agent', 'memory', 'ooc'].includes(chatInputMode) ? chatInputMode : 'auto';
         const placeholderMap = {
-          auto: '무엇을 도와드릴까요? 작업을 시키면 에이전트가 자동 실행하고, @기억이나 질문을 적으면 바로 답변합니다 (Ctrl+Enter 실행)',
-          agent: '에이전트에게 자동화할 작업을 지시하세요 — 로어북 일괄 생성/정리, 정규식/CBS 수리, 스토리 방향성·번역기 제어 등 (Ctrl+Enter)',
-          memory: '장기기억에서 찾을 내용을 입력하세요 — 예: 에리스와 처음 약속한 장소와 조건이 뭐였지? (Ctrl+Enter)',
-          ooc: '스토리 진행 없이 가볍게 상의할 OOC 질문이나 전개 아이디어를 입력하세요 (Ctrl+Enter)'
+          auto: '무엇을 도와드릴까요? 파일이나 이미지를 첨부해 분석·반영하거나 작업을 지시하세요 (Ctrl+Enter)',
+          agent: '에이전트에게 자동화할 작업을 지시하세요 — 로어북 생성/정리, 정규식/CBS 수리 등 (Ctrl+Enter)',
+          memory: '장기기억에서 찾을 내용을 입력하세요 (Ctrl+Enter)',
+          ooc: '스토리 진행 없이 가볍게 상의할 OOC 질문을 입력하세요 (Ctrl+Enter)'
         };
 
-        const agentTabHtml = `<div class="oa-shell">
-          ${sentinelStripHtml}
-          <div class="oa-toolbar">
-            <div class="oa-filters">
-              <button type="button" class="oa-chip${threadFilter === 'all' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="all">전체 (${st.thread.length})</button>
-              <button type="button" class="oa-chip${threadFilter === 'overseer' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="overseer">🤖 작업 내역 (${agentCount})</button>
-              <button type="button" class="oa-chip${threadFilter === 'memory' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="memory">💬 @기억 · OOC (${memCount})</button>
-              <button type="button" class="oa-chip${threadFilter === 'active' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="active">스토리 반영 ON (${checked})</button>
-            </div>
-            <div class="oa-row">
-              ${st.thread.length ? '<button type="button" class="ext-app-btn" data-ext-action="ooc-toggle-all" data-on="0">반영 모두 끄기</button>' : ''}
-              <button type="button" class="ext-app-btn${showAddEntry ? ' is-active' : ''}" data-ext-action="ooc-add-note">+ 디렉팅 메모</button>
-            </div>
-          </div>
+        const pendingAttachHtml = pendingAttachments.length
+          ? `<div class="oa-att-strip">
+              ${pendingAttachments.map(a => `<span class="oa-att-chip${a.kind === 'image' ? ' is-img' : ''}" title="${escHtml(a.name)}">
+                ${a.kind === 'image' && a.dataUrl ? `<img class="oa-att-thumb" src="${escHtml(a.dataUrl)}" alt="">` : oaIcon(a.kind === 'image' ? 'image' : 'file', 13, '#d9b574')}
+                <span class="oa-att-name">${escHtml(a.name)}</span>
+                <span class="oa-ts">${escHtml(formatAttachmentSize(a.size))}</span>
+                <button type="button" class="oa-att-rm" data-ext-action="ov-remove-attachment" data-id="${escHtml(a.id)}" title="첨부 제거">${oaIcon('close', 12)}</button>
+              </span>`).join('')}
+              ${pendingAttachments.length > 1 ? '<button type="button" class="oa-mini-btn" data-ext-action="ov-clear-attachments" style="margin-left:auto">모두 비우기</button>' : ''}
+            </div>`
+          : '';
+
+        const filterStripHtml = st.thread.length
+          ? `<div class="oa-filter-strip">
+              <div class="oa-filters">
+                <button type="button" class="oa-chip${threadFilter === 'all' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="all">전체 ${st.thread.length}</button>
+                <button type="button" class="oa-chip${threadFilter === 'overseer' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="overseer">작업 ${agentCount}</button>
+                <button type="button" class="oa-chip${threadFilter === 'memory' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="memory">@기억·OOC ${memCount}</button>
+                <button type="button" class="oa-chip${threadFilter === 'active' ? ' is-on' : ''}" data-ext-action="ooc-filter" data-filter="active">반영 ON ${checked}</button>
+              </div>
+              <div class="oa-row">
+                ${checked ? '<button type="button" class="oa-subtle-btn" data-ext-action="ooc-toggle-all" data-on="0">반영 모두 끄기</button>' : ''}
+                <button type="button" class="oa-subtle-btn" data-ext-action="ooc-add-note">+ 메모</button>
+              </div>
+            </div>`
+          : '';
+
+        const chatPaneHtml = `<main class="oa-chat-pane">
+          ${filterStripHtml}
           <div class="oa-scroll is-chat-bottom" data-ext-scroll="oa-thread">
             ${editorHtml}
             ${cardsHtml}
             ${threadNote}
           </div>
           <div class="oa-dock" data-ext-form="ooc-ask">
-            <div class="oa-playbooks">
-              <span class="oa-ts" style="flex:none;font-weight:700">⚡ 빠른 자동화:</span>
-              ${AGENT_PLAYBOOKS.map(pb => `<button type="button" class="oa-pb-btn" data-ext-action="ov-playbook" data-id="${escHtml(pb.id)}" title="${escHtml(pb.title)}">${pb.icon} ${escHtml(pb.label)}</button>`).join('')}
-            </div>
-            <div class="oa-dock-bar">
-              <div class="oa-row">
-                <select class="oa-select" name="routeMode" data-ext-change="ov-route-mode" aria-label="요청 처리 모드">
-                  <option value="auto"${routeVal === 'auto' ? ' selected' : ''}>✨ 자동 판별 (작업→에이전트 · 질문→OOC)</option>
-                  <option value="agent"${routeVal === 'agent' ? ' selected' : ''}>🤖 작업 에이전트 강제 실행</option>
-                  <option value="memory"${routeVal === 'memory' ? ' selected' : ''}>🔍 @기억 근거 조회</option>
-                  <option value="ooc"${routeVal === 'ooc' ? ' selected' : ''}>💬 일반 OOC 대화</option>
-                </select>
-                <button type="button" class="oa-chip ${agentMode === 'edit' ? 'is-edit' : 'is-inspect'}" data-ext-action="ov-toggle-agent-policy" title="에이전트에게 시킨 작업을 즉시 실행하고 Undo 버튼을 제공할지, 승인 대기 제안으로 먼저 볼지 전환합니다">${agentMode === 'edit' ? '⚡ 에이전트: 즉시 실행 + Undo' : '🔍 에이전트: 미리보기 후 승인'}</button>
-                <select class="oa-select" name="personaMode" data-ext-change="ooc-persona" aria-label="응답 말투">
-                  <option value="friendly"${toneVal === 'friendly' ? ' selected' : ''}>✨ 친근한 코파일럿</option>
-                  <option value="concise"${toneVal === 'concise' ? ' selected' : ''}>💬 담백한 보고형</option>
-                  <option value="librarian"${toneVal === 'librarian' ? ' selected' : ''}>🍃 방랑 사서 리브</option>
-                </select>
-              </div>
-              <span class="oa-kbd" title="입력창에서 Ctrl+Enter (Mac Cmd+Enter)를 누르면 즉시 실행됩니다">Ctrl + Enter</span>
-            </div>
-            <div class="oa-dock-row">
+            <div class="oa-composer">
+              ${pendingAttachHtml}
               <textarea class="oa-area" name="question" data-oa-draft="main_question" placeholder="${escHtml(placeholderMap[routeVal])}">${escHtml(draftOf('main_question', ''))}</textarea>
-              <div class="oa-row" style="flex-shrink:0">
-                <button type="button" class="ext-app-btn primary" data-oa-submit="1" data-ext-action="ov-unified-submit" style="min-height:44px;padding:8px 18px">🚀 실행</button>
+              <div class="oa-composer-bar">
+                <div class="oa-composer-tools">
+                  <div class="oa-attach-wrap">
+                    <button type="button" class="oa-attach-btn${attachMenuOpen ? ' is-open' : ''}" data-ext-action="ov-toggle-attach-menu" title="파일 또는 이미지 추가" aria-label="파일 또는 이미지 추가">${oaIcon('plus', 15)}${pendingAttachments.length ? `<span style="color:var(--oa-acc);font-size:11px">${pendingAttachments.length}</span>` : ''}</button>
+                    ${attachMenuOpen ? `<div class="oa-attach-menu" role="menu">
+                      <button type="button" class="oa-attach-item" data-oa-pick-trigger="file" role="menuitem">
+                        <span class="oa-attach-item-ico">${oaIcon('file', 15)}</span>
+                        <span class="oa-attach-item-txt"><b>파일 추가</b><span>TXT · MD · JSON · 로어북 · 코드</span></span>
+                      </button>
+                      <button type="button" class="oa-attach-item" data-oa-pick-trigger="image" role="menuitem">
+                        <span class="oa-attach-item-ico">${oaIcon('image', 15)}</span>
+                        <span class="oa-attach-item-txt"><b>이미지 추가</b><span>PNG · JPG · WEBP · GIF 비전 분석</span></span>
+                      </button>
+                    </div>` : ''}
+                    <input type="file" data-oa-file-pick="file" multiple accept=".txt,.md,.json,.csv,.yaml,.yml,.xml,.html,.htm,.css,.js,.ts,.jsx,.tsx,.py,.log,.ini,.cfg,.toml,text/*,application/json" style="display:none">
+                    <input type="file" data-oa-file-pick="image" multiple accept="image/png,image/jpeg,image/webp,image/gif" style="display:none">
+                    <button type="button" data-oa-attach-sync="1" data-ext-action="ov-attach-sync" style="display:none" aria-hidden="true"></button>
+                  </div>
+                  <select class="oa-select" name="routeMode" data-ext-change="ov-route-mode" aria-label="요청 처리 모드">
+                    <option value="auto"${routeVal === 'auto' ? ' selected' : ''}>자동 판별</option>
+                    <option value="agent"${routeVal === 'agent' ? ' selected' : ''}>작업 에이전트</option>
+                    <option value="memory"${routeVal === 'memory' ? ' selected' : ''}>@기억 조회</option>
+                    <option value="ooc"${routeVal === 'ooc' ? ' selected' : ''}>OOC 대화</option>
+                  </select>
+                  <button type="button" class="oa-mode-pill" data-ext-action="ov-toggle-agent-policy" title="에이전트 실행 방식 전환">${agentMode === 'edit' ? '즉시 실행 · Undo' : '미리보기 후 승인'}</button>
+                  <select class="oa-select" name="personaMode" data-ext-change="ooc-persona" aria-label="응답 말투">
+                    <option value="friendly"${toneVal === 'friendly' ? ' selected' : ''}>코파일럿</option>
+                    <option value="concise"${toneVal === 'concise' ? ' selected' : ''}>담백형</option>
+                    <option value="librarian"${toneVal === 'librarian' ? ' selected' : ''}>사서 리브</option>
+                  </select>
+                </div>
+                <button type="button" class="oa-send-btn" data-oa-submit="1" data-ext-action="ov-unified-submit" title="실행 (Ctrl+Enter)" aria-label="실행">${oaIcon('send', 16)}</button>
               </div>
             </div>
           </div>
-        </div>`;
+        </main>`;
 
-        // ── Tab 2: Role 1 — Consistency Sentinel Monitor (3-Way Audit · Pins · Full Undo History) ──
+        // ── Right Sideview 1: Consistency Sentinel (Health Ring · Issues · Pins · Undo) ──
         const filteredFindings = openFindings.filter(f => (auditFilter === 'all' ? true : f.pillar === auditFilter));
         const tw = ov.threeWay;
-        const threeWayCardHtml = tw
-          ? `<div class="oa-card">
-              <div class="oa-card-top">
-                <strong style="font-size:13.5px">🔄 실시간 무과금 3자 교차 검토 (봇 설정 × 실제 대화 × LIBRA 기록)</strong>
-                <span class="oa-tag is-on">Zero-LLM 상시 가동</span>
-                ${ov.lastExport ? `<span class="oa-ts">최근 내보내기: ${escHtml(ov.lastExport.fileName)} (${escHtml(fmtStamp(ov.lastExport.at))})</span>` : ''}
-              </div>
-              <div class="ext-app-sub">
-                실제 대화 <b>${tw.chatTurnCount || 0}턴</b> ↔ LIBRA 기억 <b>${tw.memoryTurnCount || 0}턴</b> ·
-                서술 반복 유사도 <b>${Math.round((tw.repetitionScore || 0) * 100)}%</b> ·
-                활성 로어북 <b>${tw.loreActivated || 0}개</b> (${tw.loreUsedTokens || 0}${tw.loreBudget ? ` / ${tw.loreBudget}` : ''} tok${tw.loreDropped ? `, 예산 탈락 ${tw.loreDropped}개` : ''}) ·
-                정본 인물 <b>${ensureArray(tw.canonCharacters).length}명</b>
-              </div>
-              ${ensureArray(tw.speechChecks).length ? `<div class="oa-row">${ensureArray(tw.speechChecks).map(s => `<span class="oa-tag${s.drifted ? ' is-warn' : ' is-on'}">🗣️ ${escHtml(s.name)}: 정본 ${escHtml(s.expected)} · 실제 존댓말 ${Math.round((s.formalRate || 0) * 100)}% / 반말 ${Math.round((s.casualRate || 0) * 100)}%</span>`).join('')}</div>` : ''}
-            </div>`
-          : '';
+        const ringToneCls = ov.healthScore < 65 || errFindings.length ? ' is-bad' : (warnFindings.length || openFindings.length ? ' is-warn' : '');
 
-        const auditSubViewHtml = `
-          <div class="oa-toolbar">
-            <div class="oa-filters">
-              <button type="button" class="oa-chip${auditFilter === 'all' ? ' is-on' : ''}" data-ext-action="ov-audit-filter" data-filter="all">전체 (${openFindings.length})</button>
-              ${['memory', 'entity', 'world', 'author', 'risu'].map((p) => {
-                const cnt = openFindings.filter(f => f.pillar === p).length;
-                return `<button type="button" class="oa-chip${auditFilter === p ? ' is-on' : ''}" data-ext-action="ov-audit-filter" data-filter="${p}">${PILLAR_META[p].icon} ${PILLAR_META[p].label.split(' ')[0]} (${cnt})</button>`;
-              }).join('')}
-            </div>
-            <div class="oa-row">
-              <button type="button" class="ext-app-btn primary" data-ext-action="ov-run-audit">⚡ 무과금 감사 실행</button>
-              ${safeCount ? `<button type="button" class="ext-app-btn" data-ext-action="ov-rectify-safe">✨ 안전 항목 일괄 수습 (${safeCount})</button>` : ''}
-              <button type="button" class="ext-app-btn" data-ext-action="ov-run-deep-audit" title="선택 시에만 LLM을 1회 호출해 서사 모순을 심층 점검합니다">🧠 보조 AI 심층 감사</button>
-              <button type="button" class="ext-app-btn" data-ext-action="ov-export-audit">📤 리포트 내보내기</button>
-            </div>
+        const auditSubViewHtml = `<div class="oa-sv-scroll" data-ext-scroll="oa-audit">
+          <div class="oa-filters">
+            <button type="button" class="oa-chip${auditFilter === 'all' ? ' is-on' : ''}" data-ext-action="ov-audit-filter" data-filter="all">전체 ${openFindings.length}</button>
+            ${['memory', 'entity', 'world', 'author', 'risu'].map((p) => {
+              const cnt = openFindings.filter(f => f.pillar === p).length;
+              return `<button type="button" class="oa-chip${auditFilter === p ? ' is-on' : ''}" data-ext-action="ov-audit-filter" data-filter="${p}">${PILLAR_META[p].label.split(' ')[0]} ${cnt}</button>`;
+            }).join('')}
           </div>
-          <div class="oa-scroll" data-ext-scroll="oa-audit">
-            <div class="oa-grid5">
-              <div class="oa-kpi"><div class="oa-kpi-top"><span>🛡️ 세션 종합 건강도</span><span>T${ov.lastAuditTurn || 0}</span></div><div class="oa-kpi-val ${scoreClassOf(ov.healthScore)}">${ov.healthScore}점</div><span class="oa-ts">${ov.lastAuditAt ? `최근 ${fmtStamp(ov.lastAuditAt)}` : '아직 감사 전'}</span></div>
-              ${['memory', 'entity', 'world', 'author', 'risu'].map((p) => {
-                const sc = Number(ov.pillarScores?.[p] ?? 100);
-                return `<div class="oa-kpi"><div class="oa-kpi-top"><span>${PILLAR_META[p].icon} ${PILLAR_META[p].label}</span></div><div class="oa-kpi-val ${scoreClassOf(sc)}">${sc}점</div><span class="oa-ts">이슈 ${openFindings.filter(f => f.pillar === p).length}건</span></div>`;
-              }).join('')}
+          ${tw ? `<div class="oa-sv-card">
+            <div class="oa-row" style="justify-content:space-between">
+              <strong style="font-size:12px">실시간 3자 교차 검토</strong>
+              <span class="oa-ts">대화 ${tw.chatTurnCount || 0}턴 · 기억 ${tw.memoryTurnCount || 0}턴 · 반복 ${Math.round((tw.repetitionScore || 0) * 100)}%</span>
             </div>
-            ${threeWayCardHtml}
-            ${ov.lastAiSummary ? `<div class="oa-note"><div>🧠 <b>최근 보조 AI 심층 감사 요약 (T${ov.lastAiAuditTurn})</b>: ${escHtml(ov.lastAiSummary)}</div></div>` : ''}
-            ${filteredFindings.length ? filteredFindings.map((f) => {
-              const sevCls = f.severity === 'error' ? ' is-err' : (f.severity === 'warn' ? ' is-warn' : '');
-              const sevLabel = f.severity === 'error' ? '오류' : (f.severity === 'warn' ? '주의' : '정보');
-              const canLockTrSpeech = f.rule === '3way.speech_register_drift' && f.meta?.speakerName && (f.meta.expectedRegister === 'formal' || f.meta.expectedRegister === 'casual');
-              return `<div class="oa-card${sevCls}">
-                <div class="oa-card-top">
-                  <span class="oa-tag${sevCls}">${sevLabel}</span>
-                  <span class="oa-tag">${escHtml(PILLAR_META[f.pillar]?.icon || '•')} ${escHtml(PILLAR_META[f.pillar]?.label || f.pillar)}</span>
-                  ${f.safeAuto ? '<span class="oa-tag is-on">안전 자동수습 대상</span>' : ''}
-                  <div class="oa-card-title">${escHtml(f.title)}</div>
-                  ${f.path ? `<span class="oa-path">${escHtml(f.path)}</span>` : ''}
-                </div>
-                <div class="ext-app-sub">${escHtml(f.detail)}</div>
-                ${(f.before || f.after) ? `<div class="oa-diff">
-                  <div class="oa-diff-col"><b>현재 상태 (Before)</b>${escHtml(f.before || '—')}</div>
-                  <div class="oa-diff-col"><b>교정 후 (After)</b>${escHtml(f.after || '—')}</div>
-                </div>` : ''}
-                <div class="oa-card-foot">
-                  <span class="oa-ts">규칙: ${escHtml(f.rule)}</span>
-                  <div class="oa-row">
-                    ${f.path && wsBundle.views.has(normPath(f.path)) ? `<button type="button" class="ext-app-btn" data-ext-action="ov-open-ws-path" data-path="${escHtml(f.path)}">🗂️ 워크스페이스 열기</button>` : ''}
-                    ${canLockTrSpeech ? `<button type="button" class="ext-app-btn" data-ext-action="ov-lock-tr-speech" data-id="${escHtml(f.id)}" data-name="${escHtml(f.meta.speakerName)}" data-reg="${escHtml(f.meta.expectedRegister)}">🗣️ 번역기 말투 잠금</button>` : ''}
-                    <button type="button" class="ext-app-btn" data-ext-action="ov-agent-fix-finding" data-id="${escHtml(f.id)}">🤖 에이전트 해결</button>
-                    ${f.rectifySpec ? `<button type="button" class="ext-app-btn primary" data-ext-action="ov-rectify-one-now" data-id="${escHtml(f.id)}">✨ 즉시 바로잡기</button>` : ''}
-                    <button type="button" class="ext-app-btn" data-ext-action="ov-dismiss-finding" data-id="${escHtml(f.id)}">무시</button>
-                  </div>
-                </div>
-              </div>`;
-            }).join('') : `<div class="oa-empty">${ov.lastAuditAt ? '✅ 선택한 영역에 미해결 정합성 이슈가 없습니다.' : '상단의 <b>⚡ 무과금 감사 실행</b>을 눌러 5대 영역 정합성을 점검하세요.'}</div>`}
-          </div>`;
-
-        const pinsSubViewHtml = `<div class="oa-pin-shell" data-ext-scroll="oa-pins">
-          <div class="oa-card" data-ext-form="ooc-pin">
-            <div class="oa-card-top">
-              <strong style="font-size:14px">📌 새 OOC 고정 지침 추가</strong>
-              <span class="oa-ts">켜 둔 고정 지침은 끄거나 지울 때까지 매 턴 메인 AI에게 최우선 전달됩니다</span>
-            </div>
-            <div class="oa-row">
-              <input class="ext-app-input" name="text" data-oa-draft="new_pin_text" value="${escHtml(draftOf('new_pin_text', ''))}" placeholder="예: 에리스는 아직 서지훈의 정체를 모른 척 행동하며 존댓말을 유지한다" style="flex:1">
-              <button type="button" class="ext-app-btn primary" data-oa-submit="1" data-ext-action="ooc-add-pin">지침 고정</button>
-            </div>
-          </div>
-          ${st.pins.length ? st.pins.map((p, idx) => (p.id === editingPinId ? `<div class="oa-card is-active" data-ext-form="ooc-edit-${escHtml(p.id)}">
-            <textarea class="oa-area" name="text" style="min-height:80px">${escHtml(p.text)}</textarea>
-            <div class="oa-row">
-              <button type="button" class="ext-app-btn primary" data-ext-action="ooc-edit-pin" data-id="${escHtml(p.id)}">저장</button>
-              <button type="button" class="ext-app-btn" data-ext-action="ooc-edit-cancel">취소</button>
-            </div>
-          </div>` : `<div class="oa-card${p.active !== false ? ' is-active' : ''}">
-            <div class="oa-card-top">
-              <span class="oa-tag${p.active !== false ? ' is-on' : ''}">${p.active !== false ? '✅ 반영 중' : '⏸ 꺼 둠'}</span>
-              <span class="oa-ts">고정 지침 #${idx + 1}</span>
-              <div class="oa-row" style="margin-left:auto">
-                <button type="button" class="ext-app-btn" data-ext-action="ooc-edit-start" data-id="${escHtml(p.id)}">수정</button>
-                <button type="button" class="ext-app-btn" data-ext-action="ooc-toggle-pin" data-id="${escHtml(p.id)}">${p.active !== false ? '끄기' : '켜기'}</button>
-                <button type="button" class="ext-app-btn danger" data-ext-action="ooc-del-pin" data-id="${escHtml(p.id)}" data-ext-confirm="이 OOC 고정 지침을 삭제합니다." data-ext-confirm-label="삭제">삭제</button>
+            <div class="oa-ts">로어북 ${tw.loreActivated || 0}개 (${tw.loreUsedTokens || 0}${tw.loreBudget ? ` / ${tw.loreBudget}` : ''} tok${tw.loreDropped ? `, 탈락 ${tw.loreDropped}` : ''}) · 정본 인물 ${ensureArray(tw.canonCharacters).length}명</div>
+            ${ensureArray(tw.speechChecks).length ? `<div class="oa-row">${ensureArray(tw.speechChecks).map(s => `<span class="oa-tag${s.drifted ? ' is-warn' : ' is-on'}">${escHtml(s.name)}: ${escHtml(s.expected)} (존대 ${Math.round((s.formalRate || 0) * 100)}%)</span>`).join('')}</div>` : ''}
+          </div>` : ''}
+          ${ov.lastAiSummary ? `<div class="oa-note"><div><b>보조 AI 심층 감사 (T${ov.lastAiAuditTurn})</b>: ${escHtml(ov.lastAiSummary)}</div></div>` : ''}
+          ${filteredFindings.length ? filteredFindings.map((f) => {
+            const sevCls = f.severity === 'error' ? ' is-err' : (f.severity === 'warn' ? ' is-warn' : '');
+            const sevLabel = f.severity === 'error' ? '오류' : (f.severity === 'warn' ? '주의' : '정보');
+            const canLockTrSpeech = f.rule === '3way.speech_register_drift' && f.meta?.speakerName && (f.meta.expectedRegister === 'formal' || f.meta.expectedRegister === 'casual');
+            return `<div class="oa-sv-card${sevCls}">
+              <div class="oa-row" style="justify-content:space-between">
+                <span class="oa-tag${sevCls}">● ${sevLabel} · ${escHtml(PILLAR_META[f.pillar]?.label.split(' ')[0] || f.pillar)}</span>
+                ${f.path ? `<span class="oa-path">${escHtml(f.path.split('/').pop())}</span>` : ''}
               </div>
-            </div>
-            <div class="oa-pin-text">${escHtml(p.text)}</div>
-          </div>`)).join('') : '<div class="oa-empty">등록된 OOC 고정 지침이 없습니다.</div>'}
-          <div class="oa-card">
-            <div class="oa-card-top">
-              <strong style="font-size:13.5px">📎 프롬프트 주입 미리보기</strong>
-              <span class="oa-tag">${previewBlock.length.toLocaleString()}자</span>
-            </div>
-            <pre class="oa-pre">${escHtml(previewBlock || '(현재 주입 중인 고정 지침·반영 대화가 없습니다)')}</pre>
-          </div>
+              <div style="font-size:12.5px;font-weight:600;color:var(--oa-tx)">${escHtml(f.title)}</div>
+              <div style="font-size:12px;color:var(--oa-tx2);line-height:1.5">${escHtml(f.detail)}</div>
+              ${(f.before || f.after) ? `<div class="oa-diff">
+                <div class="oa-diff-col"><b>이전</b>${escHtml(f.before || '—')}</div>
+                <div class="oa-diff-col"><b>교정 후</b>${escHtml(f.after || '—')}</div>
+              </div>` : ''}
+              <div class="oa-row" style="padding-top:2px">
+                ${f.rectifySpec ? `<button type="button" class="oa-mini-btn primary" data-ext-action="ov-rectify-one-now" data-id="${escHtml(f.id)}">즉시 수습</button>` : ''}
+                ${canLockTrSpeech ? `<button type="button" class="oa-mini-btn primary" data-ext-action="ov-lock-tr-speech" data-id="${escHtml(f.id)}" data-name="${escHtml(f.meta.speakerName)}" data-reg="${escHtml(f.meta.expectedRegister)}">말투 잠금</button>` : ''}
+                <button type="button" class="oa-mini-btn" data-ext-action="ov-agent-fix-finding" data-id="${escHtml(f.id)}">에이전트 해결</button>
+                ${f.path && wsBundle.views.has(normPath(f.path)) ? `<button type="button" class="oa-mini-btn" data-ext-action="ov-open-ws-path" data-path="${escHtml(f.path)}">문서 열기</button>` : ''}
+                <button type="button" class="oa-mini-btn" data-ext-action="ov-dismiss-finding" data-id="${escHtml(f.id)}">무시</button>
+              </div>
+            </div>`;
+          }).join('') : `<div style="text-align:center;padding:28px 12px;color:var(--oa-tx3);font-size:12.5px">${ov.lastAuditAt ? '모든 계층이 정상 상태입니다.' : '상단의 재감사 버튼을 눌러 5대 영역 정합성을 점검하세요.'}</div>`}
         </div>`;
 
-        const changesSubViewHtml = `<div class="oa-pin-shell" data-ext-scroll="oa-changes">
-          <div class="oa-card">
-            <div class="oa-card-top">
-              <strong style="font-size:14px">📋 승인 대기 중인 제안 (${pendingProposals.length}건)</strong>
+        const pinsSubViewHtml = `<div class="oa-sv-scroll" data-ext-scroll="oa-pins">
+          <div class="oa-row" data-ext-form="ooc-pin">
+            <input class="ext-app-input" name="text" data-oa-draft="new_pin_text" value="${escHtml(draftOf('new_pin_text', ''))}" placeholder="새 OOC 고정 지침 입력..." style="flex:1;height:33px;font-size:12.5px">
+            <button type="button" class="oa-mini-btn primary" data-oa-submit="1" data-ext-action="ooc-add-pin" style="height:33px">고정</button>
+          </div>
+          ${st.pins.length ? st.pins.map((p) => (p.id === editingPinId ? `<div class="oa-sv-card is-active" data-ext-form="ooc-edit-${escHtml(p.id)}">
+            <textarea class="oa-area is-box" name="text" style="min-height:76px">${escHtml(p.text)}</textarea>
+            <div class="oa-row" style="justify-content:flex-end">
+              <button type="button" class="oa-mini-btn primary" data-ext-action="ooc-edit-pin" data-id="${escHtml(p.id)}">저장</button>
+              <button type="button" class="oa-mini-btn" data-ext-action="ooc-edit-cancel">취소</button>
+            </div>
+          </div>` : `<div class="oa-sv-card${p.active !== false ? ' is-active' : ''}">
+            <div class="oa-pin-text" style="color:${p.active !== false ? 'var(--oa-tx)' : 'var(--oa-tx3)'}">${escHtml(p.text)}</div>
+            <div class="oa-row">
+              <button type="button" class="oa-mini-btn${p.active !== false ? ' primary' : ''}" data-ext-action="ooc-toggle-pin" data-id="${escHtml(p.id)}">${p.active !== false ? '반영 중' : '꺼짐'}</button>
+              <button type="button" class="oa-mini-btn" data-ext-action="ooc-edit-start" data-id="${escHtml(p.id)}">수정</button>
+              <button type="button" class="oa-mini-btn danger" data-ext-action="ooc-del-pin" data-id="${escHtml(p.id)}" data-ext-confirm="이 OOC 고정 지침을 삭제합니다." data-ext-confirm-label="삭제">삭제</button>
+            </div>
+          </div>`)).join('') : '<div style="text-align:center;padding:24px 10px;color:var(--oa-tx3);font-size:12.5px">등록된 OOC 고정 지침이 없습니다.</div>'}
+          <details class="oa-trace-box">
+            <summary class="oa-trace-sum"><span>프롬프트 주입 미리보기</span><span class="oa-ts">${previewBlock.length.toLocaleString()}자</span></summary>
+            <div class="oa-trace-body"><pre class="oa-pre">${escHtml(previewBlock || '(현재 주입 중인 고정 지침·반영 대화가 없습니다)')}</pre></div>
+          </details>
+        </div>`;
+
+        const changesSubViewHtml = `<div class="oa-sv-scroll" data-ext-scroll="oa-changes">
+          ${pendingProposals.length ? `<div class="oa-sv-card is-warn">
+            <div class="oa-row" style="justify-content:space-between">
+              <strong style="font-size:12.5px;color:var(--oa-warn)">승인 대기 제안 (${pendingProposals.length}건)</strong>
               <div class="oa-row">
-                ${pendingProposals.length ? '<button type="button" class="ext-app-btn primary" data-ext-action="ov-apply-all-proposals">✅ 대기 제안 모두 승인·적용</button><button type="button" class="ext-app-btn danger" data-ext-action="ov-discard-all-proposals">✕ 모두 기각</button>' : ''}
+                <button type="button" class="oa-mini-btn primary" data-ext-action="ov-apply-all-proposals">모두 승인</button>
+                <button type="button" class="oa-mini-btn danger" data-ext-action="ov-discard-all-proposals">모두 기각</button>
               </div>
             </div>
-            ${pendingProposals.length ? pendingProposals.slice().reverse().map(pr => `<div class="oa-card is-warn">
-              <div class="oa-card-top">
-                <span class="oa-tag is-warn">제안</span>
-                <span class="oa-tag">${escHtml(PILLAR_META[pr.pillar]?.label || pr.pillar)}</span>
-                <div class="oa-card-title">${escHtml(pr.title)}</div>
+            ${pendingProposals.slice().reverse().map(pr => `<div class="oa-sv-card">
+              <div class="oa-row" style="justify-content:space-between">
+                <strong style="font-size:12px">${escHtml(pr.title)}</strong>
                 <span class="oa-ts">${escHtml(fmtStamp(pr.createdAt))}</span>
               </div>
-              ${pr.summary ? `<div class="ext-app-sub">${escHtml(pr.summary)}</div>` : ''}
               <div class="oa-diff">
-                <div class="oa-diff-col"><b>이전 값</b>${escHtml(pr.before || '—')}</div>
-                <div class="oa-diff-col"><b>제안 값</b>${escHtml(pr.after || '—')}</div>
+                <div class="oa-diff-col"><b>이전</b>${escHtml(pr.before || '—')}</div>
+                <div class="oa-diff-col"><b>제안</b>${escHtml(pr.after || '—')}</div>
               </div>
               <div class="oa-row" style="justify-content:flex-end">
-                <button type="button" class="ext-app-btn primary" data-ext-action="ov-apply-proposal" data-id="${escHtml(pr.id)}">적용</button>
-                <button type="button" class="ext-app-btn danger" data-ext-action="ov-discard-proposal" data-id="${escHtml(pr.id)}">기각</button>
+                <button type="button" class="oa-mini-btn primary" data-ext-action="ov-apply-proposal" data-id="${escHtml(pr.id)}">적용</button>
+                <button type="button" class="oa-mini-btn danger" data-ext-action="ov-discard-proposal" data-id="${escHtml(pr.id)}">기각</button>
               </div>
-            </div>`).join('') : '<div class="ext-app-sub">대기 중인 변경 제안이 없습니다.</div>'}
-          </div>
-
-          <div class="oa-card">
-            <div class="oa-card-top">
-              <strong style="font-size:14px">🕓 전체 자동화 · 수습 변경 기록 및 되돌리기 (${activeChanges.length}건 활성 / 총 ${ov.changes.length}건)</strong>
+            </div>`).join('')}
+          </div>` : ''}
+          ${ov.changes.length ? ov.changes.slice().reverse().map(c => `<div class="oa-sv-card${c.undone ? '' : ' is-active'}" style="${c.undone ? 'opacity:.58' : ''}">
+            <div class="oa-row" style="justify-content:space-between">
+              <strong style="font-size:12.5px">${escHtml(c.title)}</strong>
+              <span class="oa-ts">${escHtml(fmtStamp(c.createdAt))}</span>
             </div>
-            ${ov.changes.length ? ov.changes.slice().reverse().map(c => `<div class="oa-card${c.undone ? '' : ' is-active'}">
-              <div class="oa-card-top">
-                <span class="oa-tag${c.undone ? '' : ' is-on'}">${c.undone ? '↩ 되돌림 완료' : '적용됨'}</span>
-                <span class="oa-tag">${escHtml(PILLAR_META[c.pillar]?.label || c.pillar)}</span>
-                <span class="oa-tag">${escHtml(c.source === 'agent' ? '🤖 에이전트' : (c.source === 'auto' ? '🛡️ 자율수습' : c.source))}</span>
-                <div class="oa-card-title">${escHtml(c.title)}</div>
-                <span class="oa-ts">${escHtml(fmtStamp(c.createdAt))}</span>
-              </div>
-              <div class="oa-diff">
-                <div class="oa-diff-col"><b>이전 값</b>${escHtml(compactText(c.before || '—', 240))}</div>
-                <div class="oa-diff-col"><b>변경 값</b>${escHtml(compactText(c.after || '—', 240))}</div>
-              </div>
-              <div class="oa-card-foot">
-                <span class="oa-path">${escHtml(c.path || '')}${c.groupId ? ` · 묶음 ${escHtml(c.groupId)}` : ''}</span>
-                <div class="oa-row">
-                  ${!c.undone && c.groupId ? `<button type="button" class="ext-app-btn" data-ext-action="ov-undo-change" data-id="${escHtml(c.groupId)}">↩ 묶음 전체 되돌리기</button>` : ''}
-                  ${!c.undone && c.undoSpec ? `<button type="button" class="ext-app-btn" data-ext-action="ov-undo-change" data-id="${escHtml(c.id)}">↩ 이 항목만 되돌리기</button>` : ''}
-                </div>
-              </div>
-            </div>`).join('') : '<div class="oa-empty">아직 기록된 변경 내역이 없습니다.</div>'}
-          </div>
+            ${c.path ? `<div class="oa-path">${escHtml(c.path)}</div>` : ''}
+            <div class="oa-row" style="padding-top:2px">
+              ${!c.undone && c.groupId ? `<button type="button" class="oa-mini-btn" data-ext-action="ov-undo-change" data-id="${escHtml(c.groupId)}">${oaIcon('undo', 11)}<span>묶음 되돌리기</span></button>` : ''}
+              ${!c.undone && c.undoSpec ? `<button type="button" class="oa-mini-btn" data-ext-action="ov-undo-change" data-id="${escHtml(c.id)}">${oaIcon('undo', 11)}<span>이 항목만 되돌리기</span></button>` : ''}
+              ${c.undone ? '<span class="oa-ts">복원 완료</span>' : ''}
+            </div>
+          </div>`).join('') : '<div style="text-align:center;padding:24px 10px;color:var(--oa-tx3);font-size:12.5px">아직 기록된 변경 내역이 없습니다.</div>'}
         </div>`;
 
         const activeSentinelBody = sentinelSubTab === 'pins'
           ? pinsSubViewHtml
           : (sentinelSubTab === 'changes' ? changesSubViewHtml : auditSubViewHtml);
 
-        const sentinelTabHtml = `<div class="oa-shell">
-          <div class="oa-subnav">
-            <div class="oa-subnav-tabs">
-              <button type="button" class="oa-subtab${sentinelSubTab === 'audit' ? ' is-on' : ''}" data-ext-action="ov-sentinel-sub" data-sub="audit">🔍 3자 정합성 감사 (${openFindings.length})</button>
-              <button type="button" class="oa-subtab${sentinelSubTab === 'pins' ? ' is-on' : ''}" data-ext-action="ov-sentinel-sub" data-sub="pins">📌 OOC 고정 지침 (${activePins}/${st.pins.length})</button>
-              <button type="button" class="oa-subtab${sentinelSubTab === 'changes' ? ' is-on' : ''}" data-ext-action="ov-sentinel-sub" data-sub="changes">🕓 변경 이력 · Undo (${activeChanges.length}${pendingProposals.length ? ` · 제안 ${pendingProposals.length}` : ''})</button>
-            </div>
-            <div class="oa-row">
-              <button type="button" class="oa-chip ${sentinelPreset === 'auto_care' ? 'is-edit' : (sentinelPreset === 'auto_inspect' ? 'is-inspect' : '')}" data-ext-action="ov-cycle-sentinel">${escHtml(presetLabelMap[sentinelPreset])}</button>
+        const sentinelTabHtml = `
+          <div style="padding:12px 13px 8px;flex:none">
+            <div class="oa-health-card">
+              <div class="oa-row" style="gap:11px">
+                <div class="oa-health-ring${ringToneCls}" style="--score:${ov.healthScore}">${ov.healthScore}</div>
+                <div>
+                  <div style="font-size:13px;font-weight:600">3자 정합성 감사</div>
+                  <div class="oa-ts">${openFindings.length ? `미해결 이슈 ${openFindings.length}건` : '모든 계층 정상'}${autoHealedCount ? ` · 자동수습 ${autoHealedCount}건` : ''}</div>
+                </div>
+              </div>
+              <div class="oa-row">
+                ${safeCount ? `<button type="button" class="oa-mini-btn primary" data-ext-action="ov-rectify-safe">안전수습 ${safeCount}</button>` : ''}
+                <button type="button" class="oa-mini-btn primary" data-ext-action="ov-run-audit">${oaIcon('refresh', 12)}<span>재감사</span></button>
+                <button type="button" class="oa-mini-btn" data-ext-action="ov-run-deep-audit" title="보조 AI 심층 감사">심층</button>
+                <button type="button" class="oa-mini-btn" data-ext-action="ov-export-audit" title="감사 리포트 내보내기">내보내기</button>
+              </div>
             </div>
           </div>
-          ${activeSentinelBody}
-        </div>`;
+          <div class="oa-subtabs">
+            <button type="button" class="oa-subtab${sentinelSubTab === 'audit' ? ' is-on' : ''}" data-ext-action="ov-sentinel-sub" data-sub="audit">이슈 (${openFindings.length})</button>
+            <button type="button" class="oa-subtab${sentinelSubTab === 'pins' ? ' is-on' : ''}" data-ext-action="ov-sentinel-sub" data-sub="pins">📌 OOC 고정 지침 (${activePins})</button>
+            <button type="button" class="oa-subtab${sentinelSubTab === 'changes' ? ' is-on' : ''}" data-ext-action="ov-sentinel-sub" data-sub="changes">변경 · Undo (${activeChanges.length}${pendingProposals.length ? ` · 제안 ${pendingProposals.length}` : ''})</button>
+          </div>
+          ${activeSentinelBody}`;
 
-        // ── Tab 3: RisuAI & LIBRA Virtual Workspace Explorer (with Live Filter) + Regex Tester ──
+        // ── Right Sideview 2: Root-Grouped Workspace File Explorer + Document Viewer ──
         const allPaths = [...wsBundle.views.keys()].sort();
         if (!wsBundle.views.has(selectedWsPath) && allPaths.length) selectedWsPath = allPaths[0];
         const activeView = wsBundle.views.get(selectedWsPath) || null;
         const activeLints = activeView ? lintSingleView(activeView.path, activeView.text) : [];
         const searchVal = draftOf('ws_search', wsSearchQuery);
         const searchNeedle = searchVal.trim().toLowerCase();
-        const groups = [
-          ['RisuAI 캐릭터 카드', p => p.startsWith('risu/character/') && !p.includes('/lorebook/') && !p.includes('/regex/') && !p.includes('/triggers/')],
-          ['RisuAI 로어북 (카드/채팅)', p => p.includes('/lorebook/')],
-          ['RisuAI 정규식 & 트리거', p => p.includes('/regex/') || p.includes('/triggers/')],
-          ['RisuAI 현재 채팅 & 전역 설정', p => (p.startsWith('risu/chat/') && !p.includes('/lorebook/')) || p.startsWith('risu/global/')],
-          ['LIBRA 4대 계층 (기억·인물·세계·작가)', p => p.startsWith('libra/')]
+        const wsRoots = [
+          { id: 'char', icon: 'user', label: 'RisuAI 캐릭터 카드', pred: p => p.startsWith('risu/character/') && !p.includes('/lorebook/') && !p.includes('/regex/') && !p.includes('/triggers/') },
+          { id: 'lore', icon: 'book', label: 'RisuAI 로어북', pred: p => p.includes('/lorebook/') },
+          { id: 'regex', icon: 'braces', label: 'RisuAI 정규식 · 트리거', pred: p => p.includes('/regex/') || p.includes('/triggers/') },
+          { id: 'chat', icon: 'msg', label: 'RisuAI 채팅 · 전역', pred: p => (p.startsWith('risu/chat/') && !p.includes('/lorebook/')) || p.startsWith('risu/global/') },
+          { id: 'libra', icon: 'layers', label: 'LIBRA 4대 계층', pred: p => p.startsWith('libra/') }
         ];
+        const wsSegs = String(selectedWsPath || '').split('/');
+        const wsFileName = wsSegs.pop() || '';
+        const wsDirPath = wsSegs.join(' / ');
 
-        const wsHtml = `<div class="oa-shell">
-          <div class="oa-toolbar">
-            <div class="oa-row">
-              <span class="oa-tag">${wsBundle.rctx.available ? `호스트 연결됨 (${escHtml(wsBundle.rctx.char?.name || '전역')})` : '호스트 캐릭터 미열림'}</span>
-              <span class="oa-path">/${escHtml(selectedWsPath)}</span>
-              ${activeView?.readonly ? '<span class="oa-tag">읽기 전용</span>' : '<span class="oa-tag is-on">편집 가능</span>'}
+        const wsHtml = `<div class="oa-ws">
+          ${wsTreeOpen ? `<div class="oa-ws-nav">
+            <div class="oa-ws-nav-top">
+              <input class="oa-ws-search-inp" type="search" data-oa-draft="ws_search" value="${escHtml(searchVal)}" placeholder="루트·파일 검색...">
+              <button type="button" class="oa-icon-btn${wsCreateMode ? ' is-active' : ''}" data-ext-action="ov-ws-new" title="새 로어/정규식 추가" style="width:28px;height:28px;flex:none">${oaIcon('filePlus', 14)}</button>
             </div>
-            <div class="oa-row">
-              <button type="button" class="ext-app-btn${wsCreateMode ? ' is-active' : ''}" data-ext-action="ov-ws-new">+ 새 로어/정규식 추가</button>
-              ${activeView && !activeView.readonly ? `<button type="button" class="ext-app-btn primary" data-ext-action="ov-ws-toggle-edit">${wsEditing ? '보기 전환' : '✏️ 직접 편집'}</button>` : ''}
-            </div>
-          </div>
-          <div class="oa-ws">
-            <div class="oa-ws-nav" data-ext-scroll="oa-ws-nav">
-              <div class="oa-ws-search">
-                <input class="ext-app-input" type="search" data-oa-draft="ws_search" value="${escHtml(searchVal)}" placeholder="🔎 파일명·로어 키워드 검색...">
-              </div>
-              ${groups.map(([gTitle, pred]) => {
-                const items = allPaths.filter(pred);
+            <div class="oa-ws-tree" data-ext-scroll="oa-ws-nav">
+              ${wsRoots.map((root) => {
+                const items = allPaths.filter(root.pred);
                 if (!items.length) return '';
-                return `<div class="oa-ws-sec">${escHtml(gTitle)} (${items.length})</div>` + items.map((p) => {
-                  const short = p.replace(/^risu\/character\/|^risu\/|^libra\//, '');
-                  const vObj = wsBundle.views.get(p);
-                  const hay = `${p} ${compactText(vObj?.text || '', 160)}`;
-                  const hiddenStyle = (searchNeedle && !hay.toLowerCase().includes(searchNeedle)) ? ' style="display:none"' : '';
-                  return `<button type="button" class="oa-ws-item${p === selectedWsPath ? ' is-on' : ''}" data-oa-ws-item="1" data-oa-ws-hay="${escHtml(hay)}" data-ext-action="ov-ws-select" data-path="${escHtml(p)}" title="${escHtml(p)}"${hiddenStyle}><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(short)}</span></button>`;
-                }).join('');
+                const collapsed = !searchNeedle && Boolean(wsCollapsedRoots[root.id]);
+                return `<div>
+                  <button type="button" class="oa-ws-root-btn" data-ext-action="ov-ws-toggle-root" data-root="${escHtml(root.id)}">
+                    <span class="oa-ws-root-left">${oaIcon(collapsed ? 'chevRight' : 'chevDown', 12)}${oaIcon(root.icon, 12, '#d9b574')}<span>${escHtml(root.label)}</span></span>
+                    <span class="oa-ts">${items.length}</span>
+                  </button>
+                  ${collapsed ? '' : `<div class="oa-ws-root-files">${items.map((p) => {
+                    const short = p.replace(/^risu\/(?:character|chat)\/(?:lorebook|regex|triggers|messages)\/|^risu\/(?:character|chat|global)\/|^libra\//, '');
+                    const vObj = wsBundle.views.get(p);
+                    const hay = `${p} ${compactText(vObj?.text || '', 160)}`;
+                    const hiddenStyle = (searchNeedle && !hay.toLowerCase().includes(searchNeedle)) ? ' style="display:none"' : '';
+                    return `<button type="button" class="oa-ws-item${p === selectedWsPath ? ' is-on' : ''}" data-oa-ws-item="1" data-oa-ws-hay="${escHtml(hay)}" data-ext-action="ov-ws-select" data-path="${escHtml(p)}" title="/${escHtml(p)}"${hiddenStyle}>${oaIcon('file', 12)}<span>${escHtml(short)}</span></button>`;
+                  }).join('')}</div>`}
+                </div>`;
               }).join('')}
             </div>
-            <div class="oa-ws-main" data-ext-scroll="oa-ws-main">
+          </div>` : ''}
+          <div class="oa-ws-main">
+            <div class="oa-ws-vbar">
+              <div class="oa-row" style="min-width:0;flex:1;flex-wrap:nowrap">
+                <button type="button" class="oa-icon-btn${wsTreeOpen ? ' is-active' : ''}" data-ext-action="ov-ws-toggle-tree" title="파일 탐색기 열기/닫기" style="width:26px;height:26px;flex:none">${oaIcon('sidebar', 14)}</button>
+                <div class="oa-ws-crumb" title="/${escHtml(selectedWsPath)}"><span>${escHtml(wsDirPath)} /</span><b>${escHtml(wsFileName)}</b></div>
+              </div>
+              <div class="oa-row" style="flex:none">
+                ${activeView?.readonly
+                  ? '<span class="oa-tag">읽기 전용</span>'
+                  : (activeView ? `<button type="button" class="oa-mini-btn${wsEditing ? ' primary' : ''}" data-ext-action="ov-ws-toggle-edit">${oaIcon('pencil', 11)}<span>${wsEditing ? '보기' : '편집'}</span></button>` : '')}
+              </div>
+            </div>
+            <div class="oa-sv-scroll" data-ext-scroll="oa-ws-main">
               ${wsCreateMode ? `<div class="oa-editor-box" data-ext-form="ov-ws-create">
-                <div class="oa-card-top">
-                  <strong>➕ 새 RisuAI 항목 만들기</strong>
-                  <button type="button" class="ext-app-btn" data-ext-action="ov-ws-cancel-new">닫기</button>
+                <div class="oa-row" style="justify-content:space-between">
+                  <strong style="font-size:12.5px">새 RisuAI 항목 만들기</strong>
+                  <button type="button" class="oa-mini-btn" data-ext-action="ov-ws-cancel-new">닫기</button>
                 </div>
                 <select class="ext-app-select" name="f_kind">
                   <option value="chat-lore">채팅 로어북 항목 (localLore · 항상 활성 기본)</option>
@@ -8794,80 +9794,181 @@
                 </select>
                 <input class="ext-app-input" name="f_name" placeholder="항목 이름 (comment)">
                 <input class="ext-app-input" name="f_key" placeholder="로어 활성화 키워드(쉼표 구분) 또는 정규식 패턴(in)">
-                <textarea class="oa-area is-code" name="f_body" placeholder="로어북 본문, 인사말, 또는 정규식 치환문(out)을 입력하세요..."></textarea>
-                <div class="oa-row">
-                  <button type="button" class="ext-app-btn primary" data-oa-submit="1" data-ext-action="ov-ws-create-submit">💾 즉시 생성 (Undo 기록)</button>
+                <textarea class="oa-area is-code" name="f_body" style="min-height:130px" placeholder="로어북 본문, 인사말, 또는 정규식 치환문(out)을 입력하세요..."></textarea>
+                <div class="oa-row" style="justify-content:flex-end">
+                  <button type="button" class="oa-mini-btn primary" data-oa-submit="1" data-ext-action="ov-ws-create-submit">즉시 생성 (Undo 기록)</button>
                 </div>
               </div>` : ''}
 
-              ${activeView ? `<div class="oa-card">
-                <div class="oa-card-top">
-                  <strong style="font-size:14px">📄 /${escHtml(activeView.path)}</strong>
+              ${activeView ? `
+                <div class="oa-row" style="justify-content:space-between">
+                  <span class="oa-path">/${escHtml(activeView.path)}</span>
                   <span class="oa-ts">${activeView.text.length.toLocaleString()}자 · 약 ${estTokens(activeView.text).toLocaleString()} tok</span>
                 </div>
-                ${activeLints.length ? `<div class="oa-card is-err">${activeLints.map(l => `<div>⚠️ ${escHtml(l.message)}</div>`).join('')}</div>` : ''}
+                ${activeLints.length ? `<div class="oa-sv-card is-err">${activeLints.map(l => `<div style="font-size:12px;color:var(--oa-err)">⚠️ ${escHtml(l.message)}</div>`).join('')}</div>` : ''}
                 ${wsEditing && !activeView.readonly ? `<div data-ext-form="ov-ws-edit" style="display:flex;flex-direction:column;gap:8px">
                   <textarea class="oa-area is-code" name="f_content" data-oa-draft="ws_edit:${escHtml(activeView.path)}">${escHtml(draftOf(`ws_edit:${activeView.path}`, activeView.text))}</textarea>
                   <div class="oa-row">
-                    <button type="button" class="ext-app-btn primary" data-oa-submit="1" data-ext-action="ov-ws-save-now" data-path="${escHtml(activeView.path)}" data-stamp="${escHtml(activeView.stamp)}">💾 즉시 저장 (Undo 기록)</button>
-                    <button type="button" class="ext-app-btn" data-ext-action="ov-ws-save" data-path="${escHtml(activeView.path)}" data-stamp="${escHtml(activeView.stamp)}">📋 제안으로만 등록</button>
-                    <button type="button" class="ext-app-btn" data-ext-action="ov-ws-toggle-edit">취소</button>
+                    <button type="button" class="oa-mini-btn primary" data-oa-submit="1" data-ext-action="ov-ws-save-now" data-path="${escHtml(activeView.path)}" data-stamp="${escHtml(activeView.stamp)}">즉시 저장 (Undo)</button>
+                    <button type="button" class="oa-mini-btn" data-ext-action="ov-ws-save" data-path="${escHtml(activeView.path)}" data-stamp="${escHtml(activeView.stamp)}">제안 등록</button>
+                    <button type="button" class="oa-mini-btn" data-ext-action="ov-ws-toggle-edit">취소</button>
                   </div>
-                </div>` : `<pre class="oa-pre" style="max-height:440px">${escHtml(activeView.text || '(비어 있음)')}</pre>`}
-              </div>` : '<div class="oa-empty">왼쪽 탐색기에서 조회하거나 편집할 항목을 선택하세요.</div>'}
+                </div>` : `<pre class="oa-pre">${escHtml(activeView.text || '(비어 있음)')}</pre>`}
+              ` : '<div style="text-align:center;padding:28px 12px;color:var(--oa-tx3);font-size:12.5px">왼쪽 탐색기에서 문서를 선택하세요.</div>'}
 
-              <div class="oa-card" data-ext-form="ov-regex-tester">
-                <div class="oa-card-top">
-                  <strong style="font-size:13.5px">🧪 실시간 RisuAI 정규식 테스터</strong>
-                  <span class="oa-ts">실제 채팅을 바꾸지 않고 정규식 치환 결과를 미리 확인합니다</span>
+              <details class="oa-trace-box" data-ext-form="ov-regex-tester"${regexTestResult ? ' open' : ''}>
+                <summary class="oa-trace-sum"><span>실시간 RisuAI 정규식 테스터</span><span class="oa-ts">클릭하여 열기</span></summary>
+                <div class="oa-trace-body">
+                  <div class="oa-row">
+                    <input class="ext-app-input" name="f_pattern" placeholder="정규식 패턴 (비우면 #1 실행)" style="flex:1;font-size:12px">
+                    <input class="ext-app-input" name="f_flags" placeholder="플래그" value="g" style="width:66px;font-size:12px">
+                    <input class="ext-app-input" name="f_rep" placeholder="치환문 ($1 등)" style="flex:1;font-size:12px">
+                  </div>
+                  <textarea class="oa-area is-box" name="f_sample" style="min-height:64px;font-size:12px" placeholder="시험할 원문 텍스트를 입력하세요...">${escHtml(regexSampleText)}</textarea>
+                  <div class="oa-row"><button type="button" class="oa-mini-btn primary" data-ext-action="ov-regex-run">시험 실행</button></div>
+                  ${regexTestResult ? `<pre class="oa-pre">${escHtml(`변경 여부: ${regexTestResult.changed ? '예' : '아니오'}\n결과:\n${regexTestResult.after}`)}</pre>` : ''}
                 </div>
-                <div class="oa-row">
-                  <input class="ext-app-input" name="f_pattern" placeholder="정규식 패턴 (비워 두면 캐릭터 정규식 #1 실행)" style="flex:1">
-                  <input class="ext-app-input" name="f_flags" placeholder="플래그 (g)" value="g" style="width:90px">
-                  <input class="ext-app-input" name="f_rep" placeholder="치환문 ($1 등)" style="flex:1">
-                </div>
-                <textarea class="oa-area" name="f_sample" placeholder="시험할 원문 텍스트를 입력하세요...">${escHtml(regexSampleText)}</textarea>
-                <div class="oa-row">
-                  <button type="button" class="ext-app-btn" data-ext-action="ov-regex-run">▶️ 정규식 시험 실행</button>
-                </div>
-                ${regexTestResult ? `<pre class="oa-pre">${escHtml(`변경 여부: ${regexTestResult.changed ? '예' : '아니오'}\n결과:\n${regexTestResult.after}`)}</pre>` : ''}
-              </div>
+              </details>
             </div>
           </div>
         </div>`;
 
-        const sentinelBadgeCount = openFindings.length + pendingProposals.length;
+        const sideViewHtml = rightSideView !== 'none'
+          ? `<aside class="oa-sideview-pane${rightSideView === 'workspace' ? ' is-ws' : ''}" aria-label="오버시어 사이드뷰">
+              <div class="oa-sv-hdr">
+                <div class="oa-seg">
+                  <button type="button" class="oa-seg-btn${rightSideView === 'sentinel' ? ' is-on' : ''}" data-ext-action="ov-sideview-set" data-view="sentinel">${oaIcon('shield', 13)}<span>정합성${sentinelBadgeCount ? ` (${sentinelBadgeCount})` : ''}</span></button>
+                  <button type="button" class="oa-seg-btn${rightSideView === 'workspace' ? ' is-on' : ''}" data-ext-action="ov-sideview-set" data-view="workspace">${oaIcon('folder', 13)}<span>워크스페이스</span></button>
+                </div>
+                <button type="button" class="oa-icon-btn" data-ext-action="ov-sideview-close" title="사이드뷰 닫기" aria-label="닫기">${oaIcon('close', 15)}</button>
+              </div>
+              <div class="oa-sv-body">
+                ${rightSideView === 'workspace' ? wsHtml : sentinelTabHtml}
+              </div>
+            </aside>`
+          : '';
+
+        const unifiedHtml = `<div class="oa-shell">
+          ${topbarHtml}
+          <div class="oa-app-layout">
+            ${roomsPaneHtml}
+            ${chatPaneHtml}
+            ${sideViewHtml}
+          </div>
+        </div>`;
+
         return {
           flush: true,
           headerBadges: [
-            `🛡️ 건강도 ${ov.healthScore}점`,
-            isAuto ? (sentinelPreset === 'auto_care' ? '자율수호(자동복구)' : '자율감시(알림)') : '수동점검',
-            agentMode === 'edit' ? '🤖 에이전트: 즉시실행+Undo' : '🤖 에이전트: 승인후적용',
-            `작업·대화 ${st.thread.length}건`,
-            `고정지침 ${activePins}개`
+            `📌 OOC 고정 지침 ${activePins}개`
           ],
           headerActions: [
-            { action: 'ov-run-audit', label: '⚡ 무과금 감사', primary: true },
-            { action: 'ov-export-audit', label: '📤 리포트 내보내기' },
-            { action: 'ooc-clear-thread', label: '기록 비우기', danger: true, confirm: `스토리 반영을 체크하지 않은 대화·작업 기록 ${st.thread.length - checked}건을 비웁니다. 반영 ON 항목 ${checked}건과 고정 지침, Undo 원장은 안전하게 보존됩니다.`, confirmLabel: '비우기' }
+            { action: 'ooc-clear-thread', label: '현재 방 비우기', danger: true, confirm: `현재 대화방에서 스토리 반영을 체크하지 않은 기록 ${st.thread.length - checked}건을 비웁니다. 반영 ON 항목 ${checked}건과 고정 지침, Undo 원장은 안전하게 보존됩니다.`, confirmLabel: '비우기' }
           ],
-          tabs: [
-            { id: 'agent', label: `🤖 AI 작업 에이전트${pendingProposals.length ? ` (승인 ${pendingProposals.length})` : ''}`, html: `<style>${OA_CSS}</style>${agentTabHtml}` },
-            { id: 'sentinel', label: `🛡️ 정합성 모니터${sentinelBadgeCount ? ` (${sentinelBadgeCount})` : ''}`, html: `<style>${OA_CSS}</style>${sentinelTabHtml}` },
-            { id: 'risu', label: '🗂️ 워크스페이스', html: `<style>${OA_CSS}</style>${wsHtml}` }
-          ]
+          bodyHtml: `<style>${OA_CSS}</style>${unifiedHtml}`
         };
       },
 
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await resolveScope(ctx);
+        if (action === 'ov-toggle-rooms') {
+          roomsSidebarOpen = !roomsSidebarOpen;
+          return { ok: true };
+        }
+        if (action === 'ov-room-new') {
+          const room = await createRoom('', { scopeId });
+          editingEntryId = '';
+          showAddEntry = false;
+          renamingRoomId = '';
+          threadFilter = 'all';
+          return { ok: true, toast: `💬 새 대화방 '${room.title}'을(를) 만들었습니다.` };
+        }
+        if (action === 'ov-room-select') {
+          const room = await selectRoom(payload.id, { scopeId });
+          if (!room) return { ok: false, refresh: false, toast: '대화방을 찾을 수 없습니다.' };
+          editingEntryId = '';
+          showAddEntry = false;
+          renamingRoomId = '';
+          return { ok: true };
+        }
+        if (action === 'ov-room-rename-start') {
+          renamingRoomId = String(payload.id || '');
+          clearDraft('room_rename');
+          return { ok: true };
+        }
+        if (action === 'ov-room-rename-cancel') {
+          renamingRoomId = '';
+          clearDraft('room_rename');
+          return { ok: true };
+        }
+        if (action === 'ov-room-rename-save') {
+          const nextTitle = String(payload.title || draftOf('room_rename', '')).trim();
+          if (!nextTitle) return { ok: false, refresh: false, toast: '대화방 이름을 입력하세요.' };
+          const updated = await renameRoom(payload.id || renamingRoomId, nextTitle, { scopeId });
+          renamingRoomId = '';
+          clearDraft('room_rename');
+          if (!updated) return { ok: false, refresh: false, toast: '대화방을 찾을 수 없습니다.' };
+          return { ok: true, toast: `✏️ 대화방 이름을 '${updated.title}'(으)로 변경했습니다.` };
+        }
+        if (action === 'ov-room-delete') {
+          const res = await deleteRoom(payload.id, { scopeId });
+          if (!res.ok) return { ok: false, refresh: false, toast: '삭제할 대화방을 찾을 수 없습니다.' };
+          editingEntryId = '';
+          showAddEntry = false;
+          if (renamingRoomId === String(payload.id || '')) renamingRoomId = '';
+          return { ok: true, toast: '🗑 대화방을 삭제했습니다.' };
+        }
+        if (action === 'ov-sideview-toggle') {
+          const targetView = payload.view === 'workspace' ? 'workspace' : 'sentinel';
+          rightSideView = rightSideView === targetView ? 'none' : targetView;
+          return { ok: true };
+        }
+        if (action === 'ov-sideview-set') {
+          rightSideView = payload.view === 'workspace' ? 'workspace' : 'sentinel';
+          return { ok: true };
+        }
+        if (action === 'ov-sideview-close') {
+          rightSideView = 'none';
+          return { ok: true };
+        }
+        if (action === 'ov-ws-toggle-tree') {
+          wsTreeOpen = !wsTreeOpen;
+          return { ok: true };
+        }
+        if (action === 'ov-ws-toggle-root') {
+          const rid = String(payload.root || '').trim();
+          if (rid) wsCollapsedRoots[rid] = !wsCollapsedRoots[rid];
+          return { ok: true };
+        }
+        if (action === 'ov-toggle-attach-menu') {
+          attachMenuOpen = !attachMenuOpen;
+          return { ok: true };
+        }
+        if (action === 'ov-attach-sync') {
+          attachMenuOpen = false;
+          const msg = lastAttachToast;
+          lastAttachToast = '';
+          return { ok: true, ...(msg ? { toast: msg } : {}) };
+        }
+        if (action === 'ov-remove-attachment') {
+          const targetId = String(payload.id || '');
+          pendingAttachments = pendingAttachments.filter(a => a.id !== targetId);
+          return { ok: true };
+        }
+        if (action === 'ov-clear-attachments') {
+          pendingAttachments = [];
+          return { ok: true, toast: '📎 첨부 목록을 비웠습니다.' };
+        }
         if (action === 'ov-unified-submit' || action === 'ooc-ask') {
           const q = String(payload.question || draftOf('main_question', '')).trim();
-          if (!q) return { ok: false, refresh: false, toast: '지시할 작업이나 질문 내용을 입력하세요.' };
+          const queuedAttachments = pendingAttachments.slice();
+          if (!q && !queuedAttachments.length) return { ok: false, refresh: false, toast: '지시할 작업·질문 내용을 입력하거나 파일/이미지를 첨부하세요.' };
           clearDraft('main_question');
+          pendingAttachments = [];
+          attachMenuOpen = false;
           const rMode = String(payload.routeMode || payload.mode || chatInputMode || 'auto');
           if (rMode === 'agent' || rMode === 'overseer') {
-            const entry = await runAgent(q, { scopeId, personaMode: payload.personaMode, workMode: agentExecModeOf() });
+            const entry = await runAgent(q, { scopeId, personaMode: payload.personaMode, workMode: agentExecModeOf(), attachments: queuedAttachments });
             return {
               ok: true,
               toast: entry.appliedCount
@@ -8880,7 +9981,8 @@
             mode: rMode,
             autoRoute: rMode === 'auto',
             personaMode: payload.personaMode,
-            workMode: agentExecModeOf()
+            workMode: agentExecModeOf(),
+            attachments: queuedAttachments
           });
           return {
             ok: true,
@@ -8891,9 +9993,12 @@
         }
         if (action === 'ov-agent-ask') {
           const q = String(payload.question || draftOf('main_question', '')).trim();
-          if (!q) return { ok: false, refresh: false, toast: '오버시어에게 지시할 내용을 입력하세요.' };
+          const queuedAttachments = pendingAttachments.slice();
+          if (!q && !queuedAttachments.length) return { ok: false, refresh: false, toast: '오버시어에게 지시할 내용을 입력하세요.' };
           clearDraft('main_question');
-          await runAgent(q, { scopeId, personaMode: payload.personaMode, workMode: agentExecModeOf() });
+          pendingAttachments = [];
+          attachMenuOpen = false;
+          await runAgent(q, { scopeId, personaMode: payload.personaMode, workMode: agentExecModeOf(), attachments: queuedAttachments });
           return { ok: true, toast: '🤖 작업 에이전트 실행을 마쳤습니다.' };
         }
         if (action === 'ov-playbook') {
@@ -8922,7 +10027,6 @@
             ...openList.map((f, i) => `${i + 1}. [${f.id}] (${f.pillar}/${f.rule}) ${f.title} — ${f.detail}`)
           ].join('\n');
           const entry = await runAgent(prompt, { scopeId, workMode: agentExecModeOf() });
-          switchAppTab('agent');
           return { ok: true, toast: `🤖 에이전트가 정합성 이슈 검토·수리를 마쳤습니다 (${entry.appliedCount || 0}건 적용).` };
         }
         if (action === 'ov-agent-fix-finding') {
@@ -8931,8 +10035,7 @@
           if (!f) return { ok: false, refresh: false, toast: '이슈를 찾을 수 없습니다.' };
           const prompt = `정합성 감사 이슈 [${f.id}] (${f.pillar}/${f.rule}) "${f.title}" (${f.detail}) 문제를 확인하고 가장 적절한 도구로 해결해 줘.`;
           await runAgent(prompt, { scopeId, workMode: agentExecModeOf() });
-          switchAppTab('agent');
-          return { ok: true, toast: '🤖 에이전트 탭에서 이슈 해결 결과를 확인하세요.' };
+          return { ok: true, toast: '🤖 왼쪽 대화창에서 이슈 해결 결과를 확인하세요.' };
         }
         if (action === 'ov-lock-tr-speech') {
           const speaker = textOf(payload.name || '');
@@ -9314,6 +10417,13 @@
       buildThreadBlock,
       buildInjection: async (opts = {}) => buildInjection(await loadState(await resolveScope(opts))),
 
+      // Multi-room conversation management API
+      createRoom,
+      selectRoom,
+      renameRoom,
+      deleteRoom,
+      listRooms,
+
       // New LIBRA Overseer, Auto-Overseer, Export & RisuAI Computing surface
       runSessionAudit,
       auditSession: runSessionAudit,
@@ -9362,8 +10472,152 @@
       lintCbsText,
       lintRegexScript,
       testRegexOnText,
+      sanitizeOutput: (text, options = {}) => sanitizeOutputDetailed(text, options).text,
+      sanitizeOutputDetailed: (text, options = {}) => sanitizeOutputDetailed(text, options),
       selfCheck
     });
+
+    // ── Zero-LLM afterRequest Output Post-Processing (5 core sanitizers) ──
+    const opEntityNameCache = { at: 0, scopeId: '', names: [] };
+    const opHostPersonaCache = { at: 0, name: '' };
+    const opReadHostPersonaName = async () => {
+      const nowMs = Date.now();
+      if (opHostPersonaCache.at && (nowMs - opHostPersonaCache.at) < 30000) return opHostPersonaCache.name;
+      try {
+        const api = getHostApi();
+        const db = typeof api?.getDatabase === 'function' ? await api.getDatabase(['username', 'personas', 'selectedPersona']) : null;
+        if (!db || typeof db !== 'object') return '';
+        const personas = Array.isArray(db.personas) ? db.personas : [];
+        const selIdx = Number(db.selectedPersona);
+        const raw = (Number.isInteger(selIdx) && selIdx >= 0 && personas[selIdx]?.name) || db.username || '';
+        const clean = opCleanEntityName(raw);
+        opHostPersonaCache.at = nowMs;
+        opHostPersonaCache.name = clean;
+        return clean;
+      } catch (_) {
+        return '';
+      }
+    };
+    const opGatherEntityNames = async (scopeId) => {
+      const cfg = settings();
+      const out = new Set();
+      const addClean = (raw) => { const c = opCleanEntityName(raw); if (c) out.add(c); };
+      const nowMs = Date.now();
+      if (opEntityNameCache.scopeId === scopeId && opEntityNameCache.at && (nowMs - opEntityNameCache.at) < 15000) {
+        opEntityNameCache.names.forEach(addClean);
+        String(cfg.extraEntityNames || '').split(/[\n,]+/).forEach(addClean);
+        return [...out];
+      }
+      let st = null;
+      try {
+        const ecSvc = sdk.services?.get?.('entityCore') || (typeof globalThis !== 'undefined' ? globalThis.LIBRA_EntityCoreAPI : null);
+        if (typeof ecSvc?.getState === 'function') st = await ecSvc.getState(scopeId).catch(() => null);
+      } catch (_) {}
+      if (!st) {
+        try {
+          const ps = getHostApi()?.pluginStorage;
+          if (typeof ps?.getItem === 'function') {
+            const rawSt = await ps.getItem(`libra:ext:v2:libra.entity.core:${scopeId}:state`).catch(() => null);
+            st = typeof rawSt === 'string' ? JSON.parse(rawSt) : rawSt;
+          }
+        } catch (_) {}
+      }
+      const entList = st?.entities && typeof st.entities === 'object' ? Object.values(st.entities) : [];
+      for (const ent of entList) {
+        if (!ent || typeof ent !== 'object' || String(ent.key || '').toLowerCase() === '@persona') continue;
+        addClean(ent.name);
+        if (Array.isArray(ent.aliases)) {
+          for (const a of ent.aliases) {
+            const cleaned = opCleanEntityName(a);
+            if (cleaned && /[가-힣]/.test(cleaned) && cleaned.length >= 2) addClean(cleaned);
+          }
+        }
+      }
+      if (!out.size) {
+        try {
+          const snap = await sdk.memory.getSnapshot({ scopeId });
+          for (const c of (snap?.continuityState?.characters || [])) addClean(c?.name);
+          for (const n of (snap?.lastSceneHead?.cast || [])) addClean(n);
+        } catch (_) {}
+      }
+      const hostPersona = await opReadHostPersonaName();
+      if (hostPersona) addClean(hostPersona);
+      opEntityNameCache.at = nowMs;
+      opEntityNameCache.scopeId = scopeId;
+      opEntityNameCache.names = [...out];
+      String(cfg.extraEntityNames || '').split(/[\n,]+/).forEach(addClean);
+      return [...out];
+    };
+    const opReadLiveChatMessages = async () => {
+      const api = getHostApi();
+      try {
+        const ci = typeof api?.getCurrentCharacterIndex === 'function' ? await api.getCurrentCharacterIndex() : 0;
+        const chi = typeof api?.getCurrentChatIndex === 'function' ? await api.getCurrentChatIndex() : 0;
+        const chatObj = typeof api?.getChatFromIndex === 'function'
+          ? await api.getChatFromIndex(ci, chi)
+          : (await api?.getCharacter?.())?.chats?.[0];
+        return Array.isArray(chatObj?.message) ? chatObj.message : [];
+      } catch (_) {
+        return [];
+      }
+    };
+    const sanitizeOutputDetailed = (text, options = {}) => {
+      const cfg = settings();
+      let cur = String(text ?? '');
+      const fixes = [];
+      if (!cur || cfg.enabled === false || cfg.outputPostProcess === false || opIsOocText(cur)) return { text: cur, fixes };
+      const bypassForeign = options.ignoreBridgeBypass ? false : opShouldBypassForForeignBridge(cur);
+      const baseEntities = Array.isArray(options.entityNames) ? options.entityNames : opEntityNameCache.names;
+      const extraList = String(cfg.extraEntityNames || '').split(/[\n,]+/).map(opCleanEntityName).filter(Boolean);
+      const entities = [...new Set([...baseEntities, ...extraList].map(opCleanEntityName).filter(Boolean))];
+      const step = (kind, label, fn) => {
+        const prev = cur;
+        const next = fn(prev);
+        if (typeof next !== 'string' || next === prev) return;
+        cur = next;
+        fixes.push({ kind, label });
+      };
+      if (cfg.redactSecretMarkup !== false) step('secret', '[[비밀]]·[[공개]] 마크업 제거', opRedactVisibleSecretMarkup);
+      if (!bypassForeign) {
+        if (cfg.stripDialogueShadow !== false && options.userText) {
+          step('shadow', '첫머리 유저 대사 메아리 제거', t => opStripLeadingDialogueShadow(t, options.userText).text);
+        }
+        if (cfg.trimExcessiveEllipses !== false) {
+          step('ellipsis', '과도한 말줄임표 정리', opTrimExcessiveEllipses);
+        }
+        if (cfg.repairNarrativeSpacing !== false) {
+          step('spacing', '붙어 버린 한국어 띄어쓰기 보정', t => opRepairKoreanNarrativeSpacing(t, entities));
+        }
+        if (cfg.fixEntityParticles !== false && entities.length) {
+          step('particle', '이름 뒤 조사 교정', t => opNormalizeKoreanEntityParticles(t, entities));
+        }
+      }
+      return { text: cur, fixes, bypassedForeign: bypassForeign };
+    };
+    const onAfterRequest = async (content, type) => {
+      if (stopped) return content;
+      const cfg = settings();
+      if (cfg.enabled === false || cfg.outputPostProcess === false) return content;
+      // Avoid double-sanitizing if legacy Output Guard is still installed and active.
+      if (typeof globalThis !== 'undefined' && globalThis.LIBRA_OutputGuardAPI) return content;
+      const t = String(type || '').toLowerCase();
+      if (t && !['model', 'normal', 'continue', 'reroll', 'chat'].includes(t)) return content;
+      try {
+        const scopeId = await resolveScope({});
+        const msgs = await opReadLiveChatMessages();
+        const lastUser = [...msgs].reverse().find(m => String(m?.role || '').toLowerCase() === 'user');
+        const userText = String(lastUser?.data ?? lastUser?.content ?? '');
+        const entities = await opGatherEntityNames(scopeId);
+        const res = sanitizeOutputDetailed(content, { userText, entityNames: entities });
+        return res.text;
+      } catch (_) {
+        return content;
+      }
+    };
+    const opHostApi = getHostApi();
+    if (typeof opHostApi?.addRisuReplacer === 'function') {
+      try { opHostApi.addRisuReplacer('afterRequest', onAfterRequest); } catch (_) {}
+    }
 
     sdk.services.provide('overseer', apiPublic);
     if (typeof globalThis !== 'undefined') {
@@ -9424,11 +10678,22 @@
       try { detachDomEnhancer?.(); } catch (_) {}
       detachDomEnhancer = null;
       uiDrafts.clear();
+      pendingAttachments = [];
+      attachMenuOpen = false;
       invalidateViewsCache();
       stateCache.clear();
       overseerCache.clear();
       readViewStamps.clear();
       canonProfileCache = { stamp: '', profile: null };
+      opEntityNameCache.at = 0;
+      opEntityNameCache.scopeId = '';
+      opEntityNameCache.names = [];
+      opHostPersonaCache.at = 0;
+      opHostPersonaCache.name = '';
+      const api = getHostApi();
+      if (typeof api?.removeRisuReplacer === 'function') {
+        try { api.removeRisuReplacer('afterRequest', onAfterRequest); } catch (_) {}
+      }
       if (typeof globalThis !== 'undefined') {
         if (globalThis.LIBRA_OocAssistantAPI === apiPublic) {
           try { delete globalThis.LIBRA_OocAssistantAPI; } catch (_) {}
@@ -9493,7 +10758,7 @@
               }));
             }
           }
-          const allCheckedEntries = (Array.isArray(st?.thread) ? st.thread : [])
+          const allCheckedEntries = allCheckedEntriesOf(st)
             .filter(e => e && e.inject === true && (e.answer || e.question));
           if (allCheckedEntries.length > 2) compilerClipped = true;
           const checkedEntries = allCheckedEntries.slice(-2);

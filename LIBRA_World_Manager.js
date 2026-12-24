@@ -6,7 +6,7 @@
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
-//@allowed-ipc libra_hand_summary libra_translation_bridge maru-provider-hub
+//@allowed-ipc libra_hand_summary libra_translation_bridge libra_expanded_universe maru-provider-hub
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -51,6 +51,7 @@
         'libra_hypav3_linker',
         'libra_hand_summary',
         'libra_translation_bridge',
+        'libra_expanded_universe',
         'maru-provider-hub'
     ]);
 
@@ -6073,6 +6074,29 @@
             profile: wantsAux && hasAux ? 'aux' : 'primary'
         };
     };
+    const resolveOverrideLlmConfig = (config, rawOverride = null) => {
+        if (!rawOverride || typeof rawOverride !== 'object') return null;
+        const baseConfig = config || {};
+        const primary = baseConfig.llm || {};
+        const aux = (baseConfig.auxLlm && baseConfig.auxLlm.enabled) ? baseConfig.auxLlm : null;
+        const normalized = normalizeLlmProfile(rawOverride, DEFAULT_LLM_PROFILE());
+        const prov = canonicalProvider(normalized.provider);
+        const matchingBase = (canonicalProvider(primary.provider) === prov ? primary : null)
+            || (aux && canonicalProvider(aux.provider) === prov ? aux : null);
+        const effectiveKey = String(normalized.key || (matchingBase ? matchingBase.key : '') || '').trim();
+        const effectiveUrl = String(normalized.url || (matchingBase ? matchingBase.url : '') || '').trim();
+        const resolved = {
+            ...normalized,
+            key: effectiveKey,
+            url: effectiveUrl
+        };
+        return {
+            config: { ...baseConfig, useLLM: true, llm: resolved },
+            profile: 'primary',
+            llm: resolved,
+            ready: isProviderConfigReady(resolved)
+        };
+    };
     const isLLMProfileConfigured = (config, profile = 'primary') => {
         if (!config?.useLLM) return false;
         const resolved = getLLMProfileConfig(config, profile);
@@ -7867,6 +7891,14 @@
                 return index;
             };
 
+            const PRESET_DIRECTIVE_BLOCK_RE = /(?:\r?\n)*\[(?:장면 진행력|Scene Progression Drive|場面進行力|목표 분량|Target Length|目標分量)\s*:[^\]]*\]/g;
+            const CONTINUE_CUE_RE = /^\s*(?:\*says nothing\*?|상황을\s*계속\s*이어가\s*(?:주세요|줘|라|요)?\.?|계속\s*(?:이어가|진행해?)\s*(?:주세요|줘|라|요)?\.?|이어서\s*(?:진행해?|써)\s*(?:주세요|줘|라|요)?\.?|계속\.?|진행해?\s*(?:주세요|줘|라|요)?\.?|Please\s+continue(?:\s+the\s+(?:scene|story|situation))?\.?|continue(?:\s+the\s+(?:scene|story|situation))?\.?|状況を続けてください。?|続けて(?:ください)?。?)\s*$/i;
+            const stripPresetDirectives = (text = '') => String(text ?? '').replace(PRESET_DIRECTIVE_BLOCK_RE, '').trim();
+            const isContinueCueOnly = (text = '') => {
+                const core = stripPresetDirectives(stripDualMarkup(String(text ?? '')));
+                return Boolean(core && CONTINUE_CUE_RE.test(core));
+            };
+
             const isEntryIntact = (entry, rawText) => {
                 if (!entry) return false;
                 const hRaw = hash32(rawText);
@@ -7957,12 +7989,27 @@
                 if (!list.length || !scope?.chat) return { messages: list, changedCount: 0, inputTranslated: false };
                 const connected = isConnected();
                 const st = getSettings() || {};
-                if (st.restoreOriginalInContext === false) return { messages: list, changedCount: 0, inputTranslated: false };
+                const restoreCtx = st.restoreOriginalInContext !== false;
+                const canTranslateInput = connected && st.enabled !== false && st.autoTranslate !== false && st.translateUserInput !== false && typeof ExtensionKernel?.deliverSystemIpc === 'function';
+                if (!restoreCtx && !canTranslateInput) return { messages: list, changedCount: 0, inputTranslated: false };
                 let ledger = await readLedger(scope.chat, scope.rawScopeId);
                 if (!connected && !ledger) return { messages: list, changedCount: 0, inputTranslated: false };
 
                 let inputTranslated = false;
-                if (connected && st.enabled !== false && st.translateUserInput === true && typeof ExtensionKernel?.deliverSystemIpc === 'function') {
+                const liveChatMsgs = Array.isArray(scope.chat?.message) ? scope.chat.message : [];
+                const liveById = new Map();
+                for (let j = 0; j < liveChatMsgs.length; j += 1) {
+                    const cid = String(liveChatMsgs[j]?.chatId || '').trim();
+                    if (cid) liveById.set(cid, liveChatMsgs[j]);
+                }
+                const isLiveContinueUserMsg = (msg) => {
+                    if (String(msg?.role || '').toLowerCase() !== 'user') return false;
+                    const mid = String(msg?.memo || msg?.chatId || '').trim();
+                    if (mid && liveById.has(mid) && isContinueCueOnly(readMessageRawText(liveById.get(mid)))) return true;
+                    return isContinueCueOnly(readMessageRawText(msg));
+                };
+
+                if (canTranslateInput) {
                     let tailIdx = -1;
                     for (let i = list.length - 1; i >= 0; i -= 1) {
                         const r = String(list[i]?.role || '').toLowerCase();
@@ -7974,11 +8021,12 @@
                     if (tailIdx >= 0) {
                         const tailMsg = list[tailIdx];
                         const tailRaw = readMessageRawText(tailMsg);
-                        const tailClean = stripDualMarkup(tailRaw).trim();
+                        const tailClean = stripPresetDirectives(stripDualMarkup(tailRaw));
                         const tailCheck = ledger ? resolveMessage(tailMsg, ledger) : { bridgeResolved: false, userEdited: false };
                         const shouldTranslateInput = Boolean(
                             tailClean
                             && /[가-힣]/.test(tailClean)
+                            && !isLiveContinueUserMsg(tailMsg)
                             && (!tailCheck.bridgeResolved && (!tailCheck.userEdited || st.retranslateEditedInput !== false))
                         );
                         if (shouldTranslateInput) {
@@ -8012,6 +8060,7 @@
                     }
                 }
 
+                if (!restoreCtx) return { messages: list, changedCount: inputTranslated ? 1 : 0, inputTranslated };
                 const useLegacyYumi = connected && st.readLegacyYumi !== false && st.restoreLegacyYumiInContext === true;
                 if (!ledger && !useLegacyYumi && !inputTranslated) return { messages: list, changedCount: 0, inputTranslated: false };
 
@@ -8027,12 +8076,15 @@
                     let nextText = m.content;
                     let resolved = false;
                     if (ledger) {
-                        const r = resolveMessage(m, ledger);
-                        if (r.bridgeResolved && r.text) {
-                            nextText = r.text;
-                            resolved = true;
-                        } else if (m.content.includes('data-lb-tr')) {
-                            nextText = r.text;
+                        // Never substitute a stale ledger entry onto an empty-input / continue cue user message.
+                        if (!isLiveContinueUserMsg(m)) {
+                            const r = resolveMessage(m, ledger);
+                            if (r.bridgeResolved && r.text) {
+                                nextText = r.text;
+                                resolved = true;
+                            } else if (m.content.includes('data-lb-tr')) {
+                                nextText = r.text;
+                            }
                         }
                     }
                     if (!resolved && useLegacyYumi && nextText.includes(yumi.MARKER_PREFIX)) {
@@ -10950,6 +11002,48 @@
             const rest = Math.floor((days % 365) / 30);
             return '\uC57D ' + yrs + '\uB144' + (rest ? ' ' + rest + '\uAC1C\uC6D4' : '') + ' \uC804 (' + days + '\uC77C \uC804)';
         };
+        const RELATIVE_DAY_WORD_RE = /(?:어제(?:저녁|아침|낮)?|어젯밤|어젯새벽|그저께|그끄저께|오늘(?:밤|아침|저녁|낮)?|내일(?:모레|아침|저녁|밤)?|모레|다음\s*날|이튿날|전날|전일|\byesterday\b|\blast\s+night\b|\btoday\b|\btonight\b|\btomorrow\b|\bnext\s+day\b)/i;
+        const hasUnquotedRelativeDayWord = (text = '') => {
+            const stripped = String(text || '').replace(/(['"“”‘’「」『』])(?:\\.|(?!\1).){1,60}\1/g, ' ');
+            return RELATIVE_DAY_WORD_RE.test(stripped);
+        };
+        const formatStoryYmd = (parsed) => {
+            if (!parsed || !Number.isFinite(parsed.day)) return '';
+            const d = new Date(parsed.day * 86400000);
+            const y = d.getUTCFullYear();
+            const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+            const dd = String(d.getUTCDate()).padStart(2, '0');
+            return `${y}-${m}-${dd}`;
+        };
+        const formatCalendarDayElapsed = (pastText, nowText) => {
+            const p = parseStoryDate(pastText);
+            const n = parseStoryDate(nowText);
+            if (!p || !n) return null;
+            const days = n.day - p.day;
+            if (days < 0) return null;
+            const ymd = formatStoryYmd(p);
+            const shortMd = ymd.slice(5);
+            const elapsed = days === 0
+                ? '오늘'
+                : (days === 1
+                    ? '어제 (1일 전)'
+                    : (days === 2
+                        ? '그저께 (2일 전)'
+                        : (days < 7
+                            ? `${days}일 전`
+                            : describeElapsed(pastText, nowText))));
+            return { days, ymd, shortMd, elapsed };
+        };
+        const annotateStaleRelativeDayText = (text = '', recordedTime = '', nowTime = '', recordedTurn = 0) => {
+            const raw = String(text || '');
+            if (!raw || /기준\]/.test(raw) || !hasUnquotedRelativeDayWord(raw)) return raw;
+            const info = formatCalendarDayElapsed(recordedTime, nowTime);
+            if (!info || info.days <= 0) return raw;
+            const tag = recordedTurn > 0
+                ? `[T${recordedTurn}·${info.ymd}(${info.elapsed}) 기준]`
+                : `[${info.ymd}(${info.elapsed}) 기준]`;
+            return `${raw} ${tag}`;
+        };
 
         const computeEpisodeTimeRange = (turnRecs = []) => {
             const vals = turnRecs.map(r => String(r?.computedTime?.display || r?.packet?.time || '').trim()).filter(v => v && v !== '불명');
@@ -12953,7 +13047,8 @@
                     'W: <Persistent world/setting shifts>',
                     'N: <Major plot events completed>',
                     'P: <Unresolved hooks carried forward>',
-                    'RESOLVED: <hook keys resolved, superseded, or made moot in this episode>'
+                    'RESOLVED: <hook keys resolved, superseded, or made moot in this episode>',
+                    'Temporal anchoring: avoid bare relative-day words (어제/어젯밤/오늘/내일/다음 날/yesterday/today/tomorrow) in E/W/N/P values outside verbatim quotes; anchor to the story date (e.g. 1월 12일 밤) or neutral phrasing (그날 밤/당시/이전) so facts stay accurate days later.'
                 ];
             }
             return [
@@ -12976,7 +13071,8 @@
                         'When updating a character state shown in CURRENT KNOWN STATE, keep still-valid details instead of dropping them, and omit unchanged facts.',
                         'Close a hook when this turn shows it done, cancelled, refused, failed, made impossible, OR superseded/made moot because its premise was fulfilled or overtaken at a higher level (e.g., demanding a phone call or video proof after meeting the person directly). A scene change, a time skip or the hook going unmentioned does not close it.',
                         'Standing rules, long-term goals and ongoing relationships stay open. If a compound promise/request has parts that are now done or superseded while another part remains active, close the old hook id in RESOLVED and write a new P line containing ONLY the still-active remainder (never leave a superseded part open).'
-                    ])
+                    ]),
+                'Temporal anchoring: avoid bare relative-day words (어제/어젯밤/오늘/내일/다음 날/yesterday/today/tomorrow) in E/W/N/P values outside verbatim quotes; anchor them to the story date (e.g. 1월 12일 밤, 1월 16일 아침) or neutral phrasing (그날 밤/당시/이전) so stored facts do not become misleading on later days.'
             ];
         };
 
@@ -14595,6 +14691,7 @@
                 // current fields so the model can tell stale facts from fresh ones; superseded past values
                 // are printed separately below as `- (과거) ...`. Trust engine labels ride on the suffix.
                 const orderedBuckets = [...bucketed.values()].sort((a, b) => Number(Boolean(b.isIdentity)) - Number(Boolean(a.isIdentity)));
+                const turnTimeMap = focus?.turnTimeByTurn instanceof Map ? focus.turnTimeByTurn : null;
                 const attrs = orderedBuckets.map(x => {
                     const fieldEv = c.fieldEvidence?.[x.k];
                     const isStale = !x.isIdentity && x.evTurn > 0 && (refTurn - x.evTurn) > 6;
@@ -14603,7 +14700,11 @@
                     const trustTag = trustTagForField(fieldEv);
                     if (trustTag) labels.push(trustTag.trim());
                     const suffix = labels.length ? ` ${labels.join(' ')}` : '';
-                    return `${x.k}=${x.v}${suffix}`;
+                    const recTime = turnTimeMap && x.evTurn > 0 ? (turnTimeMap.get(x.evTurn) || '') : '';
+                    const displayVal = recTime && sceneTime
+                        ? annotateStaleRelativeDayText(x.v, recTime, sceneTime, x.evTurn)
+                        : x.v;
+                    return `${x.k}=${displayVal}${suffix}`;
                 }).slice(0, 7).join('; ');
                 if (attrs) lines.push(`- ${c.name}: ${attrs}`);
                 // Superseded past values stay inside the state section (dash-prefixed, not a [SECTION]).
@@ -14620,7 +14721,12 @@
                     .sort((a, b) => Number(b[1].supersededAtTurn || 0) - Number(a[1].supersededAtTurn || 0))
                     .slice(0, 2)
                     // The superseding record id is an internal hash the model cannot use; the turn is enough.
-                    .map(([k, h]) => `- (과거) ${c.name}.${k}=${h.value} (T${Number(h.supersededAtTurn || 0)}에 대체됨)`);
+                    .map(([k, h]) => {
+                        const hTurn = Number(h.recordedAtTurn || h.turnIdx || 0);
+                        const hRecTime = turnTimeMap && hTurn > 0 ? (turnTimeMap.get(hTurn) || '') : '';
+                        const hVal = hRecTime && sceneTime ? annotateStaleRelativeDayText(h.value, hRecTime, sceneTime, hTurn) : h.value;
+                        return `- (과거) ${c.name}.${k}=${hVal} (T${Number(h.supersededAtTurn || 0)}에 대체됨)`;
+                    });
                 for (const hl of histLines) lines.push(hl);
             }
             for (const rel of (projectedState.relationships || []).slice(0, 12)) {
@@ -15430,11 +15536,18 @@
             if (activeSceneTime && projectedState?.narrative && activeSceneTime !== projectedState.narrative.sceneTime) {
                 projectedState.narrative.sceneTime = activeSceneTime;
             }
+            const turnTimeByTurn = new Map();
+            for (const r of active) {
+                const tIdx = Number(r?.turnIdx || 0);
+                const tStr = String(r?.computedTime?.display || r?.packet?.time || '').trim();
+                if (tIdx > 0 && tStr && tStr !== '불명') turnTimeByTurn.set(tIdx, tStr);
+            }
             const lifecycle = buildMemoryLifecycle(active, activeEps, { pruneStaleHooks: pruneStale });
             const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, store?.manifest?.lastSceneHead?.loc || '', activeSceneTime, {
                 text: focusText || queryText,
                 cast: Array.isArray(store?.manifest?.lastSceneHead?.cast) ? store.manifest.lastSceneHead.cast : [],
-                resolvedHooks: lifecycle.recentResolvedHooks || []
+                resolvedHooks: lifecycle.recentResolvedHooks || [],
+                turnTimeByTurn
             });
             // Current values per character field/relationship, used to keep recalled past values
             // from reading as live facts (see reconcileRecalledClaim).
@@ -15730,7 +15843,7 @@
                 `- Keep each character's memories, traits, and history strictly isolated to that entity; never project ${charLabel} or past-actor traits onto other/new NPCs, and preserve actor/target roles.`,
                 '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.',
                 '- Current scene state strictly outranks past promises/requests: if the current continuity state, [OBSOLETE / RESOLVED HOOKS], or recent dialogue shows an older deal, request, or condition in [PAST EPISODES] or chat history has already been fulfilled, superseded, or rendered moot by a later event (e.g., requesting a call after meeting the person directly), NEVER revive or re-demand it.',
-                '- When recalling a past event, state its exact date/time from memory and judge how long ago it was from the current story time in [TIME AWARENESS]; never call an older event "yesterday", "the other day" or "recently" unless the dates really are that close.',
+                '- When recalling a past event, judge how long ago it was from [TIME AWARENESS] and match the actual calendar gap: reserve "어제/어젯밤/yesterday" strictly for events exactly 1 calendar day before Now. For older events (2+ days ago) or when exact days feel unnatural in dialogue, use the true elapsed time ("그저께", "N일 전", exact date) or a general phrasing ("저번", "지난번", "그때") — never lump older events into "어제". Relative-day words inside older memories refer to their recorded turn/date, not Now.',
                 ...(temporalRecon ? ['- Time precedence: the current continuity state, the archive updates and the latest visible turns describe NOW; recalled items describe the moment they were recorded. Where they differ the current value wins and the old one is history: values marked "(과거값 → 현재 …)" or "[이후 변화 …]" have already changed, so use them only for recollection or contrast, never as the present.'] : [])
             ].join('\n'));
             if (pickedEps.length) {
@@ -15785,13 +15898,35 @@
             const nowTimeText = String(activeSceneTime || store.manifest?.storyClock?.display || '').trim();
             const agoOf = (t) => (nowTimeText ? describeElapsed(t, nowTimeText) : '');
             if (parseStoryDate(nowTimeText)) {
+                const daySpans = [];
+                for (const r of active) {
+                    const tIdx = Number(r?.turnIdx || 0);
+                    const tStr = turnTimeByTurn.get(tIdx) || '';
+                    const info = tStr ? formatCalendarDayElapsed(tStr, nowTimeText) : null;
+                    if (!info) continue;
+                    const last = daySpans[daySpans.length - 1];
+                    if (last && last.ymd === info.ymd) {
+                        last.endTurn = tIdx;
+                    } else {
+                        daySpans.push({ ymd: info.ymd, elapsed: info.elapsed, days: info.days, startTurn: tIdx, endTurn: tIdx });
+                    }
+                }
+                const hasPastDays = daySpans.some(s => s.days > 0);
+                const spanLines = daySpans.slice(-8).map(s => (
+                    `- ${s.startTurn === s.endTurn ? `T${s.startTurn}` : `T${s.startTurn}~T${s.endTurn}`} (${s.ymd}): ${s.elapsed}`
+                ));
                 const agoLines = pickedEps
                     .map(ep => ({ ep, ago: agoOf(ep.timeRange) }))
                     .filter(x => x.ago)
                     .slice(-8)
                     .map(x => `- EP${x.ep.seq} (${String(x.ep.timeRange).trim()}): ${x.ago}`);
+                const timeRuleLine = hasPastDays || agoLines.length
+                    ? "※ 과거 시점 표현 규칙: '어제/어젯밤'은 정확히 1일 전 사건에만 사용할 것. 2일 이상 전 사건이나 날짜가 자연스럽지 않을 때는 실제 경과(그저께·N일 전·M월 D일) 또는 범용 표현('저번', '지난번', '그때')을 쓰고, 과거 턴 기록 안의 '어제/오늘/내일'은 현재가 아닌 해당 기록일 기준으로 해석할 것."
+                    : '';
                 pushDynamicSection('[TIME AWARENESS]', [
                     { text: `Now (story time): ${nowTimeText}`, keep: true },
+                    ...(timeRuleLine ? [{ text: timeRuleLine, keep: true }] : []),
+                    ...spanLines.map((text, i) => ({ text, drop: spanLines.length - i })),
                     // the oldest episode's line goes first
                     ...agoLines.map((text, i) => ({ text, drop: agoLines.length - i }))
                 ]);
@@ -16057,7 +16192,12 @@
                         }
                         const sb = secretByRecId.get(stItem.rec.id);
                         const secBadge = sb ? ` ${formatSecretBoundaryBadge(sb)}` : '';
-                        items.push(`- [T${stItem.rec.turnIdx}] ${formattedItem}${reconSuffix}${secBadge}`);
+                        const turnTimeStr = turnTimeByTurn.get(Number(stItem.rec.turnIdx || 0)) || '';
+                        const turnDayInfo = (nowTimeText && turnTimeStr) ? formatCalendarDayElapsed(turnTimeStr, nowTimeText) : null;
+                        const turnTag = (turnDayInfo && turnDayInfo.days > 0)
+                            ? `[T${stItem.rec.turnIdx} · ${turnDayInfo.shortMd}(${turnDayInfo.elapsed})]`
+                            : `[T${stItem.rec.turnIdx}]`;
+                        items.push(`- ${turnTag} ${formattedItem}${reconSuffix}${secBadge}`);
                         if (items.length >= axLimit) break;
                     }
                     if (items.length >= axLimit) break;
@@ -18799,7 +18939,7 @@
                 if (!key || seen.has(key)) continue;
                 seen.add(key);
                 const rawType = String(field?.type || 'string').trim().toLowerCase();
-                const type = ['boolean', 'number', 'string', 'select', 'textarea'].includes(rawType) ? rawType : 'string';
+                const type = ['boolean', 'number', 'string', 'select', 'textarea', 'password'].includes(rawType) ? rawType : 'string';
                 out.push({
                     key,
                     type,
@@ -18865,7 +19005,7 @@
 
         const coerceSettingValue = (field, value) => {
             if (value === undefined || value === null || value === '') {
-                return field.type === 'string' || field.type === 'textarea' || field.type === 'select'
+                return field.type === 'string' || field.type === 'textarea' || field.type === 'select' || field.type === 'password'
                     ? (value === '' ? '' : field.defaultValue)
                     : field.defaultValue;
             }
@@ -19351,10 +19491,18 @@
                     try {
                         // Tracked for the live analysis panel of this extension's app (in-realm overlay).
                         return await aiActivityOf(extId).track(opts, async (wmSignal) => {
-                            // The user's per-task routing always wins over an extension's configOverride.
-                            const effectiveConfig = opts.configOverride && typeof opts.configOverride === 'object'
-                                ? { ...CORE_CONFIG, ...opts.configOverride, llmRouting: CORE_CONFIG.llmRouting }
-                                : CORE_CONFIG;
+                            const overrideResolved = opts.llmOverride && typeof opts.llmOverride === 'object'
+                                ? resolveOverrideLlmConfig(CORE_CONFIG, opts.llmOverride)
+                                : null;
+                            const forcedProfile = !overrideResolved && (opts.forceProfile === 'primary' || opts.forceProfile === 'aux')
+                                ? opts.forceProfile
+                                : '';
+                            // Extension-dedicated llmOverride bypasses per-task routing; otherwise the user's per-task routing wins.
+                            const effectiveConfig = overrideResolved
+                                ? overrideResolved.config
+                                : (opts.configOverride && typeof opts.configOverride === 'object'
+                                    ? { ...CORE_CONFIG, ...opts.configOverride, llmRouting: CORE_CONFIG.llmRouting }
+                                    : CORE_CONFIG);
                             const callerSignal = opts.signal || null;
                             let linkedCtrl = null;
                             let effectiveSignal = wmSignal || callerSignal || null;
@@ -19379,10 +19527,14 @@
                                     maxTokens: Math.max(256, parseInt(opts.maxTokens, 10) || 3000),
                                     stripThinkingTags: opts.stripThinkingTags !== false,
                                     configOverride: undefined,
+                                    llmOverride: undefined,
+                                    forceProfile: undefined,
                                     title: undefined,
-                                    profile: opts.profile === 'primary' ? 'primary' : 'aux',
-                                    // The routing task comes from the trusted manifest id, never from the caller.
-                                    task: `ext:${extId}`,
+                                    profile: overrideResolved ? 'primary' : (forcedProfile || (opts.profile === 'primary' ? 'primary' : 'aux')),
+                                    // The routing task comes from the trusted manifest id, never from the caller,
+                                    // unless an explicit extension-level llmOverride or forceProfile is active.
+                                    task: (overrideResolved || forcedProfile) ? '' : `ext:${extId}`,
+                                    ...(overrideResolved || forcedProfile ? { allowStreamingProfileFallback: false } : {}),
                                     domain: opts.domain || `ext:${extId}`,
                                     label: opts.label || `ext:${extId}`,
                                     cacheLane: (() => {
@@ -19412,7 +19564,42 @@
                     requireCap('llm:aux');
                     const s = AIConnection.getStatus();
                     const route = resolveLlmTaskRoute(CORE_CONFIG, `ext:${extId}`, 'aux');
-                    return { primary: s.primary, aux: s.aux, topology: s.topology, route: { task: route.task || `ext:${extId}`, mode: route.mode, profile: route.profile } };
+                    return {
+                        primary: s.primary,
+                        aux: s.aux,
+                        topology: s.topology,
+                        route: { task: route.task || `ext:${extId}`, mode: route.mode, profile: route.profile },
+                        catalog: AIConnection.catalog('llm'),
+                        risuModes: AIConnection.risuModes(),
+                        risuAuxAvailable: AIConnection.isRisuAuxAvailable(),
+                        reasoningEfforts: [...REASONING_EFFORTS]
+                    };
+                },
+                test: async (llmOverride = null) => {
+                    requireCap('llm:aux');
+                    if (llmOverride && typeof llmOverride === 'object') {
+                        if (llmOverride.forceProfile === 'primary' || llmOverride.forceProfile === 'aux') {
+                            return LLMProvider.testConnection(CORE_CONFIG, llmOverride.forceProfile);
+                        }
+                        const resolved = resolveOverrideLlmConfig(CORE_CONFIG, llmOverride);
+                        if (!resolved) throw new LIBRAError('유효한 AI 모델 설정이 아닙니다.', 'LLM_NOT_CONFIGURED');
+                        return LLMProvider.testConnection(resolved.config, 'primary');
+                    }
+                    const route = resolveLlmTaskRoute(CORE_CONFIG, `ext:${extId}`, 'aux');
+                    return LLMProvider.testConnection(CORE_CONFIG, route.profile);
+                },
+                listModels: async (llmOverride = null, options = {}) => {
+                    requireCap('llm:aux');
+                    if (llmOverride && typeof llmOverride === 'object') {
+                        if (llmOverride.forceProfile === 'primary' || llmOverride.forceProfile === 'aux') {
+                            return LLMProvider.listModels(resolveProfilePreset(llmOverride.forceProfile), options || {});
+                        }
+                        const resolved = resolveOverrideLlmConfig(CORE_CONFIG, llmOverride);
+                        if (!resolved) throw new LIBRAError('유효한 AI 모델 설정이 아닙니다.', 'LLM_NOT_CONFIGURED');
+                        return LLMProvider.listModels(resolved.llm, options || {});
+                    }
+                    const route = resolveLlmTaskRoute(CORE_CONFIG, `ext:${extId}`, 'aux');
+                    return LLMProvider.listModels(resolveProfilePreset(route.profile), options || {});
                 },
                 activity: () => aiActivityOf(extId).snapshot()
             };
@@ -19520,6 +19707,9 @@
                         icon: String(spec?.icon || '🧩').trim(),
                         placement: spec?.placement === 'bar' || spec?.placement === 'both' ? spec.placement : 'launchpad',
                         category: String(spec?.category || '').trim(),
+                        group: String(spec?.group || '').trim(),
+                        groupLabel: String(spec?.groupLabel || '').trim(),
+                        accent: String(spec?.accent || '').trim(),
                         order: Number.isFinite(Number(spec?.order)) ? Number(spec.order) : 50,
                         badge: spec?.badge !== undefined && spec?.badge !== null ? String(spec.badge) : '',
                         active: spec?.active === true,
@@ -19544,6 +19734,9 @@
                         icon: p.icon !== undefined ? String(p.icon || '🧩').trim() : cur.meta.icon,
                         placement: p.placement === 'bar' || p.placement === 'both' || p.placement === 'launchpad' ? p.placement : cur.meta.placement,
                         category: p.category !== undefined ? String(p.category || '').trim() : cur.meta.category,
+                        group: p.group !== undefined ? String(p.group || '').trim() : (cur.meta.group || ''),
+                        groupLabel: p.groupLabel !== undefined ? String(p.groupLabel || '').trim() : (cur.meta.groupLabel || ''),
+                        accent: p.accent !== undefined ? String(p.accent || '').trim() : (cur.meta.accent || ''),
                         order: p.order !== undefined && Number.isFinite(Number(p.order)) ? Number(p.order) : cur.meta.order,
                         badge: p.badge !== undefined ? (p.badge === null ? '' : String(p.badge)) : cur.meta.badge,
                         active: p.active !== undefined ? p.active === true : cur.meta.active,
@@ -19742,6 +19935,9 @@
                             icon: String(b?.icon || '🧩').trim(),
                             placement: b?.placement === 'bar' || b?.placement === 'both' ? b.placement : 'launchpad',
                             category: String(b?.category || '').trim(),
+                            group: String(b?.group || '').trim(),
+                            groupLabel: String(b?.groupLabel || '').trim(),
+                            accent: String(b?.accent || '').trim(),
                             order: Number.isFinite(Number(b?.order)) ? Number(b.order) : 50,
                             badge: b?.badge !== undefined && b?.badge !== null ? String(b.badge) : '',
                             active: b?.active === true,
@@ -19813,6 +20009,8 @@
             'memory.syncNow': (sdk, a) => sdk.memory.syncNow(a[0] || {}),
             'llm.call': (sdk, a) => sdk.llm.call(a[0], a[1], a[2] || {}),
             'llm.getStatus': (sdk) => sdk.llm.getStatus(),
+            'llm.test': (sdk, a) => sdk.llm.test(a[0] ?? null),
+            'llm.listModels': (sdk, a) => sdk.llm.listModels(a[0] ?? null, a[1] || {}),
             'embedding.embed': (sdk, a) => sdk.embedding.embed(a[0]),
             'embedding.embedMany': (sdk, a) => sdk.embedding.embedMany(a[0]),
             'embedding.getStatus': (sdk) => sdk.embedding.getStatus(),
@@ -20513,6 +20711,7 @@
                     }
                     if (type === 'number') return `<input class="ext-app-input" type="number" ${attr} value="${esc(v)}"${has(f.min) ? ` min="${esc(f.min)}"` : ''}${has(f.max) ? ` max="${esc(f.max)}"` : ''}${has(f.step) ? ` step="${esc(f.step)}"` : ''}>`;
                     if (type === 'textarea') return `<textarea class="ext-app-input" ${attr}${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>${esc(v)}</textarea>`;
+                    if (type === 'password') return `<input class="ext-app-input" type="password" autocomplete="off" ${attr} value="${esc(v)}"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>`;
                     return `<input class="ext-app-input" type="text" ${attr} value="${esc(v)}"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''}>`;
                 };
                 const wide = f => ['textarea'].includes(String(f.type || '').toLowerCase()) || f.wide === true;
@@ -21205,6 +21404,9 @@
                         icon: m.icon,
                         placement: m.placement,
                         category: m.category,
+                        group: m.group || '',
+                        groupLabel: m.groupLabel || '',
+                        accent: m.accent || '',
                         order: Number.isFinite(Number(m.order)) ? Number(m.order) : 50,
                         badge: m.badge || '',
                         active: Boolean(m.active),
@@ -21600,15 +21802,15 @@
                 capabilities: ['ui:slot']
             },
             {
-                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'Overseer (오버시어)', version: '2.2.3', requiresCore: '4.0.0',
+                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'Overseer (오버시어)', version: '2.3.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_ooc_assistant.js', icon: '👁️', category: 'utility', status: 'stable', recommended: false,
-                description: '오토 오버시어로 LLM 호출 없이 봇 설정·실제 대화·LIBRA 4대 기록(기억·엔티티·세계·작가)의 일관성을 실시간 교차 감사·유지하고 대시보드에서 감사 리포트를 내보내며, 필요할 때 OOC 대화형 에이전트와 가상 워크스페이스·되돌리기(Undo)로 RisuAI 컴퓨팅과 세션 전반을 보조합니다.',
+                description: '오토 오버시어로 LLM 호출 없이 봇 설정·실제 대화·LIBRA 4대 기록의 일관성을 실시간 교차 감사하고, 응답 직후 무과금 후처리(이름 조사·비밀 마크업·과도한 말줄임표·대사 메아리·띄어쓰기 보정)를 수행하며, 필요할 때 OOC 대화형 에이전트와 가상 워크스페이스·되돌리기(Undo)로 RisuAI 세션 전반을 보조합니다.',
                 capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'memory:write', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard', version: '1.5.0', requiresCore: '4.0.0',
-                path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
-                description: 'AI를 부르지 않고 응답을 다듬습니다. 이름 뒤 조사, 과도한 말줄임표(.....), 새어 나온 비밀 표시, 첫머리의 대사 되풀이, 영어 괄호 병기를 고치고, 한국어 출력 중 뜬금없는 영어 섞임과 반복·번역투를 막도록 AI에게 알립니다.',
+                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard (퇴역 · Overseer 통합)', version: '1.5.0', requiresCore: '4.0.0',
+                path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'deprecated', recommended: false,
+                description: '[퇴역 · Deprecated] 핵심 무과금 응답 후처리(이름 조사·비밀 마크업·말줄임표·대사 메아리·띄어쓰기)가 Overseer(2.3.0+)로 통합되었습니다. 신규 설치 대신 Overseer를 사용해 주세요.',
                 capabilities: ['memory:read', 'prompt:read', 'prompt:live', 'storage:scoped', 'ui:slot']
             },
             {
@@ -21624,9 +21826,9 @@
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal', version: '1.1.3', requiresCore: '4.0.0',
-                path: 'extensions/libra_chat_journal.js', icon: '🛡️', category: 'utility', status: 'stable', recommended: false,
-                description: '채팅 스냅샷을 남겨 두었다가, 저장이 꼬여 채팅 끝부분이 잘리면 바로 알아채고 빠진 메시지를 되살립니다.',
+                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal (퇴역)', version: '1.1.3', requiresCore: '4.0.0',
+                path: 'extensions/libra_chat_journal.js', icon: '🛡️', category: 'utility', status: 'deprecated', recommended: false,
+                description: '[퇴역 · Deprecated] 장편 채팅 스냅샷 누적 용량 및 표시 전환 충돌 이슈로 퇴역 처리된 채팅 말미 복구 확장입니다.',
                 capabilities: ['memory:read', 'storage:scoped', 'ui:slot']
             },
             {
@@ -21648,10 +21850,16 @@
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.translation.bridge', pluginName: 'libra_translation_bridge', name: 'Translation Bridge', version: '1.2.2', requiresCore: '4.0.0',
+                id: 'libra.translation.bridge', pluginName: 'libra_translation_bridge', name: 'Translation Bridge', version: '1.2.3', requiresCore: '4.0.0',
                 path: 'extensions/libra_translation_bridge.js', icon: '🌐', category: 'utility', status: 'stable', recommended: false,
                 description: '주석 마커 오염과 scriptstate 비대화 없는 차세대 양방향 번역 브리지. LIBRA 본체 원문 직결·기억/Entity/World 용어집 및 인물 말투 잠금·원문/번역/병기 전환·선택 재번역·기존 유미 원문 인계를 제공합니다.',
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
+            },
+            {
+                id: 'libra.expanded.universe', pluginName: 'libra_expanded_universe', name: 'Expanded Universe (EU)', version: '1.0.0', requiresCore: '4.0.0',
+                path: 'extensions/libra_expanded_universe.js', icon: '🌌', category: 'world', status: 'stable', recommended: false,
+                description: '오버시어·엔티티·월드·스토리 작가 코어를 연계해 인물과 세계관의 확장 설정을 제안하고, 활성화 키가 달린 채팅 로어북 항목으로 반영해 RisuAI가 필요할 때만 주입하게 합니다.',
+                capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ui:slot']
             }
         ]
     });
@@ -25390,7 +25598,14 @@
                 scopeId: scope.rawScopeId,
                 readOnly: false
             });
-            turnContext.storyLang = storyLang;
+            const tbRec = ExtensionKernel.isLinked?.('libra.translation.bridge') ? (ExtensionKernel.getSettings?.('libra.translation.bridge') || {}) : null;
+            const tbActive = Boolean(tbRec && tbRec.enabled !== false && tbRec.autoTranslate !== false && tbRec.translateAiOutput !== false);
+            const tbUserLang = String(tbRec?.userLang || 'ko').trim().toLowerCase();
+            const tbRawModel = String(tbRec?.modelLang || 'auto').trim().toLowerCase();
+            const tbModelLang = tbRawModel === 'auto' ? (tbUserLang === 'en' ? 'ko' : 'en') : tbRawModel;
+            turnContext.translationBridgeActive = tbActive;
+            turnContext.bridgeModelLang = tbActive ? tbModelLang : '';
+            turnContext.storyLang = (tbActive && tbModelLang !== tbUserLang && ['en', 'ja', 'ko'].includes(tbModelLang)) ? tbModelLang : storyLang;
             turnContext.directiveCompiler = CORE_CONFIG.extensions.directiveCompilerEnabled !== false;
             if (ExtensionKernel.wantsHostPrompt()) {
                 // What RisuAI is about to send (its lorebook entries included), before LIBRA adds its own blocks.
@@ -25796,7 +26011,14 @@
                 scopeId: scope.rawScopeId,
                 readOnly: true
             });
-            turnContext.storyLang = storyLang;
+            const tbRecPrev = ExtensionKernel.isLinked?.('libra.translation.bridge') ? (ExtensionKernel.getSettings?.('libra.translation.bridge') || {}) : null;
+            const tbActivePrev = Boolean(tbRecPrev && tbRecPrev.enabled !== false && tbRecPrev.autoTranslate !== false && tbRecPrev.translateAiOutput !== false);
+            const tbUserLangPrev = String(tbRecPrev?.userLang || 'ko').trim().toLowerCase();
+            const tbRawModelPrev = String(tbRecPrev?.modelLang || 'auto').trim().toLowerCase();
+            const tbModelLangPrev = tbRawModelPrev === 'auto' ? (tbUserLangPrev === 'en' ? 'ko' : 'en') : tbRawModelPrev;
+            turnContext.translationBridgeActive = tbActivePrev;
+            turnContext.bridgeModelLang = tbActivePrev ? tbModelLangPrev : '';
+            turnContext.storyLang = (tbActivePrev && tbModelLangPrev !== tbUserLangPrev && ['en', 'ja', 'ko'].includes(tbModelLangPrev)) ? tbModelLangPrev : storyLang;
             turnContext.directiveCompiler = CORE_CONFIG.extensions.directiveCompilerEnabled !== false;
             if (ExtensionKernel.wantsHostPrompt()) {
                 const hostPrompt = outgoingBase.map(m => Utils.getMessageText(m)).filter(Boolean).join('\n\n');
@@ -27583,7 +27805,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     return `<div class="lb-field"><label>${escapeHtml(f.label)}</label><textarea class="lb-textarea" ${bind}>${escapeHtml(v ?? '')}</textarea>${help}</div>`;
                 }
                 const num = f.type === 'number';
-                return `<div class="lb-field"><label>${escapeHtml(f.label)}</label><input class="lb-input" type="${num ? 'number' : 'text'}" ${bind} value="${escapeHtml(v ?? '')}"${num && f.min !== null ? ` min="${f.min}"` : ''}${num && f.max !== null ? ` max="${f.max}"` : ''}${num && f.step !== null ? ` step="${f.step}"` : ''}>${help}</div>`;
+                const inputType = num ? 'number' : (f.type === 'password' ? 'password' : 'text');
+                return `<div class="lb-field"><label>${escapeHtml(f.label)}</label><input class="lb-input" type="${inputType}"${f.type === 'password' ? ' autocomplete="off"' : ''} ${bind} value="${escapeHtml(v ?? '')}"${f.placeholder ? ` placeholder="${escapeHtml(f.placeholder)}"` : ''}${num && f.min !== null ? ` min="${f.min}"` : ''}${num && f.max !== null ? ` max="${f.max}"` : ''}${num && f.step !== null ? ` step="${f.step}"` : ''}>${help}</div>`;
             };
             return `<div class="lb-form">${[...sections.entries()].map(([sec, fields]) => `${sec ? `<div class="lb-kicker" style="margin-top:6px">${escapeHtml(sec)}</div>` : ''}${fields.map(renderField).join('')}`).join('')}
                 <div class="lb-actions">${btn('설정 저장', 'ext-save', { ext: ext.id }, 'primary sm')}${btn('기본값', 'ext-reset', { ext: ext.id }, 'ghost sm')}</div></div>`;
@@ -27751,7 +27974,21 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 const opts = LLM_ROUTING_OPTIONS.map(o => `<option value="${o.value}"${o.value === mode ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
                 const desc = String(e.description || '').replace(/\s+/g, ' ').trim();
                 const descHtml = desc ? `${escapeHtml(desc.length > 90 ? `${desc.slice(0, 89)}…` : desc)}<br>` : '';
-                return `<div class="lb-field"><label>${escapeHtml(e.name || e.id)}</label><select class="lb-select" data-route-ext="${escapeHtml(e.id)}" data-rerender="1">${opts}</select><div class="lb-help">${descHtml}${e.enabled === false ? '꺼져 있는 확장 · ' : ''}지금: <b>${nowLine(`ext:${e.id}`)}</b></div></div>`;
+                const extAiMode = String(e.settings?.aiModelMode || '').trim();
+                let effectiveNow = nowLine(`ext:${e.id}`);
+                if (extAiMode === 'custom') {
+                    const prov = String(e.settings?.aiProvider || 'openai').trim();
+                    const customModel = canonicalProvider(prov) === 'risuai_aux'
+                        ? describeRisuLlmTarget({ risuMode: e.settings?.aiRisuMode || 'translate', risuStaticModel: e.settings?.aiRisuStaticModel || '' })
+                        : (String(e.settings?.aiModel || '').trim() || providerInfo(prov)?.label || prov);
+                    effectiveNow = `확장 전용 모델 · ${escapeHtml(customModel)} (확장 설정 우선)`;
+                } else if (extAiMode === 'primary' || extAiMode === 'aux') {
+                    const forcedTarget = extAiMode === 'aux' && !auxReady
+                        ? `주 모델 · ${escapeHtml(modelLabel('primary'))} (보조 모델을 쓸 수 없어 대체)`
+                        : `${extAiMode === 'aux' ? '보조 모델' : '주 모델'} · ${escapeHtml(modelLabel(extAiMode))}`;
+                    effectiveNow = `${forcedTarget} (확장 설정 우선)`;
+                }
+                return `<div class="lb-field"><label>${escapeHtml(e.name || e.id)}</label><select class="lb-select" data-route-ext="${escapeHtml(e.id)}" data-rerender="1">${opts}</select><div class="lb-help">${descHtml}${e.enabled === false ? '꺼져 있는 확장 · ' : ''}지금: <b>${effectiveNow}</b></div></div>`;
             };
             const aiExtensions = ExtensionKernel.list().filter(e => (e.capabilities || []).includes('llm:aux') && isRoutableExtId(e.id));
             return `
@@ -29194,6 +29431,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         const BAR_ATTR = 'x-libra-book-dock';
         const BAR_STYLE_ID = 'libra-book-dock-style';
         const MENU_ID = 'libra-book-dock-menu';
+        const TIP_ID = 'libra-book-dock-tip';
         const LAUNCHPAD_ID = 'libra-book-launchpad';
         // The bar docks to one screen edge: on top it lies flat (a row), on the left or right it stands up (a column).
         // `along` (0–1) is where it sits on that edge. The CSS keeps it inside the viewport without measuring anything.
@@ -29274,6 +29512,9 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         const WORK_TRACK_STYLE = 'position:relative;height:3px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;';
         const WORK_INDET_STYLE = 'position:absolute;top:0;bottom:0;left:0;width:36%;border-radius:999px;background:#49d29b;will-change:transform;';
         const WORK_SUMMARY_STYLE = 'font-size:11.5px;color:#d8c7a6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+        const TIP_BASE_STYLE = `position:fixed;z-index:${Z_LAYERS.dockBadge + 1};pointer-events:none;box-sizing:border-box;max-width:240px;padding:6px 10px;border-radius:9px;background:#1c1410;border:1px solid rgba(217,178,106,.56);box-shadow:0 6px 18px rgba(0,0,0,.52);color:#f3eadb;font:12px/1.35 ${FONT};user-select:none;-webkit-user-select:none;contain:layout style paint;word-break:keep-all;`;
+        const TIP_TITLE_STYLE = 'font-weight:700;font-size:12px;color:#f6e7c4;line-height:1.3;';
+        const TIP_DESC_STYLE = 'font-size:11px;color:#bfae8e;line-height:1.35;margin-top:2px;';
         // Inline styles carry the look (RisuAI's SafeElement takes no class or id); this sheet only adds hover, focus,
         // the entrance and reduced motion, keyed on x- attributes. !important is needed to beat the inline styles.
         const BAR_HOST_CSS = `${LIBRA_WEBFONT_IMPORTS}
@@ -29287,9 +29528,11 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
 [${BAR_ATTR}] [x-lbd-part="grip"]:hover{background:rgba(217,178,106,.12) !important;color:#e8cf9d !important}
 [${BAR_ATTR}] [x-lbd-part="grip"]:active{cursor:grabbing !important}
 [${BAR_ATTR}][x-lbd-anim="in"]{animation:lbdIn .2s cubic-bezier(.2,.8,.3,1)}
+[${BAR_ATTR}="tip"]{animation:lbdTipIn .12s ease-out}
 [${BAR_ATTR}] [x-lbd-part="work-dot"]{animation:lbdPulse 1.2s ease-in-out infinite}
 [${BAR_ATTR}] [x-lbd-part="work-indet"]{animation:lbdSweep 1.3s ease-in-out infinite}
 @keyframes lbdIn{from{opacity:0;scale:.94}to{opacity:1;scale:1}}
+@keyframes lbdTipIn{from{opacity:0;scale:.96}to{opacity:1;scale:1}}
 @keyframes lbdPulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.75)}}
 @keyframes lbdSweep{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
 @media (prefers-reduced-motion:reduce){[${BAR_ATTR}],[${BAR_ATTR}] *{transition:none !important;animation:none !important}}
@@ -29358,6 +29601,8 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
         let lastMenuEdge = '';
         let menuSeq = 0;
         let menuKeyListener = null;
+        let tipEl = null;
+        let tipSeq = 0;
         let plainAttrsBlocked = false;
         let launchpadEl = null;
         let launchpadKeyHandler = null;
@@ -29518,17 +29763,27 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             const byKey = new Map(all.map(b => [b.key, b]));
             const chosen = [];
             const seen = new Set();
-            for (const pk of prefs.pinnedKeys) {
-                const hit = byKey.get(pk);
-                if (hit && !seen.has(hit.key)) { chosen.push(hit); seen.add(hit.key); }
-            }
-            for (const btn of all) {
-                if ((btn.placement === 'bar' || btn.placement === 'both') && !seen.has(btn.key)) {
-                    chosen.push(btn);
-                    seen.add(btn.key);
+            let ungroupedCount = 0;
+            const groupCounts = new Map();
+            const pushBtn = (btn) => {
+                if (!btn || seen.has(btn.key)) return;
+                const g = String(btn.group || '').trim();
+                if (g) {
+                    const gc = groupCounts.get(g) || 0;
+                    if (gc >= 4) return;
+                    groupCounts.set(g, gc + 1);
+                } else {
+                    if (ungroupedCount >= limit) return;
+                    ungroupedCount += 1;
                 }
+                chosen.push(btn);
+                seen.add(btn.key);
+            };
+            for (const pk of prefs.pinnedKeys) pushBtn(byKey.get(pk));
+            for (const btn of all) {
+                if (btn.placement === 'bar' || btn.placement === 'both') pushBtn(btn);
             }
-            return chosen.slice(0, limit);
+            return chosen.slice(0, limit + 6);
         };
 
         let lastDownload = null;
@@ -29845,6 +30100,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
 
         const startBarDrag = async (doc, ev) => {
             if (dragState || !barEl) return;
+            void hideTip();
             const px = Number(ev?.clientX || 0);
             const py = Number(ev?.clientY || 0);
             const model = buildModel();
@@ -29900,13 +30156,106 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             return styleEl;
         };
 
+        const tipPlacement = (rect, vp) => {
+            const w = Math.max(200, Number(vp?.w) || 1280);
+            const h = Math.max(200, Number(vp?.h) || 800);
+            const r = rect || estimateBarRect({ w, h });
+            if (prefs.edge === 'top') {
+                const top = Math.min(h - 24, Math.round(r.top + r.height + 8));
+                const cx = Math.round(r.left + r.width / 2);
+                if (cx < 130) return `left:${Math.max(GAP, Math.round(r.left))}px;top:${top}px;right:auto;bottom:auto;transform:translate(0,0);`;
+                if (cx > w - 130) return `left:${Math.min(w - GAP, Math.round(r.left + r.width))}px;top:${top}px;right:auto;bottom:auto;transform:translate(-100%,0);`;
+                return `left:${cx}px;top:${top}px;right:auto;bottom:auto;transform:translate(-50%,0);`;
+            }
+            const cy = Math.min(h - 28, Math.max(28, Math.round(r.top + r.height / 2)));
+            if (prefs.edge === 'left') {
+                const left = Math.min(w - GAP, Math.round(r.left + r.width + 8));
+                return `left:${left}px;top:${cy}px;right:auto;bottom:auto;transform:translate(0,-50%);`;
+            }
+            const left = Math.max(GAP, Math.round(r.left - 8));
+            return `left:${left}px;top:${cy}px;right:auto;bottom:auto;transform:translate(-100%,-50%);`;
+        };
+
+        const hideTip = async () => {
+            tipSeq += 1;
+            const el = tipEl;
+            tipEl = null;
+            await removeEl(el);
+        };
+
+        const showTip = async (doc, targetEl, specOrFn, ev) => {
+            if (destroyed || libraMainUnloaded || dragState || !targetEl) return;
+            if (ev?.pointerType === 'touch') return;
+            const spec = typeof specOrFn === 'function' ? specOrFn() : specOrFn;
+            const title = String(spec?.title || '').trim();
+            const desc = String(spec?.desc || '').trim();
+            if (!title && !desc) return;
+            const mySeq = ++tipSeq;
+            const [rect, vp] = await Promise.all([
+                rectOf(targetEl),
+                viewport.measured ? Promise.resolve(viewport) : measureViewport(doc)
+            ]);
+            if (mySeq !== tipSeq || destroyed || libraMainUnloaded || dragState) return;
+            const place = tipPlacement(rect, vp);
+            const tip = await mk(doc, 'div', {
+                css: `${TIP_BASE_STYLE}${place}`,
+                attrs: [[BAR_ATTR, 'tip'], ['x-lbd-edge', prefs.edge]],
+                id: TIP_ID
+            });
+            if (!tip) return;
+            const [tEl, dEl] = await Promise.all([
+                title ? mk(doc, 'div', { css: TIP_TITLE_STYLE, text: title, attrs: [['x-lbd-part', 'tip-title']] }) : Promise.resolve(null),
+                desc ? mk(doc, 'div', { css: TIP_DESC_STYLE, text: desc, attrs: [['x-lbd-part', 'tip-desc']] }) : Promise.resolve(null)
+            ]);
+            if (mySeq !== tipSeq || destroyed || libraMainUnloaded || dragState) {
+                await removeEl(tip);
+                return;
+            }
+            await appendInOrder(tip, [tEl, dEl]);
+            const body = (await safeQuery(doc, 'body')) || doc.body || doc;
+            if (!body?.appendChild) { await removeEl(tip); return; }
+            await Promise.resolve(body.appendChild(tip)).catch(() => {});
+            const old = tipEl;
+            tipEl = tip;
+            if (old && old !== tip) await removeEl(old);
+        };
+
+        const bindTip = (doc, el, specOrFn) => {
+            if (!el) return Promise.resolve();
+            return Promise.all([
+                listen(el, 'pointerenter', (ev) => { void showTip(doc, el, specOrFn, ev); }),
+                listen(el, 'pointerleave', () => { void hideTip(); }),
+                listen(el, 'pointerdown', () => { void hideTip(); }),
+                listen(el, 'click', () => { void hideTip(); })
+            ]);
+        };
+
+        const dockButtonTip = (b) => {
+            const name = String(b.label || b.shortLabel || b.extName || '').trim();
+            const title = name + (b.badge ? ` (${b.badge})` : '');
+            const rawDesc = String(b.title || '').trim();
+            const ext = String(b.extName || '').trim();
+            let desc = '';
+            if (rawDesc && rawDesc !== name) {
+                desc = (ext && !rawDesc.includes(ext)) ? `${ext} · ${rawDesc}` : rawDesc;
+            } else if (ext && ext !== name) {
+                desc = ext;
+            }
+            return { title, desc };
+        };
+
         const removeHostStyleAndBar = async () => {
             dragState = null;
             await detachDragListeners();
+            await hideTip();
             await removeMenuEl();
             lastBarSig = '';
             const doc = rootDoc || await ensureHostDoc().catch(() => null);
             if (!doc) { barEl = null; barRefs = null; styleElRef = null; return; }
+            try {
+                const oldTip = (await safeQuery(doc, `[${BAR_ATTR}="tip"]`)) || (await safeGetById(doc, TIP_ID));
+                await removeEl(oldTip);
+            } catch (_) {}
             try {
                 const oldBar = barEl || (await safeQuery(doc, `[${BAR_ATTR}="root"]`)) || (await safeGetById(doc, BAR_ID));
                 await removeEl(oldBar);
@@ -29927,7 +30276,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 w.key, w.icon, w.title,
                 w.controls.filter(c => c.bar).slice(0, 3).map(c => [c.id, c.icon, c.label, c.active ? 1 : 0, c.danger ? 1 : 0])
             ]),
-            btns: model.buttons.map(b => [b.key, b.icon || '', b.shortLabel || b.label || '', b.badge || '', b.active ? 1 : 0, b.title || ''])
+            btns: model.buttons.map(b => [b.key, b.icon || '', b.shortLabel || b.label || '', b.badge || '', b.active ? 1 : 0, b.title || '', b.group || '', b.groupLabel || '', b.accent || ''])
         });
 
         const chipStyle = (w, orient) => {
@@ -29950,23 +30299,29 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 mk(doc, 'button', {
                     css: `${CHIP_BTN_STYLE}font-size:14px;`,
                     text: w.icon,
-                    attrs: [['x-lbd-btn', '1'], ['x-lbd-part', 'chip-icon'], ['x-lbd-widget', w.key]],
+                    attrs: [['x-lbd-btn', '1'], ['x-lbd-part', 'chip-icon'], ['x-lbd-widget', w.key], ['x-lbd-tip', w.title]],
                     title: `${w.title} · LIBRA 대시보드 열기`
                 }),
                 orient === 'h' ? mk(doc, 'span', { css: CHIP_STATUS_STYLE, text: w.status || w.title, attrs: [['x-lbd-part', 'chip-status']] }) : Promise.resolve(null),
                 ...ctrls.map(c => mk(doc, 'button', {
                     css: c.active ? CHIP_BTN_ACTIVE_STYLE : CHIP_BTN_STYLE,
                     text: c.icon || c.label,
-                    attrs: [['x-lbd-btn', '1'], ['x-lbd-part', 'chip-control'], ['x-lbd-widget', w.key], ['x-lbd-control', c.id]],
+                    attrs: [['x-lbd-btn', '1'], ['x-lbd-part', 'chip-control'], ['x-lbd-widget', w.key], ['x-lbd-control', c.id], ['x-lbd-tip', c.label || c.icon]],
                     title: c.label || c.icon
                 }))
             ]);
+            const chipRef = { el: chip, statusEl, status: w.status || w.title, style: chipStyle(w, orient) };
             await Promise.all([
                 listen(iconBtn, 'click', () => { void toggleMenu(); }),
-                ...ctrlEls.map((el, i) => listen(el, 'click', () => { void runWidgetControl(w.extId, w.id, ctrls[i].id); }))
+                bindTip(doc, iconBtn, () => ({
+                    title: w.title,
+                    desc: chipRef.status && chipRef.status !== w.title ? `${chipRef.status} · LIBRA 대시보드 열기` : 'LIBRA 대시보드 열기'
+                })),
+                ...ctrlEls.map((el, i) => listen(el, 'click', () => { void runWidgetControl(w.extId, w.id, ctrls[i].id); })),
+                ...ctrlEls.map((el, i) => bindTip(doc, el, { title: ctrls[i].label || ctrls[i].icon, desc: w.title }))
             ]);
             await appendInOrder(chip, [iconBtn, statusEl, ...ctrlEls]);
-            return { el: chip, statusEl, status: w.status || w.title, style: chipStyle(w, orient) };
+            return chipRef;
         };
 
         const buildBar = async (doc, model, options = {}) => {
@@ -29983,16 +30338,18 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 const mini = await mk(doc, 'button', {
                     css: MINI_BTN_STYLE,
                     text: model.busy?.icon || '📖',
-                    attrs: [[BAR_ATTR, 'mini'], ['x-lbd-part', 'mini'], ['x-lbd-btn', '1']],
+                    attrs: [[BAR_ATTR, 'mini'], ['x-lbd-part', 'mini'], ['x-lbd-btn', '1'], ['x-lbd-tip', 'LIBRA 플로팅바 펼치기']],
                     cls: 'lb-dock-mini',
                     title: 'LIBRA 플로팅바 펼치기 (끌어서 이동)'
                 });
                 await Promise.all([
+                    listen(bar, 'pointerleave', () => { void hideTip(); }),
                     listen(mini, 'click', async () => {
                         if (Date.now() - lastDragEndAt < 250) return;
                         await setMinimized(false);
                     }),
-                    listen(mini, 'pointerdown', (ev) => { void startBarDrag(doc, ev); })
+                    listen(mini, 'pointerdown', (ev) => { void startBarDrag(doc, ev); }),
+                    bindTip(doc, mini, { title: 'LIBRA 플로팅바', desc: '클릭해 펼치기 · 끌어서 위치 이동' })
                 ]);
                 await appendInOrder(bar, [mini]);
                 return { el: bar, refs };
@@ -30000,24 +30357,31 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
 
             const v = orient === 'v';
             const btnCss = (base) => (v ? `${base}${BTN_SQUARE}` : base);
+            const groupBtnCss = (b) => {
+                const base = b.active
+                    ? 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:8px;border:1px solid #63d2ff;background:rgba(99,210,255,.28);color:#ffffff;font:inherit;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;line-height:1.2;box-shadow:0 0 8px rgba(99,210,255,.32);flex:none;'
+                    : 'appearance:none;display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:8px;border:1px solid rgba(99,210,255,.34);background:rgba(99,210,255,.10);color:#e2f4ff;font:inherit;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;line-height:1.2;flex:none;';
+                return v ? `${base}width:30px;height:28px;padding:0;justify-content:center;` : base;
+            };
             const dockText = (b) => (v ? (b.icon || '🧩') : `${b.icon || '🧩'} ${b.shortLabel || b.label}${b.badge ? ` (${b.badge})` : ''}`);
+            const dockTips = model.buttons.map(dockButtonTip);
             const [grip, launch, spine, hub, menuBtn, foldBtn, ...dockEls] = await Promise.all([
-                mk(doc, 'span', { css: GRIP_STYLE, text: v ? '⋯' : '⋮⋮', attrs: [['x-lbd-part', 'grip']], cls: 'lb-dock-grip', title: '끌어서 플로팅바 이동 (위·왼쪽·오른쪽 가장자리에 붙음)' }),
-                mk(doc, 'button', { css: btnCss(BTN_PRIMARY_STYLE), text: v ? '📖' : '📖 책장', attrs: [['x-lbd-part', 'launch'], ['x-lbd-btn', '1']], cls: 'lb-dock-btn is-primary', title: '책장 런치패드 펼치기' }),
+                mk(doc, 'span', { css: GRIP_STYLE, text: v ? '⋯' : '⋮⋮', attrs: [['x-lbd-part', 'grip'], ['x-lbd-tip', '플로팅바 이동']], cls: 'lb-dock-grip', title: '끌어서 플로팅바 이동 (위·왼쪽·오른쪽 가장자리에 붙음)' }),
+                mk(doc, 'button', { css: btnCss(BTN_PRIMARY_STYLE), text: v ? '📖' : '📖 책장', attrs: [['x-lbd-part', 'launch'], ['x-lbd-btn', '1'], ['x-lbd-tip', '책장 런치패드']], cls: 'lb-dock-btn is-primary', title: '책장 런치패드 펼치기' }),
                 mk(doc, 'span', { css: v ? SPINE_V_STYLE : SPINE_H_STYLE, attrs: [['x-lbd-part', 'spine']], cls: 'lb-dock-spine' }),
-                mk(doc, 'button', { css: btnCss(BTN_BASE_STYLE), text: '⚖️', attrs: [['x-lbd-part', 'hub'], ['x-lbd-btn', '1']], cls: 'lb-dock-btn', title: 'LIBRA 허브 열기' }),
+                mk(doc, 'button', { css: btnCss(BTN_BASE_STYLE), text: '⚖️', attrs: [['x-lbd-part', 'hub'], ['x-lbd-btn', '1'], ['x-lbd-tip', 'LIBRA 허브']], cls: 'lb-dock-btn', title: 'LIBRA 허브 열기' }),
                 mk(doc, 'button', {
                     css: menuBtnStyle(orient, menuOpen, hasWorkErr),
                     text: '🎛',
-                    attrs: [['x-lbd-part', 'menu'], ['x-lbd-btn', '1'], ['x-lbd-work-err', hasWorkErr ? '1' : '0']],
+                    attrs: [['x-lbd-part', 'menu'], ['x-lbd-btn', '1'], ['x-lbd-work-err', hasWorkErr ? '1' : '0'], ['x-lbd-tip', 'LIBRA 대시보드']],
                     cls: `lb-dock-btn${menuOpen ? ' is-active' : ''}${hasWorkErr ? ' is-error' : ''}`,
                     title: hasWorkErr ? 'LIBRA 대시보드 열기/닫기 (실시간 작업 실패)' : 'LIBRA 대시보드 열기/닫기'
                 }),
-                mk(doc, 'button', { css: FOLD_STYLE, text: '−', attrs: [['x-lbd-part', 'fold'], ['x-lbd-btn', '1']], cls: 'lb-dock-fold', title: '최소화 (작은 아이콘으로 접기)' }),
-                ...model.buttons.map(b => mk(doc, 'button', {
-                    css: btnCss(b.active ? BTN_ACTIVE_STYLE : BTN_BASE_STYLE),
+                mk(doc, 'button', { css: FOLD_STYLE, text: '−', attrs: [['x-lbd-part', 'fold'], ['x-lbd-btn', '1'], ['x-lbd-tip', '플로팅바 접기']], cls: 'lb-dock-fold', title: '최소화 (작은 아이콘으로 접기)' }),
+                ...model.buttons.map((b, i) => mk(doc, 'button', {
+                    css: b.group ? groupBtnCss(b) : btnCss(b.active ? BTN_ACTIVE_STYLE : BTN_BASE_STYLE),
                     text: dockText(b),
-                    attrs: [['x-lbd-part', 'dock'], ['x-lbd-btn', '1'], ['x-dock-ext', b.extId], ['x-dock-id', b.id], ['data-dock-ext', b.extId], ['data-dock-id', b.id]],
+                    attrs: [['x-lbd-part', 'dock'], ['x-lbd-btn', '1'], ['x-dock-ext', b.extId], ['x-dock-id', b.id], ['x-lbd-tip', dockTips[i].title], ['data-dock-ext', b.extId], ['data-dock-id', b.id]],
                     cls: `lb-dock-btn${b.active ? ' is-active' : ''}`,
                     title: `${b.extName}: ${b.title || b.label}`
                 }))
@@ -30026,14 +30390,64 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             model.live.forEach((w, i) => { if (chips[i]) refs.chips.set(w.key, chips[i]); });
             refs.menuBtn = menuBtn;
             await Promise.all([
+                listen(bar, 'pointerleave', () => { void hideTip(); }),
                 listen(grip, 'pointerdown', (ev) => { void startBarDrag(doc, ev); }),
                 listen(launch, 'click', () => { void openLaunchpad(); }),
                 listen(hub, 'click', () => { void closeMenu(); void LibraGUI.open({}); }),
                 listen(menuBtn, 'click', () => { void toggleMenu(); }),
                 listen(foldBtn, 'click', () => { void setMinimized(true); }),
-                ...dockEls.map((el, i) => listen(el, 'click', () => { void runDockItem(model.buttons[i].extId, model.buttons[i].id); }))
+                bindTip(doc, grip, { title: '플로팅바 이동', desc: '끌어서 위·왼쪽·오른쪽 가장자리에 배치' }),
+                bindTip(doc, launch, { title: '책장 런치패드', desc: '서브 플러그인 · 빠른 도구 책장 펼치기' }),
+                bindTip(doc, hub, { title: 'LIBRA 허브', desc: '홈 · 장기기억 · 확장 설정 열기' }),
+                bindTip(doc, menuBtn, () => ({
+                    title: 'LIBRA 대시보드',
+                    desc: refs.menuBtnErr ? '실시간 작업 오류 확인 · 대시보드 열기/닫기' : '실시간 위젯 · 작업 현황 열기/닫기'
+                })),
+                bindTip(doc, foldBtn, { title: '플로팅바 접기', desc: '작은 아이콘으로 최소화' }),
+                ...dockEls.map((el, i) => listen(el, 'click', () => { void runDockItem(model.buttons[i].extId, model.buttons[i].id); })),
+                ...dockEls.map((el, i) => bindTip(doc, el, dockTips[i]))
             ]);
-            await appendInOrder(bar, [grip, launch, spine, hub, menuBtn, ...chips.map(c => c?.el), ...dockEls, foldBtn]);
+            // Separate normal extension buttons from grouped quick-action compartments (e.g. Translation block).
+            const ungroupedEls = [];
+            const groupedBuckets = new Map();
+            for (let i = 0; i < model.buttons.length; i += 1) {
+                const b = model.buttons[i];
+                const el = dockEls[i];
+                if (!el) continue;
+                const gKey = String(b.group || '').trim();
+                if (!gKey) {
+                    ungroupedEls.push(el);
+                } else {
+                    let bucket = groupedBuckets.get(gKey);
+                    if (!bucket) {
+                        bucket = { group: gKey, label: b.groupLabel || '', accent: b.accent || '#63d2ff', els: [] };
+                        groupedBuckets.set(gKey, bucket);
+                    }
+                    if (!bucket.label && b.groupLabel) bucket.label = b.groupLabel;
+                    bucket.els.push(el);
+                }
+            }
+            const groupSectionEls = [];
+            for (const bucket of groupedBuckets.values()) {
+                const divider = await mk(doc, 'span', {
+                    css: v ? SPINE_V_STYLE : SPINE_H_STYLE,
+                    attrs: [['x-lbd-part', 'spine']],
+                    cls: 'lb-dock-spine'
+                });
+                const boxCss = `display:flex;flex-direction:${v ? 'column' : 'row'};align-items:center;gap:4px;padding:${v ? '5px 3px 4px' : '3px 5px'};margin:${v ? '2px 0' : '0 2px'};border-radius:12px;background:rgba(12,26,42,.92);border:1.5px solid rgba(99,210,255,.68);box-shadow:0 0 0 1px rgba(99,210,255,.18);flex:none;`;
+                const box = await mk(doc, 'div', { css: boxCss, attrs: [['x-lbd-part', 'dock-group'], ['x-lbd-group', bucket.group]], cls: 'lb-dock-group' });
+                if (!box) { groupSectionEls.push(...bucket.els); continue; }
+                const lblCss = v
+                    ? 'font-size:9.5px;font-weight:800;letter-spacing:.04em;color:#7ee0ff;line-height:1;padding:0 2px 4px;margin-bottom:1px;border-bottom:1px solid rgba(99,210,255,.28);width:100%;text-align:center;white-space:nowrap;flex:none;'
+                    : 'font-size:10px;font-weight:800;letter-spacing:.04em;color:#7ee0ff;line-height:1;padding:2px 6px 2px 3px;margin-right:1px;border-right:1px solid rgba(99,210,255,.28);white-space:nowrap;flex:none;';
+                const lblEl = bucket.label
+                    ? await mk(doc, 'span', { css: lblCss, text: bucket.label, attrs: [['x-lbd-part', 'dock-group-label']] })
+                    : null;
+                await appendInOrder(box, [lblEl, ...bucket.els]);
+                if (divider) groupSectionEls.push(divider);
+                groupSectionEls.push(box);
+            }
+            await appendInOrder(bar, [grip, launch, spine, hub, menuBtn, ...chips.map(c => c?.el), ...ungroupedEls, ...groupSectionEls, foldBtn]);
             return { el: bar, refs };
         };
 
@@ -30102,6 +30516,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             }
 
             await ensureStyle(doc);
+            await hideTip();
             if (!barEl) {
                 // A bar left behind by an earlier load of the plugin.
                 const stale = (await safeQuery(doc, `[${BAR_ATTR}="root"]`)) || (await safeGetById(doc, BAR_ID));
