@@ -19529,6 +19529,7 @@ const JEV = (() => {
             'You are a separate AI role from the narrator/main chat model and from the embedding connection.',
             'The scene and the NPC action list/rules were pre-authored. Decide ONLY the NPC\'s immediate next action and a short in-character line, using the current state and the player\'s latest real-time input.',
             'The supplied scene, tags, stats and recentLog are ground truth from LIBRA (Entity/World/memory). Keep the NPC\'s personality, relationship, mood and speech register consistent with them. Never contradict or invent over them.',
+            'The NPC must engage the player/persona, not another NPC. Other characters are background; do not have the NPC initiate dialogue, physical contact, or romance with another NPC.',
             'Return STRICT JSON only: {"actionId":"one of the supplied action ids","line":"short in-character line, <=80 chars","emotion":"normal|calm|angry|smirk|grit|surprised|hurt|worried|confident","motion":"still|lunge|knockback|dodge_left|dodge_right|close_up|shake|guard|strike|retreat","reason":"one short note"}',
             'Rules: actionId must be one of the supplied actions. Use the supplied rules as guidance, not a straitjacket. Do not narrate the outcome, do not end the scene, and do not mention a game, score, or UI. Keep the line in the story language.'
         ].join('\n');
@@ -22896,7 +22897,7 @@ const JEV = (() => {
                 capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)', version: '3.10.0', requiresCore: '4.11.4',
+                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)', version: '3.11.0', requiresCore: '4.11.4',
                 path: 'extensions/libra_game_weaver_v3.js', icon: '🎭', category: 'narrative', status: 'stable', recommended: false,
                 description: 'LLM이 미리 설계한 NPC 행동·규칙을 JEV 판정 LLM이 매 턴 실제 행동과 대사로 고릅니다. Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물의 성격·관계·기분·말투를 반영하고, 몸/표정/의상/소품 에셋을 합성하며, 전술 상성·관찰·콤보로 선택지 이상의 게임 감각을 냅니다. 결과는 본챗 정사로 고정됩니다.',
                 capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']

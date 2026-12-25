@@ -23436,6 +23436,31 @@ ${SDK_SOURCE}
         launched.session.close();
     });
 
+    await test('227. Game Weaver v3 deep intimacy keeps per-actor heat/sync/control/stamina gauges', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '소연', chatId: 'gw8-a1', data: '소연이 숨을 고른다.' },
+            { role: 'char', name: '지원', chatId: 'gw8-a2', data: '지원이 소연을 바라본다.' }
+        ];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver_v3.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const actorGauges = plain(launched.session.actorGauges);
+        assert.ok(actorGauges['소연'] && actorGauges['지원'], JSON.stringify(Object.keys(actorGauges)));
+        for (const name of ['소연', '지원']) {
+            for (const key of ['heat', 'sync', 'control', 'stamina']) {
+                assert.strictEqual(typeof actorGauges[name][key], 'number', `${name}.${key}`);
+            }
+        }
+        assert.notStrictEqual(actorGauges['소연'], actorGauges['지원'], 'gauges are per actor');
+        launched.session.close();
+    });
+
     await test('218. Hub home shows the JEV judgment engine card and version', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);

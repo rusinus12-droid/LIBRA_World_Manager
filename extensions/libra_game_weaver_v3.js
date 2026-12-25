@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.10.0
+//@version 3.11.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -1950,7 +1950,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.10.0';
+  const PLUGIN_VERSION = '3.11.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -3000,12 +3000,7 @@
       const lastCast = ensureArray(estateData?.meta?.lastCast)
         .map(n => canonicalizeNpcName(n, canonicalEntities))
         .filter(n => n && !isLikelyNpcTitle(n) && n !== (personaName || textOf(estateData?.meta?.personaName || '')));
-      const presentNames = uniqueTexts(
-        mentioned.length >= 2
-          ? mentioned.map(e => textOf(e.name))
-          : (lastCast.length >= 2 ? lastCast : (mentioned.length ? mentioned.map(e => textOf(e.name)) : lastCast)),
-        3
-      );
+      const presentNames = uniqueTexts(mentioned.map(e => textOf(e.name)), 3);
       const candidateEntities = canonicalEntities;
       const wardrobeOf = (key) => (editsData?.wardrobe && typeof editsData.wardrobe === 'object' ? editsData.wardrobe[key] : null);
       const npcCandidates = candidateEntities
@@ -3053,9 +3048,7 @@
         })
         .sort((a, b) => Number(b.present) - Number(a.present) || b.mentions - a.mentions || b.lastSeen - a.lastSeen)
         .slice(0, 12);
-      const presentCast = (npcCandidates.filter(c => c.present).length
-        ? npcCandidates.filter(c => c.present)
-        : npcCandidates.slice(0, 1)).slice(0, 3);
+      const presentCast = npcCandidates.filter(c => c.present).slice(0, 3);
       const entityText = summarizeEntity(entityObj);
       const relationText = summarizeRelation(relNpc || relUser, '관계');
       const reverseRelation = summarizeRelation(relUser, '상대가 보는 나');
@@ -3255,6 +3248,7 @@
         `너는 비주얼 노벨 스타일 인터랙티브 장면 연출가다. 상대 NPC는 "${session.npcName}"이다.`,
         `장르: ${cart.label} (${cart.desc})`,
         ensureArray(session.cast).length > 1 ? `[등장 인물] ${session.cast.join(', ')}. 화자는 ${session.activeNpc || session.npcName}이다. 다른 인물은 지문이나 짧은 반응으로만 등장시키고, 유저 페르소나는 등장인물로 쓰지 마라.` : '',
+        '[상호작용 우선] 이 장면의 상호작용 대상은 유저(페르소나)다. NPC는 유저에게 말하고 반응한다. NPC끼리 직접 대화하거나 신체 접촉·관계를 진행하지 마라. 다른 NPC는 배경·짧은 반응만 한다.',
         cart.id === 'deep_intimacy' ? '합의된 성인 장면의 도입부다. 아직 성교로 바로 뛰지 말고, 접촉·시선·호흡·긴장을 단계적으로 쌓는다. 상대의 반응을 확인하며 시작한다.' : '',
         '직전 본챗 맥락과 아래 LIBRA 실제 데이터를 반영해, 이 인물이 지금 이 장면에서 할 법한 오프닝 지문(1~2문장)과 첫 대사(1~3문장)를 쓴다.',
         '[화자 분리 — 절대 규칙]',
@@ -3320,6 +3314,7 @@
         `- MUST NOT DO: ${jev.stanceMeta.mustNotDo}`,
         `- 장르/페이즈: ${cart.label} / ${jev.phase} (${gaugeLine})`,
         ensureArray(session.cast).length > 1 ? `- 등장 인물: ${session.cast.join(', ')} / 현재 화자: ${session.activeNpc || session.npcName}. 다른 인물은 지문이나 짧은 반응으로만 등장시키고, 유저 페르소나는 등장인물로 쓰지 마라.` : '',
+        '- 상호작용 우선: 이 장면의 대상은 유저(페르소나)다. 현재 NPC는 유저에게 말하고 반응한다. NPC끼리 직접 대화하거나 신체 접촉·관계를 진행하지 마라. 다른 NPC는 배경·짧은 반응만 한다.',
         jev.npcSource === 'llm' ? `- JEV 판정 LLM이 고른 NPC 행동: ${npcLabel || jev.npcTactic}` : '',
         jevLine ? `- JEV가 확정한 NPC 대사: "${jevLine}"` : '',
         jev.godmodBlocked ? '- 유저가 비현실적 강제 개입을 시도했다. NPC는 이를 차갑게 무시하거나 단호히 일축한다.' : '',
@@ -4792,7 +4787,7 @@
           out.text = tail.join('\n').slice(-1800);
           const lastAsst = msgs.slice().reverse().find(m => m?.role === 'char' || m?.role === 'assistant');
           out.lastAssistant = plainChatText(lastAsst?.data ?? lastAsst?.content ?? '').slice(-420);
-          const names = msgs.slice(-8)
+          const names = msgs.slice(-2)
             .filter(m => m?.role === 'char' || m?.role === 'assistant')
             .map(m => textOf(m?.name || ''))
             .filter(Boolean);
@@ -4867,11 +4862,10 @@
         && n !== textOf(scene.botName) && n !== textOf(scene.charName)
         && n !== textOf(context.personaName)
         && !/^(user|you|나|플레이어|\{\{user\}\})$/i.test(n));
-      const selectedCast = ensureArray(st.selectedCast).map(canonCastName).filter(n => n && !isLikelyNpcTitle(n)).slice(0, 3);
-      const castNames = selectedCast.length
-        ? selectedCast
-        : (sceneCast.length >= 2 ? sceneCast.slice(0, 3) : uniqueTexts([...presentNames, ...sceneCast], 3));
-      const npcName = castNames.includes(resolvedNpcName) ? resolvedNpcName : (castNames[0] || resolvedNpcName);
+      const autoCastNames = sceneCast.length >= 2 ? sceneCast.slice(0, 3) : uniqueTexts([...presentNames, ...sceneCast], 3);
+      const selectedCast = ensureArray(st.selectedCast).map(canonCastName).filter(n => n && autoCastNames.includes(n)).slice(0, 3);
+      const castNames = selectedCast.length ? selectedCast : autoCastNames;
+      const npcName = castNames.includes(resolvedNpcName) ? resolvedNpcName : (castNames[0] || '상대');
       const actorNames = uniqueTexts(castNames.length ? castNames : [npcName], 3);
       const bias = context.bias || {};
       const baseGauges = Object.fromEntries(cart.gauges.map(g => [g.key, g.init]));
@@ -4890,20 +4884,23 @@
         baseGauges.suspicion = clamp(baseGauges.suspicion + Number(bias.guardBias || 0), 0, 100);
       }
 
+      const activeNpcName = actorNames.includes(npcName) ? npcName : (actorNames[0] || '상대');
+      const actorGauges = Object.fromEntries(actorNames.map(name => [name, { ...baseGauges }]));
       const session = {
         id: `sess_${Date.now()}`,
         scopeId,
         cartridgeId: cart.id,
-        npcName,
+        npcName: activeNpcName,
         cast: actorNames,
-        activeNpc: actorNames.includes(npcName) ? npcName : (actorNames[0] || npcName),
-        sceneSummary: scene.lastAssistant || scene.text.slice(-500) || `${npcName}과(와) 마주한 장면`,
+        activeNpc: activeNpcName,
+        actorGauges,
+        sceneSummary: scene.lastAssistant || scene.text.slice(-500) || `${activeNpcName}과(와) 마주한 장면`,
         seed: hash32(`${scopeId}|${curTurn}|${cart.id}|${Date.now()}`),
         turn: 0,
         maxTurns: clamp(Number(cfg.maxTurns || 8), 4, 16),
         phaseIdx: 0,
         phase: cart.phases[0],
-        gauges: baseGauges,
+        gauges: { ...(actorGauges[activeNpcName] || baseGauges) },
         tone: cart.id === 'deep_intimacy' ? 'mature' : (cfg.tone || 'dramatic'),
         difficultyBias: diffMap[cfg.difficultyBias] ?? 0,
         recentTactics: [],
@@ -5314,6 +5311,7 @@
         session.phaseIdx = jev.phaseIdx;
         session.phase = jev.phase;
         session.gauges = jev.gauges;
+        session.actorGauges[session.activeNpc || activeNpc] = { ...jev.gauges };
         session.recentTactics.push(actionInput.tactic);
         session.keyBeats.push(jev.summaryBeat);
         session.lastNpcTactic = jev.npcTactic || '';
@@ -5399,6 +5397,7 @@
             sceneLog: ensureArray(session.sceneLog).slice(-40),
             closingLine: `${sceneOut.narration} "${sceneOut.dialogue}"`,
             finalGauges: { ...jev.gauges },
+            actorGauges: JSON.parse(JSON.stringify(session.actorGauges || {})),
             jevSource: session.lastJevSource || 'fallback',
             combo: session.combo || 0,
             dataSummary: (session.contextText || '').replace(/\[LIBRA 실제 데이터[^\n]*\]\n?/, '').slice(0, 280),
@@ -5430,12 +5429,16 @@
         if (targetBtn) {
           const name = targetBtn.dataset.target;
           if (!name || (ensureArray(session.cast).length && !session.cast.includes(name))) return;
+          const prevName = session.activeNpc;
+          if (prevName && session.actorGauges) session.actorGauges[prevName] = { ...session.gauges };
           session.activeNpc = name;
           session.npcName = name;
+          session.gauges = { ...(session.actorGauges?.[name] || session.gauges) };
           if (session.jevRuntime?.plan?.npc) session.jevRuntime.plan.npc.name = name;
           if (session.jevPlan?.npc) session.jevPlan.npc.name = name;
           stage.setActive(name);
           $('speaker-name').textContent = name;
+          renderGauges();
           renderTargets();
           void contextBridge.read(scopeId, name, session.sceneSummary).then((ctx) => {
             if (session.activeNpc !== name) return;
@@ -5583,6 +5586,7 @@
         session.phaseIdx = 0;
         session.phase = nextCart.phases[0];
         session.gauges = Object.fromEntries(nextCart.gauges.map(g => [g.key, g.init]));
+        session.actorGauges = Object.fromEntries(ensureArray(session.cast).map(n => [n, { ...session.gauges }]));
         session.keyBeats.push(`[장면 연쇄 전환] → ${nextCart.label}`);
         session.lastNpcTactic = '';
         session.combo = 0;
@@ -5672,11 +5676,10 @@
         && n !== textOf(scene.botName) && n !== textOf(scene.charName)
         && n !== textOf(context.personaName)
         && !/^(user|you|나|플레이어|\{\{user\}\})$/i.test(n));
-      const selectedCast = ensureArray(st.selectedCast).map(canonCastName).filter(n => n && !isLikelyNpcTitle(n)).slice(0, 3);
-      const castNames = selectedCast.length
-        ? selectedCast
-        : (sceneCast.length >= 2 ? sceneCast.slice(0, 3) : uniqueTexts([...presentNames, ...sceneCast], 3));
-      const npcName = castNames.includes(resolvedNpcName) ? resolvedNpcName : (castNames[0] || resolvedNpcName);
+      const autoCastNames = sceneCast.length >= 2 ? sceneCast.slice(0, 3) : uniqueTexts([...presentNames, ...sceneCast], 3);
+      const selectedCast = ensureArray(st.selectedCast).map(canonCastName).filter(n => n && autoCastNames.includes(n)).slice(0, 3);
+      const castNames = selectedCast.length ? selectedCast : autoCastNames;
+      const npcName = castNames.includes(resolvedNpcName) ? resolvedNpcName : (castNames[0] || '상대');
       const dataCount = Object.values(context.sources || {}).filter(Boolean).length;
 
       const playHtml = `
@@ -5693,13 +5696,13 @@
                 ▶ 풀스크린 인터랙티브 스테이지 열기
               </button>
             </div>
-            ${ensureArray(context.npcCandidates).length ? `<div class="gw-bar-row" style="margin-top:8px">
+            ${castNames.length ? `<div class="gw-bar-row" style="margin-top:8px">
               <span class="gw-pill">상대 선택</span>
-              ${context.npcCandidates.slice(0, 6).map(c => `<button type="button" class="ext-app-btn${npcName === c.name ? ' primary' : ''}" data-ext-action="gw3-pick-npc" data-npc="${esc(c.name)}">${esc(c.name)}</button>`).join('')}
-            </div>` : ''}
-            ${ensureArray(context.npcCandidates).length ? `<div class="gw-bar-row" style="margin-top:6px">
+              ${castNames.slice(0, 6).map(name => `<button type="button" class="ext-app-btn${npcName === name ? ' primary' : ''}" data-ext-action="gw3-pick-npc" data-npc="${esc(name)}">${esc(name)}</button>`).join('')}
+            </div>` : '<p class="ext-app-sub" style="margin-top:8px">현재 장면에서 인식된 인물이 없습니다. Entity Core에 인물이 등록되어 있는지 확인하세요.</p>'}
+            ${castNames.length ? `<div class="gw-bar-row" style="margin-top:6px">
               <span class="gw-pill">등장 고정 (최대 3명)</span>
-              ${context.npcCandidates.slice(0, 8).map(c => `<button type="button" class="ext-app-btn${ensureArray(st.selectedCast).includes(c.name) ? ' primary' : ''}" data-ext-action="gw3-toggle-cast" data-npc="${esc(c.name)}">${esc(c.name)}</button>`).join('')}
+              ${castNames.slice(0, 8).map(name => `<button type="button" class="ext-app-btn${ensureArray(st.selectedCast).includes(name) ? ' primary' : ''}" data-ext-action="gw3-toggle-cast" data-npc="${esc(name)}">${esc(name)}</button>`).join('')}
               ${ensureArray(st.selectedCast).length ? `<button type="button" class="ext-app-btn" data-ext-action="gw3-clear-cast">고정 해제</button>` : ''}
             </div>` : ''}
           </div>
