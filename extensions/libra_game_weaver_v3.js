@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.12.0
+//@version 3.12.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -1950,7 +1950,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.12.0';
+  const PLUGIN_VERSION = '3.12.1';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -4122,9 +4122,12 @@
   .gw2-initial{width:148px;height:148px;border-radius:50%;display:grid;place-items:center;font-size:56px;font-weight:700;margin:auto;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.22)}
   .gw2-stance-pill{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:5;padding:6px 15px;border-radius:999px;background:rgba(10,13,22,.88);border:1px solid var(--gw2-accent,#d9b26a);font-size:12px;font-weight:700;opacity:0;transition:opacity .25s,transform .25s;pointer-events:none}
   .gw2-stance-pill.is-on{opacity:1;transform:translateX(-50%) translateY(4px)}
-  .gw2-modal{position:absolute;inset:0;z-index:9;display:none;align-items:center;justify-content:center;background:rgba(5,7,12,.68);padding:16px}
+  .gw2-modal{position:fixed;inset:0;z-index:10070;display:none;align-items:center;justify-content:center;background:rgba(5,7,12,.72);padding:16px}
   .gw2-modal.is-on{display:flex}
-  .gw2-modal-card{width:min(460px,94vw);max-height:76vh;overflow:auto;padding:20px;border-radius:16px;background:#121622;border:1px solid #353d54}
+  .gw2-modal-card{width:min(720px,94vw);max-height:min(86vh,calc(100vh - 32px));overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:20px 20px calc(20px + env(safe-area-inset-bottom,0px));border-radius:16px;background:#121622;border:1px solid #353d54}
+  .gw2-modal[data-el="qte"] .gw2-modal-card{width:min(460px,94vw)}
+  .gw2-modal[data-el="data-modal"] .gw2-modal-card>div:first-child,
+  .gw2-modal[data-el="log-modal"] .gw2-modal-card>div:first-child{position:sticky;top:-20px;z-index:2;margin:-20px -20px 10px;padding:14px 20px;background:#121622;border-bottom:1px solid #2a3142}
   .gw2-qte-track{position:relative;height:18px;border-radius:999px;background:#090c14;border:1px solid #2b3246;margin:14px 0}
   .gw2-qte-zone{position:absolute;top:0;bottom:0;left:38%;width:24%;background:rgba(73,210,155,.45);border-radius:999px}
   .gw2-qte-marker{position:absolute;top:-3px;bottom:-3px;width:6px;background:#fff;border-radius:4px;box-shadow:0 0 10px #fff}
