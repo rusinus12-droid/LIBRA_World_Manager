@@ -4,7 +4,7 @@
   "core": {
     "pluginName": "libra_world_manager",
     "name": "LIBRA World Manager",
-    "version": "4.11.4",
+    "version": "4.11.5",
     "path": "LIBRA_World_Manager.js"
   },
   "extensions": [
@@ -219,6 +219,20 @@
       "recommended": false,
       "requiresCore": "4.0.0",
       "description": "최근 채팅의 장면을 읽고 전투·미로·잠입·쌓기·담판·봉인·실시간 ADV 중 알맞은 미니게임을 즉석에서 설계합니다. 기존 캐릭터 에셋을 사용하고, LLM이 미리 짠 NPC 행동·규칙을 JEV 판정 LLM이 실시간으로 골라 대사를 만들며, 결과를 다음 응답의 장면 결과로 확정하되 이야기를 끝내지 않습니다.",
+      "capabilities": ["memory:read", "prompt:live", "llm:aux", "jev", "storage:scoped", "ui:slot"]
+    },
+    {
+      "id": "libra.game.weaver.v3",
+      "pluginName": "libra_game_weaver_v3",
+      "name": "Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)",
+      "version": "3.0.0",
+      "path": "extensions/libra_game_weaver_v3.js",
+      "icon": "🎭",
+      "category": "narrative",
+      "status": "stable",
+      "recommended": false,
+      "requiresCore": "4.11.4",
+      "description": "LLM이 미리 설계한 NPC 행동·규칙을 JEV 판정 LLM이 매 턴 실제 행동과 대사로 고릅니다. Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물의 성격·관계·기분·말투를 반영하고, 몸/표정/의상/소품 에셋을 합성하며, 전술 상성·관찰·콤보로 선택지 이상의 게임 감각을 냅니다. 결과는 본챗 정사로 고정됩니다.",
       "capabilities": ["memory:read", "prompt:live", "llm:aux", "jev", "storage:scoped", "ui:slot"]
     }
   ]

@@ -23187,6 +23187,104 @@ ${SDK_SOURCE}
         host.llmReply = null;
     });
 
+    await test('219. Game Weaver v3: JEV LLM picks NPC actions/dialogue from real LIBRA core data', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.chats[0].message = [
+            { role: 'user', name: 'User', chatId: 'gw3-u1', data: '카이와 마주 앉아 진심을 전한다.' },
+            { role: 'char', name: '카이', chatId: 'gw3-a1', data: '카이는 팔짱을 낀 채 조용히 이쪽을 본다. “그렇게 말해도, 쉽게 믿을 수는 없어.”' }
+        ];
+        host.install('extensions/libra_game_weaver_v3.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.ok(api, 'LIBRA_GameWeaverAPI exposed');
+        assert.deepStrictEqual(host.permissionRequests.filter(r => r.by === 'libra_game_weaver_v3').map(r => r.permission).sort(), ['db', 'sendChat']);
+
+        const S = { scopeId: 'chat-main-01' };
+        const context = plain(await api.readContext(S, '카이'));
+        assert.ok(context && typeof context.contextText === 'string');
+        assert.ok(context.sources && (context.sources.entity || context.sources.world || context.sources.memory), 'reads at least one LIBRA core source');
+
+        let jevCalls = 0;
+        let openingCalls = 0;
+        let turnCalls = 0;
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) {
+                jevCalls += 1;
+                return JSON.stringify({ actionId: 'honesty', line: 'JEV 실제 대사: …그 눈, 거짓말은 아니군.', emotion: 'worried', motion: 'close_up', reason: 'test' });
+            }
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) {
+                openingCalls += 1;
+                return JSON.stringify({
+                    narration: '카이가 팔짱을 풀며 몸을 조금 앞으로 기울인다.',
+                    dialogue: '…그래. 그렇게까지 말할 줄은 몰랐어.',
+                    choices: [
+                        { text: '한 걸음 더 다가가 진심을 이어간다', tactic: 'honesty', risk: 0.35, sincerity: 0.9 },
+                        { text: '카이의 표정을 살핀다', tactic: 'observe', risk: 0.2, sincerity: 0.6 },
+                        { text: '조건을 제시한다', tactic: 'bargain', risk: 0.5, sincerity: 0.7 }
+                    ]
+                });
+            }
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) {
+                turnCalls += 1;
+                return JSON.stringify({
+                    narration: '카이의 눈빛이 흔들리고, 숨이 한 박자 늦게 나온다.',
+                    dialogue: 'JEV 실제 대사: …그 눈, 거짓말은 아니군.',
+                    emotion: 'shy',
+                    motion: 'lean_in',
+                    choices: [
+                        { text: '그 틈을 놓치지 않고 말을 잇는다', tactic: 'honesty', risk: 0.3, sincerity: 0.9 },
+                        { text: '한 발 물러서서 기다린다', tactic: 'observe', risk: 0.2, sincerity: 0.6 },
+                        { text: '농담으로 분위기를 푼다', tactic: 'empathy', risk: 0.45, sincerity: 0.7 }
+                    ]
+                });
+            }
+            if (/입력 의도 분석|RP 인터랙티브 게임 입력 분류기/i.test(sys)) {
+                return JSON.stringify({ tactic: 'honesty', risk: 0.3, sincerity: 0.9, godmod: false, label: '진심' });
+            }
+            return null;
+        };
+
+        const launched = await api.launchStage({ ...S, cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        assert.ok(launched.session, 'stage returns its session');
+        assert.ok(launched.session.jevPlan && launched.session.jevPlan.actions && launched.session.jevPlan.actions.honesty, 'JEV plan pre-authored');
+        assert.ok(launched.session.jevRuntime, 'JEV runtime created');
+        assert.ok(openingCalls >= 1, 'opening used the auxiliary narrator');
+
+        await launched.session.executeTurn({ tactic: 'honesty', label: '진심으로 말한다', rawText: '(카이를 똑바로 보며) "거짓말이 아니야."', risk: 0.3, sincerity: 0.9 });
+        assert.ok(jevCalls >= 1, 'JEV LLM arbiter was called');
+        assert.strictEqual(launched.session.lastJevSource, 'llm');
+        assert.ok(turnCalls >= 1, 'turn narration used the auxiliary LLM');
+        const lastLine = launched.session.transcript[launched.session.transcript.length - 1]?.text || '';
+        assert.ok(lastLine.includes('JEV 실제 대사'), `JEV line reached the scene: ${lastLine}`);
+        assert.ok(launched.session.keyBeats.length >= 1);
+        assert.ok(launched.session.gauges && launched.session.gauges.conviction >= 0);
+        assert.ok(launched.session.contextText.includes('실제 데이터') || launched.session.contextText.length > 0);
+        launched.session.close();
+    });
+
+    await test('220. Game Weaver v3 composite stage: body/expression/outfit/effect assets are layered together', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.emotionImages = [{ name: 'neutral.png', key: 'emotion/neutral' }];
+        host.mockChar.additionalAssets = [
+            { name: 'outfit_school.png', key: 'outfit/school' },
+            { name: 'face_happy.png', key: 'face/happy' },
+            { name: 'blush_soft.png', key: 'fx/blush' }
+        ];
+        ['emotion/neutral', 'outfit/school', 'face/happy', 'fx/blush'].forEach((key) => host.mockAssets.set(key, new Uint8Array([1, 2, 3])));
+        host.install('extensions/libra_game_weaver_v3.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const assets = plain(await api.resolveAssets('에리스'));
+        assert.strictEqual(assets.composite, true, JSON.stringify(assets.layers));
+        assert.ok(assets.layers.baseUrl, 'base asset loaded');
+        assert.strictEqual(assets.layers.outfitUrls.length, 1, 'outfit layer loaded');
+        assert.ok(assets.layers.faceUrls.happy, 'expression face layer loaded');
+        assert.ok(assets.layers.effectUrls.blush, 'blush effect layer loaded');
+    });
+
     await test('218. Hub home shows the JEV judgment engine card and version', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);

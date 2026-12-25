@@ -61,7 +61,7 @@ flowchart LR
 | **② 턴 · 기억 분석형**<br>(Memory Analyzer) | `onTurnAnalyzed`, `onEpisodeConsolidated`, `storage:scoped`, `llm:aux` | 본체 워터마크로 턴당 1회만 호출되므로 직전 턴과 diff만 증분 분석해 채팅별 저장소에 구조화 저장. 사용자 수동 편집 보호(`재구축` 시 유지) | `libra_entity_core.js` (인물·관계·6대 도메인)<br>`libra_story_author_core.js` (비트·갈등·떡밥)<br>`libra_world_core.js` (지역·세력·기한) |
 | **③ 출력 감시 · 생명주기 보호형**<br>(Output / Lifecycle Guard) | `onTurnAnalyzed`, `addRisuReplacer`, `onChatCopied`, `onChatBranched`, `onTurnReverted` | AI 호출 없이 패턴·반복·조사·유실 여부를 즉시 탐지. 파괴적 복구 전 `data-ext-confirm`으로 안전장치 제공 | `libra_output_guard.js` (반복·조사·번역투 가드)<br>`libra_chat_journal.js` (스냅샷·유실 복구) |
 | **④ UI · 테마 · 미디어 도구형**<br>(Studio / Helper Tool) | `sdk.ui.registerApp`, `getRootDocument`, `sdk.llm.call`, `sdk.onUnload` | RisuAI Host DOM(`SafeDocument`)은 비동기/동기 이중 호환 래퍼로 접근. `onUnload`에서 스타일·리스너·타이머 완전 정리 | `libra_theme_studio.js` (테마 10종·미니바)<br>`libra_input_writer.js` (입력 초안 확장)<br>`libra_voice_director.js` (대사/서술 분리 TTS) |
-| **⑤ 장면 게임화형**<br>(Scene Decider) | `onTurnAnalyzed`, `storage:scoped`, `contributePrompt` (`tier: 'live'`), `ui:slot`, 선택적 `llm:aux`, 선택적 `jev` | 채팅의 미해결 순간을 읽어 모드·난이도·목표·실패 대가를 결정론적 게임 엔진에 매핑. 결과는 다음 턴의 `live` 블록으로 한 번만 주입하고 "이야기를 끝내지 말 것"을 명시. 엔진은 일반화하고 장면 데이터만 매번 생성 | `libra_game_weaver.js` (전투·미로·잠입·쌓기·담판·봉인·JEV LLM 실시간 ADV) |
+| **⑤ 장면 게임화형**<br>(Scene Decider) | `onTurnAnalyzed`, `storage:scoped`, `contributePrompt` (`tier: 'live'`), `ui:slot`, 선택적 `llm:aux`, 선택적 `jev` | 채팅의 미해결 순간을 읽어 모드·난이도·목표·실패 대가를 결정론적 게임 엔진에 매핑. 결과는 다음 턴의 `live` 블록으로 한 번만 주입하고 "이야기를 끝내지 말 것"을 명시. 엔진은 일반화하고 장면 데이터만 매번 생성. v3는 JEV 판정 LLM·코어 데이터·다중 에셋 합성·전술 상성/관찰/콤보를 추가 | `libra_game_weaver.js` (전투·미로·잠입·쌓기·담판·봉인·JEV LLM 실시간 ADV)<br>`libra_game_weaver_v3.js` (JEV LLM + Entity/World/EU/장기기억 + 다중 에셋 합성) |
 
 ---
 

@@ -2,11 +2,11 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.11.4
+//@version 4.11.5
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
-//@allowed-ipc libra_hand_summary libra_translation_bridge libra_expanded_universe libra_game_weaver maru-provider-hub
+//@allowed-ipc libra_hand_summary libra_translation_bridge libra_expanded_universe libra_game_weaver libra_game_weaver_v3 maru-provider-hub
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.11.4';
+    const LIBRA_CORE_VERSION = '4.11.5';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
     const LIBRA_RAW_BASE = `https://raw.githubusercontent.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}/${LIBRA_REPO.branch}/`;
@@ -19507,6 +19507,10 @@ const JEV = (() => {
         const payload = {
             npc: plan.npc.name,
             player: plan.player.name,
+            scene: plan.meta?.scene || '',
+            stakes: plan.meta?.stakes || '',
+            goal: plan.meta?.goal || '',
+            tags: plan.npc.tags || [],
             turn: ctx.turn,
             maxTurns: plan.maxTurns,
             hp: { npc: ctx.npcHp, npcMax: ctx.npcMaxHp, player: ctx.playerHp, playerMax: ctx.playerMaxHp, npcRatio: ctx.npcHpRatio, playerRatio: ctx.playerHpRatio },
@@ -19524,6 +19528,7 @@ const JEV = (() => {
             'You are JEV, LIBRA\'s real-time encounter judgment LLM.',
             'You are a separate AI role from the narrator/main chat model and from the embedding connection.',
             'The scene and the NPC action list/rules were pre-authored. Decide ONLY the NPC\'s immediate next action and a short in-character line, using the current state and the player\'s latest real-time input.',
+            'The supplied scene, tags, stats and recentLog are ground truth from LIBRA (Entity/World/memory). Keep the NPC\'s personality, relationship, mood and speech register consistent with them. Never contradict or invent over them.',
             'Return STRICT JSON only: {"actionId":"one of the supplied action ids","line":"short in-character line, <=80 chars","emotion":"normal|calm|angry|smirk|grit|surprised|hurt|worried|confident","motion":"still|lunge|knockback|dodge_left|dodge_right|close_up|shake|guard|strike|retreat","reason":"one short note"}',
             'Rules: actionId must be one of the supplied actions. Use the supplied rules as guidance, not a straitjacket. Do not narrate the outcome, do not end the scene, and do not mention a game, score, or UI. Keep the line in the story language.'
         ].join('\n');
@@ -22834,18 +22839,24 @@ const JEV = (() => {
                 id: 'libra.translation.bridge', pluginName: 'libra_translation_bridge', name: 'Translation Bridge', version: '1.2.3', requiresCore: '4.0.0',
                 path: 'extensions/libra_translation_bridge.js', icon: '🌐', category: 'utility', status: 'stable', recommended: false,
                 description: '주석 마커 오염과 scriptstate 비대화 없는 차세대 양방향 번역 브리지. LIBRA 본체 원문 직결·기억/Entity/World 용어집 및 인물 말투 잠금·원문/번역/병기 전환·선택 재번역·기존 유미 원문 인계를 제공합니다.',
-                capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
+                capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
                 id: 'libra.expanded.universe', pluginName: 'libra_expanded_universe', name: 'Expanded Universe (EU)', version: '2.3.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_expanded_universe.js', icon: '🌌', category: 'world', status: 'stable', recommended: false,
-                description: '4대 코어(Entity·World·Story·Overseer) 및 기존 정사 로어북과 연계해 추가 설정집과 1회성 사건·이벤트를 제안하고, 사용자 지정 턴 주기 자동 제안·자동 반영·키워드 자동 보정·정사 승격·채팅방 간 백업/복원을 지원합니다.',
+                description: '4대 코어(Entity·World·Story·Overseer) 및 기존 정사 로어북과 연계해 4대 추가 설정집 축과 1회성 [사건 · 이벤트] 스튜디오를 운영하며, 사용자 지정 턴 주기 자동 제안·안전 검증 기반 로어북 자동 반영·원클릭 컨텍스트 제안·키워드 자동 보정·정사 승격 코어 반영·CBS 조건 분기·채팅방 간 백업/복원을 지원합니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ui:slot']
             },
             {
                 id: 'libra.game.weaver', pluginName: 'libra_game_weaver', name: 'Game Weaver (장면 결정 게임)', version: '1.1.1', requiresCore: '4.0.0',
                 path: 'extensions/libra_game_weaver.js', icon: '🎲', category: 'narrative', status: 'stable', recommended: false,
-                description: '최근 채팅의 장면을 읽고 전투·미로·잠입·쌓기·담판·봉인·실시간 ADV 중 알맞은 미니게임을 그 자리에서 설계합니다. LLM이 미리 짠 NPC 행동·규칙을 JEV 판정 LLM이 실시간으로 골라 대사를 만들고, 캐릭터 에셋을 게임 말로 쓰며, 결과를 다음 응답의 장면 결과로 확정하되 이야기는 끝내지 않습니다.',
+                description: '최근 채팅의 장면을 읽고 전투·미로·잠입·쌓기·담판·봉인·실시간 ADV 중 알맞은 미니게임을 즉석에서 설계합니다. 기존 캐릭터 에셋을 사용하고, LLM이 미리 짠 NPC 행동·규칙을 JEV 판정 LLM이 실시간으로 골라 대사를 만들며, 결과를 다음 응답의 장면 결과로 확정하되 이야기를 끝내지 않습니다.',
+                capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
+            },
+            {
+                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)', version: '3.0.0', requiresCore: '4.11.4',
+                path: 'extensions/libra_game_weaver_v3.js', icon: '🎭', category: 'narrative', status: 'stable', recommended: false,
+                description: 'LLM이 미리 설계한 NPC 행동·규칙을 JEV 판정 LLM이 매 턴 실제 행동과 대사로 고릅니다. Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물의 성격·관계·기분·말투를 반영하고, 몸/표정/의상/소품 에셋을 합성하며, 전술 상성·관찰·콤보로 선택지 이상의 게임 감각을 냅니다. 결과는 본챗 정사로 고정됩니다.',
                 capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
             }
         ]
@@ -27968,7 +27979,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const ai = AIConnection.getStatus();
             const ms = state.memStatus;
             const exts = ExtensionKernel.list();
-            const gwExt = exts.find(e => e.id === 'libra.game.weaver') || null;
+            const gwExt = exts.find(e => e.id === 'libra.game.weaver.v3') || exts.find(e => e.id === 'libra.game.weaver') || null;
+            const gwIsV3 = Boolean(gwExt && gwExt.id === 'libra.game.weaver.v3');
             const jevVersion = (typeof JEV !== 'undefined' && JEV && JEV.version) ? String(JEV.version) : '';
             const inj = MemoryState.lastInjection;
             const log = ActivityLog.list(10);
@@ -28009,7 +28021,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-card click" data-action="nav" data-page="extensions">
                         <div class="lb-card-head"><span class="lb-kicker">JEV 실시간 판정 LLM</span>${pill(jevVersion ? `v${jevVersion}` : '없음', jevVersion ? 'ok' : 'warn')}</div>
                         <div class="lb-stat" style="font-size:18px">${jevVersion ? '준비됨' : '이 코어에 없음'}</div>
-                        <div class="lb-sub">JEV는 메인 서사 모델과 별개의 실시간 판정 LLM입니다. LLM이 미리 짠 NPC 행동·규칙을 바탕으로 매 턴 실제 행동과 대사를 고르고, 실패하면 규칙 기반으로 폴백합니다. <b>판정 모델: ${CORE_CONFIG.auxLlm?.enabled ? '보조 모델' : '주 모델'}</b> · Game Weaver의 <b>실시간 대치 (ADV)</b>에서 사용합니다.${gwExt ? (compareVersions(gwExt.version, '1.1.0') >= 0 ? '<br>Game Weaver 1.1.0 연결됨.' : `<br>Game Weaver ${escapeHtml(gwExt.version)} · <b>1.1.0으로 업데이트가 필요합니다.</b>`) : '<br>확장 탭에서 Game Weaver를 설치해 사용하세요.'}</div>
+                        <div class="lb-sub">JEV는 메인 서사 모델과 별개의 실시간 판정 LLM입니다. LLM이 미리 짠 NPC 행동·규칙을 바탕으로 매 턴 실제 행동과 대사를 고르고, 실패하면 규칙 기반으로 폴백합니다. <b>판정 모델: ${CORE_CONFIG.auxLlm?.enabled ? '보조 모델' : '주 모델'}</b> · Game Weaver의 <b>실시간 대치 (ADV)</b>에서 사용합니다.${gwExt ? (gwIsV3 ? '<br>Game Weaver v3 연결됨 · Entity/World/EU/장기기억 + 다중 에셋 합성.' : (compareVersions(gwExt.version, '1.1.0') >= 0 ? '<br>Game Weaver 1.1.0 연결됨.' : `<br>Game Weaver ${escapeHtml(gwExt.version)} · <b>1.1.0으로 업데이트가 필요합니다.</b>`)) : '<br>확장 탭에서 Game Weaver를 설치해 사용하세요.'}</div>
                     </div>
                 </div>
                 <div class="lb-grid two" style="margin-top:14px">
