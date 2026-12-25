@@ -23493,6 +23493,48 @@ ${SDK_SOURCE}
         launched.session.close();
     });
 
+    await test('229. Game Weaver v3 deep intimacy prefers the scene-appropriate intimate outfit asset', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '혜연';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '혜연', chatId: 'gw10-a1', data: '혜연이 소파에 앉아 있다. <hy-img outfit="pajama" emotion="blush" place="home_living"/>' }
+        ];
+        host.mockChar.additionalAssets = [
+            { name: '혜연_default.png', key: 'asset/default' },
+            { name: '혜연_pajama_intimate.png', key: 'asset/intimate' }
+        ];
+        host.mockAssets.set('asset/default', new Uint8Array([1, 2, 3]));
+        host.mockAssets.set('asset/intimate', new Uint8Array([4, 5, 6]));
+        host.llmReply = () => null;
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 8000, 'entity core linked');
+        const ec = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await ec.addEntity('chat-main-01', { name: '혜연', gender: 'female' });
+        await ec.setThumbnail('chat-main-01', '혜연', { name: '혜연_default.png', key: 'asset/default' });
+        await ec.upsertSituationalOutfit('chat-main-01', '혜연', {
+            name: '파자마',
+            description: '잠옷 차림, 정사 직전의 느슨한 옷차림',
+            situations: ['정사', '성관계', '스킨십'],
+            places: ['집', '거실'],
+            priority: 95,
+            assetKey: 'asset/intimate',
+            assetName: '혜연_pajama_intimate.png'
+        });
+        host.install('extensions/libra_game_weaver_v3.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const summary = plain(launched.session.assetSummary)[0];
+        assert.ok(summary, 'asset summary exists');
+        assert.ok(['scene-outfit', 'intimate-wardrobe', 'intimate-asset', 'scene-tag-outfit'].includes(summary.baseSource),
+            `scene/intimate asset source expected, got ${summary.baseSource}`);
+        assert.ok(/intimate|파자마/.test(summary.baseName), `intimate outfit expected, got ${summary.baseName}`);
+        assert.ok(!/default/.test(summary.baseName || ''), 'default thumbnail is not used during deep intimacy');
+        launched.session.close();
+    });
+
     await test('218. Hub home shows the JEV judgment engine card and version', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);

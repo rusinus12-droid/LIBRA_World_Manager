@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.12.1
+//@version 3.12.2
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -1950,7 +1950,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.12.1';
+  const PLUGIN_VERSION = '3.12.2';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -2042,6 +2042,20 @@
       if (/(?:하다|되다|있다|없다|같다|보다|주다|받다|가다|오다|말하|생각|느끼|보이|들리|남다)$/.test(name)) continue;
       seen.add(name);
       out.push(name);
+    }
+    return out;
+  };
+  const parseSceneImageTags = (text = '') => {
+    const raw = String(text || '');
+    const out = [];
+    const re = /<(?:sr|hy)-img\b([^>]*)\/?>/gi;
+    let m;
+    while ((m = re.exec(raw)) && out.length < 8) {
+      const attrs = {};
+      const attrRe = /([a-zA-Z0-9_-]+)\s*=\s*["']([^"']*)["']/g;
+      let a;
+      while ((a = attrRe.exec(m[1]))) attrs[a[1].toLowerCase()] = a[2];
+      if (Object.keys(attrs).length) out.push(attrs);
     }
     return out;
   };
@@ -3145,7 +3159,19 @@
       return data;
     };
     const clear = () => cache.clear();
-    return { read, clear };
+    // Entity Core의 장면 복장 해석기를 그대로 호출한다. 정사/탈의 신호가 있으면
+    // 친밀·노출 복장을 우선하고, 장소만으로 노출 복장을 고르는 오탐은 코어가 막는다.
+    const resolveSceneOutfit = async (scopeId, name = '', userText = '') => {
+      try {
+        const svc = serviceOf(sdk, 'entityCore', 'LIBRA_EntityCoreAPI');
+        if (typeof svc?.resolveSceneOutfit !== 'function') return null;
+        const res = await withTimeout(svc.resolveSceneOutfit(scopeId, name, userText), 2600, null);
+        return res && typeof res === 'object' ? res : null;
+      } catch (_) {
+        return null;
+      }
+    };
+    return { read, clear, resolveSceneOutfit };
   };
 
   // ─────────────────────────────────────────────────────────────
@@ -4192,6 +4218,8 @@
   .gw3-target-btn{padding:5px 9px;border-radius:999px;border:1px solid rgba(255,255,255,.16);background:rgba(18,23,35,.9);color:#c9d2e3;font-size:11px;cursor:pointer}
   .gw3-target-btn.is-on{border-color:var(--gw2-accent,#d9b26a);color:#fff;box-shadow:0 0 0 1px var(--gw2-accent,#d9b26a) inset}
   .gw3-data-body{font-size:12.5px;line-height:1.65;color:#c9d2e3;white-space:pre-wrap;word-break:break-word}
+  .gw3-data-assets{margin:0 0 12px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);font-size:12px;line-height:1.6;white-space:normal}
+  .gw3-data-assets>b{display:block;margin-bottom:4px;color:#eef0f6}
   .gw3-data-src{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
   .gw3-data-src span{padding:3px 8px;border-radius:999px;border:1px solid #2a3142;font-size:11px;color:#8f9ab0}
   .gw3-data-src span.on{border-color:#49d29b;color:#7fe0b8}
@@ -4599,6 +4627,22 @@
       })).filter(a => a.key);
       if (!catalog.length && !suppliedAssets.length) return { emotionUrls, bgUrl, layers, composite: false };
 
+      // ── 장면 적합 에셋 선택 ──
+      // 리브 프롬(Leave)의 <hy-img>/<sr-img> 인라인 지시문과 Entity Core 복장 해석을 반영한다.
+      // REGISTERED ASSET NAME FIDELITY: 공급된 에셋의 이름·키를 그대로 쓰며 새 이름을 창작하지 않는다.
+      const cartridgeId = textOf(opts.cartridgeId || '');
+      const deepIntimacy = cartridgeId === 'deep_intimacy';
+      const intimacyScene = deepIntimacy || cartridgeId === 'intimacy';
+      const normAssetKey = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/[_\-\s.()]+/g, '');
+      const sceneOutfitKey = textOf(opts.sceneOutfit?.assetKey || '');
+      const sceneOutfitName = textOf(opts.sceneOutfit?.name || opts.sceneOutfitName || '');
+      const sceneTagKey = textOf(opts.sceneAssetKey || '');
+      const sceneTagOutfit = textOf(opts.sceneTagOutfit || '');
+      const INTIMATE_ASSET_RE = /(?:누드|나체|전라|알몸|맨몸|탈의|반탈의|속옷|란제리|브래지어|팬티|정사|성관계|스킨십|애무|잠옷|파자마|슬립|nude|naked|topless|bottomless|lingerie|underwear|undress|sleepwear|pajama|nightgown|nsfw)/i;
+      const isIntimateAsset = (a) => INTIMATE_ASSET_RE.test(`${a?.name || ''} ${a?.key || ''}`);
+      const wardrobeEntry = opts.wardrobeEntry && typeof opts.wardrobeEntry === 'object' ? opts.wardrobeEntry : null;
+      const assetKeyExt = (k) => (/\.([a-z0-9]{2,5})$/i.exec(textOf(k))?.[1] || 'png').toLowerCase();
+
       const BG_RE = /(?:^|[_\-\s])(bg|background|room|street|forest|night|bed|cafe|배경)(?:[_\-\s.]|$)/i;
       const EMO_PATTERNS = [
         ['neutral',   /neutral|normal|default|idle|기본|평온|무표정/i],
@@ -4681,9 +4725,67 @@
         || pool.find(a => a.sourceType === 'character-portrait' && !isEmotionAsset(a));
       const wardrobeKey = textOf(opts.thumbnail?.key) || '';
       const wardrobeUrl = wardrobeKey
-        ? await loadFullAsset({ key: wardrobeKey, extension: (/\.([a-z0-9]{2,5})$/i.exec(wardrobeKey)?.[1] || 'png').toLowerCase() })
+        ? await loadFullAsset({ key: wardrobeKey, extension: assetKeyExt(wardrobeKey) })
         : '';
-      const baseUrl = bodyAsset ? await loadFullAsset(bodyAsset) : wardrobeUrl;
+
+      // 기준 이미지 우선순위: 장면 태그 직접 키 → 장면 태그 복장 → Entity Core 복장 해석 → 친밀/탈의 에셋 → 몸/썸네일.
+      let sceneBaseUrl = '';
+      let sceneBaseName = '';
+      let baseSource = 'default';
+      if (sceneTagKey && suppliedAssets.some(a => a.key === sceneTagKey)) {
+        sceneBaseUrl = await loadFullAsset({ key: sceneTagKey, extension: assetKeyExt(sceneTagKey) });
+        sceneBaseName = textOf(suppliedAssets.find(a => a.key === sceneTagKey)?.name || sceneTagKey);
+        if (sceneBaseUrl) baseSource = 'scene-tag';
+      }
+      if (!sceneBaseUrl && sceneTagOutfit) {
+        const n = normAssetKey(sceneTagOutfit);
+        const hit = n ? suppliedAssets.find(a => normAssetKey(a.name).includes(n) || normAssetKey(a.key).includes(n)) : null;
+        if (hit) {
+          sceneBaseUrl = await loadFullAsset(hit);
+          sceneBaseName = textOf(hit.name);
+          if (sceneBaseUrl) baseSource = 'scene-tag-outfit';
+        }
+      }
+      if (!sceneBaseUrl && (sceneOutfitKey || sceneOutfitName)) {
+        const byKey = sceneOutfitKey ? suppliedAssets.find(a => a.key === sceneOutfitKey) : null;
+        const byName = !byKey && sceneOutfitName
+          ? suppliedAssets.find(a => normAssetKey(a.name).includes(normAssetKey(sceneOutfitName)))
+          : null;
+        const chosen = byKey || byName || null;
+        const keyToLoad = textOf(chosen?.key || sceneOutfitKey);
+        if (keyToLoad) {
+          sceneBaseUrl = await loadFullAsset({ key: keyToLoad, extension: assetKeyExt(keyToLoad) });
+          sceneBaseName = textOf(chosen?.name || sceneOutfitName || keyToLoad);
+          if (sceneBaseUrl) baseSource = 'scene-outfit';
+        }
+      }
+      if (!sceneBaseUrl && intimacyScene) {
+        // 코어가 장면 복장을 찾지 못한 깊은 정사 장면에서는 복장 목록의 친밀/탈의 복장을 먼저 승격한다.
+        // (장면 복장이 이미 잡혔다면 그 장면 적합성을 존중하고 덮어쓰지 않는다.)
+        const sitIntimate = deepIntimacy && wardrobeEntry
+          ? ensureArray(wardrobeEntry.situationalOutfits)
+            .filter(o => o && o.enabled !== false && textOf(o.assetKey)
+              && isIntimateAsset({ name: [o.name, o.description, o.assetName].filter(Boolean).join(' ') }))
+            .sort((a, b) => Number(b.priority || 0) - Number(a.priority || 0))[0]
+          : null;
+        const intimateKey = textOf(sitIntimate?.assetKey || '');
+        if (intimateKey) {
+          sceneBaseUrl = await loadFullAsset({ key: intimateKey, extension: assetKeyExt(intimateKey) });
+          sceneBaseName = textOf(sitIntimate.assetName || sitIntimate.name || intimateKey);
+          if (sceneBaseUrl) baseSource = 'intimate-wardrobe';
+        }
+        if (!sceneBaseUrl) {
+          // 복장 목록에 없으면 Entity Core가 분류한 에셋 중 친밀/탈의 에셋을 기준 이미지로 승격한다.
+          const intimateAsset = suppliedAssets.find(isIntimateAsset) || null;
+          if (intimateAsset) {
+            sceneBaseUrl = await loadFullAsset(intimateAsset);
+            sceneBaseName = textOf(intimateAsset.name || '');
+            if (sceneBaseUrl) baseSource = 'intimate-asset';
+          }
+        }
+      }
+      const baseUrl = sceneBaseUrl || (bodyAsset ? await loadFullAsset(bodyAsset) : wardrobeUrl);
+      if (!sceneBaseUrl) baseSource = bodyAsset ? 'body' : 'wardrobe';
       const faceParts = roleAssets.filter(a => ['face', 'eyes', 'mouth'].includes(roleOf(a)));
       const outfitAssets = roleAssets.filter(a => roleOf(a) === 'outfit');
       const propAssets = roleAssets.filter(a => roleOf(a) === 'prop');
@@ -4781,7 +4883,7 @@
         layers.outfitUrls.length || layers.propUrls.length ||
         (Object.keys(layers.faceUrls).length > 0)
       );
-      return { emotionUrls, bgUrl, layers, composite };
+      return { emotionUrls, bgUrl, layers, composite, baseSource, baseName: sceneBaseName };
     };
 
     // ── 본챗 장면 읽기 ──
@@ -4795,7 +4897,7 @@
     const readScene = async (scopeId, opts = {}) => {
       const cached = sceneCache.get(scopeId);
       if (!opts.force && cached && (Date.now() - cached.at) < 4000) return cached.data;
-      const out = { text: '', lastAssistant: '', cast: [], charName: '', botName: '', lastTurnIdx: 0 };
+      const out = { text: '', lastAssistant: '', cast: [], charName: '', botName: '', lastTurnIdx: 0, sceneTags: [] };
       try {
         const api = getHostApi();
         if (api) {
@@ -4814,7 +4916,11 @@
           const tail = msgs.slice(-6).map(m => plainChatText(m?.data ?? m?.content ?? m?.text ?? '')).filter(Boolean);
           out.text = tail.join('\n').slice(-1800);
           const lastAsst = msgs.slice().reverse().find(m => m?.role === 'char' || m?.role === 'assistant');
-          out.lastAssistant = plainChatText(lastAsst?.data ?? lastAsst?.content ?? '').slice(-420);
+          const rawLastAsst = String(lastAsst?.data ?? lastAsst?.content ?? lastAsst?.text ?? '');
+          out.lastAssistant = plainChatText(rawLastAsst).slice(-420);
+          // 리브 프롬(Leave) 인라인 비주얼 지시문(<hy-img outfit emotion place key/>)을 읽어
+          // 무대 기준 에셋을 장면에 맞춘다. 등록된 이름·키를 그대로 쓰고 새 이름을 창작하지 않는다.
+          out.sceneTags = parseSceneImageTags(rawLastAsst);
           const names = msgs.slice(-2)
             .filter(m => m?.role === 'char' || m?.role === 'assistant')
             .map(m => textOf(m?.name || ''))
@@ -4957,18 +5063,48 @@
 
       if (activeStageClose) { try { activeStageClose(); } catch (_) {} }
 
+      // 장면에 붙은 리브 프롬 인라인 지시문 + Entity Core 복장 해석으로 배우별 기준 에셋을 정한다.
+      const sceneTags = ensureArray(scene.sceneTags);
+      const lastOutfitTag = sceneTags.slice().reverse().find(t => textOf(t.outfit)) || {};
+      const lastKeyTag = sceneTags.slice().reverse().find(t => textOf(t.key)) || {};
+      const intimacyHint = cart.id === 'deep_intimacy'
+        ? '정사 성관계 친밀한 스킨십 애무 탈의 반탈의'
+        : (cart.id === 'intimacy' ? '친밀한 스킨십 애무' : '');
+      const sceneOutfitUserText = `${scene.lastAssistant || ''} ${intimacyHint}`.trim();
       const actorAssets = await Promise.all(actorNames.map(async (name) => {
         const cand = ensureArray(context.npcCandidates).find(c => c.name === name)
           || ensureArray(context.presentCast).find(c => c.name === name)
           || null;
+        let outfitRes = null;
+        try {
+          outfitRes = await context.resolveSceneOutfit?.(name, sceneOutfitUserText);
+        } catch (_) {}
+        const sceneOutfit = outfitRes && outfitRes.kind === 'situational' ? outfitRes.outfit : null;
         const resolved = await resolveCharacterAssets(name, {
           strict: actorNames.length > 1 || Boolean(name && scene.charName && name !== scene.charName),
           thumbnail: cand?.thumbnail || null,
           assetKeys: cand?.assetKeys || [],
           assets: cand?.assets || [],
-          composite: cfg.compositeAssets !== false
+          composite: cfg.compositeAssets !== false,
+          wardrobeEntry: cand?.key ? (context.wardrobe?.[cand.key] || null) : null,
+          cartridgeId: cart.id,
+          sceneOutfit,
+          sceneAssetKey: textOf(lastKeyTag.key || ''),
+          sceneTagOutfit: textOf(lastOutfitTag.outfit || '')
         });
-        return { name, ...resolved };
+        return {
+          name,
+          ...resolved,
+          sceneOutfitName: textOf(sceneOutfit?.name || ''),
+          sceneOutfitMatched: ensureArray(outfitRes?.matchedBy).slice(0, 3)
+        };
+      }));
+      session.assetSummary = actorAssets.map(a => ({
+        name: a.name,
+        baseName: textOf(a.baseName || ''),
+        baseSource: textOf(a.baseSource || ''),
+        sceneOutfitName: textOf(a.sceneOutfitName || ''),
+        matched: ensureArray(a.sceneOutfitMatched).slice(0, 3)
       }));
       const bgUrl = actorAssets[0]?.bgUrl || '';
       const overlay = doc.createElement('div');
@@ -5583,6 +5719,13 @@
               <span class="${src.eu ? 'on' : ''}">Expanded Universe</span>
               <span class="${session.lastJevSource === 'llm' ? 'on' : ''}">JEV LLM · ${esc(session.lastJevSource || '대기')} ${session.lastJevLatency ? `${session.lastJevLatency}ms` : ''}</span>
             </div>
+            ${ensureArray(session.assetSummary).length ? `<div class="gw3-data-assets">
+              <b>🎭 장면 에셋</b>
+              ${session.assetSummary.map(a => {
+                const srcLabel = { 'scene-tag': '장면 태그', 'scene-tag-outfit': '장면 태그 복장', 'scene-outfit': 'Entity Core 복장 해석', 'intimate-wardrobe': '친밀 복장(장면)', 'intimate-asset': '친밀/탈의 에셋', 'body': '몸/초상', 'wardrobe': '썸네일' }[a.baseSource] || a.baseSource || '기본';
+                return `<div>· ${esc(a.name)} → ${esc(a.baseName || '기본')} <span style="color:#8b93a7">(${esc(srcLabel)}${a.sceneOutfitName ? ` · ${esc(a.sceneOutfitName)}` : ''})</span></div>`;
+              }).join('')}
+            </div>` : ''}
             <div>${esc(session.contextText || '연결된 LIBRA 데이터가 없습니다.')}</div>`;
           $('data-modal').classList.add('is-on');
           return;
