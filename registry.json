@@ -225,7 +225,7 @@
       "id": "libra.game.weaver.v3",
       "pluginName": "libra_game_weaver_v3",
       "name": "Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)",
-      "version": "3.5.0",
+      "version": "3.6.0",
       "path": "extensions/libra_game_weaver_v3.js",
       "icon": "🎭",
       "category": "narrative",

@@ -23378,6 +23378,34 @@ ${SDK_SOURCE}
         launched.session.close();
     });
 
+    await test('225. Game Weaver v3 speaker separation: user lines never appear as the NPC dialogue box', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'user', name: 'User', chatId: 'gw6-u1', data: '천소연에게 말을 건다.' },
+            { role: 'char', name: '천소연', chatId: 'gw6-a1', data: '천소연이 고개를 든다.' }
+        ];
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) return JSON.stringify({ actionId: 'honesty', line: 'NPC가 실제로 하는 대사', emotion: 'calm', motion: 'close_up', reason: 'test' });
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '나', narration: '창밖이 조용하다.', dialogue: '유저가 하는 대사입니다.', choices: [{ text: '다가간다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) return JSON.stringify({ speaker: '나', narration: '천소연이 시선을 든다.', dialogue: '유저가 하는 대사입니다.', choices: [{ text: '말을 잇는다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            return null;
+        };
+        host.install('extensions/libra_game_weaver_v3.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        await waitFor(() => plain(launched.session.sceneLog).some(e => e.kind === 'opening' && e.dialogue), 4000, 'opening log');
+        const openingLine = plain(launched.session.sceneLog).find(e => e.kind === 'opening')?.dialogue || '';
+        assert.ok(!openingLine.includes('유저가 하는 대사'), `opening dialogue must be NPC-side: ${openingLine}`);
+        await launched.session.executeTurn({ tactic: 'honesty', label: '진심으로 말한다', rawText: '(천소연을 보며) "내가 하는 말이야."', risk: 0.3, sincerity: 0.9 });
+        const lastLine = launched.session.transcript[launched.session.transcript.length - 1]?.text || '';
+        assert.ok(!lastLine.includes('유저가 하는 대사'), `turn dialogue must be NPC-side: ${lastLine}`);
+        assert.ok(lastLine.includes('NPC가 실제로 하는 대사'), 'JEV NPC line is kept');
+        launched.session.close();
+    });
+
     await test('218. Hub home shows the JEV judgment engine card and version', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);

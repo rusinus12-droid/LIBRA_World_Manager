@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.5.0
+//@version 3.6.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -1947,7 +1947,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.5.0';
+  const PLUGIN_VERSION = '3.6.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -3044,6 +3044,21 @@
     return pool[0];
   };
 
+  const sameSpeaker = (a, b) => {
+    const x = textOf(a).toLowerCase();
+    const y = textOf(b).toLowerCase();
+    if (!x || !y) return false;
+    return x === y || x.includes(y) || y.includes(x);
+  };
+  const looksLikeUserLine = (line, session = {}) => {
+    const s = textOf(line);
+    if (!s) return false;
+    const persona = textOf(session.context?.personaName || '');
+    if (persona && new RegExp(`^(?:${escapeRe(persona)}|\\{\\{user\\}\\}|유저|플레이어)\\s*[:：]`, 'i').test(s)) return true;
+    if (/^\{\{user\}\}/i.test(s)) return true;
+    if (persona && new RegExp(`^${escapeRe(persona)}\\s*(?:은|는|이|가|에게|한테)`, 'i').test(s) && /(?:나는|내가|제가|나를|내게)/.test(s)) return true;
+    return false;
+  };
   const createAuxNarrator = (sdk) => {
     const bestCounter = (cart, npcTactic = '') => {
       const table = COUNTER_TABLE[cart.id]?.[npcTactic] || {};
@@ -3118,9 +3133,13 @@
         ensureArray(session.cast).length > 1 ? `[등장 인물] ${session.cast.join(', ')}. 화자는 ${session.activeNpc || session.npcName}이다. 다른 인물은 지문이나 짧은 반응으로만 등장시키고, 유저 페르소나는 등장인물로 쓰지 마라.` : '',
         cart.id === 'deep_intimacy' ? '합의된 성인 장면의 도입부다. 아직 성교로 바로 뛰지 말고, 접촉·시선·호흡·긴장을 단계적으로 쌓는다. 상대의 반응을 확인하며 시작한다.' : '',
         '직전 본챗 맥락과 아래 LIBRA 실제 데이터를 반영해, 이 인물이 지금 이 장면에서 할 법한 오프닝 지문(1~2문장)과 첫 대사(1~3문장)를 쓴다.',
+        '[화자 분리 — 절대 규칙]',
+        `- "dialogue"는 반드시 NPC(${session.activeNpc || session.npcName})가 실제로 말하는 대사만 쓴다.`,
+        `- 유저(페르소나: ${textOf(session.context?.personaName || '나')})의 대사·속마음·질문·대답을 "dialogue"에 넣지 마라. 유저의 첫 행동/대사는 "choices"로만 제시한다.`,
+        '- "narration"은 3인칭 지문이며, 유저의 대사를 직접 인용하지 않는다.',
         '대사는 설명이 아니라 실제로 소리 내어 하는 말이어야 한다. 성격·관계·기분·말투 예시를 반영하고, 뻔한 템플릿 대사를 쓰지 마라.',
         '이야기를 끝내지 말고 다음 행동을 기다리는 여지를 남긴다.',
-        `반드시 JSON만 출력: {"narration":"...","dialogue":"...","choices":[{"text":"구체적 행동/대사","tactic":"${cart.tactics.join('|')}","risk":0.25~0.75,"sincerity":0.4~0.85}]}`
+        `반드시 JSON만 출력: {"speaker":"${session.activeNpc || session.npcName}","narration":"...","dialogue":"NPC가 실제로 하는 말","choices":[{"text":"유저가 고를 행동/대사","tactic":"${cart.tactics.join('|')}","risk":0.25~0.75,"sincerity":0.4~0.85}]}`
       ].join('\n');
       const user = [
         contextText ? `[LIBRA 실제 데이터]\n${contextText}` : '',
@@ -3128,6 +3147,10 @@
       ].filter(Boolean).join('\n\n');
       const parsed = await callLlmJson(sdk, sys, user, { title: `${cart.label} 장면 오프닝`, label: 'game-weaver:opening', maxTokens: 480, temperature: 0.78, timeoutMs: 15000 });
       if (parsed && (parsed.narration || parsed.dialogue)) {
+        const speakerOk = sameSpeaker(parsed.speaker, session.activeNpc || session.npcName);
+        const safeDialogue = speakerOk && !looksLikeUserLine(parsed.dialogue, session)
+          ? strOr(parsed.dialogue, 320)
+          : '';
         const choices = ensureArray(parsed.choices).slice(0, 3).map((c, idx) => ({
           text: strOr(c?.text, 90),
           tactic: cart.tactics.includes(c?.tactic) ? c.tactic : cart.tactics[idx % cart.tactics.length],
@@ -3136,7 +3159,7 @@
         })).filter(c => c.text);
         return {
           narration: strOr(parsed.narration, 280),
-          dialogue: strOr(parsed.dialogue, 320),
+          dialogue: safeDialogue || voice[0] || fallbackDialogueFor({ stance: 'hesitate' }, session),
           choices: choices.length ? choices : fallbackChoices(cart)
         };
       }
@@ -3182,9 +3205,13 @@
         toneGuide,
         '아래 [LIBRA 실제 데이터]의 성격·관계·기분·말투·최근 기억을 반영해 이 인물만의 반응을 쓴다.',
         'JEV가 확정한 대사가 있으면 그 의미와 말투를 유지한다. 필요하면 자연스럽게 다듬되 다른 대사로 갈아치우지 마라.',
+        '[화자 분리 — 절대 규칙]',
+        `- "dialogue"는 반드시 현재 NPC(${session.activeNpc || session.npcName})가 실제로 말하는 대사만 쓴다.`,
+        `- 유저(페르소나: ${textOf(session.context?.personaName || '나')})의 대사·속마음·질문·대답을 "dialogue"에 넣지 마라. 유저의 말은 입력창/선택지로만 들어간다.`,
+        '- "narration"은 3인칭 지문이며, 유저의 대사를 직접 인용하지 않는다.',
         '직전 대사와 같은 문장을 반복하지 마라. 이번 유저 입력에 직접 반응하라.',
         '장면을 전부 해결하지 말고, 다음 선택을 기다리는 긴장을 남긴다.',
-        `반드시 JSON만 출력: {"narration":"1~2문장 지문","dialogue":"NPC가 실제로 하는 말 1~3문장","emotion":"neutral|happy|shy|angry|surprised|cold|sad","motion":"lean_in|nod|fluster|step_back|turn_away|ignore|recoil|lunge|snap|tremble|climax|guard","choices":[{"text":"다음 행동/대사","tactic":"${cart.tactics.join('|')}","risk":0.2~0.8,"sincerity":0.3~0.9}]}`
+        `반드시 JSON만 출력: {"speaker":"${session.activeNpc || session.npcName}","narration":"1~2문장 지문","dialogue":"NPC가 실제로 하는 말 1~3문장","emotion":"neutral|happy|shy|angry|surprised|cold|sad","motion":"lean_in|nod|fluster|step_back|turn_away|ignore|recoil|lunge|snap|tremble|climax|guard","choices":[{"text":"유저가 고를 다음 행동/대사","tactic":"${cart.tactics.join('|')}","risk":0.2~0.8,"sincerity":0.3~0.9}]}`
       ].filter(Boolean).join('\n');
 
       const user = [
@@ -3205,10 +3232,15 @@
           risk: Number.isFinite(Number(c?.risk)) ? clamp(Number(c.risk), 0.15, 0.85) : 0.35,
           sincerity: Number.isFinite(Number(c?.sincerity)) ? clamp(Number(c.sincerity), 0.2, 0.9) : 0.65
         })).filter(c => c.text);
-        const dialogue = strOr(parsed.dialogue, 340);
+        const speakerOk = sameSpeaker(parsed.speaker, session.activeNpc || session.npcName);
+        const parsedDialogue = strOr(parsed.dialogue, 340);
+        const safeParsed = speakerOk && !looksLikeUserLine(parsedDialogue, session) ? parsedDialogue : '';
+        const dialogue = jevLine
+          ? (safeParsed && safeParsed.includes(jevLine) ? safeParsed : jevLine)
+          : (safeParsed || fallbackDialogueFor(jev, session));
         return {
           narration: strOr(parsed.narration, 300),
-          dialogue: dialogue || fallbackDialogue,
+          dialogue,
           emotion: textOf(parsed.emotion || ''),
           motion: textOf(parsed.motion || ''),
           choices: choices.length ? choices : fallbackChoices(cart, jev.npcTactic)
