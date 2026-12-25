@@ -23412,6 +23412,30 @@ ${SDK_SOURCE}
         launched.session.close();
     });
 
+    await test('226. Game Weaver v3 alias merge: 천소연 and 소연 collapse into the Entity Core canonical character', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'user', name: 'User', chatId: 'gw7-u1', data: '소연을 바라본다.' },
+            { role: 'char', name: '', chatId: 'gw7-a1', data: '소연은 잔잔을 내려놓고 고개를 든다. “왜 그렇게 봐?”' }
+        ];
+        host.llmReply = () => null;
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 8000, 'entity core linked');
+        await host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI.addEntity('chat-main-01', { name: '천소연', aliases: ['소연'], gender: 'female' });
+        host.install('extensions/libra_game_weaver_v3.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const cast = plain(launched.session.cast);
+        assert.ok(cast.includes('천소연'), JSON.stringify(cast));
+        assert.ok(!cast.includes('소연'), `short alias is not a separate actor: ${JSON.stringify(cast)}`);
+        assert.strictEqual(launched.session.npcName, '천소연');
+        launched.session.close();
+    });
+
     await test('218. Hub home shows the JEV judgment engine card and version', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);

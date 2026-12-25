@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.8.0
+//@version 3.9.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -1950,7 +1950,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.8.0';
+  const PLUGIN_VERSION = '3.9.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -1981,6 +1981,32 @@
     '표정', '시선', '입술', '심장', '가슴', '어깨', '의자', '소파', '카페', '창밖', '공기', '바람',
     '햇빛', '물결', '파도', '하늘', '구름', '거리', '바닥', '문', '벽', '방'
   ]);
+  const canonicalizeNpcName = (name, entities = []) => {
+    const raw = textOf(name);
+    if (!raw) return '';
+    const list = ensureArray(entities).filter(e => e && textOf(e.name));
+    const exact = list.find(e => textOf(e.name) === raw || ensureArray(e.aliases).some(a => textOf(a) === raw));
+    if (exact) return textOf(exact.name);
+    const suffix = list
+      .filter(e => textOf(e.name).length > raw.length && textOf(e.name).endsWith(raw) && raw.length >= 2)
+      .sort((a, b) => textOf(a.name).length - textOf(b.name).length)[0];
+    return suffix ? textOf(suffix.name) : raw;
+  };
+  const entityMentionedInText = (entity, text = '') => {
+    const raw = textOf(text);
+    if (!entity || !raw) return false;
+    const name = textOf(entity.name);
+    if (name && raw.includes(name)) return true;
+    if (ensureArray(entity.aliases).some(a => textOf(a) && raw.includes(textOf(a)))) return true;
+    if (name.length >= 3) {
+      for (let len = Math.min(3, name.length - 1); len >= 2; len -= 1) {
+        const suffix = name.slice(-len);
+        if (suffix && raw.includes(suffix)) return true;
+      }
+    }
+    return false;
+  };
+
   const extractSceneNames = (text = '') => {
     const raw = textOf(text);
     if (!raw) return [];
@@ -2918,7 +2944,7 @@
       const storyData = storySnap || coreData?.story || null;
       const euData = eu || euSnap?.data || euSnap || coreData?.eu?.data || coreData?.eu || null;
       const euNames = ensureArray(euData?.entities).map(e => textOf(e?.name || e)).filter(n => n && !isLikelyNpcTitle(n));
-      const textNames = uniqueTexts([...extractSceneNames(sceneText), ...euNames], 8);
+      let textNames = uniqueTexts([...extractSceneNames(sceneText), ...euNames], 8);
       let resolvedName = pickNpcNameFromEntities(estateData, sceneText, personaName || textOf(estateData?.meta?.personaName || ''), npcName) || '';
       if (!resolvedName || (textNames.length && !sceneText.includes(resolvedName))) {
         resolvedName = textNames[0] || resolvedName || textOf(npcName);
@@ -2951,10 +2977,10 @@
           mergedEntities.push(e);
         }
       });
-      const mentioned = mergedEntities.filter(e => {
-        const name = textOf(e?.name || '');
-        return (name && sceneText.includes(name)) || ensureArray(e?.aliases).some(a => textOf(a) && sceneText.includes(textOf(a)));
-      });
+      textNames = uniqueTexts(textNames.map(n => canonicalizeNpcName(n, mergedEntities)), 8);
+      if (resolvedName) resolvedName = canonicalizeNpcName(resolvedName, mergedEntities);
+      if (npcDisplayName) npcDisplayName = canonicalizeNpcName(npcDisplayName, mergedEntities);
+      const mentioned = mergedEntities.filter(e => entityMentionedInText(e, sceneText));
       const mentionOrdered = mentioned.slice().sort((a, b) => {
         const ia = sceneText.indexOf(textOf(a.name));
         const ib = sceneText.indexOf(textOf(b.name));
@@ -2990,12 +3016,28 @@
             key: textOf(a?.key || ''),
             sourceType: textOf(a?.sourceType || 'character')
           })).filter(a => a.key);
+          const portraitLike = classified.find(a => /portrait|standing|neutral|default|casual|bust|face|전신|반신|초상|기본/i.test(a.name));
+          const thumbRef = w?.thumbnail?.key
+            ? { name: textOf(w.thumbnail.name || ''), key: textOf(w.thumbnail.key) }
+            : (w?.defaultOutfit?.assetKey
+              ? { name: textOf(w.defaultOutfit.assetName || w.defaultOutfit.name || ''), key: textOf(w.defaultOutfit.assetKey) }
+              : (portraitLike ? { name: portraitLike.name, key: portraitLike.key } : null));
+          const prefixes = ensureArray(entityAssetsData?.prefixesByEntity?.[e.key]).map(p => textOf(p).toLowerCase()).filter(Boolean);
+          const trusted = classified.filter(a => {
+            if (thumbRef?.key && a.key === thumbRef.key) return true;
+            const n = a.name.toLowerCase();
+            if (prefixes.some(p => p && n.includes(p))) return true;
+            return /neutral|normal|default|smile|happy|sad|angry|shy|cold|surprised|blink|talk|portrait|standing|bust|face|casual|uniform|outfit|dress|coat|jacket|전신|반신|초상|표정/i.test(a.name);
+          }).slice(0, 16);
+          const assets = thumbRef
+            ? [{ name: thumbRef.name, key: thumbRef.key, sourceType: 'character' }, ...trusted.filter(a => a.key !== thumbRef.key)]
+            : trusted;
           const assetKeys = uniqueTexts([
-            ...classified.map(a => a.key),
+            ...assets.map(a => a.key),
             w?.thumbnail?.key,
             w?.defaultOutfit?.assetKey,
             ...ensureArray(w?.situationalOutfits).map(o => o.assetKey)
-          ], 8).filter(Boolean);
+          ], 12).filter(Boolean);
           return {
             name: textOf(e.name),
             key: textOf(e.key || ''),
@@ -3004,10 +3046,8 @@
             location: textOf(e.location || ''),
             present: e.virtual === true || presentNames.includes(textOf(e.name)),
             assetKeys,
-            assets: classified,
-            thumbnail: classified[0]
-              ? { name: classified[0].name, key: classified[0].key }
-              : (w?.thumbnail ? { name: textOf(w.thumbnail.name || ''), key: textOf(w.thumbnail.key || '') } : null),
+            assets,
+            thumbnail: thumbRef,
             outfitName: textOf(w?.defaultOutfit?.name || '')
           };
         })
@@ -4616,7 +4656,7 @@
       // 몸/베이스, 표정 파츠, 의상, 소품, 효과 파츠를 분리한다.
       const bodyAsset = roleAssets.find(a => roleOf(a) === 'body')
         || pool.find(a => a.sourceType === 'character-portrait' && !isEmotionAsset(a));
-      const wardrobeKey = textOf(opts.thumbnail?.key) || ensureArray(opts.assetKeys).map(k => textOf(k)).filter(Boolean)[0] || '';
+      const wardrobeKey = textOf(opts.thumbnail?.key) || '';
       const wardrobeUrl = wardrobeKey
         ? await loadFullAsset({ key: wardrobeKey, extension: (/\.([a-z0-9]{2,5})$/i.exec(wardrobeKey)?.[1] || 'png').toLowerCase() })
         : '';
@@ -4811,11 +4851,21 @@
         ? textOf(context.npcName)
         : (scene.cast.find(n => !isLikelyNpcTitle(n)) || (isLikelyNpcTitle(npcSeedName) ? '상대' : npcSeedName));
       const presentNames = ensureArray(context.presentCast).map(c => textOf(c.name)).filter(Boolean);
-      const sceneCast = ensureArray(scene.cast).map(n => textOf(n)).filter(n => n && !isLikelyNpcTitle(n)
+      const canonCastName = (n) => {
+        const raw = textOf(n);
+        if (!raw) return '';
+        const exact = ensureArray(context.npcCandidates).find(c => c.name === raw || c.key === raw);
+        if (exact) return textOf(exact.name);
+        const suffix = ensureArray(context.npcCandidates)
+          .filter(c => c.name.length > raw.length && c.name.endsWith(raw) && raw.length >= 2)
+          .sort((a, b) => a.name.length - b.name.length)[0];
+        return suffix ? textOf(suffix.name) : raw;
+      };
+      const sceneCast = ensureArray(scene.cast).map(canonCastName).filter(n => n && !isLikelyNpcTitle(n)
         && n !== textOf(scene.botName) && n !== textOf(scene.charName)
         && n !== textOf(context.personaName)
         && !/^(user|you|나|플레이어|\{\{user\}\})$/i.test(n));
-      const selectedCast = ensureArray(st.selectedCast).filter(n => n && !isLikelyNpcTitle(n)).slice(0, 3);
+      const selectedCast = ensureArray(st.selectedCast).map(canonCastName).filter(n => n && !isLikelyNpcTitle(n)).slice(0, 3);
       const castNames = selectedCast.length
         ? selectedCast
         : (sceneCast.length >= 2 ? sceneCast.slice(0, 3) : uniqueTexts([...presentNames, ...sceneCast], 3));
@@ -5604,11 +5654,21 @@
         ? textOf(context.npcName)
         : (scene.cast.find(n => !isLikelyNpcTitle(n)) || (isLikelyNpcTitle(npcSeedName) ? '상대' : npcSeedName));
       const presentNames = ensureArray(context.presentCast).map(c => textOf(c.name)).filter(Boolean);
-      const sceneCast = ensureArray(scene.cast).map(n => textOf(n)).filter(n => n && !isLikelyNpcTitle(n)
+      const canonCastName = (n) => {
+        const raw = textOf(n);
+        if (!raw) return '';
+        const exact = ensureArray(context.npcCandidates).find(c => c.name === raw || c.key === raw);
+        if (exact) return textOf(exact.name);
+        const suffix = ensureArray(context.npcCandidates)
+          .filter(c => c.name.length > raw.length && c.name.endsWith(raw) && raw.length >= 2)
+          .sort((a, b) => a.name.length - b.name.length)[0];
+        return suffix ? textOf(suffix.name) : raw;
+      };
+      const sceneCast = ensureArray(scene.cast).map(canonCastName).filter(n => n && !isLikelyNpcTitle(n)
         && n !== textOf(scene.botName) && n !== textOf(scene.charName)
         && n !== textOf(context.personaName)
         && !/^(user|you|나|플레이어|\{\{user\}\})$/i.test(n));
-      const selectedCast = ensureArray(st.selectedCast).filter(n => n && !isLikelyNpcTitle(n)).slice(0, 3);
+      const selectedCast = ensureArray(st.selectedCast).map(canonCastName).filter(n => n && !isLikelyNpcTitle(n)).slice(0, 3);
       const castNames = selectedCast.length
         ? selectedCast
         : (sceneCast.length >= 2 ? sceneCast.slice(0, 3) : uniqueTexts([...presentNames, ...sceneCast], 3));
