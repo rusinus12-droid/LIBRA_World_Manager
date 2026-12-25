@@ -1,7 +1,7 @@
 # LIBRA V4 서브 플러그인 설계 · 개발 안내서
 
 > [!NOTE]
-> 이 문서는 **LIBRA V4** (`LIBRA_World_Manager.js`, `@api 3.0` + `LibraLink SDK v1.7.1`) 위에서 동작하는 **독립 서브 플러그인(확장)**을 설계·구현·테스트·배포하기 위한 공식 설계 안내서입니다.
+> 이 문서는 **LIBRA V4** (`LIBRA_World_Manager.js`, `@api 3.0` + `LibraLink SDK v1.7.2`) 위에서 동작하는 **독립 서브 플러그인(확장)**을 설계·구현·테스트·배포하기 위한 공식 설계 안내서입니다.
 
 ---
 
@@ -104,7 +104,7 @@ RisuAI `@api 3.0` 플러그인 채널 IPC에는 와일드카드(`*`)가 없으�
 
 ### 3.3 `LibraLink` SDK 내장 영역 & 이중 실행 모드
 
-* **내장 마커**: `// <libra-link-sdk version="1.7.1">` ~ `// </libra-link-sdk>` 사이에 `sdk/libra-link.js` 전체 코드를 수정 없이 넣습니다.
+* **내장 마커**: `// <libra-link-sdk version="1.7.2">` ~ `// </libra-link-sdk>` 사이에 `sdk/libra-link.js` 전체 코드를 수정 없이 넣습니다.
 * **이중 실행 모드**: `LibraLink.define(manifest, factory, { pluginName })`는 실행 환경을 자동 판별합니다.
   * **로컬 모드 (`local`)**: 테스트 하네스 등 동일 JS realm에서 `globalThis.LIBRA_ExtensionKernel`이 보이면 직접 커널에 등록 (`options.forceLink: true`로 IPC 모드 강제 테스트 가능).
   * **링크 모드 (`link`)**: 실제 RisuAI `@api 3.0` 환경에서는 `libra-link` IPC 채널로 본체(`libra_world_manager`)에 자동 등록되며, 본체가 나중에 로드되거나 재시작되어도 `core.ready` 신호를 받아 자동 재연결합니다.
@@ -210,7 +210,7 @@ return [{
 
 ## 6. `sdk` API & 라이프사이클 훅 완전 레퍼런스
 
-`factory(sdk)`에 전달되는 `sdk` 표면과 반환 가능한 훅 목록입니다 (`sdk/libra-link.js` v1.7.1 기준).
+`factory(sdk)`에 전달되는 `sdk` 표면과 반환 가능한 훅 목록입니다 (`sdk/libra-link.js` v1.7.2 기준).
 
 ### 6.1 `sdk` API 요약
 
@@ -377,7 +377,7 @@ LIBRA의 모든 화면(허브 · 처음 시작하기 · 확인 대화상자 · �
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.7.1">
+  // <libra-link-sdk version="1.7.2">
   // (여기에 sdk/libra-link.js 파일 전체 내용을 수정 없이 붙여넣으세요)
   // </libra-link-sdk>
 

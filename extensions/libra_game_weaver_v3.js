@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.6.0
+//@version 3.7.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -12,7 +12,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.7.1">
+  // <libra-link-sdk version="1.7.2">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -1556,6 +1556,9 @@
               transport: 'link',
               get coreVersion() { return coreInfo?.coreVersion || ''; },
               manifest: Object.freeze({ ...manifest }),
+              core: Object.freeze({
+                  snapshot: (scopeId = 'global', o = {}) => request('core.snapshot', [{ ...(o || {}), scopeId }], Math.max(3000, Number(o?.timeoutMs || 0) + 2000))
+              }),
               settings: settingsApi,
               args: Object.freeze({
                   getAll: () => resolvedSettings(),
@@ -1942,12 +1945,12 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.7.1', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.7.2', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.6.0';
+  const PLUGIN_VERSION = '3.7.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -2872,11 +2875,16 @@
         ipcFetch('libra.story.author', { cmd: 'getSnapshot', scopeId }, 2600),
         eu ? null : ipcFetch('libra.expanded.universe', { cmd: 'getContext', scopeId }, 2600)
       ]);
-      const estateData = estate || entitySnap?.state || null;
-      const editsData = edits || entitySnap?.edits || null;
-      const worldData = wstate || worldSnap?.state || null;
-      const storyData = storySnap || null;
-      const euData = eu || euSnap?.data || euSnap || null;
+      let coreSnap = null;
+      if (!estate || !wstate || !eu || !storySnap) {
+        coreSnap = await withTimeout(sdk?.core?.snapshot?.(scopeId, { timeoutMs: 3200 }), 5200, null).catch(() => null);
+      }
+      const coreData = coreSnap?.data || null;
+      const estateData = estate || entitySnap?.state || coreData?.entity?.state || null;
+      const editsData = edits || entitySnap?.edits || coreData?.entity?.edits || null;
+      const worldData = wstate || worldSnap?.state || coreData?.world?.state || null;
+      const storyData = storySnap || coreData?.story || null;
+      const euData = eu || euSnap?.data || euSnap || coreData?.eu?.data || coreData?.eu || null;
       const resolvedName = pickNpcNameFromEntities(estateData, sceneText, personaName || textOf(estateData?.meta?.personaName || ''), npcName) || textOf(npcName);
       const [entity, relNpc, relUser, effects] = await Promise.all([
         withTimeout(entitySvc?.getEntity?.(scopeId, resolvedName), 1800, null),
@@ -5649,6 +5657,7 @@
         return contextBridge.read(sid, npcName);
       },
       resolveAssets: async (npcName = '') => resolveCharacterAssets(npcName),
+      coreSnapshot: async (scopeId = 'global') => (sdk?.core?.snapshot ? sdk.core.snapshot(scopeId) : null),
       getState: async (scopeId) => loadState(await scopeKeyOf(scopeId)),
       launchStage: async (opts = {}) => {
         const sid = await scopeKeyOf(opts);

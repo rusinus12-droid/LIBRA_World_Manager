@@ -1,4 +1,4 @@
-// <libra-link-sdk version="1.7.1">
+// <libra-link-sdk version="1.7.2">
 // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
 // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -1542,6 +1542,9 @@ const LibraLink = (() => {
             transport: 'link',
             get coreVersion() { return coreInfo?.coreVersion || ''; },
             manifest: Object.freeze({ ...manifest }),
+            core: Object.freeze({
+                snapshot: (scopeId = 'global', o = {}) => request('core.snapshot', [{ ...(o || {}), scopeId }], Math.max(3000, Number(o?.timeoutMs || 0) + 2000))
+            }),
             settings: settingsApi,
             args: Object.freeze({
                 getAll: () => resolvedSettings(),
@@ -1928,6 +1931,6 @@ const LibraLink = (() => {
         return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
     };
 
-    return Object.freeze({ define, version: '1.7.1', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+    return Object.freeze({ define, version: '1.7.2', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
 })();
 // </libra-link-sdk>

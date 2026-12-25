@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.7.1">
+  // <libra-link-sdk version="1.7.2">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -1557,6 +1557,9 @@
               transport: 'link',
               get coreVersion() { return coreInfo?.coreVersion || ''; },
               manifest: Object.freeze({ ...manifest }),
+              core: Object.freeze({
+                  snapshot: (scopeId = 'global', o = {}) => request('core.snapshot', [{ ...(o || {}), scopeId }], Math.max(3000, Number(o?.timeoutMs || 0) + 2000))
+              }),
               settings: settingsApi,
               args: Object.freeze({
                   getAll: () => resolvedSettings(),
@@ -1943,7 +1946,7 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.7.1', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.7.2', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
@@ -2698,7 +2701,9 @@
         timeoutMs + 250,
         null
       );
-      return res && typeof res === 'object' ? res : null;
+      if (!res || typeof res !== 'object') return null;
+      if (Array.isArray(res.results) && res.results.length) return res.results[0];
+      return res;
     };
 
     const isPersonaEntity = (e, userName = '') => {
@@ -2760,7 +2765,7 @@
         .map(r => compact(`${r.subject ? `${r.subject}: ` : ''}${r.text || ''}`, 70))
         .filter(Boolean);
       return {
-        location: compact(st?.meta?.lastLoc || st?.location || st?.currentLocation || st?.scene?.location || '', 60),
+        location: compact(String(st?.meta?.lastLoc || st?.location || st?.currentLocation || st?.scene?.location || '').split(/\s*>\s*/).filter(Boolean).pop() || '', 60),
         time: compact(st?.timeline?.current || st?.meta?.lastTime || st?.time || st?.scene?.time || '', 40),
         tone,
         regions: asList(st?.regions).slice(0, 6).map(r => compact(r?.name || r?.label || (typeof r === 'string' ? r : ''), 40)).filter(Boolean),

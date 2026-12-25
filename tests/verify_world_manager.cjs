@@ -16700,7 +16700,7 @@ const test = async (name, fn) => {
         }, 5, '종탑', '밤', {});
         assert.ok(stateLockBlock.includes('의상=검은 코트') && !stateLockBlock.includes('붉은 드레스'), `locked field on primary character must not be overwritten by newer unlocked alias row: ${stateLockBlock}`);
 
-        // Single cleanup() execution, version 1.7.1, setTurnTag missing turnId, & RisuAuxiliaryProvider failure exemption
+        // Single cleanup() execution, version 1.7.2, setTurnTag missing turnId, & RisuAuxiliaryProvider failure exemption
         let cleanupCount = 0;
         const probeCode = `//@name libra_theme_studio
 //@display-name CleanupProbe
@@ -16720,7 +16720,7 @@ ${SDK_SOURCE}
         host.load(probeCode, { quiet: true });
         await waitFor(() => linkedIds(host).includes('test.cleanup.probe') && host.sandboxOf('libra_theme_studio').__probeSdk, 4000, 'cleanup probe linked');
         const probeSb = host.sandboxOf('libra_theme_studio');
-        assert.strictEqual(probeSb.__sdkVersion, '1.7.1', 'LibraLink.version must match 1.7.1');
+        assert.strictEqual(probeSb.__sdkVersion, '1.7.2', 'LibraLink.version must match 1.7.2');
         // setTurnTag on missing turnId returns false without phantom cache
         const tagMissingOk = await probeSb.__probeSdk.memory.setTurnTag('non-existent-turn-id', { test: 1 });
         assert.strictEqual(tagMissingOk, false, 'setTurnTag returns false for unknown turnId');
@@ -23353,6 +23353,11 @@ ${SDK_SOURCE}
         assert.strictEqual(context.sources.world, true, 'World Core connected');
         assert.strictEqual(context.sources.story, true, 'Story Author connected');
         assert.strictEqual(context.sources.eu, true, 'Expanded Universe connected');
+        const coreSnap = plain(await api.coreSnapshot('chat-main-01'));
+        assert.ok(coreSnap?.ok && coreSnap.data?.entity?.state, 'core.snapshot proxies Entity Core');
+        assert.ok(coreSnap.data?.world?.state, 'core.snapshot proxies World Core');
+        assert.ok(coreSnap.data?.story, 'core.snapshot proxies Story Author');
+        assert.ok(coreSnap.data?.eu?.data, 'core.snapshot proxies Expanded Universe');
     });
 
     await test('224. Game Weaver v3 speaker name: card/club title is replaced by the Entity Core character name', async () => {

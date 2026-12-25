@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.11.6
+//@version 4.11.7
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.11.6';
+    const LIBRA_CORE_VERSION = '4.11.7';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
     const LIBRA_RAW_BASE = `https://raw.githubusercontent.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}/${LIBRA_REPO.branch}/`;
@@ -20934,6 +20934,35 @@ const JEV = (() => {
 
         // Requests coming from LibraLink plugins: route onto the very same capability-checked SDK.
         const LINK_METHODS = Object.freeze({
+            'core.snapshot': async (sdk, a) => {
+                const opts = a[0] && typeof a[0] === 'object' ? a[0] : {};
+                const scopeId = String(opts.scopeId || 'global').trim() || 'global';
+                const targets = {
+                    entity: 'libra.entity.core',
+                    world: 'libra.world.core',
+                    story: 'libra.story.author',
+                    eu: 'libra.expanded.universe'
+                };
+                const out = {};
+                await Promise.all(Object.entries(targets).map(async ([key, id]) => {
+                    const rec = records.get(id);
+                    if (!rec || rec.transport !== 'link' || !rec.pluginName) {
+                        out[key] = { ok: false, reason: 'not_loaded' };
+                        return;
+                    }
+                    try {
+                        const res = await LinkBridge.request(rec.pluginName, 'ipc.deliver', [{
+                            from: 'core.compat',
+                            channel: 'overseer',
+                            payload: { cmd: key === 'eu' ? 'getContext' : 'getSnapshot', scopeId }
+                        }], Math.max(1200, Math.min(6000, Number(opts.timeoutMs) || 2600)));
+                        out[key] = Array.isArray(res?.results) && res.results.length ? res.results[0] : res;
+                    } catch (err) {
+                        out[key] = { ok: false, reason: String(err?.message || err) };
+                    }
+                }));
+                return { ok: true, scopeId, data: out };
+            },
             'memory.getScope': (sdk) => sdk.memory.getScope(),
             'memory.getSnapshot': (sdk, a) => sdk.memory.getSnapshot(a[0] || {}),
             'memory.getTurns': (sdk, a) => sdk.memory.getTurns(a[0] || {}),
@@ -22854,7 +22883,7 @@ const JEV = (() => {
                 capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)', version: '3.6.0', requiresCore: '4.11.4',
+                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)', version: '3.7.0', requiresCore: '4.11.4',
                 path: 'extensions/libra_game_weaver_v3.js', icon: '🎭', category: 'narrative', status: 'stable', recommended: false,
                 description: 'LLM이 미리 설계한 NPC 행동·규칙을 JEV 판정 LLM이 매 턴 실제 행동과 대사로 고릅니다. Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물의 성격·관계·기분·말투를 반영하고, 몸/표정/의상/소품 에셋을 합성하며, 전술 상성·관찰·콤보로 선택지 이상의 게임 감각을 냅니다. 결과는 본챗 정사로 고정됩니다.',
                 capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
