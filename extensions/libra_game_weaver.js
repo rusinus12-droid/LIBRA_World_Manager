@@ -1337,8 +1337,27 @@
                       }
                   };
                   bindEl('click', onClick);
-                  bindEl('change', onChange);
-                  bindEl('input', onInput);
+                  const changeBound = bindEl('change', onChange);
+                  const inputBound = bindEl('input', onInput);
+                  if (!changeBound || !inputBound) {
+                      // Delegated replacement so settings/selects/ranges still work when the host blocks input/change.
+                      const onFallback = (ev) => {
+                          const t = ev?.target;
+                          if (!t || !el.contains?.(t)) return;
+                          const tag = String(t.tagName || '').toLowerCase();
+                          const type = String(t.type || '').toLowerCase();
+                          if (!['input', 'select', 'textarea'].includes(tag)) return;
+                          if (ev.type === 'click' && !['checkbox', 'radio'].includes(type)) return;
+                          if (ev.type === 'pointerup' && type !== 'range') return;
+                          if (ev.type === 'keyup' && !['input', 'textarea', 'select'].includes(tag)) return;
+                          if (ev.type !== 'keyup' || tag === 'select') void onChange({ target: t });
+                          onInput({ target: t });
+                      };
+                      bindEl('keyup', onFallback);
+                      bindEl('focusout', onFallback);
+                      bindEl('pointerup', onFallback);
+                      bindEl('click', onFallback);
+                  }
                   const escHandler = (ev) => {
                       if (ev?.key !== 'Escape') return;
                       if (appState?.confirm) { appState.confirm = null; void paintConfirm(); return; }
