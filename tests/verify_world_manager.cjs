@@ -23263,6 +23263,8 @@ ${SDK_SOURCE}
         assert.ok(launched.session.keyBeats.length >= 1);
         assert.ok(launched.session.gauges && launched.session.gauges.conviction >= 0);
         assert.ok(launched.session.contextText.includes('실제 데이터') || launched.session.contextText.length > 0);
+        assert.ok(plain(launched.session.sceneLog).length >= 2, 'opening and turn narration are logged');
+        assert.ok(plain(launched.session.sceneLog).some(e => e.dialogue), 'generated dialogue is stored in the log');
         host.llmReply = () => null;
         await launched.session.executeTurn({ tactic: 'empathy', label: '공감한다', rawText: '(천천히 고개를 끄덕이며) "그 마음, 알아."', risk: 0.3, sincerity: 0.8 });
         const offlineLine = launched.session.transcript[launched.session.transcript.length - 1]?.text || '';
@@ -23314,6 +23316,24 @@ ${SDK_SOURCE}
         assert.ok(!launched.session.cast.includes('하프 엔터의 매니저가 되었다'), 'card title is not an actor');
         assert.ok(!launched.session.cast.includes('User'), 'user persona is not an actor');
         assert.ok(launched.session.npcName === '소연' || launched.session.npcName === '지원');
+        launched.session.close();
+    });
+
+    await test('222. Game Weaver v3 deep intimacy: separate staged cartridge, never auto-detected, manual/conditional transition only', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver_v3.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.ok(plain(api.cartridges).includes('deep_intimacy'));
+        assert.notStrictEqual(plain(api.detectCartridge('깊은 성교 장면')).cartridgeId, 'deep_intimacy', 'deep intimacy is not auto-selected');
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        assert.strictEqual(launched.session.cartridgeId, 'deep_intimacy');
+        assert.strictEqual(launched.session.tone, 'mature');
+        assert.ok(launched.session.jevPlan.actions.join, 'join action exists');
+        assert.ok(launched.session.jevPlan.actions.aftercare, 'aftercare action exists');
         launched.session.close();
     });
 

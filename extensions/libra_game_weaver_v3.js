@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.2.0
+//@version 3.3.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager
 
@@ -1947,7 +1947,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.2.0';
+  const PLUGIN_VERSION = '3.3.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -2067,8 +2067,9 @@
   // 1. 7종 장르 카트리지 + 연쇄 전환 정의
   // ─────────────────────────────────────────────────────────────
   const CARTRIDGE_ORDER = Object.freeze([
-    'combat', 'adventure', 'stealth', 'undercover', 'parley', 'date', 'intimacy'
+    'combat', 'adventure', 'stealth', 'undercover', 'parley', 'date', 'intimacy', 'deep_intimacy'
   ]);
+  const AUTO_CARTRIDGE_ORDER = Object.freeze(CARTRIDGE_ORDER.filter(id => id !== 'deep_intimacy'));
 
   const CARTRIDGES = Object.freeze({
     combat: {
@@ -2199,11 +2200,35 @@
       tactics: ['gentle', 'passionate', 'whisper', 'tease_slow', 'yield', 'gaze'],
       tacticLabels: { gentle: '부드럽게', passionate: '강하게 이끌기', whisper: '속삭임', tease_slow: '느린 애태우기', yield: '주도권 맡기기', gaze: '시선 맞추기' },
       hasQte: false, hasTempoSlider: true,
-      chainTo: ['date', 'parley'],
+      chainTo: ['deep_intimacy', 'date', 'parley'],
       backdrop: 'radial-gradient(circle at 50% 32%, #441628 0%, #1a0b14 65%, #09060b 100%)',
       winCheck: (g) => g.arousal >= 100 && g.sync >= 65,
       loseCheck: (g) => g.sync <= 0 || g.stamina <= 0,
       keywords: /키스|입맞춤|침대|숨결|안아|살결|열기|속삭|밀착|정사|입술|뜨겁|kiss|bed|breath|embrace|intimacy/gi
+    },
+    deep_intimacy: {
+      id: 'deep_intimacy', label: '깊은 정사', icon: '🫦', accent: '#ff5c8a',
+      rimColor: [0.98, 0.38, 0.55],
+      desc: '합의된 관계에서 깊은 신체 접촉과 성교로 이어지는 단계형 정사. 접촉→고조→결합→여운을 거치며, 관계·교감·주도권에 따라 전환됩니다.',
+      gauges: [
+        { key: 'heat',    label: '열기/흥분', min: 0, max: 100, init: 18, tone: '#ff5c8a' },
+        { key: 'sync',    label: '교감/합의', min: 0, max: 100, init: 48, tone: '#f48fb1' },
+        { key: 'control', label: '주도/이성', min: 0, max: 100, init: 70, tone: '#86a3ff' },
+        { key: 'stamina', label: '호흡/체력', min: 0, max: 100, init: 100, tone: '#d9b26a' }
+      ],
+      phases: ['접촉 (Touch)', '고조 (Arousal)', '결합 (Union)', '여운 (Afterglow)'],
+      tactics: ['caress', 'undress', 'kiss_deep', 'foreplay', 'join', 'pace_slow', 'pace_fast', 'aftercare'],
+      tacticLabels: {
+        caress: '살며시 어루만지기', undress: '옷을 벗기기', kiss_deep: '깊게 키스하기',
+        foreplay: '애무로 고조시키기', join: '결합하기', pace_slow: '천천히 이어가기',
+        pace_fast: '빠르게 몰아가기', aftercare: '여운을 달래기'
+      },
+      hasQte: false, hasTempoSlider: true,
+      chainTo: ['intimacy', 'date', 'parley'],
+      backdrop: 'radial-gradient(circle at 50% 30%, #4a1728 0%, #1c0b14 65%, #09060b 100%)',
+      winCheck: (g) => g.heat >= 100 && g.sync >= 70,
+      loseCheck: (g) => g.sync <= 0 || g.stamina <= 0,
+      keywords: /성교|섹스|삽입|결합|깊은\s*신체|나체|벗|애무|전희|후희|오르가즘|사정|신체\s*접촉|sex|intercourse|penetrat|undress|foreplay|orgasm/gi
     }
   });
 
@@ -2211,7 +2236,7 @@
     let best = 'parley';
     let bestScore = 0;
     const raw = String(recentText || '');
-    for (const id of CARTRIDGE_ORDER) {
+    for (const id of AUTO_CARTRIDGE_ORDER) {
       const m = raw.match(CARTRIDGES[id].keywords);
       const score = m ? m.length : 0;
       if (score > bestScore) { bestScore = score; best = id; }
@@ -2243,7 +2268,8 @@
     undercover: { bluff: 14, probe: 15, flatter: 10, observe: 13, deflect: 11, bribe: 12 },
     parley:     { logic: 13, empathy: 14, bargain: 15, pressure: 11, honesty: 16, observe: 9 },
     date:       { compliment: 12, tease: 11, listen: 15, sincere: 16, touch_light: 13, gift: 14 },
-    intimacy:   { gentle: 13, passionate: 14, whisper: 15, tease_slow: 14, yield: 12, gaze: 13 }
+    intimacy:   { gentle: 13, passionate: 14, whisper: 15, tease_slow: 14, yield: 12, gaze: 13 },
+    deep_intimacy: { caress: 13, undress: 12, kiss_deep: 14, foreplay: 15, join: 16, pace_slow: 12, pace_fast: 11, aftercare: 10 }
   });
 
   // NPC의 이번 수를 읽고 받아치는 상성. JEV가 고른 NPC 행동이 플레이어 전술의 성패에 직접 영향을 준다.
@@ -2303,6 +2329,16 @@
       tease_slow: { yield: 7, whisper: 4 },
       yield: { gentle: 7, gaze: 4 },
       gaze: { whisper: 6, passionate: 5 }
+    },
+    deep_intimacy: {
+      caress: { kiss_deep: 6, undress: 4 },
+      undress: { caress: 6, foreplay: 5 },
+      kiss_deep: { foreplay: 6, caress: 4 },
+      foreplay: { join: 8, pace_slow: 5 },
+      join: { pace_slow: 6, pace_fast: 4 },
+      pace_slow: { join: 6, aftercare: 4 },
+      pace_fast: { pace_slow: 5, aftercare: 5 },
+      aftercare: { caress: 6, kiss_deep: 4 }
     }
   });
 
@@ -2424,6 +2460,39 @@
           apply('stamina', -10);
           stance = (pacingMod < 0 || isGodmod) ? 'refuse' : 'hesitate';
         }
+      } else if (cart.id === 'deep_intimacy') {
+        const tooEarly = ['join', 'pace_fast'].includes(tactic) && (g.heat < 35 || g.sync < 50);
+        if (tactic === 'aftercare') {
+          apply('control', +10);
+          apply('sync', +8);
+          apply('stamina', +6);
+          apply('heat', -10);
+          stance = 'warm';
+        } else if (tooEarly) {
+          apply('sync', -16);
+          apply('control', +8);
+          apply('heat', +4);
+          stance = 'hesitate';
+          score -= 24;
+        } else if (score >= 16) {
+          apply('heat', 14 + tempo * 3);
+          apply('sync', +12);
+          apply('control', -(10 + tempo * 2));
+          apply('stamina', -(5 + tempo * 2));
+          stance = g.heat >= 88 ? 'peak' : (g.control <= 30 ? 'overwhelmed' : 'flustered');
+        } else if (score >= 3) {
+          apply('heat', 8 + tempo * 2);
+          apply('sync', +6);
+          apply('control', -7);
+          apply('stamina', -(6 + tempo * 2));
+          stance = 'flustered';
+        } else {
+          apply('sync', -18);
+          apply('control', +12);
+          apply('stamina', -10);
+          stance = (pacingMod < 0 || isGodmod) ? 'refuse' : 'hesitate';
+        }
+        if (g.heat >= 92 && g.sync >= 70 && stance !== 'refuse' && stance !== 'hesitate') stance = 'peak';
       }
 
       if (hostDecision?.stance && STANCE_RULES[hostDecision.stance]) {
@@ -2433,6 +2502,8 @@
       let phaseIdx = Math.min(cart.phases.length - 1, Math.floor((turn / Math.max(4, session.maxTurns)) * cart.phases.length));
       if (cart.id === 'intimacy') {
         phaseIdx = g.arousal >= 92 ? 2 : (g.arousal >= 46 ? 1 : 0);
+      } else if (cart.id === 'deep_intimacy') {
+        phaseIdx = g.heat >= 90 ? 3 : (g.heat >= 62 ? 2 : (g.heat >= 32 ? 1 : 0));
       }
 
       let status = 'playing';
@@ -2452,23 +2523,30 @@
       }
 
       const stanceMeta = STANCE_RULES[stance] || STANCE_RULES.hesitate;
-      const intensityNorm = (g.arousal || g.vibe || g.alert || (100 - (g.enemyHp ?? 100)) || 0) / 100;
+      const intensityNorm = (g.arousal || g.vibe || g.heat || g.alert || (100 - (g.enemyHp ?? 100)) || 0) / 100;
+      let pace = 'normal';
+      if (cart.id === 'intimacy' || cart.id === 'deep_intimacy') pace = stance === 'peak' ? 'fast' : 'slow';
+      else if (cart.id === 'combat' && (stance === 'hostile' || stance === 'overwhelmed')) pace = 'fast';
+      else if (['hesitate', 'flustered', 'overwhelmed', 'alert', 'refuse'].includes(stance)) pace = 'slow';
+      else if (turn % 4 === 0) pace = 'slow';
+      else if (turn % 3 === 0) pace = 'fast';
       const visual = {
         emotion: stanceMeta.emotion,
         motion: stanceMeta.motion,
+        pace,
         breathRate: 1.0 + intensityNorm * 1.15 + (cart.id === 'combat' ? 0.55 : 0),
         breathAmp: 1.0 + intensityNorm * 0.9,
-        blush: cart.id === 'intimacy'
-          ? clamp((g.arousal || 0) / 82, 0, 1)
+        blush: (cart.id === 'intimacy' || cart.id === 'deep_intimacy')
+          ? clamp((g.arousal || g.heat || 0) / 82, 0, 1)
           : (stance === 'flustered' ? 0.68 : (cart.id === 'date' ? clamp((g.vibe || 0) / 135, 0, 0.7) : 0)),
-        sweat: cart.id === 'intimacy'
-          ? clamp(((g.arousal || 0) - 38) / 60, 0, 1)
+        sweat: (cart.id === 'intimacy' || cart.id === 'deep_intimacy')
+          ? clamp(((g.arousal || g.heat || 0) - 38) / 60, 0, 1)
           : (cart.id === 'stealth' ? clamp((g.alert || 0) / 110, 0, 1) : 0),
-        zoom: cart.id === 'intimacy'
+        zoom: (cart.id === 'intimacy' || cart.id === 'deep_intimacy')
           ? 1.04 + intensityNorm * 0.14
           : ((stance === 'accept' || stance === 'warm') ? 1.05 : ((stance === 'refuse' || stance === 'ignore') ? 0.94 : 1.0)),
         shake: (stance === 'hostile' || stance === 'refuse' || (cart.id === 'combat' && score < 0)) ? 1.0 : (stance === 'peak' ? 0.55 : 0),
-        tempoPulse: cart.id === 'intimacy' ? tempo / 5 : 0
+        tempoPulse: (cart.id === 'intimacy' || cart.id === 'deep_intimacy') ? tempo / 5 : 0
       };
       const jevEmo = JEV_EMOTION_TO_STAGE[String(action.npcEmotion || '').toLowerCase()];
       const jevMotion = JEV_MOTION_TO_STAGE[String(action.npcMotion || '').toLowerCase()];
@@ -2479,7 +2557,7 @@
       const npcLabel = npcTactic ? (cart.tacticLabels[npcTactic] || npcTactic) : '';
       return {
         turn, score, stance, stanceMeta, phaseIdx, phase: cart.phases[phaseIdx],
-        gauges: g, delta, status, outcome, visual, godmodBlocked: isGodmod,
+        gauges: g, delta, status, outcome, visual, pace, godmodBlocked: isGodmod,
         npcTactic, npcLabel, counter, readBonus, comboBonus,
         npcLine: strOr(action.npcLine || '', 220),
         npcSource: textOf(action.npcSource || 'local'),
@@ -2500,15 +2578,15 @@
     const npcName = textOf(context.npcName || session.npcName || '상대');
     const defensive = {
       combat: 'guard', adventure: 'cautious', stealth: 'hide', undercover: 'deflect',
-      parley: 'honesty', date: 'listen', intimacy: 'gentle'
+      parley: 'honesty', date: 'listen', intimacy: 'gentle', deep_intimacy: 'pace_slow'
     }[cart.id] || cart.tactics[0];
     const counter = {
       combat: 'parry', adventure: 'inspect', stealth: 'distract', undercover: 'observe',
-      parley: 'empathy', date: 'sincere', intimacy: 'whisper'
+      parley: 'empathy', date: 'sincere', intimacy: 'whisper', deep_intimacy: 'caress'
     }[cart.id] || cart.tactics[1];
     const aggressive = {
       combat: 'strike', adventure: 'advance', stealth: 'takedown', undercover: 'probe',
-      parley: 'pressure', date: 'tease', intimacy: 'passionate'
+      parley: 'pressure', date: 'tease', intimacy: 'passionate', deep_intimacy: 'join'
     }[cart.id] || cart.tactics[2];
     const lines = {
       combat: { strike: '…정면으로 온다. 피할 생각은 없어.', guard: '…왔군. 그 정도로는 못 뚫어.', feint: '…빈틈을 보여줄게.', evade: '…그렇게 덤비면 놓쳐.', parry: '…그 수, 읽혔어.', intimidate: '…여기서 물러나면 살아.' },
@@ -2517,7 +2595,8 @@
       undercover: { bluff: '…나야. 아무 일 없었어.', probe: '…그런데, 그건 어떻게 알았지?', flatter: '…역시 대단하시네요.', observe: '…방금, 눈이 흔들렸어.', deflect: '…그보다 다른 얘기부터 하자.', bribe: '…이 정도면 말해 줄 수 있겠지.' },
       parley: { logic: '…그 말은 앞뒤가 안 맞아.', empathy: '…그 마음, 이해해.', bargain: '…서로 손해는 아니잖아.', pressure: '…더는 못 기다려.', honesty: '…좋아, 솔직하게 말할게.', observe: '…계속 말해 봐.' },
       date: { compliment: '…그런 말, 듣기 좋네.', tease: '…뭐야, 그 표정은.', listen: '…응, 듣고 있어.', sincere: '…나도 그렇게 생각해.', touch_light: '…손, 차갑네.', gift: '…이거, 나한테?' },
-      intimacy: { gentle: '…천천히, 그래.', passionate: '…더 가까이.', whisper: '…이대로, 조금만.', tease_slow: '…서두르지 마.', yield: '…맡길게.', gaze: '…눈을 피하지 마.' }
+      intimacy: { gentle: '…천천히, 그래.', passionate: '…더 가까이.', whisper: '…이대로, 조금만.', tease_slow: '…서두르지 마.', yield: '…맡길게.', gaze: '…눈을 피하지 마.' },
+      deep_intimacy: { caress: '…손끝이 떨려.', undress: '…이건, 조금 부끄러운데.', kiss_deep: '…숨이, 아까워.', foreplay: '…거기, 예민해.', join: '…지금, 와.', pace_slow: '…천천히, 이대로.', pace_fast: '…더, 빨리.', aftercare: '…괜찮아. 숨을 골라.' }
     }[cart.id] || {};
     const actions = {};
     cart.tactics.forEach((tactic, idx) => {
@@ -2614,6 +2693,9 @@
       playerHp = Number(g.trust ?? 100);
     } else if (cart.id === 'intimacy') {
       npcHp = 100 - Number(g.arousal ?? 0);
+      playerHp = Number(g.stamina ?? 100);
+    } else if (cart.id === 'deep_intimacy') {
+      npcHp = 100 - Number(g.heat ?? 0);
       playerHp = Number(g.stamina ?? 100);
     }
     runtime.state.npcHp = clamp(npcHp, 0, 100);
@@ -2982,6 +3064,7 @@
         `너는 비주얼 노벨 스타일 인터랙티브 장면 연출가다. 상대 NPC는 "${session.npcName}"이다.`,
         `장르: ${cart.label} (${cart.desc})`,
         ensureArray(session.cast).length > 1 ? `[등장 인물] ${session.cast.join(', ')}. 화자는 ${session.activeNpc || session.npcName}이다. 다른 인물은 지문이나 짧은 반응으로만 등장시키고, 유저 페르소나는 등장인물로 쓰지 마라.` : '',
+        cart.id === 'deep_intimacy' ? '합의된 성인 장면의 도입부다. 아직 성교로 바로 뛰지 말고, 접촉·시선·호흡·긴장을 단계적으로 쌓는다. 상대의 반응을 확인하며 시작한다.' : '',
         '직전 본챗 맥락과 아래 LIBRA 실제 데이터를 반영해, 이 인물이 지금 이 장면에서 할 법한 오프닝 지문(1~2문장)과 첫 대사(1~3문장)를 쓴다.',
         '대사는 설명이 아니라 실제로 소리 내어 하는 말이어야 한다. 성격·관계·기분·말투 예시를 반영하고, 뻔한 템플릿 대사를 쓰지 마라.',
         '이야기를 끝내지 말고 다음 행동을 기다리는 여지를 남긴다.',
@@ -3042,6 +3125,8 @@
         jevLine ? `- JEV가 확정한 NPC 대사: "${jevLine}"` : '',
         jev.godmodBlocked ? '- 유저가 비현실적 강제 개입을 시도했다. NPC는 이를 차갑게 무시하거나 단호히 일축한다.' : '',
         jev.status === 'finished' ? `- 이번 턴으로 장면 종료 확정: ${OUTCOME_LABEL[jev.outcome] || jev.outcome}` : '',
+        `- 이번 턴 호흡: ${jev.pace === 'slow' ? '느리게. 감각·침묵·시선·호흡을 충분히 남긴다.' : (jev.pace === 'fast' ? '짧고 빠르게. 대사와 반응을 끊어친다.' : '자연스럽게. 지문과 대사의 리듬을 섞는다.')} 모든 턴을 같은 속도로 쓰지 마라.`,
+        cart.id === 'deep_intimacy' ? '합의된 성인 장면이다. 접촉→고조→결합→여운의 단계와 속도를 지킨다. 상대의 호흡·떨림·시선·감정 변화를 중심으로 묘사하고, 망설임·거절 신호가 나오면 즉시 속도를 낮추거나 멈춘다. 노골적인 저속 표현보다 감각과 감정의 밀도를 우선한다.' : '',
         toneGuide,
         '아래 [LIBRA 실제 데이터]의 성격·관계·기분·말투·최근 기억을 반영해 이 인물만의 반응을 쓴다.',
         'JEV가 확정한 대사가 있으면 그 의미와 말투를 유지한다. 필요하면 자연스럽게 다듬되 다른 대사로 갈아치우지 마라.',
@@ -3787,7 +3872,15 @@
   // ─────────────────────────────────────────────────────────────
   const STAGE_CSS = `
   .gw2-overlay{position:fixed;inset:0;z-index:10060;background:#07090f;color:#eef0f6;font-family:var(--lb-font,sans-serif);display:flex;flex-direction:column;overflow:hidden;user-select:none}
-  .gw2-bg{position:absolute;inset:-24px;background-size:cover;background-position:center;filter:blur(3px) brightness(.46);transition:filter .6s,transform .6s}
+  .gw2-bg{position:absolute;inset:-32px;background-size:cover;background-position:center;filter:blur(9px) brightness(.56) saturate(1.12);transform:scale(1.06);transition:filter .6s,transform .6s;overflow:hidden}
+  .gw2-bg::after{content:'';position:absolute;inset:0;pointer-events:none;background:
+    radial-gradient(circle at 18% 24%, rgba(255,214,150,.22) 0 6px, transparent 18px),
+    radial-gradient(circle at 82% 32%, rgba(255,190,120,.18) 0 8px, transparent 22px),
+    radial-gradient(circle at 32% 76%, rgba(160,210,255,.14) 0 5px, transparent 16px),
+    radial-gradient(circle at 70% 68%, rgba(255,150,180,.16) 0 7px, transparent 20px),
+    radial-gradient(circle at 50% 18%, rgba(255,255,255,.12) 0 4px, transparent 14px);
+    filter:blur(6px);animation:gw3-bokeh 14s ease-in-out infinite alternate}
+  @keyframes gw3-bokeh{0%{transform:translate3d(0,0,0) scale(1)}100%{transform:translate3d(-12px,8px,0) scale(1.04)}}
   .gw2-vignette{position:absolute;inset:0;pointer-events:none;transition:background .5s}
   .gw2-hud{position:relative;z-index:4;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 18px;background:linear-gradient(180deg,rgba(7,9,15,.90),transparent)}
   .gw2-badge{padding:5px 11px;border-radius:999px;font-weight:700;font-size:12px;border:1px solid rgba(255,255,255,.18);background:rgba(15,18,28,.82)}
@@ -3871,6 +3964,11 @@
   .gw3-data-src{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
   .gw3-data-src span{padding:3px 8px;border-radius:999px;border:1px solid #2a3142;font-size:11px;color:#8f9ab0}
   .gw3-data-src span.on{border-color:#49d29b;color:#7fe0b8}
+  .gw3-log-entry{padding:10px 0;border-bottom:1px dashed #2a3142}
+  .gw3-log-meta{font-size:11px;color:#8f9ab0;margin-bottom:4px}
+  .gw3-log-player{font-size:12.5px;color:#9fd7ff;margin-bottom:4px}
+  .gw3-log-narration{font-size:13px;color:#b8c2d6;font-style:italic;line-height:1.55;margin-bottom:4px}
+  .gw3-log-dialogue{font-size:13.5px;color:#f4f6fb;line-height:1.55}
   .gw3-tactic-hint{font-size:11px;color:#8f9ab0;margin:2px 0 0}
   `;
 
@@ -3945,7 +4043,7 @@
     name: 'Game Weaver v3',
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
-    description: '전투·모험·잠입·암행·설득·데이트·정사를 풀스크린 무대에서 플레이합니다. LLM이 NPC 행동을 미리 설계하고 JEV 판정 LLM이 매 턴 실제 행동·대사를 고르며, Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물이 실제 데이터에 맞게 반응합니다. 몸/표정/의상/소품 에셋을 합성하고 결과를 본챗 정사로 고정합니다.',
+    description: '전투·모험·잠입·암행·설득·데이트·정사·깊은 정사를 풀스크린 무대에서 플레이합니다. LLM이 NPC 행동을 미리 설계하고 JEV 판정 LLM이 매 턴 실제 행동·대사를 고르며, Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물이 실제 데이터에 맞게 반응합니다. 몸/표정/의상/소품 에셋을 합성하고 결과를 본챗 정사로 고정합니다.',
     capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '캐릭터·채팅·캐릭터 에셋(표정팩·의상·소품·배경) 조회' },
@@ -4195,6 +4293,65 @@
       }
     });
 
+    const backdropCache = new Map();
+    const removeWhiteBackdrop = async (url) => {
+      const key = textOf(url);
+      if (!key) return url;
+      if (backdropCache.has(key)) return backdropCache.get(key);
+      const info = await overlayInfoOf(url);
+      if (!info || info.whiteRatio < 0.16 || info.transparentRatio > 0.25) {
+        backdropCache.set(key, url);
+        return url;
+      }
+      try {
+        const doc = getDocSafe();
+        if (!doc || typeof Image === 'undefined') return url;
+        const img = await new Promise((resolve) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => resolve(null);
+          el.src = url;
+        });
+        if (!img) return url;
+        const w = Math.min(512, img.naturalWidth || img.width || 512);
+        const h = Math.max(1, Math.round(w * ((img.naturalHeight || img.height || 1) / (img.naturalWidth || img.width || 1))));
+        const canvas = doc.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext && canvas.getContext('2d');
+        if (!ctx) return url;
+        ctx.drawImage(img, 0, 0, w, h);
+        const image = ctx.getImageData(0, 0, w, h);
+        const px = image.data;
+        const nearWhite = (i) => px[i] > 232 && px[i + 1] > 232 && px[i + 2] > 232 && px[i + 3] > 0;
+        const seen = new Uint8Array(w * h);
+        const queue = [];
+        const push = (x, y) => {
+          if (x < 0 || y < 0 || x >= w || y >= h) return;
+          const idx = y * w + x;
+          if (seen[idx]) return;
+          seen[idx] = 1;
+          if (nearWhite(idx * 4)) queue.push(idx);
+        };
+        for (let x = 0; x < w; x += 1) { push(x, 0); push(x, h - 1); }
+        for (let y = 0; y < h; y += 1) { push(0, y); push(w - 1, y); }
+        for (let qi = 0; qi < queue.length; qi += 1) {
+          const idx = queue[qi];
+          const x = idx % w;
+          const y = Math.floor(idx / w);
+          px[idx * 4 + 3] = 0;
+          push(x + 1, y); push(x - 1, y); push(x, y + 1); push(x, y - 1);
+        }
+        ctx.putImageData(image, 0, 0);
+        const out = canvas.toDataURL('image/png');
+        backdropCache.set(key, out);
+        return out;
+      } catch (_) {
+        backdropCache.set(key, url);
+        return url;
+      }
+    };
+
     const resolveCharacterAssets = async (npcName = '', opts = {}) => {
       const emotionUrls = {};
       const layers = { baseUrl: '', baseEmotions: {}, faceUrls: {}, outfitUrls: [], propUrls: [], effectUrls: {} };
@@ -4258,7 +4415,7 @@
       }
       await Promise.all(Array.from(picked.entries()).slice(0, 10).map(async ([emo, asset]) => {
         const url = await loadFullAsset(asset);
-        if (url) emotionUrls[emo] = url;
+        if (url) emotionUrls[emo] = await removeWhiteBackdrop(url);
       }));
 
       // 이름에 역할 키워드가 없어도, 기준 이미지보다 작은 표정 이미지는 얼굴 파츠로 자동 분류한다.
@@ -4305,6 +4462,7 @@
 
       const finalFaceUrls = { ...autoFaceUrls, ...faceUrls };
       layers.baseUrl = baseUrl || emotionUrls.neutral || Object.values(emotionUrls)[0] || wardrobeUrl || '';
+      layers.baseUrl = await removeWhiteBackdrop(layers.baseUrl);
       if (Object.keys(finalFaceUrls).length) {
         layers.faceUrls = finalFaceUrls;
         layers.baseEmotions = {};
@@ -4493,6 +4651,9 @@
         baseGauges.awkward = clamp(baseGauges.awkward + Number(bias.guardBias || 0), 0, 100);
       } else if (cart.id === 'intimacy') {
         baseGauges.sync = clamp(baseGauges.sync + Number(bias.trustBias || 0) * 2, 0, 100);
+      } else if (cart.id === 'deep_intimacy') {
+        baseGauges.sync = clamp(baseGauges.sync + Number(bias.trustBias || 0) * 2, 0, 100);
+        baseGauges.heat = clamp(baseGauges.heat + Math.max(0, Number(bias.affinity || 50) - 50) * 0.3, 0, 100);
       } else if (cart.id === 'undercover') {
         baseGauges.suspicion = clamp(baseGauges.suspicion + Number(bias.guardBias || 0), 0, 100);
       }
@@ -4511,11 +4672,13 @@
         phaseIdx: 0,
         phase: cart.phases[0],
         gauges: baseGauges,
-        tone: cfg.tone || 'dramatic',
+        tone: cart.id === 'deep_intimacy' ? 'mature' : (cfg.tone || 'dramatic'),
         difficultyBias: diffMap[cfg.difficultyBias] ?? 0,
         recentTactics: [],
         keyBeats: [],
         transcript: [],
+        sceneLog: [],
+        currentPace: 'normal',
         currentChoices: narrator.fallbackChoices(cart),
         finished: false,
         outcome: null,
@@ -4590,7 +4753,10 @@
             <div class="gw2-modal-card">
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
                 <b>플레이 로그 &amp; JEV 판정 기록</b>
-                <button type="button" class="gw2-btn" data-act="log-close">닫기</button>
+                <div style="display:flex;gap:6px">
+                  <button type="button" class="gw2-btn" data-act="log-copy">로그 복사</button>
+                  <button type="button" class="gw2-btn" data-act="log-close">닫기</button>
+                </div>
               </div>
               <div data-el="log-body"></div>
             </div>
@@ -4729,6 +4895,40 @@
         ).join('');
       };
 
+      const pushSceneLog = (entry = {}) => {
+        session.sceneLog.push({
+          turn: Number(entry.turn || session.turn || 0),
+          speaker: textOf(entry.speaker || session.activeNpc || session.npcName),
+          player: strOr(entry.player || '', 300),
+          narration: strOr(entry.narration || '', 500),
+          dialogue: strOr(entry.dialogue || '', 400),
+          stance: textOf(entry.stance || ''),
+          npcSource: textOf(entry.npcSource || ''),
+          pace: textOf(entry.pace || 'normal'),
+          kind: textOf(entry.kind || 'turn'),
+          at: Date.now()
+        });
+        if (session.sceneLog.length > 60) session.sceneLog.splice(0, session.sceneLog.length - 60);
+      };
+      const sceneLogText = () => ensureArray(session.sceneLog).map((e) => [
+        `[T${e.turn}${e.kind === 'opening' ? ' · 오프닝' : ''}] ${e.speaker}`,
+        e.player ? `나: ${e.player}` : '',
+        e.narration || '',
+        e.dialogue ? `"${e.dialogue}"` : ''
+      ].filter(Boolean).join('\n')).join('\n\n');
+      const renderSceneLog = () => {
+        const entries = ensureArray(session.sceneLog);
+        $('log-body').innerHTML = entries.length
+          ? entries.map(e => `
+            <div class="gw3-log-entry">
+              <div class="gw3-log-meta">T${e.turn} · ${esc(e.speaker)}${e.kind === 'opening' ? ' · 오프닝' : ''}${e.npcSource ? ` · ${esc(e.npcSource)}` : ''}${e.pace && e.pace !== 'normal' ? ` · ${esc(e.pace)}` : ''}</div>
+              ${e.player ? `<div class="gw3-log-player">나: ${esc(e.player)}</div>` : ''}
+              ${e.narration ? `<div class="gw3-log-narration">${esc(e.narration)}</div>` : ''}
+              ${e.dialogue ? `<div class="gw3-log-dialogue">"${esc(e.dialogue)}"</div>` : ''}
+            </div>`).join('')
+          : '<div class="gw2-log-item">아직 생성된 지문/대사가 없습니다.</div>';
+      };
+
       let decisionTimer = 0;
       const clearDecisionTimer = () => {
         if (decisionTimer) clearInterval(decisionTimer);
@@ -4766,20 +4966,23 @@
         stage.setTalking(false);
       };
 
-      const typeDialogue = (narration, dialogue) => {
+      const typeDialogue = (narration, dialogue, pace = 'normal') => {
         clearInterval(typeTimer);
+        session.currentPace = pace === 'slow' || pace === 'fast' ? pace : 'normal';
         $('narration').textContent = narration || '';
         fullDialogue = String(dialogue || '');
         const el = $('dialogue');
         el.textContent = '';
         if (!fullDialogue) { stage.setTalking(false); return; }
         let idx = 0;
+        const step = session.currentPace === 'slow' ? 1 : (session.currentPace === 'fast' ? 3 : 2);
+        const delay = session.currentPace === 'slow' ? 44 : (session.currentPace === 'fast' ? 12 : 22);
         stage.setTalking(true);
         typeTimer = setInterval(() => {
-          idx += 2;
+          idx += step;
           el.textContent = fullDialogue.slice(0, idx);
           if (idx >= fullDialogue.length) finishTypingNow();
-        }, 22);
+        }, delay);
       };
 
       const runTimingQte = () => new Promise((resolve) => {
@@ -4833,7 +5036,7 @@
         if (cfg.jevLlm !== false && session.jevRuntime && sdk?.jev?.arbitrate) {
           const quick = await jevDirector.evaluateTurn(session, { ...actionInput, tempo, qteResult, npcTactic: '', npcSource: 'quick' });
           stage.applyJevVisual(quick.visual);
-          typeDialogue(`${activeNpc}이(가) 반응한다.`, fallbackDialogueFor(quick, session));
+          typeDialogue(`${activeNpc}이(가) 반응한다.`, fallbackDialogueFor(quick, session), quick.pace || 'normal');
           const quickPill = $('stance');
           quickPill.textContent = 'JEV 판정 중… 즉시 반응';
           quickPill.classList.add('is-on');
@@ -4906,7 +5109,7 @@
         }
 
         const vig = $('vignette');
-        if (session.cartridgeId === 'intimacy' || session.cartridgeId === 'date') {
+        if (session.cartridgeId === 'intimacy' || session.cartridgeId === 'deep_intimacy' || session.cartridgeId === 'date') {
           const glow = Math.min(0.48, jev.visual.blush * 0.48);
           vig.style.background = `radial-gradient(circle at 50% 42%, transparent 36%, rgba(168,34,74,${glow}) 100%)`;
         } else if (jev.stance === 'hostile' || jev.stance === 'alert') {
@@ -4925,11 +5128,24 @@
           if (sceneOut.motion) merged.motion = sceneOut.motion;
           stage.applyJevVisual(merged);
         }
+        const pace = jev.pace || jev.visual?.pace || 'normal';
+        await new Promise(resolve => setTimeout(resolve, pace === 'slow' ? 550 : (pace === 'fast' ? 70 : 180)));
         session.transcript.push(
           { speaker: '나', text: actionInput.rawText || actionInput.label },
           { speaker: activeNpc, text: `${sceneOut.narration} "${sceneOut.dialogue}"` }
         );
-        typeDialogue(sceneOut.narration, sceneOut.dialogue);
+        typeDialogue(sceneOut.narration, sceneOut.dialogue, pace);
+        pushSceneLog({
+          turn: jev.turn,
+          speaker: activeNpc,
+          player: actionInput.rawText || actionInput.label,
+          narration: sceneOut.narration,
+          dialogue: sceneOut.dialogue,
+          stance: jev.stanceMeta?.label || jev.stance,
+          npcSource: session.lastJevSource || '',
+          pace,
+          kind: 'turn'
+        });
 
         if (jev.status === 'finished') {
           clearDecisionTimer();
@@ -4947,6 +5163,7 @@
             createdTurn: curTurn,
             expiresTurn: curTurn + holdTurns,
             keyBeats: session.keyBeats.slice(-5),
+            sceneLog: ensureArray(session.sceneLog).slice(-40),
             closingLine: `${sceneOut.narration} "${sceneOut.dialogue}"`,
             finalGauges: { ...jev.gauges },
             jevSource: session.lastJevSource || 'fallback',
@@ -5046,10 +5263,23 @@
           return;
         }
         if (ev.target.closest('[data-act="log"]')) {
-          $('log-body').innerHTML = session.keyBeats.length
-            ? session.keyBeats.map((b, i) => `<div class="gw2-log-item"><b>${i + 1}.</b> ${esc(b)}</div>`).join('')
-            : '<div class="gw2-log-item">아직 진행된 턴이 없습니다.</div>';
+          renderSceneLog();
           $('log-modal').classList.add('is-on');
+          return;
+        }
+        if (ev.target.closest('[data-act="log-copy"]')) {
+          const text = sceneLogText();
+          try {
+            if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(text);
+            else {
+              const ta = doc.createElement('textarea');
+              ta.value = text;
+              doc.body.appendChild(ta);
+              ta.select?.();
+              doc.execCommand?.('copy');
+              ta.remove?.();
+            }
+          } catch (_) {}
           return;
         }
         if (ev.target.closest('[data-act="log-close"]')) {
@@ -5101,7 +5331,21 @@
         const nextId = ev.target.value;
         if (!nextId || !CARTRIDGES[nextId] || busy || session.finished) { ev.target.value = ''; return; }
         const nextCart = CARTRIDGES[nextId];
+        if (nextId === 'deep_intimacy') {
+          const trust = Number(session.contextBias?.trust ?? 50);
+          const affinity = Number(session.contextBias?.affinity ?? 50);
+          const sync = Number(session.gauges?.sync ?? 0);
+          if (trust < 55 || affinity < 55 || sync < 45) {
+            ev.target.value = '';
+            const intent = $('intent');
+            intent.textContent = '아직 깊은 정사로 넘어가기엔 관계·교감·분위기가 부족합니다.';
+            intent.classList.add('is-on');
+            setTimeout(() => intent.classList.remove('is-on'), 2600);
+            return;
+          }
+        }
         session.cartridgeId = nextCart.id;
+        session.tone = nextCart.id === 'deep_intimacy' ? 'mature' : session.tone;
         session.phaseIdx = 0;
         session.phase = nextCart.phases[0];
         session.gauges = Object.fromEntries(nextCart.gauges.map(g => [g.key, g.init]));
@@ -5136,7 +5380,8 @@
         dialogue: fallbackDialogueFor({ stance: context.bias?.hostile ? 'alert' : 'hesitate' }, session),
         choices: narrator.fallbackChoices(cart)
       };
-      typeDialogue(localOpening.narration, localOpening.dialogue);
+      typeDialogue(localOpening.narration, localOpening.dialogue, 'slow');
+      pushSceneLog({ turn: 0, speaker: session.activeNpc || npcName, narration: localOpening.narration, dialogue: localOpening.dialogue, kind: 'opening', pace: 'slow' });
       renderChoices(localOpening.choices);
       renderWheel();
       armDecisionTimer();
@@ -5146,6 +5391,13 @@
       void narrator.narrateOpening(session).then((opening) => {
         if (!opening || session.finished || busy || session.turn > 0) return;
         typeDialogue(opening.narration, opening.dialogue);
+        const openingLog = ensureArray(session.sceneLog).find(e => e.kind === 'opening');
+        if (openingLog) {
+          openingLog.narration = strOr(opening.narration, 500);
+          openingLog.dialogue = strOr(opening.dialogue, 400);
+        } else {
+          pushSceneLog({ turn: 0, speaker: session.activeNpc || npcName, narration: opening.narration, dialogue: opening.dialogue, kind: 'opening' });
+        }
         renderChoices(opening.choices);
         renderWheel();
       }).catch(() => {});
@@ -5261,6 +5513,7 @@
                 <b>${CARTRIDGES[h.cartridgeId]?.icon || '🎲'} ${esc(h.cartridgeLabel)} · ${esc(OUTCOME_LABEL[h.outcome] || h.outcome)}</b> (${esc(h.npcName)})
                 <div style="font-size:12px;color:var(--lb-muted);margin-top:4px">${esc(ensureArray(h.keyBeats).join(' → '))}</div>
                 <div style="font-size:12px;margin-top:4px">${esc(h.closingLine || '')}</div>
+                ${ensureArray(h.sceneLog).length ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-size:12px;color:var(--lb-muted)">생성 로그 ${h.sceneLog.length}개</summary><div style="margin-top:6px">${h.sceneLog.slice(-12).map(e => `<div class="gw3-log-entry"><div class="gw3-log-meta">T${e.turn} · ${esc(e.speaker)}</div>${e.narration ? `<div class="gw3-log-narration">${esc(e.narration)}</div>` : ''}${e.dialogue ? `<div class="gw3-log-dialogue">"${esc(e.dialogue)}"</div>` : ''}</div>`).join('')}</div></details>` : ''}
               </div>`).join('') : '<p class="ext-app-sub">아직 완료된 인터랙티브 장면 기록이 없습니다.</p>'}
           </div>
         </div>
@@ -5429,6 +5682,7 @@
       try { activeStageClose?.(); } catch (_) {}
       try { dockDispose?.(); } catch (_) {}
       fullAssetCache.clear();
+      backdropCache.clear();
       sceneCache.clear();
       catalogCache = null;
       if (typeof globalThis !== 'undefined' && globalThis.LIBRA_GameWeaverAPI === apiPublic) {
