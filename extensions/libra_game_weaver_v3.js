@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.4.0
+//@version 3.5.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -1947,7 +1947,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.4.0';
+  const PLUGIN_VERSION = '3.5.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -1967,7 +1967,7 @@
     if (s.length > 24 || s.split(/\s+/).length >= 4) return true;
     if (/[.!?]$/.test(s) || /[:：]/.test(s)) return true;
     if (/\{\{|\}\}/.test(s)) return true;
-    return /(?:되었다|합니다|했습니다|해요|이야기|매니저|용사|악녀|공작|황녀|비서|학원|엔터|스토리|academy|manager|story|novel|boss|reincarnat)/i.test(s);
+    return /(?:되었다|합니다|했습니다|해요|이야기|매니저|용사|악녀|공작|황녀|비서|학원|엔터|스토리|academy|manager|story|novel|boss|reincarnat|동아리|클럽|학회|길드|기사단|상단|여행|모험|전설|일지|기록|세계|던전|학교|카페|저택|가문|왕국|제국|연대기|클로젯|파티|연합)/i.test(s);
   };
   const escapeRe = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pickNpcNameFromEntities = (estate, sceneText, personaName = '', preferred = '') => {
@@ -4163,6 +4163,7 @@
       v: 2,
       selectedCartridge: 'auto',
       selectedNpc: '',
+      selectedCast: [],
       activeConsequences: [],
       history: [],
       lockedTurnIdx: -1,
@@ -4178,6 +4179,7 @@
         ...base,
         ...raw,
         selectedCartridge: (raw.selectedCartridge === 'auto' || CARTRIDGE_ORDER.includes(raw.selectedCartridge)) ? raw.selectedCartridge : 'auto',
+        selectedCast: ensureArray(raw.selectedCast).map(n => textOf(n)).filter(Boolean).slice(0, 3),
         activeConsequences: ensureArray(raw.activeConsequences).filter(isObj).slice(0, 8),
         history: ensureArray(raw.history).filter(isObj).slice(0, 40)
       };
@@ -4608,7 +4610,7 @@
     const readScene = async (scopeId, opts = {}) => {
       const cached = sceneCache.get(scopeId);
       if (!opts.force && cached && (Date.now() - cached.at) < 4000) return cached.data;
-      const out = { text: '', lastAssistant: '', cast: [], charName: '', lastTurnIdx: 0 };
+      const out = { text: '', lastAssistant: '', cast: [], charName: '', botName: '', lastTurnIdx: 0 };
       try {
         const api = getHostApi();
         if (api) {
@@ -4621,6 +4623,7 @@
             ? await api.getChatFromIndex(ci, chi).catch(() => null)
             : (ch?.chats?.[chi] || null);
           out.charName = textOf(ch?.name || '');
+          out.botName = out.charName;
           const msgs = ensureArray(chatObj?.message || chatObj?.messages);
           out.lastTurnIdx = msgs.length;
           const tail = msgs.slice(-6).map(m => plainChatText(m?.data ?? m?.content ?? m?.text ?? '')).filter(Boolean);
@@ -4631,7 +4634,7 @@
             .filter(m => m?.role === 'char' || m?.role === 'assistant')
             .map(m => textOf(m?.name || ''))
             .filter(Boolean);
-          out.cast = sanitizeCastList([...names, out.charName].filter(Boolean), 6);
+          out.cast = sanitizeCastList(names, 6);
         }
       } catch (_) {}
       sceneCache.set(scopeId, { at: Date.now(), data: out });
@@ -4677,7 +4680,7 @@
         ? cartridgeIdInput
         : (st.selectedCartridge !== 'auto' ? st.selectedCartridge : detected.cartridgeId);
       const cart = CARTRIDGES[cartridgeId] || CARTRIDGES.parley;
-      const npcSeedName = st.selectedNpc || scene.charName || '상대';
+      const npcSeedName = st.selectedNpc || (isLikelyNpcTitle(scene.charName) ? '' : scene.charName);
       const diffMap = { easy: -6, normal: 0, hard: 6 };
       const context = cfg.dataContext === false
         ? { contextText: '', bias: {}, sources: {} }
@@ -4687,11 +4690,13 @@
         : (scene.cast.find(n => !isLikelyNpcTitle(n)) || (isLikelyNpcTitle(npcSeedName) ? '상대' : npcSeedName));
       const presentNames = ensureArray(context.presentCast).map(c => textOf(c.name)).filter(Boolean);
       const sceneCast = ensureArray(scene.cast).map(n => textOf(n)).filter(n => n && !isLikelyNpcTitle(n)
+        && n !== textOf(scene.botName) && n !== textOf(scene.charName)
         && n !== textOf(context.personaName)
         && !/^(user|you|나|플레이어|\{\{user\}\})$/i.test(n));
-      const castNames = sceneCast.length >= 2
-        ? sceneCast.slice(0, 3)
-        : uniqueTexts([...presentNames, ...sceneCast], 3);
+      const selectedCast = ensureArray(st.selectedCast).filter(n => n && !isLikelyNpcTitle(n)).slice(0, 3);
+      const castNames = selectedCast.length
+        ? selectedCast
+        : (sceneCast.length >= 2 ? sceneCast.slice(0, 3) : uniqueTexts([...presentNames, ...sceneCast], 3));
       const npcName = castNames.includes(resolvedNpcName) ? resolvedNpcName : (castNames[0] || resolvedNpcName);
       const actorNames = uniqueTexts(castNames.length ? castNames : [npcName], 3);
       const bias = context.bias || {};
@@ -5468,7 +5473,7 @@
       const connected = sdk.isConnected();
       const curTurn = scene.lastTurnIdx || st.lastSeenTurnIdx || 0;
       const activeCanons = st.activeConsequences.filter(c => !c.dismissed && (curTurn <= 0 || curTurn <= Number(c.expiresTurn || 0)));
-      const npcSeedName = st.selectedNpc || scene.charName || '상대';
+      const npcSeedName = st.selectedNpc || (isLikelyNpcTitle(scene.charName) ? '' : scene.charName);
       const context = cfg.dataContext === false
         ? { contextText: '', sources: {} }
         : await contextBridge.read(scopeId, npcSeedName, scene.lastAssistant || scene.text);
@@ -5477,11 +5482,13 @@
         : (scene.cast.find(n => !isLikelyNpcTitle(n)) || (isLikelyNpcTitle(npcSeedName) ? '상대' : npcSeedName));
       const presentNames = ensureArray(context.presentCast).map(c => textOf(c.name)).filter(Boolean);
       const sceneCast = ensureArray(scene.cast).map(n => textOf(n)).filter(n => n && !isLikelyNpcTitle(n)
+        && n !== textOf(scene.botName) && n !== textOf(scene.charName)
         && n !== textOf(context.personaName)
         && !/^(user|you|나|플레이어|\{\{user\}\})$/i.test(n));
-      const castNames = sceneCast.length >= 2
-        ? sceneCast.slice(0, 3)
-        : uniqueTexts([...presentNames, ...sceneCast], 3);
+      const selectedCast = ensureArray(st.selectedCast).filter(n => n && !isLikelyNpcTitle(n)).slice(0, 3);
+      const castNames = selectedCast.length
+        ? selectedCast
+        : (sceneCast.length >= 2 ? sceneCast.slice(0, 3) : uniqueTexts([...presentNames, ...sceneCast], 3));
       const npcName = castNames.includes(resolvedNpcName) ? resolvedNpcName : (castNames[0] || resolvedNpcName);
       const dataCount = Object.values(context.sources || {}).filter(Boolean).length;
 
@@ -5502,6 +5509,11 @@
             ${ensureArray(context.npcCandidates).length ? `<div class="gw-bar-row" style="margin-top:8px">
               <span class="gw-pill">상대 선택</span>
               ${context.npcCandidates.slice(0, 6).map(c => `<button type="button" class="ext-app-btn${npcName === c.name ? ' primary' : ''}" data-ext-action="gw3-pick-npc" data-npc="${esc(c.name)}">${esc(c.name)}</button>`).join('')}
+            </div>` : ''}
+            ${ensureArray(context.npcCandidates).length ? `<div class="gw-bar-row" style="margin-top:6px">
+              <span class="gw-pill">등장 고정 (최대 3명)</span>
+              ${context.npcCandidates.slice(0, 8).map(c => `<button type="button" class="ext-app-btn${ensureArray(st.selectedCast).includes(c.name) ? ' primary' : ''}" data-ext-action="gw3-toggle-cast" data-npc="${esc(c.name)}">${esc(c.name)}</button>`).join('')}
+              ${ensureArray(st.selectedCast).length ? `<button type="button" class="ext-app-btn" data-ext-action="gw3-clear-cast">고정 해제</button>` : ''}
             </div>` : ''}
           </div>
 
@@ -5632,6 +5644,22 @@
         const scopeId = await scopeKeyOf(ctx);
         const st = await loadState(scopeId);
 
+        if (action === 'gw3-toggle-cast') {
+          const name = textOf(payload.npc || '');
+          if (!name) return { refresh: false };
+          const set = new Set(ensureArray(st.selectedCast).map(n => textOf(n)).filter(Boolean));
+          if (set.has(name)) set.delete(name);
+          else if (set.size < 3) set.add(name);
+          else return { refresh: false, toast: '등장 인물은 최대 3명까지 고정할 수 있습니다.' };
+          st.selectedCast = [...set].slice(0, 3);
+          await saveState(scopeId, st);
+          return { refresh: true };
+        }
+        if (action === 'gw3-clear-cast') {
+          st.selectedCast = [];
+          await saveState(scopeId, st);
+          return { refresh: true, toast: '등장 인물 고정을 해제했습니다.' };
+        }
         if (action === 'gw3-pick-npc') {
           const name = textOf(payload.npc || '');
           st.selectedNpc = name;
