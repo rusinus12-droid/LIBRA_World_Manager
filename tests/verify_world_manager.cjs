@@ -23205,6 +23205,7 @@ ${SDK_SOURCE}
         const context = plain(await api.readContext(S, '카이'));
         assert.ok(context && typeof context.contextText === 'string');
         assert.ok(context.sources && (context.sources.entity || context.sources.world || context.sources.memory), 'reads at least one LIBRA core source');
+        assert.strictEqual(context.sources.memory, true, 'long-term memory connected');
 
         let jevCalls = 0;
         let openingCalls = 0;

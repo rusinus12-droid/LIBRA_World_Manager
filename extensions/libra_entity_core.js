@@ -2,7 +2,7 @@
 //@display-name LIBRA Entity Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.18.2
+//@version 2.18.3
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_entity_core.js
 //@allowed-ipc libra_world_manager libra_game_weaver_v3
 
@@ -1970,7 +1970,7 @@
 
   const PLUGIN_ID = 'libra.entity.core';
   const PLUGIN_NAME = 'LIBRA Entity Core';
-  const PLUGIN_VERSION = '2.18.2';
+  const PLUGIN_VERSION = '2.18.3';
   const STATE_KEY = 'state';
   const CARDS_KEY = 'cards';
   const TURN_ID_MEMORY = 240;
@@ -21564,6 +21564,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
           charName: catalog.charName,
           totalAssets: catalog.assets.length,
           modules: ensureArray(catalog.modules).map(m => ({ ...m })),
+          entities: ents.map(e => ({ key: e.key, name: e.name, aliases: ensureArray(e.aliases), mentions: Number(e.mentions || 0), lastSeen: Number(e.lastSeen || 0), location: textOf(e.location || '') })),
           prefixesByEntity: Object.fromEntries([...classified.prefixesByEntity.entries()].map(([k, list]) => [k, [...list]])),
           byEntity: Object.fromEntries([...classified.byEntity.entries()].map(([k, list]) => [k, list.map(a => ({ ...a }))]))
         };
@@ -21684,6 +21685,10 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
           api.getStatusEffects(sid)
         ]);
         return { ok: true, scopeId: sid, state, rawState, edits, persona, secrets, statusEffects };
+      }
+      if (cmd === 'classifyAssets') {
+        const res = await api.classifyAssets(sid, payload.opts || {});
+        return { ok: true, scopeId: sid, ...res };
       }
       if (cmd === 'editEntity') {
         const beforeEdits = await api.getEdits(sid);

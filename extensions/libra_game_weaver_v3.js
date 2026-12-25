@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.7.0
+//@version 3.8.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -1950,7 +1950,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.7.0';
+  const PLUGIN_VERSION = '3.8.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -1973,6 +1973,31 @@
     return /(?:되었다|합니다|했습니다|해요|이야기|매니저|용사|악녀|공작|황녀|비서|학원|엔터|스토리|academy|manager|story|novel|boss|reincarnat|동아리|클럽|학회|길드|기사단|상단|여행|모험|전설|일지|기록|세계|던전|학교|카페|저택|가문|왕국|제국|연대기|클로젯|파티|연합)/i.test(s);
   };
   const escapeRe = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const NAME_STOP = new Set([
+    '그는', '그녀는', '나는', '너는', '우리는', '지금은', '여기는', '거기는', '장면은', '공기는',
+    '창밖은', '햇살은', '바람은', '목소리는', '표정은', '시선은', '손은', '눈은', '입술은', '숨은',
+    '심장은', '가슴은', '어깨는', '머리는', '다리는', '그때는', '이때는', '다음은', '마지막은',
+    '찻잔', '잔잔', '컵', '테이블', '창문', '바다', '노을', '햇살', '가디건', '머리카락', '목소리',
+    '표정', '시선', '입술', '심장', '가슴', '어깨', '의자', '소파', '카페', '창밖', '공기', '바람',
+    '햇빛', '물결', '파도', '하늘', '구름', '거리', '바닥', '문', '벽', '방'
+  ]);
+  const extractSceneNames = (text = '') => {
+    const raw = textOf(text);
+    if (!raw) return [];
+    const out = [];
+    const seen = new Set();
+    const re = /(?:^|[^가-힣])([가-힣]{2,4})(?=은|는|이|가|을|를|의|에게|한테|와|과|도|만|랑|이랑)/g;
+    let m;
+    while ((m = re.exec(raw)) && out.length < 8) {
+      const name = m[1];
+      if (!name || NAME_STOP.has(name) || seen.has(name)) continue;
+      if (/(?:하다|되다|있다|없다|같다|보다|주다|받다|가다|오다|말하|생각|느끼|보이|들리|남다)$/.test(name)) continue;
+      seen.add(name);
+      out.push(name);
+    }
+    return out;
+  };
+
   const pickNpcNameFromEntities = (estate, sceneText, personaName = '', preferred = '') => {
     const preferredClean = textOf(preferred);
     if (preferredClean && !isLikelyNpcTitle(preferredClean)) return preferredClean;
@@ -2860,32 +2885,44 @@
       const euSvc = serviceOf(sdk, 'expandedUniverse', 'LIBRA_ExpandedUniverseAPI');
       const persona = await withTimeout(entitySvc?.getPersona?.(scopeId), 1200, null).catch(() => null);
       const personaName = textOf(persona?.name || '');
+      let memScopeId = scopeId;
+      try {
+        const sc = await withTimeout(sdk?.memory?.getScope?.(), 1400, null);
+        memScopeId = textOf(sc?.rawScopeId || sc?.scopeId) || scopeId;
+      } catch (_) {}
       const [estate, edits, wstate, memSnap, turns, hits, eu] = await Promise.all([
         withTimeout(entitySvc?.getState?.(scopeId), 1800, null),
         withTimeout(entitySvc?.getEdits?.(scopeId), 1800, null),
         withTimeout(worldSvc?.getState?.(scopeId), 1800, null),
-        withTimeout(sdk?.memory?.getSnapshot?.({ scopeId }), 2200, null),
-        withTimeout(sdk?.memory?.getTurns?.({ scopeId, limit: 8 }), 2200, null),
-        withTimeout(sdk?.memory?.search?.({ scopeId, query: npcName || sceneText.slice(0, 60), limit: 6 }), 2400, null),
+        withTimeout(sdk?.memory?.getSnapshot?.({ scopeId: memScopeId }), 5200, null),
+        withTimeout(sdk?.memory?.getTurns?.({ scopeId: memScopeId, limit: 8 }), 5200, null),
+        withTimeout(sdk?.memory?.search?.({ scopeId: memScopeId, query: npcName || sceneText.slice(0, 60), limit: 6 }), 5200, null),
         withTimeout(euSvc?.collectWorldContext?.(scopeId, { fast: true }), 2600, null)
       ]);
-      const [entitySnap, worldSnap, storySnap, euSnap] = await Promise.all([
+      const [entitySnap, entityAssetsSnap, worldSnap, storySnap, euSnap] = await Promise.all([
         estate ? null : ipcFetch('libra.entity.core', { cmd: 'getSnapshot', scopeId }, 2200),
+        ipcFetch('libra.entity.core', { cmd: 'classifyAssets', scopeId }, 3000),
         wstate ? null : ipcFetch('libra.world.core', { cmd: 'getSnapshot', scopeId }, 2200),
         ipcFetch('libra.story.author', { cmd: 'getSnapshot', scopeId }, 2600),
         eu ? null : ipcFetch('libra.expanded.universe', { cmd: 'getContext', scopeId }, 2600)
       ]);
       let coreSnap = null;
-      if (!estate || !wstate || !eu || !storySnap) {
+      if (!estate || !entityAssetsSnap || !wstate || !eu || !storySnap) {
         coreSnap = await withTimeout(sdk?.core?.snapshot?.(scopeId, { timeoutMs: 3200 }), 5200, null).catch(() => null);
       }
       const coreData = coreSnap?.data || null;
+      const entityAssetsData = entityAssetsSnap?.byEntity ? entityAssetsSnap : (coreData?.entityAssets?.byEntity ? coreData.entityAssets : null);
       const estateData = estate || entitySnap?.state || coreData?.entity?.state || null;
       const editsData = edits || entitySnap?.edits || coreData?.entity?.edits || null;
       const worldData = wstate || worldSnap?.state || coreData?.world?.state || null;
       const storyData = storySnap || coreData?.story || null;
       const euData = eu || euSnap?.data || euSnap || coreData?.eu?.data || coreData?.eu || null;
-      const resolvedName = pickNpcNameFromEntities(estateData, sceneText, personaName || textOf(estateData?.meta?.personaName || ''), npcName) || textOf(npcName);
+      const euNames = ensureArray(euData?.entities).map(e => textOf(e?.name || e)).filter(n => n && !isLikelyNpcTitle(n));
+      const textNames = uniqueTexts([...extractSceneNames(sceneText), ...euNames], 8);
+      let resolvedName = pickNpcNameFromEntities(estateData, sceneText, personaName || textOf(estateData?.meta?.personaName || ''), npcName) || '';
+      if (!resolvedName || (textNames.length && !sceneText.includes(resolvedName))) {
+        resolvedName = textNames[0] || resolvedName || textOf(npcName);
+      }
       const [entity, relNpc, relUser, effects] = await Promise.all([
         withTimeout(entitySvc?.getEntity?.(scopeId, resolvedName), 1800, null),
         withTimeout(entitySvc?.getRelation?.(scopeId, resolvedName, personaName), 1400, null),
@@ -2898,7 +2935,7 @@
           || textOf(e?.name || '').includes(resolvedName)
           || ensureArray(e?.aliases).some(a => textOf(a).toLowerCase() === resolvedName.toLowerCase()))) || null;
       const entityName = textOf(entityObj?.name || '');
-      const npcDisplayName = (entityName && !isLikelyNpcTitle(entityName) ? entityName : '')
+      let npcDisplayName = (entityName && !isLikelyNpcTitle(entityName) ? entityName : '')
         || (resolvedName && !isLikelyNpcTitle(resolvedName) ? resolvedName : '')
         || (isLikelyNpcTitle(npcName) ? '상대' : textOf(npcName || '상대'));
       const validEntities = Object.values(estateData?.entities && typeof estateData.entities === 'object' ? estateData.entities : {})
@@ -2906,24 +2943,55 @@
           const name = textOf(e?.name || '');
           return name && !isLikelyNpcTitle(name) && name !== (personaName || textOf(estateData?.meta?.personaName || ''));
         });
-      const mentioned = validEntities.filter(e => {
+      const assetEntities = ensureArray(entityAssetsData?.entities)
+        .filter(e => e && textOf(e.name) && !isLikelyNpcTitle(e.name));
+      const mergedEntities = [...validEntities];
+      assetEntities.forEach((e) => {
+        if (!mergedEntities.some(v => (textOf(v.key) && textOf(v.key) === textOf(e.key)) || textOf(v.name) === textOf(e.name))) {
+          mergedEntities.push(e);
+        }
+      });
+      const mentioned = mergedEntities.filter(e => {
         const name = textOf(e?.name || '');
         return (name && sceneText.includes(name)) || ensureArray(e?.aliases).some(a => textOf(a) && sceneText.includes(textOf(a)));
       });
+      const mentionOrdered = mentioned.slice().sort((a, b) => {
+        const ia = sceneText.indexOf(textOf(a.name));
+        const ib = sceneText.indexOf(textOf(b.name));
+        return (ia < 0 ? Infinity : ia) - (ib < 0 ? Infinity : ib);
+      });
+      const activeMention = textOf(mentionOrdered[0]?.name || '');
+      if (activeMention && !isLikelyNpcTitle(activeMention)) {
+        resolvedName = activeMention;
+        npcDisplayName = activeMention;
+      } else if (!resolvedName && textNames[0]) {
+        resolvedName = textNames[0];
+        npcDisplayName = textNames[0];
+      }
       const lastCast = ensureArray(estateData?.meta?.lastCast)
         .map(n => textOf(n))
         .filter(n => n && !isLikelyNpcTitle(n) && n !== (personaName || textOf(estateData?.meta?.personaName || '')));
       const presentNames = uniqueTexts(
         mentioned.length >= 2
           ? mentioned.map(e => textOf(e.name))
-          : (lastCast.length >= 2 ? lastCast : (mentioned.length ? mentioned.map(e => textOf(e.name)) : lastCast)),
+          : (lastCast.length >= 2 ? lastCast : (textNames.length ? textNames : (mentioned.length ? mentioned.map(e => textOf(e.name)) : lastCast))),
         3
       );
+      const virtualCandidates = textNames
+        .filter(n => n && !mergedEntities.some(e => textOf(e.name) === n))
+        .map(n => ({ name: n, key: '', mentions: 0, lastSeen: 0, location: '', virtual: true }));
+      const candidateEntities = [...mergedEntities, ...virtualCandidates];
       const wardrobeOf = (key) => (editsData?.wardrobe && typeof editsData.wardrobe === 'object' ? editsData.wardrobe[key] : null);
-      const npcCandidates = validEntities
+      const npcCandidates = candidateEntities
         .map((e) => {
           const w = wardrobeOf(e.key);
+          const classified = ensureArray(entityAssetsData?.byEntity?.[e.key]).map(a => ({
+            name: textOf(a?.name || a?.key || ''),
+            key: textOf(a?.key || ''),
+            sourceType: textOf(a?.sourceType || 'character')
+          })).filter(a => a.key);
           const assetKeys = uniqueTexts([
+            ...classified.map(a => a.key),
             w?.thumbnail?.key,
             w?.defaultOutfit?.assetKey,
             ...ensureArray(w?.situationalOutfits).map(o => o.assetKey)
@@ -2934,9 +3002,12 @@
             mentions: Number(e.mentions || 0),
             lastSeen: Number(e.lastSeen || 0),
             location: textOf(e.location || ''),
-            present: presentNames.includes(textOf(e.name)),
+            present: e.virtual === true || presentNames.includes(textOf(e.name)),
             assetKeys,
-            thumbnail: w?.thumbnail ? { name: textOf(w.thumbnail.name || ''), key: textOf(w.thumbnail.key || '') } : null,
+            assets: classified,
+            thumbnail: classified[0]
+              ? { name: classified[0].name, key: classified[0].key }
+              : (w?.thumbnail ? { name: textOf(w.thumbnail.name || ''), key: textOf(w.thumbnail.key || '') } : null),
             outfitName: textOf(w?.defaultOutfit?.name || '')
           };
         })
@@ -2949,7 +3020,12 @@
       const relationText = summarizeRelation(relNpc || relUser, '관계');
       const reverseRelation = summarizeRelation(relUser, '상대가 보는 나');
       const worldText = summarizeWorld(worldData || estateData);
-      const memoryText = summarizeMemory(memSnap, turns, hits);
+      const euMemoryText = ensureArray(euData?.recentTurns).slice(-6)
+        .map(t => textOf(t?.summary || t?.text || ''))
+        .filter(Boolean)
+        .map(t => strOr(t, 120))
+        .join(' / ');
+      const memoryText = summarizeMemory(memSnap, turns, hits) || (euMemoryText ? `최근 기억: ${euMemoryText}` : '');
       const euText = summarizeEu(euData);
       const storyText = summarizeStory(storyData);
       const affinity = Number(relNpc?.score ?? relUser?.score ?? 50);
@@ -2962,7 +3038,7 @@
       const sources = {
         entity: Boolean(entity || estateData),
         world: Boolean(worldData),
-        memory: Boolean(memSnap || memoryRows(turns).length),
+        memory: Boolean(memSnap || memoryRows(turns).length || euMemoryText),
         story: Boolean(storyData),
         eu: Boolean(euData)
       };
@@ -4298,7 +4374,7 @@
       const key = textOf(asset?.key);
       if (!key || stopped) return '';
       if (fullAssetCache.has(key)) return fullAssetCache.get(key);
-      const ext = String(asset?.extension || 'png').toLowerCase();
+      const ext = String(asset?.extension || (/\.([a-z0-9]{2,5})$/i.exec(key)?.[1] || 'png')).toLowerCase();
       const mime = `image/${ext === 'jpg' ? 'jpeg' : ext}`;
       if (/^data:/i.test(key)) { fullAssetCache.set(key, key); return key; }
 
@@ -4453,7 +4529,12 @@
       let bgUrl = '';
       if (settings().showAssets === false) return { emotionUrls, bgUrl, layers, composite: false };
       const catalog = await getCatalog();
-      if (!catalog.length) return { emotionUrls, bgUrl, layers, composite: false };
+      const suppliedAssets = ensureArray(opts.assets).map(a => ({
+        name: textOf(a?.name || a?.key || ''),
+        key: textOf(a?.key || ''),
+        sourceType: textOf(a?.sourceType || 'character')
+      })).filter(a => a.key);
+      if (!catalog.length && !suppliedAssets.length) return { emotionUrls, bgUrl, layers, composite: false };
 
       const BG_RE = /(?:^|[_\-\s])(bg|background|room|street|forest|night|bed|cafe|배경)(?:[_\-\s.]|$)/i;
       const EMO_PATTERNS = [
@@ -4485,7 +4566,8 @@
       if (bgAsset) bgUrl = await loadFullAsset(bgAsset);
 
       const npcClean = String(npcName || '').toLowerCase().trim();
-      const sorted = catalog.filter(a => a !== bgAsset).sort((a, b) => {
+      const sourceCatalog = suppliedAssets.length ? suppliedAssets : catalog;
+      const sorted = sourceCatalog.filter(a => a !== bgAsset).sort((a, b) => {
         const am = npcClean && a.name.toLowerCase().includes(npcClean) ? 1 : 0;
         const bm = npcClean && b.name.toLowerCase().includes(npcClean) ? 1 : 0;
         return bm - am;
@@ -4493,9 +4575,9 @@
       const isEmotionAsset = (a) => !roleOf(a) && (a.sourceType === 'character-emotion' || Boolean(emoOf(a)));
       const actorName = textOf(npcName).toLowerCase();
       const strict = opts.strict === true;
-      const pool = strict && actorName
-        ? sorted.filter(a => a.name.toLowerCase().includes(actorName))
-        : sorted;
+      const pool = suppliedAssets.length
+        ? sorted
+        : (strict && actorName ? sorted.filter(a => a.name.toLowerCase().includes(actorName)) : sorted);
       const emotionAssets = pool.filter(isEmotionAsset);
       const roleAssets = pool.filter(a => !isEmotionAsset(a) && roleOf(a));
 
@@ -4803,9 +4885,10 @@
           || ensureArray(context.presentCast).find(c => c.name === name)
           || null;
         const resolved = await resolveCharacterAssets(name, {
-          strict: actorNames.length > 1,
+          strict: actorNames.length > 1 || Boolean(name && scene.charName && name !== scene.charName),
           thumbnail: cand?.thumbnail || null,
           assetKeys: cand?.assetKeys || [],
+          assets: cand?.assets || [],
           composite: cfg.compositeAssets !== false
         });
         return { name, ...resolved };
