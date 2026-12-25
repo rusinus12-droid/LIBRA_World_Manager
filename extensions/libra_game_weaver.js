@@ -4326,8 +4326,8 @@
       <div class="gw-card gw-warn">
         <h4>LIBRA 본체와 연결되지 않았습니다</h4>
         <p class="gw-muted">게임은 로컬로 플레이할 수 있지만, <b>결과 자동 주입 · AI 설계 · 장기기억 연결</b>은 LIBRA 본체 연결이 필요합니다.</p>
-        <p class="gw-muted">LIBRA 허브 → 확장 → <b>외부 확장 연결(서드파티 IPC 허용)</b>에서 <b>libra_game_weaver</b>를 허용하거나, 코어를 최신 로컬 파일로 교체하세요. 연결 후 앱 상단의 <b>새로고침</b>을 누르면 이 배지가 사라집니다.</p>
-        <div class="gw-btns"><button type="button" class="ext-app-btn" data-ext-action="gw-open-hub">LIBRA 허브에서 연결하기</button></div>
+        <p class="gw-muted">RisuAI 설정 메뉴에서 <b>LIBRA World Manager</b>를 열고, <b>확장 → 외부 확장 연결(서드파티 IPC 허용)</b>에서 <b>libra_game_weaver</b>를 허용하거나, 코어를 최신 로컬 파일로 교체하세요. 연결 후 앱 상단의 <b>새로고침</b>을 누르면 이 배지가 사라집니다.</p>
+        <p class="gw-muted">미연결 상태에서도 아래 <b>채팅에 결과 남기고 이어가기</b>를 누르면 결과가 채팅에 눈에 보이게 남고, AI가 그 내용을 바탕으로 이어서 씁니다.</p>
       </div>`;
 
     const renderResult = (st, connected) => {
@@ -4638,11 +4638,6 @@
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await scopeKeyOf(ctx);
         let st = await loadState(scopeId);
-        if (action === 'gw-open-hub') {
-          try { await sdk.ui.openHub('extensions'); return { refresh: false }; } catch (err) {
-            return { refresh: false, toast: `허브를 열지 못했습니다: ${err?.message || err}` };
-          }
-        }
         if (action === 'gw-pick-mode') {
           const mode = String(payload.mode || 'auto');
           st.selectedMode = MODE_ORDER.includes(mode) ? mode : 'auto';
