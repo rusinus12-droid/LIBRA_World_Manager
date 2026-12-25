@@ -23190,6 +23190,7 @@ ${SDK_SOURCE}
     await test('219. Game Weaver v3: JEV LLM picks NPC actions/dialogue from real LIBRA core data', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);
+        host.mockChar.name = '하프 엔터의 매니저가 되었다';
         host.mockChar.chats[0].message = [
             { role: 'user', name: 'User', chatId: 'gw3-u1', data: '카이와 마주 앉아 진심을 전한다.' },
             { role: 'char', name: '카이', chatId: 'gw3-a1', data: '카이는 팔짱을 낀 채 조용히 이쪽을 본다. “그렇게 말해도, 쉽게 믿을 수는 없어.”' }
@@ -23248,9 +23249,10 @@ ${SDK_SOURCE}
         const launched = await api.launchStage({ ...S, cartridge: 'parley' });
         assert.strictEqual(launched.ok, true, JSON.stringify(launched));
         assert.ok(launched.session, 'stage returns its session');
+        assert.strictEqual(launched.session.npcName, '카이', 'speaker uses the real character name, not the card title');
         assert.ok(launched.session.jevPlan && launched.session.jevPlan.actions && launched.session.jevPlan.actions.honesty, 'JEV plan pre-authored');
         assert.ok(launched.session.jevRuntime, 'JEV runtime created');
-        assert.ok(openingCalls >= 1, 'opening used the auxiliary narrator');
+        await waitFor(() => openingCalls >= 1, 4000, 'opening used the auxiliary narrator');
 
         await launched.session.executeTurn({ tactic: 'honesty', label: '진심으로 말한다', rawText: '(카이를 똑바로 보며) "거짓말이 아니야."', risk: 0.3, sincerity: 0.9 });
         assert.ok(jevCalls >= 1, 'JEV LLM arbiter was called');
@@ -23261,6 +23263,11 @@ ${SDK_SOURCE}
         assert.ok(launched.session.keyBeats.length >= 1);
         assert.ok(launched.session.gauges && launched.session.gauges.conviction >= 0);
         assert.ok(launched.session.contextText.includes('실제 데이터') || launched.session.contextText.length > 0);
+        host.llmReply = () => null;
+        await launched.session.executeTurn({ tactic: 'empathy', label: '공감한다', rawText: '(천천히 고개를 끄덕이며) "그 마음, 알아."', risk: 0.3, sincerity: 0.8 });
+        const offlineLine = launched.session.transcript[launched.session.transcript.length - 1]?.text || '';
+        assert.ok(offlineLine, 'offline fallback still produces a reaction');
+        assert.ok(!offlineLine.includes('방금 그 말, 진심이야?'), 'fallback line is varied, not the old repeated placeholder');
         launched.session.close();
     });
 

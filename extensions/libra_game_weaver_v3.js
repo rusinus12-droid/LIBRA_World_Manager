@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.0.0
+//@version 3.1.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager
 
@@ -1947,7 +1947,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.0.0';
+  const PLUGIN_VERSION = '3.1.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -1961,6 +1961,40 @@
     Promise.resolve(promise).catch(() => fallback),
     new Promise((resolve) => setTimeout(() => resolve(fallback), Math.max(250, Number(ms) || 1200)))
   ]);
+  const isLikelyNpcTitle = (name) => {
+    const s = textOf(name);
+    if (!s) return true;
+    if (s.length > 24 || s.split(/\s+/).length >= 4) return true;
+    if (/[.!?]$/.test(s) || /[:：]/.test(s)) return true;
+    if (/\{\{|\}\}/.test(s)) return true;
+    return /(?:되었다|합니다|했습니다|해요|이야기|매니저|용사|악녀|공작|황녀|비서|학원|엔터|스토리|academy|manager|story|novel|boss|reincarnat)/i.test(s);
+  };
+  const escapeRe = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pickNpcNameFromEntities = (estate, sceneText, personaName = '', preferred = '') => {
+    const preferredClean = textOf(preferred);
+    if (preferredClean && !isLikelyNpcTitle(preferredClean)) return preferredClean;
+    const entities = Object.values(estate?.entities && typeof estate.entities === 'object' ? estate.entities : {});
+    const candidates = entities.filter(e => {
+      const name = textOf(e?.name || '');
+      return name && !isLikelyNpcTitle(name) && name !== textOf(personaName);
+    });
+    if (!candidates.length) return preferredClean && !isLikelyNpcTitle(preferredClean) ? preferredClean : '';
+    const scene = textOf(sceneText);
+    const scoreOf = (e) => {
+      const name = textOf(e?.name || '');
+      let score = 0;
+      if (scene && name) {
+        try { score += (scene.match(new RegExp(escapeRe(name), 'g')) || []).length * 8; } catch (_) {}
+      }
+      score += Math.min(30, Number(e?.mentions || 0)) * 0.6;
+      score += Math.min(80, Number(e?.lastSeen || 0)) * 0.12;
+      if (ensureArray(e?.voice?.samples).length) score += 3;
+      if (textOf(e?.location) && scene.includes(textOf(e.location))) score += 2;
+      return score;
+    };
+    candidates.sort((a, b) => scoreOf(b) - scoreOf(a));
+    return textOf(candidates[0]?.name || '') || '';
+  };
   const serviceOf = (sdk, name = '', globalKey = '') => {
     try {
       const svc = typeof sdk?.services?.get === 'function' ? sdk.services.get(name) : null;
@@ -2691,23 +2725,38 @@
       const euSvc = serviceOf(sdk, 'expandedUniverse', 'LIBRA_ExpandedUniverseAPI');
       const persona = await withTimeout(entitySvc?.getPersona?.(scopeId), 1200, null).catch(() => null);
       const personaName = textOf(persona?.name || '');
-      const [entity, estate, relNpc, relUser, effects, wstate, memSnap, turns, hits, eu] = await Promise.all([
-        withTimeout(entitySvc?.getEntity?.(scopeId, npcName), 1800, null),
+      const [estate, wstate, memSnap, turns, hits, eu] = await Promise.all([
         withTimeout(entitySvc?.getState?.(scopeId), 1800, null),
-        withTimeout(entitySvc?.getRelation?.(scopeId, npcName, personaName), 1400, null),
-        withTimeout(entitySvc?.getRelation?.(scopeId, personaName, npcName), 1400, null),
-        withTimeout(entitySvc?.getStatusEffects?.(scopeId, npcName), 1200, null),
         withTimeout(worldSvc?.getState?.(scopeId), 1800, null),
         withTimeout(sdk?.memory?.getSnapshot?.({ scopeId }), 2200, null),
         withTimeout(sdk?.memory?.getTurns?.({ scopeId, limit: 8 }), 2200, null),
         withTimeout(sdk?.memory?.search?.({ scopeId, query: npcName || sceneText.slice(0, 60), limit: 6 }), 2400, null),
         withTimeout(euSvc?.collectWorldContext?.(scopeId, { fast: true }), 2600, null)
       ]);
+      const resolvedName = pickNpcNameFromEntities(estate, sceneText, personaName || textOf(estate?.meta?.personaName || ''), npcName) || textOf(npcName);
+      const [entity, relNpc, relUser, effects] = await Promise.all([
+        withTimeout(entitySvc?.getEntity?.(scopeId, resolvedName), 1800, null),
+        withTimeout(entitySvc?.getRelation?.(scopeId, resolvedName, personaName), 1400, null),
+        withTimeout(entitySvc?.getRelation?.(scopeId, personaName, resolvedName), 1400, null),
+        withTimeout(entitySvc?.getStatusEffects?.(scopeId, resolvedName), 1200, null)
+      ]);
       const effectList = ensureArray(effects).map(e => textOf(e?.label || e?.name || e?.id || e)).filter(Boolean).slice(0, 6);
-      const entityObj = entity || Object.values(estate?.entities && typeof estate.entities === 'object' ? estate.entities : {})
-        .find(e => textOf(e?.name || '').toLowerCase() === textOf(npcName).toLowerCase()
-          || textOf(e?.name || '').includes(textOf(npcName))
-          || ensureArray(e?.aliases).some(a => textOf(a).toLowerCase() === textOf(npcName).toLowerCase())) || null;
+      const entityObj = (entity && !isLikelyNpcTitle(entity.name) ? entity : null) || Object.values(estate?.entities && typeof estate.entities === 'object' ? estate.entities : {})
+        .find(e => !isLikelyNpcTitle(e?.name) && (textOf(e?.name || '').toLowerCase() === resolvedName.toLowerCase()
+          || textOf(e?.name || '').includes(resolvedName)
+          || ensureArray(e?.aliases).some(a => textOf(a).toLowerCase() === resolvedName.toLowerCase()))) || null;
+      const entityName = textOf(entityObj?.name || '');
+      const npcDisplayName = (entityName && !isLikelyNpcTitle(entityName) ? entityName : '')
+        || (resolvedName && !isLikelyNpcTitle(resolvedName) ? resolvedName : '')
+        || (isLikelyNpcTitle(npcName) ? '상대' : textOf(npcName || '상대'));
+      const npcCandidates = Object.values(estate?.entities && typeof estate.entities === 'object' ? estate.entities : {})
+        .filter(e => {
+          const name = textOf(e?.name || '');
+          return name && !isLikelyNpcTitle(name) && name !== (personaName || textOf(estate?.meta?.personaName || ''));
+        })
+        .sort((a, b) => Number(b?.mentions || 0) - Number(a?.mentions || 0) || Number(b?.lastSeen || 0) - Number(a?.lastSeen || 0))
+        .slice(0, 12)
+        .map(e => ({ name: textOf(e.name), mentions: Number(e.mentions || 0), lastSeen: Number(e.lastSeen || 0), location: textOf(e.location || '') }));
       const entityText = summarizeEntity(entityObj);
       const relationText = summarizeRelation(relNpc || relUser, '관계');
       const reverseRelation = summarizeRelation(relUser, '상대가 보는 나');
@@ -2729,7 +2778,7 @@
       };
       const contextText = [
         '[LIBRA 실제 데이터 — 코어·장기기억에서 읽은 사실. 임의로 바꾸거나 무시하지 말 것]',
-        entityText ? `[NPC]\n${entityText}` : `[NPC]\n이름: ${textOf(npcName || '상대')}`,
+        entityText ? `[NPC]\n${entityText}` : `[NPC]\n이름: ${npcDisplayName}`,
         relationText ? `[관계]\n${relationText}${reverseRelation ? `\n${reverseRelation}` : ''}` : '',
         effectList.length ? `[상태 효과]\n${effectList.join(', ')}` : '',
         worldText ? `[세계]\n${worldText}` : '',
@@ -2738,7 +2787,8 @@
       ].filter(Boolean).join('\n');
       const data = {
         scopeId,
-        npcName: textOf(npcName || '상대'),
+        npcName: npcDisplayName,
+        npcCandidates,
         personaName,
         entity: entityObj,
         estate: estate || null,
@@ -2776,6 +2826,38 @@
   // ─────────────────────────────────────────────────────────────
   // 3. LIBRA 보조 모델 연출기 (자유 입력 분류 + JEV 판결 종속 서술)
   // ─────────────────────────────────────────────────────────────
+  const FALLBACK_LINES = Object.freeze({
+    accept: ['…좋아. 그렇게 하자.', '…그 말, 믿어볼게.', '…네가 거기까지 말했으니.'],
+    warm: ['…그래, 조금 더 말해 봐.', '…오늘은 유난히 솔직하네.', '…그렇게 보니, 나도 마음이 놓인다.'],
+    flustered: ['…잠깐, 그런 말을 갑자기 하면…', '…표정, 관리해야 하는데.', '…자꾸 그렇게 보면, 나도…'],
+    hesitate: ['…쉽게 대답할 수 있는 말이 아니야.', '…잠깐, 생각할 시간을 줘.', '…그렇게 물으면, 나는…'],
+    deflect: ['…그보다 다른 얘기부터 하자.', '…지금 그게 중요한가?', '…흘려듣기엔 너무 무거운 말이네.'],
+    ignore: ['…….', '…말할 가치도 없네.', '…됐어.'],
+    refuse: ['…싫어. 그 이상은 안 돼.', '…선을 넘지 마.', '…내 답은 정해져 있어.'],
+    hostile: ['…그만해. 더는 못 참아.', '…한 번 더 그러면, 각오해.', '…지금 물러나.'],
+    alert: ['…방금, 뭔가 이상했어.', '…숨기지 마. 티가 났어.', '…누구한테 들었지?'],
+    overwhelmed: ['…하아… 잠깐만.', '…이건, 예상 밖이야.', '…그렇게까지 하면, 나는…'],
+    peak: ['…더는, 참을 수 없어.', '…지금, 아무 말도 하지 마.', '…이대로, 조금만.']
+  });
+  const fallbackDialogueFor = (jev = {}, session = {}) => {
+    const stance = textOf(jev.stance || 'hesitate');
+    const voice = ensureArray(session.context?.entity?.voice?.samples)
+      .map(s => textOf(s?.text || s))
+      .filter(Boolean)
+      .slice(-4);
+    const pool = [...ensureArray(FALLBACK_LINES[stance]), ...voice];
+    if (!pool.length) return '…….';
+    const base = Number(session.turn || 0) + textOf(session.npcName || '').length + stance.length;
+    for (let i = 0; i < pool.length; i += 1) {
+      const line = pool[(base + i) % pool.length];
+      if (line && line !== session.lastDialogue) {
+        session.lastDialogue = line;
+        return line;
+      }
+    }
+    return pool[0];
+  };
+
   const createAuxNarrator = (sdk) => {
     const bestCounter = (cart, npcTactic = '') => {
       const table = COUNTER_TABLE[cart.id]?.[npcTactic] || {};
@@ -2872,7 +2954,7 @@
       }
       return {
         narration: `${session.npcName}의 시선이 이쪽을 향한다. 이제 선택에 따라 장면의 결과가 갈린다.`,
-        dialogue: voice[0] || '…어떻게 할 생각이지?',
+        dialogue: voice[0] || fallbackDialogueFor({ stance: 'hesitate' }, session),
         choices: fallbackChoices(cart)
       };
     };
@@ -2887,8 +2969,7 @@
       const toneGuide = session.tone === 'mature'
         ? '감각적이고 농밀한 성인 드라마/로맨스 톤으로 호흡·시선·온도와 감정선을 생생히 묘사하되 메타 설명은 쓰지 않는다.'
         : '몰입감 있는 비주얼 노벨 톤으로 표정·호흡·공기감을 짧고 선명하게 묘사한다.';
-      const fallbackDialogue = jevLine
-        || (jev.stance === 'ignore' ? '…….' : (jev.stance === 'refuse' ? '그만둬. 더는 통하지 않아.' : '…방금 그 말, 진심이야?'));
+      const fallbackDialogue = jevLine || fallbackDialogueFor(jev, session);
       const fallback = {
         narration: `${session.npcName}의 표정이 변하며 ${jev.stanceMeta.label} 기색이 분명해진다.`,
         dialogue: fallbackDialogue,
@@ -3928,6 +4009,48 @@
       }
     });
 
+    const overlayInfoOf = (url) => new Promise((resolve) => {
+      try {
+        const doc = getDocSafe();
+        if (!doc || typeof Image === 'undefined' || !url) return resolve(null);
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const w = 64;
+            const h = 64;
+            const canvas = doc.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext && canvas.getContext('2d');
+            if (!ctx) return resolve(null);
+            ctx.clearRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            const px = ctx.getImageData(0, 0, w, h).data;
+            let transparent = 0;
+            let white = 0;
+            for (let i = 0; i < px.length; i += 4) {
+              const a = px[i + 3];
+              if (a < 250) transparent += 1;
+              else if (px[i] > 244 && px[i + 1] > 244 && px[i + 2] > 244) white += 1;
+            }
+            const total = w * h;
+            resolve({
+              w: img.naturalWidth || img.width || 0,
+              h: img.naturalHeight || img.height || 0,
+              transparentRatio: transparent / total,
+              whiteRatio: white / total
+            });
+          } catch (_) {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = url;
+      } catch (_) {
+        resolve(null);
+      }
+    });
+
     const resolveCharacterAssets = async (npcName = '') => {
       const emotionUrls = {};
       const layers = { baseUrl: '', baseEmotions: {}, faceUrls: {}, outfitUrls: [], propUrls: [], effectUrls: {} };
@@ -4052,6 +4175,51 @@
         if (url && role) layers.effectUrls[role] = url;
       }));
 
+      // 안전 합성: 투명 배경이 확인된 파츠만 겹친다. 흰 배경/불투명 초상이 얼굴 파츠로
+      // 잘못 분류되어 큰 이미지 위에 붙는 문제를 막는다. 확인할 수 없으면 단일 에셋 모드로 둔다.
+      const baseInfo = await overlayInfoOf(layers.baseUrl);
+      const eligibleOverlay = async (url, kind = '') => {
+        if (!url) return false;
+        const info = await overlayInfoOf(url);
+        if (!info) return typeof Image === 'undefined';
+        if (info.transparentRatio <= 0.02) return false;
+        if (baseInfo?.w && baseInfo?.h && info.w && info.h) {
+          const areaRatio = (info.w * info.h) / (baseInfo.w * baseInfo.h);
+          if (kind === 'face') {
+            if (areaRatio > 0.30) return false;
+            // 세로로 긴 전신/반신 초상을 얼굴 파츠로 오인해 위에 붙이는 것을 막는다.
+            if (info.h > info.w * 1.5 && areaRatio > 0.14) return false;
+          }
+          if (kind === 'prop' && areaRatio > 0.5) return false;
+        }
+        return true;
+      };
+      const keptFaces = {};
+      for (const [emo, url] of Object.entries(layers.faceUrls || {})) {
+        const kind = (emo === 'eyes' || emo === 'mouth') ? 'part' : 'face';
+        if (await eligibleOverlay(url, kind)) keptFaces[emo] = url;
+      }
+      layers.faceUrls = keptFaces;
+      const keptOutfits = [];
+      for (const url of layers.outfitUrls) {
+        if (await eligibleOverlay(url, 'outfit')) keptOutfits.push(url);
+      }
+      layers.outfitUrls = keptOutfits;
+      const keptProps = [];
+      for (const url of layers.propUrls) {
+        if (await eligibleOverlay(url, 'prop')) keptProps.push(url);
+      }
+      layers.propUrls = keptProps;
+      const keptEffects = {};
+      for (const [role, url] of Object.entries(layers.effectUrls || {})) {
+        if (await eligibleOverlay(url, 'effect')) keptEffects[role] = url;
+      }
+      layers.effectUrls = keptEffects;
+      if (!Object.keys(layers.faceUrls).length) {
+        layers.faceUrls = {};
+        layers.baseEmotions = { ...emotionUrls };
+      }
+
       const composite = Boolean(
         layers.outfitUrls.length || layers.propUrls.length ||
         (Object.keys(layers.faceUrls).length > 0)
@@ -4089,7 +4257,11 @@
           out.text = tail.join('\n').slice(-1800);
           const lastAsst = msgs.slice().reverse().find(m => m?.role === 'char' || m?.role === 'assistant');
           out.lastAssistant = plainChatText(lastAsst?.data ?? lastAsst?.content ?? '').slice(-420);
-          out.cast = sanitizeCastList([out.charName].filter(Boolean), 6);
+          const names = msgs.slice(-12)
+            .filter(m => m?.role === 'char' || m?.role === 'assistant')
+            .map(m => textOf(m?.name || ''))
+            .filter(Boolean);
+          out.cast = sanitizeCastList([...names, out.charName].filter(Boolean), 6);
         }
       } catch (_) {}
       sceneCache.set(scopeId, { at: Date.now(), data: out });
@@ -4125,16 +4297,24 @@
         return { ok: false, toast: '단판 잠금: 이 본챗 턴의 장면 결과는 이미 확정되었습니다. 다음 턴 진행 후 다시 열 수 있습니다.' };
       }
 
+      const loading = doc.createElement('div');
+      loading.className = 'gw2-overlay';
+      loading.innerHTML = `<style>${STAGE_CSS}</style><div style="margin:auto;text-align:center;color:#aeb7cc;font-size:14px;line-height:1.7">LIBRA 코어 데이터와 캐릭터 에셋을 불러오는 중…</div>`;
+      doc.body.appendChild(loading);
+
       const detected = detectCartridge(scene.text);
       const cartridgeId = CARTRIDGE_ORDER.includes(cartridgeIdInput)
         ? cartridgeIdInput
         : (st.selectedCartridge !== 'auto' ? st.selectedCartridge : detected.cartridgeId);
       const cart = CARTRIDGES[cartridgeId] || CARTRIDGES.parley;
-      const npcName = st.selectedNpc || scene.charName || '상대';
+      const npcSeedName = st.selectedNpc || scene.charName || '상대';
       const diffMap = { easy: -6, normal: 0, hard: 6 };
       const context = cfg.dataContext === false
         ? { contextText: '', bias: {}, sources: {} }
-        : await contextBridge.read(scopeId, npcName, scene.lastAssistant || scene.text);
+        : await contextBridge.read(scopeId, npcSeedName, scene.lastAssistant || scene.text);
+      const npcName = (textOf(context.npcName) && textOf(context.npcName) !== '상대')
+        ? textOf(context.npcName)
+        : (scene.cast.find(n => !isLikelyNpcTitle(n)) || (isLikelyNpcTitle(npcSeedName) ? '상대' : npcSeedName));
       const bias = context.bias || {};
       const baseGauges = Object.fromEntries(cart.gauges.map(g => [g.key, g.init]));
       if (cart.id === 'parley') {
@@ -4271,6 +4451,7 @@
         </footer>
       `;
       doc.body.appendChild(overlay);
+      try { loading.remove(); } catch (_) {}
 
       const $ = (sel) => {
         const found = overlay.querySelector(`[data-el="${sel}"]`);
@@ -4469,6 +4650,16 @@
 
         // ── JEV 실시간 판정 LLM: 미리 짠 NPC 행동 중 이번 수와 실제 대사를 고른다. ──
         const cfg = settings();
+        // JEV LLM 판정을 기다리는 동안 로컬 규칙으로 즉시 반응을 먼저 보여준다.
+        if (cfg.jevLlm !== false && session.jevRuntime && sdk?.jev?.arbitrate) {
+          const quick = await jevDirector.evaluateTurn(session, { ...actionInput, tempo, qteResult, npcTactic: '', npcSource: 'quick' });
+          stage.applyJevVisual(quick.visual);
+          typeDialogue(`${npcName}이(가) 반응한다.`, fallbackDialogueFor(quick, session));
+          const quickPill = $('stance');
+          quickPill.textContent = 'JEV 판정 중… 즉시 반응';
+          quickPill.classList.add('is-on');
+          setTimeout(() => quickPill.classList.remove('is-on'), 1200);
+        }
         let npcDecision = { actionId: '', line: '', motion: '', emotion: '', source: 'fallback', latencyMs: 0 };
         if (cfg.jevLlm !== false && session.jevRuntime && sdk?.jev?.arbitrate) {
           setJevBadge('판정 중…', false);
@@ -4730,16 +4921,25 @@
       renderWheel();
       renderCombo();
       setJevBadge('대기', false);
-      busy = true;
-      renderChoices(session.currentChoices);
-      const opening = await narrator.narrateOpening(session);
       busy = false;
-      typeDialogue(opening.narration, opening.dialogue);
-      renderChoices(opening.choices);
+      const localOpening = {
+        narration: `${npcName}이(가) 시선을 든다. ${context.entity?.mood ? `${textOf(context.entity.mood)} 기색이 스친다.` : '공기가 팽팽하게 가라앉는다.'}`,
+        dialogue: fallbackDialogueFor({ stance: context.bias?.hostile ? 'alert' : 'hesitate' }, session),
+        choices: narrator.fallbackChoices(cart)
+      };
+      typeDialogue(localOpening.narration, localOpening.dialogue);
+      renderChoices(localOpening.choices);
       renderWheel();
       armDecisionTimer();
       session.executeTurn = executeTurn;
       session.close = closeStage;
+      // LLM 오프닝은 백그라운드로 개선한다. 유저가 먼저 움직였으면 덮어쓰지 않는다.
+      void narrator.narrateOpening(session).then((opening) => {
+        if (!opening || session.finished || busy || session.turn > 0) return;
+        typeDialogue(opening.narration, opening.dialogue);
+        renderChoices(opening.choices);
+        renderWheel();
+      }).catch(() => {});
       return { ok: true, session };
     };
 
@@ -4753,10 +4953,13 @@
       const connected = sdk.isConnected();
       const curTurn = scene.lastTurnIdx || st.lastSeenTurnIdx || 0;
       const activeCanons = st.activeConsequences.filter(c => !c.dismissed && (curTurn <= 0 || curTurn <= Number(c.expiresTurn || 0)));
-      const npcName = st.selectedNpc || scene.charName || '상대';
+      const npcSeedName = st.selectedNpc || scene.charName || '상대';
       const context = cfg.dataContext === false
         ? { contextText: '', sources: {} }
-        : await contextBridge.read(scopeId, npcName, scene.lastAssistant || scene.text);
+        : await contextBridge.read(scopeId, npcSeedName, scene.lastAssistant || scene.text);
+      const npcName = (textOf(context.npcName) && textOf(context.npcName) !== '상대')
+        ? textOf(context.npcName)
+        : (scene.cast.find(n => !isLikelyNpcTitle(n)) || (isLikelyNpcTitle(npcSeedName) ? '상대' : npcSeedName));
       const dataCount = Object.values(context.sources || {}).filter(Boolean).length;
 
       const playHtml = `
@@ -4767,11 +4970,15 @@
             <p class="gw-quote">${esc(scene.lastAssistant || scene.text.slice(-220) || '최근 대화가 아직 없습니다. 원하는 장르 카트리지를 직접 골라 시작할 수 있습니다.')}</p>
             <div class="gw-bar-row" style="margin-top:10px">
               <span class="gw-pill hot">추천 카트리지: ${CARTRIDGES[det.cartridgeId].icon} ${esc(CARTRIDGES[det.cartridgeId].label)}</span>
-              <span class="gw-pill">상대 NPC: ${esc(st.selectedNpc || scene.charName || '상대')}</span>
+              <span class="gw-pill">상대 NPC: ${esc(npcName)}</span>
               <button type="button" class="ext-app-btn primary" data-ext-action="gw2-launch" style="margin-left:auto">
                 ▶ 풀스크린 인터랙티브 스테이지 열기
               </button>
             </div>
+            ${ensureArray(context.npcCandidates).length ? `<div class="gw-bar-row" style="margin-top:8px">
+              <span class="gw-pill">상대 선택</span>
+              ${context.npcCandidates.slice(0, 6).map(c => `<button type="button" class="ext-app-btn${npcName === c.name ? ' primary' : ''}" data-ext-action="gw3-pick-npc" data-npc="${esc(c.name)}">${esc(c.name)}</button>`).join('')}
+            </div>` : ''}
           </div>
 
           <div class="ext-app-card">
@@ -4899,6 +5106,12 @@
         const scopeId = await scopeKeyOf(ctx);
         const st = await loadState(scopeId);
 
+        if (action === 'gw3-pick-npc') {
+          const name = textOf(payload.npc || '');
+          st.selectedNpc = name;
+          await saveState(scopeId, st);
+          return { refresh: true, toast: name ? `상대를 ${name}(으)로 지정했습니다.` : '상대 지정을 해제했습니다.' };
+        }
         if (action === 'gw2-pick') {
           const id = String(payload.cart || 'auto');
           st.selectedCartridge = (id === 'auto' || CARTRIDGE_ORDER.includes(id)) ? id : 'auto';
