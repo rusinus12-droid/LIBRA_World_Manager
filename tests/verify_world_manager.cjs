@@ -23461,6 +23461,38 @@ ${SDK_SOURCE}
         launched.session.close();
     });
 
+    await test('228. Game Weaver v3 routes an action to the NPC named in the player input, and the other NPC observes', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '지원', chatId: 'gw9-a2', data: '지원이 소연을 바라본다. “소연, 왜 그래?”' },
+            { role: 'char', name: '소연', chatId: 'gw9-a1', data: '소연이 잔잔을 내려놓는다.' }
+        ];
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) return JSON.stringify({ actionId: 'honesty', line: '소연이 숨을 삼킨다.', emotion: 'calm', motion: 'close_up', reason: 'test' });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) return JSON.stringify({ speaker: '소연', narration: '지원이 그 장면을 목격하고 눈을 크게 뜬다.', dialogue: '…소연이 천천히 숨을 내쉰다.', choices: [{ text: '소연을 바라본다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '지원', narration: '두 사람이 마주 앉아 있다.', dialogue: '…무슨 일이야?', choices: [{ text: '소연을 본다', tactic: 'observe', risk: 0.2, sincerity: 0.7 }] });
+            if (/RP 인터랙티브 게임 입력 분류기/i.test(sys)) return JSON.stringify({ tactic: 'honesty', risk: 0.3, sincerity: 0.8, godmod: false, label: '소연에게' });
+            return null;
+        };
+        host.install('extensions/libra_game_weaver_v3.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        assert.ok(plain(launched.session.cast).includes('소연') && plain(launched.session.cast).includes('지원'));
+        assert.strictEqual(launched.session.activeNpc, '지원', 'default active is the first-mentioned speaker');
+        await launched.session.executeTurn({ tactic: 'honesty', label: '소연을 끌어당긴다', rawText: '(소연을 끌어당겨 그녀의 가슴을 만진다)', risk: 0.3, sincerity: 0.9 });
+        assert.strictEqual(launched.session.activeNpc, '소연', 'action target becomes the active NPC');
+        assert.strictEqual(launched.session.actionTarget, '소연');
+        const observers = plain(launched.session.observers);
+        assert.ok(observers.includes('지원'), JSON.stringify(observers));
+        const last = launched.session.transcript[launched.session.transcript.length - 1];
+        assert.strictEqual(last.speaker, '소연');
+        assert.ok(String(last.text).includes('지원이 그 장면을 목격'), 'observer reaction is kept in narration');
+        launched.session.close();
+    });
+
     await test('218. Hub home shows the JEV judgment engine card and version', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);

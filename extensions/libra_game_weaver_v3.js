@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.11.0
+//@version 3.12.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -1950,7 +1950,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.11.0';
+  const PLUGIN_VERSION = '3.12.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -2006,6 +2006,27 @@
       }
     }
     return false;
+  };
+  const detectActionTarget = (text = '', session = {}) => {
+    const raw = textOf(text);
+    const cast = ensureArray(session.cast).filter(Boolean);
+    if (!raw || !cast.length) return '';
+    const candidates = ensureArray(session.context?.npcCandidates);
+    let best = null;
+    cast.forEach((name) => {
+      const meta = candidates.find(c => c.name === name);
+      const tokens = uniqueTexts([name, ...ensureArray(meta?.aliases)], 8);
+      tokens.forEach((token) => {
+        if (!token) return;
+        const idx = raw.indexOf(token);
+        if (idx < 0) return;
+        const after = raw.slice(idx + token.length, idx + token.length + 4);
+        const objectBoost = /^(?:을|를|에게|한테|의|쪽|에게로|한테로)/.test(after) ? 20 : 0;
+        const score = objectBoost - idx / 100;
+        if (!best || score > best.score) best = { name, score };
+      });
+    });
+    return best?.name || '';
   };
 
   const extractSceneNames = (text = '') => {
@@ -3036,6 +3057,7 @@
           return {
             name: textOf(e.name),
             key: textOf(e.key || ''),
+            aliases: ensureArray(e.aliases).map(a => textOf(a)).filter(Boolean),
             mentions: Number(e.mentions || 0),
             lastSeen: Number(e.lastSeen || 0),
             location: textOf(e.location || ''),
@@ -3314,6 +3336,8 @@
         `- MUST NOT DO: ${jev.stanceMeta.mustNotDo}`,
         `- 장르/페이즈: ${cart.label} / ${jev.phase} (${gaugeLine})`,
         ensureArray(session.cast).length > 1 ? `- 등장 인물: ${session.cast.join(', ')} / 현재 화자: ${session.activeNpc || session.npcName}. 다른 인물은 지문이나 짧은 반응으로만 등장시키고, 유저 페르소나는 등장인물로 쓰지 마라.` : '',
+        `- 이번 유저 행동의 대상: ${session.actionTarget || session.activeNpc || session.npcName}`,
+        ensureArray(session.observers).length ? `- 관찰자: ${session.observers.join(', ')}. 이들은 대상이 받은 행동을 목격하고 짧게 반응한다. 관찰자가 대상의 대사를 가로채지 않는다.` : '',
         '- 상호작용 우선: 이 장면의 대상은 유저(페르소나)다. 현재 NPC는 유저에게 말하고 반응한다. NPC끼리 직접 대화하거나 신체 접촉·관계를 진행하지 마라. 다른 NPC는 배경·짧은 반응만 한다.',
         jev.npcSource === 'llm' ? `- JEV 판정 LLM이 고른 NPC 행동: ${npcLabel || jev.npcTactic}` : '',
         jevLine ? `- JEV가 확정한 NPC 대사: "${jevLine}"` : '',
@@ -3338,6 +3362,7 @@
         `장면 배경: ${session.sceneSummary}`,
         recent ? `직전 대화:\n${recent}` : '',
         `이번 유저 입력: ${action.rawText || action.label} (전술:${cart.tacticLabels[action.tactic] || action.tactic}, 템포:${action.tempo || 3})`,
+        `행동 대상: ${session.actionTarget || session.activeNpc || session.npcName}${ensureArray(session.observers).length ? ` / 관찰자: ${session.observers.join(', ')}` : ''}`,
         `JEV 판정: ${jev.stanceMeta.label} / NPC 행동: ${npcLabel || '없음'} / 판정 출처: ${jev.npcSource || 'local'}`,
         jevLine ? `JEV 확정 대사: "${jevLine}"` : '',
         `위 판정 그대로 연기하고, 이 인물다운 실제 대사와 다음 선택지 3개를 작성하라.`
@@ -5125,6 +5150,22 @@
         ).join('');
       };
 
+      const activateNpc = (name) => {
+        if (!name || !ensureArray(session.cast).includes(name) || name === session.activeNpc) return false;
+        const prevName = session.activeNpc;
+        if (prevName && session.actorGauges) session.actorGauges[prevName] = { ...session.gauges };
+        session.activeNpc = name;
+        session.npcName = name;
+        session.gauges = { ...(session.actorGauges?.[name] || session.gauges) };
+        if (session.jevRuntime?.plan?.npc) session.jevRuntime.plan.npc.name = name;
+        if (session.jevPlan?.npc) session.jevPlan.npc.name = name;
+        stage.setActive(name);
+        $('speaker-name').textContent = name;
+        renderGauges();
+        renderTargets();
+        return true;
+      };
+
       const pushSceneLog = (entry = {}) => {
         session.sceneLog.push({
           turn: Number(entry.turn || session.turn || 0),
@@ -5253,7 +5294,22 @@
         renderWheel();
 
         const curCart = CARTRIDGES[session.cartridgeId];
+        const explicitTarget = detectActionTarget(actionInput.rawText || actionInput.label, session);
+        if (explicitTarget && explicitTarget !== session.activeNpc) {
+          activateNpc(explicitTarget);
+          const targetCtx = await withTimeout(contextBridge.read(scopeId, explicitTarget, session.sceneSummary), 2200, null);
+          if (targetCtx) {
+            session.context = targetCtx;
+            session.contextText = targetCtx.contextText;
+            session.contextBias = targetCtx.bias || {};
+            const sceneText = strOr([session.sceneSummary || '', targetCtx.contextText || ''].filter(Boolean).join('\n'), 1600);
+            if (session.jevRuntime?.plan) session.jevRuntime.plan.meta = { ...(session.jevRuntime.plan.meta || {}), scene: sceneText };
+            if (session.jevPlan) session.jevPlan.meta = { ...(session.jevPlan.meta || {}), scene: sceneText };
+          }
+        }
         const activeNpc = session.activeNpc || npcName;
+        session.actionTarget = explicitTarget || activeNpc;
+        session.observers = ensureArray(session.cast).filter(n => n !== session.actionTarget);
         const tempo = Number($('tempo')?.value || 3);
         let qteResult = null;
         if (curCart.hasQte && Number(actionInput.risk || 0) >= 0.45) {
@@ -5429,17 +5485,8 @@
         if (targetBtn) {
           const name = targetBtn.dataset.target;
           if (!name || (ensureArray(session.cast).length && !session.cast.includes(name))) return;
-          const prevName = session.activeNpc;
-          if (prevName && session.actorGauges) session.actorGauges[prevName] = { ...session.gauges };
-          session.activeNpc = name;
-          session.npcName = name;
-          session.gauges = { ...(session.actorGauges?.[name] || session.gauges) };
-          if (session.jevRuntime?.plan?.npc) session.jevRuntime.plan.npc.name = name;
-          if (session.jevPlan?.npc) session.jevPlan.npc.name = name;
-          stage.setActive(name);
-          $('speaker-name').textContent = name;
-          renderGauges();
-          renderTargets();
+          activateNpc(name);
+          if (session.activeNpc !== name) return;
           void contextBridge.read(scopeId, name, session.sceneSummary).then((ctx) => {
             if (session.activeNpc !== name) return;
             session.context = ctx;
