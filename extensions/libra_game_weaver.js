@@ -2,7 +2,7 @@
 //@display-name Game Weaver (장면 결정 게임)
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.1.0
+//@version 1.1.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver.js
 //@allowed-ipc libra_world_manager
 
@@ -12,7 +12,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.7.0">
+  // <libra-link-sdk version="1.7.1">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -1596,12 +1596,13 @@
                   similarity: async (a, b) => cosine(a, b),
                   getStatus: () => request('embedding.getStatus', [])
               }),
-              // JEV: deterministic NPC judgment / real-time encounter engine (separate from AI & embedding).
+              // JEV: real-time judging LLM for pre-authored NPC behavior (separate role from the narrator & embedding).
               jev: Object.freeze({
                   compile: (plan, opts = {}) => request('jev.compile', [plan, opts], 8000),
                   validate: (plan) => request('jev.validate', [plan], 8000),
                   create: (plan, opts = {}) => request('jev.create', [plan, opts], 8000),
-                  next: (runtime) => request('jev.next', [runtime], 8000),
+                  next: (runtime, opts = {}) => request('jev.next', [runtime, opts], 8000),
+                  arbitrate: (runtime, opts = {}) => request('jev.arbitrate', [runtime, opts], Math.max(15000, Number(opts?.timeoutMs || 0) + 5000)),
                   resolve: (runtime, result = {}) => request('jev.resolve', [runtime, result], 8000),
                   judge: (runtime, opts = {}) => request('jev.judge', [runtime, opts], 8000),
                   decide: (plan, state = {}, opts = {}) => request('jev.decide', [plan, state, opts], 8000),
@@ -1941,12 +1942,12 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.7.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.7.1', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver';
-  const PLUGIN_VERSION = '1.1.0';
+  const PLUGIN_VERSION = '1.1.1';
   const STATE_KEY = 'gw_state_v1';
   const MODE_ORDER = Object.freeze(['duel', 'maze', 'stealth', 'stack', 'parley', 'lock', 'adv']);
   const MODE_ALIASES = Object.freeze({
@@ -2003,7 +2004,7 @@
     },
     adv: {
       icon: '🎬', label: '실시간 대치 (ADV)', short: 'ADV',
-      blurb: 'NPC의 예고를 읽고 QTE·연타·타이밍·주사위로 즉석 대응하는 실시간 장면. NPC의 행동은 LLM이 미리 설계하고, 실제 판정은 JEV가 내린다.',
+      blurb: 'NPC의 예고를 읽고 QTE·연타·타이밍·주사위로 즉석 대응하는 실시간 장면. NPC 행동은 LLM이 미리 설계하고, 실제 행동·대사 선택은 JEV LLM이 실시간으로 판정한다.',
       when: '결투·추격·대치처럼 한순간의 반응이 승부를 가르는 장면',
       keywords: []
     }
@@ -3614,7 +3615,7 @@
     name: 'Game Weaver',
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
-    description: '채팅의 현재 장면을 읽고, 그 장면에 맞는 미니게임을 즉석에서 설계합니다. 게임의 결과가 장면의 향방을 결정하며, 이야기는 끝나지 않고 다음 행동을 기다립니다.',
+    description: '채팅의 현재 장면을 읽고, 그 장면에 맞는 미니게임과 실시간 ADV 대치를 즉석에서 설계합니다. LLM이 NPC 행동을 미리 짜고 JEV 판정 LLM이 실제 행동·대사를 실시간으로 고르며, 결과는 다음 응답의 장면 결과로 확정되지만 이야기는 끝나지 않습니다.',
     capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '캐릭터·채팅·캐릭터 에셋 조회' },
@@ -3633,6 +3634,15 @@
         ]
       },
       { key: 'showAssets', type: 'boolean', defaultValue: true, label: '캐릭터 에셋 사용', description: 'RisuAI의 기존 캐릭터 이미지·감정 이미지를 게임 말과 초상화로 사용합니다.', section: '게임' },
+      { key: 'jevLlm', type: 'boolean', defaultValue: true, label: 'JEV 실시간 LLM 판정', description: 'LLM이 미리 짠 NPC 행동/규칙을 바탕으로, JEV LLM이 매 턴 실제 행동과 대사를 판정합니다. 끄면 규칙 기반으로만 진행합니다.', section: 'JEV' },
+      {
+        key: 'jevProfile', type: 'select', defaultValue: 'aux', label: 'JEV 판정 모델', section: 'JEV',
+        options: [
+          { value: 'aux', label: '보조 모델 (권장)' },
+          { value: 'primary', label: '주 모델' }
+        ]
+      },
+      { key: 'jevTimeoutMs', type: 'number', defaultValue: 9000, min: 4000, max: 20000, step: 1000, label: 'JEV 판정 제한 시간 (ms)', description: '시간 안에 LLM 판정이 오지 않으면 규칙 기반으로 자동 폴백합니다.', section: 'JEV' },
       { key: 'maxHistory', type: 'number', defaultValue: 12, min: 4, max: 40, step: 1, label: '기록 보관 수', section: '기록' }
     ],
     storage: { scopeMode: 'per-chat', copyStrategy: 'auto-clone', maxChats: 32 }
@@ -4778,6 +4788,9 @@
     const advMiniHtml = (s) => {
       const game = s.game || {};
       const phase = s.gamePhase;
+      if (phase === 'judging') {
+        return `<h4>🧠 JEV 판정</h4><p>NPC의 다음 수를 실시간 LLM으로 고르는 중…</p><p class="gwadv-hint">잠시만 기다려 주세요.</p>`;
+      }
       if (phase === 'telegraph') {
         return `<h4>${esc(s.action?.label || '')}</h4><p>${esc(s.telegraph || '')}</p><p class="gwadv-hint">예고를 읽으세요…</p>`;
       }
@@ -4940,6 +4953,9 @@
       s.resolving = true;
       if (s.gameTimer) { clearInterval(s.gameTimer); s.gameTimer = null; }
       s.lastSuccess = Boolean(success);
+      s.lastRoll = Number(extra.roll) || 0;
+      s.lastTotal = Number(extra.total) || 0;
+      s.lastMargin = Number(extra.margin) || 0;
       s.gamePhase = 'result';
       s.phase = 'resolve';
       s.text = success ? (s.action?.winText || '성공!') : (s.action?.loseText || '실패!');
@@ -4961,7 +4977,25 @@
     };
     const advNext = async (s) => {
       if (!s?.active || s.finished) return;
-      const res = await sdk.jev.next(s.runtime).catch(() => null);
+      const cfg = settings();
+      const useLlm = cfg.jevLlm !== false;
+      const playerInput = s.lastSuccess === null
+        ? null
+        : { actionId: s.actionId, success: s.lastSuccess, roll: s.lastRoll, total: s.lastTotal, margin: s.lastMargin };
+      let res = null;
+      if (useLlm) {
+        s.phase = 'judging';
+        s.gamePhase = 'judging';
+        s.speaker = 'JEV';
+        s.text = 'NPC의 다음 수를 실시간으로 판정하는 중…';
+        advRender(s);
+        res = await sdk.jev.arbitrate(s.runtime, {
+          profile: cfg.jevProfile === 'primary' ? 'primary' : 'aux',
+          timeoutMs: Math.max(4000, Math.min(20000, Number(cfg.jevTimeoutMs) || 9000)),
+          playerInput
+        }).catch(() => null);
+      }
+      if (!res || !res.ok) res = await sdk.jev.next(s.runtime).catch(() => null);
       if (!s.active) return;
       if (!res) { advFail(s, 'JEV 판정을 받지 못했습니다. LIBRA 연결을 확인하세요.'); return; }
       if (res.runtime) s.runtime = res.runtime;
@@ -4975,10 +5009,16 @@
       s.telegraph = res.telegraph || '';
       s.motion = res.motion || 'still';
       s.emotion = res.emotion || 'normal';
+      s.jevSource = res.source || '';
       s.rollText = '';
+      s.lastSuccess = null;
+      s.lastRoll = 0;
+      s.lastTotal = 0;
+      s.lastMargin = 0;
       s.gamePhase = 'telegraph';
       s.phase = 'telegraph';
       s.resolving = false;
+      if (s.jevSource === 'llm') s.logs.push(`JEV LLM → ${s.action?.label || s.actionId}`);
       advRender(s);
       advLater(s, 850, () => advStartGame(s));
     };
@@ -5219,7 +5259,11 @@
         action: null,
         telegraph: '',
         rollText: '',
-        lastSuccess: false
+        lastSuccess: null,
+        lastRoll: 0,
+        lastTotal: 0,
+        lastMargin: 0,
+        jevSource: ''
       };
       const onClick = (ev) => {
         const t = ev?.target;

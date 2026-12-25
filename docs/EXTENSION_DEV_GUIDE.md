@@ -1,7 +1,7 @@
 # LIBRA V4 서브 플러그인 설계 · 개발 안내서
 
 > [!NOTE]
-> 이 문서는 **LIBRA V4** (`LIBRA_World_Manager.js`, `@api 3.0` + `LibraLink SDK v1.7.0`) 위에서 동작하는 **독립 서브 플러그인(확장)**을 설계·구현·테스트·배포하기 위한 공식 설계 안내서입니다.
+> 이 문서는 **LIBRA V4** (`LIBRA_World_Manager.js`, `@api 3.0` + `LibraLink SDK v1.7.1`) 위에서 동작하는 **독립 서브 플러그인(확장)**을 설계·구현·테스트·배포하기 위한 공식 설계 안내서입니다.
 
 ---
 
@@ -61,7 +61,7 @@ flowchart LR
 | **② 턴 · 기억 분석형**<br>(Memory Analyzer) | `onTurnAnalyzed`, `onEpisodeConsolidated`, `storage:scoped`, `llm:aux` | 본체 워터마크로 턴당 1회만 호출되므로 직전 턴과 diff만 증분 분석해 채팅별 저장소에 구조화 저장. 사용자 수동 편집 보호(`재구축` 시 유지) | `libra_entity_core.js` (인물·관계·6대 도메인)<br>`libra_story_author_core.js` (비트·갈등·떡밥)<br>`libra_world_core.js` (지역·세력·기한) |
 | **③ 출력 감시 · 생명주기 보호형**<br>(Output / Lifecycle Guard) | `onTurnAnalyzed`, `addRisuReplacer`, `onChatCopied`, `onChatBranched`, `onTurnReverted` | AI 호출 없이 패턴·반복·조사·유실 여부를 즉시 탐지. 파괴적 복구 전 `data-ext-confirm`으로 안전장치 제공 | `libra_output_guard.js` (반복·조사·번역투 가드)<br>`libra_chat_journal.js` (스냅샷·유실 복구) |
 | **④ UI · 테마 · 미디어 도구형**<br>(Studio / Helper Tool) | `sdk.ui.registerApp`, `getRootDocument`, `sdk.llm.call`, `sdk.onUnload` | RisuAI Host DOM(`SafeDocument`)은 비동기/동기 이중 호환 래퍼로 접근. `onUnload`에서 스타일·리스너·타이머 완전 정리 | `libra_theme_studio.js` (테마 10종·미니바)<br>`libra_input_writer.js` (입력 초안 확장)<br>`libra_voice_director.js` (대사/서술 분리 TTS) |
-| **⑤ 장면 게임화형**<br>(Scene Decider) | `onTurnAnalyzed`, `storage:scoped`, `contributePrompt` (`tier: 'live'`), `ui:slot`, 선택적 `llm:aux`, 선택적 `jev` | 채팅의 미해결 순간을 읽어 모드·난이도·목표·실패 대가를 결정론적 게임 엔진에 매핑. 결과는 다음 턴의 `live` 블록으로 한 번만 주입하고 "이야기를 끝내지 말 것"을 명시. 엔진은 일반화하고 장면 데이터만 매번 생성 | `libra_game_weaver.js` (전투·미로·잠입·쌓기·담판·봉인·JEV 실시간 ADV) |
+| **⑤ 장면 게임화형**<br>(Scene Decider) | `onTurnAnalyzed`, `storage:scoped`, `contributePrompt` (`tier: 'live'`), `ui:slot`, 선택적 `llm:aux`, 선택적 `jev` | 채팅의 미해결 순간을 읽어 모드·난이도·목표·실패 대가를 결정론적 게임 엔진에 매핑. 결과는 다음 턴의 `live` 블록으로 한 번만 주입하고 "이야기를 끝내지 말 것"을 명시. 엔진은 일반화하고 장면 데이터만 매번 생성 | `libra_game_weaver.js` (전투·미로·잠입·쌓기·담판·봉인·JEV LLM 실시간 ADV) |
 
 ---
 
@@ -104,7 +104,7 @@ RisuAI `@api 3.0` 플러그인 채널 IPC에는 와일드카드(`*`)가 없으�
 
 ### 3.3 `LibraLink` SDK 내장 영역 & 이중 실행 모드
 
-* **내장 마커**: `// <libra-link-sdk version="1.7.0">` ~ `// </libra-link-sdk>` 사이에 `sdk/libra-link.js` 전체 코드를 수정 없이 넣습니다.
+* **내장 마커**: `// <libra-link-sdk version="1.7.1">` ~ `// </libra-link-sdk>` 사이에 `sdk/libra-link.js` 전체 코드를 수정 없이 넣습니다.
 * **이중 실행 모드**: `LibraLink.define(manifest, factory, { pluginName })`는 실행 환경을 자동 판별합니다.
   * **로컬 모드 (`local`)**: 테스트 하네스 등 동일 JS realm에서 `globalThis.LIBRA_ExtensionKernel`이 보이면 직접 커널에 등록 (`options.forceLink: true`로 IPC 모드 강제 테스트 가능).
   * **링크 모드 (`link`)**: 실제 RisuAI `@api 3.0` 환경에서는 `libra-link` IPC 채널로 본체(`libra_world_manager`)에 자동 등록되며, 본체가 나중에 로드되거나 재시작되어도 `core.ready` 신호를 받아 자동 재연결합니다.
@@ -149,7 +149,7 @@ const manifest = {
 | `prompt:read` | 프롬프트 | `contributePrompt(turnContext)`의 `turnContext.hostPrompt`로 RisuAI가 보내려는 프롬프트 원문(로어북 포함, LIBRA 블록 제외)을 읽기. 중복 주입을 피할 때만 쓰고 저장하지 마세요 |
 | `llm:aux` | AI 모델 | `sdk.llm.call`, `activity`, `getStatus` (본체 주/보조 모델 위임) |
 | `embedding` | 임베딩 | `sdk.embedding.embed`, `embedMany`, `similarity`, `getStatus` |
-| `jev` | 판정 엔진 | `sdk.jev.compile`, `create`, `next`, `resolve`, `judge`, `decide`, `snapshot`, `restore`, `validate`, `evaluate` (LLM이 미리 짠 NPC 행동·규칙을 안전한 조건 DSL로 평가하는 본체 JEV) |
+| `jev` | 실시간 LLM 판정 | `sdk.jev.arbitrate`, `compile`, `create`, `next`, `resolve`, `judge`, `decide`, `snapshot`, `restore`, `validate`, `evaluate` (LLM이 미리 짠 NPC 행동·규칙을 바탕으로 본체 AI 연결의 판정 LLM이 실제 행동·대사를 고르고, 실패 시 규칙 기반으로 폴백하는 JEV) |
 | `storage:scoped` | 저장소 | `sdk.storage.getItem`, `setItem`, `removeItem`, `cloneScope`, `flush` |
 | `ui:slot` | 화면 | `sdk.ui.registerApp`, `registerDockButton`, `updateDockButton`, `dockWidgetsSupported`, `registerDockWidget`, `updateDockWidget`, `openApp`, `closeApp`, `openHub` |
 | `ipc:send` | 통신 | `sdk.ipc.post` (다른 확장에 메시지 전송) |
@@ -210,7 +210,7 @@ return [{
 
 ## 6. `sdk` API & 라이프사이클 훅 완전 레퍼런스
 
-`factory(sdk)`에 전달되는 `sdk` 표면과 반환 가능한 훅 목록입니다 (`sdk/libra-link.js` v1.7.0 기준).
+`factory(sdk)`에 전달되는 `sdk` 표면과 반환 가능한 훅 목록입니다 (`sdk/libra-link.js` v1.7.1 기준).
 
 ### 6.1 `sdk` API 요약
 
@@ -221,7 +221,7 @@ return [{
 | **장기기억** | `sdk.memory.getScope()`<br>`sdk.memory.getSnapshot(opts)`<br>`sdk.memory.getTurns(opts)`<br>`sdk.memory.getEpisodes(opts)`<br>`sdk.memory.search(opts)`<br>`sdk.memory.setTurnTag(turnId, data, opts)`<br>`sdk.memory.getTurnTags(turnId, opts)` | `getScope()`는 `{ scopeId, rawScopeId, chatKey, characterName }` 등을 반환합니다. 채팅별로 저장을 나눌 때 `scope.rawScopeId || scope.scopeId`를 키로 사용하세요. |
 | **AI 호출** | `sdk.llm.call(system, user, options)`<br>`sdk.llm.activity()`<br>`sdk.llm.getStatus()` | `options.title` (예: `'인물 프로필 분석'`)을 넘기면 전용 앱 상단 **실시간 AI 분석 패널**에 작업명과 경과 시간이 자동 표시됩니다! `maxTokens` 기본 **`3000`**(호출별 상향 가능), `stripThinkingTags: true` 기본 적용, `timeoutMs` 기본 30초~180초. 기본은 보조 모델(`options.profile: 'primary'`로 주 모델 요청)입니다. `llm:aux`를 선언한 확장은 허브 **AI 연결 → 작업별 담당 모델**에 manifest의 `name`(과 `description`)으로 한 줄씩 자동 표시되며, 사용자가 거기서 주/보조 모델로 고정하면 그 설정이 `profile`보다 우선합니다(설정은 manifest `id` 기준으로 저장되어 확장을 지웠다 다시 설치해도 유지됩니다). 보조 모델이 꺼져 있거나 설정이 덜 됐으면 주 모델로 대체되며, 현재 배정은 `sdk.llm.getStatus().route`(`{ task: 'ext:<id>', mode, profile }`)로 확인할 수 있습니다. |
 | **임베딩** | `sdk.embedding.embed(text)`<br>`sdk.embedding.embedMany(texts)`<br>`sdk.embedding.similarity(a, b)`<br>`sdk.embedding.getStatus()` | 코사인 유사도 계산 헬퍼(`similarity`)는 로컬에서 즉시 실행됩니다. |
-| **JEV 판정** | `sdk.jev.compile(plan, opts)`<br>`sdk.jev.validate(plan)`<br>`sdk.jev.create(plan, opts)`<br>`sdk.jev.next(runtime)`<br>`sdk.jev.resolve(runtime, result)`<br>`sdk.jev.judge(runtime, opts)`<br>`sdk.jev.decide(plan, state, opts)`<br>`sdk.jev.snapshot(runtime)`<br>`sdk.jev.restore(plan, snapshot)`<br>`sdk.jev.evaluate(expr, state)` | AI·임베딩과 분리된 결정론적 판정 엔진. LLM이 미리 설계한 NPC `actions`/`rules`를 받아 첫 매칭 규칙으로 행동을 고르고, QTE·연타·타이밍·주사위·선택의 결과를 `resolve`로 확정합니다. 조건 DSL은 `npcHp`, `npcHpRatio`, `playerHp`, `playerHpRatio`, `turn`, `playerLastWin`, `flag("x")`, `stat("x")`, `has("x")`, 비교/`&&`/`||`/`!`만 지원하며 `eval`을 쓰지 않습니다. |
+| **JEV 판정** | `sdk.jev.arbitrate(runtime, opts)`<br>`sdk.jev.compile(plan, opts)`<br>`sdk.jev.validate(plan)`<br>`sdk.jev.create(plan, opts)`<br>`sdk.jev.next(runtime, opts)`<br>`sdk.jev.resolve(runtime, result)`<br>`sdk.jev.judge(runtime, opts)`<br>`sdk.jev.decide(plan, state, opts)`<br>`sdk.jev.snapshot(runtime)`<br>`sdk.jev.restore(plan, snapshot)`<br>`sdk.jev.evaluate(expr, state)` | 메인 서사 모델·임베딩과 역할이 분리된 **실시간 판정 LLM**. LLM이 미리 설계한 NPC `actions`/`rules`를 받아 `arbitrate`가 보조/주 모델로 실제 행동·대사를 고르고, 지연·실패 시 규칙 기반으로 폴백합니다. `next`/`resolve`/`judge`는 QTE·연타·타이밍·주사위·선택의 결과를 확정하며, 조건 DSL은 `npcHp`, `npcHpRatio`, `playerHp`, `playerHpRatio`, `turn`, `playerLastWin`, `flag("x")`, `stat("x")`, `has("x")`, 비교/`&&`/`||`/`!`만 지원하고 `eval`을 쓰지 않습니다. |
 | **격리 저장소** | `sdk.storage.getItem(key, scope)`<br>`sdk.storage.setItem(key, value, scope)`<br>`sdk.storage.removeItem(key, scope)`<br>`sdk.storage.cloneScope(src, dst)`<br>`sdk.storage.exportScope(scope)`<br>`sdk.storage.importScope(scope, entries, mode)`<br>`sdk.storage.flush()` | 키 형식: `libra:ext:v2:<extId>:<scope>:<key>`.<br>본체 JSON 백업/복원 시 `exportScope`/`importScope`와 설정이 자동으로 통합 백업·복원됩니다(복원 후 `onChatCopied`로 캐시 무효화).<br>다른 채팅·새 봇으로 **이어받기**한 채팅은 가져온 기억의 턴 번호 뒤에서 이어 셉니다(예: 14턴을 가져오면 새 채팅의 첫 턴이 `turn.turnIdx = 15`). 저장해 둔 턴 번호를 그대로 비교해도 됩니다.<br>**주의**: `get`/`set`이 아니라 반드시 **`getItem` / `setItem` / `removeItem`**을 호출하세요! |
 | **화면(UI)** | `sdk.ui.registerApp(spec)`<br>`sdk.ui.registerDockButton(spec)`<br>`sdk.ui.updateDockButton(id, patch)`<br>`sdk.ui.dockWidgetsSupported()`<br>`sdk.ui.registerDockWidget(spec)`<br>`sdk.ui.updateDockWidget(id, patch)`<br>`sdk.ui.openApp(target, ctx)`<br>`sdk.ui.closeApp()`<br>`sdk.ui.openHub(page)` | `registerApp`은 전용 화면과 설정 메뉴 항목을 자동 생성합니다.<br>`registerDockButton`은 LIBRA 본체·모든 확장이 함께 쓰는 **통합 플로팅바**(`placement: 'bar'`) 및 **책장 런치패드**(`placement: 'launchpad'`)에 퀵 버튼을 등록합니다.<br>`registerDockWidget`은 `🎛 LIBRA 대시보드`에 실시간 상태·진행률·제어 위젯을 올립니다(`ui:slot` 권한 필요). |
 | **확장 간 IPC** | `sdk.ipc.post(targetExtId, channel, payload)`<br>`sdk.ipc.on(channel, handler)`<br>`sdk.services.provide/get/has` | JSON 직렬화 가능한 payload만 전송하세요(`toTransferable`). `services`는 로컬 모드/동일 플러그인 내부 서비스용입니다. |
@@ -377,7 +377,7 @@ LIBRA의 모든 화면(허브 · 처음 시작하기 · 확인 대화상자 · �
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.7.0">
+  // <libra-link-sdk version="1.7.1">
   // (여기에 sdk/libra-link.js 파일 전체 내용을 수정 없이 붙여넣으세요)
   // </libra-link-sdk>
 

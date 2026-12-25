@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.11.3
+//@version 4.11.4
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.11.3';
+    const LIBRA_CORE_VERSION = '4.11.4';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
     const LIBRA_RAW_BASE = `https://raw.githubusercontent.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}/${LIBRA_REPO.branch}/`;
@@ -18818,7 +18818,7 @@
     const escapeHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 const JEV = (() => {
-    const VERSION = '1.0.0';
+    const VERSION = '1.1.0';
     const MOTIONS = new Set(['still', 'lunge', 'knockback', 'dodge_left', 'dodge_right', 'close_up', 'shake', 'guard', 'strike', 'retreat']);
     const EMOTIONS = new Set(['normal', 'calm', 'angry', 'smirk', 'grit', 'surprised', 'hurt', 'worried', 'confident']);
     const GAME_TYPES = new Set(['mash', 'arrow', 'timing', 'dice', 'choice', 'none']);
@@ -18868,6 +18868,12 @@ const JEV = (() => {
             if (roll <= 0) return entry;
         }
         return list[list.length - 1];
+    };
+    // JEV is an LLM judge at runtime: the core injects its AI connection here.
+    let llmAdapter = null;
+    const setLlmAdapter = (fn) => {
+        llmAdapter = typeof fn === 'function' ? fn : null;
+        return Boolean(llmAdapter);
     };
 
     // ── Safe condition language: no eval/Function. Supports comparisons, &&, ||, !, parentheses,
@@ -19406,12 +19412,41 @@ const JEV = (() => {
         return runtime;
     };
 
-    const next = (runtime) => {
+    const next = (runtime, options = {}) => {
         if (!runtime || runtime.done) return { ok: false, done: true, outcome: runtime?.outcome || 'ended', runtime };
         endCheck(runtime);
         if (runtime.done) return { ok: false, done: true, outcome: runtime.outcome, result: runtime.result, runtime };
         runtime.state.turn += 1;
         runtime.state.round = runtime.state.turn;
+        // LLM arbiter override: JEV may choose any pre-authored action.
+        const overrideId = safeKey(options.actionId);
+        const overrideAction = overrideId ? runtime.plan.actions[overrideId] : null;
+        if (overrideAction) {
+            if (overrideAction.once) runtime.usedOnce[`action:${overrideId}`] = true;
+            if (overrideAction.cooldown) runtime.cooldowns[`action:${overrideId}`] = runtime.state.turn + overrideAction.cooldown;
+            const motionRaw = String(options.motion || '').toLowerCase();
+            const emotionRaw = String(options.emotion || '').toLowerCase();
+            const motion = MOTIONS.has(motionRaw) ? motionRaw : overrideAction.motion;
+            const emotion = EMOTIONS.has(emotionRaw) ? emotionRaw : overrideAction.emotion;
+            const line = txt(options.line, 240) || overrideAction.line || overrideAction.telegraph;
+            runtime.current = { actionId: overrideId, turn: runtime.state.turn, pickedAt: Date.now(), source: options.source || 'llm' };
+            runtime.state.lastNpcAction = overrideId;
+            runtime.log.push({ type: 'npc', turn: runtime.state.turn, actionId: overrideId, line, source: options.source || 'llm', at: Date.now() });
+            return {
+                ok: true,
+                done: false,
+                source: options.source || 'llm',
+                actionId: overrideId,
+                action: publicAction(overrideAction),
+                line,
+                telegraph: overrideAction.telegraph,
+                motion,
+                emotion,
+                game: clone(overrideAction.game),
+                state: clone(runtime.state),
+                runtime
+            };
+        }
         const chosen = pickAction(runtime);
         if (!chosen) {
             finish(runtime, 'partial');
@@ -19435,6 +19470,97 @@ const JEV = (() => {
             state: clone(runtime.state),
             runtime
         };
+    };
+
+    const parseLoose = (raw) => {
+        const text = String(raw || '').replace(/```(?:json)?/gi, '').trim();
+        const start = text.indexOf('{');
+        const end = text.lastIndexOf('}');
+        if (start < 0 || end <= start) return null;
+        try {
+            const parsed = JSON.parse(text.slice(start, end + 1));
+            return isObj(parsed) ? parsed : null;
+        } catch (_) { return null; }
+    };
+    const arbitrate = async (runtime, options = {}) => {
+        if (!runtime || runtime.done) return { ok: false, done: true, outcome: runtime?.outcome || 'ended', runtime };
+        const startedAt = Date.now();
+        if (options.enabled === false || !llmAdapter) {
+            const step = next(runtime, {});
+            return { ...step, source: 'fallback', reason: options.enabled === false ? 'llm_disabled' : 'no_llm_adapter', latencyMs: Date.now() - startedAt };
+        }
+        const plan = runtime.plan;
+        const ctx = contextOf(runtime.state);
+        const actions = Object.values(plan.actions).map(a => ({
+            id: a.id,
+            label: a.label,
+            telegraph: a.telegraph,
+            game: clone(a.game),
+            win: a.win.text,
+            lose: a.lose.text
+        }));
+        const rules = plan.rules.map(r => ({
+            if: r.default === 'random' ? 'default' : r.expr,
+            next: r.next || r.pool,
+            line: r.line
+        }));
+        const payload = {
+            npc: plan.npc.name,
+            player: plan.player.name,
+            turn: ctx.turn,
+            maxTurns: plan.maxTurns,
+            hp: { npc: ctx.npcHp, npcMax: ctx.npcMaxHp, player: ctx.playerHp, playerMax: ctx.playerMaxHp, npcRatio: ctx.npcHpRatio, playerRatio: ctx.playerHpRatio },
+            playerInput: options.playerInput || null,
+            playerLastWin: ctx.playerLastWin,
+            lastPlayerAction: ctx.lastPlayerAction,
+            stance: ctx.stance,
+            flags: ctx.flags,
+            stats: ctx.stats,
+            recentLog: runtime.log.slice(-6),
+            actions,
+            rules
+        };
+        const system = [
+            'You are JEV, LIBRA\'s real-time encounter judgment LLM.',
+            'You are a separate AI role from the narrator/main chat model and from the embedding connection.',
+            'The scene and the NPC action list/rules were pre-authored. Decide ONLY the NPC\'s immediate next action and a short in-character line, using the current state and the player\'s latest real-time input.',
+            'Return STRICT JSON only: {"actionId":"one of the supplied action ids","line":"short in-character line, <=80 chars","emotion":"normal|calm|angry|smirk|grit|surprised|hurt|worried|confident","motion":"still|lunge|knockback|dodge_left|dodge_right|close_up|shake|guard|strike|retreat","reason":"one short note"}',
+            'Rules: actionId must be one of the supplied actions. Use the supplied rules as guidance, not a straitjacket. Do not narrate the outcome, do not end the scene, and do not mention a game, score, or UI. Keep the line in the story language.'
+        ].join('\n');
+        const timeoutMs = Math.max(4000, Math.min(20000, Number(options.timeoutMs) || 9000));
+        let raw = '';
+        try {
+            const call = llmAdapter({
+                system,
+                user: JSON.stringify(payload),
+                options: {
+                    profile: options.profile === 'primary' ? 'primary' : 'aux',
+                    maxTokens: 320,
+                    temperature: 0.35,
+                    timeoutMs
+                }
+            });
+            raw = await Promise.race([
+                Promise.resolve(call).then(v => (typeof v === 'string' ? v : (v?.content || v?.text || ''))),
+                new Promise(resolve => setTimeout(() => resolve(''), timeoutMs + 1200))
+            ]);
+        } catch (_) { raw = ''; }
+        const parsed = parseLoose(raw);
+        const wanted = safeKey(parsed?.actionId || parsed?.action || parsed?.next);
+        if (wanted && plan.actions[wanted]) {
+            const motionRaw = String(parsed.motion || '').toLowerCase();
+            const emotionRaw = String(parsed.emotion || '').toLowerCase();
+            const step = next(runtime, {
+                actionId: wanted,
+                line: txt(parsed.line || parsed.dialogue || parsed.text, 200),
+                motion: MOTIONS.has(motionRaw) ? motionRaw : '',
+                emotion: EMOTIONS.has(emotionRaw) ? emotionRaw : '',
+                source: 'llm'
+            });
+            return { ...step, source: 'llm', latencyMs: Date.now() - startedAt, reason: txt(parsed.reason, 140) };
+        }
+        const step = next(runtime, {});
+        return { ...step, source: 'fallback', latencyMs: Date.now() - startedAt, reason: raw ? 'invalid_llm_json_or_action' : 'empty_llm_response' };
     };
 
     const applyEffects = (runtime, effects = []) => {
@@ -19575,6 +19701,8 @@ const JEV = (() => {
         validate,
         create,
         next,
+        arbitrate,
+        setLlmAdapter,
         resolve,
         judge,
         decide,
@@ -19604,7 +19732,7 @@ const JEV = (() => {
             'prompt:read': 'RisuAI 프롬프트 읽기',
             'llm:aux': 'AI 연결 사용',
             embedding: '임베딩 사용',
-            jev: 'JEV 판정 엔진',
+            jev: 'JEV 실시간 판정 LLM',
             'storage:scoped': '채팅별 저장소',
             'ipc:send': '확장 간 메시지 송신',
             'ipc:receive': '확장 간 메시지 수신',
@@ -20413,7 +20541,8 @@ const JEV = (() => {
                 compile: (plan, opts = {}) => { requireCap('jev'); return JEV.compile(plan, opts); },
                 validate: (plan) => { requireCap('jev'); return JEV.validate(plan); },
                 create: (plan, opts = {}) => { requireCap('jev'); return JEV.create(plan, opts); },
-                next: (runtime) => { requireCap('jev'); return JEV.next(runtime); },
+                next: (runtime, opts = {}) => { requireCap('jev'); return JEV.next(runtime, opts); },
+                arbitrate: async (runtime, opts = {}) => { requireCap('jev'); return JEV.arbitrate(runtime, opts); },
                 resolve: (runtime, result = {}) => { requireCap('jev'); return JEV.resolve(runtime, result); },
                 judge: (runtime, opts = {}) => { requireCap('jev'); return JEV.judge(runtime, opts); },
                 decide: (plan, state = {}, opts = {}) => { requireCap('jev'); return JEV.decide(plan, state, opts); },
@@ -20827,7 +20956,8 @@ const JEV = (() => {
             'jev.compile': (sdk, a) => sdk.jev.compile(a[0], a[1] || {}),
             'jev.validate': (sdk, a) => sdk.jev.validate(a[0]),
             'jev.create': (sdk, a) => sdk.jev.create(a[0], a[1] || {}),
-            'jev.next': (sdk, a) => sdk.jev.next(a[0]),
+            'jev.next': (sdk, a) => sdk.jev.next(a[0], a[1] || {}),
+            'jev.arbitrate': (sdk, a) => sdk.jev.arbitrate(a[0], a[1] || {}),
             'jev.resolve': (sdk, a) => sdk.jev.resolve(a[0], a[1] || {}),
             'jev.judge': (sdk, a) => sdk.jev.judge(a[0], a[1] || {}),
             'jev.decide': (sdk, a) => sdk.jev.decide(a[0], a[1] || {}, a[2] || {}),
@@ -22713,9 +22843,9 @@ const JEV = (() => {
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ui:slot']
             },
             {
-                id: 'libra.game.weaver', pluginName: 'libra_game_weaver', name: 'Game Weaver (장면 결정 게임)', version: '1.1.0', requiresCore: '4.0.0',
+                id: 'libra.game.weaver', pluginName: 'libra_game_weaver', name: 'Game Weaver (장면 결정 게임)', version: '1.1.1', requiresCore: '4.0.0',
                 path: 'extensions/libra_game_weaver.js', icon: '🎲', category: 'narrative', status: 'stable', recommended: false,
-                description: '최근 채팅의 장면을 읽고 전투·미로·잠입·쌓기·담판·봉인·실시간 ADV 중 알맞은 미니게임을 그 자리에서 설계합니다. JEV가 LLM이 미리 짠 NPC 행동을 실시간으로 판정하고, 캐릭터 에셋을 게임 말로 쓰며, 결과를 다음 응답의 장면 결과로 확정하되 이야기는 끝내지 않습니다.',
+                description: '최근 채팅의 장면을 읽고 전투·미로·잠입·쌓기·담판·봉인·실시간 ADV 중 알맞은 미니게임을 그 자리에서 설계합니다. LLM이 미리 짠 NPC 행동·규칙을 JEV 판정 LLM이 실시간으로 골라 대사를 만들고, 캐릭터 에셋을 게임 말로 쓰며, 결과를 다음 응답의 장면 결과로 확정하되 이야기는 끝내지 않습니다.',
                 capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
             }
         ]
@@ -27877,9 +28007,9 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         <div class="lb-sub">${exts.length ? exts.slice(0, 4).map(e => escapeHtml(e.name)).join(' · ') : '확장 탭에서 GitHub 카탈로그를 둘러보세요'}</div>
                     </div>
                     <div class="lb-card click" data-action="nav" data-page="extensions">
-                        <div class="lb-card-head"><span class="lb-kicker">JEV 판정 엔진</span>${pill(jevVersion ? `v${jevVersion}` : '없음', jevVersion ? 'ok' : 'warn')}</div>
+                        <div class="lb-card-head"><span class="lb-kicker">JEV 실시간 판정 LLM</span>${pill(jevVersion ? `v${jevVersion}` : '없음', jevVersion ? 'ok' : 'warn')}</div>
                         <div class="lb-stat" style="font-size:18px">${jevVersion ? '준비됨' : '이 코어에 없음'}</div>
-                        <div class="lb-sub">LLM이 미리 짠 NPC 행동·규칙을 안전한 조건 DSL로 평가하는 본체 판정 엔진입니다. Game Weaver의 <b>실시간 대치 (ADV)</b>에서 사용합니다.${gwExt ? (compareVersions(gwExt.version, '1.1.0') >= 0 ? '<br>Game Weaver 1.1.0 연결됨.' : `<br>Game Weaver ${escapeHtml(gwExt.version)} · <b>1.1.0으로 업데이트가 필요합니다.</b>`) : '<br>확장 탭에서 Game Weaver를 설치해 사용하세요.'}</div>
+                        <div class="lb-sub">JEV는 메인 서사 모델과 별개의 실시간 판정 LLM입니다. LLM이 미리 짠 NPC 행동·규칙을 바탕으로 매 턴 실제 행동과 대사를 고르고, 실패하면 규칙 기반으로 폴백합니다. <b>판정 모델: ${CORE_CONFIG.auxLlm?.enabled ? '보조 모델' : '주 모델'}</b> · Game Weaver의 <b>실시간 대치 (ADV)</b>에서 사용합니다.${gwExt ? (compareVersions(gwExt.version, '1.1.0') >= 0 ? '<br>Game Weaver 1.1.0 연결됨.' : `<br>Game Weaver ${escapeHtml(gwExt.version)} · <b>1.1.0으로 업데이트가 필요합니다.</b>`) : '<br>확장 탭에서 Game Weaver를 설치해 사용하세요.'}</div>
                     </div>
                 </div>
                 <div class="lb-grid two" style="margin-top:14px">
@@ -32367,6 +32497,31 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
     try {
         const loaded = await ConfigStore.load();
         MemoryState.isInitialized = true;
+
+        // JEV is an LLM judge: use the LIBRA AI connection (aux by default, primary fallback).
+        // The role/prompt is separate from the narrator and the embedding connection.
+        try {
+            JEV.setLlmAdapter(async ({ system, user, options = {} }) => {
+                const profile = options.profile === 'primary' || !CORE_CONFIG.auxLlm?.enabled ? 'primary' : 'aux';
+                const timeout = Math.max(4000, Math.min(20000, Number(options.timeoutMs) || 9000));
+                const config = {
+                    ...CORE_CONFIG,
+                    llm: { ...CORE_CONFIG.llm, timeout },
+                    auxLlm: { ...CORE_CONFIG.auxLlm, timeout }
+                };
+                const res = await LLMProvider.call(config, system, user, {
+                    profile,
+                    maxTokens: 320,
+                    temperature: 0.35,
+                    forceNonStreaming: true,
+                    timeoutMs: timeout,
+                    domain: 'jev',
+                    label: 'jev:arbiter',
+                    stripThinkingTags: true
+                });
+                return res?.content ?? res?.text ?? '';
+            });
+        } catch (_) {}
 
         globalThis.__LIBRA_CORE_RUNTIME__ = { cleanup: cleanupRuntime, version: LIBRA_CORE_VERSION };
         globalThis.LIBRA_ExtensionKernel = ExtensionKernelPublic;

@@ -1,4 +1,4 @@
-// <libra-link-sdk version="1.7.0">
+// <libra-link-sdk version="1.7.1">
 // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
 // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -1582,12 +1582,13 @@ const LibraLink = (() => {
                 similarity: async (a, b) => cosine(a, b),
                 getStatus: () => request('embedding.getStatus', [])
             }),
-            // JEV: deterministic NPC judgment / real-time encounter engine (separate from AI & embedding).
+            // JEV: real-time judging LLM for pre-authored NPC behavior (separate role from the narrator & embedding).
             jev: Object.freeze({
                 compile: (plan, opts = {}) => request('jev.compile', [plan, opts], 8000),
                 validate: (plan) => request('jev.validate', [plan], 8000),
                 create: (plan, opts = {}) => request('jev.create', [plan, opts], 8000),
-                next: (runtime) => request('jev.next', [runtime], 8000),
+                next: (runtime, opts = {}) => request('jev.next', [runtime, opts], 8000),
+                arbitrate: (runtime, opts = {}) => request('jev.arbitrate', [runtime, opts], Math.max(15000, Number(opts?.timeoutMs || 0) + 5000)),
                 resolve: (runtime, result = {}) => request('jev.resolve', [runtime, result], 8000),
                 judge: (runtime, opts = {}) => request('jev.judge', [runtime, opts], 8000),
                 decide: (plan, state = {}, opts = {}) => request('jev.decide', [plan, state, opts], 8000),
@@ -1927,6 +1928,6 @@ const LibraLink = (() => {
         return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
     };
 
-    return Object.freeze({ define, version: '1.7.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+    return Object.freeze({ define, version: '1.7.1', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
 })();
 // </libra-link-sdk>

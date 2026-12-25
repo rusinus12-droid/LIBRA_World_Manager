@@ -4,7 +4,7 @@
   "core": {
     "pluginName": "libra_world_manager",
     "name": "LIBRA World Manager",
-    "version": "4.11.3",
+    "version": "4.11.4",
     "path": "LIBRA_World_Manager.js"
   },
   "extensions": [
@@ -211,14 +211,14 @@
       "id": "libra.game.weaver",
       "pluginName": "libra_game_weaver",
       "name": "Game Weaver (장면 결정 게임)",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "path": "extensions/libra_game_weaver.js",
       "icon": "🎲",
       "category": "narrative",
       "status": "stable",
       "recommended": false,
       "requiresCore": "4.0.0",
-      "description": "최근 채팅의 장면을 읽고 전투·미로·잠입·쌓기·담판·봉인·실시간 ADV 중 알맞은 미니게임을 즉석에서 설계합니다. 기존 캐릭터 에셋을 사용하고, JEV가 LLM이 미리 짠 NPC 행동을 실시간으로 판정하며, 결과를 다음 응답의 장면 결과로 확정하되 이야기를 끝내지 않습니다.",
+      "description": "최근 채팅의 장면을 읽고 전투·미로·잠입·쌓기·담판·봉인·실시간 ADV 중 알맞은 미니게임을 즉석에서 설계합니다. 기존 캐릭터 에셋을 사용하고, LLM이 미리 짠 NPC 행동·규칙을 JEV 판정 LLM이 실시간으로 골라 대사를 만들며, 결과를 다음 응답의 장면 결과로 확정하되 이야기를 끝내지 않습니다.",
       "capabilities": ["memory:read", "prompt:live", "llm:aux", "jev", "storage:scoped", "ui:slot"]
     }
   ]

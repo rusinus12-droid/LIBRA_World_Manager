@@ -16700,7 +16700,7 @@ const test = async (name, fn) => {
         }, 5, '종탑', '밤', {});
         assert.ok(stateLockBlock.includes('의상=검은 코트') && !stateLockBlock.includes('붉은 드레스'), `locked field on primary character must not be overwritten by newer unlocked alias row: ${stateLockBlock}`);
 
-        // Single cleanup() execution, version 1.7.0, setTurnTag missing turnId, & RisuAuxiliaryProvider failure exemption
+        // Single cleanup() execution, version 1.7.1, setTurnTag missing turnId, & RisuAuxiliaryProvider failure exemption
         let cleanupCount = 0;
         const probeCode = `//@name libra_theme_studio
 //@display-name CleanupProbe
@@ -16720,7 +16720,7 @@ ${SDK_SOURCE}
         host.load(probeCode, { quiet: true });
         await waitFor(() => linkedIds(host).includes('test.cleanup.probe') && host.sandboxOf('libra_theme_studio').__probeSdk, 4000, 'cleanup probe linked');
         const probeSb = host.sandboxOf('libra_theme_studio');
-        assert.strictEqual(probeSb.__sdkVersion, '1.7.0', 'LibraLink.version must match 1.7.0');
+        assert.strictEqual(probeSb.__sdkVersion, '1.7.1', 'LibraLink.version must match 1.7.1');
         // setTurnTag on missing turnId returns false without phantom cache
         const tagMissingOk = await probeSb.__probeSdk.memory.setTurnTag('non-existent-turn-id', { test: 1 });
         assert.strictEqual(tagMissingOk, false, 'setTurnTag returns false for unknown turnId');
@@ -22955,11 +22955,11 @@ ${SDK_SOURCE}
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
-    await test('216. JEV core: safe NPC judgment engine, LibraLink capability, deterministic runtime and snapshot', async () => {
+    await test('216. JEV core: real-time judging LLM, safe rules fallback, LibraLink capability, deterministic runtime and snapshot', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);
         assert.ok(L.JEV, 'LIBRA.JEV exposed');
-        assert.strictEqual(L.JEV.version, '1.0.0');
+        assert.strictEqual(L.JEV.version, '1.1.0');
         // Safe condition language — no eval/Function.
         assert.strictEqual(L.JEV.evaluate('npcHp <= 35', { npcHp: 30, npcMaxHp: 100 }), true);
         assert.strictEqual(L.JEV.evaluate('!(npcHp > 50) && playerHpRatio >= 0.5', { npcHp: 30, npcMaxHp: 100, playerHp: 60, playerMaxHp: 100 }), true);
@@ -22994,6 +22994,16 @@ ${SDK_SOURCE}
         rt = resolved.runtime;
         const snapshot = await sdk.jev.snapshot(rt);
         return { plan, step, check, resolved, snapshot, restore: await sdk.jev.restore(plan, snapshot) };
+      },
+      arbitrate: async () => {
+        const plan = await sdk.jev.compile({
+          npc: { name: '엘리나', hp: 40 },
+          actions: { slash: { label: '베기', game: { type: 'dice', dc: 10 }, win: { damage: 20 }, lose: { damage: 12 } } },
+          rules: [{ default: 'random', pool: ['slash'] }],
+          maxTurns: 5
+        });
+        const rt = await sdk.jev.create(plan, { seed: 12 });
+        return sdk.jev.arbitrate(rt, { timeoutMs: 5000 });
       }
     };
     return { selfCheck: () => ({ ok: true }) };
@@ -23011,6 +23021,26 @@ ${SDK_SOURCE}
         assert.strictEqual(out.snapshot.state.npcHp, 20);
         assert.strictEqual(out.restore.state.npcHp, 20);
         assert.strictEqual(out.restore.history.length, 1);
+
+        // 2) JEV LLM arbitration uses the core AI connection; an invalid reply falls back to rules.
+        let jevLlmCalls = 0;
+        host.llmReply = (sys) => {
+            if (!/You are JEV/i.test(sys)) return null;
+            jevLlmCalls += 1;
+            return JSON.stringify({ actionId: 'slash', line: 'JEV가 고른 대사', emotion: 'angry', motion: 'lunge', reason: 'test' });
+        };
+        const arb = plain(await host.sandboxOf('libra_story_author_core').__jevProbe.arbitrate());
+        assert.strictEqual(arb.ok, true, JSON.stringify(arb));
+        assert.strictEqual(arb.source, 'llm');
+        assert.strictEqual(arb.actionId, 'slash');
+        assert.strictEqual(arb.line, 'JEV가 고른 대사');
+        assert.ok(jevLlmCalls >= 1, 'JEV LLM was called');
+        host.llmReply = () => 'not json';
+        const fb = plain(await host.sandboxOf('libra_story_author_core').__jevProbe.arbitrate());
+        assert.strictEqual(fb.ok, true, JSON.stringify(fb));
+        assert.strictEqual(fb.source, 'fallback');
+        assert.strictEqual(fb.actionId, 'slash');
+        host.llmReply = null;
 
         const noCapScript = `//@name libra_entity_core
 //@display-name No JEV Probe
@@ -23047,7 +23077,12 @@ ${SDK_SOURCE}
         const api = host.sandboxOf('libra_game_weaver').LIBRA_GameWeaverAPI;
         assert.ok(api);
         const S = { scopeId: 'chat-main-01' };
+        let jevCalls = 0;
         host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) {
+                jevCalls += 1;
+                return JSON.stringify({ actionId: 'roll', line: 'JEV가 빈틈을 노린다.', emotion: 'angry', motion: 'lunge', reason: 'test' });
+            }
             if (!/Game Weaver|scene-to-mini-game/i.test(sys)) return null;
             return JSON.stringify({
                 mode: 'adv',
@@ -23111,9 +23146,15 @@ ${SDK_SOURCE}
         await overlay.dispatch('click', { type: 'click', target: sendBtn });
         await waitFor(() => host.sentChats.length > before, 3000, 'ADV visible result sent to chat');
         assert.ok(host.sentChats[host.sentChats.length - 1].text.includes('장면 결과'));
+        assert.ok(jevCalls >= 1, 'ADV used the JEV LLM arbiter');
 
         // A second real-time type: mash. Ten rapid clicks push the gauge to 100 and win.
+        let jevCalls2 = 0;
         host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) {
+                jevCalls2 += 1;
+                return JSON.stringify({ actionId: 'push', line: 'JEV가 밀어붙인다!', emotion: 'grit', motion: 'close_up', reason: 'test' });
+            }
             if (!/Game Weaver|scene-to-mini-game/i.test(sys)) return null;
             return JSON.stringify({
                 mode: 'adv', title: '연타 대치', scene: 's', stakes: 'st', goal: 'g', risk: 'r', difficulty: 2,
@@ -23141,6 +23182,7 @@ ${SDK_SOURCE}
         await waitFor(async () => plain(await api.getState(S)).verdict?.mode === 'adv', 6000, 'mash ADV verdict saved');
         const mashVerdict = plain(await api.getState(S)).verdict;
         assert.strictEqual(mashVerdict.outcome, 'success');
+        assert.ok(jevCalls2 >= 1, 'mash ADV used the JEV LLM arbiter');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
         host.llmReply = null;
     });
@@ -23150,10 +23192,11 @@ ${SDK_SOURCE}
         const L = await bootCore(host);
         await L.GUI.open({ page: 'home' });
         const root = L._internal.LibraGUI._root();
-        assert.ok(root.innerHTML.includes('JEV 판정 엔진'), 'JEV card is visible in the hub home');
-        assert.ok(root.innerHTML.includes('v1.0.0'), 'JEV version is visible');
+        assert.ok(root.innerHTML.includes('JEV 실시간 판정 LLM'), 'JEV LLM card is visible in the hub home');
+        assert.ok(root.innerHTML.includes('판정 모델'), 'JEV card shows the judging model');
+        assert.ok(root.innerHTML.includes('v1.1.0'), 'JEV version is visible');
         assert.ok(root.innerHTML.includes('준비됨'), 'JEV ready state is visible');
-        assert.ok(L.JEV && L.JEV.version === '1.0.0', 'JEV engine is exposed');
+        assert.ok(L.JEV && L.JEV.version === '1.1.0', 'JEV engine is exposed');
     });
 
     const failed = results.filter(r => !r.ok);
