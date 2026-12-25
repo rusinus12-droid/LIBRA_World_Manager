@@ -3708,12 +3708,21 @@
     const preloadThumbs = async (spec) => {
       const map = new Map();
       if (!spec || settings().showAssets === false) return map;
-      const cast = ensureArray(spec.cast).filter(c => c.assetKey).slice(0, 8);
-      await Promise.all(cast.map(async (c) => {
-        const url = await loadThumb({ key: c.assetKey, extension: c.assetExt || 'png', name: c.assetName || c.name });
-        if (url) map.set(c.assetKey, url);
-      }));
-      return map;
+      const cast = ensureArray(spec.cast).filter(c => c.assetKey).slice(0, 4);
+      if (!cast.length) return map;
+      // Never let image decoding hold the game UI hostage; initials show first, portraits fill in on the next render.
+      const work = (async () => {
+        await Promise.all(cast.map(async (c) => {
+          const url = await loadThumb({ key: c.assetKey, extension: c.assetExt || 'png', name: c.assetName || c.name });
+          if (url) map.set(c.assetKey, url);
+        }));
+        return map;
+      })();
+      const timed = await Promise.race([
+        work,
+        new Promise(resolve => setTimeout(() => resolve(null), 450))
+      ]);
+      return timed || new Map();
     };
     const decorateSpecAssets = async (spec) => {
       if (!spec) return null;
@@ -3869,6 +3878,7 @@
           label: 'game-weaver:spec',
           preferAux: true,
           maxTokens: 2400,
+          timeoutMs: 30000,
           stripThinkingTags: true
         });
         raw = typeof res === 'string' ? res : String(res?.text || res?.content || '');
@@ -4007,9 +4017,9 @@
             </div>
             <div class="gw-btns">
               <button type="button" class="ext-app-btn primary" data-ext-action="gw-build">이 장면으로 게임 만들기</button>
-              <button type="button" class="ext-app-btn" data-ext-action="gw-ai-build">✦ AI로 장면에 맞춰 설계</button>
+              <button type="button" class="ext-app-btn" data-ext-action="gw-ai-build">✦ AI 설계 (시간 걸림)</button>
             </div>
-            <p class="gw-muted" style="margin:9px 0 0">AI 설계는 선택 사항입니다. AI 연결이 없어도 장면 신호만으로 게임을 만듭니다.</p>
+            <p class="gw-muted" style="margin:9px 0 0">빠르게 시작하려면 <b>이 장면으로 게임 만들기</b>를 누르세요. AI 설계는 모델 응답을 기다리므로 수십 초 걸릴 수 있습니다. AI 연결이 없어도 장면 신호만으로 게임을 만듭니다.</p>
           </div>
         </div>`;
     };
@@ -4449,8 +4459,14 @@
       installKeys();
       const scopeId = await scopeKeyOf(ctx);
       const st = await loadState(scopeId);
-      const scene = await readScene(scopeId);
-      const det = analyzeSceneText(scene.text, { cast: scene.cast, override: st.selectedMode });
+      const hasRun = Boolean(st.spec || st.game || st.verdict);
+      // Once a game exists, the play/result/briefing views do not need a chat snapshot on every action.
+      const scene = hasRun
+        ? { text: '', recent: [], lastAssistant: '', cast: ensureArray(st.spec?.cast).map(c => c.name), charName: st.spec?.charName || '', lastTurnIdx: 0 }
+        : await readScene(scopeId);
+      const det = hasRun
+        ? { mode: (st.verdict && st.verdict.mode) || (st.spec && st.spec.mode) || 'duel', reason: '', scores: {}, matched: [] }
+        : analyzeSceneText(scene.text, { cast: scene.cast, override: st.selectedMode });
       const thumbs = await preloadThumbs(st.spec);
       const cfg = settings();
       const meta = (st.verdict && MODE_META[st.verdict.mode]) || (st.spec && MODE_META[st.spec.mode]) || MODE_META[det.mode];
@@ -4461,7 +4477,7 @@
             ? `${meta.icon} ${meta.short} 진행 중`
             : (st.spec ? `${meta.icon} ${meta.short} 설계됨` : `${meta.icon} 추천: ${meta.short}`)),
         cfg.enabled === false ? '결과 주입 꺼짐' : '결과 주입 켜짐',
-        scene.charName || ''
+        scene.charName || st.spec?.charName || ''
       ].filter(Boolean);
       const headerActions = [
         { action: 'gw-ai-build', label: '✦ AI 설계', title: '최근 장면을 읽고 AI로 게임을 설계합니다.', confirm: (st.spec || st.verdict || (st.game && st.game.status === 'playing')) ? '현재 설계·결과를 버리고 새로 설계할까요?' : '', confirmLabel: '새로 설계' },
@@ -4493,7 +4509,7 @@
       st.spec = await decorateSpecAssets(built.spec);
       st.game = null;
       st.verdict = null;
-      st.anchorTurnIdx = built.scene.lastTurnIdx || await currentTurnIdx(scopeId);
+      st.anchorTurnIdx = built.scene.lastTurnIdx || st.lastSeenTurnIdx || await currentTurnIdx(scopeId);
       await saveState(scopeId, st);
       return { st, scene: built.scene, spec: built.spec };
     };
@@ -4568,7 +4584,7 @@
           st.verdict.approved = approved !== false;
           if (st.verdict.approved) {
             st.verdict.consumed = false;
-            st.verdict.turnIdx = (await currentTurnIdx(sid)) || Number(st.verdict.turnIdx || 0);
+            st.verdict.turnIdx = st.lastSeenTurnIdx || (await currentTurnIdx(sid)) || Number(st.verdict.turnIdx || 0);
           }
         }
         await saveState(sid, st);
@@ -4660,7 +4676,7 @@
           if (!st.verdict) return { refresh: false };
           st.verdict.approved = true;
           st.verdict.consumed = false;
-          st.verdict.turnIdx = (await currentTurnIdx(scopeId)) || Number(st.verdict.turnIdx || 0);
+          st.verdict.turnIdx = st.lastSeenTurnIdx || (await currentTurnIdx(scopeId)) || Number(st.verdict.turnIdx || 0);
           await saveState(scopeId, st);
           return { refresh: true, toast: '결과를 다음 응답에 적용합니다.' };
         }
@@ -4687,7 +4703,7 @@
         }
         if (action === 'gw-again') {
           if (!st.spec) return { refresh: false };
-          st.anchorTurnIdx = await currentTurnIdx(scopeId);
+          st.anchorTurnIdx = st.lastSeenTurnIdx || await currentTurnIdx(scopeId);
           st.game = createGame(st.spec);
           st.verdict = null;
           await saveState(scopeId, st);
@@ -4699,7 +4715,7 @@
           if (!item) return { refresh: false };
           st.game = null;
           st.spec = null;
-          st.verdict = { ...cloneJson(item), scene: '', id: `v_${(hash32(`${item.id}|${Date.now()}`) >>> 0).toString(36)}`, consumed: false, approved: true, sent: false, at: Date.now(), turnIdx: await currentTurnIdx(scopeId) };
+          st.verdict = { ...cloneJson(item), scene: '', id: `v_${(hash32(`${item.id}|${Date.now()}`) >>> 0).toString(36)}`, consumed: false, approved: true, sent: false, at: Date.now(), turnIdx: st.lastSeenTurnIdx || await currentTurnIdx(scopeId) };
           await saveState(scopeId, st);
           return { refresh: true, toast: '그 결과를 지금 응답에 다시 연결했습니다.' };
         }
@@ -4751,7 +4767,10 @@
         const scopeId = textOf(scope?.rawScopeId || scope?.scopeId || 'global');
         const st = await loadState(scopeId);
         const idx = Number(turn?.turnIdx || 0);
-        if (idx > st.lastSeenTurnIdx) st.lastSeenTurnIdx = idx;
+        if (idx > st.lastSeenTurnIdx) {
+          st.lastSeenTurnIdx = idx;
+          sceneCache.delete(scopeId);
+        }
         // Only an approved result can be consumed by a turn; a pending manual approval must survive.
         if (st.verdict && settings().enabled !== false && !st.verdict.consumed && st.verdict.approved !== false) {
           const anchor = Number(st.verdict.turnIdx || 0);
