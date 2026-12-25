@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.12.2
+//@version 3.12.3
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -1950,7 +1950,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.12.2';
+  const PLUGIN_VERSION = '3.12.3';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -2009,20 +2009,26 @@
   };
   const detectActionTarget = (text = '', session = {}) => {
     const raw = textOf(text);
-    const cast = ensureArray(session.cast).filter(Boolean);
-    if (!raw || !cast.length) return '';
+    if (!raw) return '';
     const candidates = ensureArray(session.context?.npcCandidates);
+    const personaName = textOf(session.context?.personaName || '');
+    const cast = uniqueTexts([
+      ...ensureArray(session.cast),
+      ...ensureArray(session.context?.presentCast).map(c => textOf(c?.name))
+    ], 10).filter(n => n && !isLikelyNpcTitle(n) && n !== personaName);
+    if (!cast.length) return '';
     let best = null;
     cast.forEach((name) => {
       const meta = candidates.find(c => c.name === name);
-      const tokens = uniqueTexts([name, ...ensureArray(meta?.aliases)], 8);
+      const tokens = uniqueTexts([name, ...ensureArray(meta?.aliases)], 12)
+        .filter(t => t && t.length >= 2)
+        .sort((a, b) => b.length - a.length);
       tokens.forEach((token) => {
-        if (!token) return;
         const idx = raw.indexOf(token);
         if (idx < 0) return;
         const after = raw.slice(idx + token.length, idx + token.length + 4);
-        const objectBoost = /^(?:을|를|에게|한테|의|쪽|에게로|한테로)/.test(after) ? 20 : 0;
-        const score = objectBoost - idx / 100;
+        const objectBoost = /^(?:을|를|에게|한테|의|쪽|에게로|한테로|께)/.test(after) ? 30 : 0;
+        const score = objectBoost + Math.min(9, token.length) - idx / 100;
         if (!best || score > best.score) best = { name, score };
       });
     });
@@ -3305,7 +3311,7 @@
         '- "narration"은 3인칭 지문이며, 유저의 대사를 직접 인용하지 않는다.',
         '대사는 설명이 아니라 실제로 소리 내어 하는 말이어야 한다. 성격·관계·기분·말투 예시를 반영하고, 뻔한 템플릿 대사를 쓰지 마라.',
         '이야기를 끝내지 말고 다음 행동을 기다리는 여지를 남긴다.',
-        `반드시 JSON만 출력: {"speaker":"${session.activeNpc || session.npcName}","narration":"...","dialogue":"NPC가 실제로 하는 말","choices":[{"text":"유저가 고를 행동/대사","tactic":"${cart.tactics.join('|')}","risk":0.25~0.75,"sincerity":0.4~0.85}]}`
+        `반드시 JSON만 출력: {"speaker":"${session.activeNpc || session.npcName}","narration":"...","dialogue":"NPC가 실제로 하는 말","choices":[{"text":"유저가 고를 행동/대사","target":"${session.activeNpc || session.npcName}","tactic":"${cart.tactics.join('|')}","risk":0.25~0.75,"sincerity":0.4~0.85}]}`
       ].join('\n');
       const user = [
         contextText ? `[LIBRA 실제 데이터]\n${contextText}` : '',
@@ -3319,6 +3325,7 @@
           : '';
         const choices = ensureArray(parsed.choices).slice(0, 3).map((c, idx) => ({
           text: strOr(c?.text, 90),
+          target: textOf(c?.target || ''),
           tactic: cart.tactics.includes(c?.tactic) ? c.tactic : cart.tactics[idx % cart.tactics.length],
           risk: Number.isFinite(Number(c?.risk)) ? clamp(Number(c.risk), 0.15, 0.85) : 0.35,
           sincerity: Number.isFinite(Number(c?.sincerity)) ? clamp(Number(c.sincerity), 0.2, 0.9) : 0.65
@@ -3354,17 +3361,22 @@
       };
       if (!sdk.isConnected()) return fallback;
 
+      const targetName = session.actionTarget || session.activeNpc || session.npcName;
+      const observers = ensureArray(session.observers).filter(n => n && n !== targetName);
       const sys = [
-        `너는 풀스크린 ADV 인터랙티브 게임 연출 작가다. NPC 이름은 "${session.npcName}"이다.`,
+        `너는 풀스크린 ADV 인터랙티브 게임 연출 작가다. 이번 턴의 대상 NPC는 "${targetName}"이다.`,
         '[LOCKED JEV VERDICT — 절대 번복·순화·임의 변경 금지]',
         `- 확정 반응 스탠스: ${jev.stance} (${jev.stanceMeta.label})`,
         `- MUST DO: ${jev.stanceMeta.mustDo}`,
         `- MUST NOT DO: ${jev.stanceMeta.mustNotDo}`,
         `- 장르/페이즈: ${cart.label} / ${jev.phase} (${gaugeLine})`,
-        ensureArray(session.cast).length > 1 ? `- 등장 인물: ${session.cast.join(', ')} / 현재 화자: ${session.activeNpc || session.npcName}. 다른 인물은 지문이나 짧은 반응으로만 등장시키고, 유저 페르소나는 등장인물로 쓰지 마라.` : '',
-        `- 이번 유저 행동의 대상: ${session.actionTarget || session.activeNpc || session.npcName}`,
-        ensureArray(session.observers).length ? `- 관찰자: ${session.observers.join(', ')}. 이들은 대상이 받은 행동을 목격하고 짧게 반응한다. 관찰자가 대상의 대사를 가로채지 않는다.` : '',
-        '- 상호작용 우선: 이 장면의 대상은 유저(페르소나)다. 현재 NPC는 유저에게 말하고 반응한다. NPC끼리 직접 대화하거나 신체 접촉·관계를 진행하지 마라. 다른 NPC는 배경·짧은 반응만 한다.',
+        ensureArray(session.cast).length > 1 ? `- 등장 인물: ${session.cast.join(', ')} / 이번 대상·화자: ${targetName}. 유저 페르소나는 등장인물로 쓰지 마라.` : '',
+        `- 이번 유저 행동이 향한 대상: ${targetName}`,
+        observers.length
+          ? `- 관찰자: ${observers.join(', ')}. 먼저 관찰자의 반응을 지문 한 문장으로만 짧게 서술한 뒤, 곧바로 대상(${targetName})의 반응과 대사로 넘어간다. 관찰자에게 dialogue를 주거나, 관찰자가 키스·접촉을 받은 것처럼 쓰지 마라. 관찰자가 대상의 반응을 대신하지 않는다.`
+          : '',
+        `- 이번 턴의 주 반응과 대사는 오직 ${targetName}의 것이다. ${observers.length ? `관찰자(${observers.join(', ')})는 지문 한 문장 이하로만. ` : ''}대상이 아닌 인물의 이름으로 dialogue를 쓰지 마라.`,
+        '- 상호작용 우선: 이 장면의 대상은 유저(페르소나)다. NPC는 유저에게 말하고 반응한다. NPC끼리 직접 대화하거나 신체 접촉·관계를 진행하지 마라. 다른 NPC는 배경·짧은 반응만 한다.',
         jev.npcSource === 'llm' ? `- JEV 판정 LLM이 고른 NPC 행동: ${npcLabel || jev.npcTactic}` : '',
         jevLine ? `- JEV가 확정한 NPC 대사: "${jevLine}"` : '',
         jev.godmodBlocked ? '- 유저가 비현실적 강제 개입을 시도했다. NPC는 이를 차갑게 무시하거나 단호히 일축한다.' : '',
@@ -3375,12 +3387,12 @@
         '아래 [LIBRA 실제 데이터]의 성격·관계·기분·말투·최근 기억을 반영해 이 인물만의 반응을 쓴다.',
         'JEV가 확정한 대사가 있으면 그 의미와 말투를 유지한다. 필요하면 자연스럽게 다듬되 다른 대사로 갈아치우지 마라.',
         '[화자 분리 — 절대 규칙]',
-        `- "dialogue"는 반드시 현재 NPC(${session.activeNpc || session.npcName})가 실제로 말하는 대사만 쓴다.`,
+        `- "speaker"와 "dialogue"는 반드시 이번 대상 NPC(${targetName})의 것이어야 한다.`,
         `- 유저(페르소나: ${textOf(session.context?.personaName || '나')})의 대사·속마음·질문·대답을 "dialogue"에 넣지 마라. 유저의 말은 입력창/선택지로만 들어간다.`,
         '- "narration"은 3인칭 지문이며, 유저의 대사를 직접 인용하지 않는다.',
         '직전 대사와 같은 문장을 반복하지 마라. 이번 유저 입력에 직접 반응하라.',
         '장면을 전부 해결하지 말고, 다음 선택을 기다리는 긴장을 남긴다.',
-        `반드시 JSON만 출력: {"speaker":"${session.activeNpc || session.npcName}","narration":"1~2문장 지문","dialogue":"NPC가 실제로 하는 말 1~3문장","emotion":"neutral|happy|shy|angry|surprised|cold|sad","motion":"lean_in|nod|fluster|step_back|turn_away|ignore|recoil|lunge|snap|tremble|climax|guard","choices":[{"text":"유저가 고를 다음 행동/대사","tactic":"${cart.tactics.join('|')}","risk":0.2~0.8,"sincerity":0.3~0.9}]}`
+        `반드시 JSON만 출력: {"speaker":"${targetName}","narration":"1~2문장 지문","dialogue":"NPC가 실제로 하는 말 1~3문장","emotion":"neutral|happy|shy|angry|surprised|cold|sad","motion":"lean_in|nod|fluster|step_back|turn_away|ignore|recoil|lunge|snap|tremble|climax|guard","choices":[{"text":"유저가 고를 다음 행동/대사","target":"${targetName}","tactic":"${cart.tactics.join('|')}","risk":0.2~0.8,"sincerity":0.3~0.9}]}`
       ].filter(Boolean).join('\n');
 
       const user = [
@@ -3398,11 +3410,12 @@
       if (parsed && (parsed.narration || parsed.dialogue)) {
         const choices = ensureArray(parsed.choices).slice(0, 3).map((c, idx) => ({
           text: strOr(c?.text, 90),
+          target: textOf(c?.target || ''),
           tactic: cart.tactics.includes(c?.tactic) ? c.tactic : cart.tactics[idx % cart.tactics.length],
           risk: Number.isFinite(Number(c?.risk)) ? clamp(Number(c.risk), 0.15, 0.85) : 0.35,
           sincerity: Number.isFinite(Number(c?.sincerity)) ? clamp(Number(c.sincerity), 0.2, 0.9) : 0.65
         })).filter(c => c.text);
-        const speakerOk = sameSpeaker(parsed.speaker, session.activeNpc || session.npcName);
+        const speakerOk = sameSpeaker(parsed.speaker, targetName);
         const parsedDialogue = strOr(parsed.dialogue, 340);
         const safeParsed = speakerOk && !looksLikeUserLine(parsedDialogue, session) ? parsedDialogue : '';
         const dialogue = jevLine
@@ -4057,37 +4070,47 @@
       this.activeName = '';
       this.destroyed = false;
     }
+    async _mount(actor) {
+      if (!this.container || !actor || !actor.name || this.actors.has(actor.name)) return null;
+      const slot = this.doc.createElement('div');
+      slot.className = 'gw3-actor-slot';
+      slot.dataset.actor = actor.name;
+      let renderer = null;
+      if (actor.layers && actor.layers.baseUrl) {
+        const layers = this.doc.createElement('div');
+        layers.className = 'gw3-layers is-on';
+        slot.appendChild(layers);
+        renderer = new CompositeStage(layers, this.doc);
+        await renderer.load(actor.layers);
+      } else {
+        const initial = this.doc.createElement('div');
+        initial.className = 'gw3-actor-initial';
+        initial.textContent = textOf(actor.name).slice(0, 1);
+        slot.appendChild(initial);
+      }
+      const label = this.doc.createElement('div');
+      label.className = 'gw3-actor-name';
+      label.textContent = actor.name;
+      slot.appendChild(label);
+      this.container.appendChild(slot);
+      const entry = { slot, renderer, name: actor.name };
+      this.actors.set(actor.name, entry);
+      return entry;
+    }
     async load(actors = []) {
       if (!this.container) return;
       this.container.innerHTML = '';
       this.container.classList.add('is-on');
       const list = ensureArray(actors).filter(a => a && a.name).slice(0, 3);
       if (!list.length) return;
-      for (const actor of list) {
-        const slot = this.doc.createElement('div');
-        slot.className = 'gw3-actor-slot';
-        slot.dataset.actor = actor.name;
-        let renderer = null;
-        if (actor.layers && actor.layers.baseUrl) {
-          const layers = this.doc.createElement('div');
-          layers.className = 'gw3-layers is-on';
-          slot.appendChild(layers);
-          renderer = new CompositeStage(layers, this.doc);
-          await renderer.load(actor.layers);
-        } else {
-          const initial = this.doc.createElement('div');
-          initial.className = 'gw3-actor-initial';
-          initial.textContent = textOf(actor.name).slice(0, 1);
-          slot.appendChild(initial);
-        }
-        const label = this.doc.createElement('div');
-        label.className = 'gw3-actor-name';
-        label.textContent = actor.name;
-        slot.appendChild(label);
-        this.container.appendChild(slot);
-        this.actors.set(actor.name, { slot, renderer, name: actor.name });
-      }
+      for (const actor of list) await this._mount(actor);
       this.setActive(list[0].name);
+    }
+    async addActor(actor) {
+      if (!this.container || !actor || !actor.name || this.actors.has(actor.name)) return false;
+      this.container.classList.add('is-on');
+      const entry = await this._mount(actor);
+      return Boolean(entry);
     }
     setActive(name) {
       const target = this.actors.has(name) ? name : (this.actors.keys().next().value || '');
@@ -4126,6 +4149,9 @@
   // ─────────────────────────────────────────────────────────────
   const STAGE_CSS = `
   .gw2-overlay{position:fixed;inset:0;z-index:10060;background:#07090f;color:#eef0f6;font-family:var(--lb-font,sans-serif);display:flex;flex-direction:column;overflow:hidden;user-select:none}
+  /* 로그·데이터 모달은 드래그 선택/복사가 가능해야 한다. */
+  .gw2-overlay .gw2-modal-card,.gw2-overlay .gw2-modal-card *,.gw2-overlay .gw3-log-entry,.gw2-overlay .gw3-data-body{user-select:text;-webkit-user-select:text;cursor:auto}
+  .gw2-overlay .gw2-modal-card ::selection{background:rgba(217,178,106,.4);color:#fff}
   .gw2-bg{position:absolute;inset:-32px;background-size:cover;background-position:center;filter:blur(9px) brightness(.56) saturate(1.12);transform:scale(1.06);transition:filter .6s,transform .6s;overflow:hidden}
   .gw2-bg::after{content:'';position:absolute;inset:0;pointer-events:none;background:
     radial-gradient(circle at 18% 24%, rgba(255,214,150,.22) 0 6px, transparent 18px),
@@ -4324,6 +4350,7 @@
       ]},
       { key: 'showAssets', type: 'boolean', defaultValue: true, label: '캐릭터 에셋 사용', description: 'RisuAI 캐릭터 이미지·표정팩·추가 에셋으로 무대를 구성합니다.', section: '시각 연출' },
       { key: 'compositeAssets', type: 'boolean', defaultValue: true, label: '다중 에셋 합성', description: '몸/표정/의상/소품/홍조·땀 파츠를 겹쳐 합성합니다. 끄면 단일 에셋 유사 Live2D로 표시합니다.', section: '시각 연출' },
+      { key: 'removeWhiteBackground', type: 'boolean', defaultValue: true, label: '흰 배경 자동 제거', description: '캐릭터 에셋의 흰 배경을 투명하게 지웁니다. 원본 이미지를 그대로 보고 싶으면 끄세요.', section: '시각 연출' },
       { key: 'dataContext', type: 'boolean', defaultValue: true, label: 'LIBRA 코어 데이터 사용', description: 'Entity Core·World Core·Expanded Universe·장기기억을 읽어 NPC의 성격·관계·상태·세계 상황을 반영합니다.', section: '데이터 연동' },
       { key: 'jevLlm', type: 'boolean', defaultValue: true, label: 'JEV 실시간 LLM 판정', description: 'LLM이 미리 짠 NPC 행동 중 실제 행동과 대사를 JEV LLM이 매 턴 고릅니다. 끄면 규칙 기반으로만 판정합니다.', section: 'JEV' },
       { key: 'jevProfile', type: 'select', defaultValue: 'aux', label: 'JEV 판정 모델', description: 'JEV 판정에 쓸 LIBRA AI 연결 프로필입니다.', section: 'JEV', options: [
@@ -4620,6 +4647,8 @@
       let bgUrl = '';
       if (settings().showAssets === false) return { emotionUrls, bgUrl, layers, composite: false };
       const catalog = await getCatalog();
+      const noWhiteBg = settings().removeWhiteBackground === false;
+      const maybeRemoveWhite = async (url) => (url && !noWhiteBg ? removeWhiteBackdrop(url) : url);
       const suppliedAssets = ensureArray(opts.assets).map(a => ({
         name: textOf(a?.name || a?.key || ''),
         key: textOf(a?.key || ''),
@@ -4699,7 +4728,7 @@
       }
       await Promise.all(Array.from(picked.entries()).slice(0, 10).map(async ([emo, asset]) => {
         const url = await loadFullAsset(asset);
-        if (url) emotionUrls[emo] = await removeWhiteBackdrop(url);
+        if (url) emotionUrls[emo] = await maybeRemoveWhite(url);
       }));
 
       // 이름에 역할 키워드가 없어도, 기준 이미지보다 작은 표정 이미지는 얼굴 파츠로 자동 분류한다.
@@ -4804,7 +4833,7 @@
 
       const finalFaceUrls = { ...autoFaceUrls, ...faceUrls };
       layers.baseUrl = baseUrl || emotionUrls.neutral || Object.values(emotionUrls)[0] || wardrobeUrl || '';
-      layers.baseUrl = await removeWhiteBackdrop(layers.baseUrl);
+      layers.baseUrl = await maybeRemoveWhite(layers.baseUrl);
       if (Object.keys(finalFaceUrls).length) {
         layers.faceUrls = finalFaceUrls;
         layers.baseEmotions = {};
@@ -4996,7 +5025,8 @@
         && n !== textOf(scene.botName) && n !== textOf(scene.charName)
         && n !== textOf(context.personaName)
         && !/^(user|you|나|플레이어|\{\{user\}\})$/i.test(n));
-      const autoCastNames = sceneCast.length >= 2 ? sceneCast.slice(0, 3) : uniqueTexts([...presentNames, ...sceneCast], 3);
+      // 최근 두 메시지의 화자와 최신 장면에 실제로 언급된 인물을 합쳐, 침묵 중인 동석자도 무대에 남긴다.
+      const autoCastNames = uniqueTexts([...sceneCast, ...presentNames], 3);
       const selectedCast = ensureArray(st.selectedCast).map(canonCastName).filter(n => n && autoCastNames.includes(n)).slice(0, 3);
       const castNames = selectedCast.length ? selectedCast : autoCastNames;
       const npcName = castNames.includes(resolvedNpcName) ? resolvedNpcName : (castNames[0] || '상대');
@@ -5071,7 +5101,7 @@
         ? '정사 성관계 친밀한 스킨십 애무 탈의 반탈의'
         : (cart.id === 'intimacy' ? '친밀한 스킨십 애무' : '');
       const sceneOutfitUserText = `${scene.lastAssistant || ''} ${intimacyHint}`.trim();
-      const actorAssets = await Promise.all(actorNames.map(async (name) => {
+      const buildActorAsset = async (name) => {
         const cand = ensureArray(context.npcCandidates).find(c => c.name === name)
           || ensureArray(context.presentCast).find(c => c.name === name)
           || null;
@@ -5080,8 +5110,9 @@
           outfitRes = await context.resolveSceneOutfit?.(name, sceneOutfitUserText);
         } catch (_) {}
         const sceneOutfit = outfitRes && outfitRes.kind === 'situational' ? outfitRes.outfit : null;
+        const castAfter = ensureArray(session.cast).length + (ensureArray(session.cast).includes(name) ? 0 : 1);
         const resolved = await resolveCharacterAssets(name, {
-          strict: actorNames.length > 1 || Boolean(name && scene.charName && name !== scene.charName),
+          strict: castAfter > 1 || Boolean(name && scene.charName && name !== scene.charName),
           thumbnail: cand?.thumbnail || null,
           assetKeys: cand?.assetKeys || [],
           assets: cand?.assets || [],
@@ -5098,7 +5129,8 @@
           sceneOutfitName: textOf(sceneOutfit?.name || ''),
           sceneOutfitMatched: ensureArray(outfitRes?.matchedBy).slice(0, 3)
         };
-      }));
+      };
+      const actorAssets = await Promise.all(actorNames.map(buildActorAsset));
       session.assetSummary = actorAssets.map(a => ({
         name: a.name,
         baseName: textOf(a.baseName || ''),
@@ -5210,6 +5242,20 @@
       stage.setRimColor(cart.rimColor);
       stage.setActive(session.activeNpc || actorNames[0]);
       stage.start();
+
+      // 플레이어가 장면에 있는 다른 인물의 이름을 명시하면 그 인물을 무대에 즉시 추가한다(최대 3인).
+      const ensureActor = async (name) => {
+        const clean = textOf(name);
+        if (!clean) return false;
+        if (ensureArray(session.cast).includes(clean)) return true;
+        if (ensureArray(session.cast).length >= 3) return false;
+        const asset = await buildActorAsset(clean);
+        session.cast = uniqueTexts([...ensureArray(session.cast), clean], 3);
+        if (!session.actorGauges[clean]) session.actorGauges[clean] = { ...baseGauges };
+        await stage.addActor(asset);
+        renderTargets();
+        return true;
+      };
 
       let busy = false;
       let typeTimer = 0;
@@ -5433,7 +5479,13 @@
         renderWheel();
 
         const curCart = CARTRIDGES[session.cartridgeId];
-        const explicitTarget = detectActionTarget(actionInput.rawText || actionInput.label, session);
+        // 선택지가 대상 정보를 들고 오면 우선 사용하고, 없으면 입력에서 이름/별칭을 찾는다.
+        const hintedTarget = textOf(actionInput.target || '');
+        const explicitTarget = detectActionTarget(actionInput.rawText || actionInput.label, session)
+          || (hintedTarget && ensureArray(session.cast).concat(ensureArray(session.context?.presentCast).map(c => textOf(c?.name))).includes(hintedTarget) ? hintedTarget : '');
+        if (explicitTarget && !ensureArray(session.cast).includes(explicitTarget)) {
+          await ensureActor(explicitTarget);
+        }
         if (explicitTarget && explicitTarget !== session.activeNpc) {
           activateNpc(explicitTarget);
           const targetCtx = await withTimeout(contextBridge.read(scopeId, explicitTarget, session.sceneSummary), 2200, null);
@@ -5447,7 +5499,8 @@
           }
         }
         const activeNpc = session.activeNpc || npcName;
-        session.actionTarget = explicitTarget || activeNpc;
+        const targetInCast = explicitTarget && ensureArray(session.cast).includes(explicitTarget);
+        session.actionTarget = targetInCast ? explicitTarget : activeNpc;
         session.observers = ensureArray(session.cast).filter(n => n !== session.actionTarget);
         const tempo = Number($('tempo')?.value || 3);
         let qteResult = null;
@@ -5869,7 +5922,8 @@
         && n !== textOf(scene.botName) && n !== textOf(scene.charName)
         && n !== textOf(context.personaName)
         && !/^(user|you|나|플레이어|\{\{user\}\})$/i.test(n));
-      const autoCastNames = sceneCast.length >= 2 ? sceneCast.slice(0, 3) : uniqueTexts([...presentNames, ...sceneCast], 3);
+      // 최근 두 메시지의 화자와 최신 장면에 실제로 언급된 인물을 합쳐, 침묵 중인 동석자도 무대에 남긴다.
+      const autoCastNames = uniqueTexts([...sceneCast, ...presentNames], 3);
       const selectedCast = ensureArray(st.selectedCast).map(canonCastName).filter(n => n && autoCastNames.includes(n)).slice(0, 3);
       const castNames = selectedCast.length ? selectedCast : autoCastNames;
       const npcName = castNames.includes(resolvedNpcName) ? resolvedNpcName : (castNames[0] || '상대');
