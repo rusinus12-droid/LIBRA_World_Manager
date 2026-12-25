@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.9.0
+//@version 3.10.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
@@ -1950,7 +1950,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.9.0';
+  const PLUGIN_VERSION = '3.10.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -1985,12 +1985,13 @@
     const raw = textOf(name);
     if (!raw) return '';
     const list = ensureArray(entities).filter(e => e && textOf(e.name));
-    const exact = list.find(e => textOf(e.name) === raw || ensureArray(e.aliases).some(a => textOf(a) === raw));
-    if (exact) return textOf(exact.name);
     const suffix = list
       .filter(e => textOf(e.name).length > raw.length && textOf(e.name).endsWith(raw) && raw.length >= 2)
       .sort((a, b) => textOf(a.name).length - textOf(b.name).length)[0];
-    return suffix ? textOf(suffix.name) : raw;
+    if (suffix) return textOf(suffix.name);
+    const exact = list.find(e => textOf(e.name) === raw || ensureArray(e.aliases).some(a => textOf(a) === raw));
+    if (exact) return textOf(exact.name);
+    return raw;
   };
   const entityMentionedInText = (entity, text = '') => {
     const raw = textOf(text);
@@ -2943,12 +2944,7 @@
       const worldData = wstate || worldSnap?.state || coreData?.world?.state || null;
       const storyData = storySnap || coreData?.story || null;
       const euData = eu || euSnap?.data || euSnap || coreData?.eu?.data || coreData?.eu || null;
-      const euNames = ensureArray(euData?.entities).map(e => textOf(e?.name || e)).filter(n => n && !isLikelyNpcTitle(n));
-      let textNames = uniqueTexts([...extractSceneNames(sceneText), ...euNames], 8);
       let resolvedName = pickNpcNameFromEntities(estateData, sceneText, personaName || textOf(estateData?.meta?.personaName || ''), npcName) || '';
-      if (!resolvedName || (textNames.length && !sceneText.includes(resolvedName))) {
-        resolvedName = textNames[0] || resolvedName || textOf(npcName);
-      }
       const [entity, relNpc, relUser, effects] = await Promise.all([
         withTimeout(entitySvc?.getEntity?.(scopeId, resolvedName), 1800, null),
         withTimeout(entitySvc?.getRelation?.(scopeId, resolvedName, personaName), 1400, null),
@@ -2977,10 +2973,20 @@
           mergedEntities.push(e);
         }
       });
-      textNames = uniqueTexts(textNames.map(n => canonicalizeNpcName(n, mergedEntities)), 8);
+      const canonicalEntities = [];
+      const seenCanonical = new Map();
+      mergedEntities.forEach((e) => {
+        const canonical = canonicalizeNpcName(e.name, mergedEntities);
+        if (!canonical) return;
+        const existing = seenCanonical.get(canonical);
+        if (!existing || textOf(e.name).length > textOf(existing.name).length) {
+          seenCanonical.set(canonical, { ...e, name: canonical });
+        }
+      });
+      seenCanonical.forEach((e) => canonicalEntities.push(e));
       if (resolvedName) resolvedName = canonicalizeNpcName(resolvedName, mergedEntities);
       if (npcDisplayName) npcDisplayName = canonicalizeNpcName(npcDisplayName, mergedEntities);
-      const mentioned = mergedEntities.filter(e => entityMentionedInText(e, sceneText));
+      const mentioned = canonicalEntities.filter(e => entityMentionedInText(e, sceneText));
       const mentionOrdered = mentioned.slice().sort((a, b) => {
         const ia = sceneText.indexOf(textOf(a.name));
         const ib = sceneText.indexOf(textOf(b.name));
@@ -2990,23 +2996,17 @@
       if (activeMention && !isLikelyNpcTitle(activeMention)) {
         resolvedName = activeMention;
         npcDisplayName = activeMention;
-      } else if (!resolvedName && textNames[0]) {
-        resolvedName = textNames[0];
-        npcDisplayName = textNames[0];
       }
       const lastCast = ensureArray(estateData?.meta?.lastCast)
-        .map(n => textOf(n))
+        .map(n => canonicalizeNpcName(n, canonicalEntities))
         .filter(n => n && !isLikelyNpcTitle(n) && n !== (personaName || textOf(estateData?.meta?.personaName || '')));
       const presentNames = uniqueTexts(
         mentioned.length >= 2
           ? mentioned.map(e => textOf(e.name))
-          : (lastCast.length >= 2 ? lastCast : (textNames.length ? textNames : (mentioned.length ? mentioned.map(e => textOf(e.name)) : lastCast))),
+          : (lastCast.length >= 2 ? lastCast : (mentioned.length ? mentioned.map(e => textOf(e.name)) : lastCast)),
         3
       );
-      const virtualCandidates = textNames
-        .filter(n => n && !mergedEntities.some(e => textOf(e.name) === n))
-        .map(n => ({ name: n, key: '', mentions: 0, lastSeen: 0, location: '', virtual: true }));
-      const candidateEntities = [...mergedEntities, ...virtualCandidates];
+      const candidateEntities = canonicalEntities;
       const wardrobeOf = (key) => (editsData?.wardrobe && typeof editsData.wardrobe === 'object' ? editsData.wardrobe[key] : null);
       const npcCandidates = candidateEntities
         .map((e) => {
@@ -4854,12 +4854,14 @@
       const canonCastName = (n) => {
         const raw = textOf(n);
         if (!raw) return '';
-        const exact = ensureArray(context.npcCandidates).find(c => c.name === raw || c.key === raw);
+        const candidates = ensureArray(context.npcCandidates);
+        const exact = candidates.find(c => c.name === raw || c.key === raw);
         if (exact) return textOf(exact.name);
-        const suffix = ensureArray(context.npcCandidates)
+        const suffix = candidates
           .filter(c => c.name.length > raw.length && c.name.endsWith(raw) && raw.length >= 2)
           .sort((a, b) => a.name.length - b.name.length)[0];
-        return suffix ? textOf(suffix.name) : raw;
+        if (suffix) return textOf(suffix.name);
+        return candidates.length ? '' : raw;
       };
       const sceneCast = ensureArray(scene.cast).map(canonCastName).filter(n => n && !isLikelyNpcTitle(n)
         && n !== textOf(scene.botName) && n !== textOf(scene.charName)
@@ -5657,12 +5659,14 @@
       const canonCastName = (n) => {
         const raw = textOf(n);
         if (!raw) return '';
-        const exact = ensureArray(context.npcCandidates).find(c => c.name === raw || c.key === raw);
+        const candidates = ensureArray(context.npcCandidates);
+        const exact = candidates.find(c => c.name === raw || c.key === raw);
         if (exact) return textOf(exact.name);
-        const suffix = ensureArray(context.npcCandidates)
+        const suffix = candidates
           .filter(c => c.name.length > raw.length && c.name.endsWith(raw) && raw.length >= 2)
           .sort((a, b) => a.name.length - b.name.length)[0];
-        return suffix ? textOf(suffix.name) : raw;
+        if (suffix) return textOf(suffix.name);
+        return candidates.length ? '' : raw;
       };
       const sceneCast = ensureArray(scene.cast).map(canonCastName).filter(n => n && !isLikelyNpcTitle(n)
         && n !== textOf(scene.botName) && n !== textOf(scene.charName)
