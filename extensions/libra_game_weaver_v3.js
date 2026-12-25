@@ -2,7 +2,7 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.1.0
+//@version 3.2.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
 //@allowed-ipc libra_world_manager
 
@@ -1947,7 +1947,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.1.0';
+  const PLUGIN_VERSION = '3.2.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -1978,8 +1978,21 @@
       const name = textOf(e?.name || '');
       return name && !isLikelyNpcTitle(name) && name !== textOf(personaName);
     });
-    if (!candidates.length) return preferredClean && !isLikelyNpcTitle(preferredClean) ? preferredClean : '';
+    if (!candidates.length) return '';
     const scene = textOf(sceneText);
+    const mentioned = candidates.filter(e => {
+      const name = textOf(e?.name || '');
+      if (name && scene.includes(name)) return true;
+      return ensureArray(e?.aliases).some(a => textOf(a) && scene.includes(textOf(a)));
+    });
+    if (mentioned.length) {
+      mentioned.sort((a, b) => Number(b?.mentions || 0) - Number(a?.mentions || 0) || Number(b?.lastSeen || 0) - Number(a?.lastSeen || 0));
+      return textOf(mentioned[0]?.name || '');
+    }
+    const lastCast = ensureArray(estate?.meta?.lastCast)
+      .map(n => textOf(n))
+      .filter(n => n && !isLikelyNpcTitle(n) && n !== textOf(personaName));
+    if (lastCast.length) return lastCast[0];
     const scoreOf = (e) => {
       const name = textOf(e?.name || '');
       let score = 0;
@@ -2725,8 +2738,9 @@
       const euSvc = serviceOf(sdk, 'expandedUniverse', 'LIBRA_ExpandedUniverseAPI');
       const persona = await withTimeout(entitySvc?.getPersona?.(scopeId), 1200, null).catch(() => null);
       const personaName = textOf(persona?.name || '');
-      const [estate, wstate, memSnap, turns, hits, eu] = await Promise.all([
+      const [estate, edits, wstate, memSnap, turns, hits, eu] = await Promise.all([
         withTimeout(entitySvc?.getState?.(scopeId), 1800, null),
+        withTimeout(entitySvc?.getEdits?.(scopeId), 1800, null),
         withTimeout(worldSvc?.getState?.(scopeId), 1800, null),
         withTimeout(sdk?.memory?.getSnapshot?.({ scopeId }), 2200, null),
         withTimeout(sdk?.memory?.getTurns?.({ scopeId, limit: 8 }), 2200, null),
@@ -2749,14 +2763,50 @@
       const npcDisplayName = (entityName && !isLikelyNpcTitle(entityName) ? entityName : '')
         || (resolvedName && !isLikelyNpcTitle(resolvedName) ? resolvedName : '')
         || (isLikelyNpcTitle(npcName) ? '상대' : textOf(npcName || '상대'));
-      const npcCandidates = Object.values(estate?.entities && typeof estate.entities === 'object' ? estate.entities : {})
+      const validEntities = Object.values(estate?.entities && typeof estate.entities === 'object' ? estate.entities : {})
         .filter(e => {
           const name = textOf(e?.name || '');
           return name && !isLikelyNpcTitle(name) && name !== (personaName || textOf(estate?.meta?.personaName || ''));
+        });
+      const mentioned = validEntities.filter(e => {
+        const name = textOf(e?.name || '');
+        return (name && sceneText.includes(name)) || ensureArray(e?.aliases).some(a => textOf(a) && sceneText.includes(textOf(a)));
+      });
+      const lastCast = ensureArray(estate?.meta?.lastCast)
+        .map(n => textOf(n))
+        .filter(n => n && !isLikelyNpcTitle(n) && n !== (personaName || textOf(estate?.meta?.personaName || '')));
+      const presentNames = uniqueTexts(
+        mentioned.length >= 2
+          ? mentioned.map(e => textOf(e.name))
+          : (lastCast.length >= 2 ? lastCast : (mentioned.length ? mentioned.map(e => textOf(e.name)) : lastCast)),
+        3
+      );
+      const wardrobeOf = (key) => (edits?.wardrobe && typeof edits.wardrobe === 'object' ? edits.wardrobe[key] : null);
+      const npcCandidates = validEntities
+        .map((e) => {
+          const w = wardrobeOf(e.key);
+          const assetKeys = uniqueTexts([
+            w?.thumbnail?.key,
+            w?.defaultOutfit?.assetKey,
+            ...ensureArray(w?.situationalOutfits).map(o => o.assetKey)
+          ], 8).filter(Boolean);
+          return {
+            name: textOf(e.name),
+            key: textOf(e.key || ''),
+            mentions: Number(e.mentions || 0),
+            lastSeen: Number(e.lastSeen || 0),
+            location: textOf(e.location || ''),
+            present: presentNames.includes(textOf(e.name)),
+            assetKeys,
+            thumbnail: w?.thumbnail ? { name: textOf(w.thumbnail.name || ''), key: textOf(w.thumbnail.key || '') } : null,
+            outfitName: textOf(w?.defaultOutfit?.name || '')
+          };
         })
-        .sort((a, b) => Number(b?.mentions || 0) - Number(a?.mentions || 0) || Number(b?.lastSeen || 0) - Number(a?.lastSeen || 0))
-        .slice(0, 12)
-        .map(e => ({ name: textOf(e.name), mentions: Number(e.mentions || 0), lastSeen: Number(e.lastSeen || 0), location: textOf(e.location || '') }));
+        .sort((a, b) => Number(b.present) - Number(a.present) || b.mentions - a.mentions || b.lastSeen - a.lastSeen)
+        .slice(0, 12);
+      const presentCast = (npcCandidates.filter(c => c.present).length
+        ? npcCandidates.filter(c => c.present)
+        : npcCandidates.slice(0, 1)).slice(0, 3);
       const entityText = summarizeEntity(entityObj);
       const relationText = summarizeRelation(relNpc || relUser, '관계');
       const reverseRelation = summarizeRelation(relUser, '상대가 보는 나');
@@ -2789,6 +2839,8 @@
         scopeId,
         npcName: npcDisplayName,
         npcCandidates,
+        presentCast,
+        wardrobe: edits?.wardrobe || null,
         personaName,
         entity: entityObj,
         estate: estate || null,
@@ -2929,6 +2981,7 @@
       const sys = [
         `너는 비주얼 노벨 스타일 인터랙티브 장면 연출가다. 상대 NPC는 "${session.npcName}"이다.`,
         `장르: ${cart.label} (${cart.desc})`,
+        ensureArray(session.cast).length > 1 ? `[등장 인물] ${session.cast.join(', ')}. 화자는 ${session.activeNpc || session.npcName}이다. 다른 인물은 지문이나 짧은 반응으로만 등장시키고, 유저 페르소나는 등장인물로 쓰지 마라.` : '',
         '직전 본챗 맥락과 아래 LIBRA 실제 데이터를 반영해, 이 인물이 지금 이 장면에서 할 법한 오프닝 지문(1~2문장)과 첫 대사(1~3문장)를 쓴다.',
         '대사는 설명이 아니라 실제로 소리 내어 하는 말이어야 한다. 성격·관계·기분·말투 예시를 반영하고, 뻔한 템플릿 대사를 쓰지 마라.',
         '이야기를 끝내지 말고 다음 행동을 기다리는 여지를 남긴다.',
@@ -2984,6 +3037,7 @@
         `- MUST DO: ${jev.stanceMeta.mustDo}`,
         `- MUST NOT DO: ${jev.stanceMeta.mustNotDo}`,
         `- 장르/페이즈: ${cart.label} / ${jev.phase} (${gaugeLine})`,
+        ensureArray(session.cast).length > 1 ? `- 등장 인물: ${session.cast.join(', ')} / 현재 화자: ${session.activeNpc || session.npcName}. 다른 인물은 지문이나 짧은 반응으로만 등장시키고, 유저 페르소나는 등장인물로 쓰지 마라.` : '',
         jev.npcSource === 'llm' ? `- JEV 판정 LLM이 고른 NPC 행동: ${npcLabel || jev.npcTactic}` : '',
         jevLine ? `- JEV가 확정한 NPC 대사: "${jevLine}"` : '',
         jev.godmodBlocked ? '- 유저가 비현실적 강제 개입을 시도했다. NPC는 이를 차갑게 무시하거나 단호히 일축한다.' : '',
@@ -3653,6 +3707,82 @@
   }
 
   // ─────────────────────────────────────────────────────────────
+  // 4-c. 다중 인물 무대
+  //      장면에 실제로 등장한 인물을 각자 슬롯에 세우고, 발화자만 활성화한다.
+  // ─────────────────────────────────────────────────────────────
+  class MultiStage {
+    constructor(containerEl, doc) {
+      this.container = containerEl;
+      this.doc = doc;
+      this.actors = new Map();
+      this.activeName = '';
+      this.destroyed = false;
+    }
+    async load(actors = []) {
+      if (!this.container) return;
+      this.container.innerHTML = '';
+      this.container.classList.add('is-on');
+      const list = ensureArray(actors).filter(a => a && a.name).slice(0, 3);
+      if (!list.length) return;
+      for (const actor of list) {
+        const slot = this.doc.createElement('div');
+        slot.className = 'gw3-actor-slot';
+        slot.dataset.actor = actor.name;
+        let renderer = null;
+        if (actor.layers && actor.layers.baseUrl) {
+          const layers = this.doc.createElement('div');
+          layers.className = 'gw3-layers is-on';
+          slot.appendChild(layers);
+          renderer = new CompositeStage(layers, this.doc);
+          await renderer.load(actor.layers);
+        } else {
+          const initial = this.doc.createElement('div');
+          initial.className = 'gw3-actor-initial';
+          initial.textContent = textOf(actor.name).slice(0, 1);
+          slot.appendChild(initial);
+        }
+        const label = this.doc.createElement('div');
+        label.className = 'gw3-actor-name';
+        label.textContent = actor.name;
+        slot.appendChild(label);
+        this.container.appendChild(slot);
+        this.actors.set(actor.name, { slot, renderer, name: actor.name });
+      }
+      this.setActive(list[0].name);
+    }
+    setActive(name) {
+      const target = this.actors.has(name) ? name : (this.actors.keys().next().value || '');
+      this.activeName = target;
+      this.actors.forEach((actor, key) => {
+        actor.slot.classList.toggle('is-active', key === target);
+      });
+    }
+    applyJevVisual(visual = {}, name = '') {
+      const actor = this.actors.get(name || this.activeName);
+      if (actor?.renderer) actor.renderer.applyJevVisual(visual);
+    }
+    setTalking(on, name = '') {
+      const target = name || this.activeName;
+      this.actors.forEach((actor, key) => {
+        if (actor.renderer) actor.renderer.setTalking(Boolean(on) && key === target);
+      });
+    }
+    setPointer(nx, ny) {
+      this.actors.forEach((actor) => { if (actor.renderer) actor.renderer.setPointer(nx, ny); });
+    }
+    setRimColor(rgb) {
+      this.actors.forEach((actor) => { if (actor.renderer) actor.renderer.setRimColor(rgb); });
+    }
+    start() {}
+    destroy() {
+      this.destroyed = true;
+      this.actors.forEach((actor) => { try { actor.renderer?.destroy?.(); } catch (_) {} });
+      this.actors.clear();
+      if (this.container) this.container.innerHTML = '';
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────
   // 5. 풀스크린 "챗 안에 챗" 통합 무대 스타일
   // ─────────────────────────────────────────────────────────────
   const STAGE_CSS = `
@@ -3696,6 +3826,16 @@
   .gw2-log-item{padding:7px 0;border-bottom:1px dashed #2a3142;font-size:13px;line-height:1.5}
   .gw3-layers{position:absolute;inset:0;display:none;align-items:flex-end;justify-content:center;overflow:hidden;pointer-events:none}
   .gw3-layers.is-on{display:flex}
+  .gw3-cast{position:absolute;inset:0;display:flex;align-items:flex-end;justify-content:center;overflow:hidden;pointer-events:none}
+  .gw3-actor-slot{position:relative;flex:1 1 0;height:100%;display:flex;align-items:flex-end;justify-content:center;min-width:0;transition:opacity .3s,filter .3s,transform .3s}
+  .gw3-actor-slot.is-active{filter:drop-shadow(0 0 14px rgba(217,178,106,.25))}
+  .gw3-actor-slot:not(.is-active){opacity:.68;filter:brightness(.82) saturate(.9);transform:scale(.96);transform-origin:50% 100%}
+  .gw3-actor-slot .gw3-layers{position:absolute;inset:0}
+  .gw3-actor-slot .gw3-cam{height:min(64vh,620px);max-width:100%;aspect-ratio:3/4}
+  .gw3-actor-slot:nth-child(3) .gw3-cam{height:min(56vh,540px)}
+  .gw3-actor-name{position:absolute;bottom:6px;left:50%;transform:translateX(-50%);z-index:5;padding:3px 10px;border-radius:999px;background:rgba(8,12,20,.78);border:1px solid rgba(255,255,255,.18);font-size:11px;color:#dfe5f2;white-space:nowrap;max-width:90%;overflow:hidden;text-overflow:ellipsis}
+  .gw3-actor-slot.is-active .gw3-actor-name{border-color:var(--gw2-accent,#d9b26a);color:#fff}
+  .gw3-actor-initial{width:96px;height:96px;border-radius:50%;display:grid;place-items:center;font-size:36px;font-weight:700;margin:auto;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.22)}
   .gw3-cam{position:relative;height:min(72vh,680px);aspect-ratio:3/4;max-width:92vw;transform-origin:50% 85%;transition:filter .35s}
   .gw3-layer{position:absolute;left:50%;bottom:0;transform:translateX(-50%);max-height:100%;max-width:100%;object-fit:contain;transition:opacity .35s,filter .35s,transform .35s;will-change:transform,opacity}
   .gw3-base{height:100%;width:auto}
@@ -3724,6 +3864,9 @@
   .gw3-wheel-btn:disabled{opacity:.45;cursor:not-allowed}
   .gw3-intent{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:6;padding:6px 12px;border-radius:999px;background:rgba(8,12,20,.82);border:1px solid rgba(159,215,255,.45);color:#cfe9ff;font-size:12px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:80vw;text-align:center}
   .gw3-intent.is-on{opacity:1}
+  .gw3-targets{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+  .gw3-target-btn{padding:5px 9px;border-radius:999px;border:1px solid rgba(255,255,255,.16);background:rgba(18,23,35,.9);color:#c9d2e3;font-size:11px;cursor:pointer}
+  .gw3-target-btn.is-on{border-color:var(--gw2-accent,#d9b26a);color:#fff;box-shadow:0 0 0 1px var(--gw2-accent,#d9b26a) inset}
   .gw3-data-body{font-size:12.5px;line-height:1.65;color:#c9d2e3;white-space:pre-wrap;word-break:break-word}
   .gw3-data-src{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
   .gw3-data-src span{padding:3px 8px;border-radius:999px;border:1px solid #2a3142;font-size:11px;color:#8f9ab0}
@@ -3754,6 +3897,7 @@
     return [
       `[${cart.icon} ${cart.label} 장면 확정 · ${label}]`,
       `상대: ${entry.npcName}`,
+      entry.cast?.length > 1 ? `등장 인물: ${entry.cast.join(', ')}` : '',
       entry.keyBeats?.length ? `경위: ${entry.keyBeats.slice(-3).join(' → ')}` : '',
       entry.closingLine ? `결말: ${entry.closingLine}` : '',
       entry.jevSource ? `판정: JEV ${entry.jevSource === 'llm' ? 'LLM' : '규칙 폴백'}` : '',
@@ -4051,7 +4195,7 @@
       }
     });
 
-    const resolveCharacterAssets = async (npcName = '') => {
+    const resolveCharacterAssets = async (npcName = '', opts = {}) => {
       const emotionUrls = {};
       const layers = { baseUrl: '', baseEmotions: {}, faceUrls: {}, outfitUrls: [], propUrls: [], effectUrls: {} };
       let bgUrl = '';
@@ -4095,8 +4239,13 @@
         return bm - am;
       });
       const isEmotionAsset = (a) => !roleOf(a) && (a.sourceType === 'character-emotion' || Boolean(emoOf(a)));
-      const emotionAssets = sorted.filter(isEmotionAsset);
-      const roleAssets = sorted.filter(a => !isEmotionAsset(a) && roleOf(a));
+      const actorName = textOf(npcName).toLowerCase();
+      const strict = opts.strict === true;
+      const pool = strict && actorName
+        ? sorted.filter(a => a.name.toLowerCase().includes(actorName))
+        : sorted;
+      const emotionAssets = pool.filter(isEmotionAsset);
+      const roleAssets = pool.filter(a => !isEmotionAsset(a) && roleOf(a));
 
       const picked = new Map();
       for (const [emo, re] of EMO_PATTERNS) {
@@ -4104,7 +4253,7 @@
         if (hit) picked.set(emo, hit);
       }
       if (!picked.has('neutral')) {
-        const portrait = sorted.find(a => a.sourceType === 'character-portrait') || sorted[0];
+        const portrait = pool.find(a => a.sourceType === 'character-portrait') || pool[0];
         if (portrait) picked.set('neutral', portrait);
       }
       await Promise.all(Array.from(picked.entries()).slice(0, 10).map(async ([emo, asset]) => {
@@ -4132,8 +4281,12 @@
 
       // 몸/베이스, 표정 파츠, 의상, 소품, 효과 파츠를 분리한다.
       const bodyAsset = roleAssets.find(a => roleOf(a) === 'body')
-        || sorted.find(a => a.sourceType === 'character-portrait' && !isEmotionAsset(a));
-      const baseUrl = bodyAsset ? await loadFullAsset(bodyAsset) : '';
+        || pool.find(a => a.sourceType === 'character-portrait' && !isEmotionAsset(a));
+      const wardrobeKey = textOf(opts.thumbnail?.key) || ensureArray(opts.assetKeys).map(k => textOf(k)).filter(Boolean)[0] || '';
+      const wardrobeUrl = wardrobeKey
+        ? await loadFullAsset({ key: wardrobeKey, extension: (/\.([a-z0-9]{2,5})$/i.exec(wardrobeKey)?.[1] || 'png').toLowerCase() })
+        : '';
+      const baseUrl = bodyAsset ? await loadFullAsset(bodyAsset) : wardrobeUrl;
       const faceParts = roleAssets.filter(a => ['face', 'eyes', 'mouth'].includes(roleOf(a)));
       const outfitAssets = roleAssets.filter(a => roleOf(a) === 'outfit');
       const propAssets = roleAssets.filter(a => roleOf(a) === 'prop');
@@ -4151,7 +4304,7 @@
       }
 
       const finalFaceUrls = { ...autoFaceUrls, ...faceUrls };
-      layers.baseUrl = baseUrl || emotionUrls.neutral || Object.values(emotionUrls)[0] || '';
+      layers.baseUrl = baseUrl || emotionUrls.neutral || Object.values(emotionUrls)[0] || wardrobeUrl || '';
       if (Object.keys(finalFaceUrls).length) {
         layers.faceUrls = finalFaceUrls;
         layers.baseEmotions = {};
@@ -4219,6 +4372,12 @@
         layers.faceUrls = {};
         layers.baseEmotions = { ...emotionUrls };
       }
+      if (opts.composite === false) {
+        layers.faceUrls = {};
+        layers.outfitUrls = [];
+        layers.propUrls = [];
+        layers.effectUrls = {};
+      }
 
       const composite = Boolean(
         layers.outfitUrls.length || layers.propUrls.length ||
@@ -4257,7 +4416,7 @@
           out.text = tail.join('\n').slice(-1800);
           const lastAsst = msgs.slice().reverse().find(m => m?.role === 'char' || m?.role === 'assistant');
           out.lastAssistant = plainChatText(lastAsst?.data ?? lastAsst?.content ?? '').slice(-420);
-          const names = msgs.slice(-12)
+          const names = msgs.slice(-8)
             .filter(m => m?.role === 'char' || m?.role === 'assistant')
             .map(m => textOf(m?.name || ''))
             .filter(Boolean);
@@ -4312,9 +4471,18 @@
       const context = cfg.dataContext === false
         ? { contextText: '', bias: {}, sources: {} }
         : await contextBridge.read(scopeId, npcSeedName, scene.lastAssistant || scene.text);
-      const npcName = (textOf(context.npcName) && textOf(context.npcName) !== '상대')
+      const resolvedNpcName = (textOf(context.npcName) && textOf(context.npcName) !== '상대')
         ? textOf(context.npcName)
         : (scene.cast.find(n => !isLikelyNpcTitle(n)) || (isLikelyNpcTitle(npcSeedName) ? '상대' : npcSeedName));
+      const presentNames = ensureArray(context.presentCast).map(c => textOf(c.name)).filter(Boolean);
+      const sceneCast = ensureArray(scene.cast).map(n => textOf(n)).filter(n => n && !isLikelyNpcTitle(n)
+        && n !== textOf(context.personaName)
+        && !/^(user|you|나|플레이어|\{\{user\}\})$/i.test(n));
+      const castNames = sceneCast.length >= 2
+        ? sceneCast.slice(0, 3)
+        : uniqueTexts([...presentNames, ...sceneCast], 3);
+      const npcName = castNames.includes(resolvedNpcName) ? resolvedNpcName : (castNames[0] || resolvedNpcName);
+      const actorNames = uniqueTexts(castNames.length ? castNames : [npcName], 3);
       const bias = context.bias || {};
       const baseGauges = Object.fromEntries(cart.gauges.map(g => [g.key, g.init]));
       if (cart.id === 'parley') {
@@ -4334,6 +4502,8 @@
         scopeId,
         cartridgeId: cart.id,
         npcName,
+        cast: actorNames,
+        activeNpc: actorNames.includes(npcName) ? npcName : (actorNames[0] || npcName),
         sceneSummary: scene.lastAssistant || scene.text.slice(-500) || `${npcName}과(와) 마주한 장면`,
         seed: hash32(`${scopeId}|${curTurn}|${cart.id}|${Date.now()}`),
         turn: 0,
@@ -4367,7 +4537,19 @@
 
       if (activeStageClose) { try { activeStageClose(); } catch (_) {} }
 
-      const { emotionUrls, bgUrl, layers, composite } = await resolveCharacterAssets(npcName);
+      const actorAssets = await Promise.all(actorNames.map(async (name) => {
+        const cand = ensureArray(context.npcCandidates).find(c => c.name === name)
+          || ensureArray(context.presentCast).find(c => c.name === name)
+          || null;
+        const resolved = await resolveCharacterAssets(name, {
+          strict: actorNames.length > 1,
+          thumbnail: cand?.thumbnail || null,
+          assetKeys: cand?.assetKeys || [],
+          composite: cfg.compositeAssets !== false
+        });
+        return { name, ...resolved };
+      }));
+      const bgUrl = actorAssets[0]?.bgUrl || '';
       const overlay = doc.createElement('div');
       overlay.className = 'gw2-overlay';
       setCssVar(overlay, '--gw2-accent', cart.accent);
@@ -4381,6 +4563,7 @@
           <span class="gw2-badge" data-el="data-badge" title="Entity/World/EU/Memory 연동">📚 데이터 ${context.sources.entity || context.sources.world || context.sources.memory || context.sources.eu ? '연동' : '없음'}</span>
           <span class="gw2-badge" data-el="combo-badge" style="display:none">🔥 COMBO 0</span>
           <div class="gw2-gauges" data-el="gauges"></div>
+          <div class="gw3-targets" data-el="targets"></div>
           <select class="gw2-btn" data-el="chain" title="장면 연쇄 전환">
             <option value="">장면 전환…</option>
             ${cart.chainTo.map(id => `<option value="${id}">${CARTRIDGES[id].icon} ${esc(CARTRIDGES[id].label)}로 전환</option>`).join('')}
@@ -4391,10 +4574,7 @@
         </header>
         <main class="gw2-stage">
           <div class="gw2-stance-pill" data-el="stance"></div>
-          <canvas class="gw2-canvas" width="640" height="900" data-el="canvas"></canvas>
-          <div class="gw3-layers" data-el="layers"></div>
-          <img class="gw2-fallback" alt="" data-el="fallback" style="display:none">
-          <div class="gw2-initial" data-el="initial" style="${Object.keys(emotionUrls).length ? 'display:none' : ''}">${esc(npcName.slice(0, 1))}</div>
+          <div class="gw3-cast" data-el="cast"></div>
           <div class="gw3-intent" data-el="intent"></div>
           <div class="gw2-modal" data-el="qte">
             <div class="gw2-modal-card" style="text-align:center">
@@ -4429,7 +4609,7 @@
           <div class="gw3-timer-wrap" data-el="timer-wrap"><div class="gw3-timer-fill" data-el="timer-fill"></div></div>
           <div class="gw2-vn-box" data-el="vnbox" title="클릭하면 대사를 즉시 끝까지 표시합니다">
             <div class="gw2-speaker" data-el="speaker" style="color:${cart.accent}">
-              <span>${esc(npcName)}</span>
+              <span data-el="speaker-name">${esc(npcName)}</span>
               <span style="font-size:11px;color:#9aa2b3" data-el="turn-info">턴 0 / ${session.maxTurns}</span>
             </div>
             <div class="gw2-narration" data-el="narration">장면을 불러오는 중…</div>
@@ -4465,19 +4645,10 @@
       if (bgUrl) $('bg').style.backgroundImage = `url("${bgUrl}")`;
       else $('bg').style.background = cart.backdrop;
 
-      let stage = null;
-      if (composite && cfg.compositeAssets !== false && layers?.baseUrl) {
-        $('layers').classList.add('is-on');
-        $('canvas').style.display = 'none';
-        $('fallback').style.display = 'none';
-        stage = new CompositeStage($('layers'), doc);
-        await stage.load(layers);
-      } else {
-        $('layers').classList.remove('is-on');
-        stage = new PseudoLive2DRenderer($('canvas'), $('fallback'), doc);
-        await stage.loadEmotions(emotionUrls);
-      }
+      const stage = new MultiStage($('cast'), doc);
+      await stage.load(actorAssets);
       stage.setRimColor(cart.rimColor);
+      stage.setActive(session.activeNpc || actorNames[0]);
       stage.start();
 
       let busy = false;
@@ -4549,6 +4720,13 @@
           const isHot = hot && t === hot;
           return `<button type="button" class="gw3-wheel-btn${isHot ? ' is-hot' : ''}" data-tactic="${t}" ${busy || session.finished ? 'disabled' : ''}>${esc(label)}</button>`;
         }).join('') + `<button type="button" class="gw3-wheel-btn is-observe" data-act="observe" ${busy || session.finished ? 'disabled' : ''}>👁 관찰</button>`;
+      };
+
+      const renderTargets = () => {
+        const cast = ensureArray(session.cast).length ? session.cast : [session.activeNpc || session.npcName];
+        $('targets').innerHTML = cast.map(name =>
+          `<button type="button" class="gw3-target-btn${name === session.activeNpc ? ' is-on' : ''}" data-target="${esc(name)}">${esc(name)}</button>`
+        ).join('');
       };
 
       let decisionTimer = 0;
@@ -4642,6 +4820,7 @@
         renderWheel();
 
         const curCart = CARTRIDGES[session.cartridgeId];
+        const activeNpc = session.activeNpc || npcName;
         const tempo = Number($('tempo')?.value || 3);
         let qteResult = null;
         if (curCart.hasQte && Number(actionInput.risk || 0) >= 0.45) {
@@ -4654,7 +4833,7 @@
         if (cfg.jevLlm !== false && session.jevRuntime && sdk?.jev?.arbitrate) {
           const quick = await jevDirector.evaluateTurn(session, { ...actionInput, tempo, qteResult, npcTactic: '', npcSource: 'quick' });
           stage.applyJevVisual(quick.visual);
-          typeDialogue(`${npcName}이(가) 반응한다.`, fallbackDialogueFor(quick, session));
+          typeDialogue(`${activeNpc}이(가) 반응한다.`, fallbackDialogueFor(quick, session));
           const quickPill = $('stance');
           quickPill.textContent = 'JEV 판정 중… 즉시 반응';
           quickPill.classList.add('is-on');
@@ -4736,7 +4915,7 @@
           vig.style.background = 'radial-gradient(circle at 50% 45%, transparent 45%, rgba(6,8,14,0.65) 100%)';
         }
 
-        $('narration').textContent = `${npcName}이(가) 반응하고 있다…`;
+        $('narration').textContent = `${activeNpc}이(가) 반응하고 있다…`;
         $('dialogue').textContent = '···';
 
         const sceneOut = await narrator.narrateTurn(session, { ...actionInput, tempo }, jev);
@@ -4748,7 +4927,7 @@
         }
         session.transcript.push(
           { speaker: '나', text: actionInput.rawText || actionInput.label },
-          { speaker: npcName, text: `${sceneOut.narration} "${sceneOut.dialogue}"` }
+          { speaker: activeNpc, text: `${sceneOut.narration} "${sceneOut.dialogue}"` }
         );
         typeDialogue(sceneOut.narration, sceneOut.dialogue);
 
@@ -4762,7 +4941,8 @@
             id: `canon_${Date.now()}`,
             cartridgeId: curCart.id,
             cartridgeLabel: curCart.label,
-            npcName,
+            npcName: activeNpc,
+            cast: ensureArray(session.cast).slice(0, 3),
             outcome: jev.outcome,
             createdTurn: curTurn,
             expiresTurn: curTurn + holdTurns,
@@ -4796,6 +4976,34 @@
 
       overlay.addEventListener('click', async (ev) => {
         if (ev.target.closest('[data-el="vnbox"]')) { finishTypingNow(); return; }
+        const targetBtn = ev.target.closest('[data-target]');
+        if (targetBtn) {
+          const name = targetBtn.dataset.target;
+          if (!name || (ensureArray(session.cast).length && !session.cast.includes(name))) return;
+          session.activeNpc = name;
+          session.npcName = name;
+          if (session.jevRuntime?.plan?.npc) session.jevRuntime.plan.npc.name = name;
+          if (session.jevPlan?.npc) session.jevPlan.npc.name = name;
+          stage.setActive(name);
+          $('speaker-name').textContent = name;
+          renderTargets();
+          void contextBridge.read(scopeId, name, session.sceneSummary).then((ctx) => {
+            if (session.activeNpc !== name) return;
+            session.context = ctx;
+            session.contextText = ctx.contextText;
+            session.contextBias = ctx.bias || {};
+            const sceneText = strOr([session.sceneSummary || '', ctx.contextText || ''].filter(Boolean).join('\n'), 1600);
+            if (session.jevRuntime?.plan) {
+              session.jevRuntime.plan.npc.name = name;
+              session.jevRuntime.plan.meta = { ...(session.jevRuntime.plan.meta || {}), scene: sceneText };
+            }
+            if (session.jevPlan) {
+              session.jevPlan.npc.name = name;
+              session.jevPlan.meta = { ...(session.jevPlan.meta || {}), scene: sceneText };
+            }
+          }).catch(() => {});
+          return;
+        }
         const choiceBtn = ev.target.closest('[data-choice-idx]');
         if (choiceBtn) {
           const c = session.currentChoices[Number(choiceBtn.dataset.choiceIdx)];
@@ -4919,6 +5127,7 @@
 
       renderGauges();
       renderWheel();
+      renderTargets();
       renderCombo();
       setJevBadge('대기', false);
       busy = false;
@@ -4957,9 +5166,17 @@
       const context = cfg.dataContext === false
         ? { contextText: '', sources: {} }
         : await contextBridge.read(scopeId, npcSeedName, scene.lastAssistant || scene.text);
-      const npcName = (textOf(context.npcName) && textOf(context.npcName) !== '상대')
+      const resolvedNpcName = (textOf(context.npcName) && textOf(context.npcName) !== '상대')
         ? textOf(context.npcName)
         : (scene.cast.find(n => !isLikelyNpcTitle(n)) || (isLikelyNpcTitle(npcSeedName) ? '상대' : npcSeedName));
+      const presentNames = ensureArray(context.presentCast).map(c => textOf(c.name)).filter(Boolean);
+      const sceneCast = ensureArray(scene.cast).map(n => textOf(n)).filter(n => n && !isLikelyNpcTitle(n)
+        && n !== textOf(context.personaName)
+        && !/^(user|you|나|플레이어|\{\{user\}\})$/i.test(n));
+      const castNames = sceneCast.length >= 2
+        ? sceneCast.slice(0, 3)
+        : uniqueTexts([...presentNames, ...sceneCast], 3);
+      const npcName = castNames.includes(resolvedNpcName) ? resolvedNpcName : (castNames[0] || resolvedNpcName);
       const dataCount = Object.values(context.sources || {}).filter(Boolean).length;
 
       const playHtml = `
@@ -4971,6 +5188,7 @@
             <div class="gw-bar-row" style="margin-top:10px">
               <span class="gw-pill hot">추천 카트리지: ${CARTRIDGES[det.cartridgeId].icon} ${esc(CARTRIDGES[det.cartridgeId].label)}</span>
               <span class="gw-pill">상대 NPC: ${esc(npcName)}</span>
+              ${castNames.length > 1 ? `<span class="gw-pill">등장: ${castNames.map(n => esc(n)).join(' · ')}</span>` : ''}
               <button type="button" class="ext-app-btn primary" data-ext-action="gw2-launch" style="margin-left:auto">
                 ▶ 풀스크린 인터랙티브 스테이지 열기
               </button>

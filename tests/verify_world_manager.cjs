@@ -23292,6 +23292,31 @@ ${SDK_SOURCE}
         assert.ok(assets.layers.effectUrls.blush, 'blush effect layer loaded');
     });
 
+    await test('221. Game Weaver v3 multi-cast stage: every present NPC gets a slot and the persona is excluded', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '하프 엔터의 매니저가 되었다';
+        host.mockChar.chats[0].message = [
+            { role: 'user', name: 'User', chatId: 'gw4-u1', data: '두 사람을 번갈아 본다.' },
+            { role: 'char', name: '소연', chatId: 'gw4-a1', data: '소연이 팔짱을 낀 채 지원을 흘끗 본다. “지원, 네가 설명해.”' },
+            { role: 'char', name: '지원', chatId: 'gw4-a2', data: '지원이 한숨을 쉬며 고개를 든다. “소연도 알고 있잖아.”' }
+        ];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver_v3.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const S = { scopeId: 'chat-main-01' };
+        const launched = await api.launchStage({ ...S, cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const cast = plain(launched.session.cast);
+        assert.deepStrictEqual(cast, ['소연', '지원'], 'both present characters are cast');
+        assert.ok(launched.session.cast.includes(launched.session.activeNpc));
+        assert.ok(!launched.session.cast.includes('하프 엔터의 매니저가 되었다'), 'card title is not an actor');
+        assert.ok(!launched.session.cast.includes('User'), 'user persona is not an actor');
+        assert.ok(launched.session.npcName === '소연' || launched.session.npcName === '지원');
+        launched.session.close();
+    });
+
     await test('218. Hub home shows the JEV judgment engine card and version', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);
