@@ -1992,6 +1992,10 @@
 .gw-wrap{display:flex;flex-direction:column;gap:12px}
 .gw-card{background:var(--lb-panel2);border:1px solid var(--lb-line);border-radius:13px;padding:14px}
 .gw-card h4{margin:0 0 9px;font-size:var(--lb-fs-md);font-weight:600}
+.gw-card.gw-warn{border-color:rgba(241,194,91,.55);background:linear-gradient(160deg,rgba(241,194,91,.1),var(--lb-panel2) 55%)}
+.gw-preview{margin-top:9px}
+.gw-preview summary{cursor:pointer;font-size:var(--lb-fs-xs);color:var(--lb-muted)}
+.gw-preview pre{margin:7px 0 0;padding:9px 10px;border-radius:8px;background:#0b0e14;border:1px solid var(--lb-line);color:#d7dbe5;font:var(--lb-fs-xs)/1.55 var(--lb-mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
 .gw-muted{color:var(--lb-muted);font-size:var(--lb-fs-sm)}
 .gw-quote{margin:0;padding:12px 13px;border-left:3px solid var(--ext-accent);border-radius:0 10px 10px 0;background:#0d1119;color:#d7dbe5;font-size:var(--lb-fs-sm);line-height:1.65;white-space:pre-wrap}
 .gw-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
@@ -3924,11 +3928,8 @@
       if (!granted) return { ok: false, reason: 'denied' };
       const v = st.verdict;
       if (!v) return { ok: false, reason: 'no_verdict' };
-      const metaLine = v.lang === 'ko'
-        ? '(게임에서 정해진 장면 결과를 반영해 이어서 진행해 주세요. 게임·점수·UI는 언급하지 말고, 다음 행동을 기다리는 순간에서 멈춰 주세요.)'
-        : '(Continue from the scene outcome decided by the game. Do not mention the game, score, or UI. Stop on a live moment that waits for my next move.)';
-      // When prompt injection is off, the message itself must carry the result.
-      const text = settings().enabled === false ? verdictText(v) : metaLine;
+      // Always leave a visible result in the chat. This also keeps the game meaningful when LIBRA is not connected.
+      const text = verdictText(v);
       const wasApproved = v.approved;
       // Approve before sending so the live prompt block is ready when the message reaches the model.
       v.approved = true;
@@ -4321,12 +4322,25 @@
         </div>`;
     };
 
-    const renderResult = (st) => {
+    const renderConnectionNotice = (connected) => connected ? '' : `
+      <div class="gw-card gw-warn">
+        <h4>LIBRA 본체와 연결되지 않았습니다</h4>
+        <p class="gw-muted">게임은 로컬로 플레이할 수 있지만, <b>결과 자동 주입 · AI 설계 · 장기기억 연결</b>은 LIBRA 본체 연결이 필요합니다.</p>
+        <p class="gw-muted">LIBRA 허브 → 확장 → <b>외부 확장 연결(서드파티 IPC 허용)</b>에서 <b>libra_game_weaver</b>를 허용하거나, 코어를 최신 로컬 파일로 교체하세요. 연결 후 앱 상단의 <b>새로고침</b>을 누르면 이 배지가 사라집니다.</p>
+        <div class="gw-btns"><button type="button" class="ext-app-btn" data-ext-action="gw-open-hub">LIBRA 허브에서 연결하기</button></div>
+      </div>`;
+
+    const renderResult = (st, connected) => {
       const v = st.verdict;
       if (!v) return '';
       const meta = MODE_META[v.mode] || MODE_META.duel;
       const canSend = typeof getHostApi()?.sendChat === 'function';
-      const injectionOn = settings().enabled !== false;
+      const injectionOn = connected && settings().enabled !== false;
+      const statusText = !connected
+        ? 'LIBRA 미연결: [채팅에 결과 남기고 이어가기]를 누르면 결과가 채팅에 남고, AI가 그 내용을 바탕으로 이어서 씁니다.'
+        : (!injectionOn
+          ? '프롬프트 반영이 꺼져 있습니다. ⚙ 설정에서 [결과를 프롬프트에 반영]을 켜야 다음 응답에 적용됩니다.'
+          : (v.consumed ? '이 결과는 이미 다음 응답에 반영되었습니다.' : (v.approved ? '이 결과는 다음 응답에 자동으로 반영됩니다. 채팅으로 돌아가 이어서 행동해도 됩니다.' : '결과를 적용하면 다음 응답에 반영됩니다.')));
       return `
         <div class="gw-wrap">
           <div class="gw-card gw-result ${esc(v.outcome)}">
@@ -4337,10 +4351,14 @@
             <h3 style="margin:8px 0 5px;font-size:var(--lb-fs-lg)">${esc(v.title)}</h3>
             <p class="gw-quote">${esc(v.outcomeText || '')}</p>
             <div class="gw-chips">${ensureArray(v.stats).map(x => `<span class="gw-chip">${esc(x)}</span>`).join('')}</div>
-            <p class="gw-muted" style="margin:10px 0 0">${!injectionOn ? '프롬프트 반영이 꺼져 있습니다. ⚙ 설정에서 [결과를 프롬프트에 반영]을 켜야 다음 응답에 적용됩니다.' : (v.consumed ? '이 결과는 이미 다음 응답에 반영되었습니다.' : (v.approved ? '이 결과는 다음 응답에 자동으로 반영됩니다. 채팅으로 돌아가 이어서 행동해도 됩니다.' : '결과를 적용하면 다음 응답에 반영됩니다.'))}</p>
+            <p class="gw-muted" style="margin:10px 0 0">${statusText}</p>
+            <details class="gw-preview">
+              <summary>채팅에 남길 결과 문구 미리 보기</summary>
+              <pre>${esc(verdictText(v))}</pre>
+            </details>
             <div class="gw-btns">
-              ${v.approved ? '' : '<button type="button" class="ext-app-btn primary" data-ext-action="gw-approve">결과 적용</button>'}
-              ${canSend ? '<button type="button" class="ext-app-btn primary" data-ext-action="gw-send">채팅으로 이어가기</button>' : ''}
+              ${connected && !v.approved ? '<button type="button" class="ext-app-btn primary" data-ext-action="gw-approve">결과 적용</button>' : ''}
+              ${canSend ? `<button type="button" class="ext-app-btn primary" data-ext-action="gw-send">${connected ? '채팅으로 이어가기' : '채팅에 결과 남기고 이어가기'}</button>` : ''}
               <button type="button" class="ext-app-btn" data-ext-action="gw-copy">결과 복사</button>
               ${st.spec ? '<button type="button" class="ext-app-btn" data-ext-action="gw-again">같은 설계로 다시</button>' : ''}
               <button type="button" class="ext-app-btn danger" data-ext-action="gw-reset" data-ext-confirm="이 결과를 버리고 새 장면으로 돌아갈까요? 기록에는 남습니다." data-ext-confirm-label="새 장면">새 장면</button>
@@ -4348,16 +4366,17 @@
           </div>
           <div class="gw-card">
             <h4>이야기는 계속됩니다</h4>
-            <p class="gw-muted">게임은 지금 장면의 향방만 정했습니다. 이야기를 끝내거나 다음 사건을 미리 정하지 않습니다. 채팅으로 돌아가 다음 행동을 입력하면, AI가 이 결과를 전제로 이어서 씁니다.</p>
+            <p class="gw-muted">게임은 지금 장면의 향방만 정했습니다. 이야기를 끝내거나 다음 사건을 미리 정하지 않습니다. [채팅으로 이어가기] 또는 다음 행동 입력으로 AI가 이 결과를 전제로 이어서 씁니다.</p>
           </div>
         </div>`;
     };
 
-    const renderPlayTab = (st, scene, det, thumbs) => {
-      if (st.verdict && (!st.game || st.game.status !== 'playing')) return `<style>${GW_CSS}</style>${renderResult(st)}`;
-      if (st.game && st.game.status === 'playing') return `<style>${GW_CSS}</style>${renderGame(st, thumbs)}`;
-      if (st.spec) return `<style>${GW_CSS}</style>${renderBriefing(st, thumbs)}`;
-      return `<style>${GW_CSS}</style>${renderSetup(st, scene, det)}`;
+    const renderPlayTab = (st, scene, det, thumbs, connected) => {
+      const notice = renderConnectionNotice(connected);
+      if (st.verdict && (!st.game || st.game.status !== 'playing')) return `<style>${GW_CSS}</style>${notice}${renderResult(st, connected)}`;
+      if (st.game && st.game.status === 'playing') return `<style>${GW_CSS}</style>${notice}${renderGame(st, thumbs)}`;
+      if (st.spec) return `<style>${GW_CSS}</style>${notice}${renderBriefing(st, thumbs)}`;
+      return `<style>${GW_CSS}</style>${notice}${renderSetup(st, scene, det)}`;
     };
 
     const renderModesTab = (st, det) => `
@@ -4469,6 +4488,7 @@
         : analyzeSceneText(scene.text, { cast: scene.cast, override: st.selectedMode });
       const thumbs = await preloadThumbs(st.spec);
       const cfg = settings();
+      const connected = sdk.isConnected();
       const meta = (st.verdict && MODE_META[st.verdict.mode]) || (st.spec && MODE_META[st.spec.mode]) || MODE_META[det.mode];
       const badges = [
         st.verdict
@@ -4476,11 +4496,13 @@
           : (st.game && st.game.status === 'playing'
             ? `${meta.icon} ${meta.short} 진행 중`
             : (st.spec ? `${meta.icon} ${meta.short} 설계됨` : `${meta.icon} 추천: ${meta.short}`)),
-        cfg.enabled === false ? '결과 주입 꺼짐' : '결과 주입 켜짐',
+        connected
+          ? (cfg.enabled === false ? '결과 주입 꺼짐' : '결과 주입 켜짐')
+          : 'LIBRA 미연결 · 자동 주입 불가',
         scene.charName || st.spec?.charName || ''
       ].filter(Boolean);
       const headerActions = [
-        { action: 'gw-ai-build', label: '✦ AI 설계', title: '최근 장면을 읽고 AI로 게임을 설계합니다.', confirm: (st.spec || st.verdict || (st.game && st.game.status === 'playing')) ? '현재 설계·결과를 버리고 새로 설계할까요?' : '', confirmLabel: '새로 설계' },
+        { action: 'gw-ai-build', label: connected ? '✦ AI 설계' : '✦ AI 설계 (연결 필요)', title: connected ? '최근 장면을 읽고 AI로 게임을 설계합니다.' : 'LIBRA 본체에 연결한 뒤 사용할 수 있습니다.', confirm: (st.spec || st.verdict || (st.game && st.game.status === 'playing')) ? '현재 설계·결과를 버리고 새로 설계할까요?' : '', confirmLabel: '새로 설계' },
         { action: 'gw-reset', label: '초기화', danger: true, confirm: '이 채팅의 현재 게임·설계·결과를 지울까요? 기록은 남습니다.', confirmLabel: '지우기' }
       ];
       return {
@@ -4488,7 +4510,7 @@
         headerBadges: badges,
         headerActions,
         tabs: [
-          { id: 'play', label: '장면 게임', html: renderPlayTab(st, scene, det, thumbs) },
+          { id: 'play', label: '장면 게임', html: renderPlayTab(st, scene, det, thumbs, connected) },
           { id: 'modes', label: '모드', html: renderModesTab(st, det) },
           { id: 'history', label: st.history.length ? `기록 (${st.history.length})` : '기록', html: renderHistoryTab(st) }
         ],
@@ -4616,6 +4638,11 @@
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await scopeKeyOf(ctx);
         let st = await loadState(scopeId);
+        if (action === 'gw-open-hub') {
+          try { await sdk.ui.openHub('extensions'); return { refresh: false }; } catch (err) {
+            return { refresh: false, toast: `허브를 열지 못했습니다: ${err?.message || err}` };
+          }
+        }
         if (action === 'gw-pick-mode') {
           const mode = String(payload.mode || 'auto');
           st.selectedMode = MODE_ORDER.includes(mode) ? mode : 'auto';
@@ -4623,6 +4650,9 @@
           return { refresh: true };
         }
         if (action === 'gw-build' || action === 'gw-ai-build') {
+          if (action === 'gw-ai-build' && !sdk.isConnected()) {
+            return { refresh: true, toast: 'LIBRA 본체와 연결되지 않았습니다. 허브 → 확장 → 외부 확장 연결에서 libra_game_weaver를 허용하세요.' };
+          }
           if (action === 'gw-ai-build' && aiBusy) return { toast: '이미 설계 중입니다.', refresh: false };
           const useAI = action === 'gw-ai-build';
           if (useAI) aiBusy = true;
