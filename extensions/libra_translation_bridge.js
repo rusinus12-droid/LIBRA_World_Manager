@@ -13,7 +13,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.6.0">
+  // <libra-link-sdk version="1.7.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -1330,9 +1330,35 @@
                   const el = doc.createElement('div');
                   el.id = OVERLAY_ID;
                   el.className = 'libra-ext-app-overlay';
-                  el.addEventListener('click', onClick);
-                  el.addEventListener('change', onChange);
-                  el.addEventListener('input', onInput);
+                  // Some RisuAI builds forbid `change`/`input` listeners on host DOM elements.
+                  // Bind defensively so the app still opens; click-driven UI keeps working.
+                  const bindEl = (type, fn) => {
+                      try { el.addEventListener(type, fn); } catch (err) {
+                          try { console.warn(`[LibraLink] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                      }
+                  };
+                  bindEl('click', onClick);
+                  const changeBound = bindEl('change', onChange);
+                  const inputBound = bindEl('input', onInput);
+                  if (!changeBound || !inputBound) {
+                      // Delegated replacement so settings/selects/ranges still work when the host blocks input/change.
+                      const onFallback = (ev) => {
+                          const t = ev?.target;
+                          if (!t || !el.contains?.(t)) return;
+                          const tag = String(t.tagName || '').toLowerCase();
+                          const type = String(t.type || '').toLowerCase();
+                          if (!['input', 'select', 'textarea'].includes(tag)) return;
+                          if (ev.type === 'click' && !['checkbox', 'radio'].includes(type)) return;
+                          if (ev.type === 'pointerup' && type !== 'range') return;
+                          if (ev.type === 'keyup' && !['input', 'textarea', 'select'].includes(tag)) return;
+                          if (ev.type !== 'keyup' || tag === 'select') void onChange({ target: t });
+                          onInput({ target: t });
+                      };
+                      bindEl('keyup', onFallback);
+                      bindEl('focusout', onFallback);
+                      bindEl('pointerup', onFallback);
+                      bindEl('click', onFallback);
+                  }
                   const escHandler = (ev) => {
                       if (ev?.key !== 'Escape') return;
                       if (appState?.confirm) { appState.confirm = null; void paintConfirm(); return; }
@@ -1570,6 +1596,20 @@
                   embedMany: (texts) => request('embedding.embedMany', [texts], SDK_CONFIG.EMBED_MANY_TIMEOUT_MS),
                   similarity: async (a, b) => cosine(a, b),
                   getStatus: () => request('embedding.getStatus', [])
+              }),
+              // JEV: deterministic NPC judgment / real-time encounter engine (separate from AI & embedding).
+              jev: Object.freeze({
+                  compile: (plan, opts = {}) => request('jev.compile', [plan, opts], 8000),
+                  validate: (plan) => request('jev.validate', [plan], 8000),
+                  create: (plan, opts = {}) => request('jev.create', [plan, opts], 8000),
+                  next: (runtime) => request('jev.next', [runtime], 8000),
+                  resolve: (runtime, result = {}) => request('jev.resolve', [runtime, result], 8000),
+                  judge: (runtime, opts = {}) => request('jev.judge', [runtime, opts], 8000),
+                  decide: (plan, state = {}, opts = {}) => request('jev.decide', [plan, state, opts], 8000),
+                  snapshot: (runtime) => request('jev.snapshot', [runtime], 8000),
+                  restore: (plan, snapshot = {}) => request('jev.restore', [plan, snapshot], 8000),
+                  evaluate: (expr, state = {}) => request('jev.evaluate', [expr, state], 4000),
+                  getStatus: () => request('jev.getStatus', [], 4000)
               }),
               storage: storageApi,
               ipc: Object.freeze({
@@ -1902,7 +1942,7 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.6.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.7.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
@@ -3090,6 +3130,7 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
       { key: 'aiRisuMode', type: 'select', defaultValue: 'translate', label: 'RisuAI 요청 모드 (RisuAI 보조 모델 선택 시)', options: AI_RISU_MODE_OPTIONS, section: '🤖 번역 전용 AI 모델' },
       { key: 'aiRisuStaticModel', type: 'string', defaultValue: '', label: 'RisuAI 고정 모델 지정 (선택)', placeholder: '비워두면 RisuAI 설정 모델 사용', section: '🤖 번역 전용 AI 모델' },
       { key: 'aiAllowPlugins', type: 'boolean', defaultValue: false, label: 'RisuAI 플러그인 훅 허용 (allowPlugins)', description: 'RisuAI 보조 모델 사용 시에만 적용됩니다. 보통 꺼두세요.', section: '🤖 번역 전용 AI 모델' },
+      { key: 'autoFallbackOtherAx', type: 'boolean', defaultValue: true, label: '번역 실패 시 otherAx로 1회 자동 재시도', description: 'RisuAI translate 모델이 빈 응답·거부·오류를 내면, 기존 보조 모델(otherAx)로 한 번 더 번역을 시도합니다. 둘 다 실패하면 원문이 전송되고 오류가 표시됩니다.', section: '🤖 번역 전용 AI 모델' },
       {
         key: 'stylePreset', type: 'select', defaultValue: 'natural', label: '번역 문체 프리셋', section: '문체 · 연속성',
         options: [
@@ -3291,10 +3332,13 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
 
     const trackJob = (promise) => {
       inFlightJobs.add(promise);
-      promise.finally(() => {
+      const cleanup = () => {
         inFlightJobs.delete(promise);
         void syncDockUi();
-      });
+      };
+      // `.finally()`가 만든 파생 프로미스는 원본이 거부되면 처리되지 않은 거부가 되므로,
+      //   성공/실패 양쪽을 직접 받아 정리한다. (번역 모델 실패 시 프로세스 경고 방지)
+      promise.then(cleanup, cleanup);
       void syncDockUi();
       return promise;
     };
@@ -4061,7 +4105,10 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
       try {
         const cfg = settings();
         const maxTokens = clamp(Number(overrideOpts?.maxTokens || cfg.maxTokens || 8192), 512, 16000, 8192);
-        const routeOpts = resolveBridgeLlmCallOptions(cfg, maxTokens);
+        // [자동 폴백] forceCoreRoute면 전용 모델/강제 프로필을 버리고 RisuAI의 otherAx 모드를 쓴다.
+        const routeOpts = overrideOpts?.forceCoreRoute === true
+          ? { mode: 'otherAx' }
+          : resolveBridgeLlmCallOptions(cfg, maxTokens);
         const raw = await sdk.llm.call(systemPrompt, userPrompt, {
           title,
           label,
@@ -4096,7 +4143,8 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
       ctx = null,
       cfg = settings(),
       extraInstruction = '',
-      throwOnError = false
+      throwOnError = false,
+      forceCoreRoute = false
     } = {}) => {
       const srcText = String(rawMarkup ?? '');
       if (!srcText.trim()) return srcText;
@@ -4151,7 +4199,8 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
             sys,
             usr,
             `${sMeta.koName} → ${tMeta.koName} 추론 번역`,
-            `translation-bridge:reasoning:${langPair}`
+            `translation-bridge:reasoning:${langPair}`,
+            { forceCoreRoute }
           ));
           let trBody = cleanTranslationReply(rawReply);
           if (!trBody || detectTranslationRefusal(trBody)) {
@@ -4183,6 +4232,7 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
       const pair = resolveTranslationPair(opts, env.prose || env.leadingPrefix);
       const { sourceLang, targetLang, langPair, isUserInputMode } = pair;
       const cfg = settings();
+      const forceCoreRoute = opts?.forceCoreRoute === true;
       const includeReasoning = isReasoningTranslationIncluded(cfg, opts) && !isUserInputMode;
       if (!env.prose && !(includeReasoning && env.leadingPrefix)) {
         return {
@@ -4216,6 +4266,7 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
           ctx,
           cfg,
           extraInstruction,
+          forceCoreRoute,
           throwOnError: true
         });
         const fullOutput = joinEnvelope(translatedLeadingPrefix || env.leadingPrefix, '', env.trailingSuffix);
@@ -4391,7 +4442,7 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
             usr,
             `${srcMeta.koName} → ${tgtMeta.koName} 번역${partTag ? ` ${partTag}` : ''}`,
             `translation-bridge:${langPair}`,
-            callMaxTokens ? { maxTokens: callMaxTokens } : {}
+            callMaxTokens ? { maxTokens: callMaxTokens, forceCoreRoute } : { forceCoreRoute }
           );
           replyMeta = await trackJob(job);
           const cleanedCandidate = cleanTranslationReply(replyMeta.text);
@@ -4453,6 +4504,7 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
           ctx,
           cfg,
           extraInstruction,
+          forceCoreRoute,
           throwOnError: false
         })
         : Promise.resolve('');
@@ -4517,6 +4569,38 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
         fullOutput,
         glossaryHits: ctx.glossaryHits
       };
+    };
+
+    // [자동 폴백] 번역용 RisuAI 모델(translate)이 빈 응답·거부·오류를 내면
+    //   기존 동작이던 otherAx 모드로 한 번 더 번역한다. 둘 다 실패하면 상세 오류를 던져 UI에 표시한다.
+    const translateTextWithFallback = async (rawText, opts = {}) => {
+      const cfg = settings();
+      if (opts?.allowFallback === false || cfg.autoFallbackOtherAx === false) {
+        return translateText(rawText, opts);
+      }
+      try {
+        return await translateText(rawText, opts);
+      } catch (firstErr) {
+        const firstMessage = String(firstErr?.message || firstErr);
+        if (firstErr?.code === 'CANCELLED' || firstErr?.name === 'AbortError' || /취소/.test(firstMessage)) {
+          throw firstErr;
+        }
+        sdk.log?.('warn', `번역 실패(${firstMessage}) → otherAx 모드로 1회 재시도`);
+        try {
+          return await translateText(rawText, {
+            ...opts,
+            forceCoreRoute: true,
+            allowFallback: false
+          });
+        } catch (fallbackErr) {
+          const fallbackMessage = String(fallbackErr?.message || fallbackErr);
+          const combined = new Error(`${firstMessage} / 대체 번역(otherAx)도 실패: ${fallbackMessage}`);
+          combined.code = fallbackErr?.code || firstErr?.code || 'TRANSLATION_FALLBACK_FAILED';
+          combined.firstError = firstErr;
+          combined.fallbackError = fallbackErr;
+          throw combined;
+        }
+      }
     };
 
     // ── Post-Commit ChatId Binder & MemorySync Nudge ──
@@ -4685,7 +4769,7 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
 
       let tr;
       try {
-        tr = await translateText(sourceForInputTr, {
+        tr = await translateTextWithFallback(sourceForInputTr, {
           isUserInput: true,
           sourceLang: detectedSrc,
           targetLang: targetModelLang,
@@ -4896,7 +4980,7 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
 
     const runPostCommitOutputTranslation = async (scopeId, pendingEntryId, rawModelContent, srcLang, tgtLang) => {
       try {
-        const tr = await translateText(rawModelContent, { sourceLang: srcLang, targetLang: tgtLang, scopeId });
+        const tr = await translateTextWithFallback(rawModelContent, { sourceLang: srcLang, targetLang: tgtLang, scopeId });
         if (!tr.ok || (!tr.translatedProse && !tr.translatedLeadingPrefix) || stopped) return;
         clearBridgeError();
         const live = await readLiveChat();
@@ -5011,7 +5095,7 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
           return content;
         }
 
-        const tr = await translateText(content, { sourceLang: detectedSrc, targetLang: userLang, scopeId });
+        const tr = await translateTextWithFallback(content, { sourceLang: detectedSrc, targetLang: userLang, scopeId });
         if (!tr.ok || tr.skipped || (!tr.translatedProse && !tr.translatedLeadingPrefix)) return content;
         clearBridgeError();
         const pendingId = newId('pending-a');
@@ -5230,7 +5314,7 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
 
       let tr;
       try {
-        tr = await translateText(sourceForTr, {
+        tr = await translateTextWithFallback(sourceForTr, {
           isUserInput: isUserInputMode,
           sourceLang: srcLang,
           targetLang: tgtLang,
@@ -6824,7 +6908,7 @@ const buildMultilingualStylePrompt = (stylePreset = 'natural', targetLang = 'ko'
           }
           const t0 = now();
           try {
-            const r = await translateText(input, { sourceLang: srcLang, targetLang: tgtLang, scopeId });
+            const r = await translateTextWithFallback(input, { sourceLang: srcLang, targetLang: tgtLang, scopeId });
             sandboxState = {
               srcLang,
               tgtLang,

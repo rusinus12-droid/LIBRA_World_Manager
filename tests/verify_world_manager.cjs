@@ -727,7 +727,7 @@ const test = async (name, fn) => {
         assert.ok(after.some(m => String(m.content).includes('[LIBRA Live Context') && (String(m.content).includes('[현재 장면 사실]') || String(m.content).includes('[이번 턴 실행 지시]'))));
     });
 
-    await test('22. RisuAI auxiliary model (ARAYA-style runLLMModel): modes, staticModel, allowPlugins, stream/think extraction, fail, timeout, self-call guard, memory sync & extension llm:aux', async () => {
+    await test('22. RisuAI auxiliary model (ARAYA-style runLLMModel): modes, 작업별 모드 자동 선택, staticModel, allowPlugins, stream/think extraction, fail, timeout, self-call guard, memory sync & extension llm:aux', async () => {
         const host = createRisuHost();
         const L = await bootCore(host);
         await L.Config.update({ setup: { completed: true, step: 'done' } });
@@ -742,6 +742,7 @@ const test = async (name, fn) => {
         assert.ok(root.innerHTML.includes('RisuAI 보조 모델 바로 쓰기'), 'quick switch button shown when runLLMModel exists');
         await gui._act('use-risu-aux', { profile: 'primary', base: 'llm' });
         assert.ok(root.innerHTML.includes('RisuAI 요청 모드') && root.innerHTML.includes('staticModel') && root.innerHTML.includes('allowPlugins'));
+        assert.ok(root.innerHTML.includes('작업별 요청 모드 자동 선택'), '작업별 모드 자동 선택 스위치 노출');
         assert.ok(!root.innerHTML.includes('data-bind="llm.key"'), 'API key field hidden for risuai_aux');
 
         const bindSet = async (bind, value, type = 'text') => {
@@ -754,6 +755,7 @@ const test = async (name, fn) => {
         await bindSet('llm.risuMode', 'translate');
         await bindSet('llm.risuStaticModel', 'gemini-flash');
         await bindSet('llm.allowPlugins', true, 'checkbox');
+        await bindSet('llm.risuTaskMode', false, 'checkbox');
         await bindSet('llm.timeout', 45000, 'number');
         await gui._act('save', { section: 'ai' });
         gui.close();
@@ -763,6 +765,8 @@ const test = async (name, fn) => {
         assert.strictEqual(pub.llm.risuMode, 'translate');
         assert.strictEqual(pub.llm.risuStaticModel, 'gemini-flash');
         assert.strictEqual(pub.llm.allowPlugins, true);
+        assert.strictEqual(pub.llm.risuTaskMode, false, '작업별 모드 자동 선택 OFF 저장');
+        await L.Config.update({ llm: { risuTaskMode: true } });
         assert.strictEqual(L.AI.getStatus().primary.ready, true);
         assert.strictEqual(L.AI.getStatus().primary.model, 'translate · gemini-flash');
 
@@ -787,6 +791,24 @@ const test = async (name, fn) => {
         const syncRes = await L.Memory.syncNow({ excludeRecentTurns: 0 });
         assert.strictEqual(syncRes.ok, true, JSON.stringify(syncRes));
         assert.strictEqual(syncRes.summarizedL0, 1);
+
+        // [v4.11.3] 작업별 요청 모드 자동 선택: 기억은 memory, 번역은 translate, 감정은 emotion.
+        const l0Call = host.runLlmCalls.find(c => String(c?.messages?.[0]?.content || '').includes('4-axis packet'));
+        assert.ok(l0Call, 'L0 memory call recorded');
+        assert.strictEqual(l0Call.mode, 'memory', '기억 L0 요청은 RisuAI memory 모드로 라우팅');
+        const lastMode = () => host.runLlmCalls[host.runLlmCalls.length - 1].mode;
+        await L.AI.call('SYS_MEM', 'USR_MEM', { task: 'memoryL0' });
+        assert.strictEqual(lastMode(), 'memory', 'memoryL0 → memory');
+        await L.AI.call('SYS_TR', 'USR_TR', { task: 'ext:libra_translation_bridge' });
+        assert.strictEqual(lastMode(), 'translate', '번역 브리지 → translate');
+        await L.AI.call('SYS_VD', 'USR_VD', { task: 'ext:libra_voice_director' });
+        assert.strictEqual(lastMode(), 'emotion', '보이스 디렉터 → emotion');
+        await L.AI.call('SYS_OTHER', 'USR_OTHER', { task: 'ext:libra_world_core' });
+        assert.strictEqual(lastMode(), 'translate', '매핑 없는 작업은 프로필 모드(translate) 유지');
+        await L.Config.update({ llm: { risuTaskMode: false } });
+        await L.AI.call('SYS_MEM2', 'USR_MEM2', { task: 'memoryL0' });
+        assert.strictEqual(lastMode(), 'translate', 'risuTaskMode OFF → 프로필 모드 고정');
+        await L.Config.update({ llm: { risuTaskMode: true } });
 
         const extRes = await L._internal.LinkBridge.request('libra_world_core', 'selfCheck', [], 5000);
         assert.strictEqual(extRes.ok, true);
@@ -16678,7 +16700,7 @@ const test = async (name, fn) => {
         }, 5, '종탑', '밤', {});
         assert.ok(stateLockBlock.includes('의상=검은 코트') && !stateLockBlock.includes('붉은 드레스'), `locked field on primary character must not be overwritten by newer unlocked alias row: ${stateLockBlock}`);
 
-        // Single cleanup() execution, version 1.6.0, setTurnTag missing turnId, & RisuAuxiliaryProvider failure exemption
+        // Single cleanup() execution, version 1.7.0, setTurnTag missing turnId, & RisuAuxiliaryProvider failure exemption
         let cleanupCount = 0;
         const probeCode = `//@name libra_theme_studio
 //@display-name CleanupProbe
@@ -16698,7 +16720,7 @@ ${SDK_SOURCE}
         host.load(probeCode, { quiet: true });
         await waitFor(() => linkedIds(host).includes('test.cleanup.probe') && host.sandboxOf('libra_theme_studio').__probeSdk, 4000, 'cleanup probe linked');
         const probeSb = host.sandboxOf('libra_theme_studio');
-        assert.strictEqual(probeSb.__sdkVersion, '1.6.0', 'LibraLink.version must match 1.6.0');
+        assert.strictEqual(probeSb.__sdkVersion, '1.7.0', 'LibraLink.version must match 1.7.0');
         // setTurnTag on missing turnId returns false without phantom cache
         const tagMissingOk = await probeSb.__probeSdk.memory.setTurnTag('non-existent-turn-id', { test: 1 });
         assert.strictEqual(tagMissingOk, false, 'setTurnTag returns false for unknown turnId');
@@ -17220,7 +17242,7 @@ ${SDK_SOURCE}
         let sawAuxStartBeforeRunLlm = false;
         host.runLlmResponder = async (payload) => {
             const evts = events();
-            sawAuxStartBeforeRunLlm = evts.some(e => e.msg?.type === 'aux-start' && e.msg?.task === 'memoryL0' && e.msg?.mode === 'otherAx');
+            sawAuxStartBeforeRunLlm = evts.some(e => e.msg?.type === 'aux-start' && e.msg?.task === 'memoryL0' && e.msg?.mode === 'memory');
             // Prompt sent to runLLMModel must remain completely clean (no injected bridge markers)
             assert.strictEqual(payload.messages[0].content, 'SYS_169_CLEAN_SYSTEM_PROMPT');
             assert.strictEqual(payload.messages[1].content, 'USR_169_CLEAN_USER_CONTENT');
@@ -22613,6 +22635,525 @@ ${SDK_SOURCE}
 
         host.llmReply = null;
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('213. Translation Bridge: translate 모델 실패 시 otherAx 자동 폴백 + 실패 사유 표시', async () => {
+        const TR_BRIDGE = 'extensions/libra_translation_bridge.js';
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        await L.Config.update({
+            setup: { completed: true },
+            llm: { provider: 'risuai_aux', risuMode: 'translate', risuTaskMode: true, allowPlugins: true },
+            auxLlm: { enabled: false }
+        });
+        host.install(TR_BRIDGE);
+        await waitFor(() => linkedIds(host).includes('libra.translation.bridge'), 6000, 'translation bridge linked');
+        const tbApi = host.sandboxOf('libra_translation_bridge').LIBRA_TranslationBridgeAPI;
+        assert.ok(tbApi, 'Translation Bridge API ready');
+
+        const seenModes = [];
+        host.runLlmResponder = async (payload) => {
+            seenModes.push(payload.mode);
+            if (payload.mode === 'translate') return { type: 'fail', result: 'translate model down' };
+            if (payload.mode === 'otherAx') return { type: 'success', result: 'I raise the candle high and inspect the gap in the clocktower gate.' };
+            return { type: 'success', result: 'OK' };
+        };
+
+        host.mockChar.chats[0].message = [{ role: 'user', chatId: 'fb-u1', data: '촛불을 높이 들고 종탑 정문 틈을 살핀다.' }];
+        const out = await host.runBeforeRequest([
+            { role: 'system', content: 'You are an English RP narrator.' },
+            { role: 'user', content: '촛불을 높이 들고 종탑 정문 틈을 살핀다.', memo: 'fb-u1' }
+        ], 'model');
+        const msgs = Array.isArray(out) ? out : out.messages;
+        const tail = String(msgs[msgs.length - 1]?.content || '');
+        assert.ok(tail.includes('I raise the candle high'), `fallback translation applied: ${tail}`);
+        assert.deepStrictEqual(seenModes.slice(0, 2), ['translate', 'otherAx'], `translate -> otherAx fallback: ${seenModes.join(',')}`);
+
+        // 폴백까지 실패하면 원문을 유지하고 오류 배너용 메시지를 남긴다.
+        host.runLlmResponder = async (payload) => {
+            seenModes.push(payload.mode);
+            return { type: 'fail', result: `${payload.mode} down` };
+        };
+        const out2 = await host.runBeforeRequest([
+            { role: 'system', content: 'You are an English RP narrator.' },
+            { role: 'user', content: '촛불을 높이 들고 다시 종탑 정문을 살핀다.', memo: 'fb-u2' }
+        ], 'model');
+        const msgs2 = Array.isArray(out2) ? out2 : out2.messages;
+        const tail2 = String(msgs2[msgs2.length - 1]?.content || '');
+        assert.ok(tail2.includes('다시 종탑 정문을 살핀다'), 'both failures keep original text');
+        assert.deepStrictEqual(seenModes.slice(2, 4), ['translate', 'otherAx'], `second attempt also falls back: ${seenModes.join(',')}`);
+        const lastErr = tbApi.getLastError();
+        assert.ok(lastErr && /otherAx/.test(String(lastErr.message || '')), `last error shows fallback failure: ${JSON.stringify(lastErr)}`);
+    });
+
+    await test('214. Game Weaver: scene-aware mini-games read the chat, reuse character assets, and decide the next beat without ending it', async () => {
+        const GAME = 'extensions/libra_game_weaver.js';
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        await L.Config.update({ memory: { excludeRecentTurns: 0 } });
+        host.mockChar.chats[0].message = [
+            { role: 'user', name: 'User', chatId: 'gw-u1', data: '복도 끝에서 경비가 다가온다. 나는 에리스와 함께 숨을 죽였다. 몰래 오른쪽 문으로 가야 한다.' },
+            { role: 'char', name: '에리스', chatId: 'gw-a1', data: '에리스가 낮게 속삭였다. "저 경비가 지나갈 때까지 기다렸다가, 레이저 벽을 피해 오른쪽 문으로."' },
+            { role: 'user', name: 'User', chatId: 'gw-u2', data: '좋아. 소리 없이 움직이자. 레이저에 닿으면 끝이야.' }
+        ];
+        host.mockChar.image = 'assets/eris.png';
+        host.mockAssets.set('assets/eris.png', 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+        host.install(GAME);
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver'), 8000, 'game weaver linked');
+        const api = host.sandboxOf('libra_game_weaver').LIBRA_GameWeaverAPI;
+        assert.ok(api, 'LIBRA_GameWeaverAPI exposed');
+        assert.deepStrictEqual(
+            host.permissionRequests.filter(r => r.by === 'libra_game_weaver').map(r => r.permission).sort(),
+            ['db', 'sendChat'],
+            'declares DB read + chat delivery'
+        );
+        const S = { scopeId: 'chat-main-01' };
+
+        // 1) The same chat material is classified into genuinely different game modes.
+        const detect = (t) => plain(api.analyzeScene(t)).mode;
+        assert.strictEqual(detect('검을 뽑아 공격한다. 피가 튄다. 결투다.'), 'duel');
+        assert.strictEqual(detect('어두운 미로에서 출구를 찾아야 한다. 열쇠로 문을 연다.'), 'maze');
+        assert.strictEqual(detect('경비의 시야를 피해 몰래 숨는다. 레이저 벽에 닿으면 죽는다.'), 'stealth');
+        assert.strictEqual(detect('벽돌을 쌓아 탑을 세운다. 블록을 쌓아 층을 완성한다.'), 'stack');
+        assert.strictEqual(detect('그를 설득해 협상하자. 대화로 약속을 받아낸다.'), 'parley');
+        assert.strictEqual(detect('봉인된 마법진의 룬 문양 순서를 맞춰야 한다. 수수께끼를 풀어라.'), 'lock');
+
+        // 2) AI designs a bespoke game from the scene; the numbers are clamped, and the existing asset is reused.
+        let aiSpecCall = 0;
+        host.llmReply = (sys) => {
+            if (!/Game Weaver|scene-to-mini-game/i.test(sys)) return null;
+            aiSpecCall += 1;
+            return JSON.stringify({
+                mode: 'duel',
+                title: '복도의 결투',
+                scene: '경비를 피하려는 순간, 그림자에서 추격자가 나타난다.',
+                stakes: '들키면 에리스와 함께 잡힌다.',
+                goal: '추격자의 공세를 꺾고 복도를 빠져나간다.',
+                risk: '밀리면 부상을 입고 문이 봉쇄된다.',
+                difficulty: 4,
+                cast: [
+                    { name: '서지훈', side: 'hero', role: '주인공' },
+                    { name: '에리스', side: 'foe', role: '추격자' }
+                ],
+                params: { playerHp: 999, playerAtk: 999, foeHp: 999, foeAtk: 999, rounds: 999 },
+                outcomes: {
+                    success: '서지훈이 추격자를 밀어내고 문을 연다.',
+                    partial: '문은 열리지만 추격자가 뒤따른다.',
+                    failure: '복도가 봉쇄되고 두 사람은 갇힌다.'
+                }
+            });
+        };
+        const built = plain(await api.buildGame({ ...S, ai: true }));
+        assert.strictEqual(built.spec.mode, 'duel');
+        assert.strictEqual(built.spec.source, 'ai');
+        assert.strictEqual(built.spec.params.playerHp, 32, 'player HP clamped');
+        assert.strictEqual(built.spec.params.foeHp, 48, 'foe HP clamped');
+        assert.strictEqual(built.spec.params.rounds, 14, 'rounds clamped');
+        assert.ok(built.spec.cast.some(c => c.name === '에리스' && c.assetKey === 'assets/eris.png'), 'existing character asset mapped to cast');
+        assert.strictEqual(aiSpecCall, 1, 'AI scene design requested once on explicit action');
+
+        const started = plain(await api.startGame(S));
+        assert.strictEqual(started.ok, true, JSON.stringify(started));
+        assert.strictEqual(started.game.mode, 'duel');
+        let lastAct = null;
+        for (let i = 0; i < 24; i += 1) {
+            lastAct = plain(await api.act(S, 'strike', {}));
+            if (!lastAct.ok || (lastAct.game && lastAct.game.status !== 'playing')) break;
+        }
+        assert.ok(lastAct.verdict, 'a finished game produces a verdict');
+        assert.ok(['success', 'partial', 'failure'].includes(lastAct.verdict.outcome));
+        assert.ok(lastAct.verdict.score >= 0 && lastAct.verdict.score <= 100);
+        assert.strictEqual(plain(await api.history(S)).length, 1, 'verdict recorded in history');
+
+        // 3) Every mode is a real, playable deterministic engine with its own state and ending.
+        const modeSpecBase = (mode) => plain(api.normalizeSpec({
+            mode,
+            title: `test-${mode}`,
+            cast: [{ name: '에리스', side: 'hero', role: '주인공' }, { name: '경비', side: 'foe', role: '상대' }]
+        }, { text: `테스트 장면 ${mode}`, cast: ['에리스', '경비'], charName: '경비' }));
+        for (const mode of ['duel', 'maze', 'stealth', 'stack', 'parley', 'lock']) {
+            const spec = modeSpecBase(mode);
+            let g = plain(api.createGame(spec, 0x51A7 + mode.length));
+            assert.strictEqual(g.mode, mode, `${mode} game starts`);
+            const dirs = [['up', 1], ['right', 2], ['down', 4], ['left', 8]];
+            for (let i = 0; i < 300 && g.status === 'playing'; i += 1) {
+                if (mode === 'lock') {
+                    if (g.lock.guess.length < g.lock.length) {
+                        const sym = g.lock.code[g.lock.guess.length];
+                        g = plain(api.applyAction(g, spec, 'pick', { sym })).game;
+                    } else {
+                        g = plain(api.applyAction(g, spec, 'submit', {})).game;
+                    }
+                    continue;
+                }
+                let action = 'strike';
+                let payload = {};
+                if (mode === 'maze') {
+                    const dir = dirs[i % dirs.length][0];
+                    action = 'move';
+                    payload = { dir };
+                } else if (mode === 'stealth') action = 'wait';
+                else if (mode === 'stack') action = 'drop';
+                else if (mode === 'parley') action = 'empathy';
+                const res = plain(api.applyAction(g, spec, action, payload));
+                assert.strictEqual(res.ok, true, `${mode} action accepted`);
+                g = res.game;
+            }
+            assert.notStrictEqual(g.status, 'playing', `${mode} reaches an ending`);
+            const verdict = plain(api.verdictOf(g, spec, 7));
+            assert.ok(['success', 'partial', 'failure'].includes(verdict.outcome), `${mode} verdict outcome`);
+            assert.ok(verdict.score >= 0 && verdict.score <= 100, `${mode} score range`);
+            assert.strictEqual(verdict.turnIdx, 7, `${mode} verdict keeps the anchor turn`);
+        }
+
+        // 4) The verdict is injected exactly once, in the live tier, and forbids ending the chat.
+        const v1 = plain(await api.getState(S)).verdict;
+        assert.ok(v1, 'existing verdict');
+        const contribs = plain(await kernelOf(host).collectPromptContributions({ scopeId: S.scopeId, turn: v1.turnIdx + 1, userText: '이어서' }));
+        const gwContribution = contribs.find(c => c.extensionId === 'libra.game.weaver' && c.label === 'Game Weaver Outcome');
+        assert.ok(gwContribution, 'live contribution present');
+        assert.strictEqual(gwContribution.tier, 'live');
+        assert.ok(gwContribution.text.includes('Scene Outcome Decided'));
+        assert.ok(gwContribution.text.includes('Do NOT end the chat'));
+        assert.ok(gwContribution.text.includes('Result:'));
+        await api.consume(S);
+        const afterConsume = plain(await kernelOf(host).collectPromptContributions({ scopeId: S.scopeId, turn: v1.turnIdx + 1, userText: '이어서' }));
+        assert.ok(!afterConsume.some(c => c.extensionId === 'libra.game.weaver'), 'consumed verdict is not injected again');
+
+        // 4b) autoApply off: the result waits for explicit approval before it can reach the prompt.
+        await kernelOf(host).updateSettings('libra.game.weaver', { autoApply: false });
+        await api.reset(S);
+        await api.buildGame({ ...S, mode: 'duel' });
+        await api.startGame(S);
+        let pending = null;
+        for (let i = 0; i < 24; i += 1) {
+            pending = plain(await api.act(S, 'strike', {}));
+            if (!pending.ok || (pending.game && pending.game.status !== 'playing')) break;
+        }
+        assert.ok(pending.verdict, 'manual-apply verdict created');
+        assert.strictEqual(pending.verdict.approved, false, 'autoApply off leaves approval pending');
+        const withheld = plain(await kernelOf(host).collectPromptContributions({ scopeId: S.scopeId, turn: pending.verdict.turnIdx + 1, userText: '이어서' }));
+        assert.ok(!withheld.some(c => c.extensionId === 'libra.game.weaver'), 'unapproved result is withheld');
+        await api.setApproved(S, true);
+        const released = plain(await kernelOf(host).collectPromptContributions({ scopeId: S.scopeId, turn: pending.verdict.turnIdx + 1, userText: '이어서' }));
+        assert.ok(released.some(c => c.extensionId === 'libra.game.weaver'), 'approved result is injected');
+        await kernelOf(host).updateSettings('libra.game.weaver', { autoApply: true });
+
+        // 5) UI: mode select → build → start → move, with the existing asset visible.
+        await api.reset(S);
+        const opened = await kernelOf(host).openUiApp('libra.game.weaver', S);
+        assert.strictEqual(opened.ok, true, JSON.stringify(opened));
+        const overlay = host.plugins.get('libra_game_weaver').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay, 'app overlay');
+        const html = () => overlay.innerHTML;
+        assert.ok(html().includes('이 장면에 맞는 게임'), 'setup tab');
+        assert.ok(html().includes('data-ext-action="gw-build"'));
+        const fake = (attr, action, data = {}, fields = null) => {
+            const form = fields ? { querySelectorAll: () => Object.entries(fields).map(([name, value]) => ({ type: typeof value === 'boolean' ? 'checkbox' : 'text', value, checked: value === true, getAttribute: k => (k === 'name' ? name : null) })) } : null;
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: sel => (sel === '[data-ext-form]' ? form : null) };
+            return { type: 'button', value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+        };
+        const click = (action, data, fields) => overlay.dispatch('click', { target: fake('data-ext-action', action, data, fields) });
+        await click('gw-pick-mode', { mode: 'maze' });
+        await click('gw-build');
+        assert.ok(html().includes('게임 시작'), 'briefing shown');
+        assert.ok(html().includes('<img class="gw-av"'), 'existing asset rendered in briefing');
+        assert.ok(html().includes('data:image/png'), 'asset decoded to a data URL');
+        await click('gw-start');
+        assert.ok(html().includes('gw-maze'), 'maze board rendered');
+        const beforeMove = plain(await api.getState(S));
+        await click('gw-act', { move: 'right' });
+        let afterMove = plain(await api.getState(S));
+        if (afterMove.game.turn === beforeMove.game.turn) {
+            await click('gw-act', { move: 'down' });
+            afterMove = plain(await api.getState(S));
+        }
+        assert.ok(afterMove.game.turn > beforeMove.game.turn, 'a maze step advanced the game');
+
+        // 6) Abandoning makes a failure verdict, and the chat handoff uses sendChat with the permission prompt.
+        await click('gw-abandon');
+        assert.ok(html().includes('gw-result'), 'result card after abandoning');
+        const beforeSend = host.sentChats.length;
+        await click('gw-send');
+        await waitFor(() => host.sentChats.length > beforeSend, 3000, 'verdict sent to chat');
+        const sent = host.sentChats[host.sentChats.length - 1];
+        assert.strictEqual(sent.by, 'libra_game_weaver');
+        assert.ok(sent.text.includes('장면 결과'));
+        assert.ok(host.permissionRequests.some(r => r.by === 'libra_game_weaver' && r.permission === 'sendChat' && r.granted));
+
+        // 7) A heuristic fallback still works without any AI reply.
+        host.llmReply = null;
+        await api.reset(S);
+        const fallback = plain(await api.buildGame({ ...S, ai: true }));
+        assert.strictEqual(fallback.spec.source, 'heuristic');
+        assert.strictEqual(fallback.spec.mode, 'stealth', 'heuristic reads the chat and picks the stealth game');
+        assert.ok(api.modes.includes(fallback.spec.mode));
+        assert.ok(fallback.spec.outcomes.success.length > 0);
+
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('215. Host policy blocking input/change listeners: LIBRA GUI and extension app overlays still open and fallbacks save', async () => {
+        const host = createRisuHost({ blockFormListeners: true, quiet: true });
+        const L = await bootCore(host);
+        await waitFor(() => L._internal.LibraGUI.isOpen(), 4000, 'wizard opens despite blocked listeners');
+        const gui = L._internal.LibraGUI;
+        assert.strictEqual(gui.getState().mode, 'wizard');
+        const root = gui._root();
+        assert.ok(root.innerHTML.includes('처음 시작하기'), 'wizard renders');
+        assert.strictEqual(root.listenerCount('input'), 0, 'host blocks input listeners');
+        assert.strictEqual(root.listenerCount('change'), 0, 'host blocks change listeners');
+        assert.ok(root.listenerCount('keyup') > 0 && root.listenerCount('focusout') > 0 && root.listenerCount('pointerup') > 0, 'delegated fallbacks are bound');
+
+        // Move to the API form, then verify the keyup fallback writes a data-bind field.
+        await gui._act('wiz-next');
+        await tick(30);
+        const keyField = { tagName: 'INPUT', type: 'text', value: 'sk-fallback', parentNode: root, getAttribute: (k) => (k === 'data-bind' ? 'llm.key' : null), closest: () => null };
+        await root.dispatch('keyup', { type: 'keyup', target: keyField });
+        gui.refresh();
+        await tick(10);
+        assert.ok(root.innerHTML.includes('value="sk-fallback"'), 'keyup fallback updates the draft field');
+
+        // Checkbox click fallback drives a change action.
+        await L.Config.update({ setup: { completed: true, step: 'done' }, llm: { provider: 'openai', url: 'https://api.openai.com/v1', key: 'sk-test', model: 'gpt-4o-mini' } });
+        await gui.open({ page: 'home' });
+        const toggle = {
+            tagName: 'INPUT', type: 'checkbox', checked: false, value: 'on', parentNode: root,
+            getAttribute: (k) => (k === 'data-action-change' ? 'toggle-master' : null),
+            closest: () => null
+        };
+        await root.dispatch('click', { type: 'click', target: toggle });
+        await waitFor(() => L._internal.CORE_CONFIG.masterEnabled === false, 2000, 'checkbox fallback toggles master off');
+        toggle.checked = true;
+        await root.dispatch('click', { type: 'click', target: toggle });
+        await waitFor(() => L._internal.CORE_CONFIG.masterEnabled === true, 2000, 'checkbox fallback toggles master on');
+
+        // The extension app overlay opens with the same blocked listeners, and its settings checkbox fallback saves.
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver'), 8000, 'game weaver linked');
+        const api = host.sandboxOf('libra_game_weaver').LIBRA_GameWeaverAPI;
+        const S = { scopeId: 'chat-main-01' };
+        await api.buildGame({ ...S, mode: 'maze' });
+        const opened = await kernelOf(host).openUiApp('libra.game.weaver', S);
+        assert.strictEqual(opened.ok, true, JSON.stringify(opened));
+        const overlay = host.plugins.get('libra_game_weaver').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay, 'app overlay exists');
+        assert.ok(overlay.innerHTML.includes('gw-wrap'), 'app renders');
+        const settingsBtn = {
+            getAttribute: (k) => (k === 'data-ext-win-action' ? 'settings' : null),
+            closest: (sel) => (sel === '[data-ext-win-action]' ? settingsBtn : null)
+        };
+        await overlay.dispatch('click', { target: settingsBtn });
+        assert.ok(overlay.innerHTML.includes('캐릭터 에셋 사용'), 'settings page renders');
+        const field = {
+            tagName: 'INPUT', type: 'checkbox', checked: false, value: 'on', parentNode: overlay,
+            getAttribute: (k) => (k === 'data-ext-setting' ? 'showAssets' : null),
+            closest: (sel) => (sel === '[data-ext-setting]' ? field : null)
+        };
+        await overlay.dispatch('click', { type: 'click', target: field });
+        await waitFor(() => kernelOf(host).getSettings('libra.game.weaver')?.showAssets === false, 2000, 'app settings fallback saves');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('216. JEV core: safe NPC judgment engine, LibraLink capability, deterministic runtime and snapshot', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        assert.ok(L.JEV, 'LIBRA.JEV exposed');
+        assert.strictEqual(L.JEV.version, '1.0.0');
+        // Safe condition language — no eval/Function.
+        assert.strictEqual(L.JEV.evaluate('npcHp <= 35', { npcHp: 30, npcMaxHp: 100 }), true);
+        assert.strictEqual(L.JEV.evaluate('!(npcHp > 50) && playerHpRatio >= 0.5', { npcHp: 30, npcMaxHp: 100, playerHp: 60, playerMaxHp: 100 }), true);
+        assert.strictEqual(L.JEV.evaluate('flag("cornered") || stat("trust") >= 5', { flags: {}, stats: { trust: 7 } }), true);
+        assert.strictEqual(L.JEV.evaluate('has("duelist")', { tags: ['duelist'] }), true);
+        assert.strictEqual(L.JEV.evaluate('1 + 2', {}), false, 'unsupported expressions fail safely');
+
+        const probeScript = `//@name libra_story_author_core
+//@display-name JEV Probe
+//@api 3.0
+//@version 0.0.1
+//@allowed-ipc libra_world_manager
+(() => {
+${SDK_SOURCE}
+  LibraLink.define({
+    id: 'test.jev.probe', name: 'JEV Probe', version: '0.0.1',
+    capabilities: ['jev']
+  }, (sdk) => {
+    globalThis.__jevProbe = {
+      test: async () => {
+        const plan = await sdk.jev.compile({
+          npc: { name: '엘리나', hp: 40 },
+          actions: { slash: { label: '베기', game: { type: 'dice', dc: 10 }, win: { damage: 20 }, lose: { damage: 12 } } },
+          rules: [{ if: 'npcHp <= 20', next: 'slash', line: '끝내겠어!' }, { default: 'random', pool: ['slash'] }],
+          maxTurns: 5
+        });
+        let rt = await sdk.jev.create(plan, { seed: 11 });
+        const step = await sdk.jev.next(rt);
+        rt = step.runtime;
+        const check = await sdk.jev.judge(rt, { dc: 10, roll: 10 });
+        const resolved = await sdk.jev.resolve(rt, { actionId: step.actionId, success: true });
+        rt = resolved.runtime;
+        const snapshot = await sdk.jev.snapshot(rt);
+        return { plan, step, check, resolved, snapshot, restore: await sdk.jev.restore(plan, snapshot) };
+      }
+    };
+    return { selfCheck: () => ({ ok: true }) };
+  }, { pluginName: 'libra_story_author_core' });
+})();`;
+        host.load(probeScript, { quiet: true });
+        await waitFor(() => linkedIds(host).includes('test.jev.probe'), 6000, 'JEV probe linked');
+        const probe = host.sandboxOf('libra_story_author_core').__jevProbe;
+        const out = plain(await probe.test());
+        assert.strictEqual(out.plan.__jev, true);
+        assert.strictEqual(out.step.actionId, 'slash');
+        assert.strictEqual(out.check.success, true);
+        assert.strictEqual(out.check.margin, 0);
+        assert.strictEqual(out.resolved.state.npcHp, 20);
+        assert.strictEqual(out.snapshot.state.npcHp, 20);
+        assert.strictEqual(out.restore.state.npcHp, 20);
+        assert.strictEqual(out.restore.history.length, 1);
+
+        const noCapScript = `//@name libra_entity_core
+//@display-name No JEV Probe
+//@api 3.0
+//@version 0.0.1
+//@allowed-ipc libra_world_manager
+(() => {
+${SDK_SOURCE}
+  LibraLink.define({
+    id: 'test.jev.nocap', name: 'No JEV Probe', version: '0.0.1', capabilities: []
+  }, (sdk) => {
+    globalThis.__noJevProbe = {
+      test: async () => {
+        try { await sdk.jev.getStatus(); return { ok: true }; }
+        catch (err) { return { ok: false, message: String(err?.message || err) }; }
+      }
+    };
+    return { selfCheck: () => ({ ok: true }) };
+  }, { pluginName: 'libra_entity_core' });
+})();`;
+        host.load(noCapScript, { quiet: true });
+        await waitFor(() => linkedIds(host).includes('test.jev.nocap'), 6000, 'no-cap probe linked');
+        const denied = plain(await host.sandboxOf('libra_entity_core').__noJevProbe.test());
+        assert.strictEqual(denied.ok, false, 'JEV capability is required');
+        assert.ok(/CAPABILITY|Capability|capability|jev/i.test(denied.message), denied.message);
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('217. Game Weaver ADV: JEV pre-planned NPC actions, real-time dice interaction, visible result handoff', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver'), 8000, 'game weaver linked');
+        const api = host.sandboxOf('libra_game_weaver').LIBRA_GameWeaverAPI;
+        assert.ok(api);
+        const S = { scopeId: 'chat-main-01' };
+        host.llmReply = (sys) => {
+            if (!/Game Weaver|scene-to-mini-game/i.test(sys)) return null;
+            return JSON.stringify({
+                mode: 'adv',
+                title: '실시간 대치',
+                scene: '복도 끝에서 두 사람이 마주친다.',
+                stakes: '한순간의 반응이 주도권을 가른다.',
+                goal: '상대의 예고를 읽고 대응한다.',
+                risk: '늦으면 다음 수를 내준다.',
+                difficulty: 2,
+                cast: [{ name: '서지훈', side: 'hero', role: '주인공' }, { name: '에리스', side: 'foe', role: '상대' }],
+                params: { maxTurns: 3 },
+                jev: {
+                    npc: { name: '에리스', hp: 30, tags: ['duelist'] },
+                    player: { name: '서지훈', hp: 100 },
+                    intro: { speaker: '에리스', text: '숨을 죽여.' },
+                    actions: {
+                        roll: {
+                            label: '주사위',
+                            telegraph: '에리스가 빈틈을 노린다!',
+                            motion: 'lunge', emotion: 'angry',
+                            game: { type: 'dice', dc: 2, modifier: 10 },
+                            win: { damage: 40, text: '결정적인 한 수가 들어간다!' },
+                            lose: { damage: 10, text: '흘렸지만 자세가 무너진다.' }
+                        }
+                    },
+                    rules: [{ default: 'random', pool: ['roll'] }],
+                    maxTurns: 3
+                },
+                outcomes: { success: '서지훈이 주도권을 잡는다.', partial: '양쪽이 물러선다.', failure: '서지훈이 밀린다.' }
+            });
+        };
+        const built = plain(await api.buildGame({ ...S, ai: true }));
+        assert.strictEqual(built.spec.mode, 'adv');
+        assert.ok(built.spec.jev && built.spec.jev.actions && built.spec.jev.actions.roll, 'JEV plan stored');
+        const opened = await L._internal.ExtensionKernel.openUiApp('libra.game.weaver', S);
+        assert.strictEqual(opened.ok, true, JSON.stringify(opened));
+        const doc = host.plugins.get('libra_game_weaver').doc;
+        const appOverlay = doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(appOverlay && appOverlay.innerHTML.includes('실시간 대치 시작'), 'ADV briefing offers the real-time start');
+        const startBtn = { getAttribute: (k) => (k === 'data-ext-action' ? 'gw-start' : null), closest: (sel) => (sel === '[data-ext-action]' ? startBtn : null) };
+        await appOverlay.dispatch('click', { target: startBtn });
+        await waitFor(() => doc.body.children.some(n => n.id === 'libra-game-weaver-adv'), 4000, 'ADV overlay opened from the app');
+        const overlay = doc.body.children.find(n => n.id === 'libra-game-weaver-adv');
+        assert.ok(overlay, 'ADV overlay opened');
+        await waitFor(() => {
+            const mini = doc.getElementById('gwadv-mini');
+            return Boolean(mini && mini.innerHTML.includes('data-gwadv-action="roll"'));
+        }, 5000, 'real-time dice minigame appears');
+        const rollBtn = { getAttribute: (k) => (k === 'data-gwadv-action' ? 'roll' : null), closest: (sel) => (sel === '[data-gwadv-action]' ? rollBtn : null) };
+        await overlay.dispatch('click', { type: 'click', target: rollBtn });
+        await waitFor(async () => Boolean(plain(await api.getState(S)).verdict), 8000, 'ADV verdict saved');
+        const verdict = plain(await api.getState(S)).verdict;
+        assert.strictEqual(verdict.mode, 'adv');
+        assert.strictEqual(verdict.outcome, 'success');
+        assert.ok(verdict.score > 0);
+        assert.strictEqual(plain(await api.history(S)).length, 1);
+        const resultEl = doc.getElementById('gwadv-result');
+        assert.ok(resultEl && resultEl.innerHTML.includes('성공'), 'ADV result panel shows success');
+        const before = host.sentChats.length;
+        const sendBtn = { getAttribute: (k) => (k === 'data-gwadv-action' ? 'send' : null), closest: (sel) => (sel === '[data-gwadv-action]' ? sendBtn : null) };
+        await overlay.dispatch('click', { type: 'click', target: sendBtn });
+        await waitFor(() => host.sentChats.length > before, 3000, 'ADV visible result sent to chat');
+        assert.ok(host.sentChats[host.sentChats.length - 1].text.includes('장면 결과'));
+
+        // A second real-time type: mash. Ten rapid clicks push the gauge to 100 and win.
+        host.llmReply = (sys) => {
+            if (!/Game Weaver|scene-to-mini-game/i.test(sys)) return null;
+            return JSON.stringify({
+                mode: 'adv', title: '연타 대치', scene: 's', stakes: 'st', goal: 'g', risk: 'r', difficulty: 2,
+                cast: [{ name: '서지훈', side: 'hero' }, { name: '에리스', side: 'foe' }],
+                params: { maxTurns: 2 },
+                jev: {
+                    npc: { name: '에리스', hp: 50 }, player: { name: '서지훈', hp: 100 },
+                    intro: { speaker: '에리스', text: '밀어붙인다!' },
+                    actions: { push: { label: '밀치기', telegraph: '힘으로 밀어붙인다!', motion: 'close_up', emotion: 'grit', game: { type: 'mash', target: 40, timeMs: 2500 }, win: { damage: 60, text: '밀어냈다!' }, lose: { damage: 10, text: '밀렸다.' } } },
+                    rules: [{ default: 'random', pool: ['push'] }], maxTurns: 2
+                },
+                outcomes: { success: '밀어냈다.', partial: '버텼다.', failure: '밀렸다.' }
+            });
+        };
+        await api.buildGame({ ...S, ai: true });
+        const opened2 = await L._internal.ExtensionKernel.openUiApp('libra.game.weaver', S);
+        assert.strictEqual(opened2.ok, true);
+        const appOverlay2 = doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        await appOverlay2.dispatch('click', { target: { getAttribute: (k) => (k === 'data-ext-action' ? 'gw-start' : null), closest: (sel) => (sel === '[data-ext-action]' ? { getAttribute: (k2) => (k2 === 'data-ext-action' ? 'gw-start' : null) } : null) } });
+        await waitFor(() => doc.body.children.some(n => n.id === 'libra-game-weaver-adv'), 4000, 'second ADV overlay');
+        const overlay2 = doc.body.children.find(n => n.id === 'libra-game-weaver-adv');
+        await waitFor(() => Boolean(doc.getElementById('gwadv-mini')?.innerHTML.includes('data-gwadv-action="mash"')), 5000, 'mash minigame appears');
+        const mashBtn = { getAttribute: (k) => (k === 'data-gwadv-action' ? 'mash' : null), closest: (sel) => (sel === '[data-gwadv-action]' ? mashBtn : null) };
+        for (let i = 0; i < 10; i += 1) await overlay2.dispatch('click', { type: 'click', target: mashBtn });
+        await waitFor(async () => plain(await api.getState(S)).verdict?.mode === 'adv', 6000, 'mash ADV verdict saved');
+        const mashVerdict = plain(await api.getState(S)).verdict;
+        assert.strictEqual(mashVerdict.outcome, 'success');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+        host.llmReply = null;
+    });
+
+    await test('218. Hub home shows the JEV judgment engine card and version', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        await L.GUI.open({ page: 'home' });
+        const root = L._internal.LibraGUI._root();
+        assert.ok(root.innerHTML.includes('JEV 판정 엔진'), 'JEV card is visible in the hub home');
+        assert.ok(root.innerHTML.includes('v1.0.0'), 'JEV version is visible');
+        assert.ok(root.innerHTML.includes('준비됨'), 'JEV ready state is visible');
+        assert.ok(L.JEV && L.JEV.version === '1.0.0', 'JEV engine is exposed');
     });
 
     const failed = results.filter(r => !r.ok);

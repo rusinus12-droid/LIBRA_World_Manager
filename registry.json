@@ -1,10 +1,10 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-23",
+  "updatedAt": "2026-12-25",
   "core": {
     "pluginName": "libra_world_manager",
     "name": "LIBRA World Manager",
-    "version": "4.11.2",
+    "version": "4.11.3",
     "path": "LIBRA_World_Manager.js"
   },
   "extensions": [
@@ -206,6 +206,20 @@
       "requiresCore": "4.0.0",
       "description": "4대 코어(Entity·World·Story·Overseer) 및 기존 정사 로어북과 연계해 4대 추가 설정집 축과 1회성 [사건 · 이벤트] 스튜디오를 운영하며, 사용자 지정 턴 주기 자동 제안·안전 검증 기반 로어북 자동 반영·원클릭 컨텍스트 제안·키워드 자동 보정·정사 승격 코어 반영·CBS 조건 분기·채팅방 간 백업/복원을 지원합니다.",
       "capabilities": ["memory:read", "memory:query", "llm:aux", "storage:scoped", "ipc:send", "ui:slot"]
+    },
+    {
+      "id": "libra.game.weaver",
+      "pluginName": "libra_game_weaver",
+      "name": "Game Weaver (장면 결정 게임)",
+      "version": "1.1.0",
+      "path": "extensions/libra_game_weaver.js",
+      "icon": "🎲",
+      "category": "narrative",
+      "status": "stable",
+      "recommended": false,
+      "requiresCore": "4.0.0",
+      "description": "최근 채팅의 장면을 읽고 전투·미로·잠입·쌓기·담판·봉인·실시간 ADV 중 알맞은 미니게임을 즉석에서 설계합니다. 기존 캐릭터 에셋을 사용하고, JEV가 LLM이 미리 짠 NPC 행동을 실시간으로 판정하며, 결과를 다음 응답의 장면 결과로 확정하되 이야기를 끝내지 않습니다.",
+      "capabilities": ["memory:read", "prompt:live", "llm:aux", "jev", "storage:scoped", "ui:slot"]
     }
   ]
 }

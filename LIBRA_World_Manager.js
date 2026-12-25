@@ -2,11 +2,11 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.11.2
+//@version 4.11.3
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
-//@allowed-ipc libra_hand_summary libra_translation_bridge libra_expanded_universe maru-provider-hub
+//@allowed-ipc libra_hand_summary libra_translation_bridge libra_expanded_universe libra_game_weaver maru-provider-hub
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.11.2';
+    const LIBRA_CORE_VERSION = '4.11.3';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
     const LIBRA_RAW_BASE = `https://raw.githubusercontent.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}/${LIBRA_REPO.branch}/`;
@@ -52,6 +52,7 @@
         'libra_hand_summary',
         'libra_translation_bridge',
         'libra_expanded_universe',
+        'libra_game_weaver',
         'maru-provider-hub'
     ]);
 
@@ -304,6 +305,23 @@
             return String(options?.customMode ?? llmCfg?.risuCustomMode ?? '').trim() || 'otherAx';
         }
         return rawMode;
+    };
+    // [작업별 모드] RisuAI '보조 모델별 모델'(seperateModels)을 작업 종류에 맞춰 쓰기 위한 모드 매핑.
+    //   기억 요약은 memory, 번역 브리지는 translate, 보이스 디렉터는 emotion으로 요청한다.
+    //   프로필에서 risuTaskMode를 끄거나 호출자가 mode를 직접 지정하면 기존처럼 고정 모드 하나를 쓴다.
+    const RISU_TASK_MODE_BY_EXT = Object.freeze({
+        libra_translation_bridge: 'translate',
+        libra_voice_director: 'emotion',
+        libra_hand_summary: 'memory'
+    });
+    const resolveRisuTaskLlmMode = (llmCfg = {}, options = {}) => {
+        if (llmCfg?.risuTaskMode === false) return '';
+        if (String(options?.mode ?? '').trim()) return '';
+        const task = String(options?.task || '').trim();
+        if (!task) return '';
+        if (task.startsWith('memory')) return 'memory';
+        if (task.startsWith('ext:')) return RISU_TASK_MODE_BY_EXT[task.slice(4)] || '';
+        return '';
     };
     const describeRisuLlmTarget = (llmCfg = {}) => {
         const mode = resolveRisuLlmMode(llmCfg);
@@ -1769,7 +1787,7 @@
         provider: 'openai', url: '', key: '', model: 'gpt-4o-mini', temp: 0.3, timeout: CORE_LIMITS.defaultLlmTimeoutMs,
         reasoningPreset: 'auto', reasoningEffort: 'none', reasoningBudgetTokens: 0,
         maxCompletionTokens: 16000, glmThinkingType: 'enabled',
-        risuMode: 'otherAx', risuCustomMode: '', risuStaticModel: '', allowPlugins: false
+        risuMode: 'otherAx', risuCustomMode: '', risuStaticModel: '', allowPlugins: false, risuTaskMode: true
     });
     // Per-task model routing: which AI profile each kind of work runs on.
     // 'auto' keeps the built-in choice (aux model first, or what the extension asked for);
@@ -1916,7 +1934,12 @@
             risuStaticModel: String(raw?.risuStaticModel ?? base.risuStaticModel ?? '').trim(),
             allowPlugins: raw?.allowPlugins === undefined
                 ? Boolean(base.allowPlugins)
-                : (raw?.allowPlugins === true || raw?.allowPlugins === 1 || raw?.allowPlugins === '1' || raw?.allowPlugins === 'true')
+                : (raw?.allowPlugins === true || raw?.allowPlugins === 1 || raw?.allowPlugins === '1' || raw?.allowPlugins === 'true'),
+            // [작업별 모드] RisuAI 보조 모델을 쓸 때 기억/번역/감정 작업에 맞는 요청 모드를 자동으로 고른다.
+            //   끄면 위에서 고른 risuMode 하나를 모든 작업에 고정 사용한다.
+            risuTaskMode: raw?.risuTaskMode === undefined
+                ? base?.risuTaskMode !== false
+                : (raw?.risuTaskMode === true || raw?.risuTaskMode === 1 || raw?.risuTaskMode === '1' || raw?.risuTaskMode === 'true')
         };
     };
     const normalizeCoreConfig = (raw = {}) => {
@@ -2239,7 +2262,8 @@
                 risuMode: p.risuMode,
                 risuCustomMode: p.risuCustomMode,
                 risuStaticModel: p.risuStaticModel,
-                allowPlugins: p.allowPlugins
+                allowPlugins: p.allowPlugins,
+                risuTaskMode: p.risuTaskMode
             });
             return {
                 masterEnabled: CORE_CONFIG.masterEnabled,
@@ -5887,7 +5911,10 @@
                 throw new LIBRAError('현재 호스트 환경에서 risuai.runLLMModel을 사용할 수 없습니다.', 'RISUAI_RUNLLM_UNAVAILABLE');
             }
             const llmCfg = config?.llm || {};
-            const mode = resolveRisuLlmMode(llmCfg, options);
+            const taskMode = resolveRisuTaskLlmMode(llmCfg, options);
+            const mode = taskMode
+                ? resolveRisuLlmMode(llmCfg, { ...options, mode: taskMode })
+                : resolveRisuLlmMode(llmCfg, options);
             const staticModel = String(options?.staticModel ?? llmCfg.risuStaticModel ?? '').trim();
             const allowPlugins = options?.allowPlugins !== undefined ? Boolean(options.allowPlugins) : Boolean(llmCfg.allowPlugins);
             const baseTimeoutMs = clampNumber(llmCfg.timeout, 5000, 300000, CORE_LIMITS.defaultRisuAuxTimeoutMs);
@@ -18790,11 +18817,779 @@
     };
     const escapeHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+const JEV = (() => {
+    const VERSION = '1.0.0';
+    const MOTIONS = new Set(['still', 'lunge', 'knockback', 'dodge_left', 'dodge_right', 'close_up', 'shake', 'guard', 'strike', 'retreat']);
+    const EMOTIONS = new Set(['normal', 'calm', 'angry', 'smirk', 'grit', 'surprised', 'hurt', 'worried', 'confident']);
+    const GAME_TYPES = new Set(['mash', 'arrow', 'timing', 'dice', 'choice', 'none']);
+    const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+    const clone = (v) => {
+        try { return JSON.parse(JSON.stringify(v ?? null)); } catch (_) { return null; }
+    };
+    const arr = (v) => (Array.isArray(v) ? v : (v == null ? [] : [v]));
+    const num = (v, fallback = 0, min = -Infinity, max = Infinity) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.max(min, Math.min(max, n));
+    };
+    const txt = (v, max = 400) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, Math.max(1, max));
+    const safeKey = (v) => {
+        const key = txt(v, 40);
+        return key && !['__proto__', 'prototype', 'constructor'].includes(key) ? key : '';
+    };
+    const hash32 = (input = '') => {
+        const s = String(input || '');
+        let h = 0x811c9dc5;
+        for (let i = 0; i < s.length; i += 1) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 0x01000193) >>> 0;
+        }
+        return h >>> 0;
+    };
+    const seedOf = (value) => {
+        if (typeof value === 'number' && Number.isFinite(value)) return value >>> 0;
+        return hash32(String(value ?? `${Date.now()}|${Math.random()}`)) || 0x9e3779b9;
+    };
+    const nextRandom = (rt) => {
+        let x = (rt.rngState >>> 0) || 0x9e3779b9;
+        x ^= (x << 13); x >>>= 0;
+        x ^= (x >>> 17);
+        x ^= (x << 5); x >>>= 0;
+        rt.rngState = x >>> 0;
+        return rt.rngState / 4294967296;
+    };
+    const weightedPick = (rt, entries) => {
+        const list = arr(entries).filter(e => e && e.weight > 0);
+        if (!list.length) return null;
+        const total = list.reduce((sum, e) => sum + e.weight, 0);
+        let roll = nextRandom(rt) * total;
+        for (const entry of list) {
+            roll -= entry.weight;
+            if (roll <= 0) return entry;
+        }
+        return list[list.length - 1];
+    };
+
+    // ── Safe condition language: no eval/Function. Supports comparisons, &&, ||, !, parentheses,
+    //    numbers, strings, true/false/null, and whitelisted functions. ──
+    const tokenize = (src) => {
+        const s = String(src || '');
+        const tokens = [];
+        let i = 0;
+        while (i < s.length) {
+            const c = s[i];
+            if (/\s/.test(c)) { i += 1; continue; }
+            if (c === '"' || c === "'") {
+                const quote = c;
+                i += 1;
+                let out = '';
+                while (i < s.length && s[i] !== quote) {
+                    if (s[i] === '\\' && i + 1 < s.length) { out += s[i + 1]; i += 2; }
+                    else { out += s[i]; i += 1; }
+                }
+                if (s[i] !== quote) throw new Error('unterminated string');
+                i += 1;
+                tokens.push({ type: 'str', value: out });
+                continue;
+            }
+            if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(s[i + 1]))) {
+                let j = i;
+                while (j < s.length && /[0-9.]/.test(s[j])) j += 1;
+                const v = Number(s.slice(i, j));
+                if (!Number.isFinite(v)) throw new Error('bad number');
+                tokens.push({ type: 'num', value: v });
+                i = j;
+                continue;
+            }
+            if (/[A-Za-z_]/.test(c)) {
+                let j = i;
+                while (j < s.length && /[A-Za-z0-9_]/.test(s[j])) j += 1;
+                tokens.push({ type: 'id', value: s.slice(i, j) });
+                i = j;
+                continue;
+            }
+            const two = s.slice(i, i + 2);
+            if (['==', '!=', '>=', '<=', '&&', '||'].includes(two)) {
+                tokens.push({ type: 'op', value: two });
+                i += 2;
+                continue;
+            }
+            if ('<>!(),'.includes(c)) {
+                tokens.push({ type: 'op', value: c });
+                i += 1;
+                continue;
+            }
+            throw new Error(`unexpected "${c}"`);
+        }
+        tokens.push({ type: 'eof', value: '' });
+        return tokens;
+    };
+    const parseCondition = (src) => {
+        const tokens = tokenize(src);
+        let pos = 0;
+        const peek = () => tokens[pos];
+        const match = (value) => {
+            const t = peek();
+            if ((t.type === 'op' || t.type === 'id') && t.value === value) { pos += 1; return true; }
+            return false;
+        };
+        const expect = (value) => { if (!match(value)) throw new Error(`expected ${value}`); };
+        const parseOr = () => {
+            let left = parseAnd();
+            while (match('||')) left = { type: 'or', left, right: parseAnd() };
+            return left;
+        };
+        const parseAnd = () => {
+            let left = parseCmp();
+            while (match('&&')) left = { type: 'and', left, right: parseCmp() };
+            return left;
+        };
+        const parseCmp = () => {
+            const left = parseUnary();
+            const t = peek();
+            if (t.type === 'op' && ['==', '!=', '>=', '<=', '>', '<'].includes(t.value)) {
+                pos += 1;
+                return { type: 'cmp', op: t.value, left, right: parseUnary() };
+            }
+            return left;
+        };
+        const parseUnary = () => {
+            if (match('!')) return { type: 'not', expr: parseUnary() };
+            if (match('-')) return { type: 'neg', expr: parseUnary() };
+            return parsePrimary();
+        };
+        const parsePrimary = () => {
+            if (match('(')) {
+                const expr = parseOr();
+                expect(')');
+                return expr;
+            }
+            const t = peek();
+            if (t.type === 'num' || t.type === 'str') {
+                pos += 1;
+                return { type: 'lit', value: t.value };
+            }
+            if (t.type === 'id') {
+                const name = t.value;
+                pos += 1;
+                if (name === 'true' || name === 'false') return { type: 'lit', value: name === 'true' };
+                if (name === 'null') return { type: 'lit', value: null };
+                if (match('(')) {
+                    const args = [];
+                    if (!match(')')) {
+                        do { args.push(parseOr()); } while (match(','));
+                        expect(')');
+                    }
+                    return { type: 'call', name, args };
+                }
+                return { type: 'var', name };
+            }
+            throw new Error(`unexpected token ${t.value}`);
+        };
+        const ast = parseOr();
+        if (peek().type !== 'eof') throw new Error('unexpected trailing token');
+        return ast;
+    };
+    const truthy = (v) => !(v === undefined || v === null || v === false || v === 0 || v === '');
+    const callFn = (name, args, ctx) => {
+        const key = String(name || '');
+        switch (key) {
+            case 'flag': return Boolean(ctx.flags?.[String(args[0])]);
+            case 'stat': return Number(ctx.stats?.[String(args[0])] || 0);
+            case 'has': return Array.isArray(ctx.tags) && ctx.tags.includes(String(args[0]));
+            case 'min': return Math.min(...args.map(Number));
+            case 'max': return Math.max(...args.map(Number));
+            case 'clamp': return Math.max(Number(args[1]), Math.min(Number(args[2]), Number(args[0])));
+            case 'abs': return Math.abs(Number(args[0]));
+            case 'round': return Math.round(Number(args[0]));
+            case 'floor': return Math.floor(Number(args[0]));
+            case 'ceil': return Math.ceil(Number(args[0]));
+            default: return undefined;
+        }
+    };
+    const evalAst = (ast, ctx) => {
+        if (!ast) return undefined;
+        switch (ast.type) {
+            case 'lit': return ast.value;
+            case 'var': return ctx[ast.name];
+            case 'call': return callFn(ast.name, ast.args.map(a => evalAst(a, ctx)), ctx);
+            case 'not': return !truthy(evalAst(ast.expr, ctx));
+            case 'neg': return -Number(evalAst(ast.expr, ctx) || 0);
+            case 'and': return truthy(evalAst(ast.left, ctx)) && truthy(evalAst(ast.right, ctx));
+            case 'or': return truthy(evalAst(ast.left, ctx)) || truthy(evalAst(ast.right, ctx));
+            case 'cmp': {
+                const a = evalAst(ast.left, ctx);
+                const b = evalAst(ast.right, ctx);
+                switch (ast.op) {
+                    case '==': return a === b;
+                    case '!=': return a !== b;
+                    case '>=': return Number(a) >= Number(b);
+                    case '<=': return Number(a) <= Number(b);
+                    case '>': return Number(a) > Number(b);
+                    case '<': return Number(a) < Number(b);
+                    default: return false;
+                }
+            }
+            default: return undefined;
+        }
+    };
+
+    const contextOf = (state = {}) => {
+        const s = isObj(state) ? state : {};
+        const npcMax = Math.max(1, Number(s.npcMaxHp || s.npcHp || 1));
+        const playerMax = Math.max(1, Number(s.playerMaxHp || s.playerHp || 1));
+        return {
+            ...s,
+            npcHp: Number(s.npcHp || 0),
+            npcMaxHp: npcMax,
+            playerHp: Number(s.playerHp || 0),
+            playerMaxHp: playerMax,
+            npcHpRatio: Number(s.npcHp || 0) / npcMax,
+            playerHpRatio: Number(s.playerHp || 0) / playerMax,
+            flags: isObj(s.flags) ? s.flags : {},
+            stats: isObj(s.stats) ? s.stats : {},
+            tags: Array.isArray(s.tags) ? s.tags : []
+        };
+    };
+
+    const normalizeGame = (raw) => {
+        const g = typeof raw === 'string' ? { type: raw } : (isObj(raw) ? raw : {});
+        const type = GAME_TYPES.has(String(g.type || '').toLowerCase()) ? String(g.type).toLowerCase() : 'dice';
+        if (type === 'mash') return { type, target: num(g.target ?? g.diff, 65, 10, 100), timeMs: num(g.timeMs, 3200, 800, 12000) };
+        if (type === 'arrow') return { type, keys: num(g.keys, 3, 2, 8), timeMs: num(g.timeMs, 2800, 800, 12000) };
+        if (type === 'timing') return { type, window: num(g.window, 0.18, 0.06, 0.5), timeMs: num(g.timeMs, 2800, 800, 12000) };
+        if (type === 'choice') {
+            const options = arr(g.options).slice(0, 4).map((o, i) => {
+                const item = typeof o === 'string' ? { label: o } : (isObj(o) ? o : {});
+                return {
+                    id: txt(item.id, 30) || `o${i}`,
+                    label: txt(item.label || item.text || `선택 ${i + 1}`, 80),
+                    dc: num(item.dc, 11, 2, 30),
+                    modifier: num(item.modifier, 0, -10, 10),
+                    success: txt(item.success, 160),
+                    failure: txt(item.failure, 160)
+                };
+            });
+            return { type, options: options.length ? options : [{ id: 'o0', label: '버틴다', dc: 11, modifier: 0, success: '', failure: '' }] };
+        }
+        if (type === 'none') return { type };
+        return { type: 'dice', dc: num(g.dc, 12, 2, 30), modifier: num(g.modifier, 0, -10, 10) };
+    };
+    const normalizeBranch = (raw, fallbackDamage = 20) => {
+        const b = isObj(raw) ? raw : {};
+        const effects = arr(b.effects).slice(0, 6).map((e) => {
+            if (typeof e === 'string') return { type: 'log', text: txt(e, 160) };
+            if (!isObj(e)) return null;
+            const type = String(e.type || '').trim();
+            if (type === 'flag') {
+                const name = safeKey(e.name);
+                return name ? { type, name, value: e.value !== false } : null;
+            }
+            if (type === 'stat') {
+                const name = safeKey(e.name);
+                return name ? { type, name, delta: num(e.delta, 0, -100, 100) } : null;
+            }
+            if (type === 'stance') return { type, value: txt(e.value, 30) };
+            if (type === 'momentum') return { type, delta: num(e.delta, 0, -10, 10) };
+            return { type: 'log', text: txt(e.text || e.label || '', 160) };
+        }).filter(Boolean);
+        return {
+            damage: num(b.damage, fallbackDamage, 0, 100),
+            text: txt(b.text, 240),
+            effects
+        };
+    };
+    const normalizeAction = (raw, key) => {
+        const a = isObj(raw) ? raw : (typeof raw === 'string' ? { label: raw } : {});
+        const id = txt(a.id || key, 40) || String(key || 'action');
+        const motionRaw = String(a.motion || a.act || 'still').toLowerCase();
+        const emotionRaw = String(a.emotion || a.emo || 'normal').toLowerCase();
+        return {
+            id,
+            label: txt(a.label || id, 60),
+            telegraph: txt(a.telegraph || a.text || '', 300),
+            line: txt(a.line || '', 240),
+            motion: MOTIONS.has(motionRaw) ? motionRaw : 'still',
+            emotion: EMOTIONS.has(emotionRaw) ? emotionRaw : 'normal',
+            game: normalizeGame(a.game),
+            win: normalizeBranch(a.win, 25),
+            lose: normalizeBranch(a.lose, 20),
+            weight: num(a.weight, 1, 0.1, 10),
+            cooldown: num(a.cooldown, 0, 0, 20),
+            once: a.once === true
+        };
+    };
+    const normalizeRule = (raw, index, actionKeys) => {
+        const r = isObj(raw) ? raw : {};
+        const out = {
+            id: `r${index}`,
+            expr: '',
+            ast: null,
+            error: '',
+            default: '',
+            pool: [],
+            next: '',
+            line: txt(r.line, 240),
+            weight: num(r.weight, 1, 0.1, 10),
+            once: r.once === true,
+            cooldown: num(r.cooldown, 0, 0, 20),
+            setStance: txt(r.setStance || r.stance, 30)
+        };
+        if (String(r.default || '').toLowerCase() === 'random' && Array.isArray(r.pool)) {
+            out.default = 'random';
+            out.pool = r.pool.map(x => txt(x, 40)).filter(k => actionKeys.includes(k));
+            return out.pool.length ? out : null;
+        }
+        out.expr = txt(r.if || r.condition, 300);
+        if (!out.expr) return null;
+        try { out.ast = parseCondition(out.expr); } catch (err) { out.error = String(err?.message || err); }
+        out.next = txt(r.next, 40);
+        if (!actionKeys.includes(out.next)) return null;
+        return out;
+    };
+    const normalizeState = (raw, base) => {
+        const out = { ...base };
+        if (!isObj(raw)) return out;
+        Object.entries(raw).forEach(([k, v]) => {
+            if (k === 'flags' || k === 'stats') return;
+            if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+            else if (typeof v === 'boolean' || typeof v === 'string') out[k] = v;
+        });
+        if (isObj(raw.flags)) out.flags = { ...out.flags, ...raw.flags };
+        if (isObj(raw.stats)) out.stats = { ...out.stats, ...raw.stats };
+        if (Array.isArray(raw.tags)) out.tags = raw.tags.map(x => txt(x, 40)).filter(Boolean).slice(0, 24);
+        return out;
+    };
+
+    const compile = (raw, options = {}) => {
+        if (raw && raw.__jev === true && raw.v === 1) return raw;
+        const src = isObj(raw) ? raw : {};
+        const warnings = [];
+        const actions = {};
+        if (Array.isArray(src.actions)) {
+            src.actions.forEach((a, i) => {
+                const key = safeKey(a?.id || a?.key || `a${i}`) || `a${i}`;
+                actions[key] = normalizeAction(a, key);
+            });
+        } else if (isObj(src.actions)) {
+            Object.entries(src.actions).forEach(([key, a]) => {
+                const safe = safeKey(key);
+                if (!safe) return;
+                actions[safe] = normalizeAction(a, safe);
+            });
+        }
+        if (!Object.keys(actions).length) {
+            actions.strike = normalizeAction({ label: '밀어붙인다', telegraph: '상대가 정면으로 파고든다.', game: { type: 'dice', dc: 12 }, win: { damage: 25 }, lose: { damage: 20 } }, 'strike');
+            warnings.push('no actions: default strike added');
+        }
+        const actionKeys = Object.keys(actions);
+        const rules = arr(src.rules).map((r, i) => normalizeRule(r, i, actionKeys)).filter(Boolean);
+        rules.filter(r => r.error).forEach(r => warnings.push(`rule ${r.id}: ${r.error}`));
+        const npc = isObj(src.npc) ? src.npc : {};
+        const player = isObj(src.player) ? src.player : {};
+        const npcHp = num(npc.hp ?? npc.maxHp, 100, 1, 9999);
+        const playerHp = num(player.hp ?? player.maxHp, 100, 1, 9999);
+        const baseState = {
+            npcHp,
+            npcMaxHp: npcHp,
+            playerHp,
+            playerMaxHp: playerHp,
+            turn: 0,
+            round: 1,
+            playerLastWin: null,
+            lastAction: '',
+            lastPlayerAction: '',
+            lastNpcAction: '',
+            stance: txt(src.initialState?.stance || src.stance, 30),
+            momentum: 0,
+            flags: {},
+            stats: {},
+            tags: arr(npc.tags).map(x => txt(x, 40)).filter(Boolean).slice(0, 24)
+        };
+        const initialState = normalizeState(src.initialState || src.state, baseState);
+        const plan = {
+            __jev: true,
+            v: 1,
+            version: VERSION,
+            kind: txt(src.kind, 20) || 'adv',
+            npc: {
+                name: txt(npc.name, 60) || 'NPC',
+                hp: npcHp,
+                maxHp: npcHp,
+                tags: initialState.tags,
+                portraitKey: txt(npc.portraitKey, 300)
+            },
+            player: {
+                name: txt(player.name, 60) || '플레이어',
+                hp: playerHp,
+                maxHp: playerHp
+            },
+            intro: {
+                speaker: txt(src.intro?.speaker, 60) || txt(npc.name, 60) || 'NPC',
+                text: txt(src.intro?.text, 400) || ''
+            },
+            actions,
+            rules,
+            outcomes: {
+                success: txt(src.outcomes?.success, 340) || '상대의 공세를 꺾고 주도권을 잡는다.',
+                partial: txt(src.outcomes?.partial, 340) || '치열한 공방 끝에 양쪽 모두 물러서지 않는다.',
+                failure: txt(src.outcomes?.failure, 340) || '상대의 압박에 밀려 다음 수를 내준다.'
+            },
+            maxTurns: num(src.maxTurns, 8, 3, 30),
+            seed: src.seed ?? options.seed ?? null,
+            initialState,
+            meta: {
+                title: txt(src.meta?.title || src.title, 120) || '',
+                scene: txt(src.meta?.scene || src.scene, 320) || '',
+                stakes: txt(src.meta?.stakes || src.stakes, 260) || '',
+                goal: txt(src.meta?.goal || src.goal, 260) || ''
+            },
+            warnings
+        };
+        return plan;
+    };
+
+    const create = (rawPlan, options = {}) => {
+        const plan = compile(rawPlan, options);
+        const seed = seedOf(options.seed ?? plan.seed ?? `${plan.npc.name}|${Date.now()}|${Math.random()}`);
+        return {
+            v: 1,
+            plan,
+            seed,
+            rngState: seed,
+            state: normalizeState(plan.initialState, {
+                npcHp: plan.npc.hp,
+                npcMaxHp: plan.npc.maxHp,
+                playerHp: plan.player.hp,
+                playerMaxHp: plan.player.maxHp,
+                turn: 0,
+                round: 1,
+                playerLastWin: null,
+                lastAction: '',
+                lastPlayerAction: '',
+                lastNpcAction: '',
+                stance: plan.initialState?.stance || '',
+                momentum: 0,
+                flags: {},
+                stats: {},
+                tags: [...plan.npc.tags]
+            }),
+            history: [],
+            log: [],
+            current: null,
+            done: false,
+            outcome: null,
+            score: 0,
+            startedAt: Date.now(),
+            finishedAt: 0,
+            usedOnce: {},
+            cooldowns: {},
+            lastCheck: null
+        };
+    };
+
+    const matchRule = (rule, ctx) => {
+        if (!rule) return false;
+        if (rule.default === 'random') return true;
+        if (!rule.ast) return false;
+        try { return truthy(evalAst(rule.ast, ctx)); } catch (_) { return false; }
+    };
+    const pickAction = (runtime) => {
+        const plan = runtime.plan;
+        const state = runtime.state;
+        const ctx = contextOf(state);
+        // Rules are authored from specific to general; the first matching rule wins.
+        let selected = null;
+        for (const rule of plan.rules) {
+            if (rule.once && runtime.usedOnce[rule.id]) continue;
+            if (rule.cooldown && Number(runtime.cooldowns[`rule:${rule.id}`] || 0) > state.turn) continue;
+            if (!matchRule(rule, ctx)) continue;
+            selected = rule;
+            break;
+        }
+        const mark = (rule, action) => {
+            if (rule) {
+                if (rule.once) runtime.usedOnce[rule.id] = true;
+                if (rule.cooldown) runtime.cooldowns[`rule:${rule.id}`] = state.turn + rule.cooldown;
+                if (rule.setStance) state.stance = rule.setStance;
+            }
+            if (action) {
+                if (action.once) runtime.usedOnce[`action:${action.id}`] = true;
+                if (action.cooldown) runtime.cooldowns[`action:${action.id}`] = state.turn + action.cooldown;
+            }
+        };
+        if (selected && selected.default !== 'random') {
+            const action = plan.actions[selected.next];
+            if (action) {
+                mark(selected, action);
+                return { actionId: action.id, action, rule: selected };
+            }
+        }
+        const entries = [];
+        if (selected && selected.default === 'random') {
+            selected.pool.forEach((key) => {
+                const a = plan.actions[key];
+                if (a) entries.push({ actionId: key, rule: selected, weight: a.weight });
+            });
+        } else {
+            Object.values(plan.actions).forEach((action) => {
+                if (action.once && runtime.usedOnce[`action:${action.id}`]) return;
+                if (action.cooldown && Number(runtime.cooldowns[`action:${action.id}`] || 0) > state.turn) return;
+                entries.push({ actionId: action.id, rule: null, weight: action.weight });
+            });
+        }
+        if (!entries.length) {
+            Object.values(plan.actions).forEach(action => entries.push({ actionId: action.id, rule: null, weight: action.weight }));
+        }
+        entries.forEach((entry) => {
+            if (state.lastNpcAction === entry.actionId) entry.weight *= 0.35;
+        });
+        const chosen = weightedPick(runtime, entries);
+        if (!chosen) return null;
+        const action = plan.actions[chosen.actionId];
+        mark(chosen.rule, action);
+        return { actionId: chosen.actionId, action, rule: chosen.rule };
+    };
+    const publicAction = (action) => ({
+        id: action.id,
+        label: action.label,
+        telegraph: action.telegraph,
+        line: action.line,
+        motion: action.motion,
+        emotion: action.emotion,
+        game: clone(action.game),
+        winText: action.win.text,
+        loseText: action.lose.text
+    });
+    const finish = (runtime, outcome) => {
+        const s = runtime.state;
+        runtime.done = true;
+        runtime.outcome = outcome;
+        runtime.finishedAt = Date.now();
+        const npcRatio = s.npcHp / Math.max(1, s.npcMaxHp);
+        const playerRatio = s.playerHp / Math.max(1, s.playerMaxHp);
+        const wins = runtime.history.filter(h => h.success).length;
+        const losses = runtime.history.length - wins;
+        if (outcome === 'success') runtime.score = Math.round(60 + playerRatio * 30 + Math.max(0, 10 - s.turn));
+        else if (outcome === 'partial') runtime.score = 38;
+        else runtime.score = Math.round(Math.max(0, (1 - npcRatio) * 35));
+        runtime.score = Math.max(0, Math.min(100, runtime.score));
+        runtime.result = {
+            outcome,
+            score: runtime.score,
+            stats: {
+                npcHp: Math.max(0, s.npcHp),
+                npcMaxHp: s.npcMaxHp,
+                playerHp: Math.max(0, s.playerHp),
+                playerMaxHp: s.playerMaxHp,
+                turn: s.turn,
+                npcHpRatio: npcRatio,
+                playerHpRatio: playerRatio,
+                wins,
+                losses,
+                maxTurns: runtime.plan.maxTurns
+            },
+            log: runtime.log.slice(-16)
+        };
+        return runtime;
+    };
+    const endCheck = (runtime) => {
+        const s = runtime.state;
+        if (s.npcHp <= 0) return finish(runtime, 'success');
+        if (s.playerHp <= 0) return finish(runtime, 'failure');
+        if (s.turn >= runtime.plan.maxTurns) {
+            const npcRatio = s.npcHp / Math.max(1, s.npcMaxHp);
+            const playerRatio = s.playerHp / Math.max(1, s.playerMaxHp);
+            if (npcRatio <= 0.35 || (playerRatio >= 0.5 && npcRatio <= 0.6)) return finish(runtime, 'partial');
+            return finish(runtime, 'failure');
+        }
+        return runtime;
+    };
+
+    const next = (runtime) => {
+        if (!runtime || runtime.done) return { ok: false, done: true, outcome: runtime?.outcome || 'ended', runtime };
+        endCheck(runtime);
+        if (runtime.done) return { ok: false, done: true, outcome: runtime.outcome, result: runtime.result, runtime };
+        runtime.state.turn += 1;
+        runtime.state.round = runtime.state.turn;
+        const chosen = pickAction(runtime);
+        if (!chosen) {
+            finish(runtime, 'partial');
+            return { ok: false, done: true, outcome: runtime.outcome, result: runtime.result, runtime };
+        }
+        const action = chosen.action;
+        runtime.current = { actionId: chosen.actionId, turn: runtime.state.turn, pickedAt: Date.now() };
+        runtime.state.lastNpcAction = chosen.actionId;
+        const line = chosen.rule?.line || action.line || action.telegraph;
+        runtime.log.push({ type: 'npc', turn: runtime.state.turn, actionId: chosen.actionId, line, at: Date.now() });
+        return {
+            ok: true,
+            done: false,
+            actionId: chosen.actionId,
+            action: publicAction(action),
+            line,
+            telegraph: action.telegraph,
+            motion: action.motion,
+            emotion: action.emotion,
+            game: clone(action.game),
+            state: clone(runtime.state),
+            runtime
+        };
+    };
+
+    const applyEffects = (runtime, effects = []) => {
+        const s = runtime.state;
+        arr(effects).forEach((effect) => {
+            if (!effect) return;
+            if (effect.type === 'flag') { const name = safeKey(effect.name); if (name) s.flags[name] = effect.value !== false; }
+            else if (effect.type === 'stat') { const name = safeKey(effect.name); if (name) s.stats[name] = Number(s.stats[name] || 0) + Number(effect.delta || 0); }
+            else if (effect.type === 'stance') s.stance = txt(effect.value, 30);
+            else if (effect.type === 'momentum') s.momentum = Math.max(-20, Math.min(20, Number(s.momentum || 0) + Number(effect.delta || 0)));
+            if (effect.text) runtime.log.push({ type: 'effect', text: effect.text, at: Date.now() });
+        });
+    };
+    const resolve = (runtime, result = {}) => {
+        if (!runtime || runtime.done) return { ok: false, done: true, outcome: runtime?.outcome || 'ended', runtime };
+        const actionId = txt(result.actionId || runtime.current?.actionId, 40);
+        const action = runtime.plan.actions[actionId];
+        if (!action) return { ok: false, reason: 'unknown_action', runtime };
+        const success = result.success === true || result.won === true || String(result.outcome || '') === 'success';
+        const branch = success ? action.win : action.lose;
+        const damage = Math.max(0, Number(branch.damage || 0));
+        if (success) runtime.state.npcHp = Math.max(0, runtime.state.npcHp - damage);
+        else runtime.state.playerHp = Math.max(0, runtime.state.playerHp - damage);
+        runtime.state.playerLastWin = success;
+        runtime.state.lastAction = actionId;
+        runtime.state.lastPlayerAction = txt(result.playerAction, 40);
+        runtime.state.momentum = Math.max(-20, Math.min(20, Number(runtime.state.momentum || 0) + (success ? 1 : -1)));
+        applyEffects(runtime, branch.effects);
+        runtime.history.push({
+            turn: runtime.state.turn,
+            actionId,
+            actionLabel: action.label,
+            success,
+            damage,
+            roll: Number(result.roll || 0) || 0,
+            total: Number(result.total || 0) || 0,
+            margin: Number(result.margin || 0) || 0,
+            text: branch.text || '',
+            at: Date.now()
+        });
+        if (branch.text) runtime.log.push({ type: success ? 'win' : 'lose', text: branch.text, at: Date.now() });
+        runtime.current = null;
+        endCheck(runtime);
+        return {
+            ok: true,
+            done: runtime.done,
+            outcome: runtime.outcome,
+            result: runtime.result || null,
+            branch: { success, damage, text: branch.text },
+            state: clone(runtime.state),
+            runtime
+        };
+    };
+
+    const judge = (runtime, options = {}) => {
+        const dc = num(options.dc, 12, 2, 40);
+        const modifier = num(options.modifier, 0, -20, 20);
+        const statName = txt(options.stat, 40);
+        const statValue = statName ? Number(runtime?.state?.stats?.[statName] || 0) : 0;
+        const explicit = Number(options.roll);
+        const roll = Number.isFinite(explicit) ? Math.max(1, Math.min(20, Math.round(explicit))) : 1 + Math.floor(nextRandom(runtime) * 20);
+        const total = roll + modifier + statValue;
+        const success = total >= dc;
+        const check = { roll, modifier, stat: statName, statValue, dc, total, success, margin: total - dc, at: Date.now() };
+        if (runtime) runtime.lastCheck = check;
+        return check;
+    };
+
+    const decide = (rawPlan, state = {}, options = {}) => {
+        const rt = create(rawPlan, options);
+        if (isObj(state)) rt.state = normalizeState(state, rt.state);
+        rt.state.turn = num(state?.turn, rt.state.turn, 0, 999);
+        const chosen = pickAction(rt);
+        if (!chosen) return { actionId: '', action: null, line: '', state: clone(rt.state) };
+        return {
+            actionId: chosen.actionId,
+            action: publicAction(chosen.action),
+            line: chosen.rule?.line || chosen.action.line || chosen.action.telegraph,
+            stance: rt.state.stance,
+            state: clone(rt.state)
+        };
+    };
+
+    const snapshot = (runtime) => ({
+        v: 1,
+        seed: runtime.seed,
+        rngState: runtime.rngState,
+        state: clone(runtime.state),
+        history: clone(runtime.history),
+        log: clone(runtime.log),
+        current: clone(runtime.current),
+        done: runtime.done,
+        outcome: runtime.outcome,
+        score: runtime.score,
+        startedAt: runtime.startedAt,
+        finishedAt: runtime.finishedAt,
+        usedOnce: clone(runtime.usedOnce),
+        cooldowns: clone(runtime.cooldowns),
+        lastCheck: clone(runtime.lastCheck)
+    });
+    const restore = (rawPlan, snap = {}) => {
+        const rt = create(rawPlan, { seed: snap.seed });
+        if (snap.rngState !== undefined) rt.rngState = num(snap.rngState, rt.rngState, 0, 0xffffffff);
+        if (isObj(snap.state)) rt.state = normalizeState(snap.state, rt.state);
+        rt.history = clone(snap.history) || [];
+        rt.log = clone(snap.log) || [];
+        rt.current = clone(snap.current) || null;
+        rt.done = snap.done === true;
+        rt.outcome = txt(snap.outcome, 20) || null;
+        rt.score = num(snap.score, 0, 0, 100);
+        rt.startedAt = num(snap.startedAt, Date.now(), 0, Number.MAX_SAFE_INTEGER);
+        rt.finishedAt = num(snap.finishedAt, 0, 0, Number.MAX_SAFE_INTEGER);
+        rt.usedOnce = isObj(snap.usedOnce) ? { ...snap.usedOnce } : {};
+        rt.cooldowns = isObj(snap.cooldowns) ? { ...snap.cooldowns } : {};
+        rt.lastCheck = isObj(snap.lastCheck) ? { ...snap.lastCheck } : null;
+        return rt;
+    };
+
+    const validate = (plan) => {
+        const p = compile(plan);
+        return {
+            ok: Object.keys(p.actions).length > 0,
+            version: VERSION,
+            warnings: p.warnings,
+            actions: Object.keys(p.actions),
+            rules: p.rules.length,
+            npc: p.npc.name,
+            maxTurns: p.maxTurns
+        };
+    };
+    const evaluate = (expr, state = {}) => {
+        try { return truthy(evalAst(parseCondition(expr), contextOf(state))); } catch (_) { return false; }
+    };
+
+    return Object.freeze({
+        version: VERSION,
+        compile,
+        validate,
+        create,
+        next,
+        resolve,
+        judge,
+        decide,
+        snapshot,
+        restore,
+        evaluate,
+        contextOf
+    });
+})();
+
     const ExtensionKernel = (() => {
         const VALID_CAPABILITIES = new Set([
             'memory:read', 'memory:query', 'memory:annotate', 'memory:write',
             'prompt:archive', 'prompt:live', 'prompt:read',
-            'llm:aux', 'embedding',
+            'llm:aux', 'embedding', 'jev',
             'storage:scoped',
             'ipc:send', 'ipc:receive',
             'ui:slot'
@@ -18809,6 +19604,7 @@
             'prompt:read': 'RisuAI 프롬프트 읽기',
             'llm:aux': 'AI 연결 사용',
             embedding: '임베딩 사용',
+            jev: 'JEV 판정 엔진',
             'storage:scoped': '채팅별 저장소',
             'ipc:send': '확장 간 메시지 송신',
             'ipc:receive': '확장 간 메시지 수신',
@@ -19613,6 +20409,19 @@
                     return { configured: s.configured, provider: s.provider, model: s.model };
                 }
             };
+            const jev = {
+                compile: (plan, opts = {}) => { requireCap('jev'); return JEV.compile(plan, opts); },
+                validate: (plan) => { requireCap('jev'); return JEV.validate(plan); },
+                create: (plan, opts = {}) => { requireCap('jev'); return JEV.create(plan, opts); },
+                next: (runtime) => { requireCap('jev'); return JEV.next(runtime); },
+                resolve: (runtime, result = {}) => { requireCap('jev'); return JEV.resolve(runtime, result); },
+                judge: (runtime, opts = {}) => { requireCap('jev'); return JEV.judge(runtime, opts); },
+                decide: (plan, state = {}, opts = {}) => { requireCap('jev'); return JEV.decide(plan, state, opts); },
+                snapshot: (runtime) => { requireCap('jev'); return JEV.snapshot(runtime); },
+                restore: (plan, snapshot = {}) => { requireCap('jev'); return JEV.restore(plan, snapshot); },
+                evaluate: (expr, state = {}) => { requireCap('jev'); return JEV.evaluate(expr, state); },
+                getStatus: async () => { requireCap('jev'); return { version: JEV.version, ready: true }; }
+            };
             const ipc = {
                 post: async (targetId, channel, payload, options = {}) => {
                     requireCap('ipc:send');
@@ -19792,6 +20601,7 @@
                 memory,
                 llm,
                 embedding,
+                jev,
                 storage: scopedStorage,
                 ipc,
                 ui,
@@ -20014,6 +20824,17 @@
             'embedding.embed': (sdk, a) => sdk.embedding.embed(a[0]),
             'embedding.embedMany': (sdk, a) => sdk.embedding.embedMany(a[0]),
             'embedding.getStatus': (sdk) => sdk.embedding.getStatus(),
+            'jev.compile': (sdk, a) => sdk.jev.compile(a[0], a[1] || {}),
+            'jev.validate': (sdk, a) => sdk.jev.validate(a[0]),
+            'jev.create': (sdk, a) => sdk.jev.create(a[0], a[1] || {}),
+            'jev.next': (sdk, a) => sdk.jev.next(a[0]),
+            'jev.resolve': (sdk, a) => sdk.jev.resolve(a[0], a[1] || {}),
+            'jev.judge': (sdk, a) => sdk.jev.judge(a[0], a[1] || {}),
+            'jev.decide': (sdk, a) => sdk.jev.decide(a[0], a[1] || {}, a[2] || {}),
+            'jev.snapshot': (sdk, a) => sdk.jev.snapshot(a[0]),
+            'jev.restore': (sdk, a) => sdk.jev.restore(a[0], a[1] || {}),
+            'jev.evaluate': (sdk, a) => sdk.jev.evaluate(a[0], a[1] || {}),
+            'jev.getStatus': (sdk) => sdk.jev.getStatus(),
             'settings.getAll': (sdk) => sdk.settings.getAll(),
             'settings.setMany': (sdk, a) => sdk.settings.setMany(a[0] || {}),
             'ipc.post': (sdk, a) => sdk.ipc.post(a[0], a[1], a[2], a[3] || {}),
@@ -21058,7 +21879,17 @@
                     AppShellKit.markBusy(node, true);
                     try { await runAction(actionName, payload); } finally { st.busy.delete(key); AppShellKit.markBusy(node, false); }
                 };
-                overlayEl.addEventListener?.('click', async (event) => {
+                const bindOverlay = (type, fn) => {
+                    try {
+                        if (!overlayEl?.addEventListener) return false;
+                        overlayEl.addEventListener(type, fn);
+                        return true;
+                    } catch (err) {
+                        try { console.warn(`[LIBRA] app ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                        return false;
+                    }
+                };
+                bindOverlay('click', async (event) => {
                     const t = event?.target;
                     if (t === overlayEl) { closeUiApp(rec.manifest.id); return; }
                     const st = overlayState();
@@ -21099,7 +21930,7 @@
                     await runGuarded(actionName, payload, key, actionNode);
                 });
                 // Controls marked data-ext-change="action" commit on change (sliders, selects, switches).
-                overlayEl.addEventListener?.('change', async (event) => {
+                const onOverlayChange = async (event) => {
                     const t = event?.target;
                     // Controls on the built-in settings page save straight to the extension's settings.
                     const setKey = t?.closest?.('[data-ext-setting]')?.getAttribute?.('data-ext-setting') || '';
@@ -21118,9 +21949,29 @@
                     const payload = AppShellKit.collectPayload(node, node?.closest?.('[data-ext-form]') || null);
                     payload.value = t?.type === 'checkbox' ? Boolean(t.checked) : t?.value;
                     await runAction(actionName, payload);
-                });
+                };
+                const changeBound = bindOverlay('change', onOverlayChange);
                 // Range inputs inside a gauge repaint the bar, number and state label while dragging.
-                overlayEl.addEventListener?.('input', (event) => AppShellKit.paintFromInput(event?.target));
+                const onOverlayInput = (event) => AppShellKit.paintFromInput(event?.target);
+                const inputBound = bindOverlay('input', onOverlayInput);
+                if (!changeBound || !inputBound) {
+                    const onFallback = (ev) => {
+                        const t = ev?.target;
+                        if (!t || !overlayEl.contains?.(t)) return;
+                        const tag = String(t.tagName || '').toLowerCase();
+                        const type = String(t.type || '').toLowerCase();
+                        if (!['input', 'select', 'textarea'].includes(tag)) return;
+                        if (ev.type === 'click' && !['checkbox', 'radio'].includes(type)) return;
+                        if (ev.type === 'pointerup' && type !== 'range') return;
+                        if (ev.type === 'keyup' && !['input', 'textarea', 'select'].includes(tag)) return;
+                        if (ev.type !== 'keyup' || tag === 'select') void onOverlayChange({ target: t });
+                        onOverlayInput({ target: t });
+                    };
+                    bindOverlay('keyup', onFallback);
+                    bindOverlay('focusout', onFallback);
+                    bindOverlay('pointerup', onFallback);
+                    bindOverlay('click', onFallback);
+                }
                 ensureAppShellStyle(doc);
                 doc.body.appendChild(overlayEl);
                 const rendered = await AppOverlay.render(rec, overlayEl, ctx, ctx?.tab || '');
@@ -21774,7 +22625,7 @@
     // ══════════════════════════════════════════════════════════════
     const BUILTIN_REGISTRY = Object.freeze({
         schema: 1,
-        updatedAt: '2026-12-23',
+        updatedAt: '2026-12-25',
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
@@ -21860,6 +22711,12 @@
                 path: 'extensions/libra_expanded_universe.js', icon: '🌌', category: 'world', status: 'stable', recommended: false,
                 description: '4대 코어(Entity·World·Story·Overseer) 및 기존 정사 로어북과 연계해 추가 설정집과 1회성 사건·이벤트를 제안하고, 사용자 지정 턴 주기 자동 제안·자동 반영·키워드 자동 보정·정사 승격·채팅방 간 백업/복원을 지원합니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ui:slot']
+            },
+            {
+                id: 'libra.game.weaver', pluginName: 'libra_game_weaver', name: 'Game Weaver (장면 결정 게임)', version: '1.1.0', requiresCore: '4.0.0',
+                path: 'extensions/libra_game_weaver.js', icon: '🎲', category: 'narrative', status: 'stable', recommended: false,
+                description: '최근 채팅의 장면을 읽고 전투·미로·잠입·쌓기·담판·봉인·실시간 ADV 중 알맞은 미니게임을 그 자리에서 설계합니다. JEV가 LLM이 미리 짠 NPC 행동을 실시간으로 판정하고, 캐릭터 에셋을 게임 말로 쓰며, 결과를 다음 응답의 장면 결과로 확정하되 이야기는 끝내지 않습니다.',
+                capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
             }
         ]
     });
@@ -26798,6 +27655,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         ? '<div class="lb-help">RisuAI 설정의 보조 모델(<code>runLLMModel</code>)을 그대로 사용합니다. 별도 API 키가 필요 없습니다.</div>'
                         : '<div class="lb-result bad">현재 호스트에서 risuai.runLLMModel API를 사용할 수 없습니다. RisuAI @api 3.0 환경인지 확인하세요.</div>'}
                     ${prof.risuMode === 'custom' ? fieldText(`${base}.risuCustomMode`, '사용자 지정 모드 이름', { placeholder: 'otherAx' }) : ''}
+                    ${fieldSwitch(`${base}.risuTaskMode`, '작업별 요청 모드 자동 선택', '켜면 기억 요약은 memory, 번역은 translate, 감정은 emotion으로 RisuAI에 요청합니다. 끄면 위에서 고른 모드 하나를 고정 사용합니다.')}
                     <div class="lb-row">
                         ${fieldText(`${base}.risuStaticModel`, '고정 모델 지정 (staticModel · 선택)', { placeholder: '비워두면 RisuAI 설정 모델 사용' })}
                         ${fieldText(`${base}.timeout`, '타임아웃 (ms)', { type: 'number', min: 5000, max: 300000, step: 1000 })}
@@ -26980,6 +27838,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const ai = AIConnection.getStatus();
             const ms = state.memStatus;
             const exts = ExtensionKernel.list();
+            const gwExt = exts.find(e => e.id === 'libra.game.weaver') || null;
+            const jevVersion = (typeof JEV !== 'undefined' && JEV && JEV.version) ? String(JEV.version) : '';
             const inj = MemoryState.lastInjection;
             const log = ActivityLog.list(10);
             const kindIcon = { ok: '✓', error: '!', llm: '✦', embed: '⌬', ext: '⬡', stage: '…', inject: '↳', info: '·' };
@@ -27015,6 +27875,11 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         <div class="lb-card-head"><span class="lb-kicker">확장</span>${exts.length ? pill(`${exts.filter(e => e.enabled).length}개 활성`, 'ok') : pill('없음')}</div>
                         <div class="lb-stat">${exts.length}<small>개 연결</small></div>
                         <div class="lb-sub">${exts.length ? exts.slice(0, 4).map(e => escapeHtml(e.name)).join(' · ') : '확장 탭에서 GitHub 카탈로그를 둘러보세요'}</div>
+                    </div>
+                    <div class="lb-card click" data-action="nav" data-page="extensions">
+                        <div class="lb-card-head"><span class="lb-kicker">JEV 판정 엔진</span>${pill(jevVersion ? `v${jevVersion}` : '없음', jevVersion ? 'ok' : 'warn')}</div>
+                        <div class="lb-stat" style="font-size:18px">${jevVersion ? '준비됨' : '이 코어에 없음'}</div>
+                        <div class="lb-sub">LLM이 미리 짠 NPC 행동·규칙을 안전한 조건 DSL로 평가하는 본체 판정 엔진입니다. Game Weaver의 <b>실시간 대치 (ADV)</b>에서 사용합니다.${gwExt ? (compareVersions(gwExt.version, '1.1.0') >= 0 ? '<br>Game Weaver 1.1.0 연결됨.' : `<br>Game Weaver ${escapeHtml(gwExt.version)} · <b>1.1.0으로 업데이트가 필요합니다.</b>`) : '<br>확장 탭에서 Game Weaver를 설치해 사용하세요.'}</div>
                     </div>
                 </div>
                 <div class="lb-grid two" style="margin-top:14px">
@@ -28443,6 +29308,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     ...(base === 'auxLlm' ? { enabled: true } : {}),
                     provider: 'risuai_aux',
                     risuMode: prev.risuMode || 'otherAx',
+                    risuTaskMode: prev.risuTaskMode !== false,
                     timeout: Math.max(CORE_LIMITS.defaultRisuAuxTimeoutMs, Number(prev.timeout || 0))
                 };
                 delete state.results[`llm:${profile}`];
@@ -29114,6 +29980,18 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 state.extForms[extId][el.getAttribute('data-key')] = readInputValue(el);
             }
         };
+        // Some RisuAI builds reject `input`/`change` listeners on host DOM elements for security.
+        // Bind defensively; the GUI still opens, and click/keyup/focusout fallbacks below keep forms usable.
+        const bindSafe = (target, type, fn, opts) => {
+            try {
+                if (!target?.addEventListener) return false;
+                target.addEventListener(type, fn, opts);
+                return true;
+            } catch (err) {
+                try { console.warn(`[LIBRA] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                return false;
+            }
+        };
         // The hub re-renders by replacing its HTML, which detaches a file input kept inside it while the picker is
         // open: the chosen file's change event then never reaches the hub. The picker input lives outside the hub.
         const pickFile = (onFile, accept = 'application/json,.json') => {
@@ -29125,12 +30003,25 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             input.accept = accept;
             input.id = 'libra-file-picker';
             input.style.display = 'none';
-            input.addEventListener('change', async () => {
+            const onPicked = async () => {
                 const file = input.files?.[0] || null;
                 try { input.remove(); } catch (_) {}
                 if (file) await onFile(file);
-            });
-            input.addEventListener('cancel', () => { try { input.remove(); } catch (_) {} });
+            };
+            let poll = null;
+            const stopPoll = () => { if (poll) { clearInterval(poll); poll = null; } };
+            const changeBound = bindSafe(input, 'change', onPicked);
+            if (!changeBound) {
+                // The file picker lives outside the hub, so the delegated fallback cannot see it.
+                poll = setInterval(() => {
+                    if (input.files && input.files.length) {
+                        stopPoll();
+                        void onPicked();
+                    }
+                }, 250);
+                setTimeout(stopPoll, 300000);
+            }
+            bindSafe(input, 'cancel', () => { stopPoll(); try { input.remove(); } catch (_) {} });
             d.body.appendChild(input);
             input.click();
             return true;
@@ -29278,7 +30169,12 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             if (act === 'wiz-plugin-hook') {
                 // One switch for both profiles: whichever one ends up calling RisuAI should pass plugins through.
                 const on = Boolean(el.checked);
-                ['llm', 'auxLlm'].forEach((k) => { if (state.form[k] && typeof state.form[k] === 'object') state.form[k].allowPlugins = on; });
+                ['llm', 'auxLlm'].forEach((k) => {
+                    if (state.form[k] && typeof state.form[k] === 'object') {
+                        state.form[k].allowPlugins = on;
+                        if (on) state.form[k].risuTaskMode = true;
+                    }
+                });
                 requestRender();
                 return;
             }
@@ -29320,6 +30216,37 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         const onKey = (ev) => {
             if (ev.key === 'Escape' && state.open && !doc()?.getElementById?.('libra-dialog')) close();
         };
+        const isFormField = (el) => {
+            const tag = String(el?.tagName || '').toLowerCase();
+            return tag === 'input' || tag === 'select' || tag === 'textarea';
+        };
+        // Delegated replacement for hosts that reject input/change listeners.
+        const applyFormFallback = (el) => {
+            if (!el || !root?.contains?.(el) || !isFormField(el)) return;
+            const tag = String(el.tagName || '').toLowerCase();
+            const type = String(el.type || '').toLowerCase();
+            const changeAction = el.getAttribute?.('data-action-change') || el.getAttribute?.('data-rx');
+            if (changeAction || tag === 'select' || type === 'checkbox' || type === 'radio' || type === 'file') {
+                void onChange({ target: el });
+            }
+            onInput({ target: el });
+        };
+        const bindFormFallbacks = () => {
+            const onFallback = (ev) => {
+                const el = ev?.target;
+                if (!el || !root?.contains?.(el) || !isFormField(el)) return;
+                const tag = String(el.tagName || '').toLowerCase();
+                const type = String(el.type || '').toLowerCase();
+                if (ev.type === 'click' && !['checkbox', 'radio'].includes(type)) return;
+                if (ev.type === 'pointerup' && type !== 'range') return;
+                if (ev.type === 'keyup' && !['input', 'textarea', 'select'].includes(tag)) return;
+                applyFormFallback(el);
+            };
+            bindSafe(root, 'keyup', onFallback);
+            bindSafe(root, 'focusout', onFallback);
+            bindSafe(root, 'pointerup', onFallback);
+            bindSafe(root, 'click', onFallback);
+        };
 
         const mount = () => {
             const d = doc();
@@ -29337,11 +30264,12 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 root.setAttribute('role', 'dialog');
                 root.setAttribute('aria-label', 'LIBRA World Manager');
                 d.body.appendChild(root);
-                root.addEventListener('click', onClick);
-                root.addEventListener('input', onInput);
-                root.addEventListener('change', onChange);
-                root.addEventListener('scroll', onScroll, true);
-                d.addEventListener('keydown', onKey, true);
+                bindSafe(root, 'click', onClick);
+                const inputBound = bindSafe(root, 'input', onInput);
+                const changeBound = bindSafe(root, 'change', onChange);
+                bindSafe(root, 'scroll', onScroll, true);
+                bindSafe(d, 'keydown', onKey, true);
+                if (!inputBound || !changeBound) bindFormFallbacks();
             }
             return true;
         };
@@ -31448,6 +32376,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             repo: LIBRA_REPO_URL,
             Config: Object.freeze({ get: () => ConfigStore.describe(), update: (patch) => ConfigStore.update(patch) }),
             Memory: LongTermMemory,
+            JEV,
             Prompt: Object.freeze({
                 getLast: () => MemoryState.lastInjection,
                 preview: (opts) => RequestPipeline.previewInjection(opts)
@@ -31556,7 +32485,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             await ConfigStore.update({ setup: { step: 'welcome' } });
             trackTimeout(() => { void LibraGUI.open({}); }, CORE_LIMITS.firstRunOpenDelayMs);
         }
-        console.log(`[LIBRA] World Manager v${LIBRA_CORE_VERSION} ready (config: ${loaded.source}, LibraLink: ${LinkBridge.isRunning() ? 'on' : 'off'})`);
+        console.log(`[LIBRA] World Manager v${LIBRA_CORE_VERSION} ready (config: ${loaded.source}, LibraLink: ${LinkBridge.isRunning() ? 'on' : 'off'}, JEV: ${JEV.version})`);
     } catch (err) {
         console.error('[LIBRA] World Manager boot failed:', err?.stack || err?.message || err);
     }

@@ -2,7 +2,7 @@
 //@display-name Game Weaver (장면 결정 게임)
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.0.0
+//@version 1.1.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver.js
 //@allowed-ipc libra_world_manager
 
@@ -12,7 +12,7 @@
 (() => {
   'use strict';
 
-  // <libra-link-sdk version="1.6.0">
+  // <libra-link-sdk version="1.7.0">
   // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
   // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
   // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -1596,6 +1596,20 @@
                   similarity: async (a, b) => cosine(a, b),
                   getStatus: () => request('embedding.getStatus', [])
               }),
+              // JEV: deterministic NPC judgment / real-time encounter engine (separate from AI & embedding).
+              jev: Object.freeze({
+                  compile: (plan, opts = {}) => request('jev.compile', [plan, opts], 8000),
+                  validate: (plan) => request('jev.validate', [plan], 8000),
+                  create: (plan, opts = {}) => request('jev.create', [plan, opts], 8000),
+                  next: (runtime) => request('jev.next', [runtime], 8000),
+                  resolve: (runtime, result = {}) => request('jev.resolve', [runtime, result], 8000),
+                  judge: (runtime, opts = {}) => request('jev.judge', [runtime, opts], 8000),
+                  decide: (plan, state = {}, opts = {}) => request('jev.decide', [plan, state, opts], 8000),
+                  snapshot: (runtime) => request('jev.snapshot', [runtime], 8000),
+                  restore: (plan, snapshot = {}) => request('jev.restore', [plan, snapshot], 8000),
+                  evaluate: (expr, state = {}) => request('jev.evaluate', [expr, state], 4000),
+                  getStatus: () => request('jev.getStatus', [], 4000)
+              }),
               storage: storageApi,
               ipc: Object.freeze({
                   post: (targetId, channel, payload, o = {}) => request('ipc.post', [targetId, channel, toTransferable(payload), toTransferable(o)], Math.max(SDK_CONFIG.IPC_POST_TIMEOUT_MS, Math.min(130000, (Number(o?.timeoutMs) || 0) + 5000))),
@@ -1927,21 +1941,22 @@
           return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
       };
 
-      return Object.freeze({ define, version: '1.6.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+      return Object.freeze({ define, version: '1.7.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver';
-  const PLUGIN_VERSION = '1.0.0';
+  const PLUGIN_VERSION = '1.1.0';
   const STATE_KEY = 'gw_state_v1';
-  const MODE_ORDER = Object.freeze(['duel', 'maze', 'stealth', 'stack', 'parley', 'lock']);
+  const MODE_ORDER = Object.freeze(['duel', 'maze', 'stealth', 'stack', 'parley', 'lock', 'adv']);
   const MODE_ALIASES = Object.freeze({
     combat: 'duel', battle: 'duel', fight: 'duel', brawl: 'duel',
     escape: 'maze', labyrinth: 'maze', dungeon: 'maze',
     sneak: 'stealth', infiltration: 'stealth', hide: 'stealth',
     build: 'stack', construction: 'stack', tower: 'stack', tetris: 'stack',
     negotiation: 'parley', dialogue: 'parley', social: 'parley', talk: 'parley',
-    puzzle: 'lock', seal: 'lock', code: 'lock', riddle: 'lock'
+    puzzle: 'lock', seal: 'lock', code: 'lock', riddle: 'lock',
+    realtime: 'adv', 'real-time': 'adv', interactive: 'adv', qte: 'adv', adv: 'adv'
   });
   const OUTCOME_LABEL = Object.freeze({ success: '성공', partial: '부분 성공', failure: '실패' });
 
@@ -1985,6 +2000,12 @@
       blurb: '규칙을 알아내는 장면. 단서를 조합해 숨은 문양의 순서를 맞힌다.',
       when: '자물쇠, 암호, 마법진, 의식, 수수께끼, 단서 맞추기 같은 순간',
       keywords: ['수수께끼', '봉인', '자물쇠', '암호', '문양', '룬', '마법진', '의식을', '의식이 시작', '의식용', '단서', '퍼즐', '장치', '해제', '비밀번호', 'puzzle', 'lock', 'seal', 'rune', 'cipher', 'code', 'riddle', 'ritual', 'clue', 'mechanism', 'unlock', 'glyph']
+    },
+    adv: {
+      icon: '🎬', label: '실시간 대치 (ADV)', short: 'ADV',
+      blurb: 'NPC의 예고를 읽고 QTE·연타·타이밍·주사위로 즉석 대응하는 실시간 장면. NPC의 행동은 LLM이 미리 설계하고, 실제 판정은 JEV가 내린다.',
+      when: '결투·추격·대치처럼 한순간의 반응이 승부를 가르는 장면',
+      keywords: []
     }
   });
 
@@ -2090,6 +2111,67 @@
 @media (prefers-reduced-motion:reduce){.gw-bar>i{transition:none}}
 `;
 
+  const ADV_CSS = `
+.gwadv-overlay{position:fixed;inset:0;z-index:10030;display:flex;flex-direction:column;background:rgba(8,10,15,.97);color:var(--lb-text,#e8eaf0);font:var(--lb-fs-md,14px)/1.6 var(--lb-font,Pretendard,system-ui,sans-serif);overflow:hidden;word-break:keep-all}
+.gwadv-overlay *{box-sizing:border-box}
+.gwadv-stage{position:relative;flex:1;min-height:0;display:flex;align-items:flex-end;justify-content:center;background:radial-gradient(circle at 50% 30%,#182033,#0a0d13 70%)}
+.gwadv-hud{position:absolute;top:16px;left:16px;right:16px;display:flex;justify-content:space-between;gap:14px;z-index:5}
+.gwadv-bar-box{width:min(300px,44%);background:rgba(8,11,17,.82);border:1px solid var(--lb-line2,#2e3545);border-radius:12px;padding:9px 12px}
+.gwadv-bar-label{display:flex;justify-content:space-between;gap:8px;font-size:12px;font-weight:700;margin-bottom:5px}
+.gwadv-bar-label span:last-child{font-variant-numeric:tabular-nums;color:var(--lb-muted,#9aa2b3)}
+.gwadv-bar-bg{height:10px;background:#0b0e14;border:1px solid #262c3a;border-radius:999px;overflow:hidden}
+.gwadv-bar-fill{height:100%;border-radius:999px;transition:width .18s}
+.gwadv-bar-fill.player{background:linear-gradient(90deg,#22c55e,#4ade80)}
+.gwadv-bar-fill.npc{background:linear-gradient(90deg,#ef4444,#f87171)}
+.gwadv-char-wrap{position:relative;width:min(360px,72vw);height:min(430px,60vh);display:flex;align-items:center;justify-content:center;transition:transform .25s ease,filter .2s}
+.gwadv-char-wrap img{max-width:100%;max-height:100%;object-fit:contain;filter:drop-shadow(0 14px 26px rgba(0,0,0,.7))}
+.gwadv-char-fallback{width:180px;height:180px;border-radius:50%;display:grid;place-items:center;font-size:54px;font-weight:800;color:#1b1408;background:linear-gradient(180deg,#e6c27e,#c99c4f);border:2px solid #3b4356}
+.gwadv-emo{position:absolute;top:8px;right:8px;padding:3px 10px;border-radius:999px;background:rgba(8,11,17,.8);border:1px solid var(--lb-line2,#2e3545);font-size:12px}
+.gwadv-act-lunge{animation:gwadv-lunge .35s ease forwards}
+.gwadv-act-knockback{animation:gwadv-knockback .45s ease}
+.gwadv-act-dodge_left{animation:gwadv-dodge-left .4s ease}
+.gwadv-act-close_up{transform:scale(1.2) translateY(14px)}
+.gwadv-act-shake{animation:gwadv-shake .35s ease}
+@keyframes gwadv-lunge{0%{transform:scale(1)}50%{transform:scale(1.24) translateY(16px)}100%{transform:scale(1.12) translateY(8px)}}
+@keyframes gwadv-knockback{0%{transform:translateX(0) scale(1);filter:brightness(2)}25%{transform:translateX(-24px) scale(.92)}55%{transform:translateX(18px) scale(.92)}100%{transform:translateX(0) scale(1);filter:brightness(1)}}
+@keyframes gwadv-dodge-left{0%{transform:translateX(0)}45%{transform:translateX(-90px) skewX(-8deg)}100%{transform:translateX(0)}}
+@keyframes gwadv-shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-10px)}40%{transform:translateX(9px)}60%{transform:translateX(-6px)}80%{transform:translateX(4px)}}
+.gwadv-minigame{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:8;width:min(420px,92vw);background:rgba(15,18,28,.96);border:2px solid var(--ext-accent,#8fd0a0);border-radius:16px;padding:18px 20px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.8)}
+.gwadv-minigame h4{margin:0 0 8px;font-size:18px;font-weight:800;color:var(--lb-gold3,#f0d397)}
+.gwadv-minigame p{margin:0 0 10px;font-size:13px;color:var(--lb-muted,#9aa2b3)}
+.gwadv-timer{height:6px;background:#334155;border-radius:3px;overflow:hidden;margin:10px 0}
+.gwadv-timer i{display:block;height:100%;background:#facc15;transition:width .05s linear}
+.gwadv-gauge{height:20px;background:#0b0e14;border:1px solid #334155;border-radius:6px;overflow:hidden;margin:10px 0}
+.gwadv-gauge i{display:block;height:100%;background:#38bdf8;transition:width .05s linear}
+.gwadv-btn{appearance:none;padding:10px 16px;border-radius:9px;border:1px solid var(--lb-line2,#2e3545);background:#334155;color:#fff;font:inherit;font-weight:700;cursor:pointer;margin:4px}
+.gwadv-btn:hover{background:#475569}
+.gwadv-btn.primary{background:var(--ext-accent,#8fd0a0);border-color:transparent;color:#1b1408}
+.gwadv-btn.danger{color:#f3a7a7;border-color:#5b2d35;background:#26161b}
+.gwadv-arrows{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+.gwadv-arrow{width:46px;height:46px;display:grid;place-items:center;background:#1e293b;border:2px solid #475569;border-radius:9px;font-size:22px;font-weight:800}
+.gwadv-arrow.done{background:#22c55e;border-color:#4ade80;color:#052e16}
+.gwadv-arrow.current{border-color:#facc15;box-shadow:0 0 12px rgba(250,204,21,.5)}
+.gwadv-track{position:relative;height:34px;background:#0b0e14;border:1px solid #334155;border-radius:8px;overflow:hidden;margin:12px 0}
+.gwadv-zone{position:absolute;top:0;bottom:0;background:rgba(74,222,128,.28);border-left:1px solid #4ade80;border-right:1px solid #4ade80}
+.gwadv-marker{position:absolute;top:-4px;bottom:-4px;width:4px;background:#facc15;border-radius:2px;box-shadow:0 0 10px #facc15}
+.gwadv-dialogue{flex:none;background:linear-gradient(180deg,rgba(15,18,28,.92),rgba(8,11,17,.99));border-top:1px solid var(--lb-line2,#2e3545);padding:16px 20px 18px}
+.gwadv-speaker{font-size:15px;font-weight:800;color:#fbbf24;margin-bottom:5px}
+.gwadv-text{font-size:16px;line-height:1.55;color:#f1f5f9;min-height:48px;white-space:pre-wrap}
+.gwadv-controls{display:flex;justify-content:flex-end;gap:8px;margin-top:10px;flex-wrap:wrap}
+.gwadv-log{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.gwadv-log span{font-size:11px;color:var(--lb-muted,#9aa2b3);border:1px solid var(--lb-line2,#2e3545);border-radius:999px;padding:2px 8px}
+.gwadv-result{position:absolute;inset:0;z-index:12;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,8,12,.78)}
+.gwadv-result-card{width:min(520px,100%);max-height:100%;overflow:auto;background:var(--lb-panel2,#161a23);border:1px solid var(--lb-line2,#2e3545);border-radius:16px;padding:20px;box-shadow:0 24px 70px rgba(0,0,0,.6)}
+.gwadv-result-card h3{margin:0 0 6px;font-size:24px}
+.gwadv-result-card .score{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
+.gwadv-result-card.success{border-color:rgba(73,210,155,.6)}
+.gwadv-result-card.partial{border-color:rgba(241,194,91,.6)}
+.gwadv-result-card.failure{border-color:rgba(243,124,124,.6)}
+.gwadv-result-card p{white-space:pre-wrap}
+.gwadv-hint{font-size:12px;color:var(--lb-muted,#9aa2b3);margin-top:8px}
+@media (max-width:720px){.gwadv-hud{top:8px;left:8px;right:8px}.gwadv-bar-box{width:48%;padding:7px 9px}.gwadv-char-wrap{height:46vh}.gwadv-dialogue{padding:12px}.gwadv-text{font-size:15px}.gwadv-minigame{padding:14px}}
+`;
+
   // ─────────────────────────────────────────────────────────────
   // Small pure helpers
   // ─────────────────────────────────────────────────────────────
@@ -2168,6 +2250,8 @@
     const scores = {};
     const matched = {};
     MODE_ORDER.forEach((mode) => {
+      // ADV is a manual presentation choice; auto-detection must not replace a turn-based mode.
+      if (mode === 'adv') { scores.adv = 0; matched.adv = []; return; }
       let score = 0;
       const hits = [];
       MODE_META[mode].keywords.forEach((word) => {
@@ -2279,6 +2363,15 @@
         L(lang, `${hero}는 거의 맞혔지만 마지막 한 칸이 어긋난 채 장치가 멈춘다.`, `${hero} is one slot off when the mechanism freezes.`),
         L(lang, `문양이 잘못 맞물리며 장치가 잠기고, 빛이 꺼진다.`, `The glyphs grind out of alignment; the mechanism locks and the light dies.`)
       );
+      case 'adv': return make(
+        L(lang, `${foe}와의 실시간 대치`, `Real-time showdown with ${foe}`),
+        L(lang, '한순간의 반응이 이 장면의 향방을 가른다.', 'A split-second reaction decides where this scene goes.'),
+        L(lang, `${foe}의 예고를 읽고 QTE·연타·타이밍으로 대응한다.`, `Read ${foe}'s telegraph and answer with QTE, mashing, or timing.`),
+        L(lang, '대응이 늦으면 상대의 다음 수가 먼저 들어온다.', 'React late and the opponent lands the next move first.'),
+        L(lang, `${hero}는 ${foe}의 마지막 예고를 간파하고 결정적인 한 수를 넣는다.`, `${hero} reads ${foe}'s final telegraph and lands the decisive answer.`),
+        L(lang, `치열한 공방 끝에 ${hero}는 버티지만, ${foe}도 완전히 무너지지 않는다.`, `${hero} holds after a brutal exchange, but ${foe} does not fully break.`),
+        L(lang, `${hero}는 결정적인 순간에 반응하지 못하고 주도권을 내준다.`, `${hero} misses the decisive beat and loses the initiative.`)
+      );
       default: return make(
         L(lang, '지금의 순간', 'This moment'),
         scene, scene,
@@ -2288,6 +2381,61 @@
         L(lang, `주도권을 상대에게 내준다.`, `The initiative slips away.`)
       );
     }
+  };
+
+  const buildFallbackJev = (mode, cast, difficulty, lang, copy = {}) => {
+    const hero = cast.find(c => c.side === 'hero') || cast[0] || { name: '{{user}}' };
+    const foe = cast.find(c => c.side === 'foe') || cast.find(c => c.side === 'npc') || cast.find(c => c !== hero) || { name: L(lang, '상대', 'the opponent') };
+    const heroName = hero.displayName || hero.name || L(lang, '나', 'you');
+    const foeName = foe.displayName || foe.name || L(lang, '상대', 'the opponent');
+    const maxTurns = Math.max(5, Math.min(12, 5 + Number(difficulty || 3)));
+    const npcHp = 55 + Number(difficulty || 3) * 12;
+    return {
+      kind: 'adv',
+      npc: { name: foeName, hp: npcHp, tags: ['encounter'] },
+      player: { name: heroName, hp: 100 },
+      intro: {
+        speaker: foeName,
+        text: L(lang, '숨을 죽여라. 다음 한 수가 전부를 가른다.', 'Breathe. The next move decides everything.')
+      },
+      actions: {
+        strike: {
+          label: L(lang, '파고들기', 'Strike'),
+          telegraph: L(lang, `${foeName}가 정면으로 파고든다!`, `${foeName} lunges straight in!`),
+          motion: 'lunge', emotion: 'angry',
+          game: { type: 'arrow', keys: 3, timeMs: 2800 },
+          win: { damage: 25, text: L(lang, '예고를 흘리고 반격한다.', 'You slip the telegraph and counter.') },
+          lose: { damage: 18, text: L(lang, '대응이 늦어 밀린다.', 'You react late and get pushed back.') }
+        },
+        guard: {
+          label: L(lang, '버티기', 'Hold'),
+          telegraph: L(lang, `${foeName}가 힘을 모아 밀어붙인다!`, `${foeName} gathers force and pushes!`),
+          motion: 'close_up', emotion: 'grit',
+          game: { type: 'mash', target: 65, timeMs: 3000 },
+          win: { damage: 20, text: L(lang, '힘을 받아넘기고 자세를 지킨다.', 'You absorb the force and hold your ground.') },
+          lose: { damage: 15, text: L(lang, '밀려나지만 버틴다.', 'You are pushed back, but you hold.') }
+        },
+        feint: {
+          label: L(lang, '흘리기', 'Feint'),
+          telegraph: L(lang, `${foeName}가 허를 찌른다!`, `${foeName} feints!`),
+          motion: 'dodge_left', emotion: 'smirk',
+          game: { type: 'timing', window: 0.2, timeMs: 2600 },
+          win: { damage: 22, text: L(lang, '타이밍을 맞춰 흘리고 반격한다.', 'You time the slip and counter.') },
+          lose: { damage: 16, text: L(lang, '타이밍이 어긋나 흔들린다.', 'Your timing slips and you stagger.') }
+        }
+      },
+      rules: [
+        { if: 'npcHpRatio <= 0.3', next: 'guard', line: L(lang, '이걸로 끝내겠어!', 'This ends now!') },
+        { if: 'playerLastWin == true', next: 'feint', line: L(lang, '꽤 하네? 이건 어때?', 'Not bad. Try this.') },
+        { default: 'random', pool: ['strike', 'guard', 'feint'] }
+      ],
+      maxTurns,
+      outcomes: {
+        success: copy.success || '',
+        partial: copy.partial || '',
+        failure: copy.failure || ''
+      }
+    };
   };
 
   const buildFallbackSpec = (ctx = {}) => {
@@ -2316,6 +2464,7 @@
       charName: strOr(ctx.charName, 40),
       cast,
       params: normalizeParams(detected.mode, null, difficulty, lang),
+      jev: detected.mode === 'adv' ? buildFallbackJev(detected.mode, cast, difficulty, lang, copy) : null,
       outcomes: { success: copy.success, partial: copy.partial, failure: copy.failure }
     };
   };
@@ -2410,9 +2559,23 @@
           length: Math.round(numOr(p.length, 2 + Math.round(d / 2), 3, 5)),
           attempts: Math.round(numOr(p.attempts, 6 + d, 7, 11))
         };
+      case 'adv':
+        return {
+          maxTurns: Math.round(numOr(p.maxTurns, 5 + d, 5, 12))
+        };
       default:
         return {};
     }
+  };
+
+  const trimJevPlan = (raw) => {
+    if (!isObj(raw)) return null;
+    const out = cloneJson(raw);
+    if (Array.isArray(out.actions)) out.actions = out.actions.slice(0, 8);
+    else if (isObj(out.actions)) out.actions = Object.fromEntries(Object.entries(out.actions).slice(0, 8));
+    if (Array.isArray(out.rules)) out.rules = out.rules.slice(0, 12);
+    if (Array.isArray(out.npc?.tags)) out.npc.tags = out.npc.tags.slice(0, 12);
+    return out;
   };
 
   const normalizeSpec = (raw, ctx = {}) => {
@@ -2435,6 +2598,10 @@
     const npc = cast.find(c => c.side === 'npc') || foe;
     const copy = fallbackCopy(lang, mode, { hero, foe, npc }, text);
     const out = isObj(src.outcomes) ? src.outcomes : {};
+    const params = normalizeParams(mode, src.params, difficulty, lang);
+    let jev = trimJevPlan(src.jev);
+    if (mode === 'adv' && !jev) jev = buildFallbackJev(mode, cast, difficulty, lang, copy);
+    if (jev && mode === 'adv' && !Number.isFinite(Number(jev.maxTurns))) jev.maxTurns = params.maxTurns;
     return {
       v: 1,
       id: strOr(src.id, 60) || `gw_${(hash32(`${mode}|${text.slice(0, 320)}|${Date.now()}|${Math.random()}`) >>> 0).toString(36)}`,
@@ -2450,7 +2617,8 @@
       reason: strOr(src.reason || ctx.reason, 300),
       charName: strOr(src.charName || ctx.charName, 40),
       cast,
-      params: normalizeParams(mode, src.params, difficulty, lang),
+      params,
+      jev,
       outcomes: {
         success: strOr(out.success, 340) || copy.success,
         partial: strOr(out.partial, 340) || copy.partial,
@@ -3429,6 +3597,11 @@
         L(lang, `${p.symbols}문양`, `${p.symbols} glyphs`),
         L(lang, `${p.attempts}회`, `${p.attempts} tries`)
       ];
+      case 'adv': return [
+        L(lang, '실시간 JEV 판정', 'real-time JEV'),
+        L(lang, `${Object.keys(spec.jev?.actions || {}).length || 3}개 행동`, `${Object.keys(spec.jev?.actions || {}).length || 3} actions`),
+        L(lang, `${p.maxTurns}턴`, `${p.maxTurns} turns`)
+      ];
       default: return [];
     }
   };
@@ -3442,7 +3615,7 @@
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
     description: '채팅의 현재 장면을 읽고, 그 장면에 맞는 미니게임을 즉석에서 설계합니다. 게임의 결과가 장면의 향방을 결정하며, 이야기는 끝나지 않고 다음 행동을 기다립니다.',
-    capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'storage:scoped', 'ui:slot'],
+    capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '캐릭터·채팅·캐릭터 에셋 조회' },
       { id: 'sendChat', label: '채팅 전송', reason: '게임 결과를 반영한 다음 턴을 채팅으로 보내기' }
@@ -3468,6 +3641,7 @@
   const factory = (sdk) => {
     let stopped = false;
     let aiBusy = false;
+    let advSession = null;
     let dockDispose = null;
     let keysInstalled = false;
     let catalogCache = null;
@@ -3861,11 +4035,16 @@
         '- stack: building, repairing, or stacking a structure under pressure.',
         '- parley: persuasion, negotiation, interrogation, apology, confession, or a battle of words.',
         '- lock: deciphering a seal, code, mechanism, riddle, or ritual.',
+        '- adv: a real-time ADV face-off where the player reads NPC telegraphs and answers with QTE, mashing, timing, or dice. This mode REQUIRES a complete JEV plan.',
         'Return STRICT JSON only. No markdown, no commentary.',
         'Schema:',
-        '{"mode":"duel|maze|stealth|stack|parley|lock","title":"short title in the story language","scene":"one-line summary of the immediate moment","stakes":"what this decides","goal":"what the player must do","risk":"what failure costs","difficulty":1,"cast":[{"name":"exact name from the story","side":"hero|ally|foe|npc","role":"one-line role"}],"params":{},"outcomes":{"success":"concrete success in 1-2 sentences","partial":"concrete partial success with a cost","failure":"concrete failure"}}',
+        '{"mode":"duel|maze|stealth|stack|parley|lock|adv","title":"short title in the story language","scene":"one-line summary of the immediate moment","stakes":"what this decides","goal":"what the player must do","risk":"what failure costs","difficulty":1,"cast":[{"name":"exact name from the story","side":"hero|ally|foe|npc","role":"one-line role"}],"params":{},"jev":null,"outcomes":{"success":"concrete success in 1-2 sentences","partial":"concrete partial success with a cost","failure":"concrete failure"}}',
         'Use exact character names from the story whenever possible. Write title, scene, stakes, goal, risk, roles, and outcomes in the language of the story.',
-        'params is optional; when present use only the listed fields: duel{playerHp,playerAtk,foeHp,foeAtk,rounds,talkable}; maze{cols,rows,keys,moves}; stealth{cols,rows,turns,guards,lasers,distract}; stack{pieces,targetLines}; parley{resolve,rounds,effect}; lock{symbols,length,attempts}.',
+        'params is optional; when present use only the listed fields: duel{playerHp,playerAtk,foeHp,foeAtk,rounds,talkable}; maze{cols,rows,keys,moves}; stealth{cols,rows,turns,guards,lasers,distract}; stack{pieces,targetLines}; parley{resolve,rounds,effect}; lock{symbols,length,attempts}; adv{maxTurns}.',
+        'JEV plan (required when mode="adv"; optional otherwise). The LLM only pre-authors NPC behavior; the deterministic JEV engine selects actions and resolves outcomes in real time.',
+        '{"jev":{"npc":{"name":"exact NPC name","hp":80,"tags":["duelist"]},"player":{"name":"exact hero name","hp":100},"intro":{"speaker":"NPC","text":"opening line"},"actions":{"slash":{"label":"short action name","telegraph":"what the player sees just before it lands","motion":"lunge","emotion":"angry","game":{"type":"arrow","keys":3,"timeMs":2800},"win":{"damage":30,"text":"what happens on success"},"lose":{"damage":20,"text":"what happens on failure"}}},"rules":[{"if":"npcHpRatio <= 0.3","next":"slash","line":"line shown on this action"},{"if":"playerLastWin == true","next":"slash"},{"default":"random","pool":["slash"]}],"maxTurns":8}}',
+        'Write 3-5 JEV actions and 3-6 rules. Rules are first-match from specific to general, with a final default. Conditions may use npcHp, npcHpRatio, playerHp, playerHpRatio, turn, playerLastWin, lastPlayerAction, stance, flag("name"), stat("name"), has("tag"), &&, ||, !, and comparisons. Game types: mash{target,timeMs}, arrow{keys,timeMs}, timing{window,timeMs}, dice{dc,modifier}, choice{options}. Motions: still,lunge,knockback,dodge_left,dodge_right,close_up,shake,guard,strike,retreat. Emotions: normal,calm,angry,smirk,grit,surprised,hurt,worried,confident.',
+        'The NPC actions must fit the scene and the NPC. The player must be able to win through real interaction, but failure must cost something concrete. Do not write the final outcome as already decided; JEV decides it during play.',
         'The game must decide only this immediate moment. The story must remain open for the player\'s next action.'
       ].join('\n');
       const user = [
@@ -3881,7 +4060,7 @@
           title: '장면 게임 설계',
           label: 'game-weaver:spec',
           preferAux: true,
-          maxTokens: 2400,
+          maxTokens: 3600,
           timeoutMs: 30000,
           stripThinkingTags: true
         });
@@ -4050,8 +4229,9 @@
             <p class="gw-muted">${esc(spec.risk)}</p>
             ${people ? `<h4 style="margin-top:12px">등장인물</h4><div class="gw-people">${people}</div>` : ''}
           </div>
+          ${spec.mode === 'adv' ? '<p class="gw-muted">NPC의 행동은 LLM이 미리 설계하고, 실제 선택·판정은 LIBRA <b>JEV</b>가 실시간으로 처리합니다. 시작하려면 LIBRA 본체 연결이 필요합니다.</p>' : ''}
           <div class="gw-btns">
-            <button type="button" class="ext-app-btn primary" data-ext-action="gw-start">게임 시작</button>
+            <button type="button" class="ext-app-btn primary" data-ext-action="gw-start">${spec.mode === 'adv' ? '실시간 대치 시작' : '게임 시작'}</button>
             <button type="button" class="ext-app-btn" data-ext-action="gw-ai-build">✦ AI로 다시 설계</button>
             <button type="button" class="ext-app-btn danger" data-ext-action="gw-discard" data-ext-confirm="이 설계를 버리고 장면 선택으로 돌아갈까요?" data-ext-confirm-label="버리기">설계 버리기</button>
           </div>
@@ -4539,6 +4719,7 @@
     const startStoredGame = async (scopeId) => {
       const st = await loadState(scopeId);
       if (!st.spec) return { ok: false, reason: 'no_spec' };
+      if (st.spec.mode === 'adv') return { ok: false, reason: 'adv_requires_overlay' };
       st.anchorTurnIdx = st.anchorTurnIdx || st.lastSeenTurnIdx || await currentTurnIdx(scopeId);
       st.game = createGame(st.spec);
       st.verdict = null;
@@ -4566,6 +4747,526 @@
       return { ok: true, game: st.game, verdict: st.verdict };
     };
 
+    // ── JEV real-time ADV scene ──────────────────────────────────
+    const advStats = (result, lang) => {
+      const s = result?.stats || {};
+      const fmt = (n, d = 0) => (Number.isFinite(Number(n)) ? Math.round(Number(n)) : d);
+      return [
+        L(lang, `남은 체력 ${fmt(s.playerHp, 0)}/${fmt(s.playerMaxHp, 100)}`, `HP ${fmt(s.playerHp, 0)}/${fmt(s.playerMaxHp, 100)}`),
+        L(lang, `상대 체력 ${fmt(s.npcHp, 0)}/${fmt(s.npcMaxHp, 100)}`, `Opponent HP ${fmt(s.npcHp, 0)}/${fmt(s.npcMaxHp, 100)}`),
+        L(lang, `${fmt(s.wins, 0)}승 ${fmt(s.losses, 0)}패`, `${fmt(s.wins, 0)} wins / ${fmt(s.losses, 0)} losses`),
+        L(lang, `${fmt(s.turn, 0)}/${fmt(s.maxTurns, 8)}턴`, `${fmt(s.turn, 0)}/${fmt(s.maxTurns, 8)} turns`)
+      ];
+    };
+    const advClearTimers = (s) => {
+      if (!s) return;
+      if (s.gameTimer) { clearInterval(s.gameTimer); s.gameTimer = null; }
+      for (const id of s.timers) clearTimeout(id);
+      s.timers.clear();
+    };
+    const advLater = (s, ms, fn) => {
+      if (!s?.active) return null;
+      const id = setTimeout(() => {
+        s.timers.delete(id);
+        if (s.active) { try { fn(); } catch (err) { advFail(s, String(err?.message || err)); } }
+      }, Math.max(0, ms));
+      s.timers.add(id);
+      return id;
+    };
+    const advHpPct = (cur, max) => Math.max(0, Math.min(100, (Number(cur) || 0) / Math.max(1, Number(max) || 1) * 100));
+    const advIcon = (dir) => ({ up: '↑', right: '→', down: '↓', left: '←' }[dir] || '·');
+    const advMiniHtml = (s) => {
+      const game = s.game || {};
+      const phase = s.gamePhase;
+      if (phase === 'telegraph') {
+        return `<h4>${esc(s.action?.label || '')}</h4><p>${esc(s.telegraph || '')}</p><p class="gwadv-hint">예고를 읽으세요…</p>`;
+      }
+      if (phase === 'mash') {
+        const left = Math.max(0, Math.min(100, (s.timeLeft / Math.max(1, game.timeMs)) * 100));
+        return `<h4>🔥 연타</h4><p>게이지가 목표(${Math.round(game.target || 65)})를 넘도록 클릭·스페이스</p>
+          <div class="gwadv-timer"><i data-gwadv-timer style="width:${left}%"></i></div>
+          <div class="gwadv-gauge"><i data-gwadv-gauge style="width:${Math.max(0, Math.min(100, s.gauge || 0))}%"></i></div>
+          <button type="button" class="gwadv-btn primary" data-gwadv-action="mash">연타!</button>`;
+      }
+      if (phase === 'arrow') {
+        const seq = ensureArray(s.arrowSeq);
+        return `<h4>⚡ 방향키</h4><p>순서대로 입력하세요. 틀리면 즉시 실패합니다.</p>
+          <div class="gwadv-timer"><i data-gwadv-timer style="width:${Math.max(0, Math.min(100, (s.timeLeft / Math.max(1, game.timeMs)) * 100))}%"></i></div>
+          <div class="gwadv-arrows">${seq.map((dir, i) => `<div class="gwadv-arrow${i < s.arrowIdx ? ' done' : i === s.arrowIdx ? ' current' : ''}">${advIcon(dir)}</div>`).join('')}</div>`;
+      }
+      if (phase === 'timing') {
+        const win = Math.max(0.06, Math.min(0.5, Number(game.window) || 0.2));
+        const width = win * 100;
+        const left = 50 - width / 2;
+        return `<h4>🎯 타이밍</h4><p>노란 표시가 초록 구간에 들어올 때 멈추세요.</p>
+          <div class="gwadv-timer"><i data-gwadv-timer style="width:${Math.max(0, Math.min(100, (s.timeLeft / Math.max(1, game.timeMs)) * 100))}%"></i></div>
+          <div class="gwadv-track"><div class="gwadv-zone" style="left:${left}%;width:${width}%"></div><div class="gwadv-marker" data-gwadv-marker style="left:${Math.max(0, Math.min(99.5, s.marker || 0))}%"></div></div>
+          <button type="button" class="gwadv-btn primary" data-gwadv-action="stop">멈추기</button>`;
+      }
+      if (phase === 'dice') {
+        return `<h4>🎲 판정</h4><p>D20 + 수정치 vs DC ${Math.round(game.dc || 12)}</p>
+          <button type="button" class="gwadv-btn primary" data-gwadv-action="roll">D20 굴리기</button>`;
+      }
+      if (phase === 'choice') {
+        return `<h4>선택</h4><p>지금 할 행동을 고르세요.</p>
+          <div>${ensureArray(game.options).map((o, i) => `<button type="button" class="gwadv-btn" data-gwadv-action="choice" data-gwadv-index="${i}">${esc(o.label || `선택 ${i + 1}`)}</button>`).join('')}</div>`;
+      }
+      if (phase === 'result') return `<h4>${s.lastSuccess ? '성공' : '실패'}</h4><p>${esc(s.text || '')}</p>${s.rollText ? `<p class="gwadv-hint">${esc(s.rollText)}</p>` : ''}`;
+      return '';
+    };
+    const advRenderMini = (s) => {
+      if (!s?.refs?.mini) return;
+      const show = !s.finished && s.gamePhase && s.gamePhase !== 'none' && s.gamePhase !== 'idle';
+      s.refs.mini.style.display = show ? 'block' : 'none';
+      if (show) s.refs.mini.innerHTML = advMiniHtml(s);
+    };
+    const advTickMini = (s) => {
+      const mini = s?.refs?.mini;
+      if (!mini || !s.active) return;
+      const game = s.game || {};
+      const pct = Math.max(0, Math.min(100, (Number(s.timeLeft) / Math.max(1, Number(game.timeMs) || 1)) * 100));
+      const timer = mini.querySelector?.('[data-gwadv-timer]');
+      if (timer?.style) timer.style.width = `${pct}%`;
+      if (s.gamePhase === 'mash') {
+        const gauge = mini.querySelector?.('[data-gwadv-gauge]');
+        if (gauge?.style) gauge.style.width = `${Math.max(0, Math.min(100, Number(s.gauge) || 0))}%`;
+      } else if (s.gamePhase === 'timing') {
+        const marker = mini.querySelector?.('[data-gwadv-marker]');
+        if (marker?.style) marker.style.left = `${Math.max(0, Math.min(99.5, Number(s.marker) || 0))}%`;
+      }
+    };
+    const advRenderHud = (s) => {
+      if (!s?.refs?.hud) return;
+      const st = s.runtime?.state || {};
+      const pPct = advHpPct(st.playerHp, st.playerMaxHp);
+      const nPct = advHpPct(st.npcHp, st.npcMaxHp);
+      s.refs.hud.innerHTML = `
+        <div class="gwadv-bar-box"><div class="gwadv-bar-label"><span>${esc(s.heroName || '나')}</span><span>${Math.max(0, Math.round(st.playerHp || 0))}/${Math.round(st.playerMaxHp || 100)}</span></div><div class="gwadv-bar-bg"><div class="gwadv-bar-fill player" style="width:${pPct}%"></div></div></div>
+        <div class="gwadv-bar-box"><div class="gwadv-bar-label"><span>${esc(s.npcName || 'NPC')}</span><span>${Math.max(0, Math.round(st.npcHp || 0))}/${Math.round(st.npcMaxHp || 100)}</span></div><div class="gwadv-bar-bg"><div class="gwadv-bar-fill npc" style="width:${nPct}%"></div></div></div>`;
+    };
+    const advRenderChar = (s) => {
+      if (!s?.refs?.charWrap) return;
+      const motion = s.motion && s.motion !== 'still' ? ` gwadv-act-${s.motion}` : '';
+      s.refs.charWrap.className = `gwadv-char-wrap${motion}`;
+      const initial = (s.npcName || '?').slice(0, 1);
+      s.refs.charWrap.innerHTML = `${s.npcUrl ? `<img src="${esc(s.npcUrl)}" alt="${esc(s.npcName)}">` : `<div class="gwadv-char-fallback">${esc(initial)}</div>`}<div class="gwadv-emo">${esc(s.emotion || 'normal')}</div>`;
+    };
+    const advRenderDialogue = (s) => {
+      if (!s?.refs?.dialogue) return;
+      const logs = ensureArray(s.logs).slice(-4).map(x => `<span>${esc(x)}</span>`).join('');
+      s.refs.dialogue.innerHTML = `<div class="gwadv-speaker">${esc(s.speaker || s.npcName || 'System')}</div><div class="gwadv-text">${esc(s.text || '')}</div><div class="gwadv-controls"><button type="button" class="gwadv-btn danger" data-gwadv-action="close">씬 닫기</button></div>${logs ? `<div class="gwadv-log">${logs}</div>` : ''}`;
+    };
+    const advRenderResult = (s) => {
+      if (!s?.refs?.result) return;
+      if (!s.finished || !s.verdict) { s.refs.result.style.display = 'none'; s.refs.result.innerHTML = ''; return; }
+      const v = s.verdict;
+      const meta = MODE_META.adv || MODE_META.duel;
+      s.refs.result.style.display = 'flex';
+      s.refs.result.innerHTML = `<div class="gwadv-result-card ${esc(v.outcome)}">
+        <div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline"><h3>${esc(OUTCOME_LABEL[v.outcome] || v.outcome)}</h3><span class="score">${Number(v.score) || 0}<small style="font-size:12px;color:var(--lb-muted,#9aa2b3)">/100</small></span></div>
+        <p>${esc(v.outcomeText || '')}</p>
+        <div class="gwadv-log">${ensureArray(v.stats).map(x => `<span>${esc(x)}</span>`).join('')}</div>
+        <div class="gwadv-controls" style="justify-content:flex-start">
+          <button type="button" class="gwadv-btn primary" data-gwadv-action="send">채팅에 결과 남기고 이어가기</button>
+          <button type="button" class="gwadv-btn" data-gwadv-action="app">결과 화면으로</button>
+          <button type="button" class="gwadv-btn danger" data-gwadv-action="close">닫기</button>
+        </div>
+        <p class="gwadv-hint">이 결과는 다음 응답에 한 번 반영됩니다. 이야기를 끝내지 않고, 다음 행동을 기다리는 순간에서 멈춥니다.</p>
+      </div>`;
+    };
+    const advRender = (s) => {
+      if (!s?.active) return;
+      advRenderHud(s);
+      advRenderChar(s);
+      advRenderMini(s);
+      advRenderDialogue(s);
+      advRenderResult(s);
+    };
+    const advFail = (s, message) => {
+      if (!s) return;
+      s.phase = 'error';
+      s.gamePhase = 'none';
+      s.resolving = false;
+      s.text = String(message || 'JEV 오류');
+      advClearTimers(s);
+      advRender(s);
+    };
+    const advFinish = async (s, outcome, result) => {
+      if (!s || s.finished) return;
+      s.finished = true;
+      s.phase = 'finished';
+      s.gamePhase = 'none';
+      s.resolving = false;
+      s.outcome = ['success', 'partial', 'failure'].includes(String(outcome)) ? String(outcome) : 'failure';
+      s.result = result || s.runtime?.result || { outcome: s.outcome, score: 0, stats: {} };
+      advClearTimers(s);
+      const spec = s.spec;
+      const st = await loadState(s.scopeId).catch(() => null);
+      if (st) {
+        const verdict = {
+          id: `v_${(hash32(`${spec.id}|adv|${s.outcome}|${Date.now()}`) >>> 0).toString(36)}`,
+          gameId: `adv_${(hash32(`${spec.id}|${s.runtime?.seed || 0}|${Date.now()}`) >>> 0).toString(36)}`,
+          specId: spec.id,
+          at: Date.now(),
+          mode: 'adv',
+          title: spec.title,
+          scene: spec.scene,
+          stakes: spec.stakes,
+          goal: spec.goal,
+          lang: spec.lang,
+          outcome: s.outcome,
+          score: Math.max(0, Math.min(100, Math.round(Number(s.result?.score) || 0))),
+          outcomeText: spec.outcomes?.[s.outcome] || '',
+          stats: advStats(s.result, spec.lang),
+          cast: ensureArray(spec.cast).map(c => c.name).slice(0, 6),
+          turnIdx: st.anchorTurnIdx || st.lastSeenTurnIdx || 0,
+          consumed: false,
+          approved: settings().autoApply !== false,
+          sent: false
+        };
+        st.game = null;
+        st.spec = spec;
+        st.verdict = verdict;
+        st.adv = null;
+        st.history = [verdict, ...ensureArray(st.history)].slice(0, Math.max(4, Number(settings().maxHistory) || 12));
+        await saveState(s.scopeId, st).catch(() => null);
+        s.verdict = verdict;
+        sceneCache.delete(s.scopeId);
+      }
+      advRender(s);
+    };
+    const advFinishMinigame = (s, success, extra = {}) => {
+      if (!s || s.resolving || s.finished) return;
+      s.resolving = true;
+      if (s.gameTimer) { clearInterval(s.gameTimer); s.gameTimer = null; }
+      s.lastSuccess = Boolean(success);
+      s.gamePhase = 'result';
+      s.phase = 'resolve';
+      s.text = success ? (s.action?.winText || '성공!') : (s.action?.loseText || '실패!');
+      advRender(s);
+      advLater(s, 750, async () => {
+        if (!s.active) return;
+        const res = await sdk.jev.resolve(s.runtime, { actionId: s.actionId, success: Boolean(success), ...extra }).catch(() => null);
+        if (!s.active) return;
+        if (!res || !res.ok) { advFail(s, 'JEV가 결과를 확정하지 못했습니다. LIBRA 연결을 확인하세요.'); return; }
+        if (res.runtime) s.runtime = res.runtime;
+        s.logs.push(`${s.turn}: ${s.action?.label || ''} · ${success ? '성공' : '실패'}`);
+        if (res.branch?.text) s.text = res.branch.text;
+        if (s.rollText) s.text = `${s.text}\n${s.rollText}`;
+        s.resolving = false;
+        advRender(s);
+        if (res.done) { await advFinish(s, res.outcome, res.result); return; }
+        advLater(s, 900, () => advNext(s));
+      });
+    };
+    const advNext = async (s) => {
+      if (!s?.active || s.finished) return;
+      const res = await sdk.jev.next(s.runtime).catch(() => null);
+      if (!s.active) return;
+      if (!res) { advFail(s, 'JEV 판정을 받지 못했습니다. LIBRA 연결을 확인하세요.'); return; }
+      if (res.runtime) s.runtime = res.runtime;
+      if (res.done) { await advFinish(s, res.outcome, res.result); return; }
+      s.actionId = res.actionId;
+      s.action = res.action || null;
+      s.game = res.game || { type: 'none' };
+      s.turn = res.runtime?.state?.turn || (Number(s.runtime?.state?.turn) || 0);
+      s.speaker = s.npcName;
+      s.text = res.line || res.telegraph || '';
+      s.telegraph = res.telegraph || '';
+      s.motion = res.motion || 'still';
+      s.emotion = res.emotion || 'normal';
+      s.rollText = '';
+      s.gamePhase = 'telegraph';
+      s.phase = 'telegraph';
+      s.resolving = false;
+      advRender(s);
+      advLater(s, 850, () => advStartGame(s));
+    };
+    const advStartGame = (s) => {
+      if (!s?.active || s.finished) return;
+      const game = s.game || { type: 'none' };
+      s.phase = 'game';
+      s.resolving = false;
+      s.rollText = '';
+      const type = String(game.type || 'none');
+      if (type === 'none') { advFinishMinigame(s, true, { playerAction: 'none' }); return; }
+      if (type === 'mash') {
+        s.gamePhase = 'mash';
+        s.gauge = 30;
+        s.timeLeft = Number(game.timeMs) || 3000;
+        advRender(s);
+        const started = Date.now();
+        s.gameTimer = setInterval(() => {
+          if (!s.active || s.gamePhase !== 'mash' || s.resolving) { clearInterval(s.gameTimer); s.gameTimer = null; return; }
+          s.timeLeft = Math.max(0, (Number(game.timeMs) || 3000) - (Date.now() - started));
+          s.gauge = Math.max(0, Number(s.gauge || 0) - 1.4);
+          advTickMini(s);
+          if (s.timeLeft <= 0) {
+            clearInterval(s.gameTimer); s.gameTimer = null;
+            advFinishMinigame(s, Number(s.gauge) >= Number(game.target || 65), { playerAction: 'mash' });
+          }
+        }, 50);
+        return;
+      }
+      if (type === 'arrow') {
+        s.gamePhase = 'arrow';
+        s.timeLeft = Number(game.timeMs) || 2800;
+        const count = Math.max(2, Math.min(8, Number(game.keys) || 3));
+        const dirs = ['up', 'right', 'down', 'left'];
+        s.arrowSeq = Array.from({ length: count }, () => dirs[Math.floor(Math.random() * dirs.length)]);
+        s.arrowIdx = 0;
+        advRender(s);
+        const started = Date.now();
+        s.gameTimer = setInterval(() => {
+          if (!s.active || s.gamePhase !== 'arrow' || s.resolving) { clearInterval(s.gameTimer); s.gameTimer = null; return; }
+          s.timeLeft = Math.max(0, (Number(game.timeMs) || 2800) - (Date.now() - started));
+          advTickMini(s);
+          if (s.timeLeft <= 0) {
+            clearInterval(s.gameTimer); s.gameTimer = null;
+            advFinishMinigame(s, false, { playerAction: 'arrow' });
+          }
+        }, 50);
+        return;
+      }
+      if (type === 'timing') {
+        s.gamePhase = 'timing';
+        s.timeLeft = Number(game.timeMs) || 2800;
+        s.marker = 0;
+        s.dir = 1;
+        advRender(s);
+        const started = Date.now();
+        s.gameTimer = setInterval(() => {
+          if (!s.active || s.gamePhase !== 'timing' || s.resolving) { clearInterval(s.gameTimer); s.gameTimer = null; return; }
+          s.timeLeft = Math.max(0, (Number(game.timeMs) || 2800) - (Date.now() - started));
+          s.marker = Number(s.marker || 0) + Number(s.dir || 1) * 3.2;
+          if (s.marker >= 100) { s.marker = 100; s.dir = -1; }
+          if (s.marker <= 0) { s.marker = 0; s.dir = 1; }
+          advTickMini(s);
+          if (s.timeLeft <= 0) {
+            clearInterval(s.gameTimer); s.gameTimer = null;
+            advFinishMinigame(s, false, { playerAction: 'timing' });
+          }
+        }, 50);
+        return;
+      }
+      if (type === 'choice') {
+        s.gamePhase = 'choice';
+        s.timeLeft = Number(game.timeMs) || 0;
+        advRender(s);
+        return;
+      }
+      s.gamePhase = 'dice';
+      s.timeLeft = Number(game.timeMs) || 0;
+      advRender(s);
+    };
+    const advMash = (s) => {
+      if (!s?.active || s.gamePhase !== 'mash' || s.resolving) return;
+      s.gauge = Math.min(100, Number(s.gauge || 0) + 7.5);
+      if (s.gauge >= 100) advFinishMinigame(s, true, { playerAction: 'mash' });
+      else advTickMini(s);
+    };
+    const advTimingStop = (s) => {
+      if (!s?.active || s.gamePhase !== 'timing' || s.resolving) return;
+      const win = Math.max(0.06, Math.min(0.5, Number(s.game?.window) || 0.2));
+      const success = Math.abs(Number(s.marker || 0) - 50) <= (win * 100) / 2;
+      advFinishMinigame(s, success, { playerAction: 'timing', marker: Math.round(Number(s.marker || 0)) });
+    };
+    const advArrow = (s, dir) => {
+      if (!s?.active || s.gamePhase !== 'arrow' || s.resolving) return;
+      const expected = ensureArray(s.arrowSeq)[s.arrowIdx];
+      if (dir !== expected) { advFinishMinigame(s, false, { playerAction: 'arrow' }); return; }
+      s.arrowIdx = Number(s.arrowIdx || 0) + 1;
+      if (s.arrowIdx >= ensureArray(s.arrowSeq).length) advFinishMinigame(s, true, { playerAction: 'arrow' });
+      else advRenderMini(s);
+    };
+    const advDice = async (s) => {
+      if (!s?.active || s.gamePhase !== 'dice' || s.resolving) return;
+      const game = s.game || {};
+      const roll = 1 + Math.floor(Math.random() * 20);
+      const check = await sdk.jev.judge(s.runtime, { dc: game.dc, modifier: game.modifier, roll }).catch(() => null);
+      if (!s.active) return;
+      if (!check) { advFail(s, 'JEV 판정을 받지 못했습니다.'); return; }
+      s.rollText = `D20 ${check.roll}${check.modifier ? ` ${check.modifier > 0 ? '+' : ''}${check.modifier}` : ''} = ${check.total} · DC ${check.dc}`;
+      advFinishMinigame(s, check.success, { playerAction: 'dice', roll: check.roll, total: check.total, margin: check.margin });
+    };
+    const advChoice = async (s, index) => {
+      if (!s?.active || s.gamePhase !== 'choice' || s.resolving) return;
+      const option = ensureArray(s.game?.options)[Number(index)];
+      if (!option) return;
+      const roll = 1 + Math.floor(Math.random() * 20);
+      const check = await sdk.jev.judge(s.runtime, { dc: option.dc, modifier: option.modifier, roll }).catch(() => null);
+      if (!s.active) return;
+      if (!check) { advFail(s, 'JEV 판정을 받지 못했습니다.'); return; }
+      s.rollText = `${option.label}: D20 ${check.roll} = ${check.total} · DC ${check.dc}`;
+      advFinishMinigame(s, check.success, { playerAction: option.id, roll: check.roll, total: check.total, margin: check.margin });
+    };
+    const advClose = (s) => {
+      if (!s) return;
+      s.active = false;
+      advClearTimers(s);
+      try { s.doc?.removeEventListener?.('keydown', s.onKey, true); } catch (_) {}
+      try { s.refs?.overlay?.removeEventListener?.('click', s.onClick); } catch (_) {}
+      try { s.refs?.overlay?.remove?.(); } catch (_) {}
+      try { s.refs?.style?.remove?.(); } catch (_) {}
+      if (advSession === s) advSession = null;
+    };
+    const advSend = async (s) => {
+      if (!s?.verdict) return;
+      const st = await loadState(s.scopeId).catch(() => null);
+      if (!st) return;
+      st.verdict = s.verdict;
+      const res = await deliverVerdict(st, s.scopeId).catch(err => ({ ok: false, error: String(err?.message || err) }));
+      if (res.ok) { advClose(s); return; }
+      s.text = res.reason === 'denied'
+        ? 'RisuAI가 채팅 전송을 허용하지 않았습니다. 앱의 [결과 복사]로 붙여 넣어 주세요.'
+        : `채팅으로 보내지 못했습니다: ${res.error || res.reason || ''}`;
+      advRender(s);
+    };
+    const advOpenApp = async (s) => {
+      const scope = s.scopeId;
+      advClose(s);
+      try { await sdk.ui.openApp(PLUGIN_ID, { scopeId: scope }); } catch (_) {}
+    };
+    const startAdvScene = async (scopeId, st, ctx = {}) => {
+      if (!sdk.isConnected()) return { ok: false, reason: 'LIBRA 본체와 연결되지 않았습니다. 허브 → 확장 → 외부 확장 연결에서 libra_game_weaver를 허용하세요.' };
+      let status = null;
+      try { status = await sdk.jev.getStatus(); } catch (_) {}
+      if (!status?.ready) return { ok: false, reason: 'JEV를 사용할 수 없습니다. LIBRA 코어를 최신 로컬 파일로 교체하세요.' };
+      const spec = st?.spec;
+      if (!spec || spec.mode !== 'adv') return { ok: false, reason: '실시간 대치 설계가 없습니다.' };
+      const doc = getDocSafe();
+      if (!doc?.body) return { ok: false, reason: '화면 DOM을 찾지 못했습니다.' };
+      if (advSession) advClose(advSession);
+      const plan = spec.jev || buildFallbackJev('adv', spec.cast, spec.difficulty, spec.lang, spec.outcomes || {});
+      let runtime = null;
+      try { runtime = await sdk.jev.create(plan, { seed: hash32(`${scopeId}|${spec.id}|${Date.now()}`) }); } catch (err) {
+        return { ok: false, reason: `JEV를 시작하지 못했습니다: ${err?.message || err}` };
+      }
+      if (!runtime) return { ok: false, reason: 'JEV 런타임을 만들지 못했습니다.' };
+      const thumbs = await preloadThumbs(spec);
+      const cast = ensureArray(spec.cast);
+      const hero = cast.find(c => c.side === 'hero') || cast[0] || { name: '{{user}}' };
+      const npc = cast.find(c => c.name === plan?.npc?.name || c.displayName === plan?.npc?.name)
+        || cast.find(c => c.side === 'foe')
+        || cast.find(c => c.side === 'npc')
+        || cast.find(c => c !== hero)
+        || { name: plan?.npc?.name || 'NPC' };
+      const npcUrl = npc?.assetKey ? thumbs.get(npc.assetKey) || '' : '';
+      const overlay = doc.createElement('div');
+      overlay.id = 'libra-game-weaver-adv';
+      overlay.className = 'gwadv-overlay';
+      const stage = doc.createElement('div');
+      stage.className = 'gwadv-stage';
+      const hud = doc.createElement('div');
+      hud.className = 'gwadv-hud';
+      const charWrap = doc.createElement('div');
+      charWrap.className = 'gwadv-char-wrap';
+      const mini = doc.createElement('div');
+      mini.id = 'gwadv-mini';
+      mini.className = 'gwadv-minigame';
+      mini.style.display = 'none';
+      const dialogue = doc.createElement('div');
+      dialogue.className = 'gwadv-dialogue';
+      const result = doc.createElement('div');
+      result.id = 'gwadv-result';
+      result.className = 'gwadv-result';
+      result.style.display = 'none';
+      stage.appendChild(hud);
+      stage.appendChild(charWrap);
+      stage.appendChild(mini);
+      overlay.appendChild(stage);
+      overlay.appendChild(dialogue);
+      overlay.appendChild(result);
+      const style = doc.createElement('style');
+      style.id = 'libra-game-weaver-adv-style';
+      style.textContent = ADV_CSS;
+      (doc.head || doc.body).appendChild(style);
+      doc.body.appendChild(overlay);
+      try { await getHostApi()?.showContainer?.('fullscreen'); } catch (_) {}
+      const s = {
+        active: true,
+        scopeId,
+        spec,
+        plan,
+        runtime,
+        doc,
+        refs: { overlay, stage, hud, charWrap, mini, dialogue, result, style },
+        npcName: plan?.npc?.name || npc?.displayName || npc?.name || 'NPC',
+        heroName: plan?.player?.name || hero?.displayName || hero?.name || '나',
+        npcUrl,
+        speaker: plan?.intro?.speaker || plan?.npc?.name || npc?.name || 'NPC',
+        text: plan?.intro?.text || '',
+        motion: 'still',
+        emotion: 'normal',
+        game: null,
+        gamePhase: 'idle',
+        phase: 'intro',
+        gauge: 0,
+        marker: 0,
+        timeLeft: 0,
+        arrowSeq: [],
+        arrowIdx: 0,
+        turn: 0,
+        logs: [],
+        timers: new Set(),
+        gameTimer: null,
+        resolving: false,
+        finished: false,
+        verdict: null,
+        outcome: null,
+        result: null,
+        actionId: '',
+        action: null,
+        telegraph: '',
+        rollText: '',
+        lastSuccess: false
+      };
+      const onClick = (ev) => {
+        const t = ev?.target;
+        const node = t?.closest?.('[data-gwadv-action]') || (t?.getAttribute?.('data-gwadv-action') ? t : null);
+        const action = node?.getAttribute?.('data-gwadv-action') || '';
+        if (!action) return;
+        if (action === 'close') { advClose(s); return; }
+        if (action === 'mash') { advMash(s); return; }
+        if (action === 'stop') { advTimingStop(s); return; }
+        if (action === 'roll') { void advDice(s); return; }
+        if (action === 'choice') { void advChoice(s, node.getAttribute('data-gwadv-index')); return; }
+        if (action === 'send') { void advSend(s); return; }
+        if (action === 'app') { void advOpenApp(s); return; }
+      };
+      const onKey = (ev) => {
+        if (!s.active) return;
+        const key = String(ev?.key || '');
+        if (key === 'Escape') { ev?.preventDefault?.(); advClose(s); return; }
+        if (s.gamePhase === 'mash' && (key === ' ' || key === 'Spacebar' || key === 'Enter')) {
+          ev?.preventDefault?.(); advMash(s); return;
+        }
+        if (s.gamePhase === 'timing' && (key === ' ' || key === 'Spacebar' || key === 'Enter')) {
+          ev?.preventDefault?.(); advTimingStop(s); return;
+        }
+        if (s.gamePhase === 'dice' && (key === ' ' || key === 'Enter')) {
+          ev?.preventDefault?.(); void advDice(s); return;
+        }
+        if (s.gamePhase === 'arrow') {
+          const map = { ArrowUp: 'up', ArrowRight: 'right', ArrowDown: 'down', ArrowLeft: 'left', w: 'up', d: 'right', s: 'down', a: 'left', W: 'up', D: 'right', S: 'down', A: 'left' };
+          if (map[key]) { ev?.preventDefault?.(); advArrow(s, map[key]); }
+        }
+      };
+      s.onClick = onClick;
+      s.onKey = onKey;
+      try { overlay.addEventListener?.('click', onClick); } catch (_) {}
+      try { doc.addEventListener?.('keydown', onKey, true); } catch (_) {}
+      advSession = s;
+      advRender(s);
+      if (!s.npcUrl && npc?.assetKey) {
+        void loadThumb({ key: npc.assetKey, extension: npc.assetExt || 'png', name: npc.assetName || npc.name })
+          .then((url) => { if (url && s.active) { s.npcUrl = url; advRenderChar(s); } })
+          .catch(() => {});
+      }
+      advLater(s, 900, () => advNext(s));
+      return { ok: true };
+    };
+
     const apiPublic = {
       version: PLUGIN_VERSION,
       modes: MODE_ORDER,
@@ -4585,6 +5286,11 @@
         return { ok: true, spec: out.st.spec, anchorTurnIdx: out.st.anchorTurnIdx };
       },
       startGame: async (scopeId) => startStoredGame(await scopeKeyOf(scopeId)),
+      startAdv: async (scopeId) => {
+        const sid = await scopeKeyOf(scopeId);
+        const st = await loadState(sid);
+        return startAdvScene(sid, st, { scopeId: sid });
+      },
       act: async (scopeId, action, payload) => actStoredGame(await scopeKeyOf(scopeId), action, payload || {}),
       generateSpec: async (opts = {}) => {
         const scopeId = await scopeKeyOf(opts);
@@ -4668,6 +5374,10 @@
           }
         }
         if (action === 'gw-start') {
+          if (st.spec?.mode === 'adv') {
+            const res = await startAdvScene(scopeId, st, ctx);
+            return res.ok ? { refresh: false } : { refresh: true, toast: res.reason || '실시간 대치를 시작하지 못했습니다.' };
+          }
           const res = await startStoredGame(scopeId);
           return res.ok ? { refresh: true, toast: '게임을 시작합니다.' } : { refresh: false, toast: '먼저 장면을 설계하세요.' };
         }
@@ -4729,8 +5439,14 @@
         if (action === 'gw-again') {
           if (!st.spec) return { refresh: false };
           st.anchorTurnIdx = st.lastSeenTurnIdx || await currentTurnIdx(scopeId);
-          st.game = createGame(st.spec);
           st.verdict = null;
+          if (st.spec.mode === 'adv') {
+            st.game = null;
+            await saveState(scopeId, st);
+            const adv = await startAdvScene(scopeId, st, ctx);
+            return adv.ok ? { refresh: false } : { refresh: true, toast: adv.reason || '실시간 대치를 다시 시작하지 못했습니다.' };
+          }
+          st.game = createGame(st.spec);
           await saveState(scopeId, st);
           return { refresh: true, toast: '같은 설계로 다시 시작합니다.' };
         }
@@ -4855,6 +5571,7 @@
     sdk.onUnload(() => {
       stopped = true;
       removeKeys();
+      try { if (advSession) advClose(advSession); } catch (_) {}
       try { dockDispose?.(); } catch (_) {}
       thumbCache.clear();
       thumbPending.clear();

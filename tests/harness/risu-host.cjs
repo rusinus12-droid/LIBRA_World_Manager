@@ -67,9 +67,15 @@ function createMockElement(tagName = 'div', ownerDoc = null) {
         removeChild: (child) => { const i = children.indexOf(child); if (i >= 0) children.splice(i, 1); if (child) child.parentNode = null; return child; },
         remove: () => { if (el.parentNode) el.parentNode.removeChild(el); },
         contains: (node) => { let n = node; while (n) { if (n === el) return true; n = n.parentNode; } return false; },
-        addEventListener: (type, fn) => { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn); },
+        addEventListener: (type, fn) => {
+            if (ownerDoc?.blockFormListeners && (type === 'input' || type === 'change')) {
+                throw new Error(`Event listener of type '${type}' is not allowed for security reasons.`);
+            }
+            if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn);
+        },
         removeEventListener: (type, fn) => { listeners.get(type)?.delete(fn); },
         dispatch: async (type, event) => { for (const fn of [...(listeners.get(type) || [])]) await fn(event); },
+        listenerCount: (type) => (listeners.get(type)?.size || 0),
         querySelector: (sel) => {
             const s = String(sel || '').trim();
             return s.startsWith('#') ? findById(el, s.slice(1)) : findBySelector(el, s);
@@ -112,16 +118,22 @@ function findBySelector(node, sel) {
     }
     return null;
 }
-function createMockDocument() {
+function createMockDocument(options = {}) {
     const listeners = new Map();
     const doc = {
         nodeType: 9,
         hidden: false,
+        blockFormListeners: options.blockFormListeners === true,
         createElement: (tag) => createMockElement(tag, doc),
         getElementById: (id) => findById(doc.body, String(id)) || findById(doc.head, String(id)),
         querySelector: (sel) => { const s = String(sel || '').trim(); if (s === 'body') return doc.body; if (s === 'head') return doc.head; if (s.startsWith('#')) return findById(doc.body, s.slice(1)) || findById(doc.head, s.slice(1)); return findBySelector(doc.body, s) || findBySelector(doc.head, s); },
         querySelectorAll: () => [],
-        addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, new Set()); listeners.get(t).add(fn); },
+        addEventListener: (t, fn) => {
+            if (doc.blockFormListeners && (t === 'input' || t === 'change')) {
+                throw new Error(`Event listener of type '${t}' is not allowed for security reasons.`);
+            }
+            if (!listeners.has(t)) listeners.set(t, new Set()); listeners.get(t).add(fn);
+        },
         removeEventListener: (t, fn) => listeners.get(t)?.delete(fn),
         dispatch: async (t, ev) => { for (const fn of [...(listeners.get(t) || [])]) await fn(ev); },
         listenerCount: (t) => (listeners.get(t)?.size || 0),
@@ -186,6 +198,7 @@ function createRisuHost(options = {}) {
         mockAssets: new Map(),       // assetPath -> Uint8Array / data URL for risuai.readImage
         mockInlays: new Map(),       // inlayId -> { data, ext } for risuai.readInlay
         onShowContainer: null,       // optional hook invoked inside showContainer
+        blockFormListeners: options.blockFormListeners === true, // RisuAI builds that reject input/change listeners
         confirmPlugin: () => true,
         fileOverrides: new Map(),    // repo path -> content (for GitHub raw)
         llmGate: null,               // promise that holds back AI calls whose system prompt contains EXT_SLOW
@@ -430,7 +443,7 @@ function createRisuHost(options = {}) {
         const header = parseHeader(script);
         if (!header.name) throw new Error('plugin has no //@name');
         if (host.plugins.has(header.name)) host.unload(header.name);
-        const doc = createMockDocument();
+        const doc = createMockDocument({ blockFormListeners: host.blockFormListeners });
         const entry = { header, doc, listeners: new Map(), unloads: [], api: null, context: null, script };
         host.plugins.set(header.name, entry);
         const api = createApi(header.name);

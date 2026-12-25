@@ -1,4 +1,4 @@
-// <libra-link-sdk version="1.6.0">
+// <libra-link-sdk version="1.7.0">
 // LibraLink SDK — connects an independent RisuAI v3 plugin to LIBRA World Manager.
 // Source of truth: sdk/libra-link.js (inlined into every extension by tools/sync-sdk.cjs).
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0 (LIBRA World Manager 적용 고지의 추가 허가):
@@ -1315,9 +1315,35 @@ const LibraLink = (() => {
                 const el = doc.createElement('div');
                 el.id = OVERLAY_ID;
                 el.className = 'libra-ext-app-overlay';
-                el.addEventListener('click', onClick);
-                el.addEventListener('change', onChange);
-                el.addEventListener('input', onInput);
+                // Some RisuAI builds forbid `change`/`input` listeners on host DOM elements.
+                // Bind defensively so the app still opens; click-driven UI keeps working.
+                const bindEl = (type, fn) => {
+                    try { el.addEventListener(type, fn); } catch (err) {
+                        try { console.warn(`[LibraLink] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                    }
+                };
+                bindEl('click', onClick);
+                const changeBound = bindEl('change', onChange);
+                const inputBound = bindEl('input', onInput);
+                if (!changeBound || !inputBound) {
+                    // Delegated replacement so settings/selects/ranges still work when the host blocks input/change.
+                    const onFallback = (ev) => {
+                        const t = ev?.target;
+                        if (!t || !el.contains?.(t)) return;
+                        const tag = String(t.tagName || '').toLowerCase();
+                        const type = String(t.type || '').toLowerCase();
+                        if (!['input', 'select', 'textarea'].includes(tag)) return;
+                        if (ev.type === 'click' && !['checkbox', 'radio'].includes(type)) return;
+                        if (ev.type === 'pointerup' && type !== 'range') return;
+                        if (ev.type === 'keyup' && !['input', 'textarea', 'select'].includes(tag)) return;
+                        if (ev.type !== 'keyup' || tag === 'select') void onChange({ target: t });
+                        onInput({ target: t });
+                    };
+                    bindEl('keyup', onFallback);
+                    bindEl('focusout', onFallback);
+                    bindEl('pointerup', onFallback);
+                    bindEl('click', onFallback);
+                }
                 const escHandler = (ev) => {
                     if (ev?.key !== 'Escape') return;
                     if (appState?.confirm) { appState.confirm = null; void paintConfirm(); return; }
@@ -1555,6 +1581,20 @@ const LibraLink = (() => {
                 embedMany: (texts) => request('embedding.embedMany', [texts], SDK_CONFIG.EMBED_MANY_TIMEOUT_MS),
                 similarity: async (a, b) => cosine(a, b),
                 getStatus: () => request('embedding.getStatus', [])
+            }),
+            // JEV: deterministic NPC judgment / real-time encounter engine (separate from AI & embedding).
+            jev: Object.freeze({
+                compile: (plan, opts = {}) => request('jev.compile', [plan, opts], 8000),
+                validate: (plan) => request('jev.validate', [plan], 8000),
+                create: (plan, opts = {}) => request('jev.create', [plan, opts], 8000),
+                next: (runtime) => request('jev.next', [runtime], 8000),
+                resolve: (runtime, result = {}) => request('jev.resolve', [runtime, result], 8000),
+                judge: (runtime, opts = {}) => request('jev.judge', [runtime, opts], 8000),
+                decide: (plan, state = {}, opts = {}) => request('jev.decide', [plan, state, opts], 8000),
+                snapshot: (runtime) => request('jev.snapshot', [runtime], 8000),
+                restore: (plan, snapshot = {}) => request('jev.restore', [plan, snapshot], 8000),
+                evaluate: (expr, state = {}) => request('jev.evaluate', [expr, state], 4000),
+                getStatus: () => request('jev.getStatus', [], 4000)
             }),
             storage: storageApi,
             ipc: Object.freeze({
@@ -1887,6 +1927,6 @@ const LibraLink = (() => {
         return Object.freeze({ mode: 'link', ready, sdk, stop, isConnected: () => connected, permissions: permissionsApi, openApp: (ctx) => sdk.ui.openApp(extId, ctx), _onMessage: onMessage });
     };
 
-    return Object.freeze({ define, version: '1.6.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
+    return Object.freeze({ define, version: '1.7.0', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
 })();
 // </libra-link-sdk>

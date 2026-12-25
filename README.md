@@ -20,6 +20,8 @@ RisuAI `@api 3.0`용 **장기기억 플랫폼**입니다.
 └────────────────────────────────────────────────────────┘
 ```
 
+**JEV (Judgment & Encounter Verdict)** 는 본체에 내장된 결정론적 판정 엔진입니다. AI 연결·임베딩과 분리되어 있으며, LLM이 미리 설계한 NPC 행동·규칙을 안전한 조건 DSL로 평가해 실제 행동 선택과 상호작용 결과를 확정합니다. 확장은 `jev` 권한과 `sdk.jev`로 사용합니다. Game Weaver의 실시간 ADV 모드가 이 엔진 위에서 동작합니다.
+
 ## 저장소 구성
 
 | 경로 | 내용 |
@@ -89,6 +91,7 @@ LIBRA 본체의 장기기억(L0/L1/벡터) 위에서 **인물 · 서사 · 세�
 | 🌐 Translation Bridge | `libra_translation_bridge` | 1.2.2 | 사용 가능. 주석 마커 없는 원문·번역 격리 원장 · 본체 장기기억 영문 원문 직결 · Entity/World 용어집·인물 말투 잠금 양방향 번역 · 원문/번역/병기 전환 · 유미 원문 인계 |
 | 🧠 HypaV3 Linker | `libra_hypav3_linker` | 1.2.0 | 사용 가능. 기존 세션의 RisuAI HypaV3 모달 기억을 LIBRA 아카이브로 동기화·주입 · 임베딩 연동 · RisuAI 폴백 자동 제거 및 중복 방지 · 본체가 정본으로 변환한 고아 기억은 다시 주입하지 않음 |
 | 🌌 Expanded Universe (EU) | `libra_expanded_universe` | 2.3.0 | 사용 가능. 4대 코어 연계 추가 설정집(인물·관계·장소·세계) & 1회성 사건·이벤트 스튜디오 · 사용자 지정 턴 주기 자동 제안·자동 반영 · 원클릭 컨텍스트 제안 · 키워드 자동 보정 · 정사 승격 코어 반영 · 채팅방 간 백업/복원 |
+| 🎲 Game Weaver | `libra_game_weaver` | 1.1.0 | 사용 가능. 채팅의 현재 장면을 읽어 전투·미로 탈출·잠입·쌓기·담판·봉인·실시간 ADV 중 맞는 미니게임을 즉석 설계. LLM이 NPC 행동을 미리 짜고 JEV가 실시간으로 판정하며, 기존 캐릭터 에셋을 사용하고, 게임 결과를 다음 응답의 장면 결과로 확정하되 이야기를 끝내지 않습니다. |
 
 세 계층 확장은 본체의 턴 요약(L0 패킷)을 결정론적으로 읽어 상태를 만듭니다.
 AI 연결은 다음처럼 씁니다.
@@ -104,9 +107,10 @@ AI 연결은 다음처럼 씁니다.
 - 세 화면 모두 상단바 오른쪽 **⚙ 설정**에 동작(재구축 · 자가 진단 · 초기화), 확장 설정, 주입 미리보기를 모았습니다.
 - AI 분석이 도는 동안에는 화면 위쪽 **AI 분석** 패널이 무엇을 분석 중인지와 경과 시간을 실시간으로 보여 줍니다. 끝난 뒤 화면에 반영되지 않은 결과가 있으면 **↻ 결과 반영** 버튼이 나타납니다.
 
-나머지 아홉 확장도 모두 허브에서 여는 전용 화면이 있습니다.
+나머지 확장도 모두 허브에서 여는 전용 화면이 있습니다.
 - **AI 연결을 쓰지 않음**: Theme Studio · Output Guard · Chat Recovery Journal · HypaV3 Linker (임베딩 연결 선택). 모델을 부르지 않고 바로 동작합니다.
-- **AI 연결을 씀** (`llm:aux`): Overseer (오버시어 · 평시 Zero-LLM 실시간 3자 오토 감사/일관성 유지 + 필요 시 OOC 대화형 컴퓨팅 에이전트/선택형 보조 AI 감사) · Input Writer · Persona Linker · Voice Director TTS · 손요약 · Translation Bridge.
+- **AI 연결을 씀** (`llm:aux`): Overseer (오버시어 · 평시 Zero-LLM 실시간 3자 오토 감사/일관성 유지 + 필요 시 OOC 대화형 컴퓨팅 에이전트/선택형 보조 AI 감사) · Input Writer · Persona Linker · Voice Director TTS · 손요약 · Translation Bridge · Game Weaver(장면 설계를 AI로 다듬을 때만 선택적으로 사용).
+- **JEV 판정을 씀** (`jev`): Game Weaver의 실시간 ADV 대치. LLM은 NPC 행동/규칙만 미리 쓰고, 실제 선택·QTE/연타/타이밍/주사위 판정은 본체의 JEV가 담당합니다.
 
 **손요약**은 기억을 사람이 직접 고르고 확인해서 남기는 도구입니다.
 - 턴 구간(예: 21~40턴)과 프롬프트를 고르면 AI가 그 구간을 기억으로 씁니다. JSON · YAML · 마크다운 같은 형식을 요구하지 않으므로, 프롬프트에 쓴 대로 평서문 기억이 나옵니다.
@@ -265,7 +269,7 @@ IPC 허용 목록 검사, 플러그인 DB 쓰기, GitHub 원본 파일 제공을
 - LibraLink 등록, 권한, 설정 왕복, 채팅 분기 저장소, 재연결
 - GitHub 설치 관리자, 처음 시작하기 전체 흐름, 허브 화면
 - 이식한 세 코어(Story Author · Entity Core · World Core)의 IPC 연결, 턴 추적, AI 연결 경로, 프롬프트 블록 주입, 전용 화면
-- 여덟 확장(Theme Studio · OOC 도우미 · Output Guard · Input Writer · Persona Linker · Chat Recovery Journal · Voice Director · 손요약)의 동작
+- 확장들(Theme Studio · OOC 도우미 · Output Guard · Input Writer · Persona Linker · Chat Recovery Journal · Voice Director · 손요약 · Translation Bridge · EU · Game Weaver)의 동작
 - 외부 확장 연결 허용과 커스텀 레지스트리 설치
 - 확장 화면의 확인 단계(취소·Esc·확인)와 실행 중 중복 클릭 방지
 - 확장 설정 화면(⚙ 설정), Output Guard 교정 기록, Input Writer 채팅 보내기
