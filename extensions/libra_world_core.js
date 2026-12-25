@@ -4,7 +4,7 @@
 //@api 3.0
 //@version 2.8.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_world_core.js
-//@allowed-ipc libra_world_manager
+//@allowed-ipc libra_world_manager libra_game_weaver_v3
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -1997,7 +1997,7 @@
     order: { bucket: 'normal', priority: 40 },
     capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'embedding', 'storage:scoped', 'ipc:receive', 'ui:slot'],
     permissions: [],
-    allowedIpc: ['libra.ooc.assistant', 'libra.story.author', 'libra.translation.bridge', 'libra.expanded.universe'],
+    allowedIpc: ['libra.ooc.assistant', 'libra.story.author', 'libra.translation.bridge', 'libra.expanded.universe', 'libra.game.weaver.v3'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'World Core 사용', section: '일반' },
       { key: 'promptMode', type: 'select', defaultValue: 'balanced', options: [{ value: 'light', label: '가볍게 (핵심 신호만)' }, { value: 'balanced', label: '균형 (기본)' }, { value: 'heavy', label: '강하게 (세계 압력 우선)' }], label: '세계 압력 주입 강도', section: '프롬프트' },

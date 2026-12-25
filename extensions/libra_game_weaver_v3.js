@@ -2,9 +2,9 @@
 //@display-name Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.3.0
+//@version 3.4.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_game_weaver_v3.js
-//@allowed-ipc libra_world_manager
+//@allowed-ipc libra_world_manager libra_entity_core libra_world_core libra_story_author_core libra_expanded_universe
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA Game Weaver 확장
 // 이 확장은 LIBRA 라이선스 1.0의 추가 허가에 따라 LibraLink SDK를 수정하지 않고 포함합니다.
@@ -1947,7 +1947,7 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.game.weaver.v3';
-  const PLUGIN_VERSION = '3.3.0';
+  const PLUGIN_VERSION = '3.4.0';
   const STATE_KEY = 'gw_state_v3';
 
   const { escHtml: esc, textOf, clamp, parseSalvageJson, ensureArray, uniqueTexts } = LibraLink.utils.text;
@@ -2714,6 +2714,21 @@
   // ─────────────────────────────────────────────────────────────
   const createContextBridge = (sdk) => {
     const cache = new Map();
+    const ipcFetch = async (target, payload = {}, ms = 1800) => {
+      try {
+        if (!sdk?.ipc?.post) return null;
+        const res = await withTimeout(
+          sdk.ipc.post(target, 'overseer', { ...payload }, { timeoutMs: ms }),
+          ms + 500,
+          null
+        );
+        if (!res) return null;
+        if (Array.isArray(res.results) && res.results.length) return res.results[0];
+        return res;
+      } catch (_) {
+        return null;
+      }
+    };
     const attrValue = (v) => {
       if (v == null) return '';
       if (typeof v === 'string' || typeof v === 'number') return textOf(v);
@@ -2810,6 +2825,28 @@
         places.length ? `장소: ${places.join(', ')}` : ''
       ].filter(Boolean).join(' / ');
     };
+    const summarizeStory = (snap) => {
+      if (!snap) return '';
+      const st = snap.state && typeof snap.state === 'object' ? snap.state : snap;
+      const roadmap = snap.roadmapInfo || st.roadmapInfo || st.roadmap || {};
+      const steering = st.steering && typeof st.steering === 'object' ? st.steering : {};
+      const direction = textOf(steering.direction || steering.note || st.direction || '');
+      const short = textOf(roadmap.shortTerm || roadmap.short || roadmap.current || '');
+      const mid = textOf(roadmap.midTerm || roadmap.mid || '');
+      const long = textOf(roadmap.longTerm || roadmap.long || '');
+      const hooks = ensureArray(st.openHooks || st.ledger?.openThreads || st.hooks)
+        .slice(0, 3)
+        .map(h => textOf(h?.summary || h?.text || h?.title || h))
+        .filter(Boolean);
+      return [
+        direction ? `방향: ${strOr(direction, 120)}` : '',
+        short ? `단기: ${strOr(short, 100)}` : '',
+        mid ? `중기: ${strOr(mid, 100)}` : '',
+        long ? `장기: ${strOr(long, 100)}` : '',
+        hooks.length ? `열린 실마리: ${hooks.map(h => strOr(h, 70)).join(' / ')}` : ''
+      ].filter(Boolean).join(' / ');
+    };
+
     const read = async (scopeId, npcName = '', sceneText = '') => {
       const key = `${scopeId}|${textOf(npcName)}`;
       const hit = cache.get(key);
@@ -2829,7 +2866,18 @@
         withTimeout(sdk?.memory?.search?.({ scopeId, query: npcName || sceneText.slice(0, 60), limit: 6 }), 2400, null),
         withTimeout(euSvc?.collectWorldContext?.(scopeId, { fast: true }), 2600, null)
       ]);
-      const resolvedName = pickNpcNameFromEntities(estate, sceneText, personaName || textOf(estate?.meta?.personaName || ''), npcName) || textOf(npcName);
+      const [entitySnap, worldSnap, storySnap, euSnap] = await Promise.all([
+        estate ? null : ipcFetch('libra.entity.core', { cmd: 'getSnapshot', scopeId }, 2200),
+        wstate ? null : ipcFetch('libra.world.core', { cmd: 'getSnapshot', scopeId }, 2200),
+        ipcFetch('libra.story.author', { cmd: 'getSnapshot', scopeId }, 2600),
+        eu ? null : ipcFetch('libra.expanded.universe', { cmd: 'getContext', scopeId }, 2600)
+      ]);
+      const estateData = estate || entitySnap?.state || null;
+      const editsData = edits || entitySnap?.edits || null;
+      const worldData = wstate || worldSnap?.state || null;
+      const storyData = storySnap || null;
+      const euData = eu || euSnap?.data || euSnap || null;
+      const resolvedName = pickNpcNameFromEntities(estateData, sceneText, personaName || textOf(estateData?.meta?.personaName || ''), npcName) || textOf(npcName);
       const [entity, relNpc, relUser, effects] = await Promise.all([
         withTimeout(entitySvc?.getEntity?.(scopeId, resolvedName), 1800, null),
         withTimeout(entitySvc?.getRelation?.(scopeId, resolvedName, personaName), 1400, null),
@@ -2837,7 +2885,7 @@
         withTimeout(entitySvc?.getStatusEffects?.(scopeId, resolvedName), 1200, null)
       ]);
       const effectList = ensureArray(effects).map(e => textOf(e?.label || e?.name || e?.id || e)).filter(Boolean).slice(0, 6);
-      const entityObj = (entity && !isLikelyNpcTitle(entity.name) ? entity : null) || Object.values(estate?.entities && typeof estate.entities === 'object' ? estate.entities : {})
+      const entityObj = (entity && !isLikelyNpcTitle(entity.name) ? entity : null) || Object.values(estateData?.entities && typeof estateData.entities === 'object' ? estateData.entities : {})
         .find(e => !isLikelyNpcTitle(e?.name) && (textOf(e?.name || '').toLowerCase() === resolvedName.toLowerCase()
           || textOf(e?.name || '').includes(resolvedName)
           || ensureArray(e?.aliases).some(a => textOf(a).toLowerCase() === resolvedName.toLowerCase()))) || null;
@@ -2845,25 +2893,25 @@
       const npcDisplayName = (entityName && !isLikelyNpcTitle(entityName) ? entityName : '')
         || (resolvedName && !isLikelyNpcTitle(resolvedName) ? resolvedName : '')
         || (isLikelyNpcTitle(npcName) ? '상대' : textOf(npcName || '상대'));
-      const validEntities = Object.values(estate?.entities && typeof estate.entities === 'object' ? estate.entities : {})
+      const validEntities = Object.values(estateData?.entities && typeof estateData.entities === 'object' ? estateData.entities : {})
         .filter(e => {
           const name = textOf(e?.name || '');
-          return name && !isLikelyNpcTitle(name) && name !== (personaName || textOf(estate?.meta?.personaName || ''));
+          return name && !isLikelyNpcTitle(name) && name !== (personaName || textOf(estateData?.meta?.personaName || ''));
         });
       const mentioned = validEntities.filter(e => {
         const name = textOf(e?.name || '');
         return (name && sceneText.includes(name)) || ensureArray(e?.aliases).some(a => textOf(a) && sceneText.includes(textOf(a)));
       });
-      const lastCast = ensureArray(estate?.meta?.lastCast)
+      const lastCast = ensureArray(estateData?.meta?.lastCast)
         .map(n => textOf(n))
-        .filter(n => n && !isLikelyNpcTitle(n) && n !== (personaName || textOf(estate?.meta?.personaName || '')));
+        .filter(n => n && !isLikelyNpcTitle(n) && n !== (personaName || textOf(estateData?.meta?.personaName || '')));
       const presentNames = uniqueTexts(
         mentioned.length >= 2
           ? mentioned.map(e => textOf(e.name))
           : (lastCast.length >= 2 ? lastCast : (mentioned.length ? mentioned.map(e => textOf(e.name)) : lastCast)),
         3
       );
-      const wardrobeOf = (key) => (edits?.wardrobe && typeof edits.wardrobe === 'object' ? edits.wardrobe[key] : null);
+      const wardrobeOf = (key) => (editsData?.wardrobe && typeof editsData.wardrobe === 'object' ? editsData.wardrobe[key] : null);
       const npcCandidates = validEntities
         .map((e) => {
           const w = wardrobeOf(e.key);
@@ -2892,9 +2940,10 @@
       const entityText = summarizeEntity(entityObj);
       const relationText = summarizeRelation(relNpc || relUser, '관계');
       const reverseRelation = summarizeRelation(relUser, '상대가 보는 나');
-      const worldText = summarizeWorld(wstate || estate);
+      const worldText = summarizeWorld(worldData || estateData);
       const memoryText = summarizeMemory(memSnap, turns, hits);
-      const euText = summarizeEu(eu);
+      const euText = summarizeEu(euData);
+      const storyText = summarizeStory(storyData);
       const affinity = Number(relNpc?.score ?? relUser?.score ?? 50);
       const trust = Number(relNpc?.trust ?? relUser?.trust ?? 50);
       const tension = Number(relNpc?.tension ?? relUser?.tension ?? 20);
@@ -2903,10 +2952,11 @@
       const hostile = /hostile|broken|적대|경계|위험|분노/i.test(`${stage} ${mood}`) || affinity < 28;
       const warm = /warm|close|trust|호의|친밀|연인|애정/i.test(stage) || affinity >= 68;
       const sources = {
-        entity: Boolean(entity || estate),
-        world: Boolean(wstate),
+        entity: Boolean(entity || estateData),
+        world: Boolean(worldData),
         memory: Boolean(memSnap || memoryRows(turns).length),
-        eu: Boolean(eu)
+        story: Boolean(storyData),
+        eu: Boolean(euData)
       };
       const contextText = [
         '[LIBRA 실제 데이터 — 코어·장기기억에서 읽은 사실. 임의로 바꾸거나 무시하지 말 것]',
@@ -2914,6 +2964,7 @@
         relationText ? `[관계]\n${relationText}${reverseRelation ? `\n${reverseRelation}` : ''}` : '',
         effectList.length ? `[상태 효과]\n${effectList.join(', ')}` : '',
         worldText ? `[세계]\n${worldText}` : '',
+        storyText ? `[스토리 작가]\n${storyText}` : '',
         memoryText ? `[장기기억]\n${memoryText}` : '',
         euText ? `[확장 세계]\n${euText}` : ''
       ].filter(Boolean).join('\n');
@@ -2922,16 +2973,17 @@
         npcName: npcDisplayName,
         npcCandidates,
         presentCast,
-        wardrobe: edits?.wardrobe || null,
+        wardrobe: editsData?.wardrobe || null,
         personaName,
         entity: entityObj,
-        estate: estate || null,
-        world: wstate || null,
+        estate: estateData || null,
+        world: worldData || null,
+        story: storyData || null,
         relation: relNpc || relUser || null,
         reverseRelation: relUser || null,
         effects: effectList,
         memory: { snapshot: memSnap || null, turns: memoryRows(turns), hits: memoryRows(hits) },
-        eu: eu || null,
+        eu: euData || null,
         contextText: contextText.slice(0, 3600),
         sources,
         bias: {
@@ -4044,7 +4096,8 @@
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
     description: '전투·모험·잠입·암행·설득·데이트·정사·깊은 정사를 풀스크린 무대에서 플레이합니다. LLM이 NPC 행동을 미리 설계하고 JEV 판정 LLM이 매 턴 실제 행동·대사를 고르며, Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물이 실제 데이터에 맞게 반응합니다. 몸/표정/의상/소품 에셋을 합성하고 결과를 본챗 정사로 고정합니다.',
-    capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot'],
+    capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ipc:send', 'ui:slot'],
+    allowedIpc: ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.expanded.universe'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '캐릭터·채팅·캐릭터 에셋(표정팩·의상·소품·배경) 조회' },
       { id: 'sendChat', label: '채팅 전송', reason: '확정된 장면 결과를 본챗으로 전송' }
@@ -5292,6 +5345,7 @@
             <div class="gw3-data-src">
               <span class="${src.entity ? 'on' : ''}">Entity Core</span>
               <span class="${src.world ? 'on' : ''}">World Core</span>
+              <span class="${src.story ? 'on' : ''}">Story Author</span>
               <span class="${src.memory ? 'on' : ''}">장기기억</span>
               <span class="${src.eu ? 'on' : ''}">Expanded Universe</span>
               <span class="${session.lastJevSource === 'llm' ? 'on' : ''}">JEV LLM · ${esc(session.lastJevSource || '대기')} ${session.lastJevLatency ? `${session.lastJevLatency}ms` : ''}</span>
@@ -5471,10 +5525,11 @@
           </div>
 
           <div class="ext-app-card">
-            <h4>LIBRA 실제 데이터 연동 (${dataCount}/4)</h4>
+            <h4>LIBRA 실제 데이터 연동 (${dataCount}/5)</h4>
             <div class="gw-bar-row">
               <span class="gw-pill ${context.sources.entity ? 'hot' : ''}">Entity Core ${context.sources.entity ? '✓' : '—'}</span>
               <span class="gw-pill ${context.sources.world ? 'hot' : ''}">World Core ${context.sources.world ? '✓' : '—'}</span>
+              <span class="gw-pill ${context.sources.story ? 'hot' : ''}">Story Author ${context.sources.story ? '✓' : '—'}</span>
               <span class="gw-pill ${context.sources.memory ? 'hot' : ''}">장기기억 ${context.sources.memory ? '✓' : '—'}</span>
               <span class="gw-pill ${context.sources.eu ? 'hot' : ''}">Expanded Universe ${context.sources.eu ? '✓' : '—'}</span>
               <span class="gw-pill">JEV: ${cfg.jevLlm === false ? '규칙만' : `LLM · ${cfg.jevProfile === 'primary' ? '주 모델' : '보조 모델'}`}</span>
@@ -5524,7 +5579,7 @@
         headerBadges: [
           connected ? 'LIBRA 연결됨' : '오프라인 폴백 모드',
           cfg.jevLlm === false ? 'JEV 규칙 판정' : 'JEV LLM 판정',
-          `데이터 ${dataCount}/4`,
+          `데이터 ${dataCount}/5`,
           cfg.enabled === false ? '정사 고정 꺼짐' : `정사 ${cfg.canonTurns || 5}턴 고정`,
           `활성 정사 ${activeCanons.length}건`
         ],

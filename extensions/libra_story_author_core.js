@@ -4,7 +4,7 @@
 //@api 3.0
 //@version 3.0.2
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_story_author_core.js
-//@allowed-ipc libra_world_manager
+//@allowed-ipc libra_world_manager libra_game_weaver_v3
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -1994,7 +1994,7 @@
       { id: 'db', label: 'DB 읽기', reason: '현재 유저 페르소나 이름 자동 감지' },
       { id: 'mainDom', label: 'UI 입력 보조', reason: '스토리 작가 스튜디오 입력 초안 보존 및 단축키 지원' }
     ],
-    allowedIpc: ['libra.ooc.assistant', 'libra.entity.core', 'libra.world.core', 'libra.expanded.universe'],
+    allowedIpc: ['libra.ooc.assistant', 'libra.entity.core', 'libra.world.core', 'libra.expanded.universe', 'libra.game.weaver.v3'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Story Author 사용', section: '일반' },
       { key: 'useAI', type: 'boolean', defaultValue: true, label: 'AI 연결로 계획·연출 갱신', description: '끄면 결정론적 휴리스틱만 사용합니다.', section: '일반' },

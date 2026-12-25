@@ -4,7 +4,7 @@
 //@api 3.0
 //@version 2.3.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_expanded_universe.js
-//@allowed-ipc libra_world_manager
+//@allowed-ipc libra_world_manager libra_game_weaver_v3
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -2402,8 +2402,8 @@
     apiVersion: '3.0',
     description: '오버시어·엔티티·월드·스토리 작가 코어 및 기존 정사 로어북을 연계해 확장 설정을 제안하고, 키워드 자동 보정·발동 시뮬레이션·정사 승격(Lifecycle)까지 지원하는 채팅 로어북 확장 관리자입니다.',
     order: { bucket: 'late', priority: 140 },
-    capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ui:slot'],
-    allowedIpc: ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.ooc.assistant'],
+    capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot'],
+    allowedIpc: ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.ooc.assistant', 'libra.game.weaver.v3'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '채팅 로어북, 캐릭터 기본 설정 및 토큰 예산 확인' },
       { id: 'dbWrite', label: 'DB 쓰기', reason: '승인된 EU 설정을 채팅 로어북(키워드 발동)에 저장' }
@@ -5799,6 +5799,15 @@
       clearAll
     };
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_ExpandedUniverseAPI = api;
+
+    sdk.ipc.on('overseer', async ({ payload = {} } = {}) => {
+      const cmd = String(payload?.cmd || '').trim();
+      const sid = String(payload?.scopeId || 'global').trim() || 'global';
+      if (cmd === 'ping') return { ok: true, id: PLUGIN_ID, version: PLUGIN_VERSION };
+      if (cmd === 'getContext') return { ok: true, scopeId: sid, data: await collectWorldContext(sid, { fast: true }) };
+      if (cmd === 'getState') return { ok: true, scopeId: sid, state: await loadState(sid) };
+      return { ok: false, reason: `unknown_cmd:${cmd}` };
+    });
 
     sdk.onUnload(() => {
       stopped = true;

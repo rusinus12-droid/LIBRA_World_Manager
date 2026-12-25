@@ -4,7 +4,7 @@
 //@api 3.0
 //@version 2.18.2
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_entity_core.js
-//@allowed-ipc libra_world_manager
+//@allowed-ipc libra_world_manager libra_game_weaver_v3
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -1997,7 +1997,7 @@
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '현재 페르소나·캐릭터 로어북 조회' }
     ],
-    allowedIpc: ['libra.ooc.assistant', 'libra.story.author', 'libra.translation.bridge', 'libra.expanded.universe'],
+    allowedIpc: ['libra.ooc.assistant', 'libra.story.author', 'libra.translation.bridge', 'libra.expanded.universe', 'libra.game.weaver.v3'],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Entity Core 사용', section: '일반' },
       {

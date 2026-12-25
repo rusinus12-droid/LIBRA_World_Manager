@@ -374,7 +374,7 @@ const test = async (name, fn) => {
         assert.ok(rec, 'record written through setDatabase');
         assert.strictEqual(rec.version, '3.0');
         assert.strictEqual(rec.versionOfPlugin, registry.extensions.find(e => e.pluginName === 'libra_entity_core').version);
-        assert.deepStrictEqual(rec.allowedIPC, [CORE_NAME]);
+        assert.ok(rec.allowedIPC.includes(CORE_NAME) && rec.allowedIPC.includes('libra_game_weaver_v3'), 'declares core + Game Weaver IPC');
         assert.strictEqual(rec.enabled, true);
         assert.ok(rec.updateURL.endsWith('extensions/libra_entity_core.js'));
         for (const k of ['displayName', 'script', 'arguments', 'realArg', 'argMeta', 'customLink']) assert.ok(k in rec, `record field ${k}`);
@@ -388,7 +388,7 @@ const test = async (name, fn) => {
         assert.strictEqual(wc.ok, true, JSON.stringify(wc));
         const wcRec = host.db.plugins.find(p => p.name === 'libra_world_core');
         assert.strictEqual(wcRec.versionOfPlugin, registry.extensions.find(e => e.pluginName === 'libra_world_core').version);
-        assert.deepStrictEqual(wcRec.allowedIPC, [CORE_NAME]);
+        assert.ok(wcRec.allowedIPC.includes(CORE_NAME) && wcRec.allowedIPC.includes('libra_game_weaver_v3'), 'World Core declares core + Game Weaver IPC');
         // File whose header does not match the registry entry is refused.
         host.fileOverrides.set('extensions/libra_story_author_core.js', fs.readFileSync(path.join(ROOT, STORY), 'utf8').replace('//@name libra_story_author_core', '//@name evil_plugin'));
         assert.match((await L.Installer.install(['libra_story_author_core'], { reload: false })).results[0].reason, /불일치/);
@@ -23335,6 +23335,24 @@ ${SDK_SOURCE}
         assert.ok(launched.session.jevPlan.actions.join, 'join action exists');
         assert.ok(launched.session.jevPlan.actions.aftercare, 'aftercare action exists');
         launched.session.close();
+    });
+
+    await test('223. Game Weaver v3 data bridge: Entity/World/Story/EU connect through LibraLink IPC', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(WORLD);
+        host.install(STORY);
+        host.install('extensions/libra_expanded_universe.js');
+        await waitFor(() => ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.expanded.universe'].every(id => linkedIds(host).includes(id)), 12000, 'four cores linked');
+        host.install('extensions/libra_game_weaver_v3.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const context = plain(await api.readContext({ scopeId: 'chat-main-01' }, '카이'));
+        assert.strictEqual(context.sources.entity, true, 'Entity Core connected');
+        assert.strictEqual(context.sources.world, true, 'World Core connected');
+        assert.strictEqual(context.sources.story, true, 'Story Author connected');
+        assert.strictEqual(context.sources.eu, true, 'Expanded Universe connected');
     });
 
     await test('218. Hub home shows the JEV judgment engine card and version', async () => {
