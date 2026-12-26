@@ -13,11 +13,11 @@ const ENTITY = 'extensions/libra_entity_core.js';
 const WORLD = 'extensions/libra_world_core.js';
 const STORY = 'extensions/libra_story_author_core.js';
 const THEME = 'extensions/libra_theme_studio.js';
-const OOC = 'extensions/libra_ooc_assistant.js';
-const GUARD = 'extensions/libra_output_guard.js';
+const OOC = 'extensions/libra_overseer.js';
+const GUARD = 'retire/libra_output_guard.js';
 const WRITER = 'extensions/libra_input_writer.js';
 const PERSONA = 'extensions/libra_persona_linker.js';
-const JOURNAL = 'extensions/libra_chat_journal.js';
+const JOURNAL = 'retire/libra_chat_journal.js';
 const VOICE = 'extensions/libra_voice_director.js';
 const HYPAV3 = 'extensions/libra_hypav3_linker.js';
 const CORE_NAME = 'libra_world_manager';
@@ -165,7 +165,7 @@ const test = async (name, fn) => {
         assert.strictEqual(cfg.llm.timeout, 18000);
         assert.strictEqual(cfg.embed.model, 'text-embedding-3-small');
         assert.strictEqual(cfg.setup.completed, true);
-        assert.deepStrictEqual(Object.keys(cfg).sort(), ['auxLlm', 'debug', 'embed', 'extensions', 'llm', 'llmRouting', 'masterEnabled', 'memory', 'setup', 'useLLM'].sort());
+        assert.deepStrictEqual(Object.keys(cfg).sort(), ['auxLlm', 'auxLlms', 'debug', 'embed', 'extensions', 'llm', 'llmRouting', 'masterEnabled', 'memory', 'setup', 'useLLM'].sort());
         assert.ok(host.storageMap.has('LIBRA_Core_Config_v4'), 'migrated config must be persisted');
         assert.strictEqual(LIBRA.Config.get().llm.key.startsWith('••••'), true, 'public config view must mask keys');
         await sleep(1400);
@@ -11099,7 +11099,7 @@ const test = async (name, fn) => {
             [GUARD, 'libra.output.guard', 'libra_output_guard', ['db', 'replacer']],
             [THEME, 'libra.theme.studio', 'libra_theme_studio', ['db', 'mainDom', 'sendChat', 'inlay']],
             [ENTITY, 'libra.entity.core', 'libra_entity_core', ['db']],
-            [STORY, 'libra.story.author', 'libra_story_author_core', ['db']],
+            [STORY, 'libra.story.author', 'libra_story_author_core', ['db', 'mainDom']],
             [PERSONA, 'libra.persona.linker', 'libra_persona_linker', ['db']],
             [VOICE, 'libra.voice.director', 'libra_voice_director', ['db']],
             [HYPAV3, 'libra.hypav3.linker', 'libra_hypav3_linker', ['db']],
@@ -12265,16 +12265,27 @@ const test = async (name, fn) => {
             await root2.dispatch('change', { target: el });
         };
         await bindSet('llmRouting.memoryL1', 'aux');
-        await bindSet('auxLlm.enabled', false, 'checkbox');
+        await bindSet('auxLlms.0.enabled', false, 'checkbox');
         await tick(5);
         assert.ok(html2().includes('보조 모델이 꺼져 있거나 설정이 끝나지 않았습니다'), 'fallback notice follows the unsaved aux switch');
         assert.ok(html2().includes('(보조 모델을 쓸 수 없어 대체)'), 'aux-pinned rows show the main-model fallback');
-        await bindSet('auxLlm.enabled', true, 'checkbox');
+        await bindSet('auxLlms.0.enabled', true, 'checkbox');
+        await gui._act('add-aux-model', {});
+        await tick(5);
+        assert.ok(html2().includes('data-bind="auxLlms.1.enabled"'), 'the add button creates a second aux card');
+        await bindSet('auxLlms.1.enabled', true, 'checkbox');
+        await tick(5);
+        await bindSet('auxLlms.1.provider', 'openai', 'select-one');
+        await bindSet('auxLlms.1.model', 'aux-two', 'text');
+        await bindSet('auxLlms.1.key', 'sk-a2', 'text');
         await gui._act('save', { section: 'ai' });
         gui.close();
         assert.strictEqual(cfg.llmRouting.ext['thirdparty.oracle'], 'primary');
         assert.strictEqual(cfg.llmRouting.memoryL1, 'aux');
         assert.strictEqual(cfg.auxLlm.enabled, true);
+        assert.strictEqual(cfg.auxLlms.length, 2, 'second aux profile saved');
+        assert.strictEqual(cfg.auxLlms[1].model, 'aux-two');
+        assert.strictEqual(cfg.auxLlms[1].enabled, true);
         assert.ok(!Object.prototype.hasOwnProperty.call(cfg.llmRouting.ext, '__proto__'));
         assert.strictEqual(Object.getPrototypeOf(cfg.llmRouting.ext).aux, undefined, 'no prototype write from the UI');
         assert.deepStrictEqual(await extTo(oracle, { profile: 'aux' }), ['main'], 'the saved row routes the real call');
@@ -12304,6 +12315,118 @@ const test = async (name, fn) => {
         assert.strictEqual(Object.getPrototypeOf(cfg).polluted, undefined, 'imported __proto__ did not pollute Object.prototype');
         assert.strictEqual(cfg.auxLlm.key, 'sk-aux', 'restore keeps the existing aux key');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('132b. Multiple auxiliary AI models: aux1/aux2 profiles resolve and route independently', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        const cfg = L._internal.CORE_CONFIG;
+        await L.Config.update({
+            llm: { provider: 'openai', url: 'https://main.example/v1', key: 'sk-main', model: 'main-model' },
+            auxLlms: [
+                { enabled: true, provider: 'openai', url: 'https://a1.example/v1', key: 'sk-a1', model: 'aux-one' },
+                { enabled: true, provider: 'openai', url: 'https://a2.example/v1', key: 'sk-a2', model: 'aux-two' }
+            ]
+        });
+        assert.strictEqual(cfg.auxLlms.length, 2, 'two aux profiles are stored');
+        assert.strictEqual(cfg.auxLlm.model, 'aux-one', 'legacy auxLlm mirrors the first profile');
+        const st = plain(L.AI.getStatus());
+        assert.strictEqual(st.aux.model, 'aux-one');
+        assert.strictEqual(st.aux2.model, 'aux-two');
+        assert.strictEqual(st.aux2.enabled, true);
+        assert.ok(st.profiles.aux2, 'status exposes aux2');
+        await L.Config.update({ llmRouting: { memoryL0: 'aux2', memoryL1: 'auto', memoryRework: 'auto', ext: {} } });
+        assert.strictEqual(L._internal.CORE_CONFIG.llmRouting.memoryL0, 'aux2', 'routing accepts aux2');
+        assert.strictEqual(L.Config.get().llmRouting.memoryL0, 'aux2', 'public config carries aux2 routing');
+        const mark = host.nativeFetchCalls.length;
+        await L.AI.call('You are a model routing test.', 'Reply OK.', {
+            profile: 'aux2',
+            forceProfile: 'aux2',
+            maxTokens: 8,
+            forceNonStreaming: true,
+            respectExplicitStreaming: true
+        });
+        const calls = host.nativeFetchCalls.slice(mark).filter(c => String(c.url).includes('/chat/completions'));
+        assert.ok(calls.length >= 1, 'aux2 actually performs a call');
+        assert.ok(String(calls[calls.length - 1].url).startsWith('https://a2.example/v1'), 'aux2 uses the second aux endpoint');
+        await L.Config.update({
+            auxLlms: [
+                { enabled: true, provider: 'openai', url: 'https://a1.example/v1', key: 'sk-a1', model: 'aux-one' },
+                { enabled: false, provider: 'openai', url: 'https://a3.example/v1', key: 'sk-a3', model: 'aux-three', label: '세 번째' }
+            ]
+        });
+        assert.strictEqual(L._internal.CORE_CONFIG.auxLlms.length, 2);
+        assert.strictEqual(L._internal.CORE_CONFIG.auxLlms[1].label, '세 번째');
+    });
+
+    await test('132c. Ollama Cloud model list: /api/tags with the API key, fallback-ready', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        await L.Config.update({
+            llm: { provider: 'ollama_cloud', url: 'https://ollama.com', key: 'sk-ollama', model: 'qwen3:32b' }
+        });
+        const mark = host.nativeFetchCalls.length;
+        const models = plain(await L.AI.listModels('primary'));
+        assert.ok(models.some(m => m.id === 'qwen3:32b'), JSON.stringify(models));
+        const call = host.nativeFetchCalls.slice(mark).find(c => String(c.url).includes('/api/tags'));
+        assert.ok(call, 'Ollama Cloud uses /api/tags first');
+        assert.ok(String(call.init?.headers?.Authorization || '').includes('Bearer sk-ollama'), 'sends the API key to /api/tags');
+    });
+
+    await test('132d. Legacy auxLlm patches stay mirrored into auxLlms[0]', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        const cfg = L._internal.CORE_CONFIG;
+        await L.Config.update({ auxLlm: { enabled: true, provider: 'openai', url: 'https://legacy.example/v1', key: 'sk-legacy', model: 'legacy-model' } });
+        assert.strictEqual(cfg.auxLlm.enabled, true);
+        assert.strictEqual(cfg.auxLlm.model, 'legacy-model');
+        assert.strictEqual(cfg.auxLlms[0].enabled, true);
+        assert.strictEqual(cfg.auxLlms[0].model, 'legacy-model');
+        await L.Config.update({ auxLlm: { enabled: false } });
+        assert.strictEqual(cfg.auxLlms[0].enabled, false, 'legacy disable also updates the first aux profile');
+    });
+
+    await test('132e. Ollama System One decision models: /v1/systemone for clef, decision flag, guard, and decide()', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        await L.Config.update({
+            llm: { provider: 'ollama_cloud', url: 'https://ollama.com', key: 'sk-ollama', model: 'clef-2:35b-a3b' }
+        });
+        assert.strictEqual(L.AI.getStatus().primary.decision, true, 'clef is flagged as a decision model');
+        assert.strictEqual(L.AI.isDecisionModel('clef-2:35b-a3b'), true);
+        assert.strictEqual(L.AI.isDecisionModel('clef:cloud'), true);
+        assert.strictEqual(L.AI.isDecisionModel('qwen3:32b'), false);
+
+        const mark = host.nativeFetchCalls.length;
+        const tested = plain(await L.AI.test('primary'));
+        assert.strictEqual(tested.ok, true, JSON.stringify(tested));
+        assert.strictEqual(tested.decisionModel, true, 'connection test reports a decision model');
+        const testCall = host.nativeFetchCalls.slice(mark).find(c => /\/v1\/systemone\/?$/.test(String(c.url).split('?')[0]));
+        assert.ok(testCall, 'connection test uses /v1/systemone');
+        assert.ok(String(testCall.init?.headers?.Authorization || '').includes('Bearer sk-ollama'), 'sends the Ollama Cloud key');
+        const testBody = JSON.parse(String(testCall.init?.body || '{}'));
+        assert.strictEqual(testBody.model, 'clef-2:35b-a3b');
+        assert.ok(testBody.questions && testBody.questions.ok?.type === 'noul', 'connection test asks a noul question');
+
+        const decided = plain(await L.AI.decide({
+            state: 'The NPC is cornered and wary.',
+            questions: {
+                actionId: { type: 'choice', instructions: 'Pick an action.', criteria: { guard: 'raise guard', retreat: 'step back' } }
+            }
+        }, { profile: 'primary' }));
+        assert.strictEqual(decided.answers.actionId.choice, 'guard', 'decision answer is returned');
+
+        await assert.rejects(
+            () => L.AI.call('You are a narrator.', 'Write a scene.', { profile: 'primary' }),
+            /판단 전용|DECISION_MODEL_ONLY/i,
+            'chat call is blocked with a clear Korean message'
+        );
+
+        const models = plain(await L.AI.listModels('primary'));
+        const clef = models.find(m => m.id === 'clef-2:35b-a3b');
+        assert.ok(clef && clef.decision === true, 'model list marks clef as a decision model');
+        const qwen = models.find(m => m.id === 'qwen3:32b');
+        assert.ok(qwen && qwen.decision === false, 'normal models are not marked decision');
     });
 
     await test('133. Post-chat assistant + closing user command blocks (비망록-style): never end with assistant, keep order and live placement', async () => {
@@ -22687,7 +22810,7 @@ ${SDK_SOURCE}
     });
 
     await test('214. Game Weaver: scene-aware mini-games read the chat, reuse character assets, and decide the next beat without ending it', async () => {
-        const GAME = 'extensions/libra_game_weaver.js';
+        const GAME = 'retire/libra_game_weaver.js';
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);
         await L.Config.update({ memory: { excludeRecentTurns: 0 } });
@@ -22929,7 +23052,7 @@ ${SDK_SOURCE}
         await waitFor(() => L._internal.CORE_CONFIG.masterEnabled === true, 2000, 'checkbox fallback toggles master on');
 
         // The extension app overlay opens with the same blocked listeners, and its settings checkbox fallback saves.
-        host.install('extensions/libra_game_weaver.js');
+        host.install('retire/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver'), 8000, 'game weaver linked');
         const api = host.sandboxOf('libra_game_weaver').LIBRA_GameWeaverAPI;
         const S = { scopeId: 'chat-main-01' };
@@ -22953,6 +23076,22 @@ ${SDK_SOURCE}
         await overlay.dispatch('click', { type: 'click', target: field });
         await waitFor(() => kernelOf(host).getSettings('libra.game.weaver')?.showAssets === false, 2000, 'app settings fallback saves');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
+    });
+
+    await test('215b. Host policy blocking input/change listeners: Story Author DOM enhancer attaches safely', async () => {
+        const host = createRisuHost({ blockFormListeners: true, quiet: true });
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        host.install(WORLD);
+        host.install(STORY);
+        await waitFor(() => ['libra.entity.core', 'libra.world.core', 'libra.story.author'].every(id => linkedIds(host).includes(id)), 12000, 'story author linked');
+        await tick(80);
+        const bad = host.errors.filter(err => /not allowed for security reasons|addEventListener/i.test(String(err?.message || err)));
+        assert.deepStrictEqual(bad, [], `blocked listeners must not become errors: ${bad.map(e => e?.message || e).join(' | ')}`);
+        const storyDoc = host.plugins.get('libra_story_author_core').doc;
+        assert.strictEqual(storyDoc.listenerCount('input'), 0, 'blocked input listener is not attached');
+        assert.strictEqual(storyDoc.listenerCount('change'), 0, 'blocked change listener is not attached');
+        assert.ok(storyDoc.listenerCount('keydown') > 0, 'allowed keydown fallback is still attached');
     });
 
     await test('216. JEV core: real-time judging LLM, safe rules fallback, LibraLink capability, deterministic runtime and snapshot', async () => {
@@ -23072,7 +23211,7 @@ ${SDK_SOURCE}
     await test('217. Game Weaver ADV: JEV pre-planned NPC actions, real-time dice interaction, visible result handoff', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);
-        host.install('extensions/libra_game_weaver.js');
+        host.install('retire/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver'), 8000, 'game weaver linked');
         const api = host.sandboxOf('libra_game_weaver').LIBRA_GameWeaverAPI;
         assert.ok(api);
@@ -23195,11 +23334,11 @@ ${SDK_SOURCE}
             { role: 'user', name: 'User', chatId: 'gw3-u1', data: '카이와 마주 앉아 진심을 전한다.' },
             { role: 'char', name: '카이', chatId: 'gw3-a1', data: '카이는 팔짱을 낀 채 조용히 이쪽을 본다. “그렇게 말해도, 쉽게 믿을 수는 없어.”' }
         ];
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         assert.ok(api, 'LIBRA_GameWeaverAPI exposed');
-        assert.deepStrictEqual(host.permissionRequests.filter(r => r.by === 'libra_game_weaver_v3').map(r => r.permission).sort(), ['db', 'sendChat']);
+        assert.deepStrictEqual(host.permissionRequests.filter(r => r.by === 'libra_game_weaver_v3').map(r => r.permission).sort(), ['db', 'dbWrite', 'sendChat'], 'reads DB, appends canonical scene messages, and sends chat');
 
         const S = { scopeId: 'chat-main-01' };
         const context = plain(await api.readContext(S, '카이'));
@@ -23284,7 +23423,7 @@ ${SDK_SOURCE}
             { name: 'blush_soft.png', key: 'fx/blush' }
         ];
         ['emotion/neutral', 'outfit/school', 'face/happy', 'fx/blush'].forEach((key) => host.mockAssets.set(key, new Uint8Array([1, 2, 3])));
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         const assets = plain(await api.resolveAssets('에리스'));
@@ -23305,7 +23444,7 @@ ${SDK_SOURCE}
             { role: 'char', name: '지원', chatId: 'gw4-a2', data: '지원이 한숨을 쉬며 고개를 든다. “소연도 알고 있잖아.”' }
         ];
         host.llmReply = () => null;
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         const S = { scopeId: 'chat-main-01' };
@@ -23324,7 +23463,7 @@ ${SDK_SOURCE}
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);
         host.llmReply = () => null;
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         assert.ok(plain(api.cartridges).includes('deep_intimacy'));
@@ -23333,9 +23472,1391 @@ ${SDK_SOURCE}
         assert.strictEqual(launched.ok, true, JSON.stringify(launched));
         assert.strictEqual(launched.session.cartridgeId, 'deep_intimacy');
         assert.strictEqual(launched.session.tone, 'mature');
-        assert.ok(launched.session.jevPlan.actions.join, 'join action exists');
+        assert.ok(!launched.session.jevPlan.actions.join, 'join is handled by the position UI, not JEV');
         assert.ok(launched.session.jevPlan.actions.aftercare, 'aftercare action exists');
         launched.session.close();
+    });
+
+    await test('222b. Game Weaver v3 mission: continue the scene toward a shared goal with co-op gauges', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.ok(plain(api.cartridges).includes('mission'), 'mission cartridge is registered');
+        assert.strictEqual(plain(api.detectCartridge('무언가를 함께 숨기자. 목표는 들키지 않는 것.')).cartridgeId, 'mission', 'goal-oriented hiding is detected as mission');
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'mission' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        assert.strictEqual(launched.session.cartridgeId, 'mission');
+        assert.ok('progress' in launched.session.gauges && 'teamwork' in launched.session.gauges && 'risk' in launched.session.gauges, 'co-op gauges exist');
+        assert.ok(launched.session.jevPlan.actions.plan, 'plan action exists');
+        assert.ok(launched.session.jevPlan.actions.hide, 'hide action exists');
+        await launched.session.executeTurn({ tactic: 'hide', label: '함께 숨긴다', rawText: '모두 조용히 몸을 숙인다.', risk: 0.3, sincerity: 0.8 });
+        assert.ok(launched.session.turn >= 1, 'a mission turn advances');
+        launched.session.close();
+    });
+
+    await test('222c. Game Weaver floating bar: quick entry button and dashboard menu open the launcher', async () => {
+        const host = configuredHost({ quiet: true, blockFormListeners: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const kernel = kernelOf(host);
+        assert.ok(typeof kernel.listDockButtons === 'function' && typeof kernel.listDockWidgets === 'function');
+        await waitFor(() => kernel.listDockButtons().some(b => b.extId === 'libra.game.weaver.v3' && b.id === 'libra.game.weaver.v3:dock'), 3000, 'game weaver dock button registered');
+        const dockBtn = plain(kernel.listDockButtons()).find(b => b.id === 'libra.game.weaver.v3:dock');
+        assert.strictEqual(dockBtn.label, '게임위버 빠른 진입');
+        assert.ok(['bar', 'both'].includes(dockBtn.placement), 'floating bar exposes the quick entry button');
+
+        const widget = () => plain(kernel.listDockWidgets()).find(w => w.id === 'libra.game.weaver.v3:quick');
+        await waitFor(() => Boolean(widget()), 3000, 'game weaver dashboard widget registered');
+        const w = widget();
+        assert.strictEqual(w.title, 'Game Weaver');
+        const controlIds = w.controls.map(c => c.id);
+        assert.ok(controlIds.includes('mission'), 'mission quick control exists');
+        assert.ok(controlIds.includes('auto'), 'auto quick control exists');
+        assert.ok(controlIds.includes('entry'), 'entry quick control exists');
+        assert.ok(controlIds.includes('app'), 'app quick control exists');
+        assert.deepStrictEqual(w.controls.find(c => c.id === 'mission').icon, '🎯');
+
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const gwDoc = host.plugins.get('libra_game_weaver_v3').doc;
+        // Floating-bar click while the app body is closed must ask the core to open it,
+        // then show the quick entry. This is the reported bug path.
+        const closedRes = plain(await kernel.invokeDockWidget('libra.game.weaver.v3', 'libra.game.weaver.v3:quick', 'entry', {}));
+        assert.strictEqual(closedRes.openApp, 'libra.game.weaver.v3', 'closed body asks the core to open the app');
+        const openedApp = await kernel.openUiApp('libra.game.weaver.v3', {});
+        assert.notStrictEqual(openedApp?.ok, false, JSON.stringify(openedApp));
+        await waitFor(() => gwDoc.body.children.some(n => String(n.className || '').includes('libra-ext-app-overlay')), 3000, 'game weaver app shell open');
+        await waitFor(() => gwDoc.body.children.some(n => String(n.className || '').includes('gw3-entry')), 3000, 'pending quick entry opens after the app');
+        const startedAt = Date.now();
+        const openedNow = api.openQuickEntry();
+        assert.strictEqual(openedNow, true, 'quick entry renders synchronously');
+        assert.ok(Date.now() - startedAt < 300, `quick entry must not block on core reads (${Date.now() - startedAt}ms)`);
+        await waitFor(() => gwDoc.body.children.some(n => String(n.className || '').includes('gw3-entry')), 3000, 'sync quick entry rendered');
+        const overlay0 = gwDoc.body.children.find(n => String(n.className || '').includes('gw3-entry'));
+        assert.ok(overlay0.innerHTML.includes('Game Weaver 빠른 진입'), 'quick entry shell is present immediately');
+        assert.ok(overlay0.innerHTML.includes('단판 잠금 해제'), 'quick entry offers the turn-lock unlock action');
+        assert.ok(overlay0.innerHTML.includes('그냥 대화로 진행'), 'quick entry has a no-game escape hatch');
+        overlay0.dispatch('click', { target: { closest: sel => (sel === '[data-act]' ? { getAttribute: () => 'close' } : null) } });
+
+        const res = plain(await kernel.invokeDockWidget('libra.game.weaver.v3', 'libra.game.weaver.v3:quick', 'entry', {}));
+        assert.notStrictEqual(res.ok, false, JSON.stringify(res));
+        await waitFor(() => gwDoc.body.children.some(n => String(n.className || '').includes('gw3-entry')), 3000, 'quick entry overlay rendered');
+        const overlay = gwDoc.body.children.find(n => String(n.className || '').includes('gw3-entry'));
+        assert.ok(overlay.innerHTML.includes('Game Weaver 빠른 진입'), 'quick entry window title');
+        assert.ok(overlay.innerHTML.includes('목표 수행으로 바로 시작'), 'goal mission shortcut');
+        assert.ok(overlay.innerHTML.includes('data-cart="mission"'), 'mission cartridge tile');
+        assert.ok(overlay.innerHTML.includes('data-act="close"'), 'quick entry can be closed');
+        overlay.dispatch('click', { target: { closest: sel => (sel === '[data-act]' ? { getAttribute: () => 'close' } : null) } });
+        assert.ok(!gwDoc.body.children.some(n => String(n.className || '').includes('gw3-entry')), 'quick entry closes');
+
+        const btnRes = plain(await kernel.invokeDockButton('libra.game.weaver.v3', 'libra.game.weaver.v3:dock', {}));
+        assert.notStrictEqual(btnRes.ok, false, JSON.stringify(btnRes));
+        await waitFor(() => gwDoc.body.children.some(n => String(n.className || '').includes('gw3-entry')), 3000, 'floating bar button opens launcher');
+        const overlay2 = gwDoc.body.children.find(n => String(n.className || '').includes('gw3-entry'));
+        overlay2.dispatch('click', { target: { closest: sel => (sel === '[data-act]' ? { getAttribute: () => 'close' } : null) } });
+        assert.ok(!gwDoc.body.children.some(n => String(n.className || '').includes('gw3-entry')), 'bar button launcher closes');
+    });
+
+    await test('222d. Game Weaver v3 subdue: physically restraining a real person, distinct from stealth', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.ok(plain(api.cartridges).includes('subdue'), 'subdue cartridge is registered');
+        assert.strictEqual(plain(api.detectCartridge('경비를 몰래 제압해 결박한다. 상대의 팔을 비틀어 누른다.')).cartridgeId, 'subdue', 'explicit takedown beats generic stealth keywords');
+        assert.strictEqual(plain(api.detectCartridge('경비의 시야를 피해 몰래 숨는다. 어둠 속에서 발소리를 죽인다.')).cartridgeId, 'stealth', 'pure infiltration still routes to stealth');
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'subdue' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        assert.strictEqual(launched.session.cartridgeId, 'subdue');
+        assert.ok('control' in launched.session.gauges && 'resistance' in launched.session.gauges && 'noise' in launched.session.gauges, 'subdue gauges exist');
+        assert.ok(launched.session.jevPlan.actions.grapple, 'grapple action exists');
+        assert.ok(launched.session.jevPlan.actions.restrain, 'restrain action exists');
+        await launched.session.executeTurn({ tactic: 'grapple', label: '붙잡는다', rawText: '상대의 팔을 붙잡아 벽으로 민다.', risk: 0.3, sincerity: 0.8 });
+        assert.ok(launched.session.turn >= 1, 'a subdue turn advances');
+        await launched.session.executeTurn({ tactic: 'restrain', label: '결박한다', rawText: '허리띠로 손목을 묶는다.', risk: 0.3, sincerity: 0.8 });
+        assert.ok(launched.session.turn >= 2, 'restraint turn advances');
+        launched.session.close();
+    });
+
+    await test('222e. Game Weaver v3 severity: dangerous scenes raise difficulty and extend turn budget', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const cfg = { maxTurns: 12, autoSeverity: true, severityBias: 'balanced' };
+        const defaultPlan = plain(api.resolveSeverityPlan({ lastAssistant: '조용한 카페에서 차를 마시며 담소를 나눈다.', text: '' }, { id: 'parley', label: '설득' }, {}, { autoSeverity: false }));
+        assert.strictEqual(defaultPlan.baseMax, 8, 'default base turn budget is 8');
+        assert.strictEqual(defaultPlan.maxTurns, 8, 'auto severity off keeps the 8-turn budget');
+        const calm = plain(api.resolveSeverityPlan({ lastAssistant: '조용한 카페에서 차를 마시며 담소를 나눈다.', text: '' }, { id: 'parley', label: '설득' }, {}, cfg));
+        const tense = plain(api.resolveSeverityPlan({
+            lastAssistant: '포위된 상태에서 총성이 울리고 피가 튄다. 목숨이 위태롭다.',
+            text: '추격과 폭발, 인질 협박이 이어진다.'
+        }, { id: 'combat', label: '전투' }, {
+            relationship: { hostile: true },
+            presentCast: [{ name: 'A' }, { name: 'B' }, { name: 'C' }]
+        }, cfg));
+        assert.ok(tense.severity > calm.severity, `tense severity ${tense.severity} > calm ${calm.severity}`);
+        assert.ok(tense.maxTurns > calm.maxTurns, `tense turns ${tense.maxTurns} > calm ${calm.maxTurns}`);
+        assert.ok(tense.extraDiff > calm.extraDiff, 'tense scene raises the difficulty bias');
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'mission' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        assert.ok(launched.session.severity >= 1 && launched.session.severity <= 5, 'severity is bounded');
+        assert.ok(launched.session.maxTurns >= 4, 'turn budget is at least the minimum');
+        const before = launched.session.maxTurns;
+        launched.session.extend();
+        assert.ok(launched.session.maxTurns > before, 'the scene can be extended');
+        launched.session.close();
+    });
+
+    await test('222f. Game Weaver v3 intimacy entry: every cartridge can transition into an intimacy scene', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        for (const id of plain(api.cartridges)) {
+            const options = plain(api.chainOptionsFor({ chainTo: [] })).map(String);
+            assert.ok(options.includes('intimacy'), `${id} can transition to intimacy`);
+            assert.ok(options.includes('nonintimate'), `${id} can transition to nonintimate intimacy`);
+            assert.ok(options.includes('deep_intimacy'), `${id} can transition to deep intimacy`);
+        }
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'subdue' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        assert.ok(plain(api.chainOptionsFor(launched.session)).includes('intimacy'), 'active subdue scene exposes the intimacy transition');
+        assert.ok(plain(api.chainOptionsFor(launched.session)).includes('nonintimate'), 'active subdue scene exposes the nonintimate transition');
+        launched.session.close();
+    });
+
+    await test('222g. Game Weaver v3 nonintimate: physical intimacy with a distance gauge, distinct from romantic intimacy', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.ok(plain(api.cartridges).includes('nonintimate'), 'nonintimate cartridge is registered');
+        assert.notStrictEqual(plain(api.detectCartridge('정사/비친밀도 장면')).cartridgeId, 'nonintimate', 'nonintimate mode is not auto-selected');
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'nonintimate' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        assert.strictEqual(launched.session.cartridgeId, 'nonintimate');
+        launched.session.diceEnabled = false;
+        assert.ok('heat' in launched.session.gauges && 'distance' in launched.session.gauges && 'control' in launched.session.gauges, 'nonintimate gauges exist');
+        assert.ok(launched.session.jevPlan.actions.keep_distance, 'keep_distance action exists');
+        assert.ok(!launched.session.jevPlan.actions.join, 'join is handled by the position UI, not JEV');
+        await launched.session.executeTurn({ tactic: 'keep_distance', label: '거리를 둔다', rawText: '감정은 빼고 필요한 것만 한다.', risk: 0.2, sincerity: 0.5 });
+        assert.ok(launched.session.turn >= 1, 'a nonintimate turn advances');
+        const heatBefore = launched.session.gauges.heat;
+        await launched.session.executeTurn({ tactic: 'touch_part', part: 'belly', label: '배 접촉', rawText: '배를 어루만진다', detail: '🫃 배 접촉', risk: 0.25, sincerity: 0.7 });
+        assert.strictEqual(launched.session.gauges.heat, Math.min(100, heatBefore + 6), 'belly touch applies its heat once');
+        launched.session.close();
+    });
+
+    await test('222h. Game Weaver v3 intimacy tools: body touch, layered undress, condom and finish state', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.seed = 20240101;
+        session.relationship = { affinity: 80, trust: 80, tension: 10, hostile: false, warm: true, label: '친밀' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 80, trust: 80, tension: 10, hostile: false, warm: true };
+        assert.ok(session.intimacy && session.intimacy.wardrobe.outerTop === 'on', 'intimacy state starts with clothes on');
+        await session.executeTurn({ tactic: 'touch_part', part: 'chest', label: '가슴 접촉', rawText: '가슴을 어루만진다', detail: '🫀 가슴 접촉', risk: 0.3, sincerity: 0.75 });
+        assert.strictEqual(session.intimacy.lastPart, 'chest', 'touched part is recorded for the HUD crop');
+        assert.ok(session.turn >= 1);
+        await session.executeTurn({ tactic: 'undress_layer', layer: 'outerTop', undressMode: 'half', label: '겉옷 상의 반쯤', rawText: '겉옷 상의를 반쯤 벗긴다', detail: '👕 겉옷 상의 · 반쯤 벗기기', risk: 0.3, sincerity: 0.75 });
+        assert.strictEqual(session.intimacy.wardrobe.outerTop, 'half');
+        assert.strictEqual(session.intimacy.lastResult?.ok, true, 'successful undress records a success result');
+        assert.ok(/겉옷 상의/.test(String(session.intimacy.lastResult?.text || '')), 'success result names the layer');
+        // 물리적 순서: 겉옷을 모두 벗기 전에는 속옷을 벗길 수 없다.
+        await session.executeTurn({ tactic: 'undress_layer', layer: 'underwearTop', undressMode: 'lift', label: '속옷 상체 들추기', rawText: '속옷 상체를 들춘다', detail: '🩱 속옷 상체 · 들추기', risk: 0.3, sincerity: 0.75 });
+        assert.strictEqual(session.intimacy.wardrobe.underwearTop, 'on', 'underwear is locked until the outer clothes are off');
+        assert.strictEqual(session.intimacy.lastResult?.ok, false, 'blocked undress records a failure result');
+        assert.ok(/실행 불가/.test(String(session.intimacy.lastResult?.text || '')), 'blocked undress explains the order');
+        await session.executeTurn({ tactic: 'undress_layer', layer: 'outerTop', undressMode: 'off', label: '겉옷 상의 완전히', rawText: '겉옷 상의를 완전히 벗긴다', detail: '👕 겉옷 상의 · 완전히 벗기기', risk: 0.3, sincerity: 0.75 });
+        await session.executeTurn({ tactic: 'undress_layer', layer: 'outerBottom', undressMode: 'off', label: '겉옷 하의 완전히', rawText: '겉옷 하의를 완전히 벗긴다', detail: '👖 겉옷 하의 · 완전히 벗기기', risk: 0.3, sincerity: 0.75 });
+        assert.strictEqual(session.intimacy.wardrobe.outerTop, 'off');
+        assert.strictEqual(session.intimacy.wardrobe.outerBottom, 'off');
+        await session.executeTurn({ tactic: 'undress_layer', layer: 'underwearTop', undressMode: 'lift', label: '속옷 상체 들추기', rawText: '속옷 상체를 들춘다', detail: '🩱 속옷 상체 · 들추기', risk: 0.3, sincerity: 0.75 });
+        assert.strictEqual(session.intimacy.wardrobe.underwearTop, 'lift', 'underwear can be moved after the outer layer');
+        await session.executeTurn({ tactic: 'undress_all', label: '모두 벗기기', rawText: '옷을 모두 벗긴다', detail: '🧥 겉옷과 속옷을 모두 벗긴다', risk: 0.35, sincerity: 0.72 });
+        assert.deepStrictEqual(plain(session.intimacy.wardrobe), { outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' }, 'undress-all strips every layer at once');
+        assert.strictEqual(String(api.clothingSummary(session.intimacy.wardrobe)), '전라');
+        assert.strictEqual(session.intimacy.lastPart, 'groin', 'undress-all focuses the body HUD on the torso/groin');
+        await session.executeTurn({ tactic: 'condom', label: '콘돔 장착', rawText: '콘돔을 씌운다', detail: '콘돔 장착', risk: 0.2, sincerity: 0.85 });
+        assert.strictEqual(session.intimacy.condom, 'worn');
+        session.intimacy.penetrated = true;
+        await session.executeTurn({ tactic: 'internal_ejaculation', label: '질내사정', rawText: '질내에 사정한다', detail: '질내사정', risk: 0.45, sincerity: 0.85 });
+        assert.strictEqual(session.intimacy.finished, 'internal_condom', 'condom-aware internal finish');
+        assert.strictEqual(session.intimacy.lastPart, 'groin', 'finish focuses the groin HUD');
+        const nudeHud = String(api.bodyPartHudSvg('groin', { outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' }, true));
+        assert.ok(nudeHud.includes('<svg') && nudeHud.includes('gw3-body-hl'), 'generic body HUD highlights the touched part');
+        assert.ok(nudeHud.includes('질내'), 'generic body HUD marks penetration');
+        assert.strictEqual(String(api.clothingSummary({ outerTop: 'off', outerBottom: 'off', underwearTop: 'on', underwearBottom: 'on' })), '속옷만');
+        assert.strictEqual(String(api.clothingSummary({ outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' })), '전라');
+        const inferredNude = plain(api.inferWardrobeFromScene('그녀는 이미 전라인 채로 침대에 누워 있었다.'));
+        assert.strictEqual(inferredNude.wardrobe.outerTop, 'off');
+        assert.strictEqual(inferredNude.wardrobe.underwearBottom, 'off');
+        const inferredUnder = plain(api.inferWardrobeFromScene('속옷만 걸친 채로 그를 기다렸다.'));
+        assert.strictEqual(inferredUnder.wardrobe.outerTop, 'off');
+        assert.strictEqual(inferredUnder.wardrobe.underwearTop, 'on');
+        const nudeCoverage = plain(api.mangaHudCoverage({ outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' }));
+        assert.strictEqual(nudeCoverage.torso, 0);
+        assert.strictEqual(nudeCoverage.arms, 0);
+        assert.strictEqual(nudeCoverage.legs, 0);
+        const mangaHud = String(api.mangaBodyHudSvg({ focusPartId: 'groin', wardrobe: { outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' }, penetrated: true }));
+        assert.ok(mangaHud.includes('<svg') && mangaHud.includes('gw3-manga-svg'), 'manga HUD renders an SVG');
+        assert.ok(mangaHud.includes('data:image/png;base64,'), 'manga HUD embeds the universal body image');
+        assert.ok(mangaHud.includes('gw3-mz-model'), 'manga HUD has the body image layer');
+        assert.ok(mangaHud.includes('gw3-mz status-crit is-focus'), 'focused part uses the critical hatch');
+        assert.ok(mangaHud.includes('gw3-manga-hatch') && mangaHud.includes('질내'), 'manga HUD carries the screentone hatch and penetration marker');
+        assert.ok(mangaHud.includes('gw3-mz-burst') && mangaHud.includes('gw3-mz-hand'), 'focus touch adds manga burst and hand FX');
+        assert.ok(mangaHud.includes('gw3-mz-penetration'), 'penetration adds the impact ring FX');
+        const mangaHtml = String(api.mangaBodyHudHtml({ focusPartId: 'chest', npcName: '카이', wardrobe: { outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' }, heat: 42 }));
+        assert.ok(mangaHtml.includes('gw3-manga-frame') && mangaHtml.includes('NAKED'), 'manga HTML shows the naked badge');
+        assert.ok(mangaHtml.includes('UNIT // 카이') && mangaHtml.includes('data-hud-dark'), 'manga HTML shows the unit header and dark toggle');
+        const clothedImg = String(api.hudBodyImageFor({ outerTop: 'on', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' }));
+        const nudeImg = String(api.hudBodyImageFor({ outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' }));
+        const underwearImg = String(api.hudBodyImageFor({ outerTop: 'off', outerBottom: 'off', underwearTop: 'on', underwearBottom: 'on' }));
+        assert.ok(clothedImg.startsWith('data:image/png;base64,'), 'clothed HUD image is embedded');
+        assert.ok(nudeImg.startsWith('data:image/png;base64,'), 'nude HUD image is embedded');
+        assert.ok(underwearImg.startsWith('data:image/png;base64,'), 'underwear HUD image is embedded');
+        const clothedVariants = [0, 1, 2].map(v => String(api.hudBodyImageFor({ outerTop: 'on', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' }, v)));
+        assert.strictEqual(new Set(clothedVariants).size, 3, 'three clothed image variants are embedded');
+        assert.strictEqual(String(api.hudBodyImageFor({ outerTop: 'on', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' }, 3)), clothedVariants[0], 'clothed variants wrap by variant index');
+        assert.notStrictEqual(clothedImg, nudeImg, 'HUD switches between the clothed and nude images');
+        assert.notStrictEqual(underwearImg, nudeImg, 'underwear uses its own image');
+        assert.notStrictEqual(underwearImg, clothedImg, 'underwear is distinct from the clothed image');
+        assert.ok(mangaHtml.includes(nudeImg), 'naked HUD embeds the nude body image');
+        const clothedHtml = String(api.mangaBodyHudHtml({ focusPartId: 'chest', npcName: '카이', wardrobe: { outerTop: 'on', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' }, heat: 42 }));
+        assert.ok(clothedHtml.includes(clothedImg), 'clothed HUD embeds the leotard body image');
+        const underwearHtml = String(api.mangaBodyHudHtml({ focusPartId: 'chest', npcName: '카이', wardrobe: { outerTop: 'off', outerBottom: 'off', underwearTop: 'on', underwearBottom: 'on' }, heat: 42 }));
+        assert.ok(underwearHtml.includes(underwearImg), 'underwear HUD embeds the underwear body image');
+        const touchIds = (api.touchMethods || []).map(m => m.id);
+        assert.ok(['hand', 'foot', 'tongue', 'penis', 'tool'].every(id => touchIds.includes(id)), 'touch methods include hand/foot/tongue/penis/tool');
+        const handHud = String(api.mangaBodyHudHtml({ focusPartId: 'chest', touchMethod: 'hand', wardrobe: { outerTop: 'off', outerBottom: 'off', underwearTop: 'on', underwearBottom: 'on' } }));
+        assert.ok(handHud.includes('gw3-mz-hand'), 'hand touch shows the hand silhouette');
+        const tongueHud = String(api.mangaBodyHudHtml({ focusPartId: 'chest', touchMethod: 'tongue', wardrobe: { outerTop: 'off', outerBottom: 'off', underwearTop: 'on', underwearBottom: 'on' } }));
+        assert.ok(tongueHud.includes('gw3-mz-method') && tongueHud.includes('혀'), 'tongue touch shows the method badge');
+        assert.ok(!tongueHud.includes('gw3-mz-hand'), 'tongue touch hides the hand silhouette');
+        const imgTags = plain(api.parseSceneImageTags('<img src=Nari_happy smiling> <img src=Nari_after sex>'));
+        assert.strictEqual(imgTags[0]?.src, 'Nari_happy smiling', 'lorebook img command parses the exact asset name');
+        assert.strictEqual(imgTags[1]?.src, 'Nari_after sex', 'lorebook NSFW img command parses the category');
+        const escapedTags = plain(api.parseSceneImageTags('&lt;img src=Nari_paizuri&gt;'));
+        assert.strictEqual(escapedTags[0]?.src, 'Nari_paizuri', 'escaped img command is still parsed');
+        assert.strictEqual(api.isNsfwCategoryCommand('Nari_paizuri'), true, 'paizuri is detected without the word sex');
+        assert.strictEqual(api.isNsfwCategoryCommand('Nari_fellatio'), true, 'fellatio is detected without the word sex');
+        assert.strictEqual(api.isNsfwCategoryCommand('Nari_after sex'), true, 'after sex is detected');
+        assert.strictEqual(api.isNsfwCategoryCommand('Nari_happy smiling'), false, 'plain emotion is not treated as NSFW');
+        session.close();
+    });
+
+    await test('222i. Game Weaver v3 climax: NPC and player climax gauges trigger gender-based finishing', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        assert.ok('climax' in session.gauges, 'NPC climax gauge exists');
+        assert.ok('playerClimax' in session, 'player climax gauge exists');
+        assert.strictEqual(String(api.normalizeGender('성별: 여성')), 'female');
+        assert.strictEqual(String(api.normalizeGender('male')), 'male');
+        assert.strictEqual(String(api.climaxLabelFor('female')), '오르가즘');
+        assert.strictEqual(String(api.climaxLabelFor('male')), '사정');
+
+        session.playerGender = 'male';
+        session.npcGender = 'female';
+        session.playerClimax = 95;
+        session.gauges.climax = 95;
+        await session.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '살며시 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(session.npcClimaxEvent, '오르가즘', 'female NPC orgasms');
+        assert.strictEqual(session.playerClimaxEvent, '사정', 'male player ejaculates');
+        assert.strictEqual(session.gauges.climax, 0, 'NPC climax gauge resets');
+        assert.strictEqual(session.playerClimax, 0, 'player climax gauge resets');
+        assert.ok(session.npcClimaxCount >= 1 && session.playerClimaxCount >= 1, 'climax counts advance');
+
+        session.playerGender = 'female';
+        session.npcGender = 'male';
+        session.playerClimax = 95;
+        session.gauges.climax = 95;
+        await session.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '살며시 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(session.npcClimaxEvent, '사정', 'male NPC ejaculates');
+        assert.strictEqual(session.playerClimaxEvent, '오르가즘', 'female player orgasms');
+        session.close();
+    });
+
+    await test('222j. Game Weaver two-model routing: JEV judge uses the judge profile, narrator uses the writer profile', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        const MAIN = 'https://gw-main.example/v1';
+        const JUDGE = 'https://gw-judge.example/v1';
+        const WRITER = 'https://gw-writer.example/v1';
+        await L.Config.update({
+            llm: { provider: 'openai', url: MAIN, key: 'sk-main', model: 'main-model' },
+            auxLlms: [
+                { enabled: true, provider: 'openai', url: JUDGE, key: 'sk-judge', model: 'judge-model' },
+                { enabled: true, provider: 'openai', url: WRITER, key: 'sk-writer', model: 'writer-model' }
+            ]
+        });
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) return JSON.stringify({ actionId: 'honesty', line: 'JEV 판정 대사', emotion: 'calm', motion: 'close_up', reason: 'test' });
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '카이', narration: '카이가 시선을 든다.', dialogue: '...', choices: [{ text: '말한다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) return JSON.stringify({ speaker: '카이', narration: '카이가 반응한다.', dialogue: '...', emotion: 'neutral', motion: 'nod', choices: [{ text: '이어간다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            return null;
+        };
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        await kernelOf(host).updateSettings('libra.game.weaver.v3', { judgeProfile: 'aux', writerProfile: 'aux2', jevLlm: true });
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        await waitFor(() => host.nativeFetchCalls.some(c => /비주얼 노벨 스타일/.test(String(c.init?.body || ''))), 5000, 'writer opening call');
+        await launched.session.executeTurn({ tactic: 'honesty', label: '진심으로 말한다', rawText: '카이를 보며 진심을 말한다.', risk: 0.3, sincerity: 0.9 });
+        const calls = host.nativeFetchCalls.map((c) => {
+            let body = {};
+            try { body = JSON.parse(String(c.init?.body || '{}')); } catch (_) {}
+            const text = (body.messages || []).map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content || ''))).join('\n');
+            return { url: String(c.url), text: `${text}\n${typeof body.system === 'string' ? body.system : ''}` };
+        });
+        const jevCall = calls.find(c => /You are JEV/i.test(c.text));
+        const writerCalls = calls.filter(c => /비주얼 노벨 스타일|풀스크린 ADV/.test(c.text));
+        assert.ok(jevCall, 'JEV judging call happened');
+        assert.ok(writerCalls.length, 'writer calls happened');
+        assert.ok(jevCall.url.startsWith(JUDGE), `JEV uses the judge profile: ${jevCall.url}`);
+        assert.ok(writerCalls.every(c => c.url.startsWith(WRITER)), `writer uses the writer profile: ${writerCalls.map(c => c.url).join(', ')}`);
+        launched.session.close();
+    });
+
+    await test('222k. Game Weaver v3 success lock: win stays playable, loss can override, and turn end can grant a critical success', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+
+        const first = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(first.ok, true, JSON.stringify(first));
+        const s1 = first.session;
+        s1.diceEnabled = false;
+        s1.gauges.heat = 100;
+        s1.gauges.sync = 80;
+        await s1.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '살며시 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(s1.successLocked, true, 'win is locked');
+        assert.strictEqual(s1.finished, false, 'win does not end the scene immediately');
+        s1.gauges.stamina = 0;
+        await s1.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '살며시 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(s1.finished, true, 'a later loss ends the scene');
+        assert.strictEqual(s1.outcome, 'failure', 'success is re-judged as failure');
+        assert.strictEqual(s1.successLocked, false);
+        s1.close();
+
+        const second = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(second.ok, true, JSON.stringify(second));
+        const s2 = second.session;
+        s2.diceEnabled = false;
+        s2.maxTurns = 4;
+        s2.turn = 3;
+        s2.combo = 6;
+        s2.gauges.heat = 100;
+        s2.gauges.sync = 80;
+        await s2.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '살며시 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(s2.finished, true, 'turn budget ends the scene');
+        assert.strictEqual(s2.outcome, 'critical', 'locked success + strong combo grants a critical success');
+        s2.close();
+    });
+
+    await test('222l. Game Weaver v3 intimacy finish offers a deep-intimacy next step without closing the stage', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.maxTurns = 4;
+        session.turn = 3;
+        session.combo = 6;
+        session.gauges.arousal = 100;
+        session.gauges.sync = 80;
+        await session.executeTurn({ tactic: 'sincere', label: '진심을 전한다', rawText: '진심을 전한다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(session.finished, true);
+        const doc = host.plugins.get('libra_game_weaver_v3').doc;
+        const overlay = doc.body.children.find(n => n.className === 'gw2-overlay');
+        assert.ok(overlay, 'stage overlay exists');
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="deep-next"]' ? { getAttribute: () => 'deep-next' } : null) } });
+        await waitFor(() => session.cartridgeId === 'deep_intimacy' && session.finished === false, 4000, 'deep intimacy transition');
+        assert.strictEqual(session.turn, 0, 'next step gets a fresh turn budget');
+        assert.ok(Number(session.gauges.heat) >= 20, 'heat is seeded from the previous intimacy scene');
+        session.close();
+    });
+
+    await test('222m. Game Weaver v3 relationship affinity: low-affinity NPCs guard intimacy instead of warming up', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.relationship = { affinity: 20, trust: 20, tension: 40, hostile: false, warm: false, label: '경계' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 20, trust: 20, hostile: false, warm: false };
+        const heatBefore = session.gauges.heat;
+        const syncBefore = session.gauges.sync;
+        await session.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '살며시 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(session.gauges.heat, heatBefore, 'cold NPC does not gain heat from an intimate touch');
+        assert.ok(session.gauges.sync < syncBefore, 'cold NPC loses rapport instead of warming');
+        session.relationship = { affinity: 78, trust: 74, tension: 15, hostile: false, warm: true, label: '호의/친밀' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 78, trust: 74, hostile: false, warm: true };
+        const heatWarm = session.gauges.heat;
+        await session.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '살며시 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.ok(session.gauges.heat > heatWarm, 'warm NPC responds to the same touch');
+        session.close();
+    });
+
+    await test('222n. Game Weaver judge: a System One decision model picks the NPC action through /v1/systemone', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        await L.Config.update({
+            llm: { provider: 'openai', url: 'https://gw-main.example/v1', key: 'sk-main', model: 'main-model' },
+            auxLlms: [
+                { enabled: true, provider: 'ollama_cloud', url: 'https://ollama.com', key: 'sk-ollama', model: 'clef-2:35b-a3b' },
+                { enabled: true, provider: 'openai', url: 'https://gw-writer.example/v1', key: 'sk-writer', model: 'writer-model' }
+            ]
+        });
+        host.llmReply = (sys) => {
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '카이', narration: '카이가 시선을 든다.', dialogue: '...', choices: [{ text: '말한다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) return JSON.stringify({ speaker: '카이', narration: '카이가 반응한다.', dialogue: '...', emotion: 'neutral', motion: 'nod', choices: [{ text: '이어간다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            return null;
+        };
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        await kernelOf(host).updateSettings('libra.game.weaver.v3', { judgeProfile: 'aux', writerProfile: 'aux2', jevLlm: true });
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        await waitFor(() => host.nativeFetchCalls.some(c => /비주얼 노벨 스타일/.test(String(c.init?.body || ''))), 5000, 'writer opening call');
+
+        const mark = host.nativeFetchCalls.length;
+        await launched.session.executeTurn({ tactic: 'honesty', label: '진심으로 말한다', rawText: '카이를 보며 진심을 말한다.', risk: 0.3, sincerity: 0.9 });
+
+        const decisionCall = host.nativeFetchCalls.slice(mark).find(c => /\/v1\/systemone\/?$/.test(String(c.url).split('?')[0]));
+        assert.ok(decisionCall, 'JEV judge uses the System One endpoint');
+        const decisionBody = JSON.parse(String(decisionCall.init?.body || '{}'));
+        assert.strictEqual(decisionBody.model, 'clef-2:35b-a3b');
+        assert.ok(decisionBody.questions?.actionId?.criteria, 'decision request supplies the NPC action choices');
+        assert.ok(Object.keys(decisionBody.questions.actionId.criteria).length >= 2, 'multiple actions are offered');
+        assert.ok(String(decisionCall.init?.headers?.Authorization || '').includes('Bearer sk-ollama'), 'uses the judge profile key');
+
+        assert.strictEqual(launched.session.lastJevSource, 'llm', 'the decision model drove the NPC action');
+        const chosen = launched.session.jevRuntime?.state?.lastNpcAction || '';
+        assert.ok(chosen && Object.prototype.hasOwnProperty.call(decisionBody.questions.actionId.criteria, chosen), `chosen action comes from the authored actions: ${chosen}`);
+        const judgeChatCalls = host.nativeFetchCalls.slice(mark).filter(c => {
+            const u = String(c.url);
+            return /ollama\.com/.test(u) && !/\/v1\/systemone\/?$/.test(u.split('?')[0]);
+        });
+        assert.strictEqual(judgeChatCalls.length, 0, 'no chat completion is sent to the decision model');
+        launched.session.close();
+    });
+
+    await test('222o. Game Weaver choice filtering: no undress choices when fully naked', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.intimacy = {
+            ...(session.intimacy || {}),
+            wardrobe: { outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' }
+        };
+        session.currentChoices = [
+            { text: '옷을 벗긴다', tactic: 'undress', risk: 0.3, sincerity: 0.7 },
+            { text: '살며시 어루만진다', tactic: 'caress', risk: 0.2, sincerity: 0.9 }
+        ];
+        await session.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '살며시 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.ok(session.currentChoices.every(c => !/^undress/i.test(String(c.tactic || '')) && !/옷.*벗|벗긴|벗겨/i.test(String(c.text || ''))), 'rendered choices drop undress options when naked');
+        const beforeRepeat = session.recentTactics.length;
+        await session.executeTurn({ tactic: 'undress', label: '옷을 벗긴다', rawText: '옷을 벗긴다', risk: 0.3, sincerity: 0.7 });
+        assert.ok(!session.recentTactics.slice(beforeRepeat).includes('undress'), 'undress action is converted when already naked');
+        session.close();
+    });
+
+    await test('222p. Game Weaver resistance dice: d20 check and hostile refusal', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = true;
+        session.relationship = { affinity: 50, trust: 50, tension: 20, hostile: false, warm: false, label: '중립' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 50, trust: 50, hostile: false, warm: false };
+        await session.executeTurn({ tactic: 'touch_part', part: 'chest', label: '가슴 접촉', rawText: '가슴을 어루만진다', risk: 0.3, sincerity: 0.8 });
+        assert.ok(session.lastDice && session.lastDice.enabled, 'dice check recorded a roll');
+        assert.ok(session.lastDice.d20 >= 1 && session.lastDice.d20 <= 20, 'd20 is 1..20');
+        assert.ok(session.lastDice.dc >= 10 && session.lastDice.dc <= 20, 'DC is 10..20');
+        assert.ok(session.lastDice.resistance >= 15 && session.lastDice.resistance <= 95, 'resistance comes from relationship');
+        const heatBefore = Number(session.gauges.heat || 0);
+        session.relationship = { affinity: 0, trust: 0, tension: 100, hostile: true, warm: false, label: '적대' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 0, trust: 0, tension: 100, hostile: true, warm: false };
+        await session.executeTurn({ tactic: 'touch_part', part: 'chest', label: '가슴 접촉', rawText: '가슴을 어루만진다', risk: 0.3, sincerity: 0.8 });
+        assert.strictEqual(session.lastDice.success, false, 'hostile resistance fails the check');
+        assert.ok(Number(session.gauges.heat || 0) <= heatBefore, 'failed hostile touch does not raise heat');
+        assert.strictEqual(session.lastStance, 'refuse', 'hostile touch refuses');
+        session.close();
+    });
+
+    await test('222q. Game Weaver finish: failure reason is shown and retry resets the scene', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.gauges.stamina = 0;
+        await session.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '살며시 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(session.finished, true, 'zero stamina finishes the scene');
+        assert.ok(['failure', 'critical_failure'].includes(session.outcome), `loss outcome: ${session.outcome}`);
+        assert.ok(/호흡\/체력 0/.test(String(session.finishDetail || '')), `failure reason names the failing gauge: ${session.finishDetail}`);
+        assert.ok(/패배 기준: 0 이하/.test(String(session.finishDetail || '')), `failure reason shows the threshold: ${session.finishDetail}`);
+        assert.ok(/승리 조건:/.test(String(session.finishHint || '')), `win hint is recorded: ${session.finishHint}`);
+        assert.ok(String(session.resultCardHtml || '').includes('결과 정산'), 'finish renders the settlement card');
+        assert.ok(String(session.resultCardHtml || '').includes('채팅 본문에 결과 반영하기'), 'settlement card points to the chat handoff');
+        const doc = host.plugins.get('libra_game_weaver_v3').doc;
+        const overlay = doc.body.children.find(n => n.className === 'gw2-overlay');
+        assert.ok(overlay, 'stage overlay exists');
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="retry"]' ? {} : null) } });
+        await waitFor(() => session.finished === false, 3000, 'retry resets the finished state');
+        assert.strictEqual(session.turn, 0, 'retry resets the turn');
+        assert.strictEqual(session.outcome, null, 'retry clears the outcome');
+        assert.strictEqual(session.finishHint, '', 'retry clears the win hint');
+        assert.strictEqual(session.gauges.stamina, 100, 'retry restores the stamina gauge');
+        assert.strictEqual(session.intimacy.wardrobe.outerTop, 'on', 'retry puts the clothes back on');
+        assert.ok(session.currentChoices.length > 0, 'retry offers fresh choices');
+        session.close();
+    });
+
+    await test('222r. Game Weaver defeat: canon prompt injection explains the loss reason', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.relationship = { affinity: 0, trust: 0, tension: 100, hostile: true, warm: false, label: '적대' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 0, trust: 0, tension: 100, hostile: true, warm: false };
+        session.gauges.sync = 0;
+        await session.executeTurn({ tactic: 'touch_part', part: 'chest', label: '가슴 접촉', rawText: '가슴을 어루만진다', risk: 0.3, sincerity: 0.8 });
+        assert.strictEqual(session.finished, true, 'zero sync finishes the scene');
+        assert.ok(['failure', 'critical_failure'].includes(session.outcome), `loss outcome: ${session.outcome}`);
+        assert.ok(/교감\/합의 0/.test(String(session.finishDetail || '')), `sync loss is explained: ${session.finishDetail}`);
+        const doc = host.plugins.get('libra_game_weaver_v3').doc;
+        const overlay = doc.body.children.find(n => n.className === 'gw2-overlay');
+        assert.ok(overlay, 'stage overlay exists');
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="send-and-exit"]' ? {} : null) } });
+        await waitFor(() => api.promptBlocks('chat-main-01').then(list => list.length > 0), 3000, 'canon prompt block is stored');
+        const fresh = await api.promptBlocks('chat-main-01');
+        const text = String(fresh[0]?.text || '');
+        assert.ok(text.includes('GAME WEAVER') && text.includes('직전 장면에서 이어가기'), 'scene handoff block is injected');
+        assert.ok(text.includes('실패'), 'failure outcome is injected');
+        assert.ok(text.includes('직전 장면 마지막 순간') && text.includes('장면 흐름'), 'the last moment and the scene flow are handed off');
+        assert.ok(!/🎲|SCORE|플레이 경위|T\d+\]/.test(text), 'dice/tactics/mechanical beats are hidden from the handoff');
+        assert.ok(host.mockChar.chats[0].message.some(m => m.role === 'char' && String(m.chatId || '').startsWith('gw_scene_')), 'the scene is appended as the actual preceding character message');
+        session.close();
+    });
+
+    await test('222s. Game Weaver retry restores the intimacy entry state (nude/joined)', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.mockChar.chats[0].message.push({
+            role: 'char', name: '나리', chatId: 'msg-char-2',
+            data: '나리는 침대에 누워 결합한 채로 신음했다. <img src=나리_missionary sex>'
+        });
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        assert.strictEqual(session.intimacy.wardrobe.outerTop, 'off', 'NSFW command starts the scene undressed');
+        assert.strictEqual(session.intimacy.penetrated, true, 'penetration is inferred from the scene text');
+        const entryStamina = Number(session.gauges.stamina);
+        session.diceEnabled = false;
+        session.gauges.stamina = 0;
+        await session.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '살며시 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(session.finished, true, 'zero stamina finishes the scene');
+        assert.ok(['failure', 'critical_failure'].includes(session.outcome), `loss outcome: ${session.outcome}`);
+        const doc = host.plugins.get('libra_game_weaver_v3').doc;
+        const overlay = doc.body.children.find(n => n.className === 'gw2-overlay');
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="retry"]' ? {} : null) } });
+        await waitFor(() => session.finished === false, 3000, 'retry resets the finished state');
+        assert.strictEqual(session.intimacy.wardrobe.outerTop, 'off', 'retry restores the undressed entry state');
+        assert.strictEqual(session.intimacy.penetrated, true, 'retry restores the joined entry state');
+        assert.ok(String(api.intimacyStateHint(session, 'deep_intimacy')).includes('삽입 중'), 'state hint says inserted when penetrated');
+        assert.ok(String(api.intimacyStateHint({ cartridgeId: 'deep_intimacy', intimacy: { penetrated: false, joinFailed: true } }, 'deep_intimacy')).includes('결합 시도 실패 · 미삽입'), 'state hint says join failed when not inserted');
+        assert.strictEqual(session.gauges.stamina, entryStamina, 'retry restores the entry gauges');
+        assert.strictEqual(session.clothingNote, '전라', 'retry refreshes the clothing note');
+        assert.ok(api.preferredSexKeywords({ tactic: 'join' }, session).includes('missionary'), 'join prefers a penetration asset');
+        const joinProfile = api.preferredSexProfile({ tactic: 'join' }, session);
+        assert.ok(joinProfile.exclude.includes('cum') && joinProfile.exclude.includes('after'), 'join excludes finish/after assets');
+        assert.ok(api.preferredSexProfile({ tactic: 'foreplay' }, session).exclude.includes('missionary'), 'foreplay excludes penetration assets');
+        assert.deepStrictEqual(plain(api.preferredSexProfile({ tactic: 'aftercare' }, session).ranking), ['after'], 'aftercare only uses after-sex assets');
+        const cats = api.classifySexAssetCategories('나리_missionary sex cum', '');
+        assert.ok(cats.includes('missionary') && cats.includes('cum'), 'cum asset keeps its base position category');
+        const afterCats = api.classifySexAssetCategories('나리_after sex', '');
+        assert.ok(afterCats.includes('after') && !afterCats.includes('sex'), 'after-sex is not classified as active sex');
+        assert.strictEqual(api.inferPenetrationFromScene('나리는 결합한 채로 신음했다'), true, 'penetration text is detected');
+        assert.strictEqual(api.inferPenetrationFromScene('after sex, 둘은 누워 있다'), false, 'after-sex is not treated as active penetration');
+        session.close();
+    });
+
+    await test('222t. Game Weaver assets: NSFW catalog is exposed for action-based stage variants', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        const imgA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX0cAAAAASUVORK5CYII=';
+        const imgB = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        host.mockChar.additionalAssets = [
+            { name: '나리_기본.png', key: imgA },
+            { name: '나리_fellatio.png', key: `${imgB}#fellatio` },
+            { name: '나리_nude_body.png', key: `${imgA}#nude` },
+            { name: '나리_치비_하트.png', key: `${imgB}#chibi` },
+            { name: '나리_missionary sex.png', key: `${imgB}#missionary` },
+            { name: '나리_paizuri.png', key: `${imgB}#paizuri` }
+        ];
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const assets = await api.resolveAssets('나리');
+        assert.ok(Array.isArray(assets.sexAssets), 'sexAssets is an array');
+        assert.ok(assets.sexAssets.length >= 2, `sexAssets collects the NSFW catalog: ${assets.sexAssets.length}`);
+        assert.ok(assets.sexAssets.every(a => typeof a.loadUrl === 'function'), 'each sex asset can be loaded lazily');
+        assert.ok(assets.sexAssets.some(a => (a.categories || []).includes('missionary')), 'positions are categorized for relevance');
+        assert.ok(assets.sexAssets.some(a => (a.categories || []).includes('paizuri')), 'foreplay categories are detected');
+        assert.ok(assets.wardrobeUrls.clothed, 'a clothed asset is available');
+        assert.ok(String(assets.wardrobeUrls.nude).includes('#nude'), 'a neutral nude asset is preferred for the nude sprite');
+        assert.ok(Object.keys(assets.layers?.stickerUrls || {}).length > 0, 'chibi/sticker assets are separated for transient display');
+        assert.ok(!String(assets.layers?.baseUrl || '').includes('#chibi'), 'chibi is not used as the persistent base sprite');
+        assert.ok(!Object.values(assets.emotionUrls || {}).some(u => String(u).includes('#chibi')), 'chibi is not used as a persistent emotion layer');
+        assert.ok(Object.values(assets.layers?.stickerUrls || {}).some(u => String(u).includes('#chibi')), 'chibi is only exposed as a transient sticker');
+        assert.notStrictEqual(assets.wardrobeUrls.clothed, assets.wardrobeUrls.nude, 'NSFW asset is not reused as the clothed sprite');
+    });
+
+    await test('222u. Game Weaver deep nonintimate: sync=0 does not lose, and sleep mode raises wake risk', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.ok(api.cartridges.includes('deep_nonintimate'), 'deep nonintimate cartridge is registered');
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_nonintimate' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.gauges.sync = 0;
+        await session.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '강압적으로 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(session.finished, false, 'sync 0 does not end the coercive scene');
+        session.relationship = { affinity: 80, trust: 80, tension: 15, hostile: false, warm: true, label: '친밀' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 80, trust: 80, tension: 15, hostile: false, warm: true };
+        session.gauges = { ...session.gauges, control: 85 };
+        await session.executeTurn({ tactic: 'sleep', sleepMethod: 'soothe', label: '심리적 안정', rawText: '말과 접촉으로 안정시켜 재운다', risk: 0.25, sincerity: 0.9 });
+        assert.strictEqual(session.intimacy.sleeping, true, 'sleep mode turns on');
+        const beforeRisk = Number(session.intimacy.wakeRisk || 0);
+        await session.executeTurn({ tactic: 'caress', label: '어루만진다', rawText: '조용히 어루만진다', risk: 0.15, sincerity: 0.9 });
+        assert.ok(Number(session.intimacy.wakeRisk || 0) > beforeRisk, 'sleeping actions raise wake risk');
+        assert.strictEqual(session.intimacy.sleeping, true, 'gentle action keeps the target asleep');
+        session.intimacy.wakeRisk = 95;
+        await session.executeTurn({ tactic: 'pace_fast', label: '빠르게 몰아간다', rawText: '거칠게 몰아간다', risk: 0.5, sincerity: 0.8 });
+        assert.strictEqual(session.intimacy.sleeping, false, 'high wake risk wakes the target');
+        session.close();
+    });
+
+    await test('222v. Game Weaver subdue finish: deep nonintimate continuation is offered and entered', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'subdue' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.gauges.control = 100;
+        await session.executeTurn({ tactic: 'grapple', label: '붙잡는다', rawText: '상대를 붙잡는다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(session.finished, true, 'subdue win ends the scene');
+        assert.ok(['success', 'critical'].includes(session.outcome), `subdue outcome: ${session.outcome}`);
+        const doc = host.plugins.get('libra_game_weaver_v3').doc;
+        const overlay = doc.body.children.find(n => n.className === 'gw2-overlay');
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="deep-nonintimate"]' ? {} : null) } });
+        await waitFor(() => session.cartridgeId === 'deep_nonintimate', 3000, 'deep nonintimate transition');
+        assert.strictEqual(session.cartridgeId, 'deep_nonintimate');
+        assert.strictEqual(session.entrySnapshot?.cartridgeId, 'deep_nonintimate', 'entry snapshot follows the new cartridge');
+        assert.ok(Number(session.gauges.sync) > 0 && Number(session.gauges.sync) <= 60, 'submission seed comes from the subdue resistance');
+        session.close();
+    });
+
+    await test('222w. Game Weaver critical judgments: 대성공 and 대실패 outcomes are produced', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.strictEqual(plain(api.outcomeLabels).critical, '대성공');
+        assert.strictEqual(plain(api.outcomeLabels).critical_failure, '대실패');
+
+        const winLaunch = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'combat' });
+        const winSession = winLaunch.session;
+        winSession.diceEnabled = false;
+        winSession.gauges.enemyHp = 0;
+        winSession.combo = 5;
+        await winSession.executeTurn({ tactic: 'strike', label: '결정타', rawText: '결정적인 일격을 날린다', risk: 0.1, sincerity: 0.95 });
+        assert.strictEqual(winSession.finished, true, 'combat win ends the scene');
+        assert.strictEqual(winSession.outcome, 'critical', 'a big combo win is a critical success');
+        assert.ok(/대성공/.test(String(winSession.finishDetail || '')), `critical success reason: ${winSession.finishDetail}`);
+        winSession.close();
+
+        const loseLaunch = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'combat' });
+        const loseSession = loseLaunch.session;
+        loseSession.diceEnabled = false;
+        loseSession.gauges.playerHp = 0;
+        await loseSession.executeTurn({ tactic: 'strike', label: '무리한 일격', rawText: '무조건 즉사시킨다', risk: 0.2, sincerity: 0.5, godmod: true });
+        assert.strictEqual(loseSession.finished, true, 'combat loss ends the scene');
+        assert.strictEqual(loseSession.outcome, 'critical_failure', 'a godmod defeat is a critical failure');
+        assert.ok(/대실패/.test(String(loseSession.finishDetail || '')), `critical failure reason: ${loseSession.finishDetail}`);
+        loseSession.close();
+    });
+
+    await test('222x. Game Weaver undress order: outer top first, underwear only after outer off, lingerie/swimsuit variants', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const base = { outerTop: 'on', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' };
+        assert.deepStrictEqual(plain(api.availableUndressLayers(base, 'normal')), ['outerTop'], 'only the outer top is available first');
+        assert.deepStrictEqual(plain(api.availableUndressLayers({ ...base, outerTop: 'lift' }, 'normal')), ['outerTop', 'outerBottom'], 'after the top is exposed, the bottom is selectable');
+        assert.deepStrictEqual(plain(api.availableUndressLayers({ ...base, outerTop: 'off' }, 'normal')), ['outerBottom'], 'the bottom comes after the top');
+        assert.deepStrictEqual(plain(api.availableUndressLayers({ ...base, outerTop: 'off', outerBottom: 'off' }, 'normal')), ['underwearTop', 'underwearBottom'], 'underwear unlocks only after both outer layers are off');
+        assert.deepStrictEqual(plain(api.availableUndressLayers({ outerTop: 'off', outerBottom: 'off', underwearTop: 'on', underwearBottom: 'on' }, 'lingerie')), ['underwearTop', 'underwearBottom'], 'lingerie starts from the underwear layer');
+        assert.deepStrictEqual(plain(api.availableUndressLayers(base, 'swimsuit')), ['outerTop'], 'a swimsuit is treated as the outer layer');
+        assert.strictEqual(api.undressLayerLabel(api.undressLayers[0], 'swimsuit'), '수영복 상의');
+        assert.strictEqual(api.undressLayerLabel(api.undressLayers[2], 'lingerie'), '란제리 상체');
+    });
+
+    await test('222y. Game Weaver join intent: a waist pull is not penetration; an explicit join is', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.seed = 777;
+        session.relationship = { affinity: 80, trust: 80, tension: 10, hostile: false, warm: true, label: '친밀' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 80, trust: 80, tension: 10, hostile: false, warm: true };
+        session.gauges.heat = 80;
+        session.gauges.sync = 80;
+        session.gauges.control = 80;
+        session.gauges.stamina = 100;
+        await session.executeTurn({ tactic: 'join', label: '허리를 끌어당긴다', rawText: '허리를 끌어당긴다', risk: 0.2, sincerity: 0.8 });
+        assert.strictEqual(session.intimacy.penetrated, false, 'a waist pull is not penetration');
+        assert.ok(/미삽입/.test(String(session.intimacy.lastResult?.text || '')), `non-explicit join result: ${session.intimacy.lastResult?.text}`);
+        await session.executeTurn({ tactic: 'join', label: '결합하기', rawText: '깊게 결합한다', risk: 0.1, sincerity: 0.9 });
+        assert.strictEqual(session.intimacy.penetrated, true, 'explicit join penetrates');
+        assert.strictEqual(session.intimacy.lastResult?.ok, true, 'explicit join records success');
+        assert.ok(/삽입/.test(String(session.intimacy.lastResult?.text || '')), `explicit join result: ${session.intimacy.lastResult?.text}`);
+        session.close();
+    });
+
+    await test('222z. Game Weaver undress-all failure cannot be overridden by narration inference', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = (sys) => (/연출|narrat|장면/.test(String(sys || ''))
+            ? JSON.stringify({ narration: '세령의 옷이 모두 벗겨져 전라가 되었다.', dialogue: '…', choices: [] })
+            : null);
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.intimacy.wardrobe = { outerTop: 'half', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' };
+        session.intimacy.outfitKind = 'normal';
+        await session.executeTurn({ tactic: 'undress_all', label: '모두 벗기기', rawText: '옷을 모두 벗긴다', risk: 0.95, sincerity: 0.05, godmod: true });
+        assert.strictEqual(session.intimacy.lastResult?.ok, false, 'failed undress-all is recorded as failure');
+        assert.ok(/모두 벗기기 실패/.test(String(session.intimacy.lastResult?.text || '')), 'failure result names undress-all');
+        assert.notStrictEqual(session.intimacy.wardrobe.outerTop, 'off', 'narration cannot strip clothes after a failed undress-all');
+        assert.strictEqual(session.intimacy.wardrobe.outerBottom, 'on', 'outer bottom stays on after a failed undress-all');
+        session.close();
+    });
+
+    await test('222aa. Game Weaver dominance: successful rough actions raise 주도/제압, failures lower it', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_nonintimate' });
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.seed = 909;
+        session.relationship = { affinity: 80, trust: 80, tension: 10, hostile: false, warm: true, label: '친밀' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 80, trust: 80, tension: 10, hostile: false, warm: true };
+        session.gauges.heat = 50;
+        session.gauges.sync = 50;
+        session.gauges.control = 50;
+        session.gauges.stamina = 100;
+        await session.executeTurn({ tactic: 'pace_fast', label: '빠르게 몰아간다', rawText: '거칠게 몰아간다', risk: 0.2, sincerity: 0.9 });
+        assert.ok(Number(session.gauges.control) > 50, `successful rough action raises dominance: ${session.gauges.control}`);
+        const afterSuccess = Number(session.gauges.control);
+        await session.executeTurn({ tactic: 'caress', label: '무리한 손길', rawText: '무리하게 손을 뻗는다', risk: 0.9, sincerity: 0.1, godmod: true });
+        assert.ok(Number(session.gauges.control) < afterSuccess, `failed action lowers dominance: ${session.gauges.control}`);
+        session.close();
+    });
+
+    await test('222ab. Game Weaver multi-cast: undressing one actor does not undress the other', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '소연', chatId: 'gwab-a1', data: '소연이 숨을 고른다.' },
+            { role: 'char', name: '지원', chatId: 'gwab-a2', data: '지원이 소연을 바라본다.' }
+        ];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.relationship = { affinity: 80, trust: 80, tension: 10, hostile: false, warm: true, label: '친밀' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 80, trust: 80, tension: 10, hostile: false, warm: true };
+        for (const name of ['소연', '지원']) {
+            session.actorGauges[name] = { ...session.actorGauges[name], heat: 50, sync: 50, control: 80, stamina: 100 };
+        }
+        await session.executeTurn({ tactic: 'undress_all', target: '지원', label: '지원 모두 벗기기', rawText: '지원의 옷을 모두 벗긴다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(session.intimacy.wardrobe.outerTop, 'off', 'target actor is undressed');
+        assert.strictEqual(session.actorIntimacy['지원'].wardrobe.outerTop, 'off', 'target actor intimacy is saved');
+        assert.strictEqual(session.actorIntimacy['소연'].wardrobe.outerTop, 'on', 'other actor stays clothed');
+        await session.executeTurn({ tactic: 'touch_part', part: 'chest', target: '소연', label: '소연 가슴 접촉', rawText: '소연의 가슴을 어루만진다', risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(session.intimacy.wardrobe.outerTop, 'on', 'switching back keeps the other actor clothed');
+        assert.strictEqual(session.actorIntimacy['지원'].wardrobe.outerTop, 'off', 'previous actor remains undressed');
+        session.close();
+    });
+
+    await test('222ac. Game Weaver positions & toys: Entity Core positions and adult toys are selectable', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.ok(api.positions.includes('정상위 (missionary)'), 'missionary position exists');
+        assert.ok(api.positions.includes('후배위 (doggy style)'), 'doggy style exists');
+        assert.ok(api.sexToys.some(t => t.id === 'vibrator'), 'vibrator toy exists');
+        assert.ok(api.sexToys.some(t => t.id === 'rotor'), 'rotor toy exists');
+        const profile = plain(api.preferredSexProfile({ tactic: 'position' }, { cartridgeId: 'deep_intimacy', intimacy: { penetrated: true, position: '정상위 (missionary)' } }));
+        assert.ok(profile.ranking.includes('missionary'), 'position ranks the missionary asset category first');
+        const hint = String(api.intimacyStateHint({ cartridgeId: 'deep_intimacy', intimacy: { penetrated: true, position: '후배위 (doggy style)' } }, 'deep_intimacy'));
+        assert.ok(hint.includes('후배위'), 'position is included in the scene state hint');
+    });
+
+    await test('222ad. Game Weaver prior context: LIBRA core long-term memory becomes a strong constraint', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.ok(Array.isArray(api.priorConstraints) && api.priorConstraints.length >= 3, 'memory constraints exist');
+        const prior = plain(api.buildPriorSceneContext({
+            activeConsequences: [{
+                cartridgeLabel: '정사',
+                outcome: 'success',
+                npcName: '세령',
+                memoryText: '게임 위버가 만든 직전 장면 기억'
+            }]
+        }, { lastAssistant: '직전 본챗의 실제 마지막 장면이다.' }, {
+            memoryText: '리브라 본체 장기기억: 세령은 유저를 신뢰하지만 배신의 기억을 아직 잊지 못했다.',
+            relationship: { label: '경계', affinity: 42, trust: 38, tension: 64 }
+        }));
+        assert.strictEqual(prior.has, true, 'memory context is detected');
+        assert.strictEqual(prior.source, 'libra-memory', 'LIBRA core memory takes precedence');
+        assert.ok(prior.memoryText.includes('리브라 본체 장기기억'), 'LIBRA core long-term memory is used');
+        assert.ok(!prior.memoryText.includes('게임 위버가 만든'), 'Game Weaver scene memory is not used when core memory exists');
+        assert.ok(prior.relationship.includes('신뢰 38'), 'relationship constraint is carried');
+        assert.ok(prior.constraints.length >= 3, 'constraints are attached');
+        assert.ok(prior.impact >= 70, 'memory raises the impact score');
+        const block = String(api.priorContextPromptBlock({ priorContext: prior }));
+        assert.ok(block.includes('LIBRA 본체 장기기억'), 'prompt block marks the LIBRA memory constraint');
+        assert.ok(block.includes('장기기억'), 'prompt block carries the memory');
+        const plan = plain(api.buildJevPlan({
+            cartridgeId: 'parley',
+            npcName: '세령',
+            sceneSummary: '현재 장면',
+            priorContext: prior
+        }, { npcName: '세령' }));
+        assert.ok(String(plan.meta.scene).includes('LIBRA 본체 장기기억'), 'JEV plan scene carries the LIBRA memory constraint');
+        // 본체 기억이 없을 때만 게임 위버 확정 기억으로 폴백한다.
+        const fallback = plain(api.buildPriorSceneContext({
+            activeConsequences: [{ memoryText: '게임 위버 확정 기억' }]
+        }, {}, {}));
+        assert.strictEqual(fallback.source, 'game-weaver-memory', 'falls back to Game Weaver memory');
+        assert.ok(fallback.memoryText.includes('게임 위버 확정 기억'), 'fallback memory is used');
+    });
+
+    await test('222ae. Game Weaver actor grounding: Entity Core profile, lorebook settings, and anti-repetition are injected', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '세령';
+        host.mockChar.chats[0].message = [
+            { role: 'user', name: 'User', chatId: 'gw6-u1', data: '세령을 바라본다.' },
+            { role: 'char', name: '세령', chatId: 'gw6-a1', data: '세령이 고개를 든다. “……왜.”' }
+        ];
+        host.mockChar.lorebook = [{ key: '세령', content: '세령은 과거 배신 이후 타인을 쉽게 믿지 않으며, 감정을 드러내지 않는 건조한 존댓말을 쓴다.' }];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+
+        await api.readRisuAssets();
+        const lore = plain(api.risuLoreFor(['세령']));
+        assert.ok(lore.length > 0, 'character lorebook entry is read');
+        assert.ok(String(lore[0].content).includes('과거 배신'), 'lorebook content is kept');
+
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const castProfiles = plain(launched.session.context.castProfiles || []);
+        const seiryeong = castProfiles.find(p => p.name === '세령');
+        assert.ok(seiryeong, 'actor profile is built for the cast');
+        assert.ok(seiryeong.lore.some(l => String(l).includes('과거 배신')), 'lorebook is attached to the actor profile');
+        assert.ok(String(launched.session.contextText || '').includes('[로어북]'), 'context text carries a lorebook block');
+        launched.session.close();
+
+        const block = String(api.actorProfilePromptBlock({
+            activeNpc: '세령',
+            relationship: { label: '경계', affinity: 42, trust: 38, tension: 64 },
+            context: {
+                castProfiles: [{
+                    name: '세령',
+                    profile: '이름: 세령 (female)\n핵심 동기: 배신당하지 않기 위해 거리를 둔다\n말투 성향: 짧고 건조한 존댓말',
+                    lore: ['[세령] 세령은 과거 배신 이후 타인을 쉽게 믿지 않는다.']
+                }]
+            }
+        }, '세령'));
+        assert.ok(block.includes('Entity Core'), 'profile block names Entity Core');
+        assert.ok(block.includes('건조한 존댓말'), 'voice/personality is injected');
+        assert.ok(block.includes('과거 배신'), 'lorebook setting is injected');
+        assert.ok(block.includes('신뢰 38'), 'relationship numbers are injected');
+
+        const repeat = String(api.recentDialoguePromptBlock({
+            activeNpc: '세령',
+            sceneLog: [
+                { turn: 1, speaker: '세령', dialogue: '잠깐, 잠깐만요…….' },
+                { turn: 2, speaker: '세령', dialogue: '잠깐, 정말로…….' },
+                { turn: 2, speaker: '혜연', dialogue: '다른 인물의 대사' }
+            ]
+        }, '세령'));
+        assert.ok(repeat.includes('반복 금지'), 'anti-repetition block exists');
+        assert.ok(repeat.includes('잠깐, 잠깐만요'), 'previous lines are listed');
+        assert.ok(repeat.includes('잠깐, 정말로'), 'all previous lines are listed');
+        assert.ok(!repeat.includes('다른 인물의 대사'), 'other actor lines are excluded');
+        assert.ok(repeat.includes('반응 단계를 올려라'), 'escalation instruction exists');
+    });
+
+    await test('222af. Game Weaver multi-cast climax: the climax gauge and count are per actor', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '소연', chatId: 'gwaf-a1', data: '소연이 숨을 고른다.' },
+            { role: 'char', name: '지원', chatId: 'gwaf-a2', data: '지원이 소연을 바라본다.' }
+        ];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.relationship = { affinity: 80, trust: 80, tension: 10, hostile: false, warm: true, label: '친밀' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 80, trust: 80, tension: 10, hostile: false, warm: true };
+
+        const initial = session.activeNpc;
+        const other = (Array.isArray(session.cast) ? session.cast : []).find(n => n !== initial);
+        assert.ok(initial && other, 'multi-cast actors exist');
+        session.gauges.climax = 20;
+        session.actorGauges[initial] = { ...session.actorGauges[initial], climax: 20 };
+        session.actorGauges[other] = { ...session.actorGauges[other], climax: 75 };
+        session.actorClimaxCounts = { ...(session.actorClimaxCounts || {}), [initial]: 0, [other]: 2 };
+
+        session.activateNpc(other);
+        assert.strictEqual(Math.round(Number(session.gauges.climax)), 75, 'support actor climax is loaded');
+        assert.strictEqual(Number(session.npcClimaxCount), 2, 'support actor climax count is loaded');
+
+        session.activateNpc(initial);
+        assert.strictEqual(Math.round(Number(session.gauges.climax)), 20, 'other actor climax stays separate');
+        assert.strictEqual(Number(session.npcClimaxCount), 0, 'other actor climax count stays separate');
+
+        await session.executeTurn({ tactic: 'touch_part', part: 'chest', target: initial, label: `${initial} 가슴 접촉`, rawText: `${initial}의 가슴을 어루만진다`, risk: 0.2, sincerity: 0.9 });
+        assert.strictEqual(Math.round(Number(session.actorGauges[other].climax)), 75, 'inactive actor climax is not changed by the active turn');
+        session.close();
+    });
+
+    await test('222ag. Game Weaver cross-bot assets: a setting imports a specific character assets from another bot', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '혜연봇';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '혜연', chatId: 'gwag-a1', data: '혜연이 고개를 든다.' },
+            { role: 'char', name: '세령', chatId: 'gwag-a2', data: '세령이 혜연을 본다.' }
+        ];
+        host.mockChar.additionalAssets = [{ name: 'hyeyeon_smile.png', key: 'assets/hyeyeon_smile' }];
+        const sourceBot = {
+            name: '청원대',
+            chats: [{ message: [] }],
+            emotionImages: [{ name: 'seryeong_smile.png', key: 'assets/seryeong_smile' }],
+            additionalAssets: [
+                { name: 'seryeong_nude.png', key: 'assets/seryeong_nude' },
+                { name: 'seryeong_cowgirl.png', key: 'assets/seryeong_cowgirl' }
+            ]
+        };
+        host.characters = [host.mockChar, sourceBot];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const sandbox = host.sandboxOf('libra_game_weaver_v3');
+        const api = sandbox.LIBRA_GameWeaverAPI;
+
+        const parsed = plain(api.parseCrossBotAssetSources('세령=청원대\n혜연=혜연봇'));
+        assert.deepStrictEqual(parsed.map(p => p.target), ['세령', '혜연'], 'mapping is parsed');
+        assert.deepStrictEqual(parsed.map(p => p.source), ['청원대', '혜연봇'], 'source bot is parsed');
+
+        // 기본은 꺼짐: 다른 봇 에셋을 가져오지 않는다.
+        const base = plain(await api.collectAssets());
+        assert.ok(!base.some(a => a.key === 'assets/seryeong_nude'), 'cross-bot asset is not imported while disabled');
+
+        // 설정을 켜고 매핑하면 해당 인물 에셋으로 가져온다.
+        await kernelOf(host).updateSettings('libra.game.weaver.v3', { crossBotAssets: true, crossBotAssetSources: '세령=청원대' });
+        const catalog = plain(await api.collectAssets());
+        const imported = catalog.find(a => a.key === 'assets/seryeong_nude');
+        assert.ok(imported, 'cross-bot asset is imported when enabled');
+        assert.ok(String(imported.name).includes('세령'), 'imported asset is prefixed with the target actor name');
+        assert.ok(catalog.some(a => a.key === 'assets/hyeyeon_smile'), 'current chat assets are kept');
+    });
+
+    await test('222ah. Game Weaver cross-bot isolation: imported assets are bound to the mapped actor only', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 8000, 'entity core linked');
+        const entityApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await entityApi.addEntity('chat-main-01', { name: '혜연', gender: 'female' });
+        await entityApi.addEntity('chat-main-01', { name: '세령', gender: 'female' });
+
+        host.mockChar.name = '현재봇';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '혜연', chatId: 'gwah-a1', data: '혜연이 고개를 든다.' },
+            { role: 'char', name: '세령', chatId: 'gwah-a2', data: '세령이 혜연을 본다.' }
+        ];
+        host.mockChar.additionalAssets = [{ name: 'current_hyeyeon.png', key: 'assets/current_hyeyeon' }];
+        const sourceBot = {
+            name: '혜연봇',
+            chats: [{ message: [] }],
+            additionalAssets: [
+                { name: 'hyeyeon_smile.png', key: 'assets/import_hyeyeon_smile' },
+                { name: 'seryeong_nude.png', key: 'assets/import_seryeong_nude' },
+                { name: 'generic_nude.png', key: 'assets/import_generic' }
+            ]
+        };
+        host.characters = [host.mockChar, sourceBot];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        await kernelOf(host).updateSettings('libra.game.weaver.v3', { crossBotAssets: true, crossBotAssetSources: '혜연=혜연봇' });
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+
+        const catalog = plain(await api.collectAssets());
+        const imported = catalog.filter(a => String(a.key).startsWith('assets/import_'));
+        assert.ok(imported.some(a => a.key === 'assets/import_hyeyeon_smile'), 'mapped actor asset is imported');
+        assert.ok(imported.every(a => a.owner === '혜연'), 'imported assets are owned by the mapped actor');
+        assert.ok(!imported.some(a => a.key === 'assets/import_seryeong_nude'), 'other character assets from the source bot are not imported');
+        assert.ok(!imported.some(a => a.key === 'assets/import_generic'), 'unmatched generic assets are not imported');
+
+        const ctx = plain(await api.readContext({ scopeId: 'chat-main-01' }, '혜연'));
+        const hyeyeonAssets = plain((ctx.npcCandidates || []).find(c => c.name === '혜연')?.assets || []);
+        const seryeongAssets = plain((ctx.npcCandidates || []).find(c => c.name === '세령')?.assets || []);
+        assert.ok(hyeyeonAssets.some(a => a.key === 'assets/import_hyeyeon_smile'), 'imported asset is classified to the mapped actor');
+        assert.ok(!seryeongAssets.some(a => a.key === 'assets/import_hyeyeon_smile'), 'imported asset does not leak to the other actor');
+        assert.ok(!seryeongAssets.some(a => String(a.key).startsWith('assets/import_')), 'no imported asset leaks to the other actor');
+    });
+
+    await test('222ai. Game Weaver position execution: asset changes only after a successful position action, and choices show gauge outlook', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '소연', chatId: 'gwai-a1', data: '소연이 숨을 고른다.' }
+        ];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.relationship = { affinity: 80, trust: 80, tension: 10, hostile: false, warm: true, label: '친밀' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 80, trust: 80, tension: 10, hostile: false, warm: true };
+        session.gauges = { ...session.gauges, heat: 60, sync: 70, control: 80, stamina: 100 };
+        session.intimacy = { ...session.intimacy, penetrated: true, position: '정상위 (missionary)', pendingPosition: '후배위 (doggy style)' };
+
+        await session.executeTurn({ tactic: 'position', position: '후배위 (doggy style)', label: '체위 변경', rawText: '체위를 후배위로 바꾼다', risk: 0.35, sincerity: 0.7 });
+        assert.strictEqual(session.intimacy.position, '후배위 (doggy style)', 'successful position action commits the new position');
+        assert.strictEqual(session.intimacy.pendingPosition, '', 'pending position is cleared after success');
+        assert.strictEqual(session.intimacy.lastResult?.kind, 'position', 'position result is recorded');
+        assert.strictEqual(session.intimacy.lastResult?.ok, true, 'successful position result is ok');
+
+        const beforeFail = session.intimacy.position;
+        session.relationship = { affinity: 8, trust: 8, tension: 92, hostile: true, warm: false, label: '적대' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 8, trust: 8, tension: 92, hostile: true, warm: false };
+        session.intimacy = { ...session.intimacy, pendingPosition: '기승위 (cowgirl)' };
+        await session.executeTurn({ tactic: 'position', position: '기승위 (cowgirl)', label: '체위 변경', rawText: '체위를 기승위로 바꾼다', risk: 0.35, sincerity: 0.7 });
+        assert.strictEqual(session.intimacy.position, beforeFail, 'failed position action keeps the old position');
+        assert.strictEqual(session.intimacy.pendingPosition, '기승위 (cowgirl)', 'pending position stays for retry');
+        assert.strictEqual(session.intimacy.lastResult?.ok, false, 'failed position result is not ok');
+
+        const hint = String(api.choiceGaugeHintHtml({
+            id: 'intimacy',
+            gauges: [
+                { key: 'arousal', label: '고조/흥분' },
+                { key: 'composure', label: '이성/긴장' }
+            ]
+        }, 'gentle'));
+        assert.ok(hint.includes('▲▲ 고조'), 'choice hint shows the strong rising gauge');
+        assert.ok(hint.includes('▼ 이성'), 'choice hint shows the falling gauge');
+        const tacticalHint = String(api.choiceGaugeHintHtml({
+            id: 'stealth',
+            gauges: [
+                { key: 'progress', label: '침투 진행' },
+                { key: 'alert', label: '발각 경계' }
+            ]
+        }, 'sneak'));
+        assert.ok(tacticalHint.includes('▲▲ 침투 진행'), `tactical hint shows the strong rising gauge: ${tacticalHint}`);
+        assert.ok(tacticalHint.includes('▼ 발각 경계'), `tactical hint shows the weak falling gauge: ${tacticalHint}`);
+        session.close();
+    });
+
+    await test('222aj. Game Weaver sleep: methods succeed or fail based on the relationship, not instantly', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '소연', chatId: 'gwaj-a1', data: '소연이 숨을 고른다.' }
+        ];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.deepStrictEqual(plain(api.sleepMethods).map(m => m.id), ['strike', 'drug', 'soothe'], 'sleep methods are exposed');
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.gauges = { ...session.gauges, heat: 30, sync: 40, control: 70, stamina: 100 };
+
+        // 적대/저신뢰: 심리적 안정은 실패한다.
+        session.relationship = { affinity: 10, trust: 10, tension: 85, hostile: true, warm: false, label: '적대' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 10, trust: 10, tension: 85, hostile: true, warm: false };
+        await session.executeTurn({ tactic: 'sleep', sleepMethod: 'soothe', label: '심리적 안정', rawText: '말로 안정시킨다' });
+        assert.strictEqual(session.intimacy.sleeping, false, 'soothe fails on a hostile relationship');
+        assert.strictEqual(session.intimacy.lastResult?.kind, 'sleep', 'sleep result is recorded');
+        assert.ok(Number(session.intimacy.wakeRisk) > 0, 'failed sleep raises wake risk');
+
+        // 높은 신뢰: 심리적 안정 성공.
+        session.relationship = { affinity: 80, trust: 80, tension: 15, hostile: false, warm: true, label: '친밀' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 80, trust: 80, tension: 15, hostile: false, warm: true };
+        await session.executeTurn({ tactic: 'sleep', sleepMethod: 'soothe', label: '심리적 안정', rawText: '말로 안정시킨다' });
+        assert.strictEqual(session.intimacy.sleeping, true, 'soothe succeeds with high trust');
+
+        // 신뢰가 높은데 목 뒤 가격은 배신으로 실패한다.
+        session.intimacy = { ...session.intimacy, sleeping: false, wakeRisk: 0 };
+        await session.executeTurn({ tactic: 'sleep', sleepMethod: 'strike', label: '목 뒤 가격', rawText: '목 뒤를 가격한다' });
+        assert.strictEqual(session.intimacy.sleeping, false, 'striking a trusted partner is a betrayal and fails');
+        session.close();
+    });
+
+    await test('222ak. Game Weaver auto position: join is merged into the position action, with weighted auto fit and thrust modes', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '소연', chatId: 'gwak-a1', data: '소연이 숨을 고른다.' }
+        ];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        assert.deepStrictEqual(plain(api.thrustModes).map(m => m.id), ['stop', 'slow', 'fast'], 'thrust modes are exposed');
+
+        const warm = {
+            intimacy: { penetrated: false },
+            gauges: { heat: 40, sync: 60, control: 50, stamina: 90 },
+            relationship: { affinity: 80, trust: 80, tension: 10, hostile: false, warm: true, label: '친밀' },
+            contextBias: {}
+        };
+        const hostile = {
+            intimacy: { penetrated: false },
+            gauges: { heat: 40, sync: 30, control: 65, stamina: 90 },
+            relationship: { affinity: 10, trust: 10, tension: 85, hostile: true, warm: false, label: '적대' },
+            contextBias: {}
+        };
+        const warmMissionary = Number(api.positionFitScore('정상위 (missionary)', warm));
+        const warmDoggy = Number(api.positionFitScore('후배위 (doggy style)', warm));
+        assert.ok(warmMissionary > warmDoggy, `intimate relationship favors missionary: ${warmMissionary} > ${warmDoggy}`);
+        const hostileDoggy = Number(api.positionFitScore('후배위 (doggy style)', hostile));
+        const hostileMissionary = Number(api.positionFitScore('정상위 (missionary)', hostile));
+        assert.ok(hostileDoggy > hostileMissionary, `hostile relationship favors dominant position: ${hostileDoggy} > ${hostileMissionary}`);
+        const auto = String(api.pickAutoIntimacyPosition(warm, { thrustMode: 'slow' }));
+        assert.ok(plain(api.positions).includes(auto), 'auto position picks a valid position');
+
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.relationship = { affinity: 80, trust: 80, tension: 10, hostile: false, warm: true, label: '친밀' };
+        session.contextBias = { ...(session.contextBias || {}), affinity: 80, trust: 80, tension: 10, hostile: false, warm: true };
+        session.gauges = { ...session.gauges, heat: 60, sync: 70, control: 80, stamina: 100 };
+        session.intimacy = { ...session.intimacy, penetrated: false, position: '', pendingPosition: '', thrustMode: 'slow' };
+
+        await session.executeTurn({ tactic: 'position', position: auto, thrustMode: 'slow', label: '결합', rawText: `${auto}(으)로 결합한다` });
+        assert.strictEqual(session.intimacy.position, auto, 'auto position is committed');
+        assert.strictEqual(session.intimacy.penetrated, true, 'position action also joins when not penetrated');
+        assert.strictEqual(session.intimacy.thrustMode, 'slow', 'thrust mode is applied');
+
+        await session.executeTurn({ tactic: 'position', position: auto, thrustMode: 'fast', label: '빠르게', rawText: '빠르게 움직인다' });
+        assert.strictEqual(session.intimacy.thrustMode, 'fast', 'thrust mode can be switched');
+        session.close();
+    });
+
+    await test('222al. Game Weaver choices: concrete action text is kept and a short LLM list is padded to three', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '소연', chatId: 'gwal-a1', data: '소연이 숨을 고른다.' }
+        ];
+        host.llmReply = (sys) => {
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) {
+                return JSON.stringify({
+                    speaker: '소연',
+                    narration: '소연이 어깨를 움찔한다.',
+                    dialogue: '…거기까지야.',
+                    emotion: 'shy',
+                    motion: 'fluster',
+                    choices: [{ text: '가장 예민한 곳 주변만 맴돌며 애태운다', tactic: 'tease', risk: 0.3, sincerity: 0.7 }]
+                });
+            }
+            return null;
+        };
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const concrete = String(api.choiceTextFor({ id: 'nonintimate', tacticLabels: { tease: '애태우기' } }, 'tease', 0));
+        assert.ok(concrete.length > 12, 'fallback choice text is detailed');
+        assert.ok(!/쪽으로\s*움직인다/.test(concrete), 'fallback choice does not use the generic phrase');
+
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'nonintimate' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const session = launched.session;
+        session.diceEnabled = false;
+        await session.executeTurn({ tactic: 'tease', label: '애태우기', rawText: '천천히 애태운다', risk: 0.3, sincerity: 0.7 });
+        assert.strictEqual(session.currentChoices.length, 3, 'a single LLM choice is padded to three');
+        assert.ok(session.currentChoices.some(c => String(c.text).includes('가장 예민한 곳')), 'the detailed LLM choice is kept');
+        assert.ok(session.currentChoices.every(c => !/쪽으로\s*움직인다/.test(String(c.text || ''))), 'padded choices use concrete action text');
+        session.close();
+    });
+
+    await test('222am. Game Weaver cross-bot title prefix: a game-title bot imports only the mapped character assets', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '현재봇';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '혜연', chatId: 'gwam-a1', data: '혜연이 고개를 든다.' }
+        ];
+        host.mockChar.additionalAssets = [];
+        const sourceBot = {
+            name: '혜연의 여섯 가지 확률 (Six Chances of Hyeoyeon)',
+            chats: [{ message: [] }],
+            additionalAssets: [
+                { name: '혜연의 여섯 가지 확률_혜연_nude.png', key: 'assets/title_hyeyeon_nude' },
+                { name: '혜연의 여섯 가지 확률_오렌지_nude.png', key: 'assets/title_orange_nude' }
+            ]
+        };
+        host.characters = [host.mockChar, sourceBot];
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        await kernelOf(host).updateSettings('libra.game.weaver.v3', {
+            crossBotAssets: true,
+            crossBotAssetSources: '혜연=혜연의 여섯 가지 확률 (Six Chances of Hyeoyeon)'
+        });
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const catalog = plain(await api.collectAssets());
+        assert.ok(catalog.some(a => a.key === 'assets/title_hyeyeon_nude'), 'mapped character asset is imported');
+        assert.ok(!catalog.some(a => a.key === 'assets/title_orange_nude'), 'another character asset under the game-title prefix is not imported');
+        const imported = catalog.filter(a => String(a.key).startsWith('assets/title_'));
+        assert.ok(imported.every(a => a.owner === '혜연'), 'imported title-prefixed assets are owned by the mapped character');
     });
 
     await test('223. Game Weaver v3 data bridge: Entity/World/Story/EU connect through LibraLink IPC', async () => {
@@ -23346,7 +24867,7 @@ ${SDK_SOURCE}
         host.install(STORY);
         host.install('extensions/libra_expanded_universe.js');
         await waitFor(() => ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.expanded.universe'].every(id => linkedIds(host).includes(id)), 12000, 'four cores linked');
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         const context = plain(await api.readContext({ scopeId: 'chat-main-01' }, '카이'));
@@ -23373,7 +24894,7 @@ ${SDK_SOURCE}
         host.install(ENTITY);
         await waitFor(() => linkedIds(host).includes('libra.entity.core'), 8000, 'entity core linked');
         await host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI.addEntity('chat-main-01', { name: '천소연', gender: 'female' });
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
@@ -23398,7 +24919,7 @@ ${SDK_SOURCE}
             if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) return JSON.stringify({ speaker: '나', narration: '천소연이 시선을 든다.', dialogue: '유저가 하는 대사입니다.', choices: [{ text: '말을 잇는다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
             return null;
         };
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
@@ -23424,7 +24945,7 @@ ${SDK_SOURCE}
         host.install(ENTITY);
         await waitFor(() => linkedIds(host).includes('libra.entity.core'), 8000, 'entity core linked');
         await host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI.addEntity('chat-main-01', { name: '천소연', aliases: ['소연'], gender: 'female' });
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
@@ -23445,7 +24966,7 @@ ${SDK_SOURCE}
             { role: 'char', name: '지원', chatId: 'gw8-a2', data: '지원이 소연을 바라본다.' }
         ];
         host.llmReply = () => null;
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
@@ -23476,7 +24997,7 @@ ${SDK_SOURCE}
             if (/RP 인터랙티브 게임 입력 분류기/i.test(sys)) return JSON.stringify({ tactic: 'honesty', risk: 0.3, sincerity: 0.8, godmod: false, label: '소연에게' });
             return null;
         };
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
@@ -23521,7 +25042,7 @@ ${SDK_SOURCE}
             assetKey: 'asset/intimate',
             assetName: '혜연_pajama_intimate.png'
         });
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
@@ -23558,7 +25079,7 @@ ${SDK_SOURCE}
             if (/RP 인터랙티브 게임 입력 분류기/i.test(sys)) return JSON.stringify({ tactic: 'honesty', risk: 0.3, sincerity: 0.8, godmod: false, label: '소연에게' });
             return null;
         };
-        host.install('extensions/libra_game_weaver_v3.js');
+        host.install('extensions/libra_game_weaver.js');
         await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
         const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
         const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'date' });
@@ -23574,6 +25095,558 @@ ${SDK_SOURCE}
         const last = plain(launched.session.transcript[launched.session.transcript.length - 1]);
         assert.strictEqual(last.speaker, '소연', 'final line belongs to the target');
         launched.session.close();
+    });
+
+    await test('231. Game Weaver v3 uses the narrator dialogue instead of the short JEV line, with no hardcoded plan lines', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '소연', chatId: 'gw12-a1', data: '소연이 잔잔을 내려놓는다.' }
+        ];
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) return JSON.stringify({ actionId: 'honesty', line: '짧은 판정 대사', emotion: 'calm', motion: 'close_up', reason: 'test' });
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '소연', narration: '소연이 시선을 든다.', dialogue: '오프닝 대사입니다.', choices: [{ text: '다가간다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) return JSON.stringify({ speaker: '소연', narration: '소연의 어깨가 굳는다.', dialogue: '연출가가 쓴 구체적 대사입니다. 네가 방금 한 행동 때문에 숨이 멎을 뻔했어.', choices: [{ text: '말을 잇는다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            if (/RP 인터랙티브 게임 입력 분류기/i.test(sys)) return JSON.stringify({ tactic: 'honesty', risk: 0.3, sincerity: 0.8, godmod: false, label: '소연에게' });
+            return null;
+        };
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const planActionLines = Object.values(plain(launched.session.jevPlan.actions || {})).map(a => a.line);
+        assert.ok(planActionLines.every(l => !l), `no hardcoded action lines: ${JSON.stringify(planActionLines)}`);
+        await launched.session.executeTurn({ tactic: 'honesty', label: '진심으로 말한다', rawText: '(소연을 보며) "내 진심이야."', risk: 0.3, sincerity: 0.9 });
+        const last = plain(launched.session.transcript[launched.session.transcript.length - 1]);
+        assert.ok(String(last.text).includes('연출가가 쓴 구체적 대사'), `narrator dialogue wins: ${last.text}`);
+        assert.ok(!String(last.text).includes('짧은 판정 대사'), 'short JEV line is not forced into dialogue');
+        launched.session.close();
+    });
+
+    await test('232. Game Weaver v3 ignores a dismissed NPC and targets the NPC the main action names', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '지원', chatId: 'gw13-a1', data: '지원이 소연을 바라본다.' },
+            { role: 'char', name: '소연', chatId: 'gw13-a2', data: '소연이 잔잔을 내려놓는다.' }
+        ];
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) return JSON.stringify({ actionId: 'caress', line: '소연이 숨을 삼킨다.', emotion: 'shy', motion: 'close_up', reason: 'test' });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) return JSON.stringify({ speaker: '소연', narration: '지원이 그 광경을 바라본다. 소연이 어깨를 떤다.', dialogue: '…소연의 대사.', choices: [{ text: '더 안는다', target: '소연', tactic: 'caress', risk: 0.3, sincerity: 0.8 }] });
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '지원', narration: '두 사람이 마주 앉아 있다.', dialogue: '…오프닝.', choices: [{ text: '다가간다', tactic: 'caress', risk: 0.3, sincerity: 0.8 }] });
+            return null;
+        };
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        await launched.session.executeTurn({ tactic: 'caress', label: '키스', rawText: '(지원을 무시하고 소연에게 키스한다)', risk: 0.3, sincerity: 0.9 });
+        assert.strictEqual(launched.session.activeNpc, '소연', 'the main action target is active');
+        assert.strictEqual(launched.session.actionTarget, '소연');
+        const observers = plain(launched.session.observers);
+        assert.ok(observers.includes('지원') && !observers.includes('소연'), JSON.stringify(observers));
+        launched.session.close();
+    });
+
+    await test('233. Game Weaver v3 extends the scene past the turn limit instead of hard-blocking', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [{ role: 'char', name: '소연', chatId: 'gw14-a1', data: '소연이 잔잔을 내려놓는다.' }];
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) return JSON.stringify({ actionId: 'honesty', line: '짧은 판정 대사', emotion: 'calm', motion: 'close_up', reason: 'test' });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) return JSON.stringify({ speaker: '소연', narration: '소연이 시선을 든다.', dialogue: '연출 대사입니다.', choices: [{ text: '말을 잇는다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '소연', narration: '소연이 앉아 있다.', dialogue: '오프닝.', choices: [{ text: '다가간다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            return null;
+        };
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        launched.session.maxTurns = 1;
+        await launched.session.executeTurn({ tactic: 'honesty', label: '말한다', rawText: '천천히 말을 잇는다', risk: 0.3, sincerity: 0.8 });
+        assert.strictEqual(launched.session.finished, true, 'turn limit reached');
+        assert.strictEqual(launched.session.finishReason, 'turn_limit', 'turn-limit finish is extendable');
+        assert.ok(['partial', 'failure'].includes(launched.session.outcome), `turn-limit outcome: ${launched.session.outcome}`);
+        assert.strictEqual(launched.session.maxTurns, 1);
+        launched.session.extend();
+        assert.strictEqual(launched.session.finished, false, 'scene continues after extend');
+        assert.ok(launched.session.maxTurns > 1, 'maxTurns extended');
+        await launched.session.executeTurn({ tactic: 'honesty', label: '이어서 말한다', rawText: '이어서 말한다', risk: 0.3, sincerity: 0.8 });
+        assert.ok(launched.session.turn >= 2, 'further action is accepted after extending');
+        launched.session.close();
+    });
+
+    await test('234. Game Weaver v3 deep intimacy uses sex assets and outfit-specific emotions', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '소연';
+        host.mockChar.chats[0].message = [{ role: 'char', name: '소연', chatId: 'gw15-a1', data: '소연이 침대에 누워 있다. <hy-img outfit="pajama" emotion="shy" place="home_living"/>' }];
+        host.mockChar.additionalAssets = [
+            { name: '소연_default_neutral.png', key: 'asset/default_neutral' },
+            { name: '소연_default_smile.png', key: 'asset/default_smile' },
+            { name: '소연_섹스_neutral.png', key: 'asset/sex_neutral' },
+            { name: '소연_섹스_홍조.png', key: 'asset/sex_blush' },
+            { name: '소연_잠옷_smile.png', key: 'asset/pajama_smile' }
+        ];
+        ['asset/default_neutral', 'asset/default_smile', 'asset/sex_neutral', 'asset/sex_blush', 'asset/pajama_smile'].forEach((k) => host.mockAssets.set(k, new Uint8Array([1, 2, 3])));
+        host.llmReply = () => null;
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 8000, 'entity core linked');
+        await host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI.addEntity('chat-main-01', { name: '소연', gender: 'female' });
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const summary = plain(launched.session.assetSummary)[0];
+        assert.strictEqual(summary.baseSource, 'sex-asset', JSON.stringify(summary));
+        assert.ok(/섹스/.test(summary.baseName), summary.baseName);
+        assert.ok(/섹스|홍조/.test(summary.emotionSources?.shy || ''), JSON.stringify(summary.emotionSources));
+        launched.session.close();
+    });
+
+    await test('235. Game Weaver v3 keeps a hostile relationship hostile in romance cartridges', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '세령';
+        host.mockChar.chats[0].message = [{ role: 'char', name: '세령', chatId: 'gw16-a1', data: '세령이 차갑게 이쪽을 본다.' }];
+        let narratorSys = '';
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) return JSON.stringify({ actionId: 'caress', line: '…하지 마.', emotion: 'angry', motion: 'recoil', reason: 'test' });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) {
+                narratorSys = sys;
+                return JSON.stringify({ speaker: '세령', narration: '세령이 손을 쳐낸다.', dialogue: '…하지 마. 누가 허락했어?', choices: [{ text: '물러난다', target: '세령', tactic: 'caress', risk: 0.3, sincerity: 0.8 }] });
+            }
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '세령', narration: '세령이 서 있다.', dialogue: '…왜.', choices: [{ text: '다가간다', tactic: 'caress', risk: 0.3, sincerity: 0.8 }] });
+            return null;
+        };
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'deep_intimacy' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        launched.session.relationship = { hostile: true, warm: false, label: '적대/경계' };
+        launched.session.contextBias = { ...(launched.session.contextBias || {}), hostile: true, warm: false };
+        await launched.session.executeTurn({ tactic: 'caress', label: '손을 뻗는다', rawText: '(세령의 손을 잡는다)', risk: 0.4, sincerity: 0.7 });
+        const lastLog = plain(launched.session.sceneLog).slice(-1)[0];
+        assert.ok(/거절/.test(lastLog.stance || ''), `hostile romance must refuse: ${lastLog.stance}`);
+        assert.ok(/관계 경고/.test(narratorSys), 'narrator sees the hostile relationship warning');
+        launched.session.close();
+    });
+
+    await test('236. Game Weaver v3 RPG layer applies validated deltas, strips <gw_delta>, and tracks dice/state', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [{ role: 'char', name: '소연', chatId: 'gw17-a1', data: '소연이 잔잔을 내려놓는다.' }];
+        let turn = 0;
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) return JSON.stringify({ actionId: 'honesty', line: '…좋아.', emotion: 'calm', motion: 'close_up', reason: 'test' });
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '소연', narration: '소연이 앉아 있다.', dialogue: '오프닝.', choices: [{ text: '다가간다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) {
+                turn += 1;
+                if (turn === 1) return JSON.stringify({
+                    speaker: '소연', narration: '소연이 고개를 끄덕인다.', dialogue: '…좋아.',
+                    delta: { time: '+30m', gold: 50, itemsAdd: [{ name: '열쇠', qty: 1 }], npcs: { '소연': { trustDelta: 5, attitude: '우호' } }, quests: [{ title: '문을 열어라', status: 'active', step: '열쇠 찾기' }], flags: { saw_key: true } },
+                    choices: [{ text: '이어서 말한다', target: '소연', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }]
+                });
+                return JSON.stringify({
+                    speaker: '소연', narration: '소연이 미소 짓는다. <gw_delta>gold: 999999\ntime: -10m</gw_delta>', dialogue: '…좋아.',
+                    choices: [{ text: '이어서 말한다', target: '소연', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }]
+                });
+            }
+            return null;
+        };
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        const before = plain(launched.session.rpg);
+        assert.strictEqual(before.player.gold, 100, 'initial RPG gold');
+        await launched.session.executeTurn({ tactic: 'honesty', label: '말한다', rawText: '천천히 말을 잇는다', risk: 0.3, sincerity: 0.8 });
+        const after = plain(launched.session.rpg);
+        assert.strictEqual(after.player.gold, 150, 'gold delta applied');
+        assert.strictEqual(after.scene.time.minute, 30, 'time delta applied');
+        assert.ok(after.inventory.some(i => i.name === '열쇠' && i.qty === 1), JSON.stringify(after.inventory));
+        assert.strictEqual(after.npcs['소연'].trust, 5, JSON.stringify(after.npcs));
+        assert.ok(after.quests.some(q => q.title === '문을 열어라'), JSON.stringify(after.quests));
+        assert.strictEqual(after.flags.saw_key, true);
+        assert.ok(/RPG 상태/.test(launched.session.rpgPrompt || ''), 'RPG state prompt exists');
+        assert.strictEqual(launched.session.rpgDice.d20.length, 4, 'pre-rolled d20 pool');
+        await launched.session.executeTurn({ tactic: 'honesty', label: '이어서 말한다', rawText: '이어서 말한다', risk: 0.3, sincerity: 0.8 });
+        const after2 = plain(launched.session.rpg);
+        assert.ok(after2.player.gold >= 150 + 5000, `gold delta clamped: ${after2.player.gold}`);
+        const lastLog = plain(launched.session.sceneLog).slice(-1)[0];
+        assert.ok(!String(lastLog.narration).includes('<gw_delta>'), 'gw_delta is stripped from display');
+        const warnings = plain(launched.session.rpgWarnings);
+        assert.ok(warnings.some(w => /시간 역행/.test(w)), JSON.stringify(warnings));
+        launched.session.close();
+    });
+
+    await test('237. Game Weaver v3 cartridge schema: win/lose rules are declared per cartridge and never shift', async () => {
+        const host = configuredHost({ quiet: true });
+        await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const schema = plain(api.validateCartridgeSchema());
+        assert.strictEqual(schema.ok, true, JSON.stringify(schema.errors));
+        const rules = plain(api.cartridgeRules());
+        assert.deepStrictEqual(rules.subdue.loseRules.map(r => r.key), ['noise', 'control'], 'subdue loss rules are its own');
+        assert.deepStrictEqual(rules.stealth.loseRules.map(r => r.key), ['alert'], 'stealth uses alert, not subdue noise/control');
+        assert.deepStrictEqual(rules.undercover.loseRules.map(r => r.key), ['cover', 'suspicion'], 'undercover uses cover/suspicion');
+        assert.deepStrictEqual(rules.parley.loseRules.map(r => r.key), ['patience'], 'parley uses patience');
+        assert.deepStrictEqual(rules.date.loseRules.map(r => r.key), ['awkward', 'trust'], 'date uses awkward/trust');
+        assert.ok(api.winHintFor(rules.subdue).includes('제압/통제 100 이상') && api.winHintFor(rules.subdue).includes('대상 저항 0 이하'), api.winHintFor(rules.subdue));
+        assert.ok(api.winHintFor(rules.stealth).includes('침투 진행 100 이상'), api.winHintFor(rules.stealth));
+        assert.ok(api.winHintFor(rules.undercover).includes('확보 기밀 100 이상'), api.winHintFor(rules.undercover));
+        assert.ok(api.winHintFor(rules.parley).includes('납득도 100 이상'), api.winHintFor(rules.parley));
+        assert.ok(api.loseHintFor(rules.stealth).includes('발각 경계 100 이상'), api.loseHintFor(rules.stealth));
+        assert.ok(api.describeLose(rules.date, { awkward: 100, trust: 50 }).includes('어색함/식음 100'), 'derived describeLose follows the rule set');
+        assert.strictEqual(plain(api.selfCheck()).schema.ok, true, 'selfCheck exposes schema invariants');
+    });
+
+    await test('238. Game Weaver v3 RPG statuses/cooldowns: add/remove/set deltas tick down and expire per turn', async () => {
+        const host = configuredHost({ quiet: true });
+        await bootCore(host);
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const parsed = plain(api.parseGwDeltaDetailed('<gw_delta>\nstatus_add: 화상 | 2\nstatus_remove: 중독\ncooldown_set: 비밀기술 | 1\n</gw_delta>'));
+        assert.ok(parsed.delta.statusAdd.some(s => s.name === '화상'), JSON.stringify(parsed.delta));
+        assert.ok(parsed.delta.statusRemove.some(s => s.name === '중독'), JSON.stringify(parsed.delta));
+        assert.strictEqual(parsed.delta.cooldownSet['비밀기술'], 1);
+        let state = plain(api.createRpgState({ player: { statuses: [{ name: '중독', turnsLeft: 2 }], cooldowns: { 질주: 2 } } }));
+        state = plain(api.applyRpgDelta(state, parsed.delta).state);
+        assert.ok(state.player.statuses.some(s => s.name === '화상' && s.turnsLeft === 2), JSON.stringify(state.player.statuses));
+        assert.ok(!state.player.statuses.some(s => s.name === '중독'), 'status_remove removes the status');
+        assert.strictEqual(state.player.cooldowns['비밀기술'], 1);
+        const tick1 = plain(api.tickRpgTurn(state));
+        assert.ok(tick1.state.player.statuses.some(s => s.name === '화상' && s.turnsLeft === 1), JSON.stringify(tick1.state.player.statuses));
+        assert.strictEqual(tick1.state.player.cooldowns.질주, 1);
+        assert.ok(!('비밀기술' in tick1.state.player.cooldowns), '1-turn cooldown expires');
+        const tick2 = plain(api.tickRpgTurn(tick1.state));
+        assert.ok(!tick2.state.player.statuses.some(s => s.name === '화상'), 'status expires after its turns');
+        assert.ok(!('질주' in tick2.state.player.cooldowns), 'cooldown expires after its turns');
+        const prompt = api.rpgPromptBlock(tick1.state, { d20: [1, 2, 3, 4], d100: [5, 6, 7] });
+        assert.ok(prompt.includes('상태이상: 화상(1턴)'), prompt);
+        assert.ok(prompt.includes('쿨다운: 질주(1턴)'), prompt);
+        const jsonParsed = plain(api.parseGwDeltaDetailed('<gw_delta>{"statusAdd":[{"name":"출혈","turnsLeft":3}],"cooldownSet":{"회피":2},"bogus":1,"gold":"abc"}</gw_delta>'));
+        assert.ok(jsonParsed.delta.statusAdd.some(s => s.name === '출혈'), JSON.stringify(jsonParsed));
+        assert.strictEqual(jsonParsed.delta.cooldownSet['회피'], 2);
+        assert.ok(jsonParsed.warnings.some(w => /알 수 없는 delta 키: bogus/.test(w)), JSON.stringify(jsonParsed.warnings));
+        assert.ok(jsonParsed.warnings.some(w => /gold 값이 숫자가 아닙니다/.test(w)), JSON.stringify(jsonParsed.warnings));
+        const truncated = plain(api.parseGwDeltaDetailed('<gw_delta>{"gold": 5, "itemsAdd": [{"name": "열쇠"'));
+        assert.strictEqual(truncated.recovered, true, JSON.stringify(truncated));
+        assert.strictEqual(truncated.delta.gold, 5, JSON.stringify(truncated.delta));
+        assert.strictEqual(truncated.delta.itemsAdd?.[0]?.name, '열쇠', JSON.stringify(truncated.delta));
+    });
+
+    await test('239. Game Weaver v3 deterministic RNG + core/alias entity target resolution', async () => {
+        const host = configuredHost({ quiet: true });
+        await bootCore(host);
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const session = {
+            seed: 123456,
+            turn: 4,
+            gauges: { heat: 70 },
+            intimacy: { penetrated: true, thrustMode: 'slow', position: '' },
+            relationship: { affinity: 70, trust: 70, tension: 20 }
+        };
+        const first = api.pickAutoIntimacyPosition(session);
+        const second = api.pickAutoIntimacyPosition(session);
+        assert.strictEqual(first, second, 'same seed/turn/state yields the same position');
+        const variants = new Set([1, 2, 3, 4, 5].map(seed => api.pickAutoIntimacyPosition({ ...session, seed })));
+        assert.ok(variants.size > 1, `seed changes the weighted pick: ${[...variants].join(', ')}`);
+        const castSession = {
+            cast: ['소연', '지원'],
+            context: {
+                personaName: '나',
+                npcCandidates: [
+                    { name: '소연', aliases: ['연아'] },
+                    { name: '지원', aliases: [] }
+                ]
+            }
+        };
+        const detailed = plain(api.detectActionTargetDetailed('"지원, 소연이 너를 찾아." 소연에게 다가가 어깨를 잡는다.', castSession));
+        assert.strictEqual(detailed.target, '소연', JSON.stringify(detailed));
+        assert.strictEqual(detailed.candidates.find(c => c.name === '지원')?.zone, 'dialogue', 'dialogue mention is tagged separately');
+        assert.strictEqual(detailed.candidates.find(c => c.name === '소연')?.zone, 'narration', 'narration action outranks the spoken name');
+        assert.strictEqual(api.detectActionTarget('연아에게 손을 뻗는다', castSession), '소연', 'Entity Core alias resolves to the canonical name');
+        const ambiguous = plain(api.detectActionTargetDetailed('소연과 지원을 번갈아 본다.', castSession));
+        assert.strictEqual(ambiguous.ambiguous, true, JSON.stringify(ambiguous));
+        const names = plain(api.extractSceneNames('아스테리온이 검을 들었다. 카이렌이 고개를 끄덕였다.'));
+        assert.ok(names.includes('아스테리온') && names.includes('카이렌'), JSON.stringify(names));
+    });
+
+    await test('240. Game Weaver v3 turn snapshots: a chat rollback restores the RPG state and trims future snapshots', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.mockChar.name = '클로젯 여행동아리';
+        host.mockChar.chats[0].message = [{ role: 'char', name: '소연', chatId: 'gw-snap-1', data: '소연이 잔잔을 내려놓는다.' }];
+        let writerCalls = 0;
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) return JSON.stringify({ actionId: 'honesty', line: '…그래.', emotion: 'calm', motion: 'still', reason: 'test' });
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '소연', narration: '소연이 앉아 있다.', dialogue: '오프닝.', choices: [{ text: '다가간다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) {
+                writerCalls += 1;
+                return JSON.stringify({
+                    speaker: '소연', narration: '소연이 고개를 끄덕인다.', dialogue: '…그래.',
+                    delta: writerCalls === 1 ? { gold: 50, bogus: 1 } : { gold: 100 },
+                    choices: [{ text: '이어서 말한다', target: '소연', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }]
+                });
+            }
+            return null;
+        };
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const S = 'chat-main-01';
+        const launched = await api.launchStage({ scopeId: S, cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        await launched.session.executeTurn({ tactic: 'honesty', label: '말한다', rawText: '천천히 말을 잇는다', risk: 0.3, sincerity: 0.8 });
+        await launched.session.executeTurn({ tactic: 'honesty', label: '이어서 말한다', rawText: '이어서 말한다', risk: 0.3, sincerity: 0.8 });
+        assert.strictEqual(launched.session.rpg.player.gold, 250, 'two gold deltas applied');
+        await waitFor(async () => (plain(await api.getRpgSnapshots(S)).turns || []).length >= 2, 4000, 'two turn snapshots recorded');
+        await waitFor(async () => {
+            const stats = plain(await api.getRpgDeltaStats(S));
+            return stats.turns >= 2 && Object.keys(stats.warningKinds || {}).some(k => /알 수 없는 delta 키/.test(k));
+        }, 4000, 'delta tuning stats accumulated');
+        await kernelOf(host).broadcastLifecycle('turn-reverted', { scopeId: S, nextLength: 1, nextTurn: 1 });
+        await waitFor(() => launched.session.rpg.player.gold === 150, 4000, 'live stage restores turn-1 snapshot');
+        const stored = plain(await api.getRpgState(S));
+        assert.strictEqual(stored.player.gold, 150, 'stored RPG state rolls back with the chat');
+        const ring = plain(await api.getRpgSnapshots(S));
+        assert.ok(ring.turns.every(row => Number(row.turn) <= 1), JSON.stringify(ring.turns.map(r => r.turn)));
+        assert.strictEqual(launched.session.turn, 1, 'live stage turn count also rolls back');
+        launched.session.close();
+    });
+
+    await test('241. Game Weaver v3 graceful degradation badge: JEV/writer fallback reason and latency are visible', async () => {
+        const host = configuredHost({ quiet: true });
+        await bootCore(host);
+        let degradePhase = 'writer';
+        host.llmReply = (sys) => {
+            if (/You are JEV/i.test(sys)) {
+                if (degradePhase !== 'writer') return null;
+                return JSON.stringify({ actionId: 'honesty', line: '…좋아.', emotion: 'calm', motion: 'still', reason: 'test' });
+            }
+            if (/비주얼 노벨 스타일 인터랙티브 장면 연출가/i.test(sys)) return JSON.stringify({ speaker: '소연', narration: '소연이 앉아 있다.', dialogue: '오프닝.', choices: [{ text: '다가간다', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }] });
+            if (/풀스크린 ADV 인터랙티브 게임 연출 작가/i.test(sys)) {
+                if (degradePhase === 'writer') return 'not json at all';
+                return JSON.stringify({
+                    speaker: '소연', narration: '소연이 숨을 고른다.', dialogue: '…계속.',
+                    choices: [{ text: '이어서 말한다', target: '소연', tactic: 'honesty', risk: 0.3, sincerity: 0.8 }]
+                });
+            }
+            return null;
+        };
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify(launched));
+        await launched.session.executeTurn({ tactic: 'honesty', label: '말한다', rawText: '천천히 말을 잇는다', risk: 0.3, sincerity: 0.8 });
+        assert.strictEqual(launched.session.writerDegradation?.reason, 'parse', JSON.stringify(launched.session.writerDegradation));
+        assert.ok(Number(launched.session.writerLatency) >= 0, 'writer latency is measured');
+        const badge = launched.session.fallbackBadge;
+        assert.ok(badge && /연출 → 로컬/.test(String(badge.text || '')), `fallback badge shows the writer fallback: ${JSON.stringify(badge)}`);
+        assert.ok(/JSON 파싱 실패/.test(String(badge.text || '')), `fallback badge shows the parsing reason: ${JSON.stringify(badge)}`);
+        degradePhase = 'judge';
+        await launched.session.executeTurn({ tactic: 'honesty', label: '이어서 말한다', rawText: '이어서 말한다', risk: 0.3, sincerity: 0.8 });
+        assert.strictEqual(launched.session.lastJevSource, 'fallback', 'JEV falls back to rules when the judge LLM returns nothing');
+        assert.ok(/JEV → 규칙/.test(String(launched.session.fallbackBadge?.text || '')), `fallback badge shows the JEV fallback: ${JSON.stringify(launched.session.fallbackBadge)}`);
+        launched.session.close();
+    });
+
+    await test('242. Game Weaver v3 rules table: four tactic roles, cooldowns, status synergy, setup bonus and turn pressure', async () => {
+        const host = configuredHost({ quiet: true });
+        await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const schema = plain(api.validateCartridgeSchema());
+        assert.strictEqual(schema.ok, true, JSON.stringify(schema.errors));
+        const rules = plain(api.cartridgeRules());
+        const roleNames = ['safe', 'gamble', 'manage', 'setup'];
+        for (const cartId of plain(api.cartridges)) {
+            const cart = rules[cartId];
+            const metas = Object.values(cart.tacticMeta || {});
+            assert.strictEqual(metas.length, cart.tactics.length, `${cartId}: every tactic has metadata`);
+            assert.deepStrictEqual([...new Set(metas.map(m => m.role))].sort(), [...roleNames].sort(), `${cartId}: all four roles are represented`);
+            assert.ok(cart.turnPressure && cart.turnPressure.fromTurn === 5, `${cartId}: turn pressure starts at turn 5`);
+            assert.ok(Number(cart.turnPressure.amount) !== 0, `${cartId}: turn pressure has an amount`);
+        }
+        assert.strictEqual(plain(api.turnPressureFor(rules.stealth, 4)), null, 'turn pressure is inactive before turn 5');
+        const pressureSpec = plain(api.turnPressureFor(rules.stealth, 5));
+        assert.strictEqual(pressureSpec.gauge, 'alert');
+        assert.strictEqual(pressureSpec.amount, 5);
+
+        // 전망 데이터: 12개 카트리지의 모든 전술이 방향/강도를 갖고, 전술 카트리지도 사전에 게이지 변화를 보여준다.
+        for (const cartId of plain(api.cartridges)) {
+            const cart = rules[cartId];
+            for (const tactic of cart.tactics) {
+                const outlook = cart.tacticOutlook?.[tactic];
+                const steps = [...(outlook?.up || []), ...(outlook?.down || [])];
+                assert.ok(steps.length > 0, `${cartId}.${tactic}: gauge outlook is declared`);
+                assert.ok(steps.every(s => s.key && (s.weight === 1 || s.weight === 2)), `${cartId}.${tactic}: outlook weights are normalized`);
+            }
+        }
+        const stealthHint = String(api.choiceGaugeHintHtml(rules.stealth, 'sneak'));
+        assert.ok(stealthHint.includes('▲▲'), `stealth sneak shows a strong gauge rise: ${stealthHint}`);
+        const parleyHint = String(api.choiceGaugeHintHtml(rules.parley, 'pressure'));
+        assert.ok(parleyHint.includes('▼▼'), `parley pressure shows a strong patience drop: ${parleyHint}`);
+        assert.strictEqual(plain(api.turnPressureFor(rules.stealth, 5)).amount, 5);
+        assert.strictEqual(plain(api.turnPressureFor(rules.stealth, 6)).amount, 6, 'turn pressure ramps up after turn 5');
+        assert.strictEqual(plain(api.turnPressureFor(rules.combat, 6)).amount, -5, 'negative pressure ramps down as well');
+
+        const synergyPreview = plain(api.tacticPreviewFor(rules.parley, 'pressure', {
+            cartridgeId: 'parley',
+            turn: 2,
+            relationship: { affinity: 50, trust: 50, tension: 20 },
+            rpg: { player: { statuses: [{ name: '부상', turnsLeft: 2 }], cooldowns: {} } }
+        }));
+        assert.strictEqual(synergyPreview.role, 'gamble');
+        assert.strictEqual(synergyPreview.synergy?.bonus, 12, JSON.stringify(synergyPreview));
+        assert.strictEqual(synergyPreview.cooldown, 2, 'pressure has a 2-turn cooldown');
+
+        // 쿨다운: 사용 → 즉시 재사용 차단 → 다른 전술로 턴을 넘기면 감소.
+        const cdLaunch = await api.launchStage({ scopeId: 'chat-rules-cd', cartridge: 'combat' });
+        const cdSession = cdLaunch.session;
+        cdSession.diceEnabled = false;
+        cdSession.gauges.playerHp = 100;
+        cdSession.gauges.enemyHp = 100;
+        cdSession.gauges.poise = 50;
+        assert.ok(new Set(plain(cdSession.currentChoices).map(c => c.role)).size >= 3, 'choice cards cover at least three distinct tactic roles');
+        assert.ok(plain(cdSession.currentChoices).every(c => c.preview && Number.isFinite(Number(c.preview.successChance))), 'choice previews expose an estimated success chance');
+        await cdSession.executeTurn({ tactic: 'intimidate', label: '위압', rawText: '상대를 위압한다', risk: 0.2, sincerity: 0.6 });
+        assert.strictEqual(plain(api.tacticCooldownLeft(rules.combat, 'intimidate', cdSession)), 2, 'used strong tactic starts on cooldown');
+        assert.strictEqual(plain(api.tacticPreviewFor(rules.combat, 'intimidate', cdSession)).disabled, true);
+        const turnBeforeBlock = cdSession.turn;
+        await cdSession.executeTurn({ tactic: 'intimidate', label: '위압', rawText: '상대를 위압한다', risk: 0.2, sincerity: 0.6 });
+        assert.strictEqual(cdSession.turn, turnBeforeBlock, 'a cooldown tactic cannot advance the turn');
+        assert.strictEqual(cdSession.lastCooldownBlock, 'intimidate:2', 'the blocked cooldown is reported');
+        await cdSession.executeTurn({ tactic: 'guard', label: '방어', rawText: '방어 자세를 취한다', risk: 0.2, sincerity: 0.7 });
+        assert.strictEqual(plain(api.tacticCooldownLeft(rules.combat, 'intimidate', cdSession)), 1);
+        await cdSession.executeTurn({ tactic: 'guard', label: '방어', rawText: '방어 자세를 취한다', risk: 0.2, sincerity: 0.7 });
+        assert.strictEqual(plain(api.tacticCooldownLeft(rules.combat, 'intimidate', cdSession)), 0, 'cooldown expires after two turns');
+        cdSession.turn = 4;
+        cdSession.gauges.playerHp = 80;
+        await cdSession.executeTurn({ tactic: 'parry', label: '받아치기', rawText: '공격을 받아친다', risk: 0.2, sincerity: 0.7 });
+        assert.strictEqual(cdSession.lastManageRecovery?.gauge, 'playerHp');
+        assert.strictEqual(cdSession.lastManageRecovery?.amount, 4, JSON.stringify(cdSession.lastManageRecovery));
+        assert.ok(cdSession.lastPressure && cdSession.lastPressure.gauge === 'playerHp', 'turn pressure also applies on the manage turn');
+        cdSession.close();
+
+        // 상태이상 시너지가 실제 판정에 반영되고 결과에 남는다.
+        const syLaunch = await api.launchStage({ scopeId: 'chat-rules-sy', cartridge: 'parley' });
+        const sySession = syLaunch.session;
+        sySession.diceEnabled = false;
+        sySession.combo = 2;
+        sySession.rpg.player.statuses = [{ name: '부상', turnsLeft: 2 }];
+        await sySession.executeTurn({ tactic: 'pressure', label: '압박', rawText: '부상을 찌르며 압박한다', risk: 0.5, sincerity: 0.7 });
+        assert.strictEqual(sySession.lastSynergy?.bonus, 12, JSON.stringify(sySession.lastSynergy));
+        assert.ok(Array.isArray(sySession.lastSynergy?.statuses) && sySession.lastSynergy.statuses.includes('부상'));
+        sySession.close();
+
+        // 셋업 성공은 다음 턴 gamble 역할의 성공률을 올린다.
+        const suLaunch = await api.launchStage({ scopeId: 'chat-rules-su', cartridge: 'parley' });
+        const suSession = suLaunch.session;
+        suSession.diceEnabled = false;
+        suSession.combo = 3;
+        suSession.relationship = { affinity: 80, trust: 80, tension: 10, hostile: false, warm: true, label: '친밀' };
+        suSession.contextBias = { ...(suSession.contextBias || {}), affinity: 80, trust: 80, tension: 10, hostile: false, warm: true };
+        await suSession.executeTurn({ tactic: 'logic', label: '논리로 셋업', rawText: '논리적으로 허점을 만든다', risk: 0.3, sincerity: 0.8 });
+        assert.strictEqual(suSession.setupBonus?.targetRole, 'gamble', JSON.stringify(suSession.setupBonus));
+        assert.strictEqual(suSession.setupBonus?.bonus, 8);
+        await suSession.executeTurn({ tactic: 'pressure', label: '압박', rawText: '셋업한 허점을 압박한다', risk: 0.5, sincerity: 0.7 });
+        assert.strictEqual(suSession.lastIncomingSetupBonus, 8, 'the setup bonus is applied to the next gamble action');
+        assert.strictEqual(suSession.setupBonus, null, 'the setup bonus is consumed');
+        suSession.close();
+
+        // 턴 압박: 5턴부터 위험 게이지가 매 턴 변하고, 압박 자체가 패배를 만들 수 있다.
+        const ttLaunch = await api.launchStage({ scopeId: 'chat-rules-tt', cartridge: 'stealth' });
+        const ttSession = ttLaunch.session;
+        ttSession.diceEnabled = false;
+        ttSession.turn = 4;
+        ttSession.gauges.alert = 50;
+        ttSession.gauges.noise = 10;
+        ttSession.gauges.progress = 50;
+        await ttSession.executeTurn({ tactic: 'sneak', label: '은밀 이동', rawText: '조용히 이동한다', risk: 0.2, sincerity: 0.8 });
+        assert.ok(ttSession.lastPressure, 'turn 5 applies pressure');
+        assert.strictEqual(ttSession.lastPressure.gauge, 'alert');
+        assert.strictEqual(ttSession.lastPressure.applied, 5, JSON.stringify(ttSession.lastPressure));
+        ttSession.close();
+    });
+
+    await test('243. Game Weaver v3 UX layer: minibar+drawer, one-line add-on, turbo, QTE preset, undo and escape settlement', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-ux-01', cartridge: 'combat' });
+        const session = launched.session;
+        session.diceEnabled = false;
+        session.gauges.playerHp = 100;
+        session.gauges.enemyHp = 100;
+        session.gauges.poise = 50;
+        const doc = host.plugins.get('libra_game_weaver_v3').doc;
+        const overlay = doc.body.children.find(n => String(n.className || '').split(/\s+/).includes('gw2-overlay'));
+        assert.ok(overlay, 'stage overlay exists');
+        for (const marker of ['data-el="minibar"', 'data-el="mini-objective"', 'data-el="choice-extra"', 'data-el="escape-modal"', 'data-act="hud-toggle"', 'data-act="turbo"', 'data-act="undo"', 'data-el="stage-phase"']) {
+            assert.ok(String(overlay.innerHTML).includes(marker), `HUD exposes ${marker}`);
+        }
+        assert.ok(session.miniObjective.includes('승리:') && session.miniObjective.includes('패배:'), session.miniObjective);
+        assert.ok(session.miniStatus.includes('압박 D-'), `turn pressure countdown is visible: ${session.miniStatus}`);
+        assert.ok(session.currentChoices.length >= 1, 'initial choices exist');
+        assert.strictEqual(overlay.classList.contains('gw3-hud-collapsed'), true, 'detailed HUD starts collapsed');
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="hud-toggle"]' ? {} : null) } });
+        assert.strictEqual(overlay.classList.contains('gw3-hud-collapsed'), false, 'HUD toggle opens the drawer');
+
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="turbo"]' ? {} : null) } });
+        assert.strictEqual(session.turbo, true, 'turbo toggle updates the session');
+        session.qteMode = 'story';
+        session.qteAuto = true;
+        await session.executeTurn({ tactic: 'guard', label: '방어', rawText: '방어 자세를 취한다', risk: 0.5, sincerity: 0.7 });
+        assert.strictEqual(session.lastQte, 'perfect', 'story QTE mode auto-succeeds');
+        assert.ok(session.lastQuick && session.lastQuick.dice, 'local pre-judgment is computed before narration');
+        assert.strictEqual(session.lastWriterTurbo, true, 'turbo mode reaches the writer pipeline');
+        assert.ok(Array.isArray(session.phaseHistory) && session.phaseHistory.includes('전술 판정 중') && session.phaseHistory.includes('묘사 작성 중'), JSON.stringify(session.phaseHistory));
+        const beforeUndo = session.turn;
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="undo"]' ? {} : null) } });
+        await waitFor(() => session.turn < beforeUndo, 3000, 'undo restores the previous turn');
+        assert.strictEqual(session.undoUsed, true, 'undo is limited to one use');
+
+        const turnBeforeKey = session.turn;
+        session.choiceExtra = '탁자 밑으로 굴러가며';
+        await doc.dispatch('keydown', { key: '1', target: { tagName: 'BODY' }, preventDefault: () => {} });
+        await waitFor(() => session.turn > turnBeforeKey, 4000, 'keyboard 1 executes the first choice');
+        assert.strictEqual(session.lastOneLine, '탁자 밑으로 굴러가며', 'the one-line add-on is attached to the choice action');
+
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="escape"]' ? {} : null) } });
+        assert.strictEqual(session.escapeOpen, true, 'escape hatch opens');
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="retreat"]' ? {} : null) } });
+        assert.strictEqual(session.finished, true, 'retreat ends the scene');
+        assert.strictEqual(session.outcome, 'partial', 'retreat leaves a partial outcome');
+        assert.ok(session.finishDetail.includes('후퇴'), session.finishDetail);
+        assert.ok(session.resultCardHtml.includes('결과 정산'), 'settlement card is rendered');
+        assert.ok(session.resultCardHtml.includes('부분 성공'), 'settlement card shows the outcome');
+        assert.ok(session.resultCardHtml.includes('채팅 본문에 결과 반영하기'), 'settlement card points to the chat handoff');
+        assert.strictEqual(session.currentChoices.length, 0, 'settlement replaces choices');
+        session.close();
     });
 
     await test('218. Hub home shows the JEV judgment engine card and version', async () => {

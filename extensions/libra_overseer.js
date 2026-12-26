@@ -3,7 +3,7 @@
 //@author rusinus12-droid
 //@api 3.0
 //@version 2.3.0
-//@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_ooc_assistant.js
+//@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_overseer.js
 //@allowed-ipc libra_world_manager
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
@@ -1333,8 +1333,19 @@
                   // Some RisuAI builds forbid `change`/`input` listeners on host DOM elements.
                   // Bind defensively so the app still opens; click-driven UI keeps working.
                   const bindEl = (type, fn) => {
-                      try { el.addEventListener(type, fn); } catch (err) {
+                      try {
+                          const ret = el.addEventListener(type, fn);
+                          // Some hosts reject input/change asynchronously instead of throwing.
+                          if (ret && typeof ret.catch === 'function') {
+                              ret.catch((err) => {
+                                  try { console.warn(`[LibraLink] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                              });
+                              return false;
+                          }
+                          return true;
+                      } catch (err) {
                           try { console.warn(`[LibraLink] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                          return false;
                       }
                   };
                   bindEl('click', onClick);
@@ -3359,21 +3370,33 @@
           primaryBtn.click?.();
         }
       };
-      try {
-        doc.addEventListener('input', onInputCapture, true);
-        doc.addEventListener('click', onClickCapture, true);
-        doc.addEventListener('change', onChangeCapture, true);
-        doc.addEventListener('paste', onPasteCapture, true);
-        doc.addEventListener('keydown', onKeyDownCapture, true);
-        detachDomEnhancer = () => {
-          try { doc.removeEventListener('input', onInputCapture, true); } catch (_) {}
-          try { doc.removeEventListener('click', onClickCapture, true); } catch (_) {}
-          try { doc.removeEventListener('change', onChangeCapture, true); } catch (_) {}
-          try { doc.removeEventListener('paste', onPasteCapture, true); } catch (_) {}
-          try { doc.removeEventListener('keydown', onKeyDownCapture, true); } catch (_) {}
-          detachDomEnhancer = null;
-        };
-      } catch (_) {}
+      // Sandbox/iframe hosts may refuse 'input'/'change'/'paste' listeners (or return a rejected
+      // Promise). Attach defensively so a blocked listener never becomes an uncaught error.
+      const safeAdd = (type, fn) => {
+        try {
+          const ret = doc.addEventListener(type, fn, true);
+          if (ret && typeof ret.catch === 'function') ret.catch(() => {});
+        } catch (_) {}
+      };
+      const safeRemove = (type, fn) => {
+        try {
+          const ret = doc.removeEventListener(type, fn, true);
+          if (ret && typeof ret.catch === 'function') ret.catch(() => {});
+        } catch (_) {}
+      };
+      safeAdd('input', onInputCapture);
+      safeAdd('click', onClickCapture);
+      safeAdd('change', onChangeCapture);
+      safeAdd('paste', onPasteCapture);
+      safeAdd('keydown', onKeyDownCapture);
+      detachDomEnhancer = () => {
+        safeRemove('input', onInputCapture);
+        safeRemove('click', onClickCapture);
+        safeRemove('change', onChangeCapture);
+        safeRemove('paste', onPasteCapture);
+        safeRemove('keydown', onKeyDownCapture);
+        detachDomEnhancer = null;
+      };
     };
 
     const resolveScope = async (ctx = {}) => {

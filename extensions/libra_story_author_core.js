@@ -1333,8 +1333,19 @@
                   // Some RisuAI builds forbid `change`/`input` listeners on host DOM elements.
                   // Bind defensively so the app still opens; click-driven UI keeps working.
                   const bindEl = (type, fn) => {
-                      try { el.addEventListener(type, fn); } catch (err) {
+                      try {
+                          const ret = el.addEventListener(type, fn);
+                          // Some hosts reject input/change asynchronously instead of throwing.
+                          if (ret && typeof ret.catch === 'function') {
+                              ret.catch((err) => {
+                                  try { console.warn(`[LibraLink] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                              });
+                              return false;
+                          }
+                          return true;
+                      } catch (err) {
                           try { console.warn(`[LibraLink] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                          return false;
                       }
                   };
                   bindEl('click', onClick);
@@ -6963,13 +6974,27 @@ details.sa-more[open] summary::before{content:"▾ "}
             }
           }
         };
-        doc.addEventListener('input', onInput, true);
-        doc.addEventListener('change', onInput, true);
-        doc.addEventListener('keydown', onKeyDown, true);
+        // Sandbox/iframe hosts may refuse 'input'/'change' listeners (or return a rejected Promise).
+        // Attach defensively so a blocked listener never becomes an uncaught error.
+        const safeAdd = (type, fn) => {
+          try {
+            const ret = doc.addEventListener(type, fn, true);
+            if (ret && typeof ret.catch === 'function') ret.catch(() => {});
+          } catch (_) {}
+        };
+        const safeRemove = (type, fn) => {
+          try {
+            const ret = doc.removeEventListener(type, fn, true);
+            if (ret && typeof ret.catch === 'function') ret.catch(() => {});
+          } catch (_) {}
+        };
+        safeAdd('input', onInput);
+        safeAdd('change', onInput);
+        safeAdd('keydown', onKeyDown);
         detachDomEnhancer = () => {
-          try { doc.removeEventListener('input', onInput, true); } catch (_) {}
-          try { doc.removeEventListener('change', onInput, true); } catch (_) {}
-          try { doc.removeEventListener('keydown', onKeyDown, true); } catch (_) {}
+          safeRemove('input', onInput);
+          safeRemove('change', onInput);
+          safeRemove('keydown', onKeyDown);
         };
       });
     };

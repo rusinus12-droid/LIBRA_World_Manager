@@ -199,7 +199,13 @@
     const isSyncDomDocument = (d) => Boolean(
         d && typeof d === 'object' && typeof d.then !== 'function' && typeof d.createElement === 'function' && d.body
     );
+    const isSandboxedFrame = (() => {
+        try { return typeof window !== 'undefined' && window.top && window.top !== window; } catch (_) { return true; }
+    })();
     const getRootDoc = () => {
+        // The GUI and extension apps live in the plugin's own document (inside a sandbox that is
+        // the iframe). The floating book dock resolves the host chat page separately in
+        // LibraBookDock.ensureHostDoc so it can float outside the GUI.
         if (typeof document !== 'undefined' && document && document.nodeType === 9 && isSyncDomDocument(document)) {
             return document;
         }
@@ -1791,9 +1797,25 @@
     });
     // Per-task model routing: which AI profile each kind of work runs on.
     // 'auto' keeps the built-in choice (aux model first, or what the extension asked for);
-    // 'primary' / 'aux' pin the task. Memory work has fixed keys; extensions live under `ext`,
+    // 'primary' / 'aux' / 'aux2' … pin the task. Memory work has fixed keys; extensions live under `ext`,
     // keyed by their registered manifest id. A removed extension's choice is kept for a reinstall.
     const LLM_ROUTING_MODES = Object.freeze(['auto', 'primary', 'aux']);
+    const REASONING_EFFORTS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high']);
+    const isAuxProfileId = (id) => {
+        const s = String(id ?? '').trim().toLowerCase();
+        return s === 'aux' || s === 'aux1' || /^aux[2-9]\d*$/.test(s);
+    };
+    const auxProfileIndex = (id) => {
+        const s = String(id ?? '').trim().toLowerCase();
+        if (s === 'aux' || s === 'aux1') return 0;
+        const m = /^aux(\d+)$/.exec(s);
+        return m ? Math.max(0, Number(m[1]) - 1) : -1;
+    };
+    const canonicalAuxProfileId = (id) => {
+        const i = auxProfileIndex(id);
+        return i === 0 ? 'aux' : (i > 0 ? `aux${i + 1}` : '');
+    };
+    const auxProfileIdForIndex = (i) => (Number(i) === 0 ? 'aux' : `aux${Number(i) + 1}`);
     const LLM_ROUTING_TASKS = Object.freeze([
         Object.freeze({ key: 'memoryL0', label: '턴 요약 (L0)', desc: '대화가 오갈 때마다 자동으로 도는 턴 기억 요약' }),
         Object.freeze({ key: 'memoryL1', label: '에피소드 묶기 (L1)', desc: '여러 턴을 한 에피소드로 자동 통합' }),
@@ -1808,7 +1830,8 @@
     };
     const normalizeLlmRoutingMode = (value) => {
         const v = String(value ?? '').trim().toLowerCase();
-        return LLM_ROUTING_MODES.includes(v) ? v : 'auto';
+        if (v === 'auto' || v === 'primary') return v;
+        return canonicalAuxProfileId(v) || 'auto';
     };
     const DEFAULT_LLM_ROUTING = () => ({ ...Object.fromEntries(LLM_ROUTING_TASK_KEYS.map(k => [k, 'auto'])), ext: {} });
     const normalizeLlmRouting = (raw = {}) => {
@@ -1833,6 +1856,7 @@
         useLLM: true,
         llm: DEFAULT_LLM_PROFILE(),
         auxLlm: { ...DEFAULT_LLM_PROFILE(), enabled: false, temp: 0.2, maxCompletionTokens: 12000 },
+        auxLlms: [],
         llmRouting: DEFAULT_LLM_ROUTING(),
         embed: { provider: 'openai', url: '', key: '', model: 'text-embedding-3-small', timeout: CORE_LIMITS.defaultEmbedTimeoutMs },
         memory: {
@@ -1949,15 +1973,32 @@
         const extensions = { ...base.extensions, ...(src.extensions && typeof src.extensions === 'object' ? src.extensions : {}) };
         const setup = { ...base.setup, ...(src.setup && typeof src.setup === 'object' ? src.setup : {}) };
         const auxBase = base.auxLlm;
+        const rawAuxList = Array.isArray(src.auxLlms) && src.auxLlms.length
+            ? src.auxLlms
+            : (src.auxLlm && typeof src.auxLlm === 'object' ? [src.auxLlm] : []);
+        const auxLlms = rawAuxList
+            .filter(p => p && typeof p === 'object')
+            .slice(0, 6)
+            .map((p, i) => ({
+                ...normalizeLlmProfile(p, auxBase),
+                enabled: p.enabled === true,
+                label: String(p.label || `보조 모델 ${i + 1}`).trim() || `보조 모델 ${i + 1}`
+            }));
+        if (!auxLlms.length) {
+            auxLlms.push({
+                ...normalizeLlmProfile({}, auxBase),
+                enabled: false,
+                label: '보조 모델 1'
+            });
+        }
+        const auxLlm = auxLlms[0];
         return {
             masterEnabled: src.masterEnabled !== false,
             debug: src.debug === true,
             useLLM: true,
             llm: normalizeLlmProfile(src.llm, base.llm),
-            auxLlm: {
-                ...normalizeLlmProfile(src.auxLlm, auxBase),
-                enabled: src.auxLlm?.enabled === true
-            },
+            auxLlm,
+            auxLlms,
             llmRouting: normalizeLlmRouting(src.llmRouting),
             embed: (() => {
                 const provider = String(src.embed?.provider ?? base.embed.provider).trim() || 'openai';
@@ -2233,6 +2274,10 @@
                 return target;
             };
             const patched = deepMerge(merged, patch);
+            if (patch?.auxLlm && !Array.isArray(patch?.auxLlms)) {
+                if (!Array.isArray(patched.auxLlms) || !patched.auxLlms.length) patched.auxLlms = [patched.auxLlm];
+                else patched.auxLlms[0] = { ...patched.auxLlms[0], ...patch.auxLlm };
+            }
             for (const key of ['llm', 'auxLlm']) {
                 const p = patch?.[key];
                 if (
@@ -2269,7 +2314,8 @@
                 masterEnabled: CORE_CONFIG.masterEnabled,
                 debug: CORE_CONFIG.debug,
                 llm: pubLlm(CORE_CONFIG.llm),
-                auxLlm: { enabled: CORE_CONFIG.auxLlm.enabled, ...pubLlm(CORE_CONFIG.auxLlm) },
+                auxLlm: { enabled: CORE_CONFIG.auxLlm.enabled, label: CORE_CONFIG.auxLlm.label || '보조 모델 1', ...pubLlm(CORE_CONFIG.auxLlm) },
+                auxLlms: (CORE_CONFIG.auxLlms || []).map((p, i) => ({ enabled: p.enabled === true, label: p.label || `보조 모델 ${i + 1}`, ...pubLlm(p) })),
                 llmRouting: { ...CORE_CONFIG.llmRouting, ext: { ...CORE_CONFIG.llmRouting.ext } },
                 embed: { provider: CORE_CONFIG.embed.provider, model: CORE_CONFIG.embed.model, url: CORE_CONFIG.embed.url, key: mask(CORE_CONFIG.embed.key) },
                 memory: { ...CORE_CONFIG.memory },
@@ -4287,6 +4333,58 @@
             };
         }
 
+        _normalizeSystemOneUsage(data) {
+            const usage = data?.usage && typeof data.usage === 'object' ? data.usage : {};
+            const input = Number(usage.input_tokens ?? usage.prompt_tokens ?? 0);
+            const output = Number(usage.output_tokens ?? usage.completion_tokens ?? 0);
+            return {
+                prompt_tokens: input,
+                completion_tokens: output,
+                total_tokens: input + output
+            };
+        }
+
+        // Ollama System One 판단 호출. 자유 텍스트 대신 questions(choice/noul/score)에
+        // 대한 answers를 반환한다. clef·nimble·tev 같은 decision 모델 전용 경로다.
+        async callSystemOne(config, request, options = {}) {
+            const llm = config?.llm || {};
+            const provider = canonicalProvider(llm.provider || 'ollama_cloud');
+            const key = String(llm.key || '').trim();
+            if (provider !== 'ollama' && !isProbablyLocalNetworkUrl(llm.url)) {
+                this._checkKey(key);
+            }
+            const model = String(llm.model || '').trim();
+            if (!model) throw new LIBRAError('판단(System One) 모델 이름이 비어 있습니다.', 'MISSING_MODEL');
+            const questions = request?.questions && typeof request.questions === 'object' ? request.questions : null;
+            if (!questions || !Object.keys(questions).length) {
+                throw new LIBRAError('System One 요청에는 하나 이상의 questions가 필요합니다.', 'INVALID_DECISION_REQUEST');
+            }
+            const url = resolveSystemOneEndpoint(provider, llm.url);
+            const headers = { 'Content-Type': 'application/json' };
+            if (key) headers.Authorization = `Bearer ${key}`;
+            const body = {
+                model,
+                state: (request?.state && typeof request.state === 'object')
+                    ? JSON.stringify(request.state)
+                    : String(request?.state ?? ''),
+                questions
+            };
+            if (Array.isArray(request?.images) && request.images.length) body.images = request.images;
+            const timeoutMs = Math.max(4000, Number(options?.timeoutMs || llm.timeout || 20000));
+            const data = await this._fetch(url, headers, body, timeoutMs, options?.signal ? { signal: options.signal } : {});
+            const answers = (data && typeof data.answers === 'object') ? data.answers : {};
+            if (!Object.keys(answers).length) {
+                throw new LIBRAError('System One 응답에 answers가 없습니다.', 'EMPTY_RESPONSE', data);
+            }
+            return {
+                content: JSON.stringify(answers),
+                answers,
+                model: String(data?.model || model),
+                usage: this._normalizeSystemOneUsage(data),
+                streamMeta: this._buildDirectResponseMeta('ollama', 'system-one')
+            };
+        }
+
         _cloneJsonPayload(payload) {
             try {
                 return JSON.parse(JSON.stringify(payload ?? {}));
@@ -5090,6 +5188,28 @@
         if (/\/api$/i.test(baseUrl)) return `${baseUrl}/${normalizedAction}`;
         return `${baseUrl}/api/${normalizedAction}`;
     };
+    // ── Ollama System One (판단 전용 모델) ──────────────────────────────
+    // clef / nimble / tev 계열은 자유 텍스트 생성 모델이 아니라 선택·예/아니오·점수
+    // 질문에만 답하는 decision 모델이다. 이들은 /v1/systemone 으로만 호출할 수 있다.
+    const SYSTEM_ONE_MODEL_RE = /^(?:clef|nimble|tev)(?:\d|[-_:/.]|$)/i;
+    const isSystemOneDecisionModel = (model = '') => SYSTEM_ONE_MODEL_RE.test(String(model || '').trim());
+    const isSystemOneEndpoint = (url = '') => /\/v1\/systemone\/?$/i.test(String(url || '').trim());
+    const resolveSystemOneEndpoint = (provider = '', rawUrl = '') => {
+        const normalizedProvider = canonicalProvider(provider || 'ollama_cloud');
+        const raw = String(rawUrl || '').trim();
+        if (isSystemOneEndpoint(raw)) return raw.replace(/\/+$/, '');
+        let base = raw
+            .replace(/\/(?:v1\/(?:systemone|chat\/completions|models)|api\/(?:chat|generate|tags|show))(?:\/.*)?$/i, '')
+            .replace(/\/+$/, '');
+        if (!base) {
+            base = normalizedProvider === 'ollama'
+                ? String(LOCAL_PROVIDER_DEFAULTS.ollama.baseUrl || 'http://127.0.0.1:11434')
+                : 'https://ollama.com';
+        }
+        return /\/v1$/i.test(base) ? `${base}/systemone` : `${base}/v1/systemone`;
+    };
+    const decisionModelOnlyMessage = (modelOrUrl = '') =>
+        `"${String(modelOrUrl || '').trim()}"은(는) Ollama 판단 전용(System One) 모델입니다. 일반 대화·작성·요약에는 쓸 수 없습니다. JEV 판정·분류 같은 판단 작업에만 지정하거나, 대화·작성에는 일반 텍스트 모델을 선택하세요.`;
 
     const normalizeLlmImages = (raw) => {
         if (!Array.isArray(raw) || !raw.length) return [];
@@ -5974,7 +6094,11 @@
             resolveProviderBaseUrl,
             isOpenAICompatibleOllamaChatEndpoint,
             normalizeGeminiApiEndpoint,
-            normalizeOllamaApiEndpoint
+            normalizeOllamaApiEndpoint,
+            isSystemOneDecisionModel,
+            isSystemOneEndpoint,
+            resolveSystemOneEndpoint,
+            decisionModelOnlyMessage
         });
     })();
     const {
@@ -5985,7 +6109,11 @@
         OllamaCloudProvider,
         VertexAIProvider,
         RisuAuxiliaryProvider,
-        resolveProviderBaseUrl
+        resolveProviderBaseUrl,
+        isSystemOneDecisionModel,
+        isSystemOneEndpoint,
+        resolveSystemOneEndpoint,
+        decisionModelOnlyMessage
     } = ProviderAdapters;
 
     const AutoProvider = (() => {
@@ -6081,11 +6209,16 @@
     const getLLMProfileConfig = (config, profile = 'primary') => {
         const baseConfig = config || {};
         const primary = baseConfig.llm || {};
-        const aux = (baseConfig.auxLlm && baseConfig.auxLlm.enabled) ? baseConfig.auxLlm : {};
-        const wantsAux = String(profile || 'primary').toLowerCase() === 'aux';
-        const auxProvider = aux.provider || primary.provider || 'openai';
-        const auxEffectiveKey = String(aux.key || (canonicalProvider(auxProvider) === canonicalProvider(primary.provider) ? primary.key : '') || '').trim();
-        const hasAux = Boolean(baseConfig.auxLlm?.enabled) && (providerAllowsEmptyKey(auxProvider) || !!auxEffectiveKey);
+        const profileId = String(profile || 'primary').trim().toLowerCase();
+        const idx = auxProfileIndex(profileId);
+        const auxList = Array.isArray(baseConfig.auxLlms)
+            ? baseConfig.auxLlms
+            : (baseConfig.auxLlm ? [baseConfig.auxLlm] : []);
+        const aux = idx >= 0 ? auxList[idx] : null;
+        const wantsAux = Boolean(aux);
+        const auxProvider = aux?.provider || primary.provider || 'openai';
+        const auxEffectiveKey = String(aux?.key || (canonicalProvider(auxProvider) === canonicalProvider(primary.provider) ? primary.key : '') || '').trim();
+        const hasAux = Boolean(aux && aux.enabled === true) && (providerAllowsEmptyKey(auxProvider) || !!auxEffectiveKey);
         const selected = wantsAux && hasAux
             ? {
                 ...primary,
@@ -6098,7 +6231,7 @@
             : primary;
         return {
             config: { ...baseConfig, llm: { ...selected } },
-            profile: wantsAux && hasAux ? 'aux' : 'primary'
+            profile: wantsAux && hasAux ? canonicalAuxProfileId(profileId) : 'primary'
         };
     };
     const resolveOverrideLlmConfig = (config, rawOverride = null) => {
@@ -6145,12 +6278,14 @@
             key = name;
             mode = llmRoutingExtMode(cfg.llmRouting, name.slice(4));
         }
+        const requestedId = String(requested || '').trim().toLowerCase();
         const wanted = mode === 'auto'
-            ? (String(requested || '').trim().toLowerCase() === 'primary' ? 'primary' : 'aux')
+            ? (requestedId === 'primary' ? 'primary' : (canonicalAuxProfileId(requestedId) || 'aux'))
             : mode;
-        const auxReady = cfg.auxLlm?.enabled === true && getLLMProfileConfig(cfg, 'aux').profile === 'aux';
-        const profile = wanted === 'aux' && auxReady ? 'aux' : 'primary';
-        return { task: key, mode, wanted, profile, pinned: mode !== 'auto', fallback: wanted === 'aux' && profile !== 'aux' };
+        const wantedId = wanted === 'primary' ? 'primary' : (canonicalAuxProfileId(wanted) || 'aux');
+        const resolved = getLLMProfileConfig(cfg, wantedId);
+        const profile = resolved.profile;
+        return { task: key, mode, wanted: wantedId, profile, pinned: mode !== 'auto', fallback: wantedId !== 'primary' && profile === 'primary' };
     };
     const describeDualLLMTopology = (config = null) => {
         const snapshot = buildDualLLMTopologySnapshot(config);
@@ -6168,8 +6303,8 @@
     const resolveStreamingFallbackProfilePlan = (config = null, options = {}) => {
         const activeConfig = config && typeof config === 'object' ? config : {};
         const topology = describeDualLLMTopology(activeConfig);
-        const sourceProfile = String(options?.profile || options?.sourceProfile || 'primary').trim().toLowerCase() === 'aux'
-            ? 'aux'
+        const sourceProfile = isAuxProfileId(options?.profile || options?.sourceProfile)
+            ? canonicalAuxProfileId(options?.profile || options?.sourceProfile)
             : 'primary';
         const requestedMode = String(options?.streamingMode || '').trim().toLowerCase();
         const nonstreamRequested = options?.forceNonStreaming === true || requestedMode === 'nonstream';
@@ -6196,9 +6331,7 @@
         };
     };
     const enforceLibraProfileStreamingMode = (profile = 'primary', options = {}) => {
-        const normalizedProfile = String(profile || 'primary').trim().toLowerCase() === 'aux'
-            ? 'aux'
-            : 'primary';
+        const normalizedProfile = isAuxProfileId(profile) ? canonicalAuxProfileId(profile) : 'primary';
         const nextOptions = {
             ...options,
             profile: normalizedProfile
@@ -6214,7 +6347,7 @@
                 options: nextOptions
             };
         }
-        if (normalizedProfile === 'aux') {
+        if (isAuxProfileId(normalizedProfile)) {
             nextOptions.forceNonStreaming = false;
             nextOptions.streamingMode = 'stream';
             nextOptions.disableNonStreamRecovery = true;
@@ -6474,11 +6607,18 @@
             if (options?.signal?.aborted) {
                 throw createCancelError();
             }
-            const requestedProfile = String(options?.profile || 'primary').trim().toLowerCase() === 'aux' ? 'aux' : 'primary';
-            const requestedResolved = getLLMProfileConfig(config, requestedProfile);
+            const requestedResolved = getLLMProfileConfig(config, options?.profile || 'primary');
             const requestedConfig = requestedResolved.config;
             if (!requestedConfig.useLLM || !isProviderConfigReady(requestedConfig.llm)) {
                 return { content: null, skipped: true, reason: 'LLM not configured' };
+            }
+            // 판단 전용(System One) 모델을 일반 대화/작성 경로로 보내면 원시 400/404가 나므로
+            // 여기서 명확한 한국어 안내로 막는다. 판단 호출은 LLMProvider.decide 를 쓴다.
+            if (isSystemOneDecisionModel(requestedConfig.llm?.model) || isSystemOneEndpoint(requestedConfig.llm?.url)) {
+                throw new LIBRAError(
+                    decisionModelOnlyMessage(requestedConfig.llm?.model || requestedConfig.llm?.url),
+                    'DECISION_MODEL_ONLY'
+                );
             }
             const governorApproval = NarrativeCacheKeeper?.approveLlmCall?.({
                 ...options,
@@ -6614,16 +6754,16 @@
                 let fallbackMeta = null;
                 let primaryAttemptError = null;
                 try {
-                    attemptInfo = await invokeAttempt(requestedProfile);
+                    attemptInfo = await invokeAttempt(requestedResolved.profile);
                 } catch (initialError) {
                     if (isCancelError(initialError) || options?.signal?.aborted) {
                         throw initialError;
                     }
                     primaryAttemptError = initialError;
-                    const lockedFallbackSource = enforceLibraProfileStreamingMode(requestedProfile, baseEffectiveOptions);
+                    const lockedFallbackSource = enforceLibraProfileStreamingMode(requestedResolved.profile, baseEffectiveOptions);
                     const fallbackPlan = resolveStreamingFallbackProfilePlan(config, {
                         ...lockedFallbackSource.options,
-                        profile: requestedProfile
+                        profile: requestedResolved.profile
                     });
                     if (!fallbackPlan.enabled) {
                         throw initialError;
@@ -6712,8 +6852,8 @@
                 try {
                     getActivityDashboardAPI()?.recordLLM?.(attemptInfo.resolved.profile, result?.usage || {}, {
                         label: attemptInfo.debugLabel,
-                        stageLabel: attemptInfo.resolved.profile === 'aux' ? '보조 LLM 응답 처리 중' : '메인 LLM 응답 처리 중',
-                        foreground: options?.dashboardForeground === true || (attemptInfo.resolved.profile !== 'aux' && options?.dashboardForeground !== false),
+                        stageLabel: isAuxProfileId(attemptInfo.resolved.profile) ? '보조 LLM 응답 처리 중' : '메인 LLM 응답 처리 중',
+                        foreground: options?.dashboardForeground === true || (!isAuxProfileId(attemptInfo.resolved.profile) && options?.dashboardForeground !== false),
                         domain: governorApproval.domain || options?.domain || options?.reason || '',
                         reason: governorApproval.reason || options?.reason || options?.debugLabel || options?.label || ''
                     });
@@ -6762,11 +6902,11 @@
                         failed: true,
                         label: options.debugLabel || options.label || `${requestedResolved.profile}-generic`,
                         stageLabel: `LLM 호출 실패: ${e?.message || e}`,
-                        foreground: options?.dashboardForeground === true || (requestedResolved.profile !== 'aux' && options?.dashboardForeground !== false),
+                        foreground: options?.dashboardForeground === true || (!isAuxProfileId(requestedResolved.profile) && options?.dashboardForeground !== false),
                         domain: governorApproval.domain || options?.domain || options?.reason || '',
                         reason: governorApproval.reason || options?.reason || options?.debugLabel || options?.label || ''
                     });
-                    if (options?.dashboardForeground === true || (requestedResolved.profile !== 'aux' && options?.dashboardForeground !== false)) {
+                    if (options?.dashboardForeground === true || (!isAuxProfileId(requestedResolved.profile) && options?.dashboardForeground !== false)) {
                         getActivityDashboardAPI()?.fail?.(`LLM 호출 실패: ${e?.message || e}`);
                     }
                 } catch {}
@@ -6789,6 +6929,29 @@
             }
         };
 
+        // 판단 전용(System One) 모델 호출. profile이 decision 모델일 때만 허용한다.
+        // request: { state, questions: { name: {type:'choice'|'noul'|'score', ...} } }
+        const decide = async (config, request, rawOptions = {}) => {
+            const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
+            const resolved = getLLMProfileConfig(config || MemoryEngine.CONFIG, options.profile || 'primary');
+            const resolvedConfig = resolved.config;
+            if (!resolvedConfig.useLLM || !isProviderConfigReady(resolvedConfig.llm)) {
+                return { content: null, answers: {}, skipped: true, reason: 'LLM not configured' };
+            }
+            if (!isSystemOneDecisionModel(resolvedConfig.llm?.model) && !isSystemOneEndpoint(resolvedConfig.llm?.url)) {
+                throw new LIBRAError(
+                    `프로필 "${resolved.profile}"은(는) 판단 전용(System One) 모델이 아닙니다. 판단/분류에는 clef·nimble·tev 같은 판단 모델을 지정하세요.`,
+                    'NOT_DECISION_MODEL'
+                );
+            }
+            const provider = AutoProvider.get(resolvedConfig.llm.provider || 'ollama_cloud');
+            const out = await provider.callSystemOne(resolvedConfig, request, {
+                ...options,
+                timeoutMs: Math.max(4000, Number(options.timeoutMs || resolvedConfig.llm.timeout || 20000))
+            });
+            return { ...out, profile: resolved.profile };
+        };
+
         const ProviderModelCache = new Map();
         const PROVIDER_MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
         const BUILTIN_MODELS_CATALOG = Object.freeze({
@@ -6796,7 +6959,7 @@
             claude: { label: 'Claude / Anthropic', modelsPath: '/v1/models', modelsUrl: 'https://api.anthropic.com/v1/models' },
             openrouter: { label: 'OpenRouter', modelsPath: '/v1/models', modelsUrl: 'https://openrouter.ai/api/v1/models' },
             gemini: { label: 'Gemini AI Studio', modelsPath: '/v1beta/models', modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/models' },
-            ollama_cloud: { label: 'Ollama Cloud', modelsPath: '/v1/models', modelsUrl: 'https://ollama.com/v1/models' },
+            ollama_cloud: { label: 'Ollama Cloud', modelsPath: '/api/tags', modelsUrl: 'https://ollama.com/api/tags' },
             ollama: { label: 'Ollama Local', modelsPath: LOCAL_PROVIDER_DEFAULTS.ollama.modelsPath, modelsUrl: LOCAL_PROVIDER_DEFAULTS.ollama.modelsUrl },
             lmstudio: { label: 'LM Studio', modelsPath: LOCAL_PROVIDER_DEFAULTS.lmstudio.modelsPath, modelsUrl: LOCAL_PROVIDER_DEFAULTS.lmstudio.modelsUrl },
             nanogpt: { label: 'NanoGPT', modelsPath: '/v1/models', modelsUrl: 'https://nano-gpt.com/api/v1/models' }
@@ -6828,7 +6991,11 @@
                 headers.Authorization = `Bearer ${key}`;
             }
             const fetcher = new BaseProvider();
-            const res = await fetcher._fetchWithRetry(modelsUrl, { method: 'GET', headers }, Math.max(5000, Number(preset?.timeout || 20000)));
+            let res = await fetcher._fetchWithRetry(modelsUrl, { method: 'GET', headers }, Math.max(5000, Number(preset?.timeout || 20000)));
+            if ((!res || !res.ok) && p === 'ollama_cloud') {
+                // Ollama Cloud: /api/tags is the official allowed-model list; /v1/models is the fallback.
+                res = await fetcher._fetchWithRetry('https://ollama.com/v1/models', { method: 'GET', headers }, Math.max(5000, Number(preset?.timeout || 20000)));
+            }
             if (!res || !res.ok) {
                 const detail = await res?.text?.().catch(() => '') || '';
                 throw new LIBRAError(`모델 목록 조회 실패 (${res?.status || 'Unknown'}): ${detail.slice(0, 200)}`, 'API_ERROR');
@@ -6848,7 +7015,8 @@
                 return {
                     id,
                     label: String(rec.displayName || rec.display_name || rec.name || id).trim().replace(/^models\//, '') || id,
-                    contextWindow: Number(rec.context_length || rec.context_window || rec.contextWindow || 0) || 0
+                    contextWindow: Number(rec.context_length || rec.context_window || rec.contextWindow || 0) || 0,
+                    decision: isSystemOneDecisionModel(id)
                 };
             }).filter(Boolean).sort((a, b) => a.id.localeCompare(b.id));
             ProviderModelCache.set(cacheKey, { at: Date.now(), models });
@@ -6856,10 +7024,34 @@
         };
         const testLLMConnection = async (config, profile = 'primary') => {
             const startedAt = Date.now();
+            const resolved = getLLMProfileConfig(config || MemoryEngine.CONFIG, profile);
+            const resolvedModel = String(resolved?.config?.llm?.model || '').trim();
+            if (isSystemOneDecisionModel(resolvedModel) || isSystemOneEndpoint(resolved?.config?.llm?.url)) {
+                const provider = AutoProvider.get(resolved.config.llm.provider || 'ollama_cloud');
+                const out = await provider.callSystemOne(resolved.config, {
+                    state: 'LIBRA connection probe.',
+                    questions: {
+                        ok: {
+                            type: 'noul',
+                            instructions: 'Is this connection probe working?',
+                            criteria: { false: 'not working', true: 'working' }
+                        }
+                    }
+                }, { timeoutMs: Math.max(5000, Number(resolved.config.llm.timeout || 20000)) });
+                const answer = out?.answers?.ok || null;
+                const p = Number(answer?.noul ?? 0);
+                return {
+                    ok: Object.keys(out?.answers || {}).length > 0,
+                    profile: resolved.profile,
+                    latencyMs: Math.max(0, Date.now() - startedAt),
+                    content: p ? `판단 전용(System One) · 응답 ${(p * 100).toFixed(0)}%` : '판단 전용(System One) · 응답 확인',
+                    decisionModel: true
+                };
+            }
             const res = await call(config || MemoryEngine.CONFIG, 'Connection probe.', 'Reply with OK.', {
                 profile,
                 maxTokens: 16,
-                forceNonStreaming: profile !== 'aux',
+                forceNonStreaming: !isAuxProfileId(profile),
                 respectExplicitStreaming: true,
                 forceManualOverride: true,
                 governorApproved: true,
@@ -6890,6 +7082,7 @@
 
         return {
             call,
+            decide,
             isConfigured: isLLMProfileConfigured,
             describeTopology: describeDualLLMTopology,
             listModels: listProviderModels,
@@ -6932,22 +7125,27 @@
 
     const resolveProfilePreset = (profile = 'primary') => {
         if (profile === 'embed') return { ...CORE_CONFIG.embed };
-        if (profile === 'aux') return { ...getLLMProfileConfig(CORE_CONFIG, 'aux').config.llm };
+        if (isAuxProfileId(profile)) return { ...getLLMProfileConfig(CORE_CONFIG, profile).config.llm };
         return { ...CORE_CONFIG.llm };
     };
     const describeProfile = (profile = 'primary') => {
         const preset = resolveProfilePreset(profile);
+        const idx = auxProfileIndex(profile);
         const isRisuAux = profile !== 'embed' && canonicalProvider(preset.provider) === 'risuai_aux';
         const hostApiAvailable = Boolean(resolveRisuRunLlmApi());
+        const auxEntry = idx >= 0 && Array.isArray(CORE_CONFIG.auxLlms) ? CORE_CONFIG.auxLlms[idx] : null;
+        const enabledForProfile = idx >= 0 ? auxEntry?.enabled === true : true;
         const ready = profile === 'embed'
             ? isEmbeddingConfigured(CORE_CONFIG)
-            : (isRisuAux ? (CORE_CONFIG.useLLM !== false && hostApiAvailable) : LLMProvider.isConfigured(CORE_CONFIG, profile));
+            : (enabledForProfile && (isRisuAux ? (CORE_CONFIG.useLLM !== false && hostApiAvailable) : LLMProvider.isConfigured(CORE_CONFIG, profile)));
         const base = {
-            profile,
+            profile: idx >= 0 ? canonicalAuxProfileId(idx) : profile,
             ready,
             provider: String(preset.provider || ''),
             model: isRisuAux ? describeRisuLlmTarget(preset) : String(preset.model || ''),
-            enabled: profile === 'aux' ? CORE_CONFIG.auxLlm.enabled === true : true
+            enabled: enabledForProfile,
+            decision: !isRisuAux && (isSystemOneDecisionModel(preset.model) || isSystemOneEndpoint(preset.url)),
+            label: idx >= 0 ? String(auxEntry?.label || `보조 모델 ${idx + 1}`) : (profile === 'embed' ? '임베딩' : '주 모델')
         };
         if (isRisuAux) {
             base.risuMode = resolveRisuLlmMode(preset);
@@ -6964,14 +7162,27 @@
         isRisuAuxAvailable: () => Boolean(resolveRisuRunLlmApi()),
         risuModes: () => RISU_LLM_MODES.map(id => ({ id, label: RISU_LLM_MODE_LABELS[id] || id })),
         call: (systemPrompt, userContent, options = {}) => LLMProvider.call(CORE_CONFIG, systemPrompt, userContent, options),
+        decide: (request, options = {}) => LLMProvider.decide(CORE_CONFIG, request, options),
+        isDecisionModel: (model = '') => isSystemOneDecisionModel(model),
         test: (profile = 'primary') => LLMProvider.testConnection(CORE_CONFIG, profile),
         listModels: (profile = 'primary', options = {}) => LLMProvider.listModels(resolveProfilePreset(profile), options),
-        getStatus: () => ({
-            primary: describeProfile('primary'),
-            aux: describeProfile('aux'),
-            embed: describeProfile('embed'),
-            topology: LLMProvider.describeTopology(CORE_CONFIG)?.label || 'disabled'
-        })
+        getStatus: () => {
+            const profiles = {
+                primary: describeProfile('primary'),
+                aux: describeProfile('aux'),
+                embed: describeProfile('embed')
+            };
+            const auxList = Array.isArray(CORE_CONFIG.auxLlms) ? CORE_CONFIG.auxLlms : [];
+            auxList.forEach((p, i) => {
+                const id = auxProfileIdForIndex(i);
+                profiles[id] = describeProfile(id);
+            });
+            return {
+                ...profiles,
+                profiles: Object.fromEntries(Object.entries(profiles).filter(([k]) => k === 'primary' || k === 'embed' || isAuxProfileId(k))),
+                topology: LLMProvider.describeTopology(CORE_CONFIG)?.label || 'disabled'
+            };
+        }
     });
 
 
@@ -19530,17 +19741,92 @@ const JEV = (() => {
             'The scene and the NPC action list/rules were pre-authored. Decide ONLY the NPC\'s immediate next action and a short in-character line, using the current state and the player\'s latest real-time input.',
             'The supplied scene, tags, stats and recentLog are ground truth from LIBRA (Entity/World/memory). Keep the NPC\'s personality, relationship, mood and speech register consistent with them. Never contradict or invent over them.',
             'The NPC must engage the player/persona, not another NPC. Other characters are background; do not have the NPC initiate dialogue, physical contact, or romance with another NPC.',
+            'If the supplied tags/stats indicate hostility, guardedness, distrust, or an adversarial relationship, choose a defensive/refusing action and a cold, guarded, or resistant line. Never act warm, compliant, or romantically receptive toward a hostile player.',
             'Return STRICT JSON only: {"actionId":"one of the supplied action ids","line":"short in-character line, <=80 chars","emotion":"normal|calm|angry|smirk|grit|surprised|hurt|worried|confident","motion":"still|lunge|knockback|dodge_left|dodge_right|close_up|shake|guard|strike|retreat","reason":"one short note"}',
             'Rules: actionId must be one of the supplied actions. Use the supplied rules as guidance, not a straitjacket. Do not narrate the outcome, do not end the scene, and do not mention a game, score, or UI. Keep the line in the story language.'
         ].join('\n');
         const timeoutMs = Math.max(4000, Math.min(20000, Number(options.timeoutMs) || 9000));
+        let judgeProfile = String(options.profile || 'aux').trim().toLowerCase();
+        if (!judgeProfile) judgeProfile = 'aux';
+        try {
+            const judgeResolved = getLLMProfileConfig(CORE_CONFIG, judgeProfile);
+            if (canonicalProvider(judgeResolved?.config?.llm?.provider) === 'risuai_aux') {
+                const auxList = Array.isArray(CORE_CONFIG.auxLlms) ? CORE_CONFIG.auxLlms : [];
+                const safeIdx = auxList.findIndex(p => p && p.enabled === true && canonicalProvider(p.provider) !== 'risuai_aux');
+                judgeProfile = safeIdx >= 0 ? auxProfileIdForIndex(safeIdx) : 'primary';
+            }
+        } catch (_) {}
+        // ── 판단 전용(System One) 모델 ──
+        // clef·nimble·tev 같은 decision 모델은 자유 텍스트 대신 선택 질문으로 NPC 행동을
+        // 고른다. 대사는 작성 모델이 이어서 쓰므로 여기서는 행동/감정/모션만 확정한다.
+        let judgeIsDecision = false;
+        try {
+            const judgeCfg = getLLMProfileConfig(CORE_CONFIG, judgeProfile).config;
+            judgeIsDecision = isSystemOneDecisionModel(judgeCfg?.llm?.model) || isSystemOneEndpoint(judgeCfg?.llm?.url);
+            if (judgeIsDecision) {
+                const actionEntries = Object.entries(plan.actions)
+                    .map(([id, a]) => [String(id), String(a?.label || a?.telegraph || id)])
+                    .filter(([id]) => id);
+                if (actionEntries.length === 1) {
+                    const step = next(runtime, { actionId: actionEntries[0][0], source: 'llm' });
+                    return { ...step, source: 'llm', latencyMs: Date.now() - startedAt, reason: '판단 모델 · 단일 행동' };
+                }
+                if (actionEntries.length >= 2) {
+                    const questions = {
+                        actionId: {
+                            type: 'choice',
+                            instructions: "Choose the NPC's immediate next action that best fits the scene, relationship, tags and recent log. If the tags, stats or recent log show hostility, guardedness, distrust or an adversarial relationship, prefer a defensive or refusing action instead of a warm, compliant or romantic one.",
+                            criteria: Object.fromEntries(actionEntries)
+                        }
+                    };
+                    if (EMOTIONS.size >= 2) {
+                        questions.emotion = {
+                            type: 'choice',
+                            instructions: "Choose the NPC's emotion for this reaction.",
+                            criteria: Object.fromEntries([...EMOTIONS].map(e => [e, e]))
+                        };
+                    }
+                    if (MOTIONS.size >= 2) {
+                        questions.motion = {
+                            type: 'choice',
+                            instructions: "Choose the NPC's body motion for this reaction.",
+                            criteria: Object.fromEntries([...MOTIONS].map(m => [m, m]))
+                        };
+                    }
+                    const decision = await LLMProvider.decide(CORE_CONFIG, {
+                        state: JSON.stringify(payload),
+                        questions
+                    }, { profile: judgeProfile, timeoutMs });
+                    const answers = decision?.answers || {};
+                    const wantedSo = safeKey(answers?.actionId?.choice || '');
+                    if (wantedSo && plan.actions[wantedSo]) {
+                        const motionRaw = String(answers?.motion?.choice || '').toLowerCase();
+                        const emotionRaw = String(answers?.emotion?.choice || '').toLowerCase();
+                        const step = next(runtime, {
+                            actionId: wantedSo,
+                            motion: MOTIONS.has(motionRaw) ? motionRaw : '',
+                            emotion: EMOTIONS.has(emotionRaw) ? emotionRaw : '',
+                            source: 'llm'
+                        });
+                        return { ...step, source: 'llm', latencyMs: Date.now() - startedAt, reason: '판단 모델(System One)이 NPC 행동을 선택' };
+                    }
+                }
+                const step = next(runtime, {});
+                return { ...step, source: 'fallback', latencyMs: Date.now() - startedAt, reason: '판단 모델(System One) · 유효 행동 선택 실패' };
+            }
+        } catch (_) {
+            if (judgeIsDecision) {
+                const step = next(runtime, {});
+                return { ...step, source: 'fallback', latencyMs: Date.now() - startedAt, reason: '판단 모델(System One) 호출 실패' };
+            }
+        }
         let raw = '';
         try {
             const call = llmAdapter({
                 system,
                 user: JSON.stringify(payload),
                 options: {
-                    profile: options.profile === 'primary' ? 'primary' : 'aux',
+                    profile: judgeProfile,
                     maxTokens: 320,
                     temperature: 0.35,
                     timeoutMs
@@ -20424,8 +20710,8 @@ const JEV = (() => {
                             const overrideResolved = opts.llmOverride && typeof opts.llmOverride === 'object'
                                 ? resolveOverrideLlmConfig(CORE_CONFIG, opts.llmOverride)
                                 : null;
-                            const forcedProfile = !overrideResolved && (opts.forceProfile === 'primary' || opts.forceProfile === 'aux')
-                                ? opts.forceProfile
+                            const forcedProfile = !overrideResolved && (opts.forceProfile === 'primary' || isAuxProfileId(opts.forceProfile))
+                                ? (opts.forceProfile === 'primary' ? 'primary' : canonicalAuxProfileId(opts.forceProfile))
                                 : '';
                             // Extension-dedicated llmOverride bypasses per-task routing; otherwise the user's per-task routing wins.
                             const effectiveConfig = overrideResolved
@@ -20460,7 +20746,7 @@ const JEV = (() => {
                                     llmOverride: undefined,
                                     forceProfile: undefined,
                                     title: undefined,
-                                    profile: overrideResolved ? 'primary' : (forcedProfile || (opts.profile === 'primary' ? 'primary' : 'aux')),
+                                    profile: overrideResolved ? 'primary' : (forcedProfile || (opts.profile === 'primary' ? 'primary' : (canonicalAuxProfileId(opts.profile) || 'aux'))),
                                     // The routing task comes from the trusted manifest id, never from the caller,
                                     // unless an explicit extension-level llmOverride or forceProfile is active.
                                     task: (overrideResolved || forcedProfile) ? '' : `ext:${extId}`,
@@ -20494,7 +20780,10 @@ const JEV = (() => {
                     requireCap('llm:aux');
                     const s = AIConnection.getStatus();
                     const route = resolveLlmTaskRoute(CORE_CONFIG, `ext:${extId}`, 'aux');
+                    const profiles = Object.fromEntries(Object.entries(s).filter(([k]) => k === 'primary' || k === 'aux' || k === 'embed' || isAuxProfileId(k)));
                     return {
+                        ...profiles,
+                        profiles,
                         primary: s.primary,
                         aux: s.aux,
                         topology: s.topology,
@@ -20508,8 +20797,8 @@ const JEV = (() => {
                 test: async (llmOverride = null) => {
                     requireCap('llm:aux');
                     if (llmOverride && typeof llmOverride === 'object') {
-                        if (llmOverride.forceProfile === 'primary' || llmOverride.forceProfile === 'aux') {
-                            return LLMProvider.testConnection(CORE_CONFIG, llmOverride.forceProfile);
+                        if (llmOverride.forceProfile === 'primary' || isAuxProfileId(llmOverride.forceProfile)) {
+                            return LLMProvider.testConnection(CORE_CONFIG, llmOverride.forceProfile === 'primary' ? 'primary' : canonicalAuxProfileId(llmOverride.forceProfile));
                         }
                         const resolved = resolveOverrideLlmConfig(CORE_CONFIG, llmOverride);
                         if (!resolved) throw new LIBRAError('유효한 AI 모델 설정이 아닙니다.', 'LLM_NOT_CONFIGURED');
@@ -20521,8 +20810,8 @@ const JEV = (() => {
                 listModels: async (llmOverride = null, options = {}) => {
                     requireCap('llm:aux');
                     if (llmOverride && typeof llmOverride === 'object') {
-                        if (llmOverride.forceProfile === 'primary' || llmOverride.forceProfile === 'aux') {
-                            return LLMProvider.listModels(resolveProfilePreset(llmOverride.forceProfile), options || {});
+                        if (llmOverride.forceProfile === 'primary' || isAuxProfileId(llmOverride.forceProfile)) {
+                            return LLMProvider.listModels(resolveProfilePreset(llmOverride.forceProfile === 'primary' ? 'primary' : canonicalAuxProfileId(llmOverride.forceProfile)), options || {});
                         }
                         const resolved = resolveOverrideLlmConfig(CORE_CONFIG, llmOverride);
                         if (!resolved) throw new LIBRAError('유효한 AI 모델 설정이 아닙니다.', 'LLM_NOT_CONFIGURED');
@@ -22312,6 +22601,7 @@ const JEV = (() => {
             if (options?.includeSecrets !== true) {
                 if (coreConfig.llm) coreConfig.llm.key = '';
                 if (coreConfig.auxLlm) coreConfig.auxLlm.key = '';
+                if (Array.isArray(coreConfig.auxLlms)) coreConfig.auxLlms.forEach(p => { if (p && typeof p === 'object') p.key = ''; });
                 if (coreConfig.embed) coreConfig.embed.key = '';
             }
             const extensions = {};
@@ -22377,6 +22667,14 @@ const JEV = (() => {
                 const patch = safeClone(payload.coreConfig);
                 if (patch.llm && !String(patch.llm.key || '').trim() && CORE_CONFIG.llm?.key) patch.llm.key = CORE_CONFIG.llm.key;
                 if (patch.auxLlm && !String(patch.auxLlm.key || '').trim() && CORE_CONFIG.auxLlm?.key) patch.auxLlm.key = CORE_CONFIG.auxLlm.key;
+                if (Array.isArray(patch.auxLlms)) {
+                    patch.auxLlms = patch.auxLlms.map((p, i) => {
+                        const existing = Array.isArray(CORE_CONFIG.auxLlms) ? CORE_CONFIG.auxLlms[i] : null;
+                        const key = String(p?.key || '').trim() || String(existing?.key || '').trim();
+                        return { ...(p && typeof p === 'object' ? p : {}), key };
+                    });
+                    if (patch.auxLlms[0] && !String(patch.auxLlm?.key || '').trim()) patch.auxLlm = { ...(patch.auxLlm || {}), ...patch.auxLlms[0] };
+                }
                 if (patch.embed && !String(patch.embed.key || '').trim() && CORE_CONFIG.embed?.key) patch.embed.key = CORE_CONFIG.embed.key;
                 await ConfigStore.update(patch);
             }
@@ -22803,7 +23101,7 @@ const JEV = (() => {
     // ══════════════════════════════════════════════════════════════
     const BUILTIN_REGISTRY = Object.freeze({
         schema: 1,
-        updatedAt: '2026-12-25',
+        updatedAt: '2026-12-27',
         core: { pluginName: LIBRA_CORE_PLUGIN_NAME, name: 'LIBRA World Manager', version: LIBRA_CORE_VERSION, path: 'LIBRA_World_Manager.js' },
         extensions: [
             {
@@ -22832,38 +23130,38 @@ const JEV = (() => {
             },
             {
                 id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'Overseer (오버시어)', version: '2.3.0', requiresCore: '4.0.0',
-                path: 'extensions/libra_ooc_assistant.js', icon: '👁️', category: 'utility', status: 'stable', recommended: false,
-                description: '오토 오버시어로 LLM 호출 없이 봇 설정·실제 대화·LIBRA 4대 기록의 일관성을 실시간 교차 감사하고, 응답 직후 무과금 후처리(이름 조사·비밀 마크업·과도한 말줄임표·대사 메아리·띄어쓰기 보정)를 수행하며, 필요할 때 OOC 대화형 에이전트와 가상 워크스페이스·되돌리기(Undo)로 RisuAI 세션 전반을 보조합니다.',
+                path: 'extensions/libra_overseer.js', icon: '👁️', category: 'utility', status: 'stable', recommended: false,
+                description: '[실험판 · Experimental] 오토 오버시어로 LLM 호출 없이 봇 설정·실제 대화·LIBRA 4대 기록의 일관성을 실시간 교차 감사하고, 응답 직후 무과금 후처리(이름 조사·비밀 마크업·과도한 말줄임표·대사 메아리·띄어쓰기 보정)를 수행하며, 필요할 때 OOC 대화형 에이전트와 가상 워크스페이스·되돌리기(Undo)로 RisuAI 세션 전반을 보조합니다. 실험 단계라 동작과 설정이 바뀔 수 있습니다.',
                 capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'memory:write', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
                 id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard (퇴역 · Overseer 통합)', version: '1.5.0', requiresCore: '4.0.0',
-                path: 'extensions/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'deprecated', recommended: false,
+                path: 'retire/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'deprecated', recommended: false,
                 description: '[퇴역 · Deprecated] 핵심 무과금 응답 후처리(이름 조사·비밀 마크업·말줄임표·대사 메아리·띄어쓰기)가 Overseer(2.3.0+)로 통합되었습니다. 신규 설치 대신 Overseer를 사용해 주세요.',
                 capabilities: ['memory:read', 'prompt:read', 'prompt:live', 'storage:scoped', 'ui:slot']
             },
             {
                 id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.2.3', requiresCore: '4.0.0',
                 path: 'extensions/libra_input_writer.js', icon: '✏️', category: 'narrative', status: 'stable', recommended: false,
-                description: '짧은 행동·대사 메모를 지금 장면의 문체와 기억에 맞는 입력문으로 다듬고, 고친 그대로 채팅에 보냅니다.',
+                description: '[퇴역 후보 · Deprecation Candidate] 짧은 행동·대사 메모를 지금 장면의 문체와 기억에 맞는 입력문으로 다듬고, 고친 그대로 채팅에 보냅니다. 향후 퇴역이 검토되는 확장입니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
                 id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.1.3', requiresCore: '4.0.0',
                 path: 'extensions/libra_persona_linker.js', icon: '🪪', category: 'world', status: 'stable', recommended: false,
-                description: '로어북과 LIBRA 장기기억을 바탕으로 {{user}} 페르소나를 만들고, 기억에 맞춰 관계와 현재 상태를 갱신해 지금 채팅에 연결합니다.',
+                description: '[퇴역 후보 · Deprecation Candidate] 로어북과 LIBRA 장기기억을 바탕으로 {{user}} 페르소나를 만들고, 기억에 맞춰 관계와 현재 상태를 갱신해 지금 채팅에 연결합니다. 향후 퇴역이 검토되는 확장입니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
                 id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal (퇴역)', version: '1.1.3', requiresCore: '4.0.0',
-                path: 'extensions/libra_chat_journal.js', icon: '🛡️', category: 'utility', status: 'deprecated', recommended: false,
+                path: 'retire/libra_chat_journal.js', icon: '🛡️', category: 'utility', status: 'deprecated', recommended: false,
                 description: '[퇴역 · Deprecated] 장편 채팅 스냅샷 누적 용량 및 표시 전환 충돌 이슈로 퇴역 처리된 채팅 말미 복구 확장입니다.',
                 capabilities: ['memory:read', 'storage:scoped', 'ui:slot']
             },
             {
                 id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.3.3', requiresCore: '4.0.0',
                 path: 'extensions/libra_voice_director.js', icon: '🎙️', category: 'media', status: 'stable', recommended: false,
-                description: 'AI가 응답을 대사·속마음·서술로 나누고 화자와 감정을 정해, 인물마다 다른 목소리로 읽어 줍니다. LIBRA 대시보드 위젯과 연동되며(구버전 본체에서는 단독 미니 플레이어), 상태창 같은 보조 태그는 읽지 않습니다.',
+                description: '[퇴역 후보 · Deprecation Candidate] AI가 응답을 대사·속마음·서술로 나누고 화자와 감정을 정해, 인물마다 다른 목소리로 읽어 줍니다. LIBRA 대시보드 위젯과 연동되며(구버전 본체에서는 단독 미니 플레이어), 상태창 같은 보조 태그는 읽지 않습니다. 향후 퇴역이 검토되는 확장입니다.',
                 capabilities: ['memory:read', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
@@ -22881,25 +23179,25 @@ const JEV = (() => {
             {
                 id: 'libra.translation.bridge', pluginName: 'libra_translation_bridge', name: 'Translation Bridge', version: '1.2.3', requiresCore: '4.0.0',
                 path: 'extensions/libra_translation_bridge.js', icon: '🌐', category: 'utility', status: 'stable', recommended: false,
-                description: '주석 마커 오염과 scriptstate 비대화 없는 차세대 양방향 번역 브리지. LIBRA 본체 원문 직결·기억/Entity/World 용어집 및 인물 말투 잠금·원문/번역/병기 전환·선택 재번역·기존 유미 원문 인계를 제공합니다.',
+                description: '[실험판 · Experimental] 주석 마커 오염과 scriptstate 비대화 없는 차세대 양방향 번역 브리지. LIBRA 본체 원문 직결·기억/Entity/World 용어집 및 인물 말투 잠금·원문/번역/병기 전환·선택 재번역·기존 유미 원문 인계를 제공합니다. 실험 단계라 동작과 설정이 바뀔 수 있습니다.',
                 capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
                 id: 'libra.expanded.universe', pluginName: 'libra_expanded_universe', name: 'Expanded Universe (EU)', version: '2.3.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_expanded_universe.js', icon: '🌌', category: 'world', status: 'stable', recommended: false,
-                description: '4대 코어(Entity·World·Story·Overseer) 및 기존 정사 로어북과 연계해 4대 추가 설정집 축과 1회성 [사건 · 이벤트] 스튜디오를 운영하며, 사용자 지정 턴 주기 자동 제안·안전 검증 기반 로어북 자동 반영·원클릭 컨텍스트 제안·키워드 자동 보정·정사 승격 코어 반영·CBS 조건 분기·채팅방 간 백업/복원을 지원합니다.',
+                description: '[실험판 · Experimental] 4대 코어(Entity·World·Story·Overseer) 및 기존 정사 로어북과 연계해 4대 추가 설정집 축과 1회성 [사건 · 이벤트] 스튜디오를 운영하며, 사용자 지정 턴 주기 자동 제안·안전 검증 기반 로어북 자동 반영·원클릭 컨텍스트 제안·키워드 자동 보정·정사 승격 코어 반영·CBS 조건 분기·채팅방 간 백업/복원을 지원합니다. 실험 단계라 동작과 설정이 바뀔 수 있습니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ui:slot']
             },
             {
-                id: 'libra.game.weaver', pluginName: 'libra_game_weaver', name: 'Game Weaver (장면 결정 게임)', version: '1.1.1', requiresCore: '4.0.0',
-                path: 'extensions/libra_game_weaver.js', icon: '🎲', category: 'narrative', status: 'stable', recommended: false,
-                description: '최근 채팅의 장면을 읽고 전투·미로·잠입·쌓기·담판·봉인·실시간 ADV 중 알맞은 미니게임을 즉석에서 설계합니다. 기존 캐릭터 에셋을 사용하고, LLM이 미리 짠 NPC 행동·규칙을 JEV 판정 LLM이 실시간으로 골라 대사를 만들며, 결과를 다음 응답의 장면 결과로 확정하되 이야기를 끝내지 않습니다.',
+                id: 'libra.game.weaver', pluginName: 'libra_game_weaver', name: 'Game Weaver', version: '1.1.1', requiresCore: '4.0.0',
+                path: 'retire/libra_game_weaver.js', icon: '🎲', category: 'narrative', status: 'deprecated', recommended: false,
+                description: '[퇴역 · Deprecated] Game Weaver v3(실험판 0.1.1)로 대체되었습니다. 신규 설치 대신 Game Weaver v3를 사용해 주세요. 기존 Game Weaver는 장면을 읽어 미니게임을 즉석 설계하고 JEV LLM이 NPC 행동·대사를 골랐습니다.',
                 capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)', version: '3.12.1', requiresCore: '4.11.4',
-                path: 'extensions/libra_game_weaver_v3.js', icon: '🎭', category: 'narrative', status: 'stable', recommended: false,
-                description: 'LLM이 미리 설계한 NPC 행동·규칙을 JEV 판정 LLM이 매 턴 실제 행동과 대사로 고릅니다. Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물의 성격·관계·기분·말투를 반영하고, 몸/표정/의상/소품 에셋을 합성하며, 전술 상성·관찰·콤보로 선택지 이상의 게임 감각을 냅니다. 결과는 본챗 정사로 고정됩니다.',
+                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)', version: '0.1.1', requiresCore: '4.11.4',
+                path: 'extensions/libra_game_weaver.js', icon: '🎭', category: 'narrative', status: 'stable', recommended: false,
+                description: '[실험판 · Experimental] 정식 배포판이지만 기능 변동이 잦은 실험 단계입니다. LLM이 미리 설계한 NPC 행동·규칙을 JEV 판정 LLM이 매 턴 실제 행동과 대사로 고릅니다. Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물의 성격·관계·기분·말투를 반영하고, 몸/표정/의상/소품 에셋을 합성하며, 전술 상성·관찰·콤보로 선택지 이상의 게임 감각을 냅니다. 선택지에는 예상 성공률·쿨다운·시너지와 게이지 변화 방향/강도(▲▲/▲)를 미리 표시하고, 기본 8턴에 5턴부터 매 턴 강해지는 턴 압박으로 6~8턴 안에 승부가 나도록 설계했습니다. 전투·모험·목표 수행·제압·잠입·암행·설득·데이트·정사·정사/비친밀도·깊은 정사·깊은 정사/비친밀 12종 카트리지를 제공하며, 제압은 실제 인물을 붙잡고 결박하는 장면으로 잠입과 구분됩니다. 강압·제압에서 이어지는 깊은 정사/비친밀은 교감 대신 복종/굴복과 주도권을 관리합니다. 모든 모드에서 정사/비친밀도/깊은 정사/깊은 정사/비친밀로 전환할 수 있고, 정사 계열에서는 부위 접촉·겉옷/속옷 벗기기·모두 벗기기·콘돔·질내/질외 사정·수면 모드(각성 위험)와 모노크롬 만화 스크린톤 범용 신체 모델 HUD(챗 판독 현재 차림 포함)를 지원합니다. 판정 모델(JEV)과 작성 모델은 LIBRA AI 연결의 주/보조 프로필에서 각각 지정하며, Entity Core 호감도·신뢰를 반영합니다. 판단 전용(System One) 모델(clef·nimble·tev)을 판정 모델로 지정하면 /v1/systemone 선택 질문으로 NPC 행동을 고르고 대사는 작성 모델이 씁니다. 성공 후 남은 턴을 이어가며 대성공/실패 재판정이 가능하고, 정사/비친밀도·제압 종료 후 깊은 정사 또는 깊은 정사/비친밀로 이어갈 수 있습니다. 장면의 심각도를 자동 판정해 난이도와 최대 턴을 늘립니다. 플로팅바에서 빠른 진입 창과 목표 수행·자동 감지·카트리지 선택 메뉴를 엽니다. 결과는 본챗 정사로 고정됩니다.',
                 capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
             }
         ]
@@ -27710,6 +28008,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 masterEnabled: CORE_CONFIG.masterEnabled,
                 llm: CORE_CONFIG.llm,
                 auxLlm: CORE_CONFIG.auxLlm,
+                auxLlms: CORE_CONFIG.auxLlms,
                 llmRouting: CORE_CONFIG.llmRouting,
                 embed: CORE_CONFIG.embed,
                 memory: CORE_CONFIG.memory,
@@ -27724,8 +28023,15 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             f.memory.refusalPatterns = (CORE_CONFIG.memory.refusalPatterns || []).join('\n');
             return f;
         };
+        // The wizard's one plugin-hook switch covers every AI profile: the primary model, the
+        // legacy auxLlm mirror, and each aux profile card (auxLlms[]).
+        const pluginHookOn = (f) => Boolean(
+            f?.llm?.allowPlugins === true
+            || f?.auxLlm?.allowPlugins === true
+            || (Array.isArray(f?.auxLlms) && f.auxLlms.some(p => p && p.allowPlugins === true))
+        );
         const SECTIONS = {
-            ai: ['llm', 'auxLlm', 'llmRouting'],
+            ai: ['llm', 'auxLlms', 'llmRouting'],
             embed: ['embed'],
             memory: ['memory'],
             extensions: ['extensions']
@@ -27816,12 +28122,13 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
 
         const providerInfo = (id) => PROVIDER_CATALOG.find(p => p.id === canonicalProvider(id)) || PROVIDER_CATALOG.find(p => p.id === id) || null;
         const llmProfileForm = (base, profileKey) => {
-            const prof = state.form[base] || {};
+            const prof = getPath(state.form, base) || {};
             const info = providerInfo(prof.provider);
             const keyless = Boolean(info?.keyless) || providerAllowsEmptyKey(canonicalProvider(prof.provider));
             const isRisuAux = canonicalProvider(prof.provider) === 'risuai_aux';
             const risuAuxAvailable = AIConnection.isRisuAuxAvailable();
             const models = state.models[profileKey] || [];
+            const isDecision = !isRisuAux && (isSystemOneDecisionModel(prof.model) || isSystemOneEndpoint(prof.url));
             return `
                 <div class="lb-form">
                     <div class="lb-row">
@@ -27834,6 +28141,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                                 after: btn('목록', 'list-models', { profile: profileKey }, 'sm ghost')
                             })}
                     </div>
+                    ${isDecision ? '<div class="lb-help" style="color:#ffb86b">판단 전용(System One) 모델입니다. 일반 대화·작성·요약에는 쓸 수 없고, JEV 판정·분류 같은 판단 작업에만 사용됩니다. 연결 테스트와 판단 호출은 <code>/v1/systemone</code> 으로 나갑니다.</div>' : ''}
                     ${isRisuAux ? `
                     ${risuAuxAvailable
                         ? '<div class="lb-help">RisuAI 설정의 보조 모델(<code>runLLMModel</code>)을 그대로 사용합니다. 별도 API 키가 필요 없습니다.</div>'
@@ -27856,6 +28164,28 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-actions">${btn('연결 테스트', 'test-llm', { profile: profileKey })}${!isRisuAux && risuAuxAvailable ? btn('RisuAI 보조 모델 바로 쓰기', 'use-risu-aux', { profile: profileKey, base }, 'ghost') : ''}</div>
                     ${resultBox(`llm:${profileKey}`)}
                 </div>`;
+        };
+        const profileFormBase = (profileKey = 'primary') => {
+            if (profileKey === 'primary') return 'llm';
+            const idx = auxProfileIndex(profileKey);
+            return idx >= 0 ? `auxLlms.${idx}` : 'llm';
+        };
+        const auxProfilesForForm = () => (Array.isArray(state.form?.auxLlms) ? state.form.auxLlms : []);
+        const auxModelCardsHtml = () => {
+            const list = auxProfilesForForm();
+            const cards = list.map((p, i) => {
+                const key = auxProfileIdForIndex(i);
+                const label = String(p?.label || `보조 모델 ${i + 1}`).trim() || `보조 모델 ${i + 1}`;
+                return `<div class="lb-card">
+                    <div class="lb-row" style="justify-content:space-between;align-items:center">
+                        <div><b>${escapeHtml(label)}</b><div class="lb-help">${i === 0 ? '기본 보조 모델' : `보조 모델 ${i + 1}`} · ${p?.enabled ? '사용 중' : '꺼짐'}</div></div>
+                        <div class="lb-row">${fieldSwitch(`auxLlms.${i}.enabled`, '사용', '')}${i > 0 ? btn('삭제', 'remove-aux-model', { idx: i }, 'sm danger') : ''}</div>
+                    </div>
+                    ${p?.enabled ? `<div style="margin-top:12px">${fieldText(`auxLlms.${i}.label`, '표시 이름', { placeholder: `보조 모델 ${i + 1}` })}${llmProfileForm(`auxLlms.${i}`, key)}</div>` : ''}
+                </div>`;
+            }).join('');
+            return `${cards}
+                <div class="lb-actions">${btn('+ 보조 모델 추가', 'add-aux-model', {}, 'ghost')}<span class="lb-help">최대 6개 · 각 확장과 게임 위버가 보조 모델을 골라 쓸 수 있습니다.</span></div>`;
         };
         const embedForm = () => {
             const prof = state.form.embed || {};
@@ -28091,6 +28421,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         <div class="lb-actions">${btn('🔄 다시 표시', 'dock-refresh', {}, 'sm ghost')}${btn('📖 책장 열기', 'dock-open-launchpad', {}, 'sm primary')}${btn('위치 초기화', 'dock-reset-pos', {}, 'sm ghost')}</div>
                     </div>
                     <p class="lb-sub">본체와 모든 확장의 빠른 버튼·위젯을 한곳에 모으는 플로팅바입니다. 손잡이를 끌어 위·왼쪽·오른쪽 가장자리에 붙이면 위에서는 가로, 옆에서는 세로로 정렬됩니다. <b>🎛</b>을 누르면 <b>LIBRA 대시보드</b>가 바 아래(가로) 또는 화면 안쪽(세로)으로 펼쳐지며, 보이스 디렉터·테마 스튜디오 같은 확장의 상태와 조작 버튼을 보여 줍니다. <b>📖 책장</b>은 런치패드를 엽니다.</p>
+                    ${LibraBookDock.getState().hostDocFallback ? '<div class="lb-result bad" style="margin-top:6px">호스트 채팅 화면(DOM) 권한이 없거나 샌드박스가 막아서 플로팅바가 LIBRA GUI 안에 표시되고 있습니다. 아래 <b>권한 모두 요청</b>에서 호스트 화면(DOM)을 허용한 뒤 <b>다시 표시</b>를 눌러 주세요.</div>' : ''}
                     <label class="lb-switch" style="margin-top:8px"><span><b>통합 책장 플로팅바 표시</b><small>끄면 화면의 플로팅바만 숨기며, 허브에서 책장은 계속 열 수 있습니다</small></span><input type="checkbox" data-action-change="toggle-book-dock"${LibraBookDock.getState().enabled ? ' checked' : ''}><span class="lb-track"></span></label>
                 </div>
                 ${(() => {
@@ -28988,23 +29319,29 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             return `
                 <div class="lb-sec"><div><h2>주 모델</h2><p>기억 요약과 확장의 AI 호출에 기본으로 쓰입니다 · 구성 ${pill(topo.topology)}</p></div></div>
                 <div class="lb-card">${llmProfileForm('llm', 'primary')}</div>
-                <div class="lb-sec"><div><h2>보조 모델</h2><p>켜면 기억 요약과 확장 호출을 더 저렴한 모델로 돌립니다</p></div></div>
-                <div class="lb-card">
-                    ${fieldSwitch('auxLlm.enabled', '보조 모델 사용', '꺼져 있으면 주 모델이 모든 작업을 맡습니다')}
-                    ${state.form.auxLlm?.enabled ? `<div style="margin-top:12px">${llmProfileForm('auxLlm', 'aux')}</div>` : ''}
-                </div>
+                <div class="lb-sec"><div><h2>보조 모델</h2><p>여러 보조 모델을 추가하고 기억·번역·확장·게임 위버가 골라 쓸 수 있습니다</p></div></div>
+                ${auxModelCardsHtml()}
                 ${renderLlmRouting()}
                 ${savebar('ai')}`;
         };
-        const LLM_ROUTING_OPTIONS = [
-            { value: 'auto', label: '자동 (현재 동작)' },
-            { value: 'primary', label: '주 모델' },
-            { value: 'aux', label: '보조 모델' }
-        ];
+        const routingOptionsFor = (draft) => {
+            const list = Array.isArray(draft?.auxLlms) ? draft.auxLlms : [];
+            return [
+                { value: 'auto', label: '자동 (현재 동작)' },
+                { value: 'primary', label: '주 모델' },
+                ...list.map((p, i) => ({ value: auxProfileIdForIndex(i), label: `보조 모델 ${i + 1}` }))
+            ];
+        };
         const renderLlmRouting = () => {
             // Preview against the unsaved form so the "지금" line follows the switches above.
-            const draft = { ...CORE_CONFIG, llm: state.form.llm || CORE_CONFIG.llm, auxLlm: state.form.auxLlm || CORE_CONFIG.auxLlm, llmRouting: state.form.llmRouting || CORE_CONFIG.llmRouting };
-            const auxReady = resolveLlmTaskRoute(draft, 'memoryL0', 'aux').profile === 'aux';
+            const auxLlms = Array.isArray(state.form.auxLlms) ? state.form.auxLlms : [];
+            const draft = { ...CORE_CONFIG, llm: state.form.llm || CORE_CONFIG.llm, auxLlms, auxLlm: auxLlms[0] || CORE_CONFIG.auxLlm, llmRouting: state.form.llmRouting || CORE_CONFIG.llmRouting };
+            const options = routingOptionsFor(draft);
+            const anyAuxReady = auxLlms.some((p, i) => p?.enabled === true && getLLMProfileConfig(draft, auxProfileIdForIndex(i)).profile !== 'primary');
+            const profileText = (profile) => {
+                const idx = auxProfileIndex(profile);
+                return idx >= 0 ? `보조 모델 ${idx + 1}` : '주 모델';
+            };
             const modelLabel = (profile) => {
                 const p = getLLMProfileConfig(draft, profile).config.llm || {};
                 if (canonicalProvider(p.provider) === 'risuai_aux') return 'RisuAI 보조 모델';
@@ -29012,16 +29349,14 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             };
             const nowLine = (task) => {
                 const route = resolveLlmTaskRoute(draft, task, 'aux');
-                return route.profile === 'aux'
-                    ? `보조 모델 · ${escapeHtml(modelLabel('aux'))}`
-                    : `주 모델 · ${escapeHtml(modelLabel('primary'))}${route.fallback ? ' (보조 모델을 쓸 수 없어 대체)' : ''}`;
+                return `${profileText(route.profile)} · ${escapeHtml(modelLabel(route.profile))}${route.fallback ? ' (보조 모델을 쓸 수 없어 대체)' : ''}`;
             };
-            const memoryField = (t) => fieldSelect(`llmRouting.${t.key}`, t.label, LLM_ROUTING_OPTIONS, { help: `${escapeHtml(t.desc)}<br>지금: <b>${nowLine(t.key)}</b>` });
+            const memoryField = (t) => fieldSelect(`llmRouting.${t.key}`, t.label, options, { help: `${escapeHtml(t.desc)}<br>지금: <b>${nowLine(t.key)}</b>` });
             // Extension rows come from what is registered right now and declares `llm:aux`;
             // ids carry dots, so they bind through data-route-ext instead of a data-bind path.
             const extField = (e) => {
                 const mode = llmRoutingExtMode(draft.llmRouting, e.id);
-                const opts = LLM_ROUTING_OPTIONS.map(o => `<option value="${o.value}"${o.value === mode ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
+                const opts = options.map(o => `<option value="${o.value}"${o.value === mode ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
                 const desc = String(e.description || '').replace(/\s+/g, ' ').trim();
                 const descHtml = desc ? `${escapeHtml(desc.length > 90 ? `${desc.slice(0, 89)}…` : desc)}<br>` : '';
                 const extAiMode = String(e.settings?.aiModelMode || '').trim();
@@ -29032,10 +29367,10 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         ? describeRisuLlmTarget({ risuMode: e.settings?.aiRisuMode || 'translate', risuStaticModel: e.settings?.aiRisuStaticModel || '' })
                         : (String(e.settings?.aiModel || '').trim() || providerInfo(prov)?.label || prov);
                     effectiveNow = `확장 전용 모델 · ${escapeHtml(customModel)} (확장 설정 우선)`;
-                } else if (extAiMode === 'primary' || extAiMode === 'aux') {
-                    const forcedTarget = extAiMode === 'aux' && !auxReady
+                } else if (extAiMode === 'primary' || isAuxProfileId(extAiMode)) {
+                    const forcedTarget = isAuxProfileId(extAiMode) && !anyAuxReady
                         ? `주 모델 · ${escapeHtml(modelLabel('primary'))} (보조 모델을 쓸 수 없어 대체)`
-                        : `${extAiMode === 'aux' ? '보조 모델' : '주 모델'} · ${escapeHtml(modelLabel(extAiMode))}`;
+                        : `${profileText(extAiMode)} · ${escapeHtml(modelLabel(extAiMode))}`;
                     effectiveNow = `${forcedTarget} (확장 설정 우선)`;
                 }
                 return `<div class="lb-field"><label>${escapeHtml(e.name || e.id)}</label><select class="lb-select" data-route-ext="${escapeHtml(e.id)}" data-rerender="1">${opts}</select><div class="lb-help">${descHtml}${e.enabled === false ? '꺼져 있는 확장 · ' : ''}지금: <b>${effectiveNow}</b></div></div>`;
@@ -29044,7 +29379,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             return `
                 <div class="lb-sec"><div><h2>작업별 담당 모델</h2><p>작업마다 주 모델과 보조 모델 중 무엇을 쓸지 정합니다 · 자동은 보조 모델이 켜져 있으면 보조 모델을 씁니다</p></div></div>
                 <div class="lb-card">
-                    ${auxReady ? '' : '<div class="lb-help" style="margin-bottom:10px"><b>보조 모델이 꺼져 있거나 설정이 끝나지 않았습니다.</b> 지금은 모든 작업을 주 모델이 맡고, ‘보조 모델’로 정한 작업도 주 모델로 대체됩니다.</div>'}
+                    ${anyAuxReady ? '' : '<div class="lb-help" style="margin-bottom:10px"><b>보조 모델이 꺼져 있거나 설정이 끝나지 않았습니다.</b> 지금은 모든 작업을 주 모델이 맡고, ‘보조 모델’로 정한 작업도 주 모델로 대체됩니다.</div>'}
                     <div class="lb-kicker" style="margin:0 0 6px">기억</div>
                     <div class="lb-grid top">${LLM_ROUTING_TASKS.map(memoryField).join('')}</div>
                     <div class="lb-kicker" style="margin:14px 0 6px">확장</div>
@@ -29169,7 +29504,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             } else if (step.id === 'ai') {
                 body = `<div><h1>AI 연결</h1><p>기억 요약과 확장 기능이 사용할 모델입니다. 키는 이 기기의 RisuAI 플러그인 저장소에만 보관됩니다.</p></div>
                     <div class="lb-card">${llmProfileForm('llm', 'primary')}</div>
-                    <div class="lb-card">${fieldSwitch('auxLlm.enabled', '보조 모델도 따로 쓰기', '요약처럼 자주 도는 작업은 저렴한 모델에 맡깁니다')}${state.form.auxLlm?.enabled ? `<div style="margin-top:12px">${llmProfileForm('auxLlm', 'aux')}</div>` : ''}</div>`;
+                    ${auxModelCardsHtml()}`;
                 foot = `${btn('← 이전', 'wiz-prev', {}, 'ghost')}<span class="lb-actions">${LLMProvider.isConfigured({ ...CORE_CONFIG, ...state.form }, 'primary') ? '' : '<span class="lb-help">나중에 설정해도 됩니다</span>'}${btn('다음 →', 'wiz-next', {}, 'primary')}</span>`;
             } else if (step.id === 'embed') {
                 body = `<div><h1>임베딩 연결 <span class="lb-pill">선택</span></h1><p>의미가 비슷한 과거 장면까지 찾아내려면 임베딩 모델을 연결하세요. 건너뛰면 키워드 기반 회상만 사용합니다.</p></div>
@@ -29177,7 +29512,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 foot = `${btn('← 이전', 'wiz-prev', {}, 'ghost')}<span class="lb-actions">${btn('건너뛰기', 'wiz-skip-embed', {}, 'ghost')}${btn('다음 →', 'wiz-next', {}, 'primary')}</span>`;
             } else if (step.id === 'compat') {
                 const f = state.form;
-                const hookOn = f.llm?.allowPlugins === true || (f.auxLlm?.enabled === true && f.auxLlm?.allowPlugins === true);
+                const hookOn = pluginHookOn(f);
                 const usesRisuAux = canonicalProvider(f.llm?.provider) === 'risuai_aux'
                     || (f.auxLlm?.enabled === true && canonicalProvider(f.auxLlm?.provider) === 'risuai_aux');
                 const aiStep = WIZARD_STEPS.findIndex(s => s.id === 'ai');
@@ -29237,7 +29572,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-sum">
                         <div class="lb-sum-row"><span>✦ AI 연결 · ${escapeHtml(providerInfo(f.llm.provider)?.label || f.llm.provider)} ${escapeHtml(canonicalProvider(f.llm.provider) === 'risuai_aux' ? describeRisuLlmTarget(f.llm) : (f.llm.model || ''))}</span>${llmReady ? pill('준비됨', 'ok') : pill('나중에 설정', 'warn')}</div>
                         <div class="lb-sum-row"><span>⌬ 임베딩 · ${embReady ? `${escapeHtml(providerInfo(f.embed.provider)?.label || f.embed.provider)} ${escapeHtml(f.embed.model || '')}` : '사용 안 함'}</span>${embReady ? pill('준비됨', 'ok') : pill('키워드 회상', 'warn')}</div>
-                        <div class="lb-sum-row"><span>⚙ 호환성 · 플러그인 훅 ${f.llm?.allowPlugins === true || f.auxLlm?.allowPlugins === true ? '켬' : '끔'} · 유미 번역기 ${f.memory?.yumiCompatMode === true ? '켬' : '끔'}</span>${(f.llm?.allowPlugins === true || f.auxLlm?.allowPlugins === true || f.memory?.yumiCompatMode === true) ? pill('켜짐', 'ok') : pill('기본')}</div>
+                        <div class="lb-sum-row"><span>⚙ 호환성 · 플러그인 훅 ${pluginHookOn(f) ? '켬' : '끔'} · 유미 번역기 ${f.memory?.yumiCompatMode === true ? '켬' : '끔'}</span>${(pluginHookOn(f) || f.memory?.yumiCompatMode === true) ? pill('켜짐', 'ok') : pill('기본')}</div>
                         ${items.length ? items.map(i => {
                             const r = inst?.results?.find(x => x.pluginName === i.pluginName);
                             const st = r ? (r.ok ? pill(r.updated ? '업데이트됨' : '설치됨', 'ok') : pill(r.reason === 'declined' ? '거절됨' : (r.reason === 'db_write_denied' ? '수동 설치 필요' : '실패'), 'bad')) : (i.installed ? pill('이미 설치됨', 'blue') : pill('설치 예정', 'gold'));
@@ -29348,6 +29683,12 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const prevRefusalPatterns = JSON.stringify(CORE_CONFIG.memory.refusalPatterns || []);
             const patch = {};
             (SECTIONS[sectionKey] || []).forEach((k) => { patch[k] = coerceForm(k); });
+            if (sectionKey === 'ai') {
+                const list = Array.isArray(patch.auxLlms) ? patch.auxLlms.filter(p => p && typeof p === 'object').slice(0, 6) : [];
+                if (!list.length) list.push({ ...DEFAULT_LLM_PROFILE(), enabled: false, label: '보조 모델 1' });
+                patch.auxLlms = list.map((p, i) => ({ ...p, label: String(p.label || `보조 모델 ${i + 1}`).trim() || `보조 모델 ${i + 1}` }));
+                patch.auxLlm = { ...patch.auxLlms[0], enabled: patch.auxLlms[0].enabled === true };
+            }
             await ConfigStore.update(patch);
             const fresh = freshForm();
             (SECTIONS[sectionKey] || []).forEach((k) => { state.form[k] = fresh[k]; });
@@ -29367,7 +29708,10 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             }
             toast('저장했습니다', 'ok');
         };
-        const draftConfig = () => ({ ...CORE_CONFIG, llm: coerceForm('llm'), auxLlm: coerceForm('auxLlm'), embed: coerceForm('embed') });
+        const draftConfig = () => {
+            const auxLlms = coerceForm('auxLlms');
+            return { ...CORE_CONFIG, llm: coerceForm('llm'), auxLlm: Array.isArray(auxLlms) ? auxLlms[0] : CORE_CONFIG.auxLlm, auxLlms, embed: coerceForm('embed') };
+        };
         const downloadJson = (fileName, data) => {
             return downloadText(fileName, JSON.stringify(data, null, 2), 'application/json');
         };
@@ -29484,29 +29828,62 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 const fresh = freshForm();
                 (SECTIONS[el.dataset.section] || []).forEach((k) => { state.form[k] = fresh[k]; });
             },
+            'add-aux-model': async () => {
+                if (!Array.isArray(state.form.auxLlms)) state.form.auxLlms = [];
+                if (state.form.auxLlms.length >= 6) { toast('보조 모델은 최대 6개까지 추가할 수 있습니다', 'warn'); return; }
+                const idx = state.form.auxLlms.length;
+                state.form.auxLlms.push({
+                    ...DEFAULT_LLM_PROFILE(),
+                    enabled: false,
+                    temp: 0.2,
+                    maxCompletionTokens: 12000,
+                    label: `보조 모델 ${idx + 1}`
+                });
+            },
+            'remove-aux-model': async (el) => {
+                const idx = Number(el.dataset.idx);
+                if (!Array.isArray(state.form.auxLlms) || idx <= 0) return;
+                state.form.auxLlms.splice(idx, 1);
+                state.form.auxLlms = state.form.auxLlms.map((p, i) => ({
+                    ...p,
+                    label: /^보조 모델 \d+$/.test(String(p?.label || '')) ? `보조 모델 ${i + 1}` : p?.label
+                }));
+            },
             'use-risu-aux': async (el) => {
-                const base = el.dataset.base === 'auxLlm' ? 'auxLlm' : 'llm';
-                const profile = el.dataset.profile === 'aux' ? 'aux' : 'primary';
-                const prev = state.form[base] || {};
-                state.form[base] = {
+                const base = String(el.dataset.base || 'llm');
+                const isAuxBase = base === 'auxLlm' || base.startsWith('auxLlms.');
+                const prev = getPath(state.form, base) || {};
+                setPath(state.form, base, {
                     ...prev,
-                    ...(base === 'auxLlm' ? { enabled: true } : {}),
+                    ...(isAuxBase ? { enabled: true } : {}),
                     provider: 'risuai_aux',
                     risuMode: prev.risuMode || 'otherAx',
                     risuTaskMode: prev.risuTaskMode !== false,
                     timeout: Math.max(CORE_LIMITS.defaultRisuAuxTimeoutMs, Number(prev.timeout || 0))
-                };
-                delete state.results[`llm:${profile}`];
+                });
+                if (isAuxBase) {
+                    const idx = auxProfileIndex(el.dataset.profile);
+                    if (idx >= 0 && Array.isArray(state.form.auxLlms) && state.form.auxLlms[idx]) {
+                        state.form.auxLlms[idx].enabled = true;
+                    }
+                }
             },
             'test-llm': async (el) => {
-                const profile = el.dataset.profile === 'aux' ? 'aux' : 'primary';
+                const profileKey = String(el.dataset.profile || 'primary').trim();
+                const idx = auxProfileIndex(profileKey);
+                const profile = idx >= 0 ? canonicalAuxProfileId(profileKey) : 'primary';
                 await withBusy(`test-llm:${profile}`, async () => {
                     try {
                         const cfg = draftConfig();
-                        if (profile === 'aux') cfg.auxLlm = { ...cfg.auxLlm, enabled: true };
+                        if (idx >= 0) {
+                            if (!Array.isArray(cfg.auxLlms)) cfg.auxLlms = [];
+                            if (!cfg.auxLlms[idx]) cfg.auxLlms[idx] = { ...DEFAULT_LLM_PROFILE(), enabled: false };
+                            cfg.auxLlms[idx] = { ...cfg.auxLlms[idx], enabled: true };
+                            cfg.auxLlm = cfg.auxLlms[0];
+                        }
                         const r = await LLMProvider.testConnection(cfg, profile);
                         state.results[`llm:${profile}`] = r.ok
-                            ? { ok: true, text: `연결 성공 · ${r.latencyMs}ms · "${r.content}"` }
+                            ? { ok: true, text: `${r.decisionModel ? '연결 성공 (판단 전용)' : '연결 성공'} · ${r.latencyMs}ms · "${r.content}"` }
                             : { ok: false, text: '응답이 비어 있습니다. 모델 이름과 키를 확인하세요.' };
                     } catch (err) {
                         state.results[`llm:${profile}`] = { ok: false, text: `연결 실패 · ${err?.message || err}` };
@@ -29514,13 +29891,15 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 });
             },
             'list-models': async (el) => {
-                const profile = el.dataset.profile === 'aux' ? 'aux' : 'primary';
+                const profileKey = String(el.dataset.profile || 'primary').trim();
+                const idx = auxProfileIndex(profileKey);
+                const profile = idx >= 0 ? canonicalAuxProfileId(profileKey) : 'primary';
                 await withBusy(`list-models:${profile}`, async () => {
                     try {
-                        const preset = coerceForm(profile === 'aux' ? 'auxLlm' : 'llm');
+                        const preset = clone(getPath(state.form, profileFormBase(profile)) || {});
                         const models = await LLMProvider.listModels(preset, {});
-                        state.models[profile] = (models || []).map(m => m.id).filter(Boolean).slice(0, 400);
-                        state.results[`llm:${profile}`] = { ok: true, text: `모델 ${state.models[profile].length}개를 불러왔습니다. 모델 칸에서 고르세요.` };
+                        state.models[profileKey] = (models || []).map(m => m.id).filter(Boolean).slice(0, 400);
+                        state.results[`llm:${profile}`] = { ok: true, text: `모델 ${state.models[profileKey].length}개를 불러왔습니다. 모델 칸에서 고르세요.` };
                     } catch (err) {
                         state.results[`llm:${profile}`] = { ok: false, text: `모델 목록 실패 · ${err?.message || err}` };
                     }
@@ -30009,7 +30388,11 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const picks = [...(state.picks || [])];
             const prevYumi = CORE_CONFIG.memory.yumiCompatMode === true;
             const nextYumi = state.form.memory?.yumiCompatMode === true;
-            await ConfigStore.update({ llm: coerceForm('llm'), auxLlm: coerceForm('auxLlm'), embed: coerceForm('embed'), memory: { yumiCompatMode: nextYumi }, setup: { selected: picks, step: 'installing' } });
+            const auxLlms = coerceForm('auxLlms');
+            // With auxiliary profile cards the first card is the canonical auxLlm; without cards
+            // keep the legacy auxLlm draft so its hook/settings are not dropped on finish.
+            const auxFirst = Array.isArray(auxLlms) && auxLlms.length ? auxLlms[0] : coerceForm('auxLlm');
+            await ConfigStore.update({ llm: coerceForm('llm'), auxLlms, auxLlm: auxFirst, embed: coerceForm('embed'), memory: { yumiCompatMode: nextYumi }, setup: { selected: picks, step: 'installing' } });
             if (prevYumi !== nextYumi) {
                 LinkBridge.broadcast('core.settings.changed', { sections: ['memory'] });
                 if (nextYumi) MemorySync.schedule({ reason: 'yumi-compat-enabled' }, 250);
@@ -30352,7 +30735,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 return;
             }
             if (act === 'wiz-plugin-hook') {
-                // One switch for both profiles: whichever one ends up calling RisuAI should pass plugins through.
+                // One switch for every AI profile: whichever one ends up calling RisuAI should pass plugins through.
                 const on = Boolean(el.checked);
                 ['llm', 'auxLlm'].forEach((k) => {
                     if (state.form[k] && typeof state.form[k] === 'object') {
@@ -30360,6 +30743,14 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         if (on) state.form[k].risuTaskMode = true;
                     }
                 });
+                if (Array.isArray(state.form.auxLlms)) {
+                    state.form.auxLlms.forEach((p) => {
+                        if (p && typeof p === 'object') {
+                            p.allowPlugins = on;
+                            if (on) p.risuTaskMode = true;
+                        }
+                    });
+                }
                 requestRender();
                 return;
             }
@@ -30733,20 +31124,53 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
         let bootRetryCount = 0;
         let syncSeq = 0;
         let destroyed = false;
+        let hostDocFallback = false;
 
         const clamp01 = (n) => (Number.isFinite(Number(n)) ? Math.min(1, Math.max(0, Number(n))) : 0);
         const orientOf = (edge) => (edge === 'top' ? 'h' : 'v');
 
+        const isDocLike = (d) => Boolean(d && typeof d === 'object' && typeof d.createElement === 'function' && d.body);
+        const sameDoc = (a, b) => {
+            try {
+                if (!a || !b) return false;
+                if (a === b) return true;
+                return Boolean(a.defaultView && b.defaultView && a.defaultView === b.defaultView);
+            } catch (_) { return false; }
+        };
         const ensureHostDoc = async () => {
-            if (rootDoc && typeof rootDoc.createElement === 'function') return rootDoc;
+            if (isDocLike(rootDoc)) return rootDoc;
+            const candidates = [];
             const api = getLibraApiBridge();
+            // A previously denied `mainDom` is skipped by the startup permission pass. Ask once more
+            // here so the floating bar can mount on the real chat page instead of the plugin iframe.
+            try {
+                if (LibraPermissions?.getState?.()?.results?.mainDom === false) {
+                    await LibraPermissions.requestOne('mainDom').catch(() => false);
+                }
+            } catch (_) {}
             try {
                 const d = api?.getRootDocument ? await Promise.resolve(api.getRootDocument()) : null;
-                rootDoc = (d && typeof d.createElement === 'function') ? d : null;
+                if (isDocLike(d)) candidates.push(d);
             } catch (err) {
                 console.warn('[LIBRA] BookDock getRootDocument failed:', err?.message || err);
-                rootDoc = null;
             }
+            // Sandbox iframes often expose the real chat page via the top/parent window.
+            try {
+                if (typeof window !== 'undefined' && window.top && window.top !== window) {
+                    const d = window.top.document;
+                    if (isDocLike(d)) candidates.push(d);
+                }
+            } catch (_) {}
+            try {
+                if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
+                    const d = window.parent.document;
+                    if (isDocLike(d)) candidates.push(d);
+                }
+            } catch (_) {}
+            const selfDoc = (typeof document !== 'undefined') ? document : null;
+            // Prefer a document that is not the sandbox's own iframe document.
+            rootDoc = candidates.find(d => !sameDoc(d, selfDoc)) || candidates[0] || null;
+            hostDocFallback = Boolean(rootDoc && isSandboxedFrame && sameDoc(rootDoc, selfDoc));
             return rootDoc;
         };
         const pluginDoc = () => getRootDoc();
@@ -32432,6 +32856,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 enabled: prefs.enabled,
                 mounted: Boolean(barEl),
                 hasHostDom: Boolean(rootDoc),
+                hostDocFallback,
                 edge: prefs.edge,
                 along: prefs.along,
                 orientation: prefs.minimized ? 'mini' : orientOf(prefs.edge),
@@ -32471,14 +32896,8 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
     const registerGuiEntrypoints = async () => {
         const R = getLibraApiBridge();
         if (!R || (typeof R.registerSetting !== 'function' && typeof R.registerButton !== 'function')) return false;
-        if (!LIBRA_GUI_BOOT_STATE.setting && typeof R.registerSetting === 'function') {
-            try {
-                await R.registerSetting('LIBRA World Manager', openLibraGui, '⚖️', 'html', 'libra-world-manager');
-                LIBRA_GUI_BOOT_STATE.setting = true;
-            } catch (error) {
-                if (isDuplicateRegistrationError(error)) LIBRA_GUI_BOOT_STATE.setting = true;
-            }
-        }
+        // The quick-entry button is the first thing users look for: register it before the
+        // (potentially slower) settings row so it appears immediately.
         for (const location of ['chat', 'hamburger']) {
             if (LIBRA_GUI_BOOT_STATE[location] || typeof R.registerButton !== 'function') continue;
             try {
@@ -32488,7 +32907,20 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 if (isDuplicateRegistrationError(error)) LIBRA_GUI_BOOT_STATE[location] = true;
             }
         }
-        return LIBRA_GUI_BOOT_STATE.setting || LIBRA_GUI_BOOT_STATE.chat || LIBRA_GUI_BOOT_STATE.hamburger;
+        if (!LIBRA_GUI_BOOT_STATE.setting && typeof R.registerSetting === 'function') {
+            try {
+                await R.registerSetting('LIBRA World Manager', openLibraGui, '⚖️', 'html', 'libra-world-manager');
+                LIBRA_GUI_BOOT_STATE.setting = true;
+            } catch (error) {
+                if (isDuplicateRegistrationError(error)) LIBRA_GUI_BOOT_STATE.setting = true;
+            }
+        }
+        // Keep retrying while a supported button entry point has not registered yet.
+        const buttonsSupported = typeof R.registerButton === 'function';
+        return LIBRA_GUI_BOOT_STATE.setting
+            || !buttonsSupported
+            || LIBRA_GUI_BOOT_STATE.chat
+            || LIBRA_GUI_BOOT_STATE.hamburger;
     };
     const scheduleGuiBootstrap = () => {
         let attempts = 0;
@@ -32557,12 +32989,14 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
         // The role/prompt is separate from the narrator and the embedding connection.
         try {
             JEV.setLlmAdapter(async ({ system, user, options = {} }) => {
-                const profile = options.profile === 'primary' || !CORE_CONFIG.auxLlm?.enabled ? 'primary' : 'aux';
+                const requested = String(options.profile || 'aux').trim().toLowerCase();
+                const profile = requested === 'primary' ? 'primary' : (canonicalAuxProfileId(requested) || 'aux');
                 const timeout = Math.max(4000, Math.min(20000, Number(options.timeoutMs) || 9000));
                 const config = {
                     ...CORE_CONFIG,
                     llm: { ...CORE_CONFIG.llm, timeout },
-                    auxLlm: { ...CORE_CONFIG.auxLlm, timeout }
+                    auxLlm: { ...CORE_CONFIG.auxLlm, timeout },
+                    auxLlms: Array.isArray(CORE_CONFIG.auxLlms) ? CORE_CONFIG.auxLlms.map(p => ({ ...p, timeout })) : CORE_CONFIG.auxLlms
                 };
                 const res = await LLMProvider.call(config, system, user, {
                     profile,
@@ -32672,9 +33106,15 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             console.warn('[LIBRA] Startup permission request failed:', err?.message || err);
         });
 
+        const api = getLibraApiBridge();
+        // Register the LIBRA entry button first: it should appear immediately, not after the slower
+        // link/extension/book-dock boot work below.
+        scheduleGuiBootstrap();
+        // Mount the floating bar early and let the kernel subscription refresh it once extensions load.
+        void LibraBookDock.mount().catch((err) => { console.warn('[LIBRA] BookDock mount failed:', err?.message || err); return false; });
+
         beforeRequestReplacer = RequestPipeline.beforeRequest;
         afterRequestReplacer = RequestPipeline.afterRequest;
-        const api = getLibraApiBridge();
         await api?.addRisuReplacer?.('beforeRequest', beforeRequestReplacer);
         await api?.addRisuReplacer?.('afterRequest', afterRequestReplacer);
 
@@ -32684,8 +33124,6 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
         void Installer.getCustomIpcSyncStatus().then((st) => {
             if (st?.needed) ActivityLog.push('info', `외부 확장 IPC 재적용 필요: ${st.missing.join(', ')} (허브 → 확장 → 본체 헤더 재적용)`);
         }).catch(() => {});
-        await LibraBookDock.mount().catch((err) => { console.warn('[LIBRA] BookDock mount failed:', err?.message || err); return false; });
-        scheduleGuiBootstrap();
         try { api?.onUnload?.(() => cleanupRuntime({ reason: 'unload' })); } catch (_) {}
 
         if (CORE_CONFIG.masterEnabled && CORE_CONFIG.memory.enabled) MemorySync.schedule({ reason: 'boot' }, CORE_LIMITS.bootSyncDelayMs);

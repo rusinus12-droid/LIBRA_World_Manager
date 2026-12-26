@@ -1333,8 +1333,19 @@
                   // Some RisuAI builds forbid `change`/`input` listeners on host DOM elements.
                   // Bind defensively so the app still opens; click-driven UI keeps working.
                   const bindEl = (type, fn) => {
-                      try { el.addEventListener(type, fn); } catch (err) {
+                      try {
+                          const ret = el.addEventListener(type, fn);
+                          // Some hosts reject input/change asynchronously instead of throwing.
+                          if (ret && typeof ret.catch === 'function') {
+                              ret.catch((err) => {
+                                  try { console.warn(`[LibraLink] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                              });
+                              return false;
+                          }
+                          return true;
+                      } catch (err) {
                           try { console.warn(`[LibraLink] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                          return false;
                       }
                   };
                   bindEl('click', onClick);
@@ -2399,9 +2410,15 @@
       if (popEl) { try { popEl.remove?.(); } catch (_) {} }
       popEl = doc.createElement('div');
       popEl.id = POP_ID;
-      popEl.addEventListener('click', (e) => { void onPopClick(e); });
-      popEl.addEventListener('input', onPopInput);
-      popEl.addEventListener('change', onPopChange);
+      const safeAdd = (target, type, fn, opts) => {
+        try {
+          const ret = target?.addEventListener?.(type, fn, opts);
+          if (ret && typeof ret.catch === 'function') ret.catch(() => {});
+        } catch (_) {}
+      };
+      safeAdd(popEl, 'click', (e) => { void onPopClick(e); });
+      safeAdd(popEl, 'input', onPopInput);
+      safeAdd(popEl, 'change', onPopChange);
       if (!popKeyHandler) {
         popKeyHandler = (ev) => {
           if (!pop.open) return;
@@ -2411,7 +2428,7 @@
             void (pop.phase === 'draft' ? popSend() : popGenerate());
           }
         };
-        try { doc.addEventListener('keydown', popKeyHandler, true); } catch (_) {}
+        safeAdd(doc, 'keydown', popKeyHandler, true);
       }
       doc.body.appendChild(popEl);
       pop.open = true;

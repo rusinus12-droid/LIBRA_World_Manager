@@ -252,6 +252,40 @@ function createRisuHost(options = {}) {
             const t = String(Array.isArray(body?.input) ? body.input[0] : body?.input || '');
             return jsonResponse({ data: [{ embedding: [t.includes('종탑') ? 0.92 : 0.35, t.includes('서지훈') ? 0.85 : 0.2, t.includes('자정') ? 0.65 : 0.15, 0.42] }] });
         }
+        // Ollama System One (판단 전용) 엔드포인트 mock. choice는 첫 옵션(또는 host.systemOneChoice)을 고른다.
+        if (/\/v1\/systemone\/?$/.test(String(url).split('?')[0])) {
+            if (host.systemOneError) return jsonResponse({ error: host.systemOneError }, 400);
+            const answers = {};
+            for (const [name, q] of Object.entries(body?.questions || {})) {
+                const type = String(q?.type || '');
+                if (type === 'choice') {
+                    const keys = Object.keys(q?.criteria || {});
+                    const choice = host.systemOneChoice?.[name] || keys[0] || '';
+                    answers[name] = {
+                        type: 'choice',
+                        choice,
+                        probabilities: Object.fromEntries(keys.map(k => [k, k === choice ? 0.9 : 0.1])),
+                        confidence: 0.8
+                    };
+                } else if (type === 'noul') {
+                    answers[name] = { type: 'noul', noul: 0.98 };
+                } else {
+                    const criteria = Array.isArray(q?.criteria) ? q.criteria : [];
+                    answers[name] = {
+                        type: 'score',
+                        score: Math.max(0, criteria.length - 1),
+                        legend: Object.fromEntries(criteria.map((c, i) => [String(i), c])),
+                        probabilities: Object.fromEntries(criteria.map((_, i) => [String(i), i === criteria.length - 1 ? 0.9 : 0.05])),
+                        confidence: 0.8
+                    };
+                }
+            }
+            return jsonResponse({ model: body?.model || 'clef', answers, usage: { input_tokens: 12, output_tokens: 1 } });
+        }
+        if (String(url).includes('/api/tags')) return jsonResponse({ models: [
+            { name: 'qwen3:32b', model: 'qwen3:32b', details: { family: 'qwen', parameter_size: '32B', quantization_level: 'Q4_K_M' } },
+            { name: 'clef-2:35b-a3b', model: 'clef-2:35b-a3b', details: { family: 'clef', parameter_size: '35B', quantization_level: 'Q4_K_M' } }
+        ] });
         if (String(url).includes('/v1/health')) return jsonResponse({ status: 'ok' });
         if (String(url).includes('/v1/tts/defaults')) return jsonResponse({ model_family: 's2-pro' });
         if (String(url).includes('/v1/references/list')) return jsonResponse({ reference_ids: ['ref_eris_1', 'ref_narrator_2'] });
@@ -326,10 +360,18 @@ function createRisuHost(options = {}) {
                 if (!host.argsByPlugin.has(pluginName)) host.argsByPlugin.set(pluginName, new Map());
                 host.argsByPlugin.get(pluginName).set(k, v);
             },
-            getCurrentCharacterIndex: async () => 0,
+            getCurrentCharacterIndex: async () => Number(host.currentCharacterIndex || 0),
             getCurrentChatIndex: async () => Number(host.mockChar.chatPage || 0),
-            getCharacterFromIndex: async (ci) => (Number(ci) === 0 ? host.mockChar : null),
-            getChatFromIndex: async (ci, chi) => (Number(ci) === 0 ? host.mockChar.chats[Number(chi)] || null : null),
+            getCharacterFromIndex: async (ci) => {
+                const idx = Number(ci);
+                if (Array.isArray(host.characters) && host.characters.length) return host.characters[idx] || null;
+                return idx === 0 ? host.mockChar : null;
+            },
+            getChatFromIndex: async (ci, chi) => {
+                const idx = Number(ci);
+                const ch = Array.isArray(host.characters) && host.characters.length ? host.characters[idx] : (idx === 0 ? host.mockChar : null);
+                return ch ? ch.chats[Number(chi)] || null : null;
+            },
             getCharacter: async () => host.mockChar,
             setCharacter: async () => true,
             // RisuAI v3 replaces the whole chat and, without the dbWrite permission, skips the write without an error.

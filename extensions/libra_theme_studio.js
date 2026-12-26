@@ -1333,8 +1333,19 @@
                   // Some RisuAI builds forbid `change`/`input` listeners on host DOM elements.
                   // Bind defensively so the app still opens; click-driven UI keeps working.
                   const bindEl = (type, fn) => {
-                      try { el.addEventListener(type, fn); } catch (err) {
+                      try {
+                          const ret = el.addEventListener(type, fn);
+                          // Some hosts reject input/change asynchronously instead of throwing.
+                          if (ret && typeof ret.catch === 'function') {
+                              ret.catch((err) => {
+                                  try { console.warn(`[LibraLink] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                              });
+                              return false;
+                          }
+                          return true;
+                      } catch (err) {
                           try { console.warn(`[LibraLink] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
+                          return false;
                       }
                   };
                   bindEl('click', onClick);
@@ -7131,6 +7142,13 @@
         }
       };
 
+      // Sandbox/iframe hosts may refuse 'input'/'change' listeners (or return a rejected Promise).
+      const safeAdd = (target, type, fn, opts) => {
+        try {
+          const ret = target?.addEventListener?.(type, fn, opts);
+          if (ret && typeof ret.catch === 'function') ret.catch(() => {});
+        } catch (_) {}
+      };
       wrap.addEventListener('keydown', (ev) => {
         const part = ev?.target?.getAttribute?.('data-ltb-part') || ev?.target?.dataset?.ltbPart || '';
         if (part !== 'reply-input') return;
@@ -7140,7 +7158,7 @@
         }
       });
 
-      wrap.addEventListener('change', async (ev) => {
+      safeAdd(wrap, 'change', async (ev) => {
         const part = ev?.target?.getAttribute?.('data-ltb-part') || ev?.target?.dataset?.ltbPart || '';
         if (part !== 'font-select') return;
         const val = String(ev?.target?.value || 'auto');
@@ -7151,7 +7169,7 @@
 
       const rangeEl = wrap.querySelector('[data-ltb-part="jump-range"]');
       if (rangeEl) {
-        rangeEl.addEventListener('input', (ev) => {
+        safeAdd(rangeEl, 'input', (ev) => {
           const sp = Math.max(0, Math.min((bookState?.totalSpreads || 1) - 1, Number(ev?.target?.value || 1) - 1));
           goToBookSpread(sp, false);
         });
@@ -7641,6 +7659,14 @@
       peekState.overlay = overlay;
       const doc = overlay.ownerDocument || pluginDoc();
       const resolveLiveItem = (t) => t?.closest?.('[data-ts-live-item]') || t?.closest?.('[data-ext-gauge-box]') || null;
+      const safeBind = (type, fn) => {
+        if (typeof overlay.addEventListener !== 'function') return false;
+        try {
+          const ret = overlay.addEventListener(type, fn);
+          if (ret && typeof ret.catch === 'function') { ret.catch(() => {}); return false; }
+          return true;
+        } catch (_) { return false; }
+      };
       overlay.addEventListener?.('pointerdown', (ev) => {
         const t = ev?.target;
         const tp = String(t?.type || '');
@@ -7650,7 +7676,7 @@
         peekState.dragging = true;
         enterLivePeek(overlay, item, 0);
       });
-      overlay.addEventListener?.('input', (ev) => {
+      const liveInputHandler = (ev) => {
         const t = ev?.target;
         const tp = String(t?.type || '');
         if (tp !== 'range' && tp !== 'color') return;
@@ -7661,7 +7687,35 @@
         setByFieldPath(pathStr, t.value);
         enterLivePeek(overlay, item, tp === 'color' ? 1100 : 0);
         flushLiveThemeCss();
-      });
+      };
+      const liveChangeHandler = (ev) => {
+        const t = ev?.target;
+        const pathStr = String(t?.dataset?.path || t?.getAttribute?.('data-path') || '');
+        if (!LIVE_PEEK_PATHS.has(pathStr)) return;
+        const tp = String(t?.type || '');
+        const isToggleSelectOrColor = tp === 'checkbox' || tp === 'color' || String(t?.tagName || '').toLowerCase() === 'select';
+        if (!isToggleSelectOrColor) return;
+        const item = resolveLiveItem(t);
+        if (item) enterLivePeek(overlay, item, 1300);
+      };
+      const inputBound = safeBind('input', liveInputHandler);
+      const changeBound = safeBind('change', liveChangeHandler);
+      if (!inputBound || !changeBound) {
+        // Hosts that block input/change still get a delegated fallback.
+        const onFallback = (ev) => {
+          const t = ev?.target;
+          const tag = String(t?.tagName || '').toLowerCase();
+          const tp = String(t?.type || '');
+          if (ev.type === 'pointerup' && tp !== 'range') return;
+          if (ev.type === 'keyup' && !['input', 'select', 'textarea'].includes(tag)) return;
+          if (ev.type === 'click' && !['checkbox', 'radio'].includes(tp)) return;
+          liveInputHandler(ev);
+          liveChangeHandler(ev);
+        };
+        safeBind('pointerup', onFallback);
+        safeBind('keyup', onFallback);
+        safeBind('click', onFallback);
+      }
       overlay.addEventListener?.('focusin', (ev) => {
         const t = ev?.target;
         if (String(t?.tagName || '').toLowerCase() !== 'select') return;
@@ -7677,16 +7731,6 @@
           if (peekState.timer) clearTimeout(peekState.timer);
           peekState.timer = setTimeout(exitLivePeek, 350);
         }
-      });
-      overlay.addEventListener?.('change', (ev) => {
-        const t = ev?.target;
-        const pathStr = String(t?.dataset?.path || t?.getAttribute?.('data-path') || '');
-        if (!LIVE_PEEK_PATHS.has(pathStr)) return;
-        const tp = String(t?.type || '');
-        const isToggleSelectOrColor = tp === 'checkbox' || tp === 'color' || String(t?.tagName || '').toLowerCase() === 'select';
-        if (!isToggleSelectOrColor) return;
-        const item = resolveLiveItem(t);
-        if (item) enterLivePeek(overlay, item, 1300);
       });
       overlay.addEventListener?.('click', (ev) => {
         if (!overlay.classList?.contains?.('is-ts-peek')) return;
