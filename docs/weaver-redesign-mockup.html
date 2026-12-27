@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Weaver — 게임 화면 리디자인 목업</title>
+<style>
+  :root{
+    --bg:#0b0e14; --surface:#151a24; --surface2:#1d2432; --surface3:#242c3d;
+    --border:#2b3246; --border-soft:rgba(255,255,255,.09);
+    --text:#eef1f7; --muted:#8f9ab0; --dim:#5f6b82;
+    --accent:#6366f1; --gold:#d9b26a;
+    --safe:#49d29b; --warn:#f59e0b; --danger:#ff5c72;
+    --role-safe:#8df0c2; --role-gamble:#ffb86b; --role-manage:#9ecbff; --role-setup:#d9b26f;
+    --g-heat:#ff5c8a; --g-climax:#ff9fc0; --g-sync:#f48fb1; --g-control:#86a3ff; --g-stamina:#d9b26a;
+    --r:12px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#05070b;color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI","Pretendard","Noto Sans KR",sans-serif}
+  button{font:inherit;color:inherit;cursor:pointer}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+  /* ───────── 셸 ───────── */
+  .shell{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--bg);overflow:hidden}
+
+  /* ① 최소 상단 바 */
+  .topbar{height:42px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px;background:var(--surface);border-bottom:1px solid var(--border);position:relative}
+  .cart{display:inline-flex;align-items:center;gap:6px;font-weight:800;font-size:13px}
+  .phase-chip{padding:2px 9px;border-radius:999px;border:1px solid rgba(217,178,106,.45);color:#ffd58a;background:rgba(217,178,106,.08);font-size:11px;font-weight:700;white-space:nowrap}
+  .turn{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .severity{font-size:11px;color:#fca5a5;font-weight:700;white-space:nowrap}
+  .topbar .spacer{flex:1}
+  .tb-btn{height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface2);font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:6px}
+  .tb-btn:hover{border-color:var(--accent)}
+  .tb-btn.danger{color:#ffb3ba;border-color:rgba(255,92,114,.4)}
+  .tb-btn.danger:hover{border-color:var(--danger)}
+
+  .main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,58%) minmax(520px,42%)}
+
+  /* ───────── 무대 ───────── */
+  .stage{position:relative;min-width:0;overflow:hidden;background:radial-gradient(circle at 50% 30%,#4a1728 0%,#1c0b14 65%,#09060b 100%);user-select:none}
+  .stage::after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 100%,rgba(217,178,106,.08),transparent 55%)}
+  .actor{position:absolute;left:50%;bottom:150px;transform:translateX(-50%);height:min(78%,760px);aspect-ratio:3/4;display:flex;align-items:flex-end;justify-content:center;filter:drop-shadow(0 0 28px rgba(217,178,106,.14))}
+  .actor svg{width:100%;height:100%}
+  .actor .placeholder{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);font-size:12px;color:var(--dim);letter-spacing:.06em;text-align:center;pointer-events:none}
+  .actor-name{position:absolute;left:50%;bottom:118px;transform:translateX(-50%);padding:2px 10px;border-radius:999px;background:rgba(8,12,20,.78);border:1px solid rgba(255,255,255,.18);font-size:11px;color:#dfe5f2;z-index:3}
+
+  /* 무대 오버레이 공통 */
+  .ov{position:absolute;background:rgba(12,16,24,.82);border:1px solid var(--border);border-radius:var(--r);backdrop-filter:blur(8px);z-index:4}
+
+  /* ③ 대상 카드 (좌상단) */
+  .target-card{top:12px;left:12px;width:262px;padding:10px 12px;cursor:pointer}
+  .target-card:hover{border-color:var(--gold)}
+  .tc-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+  .tc-head b{font-size:14px}
+  .badge{padding:1px 7px;border-radius:4px;font:700 10px/1.6 ui-monospace,Consolas,monospace;letter-spacing:.08em;border:1px solid}
+  .badge.crit{color:#ffd9a8;border-color:rgba(255,190,120,.6);background:rgba(255,190,120,.1)}
+  .badge.warn{color:#fde68a;border-color:rgba(245,158,11,.5);background:rgba(245,158,11,.08)}
+  .badge.ok{color:#b9f5d3;border-color:rgba(73,210,155,.45);background:rgba(73,210,155,.08)}
+  .tc-head .more{margin-left:auto;font-size:10px;color:var(--muted)}
+  .tc-body{display:flex;gap:12px;align-items:flex-start}
+  .tc-lines{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--muted);line-height:1.45}
+  .tc-lines b{color:var(--text)}
+  .tc-lines .k{color:#ffd7e6}
+  .intent{margin-top:4px;display:none;padding:3px 7px;border-radius:7px;border:1px solid rgba(126,200,255,.45);color:#cfe9ff;font-size:11px;background:rgba(126,200,255,.08)}
+  .intent.is-on{display:block}
+  .tc-part{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:6px;background:rgba(244,143,177,.14);border:1px solid rgba(244,143,177,.45);color:#ffd7e6}
+
+  /* 신체 지도 SVG (만화 스크린톤 스타일) */
+  .body-svg{display:block;overflow:visible}
+  .body-svg .part{fill:#efefef;stroke:#111;stroke-width:1.6;transition:fill .2s,opacity .2s}
+  .body-svg.mini .part{fill:#2a2f3f;stroke:#8f9ab0;stroke-width:1.2}
+  .body-svg .part.is-hot{fill:url(#hatch);opacity:.9}
+  .body-svg .part.is-focus{stroke-width:3;stroke:var(--gold)}
+  .body-svg .part.is-locked{fill:#c8c8c8;stroke-dasharray:3 3}
+  .body-svg.clickable .part{cursor:pointer}
+  .body-svg.clickable .part:hover{stroke-width:3}
+  .body-svg .lbl{fill:#111;font:800 7px/1 ui-monospace,Consolas,monospace;letter-spacing:.02em;pointer-events:none}
+  .body-svg.mini .lbl{display:none}
+
+  /* ④ 장소 칩 (우상단) */
+  .place-card{top:12px;right:12px;padding:7px 10px;display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted);white-space:nowrap}
+  .place-card b{color:var(--text)}
+  .place-btn{height:26px;padding:0 10px;border-radius:7px;border:1px solid var(--border);background:var(--surface2);font-size:11px;font-weight:700}
+  .place-btn:hover{border-color:var(--accent)}
+
+  /* ⑤ 대사 상자 (무대 하단) */
+  .vn-box{left:16px;right:16px;bottom:16px;padding:12px 16px;border-color:rgba(255,255,255,.14);background:rgba(13,17,27,.9)}
+  .vn-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+  .vn-head .spk{font-weight:700;color:#ffd7e6;font-size:13px}
+  .vn-head .meta{font-size:11px;color:var(--muted)}
+  .vn-narr{font-size:12.5px;color:#aeb7cc;font-style:italic;margin-bottom:5px}
+  .vn-dlg{font-size:16px;line-height:1.6}
+  .vn-fx{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .fx{font-size:10.5px;font-weight:800;padding:1px 7px;border-radius:999px;border:1px solid}
+  .fx.up{color:#8df0c2;border-color:rgba(73,210,155,.4);background:rgba(73,210,155,.1)}
+  .fx.down{color:#ff9aa8;border-color:rgba(255,92,110,.4);background:rgba(255,92,110,.1)}
+
+  /* ───────── 우측 제어 pane ───────── */
+  .pane{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--border);background:var(--bg)}
+
+  /* ② 상태 스트립 */
+  .status-strip{flex:none;position:relative;display:grid;grid-template-columns:repeat(5,minmax(0,1fr)) auto;gap:8px;align-items:center;padding:8px 12px;background:var(--surface);border-bottom:1px solid var(--border)}
+  .gauge{min-width:0;padding:6px 9px;border-radius:10px;background:var(--surface2);border:1px solid var(--border-soft);cursor:pointer}
+  .gauge:hover{border-color:var(--accent)}
+  .gauge .gt{display:flex;justify-content:space-between;gap:6px;font-size:10.5px;color:var(--muted);margin-bottom:4px;white-space:nowrap}
+  .gauge .gt b{color:var(--text);font-variant-numeric:tabular-nums;font-size:11.5px}
+  .gauge .gb{height:6px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden}
+  .gauge .gb i{display:block;height:100%;border-radius:999px;transition:width .35s cubic-bezier(.22,1,.36,1)}
+  .gauge.is-hot{border-color:rgba(255,120,160,.55);box-shadow:0 0 10px rgba(255,80,140,.2)}
+  .gauge.is-empty{cursor:default}
+  .mine{display:flex;flex-direction:column;gap:2px;font-size:10.5px;color:var(--muted);white-space:nowrap}
+  .mine b{color:#fff;font-variant-numeric:tabular-nums}
+
+  /* ⑥ 탭 도크 */
+  .dock{flex:none;display:flex;gap:6px;align-items:center;padding:7px 12px;border-bottom:1px solid var(--border);background:var(--bg)}
+  .dock-tab{height:32px;padding:0 12px;border-radius:9px;border:1px solid var(--border);background:var(--surface);font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  .dock-tab:hover{border-color:var(--accent)}
+  .dock-tab.is-open{background:var(--accent);border-color:var(--accent);color:#fff}
+  .dock-tab .cnt{font-size:10px;padding:0 6px;border-radius:999px;background:rgba(255,255,255,.1);font-variant-numeric:tabular-nums}
+  .dock-tab.is-open .cnt{background:rgba(0,0,0,.25)}
+  .dock .spacer{flex:1}
+  .observe-btn{height:32px;padding:0 12px;border-radius:9px;border:1px solid rgba(126,200,255,.45);background:rgba(126,200,255,.08);color:#cfe9ff;font-size:12px;font-weight:700}
+  .observe-btn:hover{background:rgba(126,200,255,.16)}
+
+  /* pane 본문: 피드 + 오버레이 패널 */
+  .pane-body{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+
+  /* 기록 피드 */
+  .feed{flex:1;min-height:0;overflow-y:auto;padding:10px 14px;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin}
+  .feed-head{font-size:10.5px;color:var(--dim);letter-spacing:.06em;font-weight:700}
+  .result{border:1px solid rgba(241,194,91,.35);border-radius:12px;background:linear-gradient(160deg,rgba(40,32,18,.88),rgba(12,15,24,.92));padding:10px 12px}
+  .result.ok{border-color:rgba(73,210,155,.35);background:linear-gradient(160deg,rgba(16,40,30,.9),rgba(12,15,24,.92))}
+  .result.fail{border-color:rgba(255,92,110,.45);background:linear-gradient(160deg,rgba(60,16,24,.9),rgba(12,15,24,.92))}
+  .result-head{display:flex;justify-content:space-between;gap:8px;font-size:11px;font-weight:800;color:#ffd58a}
+  .result.ok .result-head{color:#8df0c2}.result.fail .result-head{color:#ffb3bd}
+  .result-main{font-size:15px;font-weight:800;margin:2px 0 6px}
+  .result-meta{display:flex;gap:6px;flex-wrap:wrap;font-size:10.5px;color:#aeb7cc}
+  .result-meta span{padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.06)}
+  .log-item{font-size:12.5px;line-height:1.55;color:#b8c2d6;padding-left:10px;border-left:2px solid var(--border)}
+  .log-item .who{color:#ffd7e6;font-weight:700;margin-right:4px}
+  .log-item.narr{font-style:italic;color:#8f9ab0}
+
+  /* ⑦ 오버레이 패널 (시트 대신) */
+  .panel{position:absolute;inset:0;z-index:6;display:none;flex-direction:column;background:rgba(11,14,20,.94);backdrop-filter:blur(8px)}
+  .panel.is-open{display:flex}
+  .panel-head{flex:none;display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border)}
+  .panel-head b{font-size:14px}
+  .panel-head .sub{font-size:11px;color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .x-btn{width:30px;height:30px;border-radius:8px;border:1px solid var(--border);background:var(--surface2);font-size:13px}
+  .x-btn:hover{border-color:var(--accent)}
+  .panel-body{flex:1;min-height:0;overflow-y:auto;padding:12px 14px 14px;display:flex;flex-direction:column;gap:12px;scrollbar-width:thin}
+  .panel-foot{flex:none;padding:8px 14px;border-top:1px solid var(--border);display:flex;align-items:center;gap:8px;background:var(--surface)}
+  .lbl-row{font-size:11px;color:var(--muted);font-weight:700;letter-spacing:.04em;display:flex;align-items:center;gap:8px}
+  .lbl-row .r{margin-left:auto;font-weight:400}
+
+  /* 세그먼트/칩 */
+  .seg{display:flex;gap:4px;padding:3px;border-radius:9px;background:var(--surface);border:1px solid var(--border);width:max-content}
+  .seg button{height:28px;padding:0 12px;border-radius:7px;border:0;background:transparent;color:var(--muted);font-size:12px;font-weight:700}
+  .seg button.is-on{background:var(--accent);color:#fff}
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{height:30px;padding:0 11px;border-radius:999px;border:1px solid var(--border);background:var(--surface2);font-size:12px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+  .chip:hover{border-color:var(--accent)}
+  .chip.is-on{border-color:rgba(244,143,177,.6);background:rgba(244,143,177,.14);color:#ffd7e6}
+  .chip.is-locked{opacity:.4;text-decoration:line-through}
+  .chip.is-exec{border-color:rgba(125,223,166,.55);background:linear-gradient(180deg,#2b6b4b,#1b4531);color:#eafff4;font-weight:800}
+  .chip.sm{height:26px;padding:0 9px;font-size:11px}
+  .pill{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;border:1px solid rgba(185,166,255,.45);background:rgba(185,166,255,.12);color:#d9ccff;font-size:11px;white-space:nowrap}
+  .pill.pending{border-color:rgba(255,190,120,.65);background:rgba(255,190,120,.12);color:#ffd9a8}
+  .pill.ok{border-color:rgba(125,223,166,.6);background:rgba(125,223,166,.14);color:#b9f5d3}
+  .pill.fail{border-color:rgba(255,92,110,.7);background:rgba(90,16,28,.6);color:#ffb3bd}
+  select.sel{height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font:inherit;font-size:12.5px;max-width:100%}
+
+  /* 전술 그리드 */
+  .tactic-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .tcard{position:relative;display:flex;flex-direction:column;gap:4px;padding:9px 11px 9px 14px;border-radius:10px;border:1px solid var(--border);background:var(--surface);text-align:left}
+  .tcard::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;border-radius:10px 0 0 10px;background:var(--role,var(--role-safe))}
+  .tcard:hover:not(:disabled){border-color:var(--accent)}
+  .tcard:disabled{opacity:.5}
+  .tcard-top{display:flex;align-items:flex-start;gap:8px}
+  .tcard-top .t{flex:1;min-width:0;font-size:12.5px;font-weight:700;line-height:1.35}
+  .role{font-size:10px;padding:1px 6px;border-radius:999px;font-weight:800;color:#0b0e14;background:var(--role,var(--role-safe));flex:none}
+  .role.r-safe{--role:var(--role-safe)}.role.r-gamble{--role:var(--role-gamble)}.role.r-manage{--role:var(--role-manage)}.role.r-setup{--role:var(--role-setup)}
+  .pin{flex:none;width:24px;height:24px;border-radius:6px;border:1px solid var(--border);background:var(--surface2);color:var(--muted);font-size:13px;line-height:1;display:grid;place-items:center}
+  .pin:hover{border-color:var(--gold);color:var(--gold)}
+  .pin.is-on{border-color:var(--gold);color:var(--gold);background:rgba(217,178,106,.14)}
+  .tcard-meta{display:flex;justify-content:space-between;gap:6px;font-size:11px;color:var(--muted)}
+  .chance{font-variant-numeric:tabular-nums;color:var(--text);font-weight:700}
+  .fx-line{display:flex;gap:4px;flex-wrap:wrap;font-size:10.5px;font-weight:800}
+  .fx-line .up{color:#8df0c2}.fx-line .down{color:#ff9aa8}
+  .hint{font-size:11px;color:var(--muted);line-height:1.5}
+
+  /* 접촉 패널 레이아웃 */
+  .touch-grid{display:grid;grid-template-columns:230px minmax(0,1fr);gap:12px;align-items:start}
+  .body-frame{padding:10px;background:#fff;border:2.5px solid #111;box-shadow:6px 6px 0 #111;color:#111;font-family:Consolas,'Courier New',monospace;border-radius:4px}
+  .body-frame .bh{display:flex;justify-content:space-between;font-size:10px;font-weight:800;letter-spacing:.06em;padding-bottom:6px;margin-bottom:6px;border-bottom:2px solid #111}
+  .group{display:flex;flex-direction:column;gap:6px}
+  .sum{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:var(--surface2);border:1px solid var(--border);font-size:12.5px}
+  .sum b{color:#ffd7e6}
+  .sum .go{margin-left:auto;height:32px;padding:0 14px;border-radius:8px;border:0;background:linear-gradient(180deg,#2b6b4b,#1b4531);color:#eafff4;font-weight:800;font-size:12.5px}
+
+  /* 상태 패널 */
+  .stat-gauges{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .stat-g{padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface)}
+  .stat-g .gt{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+  .stat-g .gt b{color:#fff;font-size:14px;font-variant-numeric:tabular-nums}
+  .stat-g .gb{height:8px;border-radius:999px;background:rgba(255,255,255,.12);overflow:hidden;margin-top:4px}
+  .stat-g .gb i{display:block;height:100%;border-radius:999px}
+  .stat-g .gh{font-size:10.5px;color:var(--dim);margin-top:4px}
+  .actor-card{padding:9px 11px;border-radius:10px;border:1px solid var(--border);background:var(--surface);font-size:12px}
+  .actor-card b{color:#fff}
+  .actor-card .row{display:flex;gap:8px;justify-content:space-between;color:var(--muted);font-size:11px;margin-top:3px}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:12px;color:var(--muted)}
+  .kv b{color:var(--text);font-weight:600}
+
+  /* ───────── 행동 영역 ───────── */
+  .actions{flex:none;position:relative;display:flex;flex-direction:column;gap:8px;padding:8px 12px 10px;background:var(--surface);border-top:1px solid var(--border)}
+  .act-head{display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--dim);letter-spacing:.06em;font-weight:700}
+  .act-head .r{margin-left:auto;letter-spacing:0;font-weight:400}
+  kbd{padding:0 5px;border-radius:4px;border:1px solid var(--border);background:var(--surface2);font:600 10px/1.5 ui-monospace,Consolas,monospace;color:var(--muted)}
+  .choice-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .choice{position:relative;display:flex;flex-direction:column;gap:4px;padding:10px 12px 10px 16px;border-radius:12px;border:1px solid var(--border);background:var(--surface2);text-align:left;transition:transform .12s,border-color .15s}
+  .choice::before{content:"";position:absolute;left:0;top:0;bottom:0;width:5px;border-radius:12px 0 0 12px;background:var(--role,var(--role-safe))}
+  .choice:hover:not(:disabled){border-color:var(--accent);transform:translateY(-1px)}
+  .choice:disabled{opacity:.5}
+  .choice.c-safe{--role:var(--role-safe)}.choice.c-gamble{--role:var(--role-gamble)}.choice.c-manage{--role:var(--role-manage)}.choice.c-setup{--role:var(--role-setup)}
+  .ch-top{display:flex;align-items:center;gap:8px}
+  .key{flex:none;width:20px;height:20px;border-radius:5px;background:rgba(255,255,255,.08);border:1px solid var(--border);color:var(--muted);font-size:10.5px;display:grid;place-items:center;font-variant-numeric:tabular-nums}
+  .ch-label{flex:1;min-width:0;font-size:13.5px;font-weight:700;line-height:1.35}
+  .rec{flex:none;font-size:10px;font-weight:800;padding:1px 7px;border-radius:999px;border:1px solid rgba(126,200,255,.55);color:#cfe9ff;background:rgba(126,200,255,.1);display:none}
+  .rec.is-on{display:inline-flex}
+  .ch-meta{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
+  .bar{flex:1;max-width:120px;height:5px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:999px;background:var(--role,var(--role-safe))}
+  .cd{color:#ff9aa8;font-weight:700}
+  .ch-fx{display:flex;gap:5px;flex-wrap:wrap;font-size:10px;font-weight:800}
+  .ch-fx .up{color:#8df0c2}.ch-fx .down{color:#ff9aa8}
+  .input-row{display:flex;gap:8px;align-items:center}
+  .mode-toggle{height:38px;padding:0 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface);font-size:11.5px;font-weight:700;white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
+  .mode-toggle.is-on{border-color:rgba(217,178,106,.55);color:#ffd9a8;background:rgba(217,178,106,.1)}
+  .free{flex:1;min-width:0;height:38px;padding:0 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14px}
+  .free::placeholder{color:var(--dim)}
+  .send{height:38px;padding:0 16px;border-radius:10px;border:0;background:var(--accent);color:#fff;font-weight:700;font-size:13px}
+  .send:hover{filter:brightness(1.1)}
+  .busy-bar{height:3px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;display:none}
+  .busy-bar.is-on{display:block}
+  .busy-bar i{display:block;height:100%;width:40%;background:var(--gold);animation:slide 1s linear infinite}
+  @keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(260%)}}
+
+  /* ───────── ⑪ 시스템 시트 (모달) ───────── */
+  .backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;z-index:50}
+  .backdrop.is-open{display:flex}
+  .sheet{width:min(620px,94vw);max-height:86vh;display:flex;flex-direction:column;border-radius:16px;border:1px solid var(--border);background:var(--surface);overflow:hidden;box-shadow:0 30px 90px rgba(0,0,0,.6)}
+  .sheet-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--border);font-weight:800;font-size:15px}
+  .sheet-body{padding:14px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:14px}
+  .sec{display:flex;flex-direction:column;gap:7px}
+  .sec .lbl-row{font-size:11px;color:var(--muted);letter-spacing:.08em}
+  .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .sbtn{height:38px;border-radius:9px;border:1px solid var(--border);background:var(--surface2);font-size:12.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+  .sbtn:hover:not(:disabled){border-color:var(--accent)}
+  .sbtn.is-on{background:var(--accent);border-color:var(--accent);color:#fff}
+  .sbtn.danger{color:#ffb3ba;border-color:rgba(255,92,114,.4)}
+  .sbtn.danger:hover{border-color:var(--danger)}
+  .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%) translateY(8px);padding:9px 14px;border-radius:10px;background:rgba(20,24,34,.96);border:1px solid var(--border);font-size:12.5px;color:#cdd4e4;opacity:0;transition:opacity .2s,transform .2s;pointer-events:none;z-index:99}
+  .toast.is-on{opacity:1;transform:translateX(-50%)}
+
+  /* 주석: 목업 위에 떠 있되 우측 제어 pane을 가리지 않도록 무대 쪽에 둔다 */
+  .annot{position:absolute;z-index:30;display:none;width:22px;height:22px;border-radius:50%;background:var(--gold);color:#141008;font:800 11px/22px system-ui;text-align:center;box-shadow:0 0 0 3px rgba(217,178,106,.25);pointer-events:none}
+  .annot::before{content:attr(data-n)}
+  .shell.show-annot .annot{display:block}
+  .annot-bar{position:fixed;left:calc(29% - 72px);top:12px;z-index:60;display:flex;gap:8px;align-items:flex-end}
+  .annot-toggle{height:34px;padding:0 14px;border-radius:999px;border:1px solid var(--gold);background:rgba(217,178,106,.12);color:#ffd9a8;font-weight:800;font-size:12px;backdrop-filter:blur(6px)}
+  .annot-toggle.is-on{background:var(--gold);color:#141008}
+  .legend{position:fixed;left:12px;top:216px;z-index:60;width:300px;max-height:calc(100vh - 216px - 196px);overflow-y:auto;display:none;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:rgba(16,20,28,.97);font-size:12px;line-height:1.5;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  .legend.is-open{display:block}
+  .legend h3{margin:0 0 8px;font-size:13px}
+  .legend ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;color:#cdd4e4}
+  .legend ol li b{color:#ffd9a8}
+  .legend .cmp{margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);color:var(--muted);font-size:11px}
+
+  /* 좁은 화면: 무대 위 / 제어 아래 */
+  @media (max-width:1100px){
+    .annot-bar{left:12px;top:auto;bottom:12px}
+    .legend{top:auto;bottom:56px;max-height:60vh}
+    .main{grid-template-columns:1fr;grid-template-rows:minmax(220px,42%) minmax(0,1fr)}
+    .pane{border-left:0;border-top:1px solid var(--border)}
+    .status-strip{grid-template-columns:repeat(5,minmax(0,1fr))}
+    .mine{display:none}
+    .actor{bottom:120px}
+    .target-card{width:210px}
+    .place-card{top:auto;bottom:186px;right:12px}
+    .tactic-grid{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+
+  <!-- ① 상단 바: 장면 정보 + 시스템 + 나가기만 -->
+  <header class="topbar">
+    <span class="cart" id="cart-label">⛓️ 깊은 정사</span>
+    <span class="phase-chip" id="phase-chip">접촉 (Touch)</span>
+    <span class="turn" id="turn-label">턴 3 / 12</span>
+    <span class="severity">🔥 위험 · 심각도 3</span>
+    <span class="spacer"></span>
+    <button class="tb-btn" id="btn-system">⚙ 시스템</button>
+    <button class="tb-btn danger" id="btn-exit">✕ 나가기</button>
+    <i class="annot" data-n="1" style="left:calc(50% - 11px);top:10px"></i>
+  </header>
+
+  <div class="main">
+    <!-- ───────── 무대 ───────── -->
+    <section class="stage" id="stage">
+      <div class="actor" aria-label="인물 에셋 자리 표시">
+        <svg viewBox="0 0 300 400" aria-hidden="true">
+          <defs>
+            <linearGradient id="bodyg" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#3a2533"/><stop offset="1" stop-color="#1a1119"/>
+            </linearGradient>
+          </defs>
+          <path d="M150 48c-34 0-56 26-56 58 0 22 9 40 22 50-30 8-62 24-70 56-6 24-8 70-8 118v70h224v-70c0-48-2-94-8-118-8-32-40-48-70-56 13-10 22-28 22-50 0-32-22-58-56-58z" fill="url(#bodyg)" stroke="rgba(217,178,106,.35)" stroke-width="2"/>
+        </svg>
+        <div class="placeholder">인물 에셋<br>(자리 표시)</div>
+      </div>
+      <span class="actor-name">나그</span>
+
+      <!-- ③ 대상 카드 -->
+      <div class="ov target-card" id="target-card" role="button" tabindex="0" title="누르면 상세 상태 탭이 열립니다">
+        <div class="tc-head"><b>나그</b><span class="badge crit" id="tc-state">NAKED</span><span class="more">상세 ›</span></div>
+        <div class="tc-body">
+          <div id="mini-body" aria-hidden="true"></div>
+          <div class="tc-lines">
+            <span>열기 <b class="k" id="tc-heat">46</b> · 절정 <b class="k" id="tc-climax">0%</b> · <b id="tc-join">미삽입</b></span>
+            <span>차림 <b id="tc-cloth">전부 벗음</b></span>
+            <span>접촉 <span class="tc-part" id="tc-touch">✋ 손 → 🫀 가슴</span></span>
+            <span class="intent" id="tc-intent"></span>
+          </div>
+        </div>
+        <i class="annot" data-n="3" style="right:-9px;top:-9px"></i>
+      </div>
+
+      <!-- ④ 장소 칩 -->
+      <div class="ov place-card">
+        <span>📍 <b>욕실</b></span><span>👥 <b>0</b>명</span><span>👁 주목도 <b>6%</b></span>
+        <button class="place-btn" id="btn-place">이동</button>
+        <i class="annot" data-n="4" style="right:-9px;top:-9px"></i>
+      </div>
+
+      <!-- ⑤ 대사 상자 -->
+      <div class="ov vn-box" id="vn-box">
+        <div class="vn-head"><span class="spk">나그</span><span class="meta" id="vn-meta">턴 3 · JEV 240ms</span></div>
+        <div class="vn-narr" id="vn-narr">물결이 발아래까지 차오르자, 나그는 어깨를 움츠리며 넘어져온다.</div>
+        <div class="vn-dlg" id="vn-dlg">“응… 으응… 느으응!”</div>
+        <div class="vn-fx" id="vn-fx"></div>
+        <i class="annot" data-n="5" style="right:-9px;top:-9px"></i>
+      </div>
+      <i class="annot" data-n="6" style="right:-9px;top:calc(50% - 11px)"></i>
+    </section>
+
+    <!-- ───────── 우측 제어 pane ───────── -->
+    <section class="pane">
+      <!-- ② 상태 스트립 -->
+      <div class="status-strip" id="status-strip" title="누르면 상태 탭이 열립니다"></div>
+
+      <!-- ⑥ 탭 도크 -->
+      <nav class="dock" id="dock"></nav>
+
+      <div class="pane-body">
+        <!-- 기록 피드 -->
+        <div class="feed" id="feed"></div>
+
+        <!-- ⑦ 탭 패널(들) -->
+        <div class="panel" id="panel"></div>
+        <i class="annot" data-n="7" style="right:10px;top:-26px"></i>
+      </div>
+
+      <!-- ───────── 행동 영역 ───────── -->
+      <div class="actions">
+        <div class="act-head"><span>행동 선택</span><span class="r"><kbd>1</kbd>–<kbd>4</kbd> 선택 · <kbd>Enter</kbd> 자유 입력 · <kbd>T</kbd> 전술 · <kbd>Esc</kbd> 닫기</span></div>
+        <div class="choice-grid" id="choice-grid"></div>
+        <div class="input-row">
+          <button class="mode-toggle" id="mode-toggle" title="켜면 입력한 한 줄을 다음 선택지에 덧붙입니다">＋ 한 줄 덧붙이기</button>
+          <input class="free" id="free-input" placeholder="자유 행동 입력… 예) 귓가에 속삭이며 허리를 감는다" autocomplete="off">
+          <button class="send" id="btn-send">실행</button>
+        </div>
+        <div class="busy-bar" id="busy-bar"><i></i></div>
+        <i class="annot" data-n="9" style="left:-9px;top:-9px"></i>
+      </div>
+      <i class="annot" data-n="2" style="right:6px;top:-9px"></i>
+    </section>
+  </div>
+</div>
+
+<!-- ⑪ 시스템 시트 -->
+<div class="backdrop" id="system-backdrop">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sys-title">
+    <div class="sheet-head"><span id="sys-title">⚙ 시스템 · 일시정지 메뉴</span><button class="x-btn" id="btn-system-close">✕</button></div>
+    <div class="sheet-body" id="system-body"></div>
+  </div>
+</div>
+
+<div class="annot-bar">
+  <button class="annot-toggle" id="annot-toggle">번호 주석 표시</button>
+</div>
+<div class="legend" id="legend">
+  <h3>리디자인 요점</h3>
+  <ol>
+    <li><b>상단 바 최소화</b> — 5px짜리 미니 게이지 대신 장면·페이즈·턴·시스템·나가기만. 상태는 우측으로 이동.</li>
+    <li><b>상태 스트립 상시 노출</b> — 게이지 5개를 숫자+바로 항상 표시. HUD를 열기 위해 시트를 열 필요가 없음. 클릭 → 상태 탭.</li>
+    <li><b>대상 카드</b> — 상대 이름·차림·접촉 중인 부위·삽입 상태·상대 기세를 무대 위에. 신체 HUD의 핵심만 축약.</li>
+    <li><b>장소 칩 하나</b> — 장소·인원·주목도·[이동]. 흩어져 있던 '장소 이동' 진입점을 한 곳으로.</li>
+    <li><b>대사 상자를 무대로</b> — 현재 대사/나레이션은 인물 옆에서(VN 방식). 우측은 판정 기록과 행동에 집중.</li>
+    <li><b>탭 패널은 무대를 가리지 않음</b> — 하단 시트 대신 우측 pane 안에서 열림. 토글·설정을 바꿔도 닫히지 않음.</li>
+    <li><b>탭 도크 5개</b> — 전술 / 접촉 / 체위 / 옷 / 상태. 하나의 긴 시트를 '목적별'로 분리.</li>
+    <li><b>전술 ★핀</b> — 전체 전술에서 ★를 누르면 4개 행동 슬롯에 고정. 역할별 자동 추천만 쓰던 슬롯을 내 손으로.</li>
+    <li><b>접촉 = 신체 지도 클릭</b> — 방식 × 부위 10줄 pill 묶음을 "지도에서 부위 선택 → 실행" 한 흐름으로.</li>
+    <li><b>행동 강조</b> — 역할 색 띠·성공률 바·쿨다운·게이지 예측·추천(관찰 연동). 가장 자주 쓰는 조작이 가장 크게.</li>
+    <li><b>시스템 시트</b> — 모드 전환·설정·기록·되돌리기·종료만. 중복 '빠른 행동' 제거, 토글은 시트를 유지.</li>
+  </ol>
+  <div class="cmp">현재 화면 대비: 진입점 4곳(상태/메뉴/전술/이동) → 2곳(도크·시스템) · 시트 스크롤 약 3,000px → 탭당 300~500px · HUD 가림 없음</div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  // ── 샘플 데이터 (현재 화면과 동일한 상황) ──
+  const ROLE_LABEL = { safe:'안전', gamble:'도박', manage:'관리', setup:'변수' };
+  const GAUGES = [
+    { key:'heat',    label:'열기/흥분', val:46,  tone:'var(--g-heat)',    hint:'100 + 교감 70 → 절정' },
+    { key:'climax',  label:'절정',      val:0,   tone:'var(--g-climax)',  hint:'100 도달 시 절정 이벤트' },
+    { key:'sync',    label:'교감/합의', val:48,  tone:'var(--g-sync)',    hint:'0이면 관계 거부 · 패배' },
+    { key:'control', label:'주도/이성', val:70,  tone:'var(--g-control)', hint:'0이면 압도당해 패배' },
+    { key:'stamina', label:'호흡/체력', val:100, tone:'var(--g-stamina)', hint:'0이면 더 이어갈 수 없음' },
+  ];
+  const PARTS = [
+    { id:'head',     label:'머리',    icon:'🧠' }, { id:'chest',    label:'가슴',    icon:'🫀' },
+    { id:'belly',    label:'배',      icon:'🫃' }, { id:'buttocks', label:'엉덩이',  icon:'🍑' },
+    { id:'groin',    label:'사타구니', icon:'🔥' }, { id:'legs',     label:'다리',    icon:'🦵' },
+    { id:'feet',     label:'발',      icon:'🦶' }, { id:'arms',     label:'팔',      icon:'💪' },
+    { id:'hands',    label:'손',      icon:'🤝' },
+  ];
+  // 신체 지도 좌표(120×216 좌표계). parts: [shape, attrs]
+  const BODY_SHAPES = [
+    ['ellipse', { cx:60, cy:92,  rx:19, ry:8,  part:'buttocks', dashed:true }],
+    ['circle',  { cx:60, cy:18,  r:14,          part:'head' }],
+    ['rect',    { x:40, y:35, w:40, h:27, rx:9, part:'chest' }],
+    ['rect',    { x:42, y:64, w:36, h:22, rx:8, part:'belly' }],
+    ['rect',    { x:22, y:38, w:15, h:56, rx:7, part:'arms' }],
+    ['rect',    { x:83, y:38, w:15, h:56, rx:7, part:'arms' }],
+    ['circle',  { cx:29, cy:104, r:7,          part:'hands' }],
+    ['circle',  { cx:91, cy:104, r:7,          part:'hands' }],
+    ['rect',    { x:46, y:88, w:28, h:19, rx:7, part:'groin' }],
+    ['rect',    { x:42, y:109, w:14, h:88, rx:7, part:'legs' }],
+    ['rect',    { x:64, y:109, w:14, h:88, rx:7, part:'legs' }],
+    ['rect',    { x:38, y:199, w:20, h:10, rx:5, part:'feet' }],
+    ['rect',    { x:62, y:199, w:20, h:10, rx:5, part:'feet' }],
+  ];
+  const METHODS = [
+    { id:'hand', label:'손', icon:'✋' }, { id:'foot', label:'발', icon:'🦶' }, { id:'tongue', label:'혀', icon:'👅' },
+    { id:'penis', label:'자지', icon:'🍆' }, { id:'tool', label:'도구', icon:'🧰' },
+  ];
+  const TOYS = ['로터 🔘','바이브 📳','전동 완드 ✨','딜도 🧷','애널 플러그 🔌','오나홀 🕳️','수갑 ⛓️'].map((t) => { const [label, icon] = t.split(' '); return { id:label, label, icon }; });
+  const SLEEP = [
+    { id:'strike', label:'목 뒤 가격', icon:'✊' }, { id:'drug', label:'약/음료', icon:'💊' }, { id:'soothe', label:'심리적 안정', icon:'🤲' },
+  ];
+  const THRUST = [{ id:'stop', label:'멈추기', icon:'⏸' }, { id:'slow', label:'천천히', icon:'🐢' }, { id:'fast', label:'빠르게', icon:'⚡' }];
+  const POSITIONS = [
+    ['삽입', ['정상위 (missionary)','굴곡위 / 프레스 (mating press)','후배위 (doggy style)','기승위 (cowgirl)','역기승위 (reverse cowgirl)','대면좌위 (seated facing)','측위 / 스푸닝 (side / spooning)','들박 / 대면들박 (standing carry)','애널 (anal)']],
+    ['전희 · 비삽입', ['구강 애무 / 펠라 (oral / blowjob)','쿤닐링구스 (cunnilingus)','수음 / 핸드잡 (handjob / fingering)','파이즈리 (paizuri / titjob)','스마타 / 기벅지 (intercrural / thighjob)','69 자세 (sixty-nine)']],
+  ];
+  const LAYERS = [
+    { id:'outerTop', label:'겉옷 상의', icon:'👕', g:'outer' }, { id:'outerBottom', label:'겉옷 하의', icon:'👖', g:'outer' },
+    { id:'underwearTop', label:'속옷 상체', icon:'🩱', g:'inner' }, { id:'underwearBottom', label:'속옷 하체', icon:'🩲', g:'inner' },
+  ];
+  const WSTATE = { on:'입음', lift:'들춤', half:'반쯤', off:'벗음' };
+  const UNDRESS_MODES = [{ id:'lift', label:'들추기' }, { id:'half', label:'반쯤 벗기기' }, { id:'off', label:'완전히 벗기기' }];
+
+  const state = {
+    turn: 3, maxTurns: 12, busy: false,
+    gauges: Object.fromEntries(GAUGES.map((g) => [g.key, g.val])),
+    mine: 0,
+    heat: { chest:12, head:0, belly:0, buttocks:0, groin:4, legs:0, feet:0, arms:0, hands:0 },
+    tactics: [
+      { id:'caress',    label:'손으로 살결을 따라 내려가며 상대의 반응을 확인한다.', role:'safe',   chance:55, hint:'상대 열기·상태', fx:[['up',2,'열기'],['up',1,'교감'],['down',1,'주도']] },
+      { id:'undress',   label:'손을 살짝 갖다놓고 허리를 끌어당긴다.',               role:'setup',  chance:45, hint:'상대 장착 · 상태', fx:[['up',2,'열기'],['up',2,'교감'],['down',1,'주도']] },
+      { id:'foreplay',  label:'애무로 고조시키기',                                 role:'setup',  chance:47, hint:'열기 상승 · 설정', fx:[['up',3,'열기'],['up',1,'교감'],['down',1,'주도']] },
+      { id:'kiss_deep', label:'깊게 키스하며 첫날의 이야기를 꺼낸다.',               role:'manage', chance:46, hint:'위기 관리 · 상태', fx:[['up',1,'열기'],['down',1,'주도']] },
+      { id:'join',      label:'허리를 끌어당겨 몰아붙인다.',                         role:'gamble', chance:32, hint:'도박 수 · 결합', fx:[['up',2,'열기'],['up',1,'주도'],['down',2,'교감']] },
+      { id:'aftercare', label:'여운을 달래기',                                     role:'manage', chance:43, hint:'회복 수', fx:[['up',2,'교감'],['up',1,'호흡'],['down',1,'열기']] },
+      { id:'private_place', label:'아무도 한 번도 못 본 곳으로 옮기기',               role:'setup',  chance:47, hint:'위기 관리', fx:[['up',1,'열기'],['up',1,'교감'],['up',1,'주도']] },
+      { id:'take_initiative', label:'나의 손을 강하게 비틀어 다시 바닥으로 눕힌다.',    role:'manage', chance:53, hint:'연기 진행', fx:[['up',2,'주도'],['up',1,'교감']] },
+    ],
+    pinned: ['foreplay', 'aftercare'],
+    cooldown: { join: 2 },
+    recommend: '',       // 관찰 후 추천 전술 id
+    npcIntent: '',
+    touch: { method:'hand', part:'chest', toy:'로터' },
+    position: { current:'', pending:'', thrust:'slow' },
+    wardrobe: { outerTop:'off', outerBottom:'off', underwearTop:'off', underwearBottom:'off' },
+    undressMode: 'lift',
+    advanced: { condom:'none' },
+    sleepMethod: 'soothe',
+    tempo: 'normal', turbo: false, qte: 'standard',
+    mode: 'deep_intimacy',
+    freeMode: 'free',   // free | append
+    feed: [
+      { type:'log', who:'', text:'장면 시작 — 욕실. 물이 차오르는 소리.' },
+      { type:'result', ok:true, title:'성공 · 살며시 어루만지기', main:'나그의 숨이 한껏 거칠어진다.', meta:['d20 14 vs DC 9','안전 · 성공 55%','▲ 열기 +9','▲ 교감 +4'], fx:[['up','열기 +9'],['up','교감 +4']] },
+      { type:'log', who:'나그', text:'“…춥….” 어깨가 떨리지만, 손을 밀어내지 않는다.' },
+      { type:'result', ok:false, title:'실패 · 허리를 끌어당겨 몰아붙인다', main:'손이 허미고 미끄러졌다.', meta:['d20 6 vs DC 13','도박 · 성공 32%','▼ 주도 −6','쿨다운 2턴'], fx:[['down','주도 −6']] },
+      { type:'log', who:'', text:'나그: 으응…! 몸이 움찔하고, 물이 사방으로 튀었다.' },
+    ],
+  };
+  const MODES = [['intimacy','친밀 · 일반'],['nonintimate','비친밀 · 일반'],['deep_intimacy','친밀 · 깊은'],['deep_nonintimate','비친밀 · 깊은']];
+
+  // ── 렌더 유틸 ──
+  const fxLine = (fx) => `<span class="fx-line">${fx.map(([d, w, l]) => `<span class="${d}">${(d === 'up' ? '▲' : '▼').repeat(Math.min(3, Number(w) || 1))} ${esc(l)}</span>`).join('')}</span>`;
+
+  // 신체 지도 SVG. viewBox는 라벨 여백을 포함한다(x:-34~154, y:-6~222).
+  let bodySeq = 0;
+  const LBL_POS = { head:[60,2,'middle'], chest:[104,50,'start'], belly:[104,78,'start'], arms:[104,70,'start'], hands:[104,108,'start'], buttocks:[16,100,'end'], groin:[16,134,'end'], legs:[16,165,'end'], feet:[16,211,'end'] };
+  function bodySvg(opts = {}) {
+    const hid = `hatch-${++bodySeq}`;
+    const shapes = BODY_SHAPES.map(([tag, a]) => {
+      const attrs = Object.entries(a).filter(([k]) => !['part','dashed'].includes(k)).map(([k, v]) => `${k === 'w' ? 'width' : (k === 'h' ? 'height' : k)}="${v}"`).join(' ');
+      const heat = Number(state.heat[a.part] || 0);
+      const clsList = ['part'];
+      if (heat > 0) clsList.push('is-hot');
+      if (opts.focus === a.part) clsList.push('is-focus');
+      if (a.dashed) clsList.push('is-locked');
+      return `<${tag} ${attrs} class="${clsList.join(' ')}" data-part="${a.part}"${a.dashed ? ' stroke-dasharray="3 3"' : ''} style="${heat > 0 ? `fill:url(#${hid});fill-opacity:${Math.min(.95, .4 + heat / 25)}` : ''}"/>`;
+    }).join('');
+    const labels = opts.labels ? PARTS.map((p) => {
+      const [x, y, anchor] = LBL_POS[p.id] || [0, 0, 'middle'];
+      return `<text class="lbl" x="${x}" y="${y}" text-anchor="${anchor}">${esc(p.label)}</text>`;
+    }).join('') : '';
+    return `<defs><pattern id="${hid}" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="#ff5c8a" stroke-width="1.4"/></pattern></defs>${shapes}${labels}`;
+  }
+  // height 기준으로 svg 요소를 만든다. mini는 라벨 여백 없는 좁은 viewBox.
+  const bodySvgEl = (cls, height, extra = '') => {
+    const mini = cls.includes('mini');
+    const [vw, vh, vx] = mini ? [88, 216, 16] : [188, 228, -34];
+    const width = Math.round(height * vw / vh);
+    return `<svg class="body-svg ${cls}" viewBox="${vx} -6 ${vw} ${vh + 12}" width="${width}" height="${height}" ${extra}>${bodySvg({ focus: state.touch.part, labels: !mini })}</svg>`;
+  };
+
+  const gval = (k) => Math.max(0, Math.min(100, Number(state.gauges[k] || 0)));
+  const setGauge = (k, d) => { state.gauges[k] = Math.max(0, Math.min(100, gval(k) + d)); };
+
+  function quickSlots() {
+    const byId = Object.fromEntries(state.tactics.map((t) => [t.id, t]));
+    const picked = state.pinned.map((id) => byId[id]).filter(Boolean);
+    for (const role of ['safe','gamble','manage','setup']) {
+      if (picked.length >= 4) break;
+      const t = state.tactics.find((x) => x.role === role && !picked.includes(x));
+      if (t) picked.push(t);
+    }
+    for (const t of state.tactics) { if (picked.length >= 4) break; if (!picked.includes(t)) picked.push(t); }
+    return picked.slice(0, 4);
+  }
+
+  // ── 상단/대상 카드 ──
+  function renderStatusStrip() {
+    $('#status-strip').innerHTML = GAUGES.map((g) => {
+      // 열기 40 이상은 '달아오른' 상태로 강조, 호흡 30 이하는 위험으로 강조한다.
+      const hot = (g.key === 'heat' && gval(g.key) >= 40) || (g.key === 'stamina' && gval(g.key) <= 30);
+      return `
+      <div class="gauge${hot ? ' is-hot' : ''}" data-gauge="${g.key}" role="button" tabindex="0" title="${esc(g.hint)}">
+        <div class="gt"><span>${esc(g.label)}</span><b>${gval(g.key)}%</b></div>
+        <div class="gb"><i style="width:${gval(g.key)}%;background:${g.tone}"></i></div>
+      </div>`;
+    }).join('') + `<div class="mine">내 절정<b>${state.mine} / 100</b></div>`;
+    $$('#status-strip .gauge').forEach((el) => el.addEventListener('click', () => openTab('status')));
+  }
+
+  function renderTargetCard() {
+    const w = state.wardrobe;
+    const naked = Object.values(w).every((v) => v === 'off');
+    const exposed = !naked && Object.values(w).some((v) => v !== 'on');
+    const st = $('#tc-state');
+    st.textContent = naked ? 'NAKED' : (exposed ? 'EXPOSED' : 'CLOTHED');
+    st.className = `badge ${naked ? 'crit' : (exposed ? 'warn' : 'ok')}`;
+    $('#tc-heat').textContent = Math.round(gval('heat'));
+    $('#tc-climax').textContent = `${Math.round(gval('climax'))}%`;
+    $('#tc-join').textContent = state.position.current ? `삽입 중 · ${state.position.current.split(' (')[0]}` : '미삽입';
+    const order = ['outerTop','outerBottom','underwearTop','underwearBottom'];
+    const on = order.filter((k) => w[k] === 'on').length;
+    $('#tc-cloth').textContent = naked ? '전부 벗음' : `${on}/4 겹 입음`;
+    const m = METHODS.find((x) => x.id === state.touch.method);
+    const p = PARTS.find((x) => x.id === state.touch.part);
+    $('#tc-touch').textContent = `${m.icon} ${m.label} → ${p.icon} ${p.label}`;
+    const intent = $('#tc-intent');
+    intent.classList.toggle('is-on', Boolean(state.npcIntent));
+    intent.textContent = state.npcIntent ? `👁 상대 기세: ${state.npcIntent}` : '';
+    $('#mini-body').innerHTML = bodySvgEl('mini', 108);
+  }
+
+  function renderFeed() {
+    const feed = $('#feed');
+    feed.innerHTML = `<div class="feed-head">판정 · 행동 기록 (최신이 아래)</div>` + state.feed.slice(-14).map((e) => {
+      if (e.type === 'result') {
+        return `<div class="result ${e.ok ? 'ok' : 'fail'}"><div class="result-head"><span>${esc(e.title)}</span><span>${esc(e.meta[0])}</span></div><div class="result-main">${esc(e.main)}</div><div class="result-meta">${e.meta.slice(1).map((m) => `<span>${esc(m)}</span>`).join('')}${e.fx ? e.fx.map(([d, t]) => `<span style="color:${d === 'up' ? '#8df0c2' : '#ff9aa8'}">${esc(t)}</span>`).join('') : ''}</div></div>`;
+      }
+      return e.who ? `<div class="log-item"><span class="who">${esc(e.who)}</span>${esc(e.text)}</div>` : `<div class="log-item narr">${esc(e.text)}</div>`;
+    }).join('');
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  function renderVn(fx) {
+    $('#vn-fx').innerHTML = (fx || []).map(([d, t]) => `<span class="fx ${d}">${d === 'up' ? '▲' : '▼'} ${esc(t)}</span>`).join('');
+    $('#vn-meta').textContent = `턴 ${state.turn} · JEV ${180 + Math.round(Math.random() * 140)}ms`;
+  }
+
+  // ── 행동 영역 ──
+  function renderChoices() {
+    const slots = quickSlots();
+    $('#choice-grid').innerHTML = slots.map((t, i) => {
+      const cd = Number(state.cooldown[t.id] || 0);
+      const isRec = state.recommend === t.id;
+      return `<button class="choice c-${t.role}" data-tactic="${t.id}" ${state.busy || cd > 0 ? 'disabled' : ''} aria-keyshortcuts="${i + 1}">
+        <div class="ch-top"><span class="key">${i + 1}</span><span class="ch-label">${esc(t.label)}</span><span class="role r-${t.role}">${ROLE_LABEL[t.role]}</span><span class="rec${isRec ? ' is-on' : ''}">추천 +7</span></div>
+        <div class="ch-meta"><span>성공 <b class="chance">${t.chance}%</b></span><span class="bar"><i style="width:${t.chance}%"></i></span><span>${cd > 0 ? `<span class="cd">쿨다운 ${cd}턴</span>` : esc(t.hint)}</span></div>
+        ${fxLine(t.fx)}
+      </button>`;
+    }).join('');
+    $$('#choice-grid .choice').forEach((b) => b.addEventListener('click', () => act(b.dataset.tactic)));
+  }
+
+  function renderDock() {
+    const tabs = [
+      ['tactics', '⚔ 전술', `<span class="cnt">${state.tactics.length}</span>`],
+      ['touch', '✋ 접촉', ''], ['position', '🧩 체위', ''], ['cloth', '👕 옷', ''], ['status', '📋 상태', ''],
+    ];
+    $('#dock').innerHTML = tabs.map(([id, l, c]) => `<button class="dock-tab${open === id ? ' is-open' : ''}" data-tab="${id}">${l}${c}</button>`).join('')
+      + `<span class="spacer"></span><button class="observe-btn" id="btn-observe" ${state.busy ? 'disabled' : ''}>👁 관찰 · 상대 기세</button>`;
+    $$('#dock .dock-tab').forEach((b) => b.addEventListener('click', () => (open === b.dataset.tab ? closePanel() : openTab(b.dataset.tab))));
+    $('#btn-observe').addEventListener('click', observe);
+  }
+
+  // ── 탭 패널 ──
+  let open = '';
+  const PANEL_TITLES = { tactics:['전술', '전체 전술 · ★핀으로 행동 슬롯 고정'], touch:['접촉', '방식과 부위를 고르고 실행'], position:['체위 · 결합', '선택 후 실행 판정'], cloth:['옷 · 차림', '벗기기 방식과 겹'], status:['상태', '게이지 · 인물 · 신체 · 기억'] };
+
+  function openTab(id) { open = id; renderDock(); renderPanel(); }
+  function closePanel() { open = ''; renderDock(); renderPanel(); }
+
+  function renderPanel() {
+    const p = $('#panel');
+    if (!open) { p.classList.remove('is-open'); p.innerHTML = ''; return; }
+    const [title, sub] = PANEL_TITLES[open];
+    p.classList.add('is-open');
+    p.innerHTML = `<div class="panel-head"><b>${esc(title)}</b><span class="sub">${esc(sub)}</span><button class="x-btn" id="panel-close" aria-label="닫기">✕</button></div><div class="panel-body" id="panel-body"></div><div class="panel-foot" id="panel-foot"></div>`;
+    $('#panel-close').addEventListener('click', closePanel);
+    ({ tactics: panelTactics, touch: panelTouch, position: panelPosition, cloth: panelCloth, status: panelStatus })[open]();
+  }
+
+  function panelTactics() {
+    const body = $('#panel-body');
+    body.innerHTML = `
+      <div class="lbl-row">진행 템포 <span class="r">묘사 길이와 판정 압박</span></div>
+      <div class="seg" id="tempo-seg">${[['slow','느리게'],['normal','보통'],['fast','빠르게']].map(([i, l]) => `<button data-tempo="${i}" class="${state.tempo === i ? 'is-on' : ''}">${l}</button>`).join('')}</div>
+      <div class="lbl-row">전체 전술 (${state.tactics.length}) <span class="r">★ = 행동 슬롯 고정</span></div>
+      <div class="tactic-grid">${state.tactics.map((t) => `
+        <button class="tcard ${state.recommend === t.id ? 'is-rec' : ''}" style="--role:var(--role-${t.role})" data-tactic="${t.id}" ${state.busy ? 'disabled' : ''}>
+          <div class="tcard-top"><span class="t">${esc(t.label)}</span><span class="role r-${t.role}">${ROLE_LABEL[t.role]}</span><span class="pin${state.pinned.includes(t.id) ? ' is-on' : ''}" data-pin="${t.id}" role="button" tabindex="0" title="행동 슬롯에 고정">${state.pinned.includes(t.id) ? '★' : '☆'}</span></div>
+          <div class="tcard-meta"><span>성공 <b class="chance">${t.chance}%</b> · ${esc(t.hint)}</span><span>${state.cooldown[t.id] ? `<span class="cd">쿨다운 ${state.cooldown[t.id]}</span>` : (state.recommend === t.id ? '<span style="color:#cfe9ff">추천 +7</span>' : '')}</span></div>
+          ${fxLine(t.fx)}
+        </button>`).join('')}</div>
+      <div class="hint">행동 슬롯 4개는 ① ★핀을 누른 전술 → ② 안전·도박·관리·변수 역할별 하나씩 순서로 채워집니다. 전술을 누르면 즉시 실행됩니다.</div>`;
+    $$('#tempo-seg button').forEach((b) => b.addEventListener('click', () => { state.tempo = b.dataset.tempo; panelTactics(); toast(`템포: ${b.textContent}`); }));
+    $$('[data-pin]', body).forEach((el) => {
+      const toggle = (ev) => {
+        ev.stopPropagation();
+        const id = el.dataset.pin;
+        state.pinned = state.pinned.includes(id) ? state.pinned.filter((x) => x !== id) : state.pinned.concat(id);
+        renderChoices(); panelTactics(); toast(state.pinned.includes(id) ? '행동 슬롯에 고정' : '고정 해제');
+      };
+      el.addEventListener('click', toggle);
+      el.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') toggle(ev); });
+    });
+    $$('.tcard', body).forEach((b) => b.addEventListener('click', (ev) => { if (ev.target.closest('[data-pin]')) return; closePanel(); act(b.dataset.tactic); }));
+    $('#panel-foot').innerHTML = `<span class="hint" style="flex:1">핀 ${state.pinned.length}/4 · 역할 자동 채움 ${Math.max(0, 4 - state.pinned.length)}</span><button class="x-btn" id="foot-close">닫기</button>`;
+    $('#foot-close').addEventListener('click', closePanel);
+  }
+
+  function panelTouch() {
+    const body = $('#panel-body');
+    const t = state.touch;
+    const p = PARTS.find((x) => x.id === t.part);
+    const m = METHODS.find((x) => x.id === t.method);
+    const ward = state.wardrobe;
+    const covered = { chest:'underwearTop', belly:'outerTop', groin:'underwearBottom', buttocks:'underwearBottom', legs:'outerBottom', feet:'outerBottom', arms:'outerTop', hands:'', head:'outerTop' };
+    body.innerHTML = `
+      <div class="touch-grid">
+        <div class="body-frame">
+          <div class="bh"><span>UNIT // 나그</span><span class="badge crit">NAKED</span></div>
+          ${bodySvgEl('clickable', 250, 'id="touch-body"')}
+        </div>
+        <div class="group">
+          <div class="lbl-row">접촉 방식</div>
+          <div class="chips" id="method-chips">${METHODS.map((x) => `<button class="chip${x.id === t.method ? ' is-on' : ''}" data-method="${x.id}">${x.icon} ${x.label}</button>`).join('')}</div>
+          <div id="toy-row" style="display:${t.method === 'tool' ? '' : 'none'}">
+            <div class="lbl-row">도구</div>
+            <div class="chips" id="toy-chips">${TOYS.map((x) => `<button class="chip sm${x.id === t.toy ? ' is-on' : ''}" data-toy="${x.id}">${x.icon} ${x.label}</button>`).join('')}</div>
+          </div>
+          <div class="lbl-row">부위 상태 <span class="r">지도를 눌러 부위 선택</span></div>
+          <div class="sum" id="touch-sum"><span>${m.icon} ${m.label} → <b>${p.icon} ${p.label}</b></span>${covered[p.id] && ward[covered[p.id]] !== 'off' ? `<span class="pill">${WSTATE[ward[covered[p.id]]]} · 옷 위</span>` : ''}<button class="go" id="touch-exec">접촉 실행 · 1턴</button></div>
+          <div class="hint">지도의 빗금 = 열기가 오른 부위, 굵은 테두리 = 선택 중인 부위. 접촉은 턴을 소모하며 판정이 시작됩니다.</div>
+        </div>
+      </div>
+      <div class="lbl-row">수면 · 각성</div>
+      <div class="chips">${SLEEP.map((x) => `<button class="chip sm${x.id === state.sleepMethod ? ' is-on' : ''}" data-sleep="${x.id}" title="수면을 걸거나 가라앉히는 방법">${x.icon} ${x.label}</button>`).join('')}<span class="pill">신뢰 50 · 호감 50 · 긴장 20</span></div>`;
+    $$('#method-chips .chip', body).forEach((b) => b.addEventListener('click', () => { t.method = b.dataset.method; panelTouch(); renderTargetCard(); }));
+    $$('#toy-chips .chip', body).forEach((b) => b.addEventListener('click', () => { t.toy = b.dataset.toy; panelTouch(); }));
+    $$('#touch-body .part', body).forEach((el) => el.addEventListener('click', () => { t.part = el.dataset.part; panelTouch(); renderTargetCard(); }));
+    $$('[data-sleep]', body).forEach((b) => b.addEventListener('click', () => { state.sleepMethod = b.dataset.sleep; panelTouch(); }));
+    $('#touch-exec').addEventListener('click', () => { closePanel(); act(`touch:${t.part}`); });
+    $('#panel-foot').innerHTML = `<span class="hint" style="flex:1">현재 접촉: ${m.icon} ${m.label} → ${p.label}</span><button class="x-btn" id="foot-close">닫기</button>`;
+    $('#foot-close').addEventListener('click', closePanel);
+  }
+
+  function panelPosition() {
+    const body = $('#panel-body');
+    const cur = state.position.current;
+    const pending = state.position.pending;
+    const options = POSITIONS.map(([g, list]) => `<optgroup label="${g}">${list.map((p) => `<option ${p === pending ? 'selected' : ''}>${esc(p)}</option>`).join('')}</optgroup>`).join('');
+    body.innerHTML = `
+      <div class="lbl-row">결합 · 체위 <span class="r">선택만 저장, 실행 판정 성공 시 적용</span></div>
+      <select class="sel" id="pos-select" style="width:100%"><option value="">자동 (상황에 맞게)</option>${options}</select>
+      <div class="chips"><span class="pill ${cur ? 'ok' : ''}">${cur ? `체위: ${esc(cur)}` : '미삽입'}</span>${pending && pending !== cur ? `<span class="pill pending">선택: ${esc(pending)} · 실행 대기</span>` : ''}<span class="pill">콘돔 ${state.advanced.condom === 'worn' ? '착용' : '없음'}</span></div>
+      <div class="lbl-row">추삽질 속도</div>
+      <div class="chips" id="thrust-chips">${THRUST.map((x) => `<button class="chip${x.id === state.position.thrust ? ' is-on' : ''}" data-thrust="${x.id}">${x.icon} ${x.label}</button>`).join('')}</div>
+      <div class="chips"><button class="chip is-exec" id="pos-exec" ${!pending || pending === cur ? 'disabled' : ''}>▶ 결합 · 체위 실행 · 1턴</button></div>
+      <div class="hint">체위 전환은 판정입니다. 실패하면 결합이 풀리거나 주도가 흔들립니다.</div>`;
+    $('#pos-select').addEventListener('change', (ev) => { state.position.pending = ev.target.value; panelPosition(); });
+    $$('#thrust-chips .chip', body).forEach((b) => b.addEventListener('click', () => { state.position.thrust = b.dataset.thrust; panelPosition(); }));
+    $('#pos-exec').addEventListener('click', () => { closePanel(); act('position'); });
+    $('#panel-foot').innerHTML = `<button class="x-btn" id="foot-close">닫기</button>`;
+    $('#foot-close').addEventListener('click', closePanel);
+  }
+
+  function panelCloth() {
+    const body = $('#panel-body');
+    const w = state.wardrobe;
+    const sel = state.selectedLayer || 'underwearTop';
+    const allOff = LAYERS.every((l) => w[l.id] === 'off');
+    body.innerHTML = `
+      <div class="lbl-row">벗기기 방식</div>
+      <div class="seg" id="undress-seg">${UNDRESS_MODES.map((m) => `<button data-umode="${m.id}" class="${state.undressMode === m.id ? 'is-on' : ''}">${m.label}</button>`).join('')}</div>
+      <div class="lbl-row">겹 · 현재 상태 <span class="r">○ 선택 · 상태는 왼쪽에서 오른쪽으로 진행</span></div>
+      <div class="chips">${LAYERS.map((l) => `<button class="chip${sel === l.id ? ' is-on' : ''}${w[l.id] === 'off' ? ' is-locked' : ''}" data-layer="${l.id}">${sel === l.id ? '◉' : '○'} ${l.icon} ${l.label} · ${WSTATE[w[l.id]]}</button>`).join('')}</div>
+      <div class="chips"><button class="chip is-exec" id="undress-exec" ${allOff || w[sel] === 'off' ? 'disabled' : ''}>🪢 벗기기 실행 · ${state.undressMode} · ${LAYERS.find((l) => l.id === sel).label}</button><button class="chip${allOff ? ' is-on' : ''}" id="undress-all" ${allOff ? 'disabled' : ''}>🧥 모두 벗기기</button></div>
+      <div class="lbl-row">심화</div>
+      <div class="chips"><button class="chip${state.advanced.condom === 'worn' ? ' is-on' : ''}" id="condom">🧤 콘돔 ${state.advanced.condom === 'worn' ? '착용됨' : '장착'}</button><button class="chip" data-finish="internal">💦 질내사정</button><button class="chip" data-finish="external">💦 질외사정</button></div>
+      <div class="hint">현재 차림: <b style="color:#ffd7e6">${allOff ? '전부 벗음' : `${LAYERS.filter((l) => w[l.id] === 'on').length}/4 겹 입음`}</b></div>`;
+    $$('#undress-seg button', body).forEach((b) => b.addEventListener('click', () => { state.undressMode = b.dataset.umode; panelCloth(); }));
+    $$('[data-layer]', body).forEach((b) => b.addEventListener('click', () => { if (w[b.dataset.layer] === 'off') return; state.selectedLayer = b.dataset.layer; panelCloth(); }));
+    $('#undress-exec').addEventListener('click', () => { closePanel(); act('undress'); });
+    $('#undress-all').addEventListener('click', () => { closePanel(); act('undress-all'); });
+    $('#condom').addEventListener('click', () => { state.advanced.condom = state.advanced.condom === 'worn' ? 'none' : 'worn'; panelCloth(); toast(state.advanced.condom === 'worn' ? '콘돔 착용' : '콘돔 미착용'); });
+    $$('[data-finish]', body).forEach((b) => b.addEventListener('click', () => { closePanel(); act(`finish:${b.dataset.finish}`); }));
+    $('#panel-foot').innerHTML = `<button class="x-btn" id="foot-close">닫기</button>`;
+    $('#foot-close').addEventListener('click', closePanel);
+  }
+
+  function panelStatus() {
+    const body = $('#panel-body');
+    const w = state.wardrobe;
+    const allOff = LAYERS.every((l) => w[l.id] === 'off');
+    body.innerHTML = `
+      <div class="lbl-row">게이지 · 승패 조건 <span class="r">열기 100 + 교감 70 → 절정 · 교감 0 / 호흡 0 → 패배</span></div>
+      <div class="stat-gauges">${GAUGES.map((g) => `<div class="stat-g"><div class="gt"><span>${esc(g.label)}</span><b>${gval(g.key)}%</b></div><div class="gb"><i style="width:${gval(g.key)}%;background:${g.tone}"></i></div><div class="gh">${esc(g.hint)}</div></div>`).join('')}
+        <div class="stat-g"><div class="gt"><span>내 절정</span><b>${state.mine}%</b></div><div class="gb"><i style="width:${state.mine}%;background:var(--g-climax)"></i></div><div class="gh">0 / 100 · 절정 시 장면 종료</div></div>
+        <div class="stat-g"><div class="gt"><span>턴</span><b>${state.turn} / ${state.maxTurns}</b></div><div class="gb"><i style="width:${(state.turn / state.maxTurns) * 100}%;background:#f59e0b"></i></div><div class="gh">🔥 심각도 3 · 위험 · 다수 인원</div></div></div>
+      <div class="lbl-row">인물</div>
+      <div class="actor-card"><b>나그</b> <span class="badge crit">${allOff ? 'NAKED' : 'CLOTHED'}</span> <span class="pill" style="margin-left:4px">${state.position.current ? '삽입 중' : '미삽입'}</span>
+        <div class="row"><span>HP 100/100 · MP 100/100</span><span>STR 9 · DEX 14 · INT 11 · CHA 17</span></div>
+        <div class="row"><span>관계: 신뢰 50 · 호감 50 · 긴장 20</span><span>차림: ${allOff ? '전부 벗음' : `${LAYERS.filter((l) => w[l.id] === 'on').length}/4 겹`}</span></div>
+      </div>
+      <div class="lbl-row">신체 · 부위별 열기 <span class="r">빗금 = 열기</span></div>
+      <div class="touch-grid">
+        <div class="body-frame" style="width:232px"><div class="bh"><span>UNIT // 나그</span><span class="badge crit">${allOff ? 'NAKED' : 'CLOTHED'}</span></div>${bodySvgEl('', 250)}</div>
+        <div class="kv">${PARTS.map((p) => `<span>${p.icon} ${p.label}</span><b>${Number(state.heat[p.id] || 0)}%</b>`).join('')}</div>
+      </div>
+      <div class="lbl-row">장기기억 · 제약</div>
+      <div class="hint" style="border-left:2px solid rgba(185,166,255,.5);padding-left:8px;color:#d9ccff">LIBRA 본체 기억: 나그는 처음 만난 날 욕실에서 쓰러진 뒤 회복된 기억. 제약: 급격한 거부 없이 서서히 마음을 연다 · 영향도 64%</div>`;
+    $('#panel-foot').innerHTML = `<span class="hint" style="flex:1">📍 욕실 · 👥 0명 · 👁 주목도 6% (한산)</span><button class="x-btn" id="foot-close">닫기</button>`;
+    $('#foot-close').addEventListener('click', closePanel);
+  }
+
+  // ── 관찰 ──
+    // 상대의 기세를 읽고 받아칠 전술을 추천한다(턴 소모 없음). 결과는 대상 카드에 잔류한다.
+    function observe() {
+      if (state.busy) return;
+      state.npcIntent = '거친 압박 → 받아치기';
+      state.recommend = 'aftercare';
+      renderTargetCard(); renderChoices(); if (open === 'tactics') panelTactics();
+      toast('👁 관찰: 상대 기세를 읽었다. 추천 행동에 +7 (턴 소모 없음)');
+    }
+
+  // ── 행동 실행(시뮬레이션) ──
+  function act(id) {
+    if (state.busy) return;
+    const kind = String(id).split(':')[0];
+    const t = state.tactics.find((x) => x.id === id);
+    if (t && (state.cooldown[id] || 0) > 0) return;
+    state.busy = true;
+    $('#busy-bar').classList.add('is-on');
+    renderChoices(); renderDock();
+    setTimeout(() => {
+      const roll = Math.floor(Math.random() * 20) + 1;
+      const chance = t ? t.chance + (state.recommend === id ? 7 : 0) : 70;
+      const ok = roll <= Math.max(1, Math.round(chance / 5));
+      const label = t ? t.label : ({ touch:`접촉 · ${PARTS.find((p) => p.id === state.touch.part).label}`, position:`결합 · ${(state.position.pending || '자동').split(' (')[0]}`, undress:'옷 벗기기', 'undress-all':'모두 벗기기', free:'자유 행동' }[kind] || '조작');
+      const fx = [];
+      const apply = (k, d) => { setGauge(k, d); fx.push([d > 0 ? 'up' : 'down', `${GAUGES.find((g) => g.key === k).label.split('/')[0]} ${d > 0 ? '+' : ''}${d}`]); };
+      if (ok) { apply('heat', 9); apply('sync', 4); apply('control', t && t.role === 'gamble' ? -4 : -2); } else { apply('control', -6); apply('sync', -2); }
+      if (t && t.role === 'gamble') state.cooldown[id] = ok ? 0 : 2;
+      if (id === 'position' && ok) { state.position.current = state.position.pending || '정상위 (missionary)'; state.position.pending = ''; }
+      if (id === 'touch') { state.heat[state.touch.part] = Math.min(100, Number(state.heat[state.touch.part] || 0) + 14); }
+      state.turn = Math.min(state.maxTurns, state.turn + 1);
+      state.recommend = ''; 
+      $('#turn-label').textContent = `턴 ${state.turn} / ${state.maxTurns}`;
+      state.feed.push({ type:'result', ok, title:`${ok ? '성공' : '실패'} · ${label}`, main: ok ? '나그의 숨이 거칠어지며, 물이 그릇처럼 흔들린다.' : '손이 미끄러져 나그가 몸을 움츠렸다. 주도가 흔들린다.', meta: [`d20 ${roll} vs DC ${Math.max(1, Math.round(chance / 5))}`, t ? `${ROLE_LABEL[t.role]} · 성공 ${chance}%` : '조작', ok ? '판정 성공' : '판정 실패'], fx });
+      state.feed.push({ type:'log', who:'나그', text: ok ? '“응… 으응… 느으응!”' : '“…잠깐, 지금은…” (몸이 굳는다)' });
+      renderVn(fx);
+      $('#vn-narr').textContent = ok ? '물결이 발아래까지 차오르고, 나그는 어깨를 움츠리며 넘어져온다.' : '나그가 무릎을 세워 몸을 지켰다. 거리가 조금 벌어진다.';
+      $('#vn-dlg').textContent = ok ? '“응… 으응… 느으응!”' : '“…잠깐, 지금은…”';
+      Object.keys(state.cooldown).forEach((k) => { if (state.cooldown[k] > 0) state.cooldown[k] -= 1; });
+      state.busy = false;
+      $('#busy-bar').classList.remove('is-on');
+      renderAll();
+    }, 650);
+  }
+
+  function submitFree() {
+    const inp = $('#free-input');
+    const text = inp.value.trim();
+    if (!text || state.busy) return;
+    inp.value = '';
+    if (state.freeMode === 'append') { toast('다음 선택지에 덧붙임: ' + text); state.appendLine = text; return; }
+    state.feed.push({ type:'log', who:'나', text });
+    act('free');
+  }
+
+  // ── 시스템 시트 ──
+  function renderSystem() {
+    const b = $('#system-body');
+    const chain = [['date','💕 데이트'],['parley','💬 대화']];
+    b.innerHTML = `
+      <div class="sec"><div class="lbl-row">정사 모드 <span class="r">전환하면 게이지가 새로 초기화됩니다</span></div>
+        <div class="grid2">${MODES.map(([i, l]) => `<button class="sbtn${state.mode === i ? ' is-on' : ''}" data-mode="${i}">${l}${state.mode === i ? ' · 현재' : ''}</button>`).join('')}</div></div>
+      <div class="sec"><div class="lbl-row">연쇄 전환 <span class="r">다른 장면 카트리지로</span></div>
+        <div class="grid3">${chain.map(([i, l]) => `<button class="sbtn" data-chain="${i}">${l}</button>`).join('')}<button class="sbtn" data-chain="more">…</button></div></div>
+      <div class="sec"><div class="lbl-row">플레이 설정 <span class="r">토글은 메뉴를 닫지 않습니다</span></div>
+        <div class="grid2">
+          <div class="seg" id="sys-tempo">${[['slow','느리게'],['normal','보통'],['fast','빠르게']].map(([i, l]) => `<button data-tempo="${i}" class="${state.tempo === i ? 'is-on' : ''}">${l}</button>`).join('')}</div>
+          <div class="seg" id="sys-qte">${[['story','스토리'],['standard','표준'],['hardcore','하드코어']].map(([i, l]) => `<button data-qte="${i}" class="${state.qte === i ? 'is-on' : ''}">QTE ${l}</button>`).join('')}</div>
+          <button class="sbtn${state.turbo ? ' is-on' : ''}" id="sys-turbo">⚡ 터보 (짧은 묘사) ${state.turbo ? 'ON' : 'OFF'}</button>
+          <button class="sbtn" id="sys-observe2">👁 관찰 (턴 소모 없음)</button>
+        </div></div>
+      <div class="sec"><div class="lbl-row">턴 · 기록</div>
+        <div class="grid3"><button class="sbtn" id="sys-undo">↶ 직전 턴 다시</button><button class="sbtn" id="sys-log">📄 플레이 로그</button><button class="sbtn" id="sys-data">LIBRA 데이터</button></div></div>
+      <div class="sec"><div class="lbl-row">종료</div>
+        <div class="grid2"><button class="sbtn" id="sys-finish">현재 상태로 종료 · 챗 반영</button><button class="sbtn danger" id="sys-exit">✕ 즉시 종료 (기록 안 남김)</button></div></div>`;
+    $$('#sys-tempo button', b).forEach((x) => x.addEventListener('click', () => { state.tempo = x.dataset.tempo; renderSystem(); }));
+    $$('#sys-qte button', b).forEach((x) => x.addEventListener('click', () => { state.qte = x.dataset.qte; renderSystem(); }));
+    $('#sys-turbo').addEventListener('click', () => { state.turbo = !state.turbo; renderSystem(); });
+    $('#sys-observe2').addEventListener('click', () => { closeSystem(); observe(); });
+    $$('[data-mode]', b).forEach((x) => x.addEventListener('click', () => { state.mode = x.dataset.mode; $('#cart-label').textContent = `⛓️ ${MODES.find(([i]) => i === state.mode)[1]}`; renderSystem(); toast('모드 전환 (시뮬레이션)'); }));
+    $$('[data-chain]', b).forEach((x) => x.addEventListener('click', () => toast('연쇄 전환: ' + x.textContent)));
+    $('#sys-undo').addEventListener('click', () => { closeSystem(); toast('직전 턴으로 되돌림 (시뮬레이션)'); });
+    $('#sys-log').addEventListener('click', () => toast('플레이 로그 모달'));
+    $('#sys-data').addEventListener('click', () => toast('LIBRA 데이터 모달'));
+    $('#sys-finish').addEventListener('click', () => { closeSystem(); toast('현재 상태로 종료 · 챗 반영'); });
+    $('#sys-exit').addEventListener('click', () => { closeSystem(); toast('즉시 종료'); });
+  }
+  function openSystem() { renderSystem(); $('#system-backdrop').classList.add('is-open'); }
+  function closeSystem() { $('#system-backdrop').classList.remove('is-open'); }
+
+  // ── 토스트 ──
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg; el.classList.add('is-on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('is-on'), 1600);
+  }
+
+  function renderAll() {
+    renderStatusStrip(); renderTargetCard(); renderFeed(); renderChoices(); renderDock();
+    if (open) renderPanel();
+  }
+
+  // ── 이벤트 ──
+  $('#btn-system').addEventListener('click', openSystem);
+  $('#btn-system-close').addEventListener('click', closeSystem);
+  $('#system-backdrop').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeSystem(); });
+  $('#btn-exit').addEventListener('click', () => { openSystem(); toast('종료는 시스템 메뉴에서 선택'); });
+  $('#btn-place').addEventListener('click', () => toast('장소 이동 패널 (빈 방 / 옥상 / 로비 / 직접 입력)'));
+  $('#btn-send').addEventListener('click', submitFree);
+  $('#free-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submitFree(); } });
+  $('#mode-toggle').addEventListener('click', () => {
+    state.freeMode = state.freeMode === 'free' ? 'append' : 'free';
+    $('#mode-toggle').classList.toggle('is-on', state.freeMode === 'append');
+    $('#free-input').placeholder = state.freeMode === 'append' ? '선택지에 덧붙일 한 줄… 예) 탁자 밑으로 굴러가며' : '자유 행동 입력… 예) 귓가에 속삭이며 허리를 감는다';
+  });
+  const targetCard = $('#target-card');
+  targetCard.addEventListener('click', () => openTab('status'));
+  targetCard.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTab('status'); } });
+  $('#annot-toggle').addEventListener('click', () => {
+    const on = $('#shell').classList.toggle('show-annot');
+    $('#annot-toggle').classList.toggle('is-on', on);
+    $('#legend').classList.toggle('is-open', on);
+    $('#annot-toggle').textContent = on ? '주석 숨기기' : '번호 주석 표시';
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.target.matches?.('input, select, textarea')) return;
+    if (e.key === 'Escape') { if ($('#system-backdrop').classList.contains('is-open')) return closeSystem(); if (open) closePanel(); return; }
+    if (e.key.toLowerCase() === 't') { open === 'tactics' ? closePanel() : openTab('tactics'); return; }
+    if (e.key.toLowerCase() === 'o') return observe();
+    const n = Number(e.key);
+    if (n >= 1 && n <= 4 && !open) { const b = $$('#choice-grid .choice')[n - 1]; if (b && !b.disabled) b.click(); }
+  });
+
+  renderAll();
+  renderVn([]);
+
+  // 딥링크: #tab=touch / #system / #annot / #annot,tab=status
+  const hash = decodeURIComponent(location.hash.replace(/^#/, ''));
+  if (hash) {
+    const parts = hash.split(',');
+    if (parts.includes('annot')) $('#annot-toggle').click();
+    const tab = parts.find((p) => p.startsWith('tab='))?.slice(4);
+    if (tab && PANEL_TITLES[tab]) openTab(tab);
+    if (parts.includes('system')) openSystem();
+  }
+})();
+</script>
+</body>
+</html>

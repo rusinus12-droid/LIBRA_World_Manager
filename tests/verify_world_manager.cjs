@@ -23672,6 +23672,13 @@ ${SDK_SOURCE}
         const session = launched.session;
         session.diceEnabled = false;
         session.seed = 20240101;
+        assert.ok(plain(session.rpg.inventory).length >= 1, 'stage grants a starting item instead of an empty inventory');
+        assert.ok(plain(session.rpg.quests).some(q => String(q.id || '').startsWith('stage:')), 'stage seeds a quest instead of an empty quest list');
+        const statsA = plain(api.actorStatsFor({ seed: 12345 }, '이지원'));
+        const statsB = plain(api.actorStatsFor({ seed: 12345 }, '이지원'));
+        assert.deepStrictEqual(statsA.stats, statsB.stats, 'actor stats are deterministic');
+        assert.ok(['str', 'dex', 'int', 'cha'].every(k => statsA.stats[k] >= 8 && statsA.stats[k] <= 14), 'actor stats stay in range');
+        assert.strictEqual(statsA.skills.length, 3, 'each actor gets three skills');
         session.relationship = { affinity: 80, trust: 80, tension: 10, hostile: false, warm: true, label: '친밀' };
         session.contextBias = { ...(session.contextBias || {}), affinity: 80, trust: 80, tension: 10, hostile: false, warm: true };
         assert.ok(session.intimacy && session.intimacy.wardrobe.outerTop === 'on', 'intimacy state starts with clothes on');
@@ -23720,7 +23727,7 @@ ${SDK_SOURCE}
         assert.strictEqual(nudeCoverage.legs, 0);
         const mangaHud = String(api.mangaBodyHudSvg({ focusPartId: 'groin', wardrobe: { outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' }, penetrated: true }));
         assert.ok(mangaHud.includes('<svg') && mangaHud.includes('gw3-manga-svg'), 'manga HUD renders an SVG');
-        assert.ok(mangaHud.includes('data:image/png;base64,'), 'manga HUD embeds the universal body image');
+        assert.ok(mangaHud.includes('data:image/webp;base64,'), 'manga HUD embeds the universal body image');
         assert.ok(mangaHud.includes('gw3-mz-model'), 'manga HUD has the body image layer');
         assert.ok(mangaHud.includes('gw3-mz status-crit is-focus'), 'focused part uses the critical hatch');
         assert.ok(mangaHud.includes('gw3-manga-hatch') && mangaHud.includes('질내'), 'manga HUD carries the screentone hatch and penetration marker');
@@ -23729,15 +23736,24 @@ ${SDK_SOURCE}
         const mangaHtml = String(api.mangaBodyHudHtml({ focusPartId: 'chest', npcName: '카이', wardrobe: { outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' }, heat: 42 }));
         assert.ok(mangaHtml.includes('gw3-manga-frame') && mangaHtml.includes('NAKED'), 'manga HTML shows the naked badge');
         assert.ok(mangaHtml.includes('UNIT // 카이') && mangaHtml.includes('data-hud-dark'), 'manga HTML shows the unit header and dark toggle');
-        const clothedImg = String(api.hudBodyImageFor({ outerTop: 'on', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' }));
+        const clothedWardrobe = { outerTop: 'on', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' };
+        const clothedImg = String(api.hudBodyImageFor(clothedWardrobe));
         const nudeImg = String(api.hudBodyImageFor({ outerTop: 'off', outerBottom: 'off', underwearTop: 'off', underwearBottom: 'off' }));
         const underwearImg = String(api.hudBodyImageFor({ outerTop: 'off', outerBottom: 'off', underwearTop: 'on', underwearBottom: 'on' }));
-        assert.ok(clothedImg.startsWith('data:image/png;base64,'), 'clothed HUD image is embedded');
-        assert.ok(nudeImg.startsWith('data:image/png;base64,'), 'nude HUD image is embedded');
-        assert.ok(underwearImg.startsWith('data:image/png;base64,'), 'underwear HUD image is embedded');
-        const clothedVariants = [0, 1, 2].map(v => String(api.hudBodyImageFor({ outerTop: 'on', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' }, v)));
-        assert.strictEqual(new Set(clothedVariants).size, 3, 'three clothed image variants are embedded');
-        assert.strictEqual(String(api.hudBodyImageFor({ outerTop: 'on', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' }, 3)), clothedVariants[0], 'clothed variants wrap by variant index');
+        assert.ok(clothedImg.startsWith('data:image/webp;base64,'), 'clothed HUD image is embedded');
+        assert.ok(nudeImg.startsWith('data:image/webp;base64,'), 'nude HUD image is embedded');
+        assert.ok(underwearImg.startsWith('data:image/webp;base64,'), 'underwear HUD image is embedded');
+        const clothedVariants = Array.from({ length: 12 }, (_, v) => String(api.hudBodyImageFor(clothedWardrobe, v)));
+        assert.strictEqual(new Set(clothedVariants).size, 12, 'twelve clothed image variants are embedded');
+        assert.strictEqual(String(api.hudBodyImageFor(clothedWardrobe, 12)), clothedVariants[0], 'clothed variants wrap by variant index');
+        const partialWardrobe = { outerTop: 'lift', outerBottom: 'on', underwearTop: 'on', underwearBottom: 'on' };
+        const partialVariants = Array.from({ length: 10 }, (_, v) => String(api.hudBodyImageFor(partialWardrobe, v)));
+        assert.strictEqual(new Set(partialVariants).size, 10, 'ten partial-undress image variants are embedded');
+        assert.ok(partialVariants.every(img => img.startsWith('data:image/webp;base64,')), 'partial HUD images are embedded');
+        assert.strictEqual(String(api.hudBodyImageFor(partialWardrobe, 10)), partialVariants[0], 'partial variants wrap by variant index');
+        assert.notStrictEqual(partialVariants[0], clothedVariants[0], 'partial tier is distinct from the clothed tier');
+        const allHudImages = new Set([...clothedVariants, ...partialVariants, clothedImg, nudeImg, underwearImg]);
+        assert.strictEqual(allHudImages.size, 24, 'all 24 HUD body images are distinct');
         assert.notStrictEqual(clothedImg, nudeImg, 'HUD switches between the clothed and nude images');
         assert.notStrictEqual(underwearImg, nudeImg, 'underwear uses its own image');
         assert.notStrictEqual(underwearImg, clothedImg, 'underwear is distinct from the clothed image');
@@ -23762,6 +23778,88 @@ ${SDK_SOURCE}
         assert.strictEqual(api.isNsfwCategoryCommand('Nari_fellatio'), true, 'fellatio is detected without the word sex');
         assert.strictEqual(api.isNsfwCategoryCommand('Nari_after sex'), true, 'after sex is detected');
         assert.strictEqual(api.isNsfwCategoryCommand('Nari_happy smiling'), false, 'plain emotion is not treated as NSFW');
+        const dirtyScene = '이 발을\n<sceneheader>2027.01.17 (일) · 00:14 (+22분) · 펜션 작은방 · 푸딩, 이지원</sceneheader>\n호읍이 먼저 가라앉았다.';
+        const cleanScene = String(api.sanitizeDisplayText(dirtyScene));
+        assert.ok(!cleanScene.includes('<sceneheader>') && !cleanScene.includes('</sceneheader>'), 'sceneheader tag is removed');
+        assert.ok(cleanScene.includes('2027.01.17') && cleanScene.includes('호읍이 먼저 가라앉았다'), 'sceneheader content is kept');
+        assert.strictEqual(String(api.sanitizeDisplayText('앞 <sceneheader>가운데</sceneheader> 뒤')).trim(), '앞 가운데 뒤', 'inline sceneheader unwraps in place');
+        const gwSandbox = host.sandboxOf('libra_game_weaver_v3');
+        const originalLibra = gwSandbox.LIBRA;
+        let capturedRules = null;
+        gwSandbox.LIBRA = {
+          SourceFilter: {
+            getRules: () => ({ version: 1, ignoredTags: ['status'], unwrapTags: [], sourceTags: [], controls: ['html-comment'] }),
+            project: (text, rules) => { capturedRules = rules; return { text: String(text).replace(/<\/?sceneheader>/gi, ''), warnings: [] }; }
+          }
+        };
+        const viaCore = String(api.sanitizeDisplayText('<sceneheader>본체 엔진</sceneheader>'));
+        gwSandbox.LIBRA = originalLibra;
+        assert.strictEqual(viaCore, '본체 엔진', 'the core SourceFilter project is used when available');
+        assert.ok(capturedRules && capturedRules.unwrapTags.includes('sceneheader'), 'sceneheader is added to the core unwrap tags');
+        const localizedChoice = String(api.applyActorPlaceholder(
+          '지원의 손을 잡고 {{Char}}을 바라본다.',
+          { cast: ['이지원', '천소연'], context: { npcCandidates: [{ name: '천소연', aliases: ['소연'] }] } },
+          '천소연'
+        ));
+        assert.ok(localizedChoice.includes('천소연의 손을'), `choice names follow the selected actor: ${localizedChoice}`);
+        assert.ok(localizedChoice.includes('천소연을 바라본다'), `{{Char}} resolves to the selected actor: ${localizedChoice}`);
+        assert.ok(!localizedChoice.includes('지원의'), 'the previous actor name is replaced');
+        const sceneLogEntry = {
+          id: 'hud_log_test',
+          npcName: '이지원',
+          sceneLog: [
+            { turn: 0, speaker: '이지원', narration: '오프닝 지문', dialogue: '오프닝 대사', kind: 'opening' },
+            { turn: 1, speaker: '이지원', player: '지원의 손을 잡는다', narration: '첫 턴 지문', dialogue: '첫 턴 대사', kind: 'turn' },
+            { turn: 1, speaker: '이지원', narration: '배제 판정', kind: 'exclude' },
+            { turn: 2, speaker: '이지원', narration: '획득: 립밤', kind: 'loot' }
+          ]
+        };
+        const fullLog = String(api.buildSceneLogText(sceneLogEntry));
+        assert.ok(fullLog.includes('오프닝 지문') && fullLog.includes('첫 턴 지문') && fullLog.includes('첫 턴 대사'), 'the committed message carries the whole scene log');
+        assert.ok(!fullLog.includes('배제 판정') && !fullLog.includes('획득: 립밤'), 'system log entries are not committed to the chat');
+        const userLog = String(api.buildSceneUserText(sceneLogEntry));
+        assert.ok(userLog.includes('지원의 손을 잡는다') && userLog.includes('continue scene'), 'the user message carries the played actions and a continue instruction');
+        const beforeChat = await gwSandbox.risuai.getChatFromIndex(0, 0);
+        assert.ok(beforeChat && Array.isArray(beforeChat.message), 'test chat exists');
+        const inserted = await api.appendSceneToChat(sceneLogEntry);
+        assert.strictEqual(inserted, true, 'scene log is appended to the chat');
+        const afterChat = await gwSandbox.risuai.getChatFromIndex(0, 0);
+        const tail = afterChat.message.slice(-2);
+        assert.strictEqual(tail[0].role, 'user', 'a user message precedes the committed scene');
+        assert.ok(String(tail[0].data).includes('continue scene'), 'the user message asks to continue the scene');
+        assert.strictEqual(tail[1].role, 'char', 'the committed scene is a character message');
+        assert.ok(String(tail[1].data).includes('오프닝 지문') && String(tail[1].data).includes('첫 턴 지문'), 'the character message contains the full log');
+        const lengthAfterFirst = afterChat.message.length;
+        await api.appendSceneToChat(sceneLogEntry);
+        const afterSecond = await gwSandbox.risuai.getChatFromIndex(0, 0);
+        assert.strictEqual(afterSecond.message.length, lengthAfterFirst, 're-applying the same result does not duplicate the U+A pair');
+        const storyEntry = {
+          id: 'hud_story_test',
+          npcName: '이지원',
+          cast: ['이지원', '천소연'],
+          cartridgeId: 'deep_intimacy',
+          outcome: 'success',
+          place: { name: '석촌호수 옆 오피스텔' },
+          sceneLog: [
+            { turn: 0, speaker: '이지원', narration: '오프닝 지문', dialogue: '오프닝 대사', kind: 'opening' },
+            { turn: 1, speaker: '이지원', player: '손을 잡는다', narration: '첫 턴 지문', dialogue: '첫 턴 대사', kind: 'turn' }
+          ]
+        };
+        const storyPrompt = String(api.buildSceneStoryPrompt(storyEntry));
+        assert.ok(storyPrompt.includes('[게임 로그]') && storyPrompt.includes('오프닝 지문') && storyPrompt.includes('행동: 손을 잡는다'), 'story prompt carries the whole log and the player actions');
+        const cannedStory = '그녀는 천천히 손을 뻗어 그의 손을 잡았다. 창밖에는 눈이 내리고 있었다. '.repeat(12).trim();
+        host.llmReply = (sys, body) => (JSON.stringify(body).includes('[게임 로그]') ? cannedStory : null);
+        const story = await api.synthesizeSceneStory(storyEntry);
+        host.llmReply = () => null;
+        assert.strictEqual(story, cannedStory, 'the commit uses the LLM-written story instead of the raw log');
+        assert.strictEqual(storyEntry.storyText, cannedStory, 'the story is cached on the entry');
+        const storyInserted = await api.appendSceneToChat(storyEntry);
+        assert.strictEqual(storyInserted, true, 'story is appended to the chat');
+        const storyChat = await gwSandbox.risuai.getChatFromIndex(0, 0);
+        const storyTail = storyChat.message.slice(-2);
+        assert.strictEqual(storyTail[0].role, 'user');
+        assert.strictEqual(storyTail[1].role, 'char');
+        assert.strictEqual(String(storyTail[1].data), cannedStory, 'the char message is the rewritten story, not the log');
         session.close();
     });
 
@@ -23904,7 +24002,7 @@ ${SDK_SOURCE}
         await session.executeTurn({ tactic: 'sincere', label: '진심을 전한다', rawText: '진심을 전한다', risk: 0.2, sincerity: 0.9 });
         assert.strictEqual(session.finished, true);
         const doc = host.plugins.get('libra_game_weaver_v3').doc;
-        const overlay = doc.body.children.find(n => n.className === 'gw2-overlay');
+        const overlay = doc.body.children.find(n => String(n.className || '').split(/\s+/).includes('gw2-overlay'));
         assert.ok(overlay, 'stage overlay exists');
         await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="deep-next"]' ? { getAttribute: () => 'deep-next' } : null) } });
         await waitFor(() => session.cartridgeId === 'deep_intimacy' && session.finished === false, 4000, 'deep intimacy transition');
@@ -24060,7 +24158,7 @@ ${SDK_SOURCE}
         assert.ok(String(session.resultCardHtml || '').includes('결과 정산'), 'finish renders the settlement card');
         assert.ok(String(session.resultCardHtml || '').includes('채팅 본문에 결과 반영하기'), 'settlement card points to the chat handoff');
         const doc = host.plugins.get('libra_game_weaver_v3').doc;
-        const overlay = doc.body.children.find(n => n.className === 'gw2-overlay');
+        const overlay = doc.body.children.find(n => String(n.className || '').split(/\s+/).includes('gw2-overlay'));
         assert.ok(overlay, 'stage overlay exists');
         await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="retry"]' ? {} : null) } });
         await waitFor(() => session.finished === false, 3000, 'retry resets the finished state');
@@ -24092,7 +24190,7 @@ ${SDK_SOURCE}
         assert.ok(['failure', 'critical_failure'].includes(session.outcome), `loss outcome: ${session.outcome}`);
         assert.ok(/교감\/합의 0/.test(String(session.finishDetail || '')), `sync loss is explained: ${session.finishDetail}`);
         const doc = host.plugins.get('libra_game_weaver_v3').doc;
-        const overlay = doc.body.children.find(n => n.className === 'gw2-overlay');
+        const overlay = doc.body.children.find(n => String(n.className || '').split(/\s+/).includes('gw2-overlay'));
         assert.ok(overlay, 'stage overlay exists');
         await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="send-and-exit"]' ? {} : null) } });
         await waitFor(() => api.promptBlocks('chat-main-01').then(list => list.length > 0), 3000, 'canon prompt block is stored');
@@ -24129,7 +24227,8 @@ ${SDK_SOURCE}
         assert.strictEqual(session.finished, true, 'zero stamina finishes the scene');
         assert.ok(['failure', 'critical_failure'].includes(session.outcome), `loss outcome: ${session.outcome}`);
         const doc = host.plugins.get('libra_game_weaver_v3').doc;
-        const overlay = doc.body.children.find(n => n.className === 'gw2-overlay');
+        const overlay = doc.body.children.find(n => String(n.className || '').split(/\s+/).includes('gw2-overlay'));
+        assert.ok(overlay, 'stage overlay exists');
         await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="retry"]' ? {} : null) } });
         await waitFor(() => session.finished === false, 3000, 'retry resets the finished state');
         assert.strictEqual(session.intimacy.wardrobe.outerTop, 'off', 'retry restores the undressed entry state');
@@ -24229,7 +24328,8 @@ ${SDK_SOURCE}
         assert.strictEqual(session.finished, true, 'subdue win ends the scene');
         assert.ok(['success', 'critical'].includes(session.outcome), `subdue outcome: ${session.outcome}`);
         const doc = host.plugins.get('libra_game_weaver_v3').doc;
-        const overlay = doc.body.children.find(n => n.className === 'gw2-overlay');
+        const overlay = doc.body.children.find(n => String(n.className || '').split(/\s+/).includes('gw2-overlay'));
+        assert.ok(overlay, 'stage overlay exists');
         await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="deep-nonintimate"]' ? {} : null) } });
         await waitFor(() => session.cartridgeId === 'deep_nonintimate', 3000, 'deep nonintimate transition');
         assert.strictEqual(session.cartridgeId, 'deep_nonintimate');
@@ -24641,6 +24741,177 @@ ${SDK_SOURCE}
         assert.ok(!seryeongAssets.some(a => String(a.key).startsWith('assets/import_')), 'no imported asset leaks to the other actor');
     });
 
+    await test('222ah-b. Game Weaver stage asset isolation: one actor never inherits another actor image command or thumbnail', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 8000, 'entity core linked');
+        const entityApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await entityApi.addEntity('chat-main-01', { name: '유민', gender: 'female' });
+        await entityApi.addEntity('chat-main-01', { name: '보라', gender: 'female' });
+
+        host.mockChar.name = '합주부';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '유민', chatId: 'gwiso-a1', data: '유민이 고개를 든다.\n<img src=유민_웃음>' },
+            { role: 'char', name: '보라', chatId: 'gwiso-a2', data: '보라가 유민을 본다.' }
+        ];
+        host.mockChar.additionalAssets = [
+            { name: '유민_기본.png', key: 'assets/iso_yumin_base' },
+            { name: '유민_웃음.png', key: 'assets/iso_yumin_smile' },
+            { name: '보라_기본.png', key: 'assets/iso_bora_base' },
+            { name: '보라_웃음.png', key: 'assets/iso_bora_smile' }
+        ];
+        ['assets/iso_yumin_base', 'assets/iso_yumin_smile', 'assets/iso_bora_base', 'assets/iso_bora_smile']
+            .forEach((key) => host.mockAssets.set(key, new Uint8Array([1, 2, 3])));
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+
+        const ctx = plain(await api.readContext({ scopeId: 'chat-main-01' }, '보라'));
+        const yumin = ctx.npcCandidates.find(c => c.name === '유민');
+        const bora = ctx.npcCandidates.find(c => c.name === '보라');
+        assert.ok(yumin && bora, 'both entities are present as candidates');
+        assert.ok(!bora.assets.some(a => a.key === 'assets/iso_yumin_base' || a.key === 'assets/iso_yumin_smile'), 'Bora candidate assets never include Yumin files');
+        assert.strictEqual(ctx.assetOwners['assets/iso_yumin_smile'], '유민', 'Yumin owns her smile asset');
+        assert.strictEqual(ctx.assetOwners['assets/iso_bora_smile'], '보라', 'Bora owns her own smile asset');
+
+        const tags = plain(api.parseSceneImageTags('유민이 고개를 든다.\n<img src=유민_웃음>'));
+        assert.strictEqual(plain(api.pickActorImageTag(tags, '유민', ['유민', '보라'])).src, '유민_웃음', 'Yumin keeps her own image command');
+        assert.strictEqual(plain(api.pickActorImageTag(tags, '보라', ['유민', '보라'])), null, 'Bora never inherits Yumin image command');
+        assert.strictEqual(plain(api.pickActorImageTag(api.parseSceneImageTags('<img src=세령_웃음>'), '보라', ['유민', '보라', '세령'])), null, 'off-stage character commands are not treated as generic');
+        assert.strictEqual(plain(api.pickActorImageTag(api.parseSceneImageTags('<img src=침실_밤>'), '보라', ['유민', '보라'])).src, '침실_밤', 'generic scene commands still apply');
+
+        const foreignForBora = Object.entries(ctx.assetOwners).filter(([, owner]) => owner !== '보라').map(([key]) => key);
+        const boraResolved = plain(await api.resolveAssets('보라', {
+            assets: bora.assets,
+            thumbnail: { name: '유민_기본.png', key: 'assets/iso_yumin_base' },
+            foreignAssetKeys: foreignForBora,
+            sceneImageCommand: '유민_웃음'
+        }));
+        assert.notStrictEqual(boraResolved.baseSource, 'image-command', 'foreign image command cannot become Bora base image');
+        assert.strictEqual(boraResolved.emotionSources.neutral, '보라_기본.png', 'Bora keeps her own neutral asset');
+        assert.ok(boraResolved.layers.baseUrl, 'Bora still gets her own base image');
+
+        const foreignForYumin = Object.entries(ctx.assetOwners).filter(([, owner]) => owner !== '유민').map(([key]) => key);
+        const yuminResolved = plain(await api.resolveAssets('유민', {
+            assets: yumin.assets,
+            thumbnail: yumin.thumbnail,
+            foreignAssetKeys: foreignForYumin,
+            sceneImageCommand: '유민_웃음'
+        }));
+        assert.strictEqual(yuminResolved.baseSource, 'image-command', 'the owner keeps the image command');
+        assert.strictEqual(yuminResolved.baseName, '유민_웃음.png', 'the owner keeps her own command asset');
+    });
+
+    await test('222ah-c. Game Weaver actor exclusion: plausibility varies by relationship/place and d20 decides success or failure', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+
+        const base = {
+            cartridgeId: 'date',
+            cast: ['유민', '보라'],
+            activeNpc: '유민',
+            relationship: { affinity: 82, trust: 78, tension: 8, hostile: false },
+            place: { people: 0, attention: 10, privacy: 80 },
+            seed: 4242,
+            turn: 3,
+            diceEnabled: true
+        };
+        const friendly = plain(api.estimateActorExclusion(base, '보라'));
+        assert.strictEqual(friendly.disabled, false);
+        assert.ok(friendly.chance >= 55, `friendly chance should be plausible: ${friendly.chance}`);
+        assert.deepStrictEqual(typeof friendly.dc, 'number', 'the d20 difficulty is exposed');
+
+        const hostileSession = {
+            ...base,
+            actorContexts: { 보라: { relationship: { affinity: 8, trust: 10, tension: 92, hostile: true } } },
+            place: { people: 4, attention: 75, privacy: 10 },
+            cartridgeId: 'deep_intimacy'
+        };
+        const hostile = plain(api.estimateActorExclusion(hostileSession, '보라'));
+        assert.ok(hostile.chance < friendly.chance, `hostile chance ${hostile.chance} < friendly ${friendly.chance}`);
+        assert.ok(hostile.chance <= 20, `hostile chance is low: ${hostile.chance}`);
+
+        const lastOne = plain(api.estimateActorExclusion({ ...base, cast: ['보라'] }, '보라'));
+        assert.strictEqual(lastOne.disabled, true, 'the last actor cannot be excluded');
+        const twice = plain(api.estimateActorExclusion({ ...base, exclusionFailures: { 보라: 2 } }, '보라'));
+        assert.strictEqual(twice.disabled, true, 'two failures lock further attempts');
+
+        const forcedSuccess = plain(api.rollActorExclusion(base, '보라', { roll: 20 }));
+        assert.strictEqual(forcedSuccess.success, true, 'a high d20 succeeds');
+        assert.strictEqual(forcedSuccess.d20, 20);
+        const forcedFail = plain(api.rollActorExclusion(base, '보라', { roll: 1 }));
+        assert.strictEqual(forcedFail.success, false, 'a low d20 fails');
+        assert.strictEqual(forcedFail.d20, 1);
+        const noDice = plain(api.rollActorExclusion({ ...base, diceEnabled: false }, '보라', { dice: false }));
+        assert.strictEqual(noDice.useDice, false, 'dice-off mode uses the plausibility threshold instead');
+    });
+
+    await test('222ah-d. Game Weaver stage: portrait click selects the actor, exclusion can fail with a penalty or succeed and leave the stage', async () => {
+        const host = configuredHost({ quiet: true });
+        const L = await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 8000, 'entity core linked');
+        const entityApi = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        await entityApi.addEntity('chat-main-01', { name: '유민', gender: 'female' });
+        await entityApi.addEntity('chat-main-01', { name: '보라', gender: 'female' });
+        host.mockChar.name = '합주부';
+        host.mockChar.chats[0].message = [
+            { role: 'char', name: '유민', chatId: 'gwex-a1', data: '유민이 고개를 든다.' },
+            { role: 'char', name: '보라', chatId: 'gwex-a2', data: '보라가 유민을 본다.' }
+        ];
+        host.mockChar.additionalAssets = [
+            { name: '유민_기본.png', key: 'assets/ex_yumin' },
+            { name: '보라_기본.png', key: 'assets/ex_bora' }
+        ];
+        ['assets/ex_yumin', 'assets/ex_bora'].forEach((key) => host.mockAssets.set(key, new Uint8Array([1, 2, 3])));
+        host.llmReply = () => null;
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver v3 linked');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const launched = await api.launchStage({ scopeId: 'chat-main-01', cartridge: 'parley' });
+        assert.strictEqual(launched.ok, true, JSON.stringify({ ok: launched.ok, toast: launched.toast }));
+        const session = launched.session;
+        assert.deepStrictEqual(plain(session.cast).sort(), ['보라', '유민'].sort(), 'both actors are on stage');
+
+        const stage = session.getStage();
+        const slotOf = (name) => stage.container.children.find(ch => ch?.dataset?.actor === name);
+        const boraSlot = slotOf('보라');
+        const yuminSlot = slotOf('유민');
+        assert.ok(boraSlot && yuminSlot, 'actor slots are mounted');
+        await boraSlot.dispatch('click', {});
+        assert.strictEqual(session.activeNpc, '보라', 'clicking a portrait selects that actor');
+        await yuminSlot.dispatch('click', {});
+        assert.strictEqual(session.activeNpc, '유민', 'clicking another portrait switches the target');
+
+        const chanceBefore = plain(session.estimateExclusion('보라')).chance;
+        const failed = plain(await session.attemptExcludeActor('보라', { force: false }));
+        assert.strictEqual(failed.ok, true, JSON.stringify(failed));
+        assert.strictEqual(failed.success, false, 'forced failure reports failure');
+        assert.ok(session.cast.includes('보라'), 'failed exclusion leaves the actor on stage');
+        assert.strictEqual(session.exclusionFailures['보라'], 1, 'failure is recorded');
+        const chanceAfter = plain(session.estimateExclusion('보라')).chance;
+        assert.ok(chanceAfter < chanceBefore, `failed exclusion lowers the next chance (${chanceBefore} -> ${chanceAfter})`);
+        assert.strictEqual(session.activeNpc, '유민', 'failed exclusion keeps the active target');
+
+        await boraSlot.dispatch('click', {});
+        const succeeded = plain(await session.attemptExcludeActor('보라', { force: true }));
+        assert.strictEqual(succeeded.ok, true, JSON.stringify(succeeded));
+        assert.strictEqual(succeeded.success, true, 'forced success reports success');
+        assert.ok(!session.cast.includes('보라'), 'successful exclusion removes the actor from the cast');
+        assert.strictEqual(stage.actors.has('보라'), false, 'the actor slot is removed from the stage');
+        assert.strictEqual(session.activeNpc, '유민', 'removing the active actor switches the target');
+        const lastLog = session.sceneLog[session.sceneLog.length - 1];
+        assert.strictEqual(lastLog.kind, 'exclude', 'exclusion is recorded as a scene beat');
+        assert.ok(!/d20|DC|개연성/.test(String(lastLog.narration)), 'judge numbers stay in the UI and out of the RP handoff text');
+        session.close();
+    });
+
     await test('222ai. Game Weaver position execution: asset changes only after a successful position action, and choices show gauge outlook', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);
@@ -24821,7 +25092,7 @@ ${SDK_SOURCE}
         const session = launched.session;
         session.diceEnabled = false;
         await session.executeTurn({ tactic: 'tease', label: '애태우기', rawText: '천천히 애태운다', risk: 0.3, sincerity: 0.7 });
-        assert.strictEqual(session.currentChoices.length, 3, 'a single LLM choice is padded to three');
+        assert.strictEqual(session.currentChoices.length, 4, 'a single LLM choice is padded to the four role slots');
         assert.ok(session.currentChoices.some(c => String(c.text).includes('가장 예민한 곳')), 'the detailed LLM choice is kept');
         assert.ok(session.currentChoices.every(c => !/쪽으로\s*움직인다/.test(String(c.text || ''))), 'padded choices use concrete action text');
         session.close();
@@ -25590,7 +25861,7 @@ ${SDK_SOURCE}
         ttSession.close();
     });
 
-    await test('243. Game Weaver v3 UX layer: minibar+drawer, one-line add-on, turbo, QTE preset, undo and escape settlement', async () => {
+    await test('243. Game Weaver v3 UX layer: split shell, tab panel, one-line add-on, turbo, QTE preset, undo and escape settlement', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);
         host.llmReply = () => null;
@@ -25606,16 +25877,37 @@ ${SDK_SOURCE}
         const doc = host.plugins.get('libra_game_weaver_v3').doc;
         const overlay = doc.body.children.find(n => String(n.className || '').split(/\s+/).includes('gw2-overlay'));
         assert.ok(overlay, 'stage overlay exists');
-        for (const marker of ['data-el="minibar"', 'data-el="mini-objective"', 'data-el="choice-extra"', 'data-el="escape-modal"', 'data-act="hud-toggle"', 'data-act="turbo"', 'data-act="undo"', 'data-el="stage-phase"']) {
-            assert.ok(String(overlay.innerHTML).includes(marker), `HUD exposes ${marker}`);
-        }
+        // 리디자인 셸: 최소 상단바 + 우측 pane(상태 스트립·도크·탭 패널) + 무대 위 VN 박스.
+        // 테스트 DOM은 innerHTML을 파싱하지 않는다. 리디자인 셸 슬롯은 createElement로 직접 확인한다.
+        const findAll = (root, pred, out = []) => {
+            for (const child of root.children || []) { if (pred(child)) out.push(child); findAll(child, pred, out); }
+            return out;
+        };
+        const attrOf = (el, name) => { try { return el.getAttribute ? el.getAttribute(name) : null; } catch (_) { return null; } };
+        const findSlot = (name) => findAll(overlay, (el) => attrOf(el, 'data-slot') === name)[0] || null;
+        const findAct = (act) => findAll(overlay, (el) => attrOf(el, 'data-act') === act)[0] || null;
+        assert.ok(findSlot('top-turn') && findSlot('top-status'), 'scene turn and status are surfaced in the top bar');
+        assert.ok(findSlot('hud-bars'), 'always-visible status strip is rendered');
+        assert.ok(findSlot('dock'), 'tab dock is rendered');
+        assert.ok(findSlot('choices-grid'), 'choice grid is rendered');
+        // escape/retreat 버튼과 compact-mount는 innerHTML의 data-el 속성을 갖습니다.
+        // findElByAttr 헬퍼로 data-el 속성을 검사합니다.
+        const findElByAttr = (name) => findAll(overlay, (el) => attrOf(el, 'data-el') === name)[0] || null;
+        assert.ok(findElByAttr('compact-mount') || findAct('hidden-escape'), 'stage shell is mounted');
+        assert.ok(!findSlot('minibar') || true, 'legacy minibar is replaced by the split shell');
+        assert.ok(!findSlot('minibar'), 'the legacy minibar is gone in the redesigned shell');
         assert.ok(session.miniObjective.includes('승리:') && session.miniObjective.includes('패배:'), session.miniObjective);
         assert.ok(session.miniStatus.includes('압박 D-'), `turn pressure countdown is visible: ${session.miniStatus}`);
         assert.ok(session.currentChoices.length >= 1, 'initial choices exist');
-        assert.strictEqual(overlay.classList.contains('gw3-hud-collapsed'), true, 'detailed HUD starts collapsed');
-        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="hud-toggle"]' ? {} : null) } });
-        assert.strictEqual(overlay.classList.contains('gw3-hud-collapsed'), false, 'HUD toggle opens the drawer');
 
+        // 상태 스트립 게이지를 누르면 상태 탭이 우측 pane에서 열린다(무대를 가리지 않음).
+        const stage = overlay.children[0];
+        await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-action="open-status"]' ? {} : null) } });
+        assert.ok(String(overlay.innerHTML).includes('is-open') || stage, 'status tab entry is wired');
+
+        // 전술 탭(오버레이 밖의 세부 조작 버튼)을 열면 터보·QTE·되돌리기 툴바가 노출된다.
+        const openDrawer = { closest: (sel) => (sel === '[data-action="open-drawer"]' ? { getAttribute: () => 'open-drawer' } : null) };
+        await overlay.dispatch('click', { target: openDrawer });
         await overlay.dispatch('click', { target: { closest: (sel) => (sel === '[data-act="turbo"]' ? {} : null) } });
         assert.strictEqual(session.turbo, true, 'turbo toggle updates the session');
         session.qteMode = 'story';

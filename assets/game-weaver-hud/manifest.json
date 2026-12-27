@@ -1,0 +1,194 @@
+[
+  {
+    "name": "clothed-01",
+    "tier": "clothed",
+    "source": "기타 교복/ComfyUI_temp_vnjjj_00011_.png",
+    "note": "자켓+긴치마",
+    "whitePoint": 0.9804,
+    "bytes": 17570
+  },
+  {
+    "name": "clothed-02",
+    "tier": "clothed",
+    "source": "긴 교복/ComfyUI_temp_vnjjj_00015_.png",
+    "note": "세일러",
+    "whitePoint": 0.9333,
+    "bytes": 17172
+  },
+  {
+    "name": "clothed-03",
+    "tier": "clothed",
+    "source": "캐주얼 바지/AssetMaid_PoseBodySplit_00008_.png",
+    "note": "블라우스+팬츠",
+    "whitePoint": 0.9608,
+    "bytes": 16430
+  },
+  {
+    "name": "clothed-04",
+    "tier": "clothed",
+    "source": "캐주얼 스커트 보류/AssetMaid_PoseBodySplit_00112_.png",
+    "note": "블라우스+스커트",
+    "whitePoint": 0.9529,
+    "bytes": 17604
+  },
+  {
+    "name": "clothed-05",
+    "tier": "clothed",
+    "source": "코트/ComfyUI_temp_vnjjj_00012_.png",
+    "note": "코트",
+    "whitePoint": 0.9725,
+    "bytes": 16312
+  },
+  {
+    "name": "clothed-06",
+    "tier": "clothed",
+    "source": "홈웨어/ComfyUI_temp_vnjjj_00017_.png",
+    "note": "티+반바지",
+    "whitePoint": 0.9882,
+    "bytes": 15338
+  },
+  {
+    "name": "clothed-07",
+    "tier": "clothed",
+    "source": "후드/ComfyUI_temp_vnjjj_00013_.png",
+    "note": "후드+청바지",
+    "whitePoint": 0.9373,
+    "bytes": 19102
+  },
+  {
+    "name": "clothed-08",
+    "tier": "clothed",
+    "source": "기타 교복/ComfyUI_temp_vnjjj_00018_.png",
+    "note": "블라우스+긴치마",
+    "whitePoint": 0.949,
+    "bytes": 18550
+  },
+  {
+    "name": "clothed-09",
+    "tier": "clothed",
+    "source": "캐주얼 스커트 보류/ComfyUI_temp_vnjjj_00023_.png",
+    "note": "블라우스+스커트",
+    "whitePoint": 0.9529,
+    "bytes": 18060
+  },
+  {
+    "name": "clothed-10",
+    "tier": "clothed",
+    "source": "코트/ComfyUI_temp_vnjjj_00019_.png",
+    "note": "트렌치",
+    "whitePoint": 0.949,
+    "bytes": 18230
+  },
+  {
+    "name": "clothed-11",
+    "tier": "clothed",
+    "source": "홈웨어/ComfyUI_temp_vnjjj_00020_.png",
+    "note": "원피스",
+    "whitePoint": 0.9882,
+    "bytes": 19442
+  },
+  {
+    "name": "clothed-12",
+    "tier": "clothed",
+    "source": "홈웨어/ComfyUI_temp_vnjjj_00022_.png",
+    "note": "블라우스+팬츠",
+    "whitePoint": 0.949,
+    "bytes": 19298
+  },
+  {
+    "name": "partial-01",
+    "tier": "partial",
+    "source": "기타 교복/ComfyUI_temp_vnjjj_00071_.png",
+    "note": "상의 들춤+브라",
+    "whitePoint": 0.9373,
+    "bytes": 17244
+  },
+  {
+    "name": "partial-02",
+    "tier": "partial",
+    "source": "긴 교복/ComfyUI_temp_vnjjj_00066_.png",
+    "note": "상의 들춤+브라",
+    "whitePoint": 0.9255,
+    "bytes": 20258
+  },
+  {
+    "name": "partial-03",
+    "tier": "partial",
+    "source": "캐주얼 바지/ComfyUI_temp_vnjjj_00059_.png",
+    "note": "상의 들춤+브라",
+    "whitePoint": 0.9451,
+    "bytes": 19398
+  },
+  {
+    "name": "partial-04",
+    "tier": "partial",
+    "source": "캐주얼 스커트 보류/ComfyUI_temp_vnjjj_00073_.png",
+    "note": "상의 오픈+팬티",
+    "whitePoint": 0.9373,
+    "bytes": 17096
+  },
+  {
+    "name": "partial-05",
+    "tier": "partial",
+    "source": "후드/ComfyUI_temp_vnjjj_00061_.png",
+    "note": "상의 들춤+브라",
+    "whitePoint": 0.9412,
+    "bytes": 22028
+  },
+  {
+    "name": "partial-06",
+    "tier": "partial",
+    "source": "기타 교복/ComfyUI_temp_vnjjj_00072_.png",
+    "note": "상의 오픈+팬티",
+    "whitePoint": 0.9333,
+    "bytes": 17436
+  },
+  {
+    "name": "partial-07",
+    "tier": "partial",
+    "source": "긴 교복/ComfyUI_temp_vnjjj_00086_.png",
+    "note": "상의 오픈+팬티",
+    "whitePoint": 0.9216,
+    "bytes": 18042
+  },
+  {
+    "name": "partial-08",
+    "tier": "partial",
+    "source": "캐주얼 바지/ComfyUI_temp_vnjjj_00075_.png",
+    "note": "상의 오픈",
+    "whitePoint": 0.9412,
+    "bytes": 19030
+  },
+  {
+    "name": "partial-09",
+    "tier": "partial",
+    "source": "후드/ComfyUI_temp_vnjjj_00074_.png",
+    "note": "상의 오픈",
+    "whitePoint": 0.9412,
+    "bytes": 22096
+  },
+  {
+    "name": "partial-10",
+    "tier": "partial",
+    "source": "홈웨어/ComfyUI_temp_vnjjj_00034_.png",
+    "note": "시스루 원피스",
+    "whitePoint": 0.9451,
+    "bytes": 21358
+  },
+  {
+    "name": "underwear",
+    "tier": "underwear",
+    "source": "속옷/AssetMaid_PoseBodySplit_00108_.png",
+    "note": "속옷",
+    "whitePoint": 0.9686,
+    "bytes": 14566
+  },
+  {
+    "name": "nude",
+    "tier": "nude",
+    "source": "누드/ComfyUI_temp_vnjjj_00091_.png",
+    "note": "누드",
+    "whitePoint": 0.9255,
+    "bytes": 12486
+  }
+]
