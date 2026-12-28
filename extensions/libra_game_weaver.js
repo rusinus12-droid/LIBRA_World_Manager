@@ -15815,9 +15815,17 @@
       const tilt=follow*stage.pointer.x;
       const sway=tilt*.012;
       thrust=Number(thrust)||0;
+      const sex=clamp(Number(stage.sexAmt)||0,0,1);
+      const sexWave=Number(stage.sexWave)||0;
+      const sexImpact=Number(stage.sexImpact)||0;
+      const sexPulse=Number(stage.sexPulse)||0;
+      const sexClimax=Number(stage.sexClimax)||0;
       const chestAt=t=>Math.exp(-Math.pow((t-.4)*6,2));
       // 삽입 중에는 상체(가슴)가 밀려 들어왔다 다시 밀려 나온다.
-      const push=Math.sin(stage.time*(2.1+thrust*2.6)+stage.phase)*thrust*.006;
+      // 성관계 리듬은 가슴 push와 함께 골반/머리 지연을 더해 실제로 몸이
+      // 움직이는 것처럼 보이게 한다.
+      const push=Math.sin(stage.time*(2.1+thrust*2.6)+stage.phase)*thrust*.006
+        +(sexImpact*.010+sexPulse*.006+sexClimax*.008+sexWave*.003)*sex;
       const lift=breath*.001+nod*.015+follow*stage.pointer.y*.006;
       // Pose-relative horizontal mesh. The shoulders carry the arms, the
       // forearms lag behind, and the legs counter the weight shift at the hips.
@@ -15834,9 +15842,14 @@
       for(let i=1;i<=64;i++) {
         const t=i/64, head=1/(1+Math.exp((t-.34)*19));
         const chest=Math.exp(-Math.pow((t-.4)*6,2));
-        const y=Math.round(H*(t-lift*head*Math.min(1,t*12)-breath*.003*chest-push*.004*chest));
-        const width=W*(.97+breath*.003*chest);
-        const left=(W-width)/2+W*sway*head;
+        const hipBand=smooth((t-.52)/.22)*(1-smooth((t-.9)/.1));
+        const headBand=1-smooth((t-.46)/.18);
+        const sexLift=(sexImpact*.008+sexPulse*.005)*sex*H*hipBand;
+        const sexHead=sexImpact*.004*sex*H*headBand;
+        const sexShift=(sexWave*sex+sexClimax*Math.sin(stage.time*52)*.7)*W*.012*hipBand;
+        const y=Math.round(H*(t-lift*head*Math.min(1,t*12)-breath*.003*chest-push*.004*chest))-Math.round(sexLift)+Math.round(sexHead);
+        const width=W*(.97+breath*.003*chest)*(1+sexImpact*sex*.004*hipBand);
+        const left=(W-width)/2+W*sway*head+sexShift;
         if(y>prev && standing && follow>0 && t>shoulder-.08) {
           const upper=smooth((t-shoulder+.08)/.31);
           const wrist=upper*(1-smooth((t-.82)/.16));
@@ -15848,7 +15861,8 @@
             const sleeve=Math.exp(-(((Math.abs(u-.5)-.24)/.1)**2));
             const thigh=Math.exp(-(((Math.abs(u-.5)-.11)/.095)**2));
             const dx=(j===cols.length-1)?0:W*(hip*shift*.009+
-              sleeve*wrist*(arm*.011+side*breath*.003)+thigh*foot*(leg*side*.007-shift*.005));
+              sleeve*wrist*(arm*.011+side*breath*.003)+thigh*foot*(leg*side*.007-shift*.005))
+              +hipBand*sexWave*sex*W*.008;
             const end=left+width*u+dx;
             const edge=j===cols.length-1?end:Math.round(end);
             ctx.drawImage(source,W*cols[j-1],H*(i-1)/64,W*(u-cols[j-1]),H/64,last,prev,edge-last,y-prev);
@@ -15885,6 +15899,14 @@
       this.sleeping = this.talking = false;
       this.partsVisible = true;
       this.params = { blush: 0, sweat: 0, shake: 0, zoom: 1, x: 0, y: 0, rot: 0, breath: 1, thrust: 0 };
+      // 성관계 중 관성 있는 Live2D식 움직임을 위한 상태. active일 때만
+      // hip → chest → head 순서로 지연된 리듬을 만든다.
+      this.intimacy = { active: false, pace: 0, intensity: 0, heat: 0, position: '', start: 0, phase: 0, climaxAt: -10 };
+      this.sexAmt = 0;
+      this.sexWave = 0;
+      this.sexImpact = 0;
+      this.sexPulse = 0;
+      this.sexClimax = 0;
     }
     // 옷차림에 따라 무대 기준 이미지를 교체한다. 표정 이미지가 다시 덮어쓰지 않도록 고정 URL로 둔다.
     setBase(url) {
@@ -16007,6 +16029,7 @@
       this.blinking = false;
       this.nextBlink = this.time + 2 + gwVisualRandom() * 3;
       if (this.sleeping) this.setTalking(false);
+      if (this.sleeping) this.setIntimacy({ active: false });
       this._syncFace();
     }
     applyJevVisual(visual = {}) {
@@ -16018,7 +16041,7 @@
       this.params.blush = clamp(Number(visual.blush || 0), 0, 1);
       this.params.sweat = clamp(Number(visual.sweat || 0), 0, 1);
       this.params.shake = clamp(Number(visual.shake || 0), 0, 1);
-      this.params.thrust = clamp(Number(visual.thrust || 0), 0, 1);
+      if (visual.thrust !== undefined) this.params.thrust = clamp(Number(visual.thrust || 0), 0, 1);
       this.params.zoom = Number.isFinite(Number(visual.zoom)) ? Number(visual.zoom) : 1;
       const motion = String(visual.motion || '');
       this.params.x = 0;
@@ -16035,6 +16058,33 @@
         else if (role === 'sweat') el.style.opacity = String(this.params.sweat * 0.9);
         else if (role === 'tears') el.style.opacity = String(clamp((this.params.sweat - 0.55) * 2, 0, 0.9));
       });
+    }
+    // 삽입 상태와 템포, 체위, 절정을 한 프레임의 리듬으로 풀어낸다.
+    // 실제 Live2D 모델 없이도 레이어/카메라를 hip → chest → head 순서로
+    // 지연시켜 관성 있는 움직임을 만든다.
+    setIntimacy(motion = {}) {
+      const prev = this.intimacy || {};
+      const active = Boolean(motion.active) && !this.sleeping;
+      const pace = clamp(Number(motion.pace ?? prev.pace ?? 0) || 0, 0, 1);
+      const heat = clamp(Number(motion.heat ?? prev.heat ?? 0) || 0, 0, 1);
+      const intensity = clamp(Number(motion.intensity ?? Math.max(pace, heat)) || 0, 0, 1);
+      const reset = motion.reset === true || (active && !prev.active);
+      this.intimacy = {
+        active,
+        pace: active ? Math.max(pace, 0.18) : 0,
+        intensity: active ? Math.max(intensity, pace) : 0,
+        heat: active ? heat : 0,
+        position: active ? textOf(motion.position ?? prev.position ?? '') : '',
+        phase: Number.isFinite(Number(motion.phase)) ? Number(motion.phase) : (Number(prev.phase) || 0),
+        start: reset ? this.time : (Number(prev.start) || 0),
+        climaxAt: active && motion.climax ? this.time : (Number(prev.climaxAt) || -10)
+      };
+      if (!this.intimacy.active) {
+        this.params.thrust = 0;
+        this.sexAmt = this.sexWave = this.sexImpact = this.sexPulse = this.sexClimax = 0;
+      } else {
+        this.params.thrust = Math.max(Number(this.params.thrust) || 0, pace);
+      }
     }
     setTalking(on) {
       const talking = Boolean(on) && !this.sleeping;
@@ -16085,36 +16135,68 @@
       const nod = this.motion === 'nod' ? Math.sin(elapsed * 13) * impulse : 0;
       const tremor = Math.sin(elapsed * 58) * p.shake * impulse;
       const breath = Math.sin(t * (this.sleeping ? 1.12 : 1.72) + this.phase);
+      const intimacy = this.intimacy || {};
+      const sexOn = Boolean(intimacy.active) && !this.sleeping;
+      const sexAmt = sexOn ? clamp(Number(intimacy.intensity ?? intimacy.pace) || 0, 0, 1) : 0;
+      const sexPace = sexOn ? clamp(Number(intimacy.pace) || 0, 0, 1) : 0;
+      const sexRamp = sexOn ? clamp((t - (Number(intimacy.start) || 0)) / 0.5, 0, 1) : 0;
+      const sexRate = 0.8 + sexPace * 1.8;
+      const sexClock = t * Math.PI * 2 * sexRate + (Number(intimacy.phase) || 0) + this.phase * 0.15;
+      const sexWave = sexOn ? Math.sin(sexClock) : 0;
+      const sexImpact = sexOn ? Math.pow(Math.max(0, Math.sin(sexClock)), 3) : 0;
+      const sexPulse = sexOn ? Math.exp(-Math.max(0, t - (Number(intimacy.start) || 0)) * 7) : 0;
+      const sexClimax = sexOn && Number.isFinite(Number(intimacy.climaxAt))
+        ? Math.exp(-Math.max(0, t - Number(intimacy.climaxAt)) * 3.4) : 0;
+      this.sexAmt = sexAmt;
+      this.sexWave = sexWave;
+      this.sexImpact = sexImpact;
+      this.sexPulse = sexPulse;
+      this.sexClimax = sexClimax;
+      // 절정에 가까울수록 눈꺼풀과 입이 느슨해지고, 삽입 리듬에 맞춰 숨이 열린다.
+      const sexFace = sexOn ? clamp((sexAmt * (0.35 + 0.5 * sexImpact) + Number(intimacy.heat || 0) * 0.15) * (0.4 + 0.6 * sexRamp), 0, 0.55) : 0;
+      if (sexFace > 0) {
+        this.aperture = Math.max(Number(this.aperture) || 0, sexFace * (0.55 + 0.25 * sexImpact));
+        this.lid = Math.max(Number(this.lid) || 0, sexFace * 0.45);
+      }
       if (this.surface) {
-        try { this.surface.draw(this, breath, nod, follow, (this.params && Number(this.params.thrust) || 0)); }
+        try { this.surface.draw(this, breath, nod, follow, Math.max(Number(p.thrust) || 0, sexAmt)); }
         catch (_) { this.surface.reset(); this.surface = null; }
-        if(this.surface?.rig?.profile==='resting-headband') {
-          this.cam.style.transform='none';
+        if (this.surface?.rig?.profile === 'resting-headband') {
+          this.cam.style.transform = 'none';
           return;
         }
       }
       // 삽입·추삽 중에는 호흡이 빠르고 깊어지고, 리듬에 맞춰 몸이 앞으로 밀려 들어왔다
-      // 다시 밀려 나온다. 강도는 thrust 파라미터(0~1)로 조절된다.
+      // 다시 밀려 나온다. 기존 thrust에 성관계 리듬(골반→가슴→머리 지연)을 더한다.
       const thrustAmt = Math.max(0, Math.min(1, Number(p.thrust) || 0));
-      const breatheMul = thrustAmt > 0 ? 1 + thrustAmt * 0.9 : 1;
+      const motionAmt = Math.max(thrustAmt, sexAmt);
+      const breatheMul = motionAmt > 0 ? 1 + motionAmt * 0.9 : 1;
       const t0 = t * (1.72 * breatheMul) + this.phase;
       let thrustWave = 0, thrustBreath = 0;
-      if (thrustAmt > 0) {
-        const w = Math.PI * 2 * (0.9 + thrustAmt * 1.7);
+      if (motionAmt > 0) {
+        const w = Math.PI * 2 * (0.9 + motionAmt * 1.7);
         thrustWave = Math.sin(t0 * w);
-        thrustBreath = Math.sin(t0 * w * 2 + 0.4) * thrustAmt;
+        thrustBreath = Math.sin(t0 * w * 2 + 0.4) * motionAmt;
       }
       const ease = 1 - Math.exp(-dt * 8);
       pose.x += ((p.x + this.pointer.x * 0.012) * follow - pose.x) * ease;
       pose.y += ((p.y + this.pointer.y * 0.008) * follow - pose.y) * ease;
       pose.rot += ((p.rot + this.pointer.x * 0.009) * follow - pose.rot) * ease;
       pose.zoom += (1 + (p.zoom - 1) * follow - pose.zoom) * ease;
-      const bob = (breath * 0.0022 + thrustBreath * 0.003) * (1 + thrustAmt) * 100;
-      const x = pose.x * 100 + tremor * follow * 0.85;
-      const y = pose.y * 100 + nod * follow * 1.9 + bob + thrustWave * (0.45 + thrustAmt * 1.75) * follow;
-      const squeeze = 1 + thrustWave * thrustAmt * 0.014 * follow;
-      const rock = thrustWave * thrustAmt * 0.5 * follow;
-      this.cam.style.transform = 'translate(' + x + '%, ' + y + '%) rotate(' + (pose.rot + rock * 0.001) + 'rad) scale(' + (pose.zoom * squeeze) + ')';
+      const pos = String(intimacy.position || '');
+      const swayBias = /standing|서서|입위/i.test(pos) ? 1.35 : 1;
+      const liftBias = /cowgirl|기승|reverse/i.test(pos) ? 1.35 : 1;
+      const bob = (breath * 0.0022 + thrustBreath * 0.003) * (1 + motionAmt) * 100;
+      const sexSway = sexWave * sexAmt * sexRamp * 1.6 * swayBias;
+      const sexLift = (sexImpact + sexPulse * 0.65) * sexAmt * sexRamp * 2.1 * liftBias + sexClimax * 2.2;
+      const sexRock = sexWave * sexAmt * sexRamp * 0.009 + (sexImpact + sexPulse * 0.5) * sexAmt * sexRamp * 0.003 + sexClimax * 0.005;
+      const sexScaleX = 1 + sexWave * sexAmt * sexRamp * 0.005;
+      const sexScaleY = 1 - (sexImpact + sexPulse * 0.6) * sexAmt * sexRamp * 0.012 - sexClimax * 0.01;
+      const x = pose.x * 100 + tremor * follow * 0.85 + sexSway;
+      const y = pose.y * 100 + nod * follow * 1.9 + bob + thrustWave * (0.45 + motionAmt * 1.75) * follow + sexLift;
+      const squeeze = 1 + thrustWave * motionAmt * 0.014 * follow;
+      const rock = thrustWave * motionAmt * 0.5 * follow;
+      this.cam.style.transform = 'translate(' + x + '%, ' + y + '%) rotate(' + (pose.rot + rock * 0.001 + sexRock) + 'rad) scale(' + (pose.zoom * squeeze * sexScaleX) + ', ' + (pose.zoom * sexScaleY) + ')';
     }
     destroy() {
       this.destroyed = true;
@@ -16232,6 +16314,7 @@
       this.activeName = target;
       this.actors.forEach((actor, key) => {
         actor.slot.classList.toggle('is-active', key === target);
+        if (key !== target) actor.renderer?.setIntimacy?.({ active: false });
       });
     }
     // 인물별 절정 게이지를 이름표 테두리에 채운다.
@@ -16302,6 +16385,10 @@
     applyJevVisual(visual = {}, name = '') {
       const actor = this.actors.get(name || this.activeName);
       if (actor?.renderer) actor.renderer.applyJevVisual(visual);
+    }
+    setIntimacy(motion = {}, name = '') {
+      const actor = this.actors.get(name || this.activeName);
+      if (actor?.renderer?.setIntimacy) actor.renderer.setIntimacy(motion);
     }
     setTalking(on, name = '') {
       const target = name || this.activeName;
@@ -16533,7 +16620,7 @@
   .gw3-actor-name .gw3-actor-climax-val:empty{display:none}
   .gw3-actor-slot.is-active .gw3-actor-name{border-color:var(--gw2-accent,#d9b26a);color:#fff}
   .gw3-actor-initial{width:96px;height:96px;border-radius:50%;display:grid;place-items:center;font-size:36px;font-weight:700;margin:auto;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.22)}
-  .gw3-cam{position:relative;height:min(72vh,680px);aspect-ratio:3/4;max-width:92vw;transform-origin:50% 85%;transition:filter .35s}
+  .gw3-cam{position:relative;height:min(72vh,680px);aspect-ratio:3/4;max-width:92vw;transform-origin:50% 85%;transition:filter .35s;will-change:transform}
   .gw3-layer{position:absolute;left:50%;bottom:0;transform:translateX(-50%);max-height:100%;max-width:100%;object-fit:contain;transition:opacity .35s,filter .35s,transform .35s;will-change:transform,opacity}
   .gw3-layer.gw3-sticker{left:auto;right:4%;bottom:7%;top:auto;transform:none;width:24%;height:24%;object-fit:contain;opacity:0;pointer-events:none;z-index:6;transition:opacity .16s ease,transform .16s ease}
   .gw3-base{max-height:100%;max-width:100%;width:auto;height:auto}
@@ -19836,6 +19923,24 @@
       stage.setActive(session.activeNpc || actorNames[0]);
       try { stage.setWardrobe(wardrobeStageState(session.intimacy?.wardrobe), session.actionTarget || session.activeNpc || actorNames[0]); } catch (_) {}
       stage.start();
+      // 복원된 장면이 이미 결합 중이면 첫 턴을 기다리지 않고 바로 리듬을 시작한다.
+      {
+        const mode = textOf(session.intimacy?.thrustMode || 'slow');
+        const initialThrust = mode === 'fast' ? 1
+          : mode === 'deep' ? 0.72
+          : mode === 'normal' ? 0.5
+          : mode === 'slow' ? 0.32
+          : mode === 'stop' ? 0 : 0.62;
+        const initialHeat = clamp(Number(session.gauges?.heat ?? 0) / 100, 0, 1);
+        stage.setIntimacy({
+          active: Boolean(session.intimacy?.penetrated) && !session.finished && !session.intimacy?.sleeping && initialThrust > 0,
+          pace: initialThrust,
+          intensity: Math.max(initialThrust, initialHeat),
+          heat: initialHeat,
+          position: textOf(session.intimacy?.position || ''),
+          reset: true
+        });
+      }
 
       // 플레이어가 장면에 있는 다른 인물의 이름을 명시하면 그 인물을 무대에 즉시 추가한다(최대 3인).
       session.leftBehind = {};
@@ -22200,6 +22305,15 @@
                 : (session.intimacy?.thrustMode === 'stop' ? 0
                   : (jev.pace === 'fast' ? 1 : (jev.pace === 'slow' ? 0.32 : 0.62))))));
         stage.applyJevVisual({ ...jev.visual, thrust: session.intimacy?.penetrated ? thrustPace : 0 });
+      stage.setIntimacy({
+        active: Boolean(session.intimacy?.penetrated) && !session.finished && !session.intimacy?.sleeping && thrustPace > 0,
+        pace: thrustPace,
+        intensity: Math.max(thrustPace, clamp(Number(jev.gauges?.heat ?? session.gauges?.heat ?? 0) / 100, 0, 1)),
+        heat: clamp(Number(jev.gauges?.heat ?? session.gauges?.heat ?? 0) / 100, 0, 1),
+        position: textOf(session.intimacy?.position || ''),
+        climax: Boolean(jev.npcClimaxEvent || jev.playerClimaxEvent),
+        reset: true
+      });
         showJudgmentFx(jev);
         const pill = $('stance');
         const outcomeTag = jev.critical ? ' · 대성공' : (jev.criticalFailure ? ' · 대실패' : (jev.status === 'finished' && jev.outcome ? ` · ${OUTCOME_LABEL[jev.outcome] || jev.outcome}` : ''));
@@ -22780,6 +22894,14 @@
               : (id === 'deep' ? 0.72
                 : (id === 'normal' ? 0.5 : (id === 'slow' ? 0.35 : 0)));
             stage.applyJevVisual({ thrust: visualThrust });
+          stage.setIntimacy({
+            active: id !== 'stop' && Boolean(session.intimacy?.penetrated) && !session.finished,
+            pace: visualThrust,
+            intensity: Math.max(visualThrust, clamp(Number(session.unified?.gauges?.heat ?? session.gauges?.heat ?? 0) / 100, 0, 1)),
+            heat: clamp(Number(session.unified?.gauges?.heat ?? session.gauges?.heat ?? 0) / 100, 0, 1),
+            position: textOf(session.intimacy?.position || ''),
+            reset: false
+          });
           } catch (_) {}
           renderIntimacyTools();
           return;
@@ -23102,7 +23224,7 @@
             };
             if (session.unified) session.unified.moduleState.penetrated = false;
             renderChoices(session.currentChoices);
-            try { stage.applyJevVisual({ thrust: 0 }); } catch (_) {}
+            try { stage.applyJevVisual({ thrust: 0 }); stage.setIntimacy({ active: false }); } catch (_) {}
             const intent = $('intent');
             if (intent) {
               intent.textContent = '🔗 결합을 해제했습니다. 다음 턴은 미삽입 상태로 이어집니다.';
@@ -23119,7 +23241,7 @@
               wakeRisk: 0,
               wakeEvent: true
             };
-            try { stage.applyJevVisual({ emotion: 'surprised', motion: 'tremble', pace: 'normal' }); } catch (_) {}
+            try { stage.applyJevVisual({ emotion: 'surprised', motion: 'tremble', pace: 'normal' }); stage.setIntimacy({ active: false }); } catch (_) {}
             const intent = $('intent');
             if (intent) {
               intent.textContent = '☀️ 상대를 깨웠습니다.';
@@ -23443,7 +23565,7 @@
           const retryTarget = session.actionTarget || session.activeNpc;
           const retryState = wardrobeStageState(session.intimacy?.wardrobe);
           try { stage.setWardrobe(retryState, retryTarget, true); } catch (_) {}
-          try { stage.applyJevVisual({ emotion: 'neutral', motion: 'still', pace: 'normal' }); } catch (_) {}
+          try { stage.applyJevVisual({ emotion: 'neutral', motion: 'still', pace: 'normal' }); stage.setIntimacy({ active: false }); } catch (_) {}
           const intent = $('intent'); if (intent) intent.classList.remove('is-on');
           const stanceEl = $('stance'); if (stanceEl) stanceEl.textContent = '';
           const turnInfo = $('turn-info'); if (turnInfo) turnInfo.textContent = `턴 0 / ${session.maxTurns}`;

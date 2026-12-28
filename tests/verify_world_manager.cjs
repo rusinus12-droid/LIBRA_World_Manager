@@ -23290,6 +23290,54 @@ ${SDK_SOURCE}
         assert.equal(frames.size,0);
     });
 
+    await test('220c. Game Weaver intimacy motion drives a live thrust rhythm', async () => {
+        const host = configuredHost({ quiet: true });
+        await bootCore(host);
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes('libra.game.weaver.v3'), 8000, 'game weaver linked');
+        const doc = host.plugins.get('libra_game_weaver_v3').doc;
+        const src = fs.readFileSync(path.join(ROOT, 'extensions/libra_game_weaver.js'), 'utf8');
+        const renderers = src.slice(src.indexOf('  class CompositeStage {'), src.indexOf('  const STAGE_CSS ='));
+        const frames = new Map();
+        let seq = 0;
+        const MultiStage = vm.runInNewContext(renderers + '\nMultiStage', {
+            textOf: v => String(v ?? ''),
+            ensureArray: v => Array.isArray(v) ? v : [],
+            gwVisualRandom: () => 0.5,
+            clamp: (v, min, max) => Math.min(max, Math.max(min, v)),
+            raf: cb => { frames.set(++seq, cb); return seq; },
+            caf: id => frames.delete(id),
+            clearTimeout, setTimeout
+        });
+        const stageDoc = Object.create(doc);
+        Object.defineProperty(stageDoc, 'defaultView', { value: {
+            requestAnimationFrame(cb) { frames.set(++seq, cb); return seq; },
+            cancelAnimationFrame(id) { frames.delete(id); }
+        } });
+        const stage = new MultiStage(doc.createElement('div'), stageDoc);
+        await stage.load([{ name: '서연', layers: {
+            baseUrl: 'body',
+            faceUrls: { neutral: 'face', eyes: 'eyes', eyesClosed: 'blink', mouth: 'mouth' }
+        } }]);
+        const a = stage.actors.get('서연').renderer;
+        a.time = 4;
+        a.setIntimacy({ active: true, pace: 1, intensity: 1, heat: 1, position: '후배위 (doggy style)', climax: true, reset: true });
+        a.update(0.05, true, false);
+        assert.ok(a.intimacy.active && a.params.thrust > 0, 'intimacy motion is active');
+        assert.ok(a.sexAmt > 0 && a.sexPulse > 0, 'thrust pulse is active');
+        const first = a.cam.style.transform;
+        assert.match(first, /translate\(/);
+        assert.match(first, /scale\(/);
+        a.update(0.09, true, false);
+        assert.notStrictEqual(a.cam.style.transform, first, 'intimacy motion advances every frame');
+        a.setIntimacy({ active: false });
+        assert.strictEqual(a.intimacy.active, false);
+        assert.strictEqual(a.params.thrust, 0);
+        a.update(0.1, true, true);
+        assert.strictEqual(a.cam.style.transform, 'none', 'reduced motion disables the thrust');
+        stage.destroy();
+    });
+
     await test('221core. Game Weaver uses the Entity Core outfit for a location without saving preview edits',async()=>{
         const host=configuredHost({quiet:true}), sid='chat-main-01';
         host.mockChar.name='다빈';
