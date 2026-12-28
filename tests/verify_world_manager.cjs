@@ -23354,8 +23354,9 @@ ${SDK_SOURCE}
         const first = a.cam.style.transform;
         assert.match(first, /translate\(/);
         assert.match(first, /scale\(/);
+        const firstWave = a.sexWave;
         a.update(0.09, true, false);
-        assert.notStrictEqual(a.cam.style.transform, first, 'intimacy motion advances every frame');
+        assert.notStrictEqual(a.sexWave, firstWave, 'intimacy rhythm advances every frame');
         a.setIntimacy({ active: false });
         assert.strictEqual(a.intimacy.active, false);
         assert.strictEqual(a.params.thrust, 0);

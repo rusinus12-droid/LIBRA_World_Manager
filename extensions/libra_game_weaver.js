@@ -15830,7 +15830,7 @@
       // 움직이는 것처럼 보이게 한다. 엎드린 자세에서는 카메라 대신 이 메시가
       // 골반을 움직이고 머리는 침대에 붙어 있도록 가중치를 나눈다.
       const push=Math.sin(stage.time*(2.1+thrust*2.6)+stage.phase)*thrust*.006
-        +(sexImpact*.010+sexPulse*.006+sexClimax*.008+sexWave*.003)*sex*forwardFactor;
+        +(sexImpact*.008+sexPulse*.004+sexClimax*.006+sexWave*.002)*sex*forwardFactor;
       const lift=breath*.001+nod*.015+follow*stage.pointer.y*.006;
       // Pose-relative horizontal mesh. The shoulders carry the arms, the
       // forearms lag behind, and the legs counter the weight shift at the hips.
@@ -15849,10 +15849,10 @@
         const chest=Math.exp(-Math.pow((t-.4)*6,2));
         const hipBand=smooth((t-.52)/.22)*(1-smooth((t-.9)/.1));
         const headBand=1-smooth((t-.46)/.18);
-        const sexLift=(sexImpact*.008+sexPulse*.005)*sex*H*hipBand*hipFactor;
-        const sexHead=(sexImpact*.010+sexPulse*.005)*sex*H*headBand*headFactor;
-        const sexShift=(sexWave*sex+sexClimax*Math.sin(stage.time*52)*.7)*W*.012*hipBand*hipFactor;
-        const sexHeadShift=(sexWave*.018+sexImpact*.012)*sex*W*headBand*headFactor;
+        const sexLift=(sexImpact*.006+sexPulse*.003)*sex*H*hipBand*hipFactor;
+        const sexHead=(sexImpact*.007+sexPulse*.003)*sex*H*headBand*headFactor;
+        const sexShift=(sexWave*sex+sexClimax*Math.sin(stage.time*52)*.7)*W*.010*hipBand*hipFactor;
+        const sexHeadShift=(sexWave*.014+sexImpact*.009)*sex*W*headBand*headFactor;
         const y=Math.round(H*(t-lift*head*Math.min(1,t*12)-breath*.003*chest-push*.004*chest))-Math.round(sexLift)+Math.round(sexHead);
         const width=W*(.97+breath*.003*chest)*(1+sexImpact*sex*.004*hipBand*hipFactor);
         const left=(W-width)/2+W*sway*head+sexShift+sexHeadShift;
@@ -16185,18 +16185,20 @@
           if (this.intimacy === intimacy) this.intimacy.profile = profile;
         }
       }
-      const camera = clamp(Number(profile.camera) || 1, 0, 1.5) + (this.surface ? 0 : 0.35);
-      const depth = clamp(Number(profile.depth) || 1, 0, 1.5);
-      const vertical = clamp(Number(profile.vertical) || 1, 0, 1.5);
+      // 전신 이미지를 위아래로 흔들지 않는다. 카메라 이동은 0으로 두고,
+      // 초상화 메시와 표정 파츠만으로 몸의 리듬을 만든다.
+      const camera = 0;
+      const depth = 0;
+      const vertical = 0;
       const sexOn = Boolean(intimacy.active) && !this.sleeping;
       const sexAmt = sexOn ? clamp(Number(intimacy.intensity ?? intimacy.pace) || 0, 0, 1) : 0;
       const sexPace = sexOn ? clamp(Number(intimacy.pace) || 0, 0, 1) : 0;
-      const sexRamp = sexOn ? clamp((t - (Number(intimacy.start) || 0)) / 0.5, 0, 1) : 0;
-      const sexRate = 0.8 + sexPace * 1.8;
+      const sexRamp = sexOn ? clamp((t - (Number(intimacy.start) || 0)) / 0.6, 0, 1) : 0;
+      const sexRate = 0.55 + sexPace * 1.1;
       const sexClock = t * Math.PI * 2 * sexRate + (Number(intimacy.phase) || 0) + this.phase * 0.15;
       const sexWave = sexOn ? Math.sin(sexClock) : 0;
-      const sexImpact = sexOn ? Math.pow(Math.max(0, Math.sin(sexClock)), 3) : 0;
-      const sexPulse = sexOn ? Math.exp(-Math.max(0, t - (Number(intimacy.start) || 0)) * 7) : 0;
+      const sexImpact = sexOn ? Math.pow(Math.max(0, Math.sin(sexClock)), 2) : 0;
+      const sexPulse = sexOn ? Math.exp(-Math.max(0, t - (Number(intimacy.start) || 0)) * 4) : 0;
       const sexClimax = sexOn && Number.isFinite(Number(intimacy.climaxAt))
         ? Math.exp(-Math.max(0, t - Number(intimacy.climaxAt)) * 3.4) : 0;
       this.sexAmt = sexAmt;
@@ -16205,10 +16207,10 @@
       this.sexPulse = sexPulse;
       this.sexClimax = sexClimax;
       // 절정에 가까울수록 눈꺼풀과 입이 느슨해지고, 삽입 리듬에 맞춰 숨이 열린다.
-      const sexFace = sexOn ? clamp((sexAmt * (0.35 + 0.5 * sexImpact) + Number(intimacy.heat || 0) * 0.15) * (0.4 + 0.6 * sexRamp), 0, 0.55) : 0;
+      const sexFace = sexOn ? clamp((sexAmt * (0.35 + 0.5 * sexImpact) + Number(intimacy.heat || 0) * 0.15) * (0.4 + 0.6 * sexRamp), 0, 0.4) : 0;
       if (sexFace > 0) {
         this.aperture = Math.max(Number(this.aperture) || 0, sexFace * (0.55 + 0.25 * sexImpact));
-        this.lid = Math.max(Number(this.lid) || 0, sexFace * 0.45);
+        this.lid = Math.max(Number(this.lid) || 0, sexFace * 0.35);
       }
       if (this.surface) {
         try { this.surface.draw(this, breath, nod, follow, Math.max(Number(p.thrust) || 0, sexAmt)); }
@@ -17441,6 +17443,11 @@
       ]},
       { key: 'showAssets', type: 'boolean', defaultValue: true, label: '캐릭터 에셋 사용', description: 'RisuAI 캐릭터 이미지·표정팩·추가 에셋으로 무대를 구성합니다.', section: '시각 연출' },
       { key: 'assetCompositing', type: 'boolean', defaultValue: true, label: '유사 Live2D · 다중 에셋 합성', description: '켜면 몸과 표정 파츠를 정렬하고 호흡과 고개 움직임을 적용합니다. 눈·입 파츠가 있으면 깜박임과 말하기를 표현합니다. 끄면 단일 이미지로 교체합니다. 다음 장면부터 적용됩니다.', section: '시각 연출' },
+      { key: 'intimacyMotion', type: 'select', defaultValue: 'subtle', label: '성관계 모션', description: '성관계 장면에서 몸의 리듬을 얼마나 보여줄지 정합니다. 끄면 전신·메시 모션 없이 표정만 유지합니다.', section: '시각 연출', options: [
+        { value: 'off', label: '끄기' },
+        { value: 'subtle', label: '은은하게 (추천)' },
+        { value: 'normal', label: '보통' }
+      ]},
       { key: 'removeWhiteBackground', type: 'boolean', defaultValue: true, label: '흰 배경 자동 제거', description: '캐릭터 에셋의 흰 배경을 투명하게 지웁니다. 원본 이미지를 그대로 보고 싶으면 끄세요.', section: '시각 연출' },
       { key: 'crossBotAssets', type: 'boolean', defaultValue: false, label: '다른 봇의 에셋 가져오기', description: '현재 채팅 카드에 없는 인물의 에셋을 다른 봇 카드에서 지정해 끌어옵니다. 아래 매핑에 적은 인물/봇만 가져옵니다.', section: '시각 연출' },
       { key: 'crossBotAssetSources', scoped: true, type: 'textarea', defaultValue: '', label: '다른 봇 에셋 매핑 (현재 채팅)', placeholder: '인물A=봇A\n인물B=봇B', description: '한 줄에 하나씩 "인물명=봇이름"으로 적습니다. 예: 인물A=봇A / 인물B=봇B. "=" 없이 봇 이름만 적으면 그 봇 에셋을 원래 이름 매칭으로 가져옵니다. 여러 봇은 줄바꿈으로 구분합니다.', wide: true, section: '시각 연출' },
@@ -17617,6 +17624,10 @@
     const contextBridge = createContextBridge(sdk);
 
     const settings = () => sdk.settings.getAll();
+    const intimacyMotionScale = () => {
+      const mode = textOf(settings().intimacyMotion || 'subtle');
+      return mode === 'off' ? 0 : mode === 'normal' ? 1 : 0.45;
+    };
     const targetJudgeCache = new Map();
     // 대상 판별은 코어 엔티티/별칭 기반 규칙을 1순위로 쓰고, 점수가 팽팽할 때만 판정 모델에 묻는다.
     const resolveActionTarget = async (session = {}, text = '') => {
@@ -19985,11 +19996,12 @@
           : mode === 'slow' ? 0.32
           : mode === 'stop' ? 0 : 0.62;
         const initialHeat = clamp(Number(session.gauges?.heat ?? 0) / 100, 0, 1);
+        const motionScale = intimacyMotionScale();
         stage.setIntimacy({
-          active: Boolean(session.intimacy?.penetrated) && !session.finished && !session.intimacy?.sleeping && initialThrust > 0,
-          pace: initialThrust,
-          intensity: Math.max(initialThrust, initialHeat),
-          heat: initialHeat,
+          active: Boolean(session.intimacy?.penetrated) && !session.finished && !session.intimacy?.sleeping && initialThrust > 0 && motionScale > 0,
+          pace: initialThrust * Math.max(0.3, motionScale),
+          intensity: Math.max(initialThrust, initialHeat) * motionScale,
+          heat: initialHeat * motionScale,
           position: textOf(session.intimacy?.position || ''),
           reset: true
         });
@@ -22357,12 +22369,14 @@
               : (session.intimacy?.thrustMode === 'slow' ? 0.32
                 : (session.intimacy?.thrustMode === 'stop' ? 0
                   : (jev.pace === 'fast' ? 1 : (jev.pace === 'slow' ? 0.32 : 0.62))))));
-        stage.applyJevVisual({ ...jev.visual, thrust: session.intimacy?.penetrated ? thrustPace : 0 });
+        const motionScale = intimacyMotionScale();
+      const heat = clamp(Number(jev.gauges?.heat ?? session.gauges?.heat ?? 0) / 100, 0, 1);
+      stage.applyJevVisual({ ...jev.visual, thrust: session.intimacy?.penetrated ? thrustPace * motionScale : 0 });
       stage.setIntimacy({
-        active: Boolean(session.intimacy?.penetrated) && !session.finished && !session.intimacy?.sleeping && thrustPace > 0,
-        pace: thrustPace,
-        intensity: Math.max(thrustPace, clamp(Number(jev.gauges?.heat ?? session.gauges?.heat ?? 0) / 100, 0, 1)),
-        heat: clamp(Number(jev.gauges?.heat ?? session.gauges?.heat ?? 0) / 100, 0, 1),
+        active: Boolean(session.intimacy?.penetrated) && !session.finished && !session.intimacy?.sleeping && thrustPace > 0 && motionScale > 0,
+        pace: thrustPace * Math.max(0.3, motionScale),
+        intensity: Math.max(thrustPace, heat) * motionScale,
+        heat: heat * motionScale,
         position: textOf(session.intimacy?.position || ''),
         climax: Boolean(jev.npcClimaxEvent || jev.playerClimaxEvent),
         reset: true
@@ -22946,12 +22960,14 @@
             const visualThrust = id === 'fast' ? 1
               : (id === 'deep' ? 0.72
                 : (id === 'normal' ? 0.5 : (id === 'slow' ? 0.35 : 0)));
-            stage.applyJevVisual({ thrust: visualThrust });
+            const motionScale = intimacyMotionScale();
+          const heat = clamp(Number(session.unified?.gauges?.heat ?? session.gauges?.heat ?? 0) / 100, 0, 1);
+          stage.applyJevVisual({ thrust: visualThrust * motionScale });
           stage.setIntimacy({
-            active: id !== 'stop' && Boolean(session.intimacy?.penetrated) && !session.finished,
-            pace: visualThrust,
-            intensity: Math.max(visualThrust, clamp(Number(session.unified?.gauges?.heat ?? session.gauges?.heat ?? 0) / 100, 0, 1)),
-            heat: clamp(Number(session.unified?.gauges?.heat ?? session.gauges?.heat ?? 0) / 100, 0, 1),
+            active: id !== 'stop' && Boolean(session.intimacy?.penetrated) && !session.finished && motionScale > 0,
+            pace: visualThrust * Math.max(0.3, motionScale),
+            intensity: Math.max(visualThrust, heat) * motionScale,
+            heat: heat * motionScale,
             position: textOf(session.intimacy?.position || ''),
             reset: false
           });
