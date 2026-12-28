@@ -15820,12 +15820,17 @@
       const sexImpact=Number(stage.sexImpact)||0;
       const sexPulse=Number(stage.sexPulse)||0;
       const sexClimax=Number(stage.sexClimax)||0;
+      const profile=stage.intimacy?.profile||{};
+      const hipFactor=Math.max(0,Math.min(2,Number(profile.hip)||1));
+      const headFactor=Math.max(0,Math.min(1.5,Number(profile.head)||1));
+      const forwardFactor=Math.max(0,Math.min(2,Number(profile.forward)||1));
       const chestAt=t=>Math.exp(-Math.pow((t-.4)*6,2));
       // 삽입 중에는 상체(가슴)가 밀려 들어왔다 다시 밀려 나온다.
       // 성관계 리듬은 가슴 push와 함께 골반/머리 지연을 더해 실제로 몸이
-      // 움직이는 것처럼 보이게 한다.
+      // 움직이는 것처럼 보이게 한다. 엎드린 자세에서는 카메라 대신 이 메시가
+      // 골반을 움직이고 머리는 침대에 붙어 있도록 가중치를 나눈다.
       const push=Math.sin(stage.time*(2.1+thrust*2.6)+stage.phase)*thrust*.006
-        +(sexImpact*.010+sexPulse*.006+sexClimax*.008+sexWave*.003)*sex;
+        +(sexImpact*.010+sexPulse*.006+sexClimax*.008+sexWave*.003)*sex*forwardFactor;
       const lift=breath*.001+nod*.015+follow*stage.pointer.y*.006;
       // Pose-relative horizontal mesh. The shoulders carry the arms, the
       // forearms lag behind, and the legs counter the weight shift at the hips.
@@ -15844,12 +15849,13 @@
         const chest=Math.exp(-Math.pow((t-.4)*6,2));
         const hipBand=smooth((t-.52)/.22)*(1-smooth((t-.9)/.1));
         const headBand=1-smooth((t-.46)/.18);
-        const sexLift=(sexImpact*.008+sexPulse*.005)*sex*H*hipBand;
-        const sexHead=sexImpact*.004*sex*H*headBand;
-        const sexShift=(sexWave*sex+sexClimax*Math.sin(stage.time*52)*.7)*W*.012*hipBand;
+        const sexLift=(sexImpact*.008+sexPulse*.005)*sex*H*hipBand*hipFactor;
+        const sexHead=(sexImpact*.010+sexPulse*.005)*sex*H*headBand*headFactor;
+        const sexShift=(sexWave*sex+sexClimax*Math.sin(stage.time*52)*.7)*W*.012*hipBand*hipFactor;
+        const sexHeadShift=(sexWave*.018+sexImpact*.012)*sex*W*headBand*headFactor;
         const y=Math.round(H*(t-lift*head*Math.min(1,t*12)-breath*.003*chest-push*.004*chest))-Math.round(sexLift)+Math.round(sexHead);
-        const width=W*(.97+breath*.003*chest)*(1+sexImpact*sex*.004*hipBand);
-        const left=(W-width)/2+W*sway*head+sexShift;
+        const width=W*(.97+breath*.003*chest)*(1+sexImpact*sex*.004*hipBand*hipFactor);
+        const left=(W-width)/2+W*sway*head+sexShift+sexHeadShift;
         if(y>prev && standing && follow>0 && t>shoulder-.08) {
           const upper=smooth((t-shoulder+.08)/.31);
           const wrist=upper*(1-smooth((t-.82)/.16));
@@ -16059,6 +16065,34 @@
         else if (role === 'tears') el.style.opacity = String(clamp((this.params.sweat - 0.55) * 2, 0, 0.9));
       });
     }
+    // 체위/화면 구도에 따라 무게 중심을 옮긴다. 엎드린 자세는 머리와
+    // 상체를 침대에 고정하고 골반만 움직여야 하므로 카메라 이동을 줄이고
+    // 메시 골반 밴드를 키운다.
+    _intimacyProfile(position = '') {
+      const pos = String(position || '');
+      if (/엎드린|prone|후배위|doggy/i.test(pos)) {
+        const prone = /엎드린|prone/i.test(pos);
+        return {
+          label: prone ? 'prone' : 'doggy',
+          camera: prone ? 0.2 : 0.35,
+          depth: prone ? 0.9 : 0.9,
+          vertical: prone ? 0.08 : 0.18,
+          hip: prone ? 1.8 : 1.55,
+          head: prone ? 0.55 : 0.55,
+          forward: prone ? 1.5 : 1.35
+        };
+      }
+      if (/정상위|missionary|굴곡위|mating press|측위|spoon|교차|scissor|69/i.test(pos)) {
+        return { label: 'lying', camera: 0.5, depth: 0.8, vertical: 0.4, hip: 1.25, head: 0.55, forward: 1.1 };
+      }
+      if (/기승위|cowgirl|reverse/i.test(pos)) {
+        return { label: 'cowgirl', camera: 1, depth: 1, vertical: 1.35, hip: 1, head: 1, forward: 1 };
+      }
+      if (/입위|standing|들박|carry|좌위|seated/i.test(pos)) {
+        return { label: 'upright', camera: 1.1, depth: 1, vertical: 0.9, hip: 1, head: 1, forward: 0.85 };
+      }
+      return { label: 'default', camera: 0.55, depth: 0.8, vertical: 0.4, hip: 1.25, head: 0.5, forward: 1.1 };
+    }
     // 삽입 상태와 템포, 체위, 절정을 한 프레임의 리듬으로 풀어낸다.
     // 실제 Live2D 모델 없이도 레이어/카메라를 hip → chest → head 순서로
     // 지연시켜 관성 있는 움직임을 만든다.
@@ -16069,12 +16103,14 @@
       const heat = clamp(Number(motion.heat ?? prev.heat ?? 0) || 0, 0, 1);
       const intensity = clamp(Number(motion.intensity ?? Math.max(pace, heat)) || 0, 0, 1);
       const reset = motion.reset === true || (active && !prev.active);
+      const position = active ? textOf(motion.position ?? prev.position ?? '') : '';
       this.intimacy = {
         active,
         pace: active ? Math.max(pace, 0.18) : 0,
         intensity: active ? Math.max(intensity, pace) : 0,
         heat: active ? heat : 0,
-        position: active ? textOf(motion.position ?? prev.position ?? '') : '',
+        position,
+        profile: this._intimacyProfile(position),
         phase: Number.isFinite(Number(motion.phase)) ? Number(motion.phase) : (Number(prev.phase) || 0),
         start: reset ? this.time : (Number(prev.start) || 0),
         climaxAt: active && motion.climax ? this.time : (Number(prev.climaxAt) || -10)
@@ -16136,6 +16172,22 @@
       const tremor = Math.sin(elapsed * 58) * p.shake * impulse;
       const breath = Math.sin(t * (this.sleeping ? 1.12 : 1.72) + this.phase);
       const intimacy = this.intimacy || {};
+      let profile = intimacy.profile || this._intimacyProfile(intimacy.position);
+      // 체위를 아직 고르지 않았거나 화면 구도가 누운 자세면, 초상화 랜드마크를
+      // 참고해 상체 고정·골반 중심 프로필로 자동 보정한다.
+      if ((profile.label || 'default') === 'default' && this.surface?.rig) {
+        const rig = this.surface.rig;
+        const cw = Number(this.surface.canvas?.width) || 1;
+        const ch = Number(this.surface.canvas?.height) || 1;
+        const standingRig = Boolean(rig.eyes?.length && rig.d < cw * .235 && ch > cw * 1.18 && rig.eyes[0].y < ch * .31);
+        if (!standingRig) {
+          profile = this._intimacyProfile('엎드린 후배위');
+          if (this.intimacy === intimacy) this.intimacy.profile = profile;
+        }
+      }
+      const camera = clamp(Number(profile.camera) || 1, 0, 1.5) + (this.surface ? 0 : 0.35);
+      const depth = clamp(Number(profile.depth) || 1, 0, 1.5);
+      const vertical = clamp(Number(profile.vertical) || 1, 0, 1.5);
       const sexOn = Boolean(intimacy.active) && !this.sleeping;
       const sexAmt = sexOn ? clamp(Number(intimacy.intensity ?? intimacy.pace) || 0, 0, 1) : 0;
       const sexPace = sexOn ? clamp(Number(intimacy.pace) || 0, 0, 1) : 0;
@@ -16186,16 +16238,17 @@
       const pos = String(intimacy.position || '');
       const swayBias = /standing|서서|입위/i.test(pos) ? 1.35 : 1;
       const liftBias = /cowgirl|기승|reverse/i.test(pos) ? 1.35 : 1;
-      const bob = (breath * 0.0022 + thrustBreath * 0.003) * (1 + motionAmt) * 100;
-      const sexSway = sexWave * sexAmt * sexRamp * 1.6 * swayBias;
-      const sexLift = (sexImpact + sexPulse * 0.65) * sexAmt * sexRamp * 2.1 * liftBias + sexClimax * 2.2;
-      const sexRock = sexWave * sexAmt * sexRamp * 0.009 + (sexImpact + sexPulse * 0.5) * sexAmt * sexRamp * 0.003 + sexClimax * 0.005;
-      const sexScaleX = 1 + sexWave * sexAmt * sexRamp * 0.005;
-      const sexScaleY = 1 - (sexImpact + sexPulse * 0.6) * sexAmt * sexRamp * 0.012 - sexClimax * 0.01;
+      const bob = (breath * 0.0022 + thrustBreath * 0.003) * (1 + motionAmt) * 100 * vertical;
+      const sexSway = sexWave * sexAmt * sexRamp * 1.6 * swayBias * camera;
+      const sexLift = (sexImpact + sexPulse * 0.65) * sexAmt * sexRamp * 2.1 * liftBias * vertical * camera + sexClimax * 2.2 * camera;
+      const sexRock = (sexWave * sexAmt * sexRamp * 0.009 + (sexImpact + sexPulse * 0.5) * sexAmt * sexRamp * 0.003 + sexClimax * 0.005) * camera;
+      const sexDepth = (sexImpact + sexPulse * 0.6) * sexAmt * sexRamp * 0.008 * depth;
+      const sexScaleX = (1 + sexWave * sexAmt * sexRamp * 0.003 * camera) * (1 + sexDepth);
+      const sexScaleY = (1 - (sexImpact + sexPulse * 0.6) * sexAmt * sexRamp * 0.012 * vertical * camera - sexClimax * 0.01 * camera) * (1 + sexDepth);
       const x = pose.x * 100 + tremor * follow * 0.85 + sexSway;
-      const y = pose.y * 100 + nod * follow * 1.9 + bob + thrustWave * (0.45 + motionAmt * 1.75) * follow + sexLift;
-      const squeeze = 1 + thrustWave * motionAmt * 0.014 * follow;
-      const rock = thrustWave * motionAmt * 0.5 * follow;
+      const y = pose.y * 100 + nod * follow * 1.9 + bob + thrustWave * (0.45 + motionAmt * 1.75) * follow * vertical + sexLift;
+      const squeeze = 1 + thrustWave * motionAmt * 0.014 * follow * vertical;
+      const rock = thrustWave * motionAmt * 0.5 * follow * camera;
       this.cam.style.transform = 'translate(' + x + '%, ' + y + '%) rotate(' + (pose.rot + rock * 0.001 + sexRock) + 'rad) scale(' + (pose.zoom * squeeze * sexScaleX) + ', ' + (pose.zoom * sexScaleY) + ')';
     }
     destroy() {

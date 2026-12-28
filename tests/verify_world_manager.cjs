@@ -23322,6 +23322,10 @@ ${SDK_SOURCE}
         const a = stage.actors.get('서연').renderer;
         a.time = 4;
         a.setIntimacy({ active: true, pace: 1, intensity: 1, heat: 1, position: '후배위 (doggy style)', climax: true, reset: true });
+        assert.strictEqual(a.intimacy.profile.label, 'doggy');
+        a.setIntimacy({ active: true, pace: 1, intensity: 1, heat: 1, position: '엎드린 후배위 (prone bone)', reset: true });
+        assert.strictEqual(a.intimacy.profile.label, 'prone');
+        assert.ok(a.intimacy.profile.camera < 0.3 && a.intimacy.profile.hip > 1.5, 'prone anchors the camera and drives the hips');
         a.update(0.05, true, false);
         assert.ok(a.intimacy.active && a.params.thrust > 0, 'intimacy motion is active');
         assert.ok(a.sexAmt > 0 && a.sexPulse > 0, 'thrust pulse is active');
