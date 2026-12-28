@@ -20381,7 +20381,13 @@ const JEV = (() => {
             const stored = settingsValues.get(rec.manifest.id) || {};
             const out = {};
             for (const field of rec.manifest.settings) {
-                const source = field.scoped ? stored.__byScope?.['scope:' + sid] || {} : stored;
+                let source = field.scoped ? stored.__byScope?.['scope:' + sid] || {} : stored;
+                // Fields that used to be scoped keep their value when they become global.
+                if (!field.scoped && !Object.hasOwn(source, field.key) && stored.__byScope && typeof stored.__byScope === 'object') {
+                    const scopes = ['scope:' + sid, ...Object.keys(stored.__byScope).filter(k => k !== 'scope:' + sid)];
+                    const legacy = scopes.map(k => stored.__byScope[k]).find(v => v && Object.hasOwn(v, field.key));
+                    if (legacy) source = legacy;
+                }
                 out[field.key] = coerceSettingValue(field, Object.hasOwn(source, field.key) ? source[field.key] : field.defaultValue);
             }
             for (const [k, v] of Object.entries(stored)) {

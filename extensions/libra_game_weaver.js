@@ -17498,7 +17498,7 @@
       ]},
       { key: 'removeWhiteBackground', type: 'boolean', defaultValue: true, label: '흰 배경 자동 제거', description: '캐릭터 에셋의 흰 배경을 투명하게 지웁니다. 원본 이미지를 그대로 보고 싶으면 끄세요.', section: '시각 연출' },
       { key: 'crossBotAssets', type: 'boolean', defaultValue: false, label: '다른 봇의 에셋 가져오기', description: '현재 채팅 카드에 없는 인물의 에셋을 다른 봇 카드에서 지정해 끌어옵니다. 아래 매핑에 적은 인물/봇만 가져옵니다.', section: '시각 연출' },
-      { key: 'crossBotAssetSources', scoped: true, type: 'textarea', defaultValue: '', label: '다른 봇 에셋 매핑 (현재 채팅)', placeholder: '인물A=봇A\n인물B=봇B', description: '한 줄에 하나씩 "인물명=봇이름"으로 적습니다. 예: 인물A=봇A / 인물B=봇B. "=" 없이 봇 이름만 적으면 그 봇 에셋을 원래 이름 매칭으로 가져옵니다. 여러 봇은 줄바꿈으로 구분합니다.', wide: true, section: '시각 연출' },
+      { key: 'crossBotAssetSources', type: 'textarea', defaultValue: '', label: '다른 봇 에셋 매핑', placeholder: '인물A=봇A\n인물B=봇B', description: '한 줄에 하나씩 "인물명=봇이름"으로 적습니다. 예: 인물A=봇A / 인물B=봇B. "=" 없이 봇 이름만 적으면 그 봇 에셋을 원래 이름 매칭으로 가져옵니다. 여러 봇은 줄바꿈으로 구분합니다. 재설치해도 유지됩니다.', wide: true, section: '시각 연출' },
       { key: 'dataContext', type: 'boolean', defaultValue: true, label: 'LIBRA 코어 데이터 사용', description: 'RisuAI 캐릭터 카드와 인물별 로어북, LIBRA의 인물·관계·세계·장기기억을 판정과 대사에 반영합니다.', section: '데이터 연동' },
       { key:'sceneClassification',type:'boolean',defaultValue:true,label:'AI 에셋 분류·로어 합성',description:'장면 시작 시 등록된 에셋 이름과 인물별 설정으로 이미지·표정·의상과 관련 로어를 고릅니다.',section:'데이터 연동' },
       { key:'sceneOutfitVision',type:'boolean',defaultValue:false,label:'선택한 초상으로 의상 분석',description:'등록된 의상 설명이 없으면 엔티티 코어가 인물별 기준 이미지를 연결된 AI 모델에 보내 옷을 분석합니다. 기본 의상은 변경하지 않습니다.',section:'데이터 연동' },

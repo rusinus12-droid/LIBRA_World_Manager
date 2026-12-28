@@ -25404,6 +25404,25 @@ ${SDK_SOURCE}
         assert.strictEqual(session.intimacy.lastResult?.kind, 'disconnect', 'disconnect records a local result');
     });
 
+    await test('222ao. Game Weaver keeps the cross-bot asset mapping across reinstall', async () => {
+        const host = configuredHost({ quiet: true });
+        const id = 'libra.game.weaver.v3';
+        const storageKey = 'libra:core:ext-settings:v1:' + id;
+        host.storageMap.set(storageKey, JSON.stringify({
+            __byScope: { 'scope:chat-main-01': { crossBotAssetSources: '혜연=확률 (Six Chances)' } }
+        }));
+        await bootCore(host);
+        host.install('extensions/libra_game_weaver.js');
+        await waitFor(() => linkedIds(host).includes(id), 8000, 'weaver linked');
+        const kernel = kernelOf(host);
+        assert.strictEqual((await kernel.currentSettings(id)).crossBotAssetSources, '혜연=확률 (Six Chances)', 'legacy scoped mapping is visible after reinstall');
+        const mapping = '혜연=확률 (Six Chances)\n세령=새 봇';
+        await kernel.updateSettings(id, { crossBotAssetSources: mapping });
+        const raw = JSON.parse(host.storageMap.get(storageKey));
+        assert.strictEqual(raw.crossBotAssetSources, mapping, 'mapping is saved at the top level, not per chat');
+        assert.strictEqual((await kernel.currentSettings(id)).crossBotAssetSources, mapping);
+    });
+
     await test('223. Game Weaver v3 data bridge: Entity/World/Story/EU connect through LibraLink IPC', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);
