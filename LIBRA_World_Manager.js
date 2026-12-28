@@ -19504,7 +19504,7 @@ const JEV = (() => {
                 portraitKey: txt(npc.portraitKey, 300)
             },
             player: {
-                name: txt(player.name, 60) || '플레이어',
+                name: txt(player.name, 60) || '유저',
                 hp: playerHp,
                 maxHp: playerHp
             },
@@ -20240,6 +20240,7 @@ const JEV = (() => {
                     step: Number.isFinite(Number(field?.step)) ? Number(field.step) : null,
                     placeholder: String(field?.placeholder || '').trim(),
                     wide: field?.wide === true,
+                    scoped: field?.scoped === true,
                     hidden: field?.hidden === true
                 });
             }
@@ -20360,12 +20361,28 @@ const JEV = (() => {
             }
             settingsValues.set(extId, clean);
         };
-        const resolveSettings = (rec) => {
+        const settingScope = async () => {
+            const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(true);
+            if (!scope.chat || !scope.rawScopeId || scope.rawScopeId === 'global') throw new Error('채팅 스코프를 확인할 수 없습니다.');
+            return scope.rawScopeId;
+        };
+        const scopedSettings = async (rec) => {
+            if (!rec.manifest.settings.some(f => f.scoped)) return resolveSettings(rec);
+            const sid = await settingScope();
+            const stored = settingsValues.get(rec.manifest.id) || {};
+            const legacy = rec.manifest.settings.filter(f => f.scoped && Object.hasOwn(stored, f.key));
+            if (legacy.length) {
+                await updateSettings(rec.manifest.id, Object.fromEntries(legacy.map(f => [f.key, stored[f.key]])), { silent:true, scopeId:sid });
+            }
+            return { ...resolveSettings(rec, sid), __settingScope: sid };
+        };
+        const resolveSettings = (rec, sid = resolveActiveCacheScopeKey()) => {
             if (!rec) return {};
             const stored = settingsValues.get(rec.manifest.id) || {};
             const out = {};
             for (const field of rec.manifest.settings) {
-                out[field.key] = coerceSettingValue(field, Object.prototype.hasOwnProperty.call(stored, field.key) ? stored[field.key] : field.defaultValue);
+                const source = field.scoped ? stored.__byScope?.['scope:' + sid] || {} : stored;
+                out[field.key] = coerceSettingValue(field, Object.hasOwn(source, field.key) ? source[field.key] : field.defaultValue);
             }
             for (const [k, v] of Object.entries(stored)) {
                 if (k.startsWith('__') || RETIRED_EXT_BUDGET_KEYS.has(k)) continue;
@@ -20376,17 +20393,25 @@ const JEV = (() => {
         const updateSettings = async (extId, patch = {}, options = {}) => {
             const rec = records.get(String(extId || '').trim());
             if (!rec) throw new LIBRAError(`Extension not found: ${extId}`, 'EXT_NOT_FOUND');
+            const scoped = rec.manifest.settings.some(f => f.scoped && Object.hasOwn(patch, f.key));
+            const sid = scoped ? options.scopeId || await settingScope() : undefined;
+            if (scoped && patch.__settingScope && patch.__settingScope !== sid) throw new Error('채팅이 변경되었습니다. 설정을 다시 열어 주세요.');
             const stored = { ...(settingsValues.get(rec.manifest.id) || {}) };
             for (const [k, v] of Object.entries(patch || {})) {
                 const field = rec.manifest.settings.find(f => f.key === k);
-                stored[k] = field ? coerceSettingValue(field, v) : toTransferable(v);
+                if (k === '__settingScope' || k === '__byScope') continue;
+                if (field?.scoped) {
+                    const key = 'scope:' + sid;
+                    stored.__byScope = { ...stored.__byScope, [key]: { ...stored.__byScope?.[key], [k]: coerceSettingValue(field, v) } };
+                    delete stored[k];
+                } else stored[k] = field ? coerceSettingValue(field, v) : toTransferable(v);
             }
             settingsValues.set(rec.manifest.id, stored);
             await writeStorageJson(settingsStorageKey(rec.manifest.id), stored);
             if (Array.isArray(rec.manifest?.capabilities) && rec.manifest.capabilities.includes('prompt:archive')) {
                 resetStaticPrefixLock('');
             }
-            const values = resolveSettings(rec);
+            const values = resolveSettings(rec, sid);
             if (options?.silent !== true) {
                 await invokeHook(rec, 'onSettingsChanged', { values }, { timeoutMs: 3000 }).catch(() => undefined);
                 notifyChange('settings', rec.manifest.id);
@@ -20562,6 +20587,7 @@ const JEV = (() => {
             const scopedStorage = createScopedStorageApi(extId, capSet);
             rec.scopedStorage = scopedStorage;
             const settingsApi = Object.freeze({
+                current: () => scopedSettings(rec),
                 getAll: () => resolveSettings(rec),
                 get: (key) => resolveSettings(rec)[String(key)],
                 set: async (key, value) => (await updateSettings(extId, { [String(key)]: value }))[String(key)],
@@ -21370,7 +21396,7 @@ const JEV = (() => {
             'jev.restore': (sdk, a) => sdk.jev.restore(a[0], a[1] || {}),
             'jev.evaluate': (sdk, a) => sdk.jev.evaluate(a[0], a[1] || {}),
             'jev.getStatus': (sdk) => sdk.jev.getStatus(),
-            'settings.getAll': (sdk) => sdk.settings.getAll(),
+            'settings.getAll': (sdk) => sdk.settings.current(),
             'settings.setMany': (sdk, a) => sdk.settings.setMany(a[0] || {}),
             'ipc.post': (sdk, a) => sdk.ipc.post(a[0], a[1], a[2], a[3] || {}),
             'ui.openHub': (sdk, a) => sdk.ui.openHub(a[0] || ''),
@@ -22441,10 +22467,13 @@ const JEV = (() => {
                     AppShellKit.markBusy(node, true);
                     try { await runAction(actionName, payload); } finally { st.busy.delete(key); AppShellKit.markBusy(node, false); }
                 };
-                const bindOverlay = (type, fn) => {
+                const bindOverlay = (type, fn, onReject) => {
                     try {
                         if (!overlayEl?.addEventListener) return false;
-                        overlayEl.addEventListener(type, fn);
+                        const registration = overlayEl.addEventListener(type, fn);
+                        if (typeof registration?.then === 'function') {
+                            Promise.resolve(registration).catch(() => onReject?.());
+                        }
                         return true;
                     } catch (err) {
                         try { console.warn(`[LIBRA] app ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
@@ -22512,11 +22541,13 @@ const JEV = (() => {
                     payload.value = t?.type === 'checkbox' ? Boolean(t.checked) : t?.value;
                     await runAction(actionName, payload);
                 };
-                const changeBound = bindOverlay('change', onOverlayChange);
                 // Range inputs inside a gauge repaint the bar, number and state label while dragging.
                 const onOverlayInput = (event) => AppShellKit.paintFromInput(event?.target);
-                const inputBound = bindOverlay('input', onOverlayInput);
-                if (!changeBound || !inputBound) {
+                const mountedOverlay = overlayEl;
+                let fallbackBound = false;
+                const ensureOverlayFallback = () => {
+                    if (fallbackBound || overlayEl !== mountedOverlay) return;
+                    fallbackBound = true;
                     const onFallback = (ev) => {
                         const t = ev?.target;
                         if (!t || !overlayEl.contains?.(t)) return;
@@ -22533,7 +22564,9 @@ const JEV = (() => {
                     bindOverlay('focusout', onFallback);
                     bindOverlay('pointerup', onFallback);
                     bindOverlay('click', onFallback);
-                }
+                };
+                if (!bindOverlay('change', onOverlayChange, ensureOverlayFallback)) ensureOverlayFallback();
+                if (!bindOverlay('input', onOverlayInput, ensureOverlayFallback)) ensureOverlayFallback();
                 ensureAppShellStyle(doc);
                 doc.body.appendChild(overlayEl);
                 const rendered = await AppOverlay.render(rec, overlayEl, ctx, ctx?.tab || '');
@@ -22995,6 +23028,7 @@ const JEV = (() => {
             setEnabled,
             getSettings: (extId) => resolveSettings(records.get(String(extId || '').trim())),
             updateSettings,
+            currentSettings: id => scopedSettings(records.get(id)),
             getLedger: (extId = '') => (extId ? (records.get(extId)?.ledger || []).slice() : Object.fromEntries([...records.values()].map(r => [r.manifest.id, r.ledger.slice()]))),
             get: (extId) => { const rec = records.get(String(extId || '').trim()); return rec ? describe(rec) : null; },
             list: () => sortedRecords().map(describe),
@@ -30343,7 +30377,10 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     await loadMemStatus(true);
                 });
             },
-            'ext-expand': async (el) => { const id = el.dataset.ext; state.expanded = state.expanded === id ? '' : id; delete state.extForms[id]; },
+            'ext-expand': async (el) => { const id = el.dataset.ext; const opening = state.expanded !== id;
+                const values = opening ? await ExtensionKernel.currentSettings(id) : null;
+                state.expanded = opening ? id : '';
+                state.extForms[id] = values; },
             'ext-open': async (el) => {
                 const res = await ExtensionKernel.openUiApp(el.dataset.ext, {});
                 if (res?.ok === false) toast(`열 수 없습니다 · ${res.reason || res.error || ''}`, 'bad');
@@ -30351,13 +30388,15 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             'ext-save': async (el) => withBusy(`ext-save:${el.dataset.ext}`, async () => {
                 const id = el.dataset.ext;
                 await ExtensionKernel.updateSettings(id, state.extForms[id] || {});
-                delete state.extForms[id];
+                state.extForms[id] = await ExtensionKernel.currentSettings(id);
                 toast('확장 설정을 저장했습니다', 'ok');
             }),
             'ext-reset': async (el) => {
                 const ext = ExtensionKernel.get(el.dataset.ext);
                 if (!ext) return;
+                const sid = state.extForms[ext.id]?.__settingScope;
                 state.extForms[ext.id] = Object.fromEntries((ext.settingsSchema || []).map(f => [f.key, f.defaultValue]));
+                if (sid) state.extForms[ext.id].__settingScope = sid;
             },
             'ext-install': async (el) => withBusy(`ext-install:${el.dataset.plugin}`, async () => {
                 const name = el.dataset.plugin;
@@ -30643,10 +30682,13 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         };
         // Some RisuAI builds reject `input`/`change` listeners on host DOM elements for security.
         // Bind defensively; the GUI still opens, and click/keyup/focusout fallbacks below keep forms usable.
-        const bindSafe = (target, type, fn, opts) => {
+        const bindSafe = (target, type, fn, opts, onReject) => {
             try {
                 if (!target?.addEventListener) return false;
-                target.addEventListener(type, fn, opts);
+                const registration = target.addEventListener(type, fn, opts);
+                if (typeof registration?.then === 'function') {
+                    Promise.resolve(registration).catch(() => onReject?.());
+                }
                 return true;
             } catch (err) {
                 try { console.warn(`[LIBRA] ${type} listener unavailable on this host: ${err?.message || err}`); } catch (_) {}
@@ -30671,8 +30713,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             };
             let poll = null;
             const stopPoll = () => { if (poll) { clearInterval(poll); poll = null; } };
-            const changeBound = bindSafe(input, 'change', onPicked);
-            if (!changeBound) {
+            const startPoll = () => {
                 // The file picker lives outside the hub, so the delegated fallback cannot see it.
                 poll = setInterval(() => {
                     if (input.files && input.files.length) {
@@ -30681,7 +30722,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     }
                 }, 250);
                 setTimeout(stopPoll, 300000);
-            }
+            };
+            if (!bindSafe(input, 'change', onPicked, undefined, startPoll)) startPoll();
             bindSafe(input, 'cancel', () => { stopPoll(); try { input.remove(); } catch (_) {} });
             d.body.appendChild(input);
             input.click();
@@ -30934,11 +30976,17 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 root.setAttribute('aria-label', 'LIBRA World Manager');
                 d.body.appendChild(root);
                 bindSafe(root, 'click', onClick);
-                const inputBound = bindSafe(root, 'input', onInput);
-                const changeBound = bindSafe(root, 'change', onChange);
+                const mountedRoot = root;
+                let fallbackBound = false;
+                const ensureFormFallback = () => {
+                    if (fallbackBound || root !== mountedRoot) return;
+                    fallbackBound = true;
+                    bindFormFallbacks();
+                };
+                if (!bindSafe(root, 'input', onInput, undefined, ensureFormFallback)) ensureFormFallback();
+                if (!bindSafe(root, 'change', onChange, undefined, ensureFormFallback)) ensureFormFallback();
                 bindSafe(root, 'scroll', onScroll, true);
                 bindSafe(d, 'keydown', onKey, true);
-                if (!inputBound || !changeBound) bindFormFallbacks();
             }
             return true;
         };
