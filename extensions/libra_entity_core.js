@@ -14052,14 +14052,20 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     return parts.join(' / ');
   };
 
+  const pinnedSpeechOf = (edits, key) => {
+    const pin = edits?.pins?.[key];
+    return textOf(pin?.fields?.voice || pin?.voice || pin?.fields?.speech || pin?.speech || '');
+  };
+
   const archiveRowOf = (state, e, edits = null, cfg = {}, persona = null) => {
     const p = e.profile || {};
     const splits = relationalVoiceSplitsOf(e, persona);
     const hasDistinctSplit = splits.length >= 2 && new Set(splits.map(s => s.register).filter(Boolean)).size >= 2;
-    const splitHint = hasDistinctSplit
+    const pinned = pinnedSpeechOf(edits, e.key);
+    const splitHint = !pinned && hasDistinctSplit
       ? splits.slice(0, 2).map(s => `대 ${s.label}: ${[s.register, s.addressing.length ? `호칭 ${s.addressing.join('/')}` : ''].filter(Boolean).join('·')}`).join(' / ')
       : '';
-    const baseVoice = textOf(p.voice || '');
+    const baseVoice = pinned || textOf(p.voice || '');
     const stableAutoVoice = !baseVoice && Number(e?.voice?.count || 0) >= 4 ? voiceSummaryOf(e, persona) : '';
     const voice = baseVoice
       ? (splitHint && !baseVoice.includes('대 ') ? `${baseVoice} (${splitHint})` : baseVoice)
@@ -15241,16 +15247,17 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         }
       }
       if (speechCount < 2 && !isPersonaKey(e.key, persona)) {
-        const pinVoice = edits?.pins?.[e.key]?.fields?.voice || edits?.pins?.[e.key]?.voice || '';
-        const pinSpeech = edits?.pins?.[e.key]?.fields?.speech || edits?.pins?.[e.key]?.speech || '';
+        const pinned = pinnedSpeechOf(edits, e.key);
+        const toUser = edits?.relations?.[`${e.key}->${PERSONA_KEY}`];
+        const register = textOf(toUser?.callingRegister || '');
         const autoVoice = !textOf(e?.profile?.voice || '') && Number(e?.voice?.count || 0) >= 2 ? voiceSummaryOf(e, persona) : '';
-        const baseSpeech = textOf(pinVoice || e.profile?.voice || autoVoice || pinSpeech || e.profile?.speech || '');
+        const baseSpeech = textOf(pinned || e.profile?.voice || e.profile?.speech || autoVoice || '');
         const splits = relationalVoiceSplitsOf(e, persona);
         const hasSplit = splits.length >= 2 && new Set(splits.map(s => s.register).filter(Boolean)).size >= 2;
-        const splitTail = hasSplit && baseSpeech && !baseSpeech.includes('대 ')
+        const splitTail = !pinned && !register && hasSplit && baseSpeech && !baseSpeech.includes('대 ')
           ? ` (${splits.slice(0, 2).map(s => `대 ${s.label}: ${[s.register, s.addressing[0] ? `호칭 ${s.addressing[0]}` : ''].filter(Boolean).join('·')}`).join(' / ')})`
           : '';
-        const speech = `${baseSpeech}${splitTail}`.trim();
+        const speech = [register && '유저에게 ' + register, baseSpeech + splitTail].filter(Boolean).join(' · ').trim();
         if (speech) {
           speechCount += 1;
           directives.push(makeDirective({
@@ -18332,7 +18339,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       const [sa, sb] = c.key !== PERSONA_KEY ? [e.key, c.key].sort() : ['', ''];
       const np = (sa && sb) ? state?.reader?.gauges?.npcPairs?.[`${sa}::${sb}`] : null;
       const vibeLabel = (np && np.vibe && np.vibe !== 'neutral') ? NPC_VIBE_LABELS[np.vibe] : '';
-      const addrPart = g.calling ? `, 호칭="${g.calling}"${g.callingRegister ? `(${g.callingRegister})` : ''}` : '';
+      const addrPart = !g.calling && g.callingEdited && g.callingRegister ? `, 말투=${g.callingRegister}` : g.calling ? `, 호칭="${g.calling}"${g.callingRegister ? `(${g.callingRegister})` : ''}` : '';
       if (g.hasData || vibeLabel || g.callingEdited) {
         const ev = g.records[0];
         const vibePart = vibeLabel ? `, chemistry=${vibeLabel}` : '';
@@ -18343,7 +18350,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       if (c.key === PERSONA_KEY && lines.length < limit) {
         const pg = relationGauge(state, edits, PERSONA_KEY, e.key, ignored, persona, opts);
         if (pg.source === 'packet' || pg.offsetEdited) {
-          const pAddrPart = pg.calling ? `, 호칭="${pg.calling}"${pg.callingRegister ? `(${pg.callingRegister})` : ''}` : '';
+          const pAddrPart = !pg.calling && pg.callingEdited && pg.callingRegister ? `, 말투=${pg.callingRegister}` : pg.calling ? `, 호칭="${pg.calling}"${pg.callingRegister ? `(${pg.callingRegister})` : ''}` : '';
           lines.push(`${pLabel} -> ${e.name}: ${pg.label} (${signedNum(pg.score)})${pAddrPart}`);
         }
       }
@@ -19705,7 +19712,23 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
     );
 
     // Paginate forward across arbitrarily large sessions (>400 turns) so early turns are never dropped on rebuild.
-    const fetchAllTurns = (scopeId, pageSize = 200, maxPages = 25) => LibraLink.utils.async.fetchAllTurns(sdk.memory, scopeId, { pageSize, maxPages });
+    // A rebuild replaces derived state. Never commit an incomplete page sequence.
+    const readRebuildTurns = async scopeId => {
+      const turns = [];
+      let sinceTurnIdx = -1;
+      const limit = 200;
+      for (;;) {
+        const rows = await sdk.memory.getTurns({ scopeId, sinceTurnIdx, limit, order: 'asc', activeOnly: true });
+        if (!Array.isArray(rows)) throw new Error('장기기억 턴 조회 실패');
+        for (const row of rows) {
+          const idx = Number(row?.turnIdx);
+          if (!Number.isFinite(idx) || idx <= sinceTurnIdx) throw new Error('장기기억 턴 순서 오류');
+          sinceTurnIdx = idx;
+          if (!row.muted) turns.push(row);
+        }
+        if (rows.length < limit) return turns;
+      }
+    };
 
     // Re-derive tracked state & 6-domain readings from the core's active turns.
     // AI profiles, locks and cards survive when still current; user timeline edits are replayed up to active turn boundary.
@@ -19713,7 +19736,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       aiQueue.cancelScope(scopeId);
       const cfg = settings();
       const [turns, cards, loreEntries, catalog, snapshot, detected, ltmEpisodes] = await Promise.all([
-        fetchAllTurns(scopeId).catch(() => []),
+        readRebuildTurns(scopeId),
         loadCards(scopeId),
         loadLoreIndex(scopeId),
         loadAssetCatalog(scopeId).catch(() => null),
@@ -20155,8 +20178,11 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         targetAsset = plan.get(key) || (classified.byEntity.get(key) || [])[0] || null;
       }
       if (!targetAsset) return { ok: false, reason: 'no_asset' };
-      const extracted = await extractOutfitFromAsset(scopeId, e, targetAsset, 'default', allLore);
+      if (opts.preview && (!explicitKey || explicitKey!==targetAsset.key ||
+          !(classified.byEntity.get(key) || []).some(a=>a.key===explicitKey))) return {ok:false,reason:'unassigned_asset'};
+      const extracted = await extractOutfitFromAsset(scopeId, e, targetAsset, 'default', opts.preview ? [] : allLore);
       if (extracted?.cancelled || stopped) return { ok: false, cancelled: true, reason: extracted?.fallbackReason || 'cancelled' };
+      if(opts.preview) return {ok:true,source:extracted.source,outfit:extracted.outfit};
       let updated = false;
       await mutateEdits(scopeId, (_st, ed) => {
         const wk = wardrobeWriteKeyOf(key, persona);
@@ -21658,6 +21684,7 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         };
       },
       synthesizeEntityWithLore,
+      previewSceneOutfit: (scopeId,name,assetKey) => extractDefaultOutfitForEntity(scopeId,name,{assetKey,preview:true}),
       runAutoLoreSynthesis: (scopeId = 'global', opts = {}) => runAutoLoreSynthesis(scopeId, opts),
       runAutoAssetOutfit: (scopeId = 'global', targetKeys = [], opts = {}) => runAutoAssetOutfit(scopeId, targetKeys, opts),
       sceneHeadTextOf,
@@ -21701,6 +21728,9 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
         const res = await api.classifyAssets(sid, payload.opts || {});
         return { ok: true, scopeId: sid, ...res };
       }
+      if (cmd === 'classifyLorebook') return api.classifyLorebook(sid, payload.name || '');
+      if (cmd === 'resolveSceneOutfit') return api.resolveSceneOutfit(sid, payload.name || '', payload.scene || '');
+      if (cmd === 'previewSceneOutfit') return api.previewSceneOutfit(sid,payload.name,payload.assetKey);
       if (cmd === 'editEntity') {
         const beforeEdits = await api.getEdits(sid);
         const res = await api.editEntity(sid, payload.name || '', payload.patch || {});
@@ -24569,8 +24599,9 @@ ${state?.reader?.readings?.banner?.arcReading || ''}`;
       },
       onColdStart: async (payload = {}) => {
         const sid = scopeOf(payload);
-        const res = await rebuild(sid);
-        if (payload?.reason === 'bulk-catchup') {
+        const refresh = payload?.reason === 'memory-refresh';
+        const res = await rebuild(sid, textOf(payload?.scope?.personaName || ''), { isRevert: refresh });
+        if (refresh || payload?.reason === 'bulk-catchup') {
           const cfg = settings();
           if (cfg.aiAnalysis === true) aiQueue.schedule(sid);
           if (cfg.autoLoreSynthesis === true) aiQueue.scheduleLoreSynthesis(sid);
