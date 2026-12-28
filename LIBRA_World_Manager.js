@@ -10037,6 +10037,7 @@
             const effectiveRules = resolveEffectiveSourceRules(ignoreOrRules ?? { sourceRules: CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: CORE_CONFIG.memory.sourceIgnoreTags });
             const msgs = Array.isArray(chat?.message) ? chat.message : [];
             const turns = [];
+            let sawUser = false;
             let pendingU = [];
             let pendingA = [];
             let pendingIds = [];
@@ -10098,7 +10099,9 @@
                 const yumiInfo = yumiByIdx?.get?.(i);
                 const raw = yumiInfo ? yumiInfo.text : extractMessageText(m);
                 const mid = msgIdOf(m, i);
+                if (isSyntheticUserMeta(m) || m.memo === 'NewChat') continue;
                 if (role === 'user') {
+                    sawUser = true;
                     if (pendingA.length > 0) flush();
                     pendingU.push({ raw, clean: cleanOne(raw, i) });
                     pendingIds.push(mid);
@@ -10106,7 +10109,7 @@
                     if (yumiInfo?.bridgeResolved) pendingBridgeResolved = true;
                     if (yumiInfo?.markerIds?.length) pendingYumiMarkerIds.push(...yumiInfo.markerIds);
                 } else {
-                    if (!pendingU.length && i === 0) continue; // skip opening greeting
+                    if (role !== 'assistant' || !sawUser) continue; // opening messages are not replies
                     pendingA.push({ raw, clean: cleanOne(raw, i) });
                     pendingIds.push(mid);
                     if (yumiInfo?.yumiResolved) pendingYumiResolved = true;
@@ -12719,10 +12722,17 @@
             let bestLen = 0;
             for (const key of Object.keys(reg)) {
                 if (key === store.chatKey) continue;
-                const known = (chatsCache.get(key)?.manifest || await readJson(st, manifestKey(key)))?.recordToChunk;
-                if (!known) continue;
+                // Dormant alternatives and imported ancestors are not branches of this live chat.
+                const candidate = chatsCache.get(key)?.manifest || await readJson(st, manifestKey(key));
+                if (!Array.isArray(candidate?.activeChain)) continue;
+                const inherited = new Set(candidate.inheritedIds || []);
                 let n = 0;
-                while (n < ids.length && known[ids[n]] !== undefined) n += 1;
+                while (n < ids.length) {
+                    let id = ids[n];
+                    while (inherited.has(id)) id = fnv1a64('continued:' + id);
+                    if (candidate.activeChain[n] !== id) break;
+                    n += 1;
+                }
                 const at = Number(reg[key]?.updatedAt || 0);
                 if (n > bestLen || (n === bestLen && best && at > best.at)) {
                     best = { key, at, source: 'libra' };
@@ -12758,7 +12768,8 @@
                 return true;
             };
             m.inheritedIds = [...new Set([...m.inheritedIds, ...(sm.inheritedIds || []).filter(copy)])];
-            const prefix = new Set(ids.slice(0, bestLen).filter(copy));
+            const prefixIds = best.source === 'libra' ? sm.activeChain : ids;
+            const prefix = new Set(prefixIds.slice(0, bestLen).filter(copy));
             for (const ep of src.episodesById.values()) {
                 if (ep.origin !== 'inherited' && !(ep.turnIds?.length && ep.turnIds.every(id => prefix.has(id)))) continue;
                 store.episodesById.set(ep.id, cl(ep));
@@ -12790,7 +12801,7 @@
                 const validCopied = [...prefix].filter(id => hasValidPacket(store.recordsById.get(id)?.packet));
                 m.orchestratedTurnIds = [...new Set([...(m.orchestratedTurnIds || []), ...validCopied])].slice(-600);
             }
-            m.branchedFrom = { chatKey: best.key, source: best.source, turns: prefix.size, at: Date.now() };
+            m.branchedFrom = { chatKey: best.key, rawScopeId: sm.rawScopeId || src.rawScopeId, truncated: bestLen < (sm.activeChain || []).length, source: best.source, turns: prefix.size, at: Date.now() };
             return prefix.size;
         };
 
@@ -13023,6 +13034,8 @@
             const newChain = [];
             const now = Date.now();
             for (const t of liveTurns) {
+                // Identical opening dialogue can occur again in a continuation.
+                while (store.recordsById.get(t.chainHash)?.origin === 'inherited') t.chainHash = fnv1a64('continued:' + t.chainHash);
                 let rec = store.recordsById.get(t.chainHash);
                 if (rec && (rec.origin === 'inherited' || !sameNativeMsgIds(rec.msgChatIds, t.msgChatIds))) {
                     rec = null;
@@ -13448,6 +13461,18 @@
             });
         };
 
+        // Keep the conclusion and explicit changes when a long answer exceeds the packet budget.
+        const progressionLines = text => String(text || '').split(/[\n.!。]+/u)
+            .filter(line => /(?:승급|진급|강등|승격|승진)(?:을?\s*(?:했|하였|되었|됐|완료|확정|했다|하셨|합니다|되었습니다|되셨))|(?:promoted|demoted) to /i.test(line)
+                && !/(?:[?？]|가정|만약|예정|실패|취소|아니|않았|했으면|했다면|했을|했다고 거짓|꿈에서)/.test(line))
+            .map(line => line.trim().slice(-180)).filter(Boolean);
+        const packetExcerpt = (text, limit) => {
+            const body = stripProviderTraces(text || '');
+            if (body.length <= limit) return body;
+            const middle = progressionLines(body).filter(line => !body.slice(0, limit / 2).includes(line) && !body.slice(-limit / 4).includes(line)).slice(-2).join('\n');
+            return [body.slice(0, Math.floor(limit / 2)), middle, body.slice(-Math.floor(limit / 4))].filter(Boolean).join('\n…\n');
+        };
+
         const buildLlmPacketMessages = (rec, prevAnchor, openHooks = [], cfg = CORE_CONFIG, knownStateLines = [], identityHints = null) => {
             const mem = cfg?.memory && typeof cfg.memory === 'object' ? cfg.memory : CORE_CONFIG.memory;
             // A converted HypaV3 summary has no original messages left: the summary itself is the only source.
@@ -13468,6 +13493,7 @@
                         'You are a narrative memory archivist condensing ONE roleplay turn into a flat structured packet.',
                         `Extract ONLY facts directly grounded in the provided turn. ${langInstruction(mem.packetLang)}`
                     ]),
+                'For a completed promotion or demotion record the NEW rank for EACH affected character as E: Name.랭크 | <new rank>. Preserve explicit changes to speech register with the addressee. Never infer a change from one inconsistent line or a plan.',
                 'Output ONLY the 4-axis packet lines without prose preambles or markdown.',
                 'Format:',
                 ...packetSpecLines('llm'),
@@ -13494,8 +13520,8 @@
                 ...(isHypaSummary
                     ? [`[MEMORY SUMMARY]\n${stripProviderTraces(rec.cleanA || '').slice(0, 4000)}`]
                     : [
-                        `[USER INPUT]\n${stripProviderTraces(rec.cleanU || '').slice(0, 1800)}`,
-                        `[ASSISTANT RESPONSE]\n${stripProviderTraces(rec.cleanA || '').slice(0, 3200)}`
+                        `[USER INPUT]\n${packetExcerpt(rec.cleanU, 1800)}`,
+                        `[ASSISTANT RESPONSE]\n${packetExcerpt(rec.cleanA, 3200)}`
                     ])
             ].filter(Boolean).join('\n\n');
             return { sys, user };
@@ -13563,7 +13589,14 @@
                 personaGender: scope?.personaGender || store?.manifest?.personaGender || '',
                 charName: scope?.char?.name || store?.manifest?.charName || ''
             };
-            const { sys, user } = buildLlmPacketMessages(rec, anchor, openHooks, cfg, knownStateLines, identityHints);
+            // Imported raw turns are self-contained. Never resolve their message IDs against the destination bot.
+            let input = rec;
+            if (task === 'memoryRework' && rec.origin === 'inherited' && rec.importedFrom !== 'hypav3') {
+                const rules = resolveEffectiveSourceRules(cfg.memory || CORE_CONFIG.memory);
+                input = { ...rec, cleanU: cleanSourceText(rec.rawU ?? rec.cleanU, rules), cleanA: cleanSourceText(rec.rawA ?? rec.cleanA, rules) };
+                if (!input.cleanA && !input.cleanU) return rec;
+            }
+            const { sys, user } = buildLlmPacketMessages(input, anchor, openHooks, cfg, knownStateLines, identityHints);
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 task,
@@ -13583,6 +13616,7 @@
             }
             if (lc) bindResolvedHookIds(parsed, lc.allOpenHooks || []);
             rec.packet = parsed;
+            if (input !== rec) { rec.cleanU = input.cleanU; rec.cleanA = input.cleanA; }
             rec.packetSourceMode = rec.sourceMode === 'bridge' ? 'bridge' : (rec.sourceMode === 'yumi' ? 'yumi' : 'standard');
             rec.packetSourceHash = String(rec.rawHash || '');
             if (rec.yumiReanalyzePending) delete rec.yumiReanalyzePending;
@@ -15063,7 +15097,7 @@
         // an old and a current fact side by side as two live truths. Fields whose meaning is not
         // known to be single-valued (secrets, goals, traits, ...) are left untouched.
         const RECON_TRANSIENT_BUCKETS = new Set(['__location__', '__action__', '__body__', '__state__', '__mood__']);
-        const RECON_DURABLE_FIELD_RE = /^(?:태도|attitude|stance|disposition|머리|머리카락|머리모양|헤어|헤어스타일|hair|hairstyle|외모|외형|appearance|차림|복장|의상|옷|옷차림|착용|outfit|clothing|attire|clothes|정체|신분|본명|가명|소속|직업|역할|identity|affiliation|occupation|role|true[_\s-]?name|호칭|말투|어조|speech[_\s-]?style|나이|age|성격|personality|거주지|사는\s*곳|residence)$/i;
+        const RECON_DURABLE_FIELD_RE = /^(?:랭크|등급|모험가\s*(?:랭크|등급)|rank|grade|태도|attitude|stance|disposition|머리|머리카락|머리모양|헤어|헤어스타일|hair|hairstyle|외모|외형|appearance|차림|복장|의상|옷|옷차림|착용|outfit|clothing|attire|clothes|정체|신분|본명|가명|소속|직업|역할|identity|affiliation|occupation|role|true[_\s-]?name|호칭|말투|어조|speech[_\s-]?style|나이|age|성격|personality|거주지|사는\s*곳|residence)$/i;
         const reconNameKeysOf = (raw = '') => {
             const out = [];
             const clean = stripEntityQualifier(String(raw || '').trim()) || String(raw || '').trim();
@@ -15781,6 +15815,17 @@
                 if (tIdx > 0 && tStr && tStr !== '불명') turnTimeByTurn.set(tIdx, tStr);
             }
             const lifecycle = buildMemoryLifecycle(active, activeEps, { pruneStaleHooks: pruneStale });
+            // Cite source evidence even when the summarizer omitted the event. Never promote a question to a fact.
+            const rankEvidence = [];
+            for (let i = active.length - 1; i >= 0 && rankEvidence.length < 3; i--) {
+                const r = active[i];
+                if (r.muted || !/승급|진급|강등|승격|승진|promoted|demoted/i.test(r.cleanA || '')) continue;
+                for (const line of progressionLines(r.cleanA).reverse()) {
+                    if (!/랭크|등급|[A-Z0-9]\s*급|rank|grade/i.test(line)) continue;
+                    rankEvidence.unshift('[T' + r.turnIdx + '] ' + line);
+                    if (rankEvidence.length >= 3) break;
+                }
+            }
             const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, store?.manifest?.lastSceneHead?.loc || '', activeSceneTime, {
                 text: focusText || queryText,
                 cast: Array.isArray(store?.manifest?.lastSceneHead?.cast) ? store.manifest.lastSceneHead.cast : [],
@@ -15792,7 +15837,7 @@
             const temporalRecon = cfg?.memory?.temporalRecall !== false;
             const factIndex = temporalRecon ? buildCurrentFactIndex(projectedState) : { byName: new Map(), rels: new Map(), size: 0 };
             const reconStats = { dropped: 0, annotated: 0, changeBadges: 0, arcs: 0 };
-            if (!candidates.length && !activeEps.length && !statePromptBlock) {
+            if (!candidates.length && !activeEps.length && !statePromptBlock && !rankEvidence.length) {
                 return { staticBlock: '', dynamicBlock: '', block: '', split: false, openHooks: [], continuityState: projectedState, results: [], stats: { matchedTurns: 0, matchedEpisodes: 0, matchedOlderEpisodes: 0, queryIntent: qIntent, bm25CacheHits: 0, bm25CacheMisses: 0, mode: 'empty' } };
             }
 
@@ -16080,6 +16125,7 @@
                 '- Treat recalled DB memories strictly as established past canon unless overridden by the latest user turn; follow visible recent dialogue/HUD clock over delayed relative timestamps in memory.',
                 `- Keep each character's memories, traits, and history strictly isolated to that entity; never project ${charLabel} or past-actor traits onto other/new NPCs, and preserve actor/target roles.`,
                 '- Treat [OPEN HOOKS] as passive background reminders only; never force unresolved hooks into the current scene unless the user or natural scene flow engages them.',
+                '- Keep each speaker’s register and forms of address consistent for each listener. Explicit author notes and character settings override inconsistent samples. Do not switch between 존댓말 and 반말 without an established reason.',
                 '- Current scene state strictly outranks past promises/requests: if the current continuity state, [OBSOLETE / RESOLVED HOOKS], or recent dialogue shows an older deal, request, or condition in [PAST EPISODES] or chat history has already been fulfilled, superseded, or rendered moot by a later event (e.g., requesting a call after meeting the person directly), NEVER revive or re-demand it.',
                 '- When recalling a past event, judge how long ago it was from [TIME AWARENESS] and match the actual calendar gap: reserve "어제/어젯밤/yesterday" strictly for events exactly 1 calendar day before Now. For older events (2+ days ago) or when exact days feel unnatural in dialogue, use the true elapsed time ("그저께", "N일 전", exact date) or a general phrasing ("저번", "지난번", "그때") — never lump older events into "어제". Relative-day words inside older memories refer to their recorded turn/date, not Now.',
                 ...(temporalRecon ? ['- Time precedence: the current continuity state, the archive updates and the latest visible turns describe NOW; recalled items describe the moment they were recorded. Where they differ the current value wins and the old one is history: values marked "(과거값 → 현재 …)" or "[이후 변화 …]" have already changed, so use them only for recollection or contrast, never as the present.'] : [])
@@ -16119,6 +16165,7 @@
                 .filter(sec => sec.entries.length > 0 || sec.initial === 0)
                 .map(renderDynamicSection)
                 .join('\n\n');
+            if (rankEvidence.length) pushDynamicSection('[RANK HISTORY | latest confirmed change per character supersedes older ranks]', rankEvidence);
             if (statePromptBlock) {
                 const stateLines = statePromptBlock.split('\n');
                 pushDynamicSection(stateLines[0], stateLines.slice(1));
@@ -17228,9 +17275,16 @@
 
         const exportChatBackup = async (options = {}) => {
             const { store, rawScopeId } = await resolveStoreForOptions(options);
-            const activeIds = new Set([...store.manifest.inheritedIds, ...store.manifest.activeChain]);
+
+            const current = options.chat ? { chat: options.chat, chatKey: store.chatKey, char: options.char }
+                : await resolveCurrentChatScope(false);
+            if (current?.chat && current.chatKey === store.chatKey) {
+                await syncLiveChat(store, current.chat, current.label || '', { ...options, scope: current, char: current.char });
+                await MemorySync.notifyBranchIfNew(store, current);
+            }
             const records = getActiveRecords(store);
             if (options.includeDormant) {
+                const activeIds = new Set(records.map(r => r.id));
                 for (const rec of store.recordsById.values()) if (!activeIds.has(rec.id)) records.push(rec);
             }
             const episodes = options.includeDormant ? [...store.episodesById.values()] : getActiveEpisodes(store);
@@ -17245,11 +17299,13 @@
                 exportedAt: new Date().toISOString(),
                 sourceChatKey: store.chatKey,
                 sourceScopeId: rawScopeId,
+                liveTurnBase: liveTurnBaseOf(store),
+                ...(options.includeDormant ? { activeIds: getActiveRecords(store).map(r => r.id) } : {}),
                 storyClockSeed: store.manifest.storyClock || store.manifest.storyClockSeed || null,
-                records,
-                vectors,
-                episodes,
-                episodeVectors
+                records: safeClone(records),
+                vectors: safeClone(vectors),
+                episodes: safeClone(episodes),
+                episodeVectors: safeClone(episodeVectors)
             };
         };
 
@@ -17261,7 +17317,28 @@
             try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.clearMemoryTagCache?.(store.chatKey); } catch (_) {}
             const m = store.manifest;
             const now = Date.now();
-            const isMig = mode !== 'restore';
+            const curScope = options?.chat
+                ? { chatKey: store.chatKey, chat: options.chat, label: options.label || '' }
+                : await resolveCurrentChatScope(false).catch(() => null);
+            const canSync = Boolean(curScope?.chat && curScope.chatKey === store.chatKey);
+            const fromOtherChat = String(payload.sourceScopeId || '') !== String(store.rawScopeId || '');
+            const activeIds = Array.isArray(payload.activeIds) ? new Set(payload.activeIds) : null;
+            const sourceRecords = payload.records.filter(r => r?.id && (!activeIds || activeIds.has(r.id)));
+            const targetTurns = canSync ? extractLiveTurns(curScope.chat) : [];
+            const ancestors = new Set(sourceRecords.filter(r => r.origin === 'inherited').map(r => r.id));
+            const matching = new Map(targetTurns.map(t => {
+                let id = t.chainHash;
+                while (ancestors.has(id)) id = fnv1a64('continued:' + id);
+                return [id, t];
+            }));
+            const liveSource = sourceRecords.filter(r => r.origin !== 'inherited');
+            const hasMatch = liveSource.some(r => matching.has(r.id));
+            const switchedFrom = mode === 'restore' && canSync && sourceRecords.length && !hasMatch &&
+                (fromOtherChat || (liveSource.length && !targetTurns.length)) ? 'restore' : '';
+            const isMig = mode !== 'restore' || !!switchedFrom;
+            m.branchProbe = 'done';
+            store.manifestDirty = true;
+            if (!isMig && Number.isSafeInteger(payload.liveTurnBase) && payload.liveTurnBase >= 0) m.liveTurnBase = payload.liveTurnBase;
             report({ phase: 'records', total: payload.records.length, episodes: Array.isArray(payload.episodes) ? payload.episodes.length : 0 });
             if (payload.storyClockSeed && (isMig || !m.storyClockSeed)) {
                 m.storyClockSeed = safeClone(payload.storyClockSeed);
@@ -17272,19 +17349,21 @@
             let imported = 0;
             let importedEpisodes = 0;
             const importedIds = [];
-            const importedEpIds = [];
-            for (const r of payload.records) {
+            for (const r of isMig ? sourceRecords : payload.records) {
                 if (!r?.id) continue;
                 const rec = {
                     ...safeClone(r),
                     favorite: Boolean(r.favorite),
                     locked: Boolean(r.locked),
-                    muted: isMig ? false : Boolean(r.muted),
+                    muted: Boolean(r.muted),
+                    sourceScopeId: r.sourceScopeId || payload.sourceScopeId || '',
+                    ...(!isMig && fromOtherChat && matching.has(r.id) ? { msgChatIds: matching.get(r.id).msgChatIds } : {}),
                     origin: isMig ? 'inherited' : (r.origin || 'live'),
                     updatedAt: now
                 };
                 store.recordsById.set(rec.id, rec);
                 if (rec.origin === 'inherited' && !m.inheritedIds.includes(rec.id)) m.inheritedIds.push(rec.id);
+                if (!vecs[r.id]?.q8 && store.vectorsById.delete(rec.id)) markRecordDirty(store, rec.id, true);
                 if (vecs[r.id]?.q8) store.vectorsById.set(rec.id, safeClone(vecs[r.id]));
                 markRecordDirty(store, rec.id, Boolean(vecs[r.id]?.q8));
                 importedIds.push(rec.id);
@@ -17293,23 +17372,23 @@
             if (Array.isArray(payload.episodes)) {
                 let maxSeq = Number(m.nextEpisodeSeq || 1);
                 for (const epRaw of payload.episodes) {
-                    if (!epRaw?.id) continue;
+                    if (!epRaw?.id || (isMig && activeIds && epRaw.turnIds?.some(id => !activeIds.has(id)))) continue;
                     const ep = {
                         ...safeClone(epRaw),
                         favorite: Boolean(epRaw.favorite),
                         locked: Boolean(epRaw.locked),
-                        muted: isMig ? false : Boolean(epRaw.muted),
+                        muted: Boolean(epRaw.muted),
                         origin: isMig ? 'inherited' : (epRaw.origin || 'live'),
                         updatedAt: now
                     };
                     store.episodesById.set(ep.id, ep);
                     store.episodesDirty = true;
+                    if (!epVecs[epRaw.id]?.q8 && store.episodeVectorsById.delete(ep.id)) store.epVecDirty = true;
                     if (epVecs[epRaw.id]?.q8) {
                         store.episodeVectorsById.set(ep.id, safeClone(epVecs[epRaw.id]));
                         store.epVecDirty = true;
                     }
                     if (Number(ep.seq || 0) >= maxSeq) maxSeq = Number(ep.seq) + 1;
-                    importedEpIds.push(ep.id);
                     importedEpisodes += 1;
                 }
                 m.nextEpisodeSeq = maxSeq;
@@ -17317,38 +17396,14 @@
             }
             const carriedRecords = () => importedIds.map(id => store.recordsById.get(id)).filter(Boolean);
             // Memory carried in from another chat comes before this chat's own turns, which are numbered after it.
-            const fromOtherChat = !payload.sourceScopeId || String(payload.sourceScopeId) !== String(store.rawScopeId || '');
+            if (!isMig && !('liveTurnBase' in payload)) raiseLiveTurnBase(store, carriedRecords().filter(r => r.origin === 'inherited'));
             if (isMig && fromOtherChat) raiseLiveTurnBase(store, carriedRecords());
-            const curScope = options?.chat
-                ? { chatKey: store.chatKey, chat: options.chat, label: options.label || '' }
-                : await resolveCurrentChatScope(false).catch(() => null);
-            const canSync = Boolean(curScope?.chat && curScope.chatKey === store.chatKey);
             report({ phase: 'sync', total: imported });
             if (canSync) {
                 await syncLiveChat(store, curScope.chat, curScope.label || '', options);
             } else {
                 reduceContinuityState(store, { scopeId: store.rawScopeId || store.chatKey });
                 await saveChatStore(store);
-            }
-            // '복원' puts a backup back over the chat it came from (or a copy of it). When none of its turns line up
-            // with this chat (a new chat or another bot), restoring would leave it all dormant: carry it over instead.
-            let switchedFrom = '';
-            const liveSet = new Set(m.activeChain || []);
-            if (!isMig && canSync && importedIds.length && !importedIds.some(id => liveSet.has(id))) {
-                for (const rec of carriedRecords()) {
-                    rec.origin = 'inherited';
-                    if (!m.inheritedIds.includes(rec.id)) m.inheritedIds.push(rec.id);
-                    markRecordDirty(store, rec.id, store.vectorsById.has(rec.id));
-                }
-                for (const id of importedEpIds) {
-                    const ep = store.episodesById.get(id);
-                    if (ep) ep.origin = 'inherited';
-                }
-                store.episodesDirty = true;
-                store.manifestDirty = true;
-                raiseLiveTurnBase(store, carriedRecords());
-                await syncLiveChat(store, curScope.chat, curScope.label || '', options);
-                switchedFrom = 'restore';
             }
             return {
                 ok: true,
@@ -17959,7 +18014,9 @@
             if (!scope?.chat) return { ok: false, reason: 'no_active_chat', updated: 0 };
             const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
             await syncLiveChat(store, scope.chat, scope.label, { scope, char: scope.char });
-            const active = getActiveRecords(store).filter(r => r.origin === 'live' && !r.muted && !r.locked);
+            const history = getActiveRecords(store).filter(r => !r.muted);
+            const active = history.filter(r => !r.locked && (r.origin === 'live' ||
+                (r.origin === 'inherited' && r.importedFrom !== 'hypav3' && (r.rawU || r.cleanU) && (r.rawA || r.cleanA))));
             const recentCount = Number(options?.recentCount || 0);
             const targetIdSet = Array.isArray(options?.targetIds) && options.targetIds.length ? new Set(options.targetIds.map(String)) : null;
             const targets = targetIdSet
@@ -17994,16 +18051,14 @@
                         detail: `T${Number(rec.turnIdx || 0)} (${ti + 1}/${targets.length})`,
                         progress: ti / Math.max(1, targets.length)
                     });
-                    const idx = active.indexOf(rec);
-                    const prevRec = idx > 0 ? active[idx - 1] : null;
-                    const prevPacketMode = rec.packetSourceMode || '';
+                    const idx = history.indexOf(rec);
+                    const prevRec = history[idx - 1] || null;
+                    const previousPacket = rec.packet;
                     try {
                         await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework', signal: job.signal });
-                        if (hasValidPacket(rec.packet)) {
+                        if (previousPacket !== rec.packet && hasValidPacket(rec.packet)) {
                             updated += 1;
-                            if ((prevPacketMode !== 'yumi' && rec.packetSourceMode === 'yumi') || (prevPacketMode !== 'bridge' && rec.packetSourceMode === 'bridge')) {
-                                invalidateTurnForUpgrade(store, rec.id);
-                            }
+                            invalidateTurnForUpgrade(store, rec.id);
                         }
                     } catch (err) {
                         if (job.isCancelled() || isCancelError(err)) {
@@ -18015,9 +18070,15 @@
                     }
                 }
                 if (updated > 0) {
+                    reduceContinuityState(store, { scopeId: scope.rawScopeId });
+                    delete store.manifest.entityCheckpoint;
+                    store.manifestDirty = true;
                     try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(store.chatKey); } catch (_) {}
                 }
                 await saveChatStore(store, scope.label);
+                if (updated && !userCancelled && !job.isCancelled()) {
+                    await ExtensionKernel.broadcastLifecycle('reanalyze', { scopeId: scope.rawScopeId, chatKey: scope.chatKey, reason: 'memory-rework' });
+                }
                 if (userCancelled || job.isCancelled()) {
                     job.cancel('사용자가 작업을 취소했습니다');
                     return { ok: false, cancelled: true, reason: 'cancelled', updated, total: targets.length };
@@ -18518,6 +18579,11 @@
                 sourceChatKey: src.chatKey,
                 chatKey: store.chatKey
             }).catch(() => 0);
+            if (src.truncated) await ExtensionKernel.broadcastLifecycle('turn-reverted', {
+                scopeId: nextScopeId, chatKey: store.chatKey, reason: 'branch-prefix',
+                nextLength: store.manifest.activeChain.length,
+                nextTurn: LibraDbMemoryEngine.liveTurnBaseOf(store) + store.manifest.activeChain.length
+            });
             return true;
         };
 
@@ -18649,7 +18715,7 @@
                                 progress: curProgress
                             });
                             const idx = activeLive.indexOf(rec);
-                            const prevRec = idx > 0 ? activeLive[idx - 1] : null;
+                            const prevRec = idx > 0 ? activeLive[idx - 1] : LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'inherited' && !r.muted).at(-1);
                             try {
                                 await LibraDbMemoryEngine.analyzeTurnWithLlm(
                                     scope,
@@ -18918,7 +18984,7 @@
         exportBackup: async (options = {}) => {
             const data = await LibraDbMemoryEngine.exportChatBackup(options);
             if (options?.includeExtensions !== false) {
-                const extDump = await ExtensionKernel.exportAllScopedData(data.sourceScopeId, { includeSettings: options?.includeExtensionSettings === true }).catch(() => ({ extensions: {} }));
+                const extDump = await ExtensionKernel.exportAllScopedData(data.sourceScopeId, { includeSettings: options?.includeExtensionSettings === true });
                 data.extensions = extDump?.extensions || {};
             }
             return data;
@@ -18940,6 +19006,7 @@
                             for (const extId of Object.keys(payload.extensions)) {
                                 if (!skipped.has(extId) && Object.prototype.hasOwnProperty.call(wm, extId)) {
                                     delete wm[extId];
+                                    if (extId === 'libra.entity.core') delete store.manifest.entityCheckpoint;
                                     cleared += 1;
                                 }
                             }
@@ -20540,6 +20607,7 @@ const JEV = (() => {
                     const since = Number(options?.sinceTurnIdx ?? -1);
                     const limit = Math.max(1, Number(options?.limit || 40));
                     const filtered = LibraDbMemoryEngine.getActiveRecords(store)
+                        .filter(r => !options?.activeOnly || !r.muted)
                         .filter(r => (options?.includeRefusals === true || !(r.muted && r.mutedBy === 'refusal')) && Number(r.turnIdx || 0) > since);
                     if (options?.order === 'asc' || options?.fromStart === true) {
                         return filtered.sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0)).slice(0, limit);
@@ -21720,17 +21788,37 @@ const JEV = (() => {
                 if (checkCancelled()) break;
                 const extId = rec.manifest.id;
                 const prevIds = new Set(Array.isArray(store.manifest.extWatermarks[extId]) ? store.manifest.extWatermarks[extId] : []);
-                const unseen = turns.filter(t => t?.id && !prevIds.has(t.id));
-                if (unseen.length > BULK_CATCHUP_THRESHOLD && (hasHook(rec, 'onColdStart') || hasHook(rec, 'onReanalyze'))) {
+                let unseen = turns.filter(t => t?.id && !prevIds.has(t.id));
+                let checkpoint = null;
+                let replay = false;
+                let delivered = true;
+                if (extId === 'libra.entity.core' && hasHook(rec, 'onColdStart')) {
+                    // Compare the acknowledged prefix, including edits that retain a record ID.
+                    const rows = LibraDbMemoryEngine.getActiveRecords(store).filter(r => !r.muted);
+                    const prior = store.manifest.entityCheckpoint;
+                    const count = prior?.count || 0;
+                    const signatures = rows.map(r => LibraDbMemoryEngine.fnv1a64(JSON.stringify([
+                        r.id, r.turnIdx, r.cleanU || r.rawU, r.cleanA || r.rawA, r.packet, r.computedTime
+                    ])));
+                    const digest = n => LibraDbMemoryEngine.fnv1a64(signatures.slice(0, n).join('|'));
+                    checkpoint = { count: rows.length, digest: digest(rows.length) };
+                    unseen = rows.slice(count);
+                    replay = prior ? count > rows.length || prior.digest !== digest(count) || (count > 0 && !prevIds.size)
+                        : prevIds.size > 0;
+                    replay ||= unseen.some(r => r.origin !== 'live');
+                    if (replay) unseen = rows;
+                }
+                if ((replay || unseen.length > BULK_CATCHUP_THRESHOLD) && (hasHook(rec, 'onColdStart') || hasHook(rec, 'onReanalyze'))) {
                     const startedAt = Date.now();
                     const hookName = hasHook(rec, 'onColdStart') ? 'onColdStart' : 'onReanalyze';
                     try {
                         await raceWithSignal(invokeHook(rec, hookName, {
                             scope: scopeView,
                             scopeId: scopeView.scopeId,
-                            reason: 'bulk-catchup',
+                            reason: replay ? 'memory-refresh' : 'bulk-catchup',
                             unseenCount: unseen.length
                         }, { timeoutMs: rec.transport === 'link' ? 90000 : 45000 }), signal);
+                        if (replay) prevIds.clear();
                         unseen.forEach(t => prevIds.add(t.id));
                         invoked += 1;
                         rec.status.lastError = '';
@@ -21739,6 +21827,7 @@ const JEV = (() => {
                     } catch (err) {
                         if (isCancelError(err) || checkCancelled()) break;
                         rec.status.lastError = String(err?.message || err);
+                        delivered = false;
                         pushLedger(rec, { hook: 'bulk-catchup', turn: unseen[unseen.length - 1]?.turnIdx || 0, durationMs: Date.now() - startedAt, error: rec.status.lastError });
                     }
                 } else if (unseen.length > 0 && hasHook(rec, 'onTurnAnalyzed')) {
@@ -21761,6 +21850,7 @@ const JEV = (() => {
                             if (isCancelError(err) || checkCancelled()) break;
                             rec.status.lastError = String(err?.message || err);
                             pushLedger(rec, { hook: 'onTurnAnalyzed', turn: t.turnIdx, durationMs: Date.now() - startedAt, error: rec.status.lastError });
+                            delivered = false;
                             break; // keep order: retry the remaining turns on the next sync
                         }
                     }
@@ -21773,6 +21863,11 @@ const JEV = (() => {
                         invokeHook(rec, 'onEpisodeConsolidated', { scope: scopeView, episode: episodes[episodes.length - 1], continuityState }, { timeoutMs: 30000 }),
                         signal
                     ).catch(() => undefined);
+                }
+                if (checkpoint && delivered && !checkCancelled() &&
+                    JSON.stringify(checkpoint) !== JSON.stringify(store.manifest.entityCheckpoint)) {
+                    store.manifest.entityCheckpoint = checkpoint;
+                    store.manifestDirty = true;
                 }
                 const nextList = [...prevIds].slice(-CORE_LIMITS.extWatermarkCap);
                 if (JSON.stringify(store.manifest.extWatermarks[extId] || []) !== JSON.stringify(nextList)) {
@@ -22529,12 +22624,12 @@ const JEV = (() => {
                 if (rec.manifest.capabilities.includes('storage:scoped')) {
                     try {
                         if (rec.transport === 'link') {
-                            const res = await LinkBridge.request(rec.pluginName, 'storage.exportScope', [targetScope], 6000);
+                            const res = await LinkBridge.request(rec.pluginName, 'storage.exportScope', [targetScope], scopedTransferTimeoutMs(4194304));
                             scoped = res?.entries && typeof res.entries === 'object' ? res.entries : {};
                         } else if (rec.scopedStorage?.exportScope) {
                             scoped = await rec.scopedStorage.exportScope(targetScope);
                         }
-                    } catch (_) {}
+                    } catch (err) { throw new Error(extId + ' 백업 실패 · ' + String(err?.message || err)); }
                 }
                 const hasScoped = scoped && typeof scoped === 'object' && Object.keys(scoped).length > 0;
                 if (!hasScoped && options?.includeSettings !== true) continue;
@@ -26443,6 +26538,19 @@ const JEV = (() => {
     })();
 
     const RequestPipeline = (() => {
+        // Keep opening text in the host's prompt, but never present it as played history to extensions.
+        const playedHistory = (store, chat) => {
+            if (!store?.manifest?.inheritedIds?.length) return null;
+            const messages = Array.isArray(chat?.message) ? chat.message : [];
+            const firstUser = messages.findIndex(m => LibraDbMemoryEngine.extractMessageRole(m) === 'user' && !/^(?:NewChat$|libra:|araya:|system:)/i.test(m.memo || ''));
+            const replies = firstUser < 0 ? [] : messages.slice(firstUser + 1).filter(m => LibraDbMemoryEngine.extractMessageRole(m) === 'assistant');
+            const turns = LibraDbMemoryEngine.getActiveRecords(store).filter(r => !r.muted);
+            const last = turns.at(-1);
+            return {
+                replies: replies.length ? replies : turns.filter(r => r.origin === 'inherited' && r.cleanA).slice(-1).map(r => ({ role: 'assistant', content: r.cleanA })),
+                prevUser: last?.cleanU || ''
+            };
+        };
         const extDisplayName = (extId = '') => ExtensionKernel.get(extId)?.name || ExtensionKernel.get(extId)?.manifest?.name || String(extId || '');
 
         const buildInjectionSnapshot = ({
@@ -26864,7 +26972,8 @@ const JEV = (() => {
 
             const outgoingBase = cutInfo?.omittedCount > 0 ? LibraDbMemoryEngine.filterCutMessages(reqCleanMessages, cutInfo) : reqCleanMessages;
             const rawAssistMsgs = outgoingBase.filter(m => m && (m.role === 'char' || m.role === 'assistant'));
-            const chatAssistMsgs = rawAssistMsgs.length
+            const played = playedHistory(store, effectiveChat);
+            const chatAssistMsgs = played ? played.replies : rawAssistMsgs.length
                 ? rawAssistMsgs
                 : (Array.isArray(scope?.chat?.message) ? scope.chat.message.filter(m => m && (m.role === 'char' || m.role === 'assistant')) : []);
             const rawAssistTexts = chatAssistMsgs
@@ -26874,7 +26983,7 @@ const JEV = (() => {
             const recentAssistantTexts = (await Promise.all(
                 rawAssistTexts.map(txt => CompatibilityLayer.resolveTextForContext(scope.chat, txt))
             )).map(t => LibraDbMemoryEngine.stripProviderTraces(String(t || '')).slice(0, 2500)).filter(Boolean);
-            const prevUserText = (() => {
+            const prevUserText = played ? played.prevUser.slice(0, 6000) : (() => {
                 let lastAiIdx = -1;
                 for (let i = outgoingBase.length - 1; i >= 0; i -= 1) {
                     const r = String(outgoingBase[i]?.role || '').toLowerCase();
@@ -27282,7 +27391,8 @@ const JEV = (() => {
                 await CompatibilityLayer.resolveTextForContext(scope.chat, rawUserText)
             );
             const rawAssistMsgs = outgoingBase.filter(m => m && (m.role === 'char' || m.role === 'assistant'));
-            const chatAssistMsgs = rawAssistMsgs.length
+            const played = playedHistory(store, scope.chat);
+            const chatAssistMsgs = played ? played.replies : rawAssistMsgs.length
                 ? rawAssistMsgs
                 : (Array.isArray(scope?.chat?.message) ? scope.chat.message.filter(m => m && (m.role === 'char' || m.role === 'assistant')) : []);
             const rawAssistTexts = chatAssistMsgs
@@ -27311,6 +27421,7 @@ const JEV = (() => {
                 chatId: scope.chat?.id || '',
                 scope: { scopeId: scope.rawScopeId, chatKey: scope.chatKey, label: scope.label, characterName: scope.char?.name || '', personaName: scope.personaName || '', personaGender: scope.personaGender || '' },
                 userText: String(userText || '').slice(0, 6000),
+                prevUserText: played?.prevUser?.slice(0, 6000) || '',
                 recentAssistantTexts,
                 turn: Math.max(MemoryEngine.getCurrentTurn(), LibraDbMemoryEngine.liveTurnBaseOf(store) + LibraDbMemoryEngine.getActiveRecords(store).filter(r => r.origin === 'live').length, Number(recall?.stats?.latestTurn || 0)),
                 memory: recall ? {
@@ -30042,7 +30153,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 await loadMemStatus(true);
             }),
             'mem-reanalyze-all': async () => {
-                if (!(await showLibraDialogModal({ kind: 'confirm', message: '잠금 해제된 모든 활성 턴을 다시 분석할까요? 시간이 걸릴 수 있습니다.', confirmLabel: '다시 분석' }))) return;
+                if (!(await showLibraDialogModal({ kind: 'confirm', message: '인계한 원문을 포함해 잠금·음소거이 없는 활성 턴을 다시 분석할까요? 시간이 걸릴 수 있습니다.', confirmLabel: '다시 분석' }))) return;
                 await withBusy('mem-reanalyze-all:', async () => {
                     const r = await LongTermMemory.reanalyzeAll();
                     state.results.maint = { ok: r?.ok !== false, text: `전체 ${Number(r?.updated || 0)}/${Number(r?.total || 0)}턴 다시 분석했습니다.` };
@@ -30616,8 +30727,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         : `${mode === 'restore' ? '복원' : '이어받기'} 완료`;
                     const turnNote = Number(r?.liveTurnBase || 0) > 0 && r?.mode === 'migrate' ? ` · 이 채팅은 T${Number(r.liveTurnBase) + 1}부터 이어집니다` : '';
                     state.results.backup = {
-                        ok: true,
-                        text: `${doneLabel} · 턴 ${recCount}개${epCount ? ` · 에피소드 ${epCount}개` : ''}${extCount ? ` · 확장 ${extCount}개` : ''}${skipCount ? ` (미연결 확장 ${skipCount}개 건너뜀)` : ''}${turnNote}`
+                        ok: !skipCount && !r.extensions?.error,
+                        text: `${r.extensions?.error || doneLabel} · 턴 ${recCount}개${epCount ? ` · 에피소드 ${epCount}개` : ''}${extCount ? ` · 확장 ${extCount}개` : ''}${skipCount ? ` (확장 누락 ${r.extensions.skipped.map(x => x.id + ' · ' + x.reason).join(', ')})` : ''}${turnNote}`
                     };
                     state.memStatus = null;
                     state.viewer = null;
