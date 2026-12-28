@@ -23348,6 +23348,44 @@ ${SDK_SOURCE}
         }
         assert.ok(a._intimacyProfile('기승위 (cowgirl)').vertical > a._intimacyProfile('정상위 (missionary)').vertical, 'cowgirl bounces more than missionary');
         assert.ok(a._intimacyProfile('대면입위 (standing facing)').camera > a._intimacyProfile('정상위 (missionary)').camera, 'standing uses more full-body travel');
+        const api = host.sandboxOf('libra_game_weaver_v3').LIBRA_GameWeaverAPI;
+        const cats = (name) => plain(api.classifySexAssetCategories(name, ''));
+        assert.deepStrictEqual(cats('sr_a_cowgirl_hard'), ['cowgirl', 'hard']);
+        assert.deepStrictEqual(cats('sr_a_cowgirl_back'), ['cowgirl', 'back']);
+        assert.deepStrictEqual(cats('sr_a_after_cum'), ['after', 'cum']);
+        assert.deepStrictEqual(cats('sr_a_anal_ejaculation'), ['anal', 'cum']);
+        assert.deepStrictEqual(cats('sr_a_cunnilingus'), ['oral']);
+        assert.deepStrictEqual(cats('sr_a_breast_caress'), ['breast']);
+        assert.deepStrictEqual(cats('sr_a_defloration'), ['sex']);
+        for (const name of ['sr_a_cowgirl', 'sr_a_anal', 'sr_a_after_cum', 'sr_a_cunnilingus', 'sr_a_breast_caress', 'sr_a_defloration', 'sr_a_handjob', 'sr_a_standing', 'sr_a_suspended', 'sr_a_thighjob', 'sr_a_straddle']) {
+            assert.strictEqual(plain(api.isNsfwCategoryCommand(name)), true, `${name} is collected as an adult asset`);
+        }
+        const profileFor = (position) => plain(api.preferredSexProfile({ tactic: 'caress', label: '', rawText: '' }, { intimacy: { penetrated: true, position } }));
+        const cowgirlProfile = profileFor('기승위 (cowgirl)');
+        assert.strictEqual(cowgirlProfile.ranking[0], 'cowgirl', 'the selected position leads the asset profile');
+        assert.ok(!cowgirlProfile.exclude.includes('cowgirl'), 'caress does not ban the selected position');
+        assert.strictEqual(profileFor('후배위 (doggy style)').ranking[0], 'doggystyle');
+        assert.strictEqual(profileFor('대면입위 (standing facing)').ranking[0], 'standing');
+        assert.strictEqual(profileFor('정상위 (missionary)').ranking[0], 'missionary');
+        const fastProfile = plain(api.preferredSexProfile({ tactic: 'pace_fast', label: '', rawText: '' }, { intimacy: { penetrated: true, position: '기승위 (cowgirl)' } }));
+        assert.strictEqual(fastProfile.ranking[0], 'cowgirl');
+        assert.ok(fastProfile.ranking.includes('hard'), 'fast pace asks for the hard variant');
+        const afterProfile = plain(api.preferredSexProfile({ tactic: 'aftercare', label: '', rawText: '' }, { intimacy: { penetrated: true, position: '기승위 (cowgirl)' } }));
+        assert.strictEqual(afterProfile.ranking[0], 'after');
+        assert.ok(!afterProfile.exclude.includes('cum'), 'aftercare allows the after-cum asset');
+        const actorEntry = stage.actors.get('서연');
+        actorEntry.sexAssets = [
+            { key: 'sr_a_cowgirl', name: 'sr_a_cowgirl', categories: ['cowgirl'], loadUrl: async () => 'sr_a_cowgirl' },
+            { key: 'sr_a_cowgirl_hard', name: 'sr_a_cowgirl_hard', categories: ['cowgirl', 'hard'], loadUrl: async () => 'sr_a_cowgirl_hard' },
+            { key: 'sr_a_doggystyle', name: 'sr_a_doggystyle', categories: ['doggystyle'], loadUrl: async () => 'sr_a_doggystyle' },
+            { key: 'sr_a_after_cum', name: 'sr_a_after_cum', categories: ['after', 'cum'], loadUrl: async () => 'sr_a_after_cum' }
+        ];
+        await stage.setSceneVariant({ ranking: ['cowgirl', 'hard'], exclude: [] }, 0);
+        assert.strictEqual(actorEntry.currentSexKey, 'sr_a_cowgirl_hard', 'a hard variant wins over the plain cowgirl asset');
+        await stage.setSceneVariant({ ranking: ['doggystyle', 'hard'], exclude: [] }, 0);
+        assert.strictEqual(actorEntry.currentSexKey, 'sr_a_doggystyle', 'a position change switches the asset');
+        await stage.setSceneVariant({ ranking: ['after', 'cum'], exclude: [] }, 0);
+        assert.strictEqual(actorEntry.currentSexKey, 'sr_a_after_cum', 'aftercare switches to the after-cum asset');
         a.update(0.05, true, false);
         assert.ok(a.intimacy.active && a.params.thrust > 0, 'intimacy motion is active');
         assert.ok(a.sexAmt > 0 && a.sexPulse > 0, 'thrust pulse is active');

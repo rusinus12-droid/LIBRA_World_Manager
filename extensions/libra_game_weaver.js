@@ -7876,7 +7876,7 @@
   };
   // NSFW 에셋 로어북의 카테고리 이름(예: after sex, paizuri, deep kiss, spanking).
   // 'sex'라는 단어가 없는 카테고리도 성인 장면 에셋으로 인식하기 위한 공용 판별식.
-  const NSFW_CATEGORY_RE = /(?:after\s*sex|amazon|cowgirl|missionary|doggystyle|doggy\s*style|deep\s*kiss|fellatio|irrumatio|knead\s*breast|licking\s*armpit|masturbation|nipples?\s*(?:sucked|tweaked)|paizuri|panties|rim\s*job|smelling\s*penis|spanking|spooning|standing\s*sex|suspended\s*congress|thigh\s*sex|upright\s*straddle|straddle\s*sex|sex|intercourse|nsfw|nude|naked|topless|bottomless|cum|정상위|굴곡위|메이팅\s*프레스|후배위|프론\s*본|기승위|역기승위|좌위|입위|들박|측위|스푸닝|교차위|69\s*자세|펠라|딥스로트|쿤니|커닐링구스|핸드잡|핑거링|파이즈리|스마타|기벅지|애널|후장|항문|질내|질외|사정|삽입|결합|성교|섹스|vibrator|rotor|dildo|plug|beads|onahole|로터|바이브|딜도|플러그|비즈|오나홀|성인\s*용품|장난감)/i;
+  const NSFW_CATEGORY_RE = /(?:after\s*sex|after[_\s-]*cum|anal|breast(?:feeding|\s*caress|\s*sucking)?|cunnilingus|ejaculat(?:e|ion)|defloration|amazon|cowgirl|missionary|doggystyle|doggy\s*style|deep\s*kiss|fellatio|irrumatio|knead\s*breast|licking\s*armpit|masturbation|handjob|fingering|creampie|nipples?\s*(?:sucked|tweaked)|paizuri|panties|rim\s*job|smelling\s*penis|spanking|spooning|standing(?:\s*sex)?|suspended(?:\s*congress)?|thigh(?:\s*sex|job)?|upright\s*straddle|straddle(?:\s*sex)?|sex|intercourse|nsfw|nude|naked|topless|bottomless|cum|정상위|굴곡위|메이팅\s*프레스|후배위|프론\s*본|기승위|역기승위|좌위|입위|들박|측위|스푸닝|교차위|69\s*자세|펠라|딥스로트|쿤니|커닐링구스|핸드잡|핑거링|파이즈리|스마타|기벅지|애널|후장|항문|질내|질외|사정|삽입|결합|성교|섹스|vibrator|rotor|dildo|plug|beads|onahole|로터|바이브|딜도|플러그|비즈|오나홀|성인\s*용품|장난감)/i;
   const isNsfwCategoryCommand = (value = '') => NSFW_CATEGORY_RE.test(textOf(value));
   // 배우별 로어북 이미지 명령 선택.
   // 자기 이름으로 시작하는 마지막 명령만 쓰고, 다른 배우 이름으로 시작하는 명령을
@@ -10828,11 +10828,11 @@
 
   // 행동에 맞는 성인 에셋 키워드. 로어북 카테고리 이름과 한국어 에셋 이름을 함께 본다.
   const SEX_CATEGORY_RULES = Object.freeze([
-    { id: 'after', re: /after\s*sex|사후|여운|끝난\s*뒤/ },
-    { id: 'oral', re: /fellatio|irrumatio|smelling\s*penis|after\s*fellatio|페라|구강|입으로|딥스로트|69/ },
+    { id: 'after', re: /after\s*sex|after[_\s-]*cum|after\s*care|사후|여운|끝난\s*뒤/ },
+    { id: 'oral', re: /fellatio|irrumatio|smelling\s*penis|after\s*fellatio|cunnilingus|페라|구강|입으로|딥스로트|69|쿤니|커닐링구스/ },
     { id: 'paizuri', re: /paizuri|파이즈리/ },
-    { id: 'breast', re: /knead\s*breast|nipples?|licking\s*armpit|가슴|젖|유두|겨드랑이/ },
-    { id: 'handjob', re: /masturbation|자위|손으로|핸드잡|핑거링|수음/ },
+    { id: 'breast', re: /knead\s*breast|breast(?:feeding|\s*(?:caress|sucking))?|nipples?|licking\s*armpit|가슴|젖|유두|겨드랑이/ },
+    { id: 'handjob', re: /masturbation|handjob|fingering|자위|손으로|핸드잡|핑거링|수음/ },
     { id: 'toy', re: /vibrator|rotor|dildo|plug|beads|onahole|로터|바이브|딜도|플러그|비즈|오나홀|성인\s*용품|장난감/ },
     { id: 'panties', re: /presenting\s*removed\s*panties|팬티|속옷/ },
     { id: 'anal', re: /anal|애널|후장|항문/ },
@@ -10843,13 +10843,15 @@
     { id: 'cowgirl', re: /cowgirl|기승위|여성\s*상위|역기승위|좌위/ },
     { id: 'doggystyle', re: /doggystyle|doggy\s*style|후배위|뒤에서|엎드린|프론\s*본|prone/ },
     { id: 'amazon', re: /amazon|아마존/ },
-    { id: 'standing', re: /standing\s*sex|서서|입위|들박|carry/ },
+    { id: 'standing', re: /standing(?:\s*sex)?|서서|입위|들박|carry/ },
     { id: 'spooning', re: /spooning|측위|숟가락|스푼/ },
-    { id: 'suspended', re: /suspended\s*congress|공중|들어\s*올려/ },
-    { id: 'thigh', re: /thigh\s*sex|허벅지/ },
+    { id: 'suspended', re: /suspended(?:\s*congress)?|공중|들어\s*올려/ },
+    { id: 'thigh', re: /thigh(?:\s*sex|job)?|허벅지/ },
     { id: 'straddle', re: /upright\s*straddle|straddle|올라타/ },
-    { id: 'cum', re: /cum|creampie|사정|질내|질외/ },
-    { id: 'sex', re: /(?:^|[_\-\s])sex(?:$|[_\-\s])|intercourse|정사|성교|섹스|결합|삽입/ },
+    { id: 'back', re: /(?:^|[_\-\s])back(?:$|[_\-\s])|reverse|역기승/ },
+  { id: 'hard', re: /(?:^|[_\-\s])hard(?:$|[_\-\s])|rough|fast|거칠|강하게|빠르게/ },
+  { id: 'cum', re: /cum|creampie|ejaculat(?:e|ion)|사정|질내|질외/ },
+    { id: 'sex', re: /(?:^|[_\-\s])sex(?:$|[_\-\s])|intercourse|defloration|정사|성교|섹스|결합|삽입|처녀/ },
     { id: 'nude', re: /nude|naked|topless|bottomless|누드|나체|전라|알몸/ },
     { id: 'underwear', re: /lingerie|underwear|bra|panties|란제리|속옷|브래지어/ }
   ]);
@@ -10878,7 +10880,21 @@
     const has = (re) => re.test(raw);
     // 선택한 체위를 행동 카테고리보다 우선한다.
     const pos = String(session?.intimacy?.position || '').toLowerCase();
-    if (pos) {
+    const afterTactic = tactic === 'aftercare' || /after|사후|여운/.test(raw);
+    const posCategory = !pos ? '' : (
+      /missionary|정상위|굴곡위|프레스|mating/.test(pos) ? 'missionary' :
+      /doggy|후배위|prone|엎드린/.test(pos) ? 'doggystyle' :
+      /cowgirl|기승위|좌위|seated|reverse|역기승/.test(pos) ? 'cowgirl' :
+      /입위|standing|들박|carry/.test(pos) ? 'standing' :
+      /측위|스푼|spooning/.test(pos) ? 'spooning' :
+      /교차|scissor/.test(pos) ? 'sex' :
+      /oral|펠라|fellatio|구강|69|쿤니|cunnilingus/.test(pos) ? 'oral' :
+      /paizuri|파이즈리/.test(pos) ? 'paizuri' :
+      /handjob|핸드잡|수음|fingering/.test(pos) ? 'handjob' :
+      /anal|애널|항문/.test(pos) ? 'anal' : ''
+    );
+    if (pos && !afterTactic) {
+      if (/reverse|역기승|(?:^|[_\-\s])back/.test(pos)) add('back');
       if (/missionary|정상위|굴곡위|프레스|mating/.test(pos)) add('missionary');
       if (/doggy|후배위|prone|엎드린/.test(pos)) add('doggystyle');
       if (/cowgirl|기승위|좌위|seated/.test(pos)) add('cowgirl');
@@ -10913,6 +10929,7 @@
         break;
       case 'pace_fast':
         add('doggystyle', 'cowgirl', 'standing', 'amazon', 'missionary', 'straddle', 'sex');
+        add('hard');
         ban(...FOREPLAY_CATEGORIES, ...FINISH_CATEGORIES, 'spanking');
         break;
       case 'pace_slow':
@@ -10946,7 +10963,7 @@
         break;
       case 'aftercare':
         add('after');
-        ban(...PENETRATION_CATEGORIES, ...FOREPLAY_CATEGORIES, 'cum');
+        ban(...PENETRATION_CATEGORIES, ...FOREPLAY_CATEGORIES);
         break;
       case 'condom':
         if (penetrated) {
@@ -11001,6 +11018,16 @@
       }
     }
     if (!penetrated) ban(...PENETRATION_CATEGORIES, 'anal', ...FINISH_CATEGORIES);
+    // 선택한 체위는 행동용 카테고리(카레스/옷 벗기기 등)보다 우선한다.
+    // 단, 가슴/구강/키스/터치처럼 사용자가 다른 부위를 명시한 경우는 예외.
+    const explicitAct = /가슴|젖|유두|니플|breast|oral|펠라|구강|fellatio|cunnilingus|쿤니|커닐|handjob|핸드잡|손으로|자위|kiss|키스/i.test(raw);
+    if (posCategory && !afterTactic && !explicitAct && tactic !== 'touch_part' && !['foreplay', 'kiss_deep'].includes(tactic)) {
+      const xi = exclude.indexOf(posCategory);
+      if (xi >= 0) exclude.splice(xi, 1);
+      const ri = ranking.indexOf(posCategory);
+      if (ri > 0) { ranking.splice(ri, 1); ranking.unshift(posCategory); }
+      else if (ri < 0) ranking.unshift(posCategory);
+    }
     return { ranking: ranking.filter(id => !exclude.includes(id)), exclude };
   };
   const preferredSexKeywords = (action = {}, session = {}) => preferredSexProfile(action, session).ranking;
@@ -16415,7 +16442,7 @@
         let score = 0;
         for (const cat of cats) {
           const w = weight.get(cat) || 0;
-          if (w > score) score = w;
+          score += w;
         }
         if (score > 0) candidates.push({ asset, score });
       }
@@ -19987,6 +20014,12 @@
       stage.setActive(session.activeNpc || actorNames[0]);
       try { stage.setWardrobe(wardrobeStageState(session.intimacy?.wardrobe), session.actionTarget || session.activeNpc || actorNames[0]); } catch (_) {}
       stage.start();
+      // 복원/진입한 장면이 이미 성인 장면이면 첫 턴을 기다리지 않고
+      // 현재 체위/애프터케어에 맞는 에셋을 바로 적용한다.
+      if (session.intimacy?.penetrated && !session.intimacy?.sleeping) {
+        const profileAction = session.intimacy?.finished && session.intimacy.finished !== 'none' ? { tactic: 'aftercare' } : { tactic: 'join' };
+        void stage.setSceneVariant(preferredSexProfile(profileAction, session), Math.floor(Number(session.turn || 0) / 2)).catch(() => {});
+      }
       // 복원된 장면이 이미 결합 중이면 첫 턴을 기다리지 않고 바로 리듬을 시작한다.
       {
         const mode = textOf(session.intimacy?.thrustMode || 'slow');
@@ -24473,6 +24506,7 @@
       buildJevPlan,
       priorConstraints: PRIOR_CONSTRAINTS,
       classifySexAssetCategories,
+      preferredSexProfile,
       parseSceneImageTags,
       pickActorImageTag,
       isNsfwCategoryCommand,
