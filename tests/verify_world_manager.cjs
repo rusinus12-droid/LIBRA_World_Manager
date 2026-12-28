@@ -23326,6 +23326,28 @@ ${SDK_SOURCE}
         a.setIntimacy({ active: true, pace: 1, intensity: 1, heat: 1, position: '엎드린 후배위 (prone bone)', reset: true });
         assert.strictEqual(a.intimacy.profile.label, 'prone');
         assert.ok(a.intimacy.profile.camera < 0.3 && a.intimacy.profile.hip > 1.5, 'prone anchors the camera and drives the hips');
+        const profiles = {
+            '정상위 (missionary)': 'lying',
+            '굴곡위 / 프레스 (mating press)': 'lying',
+            '후배위 (doggy style)': 'doggy',
+            '엎드린 후배위 (prone bone)': 'prone',
+            '역기승위 (reverse cowgirl)': 'cowgirl',
+            '기승위 (cowgirl)': 'cowgirl',
+            '대면좌위 (seated facing)': 'upright',
+            '배면좌위 (seated rear)': 'upright',
+            '대면입위 (standing facing)': 'upright',
+            '배면입위 (standing rear)': 'upright',
+            '들박 / 대면들박 (standing carry)': 'upright',
+            '측위 / 스푸닝 (side / spooning)': 'lying',
+            '교차위 (scissors)': 'lying',
+            '69 자세 (sixty-nine)': 'lying',
+            '애널 (anal)': 'default'
+        };
+        for (const [position, label] of Object.entries(profiles)) {
+            assert.strictEqual(a._intimacyProfile(position).label, label, `${position} uses the ${label} profile`);
+        }
+        assert.ok(a._intimacyProfile('기승위 (cowgirl)').vertical > a._intimacyProfile('정상위 (missionary)').vertical, 'cowgirl bounces more than missionary');
+        assert.ok(a._intimacyProfile('대면입위 (standing facing)').camera > a._intimacyProfile('정상위 (missionary)').camera, 'standing uses more full-body travel');
         a.update(0.05, true, false);
         assert.ok(a.intimacy.active && a.params.thrust > 0, 'intimacy motion is active');
         assert.ok(a.sexAmt > 0 && a.sexPulse > 0, 'thrust pulse is active');
