@@ -6937,17 +6937,10 @@ details.sa-more[open] summary::before{content:"▾ "}
     };
 
     const attachDomEnhancer = () => {
-      const resolveDoc = async () => {
-        try {
-          const host = getHostApi();
-          if (typeof host?.getRootDocument === 'function') {
-            const rdoc = await Promise.resolve(host.getRootDocument()).catch(() => null);
-            if (rdoc && typeof rdoc.addEventListener === 'function') return rdoc;
-          }
-        } catch (_) {}
-        return typeof document !== 'undefined' && document?.addEventListener ? document : null;
-      };
-      void resolveDoc().then((doc) => {
+      // The link overlay lives in this plugin's document. The host SafeDocument
+      // cannot receive form events and does not contain the overlay.
+      const doc = typeof document !== 'undefined' ? document : null;
+      if (doc?.addEventListener && typeof doc.body === 'object') {
         if (!doc || stopped || detachDomEnhancer) return;
         const onInput = (ev) => {
           const t = ev?.target;
@@ -6996,7 +6989,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           safeRemove('change', onInput);
           safeRemove('keydown', onKeyDown);
         };
-      });
+      }
     };
     attachDomEnhancer();
 
