@@ -15821,10 +15821,17 @@
         this.canvas.style.display='';
       }
       let source=this.buffer;
-      const lid=stage.partsVisible && base.src===stage.rigBaseUrl && (stage.faceEls.has('eyesClosed') || stage.faceEls.has('blink')) ? 0 : stage.lid;
-      const aperture=stage.partsVisible && base.src===stage.rigBaseUrl && (stage.faceEls.has('mouthOpen') || stage.faceEls.has('talk')) ? 0 : stage.aperture;
-      const emotion=stage.sleeping || (stage.partsVisible && stage.faceEls.has(stage.currentEmotion)) ||
-        base.src===stage.baseEmotions[stage.currentEmotion] ? 'neutral' : stage.currentEmotion;
+      const partKeys = new Set(['eyes', 'eyesClosed', 'blink', 'talk', 'mouth', 'mouthOpen']);
+      const fullFaceVisible = [...stage.faceEls.entries()].some(([key, el]) => !partKeys.has(key) && el.style.display !== 'none');
+      const baseIsEmotion = Boolean(stage.baseEl && stage.baseEmotions && stage.currentEmotion && stage.baseEl.src === stage.baseEmotions[stage.currentEmotion]);
+      const fullFace = fullFaceVisible || baseIsEmotion;
+      const eyeLayerVisible = [...stage.faceEls.entries()].some(([key, el]) => (key === 'eyesClosed' || key === 'blink') && el.style.display !== 'none');
+      const mouthLayerVisible = [...stage.faceEls.entries()].some(([key, el]) => (key === 'mouthOpen' || key === 'talk') && el.style.display !== 'none');
+      let lid = stage.partsVisible && base.src === stage.rigBaseUrl && eyeLayerVisible ? 0 : stage.lid;
+      let aperture = stage.partsVisible && base.src === stage.rigBaseUrl && mouthLayerVisible ? 0 : stage.aperture;
+      let emotion = stage.sleeping || fullFace ? 'neutral' : stage.currentEmotion;
+      // 얼굴 전체 표정 이미지를 쓰는 동안에는 눈/입을 절차적으로 덧그리지 않는다.
+      if (fullFace) { lid = 0; aperture = 0; emotion = 'neutral'; }
       if (this.rig && (lid>0 || aperture>.01 || emotion!=='neutral')) {
         const frame=this.frame ||= stage.doc.createElement('canvas');
         if (frame.width!==W || frame.height!==H) { frame.width=W; frame.height=H; }
@@ -15842,7 +15849,7 @@
       const tilt=follow*stage.pointer.x;
       const sway=tilt*.012;
       thrust=Number(thrust)||0;
-      const sex=clamp(Number(stage.sexAmt)||0,0,1);
+      let sex=clamp(Number(stage.sexAmt)||0,0,1);
       const sexWave=Number(stage.sexWave)||0;
       const sexImpact=Number(stage.sexImpact)||0;
       const sexPulse=Number(stage.sexPulse)||0;
@@ -15851,6 +15858,9 @@
       const hipFactor=Math.max(0,Math.min(2,Number(profile.hip)||1));
       const headFactor=Math.max(0,Math.min(1.5,Number(profile.head)||1));
       const forwardFactor=Math.max(0,Math.min(2,Number(profile.forward)||1));
+      // 얼굴 클로즈업에서는 몸통 메시 변형이 눈·코·입을 비틀므로 정지한다.
+      const closeUp = (H < W * 1.28) || (Number(this.rig?.d) > W * .28) || (Number(this.rig?.eyes?.[0]?.y) > H * .34);
+      if (closeUp) { sex = 0; thrust = 0; }
       const chestAt=t=>Math.exp(-Math.pow((t-.4)*6,2));
       // 삽입 중에는 상체(가슴)가 밀려 들어왔다 다시 밀려 나온다.
       // 성관계 리듬은 가슴 push와 함께 골반/머리 지연을 더해 실제로 몸이
@@ -15940,6 +15950,8 @@
       this.sexImpact = 0;
       this.sexPulse = 0;
       this.sexClimax = 0;
+      this.intimateMouth = false;
+      this.fullFaceVisible = false;
     }
     // 옷차림에 따라 무대 기준 이미지를 교체한다. 표정 이미지가 다시 덮어쓰지 않도록 고정 URL로 둔다.
     setBase(url) {
@@ -16040,16 +16052,23 @@
     _syncFace() {
       const closed = this.sleeping || this.blinking;
       const eyes = closed && this.faceEls.has('eyesClosed') ? 'eyesClosed' : 'eyes';
-      const mouth = !this.sleeping && this.talking && this.speaking && this.faceEls.has('mouthOpen') ? 'mouthOpen' : 'mouth';
+      const mouth = !this.sleeping && ((this.talking && this.speaking) || this.intimateMouth) && this.faceEls.has('mouthOpen') ? 'mouthOpen' : 'mouth';
       const emotion = this.sleeping ? 'neutral' : this.currentEmotion;
       let face = this.faceEls.has(emotion) ? emotion : 'neutral';
       if (closed && !this.faceEls.has('eyesClosed') && this.faceEls.has('blink')) face = 'blink';
-      else if (!this.sleeping && this.talking && this.speaking && !this.faceEls.has('mouthOpen') && this.faceEls.has('talk')) face = 'talk';
+      else if (!this.sleeping && ((this.talking && this.speaking) || this.intimateMouth) && !this.faceEls.has('mouthOpen') && this.faceEls.has('talk')) face = 'talk';
       const pose=this.partsVisible && !this.faceEls.has(emotion) && !this.extraEls.some(el=>el.classList.contains('gw3-outfit'))
         ? (this.sleeping && this.baseEmotions.blink) || this.baseEmotions[emotion] : null;
       const separate=pose && pose!==this.rigBaseUrl;
+      // 표정 이미지가 얼굴 전체를 포함하면 눈/입 파츠를 겹치지 않는다.
+      const partKeys = new Set(['eyes', 'eyesClosed', 'blink', 'talk', 'mouth', 'mouthOpen']);
+      const fullFace = this.faceEls.has(face) && !partKeys.has(face);
+      this.fullFaceVisible = Boolean(fullFace && this.partsVisible && !separate);
       this.faceEls.forEach((el, key) => {
-        el.style.display = !separate && this.partsVisible && ((key === eyes && face!=='blink') || (key === mouth && face!=='talk') || key === face) ? '' : 'none';
+        const show = !separate && this.partsVisible && (fullFace
+          ? key === face
+          : ((key === eyes && face !== 'blink') || (key === mouth && face !== 'talk') || key === face));
+        el.style.display = show ? '' : 'none';
       });
       if (this.baseEl && this.partsVisible && this.baseEmotions.neutral === this.rigBaseUrl) {
         const url = pose || this.rigBaseUrl;
@@ -16233,11 +16252,13 @@
       this.sexImpact = sexImpact;
       this.sexPulse = sexPulse;
       this.sexClimax = sexClimax;
-      // 절정에 가까울수록 눈꺼풀과 입이 느슨해지고, 삽입 리듬에 맞춰 숨이 열린다.
+      // 절정에 가까울수록 표정 파츠가 반응한다. 얼굴 전체 표정 이미지를
+      // 쓰는 경우에는 그 얼굴을 그대로 두고, 입 파츠가 있을 때만 연다.
       const sexFace = sexOn ? clamp((sexAmt * (0.35 + 0.5 * sexImpact) + Number(intimacy.heat || 0) * 0.15) * (0.4 + 0.6 * sexRamp), 0, 0.4) : 0;
-      if (sexFace > 0) {
-        this.aperture = Math.max(Number(this.aperture) || 0, sexFace * (0.55 + 0.25 * sexImpact));
-        this.lid = Math.max(Number(this.lid) || 0, sexFace * 0.35);
+      const intimateMouth = sexFace > 0.12 && this.faceEls.has('mouthOpen') && !this.fullFaceVisible;
+      if (intimateMouth !== this.intimateMouth) {
+        this.intimateMouth = intimateMouth;
+        this._syncFace();
       }
       if (this.surface) {
         try { this.surface.draw(this, breath, nod, follow, Math.max(Number(p.thrust) || 0, sexAmt)); }

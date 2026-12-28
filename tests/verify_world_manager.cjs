@@ -23228,7 +23228,7 @@ ${SDK_SOURCE}
         assert.equal((await api.resolveAssets('에리스')).layers.motionRig,true);
     });
 
-    await test('220b. Game Weaver layered motion keeps speech, sleep and overlays actor-local', async () => {
+    await test('220b. Game Weaver full-face emotions never duplicate eye/mouth parts', async () => {
         const host = configuredHost({quiet:true});
         await bootCore(host);
         host.install('extensions/libra_game_weaver.js');
@@ -23264,26 +23264,26 @@ ${SDK_SOURCE}
         assert.ok(a.faceEls.get('eyesClosed').classList.contains('gw3-aligned'));
         stage.applyJevVisual({emotion:'happy',motion:'nod'});
         stage.setTalking(true);
-        assert.ok(visible(a,'happy') && visible(a,'mouthOpen') && !visible(a,'mouth'));
-        assert.ok(visible(b,'neutral') && visible(b,'mouth') && !visible(b,'mouthOpen'));
+        assert.ok(visible(a,'happy') && !visible(a,'mouthOpen') && !visible(a,'mouth') && !visible(a,'eyes'), 'a full-face emotion replaces the eye/mouth parts');
+        assert.ok(visible(b,'neutral') && !visible(b,'mouth') && !visible(b,'mouthOpen'), 'the observer keeps only its full-face emotion');
         a.nextBlink = 0.04;
         a.update(0.05,true,false);
-        assert.ok(visible(a,'eyesClosed') && !visible(a,'eyes') && visible(a,'mouthOpen'));
+        assert.ok(!visible(a,'eyesClosed') && !visible(a,'eyes') && !visible(a,'mouthOpen') && visible(a,'happy'), 'a full-face emotion is not overlaid by a blink');
         a.update(0.07,true,false);
-        assert.ok(visible(a,'mouth'));
+        assert.ok(!visible(a,'mouth') && visible(a,'happy'));
         a.update(0.14,true,false);
-        assert.ok(visible(a,'eyes'));
+        assert.ok(!visible(a,'eyes') && visible(a,'happy'));
         a.setSleeping(true);
         stage.setTalking(true);
-        assert.ok(visible(a,'eyesClosed') && visible(a,'mouth') && !visible(a,'mouthOpen'));
+        assert.ok(!visible(a,'eyesClosed') && !visible(a,'mouth') && !visible(a,'mouthOpen') && visible(a,'neutral'), 'sleep shows the neutral full face without overlaying parts');
         a.setBase('different-pose');
         assert.ok(!visible(a,'eyesClosed') && a.extraEls[0].style.display === 'none');
         a.setBase('body');
         a.setSleeping(false);
-        assert.ok(visible(a,'eyes') && a.extraEls[0].style.display !== 'none');
+        assert.ok(visible(a,'happy') && a.extraEls[0].style.display !== 'none');
         stage.setActive('유민');
         stage.setTalking(true);
-        assert.ok(visible(b,'mouthOpen') && visible(a,'mouth'));
+        assert.ok(visible(b,'neutral') && !visible(b,'mouthOpen') && visible(a,'happy'));
         b.update(0.05,true,true);
         assert.equal(b.cam.style.transform,'none');
         stage.destroy();
