@@ -23135,12 +23135,6 @@ const JEV = (() => {
                 capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'memory:write', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.output.guard', pluginName: 'libra_output_guard', name: 'Output Guard (퇴역 · Overseer 통합)', version: '1.5.0', requiresCore: '4.0.0',
-                path: 'retire/libra_output_guard.js', icon: '🛡️', category: 'utility', status: 'deprecated', recommended: false,
-                description: '[퇴역 · Deprecated] 핵심 무과금 응답 후처리(이름 조사·비밀 마크업·말줄임표·대사 메아리·띄어쓰기)가 Overseer(2.3.0+)로 통합되었습니다. 신규 설치 대신 Overseer를 사용해 주세요.',
-                capabilities: ['memory:read', 'prompt:read', 'prompt:live', 'storage:scoped', 'ui:slot']
-            },
-            {
                 id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.2.3', requiresCore: '4.0.0',
                 path: 'extensions/libra_input_writer.js', icon: '✏️', category: 'narrative', status: 'stable', recommended: false,
                 description: '[퇴역 후보 · Deprecation Candidate] 짧은 행동·대사 메모를 지금 장면의 문체와 기억에 맞는 입력문으로 다듬고, 고친 그대로 채팅에 보냅니다. 향후 퇴역이 검토되는 확장입니다.',
@@ -23151,12 +23145,6 @@ const JEV = (() => {
                 path: 'extensions/libra_persona_linker.js', icon: '🪪', category: 'world', status: 'stable', recommended: false,
                 description: '[퇴역 후보 · Deprecation Candidate] 로어북과 LIBRA 장기기억을 바탕으로 {{user}} 페르소나를 만들고, 기억에 맞춰 관계와 현재 상태를 갱신해 지금 채팅에 연결합니다. 향후 퇴역이 검토되는 확장입니다.',
                 capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot']
-            },
-            {
-                id: 'libra.chat.journal', pluginName: 'libra_chat_journal', name: 'Chat Recovery Journal (퇴역)', version: '1.1.3', requiresCore: '4.0.0',
-                path: 'retire/libra_chat_journal.js', icon: '🛡️', category: 'utility', status: 'deprecated', recommended: false,
-                description: '[퇴역 · Deprecated] 장편 채팅 스냅샷 누적 용량 및 표시 전환 충돌 이슈로 퇴역 처리된 채팅 말미 복구 확장입니다.',
-                capabilities: ['memory:read', 'storage:scoped', 'ui:slot']
             },
             {
                 id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.3.3', requiresCore: '4.0.0',
@@ -23189,16 +23177,10 @@ const JEV = (() => {
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ui:slot']
             },
             {
-                id: 'libra.game.weaver', pluginName: 'libra_game_weaver', name: 'Game Weaver', version: '1.1.1', requiresCore: '4.0.0',
-                path: 'retire/libra_game_weaver.js', icon: '🎲', category: 'narrative', status: 'deprecated', recommended: false,
-                description: '[퇴역 · Deprecated] Game Weaver v3(실험판 0.1.1)로 대체되었습니다. 신규 설치 대신 Game Weaver v3를 사용해 주세요. 기존 Game Weaver는 장면을 읽어 미니게임을 즉석 설계하고 JEV LLM이 NPC 행동·대사를 골랐습니다.',
-                capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
-            },
-            {
-                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver v3 (실시간 판정 LLM · 다중 에셋 · 코어 연동)', version: '0.1.1', requiresCore: '4.11.4',
+                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver', version: '0.1.0', requiresCore: '4.11.4',
                 path: 'extensions/libra_game_weaver.js', icon: '🎭', category: 'narrative', status: 'stable', recommended: false,
                 description: '[실험판 · Experimental] 정식 배포판이지만 기능 변동이 잦은 실험 단계입니다. LLM이 미리 설계한 NPC 행동·규칙을 JEV 판정 LLM이 매 턴 실제 행동과 대사로 고릅니다. Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물의 성격·관계·기분·말투를 반영하고, 몸/표정/의상/소품 에셋을 합성하며, 전술 상성·관찰·콤보로 선택지 이상의 게임 감각을 냅니다. 선택지에는 예상 성공률·쿨다운·시너지와 게이지 변화 방향/강도(▲▲/▲)를 미리 표시하고, 기본 8턴에 5턴부터 매 턴 강해지는 턴 압박으로 6~8턴 안에 승부가 나도록 설계했습니다. 전투·모험·목표 수행·제압·잠입·암행·설득·데이트·정사·정사/비친밀도·깊은 정사·깊은 정사/비친밀 12종 카트리지를 제공하며, 제압은 실제 인물을 붙잡고 결박하는 장면으로 잠입과 구분됩니다. 강압·제압에서 이어지는 깊은 정사/비친밀은 교감 대신 복종/굴복과 주도권을 관리합니다. 모든 모드에서 정사/비친밀도/깊은 정사/깊은 정사/비친밀로 전환할 수 있고, 정사 계열에서는 부위 접촉·겉옷/속옷 벗기기·모두 벗기기·콘돔·질내/질외 사정·수면 모드(각성 위험)와 모노크롬 만화 스크린톤 범용 신체 모델 HUD(챗 판독 현재 차림 포함)를 지원합니다. 판정 모델(JEV)과 작성 모델은 LIBRA AI 연결의 주/보조 프로필에서 각각 지정하며, Entity Core 호감도·신뢰를 반영합니다. 판단 전용(System One) 모델(clef·nimble·tev)을 판정 모델로 지정하면 /v1/systemone 선택 질문으로 NPC 행동을 고르고 대사는 작성 모델이 씁니다. 성공 후 남은 턴을 이어가며 대성공/실패 재판정이 가능하고, 정사/비친밀도·제압 종료 후 깊은 정사 또는 깊은 정사/비친밀로 이어갈 수 있습니다. 장면의 심각도를 자동 판정해 난이도와 최대 턴을 늘립니다. 플로팅바에서 빠른 진입 창과 목표 수행·자동 감지·카트리지 선택 메뉴를 엽니다. 결과는 본챗 정사로 고정됩니다.',
-                capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
+                capabilities: ['memory:read', 'memory:query', 'prompt:live', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
             }
         ]
     });
@@ -28394,7 +28376,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-card click" data-action="nav" data-page="extensions">
                         <div class="lb-card-head"><span class="lb-kicker">JEV 실시간 판정 LLM</span>${pill(jevVersion ? `v${jevVersion}` : '없음', jevVersion ? 'ok' : 'warn')}</div>
                         <div class="lb-stat" style="font-size:18px">${jevVersion ? '준비됨' : '이 코어에 없음'}</div>
-                        <div class="lb-sub">JEV는 메인 서사 모델과 별개의 실시간 판정 LLM입니다. LLM이 미리 짠 NPC 행동·규칙을 바탕으로 매 턴 실제 행동과 대사를 고르고, 실패하면 규칙 기반으로 폴백합니다. <b>판정 모델: ${CORE_CONFIG.auxLlm?.enabled ? '보조 모델' : '주 모델'}</b> · Game Weaver의 <b>실시간 대치 (ADV)</b>에서 사용합니다.${gwExt ? (gwIsV3 ? '<br>Game Weaver v3 연결됨 · Entity/World/EU/장기기억 + 다중 에셋 합성.' : (compareVersions(gwExt.version, '1.1.0') >= 0 ? '<br>Game Weaver 1.1.0 연결됨.' : `<br>Game Weaver ${escapeHtml(gwExt.version)} · <b>1.1.0으로 업데이트가 필요합니다.</b>`)) : '<br>확장 탭에서 Game Weaver를 설치해 사용하세요.'}</div>
+                        <div class="lb-sub">JEV는 메인 서사 모델과 별개의 실시간 판정 LLM입니다. LLM이 미리 짠 NPC 행동·규칙을 바탕으로 매 턴 실제 행동과 대사를 고르고, 실패하면 규칙 기반으로 폴백합니다. <b>판정 모델: ${CORE_CONFIG.auxLlm?.enabled ? '보조 모델' : '주 모델'}</b> · Game Weaver의 <b>실시간 대치 (ADV)</b>에서 사용합니다.${gwExt ? (gwIsV3 ? '<br>Game Weaver 연결됨 · Entity/World/EU/장기기억 + 다중 에셋 합성.' : (compareVersions(gwExt.version, '1.1.0') >= 0 ? '<br>Game Weaver 1.1.0 연결됨.' : `<br>Game Weaver ${escapeHtml(gwExt.version)} · <b>1.1.0으로 업데이트가 필요합니다.</b>`)) : '<br>확장 탭에서 Game Weaver를 설치해 사용하세요.'}</div>
                     </div>
                 </div>
                 <div class="lb-grid two" style="margin-top:14px">
