@@ -8,3 +8,5 @@ Thumbs.db
 .claude/
 RisuVault/
 retire/
+/tests/locomo10.local.json
+/tests/locomo-cache/

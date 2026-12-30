@@ -11,6 +11,25 @@ assert.doesNotMatch(plugin,/activePacks|primaryPack|unifiedPack_|data-pack=|멀�
 const start = options => core.createScene({objective:'목표 지점까지 잠입한다', ...options});
 const ids = s => core.availableTactics(s).map(t => t.id);
 const act = (s,actionId,options) => core.evaluateTurn(s,{actionId,...options});
+{
+  const s=start({place:{name:'파스타집',people:6,attention:52}});
+  s.gauges.attention=52;
+  const initial=core.stealthChance(s,'sneak');
+  act(s,'distract');
+  assert.equal(s.place.attention,32);
+  assert.ok(core.stealthChance(s,'sneak')>initial);
+  const saved=core.restoreScene(s);
+  assert.equal(act(saved,'sneak',{stealthRoll:.5}).stealth.ok,true);
+  const failedAction=act(s,'sneak',{stealthRoll:.99});
+  assert.equal(failedAction.stealth.ok,false);
+  assert.equal(failedAction.deltas.goal,0);
+  assert.equal(s.facts.detected,true);
+  assert.equal(s.place.attention,48);
+  act(s,'hide');
+  assert.equal(s.facts.detected,false);
+  assert.equal(s.place.attention,33);
+  assert.equal(act(s,'whisper',{stealthRoll:0}).stealth.ok,true);
+}
 const mixed = start(), reverseMixed = start(), failed = start();
 const contacts = [{ok:true,heat:6,bond:4},{ok:false,heat:15,bond:9},{ok:true,heat:8,bond:2}];
 const combined = act(mixed,'touch_part',{contactResults:contacts});
@@ -87,3 +106,11 @@ assert.deepEqual(migrated.gauges,legacy.gauges);
 assert.throws(()=>core.restoreScene({...legacy,objective:{successRules:[{key:'bad'}]}}));
 assert.equal(act(start(),'custom',{deltas:{bad:30}}).error,'unknown_gauges');
 console.log('Single scene core, branching, restoration and embedded source passed');
+
+for (const attempt of [{contactResults:[{ok:false}]},{contactResults:[{ok:true}],qteResult:'miss'}]) {
+  const delta=act(start(),'touch_part',attempt).deltas;
+  assert.equal(delta.heat,0);
+  assert.equal(delta.bond,0);
+  assert.equal(delta.control,0);
+}
+console.log('PASS single contact failure and failed timing give no contact rewards');

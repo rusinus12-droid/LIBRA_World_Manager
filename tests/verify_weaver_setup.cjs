@@ -12,6 +12,7 @@ const names = ['세령','혜연','언니'];
 let state = {selectedCast:[], excludedCast:[], activeConsequences:[]};
 const textOf = value => String(value ?? '').trim();
 const run = vm.createContext({
+  assetDeskHtml:async sid=>{assert.equal(sid,'chat');return '<div data-test-assets></div>';},
   textOf, esc:textOf, profileLabel:textOf, APP_CSS:'', GW_PROFILE_OPTIONS:[],
   gameJudgeProfile:()=> 'primary', gameWriterProfile:()=> 'primary',
   ensureArray:v=>Array.isArray(v)?v:[], uniqueTexts:(v,n)=>[...new Set(v)].slice(0,n),
@@ -30,6 +31,7 @@ const {render, action} = vm.runInContext(
 
 (async()=>{
   const html = async()=> (await render()).tabs[0].html;
+  assert.match(await html(), /data-test-assets/);
   assert.equal((await render()).tabs.some(tab => tab.id === 'history'), false);
   assert.match(await html(), /데이터 연동 \(5\/5\)/);
   await action('gw3-pick-npc',{npc:'혜연'});

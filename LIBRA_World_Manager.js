@@ -2,7 +2,7 @@
 //@display-name LIBRA World Manager
 //@author rusinus12-droid
 //@api 3.0
-//@version 4.11.10
+//@version 4.11.12
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/LIBRA_World_Manager.js
 //@allowed-ipc libra_story_author_core libra_entity_core libra_world_core libra_theme_studio
 //@allowed-ipc libra_ooc_assistant libra_output_guard libra_input_writer libra_persona_linker libra_chat_journal libra_voice_director libra_hypav3_linker
@@ -27,7 +27,7 @@
      * the LibraLink SDK (see sdk/libra-link.js). Extensions are installed from the GitHub
      * registry through the "처음 시작하기" (Getting Started) screen.
      */
-    const LIBRA_CORE_VERSION = '4.11.10';
+    const LIBRA_CORE_VERSION = '4.11.12';
     const LIBRA_CORE_PLUGIN_NAME = 'libra_world_manager';
     const LIBRA_REPO = Object.freeze({ owner: 'rusinus12-droid', name: 'LIBRA_World_Manager', branch: 'main' });
     const LIBRA_RAW_BASE = `https://raw.githubusercontent.com/${LIBRA_REPO.owner}/${LIBRA_REPO.name}/${LIBRA_REPO.branch}/`;
@@ -113,6 +113,9 @@
         prefixFreezeStorageKey: 'libra:core:prefix-freeze:v1',
         maxPersistedPrefixFreezes: 4,
         maxPersistedPrefixFreezeChars: 180000,
+        historyFreezeStorageKey: 'libra:core:history-freeze:v1',
+        maxPersistedHistoryFreezes: 4,
+        maxPersistedHistoryFreezeChars: 180000,
         turnAnchorStorageKey: 'libra:core:turn-anchor-ledger:v1',
         maxPersistedTurnAnchorChats: 4,
         maxPersistedTurnAnchorChars: 180000,
@@ -1892,6 +1895,10 @@
             floatDepthInjections: false,
             depthInjectionPlacement: 'prefix',
             prefixCacheGuard: false,
+            historyCacheFit: false,
+            maruLayoutPlan: false,
+            memoryLenses: '', analysisWindowTokens: 0, inputPerMillion: 0, outputPerMillion: 0,
+            maruRepairMode: 'on',
             postPruneStaleHooks: true,
             postIsolateSceneEntities: true,
             postReconcileFooter: true,
@@ -2050,6 +2057,13 @@
                 floatDepthInjections: memory.floatDepthInjections === true,
                 depthInjectionPlacement: memory.depthInjectionPlacement === 'tail' ? 'tail' : 'prefix',
                 prefixCacheGuard: memory.prefixCacheGuard === true,
+                historyCacheFit: memory.historyCacheFit === true,
+                maruLayoutPlan: memory.maruLayoutPlan === true,
+                memoryLenses: String(memory.memoryLenses || '').slice(0,1200),
+                analysisWindowTokens: clampNumber(memory.analysisWindowTokens,0,2000000,0),
+                inputPerMillion: clampNumber(memory.inputPerMillion,0,100000,0),
+                outputPerMillion: clampNumber(memory.outputPerMillion,0,100000,0),
+                maruRepairMode: ['individual','on','off'].includes(memory.maruRepairMode) ? memory.maruRepairMode : base.memory.maruRepairMode,
                 postPruneStaleHooks: memory.postPruneStaleHooks !== false,
                 postIsolateSceneEntities: memory.postIsolateSceneEntities !== false,
                 postReconcileFooter: memory.postReconcileFooter !== false,
@@ -2241,6 +2255,76 @@
         return { next: changed ? next : saved, changed };
     };
 
+    // Only portable memory preferences belong in history. Never include provider credentials.
+    const MEMORY_QUICK_LABELS = Object.freeze({
+        enabled:'장기기억', autoEmbed:'자동 임베딩', memoryCallbacks:'기억 회상', queryAdaptiveRecall:'질문별 회상',
+        sceneContrast:'장면 비교', temporalRecall:'시간순 회상', contextCutterEnabled:'대화 절단'
+    });
+    const desk = {
+        prefs: {}, history: [], lore: new Map(),
+        device() { return Number(getRootDoc()?.defaultView?.innerWidth || globalThis.innerWidth || 1024) < 760 ? 'mobile' : 'desktop'; },
+        ui() {
+            const p = this.prefs[this.device()] ||= {};
+            const fresh = !Array.isArray(p.quick);
+            for (const k of ['order','hidden','stars','buttons','muted','quick']) if (!Array.isArray(p[k])) p[k] = [];
+            p.quick = fresh ? ['enabled','autoEmbed','memoryCallbacks'] : [...new Set(p.quick.filter(k => Object.hasOwn(MEMORY_QUICK_LABELS, k)))];
+            return p;
+        },
+        async load() {
+            const data = await readStorageJson('libra:desk:v1');
+            if (data?.prefs) this.prefs = data.prefs;
+            if (Array.isArray(data?.history)) this.history = data.history.slice(-12);
+        },
+        async save() { return writeStorageJson('libra:desk:v1',{prefs:this.prefs,history:this.history}); },
+        fields() { return Object.keys(DEFAULT_CORE_CONFIG().memory).filter(k=>['boolean','number'].includes(typeof DEFAULT_CORE_CONFIG().memory[k])); },
+        snapshot(m) { return Object.fromEntries(this.fields().map(k=>[k,m[k]])); },
+        async record(before) {
+            const after=this.snapshot(CORE_CONFIG.memory);
+            if (Object.keys(before).every(k=>before[k]===after[k])) return;
+            this.history=[...this.history.slice(-11),{at:Date.now(),before,after}];
+            await this.save();
+        },
+        sort(rows, order, key) {
+            const rank = r=>order.includes(r[key]) ? order.indexOf(r[key]) : order.length;
+            return rows.slice().sort((a,b)=>rank(a)-rank(b));
+        },
+        buttons() {
+            const p=this.ui();
+            return this.sort(ExtensionKernel.listDockButtons(),p.buttons,'key').filter(b=>!p.muted.includes(b.key));
+        },
+        stop() {
+            return WorkMonitor.snapshot().active.filter(w=>w.cancellable!==false && WorkMonitor.cancel(w.id).ok).length;
+        },
+        trace(scope, messages) {
+            try {
+                const body=messages.map(m=>typeof m.content==='string'?m.content:'').join('\n');
+                const lore=[...new Set([...MemoryEngine.getLorebook(scope.char,scope.chat),...(Array.isArray(scope.char?.lorebook)?scope.char.lorebook:[])])];
+                const keys=new Map(), rows=[];
+                for(const item of lore){
+                    const content=String(item?.content||'').trim();
+                    if(!content) continue;
+                    const name=String(item.comment||item.name||item.key||'이름 없음').slice(0,80);
+                    const found=body.includes(content);
+                    rows.push({name,found,size:content.length,tokens:estimatePromptTokens(content)});
+                    for(const k of String(item.key||'').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean)){
+                        if(keys.size<1000) (keys.get(k)||keys.set(k,new Set()).get(k)).add(name);
+                    }
+                }
+                const clashes=[];
+                for(const [key,names] of keys){
+                    if(names.size>1) clashes.push(key+' · '+[...names].join(', '));
+                    for(const other of keys.keys()) {
+                        if(clashes.length>=80) break;
+                        if(other!==key && other.includes(key)) clashes.push(key+' ↔ '+other);
+                    }
+                    if(clashes.length>=80) break;
+                }
+                const prev=this.lore.get(scope.chatKey)||[];
+                this.lore.set(scope.chatKey,[{at:Date.now(),rows,clashes},...prev.slice(0,4)]);
+                if(this.lore.size>12) this.lore.delete(this.lore.keys().next().value);
+            } catch(_) {}
+        }
+    };
     const ConfigStore = {
         async load() {
             const saved = await readStorageJson(CONFIG_STORAGE_KEY);
@@ -2291,8 +2375,20 @@
                     patched[key].timeout = CORE_LIMITS.defaultRisuAuxTimeoutMs;
                 }
             }
+            const previous=desk.snapshot(CORE_CONFIG.memory);
+            const oldMode = CORE_CONFIG.memory.maruRepairMode;
+            const oldLayout = CORE_CONFIG.memory.maruLayoutPlan;
             applyCoreConfig(patched);
-            await this.save();
+            const saved = await this.save();
+            if (oldMode !== CORE_CONFIG.memory.maruRepairMode || oldLayout !== CORE_CONFIG.memory.maruLayoutPlan) {
+                if (!saved) {
+                    CORE_CONFIG.memory.maruRepairMode = oldMode;
+                    CORE_CONFIG.memory.maruLayoutPlan = oldLayout;
+                    throw new Error('캐시 연동 설정 저장 실패');
+                }
+                if (MaruProviderBridge.getState().linked) MaruProviderBridge.syncLayoutMode(true);
+            }
+            if(patch.memory) await desk.record(previous);
             try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(''); } catch (_) {}
             return CORE_CONFIG;
         },
@@ -3603,6 +3699,7 @@
                 gapMs,
                 isWarm,
                 chatKey: String(info.chatKey || ''),
+                planId: String(at) + '-' + callIndex,
                 msgCount: Math.max(0, Number(info.msgCount || 0)),
                 estTokens,
                 packedCount: Math.max(0, Number(info.packedCount || 0)),
@@ -3653,8 +3750,10 @@
         const patchLatestFromMaru = (report = {}) => {
             if (!report || typeof report !== 'object') return false;
             const now = Date.now();
-            const target = entries.find(e => !e.usageFound && (now - Number(e.at || 0)) <= 300000)
-                || (entries[0] && !entries[0].usageFound ? entries[0] : null);
+            if (report.usageMeasured === false || report.cacheMeasured === false || report.planMatched === false) return false;
+            const target = entries.find(e => !e.usageFound && now - Number(e.at || 0) <= 300000
+                && (!report.planId || report.planId === e.planId)
+                && (!report.scope || String(report.scope) === String(TokenizerEngine.simpleHash(e.chatKey))));
             if (!target) return false;
             const inTok = Math.max(0, Number(report.inputTokens || 0));
             const cachedTok = Math.max(0, Number(report.cachedReadTokens || 0));
@@ -3990,6 +4089,38 @@
         extractRisuLlmText
     } = RisuAuxBridge;
 
+    // ── MARU 캐시 보고 기반 autoFit 학습(세션) ──
+    // 서버가 계속 캐시를 거의 못 읽는 채팅에서는 중간 블록 autoFit을 잠시 쉬게 한다.
+    const maruLayoutLearning = (() => {
+        const states = new Map();
+        const PAUSE_MS = 10 * 60e3;
+        const record = (report = {}) => {
+            const scope = String(report.scope || '').trim();
+            const input = Math.max(0, Number(report.inputTokens) || 0);
+            const cached = Math.max(0, Number(report.cachedReadTokens) || 0);
+            if (!scope || !(input > 0) || report.usageMeasured === false || report.cacheMeasured === false) return false;
+            const st = states.get(scope) || { ok: 0, bad: 0, badStreak: 0, pauseUntil: 0, lastAt: 0 };
+            const hit = cached / input >= 0.5;
+            st.lastAt = Date.now();
+            if (hit) { st.ok += 1; st.badStreak = 0; }
+            else { st.bad += 1; st.badStreak += 1; }
+            if (st.badStreak >= 3 && st.bad / Math.max(1, st.ok + st.bad) >= 0.6) st.pauseUntil = Date.now() + PAUSE_MS;
+            states.set(scope, st);
+            if (states.size > 64) states.delete(states.keys().next().value);
+            return true;
+        };
+        const paused = (scope) => {
+            const st = states.get(String(scope || '').trim());
+            return Boolean(st && Number(st.pauseUntil) > Date.now());
+        };
+        const snapshot = (scope) => {
+            const st = states.get(String(scope || '').trim());
+            return st ? { ...st, paused: Number(st.pauseUntil) > Date.now() } : null;
+        };
+        const reset = () => states.clear();
+        return Object.freeze({ record, paused, snapshot, reset });
+    })();
+
     // ── [MOD] Official MARU Provider Hub Bridge (Method A IPC) ──
     const MaruProviderBridge = (() => {
         const MARU_PLUGIN_NAME = 'maru-provider-hub';
@@ -4001,6 +4132,13 @@
         const pendingAcks = new Map();
         const laneEntryByAuxId = new Map();
         const pendingLaneReports = new Map();
+        const mainCacheReports = [];
+        let features = new Set();
+        let layoutOwner = 'maru';
+        let layoutAckOwner = '';
+        let layoutAckAt = 0;
+        const layoutWaiters = [];
+        let lastLayoutPlanAt = 0;
         let listener = null;
 
         const capMap = (map, max = 24) => {
@@ -4061,6 +4199,104 @@
             }
             pendingAcks.clear();
         };
+        const supportsLayoutPlan = () => linked && features.has('libra-layout-plan-v1');
+        const jointMode = () => supportsLayoutPlan() && features.has('joint-repair-v1')
+            ? CORE_CONFIG.memory.maruRepairMode : 'individual';
+        const desiredLayoutOwner = () => supportsLayoutPlan() && (jointMode() === 'on'
+            || (jointMode() === 'individual' && CORE_CONFIG.memory.maruLayoutPlan === true)) ? 'libra' : 'maru';
+        let repairQueue = Promise.resolve();
+        const syncLayoutMode = (force = false) => {
+            const owner = desiredLayoutOwner();
+            if (!force && owner === layoutOwner && (owner !== 'libra' || layoutAckOwner === 'libra')) return owner;
+            layoutOwner = owner;
+            if (force || owner !== 'libra') layoutAckOwner = '';
+            void post({ type: 'layout-mode', v: 1, owner, repairMode: jointMode(), at: Date.now() });
+            return owner;
+        };
+        const ensureLayoutMode = async (timeoutMs = 150) => {
+            const owner = syncLayoutMode();
+            if (owner !== 'libra' || layoutAckOwner === 'libra') return owner;
+            await new Promise(resolve => {
+                const done = () => {
+                    clearTimeout(timer);
+                    const i = layoutWaiters.indexOf(done);
+                    if (i >= 0) layoutWaiters.splice(i, 1);
+                    resolve();
+                };
+                const timer = setTimeout(done, timeoutMs);
+                layoutWaiters.push(done);
+            });
+            return layoutOwner;
+        };
+        const isLayoutOwner = () => supportsLayoutPlan() && layoutOwner === 'libra' && layoutAckOwner === 'libra';
+        const promptHash = (text) => {
+            let h = 2166136261;
+            const s = String(text ?? '');
+            for (let i = 0; i < s.length; i += 1) {
+                h ^= s.charCodeAt(i);
+                h = Math.imul(h, 16777619);
+            }
+            return (h >>> 0).toString(16).padStart(8, '0');
+        };
+        const layoutTextOf = (m) => {
+            const c = m?.content ?? m?.text ?? m?.data;
+            if (typeof c === 'string') return c;
+            if (Array.isArray(c)) return c.map((p) => typeof p === 'string' ? p : String(p?.text ?? p?.content ?? p?.value ?? '')).join('\n');
+            return String(c ?? '');
+        };
+        const layoutKindOf = (m, text) => {
+            const role = String(m?.role || '');
+            if (text.startsWith('[LIBRA Static Context')) return ['archive', 'static'];
+            if (text.startsWith('[LIBRA Live Context')) return ['live', 'volatile'];
+            if (text.includes('[Archive Updates]')) return ['archive-updates', 'volatile'];
+            if (role === 'user' || role === 'assistant' || role === 'char') return ['chat', 'stable'];
+            if (role === 'system' || role === 'developer') return ['system', 'unknown'];
+            return ['other', 'unknown'];
+        };
+        const notifyLayoutPlan = (chatKey, messages, meta = {}) => {
+            if (!linked || !supportsLayoutPlan() || !chatKey) return false;
+            syncLayoutMode();
+            const full = Array.isArray(messages) ? messages : [];
+            const picked = full.length <= 120
+                ? full.map((m, i) => [m, i])
+                : [...full.slice(0, 16).map((m, i) => [m, i]), ...full.slice(-104).map((m, i) => [m, full.length - 104 + i])];
+            const fullKinds = full.map((m) => layoutKindOf(m, layoutTextOf(m)));
+            const fullHashes = full.map((m) => promptHash(`${m?.role || ''}:${layoutTextOf(m)}`));
+            const lastUser = full.reduce((at, m, i) => String(m?.role || '') === 'user' ? i : at, -1);
+            const liveStart = fullKinds.findIndex(([kind]) => kind === 'live' || kind === 'archive-updates');
+            const stableEnd = liveStart >= 0 ? liveStart - 1 : lastUser;
+            const blocks = picked.map(([m, i]) => {
+                const text = layoutTextOf(m);
+                const [kind, stability] = fullKinds[i] || layoutKindOf(m, text);
+                const zone = kind === 'archive' ? 'prefix'
+                    : kind === 'live' || kind === 'archive-updates' ? 'live'
+                        : i <= lastUser ? 'history' : (kind === 'system' || kind === 'other' ? 'post-user' : 'other');
+                return { i, role: String(m?.role || '').slice(0, 20), kind, stability, zone, movable: kind === 'system' || kind === 'archive', hash: fullHashes[i], chars: text.length };
+            });
+            if (!blocks.length) return false;
+            const prefixHash = promptHash(fullHashes.slice(0, lastUser >= 0 ? lastUser + 1 : fullHashes.length).join('|'));
+            lastLayoutPlanAt = Date.now();
+            void post({
+                type: 'layout-plan',
+                v: 2, id: meta.id, messageCount: full.length,
+                sequenceHash: promptHash(fullHashes.join('|')),
+                scope: String(TokenizerEngine.simpleHash(String(chatKey))),
+                at: lastLayoutPlanAt,
+                owner: isLayoutOwner() ? 'libra' : 'maru', repairMode: jointMode(),
+                blocks,
+                prefixHash,
+                stableEnd,
+                stableHash: stableEnd >= 0 ? fullHashes[stableEnd] : '',
+                liveStart,
+                lastUser,
+                lastUserHash: lastUser >= 0 ? fullHashes[lastUser] : '',
+                staticChars: Math.max(0, Number(meta.staticChars) || 0),
+                liveChars: Math.max(0, Number(meta.liveChars) || 0),
+                cutMarker: String(meta.cutMarker || '').slice(0, 80),
+                guard: meta.guard && typeof meta.guard === 'object' ? { ...meta.guard } : {}
+            });
+            return true;
+        };
         const start = async () => {
             if (started) return true;
             const api = getLibraApiBridge();
@@ -4068,12 +4304,41 @@
             listener = (msg, meta = {}) => {
                 if (!msg || typeof msg !== 'object' || msg.p !== MARU_BRIDGE_CHANNEL) return;
                 if (meta?.sender && meta.sender !== MARU_PLUGIN_NAME) return;
-                if (msg.type === 'maru-hello') {
+                if (msg.type === 'cache-forecast' && linked) {
+                    forecasts.set(String(msg.scope), { risk: msg.risk === true, samples: Number(msg.samples) || 0, at: Date.now() });
+                    if (forecasts.size > 64) forecasts.delete(forecasts.keys().next().value);
+                } else if (msg.type === 'maru-hello') {
                     linked = true;
                     maruVersion = String(msg.version || '');
-                    if (!msg.ack) void post({ type: 'libra-hello', version: LIBRA_CORE_VERSION, ack: true });
+                    features = new Set(Array.isArray(msg.features) ? msg.features.map((x) => String(x)) : []);
+                    syncLayoutMode(true);
+                    if (!msg.ack) void post({ type: 'libra-hello', version: LIBRA_CORE_VERSION, features: ['libra-layout-plan-v1', 'libra-cache-report-v1', 'joint-repair-v1'], ack: true });
+                } else if (msg.type === 'joint-repair-set' && linked && features.has('joint-repair-v1')
+                    && meta.sender === MARU_PLUGIN_NAME && ['individual','on','off'].includes(msg.mode)) {
+                    const mode = msg.mode;
+                    repairQueue = repairQueue.then(async () => {
+                        if (!linked || !features.has('joint-repair-v1')) return;
+                        const prev = CORE_CONFIG.memory.maruRepairMode;
+                        if (prev === mode) return syncLayoutMode(true);
+                        await ConfigStore.update({memory:{maruRepairMode:mode}});
+                        LibraGUI.refreshJointMode?.();
+                    }).catch(() => { if (linked) syncLayoutMode(true); });
+                } else if (msg.type === 'layout-mode-ack' && linked && msg.owner === layoutOwner
+                    && (!features.has('joint-repair-v1') || msg.repairMode === jointMode())) {
+                    layoutAckOwner = msg.owner === 'libra' ? 'libra' : 'maru';
+                    layoutAckAt = Date.now();
+                    for (const resolve of layoutWaiters.splice(0)) {
+                        try { resolve(); } catch (_) {}
+                    }
                 } else if (msg.type === 'maru-bye') {
                     linked = false;
+                    features = new Set();
+                    layoutOwner = 'maru';
+                    layoutAckOwner = '';
+                    layoutAckAt = 0;
+                    for (const resolve of layoutWaiters.splice(0)) {
+                        try { resolve(); } catch (_) {}
+                    }
                     settleAllAcks();
                 } else if (msg.type === 'aux-ack' && msg.id) {
                     const entry = pendingAcks.get(String(msg.id));
@@ -4092,13 +4357,17 @@
                             capMap(pendingLaneReports);
                         }
                     } else {
+                        if (msg.planMatched === false || (msg.planId && mainCacheReports.some(r => r.planId === msg.planId))) return;
+                        mainCacheReports.push({ ...msg, at: Number(msg.at) || Date.now() });
+                        if (mainCacheReports.length > 64) mainCacheReports.splice(0, mainCacheReports.length - 64);
+                        try { maruLayoutLearning.record(msg); } catch (_) {}
                         MainCacheDiagnostics.patchLatestFromMaru(msg);
                     }
                 }
             };
             await api.addPluginChannelListener(MARU_BRIDGE_CHANNEL, listener);
             started = true;
-            void post({ type: 'libra-hello', version: LIBRA_CORE_VERSION });
+            void post({ type: 'libra-hello', version: LIBRA_CORE_VERSION, features: ['libra-layout-plan-v1', 'libra-cache-report-v1', 'joint-repair-v1'] });
             return true;
         };
         const beginAuxCall = async (systemPrompt, userContent, meta = {}) => {
@@ -4139,13 +4408,36 @@
             settleAllAcks();
             laneEntryByAuxId.clear();
             pendingLaneReports.clear();
+            mainCacheReports.length = 0;
+            features = new Set();
+            layoutOwner = 'maru';
+            layoutAckOwner = '';
+            layoutAckAt = 0;
+            for (const resolve of layoutWaiters.splice(0)) {
+                try { resolve(); } catch (_) {}
+            }
             linked = false;
             started = false;
             listener = null;
             try { await getLibraApiBridge()?.removePluginChannelListener?.(MARU_BRIDGE_CHANNEL); } catch (_) {}
         };
-        const getState = () => ({ linked, maruVersion, started });
-        return Object.freeze({ start, stop, beginAuxCall, bindLaneEntry, getState });
+        const archiveDigests = new Map();
+        const forecasts = new Map();
+        const notifyArchive = (chatKey, archive, lag, trim) => {
+            if (!linked || !chatKey) return;
+            const digest = TokenizerEngine.simpleHash(archive);
+            const previous = archiveDigests.get(chatKey);
+            archiveDigests.set(chatKey, digest);
+            if (archiveDigests.size > 64) archiveDigests.delete(archiveDigests.keys().next().value);
+            void post({ type: 'archive-plan', scope: String(TokenizerEngine.simpleHash(String(chatKey))),
+                digest, trim: trim === true, changed: previous != null && previous !== digest, chars: archive.length, pending: lag > 0 });
+        };
+        const getState = (chatKey, planId) => ({ linked, maruVersion, started,
+            features: [...features], layoutOwner, layoutAckOwner, layoutAckAt, lastLayoutPlanAt,
+            lastCacheReport: (chatKey ? mainCacheReports.slice().reverse().find(r => (!planId || !r.planId || r.planId === planId) && r.scope === String(TokenizerEngine.simpleHash(String(chatKey)))) : mainCacheReports.at(-1)) || null,
+            learning: linked && chatKey ? maruLayoutLearning.snapshot(String(TokenizerEngine.simpleHash(String(chatKey)))) : null,
+            forecast: linked && chatKey ? forecasts.get(String(TokenizerEngine.simpleHash(String(chatKey)))) : null });
+        return Object.freeze({ start, stop, beginAuxCall, bindLaneEntry, notifyArchive, notifyLayoutPlan, syncLayoutMode, ensureLayoutMode, isLayoutOwner, jointMode, getState });
     })();
 
     // ── [MOD] Provider Adapters & Reasoning Normalization ──
@@ -4261,6 +4553,66 @@
                 }
             }
             return '';
+        }
+
+        _parseNativeToolArguments(raw) {
+            if (raw === null || raw === undefined || raw === '') return {};
+            if (typeof raw === 'object') return Array.isArray(raw) ? {} : raw;
+            const text = String(raw).trim();
+            if (!text) return {};
+            try {
+                const parsed = JSON.parse(text);
+                return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { value: parsed };
+            } catch (_) {
+                return { __raw: text };
+            }
+        }
+
+        _normalizeNativeToolCall(name, args, id = '') {
+            const toolName = String(name || '').trim();
+            if (!toolName) return null;
+            return {
+                name: toolName,
+                args: this._parseNativeToolArguments(args),
+                ...(id ? { id: String(id) } : {})
+            };
+        }
+
+        // Native tool calls are the provider's structured function-calling output
+        // (OpenAI tool_calls, Anthropic tool_use, Gemini functionCall, Responses API output).
+        // LIBRA's agent loop consumes {name, args}; keep the adapter lossless so a
+        // model that uses native function calling is not silently reduced to its preamble.
+        _extractNativeToolCalls(data) {
+            if (!data || typeof data !== 'object') return [];
+            const out = [];
+            const push = (name, args, id = '') => {
+                const call = this._normalizeNativeToolCall(name, args, id);
+                if (call) out.push(call);
+            };
+            const message = data?.choices?.[0]?.message || data?.message || null;
+            for (const tc of (Array.isArray(message?.tool_calls) ? message.tool_calls : [])) {
+                const fn = tc?.function || tc;
+                push(fn?.name, fn?.arguments ?? fn?.args, tc?.id);
+            }
+            if (message?.function_call) {
+                push(message.function_call.name, message.function_call.arguments, message.function_call.id);
+            }
+            for (const item of (Array.isArray(data?.output) ? data.output : [])) {
+                if (String(item?.type || '').toLowerCase() === 'function_call') {
+                    push(item?.name, item?.arguments, item?.call_id || item?.id);
+                }
+            }
+            for (const block of (Array.isArray(data?.content) ? data.content : [])) {
+                if (String(block?.type || '').toLowerCase() === 'tool_use') {
+                    push(block?.name, block?.input, block?.id);
+                }
+            }
+            const geminiParts = data?.candidates?.[0]?.content?.parts || data?.content?.parts || [];
+            for (const part of (Array.isArray(geminiParts) ? geminiParts : [])) {
+                const fc = part?.functionCall || part?.function_call;
+                if (fc && typeof fc === 'object') push(fc?.name, fc?.args ?? fc?.arguments, fc?.id);
+            }
+            return out;
         }
 
         _extractOpenAIStreamText(payload) {
@@ -4548,9 +4900,11 @@
             };
         }
 
-        _ensureNonEmptyText(content, data, providerLabel = 'LLM') {
+        _ensureNonEmptyText(content, data, providerLabel = 'LLM', options = {}) {
             const text = String(content || '').trim();
             if (text) return text;
+            const nativeToolCalls = Array.isArray(options?.toolCalls) ? options.toolCalls : [];
+            if (nativeToolCalls.length > 0) return '';
             const isEmbeddingPayload = data?.object === 'list'
                 && Array.isArray(data?.data)
                 && Array.isArray(data?.data?.[0]?.embedding);
@@ -5366,9 +5720,11 @@
                 const respData = useNonStreaming
                     ? await this._fetch(url, headers, respBody, config.llm.timeout)
                     : await this._fetchStream(url, headers, respBody, config.llm.timeout, provider, streamRequestOptions);
-                const respText = this._ensureNonEmptyText(this._extractOpenAIResponseText(respData), respData, provider);
+                const nativeToolCalls = this._extractNativeToolCalls(respData);
+                const respText = this._ensureNonEmptyText(this._extractOpenAIResponseText(respData), respData, provider, { toolCalls: nativeToolCalls });
                 return {
                     content: respText,
+                    toolCalls: nativeToolCalls,
                     usage: respData?.usage || {},
                     streamMeta: useNonStreaming ? this._buildDirectResponseMeta(provider) : this._extractStreamMeta(respData)
                 };
@@ -5528,7 +5884,8 @@
                             body: attempt.body,
                             timeoutMs: config.llm.timeout
                         }));
-                        content = this._ensureNonEmptyText(content, data, provider);
+                        const nativeToolCalls = this._extractNativeToolCalls(data);
+                        content = this._ensureNonEmptyText(content, data, provider, { toolCalls: nativeToolCalls });
                         if (MemoryEngine.CONFIG?.debug) {
                             console.log('[LIBRA][copilot] reasoning attempt succeeded', {
                                 model: modelName,
@@ -5538,6 +5895,7 @@
                         }
                         return {
                             content,
+                            toolCalls: nativeToolCalls,
                             usage: data.usage || {},
                             streamMeta
                         };
@@ -5575,9 +5933,11 @@
                 body,
                 timeoutMs: config.llm.timeout
             }));
-            content = this._ensureNonEmptyText(content, data, provider);
+            const nativeToolCalls = this._extractNativeToolCalls(data);
+            content = this._ensureNonEmptyText(content, data, provider, { toolCalls: nativeToolCalls });
             return {
                 content,
+                toolCalls: nativeToolCalls,
                 usage: data.usage || {},
                 streamMeta
             };
@@ -5669,9 +6029,11 @@
                     .filter(Boolean)
                     .join('\n\n')
                 : '';
-            const content = this._ensureNonEmptyText(rawContent, data, 'Anthropic');
+            const nativeToolCalls = this._extractNativeToolCalls(data);
+            const content = this._ensureNonEmptyText(rawContent, data, 'Anthropic', { toolCalls: nativeToolCalls });
             return {
                 content,
+                toolCalls: nativeToolCalls,
                 usage: data.usage || {},
                 streamMeta: useNonStreaming
                     ? this._buildDirectResponseMeta('anthropic')
@@ -5726,9 +6088,11 @@
             const data = useNonStreaming
                 ? await this._fetch(url, { 'Content-Type': 'application/json', 'x-goog-api-key': config.llm.key }, body, config.llm.timeout)
                 : await this._fetchStream(url, { 'Content-Type': 'application/json', 'x-goog-api-key': config.llm.key }, body, config.llm.timeout, 'gemini', streamRequestOptions);
-            const content = this._ensureNonEmptyText(this._extractTextParts(data.candidates?.[0]?.content), data, 'Gemini');
+            const nativeToolCalls = this._extractNativeToolCalls(data);
+            const content = this._ensureNonEmptyText(this._extractTextParts(data.candidates?.[0]?.content), data, 'Gemini', { toolCalls: nativeToolCalls });
             return {
                 content,
+                toolCalls: nativeToolCalls,
                 usage: data.usageMetadata || data.usage || {},
                 streamMeta: useNonStreaming
                     ? this._buildDirectResponseMeta('gemini')
@@ -5814,13 +6178,16 @@
             const data = useNonStreaming
                 ? await this._fetch(url, headers, body, config.llm.timeout)
                 : await this._fetchStream(url, headers, body, config.llm.timeout, streamProvider, streamRequestOptions);
+            const nativeToolCalls = this._extractNativeToolCalls(data);
             const content = this._ensureNonEmptyText(
                 useOpenAICompatibleEndpoint ? this._extractOpenAIResponseText(data) : this._extractOllamaResponseText(data),
                 data,
-                'Ollama Cloud'
+                'Ollama Cloud',
+                { toolCalls: nativeToolCalls }
             );
             return {
                 content,
+                toolCalls: nativeToolCalls,
                 usage: useOpenAICompatibleEndpoint ? (data?.usage || this._normalizeOllamaUsage(data)) : this._normalizeOllamaUsage(data),
                 streamMeta: useNonStreaming
                     ? this._buildDirectResponseMeta('ollama')
@@ -5994,9 +6361,11 @@
             const data = useNonStreaming
                 ? await this._fetch(url, headers, body, config.llm.timeout)
                 : await this._fetchStream(url, headers, body, config.llm.timeout, 'gemini', streamRequestOptions);
-            const content = this._ensureNonEmptyText(this._extractTextParts(data.candidates?.[0]?.content), data, 'Vertex AI');
+            const nativeToolCalls = this._extractNativeToolCalls(data);
+            const content = this._ensureNonEmptyText(this._extractTextParts(data.candidates?.[0]?.content), data, 'Vertex AI', { toolCalls: nativeToolCalls });
             return {
                 content,
+                toolCalls: nativeToolCalls,
                 usage: data.usageMetadata || data.usage || {},
                 streamMeta: useNonStreaming
                     ? this._buildDirectResponseMeta('vertex')
@@ -6063,10 +6432,12 @@
                         timeoutMs,
                         'RisuAI 보조 모델 호출 시간 초과'
                     );
+                    const nativeToolCalls = this._extractNativeToolCalls(res);
                     const content = await extractRisuLlmText(res);
-                    const verifiedContent = this._ensureNonEmptyText(content, res, 'RisuAI 보조 모델');
+                    const verifiedContent = this._ensureNonEmptyText(content, res, 'RisuAI 보조 모델', { toolCalls: nativeToolCalls });
                     return {
                         content: verifiedContent,
+                        toolCalls: nativeToolCalls,
                         usage: res?.usage || {},
                         streamMeta: {
                             ...this._buildDirectResponseMeta('risuai_aux', `risuai-${mode}`),
@@ -9882,7 +10253,7 @@
         const isSyntheticUserMeta = (msg) => {
             if (!msg || typeof msg !== 'object') return false;
             const memo = String(msg.memo || '').trim().toLowerCase();
-            return memo.startsWith('libra:') || memo.startsWith('araya:') || memo.startsWith('system:');
+            return memo === 'newchat' || memo.startsWith('libra:') || memo.startsWith('araya:') || memo.startsWith('system:');
         };
 
         const hasChatProvenance = (msg) => Boolean(msg && (msg.chatId || msg.memo));
@@ -9910,7 +10281,7 @@
             const chatMsgs = Array.isArray(chat?.message) ? chat.message : [];
             for (let i = chatMsgs.length - 1; i >= 0; i -= 1) {
                 const cm = chatMsgs[i];
-                if (extractMessageRole(cm) !== 'user') continue;
+                if (extractMessageRole(cm) !== 'user' || isSyntheticUserMeta(cm)) continue;
                 const txt = extractMessageText(cm).trim();
                 if (txt && !isOocMessage(txt)) { chatUserText = txt; break; }
             }
@@ -9994,6 +10365,7 @@
                 const cm = chatMsgs[k];
                 if (!cm || typeof cm !== 'object') continue;
                 const role = extractMessageRole(cm);
+                if (isSyntheticUserMeta(cm)) continue;
                 if (role === 'assistant' || role === 'char') return '';
                 if (role === 'user') {
                     const txt = extractMessageText(cm).trim();
@@ -10099,7 +10471,7 @@
                 const yumiInfo = yumiByIdx?.get?.(i);
                 const raw = yumiInfo ? yumiInfo.text : extractMessageText(m);
                 const mid = msgIdOf(m, i);
-                if (isSyntheticUserMeta(m) || m.memo === 'NewChat') continue;
+                if (isSyntheticUserMeta(m)) continue;
                 if (role === 'user') {
                     sawUser = true;
                     if (pendingA.length > 0) flush();
@@ -10339,34 +10711,37 @@
             return out;
         };
 
-        const cosineSimilarity = (a, b) => {
+        // Norms are cached only for private decoded vectors. Query vectors are per request.
+        const decodedNorms=new WeakMap();
+        const vectorLength=v=>{
+            let sum=0;
+            for(let i=0;i<v.length;i++)sum+=v[i]*v[i];
+            return Math.sqrt(sum);
+        };
+        const cosineSimilarity = (a, b, queryLength=a?vectorLength(a):0) => {
             if (!a || !b || !a.length || a.length !== b.length) return 0;
             let dot = 0;
-            let na = 0;
-            let nb = 0;
-            for (let i = 0; i < a.length; i += 1) {
-                const va = a[i];
-                const vb = b[i];
-                dot += va * vb;
-                na += va * va;
-                nb += vb * vb;
-            }
-            const denom = Math.sqrt(na) * Math.sqrt(nb);
+            let norm=decodedNorms.get(b);
+            if(norm===undefined){norm=vectorLength(b);decodedNorms.set(b,norm);}
+            for(let i=0;i<a.length;i++)dot+=a[i]*b[i];
+            const denom=queryLength*norm;
             return denom > 0 ? (dot / denom) : 0;
         };
 
         const decodeCachedVector = (chatKey, recId, vEntry) => {
             if (!vEntry?.q8) return null;
-            const mk = `${chatKey}\0${recId}\0${vEntry.q8.slice(0, 16)}`;
+            const mk = `${chatKey}\0${recId}`;
             if (vectorMemo.has(mk)) {
                 const hit = vectorMemo.get(mk);
                 vectorMemo.delete(mk);
-                vectorMemo.set(mk, hit);
-                return hit;
+                if(hit.data===vEntry.q8 && hit.scale===vEntry.scale && hit.dim===vEntry.dim){
+                    vectorMemo.set(mk,hit);
+                    return hit.vec;
+                }
             }
             const vec = dequantizeVector(vEntry);
             if (vec) {
-                vectorMemo.set(mk, vec);
+                vectorMemo.set(mk,{vec,data:vEntry.q8,scale:vEntry.scale,dim:vEntry.dim});
                 if (vectorMemo.size > MAX_VECTOR_MEMO) {
                     const first = vectorMemo.keys().next().value;
                     if (first !== undefined) vectorMemo.delete(first);
@@ -10640,8 +11015,9 @@
             let partial = false;
             const commentMatch = txt.match(/<!--\s*(?:ARAYA_PKT|LIBRA_PKT)([\s\S]*?)(?:-->|$)/i);
             if (commentMatch) {
-                partial = !txt.includes('-->');
-                txt = commentMatch[1].trim();
+                partial = !commentMatch[0].endsWith('-->');
+                // Recover complete lines only. A truncated tail may reverse a claim.
+                txt = (partial ? commentMatch[1].replace(/[^\n]*$/, '') : commentMatch[1]).trim();
             } else if (!opts.allowBare) {
                 return emptyPacket('none');
             } else {
@@ -11738,6 +12114,120 @@
             const parts = String(text || '').split(/\s*[;；]\s*/).map(s => s.trim()).filter(Boolean);
             return (parts.length > 1 && parts.filter(s => s.length >= 8).length >= 2) ? parts : [String(text || '').trim()].filter(Boolean);
         };
+        // Derived from active records only. No parallel store or extra provider calls.
+        const memoryReview = (() => {
+            const axes = {E:'인물',W:'세계',N:'사건',P:'약속',LOC:'장소',TIME:'시간'};
+            const classify = err => {
+                const msg = String(err?.message || err || '');
+                if (/preflight|context length|context_limit|too many tokens/i.test(msg)) return 'budget';
+                if (/401|403|credential|unauthorized|api key/i.test(msg)) return 'auth';
+                if (/429|rate limit/i.test(msg)) return 'rate';
+                if (/parse failed|invalid packet/i.test(msg)) return 'packet';
+                if (/timeout|network|fetch failed|50[0234]/i.test(msg)) return 'network';
+                return 'other';
+            };
+            const advice = {budget:'입력 한도 확인 후 재분석',auth:'모델 인증 확인',rate:'호출 제한 해제 후 재시도',packet:'원문과 응답 형식 확인',network:'연결 복구 후 재시도',other:'분석 설정 확인'};
+            const audit = (records, episodes = [], state = {}, coverageOnly = false) => {
+                const domains = Object.fromEntries(Object.keys(axes).map(k=>[k,{name:axes[k],through:0,status:'unknown'}]));
+                const covered = new Set();
+                const note = (p,t) => {
+                    for(const k of Object.keys(axes)) {
+                        const found = k==='LOC'?p.loc:k==='TIME'?p.time:k==='P'?(p.axes?.P?.length || p.resolved?.length):p.axes?.[k]?.length;
+                        if(found) domains[k].through = Math.max(domains[k].through,t);
+                    }
+                };
+                for(const ep of episodes) if(!ep.muted && hasValidPacket(ep.packet) && !ep.packet.partial){
+                    for(const id of ep.turnIds||[]) covered.add(id);
+                    note(ep.packet,Number(ep.endTurnIdx)||0);
+                }
+                const gaps=[], failures=[], groups=new Map();
+                let latest=0,continuous=0,count=0;
+                for(const r of records){
+                    if(r.muted) continue;
+                    const t=Number(r.turnIdx)||0;
+                    latest=Math.max(latest,t);
+                    const valid=hasValidPacket(r.packet);
+                    const stale=invalidEvidence(r);
+                    if(r.reviewFailure) failures.push({turn:t,reason:advice[r.reviewFailure]||advice.other});
+                    if(stale || ((!valid || r.packet.partial) && !covered.has(r.id))){
+                        count++;
+                        const last=gaps.at(-1);
+                        if(last && last.end+1===t) last.end=t;
+                        else gaps.push({start:t,end:t});
+                    }
+                    if(!count) continuous=Math.max(continuous,t);
+                    if(valid && !stale && !r.packet.partial) note(r.packet,t);
+                }
+                // Recurring named subjects only; never infer symbolism or treat repeated mentions as facts.
+                for(const r of coverageOnly ? [] : records.slice(-120)){
+                    if(r.muted || invalidEvidence(r) || !r.packet) continue;
+                    for(const a of ['N','W']) for(const item of (r.packet.axes?.[a]||[]).slice(0,12)){
+                        const key=String(item?.key||'').trim();
+                        if(key.length<2 || key.length>48 || /^(사건|장소|상태|세계|배경|일정|기타|기록|상황|변화|서사)$/.test(key)) continue;
+                        const row=groups.get(key)||new Set();
+                        row.add(r.turnIdx); groups.set(key,row);
+                    }
+                }
+                const issues=Array.isArray(state?.pendingClaims)?state.pendingClaims:[];
+                for(const [axis,d] of Object.entries(domains)){
+                    const failed=issues.filter(x=>x.axis===axis);
+                    d.status=failed.some(x=>x.turnIdx>=d.through)?'conflict'
+                        : !d.through?'unknown':gaps.some(x=>x.end>=d.through)?'not_updated'
+                        : d.through===latest?'ready':'last_known';
+                }
+                const motifs=[...groups].filter(([,ts])=>ts.size>=3).sort((a,b)=>b[1].size-a[1].size)
+                    .slice(0,8).map(([key,ts])=>({key,count:ts.size,turns:[...ts].slice(-5)}));
+                const changes=[];
+                for(const c of coverageOnly ? [] : (state?.characters||[]).slice(0,60)){
+                    for(const [field,h] of Object.entries(c.fieldHistory||{})){
+                        if(!h || c.state?.[field]==null) continue;
+                        changes.push({name:c.name,field,before:String(h.value??'').slice(0,100),after:String(c.state[field]).slice(0,100),
+                            from:Number(h.turnIdx||h.evidence?.turnIdx||0),turn:Number(c.fieldEvidence?.[field]?.turnIdx||0)});
+                    }
+                }
+                return {domains,continuous,latest,count,gaps:gaps.slice(0,20),failures:failures.slice(-12),motifs,
+                    changes:changes.sort((a,b)=>b.turn-a.turn).slice(0,30),issues:issues.slice(-24)};
+            };
+            const lenses = text => String(text||'').slice(0,1200).split(/[\n;]/).map(line=>{
+                const [name,include,exclude]=line.split('|').map(x=>x.trim());
+                const words=s=>String(s||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean).slice(0,10);
+                return {name:name?.slice(0,32),include:words(include),exclude:words(exclude)};
+            }).filter(x=>x.name && x.include.length).slice(0,8);
+            const match = (rules,rec) => {
+                if(!rules.length || !rec.packet || rec.muted || invalidEvidence(rec)) return [];
+                const text=formatFlatPacket(rec.packet).toLowerCase();
+                return rules.filter(l=>l.include.some(w=>text.includes(w)) && !l.exclude.some(w=>text.includes(w))).map(l=>l.name);
+            };
+            const preflight = (input,anchor,hooks,cfg,lines,hints) => {
+                const limit=Number(cfg?.memory?.analysisWindowTokens)||0;
+                const omitted=[];
+                let result, inputTokens;
+                for(let i=0;i<4;i++){
+                    result=buildLlmPacketMessages(input,anchor,hooks,cfg,lines,hints);
+                    inputTokens=TokenizerEngine.estimateTokens(result.sys+'\n'+result.user);
+                    if(!limit || inputTokens+CORE_LIMITS.archivistL0MaxTokens+256<=limit) break;
+                    if(lines.length){lines=[];omitted.push('기존 상태');}
+                    else if(anchor){anchor='';omitted.push('이전 장면');}
+                    else if(hooks.length){hooks=[];omitted.push('참고 약속');}
+                    else throw new Error('memory_preflight: 원문과 출력 예약량이 분석 한도를 초과합니다');
+                }
+                return {...result,inputTokens,omitted};
+            };
+            const plan = (records,limit=0) => {
+                const pool=records.filter(r=>!r.locked&&!r.muted&&(r.origin==='live'||(r.origin==='inherited'&&r.importedFrom!=='hypav3'&&(r.rawU||r.cleanU)&&(r.rawA||r.cleanA))));
+                return limit?pool.slice(-limit):pool;
+            };
+            const estimate = (records,limit=0,mem=CORE_CONFIG.memory) => {
+                const selected=plan(records,limit);
+                const input=selected.reduce((n,r)=>n+TokenizerEngine.estimateTokens(packetExcerpt(r.cleanU,mem.analysisWindowTokens?Infinity:1800)+'\n'+packetExcerpt(r.cleanA,mem.analysisWindowTokens?Infinity:3200)),0);
+                const output=selected.length*CORE_LIMITS.archivistL0MaxTokens;
+                const usd=Number(mem.inputPerMillion)>0 && Number(mem.outputPerMillion)>0
+                    ? (input*mem.inputPerMillion+output*mem.outputPerMillion)/1e6:null;
+                return {count:selected.length,from:selected[0]?.turnIdx,to:selected.at(-1)?.turnIdx,input,output,usd};
+            };
+            return {audit,lenses,match,preflight,plan,estimate,classify};
+        })();
+
         const buildMemoryLifecycle = (records = [], episodes = [], opts = {}) => {
             const latestAxisPos = new Map();
             const openHooks = [];
@@ -11754,6 +12244,7 @@
             const idClosedReason = new Map();
             const resolvedKeyMeta = new Map();
             const idOwner = new Map();
+            const hookBodies = new Map();
             const idKeyById = new Map();
             const itemIds = new Map();
             const closeAt = (map, k, turn, reasonMap = null, reason = '') => {
@@ -11853,7 +12344,13 @@
                         }
                     } else {
                         openHooks.push({
-                            id: assignHookId(rec.id, repaired.key || repaired.text),
+                            id: (() => {
+                                const base = repaired.key || repaired.text;
+                                const group = rec.id+'\0'+normalizeIdToken(base);
+                                const text = normalizeIdToken(repaired.text);
+                                if (!hookBodies.has(group)) hookBodies.set(group,text);
+                                return assignHookId(rec.id,hookBodies.get(group)===text ? base : base+' '+text);
+                            })(),
                             recId: rec.id,
                             turnIdx: rec.turnIdx,
                             key: repaired.key,
@@ -11873,6 +12370,25 @@
                     recordResolvedMeta(nr, epTurn, rReason);
                 }
             }
+            // A generic key such as "편지 전달" can belong to different people.
+            const actors = new Map(records.filter(r=>r.packet?.axes?.P?.length).map(r=>[r.id,Array.isArray(r.packet?.cast)?r.packet.cast:[]]));
+            const identities = new Map();
+            for (const h of openHooks) {
+                const label = normalizeIdToken(h.key || h.text);
+                const body = String(h.text || '');
+                const names = (actors.get(h.recId)||[]).filter(n=>typeof n==='string' && n.length>=2 && body.includes(n));
+                const participants = [...new Set(names)].sort((a,b)=>body.indexOf(a)-body.indexOf(b));
+                const object = body.match(/(?:^|\s)([가-힣A-Za-z0-9]{2,20})(?:을|를)\s+(?:전달|돌려|건네|보내|반납|구해|찾아)/u)?.[1];
+                const signature = participants.map(n=>n+(/^(에게|한테|께)/.test(body.slice(body.indexOf(n)+n.length))?'@to':'')).join('/') + (object?'@'+object:'');
+                h.participants = participants;
+                h.subjectKey = signature;
+                if (signature) {
+                    if (!identities.has(label)) identities.set(label,new Set());
+                    identities.get(label).add(signature);
+                }
+            }
+            const ambiguous = new Set([...identities].filter(([,v])=>v.size>1).map(([k])=>k));
+            const pendingLinks = [];
             const getHookClosureInfo = (h) => {
                 const turn = Number(h?.turnIdx || 0);
                 const byId = h?.id ? idClosedAt.get(h.id) : undefined;
@@ -11881,6 +12397,14 @@
                 }
                 const nk = normalizeIdToken(h?.key);
                 const nt = normalizeIdToken(h?.text);
+                if (ambiguous.has(nk)) {
+                    // Only an ID or a fully specified statement can close an ambiguous label.
+                    const exact = resolvedKeyMeta.get(nt);
+                    if (nt!==nk && exact?.turnIdx>=turn && h.subjectKey) return {closedTurn:exact.turnIdx,reason:exact.reason,via:'qualified'};
+                    if (resolvedKeyMeta.get(nk)?.turnIdx>=turn && pendingLinks.length<20)
+                        pendingLinks.push({turnIdx:turn,turnId:h.recId,axis:'P',key:h.key,reason:'동일 제목의 대상이 여럿입니다. 약속 ID를 확인하세요.'});
+                    return null;
+                }
                 for (const k of [nk, nt]) {
                     if (k && Number(keyClosedAt.get(k)) >= turn) {
                         return { closedTurn: Number(keyClosedAt.get(k)), reason: keyClosedReason.get(k) || '', via: 'bound_key' };
@@ -11917,8 +12441,11 @@
                     if (h?.recId) {
                         const st = turnHookStats.get(h.recId);
                         if (st) {
-                            st.closed += 1;
-                            const lbl = String(h.key || h.text || '').trim();
+                                                st.closed += 1;
+                    const reason=String(closure.reason||'').replace(/[\r\n]/g,' ').slice(0,96);
+                    const status=/취소|철회|cancel/i.test(reason)?'취소':/실패|무산|fail/i.test(reason)?'실패':/변경|대체|replace/i.test(reason)?'변경':'종결';
+                    (st.outcomes ||= []).push({lifecycleId:h.id,turn:closure.closedTurn,status,reason,key:h.key});
+                    const lbl = String(h.key || h.text || '').trim();
                             if (lbl) st.closedLabels.add(lbl);
                         }
                     }
@@ -11950,9 +12477,10 @@
                     const nt = normalizeIdToken(h.text);
                     const tIdx = Number(h.turnIdx || 0);
                     if (nt.length >= 10) latestTurnByClause.set(nt, Math.max(latestTurnByClause.get(nt) || 0, tIdx));
-                    const dk = nk || nt;
+                    const dk = ambiguous.has(nk) ? nk+'#'+(h.subjectKey||h.id) : nk || nt;
                     if (!dk) return;
                     const matchesHook = (ek, ev) => {
+                        if (ambiguous.has(nk) || ambiguous.has(normalizeIdToken(ev?.key))) return ek===dk;
                         if (ek === dk || normalizeIdToken(ev?.key) === dk) return true;
                         if (nt.length >= 14) {
                             const evt = normalizeIdToken(ev?.text) || ek;
@@ -11987,7 +12515,7 @@
                     }
                     if (nk) memberKeys.add(nk);
                     else if (nt) memberKeys.add(nt);
-                    dedupMap.set(targetKey || dk, { ...h, hid, firstTurn, memberKeys: [...memberKeys] });
+                    dedupMap.set(targetKey || dk, { ...h, hid, lifecycleId:hid, firstTurn, memberKeys: [...memberKeys] });
                 });
             const dedupedHooks = [...dedupMap.values()];
             const activeOpenHooks = [];
@@ -12061,6 +12589,7 @@
                 resolvedSet,
                 latestHookByKey,
                 latestTurnByClause,
+                pendingLinks, ambiguous,
                 scheduledPMap,
                 getTurnHookResolution: (rec) => {
                     const st = rec?.id ? turnHookStats.get(rec.id) : null;
@@ -12070,7 +12599,7 @@
                         closed: st.closed,
                         allResolved: st.total > 0 && st.closed >= st.total,
                         someResolved: st.closed > 0 && st.closed < st.total,
-                        closedLabels: [...st.closedLabels].filter(Boolean)
+                        closedLabels: [...st.closedLabels].filter(Boolean), outcomes: st.outcomes || []
                     };
                 },
                 isDormantHook: (recId, key, text) => {
@@ -12157,6 +12686,121 @@
             return { entry, hit: false };
         };
 
+        // One bounded, replaceable index for large candidate lists. Blocks contain
+        // term postings, never a cached ranking or a reference to the chat store.
+        let largeIndex = null;
+        const BLOCK_SIZE = 256, INDEX_UNITS = 16 * 1024 * 1024;
+        const bmIdf=(n,df)=>Math.log(1+(n-df+0.5)/(df+0.5));
+        const bmNorm=(length,avg)=>1.2*(0.25+0.75*(length/avg));
+        const bmContribution=(idf,tf,norm)=>idf*((tf*2.2)/(tf+norm));
+        // Match explicit calendar constraints only. Never infer a date from
+        // the current wall clock or treat an event date as a hard filter.
+        const queryPeriod = text => {
+            const q=String(text||'').slice(0,600);
+            if(!/\d{4}/.test(q)) return null;
+            const numeric=q.match(/\b(\d{4})[-./년]\s*(\d{1,2})(?:[-./월]\s*(\d{1,2}))?/);
+            const english=q.match(/\b(?:(\d{1,2})\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?:\s+(\d{1,2})(?:st|nd|rd|th)?)?,?\s+(\d{4})\b/i);
+            if(!numeric && !english) return null;
+            const y=Number(numeric?numeric[1]:english[4]);
+            const m=numeric?Number(numeric[2]):1+'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ').indexOf(english[2].slice(0,3).toLowerCase());
+            const d=Number(numeric?numeric[3]:(english[1]||english[3]))||0;
+            if(m<1 || m>12 || d>new Date(Date.UTC(y,m,0)).getUTCDate()) return null;
+            const start=Date.UTC(y,m-1,d||1)/86400000;
+            const end=d?start+1:Date.UTC(y,m,1)/86400000;
+            return day=> day>=start && day<end ? (d?5:2.6) :
+                day>=end && day<end+(d?7:10) ? 1.45 : 0.8;
+        };
+        // English questions share many common bigrams. Use content words and
+        // inflections for these questions, leaving other searches on normal BM25.
+        const questionWords = text => {
+            const q=String(text).trim().slice(0,600);
+            if(/[가-힣]/.test(q) || !(/^(?:what|when|where|who|whose|which|how|why|did|does|is|are|has|have|can|do|was|were|would|could|will|should)\b/i.test(q)
+                || (q.endsWith('?') && /\b(?:what|when|where|who|which|how|why)\b/i.test(q)))) return '';
+            return [...new Set((q.toLowerCase().match(/[a-z0-9]{2,}/g)||[]).filter(w=>
+                !/^(what|when|where|who|whose|which|how|why|did|does|is|are|was|were|has|have|had|can|do|the|an|for|of|to|and|from|with|on|in|at|about|that|it|his|her|their|they|he|she|would|will|been|both|likely|could|as|by|or|be|any|some|this|than|into|after|before)$/.test(w)))].slice(0,16).join(' ');
+        };
+        const retrievalTokens = (text,question) => {
+            const words=question && questionWords(text);
+            if(!words) return [...new Set(tokenizeSearchTerms(text))];
+            const keys=new Set();
+            for(const w of words.split(' ')){
+                keys.add('w:'+w);
+                if(w.length<4) continue;
+                const stem=w.replace(/(?:ing|ed|s)$/,'');
+                if(stem.length<3) continue;
+                for(const suffix of ['','s','ing','ed','e']) keys.add('w:'+stem+suffix);
+                if(w.endsWith('e')) keys.add('w:'+w.slice(0,-1)+'ing');
+            }
+            return [...keys];
+        };
+        const scoreLargeCorpus = (docs, chatKey, query, focus,question) => {
+            const N=docs.length, lengths=new Float64Array(N);
+            const queries=[...new Set([query,focus || query])].map(q=>retrievalTokens(q,question));
+            const terms=new Map(queries.flat().map(t=>[t,{df:0,lists:[]}]));
+            const previous=largeIndex?.key===chatKey ? largeIndex.blocks : [];
+            const blocks=[];
+            let units=0, hits=0, total=0;
+            for(let base=0;base<N;base+=BLOCK_SIZE){
+                const count=Math.min(BLOCK_SIZE,N-base), slot=base/BLOCK_SIZE;
+                let block=previous[slot];
+                // Check actual indexed strings, including in-place edits and branch changes.
+                if(block?.rows.length===count && block.rows.every((row,i)=>
+                    row.every((value,k)=>value===docs[base+i].fields[k].text))){
+                    hits+=count;
+                }else{
+                    const rows=[], postings=new Map(), sizes=[];
+                    let cost=0;
+                    for(let i=0;i<count;i++){
+                        const fields=docs[base+i].fields;
+                        const {entry}=getCachedBm25Doc({fields});
+                        rows.push(entry.texts);
+                        sizes.push(entry.len);
+                        cost+=144+entry.texts.reduce((sum,t)=>sum+2*t.length,0);
+                        for(const [term,tf] of entry.weightedTf){
+                            let list=postings.get(term);
+                            if(!list){
+                                postings.set(term,list=[]);
+                                cost+=112+term.length*2;
+                            }
+                            list.push(i,tf);
+                            cost+=24;
+                        }
+                    }
+                    block={rows,postings,sizes,cost};
+                }
+                if(units+block.cost<=INDEX_UNITS){
+                    blocks[slot]=block;
+                    units+=block.cost;
+                }
+                lengths.set(block.sizes,base);
+                for(const size of block.sizes) total+=size;
+                for(const [term,result] of terms){
+                    const list=block.postings.get(term);
+                    if(list){
+                        result.df+=list.length/2;
+                        result.lists.push({base,list});
+                    }
+                }
+            }
+            largeIndex={key:chatKey,blocks,units};
+            const avg=Math.max(1,total/N);
+            const scores=queries.map(tokens=>{
+                const values=new Float64Array(N);
+                for(const token of tokens){
+                    const {df,lists}=terms.get(token);
+                    if(!df) continue;
+                    const idf=bmIdf(N,df);
+                    for(const {base,list} of lists){
+                        for(let j=0;j<list.length;j+=2){
+                            const i=base+list[j], tf=list[j+1];
+                            values[i]+=bmContribution(idf,tf,bmNorm(lengths[i],avg));
+                        }
+                    }
+                }
+                return values;
+            });
+            return {c:scores[0],f:scores[1]||scores[0],cacheHits:hits,cacheMisses:N-hits};
+        };
         const prepareBm25Corpus = (docs = []) => {
             const list = Array.isArray(docs) ? docs : [];
             const df = new Map();
@@ -12179,37 +12823,34 @@
             return { N, avgLen, df, entries, cacheHits, cacheMisses };
         };
 
-        const scoreBm25Query = (queryText, corpus) => {
+        const scoreBm25Query = (queryText, corpus,question=false) => {
             const entries = corpus?.entries || [];
             if (!entries.length) return [];
-            const qTokens = [...new Set(tokenizeSearchTerms(queryText))];
+            const qTokens = retrievalTokens(queryText,question);
             if (!qTokens.length) return entries.map(() => 0);
             const { N, avgLen, df } = corpus;
-            const k1 = 1.2;
-            const b = 0.75;
             const qPostings = [];
             for (const qt of qTokens) {
                 const dFreq = df.get(qt) || 0;
                 if (!dFreq) continue;
-                qPostings.push({ qt, idf: Math.log(1 + (N - dFreq + 0.5) / (dFreq + 0.5)) });
+                qPostings.push({ qt, idf: bmIdf(N,dFreq) });
             }
             if (!qPostings.length) return entries.map(() => 0);
             return entries.map((d) => {
-                const norm = (1 - b) + b * (d.len / avgLen);
-                const kNorm = k1 * norm;
+                const kNorm = bmNorm(d.len,avgLen);
                 let score = 0;
                 for (let j = 0; j < qPostings.length; j += 1) {
                     const { qt, idf } = qPostings[j];
                     const weightedTf = d.weightedTf.get(qt) || 0;
                     if (weightedTf > 0) {
-                        score += idf * ((weightedTf * (k1 + 1)) / (weightedTf + kNorm));
+                        score += bmContribution(idf,weightedTf,kNorm);
                     }
                 }
                 return score;
             });
         };
 
-        const getBm25CacheStats = () => ({ size: bm25DocCache.size, maxSize: MAX_BM25_DOC_CACHE });
+        const getBm25CacheStats = () => ({ size: bm25DocCache.size, maxSize: MAX_BM25_DOC_CACHE, indexUnits:largeIndex?.units||0, maxIndexUnits:INDEX_UNITS });
 
         // ── Store Load / Save / Branch Inheritance / Legacy Migration ──
         const emptyChatStore = (chatKey, rawScopeId = '') => ({
@@ -12975,6 +13616,10 @@
 
         const syncLiveChat = async (store, chat, label = '', options = {}) => {
             if (!store) return { store: null, liveTurns: [] };
+            const tail=chat?.message?.at?.(-1);
+            if(chat?.isStreaming===true || tail?.isStreaming===true || tail?.streaming===true){
+                return {store,liveTurns:[],deferred:true};
+            }
             if (options?.lore) migrateLegacyLoreMemoriesOnce(store, options.lore);
             const rulesInput = (options?.ignoreTags !== undefined || options?.sourceRules !== undefined)
                 ? { sourceRules: options.sourceRules ?? CORE_CONFIG.memory.sourceRules, sourceIgnoreTags: options.ignoreTags ?? CORE_CONFIG.memory.sourceIgnoreTags }
@@ -13030,6 +13675,24 @@
                 if (!byTurnIdx.has(rec.turnIdx)) byTurnIdx.set(rec.turnIdx, []);
                 byTurnIdx.get(rec.turnIdx).push(rec);
             }
+            // The host may synchronize before the auditor runs. Retain only a matching
+            // previous assistant source, in memory, while explicit memory authority is active.
+            const oversight = ExtensionKernel.getSettings('libra.ooc.assistant', store.rawScopeId || chat?.id);
+            if (!options.reconcile && oversight?.memoryAuthority === 'memory' &&
+                ExtensionKernel.isEnabled('libra.ooc.assistant') && oversight.enabled !== false) {
+                const prior = new Map(getActiveRecords(store).filter(r => r.origin === 'live' && !r.muted && !r.locked &&
+                    r.sourceMode === 'standard' && r.msgChatIds?.length === 2 && r.rawA && hasValidPacket(r.packet))
+                    .map(r => [JSON.stringify(r.msgChatIds), r]));
+                const saved = new Map();
+                for (const turn of liveTurns) {
+                    const key = JSON.stringify(turn.msgChatIds);
+                    const old = store.overseerSources?.get(key) || prior.get(key);
+                    if (old && turn.sourceMode === 'standard' && old.rawU === turn.rawU && old.rawA !== turn.rawA) {
+                        saved.set(key, { rawU: old.rawU, rawA: old.rawA, current: turn.rawA });
+                    }
+                }
+                store.overseerSources = saved;
+            } else if (store.overseerSources) store.overseerSources.clear();
             const prevChain = Array.isArray(m.activeChain) ? m.activeChain.slice() : [];
             const newChain = [];
             const now = Date.now();
@@ -13129,7 +13792,7 @@
                         rec.rawU = t.rawU;
                         rec.rawA = t.rawA;
                         rec.rawHash = t.rawHash;
-                        if (rec.sourceReanalyzePending && rec.packetSourceHash && rec.packetSourceHash === t.rawHash) {
+                        if (rec.packetSourceHash && rec.packetSourceHash === t.rawHash) {
                             delete rec.sourceReanalyzePending;
                             delete rec.sourceReanalyzeAt;
                         } else if (!shouldAutoMuteRefusal && sourceEdited && hasValidPacket(rec.packet) && !rec.locked) {
@@ -13223,6 +13886,7 @@
                 }
             }
             const reverted = prevChain.length > 0 && (newChain.length < prevChain.length || prevChain.some((id, i) => newChain[i] !== id));
+            const commonLength = reverted ? prevChain.findIndex((id, i) => newChain[i] !== id) : prevChain.length;
             const revertedIds = reverted ? prevChain.filter(id => !newSet.has(id)) : [];
             for (const id of revertedIds) {
                 const rec = store.recordsById.get(id);
@@ -13269,7 +13933,7 @@
             let head = null;
             for (let i = orderedActive.length - 1; i >= 0; i -= 1) {
                 const r = orderedActive[i];
-                if (!r.muted && hasValidPacket(r.packet)) {
+                if (!r.muted && !invalidEvidence(r) && !r.packet?.partial && hasValidPacket(r.packet)) {
                     head = { id: r.id, turnIdx: r.turnIdx, s: r.packet.s, loc: r.packet.loc, time: r.computedTime?.display || r.packet.time, cast: r.packet.cast };
                     break;
                 }
@@ -13283,7 +13947,7 @@
             reduceContinuityState(store, { scopeId: store.rawScopeId || label || store.chatKey });
             await saveChatStore(store, label);
             if (dormantCount > MAX_DORMANT_RECORDS) await pruneDormantInStore(store, MAX_DORMANT_RECORDS);
-            return { store, liveTurns, reverted, revertedIds, prevChainLength: prevChain.length, nextChainLength: newChain.length };
+            return { store, liveTurns, reverted, revertedIds, commonLength, prevChainLength: prevChain.length, nextChainLength: newChain.length };
         };
 
         // ── LLM / Inline Archivist Prompt Builders ──
@@ -13518,10 +14182,10 @@
                 prevAnchor ? `[PREVIOUS SCENE ANCHOR]\n${prevAnchor}` : '',
                 stateBlock,
                 ...(isHypaSummary
-                    ? [`[MEMORY SUMMARY]\n${stripProviderTraces(rec.cleanA || '').slice(0, 4000)}`]
+                    ? [`[MEMORY SUMMARY]\n${stripProviderTraces(rec.cleanA || '').slice(0, mem.analysisWindowTokens ? Infinity : 4000)}`]
                     : [
-                        `[USER INPUT]\n${packetExcerpt(rec.cleanU, 1800)}`,
-                        `[ASSISTANT RESPONSE]\n${packetExcerpt(rec.cleanA, 3200)}`
+                        `[USER INPUT]\n${packetExcerpt(rec.cleanU, mem.analysisWindowTokens ? Infinity : 1800)}`,
+                        `[ASSISTANT RESPONSE]\n${packetExcerpt(rec.cleanA, mem.analysisWindowTokens ? Infinity : 3200)}`
                     ])
             ].filter(Boolean).join('\n\n');
             return { sys, user };
@@ -13567,7 +14231,21 @@
             return isLLMProfileConfigured(cfg, route.profile) ? route.profile : '';
         };
 
+        const analysisJobs = new WeakSet();
         const analyzeTurnWithLlm = async (scope, store, rec, prevRec, cfg = MemoryEngine.CONFIG, opts = {}) => {
+            if (!rec || rec.locked || rec.muted) return rec;
+            if (analysisJobs.has(rec)) throw new Error('이 턴은 이미 분석 중입니다');
+            analysisJobs.add(rec);
+            try { return await analyzeTurnOnce(scope, store, rec, prevRec, cfg, opts); }
+            catch (err) {
+                if (!rec.locked && !rec.muted && !opts.signal?.aborted && store.recordsById?.get(rec.id)===rec && !String(err?.message).includes('폐기')) {
+                    rec.reviewFailure=memoryReview.classify(err);
+                    markRecordDirty(store,rec.id,false);
+                }
+                throw err;
+            } finally { analysisJobs.delete(rec); }
+        };
+        const analyzeTurnOnce = async (scope, store, rec, prevRec, cfg, opts) => {
             if (!rec || rec.locked) return rec;
             const task = opts?.task === 'memoryRework' ? 'memoryRework' : 'memoryL0';
             const profile = resolveSyncLlmProfile(cfg, task);
@@ -13575,13 +14253,16 @@
                 return rec;
             }
             let anchor = '';
+            if(prevRec && (prevRec.muted || invalidEvidence(prevRec))) prevRec=null;
             if (prevRec && hasValidPacket(prevRec.packet)) {
                 anchor = `LOC: ${prevRec.packet.loc || '-'} | TIME: ${prevRec.computedTime?.display || prevRec.packet.time || '-'}\nS: ${prevRec.packet.s || ''}`;
             }
             const curActive = getActiveRecords(store);
             const idx = curActive.indexOf(rec);
-            const priorActive = idx > 0 ? curActive.slice(0, idx) : [];
-            const lc = priorActive.length ? buildMemoryLifecycle(priorActive, getActiveEpisodes(store), { pruneStaleHooks: cfg?.memory?.postPruneStaleHooks !== false }) : null;
+            const priorActive = idx > 0 ? curActive.slice(0, idx).filter(r=>!r.muted && !invalidEvidence(r)) : [];
+            const priorIds = new Set(priorActive.map(r=>r.id));
+            const priorEpisodes = getActiveEpisodes(store).filter(ep=>!ep.muted && ep.turnIds?.length && ep.turnIds.every(id=>priorIds.has(id)));
+            const lc = priorActive.length ? buildMemoryLifecycle(priorActive, priorEpisodes, { pruneStaleHooks: cfg?.memory?.postPruneStaleHooks !== false }) : null;
             const openHooks = lc ? selectCacheStableOpenHooks(lc.activeOpenHooks || lc.openHooks) : [];
             const knownStateLines = priorActive.length ? buildL0KnownStateLines(priorActive, rec, prevRec) : [];
             const identityHints = {
@@ -13596,7 +14277,9 @@
                 input = { ...rec, cleanU: cleanSourceText(rec.rawU ?? rec.cleanU, rules), cleanA: cleanSourceText(rec.rawA ?? rec.cleanA, rules) };
                 if (!input.cleanA && !input.cleanU) return rec;
             }
-            const { sys, user } = buildLlmPacketMessages(input, anchor, openHooks, cfg, knownStateLines, identityHints);
+            const originalPacket = rec.packet, originalHash = rec.rawHash, originalStamp = rec.updatedAt, wasStored=store.recordsById?.has(rec.id);
+            const { sys, user, omitted, inputTokens } = memoryReview.preflight(input, anchor, openHooks, cfg, knownStateLines, identityHints);
+            store.lastPreflight = { turn: rec.turnIdx, inputTokens, omitted, excerpt: !cfg.memory?.analysisWindowTokens && ((input.cleanU||'').length>1800 || (input.cleanA||'').length>3200) };
             const out = await LLMProvider.call(cfg, sys, user, {
                 profile,
                 task,
@@ -13611,9 +14294,12 @@
             });
             if (out?.skipped) return rec;
             const parsed = parseFlatPacket(out?.content || '', { source: 'llm', allowBare: true });
-            if (!hasValidPacket(parsed)) {
+            if (!hasValidPacket(parsed) || (parsed.partial && hasValidPacket(originalPacket) && !originalPacket.partial)) {
                 throw new Error('4-axis packet parse failed');
             }
+            if ((wasStored && Array.isArray(store.manifest?.activeChain) && !store.manifest.activeChain.includes(rec.id) && !store.manifest.inheritedIds?.includes(rec.id)) || rec.locked || rec.muted || rec.rawHash !== originalHash || rec.updatedAt !== originalStamp || rec.packet !== originalPacket ||
+                (wasStored && store.recordsById.get(rec.id) !== rec)) throw new Error('분석 중 원문 또는 기억이 변경되어 결과를 폐기했습니다');
+            delete rec.reviewFailure;
             if (lc) bindResolvedHookIds(parsed, lc.allOpenHooks || []);
             rec.packet = parsed;
             if (input !== rec) { rec.cleanU = input.cleanU; rec.cleanA = input.cleanA; }
@@ -13758,25 +14444,23 @@
                 : 'other';
             return makeDeterministicStateId('cs_rel', subjectId, targetId, dim);
         };
-        const computeStateBasisFingerprint = (store) => {
-            const active = getActiveRecords(store);
-            const eps = getActiveEpisodes(store);
+        const computeStateBasisFingerprint = (store,active=getActiveRecords(store),eps=getActiveEpisodes(store)) => {
             const sup = Array.isArray(store?.supersededState) ? store.supersededState.slice(-6).map(d => `${d.turnId}:${d.turnIdx}`).join(',') : '';
             const sig = [
-                active.map(r => `${r.id}:${r.turnIdx}:${hasValidPacket(r.packet) ? fnv1a64(formatFlatPacket(r.packet)) : 'none'}`).join(','),
-                eps.map(e => `${e.id}:${e.seq}:${e.updatedAt || 0}`).join(','),
+                active.map(r => `${r.id}:${r.turnIdx}:${invalidEvidence(r)?1:0}:${r.rawHash||''}:${r.locked?1:0}:${r.muted?1:0}:${r.sourceReanalyzePending?1:0}:${r.yumiReanalyzePending?1:0}:${r.packet?.partial?1:0}:${hasValidPacket(r.packet) ? fnv1a64(formatFlatPacket(r.packet)) : 'none'}`).join(','),
+                eps.map(e => `${e.id}:${e.seq}:${e.updatedAt || 0}:${e.muted?1:0}:${e.locked?1:0}`).join(','),
                 sup
             ].join('|');
             return fnv1a64(sig);
         };
-        const createEmptyContinuityState = (store, scopeId = '') => ({
+        const createEmptyContinuityState = (store, scopeId = '', basis = '') => ({
             schema: CONTINUITY_STATE_SCHEMA,
             scopeKey: String(scopeId || store?.rawScopeId || store?.chatKey || ''),
             worldlineId: 'main',
             status: 'empty',
             reviewedThroughTurn: 0,
             changedThroughTurn: 0,
-            basisFingerprint: computeStateBasisFingerprint(store),
+            basisFingerprint: basis || computeStateBasisFingerprint(store),
             characters: [],
             relationships: [],
             world: [],
@@ -13832,11 +14516,29 @@
         };
         const isGoneStateValue = (v) => TRUST_GONE_RE.test(String(v ?? '')) && !TRUST_GONE_CANCEL_RE.test(String(v ?? '')) && !TRUST_GONE_NEG_RE.test(String(v ?? ''));
         // Prompt label for a field value: only non-default tiers get tagged.
+        const confidenceOf = ev => {
+            const level = (value, fallback) => ['H','M','L'].includes(value) ? value : fallback;
+            const inferred = tierOf(ev) === 'inferred';
+            return {
+                factConfidence: level(ev?.factConfidence, inferred ? 'L' : tierOf(ev) === 'locked' ? 'H' : 'M'),
+                interpretationConfidence: inferred ? level(ev?.interpretationConfidence, 'L') : null
+            };
+        };
+        const rememberField = (row, field, cause, verdict) => {
+            const old = row.fieldEvidence[field] || {};
+            const trail = Array.isArray(row.fieldTrail) ? row.fieldTrail : [];
+            row.fieldTrail = [...trail.slice(-47), { field, value: row.state[field], tier: tierOf(old),
+                ...confidenceOf(old), from: old.turnIdx, sourceId: old.turnId, until: cause.turnIdx,
+                replacedBy: cause.turnId, verdict }];
+        };
         const trustTagForField = (ev) => {
             if (!ev) return '';
             const tier = tierOf(ev);
             if (tier === 'locked') return ' [확정·고정]';
-            if (tier === 'inferred') return ' [추정]';
+            if (tier === 'inferred') {
+                const c = confidenceOf(ev);
+                return ' [추정] [사실 '+c.factConfidence+'·해석 '+c.interpretationConfidence+']';
+            }
             if (tier === 'past') return ' [과거]';
             return '';
         };
@@ -13879,7 +14581,8 @@
                 const clearTarget = effect === 'clear' ? field : normalizeStateText(rawVal);
                 if (!clearTarget || CONTINUITY_FORBIDDEN_KEYS.has(clearTarget.toLowerCase())) return false;
                 const hadValue = Object.prototype.hasOwnProperty.call(row.state, clearTarget);
-                if (!hadValue) return false;
+                if (!hadValue || (row.fieldLocks[clearTarget] && evidence?.source !== 'user_correction')) return false;
+                rememberField(row, clearTarget, evidence, 'clear');
                 delete row.state[clearTarget];
                 delete row.fieldEvidence[clearTarget];
                 row.clearedFieldEvidence[clearTarget] = { ...evidence, effect: 'clear' };
@@ -13897,6 +14600,8 @@
             } else {
                 evidence.tier = autoTier(evidence?.source, nextVal);
             }
+            if (evidence.source === 'user_correction') evidence.tier = 'locked';
+            Object.assign(evidence, confidenceOf(evidence));
             const isUserEdit = evidence.tier === 'locked';
             const prevRow = options?.prevRow;
             const existingVal = Object.prototype.hasOwnProperty.call(row.state, field) ? row.state[field] : undefined;
@@ -13921,6 +14626,11 @@
                 s => s.turn >= curFieldTurn && !stateSemanticEqual(s.val, nextVal)
             );
             if (existingVal !== undefined && stateSemanticEqual(existingVal, nextVal) && !hasCompetingBucketSibling) {
+                if (isUserEdit || (evidence.tier === 'observed' && tierOf(row.fieldEvidence[field]) === 'inferred')) {
+                    if (isUserEdit) row.fieldLocks[field] = true;
+                    row.fieldEvidence[field] = evidence;
+                    return true;
+                }
                 return false; // No-op suppression: preserve original evidence & changedThroughTurn
             }
             // Locked fields (user-anchored) are never silently overwritten by automated claims.
@@ -13936,7 +14646,13 @@
                 };
                 return false;
             }
-            if (!hasCompetingBucketSibling && prevRow?.state && Object.prototype.hasOwnProperty.call(prevRow.state, field) && stateSemanticEqual(prevRow.state[field], nextVal) && prevRow.fieldEvidence?.[field]) {
+            if (evidence.tier === 'inferred' && existingVal !== undefined && tierOf(row.fieldEvidence[field]) === 'observed') {
+                const prev = row.fieldEvidence[field] || {};
+                row.fieldEvidence[field] = { ...prev, disputed:true, hold:{...evidence,value:nextVal} };
+                return false;
+            }
+            if (!isUserEdit && existingVal === undefined && prevRow?.fieldEvidence?.[field]?.turnId === evidence.turnId &&
+                tierOf(prevRow?.fieldEvidence?.[field]) === evidence.tier && !hasCompetingBucketSibling && prevRow?.state && Object.prototype.hasOwnProperty.call(prevRow.state, field) && stateSemanticEqual(prevRow.state[field], nextVal) && prevRow.fieldEvidence?.[field]) {
                 row.state[field] = nextVal;
                 row.fieldEvidence[field] = safeClone(prevRow.fieldEvidence[field]);
                 return false;
@@ -13961,8 +14677,10 @@
                     };
                     return true;
                 }
+                rememberField(row, field, evidence, verdict);
                 row.fieldHistory[field] = {
                     value: existingVal,
+                    turnIdx: Number(prevEv?.turnIdx||0),
                     status: 'last_known',
                     verdict,
                     oldTier: prevEv ? tierOf(prevEv) : null,
@@ -13989,6 +14707,7 @@
                             supersededAtMs: Date.now()
                         };
                     }
+                    rememberField(row, sib.key, evidence, 'alias');
                     delete row.state[sib.key];
                     delete row.fieldEvidence[sib.key];
                 }
@@ -14075,6 +14794,9 @@
             // Phase 2 fieldQualifiers: carry the epistemic marker onto the field evidence.
             const itemQual = typeof rawItem === 'object' && rawItem ? String(rawItem.qualifier || '') : '';
             if (itemQual) evidence.qualifier = itemQual;
+            for (const key of ['factConfidence','interpretationConfidence']) {
+                if (['H','M','L'].includes(rawItem?.[key])) evidence[key] = rawItem[key];
+            }
             // Trust engine: a trailing epistemic marker in the value text implies inferred/past tier
             // even after parseFlatPacket stripped it into evidence.qualifier.
             if (itemQual) {
@@ -14165,8 +14887,13 @@
                 if (!seenSlugs.has(canonicalEntitySlug(canonName)) && rawSource && !coreSourceBoundName(entityName, rawSource) && !coreSourceBoundName(canonName, rawSource)) {
                     return false;
                 }
-                const charId = makeCharEntityId(canonName);
-                const row = upsertStateEntityRow(targetState.characters, charId, canonName, aliasIndex);
+                if (!rawItem?.manual && rawSource && /외모|눈동자|머리색|눈색|hair|appearance|eye/i.test(aspect) && v.length>=2 && rawSource.includes(v)) {
+                const owners = knownPool.filter(n=>n!==canonName && rawSource.includes(n+'의 '+v));
+                if (owners.length===1 && !rawSource.includes(canonName+'의 '+v) && !rawSource.includes(entityName+'의 '+v))
+                    throw new Error('속성 주체 확인 필요 · '+canonName+' / '+owners[0]);
+            }
+            const charId = makeCharEntityId(canonName);
+            const row = upsertStateEntityRow(targetState.characters, charId, canonName, aliasIndex);
                 const prevChar = prevBaseline?.characters?.find(c => c.id === charId);
                 if (setEntityStateFieldWithProvenance(row, aspect, v || k, evidence, { prevRow: prevChar, effect: rawItem?.effect })) {
                     mutated = true;
@@ -14274,7 +15001,7 @@
             const claims = [];
             for (const ax of AXES) {
                 const items = Array.isArray(pkt.axes?.[ax]) ? pkt.axes[ax] : [];
-                for (const item of items) claims.push({ axis: ax, item, source: sourceTag });
+                for (const item of items) claims.push({ axis: ax, item: sourceRecord.locked && item && typeof item==='object' ? {...item,manual:true} : item, source: sourceTag });
             }
             const resolvedSlugs = new Set();
             const pushResolvedClaim = (rk) => {
@@ -14322,6 +15049,7 @@
                         turnIdx,
                         turnId,
                         axis: claim.axis,
+                        key: String(claim.item?.key || claim.item?.k || '').slice(0,80),
                         reason: String(err?.message || err || 'claim_apply_failed')
                     });
                     quarantined += 1;
@@ -14366,15 +15094,18 @@
             }
             return state;
         };
-        const reduceContinuityState = (store, options = {}) => {
-            if (!store) return null;
-            const active = getActiveRecords(store);
-            const activeEps = getActiveEpisodes(store);
-            const nextBasis = computeStateBasisFingerprint(store);
+        const invalidEvidence = r => !r.locked && Boolean(r.sourceReanalyzePending || r.yumiReanalyzePending ||
+            (r.packetSourceHash && r.rawHash && r.packetSourceHash!==r.rawHash && ['inline','llm'].includes(r.packet?.source)));
+        const reduceContinuityState = (store, options = {}) => store
+            ? reduceSnapshot(store,options,getActiveRecords(store),getActiveEpisodes(store)) : null;
+        const reduceSnapshot = (store,options,allRecords,episodes,nextBasis=computeStateBasisFingerprint(store,allRecords,episodes)) => {
+            const active = allRecords.filter(r=>!r.muted&&!invalidEvidence(r));
+            const omittedIds = new Set(allRecords.filter(r=>r.muted||invalidEvidence(r)).map(r=>r.id));
+            const activeEps = episodes.filter(ep=>!ep.muted && !(ep.turnIds||[]).some(id=>omittedIds.has(id)));
             const prevBaseline = store.continuityState && store.continuityState.schema === CONTINUITY_STATE_SCHEMA
                 ? store.continuityState
                 : null;
-            const latestTurn = active.length ? Math.max(...active.map(r => Number(r.turnIdx || 0))) : 0;
+            const latestTurn = active.reduce((max,r)=>Math.max(max,Number(r.turnIdx||0)),0);
             let analyzedTurn = 0;
             for (const r of active) {
                 if (!r.muted && hasValidPacket(r.packet)) analyzedTurn = Math.max(analyzedTurn, Number(r.turnIdx || 0));
@@ -14382,7 +15113,7 @@
             for (const ep of activeEps) {
                 if (hasValidPacket(ep.packet)) analyzedTurn = Math.max(analyzedTurn, Number(ep.endTurnIdx || 0));
             }
-            const reviewedTurn = analyzedTurn || Number(prevBaseline?.reviewedThroughTurn || 0);
+            const reviewedTurn = Math.min(latestTurn, analyzedTurn || Number(prevBaseline?.reviewedThroughTurn || 0));
 
             if (prevBaseline && prevBaseline.basisFingerprint === nextBasis && options.force !== true) {
                 if (prevBaseline.reviewedThroughTurn !== reviewedTurn) {
@@ -14394,7 +15125,7 @@
             }
 
             const aliasIndex = buildEntityAliasIndex(active, activeEps, store.manifest?.charName ? [store.manifest.charName] : []);
-            const nextState = createEmptyContinuityState(store, options.scopeId || store.rawScopeId || store.chatKey);
+            const nextState = createEmptyContinuityState(store, options.scopeId || store.rawScopeId || store.chatKey, nextBasis);
             nextState.basisFingerprint = nextBasis;
             let lastChangedTurn = prevBaseline?.basisFingerprint === nextBasis ? Number(prevBaseline.changedThroughTurn || 0) : 0;
 
@@ -14467,11 +15198,28 @@
             const sortedActive = active.slice().sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0));
             for (const rec of sortedActive) {
                 if (!hasValidPacket(rec.packet)) continue;
-                if (epTurnSet.has(rec.id)) continue;
+                if (epTurnSet.has(rec.id) && !rec.locked) continue;
                 const res = applyPacketToContinuityState(nextState, rec, 'turn_l0', aliasIndex, prevBaseline, true);
                 if (res.mutated) lastChangedTurn = Math.max(lastChangedTurn, Number(rec.turnIdx || 0));
             }
 
+            // Reuse the lifecycle resolver for ambiguous keys instead of closing every namesake.
+            if(active.some(r=>r.packet?.axes?.P?.length)) {
+                const links=buildMemoryLifecycle(active,activeEps,{pruneStaleHooks:false});
+                if(links.ambiguous.size) {
+                    const distinct=t=>!links.ambiguous.has(normalizeIdToken(t.key));
+                    nextState.narrative.openThreads=nextState.narrative.openThreads.filter(distinct);
+                    nextState.narrative.resolvedThreads=nextState.narrative.resolvedThreads.filter(distinct);
+                    for(const h of links.allOpenHooks.filter(x=>!distinct(x))) {
+                        nextState.narrative.openThreads.push({key:h.key,text:h.text,turnIdx:h.turnIdx,turnId:h.recId,lifecycleId:h.hid});
+                    }
+                    nextState.pendingClaims.push(...links.pendingLinks);
+                }
+            }
+            const review=memoryReview.audit(allRecords,activeEps,nextState,true);
+            nextState.domainStatus=review.domains;
+            nextState.reviewedContinuous=review.continuous;
+            nextState.gapCount=review.count;
             applyStateCorrectionsToHead(nextState, store.stateCorrections, latestTurn || Infinity);
             nextState.reviewedThroughTurn = reviewedTurn;
             // Carry pruned-turn digests into the projected state so the formatter can surface them.
@@ -14492,13 +15240,12 @@
             store.stateDirty = true;
             return nextState;
         };
-        const projectLiveStateForResponse = (store, options = {}) => {
-            if (!store) return null;
-            const active = getActiveRecords(store);
-            const activeEps = getActiveEpisodes(store);
-            const curBasis = computeStateBasisFingerprint(store);
+        const projectLiveStateForResponse = (store, options = {}) => store
+            ? projectSnapshot(store,options,getActiveRecords(store),getActiveEpisodes(store)) : null;
+        const projectSnapshot = (store,options,active,activeEps) => {
+            const curBasis = computeStateBasisFingerprint(store,active,activeEps);
             if (!store.continuityState || store.continuityState.basisFingerprint !== curBasis) {
-                reduceContinuityState(store, options);
+                reduceSnapshot(store,options,active,activeEps,curBasis);
             }
             const projected = safeClone(store.continuityState || createEmptyContinuityState(store));
             const extraMicroRecords = Array.isArray(options?.extraMicroRecords) ? options.extraMicroRecords : [];
@@ -14507,7 +15254,7 @@
                 for (const rec of extraMicroRecords) {
                     applyPacketToContinuityState(projected, rec, 'live_micro_overlay', aliasIndex, store.continuityState, true);
                 }
-                const latestTurn = active.length ? Math.max(...active.map(r => Number(r.turnIdx || 0))) : 0;
+                const latestTurn = active.reduce((max,r)=>Math.max(max,Number(r.turnIdx||0)),0);
                 applyStateCorrectionsToHead(projected, store.stateCorrections, latestTurn || Infinity);
             }
             return projected;
@@ -15437,7 +16184,7 @@
             const cacheWarm = ttlMs > 0 && Number(prior.lastAt || 0) > 0 && (now - Number(prior.lastAt || 0)) < ttlMs && removed.size > 0;
             const hardCap = Math.floor(maxTok * 1.15);
             let cacheFrozen = false;
-            if (!opts.readOnly && kept > maxTok && orderIds.length > keepN) {
+            if ((!opts.readOnly || opts.simulate) && kept > maxTok && orderIds.length > keepN) {
                 if (cacheWarm && kept <= hardCap) {
                     cacheFrozen = true;
                 } else {
@@ -15629,7 +16376,36 @@
         //     a one-topic chat, which sit on the mean themselves, are not lost.
         // Lexical ranks, favorites, state, hooks and episodes are untouched, so a record that names
         // what the input names still scores through its lexical rank.
-        const selectSemanticEntries = (semScores = [], vectors = [], qVec = null, enabled = true, minSim = 0.15) => {
+        // With a fixed candidate list only (u_k - m_k) dot q changes.
+        // Reuse its cosine scores. Keep a single bounded row of offsets, no vector copies.
+        let lastContrast=null;
+        const vectorIds=new WeakMap();
+        let nextVectorId=0;
+        const vectorId=v=>{
+            if(!v)return 0;
+            if(!vectorIds.has(v))vectorIds.set(v,++nextVectorId);
+            return vectorIds.get(v);
+        };
+        const cachedContrast=(q,vectors,cosines)=>{
+            if(vectors.length>MAX_VECTOR_MEMO || vectors.length<SCENE_CONTRAST_MIN_DOCS)
+                return sceneContrastScores(q,vectors);
+            let sum=0;
+            for(const s of cosines)sum+=s;
+            if(!Number.isFinite(sum))return sceneContrastScores(q,vectors);
+            const prev=lastContrast;
+            if(prev && prev.order.length===vectors.length && vectors.every((v,i)=>vectorId(v)===prev.order[i])){
+                const {count,offsets}=prev;
+                return {count,scores:offsets.map((base,i)=>base===null?null:base+(count*cosines[i]-sum)/(count-1))};
+            }
+            const out=sceneContrastScores(q,vectors);
+            const {count,scores}=out;
+            if(count>=SCENE_CONTRAST_MIN_DOCS){
+                const offsets=scores.map((s,i)=>s===null?null:s-(count*cosines[i]-sum)/(count-1));
+                lastContrast={order:vectors.map(vectorId),offsets,count};
+            }
+            return out;
+        };
+        const selectSemanticEntries = (semScores = [], vectors = [], qVec = null, enabled = true, minSim = 0.15, reuse=false) => {
             const rawPass = [];
             for (let i = 0; i < semScores.length; i += 1) {
                 if (semScores[i] > minSim) rawPass.push(i);
@@ -15637,7 +16413,7 @@
             const stats = { applied: false, reason: enabled ? 'no_query' : 'off', considered: rawPass.length, removed: 0, rescued: 0 };
             const plain = new Set(rawPass);
             if (!enabled || !qVec || !rawPass.length) return { eligible: plain, stats };
-            const { scores: contrast, count } = sceneContrastScores(qVec, vectors);
+            const { scores: contrast, count } = reuse ? cachedContrast(qVec,vectors,semScores) : sceneContrastScores(qVec, vectors);
             if (count < SCENE_CONTRAST_MIN_DOCS) {
                 stats.reason = 'few_vectors';
                 return { eligible: plain, stats };
@@ -15682,6 +16458,113 @@
             return [...out];
         };
         const callbackHistoryByScope = new Map();
+        // Reuse the ranked shortlist, with one ephemeral selection per loaded chat.
+        const lastPassages = new WeakMap();
+        const evidenceTerms = text => [...new Set((String(text).slice(0,600).normalize('NFKC').toLowerCase()
+            .match(/[\p{L}\p{N}]{2,}/gu)||[]).map(w=>w.replace(/^([가-힣]{2,})(?:에게|에서|으로|은|는|이|가|을|를|의|와|과|에)$/,'$1'))
+            .filter(w=>! /^(어디|누구|언제|무엇|어떻게|그리고|지금|대한|알려줘|the|what|and|where|was)$/.test(w)))].slice(0,12);
+        const evidenceWindow = (text,terms,cap,truncate,preserve=false) => {
+            if(text.length<=cap || !terms.length) return truncate(text,cap);
+            const body=text.slice(0,48000).toLowerCase();
+            let best=0, start=0;
+            // Compare early mentions with later answers without scanning every occurrence.
+            const offsets=new Set([0]);
+            for(const word of terms){
+                for(const pos of [body.indexOf(word),body.lastIndexOf(word)]){
+                    if(pos>=0) offsets.add(Math.max(0,pos-Math.floor(cap/3)));
+                }
+            }
+            for(const offset of offsets){
+                const chunk=body.slice(offset,offset+cap-2);
+                let score=0;
+                for(let i=0;i<terms.length;i++){
+                    if(!chunk.includes(terms[i])) continue;
+                    score+=2;
+                    if(i && chunk.includes(terms[i-1]+' '+terms[i])) score++;
+                }
+                if(score>=best && score>0){ best=score; start=offset; }
+            }
+            // For short quotations prefer an intact clause over a mid-word slice.
+            // Stay extractive: never splice separated statements together.
+            if(preserve && cap>=16 && cap<=90 && text.length<=600){
+                let winner='', rank=0;
+                for(const match of text.matchAll(/[^.!?。！？;\n]+[.!?。！？;]*/gu)){
+                    const clause=match[0].trim(), lower=clause.toLowerCase();
+                    if(!clause || clause.length>cap) continue;
+                    const hits=terms.filter(w=>lower.includes(w)).length;
+                    const value=hits*4+Number(/\b(?:not|never|no|cannot)\b|n't|않|없|아니|못|\d/i.test(clause));
+                    if(hits && value>rank && !/^(?:but|however|instead|except|unless|하지만|그러나)\b/i.test(clause)){rank=value;winner=clause;}
+                }
+                if(winner && rank>=best*1.3 && !/\d\.\d/.test(text))return winner;
+                let left=start;
+                if(left && !/\s/.test(text[left-1])){
+                    const gap=text.slice(left,left+10).search(/\s/);
+                    if(gap>=0 && gap<cap/3)left+=gap+1;
+                }
+                // Keep nearby negation with the verb, including contracted forms.
+                const neg=text.slice(Math.max(0,left-14),left).match(/(?:\b(?:no|never|not|cannot|\w+n't)|안|못)\s+$/i);
+                if(neg)left-=neg[0].length;
+                const slice=text.slice(left,left+cap-(left?1:0));
+                if(left+slice.length>=text.length)return (left?'…':'')+slice;
+                const end=slice.lastIndexOf(' ',slice.length-1);
+                if(end>=slice.length*0.55)return (left?'…':'')+slice.slice(0,end).trimEnd()+'…';
+            }
+            return start?'…'+truncate(text.slice(start),cap-1):truncate(text,cap);
+        };
+        // Short, attributed dialogue has a different evidence pattern from a
+        // narrative packet. Calibrated on dialogue queries, with no term/ID lookup.
+        const dialogueEvidence = (body,named,when,sim,word,byRank,prev,next,left,right) => {
+            const text=body.slice(body.indexOf(':')+1).trimStart();
+            const self=/\b(i|we|my|our|me|us)\b/i.test(text);
+            const ask=/\?\s*$/.test(text);
+            const you=/\b(you|your)\b/i.test(text);
+            const date=/\b(last|yesterday|ago|week|month|today|year|recently|tomorrow|next|just|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d+)\b/i.test(text);
+            const past=/\b(\w+ed|went|got|had|was|were|took|saw|did|made|bought|met|lost|won|gave|came|found|began|been)\b/i.test(text);
+            const reaction=/^(wow|congrats|congratulations|cool|so happy|great|nice|that|good|sounds|glad|awesome|oh|what|yeah|of course|for sure|absolutely|i agree|thanks|yes|it was)\b/i.test(text);
+            const report=/\b(i|we) (?:just |recently |finally )?(?:\w+ed|went|got|had|was|were|took|saw|did|made|bought|met|lost|won|gave|came|found|began|have)\b/i.test(text);
+            const direct=sim+1.25*sim*sim+2.2*word+0.85*byRank;
+            const context=1.4*prev+0.4*next+1.7*left+right+1.55*Math.max(prev,next)+0.2*Math.min(prev,next);
+            const source=(named?0.65:0)+(self?(named? -0.15:-1.2):0)
+                -(ask?(self?0.32:0.65):0)-(you?(self?0.05:0.8):0)
+                +(report?0.25:0)-(reaction?0.3:0)+Math.min(1,body.length/200);
+            const temporal=(date?(when?1.5:0.5):0)+(when&&past?0.37:0);
+            return direct+context+source+temporal;
+        };
+        const choosePassages = (pool,query,limit,gate,positions,previous,adaptive) => {
+            const topics=adaptive?query.slice(0,600).split(/[?？;\n]+|\s+(?:그리고|또한|및|and|also)\s+/iu)
+                .map(evidenceTerms).filter(t=>t.length).slice(0,4):[];
+            const chosen=[], groups=new Set(), ages=new Set();
+            const best=Math.max(0,pool[0]?.score||0);
+            const rows=pool.map(t=>{
+                const r=t.rec, age=positions.get(r.id);
+                const band=age<12?'단기':age<60?'중기':'장기';
+                const group=normalizeIdToken(r.packet?.s||r.cleanA||'').slice(0,48)||r.id;
+                const body=topics.length>1?[r.cleanU,r.packet?.s,String(r.cleanA||'').slice(0,24000)].join(' ').normalize('NFKC').toLowerCase():'';
+                return {...t,band,group,hits:topics.map(words=>words.filter(w=>body.includes(w)).length)};
+            });
+            const take=r=>{ chosen.push(r); groups.add(r.group); ages.add(r.band); };
+            if(topics.length>1){
+                for(let i=0;i<topics.length && chosen.length<limit;i++){
+                    if(chosen.some(r=>r.hits[i]===topics[i].length)) continue;
+                    const winner=rows.filter(r=>!chosen.includes(r) && r.hits[i] && (r.lex>0 || r.sem>0.35))
+                        .sort((a,b)=>b.hits[i]-a.hits[i]||b.score-a.score)[0];
+                    if(winner) take(winner);
+                }
+            }
+            while(chosen.length<limit){
+                const rank=r=>r.score*(1+(previous?.has(r.rec.id)?0.035:0)-
+                    (groups.has(r.group)?0.32:0)-(ages.has(r.band)?0.09:0));
+                let next,highest=-Infinity;
+                for(const row of rows){
+                    if(chosen.includes(row) || (chosen.length && row.score<best*gate)) continue;
+                    const value=rank(row);
+                    if(value>highest){next=row;highest=value;}
+                }
+                if(!next) break;
+                take(next);
+            }
+            return {chosen,topics};
+        };
         const buildRecallContext = async (store, messages = [], options = {}) => {
             const cfg = options?.cfg || MemoryEngine.CONFIG;
             const totalBudget = Math.max(800, Number(options?.totalBudgetChars || cfg?.memory?.recallBudgetChars || 20000));
@@ -15694,8 +16577,14 @@
             const pruneStale = (options?.postPruneStaleHooks ?? cfg?.memory?.postPruneStaleHooks) !== false;
             const cutInfo = options?.cutInfo || null;
             const visMessages = cutInfo?.removedSet?.size ? filterCutMessages(messages, cutInfo) : messages;
-            const active = getActiveRecords(store);
-            const activeEps = getActiveEpisodes(store);
+            const excluded = new Set();
+            const records=getActiveRecords(store), episodes=getActiveEpisodes(store);
+            const active = records.filter(r=>{
+                if(!r.muted && !invalidEvidence(r)) return true;
+                excluded.add(r.id);
+                return false;
+            });
+            const activeEps = episodes.filter(ep=>!ep.muted && !(ep.turnIds||[]).some(id=>excluded.has(id)));
             const activeChainIds = Array.isArray(store?.manifest?.activeChain) ? store.manifest.activeChain : [];
             const recentStart = Math.max(0, activeChainIds.length - excludeRecent);
             const recentIdSet = new Set(activeChainIds.slice(recentStart));
@@ -15732,10 +16621,13 @@
                 }
                 return '';
             })();
+            const scene=excluded.has(store.manifest.lastSceneHead?.id)?null:store.manifest.lastSceneHead;
             const rawBaseQuery = stripProviderTraces(options?.queryText || liveTailU || livePrevA || active[active.length - 1]?.cleanU || '');
+            const sceneHint=adaptiveEnabled && !options.queryText && rawBaseQuery.length<14 && !livePrevA
+                ? [scene?.loc,...(scene?.cast||[]).slice(0,3)].filter(Boolean).join(' ').slice(0,100):'';
             const queryText = (!options?.queryText && livePrevA && !rawBaseQuery.includes(livePrevA.slice(0, 40)))
                 ? [rawBaseQuery, livePrevA].filter(Boolean).join('\n')
-                : rawBaseQuery;
+                : [rawBaseQuery,sceneHint].filter(Boolean).join(' ');
             const focusText = stripProviderTraces(options?.focusText || liveTailU || '');
 
             const explicitIntent = ['state', 'narrative', 'verbatim', 'balanced'].includes(String(options?.queryIntent || '').trim())
@@ -15802,8 +16694,8 @@
 
             const maxRecTurn = active.reduce((mx, r) => Math.max(mx, Number(r?.turnIdx || 0)), 0);
             const latestTurnNum = Math.max(active.length, maxRecTurn);
-            const projectedState = projectLiveStateForResponse(store, { scopeId: store.rawScopeId || store.chatKey });
-            const rawHeadTime = String(store?.manifest?.lastSceneHead?.time || projectedState?.narrative?.sceneTime || '').trim();
+            const projectedState = projectSnapshot(store, { scopeId: store.rawScopeId || store.chatKey },records,episodes);
+            const rawHeadTime = String(scene?.time || projectedState?.narrative?.sceneTime || '').trim();
             const activeSceneTime = pickNewerSceneTime(rawHeadTime, options?.liftedStatusTime || '');
             if (activeSceneTime && projectedState?.narrative && activeSceneTime !== projectedState.narrative.sceneTime) {
                 projectedState.narrative.sceneTime = activeSceneTime;
@@ -15814,7 +16706,7 @@
                 const tStr = String(r?.computedTime?.display || r?.packet?.time || '').trim();
                 if (tIdx > 0 && tStr && tStr !== '불명') turnTimeByTurn.set(tIdx, tStr);
             }
-            const lifecycle = buildMemoryLifecycle(active, activeEps, { pruneStaleHooks: pruneStale });
+            const lifecycle = buildMemoryLifecycle(active.filter(r=>!r.muted), activeEps.filter(e=>!e.muted), { pruneStaleHooks: pruneStale });
             // Cite source evidence even when the summarizer omitted the event. Never promote a question to a fact.
             const rankEvidence = [];
             for (let i = active.length - 1; i >= 0 && rankEvidence.length < 3; i--) {
@@ -15826,9 +16718,9 @@
                     if (rankEvidence.length >= 3) break;
                 }
             }
-            const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, store?.manifest?.lastSceneHead?.loc || '', activeSceneTime, {
+            const statePromptBlock = formatContinuityStateForPrompt(projectedState, latestTurnNum, scene?.loc || '', activeSceneTime, {
                 text: focusText || queryText,
-                cast: Array.isArray(store?.manifest?.lastSceneHead?.cast) ? store.manifest.lastSceneHead.cast : [],
+                cast: Array.isArray(scene?.cast) ? scene.cast : [],
                 resolvedHooks: lifecycle.recentResolvedHooks || [],
                 turnTimeByTurn
             });
@@ -15874,7 +16766,14 @@
             let qVec = null;
             if (prof && (focusText || queryText) && (store.vectorsById.size > 0 || (olderEps.length > 0 && store.episodeVectorsById.size > 0))) {
                 try {
-                    const rawQ = await MemoryEngine.EmbeddingEngine.getEmbedding((focusText || queryText).slice(0, 1200));
+                    // Qwen3 distinguishes search queries from documents. Keep stored vectors unchanged.
+                    const input=(focusText || queryText).slice(0,1200);
+                    const useInstruction=adaptiveEnabled && /(?:^|\/)qwen3-embedding(?:$|[-:])/i.test(cfg?.embed?.model||'')
+                        && /[a-z]/i.test(input) && !/[가-힣]/.test(input) && !/^\s*Instruct:/i.test(input);
+                    const embeddingInput=useInstruction
+                        ? ('Instruct: Retrieve the dialogue utterance that provides evidence answering the question about past conversations.\nQuery: '+input).slice(0,1200)
+                        : input;
+                    const rawQ = await MemoryEngine.EmbeddingEngine.getEmbedding(embeddingInput);
                     if (Array.isArray(rawQ) && rawQ.length) qVec = new Float32Array(rawQ);
                 } catch (_) {}
             }
@@ -15900,20 +16799,29 @@
                 };
             });
 
-            const l0Corpus = prepareBm25Corpus(docEntries);
+            const question=adaptiveEnabled && qIntent!=='verbatim' && questionWords(focusText||rawBaseQuery);
+            const koQuestion=adaptiveEnabled && qIntent!=='verbatim' && /[가-힣]/.test(focusText||rawBaseQuery)
+                && /언제|어디|누구|무엇|어떻게|왜|기억나|[?？]/.test(focusText||rawBaseQuery);
+            const linkedQuery=Boolean(question||koQuestion);
+            const period=linkedQuery ? queryPeriod(focusText||rawBaseQuery) : null;
+            const timeQuestion=/^when\b|언제/i.test(focusText||rawBaseQuery);
+            const subjects=linkedQuery ? new Set(question ? question.split(' ') : evidenceTerms(focusText||rawBaseQuery)) : null;
+            const large = docEntries.length>MAX_BM25_DOC_CACHE;
+            const l0Corpus = large ? scoreLargeCorpus(docEntries,store.chatKey,queryText,focusText,question) : prepareBm25Corpus(docEntries);
             bm25CacheHits += l0Corpus.cacheHits;
             bm25CacheMisses += l0Corpus.cacheMisses;
-            const cScores = scoreBm25Query(queryText, l0Corpus);
-            const fScores = focusText && focusText !== queryText ? scoreBm25Query(focusText, l0Corpus) : cScores;
-            const cMax = Math.max(1, ...cScores);
-            const fMax = Math.max(3, ...fScores);
+            const cScores = large ? l0Corpus.c : scoreBm25Query(queryText, l0Corpus,question);
+            const fScores = large ? l0Corpus.f : focusText && focusText !== queryText ? scoreBm25Query(focusText, l0Corpus,question) : cScores;
+            const cMax = cScores.reduce((m,x)=>Math.max(m,x),1);
+            const fMax = fScores.reduce((m,x)=>Math.max(m,x),3);
             const lexScoreByIdx = new Float64Array(docEntries.length);
             for (let i = 0; i < docEntries.length; i += 1) {
                 lexScoreByIdx[i] = ((fScores[i] / fMax) * 2.4) + (cScores[i] / cMax);
             }
             const lexRankMap = sharedRanks(lexScoreByIdx, s => s > 0);
-            const topLex = Math.max(1, ...lexScoreByIdx);
+            const topLex = lexScoreByIdx.reduce((m,x)=>Math.max(m,x),1);
 
+            const queryLength=qVec?vectorLength(qVec):0;
             const semVectors = new Array(docEntries.length).fill(null);
             const semScores = docEntries.map((d, i) => {
                 if (!qVec) return 0;
@@ -15921,7 +16829,7 @@
                 if (!isVectorProfileMatch(ve, prof, cfg, qVec.length)) return 0;
                 const rv = decodeCachedVector(store.chatKey, d.rec.id, ve);
                 semVectors[i] = rv || null;
-                return rv ? cosineSimilarity(qVec, rv) : 0;
+                return rv ? cosineSimilarity(qVec, rv,queryLength) : 0;
             });
             const secretBoundaryOf = (rec) => {
                 const tags = rec?.extTags;
@@ -15951,6 +16859,7 @@
             };
             const formatSecretBoundaryBadge = (sb) => {
                 if (!sb) return '';
+                if(sb.hiddenFrom.length && sb.knownBy.length) return '[비밀경계: '+sb.hiddenFrom.slice(0,3).join(', ')+' 모름] [확인된 인지자 '+sb.knownBy.filter(n=>!sb.hiddenFrom.includes(n)).slice(0,3).join(', ')+']';
                 if (sb.hiddenFrom.length) return `[비밀경계: ${sb.hiddenFrom.slice(0, 3).join(', ')} 모름]`;
                 if (sb.knownBy.length) return `[비밀경계: ${sb.knownBy.slice(0, 3).join(', ')}만 앎]`;
                 return '[비밀경계: 비공개]';
@@ -15961,7 +16870,7 @@
                 if (sb) secretByRecId.set(d.rec.id, sb);
             });
             const contrastEnabled = options?.sceneContrast !== undefined ? options.sceneContrast !== false : (cfg?.memory?.sceneContrast !== false);
-            const semSelection = selectSemanticEntries(semScores, semVectors, qVec, contrastEnabled);
+            const semSelection = selectSemanticEntries(semScores, semVectors, qVec, contrastEnabled,0.15,queryLength>0 && Number.isFinite(queryLength));
             if (semSelection.stats.applied && secretByRecId.size) {
                 for (let i = 0; i < docEntries.length; i += 1) {
                     if (semScores[i] > 0.15 && secretByRecId.has(docEntries[i].rec.id) && !semSelection.eligible.has(i)) {
@@ -15971,9 +16880,32 @@
                     }
                 }
             }
-            const semOrder = semScores.map((s, i) => ({ i, s })).filter(x => semSelection.eligible.has(x.i)).sort((a, b) => b.s - a.s);
+            // Rank alone loses the difference between a close match and a weak one.
+            // Use only the existing filtered candidates; do not request more vectors.
+            let simSum=0, simCount=0, simPeak=0;
+            if(linkedQuery && qVec){
+                for(let i=0;i<semScores.length;i++){
+                    if(!semVectors[i]) continue;
+                    simSum+=semScores[i];
+                    simCount++;
+                    if(semSelection.eligible.has(i)) simPeak=Math.max(simPeak,semScores[i]);
+                }
+            }
+            const simMean=simSum/Math.max(1,simCount);
+            const simSpread=simPeak-simMean;
             const semRankMap = sharedRanks(semScores, (s, i) => semSelection.eligible.has(i));
             const fusedTurns = semRankMap.size > 0;
+            // Reuse the existing lexical index and scene-filtered semantic ranks.
+            const matches=linkedQuery ? lexScoreByIdx.map((score,i)=>{
+                const rank=semRankMap.get(i);
+                const word=score/topLex;
+                if(!fusedTurns) return word;
+                if(!rank) return 0.32*word;
+                const byRank=1/(1+0.6*(rank-1));
+                const relative=simSpread>0.0001 ? Math.max(0,(semScores[i]-simMean)/simSpread) : 0;
+                const meaning=simCount>=12 && simSpread>0.0001 ? 0.55*byRank+0.45*relative*relative : byRank;
+                return 0.32*word+0.68*meaning;
+            }) : null;
 
             // DA-style usage reinforcement: frequently recalled memories get a small score boost when relevant,
             // decaying progressively when not recently recalled so past arcs fade instead of self-amplifying.
@@ -15997,6 +16929,11 @@
                 return base;
             };
 
+            const rules = memoryReview.lenses(cfg?.memory?.memoryLenses);
+            const lensQuery = String(focusText || rawBaseQuery || '').toLowerCase();
+            const enabledLenses = rules.filter(l=>lensQuery.includes(l.name.toLowerCase()) || l.include.some(w=>lensQuery.includes(w)));
+            const transcript=question && fusedTurns && simCount>=12 && simSpread>0.0001 &&
+                docEntries.slice(0,12).filter(({rec})=>!rec.cleanU && /^[^:\n]{1,45}:\s/.test(rec.cleanA)).length>=9;
             const scoredTurns = docEntries.map((d, i) => {
                 const lex = lexScoreByIdx[i];
                 const semRank = semRankMap.get(i) || 0;
@@ -16022,8 +16959,52 @@
                     ? (hookRes?.allResolved ? 0.12 : (hookRes?.someResolved ? 0.06 : 0))
                     : 0;
                 const usageBoost = (lex > 0 || semRank > 0) ? usageBoostOf(d.rec) : 0;
-                const totalScore = rrf + intentProfile.timeDecayWeight * timeDecay + emoBoost + favBoost + usageBoost - stalePenalty - resolvedHookPenalty;
-                return { rec: d.rec, score: totalScore, sem: semScores[i], lex };
+                let relevance=rrf;
+                if(linkedQuery){
+                    const direct=matches[i];
+                    // Only immediate, contiguous evidence. Never route a private
+                    // observation into a public answer through its neighbours.
+                    const neighbour=step=>{
+                        const j=i+step, other=docEntries[j]?.rec;
+                        if(!other || Number(other.turnIdx)!==Number(d.rec.turnIdx)+step ||
+                            secretByRecId.has(other.id) || secretByRecId.has(d.rec.id)) return 0;
+                        if(Math.abs(step)===2){
+                            const mid=docEntries[i+step/2]?.rec;
+                            if(Number(mid?.turnIdx)!==Number(d.rec.turnIdx)+step/2 || secretByRecId.has(mid.id)) return 0;
+                        }
+                        return matches[j];
+                    };
+                    const prev=neighbour(-1), next=neighbour(1);
+                    const left=fusedTurns?neighbour(-2):0, right=fusedTurns?neighbour(2):0;
+                    const context=fusedTurns ? 0.24*prev+0.42*next+0.04*(left+right) : 0.55*prev+0.26*next;
+                    relevance=direct+context;
+                    if(relevance>0){
+                        const eventDate=period && parseStoryDate(d.rec.computedTime?.display||d.rec.packet?.time);
+                        const body=String(d.rec.cleanA||'').slice(0,1200);
+                        const speaker=/^([^:\n]{1,45}):\s/.exec(body)?.[1]?.toLowerCase();
+                        const named=speaker && subjects.has(speaker);
+                        const ask=/[?？]\s*$/.test(body);
+                        if(transcript && speaker && !d.rec.cleanU && !hasValidPacket(d.rec.packet)){
+                            const relative=semRank?Math.max(0,(semScores[i]-simMean)/simSpread):0;
+                            const support=dialogueEvidence(body,named,timeQuestion,relative,lex/topLex,
+                                semRank?1/(1+0.6*(semRank-1)):0,prev,next,left,right);
+                            relevance=Math.max(0.001,0.2*(support+0.25));
+                        }else if(fusedTurns){
+                            const self=/\b(i|we|my|our|me|us)\b|(?:나는|내가|저는|제가|우리)/i.test(body);
+                            const date=/\b(last|yesterday|ago|week|month|today|year|recently|tomorrow|next|just|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d+)\b|어제|오늘|내일|지난|최근|\d+[년월일시]/i.test(body);
+                            relevance+=0.2*Math.sqrt(direct*context);
+                            // A brief acknowledgement is weaker evidence than a report of an event.
+                            const reported=/\b(\w+ed|went|got|had|was|were|took|saw|did|made|bought|met|lost|won|gave|came|found|began|been)\b|[했됐었았]\S*/i.test(body);
+                            const detail=Math.pow(Math.max(40,Math.min(200,body.length))/100,0.25);
+                            relevance*=(named?2.15:1)*(ask?0.68:1)*(self?1.5:1)*(date?(timeQuestion?1.95:1.25):1)
+                                *(reported?1.2:1)*detail;
+                        }else relevance*=(named?1.65:1)*(ask?0.74:1);
+                        if(eventDate) relevance*=period(eventDate.day);
+                    }
+                }
+                const totalScore = relevance + intentProfile.timeDecayWeight * timeDecay * (transcript?0.03:linkedQuery?0.15:1) + emoBoost + favBoost + usageBoost - stalePenalty - resolvedHookPenalty;
+                const lenses = memoryReview.match(enabledLenses,d.rec);
+                return { rec: d.rec, score: totalScore+(lenses.length?0.045:0), sem: semScores[i], lex, lenses, supported:relevance>0 };
             }).sort((a, b) => b.score - a.score);
 
             if (qIntent === 'verbatim' && scoredTurns.length > 0) {
@@ -16102,7 +17083,7 @@
                 if (matchedEpCandidates.length > 0 && intentProfile.recalledEpsMax > 0) {
                     const topEpScore = matchedEpCandidates[0].score;
                     const gated = [matchedEpCandidates[0]];
-                    for (let k = 1; k < matchedEpCandidates.length && gated.length < intentProfile.recalledEpsMax; k += 1) {
+                    for (let k = 1; k < matchedEpCandidates.length && gated.length < Math.min(intentProfile.recalledEpsMax,Math.max(1,Math.floor(totalBudget/1800))); k += 1) {
                         if (topEpScore > 0 && matchedEpCandidates[k].score < topEpScore * intentProfile.recalledEpsGate) break;
                         gated.push(matchedEpCandidates[k]);
                     }
@@ -16151,6 +17132,7 @@
             };
             const renderDynamicSection = (sec) => {
                 const lines = [sec.head];
+                if(sec.head==='[PAST EPISODES]' && sec.entries.some(e=>/^\d+ /.test(e.text))) lines.push('Turn Speaker: quote');
                 let group = '';
                 for (const e of sec.entries) {
                     if (e.group && e.group !== group) {
@@ -16165,12 +17147,19 @@
                 .filter(sec => sec.entries.length > 0 || sec.initial === 0)
                 .map(renderDynamicSection)
                 .join('\n\n');
+            if(projectedState?.gapCount && projectedState.reviewedContinuous<projectedState.reviewedThroughTurn) {
+                const uncertain=Object.values(projectedState.domainStatus||{}).filter(d=>d.status==='not_updated'||d.status==='conflict');
+                if(uncertain.length) pushDynamicSection('[MEMORY COVERAGE]',[{text:'Last confirmed only · '+uncertain.map(d=>d.name+' T'+d.through).join(', ')+' · Missing turns are unknown, not evidence of removal.',drop:0}]);
+            }
             if (rankEvidence.length) pushDynamicSection('[RANK HISTORY | latest confirmed change per character supersedes older ranks]', rankEvidence);
             if (statePromptBlock) {
                 const stateLines = statePromptBlock.split('\n');
-                pushDynamicSection(stateLines[0], stateLines.slice(1));
+                pushDynamicSection(stateLines[0], stateLines.slice(1).map((text,i)=>({text,keep:i===0 && text.length<240})));
+                }
+            if(secretByRecId.size || projectedState?.pendingClaims?.length){
+                    pushDynamicSection('[KNOWLEDGE LIMITS]',[{text:'Keep secrets scoped to confirmed knowers. Never infer disclosure from presence or recall. Unverified claims cannot override current facts.',keep:true}]);
             }
-            const head = store.manifest.lastSceneHead;
+            const head = scene;
             if (head && (head.s || head.loc)) {
                 const headTime = pickNewerSceneTime(head.time || '', activeSceneTime);
                 const headLag = Math.max(0, latestTurnNum - Number(head.turnIdx || 0));
@@ -16263,7 +17252,7 @@
             // The newest turns may be excluded from the recall corpus; pull them straight from the store.
             for (const id of (Array.isArray(store?.manifest?.activeChain) ? store.manifest.activeChain.slice().reverse() : [])) {
               const rec = store?.recordsById?.get?.(id);
-              if (!rec) continue;
+              if (!rec || rec.muted || invalidEvidence(rec)) continue;
               noteRecentAxisTurn(rec, scoredTurns.find(s => s.rec.id === rec.id) || null);
               if (recentAxisById.size >= AXIS_RECENT_TURNS) break;
             }
@@ -16272,6 +17261,7 @@
             const topTurnIds = new Set(topTurns.map(s => s.rec.id));
             const axisTurns = [...topTurns, ...recentAxisTurns.filter(s => !topTurnIds.has(s.rec.id))];
             const axisLines = [];
+            const axisSources=new Map();
             const seenPKeys = new Set();
             const emittedPFullNormSet = new Set();
             const emittedPNorms = [];
@@ -16331,6 +17321,11 @@
             const explicitPastRecall = /(?:그때|그\s*때|예전|과거|기억|생각나|되짚|회상|그날|당시|remember|recall|back\s+then|that\s+time|used\s+to)/i
                 .test(`${focusText || ''} ${options?.queryText || ''}`);
             const AXIS_STALE_AGE = STALE_TURN_AGE;
+            // A named promise question is specific enough for historical lookup.
+            // Keep deadline, resolution, supersession and dormancy checks intact.
+            const asksPromise=linkedQuery && /약속|공약|\bpromis(?:e|es|ed)\b/i.test(focusText||rawBaseQuery);
+            const namedPromise=key=>asksPromise && String(key||'').split(/[.\s]+/).some(w=>
+                w.length>=2 && !/^(?:약속|공약|promises?)$/i.test(w) && queryTokenSet.has(w.toLowerCase()));
             for (const ax of AXES) {
                 const axLimit = intentProfile.axisCap(ax);
                 const items = [];
@@ -16352,7 +17347,7 @@
                                     const dot = lagRk.indexOf('.');
                                     const lagField = dot > 0 ? lagRk.slice(dot + 1).trim() : lagRk;
                                     const lagBucket = CHAR_FIELD_SYNONYM_BUCKET(lagField);
-                                    const normActLoc = normalizeIdToken(store?.manifest?.lastSceneHead?.loc || '');
+                                    const normActLoc = normalizeIdToken(scene?.loc || '');
                                     if (lagBucket === '__action__' || lagBucket === '__body__' || lagBucket === '__state__' || EPHEMERAL_SPEECH_FIELD_RE.test(lagField)) continue;
                                     if (lagBucket === '__location__' && ((normActLoc && normalizeIdToken(lagRt) && normalizeIdToken(lagRt) !== normActLoc) || LAG_TRANSIENT_LOCATION_RE.test(lagRt))) continue;
                                     if (lagBucket !== '__identity__' && lagBucket !== '__outfit__' && lagBucket !== '__inventory__' && isLagEphemeralActionValue(lagRt)) continue;
@@ -16374,7 +17369,7 @@
                                 if (axAge >= 8 && eSalience < 0.42 && !itemQueried) continue;
                             }
                             if (ax === 'W' && !DURABLE_W_RE.test(`${rk} ${rt}`)) {
-                                const normActLocW = normalizeIdToken(store?.manifest?.lastSceneHead?.loc || '');
+                                const normActLocW = normalizeIdToken(scene?.loc || '');
                                 const isOffSceneW = Boolean(normActLocW && normalizeIdToken(rk) && normalizeIdToken(rk) !== normActLocW);
                                 if (isOffSceneW && axAge >= 1 && EPHEMERAL_WORLD_VAL_RE.test(rt)) continue;
                                 // Prune [W] items whose condition was already closed by a later resolved hook
@@ -16442,7 +17437,7 @@
                             const pAge = Math.max(0, maxRecTurn - itemTurn);
                             const pHasSched = P_SCHED_TS_RE.test(`${rk || ''} ${rt || ''}`);
                             const pSalience = pAge <= 0 ? 1 : Math.pow(0.5, pAge / (pHasSched ? 24 : 8));
-                            if (pruneStale && !pHasSched && pAge >= AXIS_STALE_AGE && !explicitPastRecall) continue;
+                            if (pruneStale && !pHasSched && pAge >= AXIS_STALE_AGE && !explicitPastRecall && !namedPromise(rk)) continue;
                             if (pruneStale && !pHasSched && pAge >= 10 && pSalience < 0.42 && !(stItem.sem >= 0.35 || hookQueryOverlap(`${rk || ''} ${rt || ''}`))) continue;
                             const latestMatch = nk && lifecycle.latestHookByKey?.get(nk);
                             if (latestMatch && Number(latestMatch.turnIdx || 0) > itemTurn) continue;
@@ -16483,6 +17478,11 @@
                             ? `[T${stItem.rec.turnIdx} · ${turnDayInfo.shortMd}(${turnDayInfo.elapsed})]`
                             : `[T${stItem.rec.turnIdx}]`;
                         items.push(`- ${turnTag} ${formattedItem}${reconSuffix}${secBadge}`);
+                        if(linkedQuery && !sb && !reconSuffix && typeof it?.text==='string' && it.text.length>=20 && !it.qualifier){
+                            const sources=axisSources.get(stItem.rec.id)||[];
+                            sources.push(it.text.trim());
+                            axisSources.set(stItem.rec.id,sources);
+                        }
                         if (items.length >= axLimit) break;
                     }
                     if (items.length >= axLimit) break;
@@ -16557,7 +17557,8 @@
                 .sort((a, b) => Number(a.turnIdx || 0) - Number(b.turnIdx || 0));
             if (topOpenHooks.length) {
                 // Lowest effective salience goes first on budget pressure
-                pushDynamicSection('[OPEN HOOKS]', topOpenHooks.map(h => ({
+                pushDynamicSection('[OPEN HOOKS]', topOpenHooks.map((h,i) => ({
+                    keep:i===0 && formatOpenHookBody(h).length<180,
                     text: `- [T${h.turnIdx}] ${h._body || formatOpenHookBody(h)}`,
                     drop: Math.round((1.5 - Math.min(1.5, h._effScore)) * 1000)
                 })));
@@ -16602,7 +17603,7 @@
                 })));
             }
             const headSummaryNorm = normalizeIdToken(head?.s || '');
-            const flashbackCands = topTurns
+            const flashbackCands = scoredTurns.slice(0,linkedQuery?48:adaptiveEnabled?24:12)
                 .filter((t) => {
                     if (!(t.rec.cleanA || t.rec.cleanU) || isAlreadyVisibleRecord(t.rec)) return false;
                     const sNorm = normalizeIdToken(t.rec.packet?.s || '');
@@ -16611,14 +17612,90 @@
                     }
                     return true;
                 });
-            const flashbackTurns = [];
-            if (flashbackCands.length > 0 && intentProfile.flashbackMax > 0) {
-                const topFbScore = Number(flashbackCands[0].score || 0);
-                flashbackTurns.push(flashbackCands[0]);
-                for (let k = 1; k < flashbackCands.length && flashbackTurns.length < intentProfile.flashbackMax; k += 1) {
-                    if (topFbScore > 0 && Number(flashbackCands[k].score || 0) < topFbScore * intentProfile.flashbackGate) break;
-                    flashbackTurns.push(flashbackCands[k]);
+            const tail=flashbackCands.splice(24);
+            const request=String(options.queryText||focusText||rawBaseQuery);
+            const terms=evidenceTerms(request);
+            const prior=lastPassages.get(store);
+            const stable=prior && terms.some(t=>prior.terms.includes(t)) ? prior.ids:null;
+            // Count distance on this branch only, including its inherited prefix.
+            const positions=new Map([...flashbackCands,...tail].map(t=>[t.rec.id,0]));
+            let ordinal=0;
+            for(const r of active) {
+                if(positions.has(r.id)) positions.set(r.id,active.length-1-ordinal);
+                ordinal++;
+            }
+            // Spend the existing excerpt allowance across short evidence units.
+            // State/verbatim queries keep their original caps and fidelity.
+            const expand=linkedQuery && !['state','verbatim'].includes(qIntent) && flashbackCands.filter(t=>t.supported).length>intentProfile.flashbackMax;
+            const allowance=Math.min(Math.floor(totalBudget*0.38),intentProfile.flashbackMax*(intentProfile.uCap+intentProfile.aCap));
+            const shortEvidence=expand && flashbackCands.slice(0,8).every(({rec})=>
+                (rec.cleanU||'').length+(rec.cleanA||'').length<=360);
+            const minUnit=shortEvidence?(transcript?64:84):240;
+            // Broad questions need room for evidence scattered across sessions.
+            const broad=/\b(?:and|both|many|list|different|all|have|has|are|were|do|does|activities|types|kinds)\b|그리고|여러|모두|각각|목록/i.test(request);
+            const structured=shortEvidence && !transcript && axisLines.length>=3 && flashbackCands.slice(0,6).every(t=>hasValidPacket(t.rec.packet));
+            const maxUnits=shortEvidence ? (transcript?(broad?24:16):structured?5:18) : 6;
+            const limit=expand?Math.max(intentProfile.flashbackMax,Math.min(maxUnits,Math.floor(allowance/minUnit))):intentProfile.flashbackMax;
+            const eligiblePassages=expand ? flashbackCands.filter((t,i)=>i<intentProfile.flashbackMax || t.supported || t.rec.favorite) : flashbackCands;
+            const {chosen:flashbackTurns,topics}=choosePassages(eligiblePassages,request,limit,
+                limit>intentProfile.flashbackMax?(fusedTurns?0.045:0.16):intentProfile.flashbackGate,positions,stable,adaptiveEnabled);
+            // One hop from the strongest sources. No persistent graph, reranking
+            // or new retrieval calls. Only use the already filtered active branch.
+            const bridges=new Map();
+            if(shortEvidence && (transcript || structured) && linkedQuery && flashbackTurns.length>intentProfile.flashbackMax){
+                const seen=new Set(flashbackTurns.map(t=>t.rec.id));
+                const nodes=flashbackTurns.slice(0,6).concat(eligiblePassages.filter(t=>!seen.has(t.rec.id)),tail).filter(t=>!secretByRecId.has(t.rec.id));
+                const keys=new Map(), freq=new Map();
+                for(const {rec:r} of nodes){
+                    const body=String(r.cleanA||'').slice(0,600).replace(/^[^:\n]{1,32}:\s/,'');
+                    const words=transcript ? [...new Set(body.toLowerCase().match(/[a-z]{4,}/g)||[])].slice(0,12) :
+                        evidenceTerms([r.packet?.loc,...(Array.isArray(r.packet?.cast)?r.packet.cast.slice(0,4):[]),body].join(' '))
+                        .filter(w=>/[가-힣]/.test(w)||w.length>=4);
+                    keys.set(r.id,words);
+                    for(const w of words)freq.set(w,(freq.get(w)||0)+1);
                 }
+                const anchors=flashbackTurns.slice(0,6).filter(t=>keys.has(t.rec.id));
+                const extra=[];
+                for(const t of nodes){
+                    const r=t.rec;
+                    if(seen.has(r.id) || !t.supported || (r.cleanA||'').length+(r.cleanU||'').length>360)continue;
+                    let best=0,link='';
+                    for(const {rec:a} of anchors){
+                        const same=keys.get(r.id).filter(w=>freq.get(w)<=5 && keys.get(a.id).includes(w));
+                        const adjacent=Math.abs(positions.get(r.id)-positions.get(a.id))===1 &&
+                            Math.abs(r.turnIdx-a.turnIdx)===1;
+                        const score=same.length+(adjacent?1:0);
+                        if(score>best){best=score;link=same[0]||'';}
+                    }
+                    if(best && !r.computedTime?.display && !r.cleanU)extra.push({t,best,link});
+                }
+                const room=Math.min(transcript?(broad?3:1):2,Math.floor(allowance/(transcript?50:minUnit))-flashbackTurns.length);
+                for(const {t,link} of extra.sort((a,b)=>b.best-a.best||b.t.score-a.t.score).slice(0,Math.max(0,room))){
+                    bridges.set(t.rec.id,link);
+                    flashbackTurns.push({...t,band:positions.get(t.rec.id)<12?'단기':positions.get(t.rec.id)<60?'중기':'장기'});
+                }
+            }
+            const compact=flashbackTurns.length>intentProfile.flashbackMax;
+            // Give unused space from shorter sources to the strongest passages.
+            let spare=0;
+            const shares=flashbackTurns.map(({rec})=>{
+                const unit=Math.floor((compact?allowance:totalBudget*0.38)/flashbackTurns.length);
+                if(!compact) return unit;
+                // Reserve a readable fragment for each supporting turn, then
+                // finish the strongest sources before lengthening weaker ones.
+                const minimum=shortEvidence ? Math.min(unit,rec.cleanU?94:transcript?Math.max(30,(rec.cleanA?.match(/^[^:\n]{1,32}:\s/)?.[0].length||0)+20):54) : unit;
+                const used=Math.min(minimum,(rec.cleanU||'').length+(rec.cleanA||'').length);
+                spare+=unit-used;
+                return used;
+            });
+            for(let i=0;i<shares.length && spare>0;i++){
+                const r=flashbackTurns[i].rec;
+                const target=Math.min(intentProfile.uCap,(r.cleanU||'').length)+Math.min(intentProfile.aCap,(r.cleanA||'').length);
+                // Preserve full primary evidence, then bound secondary quotations.
+                if(shortEvidence && !(transcript && target<=70) && i>=(broad?5:4) && !r.favorite && !secretByRecId.has(r.id)) continue;
+                const extra=Math.min(spare,Math.max(0,target-shares[i]));
+                shares[i]+=extra;
+                spare-=extra;
             }
             const flashbackChangesById = new Map();
             for (const { rec } of flashbackTurns) {
@@ -16631,15 +17708,211 @@
             // flags a promise made there that has since closed (so it is not revived), and the same
             // moment rests for a few turns so callbacks rotate.
             const memoryCallbacks = [];
+            if (flashbackTurns.length) {
+                // in rank order: the lowest-ranked excerpt goes first
+                pushDynamicSection('[PAST EPISODES]', flashbackTurns.map(({ rec },index) => {
+                    const share=shares[index];
+                    const uShare=compact ? Math.min(intentProfile.uCap,(rec.cleanU||'').length,Math.max(share-(rec.cleanA||'').length,Math.floor(share*0.30))) : Math.max(48,Math.floor(share*0.30));
+                    const cleanU = evidenceWindow(stripResidualMediaStatusTags(stripProviderTraces(rec.cleanU || '')), terms,
+                        Math.min(intentProfile.uCap,uShare),truncateAtSentenceBoundary);
+                    const response=stripResidualMediaStatusTags(stripProviderTraces(rec.cleanA || ''));
+                    const prefix=compact ? response.match(/^[^:\n]{1,32}:\s/)?.[0]||'' : '';
+                    const cap=Math.min(intentProfile.aCap,compact?share-uShare:Math.max(100,Math.floor(share*0.7)));
+                    const cleanA=prefix+evidenceWindow(response.slice(prefix.length),bridges.get(rec.id)?[...terms,bridges.get(rec.id)]:terms,Math.max(1,cap-prefix.length),truncateAtSentenceBoundary,compact && (transcript||structured));
+                    const excerpt = compact&&!cleanU ? 'A: '+cleanA : `U: ${cleanU}\nA: ${cleanA}`.trim();
+                    const recAgo = agoOf(rec.computedTime?.display || rec.packet?.time || '');
+                    const sb = secretByRecId.get(rec.id);
+                    const secBadge = sb ? ` ${formatSecretBoundaryBadge(sb)}` : '';
+                    const hookRes = lifecycle.getTurnHookResolution?.(rec);
+                    const labelPreview = hookRes?.closedLabels?.slice(0, 2).join(', ') || '';
+                    const outcomes=(hookRes?.outcomes||[]).filter(o=>!recentClosedHooks.some(h=>h.id===o.lifecycleId));
+                    const successor = outcomes.slice(0,2).map(o=>' [T'+o.turn+' '+o.status+(o.reason?' · '+o.reason:'')+']').join('');
+                    const resolvedBadge = hookRes?.closed > 0
+                        ? (hookRes.allResolved
+                            ? ` [⚠️ 과거 약속/요구 해소·무효됨 — 재요구 금지${labelPreview ? `: ${labelPreview}` : ''}]`
+                            : ` [⚠️ 일부 과거 약속 해소됨${labelPreview ? `: ${labelPreview}` : ''}]`)
+                        : '';
+                    // The excerpt is a snapshot of that turn; name what has changed since so it is
+                    // read as the past (and can be contrasted with the present) rather than as now.
+                    const changes = formatChangesSince(flashbackChangesById.get(rec.id) || []);
+                    const changeBadge = changes ? ` [이후 변화(현재 우선): ${changes}]` : '';
+                    if (changeBadge) reconStats.changeBadges += 1;
+                    if(compact && prefix && !cleanU && !rec.computedTime?.display && !recAgo && !sb && !resolvedBadge && !successor && !changeBadge){
+                        return transcript?rec.turnIdx+' '+cleanA:'[T'+rec.turnIdx+'] '+cleanA;
+                    }
+                    return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}${recAgo ? ` · ${recAgo}` : ''}]${secBadge}${resolvedBadge}${successor}${changeBadge}\n${excerpt}`;
+                }));
+            }
+
+            let staticBlock = sParts.length ? sParts.join('\n\n') : '';
+            const past=dSections.find(sec=>sec.head==='[PAST EPISODES]');
+            const passages=new Map(flashbackTurns.map((t,i)=>[t.rec.id,past.entries[i].text]));
+            if(compact){
+                // Keep question/answer runs together in reading order. Their
+                // original drop priority and per-turn boundaries stay intact.
+                const runs=[];
+                for(const entry of past.entries.slice().sort((a,b)=>flashbackTurns[a.drop].rec.turnIdx-flashbackTurns[b.drop].rec.turnIdx)){
+                    const rec=flashbackTurns[entry.drop].rec;
+                    let run=runs.at(-1);
+                    if(!run || run.last+1!==Number(rec.turnIdx) || run.private || secretByRecId.has(rec.id)){
+                        run={priority:entry.drop,entries:[],private:secretByRecId.has(rec.id)};
+                        runs.push(run);
+                    }
+                    run.last=Number(rec.turnIdx);
+                    run.priority=Math.min(run.priority,entry.drop);
+                    run.entries.push(entry);
+                }
+                past.entries=runs.sort((a,b)=>a.priority-b.priority).flatMap(run=>run.entries);
+                // Share the speaker heading only for isolated secondary fragments.
+                // Keep complete quotes, adjacent exchanges and protected entries intact.
+                if(transcript){
+                    const groups=new Map();
+                    for(const run of runs){
+                        if(run.private || run.entries.length!==1 || run.priority<5)continue;
+                        const e=run.entries[0], rec=flashbackTurns[e.drop].rec;
+                        const match=/^(\d+) ([\p{L}][\p{L} .'-]{0,30}): (.+)$/u.exec(e.text);
+                        if(!match || rec.favorite || !match[3].includes('…') || e.text.endsWith(rec.cleanA))continue;
+                        const name=match[2];
+                        if(!groups.has(name))groups.set(name,[]);
+                        groups.get(name).push({e,rec,line:match[1]+' '+match[3]});
+                    }
+                    const packed=new Set();
+                    for(const [name,items] of groups){
+                        if(items.length<2)continue;
+                        for(const {e,rec,line} of items){
+                            e.group=name+':';
+                            e.text=line;
+                            passages.set(rec.id,line);
+                            packed.add(e);
+                        }
+                    }
+                    if(packed.size)past.entries=past.entries.filter(e=>!packed.has(e)).concat([...packed]);
+                }
+            }
+            let dynamicBlock = renderDynamicBlock();
+            const allocations = [];
+            const candidateRows = dSections.map(sec=>({head:sec.head.slice(0,64),n:sec.entries.length}));
+            let budgetDroppedEntries = 0;
+            if (staticBlock.length + dynamicBlock.length > totalBudget && dynamicBlock.length > 0) {
+                // Reserve the actual fixed prefix, including the separator, when it
+                // leaves room for Live. Never truncate rules or mutate the cache prefix.
+                const room=totalBudget-staticBlock.length-(staticBlock?2:0);
+                const maxDyn = room>=400 ? room : Math.max(400, totalBudget - Math.min(staticBlock.length, Math.floor(totalBudget * 0.45)));
+                if (dynamicBlock.length > maxDyn) {
+                    // Whole entries go, the latest section's weakest first, so what the budget
+                    // keeps is never cut mid-sentence (the earlier char slice cut the last
+                    // [PAST EPISODES] excerpt wherever the budget ran out).
+                    const queue = [];
+                    dSections.forEach((sec, si) => {
+                        if (sec.keepAll) return;
+                        for (const e of sec.entries) {
+                            if (!e.keep) queue.push({ sec, e, si });
+                        }
+                    });
+                    // Share spare Live space across active sections. Protected lines never enter this queue.
+                    const weights=dSections.map(sec=>!sec.entries.some(e=>!e.keep)||sec.keepAll?0:
+                        /PAST|EPISODE/.test(sec.head)?(qIntent==='narrative'||qIntent==='verbatim'?4:2):
+                        /STATE|AXIS/.test(sec.head)?(qIntent==='state'?4:2):/HOOK/.test(sec.head)?2:1);
+                    const sum=weights.reduce((a,b)=>a+b,0)||1;
+                    const available=Math.max(0,maxDyn-dSections.reduce((n,s)=>n+s.head.length+s.entries.filter(e=>s.keepAll||e.keep).reduce((v,e)=>v+e.text.length,0),0));
+                    const pressure=new Map();
+                    const focusTerms=linkedQuery?terms.filter(t=>t.length>=2).slice(0,16):[];
+                    for (let i=0;i<dSections.length;i++) {
+                        const target=Math.floor(available*weights[i]/sum);
+                        allocations[i]=target;
+                        let used=0;
+                        for (const e of dSections[i].entries.filter(e=>!e.keep).sort((a,b)=>a.drop-b.drop)){
+                            used+=e.text.length+1;
+                            // Avoid starving the leading entity, world, narrative and pending
+                            // claims when expanded excerpts compete for the same Live budget.
+                            const primary=compact && dSections[i].head==='[AXIS SUMMARY]' && e.drop<=AXES.length;
+                            const focused=focusTerms.length && /CONTINUITY STATE|AXIS SUMMARY|PAST EPISODES/.test(dSections[i].head)
+                                ? focusTerms.reduce((n,t)=>n+Number(e.text.toLowerCase().includes(t)),0):0;
+                            const owner=linkedQuery && dSections[i].head.includes('CONTINUITY STATE') &&
+                                e.text.match(/^- (?:\[World\] )?([^:]{2,60}):/u)?.[1];
+                            const targeted=owner && request.toLowerCase().includes(owner.toLowerCase());
+                            pressure.set(e,targeted?0.001:(primary?0.25:1)*used/Math.max(1,target)/(1+focused*8));
+                        }
+                    }
+                    queue.sort((a,b)=>(pressure.get(b.e)-pressure.get(a.e)) || (b.si-a.si) || (b.e.drop-a.e.drop));
+                    for (const q of queue) {
+                        if (dynamicBlock.length <= maxDyn) break;
+                        const at = q.sec.entries.indexOf(q.e);
+                        if (at < 0) continue;
+                        q.sec.entries.splice(at, 1);
+                        budgetDroppedEntries += 1;
+                        dynamicBlock = renderDynamicBlock();
+                    }
+                    if (dynamicBlock.length > maxDyn) {
+                        // Only protected lines are left and still over: keep whole lines.
+                        const cut = dynamicBlock.lastIndexOf('\n', maxDyn);
+                        dynamicBlock = cut > 0
+                            ? `${dynamicBlock.slice(0, cut).trimEnd()}\n...[trimmed]`
+                            : `${truncateAtSentenceBoundary(dynamicBlock, maxDyn)}\n...[trimmed]`;
+                    }
+                }
+            }
+            // A surviving axis can cover the exact same statement. Do this
+            // after pruning, never losing both copies or removing a caveat.
+            if(compact && past && !dynamicBlock.endsWith('...[trimmed]')){
+                const axes=dSections.find(sec=>sec.head==='[AXIS SUMMARY]');
+                let changed=false;
+                const quoted=new Set();
+                // Prefer a complete source over a clipped duplicate, otherwise keep the
+                // highest-ranked copy. Never collapse distinct speaker, time or user context.
+                const repeatSensitive=timeQuestion || /몇|횟수|다시|반복|언제|처음|마지막|순서|how many|times|again|often|first|last|when|before|after/i.test(request);
+                const bestCopy=new Map();
+                if(!repeatSensitive){
+                    for(const e of past.entries){
+                        const r=flashbackTurns[e.drop].rec;
+                        const raw=String(r.cleanA||'').trim();
+                        if(raw.length<20 || r.favorite || r.cleanU || r.computedTime?.display || r.packet?.time ||
+                            secretByRecId.has(r.id) || hasValidPacket(r.packet) || !e.text.endsWith(raw))continue;
+                        if(e.text!==r.turnIdx+' '+raw && e.text!=='[T'+r.turnIdx+'] '+raw &&
+                            e.text!=='- [T'+r.turnIdx+']\nA: '+raw)continue;
+                        const existing=bestCopy.get(raw);
+                        if(!existing || e.drop<existing.drop)bestCopy.set(raw,e);
+                    }
+                }
+                past.entries=past.entries.filter(e=>{
+                    const r=flashbackTurns[e.drop].rec;
+                    if(bestCopy.size && !r.favorite && !r.cleanU && !r.computedTime?.display && !r.packet?.time &&
+                        !secretByRecId.has(r.id) && !hasValidPacket(r.packet)){
+                        const copy=bestCopy.get(String(r.cleanA||'').trim());
+                        if(copy && copy!==e && (/^\d+ /.test(e.text) || e.text.startsWith('[T'+r.turnIdx+'] ') ||
+                            e.text.startsWith('- [T'+r.turnIdx+']\nA: '))){
+                            passages.delete(r.id);
+                            changed=true;
+                            return false;
+                        }
+                    }
+                    if(r.favorite || r.cleanU || r.computedTime?.display || secretByRecId.has(r.id) ||
+                        !e.text.startsWith('- [T'+r.turnIdx+']\nA: ')) return true;
+                    const text=String(r.cleanA||'').trim();
+                    const inAxis=axisSources.get(r.id)?.includes(text) &&
+                        axes?.entries.some(a=>a.text.startsWith('- [T'+r.turnIdx+'] ') && a.text.includes(text));
+                    // Only fold identical, complete narration with no user text or badges.
+                    // Count/date questions can depend on repeated occurrences.
+                    if(!inAxis){
+                        if(text.length<20 || !e.text.endsWith('A: '+text) || repeatSensitive || !axisSources.size) return true;
+                        if(!quoted.has(text)){quoted.add(text);return true;}
+                    }
+                    passages.delete(r.id);
+                    changed=true;
+                    return false;
+                });
+                if(changed) dynamicBlock=renderDynamicBlock();
+            }
+            const delivered=flashbackTurns.filter(t=>passages.get(t.rec.id)&&dynamicBlock.includes('\n'+passages.get(t.rec.id)));
             const callbacksOn = options?.memoryCallbacks !== undefined ? options.memoryCallbacks !== false : (cfg?.memory?.memoryCallbacks !== false);
-            if (callbacksOn && qIntent !== 'state' && flashbackTurns.length) {
+            if (callbacksOn && qIntent !== 'state' && delivered.length) {
                 const inputText = String(focusText || queryText || '');
                 const cueHit = MEMORY_CALLBACK_CUE_RE.test(inputText);
                 const nameKeys = new Set([...factIndex.byName.keys(), ...activeCast.map(c => normalizeIdToken(c)), normalizeIdToken(charLabel)]);
                 const stems = callbackStemsOf(inputText, nameKeys);
                 const scopeKey = String(store.rawScopeId || store.chatKey || '');
                 const history = callbackHistoryByScope.get(scopeKey) || new Map();
-                for (const t of flashbackTurns) {
+                for (const t of delivered) {
                     const rec = t.rec;
                     if (secretByRecId.has(rec.id)) continue;
                     const pkt = rec.packet || {};
@@ -16680,65 +17953,7 @@
                     while (callbackHistoryByScope.size > 64) callbackHistoryByScope.delete(callbackHistoryByScope.keys().next().value);
                 }
             }
-            if (flashbackTurns.length) {
-                // in rank order: the lowest-ranked excerpt goes first
-                pushDynamicSection('[PAST EPISODES]', flashbackTurns.map(({ rec }) => {
-                    const cleanU = truncateAtSentenceBoundary(stripResidualMediaStatusTags(stripProviderTraces(rec.cleanU || '')), intentProfile.uCap);
-                    const cleanA = truncateAtSentenceBoundary(stripResidualMediaStatusTags(stripProviderTraces(rec.cleanA || '')), intentProfile.aCap);
-                    const excerpt = `U: ${cleanU}\nA: ${cleanA}`.trim();
-                    const recAgo = agoOf(rec.computedTime?.display || rec.packet?.time || '');
-                    const sb = secretByRecId.get(rec.id);
-                    const secBadge = sb ? ` ${formatSecretBoundaryBadge(sb)}` : '';
-                    const hookRes = lifecycle.getTurnHookResolution?.(rec);
-                    const labelPreview = hookRes?.closedLabels?.slice(0, 2).join(', ') || '';
-                    const resolvedBadge = hookRes?.closed > 0
-                        ? (hookRes.allResolved
-                            ? ` [⚠️ 과거 약속/요구 해소·무효됨 — 재요구 금지${labelPreview ? `: ${labelPreview}` : ''}]`
-                            : ` [⚠️ 일부 과거 약속 해소됨${labelPreview ? `: ${labelPreview}` : ''}]`)
-                        : '';
-                    // The excerpt is a snapshot of that turn; name what has changed since so it is
-                    // read as the past (and can be contrasted with the present) rather than as now.
-                    const changes = formatChangesSince(flashbackChangesById.get(rec.id) || []);
-                    const changeBadge = changes ? ` [이후 변화(현재 우선): ${changes}]` : '';
-                    if (changeBadge) reconStats.changeBadges += 1;
-                    return `- [T${rec.turnIdx}${rec.computedTime?.display ? ` · ${rec.computedTime.display}` : ''}${recAgo ? ` · ${recAgo}` : ''}]${secBadge}${resolvedBadge}${changeBadge}\n${excerpt}`;
-                }));
-            }
-
-            let staticBlock = sParts.length ? sParts.join('\n\n') : '';
-            let dynamicBlock = renderDynamicBlock();
-            let budgetDroppedEntries = 0;
-            if (staticBlock.length + dynamicBlock.length > totalBudget && dynamicBlock.length > 0) {
-                const maxDyn = Math.max(400, totalBudget - Math.min(staticBlock.length, Math.floor(totalBudget * 0.45)));
-                if (dynamicBlock.length > maxDyn) {
-                    // Whole entries go, the latest section's weakest first, so what the budget
-                    // keeps is never cut mid-sentence (the earlier char slice cut the last
-                    // [PAST EPISODES] excerpt wherever the budget ran out).
-                    const queue = [];
-                    dSections.forEach((sec, si) => {
-                        if (sec.keepAll) return;
-                        for (const e of sec.entries) {
-                            if (!e.keep) queue.push({ sec, e, si });
-                        }
-                    });
-                    queue.sort((a, b) => (b.si - a.si) || (b.e.drop - a.e.drop));
-                    for (const q of queue) {
-                        if (dynamicBlock.length <= maxDyn) break;
-                        const at = q.sec.entries.indexOf(q.e);
-                        if (at < 0) continue;
-                        q.sec.entries.splice(at, 1);
-                        budgetDroppedEntries += 1;
-                        dynamicBlock = renderDynamicBlock();
-                    }
-                    if (dynamicBlock.length > maxDyn) {
-                        // Only protected lines are left and still over: keep whole lines.
-                        const cut = dynamicBlock.lastIndexOf('\n', maxDyn);
-                        dynamicBlock = cut > 0
-                            ? `${dynamicBlock.slice(0, cut).trimEnd()}\n...[trimmed]`
-                            : `${truncateAtSentenceBoundary(dynamicBlock, maxDyn)}\n...[trimmed]`;
-                    }
-                }
-            }
+            if(!options.readOnly) lastPassages.set(store,{terms,ids:new Set(delivered.map(t=>t.rec.id))});
             const topIds = new Set(topTurns.map(t => t.rec.id));
             // DA-style: reinforce recalled memories (usedCount + lastUsedAt) so frequently useful ones score higher next time.
             if (options?.readOnly !== true) {
@@ -16793,13 +18008,14 @@
                 memoryCallbacks,
                 results,
                 stats: {
+                    candidateTurns: scoredTurns.length,
                     matchedTurns: topTurns.length,
                     matchedEpisodes: pickedEps.length,
                     matchedOlderEpisodes: recalledOlderEps.length,
                     queryIntent: qIntent,
                     bm25CacheHits,
                     bm25CacheMisses,
-                    mode: (semOrder.length > 0 || recalledOlderEps.some(ep => store.episodeVectorsById.has(ep.id))) ? 'semantic_hybrid' : 'bm25_lexical',
+                    mode: (fusedTurns || recalledOlderEps.some(ep => store.episodeVectorsById.has(ep.id))) ? 'semantic_hybrid' : 'bm25_lexical',
                     cutIndex: Number(cutInfo?.cutIndex ?? -1),
                     omittedCount: Number(cutInfo?.omittedCount || 0),
                     cacheFrozen: Boolean(cutInfo?.cacheFrozen),
@@ -16807,6 +18023,14 @@
                     reviewedThroughTurn: Number(projectedState?.reviewedThroughTurn || 0),
                     turnLag: Math.max(0, latestTurnNum - Number(projectedState?.reviewedThroughTurn || 0)),
                     budgetDroppedEntries,
+                    sections:candidateRows.map((row,i)=>({...row,kept:dSections[i].entries.filter(e=>dynamicBlock.includes(e.text)).length,target:allocations[i]})),
+                    candidates:scoredTurns.slice(0,24).map(({rec,lenses})=>({turn:rec.turnIdx,lenses,
+                        reason:flashbackTurns.some(t=>t.rec.id===rec.id)
+                            ? (passages.get(rec.id)&&dynamicBlock.includes('\n'+passages.get(rec.id))?'발췌 포함 · '+flashbackTurns.find(t=>t.rec.id===rec.id).band:passages.has(rec.id)?'예산 제외':'축 요약 또는 원문과 중복')
+                            :topIds.has(rec.id)?'축 요약 후보 · 직접 발췌 제외':'점수 순위 제외'})),
+                    delivery:{...(bridges.size?{linked:delivered.filter(t=>bridges.has(t.rec.id)).length}:{}),...(compact?{compact:true}:{}),excluded:excluded.size,topics:topics.length,covered:topics.filter(words=>delivered.some(t=>words.some(w=>passages.get(t.rec.id).normalize('NFKC').toLowerCase().includes(w)))).length,
+                        excerpts:delivered.map(t=>({id:t.rec.id,turn:t.rec.turnIdx,band:t.band,chars:passages.get(t.rec.id).length}))},
+                    pendingLinks:lifecycle.pendingLinks,
                     sceneContrast: semSelection.stats,
                     temporalRecall: { ...reconStats },
                     memoryCallbacks: memoryCallbacks.length,
@@ -16921,12 +18145,15 @@
             };
         };
 
-        const saveManualPacket = async (chatKey, targetId, rawPacketText, isEp = false, label = '') => {
+        const saveManualPacket = async (chatKey, targetId, rawPacketText, isEp = false, label = '', expected = null) => {
             const parsed = parseFlatPacket(rawPacketText, { source: 'manual', allowBare: true });
             if (!hasValidPacket(parsed)) throw new Error('Invalid packet format');
             const store = await loadChatStore(chatKey);
             const target = (isEp ? store.episodesById : store.recordsById).get(targetId);
             if (!target) throw new Error('Target record not found');
+            if (expected && (Number(target.updatedAt||0) !== expected.updatedAt || formatFlatPacket(target.packet||emptyPacket('none')) !== expected.text))
+                throw new Error('편집 중 기억이 바뀌었습니다. 최신 내용을 확인한 후 다시 저장하세요.');
+            delete target.reviewFailure;
             target.packet = parsed;
             target.locked = true;
             target.updatedAt = Date.now();
@@ -16946,6 +18173,25 @@
             return target;
         };
 
+        // Viewer/status reads can be the first observer of a swipe or deletion.
+        const syncAndNotify = async (store, chat, label, options) => {
+            const result = await syncLiveChat(store, chat, label, options);
+            if (result.reverted) await MemorySync.notifyTurnRevertedIfNeeded(store, options?.scope, result);
+            return result;
+        };
+        const viewerFields = store => {
+            const fields = [];
+            for (const row of store.continuityState?.characters || []) {
+                for (const [field,value] of Object.entries(row.state || {})) {
+                    const ev = row.fieldEvidence?.[field];
+                    fields.push({targetId:row.id,targetName:row.name,field,value,...confidenceOf(ev),
+                        tier:tierOf(ev),turn:ev?.turnIdx,locked:!!row.fieldLocks?.[field],hold:ev?.hold?.value});
+                }
+                for (const h of row.fieldTrail || []) fields.push({targetId:row.id,targetName:row.name,
+                    ...h,turn:h.from,historical:true});
+            }
+            return fields.slice(-300);
+        };
         const getViewerSnapshot = async (options = {}) => {
             const scope = await resolveCurrentChatScope(options?.fresh !== false);
             if (!scope?.chat) {
@@ -16968,7 +18214,7 @@
             const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
             if (options?.syncLive !== false) {
                 const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
-                await syncLiveChat(store, scope.chat, scope.label, { lore, scope, char: scope.char });
+                await syncAndNotify(store, scope.chat, scope.label, { lore, scope, char: scope.char });
                 if (store.manifestDirty || store.dirtyChunks?.size > 0 || store.dirtyVecChunks?.size > 0) {
                     await saveChatStore(store, scope.label).catch(() => undefined);
                 }
@@ -16987,9 +18233,10 @@
                 cleanU: String(r.cleanU || ''),
                 cleanA: String(r.cleanA || ''),
                 sourceMode: r.sourceMode || 'standard',
+                importedFrom: r.importedFrom || '',
                 packetSourceMode: r.packetSourceMode || '',
                 yumiReanalyzePending: Boolean(r.yumiReanalyzePending),
-                sourceReanalyzePending: Boolean(r.sourceReanalyzePending),
+                sourceReanalyzePending: invalidEvidence(r) && !r.yumiReanalyzePending,
                 usage: r.usage ? safeClone(r.usage) : null,
                 packet: safeClone(r.packet || emptyPacket('none')),
                 computedTime: safeClone(r.computedTime || null),
@@ -17027,7 +18274,12 @@
                 chatKey: store.chatKey,
                 rawScopeId: scope.rawScopeId,
                 label: scope.label || '',
+                charName: String(store.manifest.charName || scope.char?.name || '').trim(),
                 records,
+                review: memoryReview.audit(activeRecs, activeEps, projectLiveStateForResponse(store)),
+                preflight: store.lastPreflight || null,
+                fields: viewerFields(store),
+                corrections: (store.stateCorrections || []).filter(c => !c.revoked && c.domain === 'character').slice(-100),
                 episodes,
                 storyClock,
                 dormantCount: Number(store.manifest.dormantCount || 0),
@@ -17210,7 +18462,7 @@
             const scope = await resolveCurrentChatScope(true);
             if (scope?.chat && scope.chatKey === chatKey) {
                 const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
-                await syncLiveChat(store, scope.chat, scope.label, { lore, scope, char: scope.char });
+                await syncAndNotify(store, scope.chat, scope.label, { lore, scope, char: scope.char });
             }
             const rec = store.recordsById.get(targetId);
             if (!rec) throw new Error('대상 턴을 찾을 수 없습니다.');
@@ -17225,13 +18477,12 @@
             const active = getActiveRecords(store);
             const idx = active.indexOf(rec);
             const prevRec = idx > 0 ? active[idx - 1] : null;
-            const prevPacketMode = rec.packetSourceMode || '';
+            if (idx < 0) throw new Error('현재 활성 기록에서 제외된 턴입니다.');
+            const previousPacket = rec.packet;
             await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework' });
-            if (!hasValidPacket(rec.packet)) throw new Error('AI 연결 설정이 없거나 요약에 실패했습니다.');
-            if ((prevPacketMode !== 'yumi' && rec.packetSourceMode === 'yumi') || (prevPacketMode !== 'bridge' && rec.packetSourceMode === 'bridge')) {
-                invalidateTurnForUpgrade(store, rec.id);
-                try { if (typeof ExtensionKernel !== 'undefined') ExtensionKernel.resetStaticPrefixLock?.(chatKey); } catch (_) {}
-            }
+            if (previousPacket === rec.packet || !hasValidPacket(rec.packet)) throw new Error('AI 연결 설정이 없거나 요약에 실패했습니다.');
+            invalidateTurnForUpgrade(store, rec.id);
+            ExtensionKernel.resetStaticPrefixLock?.(chatKey);
             if (cfg?.memory?.autoEmbed && embeddingProfileKey(cfg)) {
                 await embedRecords(store, [rec], cfg).catch(() => 0);
             }
@@ -17296,12 +18547,13 @@
             }
             return {
                 schema: 'libra.mem.backup.v1',
+                exportKind: 'full',
                 exportedAt: new Date().toISOString(),
                 sourceChatKey: store.chatKey,
                 sourceScopeId: rawScopeId,
                 liveTurnBase: liveTurnBaseOf(store),
                 ...(options.includeDormant ? { activeIds: getActiveRecords(store).map(r => r.id) } : {}),
-                storyClockSeed: store.manifest.storyClock || store.manifest.storyClockSeed || null,
+                storyClockSeed: safeClone(store.manifest.storyClockSeed || store.manifest.storyClock || null),
                 records: safeClone(records),
                 vectors: safeClone(vectors),
                 episodes: safeClone(episodes),
@@ -17335,11 +18587,12 @@
             const hasMatch = liveSource.some(r => matching.has(r.id));
             const switchedFrom = mode === 'restore' && canSync && sourceRecords.length && !hasMatch &&
                 (fromOtherChat || (liveSource.length && !targetTurns.length)) ? 'restore' : '';
-            const isMig = mode !== 'restore' || !!switchedFrom;
+            const isMig = mode !== 'restore' ? !(hasMatch && !fromOtherChat) : !!switchedFrom;
             m.branchProbe = 'done';
             store.manifestDirty = true;
             if (!isMig && Number.isSafeInteger(payload.liveTurnBase) && payload.liveTurnBase >= 0) m.liveTurnBase = payload.liveTurnBase;
             report({ phase: 'records', total: payload.records.length, episodes: Array.isArray(payload.episodes) ? payload.episodes.length : 0 });
+            if (options.onProgress) await new Promise(resolve => setTimeout(resolve, 0));
             if (payload.storyClockSeed && (isMig || !m.storyClockSeed)) {
                 m.storyClockSeed = safeClone(payload.storyClockSeed);
                 store.manifestDirty = true;
@@ -17363,6 +18616,7 @@
                 };
                 store.recordsById.set(rec.id, rec);
                 if (rec.origin === 'inherited' && !m.inheritedIds.includes(rec.id)) m.inheritedIds.push(rec.id);
+                if (rec.origin !== 'inherited' && m.inheritedIds.includes(rec.id)) m.inheritedIds = m.inheritedIds.filter(id => id !== rec.id);
                 if (!vecs[r.id]?.q8 && store.vectorsById.delete(rec.id)) markRecordDirty(store, rec.id, true);
                 if (vecs[r.id]?.q8) store.vectorsById.set(rec.id, safeClone(vecs[r.id]));
                 markRecordDirty(store, rec.id, Boolean(vecs[r.id]?.q8));
@@ -17397,7 +18651,7 @@
             const carriedRecords = () => importedIds.map(id => store.recordsById.get(id)).filter(Boolean);
             // Memory carried in from another chat comes before this chat's own turns, which are numbered after it.
             if (!isMig && !('liveTurnBase' in payload)) raiseLiveTurnBase(store, carriedRecords().filter(r => r.origin === 'inherited'));
-            if (isMig && fromOtherChat) raiseLiveTurnBase(store, carriedRecords());
+            if (isMig) raiseLiveTurnBase(store, carriedRecords());
             report({ phase: 'sync', total: imported });
             if (canSync) {
                 await syncLiveChat(store, curScope.chat, curScope.label || '', options);
@@ -17948,7 +19202,7 @@
                 // Renumber this chat's own turns after the converted memory, then set aside a turn whose messages are
                 // all already covered by a converted summary (Hypa Manager keeps the last summarized message).
                 const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
-                await syncLiveChat(store, scope.chat, scope.label, { lore, scope, char: scope.char });
+                await syncAndNotify(store, scope.chat, scope.label, { lore, scope, char: scope.char });
                 const coveredMsgIds = new Set(hypaRecs.flatMap(r => (Array.isArray(r.hypaChatMemos) ? r.hypaChatMemos : [])));
                 let overlapMuted = 0;
                 for (const id of m.activeChain || []) {
@@ -18011,12 +19265,14 @@
 
         const reanalyzeBatch = async (options = {}) => {
             const scope = await resolveCurrentChatScope(true);
+            if(options.chatKey && scope?.chatKey!==options.chatKey) return {ok:false,reason:'채팅이 변경되었습니다',updated:0};
+            if(scope?.chatKey && MemorySync.isSyncing(scope.chatKey)) return {ok:false,reason:'기억 동기화 중입니다',updated:0};
             if (!scope?.chat) return { ok: false, reason: 'no_active_chat', updated: 0 };
             const store = await loadChatStore(scope.chatKey, scope.rawScopeId);
             await syncLiveChat(store, scope.chat, scope.label, { scope, char: scope.char });
             const history = getActiveRecords(store).filter(r => !r.muted);
-            const active = history.filter(r => !r.locked && (r.origin === 'live' ||
-                (r.origin === 'inherited' && r.importedFrom !== 'hypav3' && (r.rawU || r.cleanU) && (r.rawA || r.cleanA))));
+            if(Array.isArray(options.targetIds) && !options.targetIds.length) return {ok:true,updated:0,total:0};
+            const active = memoryReview.plan(history);
             const recentCount = Number(options?.recentCount || 0);
             const targetIdSet = Array.isArray(options?.targetIds) && options.targetIds.length ? new Set(options.targetIds.map(String)) : null;
             const targets = targetIdSet
@@ -18053,9 +19309,11 @@
                     });
                     const idx = history.indexOf(rec);
                     const prevRec = history[idx - 1] || null;
+                    if(rec.locked||rec.muted) continue;
                     const previousPacket = rec.packet;
                     try {
                         await analyzeTurnWithLlm(scope, store, rec, prevRec, cfg, { task: 'memoryRework', signal: job.signal });
+                        if (previousPacket === rec.packet && !job.isCancelled()) throw new Error('분석 결과가 없습니다. 모델 설정과 원문을 확인하세요.');
                         if (previousPacket !== rec.packet && hasValidPacket(rec.packet)) {
                             updated += 1;
                             invalidateTurnForUpgrade(store, rec.id);
@@ -18234,6 +19492,7 @@
             chatOwner.clear();
             vectorMemo.clear();
             bm25DocCache.clear();
+            largeIndex=null;
             CompatibilityLayer.cleanup();
             cbsCache.clear();
             moduleRegexCache.clear();
@@ -18287,12 +19546,14 @@
             embeddingProfileKey,
             emptyPacket,
             hasValidPacket,
+            invalidEvidence,
             parseFlatPacket,
             formatFlatPacket,
             analyzeEmotionLite,
             computeStoryTimeline,
             computeEpisodeTimeRange,
             buildEntityAliasIndex,
+            memoryReview,
             buildMemoryLifecycle,
             bindResolvedHookIds,
             parseHookIdToken,
@@ -18355,7 +19616,7 @@
                     refusalSkipped: active.filter(r => r.origin === 'live' && r.muted && r.mutedBy === 'refusal').length,
                     yumiCompatMode: CORE_CONFIG.memory.yumiCompatMode === true,
                     yumiReanalyzePending: active.filter(r => r.origin === 'live' && !r.muted && !r.locked && r.yumiReanalyzePending === true).length,
-                    sourceReanalyzePending: active.filter(r => r.origin === 'live' && !r.muted && !r.locked && r.sourceReanalyzePending === true).length,
+                    sourceReanalyzePending: active.filter(r => r.origin === 'live' && !r.muted && !r.yumiReanalyzePending && invalidEvidence(r)).length,
                     usage: usageStats,
                     episodes: eps.length,
                     vectors: store.vectorsById.size,
@@ -18416,11 +19677,33 @@
             buildCharacterArcLines,
             callbackStemsOf,
             resetMemoryCallbacks: (scopeKey = '') => { if (scopeKey) callbackHistoryByScope.delete(String(scopeKey)); else callbackHistoryByScope.clear(); },
+            viewerFields,
+            branchRows: async ()=>{
+                const st=storage(), reg=(await readJson(st,CHATS_KEY))||{};
+                const rows=[];
+                for(const [key,meta] of Object.entries(reg)){
+                    const m=chatsCache.get(key)?.manifest || await readJson(st,manifestKey(key));
+                    if(!m)continue;
+                    rows.push({key,label:meta?.label||key,sid:m.rawScopeId||key,count:m.activeChain?.length||0,
+                        charName:String(m.charName||meta?.charName||'').trim(),updatedAt:Number(meta?.updatedAt||0),
+                        parent:m.branchedFrom?.chatKey||'',fork:m.branchedFrom?.turns||0});
+                }
+                const byKey=new Map(rows.map(r=>[r.key,r]));
+                for(const r of rows){
+                    const seen=new Set([r.key]);
+                    let node=r;
+                    while(node.parent){
+                        if(seen.has(node.parent)||!byKey.has(node.parent)){node.parent='';break;}
+                        seen.add(node.parent);node=byKey.get(node.parent);
+                    }
+                }
+                return rows;
+            },
             resolveStoreForOptions,
             // Trust engine (lightweight tier model): auto-classified epistemic tiers, gone-state
             // detection, prompt labels, and per-field user locks over the continuity state.
             trust: Object.freeze({
-                TIERS: TRUST_TIERS,
+                TIERS: TRUST_TIERS, confidenceOf,
                 isGoneState: isGoneStateValue,
                 trustTagForField,
                 tierOf,
@@ -18596,6 +19879,8 @@
                 scopeId,
                 chatKey: store.chatKey,
                 revertedIds: Array.isArray(syncResult.revertedIds) ? syncResult.revertedIds.slice() : [],
+                commonLength: syncResult.commonLength,
+                commonTurn: LibraDbMemoryEngine.liveTurnBaseOf(store) + Number(syncResult.commonLength ?? syncResult.nextChainLength),
                 prevLength: Number(syncResult.prevChainLength || 0),
                 nextLength: Number(syncResult.nextChainLength || 0),
                 nextTurn: LibraDbMemoryEngine.liveTurnBaseOf(store) + Number(syncResult.nextChainLength || 0)
@@ -18608,9 +19893,25 @@
             let scope = await LibraDbMemoryEngine.resolveCurrentChatScope(true);
             const chatKey = scope.chatKey;
             if (!scope.chat) return { ok: true, skipped: true, reason: 'no_active_chat' };
+            if (options.reconcile && String(options.scopeId) !== String(scope.rawScopeId)) return { ok: false, reason: 'scope_changed' };
+            if (options.reconcile === 'derived') {
+                if (inFlight.has(chatKey)) return { ok: false, reason: 'sync_busy' };
+                const store = await LibraDbMemoryEngine.loadChatStore(chatKey, scope.rawScopeId);
+                const refreshFailures = [];
+                const dispatched = await ExtensionKernel.dispatchTurnsAnalyzed({
+                    store, scope, refreshFailures, repairSource: 'derived',
+                    turns: LibraDbMemoryEngine.getActiveRecords(store).filter(r => !r.muted && r.origin === 'live'),
+                    episodes: LibraDbMemoryEngine.getActiveEpisodes(store),
+                    continuityState: LibraDbMemoryEngine.reduceContinuityState(store, { force: true, scopeId: scope.rawScopeId })
+                });
+                await LibraDbMemoryEngine.saveChatStore(store, scope.label);
+                ExtensionKernel.resetStaticPrefixLock?.(chatKey);
+                return { ok: !refreshFailures.length, dispatched, refreshFailures };
+            }
             const isDashboardRerun = options?.reason === 'dashboard-resume' || options?.reason === 'dashboard-retry';
             if (isDashboardRerun) backoff.delete(chatKey);
             if (inFlight.has(chatKey)) {
+                if (options.reconcile) return { ok: false, reason: 'sync_busy' };
                 if (isDashboardRerun) {
                     await inFlight.get(chatKey).catch(() => {});
                 } else {
@@ -18663,7 +19964,8 @@
                 try {
                     const lore = MemoryEngine.getLorebook(scope.char, scope.chat) || [];
                     const store = await LibraDbMemoryEngine.loadChatStore(chatKey, scope.rawScopeId);
-                    const syncRes = await LibraDbMemoryEngine.syncLiveChat(store, scope.chat, scope.label, { lore, scope, char: scope.char });
+                    const syncRes = await LibraDbMemoryEngine.syncLiveChat(store, scope.chat, scope.label, { lore, scope, char: scope.char, reconcile: options.reconcile });
+                    if(syncRes.deferred) return syncRes;
                     await notifyBranchIfNew(store, scope);
                     await notifyTurnRevertedIfNeeded(store, scope, syncRes);
 
@@ -18676,9 +19978,10 @@
                     let reanalyzedYumi = 0;
                     let reanalyzedSource = 0;
                     if (mem.autoSummarize && isLlmReady() && !isJobCancelled()) {
-                        const missing = activeLive.filter(r => !LibraDbMemoryEngine.hasValidPacket(r.packet));
+                        const missing = activeLive.filter(r => !r.locked && (!LibraDbMemoryEngine.hasValidPacket(r.packet) ||
+                            (r.packet.partial && (forceAll || r.packet.source==='inline') && !LibraDbMemoryEngine.invalidEvidence(r))));
                         const staleYumi = activeLive.filter(r => LibraDbMemoryEngine.hasValidPacket(r.packet) && !r.locked && r.yumiReanalyzePending === true && (mem.yumiCompatMode === true || r.sourceMode === 'bridge'));
-                        const staleSource = activeLive.filter(r => LibraDbMemoryEngine.hasValidPacket(r.packet) && !r.locked && r.sourceReanalyzePending === true && r.yumiReanalyzePending !== true);
+                        const staleSource = activeLive.filter(r => LibraDbMemoryEngine.hasValidPacket(r.packet) && !r.locked && r.yumiReanalyzePending !== true && LibraDbMemoryEngine.invalidEvidence(r));
                         let targets = [];
                         if (forceAll) {
                             targets = [
@@ -18688,7 +19991,9 @@
                             ];
                         } else {
                             const budget = Math.max(1, Number(options?.maxTurns || mem.maxTurnsPerSync || 3));
-                            const missingTargets = missing.slice(-budget).map(rec => ({ rec, isYumiUpgrade: false }));
+                            // Reserve one slot for the oldest gap so long-running chats cannot starve it.
+                            const missingTargets = (budget>1 && missing.length>budget ? [missing[0],...missing.slice(1-budget)] : missing.slice(-budget))
+                                .map(rec => ({ rec, isYumiUpgrade: false }));
                             const remaining = Math.max(0, budget - missingTargets.length);
                             const yumiTargets = remaining > 0
                                 ? staleYumi.slice(0, remaining).map(rec => ({ rec, isYumiUpgrade: true }))
@@ -18698,6 +20003,10 @@
                                 ? staleSource.slice(0, afterYumi).map(rec => ({ rec, isSourceEdit: true }))
                                 : [];
                             targets = [...missingTargets, ...yumiTargets, ...sourceTargets];
+                        }
+                        if (options.reconcile && Array.isArray(options.messagePairs)) {
+                            const selected = new Set(options.messagePairs.map(ids => JSON.stringify(ids)));
+                            targets = targets.filter(({ rec }) => selected.has(JSON.stringify(rec.msgChatIds)));
                         }
                         if (targets.length) {
                             didRealWork = true;
@@ -18728,7 +20037,7 @@
                                         signal: workJob.signal
                                     }
                                 );
-                                if (LibraDbMemoryEngine.hasValidPacket(rec.packet)) {
+                                if (LibraDbMemoryEngine.hasValidPacket(rec.packet) && !rec.packet.partial && !LibraDbMemoryEngine.invalidEvidence(rec)) {
                                     if (isYumiUpgrade) {
                                         reanalyzedYumi += 1;
                                         LibraDbMemoryEngine.invalidateTurnForUpgrade(store, rec.id);
@@ -18754,6 +20063,7 @@
                                 if (bo.failStreak >= 2) bo.pausedUntil = Date.now() + 180000;
                                 backoff.set(chatKey, bo);
                                 ActivityLog.fail(`기억 요약 실패: ${bo.lastError}`);
+                                if (['packet','budget'].includes(rec.reviewFailure) && !forceAll && bo.failStreak<2) continue;
                                 break;
                             }
                         }
@@ -18835,19 +20145,20 @@
 
                     // Hand the confirmed memory to extensions (idempotent per extension via watermarks).
                     const continuityState = LibraDbMemoryEngine.reduceContinuityState(store, { scopeId: scope.rawScopeId || chatKey });
+                    const refreshFailures = [];
                     let dispatched = 0;
                     if (!isJobCancelled() && !syncErr) {
                         if (didRealWork) workJob.update({ label: '확장 동기화 중', detail: `${activeLive.length}턴 전달`, progress: null });
                         dispatched = await ExtensionKernel.dispatchTurnsAnalyzed({
                             store,
                             scope,
-                            turns: activeLive,
+                            turns: activeLive, refreshFailures, repairSource: options.reconcile || '',
                             episodes: LibraDbMemoryEngine.getActiveEpisodes(store),
                             continuityState,
                             consolidatedEps,
                             signal: workJob.signal,
                             isCancelled: isJobCancelled
-                        }).catch(() => 0);
+                        }).catch(() => { refreshFailures.push('extension-dispatch'); return 0; });
                     }
                     await LibraDbMemoryEngine.saveChatStore(store, scope.label);
                     const result = {
@@ -18860,10 +20171,10 @@
                         reanalyzedYumi,
                         reanalyzedSource,
                         yumiReanalyzePending: activeLive.filter(r => !r.locked && r.yumiReanalyzePending === true).length,
-                        sourceReanalyzePending: activeLive.filter(r => !r.locked && r.sourceReanalyzePending === true).length,
+                        sourceReanalyzePending: activeLive.filter(r => !r.yumiReanalyzePending && LibraDbMemoryEngine.invalidEvidence(r)).length,
                         consolidatedEps,
                         embeddedCount,
-                        dispatched,
+                        dispatched, refreshFailures,
                         activeTurns: activeLive.length,
                         at: Date.now()
                     };
@@ -18939,6 +20250,7 @@
             cancelAll,
             notifyBranchIfNew,
             notifyTurnRevertedIfNeeded,
+            isSyncing: chatKey => inFlight.has(chatKey),
             getBackoffState: (chatKey) => backoff.get(chatKey) || null
         });
     })();
@@ -18956,7 +20268,7 @@
         syncNow: (options = {}) => MemorySync.run({ reason: 'manual-sync', forceAll: true, ...options }),
         getViewerData: (options = {}) => LibraDbMemoryEngine.getViewerSnapshot(options),
         formatPacket: (pkt) => LibraDbMemoryEngine.formatFlatPacket(pkt),
-        saveManualPacket: (chatKey, targetId, rawText, isEp = false, label = '') => LibraDbMemoryEngine.saveManualPacket(chatKey, targetId, rawText, isEp, label),
+        saveManualPacket: (...args) => LibraDbMemoryEngine.saveManualPacket(...args),
         toggleFlag: (chatKey, targetId, flag, isEp = false, label = '') => LibraDbMemoryEngine.toggleRecordFlag(chatKey, targetId, flag, isEp, label),
         deleteItem: (chatKey, targetId, isEp = false, label = '') => LibraDbMemoryEngine.deleteMemoryItem(chatKey, targetId, isEp, label),
         reanalyzeTurn: (chatKey, targetId, label = '') => LibraDbMemoryEngine.reanalyzeSingleTurn(chatKey, targetId, CORE_CONFIG, label),
@@ -19807,6 +21119,8 @@ const JEV = (() => {
             'You are a separate AI role from the narrator/main chat model and from the embedding connection.',
             'The scene and the NPC action list/rules were pre-authored. Decide ONLY the NPC\'s immediate next action and a short in-character line, using the current state and the player\'s latest real-time input.',
             'The supplied scene, tags, stats and recentLog are ground truth from LIBRA (Entity/World/memory). Keep the NPC\'s personality, relationship, mood and speech register consistent with them. Never contradict or invent over them.',
+            options.playerInput?.continuity ? 'playerInput.continuity is the confirmed ledger of the previous turns: last player action, verdict, failed actions and current position/clothing/location. Treat it as ground truth. Never act as if a failed previous action succeeded, and do not narrate a position, penetration, undress or sleep that the ledger marks as failed or unchanged.' : '',
+            'Use playerInput.actionText as the player\'s latest action. Do not silently replace it with a different action.',
             'The NPC must engage the player/persona, not another NPC. Other characters are background; do not have the NPC initiate dialogue, physical contact, or romance with another NPC.',
             'If the supplied tags/stats indicate hostility, guardedness, distrust, or an adversarial relationship, choose a defensive/refusing action and a cold, guarded, or resistant line. Never act warm, compliant, or romantically receptive toward a hostile player.',
             'Return STRICT JSON only: {"actionId":"one of the supplied action ids","line":"short in-character line, <=80 chars","emotion":"normal|calm|angry|smirk|grit|surprised|hurt|worried|confident","motion":"still|lunge|knockback|dodge_left|dodge_right|close_up|shake|guard|strike|retreat","reason":"one short note"}',
@@ -20621,7 +21935,11 @@ const JEV = (() => {
                     return {
                         scopeId: rawScopeId,
                         chatKey: store.chatKey,
+                        ...(extId === 'libra.ooc.assistant' ? { syncBusy: MemorySync.isSyncing(store.chatKey) } : {}),
+                        ...(extId === 'libra.ooc.assistant' && options?.includePreviousSources && store.overseerSources?.size
+                            ? { previousSources: Object.fromEntries(store.overseerSources) } : {}),
                         activeTurns,
+                        liveTurnBase: LibraDbMemoryEngine.liveTurnBaseOf(store),
                         episodes,
                         continuityState: LibraDbMemoryEngine.projectLiveStateForResponse(store, { scopeId: rawScopeId }),
                         storyClock: store.manifest?.storyClock || null,
@@ -20777,7 +22095,7 @@ const JEV = (() => {
                     const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
                     const target = LibraDbMemoryEngine.resolveMemoryTarget(store, targetId, false);
                     if (!target) return { ok: false, reason: 'not_found', scopeId: rawScopeId };
-                    const out = await LibraDbMemoryEngine.reanalyzeSingleTurn(store.chatKey, target.id, CORE_CONFIG.memory, String(options?.label || `ext:${extId}`));
+                    const out = await LibraDbMemoryEngine.reanalyzeSingleTurn(store.chatKey, target.id, CORE_CONFIG, String(options?.label || `ext:${extId}`));
                     return { ok: true, scopeId: rawScopeId, chatKey: store.chatKey, id: target.id, turnIdx: Number(target.turnIdx || 0), packet: safeClone(out?.packet || target.packet || null) };
                 },
                 resummarizeEpisode: async (episodeId, options = {}) => {
@@ -20785,7 +22103,7 @@ const JEV = (() => {
                     const { store, rawScopeId } = await LibraDbMemoryEngine.resolveStoreForOptions(options);
                     const target = LibraDbMemoryEngine.resolveMemoryTarget(store, episodeId, true);
                     if (!target) return { ok: false, reason: 'not_found', scopeId: rawScopeId };
-                    const out = await LibraDbMemoryEngine.resummarizeSingleEpisode(store.chatKey, target.id, CORE_CONFIG.memory, String(options?.label || `ext:${extId}`));
+                    const out = await LibraDbMemoryEngine.resummarizeSingleEpisode(store.chatKey, target.id, CORE_CONFIG, String(options?.label || `ext:${extId}`));
                     return { ok: true, scopeId: rawScopeId, chatKey: store.chatKey, id: target.id, seq: Number(target.seq || 0), packet: safeClone(out?.packet || target.packet || null) };
                 },
                 lockContinuityField: async (name, field, on = true, options = {}) => {
@@ -21800,7 +23118,7 @@ const JEV = (() => {
             summary: String(rec?.packet?.s || ''),
             messageIds: Array.isArray(rec?.msgChatIds) ? rec.msgChatIds.slice() : []
         });
-        const dispatchTurnsAnalyzed = async ({ store, scope, turns = [], episodes = [], continuityState = null, consolidatedEps = 0, signal = null, isCancelled = null } = {}) => {
+        const dispatchTurnsAnalyzed = async ({ store, scope, turns = [], episodes = [], continuityState = null, consolidatedEps = 0, refreshFailures = [], repairSource = '', signal = null, isCancelled = null } = {}) => {
             if (!store) return 0;
             const checkCancelled = () => Boolean(isCancelled?.() || signal?.aborted);
             if (checkCancelled()) return 0;
@@ -21814,6 +23132,17 @@ const JEV = (() => {
                 // Entity Core detects the persona name itself; the persona gender is only known here.
                 personaGender: scope?.personaGender || store?.manifest?.personaGender || ''
             };
+            const history = LibraDbMemoryEngine.getActiveRecords(store).filter(r => !r.muted);
+            const signatures = history.map(r => LibraDbMemoryEngine.fnv1a64(JSON.stringify([
+                r.id, r.turnIdx, r.cleanU || r.rawU, r.cleanA || r.rawA, r.packet, r.computedTime
+            ])));
+            const digests = new Map();
+            const digest = n => {
+                if (!digests.has(n)) digests.set(n, LibraDbMemoryEngine.fnv1a64(signatures.slice(0, n).join('|')));
+                return digests.get(n);
+            };
+            const episodeDigest = LibraDbMemoryEngine.fnv1a64(JSON.stringify(episodes.map(ep => [ep.id, ep.seq, ep.packet, ep.turnIds])));
+            const checkpoints = store.manifest.extensionCheckpoints ||= {};
             const BULK_CATCHUP_THRESHOLD = CORE_LIMITS.bulkCatchupThreshold;
             let invoked = 0;
             for (const rec of activeRecords()) {
@@ -21824,32 +23153,36 @@ const JEV = (() => {
                 let checkpoint = null;
                 let replay = false;
                 let delivered = true;
-                if (extId === 'libra.entity.core' && hasHook(rec, 'onColdStart')) {
-                    // Compare the acknowledged prefix, including edits that retain a record ID.
-                    const rows = LibraDbMemoryEngine.getActiveRecords(store).filter(r => !r.muted);
-                    const prior = store.manifest.entityCheckpoint;
+                const entity = extId === 'libra.entity.core';
+                // Turn rollback has its own lifecycle broadcast. It is not a refresh hook.
+                const refreshHook = ['onColdStart', 'onReanalyze'].find(name => hasHook(rec, name));
+                // Explicit, not-yet-indexed deliveries must not be replaced by an empty snapshot.
+                if (refreshHook && (history.length || !unseen.length || store.recordsById?.size || store.manifest.activeChain?.length || store.manifest.entityCheckpoint || checkpoints[extId])) {
+                    const rows = history;
+                    const prior = entity ? store.manifest.entityCheckpoint : checkpoints[extId];
                     const count = prior?.count || 0;
-                    const signatures = rows.map(r => LibraDbMemoryEngine.fnv1a64(JSON.stringify([
-                        r.id, r.turnIdx, r.cleanU || r.rawU, r.cleanA || r.rawA, r.packet, r.computedTime
-                    ])));
-                    const digest = n => LibraDbMemoryEngine.fnv1a64(signatures.slice(0, n).join('|'));
                     checkpoint = { count: rows.length, digest: digest(rows.length) };
                     unseen = rows.slice(count);
                     replay = prior ? count > rows.length || prior.digest !== digest(count) || (count > 0 && !prevIds.size)
                         : prevIds.size > 0;
+                    if (!entity && hasHook(rec, 'onEpisodeConsolidated')) {
+                        checkpoint.episodes = episodeDigest;
+                        if (prior?.episodes && prior.episodes !== episodeDigest && !consolidatedEps) replay = true;
+                    }
                     replay ||= unseen.some(r => r.origin !== 'live');
                     if (replay) unseen = rows;
                 }
-                if ((replay || unseen.length > BULK_CATCHUP_THRESHOLD) && (hasHook(rec, 'onColdStart') || hasHook(rec, 'onReanalyze'))) {
+                if ((replay && refreshHook) || (unseen.length > BULK_CATCHUP_THRESHOLD && (hasHook(rec, 'onColdStart') || hasHook(rec, 'onReanalyze')))) {
                     const startedAt = Date.now();
-                    const hookName = hasHook(rec, 'onColdStart') ? 'onColdStart' : 'onReanalyze';
+                    const hookName = refreshHook;
                     try {
-                        await raceWithSignal(invokeHook(rec, hookName, {
+                        const ack = await raceWithSignal(invokeHook(rec, hookName, {
                             scope: scopeView,
                             scopeId: scopeView.scopeId,
-                            reason: replay ? 'memory-refresh' : 'bulk-catchup',
+                            reason: replay ? 'memory-refresh' : 'bulk-catchup', repairSource,
                             unseenCount: unseen.length
                         }, { timeoutMs: rec.transport === 'link' ? 90000 : 45000 }), signal);
+                        if (ack?.ok === false) throw new Error(ack.reason || 'memory-refresh-failed');
                         if (replay) prevIds.clear();
                         unseen.forEach(t => prevIds.add(t.id));
                         invoked += 1;
@@ -21890,15 +23223,17 @@ const JEV = (() => {
                     unseen.forEach(t => prevIds.add(t.id));
                 }
                 if (checkCancelled()) break;
-                if (consolidatedEps > 0 && episodes.length > 0 && hasHook(rec, 'onEpisodeConsolidated')) {
+                if (!replay && consolidatedEps > 0 && episodes.length > 0 && hasHook(rec, 'onEpisodeConsolidated')) {
                     await raceWithSignal(
                         invokeHook(rec, 'onEpisodeConsolidated', { scope: scopeView, episode: episodes[episodes.length - 1], continuityState }, { timeoutMs: 30000 }),
                         signal
                     ).catch(() => undefined);
                 }
+                if (!delivered) refreshFailures.push(extId);
                 if (checkpoint && delivered && !checkCancelled() &&
-                    JSON.stringify(checkpoint) !== JSON.stringify(store.manifest.entityCheckpoint)) {
-                    store.manifest.entityCheckpoint = checkpoint;
+                    JSON.stringify(checkpoint) !== JSON.stringify(entity ? store.manifest.entityCheckpoint : checkpoints[extId])) {
+                    if (entity) store.manifest.entityCheckpoint = checkpoint;
+                    else checkpoints[extId] = checkpoint;
                     store.manifestDirty = true;
                 }
                 const nextList = [...prevIds].slice(-CORE_LIMITS.extWatermarkCap);
@@ -21916,6 +23251,10 @@ const JEV = (() => {
             }
             let count = 0;
             for (const rec of activeRecords()) {
+                if ((eventName === 'chat-copied' || eventName === 'chat-branched') && payload?.sourceScopeId && payload?.scopeId) {
+                    const scoped = settingsValues.get(rec.manifest.id)?.__byScope?.['scope:' + payload.sourceScopeId];
+                    if (scoped) await updateSettings(rec.manifest.id, scoped, { scopeId: payload.scopeId });
+                }
                 if ((eventName === 'chat-copied' || eventName === 'chat-branched') && rec.manifest.storage.copyStrategy === 'auto-clone' && rec.transport === 'local') {
                     const src = payload?.sourceScopeId;
                     const dst = payload?.scopeId;
@@ -22576,6 +23915,19 @@ const JEV = (() => {
                 ensureAppShellStyle(doc);
                 doc.body.appendChild(overlayEl);
                 const rendered = await AppOverlay.render(rec, overlayEl, ctx, ctx?.tab || '');
+                const settingKey = String(ctx?.setting || '');
+                if (settingKey) {
+                    try {
+                        const nodes = overlayEl.querySelectorAll?.('[data-ext-setting], [data-ext-change="ec-setting"][data-key]') || [];
+                        for (const node of nodes) {
+                            const key = node.getAttribute?.('data-ext-setting') || node.getAttribute?.('data-key');
+                            if (key !== settingKey) continue;
+                            node.scrollIntoView?.({ block: 'center' });
+                            node.focus?.();
+                            break;
+                        }
+                    } catch (_) {}
+                }
                 try { await getLibraApiBridge()?.showContainer?.('fullscreen'); } catch (_) {}
                 return { ok: true, id: rec.app.id, extensionId: rec.manifest.id, overlayId: overlayEl.id, title: rendered.view?.title || rec.app.title, tabs: rendered.tabs.map(t => ({ id: t.id, label: t.label })), headerBadges: rendered.badges, html: overlayEl.innerHTML };
             }
@@ -22671,13 +24023,15 @@ const JEV = (() => {
                     } catch (err) { throw new Error(extId + ' 백업 실패 · ' + String(err?.message || err)); }
                 }
                 const hasScoped = scoped && typeof scoped === 'object' && Object.keys(scoped).length > 0;
-                if (!hasScoped && options?.includeSettings !== true) continue;
+                const chatSettings = settingsValues.get(extId)?.__byScope?.['scope:' + targetScope];
+                if (!hasScoped && !chatSettings && options?.includeSettings !== true) continue;
                 extensions[extId] = {
                     name: rec.manifest.name,
                     pluginName: rec.pluginName || '',
                     version: rec.manifest.version,
-                    scoped: safeClone(scoped || {}),
-                    ...(options?.includeSettings === true ? { settings: resolveSettings(rec) } : {})
+                    ...(hasScoped ? { scoped: safeClone(scoped) } : {}),
+                    ...(chatSettings ? { chatSettings: safeClone(chatSettings) } : {}),
+                    ...(options?.includeSettings === true ? { settings: resolveSettings(rec, targetScope) } : {})
                 };
             }
             return { scopeId: targetScope, extensions };
@@ -22704,15 +24058,17 @@ const JEV = (() => {
                 if (pack?.scoped && typeof pack.scoped === 'object' && rec.manifest.capabilities.includes('storage:scoped')) {
                     try {
                         if (rec.transport === 'link') {
+                            if (Array.isArray(pack.scoped)) throw new Error('잘못된 확장 데이터');
                             const scopedJson = JSON.stringify(pack.scoped);
                             const res = await LinkBridge.request(rec.pluginName, 'storage.importScope', [targetScope, JSON.parse(scopedJson), mode], scopedTransferTimeoutMs(scopedJson.length));
-                            restoredKeys += Number(res?.written || 0);
+                            if (Number(res?.written) !== Object.keys(pack.scoped).length) throw new Error('확장 데이터 일부 누락');
+                            restoredKeys += Number(res.written);
                             wroteHere = true;
                         } else if (rec.scopedStorage?.importScope) {
                             const written = await rec.scopedStorage.importScope(targetScope, pack.scoped, mode);
                             restoredKeys += Number(written || 0);
                             if (typeof rec.hooks?.onChatCopied === 'function') {
-                                await rec.hooks.onChatCopied({ scopeId: targetScope, sourceScopeId: '', reason: 'backup-restore' }).catch(() => {});
+                                await rec.hooks.onChatCopied({ scopeId: targetScope, sourceScopeId: '', reason: 'backup-restore' });
                             }
                             wroteHere = true;
                         }
@@ -22721,8 +24077,14 @@ const JEV = (() => {
                     }
                 }
                 if (options?.applySettings === true && pack?.settings && typeof pack.settings === 'object') {
-                    await updateSettings(extId, pack.settings).catch(() => {});
+                    await updateSettings(extId, pack.settings, { scopeId: targetScope }).catch(() => {});
                     wroteHere = true;
+                } else if (pack?.chatSettings) {
+                    const fields = rec.manifest.settings.filter(f => f.scoped && Object.hasOwn(pack.chatSettings, f.key));
+                    if (fields.length) {
+                        await updateSettings(extId, Object.fromEntries(fields.map(f => [f.key, pack.chatSettings[f.key]])), { scopeId: targetScope });
+                        wroteHere = true;
+                    }
                 }
                 if (wroteHere) restoredExtensions += 1;
             }
@@ -23032,7 +24394,7 @@ const JEV = (() => {
             selfCheck,
             isEnabled,
             setEnabled,
-            getSettings: (extId) => resolveSettings(records.get(String(extId || '').trim())),
+            getSettings: (extId, scopeId) => resolveSettings(records.get(String(extId || '').trim()), scopeId),
             updateSettings,
             currentSettings: id => scopedSettings(records.get(id)),
             getLedger: (extId = '') => (extId ? (records.get(extId)?.ledger || []).slice() : Object.fromEntries([...records.values()].map(r => [r.manifest.id, r.ledger.slice()]))),
@@ -23246,40 +24608,40 @@ const JEV = (() => {
                 capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '3.0.3', requiresCore: '4.0.0',
+                id: 'libra.story.author', pluginName: 'libra_story_author_core', name: 'Story Author', version: '3.0.4', requiresCore: '4.0.0',
                 path: 'extensions/libra_story_author_core.js', icon: '✍️', category: 'narrative', status: 'stable', tier: 'core', recommended: true,
                 description: '서사 원장·스토리 작가·감독·자율 연재 계층. 방향성·가드레일(미지정 시 AI 자율 설계)과 단기·중기·장기 서사 로드맵으로 빈 입력만 반복해도 이야기를 스스로 이끌어 갑니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.8.1', requiresCore: '4.0.0',
+                id: 'libra.world.core', pluginName: 'libra_world_core', name: 'World Core', version: '2.8.2', requiresCore: '4.0.0',
                 path: 'extensions/libra_world_core.js', icon: '🌍', category: 'world', status: 'stable', tier: 'core', recommended: true,
                 description: '세계관 연속성 계층. 지역·세계 규칙·세력·기한 압력을 추적하고, 선택하면 AI 연결로 세계 코덱스를 정리합니다.',
                 capabilities: ['memory:read', 'prompt:archive', 'prompt:live', 'llm:aux', 'embedding', 'storage:scoped', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.4.1', requiresCore: '4.0.0',
+                id: 'libra.theme.studio', pluginName: 'libra_theme_studio', name: 'Theme Studio', version: '1.5.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_theme_studio.js', icon: '🎨', category: 'ui', status: 'stable', recommended: false,
-                description: 'RisuStand 기반 테마·가독성·스텔스·스크롤 보호 스튜디오. 10종 프리셋, 한국어 가독성 조판·대사 튜닝, 새로고침 스크롤 튐 방지/하단 자동 추적, 3단계 스텔스, 두 쪽 보기 뷰어, 빠른 이동 버튼을 제공합니다.',
+                description: 'RisuStand 기반 테마·가독성·스텔스·스크롤 보호 스튜디오. 10종 프리셋, 내 테마 라이브러리·공유 코드·격리 미리보기, 전체 테마 토큰 편집·대비 검사, CSS lint·셀렉터 진단, 한국어 가독성 조판·대사 튜닝, 스크롤 보호, 3단계 스텔스, 두 쪽 보기 뷰어를 제공합니다.',
                 capabilities: ['ui:slot']
             },
             {
-                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'Overseer (오버시어)', version: '2.3.0', requiresCore: '4.0.0',
+                id: 'libra.ooc.assistant', pluginName: 'libra_ooc_assistant', name: 'Overseer (오버시어)', version: '2.6.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_overseer.js', icon: '👁️', category: 'utility', status: 'stable', recommended: false,
                 description: '[실험판 · Experimental] 오토 오버시어로 LLM 호출 없이 봇 설정·실제 대화·LIBRA 4대 기록의 일관성을 실시간 교차 감사하고, 응답 직후 무과금 후처리(이름 조사·비밀 마크업·과도한 말줄임표·대사 메아리·띄어쓰기 보정)를 수행하며, 필요할 때 OOC 대화형 에이전트와 가상 워크스페이스·되돌리기(Undo)로 RisuAI 세션 전반을 보조합니다. 실험 단계라 동작과 설정이 바뀔 수 있습니다.',
                 capabilities: ['memory:read', 'memory:query', 'memory:annotate', 'memory:write', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.2.3', requiresCore: '4.0.0',
+                id: 'libra.input.writer', pluginName: 'libra_input_writer', name: 'Input Writer', version: '1.3.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_input_writer.js', icon: '✏️', category: 'narrative', status: 'stable', recommended: false,
-                description: '[퇴역 후보 · Deprecation Candidate] 짧은 행동·대사 메모를 지금 장면의 문체와 기억에 맞는 입력문으로 다듬고, 고친 그대로 채팅에 보냅니다. 향후 퇴역이 검토되는 확장입니다.',
+                description: '[퇴역 후보 · Deprecation Candidate] 최근 대화와 내 말투를 바탕으로 다음 입력을 예측하거나, 짧은 행동·대사 메모를 장면과 기억에 맞게 늘려 써서 바로 보냅니다. 원하면 응답 직후 다음 입력을 미리 만들어 둡니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
-                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.1.3', requiresCore: '4.0.0',
+                id: 'libra.persona.linker', pluginName: 'libra_persona_linker', name: 'Persona Linker', version: '1.3.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_persona_linker.js', icon: '🪪', category: 'world', status: 'stable', recommended: false,
                 description: '[퇴역 후보 · Deprecation Candidate] 로어북과 LIBRA 장기기억을 바탕으로 {{user}} 페르소나를 만들고, 기억에 맞춰 관계와 현재 상태를 갱신해 지금 채팅에 연결합니다. 향후 퇴역이 검토되는 확장입니다.',
-                capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot']
+                capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ui:slot']
             },
             {
                 id: 'libra.voice.director', pluginName: 'libra_voice_director', name: 'Voice Director TTS', version: '1.3.3', requiresCore: '4.0.0',
@@ -23306,16 +24668,16 @@ const JEV = (() => {
                 capabilities: ['memory:read', 'prompt:live', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             },
             {
-                id: 'libra.expanded.universe', pluginName: 'libra_expanded_universe', name: 'Expanded Universe (EU)', version: '2.3.0', requiresCore: '4.0.0',
+                id: 'libra.expanded.universe', pluginName: 'libra_expanded_universe', name: 'Expanded Universe (EU)', version: '2.4.0', requiresCore: '4.0.0',
                 path: 'extensions/libra_expanded_universe.js', icon: '🌌', category: 'world', status: 'stable', recommended: false,
-                description: '[실험판 · Experimental] 4대 코어(Entity·World·Story·Overseer) 및 기존 정사 로어북과 연계해 4대 추가 설정집 축과 1회성 [사건 · 이벤트] 스튜디오를 운영하며, 사용자 지정 턴 주기 자동 제안·안전 검증 기반 로어북 자동 반영·원클릭 컨텍스트 제안·키워드 자동 보정·정사 승격 코어 반영·CBS 조건 분기·채팅방 간 백업/복원을 지원합니다. 실험 단계라 동작과 설정이 바뀔 수 있습니다.',
+                description: '[실험판 · Experimental] 4대 코어(Entity·World·Story·Overseer) 및 기존 정사 로어북과 연계해 4대 추가 설정집 축과 1회성 [사건 · 이벤트] 스튜디오를 운영합니다. 사용자가 직접 쓴 로어북도 EU 작성 가이드라인·초안 점검·자동 보정·AI 다듬기로 완성해 키워드 로어북에 반영하며, 사용자 지정 턴 주기 자동 제안·안전 검증 기반 로어북 자동 반영·원클릭 컨텍스트 제안·키워드 자동 보정·정사 승격 코어 반영·CBS 조건 분기·채팅방 간 백업/복원을 지원합니다. 실험 단계라 동작과 설정이 바뀔 수 있습니다.',
                 capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ui:slot']
             },
             {
-                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver', version: '0.1.0', requiresCore: '4.11.4',
+                id: 'libra.game.weaver.v3', pluginName: 'libra_game_weaver_v3', name: 'Game Weaver', version: '0.2.2', requiresCore: '4.11.4',
                 path: 'extensions/libra_game_weaver.js', icon: '🎭', category: 'narrative', status: 'stable', recommended: false,
                 description: '[실험판 · Experimental] 정식 배포판이지만 기능 변동이 잦은 실험 단계입니다. LLM이 미리 설계한 NPC 행동·규칙을 JEV 판정 LLM이 매 턴 실제 행동과 대사로 고릅니다. Entity Core·World Core·Expanded Universe·장기기억을 읽어 인물의 성격·관계·기분·말투를 반영하고, 몸/표정/의상/소품 에셋을 합성하며, 전술 상성·관찰·콤보로 선택지 이상의 게임 감각을 냅니다. 선택지에는 예상 성공률·쿨다운·시너지와 게이지 변화 방향/강도(▲▲/▲)를 미리 표시하고, 기본 8턴에 5턴부터 매 턴 강해지는 턴 압박으로 6~8턴 안에 승부가 나도록 설계했습니다. 하나의 통합 장면에서 목표를 정하고 잠입·대화·전투 등의 행동을 상황에 따라 선택합니다. 강압·제압에서 이어지는 깊은 정사/비친밀은 교감 대신 복종/굴복과 주도권을 관리합니다. 모든 모드에서 정사/비친밀도/깊은 정사/깊은 정사/비친밀로 전환할 수 있고, 정사 계열에서는 부위 접촉·겉옷/속옷 벗기기·모두 벗기기·콘돔·질내/질외 사정·수면 모드(각성 위험)와 모노크롬 만화 스크린톤 범용 신체 모델 HUD(챗 판독 현재 차림 포함)를 지원합니다. 판정 모델(JEV)과 작성 모델은 LIBRA AI 연결의 주/보조 프로필에서 각각 지정하며, Entity Core 호감도·신뢰를 반영합니다. 판단 전용(System One) 모델(clef·nimble·tev)을 판정 모델로 지정하면 /v1/systemone 선택 질문으로 NPC 행동을 고르고 대사는 작성 모델이 씁니다. 성공 후 남은 턴을 이어가며 대성공/실패 재판정이 가능하고, 정사/비친밀도·제압 종료 후 깊은 정사 또는 깊은 정사/비친밀로 이어갈 수 있습니다. 장면의 심각도를 자동 판정해 난이도와 최대 턴을 늘립니다. 플로팅바에서 통합 장면을 시작하고 게임 중 장면 조정으로 목표와 턴 한도, 발각 여부를 바꿀 수 있습니다. 확정한 이야기는 현재 채팅에 캐릭터 메시지로 직접 저장됩니다.',
-                capabilities: ['memory:read', 'memory:query', 'llm:aux', 'jev', 'storage:scoped', 'ui:slot']
+                capabilities: ['memory:read', 'memory:query', 'llm:aux', 'jev', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot']
             }
         ]
     });
@@ -23867,6 +25229,22 @@ const JEV = (() => {
     //     • archive block → right after the last system/developer message (KV-cache friendly)
     //     • live block    → right before the last user message (trailing assistant prefill stays last)
     // ══════════════════════════════════════════════════════════════
+    const isMaruCacheLinked = () => {
+        try { return Boolean(MaruProviderBridge?.getState?.().linked); } catch (_) { return false; }
+    };
+    const jointRepairOn = () => MaruProviderBridge.jointMode() === 'on' && MaruProviderBridge.isLayoutOwner();
+    const isMaruLayoutOwned = () => {
+        try { return Boolean(MaruProviderBridge?.isLayoutOwner?.()); } catch (_) { return false; }
+    };
+    // Rank for admission, then keep archive order independent of the current query.
+    const orderedArchiveItems = selected => selected
+        .filter(item => item.tier === 'archive' && item.text)
+        .sort((a, b) => {
+            const left = String(a.extensionId || '');
+            const right = String(b.extensionId || '');
+            return left < right ? -1 : left > right ? 1 : 0;
+        });
+
     const PromptCacheGuard = (() => {
         const estimatePromptTokens = (text) => {
         try {
@@ -24530,12 +25908,9 @@ const JEV = (() => {
             ran: true
         };
     };
-    const isMaruCacheLinked = () => {
-        try { return Boolean(MaruProviderBridge?.getState?.().linked); } catch (_) { return false; }
-    };
     const applyDepthFloat = (messages = [], opts = {}) => {
         const mem = CORE_CONFIG?.memory || {};
-        if (mem.floatDepthInjections !== true || isMaruCacheLinked()) return { messages, floated: [], hoisted: [] };
+        if ((!jointRepairOn() && mem.floatDepthInjections !== true) || (isMaruCacheLinked() && !isMaruLayoutOwned())) return { messages, floated: [], hoisted: [] };
         const scopeKey = resolveDepthScopeKey(opts);
         const res = floatMidHistoryControlMessages(messages, {
             placement: mem.depthInjectionPlacement === 'tail' ? 'tail' : 'prefix',
@@ -24566,6 +25941,74 @@ const JEV = (() => {
     let prefixFreezeLoaded = false;
     let prefixFreezeLoadPromise = null;
     let prefixFreezePersistTimer = null;
+    const historyFreezeByChat = new Map();
+    let lastHistoryFreezeStatus = '';
+    let lastHistoryFreezeDiffChars = 0;
+    let lastHistoryFreezeCount = 0;
+    const HISTORY_FREEZE_STORAGE_KEY = CACHE_GUARD_CONFIG.historyFreezeStorageKey;
+    const MAX_PERSISTED_HISTORY_FREEZES = CACHE_GUARD_CONFIG.maxPersistedHistoryFreezes;
+    const MAX_PERSISTED_HISTORY_FREEZE_CHARS = CACHE_GUARD_CONFIG.maxPersistedHistoryFreezeChars;
+    let historyFreezeLoaded = false;
+    let historyFreezeLoadPromise = null;
+    let historyFreezePersistTimer = null;
+    const persistHistoryFreezeCache = () => {
+        try {
+            const entries = [...historyFreezeByChat.entries()]
+                .filter(([k, v]) => k && v && Array.isArray(v.blocks) && v.blocks.length)
+                .map(([k, v]) => [k, { ...v, blocks: v.blocks.filter((b) => typeof b?.text === 'string' && typeof b?.role === 'string') }])
+                .filter(([, v]) => v.blocks.length && v.blocks.reduce((n, b) => n + b.text.length, 0) <= MAX_PERSISTED_HISTORY_FREEZE_CHARS)
+                .sort((a, b) => Number(b[1]?.lastUsedAt || b[1]?.lockedAt || 0) - Number(a[1]?.lastUsedAt || a[1]?.lockedAt || 0))
+                .slice(0, MAX_PERSISTED_HISTORY_FREEZES);
+            return writeStorageJson(HISTORY_FREEZE_STORAGE_KEY, Object.fromEntries(entries)).catch(() => false);
+        } catch (_) {
+            return Promise.resolve(false);
+        }
+    };
+    const schedulePersistHistoryFreeze = (immediate = false) => {
+        if (historyFreezePersistTimer) {
+            clearTimeout(historyFreezePersistTimer);
+            historyFreezePersistTimer = null;
+        }
+        if (immediate) return persistHistoryFreezeCache();
+        historyFreezePersistTimer = setTimeout(() => {
+            historyFreezePersistTimer = null;
+            void persistHistoryFreezeCache();
+        }, 250);
+        return Promise.resolve(true);
+    };
+    const ensureHistoryFreezeLoaded = async () => {
+        if (historyFreezeLoaded) return;
+        if (!historyFreezeLoadPromise) {
+            historyFreezeLoadPromise = readStorageJson(HISTORY_FREEZE_STORAGE_KEY)
+                .then((saved) => {
+                    if (saved && typeof saved === 'object') {
+                        for (const [k, v] of Object.entries(saved)) {
+                            if (!k || historyFreezeByChat.has(k) || !v || !Array.isArray(v.blocks)) continue;
+                            const blocks = v.blocks
+                                .filter((b) => b && typeof b.role === 'string' && typeof b.text === 'string')
+                                .slice(0, 64);
+                            if (!blocks.length) continue;
+                            historyFreezeByChat.set(k, {
+                                blocks,
+                                turns: Math.max(0, Number(v.turns) || 0),
+                                lockedAt: Number(v.lockedAt) || Date.now(),
+                                lastUsedAt: Number(v.lastUsedAt) || Date.now()
+                            });
+                        }
+                    }
+                    historyFreezeLoaded = true;
+                })
+                .catch(() => {})
+                .finally(() => { historyFreezeLoadPromise = null; });
+        }
+        return historyFreezeLoadPromise;
+    };
+    const resetHistoryFreezeCache = (target = '') => {
+        const key = String(target || '').trim();
+        if (!key) historyFreezeByChat.clear();
+        else historyFreezeByChat.delete(key);
+        void schedulePersistHistoryFreeze(true);
+    };
 
     const persistPrefixFreezeCache = () => {
         try {
@@ -25372,6 +26815,186 @@ const JEV = (() => {
         return { status: 'frozen_with_delta', prefixSys: nextSys, deltaLines, diffChars: totalChangedChars };
     };
 
+    // Full-ish autoFit for mid-history system/lore blocks: freeze the previously sent text and
+    // append only the changed blocks to the live tail. Structural changes (count/role/order or too
+    // much text) reset the baseline for one turn instead of accumulating stale instructions.
+    const applyHistoryBlockFreeze = (messages = [], opts = {}) => {
+        const list = Array.isArray(messages) ? messages : [];
+        const scopeKey = String(opts?.scopeKey || resolveActiveCacheScopeKey() || 'global');
+        const ttlMs = Number.isFinite(Number(opts?.ttlMs)) ? Math.max(0, Number(opts.ttlMs)) : 300000;
+        const enabled = opts?.enabled === true;
+        if (opts?.paused === true) {
+            lastHistoryFreezeStatus = 'history_paused';
+            lastHistoryFreezeDiffChars = 0;
+            lastHistoryFreezeCount = 0;
+            return { messages: list, deltaLines: [], status: 'history_paused', diffChars: 0 };
+        }
+        const excludeTexts = opts?.excludeTexts instanceof Set ? opts.excludeTexts : new Set(Array.isArray(opts?.excludeTexts) ? opts.excludeTexts : []);
+        const textOf = (m) => typeof m?.content === 'string' ? m.content : '';
+        const firstChat = list.findIndex((m) => ['user', 'assistant', 'char'].includes(String(m?.role || '').toLowerCase()));
+        let lastUser = -1;
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+            if (String(list[i]?.role || '').toLowerCase() === 'user') { lastUser = i; break; }
+        }
+        if (!enabled || firstChat < 0 || lastUser < 0) {
+            if (!enabled && historyFreezeByChat.delete(scopeKey)) void schedulePersistHistoryFreeze();
+            lastHistoryFreezeStatus = enabled ? 'skipped' : 'off';
+            lastHistoryFreezeDiffChars = 0;
+            lastHistoryFreezeCount = 0;
+            return { messages: list, deltaLines: [], status: lastHistoryFreezeStatus, diffChars: 0 };
+        }
+        const indices = [];
+        for (let i = firstChat + 1; i < lastUser; i += 1) {
+            const m = list[i];
+            const role = String(m?.role || '').toLowerCase();
+            const text = textOf(m);
+            if (role !== 'system' && role !== 'developer') continue;
+            if (!text.trim() || Array.isArray(m?.multimodals) && m.multimodals.length) continue;
+            if (excludeTexts.has(text)) continue;
+            if (text.startsWith('[LIBRA Static Context') || text.startsWith('[LIBRA Live Context')) continue;
+            if (text.startsWith('[Archive Updates]') || text.startsWith('[Prefix State Updates]') || text.startsWith('[History State Updates]')) continue;
+            if (text.startsWith('[LOCKED JEV') || text.startsWith('[Game Weaver') || text.startsWith('[Dusk') || text.startsWith('[System · Dusk')) continue;
+            if (typeof isPresetFinalLock === 'function' && isPresetFinalLock(text)) continue;
+            indices.push(i);
+        }
+        lastHistoryFreezeCount = indices.length;
+        if (!indices.length) {
+            if (historyFreezeByChat.delete(scopeKey)) void schedulePersistHistoryFreeze();
+            lastHistoryFreezeStatus = 'empty';
+            lastHistoryFreezeDiffChars = 0;
+            return { messages: list, deltaLines: [], status: 'empty', diffChars: 0 };
+        }
+        const currBlocks = indices.map((i) => ({ role: String(list[i]?.role || ''), text: textOf(list[i]) }));
+        const now = Date.now();
+        const existing = historyFreezeByChat.get(scopeKey);
+        const isExpired = !existing || (ttlMs > 0 && (now - Number(existing.lastUsedAt || existing.lockedAt || 0)) > ttlMs);
+        const structurallyDifferent = existing && (existing.blocks.length !== currBlocks.length
+            || existing.blocks.some((b, k) => b.role !== currBlocks[k].role));
+        const setBaseline = (status) => {
+            historyFreezeByChat.delete(scopeKey);
+            historyFreezeByChat.set(scopeKey, { blocks: currBlocks, turns: 0, lockedAt: now, lastUsedAt: now });
+            while (historyFreezeByChat.size > 24) historyFreezeByChat.delete(historyFreezeByChat.keys().next().value);
+            void schedulePersistHistoryFreeze();
+            lastHistoryFreezeStatus = status;
+            lastHistoryFreezeDiffChars = 0;
+            return { messages: list, deltaLines: [], status, diffChars: 0 };
+        };
+        const blockHead = (text) => {
+            const line = String(text || '').split('\n').map((x) => x.trim()).find((x) => x.length >= 4) || String(text || '').trim();
+            return line.slice(0, 80).toLowerCase();
+        };
+        const reanchor = () => {
+            if (!existing?.blocks?.length || !currBlocks.length) return null;
+            const prev = existing.blocks.map((b, i) => ({ text: b.text, role: b.role, i, used: false }));
+            const sent = [];
+            const reanchorChanges = [];
+            let matched = 0;
+            let changed = false;
+            for (let k = 0; k < currBlocks.length; k += 1) {
+                const cur = currBlocks[k];
+                let match = prev.find((p) => !p.used && p.role === cur.role && p.text === cur.text);
+                if (!match) {
+                    const key = blockHead(cur.text);
+                    const candidates = prev.filter((p) => !p.used && p.role === cur.role && blockHead(p.text) === key);
+                    if (candidates.length === 1) match = candidates[0];
+                }
+                const oldText = match ? match.text : cur.text;
+                if (match) { match.used = true; matched += 1; }
+                if (oldText !== cur.text) {
+                    changed = true;
+                    const delta = computePrefixDelta(oldText, cur.text);
+                    if (delta.truncated || reanchorChanges.length + delta.changes.length > PREFIX_FREEZE_MAX_CHANGES) return null;
+                    for (const ch of delta.changes) reanchorChanges.push({ block: k + 1, ...ch });
+                }
+                sent.push({ role: cur.role, text: oldText });
+            }
+            if (!matched || reanchorChanges.length > PREFIX_FREEZE_MAX_CHANGES) return null;
+            const totalChanged = reanchorChanges.reduce((n, ch) => n + Math.max(String(ch.oldText || '').length, String(ch.newText || '').length), 0);
+            if (totalChanged > PREFIX_FREEZE_MAX_CHANGED_CHARS) return null;
+            const next = list.slice();
+            for (let k = 0; k < currBlocks.length; k += 1) {
+                if (sent[k].text !== currBlocks[k].text) next[indices[k]] = { ...next[indices[k]], content: sent[k].text };
+            }
+            historyFreezeByChat.set(scopeKey, { blocks: sent, turns: 1, lockedAt: now, lastUsedAt: now });
+            void schedulePersistHistoryFreeze();
+            const deltaLines = reanchorChanges.map((ch) => {
+                const prefix = `- Block ${ch.block}: `;
+                if (ch.type === 'replace') return `${prefix}Updated: ${ch.oldText} -> ${ch.newText}`;
+                if (ch.type === 'add') return `${prefix}Added: ${ch.newText}`;
+                return `${prefix}Removed: ${ch.oldText}`;
+            });
+            lastHistoryFreezeStatus = changed ? 'history_reanchored_with_delta' : 'history_reanchored';
+            lastHistoryFreezeDiffChars = totalChanged;
+            return { messages: next, deltaLines, status: lastHistoryFreezeStatus, diffChars: totalChanged };
+        };
+        if (isExpired || Number(existing?.turns || 0) >= PREFIX_FREEZE_MAX_TURNS) {
+            return setBaseline('history_baselined');
+        }
+        if (structurallyDifferent) {
+            const anchored = reanchor();
+            if (anchored) return anchored;
+            return setBaseline('history_rebaselined');
+        }
+        let totalChars = 0;
+        let totalChangedChars = 0;
+        let anyDiff = false;
+        let onlyWhitespace = false;
+        const allChanges = [];
+        let truncated = false;
+        for (let k = 0; k < currBlocks.length; k += 1) {
+            const frozenText = existing.blocks[k].text;
+            const currText = currBlocks[k].text;
+            totalChars += Math.max(frozenText.length, currText.length, 1);
+            if (frozenText === currText) continue;
+            const delta = computePrefixDelta(frozenText, currText);
+            if (delta.identical) { onlyWhitespace = true; continue; }
+            anyDiff = true;
+            totalChangedChars += delta.changedChars;
+            if (delta.truncated || (allChanges.length + delta.changes.length) > PREFIX_FREEZE_MAX_CHANGES) truncated = true;
+            for (const ch of delta.changes) {
+                if (allChanges.length >= PREFIX_FREEZE_MAX_CHANGES) { truncated = true; break; }
+                allChanges.push({ block: k + 1, ...ch });
+            }
+        }
+        const freezeOld = () => {
+            const next = list.slice();
+            for (let k = 0; k < currBlocks.length; k += 1) {
+                if (currBlocks[k].text !== existing.blocks[k].text) next[indices[k]] = { ...next[indices[k]], content: existing.blocks[k].text };
+            }
+            return next;
+        };
+        if (!anyDiff) {
+            if (onlyWhitespace) {
+                existing.lastUsedAt = now;
+                void schedulePersistHistoryFreeze();
+                lastHistoryFreezeStatus = 'history_frozen_whitespace';
+                lastHistoryFreezeDiffChars = 0;
+                return { messages: freezeOld(), deltaLines: [], status: 'history_frozen_whitespace', diffChars: 0 };
+            }
+            existing.lastUsedAt = now;
+            void schedulePersistHistoryFreeze();
+            lastHistoryFreezeStatus = 'history_intact';
+            lastHistoryFreezeDiffChars = 0;
+            return { messages: list, deltaLines: [], status: 'history_intact', diffChars: 0 };
+        }
+        const totalDiffPct = totalChars > 0 ? (totalChangedChars / totalChars) * 100 : 100;
+        if (truncated || totalDiffPct > PREFIX_FREEZE_MAX_DIFF_PCT || totalChangedChars > PREFIX_FREEZE_MAX_CHANGED_CHARS || !allChanges.length) {
+            return setBaseline('history_rebaselined');
+        }
+        existing.turns = Number(existing.turns || 0) + 1;
+        existing.lastUsedAt = now;
+        void schedulePersistHistoryFreeze();
+        const deltaLines = allChanges.map((ch) => {
+            const prefix = `- Block ${ch.block}: `;
+            if (ch.type === 'replace') return `${prefix}Updated: ${ch.oldText} -> ${ch.newText}`;
+            if (ch.type === 'add') return `${prefix}Added: ${ch.newText}`;
+            return `${prefix}Removed: ${ch.oldText}`;
+        });
+        lastHistoryFreezeStatus = 'history_frozen_with_delta';
+        lastHistoryFreezeDiffChars = totalChangedChars;
+        return { messages: freezeOld(), deltaLines, status: 'history_frozen_with_delta', diffChars: totalChangedChars };
+    };
+
     const normalizePostChatForCacheInternal = (messages = [], injectionRole = 'system', opts = {}) => {
         const floatRes = applyDepthFloat(Array.isArray(messages) ? messages : [], {
             injectionRole,
@@ -25381,12 +27004,12 @@ const JEV = (() => {
         });
         const floatedSet = new Set(floatRes.floated);
         const list = floatRes.messages;
-        if (!list.length) return { messages: list, deltaLines: [], inactiveLoreHeaders: [], lastRealUserMsg: null };
+        if (!list.length) return { messages: list, deltaLines: [], historyDeltaLines: [], inactiveLoreHeaders: [], lastRealUserMsg: null };
         const cls = buildChatClassifier(list, { floatedSet, chatIdSet: opts.chatIdSet, lastUserText: opts.lastUserText });
         const { roleOf, textOfMsg, isMetaUser } = cls;
         const firstChatIdx = list.findIndex((m, idx) => cls.isRealChatAt(m, idx));
         if (firstChatIdx < 0) {
-            return { messages: list.map(m => (isMetaUser(m) ? { ...m, role: injectionRole } : m)), deltaLines: [], inactiveLoreHeaders: [], lastRealUserMsg: null };
+            return { messages: list.map(m => (isMetaUser(m) ? { ...m, role: injectionRole } : m)), deltaLines: [], historyDeltaLines: [], inactiveLoreHeaders: [], lastRealUserMsg: null };
         }
         let lastRealUserIdx = -1;
         for (let i = list.length - 1; i >= firstChatIdx; i -= 1) {
@@ -25522,9 +27145,9 @@ const JEV = (() => {
         let prefixSys = prefixAll.filter(m => !depthHoistedMsgs.has(m));
         const prefixDepthHoisted = prefixAll.filter(m => depthHoistedMsgs.has(m));
         const preKeywordDynamicBlocks = [];
-        const guardEnabled = !isMaruCacheLinked() && (opts.prefixCacheGuard !== undefined
+        const guardEnabled = (!isMaruCacheLinked() || isMaruLayoutOwned()) && (opts.prefixCacheGuard !== undefined
             ? opts.prefixCacheGuard === true
-            : (CORE_CONFIG?.memory?.prefixCacheGuard === true));
+            : (jointRepairOn() || CORE_CONFIG?.memory?.prefixCacheGuard === true));
 
         if (guardEnabled) {
             const cleanedPrefixSys = [];
@@ -25611,9 +27234,27 @@ const JEV = (() => {
         ];
         if (lastRealUserIdx >= 0) out.push(list[lastRealUserIdx]);
         out.push(...postUserLocks);
+        const historyScopeKey = opts.scopeKey || resolveActiveCacheScopeKey();
+        const historyLearningKey = String(TokenizerEngine.simpleHash(String(historyScopeKey || 'global')));
+        const historyPaused = maruLayoutLearning.paused(historyLearningKey);
+        const historyFitEnabled = opts?.historyCacheFit !== false && (jointRepairOn() || CORE_CONFIG?.memory?.historyCacheFit === true)
+            && (!isMaruCacheLinked() || isMaruLayoutOwned()) && !historyPaused;
+        const historyExcludeTexts = new Set([
+            ...floatRes.floated.map((m) => textOfMsg(m)),
+            ...Array.from(depthHoistedMsgs).map((m) => textOfMsg(m))
+        ].filter(Boolean));
+        const historyRes = applyHistoryBlockFreeze(out, {
+            scopeKey: historyScopeKey,
+            ttlMs,
+            enabled: historyFitEnabled,
+            paused: historyPaused,
+            excludeTexts: historyExcludeTexts
+        });
         return {
-            messages: out,
+            messages: historyRes.messages,
             deltaLines: freezeRes.deltaLines || [],
+            historyDeltaLines: historyRes.deltaLines || [],
+            historyFreezeStatus: historyRes.status,
             inactiveLoreHeaders: anchorRes.inactiveLoreHeaders || [],
             lastRealUserMsg
         };
@@ -25646,6 +27287,12 @@ const JEV = (() => {
             effectiveLiveBlock = effectiveLiveBlock
                 ? `${effectiveLiveBlock}\n\n${inactiveSection}`
                 : `[LIBRA Live Context | role="live"]\n${inactiveSection}`;
+        }
+        if (Array.isArray(normRes.historyDeltaLines) && normRes.historyDeltaLines.length > 0) {
+            const historySection = `[History State Updates]\n(Supersedes matching earlier system/lorebook text; not the user's words)\n${normRes.historyDeltaLines.join('\n')}`;
+            effectiveLiveBlock = effectiveLiveBlock
+                ? `${effectiveLiveBlock}\n\n${historySection}`
+                : `[LIBRA Live Context | role="live"]\n${historySection}`;
         }
         if (staticBlock) {
             let leadingControlEnd = -1;
@@ -25885,6 +27532,9 @@ const JEV = (() => {
             lastTurnAnchorDedupedCount = 0;
             lastPrefixFreezeStatus = '';
             lastPrefixFreezeDiffChars = 0;
+            lastHistoryFreezeStatus = '';
+            lastHistoryFreezeDiffChars = 0;
+            lastHistoryFreezeCount = 0;
             lastRevivedCount = 0;
             lastPackedCount = 0;
         };
@@ -25897,6 +27547,9 @@ const JEV = (() => {
             turnAnchorDedupedCount: lastTurnAnchorDedupedCount,
             prefixFreezeStatus: lastPrefixFreezeStatus,
             prefixFreezeDiffChars: lastPrefixFreezeDiffChars,
+            historyFreezeStatus: lastHistoryFreezeStatus,
+            historyFreezeDiffChars: lastHistoryFreezeDiffChars,
+            historyFreezeCount: lastHistoryFreezeCount,
             revivedCount: lastRevivedCount,
             packedCount: lastPackedCount
         });
@@ -25909,6 +27562,8 @@ const JEV = (() => {
             normDepthText,
             ensurePrefixFreezeLoaded,
             resetPrefixFreezeCache,
+            ensureHistoryFreezeLoaded,
+            resetHistoryFreezeCache,
             persistTurnAnchorLedger,
             ensureTurnAnchorLedgerLoaded,
             resetTurnAnchorLedger,
@@ -26844,8 +28499,13 @@ const JEV = (() => {
             const startedAt = Date.now();
             const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(true);
             if (!scope?.chat) return messages;
+            try { await MaruProviderBridge.ensureLayoutMode(); } catch (_) {}
             MemoryState._activeScopeKey = scope.rawScopeId || scope.chatKey;
             MemoryState._activeChatId = scope.chat?.id || null;
+            const emitMaruLayoutPlan = (outMessages, meta = {}) => {
+                if (libraMainUnloaded || !CORE_CONFIG.masterEnabled || !Utils.isNarrativeRequestType(type)) return false;
+                try { return MaruProviderBridge.notifyLayoutPlan(scope.chatKey, outMessages, meta); } catch (_) { return false; }
+            };
 
             const lastUserForOoc = safeMessages.filter(m => m.role === 'user').slice(-1)[0];
             const rawUserForOocRaw = Utils.getMessageText ? Utils.getMessageText(lastUserForOoc) : String(lastUserForOoc?.content || '');
@@ -26873,6 +28533,7 @@ const JEV = (() => {
                     skipReason: 'ooc_mode_silent'
                 };
                 if (CORE_CONFIG.debug) console.log(`[LIBRA] OOC auto-silence (${ooc.source || 'auto'})`);
+                desk.trace(scope, safeMessages);
                 return messages;
             }
 
@@ -26895,6 +28556,7 @@ const JEV = (() => {
                         readOnly: true,
                         skipReason: 'ooc_empty_query'
                     };
+                    desk.trace(scope, safeMessages);
                     return messages;
                 }
                 const store = await LibraDbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
@@ -26959,8 +28621,9 @@ const JEV = (() => {
                     mode: 'ooc_query',
                     extra: { ooc: true, oocMode: 'query', oocQuery: ooc.queryText, readOnly: true }
                 });
-                const next = injectTwoTierBlocks(safeMessages, '', oocBlock);
+                const next = injectTwoTierBlocks(safeMessages, '', oocBlock, { historyCacheFit: false });
                 ActivityLog.push('inject', `OOC @기억 조회 (읽기 전용) · ${ooc.queryText.slice(0, 32)}`);
+                desk.trace(scope, next);
                 return rebuildRequestPayload(container, next);
             }
 
@@ -26994,6 +28657,17 @@ const JEV = (() => {
                     activeLiveCount
                 ));
                 cutInfo = await LibraDbMemoryEngine.evaluateContextCut(store, effectiveChat, reqCleanMessages, CORE_CONFIG.memory, { readOnly: false });
+                // Replay the cutter without writing the manifest or chat variables.
+                if (isMaruCacheLinked() && cutInfo?.estimatedAfter > 0) {
+                    const sample = reqCleanMessages.filter(m => m?.role === 'user' || m?.role === 'assistant').slice(-2);
+                    const growth = sample.reduce((n,m)=> n + LibraDbMemoryEngine.estimateCutterTokens(m),0);
+                    if (cutInfo.estimatedAfter + growth > CORE_CONFIG.memory.contextCutterMaxTokens) {
+                        const future = sample.map((m,i)=>({role:m.role, content:m.content, memo:'libra-forecast-'+i}));
+                        const preview = await LibraDbMemoryEngine.evaluateContextCut(store,effectiveChat,
+                            [...reqCleanMessages,...future], CORE_CONFIG.memory, {readOnly:true,simulate:true});
+                        cutInfo.nextTrim = preview.omittedCount > cutInfo.omittedCount;
+                    }
+                }
                 const visForQuery = cutInfo?.omittedCount > 0 ? LibraDbMemoryEngine.filterCutMessages(reqCleanMessages, cutInfo) : reqCleanMessages;
                 const rawUserText = LibraDbMemoryEngine.extractCurrentTurnUserText(effectiveChat, visForQuery);
                 const userText = await CompatibilityLayer.resolveTextForContext(effectiveChat, rawUserText);
@@ -27092,7 +28766,7 @@ const JEV = (() => {
             const memStatic = String(recall?.split ? recall.staticBlock : '').trim();
             const memDynamic = String(recall?.split ? recall.dynamicBlock : (recall?.block || '')).trim();
             if (memStatic) archiveParts.push(memStatic);
-            for (const item of picked.selected.filter(i => i.tier === 'archive' && i.text)) archiveParts.push(item.text);
+            for (const item of orderedArchiveItems(picked.selected)) archiveParts.push(item.text);
             if (memDynamic) liveParts.push(memDynamic);
             for (const item of picked.selected.filter(i => i.tier !== 'archive' && i.text)) liveParts.push(item.text);
             if (sanitizedReq?.liftedStatusNote) liveParts.push(sanitizedReq.liftedStatusNote);
@@ -27143,7 +28817,11 @@ const JEV = (() => {
                 }
                 return multi;
             };
-            if (chatMsgCount >= 2 && ttlMs > 0) {
+            const maruLinkedForCache = isMaruCacheLinked();
+            const maruLayoutForCache = maruLinkedForCache && isMaruLayoutOwned();
+            if (maruLinkedForCache) MaruProviderBridge.notifyArchive(scope.chatKey, freshStaticBlock, recall?.stats?.turnLag, cutInfo?.nextTrim);
+            // MARU 단독 보정 모드에서는 MARU가 캐시 복구를 맡는다. LIBRA 레이아웃 소유 모드에서는 LIBRA가 Archive TTL을 계속 지킨다.
+            if ((!maruLinkedForCache || maruLayoutForCache) && chatMsgCount >= 2 && ttlMs > 0) {
                 await ExtensionKernel.ensureStaticPrefixLocksLoaded?.();
                 const now = Date.now();
                 const existing = ExtensionKernel.getStaticPrefixLock?.(scope.chatKey);
@@ -27240,12 +28918,14 @@ const JEV = (() => {
                 extra: { leaveCompat }
             });
             try { setActiveLorebookSnippets(await collectDepthMatchLorebooks(scope), { charName: scope?.char?.name || '', userName: scope?.personaName || turnContext?.scope?.personaName || '' }); } catch (_) { setActiveLorebookSnippets([]); }
-            const maruLinkedForCache = Boolean(MaruProviderBridge?.getState?.().linked);
-            if (CORE_CONFIG.memory.prefixCacheGuard === true && !maruLinkedForCache) {
+            if ((jointRepairOn() || CORE_CONFIG.memory.prefixCacheGuard === true) && (!maruLinkedForCache || maruLayoutForCache)) {
                 await Promise.all([
                     ensurePrefixFreezeLoaded().catch(() => undefined),
                     ensureTurnAnchorLedgerLoaded().catch(() => undefined)
                 ]);
+            }
+            if ((jointRepairOn() || CORE_CONFIG.memory.historyCacheFit === true) && (!maruLinkedForCache || maruLayoutForCache)) {
+                await PromptCacheGuard.ensureHistoryFreezeLoaded().catch(() => undefined);
             }
             const rawChatMsgs = Array.isArray(scope?.chat?.message) ? scope.chat.message : [];
             const chatIdSet = new Set(
@@ -27270,7 +28950,7 @@ const JEV = (() => {
             }
             const depthLogText = () => {
                 const st = PromptCacheGuard.getStats();
-                return `${st.hoistedDepthCount ? ` · 깊이 로어북 ${st.hoistedDepthCount}건 앞쪽 고정` : ''}${st.floatedDepthCount ? ` · 깊이 주입 ${st.floatedDepthCount}건 뒤쪽 이동` : ''}${st.preKeywordLoreCount ? ` · 앞단 키워드 로어북 ${st.preKeywordLoreCount}건 뒤쪽 이동` : ''}${st.turnAnchorPromotedCount ? ` · 턴 앵커 고정 ${st.turnAnchorPromotedCount}건` : ''}${st.turnAnchorReplayedCount ? ` · 턴 앵커 재생 ${st.turnAnchorReplayedCount}건` : ''}${st.prefixFreezeStatus === 'frozen_with_delta' ? ` · 선두 동결 델타 ${st.prefixFreezeDiffChars}자` : ''}`;
+                return `${st.hoistedDepthCount ? ` · 깊이 로어북 ${st.hoistedDepthCount}건 앞쪽 고정` : ''}${st.floatedDepthCount ? ` · 깊이 주입 ${st.floatedDepthCount}건 뒤쪽 이동` : ''}${st.preKeywordLoreCount ? ` · 앞단 키워드 로어북 ${st.preKeywordLoreCount}건 뒤쪽 이동` : ''}${st.turnAnchorPromotedCount ? ` · 턴 앵커 고정 ${st.turnAnchorPromotedCount}건` : ''}${st.turnAnchorReplayedCount ? ` · 턴 앵커 재생 ${st.turnAnchorReplayedCount}건` : ''}${st.prefixFreezeStatus === 'frozen_with_delta' ? ` · 선두 동결 델타 ${st.prefixFreezeDiffChars}자` : ''}${st.historyFreezeStatus === 'history_frozen_with_delta' || st.historyFreezeStatus === 'history_reanchored_with_delta' ? ` · 중간 블록 델타 ${st.historyFreezeDiffChars}자` : ''}${st.historyFreezeStatus === 'history_paused' ? ' · 중간 블록 autoFit 일시 정지' : ''}`;
             };
             const ttlMsGuard = Math.max(0, Number(CORE_CONFIG.memory.contextCutterCacheTtlSec ?? 1800)) * 1000;
             const cacheGuardOpts = {
@@ -27289,7 +28969,7 @@ const JEV = (() => {
             const hypaFallbackStrip = hypaLinkerStripOn
                 ? stripRisuHypaV3Fallback(outgoingBase)
                 : { messages: outgoingBase, strippedCount: 0 };
-            const reviveRes = (CORE_CONFIG.memory.prefixCacheGuard === true && !maruLinkedForCache && rawChatMsgs.length >= 2)
+            const reviveRes = ((jointRepairOn() || CORE_CONFIG.memory.prefixCacheGuard === true) && (!maruLinkedForCache || maruLayoutForCache) && rawChatMsgs.length >= 2)
                 ? PromptCacheGuard.applyMessageReviveGuard(hypaFallbackStrip.messages, rawChatMsgs, {
                     scopeKey: scope.chatKey,
                     ttlMs: ttlMsGuard,
@@ -27322,16 +29002,20 @@ const JEV = (() => {
                 FetchLogUsage.enqueue(mainEntry0, sys0, usr0, Date.now(), (parsed, model) => MainCacheDiagnostics.patchUsage(mainEntry0, parsed, { model, usageSource: 'fetchlog' }), { waitForCompletion: true });
                 const guardChanged = st.preKeywordLoreCount > 0 || st.turnAnchorPromotedCount > 0 || st.turnAnchorReplayedCount > 0 || st.turnAnchorDedupedCount > 0 || st.prefixFreezeStatus === 'frozen_with_delta' || st.prefixFreezeStatus === 'frozen_whitespace' || reviveRes.revivedCount > 0;
                 const movedN = st.floatedDepthCount + st.hoistedDepthCount + st.preKeywordLoreCount;
+                emitMaruLayoutPlan(guarded, { id: mainEntry0.planId, staticChars: 0, liveChars: 0, cutMarker: `${cutInfo?.cutIndex ?? -1}:${cutInfo?.omittedCount || 0}`, guard: st });
                 if (cutInfo?.omittedCount > 0 || sanitizedReq?.strippedCount > 0 || hypaFallbackStrip.strippedCount > 0 || movedN > 0 || guardChanged || bridgePrep.changedCount > 0) {
                     ActivityLog.push('inject', `컨텍스트 정리${bridgePrep.changedCount ? ` · 브리지 원문 ${bridgePrep.changedCount}건` : ''}${cutInfo?.omittedCount ? ` · 컷 ${cutInfo.omittedCount}턴` : ''}${sanitizedReq?.strippedCount ? ` · 표식 ${sanitizedReq.strippedCount}건 제거` : ''}${hypaStripLog}${reviveLog}${depthLogText()}`);
+                    desk.trace(scope, guarded);
                     return rebuildRequestPayload(container, guarded);
                 }
+                desk.trace(scope, messages);
                 return messages;
             }
             const injected = injectTwoTierBlocks(effectiveOutgoingBase, staticBlock, liveBlock, cacheGuardOpts);
             const next = CompatibilityLayer.leaveWm.reconcileFooter(injected, CORE_CONFIG.memory);
             PromptCacheGuard.setDiagnosticsStats?.({ revivedCount: reviveRes.revivedCount, packedCount });
             const stFinal = PromptCacheGuard.getStats();
+            desk.trace(scope,next);
             const mainEntry = MainCacheDiagnostics.record({
                 chatKey: scope.chatKey,
                 messages: next,
@@ -27345,6 +29029,7 @@ const JEV = (() => {
                 floatedCount: stFinal.floatedDepthCount,
                 preKeywordLoreCount: stFinal.preKeywordLoreCount
             });
+            emitMaruLayoutPlan(next, { id: mainEntry.planId, staticChars: staticBlock.length, liveChars: liveBlock.length, cutMarker: `${cutInfo?.cutIndex ?? -1}:${cutInfo?.omittedCount || 0}`, guard: stFinal });
             const sys1 = next.find(m => m?.role === 'system' && typeof m?.content === 'string')?.content || '';
             const usr1 = [...next].reverse().find(m => m?.role === 'user' && typeof m?.content === 'string')?.content || '';
             FetchLogUsage.enqueue(mainEntry, sys1, usr1, Date.now(), (parsed, model) => MainCacheDiagnostics.patchUsage(mainEntry, parsed, { model, usageSource: 'fetchlog' }), { waitForCompletion: true });
@@ -27503,7 +29188,7 @@ const JEV = (() => {
             const memStatic = String(recall?.split ? recall.staticBlock : '').trim();
             const memDynamic = String(recall?.split ? recall.dynamicBlock : (recall?.block || '')).trim();
             if (memStatic) archiveParts.push(memStatic);
-            for (const item of picked.selected.filter(i => i.tier === 'archive' && i.text)) archiveParts.push(item.text);
+            for (const item of orderedArchiveItems(picked.selected)) archiveParts.push(item.text);
             if (memDynamic) liveParts.push(memDynamic);
             for (const item of picked.selected.filter(i => i.tier !== 'archive' && i.text)) liveParts.push(item.text);
             if (sanitizedReq?.liftedStatusNote) liveParts.push(sanitizedReq.liftedStatusNote);
@@ -27759,6 +29444,129 @@ background:radial-gradient(1100px 560px at 8% -12%,rgba(217,178,106,.11),transpa
 .lb-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .lb-sec{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:30px 0 12px}.lb-sec:first-child{margin-top:0}
 .lb-sec h2{margin:0;font-size:var(--lb-fs-lg);font-weight:700;letter-spacing:-.01em}.lb-sec p{margin:2px 0 0;color:var(--lb-muted);font-size:var(--lb-fs-sm)}
+.lb-desk{display:grid;gap:14px;margin:0 0 18px;overflow:visible}
+.lb-desk-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.lb-desk-title{margin:2px 0 0;font-size:var(--lb-fs-xl);font-weight:700;line-height:var(--lb-lh-tight);letter-spacing:-.01em}
+.lb-desk-sub{margin:3px 0 0;color:var(--lb-muted);font-size:var(--lb-fs-sm)}
+.lb-desk-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.lb-desk-search{position:relative;display:flex;align-items:center;min-width:0}
+.lb-desk-search .lb-input{padding-left:38px;padding-right:64px;background:var(--lb-field);font-size:var(--lb-fs-md)}
+.lb-search-panel{position:relative;z-index:20;margin:0 0 16px;padding:12px}
+.lb-search-panel .lb-desk-search .lb-input{padding-right:44px}
+.lb-search-close{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:30px;height:30px;border-radius:8px}
+.lb-quick-card{margin:0 0 18px}
+.lb-desk-search-icon{position:absolute;left:13px;top:50%;transform:translateY(-50%);color:var(--lb-dim);font-size:14px;pointer-events:none}
+.lb-desk-kbd{position:absolute;right:9px;top:50%;transform:translateY(-50%);padding:2px 6px;border:1px solid var(--lb-line2);border-radius:5px;background:var(--lb-panel2);color:var(--lb-dim);font:10px/1.4 var(--lb-mono);pointer-events:none}
+.lb-desk-results{position:absolute;z-index:40;top:calc(100% + 8px);left:0;right:0;max-height:320px;overflow:auto;padding:6px;border:1px solid var(--lb-line2);border-radius:var(--lb-r-md);background:var(--lb-panel);box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.lb-desk-results[hidden]{display:none}
+.lb-desk-result{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:1px 9px;align-items:center;width:100%;padding:9px 10px;border:0;border-radius:var(--lb-r-sm);background:transparent;color:var(--lb-text);font:inherit;text-align:left;cursor:pointer}
+.lb-desk-result:hover,.lb-desk-result:focus-visible{background:var(--lb-panel2);outline:none;box-shadow:inset 0 0 0 1px var(--lb-line2)}
+.lb-desk-result-icon{grid-row:1 / span 2;display:grid;place-items:center;font-size:15px;color:var(--lb-gold)}
+.lb-desk-result-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--lb-fs-sm);font-weight:700}
+.lb-desk-result-desc{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--lb-fs-xs);color:var(--lb-muted)}
+.lb-desk-result-kind{grid-row:1 / span 2;padding:2px 7px;border:1px solid var(--lb-line);border-radius:999px;color:var(--lb-dim);font-size:10px;white-space:nowrap}
+.lb-search-item{position:relative}
+.lb-search-item .lb-desk-result.has-toggle{padding-right:64px}
+.lb-search-item .lb-desk-result.has-toggle .lb-desk-result-kind{display:none}
+.lb-search-switch{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:36px;height:20px;padding:0;border:1px solid var(--lb-line3);border-radius:999px;background:var(--lb-panel2);cursor:pointer;transition:background .15s,border-color .15s}
+.lb-search-switch .lb-search-knob{position:absolute;left:3px;top:3px;width:12px;height:12px;border-radius:50%;background:#cfd4de;transition:transform .15s,background .15s}
+.lb-search-switch.is-on{border-color:rgba(217,178,106,.5);background:rgba(217,178,106,.28)}
+.lb-search-switch.is-on .lb-search-knob{transform:translateX(16px);background:var(--lb-gold3)}
+.lb-search-switch:focus-visible{outline:2px solid var(--lb-gold);outline-offset:2px}
+.lb-desk-result-empty{padding:18px 12px;color:var(--lb-dim);font-size:var(--lb-fs-sm);text-align:center}
+.lb-desk-quickbar{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.lb-desk-quick{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:7px;flex:1 1 360px;min-width:0}
+.lb-quick{appearance:none;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;padding:8px 11px;border:1px solid var(--lb-line2);border-radius:var(--lb-r-md);background:var(--lb-panel2);color:var(--lb-muted);font:inherit;font-size:var(--lb-fs-sm);font-weight:600;text-align:left;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.lb-quick:hover{border-color:var(--lb-line3);color:var(--lb-text)}
+.lb-quick:focus-visible{outline:2px solid var(--lb-gold);outline-offset:1px}
+.lb-quick.is-on{border-color:rgba(217,178,106,.42);background:rgba(217,178,106,.1);color:var(--lb-text)}
+.lb-quick-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb-quick-state{flex:none;padding:2px 7px;border:1px solid var(--lb-line);border-radius:999px;color:var(--lb-dim);font-size:10px;font-weight:700}
+.lb-quick.is-on .lb-quick-state{border-color:rgba(217,178,106,.42);background:rgba(217,178,106,.12);color:var(--lb-gold)}
+.lb-desk-stop{appearance:none;flex:none;min-height:40px;padding:8px 12px;border:1px solid rgba(243,124,124,.38);border-radius:var(--lb-r-md);background:rgba(243,124,124,.08);color:var(--lb-bad);font:inherit;font-size:var(--lb-fs-sm);font-weight:700;white-space:nowrap;cursor:pointer}
+.lb-desk-stop:hover{background:rgba(243,124,124,.14)}
+.lb-desk-tabs{display:flex;gap:4px;max-width:100%;padding:3px;border:1px solid var(--lb-line2);border-radius:10px;background:var(--lb-panel2);overflow-x:auto;scrollbar-width:none}
+.lb-desk-tabs::-webkit-scrollbar{display:none}
+.lb-desk-tab{appearance:none;display:inline-flex;align-items:center;gap:6px;flex:none;padding:7px 11px;border:0;border-radius:8px;background:transparent;color:var(--lb-muted);font:inherit;font-size:var(--lb-fs-sm);font-weight:600;white-space:nowrap;cursor:pointer}
+.lb-desk-tab:hover{background:rgba(255,255,255,.04);color:var(--lb-text)}
+.lb-desk-tab.is-active{background:var(--lb-gold);color:var(--lb-ink);font-weight:700}
+.lb-desk-tab-count{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:rgba(0,0,0,.18);font-size:9.5px}
+.lb-desk-panel{display:grid;gap:12px;min-width:0;padding-top:14px;border-top:1px solid var(--lb-line)}
+.lb-desk-panel details,.lb-desk-settings details{border:1px solid var(--lb-line);border-radius:var(--lb-r-md);background:rgba(255,255,255,.015);padding:0 12px}
+.lb-desk-panel details[open],.lb-desk-settings details[open]{padding-bottom:10px}
+.lb-desk-panel summary,.lb-desk-settings summary{padding:10px 0;color:var(--lb-text);font-size:var(--lb-fs-sm);font-weight:600;cursor:pointer}
+.lb-desk-panel details>div,.lb-desk-settings details>div{padding:2px 0}
+.lb-desk-settings{display:grid;gap:12px}
+.lb-desk-group{display:grid;gap:8px}
+.lb-desk-group-title{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--lb-dim);font-size:var(--lb-fs-xs);font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.lb-desk-quick-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:7px}
+.lb-desk-menu{display:grid;gap:1px}
+.lb-desk-menu-row{display:flex;align-items:center;gap:7px;min-height:32px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.04)}
+.lb-desk-menu-row:last-child{border-bottom:0}
+.lb-desk-menu-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--lb-fs-sm)}
+.lb-desk-menu-actions{display:flex;gap:3px;flex:none}
+.lb-desk-menu-actions .lb-btn{min-height:24px;padding:2px 6px;font-size:11px;line-height:1.2}
+.lb-desk-actions{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.lb-desk-note{color:var(--lb-dim);font-size:var(--lb-fs-xs);line-height:1.55}
+.lb-desk-empty{display:grid;gap:5px;place-items:center;padding:20px 14px;border:1px dashed var(--lb-line2);border-radius:var(--lb-r-md);color:var(--lb-muted);font-size:var(--lb-fs-sm);text-align:center}
+.lb-desk-empty b{color:var(--lb-text);font-size:var(--lb-fs-md)}
+.lb-desk-table-wrap{max-width:100%;overflow-x:auto;border:1px solid var(--lb-line);border-radius:var(--lb-r-md)}
+.lb-desk-table{width:100%;border-collapse:collapse;font-size:var(--lb-fs-xs)}
+.lb-desk-table th{padding:7px 9px;border-bottom:1px solid var(--lb-line);color:var(--lb-dim);font-weight:600;text-align:left;white-space:nowrap}
+.lb-desk-table td{padding:8px 9px;border-bottom:1px solid rgba(255,255,255,.04);vertical-align:top;overflow-wrap:anywhere}
+.lb-desk-table tbody tr:last-child td{border-bottom:0}
+.lb-desk-table .is-num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.lb-desk-lore-name{font-weight:600;color:var(--lb-text)}
+.lb-desk-lore-reason{color:var(--lb-muted)}
+.lb-desk-log{display:grid;gap:8px;padding:11px;border:1px solid var(--lb-line);border-radius:var(--lb-r-md);background:rgba(255,255,255,.015)}
+.lb-desk-log-head{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--lb-muted);font-size:var(--lb-fs-xs)}
+.lb-desk-log .lb-desk-table-wrap{max-height:320px;overflow:auto}
+.lb-desk-clashes{display:flex;flex-wrap:wrap;gap:5px}
+.lb-desk-person{display:grid;gap:8px;padding:12px;border:1px solid var(--lb-line);border-radius:var(--lb-r-md);background:rgba(255,255,255,.015)}
+.lb-desk-person-head{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--lb-text)}
+.lb-desk-person-head b{font-size:var(--lb-fs-md)}
+.lb-desk-person-head span{color:var(--lb-dim);font-size:var(--lb-fs-xs)}
+.lb-desk-person-history{display:grid;gap:3px}
+.lb-desk-person-row{display:flex;align-items:center;gap:8px;padding-top:4px;border-top:1px solid rgba(255,255,255,.04);font-size:var(--lb-fs-xs)}
+.lb-desk-person-row span:first-child{min-width:0;color:var(--lb-muted)}
+.lb-desk-person-row b{margin-left:auto;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--lb-text);font-weight:600}
+.lb-desk-person-row span:last-child{color:var(--lb-dim);font-variant-numeric:tabular-nums}
+.lb-desk-tree{display:grid;gap:2px}
+.lb-desk-tree-node{appearance:none;display:flex;align-items:center;gap:7px;width:100%;min-height:34px;padding:4px 7px;border:0;border-radius:var(--lb-r-sm);background:transparent;color:var(--lb-text);font:inherit;text-align:left;cursor:pointer}
+.lb-desk-tree-node:hover{background:var(--lb-panel2)}
+.lb-desk-tree-node.is-current{background:rgba(217,178,106,.1)}
+.lb-desk-tree-node.depth-1{padding-left:23px}.lb-desk-tree-node.depth-2{padding-left:39px}.lb-desk-tree-node.depth-3{padding-left:55px}.lb-desk-tree-node.depth-4{padding-left:71px}.lb-desk-tree-node.depth-5{padding-left:87px}.lb-desk-tree-node.depth-6{padding-left:103px}
+.lb-desk-tree-branch{flex:none;color:var(--lb-gold);font-size:11px}
+.lb-desk-tree-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--lb-fs-sm)}
+.lb-desk-tree-meta{flex:none;color:var(--lb-dim);font-size:10px;white-space:nowrap}
+.lb-desk-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.lb-desk-compare-col{display:grid;gap:5px;align-content:start;padding:10px;border:1px solid var(--lb-line);border-radius:var(--lb-r-md);background:rgba(255,255,255,.015)}
+.lb-desk-compare-col b{font-size:var(--lb-fs-sm);color:var(--lb-text)}
+.lb-desk-lines{display:grid;gap:3px;color:var(--lb-muted);font-size:var(--lb-fs-xs);line-height:1.5}
+.lb-desk-carry{display:grid;gap:2px;max-height:260px;overflow:auto;padding:4px;border:1px solid var(--lb-line);border-radius:var(--lb-r-md)}
+.lb-desk-carry-row{display:flex;gap:8px;align-items:flex-start;padding:6px 7px;border-radius:var(--lb-r-sm);font-size:var(--lb-fs-xs);cursor:pointer}
+.lb-desk-carry-row:hover{background:var(--lb-panel2)}
+.lb-desk-carry-row input{margin-top:2px;accent-color:var(--lb-gold)}
+.lb-desk-carry-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb-desk-carry-row b{flex:none;color:var(--lb-gold);font-weight:600}
+.lb-desk-timeline{display:grid;gap:1px}
+.lb-desk-timeline-row{display:grid;grid-template-columns:155px minmax(0,1fr) auto;gap:10px;align-items:start;padding:9px 0;border-bottom:1px solid rgba(255,255,255,.04)}
+.lb-desk-timeline-row:last-child{border-bottom:0}
+.lb-desk-timeline-time{color:var(--lb-dim);font-size:var(--lb-fs-xs);white-space:nowrap}
+.lb-desk-timeline-diff{display:grid;gap:3px;min-width:0}
+.lb-desk-timeline-actions{flex:none}
+.lb-desk-diff{display:flex;flex-wrap:wrap;align-items:center;gap:5px;color:var(--lb-muted);font-size:var(--lb-fs-xs)}
+.lb-desk-diff code{padding:1px 5px;border-radius:5px;background:var(--lb-panel2);color:var(--lb-text);font-family:var(--lb-mono);font-size:var(--lb-fs-xs)}
+.lb-desk-arrow{color:var(--lb-dim)}
+.lb-desk-plan{display:grid;gap:8px;padding:10px;border:1px solid rgba(217,178,106,.28);border-radius:var(--lb-r-md);background:rgba(217,178,106,.06)}
+.lb-desk-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px}
+.lb-desk-metric{display:grid;gap:2px;padding:10px;border:1px solid var(--lb-line);border-radius:var(--lb-r-md);background:var(--lb-panel2)}
+.lb-desk-metric b{font-size:var(--lb-fs-xl);font-weight:700;font-variant-numeric:tabular-nums;color:var(--lb-text)}
+.lb-desk-metric b small{margin-left:3px;color:var(--lb-muted);font-size:var(--lb-fs-xs);font-weight:500}
+.lb-desk-metric span{color:var(--lb-dim);font-size:var(--lb-fs-xs)}
+@media (max-width:820px){.lb-desk-head{flex-direction:column;align-items:stretch}.lb-desk-meta{justify-content:flex-start}.lb-desk-quick{grid-template-columns:repeat(2,minmax(0,1fr));flex-basis:100%}.lb-desk-stop{width:100%}.lb-desk-compare{grid-template-columns:1fr}.lb-desk-timeline-row{grid-template-columns:1fr}.lb-desk-timeline-actions{justify-self:start}.lb-desk-kbd{display:none}}
+@media (max-width:480px){.lb-desk-quick{grid-template-columns:1fr}.lb-desk-tab{padding:7px 9px}.lb-desk-result-kind{display:none}}
+@media (pointer:coarse){.lb-quick,.lb-desk-stop{min-height:44px}.lb-desk-tab{min-height:38px}}
 .lb-form{display:grid;gap:14px;align-content:start}.lb-row{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
 .lb-field{display:grid;gap:6px;min-width:0}.lb-field>label{font-size:var(--lb-fs-sm);color:var(--lb-muted);font-weight:600}
 .lb-help{font-size:var(--lb-fs-xs);color:var(--lb-dim)}
@@ -28061,7 +29869,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         const PAGES = [
             { id: 'home', icon: '◎', label: '홈', title: '홈', desc: 'LIBRA World Manager 상태 한눈에 보기' },
             { id: 'memory', icon: '❖', label: '장기기억', title: '장기기억', desc: '대화를 턴·에피소드 단위로 기억하고, 응답마다 필요한 기억을 불러옵니다' },
-            { id: 'prompt', icon: '📜', label: '주입 프롬프트', title: '최종 주입 프롬프트', desc: '장기기억과 모든 연결 확장의 데이터가 합쳐져 모델에 전달되는 최종 프롬프트를 확인합니다' },
+            { id: 'prompt', icon: '📜', label: '주입', title: '주입', desc: '장기기억과 모든 연결 확장의 데이터가 합쳐져 모델에 전달되는 최종 프롬프트와 로어북 발동 로그를 확인합니다' },
             { id: 'extensions', icon: '⬡', label: '확장', title: '확장', desc: '독립 플러그인이 장기기억과 AI 연결을 넘겨받아 기능을 더합니다' },
             { id: 'ai', icon: '✦', label: 'AI 연결', title: 'AI 연결', desc: '기억 요약과 확장 기능이 사용할 언어 모델' },
             { id: 'embed', icon: '⌬', label: '임베딩', title: '임베딩 연결', desc: '의미 기반 기억 검색에 쓰는 벡터 모델' }
@@ -28094,6 +29902,10 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             memLoading: false,
             viewer: null,
             memSettingsOpen: false,
+            cacheAiBusy: false,
+            cacheAiText: '',
+            cacheAiError: '',
+            cacheAiAt: 0,
             memView: { filter: 'turns', search: '', favOnly: false, expandedId: '', editingId: '', editDraft: '', limit: 60, resetScroll: false, scrollToBottom: false },
             promptMode: 'auto',
             promptView: 'combined',
@@ -28113,7 +29925,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             models: {},
             reveal: {},
             importMode: 'migrate',
-            install: null
+            install: null,
+            suppressRender: false
         };
         let root = null;
         let toastTimer = null;
@@ -28136,6 +29949,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             });
             cur[keys[keys.length - 1]] = value;
         };
+        const memoryBases = new WeakMap();
         const freshForm = () => {
             const f = clone({
                 masterEnabled: CORE_CONFIG.masterEnabled,
@@ -28152,6 +29966,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     directiveLang: CORE_CONFIG.extensions.directiveLang || 'auto'
                 }
             });
+            memoryBases.set(f.memory,clone(CORE_CONFIG.memory));
             f.memory.sourceIgnoreTags = (CORE_CONFIG.memory.sourceIgnoreTags || []).join('\n');
             f.memory.refusalPatterns = (CORE_CONFIG.memory.refusalPatterns || []).join('\n');
             return f;
@@ -28459,6 +30274,253 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         };
 
         // ── Pages ──
+        const quickNames=MEMORY_QUICK_LABELS;
+        // Search labels mirror the memory settings page. Keep the short chips in sync above.
+        const MEMORY_SEARCH_LABELS = Object.freeze({
+            enabled:'장기기억 사용', autoSummarize:'자동 요약', refusalAutoSkip:'검열 문구 자동 분석 제외',
+            autoEmbed:'자동 벡터화', splitMemoryInjection:'정적·동적 2단 분리 주입', sceneContrast:'장면 대조 필터',
+            queryAdaptiveRecall:'질의 의도별 회상 배분', temporalRecall:'현재·과거 사실 정리', memoryCallbacks:'기억 연결 지시',
+            resumEnabled:'에피소드로 묶기', contextCutterEnabled:'긴 채팅 자동 줄이기', contextCutterOnlyMemorized:'기억한 턴만 줄이기',
+            postPruneStaleHooks:'만료 대기 훅 정리', postIsolateSceneEntities:'장면 인물 격리 · 호칭 통합',
+            postReconcileFooter:'푸터 · 패킷 위치 충돌 보정', cleanContextPackets:'요청에서 분석 표식 정리',
+            cleanLegacyHayakuPackets:'HAYAKU 구 패킷 정리', floatDepthInjections:'깊이 주입 로어북 캐시 고정',
+            prefixCacheGuard:'선두 프리픽스 동결 · 델타 보정', oocAutoSilence:'OOC 자동 침묵 · @기억 질의',
+            oocMode:'OOC 모드 켜기 (수동)', yumiCompatMode:'유미 번역기 호환 모드',
+            useCharRegex:'캐릭터 정규식 사용', useModuleRegex:'모듈 정규식 사용',
+            packetMode:'분석 방식 (패킷 모드)', packetLang:'기억 요약 언어', recallBudgetChars:'회상 분량 (글자)',
+            excludeRecentTurns:'최근 제외 턴', maxItemsPerAxis:'축별 최대 항목', contextTurns:'검색 문맥 턴 수',
+            maxExcerptChars:'원문 발췌 최대 글자', maxTurnsPerSync:'동기화당 요약 수', episodeIntervalTurns:'에피소드 묶음 단위',
+            episodeExcludeRecent:'에피소드 제외 최근 턴', resumMaxRecall:'주입할 에피소드 수', resumInputMode:'에피소드 입력 소스',
+            contextCutterMaxTokens:'줄이기 시작할 토큰', contextCutterTrimPercent:'한 번에 줄일 비율 (%)',
+            contextCutterPreserveMessages:'항상 남길 최근 메시지', contextCutterCacheTtlSec:'캐시 유지 시간 (초)',
+            depthInjectionPlacement:'깊이 주입 로어북 배치', storyAnchorDate:'이야기 기준일',
+            storyCalendar:'작중 역법', leaveCompatMode:'외부 프리셋 (WM) 호환 모드'
+        });
+        // English extension names stay as the product name; these aliases make the same
+        // screens and settings reachable by Korean transliteration, translation and role.
+        const EXT_SEARCH_ALIASES = Object.freeze({
+            'libra.entity.core': '엔티티 코어 엔티티코어 인물 코어 인물코어 인물 관계 감정 프로필 캐릭터 엔티티 EC',
+            'libra.story.author': '스토리 어소 스토리어소 스토리 작가 스토리작가 서사 작가 감독 로드맵 연재 SA',
+            'libra.world.core': '월드 코어 월드코어 세계관 코어 세계관 세계 지역 규칙 세력 WC',
+            'libra.theme.studio': '테마 스튜디오 테마스튜디오 테마 꾸미기 스킨 UI 배경 가독성',
+            'libra.ooc.assistant': '오버시어 오버사이어 오토 오버시어 감사 OOC 감시자',
+            'libra.input.writer': '인풋 라이터 인풋라이터 입력 작가 입력작가 입력 보조 입력보조 다음 입력 작성 IW',
+            'libra.persona.linker': '페르소나 링커 페르소나링커 페르소나 주인공 설정 주인공설정',
+            'libra.voice.director': '보이스 디렉터 보이스디렉터 음성 감독 음성감독 보이스 목소리 낭독 TTS',
+            'libra.hypav3.linker': '하이파 V3 하이파V3 하이파 브이쓰리 히파 링커 HypaV3',
+            'libra.hand.summary': '손요약 손 요약 핸드 서머리 Hand Summary',
+            'libra.translation.bridge': '번역 브리지 번역브리지 번역기 트랜슬레이션 Translation',
+            'libra.expanded.universe': '확장 세계관 확장세계관 확장 유니버스 확장유니버스 세계관 확장 EU',
+            'libra.game.weaver.v3': '게임 위버 게임위버 게임 JEV 위버 v3'
+        });
+
+        const deskState={plan:null,rows:[],selected:null,allChars:false,activityTab:'activity',searchOpen:false};
+        const deskBtn=(name,op,key='')=>btn(escapeHtml(name),'desk',{op,key},'ghost sm');
+        const deskSearch=q=>{
+            const query=String(q||'').trim().toLowerCase();
+            if(!query) return '';
+            const items=[];
+            const add=(name,desc,op,key,extra={})=>items.push({name,desc:desc||'',op,key,...extra});
+            const extTab=id=>id==='libra.entity.core'?'profile':id==='libra.story.author'?'roadmap':id==='libra.world.core'?'map':'';
+            [
+                ['기억 뷰어','장기기억 기록·인물 정보','go','memory'],
+                ['기억 동기화','누락된 기억 복구','go','memory'],
+                ['기억 백업·복원','내보내기와 가져오기','go','memory'],
+                ['기억 이전','분기·선택 턴 이어받기','transfer',''],
+                ['분기 채팅 비교','다른 채팅·분기에서 기억 이전','transfer',''],
+                ['로어북 발동 로그','주입 페이지에서 본문 일치 확인','go','prompt'],
+                ['진단·용량','최근 활동 카드에서 확인','activity','audit'],
+                ['설정 이력','최근 활동 카드에서 확인','activity','history']
+            ].forEach(([name,desc,op,key])=>add(name,desc,op,key,{kind:op==='transfer'?'이전':op==='activity'?'활동':'페이지'}));
+            PAGES.forEach(p=>add(p.title,p.desc,'go',p.id,{kind:'페이지'}));
+            const memoryKeys=Object.keys(DEFAULT_CORE_CONFIG().memory).filter(k=>['boolean','number','string'].includes(typeof (CORE_CONFIG.memory||{})[k]));
+            for(const k of memoryKeys){
+                const v=CORE_CONFIG.memory[k], isBool=typeof v==='boolean';
+                add(MEMORY_SEARCH_LABELS[k]||quickNames[k]||k,`기억 설정${isBool?' · 켜기/끄기':` · 현재 ${v===''||v==null?'—':String(v)}`}`,'setting','memory.'+k,{
+                    kind:'설정',page:'memory',target:'memory.'+k,toggle:isBool,scope:'memory',section:'memory',on:v===true
+                });
+            }
+            const coreSettings=[
+                ['주 모델 제공자','AI 연결','ai','llm.provider','select',CORE_CONFIG.llm?.provider],
+                ['주 모델 이름','AI 연결','ai','llm.model','text',CORE_CONFIG.llm?.model],
+                ['주 모델 엔드포인트','AI 연결','ai','llm.url','text',CORE_CONFIG.llm?.url],
+                ['주 모델 API 키','AI 연결 보안','ai','llm.key','secret',Boolean(CORE_CONFIG.llm?.key)],
+                ['주 모델 온도','AI 연결','ai','llm.temp','number',CORE_CONFIG.llm?.temp],
+                ['플러그인 훅 허용','AI 연결 · 켜기/끄기','ai','llm.allowPlugins','boolean',CORE_CONFIG.llm?.allowPlugins===true],
+                ['보조 모델 1 사용','AI 연결 · 보조 · 켜기/끄기','ai','auxLlms.0.enabled','boolean',CORE_CONFIG.auxLlms?.[0]?.enabled===true],
+                ['보조 모델 1 제공자','AI 연결 · 보조','ai','auxLlms.0.provider','select',CORE_CONFIG.auxLlms?.[0]?.provider],
+                ['보조 모델 1 모델','AI 연결 · 보조','ai','auxLlms.0.model','text',CORE_CONFIG.auxLlms?.[0]?.model],
+                ['보조 모델 1 API 키','AI 연결 보안','ai','auxLlms.0.key','secret',Boolean(CORE_CONFIG.auxLlms?.[0]?.key)],
+                ['보조 모델 1 온도','AI 연결 · 보조','ai','auxLlms.0.temp','number',CORE_CONFIG.auxLlms?.[0]?.temp],
+                ['임베딩 제공자','임베딩 연결','embed','embed.provider','select',CORE_CONFIG.embed?.provider],
+                ['임베딩 모델','임베딩 연결','embed','embed.model','text',CORE_CONFIG.embed?.model],
+                ['임베딩 엔드포인트','임베딩 연결','embed','embed.url','text',CORE_CONFIG.embed?.url],
+                ['임베딩 API 키','임베딩 연결 보안','embed','embed.key','secret',Boolean(CORE_CONFIG.embed?.key)],
+                ['확장 프롬프트 예산','확장','extensions','extensions.promptBudgetTokens','number',CORE_CONFIG.extensions?.promptBudgetTokens],
+                ['확장 훅 타임아웃','확장','extensions','extensions.hookTimeoutMs','number',CORE_CONFIG.extensions?.hookTimeoutMs],
+                ['지시문 컴파일','확장 · 실행 지시 컴파일 켜기/끄기','extensions','extensions.directiveCompilerEnabled','boolean',CORE_CONFIG.extensions?.directiveCompilerEnabled!==false],
+                ['지시문 언어','확장','extensions','extensions.directiveLang','select',CORE_CONFIG.extensions?.directiveLang]
+            ];
+            for(const [name,desc,page,path,type,value] of coreSettings){
+                const isBool=type==='boolean';
+                add(name,`${desc}${isBool?'':type==='secret'?(value?' · 저장됨':' · 비어 있음'):` · 현재 ${String(value ?? '—')}`}`,'setting',path,{
+                    kind:'설정',page,target:path,toggle:isBool,scope:'core',section:path.split('.')[0],on:isBool&&value===true
+                });
+            }
+            LLM_ROUTING_TASKS.forEach(t=>add(`라우팅 · ${t.label}`,`AI 작업 모델 선택 · 현재 ${String(CORE_CONFIG.llmRouting?.[t.key]||'auto')}`, 'setting','llmRouting.'+t.key,{
+                kind:'설정',page:'ai',target:'llmRouting.'+t.key
+            }));
+            const exts=ExtensionKernel.list();
+            const entityNames=[...new Set((state.viewer?.fields||[]).map(f=>String(f.targetName||'').trim()).filter(Boolean))].slice(0,12);
+            for(const ext of exts){
+                const defaultTab=extTab(ext.id);
+                const extAlias=EXT_SEARCH_ALIASES[ext.id]||'';
+                const alias=ext.id==='libra.entity.core'?['Entity Core 인물','인물·관계·감정 화면']
+                    :ext.id==='libra.story.author'?['Story Author 스토리','로드맵·서사·감독 화면']
+                    :ext.id==='libra.world.core'?['World Core 세계','지역·세계 규칙·세력 화면']:null;
+                if(ext.hasApp){
+                    const desc=alias?`확장 · ${alias[1]}${defaultTab?' · 바로 열기':''}`:`확장 · ${ext.description||'전용 화면 열기'}${defaultTab?' · 바로 열기':''}`;
+                    add(alias?.[0]||ext.name,desc,'extapp',ext.id,{kind:'확장',context:defaultTab?{tab:defaultTab}:{},alias:`${ext.name} ${ext.id} ${ext.pluginName||''} ${extAlias}`});
+                }
+                if(ext.id==='libra.entity.core'&&ext.hasApp){
+                    entityNames.forEach(name=>add(`${ext.name} · ${name}`,'인물 정보 · '+name,'extapp',ext.id,{kind:'확장',context:{tab:'profile',entity:name},alias:`${ext.name} ${ext.id} ${ext.pluginName||''} ${name} ${extAlias}`}));
+                }
+                for(const f of (Array.isArray(ext.settingsSchema)?ext.settingsSchema:[])){
+                    if(!f?.key||f.hidden) continue;
+                    const on=ext.settings?.[f.key]===true;
+                    const current=f.type==='number'||f.type==='select'
+                        ? ` · 현재 ${String(ext.settings?.[f.key]??'—')}`
+                        : f.type==='password'&&ext.settings?.[f.key] ? ' · 저장됨' : '';
+                    add(`${ext.name} · ${f.label||f.key}`, (f.section?f.section+' · ':'')+'설정'+current,'extsetting',f.key,{kind:'설정',ext:ext.id,setting:f.key,toggle:f.type==='boolean',scope:'ext',section:ext.id,on,alias:`${ext.name} ${ext.id} ${ext.pluginName||''} ${f.label||f.key} ${f.section||''} ${extAlias}`});
+                }
+            }
+            const seen=new Set();
+            const queryTokens=query.split(/\s+/).filter(Boolean);
+            const compactQuery=query.replace(/\s+/g,'');
+            const hayOf=item=>[item.name,item.desc||'',item.alias||''].join(' ').toLowerCase();
+            const scoreOf=item=>{
+                const name=String(item.name||'').toLowerCase();
+                if(name===query) return 0;
+                if(queryTokens.every(t=>name.includes(t))) return 1;
+                if(name.includes(query)) return 2;
+                if(hayOf(item).includes(query)) return 3;
+                return 4;
+            };
+            const iconOf=item=>item.op==='extapp'||item.op==='extsetting'?'⬡':item.op==='transfer'?'↪':item.op==='activity'?'◈':item.op==='setting'?'⚙':item.key==='memory'?'❖':'↗';
+            const result=items.filter(item=>{
+                const sig=[item.op,item.key,item.ext||'',item.setting||'',item.op==='extapp'?JSON.stringify(item.context||{}):''].join('|');
+                if(seen.has(sig)) return false;
+                const hay=hayOf(item);
+                if(!queryTokens.every(token=>hay.includes(token)) && !hay.replace(/\s+/g,'').includes(compactQuery)) return false;
+                seen.add(sig); return true;
+            }).map((item,idx)=>({item,idx,score:scoreOf(item)}))
+                .sort((a,b)=>a.score-b.score||a.idx-b.idx)
+                .slice(0,30).map(row=>row.item);
+            if(!result.length) return '<div class="lb-desk-result-empty">일치하는 기능이나 설정이 없습니다.</div>';
+            return result.map(item=>{
+                const attrs=[
+                    `data-action="desk"`,`data-op="${escapeHtml(item.op)}"`,`data-key="${escapeHtml(item.key)}"`,
+                    item.page?`data-page="${escapeHtml(item.page)}"`:'',
+                    item.target?`data-target="${escapeHtml(item.target)}"`:'',
+                    item.ext?`data-ext="${escapeHtml(item.ext)}"`:'',
+                    item.setting?`data-setting="${escapeHtml(item.setting)}"`:'',
+                    item.context?`data-context="${escapeHtml(JSON.stringify(item.context))}"`:''
+                ].filter(Boolean).join(' ');
+                const main='<button type="button" class="lb-desk-result'+(item.toggle?' has-toggle':'')+'" '+attrs+'><span class="lb-desk-result-icon">'+iconOf(item)+'</span><span class="lb-desk-result-name">'+escapeHtml(item.name)+'</span><span class="lb-desk-result-desc">'+escapeHtml(item.desc||'')+'</span><span class="lb-desk-result-kind">'+(item.kind||'설정')+'</span></button>';
+                const toggle=item.toggle?'<button type="button" class="lb-search-switch'+(item.on?' is-on':'')+'" role="switch" aria-checked="'+Boolean(item.on)+'" data-search-toggle="'+escapeHtml(item.scope||'memory')+'" data-key="'+escapeHtml(item.key)+'"'+(item.ext?' data-ext="'+escapeHtml(item.ext)+'"':'')+(item.setting?' data-setting="'+escapeHtml(item.setting)+'"':'')+(item.section?' data-section="'+escapeHtml(item.section)+'"':'')+' title="'+(item.on?'끄기':'켜기')+'"><span class="lb-search-knob"></span></button>':'';
+                return '<div class="lb-search-item">'+main+toggle+'</div>';
+            }).join('');
+        };
+        const deskFields=(fields=[])=>fields.map(f=>[f.targetName,f.field,f.value,f.turn].join(' · '));
+        const renderBranchTransfer=()=>{
+            const d=deskState, v=state.viewer, esc=escapeHtml;
+            const all=Array.isArray(d.rows)?d.rows:[];
+            const currentChar=String(v?.charName||'').trim();
+            const rows=(d.allChars||!currentChar)?all:all.filter(r=>!r.charName||r.charName===currentChar);
+            const visible=new Set(rows.map(r=>r.key));
+            const indexOf=new Map(all.map((r,i)=>[r,i]));
+            const empty=(title,text,action='')=>'<div class="lb-desk-empty"><b>'+esc(title)+'</b><span>'+esc(text)+'</span>'+(action||'')+'</div>';
+            const lines=values=>'<div class="lb-desk-lines">'+values.map(x=>'<div>'+esc(String(x))+'</div>').join('')+'</div>';
+            const details=(title,html)=>'<details><summary>'+esc(title)+'</summary><div>'+html+'</div></details>';
+            const parentOf=r=>(r.parent&&visible.has(r.parent))?r.parent:'';
+            const renderNode=(parent,depth,seen)=>rows.map((r)=>{
+                if(parentOf(r)!==parent||seen.has(r.key))return '';
+                seen.add(r.key);
+                const i=indexOf.get(r), current=v?.chatKey===r.key;
+                return '<button type="button" class="lb-desk-tree-node depth-'+Math.min(depth,6)+(current?' is-current':'')+'" data-action="desk" data-op="compare" data-key="'+i+'"><span class="lb-desk-tree-branch">'+(depth?'↳':'●')+'</span><span class="lb-desk-tree-label">'+esc(r.label)+'</span><span class="lb-desk-tree-meta">'+r.count+'턴'+(r.fork?' · T'+r.fork:'')+(d.allChars&&r.charName?' · '+esc(r.charName):'')+(current?' · 현재':'')+'</span></button>'+renderNode(r.key,depth+1,seen);
+            }).join('');
+            const tree=renderNode('',0,new Set());
+            const x=d.selected;
+            let compare='';
+            if(x&&v?.chatKey===x.base){
+                const current=deskFields(v.fields?.filter(f=>!f.historical));
+                const source=x.fields.filter(t=>!current.includes(t));
+                const mismatch=Boolean(x.charName&&currentChar&&x.charName!==currentChar);
+                compare='<div class="lb-desk-compare"><section class="lb-desk-compare-col"><b>현재 채팅</b>'+(current.length?lines(current):'<div class="lb-desk-note">현재 채팅에는 아직 비교할 인물 필드가 없습니다.</div>')+'</section><section class="lb-desk-compare-col"><b>'+esc(x.label)+'</b>'+(source.length?lines(source):'<div class="lb-desk-note">현재 채팅과 다른 필드가 없습니다.</div>')+'</section></div>'+
+                    (mismatch?'<div class="lb-result bad">선택한 분기는 다른 캐릭터의 기록입니다. 현재 채팅에 그대로 가져오지 말고, 같은 캐릭터의 새 채팅에서 사용하세요.</div>':'')+
+                    '<div class="lb-desk-note">계승할 턴을 고른 뒤 내보내거나 현재 채팅에 이어받으세요. 원본 분기는 수정되지 않습니다. 현재 채팅을 백업 기록으로 덮어쓰려면 위의 <b>복원</b>을 사용합니다.</div>'+
+                    '<input class="lb-input" data-turn-filter="1" placeholder="인물·내용 검색"><div class="lb-desk-carry">'+
+                    x.records.map((r,i)=>'<label class="lb-desk-carry-row"><input type="checkbox" data-carry="'+i+'"><b>T'+r.turnIdx+'</b><span>'+esc((r.packet?.cast||[]).join(', ')+' '+String(r.packet?.s||r.cleanA||'').slice(0,120))+'</span></label>').join('')+'</div>'+
+                    '<div class="lb-desk-actions">'+deskBtn('선택 내용 미리보기','preview')+deskBtn('선택한 턴 내보내기','carry')+(x.key!==x.base?deskBtn('현재 채팅에 이어받기','adopt'):'')+'</div>'+
+                    (x.choice?.length?details('선택한 '+x.choice.length+'턴',lines(x.choice.map(r=>r.cleanU+' / '+r.cleanA))):'');
+            }
+            const filterNote=currentChar?('현재 캐릭터 · '+esc(currentChar)):'현재 채팅의 캐릭터 이름이 아직 기록되지 않아 전체 목록을 표시합니다.';
+            const emptyAction=(currentChar&&!d.allChars?deskBtn('모든 채팅 보기','all'):'')+deskBtn('분기 목록 새로고침','refresh');
+            const undo=d.preImport?'<div class="lb-result ok">가져오기 전 자동 백업이 있습니다. '+deskBtn('방금 가져오기 되돌리기','undo-import')+'</div>':'';
+            return '<div class="lb-desk-settings"><div class="lb-actions">'+deskBtn('분기 목록 새로고침','refresh')+(currentChar?deskBtn(d.allChars?'현재 캐릭터만 보기':'모든 채팅 보기','all'):'')+'<span class="lb-desk-note">'+filterNote+'</span></div>'+
+                (tree?'<div class="lb-desk-tree">'+tree+'</div>':empty(currentChar&&!d.allChars?'현재 캐릭터의 분기가 없습니다':'분기 기록이 없습니다',currentChar&&!d.allChars?'모든 채팅 보기로 다른 캐릭터의 분기를 확인할 수 있습니다.':'같은 캐릭터의 채팅을 분기하거나 복사하면 여기에 표시됩니다.',emptyAction))+
+                compare+undo+'</div>';
+        };
+
+        const deskTable=(headers,rows)=>'<div class="lb-desk-table-wrap"><table class="lb-desk-table"><thead><tr>'+headers.map((h,i)=>'<th'+(i===headers.length-1?' class="is-num"':'')+'>'+escapeHtml(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(cells=>'<tr>'+cells.map((cell,i)=>'<td'+(i===cells.length-1?' class="is-num"':'')+'>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+        const deskEmpty=(title,text,action='')=>'<div class="lb-desk-empty"><b>'+escapeHtml(title)+'</b><span>'+escapeHtml(text)+'</span>'+(action||'')+'</div>';
+        const quickToggleButton=k=>{
+            const on=CORE_CONFIG.memory[k]===true;
+            return '<button type="button" class="lb-quick'+(on?' is-on':'')+'" data-action="desk" data-op="toggle" data-key="'+escapeHtml(k)+'" aria-pressed="'+on+'"><span class="lb-quick-name">'+escapeHtml(quickNames[k]||k)+'</span><span class="lb-quick-state">'+(on?'켜짐':'꺼짐')+'</span></button>';
+        };
+        const renderQuickSettings=()=>{
+            const p=desk.ui();
+            const quickKeys=p.quick.filter(k=>quickNames[k]&&typeof CORE_CONFIG.memory[k]==='boolean');
+            const activeWork=WorkMonitor.snapshot().active.filter(w=>w.cancellable!==false);
+            const quickBar=quickKeys.length?quickKeys.map(quickToggleButton).join(''):'<div class="lb-desk-note">표시할 빠른 설정이 없습니다.</div>';
+            const stop=activeWork.length?'<button type="button" class="lb-desk-stop" data-action="desk" data-op="stop" aria-label="진행 중인 작업 모두 중지">작업 '+activeWork.length+'개 중지</button>':'';
+            return '<section class="lb-card lb-quick-card" aria-labelledby="lb-quick-title">'+
+                '<div class="lb-card-head" style="flex-wrap:wrap;gap:8px"><div><div class="lb-kicker">빠른 설정</div><h3 id="lb-quick-title" style="margin:2px 0 0">기억 스위치</h3><p class="lb-desk-sub">현재 채팅에서 자주 쓰는 기억 기능을 바로 켜고 끕니다.</p></div><div class="lb-actions">'+deskBtn('기억 이전','transfer')+stop+'</div></div>'+
+                '<div class="lb-desk-quick" role="group" aria-label="빠른 기억 설정">'+quickBar+'</div>'+
+                '</section>';
+        };
+        const renderAuditPanel=()=>{
+            const d=deskState, v=state.viewer;
+            const stats=MemoryState.lastInjection?.chatKey===v?.chatKey?MemoryState.lastInjection?.memoryStats:null;
+            const metrics=[['미요약 턴',v?.missingL0||0],['벡터 누락',v?.missingVec||0],['비활성 기록',v?.dormantCount||0],['회상 선택',stats?.matchedTurns||0],['예산 제외',stats?.budgetDroppedEntries||0]];
+            const sizes=d.sizes?.length?deskTable(['저장소','용량'],d.sizes.map(s=>{const parts=String(s).split(' · ');return ['<span class="lb-desk-lore-name">'+escapeHtml(parts[0])+'</span>','<span>'+escapeHtml(parts.slice(1).join(' · '))+'</span>']})):'<div class="lb-desk-note">저장 용량을 계산하면 플러그인 저장소 사용량이 여기에 표시됩니다.</div>';
+            return '<div class="lb-desk-settings"><div class="lb-desk-metrics">'+metrics.map(([label,value])=>'<div class="lb-desk-metric"><b>'+Number(value).toLocaleString()+'</b><span>'+escapeHtml(label)+'</span></div>').join('')+'</div>'+
+                '<div class="lb-desk-actions">'+deskBtn('저장 용량 계산','size')+(ExtensionKernel.list().some(e=>e.id==='libra.ooc.assistant')?deskBtn('Overseer에서 원인 점검','app','libra.ooc.assistant'):'')+deskBtn('기억 점검','go','memory')+'</div>'+sizes+'</div>';
+        };
+        const renderHistoryPanel=()=>{
+            const d=deskState;
+            const changed=(before,after)=>desk.fields().filter(k=>before[k]!==after[k]);
+            const diffHtml=(before,after)=>changed(before,after).map(k=>'<div class="lb-desk-diff"><span>'+escapeHtml(quickNames[k]||k)+'</span><code>'+escapeHtml(String(before[k]))+'</code><span class="lb-desk-arrow">→</span><code>'+escapeHtml(String(after[k]))+'</code></div>').join('')||'<div class="lb-desk-note">변경된 값이 없습니다.</div>';
+            const plan=d.plan?'<div class="lb-desk-plan"><div class="lb-desk-group-title"><span>적용 미리보기</span></div>'+diffHtml(CORE_CONFIG.memory,{...CORE_CONFIG.memory,...d.plan})+'<div class="lb-desk-actions">'+deskBtn('표시한 변경 적용','apply')+deskBtn('취소','discard')+'</div></div>':'';
+            return '<div class="lb-desk-settings"><div class="lb-desk-actions">'+deskBtn('기본값과 다른 값 내보내기','export')+deskBtn('변경분 열기','import')+'</div><div class="lb-desk-note">기억 설정의 스위치와 숫자만 기록합니다. 자격 증명은 포함하지 않습니다.</div>'+plan+
+                '<div class="lb-desk-timeline">'+(desk.history.length?desk.history.map((r,i)=>'<div class="lb-desk-timeline-row"><div class="lb-desk-timeline-time">'+escapeHtml(new Date(r.at).toLocaleString())+'</div><div class="lb-desk-timeline-diff">'+diffHtml(r.before,r.after)+'</div><div class="lb-desk-timeline-actions">'+deskBtn('되돌리기','undo',i)+'</div></div>').reverse().join(''):deskEmpty('아직 기록이 없습니다','기억 설정을 바꾸면 여기에 시간순으로 쌓입니다.'))+'</div></div>';
+        };
+        const renderLoreLog=()=>{
+            const logs=desk.lore.get(state.viewer?.chatKey)||[];
+            return '<div class="lb-desk-settings"><div class="lb-desk-note">현재 봇·채팅으로 실제 전송한 본문과 로어북 원문을 비교합니다. 매크로·CBS·번역으로 변환된 본문은 <b>미확인</b>이 될 수 있습니다.</div>'+
+                (logs.length?logs.map((l,i)=>{
+                    const found=l.rows.filter(r=>r.found).length;
+                    return '<section class="lb-desk-log"><div class="lb-desk-log-head"><b>'+escapeHtml(new Date(l.at).toLocaleTimeString())+' · 일치 '+found+'/'+l.rows.length+'</b><span>요청 기록</span></div>'+
+                        deskTable(['상태','로어북','이유','토큰'],l.rows.map(r=>[
+                            '<span class="lb-pill '+(r.found?'ok':'warn')+'">'+(r.found?'본문 확인':'미확인')+'</span>',
+                            '<span class="lb-desk-lore-name">'+escapeHtml(r.name)+'</span>',
+                            '<span class="lb-desk-lore-reason">'+(r.found?'전송 본문에서 원문 확인':'변환되었거나 본문에 없음')+'</span>',
+                            '<span>'+r.size+'자 / '+r.tokens+'tok</span>'
+                        ]))+(i===0&&l.clashes.length?'<div class="lb-desk-clashes">'+l.clashes.slice(0,12).map(c=>'<span class="lb-chip">'+escapeHtml(c)+'</span>').join('')+'</div>':'')+'</section>';
+                }).join(''):deskEmpty('아직 로어 기록이 없습니다','응답을 한 번 생성하면 이 채팅의 발동 로그가 여기에 쌓입니다.'))+'</div>';
+        };
+        const renderSearchPanel=()=>'<div class="lb-card lb-search-panel"><div class="lb-desk-search"><span class="lb-desk-search-icon" aria-hidden="true">🔍</span><input class="lb-input" type="search" placeholder="기능·설정 검색 (예: 기억, 주입, 확장)" data-desk-search="1" aria-label="기능과 설정 검색" autocomplete="off"><button type="button" class="lb-icon-btn lb-search-close" data-action="search-toggle" title="검색 닫기" aria-label="검색 닫기">✕</button><div class="lb-desk-results" data-desk-results="1" aria-live="polite" hidden></div></div><div class="lb-help" style="margin-top:6px">기능을 검색해 해당 설정이나 화면으로 이동합니다 · Esc로 닫기</div></div>';
+
         const renderSidebar = () => {
             const ai = AIConnection.getStatus();
             const exts = ExtensionKernel.list();
@@ -28496,13 +30558,14 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 ? `<div class="lb-banner warn"><span><b>외부 확장 IPC 헤더 복원이 필요합니다.</b><br><span class="lb-sub">본체 업데이트 후 연결이 끊긴 외부 확장: ${escapeHtml(MemoryState.customIpcDrift.missing.join(', '))}</span></span>${btn('본체 헤더 지금 복원', 'ext-ipc-sync', {}, 'primary')}</div>`
                 : '';
             return `
-                ${driftBanner}
-                ${CORE_CONFIG.setup.completed ? '' : `<div class="lb-banner"><span><b>처음 시작하기를 마치지 않았습니다.</b><br><span class="lb-sub">AI 연결과 사용할 확장을 고르면 LIBRA가 바로 작동합니다.</span></span>${btn('계속하기', 'open-wizard', {}, 'primary')}</div>`}
-                <div class="lb-hero">
-                    <div><h2>${CORE_CONFIG.masterEnabled ? 'LIBRA가 대화를 기억하고 있습니다' : 'LIBRA가 꺼져 있습니다'}</h2>
-                    <p>${ms?.hasChat ? `현재 채팅 · ${escapeHtml(ms.label || '이름 없음')}` : '채팅을 열면 해당 채팅의 장기기억이 표시됩니다.'}</p></div>
+                <div class="lb-hero lb-current-chat">
+                    <div><div class="lb-kicker">현재 채팅</div><h2>${ms?.hasChat ? escapeHtml(ms.label || '이름 없음') : '채팅을 열어 주세요'}</h2>
+                    <p>${CORE_CONFIG.masterEnabled ? 'LIBRA가 이 대화를 기억하고 있습니다' : 'LIBRA가 꺼져 있습니다'}${ms?.ok ? ` · ${Number(ms.totalTurns || 0)}턴 · 요약 ${Number(ms.summarizedTurns || 0)} · 에피소드 ${Number(ms.episodes || 0)} · 벡터 ${Number(ms.vectors || 0)}` : ''}</p></div>
                     <label class="lb-switch lb-power"><span><b>${CORE_CONFIG.masterEnabled ? '켜짐' : '꺼짐'}</b></span><input type="checkbox" data-action-change="toggle-master"${CORE_CONFIG.masterEnabled ? ' checked' : ''}><span class="lb-track"></span></label>
                 </div>
+                ${renderQuickSettings()}
+                ${driftBanner}
+                ${CORE_CONFIG.setup.completed ? '' : `<div class="lb-banner"><span><b>처음 시작하기를 마치지 않았습니다.</b><br><span class="lb-sub">AI 연결과 사용할 확장을 고르면 LIBRA가 바로 작동합니다.</span></span>${btn('계속하기', 'open-wizard', {}, 'primary')}</div>`}
                 <div class="lb-grid">
                     <div class="lb-card click" data-action="nav" data-page="memory">
                         <div class="lb-card-head"><span class="lb-kicker">장기기억</span>${CORE_CONFIG.memory.enabled ? pill('작동 중', 'ok') : pill('꺼짐', 'warn')}</div>
@@ -28532,7 +30595,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 </div>
                 <div class="lb-grid two" style="margin-top:14px">
                     <div class="lb-card">
-                        <div class="lb-card-head"><h3>최근 컨텍스트 주입</h3><div class="lb-actions">${inj ? pill(fmtAgo(inj.at)) : ''}${btn('최종 프롬프트 보기', 'nav', { page: 'prompt' }, 'sm ghost')}</div></div>
+                        <div class="lb-card-head"><h3>최근 컨텍스트 주입</h3><div class="lb-actions">${inj ? pill(fmtAgo(inj.at)) : ''}${btn('주입 보기', 'nav', { page: 'prompt' }, 'sm ghost')}</div></div>
                         ${inj ? `<dl class="lb-kv">
                             <dt>장기기억</dt><dd>${Number(inj.memoryChars || 0).toLocaleString()}자</dd>
                             <dt>확장 기여</dt><dd>${inj.extensions.length}건 · ${Number(inj.extensionTokens || 0).toLocaleString()} 토큰</dd>
@@ -28543,8 +30606,10 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         </dl>` : '<div class="lb-empty">아직 이번 세션에서 응답을 생성하지 않았습니다.</div>'}
                     </div>
                     <div class="lb-card">
-                        <div class="lb-card-head"><h3>최근 활동</h3>${btn('지금 동기화', 'mem-sync', {}, 'sm')}</div>
-                        ${log.length ? `<div class="lb-log">${log.map(e => `<div class="lb-log-item"><time>${fmtTime(e.at)}</time><span class="${e.kind === 'error' ? 'lb-pill bad' : 'lb-dim'}" style="padding:0;border:0;background:none">${kindIcon[e.kind] || '·'}</span><span>${escapeHtml(e.label)}</span></div>`).join('')}</div>` : '<div class="lb-empty">기록된 활동이 없습니다.</div>'}
+                        <div class="lb-card-head" style="flex-wrap:wrap;gap:8px"><h3>최근 활동</h3><div class="lb-actions"><div class="lb-seg">${[['activity','활동'],['audit','진단·용량'],['history','설정 이력']].map(([id,lbl])=>`<button type="button" class="lb-seg-btn${(deskState.activityTab||'activity')===id?' is-on':''}" data-action="desk" data-op="activity" data-key="${id}">${lbl}</button>`).join('')}</div>${btn('지금 동기화', 'mem-sync', {}, 'sm')}</div></div>
+                        ${(deskState.activityTab||'activity')==='activity'
+                            ? (log.length ? `<div class="lb-log">${log.map(e => `<div class="lb-log-item"><time>${fmtTime(e.at)}</time><span class="${e.kind === 'error' ? 'lb-pill bad' : 'lb-dim'}" style="padding:0;border:0;background:none">${kindIcon[e.kind] || '·'}</span><span>${escapeHtml(e.label)}</span></div>`).join('')}</div>` : '<div class="lb-empty">기록된 활동이 없습니다.</div>')
+                            : ((deskState.activityTab||'activity')==='audit' ? renderAuditPanel() : renderHistoryPanel())}
                     </div>
                 </div>
                 ${renderLaneCache()}
@@ -28739,7 +30804,14 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         const formatViewerCount = (info) => {
             if (!info?.v) return '불러오는 중…';
             if (!info.v.hasChat) return '열린 채팅 없음';
-            return `표시 ${info.shown} / 전체 ${info.total}`;
+            const inj = MemoryState.lastInjection;
+            const stats = inj?.chatKey === info.v.chatKey && inj?.memoryStats;
+            const missing = (info.v.records || []).filter(isMissingTurn).length;
+            const forecast = MaruProviderBridge.getState(info.v.chatKey).forecast;
+            return '표시 ' + info.shown + ' / 전체 ' + info.total + ' · 미요약 ' + missing +
+                (stats ? ' · 회상 ' + stats.matchedTurns + '/' + (stats.candidateTurns ?? '?') +
+                ' · 예산 제외 ' + (stats.budgetDroppedEntries ?? 0) + ' · 분석 지연 ' + (stats.turnLag || 0) + '턴' : '') +
+                (forecast?.risk && Date.now()-forecast.at < 300000 ? ' · MARU 다음 턴 캐시 주의' : '');
         };
         const renderMemoryViewerList = (info = getFilteredViewerItems()) => {
             const v = info.v;
@@ -28750,6 +30822,58 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const rows = info.items.slice(0, info.lim).map(it => (mv.filter === 'episodes' ? renderEpisodeRow(it) : renderTurnRow(it, info.scoresById))).join('');
             return `${rows}${info.items.length > info.lim ? `<div style="margin-top:6px">${btn(`${info.items.length - info.lim}개 더 보기`, 'mem-more', {}, 'ghost sm')}</div>` : ''}`;
         };
+        const renderFieldViewer = v => {
+            if (!v?.fields?.length && !v?.corrections?.length) return '';
+            const rows = (v.fields || []).map((f,i) => {
+                const text = [f.targetName, f.field, String(f.value), f.historical ? '과거 T'+(f.turn ?? '?')+'~T'+f.until :
+                    (f.locked ? '고정' : f.tier) + ' T'+(f.turn ?? '?'), '사실 '+f.factConfidence,
+                    f.interpretationConfidence ? '해석 '+f.interpretationConfidence : '',
+                    f.hold ? '충돌 보류 '+f.hold : ''].filter(Boolean).join(' · ');
+                return '<div>'+escapeHtml(text)+' '+(f.locked ? '' : btn(f.historical ? '이 값으로 복원·고정' : '고정',
+                    'mem-field-pin',{idx:i},'ghost sm'))+'</div>';
+            });
+            for (const c of v.corrections || []) rows.push('<div>'+escapeHtml(c.targetName+' · '+c.field+' · '+c.value)+' '+
+                btn('수정 취소','mem-field-undo',{id:c.id},'ghost sm')+'</div>');
+            return '<details><summary>인물 정보 · 확신도와 변경 이력 (H 높음 / M 중간 / L 낮음)</summary>'+
+                '<div style="max-height:260px;overflow:auto">'+rows.join('')+'</div></details>';
+        };
+        const reviewPanel = v => {
+            if(!v?.review || state.memView.favOnly || state.memView.filter==='episodes') return '';
+            const r=v.review, esc=escapeHtml;
+            const last=MemoryState.lastInjection;
+            const linked = last?.chatKey===v.chatKey ? last.memoryStats?.pendingLinks||[] : [];
+            const issues=[...r.issues,...linked.filter(x=>!r.issues.some(i=>i.turnId===x.turnId && i.reason===x.reason))];
+            const status={ready:'최신',last_known:'마지막 확인',not_updated:'갱신 필요',unknown:'근거 없음',conflict:'검토 필요'};
+            const at=t=>t?'T'+Number(t):'—';
+            const jump=(t,label)=>btn(label||('원문 '+at(t)),'mem-review-turn',{turn:Number(t)},'ghost sm');
+            const block=(title,rows)=>rows.length?'<details><summary>'+esc(title)+' · '+rows.length+'</summary>'+rows.map(x=>'<div class="lb-help">'+x+'</div>').join('')+'</details>':'';
+            const p=v.preflight;
+            return '<div class="lb-card"><h3>기억 점검</h3><div class="lb-help">연속 확인 '+at(r.continuous)+' / 최근 '+at(r.latest)+' · 미확인 '+r.count+'턴</div>'+
+                Object.values(r.domains).map(d=>pill(d.name+' '+at(d.through)+' · '+status[d.status],d.status==='ready'?'ok':'')).join(' ')+
+                block('분석 공백',r.gaps.map(g=>jump(g.start)+(g.end>g.start?' ~ '+at(g.end):'')))+
+                block('복구 안내',r.failures.map(x=>jump(x.turn)+' '+esc(x.reason)))+
+                block('충돌 검토 · 턴을 열어 원문과 대조 후 편집',issues.map(x=>jump(x.turnIdx)+' '+esc([x.axis,x.key,x.reason].filter(Boolean).join(' · '))))+
+                block('인물별 변경 근거',r.changes.map(x=>esc(x.name+' · '+x.field)+' '+(x.from?jump(x.from):'')+' '+esc(x.before)+' → '+jump(x.turn)+' '+esc(x.after)))+
+                block('반복 소재 · 최근 120턴',r.motifs.map(x=>esc(x.key)+' · '+x.count+'회 '+x.turns.map(t=>jump(t)).join(' ')))+
+                (p?'<div class="lb-help">최근 분석 '+at(p.turn)+' · 입력 약 '+Number(p.inputTokens)+'토큰'+(p.excerpt?' · 원문 발췌':'')+(p.omitted.length?' · 생략 '+esc(p.omitted.join(', ')):'')+'</div>':'')+
+                '<div class="lb-actions">'+btn('저장된 기억으로 상태 재구성','mem-replay',{},'ghost sm')+
+                (r.count?btn('누락·변경 턴 복구','mem-repair-gaps',{},'ghost sm'):'')+'</div></div>';
+        };
+        const recallReviewHtml = snap => {
+            const stats=snap?.memoryStats;
+            if(!stats?.sections) return '';
+            const esc=escapeHtml;
+            return '<details class="lb-card"><summary>회상 후보와 주입 결과 · '+Number(stats.candidateTurns||0)+'턴</summary>'+
+                '<div class="lb-help">Live 기억 구성 단계의 반영 수 / 후보 수입니다. 확장 병합과 제공자 처리 전 기준입니다.</div>'+
+                (stats.delivery?'<div class="lb-help">발췌 '+stats.delivery.excerpts.length+'건 · 음소거·원문 변경 제외 '+stats.delivery.excluded+'건 · 주제어 일치 '+stats.delivery.covered+' / '+stats.delivery.topics+'</div>':'')+
+                stats.sections.map(x=>'<div>'+esc(x.head)+' '+x.kept+' / '+x.n+(x.target?' · 목표 '+x.target+'자':'')+'</div>').join('')+
+                stats.candidates.map(x=>'<div class="lb-help">T'+Number(x.turn)+' · '+esc(x.reason)+(x.lenses?.length?' · 렌즈 '+esc(x.lenses.join(', ')):'')+'</div>').join('')+'</details>';
+        };
+        const analysisEstimate = (records,limit=0) => {
+            const e=LibraDbMemoryEngine.memoryReview.estimate(records,limit);
+            return (e.count?'T'+e.from+'~T'+e.to:'대상 없음')+' · '+e.count+'건 · 원문 약 '+e.input.toLocaleString()+'토큰 · 출력 최대 '+e.output.toLocaleString()+'토큰 · '+
+                (e.usd==null?'단가 미설정':'가정 비용 $'+e.usd.toFixed(4))+' (참고 문맥·캐시·재시도 제외)';
+        };
         const renderMemoryViewer = () => {
             const info = getFilteredViewerItems();
             const v = info.v;
@@ -28759,6 +30883,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const missingCnt = v?.records ? v.records.filter(isMissingTurn).length : 0;
             return `
                 <div class="lb-sec">
+                    ${renderFieldViewer(v)}
                     <div><h2>기억 뷰어</h2><p>저장된 턴 요약·4축 기억·에피소드를 확인하고 직접 편집·고정·제외할 수 있습니다</p></div>
                     <div class="lb-actions">${v?.storyClock ? pill(`시계 · ${v.storyClock}`, 'gold') : ''}${mv.filter === 'missing' ? pill('미기억 턴만 보는 중', 'warn') : ''}</div>
                 </div>
@@ -28799,6 +30924,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 ${backoff?.pausedUntil > Date.now() ? `<div class="lb-banner info" style="margin-top:14px"><span>요약이 연속으로 실패해 ${fmtTime(backoff.pausedUntil)}까지 잠시 멈췄습니다 · ${escapeHtml(backoff.lastError)}</span>${btn('지금 다시 시도', 'mem-sync', {}, 'sm')}</div>` : ''}
                 ${last ? `<div class="lb-sub" style="margin-top:10px">마지막 동기화 ${fmtAgo(last.at)} · 요약 ${last.summarizedL0 || 0} · 에피소드 ${last.consolidatedEps || 0} · 벡터 ${last.embeddedCount || 0} · 확장 전달 ${last.dispatched || 0}</div>` : ''}
 
+                ${reviewPanel(state.viewer)}
                 ${renderMemoryViewer()}`;
         };
 
@@ -28991,12 +31117,25 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         ${fieldSwitch('memory.postReconcileFooter', '푸터 · 패킷 위치 충돌 보정', '외부 상태창(<statusdata>)과 인라인 패킷 위치 충돌을 자동 보정합니다')}
                         ${fieldSwitch('memory.cleanContextPackets', '요청에서 분석 표식 정리', '직전 응답의 패킷 주석·이전 주입 기억을 요청에서 정리합니다')}
                         ${fieldSwitch('memory.cleanLegacyHayakuPackets', 'HAYAKU 구 패킷 정리', '컨텍스트에 남은 구 HAYAKU 패킷을 함께 정리합니다')}
-                        ${fieldSwitch('memory.floatDepthInjections', '깊이 주입 로어북 캐시 고정', '깊이(Depth)로 대화 중간에 끼어든 로어북 때문에 턴마다 위치가 밀리며 프롬프트 캐시가 끊기는 문제를 막습니다')}
+                        ${fieldSwitch('memory.floatDepthInjections', '깊이 주입 로어북 캐시 고정', 'MARU 연결 중에는 기본적으로 적용하지 않습니다. 아래 “MARU 캐시 레이아웃 우선”을 켜면 LIBRA가 깊이 주입 위치를 계속 관리합니다')}
                         ${fieldSelect('memory.depthInjectionPlacement', '깊이 주입 로어북 배치', [
                             { value: 'prefix', label: '앞쪽 고정 (추천 · 내용이 그대로면 대화 시작 직전에 고정해 캐시 유지)' },
                             { value: 'tail', label: '뒤쪽 이동 (마지막 유저 메시지 직전 · 원래 효과에 가깝지만 매 턴 재전송)' }
                         ], { help: '앞쪽 고정은 직전 요청과 내용이 똑같은 로어북만 옮기고, 매 턴 바뀌는 로어북은 자동으로 뒤쪽에 둡니다' })}
-                        ${fieldSwitch('memory.prefixCacheGuard', '선두 프리픽스 동결 · 델타 보정', '카드·상시 로어북·글로벌 노트의 소폭 동적 CBS 변동을 동결하고 변경분만 Live 델타로 전달하며, 대화 앞 키워드 로어북을 뒤쪽으로 분리해 Token 0 캐시를 보호합니다')}
+                        ${fieldSwitch('memory.prefixCacheGuard', '선두 프리픽스 동결 · 델타 보정', '카드·상시 로어북·글로벌 노트의 소폭 동적 CBS 변동을 동결하고 변경분만 Live 델타로 전달하며, 대화 앞 키워드 로어북을 뒤쪽으로 분리해 Token 0 캐시를 보호합니다. MARU 연결 중에는 아래 “MARU 캐시 레이아웃 우선”이 켜져 있을 때 적용됩니다')}
+                        ${fieldSwitch('memory.historyCacheFit', '중간 시스템 블록 동결 · 델타 (실험)', '대화 중간의 시스템·프리셋·로어북 블록이 같은 구조로 바뀌면 이전 본문을 유지하고 새 내용만 Live 델타로 보냅니다. 블록 수·역할이 바뀌거나 변경량이 크면 그 턴은 새 기준으로 다시 잡습니다')}
+                        <details class="lb-card"><summary>기억 렌즈 · 분석 예산</summary>
+                            <div class="lb-help">한 줄에 이름 | 포함어 | 제외어 순서로 최대 8개를 등록합니다. 단어는 쉼표로 구분합니다. 질문에 이름이나 포함어가 있으면 일치하는 기억의 우선순위를 높입니다. 제외어는 해당 렌즈에만 적용됩니다.</div>
+                            <textarea class="lb-textarea" data-bind="memory.memoryLenses" maxlength="1200" placeholder="편지 | 우편,편지 | 광고">${escapeHtml(state.form.memory.memoryLenses||'')}</textarea>
+                            ${fieldText('memory.analysisWindowTokens','L0 분석 한도 (토큰)',{type:'number',help:'0은 기존 발췌 방식입니다. 한도를 지정하면 원문을 우선하고 부족한 경우 참고 문맥을 줄입니다.'})}
+                            ${fieldText('memory.inputPerMillion','재분석 입력 단가 (USD / 100만 토큰)')}
+                            ${fieldText('memory.outputPerMillion','재분석 출력 단가 (USD / 100만 토큰)')}
+                            <div class="lb-help">선택 사항입니다. 단가는 예상 비용 표시에만 사용합니다.</div>
+                        </details>
+                        ${fieldSelect('memory.maruRepairMode', 'LIBRA · MARU 캐시 자동 보정', [
+                            {value:'individual',label:'개별 설정 사용'}, {value:'on',label:'함께 켜기 (연동 기본값)'}, {value:'off',label:'함께 끄기'}
+                        ], {help:'저장하면 IPC로 공유됩니다. 연결 중 함께 켜면 프리픽스·중간 블록·깊이 주입을 LIBRA가 보정하고 MARU는 제공자별 캐시를 처리합니다. 함께 끄면 자동 보정만 멈춥니다. 연결 해제 시 각자 기존 설정을 사용합니다.'})}
+                        ${fieldSwitch('memory.maruLayoutPlan', 'MARU 캐시 레이아웃 우선 (개별 설정)', 'MARU가 레이아웃 계획을 지원하면 LIBRA가 프리픽스·깊이·아카이브 캐시 보정을 계속 맡고, MARU는 제공자별 캐시 실행과 실제 적중 측정을 맡습니다. 끄면 기존처럼 MARU가 자동 보정을 담당합니다')}
                     </div>
                     <div class="lb-card lb-form">
                         ${fieldSwitch('memory.oocAutoSilence', 'OOC 자동 침묵 · @기억 질의', 'OOC 대화에서는 기억 주입·저장을 멈추고, @기억 질문만 읽기 전용 모드로 답합니다')}
@@ -29098,8 +31237,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 <div class="lb-sec"><div><h2>백업 · 다시 만들기 · 이전</h2><p>백업·복원, 재분석, 임베딩 정리를 실행합니다</p></div></div>
                 <div class="lb-grid two">
                     <div class="lb-card">
-                        <h3>채팅 기억 · 확장 백업</h3>
-                        <p class="lb-sub">턴 요약, 에피소드, 벡터와 연결된 확장의 채팅별 데이터를 한 JSON 파일에 함께 저장합니다. 이어받기는 앞부분 기억으로 붙이고(새 채팅·새 봇으로 옮길 때), 복원은 같은 채팅을 백업 기록으로 되돌립니다.</p>
+                        <h3>현재 채팅 전체 백업</h3>
+                        <p class="lb-sub">현재 채팅의 턴 요약, 에피소드, 벡터와 연결된 확장의 채팅별 데이터를 한 JSON 파일에 함께 저장합니다. 이어받기는 앞부분 기억으로 붙이고(새 채팅·새 봇으로 옮길 때), 복원은 같은 채팅을 백업 기록으로 되돌립니다. 분기에서 선택한 턴만 옮기려면 아래 <b>기억 이전 · 분기</b>를 사용하세요.</p>
                         <div class="lb-actions">${btn('내보내기', 'mem-export')}${btn('이어받기', 'mem-import')}${btn('복원', 'mem-restore', {}, 'danger ghost')}${state.viewer?.dormantCount ? btn(`갈라진 기록 정리 (${state.viewer.dormantCount})`, 'mem-prune-dormant', {}, 'danger ghost') : ''}</div>
                         ${resultBox('backup')}
                     </div>
@@ -29115,6 +31254,14 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                         <div class="lb-actions">${btn('설정 내보내기', 'cfg-export')}${btn('설정 복원', 'cfg-import', {}, 'danger ghost')}</div>
                         ${resultBox('globalBackup')}
                     </div>
+                </div>
+
+                <div class="lb-sec"><div><h2>기억 이전 · 분기</h2><p>다른 채팅이나 분기에서 선택한 턴만 현재 채팅에 이어받거나 파일로 내보냅니다</p></div></div>
+                <div class="lb-card">
+                    <div class="lb-card-head"><h3>다른 채팅 · 분기에서 선택</h3><span class="lb-pill gold">선택 이전</span></div>
+                    <p class="lb-sub">원본 채팅과 분기는 수정하지 않습니다. 현재 채팅에 이어받기 전에 위의 <b>전체 백업 · 내보내기</b>를 먼저 실행하는 것을 권장합니다. <b>복원</b>은 전체 백업에만 사용하고, 분기 선택 파일에는 <b>이어받기</b>를 사용하세요.</p>
+                    ${renderBranchTransfer()}
+                    <div class="lb-actions" style="margin-top:8px">${btn('선택 턴 파일 가져오기', 'mem-import', {}, 'sm')}${btn('현재 채팅 전체 백업', 'mem-export', {}, 'sm')}</div>
                 </div>
 
                 <div class="lb-sec"><div><h2>데이터 마이그레이션</h2><p>다른 기억 시스템의 기록을 LIBRA 정본 장기기억으로 옮깁니다</p></div></div>
@@ -29177,6 +31324,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         };
 
         const renderPromptInspector = () => {
+            if (!state.viewer) void loadMemStatus(false);
             const last = MemoryState.lastInjection;
             const snap = resolvePromptSnapshot();
             const isPreview = snap === state.promptPreview;
@@ -29213,7 +31361,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                             <div class="lb-card"><span class="lb-kicker">서브 확장 주입</span><div class="lb-stat">${Number(snap.extensions?.length || 0)}<small>건</small></div><div class="lb-sub">${Number(snap.extensionTokens || 0).toLocaleString()} / ${Number(snap.budgetTokens || 0).toLocaleString()} 토큰</div></div>
                             <div class="lb-card"><span class="lb-kicker">고정(Archive) / 실시간(Live)</span><div class="lb-stat" style="font-size:20px">${Number(snap.staticChars || 0).toLocaleString()} / ${Number(snap.liveChars || 0).toLocaleString()}<small>자</small></div><div class="lb-sub">${escapeHtml(modeLabel)}${snap.omittedCount > 0 ? ` · 컷 ${Number(snap.omittedCount)}턴` : ''}</div></div>
                         </div>
-                        <div class="lb-card" style="margin-top:14px">
+                        ${recallReviewHtml(snap)}
+                <div class="lb-card" style="margin-top:14px">
                             <div class="lb-card-head">
                                 <h3>주입 메타정보</h3>
                                 <div class="lb-actions">${pill(modeLabel, isPreview ? 'blue' : 'ok')}${snap.chatLabel ? pill(snap.chatLabel) : ''}${snap.packetMode ? pill(`패킷: ${snap.packetMode}`) : ''}${snap.leaveCompat?.active ? pill(`🍃 ${snap.leaveCompat.label ? `Leave ${snap.leaveCompat.label}` : 'Leave WM 호환'}`, 'ok') : ''}</div>
@@ -29290,7 +31439,9 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     </div>
                     <div class="lb-help" style="margin-top:6px">실제 LLM 호출 없이 장기기억과 모든 연결된 서브 확장의 <code>contributePrompt</code> 결과를 그대로 조합해 점검합니다.</div>
                 </div>
-                ${bodyHtml}`;
+                ${bodyHtml}
+                <div class="lb-sec" style="margin-top:18px"><div><h2>로어북 발동 로그</h2><p>현재 봇·채팅으로 실제 전송한 본문과 로어북 원문의 일치 여부, 추정 토큰, 키워드 충돌을 확인합니다</p></div></div>
+                <div class="lb-card">${renderLoreLog()}</div>`;
         };
 
         const capabilityChips = (caps = []) => caps.map(c => `<span class="lb-chip">${escapeHtml(ExtensionKernel.CAPABILITY_LABELS[c] || c)}</span>`).join('');
@@ -29589,11 +31740,29 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                     <div class="lb-dim lb-mono" style="margin-top:4px">− 이전: ${escapeHtml(ml.breakInfo.beforeLine)}<br>+ 현재: ${escapeHtml(ml.breakInfo.afterLine)}</div>
                     ${ml.breakInfo.causeAdvice ? `<div class="lb-help" style="margin-top:4px"><b>처방</b> · ${escapeHtml(ml.breakInfo.causeAdvice)}</div>` : ''}
                 </div>` : '';
+            const maruReport = ml ? MaruProviderBridge.getState(ml.chatKey, ml.planId).lastCacheReport : null;
+            const cacheCauseLabel = (code) => ({ dynamic_value: '동적 시각·날짜·난수 변화', block_shift: '블록 삽입/밀림', content_edit: '이전 본문 수정' }[code] || code || '원인 미상');
+            const cacheKindLabel = (kind, zone) => kind === 'archive' ? 'LIBRA 아카이브'
+                : kind === 'live' || kind === 'archive-updates' ? 'LIBRA Live'
+                    : kind === 'chat' || zone === 'history' ? '대화 본문'
+                        : kind === 'system' ? '시스템·프리셋(추정)' : '알 수 없는 블록';
+            const maruAttributionHtml = maruReport && (maruReport.breakBlockKind || maruReport.causeCode)
+                ? `<div class="lb-help" style="margin-top:4px"><b>MARU 원인 귀속</b> · ${escapeHtml(cacheKindLabel(maruReport.breakBlockKind, maruReport.breakBlockZone))}${maruReport.breakBlockZone ? ` (${escapeHtml(maruReport.breakBlockZone)})` : ''} · ${escapeHtml(cacheCauseLabel(maruReport.causeCode))}${maruReport.causeBadge ? ` · ${escapeHtml(maruReport.causeBadge)}` : ''}${maruReport.layoutOwner === 'libra' ? ' · LIBRA 레이아웃 소유' : ''}</div>`
+                : '';
+            const cacheAiHtml = state.cacheAiBusy
+                ? '<div class="lb-banner info" style="margin-top:8px"><span>AI가 캐시 진단을 정리하는 중…</span></div>'
+                : state.cacheAiError
+                    ? `<div class="lb-banner bad" style="margin-top:8px"><span>${escapeHtml(state.cacheAiError)}</span></div>`
+                    : state.cacheAiText
+                        ? `<div class="lb-banner info" style="margin-top:8px;display:block"><div><b>AI 캐시 진단</b></div><div style="margin-top:4px;white-space:pre-wrap;line-height:1.65">${escapeHtml(state.cacheAiText)}</div></div>`
+                        : '';
             const mainCard = `
                 <div class="lb-card" style="margin-bottom:12px">
-                    <div class="lb-sec" style="margin-bottom:8px"><div><h3 style="margin:0">메인 요청 캐시 진단</h3><p class="lb-dim" style="margin:2px 0 0">본 채팅 요청의 다중 분기 해시 체인·깨짐 원인·프리픽스 동결 상태를 추적합니다.</p></div>${ml ? verdictBadge(ml.verdict) : pill('기록 없음')}</div>
+                    <div class="lb-sec" style="margin-bottom:8px"><div><h3 style="margin:0">메인 요청 캐시 진단</h3><p class="lb-dim" style="margin:2px 0 0">본 채팅 요청의 다중 분기 해시 체인·깨짐 원인·프리픽스 동결 상태를 추적합니다.</p></div><div class="lb-actions">${btn('AI 캐시 진단', 'cache-ai-diagnose', {}, 'sm ghost')}${ml ? verdictBadge(ml.verdict) : pill('기록 없음')}</div></div>
                     ${ml ? `<div class="lb-dim">최근 #${ml.callIndex} · ${ml.msgCount}칸 · 약 ${ml.estTokens.toLocaleString()}tok${mainChainHtml}${mainHitHtml}${ml.hoistedCount ? ` · 앞쪽고정 ${ml.hoistedCount}` : ''}${ml.revivedCount ? ` · 변형복원 ${ml.revivedCount}` : ''}${ml.trimmed ? ' · 컷 발동' : ''}${mainModelHtml}</div>${mainTotalsHtml}` : '<div class="lb-help">아직 메인 채팅 요청이 없습니다.</div>'}
                     ${mainBreakHtml}
+                    ${maruAttributionHtml}
+                    ${cacheAiHtml}
                     ${ml && ml.packedCount >= 3 ? `<div class="lb-banner bad" style="margin-top:8px"><span>프리셋/플러그인이 이전 대화 ${ml.packedCount}개를 한 메시지로 합쳐 보내고 있어 프롬프트 캐시가 매 턴 깨질 수 있습니다.</span></div>` : ''}
                 </div>`;
             return `
@@ -29735,8 +31904,8 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 : '';
             return `<div class="lb-shell">${renderSidebar()}<main class="lb-main">
                 <header class="lb-top"><div><h1>${escapeHtml(topTitle)}</h1><p>${escapeHtml(topDesc)}</p></div>
-                <div class="lb-top-right">${memSettingsBtn}<button type="button" class="lb-icon-btn" data-action="close" title="닫기 (Esc)">✕</button></div></header>
-                <div class="lb-content" data-scroll="1">${body}</div></main></div>`;
+                <div class="lb-top-right"><button type="button" class="lb-icon-btn" data-action="search-toggle" title="기능·설정 검색" aria-label="기능과 설정 검색">🔍</button>${memSettingsBtn}<button type="button" class="lb-icon-btn" data-action="close" title="닫기 (Esc)">✕</button></div></header>
+                <div class="lb-content" data-scroll="1">${deskState.searchOpen?renderSearchPanel():''}${body}</div></main></div>`;
         };
         const render = () => {
             renderQueued = false;
@@ -29774,6 +31943,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             }
         };
         const requestRender = () => {
+            if (state.suppressRender) return;
             if (renderQueued || !state.open) return;
             renderQueued = true;
             if (typeof requestAnimationFrame === 'function') requestAnimationFrame(render);
@@ -29816,6 +31986,17 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             const prevRefusalPatterns = JSON.stringify(CORE_CONFIG.memory.refusalPatterns || []);
             const patch = {};
             (SECTIONS[sectionKey] || []).forEach((k) => { patch[k] = coerceForm(k); });
+            if (patch.memory && memoryBases.has(state.form.memory)) {
+                const base=memoryBases.get(state.form.memory);
+                const changed={};
+                for (const [key,value] of Object.entries(patch.memory)) {
+                    const old=JSON.stringify(base[key]), next=JSON.stringify(value), live=JSON.stringify(CORE_CONFIG.memory[key]);
+                    if(next===old || next===live) continue;
+                    if(live!==old) throw new Error('동시에 변경된 기억 설정 · '+key+' · 최신 설정을 다시 불러오세요.');
+                    changed[key]=value;
+                }
+                patch.memory=changed;
+            }
             if (sectionKey === 'ai') {
                 const list = Array.isArray(patch.auxLlms) ? patch.auxLlms.filter(p => p && typeof p === 'object').slice(0, 6) : [];
                 if (!list.length) list.push({ ...DEFAULT_LLM_PROFILE(), enabled: false, label: '보조 모델 1' });
@@ -29869,7 +32050,159 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             }
         };
 
+        const deskAction=async el=>{
+            const {op,key}=el.dataset, d=deskState;
+            const db=LibraDbMemoryEngine;
+            if(op==='go') return ACTIONS.nav({dataset:{page:key}});
+            if(op==='app') return ACTIONS['ext-open']({dataset:{ext:key}});
+            if(op==='extapp'){
+                let context={};
+                try{ context=JSON.parse(el.dataset.context||'{}'); }catch(_){}
+                const r=await ExtensionKernel.openUiApp(key,context);
+                if(r?.ok===false) toast(`확장을 열 수 없습니다 · ${r.reason||r.error||''}`,'bad');
+                return;
+            }
+            if(op==='extsetting'){
+                const ext=el.dataset.ext||'', setting=el.dataset.setting||'';
+                const entityCore=ext==='libra.entity.core';
+                const r=await ExtensionKernel.openUiApp(ext,entityCore?{tab:'settings',setting}:{tab:'@settings',setting});
+                if(r?.ok===false) toast(`확장 설정을 열 수 없습니다 · ${r.reason||r.error||''}`,'bad');
+                return;
+            }
+            if(op==='setting'){
+                const page=el.dataset.page||'memory', target=el.dataset.target||('memory.'+key);
+                state.page=page;state.memSettingsOpen=page==='memory';
+                if(page==='memory'&&!state.viewer) await loadMemStatus(false);
+                setTimeout(()=>{const field=root?.querySelector(`[data-bind="${target}"]`);field?.scrollIntoView?.({block:'center'});field?.focus?.();},70);
+                return;
+            }
+            if(op==='transfer'){
+                state.page='memory'; state.memSettingsOpen=true;
+                d.rows=await db.branchRows(); d.selected=null;
+                return;
+            }
+            if(op==='all'){ d.allChars=!d.allChars; return; }
+            if(op==='activity'){ d.activityTab=key||'activity'; state.page='home'; return; }
+            if(op==='stop'){toast('취소 요청 '+desk.stop()+'건','ok');return;}
+            if(op==='refresh'){
+                d.rows=await db.branchRows();
+                d.selected=null;
+                return;
+            }
+            if(op==='compare'){
+                const r=d.rows[+key];
+                if(!r)return;
+                const store=await db.loadChatStore(r.key,r.sid);
+                d.selected={...r,base:state.viewer?.chatKey,records:db.getActiveRecords(store).filter(r=>!r.muted),
+                    fields:deskFields(db.viewerFields(store).filter(f=>!f.historical))};
+                return;
+            }
+            if(op==='undo-import'){
+                const p=d.preImport;
+                if(!p?.backup){toast('되돌릴 자동 백업이 없습니다','warn');return;}
+                if(state.busy['mem-import:']||state.busy['mem-restore:'])return;
+                const currentChat=state.viewer?.chatKey||'';
+                if(p.chatKey&&currentChat&&p.chatKey!==currentChat){toast('자동 백업을 만든 채팅과 현재 채팅이 다릅니다','warn');return;}
+                if(!(await showLibraDialogModal({kind:'confirm',message:'이 채팅을 분기 이전 기억으로 되돌립니다. 방금 이어받은 기록은 제거됩니다. 계속할까요?',confirmLabel:'되돌리기'})))return;
+                state.busy['mem-restore:']=true;requestRender();
+                try{
+                    for(const id of (Array.isArray(p.importedIds)?p.importedIds:[])){
+                        try{await LongTermMemory.deleteItem(p.chatKey||state.viewer?.chatKey,id,false,state.viewer?.label||'');}catch(_){}
+                    }
+                    await LongTermMemory.importBackup(p.backup,'restore',{});
+                    d.preImport=null;state.memStatus=null;state.viewer=null;d.selected=null;d.rows=[];
+                    await loadMemStatus(true);
+                    state.results.backup={ok:true,text:'분기 이전 기억으로 되돌렸습니다.'};
+                    toast('가져오기 전 기억으로 되돌렸습니다','ok');
+                }catch(err){toast('되돌리기 실패 · '+String(err?.message||err),'bad');}
+                finally{delete state.busy['mem-restore:'];requestRender();}
+                return;
+            }
+            if(op==='preview'||op==='carry'||op==='adopt'){
+                const x=d.selected;
+                if(!x||x.base!==state.viewer?.chatKey)return;
+                const chosen=Array.from(root.querySelectorAll('[data-carry]')).filter(n=>n.checked).map(n=>x.records[Number(n.dataset.carry)]).filter(Boolean);
+                if(!chosen.length){toast('계승할 턴을 선택하세요','warn');return;}
+                x.choice=chosen;
+                if(op==='preview')return;
+                const turns=chosen.map(r=>Number(r.turnIdx)||0).filter(n=>n>0);
+                const payload={schema:'libra.mem.backup.v1',exportKind:'branch-selection',exportedAt:new Date().toISOString(),
+                    sourceChatKey:x.key,sourceScopeId:x.sid,sourceCharName:String(x.charName||''),
+                    selection:{recordIds:chosen.map(r=>r.id),fromTurn:turns.length?Math.min(...turns):0,toTurn:turns.length?Math.max(...turns):0,
+                        includeEpisodes:false,includeVectors:false,includeExtensions:false},
+                    records:chosen,episodes:[],vectors:{},episodeVectors:{}};
+                if(op==='carry'){
+                    if(downloadJson('LIBRA-selected-turns.json',payload))toast('선택한 턴을 내보냈습니다. 새 채팅의 기억 이어받기에서 선택하세요.','ok');
+                    else toast('파일 저장 실패 · 브라우저 다운로드 권한을 확인하세요','bad');
+                    return;
+                }
+                if(x.key===x.base){toast('현재 채팅 자체의 기록은 현재 채팅에 이어받을 수 없습니다','warn');return;}
+                if(state.busy['mem-import:']||state.busy['mem-restore:'])return;
+                const sourceChar=String(x.charName||'').trim(),targetChar=String(state.viewer?.charName||'').trim();
+                if(sourceChar&&targetChar&&sourceChar!==targetChar){
+                    const ok=await showLibraDialogModal({kind:'confirm',message:`선택한 분기는 ${sourceChar} 기록이고 현재 채팅은 ${targetChar}입니다. 다른 캐릭터의 기억을 현재 채팅에 이어받으면 인물 정보가 섞일 수 있습니다. 계속할까요?`,confirmLabel:'그래도 이어받기'});
+                    if(!ok)return;
+                }
+                const ok=await showLibraDialogModal({kind:'confirm',message:`선택한 ${chosen.length}턴을 현재 채팅의 기존 기억 뒤에 이어받습니다. 원본 분기는 바뀌지 않습니다. 가져오기 전 현재 기억은 자동으로 백업됩니다.`,confirmLabel:'이어받기'});
+                if(!ok)return;
+                state.busy['mem-import:']=true;requestRender();
+                try{
+                    const before=await LongTermMemory.exportBackup({includeVectors:false}).catch(()=>null);
+                    if(!before)throw new Error('가져오기 전 현재 채팅 자동 백업에 실패했습니다');
+                    d.preImport={backup:before,chatKey:state.viewer?.chatKey||'',at:Date.now(),count:chosen.length,importedIds:chosen.map(r=>r.id)};
+                    const r=await LongTermMemory.importBackup(payload,'migrate',{});
+                    state.memStatus=null;state.viewer=null;d.selected=null;d.rows=[];
+                    await loadMemStatus(true);
+                    const count=Number(r?.imported??r?.importedRecords??chosen.length);
+                    state.results.backup={ok:true,text:`분기에서 ${count}턴을 현재 채팅에 이어받았습니다. 원본 분기는 변경하지 않았습니다.`};
+                    toast(`현재 채팅에 ${count}턴을 이어받았습니다`,'ok');
+                }catch(err){toast('이어받기 실패 · '+String(err?.message||err),'bad');}
+                finally{delete state.busy['mem-import:'];requestRender();}
+                return;
+            }
+            if(op==='turn'){
+                const rec=state.viewer?.records?.find(r=>r.turnIdx===+key);
+                if(!rec){toast('해당 턴 원문이 없습니다','warn');return;}
+                Object.assign(state.memView,{expandedId:rec.id,search:'',filter:'turns',favOnly:false,limit:state.viewer.records.length});
+                state.page='memory'; state.memSettingsOpen=false;
+                setTimeout(()=>Array.from(root?.querySelectorAll('[data-action="mem-toggle"]')||[]).find(n=>n.dataset.id===rec.id)?.scrollIntoView?.({block:'center'}),100);
+                return;
+            }
+            if(op==='size'){
+                const storage=getLibraApiBridge()?.pluginStorage, sizes=new Map();
+                const keys=await storage?.keys?.();
+                if(!Array.isArray(keys)){toast('저장소 목록 권한이 필요합니다','warn');return;}
+                for(const k of keys.filter(k=>/^libra[:._-]/i.test(k))){
+                    const group=k.startsWith('libra:ext:')?k.split(':').slice(0,4).join(':'):k.split(':').slice(0,2).join(':');
+                    const value=await storage.getItem(k);
+                    sizes.set(group,(sizes.get(group)||0)+new TextEncoder().encode(typeof value==='string'?value:JSON.stringify(value)).length);
+                }
+                d.sizes=[...sizes].sort((a,b)=>b[1]-a[1]).map(([k,n])=>k+' · '+(n/1024).toFixed(1)+' KiB');
+                return;
+            }
+            const portable=raw=>Object.fromEntries(desk.fields().filter(k=>Object.hasOwn(raw,k)&&typeof raw[k]===typeof CORE_CONFIG.memory[k]&&raw[k]!==CORE_CONFIG.memory[k]).map(k=>[k,raw[k]]));
+            if(op==='export'){
+                const base=DEFAULT_CORE_CONFIG().memory;
+                downloadJson('LIBRA-preferences.json',{schema:'libra.memory.preferences.1',values:Object.fromEntries(desk.fields().filter(k=>base[k]!==CORE_CONFIG.memory[k]).map(k=>[k,CORE_CONFIG.memory[k]]))});
+                return;
+            }
+            if(op==='import'){pickFile(async f=>{try{
+                const data=JSON.parse(await readFileText(f));
+                if(data?.schema!=='libra.memory.preferences.1'||!data.values)throw Error();
+                d.plan=portable(data.values);requestRender();
+            }catch{toast('기억 설정 변경 파일이 아닙니다','bad');}});return;}
+            if(op==='undo'){const r=desk.history[+key];if(r)d.plan=portable(Object.fromEntries(desk.fields().filter(k=>r.before[k]!==r.after[k]).map(k=>[k,r.before[k]])));return;}
+            if(op==='discard'){d.plan=null;return;}
+            if(op==='toggle'||op==='apply'){
+                if(isDirty('memory')){toast('작성 중인 기억 설정부터 저장하세요','warn');return;}
+                const patch=op==='apply'?portable(d.plan||{}):(quickNames[key]&&typeof CORE_CONFIG.memory[key]==='boolean'?{[key]:!CORE_CONFIG.memory[key]}:{});
+                if(Object.keys(patch).length)await ConfigStore.update({memory:patch});
+                state.form.memory=freshForm().memory;
+                d.plan=null;LinkBridge.broadcast('core.settings.changed',{sections:['memory']});return;
+            }
+        };
         const ACTIONS = {
+            desk: deskAction,
             nav: async (el) => {
                 state.page = el.dataset.page || 'home';
                 state.mode = 'hub';
@@ -29918,14 +32251,100 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 LinkBridge.broadcast('core.settings.changed', { sections: ['memory'] });
                 toast('Leave WM 추천 호환 설정을 적용했습니다', 'ok');
             },
-            'mem-settings-toggle': async () => { state.memSettingsOpen = !state.memSettingsOpen; if (state.memSettingsOpen && state.araya === null) { state.araya = false; void loadAraya(); } },
+            'mem-settings-toggle': async () => { state.memSettingsOpen = !state.memSettingsOpen; if (state.memSettingsOpen && state.araya === null) { state.araya = false; void loadAraya(); } if (state.memSettingsOpen && !deskState.rows.length) { try { deskState.rows = await LibraDbMemoryEngine.branchRows(); } catch (_) {} } },
+            'search-toggle': async () => { deskState.searchOpen = !deskState.searchOpen; if (deskState.searchOpen) setTimeout(() => root?.querySelector?.('[data-desk-search]')?.focus?.(), 80); },
             'mem-settings-close': async () => { state.memSettingsOpen = false; void loadMemStatus(true); },
             close: async () => close(),
             'lane-cache-toggle': async (el) => { const id = el.dataset.id || ''; state.laneCacheOpen = state.laneCacheOpen === id ? '' : id; },
-            'lane-cache-reset': async () => { LaneCacheMonitor.reset(); MainCacheDiagnostics.reset(); state.laneCacheOpen = ''; toast('캐시 진단 기록을 초기화했습니다', 'ok'); },
+            'lane-cache-reset': async () => { LaneCacheMonitor.reset(); MainCacheDiagnostics.reset(); state.laneCacheOpen = ''; state.cacheAiText = ''; state.cacheAiError = ''; state.cacheAiAt = 0; toast('캐시 진단 기록을 초기화했습니다', 'ok'); },
             'lane-cache-copy': async () => {
                 const ok = await copyToClipboard(`${MainCacheDiagnostics.buildReport()}\n\n${LaneCacheMonitor.buildReport()}`);
                 toast(ok ? '레인별 캐시 진단 요약을 복사했습니다' : '클립보드 복사를 지원하지 않는 환경입니다', ok ? 'ok' : 'warn');
+            },
+            'cache-ai-diagnose': async () => {
+                if (state.cacheAiBusy) return;
+                state.cacheAiBusy = true;
+                state.cacheAiError = '';
+                state.cacheAiText = '';
+                requestRender();
+                try {
+                    const main = MainCacheDiagnostics.snapshot();
+                    const maru = MaruProviderBridge.getState(main.latest?.chatKey, main.latest?.planId);
+                    const safeMainEntry = (m) => m ? {
+                        callIndex: m.callIndex,
+                        at: m.at,
+                        msgCount: m.msgCount,
+                        estTokens: m.estTokens,
+                        cacheStatus: m.cacheStatus,
+                        matchedBlocks: m.matchedBlocks,
+                        totalBlocks: m.totalBlocks,
+                        verdict: m.verdict,
+                        usageFound: m.usageFound,
+                        hitRate: m.hitRate,
+                        promptTokens: m.promptTokens,
+                        cachedTokens: m.cachedTokens,
+                        cacheWriteTokens: m.cacheWriteTokens,
+                        outputTokens: m.outputTokens,
+                        model: m.model,
+                        trimmed: m.trimmed,
+                        revivedCount: m.revivedCount,
+                        hoistedCount: m.hoistedCount,
+                        prefixFreezeStatus: m.prefixFreezeStatus,
+                        breakInfo: m.breakInfo ? {
+                            brokenAtBlock: m.breakInfo.brokenAtBlock,
+                            blockIndex: m.breakInfo.blockIndex,
+                            lineNumber: m.breakInfo.lineNumber,
+                            charOffset: m.breakInfo.charOffset,
+                            causeCode: m.breakInfo.causeCode,
+                            causeBadge: m.breakInfo.causeBadge,
+                            causeAdvice: m.breakInfo.causeAdvice
+                        } : null
+                    } : null;
+                    const payload = {
+                        main: { latest: safeMainEntry(main.latest), totals: main.totals },
+                        lanes: LaneCacheMonitor.snapshot().lanes.slice(0, 8).map((l) => ({
+                            name: l.name,
+                            calls: l.calls,
+                            failed: l.failed,
+                            hitRate: l.hitRate,
+                            last: l.last ? {
+                                ok: l.last.ok,
+                                usageFound: l.last.usageFound,
+                                hitRate: l.last.hitRate,
+                                prompt: l.last.prompt,
+                                cached: l.last.cached,
+                                cacheWrite: l.last.cacheWrite,
+                                model: l.last.model
+                            } : null
+                        })),
+                        maru: {
+                            version: maru.maruVersion || '',
+                            layoutOwner: maru.layoutOwner || 'maru',
+                            lastReport: maru.lastCacheReport ? Object.fromEntries([
+                                'provider', 'modelId', 'inputTokens', 'cachedReadTokens', 'cacheWriteTokens', 'outputTokens',
+                                'usageMeasured', 'cacheMeasured', 'cacheStatus', 'matchedBlocks', 'totalBlocks', 'repairStrategy',
+                                'breakBlockKind', 'breakBlockZone', 'causeCode', 'layoutOwner', 'cacheTtl'
+                            ].map(k => [k, maru.lastCacheReport[k]]).filter(([,v]) => typeof v === 'number' || typeof v === 'boolean'
+                                || (typeof v === 'string' && v.length <= 120))) : null,
+                            learning: maru.learning || null
+                        }
+                    };
+                    const out = await AIConnection.call(
+                        'You are LIBRA cache diagnostics. Explain the body-free cache report in Korean and give up to 3 concrete, low-risk fixes. Never ask for or invent prompt text. Separate LIBRA-side, MARU/provider-side, and user-side causes.',
+                        `다음 본문 없는 캐시 진단 자료를 분석해 주세요. 실제로 확인된 수치만 근거로 쓰고, 확실하지 않으면 추정이라고 표시하세요.\n\n${JSON.stringify(payload).slice(0, 12000)}`,
+                        { task: 'cacheDiagnose', maxTokens: 1200, temperature: 0.2 }
+                    );
+                    state.cacheAiText = String(out?.content || out?.text || '').trim().slice(0, 8000);
+                    if (!state.cacheAiText) throw new Error(out?.reason || 'AI 응답이 비어 있습니다');
+                    state.cacheAiAt = Date.now();
+                    toast('AI 캐시 진단을 완료했습니다', 'ok');
+                } catch (err) {
+                    state.cacheAiError = `AI 캐시 진단 실패: ${String(err?.message || err).slice(0, 220)}`;
+                    toast('AI 캐시 진단에 실패했습니다', 'warn');
+                } finally {
+                    state.cacheAiBusy = false;
+                    requestRender();
+                }
             },
             'work-log-copy': async () => {
                 const text = WorkMonitor.buildDebugLogText({ memStatus: state.memStatus });
@@ -30073,6 +32492,21 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             'mem-more': async () => {
                 state.memView.limit = (state.memView.limit || 60) + 60;
             },
+            'mem-field-pin': async el => {
+                const v = state.viewer, field = v?.fields?.[Number(el.dataset.idx)];
+                const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(true);
+                if (!field || !scope?.chat || scope.chatKey !== v.chatKey) return;
+                const store = await LibraDbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+                await LibraDbMemoryEngine.addStateCorrection(store, field, scope.label);
+                await loadMemStatus(true);
+            },
+            'mem-field-undo': async el => {
+                const scope = await LibraDbMemoryEngine.resolveCurrentChatScope(true);
+                if (!scope?.chat || scope.chatKey !== state.viewer?.chatKey) return;
+                const store = await LibraDbMemoryEngine.loadChatStore(scope.chatKey, scope.rawScopeId);
+                await LibraDbMemoryEngine.setStateCorrectionRevoked(store, el.dataset.id, true, scope.label);
+                await loadMemStatus(true);
+            },
             'mem-scroll-top': async () => {
                 state.memView.resetScroll = true;
                 state.memView.scrollToBottom = false;
@@ -30081,6 +32515,34 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 state.memView.scrollToBottom = true;
                 state.memView.resetScroll = false;
             },
+            'mem-review-turn':async el=>{
+                const record=state.viewer?.records?.find(r=>Number(r.turnIdx)===Number(el.dataset.turn));
+                if(!record) return toast('이 턴은 현재 원문 목록에 없습니다.','warn');
+                if(state.memView.editingId) return toast('현재 편집을 먼저 완료하세요.','warn');
+                Object.assign(state.memView,{filter:'turns',search:'',favOnly:false,expandedId:record.id,limit:Math.max(60,state.viewer.records.filter(r=>r.turnIdx>=record.turnIdx).length)});
+                setTimeout(()=>Array.from(root?.querySelectorAll?.('[data-action="mem-toggle"]')||[]).find(x=>x.dataset.id===record.id)?.scrollIntoView?.({block:'center'}),80);
+            },
+            'mem-replay':async()=>withBusy('mem-replay:',async()=>{
+                const scope=await LongTermMemory.resolveScope(true);
+                if(!scope.chat || scope.chatKey!==state.viewer?.chatKey || MemorySync.isSyncing(scope.chatKey)) return toast('채팅과 동기화 상태를 확인하세요.','warn');
+                const store=await LibraDbMemoryEngine.loadChatStore(scope.chatKey,scope.rawScopeId);
+                LibraDbMemoryEngine.reduceContinuityState(store,{force:true,scopeId:scope.rawScopeId});
+                await LibraDbMemoryEngine.saveChatStore(store,scope.label);
+                ExtensionKernel.resetStaticPrefixLock?.(scope.chatKey);
+                await loadMemStatus(true);
+                toast('저장된 패킷에서 현재 상태를 재구성했습니다.','ok');
+            }),
+            'mem-repair-gaps':async()=>withBusy('mem-repair-gaps:',async()=>{
+                const v=state.viewer;
+                if(!v?.chatKey) return;
+                const rows=(v.records||[]).filter(r=>r.origin==='live'&&!r.locked&&!r.muted && (r.sourceReanalyzePending||r.yumiReanalyzePending||r.packet?.partial||!LibraDbMemoryEngine.hasValidPacket(r.packet)))
+                    .slice(0,Math.max(1,CORE_CONFIG.memory.maxTurnsPerSync||3));
+                if(!rows.length) return toast('복구 가능한 미잠금 턴이 없습니다.','warn');
+                if(!await showLibraDialogModal({kind:'confirm',message:'선택한 공백을 분석할까요?\n'+analysisEstimate(rows),confirmLabel:'분석'})) return;
+                const result=await LibraDbMemoryEngine.reanalyzeBatch({chatKey:v.chatKey,targetIds:rows.map(x=>x.id)});
+                await loadMemStatus(true);
+                toast(result.ok?'복구 '+result.updated+'건':String(result.error||result.reason||'복구 실패'),result.ok?'ok':'warn');
+            }),
             'mem-toggle': async (el) => {
                 const id = el.dataset.id || '';
                 state.memView.expandedId = state.memView.expandedId === id ? '' : id;
@@ -30095,6 +32557,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 state.memView.expandedId = id;
                 state.memView.editingId = id;
                 state.memView.editDraft = item ? (LongTermMemory.formatPacket(item.packet) || '') : '';
+                state.memView.editBase = item ? {updatedAt:item.updatedAt,text:state.memView.editDraft} : null;
             },
             'mem-cancel-edit': async () => {
                 state.memView.editingId = '';
@@ -30105,7 +32568,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 const isEp = el.dataset.ep === '1';
                 const chatKey = state.viewer?.chatKey || '';
                 if (!chatKey) throw new Error('열린 채팅을 찾을 수 없습니다.');
-                await LongTermMemory.saveManualPacket(chatKey, id, state.memView.editDraft || '', isEp, state.viewer?.label || '');
+                await LongTermMemory.saveManualPacket(chatKey, id, state.memView.editDraft || '', isEp, state.viewer?.label || '', state.memView.editBase);
                 state.memView.editingId = '';
                 state.memView.editDraft = '';
                 state.memStatus = null;
@@ -30186,17 +32649,24 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 toast('컨텍스트 커터 위치를 초기화했습니다', 'ok');
             },
             'mem-reanalyze-recent': async () => withBusy('mem-reanalyze-recent:', async () => {
-                const r = await LongTermMemory.reanalyzeRecent(5);
-                state.results.maint = { ok: r?.ok !== false, text: `최근 턴 ${Number(r?.updated || 0)}건 다시 분석했습니다.` };
+                const preview=await LongTermMemory.getViewerData({fresh:true,syncLive:false});
+                const rows=LibraDbMemoryEngine.memoryReview.plan(preview.records,5);
+                if(!rows.length) return toast('분석할 수 있는 턴이 없습니다.','warn');
+                if (!(await showLibraDialogModal({kind:'confirm',message:'최근 기억을 다시 분석할까요?\n'+analysisEstimate(rows),confirmLabel:'다시 분석'}))) return;
+                const r = await LibraDbMemoryEngine.reanalyzeBatch({chatKey:preview.chatKey,targetIds:rows.map(r=>r.id)});
+                state.results.maint = { ok: r?.ok !== false, text: r?.ok===false ? String(r.error||r.reason||'재분석 실패') : `최근 턴 ${Number(r?.updated || 0)}건 다시 분석했습니다.` };
                 state.memStatus = null;
                 state.viewer = null;
                 await loadMemStatus(true);
             }),
             'mem-reanalyze-all': async () => {
-                if (!(await showLibraDialogModal({ kind: 'confirm', message: '인계한 원문을 포함해 잠금·음소거이 없는 활성 턴을 다시 분석할까요? 시간이 걸릴 수 있습니다.', confirmLabel: '다시 분석' }))) return;
+                const preview=await LongTermMemory.getViewerData({fresh:true,syncLive:false});
+                const rows=LibraDbMemoryEngine.memoryReview.plan(preview.records);
+                if(!rows.length) return toast('분석할 수 있는 턴이 없습니다.','warn');
+                if (!(await showLibraDialogModal({ kind: 'confirm', message: '인계한 원문을 포함해 잠금·음소거가 없는 활성 턴을 다시 분석할까요?\n'+analysisEstimate(rows), confirmLabel: '다시 분석' }))) return;
                 await withBusy('mem-reanalyze-all:', async () => {
-                    const r = await LongTermMemory.reanalyzeAll();
-                    state.results.maint = { ok: r?.ok !== false, text: `전체 ${Number(r?.updated || 0)}/${Number(r?.total || 0)}턴 다시 분석했습니다.` };
+                    const r = await LibraDbMemoryEngine.reanalyzeBatch({chatKey:preview.chatKey,targetIds:rows.map(r=>r.id)});
+                    state.results.maint = { ok: r?.ok !== false, text: r?.ok===false ? String(r.error||r.reason||'재분석 실패') : `전체 ${Number(r?.updated || 0)}/${Number(r?.total || 0)}턴 다시 분석했습니다.` };
                     state.memStatus = null;
                     state.viewer = null;
                     await loadMemStatus(true);
@@ -30552,7 +33022,102 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             ActivityLog.complete('처음 시작하기 완료');
         };
 
+        const toggleSearchSetting=async(el)=>{
+            const scope=String(el.dataset.searchToggle||'memory');
+            const rawKey=String(el.dataset.key||'');
+            const paintToggle=(node,next)=>{
+                if(!node) return;
+                node.classList.toggle('is-on',next);
+                node.setAttribute('aria-checked',String(next));
+                node.title=next?'끄기':'켜기';
+            };
+            const paintAll=next=>{
+                paintToggle(el,next);
+                const selector=scope==='ext'
+                    ? `[data-search-toggle="ext"][data-ext="${el.dataset.ext||''}"][data-setting="${el.dataset.setting||''}"]`
+                    : `[data-search-toggle="${scope}"][data-key="${rawKey}"]`;
+                for(const node of root?.querySelectorAll?.(selector)||[]) paintToggle(node,next);
+            };
+            const syncCheckboxes=(selector,next)=>{
+                for(const input of root?.querySelectorAll?.(selector)||[]) if(input.type==='checkbox') input.checked=next;
+            };
+            try{
+                if(scope==='ext'){
+                    const extId=String(el.dataset.ext||''), key=String(el.dataset.setting||'');
+                    const next=!(ExtensionKernel.get(extId)?.settings?.[key]===true);
+                    state.suppressRender=true;
+                    try{
+                        const values=await ExtensionKernel.updateSettings(extId,{[key]:next});
+                        if(state.extForms[extId]) state.extForms[extId][key]=values?.[key]===true;
+                    } finally{ state.suppressRender=false; }
+                    paintAll(next);
+                    syncCheckboxes(`[data-ext-bind="${extId}"][data-key="${key}"]`,next);
+                    return;
+                }
+                if(scope==='memory'){
+                    const key=rawKey.replace(/^memory\./,'');
+                    const next=!(CORE_CONFIG.memory?.[key]===true);
+                    state.suppressRender=true;
+                    try{
+                        await ConfigStore.update({memory:{[key]:next}});
+                        if(state.form?.memory) state.form.memory[key]=next;
+                    } finally{ state.suppressRender=false; }
+                    LinkBridge.broadcast('core.settings.changed',{sections:['memory']});
+                    paintAll(next);
+                    syncCheckboxes(`[data-bind="memory.${key}"]`,next);
+                    return;
+                }
+                if(rawKey.startsWith('auxLlms.')){
+                    const [,idxRaw,field]=rawKey.split('.');
+                    const idx=Math.max(0,Number(idxRaw)||0);
+                    const list=(Array.isArray(CORE_CONFIG.auxLlms)?CORE_CONFIG.auxLlms:[]).map(p=>({...p}));
+                    while(list.length<=idx) list.push({});
+                    const next=!(list[idx]?.[field]===true);
+                    list[idx]={...list[idx],[field]:next};
+                    state.suppressRender=true;
+                    try{
+                        await ConfigStore.update({auxLlms:list,auxLlm:{...(list[0]||{}),enabled:list[0]?.enabled===true}});
+                        if(state.form?.auxLlms?.[idx]) state.form.auxLlms[idx][field]=next;
+                        if(field==='enabled'&&state.form?.auxLlm) state.form.auxLlm.enabled=next;
+                    } finally{ state.suppressRender=false; }
+                    LinkBridge.broadcast('core.settings.changed',{sections:['llm','auxLlms']});
+                    paintAll(next);
+                    syncCheckboxes(`[data-bind="${rawKey}"]`,next);
+                    return;
+                }
+                const parts=rawKey.split('.');
+                const section=parts[0]||'extensions', key=parts.slice(1).join('.');
+                const next=!(getPath(CORE_CONFIG,rawKey)===true);
+                state.suppressRender=true;
+                try{
+                    await ConfigStore.update({[section]:{[key]:next}});
+                    if(state.form) setPath(state.form,rawKey,next);
+                } finally{ state.suppressRender=false; }
+                LinkBridge.broadcast('core.settings.changed',{sections:[section]});
+                paintAll(next);
+                syncCheckboxes(`[data-bind="${rawKey}"]`,next);
+            }catch(err){
+                let actual=false;
+                try{
+                    actual=scope==='ext'
+                        ? ExtensionKernel.get(el.dataset.ext)?.settings?.[el.dataset.setting]===true
+                        : scope==='memory'
+                            ? CORE_CONFIG.memory?.[rawKey.replace(/^memory\./,'')]===true
+                            : getPath(CORE_CONFIG,rawKey)===true;
+                }catch(_){}
+                paintAll(actual);
+                toast('설정 저장 실패 · '+String(err?.message||err),'bad');
+            }
+        };
         const onClick = async (ev) => {
+            const searchToggle=ev.target?.closest?.('[data-search-toggle]');
+            if(searchToggle){
+                ev.preventDefault?.();ev.stopPropagation?.();
+                await toggleSearchSetting(searchToggle);
+                return;
+            }
+            const searchBox = root?.querySelector?.('[data-desk-results]');
+            if (searchBox && !searchBox.hidden && !ev.target?.closest?.('.lb-search-panel')) searchBox.hidden = true;
             const el = ev.target?.closest?.('[data-action]');
             if (!el || !root?.contains?.(el) || el.disabled) return;
             const fn = ACTIONS[el.getAttribute('data-action')];
@@ -30564,6 +33129,7 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 toast(`오류 · ${err?.message || err}`, 'bad');
                 console.warn('[LIBRA] GUI action failed:', err);
             }
+            if (deskState.searchOpen && el.closest?.('.lb-search-panel')) deskState.searchOpen = false;
             requestRender();
         };
         const readInputValue = (el) => {
@@ -30573,6 +33139,15 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         };
         const onInput = (ev) => {
             const el = ev.target;
+            if(el?.getAttribute?.('data-desk-search')==='1'){
+                const box=root?.querySelector?.('[data-desk-results]');
+                if(box){box.innerHTML=deskSearch(el.value);box.hidden=!String(el.value||'').trim();}
+                return;
+            }
+            if(el?.getAttribute?.('data-turn-filter')==='1'){
+                for(const node of root.querySelectorAll('[data-carry]'))node.parentElement.hidden=!node.parentElement.textContent.toLowerCase().includes(el.value.toLowerCase());
+                return;
+            }
             if (!el || !root?.contains?.(el)) return;
             const path = el.getAttribute?.('data-bind');
             if (path) {
@@ -30757,8 +33332,9 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
                 try { payload = JSON.parse(await readFileText(file)); } catch (_) { throw new Error('JSON 파일을 읽지 못했습니다'); }
                 if (payload?.schema === 'libra.settings.backup.v1') throw new Error('전역 설정 백업 파일입니다. 아래 “설정 복원”을 사용하세요');
                 if (!payload || !Array.isArray(payload.records)) throw new Error('LIBRA 채팅 기억 백업(libra.mem.backup.v1) 파일이 아닙니다');
+                if (payload.exportKind === 'branch-selection' && mode === 'restore') throw new Error('분기에서 선택한 턴 파일입니다. 복원 대신 “이어받기”를 사용하세요');
                 const extNames = Object.entries(payload.extensions && typeof payload.extensions === 'object' ? payload.extensions : {}).map(([id, p]) => String(p?.name || id));
-                stage(`${mode === 'restore' ? '복원' : '이어받기'} 시작 · 턴 ${payload.records.length}개 · 에피소드 ${Array.isArray(payload.episodes) ? payload.episodes.length : 0}개 · 확장 ${extNames.length}개`);
+                stage(`${payload.exportKind === 'branch-selection' ? '선택 턴' : (mode === 'restore' ? '복원' : '이어받기')} 시작 · 턴 ${payload.records.length}개 · 에피소드 ${Array.isArray(payload.episodes) ? payload.episodes.length : 0}개 · 확장 ${extNames.length}개`);
                 const r = await LongTermMemory.importBackup(payload, mode, {
                     onProgress: (p = {}) => {
                         const label = BACKUP_PHASE_LABEL[p.phase] || '처리 중';
@@ -30931,6 +33507,33 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             else requestRender();
         };
         const onKey = (ev) => {
+            if (state.open && (ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'k') {
+                ev.preventDefault?.();
+                if (!deskState.searchOpen) { deskState.searchOpen = true; requestRender(); }
+                setTimeout(() => root?.querySelector?.('[data-desk-search]')?.focus?.(), 80);
+                return;
+            }
+            if (ev.key === 'Escape') {
+                const box = root?.querySelector?.('[data-desk-results]');
+                if (box && !box.hidden) {
+                    box.hidden = true;
+                    root?.querySelector?.('[data-desk-search]')?.focus?.();
+                    ev.preventDefault?.(); ev.stopPropagation?.(); return;
+                }
+                if (deskState.searchOpen) {
+                    deskState.searchOpen = false; requestRender();
+                    ev.preventDefault?.(); ev.stopPropagation?.(); return;
+                }
+            }
+            if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && ev.target?.getAttribute?.('data-desk-search') === '1') {
+                const box = root?.querySelector?.('[data-desk-results]');
+                const items = box?.querySelectorAll?.('.lb-desk-result') || [];
+                if (items.length) {
+                    ev.preventDefault?.();
+                    (ev.key === 'ArrowDown' ? items[0] : items[items.length - 1]).focus?.();
+                    return;
+                }
+            }
             if (ev.key === 'Escape' && state.open && !doc()?.getElementById?.('libra-dialog')) close();
         };
         const isFormField = (el) => {
@@ -31018,11 +33621,16 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
             if (!unsubKernel) unsubKernel = ExtensionKernel.subscribe(() => requestRender());
             if (!unsubLog) unsubLog = ActivityLog.subscribe(() => { if (state.page === 'home' && state.mode === 'hub') requestRender(); });
             if (!unsubLaneCache) unsubLaneCache = LaneCacheMonitor.subscribe(() => { if (state.page === 'home' && state.mode === 'hub') requestRender(); });
-            if (!unsubWork) unsubWork = WorkMonitor.subscribe(() => { if (state.page === 'memory' && state.memSettingsOpen && state.mode === 'hub') requestRender(); });
+            if (!unsubWork) unsubWork = WorkMonitor.subscribe(() => { if (state.mode === 'hub' && (state.page === 'home' || (state.page === 'memory' && state.memSettingsOpen))) requestRender(); });
             state.memStatus = null;
             state.viewer = null;
             state.hypa = null;
             state.memSettingsOpen = Boolean(options?.memSettings);
+            deskState.rows = [];
+            deskState.selected = null;
+            deskState.allChars = false;
+            deskState.preImport = null;
+            deskState.searchOpen = false;
             render();
             void loadMemStatus(true);
             try { await getLibraApiBridge()?.showContainer?.('fullscreen'); } catch (_) {}
@@ -31055,11 +33663,21 @@ background:rgba(6,8,12,.76);color:var(--lb-text);font:var(--lb-fs-md)/var(--lb-l
         };
 
         return Object.freeze({
+            refreshJointMode() {
+                if (state.form?.memory) {
+                    const base=memoryBases.get(state.form.memory);
+                    if(base && state.form.memory.maruRepairMode!==base.maruRepairMode) return;
+                    state.form.memory.maruRepairMode = CORE_CONFIG.memory.maruRepairMode;
+                    if(base) base.maruRepairMode=CORE_CONFIG.memory.maruRepairMode;
+                }
+                const el = root?.querySelector?.('[data-bind="memory.maruRepairMode"]');
+                if (el) el.value = CORE_CONFIG.memory.maruRepairMode;
+            },
             open,
             close,
             isOpen: () => state.open,
             refresh: () => requestRender(),
-            getState: () => ({ open: state.open, mode: state.mode, page: state.page, step: state.step, memSettingsOpen: state.memSettingsOpen }),
+            getState: () => ({ open: state.open, mode: state.mode, page: state.page, step: state.step, memSettingsOpen: state.memSettingsOpen, viewerLoaded: Boolean(state.viewer) }),
             _act: async (action, data = {}) => {
                 const fn = ACTIONS[action];
                 if (!fn) throw new Error(`unknown action ${action}`);
@@ -31216,6 +33834,11 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
 #${LAUNCHPAD_ID} .lb-book-tdesc{font-size:var(--lb-fs-cap);color:#6f5c44;margin-top:2px}
 #${LAUNCHPAD_ID} .lb-book-pin{position:absolute;top:6px;right:6px;appearance:none;border:1px solid transparent;border-radius:6px;background:transparent;padding:2px 4px;font-size:11px;cursor:pointer;opacity:.45}
 #${LAUNCHPAD_ID} .lb-book-pin:hover,#${LAUNCHPAD_ID} .lb-book-pin.is-pinned{opacity:1;background:rgba(201,159,84,.2);border-color:rgba(165,118,50,.4)}
+#${LAUNCHPAD_ID} .lb-book-tile.has-manage{padding-bottom:26px}
+#${LAUNCHPAD_ID} .lb-book-tile.is-muted{opacity:.55}
+#${LAUNCHPAD_ID} .lb-book-manage{position:absolute;right:6px;bottom:5px;display:flex;gap:2px;align-items:center}
+#${LAUNCHPAD_ID} .lb-book-manage button{appearance:none;border:1px solid rgba(145,113,70,.28);border-radius:5px;background:rgba(255,252,244,.72);color:#5f4c34;font:10px/1.2 var(--lb-font);padding:2px 5px;cursor:pointer}
+#${LAUNCHPAD_ID} .lb-book-manage button:hover{background:#f0dfbd;border-color:#a57632}
 #${LAUNCHPAD_ID} .lb-book-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 4px 0;color:#e7d9bf;font-size:var(--lb-fs-xs)}
 #${LAUNCHPAD_ID} .lb-book-foot>span{min-width:0;text-align:center}
 #${LAUNCHPAD_ID} .lb-book-ctrl{appearance:none;flex:none;padding:6px 12px;border-radius:9px;border:1px solid rgba(217,178,106,.38);background:rgba(255,244,224,.08);color:#f4e6cb;font:inherit;font-size:var(--lb-fs-xs);font-weight:600;white-space:nowrap;cursor:pointer}
@@ -31443,7 +34066,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
         };
 
         const resolveBarActions = (limit = 4) => {
-            const all = ExtensionKernel.listDockButtons();
+            const all = desk.buttons();
             const byKey = new Map(all.map(b => [b.key, b]));
             const chosen = [];
             const seen = new Set();
@@ -31609,7 +34232,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 busy,
                 work,
                 buttons: prefs.minimized ? [] : resolveBarActions(orient === 'h' ? 6 : 6),
-                allButtons: ExtensionKernel.listDockButtons()
+                allButtons: desk.buttons()
             };
         };
 
@@ -32454,7 +35077,9 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 quick.length ? appendInOrder(grid, quickEls) : Promise.resolve(),
                 appendInOrder(foot, [launchBtn, hubBtn])
             ]);
-            await appendInOrder(menu, [head, workPanel?.el, wLabel, empty, ...cards.map(c => c?.el), qLabel, grid, foot]);
+            const stopBtn=await mk(doc,'button',{css:BTN_BASE_STYLE,text:'실행 중인 작업 일괄 중지',attrs:[['x-lbd-btn','1']]});
+            await listen(stopBtn,'click',()=>{desk.stop();});
+            await appendInOrder(menu, [head, workPanel?.el, stopBtn, wLabel, empty, ...cards.map(c => c?.el), qLabel, grid, foot]);
             return { el: menu, refs };
         };
 
@@ -32624,13 +35249,16 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 const pinBtn = t.pinKey
                     ? `<button type="button" class="lb-book-pin${t.pinned ? ' is-pinned' : ''}" data-book-pin="${escapeHtml(t.pinKey)}" title="${t.pinned ? '플로팅바에서 고정 해제' : '플로팅바에 고정'}">📌</button>`
                     : '';
+                const manage = t.kind === 'dock' && t.key
+                    ? `<span class="lb-book-manage"><button type="button" data-book-move="up" data-book-key="${escapeHtml(t.key)}" title="위로">↑</button><button type="button" data-book-move="down" data-book-key="${escapeHtml(t.key)}" title="아래로">↓</button><button type="button" data-book-hide="${t.muted ? 'show' : 'hide'}" data-book-key="${escapeHtml(t.key)}" title="${t.muted ? '플로팅바에 다시 표시' : '플로팅바에서 숨김'}">${t.muted ? '표시' : '숨김'}</button></span>`
+                    : '';
                 const attrs = t.kind === 'dock'
                     ? `data-book-act="dock" data-ext="${escapeHtml(t.extId)}" data-btn="${escapeHtml(t.btnId)}"`
                     : t.kind === 'app'
                         ? `data-book-act="app" data-ext="${escapeHtml(t.extId)}"`
                         : `data-book-act="core" data-act="${escapeHtml(t.coreAct)}" data-arg="${escapeHtml(t.coreArg || '')}"`;
-                return `<div class="lb-book-tile${t.active ? ' is-active' : ''}" ${attrs} role="button" tabindex="0">
-                    ${pinBtn}
+                return `<div class="lb-book-tile${t.active ? ' is-active' : ''}${t.muted ? ' is-muted' : ''}${manage ? ' has-manage' : ''}" ${attrs} role="button" tabindex="0">
+                    ${pinBtn}${manage}
                     <div class="lb-book-ico">${escapeHtml(t.icon || '🧩')}</div>
                     <div style="min-width:0;flex:1">
                         <div class="lb-book-tname">${escapeHtml(t.title)}</div>
@@ -32640,6 +35268,12 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             };
 
             const pinnedSet = new Set(prefs.pinnedKeys);
+            const quickKeys = desk.ui().quick.filter(k => MEMORY_QUICK_LABELS[k] && typeof CORE_CONFIG.memory[k] === 'boolean').slice(0, 4);
+            const quickTiles = quickKeys.map(k => tileHtml({
+                kind: 'core', coreAct: 'toggle', coreArg: k, icon: '⚙️',
+                title: MEMORY_QUICK_LABELS[k],
+                subtitle: CORE_CONFIG.memory[k] ? '켜짐 · 눌러서 끄기' : '꺼짐 · 눌러서 켜기'
+            })).join('');
             const leftPageZero = `
                 <div class="lb-book-folio"><span>LIBRA 서재</span><span>I</span></div>
                 <div class="lb-book-grid">
@@ -32649,6 +35283,8 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                     ${tileHtml({ kind: 'core', coreAct: 'sync', icon: '↻', title: '지금 기억 동기화', subtitle: 'L0/L1 최신화 즉시 실행' })}
                     ${tileHtml({ kind: 'core', coreAct: 'reset-pos', icon: '📍', title: '바 위치 초기화', subtitle: '오른쪽 가장자리로 되돌리기' })}
                 </div>
+                ${quickTiles ? `<div class="lb-book-folio" style="margin-top:8px"><span>빠른 설정</span><span>${quickKeys.length}개</span></div>
+                <div class="lb-book-grid">${quickTiles}</div>` : ''}
                 <div class="lb-book-folio" style="margin-top:8px"><span>3대 확장 코어</span><span>권장</span></div>
                 <div class="lb-book-grid">
                     ${CORE_CARDS.map((c) => {
@@ -32660,11 +35296,14 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                 </div>`;
 
             const rightTiles = [];
-            for (const btn of allDock) {
+            const dockPrefs = desk.ui();
+            for (const btn of desk.sort(allDock, dockPrefs.buttons, 'key')) {
                 rightTiles.push({
                     kind: 'dock',
                     extId: btn.extId,
                     btnId: btn.id,
+                    key: btn.key,
+                    muted: dockPrefs.muted.includes(btn.key),
                     icon: btn.icon,
                     title: btn.label + (btn.badge ? ` (${btn.badge})` : ''),
                     subtitle: `${btn.extName}${btn.category ? ` · ${btn.category}` : ''}`,
@@ -32692,7 +35331,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             const firstRight = rightTiles.slice(0, PER_PAGE);
             spreads.push({
                 left: leftPageZero,
-                right: `<div class="lb-book-folio"><span>퀵 액션 · 서브 플러그인</span><span>II</span></div>
+                right: `<div class="lb-book-folio"><span>빠른 버튼 · 관리</span><span>II</span></div>
                     ${firstRight.length ? `<div class="lb-book-grid">${firstRight.map(tileHtml).join('')}</div>` : '<div class="lb-book-tdesc" style="padding:18px 4px">연결된 서브 플러그인 퀵 액션이 없습니다. 확장 탭에서 플러그인을 설치하면 여기에 책장 카드로 표시됩니다.</div>'}`
             });
 
@@ -32707,7 +35346,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                     left: `<div class="lb-book-folio"><span>서브 플러그인</span><span>${lRoman}</span></div><div class="lb-book-grid">${lChunk.map(tileHtml).join('')}</div>`,
                     right: rChunk.length
                         ? `<div class="lb-book-folio"><span>서브 플러그인</span><span>${rRoman}</span></div><div class="lb-book-grid">${rChunk.map(tileHtml).join('')}</div>`
-                        : `<div class="lb-book-folio"><span>메모</span><span>${rRoman}</span></div><div class="lb-book-tdesc" style="padding:14px 4px">마지막 장입니다. 각 카드의 📌 아이콘을 누르면 플로팅바에 직접 고정할 수 있습니다.</div>`
+                        : `<div class="lb-book-folio"><span>메모</span><span>${rRoman}</span></div><div class="lb-book-tdesc" style="padding:14px 4px">마지막 장입니다. 각 카드에서 ↑↓로 순서를 바꾸고, 숨김/표시로 플로팅바 노출을 정하며, 📌으로 직접 고정할 수 있습니다.</div>`
                 });
                 offset += PER_PAGE * 2;
                 pageNum += 2;
@@ -32755,7 +35394,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                     </div>
                     <div class="lb-book-foot">
                         <button type="button" class="lb-book-ctrl" data-book-page="prev"${launchpadSpread <= 0 ? ' disabled' : ''}>‹ 이전 장</button>
-                        <span>📌 버튼으로 플로팅바 고정 · ← / → 키로 책장 넘기기</span>
+                        <span>↑↓ 순서 · 숨김/표시 · 📌 플로팅바 고정 · ← / → 책장 넘기기</span>
                         <button type="button" class="lb-book-ctrl" data-book-page="next"${launchpadSpread >= spreads.length - 1 ? ' disabled' : ''}>다음 장 ›</button>
                     </div>
                 </div>`;
@@ -32807,6 +35446,27 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                     return;
                 }
                 const pinNode = t?.closest?.('[data-book-pin]');
+                const moveNode = t?.closest?.('[data-book-move]');
+                if (moveNode) {
+                    ev?.stopPropagation?.();
+                    const key = moveNode.getAttribute('data-book-key') || '';
+                    const dir = moveNode.getAttribute('data-book-move');
+                    const ui = desk.ui();
+                    const order = desk.sort(ExtensionKernel.listDockButtons(), ui.buttons, 'key').map(b => b.key);
+                    const i = order.indexOf(key);
+                    const j = i + (dir === 'up' ? -1 : 1);
+                    if (i >= 0 && order[j]) { [order[i], order[j]] = [order[j], order[i]]; ui.buttons = order; await desk.save(); renderLaunchpad(); await syncBar(); }
+                    return;
+                }
+                const hideNode = t?.closest?.('[data-book-hide]');
+                if (hideNode) {
+                    ev?.stopPropagation?.();
+                    const key = hideNode.getAttribute('data-book-key') || '';
+                    const ui = desk.ui();
+                    ui.muted = ui.muted.includes(key) ? ui.muted.filter(x => x !== key) : [...ui.muted, key];
+                    await desk.save(); renderLaunchpad(); await syncBar();
+                    return;
+                }
                 if (pinNode) {
                     ev?.stopPropagation?.();
                     const key = pinNode.getAttribute('data-book-pin') || '';
@@ -32841,6 +35501,13 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
                     } else if (act === 'sync') {
                         closeLaunchpad();
                         await LongTermMemory.syncNow({});
+                    } else if (act === 'toggle') {
+                        if (MEMORY_QUICK_LABELS[arg] && typeof CORE_CONFIG.memory[arg] === 'boolean') {
+                            await ConfigStore.update({ memory: { [arg]: !CORE_CONFIG.memory[arg] } });
+                            renderLaunchpad();
+                            await syncBar();
+                            try { LibraGUI.refresh(); } catch (_) {}
+                        }
                     } else if (act === 'menu') {
                         closeLaunchpad();
                         await openMenu();
@@ -33130,6 +35797,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
 
     try {
         const loaded = await ConfigStore.load();
+        await desk.load();
         MemoryState.isInitialized = true;
 
         // JEV is an LLM judge: use the LIBRA AI connection (aux by default, primary fallback).
@@ -33246,7 +35914,7 @@ position:fixed;inset:0;z-index:${Z_LAYERS.dockDrawer};display:flex;align-items:c
             }),
             SelfCheck: runSelfCheck,
             DbMemoryEngine: LibraDbMemoryEngine,
-            _internal: Object.freeze({ CompatibilityLayer, ExtensionKernel, LinkBridge, MaruProviderBridge, RequestPipeline, TurnDirectiveCompiler, MemorySync, WorkMonitor, LaneCacheMonitor, MainCacheDiagnostics, FetchLogUsage, PromptCacheGuard, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
+            _internal: Object.freeze({ CompatibilityLayer, ExtensionKernel, LinkBridge, MaruProviderBridge, maruLayoutLearning, RequestPipeline, TurnDirectiveCompiler, MemorySync, WorkMonitor, LaneCacheMonitor, MainCacheDiagnostics, FetchLogUsage, PromptCacheGuard, LibraGUI, LibraBookDock, LibraPermissions, CORE_CONFIG, MemoryState })
         });
 
         await LibraPermissions.requestAll({ force: false }).catch((err) => {

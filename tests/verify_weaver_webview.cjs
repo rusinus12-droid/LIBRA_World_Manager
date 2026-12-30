@@ -35,7 +35,8 @@ for (const fallback of [false,true]) {
   stage.destroy();
   assert.equal(pending,null);
 }
-const load = vm.runInNewContext(section('    const bytesToBase64 =','    // Rasterize only') + '\nloadFullAsset', {
+const load = vm.runInNewContext(section('  const isEmoAsset =','  const emoKeysOf =') +
+  section('    const bytesToBase64 =','    // Rasterize only') + '\nloadFullAsset', {
   textOf:String, stopped:false, fullAssetCache:new Map(), uniqueTexts:x=>x, btoa,
   getHostApi:()=>({readImage:key=>key==='bytes'?Uint8Array.of(1,2).buffer:key})
 });
@@ -44,5 +45,6 @@ const load = vm.runInNewContext(section('    const bytesToBase64 =','    // Rast
     assert.equal(await load({key}),key);
   }
   assert.equal(await load({key:'bytes'}),'data:image/png;base64,AQI=');
+  assert.equal(await load({key:'bytes',name:'hy_emo_hello'}),'');
   console.log('PASS WebView frame scheduling and asset bridge mocks');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -2,7 +2,7 @@
 //@display-name LIBRA World Core
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.8.1
+//@version 2.8.2
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_world_core.js
 //@allowed-ipc libra_world_manager libra_game_weaver_v3
 
@@ -1380,6 +1380,22 @@
                   ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
+                  const settingKey = String(ctx?.setting || '');
+                  if (settingKey) {
+                      // A settings deep link from the core can carry an exact field key.
+                      // The app owns this document, so scroll/focus here instead of reaching in
+                      // from the World Manager realm (which cannot query another plugin's DOM).
+                      try {
+                          const nodes = el.querySelectorAll?.('[data-ext-setting], [data-ext-change="ec-setting"][data-key]') || [];
+                          for (const node of nodes) {
+                              const key = node.getAttribute?.('data-ext-setting') || node.getAttribute?.('data-key');
+                              if (key !== settingKey) continue;
+                              node.scrollIntoView?.({ block: 'center' });
+                              node.focus?.();
+                              break;
+                          }
+                      } catch (_) {}
+                  }
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
                   try { await api()?.showContainer?.('fullscreen'); } catch (_) {}
                   return { ok: true, title: rendered?.view?.title || appSpec.title, tabs: (rendered?.tabs || []).map(t => ({ id: t.id, label: t.label })) };
@@ -1962,7 +1978,7 @@
   // </libra-link-sdk>
 
   /**
-   * LIBRA World Core (LibraLink extension plugin) — v2.8.1
+   * LIBRA World Core (LibraLink extension plugin) — v2.8.2
    *
    * Port & enhancement of the v3 "Libra World core" (World Core X) onto LIBRA World Manager v4:
    *   1) Region map & spatial graph  scene locations from LOC, visit counts, per-region conditions,
@@ -1983,7 +1999,7 @@
 
   const PLUGIN_ID = 'libra.world.core';
   const PLUGIN_NAME = 'LIBRA World Core';
-  const PLUGIN_VERSION = '2.8.1';
+  const PLUGIN_VERSION = '2.8.2';
   const STATE_KEY = 'state';
   const TURN_ID_MEMORY = 240;
   const PERSIST_DEBOUNCE_MS = 180;
@@ -2030,13 +2046,14 @@
   const COND_ASPECTS = Object.freeze([
     ['sky', '🌤', '하늘·날씨', /(?:날씨|하늘|구름|별빛|별이|별은|별들|달빛|햇빛|햇살|노을|안개|빗방울|빗줄기|빗소리|비가|폭우|소나기|눈발|함박눈|눈보라|바람|폭풍|천둥|번개|창밖|\b(?:weather|sky|clouds?|stars|moon(?:light)?|sunlight|fog|mist|rain|snow|wind|storm|thunder)\b)/i],
     ['light', '💡', '빛', /(?:조명|불빛|형광등|전등|촛불|등불|(?:욕실|천장|실내|방)\s*등|깜빡|어둠|어둡|어두|밝|그림자|\b(?:light|dark(?:ness)?|shadows?|lamps?|candles?)\b)/i],
+    ['visibility', '🌫', '시야', /(?:시야|시정|김서림|김이\s*(?:서리|서려|(?:서서히\s*)?걷)|결로|visibility|condensation)/i],
     ['temp', '🌡', '온도', /(?:온도|기온|차갑|차가|싸늘|서늘|뜨겁|뜨거|따뜻|따스|후끈|추위|춥|더위|덥|한기|냉기|열기|습기|습하|건조|\b(?:cold|warm|hot|chill(?:y)?|heat|humid)\b)/i],
     ['sound', '🔊', '소리', /(?:소리|소음|진동|울림|울리|울려|정적|고요|조용|적막|음악|노크|\b(?:noise|sounds?|silence|quiet|music|vibrat\w*|ring(?:ing|s)?)\b)/i],
     ['smell', '👃', '냄새', /(?:냄새|향기|악취|비린내|\b(?:smell|scent|odou?r|stench)\b)/i],
     ['access', '🚪', '출입', /(?:잠금|잠겨|잠긴|잠겼|열림|열려|열린|열었|닫힘|닫혀|닫힌|닫혔|문[을이가은는]\s*(?:열|닫|잠)|문을?\s*(?:열고|열어|열며|열었|열렸|닫고|닫아|닫았|닫혔|닫힘|잠그|잠갔|잠겼)|봉쇄|폐쇄|출입|통제|차단|경비|순찰|검문|\b(?:locked|unlocked|opened|sealed|closed|guards?|patrol|checkpoint)\b)/i],
     ['crowd', '👥', '인파', /(?:인파|군중|손님|사람들|붐비|한산|북적|\b(?:crowd(?:ed)?|busy)\b)/i]
   ]);
-  const PASSING_ASPECTS = new Set(['sky', 'light', 'temp', 'sound', 'smell']);
+  const PASSING_ASPECTS = new Set(['sky', 'light', 'temp', 'sound', 'smell', 'visibility']);
   const NON_SETTLING_ASPECTS = new Set([...PASSING_ASPECTS, 'access', 'crowd']);
   const TRANSIENT_TIMER_LIMIT_RE = /(?:\d+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|십|몇)\s*(?:초|분)\s*(?:의\s*)?(?:시간\s*)?제한|시간\s*제한(?:이\s*생|을\s*받|을\s*둠|으로)|\b\d+\s*(?:sec(?:ond)?s?|min(?:ute)?s?)\s+time\s+limit\b/gi;
   const EPHEMERAL_DOOR_EVENT_RE = /(?:(?:화장실|방|출입|현관|칸막이|상담실)?\s*문[은이가을]\s*[^.;]{0,28}(?:열렸|열림|열려|열리고|닫혔|닫힘|닫혀|닫히고|잠겼|잠김|잠겨|잠기고|잠금쇠가\s*걸|반쯤)|잠금쇠가\s*걸(?:려|린|렸)|(?:나간|들어온|떠난)\s*뒤\s*(?:닫힘|닫혔|열림|열렸)|카운터\s*옆에서\s*대기\s*중|문\s*밖에서\s*(?:대기|기다)|(?:\bdoor\s+(?:closed|opened|shut|swung\s+shut|locked)\s+(?:after|from)\b))/i;
@@ -2348,6 +2365,8 @@
         loc: textOf(packet?.loc || ''),
         time: textOf(raw?.computedTime?.display || packet?.time || ''),
         cal: textOf(packet?.cal || ''),
+        // Manager timestamps are minutes on a named axis. Never mix epochs.
+        clock:Number.isFinite(raw?.computedTime?.st?.s)?{axis:String(raw.computedTime.st.ax||''),day:Math.floor(raw.computedTime.st.s/1440)}:null,
         cast: sanitizeCastList(packet?.cast || [], 12),
         resolved: uniqueTexts(packet?.resolved || [], 12),
         W: axisItems(packet, 'W'),
@@ -2361,7 +2380,174 @@
   // ══════════════════════════════════════════════════════════════════════════
   // World model
   // ══════════════════════════════════════════════════════════════════════════
+
+  // Bounded projections of the active branch. No independent turn store.
+  const bookOf = (v={}) => {
+    const rows=(k,n)=>ensureArray(v?.[k]).filter(x=>x && typeof x==='object' && typeof x.name==='string').slice(-n);
+    return { dates:rows('dates',24), items:rows('items',32), members:rows('members',48), changes:rows('changes',64), sky:rows('sky',40) };
+  };
+  const calendarOf = v => ({
+    era:compactText(v?.era||'',24),
+    months:ensureArray(v?.months).slice(0,24).map(Number).filter(d=>Number.isInteger(d)&&d>0&&d<=100),
+    dates:compactCalendarLines(v?.dates), zones:compactCalendarLines(v?.zones)
+  });
+  function compactCalendarLines(v){
+    return String(v||'').split(/\r?\n/).map(x=>x.trim().slice(0,112)).filter(Boolean).slice(0,32).join('\n');
+  }
+  const monthDays=st=>st.edits.calendar.months.length?st.edits.calendar.months:ensureArray(st.timeline.months);
+  const dayInfo = (st, raw=st.timeline.current) => {
+    const months=monthDays(st);
+    if(!months.length){
+      const d=parseStoryDate(raw);
+      if(!d)return null;
+      const dt=new Date(d.day*86400000);
+      return {day:d.day,y:dt.getUTCFullYear(),m:dt.getUTCMonth()+1,d:dt.getUTCDate(),night:d.hasTime&&(new Date(d.ms).getUTCHours()>=18||new Date(d.ms).getUTCHours()<6)};
+    }
+    const match=String(raw).match(/(\d{1,6})[-./년]\s*(\d{1,2})[-./월]\s*(\d{1,3})/);
+    if(!match)return null;
+    const [,y,m,d]=match.map(Number);
+    if(!months[m-1]||d<1||d>months[m-1])return null;
+    const sum=(a,b)=>a+b;
+    return {y,m,d,day:y*months.reduce(sum,0)+months.slice(0,m-1).reduce(sum,0)+d-1,night:/밤|새벽|(?:T|\s)(?:18|19|2[0-3]|0[0-5]):/.test(raw)};
+  };
+  const schedule = st => {
+    if(!st.edits.calendar.dates&&!st.book.dates.length)return [];
+    const now=dayInfo(st), result=[], cal=st.edits.calendar;
+    if(!now)return result;
+    for(const line of [...cal.dates.split('\n'),...st.book.dates.map(x=>x.date+'|'+x.name)]){
+      if(!line)continue;
+      const [date,name,region]=line.split('|').map(s=>s.trim());
+      if(!name)continue;
+      const [yr,mo,dd]=date.split('-');
+      for(let i=0;i<=(mo==='*'?60:yr==='*'?96:0);i+=mo==='*'?1:monthDays(st).length||12){
+        const count=monthDays(st).length||12;
+        const y=yr==='*'?now.y+Math.floor((now.m-1+i)/count):Number(yr);
+        const m=mo==='*'?(now.m-1+i)%count+1:Number(mo);
+        const at=dayInfo(st,y+'-'+m+'-'+dd);
+        if(!at||at.y!==y||at.m!==m||at.d!==Number(dd)||at.day<now.day)continue;
+        if(!result.some(x=>x.name===name&&x.region===region&&x.left===at.day-now.day))
+          result.push({name,region,left:at.day-now.day,personal:st.book.dates.some(d=>d.name===name)});
+        break;
+      }
+    }
+    return result.sort((a,b)=>a.left-b.left);
+  };
+  const skyPattern=/폭우|소나기|빗줄기|비가\s*(?:온|내|오)|비 내|눈보라|폭설|눈이\s*내|맑[음은다]|흐[림리]|안개|\b(?:rainy|raining|sunny|snowing|cloudy)\b/i;
+  const weatherHint = st => {
+    if(!st.edits.calendar.zones)return '';
+    const when=dayInfo(st), key=normalizeKey(st.meta.lastLoc);
+    if(!when||!key)return '';
+    const zones=st.edits.calendar.zones.split('\n').map(l=>l.split('|').map(t=>t.trim()));
+    const z=zones.find(a=>normalizeKey(a[0])===key);
+    if(!z||!['온대','열대','한대','건조'].includes(z[1]))return '';
+    const obs=st.book.sky.find(x=>normalizeKey(x.name)===key);
+    if(obs && (obs.day==null||obs.day>=when.day))return '';
+    const season=Math.floor((((when.m-1)/(monthDays(st).length||12)+(z[2]==='남'?0.5:0)+1/12)%1)*4);
+    const base={온대:[1,15,27,14],열대:[24,27,30,26],한대:[-20,-5,8,-3],건조:[12,24,37,22]}[z[1]][season];
+    let seed=17;
+    for(const c of String(st.scopeId||'')+key)seed=Math.imul(seed^c.charCodeAt(0),16777619);
+    const roll=i=>(Math.imul(seed^Math.imul(i,2654435761),1597334677)>>>0)%100;
+    // Fixed seven-day influence window makes jumps O(1) and replay deterministic.
+    const end=when.day*2+Number(when.night);
+    let wet=false;
+    for(let i=end-14;i<=end;i++){
+      if(obs && Math.floor(i/2)===obs.day)wet=/비|눈|빗|설|rain|snow/i.test(obs.text);
+      else wet=roll(i)<({온대:22,한대:15,열대:38,건조:4}[z[1]]+(wet?30:0));
+    }
+    const temp=base+(roll(end+100)%7)-3-(when.night?6:0);
+    return ['겨울','봄','여름','가을'][season]+' '+(wet?(temp<=0?'눈':'비'):roll(end+200)<36?'흐림':'맑음')+' '+temp+'°C';
+  };
+  const rememberChange=(st,name,text,t,place,kind)=>{
+    const a=st.book.changes;
+    if(!a.some(x=>x.turn===t&&x.name===name&&x.text===text&&x.kind===kind)){
+      a.push({name,text:compactText(text,110),turn:t,place,kind});
+      if(a.length>64)a.shift();
+    }
+  };
+  const updateBook=(st,p,t,place,cfg)=>{
+    const b=st.book, when=dayInfo(st);
+    const put=(key,v,n)=>{ b[key]=[...b[key].filter(x=>normalizeKey(x.name)!==normalizeKey(v.name)),v].slice(-n); };
+    const change=(name,txt,kind)=>rememberChange(st,name,txt,t,place,kind);
+    const pending=new Map();
+    // Only promote explicitly named artifacts or objects already in this branch.
+    const transfers=[];
+    for(const {text} of p.N){
+      const m=text.match(/^[“「"']?([^”」"'|]{2,36})[”」"']?(?:을|를) ([가-힣A-Za-z]{2,18})에게 (?:양도|전달|건넸|선물했|넘겼)(?:했다|함|다|하였다)?[.!]?$/);
+      if(m&&(b.items.some(x=>x.name===m[1])||/^(?:유물|보물|성물) /.test(m[1])))transfers.push({key:m[1]+'.소유자',text:m[2]});
+    }
+    for(const row of [...transfers,...p.W,...p.N,...p.E]){
+      const k=textOf(row.key), v=compactText(row.text,140);
+      if(!v||/추측|아마|소문|예정|듯하다|가능성|아니라|않았다|\?$|\((?:과거|추정|미확인)\)|^(?:예전|이전|과거)\s/.test(v)||/\((?:과거|추정|미확인)\)/.test(k))continue;
+      const birthday=k.match(/^(.{1,35})[.:/·]\s*(생일|기념일|birthday)$/i);
+      const md=v.match(/^(?:\d{3,6}[-./년]\s*)?(\d{1,2})[-./월]\s*(\d{1,3})일?$/);
+      if(birthday&&md){
+        put('dates',{name:birthday[1]+' '+birthday[2],date:'*-'+md[1]+'-'+md[2]},24);
+        continue;
+      }
+      if(p.W.includes(row)&&place&&skyPattern.test(v)&&(!k||samePlace(st,k,place)||/^(날씨|기후|하늘|weather)$/i.test(k)))
+        put('sky',{name:place,text:v,turn:t,time:st.timeline.current,day:when?.day??null},40);
+      const member=k.match(/^(.{1,40})[.:/·]\s*(소속|가입|탈퇴|이적|affiliation|faction)$/i);
+      if(member&&cfg.trackFactions!==false){
+        const name=member[1].trim(),old=b.members.find(x=>normalizeKey(x.name)===normalizeKey(name));
+        if(/탈퇴/.test(member[2])&&old?.group&&normalizeKey(old.group)!==normalizeKey(v))continue;
+        const group=/탈퇴/.test(member[2]+v)||/^(무소속|없음|none)$/i.test(v)?'':v.replace(/(?:에 | )(?:가입|이적|소속).*$/,'').trim();
+        if(group.length>40||(!group&&!old)||old?.group===group)continue;
+        if(group&&(Object.prototype.hasOwnProperty.call(Object.prototype,normalizeKey(group))||!ensureFaction(st,group,t)))continue;
+        put('members',{name,group,turn:t},48);
+        change(name,(old?.group||'무소속')+' → '+(group||'무소속'),'소속');
+        continue;
+      }
+      const m=k.match(/^(?:(?:물건|유물|아이템|item)[.:/·]\s*)?(.{1,48})[.:/·]\s*(소유자|소유권|보관처|보관 위치|물건 상태|owner|holder|item status)$/i);
+      const explicit=k.match(/^(?:물건|유물|아이템|item)[.:/·]\s*(.{1,48}?)(?:[.:/·]\s*(상태|위치|설명))?$/i);
+      const plain=/^(?:유물|물건|아이템|item)$/i.test(k)&&v.match(/^([^|]{1,48})\|(.+)/);
+      const name=(m?.[1]||explicit?.[1]||plain?.[1]||'').trim();
+      if(!name||!normalizeKey(name))continue;
+      const id=normalizeKey(name), old=b.items.find(x=>x.id===id);
+      const item=pending.get(id)||{...(old||{name,id}),turn:t};
+      const field=m?.[2]||explicit?.[2]||'설명', val=plain?plain[2].trim():v;
+      if(/소유|owner|holder/i.test(field)){
+        item.owner=/^(없음|미상|none|분실)$/i.test(val)?'':compactText(val,48);
+        if(old?.owner!==item.owner&&old?.location===item.location)item.location='';
+      }else if(/위치|보관/.test(field))item.location=compactText(val,60);
+      else if(/상태|status/i.test(field))item.status=compactText(val,60);
+      else item.note=compactText(val,100);
+      pending.set(id,item);
+    }
+    for(const item of pending.values()){
+      const old=b.items.find(x=>x.id===item.id);
+      if(/^(분실|소멸|파괴|도난|lost|destroyed)/i.test(item.status||'')&&item.status!==old?.status){
+        if(item.owner===old?.owner)item.owner='';
+        if(item.location===old?.location)item.location='';
+      }else if(item.owner&&item.owner!==old?.owner&&/^(분실|도난|lost)/i.test(item.status||''))item.status='회수';
+      if(itemText(item)===itemText(old))continue;
+      put('items',item,32);change(item.name,itemText(item),'사물');
+    }
+  };
+  const itemText=x=>x?[x.owner&&'소유 '+x.owner,x.location&&'보관 '+x.location,x.status,x.note].filter(Boolean).join(' · '):'';
+  const dayLife={mood:[5,10,20],supply:[10,20,40],damage:[7,30,90]};
+  const permanent=r=>r.category==='gone'||r.category==='rule';
+  const impactOf=v=>/전소|대규모|심각|전면|궤멸|devastat|severe/i.test(v)?3:/경미|소규모|일부|minor/i.test(v)?1:2;
+  const worldExtra=(st,ctx={})=>{
+    const q=String(ctx.userInput||ctx.input||ctx.query||ctx.message||'');
+    const rows=[];
+    const item=st.book.items.slice().reverse().find(x=>q.includes(x.name));
+    if(item&&itemText(item))rows.push(item.name+' · '+itemText(item));
+    if(!item&&q&&/소속|단원|구성원|members?/i.test(q)){
+      const group=st.book.members.find(m=>m.group&&q.includes(m.group))?.group;
+      if(group)rows.push(group+' · '+st.book.members.filter(m=>m.group===group).slice(-5).map(m=>m.name).join(', '));
+    }
+    const next=schedule(st).find(e=>!e.personal&&e.left<=7&&(!e.region||regionChainKeys(st,st.regions[normalizeKey(st.meta.lastLoc)]).includes(normalizeKey(e.region))));
+    if(next&&!st.clocks.some(c=>c.status==='open'&&c.label.includes(next.name)))rows.push((next.left?'D-'+next.left:'오늘')+' '+next.name);
+    const closed=st.book.changes.slice(-5).find(x=>x.turn===st.meta.lastTurnIdx&&x.kind==='종료'&&samePlace(st,x.name,st.meta.lastLoc));
+    if(closed)rows.push(closed.name+' · '+closed.text);
+    const forecast=weatherHint(st);
+    if(forecast&&!currentConditions(st).some(c=>skyPattern.test(c.text)))rows.push('기상 추정 '+forecast);
+    return compactText(rows.join(' / '),112);
+  };
+
+  const documentKey=k=>/^(물건|유물|아이템|item)([.:/·]|$)|[.:/·]\s*(소유자|소유권|보관처|보관 위치|물건 상태|owner|holder|item status|소속|가입|탈퇴|이적|affiliation|faction)$/i.test(k);
   const defaultWorldEdits = () => ({
+    calendar:calendarOf(),
     clockStatus: {},
     mendedRipples: {},
     hiddenRules: {},
@@ -2374,6 +2560,7 @@
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? { ...v } : {});
     return {
+      calendar:calendarOf(src.calendar),
       clockStatus: obj(src.clockStatus),
       mendedRipples: obj(src.mendedRipples),
       hiddenRules: obj(src.hiddenRules),
@@ -2421,7 +2608,15 @@
         const rk = String(r?.id || '');
         const tk = normalizeKey(r?.text || '');
         const ov = ed.mendedRipples[rk] || (tk ? ed.mendedRipples[tk] : null);
-        if (ov && typeof ov === 'object') {
+        if (ov && typeof ov === 'object' && (!ov.mendedAtTurn||(r.startTurn<=ov.mendedAtTurn&&ov.mendedAtTurn<=curTurn))) {
+          if(!ov.mended&&ov.reopenTime&&r.startTurn<ov.mendedAtTurn){
+            r.startTurn=ov.mendedAtTurn;
+            r.startTime=ov.reopenTime;
+            r.startDay=dayInfo(state,r.startTime)?.day??null;
+            r.origin=null;
+            r.elapsedDays=r.startDay==null?null:Math.max(0,(dayInfo(state)?.day??r.startDay)-r.startDay);
+          }
+          if(!ov.mended&&r.mendedAtTurn>ov.mendedAtTurn)return;
           r.mended = Boolean(ov.mended);
           r.mendedAtTurn = r.mended ? Math.max(Number(r.mendedAtTurn || 0), Number(ov.mendedAtTurn || curTurn)) : 0;
         }
@@ -2491,6 +2686,7 @@
     factions: {},
     clocks: [],
     events: [],
+    book:bookOf(),
     ripples: [],
     timeline: { current: '', calendar: '', marks: [] },
     genre: { v: GENRE_MODEL_VERSION, kwV: GENRE_KW_VERSION, horrorV: GENRE_HORROR_KW_VERSION, weights: {}, updatedTurn: 0 },
@@ -2521,6 +2717,7 @@
       factions: obj(src.factions),
       clocks: ensureArray(src.clocks),
       events: ensureArray(src.events),
+      book:bookOf(src.book),
       ripples: ensureArray(src.ripples)
         .filter(r => r && typeof r === 'object' && textOf(r.text || r.subject))
         .slice(-12)
@@ -2530,6 +2727,11 @@
           category: String(r.category || 'mood'),
           text: compactText(r.text || '', 160),
           startTurn: Math.max(0, Number(r.startTurn || 0)),
+          origin:r.origin&&Number.isFinite(r.origin.day)?{axis:String(r.origin.axis),day:r.origin.day}:null,
+          startTime:compactText(r.startTime||'',60),
+          impact:[1,2,3].includes(r.impact)?r.impact:2,
+          startDay:Number.isFinite(r.startDay)?r.startDay:null,
+          elapsedDays:Number.isFinite(r.elapsedDays)?r.elapsedDays:null,
           durationTurns: Math.max(2, Number(r.durationTurns || 10)),
           mended: Boolean(r.mended),
           mendedAtTurn: Math.max(0, Number(r.mendedAtTurn || 0)),
@@ -2668,7 +2870,7 @@
   const ensureFaction = (state, name, turnIdx) => {
     const clean = sanitizeFactionName(name);
     const key = normalizeKey(clean);
-    if (!key) return null;
+    if (!key||Object.prototype.hasOwnProperty.call(Object.prototype,key)) return null;
     if (!state.factions[key]) {
       state.factions[key] = { key, name: clean, firstSeen: turnIdx, lastSeen: turnIdx, mentions: 0, notes: [], regions: [], disposition: 0 };
     }
@@ -3178,7 +3380,10 @@
   const rippleStageOf = (r, curTurn) => {
     if (!r || r.mended) return '';
     const elapsed = Math.max(0, Number(curTurn || 0) - Number(r.startTurn || 0));
-    const ratio = elapsed / Math.max(2, Number(r.durationTurns || 10));
+    if(permanent(r))return elapsed<3?'fresh':'lingering';
+    const ratio = Number.isFinite(r.elapsedDays)&&dayLife[r.category]
+      ? r.elapsedDays/dayLife[r.category][(r.impact||2)-1]
+      : elapsed / Math.max(2, Number(r.durationTurns || 10));
     if (ratio >= 1.0) return '';
     if (ratio < 0.35) return 'fresh';
     if (ratio < 0.75) return 'lingering';
@@ -3211,6 +3416,17 @@
   };
   const ingestRipplesFromTurn = (state, p, locName, turnIdx) => {
     const list = ensureArray(state.ripples).slice();
+    const day=dayInfo(state)?.day;
+    for(const r of list){
+      if(r.mended)continue;
+      if(p.clock&&r.origin?.axis===p.clock.axis)r.elapsedDays=Math.max(0,p.clock.day-r.origin.day);
+      else if(Number.isFinite(day)&&Number.isFinite(r.startDay))r.elapsedDays=Math.max(0,day-r.startDay);
+      if(!rippleStageOf(r,turnIdx)){
+        r.mended=true;
+        r.mendedAtTurn=turnIdx;
+        // Logged with explicit resolutions below.
+      }
+    }
     const lines = [
       ...ensureArray(p.W).map(i => splitLine(i.key, i.text)),
       ...ensureArray(p.N).map(i => splitLine(i.key, i.text)),
@@ -3218,15 +3434,20 @@
     for (const { key, text } of lines) {
       const subject = compactText(key || locName || 'World', 60);
       const combined = `${subject} ${text}`;
-      if (!textOf(text)) continue;
-      if (RIPPLE_MEND_RE.test(combined)) {
+      if (!textOf(text)||documentKey(key)||/\((과거|추정|미확인)\)|예정|가능성|소문/.test(combined)) continue;
+      if (RIPPLE_MEND_RE.test(combined)||/폐지|철회|부활|생존 확인|실종자.{0,12}(?:발견|귀환)|revived/i.test(text)) {
         const subKey = normalizeKey(subject);
         const allowMendGone = RIPPLE_GONE_MEND_RE.test(combined);
         for (const r of list) {
           if (r.mended) continue;
           if (r.category === 'gone' && !allowMendGone) continue;
+          if(r.category!=='gone'&&r.category!=='rule'&&!RIPPLE_MEND_RE.test(text))continue;
+          const named=RIPPLE_CATEGORIES.filter(c=>c.re.test(text));
+          if(!named.length&&/폐지|철회|부활|생존 확인|revived/i.test(text)&&r.category!=='rule'&&r.category!=='gone')continue;
+          if(named.length&&!named.some(c=>c.category===r.category))continue;
+          if(r.category==='rule'&&!/해제|폐지|철회|종식|lifted|repealed/i.test(text))continue;
           const rKey = normalizeKey(r.subject);
-          if ((subKey && rKey && (subKey.includes(rKey) || rKey.includes(subKey))) || normalizeKey(text).includes(rKey)) {
+          if (rKey && (subKey===rKey || (rKey.length>=2&&normalizeKey(text).includes(rKey)))) {
             r.mended = true;
             r.mendedAtTurn = turnIdx;
           }
@@ -3237,7 +3458,14 @@
       if (!cat) continue;
       const id = `${normalizeKey(subject)}:${cat.category}`;
       const prev = list.find(r => r.id === id && !r.mended);
+      if(!prev&&list.some(r=>r.id===id&&r.mendedAtTurn===turnIdx&&r.text===compactText(text,160)))continue;
+      const closed=list.findIndex(r=>r.id===id&&r.mended);
+      if(closed>=0)list.splice(closed,1);
+      if(prev && prev.text===compactText(text,160))continue;
+      rememberChange(state,subject,text,turnIdx,locName||subject,'여파');
+      const timing={origin:p.clock,startTime:state.timeline.current,impact:impactOf(text),startDay:day??null,elapsedDays:day==null&&!p.clock?null:0};
       if (prev) {
+        Object.assign(prev,timing);
         prev.text = compactText(text, 160);
         prev.startTurn = turnIdx;
         prev.durationTurns = cat.duration;
@@ -3248,6 +3476,7 @@
           category: cat.category,
           text: compactText(text, 160),
           startTurn: turnIdx,
+          ...timing,
           durationTurns: cat.duration,
           mended: false,
         });
@@ -3257,13 +3486,28 @@
       const rk = normalizeKey(resKey);
       if (!rk) continue;
       for (const r of list) {
-        if (!r.mended && (normalizeKey(r.subject).includes(rk) || normalizeKey(r.text).includes(rk))) {
+        if (!r.mended && (permanent(r)?[r.subject,r.text,r.id].some(x=>normalizeKey(x)===rk):(normalizeKey(r.subject).includes(rk) || normalizeKey(r.text).includes(rk)))) {
           r.mended = true;
           r.mendedAtTurn = turnIdx;
         }
       }
     }
-    state.ripples = list.filter(r => !r.mended || (turnIdx - Number(r.mendedAtTurn || r.startTurn || 0)) <= 4).slice(-12);
+    for(const r of list)if(r.mended&&r.mendedAtTurn===turnIdx){
+      rememberChange(state,r.subject,'영향 종료 · '+r.text,turnIdx,r.subject,'종료');
+      // Keep the original event in history but retire its exact projection only.
+      const keep=x=>x.turnIdx>r.startTurn||normalizeKey(compactText(x.text,160))!==normalizeKey(r.text);
+      state.rules=state.rules.filter(x=>normalizeKey(x.subject)!==normalizeKey(r.subject)||keep(x));
+      const region=regionFor(state,r.subject);
+      if(region)region.conditions=ensureArray(region.conditions).filter(keep);
+      for(const e of state.events)if(e.subject===r.subject&&!keep(e))e.closed=true;
+    }
+    const recent=list.filter(r=>!r.mended||turnIdx-r.mendedAtTurn<=4);
+    while(recent.length>12){
+      let i=recent.findIndex(r=>r.mended);
+      if(i<0)i=recent.findIndex(r=>!permanent(r));
+      recent.splice(Math.max(0,i),1);
+    }
+    state.ripples=recent;
   };
 
   const ingestTurn = (state, turn, cfg = {}) => {
@@ -3293,6 +3537,7 @@
       const { key, text: value } = splitLine(item.key, item.text);
       const subject = key || locName || 'World';
       if (!value) return;
+      if(documentKey(subject))return;
       const kind = classifyWorldLine(subject, value);
       const row = upsertRule(state, subject, value, kind, t);
       const target = regionFor(state, subject);
@@ -3343,7 +3588,13 @@
       state.timeline.current = compactText(time, 60);
       state.meta.lastTime = state.timeline.current;
     }
-    if (p.cal) state.timeline.calendar = compactText(p.cal, 60);
+    if (p.cal) {
+      state.timeline.calendar = compactText(p.cal, 60);
+      const spec=p.cal.match(/(?:월|months?)\s*[:=]\s*([^|]+)/i)?.[1]?.trim()||'';
+      const uniform=spec.match(/^(\d{1,3})\s*[x×*]\s*(\d{1,2})$/i);
+      const days=uniform?Array(Math.min(60,+uniform[2])).fill(+uniform[1]):spec.split(',').map(Number);
+      state.timeline.months=days.length<=60&&days.every(n=>Number.isInteger(n)&&n>0&&n<=200)?days:[];
+    }
     const lastMark = state.timeline.marks[state.timeline.marks.length - 1];
     if ((time || locName) && (!lastMark || lastMark.time !== time || normalizeKey(lastMark.loc) !== normalizeKey(locName))) {
       state.timeline.marks = [...state.timeline.marks.filter(m => m.turnIdx !== t), { turnIdx: t, time: compactText(time, 60), loc: locName }].slice(-LIMITS.marks);
@@ -3358,7 +3609,17 @@
       raiseClock(state, label, body, locName, t, state.timeline.current);
     });
     p.resolved.forEach(key => resolveClocks(state, key, t));
-    if (cfg.trackRipples !== false) ingestRipplesFromTurn(state, p, locName, t);
+    updateBook(state,p,t,locName||prevLoc,cfg);
+    if (cfg.trackRipples !== false) ingestRipplesFromTurn(state, p, locName||prevLoc, t);
+    if(state.edits.mendedRipples&&Object.keys(state.edits.mendedRipples).length){
+      for(const r of state.ripples){
+        const patch=state.edits.mendedRipples[r.id];
+        if(!patch||patch.mendedAtTurn!==t)continue;
+        r.mended=!!patch.mended;
+        r.mendedAtTurn=r.mended?t:0;
+        if(!r.mended)Object.assign(r,{startTurn:t,origin:p.clock,startTime:state.timeline.current,startDay:dayInfo(state)?.day??null,elapsedDays:dayInfo(state)||p.clock?0:null});
+      }
+    }
 
     if (cfg.trackGenre !== false) scoreGenre(state, [p.s, ...p.W.map(i => i.text), ...p.N.map(i => i.text)].join(' '), t);
 
@@ -3466,12 +3727,16 @@
     const add = (text, subject, turnIdx) => {
       if (!normalizeKey(text)) return;
       const aspect = aspectOf(text);
+      if(skyPattern.test(text)&&weatherHint(state)){
+        const obs=state.book.sky.find(x=>normalizeKey(x.name)===normalizeKey(state.meta.lastLoc));
+        if(obs&&turnIdx<=obs.turn)return;
+      }
       const aspects = allAspectsOf(text);
       const place = subject || state.meta.lastLoc || '';
       if (picked.some((p) => {
         if (overlapsCondition(p.text, text)) return true;
         if (samePlace(state, p.place, place)) {
-          if (aspects.size === 1 && [...aspects].every(a => p.aspects.has(a))) return true;
+          if (aspects.size > 0 && [...aspects].every(a => p.aspects.has(a))) return true;
           if (aspect && p.aspect === aspect && aspects.size <= 1 && p.aspects.size <= 1) return true;
         }
         return false;
@@ -3616,7 +3881,7 @@
     const hereKey = normalizeKey(state.meta.lastLoc || '');
     const hereReg = state.regions[hereKey] || null;
     const candidateRegions = Object.values(state.regions)
-      .filter(r => r.key === hereKey || codexRegions.has(r.key) || r.visits >= 2 || areNeighbors(state, hereReg, r))
+      .filter(r => codexRegions.has(r.key) || r.visits >= 2 || r.lastSeen > r.firstSeen)
       .sort((a, b) => (Number(a.firstSeen || 0) - Number(b.firstSeen || 0)) || String(a.key || '').localeCompare(String(b.key || '')));
     const pickedRegions = cfg.semanticArchive !== false && queryText
       ? selectArchiveSubset(
@@ -3628,9 +3893,11 @@
           r => r.key === hereKey || areNeighbors(state, hereReg, r)
         )
       : candidateRegions.slice(0, n);
+    // A single visit belongs to Live. Do not reorder archived links on every crossing.
+    const archiveRegionKeys = new Set(pickedRegions.map(r => r.key));
     const regionLines = pickedRegions.map((r) => {
       const c = codexRegions.get(r.key);
-      const nbs = Object.values(r.neighbors || {}).sort((a, b) => b.hops - a.hops).slice(0, 3)
+      const nbs = Object.values(r.neighbors || {}).filter(nb => archiveRegionKeys.has(normalizeKey(nb.name))).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 3)
         .map(nb => `${nb.name}${nb.minMinutes != null ? `(~${nb.minMinutes}m)` : ''}`);
       const linkBit = nbs.length ? ` [links: ${nbs.join(', ')}]` : '';
       return `- Region: ${r.name}${r.parent ? ` (in ${r.parent})` : ''}${c?.summary ? ` — ${compactText(c.summary, 100)}` : ''}${linkBit}`;
@@ -3654,7 +3921,7 @@
       const urgBit = urg.label ? `, ${urg.label}` : '';
       return `- Pressure Clock: ${c.label}${c.text ? ` — ${compactText(c.text, 120)}` : ''} (open since T${c.openedAt}${c.ticks > 1 ? `, raised ${c.ticks}×` : ''}${urgBit})`;
     });
-    const eventLines = state.events.filter(e => last - e.turnIdx <= 6).slice(-Math.max(1, n - 1)).reverse().map((e) => {
+    const eventLines = state.events.filter(e => !e.closed && last - e.turnIdx <= 6).slice(-Math.max(1, n - 1)).reverse().map((e) => {
       const subNorm = normalizeKey(e.subject || '');
       const txtNorm = normalizeKey(e.text || '');
       const prefix = e.subject && (!subNorm || (!txtNorm.startsWith(subNorm) && !txtNorm.includes(subNorm))) ? `${e.subject} — ` : '';
@@ -3689,6 +3956,7 @@
       ...clockLines,
       ...eventLines,
       ...rippleLines,
+      worldExtra(state,ctx),
       codex.forecast ? `- World Motion: ${compactText(codex.forecast, 160)}` : '',
       ...ensureArray(codex.warnings).slice(0, 4).map(w => `- Watch: ${compactText(w, 140)}`)
     ].filter(Boolean);
@@ -3735,7 +4003,7 @@
       const cText = `${compactText(c.text, 140)}${c.subject && normalizeKey(c.subject) !== normalizeKey(state.meta.lastLoc) ? ` (${c.subject})` : ''}`;
       if (cText) facts.push(makeFact({ key: `world:cond:${idx}`, category: 'world', priority: 72, text: cText }));
     });
-    state.events.filter(e => last - e.turnIdx <= 6).slice(-2).reverse().forEach((e, idx) => {
+    state.events.filter(e => !e.closed && last - e.turnIdx <= 6).slice(-2).reverse().forEach((e, idx) => {
       const subNorm = normalizeKey(e.subject || '');
       const txtNorm = normalizeKey(e.text || '');
       const prefix = e.subject && (!subNorm || (!txtNorm.startsWith(subNorm) && !txtNorm.includes(subNorm))) ? `${e.subject} — ` : '';
@@ -3840,6 +4108,8 @@
         }));
       }
     }
+    const extra=worldExtra(state,ctx);
+    if(extra)facts.push(makeFact({key:'world:almanac',category:'world',priority:48,text:extra}));
     return { directives, facts };
   };
 
@@ -3920,9 +4190,9 @@
       return repealed.some(rep => sameThing(rep, law) || nearText(rep, law));
     };
     const nextLaws = ensureArray(n.laws).filter(l => !isTransientSceneCondition('', l) && !isRepealedOrHidden(l));
-    const mergedLaws = nextLaws.length
-      ? uniqueTexts(nextLaws, 8)
-      : uniqueTexts(ensureArray(p.laws).filter(l => !isTransientSceneCondition('', l) && !isRepealedOrHidden(l)), 8);
+    // Keep existing order for incremental codex updates. Explicit repeals still win.
+    const priorLaws = ensureArray(p.laws).filter(l => !isTransientSceneCondition('', l) && !isRepealedOrHidden(l));
+    const mergedLaws = uniqueTexts([...priorLaws, ...nextLaws], 16).slice(-8);
     return {
       summary: n.summary || p.summary || '',
       laws: mergedLaws,
@@ -4189,10 +4459,31 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
     const fetchAllTurns = (scopeId, pageSize = 200, maxPages = 25) => LibraLink.utils.async.fetchAllTurns(sdk.memory, scopeId, { pageSize, maxPages });
     const fetchAllEpisodes = (scopeId, pageSize = 64, maxPages = 16) => LibraLink.utils.async.fetchAllEpisodes(sdk.memory, scopeId, { pageSize, maxPages });
 
+    // Refresh must fail before replacing derived state if any page is unavailable.
+    const readRefreshRows = async (scopeId, episodes = false) => {
+      const all = [];
+      let cursor = -1;
+      const limit = episodes ? 64 : 160;
+      for (;;) {
+        const options = { scopeId, order: 'asc', limit };
+        const rows = episodes
+          ? await sdk.memory.getEpisodes({ ...options, sinceSeq: cursor })
+          : await sdk.memory.getTurns({ ...options, sinceTurnIdx: cursor, activeOnly: true });
+        if (!Array.isArray(rows)) throw new Error('기억 페이지를 읽지 못했습니다.');
+        for (const row of rows) {
+          const index = Number(episodes ? row.seq : row.turnIdx);
+          if (!Number.isFinite(index) || index <= cursor) throw new Error('기억 순서 오류로 재구성을 중단했습니다.');
+          cursor = index;
+          all.push(row);
+        }
+        if (rows.length < limit) return all;
+      }
+    };
+
     const rebuild = async (scopeId, opts = {}) => {
       const [turns, episodes] = await Promise.all([
-        fetchAllTurns(scopeId).catch(() => []),
-        fetchAllEpisodes(scopeId).catch(() => [])
+        readRefreshRows(scopeId),
+        readRefreshRows(scopeId, true)
       ]);
       const cfg = settings();
       return mutate(scopeId, (state) => {
@@ -4379,6 +4670,8 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
     };
 
     const api = Object.freeze({
+      validationFor:st=>({version:1,weather:weatherHint(st),activeRipples:st.ripples.filter(r=>rippleStageOf(r,st.meta.lastTurnIdx)).map(r=>r.id),
+            protectedRipples:st.ripples.filter(permanent).map(r=>r.id)}),
       id: PLUGIN_ID,
       version: PLUGIN_VERSION,
       getState: async (scopeId = 'global') => cloneValue(await load(scopeId), null),
@@ -4394,21 +4687,23 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
         if (!nk) return { ok: false, reason: 'empty_key' };
         const matched = st.clocks.find(c => normalizeKey(c.key) === nk || normalizeKey(c.label) === nk || clockMatches(c, keyOrLabel));
         const targetKey = matched ? normalizeKey(matched.key || matched.label) : nk;
+        const beforeClock = matched ? cloneValue(matched, null) : null;
         st.edits = normalizeWorldEdits(st.edits);
         if (!status) delete st.edits.clockStatus[targetKey];
         else st.edits.clockStatus[targetKey] = String(status);
         applyWorldEdits(st);
-        return { ok: true, key: targetKey, status, beforeEdits };
+        return { ok: true, key: targetKey, status, beforeEdits, beforeClock };
       }, { immediate: true }),
-      mendRipple: (scopeId = 'global', idOrText = '', mended = true) => mutate(scopeId, (st) => {
+      mendRipple: (scopeId = 'global', idOrText = '', mended = true, expected = null) => mutate(scopeId, (st) => {
         const beforeEdits = cloneValue(normalizeWorldEdits(st.edits), defaultWorldEdits());
         const raw = textOf(idOrText);
         if (!raw) return { ok: false, reason: 'empty_id' };
         const nk = normalizeKey(raw);
         const matched = st.ripples.find(r => r.id === raw || normalizeKey(r.id) === nk || normalizeKey(r.text) === nk || normalizeKey(r.subject) === nk);
+        if(expected&&(!matched||matched.id!==raw||matched.startTurn!==expected.turn||matched.text!==expected.text||matched.mended||permanent(matched)||rippleStageOf(matched,st.meta.lastTurnIdx)))return {ok:false,reason:'ripple_changed'};
         const targetKey = matched ? String(matched.id) : raw;
         st.edits = normalizeWorldEdits(st.edits);
-        st.edits.mendedRipples[targetKey] = { mended: Boolean(mended), mendedAtTurn: Number(st.meta?.lastTurnIdx || 0) };
+        st.edits.mendedRipples[targetKey] = { mended: Boolean(mended), mendedAtTurn: Number(st.meta?.lastTurnIdx || 0),reopenTime:mended?'':st.timeline.current||'날짜 미상' };
         applyWorldEdits(st);
         return { ok: true, id: targetKey, mended: Boolean(mended), beforeEdits };
       }, { immediate: true }),
@@ -4500,6 +4795,18 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
         const sid = String(scopeId || 'global');
         await mutate(sid, (st) => {
           if (snapshot?.edits !== undefined) st.edits = normalizeWorldEdits(snapshot.edits);
+          // Rebuild can drop a closed clock. Undo only the affected clock, preserving unrelated updates.
+          const prior = snapshot?.clock;
+          const key = normalizeKey(prior?.key || prior?.label || '');
+          if (key && typeof prior.label === 'string' && ['open','resolved'].includes(prior.status)) {
+            const current = st.clocks.find(c => normalizeKey(c.key || c.label) === key);
+            if (current) {
+              current.status = prior.status;
+              current.resolvedAt = prior.resolvedAt || 0;
+            } else {
+              st.clocks.push(cloneValue(prior, {}));
+            }
+          }
           if (snapshot?.codex !== undefined) st.codex = snapshot.codex ? cloneValue(snapshot.codex, null) : null;
           if (snapshot?.lastLoc !== undefined) st.meta.lastLoc = String(snapshot.lastLoc || '');
           applyWorldEdits(st);
@@ -4518,10 +4825,11 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       if (cmd === 'ping') return { ok: true, id: PLUGIN_ID, version: PLUGIN_VERSION };
       if (cmd === 'getSnapshot') {
         const st = await api.getState(sid);
-        return { ok: true, scopeId: sid, state: st, edits: st?.edits || defaultWorldEdits() };
+        return { ok: true, scopeId: sid, state: st, edits: st?.edits || defaultWorldEdits(),
+          validation:api.validationFor(st) };
       }
       if (cmd === 'resolveClock') return api.resolveClock(sid, payload.keyOrLabel || payload.key || payload.label || '', payload.status ?? 'resolved');
-      if (cmd === 'mendRipple') return api.mendRipple(sid, payload.idOrText || payload.id || '', payload.mended !== false);
+      if (cmd === 'mendRipple') return api.mendRipple(sid, payload.idOrText || payload.id || '', payload.mended !== false,payload.expected);
       if (cmd === 'upsertRule') return api.upsertRule(sid, payload.spec || payload);
       if (cmd === 'hideRule') return api.hideRule(sid, payload.keyOrText || payload.key || '', payload.hidden !== false);
       if (cmd === 'patchRegion') return api.patchRegion(sid, payload.name || payload.key || '', payload.patch || {});
@@ -4555,7 +4863,9 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
           applied.push('faction');
         }
       }
-      await api.upsertRule(sid, { subject, text: ruleText, kind: 'rule' });
+      const saved=await api.upsertRule(sid, { subject, text: ruleText, kind: 'rule' });
+      const check=await api.getState(sid);
+      if(!saved?.ok||!check.rules.some(r=>normalizeKey(r.subject)===normalizeKey(subject)&&r.text===ruleText))return {ok:false,reason:'world_readback_failed'};
       applied.push('rule');
       return { ok: true, target: 'worldCore', scopeId: sid, applied };
     });
@@ -4654,7 +4964,7 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
           <span class="wc-muted"> · ${escHtml(whereKo[where] || where)}</span>
         </span>
         <span class="wc-row-meta">
-          <span>T${r.startTurn}</span>
+          <span>T${r.startTurn} · ${permanent(r)?'해소 전까지':(Number.isFinite(r.elapsedDays)&&dayLife[r.category]?r.elapsedDays+'/'+dayLife[r.category][(r.impact||2)-1]+'일':r.durationTurns+'턴')}</span>
           <button type="button" class="wc-mini-btn is-ok" data-ext-action="mend-ripple" data-id="${escHtml(r.id)}" title="여파 복구/수습 처리">✓ 수습</button>
         </span>
       </div>`;
@@ -4859,6 +5169,76 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       </div>`;
     };
 
+    const bookHtml=(st)=>{
+      const b=st.book,cal=st.edits.calendar,h=escHtml;
+      const docs=new Map(), issues=new Set(),refs=new Map();
+      const add=(name,kind,desc='')=>{
+        const id=normalizeKey(name);
+        if(!id)return;
+        if(!docs.has(id))docs.set(id,{name,parts:[]});
+        const doc=docs.get(id);
+        if(doc.parts.some(x=>x.kind===kind))issues.add('중복 · '+name);
+        doc.parts.push({kind,desc});
+      };
+      const edge=(a,b)=>{
+        const x=normalizeKey(a),y=normalizeKey(b);
+        if(!x||!y||x===y)return;
+        for(const [i,j] of [[x,y],[y,x]]){
+          if(!refs.has(i))refs.set(i,new Set());
+          refs.get(i).add(j);
+        }
+      };
+      const actor=name=>{if(name&&!docs.has(normalizeKey(name)))add(name,'인물');};
+      for(const r of Object.values(st.regions)){
+        add(r.name,'지역',r.parent||'');
+        if(r.parent&&!regionFor(st,r.parent))issues.add('상위 지역 확인 · '+r.name);
+        edge(r.name,r.parent);
+        for(const a of ensureArray(r.cast)){actor(a);edge(r.name,a);}
+      }
+      for(const f of Object.values(st.factions)){
+        add(f.name,'세력',ensureArray(f.notes).map(x=>x.text).join(' / '));
+        for(const loc of ensureArray(f.regions))edge(f.name,loc);
+      }
+      for(const m of b.members){
+        actor(m.name);edge(m.name,m.group);
+        if(m.group&&!st.factions[normalizeKey(m.group)])issues.add('소속 세력 확인 · '+m.name+' / '+m.group);
+      }
+      for(const item of b.items){
+        add(item.name,'사물',itemText(item));actor(item.owner);
+        edge(item.name,item.owner);edge(item.name,item.location);
+        if(item.owner&&/소멸|파괴|분실|destroyed/.test(item.status||''))issues.add('소유와 상태 충돌 · '+item.name);
+        if(item.location&&!regionFor(st,item.location))issues.add('보관처 확인 · '+item.name+' / '+item.location);
+      }
+      const history=[...b.changes,...st.events.map(e=>({name:e.subject,turn:e.turnIdx,text:e.text,place:e.subject,kind:'사건'}))].sort((a,b)=>b.turn-a.turn);
+      for(const m of b.members)if(m.group&&docs.has(normalizeKey(m.group))){
+        const doc=docs.get(normalizeKey(m.group));
+        const part=doc.parts.find(x=>x.kind==='세력');
+        if(part)part.desc+=' · '+m.name;
+      }
+      for(const e of history){
+        edge(e.name,e.place);
+        for(const d of docs.values())if(d.name.length>=2&&e.text.includes(d.name))edge(e.name,d.name);
+      }
+      const selected=ui.bookScope===st.scopeId?docs.get(ui.bookKey):null;
+      const btn=d=>'<button type="button" class="wc-mini-btn" data-ext-action="book-open" data-key="'+h(normalizeKey(d.name))+'">'+h(d.name)+'</button>';
+      const row=x=>'<div class="wc-row">'+x+'</div>';
+      const section=(label,body)=>'<details class="ext-app-card" open><summary><b>'+h(label)+'</b></summary>'+body+'</details>';
+      const lines=history.filter(e=>!selected||[e.name,e.place].some(n=>normalizeKey(n)===ui.bookKey)||e.text.includes(selected.name));
+      const now=dayInfo(st);
+      const cards=selected?selected.parts.map(p=>row(h(p.kind+' · '+selected.name+' '+p.desc))).join('')+
+        row('연결 '+[...(refs.get(ui.bookKey)||[])].map(id=>docs.get(id)).filter(Boolean).map(btn).join(' '))+
+        '<button class="wc-mini-btn" data-ext-action="book-open" data-key="">전체 연표</button>':'';
+      return section('세계 달력 · '+(now?[cal.era,now.y+'년 '+now.m+'월 '+now.d+'일',weatherHint(st)].join(' '):'날짜 미확정'),
+        schedule(st).map(e=>row(h((e.left?'D-'+e.left:'오늘')+' · '+e.name+' '+(e.region||'')))).join('')+
+        openClocksOf(st).map(c=>row(h(c.label+' · '+(clockUrgencyOf(c,st.timeline.current).label||'진행 중')))).join('')+
+        '<details data-ext-form="almanac"><summary>달력과 기후 설정</summary>'+
+        [['era','연호'],['months','월별 일수 · 예 30,30,30 (비우면 양력)'],['dates','행사 · 한 줄에 *-7-14|제국 기념일|제국 또는 *-*-1|월초 시장'],['zones','기후 · 지역|온대·열대·한대·건조 중 하나|북 또는 남. 예 수도|온대|북. 비우면 추정 끔']].map(([key,label])=>'<label>'+label+'<textarea class="ext-app-input" name="'+key+'" rows="'+(key==='dates'||key==='zones'?4:1)+'">'+h(cal[key])+'</textarea></label>').join('')+
+        '<button class="ext-app-btn" data-ext-action="book-save">저장</button></details>')+
+        section('세계 문서 · '+docs.size,Array.from(docs.values()).map(btn).join(' ')+cards)+
+        section((selected?.name||'전체')+' 변화 연표',lines.map(e=>row(h('T'+e.turn+' · '+e.kind+' · '+e.name+' · '+e.text))).join('')||'변화 없음')+
+        section('무결성 확인 · '+issues.size,[...issues].map(x=>row(h(x))).join('')||'점검 대상 없음');
+    };
+
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA World Core',
@@ -4892,6 +5272,7 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
           tabs: [
             { id: 'map', label: '🧭 현황 · 지역', html: `<style>${WC_CSS}</style><div class="wc">${hudHtml(st)}${ripplesHtml(st, cfg)}${regionsHtml(st)}</div>` },
             { id: 'rules', label: '📜 세계 질서', html: `<style>${WC_CSS}</style><div class="wc">${genreHtml(st, cfg)}<div class="wc-dash">${clocksHtml(st)}${rulesHtml(st, cfg)}${conditionsHtml(st)}</div>${factionsHtml(st, cfg)}</div>` },
+            { id: 'book', label: '📅 세계 기록', html: `<style>${WC_CSS}</style><div class="wc">${bookHtml(st)}</div>` },
             { id: 'tools', label: '🛠 관리 · 미리보기', html: `<style>${WC_CSS}</style>${toolsTabHtml(scopeId, st, cfg)}` }
           ]
         };
@@ -4905,6 +5286,40 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
             if (!res.ok) return { ok: false, toast: `⚠️ ${res.field?.label || '설정'} 값을 확인하세요.` };
             await sdk.settings.set(res.field.key, res.value);
             return { ok: true, toast: `⚙ ${res.field.label}: 저장됨` };
+          }
+          case 'book-open':
+            ui.bookKey=normalizeKey(payload.key||'');
+            ui.bookScope=scopeId;
+            return {ok:true};
+          case 'book-save': {
+            const months=String(payload.months||'').trim();
+            const raw={...payload,months:months?months.split(',').map(Number):[]};
+            const cal=calendarOf(raw);
+            if(raw.months.length!==cal.months.length||['zones','dates','era'].some(k=>String(raw[k]||'').trim().replace(/\r/g,'')!==cal[k]))
+              return {ok:false,toast:'월별 일수는 1~100, 최대 24개월입니다. 행사와 기후는 각각 32줄까지 입력하세요.'};
+            const effective=cal.months.length?cal.months:ensureArray((await load(scopeId)).timeline.months);
+            for(const line of cal.dates.split('\n').filter(Boolean)){
+              const [date,title]=line.split('|');
+              const [y,m,d]=date.split('-');
+              const max=effective.length||12;
+              if(!title?.trim()||!/^(\*|\d{1,6})-(\*|\d{1,2})-\d{1,3}$/.test(date)||(!effective.length&&y!=='*'&&y.length!==4)||
+                (m==='*'&&y!=='*')||(m!=='*'&&(+m<1||+m>max))||+d<1||+d>(m==='*'?Math.max(...(effective.length?effective:[31])):effective.length?effective[+m-1]:new Date(Date.UTC(y==='*'?2000:+y,+m,0)).getUTCDate()))
+                return {ok:false,toast:'행사 날짜를 확인하세요. 예 *-7-14|제국 기념일'};
+            }
+            if(cal.zones.split('\n').some(s=>s&&!/^[^|]+\|(온대|열대|한대|건조)(\|[남북])?$/.test(s)))return {ok:false,toast:'기후 형식을 확인하세요. 예 수도|온대|북'};
+            await mutate(scopeId,st=>{
+              const changed=String(st.edits.calendar.months)!==String(cal.months);
+              st.edits.calendar=cal;
+              if(changed){
+                for(const r of st.ripples){
+                  r.startDay=dayInfo(st,r.startTime||'')?.day??null;
+                  const today=dayInfo(st)?.day;
+                  if(!r.origin)r.elapsedDays=today!=null&&r.startDay!=null?Math.max(0,today-r.startDay):null;
+                }
+                for(const x of st.book.sky)x.day=dayInfo(st,x.time||'')?.day??null;
+              }
+            });
+            return {ok:true,toast:'세계 달력 설정 저장 완료'};
           }
           case 'toggle-loc-edit':
             ui.editLoc = !ui.editLoc;
@@ -5056,7 +5471,7 @@ details.wc-more[open]>.wc-regions,details.wc-more[open]>.wc-facs{margin-top:10px
       },
       onColdStart: async (payload = {}) => {
         const sid = scopeOf(payload);
-        const res = await rebuild(sid);
+        const res = await rebuild(sid, { isRevert: payload?.reason === 'memory-refresh' });
         if (payload?.reason === 'bulk-catchup' && settings().aiAnalysis === true) aiQueue.schedule(sid);
         return res;
       },

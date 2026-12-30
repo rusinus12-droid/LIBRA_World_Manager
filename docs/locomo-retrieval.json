@@ -1,0 +1,103 @@
+{
+  "source": "https://github.com/snap-research/locomo",
+  "protocol": "LIBRA raw speaker + text, one record per utterance, default query intent, no summaries, dates, captions, embeddings or LLM. Category order 1-5. Percentages except counts and ms. Excerpt = selected source ID after budgeting.",
+  "sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "size": [
+    419,
+    369,
+    663,
+    629,
+    680,
+    675,
+    689,
+    681,
+    509,
+    568
+  ],
+  "questions": 1986,
+  "ms": {
+    "median": 7.839700000000448,
+    "p95": 9.222499999999854,
+    "sum": 15032.632099999946
+  },
+  "normal": {
+    "n": 1533,
+    "excluded": 7,
+    "hit1": 32.55,
+    "hit5": 54.14,
+    "hit10": 62.95,
+    "recall10": 56.31,
+    "all10": 51.14,
+    "excerptHit": 41.1,
+    "excerptAll": 33.92,
+    "hits10": 965,
+    "excerpts": 630
+  },
+  "categories": [
+    {
+      "n": 280,
+      "excluded": 2,
+      "hit1": 18.57,
+      "hit5": 37.86,
+      "hit10": 52.86,
+      "recall10": 27.68,
+      "all10": 9.64,
+      "excerptHit": 27.5,
+      "excerptAll": 2.5,
+      "hits10": 148,
+      "excerpts": 77
+    },
+    {
+      "n": 321,
+      "excluded": 0,
+      "hit1": 38.63,
+      "hit5": 61.06,
+      "hit10": 69.47,
+      "recall10": 66.28,
+      "all10": 63.24,
+      "excerptHit": 49.53,
+      "excerptAll": 44.55,
+      "hits10": 223,
+      "excerpts": 159
+    },
+    {
+      "n": 92,
+      "excluded": 4,
+      "hit1": 10.87,
+      "hit5": 31.52,
+      "hit10": 38.04,
+      "recall10": 27.36,
+      "all10": 19.57,
+      "excerptHit": 19.57,
+      "excerptAll": 9.78,
+      "hits10": 35,
+      "excerpts": 18
+    },
+    {
+      "n": 840,
+      "excluded": 1,
+      "hit1": 37.26,
+      "hit5": 59.4,
+      "hit10": 66.55,
+      "recall10": 65.22,
+      "all10": 63.81,
+      "excerptHit": 44.76,
+      "excerptAll": 42.98,
+      "hits10": 559,
+      "excerpts": 376
+    },
+    {
+      "n": 446,
+      "excluded": 0,
+      "hit1": 35.87,
+      "hit5": 58.74,
+      "hit10": 66.14,
+      "recall10": 65.25,
+      "all10": 64.35,
+      "excerptHit": 41.26,
+      "excerptAll": 40.36,
+      "hits10": 295,
+      "excerpts": 184
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 //@display-name LIBRA Theme Studio
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.4.1
+//@version 1.5.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_theme_studio.js
 //@allowed-ipc libra_world_manager
 
@@ -1380,6 +1380,22 @@
                   ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
+                  const settingKey = String(ctx?.setting || '');
+                  if (settingKey) {
+                      // A settings deep link from the core can carry an exact field key.
+                      // The app owns this document, so scroll/focus here instead of reaching in
+                      // from the World Manager realm (which cannot query another plugin's DOM).
+                      try {
+                          const nodes = el.querySelectorAll?.('[data-ext-setting], [data-ext-change="ec-setting"][data-key]') || [];
+                          for (const node of nodes) {
+                              const key = node.getAttribute?.('data-ext-setting') || node.getAttribute?.('data-key');
+                              if (key !== settingKey) continue;
+                              node.scrollIntoView?.({ block: 'center' });
+                              node.focus?.();
+                              break;
+                          }
+                      } catch (_) {}
+                  }
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
                   try { await api()?.showContainer?.('fullscreen'); } catch (_) {}
                   return { ok: true, title: rendered?.view?.title || appSpec.title, tabs: (rendered?.tabs || []).map(t => ({ id: t.id, label: t.label })) };
@@ -1962,8 +1978,11 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.theme.studio';
-  const PLUGIN_VERSION = '1.4.1';
+  const PLUGIN_VERSION = '1.5.0';
   const STORAGE_KEY = 'libra_theme_studio_v1';
+  const LIBRARY_STORAGE_KEY = 'libra_theme_studio_library_v1';
+  const THEME_DOC_SCHEMA = 'libra-theme';
+  const THEME_DOC_VERSION = 1;
   const LEGACY_STORAGE_KEYS = Object.freeze(['risustand_v1', 'risu_ultra_custom_shell_v2']);
   const STYLE_ATTR = 'x-libra-theme-style';
   const STYLE_ID_PREFIX = 'libra-theme-style-';
@@ -2047,6 +2066,7 @@
       floatingCapsuleInput: true,
       distinctUserBubble: true,
       keepTypographyOnPreset: false,
+      keepTypographyOnTheme: false,
       enableHotkeys: true,
       rememberBookPage: true,
       zenMode: false,
@@ -2078,6 +2098,15 @@
       quoteColor: '#a8c7fa',
       quote2Color: '',
       italicColor: '',
+      bgColor: '',
+      panelColor: '',
+      borderColor: '',
+      textColor: '',
+      subColor: '',
+      userBubbleColor: '',
+      inputBgColor: '',
+      inputBorderColor: '',
+      dividerColor: '',
       surfaceAlpha: 0,
       customCSS: '',
     },
@@ -2601,7 +2630,7 @@
     id: PLUGIN_ID,
     name: 'Theme Studio',
     version: PLUGIN_VERSION,
-    description: 'RisuStand 기반 테마·가독성·스텔스·스크롤 보호 스튜디오. 10종 프리셋, 한국어 가독성 조판·대사 튜닝, 새로고침 스크롤 튐 방지, 3단계 스텔스, 두 쪽 보기 뷰어, 최신 턴 빠른 이동 버튼을 제공합니다.',
+    description: 'RisuStand 기반 테마·가독성·스텔스·스크롤 보호 스튜디오. 10종 프리셋, 내 테마 라이브러리·공유 코드·격리 미리보기, 전체 테마 토큰 편집·대비 검사, CSS lint·셀렉터 진단, 한국어 가독성 조판·대사 튜닝, 스크롤 보호, 3단계 스텔스, 두 쪽 보기 뷰어를 제공합니다.',
     capabilities: ['ui:slot'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '캐릭터·채팅·모듈 설정 조회' },
@@ -2670,6 +2699,37 @@
     .libra-ext-app-overlay.is-ts-peek .ext-app-win,.libra-ext-app-overlay.is-ts-peek .ext-app-card{background:transparent !important;border-color:transparent !important;box-shadow:none !important}
     .libra-ext-app-overlay.is-ts-peek .ext-app-hdr,.libra-ext-app-overlay.is-ts-peek .ext-app-badges,.libra-ext-app-overlay.is-ts-peek .ext-app-live,.libra-ext-app-overlay.is-ts-peek .ext-app-tabs,.libra-ext-app-overlay.is-ts-peek .ext-app-footer,.libra-ext-app-overlay.is-ts-peek .ext-app-card > h4,.libra-ext-app-overlay.is-ts-peek [data-ts-live-hide="1"],.libra-ext-app-overlay.is-ts-peek [data-ts-live-item="1"]:not(.is-ts-peek-active){opacity:0 !important;pointer-events:none !important;transition:opacity 140ms ease}
     .libra-ext-app-overlay.is-ts-peek [data-ts-live-item="1"].is-ts-peek-active{opacity:1 !important;pointer-events:auto !important;position:relative;z-index:20;background:rgba(15,19,28,.88) !important;border:1px solid color-mix(in srgb,var(--ext-accent,#8ab4f8) 60%,rgba(255,255,255,.2)) !important;border-radius:12px !important;padding:10px 14px !important;box-shadow:0 12px 32px rgba(0,0,0,.48) !important}
+    .ts-lib-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 10px;font-size:13px;color:var(--lb-muted,#9aa2b3)}
+    .ts-lib-status b{color:var(--lb-text,#e8eaf0)}
+    .ts-lib-save{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    .ts-lib-save .ext-app-input{flex:1 1 220px;min-width:180px}
+    .ts-lib-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+    .ts-lib-item{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--lb-line2,#2e3545);border-radius:10px;background:var(--lb-panel2,#161a23)}
+    .ts-lib-item.is-active{border-color:color-mix(in srgb,var(--ext-accent,#8ab4f8) 55%,var(--lb-line2,#2e3545));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ext-accent,#8ab4f8) 22%,transparent)}
+    .ts-lib-swatch{width:30px;height:30px;flex:none;border-radius:9px;border:1px solid var(--lb-line2,#2e3545);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+    .ts-lib-main{min-width:0;flex:1 1 200px;display:flex;flex-direction:column;gap:2px}
+    .ts-lib-name{font-size:13.5px;font-weight:700;color:var(--lb-text,#e8eaf0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .ts-lib-meta{font-size:11px;color:var(--lb-muted,#9aa2b3)}
+    .ts-lib-btns{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+    .ts-lib-btns .ext-app-btn{padding:4px 8px;font-size:11.5px}
+    .ts-preview-shell{display:flex;justify-content:center;padding:10px;border:1px solid var(--lb-line2,#2e3545);border-radius:12px;background:repeating-conic-gradient(var(--lb-panel2,#161a23) 0 25%,transparent 0 50%) 0 0/18px 18px;min-height:300px}
+    .ts-preview-frame{width:100%;height:430px;border:0;border-radius:9px;background:#0b0d12;box-shadow:0 10px 30px rgba(0,0,0,.28)}
+    .ts-preview-shell.is-mobile .ts-preview-frame{width:390px;max-width:100%}
+    .ts-preview-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+    .ts-token-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:10px}
+    .ts-contrast-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px dashed var(--lb-line,#232836);font-size:12.5px}
+    .ts-contrast-row:last-child{border-bottom:0}
+    .ts-contrast-row b{font-variant-numeric:tabular-nums}
+    .ts-contrast-row .ok{color:#86efac}.ts-contrast-row .warn{color:#fcd34d}.ts-contrast-row .bad{color:#fca5a5}
+    .ts-lint{margin-top:8px;padding:8px 10px;border-radius:9px;border:1px solid var(--lb-line2,#2e3545);font-size:12px;line-height:1.5}
+    .ts-lint.ok{border-color:rgba(73,210,155,.3);background:rgba(73,210,155,.08);color:#bbf7d0}
+    .ts-lint.warn{border-color:rgba(241,194,91,.32);background:rgba(241,194,91,.08);color:#fde68a}
+    .ts-lint.bad{border-color:rgba(238,121,121,.35);background:rgba(238,121,121,.08);color:#fecaca}
+    .ts-probe-list{display:flex;flex-direction:column;gap:4px;margin-top:8px;font-size:12px}
+    .ts-probe-row{display:grid;grid-template-columns:minmax(90px,1fr) minmax(120px,1.6fr) auto;gap:8px;align-items:center;padding:4px 0;border-bottom:1px dashed var(--lb-line,#232836)}
+    .ts-probe-row:last-child{border-bottom:0}
+    .ts-probe-row code{font:11px/1.4 var(--lb-mono,ui-monospace,Consolas,monospace);color:var(--lb-muted,#9aa2b3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .ts-probe-row .ok{color:#86efac}.ts-probe-row .bad{color:#fca5a5}
   `;
 
   const cloneObj = (v) => {
@@ -2836,6 +2896,12 @@
     let stopped = false;
     let config = cloneObj(DEFAULT_CONFIG);
     let rootDoc = null;
+    let themeLibrary = { v: 1, activeId: '', items: [] };
+    let libraryExportBuf = '';
+    let libraryImportBuf = '';
+    let previewDevice = 'desktop';
+    let previewPaintTimer = null;
+    let probeState = null;
     let domPermissionGranted = false;
     let boundDomEvents = [];
     let hotkeyEventRec = null;
@@ -2883,6 +2949,141 @@
       return /^#[0-9a-f]{3,8}$/i.test(s) ? s : fallback;
     };
 
+    const hexToRgbCsv = (hex, fallback = '20, 27, 46') => {
+      const rgb = colorToRgb(hex);
+      return rgb ? `${rgb.r}, ${rgb.g}, ${rgb.b}` : fallback;
+    };
+
+    const colorToRgb = (value) => {
+      const s = String(value || '').trim();
+      let hex = normalizeHexColor(s, '');
+      if (hex) {
+        let h = hex.slice(1);
+        if (h.length === 3) h = h.split('').map(c => c + c).join('');
+        if (h.length === 8) h = h.slice(0, 6);
+        if (h.length !== 6) return null;
+        return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16), a: 1 };
+      }
+      const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(s);
+      if (!m) return null;
+      const r = Math.max(0, Math.min(255, Number(m[1])));
+      const g = Math.max(0, Math.min(255, Number(m[2])));
+      const b = Math.max(0, Math.min(255, Number(m[3])));
+      const a = m[4] === undefined ? 1 : Math.max(0, Math.min(1, Number(m[4])));
+      return Number.isFinite(r + g + b + a) ? { r, g, b, a } : null;
+    };
+
+    const rgbToHex = ({ r, g, b }) => `#${[r, g, b].map(n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')).join('')}`;
+
+    const blendRgb = (fg, bg) => {
+      if (!fg) return bg;
+      if (!bg || fg.a >= 1) return fg;
+      const a = fg.a;
+      return {
+        r: Math.round(fg.r * a + bg.r * (1 - a)),
+        g: Math.round(fg.g * a + bg.g * (1 - a)),
+        b: Math.round(fg.b * a + bg.b * (1 - a)),
+        a: 1,
+      };
+    };
+
+    const relativeLuminance = (rgb) => {
+      if (!rgb) return 0;
+      const f = (v) => {
+        const c = v / 255;
+        return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * f(rgb.r) + 0.7152 * f(rgb.g) + 0.0722 * f(rgb.b);
+    };
+
+    const contrastRatio = (fg, bg) => {
+      const fgRgb = colorToRgb(fg);
+      const bgRgb = colorToRgb(bg);
+      if (!fgRgb || !bgRgb) return null;
+      const fgSolid = blendRgb(fgRgb, bgRgb);
+      const l1 = relativeLuminance(fgSolid);
+      const l2 = relativeLuminance(bgRgb);
+      const hi = Math.max(l1, l2);
+      const lo = Math.min(l1, l2);
+      return (hi + 0.05) / (lo + 0.05);
+    };
+
+    const lintThemeCss = (raw) => {
+      const css = String(raw || '');
+      const out = [];
+      if (!css.trim()) return out;
+      let depth = 0;
+      let line = 1;
+      let quote = null;
+      for (let i = 0; i < css.length; i += 1) {
+        const c = css[i];
+        if (c === '\n') line += 1;
+        if (quote) {
+          if (c === quote && css[i - 1] !== '\\') quote = null;
+          continue;
+        }
+        if (c === '/' && css[i + 1] === '*') {
+          const end = css.indexOf('*/', i + 2);
+          if (end < 0) {
+            out.push({ level: 'error', line, msg: '주석이 닫히지 않았습니다 (*/)' });
+            break;
+          }
+          line += css.slice(i, end).split('\n').length - 1;
+          i = end + 1;
+          continue;
+        }
+        if (c === '"' || c === "'") quote = c;
+        else if (c === '{') depth += 1;
+        else if (c === '}') {
+          depth -= 1;
+          if (depth < 0) {
+            out.push({ level: 'error', line, msg: '여는 괄호 없이 }가 있습니다' });
+            depth = 0;
+          }
+        }
+      }
+      if (quote) out.push({ level: 'error', line, msg: '따옴표가 닫히지 않았습니다' });
+      if (depth > 0) out.push({ level: 'error', line, msg: `{가 ${depth}개 닫히지 않았습니다` });
+      if (/@import\b/i.test(css)) out.push({ level: 'warn', line: 1, msg: '@import는 외부 리소스를 불러옵니다. 배포용 테마에서는 피하는 편이 안전합니다.' });
+      if (/url\s*\(/i.test(css)) out.push({ level: 'warn', line: 1, msg: 'url()은 외부 이미지·폰트를 불러올 수 있습니다. 신뢰하는 주소만 사용하세요.' });
+      if (css.length > 50000) out.push({ level: 'warn', line: 1, msg: `커스텀 CSS가 ${css.length.toLocaleString()}자입니다. 50,000자 이하를 권장합니다.` });
+      return out;
+    };
+
+    const utf8ToBase64 = (text) => {
+      try {
+        if (typeof btoa !== 'function') return '';
+        const src = String(text ?? '');
+        if (typeof TextEncoder !== 'undefined') {
+          const bytes = new TextEncoder().encode(src);
+          let bin = '';
+          const chunk = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunk) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+          }
+          return btoa(bin);
+        }
+        return btoa(unescape(encodeURIComponent(src)));
+      } catch (_) {
+        return '';
+      }
+    };
+
+    const base64ToUtf8 = (b64) => {
+      try {
+        if (typeof atob !== 'function') return '';
+        const bin = atob(String(b64 || ''));
+        if (typeof TextDecoder !== 'undefined') {
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+          return new TextDecoder().decode(bytes);
+        }
+        return decodeURIComponent(escape(bin));
+      } catch (_) {
+        return '';
+      }
+    };
+
     const mergeConfig = (saved) => {
       if (!saved || typeof saved !== 'object') return cloneObj(DEFAULT_CONFIG);
       const merged = {
@@ -2913,6 +3114,7 @@
 
       merged.layout.distinctUserBubble = merged.layout.distinctUserBubble !== false;
       merged.layout.keepTypographyOnPreset = Boolean(merged.layout.keepTypographyOnPreset);
+      merged.layout.keepTypographyOnTheme = Boolean(merged.layout.keepTypographyOnTheme);
       merged.layout.enableHotkeys = merged.layout.enableHotkeys !== false;
       merged.layout.rememberBookPage = merged.layout.rememberBookPage !== false;
       merged.layout.assetFit = merged.layout.assetFit === 'compact' ? 'compact' : 'original';
@@ -2938,7 +3140,153 @@
       merged.theme.quoteColor = normalizeHexColor(merged.theme.quoteColor, PRESETS[merged.theme.preset]?.defaults?.quoteColor || '#a8c7fa');
       merged.theme.quote2Color = normalizeHexColor(merged.theme.quote2Color, '');
       merged.theme.italicColor = normalizeHexColor(merged.theme.italicColor, '');
+      for (const tokenKey of ['bgColor', 'panelColor', 'borderColor', 'textColor', 'subColor', 'userBubbleColor', 'inputBgColor', 'inputBorderColor', 'dividerColor']) {
+        merged.theme[tokenKey] = normalizeHexColor(merged.theme[tokenKey], '');
+      }
+      const sa = Number(merged.theme.surfaceAlpha);
+      merged.theme.surfaceAlpha = Number.isFinite(sa) ? Math.max(0, Math.min(1, Math.round(sa * 100) / 100)) : 0;
       return merged;
+    };
+
+    const normalizeThemeDoc = (theme) => mergeConfig({ theme: { ...DEFAULT_CONFIG.theme, ...(theme && typeof theme === 'object' ? theme : {}) } }).theme;
+
+    const makeThemeId = () => `th_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const themeSignatureForLibrary = (theme) => {
+      const normalized = normalizeThemeDoc(theme);
+      if (config.layout.keepTypographyOnTheme) {
+        for (const key of READING_TYPOGRAPHY_KEYS) normalized[key] = '';
+      }
+      return JSON.stringify(normalized);
+    };
+
+    const THEME_COLOR_TOKEN_KEYS = Object.freeze([
+      'bgColor', 'panelColor', 'borderColor', 'textColor', 'subColor',
+      'userBubbleColor', 'inputBgColor', 'inputBorderColor', 'dividerColor',
+    ]);
+
+    const READING_TYPOGRAPHY_KEYS = Object.freeze([
+      'fontFamily', 'fontWeight', 'letterSpacingEm', 'paragraphGapEm', 'paragraphIndent',
+      'cleanKoreanItalic', 'dialogueEmphasis', 'justifyText', 'chatMaxWidth', 'fontSize', 'lineHeight',
+    ]);
+
+    const blankThemeTokenOverrides = () => {
+      for (const key of THEME_COLOR_TOKEN_KEYS) config.theme[key] = '';
+    };
+
+    const loadThemeLibrary = async () => {
+      const api = getHostApi();
+      try {
+        const raw = await api?.pluginStorage?.getItem?.(LIBRARY_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!parsed || typeof parsed !== 'object') return;
+        const seen = new Set();
+        const items = (Array.isArray(parsed.items) ? parsed.items : []).map((item) => {
+          if (!item || typeof item !== 'object' || !item.theme || typeof item.theme !== 'object') return null;
+          const id = String(item.id || makeThemeId()).trim() || makeThemeId();
+          if (seen.has(id)) return null;
+          seen.add(id);
+          const now = Date.now();
+          return {
+            id,
+            v: THEME_DOC_VERSION,
+            name: String(item.name || '내 테마').trim().slice(0, 60) || '내 테마',
+            theme: normalizeThemeDoc(item.theme),
+            createdAt: Number(item.createdAt) || now,
+            updatedAt: Number(item.updatedAt) || now,
+          };
+        }).filter(Boolean);
+        themeLibrary = {
+          v: 1,
+          activeId: items.some(item => item.id === String(parsed.activeId || '')) ? String(parsed.activeId) : '',
+          items,
+        };
+      } catch (err) {
+        sdk.log(`테마 라이브러리 불러오기 실패: ${err?.message || err}`, 'warn');
+      }
+    };
+
+    const saveThemeLibrary = async () => {
+      const api = getHostApi();
+      try {
+        await api?.pluginStorage?.setItem?.(LIBRARY_STORAGE_KEY, JSON.stringify(themeLibrary));
+      } catch (err) {
+        sdk.log(`테마 라이브러리 저장 실패: ${err?.message || err}`, 'warn');
+      }
+    };
+
+    const clearActiveTheme = async () => {
+      if (!themeLibrary.activeId) return;
+      themeLibrary.activeId = '';
+      await saveThemeLibrary();
+    };
+
+    const exportThemeDocument = (doc) => {
+      if (!doc) return '';
+      return JSON.stringify({
+        schema: THEME_DOC_SCHEMA,
+        v: THEME_DOC_VERSION,
+        name: String(doc.name || '내 테마'),
+        theme: normalizeThemeDoc(doc.theme),
+        updatedAt: Number(doc.updatedAt) || Date.now(),
+      }, null, 2);
+    };
+
+    const encodeThemeShare = (doc) => {
+      if (!doc) return '';
+      try {
+        const payload = {
+          v: THEME_DOC_VERSION,
+          n: String(doc.name || '내 테마').slice(0, 60),
+          t: normalizeThemeDoc(doc.theme),
+        };
+        const b64 = utf8ToBase64(JSON.stringify(payload));
+        return b64 ? `LTB1:${b64}` : '';
+      } catch (_) {
+        return '';
+      }
+    };
+
+    const parseThemeDocument = (raw) => {
+      let text = String(raw || '').trim();
+      if (!text) return { ok: false, error: '빈 테마 데이터입니다.' };
+      if (/^LTB1:/i.test(text)) {
+        const body = text.slice(5).trim();
+        let decoded = base64ToUtf8(body);
+        if (!decoded && body.includes('%')) {
+          try { decoded = decodeURIComponent(body); } catch (_) {}
+        }
+        if (!decoded) return { ok: false, error: '공유 코드를 읽지 못했습니다.' };
+        text = decoded;
+      }
+      let parsed = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch (_) {
+        return { ok: false, error: '테마 JSON을 읽지 못했습니다.' };
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: '테마 객체가 아닙니다.' };
+      }
+      let theme = null;
+      let name = '가져온 테마';
+      if (parsed.theme && typeof parsed.theme === 'object') {
+        theme = parsed.theme;
+        name = String(parsed.name || parsed.n || name);
+      } else if (parsed.t && typeof parsed.t === 'object') {
+        theme = parsed.t;
+        name = String(parsed.n || parsed.name || name);
+      } else if (parsed.preset || parsed.bubbleStyle || parsed.customCSS || parsed.bgColor) {
+        theme = parsed;
+        name = String(parsed.name || name);
+      }
+      if (!theme) return { ok: false, error: 'LIBRA 테마 형식이 아닙니다.' };
+      return {
+        ok: true,
+        name: String(name || '가져온 테마').trim().slice(0, 60) || '가져온 테마',
+        theme: normalizeThemeDoc(theme),
+      };
     };
 
     const loadConfig = async () => {
@@ -3216,6 +3564,29 @@
       unregisterThemeWidget = null;
     };
 
+    let readerTick=null, readerGeneration=0, readerSpeed=4;
+    const pauseReading=()=>{readerGeneration++;clearTimeout(readerTick);readerTick=null;};
+    const readParagraphs=async seconds=>{
+      pauseReading();
+      const token=readerGeneration;
+      if(!seconds)return false;
+      readerSpeed=seconds;
+      const doc=rootDoc||await ensureRootDocument().catch(()=>null);
+      const nodes=await doc?.querySelectorAll?.('.default-chat-screen .chat-message-container');
+      const last=Array.from(nodes||[]).filter(Boolean).at(-1);
+      const msg=last||await doc?.querySelector?.('.default-chat-screen .chat-message-container');
+      const blocks=Array.from(await msg?.querySelectorAll?.('p,blockquote,li')||[]);
+      if(!blocks.length || token!==readerGeneration)return false;
+      let index=0;
+      const advance=async()=>{
+        if(stopped||token!==readerGeneration)return;
+        try{await blocks[index++].scrollIntoView({behavior:'smooth',block:'center'});}
+        catch{pauseReading();return;}
+        if(token===readerGeneration)readerTick=index<blocks.length?setTimeout(advance,seconds*1000):null;
+      };
+      await advance();
+      return true;
+    };
     const scrollToLatestTurnStart = async () => {
       const doc = rootDoc || await ensureRootDocument().catch(() => null);
       if (!doc || stopped) return false;
@@ -3990,12 +4361,25 @@
       const stealthMode = normalizeStealthMode(s.mode);
       const fontSpec = FONT_STACKS[t.fontFamily] || FONT_STACKS.inherit;
       const fontStack = fontSpec.css;
-      if (preset.useNativeDefault && fontStack === 'inherit' && !String(t.customCSS || '').trim() && !l.zenMode && !l.sidebarRight && stealthMode === 'off' && l.assetFit !== 'compact') {
+      if (preset.useNativeDefault && fontStack === 'inherit' && !String(t.customCSS || '').trim() && !l.zenMode && !l.sidebarRight && stealthMode === 'off' && l.assetFit !== 'compact'
+        && !normalizeHexColor(t.bgColor, '') && !normalizeHexColor(t.panelColor, '') && !normalizeHexColor(t.borderColor, '')
+        && !normalizeHexColor(t.textColor, '') && !normalizeHexColor(t.subColor, '') && !normalizeHexColor(t.userBubbleColor, '')
+        && !normalizeHexColor(t.inputBgColor, '') && !normalizeHexColor(t.inputBorderColor, '') && !normalizeHexColor(t.dividerColor, '')
+        && !(Number(t.surfaceAlpha) > 0)) {
         return '';
       }
 
       const isLight = preset.scheme?.type === 'light';
-      const rgb = preset.cardBgRgb || '20, 27, 46';
+      const bgOverride = normalizeHexColor(t.bgColor, '');
+      const panelOverride = normalizeHexColor(t.panelColor, '');
+      const borderOverride = normalizeHexColor(t.borderColor, '');
+      const textOverride = normalizeHexColor(t.textColor, '');
+      const subOverride = normalizeHexColor(t.subColor, '');
+      const userBubbleOverride = normalizeHexColor(t.userBubbleColor, '');
+      const inputBgOverride = normalizeHexColor(t.inputBgColor, '');
+      const inputBorderOverride = normalizeHexColor(t.inputBorderColor, '');
+      const dividerOverride = normalizeHexColor(t.dividerColor, '');
+      const rgb = panelOverride ? hexToRgbCsv(panelOverride, preset.cardBgRgb || '20, 27, 46') : (preset.cardBgRgb || '20, 27, 46');
       const alpha = Math.max(0, Math.min(1, Number(t.surfaceAlpha)));
       const radius = Math.max(0, Math.min(28, Number(t.bubbleRadius)));
       const maxWidth = Math.max(560, Math.min(1200, Number(t.chatMaxWidth) || 780));
@@ -4008,11 +4392,11 @@
       const quote2Col = normalizeHexColor(t.quote2Color, preset.textTheme?.FontColorQuote2 || quote1Col);
       const italicCol = normalizeHexColor(t.italicColor, preset.textTheme?.FontColorItalic || (isLight ? '#57544d' : '#b8c0cf'));
       const boldCol = preset.textTheme?.FontColorBold || (isLight ? '#0f0e0d' : '#ffffff');
-      const stdCol = preset.textTheme?.FontColorStandard || preset.scheme?.textcolor || (isLight ? '#1a1918' : '#e3e3e3');
-      const subCol = preset.scheme?.textcolor2 || (isLight ? '#6b6860' : '#9aa0a6');
-      const borderCol = preset.borderColor || (isLight ? 'rgba(26, 25, 24, 0.12)' : 'rgba(255, 255, 255, 0.10)');
-      const dividerCol = preset.dividerColor || (isLight ? 'rgba(26, 25, 24, 0.08)' : 'rgba(255, 255, 255, 0.06)');
-      const userBubbleBg = preset.userBubbleBg || preset.scheme?.selected || `rgba(${rgb}, 0.94)`;
+      const stdCol = textOverride || preset.textTheme?.FontColorStandard || preset.scheme?.textcolor || (isLight ? '#1a1918' : '#e3e3e3');
+      const subCol = subOverride || preset.scheme?.textcolor2 || (isLight ? '#6b6860' : '#9aa0a6');
+      const borderCol = borderOverride || preset.borderColor || (isLight ? 'rgba(26, 25, 24, 0.12)' : 'rgba(255, 255, 255, 0.10)');
+      const dividerCol = dividerOverride || preset.dividerColor || (isLight ? 'rgba(26, 25, 24, 0.08)' : 'rgba(255, 255, 255, 0.06)');
+      const userBubbleBg = userBubbleOverride || preset.userBubbleBg || preset.scheme?.selected || `rgba(${rgb}, 0.94)`;
       const badgeBg = preset.badgeBg || accent;
       const isEpub = t.bubbleStyle === 'epub';
       const isChatbot = t.bubbleStyle === 'chatbot';
@@ -4027,8 +4411,8 @@
       }
 
       if (l.floatingCapsuleInput && !preset.useNativeDefault) {
-        const inBg = preset.inputBg || `rgba(${rgb}, 0.94)`;
-        const inBorder = preset.inputBorder || borderCol;
+        const inBg = inputBgOverride || preset.inputBg || `rgba(${rgb}, 0.94)`;
+        const inBorder = inputBorderOverride || preset.inputBorder || borderCol;
         const capsuleRadius = Math.max(radius, 22);
         const sendFg = isLight ? '#ffffff' : '#111318';
         css += `
@@ -4117,9 +4501,9 @@
         `;
       }
 
-      const scrollBg = (preset.bgGradient && !/gradient\(/i.test(preset.bgGradient))
+      const scrollBg = bgOverride || ((preset.bgGradient && !/gradient\(/i.test(preset.bgGradient))
         ? preset.bgGradient
-        : (preset.scheme?.bgcolor || preset.bgGradient || '');
+        : (preset.scheme?.bgcolor || preset.bgGradient || ''));
       if (scrollBg) {
         css += `.default-chat-screen { background-color: ${scrollBg} !important; background-image: none !important; }\n`;
       }
@@ -4549,7 +4933,7 @@
           .bg-selected .text-gray-300,
           .bg-darkbg .text-white,
           .bg-bgcolor .text-white {
-            color: ${preset.scheme.textcolor} !important;
+            color: ${stdCol} !important;
           }
           .bg-darkbg .text-gray-400,
           .bg-darkbg .text-gray-500,
@@ -4557,7 +4941,7 @@
           .bg-bgcolor .text-gray-500,
           .bg-selected .text-gray-400,
           .bg-selected .text-gray-500 {
-            color: ${preset.scheme.textcolor2} !important;
+            color: ${subCol} !important;
           }
           .bg-blue-500, .bg-blue-600, .bg-red-500, .bg-red-600,
           .bg-green-500, .bg-green-600, .bg-indigo-500, .bg-indigo-600,
@@ -4565,29 +4949,29 @@
             color: #ffffff !important;
           }
           .z-1100 > .bg-darkbg {
-            border: 1px solid ${preset.scheme.borderc} !important;
+            border: 1px solid ${borderCol} !important;
             box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25) !important;
           }
           .default-chat-screen .chattext {
-            color: ${preset.scheme.textcolor};
+            color: ${stdCol};
           }
         `;
       } else if (preset.scheme && preset.scheme.type === 'dark') {
         css += `
           .z-1100 > .bg-darkbg {
-            border: 1px solid ${preset.scheme.borderc} !important;
+            border: 1px solid ${borderCol} !important;
             box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55) !important;
           }
           .z-1100 > .bg-darkbg .text-gray-300,
           .z-1100 > .bg-darkbg .text-gray-200 {
-            color: ${preset.scheme.textcolor} !important;
+            color: ${stdCol} !important;
           }
           .z-1100 > .bg-darkbg .text-gray-500,
           .z-1100 > .bg-darkbg .text-gray-400 {
-            color: ${preset.scheme.textcolor2} !important;
+            color: ${subCol} !important;
           }
           .default-chat-screen .chattext {
-            color: ${preset.scheme.textcolor};
+            color: ${stdCol};
           }
         `;
       }
@@ -4601,19 +4985,35 @@
       const api = getHostApi();
       const t = config.theme;
       const preset = PRESETS[t.preset] || PRESETS['ai-gemini'];
+      const bgOverride = normalizeHexColor(t.bgColor, '');
+      const panelOverride = normalizeHexColor(t.panelColor, '');
+      const borderOverride = normalizeHexColor(t.borderColor, '');
+      const textOverride = normalizeHexColor(t.textColor, '');
+      const subOverride = normalizeHexColor(t.subColor, '');
+      const userBubbleOverride = normalizeHexColor(t.userBubbleColor, '');
+      const effectiveScheme = preset.scheme ? {
+        ...preset.scheme,
+        bgcolor: bgOverride || preset.scheme.bgcolor,
+        darkbg: panelOverride || preset.scheme.darkbg,
+        borderc: borderOverride || preset.scheme.borderc,
+        textcolor: textOverride || preset.scheme.textcolor,
+        textcolor2: subOverride || preset.scheme.textcolor2,
+        selected: userBubbleOverride || preset.scheme.selected,
+      } : null;
 
       try {
-        if (preset.useNativeDefault) {
+        if (preset.useNativeDefault && !bgOverride && !panelOverride && !borderOverride && !textOverride && !subOverride && !userBubbleOverride) {
           if (typeof api?.changeColorScheme === 'function') await api.changeColorScheme('default');
           if (typeof api?.changeTextTheme === 'function') await api.changeTextTheme('standard');
-        } else {
-          if (preset.scheme && typeof api?.setColorScheme === 'function') await api.setColorScheme(preset.scheme);
+        } else if (effectiveScheme) {
+          if (typeof api?.setColorScheme === 'function') await api.setColorScheme(effectiveScheme);
           if (preset.textTheme && typeof api?.setCustomTextTheme === 'function') {
             await api.setCustomTextTheme({
               ...preset.textTheme,
+              FontColorStandard: textOverride || preset.textTheme.FontColorStandard,
+              FontColorItalic: normalizeHexColor(t.italicColor, preset.textTheme.FontColorItalic),
               FontColorQuote1: normalizeHexColor(t.quoteColor, preset.textTheme.FontColorQuote1),
               FontColorQuote2: normalizeHexColor(t.quote2Color, preset.textTheme.FontColorQuote2),
-              FontColorItalic: normalizeHexColor(t.italicColor, preset.textTheme.FontColorItalic),
             });
           }
         }
@@ -4627,6 +5027,7 @@
       await scanAndSyncDynamicStealthCSS();
       void syncChatDomMetadata(null, false);
       await syncTopBar();
+      schedulePreviewPaint();
     };
 
     const applyPresetByKey = async (key) => {
@@ -4661,6 +5062,8 @@
         }
         if (p.layoutDefaults) config.layout = { ...config.layout, ...p.layoutDefaults };
       }
+      blankThemeTokenOverrides();
+      await clearActiveTheme();
       if (p.useNativeDefault) {
         config.layout.showFloatingTopBar = false;
         config.layout.zenMode = false;
@@ -4680,6 +5083,8 @@
       config.theme.quoteColor = p.defaults?.quoteColor || p.textTheme?.FontColorQuote1 || '#a8c7fa';
       config.theme.quote2Color = '';
       config.theme.italicColor = '';
+      blankThemeTokenOverrides();
+      await clearActiveTheme();
       await saveConfig();
       await applyAll();
       return true;
@@ -4698,12 +5103,380 @@
         hoverActionsOnly: false,
         compactHeaders: false,
       };
+      blankThemeTokenOverrides();
+      await clearActiveTheme();
       await saveConfig();
       await syncQuickSettingsToCore();
       await setupAntiFlickerEngine();
       await applyAll();
       return config;
     };
+
+    // ── Theme library / share / preview / diagnostics ──
+
+    const findLibraryTheme = (id) => themeLibrary.items.find(item => item.id === String(id || '')) || null;
+
+    const saveThemeFromConfig = async (name, overwriteId = '') => {
+      const now = Date.now();
+      const existing = overwriteId ? findLibraryTheme(overwriteId) : null;
+      const doc = {
+        id: existing?.id || makeThemeId(),
+        v: THEME_DOC_VERSION,
+        name: String(name || '').trim().slice(0, 60) || existing?.name || '내 테마',
+        theme: normalizeThemeDoc(config.theme),
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+      };
+      if (existing) Object.assign(existing, doc);
+      else themeLibrary.items.unshift(doc);
+      themeLibrary.activeId = doc.id;
+      await saveThemeLibrary();
+      return doc;
+    };
+
+    const updateLibraryThemeFromConfig = async (id) => {
+      const existing = findLibraryTheme(id);
+      if (!existing) return null;
+      if (!config.layout.keepTypographyOnTheme) return saveThemeFromConfig(existing.name, existing.id);
+      const nextTheme = normalizeThemeDoc(config.theme);
+      for (const key of READING_TYPOGRAPHY_KEYS) nextTheme[key] = existing.theme[key];
+      const updated = { ...existing, theme: nextTheme, updatedAt: Date.now() };
+      const idx = themeLibrary.items.findIndex(item => item.id === existing.id);
+      if (idx >= 0) themeLibrary.items[idx] = updated;
+      themeLibrary.activeId = updated.id;
+      await saveThemeLibrary();
+      return updated;
+    };
+
+    const resolveThemeForApply = (theme) => {
+      const next = normalizeThemeDoc(theme);
+      if (config.layout.keepTypographyOnTheme) {
+        for (const key of READING_TYPOGRAPHY_KEYS) next[key] = config.theme[key];
+      }
+      return next;
+    };
+
+    const applyLibraryTheme = async (id) => {
+      const doc = findLibraryTheme(id);
+      if (!doc) return false;
+      config.theme = resolveThemeForApply(doc.theme);
+      themeLibrary.activeId = doc.id;
+      await saveThemeLibrary();
+      await saveConfig();
+      await syncQuickSettingsToCore();
+      await applyAll();
+      if (typeof syncBookReaderAppearance === 'function') await syncBookReaderAppearance(false);
+      return true;
+    };
+
+    const deleteLibraryTheme = async (id) => {
+      const doc = findLibraryTheme(id);
+      if (!doc) return false;
+      themeLibrary.items = themeLibrary.items.filter(item => item.id !== doc.id);
+      if (themeLibrary.activeId === doc.id) themeLibrary.activeId = '';
+      await saveThemeLibrary();
+      return true;
+    };
+
+    const duplicateLibraryTheme = async (id) => {
+      const doc = findLibraryTheme(id);
+      if (!doc) return null;
+      const copy = {
+        id: makeThemeId(),
+        v: THEME_DOC_VERSION,
+        name: `${doc.name} 사본`.slice(0, 60),
+        theme: normalizeThemeDoc(doc.theme),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      themeLibrary.items.unshift(copy);
+      await saveThemeLibrary();
+      return copy;
+    };
+
+    const importThemeText = async (raw) => {
+      const parsed = parseThemeDocument(raw);
+      if (!parsed.ok) return parsed;
+      const doc = {
+        id: makeThemeId(),
+        v: THEME_DOC_VERSION,
+        name: parsed.name,
+        theme: parsed.theme,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      themeLibrary.items.unshift(doc);
+      themeLibrary.activeId = doc.id;
+      await saveThemeLibrary();
+      config.theme = resolveThemeForApply(parsed.theme);
+      await saveConfig();
+      await syncQuickSettingsToCore();
+      await applyAll();
+      if (typeof syncBookReaderAppearance === 'function') await syncBookReaderAppearance(false);
+      return { ok: true, doc };
+    };
+
+    const exportThemeById = (id) => {
+      const doc = findLibraryTheme(id);
+      return doc ? exportThemeDocument(doc) : '';
+    };
+
+    const shareThemeById = (id) => {
+      const doc = findLibraryTheme(id);
+      return doc ? encodeThemeShare(doc) : '';
+    };
+
+    const copyTextSafe = async (text) => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator?.clipboard?.writeText) {
+          await navigator.clipboard.writeText(String(text || ''));
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    };
+
+    const safeThemeFileName = (name) => {
+      const base = String(name || 'LIBRA-theme').replace(/[\\/:*?"<>|]+/g, '-').trim().slice(0, 60) || 'LIBRA-theme';
+      return `${base}.libra-theme.json`;
+    };
+
+    const downloadTextFile = (fileName, text, mime = 'application/json;charset=utf-8') => {
+      const d = pluginDoc();
+      const BlobCtor = d?.defaultView?.Blob || (typeof Blob !== 'undefined' ? Blob : null);
+      const URL_ = d?.defaultView?.URL || (typeof URL !== 'undefined' ? URL : null);
+      if (!d?.createElement || !d?.body?.appendChild || !BlobCtor || !URL_?.createObjectURL) return false;
+      try {
+        const blob = new BlobCtor([String(text || '')], { type: mime });
+        const href = URL_.createObjectURL(blob);
+        const a = d.createElement('a');
+        a.href = href;
+        a.download = fileName;
+        d.body.appendChild(a);
+        a.click();
+        a.remove?.();
+        setTimeout(() => { try { URL_.revokeObjectURL?.(href); } catch (_) {} }, 4000);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+
+    const downloadThemeDoc = (doc) => {
+      if (!doc) return { ok: false, text: '' };
+      const text = exportThemeDocument(doc);
+      const ok = downloadTextFile(safeThemeFileName(doc.name), text);
+      return { ok, text };
+    };
+
+    const colorForPicker = (value, fallback = '#000000') => {
+      const rgb = colorToRgb(value);
+      return rgb ? rgbToHex(rgb) : fallback;
+    };
+
+    const effectiveThemeColors = (themeLike) => {
+      const t = normalizeThemeDoc(themeLike || config.theme);
+      const preset = PRESETS[t.preset] || PRESETS['ai-gemini'];
+      const isLight = preset.scheme?.type === 'light';
+      const panelFallback = preset.cardBgRgb ? `rgb(${preset.cardBgRgb})` : (preset.scheme?.darkbg || (isLight ? '#f0eee6' : '#1e1f20'));
+      const bg = normalizeHexColor(t.bgColor, '') || preset.pageBg || preset.scheme?.bgcolor || (isLight ? '#faf9f5' : '#131314');
+      const panel = normalizeHexColor(t.panelColor, '') || panelFallback;
+      const border = normalizeHexColor(t.borderColor, '') || preset.borderColor || (isLight ? 'rgba(26, 25, 24, 0.12)' : 'rgba(255, 255, 255, 0.10)');
+      const text = normalizeHexColor(t.textColor, '') || preset.textTheme?.FontColorStandard || preset.scheme?.textcolor || (isLight ? '#1a1918' : '#e3e3e3');
+      const sub = normalizeHexColor(t.subColor, '') || preset.scheme?.textcolor2 || (isLight ? '#6b6860' : '#9aa0a6');
+      const divider = normalizeHexColor(t.dividerColor, '') || preset.dividerColor || border;
+      const userBubble = normalizeHexColor(t.userBubbleColor, '') || preset.userBubbleBg || preset.scheme?.selected || panel;
+      const inputBg = normalizeHexColor(t.inputBgColor, '') || preset.inputBg || panel;
+      const inputBorder = normalizeHexColor(t.inputBorderColor, '') || preset.inputBorder || border;
+      const accent = normalizeHexColor(t.accentColor, preset.defaults?.accentColor || '#8ab4f8');
+      const quote = normalizeHexColor(t.quoteColor, preset.textTheme?.FontColorQuote1 || '#a8c7fa');
+      const quote2 = normalizeHexColor(t.quote2Color, preset.textTheme?.FontColorQuote2 || quote);
+      const italic = normalizeHexColor(t.italicColor, preset.textTheme?.FontColorItalic || (isLight ? '#57544d' : '#b8c0cf'));
+      const fontSpec = FONT_STACKS[t.fontFamily] || FONT_STACKS.inherit;
+      const font = fontSpec.css === 'inherit' ? 'system-ui, -apple-system, "Segoe UI", sans-serif' : fontSpec.css;
+      const panelRgb = colorToRgb(panel);
+      const panelAlpha = panelRgb ? `rgba(${panelRgb.r}, ${panelRgb.g}, ${panelRgb.b}, 0.72)` : panel;
+      return {
+        t, preset, isLight, bg, panel, panelAlpha, border, divider, text, sub, userBubble, inputBg, inputBorder, accent, quote, quote2, italic, font,
+        fontSize: Math.max(12, Math.min(22, Number(t.fontSize) || 15)),
+        lineHeight: Math.max(1.2, Math.min(2.4, Number(t.lineHeight) || 1.75)),
+        radius: Math.max(0, Math.min(28, Number(t.bubbleRadius) || 24)),
+        width: Math.max(560, Math.min(1200, Number(t.chatMaxWidth) || 780)),
+        bubbleStyle: String(t.bubbleStyle || 'chatbot'),
+      };
+    };
+
+    const buildThemePreviewDoc = (themeLike) => {
+      const c = effectiveThemeColors(themeLike);
+      const style = c.bubbleStyle;
+      const isEpub = style === 'epub';
+      const isChatbot = style === 'chatbot';
+      const isGlass = style === 'glass';
+      const isCard = style === 'card';
+      const isFlat = style === 'flat';
+      const bubbleCss = isChatbot
+        ? `.ltp-row{max-width:${c.width}px;margin:0 auto;width:100%;display:flex;gap:10px;padding:12px 16px;border-bottom:1px solid ${c.divider}} .ltp-row.user{background:${c.userBubble};border:1px solid ${c.border};border-radius:${Math.max(16, c.radius)}px;margin-top:8px;margin-bottom:8px;width:calc(100% - 24px)} .ltp-bubble{background:transparent;border:0;border-radius:0;padding:0}`
+        : isEpub
+          ? `body{background:${c.bg};color:${c.text}} .ltp-row{max-width:${c.width}px;margin:0 auto;width:100%;display:flex;gap:12px;padding:14px 18px;border-bottom:1px solid ${c.divider}} .ltp-bubble{background:transparent;border-left:3px solid ${c.accent};border-radius:0;padding:10px 0 10px 14px;font-family:${c.font};line-height:${Math.max(1.8, c.lineHeight)}} .ltp-row.user .ltp-bubble{background:${c.userBubble};border-left:3px solid ${c.accent};border-radius:6px;padding:10px 14px}`
+          : isGlass
+            ? `.ltp-row{max-width:${c.width}px;margin:8px auto;width:calc(100% - 28px);display:flex;gap:10px;padding:12px 16px} .ltp-bubble{background:${c.panelAlpha};border:1px solid ${c.border};border-radius:${c.radius}px;padding:12px 15px;backdrop-filter:blur(12px);box-shadow:0 10px 28px rgba(0,0,0,.22)} .ltp-row.user .ltp-bubble{background:${c.userBubble};border-color:${c.border}}`
+            : isCard
+              ? `.ltp-row{max-width:${c.width}px;margin:10px auto;width:calc(100% - 28px);display:flex;gap:10px;padding:0} .ltp-bubble{background:${c.panel};border:1px solid ${c.border};border-radius:${c.radius}px;padding:14px 16px;box-shadow:0 8px 22px rgba(0,0,0,.18)} .ltp-row.user .ltp-bubble{background:${c.userBubble};border-color:${c.border}}`
+              : isFlat
+                ? `.ltp-row{max-width:${c.width}px;margin:0 auto;width:100%;display:flex;gap:10px;padding:12px 16px;border-bottom:1px solid ${c.divider}} .ltp-bubble{background:transparent;border:0;border-radius:0;padding:0} .ltp-row.user .ltp-bubble{background:${c.userBubble};border:1px solid ${c.border};border-radius:${Math.max(8, c.radius)}px;padding:10px 14px}`
+                : `.ltp-row{max-width:${c.width}px;margin:8px auto;width:calc(100% - 28px);display:flex;gap:10px;padding:10px 14px} .ltp-bubble{background:${c.panel};border:1px solid ${c.border};border-radius:${c.radius}px;padding:12px 15px} .ltp-row.user .ltp-bubble{background:${c.userBubble};border-color:${c.border}}`;
+      const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+        *{box-sizing:border-box}
+        html,body{margin:0;height:100%;background:${c.bg};color:${c.text};font-family:${c.font};font-size:${c.fontSize}px;line-height:${c.lineHeight};word-break:keep-all;overflow-wrap:break-word}
+        .ltp{height:100%;display:flex;flex-direction:column;background:${c.bg};color:${c.text}}
+        .ltp-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid ${c.divider};font-family:system-ui,sans-serif;font-size:12px;color:${c.sub}}
+        .ltp-title{font-weight:800;color:${c.text}}
+        .ltp-pill{padding:2px 7px;border:1px solid ${c.border};border-radius:999px;font-size:10.5px}
+        .ltp-list{flex:1;overflow:hidden;padding:8px 0}
+        .ltp-row{display:flex;gap:10px;color:${c.text}}
+        .ltp-avatar{width:34px;height:34px;flex:none;border-radius:10px;background:linear-gradient(135deg,${c.accent},${c.quote});display:grid;place-items:center;color:#0b0d12;font-weight:800;font-family:system-ui,sans-serif;font-size:13px}
+        .ltp-row.user .ltp-avatar{background:${c.userBubble};color:${c.text}}
+        .ltp-body{min-width:0;flex:1}
+        .ltp-name{font-family:system-ui,sans-serif;font-size:11.5px;font-weight:800;color:${c.sub};margin-bottom:3px}
+        .ltp-text{font-size:${c.fontSize}px;line-height:${c.lineHeight};color:${c.text}}
+        .ltp-text em{color:${c.italic};font-style:${c.t.cleanKoreanItalic ? 'normal' : 'italic'}}
+        .ltp-text strong{color:${c.text};font-weight:700}
+        .ltp-text .q{color:${c.quote};font-weight:${c.t.dialogueEmphasis ? 600 : 400}}
+        .ltp-text .q2{color:${c.quote2}}
+        .ltp-bubble{min-width:0;flex:1;color:${c.text};font-size:${c.fontSize}px;line-height:${c.lineHeight}}
+        .ltp-row.user .ltp-bubble{color:${c.text}}
+        .ltp-input{margin:10px 14px 14px;padding:9px 12px;border:1px solid ${c.inputBorder};border-radius:${Math.max(18, c.radius)}px;background:${c.inputBg};color:${c.sub};font-family:system-ui,sans-serif;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+        .ltp-send{width:24px;height:24px;border-radius:999px;background:${c.accent};color:#071018;display:grid;place-items:center;font-weight:800}
+        ${bubbleCss}
+        ${String(c.t.customCSS || '').replace(/<\/style/gi, '<\\/style')}
+      </style></head><body><div class="ltp">
+        <div class="ltp-head"><span class="ltp-title">아리아</span><span class="ltp-pill">테마 미리보기</span></div>
+        <div class="ltp-list">
+          <div class="ltp-row"><div class="ltp-avatar">A</div><div class="ltp-body"><div class="ltp-name">아리아</div><div class="ltp-bubble ltp-text">어서 와. <em>창밖을 보며 찻잔을 내려놓는다.</em> <strong>오늘은</strong> 조금 늦었네? <span class="q">"기다렸어."</span></div></div></div>
+          <div class="ltp-row user"><div class="ltp-avatar">나</div><div class="ltp-body"><div class="ltp-name">나</div><div class="ltp-bubble ltp-text">미안, 길이 좀 막혔어.</div></div></div>
+          <div class="ltp-row"><div class="ltp-avatar">A</div><div class="ltp-body"><div class="ltp-name">아리아</div><div class="ltp-bubble ltp-text"><em>고개를 끄덕인다.</em> 앉아. 차가 식기 전에. <span class="q2">"오늘 얘기는 천천히 들을게."</span></div></div></div>
+        </div>
+        <div class="ltp-input"><span>메시지를 입력하세요…</span><span class="ltp-send">↑</span></div>
+      </div></body></html>`;
+      return html;
+    };
+
+    const schedulePreviewPaint = () => {
+      const paint = () => {
+        const doc = pluginDoc();
+        const frame = doc?.querySelector?.('[data-ts-preview-frame="1"]');
+        if (!frame) return;
+        const html = buildThemePreviewDoc(config.theme);
+        try { frame.srcdoc = html; } catch (_) {
+          try { frame.setAttribute?.('srcdoc', html); } catch (_) {}
+        }
+      };
+      if (typeof queueMicrotask === 'function') queueMicrotask(paint);
+      else setTimeout(paint, 0);
+      if (previewPaintTimer) clearTimeout(previewPaintTimer);
+      previewPaintTimer = setTimeout(() => { previewPaintTimer = null; paint(); }, 80);
+    };
+
+    const readFileAsText = (file) => {
+      if (!file) return Promise.resolve('');
+      if (typeof file.text === 'function') return file.text();
+      const d = pluginDoc();
+      const Reader = d?.defaultView?.FileReader || (typeof FileReader !== 'undefined' ? FileReader : null);
+      if (!Reader) return Promise.reject(new Error('FileReader를 사용할 수 없습니다.'));
+      return new Promise((resolve, reject) => {
+        const reader = new Reader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error || new Error('파일을 읽지 못했습니다.'));
+        reader.readAsText(file);
+      });
+    };
+
+    const bindThemeFilePicker = () => {
+      const doc = pluginDoc();
+      const input = doc?.querySelector?.('[data-ts-theme-file-input="1"]');
+      if (!input || input._tsThemeFileBound) return;
+      input._tsThemeFileBound = true;
+      const onChange = async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        let text = '';
+        try {
+          text = await readFileAsText(file);
+        } catch (err) {
+          sdk.log(`테마 파일 읽기 실패: ${err?.message || err}`, 'warn');
+        }
+        try { input.value = ''; } catch (_) {}
+        if (!text) return;
+        const hiddenText = doc.querySelector?.('[data-ts-theme-file-text="1"]');
+        const submit = doc.querySelector?.('[data-ts-theme-file-submit="1"]');
+        if (hiddenText && submit?.click) {
+          try { hiddenText.value = text; } catch (_) {}
+          submit.click();
+          return;
+        }
+        const res = await importThemeText(text);
+        if (res.ok) {
+          try { await sdk.ui.openApp?.(null, { tab: 'library' }); } catch (_) {}
+        }
+      };
+      try {
+        const ret = input.addEventListener('change', onChange);
+        if (ret && typeof ret.then === 'function') {
+          ret.catch(() => { try { input.onchange = onChange; } catch (_) {} });
+        }
+      } catch (_) {
+        try { input.onchange = onChange; } catch (_) {}
+      }
+    };
+
+    const scheduleThemeFilePicker = () => {
+      if (typeof queueMicrotask === 'function') queueMicrotask(bindThemeFilePicker);
+      else setTimeout(bindThemeFilePicker, 0);
+      setTimeout(bindThemeFilePicker, 80);
+    };
+
+    const probeThemeSelectors = async () => {
+      const doc = rootDoc || await ensureRootDocument().catch(() => null);
+      if (!doc) return { ok: false, reason: 'no_dom', rows: [] };
+      const defs = [
+        ['screen', '채팅 화면', '.default-chat-screen'],
+        ['message', '메시지 컨테이너', '.default-chat-screen .chat-message-container'],
+        ['chat', '메시지 본문', '.default-chat-screen .risu-chat'],
+        ['text', '글 영역', '.default-chat-screen .chattext'],
+        ['input', '입력창', '.default-chat-screen .risu-chat-input-bar, .default-chat-screen textarea'],
+        ['sidebar', '사이드바', '.rs-sidebar, .sidebar-layout-slot'],
+        ['avatar', '프로필 이미지', '.default-chat-screen .avatar, .default-chat-screen img'],
+        ['aurora', 'Aurora 말풍선', '.risu-aurora-bubble'],
+      ];
+      const rows = [];
+      for (const [id, label, selector] of defs) {
+        let count = 0;
+        let error = false;
+        try {
+          const list = await doc.querySelectorAll?.(selector);
+          count = (await unwrapArray(list)).length;
+        } catch (_) {
+          error = true;
+        }
+        rows.push({ id, label, selector, count, error });
+      }
+      return { ok: true, at: Date.now(), rows };
+    };
+
+    const themeContrastRows = (themeLike) => {
+      const c = effectiveThemeColors(themeLike);
+      const fg = colorToRgb(c.text);
+      const sub = colorToRgb(c.sub);
+      const bg = colorToRgb(c.bg);
+      if (!fg || !bg) return [];
+      const rows = [
+        { label: '본문 / 배경', ratio: contrastRatio(c.text, c.bg) },
+        { label: '보조 글자 / 배경', ratio: contrastRatio(c.sub, c.bg) },
+      ];
+      if (sub) rows.push({ label: '내 말풍선 글자 / 배경', ratio: contrastRatio(c.text, c.userBubble) });
+      return rows.filter(row => Number.isFinite(row.ratio));
+    };
+
 
     // ── 3b. Interactive 2-Page EPUB Book Spread Viewer ──
     const BOOK_OVERLAY_ID = 'libra-theme-book-reader';
@@ -7327,17 +8100,107 @@
       </div>`;
     };
 
+    const libraryTabHtml = () => {
+      const items = [...themeLibrary.items].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      const active = findLibraryTheme(themeLibrary.activeId);
+      const dirty = active ? themeSignatureForLibrary(active.theme) !== themeSignatureForLibrary(config.theme) : false;
+      const currentName = active?.name || '저장되지 않은 사용자 설정';
+      const itemHtml = items.map((doc) => {
+        const isActive = themeLibrary.activeId === doc.id;
+        const dc = effectiveThemeColors(doc.theme);
+        const date = new Date(doc.updatedAt || Date.now()).toLocaleDateString('ko-KR');
+        return `<div class="ts-lib-item${isActive ? ' is-active' : ''}">
+          <span class="ts-lib-swatch" style="background:linear-gradient(135deg,${escHtml(dc.accent)},${escHtml(dc.quote)})" aria-hidden="true"></span>
+          <div class="ts-lib-main">
+            <div class="ts-lib-name">${escHtml(doc.name)}${isActive ? ' <span class="ts-pill">적용 중</span>' : ''}</div>
+            <div class="ts-lib-meta">${escHtml(dc.preset.label || '')} · ${escHtml(date)}${isActive && dirty ? ' · 현재 설정 수정됨' : ''}</div>
+          </div>
+          <div class="ts-lib-btns">
+            <button type="button" class="ext-app-btn${isActive ? ' is-active' : ''}" data-ext-action="ts-apply-theme" data-id="${escHtml(doc.id)}">적용</button>
+            ${isActive ? `<button type="button" class="ext-app-btn" data-ext-action="ts-update-theme" data-id="${escHtml(doc.id)}">현재 설정으로 업데이트</button>` : ''}
+            <button type="button" class="ext-app-btn" data-ext-action="ts-download-theme" data-id="${escHtml(doc.id)}" title="JSON 파일로 내보내기">JSON 파일</button>
+            <button type="button" class="ext-app-btn" data-ext-action="ts-share-theme" data-id="${escHtml(doc.id)}" title="공유 코드 만들기">공유 코드</button>
+            <button type="button" class="ext-app-btn" data-ext-action="ts-duplicate-theme" data-id="${escHtml(doc.id)}">복제</button>
+            <button type="button" class="ext-app-btn danger" data-ext-action="ts-delete-theme" data-id="${escHtml(doc.id)}" data-ext-confirm="'${escHtml(doc.name)}' 테마를 라이브러리에서 삭제합니다. 현재 적용 중이면 적용 표시만 해제됩니다." data-ext-confirm-label="삭제">삭제</button>
+          </div>
+        </div>`;
+      }).join('');
+      return `<div class="ts-wrap">
+        <div class="ext-app-card">
+          <h4>🗂️ 내 테마 라이브러리</h4>
+          <p class="ext-app-sub">현재 테마(색·글꼴·말풍선·커스텀 CSS)를 이름으로 저장하고, 여러 테마를 전환·공유할 수 있습니다. 레이아웃·스텔스·읽기 설정은 테마에 포함되지 않습니다.</p>
+          <div class="ts-lib-status">현재 적용: <b>${escHtml(currentName)}</b>${active && dirty ? ' <span class="ts-pill">수정됨</span>' : ''}${items.length ? ` <span class="ts-pill">${items.length}개 저장됨</span>` : ''}</div>
+          <div class="ts-lib-save" data-ext-form="theme-save">
+            <input class="ext-app-input" type="text" name="themeName" maxlength="60" placeholder="새 테마 이름 (예: 비 오는 밤)" value="${escHtml(active?.name || '')}">
+            <button type="button" class="ext-app-btn primary" data-ext-action="ts-save-theme">현재 테마 저장</button>
+          </div>
+          ${switchRowHtml('테마 적용 시 내 읽기 설정 유지', '글꼴·글자 크기·줄 간격·문단·본문 너비를 현재 값으로 유지하고 색·말풍선·분위기만 바꿉니다.', 'ts-field', 'layout.keepTypographyOnTheme', Boolean(config.layout.keepTypographyOnTheme))}
+        </div>
+        <div class="ext-app-card">
+          <h4>가져오기 · 내보내기</h4>
+          <p class="ext-app-sub">테마를 <code>.libra-theme.json</code> 파일로 저장하거나, 파일·공유 코드로 가져올 수 있습니다. 공유 코드는 <code>LTB1:</code>로 시작합니다.</p>
+          <div class="ts-actions" style="margin-top:0">
+            <button type="button" class="ext-app-btn primary" data-ext-action="ts-pick-theme-file">📂 JSON 파일 선택</button>
+            <button type="button" class="ext-app-btn" data-ext-action="ts-download-current-theme">⬇ 현재 테마 파일로 저장</button>
+          </div>
+          <input type="file" data-ts-theme-file-input="1" accept=".json,.txt,application/json,text/plain" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none">
+          <div data-ext-form="theme-file-import" style="display:none" aria-hidden="true">
+            <textarea name="f_themeImportFile" data-ts-theme-file-text="1"></textarea>
+            <button type="button" data-ext-action="ts-import-theme-file" data-ts-theme-file-submit="1"></button>
+          </div>
+          <div class="ts-field-lbl" style="margin-top:12px"><span>붙여넣기 가져오기</span></div>
+          <div data-ext-form="theme-import">
+            <textarea class="ts-area" name="f_themeImport" data-ext-change="ts-theme-import-draft" placeholder="테마 JSON 또는 LTB1: 공유 코드">${escHtml(libraryImportBuf)}</textarea>
+            <div class="ts-actions">
+              <button type="button" class="ext-app-btn primary" data-ext-action="ts-import-theme">가져와서 적용</button>
+            </div>
+          </div>
+          <div class="ts-field-lbl" style="margin-top:12px"><span>내보내기 결과 (JSON / 공유 코드)</span></div>
+          <textarea class="ts-area" name="f_themeExport" readonly placeholder="테마를 선택해 JSON 파일이나 공유 코드를 만들면 여기에 표시됩니다.">${escHtml(libraryExportBuf)}</textarea>
+          <div class="ts-actions">
+            <button type="button" class="ext-app-btn" data-ext-action="ts-copy-theme-export">클립보드에 복사</button>
+            <button type="button" class="ext-app-btn" data-ext-action="ts-clear-theme-export">결과 비우기</button>
+          </div>
+        </div>
+        <div class="ext-app-card">
+          <h4>👁️ 테마 미리보기</h4>
+          <div class="ts-preview-bar">
+            <span class="ext-app-sub" style="margin:0">현재 설정 기준 · 실제 채팅을 건드리지 않는 격리 미리보기</span>
+            <span class="ts-actions" style="margin:0">
+              <button type="button" class="ext-app-btn${previewDevice === 'desktop' ? ' is-active' : ''}" data-ext-action="ts-preview-device" data-device="desktop">PC</button>
+              <button type="button" class="ext-app-btn${previewDevice === 'mobile' ? ' is-active' : ''}" data-ext-action="ts-preview-device" data-device="mobile">모바일</button>
+            </span>
+          </div>
+          <div class="ts-preview-shell${previewDevice === 'mobile' ? ' is-mobile' : ''}">
+            <iframe class="ts-preview-frame" data-ts-preview-frame="1" title="LIBRA 테마 미리보기" sandbox=""></iframe>
+          </div>
+          <div class="ext-app-sub" style="margin-top:6px">커스텀 CSS는 미리보기 안에서만 적용되며 sandbox로 격리됩니다. <code>.default-chat-screen</code>처럼 실제 호스트에만 있는 셀렉터는 미리보기에 재현되지 않으므로 최종 확인은 live peek를 사용하세요.</div>
+        </div>
+        <div class="ext-app-card">
+          <h4>저장된 테마 (${items.length})</h4>
+          ${items.length ? `<div class="ts-lib-list">${itemHtml}</div>` : '<div class="ts-banner warn">아직 저장된 테마가 없습니다. 위에서 현재 설정을 이름으로 저장해 보세요.</div>'}
+        </div>
+      </div>`;
+    };
+
     const styleTabHtml = () => {
       const t = config.theme;
       const l = config.layout;
       const preset = PRESETS[t.preset] || PRESETS['ai-gemini'];
       const isLight = preset.scheme?.type === 'light';
-      const effAccent = normalizeHexColor(t.accentColor, preset.defaults?.accentColor || '#8ab4f8');
-      const effQuote1 = normalizeHexColor(t.quoteColor, preset.textTheme?.FontColorQuote1 || '#a8c7fa');
-      const effQuote2 = normalizeHexColor(t.quote2Color, preset.textTheme?.FontColorQuote2 || effQuote1);
-      const effItalic = normalizeHexColor(t.italicColor, preset.textTheme?.FontColorItalic || (isLight ? '#57544d' : '#b8c0cf'));
-      const effStd = preset.textTheme?.FontColorStandard || preset.scheme?.textcolor || '#e3e3e3';
-      const effBg = preset.pageBg || preset.scheme?.bgcolor || '#131314';
+      const eff = effectiveThemeColors(t);
+      const effAccent = eff.accent;
+      const effQuote1 = eff.quote;
+      const effQuote2 = eff.quote2;
+      const effItalic = eff.italic;
+      const effStd = eff.text;
+      const effBg = eff.bg;
+      const contrastRows = themeContrastRows(t);
+      const contrastClass = (ratio) => ratio >= 4.5 ? 'ok' : (ratio >= 3 ? 'warn' : 'bad');
+      const contrastLabel = (ratio) => ratio >= 4.5 ? 'AA' : (ratio >= 3 ? 'AA Large' : '낮음');
+      const cssIssues = lintThemeCss(t.customCSS);
+      const cssErrors = cssIssues.filter(issue => issue.level === 'error').length;
+      const cssWarnings = cssIssues.filter(issue => issue.level === 'warn').length;
       const bubbles = [
         ['chatbot', '🤖 AI 챗봇 공홈 (유저 캡슐 · AI 오픈 캔버스)'],
         ['epub', '📖 EPUB 전자책 (종이 지면)'],
@@ -7402,6 +8265,30 @@
           ${switchRowHtml('전자책 문단 첫 줄 들여쓰기 (1em)', '연속된 서술 문단의 첫머리를 한 글자 들여써 종이 소설책 호흡을 만듭니다.', 'ts-field', 'theme.paragraphIndent', Boolean(t.paragraphIndent), true)}
         </div>
         <div class="ext-app-card">
+          <h4>🧱 테마 토큰</h4>
+          <p class="ext-app-sub" style="margin:0 0 4px">프리셋 위에 덮어쓸 색을 직접 고릅니다. 초기화하면 현재 프리셋의 색을 그대로 사용합니다.</p>
+          <div class="ts-token-grid">
+            ${colorBoxHtml('배경', 'theme.bgColor', colorForPicker(eff.bg, '#131314'))}
+            ${colorBoxHtml('패널 · 카드', 'theme.panelColor', colorForPicker(eff.panel, '#1e1f20'))}
+            ${colorBoxHtml('테두리', 'theme.borderColor', colorForPicker(eff.border, isLight ? '#e2dfd5' : '#2e2f31'))}
+            ${colorBoxHtml('본문 글자', 'theme.textColor', colorForPicker(eff.text, isLight ? '#1a1918' : '#e3e3e3'))}
+            ${colorBoxHtml('보조 글자', 'theme.subColor', colorForPicker(eff.sub, isLight ? '#6b6860' : '#9aa0a6'))}
+            ${colorBoxHtml('내 말풍선', 'theme.userBubbleColor', colorForPicker(eff.userBubble, '#282a2c'))}
+            ${colorBoxHtml('입력창 배경', 'theme.inputBgColor', colorForPicker(eff.inputBg, '#1e1f20'))}
+            ${colorBoxHtml('입력창 테두리', 'theme.inputBorderColor', colorForPicker(eff.inputBorder, '#3c4043'))}
+            ${colorBoxHtml('구분선', 'theme.dividerColor', colorForPicker(eff.divider, isLight ? '#e3e6ec' : '#2d2e30'))}
+          </div>
+          <div class="ts-actions">
+            <button type="button" class="ext-app-btn" data-ext-action="ts-reset-tokens">↺ 프리셋 색으로 초기화</button>
+          </div>
+          ${rangeGaugeHtml({ label: '카드 표면 투명도 (0=불투명 · 1=투명)', action: 'ts-field', path: 'theme.surfaceAlpha', min: 0, max: 1, step: 0.02, value: t.surfaceAlpha ?? 0, unit: '', liveItem: true })}
+          <div style="margin-top:12px">
+            <h4 style="margin:0 0 4px">🔎 가독성 대비</h4>
+            <div class="ext-app-sub" style="margin:0 0 6px">WCAG AA는 본문 4.5:1 이상을 권장합니다. 낮은 항목은 색을 조정해 보세요.</div>
+            ${contrastRows.length ? contrastRows.map(row => `<div class="ts-contrast-row"><span>${escHtml(row.label)}</span><b class="${contrastClass(row.ratio)}">${row.ratio.toFixed(2)}:1 · ${contrastLabel(row.ratio)}</b></div>`).join('') : '<div class="ts-lint warn">대비를 계산할 수 없는 색 형식입니다.</div>'}
+          </div>
+        </div>
+        <div class="ext-app-card">
           <h4>🎛️ 화면 배치 옵션</h4>
           ${switchRowHtml('문단 양쪽 정렬', '서술 문단을 책처럼 좌우 균등 정렬합니다 (좁은 모바일 폭에서는 공백 벌어짐을 자동 완화).', 'ts-field', 'theme.justifyText', t.justifyText, true)}
           ${switchRowHtml('입력창을 중앙 캡슐 도크 형태로 변환', '공홈 AI 챗봇처럼 전송·메뉴 버튼까지 일체화된 둥근 플로팅 입력창을 적용합니다.', 'ts-field', 'layout.floatingCapsuleInput', l.floatingCapsuleInput, true)}
@@ -7423,6 +8310,10 @@
         <div class="ext-app-card" data-ext-form="css" data-ts-live-hide="1">
           <h4>✨ 추가 커스텀 CSS</h4>
           <textarea class="ts-area" name="customCSS" data-ext-change="ts-field" data-path="theme.customCSS" placeholder="/* 원하는 CSS 규칙을 직접 추가하세요 */">${escHtml(t.customCSS || '')}</textarea>
+          <div class="ts-lint ${cssErrors ? 'bad' : (cssWarnings ? 'warn' : 'ok')}">
+            ${cssErrors ? `⚠ CSS 오류 ${cssErrors}개 · 적용하려면 먼저 고쳐 주세요.` : (cssWarnings ? `· CSS 경고 ${cssWarnings}개 · 대부분 적용되지만 확인을 권장합니다.` : '✓ CSS 기본 검사 통과')}
+            ${cssIssues.slice(0, 6).map(issue => `<div>${issue.level === 'error' ? '⚠' : '·'} ${issue.line}줄: ${escHtml(issue.msg)}</div>`).join('')}
+          </div>
           <div class="ts-actions">
             <button type="button" class="ext-app-btn primary" data-ext-action="ts-save-css">커스텀 CSS 적용</button>
           </div>
@@ -7436,6 +8327,9 @@
       const l = config.layout;
       const a = config.antiFlicker;
       const scMode = normalizeScrollMode(a.scrollMode);
+      const cssIssues = lintThemeCss(config.theme.customCSS);
+      const cssErrors = cssIssues.filter(issue => issue.level === 'error').length;
+      const cssWarnings = cssIssues.filter(issue => issue.level === 'warn').length;
       const scrollCards = [
         ['anchor', '📌 스마트 턴 고정 (권장)', '위쪽 턴을 읽거나 상태창·수정·리롤을 누를 때 보고 있던 바로 그 턴·문단 위치에 고정합니다.'],
         ['latest-start', '📖 새 응답 시 최신 턴 첫 줄로', '새 응답이 도착하면 해당 턴 첫 문단으로 맞춰 주고, 일반 새로고침에서는 읽던 턴 위치를 지킵니다.'],
@@ -7444,6 +8338,7 @@
       return `<div class="ts-wrap">
         <div class="ext-app-card">
           <h4>📌 채팅 새로고침 스크롤 보호 · 최신 턴 이동</h4>
+          <div>최신 응답 문단 자동 이동 <button type="button" class="ext-app-btn" data-ext-action="ts-read" data-seconds="2">2초</button><button type="button" class="ext-app-btn" data-ext-action="ts-read" data-seconds="4">4초</button><button type="button" class="ext-app-btn" data-ext-action="ts-read" data-seconds="8">8초</button><button type="button" class="ext-app-btn" data-ext-action="ts-read" data-seconds="0">중지</button></div>
           <p class="ext-app-sub" style="margin:0 0 6px">스트리밍 완료·번역·리롤·봇 상태창 클릭 등으로 DOM이 다시 그려질 때 스크롤이 엉뚱한 턴으로 튀는 현상을 막습니다.</p>
           <div class="ts-mode-cards">
             ${scrollCards.map(([val, title, desc]) => `
@@ -7483,6 +8378,24 @@
               <button type="button" class="ext-app-btn primary" data-ext-action="ts-save-stealth-selectors">선택자 적용</button>
             </div>
           </div>
+        </div>
+        <div class="ext-app-card">
+          <h4>🧪 테마 진단</h4>
+          <p class="ext-app-sub" style="margin:0 0 8px">RisuAI 화면 구조가 바뀌었거나 커스텀 CSS가 테마를 방해할 때 확인합니다. 실제 채팅 DOM은 수정하지 않습니다.</p>
+          <div class="ts-actions" style="margin-top:0">
+            <button type="button" class="ext-app-btn primary" data-ext-action="ts-probe-selectors">지금 화면 셀렉터 진단</button>
+          </div>
+          <div class="ts-lint ${cssErrors ? 'bad' : (cssWarnings ? 'warn' : 'ok')}" style="margin-top:8px">
+            ${cssErrors ? `⚠ 커스텀 CSS 오류 ${cssErrors}개` : (cssWarnings ? `· 커스텀 CSS 경고 ${cssWarnings}개` : '✓ 커스텀 CSS 기본 검사 통과')}
+            ${cssIssues.slice(0, 4).map(issue => `<div>${issue.level === 'error' ? '⚠' : '·'} ${issue.line}줄: ${escHtml(issue.msg)}</div>`).join('')}
+          </div>
+          ${probeState ? `<div class="ts-probe-list">${probeState.ok ? probeState.rows.map(row => `
+            <div class="ts-probe-row">
+              <span>${escHtml(row.label)}</span>
+              <code title="${escHtml(row.selector)}">${escHtml(row.selector)}</code>
+              <b class="${row.error ? 'bad' : (row.count > 0 ? 'ok' : 'bad')}">${row.error ? '오류' : `${row.count}개`}</b>
+            </div>`).join('') : `<div class="ts-lint bad">${escHtml(probeState.reason === 'no_dom' ? 'RisuAI 화면을 읽을 수 없습니다. 화면 접근을 허용해 주세요.' : '진단하지 못했습니다.')}</div>`}</div>
+            <div class="ext-app-sub" style="margin-top:6px">진단 시각: ${escHtml(new Date(probeState.at || Date.now()).toLocaleTimeString('ko-KR'))}</div>` : '<div class="ext-app-sub" style="margin-top:6px">아직 진단하지 않았습니다. 채팅 화면을 연 상태에서 눌러 주세요.</div>'}
         </div>
         <div class="ext-app-card" data-ext-form="backup-cfg">
           <h4>💾 테마 설정 백업 · 복원 및 초기화</h4>
@@ -7527,10 +8440,21 @@
         }
         case 'theme.quote2Color': config.theme.quote2Color = normalizeHexColor(rawValue, ''); break;
         case 'theme.italicColor': config.theme.italicColor = normalizeHexColor(rawValue, ''); break;
+        case 'theme.bgColor': config.theme.bgColor = normalizeHexColor(rawValue, ''); break;
+        case 'theme.panelColor': config.theme.panelColor = normalizeHexColor(rawValue, ''); break;
+        case 'theme.borderColor': config.theme.borderColor = normalizeHexColor(rawValue, ''); break;
+        case 'theme.textColor': config.theme.textColor = normalizeHexColor(rawValue, ''); break;
+        case 'theme.subColor': config.theme.subColor = normalizeHexColor(rawValue, ''); break;
+        case 'theme.userBubbleColor': config.theme.userBubbleColor = normalizeHexColor(rawValue, ''); break;
+        case 'theme.inputBgColor': config.theme.inputBgColor = normalizeHexColor(rawValue, ''); break;
+        case 'theme.inputBorderColor': config.theme.inputBorderColor = normalizeHexColor(rawValue, ''); break;
+        case 'theme.dividerColor': config.theme.dividerColor = normalizeHexColor(rawValue, ''); break;
+        case 'theme.surfaceAlpha': if (Number.isFinite(num)) config.theme.surfaceAlpha = Math.max(0, Math.min(1, Math.round(num * 100) / 100)); break;
         case 'theme.customCSS': config.theme.customCSS = String(rawValue ?? ''); break;
         case 'layout.floatingCapsuleInput': config.layout.floatingCapsuleInput = bool; break;
         case 'layout.distinctUserBubble': config.layout.distinctUserBubble = bool; break;
         case 'layout.keepTypographyOnPreset': config.layout.keepTypographyOnPreset = bool; break;
+        case 'layout.keepTypographyOnTheme': config.layout.keepTypographyOnTheme = bool; break;
         case 'layout.enableHotkeys': config.layout.enableHotkeys = bool; break;
         case 'layout.rememberBookPage': config.layout.rememberBookPage = bool; break;
         case 'layout.zenMode': config.layout.zenMode = bool; break;
@@ -7604,6 +8528,16 @@
       'theme.quoteColor',
       'theme.quote2Color',
       'theme.italicColor',
+      'theme.bgColor',
+      'theme.panelColor',
+      'theme.borderColor',
+      'theme.textColor',
+      'theme.subColor',
+      'theme.userBubbleColor',
+      'theme.inputBgColor',
+      'theme.inputBorderColor',
+      'theme.dividerColor',
+      'theme.surfaceAlpha',
       'layout.floatingCapsuleInput',
       'layout.distinctUserBubble',
       'layout.zenMode',
@@ -7770,9 +8704,14 @@
       icon: '🎨',
       accent: '#8ab4f8',
       order: 40,
-      getBadge: () => PRESETS[config.theme.preset]?.label || 'Theme',
+      getBadge: () => {
+        const active = findLibraryTheme(themeLibrary.activeId);
+        return String(active?.name || PRESETS[config.theme.preset]?.label || 'Theme').slice(0, 24);
+      },
       render: async () => {
         scheduleBindStyleLivePeek();
+        schedulePreviewPaint();
+        scheduleThemeFilePicker();
         void syncWebFonts();
         const curPreset = PRESETS[config.theme.preset] || PRESETS['ai-gemini'];
         const scMode = normalizeScrollMode(config.antiFlicker.scrollMode);
@@ -7791,6 +8730,7 @@
           headerActions,
           tabs: [
             { id: 'presets', label: '🎨 테마 프리셋', html: `<style>${TS_CSS}</style>${presetsTabHtml()}` },
+            { id: 'library', label: '🗂️ 내 테마', html: `<style>${TS_CSS}</style>${libraryTabHtml()}` },
             { id: 'style', label: '🎛️ 레이아웃 · 글꼴', html: `<style>${TS_CSS}</style>${styleTabHtml()}` },
             { id: 'ux', label: '🕶️ 스텔스 · 편의', html: `<style>${TS_CSS}</style>${uxTabHtml()}` },
           ],
@@ -7808,6 +8748,7 @@
           const ok = setByFieldPath(pathStr, payload.value);
           if (!ok) return { ok: false, refresh: false, toast: '지원하지 않는 설정 항목입니다.' };
           await saveConfig();
+          schedulePreviewPaint();
           await syncQuickSettingsToCore();
           if (
             pathStr.startsWith('antiFlicker.')
@@ -7850,6 +8791,11 @@
           };
           return { ok: true, toast: msgMap[res.scrollMode] || '스크롤 모드를 변경했습니다.' };
         }
+        if(action==='ts-read'){
+          const n=Number(payload.seconds);
+          const ok=await readParagraphs([2,4,8].includes(n)?n:0);
+          return {ok:true,toast:ok?'문단 자동 이동 시작':n?'읽을 문단이 없습니다':'자동 이동 중지',refresh:false};
+        }
         if (action === 'ts-jump-turn-start') {
           await scrollToLatestTurnStart();
           return { ok: true, refresh: false, toast: '⬆ 최신 턴 시작 위치로 이동했습니다.' };
@@ -7869,10 +8815,129 @@
           return { ok: true, toast: '📥 설정 JSON을 불러와 적용했습니다.' };
         }
         if (action === 'ts-save-css') {
-          config.theme.customCSS = String(payload.customCSS ?? '');
+          const css = String(payload.customCSS ?? '');
+          const issues = lintThemeCss(css);
+          const errors = issues.filter(issue => issue.level === 'error');
+          if (errors.length) {
+            return { ok: false, refresh: false, toast: `⚠ CSS 오류 ${errors.length}개를 먼저 고쳐 주세요. (${errors[0].line}줄: ${errors[0].msg})` };
+          }
+          config.theme.customCSS = css;
           await saveConfig();
           await applyAll();
-          return { ok: true, toast: '✨ 커스텀 CSS를 적용했습니다.' };
+          return { ok: true, toast: issues.length ? `✨ 커스텀 CSS를 적용했습니다. 경고 ${issues.length}개가 있습니다.` : '✨ 커스텀 CSS를 적용했습니다.' };
+        }
+        if (action === 'ts-save-theme') {
+          const active = findLibraryTheme(themeLibrary.activeId);
+          const name = String(payload.themeName || '').trim() || active?.name || '내 테마';
+          const doc = active && name === active.name
+            ? await updateLibraryThemeFromConfig(active.id)
+            : await saveThemeFromConfig(name);
+          return { ok: true, toast: `🗂️ '${doc.name}' 테마를 저장했습니다.` };
+        }
+        if (action === 'ts-update-theme') {
+          const doc = await updateLibraryThemeFromConfig(String(payload.id || ''));
+          return doc
+            ? { ok: true, toast: `🗂️ '${doc.name}' 테마를 현재 설정으로 업데이트했습니다.` }
+            : { ok: false, refresh: false, toast: '테마를 찾지 못했습니다.' };
+        }
+        if (action === 'ts-apply-theme') {
+          const ok = await applyLibraryTheme(String(payload.id || ''));
+          return ok
+            ? { ok: true, toast: `🎨 테마를 적용했습니다.` }
+            : { ok: false, refresh: false, toast: '테마를 찾지 못했습니다.' };
+        }
+        if (action === 'ts-delete-theme') {
+          const doc = findLibraryTheme(String(payload.id || ''));
+          if (!doc) return { ok: false, refresh: false, toast: '테마를 찾지 못했습니다.' };
+          await deleteLibraryTheme(doc.id);
+          return { ok: true, toast: `🗑️ '${doc.name}' 테마를 삭제했습니다.` };
+        }
+        if (action === 'ts-duplicate-theme') {
+          const copy = await duplicateLibraryTheme(String(payload.id || ''));
+          return copy
+            ? { ok: true, toast: `🗂️ '${copy.name}' 테마를 만들었습니다.` }
+            : { ok: false, refresh: false, toast: '테마를 찾지 못했습니다.' };
+        }
+        if (action === 'ts-download-theme') {
+          const doc = findLibraryTheme(String(payload.id || ''));
+          if (!doc) return { ok: false, refresh: false, toast: '테마를 찾지 못했습니다.' };
+          const { text, ok } = downloadThemeDoc(doc);
+          libraryExportBuf = text;
+          return { ok: true, toast: ok ? `⬇ '${doc.name}' 테마를 파일로 저장했습니다.` : '⬇ 파일 저장을 지원하지 않는 환경입니다. JSON을 아래에 표시했습니다.' };
+        }
+        if (action === 'ts-download-current-theme') {
+          const active = findLibraryTheme(themeLibrary.activeId);
+          const doc = {
+            id: active?.id || 'current',
+            name: active?.name || '현재 테마',
+            theme: normalizeThemeDoc(config.theme),
+            updatedAt: Date.now(),
+          };
+          const { text, ok } = downloadThemeDoc(doc);
+          libraryExportBuf = text;
+          return { ok: true, toast: ok ? '⬇ 현재 테마를 파일로 저장했습니다.' : '⬇ 파일 저장을 지원하지 않는 환경입니다. JSON을 아래에 표시했습니다.' };
+        }
+        if (action === 'ts-pick-theme-file') {
+          const input = pluginDoc()?.querySelector?.('[data-ts-theme-file-input="1"]');
+          if (!input?.click) return { ok: false, refresh: false, toast: '파일 선택을 열 수 없습니다. 아래 붙여넣기 가져오기를 사용해 주세요.' };
+          bindThemeFilePicker();
+          input.click();
+          return { ok: true, refresh: false };
+        }
+        if (action === 'ts-import-theme-file') {
+          const res = await importThemeText(payload.f_themeImportFile);
+          if (!res.ok) return { ok: false, refresh: false, toast: `⚠ ${res.error}` };
+          libraryImportBuf = '';
+          return { ok: true, toast: `📥 '${res.doc.name}' 테마를 파일에서 가져와 적용했습니다.` };
+        }
+        if (action === 'ts-export-theme') {
+          const text = exportThemeById(String(payload.id || ''));
+          if (!text) return { ok: false, refresh: false, toast: '테마를 찾지 못했습니다.' };
+          libraryExportBuf = text;
+          const copied = await copyTextSafe(text);
+          return { ok: true, toast: copied ? '📋 테마 JSON을 복사하고 아래에 표시했습니다.' : '📄 테마 JSON을 아래에 표시했습니다.' };
+        }
+        if (action === 'ts-share-theme') {
+          const text = shareThemeById(String(payload.id || ''));
+          if (!text) return { ok: false, refresh: false, toast: '테마를 찾지 못했습니다.' };
+          libraryExportBuf = text;
+          const copied = await copyTextSafe(text);
+          return { ok: true, toast: copied ? '🔗 공유 코드를 복사하고 아래에 표시했습니다.' : '🔗 공유 코드를 아래에 표시했습니다.' };
+        }
+        if (action === 'ts-theme-import-draft') {
+          libraryImportBuf = String(payload.value ?? '');
+          return { ok: true, refresh: false };
+        }
+        if (action === 'ts-import-theme') {
+          const res = await importThemeText(payload.f_themeImport);
+          if (!res.ok) return { ok: false, refresh: false, toast: `⚠ ${res.error}` };
+          libraryImportBuf = '';
+          return { ok: true, toast: `📥 '${res.doc.name}' 테마를 가져와 적용했습니다.` };
+        }
+        if (action === 'ts-copy-theme-export') {
+          if (!libraryExportBuf) return { ok: false, refresh: false, toast: '먼저 테마 JSON이나 공유 코드를 만들어 주세요.' };
+          const copied = await copyTextSafe(libraryExportBuf);
+          return { ok: true, refresh: false, toast: copied ? '📋 클립보드에 복사했습니다.' : '클립보드에 복사하지 못했습니다.' };
+        }
+        if (action === 'ts-clear-theme-export') {
+          libraryExportBuf = '';
+          return { ok: true, toast: '내보내기 내용을 비웠습니다.' };
+        }
+        if (action === 'ts-preview-device') {
+          previewDevice = String(payload.device || '') === 'mobile' ? 'mobile' : 'desktop';
+          return { ok: true };
+        }
+        if (action === 'ts-reset-tokens') {
+          blankThemeTokenOverrides();
+          await saveConfig();
+          await applyAll();
+          return { ok: true, toast: '↺ 테마 토큰을 프리셋 기본값으로 되돌렸습니다.' };
+        }
+        if (action === 'ts-probe-selectors') {
+          probeState = await probeThemeSelectors();
+          return probeState.ok
+            ? { ok: true, toast: '🧪 화면 셀렉터 진단을 완료했습니다.' }
+            : { ok: true, refresh: true, toast: '⚠ RisuAI 화면을 읽지 못했습니다. 화면 접근을 확인해 주세요.' };
         }
         if (action === 'ts-save-stealth-selectors') {
           config.stealth.customSelectors = String(payload.customSelectors ?? '');
@@ -7920,6 +8985,9 @@
         cssBuilt: config.theme.preset === 'original' || buildLayoutAndThemeCSS().length > 0,
         scrollMode: normalizeScrollMode(config.antiFlicker.scrollMode),
         topBarActive: Boolean(!config.layout.showFloatingTopBar || PRESETS[config.theme.preset]?.useNativeDefault || Boolean(unregisterThemeWidget)),
+        themeLibrary: themeLibrary.items.length,
+        activeTheme: findLibraryTheme(themeLibrary.activeId)?.name || '',
+        cssErrors: lintThemeCss(config.theme.customCSS).filter(issue => issue.level === 'error').length,
       },
     });
 
@@ -7944,6 +9012,27 @@
       },
       exportConfigJson: () => JSON.stringify(config, null, 2),
       importConfigJson: importConfigFromJson,
+      getThemeLibrary: () => cloneObj(themeLibrary),
+      listThemes: () => cloneObj(themeLibrary.items),
+      saveCurrentTheme: saveThemeFromConfig,
+      updateThemeFromCurrent: updateLibraryThemeFromConfig,
+      applyThemeById: applyLibraryTheme,
+      deleteThemeById: deleteLibraryTheme,
+      duplicateThemeById: duplicateLibraryTheme,
+      exportThemeById,
+      shareThemeById,
+      parseThemeShare: parseThemeDocument,
+      importThemeText,
+      getPreviewHtml: () => buildThemePreviewDoc(config.theme),
+      getPreviewDevice: () => previewDevice,
+      setPreviewDevice: (device) => {
+        previewDevice = String(device || '') === 'mobile' ? 'mobile' : 'desktop';
+        schedulePreviewPaint();
+        return previewDevice;
+      },
+      lintCss: lintThemeCss,
+      getContrastRows: () => themeContrastRows(config.theme),
+      probeSelectors: probeThemeSelectors,
       reset: resetToOriginal,
       applyAll,
       buildCSS: buildLayoutAndThemeCSS,
@@ -7989,8 +9078,11 @@
     if (typeof globalThis !== 'undefined') globalThis.LIBRA_ThemeStudioAPI = apiPublic;
 
     const cleanup = async () => {
+      pauseReading();
+      unregisterRead?.();
       stopped = true;
       exitLivePeek();
+      if (previewPaintTimer) { clearTimeout(previewPaintTimer); previewPaintTimer = null; }
       if (peekState.flushTimer) { clearTimeout(peekState.flushTimer); peekState.flushTimer = null; }
       if (peekState.docUpHandler) {
         const pDoc = pluginDoc();
@@ -8113,6 +9205,8 @@
       order: 42,
       onClick: openBookReader
     });
+    const unregisterRead=sdk.ui.registerDockButton?.({id:'read-paragraphs',placement:'menu',icon:'📖',label:'자동 읽기 시작·중지',category:'테마',
+      onClick:async()=>{await readParagraphs(readerTick?0:readerSpeed);return {ok:true};}});
     unregisterLatestTurnDock = sdk.ui.registerDockButton?.({
       id: 'latest-turn',
       placement: 'bar',
@@ -8131,6 +9225,7 @@
     // Boot initialization
     const bootReady = (async () => {
       await loadConfig();
+      await loadThemeLibrary();
       if (stopped) return;
       configLoaded = true;
       syncThemeDockButtons();

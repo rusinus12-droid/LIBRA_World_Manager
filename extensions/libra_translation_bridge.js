@@ -1380,6 +1380,22 @@
                   ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
+                  const settingKey = String(ctx?.setting || '');
+                  if (settingKey) {
+                      // A settings deep link from the core can carry an exact field key.
+                      // The app owns this document, so scroll/focus here instead of reaching in
+                      // from the World Manager realm (which cannot query another plugin's DOM).
+                      try {
+                          const nodes = el.querySelectorAll?.('[data-ext-setting], [data-ext-change="ec-setting"][data-key]') || [];
+                          for (const node of nodes) {
+                              const key = node.getAttribute?.('data-ext-setting') || node.getAttribute?.('data-key');
+                              if (key !== settingKey) continue;
+                              node.scrollIntoView?.({ block: 'center' });
+                              node.focus?.();
+                              break;
+                          }
+                      } catch (_) {}
+                  }
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
                   try { await api()?.showContainer?.('fullscreen'); } catch (_) {}
                   return { ok: true, title: rendered?.view?.title || appSpec.title, tabs: (rendered?.tabs || []).map(t => ({ id: t.id, label: t.label })) };

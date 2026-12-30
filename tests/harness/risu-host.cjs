@@ -204,6 +204,7 @@ function createRisuHost(options = {}) {
         llmGate: null,               // promise that holds back AI calls whose system prompt contains EXT_SLOW
         llmGateMatch: null,          // optional RegExp on the whole request body: hold matching calls instead
         llmReply: null,              // (systemPrompt, body) => string|null: replace the mocked AI reply for one test
+        llmNativeToolCalls: null,    // array|((systemPrompt, body) => array|null): attach OpenAI-style tool_calls to the mocked reply
         llmUsage: null,              // (systemPrompt, body) => usage object|null: attach provider usage to the mocked reply
         fetchLogs: [],               // RisuAI getFetchLogs() mock (null = permission denied)
         strictRootDom: false,        // getRootDocument() elements refuse attributes other than "x-…", as RisuAI's SafeElement does
@@ -229,7 +230,7 @@ function createRisuHost(options = {}) {
         lorebook: [],
         globalLore: []
     };
-    host.dbState = { characters: [host.mockChar] };
+    host.dbState = { characters: [host.mockChar], personas: [], selectedPersona: 0 };
 
     const serveRaw = (url) => {
         const rel = decodeURIComponent(String(url).slice(RAW_PREFIX.length).split('?')[0]);
@@ -323,10 +324,17 @@ function createRisuHost(options = {}) {
             const reply = host.llmReply(sys, body);
             if (reply != null) content = reply;
         }
+        const nativeToolCalls = typeof host.llmNativeToolCalls === 'function'
+            ? host.llmNativeToolCalls(sys, body)
+            : host.llmNativeToolCalls;
         if (String(url).includes('/v1/messages')) {
-            return jsonResponse({ id: 'msg-test', type: 'message', role: 'assistant', content: [{ type: 'text', text: content }], usage: { input_tokens: 100, output_tokens: 10 } });
+            const anthropicContent = [{ type: 'text', text: content }];
+            for (const tc of (Array.isArray(nativeToolCalls) ? nativeToolCalls : [])) {
+                anthropicContent.push({ type: 'tool_use', id: tc?.id, name: tc?.function?.name || tc?.name, input: (() => { try { return JSON.parse(tc?.function?.arguments || '{}'); } catch (_) { return {}; } })() });
+            }
+            return jsonResponse({ id: 'msg-test', type: 'message', role: 'assistant', content: anthropicContent, usage: { input_tokens: 100, output_tokens: 10 } });
         }
-        return jsonResponse({ choices: [{ message: { role: 'assistant', content } }], ...(typeof host.llmUsage === 'function' && host.llmUsage(sys, body) ? { usage: host.llmUsage(sys, body) } : {}) });
+        return jsonResponse({ choices: [{ message: { role: 'assistant', content, ...(Array.isArray(nativeToolCalls) && nativeToolCalls.length ? { tool_calls: nativeToolCalls } : {}) }, ...(Array.isArray(nativeToolCalls) && nativeToolCalls.length ? { finish_reason: 'tool_calls' } : {}) }], ...(typeof host.llmUsage === 'function' && host.llmUsage(sys, body) ? { usage: host.llmUsage(sys, body) } : {}) });
     };
 
     const pluginStorage = {
@@ -388,6 +396,9 @@ function createRisuHost(options = {}) {
                 return all;
             },
             setDatabase: async (patch = {}) => {
+                if (Array.isArray(patch.personas) && host.permissions.dbWrite !== false) {
+                    host.dbState.personas = structuredClone(patch.personas);
+                }
                 if (Array.isArray(patch.plugins)) {
                     const next = [];
                     for (const rec of patch.plugins) {

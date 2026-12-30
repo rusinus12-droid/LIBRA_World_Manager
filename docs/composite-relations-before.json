@@ -1,0 +1,114 @@
+{
+  "total": {
+    "overflow": 0,
+    "maxOver": 0,
+    "n": 72,
+    "axes": {
+      "E": 72,
+      "W": 72,
+      "N": 72,
+      "P": 72
+    },
+    "ewn": 72,
+    "complete": 72,
+    "otherFacts": 8.79,
+    "duplicates": 2.1,
+    "chars": 896.64,
+    "tokens": 509.29,
+    "ms": 3.95
+  },
+  "budgets": [
+    {
+      "overflow": 0,
+      "maxOver": 0,
+      "n": 36,
+      "axes": {
+        "E": 36,
+        "W": 36,
+        "N": 36,
+        "P": 36
+      },
+      "ewn": 36,
+      "complete": 36,
+      "otherFacts": 2.14,
+      "duplicates": 2.08,
+      "chars": 500.39,
+      "tokens": 265.75,
+      "ms": 4.34
+    },
+    {
+      "overflow": 0,
+      "maxOver": 0,
+      "n": 36,
+      "axes": {
+        "E": 36,
+        "W": 36,
+        "N": 36,
+        "P": 36
+      },
+      "ewn": 36,
+      "complete": 36,
+      "otherFacts": 15.44,
+      "duplicates": 2.11,
+      "chars": 1292.89,
+      "tokens": 752.83,
+      "ms": 3.55
+    }
+  ],
+  "gaps": [
+    {
+      "overflow": 0,
+      "maxOver": 0,
+      "n": 24,
+      "axes": {
+        "E": 24,
+        "W": 24,
+        "N": 24,
+        "P": 24
+      },
+      "ewn": 24,
+      "complete": 24,
+      "otherFacts": 9.92,
+      "duplicates": 2.96,
+      "chars": 943.33,
+      "tokens": 549.83,
+      "ms": 2.74
+    },
+    {
+      "overflow": 0,
+      "maxOver": 0,
+      "n": 24,
+      "axes": {
+        "E": 24,
+        "W": 24,
+        "N": 24,
+        "P": 24
+      },
+      "ewn": 24,
+      "complete": 24,
+      "otherFacts": 7.38,
+      "duplicates": 1.17,
+      "chars": 839.54,
+      "tokens": 467.04,
+      "ms": 2.97
+    },
+    {
+      "overflow": 0,
+      "maxOver": 0,
+      "n": 24,
+      "axes": {
+        "E": 24,
+        "W": 24,
+        "N": 24,
+        "P": 24
+      },
+      "ewn": 24,
+      "complete": 24,
+      "otherFacts": 9.08,
+      "duplicates": 2.17,
+      "chars": 907.04,
+      "tokens": 511,
+      "ms": 6.14
+    }
+  ]
+}

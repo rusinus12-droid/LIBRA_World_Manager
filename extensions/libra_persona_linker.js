@@ -2,7 +2,7 @@
 //@display-name LIBRA Persona Linker
 //@author rusinus12-droid
 //@api 3.0
-//@version 1.1.3
+//@version 1.3.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_persona_linker.js
 //@allowed-ipc libra_world_manager
 
@@ -1380,6 +1380,22 @@
                   ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
+                  const settingKey = String(ctx?.setting || '');
+                  if (settingKey) {
+                      // A settings deep link from the core can carry an exact field key.
+                      // The app owns this document, so scroll/focus here instead of reaching in
+                      // from the World Manager realm (which cannot query another plugin's DOM).
+                      try {
+                          const nodes = el.querySelectorAll?.('[data-ext-setting], [data-ext-change="ec-setting"][data-key]') || [];
+                          for (const node of nodes) {
+                              const key = node.getAttribute?.('data-ext-setting') || node.getAttribute?.('data-key');
+                              if (key !== settingKey) continue;
+                              node.scrollIntoView?.({ block: 'center' });
+                              node.focus?.();
+                              break;
+                          }
+                      } catch (_) {}
+                  }
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
                   try { await api()?.showContainer?.('fullscreen'); } catch (_) {}
                   return { ok: true, title: rendered?.view?.title || appSpec.title, tabs: (rendered?.tabs || []).map(t => ({ id: t.id, label: t.label })) };
@@ -1962,8 +1978,10 @@
   // </libra-link-sdk>
 
   const PLUGIN_ID = 'libra.persona.linker';
-  const PLUGIN_VERSION = '1.1.3';
+  const PLUGIN_VERSION = '1.3.0';
   const PL_CSS = `
+    .pl-item summary{cursor:pointer;color:#bfaaff;font-weight:700;margin:10px 0}
+    .pl-item,.pl-fields dd,.pl-pre{overflow-wrap:anywhere;min-width:0}
     .pl-wrap{display:flex;flex-direction:column;gap:12px}
     .pl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}
     .pl-area{width:100%;min-height:66px;padding:8px 10px;border-radius:9px;border:1px solid #2e3545;background:#0c0f15;color:#e8eaf0;font:inherit;font-size:13px;resize:vertical}
@@ -2013,13 +2031,13 @@
     name: 'Persona Linker',
     version: PLUGIN_VERSION,
     description: '로어북과 LIBRA 장기기억을 바탕으로 {{user}} 페르소나를 만들고, 기억에 맞춰 관계와 현재 상태를 갱신해 지금 채팅에 연결합니다.',
-    capabilities: ['memory:read', 'memory:query', 'prompt:archive', 'llm:aux', 'storage:scoped', 'ui:slot'],
+    capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ui:slot'],
     permissions: [
-      { id: 'db', label: 'DB 읽기', reason: '현재 캐릭터·로어북 정보 조회' }
+      { id: 'db', label: 'DB 읽기', reason: '현재 캐릭터·로어북과 페르소나 조회' },
+      { id: 'dbWrite', label: 'DB 쓰기', reason: 'RisuAI 페르소나 등록 및 현재 채팅 연결' }
     ],
     settings: [
       { key: 'enabled', type: 'boolean', defaultValue: true, label: 'Persona Linker 사용', section: '일반' },
-      { key: 'injectBoundPersona', type: 'boolean', defaultValue: true, label: '연결한 페르소나를 AI에게 참고로 보내기', description: 'AI가 {{user}}가 누구인지 참고만 하도록 보냅니다. {{user}}의 행동이나 대사를 대신 쓰지 말라는 말도 함께 보냅니다.', section: '일반' },
       { key: 'useAI', type: 'boolean', defaultValue: true, label: 'AI로 페르소나 만들기', description: '끄면 AI를 부르지 않고 로어와 기억 내용을 그대로 모아 만듭니다.', section: '일반' },
     ],
   };
@@ -2037,24 +2055,61 @@
       return 'global';
     };
 
+    const fieldText = value => {
+      if (Array.isArray(value)) return value.map(fieldText).filter(Boolean).join('\n');
+      if (value && typeof value === 'object') return Object.entries(value)
+        .map(([key, item]) => key + ': ' + fieldText(item)).join('\n');
+      return String(value ?? '').trim();
+    };
+    let pendingRestore = null;
+    const backupJson = state => JSON.stringify({ format: PLUGIN_ID, version: 1,
+      boundId: state.boundId, personas: state.personas }, null, 2);
+    const parseBackup = text => {
+      let data;
+      try { data = JSON.parse(text); } catch { throw new Error('JSON 파일을 읽을 수 없습니다.'); }
+      if (data?.format !== PLUGIN_ID || data.version !== 1 || !Array.isArray(data.personas)
+          || typeof data.boundId !== 'string') throw new Error('지원하는 링커 백업이 아닙니다.');
+      const ids = new Set();
+      const personas = data.personas.map(p => {
+        if (typeof p?.id !== 'string' || !p.id.trim() || ids.has(p.id)
+            || typeof p.name !== 'string' || Object.keys(FIELD_LABEL).some(k => k in p && typeof p[k] !== 'string')
+            || ('updatedAt' in p && !Number.isFinite(p.updatedAt))
+            || ('source' in p && typeof p.source !== 'string')) throw new Error('페르소나 데이터 또는 ID가 잘못되었습니다.');
+        ids.add(p.id);
+        return Object.fromEntries(['id', ...Object.keys(FIELD_LABEL), 'updatedAt', 'source']
+          .filter(k => Object.hasOwn(p, k)).map(k => [k, p[k]]));
+      });
+      if (data.boundId && !ids.has(data.boundId)) throw new Error('연결된 페르소나가 백업에 없습니다.');
+      return { personas, boundId: data.boundId };
+    };
     const stateCache = new Map();
     const loadState = async (scopeId) => {
       if (stateCache.has(scopeId)) return stateCache.get(scopeId);
-      const raw = await sdk.storage.getItem('persona-store', scopeId).catch(() => null);
+      const raw = await sdk.storage.getItem('persona-store', scopeId);
       const state = {
+        previous: raw?.previous || '',
+        links: raw?.links || {},
         boundId: String(raw?.boundId || ''),
-        personas: Array.isArray(raw?.personas) ? raw.personas : [],
+        personas: Array.isArray(raw?.personas) ? raw.personas.map(p => {
+          const profile = { ...p };
+          for (const key of Object.keys(FIELD_LABEL)) {
+            if (profile[key] != null) profile[key] = fieldText(profile[key]);
+          }
+          return profile;
+        }) : [],
       };
       stateCache.set(scopeId, state);
       return state;
     };
     const saveState = async (scopeId, st) => {
       const next = {
+        previous: st.previous || '',
+        links: st.links || {},
         boundId: String(st?.boundId || ''),
         personas: Array.isArray(st?.personas) ? st.personas : [],
       };
-      stateCache.set(scopeId, next);
       await sdk.storage.setItem('persona-store', next, scopeId);
+      stateCache.set(scopeId, next);
     };
 
     const collectLoreAndMemory = async ({ scopeId, hint = '' } = {}) => {
@@ -2102,8 +2157,6 @@
     const buildPromptBlock = (persona) => {
       if (!persona || !persona.name) return '';
       const lines = [
-        '[Bound Persona | role="user_reference"]',
-        'Use as read-only reference for {{user}}\'s identity and continuity; do not impersonate {{user}}\'s actions or dialogue in RP mode.',
         `- Name: ${persona.name}${persona.role ? ` (${persona.role})` : ''}`,
       ];
       if (persona.appearance) lines.push(`- Appearance: ${persona.appearance}`);
@@ -2112,6 +2165,93 @@
       if (persona.relationships) lines.push(`- Relationships: ${persona.relationships}`);
       if (persona.currentState) lines.push(`- Current State: ${persona.currentState}`);
       return lines.join('\n');
+    };
+
+    // RisuAI resolves chat.bindedPersona before the global user fields.
+    // Changing selectedPersona alone would leave those fields on the old profile.
+    const readChat = async scopeId => {
+      const api = getHostApi();
+      const ci = await api.getCurrentCharacterIndex();
+      const chi = await api.getCurrentChatIndex();
+      const chat = await api.getChatFromIndex(ci, chi);
+      if (!chat?.id || String(chat.id) !== scopeId) throw new Error('채팅이 변경되었습니다. 현재 채팅에서 다시 열어 주세요.');
+      return { api, ci, chi, chat };
+    };
+    const readPersonas = async () => {
+      const db = await getHostApi().getDatabase(['personas', 'selectedPersona']);
+      if (!Array.isArray(db?.personas)) throw new Error('RisuAI 페르소나 읽기 권한을 확인하세요.');
+      return db;
+    };
+    const writeBinding = async (scopeId, expected, target) => {
+      const { api, ci, chi, chat } = await readChat(scopeId);
+      if ((chat.bindedPersona || '') !== expected || chat.isStreaming)
+        throw new Error('채팅 연결이 변경되었거나 응답 중입니다. 새로고침 후 다시 시도하세요.');
+      if (expected === target) return;
+      await api.setChatToIndex(ci, chi, { ...chat, bindedPersona: target });
+      const check = await api.getChatFromIndex(ci, chi);
+      if (check?.id !== chat.id || (check.bindedPersona || '') !== target)
+        throw new Error('RisuAI 채팅 연결 실패. DB 쓰기 권한을 확인하세요.');
+    };
+    const draftState = async scopeId => JSON.parse(JSON.stringify(await loadState(scopeId)));
+    const nativeId = (st, id) => st.links?.['p:' + id] || '';
+    const register = async (scopeId, st, profile, before) => {
+      if (!profile?.name?.trim()) throw new Error('페르소나 이름이 필요합니다.');
+      const db = await readPersonas();
+      const personas = db.personas.slice();
+      const key = 'p:' + profile.id;
+      st.links ||= {};
+      const index = personas.findIndex(p => p?.id && p.id === nativeId(st, profile.id));
+      const old = personas[index];
+      const personaPrompt = buildPromptBlock(profile);
+      if (old?.name === profile.name && old.personaPrompt === personaPrompt) return old.id;
+      // A globally selected card may have unsaved edits in the host's private fields.
+      const prior = before.personas.find(p => p.id === profile.id);
+      const replace = index >= 0 && index !== Number(db.selectedPersona)
+        && old.name === prior?.name && old.personaPrompt === buildPromptBlock(prior)
+        && (!old.libraScopeId || old.libraScopeId === scopeId);
+      const id = replace ? old.id : (globalThis.crypto?.randomUUID?.() || 'libra-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+      const card = { icon: '', note: '', ...old, id, name: profile.name, personaPrompt, libraScopeId: scopeId };
+      if (replace) personas[index] = card;
+      else personas.push(card);
+      await getHostApi().setDatabase({ personas });
+      const saved = (await readPersonas()).personas.find(p => p?.id === id);
+      if (saved?.name !== card.name || saved.personaPrompt !== personaPrompt)
+        throw new Error('RisuAI 페르소나 등록 실패. DB 쓰기 권한을 확인하세요.');
+      st.links[key] = id;
+      return id;
+    };
+    const commit = async (scopeId, st, { activate = false, edited = '', registerId = '' } = {}) => {
+      const before = await loadState(scopeId);
+      const oldId = nativeId(before, before.boundId);
+      const update = edited && edited === st.boundId && oldId;
+      const detach = before.boundId && !st.boundId && oldId;
+      const change = activate || update || detach;
+      const chat = change ? (await readChat(scopeId)).chat : null;
+      if (chat?.isStreaming) throw new Error('응답이 끝난 뒤 다시 시도하세요.');
+      const current = chat?.bindedPersona || '';
+      let target = current;
+      if (activate || (update && current === oldId)) {
+        const profile = st.personas.find(p => p.id === st.boundId);
+        target = await register(scopeId, st, profile, before);
+        st.previous = oldId && current === oldId ? before.previous : current === target ? '' : current;
+      } else if (registerId) {
+        await register(scopeId, st, st.personas.find(p => p.id === registerId), before);
+      } else if (detach && current === oldId) {
+        target = before.previous && (await readPersonas()).personas.some(p => p.id === before.previous) ? before.previous : '';
+        st.previous = '';
+      }
+      if (change) await writeBinding(scopeId, current, target);
+      try { await saveState(scopeId, st); }
+      catch (err) {
+        if (target !== current) await writeBinding(scopeId, target, current);
+        throw err;
+      }
+    };
+    const registerPersona = async (id, options = {}) => {
+      const scopeId = await resolveScope(options);
+      const st = await draftState(scopeId);
+      await commit(scopeId, st, { registerId: id });
+      return nativeId(st, id);
     };
 
     const generate = async (options = {}) => {
@@ -2125,7 +2265,7 @@
       if (cfg.useAI !== false) {
         const sys = [
           'You are LIBRA Persona Linker. Synthesize a coherent {{user}} persona profile grounded in the Lorebook entries and Long-Term Memory in the user message.',
-          'Return STRICT JSON with keys: name, role, appearance, personality, background, relationships, currentState.'
+          'Return STRICT JSON with keys: name, role, appearance, personality, background, relationships, currentState. Use plain strings for all fields.'
         ].join('\n\n');
         const user = [
           loreSummaries.length ? `[Lorebook]\n${loreSummaries.join('\n')}` : '',
@@ -2141,27 +2281,27 @@
 
       const persona = {
         id: `persona-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: String(parsed?.name || nameHint || '이름 미정 페르소나').trim(),
-        role: String(parsed?.role || concept || '주인공').trim(),
-        appearance: String(parsed?.appearance || '').trim(),
-        personality: String(parsed?.personality || concept || '로어·기억 기반 성향').trim(),
-        background: String(parsed?.background || loreSummaries.slice(0, 2).join(' / ') || memSummaries[0] || '').trim(),
-        relationships: String(parsed?.relationships || relLines.join('; ') || '').trim(),
-        currentState: String(parsed?.currentState || memSummaries[0] || '').trim(),
+        name: fieldText(parsed?.name || nameHint || '이름 미정 페르소나'),
+        role: fieldText(parsed?.role || concept || '주인공'),
+        appearance: fieldText(parsed?.appearance || ''),
+        personality: fieldText(parsed?.personality || concept || '로어·기억 기반 성향'),
+        background: fieldText(parsed?.background || loreSummaries.slice(0, 2).join(' / ') || memSummaries[0] || ''),
+        relationships: fieldText(parsed?.relationships || relLines.join('; ') || ''),
+        currentState: fieldText(parsed?.currentState || memSummaries[0] || ''),
         source: parsed ? 'ai' : 'lore+memory',
         updatedAt: Date.now(),
       };
 
-      const st = await loadState(scopeId);
+      const st = await draftState(scopeId);
       st.personas.push(persona);
-      if (options.bindNow !== false) st.boundId = persona.id;
       await saveState(scopeId, st);
+      if (options.bindNow !== false) await bind(persona.id, { scopeId });
       return persona;
     };
 
     const syncFromMemory = async (options = {}) => {
       const scopeId = await resolveScope(options);
-      const st = await loadState(scopeId);
+      const st = await draftState(scopeId);
       const pid = String(options.personaId || st.boundId || '');
       const persona = st.personas.find(p => p.id === pid);
       if (!persona) return null;
@@ -2169,16 +2309,16 @@
       if (relLines.length) persona.relationships = relLines.join('; ');
       if (memSummaries[0]) persona.currentState = memSummaries[0];
       persona.updatedAt = Date.now();
-      await saveState(scopeId, st);
+      await commit(scopeId, st, { edited: pid });
       return persona;
     };
 
     const bind = async (personaId, options = {}) => {
       const scopeId = await resolveScope(options);
-      const st = await loadState(scopeId);
+      const st = await draftState(scopeId);
       if (st.personas.some(p => p.id === personaId)) {
         st.boundId = String(personaId);
-        await saveState(scopeId, st);
+        await commit(scopeId, st, { activate: true });
         return true;
       }
       return false;
@@ -2186,15 +2326,15 @@
 
     const unbind = async (options = {}) => {
       const scopeId = await resolveScope(options);
-      const st = await loadState(scopeId);
+      const st = await draftState(scopeId);
       st.boundId = '';
-      await saveState(scopeId, st);
+      await commit(scopeId, st);
       return st;
     };
 
     const savePersona = async (patch = {}, options = {}) => {
       const scopeId = await resolveScope(options);
-      const st = await loadState(scopeId);
+      const st = await draftState(scopeId);
       let p = st.personas.find(x => x.id === patch.id);
       if (!p) {
         p = { id: `persona-${Date.now()}`, updatedAt: Date.now(), source: 'manual' };
@@ -2202,26 +2342,26 @@
         if (!st.boundId) st.boundId = p.id;
       }
       for (const k of ['name', 'role', 'appearance', 'personality', 'background', 'relationships', 'currentState']) {
-        if (patch[k] !== undefined) p[k] = String(patch[k] || '').trim();
+        if (patch[k] !== undefined) p[k] = fieldText(patch[k]);
       }
       p.updatedAt = Date.now();
-      await saveState(scopeId, st);
+      await commit(scopeId, st, { edited: p.id, activate: !patch.id && st.boundId === p.id });
       return p;
     };
 
     const deletePersona = async (personaId, options = {}) => {
       const scopeId = await resolveScope(options);
-      const st = await loadState(scopeId);
+      const st = await draftState(scopeId);
       st.personas = st.personas.filter(p => p.id !== personaId);
       if (st.boundId === personaId) st.boundId = '';
-      await saveState(scopeId, st);
+      await commit(scopeId, st);
       return st;
     };
 
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA Persona Linker',
-      subtitle: '로어와 기억으로 내 페르소나를 만들어 이 채팅에 연결합니다',
+      subtitle: '연결하면 RisuAI 기본 목록에 등록하고 이 채팅에서만 활성화합니다',
       settingsPage: true,
       icon: '🪪',
       accent: '#a78bfa',
@@ -2236,6 +2376,15 @@
         const st = await loadState(scopeId);
         const bound = st.personas.find(p => p.id === st.boundId) || null;
 
+        let activeId = '';
+        let cards = [];
+        try {
+          activeId = (await readChat(scopeId)).chat.bindedPersona || '';
+          cards = (await readPersonas()).personas;
+        } catch (_) { /* Keep local profiles and backups accessible. */ }
+        const registered = p => cards.some(c => c?.id && c.id === nativeId(st, p.id));
+        const active = p => activeId && nativeId(st, p.id) === activeId
+          && cards.some(c => c?.id === activeId && c.name === p.name && c.personaPrompt === buildPromptBlock(p));
         const fields = ['appearance', 'personality', 'background', 'relationships', 'currentState'];
         const genHtml = `<div class="ext-app-card" data-ext-form="pl-gen">
             <h4>✨ 로어와 기억으로 새 페르소나 만들기</h4>
@@ -2249,16 +2398,18 @@
             </div>
           </div>`;
 
+        const profileFields = profile => `<dl class="pl-fields">${fields.map(k => `<dt>${FIELD_LABEL[k]}</dt><dd${profile[k] ? '' : ' class="is-empty"'}>${escHtml(profile[k] || '비어 있음')}</dd>`).join('')}</dl>`;
         const profileHtml = bound ? `<div class="ext-app-card">
             <div class="pl-head">
-              <div><div class="pl-name">🪪 ${escHtml(bound.name)}</div><div class="ext-app-sub">${bound.role ? `${escHtml(bound.role)} · ` : ''}이 채팅에 연결됨${bound.updatedAt ? ` · ${escHtml(fmtDate(bound.updatedAt))} 갱신` : ''}</div></div>
+              <div><div class="pl-name">🪪 ${escHtml(bound.name)}</div><div class="ext-app-sub">${bound.role ? `${escHtml(bound.role)} · ` : ''}${active(bound) ? 'RisuAI 채팅에 연결됨' : 'RisuAI 연결 필요'}${bound.updatedAt ? ` · ${escHtml(fmtDate(bound.updatedAt))} 갱신` : ''}</div></div>
               <div class="pl-row">
                 <button type="button" class="ext-app-btn" data-ext-action="pl-edit-start" data-id="${escHtml(bound.id)}">✏️ 편집</button>
                 <button type="button" class="ext-app-btn" data-ext-action="pl-sync" title="장기기억을 보고 관계와 현재 상태를 다시 씁니다">🔄 기억으로 지금 상태 갱신</button>
+                ${active(bound) ? '' : `<button class="ext-app-btn primary" data-ext-action="pl-bind" data-id="${escHtml(bound.id)}">RisuAI에 연결</button>`}
                 <button type="button" class="ext-app-btn" data-ext-action="pl-unbind">연결 해제</button>
               </div>
             </div>
-            <dl class="pl-fields">${fields.map(k => `<dt>${FIELD_LABEL[k]}</dt><dd${bound[k] ? '' : ' class="is-empty"'}>${escHtml(bound[k] || '비어 있음')}</dd>`).join('')}</dl>
+            ${profileFields(bound)}
           </div>` : '';
 
         const editHtml = bound ? `<div class="ext-app-card" data-ext-form="pl-edit">
@@ -2279,37 +2430,89 @@
           ${bound
             ? `${editingId === bound.id ? editHtml : profileHtml}
           <div class="ext-app-card">
-            <h4>📎 주입 미리보기 <span class="ext-app-sub">AI에게 참고용으로 보내는 내용</span></h4>
-            ${settings().injectBoundPersona === false ? '<div class="ext-app-sub" style="margin-bottom:6px">⚙ 설정에서 보내기를 꺼 두어 지금은 보내지 않습니다.</div>' : ''}
+            <h4>📎 RisuAI 페르소나 미리보기 <span class="ext-app-sub">RisuAI 기본 프롬프트 사용 · LIBRA 추가 주입 없음</span></h4>
             <pre class="pl-pre">${escHtml(buildPromptBlock(bound))}</pre>
           </div>`
             : `<div class="ext-app-card">이 채팅에 연결한 페르소나가 없습니다. 아래에서 만들거나 "페르소나 목록"에서 연결하세요.</div>`}
           ${genHtml}
         </div>`;
 
+        const pending = pendingRestore?.scopeId === scopeId ? pendingRestore.state : null;
+        const backupHtml = `<div class="pl-wrap">
+          <div class="ext-app-card" data-ext-form="pl-backup">
+            <h4>이 채팅의 페르소나 백업</h4>
+            <p class="ext-app-sub">링커의 전체 목록과 연결 상태만 포함합니다. RisuAI 기본 페르소나, 대화 기록, 장기기억, 설정은 제외됩니다.</p>
+            <button class="ext-app-btn primary" data-ext-action="pl-export">JSON 다운로드</button>
+            <details><summary style="cursor:pointer;margin:12px 0">백업 내용 보기 · 직접 복사</summary><textarea readonly class="pl-area">${escHtml(backupJson(st))}</textarea></details>
+          </div>
+          <div class="ext-app-card" data-ext-form="pl-restore">
+            <h4>이 채팅으로 복원</h4><p class="ext-app-sub">연결된 프로필은 RisuAI에 새로 등록하고 이 채팅에 적용합니다. 기존 기본 저장소 항목은 유지됩니다.</p>
+            <input type="file" accept=".json,application/json" data-ext-change="pl-import">
+            ${pending ? '' : `<textarea class="pl-area" name="backupText" placeholder="또는 백업 JSON을 붙여넣으세요"></textarea>
+            <button class="ext-app-btn" data-ext-action="pl-import">내용 확인</button>`}
+            ${pending ? `<p>현재 ${st.personas.length}개 → 복원 후 ${pending.personas.length}개 · 연결 대상 ${escHtml(pending.personas.find(p => p.id === pending.boundId)?.name || '없음')}</p>
+              <p class="ext-app-sub">${escHtml(pending.personas.map(p => p.name).join(' · '))}</p>
+              <button class="ext-app-btn danger" data-ext-action="pl-restore" data-ext-confirm="이 채팅의 기존 링커 목록과 연결 상태를 백업 내용으로 교체합니다. 되돌릴 수 없습니다." data-ext-confirm-label="교체 복원">교체 복원</button>
+              <button class="ext-app-btn" data-ext-action="pl-cancel">취소</button>` : ''}
+          </div></div>`;
         const listHtml = `<div class="pl-wrap">
           ${st.personas.length ? st.personas.map(p => `<div class="pl-item ${p.id === st.boundId ? 'is-bound' : ''}">
             <div class="pl-row" style="justify-content:space-between">
               <strong>${escHtml(p.name)}${p.role ? ` · ${escHtml(p.role)}` : ''}</strong>
               <div class="pl-row">
-                ${p.id === st.boundId ? '<span class="ext-app-badge">이 채팅에 연결됨</span>' : `<button type="button" class="ext-app-btn primary" data-ext-action="pl-bind" data-id="${escHtml(p.id)}">이 채팅에 연결</button>`}
-                <button type="button" class="ext-app-btn danger" data-ext-action="pl-delete" data-id="${escHtml(p.id)}" data-ext-confirm="페르소나 '${escHtml(p.name)}'을(를) 지웁니다.${p.id === st.boundId ? ' 이 채팅과의 연결도 풀립니다.' : ''} 되돌릴 수 없습니다." data-ext-confirm-label="지우기">삭제</button>
+                ${registered(p) ? '<span class="ext-app-badge">RisuAI 등록됨</span>' : `<button class="ext-app-btn" data-ext-action="pl-register" data-id="${escHtml(p.id)}">RisuAI에 등록</button>`}
+                ${p.id === st.boundId && active(p) ? '<span class="ext-app-badge">이 채팅에 연결됨</span>' : `<button type="button" class="ext-app-btn primary" data-ext-action="pl-bind" data-id="${escHtml(p.id)}">이 채팅에 연결</button>`}
+                <button type="button" class="ext-app-btn danger" data-ext-action="pl-delete" data-id="${escHtml(p.id)}" data-ext-confirm="페르소나 '${escHtml(p.name)}'을(를) 지웁니다.${p.id === st.boundId ? ' 이 채팅과의 연결도 풀립니다.' : ''} RisuAI에 등록한 항목은 유지됩니다." data-ext-confirm-label="지우기">삭제</button>
               </div>
             </div>
-            <div class="ext-app-sub" style="margin-top:6px">${escHtml(p.background || p.personality || '')}</div>
+            <details><summary>상세 보기${p.updatedAt ? ' · ' + escHtml(fmtDate(p.updatedAt)) + ' 갱신' : ''}</summary>
+              ${profileFields(p)}
+              <details><summary>RisuAI 페르소나 미리보기</summary><pre class="pl-pre">${escHtml(buildPromptBlock(p))}</pre></details>
+            </details>
           </div>`).join('') : '<div class="ext-app-card">아직 만든 페르소나가 없습니다.</div>'}
         </div>`;
 
         return {
-          headerBadges: [bound ? `연결됨: ${bound.name}` : '연결 안 됨', `페르소나 ${st.personas.length}개`],
+          headerBadges: [bound ? `${active(bound) ? '연결됨' : '재연결 필요'}: ${bound.name}` : '연결 안 됨', `페르소나 ${st.personas.length}개`],
           tabs: [
             { id: 'bound', label: '🪪 이 채팅의 페르소나', html: `<style>${PL_CSS}</style>${boundHtml}` },
             { id: 'list', label: '📂 페르소나 목록', html: `<style>${PL_CSS}</style>${listHtml}` },
+            { id: 'backup', label: '백업 · 복원', html: `<style>${PL_CSS}</style>${backupHtml}` },
           ],
         };
       },
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await resolveScope(ctx);
+        if (action === 'pl-export') {
+          const json = backupJson(await loadState(scopeId));
+          const url = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8' }));
+          try {
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'libra-persona-' + Date.now() + '.json';
+            document.body.appendChild(a);
+            try { a.click(); } finally { a.remove(); }
+          } finally { setTimeout(() => URL.revokeObjectURL(url), 4000); }
+          return { refresh: false };
+        }
+        if (action === 'pl-import') {
+          pendingRestore = null;
+          try { pendingRestore = { scopeId, state: parseBackup(payload.fileText ?? payload.backupText) }; }
+          catch (err) { return { toast: err.message }; }
+          return { toast: '복원할 목록과 연결 대상을 확인하세요.' };
+        }
+        if (action === 'pl-cancel') {
+          pendingRestore = null;
+          return { ok: true };
+        }
+        if (action === 'pl-restore') {
+          if (pendingRestore?.scopeId !== scopeId) throw new Error('백업을 다시 선택하세요.');
+          const restored = { ...pendingRestore.state, links: {}, previous: '' };
+          await commit(scopeId, restored, { activate: Boolean(restored.boundId) });
+          pendingRestore = null;
+          editingId = '';
+          return { toast: '이 채팅의 페르소나와 연결 상태를 복원했습니다.' };
+        }
         if (action === 'pl-generate') {
           // The checkbox is on unless the user turned it off.
           const bindNow = payload.bindNow !== false && payload.bindNow !== 'false';
@@ -2334,6 +2537,10 @@
           editingId = '';
           return { ok: true, toast: '💾 페르소나를 저장했습니다.' };
         }
+        if (action === 'pl-register') {
+          await registerPersona(payload.id, { scopeId });
+          return { toast: 'RisuAI 기본 페르소나 목록에 등록했습니다.' };
+        }
         if (action === 'pl-bind') {
           await bind(payload.id, { scopeId });
           editingId = '';
@@ -2356,12 +2563,16 @@
     const selfCheck = () => ({ ok: !stopped, pluginId: PLUGIN_ID, version: PLUGIN_VERSION, checks: { ready: true } });
     const apiPublic = Object.freeze({
       generate,
+      registerPersona,
       syncFromMemory,
       bind,
       unbind,
       savePersona,
       deletePersona,
-      getState: (opts = {}) => resolveScope(opts).then(loadState),
+      getState: async (opts = {}) => {
+        const { personas, boundId } = await draftState(await resolveScope(opts));
+        return { personas, boundId };
+      },
       buildPromptBlock,
       selfCheck,
     });
@@ -2377,23 +2588,6 @@
     sdk.onUnload(cleanup);
 
     return {
-      async contributePrompt(turnContext = {}) {
-        const cfg = settings();
-        if (cfg.enabled === false || cfg.injectBoundPersona === false) return [];
-        const scopeId = turnContext.scopeId || turnContext.scope?.scopeId || (await resolveScope({}));
-        const st = await loadState(scopeId);
-        const bound = st.personas.find(p => p.id === st.boundId);
-        const text = buildPromptBlock(bound);
-        if (!text) return [];
-        return [{
-          id: `${PLUGIN_ID}:archive`,
-          tier: 'archive',
-          label: 'boundPersona',
-          priority: 'conditional',
-          relevance: 0.8,
-          text,
-        }];
-      },
       onTurnReverted: ({ scopeId } = {}) => { if (scopeId) stateCache.delete(String(scopeId)); },
       onChatBranched: ({ scopeId } = {}) => { if (scopeId) stateCache.delete(String(scopeId)); },
       onChatCopied: ({ scopeId } = {}) => { if (scopeId) stateCache.delete(String(scopeId)); },

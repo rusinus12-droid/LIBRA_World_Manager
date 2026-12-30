@@ -2,7 +2,7 @@
 //@display-name LIBRA Story Author
 //@author rusinus12-droid
 //@api 3.0
-//@version 3.0.3
+//@version 3.0.4
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_story_author_core.js
 //@allowed-ipc libra_world_manager libra_game_weaver_v3
 
@@ -1380,6 +1380,22 @@
                   ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
+                  const settingKey = String(ctx?.setting || '');
+                  if (settingKey) {
+                      // A settings deep link from the core can carry an exact field key.
+                      // The app owns this document, so scroll/focus here instead of reaching in
+                      // from the World Manager realm (which cannot query another plugin's DOM).
+                      try {
+                          const nodes = el.querySelectorAll?.('[data-ext-setting], [data-ext-change="ec-setting"][data-key]') || [];
+                          for (const node of nodes) {
+                              const key = node.getAttribute?.('data-ext-setting') || node.getAttribute?.('data-key');
+                              if (key !== settingKey) continue;
+                              node.scrollIntoView?.({ block: 'center' });
+                              node.focus?.();
+                              break;
+                          }
+                      } catch (_) {}
+                  }
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
                   try { await api()?.showContainer?.('fullscreen'); } catch (_) {}
                   return { ok: true, title: rendered?.view?.title || appSpec.title, tabs: (rendered?.tabs || []).map(t => ({ id: t.id, label: t.label })) };
@@ -1988,7 +2004,7 @@
 
   const PLUGIN_ID = 'libra.story.author';
   const PLUGIN_NAME = 'LIBRA Story Author';
-  const PLUGIN_VERSION = '3.0.3';
+  const PLUGIN_VERSION = '3.0.4';
   const STATE_KEY = 'state';
   const LEGACY_STATE_PREFIX = 'LIBRA_STORY_LEDGER_X_V1::';
   const LEDGER_LIMITS = Object.freeze({ conflicts: 32, consequences: 48, payoffs: 48, sceneDeltas: 24, themes: 16 });
@@ -2026,6 +2042,8 @@
       { key: 'directorEnabled', type: 'boolean', defaultValue: true, label: '감독 (연출 지시)', section: '감독' },
       { key: 'directorMode', type: 'select', defaultValue: 'strong', options: [{ value: 'light', label: '가볍게' }, { value: 'balanced', label: '균형' }, { value: 'strong', label: '강하게 (기본)' }, { value: 'absolute', label: '절대' }], label: '감독 강도', section: '감독' },
       { key: 'factSheetEnabled', type: 'boolean', defaultValue: false, label: '정리표 주입 (인물 상태 중복 강조 · 선택)', section: '감독' },
+      { key: 'backgroundSteps', type: 'boolean', defaultValue: true, label: '장면 밖 행동 후보 검토', section: '스토리 원장' },
+      { key: 'incidentalScene', type: 'boolean', defaultValue: false, label: '일상 장면의 작은 우연', section: '스토리 원장' },
       { key: 'ledgerEnabled', type: 'boolean', defaultValue: true, label: '스토리 원장 힌트 주입', section: '스토리 원장' },
       { key: 'guidanceMaxItems', type: 'number', defaultValue: 12, min: 1, max: 30, step: 1, label: '원장 힌트 최대 항목', section: '스토리 원장' },
       { key: 'minPriorityForPrompt', type: 'number', defaultValue: 0.25, min: 0, max: 1, step: 0.05, label: '주입 최소 우선도', section: '스토리 원장' },
@@ -2318,6 +2336,7 @@
     return {
       id: textOf(raw?.id || ''),
       turnIdx: Math.max(0, Math.floor(Number(raw?.turnIdx ?? raw?.turn ?? 0)) || 0),
+      storyDay:Number.isFinite(raw?.computedTime?.st?.s)?Math.floor(raw.computedTime.st.s/1440):null,
       userText: textOf(raw?.userText ?? raw?.cleanU ?? raw?.rawU ?? ''),
       assistantText: textOf(raw?.assistantText ?? raw?.cleanA ?? raw?.rawA ?? ''),
       summary: textOf(raw?.summary ?? packet?.s ?? ''),
@@ -4068,7 +4087,223 @@
     }
     return list.slice(-6);
   };
+
+  // Branch-local directing cues. Only packet evidence advances an event.
+  const weaveOf = (raw={}) => {
+    const keep=(key,n)=>ensureArray(raw?.[key]).filter(x=>x&&typeof x==='object'&&typeof x.id==='string').slice(-n);
+    return { threads:keep('threads',32), actions:keep('actions',16), checks:keep('checks',16),
+      beats:keep('beats',8), controls:keep('controls',48), cast:sanitizeCastList(raw?.cast||[],12),
+      seen:uniqueTexts(raw?.seen||[],12), lastDay:Number.isFinite(raw?.lastDay)?raw.lastDay:null };
+  };
+  const stageKey = label=>'p:'+simpleHash(normalizeKey(label));
+  const stageWords = text=>uniqueTexts(normalizeKey(text).split(/\s+/).map(x=>x.replace(/(?:에서|으로|에게|까지|을|를|과|와|가|이|의|에|는|은)$/,''))
+    .filter(x=>x.length>=2&&!/^(?:미해결|확인|예정|목표|계획|다음|대한|한다|하는|아직|필요|이후|진행|장면|행동|the|and|with|from|that)$/.test(x)),12);
+  const touches=(a,b)=>{const hay=normalizeKey(b);return stageWords(a).filter(w=>hay.includes(w)).length;};
+  const stageSecret=/비밀|미공개|몰래|숨기|숨긴|은밀|secret|hidden|unrevealed/i;
+  const uncertainScene=/추정|미확인|가능성|가정|아마|(?:과거|계획)\)|아닐까|상상|꿈속|hypothetical|unconfirmed/i;
+  const scenePatterns=[
+    ['방문','문을?\\s*두드|노크|knock'],['난입','끼어들|난입|갑자기.{0,14}나타|interrupt'],
+    ['경보','경보|비명|폭발|alarm'],['대치','대치|검을 뽑|맞서|standoff'],['회피','말을 돌|말끝을 흐|고개를 돌|change the subject']
+  ].map(([name,src])=>[name,new RegExp(src,'i')]);
+  const stageBeat=s=>scenePatterns.find(([,re])=>re.test(s))?.[0]||'';
+  const stageClosed=(st,x,paid=null)=>{
+    const key='p:'+normalizeKey(x.label);
+    const mark=st.marks?.[key]?.status;
+    if(mark)return mark!=='open';
+    return !!st.auditResolutions?.[key]||(paid?paid.has(x.id):st.ledger.payoffTracker.some(p=>p.status==='paid'&&stageKey(p.label)===x.id));
+  };
+  const stageControl=(w,x)=>w.controls.find(c=>c.id===x.id&&c.source===x.source);
+  const stagePut=(arr,row,limit)=>{
+    const i=arr.findIndex(x=>x.id===row.id);
+    if(i>=0)arr.splice(i,1);
+    arr.push(row);
+    if(arr.length>limit)arr.shift();
+  };
+  const stageReview=(w,id,kind,detail,t,source)=>{
+    if(!w.checks.some(x=>x.id===id))stagePut(w.checks,{id,kind,detail:compactText(detail,110),t,source},16);
+  };
+  const trackStage=(st,turn,cfg)=>{
+    const w=st.weave,p=turn.packet,t=turn.turnIdx,source=turn.id||'T'+t;
+    const day=turn.storyDay??LibraLink.utils.time.parseStoryDate(p.time)?.day??null;
+    w.cast=p.cast.slice(0,12);
+    if(day!=null)w.lastDay=day;
+    const narrative=p.N.filter(x=>!uncertainScene.test(x.text));
+    const scene=compactText([p.s,...narrative.map(x=>x.text)].join(' '),480);
+    const beat=stageBeat(scene);
+    stagePut(w.beats,{id:source,beat,t,hot:/고백|전투|죽음|사망|장례|슬픔|위기|키스|싸움|폭발|비명|부상|결별|위험|침실|공격|battle|death|kiss|fight/i.test(scene)},8);
+    const close=buildResolvedKeyMatcher(p.resolved);
+    const paid=new Set(st.ledger.payoffTracker.filter(p=>p.status==='paid').map(p=>stageKey(p.label)));
+    w.threads=w.threads.filter(x=>!close?.(x.label)&&!stageClosed(st,x,paid));
+    for(const item of p.P){
+      const label=compactText(formatPacketPair(item.key,item.text),220);
+      if(!label||close?.(label)||uncertainScene.test(label)||/[.:·/](목표|계획|안건|다음 행동|장면 밖|뒷이야기|agenda|goal|plan)$/i.test(item.key))continue;
+      const id=stageKey(label),prior=w.threads.find(x=>x.id===id);
+      const important=/핵심|중요|정체|흑막|맹세|유언|진실|crucial|identity/i.test(label);
+      if(stageClosed(st,{label,id},paid))continue;
+      if(!prior&&w.threads.length>=32){
+        const i=w.threads.findIndex(x=>!stageControl(w,x)?.pin&&!x.important);
+        const j=i>=0?i:important?w.threads.findIndex(x=>!stageControl(w,x)?.pin):-1;
+        if(j<0)continue;
+        w.threads.splice(j,1);
+      }
+      stagePut(w.threads,{id,label,source:prior?.source||source,first:prior?.first||t,t,important,
+        hold:LOCK_SIGNAL.test(label),secret:stageSecret.test(label),hint:prior?.hint||0},32);
+    }
+    for(const x of w.threads){
+      if(x.t<t&&narrative.some(n=>/단서|암시|흔적|실마리|hint|clue/i.test(n.text)&&touches(x.label,n.key+' '+n.text)>=2))x.hint=t;
+    }
+    // E owns personal state. Keep one proposed action per actor, never write it back.
+    for(const e of [...p.E,...p.P]){
+      const m=e.key.match(/^(.{1,32})[.:·/]\s*(목표|계획|안건|다음 행동|목적|agenda|goal|plan|장면 밖|뒷이야기|비밀)$/i);
+      if(!m||!e.text||uncertainScene.test(e.text)||close?.(e.text))continue;
+      const name=m[1].trim(), id='a:'+normalizeKey(name);
+      if(!normalizeKey(name)||/^(?:유저|사용자|user|나|플레이어|\{\{user\}\})$/i.test(name)||normalizeKey(name)===normalizeKey(st.meta.personaName))continue;
+      const old=w.actions.find(x=>x.id===id);
+      const step=compactText(e.text,120), next=/다음 행동|계획|plan/i.test(m[2]);
+      if(old?.step===step||old?.goal===step&&old.phase==='진행')continue;
+      if(old&&old.secret&&old.visibility!=='공개'&&!next&&!stageSecret.test(m[2]+' '+step))continue;
+      stagePut(w.actions,{id,name,step,goal:next?old?.goal||'':step,t,source,day,phase:'계획',visibility:'미공개',
+        secret:stageSecret.test(m[2]+' '+step)||!!(next&&old?.secret),failures:next?old?.failures||0:0},16);
+    }
+    // An explicit off-scene report can arrive without a prior personal goal.
+    for(const n of narrative){
+      const m=n.key.match(/^(.{1,32})[.:·/]\s*(?:장면 밖|뒷이야기|offscreen)$/i);
+      if(!m||!n.text||/예정|계획|하려고|가정|실패|않았다|소문|오해/.test(n.text))continue;
+      const name=m[1].trim(),id='a:'+normalizeKey(name);
+      if(!normalizeKey(name)||normalizeKey(name)===normalizeKey(st.meta.personaName)||/^(유저|사용자|주인공|user|\{\{user\}\})$/i.test(name))continue;
+      if(!/했다|완료|성공|확보|진행 중|착수|시작|completed|started/i.test(n.text))continue;
+      const ongoing=/진행 중|착수|시작|started/i.test(n.text);
+      const partial=/일부 공개|흔적|단서|들켰/.test(n.text);
+      const visible=!partial&&/공개했|공표|publicly/i.test(n.text);
+      const old=w.actions.find(x=>x.id===id);
+      if(old&&touches(old.step,n.text)>=2)continue;
+      stagePut(w.actions,{id,name,step:compactText(n.text,120),goal:'',t,source,day,
+        phase:ongoing?'진행':visible?'완료':'발생',visibility:partial?'부분 공개':visible?'공개':'미공개',
+        secret:stageSecret.test(n.text),failures:0,result:t,evidence:source,report:true},16);
+    }
+    for(const a of w.actions){
+      if(['완료','포기','만료','종료'].includes(a.phase)||a.report&&a.t===t)continue;
+      if(close?.(a.step)||a.goal&&close?.(a.goal)){a.phase='종료';a.result=t;continue;}
+      let success=false,contrary=false;
+      for(const n of narrative){
+        const line=n.key+' '+n.text;
+        if(!line.includes(a.name)||/예정|계획 중|하려고|할 것이다|하지 않았다|않았다|계획했다|거짓말|착각|오해|소문/.test(n.text))continue;
+        const subject=n.key===a.name||new RegExp('^'+normalizeKey(a.name)+'(?:은|는|이|가|\\s|$)').test(normalizeKey(n.text))||normalizeKey(n.key).startsWith(normalizeKey(a.name)+' ');
+        if(!subject)continue;
+        const match=touches(a.step,line)>=Math.min(2,Math.max(1,stageWords(a.step).length));
+        if(!match)continue;
+        success||=/성공|완료|달성|확보했|획득했|전달했|도착했|succeeded|completed/i.test(n.text);
+        contrary||=/실패|좌절|패배|거절당|포기|철회|취소|failed|abandon/i.test(n.text);
+        if(a.phase==='발생'&&!/공개|공표|흔적|단서|들켰|publicly/i.test(n.text))continue;
+        if(/실패|좌절|패배|거절당|failed/i.test(n.text)){
+          if(a.result!==t)a.failures++;
+          a.phase='실패';
+        }else if(/포기|철회|취소|abandon/i.test(n.text))a.phase='포기';
+        else if(/착수|진행 중|시작했|시도했|started/i.test(n.text))a.phase='진행';
+        else if(/성공|완료|달성|확보했|획득했|전달했|도착했|succeeded|completed/i.test(n.text))a.phase='발생';
+        else if(a.phase!=='발생')continue;
+        if(/일부 공개|부분 공개|미공개|공개하지/.test(n.text))a.visibility=/일부 공개|부분 공개/.test(n.text)?'부분 공개':'미공개';
+        else if(/모두에게 공개|공개했|공표|전원에게|publicly/i.test(n.text))a.visibility='공개';
+        else if(/흔적|단서|들켰|hint/i.test(n.text))a.visibility='부분 공개';
+        if(a.phase==='발생'&&a.visibility==='공개')a.phase='완료';
+        a.result=t;a.evidence=source;
+      }
+      if(a.phase!=='발생'&&t-(a.result||a.t)>=40)a.phase='만료';
+      if(success&&contrary){
+        stageReview(w,'c:'+simpleHash(source+a.id),'결과 충돌',a.name+' · '+a.step,t,source);
+        a.phase='검토';a.visibility='미공개';
+      }
+    }
+    // Distinguish anomalous evidence from intentional disagreement. No inferred retcons.
+    const pairs=new Map();
+    for(const e of [...p.E,...p.W]){
+      if(!/[.:·/](소속|신분|생사|소유자|위치|정체|직업|owner|identity|location)$/i.test(e.key)||uncertainScene.test(e.text))continue;
+      const k=normalizeKey(e.key),prev=pairs.get(k);
+      if(prev&&normalizeKey(prev)!==normalizeKey(e.text)){
+        const id='c:'+simpleHash([source,k,prev,e.text].join('|'));
+        stageReview(w,id,'기억 충돌 후보',e.key+' · '+prev+' / '+e.text,t,source);
+      }
+      pairs.set(k,e.text);
+    }
+    for(const n of narrative){
+      const kind=/거짓말|거짓 증언|위장|오해|속였|모순|contradict|lied/i.test(n.text)?'서사적 모순 후보':
+        /원인 불명|이유 없이|일어나지 않은|근거 없이|without cause/i.test(n.text)?'인과 확인':'';
+      if(kind)stageReview(w,'c:'+simpleHash(source+n.text),kind,n.key+' '+n.text,t,source);
+    }
+    w.seen=uniqueTexts([...p.W,...p.N].map(x=>compactText(x.key+' '+x.text,72)).filter(x=>!stageSecret.test(x)&&!uncertainScene.test(x)),12);
+  };
+
+  // No storage writes while composing prompts. Repeated requests at a given turn agree.
+  const sceneReview=(st,cfg,ctx={},persona='')=>{
+    const w=st.weave,t=st.meta.lastTurnIdx;
+    const input=String(ctx.userText||ctx.userInput||'').slice(-600);
+    const loc=ctx.lastSceneHead?.loc||ctx.continuityState?.narrative?.sceneLoc||st.meta.lastSceneLoc||'';
+    const cast=Array.isArray(ctx.lastSceneHead?.cast)?ctx.lastSceneHead.cast:w.cast;
+    const scene=[loc,...cast,...w.seen,input].join(' ');
+    const paid=new Set(st.ledger.payoffTracker.filter(p=>p.status==='paid').map(p=>stageKey(p.label)));
+    const cycle=w.threads.filter(x=>!stageClosed(st,x,paid)&&!x.hold&&!x.secret&&t-x.t>=Number(cfg.dormantAfterTurns||12));
+    const candidates=cycle.map((x,i)=>{
+      const c=stageControl(w,x), cues=(c?.gate||'').split('|').map(normalizeKey).filter(Boolean);
+      const score=touches(x.label,scene),hit=cues.length&&cues.every(k=>normalizeKey(scene).includes(k));
+      const cooldown=x.hint&&t-x.hint<5;
+      const ok=!cooldown&&(cues.length?hit:score>=2);
+      return {x,ok,weight:score+(c?.pin?4:x.important?2:0)+(i===t%cycle.length?1:0)};
+    }).sort((a,b)=>b.weight-a.weight);
+    const reviewed=candidates.find(v=>v.ok&&!st.ledger.payoffTracker.some(p=>stageKey(p.label)===v.x.id&&['open','seeded','ready'].includes(p.status)));
+    const held=w.threads.filter(x=>{
+      if(x.hint&&t-x.hint<5)return true;
+      const gate=stageControl(w,x)?.gate;
+      return gate&&!gate.split('|').map(normalizeKey).filter(Boolean).every(k=>normalizeKey(scene).includes(k));
+    }).map(x=>x.id);
+    const result={held,rotate:cycle[t%cycle.length]?.id||'',text:'',subject:''};
+    if(!t||cfg.ledgerEnabled===false||cfg.directorEnabled===false||ctx.turn&&ctx.turn<t)return result;
+    const repeat=w.beats.at(-1)?.beat;
+    const busy=w.beats.slice(-2).some(b=>b.hot)||/고백|위험|싸움|전투|결별|사망|키스|슬픔|위기|공격|전쟁|죽|싸우|kiss|battle|fight/i.test(input);
+    const unavailable=ensureArray(ctx.continuityState?.characters).filter(c=>c?.gone===true||c?.dead===true||/사망|실종|dead|gone/i.test(c?.status||'')).map(c=>normalizeKey(c.name));
+    const validActor=a=>normalizeKey(a.name)!==normalizeKey(persona)&&!unavailable.includes(normalizeKey(a.name))&&!input.includes('제외 '+a.name);
+    const present=a=>cast.some(n=>normalizeKey(n)===normalizeKey(a.name));
+    const secret=w.actions.find(a=>validActor(a)&&present(a)&&a.secret&&a.visibility!=='공개'&&t-a.t>=20&&!['종료','포기','만료'].includes(a.phase));
+    const action=w.actions.find(a=>validActor(a)&&present(a)&&!a.secret&&!a.report&&['실패','계획','진행'].includes(a.phase));
+    const issue=w.checks.find(x=>['fix','story'].includes(stageControl(w,x)?.mode)&&!stageSecret.test(x.detail)&&t-x.t<=8&&touches(x.detail,scene)>=2);
+    const off=w.actions.filter(a=>validActor(a)&&cast.length&&!present(a)&&!a.secret&&(['계획','진행'].includes(a.phase)||a.phase==='발생'&&a.visibility==='부분 공개'&&t-a.result<=3));
+    const seed=parseInt(simpleHash(st.scopeId+'|'+t),36);
+    let text='';
+    if(issue&&stageControl(w,issue).mode==='fix')text='서사 해석 지침 · '+stageControl(w,issue).note;
+    else if(issue)text='상충한 진술을 관점 차이로 다룰 수 있다. 거짓말이나 오류로 확정하지 않는다.';
+    else if(secret&&t%4===0)text=secret.name+'의 작은 망설임만 허용. 비밀의 내용·이유·인지자는 밝히지 않는다.';
+    else if(reviewed){
+      const x=reviewed.x;
+      result.subject=x.label;
+      text=(x.hint?'회수 가능성만 검토':'간접 암시만 가능')+' · '+compactText(x.label,75)+' (결말·발생 미확정)';
+    }else if(action&&t%3===0&&!busy){
+      result.subject=action.step;
+      text=action.name+(action.phase==='실패'?'의 이전 시도가 실패했다. 같은 수단을 반복하지 말고 도움 요청이나 우회만 검토':'의 다음 행동 후보 · '+compactText(action.step,66))+' (결과 미확정)';
+    }else if(repeat&&w.beats.filter(b=>b.beat===repeat).length>=3&&!input.includes(repeat)){
+      text='최근 반복된 '+repeat+' 연출을 쉬고 직전 행동의 결과를 이어간다. 사용자 요청 우선.';
+    }else if(!busy&&cfg.backgroundSteps!==false&&off.length&&resolveEffectiveSteering(st,cfg).castInteraction!=='off'){
+      const a=off.find(x=>x.phase==='발생')||off[seed%off.length], elapsed=a.day!=null&&w.lastDay!=null?w.lastDay-a.day:0;
+      if(a.phase==='발생'&&a.visibility==='부분 공개'&&t-(a.result||0)<=3)text='이미 드러난 흔적에만 짧게 반응 가능. 배후·결과를 새로 공개하지 않는다.';
+      else if(a.phase!=='발생'&&t>a.t&&((t-a.t)%6===0||elapsed>0&&t%3===0))
+        text='장면 밖 '+a.name+'의 다음 수는 후보로만 유지. 등장·실행·성공·소문을 가정하지 않는다.';
+    }
+    if(!text&&cfg.incidentalScene===true&&!busy&&loc&&seed%19===0&&!input.trim().startsWith('/')){
+      const detail=/시장|거리|광장/.test(loc)?'멀리서 스치는 발소리':/숲|산길|정원/.test(loc)?'잠깐 흔들리는 잎사귀':/카페|식당|여관/.test(loc)?'작은 식기 소리':'';
+      if(detail)text='이번 장면에 어울리면 '+detail+' 한 번만. 사건·인물·복선으로 확대 금지.';
+    }
+    result.text=text;
+    return result;
+  };
+
+  const filterStageGroups=(groups,review)=>{
+    if(review.held.length){
+      const allowed=x=>!review.held.includes(stageKey(x.label));
+      groups.openPayoffs=groups.openPayoffs.filter(allowed);
+      groups.unresolvedTensions=groups.unresolvedTensions.filter(allowed);
+    }
+    return groups;
+  };
   const emptyState = (scopeId = 'global') => ({
+    weave:weaveOf(),
     version: 3,
     scopeId,
     updatedAt: 0,
@@ -4088,6 +4323,7 @@
       version: 3,
       scopeId,
       updatedAt: Number(s.updatedAt || 0),
+      weave:weaveOf(s.weave),
       ledger: normalizeLedger(s.ledger, scopeId),
       author: normalizeAuthorState(s.author),
       director: normalizeDirectorState(s.director),
@@ -4435,6 +4671,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       applyLedgerItems(state.ledger, items);
       applyResolvedKeys(state.ledger, turn.packet.resolved, turn.turnIdx);
       pruneResolvedFromPlans(state, turn.packet.resolved);
+      trackStage(state,turn,cfg);
       state.ledger.stats.lastTurnIndex = Math.max(Number(state.ledger.stats.lastTurnIndex || 0), turn.turnIdx);
       state.ledger.stats.lastSourceMessageIds = mergeSourceIds(state.ledger.stats.lastSourceMessageIds, turn.messageIds);
       applyDecay(state.ledger, turn.turnIdx, cfg);
@@ -4470,12 +4707,34 @@ details.sa-more[open] summary::before{content:"▾ "}
     const fetchAllTurns = (scopeId, pageSize = 200, maxPages = 25) => LibraLink.utils.async.fetchAllTurns(sdk.memory, scopeId, { pageSize, maxPages });
 
     // Rebuild the packet-derived ledger from the core's active turns (reroll, manual rebuild, cold start, revert).
+    // Refresh must fail before replacing derived state if any page is unavailable.
+    const readRefreshRows = async (scopeId, episodes = false) => {
+      const all = [];
+      let cursor = -1;
+      const limit = episodes ? 64 : 160;
+      for (;;) {
+        const options = { scopeId, order: 'asc', limit };
+        const rows = episodes
+          ? await sdk.memory.getEpisodes({ ...options, sinceSeq: cursor })
+          : await sdk.memory.getTurns({ ...options, sinceTurnIdx: cursor, activeOnly: true });
+        if (!Array.isArray(rows)) throw new Error('기억 페이지를 읽지 못했습니다.');
+        for (const row of rows) {
+          const index = Number(episodes ? row.seq : row.turnIdx);
+          if (!Number.isFinite(index) || index <= cursor) throw new Error('기억 순서 오류로 재구성을 중단했습니다.');
+          cursor = index;
+          all.push(row);
+        }
+        if (rows.length < limit) return all;
+      }
+    };
+
     const rebuild = async (scopeId, opts = {}) => {
-      const turns = await fetchAllTurns(scopeId).catch(() => []);
+      const turns = await readRefreshRows(scopeId);
       const cfg = settings();
       return mutate(scopeId, (state) => {
         const keepThemes = state.ledger.themeMotifTrace;
         state.ledger = buildEmptyLedger(scopeId);
+        state.weave=weaveOf({controls:state.weave.controls});
         state.ledger.themeMotifTrace = keepThemes;
         state.meta.turnIds = {};
         state.meta.lastTurnIdx = 0;
@@ -4513,6 +4772,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           }
         }
         orderedTurns.forEach(t => ingestTurn(state, t, cfg));
+        state.weave.controls=state.weave.controls.filter(c=>[...state.weave.checks,...state.weave.threads].some(x=>x.id===c.id&&x.source===c.source));
         const doorEval = evaluateDoorLockState(orderedTurns);
         state.meta.doorLockActive = doorEval.known ? doorEval.locked : null;
         extractAndApplyPlanner(state, cfg);
@@ -5262,7 +5522,8 @@ details.sa-more[open] summary::before{content:"▾ "}
         addPart('wound', pickField('wound', 'wound'), 90);
         addPart('mask', pickField('mask', 'mask'), 90);
         addPart('innerTension', pickField('innerTension'), 100);
-        addPart('agenda', pickField('agenda'), 100);
+        const agenda=pickField('agenda');
+        addPart('agenda', agenda, 100);
         const locks = uniqueTexts([...ensureArray(p.continuityLocks), ...ensureArray(ent.locks)], 2).map(x => compactText(x, 80));
         if (locks.length) parts.push(`locks=${locks.join('; ')}`);
         if (!parts.length) continue;
@@ -5280,6 +5541,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           isOnScene,
           lastSeenTurn: Math.max(0, Number(ent.lastSeenTurn || 0)),
           briefRole,
+          agenda:compactText(agenda,90),
           line: compactText(`${name}: ${parts.join(' | ')}`, 520)
         });
       }
@@ -5304,7 +5566,7 @@ details.sa-more[open] summary::before{content:"▾ "}
             summary: it.briefRole,
             source: 'entityCore'
           }));
-        return { lines, offSceneCandidates };
+        return { lines, offSceneCandidates,agendas:scored.filter(x=>x.agenda&&!stageSecret.test(x.agenda)).slice(0,12).map(x=>({name:x.name,step:x.agenda})) };
       }
       return lines;
     };
@@ -5335,7 +5597,8 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (!ch && !chatObj) return { entries: [], characterName: '', openingScene: '', loreCastCandidates: [] };
 
       const charName = textOf(ch?.name || '');
-      const firstChatMsg = Array.isArray(chatObj?.message) ? chatObj.message.find(m => m && (m.role === 'char' || m.role === 'assistant')) : null;
+      const firstTurnMessage = ensureArray(chatObj?.message).find(m => ['user', 'char', 'assistant', 'model'].includes(m?.role));
+      const firstChatMsg = firstTurnMessage?.role === 'user' ? null : firstTurnMessage;
       const openingRaw = firstChatMsg?.data ?? firstChatMsg?.content ?? ch?.firstMessage ?? ch?.firstMes ?? '';
       const openingScene = compactText(cleanOpeningGreetingText(openingRaw), 2200);
 
@@ -5530,8 +5793,9 @@ details.sa-more[open] summary::before{content:"▾ "}
         if (latestTurnIdx > 0 && x.turnIdx > 0 && (latestTurnIdx - x.turnIdx) >= softFadeTurns && !SCHED_THREAD_RE.test(x.txt)) return false;
         return true;
       }).sort((a, b) => Number(b.turnIdx || 0) - Number(a.turnIdx || 0));
-      const openThreads = dedupeContained(threadCandidates.map(x => x.txt), 10);
-      const rawGroups = buildGuidanceItems(state.ledger, cfg, latestTurnIdx);
+      const review=sceneReview(state,cfg,{},personaName);
+      const openThreads = dedupeContained(threadCandidates.map(x => x.txt).filter(x=>!review.held.includes(stageKey(x))), 10);
+      const rawGroups = filterStageGroups(buildGuidanceItems(state.ledger, cfg, latestTurnIdx),review);
       const cleanPersona = textOf(personaName || state.meta?.personaName || '');
       const ledgerGroups = cleanPersona ? {
         ...rawGroups,
@@ -5686,7 +5950,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         latestTurnId: latest?.id || '',
         doorEval,
         userText: latest?.userText || '',
-        assistantText: latest?.assistantText || openingScene || '',
+        assistantText: latest?.assistantText || '',
         isEmptyInput: !textOf(latest?.userText),
         location: curLoc || latest?.packet.loc || '',
         sceneTime: textOf(cs?.narrative?.sceneTime || latest?.packet.time || ''),
@@ -5697,6 +5961,13 @@ details.sa-more[open] summary::before{content:"▾ "}
         episodes,
         characters,
         entityProfiles: ensureArray(extraContext?.entityProfiles),
+        actionLinks:ensureArray(extraContext?.agendas).flatMap(e=>{
+          const a=state.weave.actions.find(x=>normalizeKey(x.name)===normalizeKey(e.name)&&!x.secret);
+          if(!a||!['계획','진행','실패'].includes(a.phase))return [];
+          if(a.phase==='실패')return [a.name+' · prior attempt failed. Adapt the method to the character’s agenda, do not replay it.'];
+          if(!a.goal||a.goal===a.step||a.step===e.step)return [];
+          return [a.name+' · consider the recorded next step only if consistent with the active agenda. No assumed outcome.'];
+        }).slice(0,2),
         loreEntries: ensureArray(extraContext?.loreEntries),
         relationLines,
         worldLines,
@@ -5742,6 +6013,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         payload.recentTurns.length ? `Recent Turns:\n${payload.recentTurns.join('\n')}` : '',
         payload.continuityLocks.length ? `Continuity Locks:\n- ${payload.continuityLocks.join('\n- ')}` : '',
         payload.relationLines.length ? `Relationships:\n- ${payload.relationLines.join('\n- ')}` : '',
+        payload.actionLinks?.length ? payload.actionLinks.join('\n') : '',
         payload.openThreads.length ? `Open Threads:\n- ${payload.openThreads.join('\n- ')}` : '',
         ensureArray(payload.entityProfiles).length ? `Entity Core Character Profiles (CANONICAL PERSONALITY, MOTIVES, RANGE & VOICE — STRICTLY OBEY):\n- ${payload.entityProfiles.join('\n- ')}` : '',
         ensureArray(payload.npcMutualRelations).length ? `NPC-to-NPC Mutual Relationships (USE FOR INTER-CHARACTER DIALOGUE & ENSEMBLE CHEMISTRY):\n- ${payload.npcMutualRelations.join('\n- ')}` : '',
@@ -6114,6 +6386,7 @@ details.sa-more[open] summary::before{content:"▾ "}
         latestTurnForCtx?.assistantText || ''
       ].filter(Boolean).join('\n');
       const loreCtx = await loadLorebookAndOpeningContext(initialFocus, initialRecentText, personaName).catch(() => ({ entries: [], characterName: '', openingScene: '', loreCastCandidates: [] }));
+      if (snapshot?.liveTurnBase > 0 || snapshot?.activeTurns?.some(t => t.origin === 'inherited')) loreCtx.openingScene = '';
       const focusForCtx = initialFocus.length ? initialFocus : filterNpcFocusChars(loreCtx.characterName ? [loreCtx.characterName] : [], personaName);
       const recentTextForCtx = initialRecentText || loreCtx.openingScene || '';
       const entityCtx = await loadEntityCoreContext(scopeId, snapshot, focusForCtx, recentTextForCtx, personaName, { includeRoster: true }).catch(() => ({ lines: [], offSceneCandidates: [] }));
@@ -6132,6 +6405,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       }
       const payload = buildPlannerPayload(before, snapshot, personaName, {
         entityProfiles,
+        agendas:entityCtx?.agendas,
         offSceneEntityCandidates,
         loreCastCandidates: ensureArray(loreCtx.loreCastCandidates),
         worldClockLines,
@@ -6631,7 +6905,9 @@ details.sa-more[open] summary::before{content:"▾ "}
       if (cmd === 'ping') return { ok: true, id: PLUGIN_ID, version: PLUGIN_VERSION };
       if (cmd === 'getSnapshot') {
         const [state, roadmapInfo] = await Promise.all([api.getState(sid), api.getRoadmap(sid)]);
-        return { ok: true, scopeId: sid, state, roadmapInfo };
+        return { ok: true, scopeId: sid, state, roadmapInfo,
+          validation:{version:1,protectedLabels:state.weave.threads.filter(x=>x.secret||x.hold||x.important||stageControl(state.weave,x)?.pin).map(x=>x.label),
+            pendingActors:state.weave.actions.filter(x=>['계획','진행','검토'].includes(x.phase)).map(x=>x.name)} };
       }
       if (cmd === 'mark') return api.mark(sid, payload.kind || 'conflict', payload.label || '', payload.status ?? 'resolved');
       if (cmd === 'patchAuthor') return api.patchAuthor(sid, payload.patch || {});
@@ -7296,7 +7572,8 @@ details.sa-more[open] summary::before{content:"▾ "}
           ? formatPlanForPrompt(st.author, cfg, '', 0, { planTurn: st.author.lastPlanTurn, curTurn: st.meta.lastTurnIdx }, { effSteering: eff, roadmap: st.roadmap, storyLang: st.meta.lang || 'ko' })
           : '',
         st.director.lastUpdated ? formatDirectorForPrompt(st.director, cfg) : '',
-        buildLedgerPromptText(buildGuidanceItems(st.ledger, cfg, st.meta.lastTurnIdx), cfg)
+        buildLedgerPromptText(filterStageGroups(buildGuidanceItems(st.ledger, cfg, st.meta.lastTurnIdx),sceneReview(st,cfg)), cfg),
+        sceneReview(st,cfg,{},st.meta.personaName).text
       ].filter(Boolean).join('\n\n');
     };
 
@@ -7449,6 +7726,28 @@ details.sa-more[open] summary::before{content:"▾ "}
       return { ok: true, field: f, value: v };
     };
 
+    const weavePanel=(st,cfg)=>{
+      const w=st.weave,h=escHtml;
+      const review=sceneReview(st,cfg);
+      const btn=(x,mode,label)=>'<button type="button" class="sa-pill" data-ext-action="sa-stage" data-id="'+h(x.id)+'" data-mode="'+mode+'">'+h(label)+'</button>';
+      const row=(title,body)=>'<div class="ext-app-card"><b>'+h(title)+'</b><div>'+body+'</div></div>';
+      const cards=w.actions.map(a=>row(a.name+' · '+a.phase+' · '+a.visibility,
+        h((a.goal&&a.goal!==a.step?a.goal+' → ':'')+a.step+' · T'+a.t+(a.result?' → T'+a.result:'')+(a.failures?' · 실패 '+a.failures+'회':''))));
+      const hooks=w.threads.filter(x=>!stageClosed(st,x)).map(x=>{
+        const c=stageControl(w,x)||{};
+        return row((x.id===review.rotate?'순환 검토 · ':'')+(x.secret||x.hold||review.held.includes(x.id)?'보류':x.hint?'암시됨':'미회수')+' · T'+x.first,
+          h(x.label)+'<div data-ext-form="stage"><input class="ext-app-input" name="gate" value="'+h(c.gate||'')+'" placeholder="필요한 단서 모두 · 장소|인물|사물|사건">'+btn(x,'save','조건 저장')+btn(x,'pin',c.pin?'보호 해제':'중요 보호')+'</div>');
+      });
+      const checks=w.checks.map(x=>{
+        const c=stageControl(w,x)||{};
+        return row(x.kind+' · T'+x.t+' · '+({story:'서사로 처리',keep:'유지',fix:'해석 수정',hold:'보류'}[c.mode]||'검토 대기'),
+          h(x.detail)+'<div data-ext-form="review"><input class="ext-app-input" name="note" value="'+h(c.note||'')+'" placeholder="수정할 서사 해석 · 원본 기억 유지">'+btn(x,'fix','해석 수정')+btn(x,'story','서사로 처리')+btn(x,'keep','유지')+btn(x,'hold','보류')+'</div>');
+      });
+      const faults=w.actions.filter(a=>['발생','완료'].includes(a.phase)&&(!a.evidence||!a.result||a.result<a.t||a.result>st.meta.lastTurnIdx));
+      return '<details class="ext-app-card"><summary>서사 점검 · 행동 '+cards.length+' · 복선 '+hooks.length+' · 확인 '+(checks.length+faults.length)+'</summary>'+
+        '<p>장면 밖 계획은 발생이 확인될 때까지 후보로만 다룹니다. 조건은 이 원장의 자동 암시를 제한합니다.</p>'+
+        faults.map(a=>row('발생 근거 확인',h(a.name))).join('')+checks.join('')+cards.join('')+hooks.join('')+'</details>';
+    };
     sdk.ui.registerApp({
       id: `${PLUGIN_ID}:app`,
       title: 'LIBRA Story Author',
@@ -7491,7 +7790,7 @@ details.sa-more[open] summary::before{content:"▾ "}
 
         const roadmapTabHtml = `<style>${SA_CSS}</style><div class="sa">${nowHtml(st, cfg)}${quickSteeringBarHtml(st, cfg)}${roadmapHtml(st, cfg)}</div>`;
         const directionTabHtml = `<style>${SA_CSS}</style><div class="sa">${miniContextHtml(st, cfg)}<div class="sa-grid">${authorHtml(st.author, cfg)}${directorHtml(st.director, cfg, st)}</div>${injectionPreviewCardHtml(st, cfg, true)}</div>`;
-        const ledgerTabHtml = `<style>${SA_CSS}</style><div class="sa">${ledgerToolbarHtml(st)}<div class="sa-grid">${conflictsHtml(st.ledger, cfg, st.meta.lastTurnIdx, filterQuery, statusMode)}${payoffsHtml(st.ledger, cfg, st.meta.lastTurnIdx, filterQuery, statusMode)}</div>${maintenanceAndMarksHtml(scopeId, st)}</div>`;
+        const ledgerTabHtml = `<style>${SA_CSS}</style><div class="sa">${ledgerToolbarHtml(st)}<div class="sa-grid">${conflictsHtml(st.ledger, cfg, st.meta.lastTurnIdx, filterQuery, statusMode)}${payoffsHtml(st.ledger, cfg, st.meta.lastTurnIdx, filterQuery, statusMode)}</div>${weavePanel(st,cfg)}${maintenanceAndMarksHtml(scopeId, st)}</div>`;
 
         return {
           headerBadges,
@@ -7507,6 +7806,21 @@ details.sa-more[open] summary::before{content:"▾ "}
       onAction: async (action, payload = {}, ctx = {}) => {
         const scopeId = await resolveAppScope(ctx);
         switch (action) {
+          case 'sa-stage': return mutate(scopeId,st=>{
+            const w=st.weave, mode=payload.mode;
+            const x=[...w.threads,...w.checks].find(v=>v.id===payload.id);
+            if(!x||!(w.threads.includes(x)?['pin','save']:['story','keep','hold','fix']).includes(mode))return {ok:false};
+            const edit={...stageControl(w,x),id:x.id,source:x.source};
+            if(mode==='pin')edit.pin=!edit.pin;
+            else if(mode==='save')edit.gate=compactText(payload.gate||'',100);
+            else {
+              edit.mode=mode;
+              edit.note=mode==='fix'?compactText(payload.note||'',96):'';
+              if(mode==='fix'&&!edit.note)return {ok:false,toast:'수정할 해석을 먼저 입력하세요.'};
+            }
+            stagePut(w.controls,edit,48);
+            return {ok:true,toast:'서사 점검에 반영했습니다.'};
+          });
           case 'sa-view': ui.view = payload.view === 'settings' ? 'settings' : 'main'; ui.confirm = ''; return { ok: true };
           case 'sa-confirm': ui.confirm = String(payload.target || ''); return { ok: true };
           case 'sa-cancel': ui.confirm = ''; return { ok: true };
@@ -7681,7 +7995,9 @@ details.sa-more[open] summary::before{content:"▾ "}
           ...Object.entries(st.marks || {}).filter(([, m]) => m && m.status !== 'open').map(([k, m]) => m.label || k.slice(2)),
           ...Object.entries(st.auditResolutions || {}).filter(([k, a]) => a && st.marks?.[k]?.status !== 'open').map(([k, a]) => a.label || k.slice(2))
         ], 64);
+        const review=sceneReview(st,cfg,turnContext,personaName);
         const safeAuthorRaw = sanitizePlanForNpcOnly(st.author, personaName, storyLang);
+        if(review.held.length) safeAuthorRaw.payoffCandidates=ensureArray(safeAuthorRaw.payoffCandidates).filter(s=>!review.held.includes(stageKey(s)));
         const safeAuthor = closedAuditMarkLabels.length ? filterPlanListByLabels(safeAuthorRaw, closedAuditMarkLabels) : safeAuthorRaw;
         const userWantsExit = USER_EXIT_OR_OPEN_RE.test(String(turnContext?.userText || ''));
         const safeDirRaw = sanitizeDirectiveForNpcOnly(st.director, personaName, storyLang);
@@ -7748,6 +8064,13 @@ details.sa-more[open] summary::before{content:"▾ "}
         const activeSceneTimeMatch = /\[ACTIVE SCENE\]\s*\r?\n\[T\d+\s*·\s*(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}|\d{1,2}:\d{2})\s*@/i.exec(String(turnContext?.memory?.dynamicBlock || ''));
         const curLoc = textOf(turnContext?.lastSceneHead?.loc || turnContext?.continuityState?.narrative?.sceneLoc || activeSceneLocMatch?.[1] || turnContext?.location || '');
         const curTime = textOf(turnContext?.lastSceneHead?.time || turnContext?.continuityState?.narrative?.sceneTime || activeSceneTimeMatch?.[1] || '');
+        const allowReview=rows=>{
+          if(!review.text||isPersonaScriptedLine(review.text,personaName)||review.subject&&(closedMatcher?.(review.subject)||isPersonaScriptedLine(review.subject,personaName)))return false;
+          if(review.subject&&ensureArray(safeAuthor.doNotResolveYet).some(x=>normLedgerDupKey(x)===normLedgerDupKey(review.subject)))return false;
+          const terms=rows.map(d=>d.text||d.params?.beat||'');
+          if(review.subject&&terms.some(s=>normLedgerDupKey(s).includes(normLedgerDupKey(review.subject))))return false;
+          return !totalBudget||terms.reduce((n,x)=>n+x.length,0)+review.text.length+32<=totalBudget;
+        };
         if (turnContext?.directiveCompiler === true) {
           const { makeDirective, makeFact } = LibraLink.utils.directives;
           const directives = [];
@@ -7935,7 +8258,7 @@ details.sa-more[open] summary::before{content:"▾ "}
                 facts.push(makeFact({
                   key: `story:hold:${idx}`,
                   category: 'story',
-                  priority: 61,
+                  priority: 69,
                   text: storyLang === 'ja' ? `未解決維持: ${txt}` : (storyLang === 'en' ? `Hold open: ${txt}` : `보류 떡밥: ${txt}`),
                 }));
               }
@@ -8118,7 +8441,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           }
 
           if (cfg.ledgerEnabled !== false) {
-            const groups = buildGuidanceItems(st.ledger, cfg, curTurn);
+            const groups = filterStageGroups(buildGuidanceItems(st.ledger, cfg, curTurn),review);
             const excludeSet = new Set();
             if (planActive) {
               for (const x of [safeAuthor.currentArc, safeAuthor.narrativeGoal, safeAuthor.primaryTension, ...ensureArray(safeAuthor.activeTensions), ...ensureArray(safeAuthor.doNotResolveYet), ...ensureArray(safeAuthor.payoffCandidates), ...ensureArray(safeAuthor.nextBeats)]) {
@@ -8174,6 +8497,8 @@ details.sa-more[open] summary::before{content:"▾ "}
             }
           }
 
+          if(allowReview([...directives,...facts,...out]))
+            directives.push(makeDirective({kind:'style',priority:44,directiveKey:'story:scene-review',text:review.text,source:PLUGIN_ID}));
           if (directives.length || facts.length) {
             out.push({
               id: `${PLUGIN_ID}:live`,
@@ -8251,7 +8576,7 @@ details.sa-more[open] summary::before{content:"▾ "}
           }
         }
         if (cfg.ledgerEnabled !== false) {
-          const groups = buildGuidanceItems(st.ledger, cfg, curTurn);
+          const groups = filterStageGroups(buildGuidanceItems(st.ledger, cfg, curTurn),review);
           const excludeSet = new Set();
           if (planActive) {
             for (const x of [safeAuthor.currentArc, safeAuthor.narrativeGoal, safeAuthor.primaryTension, ...ensureArray(safeAuthor.activeTensions), ...ensureArray(safeAuthor.doNotResolveYet), ...ensureArray(safeAuthor.payoffCandidates), ...ensureArray(safeAuthor.nextBeats)]) {
@@ -8273,6 +8598,8 @@ details.sa-more[open] summary::before{content:"▾ "}
           const clipped = Boolean(ledgerBudget > 0 && unclippedLen > ledgerBudget);
           if (text) out.push({ id: `${PLUGIN_ID}:ledger`, tier: 'live', label: 'storyLedger', priority: 'optional', relevance: 0.46, weightBoost: -0.04, clipped, text });
         }
+        if(allowReview(out))
+          out.push({id:PLUGIN_ID+':review',tier:'live',label:'storyReview',priority:'optional',relevance:0.39,text:'[Story direction] '+review.text});
         return out;
       },
       onTurnAnalyzed: (payload = {}) => handleTurn(payload),
@@ -8290,7 +8617,7 @@ details.sa-more[open] summary::before{content:"▾ "}
       },
       onColdStart: async (payload = {}) => {
         const sid = scopeOf(payload);
-        const res = await rebuild(sid);
+        const res = await rebuild(sid, { isRevert: payload?.reason === 'memory-refresh' });
         if (payload?.reason === 'bulk-catchup' && (settings().authorEnabled !== false || settings().directorEnabled !== false)) {
           planQueue.schedule(sid);
         }

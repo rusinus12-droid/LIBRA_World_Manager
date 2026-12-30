@@ -1,0 +1,116 @@
+{
+  "dense": true,
+  "instructed": true,
+  "sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "size": [
+    419,
+    369,
+    663,
+    629,
+    680,
+    675,
+    689,
+    681,
+    509,
+    568
+  ],
+  "questions": 1986,
+  "ms": {
+    "median": 21.381400000000212,
+    "p95": 23.299200000001292,
+    "sum": 39733.156399999956
+  },
+  "heldOut": {
+    "n": 1150,
+    "excluded": 5,
+    "hit1": 44.43,
+    "hit5": 75.57,
+    "hit10": 84.43,
+    "recall10": 76.88,
+    "all10": 70.09,
+    "excerptHit": 58.78,
+    "excerptAll": 46.52,
+    "hits10": 971,
+    "excerpts": 676
+  },
+  "normal": {
+    "n": 1533,
+    "excluded": 7,
+    "hit1": 45.14,
+    "hit5": 75.8,
+    "hit10": 84.87,
+    "recall10": 77.78,
+    "all10": 71.3,
+    "excerptHit": 58.64,
+    "excerptAll": 47.03,
+    "hits10": 1301,
+    "excerpts": 899
+  },
+  "categories": [
+    {
+      "n": 280,
+      "excluded": 2,
+      "hit1": 35.71,
+      "hit5": 71.43,
+      "hit10": 84.29,
+      "recall10": 55.12,
+      "all10": 28.21,
+      "excerptHit": 50.36,
+      "excerptAll": 7.5,
+      "hits10": 236,
+      "excerpts": 141
+    },
+    {
+      "n": 321,
+      "excluded": 0,
+      "hit1": 50.16,
+      "hit5": 76.64,
+      "hit10": 84.74,
+      "recall10": 81.83,
+      "all10": 79.13,
+      "excerptHit": 61.99,
+      "excerptAll": 55.45,
+      "hits10": 272,
+      "excerpts": 199
+    },
+    {
+      "n": 92,
+      "excluded": 4,
+      "hit1": 25,
+      "hit5": 45.65,
+      "hit10": 57.61,
+      "recall10": 45.42,
+      "all10": 36.96,
+      "excerptHit": 34.78,
+      "excerptAll": 18.48,
+      "hits10": 53,
+      "excerpts": 32
+    },
+    {
+      "n": 840,
+      "excluded": 1,
+      "hit1": 48.57,
+      "hit5": 80.24,
+      "hit10": 88.1,
+      "recall10": 87.32,
+      "all10": 86.43,
+      "excerptHit": 62.74,
+      "excerptAll": 60.12,
+      "hits10": 740,
+      "excerpts": 527
+    },
+    {
+      "n": 446,
+      "excluded": 0,
+      "hit1": 16.82,
+      "hit5": 53.81,
+      "hit10": 73.54,
+      "recall10": 72.87,
+      "all10": 72.2,
+      "excerptHit": 31.84,
+      "excerptAll": 31.17,
+      "hits10": 328,
+      "excerpts": 142
+    }
+  ]
+}

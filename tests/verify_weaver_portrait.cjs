@@ -9,6 +9,17 @@ const extract = (start,end) => src.slice(src.indexOf(start),src.indexOf(end,src.
 const js = extract('  function locatePortraitPart','  class MultiStage') +
   extract('    const portraitAligner =','    const imageSizeOf =');
 async function testPortrait() {
+  function assertFixed(actor){
+    const surface=actor.surface;
+    const src=actor.baseEl.src;
+    actor.setPointer(1,-1);
+    actor.setIntimacy({active:true,pace:1,intensity:1});
+    for(let i=0;i<90;i++){
+      actor.update(1/30,true,false);
+      if(!surface.fixed || actor.baseEl.src!==src || actor.baseEl.style.visibility==='hidden' ||
+        surface.canvas.style.display!=='none' || actor.cam.style.transform!=='none') throw Error('background drift');
+    }
+  }
   // Unregistered faces, varying roll, palette, eye geometry and occlusion.
   function drawFace(angle,skin,iris,lip,shape,cover=''){
     const c=document.createElement('canvas');c.width=256;c.height=300;
@@ -96,6 +107,7 @@ async function testPortrait() {
       if(!stage.baseEl.complete) await new Promise(ok=>stage.baseEl.onload=ok);
       stage.phase=0;stage.nextBlink=10;stage.time=0;stage.update(.01,true,false);
       const surf=stage.surface;
+      if(surf.fixed){assertFixed(stage);stage.destroy();continue;}
       if(surf?.rig?.profile!=='resting-headband')throw Error('missing resting pose '+w);
       const frame=()=>surf.ctx.getImageData(0,0,w,base.height).data;
       const first=frame();
@@ -169,11 +181,11 @@ async function testPortrait() {
     const sheet=document.createElement('canvas');sheet.width=550;sheet.height=21*64;
     const pen=sheet.getContext('2d');
     for(const [name,url] of poses) {
-      actor.setBase(url);
+      await actor.setBase(url);
       if(!actor.baseEl.complete)await new Promise((ok,fail)=>{actor.baseEl.onload=ok;actor.baseEl.onerror=fail;});
       actor.setTalking(false);actor.nextBlink=actor.time+2;
       actor.update(.04,true,false);
-      const s=actor.surface,r=s.rig;
+      const s=actor.surface,r=s.rig || portraitLandmarks(s.paint,s.buffer.width,s.buffer.height);
       if(!s.key || s.url!==url) throw Error(name+' stale base');
       if(r?.profile!==name)throw Error('profile '+name+' '+r?.profile);
       const scaled=document.createElement('canvas');
@@ -194,7 +206,7 @@ async function testPortrait() {
       const blink=diff(rest,sample(1));
       actor.lid=0;actor.setTalking(true);actor.update(.08,true,false);actor.time-=.08;s.draw(actor,0,0,0);
       const lips=diff(rest,sample(2));
-      if(Boolean(lips)!==Boolean(r.mouth) || Boolean(blink)===r.closed)throw Error(name+' facial movement '+blink+' '+lips);
+      if(lips || blink)throw Error(name+' facial movement '+blink+' '+lips);
       pen.fillText(name,460,results.length*64+32);
       const pt=p=>p?[Math.round(p.x/k),Math.round(p.y/k)].join(','):'-';
       results.push([name,...(r?.eyes||[]).map(pt),pt(r?.mouth),blink,lips].join(' '));
@@ -212,13 +224,14 @@ async function testPortrait() {
       await a.load({baseUrl:crop.toDataURL(),motionRig:true});
       if(!a.baseEl.complete)await new Promise(ok=>a.baseEl.onload=ok);
       a.update(.016,true,false);
+      if(a.surface.fixed){assertFixed(a);continue;}
       const rig=a.surface.rig,k=width/584;
       if(!rig?.mouth || Math.hypot(rig.mouth.x/k-316,rig.mouth.y/k-215)>4)
         throw Error(width+' mouth '+JSON.stringify(rig,(key,value)=>key==='fringe'?undefined:value));
       const sample=()=>a.surface.canvas.getContext('2d').getImageData(311*k,216*k,10*k,6*k).data.filter((v,i)=>i%4===1 && v<140).length;
       const rest=sample();
       a.setTalking(true);a.update(.08,true,false);
-      if(sample()<=rest+4) throw Error(width+' static lips');
+      if(Math.abs(sample()-rest)>4) throw Error(width+' unexpected lip movement');
       a.setTalking(false);a.update(.04,true,false);
       if(sample()>rest+3) throw Error('speech did not stop');
       const regions=[[135,550,112,216],[248,390,145,154],[224,776,223,66]];
@@ -247,7 +260,8 @@ async function testPortrait() {
       const actor=new CompositeStage(document.createElement('div'),document);
       await actor.load({baseUrl:crop.toDataURL(),motionRig:true});
       if(!actor.baseEl.complete) await new Promise(ok=>actor.baseEl.onload=ok);actor.update(.01,true,false);
-      const rig=actor.surface.rig;
+      if(actor.surface.fixed){assertFixed(actor);continue;}
+      const rig=actor.surface.rig || portraitLandmarks(actor.surface.paint,actor.surface.buffer.width,actor.surface.buffer.height);
       const label=name+' '+scale;
       if(!rig) throw Error(label+' missing eyes');
       const sample=()=>centers.map(([px,py],i)=>{
@@ -261,7 +275,7 @@ async function testPortrait() {
       });
       const open=sample();actor.nextBlink=actor.time;actor.update(.06,true,false);
       const shut=sample();actor.update(.18,true,false);const again=sample();
-      if(open.some((n,i)=>n<5 || shut[i]>n*.18 || again[i]<n*.65)) throw Error(label+' blink '+JSON.stringify({open,shut,again}));
+      if(open.some((n,i)=>n<5 || shut[i]<n*.65 || again[i]<n*.65)) throw Error(label+' blink '+JSON.stringify({open,shut,again}));
     }
   }
   const c=document.createElement('canvas');
@@ -283,6 +297,29 @@ async function testPortrait() {
   if(await portraitAligner(url)(tile.toDataURL(),'happy')) throw Error('displaced jaw accepted');
   t.fillStyle='lime'; t.fillRect(0,0,96,96);
   if(await portraitAligner(url)(tile.toDataURL(),'happy')) throw Error('unmatched crop accepted');
+  const room=document.createElement('canvas');
+  room.width=c.width;room.height=c.height;
+  const wall=room.getContext('2d');
+  wall.fillStyle='#f8f5f6';wall.fillRect(0,0,192,288);wall.drawImage(c,0,0);
+  const plain=new CompositeStage(document.createElement('div'),document);
+  await plain.load({baseUrl:room.toDataURL(),motionRig:true});
+  await plain.baseEl.decode();
+  plain.update(.016,true,false);
+  if(plain.surface.fixed || plain.surface.canvas.style.display==='none')throw Error('flat white portrait frozen');
+  plain.destroy();
+  wall.fillStyle='#dbba88';wall.fillRect(0,0,192,288);wall.drawImage(c,0,0);
+  for(const background of [room.toDataURL(),backgroundUrl].filter(Boolean)){
+    const still=new CompositeStage(document.createElement('div'),document);
+    await still.load({baseUrl:background,motionRig:true});
+    await still.baseEl.decode();
+    assertFixed(still);
+    await still.setBase(url);
+    still.update(.016,true,false);
+    if(still.surface.fixed || still.surface.canvas.style.display==='none')throw Error('transparent motion not restored');
+    await still.setBase(background);
+    assertFixed(still);
+    still.destroy();
+  }
   const s=new CompositeStage(document.createElement('div'),document);
   await s.load({baseUrl:url,motionRig:true,faceUrls:{happy:patch},alignedUrls:[patch]});
   s.currentEmotion='happy'; s._syncFace();
@@ -307,18 +344,41 @@ async function testPortrait() {
   await dark.baseEl.decode();
   dark.update(.01,true,false);
   if(!dark.surface.rig) throw Error('dark eyes not detected');
-  const channel=(x,y)=>dark.surface.canvas.getContext('2d').getImageData(x,y,1,1).data[1];
-  const open=channel(75,68),rest=channel(96,96),cheek=channel(75,83);
-  dark.nextBlink=dark.time;
-  dark.update(.06,true,false);
-  if(channel(75,68)<open+80) throw Error('eye did not close');
-  dark.update(.18,true,false);
-  if(channel(75,68)>open+20) throw Error('eye did not reopen');
-  dark.setTalking(true);dark.update(.08,true,false);
-  if(channel(96,96)>rest-30) throw Error('speech did not open mouth');
-  dark.setTalking(false);dark.applyJevVisual({emotion:'shy'});
-  dark.applyJevVisual({thrust:0});dark.update(.02,true,false);
-  if(channel(75,83)>cheek-25) throw Error('emotion did not persist');
+  const renderStill=()=>{
+    dark.surface.draw(dark,0,0,0);
+    return dark.surface.canvas.toDataURL();
+  };
+  const still=renderStill();
+  dark.lid=1;
+  if(renderStill()!==still) throw Error('synthetic blink');
+  dark.lid=0;dark.aperture=1;
+  if(renderStill()!==still) throw Error('synthetic mouth');
+  dark.aperture=0;dark.currentEmotion='shy';
+  if(renderStill()!==still) throw Error('synthetic expression');
+  dark.surface.draw(dark,1,0,0);
+  const inhale=dark.surface.canvas.toDataURL();
+  dark.surface.draw(dark,-1,0,0);
+  if(inhale===dark.surface.canvas.toDataURL()) throw Error('static breathing');
+  dark.setIntimacy({active:true,pace:.5,intensity:1,position:'standing'});
+  const heights=[];
+  for(let i=0;i<120;i++){
+    dark.update(1/60,true,false);
+    heights.push(dark.bodyRise);
+  }
+  if(Math.min(...heights)>-.009 || Math.max(...heights)<.009) throw Error('vertical motion');
+  const phaseBefore=dark.rhythmPhase;
+  dark.setIntimacy({active:true,pace:1});
+  dark.update(1/60,true,false);
+  if(Math.abs(Math.sin(dark.rhythmPhase-phaseBefore)-Math.sin(1.65*Math.PI/30))>1e-6) throw Error('pace discontinuity');
+  dark.setIntimacy({active:false});
+  for(let i=0;i<60;i++) dark.update(1/60,true,false);
+  if(!dark.surface?.key || Math.abs(dark.shoulderRise)>.0001) throw Error('motion did not settle');
+  const oldBase=dark.baseEl;
+  const late=dark.setBase(patch);
+  if(dark.baseEl!==oldBase) throw Error('frame cleared before decode');
+  await dark.setBase(oldBase.src);
+  if(await late || dark.baseEl!==oldBase) throw Error('stale asset swap');
+  if(!await dark.setBase(patch) || dark.baseEl.src!==patch) throw Error('asset did not switch');
   if (portrait) {
     const original=new Image();
     await new Promise((ok,fail)=>{original.onload=ok;original.onerror=fail;original.src=portrait;});
@@ -354,23 +414,12 @@ async function testPortrait() {
     if (!rig) throw Error('No facial landmarks');
     const sheet=document.createElement('canvas');
     sheet.width=900;sheet.height=180;
-    const capture=i=>sheet.getContext('2d').drawImage(actor.surface.frame && (actor.lid || actor.aperture) ? actor.surface.frame : actor.surface.buffer,258,166,300,180,i*300,0,300,180);
+    const capture=i=>sheet.getContext('2d').drawImage(actor.surface.buffer,258,166,300,180,i*300,0,300,180);
     capture(0);
     actor.nextBlink=actor.time;
     actor.update(.06,true,false);capture(1);
     actor.update(.16,true,false);actor.setTalking(true);actor.update(.09,true,false);capture(2);
-    const pixels=sheet.getContext('2d').getImageData(0,0,900,180).data;
-    const blueCount=(offset)=>{
-      let count=0;
-      for(let y=54;y<93;y++)for(let x=82;x<219;x++){
-        const i=(y*900+x+offset)*4;
-        if(pixels[i+2]-pixels[i]>48 && pixels[i+1]-pixels[i]>24) count++;
-      }
-      return count;
-    };
-    if(blueCount(0)<100 || blueCount(300)>blueCount(0)*.04) throw Error('iris still visible');
-    const lip=(143*900+153)*4;
-    if(pixels[lip+1]-pixels[lip+2401]<50)throw Error('mouth did not open');
+    if(actor.surface.frame) throw Error('unexpected procedural face');
     actor.setTalking(false);actor.update(.03,true,false);
     if(actor.aperture || actor.lid) throw Error('rest pose');
     document.body.textContent=JSON.stringify(rig,(k,v)=>k==='fringe'?undefined:v)+'|'+sheet.toDataURL();
@@ -384,6 +433,7 @@ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'weaver-canvas-'));
 const file=path.join(dir,'portrait.html');
 fs.writeFileSync(file,`<body>running<script>
 const poses=${JSON.stringify(poses)};
+const backgroundUrl=${JSON.stringify(process.env.WEAVER_BACKGROUND?'data:image/png;base64,'+fs.readFileSync(process.env.WEAVER_BACKGROUND).toString('base64'):'')};
 const sideUrl=${JSON.stringify(process.env.WEAVER_SIDE?'data:image/png;base64,'+fs.readFileSync(process.env.WEAVER_SIDE).toString('base64'):'')};
 const restingUrl=${JSON.stringify(process.env.WEAVER_RESTING?'data:image/png;base64,'+fs.readFileSync(process.env.WEAVER_RESTING).toString('base64'):'')};
 const tilted=${JSON.stringify(process.env.WEAVER_TILTED?'data:image/png;base64,'+fs.readFileSync(process.env.WEAVER_TILTED).toString('base64'):'')};
@@ -395,11 +445,13 @@ const scene=${JSON.stringify(process.env.WEAVER_SCENE?'data:image/png;base64,'+f
 const portrait=${JSON.stringify(process.argv[3]?'data:image/png;base64,'+fs.readFileSync(process.argv[3]).toString('base64'):'')};
 const getDocSafe=()=>document,textOf=String,ensureArray=x=>x||[],gwVisualRandom=()=>0.5,clamp=(x,a,b)=>Math.max(a,Math.min(x,b));
 ${js}
-(${testPortrait})().catch(e=>document.body.textContent='FAIL '+e.stack);
+const tick=setInterval(()=>{},5);
+(${testPortrait})().catch(e=>document.body.textContent='FAIL '+e.stack).finally(()=>clearInterval(tick));
 </script>`);
 const browser=process.argv[2] || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+new Function(js+"\n("+testPortrait.toString()+")();");
 const output=execFileSync(browser,['--headless','--disable-gpu','--no-first-run','--user-data-dir='+path.join(dir,'profile'),
-  '--virtual-time-budget=5000','--dump-dom',require('node:url').pathToFileURL(file).href],{encoding:'utf8',maxBuffer:64*1024*1024,timeout:20000,windowsHide:true});
+  '--virtual-time-budget=60000','--dump-dom',require('node:url').pathToFileURL(file).href],{encoding:'utf8',maxBuffer:64*1024*1024,timeout:20000,windowsHide:true});
 if(process.argv[3] || poses.length) {
   const match=output.match(/<body>(.*?)\|data:image\/png;base64,([^<]+)/);
   if(!match) throw Error(output.slice(0,400));
@@ -408,5 +460,5 @@ if(process.argv[3] || poses.length) {
   console.log(path.join(dir,'frames.png'));
   process.exit(0);
 }
-assert.match(output,/<body>PASS portrait<\/body>/,output.slice(0,300));
+assert.match(output.slice(0,300),/<body>PASS portrait<\/body>/);
 console.log('PASS Chromium portrait registration, mismatched crop rejection, motion and reduced motion');

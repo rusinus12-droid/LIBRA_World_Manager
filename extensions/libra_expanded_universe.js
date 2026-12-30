@@ -2,7 +2,7 @@
 //@display-name LIBRA Expanded Universe (EU)
 //@author rusinus12-droid
 //@api 3.0
-//@version 2.3.0
+//@version 2.4.0
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/LIBRA_World_Manager/main/extensions/libra_expanded_universe.js
 //@allowed-ipc libra_world_manager libra_game_weaver_v3
 
@@ -1380,6 +1380,22 @@
                   ensureAppShellStyle(doc);
                   doc.body.appendChild(el);
                   const rendered = await render(ctx?.tab || '');
+                  const settingKey = String(ctx?.setting || '');
+                  if (settingKey) {
+                      // A settings deep link from the core can carry an exact field key.
+                      // The app owns this document, so scroll/focus here instead of reaching in
+                      // from the World Manager realm (which cannot query another plugin's DOM).
+                      try {
+                          const nodes = el.querySelectorAll?.('[data-ext-setting], [data-ext-change="ec-setting"][data-key]') || [];
+                          for (const node of nodes) {
+                              const key = node.getAttribute?.('data-ext-setting') || node.getAttribute?.('data-key');
+                              if (key !== settingKey) continue;
+                              node.scrollIntoView?.({ block: 'center' });
+                              node.focus?.();
+                              break;
+                          }
+                      } catch (_) {}
+                  }
                   if (appState) appState.unbindLive = bindAiLive(aiActivity, () => appState?.el, esc);
                   try { await api()?.showContainer?.('fullscreen'); } catch (_) {}
                   return { ok: true, title: rendered?.view?.title || appSpec.title, tabs: (rendered?.tabs || []).map(t => ({ id: t.id, label: t.label })) };
@@ -1960,17 +1976,66 @@
       return Object.freeze({ define, version: '1.7.2', CORE_PLUGIN, CHANNEL, PROTOCOL, CONFIG: SDK_CONFIG, utils: Utils });
   })();
   // </libra-link-sdk>
+  // <libra-context>
+  // Generated from sdk/libra-context.js by tools/sync-context.cjs
+  const LibraContext = (() => {
+    const rows = x => Array.isArray(x) ? x : x && typeof x === 'object' ? Object.values(x) : [];
+    const sensitive=/미공개|비밀|숨겨진|secret|hidden/i;
+    const str = (v,n=96) => typeof v==='string' && !sensitive.test(v) ? v.replace(/\s+/g,' ').trim().slice(0,n) : '';
+    const safe = v => !!v && !v.hidden && !v.private && !v.secret && v.visibility!=='미공개' && ![v.label,v.text,v.title,v.name,v.content,v.summary,typeof v==='string'?v:''].some(x=>typeof x==='string'&&sensitive.test(x));
+    const state = snap => snap?.state || snap || {};
+    const list = (xs,n=3) => rows(xs).filter(safe).map(x=>str(x.label||x.text||x.title||x.summary||x.name||x,72)).filter(Boolean).slice(0,n);
+    const story = snap => {
+      const s=state(snap), r=snap?.roadmapInfo?.roadmap||s.roadmap||snap?.roadmapInfo||{}, l=s.ledger||{};
+      const protectedLabels=new Set(rows(s.weave?.threads).filter(x=>x&&(x.secret||x.hold)).map(x=>x.label));
+      const active=x=>x&&!protectedLabels.has(x.label||x)&&!['paid','resolved','dropped','expired','dormant','hidden','closed'].includes(x.status);
+      const beat=str(s.author?.nextBeats?.[0]||s.author?.nextBeat||s.nextBeat||s.currentBeat);
+      return {beat,director:str(s.director?.sceneMandate||s.director?.note||s.directorNote),direction:str(s.steering?.direction||s.direction),
+        short:str(r.shortTerm?.beats?.[0]||r.shortTerm?.objective||r.shortTerm||r.short)||beat,
+        mid:str(r.midTerm?.objective||r.midTerm?.title||r.midTerm||r.mid),
+        long:str(r.longTerm?.arc||r.longTerm?.title||r.longTerm||r.long),
+        conflicts:list(rows(l.conflictTraces||s.conflicts).filter(active),4),
+        threads:list(rows(l.payoffTracker||s.threads||s.foreshadowing||s.openHooks||l.openThreads).filter(x=>active(x)&&!['doNotResolveYet','continuityLock'].includes(x.kind)&&x.source!=='director'),4)};
+    };
+    const world = (snap,validation=snap?.validation) => {
+      const s=state(snap), loc=str(s.meta?.lastLoc), b=s.book||{};
+      const local=x=>!loc||x.name===loc||x.region===loc||x.location===loc||x.subject===loc||rows(x.regions).includes(loc);
+      return {loc,clocks:list(rows(s.clocks).filter(x=>x&&!x.done&&(!x.status||x.status==='open'))),
+        events:list(rows(s.events).filter(x=>x&&!x.closed).slice(-3).reverse()),
+        ripples:list(rows(s.ripples).filter(x=>x&&!x.mended&&local(x)&&(validation?.activeRipples?.includes(x.id)??(x.permanent||x.category==='rule'||Number(s.meta?.lastTurnIdx||0)-Number(x.startTurn||0)<Number(x.durationTurns||10))))),
+        items:rows(b.items).filter(safe).filter(local).slice(-4).map(x=>str([x.name,x.owner,x.status,x.location].filter(Boolean).join(' · '))),
+        weather:str(rows(b.sky).find(x=>safe(x)&&x.name===loc&&x.time===s.timeline?.current)?.text,60),
+        groups:rows(s.factions).filter(safe).filter(local).slice(0,3).map(x=>str(x.name)+(Number.isFinite(x.disposition)?' '+x.disposition:''))};
+    };
+    const validate=(snap,kind,scope)=>{
+      const s=state(snap);
+      if(!snap||snap.ok===false||scope&&[snap.scopeId,s.scopeId].some(x=>x&&x!==scope))return false;
+      return !!({story:s.ledger||s.author,entity:s.entities,world:s.regions||s.rules||s.ripples}[kind])&&
+        (!s.version||Number(s.version)<=({story:3,entity:2,world:2}[kind]));
+    };
+    const revision=snap=>{const v=state(snap);return [v.scopeId,v.version,v.updatedAt,v.meta?.lastTurnIdx,snap?.validation?.revision].join('|');};
+    const join=parts=>[...new Set(parts.filter(Boolean))].join(' / ');
+    const flight=()=>{const active=new Map();return (key,fn)=>{
+      if(active.has(key))return active.get(key);
+      const job=Promise.resolve().then(fn).finally(()=>active.delete(key));
+      active.set(key,job);return job;
+    };};
+    return Object.freeze({schema:1,story,world,validate,revision,rows,str,safe,join,flight});
+  })();
+  // </libra-context>
 
-  // LIBRA Expanded Universe (EU) v2.3.0
+  // LIBRA Expanded Universe (EU) v2.4.0
   // Proposes layered character & world lore entries by reading Entity Core, World Core,
   // Story Author, Overseer, long-term memory, and existing RisuAI canon/lorebook context.
+  // Users can also write their own entries with built-in authoring guidelines, draft lint,
+  // local auto-fix and an optional AI polish pass.
   // Approved entries are written ONLY into this chat's RisuAI lorebook (chat.localLore)
   // with keyword activation (alwaysActive: false), so RisuAI injects them only when triggered.
   // This plugin declares no prompt:* capability.
 
   const PLUGIN_ID = 'libra.expanded.universe';
   const PLUGIN_NAME = 'libra_expanded_universe';
-  const PLUGIN_VERSION = '2.3.0';
+  const PLUGIN_VERSION = '2.4.0';
   const STORAGE_KEY = 'state_v1';
   const LORE_ID_PREFIX = 'libra-eu:';
   const EVENT_LORE_PREFIX = 'libra-eu:ev:';
@@ -2006,6 +2071,54 @@
     { id: 'armed', label: '다음 턴 즉시 투입', icon: '⚡', desc: '장전하면 다음 응답에 바로 사건이 전개되도록 주입 (1회 소진)' }
   ]);
   const EVENT_MODE_MAP = Object.freeze(Object.fromEntries(EVENT_TRIGGER_MODES.map(m => [m.id, m])));
+
+  // User-facing authoring guidelines for manually written lorebook entries.
+  // The same rules are used by draft linting and the AI polish prompt.
+  const AUTHORING_GUIDE = Object.freeze({
+    intro: 'AI 제안을 기다리지 않고 내가 원하는 설정을 직접 쓸 수 있습니다. 아래 기준을 지키면 EU가 채팅 로어북에 넣어도 장면마다 안정적으로 발동합니다.',
+    principles: Object.freeze([
+      '1항목 = 1가지 지속 설정. 이번 장면의 사건 요약이 아니라, 앞으로 여러 장면에서 반복 적용되는 사실·성향·규칙을 씁니다.',
+      '{{user}}의 행동·대사·감정을 고정하지 않습니다. {{user}}는 성향·평판·관계의 대상으로만 언급하고, 실제 행동의 주체는 {{char}}와 주변 인물로 둡니다.',
+      '기존 정사·로어북과 충돌·중복 금지. 캐릭터 카드 설명·시나리오·기존 로어북에 없는 새로운 이면과 디테일만 더합니다.',
+      '키워드로만 켜지는 설정입니다. 대화에 주키(또는 주키+보조키)가 등장할 때만 주입되며, 항상 켜지는 설명서가 아닙니다.',
+      '2~5문장, 200~600자 권장. 추상적 미사여구보다 장면에서 바로 쓸 수 있는 구체적 사실·인과·행동 경향을 씁니다.'
+    ]),
+    categories: Object.freeze({
+      character: Object.freeze({
+        write: Object.freeze(['과거의 원인 → 현재의 성향·습관·약점·역린', '사연 있는 소품·말버릇·특정 상황에서 드러나는 반응', '인물이 스스로를 어떻게 여기는지(자기서사)']),
+        avoid: Object.freeze(['오늘 이 장면에서만 일어난 감정·행동', '{{user}}가 ~한다는 식의 행동 고정', '카드에 이미 있는 성격을 말만 바꾼 반복']),
+        example: '비 오는 날이면 왼쪽 손목의 옛 흉터를 감추려 소매를 당긴다. 과거의 실패를 인정하지 않으려는 자존심 때문이며, 타인이 흉터를 알아보면 화제를 돌린다.'
+      }),
+      relation: Object.freeze({
+        write: Object.freeze(['{{user}}의 어떤 면모·입장·인연 때문에 → 어떤 감정·가치관이 생겼고 → 어떻게 접촉하거나 거리를 두는가', '호칭·말투·마찰선·질투/경계의 조건', '관계가 깊어질 때와 끊길 때의 행동 원리']),
+        avoid: Object.freeze(['{{user}}가 먼저 고백한다는 식의 사건 고정', '호감 수치만 있고 행동 근거가 없는 서술', '조연 한 명에게만 종속된 설정(범용이면 {{char}} 사용)']),
+        example: '{{user}}가 약속을 가볍게 넘기지 않는 태도 때문에 {{char}}는 {{user}}를 믿을 수 있는 몇 안 되는 사람으로 여긴다. 그래서 사소한 용건을 핑계로 먼저 말을 걸지만, 실망할 일이 생기면 평소보다 짧고 딱딱한 말투로 거리를 둔다.'
+      }),
+      place: Object.freeze({
+        write: Object.freeze(['지명의 기본 성격·분위기·시간대', '유명한 명물·먹거리·소문·금기', '내부 세부 스팟 2~3곳과 장면 활용 포인트']),
+        avoid: Object.freeze(['한 장면에서만 쓰는 동선·사건', "지명 없이 '어떤 장소'로만 서술", '기존 로어북의 장소 설명을 그대로 반복']),
+        example: '종탑 광장은 해 질 녘 종소리와 노점 등불로 유명하다. 광장 북쪽 계단은 전망이 트여 데이트 장소로, 남쪽 뒤뜰 벤치는 인적이 드물어 은밀한 대화에 쓰인다. 자정 이후에는 암묵적으로 불을 켜지 않는다.'
+      }),
+      world: Object.freeze({
+        write: Object.freeze(['세력·조직의 목표·내부 구조·이해관계', '생활 규칙·비공식 금기·처벌·소문', '사연 있는 오브젝트·의식·거래 관행']),
+        avoid: Object.freeze(['세계관 전체를 한 항목에 몰아넣기', '1회성 전쟁·재난 사건의 대본', '기존 규칙과 모순되는 예외']),
+        example: '종지기 조합은 종탑 열쇠를 관리하며, 열쇠를 빌리려면 조합원 한 명의 보증이 필요하다. 자정 이후 종탑 출입은 금기로 여겨지고, 이를 어긴 사람은 다음 날 광장 노점에서 물건을 팔 수 없다는 소문이 돈다.'
+      })
+    }),
+    keywordRules: Object.freeze([
+      '주키는 대화에 실제로 등장할 2글자 이상의 고유명사·호칭·상황어로 2~4개.',
+      '인물 이름처럼 흔한 주키는 보조키(AND)에 감정·상황·관계 단어 2~4개를 넣어 매 턴 오발동을 막습니다.',
+      '지명은 보조키 없이(selective 끄기) 단독 발동을 권장합니다. 흔한 지명은 보조키를 붙이세요.',
+      '1글자 단어(비, 밤, 눈, 손, 문)와 흔한 단어(시선, 기억, 생각, 사람)는 주키로 쓰지 않습니다.',
+      '키에는 {{...}} CBS를 넣지 않습니다. 정규식은 정말 필요할 때만 사용합니다.'
+    ]),
+    mistakes: Object.freeze([
+      Object.freeze({ bad: "'세라는 오늘 {{user}}를 보고 웃었다.'", good: "'세라는 긴장하거나 호감을 느낄 때 웃는 대신 손끝으로 옷깃을 만진다.'" }),
+      Object.freeze({ bad: "'이번 장면에서 둘은 키스한다.'", good: "'{{char}}는 {{user}}와의 거리가 가까워지면 먼저 물러서지만, {{user}}가 한 걸음 더 다가오면 망설이다 받아들인다.'" }),
+      Object.freeze({ bad: "'비', '밤', '눈'을 주키로 사용", good: "'빗소리', '자정', '눈보라'처럼 구체적으로" }),
+      Object.freeze({ bad: '기존 카드의 성격을 길게 반복', good: '카드에 없는 과거사·습관·관계 원리를 추가' })
+    ])
+  });
 
   // High-frequency Korean/English words that cause excessive substring false positives as standalone primary keys.
   const COMMON_SUBSTRING_RISKS = new Set([
@@ -2069,6 +2182,35 @@
     .eu-quick-chip.is-active{border-color:var(--ext-accent);background:var(--ext-accent);color:#0d1016;font-weight:600}
     .eu-auto-box{margin-top:10px;padding:10px 12px;border-radius:var(--lb-r-md);border:1px solid var(--lb-line2);background:var(--lb-field);display:flex;flex-direction:column;gap:8px}
     .eu-auto-box.is-on{border-color:color-mix(in srgb,var(--ext-accent) 50%,var(--lb-line2));background:color-mix(in srgb,var(--ext-accent) 7%,var(--lb-field))}
+    .eu-guide{margin-top:10px;padding:11px 13px;border-radius:var(--lb-r-md);border:1px solid color-mix(in srgb,var(--ext-accent) 35%,var(--lb-line));background:color-mix(in srgb,var(--ext-accent) 6%,var(--lb-field))}
+    .eu-guide summary{cursor:pointer;font-weight:600;font-size:var(--lb-fs-sm);color:var(--lb-text)}
+    .eu-guide h5{margin:10px 0 4px;font-size:var(--lb-fs-xs);color:var(--ext-accent);letter-spacing:.02em}
+    .eu-guide p{margin:4px 0;font-size:var(--lb-fs-xs);color:var(--lb-muted);line-height:1.6}
+    .eu-guide ul{margin:4px 0 0 16px;padding:0;font-size:var(--lb-fs-xs);color:var(--lb-text);line-height:1.6}
+    .eu-guide li{margin:3px 0}
+    .eu-guide-cat{margin-top:8px;padding:8px 10px;border-radius:var(--lb-r-sm);border:1px solid var(--lb-line);background:var(--lb-panel)}
+    .eu-guide-cat b{font-size:var(--lb-fs-xs);color:var(--lb-text)}
+    .eu-guide-cat .eu-good{color:var(--lb-ok)}
+    .eu-guide-cat .eu-bad{color:var(--lb-bad)}
+    .eu-guide-example{margin-top:5px;padding:6px 8px;border-left:2px solid var(--ext-accent);background:var(--lb-field);border-radius:0 var(--lb-r-sm) var(--lb-r-sm) 0;font-size:var(--lb-fs-xs);color:var(--lb-text);line-height:1.55}
+    .eu-check{margin-top:10px;padding:10px 12px;border-radius:var(--lb-r-md);border:1px solid var(--lb-line2);background:var(--lb-field)}
+    .eu-check.is-ok{border-color:color-mix(in srgb,var(--lb-ok) 45%,transparent);background:color-mix(in srgb,var(--lb-ok) 7%,var(--lb-field))}
+    .eu-check.is-warn{border-color:color-mix(in srgb,var(--lb-warn) 45%,transparent);background:color-mix(in srgb,var(--lb-warn) 7%,var(--lb-field))}
+    .eu-check.is-bad{border-color:color-mix(in srgb,var(--lb-bad) 50%,transparent);background:color-mix(in srgb,var(--lb-bad) 8%,var(--lb-field))}
+    .eu-check-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+    .eu-score{font-size:var(--lb-fs-sm);font-weight:600;color:var(--lb-text)}
+    .eu-score.is-ok{color:var(--lb-ok)}
+    .eu-score.is-warn{color:var(--lb-warn)}
+    .eu-score.is-bad{color:var(--lb-bad)}
+    .eu-score-bar{height:6px;border-radius:999px;background:var(--lb-line);overflow:hidden;margin:6px 0 8px}
+    .eu-score-bar i{display:block;height:100%;border-radius:999px;background:var(--ext-accent)}
+    .eu-check-issues{display:flex;flex-direction:column;gap:4px;font-size:var(--lb-fs-xs);line-height:1.55}
+    .eu-check-issue.is-error{color:var(--lb-bad)}
+    .eu-check-issue.is-warn{color:var(--lb-warn)}
+    .eu-check-issue.is-tip{color:var(--lb-muted)}
+    .eu-strengths{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+    .eu-draft-note{margin-top:8px;font-size:var(--lb-fs-xs);color:var(--lb-warn)}
+    .eu-textarea-meta{margin-top:3px;font-size:var(--lb-fs-xs);color:var(--lb-muted)}
     @media (max-width:640px){.eu-grid2,.eu-grid3,.eu-filterbar{grid-template-columns:1fr}}
   `;
 
@@ -2414,13 +2556,13 @@
     name: 'Expanded Universe (EU)',
     version: PLUGIN_VERSION,
     apiVersion: '3.0',
-    description: '오버시어·엔티티·월드·스토리 작가 코어 및 기존 정사 로어북을 연계해 확장 설정을 제안하고, 키워드 자동 보정·발동 시뮬레이션·정사 승격(Lifecycle)까지 지원하는 채팅 로어북 확장 관리자입니다.',
+    description: '오버시어·엔티티·월드·스토리 작가 코어 및 기존 정사 로어북을 연계해 확장 설정을 제안하고, 사용자가 직접 쓴 로어북을 작성 가이드라인·초안 점검·자동 보정·AI 다듬기로 완성하며, 키워드 자동 보정·발동 시뮬레이션·정사 승격(Lifecycle)까지 지원하는 채팅 로어북 확장 관리자입니다.',
     order: { bucket: 'late', priority: 140 },
     capabilities: ['memory:read', 'memory:query', 'llm:aux', 'storage:scoped', 'ipc:send', 'ipc:receive', 'ui:slot'],
     allowedIpc: ['libra.entity.core', 'libra.world.core', 'libra.story.author', 'libra.ooc.assistant', 'libra.game.weaver.v3'],
     permissions: [
       { id: 'db', label: 'DB 읽기', reason: '채팅 로어북, 캐릭터 기본 설정 및 토큰 예산 확인' },
-      { id: 'dbWrite', label: 'DB 쓰기', reason: '승인된 EU 설정을 채팅 로어북(키워드 발동)에 저장' }
+      { id: 'dbWrite', label: 'DB 쓰기', reason: '승인·직접 작성한 EU 설정을 채팅 로어북(키워드 발동)에 저장' }
     ],
     settings: [
       { key: 'autoSuggest', type: 'boolean', defaultValue: false, label: '주기 자동 제안 사용', description: '켜 두면 지정한 턴 주기마다 백그라운드에서 새 확장 설정을 자동으로 제안합니다.', section: '자동화' },
@@ -2436,7 +2578,7 @@
       { key: 'loreFolderName', type: 'string', defaultValue: '', label: '로어북 폴더명 (선택)', description: '값을 넣으면 RisuAI 채팅 로어북 항목에 folder 태그를 부여합니다(비우면 기본 위치).', section: '로어북' },
       { key: 'loreInsertOrder', type: 'number', defaultValue: 80, min: -10000, max: 10000, step: 1, label: '로어북 삽입 순서 기준', description: '채팅 로어북 insertorder 시작 값입니다.', section: '로어북' },
       { key: 'autoSyncLore', type: 'boolean', defaultValue: true, label: '승인·수정 시 즉시 로어북 반영', section: '로어북' },
-      { key: 'customGuideline', type: 'textarea', defaultValue: '', label: '추가 제안 가이드라인', placeholder: '예: 개그 요소보다는 심리적 긴장감과 과거 인연 위주로 제안해 줘. 능력치/전투 설정은 피하기.', wide: true, section: '제안' }
+      { key: 'customGuideline', type: 'textarea', defaultValue: '', label: '추가 제안·AI 다듬기 가이드라인', description: 'AI 확장 설정 제안과 직접 작성한 초안의 AI 다듬기에 함께 적용됩니다.', placeholder: '예: 개그 요소보다는 심리적 긴장감과 과거 인연 위주로 제안해 줘. 능력치/전투 설정은 피하기.', wide: true, section: '제안' }
     ],
     storage: { scopeMode: 'per-chat', copyStrategy: 'auto-clone', maxChats: 24 }
   };
@@ -2452,6 +2594,15 @@
     lore: { syncedAt: 0, sig: '', count: 0, written: {}, lastError: '', lastErrorAt: 0 }
   });
 
+  const categoryFor=(r,ctx={})=>{
+    const subject=String(r.subject||'').trim();
+    if(CAT_MAP[r.category]||LEGACY_CAT_ALIAS[r.category])return validCat(r.category);
+    if(subject&&ctx.places?.some(x=>(x?.name||x)===subject))return 'place';
+    if(subject&&ctx.entities?.some(x=>x.name===subject))return /{{user}}|관계|약속/i.test(r.content)?'relation':'character';
+    if(/길드|기사단|왕국|세력|유물|규칙|조직|법칙|관습|전설/.test(subject+' '+r.title))return 'world';
+    if(/마을|도시|광장|항구|거리|골목|숲|시장|역$/.test(subject))return 'place';
+    return /{{user}}|둘의 관계/i.test(r.content)?'relation':'character';
+  };
   const normalizeEntry = (raw, isEntry = false) => {
     const r = raw && typeof raw === 'object' ? raw : {};
     const title = compact(r.title || '', 80);
@@ -2465,7 +2616,9 @@
     const activationPercent = clamp(toInt(r.activationPercent ?? 100, 100), 1, 100, 100);
     const base = {
       id: String(r.id || makeId(isEntry ? 'e' : 'p')),
-      category: validCat(r.category),
+      private:r.private===true, pendingSync:!!r.pendingSync,
+      requires:String(r.requires||'').slice(0,100),from:String(r.from||'').slice(0,20),until:String(r.until||'').slice(0,20),era:compact(r.era||'',24),
+      category: categoryFor(r),
       subject,
       title,
       content,
@@ -2530,6 +2683,9 @@
     const s = raw && typeof raw === 'object' ? raw : {};
     const l = s.lore && typeof s.lore === 'object' ? s.lore : {};
     return {
+      versions:(Array.isArray(s.versions)?s.versions:[]).slice(-12),
+      storyDate:String(s.storyDate||'').slice(0,60),
+      dates:(Array.isArray(s.dates)?s.dates:[]).slice(-32),
       proposals: (Array.isArray(s.proposals) ? s.proposals : []).map(x => normalizeEntry(x, false)).filter(x => x.title && x.content),
       entries: (Array.isArray(s.entries) ? s.entries : []).map(x => normalizeEntry(x, true)).filter(x => x.title && x.content),
       events: (Array.isArray(s.events) ? s.events : []).map(normalizeEvent).filter(x => x.title && x.premise),
@@ -2549,6 +2705,7 @@
         dismissedAt: Number(x?.dismissedAt) || now()
       })).filter(x => x.title),
       lastTurnIdx: toInt(s.lastTurnIdx, 0),
+      triggerUndo: Array.isArray(s.triggerUndo) ? s.triggerUndo.slice(-512) : [],
       lastAutoTurnIdx: toInt(s.lastAutoTurnIdx, 0),
       lastAutoRun: {
         at: Number(s.lastAutoRun?.at) || 0,
@@ -2597,6 +2754,7 @@
     const editingEntry = new Set();
     const editingEvent = new Set();
     const formMemo = new Map();
+    const manualDraftMemo = new Map();
     const eventFormMemo = new Map();
     const filterMemo = new Map();
     const simResults = new Map();
@@ -2688,8 +2846,9 @@
 
     const saveState = async (scopeId, st) => {
       const norm = normalizeState(st);
-      stateCache.set(scopeId, deepCopy(norm));
       await sdk.storage.setItem(STORAGE_KEY, norm, scopeId);
+      stateCache.set(scopeId, deepCopy(norm));
+      ctxCache.delete(scopeId);
       scheduleDockWidgetSync(scopeId);
       return norm;
     };
@@ -2713,7 +2872,7 @@
         null
       );
       if (!res || typeof res !== 'object') return null;
-      if (Array.isArray(res.results) && res.results.length) return res.results[0];
+      if (Array.isArray(res.results)) return res.results[0]||null;
       return res;
     };
 
@@ -2741,9 +2900,9 @@
         .map(e => ({
           name: compact(e.name || e.id || '', 40),
           role: compact(e.role || e.archetype || '', 40),
-          summary: compact(e.summary || e.profile || e.traits || e.status || '', 120),
-          speech: compact(e.speech || e.tone || '', 60),
-          motive: compact(e.motive || e.goal || '', 80)
+          summary: LibraContext.str(e.summary||e.profile?.coreMind||e.profile?.selfNarrative||e.traits||e.status,120),
+          speech: LibraContext.str(e.profile?.voice||e.speech||e.tone,60),
+          motive: LibraContext.str(e.profile?.agenda||e.motive||e.goal,80)
         }));
     };
 
@@ -2787,17 +2946,7 @@
       };
     };
 
-    const summarizeStory = (snap) => {
-      const st = snap?.state || {};
-      const conflicts = Array.isArray(st?.conflicts) ? st.conflicts : [];
-      const threads = Array.isArray(st?.threads || st?.foreshadowing) ? (st.threads || st.foreshadowing) : [];
-      return {
-        beat: compact(st?.author?.nextBeat || st?.nextBeat || st?.currentBeat || '', 120),
-        director: compact(st?.director?.note || st?.directorNote || '', 100),
-        conflicts: conflicts.filter(c => c?.status !== 'resolved' && c?.status !== 'dropped').slice(0, 4).map(c => compact(c?.label || c?.text || c, 70)).filter(Boolean),
-        threads: threads.filter(t => t?.status !== 'resolved' && t?.status !== 'dropped').slice(0, 4).map(t => compact(t?.label || t?.text || t, 70)).filter(Boolean)
-      };
-    };
+    const summarizeStory = snap => LibraContext.story(snap);
 
     const summarizeOverseer = (res) => {
       if (!res?.ok) return null;
@@ -2915,7 +3064,14 @@
       recentTurns: []
     });
 
-    const collectWorldContext = async (scopeId, opts = {}) => {
+    const inFlight=LibraContext.flight();
+    const collectWorldContext=(scopeId,opts={})=>inFlight(JSON.stringify([scopeId,!!opts.fast,!!opts.fresh]),()=>readContext(scopeId,opts).then(async ctx=>{
+      const st=await loadState(scopeId);
+      const approved=st.entries.filter(e=>!e.pendingSync&&e.lifecycle!=='canonized'&&available(e,st.entries,st.storyDate)&&LibraContext.safe(e)&&!e.useRegex&&!e.selective&&Number(e.activationPercent??100)===100)
+        .slice(0,24).map(e=>({title:e.title,key:e.key,category:e.category}));
+      return {...ctx,approved};
+    }));
+    const readContext = async (scopeId, opts = {}) => {
       const cached = ctxCache.get(scopeId);
       if (!opts.fresh && cached && now() - cached.at < 10000) return cached.data;
       const livePromise = withTimeout(readLiveChat(), opts.fast ? 700 : 1400, null);
@@ -2946,6 +3102,13 @@
         text: normText([t?.cleanU || t?.userText || '', t?.cleanA || t?.assistantText || '', t?.summary || t?.s || ''].filter(Boolean).join('\n'))
       })).filter(t => t.summary || t.text);
       const worldSummary = summarizeWorld(worldSnap);
+      const ws=worldSnap?.state;
+      const view=LibraContext.world(worldSnap);
+      worldSummary.clocks=view.clocks;
+      worldSummary.ripples=view.ripples;
+      worldSummary.objects=LibraContext.rows(ws?.book?.items).filter(LibraContext.safe).slice(-5).map(x=>compact([x.name,x.location,x.status].filter(Boolean).join(' · '),70));
+      worldSummary.groups=view.groups;
+      worldSummary.links=LibraContext.rows(ws?.regions).filter(LibraContext.safe).flatMap(x=>x.parent===worldSummary.location?[x.name]:x.name===worldSummary.location?[x.parent,...LibraContext.rows(x.neighbors).filter(LibraContext.safe).map(n=>n.name)]:[]).filter(Boolean).slice(0,6);
       const canonSummary = readCanonContext(live, persona);
       const data = {
         scopeId,
@@ -3009,8 +3172,27 @@
       const cond = String(ev.cbsCondition || '').trim();
       return cond ? `{{#if ${cond}}}\n${inner}\n{{/if}}` : inner;
     };
-    const buildLoreEntries = (entries, cfg = settings(), events = []) => {
-      const list = (Array.isArray(entries) ? entries : []).filter(e => e.enabled !== false && e.lifecycle !== 'canonized' && e.title && e.content && e.key);
+    const dateKey=v=>{
+      const m=String(v||'').match(/(\d{1,6})[-./년]\s*(\d{1,2})[-./월]\s*(\d{1,3})/);
+      return m?Number(m[1])*100000+Number(m[2])*1000+Number(m[3]):0;
+    };
+    const available=(e,entries,date,seen=new Set())=>{
+      if(!e||e.private||seen.has(e.id)||seen.size>=24||e.enabled===false&&e.lifecycle!=='canonized')return false;
+      if(e.era&&!date?.includes(e.era))return false;
+      const day=dateKey(date);
+      if(e.from&&(!day||day<dateKey(e.from))||e.until&&(!day||day>dateKey(e.until)))return false;
+      if(!e.requires)return true;
+      seen.add(e.id);
+      const found=entries.filter(x=>x.id===e.requires||x.title===e.requires);
+      return found.length===1&&available(found[0],entries,date,seen);
+    };
+    const conflict=(e,ctx)=>{
+      const terms=String(e.content).match(/[가-힣A-Za-z]{2,}/g)||[];
+      return (ctx?.world?.rules||[]).some(v=>terms.filter(x=>v.includes(x)).length>=2&&
+        /금지|불가|금한다|forbidden/i.test(v)!==/금지|불가|금한다|forbidden/i.test(e.content)&&/허용|가능|allowed/i.test(v+' '+e.content));
+    };
+    const buildLoreEntries = (entries, cfg = settings(), events = [],date='') => {
+      const list = (Array.isArray(entries) ? entries : []).filter(e => available(e,entries,date) && e.lifecycle !== 'canonized' && e.title && e.content && e.key);
       const base = clamp(toInt(cfg.loreInsertOrder, 80), -10000, 10000, 80);
       const caseSens = Boolean(cfg.caseSensitive);
       const folder = String(cfg.loreFolderName || '').trim();
@@ -3076,7 +3258,7 @@
 
     const syncLore = async (scopeId, opts = {}) => withLock(`lore:${scopeId}`, async () => {
       const snapSt = await withLock(scopeId, () => loadState(scopeId));
-      const entries = opts.remove ? [] : buildLoreEntries(snapSt.entries, settings(), snapSt.events);
+      const entries = opts.remove ? [] : buildLoreEntries(snapSt.entries, settings(), snapSt.events,snapSt.storyDate);
       const fail = async (reason, message) => {
         await withLock(scopeId, async () => {
           const cur = await loadState(scopeId);
@@ -3094,6 +3276,10 @@
       if (live.chat.isStreaming) return fail('streaming', 'AI 응답이 진행 중입니다. 끝난 뒤 다시 반영하세요.');
       const lore = Array.isArray(live.chat.localLore) ? live.chat.localLore : [];
       const before = lore.filter(isOurLore);
+      if (!opts.remove && !opts.explicit && before.some(e => {
+        const prior = snapSt.lore?.written?.[e.id];
+        return prior && opts.accepted?.get(e.id) !== contentHash(e.content) && prior !== contentHash(e.content) && !entries.some(n => n.id === e.id && n.content === e.content);
+      })) return fail('edited', '외부 수정이 있어 자동 동기화를 보류했습니다. 비교 후 가져오거나 직접 동기화하세요.');
       const changed = entriesSig(before) !== entriesSig(entries);
       if (changed) {
         const next = deepCopy(live.chat);
@@ -3159,7 +3345,7 @@
       const cached = loreCache.get(scopeId);
       if (!opts.fresh && cached && now() - cached.at < LORE_CACHE_MS) return cached.info;
       const st = await loadState(scopeId);
-      const expected = buildLoreEntries(st.entries, settings(), st.events);
+      const expected = buildLoreEntries(st.entries, settings(), st.events,st.storyDate);
       const live = await readLiveChat();
       const info = {
         readable: Boolean(live.chat),
@@ -3188,7 +3374,10 @@
           if (!got) { info.deleted += 1; continue; }
           if (contentHash(got.content) !== hash) {
             const localId = entryId.slice(LORE_ID_PREFIX.length);
+            const local = expected.find(e => e.id === entryId);
             info.edited.push({
+              localContent: local?.content || '',
+              conflict: !!local && contentHash(local.content) !== hash && local.content !== got.content,
               entryId,
               localId: st.entries.some(x => x.id === localId) ? localId : '',
               key: normalizeKeys(got.key),
@@ -3233,7 +3422,7 @@
         await saveState(scopeId, st);
         return { ok: true, imported: n };
       });
-      res.lore = await syncLore(scopeId);
+      res.lore = await syncLore(scopeId, { accepted: new Map(usable.map(e => [e.entryId,contentHash(e.content)])) });
       return res;
     };
 
@@ -3285,6 +3474,310 @@
         return true;
       }
       return false;
+    };
+
+    // ── User-Authored Lorebook Draft: Guidelines, Lint, Local Fix & AI Polish ──
+    const MANUAL_FIELDS = Object.freeze(['category', 'subject', 'title', 'content', 'sceneInsight', 'key', 'secondkey', 'selective', 'useRegex', 'activationPercent']);
+
+    const manualSpecFromPayload = (payload = {}) => ({
+      subject: payload.f_subject,
+      category: payload.f_category,
+      title: payload.f_title,
+      key: payload.f_key,
+      secondkey: payload.f_secondkey,
+      selective: Boolean(payload.f_selective),
+      useRegex: Boolean(payload.f_useRegex),
+      activationPercent: payload.f_activationPercent,
+      content: payload.f_content,
+      sceneInsight: payload.f_sceneInsight
+    });
+
+    const normalizeManualSpec = (spec = {}) => {
+      const secondkey = normalizeKeys(spec.secondkey || '');
+      return {
+        category: validCat(spec.category),
+        subject: compact(spec.subject || '', 48),
+        title: compact(spec.title || '', 80),
+        content: normText(spec.content || ''),
+        sceneInsight: compact(spec.sceneInsight || '', 260),
+        key: normalizeKeys(spec.key || ''),
+        secondkey,
+        selective: Boolean(spec.selective) && Boolean(secondkey),
+        useRegex: Boolean(spec.useRegex),
+        activationPercent: clamp(toInt(spec.activationPercent ?? 100, 100), 1, 100, 100)
+      };
+    };
+
+    const manualDraftSig = (spec = {}) => {
+      const n = normalizeManualSpec(spec);
+      return fnv1a32(JSON.stringify(MANUAL_FIELDS.map(k => n[k]))).toString(36);
+    };
+
+    const evaluateManualDraft = (rawSpec = {}, worldCtx = {}, st = {}) => {
+      const draft = normalizeManualSpec(rawSpec);
+      const issues = [];
+      const strengths = [];
+      const add = (level, code, msg, hint = '') => {
+        if (!msg) return;
+        if (issues.some(i => i.level === level && i.msg === msg)) return;
+        issues.push({ level, code, msg, hint });
+      };
+      const hasTitle = Boolean(draft.title);
+      const hasContent = Boolean(draft.content);
+      const hasKey = Boolean(draft.key);
+
+      if (!hasTitle) add('error', 'title_missing', '제목이 비어 있습니다.', '설정의 핵심을 한 줄로 요약하세요.');
+      if (!hasContent) add('error', 'content_missing', '본문이 비어 있습니다.', '2~5문장으로 지속 설정을 적으세요.');
+
+      // Reuse the same keyword/CBS/persona/existing-lore lint used by AI proposals.
+      const lintIssues = lintEntryKeys(draft, worldCtx);
+      for (const l of lintIssues) add(l.level, 'lint', l.msg);
+      if (!hasKey && !lintIssues.some(l => /활성화 키/.test(l.msg))) {
+        add('error', 'key_missing', '활성화 키가 비어 있습니다.', '대상 이름이나 대화에 등장할 고유명사를 키로 넣으세요.');
+      }
+
+      if (hasTitle && draft.title.length > 50) {
+        add('warn', 'title_long', `제목이 ${draft.title.length}자입니다. 40자 안팎으로 줄이면 목록에서 읽기 쉽습니다.`);
+      }
+      if (hasTitle && draft.subject && draft.title.replace(/\s/g, '') === draft.subject.replace(/\s/g, '')) {
+        add('tip', 'title_same_subject', '제목이 대상 이름과 같습니다. 어떤 설정인지 한 줄로 드러내세요.');
+      }
+
+      if (hasContent) {
+        const chars = draft.content.length;
+        if (chars < 40) {
+          add('warn', 'content_short', `본문이 ${chars}자로 짧습니다. 여러 장면에서 재사용하려면 최소 2문장(80자 이상)을 권장합니다.`);
+        } else if (chars > 900) {
+          add('warn', 'content_long', `본문이 ${chars}자로 깁니다. 2~5문장(200~600자)으로 나누거나 줄이세요.`);
+        } else {
+          strengths.push(`본문 ${chars}자`);
+        }
+        if (!/[.!?。！？]|다\.|요\./.test(draft.content)) {
+          add('tip', 'content_sentence', '문장부호가 없습니다. 완결된 문장으로 적으면 로어북 주입 품질이 좋아집니다.');
+        }
+        if (/["“”「」『』]/.test(draft.content)) {
+          add('warn', 'content_quote', '고정 대사(따옴표 인용)가 들어 있습니다. 특정 대사를 박아 넣기보다 말투·반응 경향으로 쓰세요.');
+        }
+        if (/\{\{\s*user\s*\}\}[^\n.!?。！？]{0,24}(?:한다|했다|말한다|말했다|대답한다|대답했다|웃는다|웃었다|화낸다|화냈다|간다|갔다|온다|왔다|키스한다|키스했다|안는다|안았다|거절한다|거절했다|고백한다|고백했다)/.test(draft.content)) {
+          add('warn', 'content_user_action', '{{user}}의 행동·대사를 고정하는 문장이 있습니다. {{user}}는 성향·평판의 대상으로만 언급하세요.');
+        }
+        if (/(이번\s*장면|이번\s*에피소드|첫\s*만남|그날\s*밤|데이트\s*때)/.test(draft.content)) {
+          add('tip', 'content_episode', '1회성 장면을 가리키는 표현이 있습니다. 여러 장면에 반복 적용되는 설정인지 확인하세요.');
+        }
+        if (/\{\{\s*(?:setvar|addvar|setdefaultvar)\s*::/i.test(draft.content)) {
+          add('warn', 'content_setvar', '본문에서 변수를 변경하는 CBS({{setvar}} 등)는 읽기 전용 설정집에 맞지 않습니다.');
+        }
+      }
+
+      if (draft.subject && draft.content && draft.category !== 'place') {
+        const subjLow = draft.subject.toLowerCase();
+        const contentLow = draft.content.toLowerCase();
+        if (!contentLow.includes(subjLow) && !draft.content.includes('{{char}}')) {
+          add('warn', 'subject_missing', `본문에 대상 "${draft.subject}" 또는 {{char}}가 드러나지 않습니다. 누구·무엇에 대한 설정인지 명확히 하세요.`);
+        }
+      }
+      if (draft.category === 'relation' && !draft.content.includes('{{user}}')) {
+        add('warn', 'relation_user_missing', '관계 항목은 {{user}}와의 접점(계기·감정·거리감)을 한 문장 이상 포함하세요.');
+      }
+      if (draft.category === 'place' && draft.selective && draft.secondkey) {
+        add('tip', 'place_selective', '지명은 보조키 없이 단독 발동(selective 끄기)하는 편이 자연스럽습니다. 흔한 지명이라면 예외입니다.');
+      }
+      if (draft.category === 'place' && draft.content && !/(분위기|명물|소문|스팟|계단|벤치|골목|상점|카페|광장|거리|시장|정원|탑|숲|바다|항구)/.test(draft.content)) {
+        add('tip', 'place_detail_missing', '장소 항목은 분위기·명물·세부 스팟 중 하나를 구체적으로 담으면 장면 활용도가 높아집니다.');
+      }
+      if (draft.category === 'world' && draft.content && !/(규칙|금기|관습|소문|세력|조직|거래|의식|처벌|법|이해관계|보증)/.test(draft.content)) {
+        add('tip', 'world_rule_missing', '세계·세력 항목은 규칙·금기·소문·이해관계 중 하나를 구체적으로 담으면 좋습니다.');
+      }
+
+      if (splitKeys(draft.key).length > 6) {
+        add('warn', 'key_many', '주 키가 6개를 넘습니다. 2~4개로 줄이면 발동이 선명해집니다.');
+      }
+
+      const existingLists = [
+        ...(Array.isArray(st.entries) ? st.entries : []),
+        ...(Array.isArray(st.proposals) ? st.proposals : []),
+        ...(Array.isArray(st.dismissed) ? st.dismissed : [])
+      ];
+      const dup = existingLists.find(x => isDuplicateCandidate(draft, [x]));
+      if (dup) {
+        add('warn', 'duplicate_eu', `기존 EU 항목 "${compact(dup.title || '제목 없음', 30)}"과 내용이 비슷합니다. 중복이라면 기존 항목을 수정하는 편이 좋습니다.`);
+      } else if (hasContent) {
+        strengths.push('EU 항목과 중복 없음');
+      }
+
+      if (hasKey) strengths.push(`주 키 ${splitKeys(draft.key).length}개`);
+      if (draft.selective && draft.secondkey) strengths.push(`보조 키(AND) ${splitKeys(draft.secondkey).length}개`);
+      if (draft.category === 'place' && !draft.selective) strengths.push('지명 단독 발동');
+
+      const issueRank = { error: 0, warn: 1, tip: 2 };
+      issues.sort((a, b) => (issueRank[a.level] ?? 3) - (issueRank[b.level] ?? 3));
+      const weight = { error: 22, warn: 7, tip: 2 };
+      let score = 100;
+      for (const issue of issues) score -= weight[issue.level] || 0;
+      if (!hasTitle || !hasContent || !hasKey) score = Math.min(score, 40);
+      score = Math.max(0, Math.min(100, score));
+      const grade = score >= 85 ? '준비 완료' : (score >= 60 ? '보완 권장' : '수정 필요');
+      const ready = Boolean(hasTitle && hasContent && hasKey) && !issues.some(i => i.level === 'error');
+      return {
+        ok: true,
+        ready,
+        score,
+        grade,
+        issues,
+        strengths,
+        stats: {
+          titleChars: draft.title.length,
+          contentChars: draft.content.length,
+          contentTokens: estTokens(draft.content),
+          keyCount: splitKeys(draft.key).length,
+          secondkeyCount: draft.selective ? splitKeys(draft.secondkey).length : 0,
+          category: draft.category,
+          selective: draft.selective
+        },
+        sig: manualDraftSig(draft)
+      };
+    };
+
+    const fixManualDraft = (rawSpec = {}, worldCtx = {}) => {
+      const base = normalizeManualSpec(rawSpec);
+      const changes = [];
+      if (!base.key && base.subject) {
+        base.key = normalizeKeys(base.subject);
+        changes.push('대상 이름을 주 키로 제안');
+      }
+      const { patch, changes: autoChanges } = autoFixEntrySpec(base, worldCtx);
+      const draft = normalizeManualSpec({ ...base, ...patch });
+      // User-authored drafts may not have an Entity Core record yet. Treat a key that is
+      // exactly the subject name as a bare name and add the safe AND keys anyway.
+      const subjectLow = String(draft.subject || '').trim().toLowerCase();
+      const keyLow = splitKeys(draft.key).map(k => k.toLowerCase());
+      if (draft.category !== 'place' && subjectLow && !draft.secondkey && keyLow.includes(subjectLow)) {
+        draft.secondkey = normalizeKeys(DEFAULT_SAFE_SECONDKEYS[draft.category] || DEFAULT_SAFE_SECONDKEYS.character);
+        draft.selective = true;
+        changes.push('인물 단독 발동 방지 보조키(AND) 추가');
+      }
+      return { ok: true, draft, changes: [...new Set([...autoChanges, ...changes])] };
+    };
+
+    const buildManualPolishPrompt = (worldCtx, st, rawSpec = {}) => {
+      const cfg = settings();
+      const draft = normalizeManualSpec(rawSpec);
+      const cat = catMeta(draft.category);
+      const sys = [
+        '당신은 "LIBRA Expanded Universe (EU)"의 로어북 작성 코치입니다.',
+        '사용자가 직접 쓴 초안을 아래 EU 가이드라인에 맞게 다듬는 것이 임무입니다.',
+        '사용자의 의도·사실관계·고유명사는 유지하고, 없는 설정을 크게 발명하지 마세요. 보강이 필요하면 제공된 정사·세계관 맥락과 모순되지 않는 선에서만 디테일을 더하세요.',
+        '반드시 JSON 객체 하나만 출력하세요. 코드펜스·설명·인사말 금지.',
+        '',
+        '작성 대원칙:',
+        '- 1항목 = 1가지 지속 설정. 1회성 장면 대본·고정 대사 금지.',
+        '- {{user}}의 행동·대사·감정을 고정하지 말 것. {{user}}는 성향·평판·관계의 대상으로만.',
+        '- 기존 정사·로어북과 중복·모순 금지. 카드에 없는 새로운 이면·디테일만.',
+        '- 본문 2~5문장, 200~600자. 구체적 사실·인과·행동 경향으로.',
+        `- 카테고리: ${draft.category} (${cat.label}) — ${cat.desc}`,
+        '- 키: 실제 대화에 등장할 2글자 이상 구체어 2~4개. 1글자·흔한 단어 금지. 인물명 단독 키는 보조키(AND)를 붙임. 지명은 selective: false 권장.',
+        '- 본문에 사용자 페르소나 실명을 쓰지 말고 {{user}}, 메인 캐릭터는 {{char}} 사용.',
+        '- 키(key/secondkey)에는 CBS({{...}}) 금지.',
+        cfg.customGuideline ? `- 사용자 추가 가이드라인: ${compact(cfg.customGuideline, 300)}` : '',
+        '',
+        '응답 스키마:',
+        '{ "entry": { "category": "character|relation|place|world", "subject": "대상", "title": "짧은 제목", "content": "다듬은 본문", "sceneInsight": "장면 활용 팁 1~2문장(선택)", "key": "주키1,주키2", "secondkey": "보조키1,보조키2", "selective": true, "activationPercent": 100 }, "notes": "무엇을 왜 고쳤는지 1~2문장" }'
+      ].filter(Boolean).join('\n');
+
+      const existingEntries = (st?.entries || []).slice(0, 12).map(e =>
+        `- [${e.lifecycle === 'canonized' ? '정사승격' : 'EU'}] ${e.subject ? `${e.subject} — ` : ''}${e.title} (키: ${e.key}): ${compact(e.content, 80)}`
+      );
+      const allLore = (worldCtx.canon?.allNonEuLore || worldCtx.canon?.nonEuLore || []).slice(0, 24);
+      const user = [
+        '# 사용자 초안',
+        `- 카테고리: ${draft.category} (${cat.label})`,
+        `- 대상: ${draft.subject || '(비어 있음)'}`,
+        `- 제목: ${draft.title || '(비어 있음)'}`,
+        `- 주 키: ${draft.key || '(비어 있음)'}`,
+        `- 보조 키: ${draft.secondkey || '(없음)'}`,
+        `- 본문: ${draft.content || '(비어 있음)'}`,
+        `- 연출 인사이트: ${draft.sceneInsight || '(없음)'}`,
+        '',
+        '# 참고: 캐릭터 카드 기본 정사 (충돌·중복 금지)',
+        worldCtx.canon?.charName ? `- 이름({{char}}): ${worldCtx.canon.charName}` : '- (없음)',
+        worldCtx.canon?.charDesc ? `- 설명: ${compact(worldCtx.canon.charDesc, 500)}` : '',
+        worldCtx.canon?.scenario ? `- 시나리오: ${compact(worldCtx.canon.scenario, 400)}` : '',
+        worldCtx.canon?.userName ? `- 사용자 페르소나: ${worldCtx.canon.userName} (본문에 실명 금지, {{user}} 사용)` : '',
+        worldCtx.entities?.length ? `\n# 주요 인물\n${worldCtx.entities.slice(0, 10).map(e => `- ${e.name}${e.role ? ` (${e.role})` : ''}: ${compact(e.summary, 100)}`).join('\n')}` : '',
+        worldCtx.places?.length ? `\n# 등장 장소\n${worldCtx.places.slice(0, 10).map(p => `- ${p.name}: ${compact(p.loreSummary || '', 80)}`).join('\n')}` : '',
+        (worldCtx.world?.location || worldCtx.world?.tone) ? `\n# 세계관 참고\n- 위치: ${worldCtx.world.location || '미상'} / 톤: ${worldCtx.world.tone || '미상'}` : '',
+        existingEntries.length ? `\n# 이미 승인된 EU 로어북 (중복 금지)\n${existingEntries.join('\n')}` : '',
+        allLore.length ? `\n# 기존 RisuAI 로어북 (중복·모순 금지)\n${allLore.map(l => `- ${l.comment || '(무제)'} [${l.key || '키없음'}]: ${compact(l.summary || l.content, 90)}`).join('\n')}` : '',
+        '',
+        '# 요청',
+        '위 초안을 EU 가이드라인에 맞게 다듬고, 사용자가 바로 승인할 수 있는 완성된 항목으로 JSON을 출력하세요.'
+      ].filter(Boolean).join('\n');
+      return { sys, user };
+    };
+
+    const inspectManualDraft = async (scopeId, rawSpec = {}) => {
+      const [st, worldCtx] = await Promise.all([loadState(scopeId), collectWorldContext(scopeId, { fast: true })]);
+      return evaluateManualDraft(rawSpec, worldCtx, st);
+    };
+
+    const prepareManualDraft = async (scopeId, rawSpec = {}) => {
+      const [st, worldCtx] = await Promise.all([loadState(scopeId), collectWorldContext(scopeId, { fast: true })]);
+      const fixed = fixManualDraft(rawSpec, worldCtx);
+      return { ...fixed, check: evaluateManualDraft(fixed.draft, worldCtx, st) };
+    };
+
+    const polishManualDraft = async (scopeId, rawSpec = {}) => {
+      const [st, worldCtx] = await Promise.all([loadState(scopeId), collectWorldContext(scopeId, { fast: true })]);
+      const fallback = fixManualDraft(rawSpec, worldCtx);
+      const hasAnything = Boolean(String(rawSpec.subject || '').trim() || String(rawSpec.title || '').trim() || String(rawSpec.content || '').trim());
+      if (!hasAnything) {
+        return {
+          ok: false,
+          reason: 'empty',
+          message: '다듬을 초안을 먼저 입력하세요.',
+          draft: fallback.draft,
+          changes: fallback.changes,
+          check: evaluateManualDraft(fallback.draft, worldCtx, st)
+        };
+      }
+      try {
+        const { sys, user } = buildManualPolishPrompt(worldCtx, st, rawSpec);
+        const resp = await sdk.llm.call(sys, user, {
+          title: `EU 직접 작성 다듬기 (${compact(rawSpec.title || rawSpec.subject || '초안', 18)})`,
+          maxTokens: 1600,
+          temperature: 0.35
+        });
+        const rawText = typeof resp === 'string' ? resp : String(resp?.text ?? resp?.content ?? '');
+        const parsed = parseJsonPayload(rawText);
+        const rawEntry = Array.isArray(parsed)
+          ? (parsed[0] && typeof parsed[0] === 'object' ? parsed[0] : null)
+          : (parsed?.entry && typeof parsed.entry === 'object'
+            ? parsed.entry
+            : (parsed && typeof parsed === 'object' ? parsed : null));
+        if (!rawEntry) throw new Error('AI 응답에서 JSON 항목을 찾지 못했습니다.');
+        const aiPatch = Object.fromEntries(Object.entries(rawEntry).filter(([k, v]) => MANUAL_FIELDS.includes(k) && v !== undefined && v !== null && v !== ''));
+        if (!Object.keys(aiPatch).length) throw new Error('AI 응답에서 다듬을 항목을 찾지 못했습니다.');
+        const merged = normalizeManualSpec({ ...normalizeManualSpec(rawSpec), ...aiPatch });
+        const fixed = fixManualDraft(merged, worldCtx);
+        return {
+          ok: true,
+          source: 'ai',
+          draft: fixed.draft,
+          changes: fixed.changes,
+          notes: compact(parsed?.notes || '', 280),
+          check: evaluateManualDraft(fixed.draft, worldCtx, st)
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          source: 'fallback',
+          reason: 'llm',
+          message: `AI 다듬기에 실패해 로컬 자동 보정만 적용했습니다. (${compact(err?.message || err, 120)})`,
+          draft: fallback.draft,
+          changes: fallback.changes,
+          check: evaluateManualDraft(fallback.draft, worldCtx, st)
+        };
+      }
     };
 
     // ── Context-Adaptive Heuristic Proposal Builder ──
@@ -3437,9 +3930,9 @@
       const focus = compact(opts.focus || '', 60);
       const note = compact(opts.note || '', 260);
       const catId = opts.category && CAT_MAP[opts.category] ? opts.category : '';
-      const parentEntry = opts.parentEntry || null;
+      const parentEntry = opts.parentEntry&&LibraContext.safe(opts.parentEntry)&&available(opts.parentEntry,st.entries,st.storyDate)?opts.parentEntry:null;
 
-      const existingEntriesSummary = st.entries.slice(0, 15).map(e =>
+      const existingEntriesSummary = st.entries.filter(e=>available(e,st.entries,st.storyDate)&&LibraContext.safe(e)).slice(0, 15).map(e =>
         `- [${e.lifecycle === 'canonized' ? '정사승격' : 'EU'}] ${e.subject ? `${e.subject} — ` : ''}${e.title} (키: ${e.key}${e.selective && e.secondkey ? ` + ${e.secondkey}` : ''}): ${compact(e.content, 90)}`
       );
       const existingTitles = [
@@ -3550,6 +4043,8 @@
         (includeWorldDetail && (worldCtx.world.location || worldCtx.world.factions.length || worldCtx.world.rules.length || worldCtx.world.ripples?.length))
           ? `\n# 세계관 상태 (World Core)\n- 위치: ${worldCtx.world.location || '미상'} / 시간: ${worldCtx.world.time || '미상'} / 톤: ${worldCtx.world.tone || '미상'}\n- 세력: ${worldCtx.world.factions.join(', ') || '없음'}\n- 규칙: ${worldCtx.world.rules.join(' | ') || '없음'}\n- 기한: ${worldCtx.world.clocks.join(' | ') || '없음'}${worldCtx.world.ripples?.length ? `\n- 진행 중 여파: ${worldCtx.world.ripples.join(' | ')}` : ''}`
           : (!includeWorldDetail && worldCtx.world.location ? `\n# 현재 배경 참고\n- 위치: ${worldCtx.world.location}${worldCtx.world.tone ? ` / 톤: ${worldCtx.world.tone}` : ''}` : ''),
+        includeWorldDetail?'확장 후보만 제안. 현재 지역의 상위·하위·인접 공간, 세력의 목적·구성원·관할, 사물의 기원과 전설을 참고하고 기존 설정을 덮어쓰지 않는다. '+compact([...(worldCtx.world.links||[]),...(worldCtx.world.groups||[]),...(worldCtx.world.objects||[])].join(' / '),260):'',
+        includeStory&&worldCtx.story.threads.length?'미회수 단서와 이어지는 설정을 제안하되 결말을 확정하거나 비밀을 노출하지 않는다.':'',
         (includeStory && (worldCtx.story.beat || worldCtx.story.conflicts.length || worldCtx.story.threads.length))
           ? `\n# 서사 흐름 (Story Author)\n- 다음 비트: ${worldCtx.story.beat || '없음'}\n- 갈등: ${worldCtx.story.conflicts.join(' | ') || '없음'}\n- 떡밥: ${worldCtx.story.threads.join(' | ') || '없음'}`
           : '',
@@ -3603,7 +4098,7 @@
             if (arr.length) {
               const userLow = String(worldCtx.canon?.userName || '').trim().toLowerCase();
               candidates = arr
-                .map(x => normalizeEntry({ ...x, source: 'ai', parentId: opts.parentEntry?.id || '' }, false))
+                .map(x => normalizeEntry({ ...x, category:reqCat&&!x.category?reqCat:categoryFor(x,worldCtx), source: 'ai', parentId: opts.parentEntry?.id || '' }, false))
                 .filter(x => x.title && x.content && x.key)
                 .filter(x => !reqCat || x.category === reqCat)
                 .filter(x => !userLow || String(x.subject || '').trim().toLowerCase() !== userLow);
@@ -3640,7 +4135,7 @@
               const fixedCand = normalizeEntry({ ...c, ...patch }, false);
               const issues = lintEntryKeys(fixedCand, worldCtx);
               const hasError = issues.some(i => i.level === 'error');
-              if (!hasError && fixedCand.title && fixedCand.content && fixedCand.key) {
+              if (!hasError && LibraContext.safe(fixedCand) && !conflict(fixedCand,worldCtx) && !fixedCand.private && fixedCand.title && fixedCand.content && fixedCand.key) {
                 autoAppliedEntries.push(normalizeEntry({
                   ...fixedCand,
                   id: makeId('e'),
@@ -3766,13 +4261,13 @@
       return res;
     };
 
-    const approveAllPending = async (scopeId) => {
+    const approveAllPending = async (scopeId,selected=null) => {
       const res = await withLock(scopeId, async () => {
         const st = await loadState(scopeId);
         const toApprove = [];
         const keep = [];
         for (const p of st.proposals) {
-          if (p.status !== 'held' && p.title && p.content && p.key) toApprove.push(p);
+          if ((!selected||selected.includes(p.id))&&p.status !== 'held' && p.title && p.content && p.key) toApprove.push(p);
           else keep.push(p);
         }
         if (!toApprove.length) return { ok: false, count: 0, message: '승인할 대기 제안이 없습니다.' };
@@ -3924,7 +4419,9 @@
         const st = await loadState(scopeId);
         const entry = normalizeEntry({ ...spec, id: makeId('e'), source: 'manual', enabled: true, lifecycle: 'dormant', edited: false }, true);
         if (!entry.title || !entry.content) return { ok: false, reason: 'empty', message: '제목과 내용을 모두 입력하세요.' };
-        if (!entry.key) return { ok: false, reason: 'no_key', message: '활성화 키(key)를 최소 1개 이상 입력하세요.' };
+        if (!entry.key && entry.subject) entry.key = normalizeKeys(String(entry.subject).replace(/\{\{[^}]+\}\}/g, '').trim());
+        if (!entry.key) return { ok: false, reason: 'no_key', message: '활성화 키(key)를 최소 1개 이상 입력하세요. 대상 이름이 있으면 자동으로 키로 사용합니다.' };
+        if (!entry.secondkey) entry.selective = false;
         st.entries.unshift(entry);
         await saveState(scopeId, st);
         return { ok: true, entry };
@@ -3938,6 +4435,25 @@
         const st = await loadState(scopeId);
         const e = st.entries.find(x => x.id === id);
         if (!e) return { ok: false, reason: 'missing' };
+        const versions=st.versions||[];
+        if(patch.restore){
+          const prev=versions.slice().reverse().find(x=>x.id===id);
+          if(!prev)return {ok:false,reason:'no_version'};
+          patch={...prev};
+        }
+        if((patch.from&&!dateKey(patch.from))||(patch.until&&!dateKey(patch.until))||dateKey(patch.until)&&dateKey(patch.from)>dateKey(patch.until))
+          return {ok:false,toast:'작중 날짜 범위를 확인하세요.'};
+        const {title,subject,category,key,content,secondkey,selective,useRegex,activationPercent,sceneInsight}=e;
+        st.versions=[...versions,{id,title,subject,category,key,content,secondkey,selective,useRegex,activationPercent,sceneInsight,private:e.private,requires:e.requires,from:e.from,until:e.until,era:e.era}].slice(-12);
+        for(const k of ['private','requires','era','from','until'])if(patch[k]!==undefined)e[k]=patch[k];
+        if(e.requires){
+          const seen=new Set([id]);
+          for(let next=e.requires;next;){
+            const found=st.entries.filter(x=>x.id===next||x.title===next);
+            if(found.length!==1||seen.has(found[0].id)||seen.size>=24)return {ok:false,toast:'중복·순환 없는 선행 설정의 제목 또는 ID를 확인하세요.'};
+            seen.add(found[0].id);next=found[0].requires;
+          }
+        }
         if (patch.category !== undefined) e.category = validCat(patch.category);
         if (patch.subject !== undefined) e.subject = compact(patch.subject, 48);
         if (patch.title !== undefined) {
@@ -3985,37 +4501,33 @@
       return res;
     };
 
-    // Promote an EU entry to Canon: notifies Entity/World Core (best-effort) and archives it out of active localLore
-    const promoteToCanon = async (scopeId, id) => {
-      const target = await withLock(scopeId, async () => {
-        const st = await loadState(scopeId);
-        const e = st.entries.find(x => x.id === id);
-        if (!e) return null;
-        e.lifecycle = 'canonized';
-        e.enabled = false;
-        e.canonizedAt = now();
-        e.updatedAt = now();
-        await saveState(scopeId, st);
-        return { ...e };
+    // Only archive after the owning core confirms the write.
+    const promoteToCanon = async (scopeId,id) => {
+      const staged=await withLock(scopeId,async()=>{
+        const st=await loadState(scopeId), e=st.entries.find(x=>x.id===id);
+        if(!e||e.lifecycle==='canonized')return {ok:false,reason:'missing_or_promoted'};
+        if(!sdk.isConnected()||!LibraContext.safe(e)||!available(e,st.entries,st.storyDate))return {ok:false,reason:'inactive',message:'연결과 공개 조건을 확인하세요.'};
+        const targetCore=['place','world'].includes(e.category)?'libra.world.core':'libra.entity.core';
+        const before=deepCopy(e);
+        const res=await safeIpc(targetCore,'eu:canonize',{scopeId,entry:{id,category:e.category,subject:e.subject,title:e.title,content:e.content}},5500);
+        if(!res?.ok||res.target!==(targetCore==='libra.world.core'?'worldCore':'entityCore')||res.scopeId&&res.scopeId!==scopeId)return {ok:false,coreAck:false,reason:res?.reason||'missing_ack',message:'대상 코어 반영 미확인. 원본을 유지합니다.'};
+        e.lifecycle='canonized';e.pendingSync=false;e.enabled=false;e.canonizedAt=e.updatedAt=now();
+        await saveState(scopeId,st);
+        return {ok:true,entry:{...e},targetCore,coreAck:true,before};
       });
-      if (!target) return { ok: false, reason: 'missing', message: '항목을 찾지 못했습니다.' };
-      const targetCore = (target.category === 'place' || target.category === 'world') ? 'libra.world.core' : 'libra.entity.core';
-      let coreAck = false;
-      if (sdk.isConnected()) {
-        const ipcRes = await safeIpc(targetCore, 'eu:canonize', {
-          scopeId,
-          entry: {
-            id: target.id,
-            category: target.category,
-            subject: target.subject,
-            title: target.title,
-            content: target.content
-          }
-        }, 1800);
-        coreAck = Boolean(ipcRes?.ok);
+      if(!staged.ok)return staged;
+      const {before,...result}=staged;
+      const lore=await afterEntryChange(scopeId).catch(()=>({ok:false}));
+      if(!lore?.ok){
+        await withLock(scopeId,async()=>{
+          const st=await loadState(scopeId),e=st.entries.find(x=>x.id===id);
+          if(e?.canonizedAt!==result.entry.canonizedAt||e.updatedAt!==result.entry.updatedAt)return;
+          st.entries[st.entries.indexOf(e)]={...before,pendingSync:true};
+          await saveState(scopeId,st);
+        });
+        return {...result,ok:false,lore,reason:'sync_pending',message:'코어 등록 완료. 원본을 유지했으니 로어북 동기화 후 다시 승격하세요.'};
       }
-      const lore = await afterEntryChange(scopeId);
-      return { ok: true, entry: target, targetCore, coreAck, lore };
+      return {...result,lore};
     };
 
     const deleteEntry = async (scopeId, id) => {
@@ -4352,6 +4864,7 @@
         version: PLUGIN_VERSION,
         sourceChar,
         entries: st.entries.map(e => ({
+          id:e.id,private:e.private,requires:e.requires,from:e.from,until:e.until,era:e.era,
           category: e.category,
           subject: e.subject,
           title: e.title,
@@ -4462,14 +4975,16 @@
         }
         let added = 0;
         let skipped = 0;
-        const importedEntries = [];
+        const importedEntries = [],ids=new Map();
+        for(const x of rawEntries)if(x?.id)ids.set(x.id,ids.has(x.id)?null:makeId('e'));
         for (const rawItem of rawEntries) {
           const coerced = coerceImportedItem(rawItem, cfg);
           if (!coerced) { skipped += 1; continue; }
           const wasCanonized = coerced.lifecycle === 'canonized';
           const norm = normalizeEntry({
             ...coerced,
-            id: makeId('e'),
+            id: ids.get(coerced.id)||makeId('e'),
+            requires:ids.get(coerced.requires)||coerced.requires,
             source: 'import',
             enabled: resetLifecycle ? (wasCanonized ? true : coerced.enabled !== false) : (coerced.enabled !== false),
             lifecycle: resetLifecycle ? 'dormant' : (coerced.lifecycle || 'dormant'),
@@ -4547,6 +5062,7 @@
       editingEntry.clear();
       editingEvent.clear();
       formMemo.delete(scopeId);
+      manualDraftMemo.delete(scopeId);
       eventFormMemo.delete(scopeId);
       filterMemo.delete(scopeId);
       simResults.clear();
@@ -4571,6 +5087,53 @@
       if (!issues?.length) return '';
       const hasErr = issues.some(i => i.level === 'error');
       return `<div class="eu-lint${hasErr ? ' is-bad' : ''}">${issues.map(i => `<div>${i.level === 'error' ? '⛔' : '⚠️'} ${esc(i.msg)}</div>`).join('')}</div>`;
+    };
+
+    const renderAuthoringGuideHtml = () => {
+      const principles = AUTHORING_GUIDE.principles.map((p, i) => `<li><b>${i + 1}.</b> ${esc(p)}</li>`).join('');
+      const cats = CATEGORIES.map(c => {
+        const g = AUTHORING_GUIDE.categories[c.id];
+        if (!g) return '';
+        return `<div class="eu-guide-cat">
+          <b>${c.icon} ${esc(c.label)}</b>
+          <div class="eu-guide-example"><b>좋은 예:</b> ${esc(g.example)}</div>
+          <div class="eu-meta eu-gap" style="margin-top:5px"><span class="eu-good">쓸 것</span> · ${g.write.map(x => esc(x)).join(' · ')}</div>
+          <div class="eu-meta"><span class="eu-bad">피할 것</span> · ${g.avoid.map(x => esc(x)).join(' · ')}</div>
+        </div>`;
+      }).join('');
+      return `<details class="eu-guide">
+        <summary>📘 EU 로어북 작성 가이드라인 — 좋은 설정집을 쓰는 법</summary>
+        <p>${esc(AUTHORING_GUIDE.intro)}</p>
+        <h5>핵심 원칙</h5>
+        <ul>${principles}</ul>
+        <h5>카테고리별 작성법</h5>
+        ${cats}
+        <h5>키워드 규칙</h5>
+        <ul>${AUTHORING_GUIDE.keywordRules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
+        <h5>자주 하는 실수</h5>
+        <ul>${AUTHORING_GUIDE.mistakes.map(m => `<li><span class="eu-bad">❌ ${esc(m.bad)}</span><br><span class="eu-good">✅ ${esc(m.good)}</span></li>`).join('')}</ul>
+        <p class="eu-meta">[📘 가이드 점검]은 이 기준으로 초안을 검사하고, [⚡ 자동 보정]은 키워드·페르소나 표기를 안전하게 고칩니다. [🪄 AI 다듬기]는 위 규칙을 프롬프트로 전달해 초안을 다시 씁니다.</p>
+      </details>`;
+    };
+
+    const draftCheckHtml = (check, stale = false) => {
+      if (!check) return '';
+      const tone = check.score >= 85 ? 'is-ok' : (check.score >= 60 ? 'is-warn' : 'is-bad');
+      const icon = check.score >= 85 ? '✅' : (check.score >= 60 ? '⚠️' : '⛔');
+      const barColor = check.score >= 85 ? 'var(--lb-ok)' : (check.score >= 60 ? 'var(--lb-warn)' : 'var(--lb-bad)');
+      return `<div class="eu-check ${tone}">
+        <div class="eu-check-head">
+          <span class="eu-score ${tone}">${icon} 가이드 점검 ${check.score}점 · ${esc(check.grade)}</span>
+          <span class="eu-meta">${check.ready ? (check.score >= 85 ? '바로 추가 가능' : '추가 가능 · 보완 권장') : '오류를 먼저 수정하세요'}</span>
+        </div>
+        <div class="eu-score-bar"><i style="width:${clamp(check.score, 0, 100, 0)}%;background:${barColor}"></i></div>
+        <div class="eu-meta">본문 ${check.stats.contentChars}자 · 약 ${check.stats.contentTokens}토큰 · 주 키 ${check.stats.keyCount}개${check.stats.secondkeyCount ? ` · 보조 키 ${check.stats.secondkeyCount}개` : ''}</div>
+        ${check.issues.length
+          ? `<div class="eu-check-issues">${check.issues.map(i => `<div class="eu-check-issue is-${i.level}">${i.level === 'error' ? '⛔' : (i.level === 'warn' ? '⚠️' : '💡')} ${esc(i.msg)}${i.hint ? `<span class="eu-meta"> — ${esc(i.hint)}</span>` : ''}</div>`).join('')}</div>`
+          : '<div class="eu-note">가이드 기준을 모두 충족했습니다. 바로 추가해도 좋습니다.</div>'}
+        ${check.strengths.length ? `<div class="eu-strengths">${check.strengths.map(s => `<span class="eu-chip is-ok">✓ ${esc(s)}</span>`).join('')}</div>` : ''}
+        ${stale ? '<div class="eu-draft-note">⚠️ 점검 후 입력이 바뀌었습니다. 다시 [📘 가이드 점검]을 눌러 주세요.</div>' : ''}
+      </div>`;
     };
 
     const simResultHtml = (id) => {
@@ -4618,6 +5181,10 @@
         out.push('<div class="eu-warn">승인된 EU 항목과 RisuAI 채팅 로어북이 아직 맞춰지지 않았습니다. <b>↻ 로어북 동기화</b>를 눌러 반영하세요.</div>');
       }
       if (info.edited.length) {
+        const quote = text => String(text || '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+        for (const edit of info.edited) out.push('<details><summary>' + quote(edit.key) +
+          (edit.conflict ? ' · 양쪽 변경 (가져오기 시 외부 우선)' : ' · 외부 변경') +
+          '</summary>EU<pre>' + quote(edit.localContent) + '</pre>채팅<pre>' + quote(edit.content) + '</pre></details>');
         out.push(`<div class="eu-warn">RisuAI 로어북에서 직접 수정된 EU 항목이 ${info.edited.length}개 있습니다. <button type="button" class="ext-app-btn" data-ext-action="importLore">수정 내용 가져오기</button></div>`);
       }
       if (info.budget?.tokens && info.estTokens > info.budget.tokens * 0.6) {
@@ -4774,6 +5341,8 @@
           </div>
         </div>
 
+        <div class="eu-note">✍️ AI 제안 대신 내가 직접 쓰고 싶다면 <button type="button" class="eu-quick-chip" data-ext-tab="lorebook">확장 로어북 탭 열기</button> — <b>내가 원하는 로어북 직접 추가</b>에서 EU 작성 가이드라인·초안 점검·자동 보정·AI 다듬기를 사용할 수 있습니다.</div>
+
         <div class="ext-app-card">
           <div class="eu-card-hd">
             <h4 style="margin:0">승인 대기열 (${pending.length}${held.length ? ` · 보류 ${held.length}` : ''})</h4>
@@ -4783,6 +5352,7 @@
               <button type="button" class="ext-app-btn danger" data-ext-action="deleteAllProposals" data-ext-confirm="대기열의 제안 ${pending.length + held.length}건(보류 포함)을 기각 기록에 남기지 않고 모두 삭제할까요?\n(승인된 로어북 항목은 유지됩니다.)" data-ext-confirm-label="대기열 삭제">🗑 대기열 비우기</button>
             </div>` : ''}
           </div>
+          ${pending.length>1?'<details data-ext-form="eu-batch"><summary>선택 승인</summary>'+pending.map((p,i)=>'<label><input type="checkbox" name="choose_'+esc(p.id)+'">'+esc(p.title)+(conflict(p,worldCtx)?' · 규칙 충돌 후보':'')+'</label>').join(' ')+'<button class="ext-app-btn" data-ext-action="eu-batch">선택한 제안 승인</button></details>':''}
           ${pending.length ? pending.map(renderPropCard).join('') : '<p class="eu-note">대기 중인 제안이 없습니다. 위 원클릭 칩으로 바로 제안받거나 [확장 로어북] 탭에서 직접 추가하세요.</p>'}
           ${held.length ? `<details class="eu-details eu-gap"><summary>보류한 제안 ${held.length}개 보기</summary>${held.map(renderPropCard).join('')}</details>` : ''}
           ${st.dismissed.length ? `<details class="eu-details eu-gap"><summary>기각 기록 ${st.dismissed.length}건 보기 (중복 제안 차단 목록)</summary>${renderHistoryTab(st)}</details>` : ''}
@@ -4818,6 +5388,7 @@
               ${e.subject ? `<span class="eu-chip">${esc(e.subject)}</span>` : ''}
               <span class="eu-chip ${e.enabled !== false && e.lifecycle !== 'canonized' ? 'is-ok' : ''}">${e.lifecycle === 'canonized' ? '정사 승격(비활성)' : (e.enabled !== false ? '활성(키워드 발동)' : '꺼짐')}</span>
               <span class="eu-chip ${lc.chipClass}">${esc(lc.label)}${e.triggerCount ? ` · ${e.triggerCount}회` : ''}</span>
+              ${e.source === 'manual' ? '<span class="eu-chip is-accent">✍️ 직접 작성</span>' : (e.source === 'import' ? '<span class="eu-chip">📥 가져옴</span>' : '')}
               ${e.autoApplied ? '<span class="eu-chip is-accent">🤖 자동 반영</span>' : ''}
               <div class="eu-card-title eu-gap">${esc(e.title)}</div>
             </div>
@@ -4834,6 +5405,13 @@
           ${keyBadgesHtml(e)}
           ${lintHtml(issues)}
           ${simResultHtml(e.id)}
+          <details data-ext-form="eu-policy"><summary>발동 조건 · 약 ${estTokens(e.content)} 토큰/회 · 누적 약 ${estTokens(e.content)*(e.triggerCount||0)} 토큰 ${e.pendingSync?' · 승격 동기화 확인':''}</summary>
+          ${conflict(e,worldCtx)?'세계 규칙 충돌 후보 · 확인 필요':''}
+          <label><input type="checkbox" name="private" ${e.private?'checked':''}>비공개 · 자동 발동 제외</label>
+          ${[['requires','선행 설정 제목 또는 ID'],['era','작중 연호'],['from','시작일 YYYY-MM-DD'],['until','종료일 YYYY-MM-DD']].map(([k,l])=>'<label>'+l+'<input class="ext-app-input" name="'+k+'" value="'+esc(e[k]||'')+'"></label>').join('')}
+          <button class="ext-app-btn" data-ext-action="eu-policy" data-id="${esc(e.id)}">조건 저장</button>
+          ${(st.versions||[]).filter(x=>x.id===e.id).slice(-1).map(v=>'<div>이전 · '+esc(v.title)+' · '+esc(v.content)+'</div><button class="ext-app-btn" data-ext-action="eu-restore" data-id="'+esc(e.id)+'">이전 버전 복원</button>').join('')}
+          </details>
           <div class="eu-body">${esc(e.content)}</div>
           ${e.sceneInsight ? `<div class="eu-insight"><b>💡 AI 연출 인사이트:</b> ${esc(e.sceneInsight)}</div>` : ''}
           <div class="eu-meta">예상 ${estTokens(entryBodyForLore(e))}토큰 · alwaysActive: false${e.lastTriggeredTurn ? ` · 최근 감지 #${e.lastTriggeredTurn}턴` : ''}${e.canonizedAt ? ` · 승격 ${esc(fmtDate(e.canonizedAt))}` : ''} · 수정 ${esc(fmtDate(e.updatedAt))}</div>
@@ -4859,28 +5437,73 @@
         </div>`;
       };
 
-      const built = buildLoreEntries(st.entries);
+      const built = buildLoreEntries(st.entries,settings(),[],st.storyDate);
+      const draft = manualDraftMemo.get(scopeId) || {};
+      const draftCategory = validCat(draft.category || 'character');
+      const draftSelective = draft.selective === undefined ? true : Boolean(draft.selective);
+      const draftUseRegex = Boolean(draft.useRegex);
+      const draftPct = clamp(toInt(draft.activationPercent ?? 100, 100), 1, 100, 100);
+      const draftContentText = normText(draft.content || '');
+      const draftCheck = draft.check && typeof draft.check === 'object' ? draft.check : null;
+      const draftNow = {
+        category: draftCategory,
+        subject: draft.subject || '',
+        title: draft.title || '',
+        content: draft.content || '',
+        sceneInsight: draft.sceneInsight || '',
+        key: draft.key || '',
+        secondkey: draft.secondkey || '',
+        selective: draftSelective,
+        useRegex: draftUseRegex,
+        activationPercent: draftPct
+      };
+      const draftCheckStale = Boolean(draftCheck && draftCheck.sig && draftCheck.sig !== manualDraftSig(draftNow));
+      const freshCheck = draftCheck && !draftCheckStale ? draftCheck : null;
+      const draftErrors = freshCheck ? freshCheck.issues.filter(i => i.level === 'error') : [];
+      const addConfirm = draftErrors.length
+        ? ` data-ext-confirm="${esc(`가이드 점검에서 오류 ${draftErrors.length}건이 있습니다. ${compact(draftErrors[0].msg, 80)} 그래도 추가할까요?`)}" data-ext-confirm-label="그래도 추가"`
+        : '';
+      const hasDraftInput = Boolean(String(draft.subject || draft.title || draft.key || draft.content || '').trim());
+      const clearConfirm = hasDraftInput ? ' data-ext-confirm="작성 중인 초안을 비울까요?" data-ext-confirm-label="초안 비우기"' : '';
+      const draftNotice = draft.notice
+        ? `<div class="eu-warn ${draft.noticeTone || 'is-ok'}">${esc(draft.notice)}</div>`
+        : '';
       return `<div class="eu-wrap">
-        <details class="ext-app-card eu-details" data-ext-form="eu-manual"${st.entries.length ? '' : ' open'}>
-          <summary style="font-size:var(--lb-fs-md);font-weight:600;color:var(--lb-text)">+ EU 로어북 항목 직접 추가하기</summary>
+        <div class="ext-app-card" data-ext-form="eu-manual">
+          <div class="eu-card-hd">
+            <div>
+              <h4 style="margin:0">✍️ 내가 원하는 로어북 직접 추가</h4>
+              <p class="eu-meta" style="margin:4px 0 0">AI 제안을 기다리지 않고 직접 쓴 설정을 EU 로어북에 넣습니다. 추가된 항목은 기존 EU와 똑같이 <b>키워드 발동(alwaysActive: false)</b>으로 동작합니다.</p>
+            </div>
+            <div class="eu-row">
+              <button type="button" class="ext-app-btn" data-ext-action="clearManualDraft"${clearConfirm}>초안 비우기</button>
+            </div>
+          </div>
+          ${renderAuthoringGuideHtml()}
+          ${draftNotice}
           <div class="eu-grid2 eu-gap">
-            <label class="eu-field">대상 이름<input class="ext-app-input" name="f_subject" placeholder="예: 세라" /></label>
-            <label class="eu-field">카테고리<select class="ext-app-select" name="f_category">${catOptionsHtml('character')}</select></label>
+            <label class="eu-field">대상 이름<input class="ext-app-input" name="f_subject" value="${esc(draft.subject || '')}" placeholder="예: 세라" /></label>
+            <label class="eu-field">카테고리<select class="ext-app-select" name="f_category">${catOptionsHtml(draftCategory)}</select></label>
           </div>
-          <label class="eu-field">제목<input class="ext-app-input" name="f_title" placeholder="예: 비 오는 날의 옛 흉터" /></label>
+          <label class="eu-field">제목<input class="ext-app-input" name="f_title" value="${esc(draft.title || '')}" placeholder="예: 비 오는 날의 옛 흉터" /></label>
           <div class="eu-grid3">
-            <label class="eu-field">주 활성화 키 (쉼표 구분)<input class="ext-app-input" name="f_key" placeholder="예: 세라,Sera" /></label>
-            <label class="eu-field">보조 키 (선택 · AND 조건)<input class="ext-app-input" name="f_secondkey" placeholder="예: 빗소리,천둥,흉터" /></label>
-            <label class="eu-field">발동 확률 (%)<input class="ext-app-input" type="number" min="1" max="100" name="f_activationPercent" value="100" /></label>
+            <label class="eu-field">주 활성화 키 (쉼표 구분)<input class="ext-app-input" name="f_key" value="${esc(draft.key || '')}" placeholder="예: 세라,Sera" /></label>
+            <label class="eu-field">보조 키 (선택 · AND 조건)<input class="ext-app-input" name="f_secondkey" value="${esc(draft.secondkey || '')}" placeholder="예: 빗소리,천둥,흉터" /></label>
+            <label class="eu-field">발동 확률 (%)<input class="ext-app-input" type="number" min="1" max="100" name="f_activationPercent" value="${draftPct}" /></label>
           </div>
-          <label class="eu-field">본문<textarea class="eu-area" name="f_content" placeholder="RisuAI가 키워드를 감지했을 때 주입할 설정 내용 (장소라면 개요·유명한 것·세부 스팟 포함)"></textarea></label>
-          <label class="eu-field">AI 연출 인사이트 (장면 활용 팁 · 선택)<input class="ext-app-input" name="f_sceneInsight" placeholder="예: 데이트 명소이며 커플들이 숨어서 은밀한 일을 하기 좋은 사각지대가 있음" /></label>
+          <label class="eu-field">본문 <span class="eu-meta">(2~5문장 · 200~600자 권장)</span><textarea class="eu-area" name="f_content" placeholder="RisuAI가 키워드를 감지했을 때 주입할 설정 내용 (장소라면 개요·유명한 것·세부 스팟 포함)">${esc(draft.content || '')}</textarea></label>
+          <div class="eu-textarea-meta">${draftContentText.length}자 · 약 ${estTokens(draftContentText)}토큰</div>
+          <label class="eu-field">AI 연출 인사이트 (장면 활용 팁 · 선택)<input class="ext-app-input" name="f_sceneInsight" value="${esc(draft.sceneInsight || '')}" placeholder="예: 데이트 명소이며 커플들이 숨어서 은밀한 일을 하기 좋은 사각지대가 있음" /></label>
           <div class="eu-row eu-gap">
-            <label class="eu-toggle"><input type="checkbox" name="f_selective" checked /> 보조 키(AND)</label>
-            <label class="eu-toggle"><input type="checkbox" name="f_useRegex" /> 정규식(Regex)</label>
-            <button type="button" class="ext-app-btn primary" data-ext-action="addManual">+ 추가 및 로어북 반영</button>
+            <label class="eu-toggle"><input type="checkbox" name="f_selective" ${draftSelective ? 'checked' : ''} /> 보조 키(AND)</label>
+            <label class="eu-toggle"><input type="checkbox" name="f_useRegex" ${draftUseRegex ? 'checked' : ''} /> 정규식(Regex)</label>
+            <button type="button" class="ext-app-btn" data-ext-action="checkManual" title="작성 가이드라인으로 키워드·본문·중복을 검사합니다">📘 가이드 점검</button>
+            <button type="button" class="ext-app-btn" data-ext-action="autoFixManual" title="위험 키워드·페르소나 실명·보조키를 로컬에서 자동 보정합니다">⚡ 자동 보정</button>
+            <button type="button" class="ext-app-btn" data-ext-action="polishManual" title="EU 작성 가이드라인을 프롬프트로 전달해 AI가 초안을 다듬습니다">🪄 EU 가이드로 AI 다듬기</button>
+            <button type="button" class="ext-app-btn primary" data-ext-action="addManual"${addConfirm}>+ 추가 및 로어북 반영</button>
           </div>
-        </details>
+          ${draftCheckHtml(draftCheck, draftCheckStale)}
+        </div>
 
         <div class="ext-app-card">
           <div class="eu-card-hd">
@@ -5316,6 +5939,9 @@
             : '승인하고 RisuAI 채팅 로어북에 반영했습니다.';
           return { toast: msg, refresh: true };
         }
+        if(action==='eu-batch')return approveAllPending(scopeId,Object.keys(payload).filter(k=>k.startsWith('choose_')&&payload[k]===true).map(k=>k.slice(7)));
+        if(action==='eu-policy')return updateEntry(scopeId,String(payload.id),{private:payload.private===true,requires:payload.requires||'',era:payload.era||'',from:payload.from||'',until:payload.until||''});
+        if(action==='eu-restore')return updateEntry(scopeId,String(payload.id),{restore:true});
         if (action === 'approveAllPending') {
           const res = await approveAllPending(scopeId);
           if (!res.ok) return { toast: res.message || '일괄 승인 실패', refresh: false };
@@ -5357,20 +5983,53 @@
           if (!res.ok) return { toast: res.message || '비울 기각 기록이 없습니다.', refresh: false };
           return { toast: `기각 기록 ${res.count}건을 삭제했습니다.`, refresh: true };
         }
-        if (action === 'addManual') {
-          const res = await addManualEntry(scopeId, {
-            subject: payload.f_subject,
-            category: payload.f_category,
-            title: payload.f_title,
-            key: payload.f_key,
-            secondkey: payload.f_secondkey,
-            selective: Boolean(payload.f_selective),
-            useRegex: Boolean(payload.f_useRegex),
-            activationPercent: payload.f_activationPercent,
-            content: payload.f_content,
-            sceneInsight: payload.f_sceneInsight
+        if (action === 'clearManualDraft') {
+          manualDraftMemo.delete(scopeId);
+          return { toast: '작성 중인 초안을 비웠습니다.', refresh: true };
+        }
+        if (action === 'checkManual') {
+          const spec = manualSpecFromPayload(payload);
+          const check = await inspectManualDraft(scopeId, spec);
+          manualDraftMemo.set(scopeId, { ...spec, check, notice: '', noticeTone: '' });
+          const errors = check.issues.filter(i => i.level === 'error').length;
+          const warns = check.issues.filter(i => i.level === 'warn').length;
+          const toast = errors
+            ? `가이드 점검 ${check.score}점 · 오류 ${errors}건을 먼저 고쳐 주세요.`
+            : (warns ? `가이드 점검 ${check.score}점 · 경고 ${warns}건은 추가 전에 확인하세요.` : `가이드 점검 ${check.score}점 · 바로 추가해도 좋습니다.`);
+          return { toast, refresh: true };
+        }
+        if (action === 'autoFixManual') {
+          const spec = manualSpecFromPayload(payload);
+          const res = await prepareManualDraft(scopeId, spec);
+          manualDraftMemo.set(scopeId, {
+            ...res.draft,
+            check: res.check,
+            notice: res.changes.length ? `⚡ 자동 보정: ${res.changes.join(', ')}` : '자동으로 보정할 경고 항목이 없습니다.',
+            noticeTone: 'is-ok'
           });
+          return { toast: res.changes.length ? `자동 보정 완료: ${res.changes.join(', ')}` : '자동으로 보정할 항목이 없습니다.', refresh: true };
+        }
+        if (action === 'polishManual') {
+          const spec = manualSpecFromPayload(payload);
+          if (!String(spec.title || '').trim() && !String(spec.content || '').trim() && !String(spec.subject || '').trim()) {
+            return { toast: '다듬을 초안을 먼저 입력하세요.', refresh: false };
+          }
+          const res = await polishManualDraft(scopeId, spec);
+          manualDraftMemo.set(scopeId, {
+            ...(res.draft || spec),
+            check: res.check || null,
+            notice: res.ok
+              ? `🪄 AI가 가이드라인에 맞춰 다듬었습니다.${res.notes ? ` ${res.notes}` : ''} 내용을 확인한 뒤 추가하세요.`
+              : (res.message || 'AI 다듬기에 실패했습니다.'),
+            noticeTone: res.ok ? 'is-ok' : 'is-bad'
+          });
+          return { toast: res.ok ? 'AI가 초안을 다듬었습니다. 내용을 확인하세요.' : (res.message || 'AI 다듬기에 실패했습니다.'), refresh: true };
+        }
+        if (action === 'addManual') {
+          const spec = manualSpecFromPayload(payload);
+          const res = await addManualEntry(scopeId, spec);
           if (!res.ok) return { toast: res.message || '추가에 실패했습니다.', refresh: false };
+          manualDraftMemo.delete(scopeId);
           return { toast: res.lore?.ok === false ? `추가했지만 로어북 반영 실패: ${res.lore.message}` : 'EU 로어북 항목을 추가했습니다.', refresh: true };
         }
         if (action === 'toggleEditEntry') {
@@ -5380,18 +6039,7 @@
           return { refresh: true };
         }
         if (action === 'saveEntry') {
-          const res = await updateEntry(scopeId, String(payload.id || ''), {
-            subject: payload.f_subject,
-            category: payload.f_category,
-            title: payload.f_title,
-            key: payload.f_key,
-            secondkey: payload.f_secondkey,
-            selective: Boolean(payload.f_selective),
-            useRegex: Boolean(payload.f_useRegex),
-            activationPercent: payload.f_activationPercent,
-            content: payload.f_content,
-            sceneInsight: payload.f_sceneInsight
-          });
+          const res = await updateEntry(scopeId, String(payload.id || ''), manualSpecFromPayload(payload));
           if (!res.ok) return { toast: res.message || '저장에 실패했습니다.', refresh: false };
           return { toast: res.lore?.ok === false ? `저장했지만 로어북 반영 실패: ${res.lore.message}` : '수정하고 로어북에 반영했습니다.', refresh: true };
         }
@@ -5415,7 +6063,7 @@
           return { toast: 'EU 항목을 삭제했습니다.', refresh: true };
         }
         if (action === 'syncLore') {
-          const res = await syncLore(scopeId);
+          const res = await syncLore(scopeId, { explicit: true });
           return { toast: res.ok ? `채팅 로어북 동기화 완료 (${res.count}개)` : (res.message || '동기화 실패'), refresh: true };
         }
         if (action === 'importLore') {
@@ -5791,6 +6439,10 @@
       deleteDismissed,
       clearDismissed,
       addManualEntry,
+      inspectManualDraft,
+      prepareManualDraft,
+      polishManualDraft,
+      getAuthoringGuide: () => AUTHORING_GUIDE,
       updateEntry,
       setEntryEnabled,
       promoteToCanon,
@@ -5820,6 +6472,7 @@
       const cmd = String(payload?.cmd || '').trim();
       const sid = String(payload?.scopeId || 'global').trim() || 'global';
       if (cmd === 'ping') return { ok: true, id: PLUGIN_ID, version: PLUGIN_VERSION };
+      if(cmd==='integrationStatus')return {ok:true,issues:(await loadState(sid)).entries.filter(e=>e.pendingSync).map(e=>({id:e.id,reason:'승격 후 로어북 동기화 미완료'}))};
       if (cmd === 'getContext') return { ok: true, scopeId: sid, data: await collectWorldContext(sid, { fast: true }) };
       if (cmd === 'getState') return { ok: true, scopeId: sid, state: await loadState(sid) };
       return { ok: false, reason: `unknown_cmd:${cmd}` };
@@ -5847,6 +6500,7 @@
         stateCache.delete(dst);
         loreCache.delete(dst);
         ctxCache.delete(dst);
+        manualDraftMemo.delete(dst);
       }
     };
 
@@ -5865,6 +6519,18 @@
         await withLock(scopeId, async () => {
           const st = await loadState(scopeId);
           let dirty = false;
+          const date=String(turn?.computedTime?.display||turn?.packet?.time||'').slice(0,60);
+          if((dateKey(date)||date&&st.entries.some(x=>x.era&&date.includes(x.era)))&&date!==st.storyDate&&st.entries.some(x=>x.from||x.until||x.era)){
+            const active=()=>st.entries.map(e=>available(e,st.entries,st.storyDate)).join();
+            const before=active();
+            st.storyDate=date;
+            st.dates=[...(st.dates||[]).filter(x=>x.turn<turnIdx),{turn:turnIdx,date}].slice(-32);
+            shouldSyncLore=before!==active();dirty=true;
+          }
+          const rememberTrigger = (item, group) => {
+            (st.triggerUndo ||= []).push({ group, id: item.id, turnIdx, lifecycle: item.lifecycle,
+              lastTriggeredTurn: item.lastTriggeredTurn, triggerCount: item.triggerCount, resolvedAt: item.resolvedAt || 0 });
+          };
           if (turnIdx > st.lastTurnIdx) {
             st.lastTurnIdx = turnIdx;
             dirty = true;
@@ -5872,10 +6538,12 @@
           if (cfg.trackLifecycle !== false && turnText) {
             const caseSensitive = Boolean(cfg.caseSensitive);
             for (const e of st.entries) {
+              if(!available(e,st.entries,st.storyDate))continue;
               if (e.enabled === false || e.lifecycle === 'canonized') continue;
               if (e.lastTriggeredTurn === turnIdx) continue;
               const hit = matchEntryAgainstText(e, turnText, { caseSensitive });
               if (hit.matched) {
+                rememberTrigger(e, 'entries');
                 e.triggerCount = Math.max(0, toInt(e.triggerCount, 0)) + 1;
                 e.lastTriggeredTurn = turnIdx;
                 if (e.lifecycle === 'dormant') e.lifecycle = 'triggered';
@@ -5890,7 +6558,8 @@
             const isImmediate = ev.triggerMode === 'armed';
             const matched = isImmediate || (turnText && matchEntryAgainstText(ev, turnText, { caseSensitive }).matched);
             if (matched) {
-              ev.triggerCount = Math.max(0, toInt(ev.triggerCount, 0)) + 1;
+              rememberTrigger(ev, 'events');
+                ev.triggerCount = Math.max(0, toInt(ev.triggerCount, 0)) + 1;
               ev.lastTriggeredTurn = turnIdx;
               const uncertainInjection = !isImmediate && (ev.triggerMode === 'random' || Boolean(ev.cbsCondition));
               const confirmedInOutput = !uncertainInjection || Boolean(
@@ -5934,6 +6603,35 @@
             isAutoRun: true
           }).catch(() => {});
         }
+      },
+      async onTurnReverted(payload = {}) {
+        const sid = String(payload.scopeId || payload.scope?.rawScopeId || '');
+        const end = Number(payload.commonTurn ?? payload.nextTurn);
+        if (!sid || !Number.isSafeInteger(end) || end < 0) return;
+        const changed = await withLock(sid, async () => {
+          const st = await loadState(sid);
+          let sync = false;
+          for (const undo of [...(st.triggerUndo || [])].reverse()) {
+            if (undo.turnIdx <= end || !['entries','events'].includes(undo.group)) continue;
+            const item = st[undo.group]?.find(x => x.id === undo.id);
+            if (!item || item.lastTriggeredTurn !== undo.turnIdx || item.lifecycle === 'canonized') continue;
+            item.lifecycle = undo.lifecycle;
+            item.lastTriggeredTurn = undo.lastTriggeredTurn || 0;
+            item.triggerCount = undo.triggerCount || 0;
+            if (undo.group === 'events') { item.resolvedAt = undo.resolvedAt; sync = true; }
+          }
+          st.triggerUndo = (st.triggerUndo || []).filter(x => x.turnIdx <= end);
+          if(st.dates?.some(x=>x.turn>end)){
+            st.dates=st.dates.filter(x=>x.turn<=end);
+            st.storyDate=st.dates.at(-1)?.date||'';sync=true;
+          }
+          st.lastTurnIdx = Math.min(st.lastTurnIdx, end);
+          st.lastAutoTurnIdx = Math.min(st.lastAutoTurnIdx, end);
+          await saveState(sid, st);
+          return sync;
+        });
+        loreCache.delete(sid);
+        if (changed) await syncLore(sid);
       },
       async onChatCopied(payload = {}) {
         await handleScopeCloneOrRestore(payload);
