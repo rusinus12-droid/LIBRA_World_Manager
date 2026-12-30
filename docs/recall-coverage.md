@@ -4,14 +4,14 @@
 
 LoCoMo 10개 대화에서 화자와 발화만 색인했다. 세션 날짜, 정답, 근거 표식은 입력하지 않았다. 동일한 지시문과 Qwen3-Embedding:8b 저장 벡터로 계산한 턴별 코사인 점수를 공유했다. 상위 10개에 정답 근거 ID가 적어도 하나 들어가는 문항 비율이다.
 
-| 질문 | LIBRA V4 | LIB Micro | Dusk 기록 순위 |
-|---|---:|---:|---:|
-| 일반 1,533개 | 90.28% | 79.78% | 77.95% |
-| 복수 근거 410개 | 87.56% | 76.10% | 76.83% |
-| 다중 추론 280개 | 89.29% | 77.86% | 79.29% |
-| 후반 7개 대화 1,150개 | 89.65% | 79.91% | 78.00% |
+| 질문 | LIBRA V4 | LIB Micro |
+|---|---:|---:|
+| 일반 1,533개 | 90.28% | 79.78% |
+| 복수 근거 410개 | 87.56% | 76.10% |
+| 다중 추론 280개 | 89.29% | 77.86% |
+| 후반 7개 대화 1,150개 | 89.65% | 79.91% |
 
-LIBRA는 월드 매니저의 반환 순위다. 비교 대상은 로컬 Librarian-System의 PROGRAM/plugins/LIBRA.js에 있는 실제 토크나이저와 rankMicroTurns, Dusk의 src/engine/memoryinject.js에 있는 단어 일치 가점 및 정렬 코드다. 세 방식 모두 같은 원문 후보를 받았다. Dusk는 모든 발화를 적격 기록으로 두고 기존 주입 이력과 임베딩 문턱을 적용하지 않았다. LIB에는 별도 상태 근거, 엔티티 테이블과 장면 질의를 주지 않았다. LIB의 정본과 다른 플러그인, Dusk의 장면 요약과 인물별 기록, 각 시스템의 생성 모델과 전체 주입 정책은 비교 범위 밖이다.
+LIBRA는 월드 매니저의 반환 순위다. 비교 대상은 로컬 Librarian-System의 PROGRAM/plugins/LIBRA.js에 있는 실제 토크나이저와 rankMicroTurns, 단어 일치 가점 및 정렬 코드로 구성된 대조 랭커다. 두 방식 모두 같은 원문 후보를 받았다. 대조 랭커는 모든 발화를 적격 기록으로 두고 기존 주입 이력과 임베딩 문턱을 적용하지 않았다. LIB에는 별도 상태 근거, 엔티티 테이블과 장면 질의를 주지 않았다. LIB의 정본과 다른 플러그인, 대조 랭커의 장면 요약과 인물별 기록, 각 시스템의 생성 모델과 전체 주입 정책은 비교 범위 밖이다.
 
 공개 데이터로 LIBRA를 조정한 이력이 있고 후반 대화도 반복 확인했다. 독립적인 블라인드 검증이나 각 제품의 실제 답변 채점 결과로 일반화할 수 없다. 일반 집계에서는 무효 근거 7개와 적대적 질문 446개를 제외했다. 임베딩 없는 LIBRA의 일반 상위 10개 적중률은 78.41%다.
 
@@ -49,7 +49,6 @@ node tests/benchmark_composite.cjs --tokens --check
 node tests/verify_recall_cache.cjs
 node tests/verify_relation_recall.cjs
 $env:LIB_ROOT = 'C:\Users\rusin\Desktop\Librarian-System'
-$env:DUSK_ROOT = 'C:\Users\rusin\Downloads\Dusk-Atelier-main (1)\Dusk-Atelier-main'
 node tests/benchmark_locomo.cjs --instruct --compare
 ~~~
 

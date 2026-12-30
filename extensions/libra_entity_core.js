@@ -7224,7 +7224,7 @@
     confide_secret: [t => `${koJosa(t, '이/가')} 신뢰로 비밀을 받아들인다`, t => `${koJosa(t, '이/가')} 충격을 받으며 거리를 둔다`]
   });
 
-  // ── Long-term Affinity Derivation (Dusk affinityderive.js port) ──
+  // ── Long-term Affinity Derivation ──
   // Derives a long-term emotional affinity (-100~300) from accumulated emotional states,
   // separate from the scene-by-scene RELSIM pair affinity (0~100).
   // This tracks the "deep emotional bond" that persists across scenes, not just immediate reactions.
@@ -12219,7 +12219,7 @@
     return findings.slice(0, 8);
   };
 
-  // ── Mixed Feelings Engine (Dusk mixedheart.js concept: opposing drives -> behavior-only cue, 0 LLM calls) ──
+  // ── Mixed Feelings Engine (opposing drives -> behavior-only cue, 0 LLM calls) ──
   const HEART_MIN = 4;
   const HEART_REST = 3;
   const HEART_BEHAVIOR_LINES = Object.freeze({
@@ -12372,7 +12372,7 @@
     return out;
   };
 
-  // ── Psychological & Physiological Accuracy Guides (Dusk guides.js concept: 0 LLM calls, max 2/turn, 3-turn rest) ──
+  // ── Psychological & Physiological Accuracy Guides (0 LLM calls, max 2/turn, 3-turn rest) ──
   const GUIDE_MAX = 2;
   const GUIDE_REST = 3;
   const ACCURACY_GUIDE_LIB = Object.freeze([
@@ -12455,7 +12455,7 @@
     return picked;
   };
 
-  // ── Character Routines & Turning-Point Arcs (Dusk routine.js + arc.js concepts) ──
+  // ── Character Routines & Turning-Point Arcs ──
   const ROUTINE_REPEAT_RE = /(?:매일|늘|항상|마다|아침마다|저녁마다|밤마다|주기적으로|습관처럼|\bevery\s+(?:morning|day|evening|night)\b|\balways\b|\broutinely\b)/i;
   const TIME_SLOT_RES = Object.freeze([
     ['dawn', /새벽|동틀|dawn/i],

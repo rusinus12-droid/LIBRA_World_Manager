@@ -2218,7 +2218,7 @@
     return (hash >>> 0).toString(36);
   };
 
-  // ── Director Fact Sheet Engine (Dusk director.js port, adapted for Story Author) ──
+  // ── Director Fact Sheet Engine ──
   // Builds a compact fact sheet from continuity state (no model call, deterministic).
   // Injected into director prompts so the AI sees stored character truth when directing.
   const DIRECTOR_MAX_DOCS = 8;

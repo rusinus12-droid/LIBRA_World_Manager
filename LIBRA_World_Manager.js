@@ -27369,7 +27369,7 @@ const JEV = (() => {
             return best >= min ? best : 0;
         };
 
-        // Batch-restore messages altered/dropped by shifting prompt regexes (Dusk revive.js concept).
+        // Batch-restore messages altered/dropped by shifting prompt regexes.
         // Never revives messages that were deleted, disabled, edited in chat, or trimmed by Context Cutter.
         const REVIVE_CONSECUTIVE = 2;
         const REVIVE_BATCH = 20;
