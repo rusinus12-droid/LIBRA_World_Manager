@@ -639,7 +639,7 @@ const test = async (name, fn) => {
             // Story Author: one board (author · director · conflicts · hooks) and a settings view.
             'libra.story.author': { direction: '종소리의 여파를 구체적 사건으로 보여준다', roadmap: '자율 연재', ledger: '떡밥 원장' },
             // Entity Core: one character at a time (tab = section), plus the scene page, the add form and settings.
-            'libra.entity.core': { profile: '약속한 기한을 지켜 종탑을 연다', relations: 'data-ext-change="ec-rel-set"', domains: '연속성 · 지식 경계', gauges: '수면 깊이', cards: '어깨 상처 흔적', scene: '세계 오프신 동태', add: 'data-ext-action="ec-add-entity"', settings: 'Entity Core 설정' },
+            'libra.entity.core': { profile: '약속한 기한을 지켜 종탑을 연다', relations: 'class="ec-rel-head"', domains: '연속성 · 지식 경계', gauges: 'class="ec-headline"', cards: '체질 설정', scene: '세계 오프신 동태', add: 'data-ext-action="ec-add-entity"', settings: 'Entity Core 설정' },
             // World Core: a status window with region cards, a one-screen world dashboard, and settings (with the prompt preview).
             'libra.world.core': { map: '📍 지금 있는 곳', rules: '기한 압력', tools: '📎 주입 미리보기' }
         };
@@ -1114,7 +1114,6 @@ const test = async (name, fn) => {
         const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
         const html = () => overlay.innerHTML;
         assert.ok(html().includes('class="ec-side"') && html().includes('＋ 추가') && html().includes('data-ext-action="ec-drawer"'), 'list on the left, add button, settings in the top bar');
-        assert.ok(html().includes('에리스 → 서지훈') && html().includes('data-ext-gauge-label>증오<'), 'relation gauge with its label');
         const fake = (attr, action, data = {}, fields = null) => {
             const form = fields ? { querySelectorAll: () => Object.entries(fields).map(([name, value]) => ({ type: typeof value === 'boolean' ? 'checkbox' : 'text', value, checked: value === true, getAttribute: k => (k === 'name' ? name : null) })) } : null;
             const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: sel => (sel === '[data-ext-form]' ? form : null) };
@@ -1122,6 +1121,11 @@ const test = async (name, fn) => {
         };
         const click = (action, data, fields) => overlay.dispatch('click', { target: fake('data-ext-action', action, data, fields) });
         const drag = async (action, data, value) => { const t = fake('data-ext-change', action, data); t.type = 'range'; t.value = String(value); await overlay.dispatch('change', { target: t }); };
+        // Rows read first; their sliders come with [조정].
+        assert.ok(html().includes('서지훈과의 관계') && !html().includes('type="range"'), 'one readable line per counterpart, no sliders yet');
+        await click('ec-open', { key: '에리스', field: 'rel:서지훈', open: '1' });
+        await click('ec-adjust', { key: '에리스', field: 'rel:서지훈', open: '1' });
+        assert.ok(html().includes('에리스 → 서지훈') && html().includes('data-ext-gauge-label>증오<'), 'relation gauge with its label');
 
         await drag('ec-rel-set', { from: '에리스', to: '서지훈', metric: 'score' }, 55);
         assert.strictEqual(plain(await api.getRelation(S, '에리스', '서지훈')).label, '친밀');
@@ -1132,7 +1136,8 @@ const test = async (name, fn) => {
         assert.strictEqual(pr.source, 'relsim', 'the protagonist relation is the relsim pair');
 
         await click('ec-section', { section: 'gauges' });
-        assert.ok(html().includes('수면 깊이') && html().includes('ec-gauge-set'));
+        await click('ec-adjust', { key: '에리스', field: 'body', open: '1' });
+        assert.ok(html().includes('data-field="state"') && html().includes('ec-gauge-set'), 'sleep is picked by name');
         await drag('ec-gauge-set', { kind: 'sleep', key: '에리스', field: 'depth' }, 130);
         assert.strictEqual(plain(await api.getState(S)).reader.gauges.sleep['에리스']?.tier, '깊은 수면');
 
@@ -1157,6 +1162,7 @@ const test = async (name, fn) => {
         assert.ok(html().includes('ec-hero-name">리나<'), 'the new character is selected');
 
         await click('ec-section', { section: 'cards' });
+        await click('ec-open', { key: '리나', field: 'consti', open: '1' });
         assert.ok(html().includes('왼손잡이') && html().includes('＋ 관계 추가'));
         await click('ec-card-new', { cat: 'bondCards', key: '리나' });
         assert.ok(html().includes('data-ext-form="card"'));
@@ -3093,24 +3099,37 @@ const test = async (name, fn) => {
         // UI rendering check for gender separation & 20 positions
         const openF = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'gauges', entity: '세령' });
         assert.strictEqual(openF.ok, true);
-        const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
-        assert.ok(overlay.innerHTML.includes('관계 · 판독 · 게이지') && !overlay.innerHTML.includes('🔎 6대 도메인 판독'), 'domains and gauges tabs merged into one unified tab');
-        assert.ok(overlay.innerHTML.includes('절정 (오호고에)'), 'female UI renders 절정 (오호고에)');
-        assert.ok(overlay.innerHTML.includes('윤활'), 'female UI renders 윤활');
-        assert.ok(!overlay.innerHTML.includes('절정 (사정)'), 'female UI hides male 사정 gauge');
-        assert.ok(overlay.innerHTML.includes('체위 (20종)') && overlay.innerHTML.includes('들박 / 대면들박 (standing carry)') && overlay.innerHTML.includes('역기승위 (reverse cowgirl)'), 'UI renders all 20 positions');
-        assert.ok(overlay.innerHTML.includes('관계 · 유대') && overlay.innerHTML.includes('몸 상태 · 수면') && overlay.innerHTML.includes('친밀 · 정사') && overlay.innerHTML.includes('연속성 · 지식 경계'), 'unified tab includes all gauge sections alongside domain readings');
+        const overlayOfCore = () => host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        const press = (attr, action, data, checked) => {
+            const node = { dataset: { ...data }, getAttribute: k => (k === attr ? action : null), closest: () => null };
+            const target = { type: checked === undefined ? 'button' : 'checkbox', checked, value: '', closest: sel => (sel === `[${attr}]` ? node : null) };
+            return overlayOfCore().dispatch(attr === 'data-ext-change' ? 'change' : 'click', { target });
+        };
+        // The intimacy block: off until this chat turns it on, then folded, then read-only until [조정].
+        assert.ok(!overlayOfCore().innerHTML.includes('data-filter="intimacy"'), 'intimacy is off until the chat turns it on');
+        await press('data-ext-change', 'ec-intimacy-view', {}, true);
+        const showIntimacy = async key => {
+            await press('data-ext-action', 'ec-open', { key, field: 'intimacy', open: '1' });
+            await press('data-ext-action', 'ec-adjust', { key, field: 'intimacy', open: '1' });
+            return overlayOfCore().innerHTML;
+        };
+        const female = await showIntimacy('세령');
+        assert.ok(female.includes('관계 · 판독 · 게이지') && !female.includes('🔎 6대 도메인 판독'), 'domains and gauges tabs merged into one unified tab');
+        assert.ok(female.includes('절정 (오호고에)'), 'female UI renders 절정 (오호고에)');
+        assert.ok(female.includes('윤활'), 'female UI renders 윤활');
+        assert.ok(!female.includes('절정 (사정)'), 'female UI hides male 사정 gauge');
+        assert.ok(female.includes('체위 (20종)') && female.includes('들박 / 대면들박 (standing carry)') && female.includes('역기승위 (reverse cowgirl)'), 'UI renders all 20 positions');
+        assert.ok(female.includes('관계 · 유대') && female.includes('몸 상태 · 수면') && female.includes('친밀 · 정사') && female.includes('연속성 · 지식 경계'), 'unified tab includes all gauge sections alongside domain readings');
         const openDomainsAlias = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'domains', entity: '세령' });
         assert.strictEqual(openDomainsAlias.ok, true);
-        const overlayAlias = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
-        assert.ok(overlayAlias.innerHTML.includes('ec-gauge-set') && overlayAlias.innerHTML.includes('수면 깊이'), 'legacy domains tab alias resolves to unified gauges/readings view');
+        assert.ok(overlayOfCore().innerHTML.includes('class="ec-gauges-pane"') && overlayOfCore().innerHTML.includes('몸 상태 · 수면'), 'legacy domains tab alias resolves to unified gauges/readings view');
 
         const openM = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'gauges', entity: '푸딩' });
         assert.strictEqual(openM.ok, true);
-        const overlayM = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
-        assert.ok(overlayM.innerHTML.includes('절정 (사정)'), 'male UI renders 절정 (사정)');
-        assert.ok(!overlayM.innerHTML.includes('절정 (오호고에)') && !overlayM.innerHTML.includes('>윤활<'), 'male UI hides female gauges');
-        assert.ok(!overlayM.innerHTML.includes('>월경<'), 'male UI hides menstrual gauge');
+        const male = await showIntimacy('푸딩');
+        assert.ok(male.includes('절정 (사정)'), 'male UI renders 절정 (사정)');
+        assert.ok(!male.includes('절정 (오호고에)') && !male.includes('>윤활<'), 'male UI hides female gauges');
+        assert.ok(!male.includes('>월경<'), 'male UI hides menstrual gauge');
 
         // 4) Menstrual cycle & story-time progression + pregnancy risk calculation
         await api.analyzeTurnNow({
@@ -4390,8 +4409,11 @@ const test = async (name, fn) => {
         await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, entity: '세령', tab: 'relations' });
         const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
         assert.ok(overlay, 'entity core overlay rendered');
+        assert.ok(overlay.innerHTML.includes('푸딩과의 관계'), 'the row is 세령’s side of the relationship with 푸딩');
+        const adjust = { dataset: { key: '세령', field: 'rel:@persona', open: '1' }, getAttribute: k => (k === 'data-ext-action' ? 'ec-adjust' : null), closest: () => null };
+        await overlay.dispatch('click', { target: { type: 'button', value: '', closest: sel => (sel === '[data-ext-action]' ? adjust : null) } });
         const relHtml = overlay.innerHTML;
-        assert.ok(relHtml.includes('세령 → 푸딩') && relHtml.includes('관계 단계 · 세령 → 푸딩'), `UI relation stage & direction must point 세령 → 푸딩, got snippet: ${relHtml.slice(0, 400)}`);
+        assert.ok(relHtml.includes('세령 → 푸딩') && relHtml.includes('class="ec-stageline"'), `UI relation stage & direction must point 세령 → 푸딩, got snippet: ${relHtml.slice(0, 400)}`);
 
         // (b) User persona gender inferred as male from db.personas[0].personaPrompt, immune to alwaysActive female lorebook
         assert.strictEqual(st.entities['푸딩']?.gender, 'male', `푸딩 must be male from persona card, got ${st.entities['푸딩']?.gender}`);
@@ -4868,6 +4890,7 @@ const test = async (name, fn) => {
         };
         await clickEc('ec-select', { key: '도윤' });
         await clickEc('ec-section', { section: 'cards' });
+        await clickEc('ec-adjust', { key: '도윤', field: 'rel:@persona', open: '1' });
         assert.ok(ecOverlay.innerHTML.includes('복합 결') && !ecOverlay.innerHTML.includes('(예:'), 'card field labels omit (예:)');
         assert.ok(ecOverlay.innerHTML.includes('로어·기억 자동</span>'), 'auto-registered badge shown on card');
 
@@ -6259,6 +6282,7 @@ const test = async (name, fn) => {
         await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'gauges', entity: '세령' });
         const ecDoc = host.plugins.get('libra_entity_core').doc;
         const overlayF = ecDoc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        await overlayF.dispatch('click', { target: { closest: sel => (sel === '[data-ext-action]' ? { dataset: { key: '세령', field: 'body', open: '1' }, getAttribute: k => (k === 'data-ext-action' ? 'ec-adjust' : null) } : null) } });
         assert.ok(overlayF.innerHTML.includes('>생리 주기 · 월경<'), 'female UI renders unified 생리 주기 · 월경 gauge');
         assert.ok(!overlayF.innerHTML.includes('>생리 주기 일차<') && !overlayF.innerHTML.includes('>월경<'), 'duplicate separate 월경 / 생리 주기 일차 gauges removed');
         assert.ok(overlayF.innerHTML.includes('로어 · 몸상태 행동 영향'), 'body/sleep card displays lore body behavior box');
@@ -6417,6 +6441,8 @@ const test = async (name, fn) => {
         await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S, tab: 'gauges', entity: '하린' });
         const ecDoc = host.plugins.get('libra_entity_core').doc;
         const overlay = () => ecDoc.body.children.find(n => n.className === 'libra-ext-app-overlay');
+        assert.ok(overlay().innerHTML.includes('>생리 주기</span>') && overlay().innerHTML.includes('생리불순'), 'the body card reads the 생리불순 status');
+        await overlay().dispatch('click', { target: { closest: sel => (sel === '[data-ext-action]' ? { dataset: { key: '하린', field: 'body', open: '1' }, getAttribute: k => (k === 'data-ext-action' ? 'ec-adjust' : null) } : null) } });
         assert.ok(overlay().innerHTML.includes('생리 주기 · 월경') && overlay().innerHTML.includes('생리불순'), 'unified gauge UI surfaces 생리불순 status');
         await overlay().dispatch('click', {
             target: { closest: sel => (sel === '[data-ext-action]' ? { dataset: { target: 'body:하린' }, getAttribute: k => (k === 'data-ext-action' ? 'ec-edit' : null) } : null) }
@@ -14386,9 +14412,12 @@ const test = async (name, fn) => {
         };
         const click = (action, data, fields) => overlay.dispatch('click', { target: fake('data-ext-action', action, data, fields) });
         await click('ec-section', { section: 'gauges' });
-        assert.ok(overlay.innerHTML.includes('🎲 상태 이상') && overlay.innerHTML.includes('걸린 상태 이상이 없습니다'), 'body card shows the status box');
+        await click('ec-open', { key: '세령', field: 'event', open: '1' });
+        assert.ok(overlay.innerHTML.includes('🎲 상태 이상 걸기') && overlay.innerHTML.includes('data-ext-action="ec-status-add"'), 'status effects are added from 사건 넣기');
         await click('ec-status-add', { key: '세령' }, { f_effect: 'hiccups' });
         assert.ok(overlay.innerHTML.includes('딸꾹질 · '), 'hiccups applied from the app');
+        await click('ec-adjust', { key: '세령', field: 'body', open: '1' });
+        assert.ok(overlay.innerHTML.includes('data-ext-action="ec-status-clear"'), '[조정] shows the clear buttons');
         assert.deepStrictEqual(plain(await api.getStatusEffects(S4, '세령'))[0].effects.map(e => e.id), ['hiccups']);
         await click('ec-status-clear', { key: '세령', effect: 'hiccups' });
         assert.deepStrictEqual(plain(await api.getStatusEffects(S4, '세령')), [], 'cleared from the app');
@@ -16533,8 +16562,10 @@ const test = async (name, fn) => {
         modCls = plain(await api.classifyAssets(S));
         assert.ok((modCls.byEntity['다빈'] || []).some(a => a.name === 'dabin_inactive_mod'), 'manual module opt-in survives rebuild');
 
-        // UI bar displays active auto badge & manual toggle state, and toggles off cleanly
-        assert.ok(html().includes('활성 모듈') && html().includes('비활성 모듈') && html().includes('수동 켜짐'), 'module bar displays active auto and manual opt-in states');
+        // The settings drawer lists the modules with their state; toggling off works cleanly
+        await click('ec-drawer', { drawer: 'settings' });
+        assert.ok(html().includes('활성 모듈') && html().includes('비활성 모듈') && html().includes('수동 켜짐'), 'settings list active auto and manual opt-in states');
+        await click('ec-drawer', { drawer: 'settings' });
         await click('ec-asset-module-toggle', { moduleId: 'mod_inactive' });
         modCls = plain(await api.classifyAssets(S));
         assert.ok(!(modCls.byEntity['다빈'] || []).some(a => a.name === 'dabin_inactive_mod'), 'toggling off excludes inactive module asset again');
@@ -16913,7 +16944,7 @@ const test = async (name, fn) => {
         }
         assert.deepStrictEqual(recPath, order, `recovery follows exact step-by-step order: ${JSON.stringify(recPath)}`);
 
-        // 4) 2-row branched UI rendering & manual negative stage click
+        // 4) One stage line to read; its points set the stage while adjusting
         const openRes = await kernelOf(host).openUiApp('libra.entity.core', { scopeId: S2, tab: 'relations', entity: '세령' });
         assert.strictEqual(openRes.ok, true, JSON.stringify(openRes));
         const overlay = host.plugins.get('libra_entity_core').doc.body.children.find(n => n.className === 'libra-ext-app-overlay');
@@ -16924,18 +16955,18 @@ const test = async (name, fn) => {
         };
         const click = (action, data) => overlay.dispatch('click', { target: fake('data-ext-action', action, data) });
 
-        assert.ok(html().includes('is-pos-track') && html().includes('is-neg-track'), 'renders both positive and negative stage tracks');
+        assert.ok(html().includes('class="ec-stageline"') && !html().includes('data-ext-action="ec-rel-stage"'), 'the stage is one line to read');
+        await click('ec-adjust', { key: '세령', field: 'rel:@persona', open: '1' });
         for (const label of ['낯섦', '의식', '긴장', '표출', '결실', '경계', '방어', '적대', '파탄']) {
-            assert.ok(html().includes(label), `2-row branched UI includes stage label: ${label}`);
+            assert.ok(html().includes(`<span>${label}</span></button>`), `the line offers stage: ${label}`);
         }
         await click('ec-rel-stage', { key: '세령', stage: 'hostile' });
         const updatedRel = plain(await api.getRelation(S2, '세령', '@persona'));
         assert.strictEqual(updatedRel.stage, 'hostile', 'manual click sets negative stage to hostile');
-        assert.ok(html().includes('is-on is-neg-hostile'), 'active negative stage renders is-neg-hostile class');
-        assert.ok(html().includes('is-pos-track is-dim'), 'positive track dims when current stage is negative');
+        assert.ok(html().includes('class="ec-stp is-on is-neg" data-ext-action="ec-rel-stage" data-key="세령" data-stage="hostile"'), 'the marker sits on the negative side');
 
         await click('ec-rel-stage', { key: '세령', stage: 'aware' });
-        assert.ok(html().includes('is-neg-track is-dim'), 'negative track dims when current stage is positive');
+        assert.ok(html().includes('class="ec-stp is-on is-pos" data-ext-action="ec-rel-stage" data-key="세령" data-stage="aware"'), 'the marker moves to the positive side');
         assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
@@ -24504,6 +24535,34 @@ ${SDK_SOURCE}
             s.place.people=0;
             s.relationship={affinity:80,trust:80,tension:10};
             assert.match(s.bodyToolsHtml,/data-redress/);
+            Object.assign(s.intimacy,{penetrated:true,position:'standing',garments:{shirt:'lift'}});
+            s.intimacy.wardrobe.outerTop='half';
+            s.gauges.climax=10;
+            s.playerClimax=10;
+            await s.executeTurn({tactic:'observe',label:'주변을 본다',qteResult:'good'});
+            assert.ok(s.gauges.climax>=15 && s.playerClimax>=15);
+            s.place.people=0;
+            await s.executeTurn({tactic:'move_place',destination:'더 안쪽',label:'장소 이동',qteResult:'perfect'});
+            assert.equal(s.place.name,'더 안쪽');
+            assert.equal(s.place.people,0);
+            assert.equal(s.intimacy.garments.shirt,'lift');
+            assert.equal(s.intimacy.wardrobe.outerTop,'half');
+            assert.equal(s.intimacy.penetrated,true);
+            assert.doesNotMatch(s.sceneLog.at(-1).narration,/옷매무새|다시 입/);
+            s.intimacy.thrustMode='deep';
+            s.intimacy.depthMode='hard';
+            const mine=s.playerClimax;
+            await s.executeTurn({tactic:'private_place',rawText:'아무도 보지 않는 침실 안쪽으로 천천히 자리를 옮긴다.',qteResult:'good'});
+            assert.equal(s.place.name,'더 안쪽');
+            assert.equal(s.intimacy.penetrated,true);
+            assert.equal(s.intimacy.garments.shirt,'lift');
+            assert.doesNotMatch(s.sceneLog.at(-1).narration,/옷매무새|일행이 도착|다시 입/);
+            assert.equal(s.playerClimax,mine+16);
+            s.intimacy.thrustMode='stop';
+            const paused=s.gauges.climax;
+            await s.executeTurn({tactic:'observe',label:'살핀다',qteResult:'good'});
+            assert.equal(s.playerClimax,mine+16);
+            assert.equal(s.gauges.climax,paused);
             s.gauges.climax=99;
             Object.assign(s.intimacy,{penetrated:true,position:'standing',garments:{shirt:'lift'}});
             s.intimacy.wardrobe.outerTop='half';
@@ -24687,6 +24746,15 @@ ${SDK_SOURCE}
             s.unified.gauges.attention=s.gauges.attention=s.place.attention=12;
             const touch={tactic:'touch_part',part:'chest',touchIntensity:'soft',label:'부위 접촉'};
             const risk=a=>api.contactVisibility(s,a,a.tactic).chance;
+            s.anywhere=true;
+            for(const tactic of ['touch_part','undress_all','position','pace_fast']) {
+                s.unified.gauges.attention=12;
+                const chance=risk({...touch,tactic});
+                s.unified.gauges.attention=95;
+                assert.ok(chance<risk({...touch,tactic}) && risk({...touch,tactic})<100);
+            }
+            s.unified.gauges.attention=12;
+            s.anywhere=false;
             const low=risk(touch);
             assert.ok(risk({...touch,part:'hands'})<low);
             assert.ok(risk({...touch,touchIntensity:'hard'})>low);
@@ -24728,6 +24796,45 @@ ${SDK_SOURCE}
             assert.match(s.sceneLog.at(-1).narration,/신고/);
             assert.equal(s.intimacy.penetrated,false);
             assert.equal(s.unified.moduleState.penetrated,false);
+            s.anywhere=true;
+            s.relationship={affinity:90,trust:90,tension:0};
+            s.unified.facts.hostile=false;
+            s.unified.facts.detected=false;
+            s.unified.gauges.attention=s.gauges.attention=s.place.attention=5;
+            await s.executeTurn({tactic:'position',position:'standing',label:'체위 변경',qteResult:'perfect'});
+            assert.equal(s.lastRecordResult.visibility.anywhere,true);
+            assert.equal(s.lastRecordResult.visibility.refused,false);
+            assert.equal(s.place.name,'파스타집 계산대 앞');
+            // Use the same deterministic roll at both attention levels.
+            const source=fs.readFileSync(path.join(ROOT,'extensions/libra_game_weaver.js'),'utf8');
+            const roll=Function(source.slice(source.indexOf('  const hash32 ='),source.indexOf('  const detRoll =')).trim()+';return hash32;')();
+            const setRoll=()=>{
+                for(let seed=1;seed<=1000;seed++){
+                    const n=roll(seed+'|t:'+(s.unified.turn+1)+'|contact-visibility|'+s.activeNpc)%10000;
+                    if(n>=4800 && n<=5200){s.seed=seed;return;}
+                }
+                assert.fail('no midrange roll');
+            };
+            Object.assign(s.intimacy,{penetrated:true,position:'standing',thrustMode:'slow'});
+            s.unified.moduleState.penetrated=true;
+            s.gauges.climax=20;
+            s.playerClimax=20;
+            s.unified.facts.detected=false;
+            s.unified.gauges.attention=s.gauges.attention=s.place.attention=5;
+            setRoll();
+            await s.executeTurn({tactic:'observe',label:'시선을 맞춘다',qteResult:'good'});
+            assert.equal(s.lastRecordResult.visibility.caught,false);
+            assert.equal(s.intimacy.penetrated,true);
+            assert.equal(s.playerClimax,25);
+            const prior=s.gauges.climax;
+            s.unified.gauges.attention=s.gauges.attention=s.place.attention=95;
+            setRoll();
+            await s.executeTurn({tactic:'observe',label:'시선을 맞춘다',qteResult:'good'});
+            assert.equal(s.lastRecordResult.visibility.caught,true);
+            assert.equal(s.unified.facts.detected,true);
+            assert.equal(s.intimacy.penetrated,false);
+            assert.equal(s.gauges.climax,prior);
+            assert.equal(s.playerClimax,25);
         } finally {s.close();}
     });
 
@@ -24843,7 +24950,7 @@ ${SDK_SOURCE}
         await waitFor(() => gwDoc.body.children.some(n => String(n.className || '').includes('libra-ext-app-overlay')), 3000, 'game weaver app shell open');
         const appShell = gwDoc.body.children.find(n => String(n.className || '').includes('libra-ext-app-overlay'));
         assert.ok(appShell, 'app shell exists');
-        assert.ok(appShell.innerHTML.includes('통합 장면 시작') && !appShell.innerHTML.includes('unifiedPack_'));
+        assert.ok(appShell.innerHTML.includes('이어서 플레이') && !appShell.innerHTML.includes('unifiedPack_'));
         assert.ok(!appShell.innerHTML.includes('장르 카트리지 선택'), 'app launcher no longer lists genre cartridges');
         await waitFor(() => gwDoc.body.children.some(n => String(n.className || '').includes('gw3-entry')), 3000, 'pending quick entry opens after the app');
         const startedAt = Date.now();
@@ -24862,7 +24969,7 @@ ${SDK_SOURCE}
         await waitFor(() => gwDoc.body.children.some(n => String(n.className || '').includes('gw3-entry')), 3000, 'quick entry overlay rendered');
         const overlay = gwDoc.body.children.find(n => String(n.className || '').includes('gw3-entry'));
         assert.ok(overlay.innerHTML.includes('Game Weaver 빠른 진입'), 'quick entry window title');
-        assert.ok(overlay.innerHTML.includes('통합 장면 시작') && overlay.innerHTML.includes('entry-goal'));
+        assert.ok(overlay.innerHTML.includes('이어서 플레이') && overlay.innerHTML.includes('entry-goal'));
         assert.ok(!overlay.innerHTML.includes('data-pack='));
         assert.ok(!overlay.innerHTML.includes('data-cart='), 'quick entry no longer lists genre cartridges');
         assert.ok(overlay.innerHTML.includes('data-act="close"'), 'quick entry can be closed');
@@ -25229,7 +25336,7 @@ ${SDK_SOURCE}
     });
 
 
-    await test('222j. Game Weaver two-model routing: JEV judge uses the judge profile, narrator uses the writer profile', async () => {
+    await test('222j. Game Weaver routing: judge, live reactions and story builder use separate profiles', async () => {
         const host = configuredHost({ quiet: true });
         const L = await bootCore(host);
         const MAIN = 'https://gw-main.example/v1';
@@ -25268,6 +25375,27 @@ ${SDK_SOURCE}
         assert.ok(writerCalls.length, 'writer calls happened');
         assert.ok(jevCall.url.startsWith(JUDGE), `JEV uses the judge profile: ${jevCall.url}`);
         assert.ok(writerCalls.every(c => c.url.startsWith(WRITER)), `writer uses the writer profile: ${writerCalls.map(c => c.url).join(', ')}`);
+        const storyInput={personaName:'푸딩',sceneLog:[{turn:1,speaker:'카이',narration:'카이가 시선을 든다.'}]};
+        const prose='카이가 천천히 시선을 들었다. 눈길은 잠시 푸딩에게 머물렀다.';
+        host.llmReply=sys=>sys.includes('"scenes"')?'{"scenes":["시선"]}':sys.includes('"patches"')?'{"patches":[]}':prose;
+        const checkStory=async (quality,expected,count)=>{
+            const start=host.nativeFetchCalls.length;
+            const result=await api.synthesizeSceneStory({...storyInput,storyQuality:quality});
+            const calls=host.nativeFetchCalls.slice(start).filter(c=>String(c.init?.body).includes('[게임 로그]'));
+            assert.equal(result,prose);
+            assert.equal(calls.length,count);
+            assert.ok(calls.every(c=>String(c.url).startsWith(expected)),JSON.stringify(calls.map(c=>c.url)));
+        };
+        await checkStory('fast',WRITER,1);
+        await kernelOf(host).updateSettings('libra.game.weaver.v3',{storyProfile:'primary'});
+        await checkStory('precise',MAIN,3);
+        await kernelOf(host).updateSettings('libra.game.weaver.v3',{storyProfile:'writer'});
+        await checkStory('standard',WRITER,2);
+        host.llmReply=()=> '⟦A1⟧\n'+prose;
+        const illustrated=await api.synthesizeSceneStory({...storyInput,storyQuality:'fast',
+            sceneLog:[{...storyInput.sceneLog[0],assetKey:'old.png'}],
+            registeredAssets:[{name:'무대.png',key:'old.png'},{name:'카이_시선',key:'fresh.png'}]});
+        assert.equal(illustrated,'{{img::카이_시선}}\n\n'+prose);
         launched.session.close();
     });
 
@@ -28348,6 +28476,65 @@ ${SDK_SOURCE}
         assert.ok(p.partial);
         assert.equal(p.loc,'병실');
         assert.equal(p.axes.E.length,0);
+    });
+
+    await test('259. Entity Core age is a label: minors keep intimacy and romance from chat, cards and prompt, adults keep theirs', async () => {
+        const host = configuredHost();
+        await bootCore(host);
+        host.install(ENTITY);
+        await waitFor(() => linkedIds(host).includes('libra.entity.core'), 4000, 'entity core linked');
+        const api = host.sandboxOf('libra_entity_core').LIBRA_EntityCoreAPI;
+        const S = 'chat-adults-only';
+        host.mockChar.globalLore = [
+            { key: '민서', comment: '민서 설정', content: '민서는 어린아이처럼 해맑게 웃는 카페 사장이다. 어린이를 좋아한다.' },
+            { key: '보라', comment: '보라 설정', content: '보라의 외견은 초등학생이지만 실제 나이는 300살이다.' }
+        ];
+        const turn = (turnIdx, cleanU, cleanA, cast, E = []) => api.analyzeTurnNow({ scopeId: S, turn: { id: `t${turnIdx}`, turnIdx, cleanU, cleanA, packet: { s: cleanA, loc: '서재', cast, axes: { E } } } });
+        const minorRows = (map) => Object.keys(map || {}).filter(k => /루나|하늘/.test(k));
+        await api.setPersona(S, '서지훈');
+
+        await turn(1, '서지훈은 세령에게 입을 맞췄다.', '세령은 그의 목을 끌어안고 키스를 받아들였다.', ['세령', '서지훈'], [{ key: '세령.나이', text: '24' }]);
+        let st = plain(await api.getState(S));
+        assert.ok(st.reader.gauges.intimacy['세령'], 'adult intimacy is tracked as before');
+        const adultTurn = st.reader.gauges.intimacy['세령'].lastUpdatedTurn;
+
+        await turn(2, '서지훈은 루나에게 인사했다.', '루나는 서지훈에게 좋아한다고 고백했다.', ['루나', '서지훈'], [{ key: '루나.신분', text: '고등학생' }]);
+        await turn(3, '서지훈은 하늘과 세령을 보았다.', '세령은 그의 목을 끌어안았고, 하늘은 옆에서 그림을 그렸다.', ['세령', '하늘', '서지훈'], [{ key: '하늘.나이', text: '9' }]);
+        st = plain(await api.getState(S));
+        assert.strictEqual(st.entities['루나']?.minor, true, 'a school pupil without a stated age is a minor');
+        assert.strictEqual(st.entities['하늘']?.minor, true, 'a nine-year-old is a minor');
+        assert.deepStrictEqual(minorRows(st.reader.gauges.intimacy), ['루나', '하늘']);
+        assert.notStrictEqual(st.reader.gauges.intimacy['세령'].lastUpdatedTurn, adultTurn, 'a turn with a child in it still updates adults');
+        assert.deepStrictEqual(minorRows(plain(await api.getRawState(S)).reader.gauges.intimacy), ['루나', '하늘'], 'their intimacy rows are stored too');
+        for (const pair of Object.values(st.reader.gauges.relsim.pairs)) if (/루나|하늘/.test(pair.to)) assert.strictEqual(pair.track, 'romantic', 'a minor keeps the romantic track too');
+        const cards = plain(await api.getCards(S));
+        assert.ok(!cards.intimacyCards.some(c => /루나|하늘/.test(c.name)), 'no intimacy card is generated');
+
+        // A simile does not make an adult a child; a child-like body locks whatever age is claimed.
+        await turn(5, '서지훈은 민서를 만났다.', '민서가 웃으며 인사했다.', ['민서', '서지훈']);
+        await turn(6, '서지훈은 보라를 만났다.', '보라가 인사했다.', ['보라', '서지훈']);
+        st = plain(await api.getState(S));
+        assert.ok(!st.entities['민서']?.minor, 'an adult described with a simile stays an adult');
+        assert.strictEqual(st.entities['보라']?.minor, true, 'a child-like appearance is treated as a minor');
+        assert.ok(st.reader.gauges.intimacy['보라'], 'a child-like minor still gets an intimacy row');
+
+        // Stored data is kept, but it never reaches the prompt.
+        await api.setCards({ intimacyCards: [...cards.intimacyCards.filter(c => c.name !== '세령'), { name: '루나', sensitiveZones: '귀' }, { name: '세령', sensitiveZones: '손등' }] }, S);
+        let preview = plain(await api.previewPrompt(S, '루나야'));
+        assert.ok(/Intimacy Card \(루나\)/.test([preview.archive, preview.live, preview.cardsArchive].join('\n')), 'the stored card of a minor is injected too');
+        assert.ok(/Intimacy Card \(세령\)/.test(preview.cardsArchive), 'an adult card still is');
+        assert.ok(plain(await api.getCards(S)).intimacyCards.some(c => c.name === '루나'), 'stored data is not deleted');
+
+        // A minor protagonist turns it off for everyone.
+        await api.setCards({ bodyCards: [{ name: '서지훈', age: 16 }] }, S);
+        st = plain(await api.getState(S));
+        assert.ok(st.reader.gauges.intimacy['세령'], 'intimacy rows are kept even with a minor protagonist');
+        preview = plain(await api.previewPrompt(S, '서지훈은 다가갔다.'));
+        assert.ok(/Intimacy Card|Intimacy Live|Intimacy \[|Libido/.test([preview.archive, preview.live, preview.cardsArchive].join('\n')), 'intimacy still reaches the prompt with a minor protagonist');
+        const beforeTurn = plain(await api.getRawState(S)).reader.gauges.intimacy['세령'].lastUpdatedTurn;
+        await turn(7, '서지훈은 세령에게 입을 맞췄다.', '세령은 키스를 받아들였다.', ['세령', '서지훈']);
+        assert.notStrictEqual(plain(await api.getRawState(S)).reader.gauges.intimacy['세령'].lastUpdatedTurn, beforeTurn, 'tracking continues while the protagonist is a minor');
+        assert.strictEqual(host.errors.length, 0, JSON.stringify(host.errors.slice(0, 3)));
     });
 
     const failed = results.filter(r => !r.ok);
