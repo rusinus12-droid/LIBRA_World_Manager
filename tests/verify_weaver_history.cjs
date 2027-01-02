@@ -19,7 +19,7 @@ const db=new Map(),sdk={storage:{async getItem(k,s){return db.get(s+k)},async se
 let pending=Promise.resolve(),choice='';
 const runScopeLock=(k,f)=>pending=pending.then(f),$=()=>({value:choice}),sanitizeDisplayText=String,supportText=()=>'';
 const logs=eval('(()=>{'+section('      const playKey=', '      const pushSceneLog =')+section('      const sceneLogText =','      const renderSceneLog =')+
-  'return {savePlay,readPlays,sceneLogText,select(p){pastPlays=[p];choice=p.id},next(i){playId=String(i)}}})()');
+  'return {savePlay,readPlays,sceneLogText,next(i){playId=String(i)}}})()');
 (async()=>{
   for(let i=0;i<22;i++){
     logs.next(i);
@@ -30,10 +30,11 @@ const logs=eval('(()=>{'+section('      const playKey=', '      const pushSceneL
   const all=await logs.readPlays();
   assert.equal(all.length,20);
   assert.equal(all[0].id,'21');
-  logs.select(all.at(-1));
-  assert.match(logs.sceneLogText(),/미술관[\s\S]*"대사2"[\s\S]*생각[\s\S]*성공/);
+  assert.equal(all.at(-1).entries[0].dialogue,'대사2');
+  assert.ok(!require('fs').readFileSync('extensions/libra_game_weaver.js','utf8').includes('data-el="play-select"'));
+  assert.match(logs.sceneLogText(),/미술관[\s\S]*"대사21"[\s\S]*생각[\s\S]*성공/);
   assert.equal(db.size,1);
-  console.log('PASS local relationship offsets, play retention, selection and text export');
+  console.log('PASS local relationship offsets, play retention, current-only text export');
 })().catch(e=>{console.error(e);process.exitCode=1});
 const hudBarsEl={},gwEscapeHtml=String;
 const renderHud=eval('(()=>{'+section('    function renderHud(', '    function setTargetBadge(')+'return renderHud})()');

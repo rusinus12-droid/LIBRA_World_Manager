@@ -1,0 +1,305 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Game Weaver · 전투 연출</title>
+<style>body{margin:0;background:#090a15;color:#ffc878;display:grid;min-height:100vh;place-items:center;font:15px system-ui}main{width:min(98vw,1100px);text-align:center}h1{letter-spacing:4px;font:26px Georgia}button{border:1px solid #576074;border-radius:4px;margin:4px;background:#1d2034;color:#d7edff;padding:9px 13px;cursor:pointer}button.on{background:#f4c989;color:#151729}canvas{width:100%;border-block:1px solid #d4b486;margin:10px 0}input{width:65%;vertical-align:middle;accent-color:#ffcf82}p{color:#91ebf4}</style>
+<main><h1>GAME WEAVER</h1><nav></nav><p></p><canvas width="1000" height="340"></canvas><div><button id="run">정지</button><input type="range" min="0" max="3999" aria-label="전투 장면 이동"></div></main><script>
+const examples=[{"genre":"판타지","start":{"name":"고블린","maxHp":160,"hp":160,"skills":[{"name":"베기","power":10},{"name":"내려치기","power":18},{"name":"견제","power":7}],"round":0,"exposed":false,"party":[{"name":"주인공","kit":{"role":"검술"},"line":"전열","seed":217083232,"hand":[0,1,2],"discard":[],"pile":[3,8,1],"hp":36,"aim":0},{"name":"유나","kit":{"role":"빙결"},"line":"후열","seed":3079534013,"hand":[0,1,2],"discard":[],"pile":[6,1,0],"hp":36,"aim":0},{"name":"아리아","kit":{"role":"사격"},"line":"후열","seed":1647017498,"hand":[0,1,2],"discard":[],"pile":[1,5,8],"hp":36,"aim":0}],"orders":[1,2,null],"points":3,"enemies":[{"name":"고블린","maxHp":80,"hp":80,"role":"선봉","resist":"참"},{"name":"척후병","maxHp":44,"hp":44,"role":"저격","resist":""},{"name":"주술사","maxHp":36,"hp":36,"role":"지원","resist":""}],"focus":0,"analysis":{},"duos":[{"names":["유나","주인공"],"title":"얼음다리","level":2,"when":"교차","gain":"지휘"}]},"beats":[{"kind":"clash","a":0,"e":0,"win":true,"label":"송곳  14 vs 10"},{"kind":"strike","actors":[0,1],"e":0,"tag":"관","value":67,"hp":13,"label":"얼음다리"},{"kind":"counter","e":1,"a":1,"label":"조준","value":5,"hp":31,"tag":"관"},{"kind":"counter","e":2,"a":0,"label":"견제","value":5,"hp":31,"tag":"타"}]},{"genre":"SF","start":{"name":"경비 드론","maxHp":160,"hp":160,"skills":[{"name":"베기","power":10},{"name":"내려치기","power":18},{"name":"견제","power":7}],"round":0,"exposed":false,"party":[{"name":"주인공","kit":{"role":"검술"},"line":"전열","seed":217083232,"hand":[0,1,2],"discard":[],"pile":[3,8,1],"hp":36,"aim":0},{"name":"유나","kit":{"role":"빙결"},"line":"후열","seed":3079534013,"hand":[0,1,2],"discard":[],"pile":[6,1,0],"hp":36,"aim":0},{"name":"아리아","kit":{"role":"사격"},"line":"후열","seed":1647017498,"hand":[0,1,2],"discard":[],"pile":[1,5,8],"hp":36,"aim":0}],"orders":[1,2,null],"points":3,"enemies":[{"name":"경비 드론","maxHp":80,"hp":80,"role":"선봉","resist":"참"},{"name":"저격 드론","maxHp":44,"hp":44,"role":"저격","resist":""},{"name":"수리 기체","maxHp":36,"hp":36,"role":"지원","resist":""}],"focus":0,"analysis":{},"duos":[{"names":["유나","주인공"],"title":"얼음다리","level":2,"when":"교차","gain":"지휘"}]},"beats":[{"kind":"clash","a":0,"e":0,"win":true,"label":"송곳  14 vs 10"},{"kind":"strike","actors":[0,1],"e":0,"tag":"관","value":67,"hp":13,"label":"얼음다리"},{"kind":"counter","e":1,"a":1,"label":"조준","value":5,"hp":31,"tag":"참"},{"kind":"counter","e":2,"a":0,"label":"견제","value":5,"hp":31,"tag":"관"}]},{"genre":"학원","start":{"name":"슬라임","maxHp":160,"hp":160,"skills":[{"name":"베기","power":10},{"name":"내려치기","power":18},{"name":"견제","power":7}],"round":0,"exposed":false,"party":[{"name":"주인공","kit":{"role":"검술"},"line":"전열","seed":217083232,"hand":[0,1,2],"discard":[],"pile":[3,8,1],"hp":36,"aim":0},{"name":"유나","kit":{"role":"빙결"},"line":"후열","seed":3079534013,"hand":[0,1,2],"discard":[],"pile":[6,1,0],"hp":36,"aim":0},{"name":"아리아","kit":{"role":"사격"},"line":"후열","seed":1647017498,"hand":[0,1,2],"discard":[],"pile":[1,5,8],"hp":36,"aim":0}],"orders":[1,2,null],"points":3,"enemies":[{"name":"슬라임","maxHp":80,"hp":80,"role":"선봉","resist":"참"},{"name":"척후병","maxHp":44,"hp":44,"role":"저격","resist":""},{"name":"주술사","maxHp":36,"hp":36,"role":"지원","resist":""}],"focus":0,"analysis":{},"duos":[{"names":["유나","주인공"],"title":"얼음다리","level":2,"when":"교차","gain":"지휘"}]},"beats":[{"kind":"clash","a":0,"e":0,"win":true,"label":"송곳  14 vs 10"},{"kind":"strike","actors":[0,1],"e":0,"tag":"관","value":67,"hp":13,"label":"얼음다리"},{"kind":"counter","e":1,"a":1,"label":"조준","value":5,"hp":31,"tag":"관"},{"kind":"counter","e":2,"a":0,"label":"견제","value":5,"hp":31,"tag":"타"}]},{"genre":"생존","start":{"name":"늑대","maxHp":160,"hp":160,"skills":[{"name":"베기","power":10},{"name":"내려치기","power":18},{"name":"견제","power":7}],"round":0,"exposed":false,"party":[{"name":"주인공","kit":{"role":"검술"},"line":"전열","seed":217083232,"hand":[0,1,2],"discard":[],"pile":[3,8,1],"hp":36,"aim":0},{"name":"유나","kit":{"role":"빙결"},"line":"후열","seed":3079534013,"hand":[0,1,2],"discard":[],"pile":[6,1,0],"hp":36,"aim":0},{"name":"아리아","kit":{"role":"사격"},"line":"후열","seed":1647017498,"hand":[0,1,2],"discard":[],"pile":[1,5,8],"hp":36,"aim":0}],"orders":[1,2,null],"points":3,"enemies":[{"name":"늑대","maxHp":80,"hp":80,"role":"선봉","resist":"참"},{"name":"매복꾼","maxHp":44,"hp":44,"role":"저격","resist":""},{"name":"추격자","maxHp":36,"hp":36,"role":"지원","resist":""}],"focus":0,"analysis":{},"duos":[{"names":["유나","주인공"],"title":"얼음다리","level":2,"when":"교차","gain":"지휘"}]},"beats":[{"kind":"clash","a":0,"e":0,"win":true,"label":"송곳  14 vs 10"},{"kind":"strike","actors":[0,1],"e":0,"tag":"관","value":67,"hp":13,"label":"얼음다리"},{"kind":"counter","e":1,"a":1,"label":"조준","value":5,"hp":31,"tag":"참"},{"kind":"counter","e":2,"a":0,"label":"견제","value":5,"hp":31,"tag":"관"}]},{"genre":"무협","start":{"name":"산적","maxHp":160,"hp":160,"skills":[{"name":"베기","power":10},{"name":"내려치기","power":18},{"name":"견제","power":7}],"round":0,"exposed":false,"party":[{"name":"주인공","kit":{"role":"검술"},"line":"전열","seed":217083232,"hand":[0,1,2],"discard":[],"pile":[3,8,1],"hp":36,"aim":0},{"name":"유나","kit":{"role":"빙결"},"line":"후열","seed":3079534013,"hand":[0,1,2],"discard":[],"pile":[6,1,0],"hp":36,"aim":0},{"name":"아리아","kit":{"role":"사격"},"line":"후열","seed":1647017498,"hand":[0,1,2],"discard":[],"pile":[1,5,8],"hp":36,"aim":0}],"orders":[1,2,null],"points":3,"enemies":[{"name":"산적","maxHp":80,"hp":80,"role":"선봉","resist":"참"},{"name":"궁수","maxHp":44,"hp":44,"role":"저격","resist":""},{"name":"약사","maxHp":36,"hp":36,"role":"지원","resist":""}],"focus":0,"analysis":{},"duos":[{"names":["유나","주인공"],"title":"얼음다리","level":2,"when":"교차","gain":"지휘"}]},"beats":[{"kind":"clash","a":0,"e":0,"win":true,"label":"송곳  14 vs 10"},{"kind":"strike","actors":[0,1],"e":0,"tag":"관","value":67,"hp":13,"label":"얼음다리"},{"kind":"counter","e":1,"a":1,"label":"조준","value":5,"hp":31,"tag":"참"},{"kind":"counter","e":2,"a":0,"label":"견제","value":5,"hp":31,"tag":"관"}]}];
+const hash = s => [...s].reduce((h,c)=> Math.imul(h ^ c.codePointAt(0),16777619)>>>0,2166136261);
+const sprites={
+  tree:['.....ddd......','...ddhhadd....','..dhhhhaaad...','.dhaahaaabad..','.daahaaabbbd..','daabaabbbabbd.','dbbbbaabbbaabd','.dbaabbbccbbd.','..dbbbcccccd..','...ddccccdd...','.....dtxd.....','....dttxxd....'],
+  shrine:['......g......','.....gyg.....','....gwywg....','.....gyg.....','......g......','.ddddddddddd.','dtttttttttttd','dtwwwwwwwwwtd','dtwbbwwwbbwwd','dtwwwwwwwwwtd','dtttttttttttd','.ddddddddddd.','..dt.....dt..','..dx.....dx..'],
+  beast:['.d.........d.','.drd.....drd.','.drrdddddrrd.','..drrooorrd..','..doorrrood..','.drrddrddrrd.','.drwyrrywrd.','.drrrddrrrd.','..dbgwwgbd...','..dbgbbgbd...','.drrddddrrd..','.ddd....ddd..'],
+  slime:['.....ddd.....','....dwwwd....','..ddwwaahdd..','.dwaaaaaaahd.','.daadaaaadad.','daaadyaaadyad','dabaaaaaaabad','.dbbbbbbbbbd.','..ddddddddd..'],
+  drone:['......r......','...ddddddd...','.ddwaaaaawdd.','daabdddddbaad','dgbdrwwyrdbgd','.dbbdddddbbd.','..dddgggddd..','....h...h....'],
+  lamp:['...d...','..dgd..','.ddddd.','.dwyyd.','.dyygd.','.ddddd.','...t...','...t...','..dtd..','..ddd..'],
+  hero:['....dddd....','..ddahhadd..','.daahhaaabd.','.dabaaaabbd.','daabbbabbbbd','dbbsbssbsbbd','.dbsessesbd.','.dbssssssbd.','..ddssssdd..','.doogyygood.','dbblroorlbbd','dsdlrrrrldsd','.ddbbggbbdd.','..dbbddbbd..','..dttddttd..','..ddd..ddd..']
+};
+const ink={d:'#192339',w:'#fff2ce',y:'#ffd266',g:'#b47639',t:'#996042',x:'#573856',s:'#f5b888',e:'#231f3d',o:'#fa9961',r:'#bf4256',l:'#69dce0',a:'#51ad74',b:'#246562',c:'#164150',h:'#9ddd78'};
+function sprite(rect,pattern,x,y,palette={},mirror=false){
+  const colors={...ink,...palette};
+  pattern.forEach((row,j)=>{
+    for(let i=0;i<row.length;i++){
+      if(colors[row[i]])rect(x+(mirror?row.length-i-1:i),y+j,1,1,colors[row[i]]);
+    }
+  });
+}
+function glow(c,x,y,r,light){
+  const grad=c.createRadialGradient(x,y,1,x,y,r);
+  grad.addColorStop(0,light);grad.addColorStop(1,'rgba(255,178,75,0)');
+  c.fillStyle=grad;c.fillRect(x-r,y-r,r*2,r*2);
+}
+function drawPerson(rect,n,player,x,y,step){
+  const d=n.d??0;
+  const palette=player?['#526495','#2b365e','#828cbd','#245291','#5bc8da']:[
+    ['#c66d54','#713952','#ffb370','#653f8f','#cf9ced'],
+    ['#694c8d','#443465','#b382d0','#267d78','#83e5bd'],
+    ['#da9b4a','#87533d','#f4da7d','#94344d','#ff9263'],
+    ['#345769','#25354c','#5a9595','#445ca7','#9acbf2']
+  ][hash(n.name)%4];
+  const [a,b,h,r,l]=palette;
+  rect(x+1,y+13,14,3,'#13223e55');
+  const body=sprites.hero.slice();
+  if(d===3)body.splice(5,5,'dbbbbbbbbbbd','.dbbbbbbbbd.','.ddbbbbbbdd.','..ddbbbbdd..','.doorrrrood.');
+  if(d===1||d===2)body.splice(5,4,'dbssssabbbbd','.desssbbbbd.','.dssssbbbbd.','..dsssbbbd..');
+  if(step&&player)body.splice(14,2,'..dttddbd...','..ddd.......');
+  sprite(rect,body,x+2,y-1,{a,b,h,r,l,o:player?'#e9b759':'#ef8567'},d===2||d===0&&step);
+  if(player)rect(x+5,y+1,6,1,'#f7d689');
+}
+
+function coverArt(c,img,x,y,w,h,aspect=1){
+  const scale=Math.max(w*aspect/img.naturalWidth,h/img.naturalHeight);
+  const sw=Math.min(img.naturalWidth,w*aspect/scale),sh=Math.min(img.naturalHeight,h/scale);
+  c.drawImage(img,(img.naturalWidth-sw)/2,(img.naturalHeight-sh)*.18,sw,sh,x,y,w,h);
+}
+function battleBackdrop(c,art,box,oval,aspect){
+  const img=art.images?.get('@scene');
+  if(img){coverArt(c,img,0,0,1000,340,aspect);box(0,0,1000,340,'#06091666');return}
+  const mode=/교실|학교|학원|강의실/.test(art.place)?'학원':art.genre;
+  if(mode==='판타지'||!mode)return;
+  const sf=mode==='SF',wild=mode==='생존',school=mode==='학원';
+  const sky=c.createLinearGradient(0,0,0,340);
+  const colors=sf?['#02091f','#194279','#080e27']:wild?['#5c252f','#ff9048','#211e24']:school?['#332742','#ffa575','#1d152b']:['#153044','#81b5ae','#172638'];
+  colors.forEach((v,i)=>sky.addColorStop([0,.37,1][i],v));
+  box(0,0,1000,340,sky);
+  if(sf){
+    for(let i=0;i<160;i++)box(i*137%1000,i*43%137,2,1,'#bbfaff');
+    oval(520,203,350,159,'#a8ffff');oval(520,209,350,160,'#3274a5');oval(520,222,350,163,'#12365b');
+    for(const x of [135,315,685,865]){
+      box(x,0,24,148,'#101b35');box(x+5,0,3,115,'#6fdcff');
+    }
+  }else if(school){
+    for(let x=0;x<1000;x+=120){
+      box(x,0,14,132,'#322339');box(x,40,120,5,'#593c4a');box(x+63,0,3,128,'#694351');
+      box(x+15,91,88,8,'#382138');box(x+24,99,5,34,'#382138');box(x+91,99,5,34,'#382138');
+    }
+    glow(c,472,72,160,'#ffdd7ede');
+  }else{
+    oval(490,56,33,33,wild?'#ffda88':'#fff5d8');
+    for(let j=0;j<3;j++)for(let x=0;x<1000;x+=10){
+      const y=57+j*27+Math.sin(x/53+j)*18+Math.cos(x/17)*8;
+      box(x,y,11,145-y,['#202a4366','#19203488','#16182c'][j]);
+      if(wild&&x%40===0){box(x,y-53,22,56,'#261c2a');box(x+6,y-43,4,8,'#f68946')}
+    }
+    if(!wild)for(const x of [100,230,755,880]){
+      box(x,0,10,142,'#112633');for(let y=0;y<140;y+=25)box(x-2,y,14,3,'#273e48');
+      for(let j=0;j<12;j++)oval(x+Math.sin(j*13)*35,j*7,16,4,'#102b34');
+    }
+  }
+  const floor=c.createLinearGradient(0,134,0,340);
+  floor.addColorStop(0,sf?'#19385b':wild?'#583535':school?'#744049':'#345053');floor.addColorStop(1,'#0b0d1a');
+  box(0,132,1000,208,floor);
+  for(const y of [134,140,154,176,208,253,315])box(0,y,1000,2,sf?'#46eaff69':'#0d11235c');
+  for(let i=-9;i<=9;i++){
+    c.strokeStyle=sf?'#55dfff55':'#12162777';c.beginPath();c.moveTo(500+i*59,132);c.lineTo(500+i*130,340);c.stroke();
+  }
+  for(let j=0;j<85;j++)box(j*97%1000,j*j*17%325,3,2,sf?'#a7fdff99':wild?'#ffb031':'#ffdaaf88');
+}
+
+function impact(c,point,beat,t){
+  const clash=beat.kind==='clash',heal=beat.kind==='heal',enemy=beat.kind==='strike'||heal&&beat.e!=null;
+  const [x,y]=clash?[500,165]:point(enemy,enemy?beat.e:beat.a);
+  const color=heal?'#74ffd4':clash?'#ffd278':enemy?'#7dfaff':'#ff826f';
+  const progress=Math.max(0,(t-.36)/.64);
+  if(t<.36)return;
+  c.save();c.translate(x,y);
+  c.globalAlpha=Math.min(1,(1-progress)*2);
+  glow(c,0,0,(clash?156:100)*(1-progress)+10,color);
+  c.strokeStyle=color;c.shadowColor=color;c.shadowBlur=8;
+  for(let j=0;j<24;j++){
+    const a=j*2.4,r=(20+(j*13%60))*(1+progress);
+    c.lineWidth=1+j%3;c.beginPath();c.moveTo(Math.cos(a)*r,Math.sin(a)*r+progress*progress*38);
+    c.lineTo(Math.cos(a)*r*.63,Math.sin(a)*r*.63+progress*progress*38);c.stroke();
+  }
+  c.strokeStyle='#fffbe4';c.lineWidth=4;
+  if(clash||beat.tag==='참'||beat.tag==='관'){
+    for(const sign of clash?[1,-1]:[1]){
+      c.beginPath();c.moveTo(-94,sign*51);c.lineTo(94,-sign*51);c.stroke();
+    }
+  }else{c.beginPath();c.arc(0,0,14+progress*75,0,Math.PI*2);c.stroke()}
+  c.shadowBlur=0;c.textAlign='center';c.font='900 36px system-ui';c.lineWidth=6;c.strokeStyle='#100f20';c.fillStyle=clash?'#fff4ce':color;
+  const text=clash?(beat.win?'합 승리':'합 패배'):(heal?'+':'−')+beat.value;
+  const top=-15-progress*34;
+  c.strokeText(text,0,top);c.fillText(text,0,top);
+  if(beat.hp===0){c.font='bold 19px system-ui';c.strokeText('전투 불능',0,top+30);c.fillText('전투 불능',0,top+30)}
+  c.restore();
+}
+
+function paintArena(canvas,foe,plan,active,art={},beat=null,t=0){
+  const c=canvas.getContext('2d'),W=1000,H=340;
+  if(canvas.width!==W||canvas.height!==H){canvas.width=W;canvas.height=H}
+  const aspect=(canvas.clientWidth||W)*H/((canvas.clientHeight||H)*W);
+  function box(x,y,w,h,t){c.fillStyle=t;c.fillRect(x,y,w,h)}
+  function oval(x,y,w,h,t){c.fillStyle=t;c.beginPath();c.ellipse(x,y,w,h,0,0,7);c.fill()}
+  const narrow=docWidth()<700;
+  function docWidth(){return canvas.parentNode.clientWidth||1000}
+  const sky=c.createLinearGradient(0,0,0,H);
+  c.save();c.scale(1,.58);
+  ['#10112c','#4f4379','#df8580','#382e49','#131423'].forEach((v,i)=>sky.addColorStop([0,.26,.46,.49,1][i],v));
+  box(0,0,W,H,sky);
+  glow(c,500,77,160,'#ffdbc999');oval(500,77,narrow?53:29,46,'#ffe7be');
+  for(let i=0;i<140;i++){
+    const x=i*137%W,y=i*i*17%129;
+    box(x,y,2,2,'#ffedcc99');
+    if(i<90){
+      const h=12+(i*19%47);
+      box(i*12,163-h,13,h,'#342946');
+      box(i*12+5,154-h,2,10,'#342946');
+      box(i*12+3,168-h,2,4,'#ffc778');
+    }
+  }
+  c.restore();
+  const floor=c.createLinearGradient(0,94,0,H);
+  floor.addColorStop(0,'#473652');floor.addColorStop(1,'#111220');
+  box(0,94,W,H,floor);
+  glow(c,500,92,137,'#ffa97155');
+  for(let i=-8;i<=8;i++){
+    const x=500+i*87;
+    c.fillStyle='#15132a';c.beginPath();c.moveTo(x,94);c.lineTo(x+2,94);c.lineTo(500+i*195+3,340);c.lineTo(500+i*195,340);c.fill();
+  }
+  for(const y of [94,101,112,129,152,183,226,283])box(0,y,W,2,'#171329');
+  for(const x of [25,155,335,665,845,975]){
+    box(x-17,0,34,166,'#171628');box(x-13,0,4,164,'#43334a');
+    for(const y of [8,20,138,151,160])box(x-25,y,50,6,'#242038');
+    box(x-8,0,16,95,'#712e4e');box(x-1,25,2,46,'#d7a269');
+    box(x-8,108,16,8,'#ae6445');glow(c,x,101,60,'#ff8d38bf');oval(x,101,4,9,'#ffdd92');
+  }
+  for(let i=0;i<110;i++)box(i*117%1000,i*73%330,2,2,'#ffca85a0');
+  battleBackdrop(c,art,box,oval,aspect);
+  if(beat){
+    const burst=Math.max(0,1-Math.abs(t-.4)*4);
+    box(0,0,W,H,'rgba(4,7,25,'+burst*.45+')');
+    if(beat.kind!=='heal'){
+      c.save();
+      c.translate(500,170);c.scale(1,.46);
+      for(let j=0;j<70;j++){
+        const a=j*2.4,r=660-((j*11+t*520)%230);
+        c.strokeStyle='rgba(226,242,255,'+(.06+.25*burst)+')';c.lineWidth=1+j%3;
+        c.beginPath();c.moveTo(Math.cos(a)*r,Math.sin(a)*r);
+        c.lineTo(Math.cos(a)*(r-90),Math.sin(a)*(r-90));c.stroke();
+      }
+      c.restore();
+    }
+  }
+  const point=(enemy,i)=>{
+    const units=enemy?foe.enemies:foe.party;
+    return [enemy?(i?(narrow?696:733):646):(units[i].line==='전열'?354:(narrow?304:267)),170+(i-(units.length-1)/2)*104];
+  };
+  function arrow([x,y],[u,v],color,bend){
+    const dir=x<u?1:-1;
+    x+=dir*36;u-=dir*39;
+    c.strokeStyle=color;c.lineWidth=2.6;c.shadowBlur=5;c.shadowColor=color;
+    c.beginPath();c.moveTo(x,y);c.bezierCurveTo(x+dir*80,y+bend,u-dir*80,v+bend,u,v);c.stroke();
+    c.beginPath();c.moveTo(u-dir*13,v-7);c.lineTo(u,v);c.lineTo(u-dir*13,v+7);c.fillStyle=color;c.fill();c.shadowBlur=0;
+  }
+  if(!beat)for(const e of plan.intents)if(foe.enemies[e.i].hp&&e.hit){
+    const block=plan.blocks.find(b=>b.enemy===e.i);
+    for(const [i,p] of foe.party.entries())if(p.hp&&(e.sweep||i===(block?.card.i??e.target)))arrow(point(true,e.i),point(false,i),'#ff816b',-34);
+  }
+  if(!beat)for(const a of plan.list)if(a.hit||a.tag==='방')arrow(point(false,a.i),point(true,a.aim),'#6ffff0',34);
+  for(const enemy of [false,true]){
+    const units=enemy?foe.enemies:foe.party;
+    units.forEach((p,i)=>{
+      const [x,y]=point(enemy,i),on=!beat&&(enemy?plan.focus===i:active===i);
+      if(p.hp&&!beat&&!canvas.parentNode.querySelector('.plate')){
+        const hit=canvas.ownerDocument.createElement('button');
+        hit.className='sprite-hit';hit.title=p.name;hit.setAttribute('aria-label',p.name+' 선택');
+        hit.style.left=x/10+'%';hit.style.top=y/3.4+'%';
+        hit.onclick=()=>canvas.parentNode.querySelectorAll(enemy?'.foe':'.ally')[i].click();
+        canvas.parentNode.appendChild(hit);
+      }
+      c.save();c.translate(x,y);
+      const clash=beat?.kind==='clash',counter=beat?.kind==='counter';
+      const attacking=beat&&(enemy?(clash||counter)&&beat.e===i:clash?beat.a===i:beat.actors?.includes(i));
+      const struck=beat&&t>=.36&&(enemy?beat.kind==='strike'&&beat.e===i:counter&&beat.a===i);
+      if(attacking){
+        const [tx,ty]=clash?[500,165]:point(!enemy,enemy?beat.a:beat.e);
+        const d=t<.12?-t*.48:t<.36?1-Math.pow(1-(t-.12)/.24,2):t<.54?1:Math.pow((1-t)/.46,2);
+        const lane=beat.actors?.length>1?(beat.actors.indexOf(i)-(beat.actors.length-1)/2)*66:0;
+        const dx=(tx-x+(enemy?47:-47))*d,dy=(ty-y+lane)*d-17*Math.sin(Math.PI*Math.max(0,d));
+        if(t>.12&&t<.56){
+          c.save();c.globalAlpha=Math.min(1,(.56-t)*5);
+          const trail=c.createLinearGradient(0,0,dx,dy);
+          trail.addColorStop(0,'#11112200');trail.addColorStop(1,enemy?'#ff7666':'#69ffff');
+          c.strokeStyle=trail;
+          for(let k=-2;k<=2;k++){c.lineWidth=3-Math.abs(k);c.beginPath();c.moveTo(0,k*4);c.quadraticCurveTo(dx*.5,dy*.5-30,dx,dy+k*7);c.stroke()}
+          c.restore();
+        }
+        c.translate(dx,Math.max(53-y,Math.min(H-46-y,dy)));
+      }
+      if(struck){
+        const f=(t-.36)/.64;
+        c.translate((enemy?1:-1)*Math.sin(Math.PI*f)*24+Math.sin(f*30)*6*(1-f),-Math.sin(Math.PI*f)*8);
+        if(f<.18)c.filter='brightness(1.85)';
+      }
+      if(!p.hp)c.globalAlpha=struck?Math.max(.18,1.35-t*1.2):.2;
+      oval(0,35,40,8,on?'#fcd481':'#0c0d1e');oval(0,34,36,6,'#211b34');
+      const images=art.images;
+      const img=(attacking&&images?.get(p.name+':attack'))||(struck&&images?.get(p.name+':hurt'))||images?.get(p.name)||images?.get(p.name+':attack');
+      if(img){
+        const w=Math.min(narrow?98:84,76/aspect),h=86;
+        c.save();c.beginPath();c.moveTo(-w/2+9,-51);c.lineTo(w/2,-51);c.lineTo(w/2-9,35);c.lineTo(-w/2,35);c.closePath();
+        c.strokeStyle=on?'#ffe1a3':enemy?'#ff8978':'#6edacf';c.lineWidth=4;c.stroke();c.clip();
+        c.fillStyle='#181629';c.fill();coverArt(c,img,-w/2,-51,w,h,aspect);c.restore();
+      }else{
+      c.save();c.scale(narrow?5:4,narrow?2.8:4);
+      if(!enemy){
+        drawPerson(box,{name:p.name,d:2},!i,-8,-7,false);
+        const style=p.kit?.role||'';
+        if(/술|치유|화염|빙결|분석|마법/.test(style)&&style!=='검술'){
+          box(6,-6,1,13,'#ffbf7e');box(5,-7,3,3,'#75e7ff');box(6,-8,1,5,'#dbffff');
+        }else if(/사격|저격/.test(style)){
+          box(4,-1,10,2,'#7a93b0');box(5,-2,4,1,'#263954');box(13,-1,2,1,'#f19761');
+        }else{
+          for(let j=0;j<7;j++)box(5+j,2-j,1,2,'#b6faff');
+          box(5,2,3,1,'#ffd476');
+        }
+      }else{
+        const pattern=/드론|기체|기계/.test(p.name)?sprites.drone:/슬라임/.test(p.name)?sprites.slime:
+          i===1?['....ddddd....','...darrrrd...','..darrbbbrd..','.darrddddbrd.','.drddwywydrd.','..dddbbbddd..','...drgggrd...','..drbbrbbrd..','.drbbbrbbbrd.','drbbbrgrbbbrd','ddddd...ddddd']:
+          i===2?['......y......','....ggwgg....','..ddbbgbbdd..','..drddgddrd..','...dyddddy...','...ddgggdd...','..drbgwgbrd..','..drbbgbbrd..','.drbbbgbbbrd.','drbbbrgrbbbrd','ddddddddddddd']:sprites.beast;
+        c.scale(1.35,1.35);
+        sprite(box,pattern,-6,5-pattern.length,{r:['#ed5562','#b283f9','#59d0ba'][i],d:'#110f23',b:'#501f43'},true);
+      }
+      c.restore();
+      }
+      if(beat){
+        box(-34,39,68,5,'#161427');box(-34,39,68*p.hp/(p.maxHp||36),5,enemy?'#ff7363':'#5afde3');
+      }
+      c.restore();
+    });
+  }
+  if(beat){
+    const cast=beat.kind==='clash'?[foe.party[beat.a],foe.enemies[beat.e]]:
+      beat.kind==='strike'?beat.actors.map(i=>foe.party[i]):beat.kind==='counter'?[foe.enemies[beat.e]]:[];
+    if(t<.52)cast.forEach((p,i)=>{
+      const img=art.images?.get(p.name+':attack')||art.images?.get(p.name);
+      if(!img)return;
+      const right=beat.kind==='counter'||beat.kind==='clash'&&i===1;
+      const fraction=Math.min(1,t*8,(.52-t)*7);
+      c.save();c.globalAlpha=fraction;
+      const width=narrow?250:222;
+      c.translate(right?1000-width+(1-fraction)*width:-(1-fraction)*width,0);
+      const y=beat.kind==='strike'&&cast.length>1?i*104+14:16;
+      const h=beat.kind==='strike'&&cast.length>1?100:306;
+      c.beginPath();c.moveTo(0,y);c.lineTo(width,y);c.lineTo(width-37,y+h);c.lineTo(0,y+h);c.closePath();
+      c.lineWidth=7;c.strokeStyle=right?'#ff835c':'#fcd272';c.stroke();c.clip();
+      c.fillStyle='#151525';c.fill();coverArt(c,img,0,y,width,h,aspect);
+      c.restore();
+    });
+    impact(c,point,beat,t);
+  }
+}
+
+const canvas=document.querySelector('canvas'),nav=document.querySelector('nav'),caption=document.querySelector('p'),slider=document.querySelector('input'),button=document.querySelector('#run');
+let selected=0,current=0,last=0,playing=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+function drawFrame(){
+ const {start,genre,beats}=examples[selected],foe=structuredClone(start),index=Math.floor(current/1000),t=current%1000/1000,b=beats[index];
+ beats.slice(0,index+Number(t>=.36)).forEach(e=>{if(e.hp!=null)(e.kind==='strike'?foe.enemies[e.e]:foe.party[e.a]).hp=e.hp});
+ const enemy=foe.enemies[b.e],party=foe.party;
+ caption.textContent=(b.kind==='strike'?b.actors.map(i=>party[i].name).join(' × '):b.kind==='clash'?party[b.a].name:enemy.name)+'   /   '+b.label+'   →   '+(b.kind==='counter'?party[b.a].name:enemy.name);
+ paintArena(canvas,foe,{},-1,{genre},b,t);
+ slider.value=current;button.textContent=playing?'정지':'재생';
+}
+examples.forEach(({genre},i)=>{const el=document.createElement('button');nav.append(el);el.textContent=genre;el.onclick=()=>{selected=i;current=0;slider.max=examples[i].beats.length*1000-1;for(const v of nav.children)v.classList.toggle('on',v===el);drawFrame()}});
+button.onclick=()=>{playing=!playing;drawFrame()};slider.oninput=()=>{current=Number(slider.value);playing=false;drawFrame()};
+function tick(now){if(playing){current=(current+Math.min(50,now-last))%(+slider.max+1);drawFrame()}last=now;requestAnimationFrame(tick)}
+nav.firstChild.click();requestAnimationFrame(tick);
+</script></html>

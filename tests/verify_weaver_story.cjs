@@ -29,6 +29,92 @@ const entry={personaName:'푸딩',cast:['세령','혜연'],sceneLog:[
   {turn:2,actionTarget:'혜연',speaker:'혜연',player:'문을 연다',narration:'문은 잠겨 있었다.',result:{ok:false},supporting:[{speaker:'세령',action:'고개를 돌렸다.',dialogue:'기다려.'}]}
 ]};
 (async()=>{
+  const cafe={storyQuality:'local',personaName:'푸딩',cast:['보라','유민'],place:{name:'골목'},sceneLog:[
+    {turn:1,location:'식당',speaker:'유민',dialogue:'보라야, 왜 그렇게 봐?',inner:'눈치챘나?',assetKey:'y',
+      narration:'유민이 메뉴판을 접었다.',supporting:[{speaker:'보라',dialogue:'조건이요? 밥 먹자는 데 웬 조건.'}]},
+    {turn:2,location:'식당',speaker:'보라',dialogue:'연습 같은 거 안 했어. 그럴 리가.',player:'물을 따른다'},
+    {turn:3,location:'골목',speaker:'보라',player:'"둘만 얘기하자"고 문자를 보낸다',
+      narration:'유민은 원래 자리에 남았다. 보라와 함께 골목으로 이동했다.'},
+    {turn:4,location:'골목',speaker:'보라',player:'"우리 사귀는 거 비밀로 할 필요 있을까?"',narration:'보라는 숨을 삼켰다.'}
+  ],registeredAssets:[{key:'y',name:'y.png'}]};
+  const cafeOriginal=JSON.stringify(cafe.sceneLog);
+  const offline=await write({llm:{call:()=>assert.fail()}},cafe);
+  assert.doesNotMatch(offline,/일행은|조건이요|연습 같은|눈치챘나|푸딩은 "우리/);
+  assert.match(offline,/문자를 보낸다[\s\S]*남았다[\s\S]*푸딩이 물었다[\s\S]*있을까\?”/);
+  assert.doesNotMatch(offline,/\{\{img::/);
+  assert.equal(JSON.stringify(cafe.sceneLog),cafeOriginal);
+  assert.match(prompt(cafe),/유민 → 보라/);
+  assert.match(prompt(cafe),/비공개 속마음/);
+  assert.doesNotMatch(prompt({...cafe,includeThoughts:false}),/눈치챘나/);
+  assert.match(prompt({...cafe,priorChat:'조건이 있었지.'}),/웬 조건/);
+  const longLog=[1,2].map(turn=>({turn,location:'식당',speaker:'보라',narration:'창가에 앉았다. '.repeat(340),
+    dialogue:turn===1?'선배, 뭐 먹어요?':'나중에 얘기해요.'}));
+  const single=[];
+  await write({llm:{call:(_,body)=>{
+    single.push(body);
+    return '보라는 창가에 앉았다. '.repeat(180);
+  }}},{sceneLog:longLog,personaName:'푸딩',storyQuality:'standard'});
+  assert.equal(single.length,1);
+  assert.match(single[0],/나중에 얘기/);
+  longLog.forEach(row=>row.narration=row.narration.repeat(2));
+  const segments=[],stages=[];
+  await write({llm:{call:(_,body)=>{
+    segments.push(body);
+    return '보라는 창가에 앉았다. '.repeat(180)+(segments.length===1?'방금 전 문단의 끝.':'마지막 문단.');
+  }}},{sceneLog:longLog,personaName:'푸딩',storyQuality:'fast'},{onStage:v=>stages.push(v)});
+  assert.equal(segments.length,2);
+  assert.doesNotMatch(segments[0],/나중에 얘기/);
+  assert.match(segments[1],/앞 구간의 마지막 기록[\s\S]*선배, 뭐 먹어요/); // 구간은 동시에 쓰고 앞 기록을 넘긴다
+  assert.match(segments[1],/보라 → 푸딩.*높임 어미/);
+  assert.match(stages.at(-1),/2\/2 구간/);
+  const draft='푸딩이 물었다.\n\n“우리 사귀는 거 비밀로 할 필요 있을까?”\n\n보라는 숨을 삼켰다.';
+  for(const quality of ['fast','standard','precise']){
+    const calls=[];
+    const testEntry={personaName:'푸딩',storyQuality:quality,sceneLog:[{...cafe.sceneLog.at(-1),location:''}]};
+    const sdk={llm:{call:(sys,body,opts)=>{
+      calls.push(opts.label);
+      if(opts.label.endsWith('director')) return '{"scenes":["공개 제안과 침묵"]}';
+      if(opts.label.endsWith('editor')) return '{"patches":[{"from":"숨을 삼켰다","to":"숨을 삼켰다가는 입을 다물었다"}]}';
+      if(quality==='precise') assert.match(body,/공개 제안과 침묵/);
+      return draft;
+    }}};
+    const result=await write(sdk,testEntry);
+    assert.equal(calls.length,{fast:1,standard:1,precise:3}[quality]);
+    assert.equal(result,quality==='precise'?draft.replace('삼켰다','삼켰다가는 입을 다물었다'):draft);
+    if(quality==='precise'){
+      const invalid={...testEntry,storyText:''};
+      const replies=['invalid',draft,'{"patches":[{"from":"우리","to":"너희"}]}'];
+      assert.equal(await write({llm:{call:()=>replies.shift()}},invalid),draft);
+      assert.match(invalid.storyReason,/구성 생략.*교정본 검증 실패/);
+    }
+  }
+  // 이동과 대상이 빠지면 한 번만 보정한다.
+  let once=0;
+  const moved={storyQuality:'fast',personaName:'푸딩',priorChat:'2026.05.14 · 13:25 · 후문 식당 · 푸딩, 보라',sceneLog:[{turn:1,location:'옥상',speaker:'보라',narration:'바람을 맞으며 섰다.',dialogue:'시원하다.'}]};
+  const fixed='후문 식당을 나선 보라는 옥상에 올라가서 바람을 맞았다. “시원하다.”';
+  assert.equal(await write({llm:{call:()=>++once===1?'보라는 바람을 맞으며 난간에 기대어 섰다. “시원하다.”':fixed}},moved),fixed);
+  assert.equal(once,2);
+  assert.equal(moved.storySource,'model');
+  const pairEntry={cast:['유나','보라'],sceneLog:[{turn:1,actionTarget:'유나',speaker:'유나',player:'손을 흔든다',narration:'유나가 고개를 끄덕였다.'}]};
+  const callsForTarget=[];
+  const targetFallback=await write({llm:{call:(_,body)=>{callsForTarget.push(body);return '보라는 한동안 창밖을 쳐다보았다. 저 멀리 가로등이 켜지기 시작했다.';}}},pairEntry);
+  assert.equal(callsForTarget.length,2);
+  assert.match(callsForTarget[1],/행동 상대 이름 누락.*유나/);
+  assert.equal(pairEntry.storySource,'local');
+  assert.match(targetFallback,/유나/);
+  let concurrent=0,peak=0;
+  const requests=[];
+  const series=await write({llm:{call:async(_,body)=>{
+    const i=requests.push(body);
+    peak=Math.max(peak,++concurrent);
+    await new Promise(resolve=>setTimeout(resolve,i%2?15:1));
+    concurrent--;
+    return '보라는 창가에 앉았다. '.repeat(180)+'마지막 문장 '+i+'.';
+  }}},{sceneLog:Array.from({length:5},(_,i)=>({...longLog[0],turn:i+1})),storyQuality:'fast'});
+  assert.equal(peak,2);
+  assert.equal(requests.length,5);
+  assert.match(requests[2],/마지막 문장 2/);
+  assert.match(series,/마지막 문장 1[\s\S]*마지막 문장 5/);
   const input=prompt(entry,{pair:true});
   assert.match(input,/행동 대상: 세령/);
   assert.match(input,/행동 대상: 혜연/);
@@ -36,7 +122,7 @@ const entry={personaName:'푸딩',cast:['세령','혜연'],sceneLog:[
   assert.equal(beat({speaker:'보라',player:'정상위 (missionary)(으)로 결합한다'}),'보라와 정상위로 결합한다');
   assert.equal(beat({stateTarget:'세령',player:'옷을 모두 벗긴다'}),'세령의 옷을 모두 벗긴다');
   const bad='**세령:** "약속은요?"\n혜연 · 고개를 돌렸다.';
-  const novel='세령이 뒤를 돌아봤다.\n\n“약속은요?”\n\n혜연 쪽의 문은 잠겨 있었다. 세령이 고개를 돌렸다.\n\n“기다려.”';
+  const novel='세령이 뒤를 돌아봤다.\n\n“약속은요?”\n\n푸딩은 문을 연다. 혜연 쪽의 문은 잠겨 있었다. 세령이 고개를 돌렸다.\n\n“기다려.”';
   let calls=0;
   const context=handoff('<think>비공개</think><sceneheader>광장</sceneheader>출발했다.\n<sceneheader>식당</sceneheader>두 사람은 대각선으로 앉았다.\n'+'주문을 기다렸다.\n'.repeat(120)+'"뭐라고요?"\n발이 완전히 떨어지지는 않았다.\n[날씨][식사]★■');
   assert.match(context,/식당[\s\S]*대각선[\s\S]*완전히 떨어지지는 않았다/);
@@ -52,7 +138,8 @@ const entry={personaName:'푸딩',cast:['세령','혜연'],sceneLog:[
     assert.match(local,/푸딩이 세령의 옷을 모두 벗기자, 세령이 뒤를 돌아봤다/);
     assert.match(local,/세령은 고개를 돌렸다/);
     assert.match(local,/“기다려.”/);
-    assert.doesNotMatch(local,/문을 연다|\*\*| · |판정:|\(으\)/);
+    assert.match(local,/문을 연다/);
+    assert.doesNotMatch(local,/\*\*| · |판정:|\(으\)/);
   }
   const moveEntry={...entry,place:{name:'푸딩의 집'},cast:['보라','유민'],
     handoff:'2026.05.14 (목) · 13:25 (+20분) · 후문 거리 파스타 집 · 푸딩, 유민, 보라\n보라는 벤치에 앉았다.',
@@ -66,6 +153,9 @@ const entry={personaName:'푸딩',cast:['세령','혜연'],sceneLog:[
   assert.match(movePrompt,/\[장소 흐름 · 이동 장면 필수\]/);
   assert.match(movePrompt,/T1: 후문 거리 파스타 집 → 푸딩의 집/);
   assert.match(movePrompt,/장소 이동: 후문 거리 파스타 집 → 푸딩의 집/);
+  const roundTrip={sceneLog:['도서관','정원','도서관'].map((location,i)=>({location,turn:i+1,narration:location+'에 도착했다.'}))};
+  assert.equal(gap(roundTrip,'도서관에서 정원으로 갔다가 도서관으로 돌아왔다.'),'');
+  assert.match(gap(roundTrip,'도서관에서 정원으로 갔다.'),/이동이 빠졌다/);
   assert.match(gap(moveEntry,'보라는 푸딩의 집에서 숨을 골랐다.'),/장소 이동이 빠졌다/);
   assert.equal(gap(moveEntry,'파스타 집을 나선 두 사람은 푸딩의 집으로 향했다.'),'');
   assert.match(intimacy(moveEntry,'보라는 푸딩의 집에서 숨을 골랐다.'),/결합·정사 장면이 생략됐다/);
@@ -91,13 +181,40 @@ const entry={personaName:'푸딩',cast:['세령','혜연'],sceneLog:[
     ['ok.png','key_ok.png'],['bad.ogg','bad.ogg'],['emo_hello.png','emo_hello.png'],['noext','noext'],
     ['http://asset.localhost/broken.png','broken_hash.png']
   ]})});
-  assert.deepEqual(registeredOnly.map(a=>a.name),['ok.png','broken_hash.png']);
+  assert.deepEqual(registeredOnly.map(a=>a.name),['ok.png']);
   const tagged=insert('첫 문단입니다.\n\n둘째 문단입니다.\n\n셋째 문단입니다.\n\n{{img::fake_key}}',assetEntry);
-  assert.match(tagged,/\{\{img::bora_sex_01\.png\}\}/);
-  assert.match(tagged,/\{\{img::bora_sex_02\.png\}\}/);
+  assert.doesNotMatch(tagged,/\{\{img::/);
   assert.doesNotMatch(tagged,/fake_key|bora_icon1/);
   const cleaned=clean('문단 {{img::bora_sex_01.png}} {{img::missing.png}} <img src="http://asset.localhost/missing.png">',assetEntry);
-  assert.match(cleaned,/\{\{img::bora_sex_01\.png\}\}/);
+  assert.doesNotMatch(cleaned,/\{\{img::bora_sex_01\.png\}\}/);
+  const illustrations=await registry({getCharacter:()=>({additionalAssets:[
+    ['보라_미소','assets/fresh.webp'],['기존.png','assets/old.png'],['다른별명.png','assets/old.png'],
+    ['중복.png','aa.png'],['중복.png','bb.png'],['지난채팅.png','past.png']
+  ]})});
+  const illustrated={storyQuality:'precise',cast:['보라','유민'],registeredAssets:illustrations,
+    priorChat:'{{img::지난채팅.png}}',sceneLog:[{speaker:'보라',assetKey:'assets/old.png',narration:'보라가 미소를 지었다.'}]};
+  const novelLine='보라가 가만히 미소를 지었다. 메뉴판 너머로 조용히 눈을 맞췄다.';
+  const prompts=[];
+  const picture=await write({llm:{call:(_,body,opts)=>{
+    prompts.push(body);
+    if(opts.label.endsWith('director'))return '{"scenes":["미소"]}';
+    if(opts.label.endsWith('editor'))return '{"patches":[]}';
+    return '⟦A1⟧\n'+novelLine+'\n⟦A1⟧\n한 번 더.\n⟦A99⟧\n끝.\n{{img::가짜.png}}';
+  }}},illustrated);
+  assert.match(prompts[1],/⟦A1⟧ 보라_미소/);
+  assert.doesNotMatch(prompts[1].split('[삽화 후보').at(-1),/기존|다른별명|중복|지난채팅|assets\//);
+  assert.match(picture,/^\{\{img::보라_미소\}\}\s+보라가/);
+  assert.equal(picture.match(/img::/g).length,1);
+  assert.doesNotMatch(picture,/⟦|가짜/);
+  const opened=[];
+  const storyAssetExists=async a=>{opened.push(a.key);return a.key!=='bad.png';};
+  const verify=eval('(()=>{'+section('  const storyAssetList =','  const SCENE_STORY_SYS =')+
+    section('      const verifiedStoryText =','      const finalizeScene =')+'return verifiedStoryText})()');
+  const checked=await verify(picture+'\n{{img::손상.png}}\n{{img::삭제.png}}',{...illustrated,
+    registeredAssets:[...illustrations,{name:'손상.png',key:'bad.png'},{name:'미선택.png',key:'unused.png'}]});
+  assert.equal(checked,picture);
+  assert.deepEqual(opened,['assets/fresh.webp','bad.png']);
+  assert.doesNotMatch(insert('⟦A1⟧\n유민이 고개를 들었다.',illustrated,[{key:'a',name:'보라.png',actor:'보라'}]),/img::/);
   assert.doesNotMatch(cleaned,/missing\.png|<img/);
   assert.equal(await write({}, {...assetEntry,storyText:tagged,storyTextPair:true},{pair:true}),tagged);
   const dinner={...moveEntry,place:{name:'파스타집'},sceneLog:[
@@ -163,6 +280,13 @@ const entry={personaName:'푸딩',cast:['세령','혜연'],sceneLog:[
     place:{name:'푸딩의 집'},cast:['보라','유민'],actionTarget:'보라',clothingNote:'상의 벗음 · 하의 착용',
     lastRecordResult:{ok:true,kind:'finish',text:'사정 성공',turn:8,stance:'overwhelmed'}
   };
+  const undressed=continuity({sceneLog:[],turn:4,lastSceneMove:{turn:4,localMove:true},
+    intimacy:{penetrated:true,wardrobe:{outerTop:'off',outerBottom:'off',underwearTop:'off',underwearBottom:'off'}}},'보라');
+  const moveOut={narration:'보라는 겉옷 앞섶을 한 손으로 여민 채 돌아봤다. 옷매무새를 가다듬었다. 손을 잡았다.'};
+  enforce(moveOut,undressed);
+  assert.equal(moveOut.narration,'손을 잡았다.');
+  assert.equal(undressed.conflict('바닥에 겉옷이 놓였다.'),'');
+  assert.doesNotMatch(prompt({sceneLog:[{turn:1,speaker:'보라',state:'전라',narration:'여민 겉옷 위로 손을 얹었다. 눈을 떴다.'}]}),/여민 겉옷/);
   const cont=continuity(contSession,'보라',{tactic:'internal_ejaculation',rawText:'절내에 사정한다'});
   assert.match(cont.prompt,/T7 체위 변경\(등\/후측\) 실패/);
   assert.match(cont.prompt,/현재 체위 정상위/);
@@ -188,5 +312,20 @@ const entry={personaName:'푸딩',cast:['세령','혜연'],sceneLog:[
   assert.match(src,/img\.onerror = \(\) => done\(false\)/);
   assert.match(src,/storyAssetExists\(asset\)/);
   assert.match(src,/continuity: jevContinuity\.prompt/);
+  const failedBeatEntry={personaName:'푸딩',cast:['보라','유민'],place:{name:'파스타집'},sceneLog:[
+    {turn:1,actionTarget:'보라',speaker:'보라',player:'테이블 아래에서 발을 살짝 밀어내며 "발, 무거운데."라고 낮게 말한다.',
+      result:{ok:false,kind:'action',text:'발을 밀어낸다 실패'},
+      narration:'보라의 운동화 끝이 푸딩의 발등 위에서 멈췄다.',dialogue:'…무거우면, 빼면 되잖아.',
+      supporting:[{speaker:'유민',action:'포크를 굴렸다.',dialogue:'아까부터 말이 반 박자씩 늦네.'}],location:'파스타집'}
+  ]};
+  const droppedStory='보라는 메뉴판을 접었다.\n\n“무거우면, 빼면 되잖아.”';
+  const recovered=await write({llm:{call:()=>droppedStory}},failedBeatEntry,{pair:true});
+  assert.match(recovered,/발, 무거운데/);
+  assert.match(recovered,/보라의 운동화 끝/);
+  assert.match(recovered,/무거우면, 빼면 되잖아/);
+  const failedPrompt=prompt(failedBeatEntry,{pair:true});
+  assert.match(failedPrompt,/\[반드시 본문에 포함 · 실패한 시도도 생략 금지\]/);
+  assert.match(failedPrompt,/발, 무거운데/);
+  assert.ok(failedPrompt.indexOf('대사(보라') < failedPrompt.indexOf('동석자 유민'),'lead reply must precede the supporting beat');
   console.log('PASS story targets, outcome, retry, preview cache, location move, intimacy, assets, continuity, prose fallback and dialogue');
 })().catch(e=>{console.error(e);process.exitCode=1});

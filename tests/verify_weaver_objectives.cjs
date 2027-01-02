@@ -3,6 +3,20 @@ const assert=require('node:assert/strict');
 const core=require('../tools/game-weaver-core.js');
 const act=(s,actionId,opts={})=>core.evaluateTurn(s,{actionId,...opts});
 {
+  const run=dodge=>{
+    const scene=core.createScene({objective:'붉은 드래곤 보스 공략',seed:33});
+    scene.objective.enemy.dodge=dodge;
+    const {combat}=act(scene,'strike',{qteResult:'ok'});
+    assert.equal(scene.objective.enemy.dodge,undefined);
+    return combat.incoming;
+  };
+  const base=run(undefined);
+  assert.ok(base>0);
+  for(const hits of [0,1,2,3,6])assert.equal(run({round:0,hits}),Math.ceil(base*Math.min(3,hits)/3));
+  assert.equal(run({round:0,skipped:true}),base);
+  assert.equal(run({round:1,hits:0}),base);
+}
+{
   const source=require('node:fs').readFileSync(require.resolve('../extensions/libra_game_weaver.js'),'utf8');
   const code=source.slice(source.indexOf('    function renderEnemy('),source.indexOf('    function renderStageObjective('));
   const enemyEl={};

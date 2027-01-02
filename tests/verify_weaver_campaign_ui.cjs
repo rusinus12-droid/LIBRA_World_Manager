@@ -79,28 +79,37 @@ assert.equal(forcedDungeonScene.objective.kind, 'dungeon');
 assert.equal(forcedDungeonScene.objective.enemy, null);
 assert.equal(core.validateScene(forcedDungeonScene).ok, true);
 
-assert.match(source, /name="campaignMode"/);
-assert.match(source, /name="campaignKind"/);
-assert.match(source, /name="sceneMode"[^>]*>[^]*?value="date"/);
-assert.match(source, /data-el="entry-scene-mode"[^>]*>[^]*?value="date"/);
-for(const key of ['name="campaignKind"','data-el="entry-kind"']) {
-  assert.doesNotMatch(source.split(key).pop().split('</select>')[0],/value="date"/);
-}
+assert.doesNotMatch(source,/name="(?:campaignMode|campaignKind|sceneMode)"|data-el="entry-(?:scene-mode|campaign|kind)"|data-act="fresh"/);
+assert.match(source,/class="gw3-entry-foot">[^]*?data-act="logs">이전 플레이 기록/);
+assert.doesNotMatch(source,/data-act="resume-play"|data-ext-action="gw-resume"/);
+assert.doesNotMatch(source,/data-action="play-logs"|data-el="play-select"/);
+const auto=vm.runInContext(extract('const sceneGoal =','const stageSessionKey=')+'\nautomaticSceneOptions;',context);
+assert.equal(auto('나리와 이야기를 나눈다.').mode,'chat');
+assert.equal(auto('오늘은 데이트를 취소했다.').mode,'chat');
+assert.equal(auto('업데이트가 끝났다.').mode,'chat');
+assert.equal(auto('지난번 던전 얘기를 한다.').mode,'chat');
+assert.equal(auto('데이트를 마치고 집에 왔다.').mode,'chat');
+assert.ok(core.createScene(auto('카페에서 데이트를 시작한다.')).objective.date);
+assert.equal(core.createScene(auto('던전으로 들어간다.')).campaign.kind,'dungeon');
+assert.equal(core.createScene(auto('유적 탐험을 시작한다.')).campaign.kind,'quest');
+assert.equal(auto('던전을 나왔다.',{unifiedObjective:'산책하며 데이트'}).mode,'scene');
+assert.equal(auto('데이트를 시작한다.',{unifiedObjective:'집에서 쉰다'}).mode,'chat');
+assert.equal(auto('',{unifiedObjective:'목표: 열쇠 찾기'}).questText,'열쇠 찾기'); // 일반 목표는 대화 속 이야기 목표가 된다
 assert.equal(campaignOptionsFromPayload({sceneMode:'date',campaignKind:'dungeon'},'유적 탐험'),null);
-assert.match(source, /name="campaignTone"/);
-assert.match(source, /name="dungeonFloors"/);
 assert.match(source, /name="cosmicHorror"/);
 assert.match(source, /name="deathAllowed"/);
 assert.match(source, /name="eroTraps"/);
 assert.match(source, /name="hiddenBosses"/);
-assert.match(source, /data-el="entry-campaign"/);
-assert.match(source, /data-el="entry-kind"/);
-assert.match(source, /data-el="entry-tone"/);
 assert.match(source, /data-el="entry-cosmic"/);
 assert.match(source, /data-el="entry-death"/);
 assert.match(source, /readQuickCampaign/);
-assert.match(source, /options\.campaign = campaign/);
+assert.match(source, /unified:automaticSceneOptions/);
 assert.match(source, /campaignTurns/);
-assert.match(source, /maxTurns: Math\.max\(severityPlan\.maxTurns, campaignTurns, unifiedScene\.objective\.date \? 28 : 0\)/);
+assert.match(source, /maxTurns: chatFirst \? 0 : Math\.max\(severityPlan\.maxTurns, campaignTurns, unifiedScene\.objective\.date \? 28 : 0\)/);
 
 console.log('PASS campaign entry settings, UI fields and turn budget');
+
+assert.doesNotMatch(source,/name="(?:campaignTone|dungeonFloors|goalTurns)"/);
+assert.equal(auto('코믹한 5층짜리 던전에 진입한다').campaign.floors,5);
+assert.equal(auto('코믹한 던전에 진입한다').campaign.tone,'comedy');
+assert.equal(auto('',{unifiedObjective:'목표: 6턴 안에 들키지 않고 나간다'}).limit,6);

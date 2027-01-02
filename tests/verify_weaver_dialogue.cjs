@@ -1,7 +1,8 @@
 const assert=require('node:assert/strict');
 const src=require('node:fs').readFileSync(require.resolve('../extensions/libra_game_weaver.js'),'utf8');
 const textOf=v=>String(v??'').trim(),ensureArray=v=>Array.isArray(v)?v:[];
-const {guide,finish}=eval('(()=>{'+src.slice(src.indexOf('  const spokenDialogueGuide ='),src.indexOf('  const FALLBACK_LINES ='))+
+const {guide,finish}=eval('(()=>{'+src.slice(src.indexOf('  const sceneVoices ='),src.indexOf('  const reconcileSpeech ='))+
+  src.slice(src.indexOf('  const spokenDialogueGuide ='),src.indexOf('  const FALLBACK_LINES ='))+
   'return {guide:spokenDialogueGuide,finish:finishSpokenLine}})()');
 const session={sceneLog:[{speaker:'유민',dialogue:'내가 할게.',supporting:[{speaker:'보라',dialogue:'진짜야?'}]}]};
 assert.match(guide(session,'보라'),/직전 대사가 질문/);

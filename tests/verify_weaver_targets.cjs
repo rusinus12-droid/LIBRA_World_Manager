@@ -28,6 +28,23 @@ for(const target of session.cast){
 assert(choice({text:'결합된 상태 그대로 혜연을 끌어당긴다'},session));
 assert(!choice({text:'결합된 상태 그대로 혜연을 끌어당긴다'},{...session,intimacy:{}}));
 const consistentTurn=turn,consistentChoice=choice;
+const uniqueTexts=a=>[...new Set(a)];
+const detectActionTargetDetailed=()=>({});
+const {recall}=eval('(()=>{'+section('  const RECALL_ACTION_RE =','  const extractSceneNames =')+
+  'return {recall:recallTargetOf}})()');
+const recallSession={cast:['유민'],leftBehind:{'보라':'파스타집'},context:{personaName:'푸딩',
+  npcCandidates:[{name:'보라'},{name:'유민'}],presentCast:[]}};
+assert.equal(recall('보라도 집에 부른다',recallSession),'보라');
+assert.equal(recall('보라를 불러와',recallSession),'보라');
+assert.equal(recall('보라를 데리고 집으로 간다',recallSession),'');
+assert.equal(recall('유민아 뭐 해',recallSession),'');
+assert.equal(recall('파스타 먹자',recallSession),'');
+assert.equal(recall('보라도 집에 부른다',{...recallSession,leftBehind:{},context:{...recallSession.context,npcCandidates:[]}}),'');
+assert.match(src,/const recalledName = textOf\(actionInput\.recallTarget\) \|\|[\s\S]{0,120}recallTargetOf\(actionInput\.rawText/);
+assert.match(src,/recallPending && session\.lastRecordResult\?\.ok/);
+assert.match(src,/delete session\.leftBehind\[recalledName\]/);
+assert.match(src,/action\.recallTarget/);
+assert.match(src,/recallArrived/);
 const repair=eval(`(async (parsed,callLlmJson,sleeping=false,llmMeta={})=>{
   const user="",sys="",sdk={},targetName="혜연",observers=["세령"];
   const continuity={issue:row=>row.conflict?"장면 모순":""};
@@ -59,5 +76,12 @@ const repair=eval(`(async (parsed,callLlmJson,sleeping=false,llmMeta={})=>{
   assert.equal(asleep.inner,'');
   assert.equal((await repair({...correct},fix,true)).dialogue,'');
   assert.equal(await repair(null,fix),null);
-  console.log('PASS Game Weaver two-actor narration, choice targets and repair');
+  globalThis.jev={receipt:{combat:{hp:5}}};
+  assert.equal(await repair({...correct,dialogue:'괴물을 쓰러뜨렸다.'},fix),correct);
+  globalThis.jev={receipt:{combat:{hp:0}}};
+  assert.equal(await repair({...correct,dialogue:'괴물이 다시 반격했다.'},fix),correct);
+  globalThis.jev={receipt:{objectMoves:[{name:'열쇠',from:{owner:'푸딩'},to:{owner:'세령'}}]}};
+  assert.equal(await repair({...correct,narration:'혜연이 열쇠를 내 가방에 넣었다.'},fix),correct);
+  delete globalThis.jev;
+  console.log('PASS Game Weaver two-actor narration, choice targets, repair and receipt contradictions');
 })().catch(e=>{console.error(e);process.exitCode=1});

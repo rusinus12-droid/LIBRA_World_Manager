@@ -325,6 +325,12 @@
       id: 'join', role: 'gamble', label: '결합하기',
       deltas: { heat: 12, bond: 4, control: 2, risk: -3, stamina: -5 }
     }),
+    // 치한: 공공장소에서 주변 사람들이 모르게 상대에게 성적인 행위를 한다.
+    // 성공하면 들키지 않고 열기·주도만 오르고, 실패하면 발각으로 중단된다.
+    groping: Object.freeze({
+      id: 'groping', role: 'gamble', label: '치한',
+      deltas: { heat: 10, control: 3, risk: 4, bond: -2, stamina: -3 }
+    }),
     pace: Object.freeze({
       id: 'pace', role: 'setup', label: '속도 조절',
       deltas: { heat: 6, control: 2, stamina: -2 }
@@ -374,6 +380,13 @@
   });
 
   const TACTIC_LIST = Object.freeze(Object.values(TACTICS));
+
+  // 대화 우선 장면에서 기본으로 제안할 행동. 전체 전술 목록은 '전체 행동'과
+  // 자유 입력 검증에는 그대로 남기고, 폴백 선택지만 대화 중심으로 좁힌다.
+  const CHAT_CHOICE_IDS = Object.freeze([
+    'listen', 'empathy', 'probe', 'observe', 'logic', 'honesty', 'deflect', 'bargain',
+    'inspect', 'plan', 'assist', 'cautious', 'evade', 'guard', 'regroup', 'camp'
+  ]);
 
   function textOf(value) {
     return String(value == null ? '' : value).trim();
@@ -435,8 +448,290 @@
   }
   function enemyIntent(enemy) {
     if (!enemy?.hp) return null;
+    if(enemy.enemies){
+      const plans=enemyPlans(enemy).filter(e=>enemy.enemies[e.i].hp);
+      return {name:plans.map(e=>enemy.enemies[e.i].name+' '+e.intent).join(' / '),power:plans.reduce((n,e)=>n+e.hit,0)};
+    }
     const skill=enemy.skills[enemy.round%enemy.skills.length];
     return {...skill,power:skill.power+(enemy.maxHp>=150 && enemy.hp<=enemy.maxHp/2 ? 5 : 0)};
+  }
+  // Field party tactics. Plans draw from a private six-card deck for each member.
+  const cards=[
+    ['반월','참',7,15,1],['송곳','관',8,12,1],['진동','타',9,10,1],
+    ['회전베기','참',11,24,2],['파고들기','관',12,19,2],['분쇄','타',13,17,2],
+    ['엄호','방',10,0,1],['응급처치','회',0,0,1],['호흡','축',0,0,0]
+  ];
+  const damageTypes=['참','관','타'];
+  const partyCards=kit=>[...cards,...(kit?.cards||[])].map(([name,type,power,damage,cost])=>({name,type,power,damage,cost}));
+  function drawParty(p){
+    while(p.hand.length<3){
+      if(!p.pile.length){
+        p.pile=p.discard.splice(0);
+        for(let i=p.pile.length-1;i>0;i--){
+          p.seed=(Math.imul(1664525,p.seed)+1013904223)>>>0;
+          const j=p.seed%(i+1);
+          [p.pile[i],p.pile[j]]=[p.pile[j],p.pile[i]];
+        }
+      }
+      if(!p.pile.length)break;
+      p.hand.push(p.pile.pop());
+    }
+  }
+  function formParty(foe,members){
+    foe.party=members.slice(0,3).map((m,i)=>{
+      const ids=m.deck?.length===6&&new Set(m.deck).size===6&&m.deck.every(k=>Number.isInteger(k)&&partyCards(m.kit)[k])?m.deck:[0,1,2,3+i,6,8];
+      const p={name:m.name,kit:m.kit||null,line:m.line||(!i?'전열':'후열'),seed:(m.seed||1)+i,hand:[],discard:ids.slice(),pile:[],hp:36};
+      drawParty(p);return p;
+    });
+    foe.orders=[];foe.points=3;
+  }
+  // Intent is calculated from completed rounds only. Selecting a card never rerolls an enemy.
+  function deployEnemies(foe,genre){
+    const elite=foe.maxHp>=150;
+    const names=({SF:['저격 드론','수리 기체'],무협:['궁수','약사'],생존:['매복꾼','추격자']})[genre]||['척후병','주술사'];
+    const sizes=elite?[80,44,foe.maxHp-124]:[60,foe.maxHp-60];
+    let missing=foe.maxHp-foe.hp;
+    foe.enemies=sizes.map((maxHp,i)=>{
+      const hp=Math.max(0,maxHp-missing);missing=Math.max(0,missing-maxHp);
+      return {name:[foe.name,...names][i],maxHp,hp,role:['선봉','저격','지원'][i],resist:''};
+    });
+    foe.focus=foe.enemies.findIndex(e=>e.hp);
+    foe.analysis={};
+    for(const member of foe.party){member.line??='전열';member.aim=foe.focus}
+  }
+  function enemyPlans(foe){
+    const past=foe.analysis||{},party=foe.party;
+    const live=party.map((p,i)=>p.hp?i:-1).filter(i=>i>=0);
+    const front=live.filter(i=>party[i].line==='전열'),back=live.filter(i=>party[i].line==='후열');
+    const choose=arr=>arr[foe.round%arr.length]??live[0]??0;
+    return foe.enemies.map((e,i)=>{
+      const type=e.resist||damageTypes[(foe.round+i+foe.name.length)%3];
+      let target=choose(i===1?back:front),intent=['강타','조준','견제'][i],reason='',armor=0;
+      let power=[10,8,7][i]+(foe.round+i)%3,hit=[10,7,5][i];
+      if(i===0&&past.guards>=2){
+        intent='방어 파쇄';reason='방어 반복';power+=3;hit+=4;
+      }else if(i===1&&live.includes(past.healer)){
+        target=past.healer;intent='회복 차단';reason='직전 회복자 추적';hit+=4;
+      }else if(i===1&&live.includes(past.carry)){
+        target=past.carry;intent='역저격';reason='최대 피해 대원 추적';power+=2;
+      }else if(i===2&&foe.enemies.some(a=>a.hp&&a.hp<a.maxHp)){
+        intent='재생';reason='부상자 지원';hit=0;
+      }
+      if(past.focus===i&&past.chain>=2){armor=8;reason+=' 집중 공격 대비'}
+      const sweep=live.length>=2&&(front.length===live.length||back.length===live.length)&&!i;
+      if(sweep){intent='횡베기';reason='한 열에 밀집';hit=7}
+      return {i,type,weak:damageTypes[(damageTypes.indexOf(type)+1)%3],intent,reason,target,power,hit,armor,sweep};
+    });
+  }
+  function squadPlan(foe){
+    const intents=enemyPlans(foe),party=foe.party;
+    const focus=foe.enemies[foe.focus]?.hp?foe.focus:foe.enemies.findIndex(e=>e.hp);
+    const list=[];
+    party.forEach((p,i)=>{
+      const id=foe.orders[i];
+      if(!p.hp||!p.hand.includes(id))return;
+      const card=partyCards(p.kit)[id];if(!card)return;
+      const {type:tag,damage,cost,name}=card,pass=p.kit?.passive;
+      const aim=foe.enemies[p.aim]?.hp?p.aim:focus;
+      const enemy=intents[aim],weak=tag===enemy.weak,front=p.line==='전열';
+      let strength=card.power+(weak?5:tag===enemy.type?-2:0)+(front?1:0);
+      if(pass==='검술'&&front)strength+=3;
+      if(pass==='분석'&&weak)strength+=3;
+      let hit=damage;
+      if(pass==='사격'&&!front)hit+=5;
+      if(pass==='격투'&&front)hit+=4;
+      if(pass==='화염'&&weak)hit+=6;
+      if(pass==='기민'&&enemy.target!==i)hit+=5;
+      hit=damage?Math.round(hit*(weak?1.5:tag===enemy.type ? .65 : 1)):0;
+      const active={전열:front,후열:!front,약점:weak,표적:enemy.target===i,고유기:id>=9,역경:p.hp<=18};
+      const bonus=key=>({위력:[3,0],피해:[0,5],균형:[1,3]})[key]||[0,0];
+      if(damage){
+        const rules=[p.kit?.rules?.[id-9],p.kit?.talent];
+        for(const rule of rules)if(rule&&active[rule.when]){
+          const [power,extra]=bonus(rule.gain);strength+=power;hit+=extra;
+        }
+      }
+      list.push({i,id,name,tag,cost,strength,hit,aim});
+    });
+    const links=[],pairs=[],blocks=[],attacks=foe.enemies.map(()=>0);
+    for(const e of intents){
+      if(!foe.enemies[e.i].hp)continue;
+      const selected=list.filter(a=>a.aim===e.i);
+      const block=selected.find(a=>a.tag==='방')||selected.find(a=>a.i===e.target&&a.hit);
+      const won=block&&block.strength>=e.power;
+      if(block)blocks.push({enemy:e.i,card:block,won});
+      const hits=selected.filter(a=>a.hit&&(a!==block||won));
+      attacks[e.i]=hits.reduce((n,a)=>n+a.hit,0);
+      if(hits.length>=2&&new Set(hits.map(a=>a.tag)).size>1){
+        const split=new Set(hits.map(a=>party[a.i].line)).size>1;
+        const bonus=(split?13:7)+hits.filter(a=>['협력','술법'].includes(party[a.i].kit?.passive)).length*6;
+        attacks[e.i]+=bonus;
+        // Only a successful mixed-type pair earns experience. One signature per target.
+        let best;
+        for(const a of hits)for(const b of hits){
+          if(a.i>=b.i||a.tag===b.tag)continue;
+          const names=[party[a.i].name,party[b.i].name].sort();
+          const duo=foe.duos?.find(d=>d.names[0]===names[0]&&d.names[1]===names[1]);
+          const event={names,enemy:foe.enemies[e.i].name};
+          pairs.push(event);
+          if(!duo?.level||best&&best.duo.level>=duo.level)continue;
+          if(duo.when==='교차'&&party[a.i].line===party[b.i].line)continue;
+          if(duo.when==='고유기'&&a.id<9&&b.id<9)continue;
+          if(duo.when==='약점'&&![a.tag,b.tag].includes(e.weak))continue;
+          best={duo,event};
+        }
+        if(best){
+          const {duo,event}=best;
+          const extra=4+duo.level*3+(duo.gain==='관통'?e.armor:0);
+          attacks[e.i]+=extra;
+          event.skill=duo.title;
+          event.gain=duo.gain;
+          event.level=duo.level;
+          links.push(duo.title+' Lv.'+duo.level+' → '+foe.enemies[e.i].name+' +'+extra+(duo.gain?' · '+duo.gain:''));
+        }
+        links.push(hits.map(a=>party[a.i].name).join(' × ')+' '+(split?'교차 협공':'연속타')+' +'+bonus);
+      }
+    }
+    const target=intents[focus],points=list.reduce((n,a)=>n+a.cost,0);
+    return {...target,focus,intents,list,blocks,attacks,links,pairs,points,
+      damage:attacks.reduce((a,b)=>a+b,0),title:foe.enemies[focus].name+' · '+target.intent+' → '+party[target.target].name+' / '+target.weak+' 약점'};
+  }
+  function squadFight(scene,id,ok,base,defend,setup,perfect,impact){
+    const foe=scene.objective.enemy,plan=squadPlan(foe),party=foe.party;
+    const {list,blocks,focus,intents}=plan;
+    const beats=[],report=[],attacks=plan.attacks.slice(),last=foe.analysis;
+    const past={guards:defend?(last.guards||0)+1:0,focus:-1,chain:0};
+    let damage=0,incoming=0,refund=0;
+    if(ok)for(const b of blocks)beats.push({kind:'clash',a:b.card.i,e:b.enemy,win:b.won,label:b.card.name+'  '+b.card.strength+' vs '+intents[b.enemy].power});
+    const restore=amount=>{
+      const p=party.slice().sort((a,b)=>a.hp-b.hp)[0];
+      const gain=Math.min(36-p.hp,amount);p.hp+=gain;
+      if(gain)beats.push({kind:'heal',a:party.indexOf(p),value:gain,hp:p.hp});
+      if(gain)report.push(p.name+' 회복 +'+gain);
+    };
+    for(const a of list){
+      const p=party[a.i];
+      p.discard.push(...p.hand.splice(p.hand.indexOf(a.id),1));drawParty(p);
+      if(!ok)continue;
+      report.push(p.name+' '+a.name+' → '+foe.enemies[a.aim].name);
+      const lost=blocks.some(b=>b.card===a&&!b.won);
+      if(lost)continue;
+      if(a.tag==='회'||(p.kit?.passive==='치유'&&a.id>=9)){restore(a.tag==='회'?14:6);past.healer=a.i}
+      if(a.tag==='축')refund++;
+      if(p.kit?.passive==='빙결'&&blocks.some(b=>b.card===a&&b.won))refund++;
+    }
+    if(ok){
+      report.push(...plan.links);
+      for(const pair of plan.pairs){
+        if(pair.gain==='회복')restore(3+2*pair.level);
+        if(pair.gain==='지휘')refund++;
+      }
+      const threat=list.filter(a=>a.hit&&!blocks.some(b=>b.card===a&&!b.won)).sort((a,b)=>b.hit-a.hit)[0];
+      if(threat)past.carry=threat.i;
+      attacks[focus]+=Math.round(base*.62*(foe.exposed?1.6:1)*(perfect?1.3:1));
+    }
+    const pressure=ok?attacks.indexOf(Math.max(...attacks)): -1;
+    if(attacks[pressure]>0){past.focus=pressure;past.chain=last.focus===pressure?last.chain+1:1}
+    for(const e of intents){
+      const unit=foe.enemies[e.i];if(!unit.hp)continue;
+      const amount=ok?Math.min(unit.hp,Math.max(0,attacks[e.i]-e.armor)):0;
+      unit.hp-=amount;damage+=amount;
+      if(amount){
+        const contributors=list.filter(a=>a.aim===e.i&&a.hit&&!blocks.some(b=>b.card===a&&!b.won));
+        const actors=contributors.map(a=>a.i);
+        if(focus===e.i&&base&&!actors.includes(0))actors.unshift(0);
+        const combo=plan.pairs.find(p=>p.enemy===unit.name&&p.skill);
+        beats.push({kind:'strike',actors,e:e.i,tag:contributors[0]?.tag||'참',value:amount,hp:unit.hp,
+          label:combo?.skill||contributors.map(a=>a.name).join(' × ')||'자유 행동'});
+      }
+      if(amount)report.push(unit.name+' −'+amount+(unit.hp?'':' 격파'));
+      const strong=list.filter(a=>a.aim===e.i&&a.hit&&!blocks.some(b=>b.card===a&&!b.won)).sort((a,b)=>b.hit-a.hit)[0];
+      unit.resist=ok&&strong?strong.tag:'';
+    }
+    for(const e of intents){
+      const unit=foe.enemies[e.i];if(!unit.hp)continue;
+      const block=blocks.find(b=>b.enemy===e.i);
+      if(ok&&block?.won){report.push(unit.name+' 합 승리');continue}
+      if(e.intent==='재생'){
+        const hurt=foe.enemies.find(a=>a.hp&&a.hp<a.maxHp);
+        if(hurt){const n=Math.min(8,hurt.maxHp-hurt.hp);hurt.hp+=n;beats.push({kind:'heal',e:foe.enemies.indexOf(hurt),value:n,hp:hurt.hp});report.push(hurt.name+' 재생 +'+n)}
+        continue;
+      }
+      const victims=e.sweep?party.filter(p=>p.hp):[party[block?.card.i??e.target]];
+      if(!victims.length)victims.push(party[0]);
+      for(const p of victims){
+        const loss=impact(Math.max(0,Math.ceil(e.hit*(block?1.2:1)*(defend?(id==='parry' ? .4 : .2):1))-(p.line==='후열'?2:0)-(p.kit?.passive==='수호'?3:0)));
+        incoming+=loss;p.hp=Math.max(0,p.hp-loss);
+        beats.push({kind:'counter',e:e.i,a:party.indexOf(p),label:e.intent,value:loss,hp:p.hp,tag:e.type});
+        report.push(unit.name+' '+e.intent+' → '+p.name+' −'+loss);
+      }
+    }
+    foe.points=Math.min(5,foe.points-plan.points+2+refund);
+    foe.analysis=past;foe.orders=[];foe.round++;
+    foe.hp=foe.enemies.reduce((n,u)=>n+u.hp,0);
+    if(!foe.enemies[focus].hp)foe.focus=foe.enemies.findIndex(u=>u.hp);
+    foe.exposed=foe.hp>0&&(setup||foe.exposed&&!damage);
+    scene.gauges.stamina=Math.max(0,scene.gauges.stamina-incoming);
+    return {name:foe.name+' 일행',hp:foe.hp,damage,incoming,skill:'동시 대응',defend,exposed:foe.exposed,
+      beats,pairs:ok?plan.pairs:[],clash:report.join(' · '),targets:foe.enemies.map(u=>({name:u.name,hp:u.hp}))};
+  }
+  function partyPlan(foe){
+    if(!foe?.party?.length||!foe.hp)return null;
+    if(foe.enemies)return squadPlan(foe);
+    const live=foe.party.filter(p=>p.hp>0);
+    if(!live.length)return null;
+    const target=live[foe.round%live.length],power=Math.round(enemyIntent(foe).power*.6)+3;
+    // The enemy braces against the previous volley. Alternating damage types beats repetition.
+    const type=foe.readType||damageTypes[(foe.round+foe.name.length)%3];
+    const weak=damageTypes[(damageTypes.indexOf(type)+1)%3];
+    const list=foe.party.map((p,i)=>{
+      const id=foe.orders[i];
+      if(!p.hp||!p.hand.includes(id))return null;
+      const [name,tag,force,damage,cost]=cards[id]||p.kit.cards[id-9];
+      const clash=tag==='방'||p===target&&damage>0;
+      const strength=force+(tag===weak?5:tag===type?-2:0);
+      return {i,id,name,tag,clash,strength,cost,hit:tag===weak?Math.ceil(damage*1.5):tag===type?Math.floor(damage*.65):damage};
+    }).filter(Boolean);
+    const blocker=list.find(a=>a.tag==='방')||list.find(a=>a.clash);
+    const won=!!blocker&&blocker.strength>=power;
+    const points=list.reduce((sum,a)=>sum+a.cost,0);
+    const damage=list.reduce((sum,a)=>sum+(a===blocker&&!won?0:a.hit),0);
+    return {target:foe.party.indexOf(target),power,type,weak,list,won,points,damage,blocker,
+      title:target.name+' 대상 · '+type+' 위력 '+power+' / '+weak+' 약점'};
+  }
+  function orderCard(foe,index,id){
+    const p=foe.party?.[index];
+    if(!p?.hp||!p.hand.includes(id))return false;
+    const prev=foe.orders[index];
+    foe.orders[index]=prev===id?null:id;
+    const plan=partyPlan(foe);
+    if(!plan||plan.points>foe.points||plan.list.filter(a=>a.tag==='방').length>1){foe.orders[index]=prev??null;return false}
+    return true;
+  }
+  function resolveParty(foe,ok){
+    const plan=partyPlan(foe);
+    if(!plan)return null;
+    const {target,list,blocker,points}=plan;
+    if(points>foe.points)return null;
+    const won=ok&&plan.won;
+    const hurt=foe.party[blocker?.i??target];
+    const lines=[];
+    for(const a of list){
+      const member=foe.party[a.i];
+      member.discard.push(...member.hand.splice(member.hand.indexOf(a.id),1));
+      drawParty(member);
+      lines.push(member.name+' '+a.name);
+      if(a.tag==='회'&&ok){
+        const least=foe.party.slice().sort((a,b)=>a.hp-b.hp)[0];
+        least.hp=Math.min(36,least.hp+14);
+      }
+    }
+    foe.points=Math.min(5,foe.points-points+2+list.filter(a=>a.tag==='축').length);
+    foe.orders=[];
+    const extra=ok?plan.damage:0;
+    const threat=ok&&list.filter(a=>a.hit>0&&(a!==blocker||won)).sort((a,b)=>b.hit-a.hit)[0];
+    foe.readType=threat?.tag||'';
+    return {won,extra,blocked:!!blocker,hurt,summary:lines.join(' · ')};
   }
   function fight(scene,id,action) {
     const foe=scene.objective.enemy;
@@ -452,16 +747,23 @@
     const setup=ok && ['feint','track','inspect','observe','guard'].includes(id);
     const base=ok && Object.hasOwn(power,id) ? power[id] : 0;
     const attackScale=campaign ? 1 + stats.str*0.015 + stats.agi*0.01 + campaign.level*0.01 : 1;
-    const damage=Math.min(foe.hp,Math.round(base*attackScale*(foe.exposed?1.6:1)*(action.qteResult==='perfect'?1.3:1)));
+    const dodge=foe.dodge;
+    const hits=dodge?.round===(foe.round||0) && Number.isInteger(dodge.hits) ? Math.max(0,dodge.hits) : null;
+    const impact=n=>hits===null?n:Math.ceil(n*Math.min(3,hits)/3);
+    delete foe.dodge;
+    if(foe.enemies)return squadFight(scene,id,ok,base*attackScale,ok&&(['guard','evade','parry'].includes(id)||['star_ward','shadow_step'].includes(learned?.id)),setup,action.qteResult==='perfect',impact);
+    const party=resolveParty(foe,ok);
+    const damage=Math.min(foe.hp,(party?.extra||0)+Math.round((party?base*.62:base)*attackScale*(foe.exposed?1.6:1)*(action.qteResult==='perfect'?1.3:1)));
     foe.hp-=damage;
     const defend=ok && (['guard','evade','parry'].includes(id) || ['star_ward','shadow_step'].includes(learned?.id));
     const rawIncoming=!foe.hp || (defend && id!=='parry') ? 0 : defend ? Math.ceil(skill.power*.3) : skill.power;
     const mitigation=campaign ? 1 - Math.min(0.3, stats.vit*0.012) : 1;
-    const incoming=Math.ceil(rawIncoming*mitigation);
+    const incoming=party?.won?0:impact(Math.ceil(rawIncoming*mitigation*(party?.blocked?1.2:1)));
+    if(party)party.hurt.hp=Math.max(0,party.hurt.hp-incoming);
     scene.gauges.stamina=Math.max(0,scene.gauges.stamina-incoming);
     foe.exposed=foe.hp>0 && (setup || ['rift_slash','warding_light'].includes(learned?.id) || (foe.exposed && !damage));
     foe.round++;
-    return {name:foe.name,hp:foe.hp,damage,incoming,skill:skill.name,usedSkill:learned?.name||'',defend,exposed:foe.exposed};
+    return {name:foe.name,hp:foe.hp,damage,incoming,...(party?{clash:[party.summary,party.won?'합 승리':party.blocked?'합 패배':'일방 공격',party.hurt.name+' 피해 '+incoming].filter(Boolean).join(' · ')}:{}),skill:skill.name,usedSkill:learned?.name||'',defend,exposed:foe.exposed};
   }
   const routes = {
     date:[step('취향 알아보기','date_ask','listen'),step('함께 갈 곳 정하기','date_cafe','date_walk','date_art'),
@@ -663,7 +965,7 @@
     if (inferred?.kind==='date') return null;
     const detectedKind = inferred?.kind === 'dungeon' || /던전|미궁|던젼/i.test(textOf(objectiveText))
       ? 'dungeon'
-      : (inferred?.kind === 'explore' || /탐색|탐험|수색|유적|미지의|동굴|보물찾기|단서를 찾/i.test(textOf(objectiveText))
+      : (inferred?.kind === 'explore' || /탐색|탐험|탐사|수색|유적|미지의|동굴|보물찾기|단서를 찾/i.test(textOf(objectiveText))
         ? 'quest'
         : '');
     const kind = campaignKindOf(raw.kind) || detectedKind;
@@ -1662,7 +1964,9 @@
     if (objective?.enemy?.hp) {
       const e=objective.enemy;
       const combatActions = e.exposed ? ['strike','ability','parry','evade'] : ['strike','ability','parry','feint'];
-      if (scene?.campaign?.phase==='boss') combatActions.unshift('escape');
+      if (scene?.campaign?.phase==='boss' || scene?.objective?.chat) {
+        if (!combatActions.includes('escape')) combatActions.unshift('escape');
+      }
       if (!e.exposed && enemyIntent(e).power>=16) {
         const defendActions=['guard','evade','parry','ability'];
         if (scene?.campaign?.phase==='boss') defendActions.unshift('escape');
@@ -1676,6 +1980,10 @@
   }
   function setGoalProgress(scene) {
     const o=scene.objective;
+    if (o.chat) {
+      scene.gauges.goal=0;
+      return;
+    }
     if (scene.campaign) {
       scene.gauges.goal=campaignProgress(scene);
       return;
@@ -1688,6 +1996,7 @@
   }
   function goalStepGain(scene) {
     const o=scene?.objective || {};
+    if (o.chat) return 0;
     if (scene?.campaign) return 1;
     if (o.enemy) return 1;
     const target=clamp(Math.round(Number(o.successRules?.[0]?.value)||100),1,100);
@@ -1698,6 +2007,15 @@
   function reviseObjective(scene,text,target,avoidDetection) {
     const old=scene.objective;
     const name=textOf(text).slice(0,160) || old.text;
+    // 대화 우선 장면에서는 목표 문구를 '현재 상황' 문구로만 바꾼다.
+    // 단계·승패 규칙을 새로 만들지 않는다.
+    if (old.chat) {
+      scene.objective=composeChatSituation({text:name});
+      scene.situation={...(scene.situation||{}),text:name};
+      scene.gauges.goal=0;
+      scene.objectiveHints={};
+      return;
+    }
     if (name!==old.text) {
       scene.objective=composeObjective({text:name,target:old.successRules[0].value});
       scene.gauges.goal=0;
@@ -1736,10 +2054,380 @@
     };
   }
 
+  // 대화 우선 장면의 '현재 상황'. 목표/단계/승패 규칙이 아니라 장면을 이어가는
+  // 서사 앵커다. 성공·실패 규칙은 기존 UI/검증 호환을 위한 자리만 남긴다.
+  function composeChatSituation({text, sourceText} = {}) {
+    const situation = textOf(text) || textOf(sourceText).slice(-240) || '지금 장면의 대화를 이어간다';
+    return {
+      chat: true,
+      text: situation,
+      successRules: [{key:'goal', op:'gte', value:100, reason:'상황 마무리'}],
+      failureRules: [],
+      avoidDetection: false
+    };
+  }
+
+  // ── 사건 근거와 장면 물건 ──
+  // 장르/근거/정책은 '무엇이 자연스러운가'를 판단하는 재료다. LLM이 만든
+  // 새 적·의뢰·사건을 무조건 믿지 않고, 현재 장면의 근거와 대조한다.
+  const DEFAULT_GROUND_POLICY = Object.freeze({
+    combat: false, monsters: false, quest: false,
+    investigation: true, romance: true, daily: true
+  });
+  const RESIDENCE_PLACE_RE = /(?:오피스텔|아파트|원룸|빌라|자취방|현관|거실|침실|주방|집 안)/;
+  function normalizeGround(raw = {}) {
+    const source = isPlainObject(raw) ? raw : {};
+    const policy = { ...DEFAULT_GROUND_POLICY, ...(isPlainObject(source.policy) ? source.policy : {}) };
+    Object.keys(policy).forEach((key) => { policy[key] = Boolean(policy[key]); });
+    return {
+      genres: (Array.isArray(source.genres) ? source.genres : []).map(textOf).filter(Boolean).slice(0, 6),
+      placeName: textOf(source.placeName),
+      placeKind: textOf(source.placeKind),
+      anchors: (Array.isArray(source.anchors) ? source.anchors : [])
+        .filter((anchor) => anchor && textOf(anchor.text))
+        .slice(0, 12)
+        .map((anchor) => ({
+          source: textOf(anchor.source) || 'chat',
+          text: textOf(anchor.text).slice(0, 240),
+          background: Boolean(anchor.background)
+        })),
+      policy,
+      lastEvent: isPlainObject(source.lastEvent) ? { ...source.lastEvent } : null,
+      events: (Array.isArray(source.events) ? source.events : [])
+        .filter((event) => event && textOf(event.title))
+        .slice(0, 12)
+        .map((event) => ({
+          ...event,
+          key: textOf(event.key || event.title),
+          title: textOf(event.title),
+          status: textOf(event.status) || 'open'
+        }))
+    };
+  }
+  function defaultChatGround() {
+    return normalizeGround({ genres: ['일상'], policy: {}, anchors: [] });
+  }
+  const GROUND_STOPWORDS = new Set([
+    '한다', '있다', '없다', '함께', '지금', '여기', '저기', '그곳', '이곳', '사람', '인물',
+    '선택', '행동', '대화', '시도', '시작', '계속', '다음', '현재', '장면', '정도', '위해',
+    '대해', '하나', '모두', '서로', '아직', '다시', '조금', '잠시', '그냥', '매우', '정말',
+    '그리고', '하지만', '그러나', '에서', '으로', '에게', '한테', '부터', '까지', '처럼', '보다'
+  ]);
+  const GROUND_WORD_STRIP = /(?:은|는|이|가|을|를|만|도|의|에|로|으로|과|와|에게|한테|에서|부터|까지|처럼|보다)$/u;
+  function anchorSupports(scene, text) {
+    const tokens = textOf(text)
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .split(/\s+/)
+      .map((word) => textOf(word).replace(GROUND_WORD_STRIP, ''))
+      .filter((word) => word.length >= 2 && !GROUND_STOPWORDS.has(word))
+      .slice(0, 8);
+    if (!tokens.length) return true;
+    const haystack = (scene?.ground?.anchors || [])
+      .filter((anchor) => !anchor.background)
+      .map((anchor) => textOf(anchor.text))
+      .join(' ');
+    if (!haystack) return false;
+    const hits = tokens.filter((token) => haystack.includes(token)).length;
+    return hits >= (tokens.length >= 4 ? 2 : 1);
+  }
+  const EVENT_INTRO_RE = /(?:몬스터|괴물|마물|고블린|드래곤|슬라임|요괴|악마|의뢰|퀘스트|임무|배달|택배|동아리\s*(?:수색|사건)|수색대|습격|기습)/;
+  const MONSTER_RE = /(?:몬스터|괴물|마물|고블린|드래곤|슬라임|요괴|악마)/;
+  const QUEST_RE = /(?:의뢰|퀘스트|임무)/;
+  function eventAllowed(scene, candidate = {}) {
+    if (!scene?.ground) return true;
+    if (candidate.explicit || candidate.source === 'user' || candidate.source === 'engine') return true;
+    const text = textOf(candidate.text || candidate.title || candidate.label || candidate.kind);
+    const policy = scene.ground.policy || DEFAULT_GROUND_POLICY;
+    const anchorText = (scene.ground.anchors || []).filter((anchor) => !anchor.background).map((anchor) => textOf(anchor.text)).join(' ');
+    const negated = /(?:몬스터|괴물|적|의뢰|퀘스트|임무)[^.!?]{0,16}(?:없|아니|없었|보이지)|(?:없|아니)[^.!?]{0,16}(?:몬스터|괴물|적|의뢰|퀘스트|임무)/.test(anchorText);
+    const monsterMetaphor = /(?:몬스터|괴물|마물|고블린|드래곤|슬라임|요괴|악마)[^.!?]{0,10}(?:같은|처럼|마치|인 듯|듯한|비유)|(?:마치|비유|비유적)[^.!?]{0,14}(?:몬스터|괴물|마물)/.test(anchorText);
+    const placeKind = textOf(scene.ground.placeKind);
+    if (placeKind === 'residence' && /(?:몬스터|괴물|마물|게이트|던전|의뢰|퀘스트)/.test(text) && !anchorSupports(scene, text)) return false;
+    if (MONSTER_RE.test(text)) return !negated && !monsterMetaphor && (Boolean(policy.monsters) || anchorSupports(scene, text));
+    if (QUEST_RE.test(text)) return !negated && (Boolean(policy.quest) || anchorSupports(scene, text));
+    if (candidate.source !== 'choice' && /(?:전투|교전|습격|돌진|공격해|덤벼)/.test(text) && !policy.combat) return false;
+    if (EVENT_INTRO_RE.test(text) && !anchorSupports(scene, text)) return false;
+    const last = scene.ground.lastEvent;
+    const key = textOf(candidate.key || candidate.kind || text).slice(0, 40);
+    const open = (scene.ground.events || []).some((event) => event.key === key && event.status === 'open');
+    if (!open && last?.key && last.key === key && scene.turn - Number(last.turn || 0) < 3) return false;
+    return true;
+  }
+  function groundedChoices(scene, choices = []) {
+    if (!scene?.ground) return Array.isArray(choices) ? choices : [];
+    return (Array.isArray(choices) ? choices : []).filter((choice) => {
+      if (!choice) return false;
+      const text = [textOf(choice.text), textOf(choice.label)].filter(Boolean).join(' ');
+      return eventAllowed(scene, {
+        kind: choice.tactic || choice.kind || 'choice',
+        text,
+        source: choice.source || 'choice',
+        explicit: choice.explicit
+      });
+    });
+  }
+  function eventKeyOf(candidate = {}) {
+    return textOf(candidate.key || candidate.title || candidate.text || candidate.kind).slice(0, 60);
+  }
+  function activeEvents(scene) {
+    return (scene?.ground?.events || []).filter((event) => event && event.status === 'open');
+  }
+  function noteEvent(scene, candidate = {}, result = null) {
+    const ground = scene?.ground;
+    if (!ground) return null;
+    const key = eventKeyOf(candidate);
+    if (!key) return null;
+    const existing = (ground.events || []).find((event) => event.key === key && event.status === 'open');
+    if (existing) {
+      ground.lastEvent = { key, kind: existing.kind, title: existing.title, turn: scene.turn, status: existing.status };
+      return existing;
+    }
+    const event = {
+      id: `ev:${key}:${scene.turn}`,
+      key,
+      title: textOf(candidate.title || candidate.text || key).slice(0, 120),
+      kind: textOf(candidate.kind || 'event'),
+      status: textOf(candidate.status) || 'open',
+      openedAtTurn: scene.turn,
+      resolvedAtTurn: null,
+      participants: (Array.isArray(candidate.participants) ? candidate.participants : []).map(textOf).filter(Boolean).slice(0, 6),
+      result: result && typeof result === 'object' ? { ...result } : result ?? null
+    };
+    ground.events = [...(Array.isArray(ground.events) ? ground.events : []), event].slice(-12);
+    ground.lastEvent = { key, kind: event.kind, title: event.title, turn: scene.turn, status: event.status };
+    return event;
+  }
+  function resolveEvent(scene, keyOrId, result = null) {
+    const ground = scene?.ground;
+    if (!ground) return null;
+    const key = textOf(keyOrId);
+    const event = (ground.events || []).find((row) => row.key === key || row.id === key);
+    if (!event) return null;
+    event.status = 'resolved';
+    event.resolvedAtTurn = scene.turn;
+    if (result && typeof result === 'object') event.result = { ...result };
+    ground.lastEvent = { key: event.key, kind: event.kind, title: event.title, turn: scene.turn, status: event.status };
+    return event;
+  }
+  function controlTransition(scene, actionId, action = {}) {
+    if (!scene) return null;
+    const id = textOf(actionId || action.tactic || action.actionId);
+    const text = textOf(action.text || action.label || action.rawText);
+    const target = textOf(action.target || action.focusTarget);
+    const focus = textOf(action.focus);
+    const activity = textOf(scene.activity) || (scene.objective?.enemy?.hp ? 'combat' : 'dialogue');
+    if (id === 'escape' || (/(?:도주|도망|달아나|뿌리치)/.test(text) && (activity === 'combat' || scene.objective?.enemy?.hp > 0))) {
+      const canEscape = activity === 'combat' || scene.objective?.enemy?.hp > 0
+        || (scene.ground?.events || []).some((event) => event.status === 'open' && ['combat', 'escape'].includes(event.kind));
+      if (activity === 'escape' || !canEscape) return null;
+      return { kind: 'escape', label: '도주 시작', icon: '🏃', target: textOf(action.escapeFrom) };
+    }
+    const moveByText = /(?:로|으로)\s*(?:향한다|간다|이동한다|걸어간다)|장소를 옮|이동한다/.test(text)
+      && !/(?:에게|한테)\s*(?:로|으로)?\s*(?:향한다|간다|이동한다|걸어간다)/.test(text);
+    if (id === 'move_place' || id === 'private_place' || id.startsWith('date_route') || moveByText) {
+      return {
+        kind: 'move', label: '장소 이동', icon: '🚪',
+        destination: textOf(action.place?.name || action.destination || action.place || '')
+      };
+    }
+    const observing = /(?:관찰|살핀|살펴|지켜본|눈치|둘러본)/.test(text);
+    if (!observing && ['strike', 'ability', 'parry', 'grapple', 'pin', 'restrain', 'takedown'].includes(id)
+      && !scene.objective?.enemy?.hp && activity !== 'combat') {
+      return { kind: 'combat', label: '전투 진입', icon: '⚔', target };
+    }
+    if (['inspect', 'advance', 'sneak', 'track', 'tool'].includes(id)
+      && !scene.objective?.enemy?.hp && activity !== 'combat' && activity !== 'explore') {
+      return { kind: 'explore', label: '탐색 진입', icon: '🔎' };
+    }
+    if (!scene.objective?.enemy?.hp && activity !== 'combat' && activity !== 'explore'
+      && /(?:돌아다니며|뒤져|탐색한다|주변을 조사|책상 사이|서랍을 열)/.test(text)) {
+      return { kind: 'explore', label: '탐색 진입', icon: '🔎' };
+    }
+    if (focus && target && focus !== target && !['move_place', 'private_place'].includes(id)) {
+      return { kind: 'cast', label: '인물 전환', icon: '👥', target };
+    }
+    return null;
+  }
+  function beginCombat(scene, transition = {}) {
+    if (!scene) return null;
+    if (scene.objective?.enemy?.hp > 0) {
+      scene.activity = 'combat';
+      return scene.objective.enemy;
+    }
+    const raw = isPlainObject(transition.enemy) ? transition.enemy : {};
+    const name = textOf(raw.name || transition.target || transition.enemyName || '적');
+    const creature = /(?:고블린|드래곤|슬라임|오크|늑대|와이번|트롤|미노타우로스|골렘|리치|해골 기사|거미|멧돼지|몬스터|괴물|마물|요괴|악마)/.test(name);
+    let enemy = creature ? spawnEnemy('combat', name) : {
+      name,
+      maxHp: 60,
+      hp: 60,
+      skills: [{ name: '밀치기', power: 8 }, { name: '손바닥 치기', power: 12 }, { name: '제압', power: 9 }],
+      round: 0,
+      exposed: false
+    };
+    if (raw.maxHp) {
+      enemy.maxHp = Math.max(1, Math.round(Number(raw.maxHp) || enemy.maxHp));
+      if (!Number.isFinite(Number(raw.hp))) enemy.hp = enemy.maxHp;
+    }
+    if (Number.isFinite(Number(raw.hp))) enemy.hp = clamp(Math.round(Number(raw.hp)), 0, enemy.maxHp);
+    if (Array.isArray(raw.skills) && raw.skills.length) {
+      enemy.skills = raw.skills
+        .filter((skill) => skill && textOf(skill.name) && Number.isFinite(Number(skill.power)))
+        .map((skill) => ({ name: textOf(skill.name), power: Math.max(0, Number(skill.power)) }));
+    }
+    enemy.name = name || enemy.name;
+    scene.objective.enemy = enemy;
+    scene.objective.kind = 'combat';
+    scene.objective.index = 0;
+    scene.activity = 'combat';
+    noteEvent(scene, { key: 'combat:' + enemy.name, kind: 'combat', title: enemy.name }, { hp: enemy.hp });
+    return enemy;
+  }
+  function beginControl(scene, transition = {}) {
+    if (!scene) return { ok: false, error: 'scene_missing' };
+    const kind = textOf(transition.kind) || 'dialogue';
+    if (kind === 'combat') {
+      const enemy = beginCombat(scene, transition);
+      return { ok: Boolean(enemy), kind, activity: scene.activity, enemy };
+    }
+    if (kind === 'explore') {
+      scene.activity = 'explore';
+      return { ok: true, kind, activity: scene.activity };
+    }
+    if (kind === 'escape') {
+      scene.activity = 'escape';
+      return { ok: true, kind, activity: scene.activity };
+    }
+    if (kind === 'move') {
+      scene.activity = 'travel';
+      return { ok: true, kind, activity: scene.activity };
+    }
+    if (kind === 'cast') {
+      return { ok: true, kind, target: textOf(transition.target) };
+    }
+    return { ok: true, kind: 'dialogue', activity: scene.activity };
+  }
+  function escapeChanceFor(scene) {
+    const enemy = scene?.objective?.enemy;
+    const risk = Number(scene?.gauges?.risk) || 0;
+    const stamina = Number(scene?.gauges?.stamina) || 50;
+    const hpRatio = enemy ? Number(enemy.hp || 0) / Math.max(1, Number(enemy.maxHp) || 1) : 0;
+    return clamp(Math.round(50 + (100 - risk) / 2 + (stamina - 50) / 4 - hpRatio * 20), 10, 90);
+  }
+  function describeGrounding(scene) {
+    const ground = scene?.ground;
+    if (!ground) return '';
+    const labels = {
+      combat: '전투', monsters: '몬스터/적', quest: '의뢰/퀘스트',
+      investigation: '조사', romance: '연애/친밀', daily: '일상'
+    };
+    const allow = Object.entries(ground.policy || {}).filter(([, value]) => value).map(([key]) => labels[key] || key).join(', ');
+    const deny = Object.entries(ground.policy || {}).filter(([, value]) => !value).map(([key]) => labels[key] || key).join(', ');
+    return [
+      '[사건 근거]',
+      `- 장르: ${ground.genres.join(' · ') || '미확인'}`,
+      ground.placeKind ? `- 장소 성격: ${ground.placeKind}${ground.placeName ? ` (${ground.placeName})` : ''}` : '',
+      `- 허용: ${allow || '없음'}`,
+      `- 금지: ${deny || '없음'}`,
+      ...(ground.anchors || []).slice(0, 4).map((anchor) => `- 근거(${anchor.source}): ${anchor.text}`),
+      ...activeEvents(scene).slice(0, 3).map((event) => `- 진행 중 사건: ${event.title}`),
+      '- 위 근거에 없는 적·몬스터·의뢰·사건을 새로 만들지 않는다. 기억 속 몬스터, 비유, 부정문, 과거 전투 기록은 현재 적의 근거가 아니다.'
+    ].filter(Boolean).join('\n');
+  }
+  function normalizeObject(raw = {}) {
+    const source = isPlainObject(raw) ? raw : {};
+    const name = textOf(source.name || source.id);
+    if (!name) return null;
+    return {
+      id: textOf(source.id) || `obj:${name}`,
+      name,
+      qty: Math.max(1, Math.round(Number(source.qty) || 1)),
+      location: textOf(source.location) || '현장',
+      owner: textOf(source.owner),
+      state: textOf(source.state)
+    };
+  }
+  function findObject(scene, idOrName) {
+    const key = textOf(idOrName);
+    if (!key) return null;
+    return (Array.isArray(scene?.objects) ? scene.objects : [])
+      .find((object) => object.id === key || object.name === key
+        || object.name.includes(key) || key.includes(object.name)) || null;
+  }
+  function transferObject(scene, idOrName, to = {}) {
+    const object = findObject(scene, idOrName);
+    if (!object) return { ok: false, error: 'object_not_found' };
+    const qty = Math.max(1, Math.min(object.qty, Math.round(Number(to.qty) || object.qty)));
+    const from = { location: object.location, owner: object.owner };
+    let moved = object;
+    if (qty < object.qty) {
+      object.qty -= qty;
+      moved = {
+        ...object,
+        id: `${object.id}:split:${scene.turn}:${scene.objects.length}`,
+        qty
+      };
+      scene.objects.push(moved);
+    }
+    if (to.location != null) moved.location = textOf(to.location);
+    if (to.owner != null) moved.owner = textOf(to.owner);
+    if (to.state != null) moved.state = textOf(to.state);
+    return {
+      ok: true,
+      object: moved,
+      qty,
+      from,
+      to: { location: moved.location, owner: moved.owner }
+    };
+  }
+  function objectPromptBlock(scene) {
+    const objects = Array.isArray(scene?.objects) ? scene.objects : [];
+    if (!objects.length) return '';
+    return [
+      '[확인된 물건]',
+      ...objects.slice(0, 12).map((object) => `- ${object.name}${object.qty > 1 ? ` ×${object.qty}` : ''}`
+        + ` · 위치: ${object.location || '현장'}`
+        + (object.owner ? ` · 소유: ${object.owner}` : '')
+        + (object.state ? ` · ${object.state}` : ''))
+    ].join('\n');
+  }
+  function resolveObjectAction(scene, action = {}) {
+    if (scene?.objective?.date || scene?.campaign) return [];
+    const text = textOf(action.text || action.rawText || action.label);
+    if (!text) return [];
+    const objects = Array.isArray(scene?.objects) ? scene.objects : [];
+    if (!objects.length) return [];
+    if (!/(?:내려놓|놓아|놓는다|건네|건넨|주고|준다|넘기|가져|집어|꺼내|숨기|던지|맡기|돌려준|빼앗)/.test(text)) return [];
+    const object = objects.find((item) => text.includes(item.name));
+    if (!object) return [];
+    const ownerMatch = text.match(new RegExp(`([\\p{L}]{1,12})(?:에게|한테)\\s*(?:건네|주|넘기|맡기|돌려|빼앗)`, 'u'));
+    const placeMatch = text.match(/(가방|주머니|신발장|식탁|책상|침대|바닥|현관|손|품)(?:\s*위|에|로|으로)?/u);
+    const place = textOf(placeMatch?.[1]);
+    const location = place
+      ? (['가방', '주머니'].includes(place) ? place : `${place} 위`)
+      : '현장';
+    let owner = textOf(ownerMatch?.[1]);
+    if (!owner && (/(?:가져|집어|꺼내|숨기|빼앗)/.test(text) || ['가방', '주머니'].includes(place))) {
+      owner = textOf(action.objectOwner || action.owner) || 'user';
+    }
+    if (!owner && /내려놓|놓아|놓는다/.test(text)) owner = '';
+    const result = transferObject(scene, object.id, { location, owner });
+    return result.ok
+      ? [{ id: object.id, name: object.name, qty: result.qty, from: result.from, to: result.to }]
+      : [];
+  }
+
   function describeObjective(scene) {
     const ruleText = r => GAUGE_META[r.key].label + ' ' + ({gte:'≥',lte:'≤',lt:'<',gt:'>',eq:'='}[r.op || 'gte']) + ' ' + r.value;
     const describe = rs => rs.map(r => [r,...(r.also || [])].map(ruleText).join(' + ')).join(' 또는 ');
     const o = scene.objective;
+    if (o.chat) {
+      return [o.text,
+        scene.facts?.detected ? '발각됨' : '',
+        scene.facts?.hostile ? '대치 중' : '',
+        scene.facts?.permit ? '통행 허가' : ''
+      ].filter(Boolean).join(' · ');
+    }
     const next=currentStep(o, scene);
     const campaign = scene.campaign ? campaignView(scene) : null;
     const stage = campaign
@@ -1759,6 +2447,7 @@
   }
 
   function objectiveHints(objective) {
+    if (objective?.chat) return {};
     const hints = {};
     const add = (rule) => {
       if (!rule?.key) return;
@@ -1779,6 +2468,7 @@
 
   function createScene(options = {}) {
     const modules = Object.values(MODULES);
+    const chatMode = textOf(options.mode) === 'chat';
     const gauges = {goal:0, control:50, risk:15, heat:0, bond:40, stamina:100, attention:0};
     if (Number.isFinite(options.place?.attention)) gauges.attention = clamp(options.place.attention);
     if (options.relationship) {
@@ -1788,8 +2478,15 @@
       }
     }
 
-    const objective = composeObjective({...options, text:options.objective});
-    const campaignOptions = normalizeCampaignOptions(options, objective.text);
+    const objective = chatMode
+      ? composeChatSituation({text: options.situation || options.objective, sourceText: options.sourceText})
+      : composeObjective({...options, text:options.objective});
+    const ground = chatMode
+      ? normalizeGround(options.ground || defaultChatGround())
+      : (options.ground ? normalizeGround(options.ground) : null);
+    const objects = (Array.isArray(options.objects) ? options.objects : [])
+      .map(normalizeObject).filter(Boolean);
+    const campaignOptions = chatMode ? null : normalizeCampaignOptions(options, objective.text);
     const campaign = campaignOptions ? createCampaignState(campaignOptions.kind, campaignOptions, objective.text) : null;
     // 원정 모드의 보스는 해당 층에 도달했을 때 엔진이 직접 배치한다.
     // 목표 문구에 '보스'가 있어 미리 생긴 적은 원정 상태와 충돌하므로 비운다.
@@ -1802,12 +2499,18 @@
 
     return {
       version: VERSION,
+      ...(chatMode ? { mode: 'chat' } : {}),
       seed: Number(options.seed) || 0,
       turn: 0,
       facts: { detected: !!options.facts?.detected, permit: !!options.facts?.permit, hostile: !!options.facts?.hostile },
       modules,
       gauges,
       objective,
+      ...(chatMode ? { situation: { text: objective.text, startedAtTurn: 0 } } : {}),
+      activity: campaign ? 'explore' : (objective.enemy?.hp ? 'combat' : 'dialogue'),
+      ...(ground ? { ground } : {}),
+      objects,
+      receipts: [],
       ...(campaign ? { campaign } : {}),
       objectiveHints: objectiveHints(objective),
       place: campaign ? campaignPlace(campaign) : options.place ? { ...options.place } : null,
@@ -1827,9 +2530,40 @@
 
   function restoreScene(saved) {
     const copy = JSON.parse(JSON.stringify(saved));
-    const scene = createScene({facts:copy.facts});
-    for (const key of ['turn','seed','objective','gauges','history','outcome','place','relationship','campaign']) {
+    const chatMode = copy.mode === 'chat' || copy.objective?.chat === true;
+    const scene = createScene({
+      facts: copy.facts,
+      ...(chatMode ? { mode: 'chat', situation: copy.situation?.text || copy.objective?.text } : {})
+    });
+    for (const key of ['turn','seed','gauges','history','outcome','place','relationship','campaign','ground','objects','receipts','activity']) {
       if (copy[key] != null) scene[key] = copy[key];
+    }
+    if (!['dialogue','explore','combat','escape','travel'].includes(scene.activity)) {
+      scene.activity = scene.objective?.enemy?.hp ? 'combat' : 'dialogue';
+    }
+    if (chatMode && !scene.ground) scene.ground = defaultChatGround();
+    if (scene.ground) scene.ground = normalizeGround(scene.ground);
+    if (!Array.isArray(scene.objects)) scene.objects = [];
+    else scene.objects = scene.objects.map(normalizeObject).filter(Boolean);
+    if (!Array.isArray(scene.receipts)) scene.receipts = [];
+    if (chatMode) {
+      const base = composeChatSituation({text: copy.situation?.text || copy.objective?.text});
+      const successRules = Array.isArray(copy.objective?.successRules) && copy.objective.successRules.length
+        ? copy.objective.successRules : base.successRules;
+      scene.mode = 'chat';
+      scene.objective = {
+        ...base,
+        ...(copy.objective || {}),
+        chat: true,
+        successRules,
+        failureRules: Array.isArray(copy.objective?.failureRules) ? copy.objective.failureRules : []
+      };
+      scene.situation = {
+        ...(copy.situation || {}),
+        text: textOf(copy.situation?.text || scene.objective.text)
+      };
+    } else if (copy.objective != null) {
+      scene.objective = copy.objective;
     }
     Object.assign(scene.moduleState, copy.moduleState);
     const validation = validateScene(scene);
@@ -1858,7 +2592,13 @@
     }
     if (id==='deduce' && scene.objective.kind==='mystery' && scene.objective.index<3) return '먼저 단서를 확보하고 대조하세요';
     if (id==='escape') {
-      const canFlee = Boolean(campaign?.pendingEvent?.flee) || campaign?.phase==='boss';
+      const canFlee = scene.activity!=='escape' && (
+        Boolean(campaign?.pendingEvent?.flee) || campaign?.phase==='boss'
+        || (scene.objective?.chat && (
+          scene.activity==='combat' || scene.objective?.enemy?.hp>0
+          || (scene.ground?.events || []).some(event => event.status==='open' && ['combat','escape'].includes(event.kind))
+        ))
+      );
       if (!canFlee) return '지금은 도주할 수 없습니다';
     }
     if (id==='endure') {
@@ -1903,6 +2643,7 @@
       ...(['logic','honesty','listen','empathy'].includes(last) ? ['bargain','honesty','probe','listen'] : []),
       ...(['hide','evade','distract','lockpick'].includes(last) ? ['sneak','inspect','advance','cautious'] : []),
       ...(['inspect','plan'].includes(last) ? ['tool','assist','advance','cautious'] : []),
+      ...(scene.objective?.chat ? CHAT_CHOICE_IDS : []),
       'advance','sneak','logic','observe'
     ];
     const rank = t => preferred.includes(t.id) ? preferred.indexOf(t.id) : preferred.length;
@@ -1910,7 +2651,7 @@
       .map(t=>scene.objective.date?tacticById(t.id,scene):t);
   }
 
-  function resolveSituation(scene,id,miss) {
+  function resolveSituation(scene,id,miss,visibility) {
     const {facts,gauges} = scene;
     if (['strike','grapple','pin'].includes(id)) {
       facts.hostile = true;
@@ -1921,7 +2662,7 @@
       if (!miss && gauges.bond + gauges.control >= 85) facts.permit = true;
       else facts.detected = true;
     }
-    if (['strike','grapple','pin'].includes(id) || gauges.attention >= 80 || (id === 'sneak' && miss)) facts.detected = true;
+    if (['strike','grapple','pin'].includes(id) || (!visibility?.anywhere && gauges.attention >= 80) || (id === 'sneak' && miss)) facts.detected = true;
     if (!miss && ['evade','hide','private_place'].includes(id)) {
       facts.detected = false;
       gauges.attention = Math.min(gauges.attention, 45);
@@ -1975,10 +2716,29 @@
   }
 
   function evaluateTurn(scene, action = {}) {
+    // 같은 턴·행동의 재판정(재생성/다시 시도)은 이미 적용한 영수증을 돌려준다.
+    const requestedReceiptId = textOf(action.receiptId);
+    if (requestedReceiptId && Array.isArray(scene?.receipts)) {
+      const saved = scene.receipts.find((receipt) => receipt?.id === requestedReceiptId);
+      if (saved?.result) {
+        const replayed = JSON.parse(JSON.stringify(saved.result));
+        const receipt = JSON.parse(JSON.stringify(saved));
+        delete receipt.result;
+        replayed.replayed = true;
+        replayed.receipt = receipt;
+        return replayed;
+      }
+    }
     if (!scene || scene.outcome?.status !== 'ongoing') {
       return { ok: false, error: 'scene_not_ongoing', scene };
     }
+    const placeBefore = scene.place?.name || '';
+    const activityBefore = scene.activity || 'dialogue';
     const actionId = textOf(action.actionId || action.tactic || 'custom');
+    if (action.beginCombat && !scene.objective?.enemy?.hp
+      && ['strike','ability','parry','grapple','pin','restrain','takedown'].includes(actionId)) {
+      beginCombat(scene, { target: action.combatTarget || action.target, enemy: action.enemy });
+    }
     const available = availableTactics(scene);
     if (scene.objective.date?.wantsEnd && !dateStep(scene.objective,scene)?.actions.includes(actionId)) return {ok:false,error:'date_ending'};
     if (scene.objective.date?.event && !dateStep(scene.objective,scene)?.actions.includes(actionId)) return {ok:false,error:'event_action_required'};
@@ -2063,6 +2823,12 @@
     GAUGE_KEYS.forEach((key) => {
       scene.gauges[key] = clamp(scene.gauges[key] + Number(deltas[key] || 0), 0, 100);
     });
+    // 대화 우선 장면의 goal은 진행도가 아니라 자리만 남긴 값이다.
+    // 목표 게이지가 쌓여 승리처럼 보이지 않게 항상 0으로 고정한다.
+    if (scene.objective.chat) {
+      scene.gauges.goal = 0;
+      deltas.goal = 0;
+    }
 
     const moved = Boolean((moving || (actionId === 'private_place' && action.place?.name)) && action.qteResult !== 'miss');
     if (moved) {
@@ -2072,7 +2838,7 @@
     if (action.intervention?.destination) scene.place = {...action.intervention.destination};
     if (action.visibility?.caught || (stealth && !stealth.ok)) scene.facts.detected = true;
     if (action.intervention?.level >= 2) scene.facts.detected = true;
-    resolveSituation(scene, actionId, action.qteResult === 'miss');
+    resolveSituation(scene, actionId, action.qteResult === 'miss',action.visibility);
     const success=!missedContact && !action.unclassified && !action.rejected && !action.intervention && !action.visibility?.caught &&
       !action.godmod && action.qteResult!=='miss' && (!stealth || stealth.ok);
     const campaign=scene.campaign;
@@ -2098,8 +2864,34 @@
         campaign.log.push(`[T${scene.turn}] 도주 실패 · ${scene.objective.enemy.name}`);
       }
     }
-    const combat=fight(scene,actionId,action);
+    const escapeAttempt = actionId === 'escape' && scene.objective?.chat && scene.objective?.enemy?.hp > 0 && scene.activity !== 'escape'
+      ? (() => {
+        const chance = escapeChanceFor(scene);
+        const roll = Number.isFinite(Number(action.escapeRoll))
+          ? clamp(Number(action.escapeRoll), 0, 1)
+          : mulberry32(hashText(`${scene.seed}:${scene.turn}:escape`))();
+        return { chance, roll, escaped: typeof action.fieldEscape==='boolean'?action.fieldEscape:success && roll * 100 < chance };
+      })()
+      : null;
+    const combat=escapeAttempt?.escaped ? null : fight(scene,actionId,action);
     if (scene.place) scene.place.attention = scene.gauges.attention;
+
+    if (escapeAttempt?.escaped) {
+      const enemyName = textOf(scene.objective.enemy?.name || '적');
+      scene.gauges.risk = clamp(scene.gauges.risk - 8);
+      scene.gauges.stamina = clamp(scene.gauges.stamina - 2);
+      scene.objective.enemy = null;
+      scene.objective.kind = undefined;
+      scene.objective.index = 0;
+      scene.activity = 'dialogue';
+      resolveEvent(scene, 'combat:' + enemyName, { escaped: true });
+      noteEvent(scene, { key: 'escape:' + enemyName, kind: 'escape', title: '도주 · ' + enemyName }, { escaped: true });
+      resolveEvent(scene, 'escape:' + enemyName, { escaped: true });
+    } else if (escapeAttempt) {
+      scene.gauges.risk = clamp(scene.gauges.risk + 10);
+      scene.gauges.stamina = clamp(scene.gauges.stamina - 5);
+      scene.activity = 'combat';
+    }
 
     let campaignResult=null;
     if (campaign) {
@@ -2117,6 +2909,47 @@
       if (destination.name!==scene.place?.name) {
         scene.place=destination;
         scene.gauges.attention=destination.attention;
+      }
+    }
+
+    // 실제로 발생한 사건을 기록해 같은 사건이 매 턴 새로 생기지 않게 한다.
+    if (combat) {
+      const combatTitle = textOf(combat.name || scene.objective.enemy?.name || '전투');
+      const combatKey = 'combat:' + combatTitle;
+      noteEvent(scene, { key: combatKey, kind: 'combat', title: combatTitle }, {
+        hp: combat.hp, damage: combat.damage, incoming: combat.incoming
+      });
+      if (Number(combat.hp) <= 0) resolveEvent(scene, combatKey, { hp: 0, defeated: true });
+    }
+    if (campaign?.lastEvent) {
+      noteEvent(scene, {
+        key: 'campaign:' + textOf(campaign.lastEvent.title || campaign.lastEvent.category || 'event'),
+        kind: 'campaign',
+        title: textOf(campaign.lastEvent.title || campaign.lastEvent.category || '원정 사건')
+      }, { status: campaign.lastEvent.status || '' });
+    }
+    if (scene.objective.date?.event) {
+      noteEvent(scene, {
+        key: 'date:' + textOf(scene.objective.date.event.text || 'date-event'),
+        kind: 'date',
+        title: textOf(scene.objective.date.event.text || '데이트 사건')
+      }, {});
+    }
+    if (scene.objective?.chat) {
+      if (combat && Number(combat.hp) <= 0) {
+        scene.objective.enemy = null;
+        scene.objective.kind = undefined;
+        scene.objective.index = 0;
+        scene.activity = 'dialogue';
+      } else if (!escapeAttempt && !scene.objective?.enemy) {
+        const exploreLike = ['inspect','advance','sneak','track','tool','observe'].includes(actionId);
+        if (activityBefore === 'explore' && exploreLike) {
+          scene.activity = 'explore';
+        } else {
+          scene.activity = moved || ['listen','empathy','probe','observe','logic','honesty','deflect','bargain','plan','assist','camp','regroup','evade','guard','cautious'].includes(actionId)
+            ? 'dialogue'
+            : (['inspect','advance','sneak','track','tool'].includes(actionId) ? 'explore' : 'dialogue');
+        }
       }
     }
 
@@ -2160,6 +2993,7 @@
       applied.goal=0;
     }
     const outcome = checkObjective(scene.objective, scene.gauges, scene.facts, scene.campaign||null);
+    const objectMoves = success ? resolveObjectAction(scene, action) : [];
     scene.turn += 1;
     scene.outcome = outcome;
     const campaignPublic = scene.campaign ? {
@@ -2174,6 +3008,8 @@
       ...(combat ? {combat} : {}),
       ...(campaignResult ? {campaign:campaignResult} : {}),
       ...(moved ? { destination: scene.place.name } : {}),
+      ...(escapeAttempt ? { escape: escapeAttempt } : {}),
+      ...(objectMoves.length ? { objectMoves } : {}),
       ...(action.intervention ? {intervention: action.intervention} : {}),
       ...(stealth ? {stealth} : {}),
       ...(action.visibility ? {visibility:action.visibility} : {}),
@@ -2185,23 +3021,55 @@
     };
     scene.history.push(entry);
 
-    const flash = campaignResult?.milestone
+    const flash = escapeAttempt
+      ? (escapeAttempt.escaped ? `도주 성공 ${Math.round(escapeAttempt.chance)}%` : `도주 실패 ${Math.round(escapeAttempt.chance)}%`)
+      : campaignResult?.milestone
       || (campaignResult?.survival ? `구사일생 · ${campaignResult.survival.label}` : '')
       || (campaignResult?.fatal ? '원정 실패' : '');
-    return {
+    const result = {
       ok: true,
       turn: scene.turn,
       action: entry.actionId,
       moved, climaxCritical, stealth, milestone, combat, campaignResult, campaignPublic,
+      escape: escapeAttempt,
+      objectMoves,
       label: entry.label,
       deltas: applied,
       gauges: { ...scene.gauges },
       outcome,
       summary: `${entry.label} → ${outcome.status === 'win' ? '목표 달성' : outcome.status === 'lose' ? '실패' : '진행 중'}${flash ? ' · '+flash : ''}`
     };
+    const receiptId = requestedReceiptId
+      || `${scene.seed}:${scene.turn}:${entry.actionId}:${textOf(action.target || action.actor || '').slice(0, 24)}`;
+    const receipt = {
+      id: receiptId,
+      turn: scene.turn,
+      actionId: entry.actionId,
+      actor: textOf(action.actor || action.target || ''),
+      target: textOf(action.target || action.focusTarget || ''),
+      label: entry.label,
+      placeBefore,
+      placeAfter: scene.place?.name || '',
+      deltas: { ...applied },
+      gauges: { ...scene.gauges },
+      facts: { ...scene.facts },
+      outcome: { ...outcome },
+      combat: combat || null,
+      escape: escapeAttempt,
+      milestone: milestone || '',
+      moved: Boolean(moved),
+      objectMoves,
+      result: JSON.parse(JSON.stringify(result))
+    };
+    scene.receipts = [...(Array.isArray(scene.receipts) ? scene.receipts : []), receipt].slice(-40);
+    result.receipt = JSON.parse(JSON.stringify({ ...receipt, result: undefined }));
+    return result;
   }
 
   function checkObjective(objective, gauges, facts = {}, campaign = null) {
+    // 대화 우선 장면은 전체 목표의 승패로 끝나지 않는다. 사건 단위 결과는
+    // extension이 event/consequence로 따로 기록하고, 이 함수는 항상 진행 중을 돌려준다.
+    if (objective?.chat) return { status: 'ongoing', reason: '' };
     if (campaign?.status === 'dead') return { status: 'lose', reason: '원정대가 돌아오지 못했다' };
     if (objective.avoidDetection && facts.detected) return {status:'lose', reason:'발각 금지 조건 위반'};
     if (campaign?.status === 'cleared') return { status: 'win', reason: '원정 목표 달성' };
@@ -2253,6 +3121,13 @@
 
     const candidates = available
       .filter(t => !seen.has(t.id));
+    if (scene.objective?.chat && !scene.objective.enemy && !scene.campaign && !scene.objective.date) {
+      const chatRank = id => {
+        const index = CHAT_CHOICE_IDS.indexOf(id);
+        return index < 0 ? 999 : index;
+      };
+      candidates.sort((a, b) => chatRank(a.id) - chatRank(b.id));
+    }
     for (const tactic of candidates) {
       if (valid.length >= count) break;
       valid.push({
@@ -2290,6 +3165,7 @@
   }
   function buildJevPrompt(scene, action = {}) {
     return [goalAtPlace(scene)?describeObjective(scene):'이전 장소 목표 보류', JSON.stringify(scene.gauges),
+      describeGrounding(scene), objectPromptBlock(scene),
       scene.turn===0 && scene.objective.date?.proposal ? '상대가 먼저 제안한다. 수락이나 이동은 아직이다. 첫 대사 '+scene.objective.date.proposal : '',
       scene.campaign ? campaignSummary(scene) : '',
       scene.campaign ? campaignContract(scene) : '',
@@ -2299,9 +3175,33 @@
 
   function buildWriterPrompt(scene, action = {}, judge = {}, persona = '') {
     const holder = textOf(persona) || '유저';
+    const receiptLine = judge.receipt
+      ? '확정 판정(이미 적용됨, 다시 적용하거나 뒤집지 말 것): ' + JSON.stringify({
+        turn: judge.receipt.turn, action: judge.receipt.actionId, actor: judge.receipt.actor,
+        target: judge.receipt.target, placeBefore: judge.receipt.placeBefore, placeAfter: judge.receipt.placeAfter,
+        deltas: judge.receipt.deltas, combat: judge.receipt.combat, objectMoves: judge.receipt.objectMoves,
+        escape: judge.receipt.escape,
+        moved: judge.receipt.moved, outcome: judge.receipt.outcome
+      })
+      : '';
+    if (scene.objective?.chat) {
+      return [
+        '현재 상황: ' + describeObjective(scene),
+        '행동: ' + textOf(action.tactic || action.actionId || action.label),
+        '확정 결과: ' + JSON.stringify(judge.gauges || scene.gauges),
+        receiptLine,
+        describeGrounding(scene),
+        objectPromptBlock(scene),
+        '이번 행동으로 확정된 사실만 서술한다. 새로운 적·몬스터·의뢰·사건을 임의로 만들지 않는다.',
+        '기억 속 몬스터, 비유, 부정문, 과거 전투 기록은 현재 현장의 적을 입증하지 않는다.',
+        '인물의 반응과 대사는 현재 장소·동석자·관계에 근거한다. 현장에 없는 인물을 등장시키지 않는다.',
+        '지문과 대사, 다음 선택지를 만들고 다음 행동은 ' + holder + '에게 맡긴다.'
+      ].filter(Boolean).join('\n');
+    }
     const {spots,proposal,customSpot,...date}=scene.objective.date||{};
     return [describeObjective(scene), '행동 ' + textOf(action.tactic || action.actionId),
       '확정 결과 ' + JSON.stringify(judge.gauges || scene.gauges), scene.outcome.reason,
+      receiptLine, describeGrounding(scene), objectPromptBlock(scene),
       scene.campaign ? campaignContract(scene) : '',
       scene.objective.date ? '데이트 상대와 함께한 일 '+JSON.stringify(date)+' · 상대의 취향, 피로와 거절을 존중한다. 확정된 장소에서 함께한 구체적인 순간으로 이어간다. 다음 약속이나 연애를 임의로 확정하지 않는다.' : '',
       date.event ? '지금 막 일어난 사건으로 장면을 끝내고 대응은 유저에게 맡긴다. '+date.event.text : '',
@@ -2316,6 +3216,10 @@
     const errors = [];
     const warnings = [];
     if (!scene || typeof scene !== 'object') return { ok: false, errors: ['scene is missing'], warnings };
+    if (scene.mode != null && !['chat', 'scene'].includes(scene.mode)) errors.push('invalid scene mode');
+    if (scene.activity != null && !['dialogue', 'explore', 'combat', 'escape', 'travel'].includes(scene.activity)) errors.push('invalid scene activity');
+    if (scene.mode === 'chat' && scene.objective?.chat !== true) errors.push('chat scene missing situation');
+    if (scene.mode !== 'chat' && scene.objective?.chat === true) errors.push('chat situation outside chat mode');
     const valid = r => GAUGE_KEYS.includes(r?.key) && Number.isFinite(r.value) && ['gte','lte','gt','lt','eq'].includes(r.op || 'gte');
     const rules = scene.objective;
     const e=rules?.enemy;
@@ -2326,11 +3230,23 @@
       enemy.skills.every(skill=>textOf(skill?.name) && Number.isFinite(skill.power) && skill.power>=0));
     if (Object.hasOwn(enemies,rules?.kind) && (!validEnemy(e) || (e.hp===0)!==(rules.index===1))) errors.push('invalid enemy');
     if (rules?.kind && (!Object.hasOwn(routes,rules.kind) || !Number.isInteger(rules.index) || rules.index<0 || rules.index>routes[rules.kind].length)) errors.push('invalid stage');
-    if (e && !Object.hasOwn(enemies,rules.kind) && !campaign) errors.push('unexpected enemy');
+    if (e && !Object.hasOwn(enemies,rules.kind) && !campaign && !rules?.chat) errors.push('unexpected enemy');
     if (campaign && e && (!validEnemy(e) || (e.hp===0)!==(rules.index===1))) errors.push('invalid campaign enemy');
     if (!rules?.successRules?.length || ![rules.successRules,rules.failureRules].every(rs =>
       Array.isArray(rs) && rs.every(r => valid(r) && (!r.also || (Array.isArray(r.also) && r.also.every(valid)))))) errors.push('invalid objective');
     if (!scene.facts || !Array.isArray(scene.history) || !Number.isInteger(scene.turn) || scene.turn < 0) errors.push('invalid scene');
+    if (scene.ground != null) {
+      const ground = scene.ground;
+      if (!ground || !Array.isArray(ground.genres) || !Array.isArray(ground.anchors)
+        || !isPlainObject(ground.policy) || !Array.isArray(ground.events)) errors.push('invalid ground');
+      else if (Object.values(ground.policy).some((value) => typeof value !== 'boolean')) errors.push('invalid ground policy');
+    }
+    if (!Array.isArray(scene.objects)) errors.push('invalid objects');
+    else if (scene.objects.some((object) => !object || !textOf(object.id) || !textOf(object.name)
+      || !Number.isInteger(object.qty) || object.qty < 1 || !textOf(object.location))) errors.push('invalid object');
+    if (!Array.isArray(scene.receipts)) errors.push('invalid receipts');
+    else if (scene.receipts.length > 40 || scene.receipts.some((receipt) => !receipt || !textOf(receipt.id)
+      || !Number.isInteger(receipt.turn))) errors.push('invalid receipt');
     GAUGE_KEYS.forEach((key) => {
       const value = scene.gauges?.[key];
       if (!Number.isFinite(value) || value < 0 || value > 100) errors.push('invalid gauge: ' + key);
@@ -2384,6 +3300,7 @@
     MODULES,
     TACTICS,
     TACTIC_LIST,
+    CHAT_CHOICE_IDS,
     CAMPAIGN_KINDS,
     CAMPAIGN_TONES,
     CAMPAIGN_MAX_FLOORS,
@@ -2394,6 +3311,26 @@
     ruleMatches,
     ruleMatchesWithAlso,
     composeObjective,
+    composeChatSituation,
+    normalizeGround,
+    defaultChatGround,
+    eventAllowed,
+    groundedChoices,
+    eventKeyOf,
+    activeEvents,
+    noteEvent,
+    resolveEvent,
+    controlTransition,
+    beginCombat,
+    beginControl,
+    escapeChanceFor,
+    describeGrounding,
+    normalizeObject,
+    findObject,
+    transferObject,
+    objectPromptBlock,
+    resolveObjectAction,
+    partyCards,formParty,deployEnemies,partyPlan,orderCard,
     inferMission, currentStep, reviseObjective, enemyIntent, goalAtPlace, goalStepGain, installDatePlan, renewDatePlan, canOfferDate,
     objectiveHints,
     createScene,
